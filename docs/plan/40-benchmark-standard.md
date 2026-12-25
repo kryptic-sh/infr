@@ -29,7 +29,10 @@ Required, all `Q4_K_M` from `unsloth/Qwen3-*-GGUF`:
 F16 case: ERNIE-4.5-0.3B-PT F16 (`unsloth/ERNIE-4.5-0.3B-PT-GGUF:F16`). Its
 native context is 131072, so it hosts the optional 64k cells.
 
-Optional: Qwen3-30B-A3B `Q4_K_M`, resident only.
+Optional: Qwen3-30B-A3B `Q4_K_M`, resident only. Beside it,
+`unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M` (`qwen35moe`, 24 GiB+ resident) covers
+the hybrid DeltaNet + `hd=256` GQA + 256-expert MoE path and gives an
+apples-to-apples comparison on 24 GiB cards.
 
 Owner decisions (2026-12-14):
 
@@ -83,6 +86,13 @@ Not covered, and why:
   `Runs` entry with the date, the exact command, the arm order, the reps and the
   load or `gatr perf` window; per-cell spread and load go in
   `infr compare --standard`'s detail table under the entry.
+- Q8 KV (`q8_0`) is an opt-in secondary arm, recorded in the `Runs` entry's
+  detail table; keeping opt-in Q8 numbers there leaves the summary table's
+  `(model, quant, shape)` key unambiguous for the primary f16 arm. When
+  `kv.type_k` / `kv.type_v` are set, `infr compare` must forward `-ctk` / `-ctv`
+  to `llama-bench` so both tools run the same KV configuration; that forwarding
+  landed in `e407c1254` (tested in
+  `crates/infr-cli/src/compare/compare_tests.rs`).
 - `pp512@d0` can measure clock ramping on RADV RDNA4
   (`docs/perf/benchmarking.md`).
 

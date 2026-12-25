@@ -1,17 +1,21 @@
-# Qwen3.8 support
+# Qwen3.8 and Qwen4 support
 
-"Qwen3.8" is a release name, not an architecture. The three open-weight models
-under it land on **three different `general.architecture` strings**, two of
-which infr already runs:
+"Qwen3.8" and "Qwen4" are release names, not architectures. The open-weight
+models under them land on **three different `general.architecture` strings**,
+two of which infr already runs:
 
-| Model                     | HF `architectures`                 | GGUF arch   | Params  | infr today                  |
-| ------------------------- | ---------------------------------- | ----------- | ------- | --------------------------- |
-| `Qwen/Qwen3.8-27B`        | `Qwen3_5ForConditionalGeneration`  | `qwen35`    | 27.3 B  | **arch already supported**  |
-| `Qwen/Qwen3.8-2.4T-A95B`  | `Qwen3_5MoeForCausalLM`            | `qwen35moe` | 2.446 T | arch supported, one GPU bug |
-| `Qwen/Qwen3.8-Flash-Next` | `Qwen4ExpForConditionalGeneration` | `qwen4exp`  | 176.9 B | **net-new architecture**    |
+| Model                     | HF `architectures`                 | GGUF arch   | Params  | infr today                                                                                                        |
+| ------------------------- | ---------------------------------- | ----------- | ------- | ----------------------------------------------------------------------------------------------------------------- |
+| `Qwen/Qwen3.8-27B`        | `Qwen3_5ForConditionalGeneration`  | `qwen35`    | 27.3 B  | **arch already supported**                                                                                        |
+| `Qwen/Qwen3.8-2.4T-A95B`  | `Qwen3_5MoeForCausalLM`            | `qwen35moe` | 2.446 T | arch supported, one GPU bug                                                                                       |
+| `Qwen/Qwen3.8-Flash-Next` | `Qwen4ExpForConditionalGeneration` | `qwen4exp`  | 176.9 B | **net-new architecture**                                                                                          |
+| `Qwen/Qwen4-35B-A3B`      | _to verify from official config_   | _to verify_ | 35 B    | **follow-on `qwen4exp`-lineage target**; verify HF arch and GGUF metadata from its official config/artifact first |
 
 So this is not one port. It is one config check, one shader fix, and one large
 new family — and they are independent, so they are staged that way below.
+`Qwen4-35B-A3B` (and any future `qwen4*` releases) is a follow-on `qwen4exp`
+lineage target whose exact HF architecture string and GGUF metadata will be
+verified directly from its official config/GGUF artifact once available.
 
 Neither Qwen publishes GGUFs itself; every conversion below is third-party but
 produced by llama.cpp's own `conversion/` package, so tensor names and metadata
@@ -28,8 +32,9 @@ Everything in this document was read from the shipped artifacts, not inferred:
   `unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ1_S` (shards 1 and 2).
 - Diffed against the locally cached `unsloth/Qwen3.5-4B-MTP-GGUF:UD-Q4_K_XL`,
   which infr already runs.
-- `llama.cpp` at `57291f2` — `src/models/qwen4exp.cpp`, `src/models/qwen35.cpp`,
-  `src/llama-arch.cpp`, `conversion/qwen4exp.py`, `conversion/qwen.py`.
+- `llama.cpp` at `89a6a470` — `src/models/qwen4exp.cpp`,
+  `src/models/qwen35.cpp`, `src/llama-arch.cpp`, `conversion/qwen4exp.py`,
+  `conversion/qwen.py`.
 - HuggingFace `transformers@main` `modeling_qwen3_5.py` / `modular_qwen4_exp.py`
   where the C++ was ambiguous.
 
@@ -149,13 +154,13 @@ Vulkan, add tolerance rows, and measure against llama.cpp at the usual depths.
 
 **Blocked on hardware, not on infr** (its one code defect is fixed — below).
 
-`Qwen3_5MoeForCausalLM` maps to `qwen35moe` (`conversion/qwen.py:636`), which
-infr already parses — `Config::from_gguf` widens `qwen35_moe` into the `qwen35`
-bool so the whole DeltaNet/attention parse is shared and only the FFN shape
-differs. Config: 92 layers, hidden 8192, 64 heads / 4 KV, head_dim 256, 512
-experts with 10 active, `moe_intermediate_size` 2048, a shared expert, and a
-128:16 value:key head ratio. It is text-only — no mrope sections, no vision —
-and the sectioned-RoPE parse falls back cleanly when the key is absent.
+`Qwen3_5MoeForCausalLM` maps to `qwen35moe` (`conversion/qwen.py`), which infr
+already parses — `Config::from_gguf` widens `qwen35_moe` into the `qwen35` bool
+so the whole DeltaNet/attention parse is shared and only the FFN shape differs.
+Config: 92 layers, hidden 8192, 64 heads / 4 KV, head_dim 256, 512 experts with
+10 active, `moe_intermediate_size` 2048, a shared expert, and a 128:16 value:key
+head ratio. It is text-only — no mrope sections, no vision — and the
+sectioned-RoPE parse falls back cleanly when the key is absent.
 
 ### The 256-expert defect — fixed, but never exercised
 
@@ -180,10 +185,17 @@ model that has never been loaded.
 
 ---
 
-## Stage C — Qwen3.8-Flash-Next (`qwen4exp`)
+## Stage C — `qwen4exp`: Qwen3.8-Flash-Next and follow-on targets
 
 **A genuinely new architecture — and the one that overlaps the DeepSeek V4 work
 already in flight.**
+
+`Qwen/Qwen3.8-Flash-Next` lands on `qwen4exp`. `Qwen4-35B-A3B` (and any future
+`qwen4*` releases) is a follow-on `qwen4exp`-lineage target whose exact HF
+architecture string and GGUF metadata will be verified directly from its
+official config/GGUF artifact once available; do not assume its layer count or
+tensor set until then. Note that `LLM_TYPE_A3B` in `qwen4exp.cpp` is the
+48-layer Flash-Next display type, not a 35B designator.
 
 Described upstream as "A Preview of the Qwen4 Architecture". It landed in
 llama.cpp on **2026-08-27** (`6c84c7d`), with one follow-up (`6fe7498`, graph
@@ -192,7 +204,7 @@ issue plus several correctness reports. **The specification is still moving.**
 Re-read it before implementing, and prefer the HuggingFace
 `modular_qwen4_exp.py` where the two disagree.
 
-### Shape
+### Shape — `Qwen3.8-Flash-Next` (~177 B)
 
 48 layers, hidden 2560, 24 heads / 2 KV, head_dim 256, vocab 248320, ctx 262144.
 Layers cycle 3× `linear_attention` then 1× `full_attention`
@@ -240,6 +252,20 @@ HC residual through a sigmoid-gated key/query/value interaction plus a dilated
 depthwise causal conv. `ple.layers = [1]` — **it runs at exactly one layer**,
 and llama.cpp asserts that (`GGML_ASSERT(n_ple == 1)`).
 
+Exact implementation details to match:
+
+- Optional `per_layer_token_embd.scale` (`F32` `[1]`) scales FP8 PLE tables
+  (absent for IQ4_NL tables where the block scale already applies).
+- `ple_image_token_id` falls back to `ple_eos_token_id`; `ple_eos_token_id`
+  resets the preceding n-gram window (no hash crosses an EOS boundary).
+- The gate applies `1 / sqrt(n_embd)` scaling before a **signed square root then
+  sigmoid**: `s' = s / sqrt(n_embd)`,
+  `sigmoid(sgn(s') * sqrt(max(|s'|, 1e-6)))`, not plain `sigmoid(s)`.
+- The conv is a **dilated depthwise causal conv1d** with
+  `dilation = ple_ngram_size`, carrying its own recurrent state row **separate
+  from the GDN state**.
+- The PLE residual update is `hidden + gated + silu(conv_out)`.
+
 Two consequences worth planning around:
 
 - The hash needs **raw token ids, including predecessors**, read back from KV
@@ -255,20 +281,40 @@ Two consequences worth planning around:
 **3. QSA — block-sparse attention via a lightning indexer.** On full-attention
 layers only. Indexer keys are mean-pooled into blocks of `compress_ratio`
 tokens, normed and roped once per block, scored `relu(q·k)` summed over 4
-indexer heads, and the top `indexer_budget / compress_ratio` **whole blocks**
-are selected (plus the incomplete tail). Attention then runs dense over the
-selected set via a mask. GGUF: `indexer.{q,k}_proj`, `indexer.{q,k}_norm`,
+indexer heads, scaled by `weights = 1.0f / sqrtf((float) idx_dim)` (matching HF
+`relu` score scaling — resolves the former scaling open question), and the top
+`indexer_budget / compress_ratio` **whole blocks** are selected (plus the
+incomplete tail). Attention then runs dense over the selected set via a mask.
+GGUF: `indexer.{q,k}_proj`, `indexer.{q,k}_norm`,
 `attention.indexer.{head_count 4, key_length 128, top_k 2048}`.
 
-**4. The GDN output gate is sigmoid, not silu.** Verified at
-`qwen4exp.cpp:416-418`, which carries the comment "the one numerical difference
-from Qwen3.5's GDN: sigmoid output gate, not silu", against `qwen35.cpp:253`'s
-`ggml_silu`. A single wrong activation here produces plausible-looking garbage,
+Exact QSA details verified against `qwen4exp.cpp`:
+
+- The indexer cache stores `[raw_key | pooled_key]` (`2 * idx_dim` per cell),
+  tracking the attention KV cache cell-for-cell.
+- The pooled key is the mean over `compress_ratio` cells in cache order,
+  followed by `index_k_norm` and M-RoPE at the **first member's** position.
+- The incomplete tail (`compress_ratio - 1` cells) is always kept, not pooled
+  away.
+- Attention's `wq` emits **interleaved `[Q | gate]` per head**, with
+  `attn_q_norm` / `attn_k_norm` applied before IMRoPE, and `sigmoid(gate)` is
+  applied before `wo`.
+
+**4. The GDN output gate is sigmoid, not silu.** Verified in `qwen4exp.cpp`'s
+GDN output path, which carries the comment "the one numerical difference from
+Qwen3.5's GDN: sigmoid output gate, not silu", against `ggml_silu` in
+`qwen35.cpp`. A single wrong activation here produces plausible-looking garbage,
 so it belongs in a parity test, not a comment.
 
-**5. No MTP.** `conversion/qwen4exp.py` sets `supports_mtp_export = False` /
-`no_mtp = True`, and transformers ignores `mtp.*` keys on load. The config's
-`mtp` block describes a separate draft checkpoint.
+**5. MTP.** `conversion/qwen4exp.py` now sets `supports_mtp_export = True` and
+`qwen4exp.cpp` implements `graph_mtp`, so the format supports an MTP head. Base
+text inference does not need it; infr's MTP support follows
+[`mtp-unpark`](../backlog/mtp-unpark.md).
+
+**6. Merged-weight GGUF tensor variants.** Some converted files merge tensors
+that others keep split; the loader must accept either spelling (merged
+preferred, split fallback) for: `hc_{attn,ffn}_down_inject`, `attn_qkv_gate`,
+`ssm_beta_alpha_cat`, and `ffn_gate_up_exps`.
 
 ### The overlap with DeepSeek V4 — the reason to sequence C after V4
 
@@ -279,9 +325,9 @@ qwen4exp.attention.compress_ratios = [0, 0, 0, 4, 0, 0, 0, 4, ...]   (48 entries
 ```
 
 and llama.cpp reads it into **`hparams.dsv4_compress_ratios`** — literally the
-DeepSeek-V4 field (`qwen4exp.cpp:36,488,711`), alongside `dsv4_hc_mult` for the
-HC count. The per-layer compressed-KV state machine, the lightning indexer and
-the hyper-connection scaffolding infr is **already building for DeepSeek V4**
+DeepSeek-V4 field in `qwen4exp.cpp` — alongside `dsv4_hc_mult` for the HC count.
+The per-layer compressed-KV state machine, the lightning indexer and the
+hyper-connection scaffolding infr is **already building for DeepSeek V4**
 (`Op::CompressPool`, `Op::LightningIndexer`, `seam/dsv4_plan.rs`) are the same
 machinery this arch needs.
 
@@ -299,14 +345,12 @@ part of it into reuse. Doing it before means building that machinery twice.
 
 `unsloth/Qwen3.8-Flash-Next-GGUF` smallest quant is **UD-IQ1_S at 72.5 GB across
 3 shards** (BF16 is 354.0 GB across 8). That fits local disk with room to spare
-but not the 25.75 GB card, so Stage C needs the expert pager plus host residency
-for the PLE table from the outset — and it is, with Stage B, the first run of
-`moe_topk` at 512 experts
-([`moe-above-256-experts`](../backlog/moe-above-256-experts.md)). There is no
-small `qwen4exp` model to develop against, which is exactly the situation
-[`models/deepseek.md`](../models/deepseek.md) is staged around: build and test
-each op against the CPU reference on synthetic shapes first, and treat the
-full-model run as the last step rather than the development loop.
+but not the 25.75 GB card, so Flash-Next needs the expert pager plus host
+residency for the PLE table from the outset — and it is, with Stage B, the first
+run of `moe_topk` at 512 experts
+([`moe-above-256-experts`](../backlog/moe-above-256-experts.md)). Build each op
+against the CPU reference on synthetic shapes first, and treat the full
+Flash-Next streaming run as the last step rather than the development loop.
 
 ---
 
@@ -323,11 +367,6 @@ full-model run as the last step rather than the development loop.
 
 ## Open questions
 
-- **Indexer score scaling.** HF's `Qwen4ExpTextQSAIndexer.forward` divides the
-  summed relu'd score by `sqrt(index_head_dim)`; no equivalent scale was found
-  in `qwen4exp.cpp:576-585`. Since top-k is scale-invariant under a positive
-  constant this may be deliberate, but it must be confirmed numerically against
-  a reference logit rather than assumed either way.
 - **`output_gate_type` in `qwen4exp`.** Unlike `qwen3_5`, HF's
   `Qwen4ExpTextConfig` genuinely reads this field, but the converter never
   writes it and the C++ hardcodes sigmoid. Correct for the one shipped
@@ -344,7 +383,7 @@ full-model run as the last step rather than the development loop.
 
 ## References
 
-- llama.cpp `57291f2`: `src/models/qwen4exp.cpp`, `src/models/qwen35.cpp`,
+- llama.cpp `89a6a470`: `src/models/qwen4exp.cpp`, `src/models/qwen35.cpp`,
   `src/llama-arch.cpp`, `conversion/qwen4exp.py`, `conversion/qwen.py`,
   `gguf-py/gguf/constants.py`. MIT.
 - transformers `main`: `models/qwen3_5/modeling_qwen3_5.py`,

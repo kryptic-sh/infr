@@ -302,41 +302,46 @@ fn no_row_error(table: &str) -> anyhow::Error {
     )
 }
 
-/// The file name a model argument resolves to, where that is known without asking the hub: a
-/// path's own, a cached model's (the hub store's own lookup, the one `infr_hub::ensure` tries
-/// before it pulls), or an explicit `.gguf` selector's. `None` for a quant selector of a
-/// repository not in the cache, whose file name only the hub's listing gives, and for an
-/// argument that is no model reference (resolving it says why).
-fn name_without_fetching(model: &str) -> Option<String> {
+/// The GGUF file name a model argument resolves to, without downloading any blobs: a path's own,
+/// a cached model's (the hub store's own lookup, the one `infr_hub::ensure` tries before it
+/// pulls), an explicit `.gguf` selector's, or — for an uncached `org/repo[:QUANT]` ref — the
+/// file `lookup` picks from the hub's repo listing.
+fn name_without_fetching(
+    model: &str,
+    lookup: impl FnOnce(&infr_hub::ModelRef) -> infr_core::error::Result<String>,
+) -> anyhow::Result<Option<String>> {
     let file_name = |p: &Path| Some(p.file_name()?.to_str()?.to_string());
-    let r = infr_hub::ModelRef::parse(model).ok()?;
+    let Ok(r) = infr_hub::ModelRef::parse(model) else {
+        return Ok(None);
+    };
     if let infr_hub::ModelRef::Path(p) = &r {
-        return file_name(p);
+        return Ok(file_name(p));
     }
     let cached = infr_hub::Store::discover()
         .ok()
         .and_then(|store| store.resolve(&r).ok().flatten());
     if let Some(p) = cached {
-        return file_name(&p);
+        return Ok(file_name(&p));
     }
-    match r {
-        infr_hub::ModelRef::Repo { sel: Some(sel), .. }
-            if sel.to_ascii_lowercase().ends_with(".gguf") =>
-        {
-            file_name(Path::new(&sel))
-        }
-        _ => None,
+    if let infr_hub::ModelRef::Repo { sel: Some(sel), .. } = &r
+        && sel.to_ascii_lowercase().ends_with(".gguf")
+    {
+        return Ok(file_name(Path::new(sel)));
     }
+    lookup(&r)
+        .map(Some)
+        .with_context(|| format!("resolving `{model}`"))
 }
 
 /// The model file to score and its gate runs. A model with no row is refused before `fetch`
-/// (which may download it) wherever its file name is known without fetching
-/// ([`name_without_fetching`]), and after it otherwise.
+/// (which may download it) by resolving its GGUF file name without downloading any blobs
+/// ([`name_without_fetching`]), and checked again on the resolved file afterwards.
 fn target(
     model: &str,
+    lookup: impl FnOnce(&infr_hub::ModelRef) -> infr_core::error::Result<String>,
     fetch: impl FnOnce(&str) -> anyhow::Result<PathBuf>,
 ) -> anyhow::Result<(PathBuf, Vec<(&'static str, PathClass)>)> {
-    if let Some(name) = name_without_fetching(model)
+    if let Some(name) = name_without_fetching(model, lookup)?
         && gate::runs_for(&name).is_none()
     {
         return Err(no_row_error(&name));
@@ -353,7 +358,9 @@ fn target(
 /// so a tuning override given by `--set`, `INFR_TUNE` or a tuning file is in effect in every run.
 pub fn run(model: &str, json: bool, cfg: &Arc<Config>) -> anyhow::Result<()> {
     ensure_vulkan_backend(cfg)?;
-    let (gguf, runs) = target(model, |m| Ok(resolve(m, cfg)?.0))?;
+    let (gguf, runs) = target(model, infr_hub::resolve_file_name, |m| {
+        Ok(resolve(m, cfg)?.0)
+    })?;
     let table = table_name(&gguf)?;
     let (device, tune_hash) = {
         let be = tune_backend(cfg)?;

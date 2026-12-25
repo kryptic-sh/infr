@@ -11,9 +11,9 @@ item; a lower tier does not wait for every item above it.
 
 1. **Unblock:** plan 23's S9 (`intel/tolerance-stack`: the Intel laptop's full
    accuracy runs are left), then plan 41's S1.
-2. **Accuracy:** [`mx550-bonsai2-decode-bound`](mx550-bonsai2-decode-bound.md).
+2. **Accuracy:** [`mx550-bonsai2-decode-bound`](mx550-bonsai2-decode-bound.md);
+   [`qwen3-deep-int8-kl-mean`](qwen3-deep-int8-kl-mean.md).
 3. **Biggest speed gaps:** [`bonsai-gpu-speed`](bonsai-gpu-speed.md);
-   [`rdna3-flash-few-rows-row`](rdna3-flash-few-rows-row.md);
    [`f16-gemv-structure`](f16-gemv-structure.md) S1; the full float kernel
    lineup for GPUs without fast int8 (plan 16, S1 and S3 to S6: full coverage,
    no benchmark here, then the RX 580's owner tests it); every subgroup width
@@ -39,13 +39,12 @@ Widths 8 and 16 are checked on the Xe1/MX550 laptop, 64 on any AMD GPU.
 **Queues, in order.**
 
 - **mxaddict-pc** (orchestrator): plan 41's S1;
-  [`rdna3-flash-few-rows-row`](rdna3-flash-few-rows-row.md);
   [`f16-gemv-structure`](f16-gemv-structure.md) S1 (the routing in
   `adapter/linear_route/`, which this machine edits from now on);
   [`int8-quantize-fusion`](int8-quantize-fusion.md); F16 S2 and S3; a fresh
   `infr compare --standard` baseline on Raphael and the XTX; the XTX
-  `fresh_acc` + fold + few-rows tolerance spread (no item holds it); its
-  Windows-boot device pages.
+  `fresh_acc` + fold tolerance spread (no item holds it); its Windows-boot
+  device pages.
 - **infr-linux-intel-xe1-mx550:** only Intel/NVIDIA kernels and plan 41 (owner):
   plan 23's S9 for its two GPUs;
   [`xe1-mx550-beat-llama`](xe1-mx550-beat-llama.md) Slice 17;

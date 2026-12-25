@@ -1937,13 +1937,18 @@ GeForce MX550 (`nvidia-mx550-nc-fa-head-rows`). The coopmat tiers' floor is
     `pp16@16k` 97.4 / 97.3, `pp24@8k` 137.0 / 138.6, `pp24@16k` 115.6 / 116.7,
     `pp28@8k` 151.9 / 160.8, `pp28@16k` 126.2 / 135.5 t/s.
 
-`attn_flash.min_head_rows` and `attn_flash.min_kv_deep` set the small-m deep-KV
-entry floors for the flash prefill tiers (64+ query rows take flash at any
-depth):
+`attn_flash.min_rows`, `attn_flash.min_head_rows` and `attn_flash.min_kv_deep`
+set the small-m deep-KV entry floors for the flash prefill tiers (64+ query rows
+take flash at any depth):
 
+- `attn_flash.min_rows` is the fewest query rows that take flash attention (and
+  the non-coopmat flash tier) at `attn_flash.min_kv_deep+` keys. Default: `8`;
+  lowered to `4` for discrete AMD RDNA3 under Mesa RADV
+  (`radv-rdna3-flash-few-rows`).
 - `attn_flash.min_head_rows` is the fewest `query rows * KV heads` tiles that
   take coopmat flash attention below 64 query rows (and also the ceiling below
-  which `attn_mrows` widens to 8 rows at `hd == 128`). Default: `64`.
+  which `attn_mrows` widens to 8 rows at `hd == 128`). Default: `64`; lowered to
+  `16` for discrete AMD RDNA3 under Mesa RADV (`radv-rdna3-flash-few-rows`).
 - `attn_flash.min_kv_deep` is the fewest cached keys for the small-m flash tier
   across coopmat flash, GQA-folded flash (`flash_fold_plan`), and non-coopmat
   flash (`attn_nc_fa`). Default: `8192`; lowered to `1024` for integrated Intel
@@ -2008,9 +2013,9 @@ split-K attention tier (`attn_partial_mrows_c256`) for small-m deep-KV prefills:
   KV head the value does not divide takes the largest of 2 and 1 that does, and
   a device whose shared memory does not hold the build
   (`attn_mrows_shared_bytes`, which depends on the subgroup width in use) takes
-  the next one down. Default: `1`, and no device row sets it: sharing lost on
-  both devices it was measured on (below), so it is kept for devices it may
-  help, not enabled anywhere.
+  the next one down. Default: `1`; `radv-rdna3-mrows-gqa4` sets `4` on discrete
+  AMD RDNA3 under Mesa RADV. Sharing lost on both devices it was measured on
+  (below), so it is kept for devices it may help, not enabled anywhere else.
 
   Measured 2026-12-15, release build,
   `infr bench <model> -p P -n 0 -d D -r 3 --json` with
@@ -2377,10 +2382,13 @@ while the K/V fits the cache, two from one cache's worth, four from four (two
 query heads a KV head clamp the top step to 2; an unknown cache figure keeps 1).
 An explicit `auto`, fixed value, or ladder in the tuning file, config,
 `INFR_TUNE` or `--set` replaces the default. Built-in ladder rows override the
-default where measured: `"2@0;4@4"` on the RX 9060 XT under RADV, and
-`"1@0;2@1"` on integrated Intel Xe1 under Mesa ANV and on the NVIDIA MX550
-(taking `1` while the layer fits cache and `2` past it, without `auto`'s `4@4`
-step, which loses on those two devices).
+default where measured: `auto` (`1@0;2@1;4@4`) on the RX 7900 XTX under Mesa
+RADV (`radv-rx7900xtx-decode-gqa-ladder`), `"2@0;4@4"` on the RX 9060 XT under
+RADV (`radv-rx9060xt-decode-gqa-ladder`), and `"1@0;2@1"` on integrated Intel
+Xe1 under Mesa ANV (`intel-xe-lp-anv-integrated-decode-gqa-ladder`) and on the
+NVIDIA MX550 (`nvidia-mx550-decode-gqa-ladder`), taking `1` while the layer fits
+cache and `2` past it, without `auto`'s `4@4` step, which loses on those two
+devices.
 
 `attn_split.rows_x` (`false` or `true`, default `false`) switches static small-m
 (`rows > 1`) split-K attention pass 1 (`attn_partial.comp`) to the row-major

@@ -90,6 +90,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Discrete AMD RDNA3 under Mesa RADV lowers the flash-attention entry floors
+  to `attn_flash.min_rows = 4` and `attn_flash.min_head_rows = 16`** (new row
+  `radv-rdna3-flash-few-rows`): `pp4` at 16k / 32k depth rises +40.0% / +54.5%
+  on Qwen3-0.6B, +13.2% / +35.4% on Qwen3-1.7B and +48.7% / +122.5% on
+  Qwen3-8B, with `pp2`, `pp8` and `pp512` unchanged; rule (c) holds on
+  `qwen3-0.6b` `gpu` Int8 across `ub4..=ub7` plus default ubatch, and
+  `gpu_deep_tolerance_qwen3`, `gpu_deep_tolerance_qwen35` and
+  `attention_prefill_flash_gqa_fold_matches_cpu` pass.
+- **`flash_fold_plan` steps `bm` down to fill compute units, the discrete AMD
+  RDNA3 RADV class row `radv-rdna3-mrows-gqa4` (`integrated = false`) sets
+  `attn_mrows.gqa_heads = 4`, and the RX 7900 XTX RADV device row
+  `radv-rx7900xtx-decode-gqa-ladder` sets
+  `attn_split.decode_gqa_heads = "auto"`** (`46703b240`): folded flash
+  attention now admits high-GQA / low-`nkv` shapes, the rows-batched prefill
+  shares K/V across 4 heads (bit-identical to 1), and decode steps
+  `1@0;2@1;4@4` against the 96 MiB last-level cache (bit-identical across `1`,
+  `2` and `4`).
+- **Vulkan MoE `small_m` `native_gemv_id_multi_sg` serves `rows > 1`**
+  (`45d356503`): subgroup id-GEMV now takes multi-row MoE small-m dispatches
+  with `Split::WideGrid` work splitting, with GPU parity coverage for `Q6_K`,
+  `Q5_K` and `IQ3_S` at rows 1, 2, 4 and 8.
 - **On-device repetition, presence, and frequency penalties (`Op::Penalties`)**:
   added `Op::Penalties` with `Capabilities::gpu_penalties` (enabled on Vulkan
   and CPU) and a device token history buffer (`penalties.comp` /

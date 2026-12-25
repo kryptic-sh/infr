@@ -404,13 +404,15 @@ fn attention_prefill_flash_gqa_fold_matches_cpu() {
             .collect()
     };
     let hd = 128usize;
-    // (rows, keys, nh, nkv, non-finite K/V past kv_len): deep suffixes whose folded rows fill
-    // a tile, including multi-tile partial-last-tile shapes (`tile > 0` with `qr0 + qtok >
-    // q_len`). The last leaves NaN/∞ in the rows past kv_len, which the masked V read must not
-    // take in.
+    // (rows, keys, nh, nkv, non-finite Q padding & K/V past kv_len): deep suffixes whose folded
+    // rows fill a tile, including multi-tile partial-last-tile shapes (`tile > 0` with `qr0 + qtok
+    // > q_len`) and non-tile-aligned `q_len = 5`. The `stale` cases leave NaN/∞ in Q padding rows
+    // (`q_len..mpad`) and K/V rows past `kv_len`, which valid rows must not take in.
     let cases: &[(usize, usize, usize, usize, bool)] = &[
         (2, 8704, 32, 8, false),
         (4, 8704, 32, 8, false),
+        (5, 8704, 16, 8, true),
+        (5, 8704, 32, 8, true),
         (6, 8704, 32, 8, false),
         (8, 8704, 32, 4, false),
         (10, 8704, 32, 4, false),
@@ -433,6 +435,11 @@ fn attention_prefill_flash_gqa_fold_matches_cpu() {
         let mut vp = v.clone();
         vp.resize(padrows * nkv * hd, 0.0);
         if stale {
+            for j in q_len..mpad {
+                let x = if j % 2 == 0 { f32::NAN } else { f32::INFINITY };
+                let b = j * nh * hd;
+                qp[b..b + nh * hd].fill(x);
+            }
             for j in kv_len..padrows {
                 let x = if j % 2 == 0 { f32::NAN } else { f32::INFINITY };
                 let b = j * nkv * hd;

@@ -15,7 +15,8 @@ pub(super) const PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "fewest query rows that take flash attention (and the non-coopmat flash tier) at \
               attn_flash.min_kv_deep+ keys; 64+ rows always do",
-        rule: "8",
+        rule: "8 (a row lowers it to 4 for discrete AMD RDNA3 under RADV via \
+               radv-rdna3-flash-few-rows)",
         default: |_, _| Value::Uint(8),
         get: |t, _| Value::Uint(t.flash_min_rows as u64),
         set: |t, _, v| t.flash_min_rows = v.usize(),
@@ -28,7 +29,9 @@ pub(super) const PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "fewest query rows * KV heads tiles that take coopmat flash attention below 64 \
               rows (also the ceiling below which attn_mrows widens to 8 rows at hd=128)",
-        rule: "64 (measured on RX 7900 XTX at 32k depth: 8 rows x 8 KV heads wins, 8 x 4 loses)",
+        rule: "64 (measured on RX 7900 XTX at 32k depth: 8 rows x 8 KV heads wins, 8 x 4 loses; \
+               a row lowers it to 16 for discrete AMD RDNA3 under RADV via \
+               radv-rdna3-flash-few-rows)",
         default: |_, _| Value::Uint(64),
         get: |t, _| Value::Uint(t.flash_min_head_rows as u64),
         set: |t, _, v| t.flash_min_head_rows = v.usize(),
@@ -665,7 +668,8 @@ pub(super) const PARAMS: &[Param] = &[
               bit-identical to 1); a layer whose heads per kv head it does not divide, or a \
               device whose shared memory does not hold the build, takes the largest of 2 and 1 \
               that does",
-        rule: "1 on every device (a row turns 4 on for AMD RDNA3 under RADV)",
+        rule: "1 on every device (a row turns 4 on for discrete AMD RDNA3 under RADV via \
+               radv-rdna3-mrows-gqa4)",
         default: |_, _| Value::Uint(1),
         get: |t, _| Value::Uint(t.attn_mrows_gqa_heads as u64),
         set: |t, _, v| t.attn_mrows_gqa_heads = v.usize(),

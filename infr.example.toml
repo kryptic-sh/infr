@@ -311,8 +311,13 @@ act_recycle_mib = 64
 # "gemm.mmq_wide_min_m" = 65
 # Fewest query rows * KV heads tiles that take coopmat flash attention below 64
 # rows (also the ceiling below which attn_mrows widens to 8 rows at hd=128).
-# Default: 64.
+# Default: 64 (lowered to 16 on discrete AMD RDNA3 under Mesa RADV via
+# radv-rdna3-flash-few-rows).
 # "attn_flash.min_head_rows" = 64
+# Fewest query rows that take flash attention (and the non-coopmat flash tier)
+# at attn_flash.min_kv_deep+ keys; 64+ rows always do. Default: 8 (lowered to 4
+# on discrete AMD RDNA3 under Mesa RADV via radv-rdna3-flash-few-rows).
+# "attn_flash.min_rows" = 8
 # Fewest cached keys for the deep-kv small-m flash tier (coopmat flash, GQA
 # fold, and non-coopmat flash); 64+ query rows take flash at any depth.
 # Default: 8192 (lowered to 1024 on integrated Intel Xe1 under Mesa ANV).

@@ -2,7 +2,9 @@ use super::*;
 
 /// The generic defaults and rows reproduce, on every fixture, exactly the value each migrated
 /// rule computed before the table existed (copied here from the pre-table code), except the int8
-/// coopmat K-quant GEMM on RDNA4 under the AMD proprietary driver, which a later row keeps off.
+/// coopmat K-quant GEMM on RDNA4 under the AMD proprietary driver, which a later row keeps off,
+/// and the discrete RADV RDNA3 rows `radv-rdna3-flash-few-rows` and
+/// `radv-rdna3-mrows-gqa4`.
 #[test]
 fn defaults_are_the_pre_table_rules() {
     for (id, f) in fixtures() {
@@ -83,8 +85,16 @@ fn defaults_are_the_pre_table_rules() {
         let rdna2_amdwin_igpu =
             f.arch == "AmdRdna2" && f.driver.as_deref() == Some("AMD_PROPRIETARY") && f.integrated;
         let mx550 = f.driver.as_deref() == Some("NVIDIA_PROPRIETARY") && f.device_id == 0x1f9f;
-        assert_eq!(t.flash_min_rows, 8, "{id}");
-        assert_eq!(t.flash_min_head_rows, 64, "{id}");
+        // `radv-rdna3-flash-few-rows` lowers flash admission to 4 rows and 16 rows * KV heads (and
+        // `radv-rdna3-mrows-gqa4` takes 4-head KV sharing) on discrete RDNA3 under RADV.
+        let rdna3_radv =
+            f.arch == "AmdRdna3" && f.driver.as_deref() == Some("MESA_RADV") && !f.integrated;
+        assert_eq!(t.flash_min_rows, if rdna3_radv { 4 } else { 8 }, "{id}");
+        assert_eq!(
+            t.flash_min_head_rows,
+            if rdna3_radv { 16 } else { 64 },
+            "{id}"
+        );
         assert_eq!(
             t.flash_min_kv_deep,
             if xe1_anv_igpu || rdna2_amdwin_igpu {
@@ -100,7 +110,6 @@ fn defaults_are_the_pre_table_rules() {
         assert_eq!(t.attn_nc_fa_gqa_heads, 2, "{id}");
         assert_eq!(t.attn_nc_fa_rows, 32, "{id}");
         assert_eq!(t.attn_mrows_mode, super::AttnMrowsMode::Auto, "{id}");
-        let rdna3_radv = f.arch == "AmdRdna3" && f.driver.as_deref() == Some("MESA_RADV");
         assert_eq!(
             t.attn_mrows_gqa_heads,
             if rdna3_radv { 4 } else { 1 },

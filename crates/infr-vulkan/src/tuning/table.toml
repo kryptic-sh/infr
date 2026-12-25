@@ -164,7 +164,7 @@ evidence = "Accuracy (lfm3-f16 p0 gpu, GPU vs f32): default (float_coopmat=true,
 
 [[row]]
 id = "radv-rdna3-mrows-gqa4"
-match = { vendor = "amd", arch = "AmdRdna3", driver = "MESA_RADV" }
+match = { vendor = "amd", arch = "AmdRdna3", driver = "MESA_RADV", integrated = false }
 verified = "maintainer"
 params = { "attn_mrows.gqa_heads" = 4 }
 
@@ -175,6 +175,20 @@ driver = "Mesa 26.3.1 RADV (MESA_RADV)"
 date = "2026-12-25"
 command = "attn_mrows_gqa_heads_are_bit_identical on Vulkan0; enables the bit-identical _g4/_g2 builds of attn_partial_mrows_c256 (narrowed per layer by attn_mrows_gqa_heads to a divisor of nh/nkv that fits shared memory)"
 evidence = "bit-identical to attn_mrows.gqa_heads = 1 (attn_mrows_gqa_heads_are_bit_identical) and cuts KV bandwidth 4x on 4:1/8:1 GQA layers (2x on 2:1, falling back to 1 when odd) whenever small-m deep prefills take attn_partial_mrows_c256; 28,672 B shared memory fits 64 KB RADV RDNA3"
+
+[[row]]
+id = "radv-rdna3-flash-few-rows"
+match = { vendor = "amd", arch = "AmdRdna3", driver = "MESA_RADV", integrated = false }
+verified = "maintainer"
+params = { "attn_flash.min_rows" = 4, "attn_flash.min_head_rows" = 16 }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 7900 XTX (RADV NAVI31, 96 CUs)"
+driver = "Mesa 26.3.1 (2026-12-20) and Mesa 26.3.3 (2026-12-25) RADV (MESA_RADV)"
+date = "2026-12-25"
+command = "2026-12-20 gatr perf ABAB (Q4_K_M, infr bench <model> -p P -n 0 -d D -r 3, start load 0.13) on Qwen3-{0.6B,1.7B,8B} at d16k/d32k with attn_flash.min_rows=4,attn_flash.min_head_rows=16 from commit bcc8dcdd; 2026-12-25 rule-(c) re-measurement on 45d356503 + radv-rdna3-flash-few-rows (RX 7900 XTX RADV Mesa 26.3.3, release build, INFR_TOL_REFCACHE=on): full measure_gpu_tolerance spread on qwen3-0.6b, gpu Int8, ub4..=ub7 + default_ub (ub2/ub3 bit-identical since min_rows = 4), gpu_deep_tolerance_{qwen3,qwen35} at d16384, and attention_prefill_flash_gqa_fold_matches_cpu (q_len = 5 with NaN/Inf Q-padding)"
+evidence = "2026-12-20 bcc8dcdd ABAB pp4 at 16k / 32k: Qwen3-0.6B 511.54 -> 716.34 / 313.94 -> 484.92 t/s (+40.0% / +54.5%); Qwen3-1.7B 524.87 -> 594.01 / 300.97 -> 407.62 t/s (+13.2% / +35.4%); Qwen3-8B 207.34 -> 308.38 / 113.03 -> 251.54 t/s (+48.7% / +122.5%); pp2, pp8 and pp512 routing unaffected (min_rows = 4 changes only rows in 4..8); Float prefill at ub5@d32k kl_max 1.9446e-4 -> 8.7057e-5 and KV-q8 prefill kl_max 0.595 -> 0.240. 2026-12-25 45d356503 + radv-rdna3-flash-few-rows rule-(c) spread on qwen3-0.6b gpu Int8 (INFR_TOL_REFCACHE=on; ub2/ub3 bit-identical since min_rows = 4): d16384 prefill worst row kl_max = 1.3870e-2 (ub4), kl_mean = 8.1222e-4 vs default kl_max = 1.5533e-2 (ub6), kl_mean = 8.0010e-4 (ub7), default_ub bit-identical (kl_max 7.8174e-5 / kl_mean 5.2953e-6); d32768 prefill worst row kl_max = 2.0305e-2 (ub5, bound 4.0e-2), kl_mean = 2.5586e-3 (ub5), cos_min = 0.982251 vs default kl_max = 2.7706e-2 (ub5), kl_mean = 2.7163e-3 (ub5, pre-existing over the 2.4e-3 bound), cos_min = 0.967624, default_ub bit-identical (kl_max 2.6244e-4 / kl_mean 1.5085e-5); every other gated check (logit deviation, top-k cosine, top-1/rank) passed inside bound at every cell; gpu_deep_tolerance_qwen3 (d16384) and gpu_deep_tolerance_qwen35 (d16384) PASS; attention_prefill_flash_gqa_fold_matches_cpu (including q_len = 5 with NaN/Inf Q-padding) PASS (max_err <= 5.71e-5, max KL <= 6.44e-13)"
 
 [[row]]
 id = "amd-proprietary-rdna3-flash-row-own"

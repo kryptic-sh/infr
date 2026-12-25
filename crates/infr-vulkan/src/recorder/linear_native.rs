@@ -801,7 +801,7 @@ impl<'a> Recorder<'a> {
     /// `-DSTREAMED` twin of [`Self::linear_native_id_multi`] (see
     /// `crate::kernels::native_idm_build_spv`). Same BYTE-stride-on-the-pointer convention
     /// as [`Self::linear_native_id_at`]. Routes `rows >= 1` through the subgroup build when
-    /// [`native_id_sg_choice`] selects it (Q6_K/Q5_K/IQ3_S projection band).
+    /// `native_id_sg_choice` selects it (Q6_K/Q5_K/IQ3_S projection band).
     /// [`Self::linear_native_id_multi`] forks here when its weight buffer is arena-allocated
     /// (`w.device_addr()`).
     #[expect(

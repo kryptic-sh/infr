@@ -137,3 +137,87 @@ fn a_refused_model_reference_keeps_its_source() {
         "{err:?}"
     );
 }
+
+#[test]
+fn man_dir_writes_root_and_every_subcommand_page() {
+    use clap::CommandFactory;
+    use std::collections::BTreeSet;
+
+    let parsed = Cli::try_parse_from(["infr", "--man-dir", "out"]).expect("parses --man-dir");
+    assert_eq!(parsed.man_dir, Some(PathBuf::from("out")));
+
+    let scratch = ScratchDir::new("man-dir");
+    let out_dir = scratch.0.join("nested");
+    write_man_pages(&out_dir).expect("write man pages");
+
+    fn collect_pages(cmd: &clap::Command, prefix: &str, out: &mut Vec<String>) {
+        out.push(format!("{prefix}.1"));
+        for sub in cmd.get_subcommands().filter(|s| !s.is_hide_set()) {
+            let next = format!("{prefix}-{}", sub.get_name());
+            collect_pages(sub, &next, out);
+        }
+    }
+
+    let mut root_cmd = Cli::command().disable_help_subcommand(true);
+    root_cmd.build();
+    let mut expected = Vec::new();
+    collect_pages(&root_cmd, root_cmd.get_name(), &mut expected);
+
+    let unique: BTreeSet<&str> = expected.iter().map(String::as_str).collect();
+    assert_eq!(
+        unique.len(),
+        expected.len(),
+        "duplicate man page names in command tree: {expected:?}"
+    );
+
+    let mut actual = BTreeSet::new();
+    for entry in std::fs::read_dir(&out_dir).expect("read man dir") {
+        let path = entry.expect("dir entry").path();
+        let name = path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .expect("utf-8 file name")
+            .to_string();
+        let meta = std::fs::metadata(&path).expect("stat man page");
+        assert!(meta.len() > 0, "man page {name} is empty");
+        actual.insert(name);
+    }
+    let expected_set: BTreeSet<String> = expected.into_iter().collect();
+    assert_eq!(actual, expected_set, "generated man page set");
+
+    let run_man = std::fs::read_to_string(out_dir.join("infr-run.1"))
+        .expect("read infr-run.1")
+        .replace("\\-", "-");
+    assert!(
+        run_man.contains("--max-new"),
+        "infr-run.1 should document --max-new"
+    );
+
+    let root_man = std::fs::read_to_string(out_dir.join("infr.1"))
+        .expect("read infr.1")
+        .replace("\\-", "-");
+    let mut refs = Vec::new();
+    let mut rest = root_man.as_str();
+    while let Some(idx) = rest.find("infr-") {
+        let candidate = &rest[idx..];
+        let end = candidate
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .unwrap_or(candidate.len());
+        let page = &candidate[..end];
+        if candidate[end..].starts_with("(1)") {
+            refs.push(page.to_string());
+        }
+        rest = &candidate[end.max(1)..];
+    }
+    assert!(
+        !refs.is_empty(),
+        "infr.1 should reference at least one infr-<sub>(1) page"
+    );
+    for page in &refs {
+        let filename = format!("{page}.1");
+        assert!(
+            out_dir.join(&filename).is_file(),
+            "infr.1 references {page}(1), but {filename} was not written"
+        );
+    }
+}

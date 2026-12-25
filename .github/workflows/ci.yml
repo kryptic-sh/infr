@@ -94,7 +94,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
       - id: checks
-        uses: kryptic-sh/actions/rust-checks@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+        uses: kryptic-sh/actions/rust-checks@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           rustflags: -D warnings
           cache-on-failure: 'false'
@@ -130,7 +130,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
       - id: checks
-        uses: kryptic-sh/actions/rust-checks@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+        uses: kryptic-sh/actions/rust-checks@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           rustflags: -D warnings
           cache-on-failure: 'false'
@@ -242,7 +242,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/rust-setup@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           cache: false
           rustflags: -D warnings
@@ -329,7 +329,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/rust-setup@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           cache: false
           rustflags: -D warnings
@@ -354,7 +354,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/rust-setup@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           targets: aarch64-apple-darwin
           components: clippy
@@ -396,7 +396,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/rust-setup@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           targets: aarch64-unknown-linux-gnu
           cache: false
@@ -466,7 +466,7 @@ jobs:
       # The `mutations` and `profile` feature clippy runs of the `linux` job are
       # Linux only (the code is the same on every platform), so none here.
       - id: checks
-        uses: kryptic-sh/actions/rust-checks@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+        uses: kryptic-sh/actions/rust-checks@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           rustflags: -D warnings
           cache-on-failure: 'false'
@@ -669,7 +669,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/rust-setup@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           cache: false
           rustflags: -D warnings
@@ -798,7 +798,7 @@ jobs:
       # The shipped binaries are built for each target's BASELINE CPU, which
       # `dist-package` states and verifies (its header says why). The toolchain
       # action's `rustflags` input is the same value for the rest of this job.
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/rust-setup@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           targets: ${{ matrix.target }}
           cache: false
@@ -851,7 +851,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
-      - uses: kryptic-sh/actions/ci-verdict@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/ci-verdict@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           needs: ${{ toJSON(needs) }}
           allow-skipped: linux-arm-check dist
@@ -886,7 +886,7 @@ jobs:
           pattern: infr-*
           merge-multiple: true
           path: dist
-      - name: Completions + man page
+      - name: Completions + man pages
         run: |
           # Archive entries are prefixed ./ (tar -C dist .)
           tar -xzf dist/infr-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.tar.gz ./infr
@@ -894,7 +894,7 @@ jobs:
           for shell in bash zsh fish powershell elvish nushell; do
             ./infr --completions "$shell" > "pkgext/completions/infr.$shell"
           done
-          ./infr --man > pkgext/infr.1
+          mkdir -p pkgext/man && ./infr --man-dir pkgext/man
           tar -C pkgext -czf dist/infr-${GITHUB_REF_NAME}-completions-man.tar.gz .
       - name: Aggregate checksums
         working-directory: dist
@@ -902,7 +902,7 @@ jobs:
       # The body is the curated changelog section: GitHub's generated notes
       # only list merged pull requests, so they miss commits pushed straight
       # to `main`.
-      - uses: kryptic-sh/actions/github-release@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/github-release@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           files: dist/*
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -917,11 +917,11 @@ jobs:
           persist-credentials: false
       # `cargo publish` builds each crate to verify it; infr-vulkan's build script needs glslc.
       - uses: ./.github/actions/install-glslc
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/rust-setup@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           cache: false
           rustflags: -D warnings
-      - uses: kryptic-sh/actions/crates-publish@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/crates-publish@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
           # Explicit order: `infr-metal` carries a versioned `infr-cpu`
@@ -948,7 +948,7 @@ jobs:
           persist-credentials: false
       # Everything that describes the package is in `crates/infr-cli/Cargo.toml`,
       # its `[package.metadata.kryptic]` table included.
-      - uses: kryptic-sh/actions/aur-bin@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/aur-bin@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           package: infr-cli
           ssh-key: ${{ secrets.AUR_SSH_KEY }}
@@ -964,7 +964,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: kryptic-sh/actions/brew-tap@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/brew-tap@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           package: infr-cli
           ssh-key: ${{ secrets.BREW_SSH_KEY }}
@@ -979,7 +979,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: kryptic-sh/actions/scoop-bucket@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      - uses: kryptic-sh/actions/scoop-bucket@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
           package: infr-cli
           ssh-key: ${{ secrets.SCOOP_SSH_KEY }}

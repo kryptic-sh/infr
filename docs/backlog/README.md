@@ -52,7 +52,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [AMD's 26.12.1 driver sums the one-head `attn_decode` differently](attn-decode-identity-amd.md)
 - [Keeping more activation memory may speed up prefill under WDDM](activation-retain-wddm.md)
 - [Fuse the int8 activation quantize into its producer](int8-quantize-fusion.md)
-- [One man page per subcommand](man-page-per-subcommand.md)
 - [Read the WDDM video-memory budget from DXGI](wddm-video-memory-budget.md)
 
 ## Tolerance and accuracy

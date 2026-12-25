@@ -8,7 +8,7 @@ use infr_core::emulate::order::{Int8Order, Lanes, ReduceOrder, Term};
 
 /// Whether `matmul_native_off` takes the wide BN=256 warp tile instead of narrow BN=128,
 /// governed by `gemm_warp.wide_min_grid` (default 128).
-pub(super) fn gemm_warp_use_wide_off(t: &crate::tuning::Tuning, m: usize, n: usize) -> bool {
+pub fn gemm_warp_use_wide_off(t: &crate::tuning::Tuning, m: usize, n: usize) -> bool {
     let wide_grid = m.div_ceil(64) * (n / 256).max(1);
     n.is_multiple_of(256) && wide_grid >= t.gemm_warp_wide_min_grid
 }

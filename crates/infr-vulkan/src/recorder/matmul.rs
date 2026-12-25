@@ -3,6 +3,15 @@
 
 use super::*;
 
+/// The dense-GEMM dispatch name for `base`: its `_res` residual-epilogue twin when the fused
+/// `Linear+Add` epilogue is in use.
+fn gemm_res_name<'a>(base: &'a str, residual: Option<&dyn Buffer>) -> std::borrow::Cow<'a, str> {
+    match residual {
+        Some(_) => std::borrow::Cow::Owned(format!("{base}_res")),
+        None => std::borrow::Cow::Borrowed(base),
+    }
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
     /// Prefill projection GEMM: `c[m,n] = a[m,k] · Wᵀ` on the matrix cores (coopmat). `a` is f32;
@@ -109,6 +118,45 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
+        self.matmul_native_off_impl(dtype, a, w_addr, w_base, c, None, m, k, n);
+    }
+
+    /// [`Self::matmul_native_off`] with the fused `Linear+Add` residual epilogue (`-DUSE_RES`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn matmul_native_off_res(
+        &self,
+        dtype: infr_core::DType,
+        a: &dyn Buffer,
+        w_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        residual: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        self.matmul_native_off_impl(dtype, a, w_addr, w_base, c, Some(residual), m, k, n);
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    fn matmul_native_off_impl(
+        &self,
+        dtype: infr_core::DType,
+        a: &dyn Buffer,
+        w_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
         // Large-warptile variant (8-warp BM=64×BN=256): 4× the math per staged A-row / decoded
         // W-column vs the 64×64 tile, and the extra warps hide the dequant latency. Needs k%32;
         // only the hot formats are compiled — everything else stays on the 64×64 kernel.
@@ -161,15 +209,17 @@ impl<'a> Recorder<'a> {
             (Some(_), infr_core::DType::Q8_0) => "native_gemm_warp_q8_0_n128",
             _ => crate::linear::native_gemm_kernel_name(dtype),
         };
-        let name =
+        let base_name =
             crate::kernels::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
-        self.label_gemm(name, m, k, n);
+        let name = gemm_res_name(base_name, residual);
+        self.label_gemm(&name, m, k, n);
         // The weight is read by its 64-bit address (`w_addr`): the SAME tile the name pick chose,
         // arena base appended to the push, `a` bound as the binding-1 filler (the kernel reads the
         // weight by address, never an SSBO — the arena is NEVER bound as a descriptor).
-        let (kname, kspv) = crate::kernels::native_gemm_spv(name);
+        let (kname, kspv) = crate::kernels::native_gemm_spv(&name);
         let push_size: u32 = 24;
-        let kern = self.be.kernel_sg(kname, kspv, 3, push_size, 32);
+        let nbufs = if residual.is_some() { 4 } else { 3 };
+        let kern = self.be.kernel_sg(kname, kspv, nbufs, push_size, 32);
         let groups_n = match warp {
             Some(bn) => n / bn,
             None => n / 64,
@@ -184,13 +234,12 @@ impl<'a> Recorder<'a> {
         let groups = (m.div_ceil(64) * groups_n) as u32;
         self.tag_gemm(crate::work::Family::Matrix, m, k, n);
         self.math(om::f16_operand(dtype));
-        self.dispatch(
-            kern,
-            &[Self::vkb(a), Self::vkb(a), Self::vkb(c)],
-            1,
-            &push[..push_size as usize],
-            groups,
-        );
+        let mut bufs = vec![Self::vkb(a), Self::vkb(a)];
+        if let Some(r) = residual {
+            bufs.push(Self::vkb(r));
+        }
+        bufs.push(Self::vkb(c));
+        self.dispatch(kern, &bufs, 1, &push[..push_size as usize], groups);
     }
 
     /// 8x8x16-fragment coopmat warptile GEMM (`_cm8` builds — Intel Arc/ANV XMX). One fixed tile:
@@ -215,10 +264,53 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        let (name, spv) =
-            crate::kernels::native_gemm_warp_cm8_build_spv(dtype).expect("cm8 GEMM spv");
+        self.matmul_native_cm8_impl(dtype, a, w, w_base, c, None, m, k, n);
+    }
+
+    /// [`Self::matmul_native_cm8`] with the fused `Linear+Add` residual epilogue (`-DUSE_RES`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn matmul_native_cm8_res(
+        &self,
+        dtype: infr_core::DType,
+        a: &dyn Buffer,
+        w: &dyn Buffer,
+        w_base: usize,
+        c: &dyn Buffer,
+        residual: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        self.matmul_native_cm8_impl(dtype, a, w, w_base, c, Some(residual), m, k, n);
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    fn matmul_native_cm8_impl(
+        &self,
+        dtype: infr_core::DType,
+        a: &dyn Buffer,
+        w: &dyn Buffer,
+        w_base: usize,
+        c: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        let (name, spv) = match residual.is_some() {
+            false => crate::kernels::native_gemm_warp_cm8_build_spv(dtype),
+            true => crate::kernels::native_gemm_warp_cm8_res_build_spv(dtype),
+        }
+        .expect("cm8 GEMM spv");
         self.label_gemm(name, m, k, n);
-        let kern = self.be.kernel_sg(name, spv, 3, 16, 16);
+        let nbufs = if residual.is_some() { 4 } else { 3 };
+        let kern = self.be.kernel_sg(name, spv, nbufs, 16, 16);
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
@@ -230,13 +322,12 @@ impl<'a> Recorder<'a> {
         let groups = (m.div_ceil(32) * (n / 128)) as u32;
         self.tag_gemm(crate::work::Family::Matrix, m, k, n);
         self.math(om::f16_operand(dtype));
-        self.dispatch(
-            kern,
-            &[Self::vkb(a), Self::vkb(w), Self::vkb(c)],
-            1,
-            &push,
-            groups,
-        );
+        let mut bufs = vec![Self::vkb(a), Self::vkb(w)];
+        if let Some(r) = residual {
+            bufs.push(Self::vkb(r));
+        }
+        bufs.push(Self::vkb(c));
+        self.dispatch(kern, &bufs, 1, &push, groups);
     }
 
     /// [`matmul_native_off`](Self::matmul_native_off) with A already converted to f16 (padded to
@@ -258,6 +349,45 @@ impl<'a> Recorder<'a> {
         w_addr: u64,
         w_base: usize,
         c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        self.matmul_native_f16a_impl(dtype, a16, w_addr, w_base, c, None, m, k, n);
+    }
+
+    /// [`Self::matmul_native_f16a`] with the fused `Linear+Add` residual epilogue (`-DUSE_RES`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn matmul_native_f16a_res(
+        &self,
+        dtype: infr_core::DType,
+        a16: &dyn Buffer,
+        w_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        residual: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        self.matmul_native_f16a_impl(dtype, a16, w_addr, w_base, c, Some(residual), m, k, n);
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    fn matmul_native_f16a_impl(
+        &self,
+        dtype: infr_core::DType,
+        a16: &dyn Buffer,
+        w_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
         m: usize,
         k: usize,
         n: usize,
@@ -309,14 +439,16 @@ impl<'a> Recorder<'a> {
                 64,
             )
         };
-        let name =
+        let base_name =
             crate::kernels::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
-        self.label_gemm(name, m, k, n);
+        let name = gemm_res_name(base_name, residual);
+        self.label_gemm(&name, m, k, n);
         // Weight read by its 64-bit address (`w_addr`): the picked A_GLOBAL tile, arena base
         // appended to the push, `a16` doubles as the binding-1 filler.
-        let (kname, kspv) = crate::kernels::native_gemm_spv(name);
+        let (kname, kspv) = crate::kernels::native_gemm_spv(&name);
         let push_size: u32 = 24;
-        let kern = self.be.kernel_sg(kname, kspv, 3, push_size, 32);
+        let nbufs = if residual.is_some() { 4 } else { 3 };
+        let kern = self.be.kernel_sg(kname, kspv, nbufs, push_size, 32);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
@@ -327,13 +459,12 @@ impl<'a> Recorder<'a> {
         let groups = (m.div_ceil(bm) * (n / bn)) as u32;
         self.tag_gemm(crate::work::Family::Matrix, m, k, n);
         self.math(om::f16_operand(dtype));
-        self.dispatch(
-            kern,
-            &[Self::vkb(a16), Self::vkb(a16), Self::vkb(c)],
-            1,
-            &push[..push_size as usize],
-            groups,
-        );
+        let mut bufs = vec![Self::vkb(a16), Self::vkb(a16)];
+        if let Some(r) = residual {
+            bufs.push(Self::vkb(r));
+        }
+        bufs.push(Self::vkb(c));
+        self.dispatch(kern, &bufs, 1, &push[..push_size as usize], groups);
     }
 
     /// [`matmul_native_f16a`](Self::matmul_native_f16a) with f32 activations read directly — no
@@ -354,6 +485,45 @@ impl<'a> Recorder<'a> {
         w_addr: u64,
         w_base: usize,
         c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        self.matmul_native_f32a_impl(dtype, a, w_addr, w_base, c, None, m, k, n);
+    }
+
+    /// [`Self::matmul_native_f32a`] with the fused `Linear+Add` residual epilogue (`-DUSE_RES`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn matmul_native_f32a_res(
+        &self,
+        dtype: infr_core::DType,
+        a: &dyn Buffer,
+        w_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        residual: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        self.matmul_native_f32a_impl(dtype, a, w_addr, w_base, c, Some(residual), m, k, n);
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    fn matmul_native_f32a_impl(
+        &self,
+        dtype: infr_core::DType,
+        a: &dyn Buffer,
+        w_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
         m: usize,
         k: usize,
         n: usize,
@@ -382,12 +552,14 @@ impl<'a> Recorder<'a> {
                 64,
             )
         };
-        let name =
+        let base_name =
             crate::kernels::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
-        self.label_gemm(name, m, k, n);
-        let (kname, kspv) = crate::kernels::native_gemm_spv(name);
+        let name = gemm_res_name(base_name, residual);
+        self.label_gemm(&name, m, k, n);
+        let (kname, kspv) = crate::kernels::native_gemm_spv(&name);
         let push_size: u32 = 24;
-        let kern = self.be.kernel_sg(kname, kspv, 3, push_size, 32);
+        let nbufs = if residual.is_some() { 4 } else { 3 };
+        let kern = self.be.kernel_sg(kname, kspv, nbufs, push_size, 32);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
@@ -398,15 +570,12 @@ impl<'a> Recorder<'a> {
         let groups = (m.div_ceil(bm) * (n / 128)) as u32;
         self.tag_gemm(crate::work::Family::Matrix, m, k, n);
         self.math(om::f16_operand(dtype));
-        self.dispatch(
-            kern,
-            // Binding 0 is the f32 activation buffer; binding 1 filler bound to a (inert, the
-            // weight is read by device address); binding 2 is the output.
-            &[Self::vkb(a), Self::vkb(a), Self::vkb(c)],
-            1,
-            &push[..push_size as usize],
-            groups,
-        );
+        let mut bufs = vec![Self::vkb(a), Self::vkb(a)];
+        if let Some(r) = residual {
+            bufs.push(Self::vkb(r));
+        }
+        bufs.push(Self::vkb(c));
+        self.dispatch(kern, &bufs, 1, &push[..push_size as usize], groups);
     }
 
     /// SPLIT-K narrow-warptile GEMM: `splits` k-partials into `partials` ([splits, mpad, n] f32),

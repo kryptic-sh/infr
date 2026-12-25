@@ -72,7 +72,12 @@ layout(push_constant) uniform PC {
 layout(binding = 0) readonly buffer QA { uvec4 qa4[]; };       // [m, k] int8, 16 per uvec4
 layout(binding = 1) readonly buffer DA { float16_t dact[]; };  // [m, k/32]
 layout(binding = 2) readonly buffer SA { float16_t sact[]; };  // [m, k/32]
+#ifdef USE_RES
+layout(binding = 3) readonly buffer RES { float res[]; };      // [m, n] fused residual
+layout(binding = 4) writeonly buffer CB { float c[]; };        // [m, n]
+#else
 layout(binding = 3) writeonly buffer CB { float c[]; };        // [m, n]
+#endif
 
 #include "kq_stage.glsl"
 
@@ -202,7 +207,11 @@ void main() {
             [[unroll]] for (uint e = 0u; e < 8u; e++) {
                 uint tr = FRAG_ROW_AT(t0 + wt0 + r * FRAG, e, rhalf);
                 if (tr < pc.m) {
+#ifdef USE_RES
+                    c[tr * pc.n + oc] = res[tr * pc.n + oc] + sums[s + e];
+#else
                     c[tr * pc.n + oc] = sums[s + e];
+#endif
                 }
             }
         }

@@ -104,14 +104,15 @@ use stamps::intern_label;
 
 #[cfg(test)]
 use choose::gemm_proj_warp;
+pub use choose::gemm_warp_use_wide_off;
 #[cfg(test)]
 pub use choose::mmv_mrow_order;
 pub use choose::{
     MmvO4, kq_fma_gemv_rows, mmv_mrow_declared, mmv_mrow_fuseq_variant, mmv_mrow_variant,
 };
 use choose::{
-    f32_mo_tpo_log2, gemm_proj_kernel, gemm_warp_tile_choice, gemm_warp_use_wide_off, kq_warp_math,
-    native_id_sg_choice, native_rm_choice, native_sg_choice,
+    f32_mo_tpo_log2, gemm_proj_kernel, gemm_warp_tile_choice, kq_warp_math, native_id_sg_choice,
+    native_rm_choice, native_sg_choice,
 };
 pub use choose_expert::moe_mmq_hi_ok;
 use choose_expert::{moe_mmq_desc, moe_mmq_tile_choice};

@@ -128,9 +128,71 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        let (name, spv) =
-            crate::kernels::native_gemm_i8cm_kq_spv(dtype, tile, self.be.i8cm_build_layout())
-                .unwrap_or_else(|| panic!("matmul_i8cm_kq: no int8 coopmat build for {dtype:?}"));
+        self.matmul_i8cm_kq_impl(
+            dtype, tile, qa, dact, sact, w_addr, w_base, c, None, m, k, n,
+        );
+    }
+
+    /// [`Self::matmul_i8cm_kq`] with the fused `Linear+Add` residual epilogue (`-DUSE_RES`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub(crate) fn matmul_i8cm_kq_res(
+        &self,
+        dtype: infr_core::DType,
+        tile: crate::kernels::I8cmTile,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        w_addr: u64,
+        w_base: usize,
+        residual: &dyn Buffer,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        self.matmul_i8cm_kq_impl(
+            dtype,
+            tile,
+            qa,
+            dact,
+            sact,
+            w_addr,
+            w_base,
+            c,
+            Some(residual),
+            m,
+            k,
+            n,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    fn matmul_i8cm_kq_impl(
+        &self,
+        dtype: infr_core::DType,
+        tile: crate::kernels::I8cmTile,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        w_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        let (name, spv) = match (residual.is_some(), self.be.i8cm_build_layout()) {
+            (false, layout) => crate::kernels::native_gemm_i8cm_kq_spv(dtype, tile, layout),
+            (true, layout) => crate::kernels::native_gemm_i8cm_kq_res_spv(dtype, tile, layout),
+        }
+        .unwrap_or_else(|| panic!("matmul_i8cm_kq: no int8 coopmat build for {dtype:?}"));
         let block_align = match dtype {
             infr_core::DType::Q8_0
             | infr_core::DType::Q4_0
@@ -155,7 +217,8 @@ impl<'a> Recorder<'a> {
             crate::kernels::I8cmTile::L => crate::I8cmKqEvent::LargeTile,
             crate::kernels::I8cmTile::M => crate::I8cmKqEvent::MediumTile,
         });
-        let kern = self.be.kernel_sg(name, spv, 4, 24, 32);
+        let nbufs = if residual.is_some() { 5 } else { 4 };
+        let kern = self.be.kernel_sg(name, spv, nbufs, 24, 32);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
@@ -166,18 +229,12 @@ impl<'a> Recorder<'a> {
         let groups = (m.div_ceil(tile.tokens()) * (n / tile.rows())) as u32;
         self.tag_gemm(crate::work::Family::Matrix, m, k, n);
         self.math(om::int8(Q8_PLAIN));
-        self.dispatch(
-            kern,
-            &[
-                Self::vkb(qa),
-                Self::vkb(dact),
-                Self::vkb(sact),
-                Self::vkb(c),
-            ],
-            1,
-            &push,
-            groups,
-        );
+        let mut bufs = vec![Self::vkb(qa), Self::vkb(dact), Self::vkb(sact)];
+        if let Some(r) = residual {
+            bufs.push(Self::vkb(r));
+        }
+        bufs.push(Self::vkb(c));
+        self.dispatch(kern, &bufs, 1, &push, groups);
     }
 
     /// int8 cooperative-matrix (WMMA) prefill GEMM for Q8_0 weights — MEASUREMENT kernel, gated by

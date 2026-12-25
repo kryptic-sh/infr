@@ -78,11 +78,24 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
             // reading its accumulator elements through the gfx12 (RDNA4) fragment layout instead
             // of the RDNA3 one. The layout is the hardware's, so the backend picks the build the
             // init-time probe recognised (`caps::I8cmLayout`); the define only swaps the
-            // `FRAG_ROW` macro, so the default build stays byte-identical.
+            // `FRAG_ROW` macro, so the default build stays byte-identical. Every residual twin
+            // added below is cloned too (`<stem>_res` -> `<stem>_res_gfx12`).
+            if src_stem == "native_gemm_i8cm_kq" && !base.2.iter().any(|d| d == "-DUSE_RES") {
+                let mut res = base.2.clone();
+                res.push("-DUSE_RES".to_string());
+                out.push((family, (base.0.clone(), format!("{}_res", base.1), res)));
+            }
             if matches!(src_stem, "native_gemm_i8cm_q8_0" | "native_gemm_i8cm_kq") {
-                let mut gfx12 = base.2.clone();
-                gfx12.push("-DI8CM_GFX12".to_string());
-                out.push((family, (base.0.clone(), format!("{}_gfx12", base.1), gfx12)));
+                let twins: Vec<_> = out
+                    .iter()
+                    .filter(|(_, (_, dst, _))| !dst.ends_with("_gfx12"))
+                    .map(|(family, (src, dst, defines))| {
+                        let mut gfx12 = defines.clone();
+                        gfx12.push("-DI8CM_GFX12".to_string());
+                        (*family, (src.clone(), format!("{dst}_gfx12"), gfx12))
+                    })
+                    .collect();
+                out.extend(twins);
             }
             // Fresh-accumulator twin of the coopmat f16 GEMMs float and K-quant weights take
             // (`-DFRESH_ACC`, suffix `_fa`, picked by `gemm.coopmat_fresh_acc` through
@@ -111,6 +124,27 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
                 let mut fa = base.2.clone();
                 fa.push("-DFRESH_ACC".to_string());
                 out.push((family, (base.0.clone(), format!("{}_fa", base.1), fa)));
+            }
+            // Residual-epilogue twin (`-DUSE_RES`) of every non-split-K `native_gemm_warp` build
+            // that has none yet: both the base tile and its `_fa` twin (when present) get a `_res`
+            // sibling, and `_cm8`/`_bf16cm` builds keep their resident-only handling. The fused
+            // Linear+Add prefill route selects it through `native_gemm_routed_name` + `_res`.
+            if src_stem == "native_gemm_warp" {
+                let twins: Vec<_> = out
+                    .iter()
+                    .filter_map(|(family, (src, dst, defines))| {
+                        if defines
+                            .iter()
+                            .any(|d| d == "-DUSE_RES" || d == "-DSPLIT_K" || d == "-DBF16CM")
+                        {
+                            return None;
+                        }
+                        let mut res_defines = defines.clone();
+                        res_defines.push("-DUSE_RES".to_string());
+                        Some((*family, (src.clone(), format!("{dst}_res"), res_defines)))
+                    })
+                    .collect();
+                out.extend(twins);
             }
             if SG16_SOURCES.contains(&src_stem) {
                 let mut sg_defines = base.2.clone();

@@ -110,6 +110,7 @@ pub(in crate::adapter) fn linear(
                 rec,
                 dt,
                 w_addr,
+                wbuf: wsub.is_none().then_some(w),
                 x: *x,
                 xb,
                 rr,
@@ -219,6 +220,7 @@ struct FusedAddGemv<'a, 'r> {
     rec: &'a Recorder<'r>,
     dt: infr_core::DType,
     w_addr: u64,
+    wbuf: Option<&'a dyn Buffer>,
     x: TensorId,
     xb: &'a dyn Buffer,
     rr: &'a dyn Buffer,
@@ -261,6 +263,7 @@ fn fused_add_gemv_record(
         rec,
         dt,
         w_addr,
+        wbuf,
         x,
         xb,
         rr,
@@ -332,8 +335,8 @@ fn fused_add_gemv_record(
                 }
             }
             return fused_prefill_gemm(
-                be_, graph, rec, dt, w_addr, x, xb, rr, yf, final_dst, m, in_f, out_f, memo_prev,
-                pool, transient, mmv_memo,
+                be_, graph, rec, dt, w_addr, wbuf, x, xb, rr, yf, final_dst, m, in_f, out_f,
+                memo_prev, pool, transient, mmv_memo,
             );
         }
         if dt == infr_core::DType::F16 {
@@ -351,8 +354,8 @@ fn fused_add_gemv_record(
                 return Ok(false);
             }
             return fused_prefill_gemm(
-                be_, graph, rec, dt, w_addr, x, xb, rr, yf, final_dst, m, in_f, out_f, memo_prev,
-                pool, transient, mmv_memo,
+                be_, graph, rec, dt, w_addr, wbuf, x, xb, rr, yf, final_dst, m, in_f, out_f,
+                memo_prev, pool, transient, mmv_memo,
             );
         }
         return Ok(false);
@@ -535,6 +538,7 @@ fn fused_prefill_gemm(
     rec: &Recorder<'_>,
     dt: infr_core::DType,
     w_addr: u64,
+    wbuf: Option<&dyn Buffer>,
     x: TensorId,
     xb: &dyn Buffer,
     rr: &dyn Buffer,
@@ -612,12 +616,32 @@ fn fused_prefill_gemm(
     let coopmat_gemm =
         gemm_ok && route_caps.is_none() && be_.caps().f16_coopmat() && native_dense_supported(dt);
     let cm8_ok = gemm_ok
+        && wbuf.is_some()
         && be_.caps().f16_coopmat_8x8()
         && out_f.is_multiple_of(128)
         && in_f.is_multiple_of(64)
         && crate::kernels::native_gemm_warp_cm8_build_spv(dt).is_some();
     if coopmat_gemm || cm8_ok {
-        return Ok(false);
+        let call = LinearCall {
+            be_,
+            graph,
+            dt,
+            w: QuantWeight {
+                addr: w_addr,
+                buffer: wbuf,
+            },
+            w_off: 0,
+            x: &x,
+            xb,
+            y: yf,
+            dst: &final_dst,
+            m,
+            in_f,
+            out_f,
+            rec,
+            memo_prev,
+        };
+        return coopmat_gemm_fused(call, cm8_ok, rr, pool, transient, mmv_memo);
     }
     if let Some(kind) = nc_gemm_choice(nc_tier, graph, dt, gemm_ok, m, in_f, out_f, 0) {
         let call = LinearCall {

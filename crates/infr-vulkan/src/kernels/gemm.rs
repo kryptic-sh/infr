@@ -378,6 +378,68 @@ pub fn native_gemm_i8cm_kq_spv(
     })
 }
 
+/// Residual-epilogue (`-DUSE_RES`) twin of [`native_gemm_i8cm_kq_spv`]: the same int8 coopmat
+/// K-quant GEMM reading the fused `Linear+Add` residual and adding it in the epilogue.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_gemm_i8cm_kq_res_spv(
+    dtype: infr_core::DType,
+    tile: I8cmTile,
+    layout: I8cmLayout,
+) -> Option<(&'static str, &'static [u32])> {
+    macro_rules! spv_res {
+        ($name:literal) => {{
+            match layout {
+                I8cmLayout::Rdna3Interleaved => {
+                    const NAME: &str = concat!($name, "_res");
+                    const BYTES: &[u8] =
+                        include_bytes!(concat!(env!("OUT_DIR"), "/", $name, "_res.spv"));
+                    static S: OnceLock<Vec<u32>> = OnceLock::new();
+                    (NAME, S.get_or_init(|| spv_words(BYTES)).as_slice())
+                }
+                I8cmLayout::Gfx12Blocked => {
+                    const NAME: &str = concat!($name, "_res_gfx12");
+                    const BYTES: &[u8] =
+                        include_bytes!(concat!(env!("OUT_DIR"), "/", $name, "_res_gfx12.spv"));
+                    static S: OnceLock<Vec<u32>> = OnceLock::new();
+                    (NAME, S.get_or_init(|| spv_words(BYTES)).as_slice())
+                }
+            }
+        }};
+    }
+    use infr_core::DType::*;
+    Some(match (dtype, tile) {
+        (Q4K, I8cmTile::L) => spv_res!("native_gemm_i8cm_q4k_l"),
+        (Q4K, I8cmTile::M) => spv_res!("native_gemm_i8cm_q4k_m"),
+        (Q5K, I8cmTile::L) => spv_res!("native_gemm_i8cm_q5k_l"),
+        (Q5K, I8cmTile::M) => spv_res!("native_gemm_i8cm_q5k_m"),
+        (Q6K, I8cmTile::L) => spv_res!("native_gemm_i8cm_q6k_l"),
+        (Q6K, I8cmTile::M) => spv_res!("native_gemm_i8cm_q6k_m"),
+        (Q3K, I8cmTile::L) => spv_res!("native_gemm_i8cm_q3k_l"),
+        (Q3K, I8cmTile::M) => spv_res!("native_gemm_i8cm_q3k_m"),
+        (Q2K, I8cmTile::L) => spv_res!("native_gemm_i8cm_q2k_l"),
+        (Q2K, I8cmTile::M) => spv_res!("native_gemm_i8cm_q2k_m"),
+        (Q2_0, I8cmTile::L) => spv_res!("native_gemm_i8cm_q2_0_l"),
+        (Q2_0, I8cmTile::M) => spv_res!("native_gemm_i8cm_q2_0_m"),
+        (Pq2_0, I8cmTile::L) => spv_res!("native_gemm_i8cm_pq2_0_l"),
+        (Pq2_0, I8cmTile::M) => spv_res!("native_gemm_i8cm_pq2_0_m"),
+        (Q8_0, I8cmTile::L) => spv_res!("native_gemm_i8cm_q8_0_l"),
+        (Q8_0, I8cmTile::M) => spv_res!("native_gemm_i8cm_q8_0_m"),
+        (Q4_0, I8cmTile::L) => spv_res!("native_gemm_i8cm_q4_0_l"),
+        (Q4_0, I8cmTile::M) => spv_res!("native_gemm_i8cm_q4_0_m"),
+        (Q4_1, I8cmTile::L) => spv_res!("native_gemm_i8cm_q4_1_l"),
+        (Q4_1, I8cmTile::M) => spv_res!("native_gemm_i8cm_q4_1_m"),
+        (Q5_0, I8cmTile::L) => spv_res!("native_gemm_i8cm_q5_0_l"),
+        (Q5_0, I8cmTile::M) => spv_res!("native_gemm_i8cm_q5_0_m"),
+        (Q5_1, I8cmTile::L) => spv_res!("native_gemm_i8cm_q5_1_l"),
+        (Q5_1, I8cmTile::M) => spv_res!("native_gemm_i8cm_q5_1_m"),
+        (Iq4Nl, I8cmTile::L) => spv_res!("native_gemm_i8cm_iq4_nl_l"),
+        (Iq4Nl, I8cmTile::M) => spv_res!("native_gemm_i8cm_iq4_nl_m"),
+        (Iq4Xs, I8cmTile::L) => spv_res!("native_gemm_i8cm_iq4_xs_l"),
+        (Iq4Xs, I8cmTile::M) => spv_res!("native_gemm_i8cm_iq4_xs_m"),
+        _ => return None,
+    })
+}
+
 /// Workgroup and thread tile of the packed-int8-dot K-quant prefill GEMM
 /// (`native_gemm_dp4a_kq.comp`). The extents MIRROR the `-DTILE_*` defines of its builds in
 /// `build/shaders/gemm.rs`; `dp4a_kq_tile_matches_build` fails if they drift.
@@ -671,6 +733,33 @@ pub fn native_gemm_warp_cm8_build_spv(
         Q4K => v!("native_gemm_warp_q4k_cm8"),
         Q6K => v!("native_gemm_warp_q6k_cm8"),
         Q8_0 => v!("native_gemm_warp_q8_0_cm8"),
+        _ => return None,
+    })
+}
+
+/// Residual-epilogue (`-DUSE_RES`) twin of [`native_gemm_warp_cm8_build_spv`]: the same
+/// resident-only `_cm8` warptile reading the fused `Linear+Add` residual and adding it to `c`.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_gemm_warp_cm8_res_build_spv(
+    dtype: infr_core::DType,
+) -> Option<(&'static str, &'static [u32])> {
+    use infr_core::DType::*;
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            (
+                $name,
+                S.get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice(),
+            )
+        }};
+    }
+    Some(match dtype {
+        Q4K => v!("native_gemm_warp_q4k_cm8_res"),
+        Q6K => v!("native_gemm_warp_q6k_cm8_res"),
+        Q8_0 => v!("native_gemm_warp_q8_0_cm8_res"),
         _ => return None,
     })
 }

@@ -155,6 +155,9 @@ layout(push_constant) uniform PC { uint m; uint n; uint k; uint w_base; uint are
 layout(push_constant) uniform PC { uint m; uint n; uint k; uint w_base; } pc;
 #endif
 #endif
+#if defined(USE_RES) && defined(SPLIT_K)
+#error "USE_RES is built for the non-split-K coopmat GEMM only"
+#endif
 #ifdef A_DIRECT
 // A read directly as f32 from the caller's activation buffer (no separate store_f16 pass):
 // staged to As with an f32→f16 cast, then coopMatLoad from As. Saves one dispatch + barrier
@@ -171,7 +174,12 @@ layout(binding = 0) readonly buffer ABuf { float a[]; };   // [M, K] f32 activat
 #ifndef STREAMED
 layout(binding = 1) readonly buffer WBuf { uint nw[]; };   // weights: raw GGUF blocks (native)
 #endif
+#ifdef USE_RES
+layout(binding = 2) readonly buffer RES { float res[]; };  // [m, n] fused residual
+layout(binding = 3) buffer CBuf { float c[]; };            // [Mpad, n], read back for the epilogue
+#else
 layout(binding = 2) writeonly buffer CBuf { float c[]; };
+#endif
 
 #if !defined(A_GLOBAL) || defined(A_DIRECT)
 shared CMTYPE As[BM * SAK];
@@ -298,4 +306,20 @@ void main() {
 #endif
         }
     }
+#ifdef USE_RES
+    // The residual epilogue reads back the tile just stored, so it covers rows past `m` without
+    // touching the caller's `[m, n]` residual buffer, and works for every tile/fragment shape.
+    // `coopMatStore` is a subgroup op writing the storage buffer: `memoryBarrierBuffer` releases
+    // those writes at workgroup scope, and `barrier()` orders all threads ahead of the elementwise
+    // readback (`barrier()` alone only syncs shared memory, not storage buffers).
+    memoryBarrierBuffer();
+    barrier();
+    uint rows_left = pc.m > wgRow ? min(BM, pc.m - wgRow) : 0u;
+    for (uint idx = li; idx < rows_left * BN; idx += THREADS) {
+        uint r = idx / BN;
+        uint col = idx % BN;
+        uint off = (wgRow + r) * pc.n + (wgCol + col);
+        c[off] = res[off] + c[off];
+    }
+#endif
 }

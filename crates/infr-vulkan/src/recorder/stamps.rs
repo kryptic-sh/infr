@@ -85,7 +85,7 @@ impl<'a> Recorder<'a> {
     /// Shape-itemize the next GEMM-class dispatch (`kernel:mM:kxn` under INFR_PROF_OP_SHAPES —
     /// same rationale as [`label_gemv`](Self::label_gemv)). Profiling-only; zero work when
     /// `op_shapes` is off.
-    pub(super) fn label_gemm(&self, kernel: &'static str, m: usize, k: usize, n: usize) {
+    pub(super) fn label_gemm(&self, kernel: &str, m: usize, k: usize, n: usize) {
         if self.op_shapes && self.next_label.get().is_none() {
             let s = intern_label(format!("{kernel}:m{m}:{k}x{n}"));
             self.next_label.set(Some(s));

@@ -3,6 +3,7 @@
 //! chunks of it, and `step` feeds one token.
 use super::build::BuildCx;
 use super::prefill::{PrefillCtx, batched_prefill};
+use super::setup::DevicePenalties;
 use super::{GatedPlan, PrefillTap, SessionBufs, resident_after_gen};
 use crate::seam::TokenEmbd;
 use crate::seam::routing::{RouteAsk, RouteBufs, RouteTap};
@@ -63,6 +64,7 @@ pub(super) struct Drive<'a, 'r, F> {
     pub(super) sampler: crate::sampling::Sampler,
     pub(super) rng: u64,
     pub(super) penalties: Option<crate::sampling::Penalties>,
+    pub(super) gpu_penalties: Option<DevicePenalties>,
     pub(super) decode_feed: Option<&'a [u32]>,
     pub(super) logprobs: Option<usize>,
     pub(super) gpu_argmax: bool,
@@ -87,12 +89,17 @@ struct DecodeCx<'a, 'b> {
     /// The id a step is fed.
     dec_ids_buf: &'a dyn Buffer,
     u_buf: &'a dyn Buffer,
+    /// Device penalty history buffer (`[hist_cap]` u32) and scratch (`[vocab]` u32) when
+    /// penalties run on the device (`Op::Penalties`).
+    pen_hist_buf: Option<&'a dyn Buffer>,
+    pen_state_buf: Option<&'a dyn Buffer>,
     /// The id a step samples on the device.
     id_out: &'a dyn Buffer,
     dec_route: &'a Option<RouteBufs>,
     gpu_embed: bool,
     gpu_argmax: bool,
     gpu_sample: bool,
+    gpu_penalties: bool,
     hash_ids: bool,
     ne: usize,
     embed_scale: f32,
@@ -127,6 +134,9 @@ struct DecodeState<'a> {
     /// Positions monotonically increase and are consumed before their slot wraps (mod 64), so no
     /// read ever observes a stale draw from 64 tokens ago within the active window.
     u_ring_host: [f32; 64],
+    /// Host-side mirror of `pen_hist_buf` when penalties run on the device: `seed_len` trailing
+    /// prompt tokens followed by every generated token committed so far.
+    hist_host: Vec<u32>,
     written_end: &'a mut usize,
     /// Highest absolute position whose KV row was actually WRITTEN by a kept token this call —
     /// the single source of truth for the teardown's `cached` (see `resident_after_gen`). Seeded
@@ -197,6 +207,7 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
         sampler,
         rng,
         penalties,
+        gpu_penalties,
         decode_feed,
         logprobs,
         gpu_argmax,
@@ -205,7 +216,28 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
     } = cx;
     let SessionBufs { host_logits, .. } = bufs;
     // ── drive ───────────────────────────────────────────────────────────────────────
-    let (tok_id_buf, dec_ids_buf, u_buf) = alloc_step_io(be, req)?;
+    let (tok_id_buf, dec_ids_buf, u_buf, pen_bufs) =
+        alloc_step_io(be, req, gpu_penalties, c.vocab)?;
+    let (pen_hist_buf, pen_state_buf) = match &pen_bufs {
+        Some((h, s)) => (Some(h.as_ref()), Some(s.as_ref())),
+        None => (None, None),
+    };
+    let hist_host = if let Some(dp) = gpu_penalties {
+        let seed_len = dp.seed_len as usize;
+        let mut h = Vec::with_capacity(dp.hist_cap);
+        if seed_len > 0 {
+            h.extend_from_slice(&prompt[prompt.len() - seed_len..]);
+            let _gp = req.and_then(|r| r.gate_pass());
+            be.upload(
+                pen_hist_buf.expect("gpu_penalties implies pen_hist_buf"),
+                bytemuck::cast_slice(&h),
+            )
+            .map_err(|e| anyhow!("{e}"))?;
+        }
+        h
+    } else {
+        Vec::new()
+    };
     // Chained decode: when the graph both GATHERS from an id input and SAMPLES an id output,
     // bind them to the SAME buffer — within one iteration the gather reads before the sampler
     // writes, and across chained iterations the sampler's id feeds the next gather directly
@@ -308,11 +340,14 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
         bufs,
         dec_ids_buf: dec_ids_buf.as_ref(),
         u_buf: u_buf.as_ref(),
+        pen_hist_buf,
+        pen_state_buf,
         id_out,
         dec_route: &dec_route,
         gpu_embed,
         gpu_argmax,
         gpu_sample,
+        gpu_penalties: gpu_penalties.is_some(),
         hash_ids,
         ne,
         embed_scale,
@@ -354,6 +389,7 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
         logits_out,
         h_out,
         u_ring_host: [0f32; 64],
+        hist_host,
         written_end,
         last_written: decode_start.checked_sub(1),
         prompt_t,
@@ -422,11 +458,17 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
     Ok((st.out, stats))
 }
 
-/// The decode loop's three small buffers: the sampled id read back, the fed id, and the
-/// sampling uniforms.
-type StepIo = (Box<dyn Buffer>, Box<dyn Buffer>, Box<dyn Buffer>);
+/// The decode loop's small buffers: the sampled id read back, the fed id, the sampling uniforms,
+/// and (when penalties run on the device) the history buffer and zeroed scratch state.
+type PenBufs = Option<(Box<dyn Buffer>, Box<dyn Buffer>)>;
+type StepIo = (Box<dyn Buffer>, Box<dyn Buffer>, Box<dyn Buffer>, PenBufs);
 
-fn alloc_step_io(be: &dyn Backend, req: Option<&crate::sampling::RequestCtx>) -> AResult<StepIo> {
+fn alloc_step_io(
+    be: &dyn Backend,
+    req: Option<&crate::sampling::RequestCtx>,
+    gpu_penalties: Option<DevicePenalties>,
+    vocab: usize,
+) -> AResult<StepIo> {
     // The per-call decode IO buffers. These are `be.alloc`s, and on Vulkan an `alloc` zero-fills
     // through a one-shot command buffer — i.e. it RECORDS, so it needs the baton exactly like a
     // step does (see `StepGate`: the command pool is externally synchronised, and the backend hands
@@ -449,7 +491,19 @@ fn alloc_step_io(be: &dyn Backend, req: Option<&crate::sampling::RequestCtx>) ->
     let u_buf = be
         .alloc(64 * 4, BufferUsage::Staging)
         .map_err(|e| anyhow!("{e}"))?;
-    Ok((tok_id_buf, dec_ids_buf, u_buf))
+    let pen_bufs = match gpu_penalties {
+        Some(dp) => {
+            let hist = be
+                .alloc(dp.hist_cap * 4, BufferUsage::Staging)
+                .map_err(|e| anyhow!("{e}"))?;
+            let state = be
+                .alloc(vocab.max(1) * 4, BufferUsage::Activations)
+                .map_err(|e| anyhow!("{e}"))?;
+            Some((hist, state))
+        }
+        None => None,
+    };
+    Ok((tok_id_buf, dec_ids_buf, u_buf, pen_bufs))
 }
 
 /// Feed one position, or one chained chunk, at a time from `decode_start` until the turn ends.

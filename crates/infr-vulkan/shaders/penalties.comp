@@ -1,0 +1,104 @@
+#version 460
+// On-device repetition, presence, and frequency penalties (Op::Penalties): patches `logits` in
+// place from the device token history buffer `hist` using `state` (zero-initialized `[vocab]`
+// u32 scratch, sparse-cleared back to zero before returning). Single workgroup of 256 threads:
+//   Pass 1: walk `hist[scan_lo .. cursor]` in parallel; set bit 31 in `state[t]` for tokens in
+//     the repeat window `hist[win_lo .. cursor]` (`atomicOr`), and increment bits `0..30` for
+//     generated tokens `hist[seed_len .. cursor]` (`atomicAdd`).
+//   Pass 2: walk `hist[scan_lo .. cursor]` again, claiming each distinct token once with
+//     `atomicExchange(state[t], 0u)` (sparse-clearing `state[t]` back to 0) and applying
+//     `repeat_penalty` then `presence_penalty + frequency_penalty * count` to `logits[t]`.
+// -DDYN: record-once / chained-decode variant reading `pos` from `params[0]` instead of `pc.pos`.
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout(push_constant) uniform PC {
+    uint vocab;
+    uint prompt_len;
+    uint seed_len;
+    uint last_n;
+    float repeat;
+    float presence;
+    float frequency;
+    uint pos;
+} pc;
+
+layout(binding = 0) readonly buffer HB { uint hist[]; };
+#ifdef DYN
+layout(binding = 1) readonly buffer PB { uint params[]; };
+layout(binding = 2) buffer LB { float logits[]; };
+layout(binding = 3) buffer SB { uint state[]; };
+#else
+layout(binding = 1) buffer LB { float logits[]; };
+layout(binding = 2) buffer SB { uint state[]; };
+#endif
+
+float clamp_finite(float orig, float updated) {
+    if (!isinf(orig) && !isnan(orig)) {
+        float f32_max = uintBitsToFloat(0x7F7FFFFFu);
+        return clamp(updated, -f32_max, f32_max);
+    }
+    return updated;
+}
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+#ifdef DYN
+    uint pos = params[0];
+#else
+    uint pos = pc.pos;
+#endif
+    if (pc.prompt_len == 0u || pos + 1u < pc.prompt_len) {
+        return;
+    }
+    uint cursor = pc.seed_len + (pos - (pc.prompt_len - 1u));
+    bool do_repeat = (pc.repeat != 1.0) && (pc.last_n > 0u);
+    bool do_pf = (pc.presence != 0.0) || (pc.frequency != 0.0);
+    if (!do_repeat && !do_pf) {
+        return;
+    }
+    uint win_lo = (cursor > pc.last_n) ? (cursor - pc.last_n) : 0u;
+    uint scan_lo = do_repeat
+        ? (do_pf ? min(win_lo, pc.seed_len) : win_lo)
+        : pc.seed_len;
+    if (scan_lo >= cursor) {
+        return;
+    }
+
+    // Pass 1: accumulate repeat-window membership (bit 31) and generated count (bits 0..30).
+    for (uint i = scan_lo + tid; i < cursor; i += 256u) {
+        uint t = hist[i];
+        if (t >= pc.vocab) {
+            continue;
+        }
+        if (do_repeat && i >= win_lo) {
+            atomicOr(state[t], 0x80000000u);
+        }
+        if (do_pf && i >= pc.seed_len) {
+            atomicAdd(state[t], 1u);
+        }
+    }
+    memoryBarrierBuffer();
+    barrier();
+
+    // Pass 2: sparse-clear `state[t]` and patch each distinct `logits[t]` exactly once.
+    for (uint i = scan_lo + tid; i < cursor; i += 256u) {
+        uint t = hist[i];
+        if (t >= pc.vocab) {
+            continue;
+        }
+        uint s = atomicExchange(state[t], 0u);
+        if (s == 0u) {
+            continue;
+        }
+        float l = logits[t];
+        if ((s & 0x80000000u) != 0u) {
+            float scaled = (l > 0.0) ? (l / pc.repeat) : (l * pc.repeat);
+            l = clamp_finite(l, scaled);
+        }
+        uint g = s & 0x7FFFFFFFu;
+        if (g > 0u) {
+            float shifted = l - (pc.presence + pc.frequency * float(g));
+            l = clamp_finite(l, shifted);
+        }
+        logits[t] = l;
+    }
+}

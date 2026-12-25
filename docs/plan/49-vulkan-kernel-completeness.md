@@ -1,6 +1,6 @@
 # 49 — Vulkan kernel completeness (BitNet, sampling, MoE tails, RDNA4 matrix units)
 
-**Status:** in progress (S1, S2, S3a, S3b-1 done; 2026-12-25)
+**Status:** in progress (S1, S2, S3 done; 2026-12-25)
 
 ## Goal
 
@@ -84,7 +84,7 @@ S3** so full-vocabulary GPU sampling builds directly on the final order.
     checked for regressions.
 - **Status:** done (closed `sampler-top-p-before-temperature`).
 
-### S3 — GPU full-vocab sampling (`top_k = 0`, penalties, `min_p`)
+### S3 — GPU full-vocab sampling (`top_k = 0`, penalties, `min_p`) (done)
 
 Keep `top_k = 0` (Llama 3 default), `min_p`, and penalized decode requests on
 the GPU sampling path (`Op::Sample`) so they can stay chained instead of paying
@@ -129,20 +129,25 @@ Depends on S2.
     (`chained_min_p_matches_single_step_vulkan`).
 - **Status:** done.
 
-#### S3b-2 — On-device penalties over a device history buffer
+#### S3b-2 — On-device penalties over a device history buffer (done)
 
 - **Targets:**
-  - `crates/infr-vulkan/shaders/sample_topk.comp` (or dedicated penalty pass),
+  - `crates/infr-core/src/graph/op.rs` (`Op::Penalties`) and
+    `crates/infr-core/src/backend/capabilities.rs` (`gpu_penalties`)
+  - `crates/infr-vulkan/shaders/penalties.comp`,
+    `crates/infr-vulkan/shaders/hist_log.comp`,
     `crates/infr-vulkan/src/recorder/sample.rs`, and
-    `crates/infr-llama/src/seam/runner/setup.rs`
-  - Device-side token history buffer wired into decode chaining
+    `crates/infr-vulkan/src/adapter/replay.rs`
+  - `crates/infr-cpu/src/exec/sample.rs` and
+    `crates/infr-metal/src/exec/sample.rs`
+  - `crates/infr-llama/src/seam/runner/` (device history buffer wired into
+    single-step and chained decode, including overflow host fallback)
 - **Verification:**
   - Exact parity with host `Penalties::apply` on representative
     repetition/frequency/presence penalty combinations.
-  - Decode chaining confirmed active (`can_chain`) and timed on 0.6B and 8B
-    models.
-- **Tracks:**
-  [`gpu-sampling-full-vocab`](../backlog/gpu-sampling-full-vocab.md).
+  - Decode chaining confirmed active (`can_chain`) across greedy, stochastic,
+    prefix-cache reuse, and candidate-overflow paths.
+- **Status:** done (closed `gpu-sampling-full-vocab`).
 
 ### S4 — Batched MoE expert GEMM tail tiles & small-m work-splitter
 

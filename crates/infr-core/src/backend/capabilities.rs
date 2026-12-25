@@ -219,6 +219,10 @@ pub struct Capabilities {
     /// candidate capacity so the runner falls back to host sampling). False = `top_k == 0` stays
     /// on the host path.
     pub gpu_sample_full_vocab: bool,
+    /// The backend executes [`crate::Op::Penalties`] (device-side repetition, presence, and
+    /// frequency penalties over a device token history buffer, sparse-clearing its scratch state).
+    /// False = penalized requests keep the host sampling path.
+    pub gpu_penalties: bool,
     /// The backend executes [`crate::Op::Argmax`] with `rows > 1` (per-row greedy argmax over
     /// `[rows, n]` logits — the MTP speculative-verify accept reads back m 4-byte ids instead of
     /// the m×vocab logits). Every backend handles `rows == 1` (the decode loop); backends whose

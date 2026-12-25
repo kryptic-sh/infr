@@ -101,6 +101,123 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Log the sampled token id into the device penalty history buffer when
+    /// `params[0] + 1 >= prompt_len`: `hist[seed_len + (params[0] - (prompt_len - 1))] = id[0]`.
+    /// Recorded alongside [`Self::id_log`] when a decode replay contains `Op::Penalties`.
+    pub fn hist_log(
+        &self,
+        params: &dyn Buffer,
+        id: &dyn Buffer,
+        hist: &dyn Buffer,
+        prompt_len: u32,
+        seed_len: u32,
+    ) {
+        let k = self
+            .be
+            .kernel("hist_log", crate::kernels::hist_log_spv(), 3, 8);
+        let mut push = [0u8; 8];
+        push[0..4].copy_from_slice(&prompt_len.to_ne_bytes());
+        push[4..8].copy_from_slice(&seed_len.to_ne_bytes());
+        self.neutral();
+        self.dispatch(
+            k,
+            &[Self::vkb(params), Self::vkb(id), Self::vkb(hist)],
+            1,
+            &push,
+            1,
+        );
+    }
+
+    /// On-device repetition, presence, and frequency penalties (`Op::Penalties`) for the static
+    /// path (baked `pos`). Mutates `logits` in place and sparse-clears `state` back to zero.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn penalties(
+        &self,
+        hist: &dyn Buffer,
+        logits: &dyn Buffer,
+        state: &dyn Buffer,
+        vocab: u32,
+        prompt_len: u32,
+        seed_len: u32,
+        last_n: u32,
+        repeat: f32,
+        presence: f32,
+        frequency: f32,
+        pos: u32,
+    ) {
+        let k = self
+            .be
+            .kernel("penalties", crate::kernels::penalties_spv(), 3, 32);
+        let mut push = [0u8; 32];
+        push[0..4].copy_from_slice(&vocab.to_ne_bytes());
+        push[4..8].copy_from_slice(&prompt_len.to_ne_bytes());
+        push[8..12].copy_from_slice(&seed_len.to_ne_bytes());
+        push[12..16].copy_from_slice(&last_n.to_ne_bytes());
+        push[16..20].copy_from_slice(&repeat.to_ne_bytes());
+        push[20..24].copy_from_slice(&presence.to_ne_bytes());
+        push[24..28].copy_from_slice(&frequency.to_ne_bytes());
+        push[28..32].copy_from_slice(&pos.to_ne_bytes());
+        self.neutral();
+        self.dispatch(
+            k,
+            &[Self::vkb(hist), Self::vkb(logits), Self::vkb(state)],
+            2,
+            &push,
+            1,
+        );
+    }
+
+    /// On-device repetition, presence, and frequency penalties (`Op::Penalties`) for the
+    /// record-once / chained decode replay (`RopeMode::Dynamic`): reads `pos` from `params[0]`
+    /// instead of a baked push constant.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn penalties_dyn(
+        &self,
+        hist: &dyn Buffer,
+        params: &dyn Buffer,
+        logits: &dyn Buffer,
+        state: &dyn Buffer,
+        vocab: u32,
+        prompt_len: u32,
+        seed_len: u32,
+        last_n: u32,
+        repeat: f32,
+        presence: f32,
+        frequency: f32,
+    ) {
+        let k = self
+            .be
+            .kernel("penalties_dyn", crate::kernels::penalties_dyn_spv(), 4, 32);
+        let mut push = [0u8; 32];
+        push[0..4].copy_from_slice(&vocab.to_ne_bytes());
+        push[4..8].copy_from_slice(&prompt_len.to_ne_bytes());
+        push[8..12].copy_from_slice(&seed_len.to_ne_bytes());
+        push[12..16].copy_from_slice(&last_n.to_ne_bytes());
+        push[16..20].copy_from_slice(&repeat.to_ne_bytes());
+        push[20..24].copy_from_slice(&presence.to_ne_bytes());
+        push[24..28].copy_from_slice(&frequency.to_ne_bytes());
+        push[28..32].copy_from_slice(&0u32.to_ne_bytes());
+        self.neutral();
+        self.dispatch(
+            k,
+            &[
+                Self::vkb(hist),
+                Self::vkb(params),
+                Self::vkb(logits),
+                Self::vkb(state),
+            ],
+            2,
+            &push,
+            1,
+        );
+    }
+
     /// Advance the decode-replay `params` SSBO on the device: `[pos, kv_len] -> [pos+1, pos+2]`.
     /// Recorded FIRST in the decode replay so the position stream never leaves the GPU.
     pub fn params_advance(&self, params: &dyn Buffer) {

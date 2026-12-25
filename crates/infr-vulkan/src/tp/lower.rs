@@ -193,9 +193,16 @@ pub(super) fn lower_tp_graph(
                 )?;
                 state.insert(dst, Shard::Rep);
             }
-            // LM-head tail sampling ops (the greedy device argmax / device sample): the logits
-            // they read are Rep (the LM head is replicated), so they run identically on every
-            // rank and their id/prob outputs are Rep (the runner reads rank 0's).
+            // LM-head tail sampling ops (the greedy device argmax / device sample / penalties):
+            // the logits they read are Rep (the LM head is replicated), so they run identically
+            // on every rank and their id/prob outputs are Rep (the runner reads rank 0's).
+            Op::Penalties { x, .. } => {
+                require(
+                    shard_of(&state, x) == Shard::Rep,
+                    i,
+                    "penalties on a sharded tensor is unsupported under TP",
+                )?;
+            }
             Op::Argmax { x, dst, .. } | Op::Sample { x, dst, .. } => {
                 require(
                     shard_of(&state, x) == Shard::Rep,

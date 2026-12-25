@@ -2,6 +2,7 @@
 use super::layer::{LayerCtx, emit_layer};
 use super::prologue::{PrologueCtx, emit_prologue};
 use super::scratch::declare_scratch;
+use super::setup::DevicePenalties;
 use super::tail::{TailCtx, emit_hc_head, emit_lm_head};
 use super::weight_order::{DeclareCtx, Declared, Ones, declare_weights};
 use super::{DecodeHandles, f32_2d, f32d};
@@ -22,6 +23,7 @@ pub(super) struct BuildArgs {
     pub(super) h_tap: bool,
     pub(super) gpu_argmax: bool,
     pub(super) gpu_sample: bool,
+    pub(super) gpu_penalties: bool,
     // Append an in-graph `Op::Copy` from `logits` (post-softcap) into a host-visible
     // Output (`DecodeHandles::logits_host`) when the LM head writes a device-local
     // buffer and the host will read this step's logits.
@@ -82,6 +84,7 @@ pub(super) struct BuildCx<'a> {
     pub(super) dec_out_scale: &'a [Option<f32>],
     pub(super) route_ask: Option<RouteAsk>,
     pub(super) sampler: crate::sampling::Sampler,
+    pub(super) gpu_penalties: Option<DevicePenalties>,
 }
 
 /// Build a forward graph for `batch` tokens starting at absolute position `start_pos`.
@@ -144,6 +147,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         dec_out_scale,
         route_ask,
         sampler,
+        gpu_penalties: bx_gpu_penalties,
         ..
     } = *bx;
     let BuildArgs {
@@ -155,6 +159,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         h_tap,
         gpu_argmax,
         gpu_sample,
+        gpu_penalties,
         copy_logits_to_host,
         ..
     } = args;
@@ -339,6 +344,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
     let tail = TailCtx {
         c,
         batch,
+        start_pos,
         ne,
         eps,
         logits_rows,
@@ -346,6 +352,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         copy_logits_to_host,
         gpu_argmax,
         gpu_sample,
+        gpu_penalties: gpu_penalties.then_some(bx_gpu_penalties).flatten(),
         sampler,
         hidden,
         hn,
@@ -359,7 +366,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         hc: s.hc,
     };
     emit_hc_head(&mut g, &tail);
-    let (h_out, logits_host, tok_id, u_in) = emit_lm_head(&mut g, &tail);
+    let (h_out, logits_host, tok_id, u_in, pen_hist, pen_state) = emit_lm_head(&mut g, &tail);
     (
         g,
         DecodeHandles {
@@ -376,6 +383,8 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
             h_out,
             tok_ids,
             u_in,
+            pen_hist,
+            pen_state,
             tok_id,
             k_cache,
             v_cache,

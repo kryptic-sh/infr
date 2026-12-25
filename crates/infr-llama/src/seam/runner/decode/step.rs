@@ -18,6 +18,7 @@ pub(super) struct Ran {
     h_tap_buf: Option<Box<dyn Buffer>>,
     step_copied_logits: bool,
     force_host_sample: bool,
+    used_replay: bool,
 }
 
 /// Upload the step's inputs and execute it, on the record-once plan or a graph built for `pos`.
@@ -40,11 +41,14 @@ pub(super) fn run_step(
         bufs,
         dec_ids_buf,
         u_buf,
+        pen_hist_buf,
+        pen_state_buf,
         id_out,
         dec_route,
         gpu_embed,
         gpu_argmax,
         gpu_sample,
+        gpu_penalties,
         hash_ids,
         ne,
         embed_scale,
@@ -165,6 +169,7 @@ pub(super) fn run_step(
                 h_tap: want_h,
                 gpu_argmax,
                 gpu_sample: use_gpu_sample,
+                gpu_penalties,
                 copy_logits_to_host,
                 use_ids: gpu_embed,
                 mtp_verify: false, // ordinary per-token decode, not MTP verify
@@ -201,6 +206,12 @@ pub(super) fn run_step(
         if let Some(uin) = h.u_in {
             b.bind(uin, u_buf);
         }
+        if let Some(ph) = h.pen_hist {
+            b.bind(ph, pen_hist_buf.expect("pen_hist implies pen_hist_buf"));
+        }
+        if let Some(ps) = h.pen_state {
+            b.bind(ps, pen_state_buf.expect("pen_state implies pen_state_buf"));
+        }
         if let (Some(ho), Some(hb)) = (h.h_out, &h_tap_buf) {
             b.bind(ho, hb.as_ref());
         }
@@ -231,6 +242,7 @@ pub(super) fn run_step(
         h_tap_buf,
         step_copied_logits,
         force_host_sample,
+        used_replay: ro.is_some(),
     })
 }
 
@@ -244,12 +256,15 @@ pub(super) fn take_token<F: FnMut(u32)>(
     let DecodeCx {
         be,
         c,
+        ec,
         req,
         max_new,
         bufs,
+        pen_hist_buf,
         id_out,
         gpu_argmax,
         gpu_sample,
+        gpu_penalties,
         ne,
         ignore_eos,
         decode_feed,
@@ -329,6 +344,7 @@ pub(super) fn take_token<F: FnMut(u32)>(
                 return Ok(true);
             }
         } else {
+            let mut sample_overflowed = false;
             let next = if gpu_argmax || use_gpu_sample {
                 // Device-side sampling (Op::Argmax / Op::Sample): read back the 4-byte id.
                 let mut idb = [0u8; 4];
@@ -338,6 +354,7 @@ pub(super) fn take_token<F: FnMut(u32)>(
                     // Full-vocabulary `Op::Sample` overflowed `SAMPLE_KMAX`: download the
                     // already-computed `[vocab]` logits, rewind `rng` to before this step's draw,
                     // and sample on the host.
+                    sample_overflowed = true;
                     if !logits_downloaded {
                         host_logits.read(be, &mut st.logits)?;
                     }
@@ -357,6 +374,24 @@ pub(super) fn take_token<F: FnMut(u32)>(
             };
             if let Some(p) = st.penalties.as_mut() {
                 p.observe(next);
+            }
+            if gpu_penalties {
+                st.hist_host.push(next);
+                // On the self-advancing replay path (`used_replay && gpu_pos`), `hist_log` already
+                // appended `next` on the device unless this step sampled on the host (after a
+                // chain overflow or single-step `u32::MAX` overflow). Re-upload `hist_host` in all
+                // other cases so `hist_buf` stays exact and overwrites any `u32::MAX` / chain tail.
+                if !ran.used_replay
+                    || !ec.kernels.vulkan.gpu_pos
+                    || ran.force_host_sample
+                    || sample_overflowed
+                {
+                    be.upload(
+                        pen_hist_buf.expect("gpu_penalties implies pen_hist_buf"),
+                        bytemuck::cast_slice(&st.hist_host),
+                    )
+                    .map_err(|e| anyhow!("{e}"))?;
+                }
             }
             // A fed decode's length is the feed's, not the model's: its sampled ids are only
             // read, never fed, so an EOS among them ends nothing.

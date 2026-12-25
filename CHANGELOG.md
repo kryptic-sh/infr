@@ -70,6 +70,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **On-device repetition, presence, and frequency penalties (`Op::Penalties`)**:
+  added `Op::Penalties` with `Capabilities::gpu_penalties` (enabled on Vulkan
+  and CPU) and a device token history buffer (`penalties.comp` /
+  `hist_log.comp`), keeping penalized decode requests (without `logit_bias`,
+  grammar constraints, or `logprobs`) on the GPU sampling and chained-decode
+  paths instead of downloading logits every token.
 - **On-device `min_p` sampling across CPU, Vulkan, and Metal**: `Op::Sample` now
   carries `min_p` and applies `min(maxl + ln(min_p), maxl)` on raw logits before
   temperature (always keeping the top token), enabling GPU sampling and chained

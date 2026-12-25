@@ -445,6 +445,7 @@ impl Backend for ExpertParallelBackend {
         c.embed_gather = false;
         c.gpu_sample = false;
         c.gpu_sample_full_vocab = false;
+        c.gpu_penalties = false;
         c.argmax_rows = false;
         c.argmax_prob = false;
         // The segment executor hands `hidden` between ranks through its own buffers; the caller's

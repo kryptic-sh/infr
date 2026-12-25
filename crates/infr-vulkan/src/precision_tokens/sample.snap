@@ -6,12 +6,15 @@ compress_pool
 dg_eb_sample
 gather_i32
 gather_rows
+hist_log
 hyper_mix
 hyper_mix_gates
 hyper_post
 hyper_pre
 id_log
 params_advance
+penalties
+penalties_dyn
 sample_topk
 sample_topk_chain
 sample_topk_part

@@ -523,6 +523,7 @@ fn build_denoise_plan(cx: &DenoiseCtx<'_, '_>, mode: ScMode, cc: usize) -> AResu
             h_tap: false,               // MTP h-tap: diffusion-gemma denoise never taps
             gpu_argmax: false,          // denoise samples via the EB reducer, not Op::Argmax
             gpu_sample: false,          // same
+            gpu_penalties: false,       // same
             copy_logits_to_host: false, // denoise binds sc_ping or direct Readback directly
             use_ids: false,             // the canvas rows are soft-embeds, not token ids
             mtp_verify: false,          // DG denoise is never an MTP-verify batch

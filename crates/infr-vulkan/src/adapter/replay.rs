@@ -235,8 +235,20 @@ fn log_sampled_ids<'a>(
             _ => None,
         })
         .map(|dst| -> Result<Box<dyn Buffer>> {
+            let dst_buf = buffer(dst)?;
             let rb = be_.alloc(64 * 4, BufferUsage::Readback)?;
-            rec.id_log(params, buffer(dst)?, rb.as_ref());
+            rec.id_log(params, dst_buf, rb.as_ref());
+            if let Some((hist, prompt_len, seed_len)) = graph.ops.iter().find_map(|op| match op {
+                Op::Penalties {
+                    hist,
+                    prompt_len,
+                    seed_len,
+                    ..
+                } => Some((*hist, *prompt_len, *seed_len)),
+                _ => None,
+            }) {
+                rec.hist_log(params, dst_buf, buffer(hist)?, prompt_len, seed_len);
+            }
             Ok(rb)
         })
         .transpose()

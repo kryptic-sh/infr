@@ -996,6 +996,28 @@ pub enum Op {
         dst_prob: TensorId,
         n: u32,
     },
+    /// Device-side repetition, presence, and frequency penalties applied in place to `x[0..n]`
+    /// from the device token history buffer `hist` (`[seed_len + max_new]` u32: `seed_len`
+    /// trailing prompt tokens followed by generated tokens). `state` is a zero-initialized
+    /// `[n]` u32 scratch buffer that the op sparse-clears back to zero before returning.
+    /// No-op when `pos + 1 < prompt_len` (per-token prompt-feed steps before the frontier).
+    /// Matches host `Penalties::apply`: distinct-once `repeat` over the trailing `last_n`
+    /// entries of `hist[0..cursor]`, then additive `presence + frequency * count` over generated
+    /// entries `hist[seed_len..cursor]`, saturating finite logits to `[-f32::MAX, f32::MAX]`
+    /// while preserving `-inf` and skipping out-of-range ids (`t >= n`, including `u32::MAX`).
+    Penalties {
+        x: TensorId,
+        hist: TensorId,
+        state: TensorId,
+        n: u32,
+        prompt_len: u32,
+        seed_len: u32,
+        last_n: u32,
+        repeat: f32,
+        presence: f32,
+        frequency: f32,
+        pos: u32,
+    },
     /// Device-side stochastic sampling: `dst[0] = sample(x[0..n])` (u32 id bit-pattern in the f32
     /// slot) via temperature + top-k + top-p, inverse-CDF'd with the uniform draw read from the
     /// 1-float `u` Input — the host draws u (4 bytes/token) and reads back only the id, the
@@ -1444,6 +1466,7 @@ impl Op {
             Self::Softcap { .. } => "Softcap",
             Self::Argmax { .. } => "Argmax",
             Self::ArgmaxProb { .. } => "ArgmaxProb",
+            Self::Penalties { .. } => "Penalties",
             Self::Sample { .. } => "Sample",
             Self::EbSample { .. } => "EbSample",
             Self::EmbedGather { .. } => "EmbedGather",
@@ -1615,6 +1638,7 @@ impl Op {
                 dst_prob,
                 ..
             } => (vec![x], vec![dst_id, dst_prob]),
+            Self::Penalties { x, hist, state, .. } => (vec![x, hist, state], vec![x, state]),
             Self::Sample { x, u, dst, .. } => (vec![x, u], vec![dst]),
             Self::EbSample {
                 x,

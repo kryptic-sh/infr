@@ -236,6 +236,14 @@ impl MetalBackend {
         Ok(())
     }
 
+    pub(super) fn penalties(&self) -> Result<()> {
+        Err(Error::Unsupported(
+            "metal backend: Op::Penalties not implemented (gpu_penalties capability is \
+             false; penalized requests use the host sampling path on Metal)"
+                .into(),
+        ))
+    }
+
     pub(super) fn argmax_prob(&self) -> Result<()> {
         // No fused argmax+prob kernel on Metal yet (issue #33 follow-up, Vulkan-only so
         // far — `Capabilities::argmax_prob` is false, so the MTP driver never builds this

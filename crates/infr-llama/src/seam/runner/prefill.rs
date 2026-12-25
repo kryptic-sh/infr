@@ -535,6 +535,7 @@ fn dispatch(
             h_tap: false,
             gpu_argmax: false,
             gpu_sample: false,
+            gpu_penalties: false,
             copy_logits_to_host: false, // prefill tap uses HostLogits::direct
             // The token-id input + in-graph gather belong to the span that STARTS the
             // stack; a later span reads the residual stream that one left behind.

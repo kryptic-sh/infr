@@ -435,6 +435,7 @@ impl Backend for MetalBackend {
             embed_gather: true,
             gpu_sample: true,
             gpu_sample_full_vocab: false,
+            gpu_penalties: false,
             // argmax_f32 is single-row (whole-buffer scan, no row offset); the MTP verify
             // accept keeps the host-logits path on Metal — see the Op::Argmax exec arm.
             argmax_rows: false,

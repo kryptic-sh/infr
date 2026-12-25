@@ -254,12 +254,14 @@ pub(super) fn graph_decode_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             // global barrier orders iteration i's state write before i+1's read under replay_n.
             // GatedRmsNorm (qwen35 DeltaNet z-gate) is pos-independent elementwise like QkNorm —
             // same replay-safety argument. ShortConv (LFM) is Conv1dSilu's argument again, and
-            // HeadGate (LFM3) is pos-independent elementwise.
+            // HeadGate (LFM3) is pos-independent elementwise. Penalties replays via `penalties_dyn`
+            // (reading `params[0]`) paired with `hist_log` at the end of the tape.
             Op::MoeFfn { .. }
             | Op::ActQuant { .. }
             | Op::QkNorm { .. }
             | Op::GatedRmsNorm { .. }
             | Op::Softcap { .. }
+            | Op::Penalties { .. }
             | Op::Conv1dSilu { .. }
             | Op::ShortConv { .. }
             | Op::HeadGate { .. }

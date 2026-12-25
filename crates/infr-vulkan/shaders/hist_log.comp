@@ -1,0 +1,19 @@
+#version 460
+// Chained-decode history log: hist[seed_len + (pos - (prompt_len - 1))] = id[0] when
+// pos + 1 >= prompt_len. Recorded alongside `id_log` at the end of a self-advancing decode
+// replay whenever the graph contains `Op::Penalties`, so subsequent chained steps see every
+// earlier step's sampled token on the device without a host round trip.
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+layout(push_constant) uniform PC {
+    uint prompt_len;
+    uint seed_len;
+} pc;
+layout(binding = 0) readonly buffer PB { uint params[]; };
+layout(binding = 1) readonly buffer IB { uint id[]; };
+layout(binding = 2) writeonly buffer HB { uint hist[]; };
+void main() {
+    uint pos = params[0];
+    if (pc.prompt_len > 0u && pos + 1u >= pc.prompt_len) {
+        hist[pc.seed_len + (pos - (pc.prompt_len - 1u))] = id[0];
+    }
+}

@@ -604,6 +604,7 @@ impl Backend for CpuBackend {
             embed_gather: true,
             gpu_sample: true,
             gpu_sample_full_vocab: true,
+            gpu_penalties: true,
             argmax_rows: true,
             argmax_prob: true,
             // The interpreter implements `Op::GatedRmsNorm` (in `exec/norm_rope.rs`), but

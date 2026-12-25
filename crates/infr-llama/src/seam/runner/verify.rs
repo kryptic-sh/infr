@@ -111,6 +111,7 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
             h_tap: want_h,
             gpu_argmax: gpu_verify_ids,
             gpu_sample: false,
+            gpu_penalties: false,
             copy_logits_to_host: false, // verify uses HostLogits::direct
             use_ids: false,
             mtp_verify: true, // this IS the speculative-VERIFY batched forward

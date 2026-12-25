@@ -474,3 +474,254 @@ fn sample_topk_chain_min_p() {
     }
     assert_eq!(run(&flat, 5), u32::MAX);
 }
+
+/// Host reference matching `Penalties::apply` for `penalties_matches_host_repeat_presence_frequency`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors Op::Penalties fields directly"
+)]
+fn host_apply_penalties(
+    logits: &mut [f32],
+    hist: &[u32],
+    prompt_len: u32,
+    seed_len: u32,
+    last_n: u32,
+    repeat: f32,
+    presence: f32,
+    frequency: f32,
+    pos: u32,
+) {
+    if prompt_len == 0 || pos + 1 < prompt_len {
+        return;
+    }
+    let cursor = (seed_len + (pos - (prompt_len - 1))) as usize;
+    let do_repeat = repeat != 1.0 && last_n > 0;
+    let do_pf = presence != 0.0 || frequency != 0.0;
+    if do_repeat {
+        let win_lo = cursor.saturating_sub(last_n as usize);
+        let mut seen = std::collections::HashSet::new();
+        for &t in &hist[win_lo..cursor] {
+            if seen.insert(t)
+                && let Some(l) = logits.get_mut(t as usize)
+            {
+                let scaled = if *l > 0.0 { *l / repeat } else { *l * repeat };
+                *l = if l.is_finite() {
+                    scaled.clamp(f32::MIN, f32::MAX)
+                } else {
+                    scaled
+                };
+            }
+        }
+    }
+    if do_pf {
+        let mut counts = std::collections::HashMap::<u32, u32>::new();
+        for &t in &hist[seed_len as usize..cursor] {
+            *counts.entry(t).or_insert(0) += 1;
+        }
+        for (t, c) in counts {
+            if let Some(l) = logits.get_mut(t as usize) {
+                let shifted = *l - (presence + frequency * c as f32);
+                *l = if l.is_finite() {
+                    shifted.clamp(f32::MIN, f32::MAX)
+                } else {
+                    shifted
+                };
+            }
+        }
+    }
+}
+
+/// On-device `Recorder::penalties`, `Recorder::penalties_dyn`, and `Recorder::hist_log` match the
+/// host `Penalties::apply` semantics bit-for-bit across prompt-tail seeding, distinct-once
+/// `repeat_penalty` + `last_n` eviction, `presence`/`frequency` ignoring prompt tail, `-inf`
+/// preservation, finite clamping, out-of-range/`u32::MAX` skipping, sparse-clearing `state`, and
+/// the `pos + 1 < prompt_len` guard.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn penalties_matches_host_repeat_presence_frequency() {
+    let be = VulkanBackend::new().unwrap();
+    let vocab = 64usize;
+    let mut base_logits = vec![0.0f32; vocab];
+    for (i, v) in base_logits.iter_mut().enumerate() {
+        *v = (i as f32 - 30.0) * 0.25;
+    }
+    base_logits[0] = 0.0; // zero boundary (l > 0.0 is false)
+    base_logits[3] = f32::NEG_INFINITY; // masked -inf must stay -inf
+    base_logits[4] = f32::MAX * 0.9; // finite clamp under extreme repeat < 1.0
+    base_logits[5] = -f32::MAX * 0.9; // finite clamp under extreme repeat > 1.0
+
+    let lb = be.alloc(vocab * 4, BufferUsage::Activations).unwrap();
+    let sb = be.alloc(vocab * 4, BufferUsage::Activations).unwrap();
+    let hb = be.alloc(32 * 4, BufferUsage::Staging).unwrap();
+    let pb = be.alloc(8, BufferUsage::Staging).unwrap();
+    let idb = be.alloc(4, BufferUsage::Staging).unwrap();
+
+    // Prompt tail (seed_len = 4): [1, 2, 1, 3] (token 1 repeated twice in prompt, token 3 is -inf)
+    // Generated tokens (starting at index 4): [2, 5, 2, 0, u32::MAX, 100, 6]
+    let hist: Vec<u32> = vec![1, 2, 1, 3, 2, 5, 2, 0, u32::MAX, 100, 6];
+    be.upload(hb.as_ref(), bytemuck::cast_slice(&hist)).unwrap();
+
+    // 1. Pre-frontier guard (`pos + 1 < prompt_len`): logits untouched.
+    be.upload(lb.as_ref(), bytemuck::cast_slice(&base_logits))
+        .unwrap();
+    let rec = be.recorder().unwrap();
+    rec.penalties(
+        hb.as_ref(),
+        lb.as_ref(),
+        sb.as_ref(),
+        vocab as u32,
+        5, // prompt_len
+        4, // seed_len
+        4, // last_n
+        1.25,
+        0.5,
+        0.2,
+        2, // pos = 2 -> pos + 1 = 3 < 5
+    );
+    rec.finish().unwrap();
+    let mut got = vec![0.0f32; vocab];
+    be.download(lb.as_ref(), bytemuck::cast_slice_mut(&mut got))
+        .unwrap();
+    for i in 0..vocab {
+        assert_eq!(
+            got[i].to_bits(),
+            base_logits[i].to_bits(),
+            "pre-frontier idx {i}"
+        );
+    }
+
+    // 2. Static `penalties` at frontier (`pos = 4`, cursor = 4: prompt tail only; presence/freq
+    // must ignore prompt tail, repeat applies once to distinct {1, 2, 3} with -inf preserved).
+    be.upload(lb.as_ref(), bytemuck::cast_slice(&base_logits))
+        .unwrap();
+    let rec = be.recorder().unwrap();
+    rec.penalties(
+        hb.as_ref(),
+        lb.as_ref(),
+        sb.as_ref(),
+        vocab as u32,
+        5,
+        4,
+        4,
+        1.5,
+        0.7,
+        0.3,
+        4,
+    );
+    rec.finish().unwrap();
+    be.download(lb.as_ref(), bytemuck::cast_slice_mut(&mut got))
+        .unwrap();
+    let mut want = base_logits.clone();
+    host_apply_penalties(&mut want, &hist, 5, 4, 4, 1.5, 0.7, 0.3, 4);
+    for i in 0..vocab {
+        assert_eq!(got[i].to_bits(), want[i].to_bits(), "frontier idx {i}");
+    }
+    // Verify `state` was sparse-cleared back to zero.
+    let mut state_words = vec![0u32; vocab];
+    be.download(sb.as_ref(), bytemuck::cast_slice_mut(&mut state_words))
+        .unwrap();
+    assert!(
+        state_words.iter().all(|&w| w == 0),
+        "state must be sparse-cleared to 0"
+    );
+
+    // 3. Static `penalties` after 7 generated tokens (`pos = 11`, cursor = 11) with `last_n = 4`:
+    // token 1 evicted from repeat window, token 2 evicted from repeat window (last at idx 6,
+    // window is [7..11) = [0, u32::MAX, 100, 6]) while token 2 STILL gets presence + 2*frequency!
+    // Token 5 also gets finite clamping under extreme repeat (test with last_n = 6 too).
+    for &(last_n, repeat, presence, frequency) in &[
+        (4u32, 1.5f32, 0.7f32, 0.3f32),
+        (6, 2.0, 0.4, 0.25),
+        (8, 0.5, 0.0, 0.0), // extreme repeat < 1.0 + finite clamp on idx 4 if in window
+    ] {
+        be.upload(lb.as_ref(), bytemuck::cast_slice(&base_logits))
+            .unwrap();
+        let rec = be.recorder().unwrap();
+        rec.penalties(
+            hb.as_ref(),
+            lb.as_ref(),
+            sb.as_ref(),
+            vocab as u32,
+            5,
+            4,
+            last_n,
+            repeat,
+            presence,
+            frequency,
+            11,
+        );
+        rec.finish().unwrap();
+        be.download(lb.as_ref(), bytemuck::cast_slice_mut(&mut got))
+            .unwrap();
+        let mut want = base_logits.clone();
+        host_apply_penalties(
+            &mut want, &hist, 5, 4, last_n, repeat, presence, frequency, 11,
+        );
+        for i in 0..vocab {
+            assert_eq!(
+                got[i].to_bits(),
+                want[i].to_bits(),
+                "last_n={last_n} repeat={repeat} idx {i}: gpu={} host={}",
+                got[i],
+                want[i]
+            );
+        }
+        be.download(sb.as_ref(), bytemuck::cast_slice_mut(&mut state_words))
+            .unwrap();
+        assert!(state_words.iter().all(|&w| w == 0));
+    }
+
+    // 4. `hist_log` + `penalties_dyn`: seed `[10, 4]` (seed_len=2, prompt_len=3), log token 4 at
+    // `pos = 2` via `hist_log` (writes `hist[2] = 4`), then run `penalties_dyn` at `pos = 3` with
+    // `repeat = 0.5` (saturating `base_logits[4]` to `f32::MAX`) + `presence = 1.0, frequency = 0.5`.
+    let dyn_hist_init: Vec<u32> = vec![10, 4, 0, 0];
+    be.upload(hb.as_ref(), bytemuck::cast_slice(&dyn_hist_init))
+        .unwrap();
+    be.upload(pb.as_ref(), bytemuck::cast_slice(&[2u32, 3u32]))
+        .unwrap();
+    be.upload(idb.as_ref(), bytemuck::cast_slice(&[4u32]))
+        .unwrap();
+    let rec = be.recorder().unwrap();
+    rec.hist_log(pb.as_ref(), idb.as_ref(), hb.as_ref(), 3, 2);
+    rec.finish().unwrap();
+
+    be.upload(lb.as_ref(), bytemuck::cast_slice(&base_logits))
+        .unwrap();
+    be.upload(pb.as_ref(), bytemuck::cast_slice(&[3u32, 4u32]))
+        .unwrap();
+    let rec = be.recorder().unwrap();
+    rec.penalties_dyn(
+        hb.as_ref(),
+        pb.as_ref(),
+        lb.as_ref(),
+        sb.as_ref(),
+        vocab as u32,
+        3,
+        2,
+        4,
+        0.5,
+        1.0,
+        0.5,
+    );
+    rec.finish().unwrap();
+    be.download(lb.as_ref(), bytemuck::cast_slice_mut(&mut got))
+        .unwrap();
+    let mut want = base_logits.clone();
+    host_apply_penalties(&mut want, &[10, 4, 4, 0], 3, 2, 4, 0.5, 1.0, 0.5, 3);
+    for i in 0..vocab {
+        assert_eq!(
+            got[i].to_bits(),
+            want[i].to_bits(),
+            "penalties_dyn idx {i}: gpu={} host={}",
+            got[i],
+            want[i]
+        );
+    }
+    assert!(
+        got[4].is_finite(),
+        "extreme repeat must saturate finite logit"
+    );
+    be.download(sb.as_ref(), bytemuck::cast_slice_mut(&mut state_words))
+        .unwrap();
+    assert!(state_words.iter().all(|&w| w == 0));
+}

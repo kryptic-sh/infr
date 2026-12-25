@@ -2,6 +2,60 @@
 
 use super::*;
 
+pub(in crate::adapter) fn penalties(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
+    let r = cx.resolver();
+    let LowerCtx { rec, mode, .. } = cx;
+    let Op::Penalties {
+        x,
+        hist,
+        state,
+        n,
+        prompt_len,
+        seed_len,
+        last_n,
+        repeat,
+        presence,
+        frequency,
+        pos,
+    } = *op
+    else {
+        unreachable!("`lower_op` sends only `Op::Penalties` here");
+    };
+    match mode {
+        RopeMode::Dynamic(params) => {
+            rec.penalties_dyn(
+                r(hist)?,
+                *params,
+                r(x)?,
+                r(state)?,
+                n,
+                prompt_len,
+                seed_len,
+                last_n,
+                repeat,
+                presence,
+                frequency,
+            );
+        }
+        RopeMode::Static(_) => {
+            rec.penalties(
+                r(hist)?,
+                r(x)?,
+                r(state)?,
+                n,
+                prompt_len,
+                seed_len,
+                last_n,
+                repeat,
+                presence,
+                frequency,
+                pos,
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(in crate::adapter) fn sample(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
     let LowerCtx {

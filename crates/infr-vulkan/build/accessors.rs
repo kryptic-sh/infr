@@ -202,6 +202,11 @@ const ACCESSORS: &[Accessor] = &[
     profiled("gather_i32"),
     // SPIR-V for the chained-decode id ring log (ring[pos & 63] = sampled id).
     profiled("id_log"),
+    // SPIR-V for the chained-decode penalty history log.
+    profiled("hist_log"),
+    // SPIR-V for on-device repetition/presence/frequency penalties (static and dynamic-pos).
+    profiled("penalties"),
+    profiled("penalties_dyn"),
     // SPIR-V for the decode-replay params advance (device-side [pos, kv_len] increment).
     profiled("params_advance"),
     // SPIR-V for the vocab sampler's slice pass (256 workgroups → 256*k (val, idx) candidates).

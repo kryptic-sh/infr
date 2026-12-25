@@ -824,6 +824,7 @@ fn build_model_graph(spec: &ModelSpec, batch: usize, start_pos: usize, max_ctx: 
         dec_out_scale: &dec_out_scale,
         route_ask: None,
         sampler: Sampler::default(),
+        gpu_penalties: None,
     };
 
     let is_prefill = batch > 1;
@@ -837,6 +838,7 @@ fn build_model_graph(spec: &ModelSpec, batch: usize, start_pos: usize, max_ctx: 
         h_tap: false,
         gpu_argmax: !is_prefill,
         gpu_sample: false,
+        gpu_penalties: false,
         copy_logits_to_host: false,
         use_ids: gpu_embed,
         mtp_verify: false,

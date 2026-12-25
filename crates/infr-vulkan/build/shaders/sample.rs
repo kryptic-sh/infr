@@ -69,6 +69,13 @@ pub(super) const GATHER: &[Entry] = &[
     ("gather_i32", "gather_i32", &[]),
     // Chained-decode id ring log (ring[pos & 63] = sampled id) — see id_log.comp.
     ("id_log", "id_log", &[]),
+    // Chained-decode history log (hist[seed_len + pos - (prompt_len - 1)] = sampled id) —
+    // see hist_log.comp.
+    ("hist_log", "hist_log", &[]),
+    // On-device repetition, presence, and frequency penalties (Op::Penalties) — static and
+    // record-once/chained (`-DDYN`) builds; see penalties.comp.
+    ("penalties", "penalties", &[]),
+    ("penalties", "penalties_dyn", &["-DDYN"]),
     // Device-side decode-replay params advance ([pos, kv_len] += 1) — see params_advance.comp.
     ("params_advance", "params_advance", &[]),
     // Two-stage vocab-scale stochastic sampler (Op::Sample): per-slice top-k candidates,

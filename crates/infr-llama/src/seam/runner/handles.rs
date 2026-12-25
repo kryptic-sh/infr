@@ -115,6 +115,11 @@ pub struct DecodeHandles {
     // GPU stochastic sampling (`gpu_sample` on `build_graph`): the 1-float Input holding this
     // step's host-drawn uniform (see `Op::Sample`). `None` on greedy/host-sampled builds.
     pub(super) u_in: Option<TensorId>,
+    // On-device penalties (`gpu_penalties` on `build_graph`): token history buffer (`[hist_cap]`
+    // u32) and zero-initialized sparse-cleared scratch (`[vocab]` u32). `None` when penalties are
+    // inactive or handled on the host.
+    pub(super) pen_hist: Option<TensorId>,
+    pub(super) pen_state: Option<TensorId>,
     // GPU-resident greedy sampling (`gpu_argmax` on `build_graph`): the `Op::Argmax` output — one
     // u32 token id (as an f32-slot bit-pattern). The decode loop reads THIS back (4 bytes) instead
     // of the `[vocab]` logits. `None` when the build didn't append the op (sampling temp > 0, a

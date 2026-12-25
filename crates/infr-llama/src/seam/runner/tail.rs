@@ -1,10 +1,11 @@
 //! What follows the layer stack: DeepSeek V4's hyper-connection head and the LM head with its
 //! taps and on-device sampling.
 use super::scratch::HcScratch;
+use super::setup::DevicePenalties;
 use super::{f32_2d, f32d};
 use crate::seam::weights::HcTriple;
 use infr_core::graph::{Graph, Op};
-use infr_core::tensor::TensorId;
+use infr_core::tensor::{DType, TensorDesc, TensorId};
 
 /// What the head of one graph reads: the residual stream, the head weights and what this build
 /// was asked to output.
@@ -12,6 +13,7 @@ use infr_core::tensor::TensorId;
 pub(super) struct TailCtx<'a> {
     pub(super) c: &'a crate::Config,
     pub(super) batch: usize,
+    pub(super) start_pos: usize,
     pub(super) ne: usize,
     pub(super) eps: f32,
     pub(super) logits_rows: usize,
@@ -19,6 +21,7 @@ pub(super) struct TailCtx<'a> {
     pub(super) copy_logits_to_host: bool,
     pub(super) gpu_argmax: bool,
     pub(super) gpu_sample: bool,
+    pub(super) gpu_penalties: Option<DevicePenalties>,
     pub(super) sampler: crate::sampling::Sampler,
     pub(super) hidden: TensorId,
     pub(super) hn: TensorId,
@@ -101,8 +104,12 @@ pub(super) fn emit_hc_head(g: &mut Graph, cx: &TailCtx<'_>) {
     }
 }
 
-/// The LM head over the last `logits_rows` rows. Returns the h-tap, host-copy, sampled-id and
-/// uniform handles this build declared.
+/// The LM head over the last `logits_rows` rows. Returns the h-tap, host-copy, sampled-id,
+/// uniform, penalty-history, and penalty-state handles this build declared.
+#[expect(
+    clippy::type_complexity,
+    reason = "internal tuple of optional tail tensor handles"
+)]
 pub(super) fn emit_lm_head(
     g: &mut Graph,
     cx: &TailCtx<'_>,
@@ -111,10 +118,13 @@ pub(super) fn emit_lm_head(
     Option<TensorId>,
     Option<TensorId>,
     Option<TensorId>,
+    Option<TensorId>,
+    Option<TensorId>,
 ) {
     let TailCtx {
         c,
         batch,
+        start_pos,
         ne,
         eps,
         logits_rows,
@@ -122,6 +132,7 @@ pub(super) fn emit_lm_head(
         copy_logits_to_host,
         gpu_argmax,
         gpu_sample,
+        gpu_penalties,
         sampler,
         hidden,
         hn,
@@ -197,6 +208,31 @@ pub(super) fn emit_lm_head(
                 n: (c.vocab * logits_rows) as u32,
             });
         }
+        // On-device repetition, presence, and frequency penalties (`Op::Penalties`): runs after
+        // `Softcap` and before `copy_logits_to_host` / `Argmax` / `Sample` so both device sampling
+        // and any overflow host fallback read the penalized logits.
+        let (pen_hist, pen_state) = if let Some(dp) = gpu_penalties
+            && logits_rows == 1
+        {
+            let hist = g.input(TensorDesc::new(vec![dp.hist_cap], DType::U32));
+            let state = g.input(TensorDesc::new(vec![c.vocab], DType::U32));
+            g.push(Op::Penalties {
+                x: logits,
+                hist,
+                state,
+                n: c.vocab as u32,
+                prompt_len: dp.prompt_len,
+                seed_len: dp.seed_len,
+                last_n: dp.last_n,
+                repeat: dp.repeat,
+                presence: dp.presence,
+                frequency: dp.frequency,
+                pos: start_pos as u32,
+            });
+            (Some(hist), Some(state))
+        } else {
+            (None, None)
+        };
         // Staged host-read logits copy: when the LM head wrote a device-local buffer and the
         // host will read this step's logits, copy `logits` into the host-visible Output inside
         // the same command buffer instead of issuing a second `be.copy_buffer` (`one_shot`
@@ -248,8 +284,8 @@ pub(super) fn emit_lm_head(
         } else {
             (None, None)
         };
-        (h_out, logits_host, tok_id, u_in)
+        (h_out, logits_host, tok_id, u_in, pen_hist, pen_state)
     } else {
-        (None, None, None, None)
+        (None, None, None, None, None, None)
     }
 }

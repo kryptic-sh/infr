@@ -622,6 +622,7 @@ pub fn generate_dense_backend_bound(
         rng,
         logprobs,
         penalties,
+        gpu_penalties,
         decode_feed,
         gpu_argmax,
         gpu_sample,
@@ -666,6 +667,7 @@ pub fn generate_dense_backend_bound(
         dec_out_scale,
         route_ask,
         sampler,
+        gpu_penalties,
     };
 
     // ── DiffusionGemma canvas denoise (see `DenoiseReq`'s doc) ───────────────────────────────
@@ -766,6 +768,7 @@ pub fn generate_dense_backend_bound(
         sampler,
         rng,
         penalties,
+        gpu_penalties,
         decode_feed,
         logprobs,
         gpu_argmax,

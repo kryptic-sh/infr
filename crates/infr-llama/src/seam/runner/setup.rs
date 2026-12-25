@@ -166,12 +166,26 @@ pub(super) fn reply_room(
     Ok(max_new)
 }
 
+/// Parameters for on-device [`infr_core::graph::Op::Penalties`] when repetition, presence, or
+/// frequency penalties run on the device.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DevicePenalties {
+    pub(super) prompt_len: u32,
+    pub(super) seed_len: u32,
+    pub(super) last_n: u32,
+    pub(super) repeat: f32,
+    pub(super) presence: f32,
+    pub(super) frequency: f32,
+    pub(super) hist_cap: usize,
+}
+
 /// How the call picks its tokens.
 pub(super) struct Sampling<'a> {
     pub(super) sampler: crate::sampling::Sampler,
     pub(super) rng: u64,
     pub(super) logprobs: Option<usize>,
     pub(super) penalties: Option<crate::sampling::Penalties>,
+    pub(super) gpu_penalties: Option<DevicePenalties>,
     pub(super) decode_feed: Option<&'a [u32]>,
     pub(super) gpu_argmax: bool,
     pub(super) gpu_sample: bool,
@@ -194,18 +208,13 @@ pub(super) fn settle_sampling<'a>(
     // OpenAI `logprobs`: the row must stay on the host after sampling, so both GPU sampling
     // shortcuts below are off for this request.
     let logprobs = req.and_then(|r| r.sampling().logprobs);
-    // Repetition penalties and `logit_bias` (`infr serve`'s presence/frequency/repeat and
-    // logit_bias request fields). `None` for every non-serve caller AND for any request that leaves
-    // them at their neutral defaults — see `Penalties::resolve`. When active they must MUTATE the
-    // logits row, so they force the host sampling path below (exactly like a grammar constraint
-    // does).
-    let mut penalties = crate::sampling::Penalties::resolve(req);
-    if let Some(p) = penalties.as_mut() {
-        // Seed `repeat_penalty` from the FULL prompt slice (including any cached prefix `start`
-        // skipped), matching llama.cpp; OpenAI presence/frequency counts stay empty until decode.
-        p.seed_prompt(prompt);
-    }
-    let penalize = penalties.is_some();
+    // Repetition, presence, and frequency penalties run on the device (`Op::Penalties`) when the
+    // backend supports them and the request needs no host-only logit modification (`logit_bias`,
+    // grammar constraint, `logprobs`). Otherwise they stay on the host (`Penalties::apply`), which
+    // forces the host sampling path below.
+    let has_logit_bias = req.is_some_and(|r| !r.sampling().logit_bias.is_empty());
+    let penalties_active = req.is_some_and(|r| r.sampling().penalties_active());
+    let host_penalize = has_logit_bias || (penalties_active && !caps.gpu_penalties);
     // `infr bench`'s llama-bench workload: the ids each decode step feeds, in place of the
     // sampled ones (`RequestCtx::with_decode_feed`). A grammar forces the tokens it emits, which a
     // feed would override, so the two are never combined.
@@ -219,7 +228,7 @@ pub(super) fn settle_sampling<'a>(
     // (llguidance masking). INFR_GPU_ARGMAX=0 forces the host path (A/B).
     let gpu_argmax = (sampler.temp <= 0.0 || sampler.top_k == 1)
         && !constrained
-        && !penalize
+        && !host_penalize
         && logprobs.is_none()
         && ec.spec.gpu_argmax;
     // GPU-resident stochastic sampling (`Op::Sample`): temperature + top-k + top-p + min-p ON the
@@ -228,7 +237,7 @@ pub(super) fn settle_sampling<'a>(
     // distribution-identical. Bounded top-k (`2..=SAMPLE_KMAX`) runs directly; full-vocabulary
     // `top_k == 0` with `top_p < 1.0` or `min_p > 0.0` also runs on the device when
     // `caps.gpu_sample_full_vocab` is set (falling back to host sampling only if the kept support
-    // overflows `SAMPLE_KMAX`). `top_k == 0` with `top_p >= 1.0` and `min_p <= 0.0`, penalties,
+    // overflows `SAMPLE_KMAX`). `top_k == 0` with `top_p >= 1.0` and `min_p <= 0.0`, `logit_bias`,
     // logprobs, and grammar-constrained decodes keep the host path. `gpu_argmax` needs no `min_p`
     // guard: min-p always keeps the top token. INFR_GPU_SAMPLE=0 = A/B.
     let gpu_sample_k_ok = (2..=infr_vulkan::Recorder::SAMPLE_KMAX).contains(&sampler.top_k)
@@ -239,15 +248,50 @@ pub(super) fn settle_sampling<'a>(
         && sampler.temp > 0.0
         && gpu_sample_k_ok
         && !constrained
-        && !penalize
+        && !host_penalize
         && logprobs.is_none()
         && caps.gpu_sample
         && ec.spec.gpu_sample;
+    let gpu_penalties = (penalties_active
+        && !has_logit_bias
+        && !constrained
+        && logprobs.is_none()
+        && (gpu_argmax || gpu_sample)
+        && caps.gpu_penalties)
+        .then(|| {
+            let rs = req.expect("penalties_active implies req").sampling();
+            let seed_len = if rs.repeat_penalty != 1.0 && rs.repeat_last_n > 0 {
+                prompt.len().min(rs.repeat_last_n)
+            } else {
+                0
+            };
+            DevicePenalties {
+                prompt_len: prompt.len() as u32,
+                seed_len: seed_len as u32,
+                last_n: rs.repeat_last_n as u32,
+                repeat: rs.repeat_penalty,
+                presence: rs.presence_penalty,
+                frequency: rs.frequency_penalty,
+                hist_cap: (seed_len + max_new).max(1),
+            }
+        });
+    // Keep host `Penalties` only when penalties/logit_bias are not handled on the device.
+    let mut penalties = if gpu_penalties.is_some() {
+        None
+    } else {
+        crate::sampling::Penalties::resolve(req)
+    };
+    if let Some(p) = penalties.as_mut() {
+        // Seed `repeat_penalty` from the FULL prompt slice (including any cached prefix `start`
+        // skipped), matching llama.cpp; OpenAI presence/frequency counts stay empty until decode.
+        p.seed_prompt(prompt);
+    }
     Ok(Sampling {
         sampler,
         rng,
         logprobs,
         penalties,
+        gpu_penalties,
         decode_feed,
         gpu_argmax,
         gpu_sample,

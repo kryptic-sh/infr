@@ -165,6 +165,7 @@ pub(super) fn chain_step<F: FnMut(u32)>(
         dec_ids_buf,
         u_buf,
         gpu_sample,
+        gpu_penalties,
         #[cfg(feature = "mutations")]
         decode_start,
         ignore_eos,
@@ -229,6 +230,9 @@ pub(super) fn chain_step<F: FnMut(u32)>(
                     break;
                 }
                 st.out.push(id);
+                if gpu_penalties {
+                    st.hist_host.push(id);
+                }
                 st.decode_n += 1;
                 st.chained_n += 1;
                 fed += 1;

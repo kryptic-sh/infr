@@ -99,11 +99,14 @@ pub(super) fn record_plan<'a>(cx: &DecodeCx<'a, '_>) -> AResult<Option<Replay<'a
         bufs,
         dec_ids_buf,
         u_buf,
+        pen_hist_buf,
+        pen_state_buf,
         id_out,
         dec_route,
         gpu_embed,
         gpu_argmax,
         gpu_sample,
+        gpu_penalties,
         ro_copy_logits_to_host,
         ..
     } = *cx;
@@ -130,6 +133,7 @@ pub(super) fn record_plan<'a>(cx: &DecodeCx<'a, '_>) -> AResult<Option<Replay<'a
             h_tap: false,
             gpu_argmax,
             gpu_sample,
+            gpu_penalties,
             copy_logits_to_host: ro_copy_logits_to_host,
             use_ids: gpu_embed,
             mtp_verify: false, // ordinary per-token decode, not MTP verify
@@ -167,6 +171,12 @@ pub(super) fn record_plan<'a>(cx: &DecodeCx<'a, '_>) -> AResult<Option<Replay<'a
     }
     if let Some(uin) = h.u_in {
         b.bind(uin, u_buf);
+    }
+    if let Some(ph) = h.pen_hist {
+        b.bind(ph, pen_hist_buf.expect("pen_hist implies pen_hist_buf"));
+    }
+    if let Some(ps) = h.pen_state {
+        b.bind(ps, pen_state_buf.expect("pen_state implies pen_state_buf"));
     }
     // The backend's own answer, not the gate's guess: a plan it will not replay is dropped
     // here and every token takes the per-token path, built at its true position. So is

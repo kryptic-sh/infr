@@ -538,6 +538,7 @@ impl CpuBackend {
             Op::Conv1dSilu { .. } => self.op_conv1d_silu(cx, op)?,
             Op::ShortConv { .. } => self.op_short_conv(cx, op)?,
             Op::DeltaNet { .. } => self.op_delta_net(cx, op)?,
+            Op::Penalties { .. } => self.op_penalties(cx, op)?,
             Op::Sample { .. } => self.op_sample(cx, op)?,
             Op::EbSample { .. } => self.op_eb_sample(cx, op)?,
             Op::Argmax { .. } => self.op_argmax(cx, op)?,

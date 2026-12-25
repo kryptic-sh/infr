@@ -1581,6 +1581,7 @@ pub static TABLE: &[Row] = &[
             Stem::Exact("embed_gather_q5k"),
             Stem::Exact("embed_gather_q6k"),
             Stem::Exact("embed_gather_q8_0"),
+            Stem::Prefix("penalties"),
             Stem::Prefix("sample_"),
             Stem::Prefix("topk_"),
         ],
@@ -1607,6 +1608,7 @@ pub static TABLE: &[Row] = &[
     Row {
         stems: &[
             Stem::Prefix("gather_"),
+            Stem::Prefix("hist_"),
             Stem::Prefix("id_"),
             Stem::Prefix("params_"),
         ],

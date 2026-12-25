@@ -1283,6 +1283,41 @@ fn elementwise_cases() -> Vec<Case> {
         min_p: 0.0,
     }));
 
+    let mut c = Case::new("Penalties");
+    let x = c.input_f32(vec![vocab], 81);
+    let hist = c.input(
+        vec![8],
+        DType::U32,
+        [2u32, 5, 2, 7, 5, 5, u32::MAX, 9]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect(),
+    );
+    let state = c.input(vec![vocab], DType::U32, vec![0u8; vocab * 4]);
+    let out = c.output(vec![vocab], DType::F32);
+    v.push(
+        c.push(Op::Penalties {
+            x,
+            hist,
+            state,
+            n: vocab as u32,
+            prompt_len: 4,
+            seed_len: 3,
+            last_n: 4,
+            repeat: 1.25,
+            presence: 0.4,
+            frequency: 0.15,
+            pos: 7,
+        })
+        .push(Op::Copy {
+            src: x,
+            src_off: 0,
+            dst: out,
+            dst_off: 0,
+            n: vocab as u32,
+        }),
+    );
+
     let (rows, n) = (3usize, 1000usize);
     let mut c = Case::new("EbSample");
     let x = c.input_f32(vec![rows, n], 82);
@@ -1593,6 +1628,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::Softcap { .. } => "Softcap",
         Op::Argmax { .. } => "Argmax",
         Op::ArgmaxProb { .. } => "ArgmaxProb",
+        Op::Penalties { .. } => "Penalties",
         Op::Sample { .. } => "Sample",
         Op::EbSample { .. } => "EbSample",
         Op::EmbedGather { .. } => "EmbedGather",
@@ -1612,7 +1648,7 @@ fn op_name(op: &Op) -> &'static str {
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 44;
+const OP_VARIANTS: usize = 45;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -1791,6 +1827,7 @@ const EXPECTED: &[(&str, u64)] = &[
     ("HeadGate MoeSharedExpertAdd", 0xe7739c400283a04b),
     ("AttnTemp", 0x0f5b92be7fb74f97),
     ("Argmax ArgmaxProb Sample", 0xd1d986129922ec54),
+    ("Penalties", 0x47e3f7e6e5f95284),
     ("EbSample", 0x52be3df08df96efd),
     ("EmbedGather F32", 0x19fc8dbe6d6a31f0),
     ("EmbedGather Q4K", 0x92c4163a7ea78169),

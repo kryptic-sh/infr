@@ -66,6 +66,123 @@ pub fn eb_sample_rows(logits: &[f32], n: usize, u: &[f32], temp_inv: f32) -> Vec
 }
 
 impl CpuBackend {
+    pub(super) fn op_penalties(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx {
+            g, bindings, vals, ..
+        } = cx;
+        let Op::Penalties {
+            x,
+            hist,
+            state,
+            n,
+            prompt_len,
+            seed_len,
+            last_n,
+            repeat,
+            presence,
+            frequency,
+            pos,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::Penalties` here")
+        };
+        if prompt_len == 0 || pos + 1 < prompt_len {
+            return Ok(());
+        }
+        let cursor = (seed_len + (pos - (prompt_len - 1))) as usize;
+        let do_repeat = repeat != 1.0 && last_n > 0;
+        let do_pf = presence != 0.0 || frequency != 0.0;
+        if !do_repeat && !do_pf {
+            return Ok(());
+        }
+        let win_lo = cursor.saturating_sub(last_n as usize);
+        let seed_len_u = seed_len as usize;
+        let scan_lo = if do_repeat {
+            if do_pf {
+                win_lo.min(seed_len_u)
+            } else {
+                win_lo
+            }
+        } else {
+            seed_len_u
+        };
+        if scan_lo >= cursor {
+            return Ok(());
+        }
+        let hist_buf = bound(g, bindings, hist)?;
+        let hist_bytes = cpu_buf(hist_buf).read();
+        let hist_u32: Vec<u32> = hist_bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| u32::from_le_bytes(c))
+            .collect();
+        ensure!(
+            hist_u32.len() >= cursor,
+            "cpu backend: Op::Penalties hist len {} < cursor {}",
+            hist_u32.len(),
+            cursor
+        );
+        let state_buf = bound(g, bindings, state)?;
+        let mut state_bytes = cpu_buf(state_buf).owned();
+        let state_chunks = state_bytes.as_chunks_mut::<4>().0;
+        let vocab = n as usize;
+        ensure!(
+            state_chunks.len() >= vocab,
+            "cpu backend: Op::Penalties state len {} < vocab {}",
+            state_chunks.len(),
+            vocab
+        );
+        // Pass 1: bit 31 = distinct-in-repeat-window, bits 0..30 = generated count.
+        for (i, &t) in hist_u32[scan_lo..cursor].iter().enumerate() {
+            let idx = scan_lo + i;
+            let ti = t as usize;
+            if ti >= vocab {
+                continue;
+            }
+            let mut s = u32::from_le_bytes(state_chunks[ti]);
+            if do_repeat && idx >= win_lo {
+                s |= 0x8000_0000;
+            }
+            if do_pf && idx >= seed_len_u {
+                s = s.wrapping_add(1);
+            }
+            state_chunks[ti] = s.to_le_bytes();
+        }
+        // Pass 2: sparse-clear `state[t]` and patch each distinct `logits[t]` once.
+        let logits = &mut vals[x.0 as usize][..vocab];
+        for &t in &hist_u32[scan_lo..cursor] {
+            let ti = t as usize;
+            if ti >= vocab {
+                continue;
+            }
+            let s = u32::from_le_bytes(state_chunks[ti]);
+            if s == 0 {
+                continue;
+            }
+            state_chunks[ti] = 0u32.to_le_bytes();
+            let l = &mut logits[ti];
+            if (s & 0x8000_0000) != 0 {
+                let scaled = if *l > 0.0 { *l / repeat } else { *l * repeat };
+                *l = if l.is_finite() {
+                    scaled.clamp(f32::MIN, f32::MAX)
+                } else {
+                    scaled
+                };
+            }
+            let g_cnt = s & 0x7FFF_FFFF;
+            if g_cnt > 0 {
+                let shifted = *l - (presence + frequency * g_cnt as f32);
+                *l = if l.is_finite() {
+                    shifted.clamp(f32::MIN, f32::MAX)
+                } else {
+                    shifted
+                };
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn op_sample(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
         let ExecCtx { vals, rc, .. } = cx;
         let Op::Sample {

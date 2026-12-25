@@ -1545,3 +1545,459 @@ fn forced_full_vocab_overflow_matches_host_single_step_and_chained_vulkan() {
         },
     );
 }
+
+/// `settle_sampling` enables `gpu_penalties` when repetition/presence/frequency penalties are
+/// active without `logit_bias`, grammar constraints, or `logprobs` on a backend with
+/// `caps.gpu_penalties`, leaving host `penalties` `None`; and falls back to host `penalties`
+/// whenever `logit_bias`, `constrained`, `logprobs`, missing capability, or host-only sampling
+/// applies.
+#[test]
+fn settle_sampling_gates_gpu_penalties() {
+    let (_g, cfg) = open_synthetic("settle-gpu-penalties", &llama_gguf("llama", None));
+    let ec = EngineConfig::default();
+    let caps_on = infr_core::backend::Capabilities {
+        gpu_sample: true,
+        gpu_sample_full_vocab: true,
+        gpu_penalties: true,
+        ..Default::default()
+    };
+    let caps_off = infr_core::backend::Capabilities {
+        gpu_sample: true,
+        gpu_sample_full_vocab: true,
+        gpu_penalties: false,
+        ..Default::default()
+    };
+    let prompt = [1u32, 2, 3, 4, 5];
+
+    // Greedy + repeat_penalty on capable backend -> gpu_argmax + gpu_penalties, host None.
+    let req_greedy = crate::sampling::RequestCtx::new(crate::sampling::RequestSampling {
+        temp: Some(0.0),
+        repeat_penalty: 1.2,
+        repeat_last_n: 3,
+        ..Default::default()
+    });
+    let s = super::super::setup::settle_sampling(
+        &cfg,
+        &ec,
+        &caps_on,
+        Some(&req_greedy),
+        &prompt,
+        16,
+        false,
+    )
+    .expect("settle");
+    assert!(s.gpu_argmax);
+    assert!(!s.gpu_sample);
+    let dp = s.gpu_penalties.expect("gpu_penalties enabled for greedy");
+    assert_eq!(dp.prompt_len, 5);
+    assert_eq!(dp.seed_len, 3);
+    assert_eq!(dp.last_n, 3);
+    assert_eq!(dp.hist_cap, 19);
+    assert!(s.penalties.is_none());
+
+    // Stochastic full-vocab top_p + min_p + all 3 penalties -> gpu_sample + gpu_penalties.
+    let req_stoch = crate::sampling::RequestCtx::new(crate::sampling::RequestSampling {
+        temp: Some(0.8),
+        top_k: Some(0),
+        top_p: Some(0.9),
+        min_p: Some(0.05),
+        repeat_penalty: 1.15,
+        repeat_last_n: 64,
+        presence_penalty: 0.4,
+        frequency_penalty: 0.2,
+        ..Default::default()
+    });
+    let s = super::super::setup::settle_sampling(
+        &cfg,
+        &ec,
+        &caps_on,
+        Some(&req_stoch),
+        &prompt,
+        16,
+        false,
+    )
+    .expect("settle");
+    assert!(!s.gpu_argmax);
+    assert!(s.gpu_sample);
+    let dp = s.gpu_penalties.expect("gpu_penalties enabled for sample");
+    assert_eq!(dp.seed_len, 5);
+    assert!(s.penalties.is_none());
+
+    // Presence/frequency only (repeat_penalty == 1.0): seed_len == 0.
+    let req_pf = crate::sampling::RequestCtx::new(crate::sampling::RequestSampling {
+        temp: Some(0.0),
+        presence_penalty: 0.5,
+        ..Default::default()
+    });
+    let s =
+        super::super::setup::settle_sampling(&cfg, &ec, &caps_on, Some(&req_pf), &prompt, 8, false)
+            .expect("settle");
+    let dp = s.gpu_penalties.expect("gpu_penalties for presence");
+    assert_eq!(dp.seed_len, 0);
+    assert_eq!(dp.hist_cap, 8);
+
+    // logit_bias forces host penalties and disables GPU sampling/argmax.
+    let req_bias = crate::sampling::RequestCtx::new(crate::sampling::RequestSampling {
+        temp: Some(0.0),
+        repeat_penalty: 1.2,
+        logit_bias: vec![(1, -2.0)],
+        ..Default::default()
+    });
+    let s = super::super::setup::settle_sampling(
+        &cfg,
+        &ec,
+        &caps_on,
+        Some(&req_bias),
+        &prompt,
+        8,
+        false,
+    )
+    .expect("settle");
+    assert!(!s.gpu_argmax);
+    assert!(!s.gpu_sample);
+    assert!(s.gpu_penalties.is_none());
+    assert!(s.penalties.is_some());
+
+    // Missing capability (`caps.gpu_penalties == false`) forces host path.
+    let s = super::super::setup::settle_sampling(
+        &cfg,
+        &ec,
+        &caps_off,
+        Some(&req_stoch),
+        &prompt,
+        8,
+        false,
+    )
+    .expect("settle");
+    assert!(!s.gpu_argmax);
+    assert!(!s.gpu_sample);
+    assert!(s.gpu_penalties.is_none());
+    assert!(s.penalties.is_some());
+
+    // Grammar-constrained or logprobs stays on host.
+    let s = super::super::setup::settle_sampling(
+        &cfg,
+        &ec,
+        &caps_on,
+        Some(&req_greedy),
+        &prompt,
+        8,
+        true,
+    )
+    .expect("settle");
+    assert!(s.gpu_penalties.is_none());
+    assert!(s.penalties.is_some());
+
+    let req_lp = crate::sampling::RequestCtx::new(crate::sampling::RequestSampling {
+        temp: Some(0.0),
+        repeat_penalty: 1.2,
+        logprobs: Some(5),
+        ..Default::default()
+    });
+    let s =
+        super::super::setup::settle_sampling(&cfg, &ec, &caps_on, Some(&req_lp), &prompt, 8, false)
+            .expect("settle");
+    assert!(s.gpu_penalties.is_none());
+    assert!(s.penalties.is_some());
+
+    // Host-only sampling (`top_k = 0, top_p = 1.0, min_p = 0`) keeps penalties on host.
+    let req_host_sample = crate::sampling::RequestCtx::new(crate::sampling::RequestSampling {
+        temp: Some(0.8),
+        top_k: Some(0),
+        top_p: Some(1.0),
+        repeat_penalty: 1.2,
+        ..Default::default()
+    });
+    let s = super::super::setup::settle_sampling(
+        &cfg,
+        &ec,
+        &caps_on,
+        Some(&req_host_sample),
+        &prompt,
+        8,
+        false,
+    )
+    .expect("settle");
+    assert!(!s.gpu_sample);
+    assert!(s.gpu_penalties.is_none());
+    assert!(s.penalties.is_some());
+
+    // Disabling `ec.spec.gpu_argmax` keeps greedy penalties on host.
+    let mut ec_no_argmax = EngineConfig::default();
+    ec_no_argmax.spec.gpu_argmax = false;
+    let s = super::super::setup::settle_sampling(
+        &cfg,
+        &ec_no_argmax,
+        &caps_on,
+        Some(&req_greedy),
+        &prompt,
+        8,
+        false,
+    )
+    .expect("settle");
+    assert!(!s.gpu_argmax);
+    assert!(s.gpu_penalties.is_none());
+    assert!(s.penalties.is_some());
+}
+
+/// Chained Vulkan decode with on-device penalties (`Op::Penalties` + `hist_log`) chains on the
+/// device and matches host penalties token-for-token across:
+/// - greedy (`temp = 0`) + `repeat_penalty`,
+/// - stochastic (`temp > 0, top_k = 0, top_p = 0.9, min_p = 0.05`) + all 3 penalties,
+/// - a second turn reusing the KV prefix cache (confirming prompt-tail seeding past `start`).
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn chained_penalties_match_host_vulkan() {
+    let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let mut model = llama_gguf("llama", None);
+    let embd = model
+        .tensors
+        .iter_mut()
+        .find(|t| t.name == "token_embd.weight")
+        .expect("the embedding table");
+    embd.fill = Fill::ExactF16(embd.values());
+
+    let run_case = |tag: &str,
+                    gpu_argmax: bool,
+                    gpu_sample: bool,
+                    decode_chain: usize,
+                    prompt: &[u32],
+                    rs: crate::sampling::RequestSampling,
+                    kv: &mut Option<crate::seam::SeamKv>| {
+        let mut ec = EngineConfig::default();
+        ec.sampling.ignore_eos = true;
+        ec.spec.gpu_argmax = gpu_argmax;
+        ec.spec.gpu_sample = gpu_sample;
+        ec.spec.decode_chain = decode_chain;
+        let (g, cfg) = open_synthetic(tag, &model);
+        let embd = std::sync::OnceLock::new();
+        let _scope = crate::seam::enter_backend_scope(&vk);
+        let bind = crate::seam::vulkan_moe_binder(&vk, &g, &cfg, &ec, true, CHAIN_DRAW_CTX)
+            .expect("vulkan weight binder");
+        let req = crate::sampling::RequestCtx::new(rs);
+        super::generate_dense_backend(
+            &vk,
+            &*bind,
+            &g,
+            &cfg,
+            &ec,
+            TokenEmbd::new(&embd, &g, &cfg),
+            None,
+            prompt,
+            CHAIN_DRAW_TOKENS,
+            |_| {},
+            kv,
+            CHAIN_DRAW_CTX,
+            super::ForwardJob {
+                req: Some(&req),
+                ..Default::default()
+            },
+        )
+        .expect("synthetic generation on Vulkan")
+    };
+
+    // 1. Greedy (`temp = 0`) + `repeat_penalty`: chained vs host.
+    let greedy_rs = crate::sampling::RequestSampling {
+        temp: Some(0.0),
+        repeat_penalty: 1.35,
+        repeat_last_n: 8,
+        ..Default::default()
+    };
+    let (want_greedy, _) = run_case(
+        "pen-greedy-host",
+        false,
+        false,
+        1,
+        &Q35_FIRST,
+        greedy_rs.clone(),
+        &mut None,
+    );
+    let mut chain_kv = None;
+    let (got_greedy, chain_stats) = run_case(
+        "pen-greedy-chain",
+        true,
+        true,
+        8,
+        &Q35_FIRST,
+        greedy_rs.clone(),
+        &mut chain_kv,
+    );
+    if infr_core::backend::Backend::max_decode_chain(&vk) >= 2 {
+        assert!(
+            chain_stats.n_chained > 0,
+            "greedy penalized decode did not chain"
+        );
+    }
+    assert_eq!(
+        got_greedy, want_greedy,
+        "chained greedy repeat_penalty diverged from host"
+    );
+
+    // 2. Prefix-cache reuse turn on `chain_kv` with extended prompt: `start > 0` skips the cached
+    // prefix, so `hist_host` must still seed from the full prompt tail.
+    let mut extended = Q35_FIRST.to_vec();
+    extended.extend_from_slice(&got_greedy[..4]);
+    extended.push(7);
+    let (want_reuse, _) = run_case(
+        "pen-reuse-host",
+        false,
+        false,
+        1,
+        &extended,
+        greedy_rs.clone(),
+        &mut None,
+    );
+    let (got_reuse, reuse_stats) = run_case(
+        "pen-reuse-chain",
+        true,
+        true,
+        8,
+        &extended,
+        greedy_rs,
+        &mut chain_kv,
+    );
+    assert!(reuse_stats.n_cached > 0, "expected KV prefix cache reuse");
+    if infr_core::backend::Backend::max_decode_chain(&vk) >= 2 {
+        assert!(
+            reuse_stats.n_chained > 0,
+            "prefix-reused penalized decode did not chain"
+        );
+    }
+    assert_eq!(
+        got_reuse, want_reuse,
+        "chained prefix-reused repeat_penalty diverged from host"
+    );
+
+    // 3. Stochastic (`temp > 0, top_k = 0, top_p = 0.9, min_p = 0.05`) + all 3 penalties: chained
+    // vs single-step GPU and host.
+    let stoch_rs = crate::sampling::RequestSampling {
+        temp: Some(0.8),
+        top_k: Some(0),
+        top_p: Some(0.9),
+        min_p: Some(0.05),
+        seed: Some(CHAIN_DRAW_SEED),
+        repeat_penalty: 1.25,
+        repeat_last_n: 6,
+        presence_penalty: 0.6,
+        frequency_penalty: 0.3,
+        ..Default::default()
+    };
+    let (want_stoch_single, _) = run_case(
+        "pen-stoch-single",
+        true,
+        true,
+        1,
+        &Q35_FIRST,
+        stoch_rs.clone(),
+        &mut None,
+    );
+    let (got_stoch_chain, stoch_stats) = run_case(
+        "pen-stoch-chain",
+        true,
+        true,
+        8,
+        &Q35_FIRST,
+        stoch_rs,
+        &mut None,
+    );
+    if infr_core::backend::Backend::max_decode_chain(&vk) >= 2 {
+        assert!(
+            stoch_stats.n_chained > 0,
+            "stochastic penalized decode did not chain"
+        );
+    }
+    assert_eq!(
+        got_stoch_chain, want_stoch_single,
+        "chained stochastic penalties diverged from single-step"
+    );
+}
+
+/// Forced GPU `Op::Sample` overflow with active penalties (single-step and chained): a synthetic
+/// llama with `vocab = 128 > SAMPLE_KMAX` and all-zero `output.weight` produces a flat logits row
+/// at every step, so `top_k = 0, top_p = 0.9` overflows `SAMPLE_KMAX` after `Op::Penalties` has
+/// already patched the logits on the device. Both single-step (`decode_chain = 1`) and chained
+/// (`decode_chain = 8`) must re-upload the host-sampled token into `hist_buf` (overwriting
+/// `u32::MAX`) and match the pure host path token-for-token under the same seed.
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn chained_penalties_overflow_matches_host_vulkan() {
+    let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let vocab = 128usize;
+    let mut model = llama_gguf("llama", None);
+    for t in &mut model.tensors {
+        if t.name == "token_embd.weight" {
+            t.shape = vec![super::harness::Q35_NE, vocab];
+            let vals: Vec<f32> = (0..super::harness::Q35_NE * vocab)
+                .map(|i| ((i % 29) as f32 - 14.0) * 0.02)
+                .collect();
+            t.fill = Fill::ExactF16(vals);
+        } else if t.name == "output.weight" {
+            t.shape = vec![super::harness::Q35_NE, vocab];
+            t.fill = Fill::Exact(vec![0.0f32; super::harness::Q35_NE * vocab]);
+        }
+    }
+
+    let n_tokens = 12usize;
+    let rs = crate::sampling::RequestSampling {
+        temp: Some(0.8),
+        top_k: Some(0),
+        top_p: Some(0.9),
+        seed: Some(CHAIN_DRAW_SEED),
+        repeat_penalty: 1.25,
+        repeat_last_n: 6,
+        presence_penalty: 0.5,
+        frequency_penalty: 0.25,
+        ..Default::default()
+    };
+
+    let run_mode = |tag: &str, gpu_sample: bool, decode_chain: usize| {
+        let mut ec = EngineConfig::default();
+        ec.sampling.ignore_eos = true;
+        ec.spec.gpu_sample = gpu_sample;
+        ec.spec.decode_chain = decode_chain;
+        let (g, cfg) = open_synthetic(tag, &model);
+        assert_eq!(cfg.vocab, vocab);
+        let embd = std::sync::OnceLock::new();
+        let _scope = crate::seam::enter_backend_scope(&vk);
+        let bind = crate::seam::vulkan_moe_binder(&vk, &g, &cfg, &ec, true, CHAIN_DRAW_CTX)
+            .expect("vulkan weight binder");
+        let req = crate::sampling::RequestCtx::new(rs.clone());
+        super::generate_dense_backend(
+            &vk,
+            &*bind,
+            &g,
+            &cfg,
+            &ec,
+            TokenEmbd::new(&embd, &g, &cfg),
+            None,
+            &Q35_FIRST,
+            n_tokens,
+            |_| {},
+            &mut None,
+            CHAIN_DRAW_CTX,
+            super::ForwardJob {
+                req: Some(&req),
+                ..Default::default()
+            },
+        )
+        .expect("synthetic generation on Vulkan")
+        .0
+    };
+
+    let host_out = run_mode("pen-overflow-host", false, 1);
+    assert_eq!(host_out.len(), n_tokens);
+    let single_out = run_mode("pen-overflow-single", true, 1);
+    assert_eq!(
+        single_out, host_out,
+        "single-step penalized overflow diverged from host"
+    );
+    let chained_out = run_mode("pen-overflow-chained", true, 8);
+    assert_eq!(
+        chained_out, host_out,
+        "chained penalized overflow diverged from host"
+    );
+}

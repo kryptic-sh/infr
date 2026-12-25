@@ -1310,6 +1310,83 @@ fn deltanet_route_follows_prefill_mode() {
     }
 }
 
+/// A fused prefill `Linear + Add` (`m > 1`, `is_fused_add = true`) consumes the same int8
+/// activation memo as its unfused route: the fused `_res` twin or the unfused fallback both run
+/// the same `mrow` route and quantize `x` into the `mmvr` pool. Regression: rejecting every
+/// `is_fused_add` Linear at `m > 1` killed int8 producer fusion (`silu_mul_fused_q8` etc.) on
+/// prefill `down_proj`.
+#[test]
+fn a_fused_prefill_add_linear_consumes_the_mmvr_q8_memo() {
+    let (caps, vk) = (nc_caps(true), infr_core::config::VulkanCfg::default());
+    let tuning = crate::tuning::Tuning {
+        gemm_kq_fma: false,
+        mmv_mrow_min_m: 2,
+        ..kq_tuning()
+    };
+    for dt in [DType::Q4K, DType::Q6K] {
+        for m in [2, 4, 8] {
+            let g = prefill_graph(&[(dt, m, 4096, 4096)]);
+            for resident_buf in [true, false] {
+                assert_eq!(
+                    linear_q8_consumer_for(
+                        &caps,
+                        &vk,
+                        &tuning,
+                        Recorder::MAX_GROUP_COUNT_X,
+                        false,
+                        false,
+                        &g,
+                        dt,
+                        resident_buf,
+                        m,
+                        4096,
+                        4096,
+                        0,
+                        true,
+                    ),
+                    Some(Q8Consumer {
+                        tags: Q8_TAGS_VERIFY,
+                        memo_tag: "mmvr",
+                        alloc_rows: m,
+                    }),
+                    "{dt:?} m={m} resident_buf={resident_buf}"
+                );
+            }
+        }
+        // Decode `m == 1` with a fused add and `w_off != 0`: the fused residual epilogue is
+        // skipped, so the Q8 consumer matches the unfused decode prediction for the same offset.
+        let mut decode = prefill_graph(&[(dt, 1, 4096, 4096)]);
+        if let Op::Linear { w_off, .. } = &mut decode.ops[0] {
+            *w_off = 4096;
+        }
+        for resident_buf in [true, false] {
+            let consumer = |is_fused_add: bool| {
+                linear_q8_consumer_for(
+                    &caps,
+                    &vk,
+                    &tuning,
+                    Recorder::MAX_GROUP_COUNT_X,
+                    false,
+                    false,
+                    &decode,
+                    dt,
+                    resident_buf,
+                    1,
+                    4096,
+                    4096,
+                    4096,
+                    is_fused_add,
+                )
+            };
+            assert_eq!(
+                consumer(true),
+                consumer(false),
+                "{dt:?} m=1 w_off=4096 resident_buf={resident_buf}"
+            );
+        }
+    }
+}
+
 /// `Op::AddBias` preserves `mmv_memo` for a memoized input tensor `hn` when its destination is a
 /// different tensor (such as Qwen2's `q += qb` between `Linear(hn -> q)` and `Linear(hn -> k)`),
 /// and invalidates it whenever `dst == hn`.

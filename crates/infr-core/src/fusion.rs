@@ -156,14 +156,15 @@ pub struct FusionPlan {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn plan_fusions(graph: &Graph, cfg: &FusionCfg) -> FusionPlan {
     let mut plan = FusionPlan::default();
+    let liveness = LivenessIndex::new(graph);
     if let Some(mode) = cfg.kv_write {
-        plan_kv_write(graph, mode, &mut plan);
+        plan_kv_write(graph, &liveness, mode, &mut plan);
     }
     if let Some(c) = cfg.linear_add.as_ref().filter(|c| c.enabled) {
-        plan_linear_add(graph, c, &mut plan);
+        plan_linear_add(graph, &liveness, c, &mut plan);
     }
     if cfg.moe_add {
-        plan_moe_add(graph, &mut plan);
+        plan_moe_add(graph, &liveness, &mut plan);
     }
     if cfg.add_rms_norm {
         plan_add_rms_norm(graph, &mut plan);
@@ -175,7 +176,12 @@ pub fn plan_fusions(graph: &Graph, cfg: &FusionCfg) -> FusionPlan {
 /// `Add` into the matmul epilogue (`m == 1` only unless `cfg.allow_prefill`). Only the IMMEDIATELY
 /// following op fuses (the seam emits the pair adjacent for non-gemma models; gemma's sandwich
 /// norm sits between and correctly blocks it).
-fn plan_linear_add(graph: &Graph, cfg: &LinearAddCfg, plan: &mut FusionPlan) {
+fn plan_linear_add(
+    graph: &Graph,
+    liveness: &LivenessIndex,
+    cfg: &LinearAddCfg,
+    plan: &mut FusionPlan,
+) {
     for (i, op) in graph.ops.iter().enumerate() {
         let Op::Linear {
             dst,
@@ -218,7 +224,7 @@ fn plan_linear_add(graph: &Graph, cfg: &LinearAddCfg, plan: &mut FusionPlan) {
         // Live-range bound (see module docs): the Linear's `dst` must be consumed ONLY by this Add
         // before it is next rewritten — eliding the standalone write is unsafe if anything else
         // reads the un-added projection (the `dst` scratch may be recycled by a later layer).
-        if !dst_only_read_by_next(graph, i + 2, *dst) {
+        if !liveness.dst_only_read_by_next(i + 2, *dst) {
             continue;
         }
         plan.linear_add.insert(i, (residual, *add_dst));
@@ -232,7 +238,7 @@ fn plan_linear_add(graph: &Graph, cfg: &LinearAddCfg, plan: &mut FusionPlan) {
 /// `MoeFfn(Internal dst) → Add(residual)`: fold the residual add into the routed FFN's
 /// accumulate/scatter epilogue (`dst = residual + moe`). The FFN's `dst` must be consumed only by
 /// this `Add` before its next rewrite, since the fused epilogue writes the final dst directly.
-fn plan_moe_add(graph: &Graph, plan: &mut FusionPlan) {
+fn plan_moe_add(graph: &Graph, liveness: &LivenessIndex, plan: &mut FusionPlan) {
     for (i, op) in graph.ops.iter().enumerate() {
         if plan.skip.contains(&i) || plan.skip.contains(&(i + 1)) {
             continue;
@@ -264,7 +270,7 @@ fn plan_moe_add(graph: &Graph, plan: &mut FusionPlan) {
         {
             continue;
         }
-        if !dst_only_read_by_next(graph, i + 2, *dst) {
+        if !liveness.dst_only_read_by_next(i + 2, *dst) {
             continue;
         }
         plan.moe_add.insert(i, (residual, *add_dst));
@@ -341,7 +347,12 @@ fn match_add_operands(a: TensorId, b: TensorId, dst: TensorId) -> Option<(Tensor
 /// (f16 or `Q8_0`), absorbing the standalone `WriteKv` (and the chain's `QkNorm` / the folded
 /// `Copy`). A Q8_0 cache additionally requires a row width and head dim that are whole 32-element
 /// Q8 blocks, and the head dim must fit the fused kernels' shared staging.
-fn plan_kv_write(graph: &Graph, mode: KvWriteMode, plan: &mut FusionPlan) {
+fn plan_kv_write(
+    graph: &Graph,
+    liveness: &LivenessIndex,
+    mode: KvWriteMode,
+    plan: &mut FusionPlan,
+) {
     let q8_block = crate::decode_spec::block_layout(DType::Q8_0).0 as u32;
     let full = matches!(mode, KvWriteMode::Full);
     for i in 0..graph.ops.len() {
@@ -357,7 +368,8 @@ fn plan_kv_write(graph: &Graph, mode: KvWriteMode, plan: &mut FusionPlan) {
                 x_stride,
                 ..
             } => plan_rope_write(
-                graph, plan, i, *kxx, *rows, *n_head, *head_dim, *x_stride, q8_block, full,
+                graph, liveness, plan, i, *kxx, *rows, *n_head, *head_dim, *x_stride, q8_block,
+                full,
             ),
             Op::Rope {
                 dst: kxx,
@@ -373,15 +385,16 @@ fn plan_kv_write(graph: &Graph, mode: KvWriteMode, plan: &mut FusionPlan) {
                 // when that chain matches.
                 if full
                     && plan_rope_l2norm(
-                        graph, plan, i, *kxx, *rows, *n_head, *head_dim, *neox, *backward,
-                        *x_stride, q8_block,
+                        graph, liveness, plan, i, *kxx, *rows, *n_head, *head_dim, *neox,
+                        *backward, *x_stride, q8_block,
                     )
                 {
                     continue;
                 }
                 if !*neox && !*backward {
                     plan_rope_write(
-                        graph, plan, i, *kxx, *rows, *n_head, *head_dim, *x_stride, q8_block, full,
+                        graph, liveness, plan, i, *kxx, *rows, *n_head, *head_dim, *x_stride,
+                        q8_block, full,
                     );
                 }
             }
@@ -395,7 +408,8 @@ fn plan_kv_write(graph: &Graph, mode: KvWriteMode, plan: &mut FusionPlan) {
                 x_stride,
                 ..
             } if full => plan_norm_write(
-                graph, plan, i, *x, *weight, *dst, *rows, *n_head, *head_dim, *x_stride, q8_block,
+                graph, liveness, plan, i, *x, *weight, *dst, *rows, *n_head, *head_dim, *x_stride,
+                q8_block,
             ),
             _ => {}
         }
@@ -441,6 +455,7 @@ fn q8_write_ok(row_stride: u32, head_dim: u32, q8_block: u32) -> bool {
 )]
 fn plan_rope_write(
     graph: &Graph,
+    liveness: &LivenessIndex,
     plan: &mut FusionPlan,
     i: usize,
     kxx: TensorId,
@@ -485,7 +500,7 @@ fn plan_rope_write(
     let Some(pos_r) = kv_ring_row(graph, *cache, *pos, *wrows, *row_stride) else {
         return;
     };
-    if !dst_only_read_by_next(graph, i + 2, kxx) {
+    if !liveness.dst_only_read_by_next(i + 2, kxx) {
         return;
     }
     plan.kv_write.insert(
@@ -506,6 +521,7 @@ fn plan_rope_write(
 )]
 fn plan_rope_l2norm(
     graph: &Graph,
+    liveness: &LivenessIndex,
     plan: &mut FusionPlan,
     i: usize,
     kxx: TensorId,
@@ -575,7 +591,7 @@ fn plan_rope_l2norm(
     let Some(pos_r) = kv_ring_row(graph, *cache, *pos, *wrows, *row_stride) else {
         return false;
     };
-    if !dst_only_read_by_next(graph, i + 3, kxx) {
+    if !liveness.dst_only_read_by_next(i + 3, kxx) {
         return false;
     }
     plan.kv_write.insert(
@@ -598,6 +614,7 @@ fn plan_rope_l2norm(
 )]
 fn plan_norm_write(
     graph: &Graph,
+    liveness: &LivenessIndex,
     plan: &mut FusionPlan,
     i: usize,
     x: TensorId,
@@ -652,7 +669,7 @@ fn plan_norm_write(
     let Some(pos_r) = kv_ring_row(graph, *cache, *pos, *wrows, *row_stride) else {
         return;
     };
-    if !dst_only_read_by_next(graph, i + 2, dst) {
+    if !liveness.dst_only_read_by_next(i + 2, dst) {
         return;
     }
     // A preceding same-dtype Copy into this norm's input may fold when the norm is its only
@@ -672,7 +689,7 @@ fn plan_norm_write(
         && graph.desc(*csrc).dtype == DType::F32
         && graph.desc(*cdst).dtype == DType::F32
         && *n as usize == (rows as usize) * row
-        && dst_only_read_by_next(graph, i + 2, x)
+        && liveness.dst_only_read_by_next(i + 2, x)
     {
         copy = Some((i - 1, *csrc));
     }
@@ -690,19 +707,93 @@ fn plan_norm_write(
     plan.skip.insert(i + 1);
 }
 
-/// Live-range check: from op index `start`, is `dst` read by NOTHING before it is next rewritten?
-/// Returns `true` if `dst` is dead until its next write (or graph end) — the fold is safe.
-fn dst_only_read_by_next(graph: &Graph, start: usize, dst: TensorId) -> bool {
-    for op in graph.ops.iter().skip(start) {
-        let (ins, outs) = op.io();
-        if ins.contains(&dst) {
-            return false;
+/// Per-tensor read/write op index, built in one pass over the graph (`op.io()` called once per
+/// op instead of per live-range query). Answers [`Self::dst_only_read_by_next`] without touching
+/// the ops again.
+struct LivenessIndex {
+    /// Op indices reading each tensor, ascending, in the slice `reads[read_start[t]..]`.
+    reads: Vec<u32>,
+    read_start: Vec<u32>,
+    /// Op indices writing each tensor, ascending, in the slice `writes[write_start[t]..]`.
+    writes: Vec<u32>,
+    write_start: Vec<u32>,
+}
+
+impl LivenessIndex {
+    fn new(graph: &Graph) -> Self {
+        let mut read_events: Vec<(u32, u32)> = Vec::new();
+        let mut write_events: Vec<(u32, u32)> = Vec::new();
+        for (idx, op) in graph.ops.iter().enumerate() {
+            let (ins, outs) = op.io();
+            let op_idx = idx as u32;
+            read_events.extend(ins.iter().map(|t| (t.0, op_idx)));
+            write_events.extend(outs.iter().map(|t| (t.0, op_idx)));
         }
-        if outs.contains(&dst) {
-            break;
+        let n_tensors = graph.tensors.len().max(
+            read_events
+                .iter()
+                .chain(write_events.iter())
+                .map(|&(t, _)| t as usize + 1)
+                .max()
+                .unwrap_or(0),
+        );
+        let (read_start, reads) = group_by_tensor(&read_events, n_tensors);
+        let (write_start, writes) = group_by_tensor(&write_events, n_tensors);
+        Self {
+            reads,
+            read_start,
+            writes,
+            write_start,
         }
     }
-    true
+
+    /// Live-range check: from op index `start`, is `dst` read by NOTHING before it is next rewritten?
+    /// Returns `true` if `dst` is dead until its next write (or graph end) — the fold is safe. An
+    /// op at or after `start` that both reads and writes `dst` (an in-place op) counts as a read:
+    /// the read is checked before the write, as the op-scanning form did.
+    fn dst_only_read_by_next(&self, start: usize, dst: TensorId) -> bool {
+        let start = start.min(u32::MAX as usize) as u32;
+        let t = dst.0 as usize;
+        let (Some(&r_lo), Some(&r_hi)) = (self.read_start.get(t), self.read_start.get(t + 1))
+        else {
+            return true;
+        };
+        let (Some(&w_lo), Some(&w_hi)) = (self.write_start.get(t), self.write_start.get(t + 1))
+        else {
+            return true;
+        };
+        let reads = &self.reads[r_lo as usize..r_hi as usize];
+        let writes = &self.writes[w_lo as usize..w_hi as usize];
+        let first_read = reads.get(reads.partition_point(|&op| op < start)).copied();
+        let first_write = writes
+            .get(writes.partition_point(|&op| op < start))
+            .copied();
+        match (first_read, first_write) {
+            (Some(r), Some(w)) => w < r,
+            (Some(_), None) => false,
+            (None, _) => true,
+        }
+    }
+}
+
+/// Group `(tensor, op)` events, pushed in ascending op order, into per-tensor ascending op slices
+/// (`(starts, ops)`).
+fn group_by_tensor(events: &[(u32, u32)], n_tensors: usize) -> (Vec<u32>, Vec<u32>) {
+    let mut starts = vec![0u32; n_tensors + 1];
+    for &(t, _) in events {
+        starts[t as usize + 1] += 1;
+    }
+    for i in 1..=n_tensors {
+        starts[i] += starts[i - 1];
+    }
+    let mut cursor = starts[..n_tensors].to_vec();
+    let mut ops = vec![0u32; events.len()];
+    for &(t, op) in events {
+        let ti = t as usize;
+        ops[cursor[ti] as usize] = op;
+        cursor[ti] += 1;
+    }
+    (starts, ops)
 }
 
 #[cfg(test)]
@@ -844,6 +935,98 @@ mod tests {
         assert_eq!(with_prefill.linear_add.get(&0), Some(&(res, out)));
         assert!(!with_prefill.linear_add_dst_is_a.contains(&0));
         assert!(with_prefill.skip.contains(&1));
+    }
+
+    /// The liveness index agrees with the op-scanning check it replaces: single-write, multi-write
+    /// (a rewrite before a later read makes the earlier value dead) and a read-and-write in the
+    /// same op (an in-place op counts as a read, not a rewrite).
+    #[test]
+    fn live_range_index_covers_single_write_rewrite_and_in_place_ops() {
+        let mut g = Graph::new();
+        let t0 = g.input(TensorDesc::new(vec![4], DType::F32));
+        let t1 = g.internal(TensorDesc::new(vec![4], DType::F32));
+        let t2 = g.internal(TensorDesc::new(vec![4], DType::F32));
+        let t3 = g.output(TensorDesc::new(vec![4], DType::F32));
+        // 0: write t1; 1: read t1 write t2; 2: read t2 rewrite t1; 3: in-place read+write t1;
+        // 4: read t1 write t3; 5: read t2 write t3.
+        g.push(Op::Copy {
+            src: t0,
+            src_off: 0,
+            dst: t1,
+            dst_off: 0,
+            n: 4,
+        });
+        g.push(Op::Copy {
+            src: t1,
+            src_off: 0,
+            dst: t2,
+            dst_off: 0,
+            n: 4,
+        });
+        g.push(Op::Copy {
+            src: t2,
+            src_off: 0,
+            dst: t1,
+            dst_off: 0,
+            n: 4,
+        });
+        g.push(Op::Add {
+            a: t1,
+            b: t2,
+            dst: t1,
+            n: 4,
+        });
+        g.push(Op::Copy {
+            src: t1,
+            src_off: 0,
+            dst: t3,
+            dst_off: 0,
+            n: 4,
+        });
+        g.push(Op::Copy {
+            src: t2,
+            src_off: 0,
+            dst: t3,
+            dst_off: 0,
+            n: 4,
+        });
+        let liveness = LivenessIndex::new(&g);
+        // Single-write: `t1` written at 0, first read at 1, so starting at 0 the write precedes
+        // the read and `t1` is dead until rewritten.
+        assert!(liveness.dst_only_read_by_next(0, t1));
+        // Multi-write: the rewrite at 2 makes an earlier read (from 1) live, while starting at 2
+        // hits the write before the in-place read at 3, and starting at 3 hits the in-place op.
+        assert!(!liveness.dst_only_read_by_next(1, t1));
+        assert!(liveness.dst_only_read_by_next(2, t1));
+        // Read-and-write in the same op: the read is checked before the write, so `t1` is live
+        // starting at the in-place op 3; `t2` is read at 3 with no later write.
+        assert!(!liveness.dst_only_read_by_next(3, t1));
+        assert!(!liveness.dst_only_read_by_next(3, t2));
+        // A later read after the in-place op blocks the fold; past all ops the tensor is dead.
+        assert!(!liveness.dst_only_read_by_next(4, t1));
+        assert!(liveness.dst_only_read_by_next(6, t1));
+        // Exhaustive agreement with the old op scan for every start and tensor.
+        let naive = |start: usize, dst: TensorId| {
+            for op in g.ops.iter().skip(start) {
+                let (ins, outs) = op.io();
+                if ins.contains(&dst) {
+                    return false;
+                }
+                if outs.contains(&dst) {
+                    break;
+                }
+            }
+            true
+        };
+        for start in 0..=g.ops.len() {
+            for dst in [t0, t1, t2, t3] {
+                assert_eq!(
+                    liveness.dst_only_read_by_next(start, dst),
+                    naive(start, dst),
+                    "start = {start}, dst = {dst:?}"
+                );
+            }
+        }
     }
 
     fn add_rms_norm_graph() -> (Graph, TensorId, TensorId, TensorId, TensorId, TensorId) {

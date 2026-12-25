@@ -1033,9 +1033,8 @@ fn collect_linear(
         return;
     }
 
-    if m == 1 && fused_add.contains_key(&op_idx) {
-        if w_off == 0
-            && native_dense_supported(dt)
+    if m == 1 && w_off == 0 && fused_add.contains_key(&op_idx) {
+        if native_dense_supported(dt)
             && decode_linear_uses_q8_memo_for(
                 env.caps, env.vk, env.tuning, graph, dt, in_f, out_f, 0, true,
             )

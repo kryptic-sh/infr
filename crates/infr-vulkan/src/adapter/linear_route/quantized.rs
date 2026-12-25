@@ -676,22 +676,12 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
     {
         return None;
     }
-    if is_fused_add {
-        if m != 1 || !resident_buf || w_off != 0 {
-            return None;
-        }
-        return decode_linear_uses_q8_memo_for(
-            caps, vk, tuning, graph, dt, in_f, out_f, w_off, true,
-        )
-        .then_some(Q8Consumer {
-            tags: Q8_TAGS_DECODE,
-            memo_tag: "mmv",
-            alloc_rows: 1,
-        });
-    }
     if m == 1 {
+        // `w_off != 0` skips the fused residual epilogue in `lower::linear` and runs the unfused
+        // pair, so the Linear consumes the memo as its unfused route does.
+        let fused = is_fused_add && w_off == 0;
         return decode_linear_uses_q8_memo_for(
-            caps, vk, tuning, graph, dt, in_f, out_f, w_off, false,
+            caps, vk, tuning, graph, dt, in_f, out_f, w_off, fused,
         )
         .then_some(Q8Consumer {
             tags: Q8_TAGS_DECODE,
@@ -699,6 +689,10 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
             alloc_rows: 1,
         });
     }
+    // Prefill (`m > 1`): a fused `Linear + Add` runs either the fused `_res` twin of the same
+    // route (same int8 activation memo) or, where that route has no residual build (or `w_off`
+    // is set), falls back to the unfused Linear + Add, which runs these same steps. So
+    // `is_fused_add` does not change which memo the Linear consumes at `m > 1`.
 
     let breaches = crate::recorder::bda_weight_breaches(dt, in_f, out_f, vk);
     let moe_float = tuning.mmv_mw_moe_float && graph.has_routed_experts();

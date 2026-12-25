@@ -172,6 +172,14 @@ fn read_header(r: &mut Reader<'_>) -> Result<Header> {
 
     let version = r.read_u32()?;
     if version != 2 && version != 3 {
+        // Big-endian GGUF writes the version in the high bytes (e.g. 0x0200_0000 / 0x0300_0000),
+        // matching gguf.cpp's `(version & 0xFFFF) == 0` endianness check.
+        if version != 0 && (version & 0xFFFF) == 0 {
+            return Err(Error::unsupported(format!(
+                "big-endian GGUF file (version 0x{version:08X}, endianness mismatch; \
+                 only little-endian is supported)"
+            )));
+        }
         return Err(Error::unsupported(format!(
             "GGUF version {version} (supported: 2, 3)"
         )));

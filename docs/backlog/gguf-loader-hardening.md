@@ -8,11 +8,6 @@ A review of `crates/infr-gguf` (2026-12-21, read only, nothing run) found no
 real bug; the parser bounds counts, offsets, alignment, layout and block sizes,
 and its block table matches ggml and the Prism fork. Left open:
 
-- **Diagnostics:** a big-endian GGUF fails the version check in `read_header` as
-  "GGUF version 50331648"; gguf.cpp checks `(version & 0xFFFF) == 0` and names
-  the endianness mismatch.
-- **Nit:** `tensor_byte_count_overflow_errors` does not assert which check
-  fired.
 - **Not reviewed:** the middle of `dequant/affine.rs` (`factor_q2_k` to
   `factor_q6_k`), `hf/config.rs` beyond `gguf_shape`, `hf/tokenizer.rs` beyond
   `vocab`, and the `exl3/exl3_tests.rs`, `hf/hf_tests.rs` and `hf/exl3_tests.rs`

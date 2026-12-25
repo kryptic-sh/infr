@@ -1061,16 +1061,67 @@ fn shallow_nested_metadata_array_still_parses() {
     );
 }
 
+/// A big-endian GGUF writes its version (2 or 3) in the high bytes (`0x0200_0000` /
+/// `0x0300_0000`): `read_header` must name the endianness mismatch rather than reporting an
+/// opaque huge version number, while genuine unsupported versions (`0`, `99`) still report the
+/// unsupported version.
+#[test]
+fn big_endian_gguf_header_names_endianness_mismatch() {
+    let header = |version: u32| {
+        let mut b: Vec<u8> = Vec::new();
+        push_u32(&mut b, GGUF_MAGIC);
+        push_u32(&mut b, version);
+        push_u64(&mut b, 0); // tensor_count
+        push_u64(&mut b, 0); // kv_count
+        b
+    };
+
+    for version in [0x0200_0000u32, 0x0300_0000u32] {
+        let tmp = write_temp_gguf(&header(version));
+        let err = Gguf::open(tmp.path()).map(|_| ());
+        let Err(Error::Unsupported { what, .. }) = err else {
+            panic!("big-endian version 0x{version:08X} should be Error::Unsupported, got {err:?}");
+        };
+        assert!(
+            what.contains("big-endian"),
+            "big-endian version 0x{version:08X} should name endianness mismatch, got: {what}"
+        );
+    }
+
+    for version in [0u32, 99u32] {
+        let tmp = write_temp_gguf(&header(version));
+        let err = Gguf::open(tmp.path()).map(|_| ());
+        let Err(Error::Unsupported { what, .. }) = err else {
+            panic!("unsupported version {version} should be Error::Unsupported, got {err:?}");
+        };
+        assert!(
+            what.contains(&format!("GGUF version {version}")),
+            "version {version} should report unsupported version, got: {what}"
+        );
+        assert!(
+            !what.contains("big-endian"),
+            "version {version} should not be flagged as big-endian, got: {what}"
+        );
+    }
+}
+
 // ── block-alignment hardening ─────────────────────────────────────────────
 
 #[test]
 fn tensor_byte_count_overflow_errors() {
-    let b = build_typed_fixture(0, 1u64 << 62, 0);
+    // 2^(usize::BITS - 2) fits `usize` (and `i64::MAX`) as an element count on both 32- and
+    // 64-bit targets, so `dim[0]` and `checked_numel` pass and `checked_tensor_nbytes` (× 4 for
+    // F32) is the check that overflows.
+    let dim0 = 1u64 << (usize::BITS - 2);
+    let b = build_typed_fixture(0, dim0, 0);
     let tmp = write_temp_gguf(&b);
     let err = Gguf::open(tmp.path()).map(|_| ());
+    let Err(Error::Malformed { what, .. }) = err else {
+        panic!("overflowing F32 byte count should be Error::Malformed, got {err:?}");
+    };
     assert!(
-        matches!(err, Err(Error::Malformed { .. })),
-        "overflowing F32 byte count should be Error::Malformed, got {err:?}"
+        what.contains("byte size overflows usize"),
+        "overflowing F32 byte count should fail in checked_tensor_nbytes, got: {what}"
     );
 }
 

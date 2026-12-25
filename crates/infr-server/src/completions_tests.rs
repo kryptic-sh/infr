@@ -30,7 +30,7 @@ impl ChatGenerator for RawGen {
         &self,
         _: &[ChatMessage],
         _: Option<&serde_json::Value>,
-        _: Option<&str>,
+        _: Option<&ToolChoice>,
         _: &GenParams,
         _: &Arc<AtomicBool>,
         _: &mut dyn FnMut(Delta),
@@ -81,7 +81,7 @@ impl ChatGenerator for LogprobCompleteGen {
         &self,
         _: &[ChatMessage],
         _: Option<&serde_json::Value>,
-        _: Option<&str>,
+        _: Option<&ToolChoice>,
         _: &GenParams,
         _: &Arc<AtomicBool>,
         _: &mut dyn FnMut(Delta),
@@ -506,7 +506,7 @@ impl ChatGenerator for UncountedGen {
         &self,
         _: &[ChatMessage],
         _: Option<&serde_json::Value>,
-        _: Option<&str>,
+        _: Option<&ToolChoice>,
         _: &GenParams,
         _: &Arc<AtomicBool>,
         _: &mut dyn FnMut(Delta),
@@ -616,7 +616,7 @@ impl ChatGenerator for OverflowGen {
         &self,
         _: &[ChatMessage],
         _: Option<&serde_json::Value>,
-        _: Option<&str>,
+        _: Option<&ToolChoice>,
         _: &GenParams,
         _: &Arc<AtomicBool>,
         _: &mut dyn FnMut(Delta),
@@ -810,4 +810,13 @@ async fn both_routes_refuse_logprobs_before_logit_bias() {
     assert_eq!(chat["error"]["param"], "logprobs");
     let text: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(text["error"]["param"], "logprobs");
+}
+
+#[tokio::test]
+async fn stream_options_without_stream_is_a_400_on_completions() {
+    let (status, text) = post(r#"{"prompt":"a","stream_options":{"include_usage":true}}"#).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["error"]["type"], "invalid_request_error");
+    assert_eq!(v["error"]["param"], "stream_options");
 }

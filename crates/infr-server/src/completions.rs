@@ -119,7 +119,7 @@ impl CompletionRequest {
             n: self.n.clone(),
             logprobs,
             top_logprobs,
-            stream_options: None,
+            stream_options: self.stream_options.clone(),
             response_format: None,
         }
     }

@@ -23,7 +23,7 @@ pub struct ChatRequest {
     #[serde(default)]
     pub tools: Option<serde_json::Value>,
     /// OpenAI `tool_choice`: `"auto"` | `"required"` | `"none"` | `{"type":"function","function":
-    /// {"name":..}}`. Normalised to a string (the function name for a named choice) by `tool_choice_str`.
+    /// {"name":..}}`. Parsed into [`ToolChoice`] by `parse_tool_choice`.
     #[serde(default)]
     pub tool_choice: Option<serde_json::Value>,
     /// `-1` means "not set": the server's default reply budget (`sampling.max_new`), NOT
@@ -249,7 +249,7 @@ impl<'de> Deserialize<'de> for LogitBiasArg {
 
 /// OpenAI `stream_options`. With `include_usage`, a streamed reply ends with one extra chunk that
 /// carries `usage` and an empty `choices` array, just before `[DONE]`.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct StreamOptions {
     #[serde(default)]
     pub include_usage: bool,
@@ -419,6 +419,12 @@ impl GenParams {
         }
         let logprobs = req.logprobs.unwrap_or(false);
         let top_logprobs = parse_top_logprobs(req.top_logprobs.as_ref(), logprobs)?;
+        if req.stream_options.is_some() && !req.stream {
+            return Err(ParamError {
+                param: "stream_options",
+                message: "stream_options is only valid when stream is true".into(),
+            });
+        }
 
         let rng = |param: &'static str,
                    v: Option<f32>,
@@ -719,22 +725,34 @@ fn parse_logit_bias(v: Option<&LogitBiasArg>) -> Result<Vec<(u32, f32)>, ParamEr
     Ok(out)
 }
 
-/// Normalise OpenAI `tool_choice` to a string the generator understands: `"auto"`/`"required"`/
-/// `"none"` pass through; a `{"type":"function","function":{"name":N}}` object becomes `N`.
+/// Parse OpenAI `tool_choice` into a typed [`ToolChoice`]: `"auto"`, `"required"` and `"none"`
+/// become the policy variants, and `{"type":"function","function":{"name":N}}` becomes
+/// [`ToolChoice::Function`].
 ///
-/// The caller has already handled ABSENT/`null` (that is "no choice" → `Ok(None)` at the call
-/// site). This function is only reached for a PRESENT value, so an object that lacks a usable
-/// `function.name` — or any non-string/non-object shape — is a MALFORMED forced-tool request and is
-/// a 400 ([`ParamError`]), NOT a silent downgrade to "auto".
-pub fn tool_choice_str(v: &serde_json::Value) -> Result<Option<String>, ParamError> {
+/// The caller has already handled ABSENT/`null` (that is "no choice" → `None` at the call site).
+/// This function is only reached for a PRESENT value, so an unknown string, an object that lacks a
+/// usable `function.name`, or any non-string/non-object shape is a MALFORMED request and is a `400`
+/// ([`ParamError`]), NOT a silent downgrade to `"auto"`.
+pub fn parse_tool_choice(v: &serde_json::Value) -> Result<ToolChoice, ParamError> {
     match v {
-        serde_json::Value::String(s) => Ok(Some(s.clone())),
+        serde_json::Value::String(s) => match s.as_str() {
+            "auto" => Ok(ToolChoice::Auto),
+            "none" => Ok(ToolChoice::None),
+            "required" => Ok(ToolChoice::Required),
+            other => Err(ParamError {
+                param: "tool_choice",
+                message: format!(
+                    "tool_choice must be \"auto\"/\"required\"/\"none\" or a function object, \
+                     got {other:?}"
+                ),
+            }),
+        },
         serde_json::Value::Object(_) => v
             .get("function")
             .and_then(|f| f.get("name"))
             .and_then(|n| n.as_str())
             .filter(|s| !s.is_empty())
-            .map(|s| Some(s.to_owned()))
+            .map(|s| ToolChoice::Function(s.to_owned()))
             .ok_or_else(|| ParamError {
                 param: "tool_choice",
                 message: "tool_choice object must have a non-empty string `function.name`".into(),
@@ -746,9 +764,6 @@ pub fn tool_choice_str(v: &serde_json::Value) -> Result<Option<String>, ParamErr
         }),
     }
 }
-
-/// The `tool_choice` values that are POLICIES rather than tool names.
-const TOOL_CHOICE_POLICIES: [&str; 3] = ["auto", "none", "required"];
 
 /// The request's `tools`, if any, are an array of function tools each with a string
 /// `function.name` — the one field every use of a tool reads. A malformed tool is the request's
@@ -778,8 +793,8 @@ pub fn validate_tools(tools: Option<&serde_json::Value>) -> Result<(), ParamErro
     Ok(())
 }
 
-/// Cross-check a normalised `tool_choice` against the request's `tools`, which
-/// [`tool_choice_str`] cannot do on its own — it never sees `tools`.
+/// Cross-check a parsed `tool_choice` against the request's `tools`, which [`parse_tool_choice`]
+/// cannot do on its own — it never sees `tools`.
 ///
 /// Without this, both of these would produce ordinary unconstrained assistant text.
 /// `OaiRenderer::tool_constraint` returns `Ok(None)` the moment `tools` is absent, without ever
@@ -797,15 +812,14 @@ pub fn validate_tools(tools: Option<&serde_json::Value>) -> Result<(), ParamErro
 /// Same policy as the existing malformed-object 400s: a forced tool call the server cannot deliver
 /// is an error, never a quiet fallback to "auto".
 pub fn validate_tool_choice(
-    tool_choice: Option<&str>,
+    tool_choice: Option<&ToolChoice>,
     tools: Option<&serde_json::Value>,
 ) -> Result<(), ParamError> {
-    let Some(choice) = tool_choice else {
-        return Ok(());
+    let forced_name = match tool_choice {
+        None | Some(ToolChoice::Auto | ToolChoice::None) => return Ok(()),
+        Some(ToolChoice::Required) => None,
+        Some(ToolChoice::Function(name)) => Some(name.as_str()),
     };
-    if TOOL_CHOICE_POLICIES.contains(&choice) && choice != "required" {
-        return Ok(());
-    }
     // `tools` may be absent, `null`, or an empty array — all "no tools offered".
     let names: Vec<&str> = tools
         .and_then(|t| t.as_array())
@@ -814,23 +828,26 @@ pub fn validate_tool_choice(
         .filter_map(|t| t.get("function")?.get("name")?.as_str())
         .collect();
     if names.is_empty() {
+        let label = forced_name.unwrap_or("required");
         return Err(ParamError {
             param: "tool_choice",
             message: format!(
-                "tool_choice {choice:?} requires a non-empty `tools` array; none was supplied"
+                "tool_choice {label:?} requires a non-empty `tools` array; none was supplied"
             ),
         });
     }
-    if choice == "required" || names.contains(&choice) {
-        return Ok(());
+    if let Some(name) = forced_name
+        && !names.contains(&name)
+    {
+        return Err(ParamError {
+            param: "tool_choice",
+            message: format!(
+                "tool_choice {name:?} names no tool in `tools` (have: {})",
+                names.join(", ")
+            ),
+        });
     }
-    Err(ParamError {
-        param: "tool_choice",
-        message: format!(
-            "tool_choice {choice:?} names no tool in `tools` (have: {})",
-            names.join(", ")
-        ),
-    })
+    Ok(())
 }
 
 #[cfg(test)]

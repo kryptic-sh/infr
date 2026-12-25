@@ -199,7 +199,11 @@ a per-request OpenAI `temperature`/`top_p` still overrides them. See
 Per-request sampling fields: `temperature`, `top_p`, `top_k`, `min_p`, `seed`,
 `presence_penalty`, `frequency_penalty`, `repeat_penalty`, `repeat_last_n`,
 `logit_bias`, `stop` and `max_tokens` / `max_completion_tokens`. `stop` takes at
-most four sequences of at most 4096 bytes each; more answers `400`. Every
+most four sequences of at most 4096 bytes each; more answers `400`. `stop` is
+ignored under a forced `tool_choice` (`"required"` or a named function), where
+the call body is grammar-constrained. `stream_options` is only valid when
+`stream` is `true`; sending it without `stream: true` answers `400` naming
+`stream_options` on both `/v1/chat/completions` and `/v1/completions`. Every
 integer field accepts a whole-number float (`5.0` is `5`). Penalties split by
 the API that defines each: `repeat_penalty` follows llama.cpp (seeded from the
 prompt and windowed to the last `repeat_last_n` tokens, default `64`, `0` to
@@ -210,10 +214,14 @@ penalties, so a request with one active answers `400` naming it. `n` above 1 is
 not supported and answers `400`. So does a conversation the model's chat
 template refuses with `raise_exception` (roles that do not alternate, a system
 message it forbids): it answers `400` naming `messages`, with the template's
-message. A message `content` is a string, an array of `text` parts (an assistant
-turn's `refusal` part too) or `null`; an `image_url`, `input_audio` or `file`
-part, any other part type, and a `content` that is a number, a boolean or an
-object answer `400` naming `messages` and saying the input is not supported yet.
+message. A message with `role: "developer"` is mapped to `"system"` before
+rendering unless the model's chat template uses `<|channel|>` markers, so
+templates that only render `system`, `user`, `assistant` and `tool` do not
+silently drop developer instructions. A message `content` is a string, an array
+of `text` parts (an assistant turn's `refusal` part too) or `null`; an
+`image_url`, `input_audio` or `file` part, any other part type, and a `content`
+that is a number, a boolean or an object answer `400` naming `messages` and
+saying the input is not supported yet.
 
 A field the server does not read is ignored, one asking for something it does
 not do (`functions`, `modalities`, llama.cpp's `grammar`) included: the reply is

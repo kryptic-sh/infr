@@ -31,7 +31,7 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -68,6 +68,7 @@ mod stats;
 mod status;
 mod stop;
 
+pub use infr_chat::ToolChoice;
 pub use logprobs::{ChatLogprobs, ChatTokenLogprob, ChatTokenLogprobAlt, LogprobStops, TokenText};
 pub use oai::{
     AssistantMessage, ChatCompletionChunk, ChatCompletionResponse, ChatMessageDto, ChunkChoice,
@@ -97,7 +98,7 @@ use limits::{DEFAULT_MAX_REPLY_TOKENS, MAX_SSE_KEEPALIVE};
 use limits::{clamp_max_tokens, max_body_bytes, max_reply_tokens, request_timeout, sse_keep_alive};
 use oai::{CHAT_INPUT, dto_to_engine, make_id, tool_call_id, unix_ts};
 use request::{
-    MAX_TOP_LOGPROBS, check_against_model, minus_one_is_unset, tool_choice_str,
+    MAX_TOP_LOGPROBS, check_against_model, minus_one_is_unset, parse_tool_choice,
     validate_tool_choice, validate_tools, whole_number, whole_or_absent,
 };
 use runner::{ReqCtx, RequestDeadline, prepare_bounded, run_streamed, run_unary};

@@ -3,6 +3,14 @@
 
 use super::*;
 
+/// Deadline coordination state for one generation: starts at `DEADLINE_RUNNING`, then transitions
+/// once to either `DEADLINE_FINISHED` (when the job completes first) or `DEADLINE_HIT` (when the
+/// deadline fires first). Whichever `compare_exchange` wins decides the finish reason, so a reply
+/// that already completed before a racing timer cannot be relabelled `Finish::Length`.
+const DEADLINE_RUNNING: u8 = 0;
+const DEADLINE_FINISHED: u8 = 1;
+const DEADLINE_HIT: u8 = 2;
+
 /// An armed wall-clock deadline for one request: when it expires and the configured duration (kept
 /// for log lines). Armed at request admission so preparation, slot queueing and generation share
 /// one budget.
@@ -174,12 +182,24 @@ pub async fn run_unary<T: Send + 'static>(
     // already ended, which nothing reads.
     let _hangup = CancelOnDrop(cancel.clone());
 
+    let deadline_state = Arc::new(AtomicU8::new(DEADLINE_RUNNING));
+    let deadline_state_blk = deadline_state.clone();
+
     let mut handle = tokio::task::spawn_blocking(move || -> anyhow::Result<T> {
         let _slot = slot;
         let Some(engine) = engine_arc else {
             anyhow::bail!("no engine loaded");
         };
-        job(&*engine, &cancel_blk)
+        let out = job(&*engine, &cancel_blk);
+        // Claim completion before returning so a deadline that fires while the join handle wakes
+        // up cannot relabel a finished reply as `Finish::Length`.
+        let _ = deadline_state_blk.compare_exchange(
+            DEADLINE_RUNNING,
+            DEADLINE_FINISHED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        out
     });
 
     // The deadline, and the ONE thing about it that is easy to get wrong.
@@ -196,23 +216,32 @@ pub async fn run_unary<T: Send + 'static>(
     // join, so the timer can live inside its own future. Nothing to spawn means nothing to tear
     // down — the `Timeout` future is dropped by the `.await` that resolves it, whichever way it
     // went, and a request that finishes long before its deadline leaves nothing behind.
-    let mut deadline_hit = false;
     let joined = match ctx.deadline {
         None => handle.await,
         Some(dl) => match tokio::time::timeout_at(dl.at, &mut handle).await {
             Ok(joined) => joined,
             Err(_elapsed) => {
-                deadline_hit = true;
-                cancel.store(true, Ordering::Relaxed);
-                tracing::warn!(
-                    req = req_id,
-                    timeout_s = dl.total.as_secs(),
-                    "request deadline hit — returning the partial completion"
-                );
+                if deadline_state
+                    .compare_exchange(
+                        DEADLINE_RUNNING,
+                        DEADLINE_HIT,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+                {
+                    cancel.store(true, Ordering::Relaxed);
+                    tracing::warn!(
+                        req = req_id,
+                        timeout_s = dl.total.as_secs(),
+                        "request deadline hit — returning the partial completion"
+                    );
+                }
                 handle.await
             }
         },
     };
+    let deadline_hit = deadline_state.load(Ordering::Acquire) == DEADLINE_HIT;
     match joined.map_err(anyhow::Error::from).and_then(|r| r) {
         Ok(out) => Ok((out, deadline_hit)),
         Err(e) => {
@@ -229,9 +258,10 @@ pub struct StreamJob {
     tx: tokio::sync::mpsc::UnboundedSender<Result<Event, Infallible>>,
     /// The request's abort latch, which the generator polls.
     pub(super) cancel: Arc<AtomicBool>,
-    /// Set by the deadline watchdog. Separate from `cancel` because `cancel` is ALSO latched by a
-    /// client disconnect, and the finish chunk must not report a timeout as a hangup or vice versa.
-    deadline_hit: Arc<AtomicBool>,
+    /// Three-state deadline latch (`DEADLINE_RUNNING` / `DEADLINE_FINISHED` / `DEADLINE_HIT`).
+    /// Separate from `cancel` because `cancel` is ALSO latched by a client disconnect, and the
+    /// finish chunk must not report a timeout as a hangup or vice versa.
+    deadline_state: Arc<AtomicU8>,
     /// Closes the stream exactly once, however the job ends — see [`DoneGuard`].
     pub(super) done: DoneGuard,
     /// The routed model's generator; `None` on a headless state.
@@ -247,14 +277,20 @@ impl StreamJob {
         }
     }
 
-    /// The finish reason to report for a generation that ended with `finish`. The generator saw
-    /// only an abort when the deadline fired and reports `Stop`, so the deadline relabels it
-    /// "length" — the budget ran out, the model did not finish.
+    /// The finish reason to report for a generation that ended with `finish`. Claims
+    /// `DEADLINE_FINISHED` if the watchdog has not already fired, so a late watchdog cannot
+    /// relabel a finished reply as `Finish::Length`. When the watchdog already transitioned the
+    /// state to `DEADLINE_HIT`, the generator saw only an abort and reported `Stop`, so we relabel
+    /// it "length" — the budget ran out, the model did not finish.
     pub(super) fn finish(&self, finish: Finish) -> Finish {
-        if self.deadline_hit.load(Ordering::Relaxed) {
-            Finish::Length
-        } else {
-            finish
+        match self.deadline_state.compare_exchange(
+            DEADLINE_RUNNING,
+            DEADLINE_FINISHED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Err(DEADLINE_HIT) => Finish::Length,
+            Ok(_) | Err(_) => finish,
         }
     }
 
@@ -306,10 +342,10 @@ pub async fn run_streamed(
     // task, and that task needs an off switch. [`arm_deadline_at`] hands back a sender whose DROP
     // is that switch; it is moved into the blocking closure below, so the watchdog dies with the
     // generation (normally or by panic) instead of accumulating one sleeper per request.
-    let deadline_hit = Arc::new(AtomicBool::new(false));
+    let deadline_state = Arc::new(AtomicU8::new(DEADLINE_RUNNING));
     let done_tx = ctx
         .deadline
-        .map(|dl| arm_deadline_at(dl.at, dl.total, cancel.clone(), deadline_hit.clone()));
+        .map(|dl| arm_deadline_at(dl.at, dl.total, cancel.clone(), deadline_state.clone()));
 
     let engine = entry.engine.clone();
     let (req_id, stats) = (ctx.id, ctx.stats.clone());
@@ -336,7 +372,7 @@ pub async fn run_streamed(
         job(StreamJob {
             tx,
             cancel,
-            deadline_hit,
+            deadline_state,
             done,
             engine,
         });
@@ -436,10 +472,11 @@ impl Drop for DoneGuard {
 /// the mechanism the decode loop already polls (see [`ChatGenerator::chat`]): the generator stops at
 /// its next token boundary, returns normally, and the permit drops on the way out.
 ///
-/// `hit` is a SECOND flag rather than a re-read of `cancel`, because `cancel` is also latched by a
-/// client disconnect — the finish reason must say "the budget ran out", not "the socket died". It
-/// is stored BEFORE `cancel` so a decode loop that observes the abort and returns instantly still
-/// finds the label set.
+/// `state` is a SECOND latch rather than a re-read of `cancel`, because `cancel` is also latched by
+/// a client disconnect — the finish reason must say "the budget ran out", not "the socket died". It
+/// transitions from `DEADLINE_RUNNING` to `DEADLINE_HIT` via `compare_exchange` BEFORE `cancel` is
+/// stored, so a decode loop that observes the abort and returns instantly still finds the label
+/// set, while a job that already claimed `DEADLINE_FINISHED` cannot be relabelled by a late timer.
 ///
 /// **Teardown.** The returned [`oneshot::Sender`](tokio::sync::oneshot::Sender) is the "generation
 /// finished" signal: move it into the blocking task and let it DROP there. A dropped sender
@@ -454,15 +491,24 @@ fn arm_deadline_at(
     at: tokio::time::Instant,
     total: Duration,
     cancel: Arc<AtomicBool>,
-    hit: Arc<AtomicBool>,
+    state: Arc<AtomicU8>,
 ) -> tokio::sync::oneshot::Sender<()> {
     let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         tokio::select! {
             _ = tokio::time::sleep_until(at) => {
-                hit.store(true, Ordering::Relaxed);
-                cancel.store(true, Ordering::Relaxed);
-                tracing::warn!(timeout_s = total.as_secs(), "request deadline hit — aborting generation");
+                if state
+                    .compare_exchange(
+                        DEADLINE_RUNNING,
+                        DEADLINE_HIT,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+                {
+                    cancel.store(true, Ordering::Relaxed);
+                    tracing::warn!(timeout_s = total.as_secs(), "request deadline hit — aborting generation");
+                }
             }
             _ = done_rx => {}
         }
@@ -474,9 +520,9 @@ fn arm_deadline_at(
 fn arm_deadline(
     d: Duration,
     cancel: Arc<AtomicBool>,
-    hit: Arc<AtomicBool>,
+    state: Arc<AtomicU8>,
 ) -> tokio::sync::oneshot::Sender<()> {
-    arm_deadline_at(tokio::time::Instant::now() + d, d, cancel, hit)
+    arm_deadline_at(tokio::time::Instant::now() + d, d, cancel, state)
 }
 
 /// Latch `cancel` the moment the streaming client hangs up, i.e. when the SSE receiver `tx` feeds

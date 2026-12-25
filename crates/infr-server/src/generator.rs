@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, atomic::AtomicBool};
 
-use infr_chat::{ChatMessage, Delta};
+use infr_chat::{ChatMessage, Delta, ToolChoice};
 
 use crate::{GenParams, GeneratorStatus, ParamError};
 
@@ -66,7 +66,7 @@ pub trait ChatGenerator: Send + Sync {
         &self,
         messages: &[ChatMessage],
         tools: Option<&serde_json::Value>,
-        tool_choice: Option<&str>,
+        tool_choice: Option<&ToolChoice>,
         params: &GenParams,
         cancel: &Arc<AtomicBool>,
         on_delta: &mut dyn FnMut(Delta),
@@ -170,7 +170,7 @@ pub trait ChatGenerator: Send + Sync {
         &self,
         _messages: &[ChatMessage],
         _tools: Option<&serde_json::Value>,
-        _tool_choice: Option<&str>,
+        _tool_choice: Option<&ToolChoice>,
         _params: &GenParams,
     ) -> anyhow::Result<Option<PreparedRequest>> {
         Ok(None)
@@ -188,7 +188,7 @@ pub trait ChatGenerator: Send + Sync {
         prepared: PreparedRequest,
         messages: &[ChatMessage],
         tools: Option<&serde_json::Value>,
-        tool_choice: Option<&str>,
+        tool_choice: Option<&ToolChoice>,
         params: &GenParams,
         cancel: &Arc<AtomicBool>,
         on_delta: &mut dyn FnMut(Delta),
@@ -251,7 +251,7 @@ pub fn generate(
     prepared: Option<PreparedRequest>,
     messages: &[ChatMessage],
     tools: Option<&serde_json::Value>,
-    tool_choice: Option<&str>,
+    tool_choice: Option<&ToolChoice>,
     params: &GenParams,
     cancel: &Arc<AtomicBool>,
     on_delta: &mut dyn FnMut(Delta),

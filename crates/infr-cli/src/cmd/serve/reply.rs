@@ -100,12 +100,12 @@ pub(super) fn run_completion(
 /// explicitly disabled calls with `tool_choice: "none"`.
 pub(super) fn tool_parsing_allowed(
     tools: Option<&serde_json::Value>,
-    tool_choice: Option<&str>,
+    tool_choice: Option<&infr_chat::ToolChoice>,
 ) -> bool {
     tools
         .and_then(serde_json::Value::as_array)
         .is_some_and(|tools| !tools.is_empty())
-        && tool_choice != Some("none")
+        && !matches!(tool_choice, Some(infr_chat::ToolChoice::None))
 }
 
 /// A generation that failed under a forced tool call. Its text is the failure's outermost message
@@ -220,7 +220,7 @@ pub(super) fn prepare(
     be: &dyn GenBackend,
     messages: &[infr_chat::ChatMessage],
     tools: Option<&serde_json::Value>,
-    tool_choice: Option<&str>,
+    tool_choice: Option<&infr_chat::ToolChoice>,
     params: &infr_server::GenParams,
 ) -> anyhow::Result<Prepared> {
     let need_constraint = |param: &'static str| -> anyhow::Result<()> {
@@ -344,7 +344,7 @@ pub(super) fn prepare_for_server(
     be: &dyn GenBackend,
     messages: &[infr_chat::ChatMessage],
     tools: Option<&serde_json::Value>,
-    tool_choice: Option<&str>,
+    tool_choice: Option<&infr_chat::ToolChoice>,
     params: &infr_server::GenParams,
 ) -> anyhow::Result<infr_server::PreparedRequest> {
     let prepared = prepare(be, messages, tools, tool_choice, params)?;
@@ -363,7 +363,7 @@ pub(super) fn run_chat(
     be: &dyn GenBackend,
     messages: &[infr_chat::ChatMessage],
     tools: Option<&serde_json::Value>,
-    tool_choice: Option<&str>,
+    tool_choice: Option<&infr_chat::ToolChoice>,
     params: &infr_server::GenParams,
     cancel: &Arc<std::sync::atomic::AtomicBool>,
     on_delta: &mut dyn FnMut(infr_chat::Delta),

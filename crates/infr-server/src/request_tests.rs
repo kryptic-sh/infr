@@ -420,7 +420,7 @@ async fn repeat_last_n_reaches_chat_generator_or_is_a_400() {
             &self,
             _messages: &[ChatMessage],
             _tools: Option<&serde_json::Value>,
-            _tool_choice: Option<&str>,
+            _tool_choice: Option<&ToolChoice>,
             params: &GenParams,
             _cancel: &Arc<AtomicBool>,
             on_delta: &mut dyn FnMut(Delta),
@@ -472,13 +472,19 @@ async fn repeat_last_n_reaches_chat_generator_or_is_a_400() {
 #[test]
 fn tool_choice_string_passes_through() {
     assert_eq!(
-        tool_choice_str(&serde_json::json!("required")).unwrap(),
-        Some("required".to_string())
+        parse_tool_choice(&serde_json::json!("required")).unwrap(),
+        ToolChoice::Required
     );
     assert_eq!(
-        tool_choice_str(&serde_json::json!("auto")).unwrap(),
-        Some("auto".to_string())
+        parse_tool_choice(&serde_json::json!("auto")).unwrap(),
+        ToolChoice::Auto
     );
+    assert_eq!(
+        parse_tool_choice(&serde_json::json!("none")).unwrap(),
+        ToolChoice::None
+    );
+    let err = parse_tool_choice(&serde_json::json!("bogus")).unwrap_err();
+    assert_eq!(err.param, "tool_choice");
 }
 
 /// A forced `tool_choice` the server cannot honour is a 400, not free text.
@@ -491,34 +497,58 @@ fn a_forced_tool_choice_needs_tools_that_can_satisfy_it() {
     let tools = serde_json::json!([{"function": {"name": "bash"}}]);
 
     // Rejected: nothing to call.
-    for choice in ["required", "bash"] {
+    for choice in [ToolChoice::Required, ToolChoice::Function("bash".into())] {
         assert!(
-            validate_tool_choice(Some(choice), None).is_err(),
+            validate_tool_choice(Some(&choice), None).is_err(),
             "{choice:?} with no tools must 400"
         );
         assert!(
-            validate_tool_choice(Some(choice), Some(&serde_json::json!([]))).is_err(),
+            validate_tool_choice(Some(&choice), Some(&serde_json::json!([]))).is_err(),
             "{choice:?} with an empty tools array must 400"
         );
     }
     // Rejected: names no tool that was offered. This is the case that built `{"anyOf": []}`.
-    assert!(validate_tool_choice(Some("bogus"), Some(&tools)).is_err());
+    assert!(
+        validate_tool_choice(Some(&ToolChoice::Function("bogus".into())), Some(&tools)).is_err()
+    );
 
     // Accepted: policies that are satisfiable without tools, and a name that is present.
-    assert!(validate_tool_choice(Some("auto"), None).is_ok());
+    assert!(validate_tool_choice(Some(&ToolChoice::Auto), None).is_ok());
     assert!(
-        validate_tool_choice(Some("none"), None).is_ok(),
+        validate_tool_choice(Some(&ToolChoice::None), None).is_ok(),
         "`none` asks for no tool call, which needs no tools"
     );
     assert!(validate_tool_choice(None, None).is_ok());
-    assert!(validate_tool_choice(Some("required"), Some(&tools)).is_ok());
-    assert!(validate_tool_choice(Some("bash"), Some(&tools)).is_ok());
+    assert!(validate_tool_choice(Some(&ToolChoice::Required), Some(&tools)).is_ok());
+    assert!(validate_tool_choice(Some(&ToolChoice::Function("bash".into())), Some(&tools)).is_ok());
 }
 
 #[test]
 fn tool_choice_named_function_forces_that_tool() {
     let v = serde_json::json!({"type":"function","function":{"name":"bash"}});
-    assert_eq!(tool_choice_str(&v).unwrap(), Some("bash".to_string()));
+    assert_eq!(
+        parse_tool_choice(&v).unwrap(),
+        ToolChoice::Function("bash".to_string())
+    );
+}
+
+#[test]
+fn named_tool_choice_matching_policy_stays_forced() {
+    let other = serde_json::json!([{"type": "function", "function": {"name": "other"}}]);
+    for name in ["auto", "none", "required"] {
+        let v = serde_json::json!({"type": "function", "function": {"name": name}});
+        let choice = parse_tool_choice(&v).unwrap();
+        assert_eq!(choice, ToolChoice::Function(name.to_owned()));
+
+        let err = validate_tool_choice(Some(&choice), None).unwrap_err();
+        assert_eq!(err.param, "tool_choice", "{name} without tools must 400");
+
+        let err = validate_tool_choice(Some(&choice), Some(&other)).unwrap_err();
+        assert_eq!(err.param, "tool_choice", "{name} not in tools must 400");
+
+        let declared = serde_json::json!([{"type": "function", "function": {"name": name}}]);
+        assert!(validate_tool_choice(Some(&choice), Some(&declared)).is_ok());
+    }
 }
 
 #[test]
@@ -526,16 +556,16 @@ fn tool_choice_object_without_name_is_an_error_not_auto() {
     // The bug: a forced-tool object lacking function.name silently downgraded to "auto". It must
     // now be a 400 (ParamError), distinguishable from ABSENT (which the caller maps to None).
     let v = serde_json::json!({"type":"function","function":{}});
-    let e = tool_choice_str(&v).unwrap_err();
+    let e = parse_tool_choice(&v).unwrap_err();
     assert_eq!(e.param, "tool_choice");
     let v = serde_json::json!({"type":"function"});
-    assert!(tool_choice_str(&v).is_err());
+    assert!(parse_tool_choice(&v).is_err());
 }
 
 #[test]
 fn tool_choice_wrong_shape_is_an_error() {
-    assert!(tool_choice_str(&serde_json::json!(42)).is_err());
-    assert!(tool_choice_str(&serde_json::json!(["auto"])).is_err());
+    assert!(parse_tool_choice(&serde_json::json!(42)).is_err());
+    assert!(parse_tool_choice(&serde_json::json!(["auto"])).is_err());
 }
 
 #[test]
@@ -545,8 +575,46 @@ fn empty_function_name_is_rejected_in_tools_and_tool_choice() {
     assert_eq!(err.param, "tools");
 
     let choice = serde_json::json!({"type": "function", "function": {"name": ""}});
-    let err = tool_choice_str(&choice).unwrap_err();
+    let err = parse_tool_choice(&choice).unwrap_err();
     assert_eq!(err.param, "tool_choice");
+}
+
+#[tokio::test]
+async fn stream_options_without_stream_is_a_400() {
+    let err = GenParams::from_request(&req(
+        r#"{"model":"m","messages":[],"stream_options":{"include_usage":true}}"#,
+    ))
+    .unwrap_err();
+    assert_eq!(err.param, "stream_options");
+
+    let err = GenParams::from_request(&req(
+        r#"{"model":"m","messages":[],"stream":false,"stream_options":{}}"#,
+    ))
+    .unwrap_err();
+    assert_eq!(err.param, "stream_options");
+
+    assert!(
+        GenParams::from_request(&req(r#"{"model":"m","messages":[],"stream_options":null}"#,))
+            .is_ok()
+    );
+    assert!(
+        GenParams::from_request(&req(
+            r#"{"model":"m","messages":[],"stream":true,"stream_options":{"include_usage":true}}"#,
+        ))
+        .is_ok()
+    );
+
+    let router = router_for(Arc::new(EchoGen("alpha")));
+    let resp = post_chat(
+        router,
+        r#"{"model":"m","messages":[{"role":"user","content":"hi"}],
+            "stream_options":{"include_usage":true}}"#,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let v = body_json(resp).await;
+    assert_eq!(v["error"]["type"], "invalid_request_error");
+    assert_eq!(v["error"]["param"], "stream_options");
 }
 
 #[test]

@@ -1018,3 +1018,30 @@ fn template_override_replaces_embedded_template_and_allows_templateless_gguf() {
         "CUSTOM:hi"
     );
 }
+
+#[test]
+fn developer_role_maps_to_system_unless_template_uses_channels() {
+    let qwen_like = "\
+{% for m in messages %}\
+{% if m.role == 'system' %}SYS:{{ m.content }}\n{% endif %}\
+{% if m.role == 'user' %}USR:{{ m.content }}\n{% endif %}\
+{% endfor %}";
+    let msgs = vec![
+        serde_json::json!({"role": "developer", "content": "be brief"}),
+        serde_json::json!({"role": "user", "content": "hi"}),
+    ];
+    let rendered =
+        super::render_template(qwen_like, msgs.clone(), Value::Null, "", "", true, false).unwrap();
+    assert_eq!(rendered, "SYS:be brief\nUSR:hi\n");
+
+    let channel_tmpl = "\
+{% for m in messages %}\
+<|channel|>{{ m.role }}:{{ m.content }}\n\
+{% endfor %}";
+    let rendered =
+        super::render_template(channel_tmpl, msgs, Value::Null, "", "", true, false).unwrap();
+    assert_eq!(
+        rendered,
+        "<|channel|>developer:be brief\n<|channel|>user:hi\n"
+    );
+}

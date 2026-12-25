@@ -14,6 +14,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `infr_llama::Config::is_eos` for checking whether a token id ends generation.
 - **`infr_chat::ChatMessage` gained `pub reasoning_content: Option<String>`**
   (already `Default`).
+- **Typed `ToolChoice` enum (`infr_chat::ToolChoice`, re-exported from
+  `infr_server`)**: `ChatGenerator::{chat, prepare, chat_prepared}`,
+  `infr_llama::grammar::{ToolConstrainer::constraint, forces_tool_call}`, and
+  `infr_llama::chat::OaiRenderer::tool_constraint` now take
+  `Option<&ToolChoice>` instead of `Option<&str>`. `tool_choice_str` is replaced
+  by `parse_tool_choice` returning `Result<ToolChoice, ParamError>`.
 
 ### Added
 
@@ -55,6 +61,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `11` for `gpt2`/`hybriddna`/`whitespace`, `1` for `t5`, `None` otherwise)
   instead of hardcoding `2`, which is an ordinary token (e.g. `#`) in byte-level
   BPE vocabularies.
+- **`infr serve` `role: "developer"` messages**: `infr_chat::render_template`
+  now maps `"developer"` to `"system"` unless the chat template contains
+  `<|channel|>`, matching llama.cpp so templates that only render `system`,
+  `user`, `assistant`, and `tool` do not silently drop developer instructions.
+- **`infr serve` `stream_options` validation**: sending `stream_options` without
+  `stream: true` now returns `400` naming `stream_options` on both
+  `/v1/chat/completions` and `/v1/completions`.
+- **`infr serve` `tool_choice` policy vs. function name**: a forced
+  `tool_choice` naming a function literally called `"auto"`, `"none"`, or
+  `"required"` now stays `ToolChoice::Function` and forces that tool instead of
+  being misread as the policy; unknown bare string `tool_choice` values return
+  `400`.
+- **`infr serve` deadline-vs-finish race**: `run_unary`, `run_streamed`,
+  `StreamJob`, and `arm_deadline_at` now coordinate completion and timeout via a
+  3-state `AtomicU8` (`compare_exchange`), so a reply that finishes before the
+  deadline fires cannot be relabelled `finish_reason: "length"` by a racing
+  timeout.
 
 ## [0.10.0] - 2026-12-24
 

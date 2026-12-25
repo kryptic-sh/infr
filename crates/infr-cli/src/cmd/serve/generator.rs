@@ -343,7 +343,7 @@ impl infr_server::ChatGenerator for SeamGenerator {
         &self,
         messages: &[infr_chat::ChatMessage],
         tools: Option<&serde_json::Value>,
-        tool_choice: Option<&str>,
+        tool_choice: Option<&infr_chat::ToolChoice>,
         params: &infr_server::GenParams,
         cancel: &Arc<std::sync::atomic::AtomicBool>,
         on_delta: &mut dyn FnMut(infr_chat::Delta),
@@ -355,7 +355,7 @@ impl infr_server::ChatGenerator for SeamGenerator {
         &self,
         messages: &[infr_chat::ChatMessage],
         tools: Option<&serde_json::Value>,
-        tool_choice: Option<&str>,
+        tool_choice: Option<&infr_chat::ToolChoice>,
         params: &infr_server::GenParams,
     ) -> anyhow::Result<Option<infr_server::PreparedRequest>> {
         prepare_for_server(self, messages, tools, tool_choice, params).map(Some)
@@ -366,7 +366,7 @@ impl infr_server::ChatGenerator for SeamGenerator {
         prepared: infr_server::PreparedRequest,
         messages: &[infr_chat::ChatMessage],
         tools: Option<&serde_json::Value>,
-        tool_choice: Option<&str>,
+        tool_choice: Option<&infr_chat::ToolChoice>,
         params: &infr_server::GenParams,
         cancel: &Arc<std::sync::atomic::AtomicBool>,
         on_delta: &mut dyn FnMut(infr_chat::Delta),
@@ -438,7 +438,7 @@ impl infr_server::ChatGenerator for ParallelGenerator {
         &self,
         messages: &[infr_chat::ChatMessage],
         tools: Option<&serde_json::Value>,
-        tool_choice: Option<&str>,
+        tool_choice: Option<&infr_chat::ToolChoice>,
         params: &infr_server::GenParams,
         cancel: &Arc<std::sync::atomic::AtomicBool>,
         on_delta: &mut dyn FnMut(infr_chat::Delta),
@@ -450,7 +450,7 @@ impl infr_server::ChatGenerator for ParallelGenerator {
         &self,
         messages: &[infr_chat::ChatMessage],
         tools: Option<&serde_json::Value>,
-        tool_choice: Option<&str>,
+        tool_choice: Option<&infr_chat::ToolChoice>,
         params: &infr_server::GenParams,
     ) -> anyhow::Result<Option<infr_server::PreparedRequest>> {
         prepare_for_server(self, messages, tools, tool_choice, params).map(Some)
@@ -461,7 +461,7 @@ impl infr_server::ChatGenerator for ParallelGenerator {
         prepared: infr_server::PreparedRequest,
         messages: &[infr_chat::ChatMessage],
         tools: Option<&serde_json::Value>,
-        tool_choice: Option<&str>,
+        tool_choice: Option<&infr_chat::ToolChoice>,
         params: &infr_server::GenParams,
         cancel: &Arc<std::sync::atomic::AtomicBool>,
         on_delta: &mut dyn FnMut(infr_chat::Delta),

@@ -3,6 +3,7 @@
 
 use super::{Constraint, ConstraintEnv, GrammarRejected, caps, shape};
 use anyhow::{Result, anyhow};
+use infr_chat::ToolChoice;
 use llguidance::api::TopLevelGrammar;
 use serde_json::Value;
 use tokenizers::Tokenizer;
@@ -36,7 +37,7 @@ impl ToolConstrainer {
         vocab: usize,
         eos_ids: &[u32],
         tools: Option<&Value>,
-        tool_choice: Option<&str>,
+        tool_choice: Option<&ToolChoice>,
     ) -> Result<Option<Constraint>> {
         let Some(grammar) = forced_tool_grammar(tools, tool_choice)? else {
             return Ok(None);
@@ -97,25 +98,30 @@ impl ToolConstrainer {
     }
 }
 
-/// Whether a request's `tool_choice` forces a tool call over its `tools` — `"required"` or a
-/// function name, with `tools` present — so its reply needs a grammar. The decision
+/// Whether a request's `tool_choice` forces a tool call over its `tools` — [`ToolChoice::Required`]
+/// or [`ToolChoice::Function`], with `tools` present — so its reply needs a grammar. The decision
 /// [`ToolConstrainer::constraint`] makes, without building anything.
-pub fn forces_tool_call(tools: Option<&Value>, tool_choice: Option<&str>) -> bool {
-    tools.is_some() && !matches!(tool_choice, None | Some("auto") | Some("none"))
+pub fn forces_tool_call(tools: Option<&Value>, tool_choice: Option<&ToolChoice>) -> bool {
+    tools.is_some()
+        && matches!(
+            tool_choice,
+            Some(ToolChoice::Required | ToolChoice::Function(_))
+        )
 }
 
-/// The grammar a `tool_choice` forces over `tools`: `"required"` (any tool) or a named function
-/// (that one), `None` for `"auto"`/`"none"`/absent.
+/// The grammar a `tool_choice` forces over `tools`: [`ToolChoice::Required`] (any tool) or
+/// [`ToolChoice::Function`] (that one), `None` for [`ToolChoice::Auto`]/[`ToolChoice::None`]/absent.
 fn forced_tool_grammar(
     tools: Option<&Value>,
-    tool_choice: Option<&str>,
+    tool_choice: Option<&ToolChoice>,
 ) -> Result<Option<TopLevelGrammar>> {
     let Some(tools) = tools.filter(|_| forces_tool_call(tools, tool_choice)) else {
         return Ok(None);
     };
-    let only = tool_choice
-        .filter(|c| *c != "required")
-        .map(|c| c.trim_matches('"'));
+    let only = match tool_choice {
+        Some(ToolChoice::Function(name)) => Some(name.as_str()),
+        _ => None,
+    };
     let filtered;
     let tools = if let Some(name) = only {
         let arr = tools.as_array().cloned().unwrap_or_default();

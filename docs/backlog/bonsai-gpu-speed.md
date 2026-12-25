@@ -78,18 +78,16 @@ through the other sessions.
   - **Slice C (64×64 `mmq_q2_0` SWAR):** vectorize 64×64
     `native_gemm_mmq_q2_0.comp` for `m = 17..64` (SWAR unpack replacing
     byte-at-a-time `rb()`).
-  - **Slice D (`Bonsai-2`/`2.5` `qwen35` graph & recurrent ops):** fold
-    `gdn_v_grouped` `[hd, nk, rep] -> [hd, rep, nk]` permutation into
-    `hadamard.comp` (eliminating 2,304 `Op::CopyStrided` dispatches/fwd on
-    `Ternary-Bonsai-2.5-27B`), add `HAD_S = {512, 1024}` builds (currently
-    forces 16 KiB `HAD_S = 4096`) + `subgroupShuffleXor` inner stages (cut 9
-    barriers → 4–5) + fused `hadamard_quant_q8` (-96 dispatches/token on
-    `Bonsai-2-2B`), and add a 0-LDS 0-barrier single-warp register-resident
-    `deltanet_decode` kernel for `rows == 1`.
-  - **Slice E (`PTQ1_0` & `Q1_0`/`PQ1_0` int8 `dp4a` Vulkan tiers):** SWAR
-    base-3 unpack (even/odd byte `u32 * 3u`) → `dp4a` for 4-byte-aligned
-    `PTQ1_0` (`28 B/128 elems`) + `TQ1_0`, and 5-op SWAR sign unpack → `dp4a`
-    for 1-bit `Q1_0`/`PQ1_0`, and measured `Int8` tolerance rows.
+  - **Slice D (`Bonsai-2`/`2.5` `qwen35` graph & recurrent ops — Hadamard part
+    landed at `6869bddd6`):** `Op::HadamardPerm` grouped permutation fold,
+    `HAD_S = {512, 1024}` + `subgroupShuffleXor` inner stages + `-DQ8` landed.
+    Still open: 0-LDS 0-barrier single-warp register-resident `deltanet_decode`
+    kernel for `rows == 1`.
+  - **Slice E (`PTQ1_0` & `Q1_0`/`PQ1_0` int8 `dp4a` Vulkan tiers — landed at
+    `80cec1c59`, `beb3626cb`, `9c6337076`):** decode/MROW/1-warp and prefill
+    `mmq`/`mmq_wide`/`i8cm_kq` int8 `dp4a` Vulkan kernels for `Q1_0`, `PQ1_0`,
+    `TQ1_0`, and `PTQ1_0` are landed. Still open: measured `Int8` tolerance rows
+    and full Bonsai fork ABBA re-measurements.
 - **`PTQ1_0` (`docs/models/bonsai.md` S4, 2026-12-06) has the kernels `TQ1_0`
   has and no more:** the dense GEMV (`native_ptq1_0`), coopmat GEMM, the expert
   GEMVs and the embedding gather, all `native_decode.glsl`'s `TQ1_0` decode at

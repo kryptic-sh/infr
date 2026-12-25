@@ -150,8 +150,7 @@ one before the slice closes.
 - **Host work stays `O(N)` and allocation-free per forward.** Use the zero-alloc
   `Op::visit_io` visitor rather than `op.io()` vectors, scope per-layer passes
   to that layer's own op span rather than the whole graph, and keep no `O(N^2)`
-  liveness, placement, binding or fusion pass (Plan 56, Track A, is the
-  reference for the shapes).
+  liveness, placement, binding or fusion pass.
 - **Emit fused ops from day 1**, not as a follow-up: `RmsNormAdd` for residual
   plus norm, `Silu`/`Gelu` + `Mul` as the gated activation, `QkNorm`/`Rope` +
   `WriteKv` in one chain, `-DUSE_RES` for `Linear` + residual add, strided QKV

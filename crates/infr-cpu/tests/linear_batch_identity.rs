@@ -48,6 +48,7 @@ enum Acts {
     F32,
     /// Native AVX-512-BF16 activations: f32 activations narrowed to bf16 (half-ULP = 2^-8) with
     /// subnormals flushed to zero in `vdpbf16ps`.
+    #[cfg(target_arch = "x86_64")]
     Bf16,
     /// int8 activations, one scale per `n`-element block (`quantize_q8` at 256, `quantize_q8_32`
     /// at 32).
@@ -263,6 +264,7 @@ fn reference(w: &[f32], x: &[f32], acts: Acts) -> (f64, f64) {
     let tiny = n as f64 * f32::from_bits(1) as f64;
     let bound = match acts {
         Acts::F32 => n as f64 * eps * mag + tiny,
+        #[cfg(target_arch = "x86_64")]
         Acts::Bf16 => {
             // `vcvtne2ps2bf16` rounds each f32 activation to bf16 (≤ 2^-8 relative error) and
             // `vdpbf16ps` flushes subnormal inputs/products to zero.

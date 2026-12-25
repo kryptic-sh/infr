@@ -28,6 +28,7 @@ mod sample;
 
 pub use attention::ATTN_QUERY_BLOCK;
 pub use fusion::CpuPlan;
+#[cfg(target_arch = "x86_64")]
 pub use fusion::add_ordered;
 pub use fusion::plan_cpu_fusions;
 pub use linear::blk32_batch;

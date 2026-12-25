@@ -236,6 +236,7 @@ fn bf16_dot_is_8_accumulator_reorder() {
 }
 
 /// All tail lengths exercised by 16-wide AVX-512F and 32-wide AVX-512-BF16 dot kernels.
+#[cfg(target_arch = "x86_64")]
 const AVX512_TAIL_LENGTHS: [usize; 18] = [
     0, 1, 7, 8, 15, 16, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257,
 ];

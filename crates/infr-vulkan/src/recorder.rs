@@ -84,10 +84,10 @@ pub use binding::STORAGE_OFFSET_ALIGN;
 #[cfg(test)]
 pub use checks::ATTN_SPLIT_MAX_HD;
 pub use checks::{
-    ATTN_FLASH_MAX_HD, ATTN_KV_MAX_HD, ATTN_MAX_CHUNKS, ATTN_MROWS_CHUNK, ATTN_MROWS_MAX_HD,
-    ATTN_PARTIAL_MAX_CHUNK, DN_MAX_KD, F32_MO_MAX_TPO_LOG2, GEMV_MROW_M16_ROWS, GEMV_MROW_ROWS,
-    MLA_MAX_KEY_LEN, MLA_MAX_KV_LORA_RANK, MMV_MROW_M4_ROWS, MMV_MROW_M16_ROWS, MMV_MROW_ROWS,
-    QK_NORM_ROPE_MAX_HD, SAMPLE_KMAX, fma_wide_grid_x, kq_fma_grid_x, row_chunks,
+    ATTN_FLASH_HD256_MAX_HD, ATTN_FLASH_MAX_HD, ATTN_KV_MAX_HD, ATTN_MAX_CHUNKS, ATTN_MROWS_CHUNK,
+    ATTN_MROWS_MAX_HD, ATTN_PARTIAL_MAX_CHUNK, DN_MAX_KD, F32_MO_MAX_TPO_LOG2, GEMV_MROW_M16_ROWS,
+    GEMV_MROW_ROWS, MLA_MAX_KEY_LEN, MLA_MAX_KV_LORA_RANK, MMV_MROW_M4_ROWS, MMV_MROW_M16_ROWS,
+    MMV_MROW_ROWS, QK_NORM_ROPE_MAX_HD, SAMPLE_KMAX, fma_wide_grid_x, kq_fma_grid_x, row_chunks,
 };
 use checks::{
     ExpertSlots, assert_mrow_rows, assert_residual_rows, assert_shared_limit, assert_split_limits,
@@ -115,14 +115,15 @@ use choose::{
 };
 pub use choose_expert::moe_mmq_hi_ok;
 use choose_expert::{moe_mmq_desc, moe_mmq_tile_choice};
+pub use choose_prefill::{
+    FLASH_HD256_BM, flash_bm_checked, flash_fold_plan, flash_hd256_tile_shared_bytes,
+    flash_min_shared_bytes, flash_own_tile_shared_bytes, flash_reg_br, flash_tile_fits,
+    flash_tile_shared_bytes, flash_warp_on, resolve_flash_stage,
+};
 #[cfg(test)]
 pub use choose_prefill::{
     flash_bm, flash_fold_tile_shared_bytes, flash_kernel_name, flash_reg_tile_shared_bytes,
     flash_routed_build,
-};
-pub use choose_prefill::{
-    flash_bm_checked, flash_fold_plan, flash_min_shared_bytes, flash_own_tile_shared_bytes,
-    flash_reg_br, flash_tile_fits, flash_tile_shared_bytes, flash_warp_on, resolve_flash_stage,
 };
 use choose_prefill::{flash_kernel, nonfa_pv_warp, nonfa_qk_warp};
 

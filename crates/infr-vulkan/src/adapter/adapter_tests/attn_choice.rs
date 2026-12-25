@@ -446,16 +446,24 @@ fn flash_stage_modes_follow_tuning() {
 }
 
 /// The adapter's shared-memory gate (`flash_shared_admits`) skips coopmat flash cleanly when
-/// even the smallest unstaged tile (`BM=32`, 31,104 B) does not fit, and admits 32 KB+ devices.
+/// even the smallest tile for the head dim does not fit: hd<=128 needs `BM=32`'s 31,104 B, while
+/// hd=256's `BM=16` accumulator-O build needs 9,408 B (inside every 32 KB device).
 #[test]
 fn flash_shared_memory_gate_skips_tiny_devices() {
     let min = crate::recorder::flash_min_shared_bytes();
     assert_eq!(min, 31_104);
-    assert!(!flash_shared_admits(16 * 1024));
-    assert!(!flash_shared_admits(min - 1));
-    assert!(flash_shared_admits(min));
-    assert!(flash_shared_admits(32 * 1024));
-    assert!(flash_shared_admits(64 * 1024));
+    assert!(!flash_shared_admits(128, 16 * 1024));
+    assert!(!flash_shared_admits(128, min - 1));
+    assert!(flash_shared_admits(128, min));
+    assert!(flash_shared_admits(128, 32 * 1024));
+    assert!(flash_shared_admits(128, 64 * 1024));
+    let hd256 = crate::recorder::flash_hd256_tile_shared_bytes();
+    assert_eq!(hd256, 9_408);
+    assert!(!flash_shared_admits(256, 8 * 1024));
+    assert!(!flash_shared_admits(256, hd256 - 1));
+    assert!(flash_shared_admits(256, hd256));
+    assert!(flash_shared_admits(256, 32 * 1024));
+    assert!(flash_shared_admits(256, 64 * 1024));
 }
 
 /// The OLD static split-K chunk formula, spelled out inline (the else-branch decode/prefill
@@ -1222,20 +1230,201 @@ fn non_aligned_prefill_requires_padded_internal_scratch_for_flash_and_nonfa() {
         "unpadded 1-D dst must be refused by flash_gate"
     );
 
-    // Non-FA (hd = 256): 2-D [139, nh * hd] takes Tier::Nonfa; 1-D is refused.
+    // hd=256 now takes the dedicated BM=16 accumulator-O flash build on the 2-D padded scratch;
+    // the 1-D tensor stays unpadded and flash refuses it (it falls past both coopmat tiers).
     let cols_256 = nh * 256;
-    let (nonfa_2d, q256_bytes, dst256_bytes) =
+    let (flash_2d, q256_bytes, dst256_bytes) =
         route_for(256, vec![rows, cols_256], vec![rows, cols_256]);
     assert!(q256_bytes >= mpad * cols_256 * 2);
     assert!(dst256_bytes >= mpad * cols_256 * 4);
     assert!(
-        matches!(nonfa_2d.tier, Tier::Nonfa { .. }),
-        "expected Tier::Nonfa for 2-D [139, {cols_256}] scratch"
+        matches!(flash_2d.tier, Tier::Flash(_)),
+        "expected Tier::Flash (hd=256 BM=16 build) for 2-D [139, {cols_256}] scratch"
     );
 
-    let (nonfa_1d, _, _) = route_for(256, vec![rows * cols_256], vec![rows * cols_256]);
+    let (unpadded_1d_256, _, _) = route_for(256, vec![rows * cols_256], vec![rows * cols_256]);
     assert!(
-        !matches!(nonfa_1d.tier, Tier::Flash(_) | Tier::Nonfa { .. }),
-        "unpadded 1-D [139 * {cols_256}] scratch must be refused by nonfa_gate"
+        !matches!(unpadded_1d_256.tier, Tier::Flash(_) | Tier::Nonfa { .. }),
+        "unpadded 1-D [139 * {cols_256}] scratch must be refused by flash_gate and nonfa_gate"
     );
+}
+
+/// hd=256 takes the dedicated `BM=16` accumulator-O flash build when coopmat, f16 K/V, a causal
+/// mask, padded scratch and the 9,408 B tile's shared memory admit it — and falls back cleanly to
+/// `Nonfa`, `SplitK` or `NcFa` when any of those is missing.
+#[test]
+fn hd256_flash_admits_bm16_and_falls_back_cleanly() {
+    use crate::recorder::FlashStage;
+    use infr_core::AttnMask;
+    use infr_core::backend::{COOPMAT_TILE_16, Capabilities};
+    use infr_core::config::VulkanCfg;
+    use lower::attention::AttnCall;
+    use lower::attention::route::{AttnRouteEnv, Tier, static_route_with};
+
+    let (rows, kv_len, nh, nkv, hd, cap) = (64usize, 256usize, 8usize, 2usize, 256usize, 512usize);
+    let route = |rows: usize,
+                 kv_len: usize,
+                 cap: usize,
+                 mask: AttnMask,
+                 f16_coopmat: bool,
+                 max_shared: u32,
+                 kdt: DType,
+                 vdt: DType| {
+        let caps = Capabilities {
+            coopmat_f16: f16_coopmat.then_some(COOPMAT_TILE_16),
+            compute_units: 64,
+            max_shared_memory_bytes: max_shared,
+            ..Default::default()
+        };
+        let vk = VulkanCfg::default();
+        let tuning = crate::tuning::tests::fixture_tuning("unknown");
+        let env = AttnRouteEnv {
+            caps: &caps,
+            vk: &vk,
+            kv_inline_decode: false,
+            tuning: &tuning,
+            max_shared,
+        };
+        let mut g = Graph::new();
+        let q = g.internal(TensorDesc::new(vec![rows, nh * hd], DType::F16));
+        let kc = g.input(TensorDesc::new(vec![cap * nkv * hd], kdt));
+        let vc = g.input(TensorDesc::new(vec![cap * nkv * hd], vdt));
+        let dst = g.internal(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+        let scale = 1.0 / (hd as f32).sqrt();
+        let call = AttnCall {
+            q: &q,
+            k_cache: &kc,
+            v_cache: &vc,
+            dst: &dst,
+            rows,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            pos: 0,
+            scale: &scale,
+            mask: &mask,
+            k_q8: kdt == DType::Q8_0,
+            v_q8: vdt == DType::Q8_0,
+            cap: cap * nkv * hd,
+            att_cap_rows: cap,
+            fuse_q8: false,
+        };
+        static_route_with(env, &g, &call)
+    };
+    let (k64, k32) = (64 * 1024, 32 * 1024);
+
+    // Admitted: Tier::Flash on the bound Off hd=256 path (no fold, no staging, no BDA).
+    let admitted = route(
+        rows,
+        kv_len,
+        cap,
+        AttnMask::Causal,
+        true,
+        k64,
+        DType::F16,
+        DType::F16,
+    );
+    match admitted.tier {
+        Tier::Flash(f) => {
+            assert!(f.flash_fold.is_none(), "hd=256 has no folded tile");
+            assert_eq!(f.flash_stage, FlashStage::Off);
+            assert!(!f.kv_coopmat_bda, "hd=256 has no BDA build");
+        }
+        _ => panic!("hd=256 causal f16 coopmat prefill must take Tier::Flash"),
+    }
+    assert!(!admitted.deq_k && !admitted.deq_v);
+    assert_eq!(admitted.ne, kv_len * nkv * hd);
+    // The BM=16 tile at 9,408 B fits a 32 KB device (the hd<=128 path needs 31,104 B).
+    assert!(matches!(
+        route(
+            rows,
+            kv_len,
+            cap,
+            AttnMask::Causal,
+            true,
+            k32,
+            DType::F16,
+            DType::F16
+        )
+        .tier,
+        Tier::Flash(_)
+    ));
+    // A quantized K/V cache dequants into the f16 scratch on the same bound Off path.
+    assert!(matches!(
+        route(
+            rows,
+            kv_len,
+            cap,
+            AttnMask::Causal,
+            true,
+            k64,
+            DType::Q4_0,
+            DType::Q4_0
+        )
+        .tier,
+        Tier::Flash(_)
+    ));
+
+    // Few rows at a shallow depth miss the flash row floor and fall to split-K.
+    let shallow = route(
+        16,
+        200,
+        512,
+        AttnMask::Causal,
+        true,
+        k64,
+        DType::F16,
+        DType::F16,
+    );
+    assert!(matches!(shallow.tier, Tier::SplitK(_)));
+    // A sliding-window mask is not the causal-only flash shape: the non-FA coopmat tier takes it.
+    let swa = route(
+        rows,
+        kv_len,
+        cap,
+        AttnMask::SlidingWindow(64),
+        true,
+        k64,
+        DType::F16,
+        DType::F16,
+    );
+    assert!(matches!(swa.tier, Tier::Nonfa { .. }));
+    // No f16 coopmat: the non-coopmat flash tier takes the shape.
+    let no_coopmat = route(
+        rows,
+        kv_len,
+        cap,
+        AttnMask::Causal,
+        false,
+        k64,
+        DType::F16,
+        DType::F16,
+    );
+    assert!(matches!(no_coopmat.tier, Tier::NcFa));
+    // Shared memory under the hd=256 tile's 9,408 B refuses flash; non-FA takes the padded shape.
+    let tiny_shared = route(
+        rows,
+        kv_len,
+        cap,
+        AttnMask::Causal,
+        true,
+        8 * 1024,
+        DType::F16,
+        DType::F16,
+    );
+    assert!(matches!(tiny_shared.tier, Tier::Nonfa { .. }));
+    // A cache that holds kv_len (600) but not the 64-key tile-padded K read (640) refuses
+    // flash; split-K carries it (the non-FA tier's 256-key padding is 768).
+    let short_cache = route(
+        rows,
+        600,
+        600,
+        AttnMask::Causal,
+        true,
+        k64,
+        DType::F16,
+        DType::F16,
+    );
+    assert!(matches!(short_cache.tier, Tier::SplitK(_)));
 }

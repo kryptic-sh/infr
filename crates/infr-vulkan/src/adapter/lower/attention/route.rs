@@ -219,10 +219,10 @@ pub(in crate::adapter) fn static_route_with(
         k_q8_eff,
         v_q8_eff,
     } = sides;
-    // Prefill, causal, hd==128: FlashAttention-2 (split-K online softmax, no
-    // materialized [m,kv] scores), at any score scale (a push constant). The flash
-    // kernel reads/writes ceil(rows/64)*64 q/dst rows, so require 64-row-padded
-    // buffers (Internal). Flash IS the K-tile shape — K/V
+    // Prefill, causal, hd==128 or hd==256 (see `flash_gate`): FlashAttention-2 (split-K
+    // online softmax, no materialized [m,kv] scores), at any score scale (a push
+    // constant). The flash kernel reads/writes ceil(rows/64)*64 q/dst rows, so require
+    // 64-row-padded buffers (Internal). Flash IS the K-tile shape — K/V
     // streamed once per row-tile, padded rows only waste ALU — so at depth it beats
     // the per-row split kernel well below a full 64-row tile. Measured crossover
     // (0.6B, 7900 XTX): flash wins from rows>=24 at kv>=8192 (pp24@8k +13%,
@@ -476,23 +476,25 @@ fn flash_gate(
     // 30B pp8@16k). Planned here so `partials` sizes `flash_po`/`pm`/`pl` for the
     // resolved split count whenever the fold runs.
     let max_shared = env.max_shared;
-    let flash_fold = if crate::recorder::flash_warp_on(env.tuning) {
-        crate::recorder::flash_fold_plan(
-            env.tuning,
-            max_shared,
-            env.caps.compute_units,
-            rows,
-            nh,
-            nkv,
-            kv_len,
-        )
-    } else {
-        None
-    };
+    let flash_fold =
+        if hd == crate::recorder::ATTN_FLASH_MAX_HD && crate::recorder::flash_warp_on(env.tuning) {
+            crate::recorder::flash_fold_plan(
+                env.tuning,
+                max_shared,
+                env.caps.compute_units,
+                rows,
+                nh,
+                nkv,
+                kv_len,
+            )
+        } else {
+            None
+        };
     let mpad = rows.div_ceil(64) * 64;
     let flash_row_gate = flash_prefill_admits(rows, nkv, kv_len, graph.mtp_verify, env.tuning);
     let flash_geom = flash_row_gate
-            && hd == 128
+            && (hd == crate::recorder::ATTN_FLASH_MAX_HD
+                || hd == crate::recorder::ATTN_FLASH_HD256_MAX_HD)
             // The flash kernels read K in BN=64 column tiles, so the last tile over-reads up
             // to kv_len.div_ceil(64)*64 rows (masked in softmax, but a real global read the
             // direct coopMatLoad arm can't guard; V past kv_len is staged as zeros
@@ -505,7 +507,7 @@ fn flash_gate(
             && flash_read_rows <= att_cap_rows
             && matches!(mask, AttnMask::Causal)
             && env.caps.f16_coopmat()
-            && flash_shared_admits(max_shared)
+            && flash_shared_admits(hd, max_shared)
             && internal_padded_ok(graph, *q, mpad * nh * hd * 2)
             && internal_padded_ok(graph, *dst, mpad * nh * hd * 4);
     // The default scale rides as 0.0, which the flash kernels resolve to their own
@@ -517,19 +519,30 @@ fn flash_gate(
     } else {
         *scale
     };
-    let flash_deq_fmt = flash_dequant_fmt(env.tuning, flash_geom, max_shared, kdt, vdt);
+    // The hd=256 build exists only on the bound direct-read (`Off`) path: keep the
+    // staged/dequant-in-flash/BDA experiments to hd=128, where their builds live.
+    let hd128 = hd == crate::recorder::ATTN_FLASH_MAX_HD;
+    let flash_deq_fmt = if hd128 {
+        flash_dequant_fmt(env.tuning, flash_geom, max_shared, kdt, vdt)
+    } else {
+        None
+    };
     // Coopmat prefill shmem-staging mode (Levers 2 & 5). Dequant wins over the pure-f16
     // stage; both need the flash geometry and a device that fits the staged 32-row tile
     // (33,152 B). `attn_flash.stage` stages the f16 KV (cache, or the prepass f16 scratch
     // on a quant model) into shmem — the reuse experiment.
-    let flash_stage = flash_stage_mode(env.tuning, flash_geom, max_shared, flash_deq_fmt);
+    let flash_stage = if hd128 {
+        flash_stage_mode(env.tuning, flash_geom, max_shared, flash_deq_fmt)
+    } else {
+        crate::recorder::FlashStage::Off
+    };
     // #74 slice 4 resurrection (`attn_flash.kv_bda`, opt-in,
     // default OFF): read the KV cache in the coopmat flash prefill by 64-bit device
     // address instead of bound SSBOs.
     // Only meaningful on the Off (f16) path — the Stage/Dequant builds have no BDA arm — so
     // gate it there. On RADV/RDNA3 this REGRESSES prefill (~0.8x, no saddr from a
     // buffer_reference coopmat base), so it stays off by default; kept for other silicon.
-    let kv_coopmat_bda = flash_kv_bda(env.tuning, flash_stage);
+    let kv_coopmat_bda = hd128 && flash_kv_bda(env.tuning, flash_stage);
     FlashGate {
         geom: flash_geom,
         deq_fmt: flash_deq_fmt,

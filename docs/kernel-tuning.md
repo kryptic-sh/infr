@@ -2183,6 +2183,19 @@ the same split boundaries. Default: off, except on discrete RDNA3, where the
 rows `radv-rdna3-flash-row-own` (RADV) and `amd-proprietary-rdna3-flash-row-own`
 (the AMD Windows driver) turn it on.
 
+At head dim 256 the coopmat flash prefill takes the dedicated
+`attn_flash_own_bm16_hd256` build (`BM=16`, `HD_TILE=256`): the accumulator-O
+kernel with the head split across the same two column bands, so its shared
+memory stays 588 B a query row (9,408 B at `BM=16`, inside every 32 KiB device)
+while `ATTN_FLASH_MAX_HD` stays 128 for the shared-O hd<=128 builds' 32 KiB `Os`
+slab. It is taken only for causal prefill on the bound direct-read path
+(`attn_flash.stage`, `attn_flash.dequant` and `attn_flash.kv_bda` stay
+hd=128-only), with f16 K/V (a quantized cache reaches it through the
+`dequant_kv_f16` prepass), padded scratch, and a 64-key tile-padded K read that
+fits the cache's row capacity; `attn_flash_combine` loops over the head when
+`hd > 128`, so split-K merges hd=256 partials too. Shapes outside those gates
+fall through to `attn_nc_fa`, the non-FA coopmat tier or split-K as before.
+
 `attn_flash.sg_rows` sends the coopmat flash prefill at head dim 128 over a
 bound f16 KV cache to `attn_flash_sg`, in which each of a workgroup's four
 subgroups owns 16 query rows outright: their scores and probabilities in a 4 KB

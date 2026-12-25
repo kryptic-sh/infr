@@ -154,6 +154,8 @@ const ATTN_FLASH_OWN_BM32_SPV_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own_bm32.spv"));
 const ATTN_FLASH_OWN_BM16_SPV_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own_bm16.spv"));
+const ATTN_FLASH_OWN_HD256_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own_bm16_hd256.spv"));
 // The GQA fold (a tile row is a (token, query head) pair) over the accumulator-O
 // build; off by default behind `attn_flash.gqa_fold`.
 const ATTN_FLASH_OWN_FOLD_SPV_BYTES: &[u8] =
@@ -200,6 +202,7 @@ static ATTN_FLASH_PARTIAL_DEQ_Q5_1_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new(
 static ATTN_FLASH_OWN_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_BM16_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_OWN_HD256_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_FOLD_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_FOLD_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_OWN_FOLD_BM16_SPV: OnceLock<Vec<u32>> = OnceLock::new();
@@ -304,6 +307,16 @@ pub fn attn_flash_own_spv(bm: u32) -> (&'static str, &'static [u32]) {
         ),
     };
     (name, spv)
+}
+/// The hd=256 coopmat flash prefill (`attn_flash_own_bm16_hd256`): the accumulator-O build at
+/// `BM=16` with `HD_TILE=256` (`attn_flash.row_own`'s arithmetic, hd 256 only). Same split layout
+/// and combine as [`attn_flash_own_spv`].
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn attn_flash_own_hd256_spv() -> (&'static str, &'static [u32]) {
+    (
+        "attn_flash_own_bm16_hd256",
+        ATTN_FLASH_OWN_HD256_SPV.get_or_init(|| spv_words(ATTN_FLASH_OWN_HD256_SPV_BYTES)),
+    )
 }
 /// The GQA-folded flash prefill (a tile row is a (token, query head) pair), selected
 /// by `attn_flash.gqa_fold`. Same kernel and split layout as [`attn_flash_own_spv`]; `bm` picks

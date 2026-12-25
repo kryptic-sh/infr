@@ -150,6 +150,73 @@ fn attn_flash_head_bound_matches_host() {
     }
 }
 
+/// `attn_flash_own.comp`'s `HD_TILE` is the hd<=128 default cap and the hd=256 build define:
+/// the source's default is the host's `ATTN_FLASH_MAX_HD` (128), the `hd256` build is the
+/// BM=16 variant at `ATTN_FLASH_HD256_MAX_HD` (256), and the hd256 tile's shared memory is the
+/// accumulator-O build's 588 B a row at `BM=16`. Raise either host bound without the shader's
+/// and the builds drift: their `HD`/fragment arrays no longer match the dims the recorder admits.
+#[test]
+fn attn_flash_own_hd256_bound_matches_host() {
+    let src = include_str!("../../../shaders/attn_flash_own.comp");
+    assert_eq!(
+        glsl_define_u32(src, "HD_TILE") as usize,
+        crate::recorder::ATTN_FLASH_MAX_HD
+    );
+    assert_eq!(crate::recorder::ATTN_FLASH_MAX_HD, 128);
+    assert_eq!(crate::recorder::ATTN_FLASH_HD256_MAX_HD, 256);
+    assert!(src.contains("const uint HD = HD_TILE;"));
+    // The `attn_flash_own_bm16_hd256` build is `-DBM_TILE=16` at the hd256 cap.
+    let build = include_str!("../../../build/shaders/attn.rs");
+    let entry = build
+        .split("\"attn_flash_own_bm16_hd256\"")
+        .nth(1)
+        .expect("attn_flash_own_bm16_hd256 is not in build/shaders/attn.rs");
+    let entry = &entry[..entry.find("),").expect("unterminated build entry")];
+    assert!(entry.contains("\"-DBM_TILE=16\""), "{entry}");
+    let hd_arg = entry
+        .split("\"-DHD_TILE=")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("the hd256 build no longer sets -DHD_TILE");
+    assert_eq!(
+        hd_arg
+            .trim_end_matches('u')
+            .parse::<usize>()
+            .expect("a numeric -DHD_TILE"),
+        crate::recorder::ATTN_FLASH_HD256_MAX_HD
+    );
+    assert_eq!(
+        crate::recorder::flash_hd256_tile_shared_bytes(),
+        16 * crate::FLASH_OWN_SHARED_PER_ROW
+    );
+    assert_eq!(
+        crate::recorder::FLASH_HD256_BM,
+        crate::recorder::flash_hd256_tile_shared_bytes() / crate::FLASH_OWN_SHARED_PER_ROW
+    );
+    // Recompute the hd=256 BM=16 tile's shared bytes from the shader's own declarations:
+    // Ss[BM*BN] f32 + Ps[BM*BN] f16 + Oscr[WARPS_M*WARPS_N*256] f32 + mrow/lrow/corr[BM] f32 +
+    // Vt[WARPS_M*WARPS_N*256] f16, with WARPS_M = BM/16 and WARPS_N = 2.
+    for decl in [
+        "shared float Ss[BM * BN];",
+        "shared float16_t Ps[BM * BN];",
+        "shared float Oscr[WARPS_M * WARPS_N * 256u];",
+        "shared float mrow[BM];",
+        "shared float lrow[BM];",
+        "shared float corr[BM];",
+        "shared float16_t Vt[WARPS_M * WARPS_N * 256u];",
+        "const uint WARPS_M = BM_TILE / 16u;",
+        "const uint WARPS_N = 2u;",
+    ] {
+        assert!(src.contains(decl), "attn_flash_own.comp lacks `{decl}`");
+    }
+    let bm = crate::recorder::FLASH_HD256_BM;
+    let bn = 64u32;
+    let subgroups = (bm / 16) * 2;
+    let bytes = bm * bn * 4 + bm * bn * 2 + subgroups * 256 * 4 + bm * 3 * 4 + subgroups * 256 * 2;
+    assert_eq!(bytes, crate::recorder::flash_hd256_tile_shared_bytes());
+    assert!(bytes <= 32 * 1024, "hd256 tile takes {bytes} B");
+}
+
 /// `attn_kv.comp` stages the query and owns its output dims through `ATTN_KV_MAX_HD`.
 #[test]
 fn attn_kv_bound_matches_host() {

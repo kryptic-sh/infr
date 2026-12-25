@@ -175,6 +175,10 @@ const ATTN_MAX_CHUNKS: usize = 1024;
 const ATTN_KV_MAX_HD: usize = 512;
 /// The widest head the flash partial kernels' output accumulator holds.
 const ATTN_FLASH_MAX_HD: usize = 128;
+/// The widest head the dedicated `BM=16` `attn_flash_own` build (`-DHD_TILE=256u`) serves. Kept
+/// apart from [`ATTN_FLASH_MAX_HD`] so the shared-O hd<=128 builds keep their 32 KiB `Os` slab
+/// bound unchanged.
+const ATTN_FLASH_HD256_MAX_HD: usize = 256;
 /// The most candidates `sample_topk.comp` gathers, so the largest `top_k`.
 const SAMPLE_KMAX: usize = 64;
 /// The widest key head the DeltaNet kernels hold.
@@ -204,6 +208,7 @@ pub fn gen_shared_limits(out: &Path) {
         ("ATTN_MAX_CHUNKS", ATTN_MAX_CHUNKS, ""),
         ("ATTN_KV_MAX_HD", ATTN_KV_MAX_HD, ""),
         ("ATTN_FLASH_MAX_HD", ATTN_FLASH_MAX_HD, "u"),
+        ("ATTN_FLASH_HD256_MAX_HD", ATTN_FLASH_HD256_MAX_HD, "u"),
         ("SAMPLE_KMAX", SAMPLE_KMAX, "u"),
         ("DN_MAX_KD", DN_MAX_KD, "u"),
         ("MLA_MAX_KEY_LEN", MLA_MAX_KEY_LEN, ""),

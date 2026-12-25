@@ -357,6 +357,15 @@ replay = true # false records no decode replay tape
 # shared-memory tile pick; output bits move against the warp builds).
 # Unvalidated on hardware. Default: false.
 # "attn_flash.coopmat2" = false
+# At head dim 256 the bound causal f16 prefill takes the dedicated BM=16
+# accumulator-O build (attn_flash_own_bm16_hd256, 9,408 B shared) instead of the
+# three-pass non-FA tier. The hd=128-only knobs (warp, kv_bda, stage, dequant,
+# fold, sg_rows, coopmat2, row_own, fresh_acc) stay off hd=256; attn_flash.splits
+# still applies to hd=256. It is taken only with f16 coopmat, causal masking, a
+# padded query/output scratch, a 64-key tile-padded K read that fits the cache's
+# row capacity, shared memory for the 9,408 B tile and the row floor met; other
+# shapes fall through to attn_nc_fa, the non-FA coopmat tier or split-K as
+# before. Default: on where the flash gate admits hd=256.
 # Fresh-accumulator twins (_fa) of the hd=128 coopmat flash prefill builds over
 # an f16 KV cache (attn_flash_sg, attn_flash_warp*, attn_flash_own* and the GQA
 # fold): each KV block's P.V sums in a zeroed accumulator tile added into the

@@ -137,7 +137,9 @@ pub const FLASH_SHARED_PER_ROW: u32 = 972;
 /// Shared-memory bytes consumed per query row of the `attn_flash_own` prefill tile: `Ss`, `Ps`,
 /// the per-subgroup rescale scratch, softmax state and the masked V tiles, at `BN=64` /
 /// `HD=128`. 588, down from [`FLASH_SHARED_PER_ROW`] because the loop-carried O accumulators
-/// need no `Os` slab. Keep in sync with `attn_flash_own.comp`.
+/// need no `Os` slab. The hd=256 `BM=16` build (`attn_flash_own_bm16_hd256`) shares the same
+/// per-row 588 B (`HD` splits across its two column bands), 9,408 B at `BM=16`.
+/// Keep in sync with `attn_flash_own.comp`.
 pub const FLASH_OWN_SHARED_PER_ROW: u32 = 588;
 /// Shared-memory bytes per query row of the GQA-folded `attn_flash_own` tile: identical to
 /// [`FLASH_OWN_SHARED_PER_ROW`] (588) because the fold stages Q through `Ps` in `BN`-column

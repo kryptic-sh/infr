@@ -77,6 +77,150 @@ fn attention_prefill_flash_matches_cpu() {
     assert_eq!(flash_builds(&sg_split), ["attn_flash_sg"]);
 }
 
+/// `attn_flash_own_bm16_hd256`: the hd=256 BM=16 accumulator-O flash prefill against the CPU
+/// reference, causal GQA shapes over multi-block kv, a partial query tile, keys past the last
+/// full 64-key block, and small-m shapes that take split-K (n_splits > 1) and its hd=256
+/// `attn_flash_combine` pass. Each case asserts the dispatched pipeline, its grid and whether the
+/// combine ran.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn attention_prefill_flash_hd256_matches_cpu() {
+    const NAME: &str = "attention_prefill_flash_hd256_matches_cpu";
+    let be = be_with(|v| v.tune.pin("attn_flash.fresh_acc", "false"));
+    if !crate::test_has_f16_coopmat(&be, NAME) {
+        return;
+    }
+    if be.max_shared_memory_bytes() < crate::recorder::flash_hd256_tile_shared_bytes() {
+        eprintln!(
+            "skip: {NAME} needs {} B of shared memory, the device has {}",
+            crate::recorder::flash_hd256_tile_shared_bytes(),
+            be.max_shared_memory_bytes()
+        );
+        return;
+    }
+    for &(q_len, kv_len, nh, nkv) in &[
+        (128usize, 128usize, 4usize, 2usize),
+        (128, 300, 2, 1),
+        (70, 500, 4, 2),
+        (192, 500, 2, 1),
+        (448, 2000, 16, 8),
+        (64, 2000, 16, 4),
+    ] {
+        run_attn_prefill_flash_hd256(&be, q_len, kv_len, nh, nkv);
+    }
+    // Pinned split-K forces n_splits > 1, exercising the combine at hd=256.
+    let split = be_with(|v| {
+        v.tune.pin("attn_flash.fresh_acc", "false");
+        v.tune.pin("attn_flash.splits", "4");
+    });
+    for &(q_len, kv_len, nh, nkv) in &[(128usize, 2000usize, 16usize, 8usize), (64, 1000, 4, 2)] {
+        run_attn_prefill_flash_hd256(&split, q_len, kv_len, nh, nkv);
+    }
+}
+
+/// One `attention_prefill_flash` at hd=256, checking the dispatched pipeline, grid and combine
+/// dispatch, then comparing the output with the CPU reference.
+fn run_attn_prefill_flash_hd256(
+    be: &VulkanBackend,
+    q_len: usize,
+    kv_len: usize,
+    nh: usize,
+    nkv: usize,
+) {
+    let hd = 256usize;
+    let pos_offset = kv_len - q_len;
+    let mpad = q_len.div_ceil(64) * 64;
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
+            .collect()
+    };
+    let q = r16(&synth(q_len * nh * hd, 1));
+    let k = r16(&synth(kv_len * nkv * hd, 2));
+    let v = r16(&synth(kv_len * nkv * hd, 3));
+    let mut qp = q.clone();
+    qp.resize(mpad * nh * hd, 0.0);
+    let mut kp = k.clone();
+    kp.resize((kv_len + 64) * nkv * hd, 0.0);
+    let mut vp = v.clone();
+    vp.resize((kv_len + 64) * nkv * hd, 0.0);
+    let bq = upf16(be, &qp);
+    let bk = upf16(be, &kp);
+    let bv = upf16(be, &vp);
+    let bo = be.alloc(mpad * nh * hd * 4, BufferUsage::Readback).unwrap();
+    let po = be
+        .alloc(8 * mpad * nh * hd * 4, BufferUsage::Activations)
+        .unwrap();
+    let pmb = be
+        .alloc(8 * mpad * nh * 4, BufferUsage::Activations)
+        .unwrap();
+    let plb = be
+        .alloc(8 * mpad * nh * 4, BufferUsage::Activations)
+        .unwrap();
+    let ((), grids) = crate::recorder::capture_test_grids(|| {
+        let rec = be.recorder().unwrap();
+        rec.attention_prefill_flash(
+            bq.as_ref(),
+            bk.as_ref(),
+            bv.as_ref(),
+            bo.as_ref(),
+            po.as_ref(),
+            pmb.as_ref(),
+            plb.as_ref(),
+            q_len,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            pos_offset,
+            FlashStage::Off,
+            None,
+            0.0,
+        );
+        rec.finish().unwrap();
+    });
+    let kernel = flash_kernel_name(be.tuning(), "attn_flash_own_bm16_hd256");
+    let tile_wg = ((mpad / 16) * nh) as u32;
+    let n_splits = be.tuning().flash.count(tile_wg, kv_len as u32);
+    let partials: Vec<_> = grids
+        .iter()
+        .filter(|(name, _)| *name != "attn_flash_combine")
+        .collect();
+    let [&(got_kernel, grid)] = partials[..] else {
+        panic!("hd256 flash expected one partial dispatch, got {grids:?}");
+    };
+    assert_eq!(
+        got_kernel, kernel,
+        "hd256 flash dispatched {got_kernel}, expected {kernel}"
+    );
+    assert_eq!(
+        grid,
+        [tile_wg, n_splits, 1],
+        "hd256 flash grid q={q_len} kv={kv_len} nh={nh} nkv={nkv}"
+    );
+    assert_eq!(
+        grids.iter().any(|(name, _)| *name == "attn_flash_combine"),
+        n_splits > 1,
+        "hd256 flash combine dispatch at n_splits={n_splits}: {grids:?}"
+    );
+    let mut bytes = vec![0u8; mpad * nh * hd * 4];
+    be.download(bo.as_ref(), &mut bytes).unwrap();
+    let got: &[f32] = bytemuck::cast_slice(&bytes);
+    let want = attn_kv_cpu(&q, &k, &v, q_len, nh, nkv, hd, pos_offset, 0, 0.0);
+    let err = got[..q_len * nh * hd]
+        .iter()
+        .zip(&want)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0f32, infr_testkit::nan_max);
+    println!(
+        "hd256 flash q={q_len} kv={kv_len} nh={nh} nkv={nkv} splits={n_splits} max_err={err:e}"
+    );
+    assert!(
+        err < 5e-3,
+        "hd256 flash mismatch at q={q_len} kv={kv_len}: {err}"
+    );
+}
+
 /// `attn_flash.coopmat2`: the `VK_NV_cooperative_matrix2` flash partial against the CPU
 /// reference (`run_attn_prefill_flash`'s bound, max abs error < 5e-3 on f16 Q/K/V), at one split
 /// and at several, over GQA, a partial query tile, multi-block kv and kv past the last full
@@ -1869,10 +2013,11 @@ fn attn_flash_coopmat_bda_parity() {
 /// match the host reference. A key inside that group's own causal span still multiplies
 /// its V by P = 0 (docs/backlog/masked-v-nan-left.md). Every build is forced through the
 /// knobs: each tile of the direct-read kernels and their `-DKV_COOPMAT_BDA` twins, the
-/// staged f16 and dequant builds, the register-O kernel, and `attn_flash_sg`, with
-/// `attn_flash.sg_rows` also on for builds it has no twin of (hd 64, BDA, staged, dequant,
-/// the non-warp partial), which must keep their own kernel; the `attn_flash.fresh_acc` twins
-/// of the direct-read builds run the same planted inputs. Each case asserts the build
+/// staged f16 and dequant builds, the register-O kernel, `attn_flash_sg` and the hd=256
+/// `attn_flash_own_bm16_hd256`, with `attn_flash.sg_rows` also on for builds it has no twin
+/// of (hd 64, BDA, staged, dequant, the non-warp partial), which must keep their own
+/// kernel; the `attn_flash.fresh_acc` twins of the direct-read builds run the same planted
+/// inputs. Each case asserts the build
 /// routing really made, which on a device short of shared memory is the small tile
 /// ([`flash_routed_build`]); a build the device cannot hold is listed, not run.
 #[test]
@@ -2106,6 +2251,12 @@ fn attention_prefill_flash_masked_nonfinite_v() {
             be("2", false, true),
             128,
             reg(true, Some(64)),
+        ),
+        (
+            "attn_flash_own_bm16_hd256",
+            be("2", false, true),
+            256,
+            flash(off, false),
         ),
     ];
     let mut covered = Vec::new();
@@ -2348,6 +2499,7 @@ fn flash_kernel_routes_the_direct_builds_to_their_twins() {
         assert_eq!(flash_kernel(&on, (name, spv)).1.as_ptr(), words.as_ptr());
     }
     for name in [
+        "attn_flash_own_bm16_hd256",
         "attn_flash",
         "attn_flash_bm32",
         "attn_flash_partial",
@@ -2567,6 +2719,10 @@ fn flash_tile_picks_follow_the_shared_limit() {
     assert_eq!(flash_build_shared_bytes("attn_flash_own"), 64 * 588);
     assert_eq!(flash_build_shared_bytes("attn_flash_own_bm32"), 32 * 588);
     assert_eq!(flash_build_shared_bytes("attn_flash_own_bm16"), 16 * 588);
+    assert_eq!(
+        flash_build_shared_bytes("attn_flash_own_bm16_hd256"),
+        16 * 588
+    );
     assert_eq!(flash_build_shared_bytes("attn_flash_own_fold"), 64 * 588);
     assert_eq!(
         flash_build_shared_bytes("attn_flash_own_fold_bm32"),
@@ -2619,10 +2775,13 @@ fn staged_flash_tile_is_gated_on_shared_memory_limit() {
     // is selected. `FlashStage::Dequant` is kept untouched by `resolve_flash_stage` (quantized
     // buffers cannot be read as f16; the adapter gates it off in `flash_dequant_fmt` and
     // `flash_bm_checked` rejects it in the recorder).
-    assert_eq!(flash_bm_checked(k32, 64, false, false, true), None);
-    assert_eq!(flash_bm_checked(k32, 32, false, false, true), None);
+    assert_eq!(flash_bm_checked(128, k32, 64, false, false, true), None);
+    assert_eq!(flash_bm_checked(128, k32, 32, false, false, true), None);
     assert_eq!(resolve_flash_stage(k32, FlashStage::Stage), FlashStage::Off);
-    assert_eq!(flash_bm_checked(k32, 64, false, false, false), Some(32));
+    assert_eq!(
+        flash_bm_checked(128, k32, 64, false, false, false),
+        Some(32)
+    );
     assert_eq!(
         resolve_flash_stage(k32, FlashStage::Dequant(infr_core::DType::Q4_0)),
         FlashStage::Dequant(infr_core::DType::Q4_0)
@@ -2630,22 +2789,68 @@ fn staged_flash_tile_is_gated_on_shared_memory_limit() {
 
     // 64 KB device: BM=64 is chosen for both unstaged and staged full tiles, and
     // `FlashStage::Stage` stays enabled.
-    assert_eq!(flash_bm_checked(k64, 64, false, false, false), Some(64));
-    assert_eq!(flash_bm_checked(k64, 64, false, false, true), Some(64));
-    assert_eq!(flash_bm_checked(k64, 64, true, false, true), Some(32));
+    assert_eq!(
+        flash_bm_checked(128, k64, 64, false, false, false),
+        Some(64)
+    );
+    assert_eq!(flash_bm_checked(128, k64, 64, false, false, true), Some(64));
+    assert_eq!(flash_bm_checked(128, k64, 64, true, false, true), Some(32));
     assert_eq!(
         resolve_flash_stage(k64, FlashStage::Stage),
         FlashStage::Stage
     );
 
     // Tiny (< 31,104 B) device: even unstaged BM=32 is rejected cleanly.
-    assert_eq!(flash_bm_checked(31_103, 64, false, false, false), None);
-    assert_eq!(flash_bm_checked(k16, 64, false, false, false), None);
-    assert_eq!(flash_bm_checked(k16, 64, false, false, true), None);
+    assert_eq!(flash_bm_checked(128, 31_103, 64, false, false, false), None);
+    assert_eq!(flash_bm_checked(128, k16, 64, false, false, false), None);
+    assert_eq!(flash_bm_checked(128, k16, 64, false, false, true), None);
     assert_eq!(
         resolve_flash_stage(k16, FlashStage::Stage),
         FlashStage::Stage
     );
+}
+
+/// The hd=256 flash build (`attn_flash_own_bm16_hd256`) is `BM=16` at 9,408 B shared: admitted by
+/// `flash_bm_checked` at exactly that budget (below the hd<=128 31,104 B floor), only unstaged,
+/// and refused for a head dim between the two builds.
+#[test]
+fn flash_hd256_tile_is_bm16_and_fits_32kb() {
+    let (k32, k64) = (32 * 1024, 64 * 1024);
+    assert_eq!(crate::recorder::ATTN_FLASH_MAX_HD, 128);
+    assert_eq!(crate::recorder::ATTN_FLASH_HD256_MAX_HD, 256);
+    assert_eq!(crate::recorder::FLASH_HD256_BM, 16);
+    assert_eq!(crate::recorder::flash_hd256_tile_shared_bytes(), 9_408);
+    assert_eq!(
+        crate::recorder::flash_hd256_tile_shared_bytes(),
+        16 * crate::FLASH_OWN_SHARED_PER_ROW
+    );
+    for shared in [32 * 1024, 64 * 1024] {
+        // BM=16 regardless of the requested tile / row-own knobs, and no staged hd256 build.
+        assert_eq!(
+            flash_bm_checked(256, shared, 64, false, false, false),
+            Some(16)
+        );
+        assert_eq!(
+            flash_bm_checked(256, shared, 1, false, false, false),
+            Some(16)
+        );
+        assert_eq!(
+            flash_bm_checked(256, shared, 64, true, true, false),
+            Some(16)
+        );
+        assert_eq!(flash_bm_checked(256, shared, 64, false, false, true), None);
+    }
+    // The budget is the hd=256 tile's own: 9,408 B, not the hd<=128 31,104 B floor.
+    assert_eq!(
+        flash_bm_checked(256, 9_408, 64, false, false, false),
+        Some(16)
+    );
+    assert_eq!(flash_bm_checked(256, 9_407, 64, false, false, false), None);
+    assert!(k32 > crate::recorder::flash_hd256_tile_shared_bytes());
+    // No build for other head dims past ATTN_FLASH_MAX_HD: 129..=255 and > 256 stay refused.
+    for hd in [129, 192, 255, 257, 512] {
+        assert_eq!(flash_bm_checked(hd, k64, 64, false, true, false), None);
+    }
 }
 
 /// `n` elements of a GGUF block cache of `dt` (Q4_0, Q4_1, Q5_0 or Q5_1) with finite, small

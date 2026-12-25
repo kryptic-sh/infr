@@ -216,12 +216,17 @@ fn small_m_deep_covers(
             && rows.saturating_mul(nkv) >= min_head_rows)
 }
 
-/// Whether a device with `max_shared` bytes of shared memory can run the default coopmat flash
-/// prefill tier (its smallest unstaged tile, `BM = 32`, takes `flash_min_shared_bytes()` =
-/// 31,104 B). Below this, the adapter skips coopmat flash and falls through to the other prefill
-/// tiers.
-pub(super) fn flash_shared_admits(max_shared: u32) -> bool {
-    max_shared >= crate::recorder::flash_min_shared_bytes()
+/// Whether a device with `max_shared` bytes of shared memory can run the coopmat flash
+/// prefill tier for head dim `hd`: the hd<=128 builds' smallest unstaged tile (`BM = 32`, takes
+/// `flash_min_shared_bytes()` = 31,104 B), or the hd=256 `BM = 16` accumulator-O build
+/// (`flash_hd256_tile_shared_bytes()` = 9,408 B). Below the bound the adapter skips coopmat
+/// flash and falls through to the other prefill tiers.
+pub(super) fn flash_shared_admits(hd: usize, max_shared: u32) -> bool {
+    if hd == crate::recorder::ATTN_FLASH_HD256_MAX_HD {
+        max_shared >= crate::recorder::flash_hd256_tile_shared_bytes()
+    } else {
+        max_shared >= crate::recorder::flash_min_shared_bytes()
+    }
 }
 
 /// The KV format the coopmat flash prefill decodes in-kernel (dequant-in-flash), or `None` for the

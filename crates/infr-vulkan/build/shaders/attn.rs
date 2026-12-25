@@ -507,6 +507,15 @@ pub(super) const ATTN: &[Entry] = &[
     ("attn_flash_own", "attn_flash_own", &[]),
     ("attn_flash_own", "attn_flash_own_bm32", &["-DBM_TILE=32"]),
     ("attn_flash_own", "attn_flash_own_bm16", &["-DBM_TILE=16"]),
+    // The hd=256 accumulator-O build: HD splits across the same two column bands (WARPS_N = 2), so
+    // the per-row shared footprint stays 588 B and BM=16 holds 9,408 B (inside the 32 KiB every
+    // device guarantees). The hd<=128 builds above keep HD_TILE=128 (`ATTN_FLASH_MAX_HD`), so
+    // their shared-O siblings' 32 KiB `Os` slabs and shared footprints are untouched.
+    (
+        "attn_flash_own",
+        "attn_flash_own_bm16_hd256",
+        &["-DBM_TILE=16", "-DHD_TILE=256u"],
+    ),
     // The GQA fold over the accumulator-O build — a tile row is a (token, query
     // head) pair, so a few tokens fill the BM-row tile at depth. Off by default, selected by
     // `attn_flash.gqa_fold`; stages Q through `Ps` in BN-column passes (same BM*588 B shared).

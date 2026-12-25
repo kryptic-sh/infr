@@ -1,7 +1,8 @@
 #version 460
 // Flash-attention split-K combine: merge the n_splits partials (Os_s, m_s, l_s) per (query row,
 // head) into the final O. global m = max_s m_s; O = Σ_s exp(m_s-m)·Os_s; l = Σ_s exp(m_s-m)·l_s;
-// out = O/l. One workgroup per (row, head); thread d owns output element d. Plain rescale-sum (no
+// out = O/l. One workgroup per (row, head); thread d owns output element d, looping when the
+// head is wider than the workgroup (the hd=256 flash build's combine). Plain rescale-sum (no
 // coopmat, no cross-workgroup writes) — each output is computed by one workgroup reading disjoint
 // partial slices, so no race (unlike the deleted split-K flash whose combine raced on RADV).
 #extension GL_KHR_shader_subgroup_basic : require
@@ -22,21 +23,27 @@ void main() {
     if (unit >= pc.mpad * pc.nh) { return; }
     uint row = unit / pc.nh;
     uint h = unit % pc.nh;
-    uint d = gl_LocalInvocationID.x;
-    if (d >= pc.hd) { return; }
+    // hd <= 128 owns one element a thread; widths above it (the hd=256 build) loop over the head
+    // in workgroup-size steps.
+    if (gl_LocalInvocationID.x >= pc.hd) { return; }
 
     // global max + per-split weights (n_splits small; each thread recomputes — cheap)
     float m = -1e30;
     for (uint s = 0u; s < pc.n_splits; s++) {
         m = max(m, pm[(s * pc.mpad + row) * pc.nh + h]);
     }
-    float acc = 0.0;
     float l = 0.0;
     for (uint s = 0u; s < pc.n_splits; s++) {
         float ms = pm[(s * pc.mpad + row) * pc.nh + h];
-        float w = FLASH_CORR(ms, m);
-        acc += w * po[((s * pc.mpad + row) * pc.nh + h) * pc.hd + d];
-        l += w * pl[(s * pc.mpad + row) * pc.nh + h];
+        l += FLASH_CORR(ms, m) * pl[(s * pc.mpad + row) * pc.nh + h];
     }
-    o[row * (pc.nh * pc.hd) + h * pc.hd + d] = (l > 0.0) ? acc / l : 0.0;
+    for (uint d = gl_LocalInvocationID.x; d < pc.hd; d += gl_WorkGroupSize.x) {
+        float acc = 0.0;
+        for (uint s = 0u; s < pc.n_splits; s++) {
+            float ms = pm[(s * pc.mpad + row) * pc.nh + h];
+            float w = FLASH_CORR(ms, m);
+            acc += w * po[((s * pc.mpad + row) * pc.nh + h) * pc.hd + d];
+        }
+        o[row * (pc.nh * pc.hd) + h * pc.hd + d] = (l > 0.0) ? acc / l : 0.0;
+    }
 }

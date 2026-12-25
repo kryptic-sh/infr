@@ -53,14 +53,27 @@ pub const fn flash_own_tile_shared_bytes(bm: u32) -> u32 {
     bm * crate::FLASH_OWN_SHARED_PER_ROW
 }
 
+/// The query-row tile of the hd=256 coopmat flash build (`attn_flash_own_bm16_hd256`).
+pub const FLASH_HD256_BM: u32 = 16;
+
+/// Shared memory the hd=256 coopmat flash tile needs: the same
+/// [`crate::FLASH_OWN_SHARED_PER_ROW`] a row as `attn_flash_own` (`HD` splits across the same two
+/// column bands, `WARPS_N = 2`), so `BM = 16` holds 9,408 B and fits every 32 KiB device while
+/// the hd<=128 shared-O builds keep their `Os` slab.
+pub const fn flash_hd256_tile_shared_bytes() -> u32 {
+    flash_own_tile_shared_bytes(FLASH_HD256_BM)
+}
+
 /// Shared memory a `br`-row register-O flash tile (`attn_flash_reg`) needs.
 pub fn flash_reg_tile_shared_bytes(br: u32) -> u32 {
     br * crate::FLASH_REG_SHARED_PER_ROW
 }
 
-/// The query-row tile `attention_prefill_flash` takes for `n` rows on a device with `shared`
-/// bytes of shared memory, or `None` when even the smallest tile for the chosen family does not
-/// fit `shared`:
+/// The query-row tile `attention_prefill_flash` takes for `n` rows at head dim `hd` on a device
+/// with `shared` bytes of shared memory, or `None` when no tile for the chosen family fits
+/// `shared` (or `hd` has no tile):
+/// - `hd == 256`: always 16 for the dedicated `attn_flash_own_bm16_hd256` build (9,408 B), which
+///   exists only unstaged (`staged` returns `None`).
 /// - `row_own` (`attn_flash_own`, unstaged): 16 for `n <= 16` (9,408 B), 64 for `n >= 64` when
 ///   `!force_bm32` and 37,632 B fits, else 32 if 18,816 B fits.
 /// - `staged` (`-DSTAGE` / `-DDEQUANT`): 64 for `n >= 64` when `!force_bm32` and 62,208 B fits,
@@ -68,12 +81,19 @@ pub fn flash_reg_tile_shared_bytes(br: u32) -> u32 {
 /// - Default unstaged (`attn_flash` / `attn_flash_partial` / `attn_flash_warp`): 64 for `n >= 64`
 ///   when `!force_bm32` and 62,208 B fits, else 32 if 31,104 B fits.
 pub fn flash_bm_checked(
+    hd: usize,
     shared: u32,
     n: usize,
     force_bm32: bool,
     row_own: bool,
     staged: bool,
 ) -> Option<u32> {
+    if hd == crate::recorder::ATTN_FLASH_HD256_MAX_HD {
+        return (!staged && shared >= flash_hd256_tile_shared_bytes()).then_some(FLASH_HD256_BM);
+    }
+    if hd > crate::recorder::ATTN_FLASH_MAX_HD {
+        return None;
+    }
     if row_own && !staged {
         if n <= 16 {
             return (shared >= flash_own_tile_shared_bytes(16)).then_some(16);
@@ -100,7 +120,7 @@ pub fn flash_bm_checked(
 /// [`flash_bm_checked`].
 #[cfg(test)]
 pub fn flash_bm(shared: u32, n: usize, force_bm32: bool, row_own: bool) -> u32 {
-    flash_bm_checked(shared, n, force_bm32, row_own, false).unwrap_or(if row_own && n <= 16 {
+    flash_bm_checked(128, shared, n, force_bm32, row_own, false).unwrap_or(if row_own && n <= 16 {
         16
     } else {
         32
@@ -223,6 +243,9 @@ pub(super) fn nonfa_pv_warp(t: &crate::tuning::Tuning, hd: u32) -> bool {
 pub fn flash_routed_build(intended: &str, shared: u32, n: usize, force_bm32: bool) -> String {
     if let Some(plain) = intended.strip_suffix("_fa") {
         format!("{}_fa", flash_routed_build(plain, shared, n, force_bm32))
+    } else if intended.ends_with("_hd256") {
+        // The hd=256 build exists only at BM=16, whatever the shared limit.
+        intended.to_string()
     } else if intended == "attn_flash_sg" {
         intended.to_string()
     } else if let Some(rest) = intended.strip_prefix("attn_flash_reg") {

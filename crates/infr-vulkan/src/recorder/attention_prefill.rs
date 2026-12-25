@@ -281,6 +281,11 @@ impl<'a> Recorder<'a> {
     /// `scale` multiplies the raw Q·K score; `0.0` takes the kernel's own `1/√hd`, the arithmetic
     /// every caller before the parameter ran (the convention of the other attention kernels'
     /// `scale` push constant).
+    ///
+    /// At `hd == 256` the call takes the dedicated `attn_flash_own_bm16_hd256` build (BM=16,
+    /// `HD_TILE=256`, bound `Off` only, 9,408 B shared): split-K partial + `attn_flash_combine`,
+    /// or a direct normalized output at `n_splits == 1`. Any other head dim past
+    /// `ATTN_FLASH_MAX_HD` stays refused.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what picks the kernel"
@@ -310,7 +315,12 @@ impl<'a> Recorder<'a> {
         kv_addr: Option<(u64, u64)>,
         scale: f32,
     ) {
-        assert_shared_limit("attention_prefill_flash", "hd", hd, ATTN_FLASH_MAX_HD);
+        if hd == ATTN_FLASH_HD256_MAX_HD {
+            // The hd=256 path is its own BM=16 accumulator-O build, not the shared-O hd<=128
+            // limit's wider form.
+        } else {
+            assert_shared_limit("attention_prefill_flash", "hd", hd, ATTN_FLASH_MAX_HD);
+        }
         let mpad = (n.div_ceil(64) * 64) as u32;
         let stage = resolve_flash_stage(self.be.max_shared_memory_bytes(), stage);
         // The `Off` builds load whole K tiles straight from the bound buffer with no kv_len guard
@@ -355,7 +365,11 @@ impl<'a> Recorder<'a> {
             FlashStage::Dequant(dt) => Some(dt),
             _ => None,
         });
-        if n_splits == 1 && !warp && matches!(stage, FlashStage::Off) {
+        if n_splits == 1
+            && !warp
+            && matches!(stage, FlashStage::Off)
+            && hd != ATTN_FLASH_HD256_MAX_HD
+        {
             let (fname, fspv): (&'static str, &[u32]) = if bm == 32 {
                 ("attn_flash_bm32", crate::kernels::attn_flash_bm32_spv())
             } else {
@@ -406,10 +420,15 @@ impl<'a> Recorder<'a> {
         // BDA is only wired for the Off (f16) split-K path — the Stage/Dequant experimental builds have
         // no `_bda` twin (a separate, mutually-exclusive flag family). So opt into BDA only when Off.
         let bda = kv_addr.is_some() && matches!(stage, FlashStage::Off);
-        // hd=128 → register-blocked warp partial; else the 4-subgroup partial. Each picks its
-        // bm-sized shared build (at most bm*972 B unstaged, or bm*908+4096 B staged) verified to
-        // fit `maxComputeSharedMemorySize` in `flash_plan`, and covers `tile_wg` groups.
+        // hd=256 → the BM=16 accumulator-O build; hd=128 → register-blocked warp partial; else
+        // the 4-subgroup partial. Each picks its bm-sized shared build (the default builds at
+        // most bm*972 B unstaged, or bm*908+4096 B staged; the accumulator-O builds hold no `Os`
+        // slab, bm*588 B) verified to fit `maxComputeSharedMemorySize` in `flash_plan`, and
+        // covers `tile_wg` groups.
         let (pname, pspv): (&'static str, &[u32]) = match stage {
+            FlashStage::Off if hd == ATTN_FLASH_HD256_MAX_HD => {
+                crate::kernels::attn_flash_own_hd256_spv()
+            }
             FlashStage::Off if fold.is_some() => {
                 crate::kernels::attn_flash_own_fold_spv(fold.expect("checked").0)
             }
@@ -526,8 +545,44 @@ impl<'a> Recorder<'a> {
         } = shape;
         let shared = self.be.max_shared_memory_bytes();
         let staged = !matches!(stage, FlashStage::Off);
-        let base_wg = (mpad / 64) * nh as u32;
         // `attn_flash.splits`, else the `attn_flash.*` policy.
+        let base_wg = (mpad / 64) * nh as u32;
+        // hd=256: the dedicated BM=16 accumulator-O build, bound direct-read (`Off`) only. Its
+        // workgroup grid is (mpad/16)*nh, four times the 64-row base, and the split policy sizes
+        // from that real grid.
+        if hd == ATTN_FLASH_HD256_MAX_HD {
+            if staged {
+                return Err(be(format!(
+                    "attention_prefill_flash: hd=256 takes only the bound Off build, got {stage:?}"
+                )));
+            }
+            if kv_addr.is_some() {
+                return Err(be(
+                    "attention_prefill_flash: hd=256 has no KV device-address (BDA) build"
+                        .to_string(),
+                ));
+            }
+            let bm = flash_bm_checked(hd, shared, n, false, false, staged).ok_or_else(|| {
+                be(format!(
+                    "attention_prefill_flash: hd=256 BM={FLASH_HD256_BM} tile needs {} B of \
+                     shared memory, exceeding maxComputeSharedMemorySize ({shared} B)",
+                    flash_hd256_tile_shared_bytes()
+                ))
+            })?;
+            let tile_wg = (mpad / bm) * nh as u32;
+            let n_splits = self.be.tuning().flash.count(tile_wg, kv_len as u32);
+            return Ok(FlashPlan {
+                stage,
+                warp: false,
+                cm2: false,
+                row_own: false,
+                sg_rows: false,
+                fold: None,
+                n_splits,
+                bm,
+                tile_wg,
+            });
+        }
         let unfolded_splits = self.be.tuning().flash.count(base_wg, kv_len as u32);
         // hd=128 → register-blocked partial (always via partial+combine). Other hd → the
         // 4-subgroup path: single fused kernel for n_splits==1, else the scalar partial.
@@ -606,32 +661,34 @@ impl<'a> Recorder<'a> {
                 }
                 64
             }
-            None => flash_bm_checked(shared, n, force_bm32, row_own, staged).ok_or_else(|| {
-                let (label, min_bm, need) = if staged {
-                    (
-                        "staged/dequant flash tile",
-                        32u32,
-                        flash_tile_shared_bytes(32, true),
-                    )
-                } else if row_own {
-                    let min_bm = if n <= 16 { 16 } else { 32 };
-                    (
-                        "attn_flash_own",
-                        min_bm,
-                        flash_own_tile_shared_bytes(min_bm),
-                    )
-                } else {
-                    (
-                        "unstaged flash tile",
-                        32,
-                        flash_tile_shared_bytes(32, false),
-                    )
-                };
-                be(format!(
-                    "attention_prefill_flash: {label} ({stage:?}) needs {need} B of shared \
+            None => {
+                flash_bm_checked(hd, shared, n, force_bm32, row_own, staged).ok_or_else(|| {
+                    let (label, min_bm, need) = if staged {
+                        (
+                            "staged/dequant flash tile",
+                            32u32,
+                            flash_tile_shared_bytes(32, true),
+                        )
+                    } else if row_own {
+                        let min_bm = if n <= 16 { 16 } else { 32 };
+                        (
+                            "attn_flash_own",
+                            min_bm,
+                            flash_own_tile_shared_bytes(min_bm),
+                        )
+                    } else {
+                        (
+                            "unstaged flash tile",
+                            32,
+                            flash_tile_shared_bytes(32, false),
+                        )
+                    };
+                    be(format!(
+                        "attention_prefill_flash: {label} ({stage:?}) needs {need} B of shared \
                      memory at BM={min_bm}, exceeding maxComputeSharedMemorySize ({shared} B)"
-                ))
-            })?,
+                    ))
+                })?
+            }
         };
         // Each workgroup covers `bm` query rows → mpad/bm×nh groups (mpad is 64-aligned → /16, /32
         // exact). Folded, a workgroup covers bm/g tokens of one KV head: ceil(rows/(bm/g))×nkv

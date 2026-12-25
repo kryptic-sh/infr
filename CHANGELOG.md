@@ -109,6 +109,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Q8_0`; `Op::MoeFfn` currently wires `Q4_K` banks (`rows > 1`) when
   `caps.i8_dot` and `moe.int8_experts` are on, while decode (`rows == 1`) and
   the paged small-batch arm stay on the float id-GEMV.
+- **Vulkan head dim 256 coopmat FlashAttention-2 prefill
+  (`attn_flash_own_bm16_hd256`)**: a dedicated `BM=16` accumulator-O flash
+  prefill build for causal prefill at head dim 256 (bound f16 K/V, 9,408 B
+  shared), with `attn_flash_combine` merging its split-K partials; shapes
+  outside the flash gates still fall through to the non-FA coopmat tier or
+  split-K.
 
 ### Changed
 

@@ -124,6 +124,18 @@ attn_flash_own_fold_bm16_fa
   1 qual precise
   5 type float16_t
 
+attn_flash_own_bm16_hd256
+  1 const BM=16
+  1 const BN=64u
+  1 const HD=256u
+  1 const WARPS_M=16
+  1 const WARPS_N=2u
+  4 coopmat float
+  7 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
 attn_flash_own_bm32
 attn_flash_own_fold_bm32
   1 const BM=32

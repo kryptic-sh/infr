@@ -854,6 +854,9 @@ pub(crate) struct Tuning {
     /// dedicated `VkDeviceMemory` instead of a range of the pool's shared blocks
     /// (`VulkanBackend::make_alloc`, `pool::dedicates`).
     pub act_pool_max_mib: u32,
+    /// `memory.act_arena`: pack a static forward's used `Internal` activation tensors into one
+    /// planned arena buffer instead of one buffer per tensor.
+    pub memory_act_arena: bool,
     /// `logits.decode_row`: where the LM head writes a session's decode logits row.
     pub logits_decode_row: LogitsDecodeRow,
     /// `submit.initial_dispatches`: the submit splitter's cap before any forward has been

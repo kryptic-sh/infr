@@ -162,4 +162,18 @@ pub(super) const PARAMS: &[Param] = &[
         get: |t, _| Value::Uint(u64::from(t.act_pool_max_mib)),
         set: |t, _, v| t.act_pool_max_mib = v.u32(),
     },
+    Param {
+        family: "memory",
+        name: "act_arena",
+        kind: Kind::Host,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "pack a static forward's used Internal activation tensors into one lifetime-planned \
+              arena buffer instead of allocating one buffer per tensor (falls back to separate \
+              buffers if the planned arena exceeds maxStorageBufferRange)",
+        rule: "false (opt-in while the planned activation arena is validated across models)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.memory_act_arena),
+        set: |t, _, v| t.memory_act_arena = v.flag(),
+    },
 ];

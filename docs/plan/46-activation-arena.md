@@ -1,7 +1,7 @@
 # 46 — One planned arena for a pass's working buffers
 
 **Status:** **GO** (owner authorized proceeding on our recommendation
-2026-12-25). S0 and S1 are done; S2 is next.
+2026-12-25). S0, S1, and S2 are done; S3 is next.
 
 ## Why
 
@@ -88,8 +88,11 @@ and keeps its own buffers until handled explicitly:
   zero-fill detection, simultaneously-live lower bound, and aligned greedy
   placement for `Internal` tensors plus op-scoped `ExtraScratch` intervals, with
   `ArenaPlan::verify_no_overlaps` and CPU unit/property tests.
-- **S2 — `Internal` tensors (next)** on Vulkan, behind a tuning parameter, off
-  by default.
+- **S2 — `Internal` tensors (done)** on Vulkan, behind `memory.act_arena`
+  (default `false`), using `Backing::ActSub` sub-views with bounded descriptor
+  ranges (`vkb`, `vkb_off`, `vkb_bytes`), explicit zero-fill for
+  `needs_zero_fill` slots, `maxStorageBufferRange` fallback, and GPU
+  bit-identity + debug NaN junk-fill + planted-overlap verification.
 - **S3 — op-internal scratch** in the same arena.
 - **S4 — the reserve:** lower `dense_act_reserve_at` to the planned size, so the
   expert cache grows, with nothing refused at 32k.

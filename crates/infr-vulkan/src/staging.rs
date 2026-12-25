@@ -58,7 +58,7 @@ impl VulkanShared {
                             .memory_flags(a)
                             .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL),
                         Backing::Vram { spilled, .. } => !spilled,
-                        Backing::BdaSub(_) | Backing::External { .. } => false,
+                        Backing::BdaSub(_) | Backing::ActSub(_) | Backing::External { .. } => false,
                     }
                 })
                 .map(|b| b.mem_size)

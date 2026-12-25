@@ -199,6 +199,13 @@ pub enum Backing {
     /// `device_addr()` by a `-DSTREAMED` shader twin, required once the range would exceed
     /// `maxStorageBufferRange`/4 GiB and preferred for the big matmul families regardless.
     BdaSub(Arc<BdaBlockHandle>),
+    /// A logical BYTE RANGE of a single planned activation arena `VkBuffer` (`memory.act_arena`).
+    /// Like [`Self::BdaSub`], `VkBuffer::buffer` is the arena's handle shared with every
+    /// other sub-view in the pass, and the `Arc` keeps the arena alive until the last sub-view
+    /// drops; dropping this variant frees nothing and does not destroy `buffer`. Descriptor binds
+    /// (`Recorder::vkb`, `vkb_off`, `vkb_bytes`) always bind this view's `(sub_offset, range)`
+    /// clamped to its slot, never `WHOLE_SIZE`.
+    ActSub(Arc<VkBuffer>),
     /// A DEDICATED `VkDeviceMemory` allocated with an EXTERNAL handle type (dma-buf / opaque-fd) —
     /// the cross-device P2P path (see `p2p.rs`). Two flavours share this variant. On the EXPORT
     /// side (device A) the memory is allocated with `VkExportMemoryAllocateInfo` and its fd handed
@@ -251,6 +258,41 @@ pub struct VkBuffer {
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VkBuffer {
+    /// Carve an activation-arena sub-view at `[offset, offset + size)` inside `arena`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `offset` is not aligned to [`crate::recorder::STORAGE_OFFSET_ALIGN`] or if
+    /// `offset + size` exceeds `arena.size`.
+    pub(crate) fn act_sub(arena: Arc<Self>, offset: usize, size: usize) -> Self {
+        assert!(
+            offset.is_multiple_of(crate::recorder::STORAGE_OFFSET_ALIGN),
+            "activation-arena sub-view offset {offset} is not aligned to {}",
+            crate::recorder::STORAGE_OFFSET_ALIGN
+        );
+        assert!(
+            offset
+                .checked_add(size)
+                .is_some_and(|end| end <= arena.size),
+            "activation-arena sub-view [{offset}, {offset}+{size}) exceeds arena size {}",
+            arena.size
+        );
+        let shared = Arc::clone(&arena.shared);
+        let buffer = arena.buffer;
+        let location = arena.location;
+        Self {
+            shared,
+            buffer,
+            backing: Backing::ActSub(arena),
+            size,
+            mem_size: 0,
+            location,
+            sub_offset: offset,
+            own_addr: None,
+            act_bytes: 0,
+        }
+    }
+
     /// This buffer as one side of a device copy.
     pub(crate) fn extent(&self) -> Extent {
         Extent {
@@ -264,7 +306,7 @@ impl VkBuffer {
     /// (`Recorder::vkb`'s: the sub-tensor's offset for a resident-BDA weight, else 0).
     pub(crate) fn precision_key(&self) -> precision::BufKey {
         let offset = match &self.backing {
-            Backing::BdaSub(_) => self.sub_offset as u64,
+            Backing::BdaSub(_) | Backing::ActSub(_) => self.sub_offset as u64,
             _ => 0,
         };
         (vk::Handle::as_raw(self.buffer), offset)
@@ -291,6 +333,11 @@ impl VkBuffer {
             // whole.
             Backing::BdaSub(block) => block
                 .buf
+                .mapped_ptr()
+                .map(|p| unsafe { p.add(self.sub_offset) }),
+            // SAFETY: `act_sub` verified `sub_offset + size <= arena.size`, so `sub_offset` lies
+            // within the arena's mapping when host-mapped.
+            Backing::ActSub(arena) => arena
                 .mapped_ptr()
                 .map(|p| unsafe { p.add(self.sub_offset) }),
             // External P2P memory is never host-mapped — reads/writes route through the staging
@@ -366,7 +413,7 @@ impl Drop for VkBuffer {
                 // `self.backing` itself drops) is the whole of this handle's cleanup; the actual
                 // `destroy_buffer`/memory-free happens once, inside `BdaBlockHandle::buf`'s own
                 // `VkBuffer::drop`, when the last clone goes away.
-                Backing::BdaSub(_) => {}
+                Backing::BdaSub(_) | Backing::ActSub(_) => {}
                 // A dedicated external-memory allocation (P2P export or import). Never host-mapped,
                 // so no unmap — just free the memory. On the export side this releases device A's
                 // pages once no importer still references the underlying dma-buf/fd (each side owns
@@ -382,7 +429,7 @@ impl Drop for VkBuffer {
             // handle's `buffer` is an alias of the block's — destroying it here would destroy the
             // block out from under every other sub-tensor still referencing it (and double-free when
             // the block's own `VkBuffer` later drops), so it is the one variant that skips this.
-            if !matches!(self.backing, Backing::BdaSub(_)) {
+            if !matches!(self.backing, Backing::BdaSub(_) | Backing::ActSub(_)) {
                 self.shared.device.destroy_buffer(self.buffer, None);
             }
         }
@@ -449,6 +496,9 @@ pub fn host_mappable(flags: vk::MemoryPropertyFlags) -> bool {
 /// type for it.
 pub fn mapped_device_local(buf: &dyn Buffer) -> Option<bool> {
     let vk_buf = buf.as_any().downcast_ref::<VkBuffer>()?;
+    if let Backing::ActSub(arena) = &vk_buf.backing {
+        return mapped_device_local(arena.as_ref());
+    }
     let device_local = match &vk_buf.backing {
         Backing::Pooled(a, _) => vk_buf
             .shared
@@ -456,7 +506,7 @@ pub fn mapped_device_local(buf: &dyn Buffer) -> Option<bool> {
             .memory_flags(a)
             .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL),
         Backing::Vram { spilled, .. } => !spilled,
-        Backing::BdaSub(_) | Backing::External { .. } => false,
+        Backing::BdaSub(_) | Backing::ActSub(_) | Backing::External { .. } => false,
     };
     Some(device_local && vk_buf.mapped_ptr().is_some())
 }

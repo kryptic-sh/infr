@@ -7,6 +7,8 @@ use infr_core::graph::Graph;
 use infr_core::tensor::TensorDesc;
 
 // A file a `#[path]` loads looks for its modules beside itself, so each names its own.
+#[path = "adapter_tests/act_arena.rs"]
+mod act_arena;
 #[path = "adapter_tests/attn_choice.rs"]
 mod attn_choice;
 #[path = "adapter_tests/gemm_choice.rs"]

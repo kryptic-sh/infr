@@ -366,6 +366,22 @@ fn resolve<'a>(
     }
 }
 
+/// Byte size of one `Internal` activation tensor, with the leading (row) dim padded to a multiple
+/// of 64 so the prefill GEMM / flash kernels — which write `ceil(rows/64)*64` output rows — write
+/// directly into the buffer.
+fn alloc_scratch_bytes(desc: &infr_core::tensor::TensorDesc) -> Result<usize> {
+    let numel = desc.numel();
+    let padded = match desc.shape.first() {
+        Some(&rows) if rows > 0 => rows.div_ceil(64) * 64 * (numel / rows),
+        _ => numel,
+    };
+    let bytes = desc
+        .dtype
+        .dense_bytes(padded)
+        .ok_or_else(|| be("vulkan adapter: internal tensor must be a dense dtype"))?;
+    Ok(bytes.max(4))
+}
+
 /// Allocate the `Internal` scratch (activations) for `graph`. The leading (row) dim is padded to a
 /// multiple of 64 so the prefill GEMM / flash kernels — which write ceil(rows/64)*64 output rows —
 /// write DIRECTLY into these buffers (no padded temp + copy). Padding rows are never read (downstream
@@ -384,18 +400,8 @@ fn alloc_scratch(be_: &VulkanBackend, graph: &Graph) -> Result<ScratchSet> {
     let mut sizes: Vec<usize> = Vec::new();
     for (i, decl) in graph.tensors.iter().enumerate() {
         if matches!(decl.kind, TensorKind::Internal) {
-            let numel = decl.desc.numel();
-            let padded = match decl.desc.shape.first() {
-                Some(&rows) if rows > 0 => rows.div_ceil(64) * 64 * (numel / rows),
-                _ => numel,
-            };
-            let bytes = decl
-                .desc
-                .dtype
-                .dense_bytes(padded)
-                .ok_or_else(|| be("vulkan adapter: internal tensor must be a dense dtype"))?;
             idx.push(i);
-            sizes.push(bytes.max(4));
+            sizes.push(alloc_scratch_bytes(&decl.desc)?);
         }
     }
     let bufs = be_.alloc_zeroed_batch(&sizes, BufferUsage::Activations)?;

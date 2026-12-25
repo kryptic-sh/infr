@@ -1,6 +1,6 @@
 device = "AMD Radeon RX 7900 XTX (RADV NAVI31) (AmdRdna3, MESA_RADV)"
 match = "vendor=amd arch=AmdRdna3 driver=MESA_RADV integrated=false device_id=0x744c cu=96 subgroup=32-64 driver_version=0x6803001"
-hash = "723a928c"
+hash = "90d8f7dc"
 rows = [
   "radv-rdna3-flash-row-own [class row, maintainer] sets attn_flash.row_own",
   "radv-rdna3-flash-sg-rows [class row, maintainer] sets attn_flash.sg_rows",
@@ -154,6 +154,7 @@ rows = [
 "memory.block_max_mib" = { value = "256", source = "default" }
 "memory.retain_mib" = { value = "0", source = "default" }
 "memory.act_pool_max_mib" = { value = "32", source = "default" }
+"memory.act_arena" = { value = "false", source = "default" }
 "logits.decode_row" = { value = "direct", source = "device row radv-rx7900xtx-logits-direct" }
 "submit.initial_dispatches" = { value = "0", source = "default" }
 "submit.budget_ms" = { value = "500", source = "default" }

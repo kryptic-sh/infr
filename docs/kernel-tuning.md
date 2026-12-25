@@ -440,6 +440,13 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   RX 9060 XT under the AMD Windows driver, the Xe1 and the MX550 it made
   `pp2048` `d0` prefill about 2% slower, so the recycler stays on at 64 MiB
   everywhere (`docs/internals/vulkan-memory.md`).
+- `memory.act_arena` (bool) packs a static forward's used `Internal` activation
+  tensors into one lifetime-planned arena buffer
+  (`infr_core::graph::plan_arena`) instead of allocating one buffer per tensor,
+  explicitly zeroing only tensors read before a clean full write and falling
+  back to separate buffers when the planned arena exceeds
+  `maxStorageBufferRange`. Default: `false` on every device while the planned
+  arena is validated across models.
 - `logits.decode_row` chooses where the LM head writes a session's decode logits
   row (`auto` or `direct`). `auto` (the default) writes a device-local buffer
   that the host reads through one copy per row it reads (recorded in-graph as an

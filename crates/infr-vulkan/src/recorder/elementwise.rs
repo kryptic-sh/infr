@@ -805,26 +805,34 @@ impl<'a> Recorder<'a> {
     /// Zero a buffer's first `n` 4-byte elements (cmd_fill_buffer) — clears the bucket counters.
     /// More than the buffer holds records nothing and fails the recording.
     pub fn zero(&self, buf: &dyn Buffer, n: usize) {
+        self.fill_word(buf, n, 0);
+    }
+
+    /// Fill a buffer's first `n` 4-byte elements with `word` (`vkCmdFillBuffer`).
+    /// More than the buffer holds records nothing and fails the recording.
+    pub(crate) fn fill_word(&self, buf: &dyn Buffer, n: usize, word: u32) {
         // `vkCmdFillBuffer` takes no empty range (`VUID-vkCmdFillBuffer-size-00026`).
         if n == 0 {
             return;
         }
         let size = Self::vk_of(buf).size;
-        if let Err(e) = crate::check_extent("zero", "into", n.saturating_mul(4), size) {
+        let op_name = if word == 0 { "zero" } else { "fill_word" };
+        if let Err(e) = crate::check_extent(op_name, "into", n.saturating_mul(4), size) {
             self.fail(e);
             return;
         }
         // Transfer chokepoint (see `copy`): previously an un-stamped blind spot.
         self.neutral();
-        self.stamp("zero_fill", &[Self::bound_at(buf)], 1);
+        let label = if word == 0 { "zero_fill" } else { "fill_word" };
+        self.stamp(label, &[Self::bound_at(buf)], 1);
         // `cmd_fill_buffer` takes a raw handle + explicit byte offset, not a descriptor — go
         // through `vk_handle`, not `vkb`. The fill starts at the buffer's `sub_offset` (0 for every
-        // ordinary buffer): a resident-BDA sub-tensor shares its arena block's handle, and a fill
-        // at byte 0 would clobber whatever tensor sits at the block's front — same rule as
-        // `fill_buf`'s arena arm in alloc.rs.
+        // ordinary buffer): a sub-view shares its arena's handle, and a fill at byte 0 would
+        // clobber whatever tensor sits at the arena's front — same rule as `fill_buf` in alloc.rs.
         let buf_h = Self::vk_handle(buf);
         let sub = Self::vk_of(buf).sub_offset;
         self.sync(&[], &[buf_h], true);
+        self.dirty_transfer.set(true);
         // SAFETY: `self.cmd` is this recorder's open command buffer on this device; `n > 0`,
         // `check_extent` verified `n * 4 <= buf.size`, and `sub` and `n * 4` are 4-byte aligned.
         // The caller holds `buf` alive until the GPU finishes with this recording (or its last
@@ -835,7 +843,7 @@ impl<'a> Recorder<'a> {
                 buf_h,
                 sub as u64,
                 (n * 4) as u64,
-                0,
+                word,
             );
         }
     }

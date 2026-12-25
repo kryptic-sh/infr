@@ -956,6 +956,11 @@ mod tests {
                     crate::Backing::Vram { alloc, .. } => alloc.memory_type(),
                     _ => panic!("unexpected BdaSub block backing"),
                 },
+                crate::Backing::ActSub(arena) => match &arena.backing {
+                    crate::Backing::Pooled(a, _) => a.memory_type(),
+                    crate::Backing::Vram { alloc, .. } => alloc.memory_type(),
+                    _ => panic!("unexpected ActSub arena backing"),
+                },
                 crate::Backing::External { .. } => panic!("unexpected External backing"),
             };
             let heap = plan.heap_of_type(ty).expect("valid heap index");

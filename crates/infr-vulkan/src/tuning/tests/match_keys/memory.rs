@@ -121,3 +121,25 @@ fn staging_ring_takes_its_three_words_only() {
         );
     }
 }
+
+/// `memory.act_arena` defaults to `false` on every fixture device and honours `INFR_TUNE`
+/// overrides.
+#[test]
+fn act_arena_defaults_to_false_and_accepts_overrides() {
+    for (id, _) in fixtures() {
+        let r = resolve_fixture(&id, &Config::default());
+        assert!(!r.tuning.memory_act_arena, "{id}");
+        assert_eq!(
+            value_of(&r, "memory.act_arena"),
+            ("false".into(), "default".into())
+        );
+    }
+    assert!(
+        fixture_tuning_env("rx7900xtx-radv", &[("INFR_TUNE", "memory.act_arena=true")])
+            .memory_act_arena
+    );
+    assert!(
+        !fixture_tuning_env("rx7900xtx-radv", &[("INFR_TUNE", "memory.act_arena=false")])
+            .memory_act_arena
+    );
+}

@@ -348,6 +348,167 @@ pub fn execute_chain(
     Ok(Some(ids))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// When true on a test thread, `execute_static`'s activation arena fills each slot with quiet
+    /// NaN (`0x7FC0_0000`) right after its `last_op` so any lifetime bug surfaces immediately.
+    pub(super) static TEST_ACT_ARENA_JUNK_FILL: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+    /// When `Some((target, victim))` on a test thread, `alloc_arena_scratch` plants an overlap by
+    /// moving `victim`'s slot onto `target`'s offset (bypassing `verify_no_overlaps`).
+    pub(super) static TEST_ACT_ARENA_PLANT_OVERLAP: std::cell::Cell<Option<(TensorId, TensorId)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Per-forward runtime state for a planned activation arena in `execute_static`.
+struct ArenaRuntime {
+    plan: infr_core::graph::ArenaPlan,
+    zeroed: Vec<bool>,
+    #[cfg(test)]
+    junk_filled: Vec<bool>,
+}
+
+impl ArenaRuntime {
+    fn new(plan: infr_core::graph::ArenaPlan) -> Self {
+        let n = plan.slots.len();
+        Self {
+            plan,
+            zeroed: vec![false; n],
+            #[cfg(test)]
+            junk_filled: vec![false; n],
+        }
+    }
+
+    /// Zero-fill any `needs_zero_fill` slot whose lifetime starts at or before `op_idx`.
+    fn zero_fill_due(
+        &mut self,
+        rec: &Recorder<'_>,
+        scratch: &[Option<Box<dyn Buffer>>],
+        op_idx: usize,
+    ) {
+        for (i, slot) in self.plan.slots.iter().enumerate() {
+            if slot.needs_zero_fill && !self.zeroed[i] && slot.first_op <= op_idx {
+                if let Some(buf) = &scratch[slot.tid.0 as usize] {
+                    rec.zero(buf.as_ref(), slot.size / 4);
+                }
+                self.zeroed[i] = true;
+            }
+        }
+    }
+
+    /// Under `TEST_ACT_ARENA_JUNK_FILL`, poison every slot whose `last_op <= covered_end` with
+    /// quiet NaN (`0x7FC0_0000`) right after its last op.
+    #[cfg(test)]
+    fn junk_fill_dead(
+        &mut self,
+        rec: &Recorder<'_>,
+        scratch: &[Option<Box<dyn Buffer>>],
+        covered_end: usize,
+    ) {
+        if !TEST_ACT_ARENA_JUNK_FILL.with(std::cell::Cell::get) {
+            return;
+        }
+        const QUIET_NAN_BITS: u32 = 0x7FC0_0000;
+        for (i, slot) in self.plan.slots.iter().enumerate() {
+            if !self.junk_filled[i] && slot.last_op <= covered_end {
+                if let Some(buf) = &scratch[slot.tid.0 as usize] {
+                    rec.fill_word(buf.as_ref(), slot.size / 4, QUIET_NAN_BITS);
+                }
+                self.junk_filled[i] = true;
+            }
+        }
+    }
+}
+
+fn slots_overlap(a: &infr_core::graph::ArenaSlot, b: &infr_core::graph::ArenaSlot) -> bool {
+    let a_end = a.offset.saturating_add(a.size);
+    let b_end = b.offset.saturating_add(b.size);
+    a.offset < b_end && b.offset < a_end
+}
+
+/// Unfuse any `Linear -> Add` fusion where the fused dispatch would read `Linear::x` and write
+/// `Add::dst` into overlapping arena bytes (possible because `x.last_op == op_idx` and
+/// `dst.first_op == op_idx + 1` are disjoint in the unfused graph), or where `Add::res` needs
+/// zero-fill at `op_idx + 1`.
+fn unfuse_arena_aliasing_adds(
+    plan: &mut infr_core::fusion::FusionPlan,
+    graph: &Graph,
+    arena: &infr_core::graph::ArenaPlan,
+) {
+    let drop_ops: Vec<usize> = plan
+        .linear_add
+        .iter()
+        .filter_map(|(&op_idx, &(res, dst))| {
+            let Op::Linear { x, .. } = graph.ops[op_idx] else {
+                return None;
+            };
+            let x_dst_overlap = matches!(
+                (arena.slot_of(x), arena.slot_of(dst)),
+                (Some(sx), Some(sd)) if slots_overlap(sx, sd)
+            );
+            let res_needs_zf = arena
+                .slot_of(res)
+                .is_some_and(|sr| sr.needs_zero_fill && sr.first_op == op_idx + 1);
+            (x_dst_overlap || res_needs_zf).then_some(op_idx)
+        })
+        .collect();
+    for op_idx in drop_ops {
+        plan.linear_add.remove(&op_idx);
+        plan.skip.remove(&(op_idx + 1));
+    }
+}
+
+/// Allocate `Internal` scratch packed into one planned activation arena.
+/// Falls back cleanly to [`alloc_scratch`] if the planned arena exceeds `maxStorageBufferRange`.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+fn alloc_arena_scratch(
+    be_: &VulkanBackend,
+    graph: &Graph,
+) -> Result<(ScratchSet, Option<ArenaRuntime>)> {
+    for decl in &graph.tensors {
+        if matches!(decl.kind, TensorKind::Internal) {
+            alloc_scratch_bytes(&decl.desc)?;
+        }
+    }
+    #[allow(unused_mut, reason = "test builds mutate the plan to plant an overlap")]
+    let mut plan = infr_core::graph::plan_arena(graph, STORAGE_OFFSET_ALIGN, |desc| {
+        alloc_scratch_bytes(desc)
+            .expect("internal tensor dense dtype validated above")
+            .next_multiple_of(4)
+    });
+    #[cfg(test)]
+    let planted = TEST_ACT_ARENA_PLANT_OVERLAP.with(std::cell::Cell::get);
+    #[cfg(test)]
+    if let Some((target, victim)) = planted
+        && let Some(target_off) = plan.slot_of(target).map(|s| s.offset)
+        && let Some(slot) = plan.slots.iter_mut().find(|s| s.tid == victim)
+    {
+        slot.offset = target_off;
+    }
+    #[cfg(not(test))]
+    debug_assert_eq!(plan.verify_no_overlaps(), Ok(()));
+    #[cfg(test)]
+    if planted.is_none() {
+        debug_assert_eq!(plan.verify_no_overlaps(), Ok(()));
+    }
+    if plan.total_bytes == 0 {
+        let scratch = (0..graph.tensors.len()).map(|_| None).collect();
+        return Ok((scratch, None));
+    }
+    let arena_bytes = plan.total_bytes.next_multiple_of(4);
+    if crate::buffer::check_bindable_size(arena_bytes).is_err() {
+        return Ok((alloc_scratch(be_, graph)?, None));
+    }
+    be_.shared.live()?;
+    let arena = std::sync::Arc::new(be_.make_alloc(arena_bytes, BufferUsage::Activations)?);
+    let mut scratch: ScratchSet = (0..graph.tensors.len()).map(|_| None).collect();
+    for slot in &plan.slots {
+        let sub = crate::VkBuffer::act_sub(std::sync::Arc::clone(&arena), slot.offset, slot.size);
+        scratch[slot.tid.0 as usize] = Some(Box::new(sub) as Box<dyn Buffer>);
+    }
+    Ok((scratch, Some(ArenaRuntime::new(plan))))
+}
+
 /// Per-execute static recording: allocate `Internal` scratch fresh, record every op via `lower_op`,
 /// submit + wait. Used for prefill batches, every decode the replay cannot serve, and a decode it
 /// could serve but is kept off (`replay = false`, a paged MoE model). The first two lower in
@@ -356,7 +517,11 @@ pub fn execute_chain(
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Result<()> {
     be_.note_static_execute();
-    let scratch = alloc_scratch(be_, graph)?;
+    let (scratch, mut arena_rt) = if be_.tuning().memory_act_arena {
+        alloc_arena_scratch(be_, graph)?
+    } else {
+        (alloc_scratch(be_, graph)?, None)
+    };
 
     // Resident replacements for promoted paged expert banks (plan 14). The read lock is taken for
     // this whole forward, which is what keeps a promotion from landing between this snapshot and
@@ -386,6 +551,9 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     } else {
         false
     };
+    if let Some(rt) = &arena_rt {
+        unfuse_arena_aliasing_adds(&mut plan, graph, &rt.plan);
+    }
     let fused_kv_write = plan.kv_write;
     let fused_add = plan.linear_add;
     let skip_op = plan.skip;
@@ -488,13 +656,37 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
             return Err(abort_segment(be_, segments.rec.take(), e));
         }
         segments.cut_if_due()?;
+        if let Some(rt) = &mut arena_rt {
+            let rec = segments
+                .rec
+                .as_ref()
+                .expect("segment always Some between ops");
+            rt.zero_fill_due(rec, &scratch, op_idx);
+        }
         // Every error of an op goes through `abort_segment`: the segment being recorded has no
         // `Drop`, so a bare `?` here would leak its descriptor pools.
+        let mut covered_end = op_idx;
         match lowering.record_op(op_idx, op, &mut segments.rec, &mut segments.stream) {
             Ok(Folded::Nothing) => {}
-            Ok(Folded::NextOp) => fused_away = Some(op_idx + 1),
+            Ok(Folded::NextOp) => {
+                fused_away = Some(op_idx + 1);
+                covered_end = op_idx + 1;
+            }
             Err(e) => return Err(abort_segment(be_, segments.rec.take(), e)),
         }
+        #[cfg(test)]
+        if let Some(rt) = &mut arena_rt {
+            if fused_kv_write.contains_key(&op_idx) || fused_add.contains_key(&op_idx) {
+                covered_end = op_idx + 1;
+            }
+            let rec = segments
+                .rec
+                .as_ref()
+                .expect("segment always Some between ops");
+            rt.junk_fill_dead(rec, &scratch, covered_end);
+        }
+        #[cfg(not(test))]
+        let _ = covered_end;
     }
     be_.precision_end();
     for c in dyn_args.drain(..) {

@@ -178,37 +178,8 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    /// `&dyn Buffer` → `vk::DescriptorBufferInfo` — the SOLE choke point every dispatch call site in
-    /// the recorder goes through before a buffer lands in a descriptor binding. An ordinary buffer
-    /// binds `(offset=0, range=WHOLE_SIZE)` as always. A resident-BDA sub-tensor (`Buffer::device_addr`
-    /// returns `Some`) is a logical byte range of a shared multi-GiB arena block — a `WHOLE_SIZE`
-    /// bind would describe the whole BLOCK, not the tensor, so instead this binds the tensor's own
-    /// `(sub_offset, range)`. The range is padded up to the next 256-byte word (some kernels read
-    /// weight bytes as packed u32 words via the byte chokepoint `rb()`, which would clip the last
-    /// partial word at a tight `range = size`) and clamped to the block's own end so it never reads
-    /// past the arena's real allocation — the 256-byte pad can't run into a LATER tensor's data
-    /// either, since the bump allocator aligns every sub-tensor start to that same 256 bytes. Every
-    /// range fits `u32` (checked below): a tensor whose range would exceed 4 GiB cannot be bound at
-    /// all (`maxStorageBufferRange` caps it) and must go via the `-DSTREAMED` device-address twin
-    /// instead — see `Buffer::device_addr`'s doc and `Backing::BdaSub`.
-    pub(super) fn vkb(b: &dyn Buffer) -> vk::DescriptorBufferInfo {
-        let vb = Self::vk_of(b);
-        let Backing::BdaSub(block) = &vb.backing else {
-            return vk::DescriptorBufferInfo {
-                buffer: vb.buffer,
-                offset: 0,
-                range: vk::WHOLE_SIZE,
-            };
-        };
-        let block_len = block.buf.size as u64;
-        let range = (vb.size as u64)
-            .next_multiple_of(256)
-            .min(block_len - vb.sub_offset as u64);
-        // Checked in RELEASE too, and against the limit this DEVICE reported rather than the 4 GiB
-        // a `u32` range field could hold (see `crate::max_storage_buffer_range`): a bind past
-        // `maxStorageBufferRange` is a VUID violation whose consequence is whatever the driver
-        // does with an out-of-range descriptor, and the old debug-only assert never ran in the
-        // builds that ship. One compare on a path that already does two.
+    /// Device storage-buffer range ceiling (with the per-test-thread override in tests).
+    fn vkb_range_cap() -> u64 {
         let range_cap = crate::max_storage_buffer_range() as u64;
         // This device's limit sits far above every tensor a test can allocate, so the unit tests
         // lower it on their own thread to see the assert fire.
@@ -216,16 +187,58 @@ impl<'a> Recorder<'a> {
         let range_cap = tests::VKB_RANGE_MAX_BYTES
             .with(std::cell::Cell::get)
             .unwrap_or(range_cap);
-        assert!(
-            range <= range_cap,
-            "resident-BDA sub-tensor range ({range} bytes) exceeds this device's \
-             maxStorageBufferRange ({range_cap}) — this tensor must be read through its 64-bit \
-             device_addr() via a -DSTREAMED twin, never bound as a descriptor"
-        );
-        vk::DescriptorBufferInfo {
-            buffer: vb.buffer,
-            offset: vb.sub_offset as u64,
-            range,
+        range_cap
+    }
+
+    /// `&dyn Buffer` → `vk::DescriptorBufferInfo` — the SOLE choke point every dispatch call site in
+    /// the recorder goes through before a buffer lands in a descriptor binding. An ordinary buffer
+    /// binds `(offset=0, range=WHOLE_SIZE)` as always. A resident-BDA sub-tensor (`Backing::BdaSub`)
+    /// or a planned activation-arena sub-view (`Backing::ActSub`) is a logical byte range of a
+    /// shared arena buffer — a `WHOLE_SIZE` bind would describe the whole arena, not the tensor, so
+    /// instead this binds the tensor's own `(sub_offset, range)`.
+    pub(super) fn vkb(b: &dyn Buffer) -> vk::DescriptorBufferInfo {
+        let vb = Self::vk_of(b);
+        match &vb.backing {
+            Backing::BdaSub(block) => {
+                let block_len = block.buf.size as u64;
+                let range = (vb.size as u64)
+                    .next_multiple_of(256)
+                    .min(block_len - vb.sub_offset as u64);
+                let range_cap = Self::vkb_range_cap();
+                assert!(
+                    range <= range_cap,
+                    "resident-BDA sub-tensor range ({range} bytes) exceeds this device's \
+                     maxStorageBufferRange ({range_cap}) — this tensor must be read through its \
+                     64-bit device_addr() via a -DSTREAMED twin, never bound as a descriptor"
+                );
+                vk::DescriptorBufferInfo {
+                    buffer: vb.buffer,
+                    offset: vb.sub_offset as u64,
+                    range,
+                }
+            }
+            Backing::ActSub(arena) => {
+                let arena_len = arena.size as u64;
+                let range = (vb.size as u64)
+                    .next_multiple_of(4)
+                    .min(arena_len - vb.sub_offset as u64);
+                let range_cap = Self::vkb_range_cap();
+                assert!(
+                    range <= range_cap,
+                    "activation-arena sub-tensor range ({range} bytes) exceeds this device's \
+                     maxStorageBufferRange ({range_cap})"
+                );
+                vk::DescriptorBufferInfo {
+                    buffer: vb.buffer,
+                    offset: vb.sub_offset as u64,
+                    range,
+                }
+            }
+            _ => vk::DescriptorBufferInfo {
+                buffer: vb.buffer,
+                offset: 0,
+                range: vk::WHOLE_SIZE,
+            },
         }
     }
 
@@ -253,16 +266,39 @@ impl<'a> Recorder<'a> {
         let vb = Self::vk_of(b);
         debug_assert!(
             !matches!(vb.backing, Backing::BdaSub(_)),
-            "vkb_off is for ordinary activation buffers, not resident-BDA weight sub-tensors"
+            "vkb_off is for activation buffers, not resident-BDA weight sub-tensors"
         );
+        let byte_off = (elem_off as u64) * 4;
+        if let Backing::ActSub(arena) = &vb.backing {
+            let base = vb.sub_offset as u64;
+            let slot_span = (vb.size as u64)
+                .next_multiple_of(4)
+                .min(arena.size as u64 - base);
+            assert!(
+                byte_off < slot_span,
+                "vkb_off byte offset {byte_off} exceeds activation-arena slot span {slot_span}"
+            );
+            let range = slot_span - byte_off;
+            let range_cap = Self::vkb_range_cap();
+            assert!(
+                range <= range_cap,
+                "activation-arena sub-tensor range ({range} bytes) exceeds this device's \
+                 maxStorageBufferRange ({range_cap})"
+            );
+            return vk::DescriptorBufferInfo {
+                buffer: vb.buffer,
+                offset: base + byte_off,
+                range,
+            };
+        }
         vk::DescriptorBufferInfo {
             buffer: vb.buffer,
-            offset: (elem_off as u64) * 4,
+            offset: byte_off,
             range: vk::WHOLE_SIZE,
         }
     }
 
-    /// [`Self::vkb`] starting `byte_off` bytes into an ordinary activation buffer, for binding one
+    /// [`Self::vkb`] starting `byte_off` bytes into an activation buffer, for binding one
     /// row-range of a batch. A non-zero offset must be a multiple of [`STORAGE_OFFSET_ALIGN`].
     pub(super) fn vkb_bytes(b: &dyn Buffer, byte_off: usize) -> vk::DescriptorBufferInfo {
         if byte_off == 0 {
@@ -272,10 +308,7 @@ impl<'a> Recorder<'a> {
             byte_off.is_multiple_of(STORAGE_OFFSET_ALIGN),
             "row-range binding offset {byte_off} is not device-aligned"
         );
-        vk::DescriptorBufferInfo {
-            offset: byte_off as u64,
-            ..Self::vkb_off(b, 0)
-        }
+        Self::vkb_off(b, byte_off / 4)
     }
 
     /// `&dyn Buffer` → raw `vk::Buffer` handle, for the few call sites that consume the handle with

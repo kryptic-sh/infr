@@ -45,6 +45,34 @@ impl ChatGenerator for LoopGen {
     }
 }
 
+/// Dropping the handler (a client hang-up) must not drop the idle lease while `LoopGen` is
+/// still in its decode loop. The task holds the clone; the lease ends when that loop does.
+#[tokio::test]
+async fn generation_after_hangup_keeps_the_idle_lease() {
+    let activity = Arc::new(crate::idle::Activity::default());
+    let ctx = ReqCtx {
+        activity: Some(activity.enter().unwrap()),
+        ..test_ctx(None, false)
+    };
+    let entry = deadline_entry(Arc::new(LoopGen));
+    {
+        let mut fut = std::pin::pin!(run_unary(&entry, &ctx, "messages", |engine, cancel| {
+            engine.chat(&[], None, None, &GenParams::default(), cancel, &mut |_| {})
+        }));
+        let _ = tokio::time::timeout(Duration::from_millis(100), &mut fut).await;
+    }
+    drop(ctx);
+    assert_eq!(activity.busy(), 1, "the generation still holds the lease");
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while activity.busy() != 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the lease outlived the generation"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// The non-streaming deadline: it fires, the client still gets what was generated, and the
 /// finish reason is `length` — NOT a 500, and not the `stop` the generator itself reported.
 #[tokio::test]

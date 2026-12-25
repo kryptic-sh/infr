@@ -9,6 +9,12 @@ fields, `logprobs`, authentication and the status endpoints. The flags and the
 An `infr serve` and `curl` example is in the README's
 [Serving](../README.md#serving) section.
 
+On Linux, systemd can pass in the listening socket (a TCP port or a filesystem
+Unix socket) instead of `--addr`. See [systemd.md](systemd.md). Set
+`serve.idle_exit_secs` (`INFR_SERVE_IDLE_EXIT_SECS`) to exit after that many
+seconds with nothing in flight, so the next connection starts the process
+again. The default, `0`, stays up.
+
 ## Clients and tool calling
 
 Works as a drop-in backend for OpenAI-API clients (hrdr, opencode, etc.). Tool

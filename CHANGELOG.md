@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_server` builds on axum 0.8.** `build_router` returns an axum 0.8
+  `Router`, so an embedder that mounts it must take axum 0.8 as well. axum 0.8
+  drops `axum-core`'s `async-trait` dependency and adds a generic `Listener` for
+  `axum::serve`.
 - **`top_p` nucleus cutoff now runs on raw probabilities before `temperature`**
   across CPU, Vulkan, and Metal, matching `llama.cpp` instead of Hugging Face
   `transformers` (where `temperature` was applied first, keeping fewer tokens
@@ -36,6 +40,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Idle exit for `infr serve`.** `serve.idle_exit_secs`
+  (`INFR_SERVE_IDLE_EXIT_SECS`, default `0`) exits the process after that many
+  seconds with no request in flight and no generation still running. It does
+  not set the process shutdown latch, so a request already running finishes. It
+  is not the SSE keep-alive (`INFR_SERVE_SSE_KEEPALIVE_SECS`).
+- **Linux systemd socket activation.** `infr_plat::socket::activated_listener`
+  imports one inherited TCP or filesystem Unix listener (`LISTEN_PID` /
+  `LISTEN_FDS` / `LISTEN_PIDFDID`). `infr serve` and `infr multi` pass it to
+  `serve_activated` / `serve_multi_activated`; `serve` and `serve_multi` still
+  bind `--addr` and do not read those variables. A keyless Unix listener keeps
+  the loopback `Host` policy. Abstract Unix sockets are refused. Off Linux, a
+  `LISTEN_PID` that names this process is an error. User units live in
+  `pkg/systemd`; see `docs/systemd.md`.
 - **Vulkan EXL3 multi-row GEMV (`exl3_mmv_mrow_w{1,2,4}` for `m = 2..=8`)**:
   added `-DMROW` to `exl3_mmv.comp` so small multi-row EXL3 projections
   (`2..=8` rows) decode each trellis tile once per `(kt, strip)` and multiply

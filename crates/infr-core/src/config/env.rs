@@ -464,6 +464,8 @@ fn serve(get: Get, p: &mut PartialServeCfg) -> Result<(), ConfigError> {
     // deadline"), not a bad one. Dropping it would make `INFR_REQUEST_TIMEOUT_SECS=0` mean "the
     // layer said nothing", so it could not turn a deadline back OFF over a config file that set one.
     p.request_timeout_secs = num::<u64>(get, "INFR_REQUEST_TIMEOUT_SECS")?;
+    // `0` means "do not exit when idle", and it has to beat a file that set a timeout.
+    p.idle_exit_secs = num::<u64>(get, "INFR_SERVE_IDLE_EXIT_SECS")?;
     // Ditto: `0` means "no periodic throughput line", a value the operator may need to set OVER a
     // config file that enabled it, so it must survive this layer rather than be filtered as junk.
     p.stats_interval_secs = num::<u64>(get, "INFR_SERVE_STATS_SECS")?;

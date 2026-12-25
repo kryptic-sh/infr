@@ -678,8 +678,11 @@ in the file; unset, **empty** or only empty entries means no auth. It gates
 `/status`, never `/health`), `prefix_cache_per_key` (below), `max_reply_tokens`,
 `request_timeout_secs` (per-request wall-clock deadline in seconds; `0`, the
 default, means no deadline — a deadline truncates a legitimate slow reply, so it
-is opt-in), and `stats_interval_secs` (`INFR_SERVE_STATS_SECS` — how often the
-server logs its throughput line, default `5`; `0` switches the line off).
+is opt-in), `idle_exit_secs` (`INFR_SERVE_IDLE_EXIT_SECS` — exit after this many
+seconds with no request in flight and no generation still running; `0`, the
+default, never exits for idle. Not the SSE keep-alive), and `stats_interval_secs`
+(`INFR_SERVE_STATS_SECS` — how often the server logs its throughput line, default
+`5`; `0` switches the line off).
 Per-request sampling is not here — it stays on the request. Four more keys shape
 the HTTP surface:
 
@@ -711,12 +714,14 @@ request with it on.
 re-resolves to `127.0.0.1` is same-origin with a local server and could drive
 it, but its requests still carry the page's own hostname. With `allowed_hosts`
 unset, the check guards only a server with no API key bound to a loopback
-address: it accepts `localhost`, any `*.localhost` name, `127.0.0.1`, `[::1]`
-and the bind host, on any port (so an SSH or container port forward works), and
-a request with no `Host` at all, which no browser sends. Anything else is a
-`403` whose body names this key. A server with an API key, or one bound to a
-non-loopback address, is not checked unless the key is set; once set, the listed
-names are allowed in addition to the loopback ones and the check always applies,
+address, and a keyless filesystem Unix socket (a local listener, the same
+policy): it accepts `localhost`, any `*.localhost` name, `127.0.0.1`, `[::1]`
+and, for TCP, the bind host, on any port (so an SSH or container port forward
+works), and a request with no `Host` at all, which no browser sends. Anything
+else is a `403` whose body names this key. A server with an API key, or one
+bound to a non-loopback TCP address, is not checked unless the key is set; once
+set, the listed names are allowed in addition to the loopback ones and the check
+always applies,
 which is the reverse-proxy and custom-hostname case. An entry that could never
 match (a URL, a path, a `*.x` pattern) stops the server at startup. `/health` is
 never checked.

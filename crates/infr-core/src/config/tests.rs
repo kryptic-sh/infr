@@ -95,6 +95,8 @@ fn default_config_matches_documented_defaults() {
     // A per-request wall-clock deadline is OFF unless the operator asks for one: it truncates a
     // legitimate slow reply, so it cannot be a shipped default.
     assert_eq!(d.serve.request_timeout_secs, 0);
+    // Idle exit is off unless the operator asks: a server does not quit on its own.
+    assert_eq!(d.serve.idle_exit_secs, 0);
     // The periodic throughput line is ON by default (it is a log line, not a policy) and reports
     // every 5 s — but only for intervals in which something happened.
     assert_eq!(d.serve.stats_interval_secs, 5);
@@ -591,6 +593,24 @@ fn non_boolean_grammars_are_preserved() {
         0,
         "an explicit 0 in the environment must switch off a stats line the file turned on"
     );
+    // Idle exit is a different knob from the SSE keep-alive. `0` is "never exit", and it beats a
+    // file that set a timeout.
+    assert_eq!(Config::default().serve.idle_exit_secs, 0);
+    assert_eq!(
+        Config::load_from_layers(&[env_layer(&[("INFR_SERVE_IDLE_EXIT_SECS", "600")])])
+            .serve
+            .idle_exit_secs,
+        600
+    );
+    assert_eq!(
+        Config::load_from_layers(&[
+            file_layer("[serve]\nidle_exit_secs = 600\n"),
+            env_layer(&[("INFR_SERVE_IDLE_EXIT_SECS", "0")]),
+        ])
+        .serve
+        .idle_exit_secs,
+        0
+    );
 }
 
 /// The serve keys for Host validation, SSE keep-alive and the body limit. The host
@@ -1085,6 +1105,10 @@ const FOREIGN_ENV_NAMES: &[&str] = &[
     "CARGO_TARGET_TMPDIR",
     "CARGO_BIN_EXE_infr",
     "VULKAN_SDK",
+    // systemd socket activation (`infr-plat/src/socket.rs`). systemd writes them; infr reads them.
+    "LISTEN_FDS",
+    "LISTEN_PID",
+    "LISTEN_PIDFDID",
 ];
 
 /// Every literal name `text` reads from the process environment or, in a build script, hands

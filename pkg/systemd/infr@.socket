@@ -1,0 +1,9 @@
+[Unit]
+Description=infr server socket for %i
+
+[Socket]
+ListenStream=%t/infr/%i.sock
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target

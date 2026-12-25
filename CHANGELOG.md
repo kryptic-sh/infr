@@ -301,6 +301,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **EXL3 decode outside the replay no longer writes garbage with
+  `exl3_mmv.fuse_had` on (Vulkan)**: the residual add after a projection was
+  absorbed into the projection and run again by the fused `Add + RmsNorm`, which
+  read a tensor nobody had written. The add now stays with the norm. Decode
+  leaves the replay with `kernels.vulkan.replay = false`, or with a KV cache
+  format other than f16 or q8_0 on both sides. `exl3_mmv.fuse_had` is on by
+  default only on discrete RDNA3 under RADV.
 - **BitNet per-token 8-bit activation rounding (`Op::ActQuant`)**: BitNet
   (`bitnet`, `bitnet-b1.58`) now rounds the input of every ternary linear layer
   to 8 bits per token scaled by its max absolute value (`ActQuant` in Hugging

@@ -427,6 +427,15 @@ fn decode_inline(
         && env.kv_inline_decode
 }
 
+/// Whether `tid` is an `Internal` tensor whose padded byte allocation covers at least
+/// `min_bytes` (so kernels that read/write `ceil(rows/64)*64` rows never overrun a 1-D buffer
+/// whose element count happened to be 64-aligned without leading-dim padding).
+fn internal_padded_ok(graph: &Graph, tid: TensorId, min_bytes: usize) -> bool {
+    matches!(graph.tensors[tid.0 as usize].kind, TensorKind::Internal)
+        && crate::adapter::alloc_scratch_bytes(&graph.tensors[tid.0 as usize].desc)
+            .is_ok_and(|bytes| bytes >= min_bytes)
+}
+
 /// The coopmat flash prefill's geometry and variant, KV formats aside.
 fn flash_gate(
     env: AttnRouteEnv<'_>,
@@ -480,6 +489,7 @@ fn flash_gate(
     } else {
         None
     };
+    let mpad = rows.div_ceil(64) * 64;
     let flash_row_gate = flash_prefill_admits(rows, nkv, kv_len, graph.mtp_verify, env.tuning);
     let flash_geom = flash_row_gate
             && hd == 128
@@ -496,8 +506,8 @@ fn flash_gate(
             && matches!(mask, AttnMask::Causal)
             && env.caps.f16_coopmat()
             && flash_shared_admits(max_shared)
-            && matches!(graph.tensors[q.0 as usize].kind, TensorKind::Internal)
-            && matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal);
+            && internal_padded_ok(graph, *q, mpad * nh * hd * 2)
+            && internal_padded_ok(graph, *dst, mpad * nh * hd * 4);
     // The default scale rides as 0.0, which the flash kernels resolve to their own
     // `1/√hd`: that expression is the identity guarantee, since a host-computed value
     // may differ from it in the last bit where the GPU's `sqrt` and divide round
@@ -655,6 +665,7 @@ fn nonfa_gate(
     // gate BOTH off it and force the split-K path in `static_route` (which DOES carry a `lo`
     // override) even though rows=C(=256) would otherwise pick one of these tiers. Perf pass
     // deferred (Phase 4).
+    let mpad = rows.div_ceil(64) * 64;
     let nonfa_shape_ok = !flash_ok
             && canvas_lo.is_none()
             && rows >= SPLIT_K_END_ROWS
@@ -668,8 +679,8 @@ fn nonfa_gate(
             && hd <= 512
             && !(k_q8_eff || v_q8_eff)
             && env.caps.f16_coopmat()
-            && matches!(graph.tensors[q.0 as usize].kind, TensorKind::Internal)
-            && matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal);
+            && internal_padded_ok(graph, *q, mpad * nh * hd * 2)
+            && internal_padded_ok(graph, *dst, mpad * nh * hd * 4);
     // Its score tile grows with the depth and is bound whole: past one binding's
     // range `nonfa_route` takes split-K (which keeps no score matrix, at every row
     // count: `nonfa_too_big` in `static_route`'s `split_ok`) where its partials bind, else the

@@ -1,7 +1,7 @@
 //! The graph's prologue: what turns the token ids into the layer stack's input.
-use super::f32d;
 use super::scratch::HcScratch;
 use super::weight_order::SelfCond;
+use super::{f32_2d, f32d};
 use crate::Config;
 use crate::hadamard::HadamardOps;
 use infr_core::graph::{Activation, Graph, Op};
@@ -124,7 +124,7 @@ fn emit_per_layer_input(g: &mut Graph, cx: &PrologueCtx<'_>) -> Option<TensorId>
     // against.
     if let (Some(mp_w), Some(pn_w), Some(pl_tok_in)) = (mp_w, pn_w, pl_tok_in) {
         let nlnpl = c.n_layer * npl;
-        let acc = g.internal(f32d(batch * nlnpl));
+        let acc = g.internal(f32_2d(batch, nlnpl));
         g.push(Op::Linear {
             x: hidden,
             weight: mp_w,
@@ -223,7 +223,7 @@ fn emit_canvas_embed(g: &mut Graph, cx: &PrologueCtx<'_>, sc_on: bool) {
         // soft = (probs @ sc_embT) * sqrt(n_embd) — sc_embT is [n_embd, n_vocab]
         // (Op::Linear's `weight: [out_f, in_f]` convention), so this is exactly the
         // reference's `ggml_mul_mat(sc_embT, probs)`.
-        let soft = g.internal(f32d(batch * ne));
+        let soft = g.internal(f32_2d(batch, ne));
         g.push(Op::Linear {
             x: probs,
             weight: sc_embt,
@@ -241,7 +241,7 @@ fn emit_canvas_embed(g: &mut Graph, cx: &PrologueCtx<'_>, sc_on: bool) {
         });
         // sc_pre_norm: a NORMAL (weighted) rmsnorm — unlike the canvas embedding's
         // weightless one below.
-        let sc_normed = g.internal(f32d(batch * ne));
+        let sc_normed = g.internal(f32_2d(batch, ne));
         g.push(Op::RmsNorm {
             x: soft,
             weight: sc_pre_norm_id,
@@ -251,8 +251,8 @@ fn emit_canvas_embed(g: &mut Graph, cx: &PrologueCtx<'_>, sc_on: bool) {
             eps,
         });
         // Gated-GELU MLP: down(gelu_tanh(gate·normed) * (up·normed)).
-        let sc_g = g.internal(f32d(batch * nff));
-        let sc_u = g.internal(f32d(batch * nff));
+        let sc_g = g.internal(f32_2d(batch, nff));
+        let sc_u = g.internal(f32_2d(batch, nff));
         g.push(Op::Linear {
             x: sc_normed,
             weight: sc_gate_id,
@@ -271,7 +271,7 @@ fn emit_canvas_embed(g: &mut Graph, cx: &PrologueCtx<'_>, sc_on: bool) {
             out_f: nff as u32,
             w_off: 0,
         });
-        let sc_act = g.internal(f32d(batch * nff));
+        let sc_act = g.internal(f32_2d(batch, nff));
         g.push(Op::GatedAct {
             gate: sc_g,
             up: sc_u,
@@ -285,7 +285,7 @@ fn emit_canvas_embed(g: &mut Graph, cx: &PrologueCtx<'_>, sc_on: bool) {
             gate_block_width: 0,
             swiglu_clamp: None,
         });
-        let sc_sig = g.internal(f32d(batch * ne));
+        let sc_sig = g.internal(f32_2d(batch, ne));
         g.push(Op::Linear {
             x: sc_act,
             weight: sc_down_id,

@@ -26,14 +26,17 @@ pub(super) fn with_padded_dst<F>(
 where
     F: FnOnce(&dyn Buffer) -> Result<()>,
 {
-    let dst_internal = matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal);
     let eb = graph.desc(*dst).dtype.dense_bytes(1).unwrap_or(4);
+    let mpad = m.div_ceil(64) * 64;
+    let need = mpad * out_f * eb;
+    let dst_padded = matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal)
+        && crate::adapter::alloc_scratch_bytes(&graph.tensors[dst.0 as usize].desc)
+            .is_ok_and(|bytes| bytes >= need);
     // alloc_uninit: the copy reads only the m real rows, and the GEMM writes every one of them.
-    let tmp = if dst_internal {
+    let tmp = if dst_padded {
         None
     } else {
-        let mpad = m.div_ceil(64) * 64;
-        Some(be_.alloc_uninit((mpad * out_f * eb).max(4), BufferUsage::Activations)?)
+        Some(be_.alloc_uninit(need.max(4), BufferUsage::Activations)?)
     };
     let out: &dyn Buffer = match &tmp {
         Some(t) => t.as_ref(),

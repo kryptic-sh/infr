@@ -67,6 +67,28 @@ fn f32d(n: usize) -> TensorDesc {
     TensorDesc::new(vec![n], DType::F32)
 }
 
+/// An activation tensor of `rows` rows of `cols` elements: 2-D `[rows, cols]` for prefill
+/// (`rows > 1`) so row-major padding applies to `rows` rather than `rows * cols`, and 1-D
+/// `[cols]` for single-row decode (`rows <= 1`) so decode does not pad to 64 rows.
+fn row_2d(rows: usize, cols: usize, dt: DType) -> TensorDesc {
+    let shape = if rows > 1 {
+        vec![rows, cols]
+    } else {
+        vec![cols]
+    };
+    TensorDesc::new(shape, dt)
+}
+
+/// [`row_2d`] in `F32`.
+fn f32_2d(rows: usize, cols: usize) -> TensorDesc {
+    row_2d(rows, cols, DType::F32)
+}
+
+/// [`row_2d`] in `F16`.
+fn f16_2d(rows: usize, cols: usize) -> TensorDesc {
+    row_2d(rows, cols, DType::F16)
+}
+
 /// Combined gate+up FFN upload decision (one GEMV/GEMM + GatedActFused instead of two Linears +
 /// GatedAct). Requires the backend to opt in (`Capabilities::combined_gu` — Vulkan; the CPU keeps
 /// zero-copy separate tensors) AND every dense layer's gate/up to share a dtype (the concat is

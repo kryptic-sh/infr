@@ -1055,10 +1055,10 @@ fn an_mtp_verify_graph_dispatches_the_per_row_split_k_kernel() {
             let mut g = Graph::new();
             g.mtp_verify = mtp_verify;
             let qin = g.input(TensorDesc::new(vec![n], DType::F32));
-            let q = g.internal(TensorDesc::new(vec![n], DType::F16));
+            let q = g.internal(TensorDesc::new(vec![rows, nh * hd], DType::F16));
             let kc = g.input(TensorDesc::new(vec![cap * nkv * hd], DType::F16));
             let vc = g.input(TensorDesc::new(vec![cap * nkv * hd], DType::F16));
-            let dst = g.internal(TensorDesc::new(vec![n], DType::F32));
+            let dst = g.internal(TensorDesc::new(vec![rows, nh * hd], DType::F32));
             let out = g.output(TensorDesc::new(vec![n], DType::F32));
             let copy = |src, dst| Op::Copy {
                 src,
@@ -1125,4 +1125,117 @@ fn an_mtp_verify_graph_dispatches_the_per_row_split_k_kernel() {
             "{arm}: a verify batch dispatched {attention:?}"
         );
     }
+}
+
+/// Non-64-aligned prefill (`rows = 139`) with a 64-aligned row width (`nh * hd`): a 2-D
+/// `[rows, nh * hd]` `Internal` tensor gets 64-row padding from `alloc_scratch_bytes` and
+/// satisfies `flash_gate` / `nonfa_gate`, whereas a 1-D `[rows * nh * hd]` `Internal` tensor
+/// stays unpadded (`rows * nh * hd` elements) and must be refused by both gates instead of
+/// letting the coopmat kernels panic or overrun.
+#[test]
+fn non_aligned_prefill_requires_padded_internal_scratch_for_flash_and_nonfa() {
+    use infr_core::AttnMask;
+    use infr_core::backend::{COOPMAT_TILE_16, Capabilities};
+    use infr_core::config::VulkanCfg;
+    use lower::attention::AttnCall;
+    use lower::attention::route::{AttnRouteEnv, Tier, static_route_with};
+
+    let (rows, kv_len, nh, nkv, cap) = (139usize, 139usize, 16usize, 4usize, 256usize);
+    let mpad = rows.div_ceil(64) * 64;
+    assert_eq!(mpad, 192);
+
+    let caps = Capabilities {
+        coopmat_f16: Some(COOPMAT_TILE_16),
+        compute_units: 64,
+        max_shared_memory_bytes: 64 * 1024,
+        ..Default::default()
+    };
+    let vk = VulkanCfg::default();
+    let tuning = crate::tuning::tests::fixture_tuning("unknown");
+    let env = AttnRouteEnv {
+        caps: &caps,
+        vk: &vk,
+        kv_inline_decode: false,
+        tuning: &tuning,
+        max_shared: caps.max_shared_memory_bytes,
+    };
+
+    let route_for = |hd: usize, q_shape: Vec<usize>, dst_shape: Vec<usize>| {
+        let mut g = Graph::new();
+        let q = g.internal(TensorDesc::new(q_shape, DType::F16));
+        let kc = g.input(TensorDesc::new(vec![cap * nkv * hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![cap * nkv * hd], DType::F16));
+        let dst = g.internal(TensorDesc::new(dst_shape, DType::F32));
+        let scale = 1.0 / (hd as f32).sqrt();
+        let mask = AttnMask::Causal;
+        let call = AttnCall {
+            q: &q,
+            k_cache: &kc,
+            v_cache: &vc,
+            dst: &dst,
+            rows,
+            kv_len,
+            nh,
+            nkv,
+            hd,
+            pos: 0,
+            scale: &scale,
+            mask: &mask,
+            k_q8: false,
+            v_q8: false,
+            cap: cap * nkv * hd,
+            att_cap_rows: cap,
+            fuse_q8: false,
+        };
+        let q_bytes = alloc_scratch_bytes(g.desc(q)).expect("q bytes");
+        let dst_bytes = alloc_scratch_bytes(g.desc(dst)).expect("dst bytes");
+        (static_route_with(env, &g, &call), q_bytes, dst_bytes)
+    };
+
+    // Flash (hd = 128): 2-D [139, nh * hd] pads to 192 rows and takes Tier::Flash; 1-D
+    // [139 * nh * hd] stays unpadded and is refused.
+    let cols = nh * 128;
+    let (route_2d, q_2d_bytes, dst_2d_bytes) = route_for(128, vec![rows, cols], vec![rows, cols]);
+    assert!(q_2d_bytes >= mpad * cols * 2);
+    assert!(dst_2d_bytes >= mpad * cols * 4);
+    assert!(
+        matches!(route_2d.tier, Tier::Flash(_)),
+        "expected Tier::Flash for 2-D [139, {cols}] scratch"
+    );
+
+    let (route_1d, q_1d_bytes, dst_1d_bytes) = route_for(128, vec![rows * cols], vec![rows * cols]);
+    assert_eq!(q_1d_bytes, rows * cols * 2);
+    assert_eq!(dst_1d_bytes, rows * cols * 4);
+    assert!(
+        !matches!(route_1d.tier, Tier::Flash(_) | Tier::Nonfa { .. }),
+        "unpadded 1-D [139 * {cols}] scratch must be refused by flash_gate"
+    );
+
+    let (route_bad_q, _, _) = route_for(128, vec![rows * cols], vec![rows, cols]);
+    assert!(
+        !matches!(route_bad_q.tier, Tier::Flash(_) | Tier::Nonfa { .. }),
+        "unpadded 1-D q must be refused by flash_gate"
+    );
+    let (route_bad_dst, _, _) = route_for(128, vec![rows, cols], vec![rows * cols]);
+    assert!(
+        !matches!(route_bad_dst.tier, Tier::Flash(_) | Tier::Nonfa { .. }),
+        "unpadded 1-D dst must be refused by flash_gate"
+    );
+
+    // Non-FA (hd = 256): 2-D [139, nh * hd] takes Tier::Nonfa; 1-D is refused.
+    let cols_256 = nh * 256;
+    let (nonfa_2d, q256_bytes, dst256_bytes) =
+        route_for(256, vec![rows, cols_256], vec![rows, cols_256]);
+    assert!(q256_bytes >= mpad * cols_256 * 2);
+    assert!(dst256_bytes >= mpad * cols_256 * 4);
+    assert!(
+        matches!(nonfa_2d.tier, Tier::Nonfa { .. }),
+        "expected Tier::Nonfa for 2-D [139, {cols_256}] scratch"
+    );
+
+    let (nonfa_1d, _, _) = route_for(256, vec![rows * cols_256], vec![rows * cols_256]);
+    assert!(
+        !matches!(nonfa_1d.tier, Tier::Flash(_) | Tier::Nonfa { .. }),
+        "unpadded 1-D [139 * {cols_256}] scratch must be refused by nonfa_gate"
+    );
 }

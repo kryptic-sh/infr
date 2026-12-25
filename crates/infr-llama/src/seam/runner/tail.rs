@@ -1,7 +1,7 @@
 //! What follows the layer stack: DeepSeek V4's hyper-connection head and the LM head with its
 //! taps and on-device sampling.
-use super::f32d;
 use super::scratch::HcScratch;
+use super::{f32_2d, f32d};
 use crate::seam::weights::HcTriple;
 use infr_core::graph::{Graph, Op};
 use infr_core::tensor::TensorId;
@@ -147,7 +147,7 @@ pub(super) fn emit_lm_head(
         // is [logits_rows, vocab] (production decode asks for one row). Speculative verify
         // passes logits_rows == batch and runs the head over every row instead (no Copy).
         let lm_in = if logits_rows < batch {
-            let hn_last = g.internal(f32d(ne * logits_rows));
+            let hn_last = g.internal(f32_2d(logits_rows, ne));
             g.push(Op::Copy {
                 src: hn,
                 src_off: ((batch - logits_rows) * ne) as u32,

@@ -34,6 +34,23 @@ fn f16d(n: usize) -> TensorDesc {
     TensorDesc::new(vec![n], DType::F16)
 }
 
+fn row_2d(rows: usize, cols: usize, dt: DType) -> TensorDesc {
+    let shape = if rows > 1 {
+        vec![rows, cols]
+    } else {
+        vec![cols]
+    };
+    TensorDesc::new(shape, dt)
+}
+
+fn f32_2d(rows: usize, cols: usize) -> TensorDesc {
+    row_2d(rows, cols, DType::F32)
+}
+
+fn f16_2d(rows: usize, cols: usize) -> TensorDesc {
+    row_2d(rows, cols, DType::F16)
+}
+
 fn i32d(n: usize) -> TensorDesc {
     TensorDesc::new(vec![n], DType::I32)
 }
@@ -140,25 +157,25 @@ impl Scratch {
         let nff = cfg.n_ff;
         // Fields are evaluated in the order written, which is the order of the tensor ids.
         Self {
-            e_norm: g.internal(f32d(rows * ne)),
-            h_norm: g.internal(f32d(rows * ne)),
-            concat: g.internal(f32d(rows * 2 * ne)),
-            resid: g.internal(f32d(rows * ne)),
-            hn: g.internal(f32d(rows * ne)),
-            qg: g.internal(f32d(rows * 2 * qrow)),
-            q: g.internal(f32d(rows * qrow)),
-            gate_a: g.internal(f32d(rows * qrow)),
-            k: g.internal(f32d(rows * kvrow)),
-            v: g.internal(f32d(rows * kvrow)),
-            q16: g.internal(f16d(rows * qrow)),
-            k16: g.internal(f16d(rows * kvrow)),
-            attn: g.internal(f32d(rows * qrow)),
-            sub: g.internal(f32d(rows * ne)),
-            gbuf: g.internal(f32d(rows * nff)),
-            ubuf: g.internal(f32d(rows * nff)),
-            actbuf: g.internal(f32d(rows * nff)),
-            hn2: g.internal(f32d(rows * ne)),
-            layer_out: g.internal(f32d(rows * ne)),
+            e_norm: g.internal(f32_2d(rows, ne)),
+            h_norm: g.internal(f32_2d(rows, ne)),
+            concat: g.internal(f32_2d(rows, 2 * ne)),
+            resid: g.internal(f32_2d(rows, ne)),
+            hn: g.internal(f32_2d(rows, ne)),
+            qg: g.internal(f32_2d(rows, 2 * qrow)),
+            q: g.internal(f32_2d(rows, qrow)),
+            gate_a: g.internal(f32_2d(rows, qrow)),
+            k: g.internal(f32_2d(rows, kvrow)),
+            v: g.internal(f32_2d(rows, kvrow)),
+            q16: g.internal(f16_2d(rows, qrow)),
+            k16: g.internal(f16_2d(rows, kvrow)),
+            attn: g.internal(f32_2d(rows, qrow)),
+            sub: g.internal(f32_2d(rows, ne)),
+            gbuf: g.internal(f32_2d(rows, nff)),
+            ubuf: g.internal(f32_2d(rows, nff)),
+            actbuf: g.internal(f32_2d(rows, nff)),
+            hn2: g.internal(f32_2d(rows, ne)),
+            layer_out: g.internal(f32_2d(rows, ne)),
         }
     }
 }

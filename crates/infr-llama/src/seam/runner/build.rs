@@ -4,7 +4,7 @@ use super::prologue::{PrologueCtx, emit_prologue};
 use super::scratch::declare_scratch;
 use super::tail::{TailCtx, emit_hc_head, emit_lm_head};
 use super::weight_order::{DeclareCtx, Declared, Ones, declare_weights};
-use super::{DecodeHandles, f32d};
+use super::{DecodeHandles, f32_2d, f32d};
 use crate::Config;
 use crate::seam::routing::{RouteAsk, RouteHandles};
 use infr_core::backend::{Backend, Buffer};
@@ -516,7 +516,7 @@ fn declare_inputs(
     let tok_ids =
         (use_ids || hash_gather).then(|| g.input(TensorDesc::new(vec![batch], DType::I32)));
     let hidden = if use_ids && span.is_none() {
-        g.internal(f32d(batch * ne))
+        g.internal(f32_2d(batch, ne))
     } else {
         g.input(f32d(batch * ne))
     };
@@ -535,7 +535,7 @@ fn declare_inputs(
     let pl_gathered = use_ids && gpu_ple;
     let pl_tok_in = if e2b {
         Some(if pl_gathered {
-            g.internal(f32d(batch * c.n_layer * npl))
+            g.internal(f32_2d(batch, c.n_layer * npl))
         } else {
             g.input(f32d(batch * c.n_layer * npl))
         })

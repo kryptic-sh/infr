@@ -415,6 +415,15 @@ impl Dsv4Tier {
         )
         .expect("the plan of one contiguous sequence has no failure case");
         let f32d = |n: usize| TensorDesc::new(vec![n.max(1)], DType::F32);
+        let f32_2d = |rows: usize, cols: usize| {
+            let cols = cols.max(1);
+            let shape = if rows > 1 {
+                vec![rows, cols]
+            } else {
+                vec![cols]
+            };
+            TensorDesc::new(shape, DType::F32)
+        };
         let mut input_i32 = |g: &mut Graph, v: Vec<i32>| {
             let id = g.input(TensorDesc::new(vec![v.len()], DType::I32));
             step_i32.push((id, v));
@@ -455,9 +464,9 @@ impl Dsv4Tier {
                 let sw = coff * width;
                 Dsv4Scratch {
                     width: width as u32,
-                    kv: g.internal(f32d(tokens * sw)),
-                    score: g.internal(f32d(tokens * sw)),
-                    ape_rows: g.internal(f32d(tokens * sw)),
+                    kv: g.internal(f32_2d(tokens, sw)),
+                    score: g.internal(f32_2d(tokens, sw)),
+                    ape_rows: g.internal(f32_2d(tokens, sw)),
                     commit: (blocks > 0).then(|| Dsv4CommitScratch {
                         src_kv: g.internal(f32d((state_rows + tokens) * sw)),
                         src_score: g.internal(f32d((state_rows + tokens) * sw)),

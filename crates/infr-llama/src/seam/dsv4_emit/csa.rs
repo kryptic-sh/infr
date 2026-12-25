@@ -48,11 +48,20 @@ impl Dsv4IndexerScratch {
             "attention.indexer.top_k is 0: the indexer would keep no block"
         );
         let f32d = |n: usize| TensorDesc::new(vec![n.max(1)], DType::F32);
+        let f32_2d = |rows: usize, cols: usize| {
+            let cols = cols.max(1);
+            let shape = if rows > 1 {
+                vec![rows, cols]
+            } else {
+                vec![cols]
+            };
+            TensorDesc::new(shape, DType::F32)
+        };
         let nh = c.indexer_n_head;
         Self {
-            q: g.internal(f32d(tokens * nh * c.indexer_head_size)),
+            q: g.internal(f32_2d(tokens, nh * c.indexer_head_size)),
             pack: g.internal(f32d(tokens * nh * c.rope_dim)),
-            weights: g.internal(f32d(tokens * nh)),
+            weights: g.internal(f32_2d(tokens, nh)),
             top_k_idx: g.internal(TensorDesc::new(vec![tokens * top_k], DType::I32)),
             bias: g.internal(f32d(tokens * len)),
             len: len as u32,

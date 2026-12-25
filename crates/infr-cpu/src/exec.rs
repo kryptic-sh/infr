@@ -16,6 +16,7 @@ mod attention;
 mod bindings;
 use bindings::bound;
 mod data_movement;
+mod fusion;
 mod key_reduction;
 mod kv_write;
 mod linear;
@@ -26,6 +27,9 @@ mod recurrent;
 mod sample;
 
 pub use attention::ATTN_QUERY_BLOCK;
+pub use fusion::CpuPlan;
+pub use fusion::add_ordered;
+pub use fusion::plan_cpu_fusions;
 pub use linear::blk32_batch;
 #[cfg(target_arch = "x86_64")]
 pub use linear::q8_0_decodes_once;
@@ -43,13 +47,15 @@ impl CpuBackend {
         plan: &dyn Plan,
         bindings: &Bindings,
     ) -> Result<()> {
-        let g = &plan
-            .as_any()
-            .downcast_ref::<GraphPlan>()
-            .ok_or_else(|| {
-                infr_core::error::Error::backend("cpu backend: plan is not a GraphPlan")
-            })?
-            .graph;
+        let (g, plan_fusion) = if let Some(cp) = plan.as_any().downcast_ref::<CpuPlan>() {
+            (&cp.graph, Some(&cp.fusion))
+        } else if let Some(gp) = plan.as_any().downcast_ref::<GraphPlan>() {
+            (&gp.graph, None)
+        } else {
+            return Err(infr_core::error::Error::backend(
+                "cpu backend: plan is not a CpuPlan or GraphPlan",
+            ));
+        };
         // The interpreter never replays, and a graph built for replay is wrong when walked: every
         // execute would decode at the baked position (see `Graph::replay_only`).
         if g.replay_only {
@@ -188,7 +194,21 @@ impl CpuBackend {
             };
             crate::op_probe::active().map(|p| (p, at))
         });
+        // Bypass fusion whenever disabled by config or when an observation hook (`emulation`,
+        // `op_hash`, `op_probe`, `linear_tap`) expects the unfused IR graph 1:1.
+        let use_fusion = self.cfg.kernels.cpu.fuse
+            && emu.is_none()
+            && hash_tap.is_none()
+            && probe.is_none()
+            && !linear_tap::active();
+        let fusion = use_fusion.then_some(plan_fusion).flatten();
+        // Per-tensor quantized activation caches, invalidated whenever a tensor is written.
+        let mut q8_cache: Vec<Option<(usize, Vec<Q8>)>> = vec![None; g.tensors.len()];
+        let mut q8_32_cache: Vec<Option<(usize, Vec<Q8x32>)>> = vec![None; g.tensors.len()];
         for (op_idx, op) in g.ops.iter().enumerate() {
+            if fusion.is_some_and(|f| f.skip.contains(&op_idx)) {
+                continue;
+            }
             if let Some((p, at)) = &probe {
                 if let Some(prev) = op_idx.checked_sub(1) {
                     p.borrow_mut().after(at(prev), g, &mut vals);
@@ -201,13 +221,28 @@ impl CpuBackend {
                 }
                 tap.record(g, op_idx, op, false, |id| tap_hash(&vals, id));
             }
-            // Make every PAGED weight this op reads resident, and hold it resident for the op's
-            // whole body. It is here and not inside `CpuBuffer::read` because that returns a view,
-            // not a `Result`: a failure to page a weight in has to surface before it. The guards
-            // drop at the end of the iteration.
+            let absorbed_op = fusion.and_then(|f| {
+                if let Some(&norm_idx) = f.add_rms_norm.get(&op_idx) {
+                    Some(&g.ops[norm_idx])
+                } else if f.linear_add.contains_key(&op_idx)
+                    || f.moe_add.contains_key(&op_idx)
+                    || f.rms_norm_add.contains_key(&op_idx)
+                {
+                    g.ops.get(op_idx + 1)
+                } else {
+                    None
+                }
+            });
+            // Make every PAGED weight this op (and any absorbed op) reads resident, and hold it
+            // resident for the op's whole body. It is here and not inside `CpuBuffer::read`
+            // because that returns a view, not a `Result`: a failure to page a weight in has to
+            // surface before it. The guards drop at the end of the iteration.
             // Empty (and free) for a model with no paged weights, which is every model until
             // `paging.dram` is set.
             let _pins = self.pin_op_weights(op, g, bindings)?;
+            let _pins_absorbed = absorbed_op
+                .map(|a| self.pin_op_weights(a, g, bindings))
+                .transpose()?;
             let __t0 = if prof_ops {
                 Some(std::time::Instant::now())
             } else {
@@ -219,6 +254,9 @@ impl CpuBackend {
                 vals: &mut vals,
                 rc: &mut rc,
                 kept_experts: &mut kept_experts,
+                q8_cache: &mut q8_cache,
+                q8_32_cache: &mut q8_32_cache,
+                fusion,
                 dots,
                 emu,
                 op_idx,
@@ -227,7 +265,18 @@ impl CpuBackend {
                 moe_counts,
                 moe_counts_dump,
             };
-            self.exec_op::<CAPPED>(cx, op)?;
+            let preserved_quant = self.exec_op::<CAPPED>(cx, op)?;
+            for out in op
+                .io()
+                .1
+                .into_iter()
+                .chain(absorbed_op.into_iter().flat_map(|a| a.io().1))
+            {
+                if Some(out) != preserved_quant {
+                    q8_cache[out.0 as usize] = None;
+                    q8_32_cache[out.0 as usize] = None;
+                }
+            }
             if let Some(t0) = __t0 {
                 let e = op_times
                     .entry(infr_core::prof::op_label(op, g))
@@ -302,6 +351,12 @@ struct ExecCtx<'a> {
     /// `WeightReuse::Done`: the experts each paged bank keeps out of the demotion, by the bank
     /// buffer's uid ([`paged::done_keep`]).
     kept_experts: &'a mut HashMap<u64, Vec<usize>>,
+    /// Per-tensor cached 256-superblock `Q8` activations, `(in_f, rows)`.
+    q8_cache: &'a mut Vec<Option<(usize, Vec<Q8>)>>,
+    /// Per-tensor cached 32-block `Q8x32` activations, `(in_f, rows)`.
+    q8_32_cache: &'a mut Vec<Option<(usize, Vec<Q8x32>)>>,
+    /// Active CPU fusion plan for this execution, or `None` when fusion is bypassed.
+    fusion: Option<&'a fusion::CpuFusionPlan>,
     dots: Dots,
     emu: Option<EmuForward<'a>>,
     op_idx: usize,
@@ -440,12 +495,19 @@ impl CpuBackend {
         move |m: String| self.refuse(format!("cpu backend: emulation: op {op_idx}: {m}"))
     }
 
-    /// Run ONE graph op over `cx`.
-    fn exec_op<const CAPPED: bool>(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+    /// Run ONE graph op over `cx`. Returns `Some(dst)` when the op populated `q8_cache[dst]` /
+    /// `q8_32_cache[dst]` directly via fused quantization so the caller preserves that entry.
+    fn exec_op<const CAPPED: bool>(&self, cx: ExecCtx<'_>, op: &Op) -> Result<Option<TensorId>> {
         match op {
-            Op::GatedAct { .. } => self.op_gated_act(cx, op)?,
-            Op::GatedActFused { .. } => self.op_gated_act_fused(cx, op)?,
-            Op::Add { .. } => self.op_add(cx, op)?,
+            Op::GatedAct { .. } => return self.op_gated_act(cx, op),
+            Op::GatedActFused { .. } => return self.op_gated_act_fused(cx, op),
+            Op::Add { .. } => {
+                if let Some(&norm_idx) = cx.fusion.and_then(|f| f.add_rms_norm.get(&cx.op_idx)) {
+                    let norm_op = &cx.g.ops[norm_idx];
+                    return self.op_add_rms_norm(cx, op, norm_op);
+                }
+                self.op_add(cx, op)?;
+            }
             Op::AddBias { .. } => self.op_add_bias(cx, op)?,
             Op::Scale { .. } => self.op_scale(cx, op)?,
             Op::MulVec { .. } => self.op_mul_vec(cx, op)?,
@@ -455,7 +517,13 @@ impl CpuBackend {
             Op::GatherI32 { .. } => self.op_gather_i32(cx, op)?,
             Op::Copy { .. } => self.op_copy(cx, op)?,
             Op::CopyStrided { .. } => self.op_copy_strided(cx, op)?,
-            Op::RmsNorm { .. } => self.op_rms_norm(cx, op)?,
+            Op::RmsNorm { .. } => {
+                if let Some(&fused_add) = cx.fusion.and_then(|f| f.rms_norm_add.get(&cx.op_idx)) {
+                    self.op_fused_rms_norm_add(cx, op, fused_add)?;
+                } else {
+                    return self.op_rms_norm(cx, op);
+                }
+            }
             Op::RmsNormAdd { .. } => self.op_rms_norm_add(cx, op)?,
             Op::LayerNorm { .. } => self.op_layer_norm(cx, op)?,
             Op::Softmax { .. } => self.op_softmax(cx, op)?,
@@ -487,7 +555,7 @@ impl CpuBackend {
             Op::TopkMask { .. } => self.op_topk_mask(cx, op)?,
             Op::CompressPool { .. } => self.op_compress_pool(cx, op)?,
         }
-        Ok(())
+        Ok(None)
     }
 }
 

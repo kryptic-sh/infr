@@ -10,7 +10,7 @@ pub use gemm::{
 };
 use infr_core::decode_spec::block_layout;
 use infr_core::tensor::DType;
-pub use routing::{router_logits, router_probs, selection_scores, top_experts};
+pub use routing::{router_logits_cached, router_probs, selection_scores, top_experts};
 
 /// Activation batch for [`expert_gemm_range`] — the representation the weight dtype dictates
 /// (see [`expert_acts_kind`]). The staged `Op::MoeFfn` pipeline builds these ONCE per stage

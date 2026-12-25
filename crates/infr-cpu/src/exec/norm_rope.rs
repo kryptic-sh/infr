@@ -71,12 +71,17 @@ pub fn hyper_sinkhorn(m: &mut [f32], hc: usize, eps: f32, n_iter: u32) {
 }
 
 impl CpuBackend {
-    pub(super) fn op_rms_norm(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+    pub(super) fn op_rms_norm(&self, cx: ExecCtx<'_>, op: &Op) -> Result<Option<TensorId>> {
         let ExecCtx {
             g,
             bindings,
             vals,
             rc,
+            q8_cache,
+            q8_32_cache,
+            fusion,
+            op_idx,
+            reference,
             ..
         } = cx;
         let weight = self.weight_reader(g, bindings);
@@ -94,18 +99,262 @@ impl CpuBackend {
         let (rows, dim) = (rows as usize, dim as usize);
         let xs = &vals[x.0 as usize];
         let ws = weight(w)?;
-        // Rows are independent (no cross-row reduction) — spin-pool over rows, so the pool's
-        // size changes no bit.
-        let mut out = rc.for_overwrite(rows * dim);
-        self.pool().for_chunks_mut(&mut out, dim, 4, &|r, orow| {
+        let compute_row = |r: usize, orow: &mut [f32]| {
             let xrow = &xs[r * dim..r * dim + dim];
             let ss: f32 = (0..dim).map(|i| xrow[i] * xrow[i]).sum::<f32>() / dim as f32;
             let s = 1.0 / (ss + eps).sqrt();
             for i in 0..dim {
                 orow[i] = xrow[i] * s * ws[i];
             }
-        });
+        };
+        if !reference && let Some(&emit) = fusion.and_then(|f| f.quant_emit.get(&op_idx)) {
+            let mut out = (!emit.quant_only).then(|| rc.for_overwrite(rows * dim));
+            fusion::run_with_quant_emit(
+                self.pool(),
+                rows,
+                dim,
+                emit,
+                out.as_deref_mut(),
+                &mut q8_cache[dst.0 as usize],
+                &mut q8_32_cache[dst.0 as usize],
+                &compute_row,
+            );
+            if let Some(out) = out {
+                rc.set(vals, dst.0 as usize, out);
+            }
+            return Ok(Some(dst));
+        }
+        // Rows are independent (no cross-row reduction) — spin-pool over rows, so the pool's
+        // size changes no bit.
+        let mut out = rc.for_overwrite(rows * dim);
+        self.pool().for_chunks_mut(&mut out, dim, 4, &compute_row);
         rc.set(vals, dst.0 as usize, out);
+        Ok(None)
+    }
+
+    /// Fused `Add(a, b -> add_dst) + RmsNorm(add_dst, w -> norm_dst)` (optionally chained with
+    /// `QuantEmit` on `norm_dst`): one row pass computes `h = a + b`, stores `add_dst` in place
+    /// when safe, accumulates `ss_sum += h * h` in ascending `0..dim` order, and writes
+    /// `h * s * ws[i]` (quantizing in L1 if fused).
+    pub(super) fn op_add_rms_norm(
+        &self,
+        cx: ExecCtx<'_>,
+        add_op: &Op,
+        norm_op: &Op,
+    ) -> Result<Option<TensorId>> {
+        let ExecCtx {
+            g,
+            bindings,
+            vals,
+            rc,
+            q8_cache,
+            q8_32_cache,
+            fusion,
+            op_idx,
+            reference,
+            ..
+        } = cx;
+        let weight = self.weight_reader(g, bindings);
+        let Op::Add {
+            a,
+            b,
+            dst: add_dst,
+            n,
+        } = *add_op
+        else {
+            unreachable!("`op_add_rms_norm` expects `Op::Add`")
+        };
+        let Op::RmsNorm {
+            weight: w,
+            dst: norm_dst,
+            rows,
+            dim,
+            eps,
+            ..
+        } = *norm_op
+        else {
+            unreachable!("`op_add_rms_norm` expects `Op::RmsNorm`")
+        };
+        let (n, rows, dim) = (n as usize, rows as usize, dim as usize);
+        let ws = weight(w)?;
+        let emit = (!reference)
+            .then(|| fusion.and_then(|f| f.quant_emit.get(&op_idx).copied()))
+            .flatten();
+
+        // Dispatch on aliasing so no `&[f32]` and `&mut [f32]` slices ever overlap.
+        let mut norm_owned = emit
+            .is_none_or(|e| !e.quant_only)
+            .then(|| rc.for_overwrite(rows * dim));
+
+        enum AddSrc<'a> {
+            InPlaceBoth,
+            InPlaceA(&'a [f32]),
+            InPlaceB(&'a [f32]),
+            OutOfPlace(&'a [f32], &'a [f32]),
+        }
+
+        let in_place = (add_dst == a || add_dst == b) && vals[add_dst.0 as usize].len() == n;
+        let mut add_owned = (!in_place).then(|| rc.for_overwrite(n));
+        let (src, add_buf): (AddSrc<'_>, &mut [f32]) = if in_place {
+            if add_dst == a && add_dst == b {
+                (AddSrc::InPlaceBoth, &mut vals[add_dst.0 as usize][..n])
+            } else if add_dst == a {
+                let (bv, av) = borrow_two_mut(vals, b.0 as usize, add_dst.0 as usize);
+                (AddSrc::InPlaceA(&bv[..n]), &mut av[..n])
+            } else {
+                let (av, bv) = borrow_two_mut(vals, a.0 as usize, add_dst.0 as usize);
+                (AddSrc::InPlaceB(&av[..n]), &mut bv[..n])
+            }
+        } else {
+            let av = &vals[a.0 as usize][..n];
+            let bv = &vals[b.0 as usize][..n];
+            let dst_buf = add_owned
+                .as_mut()
+                .expect("out-of-place allocates add_owned");
+            (AddSrc::OutOfPlace(av, bv), &mut dst_buf[..n])
+        };
+
+        let add_ptr = pool::SendPtr::new(add_buf.as_mut_ptr());
+        let compute_row = |r: usize, nrow: &mut [f32]| {
+            let base = r * dim;
+            // SAFETY: each row `r in 0..rows` owns its disjoint `[base..base + dim]` slice of
+            // `add_buf` (length `n = rows * dim`), and `src` borrows only buffers disjoint from
+            // `add_buf`.
+            let out_row = unsafe { std::slice::from_raw_parts_mut(add_ptr.get().add(base), dim) };
+            let mut ss_sum = 0.0f32;
+            match src {
+                AddSrc::InPlaceBoth => {
+                    for slot in out_row.iter_mut() {
+                        let h = *slot + *slot;
+                        *slot = h;
+                        ss_sum += h * h;
+                    }
+                }
+                AddSrc::InPlaceA(bv) => {
+                    let brow = &bv[base..base + dim];
+                    for i in 0..dim {
+                        let h = out_row[i] + brow[i];
+                        out_row[i] = h;
+                        ss_sum += h * h;
+                    }
+                }
+                AddSrc::InPlaceB(av) => {
+                    let arow = &av[base..base + dim];
+                    for i in 0..dim {
+                        let h = arow[i] + out_row[i];
+                        out_row[i] = h;
+                        ss_sum += h * h;
+                    }
+                }
+                AddSrc::OutOfPlace(av, bv) => {
+                    let arow = &av[base..base + dim];
+                    let brow = &bv[base..base + dim];
+                    for i in 0..dim {
+                        let h = arow[i] + brow[i];
+                        out_row[i] = h;
+                        ss_sum += h * h;
+                    }
+                }
+            }
+            let ss = ss_sum / dim as f32;
+            let s = 1.0 / (ss + eps).sqrt();
+            for i in 0..dim {
+                nrow[i] = out_row[i] * s * ws[i];
+            }
+        };
+
+        let preserved = if let Some(emit) = emit {
+            fusion::run_with_quant_emit(
+                self.pool(),
+                rows,
+                dim,
+                emit,
+                norm_owned.as_deref_mut(),
+                &mut q8_cache[norm_dst.0 as usize],
+                &mut q8_32_cache[norm_dst.0 as usize],
+                &compute_row,
+            );
+            Some(norm_dst)
+        } else {
+            let norm_out = norm_owned
+                .as_mut()
+                .expect("unquantized Add+RmsNorm allocates norm_out");
+            self.pool().for_chunks_mut(norm_out, dim, 4, &compute_row);
+            None
+        };
+
+        if let Some(add_out) = add_owned {
+            rc.set(vals, add_dst.0 as usize, add_out);
+        }
+        if let Some(norm_out) = norm_owned {
+            rc.set(vals, norm_dst.0 as usize, norm_out);
+        }
+        Ok(preserved)
+    }
+
+    /// Fused `RmsNorm(x, w -> sub) + Add(residual, sub -> add_dst)` when `sub` is `Internal` and
+    /// dead after `Add`: mutates `vals[add_dst]` in place when `add_dst == residual && add_dst != x`,
+    /// preserving the exact operand order (`dst_is_a`).
+    pub(super) fn op_fused_rms_norm_add(
+        &self,
+        cx: ExecCtx<'_>,
+        norm_op: &Op,
+        fused_add: fusion::FusedAdd,
+    ) -> Result<()> {
+        let ExecCtx {
+            g,
+            bindings,
+            vals,
+            rc,
+            ..
+        } = cx;
+        let weight = self.weight_reader(g, bindings);
+        let Op::RmsNorm {
+            x,
+            weight: w,
+            rows,
+            dim,
+            eps,
+            ..
+        } = *norm_op
+        else {
+            unreachable!("`op_fused_rms_norm_add` expects `Op::RmsNorm`")
+        };
+        let (rows, dim) = (rows as usize, dim as usize);
+        let n = rows * dim;
+        let ws = weight(w)?;
+        let fusion::FusedAdd {
+            residual,
+            dst: add_dst,
+            dst_is_a,
+        } = fused_add;
+        if add_dst == residual && add_dst != x && vals[add_dst.0 as usize].len() == n {
+            let (xs, dvals) = borrow_two_mut(vals, x.0 as usize, add_dst.0 as usize);
+            self.pool().for_chunks_mut(dvals, dim, 4, &|r, drow| {
+                let xrow = &xs[r * dim..r * dim + dim];
+                let ss: f32 = (0..dim).map(|i| xrow[i] * xrow[i]).sum::<f32>() / dim as f32;
+                let s = 1.0 / (ss + eps).sqrt();
+                for i in 0..dim {
+                    let normed = xrow[i] * s * ws[i];
+                    drow[i] = fusion::add_ordered(normed, drow[i], dst_is_a);
+                }
+            });
+        } else {
+            let xs = &vals[x.0 as usize];
+            let rs = &vals[residual.0 as usize];
+            let mut out = rc.for_overwrite(n);
+            self.pool().for_chunks_mut(&mut out, dim, 4, &|r, orow| {
+                let xrow = &xs[r * dim..r * dim + dim];
+                let rrow = &rs[r * dim..r * dim + dim];
+                let ss: f32 = (0..dim).map(|i| xrow[i] * xrow[i]).sum::<f32>() / dim as f32;
+                let s = 1.0 / (ss + eps).sqrt();
+                for i in 0..dim {
+                    let normed = xrow[i] * s * ws[i];
+                    orow[i] = fusion::add_ordered(normed, rrow[i], dst_is_a);
+                }
+            });
+            rc.set(vals, add_dst.0 as usize, out);
+        }
         Ok(())
     }
 

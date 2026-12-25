@@ -210,6 +210,9 @@ cfg_struct! {
         max_spins: u32 = 32768,
         /// `INFR_CPU_SPINPOOL`: run jobs on the spin pool; off, they go through rayon.
         spinpool: bool = true,
+        /// `INFR_CPU_FUSE`: enable strictly bit-identical CPU op fusion (activation quantization
+        /// caching and norm/activation/linear/residual fusions). Off, every op runs standalone.
+        fuse: bool = true,
         /// `INFR_CPU_REPACK_MIB`: repack-cache byte budget, in MiB.
         repack_mib: usize = 4096,
         /// `INFR_CPU_PREFILL_ROWS`: weight rows one prefill `Op::Linear` task holds while its

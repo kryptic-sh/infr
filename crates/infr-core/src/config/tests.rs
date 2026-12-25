@@ -82,6 +82,7 @@ fn default_config_matches_documented_defaults() {
     // cpu, serve.
     assert_eq!(d.kernels.cpu.max_spins, 1 << 15);
     assert!(d.kernels.cpu.spinpool);
+    assert!(d.kernels.cpu.fuse);
     assert_eq!(d.kernels.cpu.repack_mib, 4096);
     assert!(!d.kernels.cpu.reference);
     // RM: the Metal `MTLBinaryArchive` pipeline cache is ON by default, for the same reason — a

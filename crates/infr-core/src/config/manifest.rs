@@ -203,6 +203,7 @@ knobs! {
     // ── kernels.cpu ──────────────────────────────────────────────────────────
     "INFR_CPU_MAX_SPINS"           => "kernels.cpu.max_spins",           Int,    Error, "4096";
     "INFR_CPU_SPINPOOL"            => "kernels.cpu.spinpool",            Switch, Error, "1";
+    "INFR_CPU_FUSE"                => "kernels.cpu.fuse",                Switch, Error, "1";
     "INFR_CPU_REPACK_MIB"          => "kernels.cpu.repack_mib",          Int,    Error, "1024";
     "INFR_CPU_PREFILL_ROWS"        => "kernels.cpu.prefill_rows",        Int,    Error, "64";
     "INFR_CPU_PREFILL_TOKENS"      => "kernels.cpu.prefill_tokens",      Int,    Error, "32";

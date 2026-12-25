@@ -37,6 +37,10 @@ pub struct LinearAddCfg<'a> {
     /// `false` disables this pass entirely — the backend's escape hatch, taken off ITS config
     /// (Vulkan `kernels.vulkan.fuse_add` / `INFR_FUSE_ADD`). A backend with no hatch passes `true`.
     pub enabled: bool,
+    /// Fuse prefill (`m > 1`) `Linear → Add` pairs as well as decode (`m == 1`). GPU backends
+    /// keep this `false` (their fused residual kernels are decode-only); the CPU backend sets it
+    /// `true`.
+    pub allow_prefill: bool,
 }
 
 /// Which peephole rewrites a backend wants planned, and the per-pattern predicates/hatches.
@@ -54,6 +58,10 @@ pub struct FusionCfg<'a> {
 pub struct FusionPlan {
     /// `Linear` op idx → (residual operand, final `Add` dst). The absorbed `Add` is at `idx + 1`.
     pub linear_add: HashMap<usize, (TensorId, TensorId)>,
+    /// `Linear` op indices in [`Self::linear_add`] whose absorbed `Add` had the `Linear`'s `dst`
+    /// as operand `a` (`linear_out + residual`); absent means operand `b` (`residual + linear_out`).
+    /// Preserving operand order keeps IEEE-754 addition bit-identical even for NaNs.
+    pub linear_add_dst_is_a: HashSet<usize>,
     /// `Rope`/`QkNormRope` op idx → (KV cache tensor, write row). The absorbed `WriteKv` is at
     /// `idx + 1`.
     pub kv_write: HashMap<usize, (TensorId, usize)>,
@@ -76,14 +84,15 @@ pub fn plan_fusions(graph: &Graph, cfg: &FusionCfg) -> FusionPlan {
     plan
 }
 
-/// `Linear(m==1, Internal dst, covered weight) → Add(residual)`: fold the following residual `Add`
-/// into the GEMV epilogue. Only the IMMEDIATELY following op fuses (the seam emits the pair
-/// adjacent for non-gemma models; gemma's sandwich norm sits between and correctly blocks it).
+/// `Linear(m >= 1, Internal dst, covered weight) → Add(residual)`: fold the following residual
+/// `Add` into the matmul epilogue (`m == 1` only unless `cfg.allow_prefill`). Only the IMMEDIATELY
+/// following op fuses (the seam emits the pair adjacent for non-gemma models; gemma's sandwich
+/// norm sits between and correctly blocks it).
 fn plan_linear_add(graph: &Graph, cfg: &LinearAddCfg, plan: &mut FusionPlan) {
     for (i, op) in graph.ops.iter().enumerate() {
         let Op::Linear {
             dst,
-            m: 1,
+            m,
             weight,
             out_f,
             ..
@@ -91,6 +100,9 @@ fn plan_linear_add(graph: &Graph, cfg: &LinearAddCfg, plan: &mut FusionPlan) {
         else {
             continue;
         };
+        if *m == 0 || (*m != 1 && !cfg.allow_prefill) {
+            continue;
+        }
         if !matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal) {
             continue;
         }
@@ -106,13 +118,13 @@ fn plan_linear_add(graph: &Graph, cfg: &LinearAddCfg, plan: &mut FusionPlan) {
         else {
             continue;
         };
-        if *n != *out_f {
+        if (*m as usize).checked_mul(*out_f as usize) != Some(*n as usize) {
             continue;
         }
-        let residual = if b == dst && a != dst {
-            *a
+        let (residual, dst_is_a) = if b == dst && a != dst {
+            (*a, false)
         } else if a == dst && b != dst {
-            *b
+            (*b, true)
         } else {
             continue;
         };
@@ -123,6 +135,9 @@ fn plan_linear_add(graph: &Graph, cfg: &LinearAddCfg, plan: &mut FusionPlan) {
             continue;
         }
         plan.linear_add.insert(i, (residual, *add_dst));
+        if dst_is_a {
+            plan.linear_add_dst_is_a.insert(i);
+        }
         plan.skip.insert(i + 1);
     }
 }
@@ -239,6 +254,7 @@ mod tests {
                     linear_add: Some(LinearAddCfg {
                         weight_ok: all,
                         enabled,
+                        allow_prefill: false,
                     }),
                     kv_write: false,
                 },
@@ -269,5 +285,59 @@ mod tests {
         let off = plan_with(false);
         assert!(off.linear_add.is_empty());
         assert!(off.skip.is_empty());
+    }
+
+    #[test]
+    fn linear_add_prefill_and_operand_order_are_tracked() {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![4, 8], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![6, 8], DType::F16));
+        let dst = g.internal(TensorDesc::new(vec![4, 6], DType::F32));
+        let res = g.input(TensorDesc::new(vec![4, 6], DType::F32));
+        let out = g.output(TensorDesc::new(vec![4, 6], DType::F32));
+        g.push(Op::Linear {
+            x,
+            weight: w,
+            dst,
+            m: 4,
+            in_f: 8,
+            out_f: 6,
+            w_off: 0,
+        });
+        g.push(Op::Add {
+            a: res,
+            b: dst,
+            dst: out,
+            n: 24,
+        });
+        let all: &dyn Fn(DType) -> bool = &|_| true;
+
+        let no_prefill = plan_fusions(
+            &g,
+            &FusionCfg {
+                linear_add: Some(LinearAddCfg {
+                    weight_ok: all,
+                    enabled: true,
+                    allow_prefill: false,
+                }),
+                kv_write: false,
+            },
+        );
+        assert!(no_prefill.linear_add.is_empty());
+
+        let with_prefill = plan_fusions(
+            &g,
+            &FusionCfg {
+                linear_add: Some(LinearAddCfg {
+                    weight_ok: all,
+                    enabled: true,
+                    allow_prefill: true,
+                }),
+                kv_write: false,
+            },
+        );
+        assert_eq!(with_prefill.linear_add.get(&0), Some(&(res, out)));
+        assert!(!with_prefill.linear_add_dst_is_a.contains(&0));
+        assert!(with_prefill.skip.contains(&1));
     }
 }

@@ -1,6 +1,7 @@
 # 51 — CPU kernel speed and format coverage (Bonsai, AVX-512/VNNI, aarch64 NEON)
 
-**Status:** not started (2026-12-25)
+**Status:** in progress (2026-12-25) — S1, S2, S3 done; S5 implemented
+(benchmarks owed); S4, S6–S8 open
 
 ## Goal
 
@@ -17,20 +18,20 @@ or precision changes float rounding, and records before/after benchmarks in
 
 ## Gap matrix and dependencies
 
-| Area                       | Open gap                                                                             | Ordering / gate                                  | Slice |
-| -------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------ | ----- |
-| Bonsai `Q2_0` unpack       | `q2_0_expand_codes` allocates 2 `Vec`s per weight row per call (0.36× decode)        | Queued after `bonsai-fork-parity`; bit-identical | S1    |
-| `avxvnni` + Bonsai formats | No 256-bit `avxvnni` tier; `TQ2_0`/`TQ1_0`/`PTQ1_0`/`Q1_0`/`PQ1_0` have no SIMD tier | Depends on S1; cross-block accum tolerance-gated | S2    |
-| `IQ4_XS` AVX-512 VNNI      | `kernels/iq4xs.rs` stops at AVX-512BW                                                | Independent; verifiable on 9950X3D               | S3    |
-| AVX-512-FP16 & BF16 dots   | `f16`/`bf16` weights widen to `f32` today                                            | Independent; tolerance-gated                     | S4    |
-| Wider CPU op fusion        | Only `GatedActFused` and `RmsNormAdd` fused; norm-into-linear / residual chains open | Independent; bit-identical                       | S5    |
-| aarch64 prefill + `Q4_K`   | Prefill gain only 1.9× vs 8.5× decode; `Q4_K` 2-/8-row tiles run row-by-row          | Profile aarch64 prefill first                    | S6    |
-| aarch64 NEON format wave   | Only `Q4_K`, `Q6_K`, `Q8_0` have `dotprod` kernels; quiet-Mac checks owed            | Follows S6; quiet Mac needed for host checks     | S7    |
-| aarch64 `i8mm` tier        | `vmmlaq_s32` still unstable in Rust `stdarch`                                        | Blocked on Rust toolchain stabilization          | S8    |
+| Area                       | Open gap                                                                             | Ordering / gate                                       | Slice |
+| -------------------------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------- | ----- |
+| Bonsai `Q2_0` unpack       | `q2_0_expand_codes` allocates 2 `Vec`s per weight row per call (0.36× decode)        | Done (`1705b41a9`); bit-identical                     | S1    |
+| `avxvnni` + Bonsai formats | No 256-bit `avxvnni` tier; `TQ2_0`/`TQ1_0`/`PTQ1_0`/`Q1_0`/`PQ1_0` have no SIMD tier | Done (`7092ebc89`); bit-identical                     | S2    |
+| `IQ4_XS` AVX-512 VNNI      | `kernels/iq4xs.rs` stops at AVX-512BW                                                | Done (`133fdf18f`); bit-identical                     | S3    |
+| AVX-512-FP16 & BF16 dots   | `f16`/`bf16` weights widen to `f32` today                                            | Independent; tolerance-gated                          | S4    |
+| Wider CPU op fusion        | Only `GatedActFused` and `RmsNormAdd` fused; norm-into-linear / residual chains open | Implemented; bit-identical; before/after benches owed | S5    |
+| aarch64 prefill + `Q4_K`   | Prefill gain only 1.9× vs 8.5× decode; `Q4_K` 2-/8-row tiles run row-by-row          | Profile aarch64 prefill first                         | S6    |
+| aarch64 NEON format wave   | Only `Q4_K`, `Q6_K`, `Q8_0` have `dotprod` kernels; quiet-Mac checks owed            | Follows S6; quiet Mac needed for host checks          | S7    |
+| aarch64 `i8mm` tier        | `vmmlaq_s32` still unstable in Rust `stdarch`                                        | Blocked on Rust toolchain stabilization               | S8    |
 
 ## Ordered slices
 
-### S1 — Bonsai `Q2_0` zero-alloc register unpack
+### S1 — Bonsai `Q2_0` zero-alloc register unpack (done `1705b41a9`)
 
 Eliminate the per-row heap allocations in `q2_0_expand_codes` so every decoded
 token no longer allocates two `Vec`s per weight row, closing the 0.36× decode
@@ -48,7 +49,7 @@ gap on Ternary-Bonsai-1.7B `Q2_0` toward ≥1.0× of the Bonsai llama.cpp fork.
     decode (up from 0.36×) and update `docs/perf/cpu.md`.
 - **Tracks:** [`bonsai-cpu-speed`](../backlog/bonsai-cpu-speed.md).
 
-### S2 — 256-bit `avxvnni` tier & remaining Bonsai formats
+### S2 — 256-bit `avxvnni` tier & remaining Bonsai formats (done `7092ebc89`)
 
 Add a 256-bit `avxvnni` (`vpdpbusd`) dispatch tier for Intel 12th–14th gen CPUs
 without AVX-512, bring the remaining five Bonsai formats onto AVX2 and AVX-VNNI,
@@ -68,7 +69,7 @@ and evaluate cross-block vector accumulators.
     `docs/perf/cpu.md`.
 - **Tracks:** [`bonsai-cpu-speed`](../backlog/bonsai-cpu-speed.md).
 
-### S3 — `IQ4_XS` AVX-512 VNNI tier
+### S3 — `IQ4_XS` AVX-512 VNNI tier (done `133fdf18f`)
 
 Extend `IQ4_XS` past AVX-512BW with an AVX-512 VNNI dot-product tier.
 
@@ -95,7 +96,7 @@ throughput on unquantized layers and models.
   - Prefill A/B benchmark recorded in `docs/perf/cpu.md`.
 - **Tracks:** [`cpu-kernel-gaps`](../backlog/cpu-kernel-gaps.md).
 
-### S5 — Wider CPU op fusion
+### S5 — Wider CPU op fusion (implemented; benchmarks owed)
 
 Fuse norm-into-linear and residual chains beyond `GatedActFused` and
 `RmsNormAdd` so intermediate activations stay in cache instead of round-tripping

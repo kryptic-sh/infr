@@ -47,6 +47,7 @@ pub(crate) use dequant::{
 };
 use emulation::LinearEmu;
 use exec::ATTN_QUERY_BLOCK;
+pub use exec::CpuPlan;
 pub(crate) use exec::blk32_batch;
 pub use exec::eb_sample_rows;
 pub use exec::q4k_expert_repack_available;
@@ -670,7 +671,10 @@ impl Backend for CpuBackend {
     }
 
     fn compile(&self, graph: &Graph) -> Result<Box<dyn Plan>> {
-        Ok(GraphPlan::boxed(graph))
+        Ok(Box::new(CpuPlan {
+            graph: graph.clone(),
+            fusion: exec::plan_cpu_fusions(graph),
+        }))
     }
 
     /// Runs the graph through `CpuBackend::execute_with`'s uncapped compilation unless a

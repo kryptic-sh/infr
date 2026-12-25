@@ -200,6 +200,9 @@ impl CpuBackend {
             bindings,
             vals,
             rc,
+            q8_cache,
+            q8_32_cache,
+            fusion,
             emu,
             op_idx,
             reference,
@@ -237,17 +240,93 @@ impl CpuBackend {
                      n_expert_groups ({n_expert_groups})"
             )));
         }
-        let rxs = rc.copy_of(&vals[router_x.0 as usize]);
         let rdt = g.desc(router).dtype;
-        let remu = moe_router_emu(op_idx)?;
-        let rmin_corr = remu
-            .min_corrections(rdt, ne, &rxs)
-            .map_err(min_err(op_idx))?;
-        let rxs = match remu.activations(rdt, ne, &rxs).map_err(emu_err)? {
-            Some(r) => r,
-            None => rxs,
+        let int8_ok = !reference;
+        let r_kind = expert_acts_kind(rdt, ne, int8_ok);
+        let rows = if int8_ok {
+            if let Some((ci, v)) = q8_cache[router_x.0 as usize].as_ref()
+                && *ci == ne
+            {
+                v.len()
+            } else if let Some((ci, v)) = q8_32_cache[router_x.0 as usize].as_ref()
+                && *ci == ne
+            {
+                v.len()
+            } else {
+                vals[router_x.0 as usize].len() / ne
+            }
+        } else {
+            vals[router_x.0 as usize].len() / ne
         };
-        let rows = rxs.len() / ne;
+        if int8_ok
+            && r_kind == ActsKind::Super
+            && fusion.is_some_and(|f| f.cache_q8_on_read.contains(&op_idx))
+        {
+            let hit = matches!(
+                q8_cache[router_x.0 as usize].as_ref(),
+                Some((ci, v)) if *ci == ne && v.len() == rows
+            );
+            if !hit {
+                let src = &vals[router_x.0 as usize];
+                let q8s = self
+                    .pool()
+                    .collect(rows, &|r| quantize_q8(&src[r * ne..r * ne + ne]));
+                q8_cache[router_x.0 as usize] = Some((ne, q8s));
+            }
+        }
+        if int8_ok
+            && r_kind == ActsKind::Blk32
+            && fusion.is_some_and(|f| f.cache_q8_32_on_read.contains(&op_idx))
+        {
+            let hit = matches!(
+                q8_32_cache[router_x.0 as usize].as_ref(),
+                Some((ci, v)) if *ci == ne && v.len() == rows
+            );
+            if !hit {
+                let src = &vals[router_x.0 as usize];
+                let q8s32 = self
+                    .pool()
+                    .collect(rows, &|r| quantize_q8_32(&src[r * ne..r * ne + ne]));
+                q8_32_cache[router_x.0 as usize] = Some((ne, q8s32));
+            }
+        }
+        let rx_q8 = int8_ok
+            .then(|| {
+                q8_cache[router_x.0 as usize]
+                    .as_ref()
+                    .filter(|(ci, v)| *ci == ne && v.len() == rows)
+                    .map(|(_, v)| v.as_slice())
+            })
+            .flatten();
+        let rx_q8_32 = int8_ok
+            .then(|| {
+                q8_32_cache[router_x.0 as usize]
+                    .as_ref()
+                    .filter(|(ci, v)| *ci == ne && v.len() == rows)
+                    .map(|(_, v)| v.as_slice())
+            })
+            .flatten();
+        let router_needs_raw = r_kind == ActsKind::Raw
+            || (r_kind == ActsKind::Super && rx_q8.is_none())
+            || (r_kind == ActsKind::Blk32 && rx_q8_32.is_none());
+        let rxs = if router_needs_raw || emu.is_some() {
+            rc.copy_of(&vals[router_x.0 as usize])
+        } else {
+            Vec::new()
+        };
+        let (rxs, rmin_corr) = if emu.is_some() {
+            let remu = moe_router_emu(op_idx)?;
+            let rmin_corr = remu
+                .min_corrections(rdt, ne, &rxs)
+                .map_err(min_err(op_idx))?;
+            let rxs = match remu.activations(rdt, ne, &rxs).map_err(emu_err)? {
+                Some(r) => r,
+                None => rxs,
+            };
+            (rxs, rmin_corr)
+        } else {
+            (rxs, None)
+        };
         let rbuf = bound(g, bindings, router)?;
         check_relock(
             "Op::MoeRoute",
@@ -257,16 +336,18 @@ impl CpuBackend {
         .map_err(infr_core::error::Error::backend)?;
         let logits_all = {
             let rbytes = cpu_buf(rbuf).read();
-            moe::router_logits::<CAPPED>(
+            moe::router_logits_cached::<CAPPED>(
                 self.pool(),
                 &rbytes,
                 rdt,
                 ne,
                 n_expert,
                 &rxs,
+                rx_q8,
+                rx_q8_32,
                 rmin_corr.as_deref(),
                 rows,
-                !reference,
+                int8_ok,
                 self.packed_tile(),
             )
         };

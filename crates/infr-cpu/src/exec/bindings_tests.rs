@@ -147,7 +147,7 @@ fn another_backends_plan_is_refused() {
         .execute(&Other, &Bindings::new())
         .expect_err("a foreign plan")
         .to_string();
-    says(&got, "plan is not a GraphPlan");
+    says(&got, "plan is not a CpuPlan or GraphPlan");
 }
 
 #[test]

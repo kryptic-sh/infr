@@ -4,8 +4,17 @@
 use super::*;
 
 impl CpuBackend {
-    pub(super) fn op_gated_act(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
-        let ExecCtx { vals, rc, .. } = cx;
+    pub(super) fn op_gated_act(&self, cx: ExecCtx<'_>, op: &Op) -> Result<Option<TensorId>> {
+        let ExecCtx {
+            vals,
+            rc,
+            q8_cache,
+            q8_32_cache,
+            fusion,
+            op_idx,
+            reference,
+            ..
+        } = cx;
         let Op::GatedAct {
             gate,
             up,
@@ -38,8 +47,7 @@ impl CpuBackend {
         );
         let gs = &vals[gate.0 as usize];
         let us = &vals[up.0 as usize];
-        let mut out = rc.for_overwrite(rows * nff);
-        self.pool().for_chunks_mut(&mut out, nff, 1, &|r, orow| {
+        let compute_row = |r: usize, orow: &mut [f32]| {
             let gb = if gate_block_width > 0 || gate_stride > 0 {
                 r * gate_stride
             } else {
@@ -62,13 +70,41 @@ impl CpuBackend {
                 gs[gi]
             };
             gated_act_row(act, swiglu_clamp, &mut orow[..nff], gate_at, |i| us[ub + i]);
-        });
+        };
+        if !reference && let Some(&emit) = fusion.and_then(|f| f.quant_emit.get(&op_idx)) {
+            let mut out = (!emit.quant_only).then(|| rc.for_overwrite(rows * nff));
+            fusion::run_with_quant_emit(
+                self.pool(),
+                rows,
+                nff,
+                emit,
+                out.as_deref_mut(),
+                &mut q8_cache[dst.0 as usize],
+                &mut q8_32_cache[dst.0 as usize],
+                &compute_row,
+            );
+            if let Some(out) = out {
+                rc.set(vals, dst.0 as usize, out);
+            }
+            return Ok(Some(dst));
+        }
+        let mut out = rc.for_overwrite(rows * nff);
+        self.pool().for_chunks_mut(&mut out, nff, 1, &compute_row);
         rc.set(vals, dst.0 as usize, out);
-        Ok(())
+        Ok(None)
     }
 
-    pub(super) fn op_gated_act_fused(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
-        let ExecCtx { vals, rc, .. } = cx;
+    pub(super) fn op_gated_act_fused(&self, cx: ExecCtx<'_>, op: &Op) -> Result<Option<TensorId>> {
+        let ExecCtx {
+            vals,
+            rc,
+            q8_cache,
+            q8_32_cache,
+            fusion,
+            op_idx,
+            reference,
+            ..
+        } = cx;
         let Op::GatedActFused {
             gu,
             dst,
@@ -89,8 +125,7 @@ impl CpuBackend {
         // are independent, so they fan out over the spin-pool.
         let (rows, nff) = (rows as usize, nff as usize);
         let gus = &vals[gu.0 as usize];
-        let mut out = rc.for_overwrite(rows * nff);
-        self.pool().for_chunks_mut(&mut out, nff, 1, &|r, orow| {
+        let compute_row = |r: usize, orow: &mut [f32]| {
             let gb = r * 2 * nff;
             gated_act_row(
                 act,
@@ -99,9 +134,28 @@ impl CpuBackend {
                 |i| gus[gb + i],
                 |i| gus[gb + nff + i],
             );
-        });
+        };
+        if !reference && let Some(&emit) = fusion.and_then(|f| f.quant_emit.get(&op_idx)) {
+            let mut out = (!emit.quant_only).then(|| rc.for_overwrite(rows * nff));
+            fusion::run_with_quant_emit(
+                self.pool(),
+                rows,
+                nff,
+                emit,
+                out.as_deref_mut(),
+                &mut q8_cache[dst.0 as usize],
+                &mut q8_32_cache[dst.0 as usize],
+                &compute_row,
+            );
+            if let Some(out) = out {
+                rc.set(vals, dst.0 as usize, out);
+            }
+            return Ok(Some(dst));
+        }
+        let mut out = rc.for_overwrite(rows * nff);
+        self.pool().for_chunks_mut(&mut out, nff, 1, &compute_row);
         rc.set(vals, dst.0 as usize, out);
-        Ok(())
+        Ok(None)
     }
 
     pub(super) fn op_add(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {

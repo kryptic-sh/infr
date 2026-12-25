@@ -30,6 +30,52 @@ fn add_expert_rows(
     });
 }
 
+/// Stage E with a fused residual `Op::Add`: sums each row's expert outputs into a local
+/// `0.0`-initialized `[ne]` buffer first and adds the residual once at the end of the row,
+/// preserving `(0.0 + e0 + e1 + ...) + residual` (or `residual + ...`) bit-for-bit.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pool, output slice, optional separate residual, operand order, routes, slot map, expert outputs, ne, weight_before"
+)]
+fn add_expert_rows_fused(
+    pool: &SpinPool,
+    out: &mut [f32],
+    res: Option<&[f32]>,
+    dst_is_a: bool,
+    routes: &[RouteRow],
+    slot_pair: &[Vec<usize>],
+    y_pairs: &[f32],
+    ne: usize,
+    weight_before: bool,
+) {
+    pool.for_chunks_mut(out, ne, 1, &|r, orow| {
+        let rr = &routes[r];
+        fusion::with_row_buf(ne, |acc| {
+            for (rank, &p) in slot_pair[r].iter().enumerate() {
+                debug_assert_ne!(p, usize::MAX);
+                let w_e = if weight_before { 1.0 } else { rr.w[rank] };
+                let y = &y_pairs[p * ne..p * ne + ne];
+                for (a, &yv) in acc.iter_mut().zip(y) {
+                    *a += w_e * yv;
+                }
+            }
+            match res {
+                Some(res) => {
+                    let rrow = &res[r * ne..r * ne + ne];
+                    for ((o, &a), &rv) in orow.iter_mut().zip(acc.iter()).zip(rrow.iter()) {
+                        *o = fusion::add_ordered(a, rv, dst_is_a);
+                    }
+                }
+                None => {
+                    for (o, &a) in orow.iter_mut().zip(acc.iter()) {
+                        *o = fusion::add_ordered(a, *o, dst_is_a);
+                    }
+                }
+            }
+        });
+    });
+}
+
 /// The sizes of one `Op::MoeFfn`, and what it selects experts by.
 struct FfnShape {
     ne: usize,
@@ -55,6 +101,8 @@ struct FfnBanks<'a> {
 /// What the timed stages of one `Op::MoeFfn` read besides its [`FfnStage`].
 struct StageInputs<'a> {
     xs: &'a [f32],
+    cached_q8: Option<&'a [Q8]>,
+    cached_q8_32: Option<&'a [Q8x32]>,
     rows: usize,
     banks: &'a FfnBanks<'a>,
     /// The gate bank buffer's uid and one expert's byte band in it: the repack cache's key.
@@ -263,6 +311,8 @@ impl CpuBackend {
     ) -> Result<[Vec<f32>; 3]> {
         let StageInputs {
             xs,
+            cached_q8,
+            cached_q8_32,
             rows,
             banks,
             #[cfg(target_arch = "x86_64")]
@@ -276,7 +326,7 @@ impl CpuBackend {
         // ── Stage A: gate/up activations, quantized ONCE per distinct row (a row goes to
         // several experts), then cloned per pair so each bucket owns a contiguous slice.
         let t_a = std::time::Instant::now();
-        let acts = self.gate_up_inputs(st, xs, rows)?;
+        let acts = self.gate_up_inputs(st, xs, cached_q8, cached_q8_32, rows)?;
         let t_gather = t_a.elapsed();
 
         // ── Stage B: gate_up GEMMs, o-major per bucket. Cached ilv packs (fused Q4_K
@@ -329,6 +379,9 @@ impl CpuBackend {
             vals,
             rc,
             kept_experts,
+            q8_cache,
+            q8_32_cache,
+            fusion,
             emu,
             op_idx,
             reference,
@@ -369,15 +422,6 @@ impl CpuBackend {
         };
         let FfnShape { ne, nffx, sel } = self.ffn_shape(op)?;
         let n_expert = sel.n_expert;
-        let xs = rc.copy_of(&vals[x.0 as usize]);
-        // `router_x` is usually the SAME tensor as `x` (qwen3moe); diffusion-gemma binds
-        // a differently-normalized row (see the `Op::MoeFfn` doc). Clone independently —
-        // it may legitimately be a different handle with its own row layout.
-        let rxs = rc.copy_of(&vals[router_x.0 as usize]);
-        // `x` may hold several rows (the seam's batched prefill): route + run the
-        // expert FFN independently per row — the reference semantics for the GPU
-        // adapter's GPU-routed batched form.
-        let rows = xs.len() / ne;
         let bufs = bind_ffn(g, bindings, op)?;
         // The router stays locked to the end of the op, the banks from `moe_banks` on.
         let rbytes = cpu_buf(bufs.router).read();
@@ -404,23 +448,157 @@ impl CpuBackend {
         // REFERENCE mode (`CpuBackend::reference`) forces every bank onto
         // `ActsKind::Raw`, so an oracle run has no int8-activation error anywhere.
         let int8_ok = !reference;
+        let r_kind = expert_acts_kind(rdt, ne, int8_ok);
+        let g_kind = expert_acts_kind(gdt, ne, int8_ok);
+        let u_kind = if fused_gate_up {
+            g_kind
+        } else {
+            expert_acts_kind(udt, ne, int8_ok)
+        };
+        // Determine row count without reading `vals[x]` when `x` was produced `QuantOnly`.
+        let rows = if int8_ok {
+            if let Some((ci, v)) = q8_cache[x.0 as usize].as_ref()
+                && *ci == ne
+            {
+                v.len()
+            } else if let Some((ci, v)) = q8_32_cache[x.0 as usize].as_ref()
+                && *ci == ne
+            {
+                v.len()
+            } else {
+                vals[x.0 as usize].len() / ne
+            }
+        } else {
+            vals[x.0 as usize].len() / ne
+        };
+        let pool = self.pool();
+        // Populate `q8_cache` / `q8_32_cache` on a miss when `router_x == x` shares quantization
+        // between router and gate_up, or when a sibling consumer reads the same tensor later.
+        let cache_q8_op = fusion.is_some_and(|f| f.cache_q8_on_read.contains(&op_idx));
+        let cache_q8_32_op = fusion.is_some_and(|f| f.cache_q8_32_on_read.contains(&op_idx));
+        let gu_needs_q8 = g_kind == ActsKind::Super || u_kind == ActsKind::Super;
+        let gu_needs_q8_32 = g_kind == ActsKind::Blk32 || u_kind == ActsKind::Blk32;
+        if int8_ok && r_kind == ActsKind::Super {
+            let hit = matches!(
+                q8_cache[router_x.0 as usize].as_ref(),
+                Some((ci, v)) if *ci == ne && v.len() == rows
+            );
+            if !hit && ((router_x == x && gu_needs_q8) || cache_q8_op) {
+                let src = &vals[router_x.0 as usize];
+                let q8s = pool.collect(rows, &|r| quantize_q8(&src[r * ne..r * ne + ne]));
+                q8_cache[router_x.0 as usize] = Some((ne, q8s));
+            }
+        }
+        if int8_ok && r_kind == ActsKind::Blk32 {
+            let hit = matches!(
+                q8_32_cache[router_x.0 as usize].as_ref(),
+                Some((ci, v)) if *ci == ne && v.len() == rows
+            );
+            if !hit && ((router_x == x && gu_needs_q8_32) || cache_q8_32_op) {
+                let src = &vals[router_x.0 as usize];
+                let q8s32 = pool.collect(rows, &|r| quantize_q8_32(&src[r * ne..r * ne + ne]));
+                q8_32_cache[router_x.0 as usize] = Some((ne, q8s32));
+            }
+        }
+        if int8_ok && gu_needs_q8 && cache_q8_op {
+            let hit = matches!(
+                q8_cache[x.0 as usize].as_ref(),
+                Some((ci, v)) if *ci == ne && v.len() == rows
+            );
+            if !hit {
+                let src = &vals[x.0 as usize];
+                let q8s = pool.collect(rows, &|r| quantize_q8(&src[r * ne..r * ne + ne]));
+                q8_cache[x.0 as usize] = Some((ne, q8s));
+            }
+        }
+        if int8_ok && gu_needs_q8_32 && cache_q8_32_op {
+            let hit = matches!(
+                q8_32_cache[x.0 as usize].as_ref(),
+                Some((ci, v)) if *ci == ne && v.len() == rows
+            );
+            if !hit {
+                let src = &vals[x.0 as usize];
+                let q8s32 = pool.collect(rows, &|r| quantize_q8_32(&src[r * ne..r * ne + ne]));
+                q8_32_cache[x.0 as usize] = Some((ne, q8s32));
+            }
+        }
+        let rx_q8 = int8_ok
+            .then(|| {
+                q8_cache[router_x.0 as usize]
+                    .as_ref()
+                    .filter(|(ci, v)| *ci == ne && v.len() == rows)
+                    .map(|(_, v)| v.as_slice())
+            })
+            .flatten();
+        let rx_q8_32 = int8_ok
+            .then(|| {
+                q8_32_cache[router_x.0 as usize]
+                    .as_ref()
+                    .filter(|(ci, v)| *ci == ne && v.len() == rows)
+                    .map(|(_, v)| v.as_slice())
+            })
+            .flatten();
+        let x_q8 = int8_ok
+            .then(|| {
+                q8_cache[x.0 as usize]
+                    .as_ref()
+                    .filter(|(ci, v)| *ci == ne && v.len() == rows)
+                    .map(|(_, v)| v.as_slice())
+            })
+            .flatten();
+        let x_q8_32 = int8_ok
+            .then(|| {
+                q8_32_cache[x.0 as usize]
+                    .as_ref()
+                    .filter(|(ci, v)| *ci == ne && v.len() == rows)
+                    .map(|(_, v)| v.as_slice())
+            })
+            .flatten();
+        let router_needs_raw = r_kind == ActsKind::Raw
+            || (r_kind == ActsKind::Super && rx_q8.is_none())
+            || (r_kind == ActsKind::Blk32 && rx_q8_32.is_none());
+        let x_needs_raw = g_kind == ActsKind::Raw
+            || u_kind == ActsKind::Raw
+            || (gu_needs_q8 && x_q8.is_none())
+            || (gu_needs_q8_32 && x_q8_32.is_none());
+        let xs = if x_needs_raw {
+            rc.copy_of(&vals[x.0 as usize])
+        } else {
+            Vec::new()
+        };
+        // `router_x` is usually the SAME tensor as `x` (qwen3moe); diffusion-gemma binds
+        // a differently-normalized row (see the `Op::MoeFfn` doc). Clone independently —
+        // it may legitimately be a different handle with its own row layout.
+        let rxs = if router_needs_raw {
+            rc.copy_of(&vals[router_x.0 as usize])
+        } else {
+            Vec::new()
+        };
         // The emulated reference's three parts: the router, the gate/up GEMMs and the
         // down GEMMs each take their activations as the GPU fed them.
-        let feed = self.emulate_router(emu, op_idx, rdt, ne, &rxs)?;
+        let feed = if emu.is_some() {
+            self.emulate_router(emu, op_idx, rdt, ne, &rxs)?
+        } else {
+            super::route::RouterFeed {
+                activations: None,
+                min_corr: None,
+            }
+        };
         let rxs = match feed.activations {
             Some(r) => r,
             None => rxs,
         };
-        let pool = self.pool();
         // ── Router: ONE batched matvec over every row (router_x is tiny, `[n_expert, ne]`), so
         // its weight is read once for all the rows rather than once a row.
-        let logits_all: Vec<f32> = moe::router_logits::<CAPPED>(
+        let logits_all: Vec<f32> = moe::router_logits_cached::<CAPPED>(
             pool,
             &rbytes,
             rdt,
             ne,
             n_expert,
             &rxs,
+            rx_q8,
+            rx_q8_32,
             feed.min_corr.as_deref(),
             rows,
             int8_ok,
@@ -506,6 +684,8 @@ impl CpuBackend {
 
         let inputs = StageInputs {
             xs: &xs,
+            cached_q8: x_q8,
+            cached_q8_32: x_q8_32,
             rows,
             banks: &banks,
             #[cfg(target_arch = "x86_64")]
@@ -520,17 +700,47 @@ impl CpuBackend {
 
         // ── Stage E: accumulate each row's expert contributions in rank order (the order of
         // `RouteRow::idx`): f32 addition does not associate, so the order fixes the bits.
-        let mut out = rc.zeroed(rows * ne);
-        add_expert_rows(
-            pool,
-            &mut out,
-            &routes,
-            &pairs.slot_pair,
-            &y_pairs,
-            ne,
-            weight_before,
-        );
-        rc.set(vals, dst.0 as usize, out);
+        if let Some(&fa) = fusion.and_then(|f| f.moe_add.get(&op_idx)) {
+            if fa.dst == fa.residual && vals[fa.dst.0 as usize].len() == rows * ne {
+                add_expert_rows_fused(
+                    pool,
+                    &mut vals[fa.dst.0 as usize],
+                    None,
+                    fa.dst_is_a,
+                    &routes,
+                    &pairs.slot_pair,
+                    &y_pairs,
+                    ne,
+                    weight_before,
+                );
+            } else {
+                let mut out = rc.for_overwrite(rows * ne);
+                add_expert_rows_fused(
+                    pool,
+                    &mut out,
+                    Some(&vals[fa.residual.0 as usize]),
+                    fa.dst_is_a,
+                    &routes,
+                    &pairs.slot_pair,
+                    &y_pairs,
+                    ne,
+                    weight_before,
+                );
+                rc.set(vals, fa.dst.0 as usize, out);
+            }
+        } else {
+            let mut out = rc.zeroed(rows * ne);
+            add_expert_rows(
+                pool,
+                &mut out,
+                &routes,
+                &pairs.slot_pair,
+                &y_pairs,
+                ne,
+                weight_before,
+            );
+            rc.set(vals, dst.0 as usize, out);
+        }
         for stage in [gu_all, up_all, y_pairs, xs, rxs] {
             rc.give(stage);
         }

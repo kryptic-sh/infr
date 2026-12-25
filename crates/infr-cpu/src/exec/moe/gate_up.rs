@@ -20,6 +20,8 @@ impl CpuBackend {
         &self,
         st: &FfnStage<'_>,
         xs: &[f32],
+        cached_q8: Option<&[Q8]>,
+        cached_q8_32: Option<&[Q8x32]>,
         rows: usize,
     ) -> Result<GateUpActs> {
         let &FfnStage {
@@ -46,15 +48,24 @@ impl CpuBackend {
         };
         let need = |k: ActsKind| g_kind == k || u_kind == k;
         let q8_pairs: Vec<Q8> = if need(ActsKind::Super) {
-            let q8_rows: Vec<Q8> = pool.collect(rows, &|r| quantize_q8(&xs[r * ne..r * ne + ne]));
-            pool.collect(n_pairs, &|p| q8_rows[pair_row[p]].clone())
+            if let Some(q8_rows) = cached_q8 {
+                pool.collect(n_pairs, &|p| q8_rows[pair_row[p]].clone())
+            } else {
+                let q8_rows: Vec<Q8> =
+                    pool.collect(rows, &|r| quantize_q8(&xs[r * ne..r * ne + ne]));
+                pool.collect(n_pairs, &|p| q8_rows[pair_row[p]].clone())
+            }
         } else {
             Vec::new()
         };
         let q832_pairs: Vec<Q8x32> = if need(ActsKind::Blk32) {
-            let q_rows: Vec<Q8x32> =
-                pool.collect(rows, &|r| quantize_q8_32(&xs[r * ne..r * ne + ne]));
-            pool.collect(n_pairs, &|p| q_rows[pair_row[p]].clone())
+            if let Some(q_rows) = cached_q8_32 {
+                pool.collect(n_pairs, &|p| q_rows[pair_row[p]].clone())
+            } else {
+                let q_rows: Vec<Q8x32> =
+                    pool.collect(rows, &|r| quantize_q8_32(&xs[r * ne..r * ne + ne]));
+                pool.collect(n_pairs, &|p| q_rows[pair_row[p]].clone())
+            }
         } else {
             Vec::new()
         };

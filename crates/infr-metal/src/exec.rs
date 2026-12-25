@@ -72,6 +72,7 @@ fn fusion_cfg() -> infr_core::fusion::FusionCfg<'static> {
             weight_ok: &LINEAR_ADD_WEIGHT_OK,
             // No escape hatch on this backend (Vulkan has one); always planned.
             enabled: true,
+            allow_prefill: false,
         }),
         kv_write: false,
     }

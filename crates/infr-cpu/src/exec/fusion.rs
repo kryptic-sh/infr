@@ -1,0 +1,659 @@
+//! Strictly bit-identical CPU op fusion planner and [`CpuPlan`].
+//!
+//! All fusion planning lives here in `CpuBackend::compile` so `infr-llama` graph emission and
+//! `CpuBackend::capabilities()` stay unchanged (`reference_emulating`, `op_probe`, `linear_tap`,
+//! and `op_hash` continue to see the unfused IR graph 1:1). Every planned fusion preserves the exact
+//! IEEE-754 arithmetic and summation order of unfused execution.
+
+use super::*;
+use infr_core::fusion::{FusionCfg, LinearAddCfg, plan_fusions};
+use infr_core::graph::TensorKind;
+use std::collections::{HashMap, HashSet};
+
+/// A compiled CPU execution plan: the graph plus its precomputed fusion schedule.
+pub struct CpuPlan {
+    pub(crate) graph: Graph,
+    pub(crate) fusion: CpuFusionPlan,
+}
+
+impl Plan for CpuPlan {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Residual addition absorbed into a preceding producer (`Linear`, `MoeFfn`, or `RmsNorm`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FusedAdd {
+    pub(super) residual: TensorId,
+    pub(super) dst: TensorId,
+    /// `true` when the absorbed `Add` had the producer's `dst` as operand `a` (`val + residual`);
+    /// `false` when it was operand `b` (`residual + val`). Preserving operand order keeps
+    /// IEEE-754 addition bit-identical even for NaNs.
+    pub(super) dst_is_a: bool,
+}
+
+/// Direct activation-quantization emission fused into a row-producing op (`RmsNorm`, `GatedAct`,
+/// `GatedActFused`, or `Add + RmsNorm`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct QuantEmit {
+    pub(super) need_q8: bool,
+    pub(super) need_q8_32: bool,
+    /// `true` when every consumer before overwrite or graph end reads quantized activations (`Q8`
+    /// or `Q8x32`) and none reads raw `f32`, so `vals[dst]` does not need to be written.
+    pub(super) quant_only: bool,
+}
+
+/// Planned strictly bit-identical fusions for one [`Graph`].
+#[derive(Default, Debug)]
+pub struct CpuFusionPlan {
+    /// `Linear(m >= 1)` op idx → absorbed `Add` at `idx + 1`.
+    pub(super) linear_add: HashMap<usize, FusedAdd>,
+    /// `MoeFfn` op idx → absorbed `Add` at `idx + 1`.
+    pub(super) moe_add: HashMap<usize, FusedAdd>,
+    /// `RmsNorm` op idx → absorbed `Add` at `idx + 1`.
+    pub(super) rms_norm_add: HashMap<usize, FusedAdd>,
+    /// `Add` op idx → absorbed `RmsNorm` op idx (`idx + 1`).
+    pub(super) add_rms_norm: HashMap<usize, usize>,
+    /// Producer op idx (`RmsNorm`, `GatedAct`, `GatedActFused`, or the `Add` of an `add_rms_norm`
+    /// pair) → quantized emission mode for its normalized/activated output.
+    pub(super) quant_emit: HashMap<usize, QuantEmit>,
+    /// `Linear`/`MoeFfn`/`MoeRoute` op indices that should store their quantized `Q8` rows into
+    /// `q8_cache` on a miss because a sibling consumer reads the same tensor before overwrite.
+    pub(super) cache_q8_on_read: HashSet<usize>,
+    /// Same as [`Self::cache_q8_on_read`] for `Q8x32`.
+    pub(super) cache_q8_32_on_read: HashSet<usize>,
+    /// Op indices absorbed into an earlier op and skipped by the interpreter loop.
+    pub(super) skip: HashSet<usize>,
+}
+
+/// Add `val` and `res` in the exact operand order of the absorbed `Op::Add`, preserving the
+/// first operand's NaN payload even if the backend commutes `fadd` instructions.
+#[inline(always)]
+pub fn add_ordered(val: f32, res: f32, dst_is_a: bool) -> f32 {
+    if dst_is_a {
+        if val.is_nan() { val + 0.0 } else { val + res }
+    } else if res.is_nan() {
+        res + 0.0
+    } else {
+        res + val
+    }
+}
+
+/// Run `f` with a zero-initialized per-row scratch buffer of `len` floats, using the stack for
+/// rows up to 4096 elements so L1-resident fused rows avoid heap allocation.
+#[inline]
+pub(super) fn with_row_buf<R>(len: usize, f: impl FnOnce(&mut [f32]) -> R) -> R {
+    const STACK_CAP: usize = 4096;
+    if len <= STACK_CAP {
+        let mut buf = [0.0f32; STACK_CAP];
+        f(&mut buf[..len])
+    } else {
+        let mut buf = vec![0.0f32; len];
+        f(&mut buf)
+    }
+}
+
+/// Run `compute_row(r, row_buf)` for each `r in 0..rows` over `pool`, emitting quantized
+/// activations into `q8_slot` / `q8_32_slot` and (unless `emit.quant_only`) writing the f32 rows
+/// into `out_buf`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pool, shape, emit mode, optional f32 output, both quant cache slots, and row closure"
+)]
+pub(super) fn run_with_quant_emit(
+    pool: &pool::SpinPool,
+    rows: usize,
+    dim: usize,
+    emit: QuantEmit,
+    out_buf: Option<&mut [f32]>,
+    q8_slot: &mut Option<(usize, Vec<Q8>)>,
+    q8_32_slot: &mut Option<(usize, Vec<Q8x32>)>,
+    compute_row: &(impl Fn(usize, &mut [f32]) + Sync),
+) {
+    if emit.quant_only {
+        if emit.need_q8 && !emit.need_q8_32 {
+            let q8s = pool.collect(rows, &|r| {
+                with_row_buf(dim, |buf| {
+                    compute_row(r, buf);
+                    quantize_q8(buf)
+                })
+            });
+            *q8_slot = Some((dim, q8s));
+            *q8_32_slot = None;
+        } else if !emit.need_q8 && emit.need_q8_32 {
+            let q8_32s = pool.collect(rows, &|r| {
+                with_row_buf(dim, |buf| {
+                    compute_row(r, buf);
+                    quantize_q8_32(buf)
+                })
+            });
+            *q8_slot = None;
+            *q8_32_slot = Some((dim, q8_32s));
+        } else {
+            let both: Vec<(Q8, Q8x32)> = pool.collect(rows, &|r| {
+                with_row_buf(dim, |buf| {
+                    compute_row(r, buf);
+                    (quantize_q8(buf), quantize_q8_32(buf))
+                })
+            });
+            let (q8s, q8_32s): (Vec<Q8>, Vec<Q8x32>) = both.into_iter().unzip();
+            *q8_slot = Some((dim, q8s));
+            *q8_32_slot = Some((dim, q8_32s));
+        }
+    } else {
+        let out = out_buf.expect("F32AndQuant requires an f32 output buffer");
+        assert!(out.len() >= rows * dim);
+        let out_ptr = pool::SendPtr::new(out.as_mut_ptr());
+        if emit.need_q8 && !emit.need_q8_32 {
+            let q8s = pool.collect(rows, &|r| {
+                // SAFETY: each `r in 0..rows` writes its disjoint `[r*dim..(r+1)*dim]` slice of
+                // `out`, which has at least `rows * dim` elements and outlives `pool.collect`.
+                let orow =
+                    unsafe { std::slice::from_raw_parts_mut(out_ptr.get().add(r * dim), dim) };
+                compute_row(r, orow);
+                quantize_q8(orow)
+            });
+            *q8_slot = Some((dim, q8s));
+            *q8_32_slot = None;
+        } else if !emit.need_q8 && emit.need_q8_32 {
+            let q8_32s = pool.collect(rows, &|r| {
+                // SAFETY: each `r in 0..rows` writes its disjoint `[r*dim..(r+1)*dim]` slice of
+                // `out`, which has at least `rows * dim` elements and outlives `pool.collect`.
+                let orow =
+                    unsafe { std::slice::from_raw_parts_mut(out_ptr.get().add(r * dim), dim) };
+                compute_row(r, orow);
+                quantize_q8_32(orow)
+            });
+            *q8_slot = None;
+            *q8_32_slot = Some((dim, q8_32s));
+        } else {
+            let both: Vec<(Q8, Q8x32)> = pool.collect(rows, &|r| {
+                // SAFETY: each `r in 0..rows` writes its disjoint `[r*dim..(r+1)*dim]` slice of
+                // `out`, which has at least `rows * dim` elements and outlives `pool.collect`.
+                let orow =
+                    unsafe { std::slice::from_raw_parts_mut(out_ptr.get().add(r * dim), dim) };
+                compute_row(r, orow);
+                (quantize_q8(orow), quantize_q8_32(orow))
+            });
+            let (q8s, q8_32s): (Vec<Q8>, Vec<Q8x32>) = both.into_iter().unzip();
+            *q8_slot = Some((dim, q8s));
+            *q8_32_slot = Some((dim, q8_32s));
+        }
+    }
+}
+
+/// Plan all strictly bit-identical CPU fusions for `graph`.
+pub fn plan_cpu_fusions(graph: &Graph) -> CpuFusionPlan {
+    let mut plan = CpuFusionPlan::default();
+
+    // 1. `Linear(m >= 1) + Add(residual)` via the shared IR fusion pass.
+    let all_dtypes: &dyn Fn(DType) -> bool = &|_| true;
+    let shared = plan_fusions(
+        graph,
+        &FusionCfg {
+            linear_add: Some(LinearAddCfg {
+                weight_ok: all_dtypes,
+                enabled: true,
+                allow_prefill: true,
+            }),
+            kv_write: false,
+        },
+    );
+    for (i, (residual, dst)) in shared.linear_add {
+        let dst_is_a = shared.linear_add_dst_is_a.contains(&i);
+        plan.linear_add.insert(
+            i,
+            FusedAdd {
+                residual,
+                dst,
+                dst_is_a,
+            },
+        );
+    }
+    plan.skip.extend(shared.skip);
+
+    // 2. `MoeFfn + Add(residual)`.
+    for (i, op) in graph.ops.iter().enumerate() {
+        let Op::MoeFfn { dst, .. } = op else {
+            continue;
+        };
+        if !matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal) {
+            continue;
+        }
+        if plan.skip.contains(&(i + 1)) {
+            continue;
+        }
+        let Some(Op::Add {
+            a,
+            b,
+            dst: add_dst,
+            n,
+        }) = graph.ops.get(i + 1)
+        else {
+            continue;
+        };
+        if *n == 0 || *n as usize != graph.desc(*dst).numel() {
+            continue;
+        }
+        let Some((residual, dst_is_a)) = match_add_operands(*a, *b, *dst) else {
+            continue;
+        };
+        if !dst_only_read_by_next(graph, i + 2, *dst) {
+            continue;
+        }
+        plan.moe_add.insert(
+            i,
+            FusedAdd {
+                residual,
+                dst: *add_dst,
+                dst_is_a,
+            },
+        );
+        plan.skip.insert(i + 1);
+    }
+
+    // 3. `RmsNorm + Add(residual)` (e.g. post-sublayer sandwich norm).
+    for (i, op) in graph.ops.iter().enumerate() {
+        if plan.skip.contains(&i) || plan.skip.contains(&(i + 1)) {
+            continue;
+        }
+        let Op::RmsNorm { dst, rows, dim, .. } = op else {
+            continue;
+        };
+        if !matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal) {
+            continue;
+        }
+        let Some(Op::Add {
+            a,
+            b,
+            dst: add_dst,
+            n,
+        }) = graph.ops.get(i + 1)
+        else {
+            continue;
+        };
+        if *n == 0 || (*rows as usize).checked_mul(*dim as usize) != Some(*n as usize) {
+            continue;
+        }
+        let Some((residual, dst_is_a)) = match_add_operands(*a, *b, *dst) else {
+            continue;
+        };
+        if !dst_only_read_by_next(graph, i + 2, *dst) {
+            continue;
+        }
+        plan.rms_norm_add.insert(
+            i,
+            FusedAdd {
+                residual,
+                dst: *add_dst,
+                dst_is_a,
+            },
+        );
+        plan.skip.insert(i + 1);
+    }
+
+    // 4. `Add(a, b -> dst) + RmsNorm(dst, w -> hn)`.
+    for (i, op) in graph.ops.iter().enumerate() {
+        if plan.skip.contains(&i)
+            || plan.skip.contains(&(i + 1))
+            || plan.rms_norm_add.contains_key(&(i + 1))
+        {
+            continue;
+        }
+        let Op::Add {
+            dst: add_dst, n, ..
+        } = op
+        else {
+            continue;
+        };
+        let Some(Op::RmsNorm {
+            x,
+            dst: norm_dst,
+            rows,
+            dim,
+            ..
+        }) = graph.ops.get(i + 1)
+        else {
+            continue;
+        };
+        if *x != *add_dst || *add_dst == *norm_dst {
+            continue;
+        }
+        if *n == 0 || (*rows as usize).checked_mul(*dim as usize) != Some(*n as usize) {
+            continue;
+        }
+        plan.add_rms_norm.insert(i, i + 1);
+        plan.skip.insert(i + 1);
+    }
+
+    // 5. Fused `RmsNorm` / `GatedAct` / `GatedActFused` / `Add + RmsNorm` → `Q8` / `Q8x32`.
+    for (i, op) in graph.ops.iter().enumerate() {
+        if plan.skip.contains(&i) || plan.rms_norm_add.contains_key(&i) {
+            continue;
+        }
+        let producer = if let Some(&norm_idx) = plan.add_rms_norm.get(&i) {
+            match graph.ops[norm_idx] {
+                Op::RmsNorm { dst, rows, dim, .. } => {
+                    Some((dst, rows as usize, dim as usize, norm_idx + 1))
+                }
+                _ => None,
+            }
+        } else {
+            match *op {
+                Op::RmsNorm { dst, rows, dim, .. } => {
+                    Some((dst, rows as usize, dim as usize, i + 1))
+                }
+                Op::GatedAct { dst, rows, nff, .. } | Op::GatedActFused { dst, rows, nff, .. } => {
+                    Some((dst, rows as usize, nff as usize, i + 1))
+                }
+                _ => None,
+            }
+        };
+        if let Some((dst, rows, dim, scan_start)) = producer
+            && let Some(emit) = classify_quant_consumers(graph, scan_start, dst, rows, dim)
+        {
+            plan.quant_emit.insert(i, emit);
+        }
+    }
+
+    // 6. Sibling quantized-read reuse: when a `Linear`, `MoeFfn`, or `MoeRoute` quantizes an
+    // activation on a cache miss, populate `q8_cache`/`q8_32_cache` if another consumer reads the
+    // same tensor with the same `(rows, dim)` before it is overwritten.
+    for (i, op) in graph.ops.iter().enumerate() {
+        if plan.skip.contains(&i) {
+            continue;
+        }
+        for (src, rows, dim, need_q8, need_q8_32) in quant_reads_of(graph, op) {
+            if need_q8 && has_later_quant_read(graph, i + 1, src, rows, dim, true) {
+                plan.cache_q8_on_read.insert(i);
+            }
+            if need_q8_32 && has_later_quant_read(graph, i + 1, src, rows, dim, false) {
+                plan.cache_q8_32_on_read.insert(i);
+            }
+        }
+    }
+
+    plan
+}
+
+fn match_add_operands(a: TensorId, b: TensorId, dst: TensorId) -> Option<(TensorId, bool)> {
+    if b == dst && a != dst {
+        Some((a, false))
+    } else if a == dst && b != dst {
+        Some((b, true))
+    } else {
+        None
+    }
+}
+
+/// Live-range check: from `start`, is `dst` never read before it is next written (or graph end)?
+fn dst_only_read_by_next(graph: &Graph, start: usize, dst: TensorId) -> bool {
+    for op in graph.ops.iter().skip(start) {
+        let (ins, outs) = op.io();
+        if ins.contains(&dst) {
+            return false;
+        }
+        if outs.contains(&dst) {
+            break;
+        }
+    }
+    true
+}
+
+/// Classify all consumers of `dst` from `start` until `dst` is overwritten or the graph ends.
+/// Scans every op (including ops in `skip`, e.g. an absorbed `Add` whose residual IS `dst`) so no
+/// raw-`f32` reader is ever missed.
+fn classify_quant_consumers(
+    graph: &Graph,
+    start: usize,
+    dst: TensorId,
+    rows: usize,
+    dim: usize,
+) -> Option<QuantEmit> {
+    if !matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal) || rows == 0 || dim == 0
+    {
+        return None;
+    }
+    let mut need_q8 = false;
+    let mut need_q8_32 = false;
+    let mut need_f32 = false;
+
+    for op in graph.ops.iter().skip(start) {
+        let (ins, outs) = op.io();
+        if ins.contains(&dst) {
+            classify_op_read(
+                graph,
+                op,
+                dst,
+                rows,
+                dim,
+                &mut need_q8,
+                &mut need_q8_32,
+                &mut need_f32,
+            );
+        }
+        if outs.contains(&dst) {
+            break;
+        }
+    }
+
+    if !need_q8 && !need_q8_32 {
+        return None;
+    }
+    Some(QuantEmit {
+        need_q8,
+        need_q8_32,
+        quant_only: !need_f32,
+    })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "graph, op, target tensor, shape, and the three consumer-requirement flags"
+)]
+fn classify_op_read(
+    graph: &Graph,
+    op: &Op,
+    dst: TensorId,
+    rows: usize,
+    dim: usize,
+    need_q8: &mut bool,
+    need_q8_32: &mut bool,
+    need_f32: &mut bool,
+) {
+    match *op {
+        Op::Linear {
+            x, weight, m, in_f, ..
+        } => {
+            if weight == dst {
+                *need_f32 = true;
+            }
+            if x == dst {
+                if m as usize == rows && in_f as usize == dim {
+                    let dt = graph.desc(weight).dtype;
+                    if linear::takes_q8(dt, dim) {
+                        *need_q8 = true;
+                    } else if linear::takes_q8_32(dt, dim) {
+                        *need_q8_32 = true;
+                    } else {
+                        *need_f32 = true;
+                    }
+                } else {
+                    *need_f32 = true;
+                }
+            }
+        }
+        Op::MoeFfn {
+            x,
+            router_x,
+            router,
+            gate_exps,
+            up_exps,
+            fused_gate_up,
+            ne,
+            expert_ids,
+            ..
+        } => {
+            let shape_ok = ne as usize == dim && graph.desc(dst).numel() == rows * dim;
+            if !shape_ok || expert_ids == Some(dst) || (x != dst && router_x != dst) {
+                *need_f32 = true;
+                return;
+            }
+            if x == dst {
+                mark_acts_kind(
+                    expert_acts_kind(graph.desc(gate_exps).dtype, dim, true),
+                    need_q8,
+                    need_q8_32,
+                    need_f32,
+                );
+                if !fused_gate_up {
+                    mark_acts_kind(
+                        expert_acts_kind(graph.desc(up_exps).dtype, dim, true),
+                        need_q8,
+                        need_q8_32,
+                        need_f32,
+                    );
+                }
+            }
+            if router_x == dst {
+                mark_acts_kind(
+                    expert_acts_kind(graph.desc(router).dtype, dim, true),
+                    need_q8,
+                    need_q8_32,
+                    need_f32,
+                );
+            }
+        }
+        Op::MoeRoute {
+            router_x,
+            router,
+            ne,
+            ..
+        } if router_x == dst && ne as usize == dim && graph.desc(dst).numel() == rows * dim => {
+            mark_acts_kind(
+                expert_acts_kind(graph.desc(router).dtype, dim, true),
+                need_q8,
+                need_q8_32,
+                need_f32,
+            );
+        }
+        _ => {
+            *need_f32 = true;
+        }
+    }
+}
+
+fn mark_acts_kind(kind: ActsKind, need_q8: &mut bool, need_q8_32: &mut bool, need_f32: &mut bool) {
+    match kind {
+        ActsKind::Super => *need_q8 = true,
+        ActsKind::Blk32 => *need_q8_32 = true,
+        ActsKind::Raw => *need_f32 = true,
+    }
+}
+
+/// Quantized activation reads of one op: `(tensor, rows, dim, needs_q8, needs_q8_32)`.
+fn quant_reads_of(graph: &Graph, op: &Op) -> Vec<(TensorId, usize, usize, bool, bool)> {
+    let mut out = Vec::new();
+    match *op {
+        Op::Linear {
+            x, weight, m, in_f, ..
+        } => {
+            let (m, in_f) = (m as usize, in_f as usize);
+            if m > 0 && in_f > 0 {
+                let dt = graph.desc(weight).dtype;
+                let q8 = linear::takes_q8(dt, in_f);
+                let q8_32 = !q8 && linear::takes_q8_32(dt, in_f);
+                if q8 || q8_32 {
+                    out.push((x, m, in_f, q8, q8_32));
+                }
+            }
+        }
+        Op::MoeFfn {
+            x,
+            router_x,
+            router,
+            gate_exps,
+            up_exps,
+            fused_gate_up,
+            ne,
+            ..
+        } => {
+            let ne = ne as usize;
+            if let Some(rows) = graph.desc(x).numel().checked_div(ne)
+                && rows > 0
+                && rows * ne == graph.desc(x).numel()
+            {
+                let gk = expert_acts_kind(graph.desc(gate_exps).dtype, ne, true);
+                let uk = if fused_gate_up {
+                    gk
+                } else {
+                    expert_acts_kind(graph.desc(up_exps).dtype, ne, true)
+                };
+                let q8 = gk == ActsKind::Super || uk == ActsKind::Super;
+                let q8_32 = gk == ActsKind::Blk32 || uk == ActsKind::Blk32;
+                if q8 || q8_32 {
+                    out.push((x, rows, ne, q8, q8_32));
+                }
+            }
+            if let Some(rrows) = graph.desc(router_x).numel().checked_div(ne)
+                && rrows > 0
+                && rrows * ne == graph.desc(router_x).numel()
+            {
+                let rk = expert_acts_kind(graph.desc(router).dtype, ne, true);
+                let q8 = rk == ActsKind::Super;
+                let q8_32 = rk == ActsKind::Blk32;
+                if q8 || q8_32 {
+                    out.push((router_x, rrows, ne, q8, q8_32));
+                }
+            }
+        }
+        Op::MoeRoute {
+            router_x,
+            router,
+            ne,
+            ..
+        } => {
+            let ne = ne as usize;
+            if let Some(rows) = graph.desc(router_x).numel().checked_div(ne)
+                && rows > 0
+                && rows * ne == graph.desc(router_x).numel()
+            {
+                let rk = expert_acts_kind(graph.desc(router).dtype, ne, true);
+                let q8 = rk == ActsKind::Super;
+                let q8_32 = rk == ActsKind::Blk32;
+                if q8 || q8_32 {
+                    out.push((router_x, rows, ne, q8, q8_32));
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Does any op at or after `start` read `src` with the same `(rows, dim)` and quant format before
+/// `src` is overwritten?
+fn has_later_quant_read(
+    graph: &Graph,
+    start: usize,
+    src: TensorId,
+    rows: usize,
+    dim: usize,
+    want_q8: bool,
+) -> bool {
+    for op in graph.ops.iter().skip(start) {
+        let (ins, outs) = op.io();
+        if ins.contains(&src) {
+            for (t, r, d, q8, q8_32) in quant_reads_of(graph, op) {
+                if t == src && r == rows && d == dim && if want_q8 { q8 } else { q8_32 } {
+                    return true;
+                }
+            }
+        }
+        if outs.contains(&src) {
+            break;
+        }
+    }
+    false
+}

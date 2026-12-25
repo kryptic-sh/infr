@@ -46,6 +46,17 @@ pub fn blk32_batch<const CAPPED: bool>(dt: DType, in_f: usize) -> Option<Blk32Ba
     })
 }
 
+/// How a fused residual `Op::Add` folds into an `Op::Linear`'s output.
+#[derive(Clone, Copy)]
+enum ResidualAdd<'a> {
+    /// Standalone `Op::Linear`: overwrite `out`.
+    None,
+    /// `out` already holds the residual; replace each element with
+    /// `fusion::add_ordered(dot, out[i], dst_is_a)`.
+    InPlace { dst_is_a: bool },
+    /// Read the residual from `res` and write `fusion::add_ordered(dot, res[i], dst_is_a)`.
+    OutOfPlace { res: &'a [f32], dst_is_a: bool },
+}
 /// What the steps of one `Op::Linear` share.
 struct LinearArgs<'a> {
     dt: DType,
@@ -78,9 +89,15 @@ fn q8_0_needs_blk32(dt: DType, in_f: usize) -> bool {
     dt == DType::Q8_0 && !in_f.is_multiple_of(256)
 }
 
+/// Whether an `Op::Linear` of `dt` over `in_f` inputs takes the 32-element activation ([`Q8x32`])
+/// and the native-block int8 kernels that read it.
+pub(super) fn takes_q8_32(dt: DType, in_f: usize) -> bool {
+    blk32_batch::<false>(dt, in_f).is_some()
+}
+
 /// Whether an `Op::Linear` of `dt` over `in_f` inputs takes the 256-element activation ([`Q8`])
 /// and the int8 kernels that read it.
-fn takes_q8(dt: DType, in_f: usize) -> bool {
+pub(super) fn takes_q8(dt: DType, in_f: usize) -> bool {
     matches!(
         dt,
         DType::Q4K
@@ -264,6 +281,10 @@ impl CpuBackend {
     /// activation part ([`Q8::hi`]) get it added as every route adds it (`dense +
     /// vec_dot_hi(..)`, through [`HiBatch`]).
     #[cfg(target_arch = "x86_64")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "dtype, weight bytes, shape, quantized activations, output slice, and optional fused residual"
+    )]
     fn linear_packed<const CAPPED: bool>(
         &self,
         dt: DType,
@@ -272,6 +293,7 @@ impl CpuBackend {
         out_f: usize,
         q8s: &[Q8],
         out: &mut [f32],
+        add_res: Option<(&[f32], bool)>,
     ) {
         assert!(
             simd::vnni::<CAPPED>(),
@@ -327,11 +349,23 @@ impl CpuBackend {
                     // block); the thread-local scratch (`moe::with_block_scratch`) holds f32s, so
                     // is not reused.
                     let mut tab = vec![0i32; hb.chunk_len()];
-                    for g in gs {
+                    for g in gs.clone() {
                         hb.for_group(wbytes, bpr, 8 * g, 8, &mut tab, |r, acc| {
                             // SAFETY: as the GEMM's stores: this task's group, rows `8g..8g + 8`.
                             unsafe { sout.add8(8 * g, r, acc) }
                         });
+                    }
+                }
+                // Fused residual add runs strictly AFTER both the dense GEMM and `HiBatch` so the
+                // floating-point evaluation order `(dense + hi) + residual` stays bit-identical.
+                if let Some((res, dst_is_a)) = add_res {
+                    for r_local in 0..span.len() {
+                        let base = (span.start + r_local) * out_f;
+                        for o in 8 * gs.start..8 * gs.end {
+                            // SAFETY: this task owns rows `8 * gs.start..8 * gs.end` of tokens
+                            // `span` in `sout`.
+                            unsafe { sout.add_ordered_at(o, r_local, res[base + o], dst_is_a) };
+                        }
                     }
                 }
             });
@@ -353,7 +387,11 @@ impl CpuBackend {
             }
             for (i, col) in cols.chunks(m).enumerate() {
                 for (r, &v) in col.iter().enumerate() {
-                    out[r * out_f + 8 * groups + i] = v;
+                    let idx = r * out_f + 8 * groups + i;
+                    out[idx] = match add_res {
+                        Some((res, dst_is_a)) => fusion::add_ordered(v, res[idx], dst_is_a),
+                        None => v,
+                    };
                 }
             }
         }
@@ -430,6 +468,9 @@ impl CpuBackend {
             bindings,
             vals,
             rc,
+            q8_cache,
+            q8_32_cache,
+            fusion,
             dots,
             emu,
             op_idx,
@@ -461,7 +502,6 @@ impl CpuBackend {
                 "cpu backend: Op::Linear (op {op_idx}) reads the empty weight {name}"
             )));
         }
-        let xs = &vals[x.0 as usize];
         // Stream the (row-major [out_f, in_f]) weight one row at a time straight from the
         // mmap, dequantizing inside the dot — no full f32 materialization. GGUF rows are
         // block-aligned, so each row is an equal `bytes/out_f` slice. Output rows are
@@ -480,25 +520,10 @@ impl CpuBackend {
             rc.set(vals, dst.0 as usize, Vec::new());
             return Ok(());
         }
-        let args = LinearArgs {
-            dt,
-            wbytes,
-            bpr,
-            xs,
-            m,
-            in_f,
-            out_f,
-            op_idx,
-            dots,
-        };
-        let mut out = rc.for_overwrite(m * out_f);
+        let fused_add = fusion.and_then(|f| f.linear_add.get(&op_idx).copied());
+        let final_dst = fused_add.map_or(dst, |fa| fa.dst);
         // The test tap (`linear_tap`): the rows it wants, `None` when it is off.
         let tap_rows = linear_tap::wanted(m);
-        let tap = |out: &[f32]| {
-            if let Some(rows) = &tap_rows {
-                self.tap_linear(&args, out, rows);
-            }
-        };
         // REFERENCE mode (see `CpuBackend::reference`): decode the weight row to f32 and
         // take a plain f32 dot, so the ONLY error is the weight's own quantization —
         // the int8-activation kernels below carry ~4e-3 relative error, which flips
@@ -519,6 +544,19 @@ impl CpuBackend {
         // Any other non-default order sums through `SumOrder::explicit_dot`.
         let explicit = order.filter(|o| o.is_explicit());
         if let Some(arm) = kernel_arm {
+            let xs = &vals[x.0 as usize];
+            let args = LinearArgs {
+                dt,
+                wbytes,
+                bpr,
+                xs,
+                m,
+                in_f,
+                out_f,
+                op_idx,
+                dots,
+            };
+            let mut out = rc.for_overwrite(m * out_f);
             arm.linear(
                 self.pool(),
                 dt,
@@ -528,7 +566,9 @@ impl CpuBackend {
                 &mut out,
             )
             .map_err(min_err(op_idx))?;
-            tap(&out);
+            if let Some(rows) = &tap_rows {
+                self.tap_linear(&args, &out, rows);
+            }
             rc.set(vals, dst.0 as usize, out);
             return Ok(());
         }
@@ -538,25 +578,226 @@ impl CpuBackend {
                 || reversed
                 || explicit.is_some())
         {
-            self.linear_reference(&args, lemu, reversed, explicit, rc, &mut out)?;
-            tap(&out);
-            rc.set(vals, dst.0 as usize, out);
+            let xs = &vals[x.0 as usize];
+            let args = LinearArgs {
+                dt,
+                wbytes,
+                bpr,
+                xs,
+                m,
+                in_f,
+                out_f,
+                op_idx,
+                dots,
+            };
+            let mut out = rc.for_overwrite(m * out_f);
+            let add = match fused_add {
+                Some(fa) => ResidualAdd::OutOfPlace {
+                    res: &vals[fa.residual.0 as usize],
+                    dst_is_a: fa.dst_is_a,
+                },
+                None => ResidualAdd::None,
+            };
+            self.linear_reference(&args, lemu, reversed, explicit, rc, &mut out, add)?;
+            if let Some(rows) = &tap_rows {
+                self.tap_linear(&args, &out, rows);
+            }
+            rc.set(vals, final_dst.0 as usize, out);
             return Ok(());
         }
+
+        // Resolve or quantize int8 activations before borrowing `vals` mutably for in-place
+        // fused residual addition. When `x` was produced by a `QuantOnly` fused op, `q8_cache` /
+        // `q8_32_cache` already holds the exact rows and `vals[x]` is not touched.
+        let use_q8 = takes_q8(dt, in_f);
+        let blk32 = (!use_q8).then(|| blk32_batch::<CAPPED>(dt, in_f)).flatten();
+        let mut owned_q8: Option<Vec<Q8>> = None;
+        let mut owned_q8_32: Option<Vec<Q8x32>> = None;
+        if use_q8 {
+            let hit = matches!(
+                q8_cache[x.0 as usize].as_ref(),
+                Some((ci, v)) if *ci == in_f && v.len() == m
+            );
+            if !hit {
+                let xs = &vals[x.0 as usize];
+                let q8s = if m == 1 {
+                    vec![quantize_q8(&xs[..in_f])]
+                } else {
+                    // Parallel: serially this collect is real work per Linear while the other
+                    // threads idle. Rows are independent and the indexed collect preserves their
+                    // order, so the result is bit-identical.
+                    self.pool()
+                        .collect(m, &|r| quantize_q8(&xs[r * in_f..r * in_f + in_f]))
+                };
+                if fusion.is_some_and(|f| f.cache_q8_on_read.contains(&op_idx)) {
+                    q8_cache[x.0 as usize] = Some((in_f, q8s));
+                } else {
+                    owned_q8 = Some(q8s);
+                }
+            }
+        } else if blk32.is_some() {
+            let hit = matches!(
+                q8_32_cache[x.0 as usize].as_ref(),
+                Some((ci, v)) if *ci == in_f && v.len() == m
+            );
+            if !hit {
+                let xs = &vals[x.0 as usize];
+                let q8s32 = if m == 1 {
+                    vec![quantize_q8_32(&xs[..in_f])]
+                } else {
+                    self.pool()
+                        .collect(m, &|r| quantize_q8_32(&xs[r * in_f..r * in_f + in_f]))
+                };
+                if fusion.is_some_and(|f| f.cache_q8_32_on_read.contains(&op_idx)) {
+                    q8_32_cache[x.0 as usize] = Some((in_f, q8s32));
+                } else {
+                    owned_q8_32 = Some(q8s32);
+                }
+            }
+        }
+        let q8_slice: Option<&[Q8]> = if use_q8 {
+            owned_q8
+                .as_deref()
+                .or_else(|| q8_cache[x.0 as usize].as_ref().map(|(_, v)| v.as_slice()))
+        } else {
+            None
+        };
+        let q8_32_slice: Option<&[Q8x32]> = if blk32.is_some() {
+            owned_q8_32.as_deref().or_else(|| {
+                q8_32_cache[x.0 as usize]
+                    .as_ref()
+                    .map(|(_, v)| v.as_slice())
+            })
+        } else {
+            None
+        };
+
+        // Determine whether prefill will take the packed VNNI route (which overwrites `out` via
+        // `store8`, so it cannot mutate `vals[residual]` in place).
+        let packed = m > 1 && linear_packed_ok::<CAPPED>(dt, in_f, out_f, m);
+        #[cfg(test)]
+        let packed = packed && !self.per_row_only.load(std::sync::atomic::Ordering::Relaxed);
+
+        let can_in_place = fused_add.is_some_and(|fa| {
+            !packed
+                && fa.dst == fa.residual
+                && (fa.dst != x || q8_slice.is_some() || q8_32_slice.is_some())
+                && vals[fa.dst.0 as usize].len() == m * out_f
+        });
+
+        if can_in_place {
+            let fa = fused_add.expect("checked above");
+            let add = ResidualAdd::InPlace {
+                dst_is_a: fa.dst_is_a,
+            };
+            if fa.dst != x {
+                let (xs, out) = borrow_two_mut(vals, x.0 as usize, fa.dst.0 as usize);
+                let args = LinearArgs {
+                    dt,
+                    wbytes,
+                    bpr,
+                    xs,
+                    m,
+                    in_f,
+                    out_f,
+                    op_idx,
+                    dots,
+                };
+                if m == 1 {
+                    self.linear_one_token::<CAPPED>(&args, q8_slice, blk32, q8_32_slice, out, add);
+                } else {
+                    self.linear_prefill::<CAPPED>(
+                        &args,
+                        q8_slice,
+                        blk32,
+                        q8_32_slice,
+                        packed,
+                        rc,
+                        out,
+                        add,
+                    );
+                }
+            } else {
+                // `fa.dst == x`, safe because `q8_slice` or `q8_32_slice` supplies the input.
+                let out = &mut vals[fa.dst.0 as usize];
+                let args = LinearArgs {
+                    dt,
+                    wbytes,
+                    bpr,
+                    xs: &[],
+                    m,
+                    in_f,
+                    out_f,
+                    op_idx,
+                    dots,
+                };
+                if m == 1 {
+                    self.linear_one_token::<CAPPED>(&args, q8_slice, blk32, q8_32_slice, out, add);
+                } else {
+                    self.linear_prefill::<CAPPED>(
+                        &args,
+                        q8_slice,
+                        blk32,
+                        q8_32_slice,
+                        packed,
+                        rc,
+                        out,
+                        add,
+                    );
+                }
+            }
+            return Ok(());
+        }
+
+        let xs = &vals[x.0 as usize];
+        let args = LinearArgs {
+            dt,
+            wbytes,
+            bpr,
+            xs,
+            m,
+            in_f,
+            out_f,
+            op_idx,
+            dots,
+        };
+        let add = match fused_add {
+            Some(fa) => ResidualAdd::OutOfPlace {
+                res: &vals[fa.residual.0 as usize],
+                dst_is_a: fa.dst_is_a,
+            },
+            None => ResidualAdd::None,
+        };
+        let mut out = rc.for_overwrite(m * out_f);
         // One token (decode) is the hot path.
         if m == 1 {
-            self.linear_one_token::<CAPPED>(&args, &mut out);
+            self.linear_one_token::<CAPPED>(&args, q8_slice, blk32, q8_32_slice, &mut out, add);
         } else {
-            self.linear_prefill::<CAPPED>(&args, rc, &mut out);
+            self.linear_prefill::<CAPPED>(
+                &args,
+                q8_slice,
+                blk32,
+                q8_32_slice,
+                packed,
+                rc,
+                &mut out,
+                add,
+            );
         }
-        tap(&out);
-        rc.set(vals, dst.0 as usize, out);
+        if let Some(rows) = &tap_rows {
+            self.tap_linear(&args, &out, rows);
+        }
+        rc.set(vals, final_dst.0 as usize, out);
         Ok(())
     }
 
     /// The reference arm: each weight row decoded to f32 and summed against the activations in
     /// the order asked for (`reversed`, `explicit`), with both rounded and the min corrections
     /// added as `lemu` says, then transposed into the row-major `out`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "linear args, emulation params, recycler, output, and optional fused residual"
+    )]
     fn linear_reference(
         &self,
         l: &LinearArgs<'_>,
@@ -565,6 +806,7 @@ impl CpuBackend {
         explicit: Option<emulation::SumOrder>,
         rc: &mut recycle::Recycler,
         out: &mut [f32],
+        add: ResidualAdd<'_>,
     ) -> Result<()> {
         let LinearArgs {
             dt,
@@ -609,7 +851,7 @@ impl CpuBackend {
                 emulation::add_min_term(dt, row, in_f, c, chunk);
             }
         });
-        self.transpose_o_major(&out_t, m, out_f, out);
+        self.transpose_o_major_add(&out_t, m, out_f, out, add);
         rc.give(out_t);
         Ok(())
     }
@@ -617,7 +859,15 @@ impl CpuBackend {
     /// `Op::Linear` of one token: `out` is its `out_f` values. Dispatches on the weight dtype to
     /// the fastest per-row kernel: integer Q8×Q4_K/Q6_K dots (quantize the activation once),
     /// direct f16/bf16/f32 dots, else fall back to dequant-to-f32 + dot. All fan out over rows.
-    fn linear_one_token<const CAPPED: bool>(&self, l: &LinearArgs<'_>, out: &mut [f32]) {
+    fn linear_one_token<const CAPPED: bool>(
+        &self,
+        l: &LinearArgs<'_>,
+        q8s: Option<&[Q8]>,
+        blk32: Option<Blk32Batch>,
+        q8s32: Option<&[Q8x32]>,
+        out: &mut [f32],
+        add: ResidualAdd<'_>,
+    ) {
         let LinearArgs {
             dt,
             xs,
@@ -626,16 +876,7 @@ impl CpuBackend {
             dots,
             ..
         } = *l;
-        let xrow = &xs[..in_f];
-        let q8 = takes_q8(dt, in_f).then(|| quantize_q8(xrow));
-        // The native-32-block formats (and sub-256 Q8_0) use the 32-element int8
-        // activation (Q8x32), not the 256-superblock Q8; quantize the single
-        // activation row once. Each of them runs the SAME batch kernel prefill
-        // runs ([`blk32_batch`], so the same whole-block guard), on a one-row
-        // batch, so a row's result does not depend on how many rows share its
-        // `Op::Linear`.
-        let blk32 = blk32_batch::<CAPPED>(dt, in_f);
-        let q8_32: Option<[Q8x32; 1]> = blk32.is_some().then(|| [quantize_q8_32(xrow)]);
+        let q8 = q8s.and_then(|s| s.first());
         // Rows per claimed task: enough tasks for every thread to take two,
         // but no smaller than `DECODE_ROWS_MIN` (per-row claims would be all
         // cursor contention) nor larger than `DECODE_ROWS_MAX`.
@@ -644,72 +885,77 @@ impl CpuBackend {
             let row = l.row(o);
             // The int8 kernels on the 256-element activation: the dense dot,
             // plus the sparse part's for a row that has one (`vec_dot_hi`).
-            if let Some(q) = q8.as_ref() {
+            let dot = if let Some(q) = q8 {
                 let dense = vec_dot_q8_any::<CAPPED>(dt, row, q, in_f);
-                dst_o[0] = if q.hi.is_empty() {
+                if q.hi.is_empty() {
                     dense
                 } else {
                     dense + vec_dot_hi(dt, row, q, in_f)
-                };
-                return;
-            }
-            if let (Some(kernel), Some(q)) = (blk32, q8_32.as_ref()) {
-                kernel(row, q, in_f, dst_o);
-                return;
-            }
-            dst_o[0] = match dt {
-                DType::F32 => dots.dot(&f32_row(row), xrow),
-                DType::F16 => dots.dot_f16(row, xrow),
-                DType::Bf16 => dots.dot_bf16(row, xrow),
-                _ => dots.dot(&bytes_to_f32(row, dt), xrow),
+                }
+            } else if let (Some(kernel), Some(q)) = (blk32, q8s32) {
+                let mut v = [0.0f32; 1];
+                kernel(row, q, in_f, &mut v);
+                v[0]
+            } else {
+                let xrow = &xs[..in_f];
+                match dt {
+                    DType::F32 => dots.dot(&f32_row(row), xrow),
+                    DType::F16 => dots.dot_f16(row, xrow),
+                    DType::Bf16 => dots.dot_bf16(row, xrow),
+                    _ => dots.dot(&bytes_to_f32(row, dt), xrow),
+                }
+            };
+            dst_o[0] = match add {
+                ResidualAdd::None => dot,
+                ResidualAdd::InPlace { dst_is_a } => fusion::add_ordered(dot, dst_o[0], dst_is_a),
+                ResidualAdd::OutOfPlace { res, dst_is_a } => {
+                    fusion::add_ordered(dot, res[o], dst_is_a)
+                }
             };
         });
     }
 
     /// `Op::Linear` of several tokens: `out` is the row-major `[m, out_f]` result, written in
     /// full.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "linear args, pre-quantized activations, blk32 kernel, packed flag, recycler, output, and residual"
+    )]
     fn linear_prefill<const CAPPED: bool>(
         &self,
         l: &LinearArgs<'_>,
+        q8_slice: Option<&[Q8]>,
+        blk32: Option<Blk32Batch>,
+        q8_32_slice: Option<&[Q8x32]>,
+        packed: bool,
         rc: &mut recycle::Recycler,
         out: &mut [f32],
+        add: ResidualAdd<'_>,
     ) {
         let LinearArgs {
             dt,
             wbytes,
             bpr,
-            xs,
             m,
             in_f,
             out_f,
             ..
         } = *l;
-        // PREFILL (m > 1): parallelize over output rows (one weight row per task).
-        // For quant types, use the batched dot kernels: the weight row is decoded
-        // ONCE per output row (inside the batch fn), then the integer dot is
-        // repeated across all m token activations — amortising the expensive
-        // nibble/bit unpacking that the single-token path would redo m times.
-        //
-        // Layout: out[r * out_f + o].  We accumulate into a transposed buffer
-        // out_t[o * m + r] (contiguous in o-major order) so each parallel chunk
-        // owns a contiguous slice of m floats, then scatter into out at the end.
-        let q8s: Vec<Q8> = if takes_q8(dt, in_f) {
-            // Parallel: serially this collect is real work per Linear while the other threads
-            // idle. Rows are independent and the indexed collect preserves their order, so
-            // the result is bit-identical.
-            self.pool()
-                .collect(m, &|r| quantize_q8(&xs[r * in_f..r * in_f + in_f]))
-        } else {
-            Vec::new()
-        };
+        let q8s: &[Q8] = q8_slice.unwrap_or(&[]);
         // AVX-512 VNNI: Q4_K, Q5_K and Q6_K run the packed 8-row GEMM straight
         // into the row-major output, with no o-major temp to transpose after.
-        let packed = linear_packed_ok::<CAPPED>(dt, in_f, out_f, m);
-        #[cfg(test)]
-        let packed = packed && !self.per_row_only.load(std::sync::atomic::Ordering::Relaxed);
         if packed {
             #[cfg(target_arch = "x86_64")]
-            self.linear_packed::<CAPPED>(dt, wbytes, in_f, out_f, &q8s, out);
+            {
+                let add_res = match add {
+                    ResidualAdd::None => None,
+                    ResidualAdd::OutOfPlace { res, dst_is_a } => Some((res, dst_is_a)),
+                    ResidualAdd::InPlace { .. } => {
+                        unreachable!("packed route never uses in-place residual")
+                    }
+                };
+                self.linear_packed::<CAPPED>(dt, wbytes, in_f, out_f, q8s, out, add_res);
+            }
             #[cfg(not(target_arch = "x86_64"))]
             unreachable!("linear_packed_ok is false off x86_64");
         } else {
@@ -726,26 +972,24 @@ impl CpuBackend {
             #[cfg(not(target_arch = "x86_64"))]
             let q4k_tiles = false;
             if q4k_tiles && out_f >= 2 {
-                self.linear_q4k_tiles::<CAPPED>(l, tiling, &q8s, &mut out_t);
-            } else if let Some(kernel) = blk32_batch::<CAPPED>(dt, in_f) {
+                self.linear_q4k_tiles::<CAPPED>(l, tiling, q8s, &mut out_t);
+            } else if let Some(kernel) = blk32 {
                 // The native-32-block weights, and Q8_0 where `q8_0_needs_blk32`,
                 // on the Q8x32 activation.
-                let q8s32: Vec<Q8x32> = self
-                    .pool()
-                    .collect(m, &|r| quantize_q8_32(&xs[r * in_f..r * in_f + in_f]));
-                if !self.linear_rows::<CAPPED>(dt, in_f, &[], &q8s32, &row, &mut out_t) {
+                let q8s32 = q8_32_slice.expect("blk32 route quantized Q8x32 activations");
+                if !self.linear_rows::<CAPPED>(dt, in_f, &[], q8s32, &row, &mut out_t) {
                     let b = per_row_blocks(tiling, l, q8s32[0].bytes());
                     prefill::for_blocks_mut(self.pool(), &mut out_t, m, 1, b, &|o, t, c| {
                         kernel(row(o), &q8s32[t.clone()], in_f, &mut c[t]);
                     });
                 }
-            } else if !self.linear_rows::<CAPPED>(dt, in_f, &q8s, &[], &row, &mut out_t) {
-                self.linear_per_row_batch::<CAPPED>(l, tiling, &q8s, &mut out_t);
+            } else if !self.linear_rows::<CAPPED>(dt, in_f, q8s, &[], &row, &mut out_t) {
+                self.linear_per_row_batch::<CAPPED>(l, tiling, q8s, &mut out_t);
             }
             // The sparse activation parts (empty `q8s` on the 32-block and float
             // routes, so nothing runs there).
-            self.add_hi(dt, wbytes, bpr, in_f, &q8s, &mut out_t);
-            self.transpose_o_major(&out_t, m, out_f, out);
+            self.add_hi(dt, wbytes, bpr, in_f, q8s, &mut out_t);
+            self.transpose_o_major_add(&out_t, m, out_f, out, add);
             rc.give(out_t);
         }
     }
@@ -902,14 +1146,36 @@ impl CpuBackend {
     }
 
     /// Transpose the o-major `out_t[o * m + r]` into the row-major `out[r * out_f + o]`, parallel
-    /// over the `m` output rows (each gathers its `out_f` values from the temp).
-    fn transpose_o_major(&self, out_t: &[f32], m: usize, out_f: usize, out: &mut [f32]) {
+    /// over the `m` output rows (each gathers its `out_f` values from the temp), optionally
+    /// folding a fused residual `Op::Add` strictly after `add_hi`.
+    fn transpose_o_major_add(
+        &self,
+        out_t: &[f32],
+        m: usize,
+        out_f: usize,
+        out: &mut [f32],
+        add: ResidualAdd<'_>,
+    ) {
         // Serially this gather is a large part of the matvec at large out_f × m.
-        self.pool().for_chunks_mut(out, out_f, 1, &|r, orow| {
-            for (o, dst) in orow.iter_mut().enumerate() {
-                *dst = out_t[o * m + r];
-            }
-        });
+        self.pool()
+            .for_chunks_mut(out, out_f, 1, &|r, orow| match add {
+                ResidualAdd::None => {
+                    for (o, dst) in orow.iter_mut().enumerate() {
+                        *dst = out_t[o * m + r];
+                    }
+                }
+                ResidualAdd::InPlace { dst_is_a } => {
+                    for (o, dst) in orow.iter_mut().enumerate() {
+                        *dst = fusion::add_ordered(out_t[o * m + r], *dst, dst_is_a);
+                    }
+                }
+                ResidualAdd::OutOfPlace { res, dst_is_a } => {
+                    let rrow = &res[r * out_f..r * out_f + out_f];
+                    for (o, dst) in orow.iter_mut().enumerate() {
+                        *dst = fusion::add_ordered(out_t[o * m + r], rrow[o], dst_is_a);
+                    }
+                }
+            });
     }
 }
 

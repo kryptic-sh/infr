@@ -226,6 +226,11 @@ pub fn uses_q8_32(dt: DType, in_f: usize) -> bool {
     crate::blk32_batch::<false>(dt, in_f).is_some()
 }
 
+/// Whether the linear activation tap is currently active on this thread.
+pub(crate) fn active() -> bool {
+    TAP.with(|t| t.borrow().is_some())
+}
+
 /// The rows the tap wants from an op of `m` rows, or `None` when the tap is off.
 pub(crate) fn wanted(m: usize) -> Option<Vec<usize>> {
     TAP.with(|t| {

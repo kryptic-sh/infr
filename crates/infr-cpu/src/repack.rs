@@ -362,6 +362,23 @@ impl<'a> GemmOut<'a> {
             }
         }
     }
+
+    /// Fold a fused residual `res` into `(o, r)` using the exact operand order `dst_is_a`
+    /// selects (`val + res` when `true`, `res + val` when `false`).
+    ///
+    /// # Safety
+    /// As [`Self::store8`]: no other copy of this `GemmOut` may touch `(o, r)` concurrently.
+    /// Bounds are checked here.
+    #[inline]
+    pub(crate) unsafe fn add_ordered_at(&self, o: usize, r: usize, res: f32, dst_is_a: bool) {
+        let idx = o * self.o_stride + r * self.r_stride;
+        assert!(idx < self.len, "GemmOut: ({o}, {r}) is out of bounds");
+        // SAFETY: `idx < self.len` is asserted above; no other copy touches this element.
+        unsafe {
+            let p = self.ptr.get().add(idx);
+            *p = crate::exec::add_ordered(*p, res, dst_is_a);
+        }
+    }
 }
 
 /// The bytes one packed 8-row group of `nb` super-blocks holds ([`Q4kPackGroup`] for Q4_K and

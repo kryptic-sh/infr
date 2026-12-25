@@ -14,30 +14,34 @@ use infr_core::tensor::DType;
 /// many-row router runs long enough that the spinning pool workers SMT-throttle its thread. The
 /// `[prof-moe]` stage times start at stage A and leave the router out.
 /// `Op::MoeFfn` and `Op::MoeRoute` both route on these, so the two cannot select differently.
+/// Optional `cached_q8` / `cached_q8_32` let a fused producer or sibling consumer share
+/// activation quantization without re-quantizing `rxs`.
 /// `tile` is the packed GEMM's token tile for the router weight, where it takes that route.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the pool, the router weight's bytes, dtype and width, the expert count, the inputs and their min corrections, the row count, the int8 switch and the token tile"
+    reason = "the pool, the router weight's bytes, dtype and width, the expert count, the inputs, optional cached quantized activations, min corrections, row count, int8 switch and token tile"
 )]
-pub fn router_logits<const CAPPED: bool>(
+pub fn router_logits_cached<const CAPPED: bool>(
     pool: &SpinPool,
     rbytes: &[u8],
     rdt: DType,
     ne: usize,
     n_expert: usize,
     rxs: &[f32],
+    cached_q8: Option<&[Q8]>,
+    cached_q8_32: Option<&[Q8x32]>,
     rmin_corr: Option<&[f32]>,
     rows: usize,
     int8_ok: bool,
     tile: PackedTile,
 ) -> Vec<f32> {
     let r_kind = expert_acts_kind(rdt, ne, int8_ok);
-    let rq8: Vec<Q8> = if r_kind == ActsKind::Super {
+    let rq8: Vec<Q8> = if r_kind == ActsKind::Super && cached_q8.is_none() {
         pool.collect(rows, &|r| quantize_q8(&rxs[r * ne..r * ne + ne]))
     } else {
         Vec::new()
     };
-    let rq832: Vec<Q8x32> = if r_kind == ActsKind::Blk32 {
+    let rq832: Vec<Q8x32> = if r_kind == ActsKind::Blk32 && cached_q8_32.is_none() {
         pool.collect(rows, &|r| quantize_q8_32(&rxs[r * ne..r * ne + ne]))
     } else {
         Vec::new()
@@ -47,8 +51,8 @@ pub fn router_logits<const CAPPED: bool>(
         "a min-term correction for int8 router activations"
     );
     let racts = match r_kind {
-        ActsKind::Super => ExpertActs::Super(&rq8),
-        ActsKind::Blk32 => ExpertActs::Blk32(&rq832),
+        ActsKind::Super => ExpertActs::Super(cached_q8.unwrap_or(&rq8)),
+        ActsKind::Blk32 => ExpertActs::Blk32(cached_q8_32.unwrap_or(&rq832)),
         ActsKind::Raw => ExpertActs::Raw {
             x: rxs,
             min_corr: rmin_corr,

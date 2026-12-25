@@ -28,6 +28,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Strictly bit-identical CPU op fusion (`kernels.cpu.fuse` /
+  `INFR_CPU_FUSE`, default `true`)**: `CpuBackend::compile` now returns a
+  `CpuPlan` that plans per-tensor `Q8`/`Q8x32` activation caching, fused
+  `RmsNorm`/`GatedAct`/`GatedActFused` quantization in L1, decode and prefill
+  `Linear + Add`, `Add + RmsNorm`, `RmsNorm + Add`, and `MoeFfn + Add` while
+  keeping the IR graph unchanged and automatically bypassing fusion under
+  emulation or observation taps.
 - **`--chat-template-file <PATH>`** on `infr run` and `infr serve`, backed by
   config key `chat.template_file` (`[chat]` in `infr.toml` / `--set`) and
   `INFR_CHAT_TEMPLATE_FILE`: replaces a model's embedded

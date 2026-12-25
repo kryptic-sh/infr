@@ -374,6 +374,7 @@ fn metal(get: Get, m: &mut PartialMetalCfg) -> Result<(), ConfigError> {
 fn cpu(get: Get, p: &mut PartialCpuCfg) -> Result<(), ConfigError> {
     p.max_spins = num(get, "INFR_CPU_MAX_SPINS")?;
     p.spinpool = switch(get, "INFR_CPU_SPINPOOL")?;
+    p.fuse = switch(get, "INFR_CPU_FUSE")?;
     p.repack_mib = num(get, "INFR_CPU_REPACK_MIB")?;
     p.prefill_rows = opt_num(get, "INFR_CPU_PREFILL_ROWS")?;
     p.prefill_tokens = opt_num(get, "INFR_CPU_PREFILL_TOKENS")?;

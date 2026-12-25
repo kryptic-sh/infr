@@ -11,7 +11,7 @@ use infr_core::tensor::TensorDesc;
 fn linear_packed_refuses_a_tier_without_vnni() {
     let be = CpuBackend::new();
     crate::simd::with_tier(infr_core::simd::SimdTier::Scalar, || {
-        be.linear_packed::<true>(DType::Q4K, &[], 256, 8, &[], &mut []);
+        be.linear_packed::<true>(DType::Q4K, &[], 256, 8, &[], &mut [], None);
     });
 }
 
@@ -60,7 +60,7 @@ fn linear_packed_matches_the_single_token_kernels_bitwise() {
                 .collect();
             let q8s: Vec<Q8> = x.chunks(in_f).map(quantize_q8).collect();
             let mut out = vec![f32::NAN; m * out_f];
-            be.linear_packed::<false>(dt, &w, in_f, out_f, &q8s, &mut out);
+            be.linear_packed::<false>(dt, &w, in_f, out_f, &q8s, &mut out, None);
             let bpr = w.len() / out_f;
             for o in 0..out_f {
                 let row = &w[o * bpr..(o + 1) * bpr];

@@ -627,6 +627,7 @@ fn fusion_cfg(be_: &VulkanBackend) -> infr_core::fusion::FusionCfg<'static> {
             // `INFR_FUSE_ADD` (config `kernels.vulkan.fuse_add`): off, the fold is
             // off.
             enabled: be_.cfg().kernels.vulkan.fuse_add,
+            allow_prefill: false,
         }),
         kv_write: true,
     }

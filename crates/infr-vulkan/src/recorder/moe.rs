@@ -417,8 +417,55 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// Weighted accumulate of all selected experts' down outputs into hidden:
-    /// `hidden[row*ne+i] += Σ_slot wts[row*n_used+slot] * down[(row*n_used+slot)*ne + i]`. Folds the
+    /// Like [`Self::moe_scatter_reduce`], with a residual epilogue (`-DUSE_RES`):
+    /// `dst = (dst_is_a ? acc + res : res + acc)`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn moe_scatter_reduce_res(
+        &self,
+        y_all: &dyn Buffer,
+        bucket_wts: &dyn Buffer,
+        inv_pos: &dyn Buffer,
+        residual: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: usize,
+        ne: usize,
+        n_used: usize,
+        prescaled: bool,
+        dst_is_a: bool,
+    ) {
+        let k = self.be.kernel(
+            "moe_scatter_reduce_res",
+            crate::kernels::moe_scatter_reduce_res_spv(),
+            5,
+            20,
+        );
+        let mut push = [0u8; 20];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(ne as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(n_used as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(prescaled as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(dst_is_a as u32).to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(y_all),
+                Self::vkb(bucket_wts),
+                Self::vkb(inv_pos),
+                Self::vkb(residual),
+                Self::vkb(dst),
+            ],
+            1,
+            &push,
+            ((rows * ne) as u32).div_ceil(64),
+        );
+    }
+
+    /// Weighted accumulate of all selected experts' down outputs into `dst`:
+    /// `dst[row*ne+i] = Σ_slot wts[row*n_used+slot] * down[(row*n_used+slot)*ne + i]`. Folds the
     /// per-expert axpys into one op. `rows` widens this to independent tokens via grid.y (the MoE
     /// small-m fast path — see `small_m_ffn` in adapter/lower/moe/small_m.rs); `rows == 1` is the
     /// original decode call. `prescaled` (llama4's weight-before-FFN): `wts` was already folded
@@ -452,6 +499,100 @@ impl<'a> Recorder<'a> {
         self.dispatch3(
             k,
             &[Self::vkb(down), Self::vkb(wts), Self::vkb(hidden)],
+            1,
+            &push,
+            (ne as u32).div_ceil(256),
+            rows as u32,
+            1,
+        );
+    }
+
+    /// Like [`Self::moe_accumulate`], with a residual epilogue (`-DUSE_RES`):
+    /// `dst = (dst_is_a ? acc + res : res + acc)`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what sizes the grid"
+    )]
+    pub fn moe_accumulate_res(
+        &self,
+        down: &dyn Buffer,
+        wts: &dyn Buffer,
+        residual: &dyn Buffer,
+        hidden: &dyn Buffer,
+        ne: usize,
+        n_used: usize,
+        rows: usize,
+        prescaled: bool,
+        dst_is_a: bool,
+    ) {
+        let k = self.be.kernel(
+            "moe_accumulate_res",
+            crate::kernels::moe_accumulate_res_spv(),
+            4,
+            16,
+        );
+        let mut push = [0u8; 16];
+        push[0..4].copy_from_slice(&(ne as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(n_used as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(prescaled as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(dst_is_a as u32).to_ne_bytes());
+        self.neutral();
+        self.dispatch3(
+            k,
+            &[
+                Self::vkb(down),
+                Self::vkb(wts),
+                Self::vkb(residual),
+                Self::vkb(hidden),
+            ],
+            1,
+            &push,
+            (ne as u32).div_ceil(256),
+            rows as u32,
+            1,
+        );
+    }
+
+    /// Like [`Self::moe_accumulate_scaled`], with a residual epilogue (`-DUSE_RES`):
+    /// `dst = (dst_is_a ? acc + res : res + acc)`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what sizes the grid"
+    )]
+    pub fn moe_accumulate_scaled_res(
+        &self,
+        down: &dyn Buffer,
+        wts: &dyn Buffer,
+        ids: &dyn Buffer,
+        dscale: &dyn Buffer,
+        residual: &dyn Buffer,
+        hidden: &dyn Buffer,
+        ne: usize,
+        n_used: usize,
+        rows: usize,
+        dst_is_a: bool,
+    ) {
+        let k = self.be.kernel(
+            "moe_accumulate_scaled_res",
+            crate::kernels::moe_accumulate_scaled_res_spv(),
+            6,
+            12,
+        );
+        let mut push = [0u8; 12];
+        push[0..4].copy_from_slice(&(ne as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(n_used as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(dst_is_a as u32).to_ne_bytes());
+        self.neutral();
+        self.dispatch3(
+            k,
+            &[
+                Self::vkb(down),
+                Self::vkb(wts),
+                Self::vkb(ids),
+                Self::vkb(dscale),
+                Self::vkb(residual),
+                Self::vkb(hidden),
+            ],
             1,
             &push,
             (ne as u32).div_ceil(256),

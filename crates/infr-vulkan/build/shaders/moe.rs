@@ -535,7 +535,13 @@ pub(super) const MOE: &[Entry] = &[
         &["-DFMT_IQ3S", "-DUSE_GRID", "-DNR=8"],
     ),
     ("moe_accumulate", "moe_accumulate", &[]),
+    ("moe_accumulate", "moe_accumulate_res", &["-DUSE_RES"]),
     ("moe_accumulate_scaled", "moe_accumulate_scaled", &[]),
+    (
+        "moe_accumulate_scaled",
+        "moe_accumulate_scaled_res",
+        &["-DUSE_RES"],
+    ),
     ("native_mmv_id_q4_k", "native_mmv_id_q4k", &[]),
     // Multi-row int8 dp4a id-indexed GEMV (wave32/16, subgroupAdd, NR=2, zero shared reduce):
     // shares one quant_q8 pass over `xb` across gate and up on small-batch MoE (`rows > 1`).
@@ -979,6 +985,11 @@ pub(super) const EXPERT_MMQ: &[Entry] = &[
 
 pub(super) const ROUTER: &[Entry] = &[
     ("moe_scatter_reduce", "moe_scatter_reduce", &[]),
+    (
+        "moe_scatter_reduce",
+        "moe_scatter_reduce_res",
+        &["-DUSE_RES"],
+    ),
     ("moe_topk", "moe_topk", &[]),
 ];
 

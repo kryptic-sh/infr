@@ -127,6 +127,9 @@ struct MoeFfnCx<'a, 'c> {
     up_exps: TensorId,
     down_exps: TensorId,
     dst: TensorId,
+    /// Absorbed residual `Add` operand and operand order, when the shared fusion plan folded the
+    /// following `Op::Add` into this FFN's epilogue (`dst` above is then the final `Add` dst).
+    residual: Option<(TensorId, bool)>,
     down_scale: Option<TensorId>,
     fused_gate_up: bool,
     weight_before: bool,
@@ -198,11 +201,13 @@ pub(in crate::adapter) fn moe_ffn(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let LowerCtx {
         be_,
         graph,
+        op_idx,
         rec,
         transient,
         scratch,
         bindings,
         aliases,
+        fused_moe_add,
         pool,
         ..
     } = cx;
@@ -351,6 +356,8 @@ pub(in crate::adapter) fn moe_ffn(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     // `moe_small_m_threshold`), so the seam caps such a model's prefill chunk at that
     // height; this arm does not bound `rows` itself.
     let gu_width = if *fused_gate_up { 2 * nff } else { nff };
+    let fused = fused_moe_add.get(&op_idx).copied();
+    let out_dst = fused.map_or(*dst, |f| f.dst);
     let ffn = MoeFfnCx {
         be_,
         graph,
@@ -363,7 +370,8 @@ pub(in crate::adapter) fn moe_ffn(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         gate_exps: *gate_exps,
         up_exps: *up_exps,
         down_exps: *down_exps,
-        dst: *dst,
+        dst: out_dst,
+        residual: fused.map(|f| (f.residual, f.dst_is_a)),
         down_scale: *down_scale,
         fused_gate_up: *fused_gate_up,
         weight_before: *weight_before,

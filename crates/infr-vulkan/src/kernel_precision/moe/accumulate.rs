@@ -7,12 +7,31 @@ use super::*;
 pub(super) enum Acc {
     /// `moe_accumulate`, the weights read (or, `prescaled`, taken as 1).
     Accumulate { prescaled: bool },
+    /// `moe_accumulate_res`, adding a residual (`dst_is_a` keeps the graph Add's operand order).
+    AccumulateRes { prescaled: bool, dst_is_a: bool },
     /// `moe_accumulate_scaled`: each product also scaled by its expert's down scale.
     Scaled,
+    /// `moe_accumulate_scaled_res`, adding a residual.
+    ScaledRes { dst_is_a: bool },
     /// `moe_scatter_reduce`: the batched arm's sum over each token's slots, through `inv_pos`.
     Scatter { prescaled: bool },
+    /// `moe_scatter_reduce_res`, adding a residual.
+    ScatterRes { prescaled: bool, dst_is_a: bool },
     /// `moe_weight_scale`: one multiply per output.
     WeightScale,
+}
+
+impl Acc {
+    fn has_residual(self) -> bool {
+        matches!(
+            self,
+            Self::AccumulateRes { .. } | Self::ScaledRes { .. } | Self::ScatterRes { .. }
+        )
+    }
+
+    fn is_scatter(self) -> bool {
+        matches!(self, Self::Scatter { .. } | Self::ScatterRes { .. })
+    }
 }
 
 pub(super) const ACC_NE: usize = 2048;
@@ -81,11 +100,22 @@ pub(super) fn acc_run(be: &VulkanBackend, kind: Acc, drop_slot: bool) -> Result<
             let bd = up_f32(be, &down, BufferUsage::Activations);
             let bw = up_f32(be, &w, BufferUsage::Activations);
             let out_rows = rows;
-            let bh = up_f32(be, &hidden, BufferUsage::Activations);
+            let has_residual = kind.has_residual();
+            // Non-residual kernels overwrite `dst`; residual kernels add the separate `br` input.
+            // Give `bh` a different initial value in each case so neither path can pass by reading
+            // the wrong operand.
+            let initial: Vec<f32> = if has_residual {
+                vec![0.0; rows * ne]
+            } else {
+                hidden.clone()
+            };
+            let bh = up_f32(be, &initial, BufferUsage::Activations);
+            let br = has_residual.then(|| up_f32(be, &hidden, BufferUsage::Activations));
             let bi = up_u32(be, &ids);
             let bs = up_f32(be, &dscale, BufferUsage::Activations);
             let bp = up_u32(be, &perm);
             record(be, |rec| {
+                let r = br.as_deref();
                 match kind {
                     Acc::Accumulate { prescaled } => rec.moe_accumulate(
                         bd.as_ref(),
@@ -95,6 +125,20 @@ pub(super) fn acc_run(be: &VulkanBackend, kind: Acc, drop_slot: bool) -> Result<
                         k,
                         rows,
                         prescaled,
+                    ),
+                    Acc::AccumulateRes {
+                        prescaled,
+                        dst_is_a,
+                    } => rec.moe_accumulate_res(
+                        bd.as_ref(),
+                        bw.as_ref(),
+                        r.expect("residual buffer"),
+                        bh.as_ref(),
+                        ne,
+                        k,
+                        rows,
+                        prescaled,
+                        dst_is_a,
                     ),
                     Acc::Scaled => rec.moe_accumulate_scaled(
                         bd.as_ref(),
@@ -106,6 +150,18 @@ pub(super) fn acc_run(be: &VulkanBackend, kind: Acc, drop_slot: bool) -> Result<
                         k,
                         rows,
                     ),
+                    Acc::ScaledRes { dst_is_a } => rec.moe_accumulate_scaled_res(
+                        bd.as_ref(),
+                        bw.as_ref(),
+                        bi.as_ref(),
+                        bs.as_ref(),
+                        r.expect("residual buffer"),
+                        bh.as_ref(),
+                        ne,
+                        k,
+                        rows,
+                        dst_is_a,
+                    ),
                     Acc::Scatter { prescaled } => rec.moe_scatter_reduce(
                         bd.as_ref(),
                         bw.as_ref(),
@@ -116,6 +172,21 @@ pub(super) fn acc_run(be: &VulkanBackend, kind: Acc, drop_slot: bool) -> Result<
                         k,
                         prescaled,
                     ),
+                    Acc::ScatterRes {
+                        prescaled,
+                        dst_is_a,
+                    } => rec.moe_scatter_reduce_res(
+                        bd.as_ref(),
+                        bw.as_ref(),
+                        bp.as_ref(),
+                        r.expect("residual buffer"),
+                        bh.as_ref(),
+                        rows,
+                        ne,
+                        k,
+                        prescaled,
+                        dst_is_a,
+                    ),
                     Acc::WeightScale => unreachable!(),
                 }
                 Ok(())
@@ -124,20 +195,25 @@ pub(super) fn acc_run(be: &VulkanBackend, kind: Acc, drop_slot: bool) -> Result<
                 for i in 0..ne {
                     let (mut terms, mut acc32, mut accf) = (Vec::with_capacity(k), 0f32, 0f32);
                     for s in 0..k {
-                        let (p, weight) = match kind {
-                            Acc::Scatter { .. } => {
-                                let p = perm[r * k + s] as usize;
-                                (p, w_ref[p])
-                            }
-                            _ => (r * k + s, w_ref[r * k + s]),
+                        let (p, weight) = if kind.is_scatter() {
+                            let p = perm[r * k + s] as usize;
+                            (p, w_ref[p])
+                        } else {
+                            (r * k + s, w_ref[r * k + s])
                         };
                         let d = down[p * ne + i];
                         // The shader's `acc += a * d`: `a` the weight (1 where prescaled), or the
                         // weight times the expert's down scale, rounded first.
                         let (t, a) = match kind {
                             Acc::Accumulate { prescaled: true }
-                            | Acc::Scatter { prescaled: true } => (Bounded::exact(d), 1.0),
-                            Acc::Scaled => {
+                            | Acc::AccumulateRes {
+                                prescaled: true, ..
+                            }
+                            | Acc::Scatter { prescaled: true }
+                            | Acc::ScatterRes {
+                                prescaled: true, ..
+                            } => (Bounded::exact(d), 1.0),
+                            Acc::Scaled | Acc::ScaledRes { .. } => {
                                 let ds = dscale[ids[p] as usize];
                                 (
                                     Bounded::exact(weight)
@@ -154,17 +230,17 @@ pub(super) fn acc_run(be: &VulkanBackend, kind: Acc, drop_slot: bool) -> Result<
                     }
                     let sum = Bounded::sum(terms.iter().copied());
                     let m: f64 = terms.iter().map(|t| t.v.abs()).sum();
-                    if matches!(kind, Acc::Scatter { .. }) {
-                        want.push(sum);
-                        mag.push(m);
-                        host.push(acc32);
-                        fused.push(accf);
-                    } else {
+                    if has_residual {
                         let h = hidden[r * ne + i];
                         want.push(Bounded::exact(h).add(sum));
                         mag.push(m + f64::from(h).abs());
                         host.push(h + acc32);
                         fused.push(h + accf);
+                    } else {
+                        want.push(sum);
+                        mag.push(m);
+                        host.push(acc32);
+                        fused.push(accf);
                     }
                 }
             }
@@ -184,8 +260,17 @@ pub(super) fn acc_run(be: &VulkanBackend, kind: Acc, drop_slot: bool) -> Result<
 fn kind_seed(kind: Acc) -> u64 {
     match kind {
         Acc::Accumulate { prescaled } => 1 + u64::from(prescaled),
+        Acc::AccumulateRes {
+            prescaled,
+            dst_is_a,
+        } => 10 + 2 * u64::from(prescaled) + u64::from(dst_is_a),
         Acc::Scaled => 3,
+        Acc::ScaledRes { dst_is_a } => 20 + u64::from(dst_is_a),
         Acc::Scatter { prescaled } => 4 + u64::from(prescaled),
+        Acc::ScatterRes {
+            prescaled,
+            dst_is_a,
+        } => 30 + 2 * u64::from(prescaled) + u64::from(dst_is_a),
         Acc::WeightScale => 6,
     }
 }
@@ -193,18 +278,55 @@ fn kind_seed(kind: Acc) -> u64 {
 fn acc_stem(kind: Acc) -> &'static str {
     match kind {
         Acc::Accumulate { .. } => "moe_accumulate",
+        Acc::AccumulateRes { .. } => "moe_accumulate_res",
         Acc::Scaled => "moe_accumulate_scaled",
+        Acc::ScaledRes { .. } => "moe_accumulate_scaled_res",
         Acc::Scatter { .. } => "moe_scatter_reduce",
+        Acc::ScatterRes { .. } => "moe_scatter_reduce_res",
         Acc::WeightScale => "moe_weight_scale",
     }
 }
 
-pub(super) const ACCS: [Acc; 6] = [
+pub(super) const ACCS: [Acc; 16] = [
     Acc::Accumulate { prescaled: false },
     Acc::Accumulate { prescaled: true },
+    Acc::AccumulateRes {
+        prescaled: false,
+        dst_is_a: true,
+    },
+    Acc::AccumulateRes {
+        prescaled: false,
+        dst_is_a: false,
+    },
+    Acc::AccumulateRes {
+        prescaled: true,
+        dst_is_a: true,
+    },
+    Acc::AccumulateRes {
+        prescaled: true,
+        dst_is_a: false,
+    },
     Acc::Scaled,
+    Acc::ScaledRes { dst_is_a: true },
+    Acc::ScaledRes { dst_is_a: false },
     Acc::Scatter { prescaled: false },
     Acc::Scatter { prescaled: true },
+    Acc::ScatterRes {
+        prescaled: false,
+        dst_is_a: true,
+    },
+    Acc::ScatterRes {
+        prescaled: false,
+        dst_is_a: false,
+    },
+    Acc::ScatterRes {
+        prescaled: true,
+        dst_is_a: true,
+    },
+    Acc::ScatterRes {
+        prescaled: true,
+        dst_is_a: false,
+    },
     Acc::WeightScale,
 ];
 

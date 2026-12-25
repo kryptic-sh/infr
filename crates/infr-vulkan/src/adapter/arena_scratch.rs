@@ -34,6 +34,8 @@ pub(super) struct ArenaScratchEnv<'a> {
     pub(super) rmsnorm_q8_ok: bool,
     pub(super) rmsnorm_wide_q8_ok: bool,
     pub(super) rmsnorm_gate_q8_ok: bool,
+    pub(super) add_rmsnorm_q8_ok: bool,
+    pub(super) add_rmsnorm_wide_q8_ok: bool,
     pub(super) hadamard_q8_ok: bool,
     pub(super) hadamard_narrow_q8_ok: bool,
 }
@@ -65,6 +67,16 @@ impl<'a> ArenaScratchEnv<'a> {
             ),
             rmsnorm_gate_q8_ok: limits.admits(
                 crate::kernels::rmsnorm_gate_q8_spv(),
+                pinned32,
+                wave64,
+            ),
+            add_rmsnorm_q8_ok: limits.admits(
+                crate::kernels::add_rmsnorm_q8_spv(),
+                pinned32,
+                wave64,
+            ),
+            add_rmsnorm_wide_q8_ok: limits.admits(
+                crate::kernels::add_rmsnorm_wide_q8_spv(),
                 pinned32,
                 wave64,
             ),
@@ -110,6 +122,7 @@ pub(super) fn collect_extra_scratch(
     bindings: &Bindings,
     aliases: Option<&crate::pager::WeightAliases>,
     fused_add: &HashMap<usize, (TensorId, TensorId)>,
+    fused_add_rms_norm: &HashMap<usize, usize>,
     skip_op: &HashSet<usize>,
     is_dynamic: bool,
     dense_paged: bool,
@@ -151,6 +164,7 @@ pub(super) fn collect_extra_scratch(
         env,
         graph,
         fused_add,
+        fused_add_rms_norm,
         skip_op,
         is_dynamic,
         is_streamed_linear,
@@ -160,10 +174,15 @@ pub(super) fn collect_extra_scratch(
 
 /// Pure core of [`collect_extra_scratch`] parameterized by [`ArenaScratchEnv`] and pager
 /// predicates so CPU unit tests can verify scratch lifetimes and `mmv_memo` chaining.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "graph, fusion maps, skip set, dynamic flag, and the two pager predicates"
+)]
 pub(super) fn collect_extra_scratch_with(
     env: ArenaScratchEnv<'_>,
     graph: &Graph,
     fused_add: &HashMap<usize, (TensorId, TensorId)>,
+    fused_add_rms_norm: &HashMap<usize, usize>,
     skip_op: &HashSet<usize>,
     is_dynamic: bool,
     is_streamed_linear: impl Fn(TensorId) -> bool,
@@ -193,7 +212,8 @@ pub(super) fn collect_extra_scratch_with(
         }
 
         match op {
-            Op::RmsNorm { .. }
+            Op::Add { .. }
+            | Op::RmsNorm { .. }
             | Op::GatedRmsNorm { .. }
             | Op::GatedAct { .. }
             | Op::GatedActFused { .. }
@@ -203,6 +223,7 @@ pub(super) fn collect_extra_scratch_with(
                     env,
                     graph,
                     fused_add,
+                    fused_add_rms_norm,
                     op_idx,
                     op,
                     &is_streamed_linear,
@@ -548,7 +569,32 @@ fn next_linear_q8_consumer(
     dim: usize,
     is_streamed_linear: &impl Fn(TensorId) -> bool,
 ) -> Option<Q8Consumer> {
-    let next_idx = op_idx + 1;
+    next_linear_q8_consumer_at(
+        env,
+        graph,
+        fused_add,
+        op_idx + 1,
+        dst,
+        rows,
+        dim,
+        is_streamed_linear,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "environment, graph, fusion map, consumer op index/identity/shape, and residency predicate"
+)]
+fn next_linear_q8_consumer_at(
+    env: ArenaScratchEnv<'_>,
+    graph: &Graph,
+    fused_add: &HashMap<usize, (TensorId, TensorId)>,
+    next_idx: usize,
+    dst: TensorId,
+    rows: usize,
+    dim: usize,
+    is_streamed_linear: &impl Fn(TensorId) -> bool,
+) -> Option<Q8Consumer> {
     let Op::Linear {
         x,
         weight,
@@ -583,16 +629,72 @@ fn next_linear_q8_consumer(
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "scratch builder, environment, graph, both fusion maps, op identity, and residency predicate"
+)]
 fn collect_q8_producer(
     b: &mut ScratchBuilder,
     env: ArenaScratchEnv<'_>,
     graph: &Graph,
     fused_add: &HashMap<usize, (TensorId, TensorId)>,
+    fused_add_rms_norm: &HashMap<usize, usize>,
     op_idx: usize,
     op: &Op,
     is_streamed_linear: &impl Fn(TensorId) -> bool,
 ) {
     match op {
+        Op::Add {
+            a,
+            b: b_in,
+            dst: residual,
+            ..
+        } => {
+            let Some(&norm_idx) = fused_add_rms_norm.get(&op_idx) else {
+                return;
+            };
+            let Some(Op::RmsNorm {
+                weight,
+                dst,
+                rows,
+                dim,
+                ..
+            }) = graph.ops.get(norm_idx)
+            else {
+                return;
+            };
+            let (rows_n, dim_n) = (*rows as usize, *dim as usize);
+            let width_ok = if rows_n == 1 {
+                let single_pass_wg = (dim_n <= 256 && env.add_rmsnorm_q8_ok)
+                    || (env.tuning.rmsnorm_wide && env.add_rmsnorm_wide_q8_ok);
+                dim_n <= env.tuning.rmsnorm_fuse_q8_max_dim && single_pass_wg
+            } else {
+                env.add_rmsnorm_q8_ok
+            };
+            if rows_n > 0
+                && dim_n > 0
+                && dim_n.is_multiple_of(32)
+                && env.tuning.rmsnorm_fuse_q8
+                && width_ok
+                && graph.desc(*a).dtype == infr_core::DType::F32
+                && graph.desc(*b_in).dtype == infr_core::DType::F32
+                && graph.desc(*weight).dtype == infr_core::DType::F32
+                && graph.desc(*residual).dtype == infr_core::DType::F32
+                && graph.desc(*dst).dtype == infr_core::DType::F32
+                && let Some(consumer) = next_linear_q8_consumer_at(
+                    env,
+                    graph,
+                    fused_add,
+                    norm_idx + 1,
+                    *dst,
+                    rows_n,
+                    dim_n,
+                    is_streamed_linear,
+                )
+            {
+                b.use_q8_consumer_memo(op_idx, *dst, rows_n, dim_n, consumer);
+            }
+        }
         Op::RmsNorm {
             x, dst, rows, dim, ..
         } => {

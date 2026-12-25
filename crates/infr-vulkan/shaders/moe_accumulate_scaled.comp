@@ -1,21 +1,41 @@
 #version 460
-// Weighted accumulate of all selected experts' down outputs into hidden, with a per-EXPERT scale on
+// Weighted accumulate of all selected experts' down outputs into dst, with a per-EXPERT scale on
 // the down output (diffusion-gemma `ffn_down_exps.scale[n_expert]`, applied before the weighted
-// sum): hidden[i] += sum_slot wts[slot] * dscale[ids[slot]] * down[slot*ne + i]. `down` is
+// sum): dst[i] = sum_slot wts[slot] * dscale[ids[slot]] * down[slot*ne + i]. `down` is
 // [n_used, ne]; `ids[slot]` is the expert id occupying that slot (same buffer `moe_topk` filled).
 // Twin of `moe_accumulate` (unscaled, qwen3moe) — kept separate so the common (no-scale) dispatch
 // stays branch-free. Four elements per thread (256 elements per workgroup along `ne`).
 //
+// Without `-DUSE_RES` the kernel OVERWRITES `dst` with the sum (the caller no longer zeroes it
+// first). With `-DUSE_RES` it adds the residual in the graph's `Op::Add` operand order:
+// `dst = (dst_is_a ? acc + res : res + acc)`.
+//
 // grid.y = `row` (MoE small-m fast path: `rows` independent tokens in one dispatch — `down`/`wts`/
-// `ids`/`hidden` become `[rows, n_used, ne]`/`[rows, n_used]`/`[rows, n_used]`/`[rows, ne]`;
+// `ids`/`dst` become `[rows, n_used, ne]`/`[rows, n_used]`/`[rows, n_used]`/`[rows, ne]`;
 // `rows == 1` is the original single-token call, row always 0).
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-layout(push_constant) uniform PC { uint ne; uint n_used; } pc;
+layout(push_constant) uniform PC {
+    uint ne;
+    uint n_used;
+#ifdef USE_RES
+    uint dst_is_a;
+#endif
+} pc;
 layout(binding = 0) readonly buffer DB { float down[]; };
 layout(binding = 1) readonly buffer WB { float wts[]; };
 layout(binding = 2) readonly buffer IB { uint ids[]; };
 layout(binding = 3) readonly buffer SB { float dscale[]; };
+#ifdef USE_RES
+layout(binding = 4) readonly buffer RB { float res[]; };
+layout(binding = 5) buffer HB { float hidden[]; };
+#else
 layout(binding = 4) buffer HB { float hidden[]; };
+#endif
+#ifdef USE_RES
+float epilogue(float acc, float r) {
+    return (pc.dst_is_a != 0u) ? acc + r : r + acc;
+}
+#endif
 void main() {
     uint base = gl_GlobalInvocationID.x * 4u;
     if (base >= pc.ne) return;
@@ -29,10 +49,17 @@ void main() {
             uint d = (obase + slot) * pc.ne + base;
             acc += w * vec4(down[d], down[d + 1u], down[d + 2u], down[d + 3u]);
         }
-        hidden[hbase]      += acc.x;
-        hidden[hbase + 1u] += acc.y;
-        hidden[hbase + 2u] += acc.z;
-        hidden[hbase + 3u] += acc.w;
+#ifdef USE_RES
+        hidden[hbase]      = epilogue(acc.x, res[hbase]);
+        hidden[hbase + 1u] = epilogue(acc.y, res[hbase + 1u]);
+        hidden[hbase + 2u] = epilogue(acc.z, res[hbase + 2u]);
+        hidden[hbase + 3u] = epilogue(acc.w, res[hbase + 3u]);
+#else
+        hidden[hbase]      = acc.x;
+        hidden[hbase + 1u] = acc.y;
+        hidden[hbase + 2u] = acc.z;
+        hidden[hbase + 3u] = acc.w;
+#endif
     } else {
         for (uint k = 0u; k < 4u && base + k < pc.ne; k++) {
             float acc = 0.0;
@@ -40,7 +67,11 @@ void main() {
                 float w = wts[obase + slot] * dscale[ids[obase + slot]];
                 acc += w * down[(obase + slot) * pc.ne + base + k];
             }
-            hidden[hbase + k] += acc;
+#ifdef USE_RES
+            hidden[hbase + k] = epilogue(acc, res[hbase + k]);
+#else
+            hidden[hbase + k] = acc;
+#endif
         }
     }
 }

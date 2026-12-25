@@ -19,7 +19,7 @@
 use crate::VulkanBackend;
 use infr_core::backend::{Buffer, BufferUsage};
 use infr_core::error::Result;
-use infr_core::graph::{Graph, Op, TensorKind};
+use infr_core::graph::{Graph, TensorKind};
 use infr_core::precision::Phase;
 use infr_core::{Backend, TensorId};
 use std::cell::RefCell;
@@ -143,12 +143,14 @@ pub(crate) struct ForwardTap {
 }
 
 /// The tensors the unit of `ops` reads from memory and those it writes. A tensor one op of a
-/// fused pair hands the next is neither.
-fn unit_io(graph: &Graph, ops: &[usize]) -> (Vec<TensorId>, Vec<TensorId>) {
+/// fused pair hands the next is neither read from outside nor, unless `keep_first_out`, written
+/// as an output: `Add + RmsNorm` keeps the residual `add_dst` written by the first op, while
+/// `Linear + Add`, `MoeFfn + Add` and `Rope + WriteKv` elide the first op's intermediate write.
+fn unit_io(graph: &Graph, ops: &[usize], keep_first_out: bool) -> (Vec<TensorId>, Vec<TensorId>) {
     let mut reads = Vec::new();
     let mut within = HashSet::new();
     let mut writes = Vec::new();
-    for &i in ops {
+    for (at, &i) in ops.iter().enumerate() {
         let (ins, outs) = graph.ops[i].io();
         for id in ins {
             if !within.contains(&id) && !reads.contains(&id) {
@@ -156,7 +158,13 @@ fn unit_io(graph: &Graph, ops: &[usize]) -> (Vec<TensorId>, Vec<TensorId>) {
             }
         }
         within.extend(outs.iter().copied());
-        writes = outs;
+        if at + 1 == ops.len() || keep_first_out {
+            for id in outs {
+                if !writes.contains(&id) {
+                    writes.push(id);
+                }
+            }
+        }
     }
     (reads, writes)
 }
@@ -197,12 +205,13 @@ impl ForwardTap {
         be_: &VulkanBackend,
         rec: &crate::recorder::Recorder<'_>,
         ops: Vec<usize>,
+        keep_first_out: bool,
         resolve: impl Fn(TensorId) -> Result<&'a dyn Buffer>,
     ) -> Result<()> {
         if !ops.iter().any(|&i| (self.keep)(&self.graph, i)) {
             return Ok(());
         }
-        let (reads, writes) = unit_io(&self.graph, &ops);
+        let (reads, writes) = unit_io(&self.graph, &ops, keep_first_out);
         let mut inputs = Vec::new();
         for id in reads {
             let src = resolve(id)?;
@@ -317,24 +326,17 @@ impl ForwardTap {
     }
 }
 
-/// The unit the adapter lowers at `op_idx`: the op, and the one a fusion folded into it.
-pub(crate) fn unit_at(
-    graph: &Graph,
-    op_idx: usize,
-    fused_kv_write: &HashMap<usize, (TensorId, usize)>,
-    fused_add: &HashMap<usize, (TensorId, TensorId)>,
-) -> Vec<usize> {
-    let folded = fused_kv_write.contains_key(&op_idx) || fused_add.contains_key(&op_idx);
+/// The unit the adapter lowers at `op_idx`: the op, and the one a fusion folded into it. `folded`
+/// is `Some(keep_first_out)` when the op absorbs the next one (`keep_first_out` true for
+/// `Add + RmsNorm`, whose residual output stays live).
+pub(crate) fn unit_at(graph: &Graph, op_idx: usize, folded: Option<bool>) -> Vec<usize> {
     debug_assert!(
-        !folded
-            || matches!(
-                graph.ops.get(op_idx + 1),
-                Some(Op::WriteKv { .. } | Op::Add { .. })
-            )
+        folded.is_none() || op_idx + 1 < graph.ops.len(),
+        "a folded op needs its absorbed neighbor at op_idx + 1"
     );
     match folded {
-        true => vec![op_idx, op_idx + 1],
-        false => vec![op_idx],
+        Some(_) => vec![op_idx, op_idx + 1],
+        None => vec![op_idx],
     }
 }
 
@@ -344,14 +346,13 @@ pub(crate) fn before<'a>(
     be_: &VulkanBackend,
     rec: &crate::recorder::Recorder<'_>,
     op_idx: usize,
-    fused_kv_write: &HashMap<usize, (TensorId, usize)>,
-    fused_add: &HashMap<usize, (TensorId, TensorId)>,
+    folded: Option<bool>,
     resolve: impl Fn(TensorId) -> Result<&'a dyn Buffer>,
 ) -> Result<()> {
     match tap {
         Some(t) => {
-            let ops = unit_at(&t.graph, op_idx, fused_kv_write, fused_add);
-            t.before(be_, rec, ops, resolve)
+            let ops = unit_at(&t.graph, op_idx, folded);
+            t.before(be_, rec, ops, folded.unwrap_or(false), resolve)
         }
         None => Ok(()),
     }

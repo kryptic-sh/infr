@@ -21,6 +21,12 @@ pub(super) const NORM: &[Entry] = &[
     ("rmsnorm", "rmsnorm_gate", &["-DGATE"]),
     ("rmsnorm", "rmsnorm_gate_q8", &["-DGATE", "-DQ8"]),
     ("rmsnorm", "rmsnorm_add", &["-DADD"]),
+    // Fused pre-norm residual add + RMSNorm: `res = a + b`, `y = rmsnorm(a + b) * w`, plus its
+    // decode `-DWIDE` twin and fused Q8 activation quantize builds.
+    ("add_rmsnorm", "add_rmsnorm", &[]),
+    ("add_rmsnorm", "add_rmsnorm_wide", &["-DWIDE"]),
+    ("add_rmsnorm", "add_rmsnorm_q8", &["-DQ8"]),
+    ("add_rmsnorm", "add_rmsnorm_wide_q8", &["-DWIDE", "-DQ8"]),
     // f16-in/f16-out RMSNorm (llama4's post-rope weightless Q/K L2-norm, `Op::QkNorm` on the
     // f16 rope scratch — `w` stays f32).
     ("rmsnorm", "rmsnorm_f16", &["-DF16IO"]),

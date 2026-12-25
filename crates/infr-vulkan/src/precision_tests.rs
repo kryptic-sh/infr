@@ -1091,6 +1091,7 @@ enum Narrow {
 }
 
 const NARROW: &[(&str, Narrow)] = &[
+    ("add_rmsnorm", Narrow::Methods(&["add_rmsnorm_q8"])),
     (
         "attn_combine",
         Narrow::Methods(&["attn_combine_q8", "attn_combine_live_q8"]),

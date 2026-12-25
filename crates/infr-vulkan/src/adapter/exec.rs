@@ -459,15 +459,21 @@ fn slots_overlap(a: &infr_core::graph::ArenaSlot, b: &infr_core::graph::ArenaSlo
     a.offset < b_end && b.offset < a_end
 }
 
-/// Unfuse any `Linear -> Add` fusion where the fused dispatch would read `Linear::x` and write
-/// `Add::dst` into overlapping arena bytes (possible because `x.last_op == op_idx` and
-/// `dst.first_op == op_idx + 1` are disjoint in the unfused graph), or where `Add::res` needs
-/// zero-fill at `op_idx + 1`.
-fn unfuse_arena_aliasing_adds(
+/// Unfuse fused residual adds where the fused dispatch would read an operand and write an output
+/// into overlapping arena bytes (possible because `last_op == op_idx` and `first_op == op_idx + 1`
+/// are disjoint in the unfused graph), or where the absorbed `Add`'s residual operand needs
+/// zero-fill at `op_idx + 1`. Covers `Linear -> Add`, `MoeFfn -> Add` and `Add -> RmsNorm`.
+pub(super) fn unfuse_arena_aliasing_adds(
     plan: &mut infr_core::fusion::FusionPlan,
     graph: &Graph,
     arena: &infr_core::graph::ArenaPlan,
 ) {
+    let overlaps = |a: TensorId, b: TensorId| -> bool {
+        matches!(
+            (arena.slot_of(a), arena.slot_of(b)),
+            (Some(sa), Some(sb)) if slots_overlap(sa, sb)
+        )
+    };
     let drop_ops: Vec<usize> = plan
         .linear_add
         .iter()
@@ -475,10 +481,7 @@ fn unfuse_arena_aliasing_adds(
             let Op::Linear { x, .. } = graph.ops[op_idx] else {
                 return None;
             };
-            let x_dst_overlap = matches!(
-                (arena.slot_of(x), arena.slot_of(dst)),
-                (Some(sx), Some(sd)) if slots_overlap(sx, sd)
-            );
+            let x_dst_overlap = overlaps(x, dst);
             let res_needs_zf = arena
                 .slot_of(res)
                 .is_some_and(|sr| sr.needs_zero_fill && sr.first_op == op_idx + 1);
@@ -487,6 +490,69 @@ fn unfuse_arena_aliasing_adds(
         .collect();
     for op_idx in drop_ops {
         plan.linear_add.remove(&op_idx);
+        plan.skip.remove(&(op_idx + 1));
+    }
+
+    // `MoeFfn + Add`: the fused epilogue writes `add_dst` at `op_idx` instead of `op_idx + 1`, and
+    // reads the residual at `op_idx` instead of `op_idx + 1`.
+    let drop_moe: Vec<usize> = plan
+        .moe_add
+        .iter()
+        .filter_map(|(&op_idx, &(residual, add_dst))| {
+            let op = &graph.ops[op_idx];
+            if !matches!(op, Op::MoeFfn { .. }) {
+                return None;
+            }
+            let res_needs_zf = arena
+                .slot_of(residual)
+                .is_some_and(|sr| sr.needs_zero_fill && sr.first_op == op_idx + 1);
+            let (ins, _) = op.io();
+            let dst_overlap = ins.iter().any(|&id| id == add_dst || overlaps(id, add_dst))
+                || (residual != add_dst && overlaps(residual, add_dst));
+            // The residual is read one op earlier when fused: its slot must not overlap a tensor
+            // only the MoE op reads (whose lifetime ends at `op_idx`).
+            let residual_overlap = ins
+                .iter()
+                .any(|&id| id != residual && overlaps(id, residual));
+            (res_needs_zf || dst_overlap || residual_overlap).then_some(op_idx)
+        })
+        .collect();
+    for op_idx in drop_moe {
+        plan.moe_add.remove(&op_idx);
+        plan.skip.remove(&(op_idx + 1));
+    }
+
+    // `Add + RmsNorm`: the fused kernel writes `norm_dst` at `op_idx` instead of `op_idx + 1`
+    // while still reading the Add's operands (`a`, `b`, `weight`) in the same dispatch.
+    let drop_rms: Vec<usize> = plan
+        .add_rms_norm
+        .iter()
+        .filter_map(|(&op_idx, &norm_idx)| {
+            let (
+                Op::Add {
+                    a, b, dst: add_dst, ..
+                },
+                Some(Op::RmsNorm {
+                    weight,
+                    dst: norm_dst,
+                    ..
+                }),
+            ) = (&graph.ops[op_idx], graph.ops.get(norm_idx))
+            else {
+                return None;
+            };
+            let norm_needs_zf = arena
+                .slot_of(*norm_dst)
+                .is_some_and(|sn| sn.needs_zero_fill && sn.first_op == op_idx + 1);
+            let risk = norm_needs_zf
+                || [*a, *b, *add_dst, *weight]
+                    .into_iter()
+                    .any(|id| overlaps(id, *norm_dst));
+            risk.then_some(op_idx)
+        })
+        .collect();
+    for op_idx in drop_rms {
+        plan.add_rms_norm.remove(&op_idx);
         plan.skip.remove(&(op_idx + 1));
     }
 }
@@ -677,6 +743,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
             bindings,
             aliases,
             &plan.linear_add,
+            &plan.add_rms_norm,
             &plan.skip,
             is_dynamic,
             dense_paged,
@@ -717,8 +784,10 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     if let Some(rt) = &arena_rt {
         unfuse_arena_aliasing_adds(&mut plan, graph, &rt.plan);
     }
+    let fused_moe_add = fused_moe_add_map(&plan);
     let fused_kv_write = plan.kv_write;
     let fused_add = plan.linear_add;
+    let fused_add_rms_norm = plan.add_rms_norm;
     let skip_op = plan.skip;
 
     // Transient buffers allocated inside the op loop (GEMM/attention/MoE scratch) must outlive the
@@ -780,6 +849,8 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         dense_paged,
         fused_kv_write: &fused_kv_write,
         fused_add: &fused_add,
+        fused_add_rms_norm: &fused_add_rms_norm,
+        fused_moe_add: &fused_moe_add,
         mode: &mode,
         live_kv_len: live_pos.map_or(0, kv_len_at),
         tap: &mut tap,
@@ -839,7 +910,11 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         }
         #[cfg(test)]
         if let Some(rt) = &mut arena_rt {
-            if fused_kv_write.contains_key(&op_idx) || fused_add.contains_key(&op_idx) {
+            if fused_kv_write.contains_key(&op_idx)
+                || fused_add.contains_key(&op_idx)
+                || fused_add_rms_norm.contains_key(&op_idx)
+                || fused_moe_add.contains_key(&op_idx)
+            {
                 covered_end = op_idx + 1;
             }
             let rec = segments
@@ -1077,6 +1152,8 @@ struct StaticLowering<'be, 'a> {
     dense_paged: bool,
     fused_kv_write: &'a HashMap<usize, (TensorId, usize)>,
     fused_add: &'a HashMap<usize, (TensorId, TensorId)>,
+    fused_add_rms_norm: &'a HashMap<usize, usize>,
+    fused_moe_add: &'a HashMap<usize, FusedMoeAdd>,
     mode: &'a RopeMode<'a>,
     live_kv_len: usize,
     tap: &'a mut Option<ForwardTap>,
@@ -1119,7 +1196,11 @@ impl<'be> StaticLowering<'be, '_> {
         }
         if self.is_paged_moe(op)? {
             if let Some(t) = &self.tap {
-                t.skipped(&[op_idx], "a paged MoeFfn");
+                if self.fused_moe_add.contains_key(&op_idx) {
+                    t.skipped(&[op_idx, op_idx + 1], "a paged MoeFfn");
+                } else {
+                    t.skipped(&[op_idx], "a paged MoeFfn");
+                }
             }
             execute_paged_moe(
                 be_,
@@ -1130,6 +1211,7 @@ impl<'be> StaticLowering<'be, '_> {
                 self.pool,
                 rec,
                 stream,
+                self.fused_moe_add.get(&op_idx).copied(),
             )?;
             return Ok(Folded::Nothing);
         }
@@ -1154,15 +1236,14 @@ impl<'be> StaticLowering<'be, '_> {
         let segment = rec.as_ref().expect("segment always Some between ops");
         let (scratch, bindings, aliases) = (self.scratch, self.bindings, self.aliases);
         let buffer = |id| resolve(scratch, bindings, aliases, id);
-        crate::op_tap::before(
-            self.tap,
-            be_,
-            segment,
+        let folded = op_tap_folded(
             op_idx,
             self.fused_kv_write,
             self.fused_add,
-            buffer,
-        )?;
+            self.fused_add_rms_norm,
+            self.fused_moe_add,
+        );
+        crate::op_tap::before(self.tap, be_, segment, op_idx, folded, buffer)?;
         self.lower(op_idx, op, segment, None)?;
         if let Some(t) = self.tap {
             t.after(segment, buffer)?;
@@ -1235,6 +1316,8 @@ impl<'be> StaticLowering<'be, '_> {
                 bindings: self.bindings,
                 fused_kv_write: self.fused_kv_write,
                 fused_add: self.fused_add,
+                fused_add_rms_norm: self.fused_add_rms_norm,
+                fused_moe_add: self.fused_moe_add,
                 mode: self.mode,
                 live_kv_len: self.live_kv_len,
                 transient: self.transient,

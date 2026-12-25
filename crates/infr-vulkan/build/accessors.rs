@@ -188,9 +188,12 @@ const ACCESSORS: &[Accessor] = &[
     profiled("repack_q8_to_f8_streamed").parity_only(),
     // SPIR-V for the MoE weighted-accumulate (sum of selected experts' down outputs into hidden).
     profiled("moe_accumulate"),
+    // SPIR-V for the MoE weighted-accumulate with a residual epilogue (`-DUSE_RES`).
+    profiled("moe_accumulate_res"),
     // SPIR-V for the MoE weighted-accumulate with a per-expert down-output scale (diffusion-gemma
     // `ffn_down_exps.scale`).
     profiled("moe_accumulate_scaled"),
+    profiled("moe_accumulate_scaled_res"),
     // SPIR-V for the GPU MoE router top-k.
     profiled("moe_topk"),
     // SPIR-V for the expert-parallel (multi-GPU EP) band remap — rewrite router-selected GLOBAL expert
@@ -344,6 +347,12 @@ const ACCESSORS: &[Accessor] = &[
     profiled("rmsnorm_gate_q8"),
     // SPIR-V for fused RMSNorm + in-place add (`rmsnorm.comp`'s -DADD build, `Op::RmsNormAdd`).
     profiled("rmsnorm_add"),
+    // SPIR-V for fused pre-norm residual add + RMSNorm (`add_rmsnorm.comp`): `res = a + b`,
+    // `y = rmsnorm(a + b) * w`; its decode `-DWIDE` twin and fused Q8 activation builds.
+    profiled("add_rmsnorm"),
+    profiled("add_rmsnorm_wide"),
+    profiled("add_rmsnorm_q8"),
+    profiled("add_rmsnorm_wide_q8"),
     // SPIR-V for f16-in/f16-out RMSNorm (`rmsnorm.comp`'s -DF16IO build) — llama4's post-rope
     // weightless Q/K L2-norm (`Op::QkNorm` on the f16 rope scratch).
     profiled("rmsnorm_f16"),
@@ -518,6 +527,7 @@ const ACCESSORS: &[Accessor] = &[
     profiled("native_gemm_mmq_q6k_xp32_hi"),
     profiled("native_gemm_mmq_q6k_xp32w_hi"),
     profiled("moe_scatter_reduce"),
+    profiled("moe_scatter_reduce_res"),
     // SPIR-V for the row gather (`dst[j]=src[idx[j]]`).
     // SPIR-V for the weighted row scatter-add (`dst[idx[j]] += w[j]*y[j]`).
     // SPIR-V for the SwiGLU activation (`y=silu(gate)*up`) and its fused Q8 activation quantize

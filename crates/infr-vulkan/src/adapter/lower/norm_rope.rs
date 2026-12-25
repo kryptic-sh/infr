@@ -124,6 +124,114 @@ pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     Ok(())
 }
 
+/// Fused `Add(a, b -> add_dst) + RmsNorm(add_dst, w -> dst)`: computes `res = a + b` (updating
+/// `add_dst`) and `dst = rmsnorm(a + b) * w`, optionally fusing the `quant_q8` for the next
+/// consumer `Linear` (mirroring [`rmsnorm`]'s `-DQ8` path).
+pub(in crate::adapter) fn add_rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
+    let r = cx.resolver();
+    let LowerCtx {
+        be_,
+        graph,
+        bindings,
+        op_idx,
+        rec,
+        fused_add,
+        pool,
+        mmv_memo,
+        ..
+    } = cx;
+    let Op::Add {
+        a,
+        b,
+        dst: residual,
+        ..
+    } = op
+    else {
+        unreachable!("`lower_op` sends only `Op::Add` here");
+    };
+    let norm_idx = op_idx + 1;
+    let Op::RmsNorm {
+        weight,
+        dst,
+        rows,
+        dim,
+        eps,
+        ..
+    } = graph
+        .ops
+        .get(norm_idx)
+        .expect("an `add_rms_norm` plan always has the RmsNorm at idx + 1")
+    else {
+        unreachable!("`add_rms_norm` plans only an `Op::Add` followed by `Op::RmsNorm`");
+    };
+    let (rows_n, dim_n) = (*rows as usize, *dim as usize);
+    let q8_ok = be_.kernel_limits().admits(
+        crate::kernels::add_rmsnorm_q8_spv(),
+        crate::spec::Shape::Pinned(32),
+        be_.shared.wave64,
+    );
+    let wide_q8_ok = be_.kernel_limits().admits(
+        crate::kernels::add_rmsnorm_wide_q8_spv(),
+        crate::spec::Shape::Pinned(32),
+        be_.shared.wave64,
+    );
+    let width_ok = if rows_n == 1 {
+        let single_pass_wg = (dim_n <= 256 && q8_ok) || (be_.tuning().rmsnorm_wide && wide_q8_ok);
+        dim_n <= be_.tuning().rmsnorm_fuse_q8_max_dim && single_pass_wg
+    } else {
+        q8_ok
+    };
+    if rows_n > 0
+        && dim_n > 0
+        && dim_n.is_multiple_of(32)
+        && be_.tuning().rmsnorm_fuse_q8
+        && width_ok
+        && graph.desc(*a).dtype == infr_core::DType::F32
+        && graph.desc(*b).dtype == infr_core::DType::F32
+        && graph.desc(*weight).dtype == infr_core::DType::F32
+        && graph.desc(*residual).dtype == infr_core::DType::F32
+        && graph.desc(*dst).dtype == infr_core::DType::F32
+        && let Some(consumer) = next_linear_q8_consumer_at(
+            be_,
+            bindings,
+            graph,
+            fused_add,
+            norm_idx + 1,
+            *dst,
+            rows_n,
+            dim_n,
+        )
+    {
+        let q8 = alloc_q8_pooled(pool, be_, consumer.alloc_rows, dim_n, consumer.tags)?;
+        rec.add_rmsnorm_q8(
+            r(*a)?,
+            r(*b)?,
+            r(*weight)?,
+            r(*residual)?,
+            r(*dst)?,
+            pool[&q8.qa].as_ref(),
+            pool[&q8.dact].as_ref(),
+            pool[&q8.sact].as_ref(),
+            rows_n,
+            dim_n,
+            *eps,
+        );
+        *mmv_memo = Some(MmvMemo::q8(*dst, rows_n, dim_n, consumer.memo_tag, &q8));
+        return Ok(());
+    }
+    rec.add_rmsnorm(
+        r(*a)?,
+        r(*b)?,
+        r(*weight)?,
+        r(*residual)?,
+        r(*dst)?,
+        rows_n,
+        dim_n,
+        *eps,
+    );
+    Ok(())
+}
+
 pub(in crate::adapter) fn rmsnorm_add(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
     let LowerCtx { rec, .. } = cx;

@@ -198,6 +198,8 @@ pub fn plan_cpu_fusions(graph: &Graph) -> CpuFusionPlan {
                 allow_prefill: true,
             }),
             kv_write: false,
+            add_rms_norm: false,
+            moe_add: false,
         },
     );
     for (i, (residual, dst)) in shared.linear_add {

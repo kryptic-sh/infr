@@ -67,6 +67,137 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Fused pre-norm residual add + RMSNorm: `res = a + b`, `y = rmsnorm(a + b) * w` (the fused
+    /// `Op::Add` + `Op::RmsNorm` pair). One workgroup per row. `res` may alias `a` or `b`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn add_rmsnorm(
+        &self,
+        a: &dyn Buffer,
+        b: &dyn Buffer,
+        w: &dyn Buffer,
+        residual: &dyn Buffer,
+        y: &dyn Buffer,
+        rows: usize,
+        dim: usize,
+        eps: f32,
+    ) {
+        let sg = 32;
+        let wide = rows == 1
+            && self.be.tuning().rmsnorm_wide
+            && dim >= self.be.tuning().rmsnorm_wide_min_dim
+            && dim.is_multiple_of(4)
+            && self.be.kernel_limits().admits(
+                crate::kernels::add_rmsnorm_wide_spv(),
+                crate::spec::Shape::Pinned(sg),
+                self.be.shared.wave64,
+            );
+        let k = if wide {
+            self.be.kernel_sg(
+                "add_rmsnorm_wide",
+                crate::kernels::add_rmsnorm_wide_spv(),
+                5,
+                12,
+                sg,
+            )
+        } else {
+            self.be
+                .kernel_sg("add_rmsnorm", crate::kernels::add_rmsnorm_spv(), 5, 12, sg)
+        };
+        let mut push = [0u8; 12];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&eps.to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(a),
+                Self::vkb(b),
+                Self::vkb(w),
+                Self::vkb(residual),
+                Self::vkb(y),
+            ],
+            2,
+            &push,
+            rows as u32,
+        );
+    }
+
+    /// Fused pre-norm residual add + RMSNorm + `quant_q8`: writes the residual `a + b`, f32 `y`
+    /// and the int8 activation blocks `(qa, dact, sact)` in one dispatch (`add_rmsnorm.comp`'s
+    /// `-DQ8` and `-DWIDE -DQ8` builds), bit-identical to `add` + `rmsnorm` + `quant_q8`.
+    /// Caller guarantees `dim > 0 && dim % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn add_rmsnorm_q8(
+        &self,
+        a: &dyn Buffer,
+        b: &dyn Buffer,
+        w: &dyn Buffer,
+        residual: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        rows: usize,
+        dim: usize,
+        eps: f32,
+    ) {
+        let sg = 32;
+        let wide = rows == 1
+            && self.be.tuning().rmsnorm_wide
+            && dim > 256
+            && dim.is_multiple_of(4)
+            && self.be.kernel_limits().admits(
+                crate::kernels::add_rmsnorm_wide_q8_spv(),
+                crate::spec::Shape::Pinned(sg),
+                self.be.shared.wave64,
+            );
+        let k = if wide {
+            self.be.kernel_sg(
+                "add_rmsnorm_wide_q8",
+                crate::kernels::add_rmsnorm_wide_q8_spv(),
+                8,
+                12,
+                sg,
+            )
+        } else {
+            self.be.kernel_sg(
+                "add_rmsnorm_q8",
+                crate::kernels::add_rmsnorm_q8_spv(),
+                8,
+                12,
+                sg,
+            )
+        };
+        let mut push = [0u8; 12];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&eps.to_ne_bytes());
+        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(a),
+                Self::vkb(b),
+                Self::vkb(w),
+                Self::vkb(residual),
+                Self::vkb(y),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+            ],
+            5,
+            &push,
+            rows as u32,
+        );
+    }
+
     pub fn rmsnorm(
         &self,
         x: &dyn Buffer,

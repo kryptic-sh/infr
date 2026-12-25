@@ -14,12 +14,30 @@ act_quant_wide
   1 const EXACT_DIV_SIGN=0x80000000u
   5 qual precise
 
+add_rmsnorm
+add_rmsnorm_wide
 layernorm
 rmsnorm
 rmsnorm_add
 rmsnorm_gate
 rmsnorm_nw
 rmsnorm_wide
+
+add_rmsnorm_q8
+add_rmsnorm_wide_q8
+rmsnorm_gate_q8
+rmsnorm_q8
+rmsnorm_wide_q8
+  3 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  2 ctor float16_t
+  1 ctor int8_t
+  5 qual precise
+  2 type float16_t
+  1 type int8_t
 
 qk_norm_rope
 qk_norm_rope_dyn
@@ -82,20 +100,6 @@ store_f16_bda
 store_f16_dyn_bda
   1 ctor float16_t
   2 type float16_t
-
-rmsnorm_gate_q8
-rmsnorm_q8
-rmsnorm_wide_q8
-  3 call exact_div
-  1 const EXACT_DIV_CORRECTION_STEPS=16
-  1 const EXACT_DIV_INF=0x7f800000u
-  1 const EXACT_DIV_NEWTON_STEPS=3
-  1 const EXACT_DIV_SIGN=0x80000000u
-  2 ctor float16_t
-  1 ctor int8_t
-  5 qual precise
-  2 type float16_t
-  1 type int8_t
 
 rope
 rope_back

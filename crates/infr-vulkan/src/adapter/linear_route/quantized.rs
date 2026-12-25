@@ -912,7 +912,25 @@ pub(in crate::adapter) fn next_linear_q8_consumer(
     rows: usize,
     dim: usize,
 ) -> Option<Q8Consumer> {
-    let next_idx = op_idx + 1;
+    next_linear_q8_consumer_at(be_, bindings, graph, fused_add, op_idx + 1, dst, rows, dim)
+}
+
+/// Like [`next_linear_q8_consumer`], but checks the consumer op at an explicit `next_idx` (used
+/// when a fused producer absorbs the following op, e.g. `Add + RmsNorm` consuming at `op_idx + 2`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "backend, bindings, graph, fusion map, and consumer op index/identity/shape"
+)]
+pub(in crate::adapter) fn next_linear_q8_consumer_at(
+    be_: &VulkanBackend,
+    bindings: &Bindings,
+    graph: &Graph,
+    fused_add: &HashMap<usize, (TensorId, TensorId)>,
+    next_idx: usize,
+    dst: TensorId,
+    rows: usize,
+    dim: usize,
+) -> Option<Q8Consumer> {
     let Op::Linear {
         x,
         weight,

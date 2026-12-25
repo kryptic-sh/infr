@@ -115,6 +115,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   shared), with `attn_flash_combine` merging its split-K partials; shapes
   outside the flash gates still fall through to the non-FA coopmat tier or
   split-K.
+- **Vulkan `Add + RmsNorm` and `MoeFfn + Add` op fusions**: `Op::Add` into
+  `Op::RmsNorm` now runs one `add_rmsnorm` kernel (with `-DWIDE` and `-DQ8`
+  builds), and a following residual `Op::Add` folds into `Op::MoeFfn`'s
+  epilogue. `moe_accumulate` and `moe_accumulate_scaled` dropped the separate
+  zero-fill and overwrite `dst`, and all three (`moe_accumulate`,
+  `moe_accumulate_scaled`, `moe_scatter_reduce`) gained `-DUSE_RES` residual
+  epilogues.
 
 ### Changed
 

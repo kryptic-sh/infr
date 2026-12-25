@@ -1328,6 +1328,33 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
+        stems: &[Stem::Exact("add_rmsnorm"), Stem::Exact("add_rmsnorm_wide")],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel harness case yet: the fused pre-norm Add + RMSNorm is held bit-for-bit to add + rmsnorm by its own GPU parity test (add_rmsnorm_parity)",
+        ),
+    },
+    Row {
+        stems: &[
+            Stem::Exact("add_rmsnorm_q8"),
+            Stem::Exact("add_rmsnorm_wide_q8"),
+        ],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[Store::Int8, Store::F16],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel harness case yet: the fused pre-norm Add + RMSNorm + Q8 quantizer is held bit-for-bit to add + rmsnorm + quant_q8 by its own GPU parity test (add_rmsnorm_parity)",
+        ),
+    },
+    Row {
         stems: &[Stem::Exact("act_quant"), Stem::Exact("act_quant_wide")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
@@ -1660,8 +1687,11 @@ pub static TABLE: &[Row] = &[
     Row {
         stems: &[
             Stem::Exact("moe_accumulate"),
+            Stem::Exact("moe_accumulate_res"),
             Stem::Exact("moe_accumulate_scaled"),
+            Stem::Exact("moe_accumulate_scaled_res"),
             Stem::Exact("moe_scatter_reduce"),
+            Stem::Exact("moe_scatter_reduce_res"),
             Stem::Exact("moe_weight_scale"),
         ],
         unit: Some(ComputeUnit::Scalar),

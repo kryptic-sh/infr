@@ -1,6 +1,6 @@
 #version 460
-// Weighted accumulate of all selected experts' down outputs into the resident hidden state:
-// hidden[i] += sum_slot wts[slot] * down[slot*ne + i]. One dispatch folds the per-expert axpys
+// Weighted accumulate of all selected experts' down outputs into the FFN output:
+// dst[i] = sum_slot wts[slot] * down[slot*ne + i]. One dispatch folds the per-expert axpys
 // (and drops the barriers chaining them) for the GPU-resident decode FFN. `down` is [n_used, ne].
 // Four elements per thread (256 elements per workgroup along `ne`).
 //
@@ -9,14 +9,35 @@
 // just sums the down outputs unweighted (weight effectively 1) instead of multiplying by `wts`
 // again. `wts` stays bound either way so the pipeline layout/call site don't need two shaders.
 //
+// Without `-DUSE_RES` the kernel OVERWRITES `dst` with the sum (the caller no longer zeroes it
+// first). With `-DUSE_RES` it adds the residual in the graph's `Op::Add` operand order:
+// `dst = (dst_is_a ? acc + res : res + acc)`.
+//
 // grid.y = `row` (MoE small-m fast path: `rows` independent tokens in one dispatch — `down`/`wts`/
-// `hidden` become `[rows, n_used, ne]`/`[rows, n_used]`/`[rows, ne]`; `rows == 1` is the original
+// `dst` become `[rows, n_used, ne]`/`[rows, n_used]`/`[rows, ne]`; `rows == 1` is the original
 // single-token call, row always 0).
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
-layout(push_constant) uniform PC { uint ne; uint n_used; uint prescaled; } pc;
+layout(push_constant) uniform PC {
+    uint ne;
+    uint n_used;
+    uint prescaled;
+#ifdef USE_RES
+    uint dst_is_a;
+#endif
+} pc;
 layout(binding = 0) readonly buffer DB { float down[]; };
 layout(binding = 1) readonly buffer WB { float wts[]; };
+#ifdef USE_RES
+layout(binding = 2) readonly buffer RB { float res[]; };
+layout(binding = 3) buffer HB { float hidden[]; };
+#else
 layout(binding = 2) buffer HB { float hidden[]; };
+#endif
+#ifdef USE_RES
+float epilogue(float acc, float r) {
+    return (pc.dst_is_a != 0u) ? acc + r : r + acc;
+}
+#endif
 void main() {
     uint base = gl_GlobalInvocationID.x * 4u;
     if (base >= pc.ne) return;
@@ -30,10 +51,17 @@ void main() {
             uint d = (obase + slot) * pc.ne + base;
             acc += w * vec4(down[d], down[d + 1u], down[d + 2u], down[d + 3u]);
         }
-        hidden[hbase]      += acc.x;
-        hidden[hbase + 1u] += acc.y;
-        hidden[hbase + 2u] += acc.z;
-        hidden[hbase + 3u] += acc.w;
+#ifdef USE_RES
+        hidden[hbase]      = epilogue(acc.x, res[hbase]);
+        hidden[hbase + 1u] = epilogue(acc.y, res[hbase + 1u]);
+        hidden[hbase + 2u] = epilogue(acc.z, res[hbase + 2u]);
+        hidden[hbase + 3u] = epilogue(acc.w, res[hbase + 3u]);
+#else
+        hidden[hbase]      = acc.x;
+        hidden[hbase + 1u] = acc.y;
+        hidden[hbase + 2u] = acc.z;
+        hidden[hbase + 3u] = acc.w;
+#endif
     } else {
         for (uint k = 0u; k < 4u && base + k < pc.ne; k++) {
             float acc = 0.0;
@@ -41,7 +69,11 @@ void main() {
                 float w = (pc.prescaled != 0u) ? 1.0 : wts[obase + slot];
                 acc += w * down[(obase + slot) * pc.ne + base + k];
             }
-            hidden[hbase + k] += acc;
+#ifdef USE_RES
+            hidden[hbase + k] = epilogue(acc, res[hbase + k]);
+#else
+            hidden[hbase + k] = acc;
+#endif
         }
     }
 }

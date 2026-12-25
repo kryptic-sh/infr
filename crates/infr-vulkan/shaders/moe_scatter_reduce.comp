@@ -2,18 +2,32 @@
 // Batched-MoE epilogue: dst[t, c] = Σ_{s < n_used} bucket_wts[p]·y_all[p, c], p = inv_pos[t·n_used+s]
 // — each token gathers its n_used expert outputs back from the packed bucket layout in FIXED slot
 // order (deterministic sum, no atomics) and writes the pure FFN output directly (no zero + accumulate
-// passes, no per-set dst copies). One thread per output element.
+// passes, no per-set dst copies). One thread per output element. With `-DUSE_RES` it adds the
+// residual in the graph's `Op::Add` operand order: `dst = (dst_is_a ? acc + res : res + acc)`.
 //
 // `prescaled` (llama4's weight-before-FFN): `moe_weight_scale` already folded `bucket_wts` into the
 // packed gate/up activations before the down GEMM, so `y_all` here is already weighted — sum it
 // unweighted (weight effectively 1) instead of multiplying by `bucket_wts` again.
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
-layout(push_constant) uniform PC { uint rows; uint ne; uint n_used; uint prescaled; } pc;
+layout(push_constant) uniform PC {
+    uint rows;
+    uint ne;
+    uint n_used;
+    uint prescaled;
+#ifdef USE_RES
+    uint dst_is_a;
+#endif
+} pc;
 layout(binding = 0) readonly buffer YB { float y_all[]; };   // [n_pairs, ne] packed expert outputs
 layout(binding = 1) readonly buffer WB { float bucket_wts[]; };
 layout(binding = 2) readonly buffer IB { uint inv_pos[]; };  // [rows, n_used] assignment → slot
+#ifdef USE_RES
+layout(binding = 3) readonly buffer RB { float res[]; };    // [rows, ne]
+layout(binding = 4) writeonly buffer DB { float dst[]; };    // [rows, ne]
+#else
 layout(binding = 3) writeonly buffer DB { float dst[]; };    // [rows, ne]
+#endif
 
 void main() {
     // Flat index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
@@ -29,5 +43,10 @@ void main() {
         float w = (pc.prescaled != 0u) ? 1.0 : bucket_wts[p];
         acc += w * y_all[p * pc.ne + c];
     }
+#ifdef USE_RES
+    float r = res[i];
+    dst[i] = (pc.dst_is_a != 0u) ? acc + r : r + acc;
+#else
     dst[i] = acc;
+#endif
 }

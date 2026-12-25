@@ -630,6 +630,8 @@ fn fusion_cfg(be_: &VulkanBackend) -> infr_core::fusion::FusionCfg<'static> {
             allow_prefill: false,
         }),
         kv_write: true,
+        add_rms_norm: true,
+        moe_add: true,
     }
 }
 
@@ -720,6 +722,57 @@ impl MmvMemo {
     }
 }
 
+/// Residual addition absorbed into a routed `Op::MoeFfn`'s epilogue (`dst = residual + moe`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::adapter) struct FusedMoeAdd {
+    pub(in crate::adapter) residual: TensorId,
+    /// The absorbed `Add`'s final output tensor.
+    pub(in crate::adapter) dst: TensorId,
+    /// `true` when the MoE output was operand `a` (`val + residual`); `false` when it was operand
+    /// `b` (`residual + val`). Preserves the `Op::Add` operand order in the epilogue.
+    pub(in crate::adapter) dst_is_a: bool,
+}
+
+/// Build the adapter's [`FusedMoeAdd`] map from the shared plan's `moe_add` fields.
+pub(in crate::adapter) fn fused_moe_add_map(
+    plan: &infr_core::fusion::FusionPlan,
+) -> HashMap<usize, FusedMoeAdd> {
+    plan.moe_add
+        .iter()
+        .map(|(&i, &(residual, dst))| {
+            (
+                i,
+                FusedMoeAdd {
+                    residual,
+                    dst,
+                    dst_is_a: plan.moe_add_dst_is_a.contains(&i),
+                },
+            )
+        })
+        .collect()
+}
+
+/// Whether `op_idx` is the absorbing op of a planned pair, and whether the first op's output
+/// stays live as a written output of the fused unit (`Add + RmsNorm` keeps the residual output).
+pub(in crate::adapter) fn op_tap_folded(
+    op_idx: usize,
+    fused_kv_write: &HashMap<usize, (TensorId, usize)>,
+    fused_add: &HashMap<usize, (TensorId, TensorId)>,
+    fused_add_rms_norm: &HashMap<usize, usize>,
+    fused_moe_add: &HashMap<usize, FusedMoeAdd>,
+) -> Option<bool> {
+    if fused_add_rms_norm.contains_key(&op_idx) {
+        Some(true)
+    } else if fused_kv_write.contains_key(&op_idx)
+        || fused_add.contains_key(&op_idx)
+        || fused_moe_add.contains_key(&op_idx)
+    {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// What one `lower_op` call works on besides the op itself: the arms share it.
 struct LowerCtx<'a, 'r> {
     be_: &'a VulkanBackend,
@@ -730,6 +783,10 @@ struct LowerCtx<'a, 'r> {
     bindings: &'a Bindings<'a>,
     fused_kv_write: &'a HashMap<usize, (TensorId, usize)>,
     fused_add: &'a HashMap<usize, (TensorId, TensorId)>,
+    /// `Add` op indices fused with their following `RmsNorm` (`Op::Add + Op::RmsNorm`).
+    fused_add_rms_norm: &'a HashMap<usize, usize>,
+    /// `MoeFfn` op indices fused with their following residual `Add`.
+    fused_moe_add: &'a HashMap<usize, FusedMoeAdd>,
     mode: &'a RopeMode<'a>,
     /// The forward's live depth, for a ladder-valued `attn_split.decode_gqa_heads` on the replay
     /// lowering (`RopeMode::Dynamic`); the static attention arm reads its own from the op.
@@ -810,6 +867,9 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         *cx.mmv_memo = Some(memo);
     }
     match op {
+        Op::Add { .. } if cx.fused_add_rms_norm.contains_key(&cx.op_idx) => {
+            lower::norm_rope::add_rmsnorm(cx, op)
+        }
         Op::Add { .. } => lower::arithmetic::add(cx, op),
         Op::AddBias { .. } => lower::arithmetic::add_bias(cx, op),
         Op::MulVec { .. } => lower::arithmetic::mul_vec(cx, op),

@@ -78,6 +78,8 @@ fn cpu_q8_env<'a>(
         rmsnorm_q8_ok: true,
         rmsnorm_wide_q8_ok: true,
         rmsnorm_gate_q8_ok: true,
+        add_rmsnorm_q8_ok: true,
+        add_rmsnorm_wide_q8_ok: true,
         hadamard_q8_ok: true,
         hadamard_narrow_q8_ok: true,
     }
@@ -162,6 +164,7 @@ fn mmv_memo_chain_spans_producer_to_last_consumer_across_add_bias() {
     let extra_plan = arena_scratch::collect_extra_scratch_with(
         env,
         &g,
+        &HashMap::new(),
         &HashMap::new(),
         &std::collections::HashSet::new(),
         false,
@@ -438,6 +441,7 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
             env,
             &g,
             &HashMap::new(),
+            &HashMap::new(),
             &std::collections::HashSet::new(),
             false,
             |_| false,
@@ -499,6 +503,7 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
             env,
             &g,
             &HashMap::new(),
+            &HashMap::new(),
             &std::collections::HashSet::new(),
             false,
             |_| false,
@@ -557,6 +562,7 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
             env_plain,
             &g,
             &HashMap::new(),
+            &HashMap::new(),
             &std::collections::HashSet::new(),
             false,
             |_| false,
@@ -579,6 +585,7 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
         let plan_lo = arena_scratch::collect_extra_scratch_with(
             env_lo,
             &g,
+            &HashMap::new(),
             &HashMap::new(),
             &std::collections::HashSet::new(),
             false,
@@ -1620,6 +1627,7 @@ fn small_m_q4k_moe_scratch_serves_every_moe_sm_tag_from_the_planned_arena() {
         let extra_plan = arena_scratch::collect_extra_scratch_with(
             env,
             &g,
+            &HashMap::new(),
             &HashMap::new(),
             &std::collections::HashSet::new(),
             false,

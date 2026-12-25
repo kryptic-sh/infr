@@ -75,6 +75,8 @@ fn fusion_cfg() -> infr_core::fusion::FusionCfg<'static> {
             allow_prefill: false,
         }),
         kv_write: false,
+        add_rms_norm: false,
+        moe_add: false,
     }
 }
 

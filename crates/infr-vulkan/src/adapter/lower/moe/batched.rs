@@ -348,6 +348,7 @@ fn run_bucketed_experts(
         stride,
         down_stride,
         n_expert_local,
+        residual,
         ..
     } = ffn;
     let r = |id: TensorId| resolve(scratch, bindings, aliases, id);
@@ -559,15 +560,29 @@ fn run_bucketed_experts(
         n_expert_local,
         n_used,
     );
-    rec.moe_scatter_reduce(
-        pool[&ye].as_ref(),
-        bucket_wts,
-        inv_pos,
-        yb,
-        rows,
-        ne,
-        n_used,
-        weight_before,
-    );
+    match residual {
+        Some((res, dst_is_a)) => rec.moe_scatter_reduce_res(
+            pool[&ye].as_ref(),
+            bucket_wts,
+            inv_pos,
+            r(res)?,
+            yb,
+            rows,
+            ne,
+            n_used,
+            weight_before,
+            dst_is_a,
+        ),
+        None => rec.moe_scatter_reduce(
+            pool[&ye].as_ref(),
+            bucket_wts,
+            inv_pos,
+            yb,
+            rows,
+            ne,
+            n_used,
+            weight_before,
+        ),
+    }
     Ok(())
 }

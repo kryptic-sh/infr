@@ -337,8 +337,10 @@ fn record_decode_replay(
     let streamed = recorded_streamed_weights(be_, graph, bindings, slots.as_ref());
     let mut plan = infr_core::fusion::plan_fusions(graph, &fusion_cfg(be_));
     unfuse_streamed_adds(&mut plan, graph, bindings, |wid| streamed.contains(&wid))?;
+    let fused_moe_add = fused_moe_add_map(&plan);
     let fused_kv_write = plan.kv_write;
     let fused_add = plan.linear_add;
+    let fused_add_rms_norm = plan.add_rms_norm;
     let mut skip_op = plan.skip;
     // A streamed Linear's slot address; `None` for every other op.
     let streamed_addr = |op: &Op| -> Result<Option<u64>> {
@@ -447,8 +449,13 @@ fn record_decode_replay(
                     be_,
                     &rec,
                     op_idx,
-                    &fused_kv_write,
-                    &fused_add,
+                    op_tap_folded(
+                        op_idx,
+                        &fused_kv_write,
+                        &fused_add,
+                        &fused_add_rms_norm,
+                        &fused_moe_add,
+                    ),
                     buffer,
                 )?;
             }
@@ -462,6 +469,8 @@ fn record_decode_replay(
                     bindings,
                     fused_kv_write: &fused_kv_write,
                     fused_add: &fused_add,
+                    fused_add_rms_norm: &fused_add_rms_norm,
+                    fused_moe_add: &fused_moe_add,
                     mode: &mode,
                     live_kv_len: record_kv_len,
                     transient: &mut transient,

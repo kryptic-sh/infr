@@ -29,7 +29,8 @@
 //! and no group's second and third scores overlap, so group near-ties are not exercised
 //! (docs/backlog/per-kernel-moe-recurrent-cases.md).
 //!
-//! **The accumulate** kernels add `n_used` products in slot order, then the residual. The bound
+//! **The accumulate** kernels add `n_used` products in slot order and, with `-DUSE_RES`, the
+//! residual; the non-residual builds overwrite `dst` with the sum. The bound
 //! is the same per-step evaluation; the floor is a host f32 evaluation in that order with each
 //! `acc += w · d` fused (`ACC_FLOOR`), and the RMS is judged, since nothing transcendental is
 //! involved. Fusing is RADV's choice, not the spec's, so each case also checks that the written

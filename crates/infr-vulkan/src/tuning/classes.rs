@@ -27,6 +27,7 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("act_quant", C2),
     ("add", C5a),
     ("add_bias", C5a),
+    ("add_rmsnorm", C2),
     ("add_scaled", C5a),
     ("add_scaled_id", C5a),
     ("argmax", C5b),

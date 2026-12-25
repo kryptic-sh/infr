@@ -1,12 +1,15 @@
 add_scaled_id
 moe_accumulate
+moe_accumulate_res
 moe_accumulate_scaled
+moe_accumulate_scaled_res
 moe_bucket_count
 moe_bucket_scan
 moe_bucket_scatter
 moe_bucket_scatter_scaled
 moe_ep_band_remap
 moe_scatter_reduce
+moe_scatter_reduce_res
 moe_topk
 moe_weight_scale
 

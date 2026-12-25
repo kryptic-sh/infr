@@ -79,6 +79,7 @@ pub(super) fn execute_paged_moe<'a>(
     pool: &mut ScratchPool,
     rec: &mut Option<Recorder<'a>>,
     ps: &mut PagedStream,
+    moe_add: Option<FusedMoeAdd>,
 ) -> Result<()> {
     let Op::MoeFfn {
         x,
@@ -217,7 +218,8 @@ pub(super) fn execute_paged_moe<'a>(
         gate_exps: *gate_exps,
         up_exps: *up_exps,
         down_exps: *down_exps,
-        dst: *dst,
+        dst: moe_add.map_or(*dst, |f| f.dst),
+        residual: moe_add.map(|f| (f.residual, f.dst_is_a)),
         down_scale: *down_scale,
         fused_gate_up: *fused_gate_up,
         weight_before: *weight_before,
@@ -293,6 +295,7 @@ struct PagedFfn<'a, 'c> {
     up_exps: TensorId,
     down_exps: TensorId,
     dst: TensorId,
+    residual: Option<(TensorId, bool)>,
     down_scale: Option<TensorId>,
     fused_gate_up: bool,
     weight_before: bool,
@@ -493,6 +496,7 @@ fn paged_batched_ffn(
         n_slots,
         ids_key,
         wts,
+        residual,
         ..
     } = cx;
     let &ExpertWindows {
@@ -723,16 +727,30 @@ fn paged_batched_ffn(
             n_used,
         );
     }
-    rec.moe_scatter_reduce(
-        pool[&ye].as_ref(),
-        pool[&bucket_wts].as_ref(),
-        pool[&inv_pos].as_ref(),
-        r(dst)?,
-        rows,
-        ne,
-        n_used,
-        weight_before,
-    );
+    match residual {
+        Some((res, dst_is_a)) => rec.moe_scatter_reduce_res(
+            pool[&ye].as_ref(),
+            pool[&bucket_wts].as_ref(),
+            pool[&inv_pos].as_ref(),
+            r(res)?,
+            r(dst)?,
+            rows,
+            ne,
+            n_used,
+            weight_before,
+            dst_is_a,
+        ),
+        None => rec.moe_scatter_reduce(
+            pool[&ye].as_ref(),
+            pool[&bucket_wts].as_ref(),
+            pool[&inv_pos].as_ref(),
+            r(dst)?,
+            rows,
+            ne,
+            n_used,
+            weight_before,
+        ),
+    }
     Ok(()) // recorded inline — the ambient segment stays open
 }
 
@@ -766,6 +784,7 @@ fn paged_small_m_ffn(
         n_slots,
         ids_key,
         wts,
+        residual,
         ..
     } = cx;
     let &ExpertWindows {
@@ -908,9 +927,22 @@ fn paged_small_m_ffn(
         );
     }
     let dstb = r(dst)?;
-    rec.zero(dstb, rows * ne);
-    match down_scale {
-        Some(ds) => rec.moe_accumulate_scaled(
+    match (down_scale, residual) {
+        (Some(ds), Some((res, dst_is_a))) => rec.moe_accumulate_scaled_res(
+            pool[&ybuf].as_ref(),
+            pool[&wts].as_ref(),
+            // `down_scale[expert_id]` indexes by the LOCAL id (the layer's own [n_expert] scale
+            // array) — the same local-ids buffer the windowed GEMVs read.
+            pool[&ids_key].as_ref(),
+            r(ds)?,
+            r(res)?,
+            dstb,
+            ne,
+            n_used,
+            rows,
+            dst_is_a,
+        ),
+        (Some(ds), None) => rec.moe_accumulate_scaled(
             pool[&ybuf].as_ref(),
             pool[&wts].as_ref(),
             // `down_scale[expert_id]` indexes by the LOCAL id (the layer's own [n_expert] scale
@@ -922,7 +954,18 @@ fn paged_small_m_ffn(
             n_used,
             rows,
         ),
-        None => rec.moe_accumulate(
+        (None, Some((res, dst_is_a))) => rec.moe_accumulate_res(
+            pool[&ybuf].as_ref(),
+            pool[&wts].as_ref(),
+            r(res)?,
+            dstb,
+            ne,
+            n_used,
+            rows,
+            weight_before,
+            dst_is_a,
+        ),
+        (None, None) => rec.moe_accumulate(
             pool[&ybuf].as_ref(),
             pool[&wts].as_ref(),
             dstb,

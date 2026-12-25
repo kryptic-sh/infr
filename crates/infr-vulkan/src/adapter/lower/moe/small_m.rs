@@ -113,6 +113,7 @@ pub(super) fn small_m_ffn(
         router,
         down_exps,
         dst,
+        residual,
         down_scale,
         fused_gate_up,
         weight_before,
@@ -333,12 +334,23 @@ pub(super) fn small_m_ffn(
             rows,
         );
     }
-    // `Op::MoeFfn` dst is the pure FFN output (residual Add is a separate op), but
-    // moe_accumulate(_scaled) ADDs — zero dst first.
+    // `moe_accumulate(_scaled)` writes every element of `dst` (overwriting the old zero-init
+    // requirement; with a fused residual `Add` it writes `residual + acc` instead).
     let dstb = r(dst)?;
-    rec.zero(dstb, rows * ne);
-    match down_scale {
-        Some(ds) => rec.moe_accumulate_scaled(
+    match (down_scale, residual) {
+        (Some(ds), Some((res, dst_is_a))) => rec.moe_accumulate_scaled_res(
+            ybuf.get(pool),
+            wts.get(pool),
+            ids.get(pool),
+            r(ds)?,
+            r(res)?,
+            dstb,
+            ne,
+            n_used,
+            rows,
+            dst_is_a,
+        ),
+        (Some(ds), None) => rec.moe_accumulate_scaled(
             ybuf.get(pool),
             wts.get(pool),
             ids.get(pool),
@@ -348,7 +360,18 @@ pub(super) fn small_m_ffn(
             n_used,
             rows,
         ),
-        None => rec.moe_accumulate(
+        (None, Some((res, dst_is_a))) => rec.moe_accumulate_res(
+            ybuf.get(pool),
+            wts.get(pool),
+            r(res)?,
+            dstb,
+            ne,
+            n_used,
+            rows,
+            weight_before,
+            dst_is_a,
+        ),
+        (None, None) => rec.moe_accumulate(
             ybuf.get(pool),
             wts.get(pool),
             dstb,

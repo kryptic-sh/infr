@@ -108,8 +108,8 @@ fn kv_write_fusion_case(qk_norm: bool, rows: usize, pos: usize, seed: u64) {
     let be = MetalBackend::new().expect("metal backend");
     be.observe_dispatches(true);
     let mtl = run_readback(&be, &g, &bound, cache, cache_bytes);
-    be.observe_dispatches(false);
     let names = be.dispatched_kernel_names();
+    be.observe_dispatches(false);
     if qk_norm {
         assert!(
             names

@@ -150,6 +150,8 @@ struct RoomOnly {
     caps_i8_dot: bool,
     /// What it reports for `Backend::moe_experts_int8`; `None` = no tuning layer.
     moe_experts: Option<bool>,
+    /// Whether it reports the planned activation arena (`Backend::act_arena`).
+    act_arena: bool,
     /// What it holds back that a release returns (`DeviceMemory::reclaimable`).
     held: Option<Held>,
 }
@@ -173,6 +175,7 @@ impl RoomOnly {
             armed: false,
             caps_i8_dot: false,
             moe_experts: None,
+            act_arena: false,
             held: None,
         }
     }
@@ -187,6 +190,7 @@ impl RoomOnly {
             armed: false,
             caps_i8_dot: false,
             moe_experts: None,
+            act_arena: false,
             held: None,
         }
     }
@@ -205,6 +209,11 @@ impl RoomOnly {
             moe_experts: experts,
             ..self
         }
+    }
+
+    /// This backend reporting `Backend::act_arena`.
+    fn with_act_arena(self, act_arena: bool) -> Self {
+        Self { act_arena, ..self }
     }
 
     /// This backend with the spill armed or not.
@@ -291,6 +300,9 @@ impl infr_core::backend::Backend for RoomOnly {
     }
     fn moe_experts_int8(&self) -> Option<bool> {
         self.moe_experts
+    }
+    fn act_arena(&self) -> bool {
+        self.act_arena
     }
     fn dense_paged(&self) -> bool {
         self.streamed

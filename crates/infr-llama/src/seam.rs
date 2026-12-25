@@ -127,7 +127,7 @@ use placement::{ACT_RESERVE_PAD, default_ubatch_rows, vram_settle_reads};
 #[cfg(test)]
 pub(crate) use placement::{
     DENSE_UBATCH_LADDER, HOST_LAYER_MAJOR_MIN_ROWS, NONFA_TILE_BIND_MAX_BYTES,
-    POST_KV_DEVICE_RESERVE, moe_small_m_chunk_cap,
+    POST_KV_DEVICE_RESERVE, dense_act_reserve_for, moe_small_m_chunk_cap,
 };
 pub(crate) use placement::{
     PlacementPins, PlacementScope, claim_act_over_reserve_report, debug_assert_pins_for,

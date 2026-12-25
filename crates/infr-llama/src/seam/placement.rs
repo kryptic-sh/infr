@@ -61,6 +61,15 @@ pub use layer_major::{
 /// 1024-row chunk — assuming it is what let the KV-format decision and the placement decision
 /// disagree.
 pub fn dense_act_reserve_at(cfg: &Config, want_ctx: usize, ubatch: usize) -> u64 {
+    dense_act_reserve_for(cfg, want_ctx, ubatch, with_placement_pins(|p| p.act_arena))
+}
+
+/// [`dense_act_reserve_at`] for an explicit `act_arena` setting: when `false`, the separate-buffer
+/// baseline; when `true`, the analytical planned-arena peak plus un-arena'd transients
+/// (batched MoE routing/bucket buffers and DeltaNet split-scan scratch) scaled by
+/// [`ACT_ARENA_RESERVE_PAD`], plus the unpadded non-flash score tile and [`logits_row_bytes`],
+/// never exceeding the separate-buffer baseline.
+pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_arena: bool) -> u64 {
     // Prefill GEMM outputs pad rows to 64 (see the Vulkan adapter's `alloc_scratch`).
     let rows = ubatch.min(want_ctx).max(1).next_multiple_of(64) as u64;
     // Attention pv accumulators: one pool per distinct (n_head, head_dim) shape.
@@ -123,7 +132,129 @@ pub fn dense_act_reserve_at(cfg: &Config, want_ctx: usize, ubatch: usize) -> u64
     };
     let per_row =
         (12 * cfg.n_ff + 96 * cfg.n_embd + attn_pv + attn_s + moe + deltanet + shortconv) as u64;
-    (rows * per_row * ACT_RESERVE_PAD.0 / ACT_RESERVE_PAD.1).saturating_add(logits_row_bytes(cfg))
+    let logits = logits_row_bytes(cfg);
+    let separate = (rows * per_row * ACT_RESERVE_PAD.0 / ACT_RESERVE_PAD.1).saturating_add(logits);
+    if !act_arena {
+        return separate;
+    }
+
+    let max_hd = cfg.max_head_dim() as u64;
+    let n_head = cfg.n_head as u64;
+    let n_embd = cfg.n_embd as u64;
+    let max_qrow = n_head.saturating_mul(max_hd);
+    let max_kvrow = (cfg.max_n_kv() as u64).saturating_mul(max_hd);
+    let arena_attn_pv = 32u64
+        .saturating_mul(n_head)
+        .saturating_mul(max_hd)
+        .saturating_add(64u64.saturating_mul(n_head));
+    let arch_specific = (if cfg.qwen35 {
+        8u64.saturating_mul(max_qrow)
+    } else {
+        0
+    })
+    .saturating_add(if cfg.lfm3 {
+        4u64.saturating_mul(4u64.saturating_mul(n_embd).saturating_add(n_head))
+    } else {
+        0
+    })
+    .saturating_add(if cfg.deepseek2 {
+        let mla_q = n_head.saturating_mul((cfg.head_k_mla + cfg.qk_rope_dim) as u64);
+        let mla_kv = (cfg.kv_lora_rank + cfg.qk_rope_dim) as u64;
+        4u64.saturating_mul(mla_q.saturating_add(2u64.saturating_mul(mla_kv)))
+    } else {
+        0
+    });
+    let attn_body = rows.saturating_mul(
+        8u64.saturating_mul(n_embd)
+            .saturating_add(8u64.saturating_mul(max_qrow))
+            .saturating_add(12u64.saturating_mul(max_kvrow))
+            .saturating_add(arch_specific)
+            .saturating_add(arena_attn_pv),
+    );
+    let attn_s_total = if cfg.swa_window == 0 && cfg.max_head_dim() == 128 {
+        0
+    } else {
+        let kv_span = if cfg.max_head_dim() == 128 {
+            want_ctx.min(cfg.swa_window.saturating_add(ubatch))
+        } else {
+            want_ctx
+        };
+        let kv_pad = (kv_span as u64).saturating_add(255) & !255;
+        rows.saturating_mul(4)
+            .saturating_mul(n_head)
+            .saturating_mul(kv_pad)
+            .min(NONFA_TILE_BIND_MAX_BYTES)
+    };
+    let has_dense_ffn =
+        cfg.moe.is_none() || cfg.dual_moe() || (0..cfg.n_layer).any(|l| !cfg.is_moe_layer(l));
+    let dense_ffn_body = if has_dense_ffn {
+        rows.saturating_mul(
+            12u64
+                .saturating_mul(cfg.n_ff as u64)
+                .saturating_add(12u64.saturating_mul(n_embd)),
+        )
+    } else {
+        0
+    };
+    let (moe_arena_body, moe_routing) = cfg.moe.as_ref().map_or((0, 0), |m| {
+        let n_used = m.n_used as u64;
+        let n_ff_exp = m.n_ff_exp as u64;
+        let npad = (rows.saturating_mul(n_used).saturating_add(63) & !63).saturating_add(64);
+        let body = rows
+            .saturating_mul(8)
+            .saturating_mul(n_embd)
+            .saturating_add(
+                npad.saturating_mul(
+                    13u64
+                        .saturating_mul(n_ff_exp)
+                        .saturating_add(5u64.saturating_mul(n_embd))
+                        .saturating_add(n_ff_exp.saturating_add(n_embd) / 4),
+                ),
+            );
+        let n_moe = (0..cfg.n_layer).filter(|&l| cfg.is_moe_layer(l)).count() as u64;
+        let routing = n_moe.saturating_mul(4).saturating_mul(
+            rows.saturating_mul(m.n_expert as u64)
+                .saturating_add(3u64.saturating_mul(m.n_expert as u64))
+                .saturating_add(5u64.saturating_mul(rows).saturating_mul(n_used)),
+        );
+        (body, routing)
+    });
+    let dn_transient = if cfg.qwen35 && rows > 1 {
+        let n_dn = (0..cfg.n_layer)
+            .filter(|&l| cfg.is_qwen35_delta_layer(l))
+            .count() as u64;
+        let nk = cfg.q35_num_k_heads() as u64;
+        let kd = cfg.q35_head_k_dim() as u64;
+        let nv = cfg.q35_num_v_heads() as u64;
+        let vd = cfg.q35_head_v_dim() as u64;
+        let nchunk = rows.div_ceil(32);
+        let chunked_extra = if kd == 128 && vd.is_multiple_of(2) {
+            0
+        } else {
+            8192u64.saturating_mul(nchunk).saturating_mul(nk)
+        };
+        n_dn.saturating_mul(
+            4u64.saturating_mul(rows)
+                .saturating_mul(
+                    2u64.saturating_mul(nk)
+                        .saturating_mul(kd)
+                        .saturating_add(2u64.saturating_mul(nv)),
+                )
+                .saturating_add(chunked_extra),
+        )
+    } else {
+        0
+    };
+    let arena_body = attn_body.max(dense_ffn_body).max(moe_arena_body);
+    let padded = arena_body
+        .saturating_add(moe_routing)
+        .saturating_add(dn_transient)
+        .saturating_mul(ACT_ARENA_RESERVE_PAD.0)
+        / ACT_ARENA_RESERVE_PAD.1;
+    padded
+        .saturating_add(attn_s_total)
+        .saturating_add(logits)
+        .min(separate)
 }
 
 /// The device bytes of one session's decode logits row: the device-local buffer
@@ -179,6 +310,10 @@ pub const NONFA_TILE_BIND_MAX_BYTES: u64 = u32::MAX as u64;
 /// is still the largest — which is the argument for deriving these bytes from the graph the runner
 /// already builds rather than re-deriving them here (docs/backlog/memory-fit-estimates-left.md).
 pub(super) const ACT_RESERVE_PAD: (u64, u64) = (3, 2);
+
+/// Safety pad on [`dense_act_reserve_for`]'s planned-arena peak and un-arena'd transients when
+/// `act_arena` is active, as `(numerator, denominator)` (1.15x).
+pub(super) const ACT_ARENA_RESERVE_PAD: (u64, u64) = (23, 20);
 
 /// Batched-prefill micro-batch: rows per prefill chunk (`device.ubatch` / `INFR_UBATCH`, else what
 /// placement pinned, else the default for the backend class the current [`PlacementPins`] were
@@ -342,7 +477,8 @@ pub(super) fn default_ubatch_rows(caps: &infr_core::backend::Capabilities) -> us
 /// ([`moe_small_m_chunk_cap`]) applies, as does one the enclosing scope held.
 pub(super) fn backend_chunk_scope(be: &dyn Backend, cfg: &Config) -> PlacementScope {
     use std::sync::atomic::Ordering::Relaxed;
-    let pins = PlacementPins::for_model(&be.capabilities(), cfg, moe_experts_run_int8(be));
+    let pins = PlacementPins::for_model(&be.capabilities(), cfg, moe_experts_run_int8(be))
+        .with_act_arena(be.act_arena());
     let rows = pins.default_ubatch;
     with_placement_pins(|cur| {
         let pinned = cur.ubatch.load(Relaxed);
@@ -446,6 +582,9 @@ pub struct PlacementPins {
     /// (`logits.decode_row = direct`), so it holds no device bytes and the fit prices none
     /// ([`logits_row_bytes`]). `false` where the backend is not a known Vulkan one: priced.
     pub(super) logits_direct: bool,
+    /// Whether the backend runs its forward passes through the planned activation arena
+    /// ([`Backend::act_arena`]), lowering [`dense_act_reserve_at`] to the planned peak.
+    pub(super) act_arena: bool,
 }
 
 impl PlacementPins {
@@ -461,6 +600,7 @@ impl PlacementPins {
             host_tier_bytes: Default::default(),
             kv_spill_priced: Default::default(),
             logits_direct: false,
+            act_arena: false,
         }
     }
 
@@ -468,6 +608,13 @@ impl PlacementPins {
     /// row takes device bytes ([`logits_row_bytes`]).
     pub(crate) fn with_decode_logits_of(mut self, vk: &infr_vulkan::VulkanBackend) -> Self {
         self.logits_direct = infr_vulkan::decode_logits_direct(vk);
+        self
+    }
+
+    /// Set whether the session's backend executes through the planned activation arena
+    /// ([`Backend::act_arena`]).
+    pub(crate) fn with_act_arena(mut self, active: bool) -> Self {
+        self.act_arena = active;
         self
     }
 
@@ -555,6 +702,13 @@ pub fn debug_assert_pins_for(be: &dyn Backend) {
              a scope made for it (`seam::enter_backend_scope`, or a session's own pins)",
             be.name()
         );
+        debug_assert_eq!(
+            with_placement_pins(|p| p.act_arena),
+            be.act_arena(),
+            "the placement pins in force disagree with `{}` on `act_arena`: enter a scope \
+             made for it (`seam::enter_backend_scope`, or a session's own pins)",
+            be.name()
+        );
     }
 }
 
@@ -579,7 +733,7 @@ pub fn enter_backend_scope(be: &dyn Backend) -> Option<PlacementScope> {
         None
     } else {
         Some(PlacementScope::enter(std::sync::Arc::new(
-            PlacementPins::for_caps(&be.capabilities()),
+            PlacementPins::for_caps(&be.capabilities()).with_act_arena(be.act_arena()),
         )))
     }
 }

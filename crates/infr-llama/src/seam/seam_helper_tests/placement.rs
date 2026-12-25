@@ -813,3 +813,68 @@ fn repin_ubatch_lower_lowers_and_never_raises() {
         "a taller repin must not raise the chunk"
     );
 }
+
+/// CPU backends report `act_arena() == false` and read the separate-buffer baseline, while a
+/// scope carrying `act_arena = true` (including via [`super::enter_backend_scope`]) lowers
+/// [`super::dense_act_reserve_at`] to the planned-arena estimate and restores on drop.
+#[test]
+fn act_arena_reserve_is_scoped_and_off_on_cpu() {
+    let cpu = infr_cpu::CpuBackend::new();
+    assert!(!cpu.act_arena());
+    let cfg = gemma3_12b();
+    let (ctx, ub) = (32_768usize, 1024usize);
+    let separate = super::dense_act_reserve_for(&cfg, ctx, ub, false);
+    let arena = super::dense_act_reserve_for(&cfg, ctx, ub, true);
+    assert!(arena < separate);
+    {
+        let _cpu = super::enter_backend_scope(&cpu).expect("no scope was active");
+        assert_eq!(super::dense_act_reserve_at(&cfg, ctx, ub), separate);
+    }
+    let _outer = PlacementScope::enter(std::sync::Arc::new(
+        PlacementPins::default().with_act_arena(true),
+    ));
+    assert_eq!(super::dense_act_reserve_at(&cfg, ctx, ub), arena);
+
+    // An independent scope from a backend reporting `act_arena() == true` propagates it.
+    let vk_arena = RoomOnly::vulkan(1 << 30).with_act_arena(true);
+    {
+        let _inner = PlacementScope::enter(std::sync::Arc::new(
+            PlacementPins::for_caps(&vk_arena.capabilities()).with_act_arena(vk_arena.act_arena()),
+        ));
+        super::debug_assert_pins_for(&vk_arena);
+        assert_eq!(super::dense_act_reserve_at(&cfg, ctx, ub), arena);
+    }
+}
+
+/// Under `act_arena = true`, the non-flash score tile is added without the 1.5x or 1.15x pad:
+/// doubling the context on a head-dim-256 model grows the reserve by the exact tile delta,
+/// still capped at [`super::NONFA_TILE_BIND_MAX_BYTES`].
+#[test]
+fn act_arena_reserve_scales_without_padding_32k_score_tile() {
+    let cfg = gemma3_12b();
+    let ub = 1024usize;
+    let at_16k = super::dense_act_reserve_for(&cfg, 16_384, ub, true);
+    let at_32k = super::dense_act_reserve_for(&cfg, 32_768, ub, true);
+    let expected_tile_delta = 1024u64 * 4 * cfg.n_head as u64 * (32_768 - 16_384);
+    assert_eq!(
+        at_32k - at_16k,
+        expected_tile_delta,
+        "arena reserve must not multiply the score tile by any safety pad"
+    );
+    let sep_delta = super::dense_act_reserve_for(&cfg, 32_768, ub, false)
+        - super::dense_act_reserve_for(&cfg, 16_384, ub, false);
+    assert_eq!(
+        sep_delta,
+        expected_tile_delta * super::ACT_RESERVE_PAD.0 / super::ACT_RESERVE_PAD.1
+    );
+    assert!(at_32k < super::dense_act_reserve_for(&cfg, 32_768, ub, false));
+
+    // At 65,536 and 131,072 tokens (`1024 * 4 * 16 * 65_536 > u32::MAX`) the binding cap applies.
+    let at_128k = super::dense_act_reserve_for(&cfg, 131_072, ub, true);
+    let at_64k = super::dense_act_reserve_for(&cfg, 65_536, ub, true);
+    assert_eq!(at_128k, at_64k);
+    assert_eq!(
+        at_128k - at_32k,
+        super::NONFA_TILE_BIND_MAX_BYTES - (1024u64 * 4 * cfg.n_head as u64 * 32_768)
+    );
+}

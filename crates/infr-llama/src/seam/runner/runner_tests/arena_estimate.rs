@@ -11,7 +11,7 @@ use super::super::build::{BuildArgs, BuildCx, build_graph};
 use super::super::setup::model_dims;
 use crate::Config;
 use crate::sampling::Sampler;
-use crate::seam::{dense_act_reserve_at, logits_row_bytes};
+use crate::seam::{dense_act_reserve_at, dense_act_reserve_for, logits_row_bytes};
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::graph::{Activation, AttnMask, Graph, MoeGating, Op, TensorKind};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
@@ -1190,6 +1190,70 @@ fn activation_arena_estimate_builds_all_model_families() {
                 "{} batch={batch}: combined LB > greedy",
                 spec.name
             );
+        }
+    }
+}
+
+/// Outside-arena `BufferUsage::Activations` transients allocated during a forward pass of
+/// `batch` rows on `cfg`: batched MoE routing/bucket buffers and DeltaNet split-scan scratch.
+fn outside_arena_transients(cfg: &Config, batch: usize) -> u64 {
+    if batch <= 1 {
+        return 0;
+    }
+    let rows = batch as u64;
+    let moe = cfg.moe.as_ref().map_or(0, |m| {
+        let n_moe = (0..cfg.n_layer).filter(|&l| cfg.is_moe_layer(l)).count() as u64;
+        n_moe * 4 * (rows * m.n_expert as u64 + 3 * m.n_expert as u64 + 5 * rows * m.n_used as u64)
+    });
+    let dn = if cfg.qwen35 {
+        let n_dn = (0..cfg.n_layer)
+            .filter(|&l| cfg.is_qwen35_delta_layer(l))
+            .count() as u64;
+        let nk = cfg.q35_num_k_heads() as u64;
+        let kd = cfg.q35_head_k_dim() as u64;
+        let nv = cfg.q35_num_v_heads() as u64;
+        let vd = cfg.q35_head_v_dim() as u64;
+        let chunked_extra = if kd == 128 && vd.is_multiple_of(2) {
+            0
+        } else {
+            8192 * rows.div_ceil(32) * nk
+        };
+        n_dn * (4 * rows * (2 * nk * kd + 2 * nv) + chunked_extra)
+    } else {
+        0
+    };
+    moe + dn
+}
+
+#[test]
+fn act_arena_reserve_covers_planned_arena_across_models() {
+    for spec in all_model_specs() {
+        for &depth in &REPORT_DEPTHS {
+            for batch in [DEFAULT_PREFILL_CHUNK, 1] {
+                let want_ctx = (depth + batch).max(1);
+                let g = build_model_graph(&spec, batch, depth, want_ctx);
+                let est = estimate_graph(&g);
+                let outside = outside_arena_transients(&spec.cfg, batch);
+                let need = est.combined.greedy_bytes as u64 + outside + logits_row_bytes(&spec.cfg);
+                let arena_reserve =
+                    dense_act_reserve_for(&spec.cfg, want_ctx, DEFAULT_PREFILL_CHUNK, true);
+                let separate_reserve =
+                    dense_act_reserve_for(&spec.cfg, want_ctx, DEFAULT_PREFILL_CHUNK, false);
+                assert!(
+                    arena_reserve >= need,
+                    "{} batch={batch} depth={depth}: arena reserve {arena_reserve} < needed {need} \
+                     (greedy={}, outside={outside}, logits={})",
+                    spec.name,
+                    est.combined.greedy_bytes,
+                    logits_row_bytes(&spec.cfg),
+                );
+                assert!(
+                    arena_reserve < separate_reserve,
+                    "{} batch={batch} depth={depth}: arena reserve {arena_reserve} not below \
+                     separate {separate_reserve}",
+                    spec.name,
+                );
+            }
         }
     }
 }

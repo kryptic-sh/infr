@@ -1368,3 +1368,39 @@ fn kv_floor_never_exceeds_a_cache_the_runner_could_allocate() {
         "a requested format cheaper than q8_0 is the floor"
     );
 }
+
+/// With `act_arena` active, the context fit admits a larger 32k window under a tight budget and
+/// matches the exact byte boundary of [`super::dense_act_reserve_at`].
+#[test]
+fn act_arena_admits_larger_32k_context_and_matches_exact_boundary() {
+    let ec = EngineConfig::default();
+    let (k, v, ub, target) = (DType::F16, DType::F16, 1024usize, 32_768usize);
+    let align = super::KvAlign::NONE;
+    for cfg in [gemma3_12b(), qwen3_14b()] {
+        let ring = super::placement_ring(&cfg, &ec, k, v);
+        let kv = super::kv_bytes_estimate_fmt(&cfg, target, ring, ub, align, k, v);
+        let lm = super::forced_layer_major_bytes(&cfg, &ec, target, ub);
+        let arena_budget = kv + super::dense_act_reserve_for(&cfg, target, ub, true) + lm;
+
+        let _arena_scope = PlacementScope::enter(std::sync::Arc::new(
+            PlacementPins::default().with_act_arena(true),
+        ));
+        assert_eq!(
+            super::kv_fit_ctx_in_budget(&cfg, &ec, arena_budget, &[ub], align, k, v),
+            Some(target)
+        );
+        assert!(
+            super::kv_fit_ctx_in_budget(&cfg, &ec, arena_budget - 1, &[ub], align, k, v)
+                .is_some_and(|n| n < target),
+            "one byte short of the arena boundary must drop below {target}"
+        );
+        drop(_arena_scope);
+
+        let _sep_scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let sep_fit = super::kv_fit_ctx_in_budget(&cfg, &ec, arena_budget, &[ub], align, k, v);
+        assert!(
+            sep_fit.is_some_and(|n| n < target),
+            "the separate-buffer reserve cannot fit {target} inside the arena's exact budget"
+        );
+    }
+}

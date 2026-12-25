@@ -397,6 +397,10 @@ impl Backend for VulkanBackend {
         Some(self.tuning().moe_int8_experts)
     }
 
+    fn act_arena(&self) -> bool {
+        self.tuning().memory_act_arena
+    }
+
     fn kv_alloc_cost(&self) -> KvAllocCost {
         self.shared.kv_alloc_cost().0
     }

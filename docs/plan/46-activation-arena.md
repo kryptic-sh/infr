@@ -1,7 +1,7 @@
 # 46 — One planned arena for a pass's working buffers
 
 **Status:** **GO** (owner authorized proceeding on our recommendation
-2026-12-25). S0, S1, S2, and S3 are done; S4 is next.
+2026-12-25). S0, S1, S2, S3, and S4 are done; S5 is next.
 
 ## Why
 
@@ -101,8 +101,13 @@ and keeps its own buffers until handled explicitly:
   `alloc_arena_scratch` falls back to `Internal`-only on `maxStorageBufferRange`
   overflow, and CPU + Vulkan GPU tests verify bit-identity, arena hits,
   fallback, and planted scratch overlap + NaN junk-fill.
-- **S4 — the reserve:** lower `dense_act_reserve_at` to the planned size, so the
-  expert cache grows, with nothing refused at 32k.
+- **S4 — the reserve (done):** added `Backend::act_arena` (wired on
+  `VulkanBackend` from `memory.act_arena`), propagated `act_arena` through
+  `PlacementPins` across all session and one-shot scopes, and added
+  `dense_act_reserve_for` to compute the analytical planned-arena peak plus
+  outside-arena transients (`1.15x`) and unpadded `nonfa_s` score tiles when
+  `act_arena` is active, verified across all 5 model families and 32k MoE/KV fit
+  budgets.
 - **S5 — defaults:** on where it wins; the recycler is removed once nothing
   needs it (`Breaking`).
 

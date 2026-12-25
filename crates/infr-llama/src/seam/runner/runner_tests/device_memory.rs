@@ -33,6 +33,7 @@ struct DeviceCpu {
     peak: u64,
     armed: bool,
     live: bool,
+    act_arena: bool,
     paged: Mutex<Vec<PagedMoeLayer>>,
     kv_log: Mutex<Vec<KvEvent>>,
     promoted: Mutex<Vec<(usize, Vec<usize>)>>,
@@ -46,6 +47,7 @@ impl DeviceCpu {
             peak: 0,
             armed: false,
             live: false,
+            act_arena: false,
             paged: Mutex::new(Vec::new()),
             kv_log: Mutex::new(Vec::new()),
             promoted: Mutex::new(Vec::new()),
@@ -87,6 +89,9 @@ impl Backend for DeviceCpu {
     }
     fn sync(&self) -> infr_core::Result<()> {
         self.cpu.sync()
+    }
+    fn act_arena(&self) -> bool {
+        self.act_arena
     }
 }
 
@@ -232,4 +237,26 @@ fn a_safe_point_promotes_a_paged_layer_into_the_room_freed_since_the_load() {
         crate::seam::promote_moe_expert_layer(&be, &mut promotion, None);
         assert_eq!(*be.promoted.lock().unwrap(), want, "peak {peak}");
     }
+}
+
+/// [`crate::seam::enter_backend_scope`] propagates `Backend::act_arena() -> true` to the scope's
+/// pins and restores the separate-buffer baseline on drop.
+#[test]
+fn enter_backend_scope_propagates_act_arena() {
+    let (_, cfg) = open_synthetic("enter-scope-act-arena", &llama_gguf("llama", None));
+    let be = DeviceCpu {
+        act_arena: true,
+        ..DeviceCpu::new()
+    };
+    let (ctx, ub) = (1024usize, 1024usize);
+    let separate = crate::seam::dense_act_reserve_for(&cfg, ctx, ub, false);
+    let arena = crate::seam::dense_act_reserve_for(&cfg, ctx, ub, true);
+    assert!(arena < separate);
+    assert_eq!(crate::seam::dense_act_reserve_at(&cfg, ctx, ub), separate);
+    {
+        let _scope = crate::seam::enter_backend_scope(&be);
+        crate::seam::debug_assert_pins_for(&be);
+        assert_eq!(crate::seam::dense_act_reserve_at(&cfg, ctx, ub), arena);
+    }
+    assert_eq!(crate::seam::dense_act_reserve_at(&cfg, ctx, ub), separate);
 }

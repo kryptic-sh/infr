@@ -1055,3 +1055,48 @@ fn moe_budget_prices_the_kv_pair_the_runner_allocates() {
         "an explicit K alone leaves V at f16"
     );
 }
+
+/// With `act_arena` active, the lower activation reserve frees the saved VRAM directly into
+/// [`super::moe_expert_budget`] at 32k context.
+#[test]
+fn act_arena_grows_moe_expert_budget_at_32k() {
+    const GIB: u64 = 1 << 30;
+    let cfg = Config {
+        n_layer: 48,
+        n_head: 32,
+        n_kv: 4,
+        head_dim: 128,
+        n_embd: 2048,
+        n_ff: 6144,
+        vocab: 151_936,
+        moe: Some(test_moe(128, 8, 768)),
+        ..Default::default()
+    };
+    let ec = EngineConfig::default();
+    let vram = xtx(XTX_FREE);
+    let (dense, kv) = (3 * GIB, 3 * GIB);
+    let (ctx, ub) = (32_768usize, 1024usize);
+
+    let act_sep = super::dense_act_reserve_for(&cfg, ctx, ub, false);
+    let act_arena = super::dense_act_reserve_for(&cfg, ctx, ub, true);
+    let budget_sep = super::moe_expert_budget(&vram, dense, 0, kv, act_sep).expect("fits");
+    let budget_arena = super::moe_expert_budget(&vram, dense, 0, kv, act_arena).expect("fits");
+    let gain = budget_arena - budget_sep;
+    assert_eq!(
+        budget_arena,
+        super::net_of_preload_weight_overhead(
+            vram.alloc_room() - (dense + vram.post_kv_reserve + kv + act_arena),
+            vram.weight_overhead_bp,
+        )
+    );
+    assert!(
+        gain > 500 * (1 << 20),
+        "expected >500 MiB expert budget gain at 32k, got {gain}",
+    );
+
+    let _scope = PlacementScope::enter(std::sync::Arc::new(
+        PlacementPins::default().with_act_arena(true),
+    ));
+    let (_, scoped_act) = super::moe_kv_and_act_at(&cfg, &ec, ctx, ub, super::KvAlign::NONE);
+    assert_eq!(scoped_act, act_arena);
+}

@@ -187,6 +187,15 @@ pub trait Backend: Send + Sync {
         None
     }
 
+    /// Whether this backend executes its forward passes through the planned activation arena
+    /// (the Vulkan tuning parameter `memory.act_arena`), so placement sizes the activation
+    /// reserve against the arena's peak rather than separate per-tensor buffers. Defaults to
+    /// `false` for backends without a planned activation arena (CPU, Metal, and multi-device
+    /// wrappers).
+    fn act_arena(&self) -> bool {
+        false
+    }
+
     /// The device memory this backend manages ([`DeviceMemory`]): `Some` for a backend with a room
     /// of its own, which only the Vulkan backend has. `None` leaves every caller on its estimate.
     /// A wrapper over several devices answers `None`: it must neither forward one rank's memory

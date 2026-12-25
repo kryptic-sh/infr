@@ -127,7 +127,7 @@ pub struct HeapSnapshot {
 
 /// Whether the allocation guard counts a heap: every heap on unified memory, the device-local
 /// heaps alone on a discrete card (see [`vram_info`]). Every reading that has to agree with the
-/// guard (`vram_info_from`'s sums, [`VulkanShared::release_recycled`]'s wait) selects heaps
+/// guard (`vram_info_from`'s sums, [`VulkanShared::release_reclaimable`]'s wait) selects heaps
 /// through it.
 pub fn heap_counted(uma: bool, device_local: bool) -> bool {
     uma || device_local
@@ -321,5 +321,32 @@ impl CountedHeaps {
             .iter()
             .map(|t| self.counted[t.heap_index as usize])
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_memory_type_takes_its_heaps_counted_flag() {
+        let mut mp = vk::PhysicalDeviceMemoryProperties {
+            memory_type_count: 4,
+            ..Default::default()
+        };
+        for (ty, heap) in [0, 1, 1, 2].into_iter().enumerate() {
+            mp.memory_types[ty].heap_index = heap;
+        }
+        let heaps = |counted: [bool; 3]| CountedHeaps {
+            mp,
+            counted: counted.to_vec(),
+            total: 0,
+            reading: None,
+        };
+        assert_eq!(heaps([true; 3]).counted_types(), [true; 4]);
+        assert_eq!(
+            heaps([false, true, true]).counted_types(),
+            [false, true, true, true]
+        );
     }
 }

@@ -169,10 +169,10 @@ impl VulkanBackend {
     /// the driver can take a few KB more), and a VRAM allocation the guard then refuses goes to
     /// system RAM instead.
     ///
-    /// Memory the backend holds that nothing uses ([`VulkanShared::reclaimable`]: held activation
-    /// buffers, empty pool blocks) is counted as used by that reading, so a buffer it would push
+    /// Memory the backend holds that nothing uses ([`VulkanShared::reclaimable`]: empty pool
+    /// blocks) is counted as used by that reading, so a buffer it would push
     /// to system RAM is tested again with it counted as room; when that fits, it is given back
-    /// ([`VulkanShared::release_recycled`]) and the decision is made on what the device then
+    /// ([`VulkanShared::release_reclaimable`]) and the decision is made on what the device then
     /// reports, as the unified-memory spill decides (`make_buf_ex_once`).
     pub(crate) fn kv_stays_in_vram(&self, bytes: u64) -> bool {
         let committed = self.shared.kv_alloc_cost().0.committed(bytes);
@@ -190,6 +190,9 @@ impl VulkanBackend {
                 bytes,
             )
         };
-        stays(0) || (stays(self.shared.reclaimable()) && self.release_recycled() > 0 && stays(0))
+        stays(0)
+            || (stays(self.shared.reclaimable())
+                && self.shared.release_reclaimable() > 0
+                && stays(0))
     }
 }

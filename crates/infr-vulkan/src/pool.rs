@@ -1,8 +1,8 @@
 //! What a device-local allocation commits, for the VRAM guard (`VulkanBackend::check_vram_commit`),
 //! and the pool that makes it.
 //!
-//! A buffer below `DEDICATED_MIN`, and an activation buffer below `memory.act_pool_max_mib`
-//! ([`dedicates`]), is sub-allocated from a shared block of its memory type, and a device's live
+//! A buffer below `DEDICATED_MIN` ([`dedicates`]) is sub-allocated from a shared block of its
+//! memory type, and a device's live
 //! memory budget counts each such block whole from the moment it is opened (on a
 //! driver whose own figure does not, the backend holds the reading at the budget it had at open,
 //! which makes it so: `VulkanShared::budget_ceiling`). A pooled buffer that lands in the free
@@ -27,9 +27,7 @@
 //!   host-visible, by default [`MIN_DEVICE_BLOCK`] and [`MAX_DEVICE_BLOCK`]; [`MIN_HOST_BLOCK`] and
 //!   [`MAX_HOST_BLOCK`] for a host-visible one, by its flags). A request larger than the block its
 //!   type would open next gets a personal block of its own, with no dedicated info chained, and is
-//!   charged its size, except that a shared request in `[DEDICATED_MIN, memory.act_pool_max_mib)`
-//!   (an activation `memory.act_pool_max_mib` pools) opens a shared block at least its own size
-//!   instead, and is charged that block. A dedicated request ([`DedicatedBuffer`]) gets one with
+//!   charged its size. A dedicated request ([`DedicatedBuffer`]) gets one with
 //!   `VkMemoryDedicatedAllocateInfo`. When the guard refuses a block bigger than the request that
 //!   opens it, the allocation is planned again once with a block the request's size
 //!   ([`BlockPolicy`]'s `fit_request`).
@@ -118,9 +116,8 @@ pub fn block_policy(
 }
 
 /// The pool's block tunables, resolved for one device: the schedule of a memory type that is not
-/// host-visible (`memory.block_min_mib`, `memory.block_max_mib`), the emptied blocks a
-/// device-local type that is not host-visible keeps (`memory.retain_mib`), and the size below
-/// which an activation is pooled (`memory.act_pool_max_mib`).
+/// host-visible (`memory.block_min_mib`, `memory.block_max_mib`) and the emptied blocks a
+/// device-local type that is not host-visible keeps (`memory.retain_mib`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockSizing {
     /// The first shared block of a type that is not host-visible, in bytes.
@@ -132,11 +129,6 @@ pub struct BlockSizing {
     /// last block's included. A type with one block open keeps it whatever this is; at 0 a type
     /// keeps only that last block.
     pub(crate) retain_bytes: u64,
-    /// The size, in bytes, below which an activation buffer is pooled (`memory.act_pool_max_mib`).
-    /// Shared requests in `[DEDICATED_MIN, act_pool_max_bytes)` open a shared block at least their
-    /// own size; at the default (`DEDICATED_MIN`), that range is empty and [`BlockPolicy`] matches
-    /// [`VkPolicy`].
-    pub(crate) act_pool_max_bytes: u64,
 }
 
 impl BlockSizing {
@@ -154,7 +146,6 @@ impl BlockSizing {
             } else {
                 0
             },
-            act_pool_max_bytes: mib(tuning.act_pool_max_mib),
         }
     }
 
@@ -170,15 +161,14 @@ impl BlockSizing {
 
 #[cfg(test)]
 impl Default for BlockSizing {
-    /// The tunables' generic defaults: [`allocation_sizes`], a retention budget of 0 (so each
-    /// type keeps only its last block), and `act_pool_max_bytes` at [`DEDICATED_MIN`].
+    /// The tunables' generic defaults: [`allocation_sizes`] and a retention budget of 0 (so each
+    /// type keeps only its last block).
     fn default() -> Self {
         let sizes = allocation_sizes();
         Self {
             device_min: sizes.device_min,
             device_max: sizes.device_max,
             retain_bytes: 0,
-            act_pool_max_bytes: DEDICATED_MIN,
         }
     }
 }
@@ -195,8 +185,6 @@ pub struct BlockPolicy {
     retaining: u32,
     /// [`BlockSizing::retain_bytes`].
     retain_bytes: u64,
-    /// [`BlockSizing::act_pool_max_bytes`].
-    act_pool_max_bytes: u64,
     /// While set, `block_size` answers the request itself, so the heap opens a shared block that
     /// holds exactly that request: what [`allocate_fitted`] asks for once, after the guard refused
     /// a block bigger than the request. It is an `Arc` of an atomic so that the [`Fitting`] that
@@ -222,7 +210,6 @@ impl BlockPolicy {
             inner: VkPolicy::new(props, max_allocation_size).with_sizes(sizing.sizes()),
             retaining: retaining_mask(props),
             retain_bytes: sizing.retain_bytes,
-            act_pool_max_bytes: sizing.act_pool_max_bytes,
             fit_request: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -234,12 +221,8 @@ impl BlockPolicy {
 }
 
 impl Policy for BlockPolicy {
-    /// [`VkPolicy`]'s schedule, under which a request bigger than the block is personal, except
-    /// that a request in `[DEDICATED_MIN, act_pool_max_bytes)` opens a shared block at least its
-    /// own size: such a request reaches the heap shared only as an activation
-    /// `memory.act_pool_max_mib` pooled ([`dedicates`]), and a personal block is destroyed when
-    /// its allocation is freed, as the dedicated block pooling it replaces was. At the default
-    /// (`act_pool_max_bytes == DEDICATED_MIN`), that range is empty and this matches [`VkPolicy`].
+    /// [`VkPolicy`]'s schedule, or the request's own size while [`BlockPolicy::fit_request`] is
+    /// set.
     fn block_size(&self, memory_type: u32, open_blocks: usize, request: u64) -> u64 {
         if self.fit_request.load(Ordering::Relaxed) {
             // heapr opens a shared block of this size, not a personal one, for a request that is
@@ -247,12 +230,7 @@ impl Policy for BlockPolicy {
             // no room.
             return request;
         }
-        let block = self.inner.block_size(memory_type, open_blocks, request);
-        if request >= DEDICATED_MIN && request < self.act_pool_max_bytes {
-            block.max(request)
-        } else {
-            block
-        }
+        self.inner.block_size(memory_type, open_blocks, request)
     }
 
     /// A type's last block is kept, as [`VkPolicy`] keeps it; so is any emptied block of a
@@ -414,8 +392,7 @@ pub fn fits_budget(used: u64, want: u64, budget: u64) -> bool {
 /// `size` is the request's size, and `live` a device with a live budget, without one of which the
 /// guard counts this backend's own allocations by their size, so every request is charged that.
 /// With one, the plan decides, whatever the request's size: a dedicated or personal block is
-/// charged its size, and a shared request (an activation `memory.act_pool_max_mib` pools at
-/// [`DEDICATED_MIN`] or more included) what it opens.
+/// charged its size, and a shared request what it opens.
 fn charged(plan: &heapr::Commit, size: u64, live: bool) -> Commit {
     if !live {
         return Commit::Own(size);
@@ -440,20 +417,18 @@ pub enum PoolUse {
     /// Dedicated whatever its size: a KV cache buffer, a weight or paged-MoE arena block, and
     /// whatever else asks for it (`make_buf_ex`'s `force_dedicated`).
     Dedicated,
-    /// A forward's activation buffer: dedicated from `memory.act_pool_max_mib`.
-    Activations,
     /// Any other buffer: dedicated from [`DEDICATED_MIN`].
     Other,
 }
 
 /// Whether a buffer for `pool_use` whose memory requirements are `size` bytes gets a dedicated
-/// block, at `tuning`'s `memory.act_pool_max_mib`. The pool's policy opens a shared block at least
-/// the size of a pooled request of [`DEDICATED_MIN`] or more ([`BlockPolicy`]), and the guard
-/// charges it as any shared request ([`charged`]).
-pub fn dedicates(pool_use: PoolUse, size: u64, tuning: &crate::tuning::Tuning) -> bool {
+/// block. Requests below [`DEDICATED_MIN`] are pooled through the policy's block schedule, which
+/// opens a shared or a personal block as it decides, and the guard charges them as any shared
+/// request ([`charged`]). Requests at [`DEDICATED_MIN`] or above, and every
+/// [`PoolUse::Dedicated`] buffer, are dedicated.
+pub fn dedicates(pool_use: PoolUse, size: u64) -> bool {
     match pool_use {
         PoolUse::Dedicated => true,
-        PoolUse::Activations => size >= u64::from(tuning.act_pool_max_mib) << 20,
         PoolUse::Other => size >= DEDICATED_MIN,
     }
 }
@@ -518,7 +493,7 @@ fn allocate_fitted<A: heapr::HeapBackend, T, E>(
     attempt(heap)
 }
 
-/// A failed allocation attempt, and whether giving the held activation buffers back and trying
+/// A failed allocation attempt, and whether releasing the pool's empty blocks and trying
 /// again ([`try_after_release`]) can change the answer.
 #[derive(Debug)]
 pub struct Failed {
@@ -945,17 +920,11 @@ impl Pool {
         self.lock().heap.trim()
     }
 
-    /// [`release_from`] on this pool's heap, under one hold of its lock.
-    pub(crate) fn release(
-        &self,
-        allocs: Vec<Allocation>,
-        counted: impl Fn(usize) -> bool,
-    ) -> Released {
+    /// Destroy every empty shared block of the memory types `counted` accepts, under one hold of
+    /// the pool's lock, and say what that freed ([`release_from`]).
+    pub(crate) fn release(&self, counted: impl Fn(usize) -> bool) -> Released {
         let mut inner = self.lock();
-        for alloc in &allocs {
-            self.untrack(&mut inner, alloc);
-        }
-        release_from(&mut inner.heap, allocs, counted)
+        release_from(&mut inner.heap, std::iter::empty(), counted)
     }
 
     /// `f` over the heap at one instant.

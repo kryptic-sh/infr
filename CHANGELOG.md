@@ -25,6 +25,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `infr_llama::chat::OaiRenderer::tool_constraint` now take
   `Option<&ToolChoice>` instead of `Option<&str>`. `tool_choice_str` is replaced
   by `parse_tool_choice` returning `Result<ToolChoice, ParamError>`.
+- **The activation recycler is removed.** `kernels.vulkan.act_recycle_mib`
+  (`INFR_ACT_RECYCLE_MIB`), `memory.act_pool_max_mib`, and
+  `VulkanBackend::activations_held` are gone, with
+  `crates/infr-vulkan/src/recycle.rs`. Activation buffers are allocated directly
+  or in the planned activation arena, and batched MoE routing and DeltaNet
+  split-scan scratch now use `ScratchPool`. `VramInfo::held` now counts only the
+  pool's empty device-local blocks, released by
+  `VulkanShared::release_reclaimable`.
 
 ### Added
 

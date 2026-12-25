@@ -28,7 +28,7 @@
 //! inside `submit_wait`, [`Queue`]'s inside one submit or in a [`QueueHold`], the other two around
 //! list updates. A thread that has a [`QueueHold`] is refused every wait of a lease, so one it
 //! drops while pending is leaked and reported. Whatever else the dropping thread holds (a
-//! replay's lock, a pager's, the recycler's) no wait takes, so no cycle closes. The wait is
+//! replay's lock, a pager's) no wait takes, so no cycle closes. The wait is
 //! bounded, so such a lock is held that long at most. It does not panic: a drop during an unwind
 //! returns too.
 

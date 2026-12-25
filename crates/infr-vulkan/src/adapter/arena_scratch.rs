@@ -275,6 +275,55 @@ pub(super) fn collect_extra_scratch_with(
             Op::MoeFfn { .. } => {
                 collect_moe_ffn(&mut b, env, graph, op_idx, op, &is_paged_moe);
             }
+            Op::DeltaNet {
+                rows,
+                n_vhead,
+                n_khead,
+                head_k,
+                head_v,
+                src_stride,
+                ..
+            } => {
+                let (rows, nv, nk, kd, vd) = (
+                    *rows as usize,
+                    *n_vhead as usize,
+                    *n_khead as usize,
+                    *head_k as usize,
+                    *head_v as usize,
+                );
+                if kd <= super::lower::recurrent::DN_MAX_KD {
+                    let route = deltanet_route(
+                        env.tuning.deltanet_prefill,
+                        rows,
+                        kd,
+                        vd,
+                        env.caps.f16_coopmat(),
+                    );
+                    let chunked = route != DeltaNetRoute::Serial;
+                    if !(*src_stride > 0 && chunked) {
+                        match route {
+                            DeltaNetRoute::Seq => {
+                                b.add_op_local(op_idx, "deltanet_kn", rows * nk * kd * 4);
+                                b.add_op_local(op_idx, "deltanet_qn", rows * nk * kd * 4);
+                                b.add_op_local(op_idx, "deltanet_bet", rows * nv * 4);
+                                b.add_op_local(op_idx, "deltanet_dec", rows * nv * 4);
+                            }
+                            DeltaNetRoute::ChunkedSplit
+                                if kd.is_multiple_of(super::lower::recurrent::DN_PREP_KSTEP) =>
+                            {
+                                let nchunk = rows.div_ceil(32);
+                                b.add_op_local(op_idx, "deltanet_kn", rows * nk * kd * 4);
+                                b.add_op_local(op_idx, "deltanet_qn", rows * nk * kd * 4);
+                                b.add_op_local(op_idx, "deltanet_dk", nchunk * nk * 1024 * 4);
+                                b.add_op_local(op_idx, "deltanet_dq", nchunk * nk * 1024 * 4);
+                                b.add_op_local(op_idx, "deltanet_bg", nchunk * nv * 32 * 4);
+                                b.add_op_local(op_idx, "deltanet_gg", nchunk * nv * 32 * 4);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -1394,6 +1443,7 @@ fn collect_moe_ffn(
         n_used,
         n_ff_exp,
         act,
+        ep_band,
         ..
     } = op
     else {
@@ -1408,6 +1458,7 @@ fn collect_moe_ffn(
         *n_used as usize,
         *n_ff_exp as usize,
     );
+    let n_expert_local = ep_band.map_or(n_expert, |(_, nl)| nl as usize);
     let rows = graph.desc(*x).numel() / ne.max(1);
     let gu_width = if *fused_gate_up { 2 * nff } else { nff };
     let (gdt, udt, ddt) = (
@@ -1475,6 +1526,15 @@ fn collect_moe_ffn(
     {
         let n_pairs = n_slots;
         let npad = n_pairs.div_ceil(64) * 64 + 64;
+        b.add_op_local(op_idx, "moe_logits", rows * n_expert * 4);
+        b.add_op_local(op_idx, "moe_ids", n_pairs * 4);
+        b.add_op_local(op_idx, "moe_wts", n_pairs * 4);
+        b.add_op_local(op_idx, "moe_counts", n_expert_local * 4);
+        b.add_op_local(op_idx, "moe_offsets", n_expert_local * 4);
+        b.add_op_local(op_idx, "moe_fill", n_expert_local * 4);
+        b.add_op_local(op_idx, "moe_bucket_rows", n_pairs * 4);
+        b.add_op_local(op_idx, "moe_bucket_wts", n_pairs * 4);
+        b.add_op_local(op_idx, "moe_inv_pos", n_pairs * 4);
         b.add_op_local(op_idx, "moe_qa", npad * ne);
         b.add_op_local(op_idx, "moe_qda", npad * (ne / 32) * 2);
         b.add_op_local(op_idx, "moe_qsa", npad * (ne / 32) * 2);

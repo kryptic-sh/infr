@@ -417,16 +417,16 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   block doubles it (at most seven times), and the maximum caps it, as do the
   device's `maxMemoryAllocationSize` and the size of the type's heap. A buffer
   below 32 MiB (`DEDICATED_MIN`) larger than the block its type would open next
-  gets a block of its own; a pooled activation of that size or more
-  (`memory.act_pool_max_mib`) opens a shared block at least its own size. Where
-  the allocation guard refuses the block a pooled buffer would open, the pool
-  plans it once more with a shared block of exactly the buffer's size (counted
-  among the type's open blocks, so it advances the doubling schedule), and
-  refuses the buffer only if that block is refused too; this needs no parameter.
-  A minimum above the maximum opens every block at the maximum. Host-visible
-  types keep their own 4 to 64 MiB schedule. Default: 4 and 256 on every device
-  (`pool::MIN_DEVICE_BLOCK` and `pool::MAX_DEVICE_BLOCK`), the doubling schedule
-  infr has run since `aad0c0d6` (gpu-allocator 0.28), which the heapr pool kept.
+  gets a block of its own; a buffer of `DEDICATED_MIN` or more is dedicated
+  instead. Where the allocation guard refuses the block a pooled buffer would
+  open, the pool plans it once more with a shared block of exactly the buffer's
+  size (counted among the type's open blocks, so it advances the doubling
+  schedule), and refuses the buffer only if that block is refused too; this
+  needs no parameter. A minimum above the maximum opens every block at the
+  maximum. Host-visible types keep their own 4 to 64 MiB schedule. Default: 4
+  and 256 on every device (`pool::MIN_DEVICE_BLOCK` and
+  `pool::MAX_DEVICE_BLOCK`), the doubling schedule infr has run since `aad0c0d6`
+  (gpu-allocator 0.28), which the heapr pool kept.
 - `memory.retain_mib` (0 to 65536) is how many MiB of emptied shared blocks the
   pool keeps open per memory type that is device-local and not host-visible (the
   types the two block sizes apply to; a ReBAR window or a unified-memory
@@ -443,45 +443,17 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   reclaimable room (`VramInfo::held`, the unified-memory spill and the
   `kv.overflow` placement), and an allocation the guard or the driver refuses
   destroys them before it is tried again.
-- `memory.act_pool_max_mib` (1 to 4096) is the size, in MiB, from which an
-  activation buffer gets a dedicated `VkDeviceMemory` of its own; a smaller one
-  is a range of the pool's shared blocks. Every other buffer is pooled below
-  `DEDICATED_MIN` (32 MiB) whatever this says, and KV cache, weight and arena
-  buffers are dedicated at any size. A dedicated activation costs a
-  `vkAllocateMemory` every forward, and neither `memory.retain_mib` nor the
-  activation cache (`kernels.vulkan.act_recycle_mib`, which holds only buffers
-  that are not dedicated) keeps it; a pooled one is held by the cache, up to its
-  budget, and its block by the retention rule. A pooled activation of
-  `DEDICATED_MIN` or more opens a shared block at least its own size, whatever
-  `memory.block_min_mib` and `memory.block_max_mib` say, rather than a block of
-  its own that would go when it is freed, and the allocation guard is charged
-  that block, as for any shared request. Below `DEDICATED_MIN` the schedule's
-  rule stands: a buffer larger than the next block gets a block of its own.
-  Default: 32 on every device (`DEDICATED_MIN`), so every activation of 32 MiB
-  or more is dedicated, as before the parameter existed. Measured on the RX 7900
-  XTX (`Vulkan0`, RADV, Mesa 26.3.1, Qwen3-30B-A3B streamed `Q4_K_M` under
-  `INFR_VRAM_LIMIT=10g` and `Q8_0` 30.3 GiB, `pp2048 -u 512` and `tg128` at
-  `d0`/`16k`/`32k`, S4d part 1 build, interleaved under `gatr perf`):
-  `memory.act_pool_max_mib=512` cut prefill opens from 27 to 19 per 11 forwards
-  (and to 5 with `memory.retain_mib=512` at ~320 MiB more peak) while every cell
-  stayed within ~1% of default, so the default stays 32. On the same build,
-  turning the recycler off (`INFR_ACT_RECYCLE_MB=0` vs default 64 MiB) was
-  within ±1% on the XTX (up to +2% faster on `Q8_0` decode, opens 27→48, peak
-  −180–220 MiB) and within 0.6% on the Raphael iGPU (`Vulkan1`, RADV,
-  `Qwen3-0.6B:Q4_K_M` `d0`/`d4096`/`d16384`, opens 4→32, peak −63.8 MiB); on the
-  RX 9060 XT under the AMD Windows driver, the Xe1 and the MX550 it made
-  `pp2048` `d0` prefill about 2% slower, so the recycler stays on at 64 MiB
-  everywhere (`docs/internals/vulkan-memory.md`).
 - `memory.act_arena` (bool) packs a static forward's used `Internal` activation
-  tensors and op-internal `ScratchPool` scratch into one lifetime-planned arena
-  buffer (`infr_core::graph::plan_arena_with_scratch`) instead of allocating one
-  buffer per tensor, explicitly zeroing only tensors read before a clean full
-  write and falling back to `Internal`-only or separate buffers when the planned
-  arena exceeds `maxStorageBufferRange`. Default: `true` on every device.
-  Validated bit-identical across Qwen3-8B, Qwen3-30B-A3B, gemma-3-12b,
-  Qwen3.5-4B-MTP, and LFM3-1.7B on the RX 7900 XTX (`Vulkan0`, RADV): `pp2048`
-  is +0.1–0.2% faster, `tg128` at `d0` and `d16384` is within 0.2%, and the
-  activation reserve drops by ~55% on Qwen3-8B and ~64% on Qwen3-30B-A3B.
+  tensors and op-internal `ScratchPool` scratch, including batched MoE routing
+  and DeltaNet split-scan scratch, into one lifetime-planned arena buffer
+  (`infr_core::graph::plan_arena_with_scratch`) instead of allocating one buffer
+  per tensor, explicitly zeroing only tensors read before a clean full write and
+  falling back to `Internal`-only or separate buffers when the planned arena
+  exceeds `maxStorageBufferRange`. Default: `true` on every device. Validated
+  bit-identical across Qwen3-8B, Qwen3-30B-A3B, gemma-3-12b, Qwen3.5-4B-MTP, and
+  LFM3-1.7B on the RX 7900 XTX (`Vulkan0`, RADV): `pp2048` is +0.1–0.2% faster,
+  `tg128` at `d0` and `d16384` is within 0.2%, and the activation reserve drops
+  by ~55% on Qwen3-8B and ~64% on Qwen3-30B-A3B.
 - `logits.decode_row` chooses where the LM head writes a session's decode logits
   row (`auto` or `direct`). `auto` (the default) writes a device-local buffer
   that the host reads through one copy per row it reads (recorded in-graph as an
@@ -692,15 +664,15 @@ serial).
   charges device heap 0 for them. Nothing priced it. `kv_stays_in_vram` now
   keeps one more buffer's commitment free past the reserve, which is the
   placement's granularity; the case passes at 32 MiB.
-- **The fit planned room the guard did not have.** Not `act_held`, which read 0
-  at the refusal. The 128 MiB upload staging ring is allocated on the device's
-  small device-local host-visible heap, and that driver lowers `heapBudget` by
-  what is allocated there, so the guard's free figure for that heap fell by
-  232,783,872 bytes (222 MiB) while the ring stood. The weight load is now
-  priced at twice the ring's bytes where the driver reports the heap's budget
-  below its size (`staging_ring_price`), and `VramInfo::held` keeps held
-  activations out of every plan; the 892 MiB case now loads instead of being
-  refused mid-way.
+- **The fit planned room the guard did not have.** Not the activation cache,
+  which read 0 at the refusal. The 128 MiB upload staging ring is allocated on
+  the device's small device-local host-visible heap, and that driver lowers
+  `heapBudget` by what is allocated there, so the guard's free figure for that
+  heap fell by 232,783,872 bytes (222 MiB) while the ring stood. The weight load
+  is now priced at twice the ring's bytes where the driver reports the heap's
+  budget below its size (`staging_ring_price`), and `VramInfo::held` keeps the
+  activation memory the backend holds out of every plan; the 892 MiB case now
+  loads instead of being refused mid-way.
 
 **The ring lever, done 2026-12-13:** `memory.staging_ring` (`auto`, `bar`,
 `system`) places the weight-load ring in host-visible system memory, and `auto`

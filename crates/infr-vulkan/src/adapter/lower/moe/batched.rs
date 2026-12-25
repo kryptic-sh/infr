@@ -8,7 +8,6 @@ use super::*;
 pub(super) fn batched_ffn(
     ffn: &MoeFfnCx<'_, '_>,
     rec: &Recorder<'_>,
-    transient: &mut Vec<Box<dyn Buffer>>,
     pool: &mut ScratchPool,
 ) -> Result<()> {
     let &MoeFfnCx {
@@ -65,7 +64,6 @@ pub(super) fn batched_ffn(
                  down={ddt:?} act={act:?} fused={fused_gate_up})"
         )));
     }
-    let alu = |n: usize| be_.alloc_uninit(n.max(4), BufferUsage::Activations);
     let n_pairs = rows * n_used;
     let xb = r(x)?;
     let yb = r(dst)?;
@@ -89,20 +87,22 @@ pub(super) fn batched_ffn(
     // discarded) — pad the packed row dimension so the LAST expert's overread stays
     // in-bounds.
     let npad = n_pairs.div_ceil(64) * 64 + 64;
-    let logits = alu(rows * n_expert * 4)?;
-    let ids = alu(n_pairs * 4)?;
-    let wts = alu(n_pairs * 4)?;
+    // Routing scratch, POOLED — one set serves every MoE layer when unplanned, and the
+    // planned arena places it per op when `memory.act_arena` is on.
+    let logits = pooled(pool, be_, "moe_logits", rows * n_expert * 4)?;
+    let ids = pooled(pool, be_, "moe_ids", n_pairs * 4)?;
+    let wts = pooled(pool, be_, "moe_wts", n_pairs * 4)?;
     // Bucket arrays index the LOCAL expert shard under EP (ids are remapped to
     // `[0, n_expert_local)` right after top-k); `n_expert_local == n_expert` off EP.
     // Device-zeroed by `rec.zero(counts,…)` in `route_into_buckets` (bucket_count accumulates),
-    // so the non-blocking `alu` alloc is correct — the blocking zeroing alloc would add one
+    // so the uninit pooled alloc is correct — a blocking zeroing alloc would add one
     // pointless host `queue_wait_idle` per MoE layer for a buffer re-zeroed on-GPU anyway.
-    let counts = alu(n_expert_local * 4)?;
-    let offsets = alu(n_expert_local * 4)?;
-    let fill = alu(n_expert_local * 4)?;
-    let bucket_rows = alu(n_pairs * 4)?;
-    let bucket_wts = alu(n_pairs * 4)?;
-    let inv_pos = alu(n_pairs * 4)?;
+    let counts = pooled(pool, be_, "moe_counts", n_expert_local * 4)?;
+    let offsets = pooled(pool, be_, "moe_offsets", n_expert_local * 4)?;
+    let fill = pooled(pool, be_, "moe_fill", n_expert_local * 4)?;
+    let bucket_rows = pooled(pool, be_, "moe_bucket_rows", n_pairs * 4)?;
+    let bucket_wts = pooled(pool, be_, "moe_bucket_wts", n_pairs * 4)?;
+    let inv_pos = pooled(pool, be_, "moe_inv_pos", n_pairs * 4)?;
 
     // Packed scratch, POOLED — one set serves every MoE layer in the graph. `gu_width`
     // is the fused gate|up GEMM's output width (2*nff) vs split's (nff); `ue` (the
@@ -140,15 +140,15 @@ pub(super) fn batched_ffn(
     };
 
     let buckets = Buckets {
-        logits: logits.as_ref(),
-        ids: ids.as_ref(),
-        wts: wts.as_ref(),
-        counts: counts.as_ref(),
-        offsets: offsets.as_ref(),
-        fill: fill.as_ref(),
-        bucket_rows: bucket_rows.as_ref(),
-        bucket_wts: bucket_wts.as_ref(),
-        inv_pos: inv_pos.as_ref(),
+        logits: pool[&logits].as_ref(),
+        ids: pool[&ids].as_ref(),
+        wts: pool[&wts].as_ref(),
+        counts: pool[&counts].as_ref(),
+        offsets: pool[&offsets].as_ref(),
+        fill: pool[&fill].as_ref(),
+        bucket_rows: pool[&bucket_rows].as_ref(),
+        bucket_wts: pool[&bucket_wts].as_ref(),
+        inv_pos: pool[&inv_pos].as_ref(),
     };
     route_into_buckets(ffn, &buckets, rxb, n_pairs, rec)?;
 
@@ -170,17 +170,6 @@ pub(super) fn batched_ffn(
         dha,
     };
     run_bucketed_experts(ffn, &buckets, &pass, rec, pool)?;
-    transient.extend([
-        logits,
-        ids,
-        wts,
-        counts,
-        offsets,
-        fill,
-        bucket_rows,
-        bucket_wts,
-        inv_pos,
-    ]);
     Ok(())
 }
 

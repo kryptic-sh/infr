@@ -1387,10 +1387,10 @@ build's `Linear m=1 1152x6912 Q5_0` took 280-282 µs per call against 249-259 in
 the other two, a kernel no change here touches. The cause was not found; a
 review saw nothing on the one-row Linear path in the changes between the builds.
 Two guesses: code placement, or the RoPE cache removing one allocation per op,
-which moves the address and alignment of the recycled activation buffer
-(comparing that address mod 64 and mod 4096 in the two builds would settle it).
-It moved gemma's whole decode by about 5%, so a decode A/B on this machine can
-show a few percent that belongs to neither side.
+which moves the address and alignment of the activation buffer (comparing that
+address mod 64 and mod 4096 in the two builds would settle it). It moved gemma's
+whole decode by about 5%, so a decode A/B on this machine can show a few percent
+that belongs to neither side.
 
 ## Measured (2026-12-08, Ryzen 9 9950X3D, Linux)
 

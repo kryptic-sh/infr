@@ -63,8 +63,7 @@ impl tracing::Subscriber for EventLines {
 /// so every forward reads `k -> k`: this checks the numbering and that the logged numbers are
 /// the reads around each execute, not which of the two reads is BEFORE. No cheap shape makes
 /// the count move reliably: a dedicated block (a tensor of `DEDICATED_MIN` or more) is freed
-/// when the execute ends, since only a buffer in a shared block is held for reuse
-/// (`VkBuffer::drop`), and a smaller one may or may not open a shared block, which the blocks
+/// when the execute ends, and a smaller one may or may not open a shared block, which the blocks
 /// already open decide.
 /// Run with
 /// `cargo nextest run -p infr-vulkan --locked --run-ignored all --success-output immediate -E 'test(=tests::vram_prof::vram_forward_lines_follow_each_execute)'`.

@@ -57,7 +57,6 @@ mod precision_table;
 mod precision_tokens;
 mod probes;
 mod recorder;
-mod recycle;
 mod residency;
 #[cfg(test)]
 mod run_decode_tests;
@@ -811,9 +810,6 @@ pub(crate) fn test_has_f16_coopmat(be: &VulkanBackend, test: &str) -> bool {
 #[cfg(test)]
 pub(crate) fn test_config() -> Config {
     let mut cfg = Config::default();
-    // The tests that count a forward's frees (the pool's block counts, the allocation tallies') see them
-    // happen; the ones of the cache itself turn it on (`pool::gpu_tests::recycling_config`).
-    cfg.kernels.vulkan.act_recycle_mib = 0;
     cfg.device.dev = VulkanBackend::cfg_from_env()
         .expect("test environment config")
         .device

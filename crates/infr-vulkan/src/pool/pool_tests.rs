@@ -134,8 +134,7 @@ fn the_guard_is_charged_what_the_heap_plans_to_commit() {
             block: MAX_DEVICE_BLOCK,
             request: DEDICATED_MIN
         },
-        "a pooled request of DEDICATED_MIN (an activation memory.act_pool_max_mib pools) is \
-         charged the block it opens"
+        "a pooled request of DEDICATED_MIN is charged the block it opens"
     );
     // One byte under it is not dedicated (`make_buf_ex` keeps it in the pool): when it opens a
     // block of that class, the guard is charged the block, not the request.
@@ -158,121 +157,38 @@ fn the_guard_is_charged_what_the_heap_plans_to_commit() {
     );
 }
 
-/// Which buffers get a dedicated block: an activation from `memory.act_pool_max_mib`, by
-/// default `DEDICATED_MIN`, so a 48 MiB activation is dedicated at the default and pooled with
-/// the setting at 64; a buffer that asks for one (KV cache, weight and arena blocks) at any
-/// size; and every other buffer from `DEDICATED_MIN`, whatever the setting.
+/// Which buffers get a dedicated block: one that asks for one (KV cache, weight and arena
+/// blocks) at any size, and any other buffer from `DEDICATED_MIN`. A pooled request in the
+/// `BlockPolicy` matches `VkPolicy` for every size.
 #[test]
-fn an_activation_is_dedicated_from_act_pool_max_mib_and_nothing_else_is() {
-    use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
+fn a_buffer_is_dedicated_from_dedicated_min_or_when_asked() {
     let request = 48 * MIB;
-    let default = fixture_tuning("unknown");
-    assert_eq!(u64::from(default.act_pool_max_mib) << 20, DEDICATED_MIN);
-    assert!(dedicates(PoolUse::Activations, request, &default));
-    assert!(dedicates(PoolUse::Activations, DEDICATED_MIN, &default));
-    assert!(!dedicates(
-        PoolUse::Activations,
-        DEDICATED_MIN - 1,
-        &default
-    ));
-    let raised = fixture_tuning_env("unknown", &[("INFR_TUNE", "memory.act_pool_max_mib=64")]);
-    assert_eq!(raised.act_pool_max_mib, 64, "the setting resolved");
-    assert!(
-        !dedicates(PoolUse::Activations, request, &raised),
-        "a 48 MiB activation is pooled below 64 MiB"
-    );
-    assert!(!dedicates(PoolUse::Activations, 64 * MIB - 1, &raised));
-    assert!(dedicates(PoolUse::Activations, 64 * MIB, &raised));
-    let lowered = fixture_tuning_env("unknown", &[("INFR_TUNE", "memory.act_pool_max_mib=16")]);
-    assert_eq!(lowered.act_pool_max_mib, 16, "the lowered setting resolved");
-    assert!(
-        dedicates(PoolUse::Activations, 16 * MIB, &lowered),
-        "a 16 MiB activation dedicates when act_pool_max_mib = 16"
-    );
-    assert!(!dedicates(PoolUse::Activations, 16 * MIB - 1, &lowered));
-    assert!(
-        !dedicates(PoolUse::Other, 16 * MIB, &lowered),
-        "a 16 MiB non-activation stays pooled when act_pool_max_mib = 16"
-    );
+    assert!(dedicates(PoolUse::Dedicated, 1));
+    assert!(dedicates(PoolUse::Dedicated, request));
+    assert!(dedicates(PoolUse::Other, DEDICATED_MIN));
+    assert!(dedicates(PoolUse::Other, request));
+    assert!(!dedicates(PoolUse::Other, DEDICATED_MIN - 1));
     let props = discrete(8192, 8192, 256);
-    let lowered_policy =
-        BlockPolicy::new(&props, u64::MAX, BlockSizing::from_tuning(&lowered, true));
+    let policy = BlockPolicy::new(&props, u64::MAX, BlockSizing::default());
     let vk_policy = block_policy(&props, u64::MAX);
     for ty in 0..4 {
         for open in 0..5 {
-            for req_size in [DEDICATED_MIN, 48 * MIB, 300 * MIB] {
+            for req_size in [DEDICATED_MIN - 1, DEDICATED_MIN, 48 * MIB, 300 * MIB] {
                 assert_eq!(
-                    lowered_policy.block_size(ty, open, req_size),
+                    policy.block_size(ty, open, req_size),
                     vk_policy.block_size(ty, open, req_size),
-                    "act_pool_max_mib < 32 leaves BlockPolicy matching VkPolicy for >= DEDICATED_MIN: ty={ty} open={open} req={req_size}"
+                    "BlockPolicy matches VkPolicy: ty={ty} open={open} req={req_size}"
                 );
             }
         }
     }
-    for tuning in [&default, &raised, &lowered] {
-        assert!(
-            dedicates(PoolUse::Dedicated, request, tuning),
-            "a KV, weight or arena buffer stays dedicated"
-        );
-        assert!(dedicates(PoolUse::Dedicated, 1, tuning));
-        assert!(
-            dedicates(PoolUse::Other, request, tuning),
-            "a staging or readback buffer is dedicated from DEDICATED_MIN"
-        );
-        assert!(!dedicates(PoolUse::Other, DEDICATED_MIN - 1, tuning));
-    }
 }
 
-/// A 48 MiB activation that `memory.act_pool_max_mib` = 64 pools, and one of exactly
-/// `DEDICATED_MIN`, opens a shared block of at least its size, not a personal one, at the
-/// default schedule (whose first block is 4 MiB) and under a maximum below the request; the
-/// guard is charged that block, as for any shared request; and once freed the block stays
-/// open, so the next one lands in it and commits nothing. A request below `DEDICATED_MIN`
-/// bigger than the next block is still personal.
+/// A request bigger than the block its type would open next gets a personal block of its own at
+/// every size, matching `VkPolicy`.
 #[test]
-fn a_pooled_large_activation_opens_a_shared_block_and_is_charged_it() {
-    use crate::tuning::tests::fixture_tuning_env;
+fn a_request_bigger_than_its_block_is_personal() {
     let props = discrete(8192, 8192, 256);
-    for (tune, request) in [
-        "memory.act_pool_max_mib=64",
-        "memory.act_pool_max_mib=64,memory.block_max_mib=16",
-    ]
-    .into_iter()
-    .flat_map(|tune| [(tune, DEDICATED_MIN), (tune, 48 * MIB)])
-    {
-        let tuning = fixture_tuning_env("unknown", &[("INFR_TUNE", tune)]);
-        let tune = format!("{tune}, {} MiB", request / MIB);
-        assert!(!dedicates(PoolUse::Activations, request, &tuning), "{tune}");
-        let mut h = Heap::new(
-            MockBackend,
-            BlockPolicy::new(&props, u64::MAX, BlockSizing::from_tuning(&tuning, true)),
-        );
-        let shared = Request::<MockBackend>::shared(0, request, 256);
-        let plan = h.plan(&shared).unwrap();
-        let heapr::Commit::NewBlock { block_size, .. } = plan else {
-            panic!("{tune}: a pooled activation is not a new shared block: {plan:?}");
-        };
-        assert!(block_size >= request, "{tune}: {block_size}");
-        assert_eq!(
-            charged(&plan, request, true),
-            Commit::NewBlock {
-                block: block_size,
-                request
-            },
-            "{tune}: charged the block it opens"
-        );
-        let first = h.alloc(&shared, |_| Ok::<(), ()>(())).unwrap();
-        assert_eq!(first.kind(), AllocationKind::Shared, "{tune}");
-        h.free(first);
-        assert_eq!(
-            h.type_stats(0).shared_blocks,
-            1,
-            "{tune}: the block stays open"
-        );
-        let plan = h.plan(&shared).unwrap();
-        assert_eq!(plan, heapr::Commit::InOpenBlock, "{tune}");
-        assert_eq!(charged(&plan, request, true), Commit::InOpenBlock, "{tune}");
-    }
     let h = Heap::new(
         MockBackend,
         BlockPolicy::new(&props, u64::MAX, BlockSizing::default()),
@@ -280,19 +196,17 @@ fn a_pooled_large_activation_opens_a_shared_block_and_is_charged_it() {
     assert_eq!(
         h.plan(&Request::<MockBackend>::shared(0, DEDICATED_MIN - 1, 256)),
         Ok(heapr::Commit::Personal(DEDICATED_MIN - 1)),
-        "below DEDICATED_MIN a request bigger than the next block is personal, as before"
+        "below DEDICATED_MIN a request bigger than the next block is personal"
     );
     assert_eq!(
         h.plan(&Request::<MockBackend>::shared(0, DEDICATED_MIN, 256)),
         Ok(heapr::Commit::Personal(DEDICATED_MIN)),
-        "at the default act_pool_max_bytes == DEDICATED_MIN, a >= DEDICATED_MIN request \
-         bigger than the next block is personal, matching VkPolicy"
+        "a >= DEDICATED_MIN request bigger than the next block is personal"
     );
     assert_eq!(
         h.plan(&Request::<MockBackend>::shared(0, 64 * MIB + 256, 256)),
         Ok(heapr::Commit::Personal(64 * MIB + 256)),
-        "at the default, a 64 MiB + 256 B pooled request gets a personal block, not a kept \
-         shared block"
+        "a 64 MiB + 256 B pooled request gets a personal block"
     );
 }
 
@@ -537,8 +451,7 @@ fn a_used_type_keeps_one_empty_block_and_no_more() {
 
 /// The pool's own policy at the resolved defaults is `heapr_vulkan`'s, on every device the
 /// tuning fixtures describe: the same block size for every memory type, open count and
-/// request (including `>= DEDICATED_MIN`, since `act_pool_max_bytes == DEDICATED_MIN` leaves
-/// the pooled-large-activation range empty), and the same keep-or-destroy answer for every
+/// request, and the same keep-or-destroy answer for every
 /// emptied block, on a layout with room, one with a heap small enough to cap the blocks, and
 /// under an allocation limit. A retention budget set on a device without a live memory budget
 /// is the default too.
@@ -627,7 +540,6 @@ fn the_tuned_block_sizes_and_retention_reach_the_policy() {
             device_min: 8 * MIB,
             device_max: 64 * MIB,
             retain_bytes: 96 * MIB,
-            act_pool_max_bytes: DEDICATED_MIN,
         }
     );
     let policy = BlockPolicy::new(&discrete(8192, 8192, 8192), u64::MAX, sizing);
@@ -1127,8 +1039,8 @@ fn an_oversized_cpu_to_gpu_fallback_is_refused_without_a_driver_call() {
     // A 256 MiB window, 1 GiB of host memory.
     let pool = stub_pool(discrete(8192, 1024, 256), u64::MAX);
     // Only the fallback is attempted: the first type's heap is too small, which needs no
-    // attempt to know. It asks the guard (at default `act_pool_max_bytes == DEDICATED_MIN`,
-    // an oversized shared request plans a personal block, charged its size) and is refused by
+    // attempt to know. It asks the guard (an oversized shared request plans a personal block,
+    // charged its size) and is refused by
     // the backend before the driver is called.
     for live in [false, true] {
         let (seen, out) = guard_sees(&pool, Location::CpuToGpu, req(2048 * MIB, ALL), live, true);

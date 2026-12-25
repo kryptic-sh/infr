@@ -172,13 +172,6 @@ pub struct VulkanShared {
     /// takes) and released in `VkBuffer::drop` via its `act_bytes`.
     pub(crate) act_live: AtomicU64,
     pub(crate) act_peak: AtomicU64,
-    /// Dropped `Activations` buffers kept allocated for the next forward to take back
-    /// (`recycle.rs`), sized by `kernels.vulkan.act_recycle_mib`. A held buffer is not live
-    /// (`act_live` does not count it) and is still allocated, so `device_used` and the pool's
-    /// blocks do. Never locked while the pool's lock is held.
-    pub(crate) act_recycler: Mutex<recycle::Recycler<recycle::HeldBuf>>,
-    /// What `act_recycler` holds, in bytes of allocation: read without its lock.
-    pub(crate) act_held: AtomicU64,
     /// The `prof.vram` checkpoints' state ([`vram_checkpoint`]).
     pub(crate) vram_checkpoints: VramCheckpoints,
     /// Record-once decode recordings made since this backend was built
@@ -297,7 +290,7 @@ pub struct VulkanShared {
 unsafe impl Send for VulkanShared {}
 
 // SAFETY: Concurrent access goes through atomics, `OnceLock`, or `Mutex`-guarded state (`pool`,
-// `kernels`, `base_pipelines`, `act_recycler`, `staging_ring`, `submit_queue`, `cmd_pools`,
+// `kernels`, `base_pipelines`, `staging_ring`, `submit_queue`, `cmd_pools`,
 // `gpu_wait`). `cmd_pool` and direct submits to `queue` (in `tp_sem.rs` and `staging.rs`, which
 // bypass `submit_queue`) are externally synchronised by callers serialising use of a backend
 // (e.g. `StepGate` under `infr serve`).
@@ -370,9 +363,6 @@ impl Drop for VulkanShared {
             }
             return;
         }
-        // The held activation buffers go back to the allocator while the device and the allocator
-        // are both still alive.
-        self.drain_recycled();
         // SAFETY: `Drop` holds `&mut self` (the last `Arc<VulkanShared>` is gone, so no buffer,
         // lease, pending segment or recording still references this device), and `wait_queue_idle`
         // succeeded above (a failed wait returned early and leaked everything). Every handle

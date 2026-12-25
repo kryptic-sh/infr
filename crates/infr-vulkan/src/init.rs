@@ -315,9 +315,6 @@ impl VulkanBackend {
             i8_dot_detected,
         );
 
-        // The held-buffer cache's budget, in bytes (`recycle.rs`).
-        let act_recycle_bytes = vkcfg.act_recycle_mib.saturating_mul(1 << 20);
-
         let pipeline_cache =
             create_pipeline_cache(&device, &props, vkcfg.pipeline_cache_disk, &mut cleanup);
 
@@ -468,8 +465,6 @@ impl VulkanBackend {
                 device_used: AtomicU64::new(0),
                 act_live: AtomicU64::new(0),
                 act_peak: AtomicU64::new(0),
-                act_recycler: Mutex::new(recycle::Recycler::new(act_recycle_bytes)),
-                act_held: AtomicU64::new(0),
                 vram_checkpoints: VramCheckpoints::default(),
                 decode_recordings: AtomicU64::new(0),
                 precision: precision::PrecisionLog::default(),

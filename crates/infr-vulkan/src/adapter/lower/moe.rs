@@ -398,7 +398,7 @@ pub(in crate::adapter) fn moe_ffn(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         && be_.tuning().moe_int8_experts
         && infr_core::tensor::moe_expert_gemm_widths_ok(gu_width, ne)
     {
-        return batched_ffn(&ffn, rec, transient, pool);
+        return batched_ffn(&ffn, rec, pool);
     }
     small_m_ffn(&ffn, rec, transient, pool)
 }

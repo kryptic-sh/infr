@@ -347,28 +347,6 @@ fn zero_and_suffixed_numbers_are_refused_where_they_mean_nothing() {
     assert!(try_env_layer(&[("INFR_UBATCH", "abc")]).is_err());
 }
 
-/// `INFR_ACT_RECYCLE_MIB` is a MiB count where `0` is a real value (the cache off); anything that
-/// is not a whole number is refused, naming the variable and the value.
-#[test]
-fn the_activation_recycle_budget_reads_zero_as_off_and_refuses_garbage() {
-    let default = Config::default().kernels.vulkan.act_recycle_mib;
-    assert_eq!(default, 64);
-    for (raw, want) in [("0", 0), (" 16 ", 16)] {
-        let cfg = Config::load_from_layers(&[env_layer(&[("INFR_ACT_RECYCLE_MIB", raw)])]);
-        assert_eq!(
-            cfg.kernels.vulkan.act_recycle_mib, want,
-            "INFR_ACT_RECYCLE_MIB={raw:?}"
-        );
-    }
-    for raw in ["", "1.5", "-1", "banana"] {
-        let err = try_env_layer(&[("INFR_ACT_RECYCLE_MIB", raw)])
-            .expect_err("a malformed MiB count must be refused");
-        let text = err.to_string();
-        assert!(text.contains("INFR_ACT_RECYCLE_MIB"), "{text}");
-        assert!(text.contains(&format!("{raw:?}")), "{text}");
-    }
-}
-
 /// The device-list grammar, inherited from `infr_llama::seam::parse_device_spec` after that
 /// duplicate was deleted — these are its `seam_helper_tests` cases, moved to the surviving copy.
 #[test]

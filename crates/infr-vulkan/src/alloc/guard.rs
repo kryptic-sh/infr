@@ -52,12 +52,11 @@ impl VulkanBackend {
     /// This is the guard for an allocation of its own of `want` bytes; `make_buf_ex` asks
     /// [`check_vram_commit`](Self::check_vram_commit) with what a pooled buffer commits.
     ///
-    /// A refusal gives the held activation buffers (`recycle.rs`) back to the allocator, destroys
-    /// the pool's empty blocks, and asks once more, as they are memory the guard counts as in use
-    /// that nothing is using.
+    /// A refusal destroys the pool's empty blocks and asks once more, as they are memory the
+    /// guard counts as in use that nothing is using.
     pub(crate) fn check_vram_budget(&self, want: u64) -> Result<()> {
         match self.check_vram_commit(pool::Commit::Own(want)) {
-            Err(_) if self.release_recycled() > 0 => {
+            Err(_) if self.shared.release_reclaimable() > 0 => {
                 self.check_vram_commit(pool::Commit::Own(want))
             }
             checked => checked,

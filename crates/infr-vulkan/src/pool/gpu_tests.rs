@@ -11,17 +11,6 @@ use crate::{Backing, VkBuffer, VulkanBackend, host_mappable, test_config};
 
 const MIB: u64 = 1 << 20;
 
-/// The tests' configuration with the activation cache (`recycle.rs`) at `mb` MiB.
-fn recycling_config(mb: u64) -> Config {
-    let mut cfg = test_config();
-    cfg.kernels.vulkan.act_recycle_mib = mb;
-    cfg
-}
-
-fn recycling_backend(mb: u64) -> VulkanBackend {
-    VulkanBackend::new_with(Arc::new(recycling_config(mb))).expect("VulkanBackend")
-}
-
 /// The location `make_alloc` gives each pooled usage the tests allocate.
 fn location(usage: BufferUsage) -> Location {
     match usage {
@@ -333,7 +322,7 @@ fn a_pooled_buffer_that_opens_a_block_is_refused_by_the_guard() {
                 drop(fitted);
             }
             Err(_) => {
-                // Nothing was opened or freed (no cache, no empty blocks), so a reading right
+                // Nothing was opened or freed (no empty blocks), so a reading right
                 // after catches drift below REQUEST.
                 room.read();
                 room.failed(
@@ -345,10 +334,10 @@ fn a_pooled_buffer_that_opens_a_block_is_refused_by_the_guard() {
     }
 
     // Room for less than the request: the block its size is refused too, and the refusal names
-    // that block, not the schedule's. The refusal releases what the pool and the cache hold
-    // that nothing uses and tries again when that gave anything back (`make_buf_ex`), so the
-    // release is made first, to leave it nothing to free, and the room is placed after it.
-    be.release_recycled();
+    // that block, not the schedule's. The refusal destroys the pool's empty blocks and tries
+    // again when that gave anything back (`make_buf_ex`), so the release is made first, to leave
+    // it nothing to free, and the room is placed after it.
+    be.shared.release_reclaimable();
     assert_eq!(
         be.shared
             .pool
@@ -387,14 +376,6 @@ fn a_pooled_buffer_that_opens_a_block_is_refused_by_the_guard() {
     assert_eq!(be.shared.pool.opens(), opens, "the pool opened a block");
 }
 
-/// The bytes `be`'s activation cache holds, as its tally says, and as its entries add up.
-fn held(be: &VulkanBackend) -> u64 {
-    let tally = be.activations_held();
-    let counted = be.shared.act_recycler.lock().unwrap().held_bytes();
-    assert_eq!(tally, counted, "the held-bytes tally is the cache's own");
-    tally
-}
-
 fn act_live(be: &VulkanBackend) -> u64 {
     be.shared
         .act_live
@@ -413,83 +394,18 @@ fn device_used(be: &VulkanBackend) -> u64 {
         .load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The bytes the heap has allocated: what a held buffer still counts, as a free would have
-/// returned it.
+/// The bytes the heap has allocated.
 fn pooled(be: &VulkanBackend) -> u64 {
     be.shared.pool.inspect(|heap| heap.stats().used_bytes)
 }
 
-fn handle_of(buf: &dyn Buffer) -> vk::Buffer {
-    buf.as_any()
-        .downcast_ref::<VkBuffer>()
-        .expect("a Vulkan buffer")
-        .buffer
-}
-
-fn read(be: &VulkanBackend, buf: &dyn Buffer, n: usize) -> Vec<u8> {
-    let mut out = vec![0xCDu8; n];
-    be.download(buf, &mut out).expect("download");
-    out
-}
-
-/// The contents of a buffer taken back out of the cache are what a new one's are: `alloc`
-/// zero-fills, `alloc_zeroed_batch` does, and `alloc_uninit` poisons in a debug build, each
-/// after the buffer is chosen, so the dirtied bytes the last forward left are gone.
+/// Dropping an activation buffer frees it back to the pool and releases its share of the live
+/// tally: the live tally goes down on the drop, the peak stays as a high-water mark, and the
+/// allocator tallies follow the free.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
-fn a_recycled_buffer_is_filled_like_a_new_one() {
-    let be = recycling_backend(64);
-    let n = 1 << 16;
-    let dirty = |be: &VulkanBackend| {
-        let buf = be.make_alloc(n, BufferUsage::Activations).expect("alloc");
-        be.fill_buf(&buf, 0xAB).expect("dirty");
-        let handle = buf.buffer;
-        drop(buf);
-        assert!(held(be) > 0, "the dropped buffer is held");
-        handle
-    };
-
-    let handle = dirty(&be);
-    let zeroed = be.alloc(n, BufferUsage::Activations).expect("alloc");
-    assert_eq!(handle_of(&*zeroed), handle, "the cache served the request");
-    assert_eq!(held(&be), 0);
-    assert!(
-        read(&be, &*zeroed, n).iter().all(|&b| b == 0),
-        "alloc must zero a recycled buffer"
-    );
-    drop(zeroed);
-
-    let handle = dirty(&be);
-    let batch = be
-        .alloc_zeroed_batch(&[n], BufferUsage::Activations)
-        .expect("batch");
-    assert_eq!(handle_of(&*batch[0]), handle, "the cache served the batch");
-    assert!(
-        read(&be, &*batch[0], n).iter().all(|&b| b == 0),
-        "alloc_zeroed_batch must zero a recycled buffer"
-    );
-    drop(batch);
-
-    #[cfg(debug_assertions)]
-    {
-        let handle = dirty(&be);
-        let poisoned = be.alloc_uninit(n, BufferUsage::Activations).expect("alloc");
-        assert_eq!(handle_of(&*poisoned), handle);
-        assert!(
-            read(&be, &*poisoned, n).iter().all(|&b| b == 0xFF),
-            "alloc_uninit must poison a recycled buffer in a debug build"
-        );
-    }
-}
-
-/// Dropping, holding and taking back a buffer moves it between live and held and never counts
-/// it as both: the live tally goes down on the drop and up again on the reuse, the peak does
-/// not count the reuse twice, and the tallies that follow the allocator do not move, since the
-/// buffer is allocated throughout. Releasing the cache then frees it through the pool.
-#[test]
-#[ignore = "requires a Vulkan-capable GPU"]
-fn live_tallies_are_exact_across_drop_hold_and_reuse() {
-    let be = recycling_backend(64);
+fn dropped_activation_buffer_is_freed_and_live_tallies_stay_exact() {
+    let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
     let n = 100_000usize;
     let (live0, peak0) = (act_live(&be), act_peak(&be));
     let (used0, pooled0) = (device_used(&be), pooled(&be));
@@ -503,37 +419,17 @@ fn live_tallies_are_exact_across_drop_hold_and_reuse() {
         used_a - used0,
         "the heap and the guard's tally charge the same bytes"
     );
-    drop(a);
-    assert_eq!(act_live(&be), live0, "a held buffer is not live");
-    assert!(held(&be) > 0);
-    assert_eq!(device_used(&be), used_a, "a held buffer is still allocated");
-    assert_eq!(pooled(&be), pooled_a);
-
-    let b = be.make_alloc(n, BufferUsage::Activations).expect("reuse");
-    assert_eq!(held(&be), 0);
-    assert_eq!(
-        act_live(&be),
-        live0 + n as u64,
-        "a reused buffer is live again"
-    );
     assert_eq!(
         act_peak(&be),
         peak0.max(live0 + n as u64),
-        "the reuse is not charged on top of the first use"
+        "the peak records the live high-water mark"
     );
-    assert_eq!(device_used(&be), used_a, "and not allocated again");
-    assert_eq!(pooled(&be), pooled_a);
-
-    drop(b);
-    assert!(held(&be) > 0);
-    assert_pool_consistent(&be, "with a buffer held");
-    let freed = be.release_recycled();
-    assert!(freed > 0);
-    assert_eq!(held(&be), 0);
-    assert_eq!(device_used(&be), used0, "releasing frees what was held");
-    assert_eq!(pooled(&be), pooled0);
-    assert_eq!(act_live(&be), live0);
-    assert_pool_consistent(&be, "after the release");
+    drop(a);
+    assert_eq!(act_live(&be), live0, "a dropped buffer is no longer live");
+    assert_eq!(device_used(&be), used0, "a dropped buffer is freed");
+    assert_eq!(pooled(&be), pooled0, "the heap allocation is returned");
+    assert_eq!(act_peak(&be), peak0.max(live0 + n as u64));
+    assert_pool_consistent(&be, "after dropping the buffer");
 }
 
 /// The heap's own kinds, by the adapter's count of the blocks each made: a shared range lies
@@ -1520,9 +1416,9 @@ fn every_kind_of_block_gives_a_device_address() {
 /// The cost of one pooled allocate-and-free cycle, for the A/B of a change to the pool's
 /// bookkeeping (docs/backlog/pooled-block-charge-left.md): `CYCLES` cycles of `make_alloc` and
 /// drop of a `SIZE` buffer with `LIVE` pooled buffers held, `ROUNDS` times, printing each round's
-/// ns per cycle and their median. A cycle is the whole of it: the activation cache's lookup (off,
-/// with a budget of zero), the buffer's create, memory bind and destroy, and the pool's allocate
-/// and free. A timing, not a check: it asserts that the buffers came from the pool and that no
+/// ns per cycle and their median. A cycle is the whole of it: the buffer's create, memory bind
+/// and destroy, and the pool's allocate and free. A timing, not a check: it asserts that the
+/// buffers came from the pool and that no
 /// round opened or destroyed a block, and that the heap plans each cycle into an open block, since
 /// a cycle that opens a block and frees it leaves the count where it was while it pays a
 /// `vkAllocateMemory` and `vkFreeMemory`. Run it in a release build under `gatr perf`, and
@@ -1534,7 +1430,7 @@ fn pooled_allocate_and_free_cycle_time() {
     const LIVE: usize = 300;
     const CYCLES: usize = 2000;
     const ROUNDS: usize = 7;
-    let be = recycling_backend(0);
+    let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
     let held: Vec<_> = (0..LIVE)
         .map(|_| be.make_alloc(SIZE, BufferUsage::Activations).expect("held"))
         .collect();
@@ -1576,27 +1472,25 @@ fn pooled_allocate_and_free_cycle_time() {
     drop(held);
 }
 
-/// A budget of zero holds nothing: the drop frees the buffer as it did before the cache.
+/// A dropped activation buffer is freed to the pool.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
-fn a_budget_of_zero_frees_a_dropped_buffer() {
-    let be = recycling_backend(0);
+fn a_dropped_buffer_is_freed_to_the_pool() {
+    let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
     let used0 = device_used(&be);
     let buf = be
         .make_alloc(1 << 14, BufferUsage::Activations)
         .expect("alloc");
     assert!(device_used(&be) > used0);
     drop(buf);
-    assert_eq!(held(&be), 0);
     assert_eq!(device_used(&be), used0, "freed, not held");
 }
 
-/// The tests' configuration with the activation cache at `recycle_mib` MiB,
-/// `memory.retain_mib` at `retain_mib`, and `memory.placement` pinned to `device_local` so the
-/// empty-block and UMA-spill tests exercise device-local blocks even on integrated GPUs where
-/// `system` is the default.
-fn retaining_config(recycle_mib: u64, retain_mib: u32) -> Config {
-    let mut cfg = recycling_config(recycle_mib);
+/// The tests' configuration with `memory.retain_mib` at `retain_mib` and `memory.placement`
+/// pinned to `device_local` so the empty-block and UMA-spill tests exercise device-local blocks
+/// even on integrated GPUs where `system` is the default.
+fn retaining_config(retain_mib: u32) -> Config {
+    let mut cfg = test_config();
     cfg.kernels
         .vulkan
         .tune
@@ -1640,7 +1534,7 @@ fn fill_blocks(be: &VulkanBackend) -> (Vec<Box<dyn Buffer>>, u64) {
     }
 }
 
-/// The room the guard itself sees right now, without the held bytes `alloc_room` adds to it:
+/// The room the guard itself sees right now, without the empty blocks `alloc_room` subtracts:
 /// one reading, as one admission decision takes.
 fn room_now(be: &VulkanBackend) -> u64 {
     crate::vram_info(&be.shared, true).alloc_room()
@@ -1662,7 +1556,7 @@ const PLACE_TRIES: usize = 6;
 /// and a failed expectation ([`Room::ensure`]) is a failure while every reading is inside the
 /// window, and a skipped step once one is not: the room demonstrably left what the step is
 /// about. A reading is never taken after an action that moves the room itself (a block it
-/// opens, a cache it gives back), since that reading leaves the window on a code path that
+/// opens, kept blocks it trims), since that reading leaves the window on a code path that
 /// works and on one that does not alike.
 struct Room<'a> {
     be: &'a VulkanBackend,
@@ -1679,7 +1573,7 @@ impl<'a> Room<'a> {
     /// The room is settled and read again before each sizing; a filler the room would not
     /// leave inside `window` is not allocated, and the sizing is done again, up to
     /// [`PLACE_TRIES`] times. A filler is a block of its own, so dropping one frees it and
-    /// leaves the cache and the kept blocks as they were: one that leaves the settled room
+    /// leaves the kept blocks as they were: one that leaves the settled room
     /// outside `window` is dropped and the next is sized again, corrected by the misses so
     /// far, since a driver may account for an allocation by more or less than its size. A
     /// downward miss is made up by aiming the leftover at the window's middle plus the
@@ -1697,9 +1591,9 @@ impl<'a> Room<'a> {
     ///   above the window's start, so a miss of the window's width less two margins or more
     ///   ends the step, whichever window it is;
     /// - what cannot be put back: a filler goes through the guard like any buffer, and a
-    ///   refusal gives the held buffers back and trims the kept blocks before it retries,
-    ///   which destroys what the step is about. So the guard refusing a filler, or a filler
-    ///   or its drop changing the held bytes or the empty device-local bytes.
+    ///   refusal trims the kept blocks before it retries, which destroys what the step is
+    ///   about. So the guard refusing a filler, or a filler or its drop changing the empty
+    ///   device-local bytes.
     fn place(
         be: &'a VulkanBackend,
         window: std::ops::Range<u64>,
@@ -1749,7 +1643,7 @@ impl<'a> Room<'a> {
                 before.extend([room, now]);
                 // A filler leaving less than the window's start (the margin above it, after
                 // an upward miss) may be refused by the guard whatever the driver charges
-                // for it, and a refusal drains the cache: the room moved down since the
+                // for it, and a refusal trims the kept blocks: the room moved down since the
                 // sizing, so it is sized again.
                 let least = if correction > 0 {
                     window.start + margin
@@ -1764,22 +1658,20 @@ impl<'a> Room<'a> {
                     rejected += 1;
                     continue;
                 };
-                let (cache, kept) = (held(be), be.shared.pool.empty_bytes());
+                let kept = be.shared.pool.empty_bytes();
                 let Ok(buf) = be.make_alloc(filler as usize, BufferUsage::Activations) else {
                     break 'tries "the guard refused the filler".to_string();
                 };
                 let right_after = room_now(be);
                 let after = guard_room(be);
-                if (held(be), be.shared.pool.empty_bytes()) != (cache, kept) {
-                    break 'tries "the filler took the cache's or the kept blocks' memory"
-                        .to_string();
+                if be.shared.pool.empty_bytes() != kept {
+                    break 'tries "the filler took the kept blocks' memory".to_string();
                 }
                 if !window.contains(&after) {
                     missed.push((predicted, right_after, after));
                     drop(buf);
-                    if (held(be), be.shared.pool.empty_bytes()) != (cache, kept) {
-                        break 'tries "dropping a filler changed the cache or the kept blocks"
-                            .to_string();
+                    if be.shared.pool.empty_bytes() != kept {
+                        break 'tries "dropping a filler changed the kept blocks".to_string();
                     }
                     correction += after as i64 - predicted as i64;
                     continue;
@@ -1852,157 +1744,18 @@ impl<'a> Room<'a> {
     }
 }
 
-/// The guard counts the blocks the held buffers keep open. With room for a request but not for
-/// the block the schedule would open, the pool opens a block the request's size and the cache
-/// is left alone; only when the room cannot hold even that block does the refusal give the held
-/// buffers back, destroy the blocks they emptied (`Pool::release`), and try again, which then
-/// fits.
-///
-/// The same with no cache and the blocks kept empty by `memory.retain_mib`: the refusal trims
-/// the kept blocks, whose bytes the guard counted as used, and the retry fits. Only this case
-/// depends on the trim in `Pool::release`: leave it out and the second
-/// step here is refused outright, while draining the cache empties blocks that the policy
-/// destroys unless they are a type's last.
+/// The guard counts the kept empty blocks as used. A request whose block fits the room only
+/// once they are destroyed has the refusal trim them (`Pool::release`) and the retry fits.
+/// Leave out the trim and the second step here is refused outright.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
-fn a_guard_refusal_drains_the_cache_and_then_succeeds() {
-    the_refusal_gives_the_cache_back();
+fn a_guard_refusal_trims_the_kept_blocks_and_then_succeeds() {
     the_refusal_trims_the_kept_blocks();
 }
 
-/// The first half of [`a_guard_refusal_drains_the_cache_and_then_succeeds`]: the activation
-/// cache. Each step places its own room ([`Room`]) and is skipped, with the readings printed,
-/// only where that room left the window it is about; a skipped step leaves the next one to
-/// run on what it left.
-fn the_refusal_gives_the_cache_back() {
-    let Some(be) = limited_with(4 * MAX_DEVICE_BLOCK, recycling_config(64)) else {
-        return;
-    };
-    // Fill the open blocks until the next request would open one of a block's worth the
-    // room cannot hold, then drop everything into the cache.
-    let (live, block) = fill_blocks(&be);
-    drop(live);
-    let cached = held(&be);
-    assert!(cached > 0, "the buffers are held");
-
-    // The cache is what the step below gives back, and a refusal that drains it cannot be
-    // undone: a step above that lost it leaves the step below nothing to test.
-    if !the_request_block_fits_and_the_cache_stays(&be, block, cached) {
-        eprintln!("skip: the cache was given back before the next step placed its room");
-        return;
-    }
-    the_cache_is_given_back_when_not_even_the_request_block_fits(&be);
-}
-
-/// Room for the request and not for its block: the pool opens a block the request's size and
-/// the cache (`cached` bytes) is left alone. Whether the cache is still held on return, on
-/// every path: a step skipped before it allocates leaves it as it found it, and one where a
-/// refusal gave it back (the filler's, which [`Room::place`] detects, or the request's own)
-/// reports that.
-///
-/// The asserts that read no room are the heap's plan and the guard's bookkeeping, which the
-/// room does not move: the open blocks are the ones the cache left, since the filler is a
-/// block of its own, and the guard is only asked, never allocated against.
-fn the_request_block_fits_and_the_cache_stays(be: &VulkanBackend, block: u64, cached: u64) -> bool {
-    // A size no held buffer has, so the request reaches the allocator, and no open block has
-    // room for it: the guard is asked about a new block.
-    let size = REQUEST as usize + 4096;
-    let own = requirements_of(be, size).size;
-    let step = "room for the request and not for its block";
-    let Some((_filler, mut room)) = Room::place(be, own..block, step) else {
-        return held(be) == cached;
-    };
-    let blocks = reported_blocks(be);
-    let want = commit_of(be, size, BufferUsage::Activations);
-    assert!(matches!(want, Commit::NewBlock { .. }), "{want:?}");
-    room.read();
-    let refused = be.check_vram_commit(want).is_err();
-    room.read();
-    if !room.ensure(
-        refused,
-        &format!("without the cache's memory the guard refuses {want:?}"),
-    ) {
-        return held(be) == cached;
-    }
-    assert_eq!(
-        reported_blocks(be),
-        blocks,
-        "asking the guard opened nothing"
-    );
-
-    // The block the request's size fits the room: no drain.
-    let opens = be.shared.pool.opens();
-    let Ok(_buf) = be.make_alloc(size, BufferUsage::Activations) else {
-        room.failed("the pool opens a block the request's size, which fits");
-        return held(be) == cached;
-    };
-    if !room.ensure(
-        be.shared.pool.opens() == opens + 1,
-        "the pool opened one block, the request's size",
-    ) {
-        return held(be) == cached;
-    }
-    let intact = held(be) == cached;
-    room.ensure(intact, "the cache was not drained");
-    intact
-}
-
-/// Room for less than the request: even its own block is refused, so the refusal gives the
-/// held buffers back and the retry fits.
-///
-/// Runs only with the cache the step above started from still held, so the asserts that read
-/// no room (the request opens a block, the guard's question opens none, the pool's books
-/// agree) hold on correct code whatever the room does.
-fn the_cache_is_given_back_when_not_even_the_request_block_fits(be: &VulkanBackend) {
-    // A new size, so a buffer dropped into the cache does not serve it.
-    let size = REQUEST as usize + 8192;
-    let own = requirements_of(be, size).size;
-    let step = "room for less than the request";
-    let Some((_filler, mut room)) = Room::place(be, 0..own, step) else {
-        return;
-    };
-    let want = commit_of(be, size, BufferUsage::Activations);
-    assert!(matches!(want, Commit::NewBlock { .. }), "{want:?}");
-    let blocks = reported_blocks(be);
-    room.read();
-    let refused = be
-        .check_vram_commit(Commit::NewBlock {
-            block: own,
-            request: own,
-        })
-        .is_err();
-    room.read();
-    if !room.ensure(
-        refused,
-        "without the cache's memory not even a block the request's size fits",
-    ) {
-        return;
-    }
-    assert_eq!(
-        reported_blocks(be),
-        blocks,
-        "asking the guard opened nothing"
-    );
-    let Ok(buf) = be.make_alloc(size, BufferUsage::Activations) else {
-        room.failed("the refusal gives the held buffers back and the retry fits");
-        return;
-    };
-    if !room.ensure(held(be) == 0, "the cache was given back")
-        || !room.ensure(
-            reported_blocks(be) < blocks,
-            "the blocks the cache emptied were destroyed, the last one included",
-        )
-    {
-        return;
-    }
-    assert_pool_consistent(be, "after the guard drained the cache");
-    drop(buf);
-}
-
-/// The second half of [`a_guard_refusal_drains_the_cache_and_then_succeeds`]: the blocks
-/// `memory.retain_mib` keeps, held to the same terms as the first.
+/// The kept blocks `memory.retain_mib` keeps are trimmed on a refusal and the retry fits.
 fn the_refusal_trims_the_kept_blocks() {
-    let Some(be) = limited_with(4 * MAX_DEVICE_BLOCK, retaining_config(0, 1024)) else {
+    let Some(be) = limited_with(4 * MAX_DEVICE_BLOCK, retaining_config(1024)) else {
         return;
     };
     let ty = device_type_of(&be, REQUEST as usize);
@@ -2012,7 +1765,6 @@ fn the_refusal_trims_the_kept_blocks() {
         "the first block past the pooled sizes"
     );
     drop(live);
-    assert_eq!(held(&be), 0, "no cache");
     let kept = be
         .shared
         .pool
@@ -2140,9 +1892,9 @@ fn the_kept_blocks_are_trimmed_when_not_even_the_request_block_fits(
     drop(buf);
 }
 
-/// Open shared blocks with pooled `GpuOnly` buffers that are not activations (so no cache
-/// holds them), the last one of at least [`DEDICATED_MIN`], and free them again, so the
-/// blocks `memory.retain_mib` keeps are left empty. Returns the device-local empty bytes then.
+/// Open shared blocks with pooled `GpuOnly` buffers that are not activations, the last one of at
+/// least [`DEDICATED_MIN`], and free them again, so the blocks `memory.retain_mib` keeps are
+/// left empty. Returns the device-local empty bytes then.
 fn keep_empty_blocks(be: &VulkanBackend) -> u64 {
     let (mut live, _) = fill_blocks_unheld(be);
     live.push(opening_buffer(be));
@@ -2153,7 +1905,7 @@ fn keep_empty_blocks(be: &VulkanBackend) -> u64 {
 }
 
 /// A pooled `GpuOnly` buffer just below [`DEDICATED_MIN`], which no block [`fill_blocks`]
-/// leaves open has room for, so it opens a block of its own size or more; no cache holds it.
+/// leaves open has room for, so it opens a block of its own size or more; no activation tally.
 fn opening_buffer(be: &VulkanBackend) -> crate::VkBuffer {
     let opens = be.shared.pool.opens();
     let buf = be
@@ -2169,8 +1921,8 @@ fn opening_buffer(be: &VulkanBackend) -> crate::VkBuffer {
     buf
 }
 
-/// [`fill_blocks`] with buffers no cache holds: `make_buf_ex` without `make_alloc`'s
-/// activation tally.
+/// [`fill_blocks`] with buffers allocated by `make_buf_ex`, without `make_alloc`'s activation
+/// tally.
 fn fill_blocks_unheld(be: &VulkanBackend) -> (Vec<crate::VkBuffer>, u64) {
     let mut live = Vec::new();
     loop {
@@ -2186,31 +1938,20 @@ fn fill_blocks_unheld(be: &VulkanBackend) -> (Vec<crate::VkBuffer>, u64) {
     }
 }
 
-/// A reading of the free memory counts what the backend holds that nothing uses as available
-/// (the held activation buffers and, with a live budget, the empty device-local blocks the
-/// pool keeps), as an estimate of the room they give, and drains nothing: the cache holds
-/// the same buffers after it and the pool the same empty blocks. To see it fail, have
-/// `VulkanBackend::vram` read `act_held` alone.
+/// A reading of the free memory counts the empty device-local blocks the pool keeps (with a
+/// live budget) as available, as an estimate of the room they give, and trims nothing: the pool
+/// holds the same empty blocks after it. To see it fail, have `VulkanBackend::vram` report no
+/// held bytes.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
-fn a_reading_of_room_adds_the_held_bytes_and_drains_nothing() {
-    let be = VulkanBackend::new_with(Arc::new(retaining_config(64, 1024))).expect("backend");
+fn a_reading_of_room_adds_the_kept_blocks_and_trims_nothing() {
+    let be = VulkanBackend::new_with(Arc::new(retaining_config(1024))).expect("backend");
     let empty = keep_empty_blocks(&be);
-    let buf = be
-        .make_alloc(1 << 20, BufferUsage::Activations)
-        .expect("alloc");
-    drop(buf);
-    let held_bytes = held(&be);
-    assert!(held_bytes > 0, "the buffer is held");
-    // The buffer may have landed in a kept block: the empty bytes are read again.
-    let reclaimable = if be.shared.has_mem_budget {
-        held_bytes + be.shared.pool.empty_bytes()
-    } else {
-        held_bytes
-    };
-    assert!(
-        !be.shared.has_mem_budget || reclaimable > held_bytes,
-        "the kept blocks ({empty} B before the buffer) count with a live budget"
+    let reclaimable = be.shared.reclaimable();
+    assert_eq!(
+        reclaimable,
+        if be.shared.has_mem_budget { empty } else { 0 },
+        "the kept blocks count with a live budget only"
     );
     assert_eq!(be.vram().held, reclaimable, "VramInfo::held");
     // The driver's figure can move between two reads; the sum must hold at some pair.
@@ -2223,14 +1964,22 @@ fn a_reading_of_room_adds_the_held_bytes_and_drains_nothing() {
     });
     assert!(
         matched,
-        "vram() is the guard's available ({}) plus the held {reclaimable} B, up to the total; \
+        "vram() is the guard's available ({}) plus the kept {reclaimable} B, up to the total; \
          got {}",
         last.0, last.1
     );
     let kept = be.shared.pool.empty_bytes();
-    assert_eq!(held(&be), held_bytes, "a reading drained the cache");
+    assert_eq!(
+        be.shared.reclaimable(),
+        reclaimable,
+        "a reading released the kept blocks"
+    );
     let _ = be.alloc_room();
-    assert_eq!(held(&be), held_bytes, "alloc_room drained the cache");
+    assert_eq!(
+        be.shared.reclaimable(),
+        reclaimable,
+        "alloc_room trimmed the pool"
+    );
     assert_eq!(
         be.shared.pool.empty_bytes(),
         kept,
@@ -2242,12 +1991,12 @@ fn a_reading_of_room_adds_the_held_bytes_and_drains_nothing() {
 /// (`memory.retain_mib`) as room: a KV buffer that fits only once they are destroyed has them
 /// trimmed and stays in device memory, where without them it would go to system RAM. To see it
 /// fail, have `VulkanBackend::kv_stays_in_vram` decide on its first reading alone, or take the
-/// wait for the driver's reading out of `VulkanShared::release_recycled` (on RADV the KV
+/// wait for the driver's reading out of `VulkanShared::release_reclaimable` (on RADV the KV
 /// buffer is then refused by the guard's stale figure and goes to system RAM).
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn a_kv_buffer_takes_vram_kept_by_empty_blocks() {
-    let Some(be) = limited_with(4 * MAX_DEVICE_BLOCK, retaining_config(0, 1024)) else {
+    let Some(be) = limited_with(4 * MAX_DEVICE_BLOCK, retaining_config(1024)) else {
         return;
     };
     if !be.spill_armed() {
@@ -2305,11 +2054,11 @@ fn a_kv_buffer_takes_vram_kept_by_empty_blocks() {
 /// On unified memory, the spill to the other heap counts the empty blocks the pool keeps
 /// (`memory.retain_mib`) as device-local room: a buffer that fits the device-local heap only
 /// once they are destroyed has them trimmed and stays there, where without them it would be
-/// spilled. To see it fail, have `make_buf_ex_once`'s spill check add `act_held` alone.
+/// spilled. To see it fail, have `make_buf_ex_once`'s spill check leave the kept blocks out.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn a_uma_buffer_takes_device_local_room_kept_by_empty_blocks() {
-    let be = VulkanBackend::new_with(Arc::new(retaining_config(0, 1024))).expect("backend");
+    let be = VulkanBackend::new_with(Arc::new(retaining_config(1024))).expect("backend");
     if be
         .shared
         .memory_plan
@@ -2376,7 +2125,7 @@ fn a_uma_buffer_takes_device_local_room_kept_by_empty_blocks() {
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn a_uma_buffer_spills_to_host_when_device_local_room_is_below_margin() {
-    let be = VulkanBackend::new_with(Arc::new(retaining_config(0, 0))).expect("backend");
+    let be = VulkanBackend::new_with(Arc::new(retaining_config(0))).expect("backend");
     let Some(uma_spill_ty) = be
         .shared
         .memory_plan
@@ -2481,7 +2230,7 @@ fn a_uma_buffer_spills_to_host_when_device_local_room_is_below_margin() {
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn a_trim_frees_the_empty_blocks_and_keeps_the_pool_tally_exact() {
-    let mut cfg = retaining_config(0, 1024);
+    let mut cfg = retaining_config(1024);
     cfg.prof.vram = true;
     let be = VulkanBackend::new_with(Arc::new(cfg)).expect("VulkanBackend");
     let pool = &be.shared.pool;

@@ -162,7 +162,6 @@ knobs! {
     "INFR_PIPELINE_CACHE"  => "kernels.vulkan.pipeline_cache_disk", Switch, Error, "1";
     "INFR_VRAM_GUARD"      => "kernels.vulkan.vram_guard",          Switch, Error, "1";
     "INFR_MAX_VRAM"        => "kernels.vulkan.max_vram",            Size,   Error, "4g";
-    "INFR_ACT_RECYCLE_MIB" => "kernels.vulkan.act_recycle_mib",     Mib,    Error, "128";
     "INFR_MOE_SM_POOL"     => "kernels.vulkan.moe_sm_pool",         Switch, Error, "1";
     "INFR_SEAM_REPLAY"     => "kernels.vulkan.replay",              Switch, Error, "1";
     "INFR_GPU_POS"         => "kernels.vulkan.gpu_pos",             Switch, Error, "1";

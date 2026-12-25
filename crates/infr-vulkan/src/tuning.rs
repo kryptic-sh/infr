@@ -938,10 +938,6 @@ pub(crate) struct Tuning {
     /// block's included (`pool::BlockPolicy`); a type with one block open keeps it whatever this
     /// is. Forced to 0 without a live memory budget.
     pub retain_mib: u32,
-    /// `memory.act_pool_max_mib`: the size, in MiB, from which an activation buffer gets a
-    /// dedicated `VkDeviceMemory` instead of a range of the pool's shared blocks
-    /// (`VulkanBackend::make_alloc`, `pool::dedicates`).
-    pub act_pool_max_mib: u32,
     /// `memory.act_arena`: pack a static forward's used `Internal` activation tensors into one
     /// planned arena buffer instead of one buffer per tensor.
     pub memory_act_arena: bool,

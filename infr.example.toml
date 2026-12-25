@@ -168,9 +168,6 @@ pipeline_cache_disk = true
 gpu_pos = true
 fuse_add = true
 replay = true # false records no decode replay tape
-# MiB of device memory kept allocated for the per-forward activation buffers, so a
-# forward does not open and destroy memory blocks every time; 0 turns it off.
-act_recycle_mib = 64
 
 # Per-device tuning parameters: `infr tune list` names every one, `infr tune show`
 # says where each value on a device comes from, and `infr tune audit` checks the
@@ -213,11 +210,6 @@ act_recycle_mib = 64
 # included. Forced to 0 without VK_EXT_memory_budget. Default: 0 (only each
 # type's last block is kept).
 # "memory.retain_mib" = 0
-# The size, in MiB, from which an activation buffer gets a dedicated block of its
-# own instead of a range of the pool's shared blocks (1 to 4096). KV cache,
-# weight and arena buffers stay dedicated, and every other buffer is pooled
-# below 32 MiB, whatever this says. Default: 32.
-# "memory.act_pool_max_mib" = 32
 # Where the LM head writes a session's decode logits row: auto (a device-local
 # buffer copied to the host once per row the host reads, unless the host buffer
 # is itself mapped device-local memory, as on the Intel Xe1 iGPU; the Raphael

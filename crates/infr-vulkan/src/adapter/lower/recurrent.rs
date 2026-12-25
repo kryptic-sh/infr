@@ -84,12 +84,7 @@ pub(in crate::adapter) fn short_conv(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()
 /// Qwen3-Next gated DeltaNet recurrence (persistent `state` S mutated in place).
 pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
-    let LowerCtx {
-        be_,
-        rec,
-        transient,
-        ..
-    } = cx;
+    let LowerCtx { be_, rec, pool, .. } = cx;
     let Op::DeltaNet {
         q,
         k,
@@ -181,11 +176,11 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
     // coopmat at all — non-coopmat GPUs get the fast path too instead of being routed to
     // the monolithic chunked kernel.
     if route == DeltaNetRoute::Seq {
-        // alloc_uninit: every slot the scan reads is written by norm/gates first.
-        let kn = be_.alloc_uninit((rows_ * nk_ * kd_ * 4).max(4), BufferUsage::Activations)?;
-        let qn = be_.alloc_uninit((rows_ * nk_ * kd_ * 4).max(4), BufferUsage::Activations)?;
-        let bet = be_.alloc_uninit((rows_ * nv_ * 4).max(4), BufferUsage::Activations)?;
-        let dec = be_.alloc_uninit((rows_ * nv_ * 4).max(4), BufferUsage::Activations)?;
+        // Pooled uninit: every slot the scan reads is written by norm/gates first.
+        let kn = pooled(pool, be_, "deltanet_kn", rows_ * nk_ * kd_ * 4)?;
+        let qn = pooled(pool, be_, "deltanet_qn", rows_ * nk_ * kd_ * 4)?;
+        let bet = pooled(pool, be_, "deltanet_bet", rows_ * nv_ * 4)?;
+        let dec = pooled(pool, be_, "deltanet_dec", rows_ * nv_ * 4)?;
         rec.deltanet_seq_split(
             r(*q)?,
             r(*k)?,
@@ -196,10 +191,10 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
             r(*dt_bias)?,
             r(*state)?,
             r(*dst)?,
-            kn.as_ref(),
-            qn.as_ref(),
-            bet.as_ref(),
-            dec.as_ref(),
+            pool[&kn].as_ref(),
+            pool[&qn].as_ref(),
+            pool[&bet].as_ref(),
+            pool[&dec].as_ref(),
             rows_,
             nv_,
             nk_,
@@ -207,7 +202,6 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
             vd_,
             *eps,
         );
-        transient.extend([kn, qn, bet, dec]);
         return Ok(());
     }
     // deltanet_chunked_split's prep pass (deltanet_prep.comp) is the ONLY DeltaNet shader
@@ -224,13 +218,13 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
             )));
         }
         let nchunk = rows_.div_ceil(32);
-        // alloc_uninit: every slot the scan reads is written by prep/gates first.
-        let kn = be_.alloc_uninit((rows_ * nk_ * kd_ * 4).max(4), BufferUsage::Activations)?;
-        let qn = be_.alloc_uninit((rows_ * nk_ * kd_ * 4).max(4), BufferUsage::Activations)?;
-        let dk = be_.alloc_uninit((nchunk * nk_ * 1024 * 4).max(4), BufferUsage::Activations)?;
-        let dq = be_.alloc_uninit((nchunk * nk_ * 1024 * 4).max(4), BufferUsage::Activations)?;
-        let bg = be_.alloc_uninit((nchunk * nv_ * 32 * 4).max(4), BufferUsage::Activations)?;
-        let gg = be_.alloc_uninit((nchunk * nv_ * 32 * 4).max(4), BufferUsage::Activations)?;
+        // Pooled uninit: every slot the scan reads is written by prep/gates first.
+        let kn = pooled(pool, be_, "deltanet_kn", rows_ * nk_ * kd_ * 4)?;
+        let qn = pooled(pool, be_, "deltanet_qn", rows_ * nk_ * kd_ * 4)?;
+        let dk = pooled(pool, be_, "deltanet_dk", nchunk * nk_ * 1024 * 4)?;
+        let dq = pooled(pool, be_, "deltanet_dq", nchunk * nk_ * 1024 * 4)?;
+        let bg = pooled(pool, be_, "deltanet_bg", nchunk * nv_ * 32 * 4)?;
+        let gg = pooled(pool, be_, "deltanet_gg", nchunk * nv_ * 32 * 4)?;
         rec.deltanet_chunked_split(
             r(*q)?,
             r(*k)?,
@@ -241,12 +235,12 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
             r(*dt_bias)?,
             r(*state)?,
             r(*dst)?,
-            kn.as_ref(),
-            qn.as_ref(),
-            dk.as_ref(),
-            dq.as_ref(),
-            bg.as_ref(),
-            gg.as_ref(),
+            pool[&kn].as_ref(),
+            pool[&qn].as_ref(),
+            pool[&dk].as_ref(),
+            pool[&dq].as_ref(),
+            pool[&bg].as_ref(),
+            pool[&gg].as_ref(),
             rows_,
             nv_,
             nk_,
@@ -254,7 +248,6 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
             vd_,
             *eps,
         );
-        transient.extend([kn, qn, dk, dq, bg, gg]);
     } else {
         let decode_spv = if *src_stride > 0 {
             crate::kernels::deltanet_decode_strided_spv()

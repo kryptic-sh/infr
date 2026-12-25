@@ -18,15 +18,13 @@ fn the_device_memory_hooks_answer_with_the_backends_own_figures() {
     let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg))) else {
         return;
     };
-    // A freed activation buffer is held for reuse, so the peak and what a release gives back are
-    // both above zero.
+    // A dropped activation buffer leaves its block empty; the release gives it back.
     drop(
         be.alloc(1 << 20, BufferUsage::Activations)
             .expect("activations"),
     );
     let mem = be.memory().expect("the Vulkan backend has device memory");
     let held = be.shared.reclaimable();
-    assert!(held > 0, "nothing is held for reuse");
     assert_eq!(mem.reclaimable(), held);
     assert_eq!(
         mem.activation_peak(),
@@ -51,9 +49,10 @@ fn the_device_memory_hooks_answer_with_the_backends_own_figures() {
     assert_eq!(be.shared.kv_spill_reserve.load(Ordering::Relaxed), 12345);
 
     mem.release_reclaimable();
-    assert!(
-        be.shared.reclaimable() < held,
-        "the release gave nothing back"
+    assert_eq!(
+        be.shared.reclaimable(),
+        0,
+        "the release leaves no empty block counted as reclaimable"
     );
 }
 

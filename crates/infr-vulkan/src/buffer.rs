@@ -162,7 +162,7 @@ pub enum Backing {
     /// memory when its type is [`host_mappable`]. The pointer is read once, at allocation, from the
     /// pool's mapping of the allocation's whole block. A block is unmapped only when it is
     /// destroyed, which happens only after its last allocation is freed, and this buffer owns its
-    /// allocation until `drop` frees it (or a recycler holds it with this pointer), so the pointer
+    /// allocation until `drop` frees it, so the pointer
     /// is valid exactly as long as the buffer, and nothing needs the pool's lock to read it.
     Pooled(ManuallyDrop<Allocation>, Option<*mut u8>),
     /// A dedicated block of the pool's heap in a memory type the backend chose itself
@@ -488,20 +488,6 @@ impl Drop for VkBuffer {
         // Work that never completed may still be reading or writing this memory: leak it rather
         // than free it under the GPU (see `gpu_wait`).
         if self.shared.poisoned() {
-            return;
-        }
-        // An `Activations` buffer in a shared block may be kept for the next forward instead (see
-        // `recycle.rs`); then its buffer object and allocation are the cache's, not freed here.
-        if self.act_bytes > 0
-            && self.location == Location::GpuOnly
-            && let Backing::Pooled(alloc, mapped) = &mut self.backing
-            && !alloc.is_dedicated()
-        {
-            // SAFETY: taken once, and this returns without touching `backing` again, as
-            // the `Pooled` arm below takes it once as well.
-            let alloc = unsafe { ManuallyDrop::take(alloc) };
-            let held = recycle::HeldBuf::new(self.buffer, alloc, *mapped, self.mem_size);
-            self.shared.hold_activations(self.size, held);
             return;
         }
         // SAFETY: the backend is not poisoned, and each handle here is this buffer's own (a

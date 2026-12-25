@@ -182,7 +182,6 @@ pub fn vram_checkpoint(s: &VulkanShared, at: &'static str, end: bool) {
     );
     let act_live = s.act_live.load(Ordering::Relaxed);
     let act_peak = s.act_peak.load(Ordering::Relaxed);
-    let act_held = s.act_held.load(Ordering::Relaxed);
     let objects = s.memory_objects();
     let mut peaks = s
         .vram_checkpoints
@@ -226,8 +225,7 @@ pub fn vram_checkpoint(s: &VulkanShared, at: &'static str, end: bool) {
     tracing::info!(
         "vram checkpoint '{at}' on {}: {} heap(s) {:.1} MiB; {driver}; device_used {:.1} MiB \
          (pooled sub-allocations by their own size); {blocks}; activations live {:.1} MiB, peak \
-         {:.1} MiB, held for reuse {:.1} MiB (allocated, in device_used and the pool blocks); live \
-         memory objects {objects}{peak}",
+         {:.1} MiB; live memory objects {objects}{peak}",
         s.caps.name,
         if s.caps.unified_memory {
             "unified"
@@ -238,7 +236,6 @@ pub fn vram_checkpoint(s: &VulkanShared, at: &'static str, end: bool) {
         mib(tallied),
         mib(act_live),
         mib(act_peak),
-        mib(act_held),
     );
     if let Some(breakdown) = s.pool.breakdown() {
         let types: Vec<(vk::MemoryPropertyFlags, usize)> = reported_types(&heaps.mp)

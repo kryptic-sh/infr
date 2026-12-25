@@ -37,16 +37,14 @@ pub struct VramInfo {
     /// therefore did not cap `total`; `None` when no limit is configured.
     pub configured_limit: Option<u64>,
     /// Device memory this backend holds that nothing uses, which [`available`](Self::available)
-    /// counts as room but the allocation guard counts as in use: the activation buffers held for
-    /// reuse (`recycle.rs`, up to `kernels.vulkan.act_recycle_mib`) and, on a device that reports
-    /// a live budget, the pool's empty device-local blocks (each memory type's last block, and
-    /// those `memory.retain_mib` keeps). Both are still allocated; the guard gives them back only
-    /// when an allocation needs them (held buffers come back to the device only with the blocks
-    /// every buffer of which is free; empty blocks are destroyed whole). [`alloc_room`] therefore
-    /// leaves it out — a plan that counted it as room plans memory the guard refuses — and the
-    /// `INFR_KV_OVERFLOW` placement and the unified-memory spill give it back before they send a
-    /// buffer off the device for want of it. Zero until the backend has allocated something.
-    /// [`VulkanBackend::vram`] sets it; a snapshot built without one carries zero.
+    /// counts as room but the allocation guard counts as in use: on a device that reports a live
+    /// budget, the pool's empty device-local blocks (each memory type's last block, and those
+    /// `memory.retain_mib` keeps). They are still allocated; the guard gives them back only when
+    /// an allocation needs them (empty blocks are destroyed whole). [`alloc_room`] therefore
+    /// leaves them out — a plan that counted them as room plans memory the guard refuses — and
+    /// the `INFR_KV_OVERFLOW` placement and the unified-memory spill give them back before they
+    /// send a buffer off the device for want of it. Zero until the backend has allocated
+    /// something. [`VulkanBackend::vram`] sets it; a snapshot built without one carries zero.
     ///
     /// [`alloc_room`]: Self::alloc_room
     /// [`VulkanBackend::vram`]: VulkanBackend::vram
@@ -205,17 +203,15 @@ impl VulkanBackend {
     /// made `available` sit ~constant while we allocated GBs, which let the VRAM guard sail past
     /// a 53 GiB KV cache into VK_ERROR_DEVICE_LOST.
     ///
-    /// The memory this backend holds that nothing uses (`VulkanShared::reclaimable`: the held
-    /// activation buffers of `recycle.rs` and, with a live budget, the pool's empty device-local
-    /// blocks) is added to `available`, as an estimate of the room it gives: an allocation that
-    /// needs it gives it back first, but a block returns to the device only once all of it is
-    /// free, so a held buffer sharing its block with a live one gives none, and one alone in its
-    /// block gives the whole block (see `reclaimable`). It is carried as
+    /// The memory this backend holds that nothing uses (`VulkanShared::reclaimable`: with a live
+    /// budget, the pool's empty device-local blocks) is added to `available`, as an estimate of
+    /// the room it gives: an allocation that needs it gives it back first, but a block returns to
+    /// the device only once all of it is free (see `reclaimable`). It is carried as
     /// [`VramInfo::held`] as well, so [`VramInfo::alloc_room`] — the ceiling every sizing
     /// decision budgets against — leaves it out, exactly as the guard counts it. A reading
-    /// changes nothing, so a poll (`infr serve`'s `/status`) does not cost the next forward its
-    /// reuse. The guard reads `vram_info` without it, since it must see the device as it is, and
-    /// the allocation that finds the room short gives it back and asks again.
+    /// changes nothing, so a poll (`infr serve`'s `/status`) does not trim the pool. The guard
+    /// reads `vram_info` without it, since it must see the device as it is, and the allocation
+    /// that finds the room short gives it back and asks again.
     pub fn vram(&self) -> VramInfo {
         let held = self.shared.reclaimable();
         let mut v = vram_info(&self.shared, true);

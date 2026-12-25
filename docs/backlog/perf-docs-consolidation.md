@@ -8,6 +8,6 @@
   benches.
 - `internals/dispatch.md`'s as-built section wants trimming.
 - Old names in undated text: `agent-lock`, `INFR_SEAM_NO_REPLAY`,
-  `INFR_VRAM_LIMIT`, `INFR_ACT_RECYCLE_MB`.
+  `INFR_VRAM_LIMIT`.
 
 A device page is edited only by its own machine.

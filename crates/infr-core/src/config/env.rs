@@ -322,7 +322,6 @@ fn vulkan(get: Get, v: &mut PartialVulkanCfg) -> Result<(), ConfigError> {
             })?;
         v.max_vram = Some(Some(limit));
     }
-    v.act_recycle_mib = opt_mib(get, "INFR_ACT_RECYCLE_MIB")?.flatten();
     v.moe_sm_pool = switch(get, "INFR_MOE_SM_POOL")?;
     v.replay = switch(get, "INFR_SEAM_REPLAY")?;
     v.gpu_pos = switch(get, "INFR_GPU_POS")?;

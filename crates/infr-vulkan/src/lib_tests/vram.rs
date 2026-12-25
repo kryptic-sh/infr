@@ -443,18 +443,17 @@ fn the_guard_and_the_kv_placement_read_one_budget() {
     }
 }
 
-/// A snapshot's held activation buffers are room `available` reports and the guard does not
-/// have: [`VramInfo::alloc_room`] leaves them out, so a plan that sizes against it is one
+/// A snapshot's `held` empty blocks are room `available` reports and the guard does not have:
+/// [`VramInfo::alloc_room`] leaves them out, so a plan that sizes against it is one
 /// `pool::admits` takes. Pricing the plan against the free figure, as the seam did while it
-/// counted held activations as room, prices one the guard refuses — the MX550 failure this
-/// pins.
+/// counted held bytes as room, prices one the guard refuses — the MX550 failure this pins.
 #[test]
-fn held_activations_are_not_room_a_plan_may_count() {
+fn held_blocks_are_not_room_a_plan_may_count() {
     const GIB: u64 = 1 << 30;
     const HEADROOM: u64 = 40 << 20;
     const HELD: u64 = 64 << 20;
     let driver_free = GIB;
-    // The free figure `vram()` reports: the driver's free bytes plus what the recycler holds.
+    // The free figure `vram()` reports: the driver's free bytes plus the empty blocks it holds.
     let v = VramInfo {
         total: 2 * GIB,
         available: driver_free + HELD,
@@ -463,7 +462,7 @@ fn held_activations_are_not_room_a_plan_may_count() {
         guard_headroom: HEADROOM,
         ..VramInfo::default()
     };
-    // The guard's own figures: the live used excludes nothing (held buffers are allocated),
+    // The guard's own figures: the live used excludes nothing (empty blocks are allocated),
     // and its budget is the driver's free figure less the headroom.
     let used = v.total - driver_free;
     let budget = used + (driver_free - HEADROOM);
@@ -475,7 +474,7 @@ fn held_activations_are_not_room_a_plan_may_count() {
     assert_eq!(
         v.alloc_room(),
         v.available - HELD - HEADROOM,
-        "…which is the free figure less the held activations and the headroom"
+        "…which is the free figure less the held blocks and the headroom"
     );
     assert!(
         pool::admits(pool::Commit::Own(v.alloc_room()), || (used, budget)),
@@ -488,7 +487,7 @@ fn held_activations_are_not_room_a_plan_may_count() {
     let counting_held = v.available - HEADROOM;
     assert!(
         counting_held > v.alloc_room(),
-        "a plan counting the held activations as room prices past the ceiling: \
+        "a plan counting the held blocks as room prices past the ceiling: \
          {counting_held} vs {}",
         v.alloc_room()
     );

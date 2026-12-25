@@ -27,8 +27,8 @@ pub const GENERIC_WEIGHT_OVERHEAD_BP: u32 = 200;
 
 /// Smallest buffer [`VulkanBackend::make_buf_ex`] gives its own dedicated `VkDeviceMemory`; a
 /// smaller one is sub-allocated from one of the pool's shared blocks. KV cache buffers are
-/// dedicated whatever their size (see `make_alloc`), and activation buffers from
-/// `memory.act_pool_max_mib`, whose default this is ([`pool::dedicates`]).
+/// dedicated whatever their size (see `make_alloc`), as are the `memory.act_arena` buffer and any
+/// other pooled allocation at this size or above ([`pool::dedicates`]).
 pub const DEDICATED_MIN: u64 = 32 * 1024 * 1024;
 
 /// Byte span a device-local `vkCmdFillBuffer` must cover to fully zero-init (calloc contract) a
@@ -187,16 +187,15 @@ impl VulkanBackend {
     /// Without it, sub-block transients grow shared blocks the pool then RETAINS: its policy
     /// (`pool::BlockPolicy`, at its default gpu-allocator 0.28's rule) destroys an emptied shared
     /// block only while another shared block exists in the same memory type, and only a refused
-    /// allocation trims the last one (`VulkanShared::release_recycled`) — so the last
+    /// allocation trims the last one (`VulkanShared::release_reclaimable`) — so the last
     /// host-visible block (up to `pool::MAX_HOST_BLOCK`, and a device-local one of up to
     /// `pool::MAX_DEVICE_BLOCK`) would sit empty in the ReBAR heap until one did. Used by the
     /// weight-upload staging path (`staging.rs`) and by every KV cache buffer (`make_alloc`); never
     /// on a per-token path (a dedicated allocation costs a `vkAllocateMemory`, fine once per tensor at
     /// load or per KV buffer at a slot's allocation, wrong per token).
     ///
-    /// An allocation that is refused, by the guard or by the driver, gives the held activation
-    /// buffers (`recycle.rs`) back to the allocator, destroys the pool's empty blocks, and is
-    /// tried once more: they are device memory in use that nothing is using.
+    /// An allocation that is refused, by the guard or by the driver, destroys the pool's empty
+    /// blocks and is tried once more: they are device memory in use that nothing is using.
     pub(crate) fn make_buf_ex(
         &self,
         size: usize,
@@ -234,7 +233,7 @@ impl VulkanBackend {
             || self.make_buf_ex_once(size, class, location, label, pool_use, device_address),
             || {
                 if location == Location::GpuOnly {
-                    self.release_recycled()
+                    self.shared.release_reclaimable()
                 } else {
                     0
                 }
@@ -279,19 +278,18 @@ impl VulkanBackend {
         // SAFETY: `buffer` was just created on this device.
         let requirements = unsafe { self.shared.device.get_buffer_memory_requirements(buffer) };
 
-        // Large buffers (KV cache, big weights) get a DEDICATED exact-size VkDeviceMemory;
+        // Large buffers (KV cache, big weights, an activation arena of 32 MiB or more, any
+        // allocation at `DEDICATED_MIN` or above) get a DEDICATED exact-size VkDeviceMemory;
         // otherwise they sub-allocate into the pool's shared blocks (up to
         // `pool::MAX_DEVICE_BLOCK`) and waste the remainder (e.g. 3×67MB KV buffers per block
         // leave ~55MB unused — ~0.7GB across a long-context KV cache). Small/transient buffers
-        // stay sub-allocated (cheap, pooled), and so do activations below
-        // `memory.act_pool_max_mib`.
-        let dedicated =
-            pool::dedicates(pool_use, requirements.size, &self.shared.tuning).then(|| {
-                // SAFETY: `buffer` was created above on this device, is not bound to memory and is
-                // destroyed only on the failure paths below, after the pool is done with it, and
-                // `requirements.size` is what `vkGetBufferMemoryRequirements` reported for it.
-                unsafe { DedicatedBuffer::new(buffer, requirements.size) }
-            });
+        // stay sub-allocated (cheap, pooled).
+        let dedicated = pool::dedicates(pool_use, requirements.size).then(|| {
+            // SAFETY: `buffer` was created above on this device, is not bound to memory and is
+            // destroyed only on the failure paths below, after the pool is done with it, and
+            // `requirements.size` is what `vkGetBufferMemoryRequirements` reported for it.
+            unsafe { DedicatedBuffer::new(buffer, requirements.size) }
+        });
 
         if self.shared.memory_plan.placement_mode() != PlacementMode::System
             && let Some((ty, dl_avail)) = self.uma_spill_target(location, &requirements)
@@ -469,7 +467,7 @@ impl VulkanBackend {
 
     /// Whether an allocation of `requirements` fits the Vulkan heap backing `primary_ty`, checking
     /// `memory_type_bits`, static heap capacity (`heap_used + size <= heap.size`), and live
-    /// `VK_EXT_memory_budget` free space (trying `release_recycled()` once if short).
+    /// `VK_EXT_memory_budget` free space (trying `release_reclaimable()` once if short).
     fn primary_heap_fits(&self, primary_ty: u32, requirements: &vk::MemoryRequirements) -> bool {
         if requirements.memory_type_bits & (1 << primary_ty) == 0 {
             return false;
@@ -500,7 +498,7 @@ impl VulkanBackend {
         if check() {
             return true;
         }
-        self.release_recycled() > 0 && check()
+        self.shared.release_reclaimable() > 0 && check()
     }
 
     /// UMA spill: the overflow memory type to put a buffer with `requirements` in because the
@@ -540,13 +538,13 @@ impl VulkanBackend {
         const UMA_SPILL_MARGIN: u64 = 256 * 1024 * 1024;
         let need = requirements.size.saturating_add(UMA_SPILL_MARGIN);
         let mut dl_avail = device_local_room(&self.shared);
-        // Held activation buffers and empty pool blocks may be room this buffer can use
-        // rather than spill (`VulkanShared::reclaimable`), but a block is returned to the
+        // Empty pool blocks may be room this buffer can use rather than spill
+        // (`VulkanShared::reclaimable`), but a block is returned to the
         // device only once all of it is free, so they are given back first and the
         // decision is made on what the device then reports.
         if dl_avail < need
             && dl_avail.saturating_add(self.shared.reclaimable()) >= need
-            && self.release_recycled() > 0
+            && self.shared.release_reclaimable() > 0
         {
             dl_avail = device_local_room(&self.shared);
         }
@@ -736,10 +734,9 @@ impl VulkanBackend {
                     self.shared.max_memory_allocations,
                 )
             };
-            // The held activation buffers and the empty blocks the pool keeps are allocations
-            // too: give them back, trim the empty blocks, and count again.
+            // Empty pool blocks are allocations too: give them back, trim them, and count again.
             match admit() {
-                Err(_) if self.shared.release_recycled_unsettled() > 0 => admit()?,
+                Err(_) if self.shared.release_reclaimable_unsettled() > 0 => admit()?,
                 admitted => admitted?,
             }
             // Overflow (issue: KV-in-system-RAM), VRAM-FIRST: keep this KV buffer resident in
@@ -805,27 +802,9 @@ impl VulkanBackend {
                 (BufferClass::HostWeights, Location::GpuToCpu, "host-weights")
             }
         };
-        // A forward's transient buffers come back from the cache of the last one's, when it has
-        // one of this size (`recycle.rs`).
-        let recycled = if usage == BufferUsage::Activations {
-            self.recycled_activations(bytes)
-        } else {
-            None
-        };
-        let mut buf = match recycled {
-            Some(buf) => buf,
-            None if usage == BufferUsage::Activations => self.make_buf_class(
-                bytes,
-                class,
-                location,
-                label,
-                pool::PoolUse::Activations,
-                false,
-            )?,
-            None => {
-                self.make_buf_class(bytes, class, location, label, pool::PoolUse::Other, false)?
-            }
-        };
+        // Every other pooled usage takes the pool path.
+        let mut buf =
+            self.make_buf_class(bytes, class, location, label, pool::PoolUse::Other, false)?;
         // Advance the weight-load progress bar for host-weights too (the single funnel every
         // weight upload passes through, so no loader can forget to account for a tensor).
         if matches!(usage, BufferUsage::HostWeights)

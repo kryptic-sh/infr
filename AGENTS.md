@@ -337,6 +337,11 @@ are organized" section states the rules; read it before moving or adding a doc.
 - infr's own: the backlog (`docs/backlog/`) is open work only. Facts,
   measurements, decisions and declined ideas go in the doc that owns the topic,
   not in the backlog or a plan.
+- **Keep `README.md` and docs up to date in the same change:** whenever a change
+  alters user-visible capabilities, behavior, commands, supported models or
+  formats, or architecture support, update `README.md` and every other relevant
+  doc in that same commit — never defer `README.md` or doc updates to a later
+  pass.
 - A page under `docs/perf/devices/` is edited only by the machine it describes.
 - **Never cite a file that is not in the repo** reaches further here: it covers
   docs, code comments, tuning rows and commit messages, and any directory on one
@@ -366,16 +371,22 @@ infr's own, beside the organisation's "Backlog and plans" rules:
 
 - **Read `docs/perf/README.md` before editing anything under `docs/perf/`:** it
   holds the full layout and the recording rules.
-- A page under `docs/perf/devices/` holds the header table, one summary table
-  (every model tested on the card, latest figure per model, quant and shape,
-  with a `Run` column and a `Runs` list of date, sha, llama.cpp build, driver,
-  command, arm order, reps, load and each tool's ubatch) and dated A/Bs (Setup,
-  one raw-t/s table, a one-line Verdict).
-- No prose there. Analysis, diagnosis, profiles, history and methodology go to
-  the topic doc, linked in one line.
-- Freshness: when a newer figure supersedes an entry, delete the entry. If
-  something cites it, repoint the citation to `<path>` at `<sha>` first.
-  `git log` is the history.
+- A page under `docs/perf/devices/` holds **only** the latest information for
+  that card: the device specs/details header table, one current summary table
+  covering every tested model and its comparisons against `llama.cpp`, the
+  Bonsai fork, or any other compared inference engine (latest figure per model,
+  quant and shape, with a `Run` column), and the `Runs` provenance list for the
+  runs referenced by that table (date, sha, oracle build and fork/engine,
+  driver, command, arm order, reps, load and each tool's ubatch).
+- **No history and no dated A/B sections.** Old performance figures and dated
+  A/B sections do not live on a device page — `git log` is the history. No prose
+  either: analysis, diagnosis, profiles, lever A/Bs, history and methodology go
+  to the owning topic doc (such as `docs/kernel-tuning.md` or
+  `docs/perf/vulkan-*.md`), linked in one line.
+- Freshness: when a newer figure supersedes an entry, replace or delete the old
+  entry and prune any `Runs` entry no longer referenced by the summary table. If
+  something cites an entry being removed, repoint the citation to `<path>` at
+  `<sha>` first. `git log` is the history.
 
 ## Common commands
 
@@ -510,6 +521,10 @@ on every command. Run GPU commands one at a time.
   `cargo fmt --all -- --check`, clippy, and the tests of the crates the change
   touches. The full gate above (what CI runs) runs once, on the final tree,
   before the slice is pushed.
+- `docs/perf/kernel-optimization-loop.md`: before starting a kernel, shader, or
+  host/runtime performance optimization wave (audit → batch plan → light-gated
+  slices → end-of-plan full gate, GPU parity, ABBA benchmarks, and per-device
+  doc refresh → repeat).
 - Keep incremental builds on, and reuse one checkout per stream of work, reset
   to `origin/main` between slices, rather than a fresh worktree per slice: a
   cold build costs minutes and tens of gigabytes. A target that a full disk or a
@@ -943,18 +958,18 @@ shader. The eight binding rules in short:
    `wave64.glsl`, pin subgroup width for bit-identical twins, and never swap in
    `subgroupClusteredAdd` casually.
 2. **Coalesced wide loads:** use 128-bit/64-bit loads (`uvec4`/`vec4`/`NW4`),
-   packed metadata (`-DQ4K_PACKED_META`) and funnel-shifted `rw4` for
-   odd-stride blocks; never read packed 16-bit weights as native
+   packed metadata (`-DQ4K_PACKED_META`) and funnel-shifted `rw4` for odd-stride
+   blocks; never read packed 16-bit weights as native
    `float16_t[]`/`bfloat16_t[]` SSBOs.
-3. **Scalar-base BDA (`saddr`) & binding order:** pass `(arena_lo, arena_hi)`
-   in push constants, reconstruct `w_addr` once in `main()`, index via
+3. **Scalar-base BDA (`saddr`) & binding order:** pass `(arena_lo, arena_hi)` in
+   push constants, reconstruct `w_addr` once in `main()`, index via
    `BufferRef(w_addr + uint64_t(byte_off))`, and order bindings inputs first,
    outputs last.
-4. **Dispatch & barrier amortization:** fuse producer+Q8 (`-DQ8`), residual
-   adds (`-DUSE_RES`, `rmsnorm -DADD`) and norm+RoPE+KV; use unified `MROW`
+4. **Dispatch & barrier amortization:** fuse producer+Q8 (`-DQ8`), residual adds
+   (`-DUSE_RES`, `rmsnorm -DADD`) and norm+RoPE+KV; use unified `MROW`
    (`m=1..8`), multi-output/block WGs, record-once replay (`-DUSE_PARAMS`), 2-D
-   `dispatch_wide`, and uniform early-returns before any `barrier()` or
-   subgroup op.
+   `dispatch_wide`, and uniform early-returns before any `barrier()` or subgroup
+   op.
 5. **Occupancy & compile-time specialization:** specialize hot dims to hold
    accumulators in registers, `#ifdef`-guard `shared` arrays, keep LUTs <= 4 B
    per entry, guard sub-32 KB LDS variants, and expose knobs in
@@ -965,11 +980,11 @@ shader. The eight binding rules in short:
    `uintBitsToFloat`), and no value-affecting atomics.
 7. **Measured hardware choices:** prefer `dotPacked4x8EXT` + add over
    `dotPacked4x8AccSatEXT`, probe layouts at runtime (`coopmat_i8_layout.comp`),
-   and avoid dequant-bound low-bit coopmat swaps without a native low-bit
-   weight format.
+   and avoid dequant-bound low-bit coopmat swaps without a native low-bit weight
+   format.
 8. **Single-body `#ifdef` & build parity:** keep variants in one `.comp` with
-   `#error` guards, `shared_limits.glsl` parity, identical push-constant
-   layouts across interchangeable builds, and `precision_table.rs` +
+   `#error` guards, `shared_limits.glsl` parity, identical push-constant layouts
+   across interchangeable builds, and `precision_table.rs` +
    `precision_tokens/*.snap` parity.
 
 ## Before opening a pull request

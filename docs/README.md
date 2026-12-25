@@ -92,6 +92,10 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
   links the per-device numbers.
 - [perf/benchmarking.md](perf/benchmarking.md): how to produce the numbers
   yourself with `infr bench` and `infr compare`.
+- [perf/kernel-optimization-loop.md](perf/kernel-optimization-loop.md): the
+  continuous five-step kernel, shader, and runtime optimization loop (audit,
+  batch plan, light-gated slices, end-of-plan full gate and ABBA benchmarks,
+  repeat).
 
 ## Testing
 

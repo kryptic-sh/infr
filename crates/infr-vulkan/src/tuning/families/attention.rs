@@ -532,7 +532,8 @@ pub(super) const PARAMS: &[Param] = &[
               1 that does",
         rule: "2 (cross-tier win across discrete AMD RDNA3, integrated AMD RDNA2, integrated \
                Intel Xe1 and NVIDIA MX550; `auto` selects the cache-aware ladder 1@0;2@1;4@4 \
-               against device.llc_bytes)",
+               against device.llc_bytes; rows set ladders on RX 7900 XTX RADV, RX 9060 XT RADV, \
+               Intel Xe1 ANV and NVIDIA MX550)",
         default: |_, _| Value::Text("2".to_string()),
         get: |t, _| Value::Text(t.attn_decode_gqa_heads.to_string()),
         set: |t, _, v| {
@@ -664,7 +665,7 @@ pub(super) const PARAMS: &[Param] = &[
               bit-identical to 1); a layer whose heads per kv head it does not divide, or a \
               device whose shared memory does not hold the build, takes the largest of 2 and 1 \
               that does",
-        rule: "1 on every device (rows can turn 2 or 4 on where it is measured faster)",
+        rule: "1 on every device (a row turns 4 on for AMD RDNA3 under RADV)",
         default: |_, _| Value::Uint(1),
         get: |t, _| Value::Uint(t.attn_mrows_gqa_heads as u64),
         set: |t, _, v| t.attn_mrows_gqa_heads = v.usize(),

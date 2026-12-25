@@ -121,11 +121,13 @@ pub fn flash_fold_tile_shared_bytes(bm: u32) -> u32 {
 /// group the tile cannot hold, insufficient shared memory, or a grid too small to cover the device
 /// even at the fold's split ceiling.
 ///
-/// The tile is the build the folded rows fill: `rows * g` (with `g = nh/nkv`) reaching 64 takes
-/// the 64-row build unless `attn_flash.force_bm32` or the shared-memory limit holds it to 32;
-/// 32 and 8+ folded rows take the 32- and 16-row builds when they fit shared memory. The split
-/// count comes from [`crate::tuning::AttnSplit::fold_count`], because the fold shrinks the plain
-/// grid to one workgroup a (query tile, KV head).
+/// The tile is the largest build (`64`, `32`, or `16`) that the folded rows `rows * g` (with
+/// `g = nh/nkv`) fill, that fits shared memory (and obeys `attn_flash.force_bm32`), whose head
+/// group divides it, and whose folded grid can cover `compute_units` under the fold's split
+/// ceiling: when `bm = 64` shrinks the grid too far on a high-GQA / low-`nkv` layer, the pick
+/// steps down to `bm = 32` or `bm = 16` so the folded grid fills the device instead of declining.
+/// The split count comes from [`crate::tuning::AttnSplit::fold_count`], because the fold shrinks
+/// the plain grid to one workgroup a (query tile, KV head).
 pub fn flash_fold_plan(
     tuning: &crate::tuning::Tuning,
     shared: u32,
@@ -149,32 +151,29 @@ pub fn flash_fold_plan(
         return None;
     }
     let folded = rows.checked_mul(g)?;
-    let bm =
-        if folded >= 64 && !tuning.flash_force_bm32 && shared >= flash_fold_tile_shared_bytes(64) {
-            64
-        } else if folded >= 32 && shared >= flash_fold_tile_shared_bytes(32) {
-            32
-        } else if folded >= 8 && shared >= flash_fold_tile_shared_bytes(16) {
-            16
-        } else {
-            return None;
-        };
-    if g > bm as usize || !(bm as usize).is_multiple_of(g) {
-        return None;
+    for (bm, min_folded) in [(64u32, 64usize), (32, 32), (16, 8)] {
+        if folded < min_folded
+            || (bm == 64 && tuning.flash_force_bm32)
+            || shared < flash_fold_tile_shared_bytes(bm)
+            || g > bm as usize
+            || !(bm as usize).is_multiple_of(g)
+        {
+            continue;
+        }
+        let tpt = bm / g as u32;
+        let base_wg = (rows as u32).div_ceil(tpt) * nkv as u32;
+        let n_splits = tuning.flash.fold_count(
+            base_wg,
+            kv_len as u32,
+            compute_units,
+            tuning.flash_fold_max_splits,
+            tuning.flash_fold_kv_per_split,
+        );
+        if compute_units == 0 || base_wg.saturating_mul(n_splits) >= compute_units {
+            return Some((bm, n_splits));
+        }
     }
-    let tpt = bm / g as u32;
-    let base_wg = (rows as u32).div_ceil(tpt) * nkv as u32;
-    let n_splits = tuning.flash.fold_count(
-        base_wg,
-        kv_len as u32,
-        compute_units,
-        tuning.flash_fold_max_splits,
-        tuning.flash_fold_kv_per_split,
-    );
-    if compute_units > 0 && base_wg * n_splits < compute_units {
-        return None;
-    }
-    Some((bm, n_splits))
+    None
 }
 
 /// The flash prefill partial `attention_prefill_flash` dispatches for the plain build `plain`: its

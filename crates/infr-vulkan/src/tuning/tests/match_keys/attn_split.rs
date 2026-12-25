@@ -1,9 +1,9 @@
 use super::*;
 
 /// `attn_split.decode_gqa_heads` defaults to `2` across every device without a ladder row (RX
-/// 9060 XT under RADV, Intel Xe1 under ANV, and NVIDIA MX550 carry device/class ladder rows), a
-/// setting overrides it (with `auto`, a fixed value, or a ladder), a ladder round-trips
-/// canonically, and a step or ladder the parameter cannot use is refused.
+/// 7900 XTX under RADV, RX 9060 XT under RADV, Intel Xe1 under ANV, and NVIDIA MX550 carry
+/// device/class ladder rows), a setting overrides it (with `auto`, a fixed value, or a ladder), a
+/// ladder round-trips canonically, and a step or ladder the parameter cannot use is refused.
 #[test]
 fn decode_gqa_heads_defaults_to_2_and_takes_a_ladder() {
     let key = "attn_split.decode_gqa_heads";
@@ -20,6 +20,7 @@ fn decode_gqa_heads_defaults_to_2_and_takes_a_ladder() {
     // Devices with measured decode GQA ladders take them from their built-in rows, and `auto`
     // stays a setting.
     for (id, want, row_id) in [
+        ("rx7900xtx-radv", "auto", "radv-rx7900xtx-decode-gqa-ladder"),
         (
             "rx9060xt-radv",
             "2@0;4@4",

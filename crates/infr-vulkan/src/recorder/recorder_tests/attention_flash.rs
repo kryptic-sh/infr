@@ -2438,8 +2438,10 @@ fn flash_fold_plan_fills_the_tile_and_the_device() {
     assert_eq!(plan(&t, 8, 32, 8, 8_192), None);
     assert_eq!(plan(&t, 8, 32, 8, 16_384).map(|p| p.0), Some(32));
     // `attn_flash.fold_max_splits` caps the raised split count: 8B pp2 at 32k keys takes 24
-    // splits at the default ceiling, 12 (the CU-wave step) under a ceiling of 16, and the
-    // MoE's 4-workgroup grid no longer covers the device, so it declines.
+    // splits at the default ceiling, 12 (the CU-wave step) under a ceiling of 16; on the MoE's
+    // 8-row shape (nh=32, nkv=4), bm=64's 4-workgroup grid no longer fills 96 CUs under cap 16,
+    // so it steps down to bm=32 (8 base WGs × 12 splits = 96 WGs), while pp2 at bm=16 (4 base
+    // WGs × 16 = 64 < 96) cannot step down further and declines.
     let tuned = |tune: &str| {
         let mut t =
             crate::tuning::tests::fixture_tuning_env("rx7900xtx-radv", &[("INFR_TUNE", tune)]);
@@ -2449,7 +2451,8 @@ fn flash_fold_plan_fills_the_tile_and_the_device() {
     assert_eq!(plan(&t, 2, 32, 8, 32_768), Some((16, 24)));
     let cap16 = tuned("attn_flash.fold_max_splits=16");
     assert_eq!(plan(&cap16, 2, 32, 8, 32_768), Some((16, 12)));
-    assert_eq!(plan(&cap16, 8, 32, 4, 32_000), None);
+    assert_eq!(plan(&cap16, 8, 32, 4, 32_000), Some((32, 12)));
+    assert_eq!(plan(&cap16, 2, 32, 4, 32_000), None);
     // `attn_flash.fold_kv_per_split` floors the keys a split covers: on 32 CUs, 8B pp2 at 32k
     // keys takes 8 splits at the default 256, 4 at 8192.
     assert_eq!(
@@ -2460,6 +2463,39 @@ fn flash_fold_plan_fills_the_tile_and_the_device() {
     assert_eq!(
         flash_fold_plan(&kv8k, shared, 32, 2, 32, 8, 32_768),
         Some((16, 4))
+    );
+}
+
+/// High-GQA / low-`nkv` shapes step `flash_fold_plan` down to a smaller tile when `bm = 64`
+/// (or `bm = 32`) shrinks `base_wg` below what `fold_max_splits` can spread across `compute_units`,
+/// while shapes whose `bm = 64` grid already fills the GPU keep `bm = 64`.
+#[test]
+fn flash_fold_plan_steps_down_bm_to_fill_compute_units() {
+    let mut t = crate::tuning::tests::fixture_tuning("rx7900xtx-radv");
+    t.flash_gqa_fold = true;
+    let (shared, cu) = (64 * 1024, 96u32);
+    // ERNIE-4.5-0.3B (nh=16, nkv=2, g=8) at rows=8: bm=64 gives base_wg=2 (2 * 32 = 64 < 96),
+    // so it steps down to bm=32 (base_wg=4, 4 * 24 = 96 >= 96).
+    assert_eq!(
+        flash_fold_plan(&t, shared, cu, 8, 16, 2, 16_384),
+        Some((32, 24))
+    );
+    // ERNIE-4.5-0.3B at rows=4: bm=32 gives base_wg=2 (64 < 96), so it steps down to bm=16
+    // (base_wg=4, 4 * 24 = 96 >= 96).
+    assert_eq!(
+        flash_fold_plan(&t, shared, cu, 4, 16, 2, 16_384),
+        Some((16, 24))
+    );
+    // ERNIE-4.5-0.3B at rows=16 already fills 96 CUs at bm=64 (base_wg=4, 4 * 24 = 96).
+    assert_eq!(
+        flash_fold_plan(&t, shared, cu, 16, 16, 2, 16_384),
+        Some((64, 24))
+    );
+    // Qwen3-30B-A3B (nh=32, nkv=4, g=8) at rows=8 already fills 96 CUs at bm=64
+    // (base_wg=4, 4 * 24 = 96), so it keeps bm=64.
+    assert_eq!(
+        flash_fold_plan(&t, shared, cu, 8, 32, 4, 16_384),
+        Some((64, 24))
     );
 }
 

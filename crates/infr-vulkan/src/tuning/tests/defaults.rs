@@ -100,7 +100,12 @@ fn defaults_are_the_pre_table_rules() {
         assert_eq!(t.attn_nc_fa_gqa_heads, 2, "{id}");
         assert_eq!(t.attn_nc_fa_rows, 32, "{id}");
         assert_eq!(t.attn_mrows_mode, super::AttnMrowsMode::Auto, "{id}");
-        assert_eq!(t.attn_mrows_gqa_heads, 1, "{id}");
+        let rdna3_radv = f.arch == "AmdRdna3" && f.driver.as_deref() == Some("MESA_RADV");
+        assert_eq!(
+            t.attn_mrows_gqa_heads,
+            if rdna3_radv { 4 } else { 1 },
+            "{id}"
+        );
         assert_eq!(
             t.attn_mrows_subgroup,
             if xe1_anv_igpu { 16 } else { 32 },

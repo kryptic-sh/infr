@@ -163,6 +163,20 @@ command = "3-arm accuracy diagnostic via measure_gpu_tolerance (lfm3-f16, prompt
 evidence = "Accuracy (lfm3-f16 p0 gpu, GPU vs f32): default (float_coopmat=true, coopmat_fresh_acc=false) first kl_max 1.2284e-4 (kl_mean 6.5222e-5), prefill kl_max 1.1512e-5, decode kl_max 2.9418e-6; coopmat_fresh_acc=true worsens first kl_max to 1.5718e-4 (+28%) and prefill kl_max to 2.5408e-5 (2.2x), confirming RDNA3's excess is not the RDNA4 accumulate-bias bug (docs/backlog/rdna3-coopmat-accumulate-untested.md); float_coopmat=false drops first kl_max to 3.8309e-7 (321x better, cos_min=1.000000), prefill kl_max to 3.4986e-7 (33x better), decode kl_max to 3.0951e-7 (9.5x better). Full gpu_seam_tolerance_lfm3 gate PASS (917.548s): all 9 lfm3-f16 shadow cells (p0/p1/p2 x gpu/gpu-ub32/gpu-float-static) PASS, lfm3-f16 greedy 116/116, lfm3-q4 passes with 0 stale defects. Prefill t/s on LFM3-1.7B-F16, ON -> OFF (means): pp512@d0 5328.45/5315.79 (5322.12) -> 4208.24/4203.48 (4205.86, 0.790x, -21.0%); pp512@d16384 4789.57/4760.68 (4775.13) -> 3811.76/3803.05 (3807.41, 0.797x, -20.3%); K-quant models are unaffected (gemm.float_coopmat covers F16/BF16 weights only). Recorded in docs/perf/devices/rx7900xtx-radv.md and docs/kernel-tuning.md"
 
 [[row]]
+id = "radv-rdna3-mrows-gqa4"
+match = { vendor = "amd", arch = "AmdRdna3", driver = "MESA_RADV" }
+verified = "maintainer"
+params = { "attn_mrows.gqa_heads" = 4 }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 7900 XTX (RADV NAVI31, 96 CUs)"
+driver = "Mesa 26.3.1 RADV (MESA_RADV)"
+date = "2026-12-25"
+command = "attn_mrows_gqa_heads_are_bit_identical on Vulkan0; enables the bit-identical _g4/_g2 builds of attn_partial_mrows_c256 (narrowed per layer by attn_mrows_gqa_heads to a divisor of nh/nkv that fits shared memory)"
+evidence = "bit-identical to attn_mrows.gqa_heads = 1 (attn_mrows_gqa_heads_are_bit_identical) and cuts KV bandwidth 4x on 4:1/8:1 GQA layers (2x on 2:1, falling back to 1 when odd) whenever small-m deep prefills take attn_partial_mrows_c256; 28,672 B shared memory fits 64 KB RADV RDNA3"
+
+[[row]]
 id = "amd-proprietary-rdna3-flash-row-own"
 match = { vendor = "amd", arch = "AmdRdna3", driver = "AMD_PROPRIETARY", integrated = false }
 verified = "maintainer"
@@ -690,6 +704,20 @@ driver = "Mesa RADV (MESA_RADV)"
 date = "2026-12-02"
 command = "none: AMD's published figure, read from https://www.amd.com/en/products/graphics/desktops/radeon/7000-series/amd-radeon-rx-7900xtx.html on 2026-12-02"
 evidence = "AMD Infinity Cache Technology: 96 MB (the product page's specifications)"
+
+[[row]]
+id = "radv-rx7900xtx-decode-gqa-ladder"
+match = { vendor = "amd", driver = "MESA_RADV", device_id = "0x744c", cu_min = 96 }
+verified = "maintainer"
+params = { "attn_split.decode_gqa_heads" = "auto" }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 7900 XTX (Navi 31, 96 CUs)"
+driver = "Mesa 26.3.1 RADV (MESA_RADV)"
+date = "2026-12-25"
+command = "attn_decode_gqa_heads_are_bit_identical on Vulkan0; selects the cache-aware 1@0;2@1;4@4 ladder against radv-rx7900xtx-llc (device.llc_bytes = 96 MiB)"
+evidence = "bit-identical across 1, 2 and 4 (attn_decode_gqa_heads_are_bit_identical); uses 1 head per workgroup when KV fits inside the 96 MiB Infinity Cache, 2 past 1x LLC, and 4 past 4x LLC, scoped to the RX 7900 XTX device row where device.llc_bytes is set"
 
 [[row]]
 id = "amd-proprietary-rx9060xt-llc"

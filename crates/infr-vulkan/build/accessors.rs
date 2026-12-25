@@ -383,11 +383,13 @@ const ACCESSORS: &[Accessor] = &[
     // router input scale — the multiplicative twin of `add_bias`).
     profiled("mul_vec"),
     // SPIR-V for Prism's block Walsh-Hadamard transform (`Op::Hadamard`), the build for any block
-    // up to `HADAMARD_MAX_BLOCK`.
+    // up to `HADAMARD_MAX_BLOCK`, and its fused Q8 activation quantize twin (`-DQ8`).
     profiled("hadamard"),
+    profiled("hadamard_q8"),
     // The narrow build of `hadamard.comp` (`HAD_S=128`): one thread per pair of a chunk of
-    // `HADAMARD_NARROW_BLOCK` elements, and shared memory to match.
+    // `HADAMARD_NARROW_BLOCK` elements, and shared memory to match, plus its fused Q8 twin.
     profiled("hadamard_s128").named("hadamard_narrow_spv"),
+    profiled("hadamard_s128_q8").named("hadamard_narrow_q8_spv"),
     // SPIR-V for the position-dependent attention temperature (`Op::AttnTemp`).
     profiled("attn_temp"),
     // SPIR-V for the qwen35moe shared-expert combine (`dst[r,c] = moe[r,c] + sigmoid(gate[r]) *

@@ -1421,6 +1421,18 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
+        stems: &[Stem::Exact("hadamard_q8"), Stem::Exact("hadamard_s128_q8")],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[Store::Int8, Store::F16],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel harness case yet: the fused decode Hadamard + Q8 quantizers are held bit-for-bit to hadamard / hadamard_s128 + quant_q8 by their own GPU parity test (rmsnorm_q8_parity)",
+        ),
+    },
+    Row {
         stems: &[Stem::Exact("exl3_reduce_had")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],

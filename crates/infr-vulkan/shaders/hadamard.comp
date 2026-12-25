@@ -15,6 +15,22 @@
 // transform in one shared-memory pass, while wider blocks (2048, 4096) transform each
 // `HAD_TILE`-element tile in shared memory, save each thread's elements in registers, and run
 // the outer butterfly stages (stride >= `HAD_TILE`) in registers before storing.
+//
+// -DQ8 build (`hadamard_s128_q8` / `hadamard_q8`): fuses `quant_q8` into the output store so
+// decode writes `dst` AND `(qa, dact, sact)` in one dispatch. Host guarantees `block >= 32` (a
+// power of two) and `n % 32 == 0`, so every output loop iteration is uniform per 32-lane virtual
+// subgroup and each subgroup owns one contiguous 32-element Q8 block (`flat_blk = idx >> 5u`).
+// Requires requiredSubgroupSize=32 (`HAD_THREADS` is 64 or 256, both multiples of 64, compatible
+// with `wave64.glsl`'s `VW_HALVES`).
+#ifdef Q8
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_8bit_storage : require
+#include "wave64.glsl"
+#include "exact_div.glsl"
+#endif
 #ifndef HAD_S
 #error "HAD_S (the max elements one workgroup transforms) must be defined"
 #endif
@@ -41,6 +57,25 @@ layout(push_constant) uniform PC { uint n; uint block; uint inverse; uint blocks
 layout(binding = 0) readonly buffer XB { float x[]; };
 layout(binding = 1) readonly buffer SB { float signs[]; };
 layout(binding = 2) buffer DB { float dst[]; };
+#ifdef Q8
+layout(binding = 3) writeonly buffer QBuf { int8_t qa[]; };
+layout(binding = 4) writeonly buffer DBuf { float16_t dact[]; };
+layout(binding = 5) writeonly buffer SBuf { float16_t sact[]; };
+
+void store_q8(uint idx, float v) {
+    float amax = subgroupMax(abs(v));
+    float d = exact_div(amax, 127.0);
+    float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
+    int q = clamp(int(roundEven(v * inv)), -127, 127);
+    qa[idx] = int8_t(q);
+    float s = subgroupAdd(d * float(q));
+    if (gl_SubgroupInvocationID == 0u) {
+        uint flat_blk = idx >> 5u;
+        dact[flat_blk] = float16_t(d);
+        sact[flat_blk] = float16_t(s);
+    }
+}
+#endif
 
 #include "hadamard.glsl"
 
@@ -65,7 +100,11 @@ void main() {
         HAD_STAGES(hadamard_s, count / 2u, pc.block, tid, HAD_THREADS)
         for (uint i = tid; i < count; i += HAD_THREADS) {
             float v = hadamard_s[i];
-            dst[base + i] = pc.inverse != 0u ? v * signs[(base + i) % pc.n] : v;
+            v = pc.inverse != 0u ? v * signs[(base + i) % pc.n] : v;
+            dst[base + i] = v;
+#ifdef Q8
+            store_q8(base + i, v);
+#endif
         }
     } else {
         uint tiles = pc.block / uint(HAD_TILE);
@@ -106,8 +145,11 @@ void main() {
             for (uint j = 0u; j < uint(HAD_EPT); j++) {
                 uint local_i = j * uint(HAD_THREADS) + tid;
                 float v = r[c * uint(HAD_EPT) + j];
-                dst[tbase + local_i] =
-                    pc.inverse != 0u ? v * signs[(tbase + local_i) % pc.n] : v;
+                v = pc.inverse != 0u ? v * signs[(tbase + local_i) % pc.n] : v;
+                dst[tbase + local_i] = v;
+#ifdef Q8
+                store_q8(tbase + local_i, v);
+#endif
             }
         }
     }
@@ -129,7 +171,11 @@ void main() {
     HAD_STAGES(hadamard_s, count / 2u, pc.block, tid, HAD_THREADS)
     for (uint i = tid; i < count; i += HAD_THREADS) {
         float v = hadamard_s[i];
-        dst[base + i] = pc.inverse != 0u ? v * signs[(base + i) % pc.n] : v;
+        v = pc.inverse != 0u ? v * signs[(base + i) % pc.n] : v;
+        dst[base + i] = v;
+#ifdef Q8
+        store_q8(base + i, v);
+#endif
     }
 #endif
 }

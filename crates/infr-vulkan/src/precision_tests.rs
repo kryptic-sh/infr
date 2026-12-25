@@ -1120,6 +1120,7 @@ const NARROW: &[(&str, Narrow)] = &[
             "qk_norm_rope_interleaved_dyn_at",
         ]),
     ),
+    ("hadamard", Narrow::Methods(&["hadamard_q8"])),
     ("quant_f8_row", Narrow::Methods(&["quant_f8_row"])),
     ("quant_kv", Narrow::Methods(&["quant_kv"])),
     (

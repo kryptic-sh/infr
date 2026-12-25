@@ -164,7 +164,7 @@ pub const DN_DECODE_NCOL: usize = 2;
 pub const MOE_EXPERT_BN: usize = infr_core::tensor::MOE_EXPERT_GEMM_TILE_N;
 
 /// The chunk `hadamard.comp`'s narrow build (`HAD_S`) holds: the widest block it serves.
-const HADAMARD_NARROW_BLOCK: usize = 128;
+pub const HADAMARD_NARROW_BLOCK: usize = 128;
 /// Ceiling on `n_expert` for the GPU MoE top-k router. It is the host's copy of `moe_topk.comp`'s
 /// `ssel_adj` capacity, which that shader sizes from its own chunked-scan headroom; the selection
 /// scan indexes every expert unconditionally, so a model above this would write and read past the

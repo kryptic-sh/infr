@@ -54,6 +54,9 @@ pub(in crate::adapter) fn hadamard(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
         graph,
         op_idx,
         rec,
+        fused_add,
+        pool,
+        mmv_memo,
         ..
     } = cx;
     let Op::Hadamard {
@@ -76,15 +79,40 @@ pub(in crate::adapter) fn hadamard(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
         return Ok(());
     }
     infr_core::graph::check_hadamard(graph, op).map_err(|e| be(format!("vulkan {e}")))?;
-    rec.hadamard(
-        r(*x)?,
-        r(*signs)?,
-        r(*dst)?,
-        *rows as usize,
-        *n as usize,
-        *block as usize,
-        *inverse,
-    )?;
+    let (rows_n, n_n, block_n) = (*rows as usize, *n as usize, *block as usize);
+    let q8_spv = if block_n <= crate::recorder::HADAMARD_NARROW_BLOCK {
+        crate::kernels::hadamard_narrow_q8_spv()
+    } else {
+        crate::kernels::hadamard_q8_spv()
+    };
+    let fuse_q8 = rows_n == 1
+        && block_n >= 32
+        && n_n > 0
+        && n_n.is_multiple_of(32)
+        && be_
+            .kernel_limits()
+            .admits(q8_spv, crate::spec::Shape::Pinned(32), be_.shared.wave64)
+        && graph.desc(*x).dtype == infr_core::DType::F32
+        && graph.desc(*dst).dtype == infr_core::DType::F32
+        && norm_rope::next_linear_uses_decode_q8(be_, graph, fused_add, op_idx, *dst, n_n);
+    if fuse_q8 {
+        let Q8Act { qa, dact, sact } = alloc_q8_pooled(pool, be_, 1, n_n, Q8_TAGS_DECODE)?;
+        rec.hadamard_q8(
+            r(*x)?,
+            r(*signs)?,
+            r(*dst)?,
+            pool[&qa].as_ref(),
+            pool[&dact].as_ref(),
+            pool[&sact].as_ref(),
+            rows_n,
+            n_n,
+            block_n,
+            *inverse,
+        )?;
+        *mmv_memo = Some((*dst, 1, n_n, "mmv"));
+        return Ok(());
+    }
+    rec.hadamard(r(*x)?, r(*signs)?, r(*dst)?, rows_n, n_n, block_n, *inverse)?;
     Ok(())
 }
 

@@ -1113,6 +1113,72 @@ impl<'a> Recorder<'a> {
         );
         Ok(())
     }
+
+    /// Fused Walsh-Hadamard transform + `quant_q8` (`hadamard.comp`'s `-DQ8` builds): writes `y`
+    /// and `(qa, dact, sact)` in one dispatch. Bit-identical to [`Self::hadamard`] followed by
+    /// [`Self::quant_q8`]. In-place allowed (`x` may equal `y`). Caller guarantees `block >= 32`
+    /// and `n % 32 == 0`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn hadamard_q8(
+        &self,
+        x: &dyn Buffer,
+        signs: &dyn Buffer,
+        y: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        rows: usize,
+        n: usize,
+        block: usize,
+        inverse: bool,
+    ) -> Result<()> {
+        let max_block = infr_core::graph::HADAMARD_MAX_BLOCK as usize;
+        if block < 32 || block > max_block || !n.is_multiple_of(32) {
+            return Err(be(format!(
+                "hadamard_q8: requires 32 <= block <= {max_block} and n % 32 == 0 \
+                 (got block={block}, n={n})"
+            )));
+        }
+        let Some(total) = rows.checked_mul(n).and_then(|t| u32::try_from(t).ok()) else {
+            return Err(be(format!(
+                "hadamard_q8: {rows} rows of {n} elements exceed hadamard.comp's u32 element index"
+            )));
+        };
+        let blocks = total / block as u32;
+        let (name, spv, chunk) = if block <= HADAMARD_NARROW_BLOCK {
+            (
+                "hadamard_s128_q8",
+                crate::kernels::hadamard_narrow_q8_spv(),
+                HADAMARD_NARROW_BLOCK,
+            )
+        } else {
+            ("hadamard_q8", crate::kernels::hadamard_q8_spv(), block)
+        };
+        let k = self.be.kernel_sg(name, spv, 6, 16, 32);
+        let mut pc = Vec::with_capacity(16);
+        for w in [n as u32, block as u32, u32::from(inverse), blocks] {
+            pc.extend_from_slice(&w.to_ne_bytes());
+        }
+        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(x),
+                Self::vkb(signs),
+                Self::vkb(y),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+            ],
+            4,
+            &pc,
+            (total as usize).div_ceil(chunk) as u32,
+        );
+        Ok(())
+    }
 }
 
 /// Refuses an embedding row the gather kernels cannot read: they take whole 32-element sub-blocks

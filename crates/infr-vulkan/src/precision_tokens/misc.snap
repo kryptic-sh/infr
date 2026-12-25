@@ -109,6 +109,8 @@ exl3_mmv_w4
   1 qual precise
 
 gelu_mul_fused_q8
+hadamard_q8
+hadamard_s128_q8
 silu_mul_fused_q8
 silu_mul_q8
   3 call exact_div

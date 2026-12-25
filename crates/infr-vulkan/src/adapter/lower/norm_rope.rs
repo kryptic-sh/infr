@@ -44,9 +44,9 @@ fn hyper_check_hc(hc: u32, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Whether the op immediately following a norm op at `op_idx` is a decode `Op::Linear` (resident
-/// or fused-add) that reads `dst` via the `Q8_TAGS_DECODE` (`"mmv"`) memo path.
-fn next_linear_uses_decode_q8(
+/// Whether the op immediately following a producer op at `op_idx` is a decode `Op::Linear`
+/// (resident or fused-add) that reads `dst` via the `Q8_TAGS_DECODE` (`"mmv"`) memo path.
+pub(super) fn next_linear_uses_decode_q8(
     be_: &VulkanBackend,
     graph: &Graph,
     fused_add: &HashMap<usize, (TensorId, TensorId)>,

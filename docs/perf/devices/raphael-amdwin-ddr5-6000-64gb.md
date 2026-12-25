@@ -10,74 +10,74 @@
 | Owner                | the 9950X3D PC, Windows install                                                                                                                                                                                                                                                          |
 | Last full sweep      | 2026-12-05 at `9c47268e` (1.7B Q4_K_M / Q8_0, Ternary-Bonsai) and `4c3febe3` (0.6B, 8B, 30B-A3B); llama.cpp `5676dfbe0`                                                                                                                                                                  |
 
-## Lagging (diff < 0%)
+## Lagging (infr/llama < 1.0)
 
-| Model               | Quant    | Shape              | infr | llama.cpp | diff | Run |
-| ------------------- | -------- | ------------------ | ---- | --------- | ---- | --- |
-| Qwen3-0.6B          | Q4_K_M   | tg64@d4096         | 34   | 35        | -4%  | 2   |
-| Qwen3-0.6B          | Q4_K_M   | pp4@d4096          | 21   | 58        | -64% | 2   |
-| Qwen3-0.6B          | Q4_K_M   | pp2@d0             | 36   | 81        | -55% | 2   |
-| Qwen3-0.6B          | Q4_K_M   | pp4@d0             | 38   | 125       | -70% | 2   |
-| Qwen3-0.6B          | Q4_K_M   | pp8@d0             | 38   | 148       | -74% | 2   |
-| Qwen3-0.6B          | Q4_K_M   | pp16@d0            | 161  | 217       | -26% | 2   |
-| Qwen3-0.6B          | Q4_K_M   | load@8k            | 117  | 134       | -12% | 2   |
-| Qwen3-0.6B          | Q4_K_M   | load@16k           | 64   | 78        | -19% | 2   |
-| Qwen3-0.6B          | Q4_K_M   | tg256@8k           | 24   | 25        | -4%  | 2   |
-| Qwen3-0.6B          | Q4_K_M   | pp2@8k             | 14   | 31        | -54% | 2   |
-| Qwen3-0.6B          | Q4_K_M   | pp4@8k             | 15   | 37        | -60% | 2   |
-| Qwen3-0.6B          | Q4_K_M   | pp8@8k             | 12   | 39        | -69% | 2   |
-| Qwen3-0.6B          | Q4_K_M   | pp16@8k            | 29   | 33        | -13% | 2   |
-| Qwen3-0.6B          | Q4_K_M   | turn pg2048,256@8k | 48   | 57        | -15% | 2   |
-| Qwen3-1.7B          | Q4_K_M   | load@8k            | 88   | 94        | -7%  | 1   |
-| Qwen3-1.7B          | Q4_K_M   | pp2@8k             | 18   | 20        | -12% | 1   |
-| Qwen3-1.7B          | Q4_K_M   | turn pg2048,256@8k | 39   | 41        | -4%  | 1   |
-| Qwen3-1.7B          | Q8_0     | tg128              | 20   | 20        | -2%  | 1   |
-| Ternary-Bonsai-1.7B | Q2_0_g64 | tg128              | 37   | 40        | -6%  | 1   |
-| Ternary-Bonsai-1.7B | Q2_0_g64 | tg64@d4096         | 25   | 27        | -8%  | 1   |
-| Ternary-Bonsai-1.7B | Q2_0_g64 | load@8k            | 88   | 94        | -6%  | 1   |
-| Ternary-Bonsai-1.7B | Q2_0_g64 | tg256@8k           | 19   | 21        | -8%  | 1   |
-| Ternary-Bonsai-1.7B | Q2_0_g64 | pp2@8k             | 18   | 27        | -33% | 1   |
-| Ternary-Bonsai-1.7B | Q2_0_g64 | pp4@8k             | 31   | 32        | -2%  | 1   |
-| Ternary-Bonsai-1.7B | Q2_0_g64 | pp8@8k             | 27   | 34        | -20% | 1   |
-| Ternary-Bonsai-1.7B | Q2_0_g64 | turn pg2048,256@8k | 41   | 47        | -13% | 1   |
-| Qwen3-8B            | Q6_K     | tg128              | 3    | 3         | -2%  | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp512              | 39   | 51        | -25% | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | tg128              | 3    | 4         | -29% | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | tg64@d4096         | 3    | 3         | -23% | 2   |
-| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp4@d4096          | 4    | 6         | -41% | 2   |
+| Model               | Quant    | Shape              | infr t/s | llama.cpp t/s | infr/llama | Run |
+| ------------------- | -------- | ------------------ | -------- | ------------- | ---------- | --- |
+| Qwen3-0.6B          | Q4_K_M   | tg64@d4096         | 34       | 35            | 0.971      | 2   |
+| Qwen3-0.6B          | Q4_K_M   | pp4@d4096          | 21       | 58            | 0.362      | 2   |
+| Qwen3-0.6B          | Q4_K_M   | pp2@d0             | 36       | 81            | 0.444      | 2   |
+| Qwen3-0.6B          | Q4_K_M   | pp4@d0             | 38       | 125           | 0.304      | 2   |
+| Qwen3-0.6B          | Q4_K_M   | pp8@d0             | 38       | 148           | 0.257      | 2   |
+| Qwen3-0.6B          | Q4_K_M   | pp16@d0            | 161      | 217           | 0.742      | 2   |
+| Qwen3-0.6B          | Q4_K_M   | load@8k            | 117      | 134           | 0.873      | 2   |
+| Qwen3-0.6B          | Q4_K_M   | load@16k           | 64       | 78            | 0.821      | 2   |
+| Qwen3-0.6B          | Q4_K_M   | tg256@8k           | 24       | 25            | 0.960      | 2   |
+| Qwen3-0.6B          | Q4_K_M   | pp2@8k             | 14       | 31            | 0.452      | 2   |
+| Qwen3-0.6B          | Q4_K_M   | pp4@8k             | 15       | 37            | 0.405      | 2   |
+| Qwen3-0.6B          | Q4_K_M   | pp8@8k             | 12       | 39            | 0.308      | 2   |
+| Qwen3-0.6B          | Q4_K_M   | pp16@8k            | 29       | 33            | 0.879      | 2   |
+| Qwen3-0.6B          | Q4_K_M   | turn pg2048,256@8k | 48       | 57            | 0.842      | 2   |
+| Qwen3-1.7B          | Q4_K_M   | load@8k            | 88       | 94            | 0.936      | 1   |
+| Qwen3-1.7B          | Q4_K_M   | pp2@8k             | 18       | 20            | 0.900      | 1   |
+| Qwen3-1.7B          | Q4_K_M   | turn pg2048,256@8k | 39       | 41            | 0.951      | 1   |
+| Qwen3-1.7B          | Q8_0     | tg128              | 20       | 20            | 0.980      | 1   |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | tg128              | 37       | 40            | 0.925      | 1   |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | tg64@d4096         | 25       | 27            | 0.926      | 1   |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | load@8k            | 88       | 94            | 0.936      | 1   |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | tg256@8k           | 19       | 21            | 0.905      | 1   |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp2@8k             | 18       | 27            | 0.667      | 1   |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp4@8k             | 31       | 32            | 0.969      | 1   |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp8@8k             | 27       | 34            | 0.794      | 1   |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | turn pg2048,256@8k | 41       | 47            | 0.872      | 1   |
+| Qwen3-8B            | Q6_K     | tg128              | 3        | 3             | 0.980      | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp512              | 39       | 51            | 0.765      | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | tg128              | 3        | 4             | 0.750      | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | tg64@d4096         | 3        | 3             | 0.770      | 2   |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp4@d4096          | 4        | 6             | 0.667      | 2   |
 
-## Winning (diff >= 0%)
+## Winning (infr/llama >= 1.0)
 
-| Model               | Quant    | Shape      | infr | llama.cpp | diff  | Run |
-| ------------------- | -------- | ---------- | ---- | --------- | ----- | --- |
-| Qwen3-0.6B          | Q4_K_M   | pp512      | 524  | 449       | +17%  | 2   |
-| Qwen3-0.6B          | Q4_K_M   | tg128      | 61   | 58        | +4%   | 2   |
-| Qwen3-0.6B          | Q4_K_M   | tg256@16k  | 16   | 15        | +4%   | 2   |
-| Qwen3-1.7B          | Q4_K_M   | pp512      | 211  | 187       | +13%  | 1   |
-| Qwen3-1.7B          | Q4_K_M   | tg128      | 32   | 25        | +27%  | 1   |
-| Qwen3-1.7B          | Q4_K_M   | tg64@d4096 | 23   | 20        | +15%  | 1   |
-| Qwen3-1.7B          | Q4_K_M   | pp4@d4096  | 47   | 34        | +37%  | 1   |
-| Qwen3-1.7B          | Q4_K_M   | pp2@d0     | 73   | 38        | +93%  | 1   |
-| Qwen3-1.7B          | Q4_K_M   | pp4@d0     | 103  | 51        | +103% | 1   |
-| Qwen3-1.7B          | Q4_K_M   | pp8@d0     | 127  | 52        | +146% | 1   |
-| Qwen3-1.7B          | Q4_K_M   | pp16@d0    | 111  | 81        | +38%  | 1   |
-| Qwen3-1.7B          | Q4_K_M   | tg256@8k   | 18   | 15        | +21%  | 1   |
-| Qwen3-1.7B          | Q4_K_M   | pp4@8k     | 30   | 25        | +22%  | 1   |
-| Qwen3-1.7B          | Q4_K_M   | pp8@8k     | 26   | 25        | +4%   | 1   |
-| Qwen3-1.7B          | Q4_K_M   | pp16@8k    | 42   | 38        | +12%  | 1   |
-| Qwen3-1.7B          | Q8_0     | pp512      | 220  | 191       | +15%  | 1   |
-| Qwen3-1.7B          | Q8_0     | tg64@d4096 | 15   | 13        | +15%  | 1   |
-| Qwen3-1.7B          | Q8_0     | pp4@d4096  | 37   | 29        | +27%  | 1   |
-| Ternary-Bonsai-1.7B | Q2_0_g64 | pp512      | 226  | 186       | +21%  | 1   |
-| Ternary-Bonsai-1.7B | Q2_0_g64 | pp4@d4096  | 48   | 45        | +5%   | 1   |
-| Ternary-Bonsai-1.7B | Q2_0_g64 | pp2@d0     | 73   | 59        | +24%  | 1   |
-| Ternary-Bonsai-1.7B | Q2_0_g64 | pp4@d0     | 106  | 79        | +34%  | 1   |
-| Ternary-Bonsai-1.7B | Q2_0_g64 | pp8@d0     | 134  | 91        | +47%  | 1   |
-| Ternary-Bonsai-1.7B | Q2_0_g64 | pp16@d0    | 121  | 81        | +49%  | 1   |
-| Ternary-Bonsai-1.7B | Q2_0_g64 | pp16@8k    | 44   | 40        | +10%  | 1   |
-| Qwen3-8B            | Q6_K     | pp512      | 45   | 30        | +50%  | 2   |
-| Qwen3-8B            | Q6_K     | tg64@d4096 | 3    | 2         | +20%  | 2   |
-| Qwen3-8B            | Q6_K     | pp4@d4096  | 6    | 4         | +35%  | 2   |
+| Model               | Quant    | Shape      | infr t/s | llama.cpp t/s | infr/llama | Run |
+| ------------------- | -------- | ---------- | -------- | ------------- | ---------- | --- |
+| Qwen3-0.6B          | Q4_K_M   | pp512      | 524      | 449           | 1.167      | 2   |
+| Qwen3-0.6B          | Q4_K_M   | tg128      | 61       | 58            | 1.052      | 2   |
+| Qwen3-0.6B          | Q4_K_M   | tg256@16k  | 16       | 15            | 1.067      | 2   |
+| Qwen3-1.7B          | Q4_K_M   | pp512      | 211      | 187           | 1.128      | 1   |
+| Qwen3-1.7B          | Q4_K_M   | tg128      | 32       | 25            | 1.280      | 1   |
+| Qwen3-1.7B          | Q4_K_M   | tg64@d4096 | 23       | 20            | 1.150      | 1   |
+| Qwen3-1.7B          | Q4_K_M   | pp4@d4096  | 47       | 34            | 1.382      | 1   |
+| Qwen3-1.7B          | Q4_K_M   | pp2@d0     | 73       | 38            | 1.921      | 1   |
+| Qwen3-1.7B          | Q4_K_M   | pp4@d0     | 103      | 51            | 2.020      | 1   |
+| Qwen3-1.7B          | Q4_K_M   | pp8@d0     | 127      | 52            | 2.442      | 1   |
+| Qwen3-1.7B          | Q4_K_M   | pp16@d0    | 111      | 81            | 1.370      | 1   |
+| Qwen3-1.7B          | Q4_K_M   | tg256@8k   | 18       | 15            | 1.200      | 1   |
+| Qwen3-1.7B          | Q4_K_M   | pp4@8k     | 30       | 25            | 1.200      | 1   |
+| Qwen3-1.7B          | Q4_K_M   | pp8@8k     | 26       | 25            | 1.040      | 1   |
+| Qwen3-1.7B          | Q4_K_M   | pp16@8k    | 42       | 38            | 1.105      | 1   |
+| Qwen3-1.7B          | Q8_0     | pp512      | 220      | 191           | 1.152      | 1   |
+| Qwen3-1.7B          | Q8_0     | tg64@d4096 | 15       | 13            | 1.154      | 1   |
+| Qwen3-1.7B          | Q8_0     | pp4@d4096  | 37       | 29            | 1.276      | 1   |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp512      | 226      | 186           | 1.215      | 1   |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp4@d4096  | 48       | 45            | 1.067      | 1   |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp2@d0     | 73       | 59            | 1.237      | 1   |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp4@d0     | 106      | 79            | 1.342      | 1   |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp8@d0     | 134      | 91            | 1.473      | 1   |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp16@d0    | 121      | 81            | 1.494      | 1   |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp16@8k    | 44       | 40            | 1.100      | 1   |
+| Qwen3-8B            | Q6_K     | pp512      | 45       | 30            | 1.500      | 2   |
+| Qwen3-8B            | Q6_K     | tg64@d4096 | 3        | 2             | 1.500      | 2   |
+| Qwen3-8B            | Q6_K     | pp4@d4096  | 6        | 4             | 1.500      | 2   |
 
 How to reproduce a sweep, and the methodology a comparison has to respect, is
 [`../results.md`](../results.md); the prefill-at-depth analysis is
@@ -106,7 +106,11 @@ analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
     `tg256@16k` on `Qwen3-0.6B`.
   - Arm order: not recorded. Reps: `-r 3` shallow, `--reps 1` depth. Load: not
     recorded. Spread: not recorded.
+  - Ratio precision: where the printed integer t/s are equal, the ratio is
+    derived from the source's recorded diff.
 - **Run 2 — 2026-12-05 sweep rows retained from `4c3febe3`, `Qwen3-0.6B`
   `Q4_K_M`, `Qwen3-8B` `Q6_K` and `Qwen3-30B-A3B (MoE)` `Q4_K_M`.**
   - infr: release at `4c3febe3`; same sweep conditions, oracle (`5676dfbe0`),
     driver and commands as Run 1.
+  - Ratio precision: where the printed integer t/s are equal, the ratio is
+    derived from the source's recorded diff.

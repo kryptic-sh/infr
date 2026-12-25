@@ -379,13 +379,16 @@ infr's own, beside the organisation's "Backlog and plans" rules:
   numbers referenced in those tables (date, sha, oracle build and fork/engine,
   driver, command, arm order, reps, load range and each tool's ubatch). The two
   tables compare `infr` against `llama.cpp`, the Bonsai fork, or any other
-  compared inference engine, latest figure per cell:
-  - **Top table — Lagging (`infr/oracle < 1.0`)**: cells where infr is slower
-    than the compared engine.
-  - **Bottom table — Winning (`infr/oracle >= 1.0`)**: cells where infr matches
-    or beats the compared engine. Per-run per-cell spread/load sub-tables are
-    explicitly not kept; a run's load range (min–max / start–end) belongs folded
-    into its `Runs` bullet.
+  compared inference engine, latest figure per cell, with the comparison column
+  a **ratio** (`infr/llama`, or `infr/oracle` against multiple engines) to 2–3
+  decimals matching `infr compare` — never a signed percentage (`+%` / `-%`):
+  - **Top table — `## Lagging (infr/llama < 1.0)`** (or `infr/oracle` when
+    comparing against multiple engines): cells where infr is slower than the
+    compared engine.
+  - **Bottom table — `## Winning (infr/llama >= 1.0)`** (or `infr/oracle`):
+    cells where infr matches or beats the compared engine. Per-run per-cell
+    spread/load sub-tables are explicitly not kept; a run's load range (min–max
+    / start–end) belongs folded into its `Runs` bullet.
   - Both tables hold **only measured cells with numeric ratios** — never put
     `not run` / `-` / OOM / context-cap rows into either table. Record unrun
     cells as a concise `Not run:` sub-bullet under the corresponding `Run` entry

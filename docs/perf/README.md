@@ -123,16 +123,20 @@ plan 40's canonical shape names and columns
 compared engine's column when comparing against another engine) plus a final
 `Run` column keyed to a short `Runs` provenance list:
 
-- **Top table — Lagging (`infr/oracle < 1.0`)**: cells where `infr` is slower
-  than the compared engine.
-- **Bottom table — Winning (`infr/oracle >= 1.0`)**: cells where `infr` matches
-  or beats the compared engine.
+- **Top table — `## Lagging (infr/llama < 1.0)`** (or
+  `## Lagging (infr/oracle < 1.0)` when comparing against multiple engines):
+  cells where `infr` is slower than the compared engine.
+- **Bottom table — `## Winning (infr/llama >= 1.0)`** (or
+  `## Winning (infr/oracle >= 1.0)`): cells where `infr` matches or beats the
+  compared engine.
 
-Both tables hold **only measured cells with numeric ratios**: never put
-`not run` / `-` / OOM / context-cap rows into either table. Record unrun cells
-as a concise `Not run:` sub-bullet under the corresponding `Run` entry in
-`### Runs`, naming the model, shapes and reason (e.g. context window or VRAM
-limit).
+The comparison column is always a **ratio** (`infr/llama`, or `infr/oracle` when
+comparing against multiple engines) to 2–3 decimals matching `infr compare` —
+never a signed percentage (`+%` / `-%`). Both tables hold **only measured cells
+with numeric ratios**: never put `not run` / `-` / OOM / context-cap rows into
+either table. Record unrun cells as a concise `Not run:` sub-bullet under the
+corresponding `Run` entry in `### Runs`, naming the model, shapes and reason
+(e.g. context window or VRAM limit).
 
 Under the two tables, `### Runs` is a concise **bullet-only** provenance list
 containing **only** the runs referenced by the two tables. A `Runs` entry gives

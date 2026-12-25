@@ -10,18 +10,18 @@
 | Owner                | `linux-9060xt-infr` (the Ryzen 5 7600 box)                                                                                                                                                                       |
 | Last full sweep      | none yet; Qwen3-1.7B `Q4_K_M` `pp512` and `tg64` at d0, d8192 and d32768 only, 2026-12-01 at `cf9a274b` (Mesa RADV 25.3.5); llama.cpp `db11654`                                                                  |
 
-## Lagging (diff < 0%)
+## Lagging (infr/llama < 1.0)
 
-| Model      | Quant  | Shape      | infr t/s | llama.cpp t/s | diff   | Run |
-| ---------- | ------ | ---------- | -------- | ------------- | ------ | --- |
-| Qwen3-1.7B | Q4_K_M | pp512@d0   | 219.0    | 233.6         | −6.3%  | 1   |
-| Qwen3-1.7B | Q4_K_M | tg64@d0    | 21.6     | 23.5          | −8.2%  | 1   |
-| Qwen3-1.7B | Q4_K_M | pp512@d8k  | 49.7     | 97.4          | −49.0% | 1   |
-| Qwen3-1.7B | Q4_K_M | tg64@d8k   | 11.4     | 14.4          | −21.1% | 1   |
-| Qwen3-1.7B | Q4_K_M | pp512@d32k | 11.5     | 33.3          | −65.5% | 1   |
-| Qwen3-1.7B | Q4_K_M | tg64@d32k  | 4.5      | 6.7           | −32.8% | 1   |
+| Model      | Quant  | Shape      | infr t/s | llama.cpp t/s | infr/llama | Run |
+| ---------- | ------ | ---------- | -------- | ------------- | ---------- | --- |
+| Qwen3-1.7B | Q4_K_M | pp512@d0   | 219.0    | 233.6         | 0.938      | 1   |
+| Qwen3-1.7B | Q4_K_M | tg64@d0    | 21.6     | 23.5          | 0.919      | 1   |
+| Qwen3-1.7B | Q4_K_M | pp512@d8k  | 49.7     | 97.4          | 0.510      | 1   |
+| Qwen3-1.7B | Q4_K_M | tg64@d8k   | 11.4     | 14.4          | 0.792      | 1   |
+| Qwen3-1.7B | Q4_K_M | pp512@d32k | 11.5     | 33.3          | 0.345      | 1   |
+| Qwen3-1.7B | Q4_K_M | tg64@d32k  | 4.5      | 6.7           | 0.672      | 1   |
 
-## Winning (diff >= 0%)
+## Winning (infr/llama >= 1.0)
 
 None yet.
 
@@ -56,8 +56,8 @@ against llama.cpp".
     at 128, 50 to 54 and 16 dispatches a submit at d0, d8192 and d32768.
   - Load: runs serialized by hand, with no `agent-lock` on the box; clocks and
     temperatures were not recorded.
-  - The table's `diff` column is the source's `infr/llama - 1`, in percent, not
-    a ratio (the raw output was not kept).
+  - The table's ratio is the quotient of the printed means, computed here (the
+    raw output was not kept).
   - Not run: `Qwen3-0.6B` `Q4_K_M` every required shape, `Qwen3-1.7B` `Q4_K_M`
     every other required shape, and `ERNIE-4.5-0.3B-PT` `F16` every required
     shape — still owed (not yet measured).

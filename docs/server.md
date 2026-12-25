@@ -179,8 +179,11 @@ is refused, where Jinja2 accepts it.
 
 ## Metrics and status
 
-`GET /metrics` serves Prometheus counters and gauges (`infr_requests_total`,
-`infr_generation_tokens_total`, `infr_decode_seconds_total`,
+`GET /metrics` serves Prometheus counters, histograms and gauges
+(`infr_requests_total`, `infr_prompt_tokens_total`,
+`infr_prompt_tokens_cached_total`, `infr_generation_tokens_total`,
+`infr_prefill_seconds_total`, `infr_decode_seconds_total`,
+`infr_time_to_first_token_seconds`, `infr_request_duration_seconds`,
 `infr_requests_running`, `infr_slots_busy`,
 `infr_device_memory_available_bytes`, …). `GET /status` returns the same picture
 as JSON — each model's backend, device, context per slot, slots and device

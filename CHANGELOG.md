@@ -40,6 +40,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   metadata (`man = "dir"`) and the GitHub Release completions/man archive now
   ship the full directory.
 
+### Added
+
+- **Cached prompt token counter and latency histograms on `GET /metrics`**:
+  added `infr_prompt_tokens_cached_total` (counter) and Prometheus histograms
+  `infr_time_to_first_token_seconds` and `infr_request_duration_seconds`.
+
 ### Changed
 
 - **Vulkan decode RMSNorm + Q8 quantize fusion** (`rmsnorm_q8`,

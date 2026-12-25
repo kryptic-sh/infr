@@ -37,9 +37,11 @@ fn q2_0_codec_simd_bit_identical_to_scalar<const QK: usize>(in_fs: &[usize], see
         let q8s: Vec<Q8x32> = (0..m)
             .map(|r| quantize_q8_32(&det_x(in_f, seed + 1 + r as u64)))
             .collect();
-        let mut simd_out = vec![0f32; m];
+        // Pre-fill outputs with NaN so the test proves the kernels overwrite rather than
+        // accumulate onto caller garbage.
+        let mut simd_out = vec![f32::NAN; m];
         vec_dot_q2_0_batch::<false, QK>(&w, &q8s, in_f, &mut simd_out);
-        let mut scalar_out = vec![0f32; m];
+        let mut scalar_out = vec![f32::NAN; m];
         vec_dot_q2_0_batch_scalar::<QK>(&w, &q8s, in_f, &mut scalar_out);
         for r in 0..m {
             assert_eq!(
@@ -52,12 +54,39 @@ fn q2_0_codec_simd_bit_identical_to_scalar<const QK: usize>(in_fs: &[usize], see
         }
         // Single-row (m=1) dispatch must agree too.
         for r in 0..m {
-            let mut one = [0f32; 1];
+            let mut one = [f32::NAN; 1];
             vec_dot_q2_0_batch::<false, QK>(&w, std::slice::from_ref(&q8s[r]), in_f, &mut one);
             assert_eq!(
                 one[0].to_bits(),
                 scalar_out[r].to_bits(),
                 "QK={QK} single in_f={in_f} row={r}"
+            );
+        }
+        // Empty batch (m=0) must be a clean no-op.
+        vec_dot_q2_0_batch::<false, QK>(&w, &[], in_f, &mut []);
+        vec_dot_q2_0_batch_scalar::<QK>(&w, &[], in_f, &mut []);
+    }
+    // Zero-width (in_f=0) edge cases: m=0, m=1, and m>1 must overwrite NaN with 0.0.
+    vec_dot_q2_0_batch::<false, QK>(&[], &[], 0, &mut []);
+    vec_dot_q2_0_batch_scalar::<QK>(&[], &[], 0, &mut []);
+    let empty_q8s: Vec<Q8x32> = (0..3).map(|_| quantize_q8_32(&[])).collect();
+    for m in [1usize, 3] {
+        let mut simd_out = vec![f32::NAN; m];
+        let mut scalar_out = vec![f32::NAN; m];
+        vec_dot_q2_0_batch::<false, QK>(&[], &empty_q8s[..m], 0, &mut simd_out);
+        vec_dot_q2_0_batch_scalar::<QK>(&[], &empty_q8s[..m], 0, &mut scalar_out);
+        for r in 0..m {
+            assert_eq!(
+                simd_out[r].to_bits(),
+                0.0f32.to_bits(),
+                "QK={QK} in_f=0 m={m} row={r}: simd {}",
+                simd_out[r]
+            );
+            assert_eq!(
+                scalar_out[r].to_bits(),
+                0.0f32.to_bits(),
+                "QK={QK} in_f=0 m={m} row={r}: scalar {}",
+                scalar_out[r]
             );
         }
     }

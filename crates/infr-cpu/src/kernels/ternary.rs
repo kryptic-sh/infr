@@ -381,40 +381,71 @@ pub(super) const fn q2_0_block_bytes(qk: usize) -> usize {
     2 + qk / 4
 }
 
-/// Expand one weight row's Q2_0-codec codes (2-bit, 0..3, the UNSIGNED pre-`−1` values) into a
-/// flat `[nb*QK]` u8 buffer ONCE per row (mirrors `q4_0_expand_codes` with a `QK`-weight block).
-/// Layout `flat[b*QK + j]` = code j of block b, so it aligns 1:1 with `Q8x32::qs` (block b's
-/// sub-blocks occupy flat elements `b*QK + 32·sub ..`). `code j = (qs[j/4] >> ((j%4)*2))&3`.
-#[cfg(target_arch = "x86_64")] // only the x86 SIMD kernels call this — dead code on aarch64
+/// Unpack 16 packed `Q2_0`/`PQ2_0` bytes (64 2-bit unsigned codes, 4 per byte LSB-first) into two
+/// AVX2 registers whose 128-bit lanes hold the four 16-weight quarters in interleaved order:
+/// `lo = [b0..b3, b8..b11]` and `hi = [b4..b7, b12..b15]`.
+///
+/// The caller finishes the cross-lane fixup for its register width:
+/// [`q2_0_unpack_64_avx2`] permutes into two contiguous 32-byte sub-blocks;
+/// [`q2_0_unpack_64_zmm`] joins and shuffles into one contiguous 64-byte `zmm`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
 #[inline]
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-fn q2_0_expand_codes<const QK: usize>(row: &[u8], nb: usize) -> (Vec<u8>, Vec<f32>) {
-    let bpr = q2_0_block_bytes(QK);
-    let mut flat = vec![0u8; nb * QK];
-    let mut d_arr = vec![0f32; nb];
-    for b in 0..nb {
-        let blk = &row[b * bpr..b * bpr + bpr];
-        d_arr[b] = rdf16(&blk[0..2]);
-        let qs = &blk[2..bpr];
-        let f = &mut flat[b * QK..b * QK + QK];
-        for (j, fj) in f.iter_mut().enumerate() {
-            *fj = (qs[j / 4] >> ((j % 4) * 2)) & 3;
-        }
-    }
-    (flat, d_arr)
+fn q2_0_unpack_64_halves_avx2(raw16: __m128i) -> (__m256i, __m256i) {
+    use std::arch::x86_64::*;
+    let hi64 = _mm_unpackhi_epi64(raw16, raw16);
+    let v = _mm256_set_m128i(hi64, raw16);
+    let mask = _mm256_set1_epi8(0x03);
+    let c0 = _mm256_and_si256(v, mask);
+    let c1 = _mm256_and_si256(_mm256_srli_epi16::<2>(v), mask);
+    let c2 = _mm256_and_si256(_mm256_srli_epi16::<4>(v), mask);
+    let c3 = _mm256_and_si256(_mm256_srli_epi16::<6>(v), mask);
+    let p01 = _mm256_unpacklo_epi8(c0, c1);
+    let p23 = _mm256_unpacklo_epi8(c2, c3);
+    (
+        _mm256_unpacklo_epi16(p01, p23),
+        _mm256_unpackhi_epi16(p01, p23),
+    )
 }
 
-/// AVX2 kernel for `vec_dot_q2_0_batch`: codes pre-expanded once (see [`q2_0_expand_codes`]), then
-/// one `maddubs(code_u8, q8_s8)` block dot per (row, 32-sub-block) — codes ≤3 × |q8| ≤127 can't
-/// saturate the i16 pair sums. Bit-identical to the scalar oracle (integer dot exact; the
-/// per-sub-block f32 adds stay SEPARATE and in scalar order). Mirrors
-/// [`vec_dot_q4_0_32_batch_avx2`] with offset 1 and `QK / 32` sub-blocks per block.
+/// Unpack 16 packed `Q2_0`/`PQ2_0` bytes into two contiguous 32-byte sub-blocks (`0..32`, `32..64`)
+/// of unsigned 2-bit codes (`0..=3`) in registers.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+fn q2_0_unpack_64_avx2(raw16: __m128i) -> (__m256i, __m256i) {
+    use std::arch::x86_64::*;
+    let (lo, hi) = q2_0_unpack_64_halves_avx2(raw16);
+    (
+        _mm256_permute2x128_si256::<0x20>(lo, hi),
+        _mm256_permute2x128_si256::<0x31>(lo, hi),
+    )
+}
+
+/// Unpack 16 packed `Q2_0`/`PQ2_0` bytes into one contiguous 64-byte `zmm` (`0..64`) of unsigned
+/// 2-bit codes (`0..=3`) in registers using AVX-512F only (no VBMI).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,avx512f")]
+#[inline]
+fn q2_0_unpack_64_zmm(raw16: __m128i) -> __m512i {
+    use std::arch::x86_64::*;
+    let (lo, hi) = q2_0_unpack_64_halves_avx2(raw16);
+    let z = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(lo), hi);
+    _mm512_shuffle_i64x2::<0xD8>(z, z)
+}
+
+/// AVX2 kernel for `vec_dot_q2_0_batch`: unpacks each 16-byte / 64-weight group in registers
+/// ([`q2_0_unpack_64_avx2`]) with zero heap allocation, then runs `maddubs(code_u8, q8_s8)` per
+/// 32-element sub-block — codes ≤3 × |q8| ≤127 cannot saturate the i16 pair sums. For `m > 1`,
+/// each unpacked 64-weight pair is reused across all activations in the batch; for `m == 1`, the
+/// accumulator stays in a register. Bit-identical to the scalar oracle (integer dot exact; the
+/// per-sub-block f32 adds stay separate and in scalar order).
 ///
 /// # Safety
 /// The CPU must have AVX2. No length is the caller's duty: `assert_q8x32_batch_bounds` runs before
-/// the first load and bounds the row, every activation and `out`; the decoded codes are allocated
-/// for this call's blocks. The loads step through `QK / 32` sub-blocks of 32 bytes in each block,
-/// so by that division none passes its block (no layout assertion is involved).
+/// the first load and bounds `row`, every activation in `q8s`, and `out`. Within each block of
+/// `2 + QK / 4` bytes (`QK ∈ {64, 128}`), `pair < QK / 64` keeps `load128(blk, 2 + pair * 16)`
+/// inside `blk`, and `s1 < nb * (QK / 32)` keeps both `load256(&q8.qs, s * 32)` inside `q8.qs`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -425,57 +456,89 @@ pub(super) unsafe fn vec_dot_q2_0_batch_avx2<const QK: usize>(
     out: &mut [f32],
 ) {
     use std::arch::x86_64::*;
+    const {
+        assert!(QK == Q2_0_QK || QK == PQ2_0_QK);
+    };
     let nb = in_f / QK;
     let subs = QK / 32;
+    let bpr = q2_0_block_bytes(QK);
     assert_q8x32_batch_bounds(
         "vec_dot_q2_0_batch_avx2",
         row,
-        nb.saturating_mul(q2_0_block_bytes(QK)),
+        nb.saturating_mul(bpr),
         q8s,
         nb.saturating_mul(QK),
         true,
         out,
     );
+    if q8s.is_empty() {
+        return;
+    }
     let ones = _mm256_set1_epi16(1i16);
-    let (flat, d_arr) = q2_0_expand_codes::<QK>(row, nb);
-    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
-    // CPU features of the functions it calls.
-    unsafe {
-        for (r, q8) in q8s.iter().enumerate() {
-            let mut sumf = 0f32;
-            #[expect(
-                clippy::needless_range_loop,
-                reason = "`b` also numbers the block's sub-blocks in the activation"
-            )]
+    if let [q8] = q8s {
+        let mut sumf = 0f32;
+        // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and this fn
+        // has the CPU features of the functions it calls.
+        unsafe {
             for b in 0..nb {
-                let d = d_arr[b];
-                for sub in 0..subs {
-                    let s = subs * b + sub;
-                    let code = load256(&flat, s * 32);
-                    let q8v = load256(&q8.qs, s * 32);
-                    let prod = _mm256_maddubs_epi16(code, q8v);
-                    let sum32 = _mm256_madd_epi16(prod, ones);
-                    let iprod = hadd_i32_ymm(sum32);
-                    sumf += d * q8.d[s] * (iprod as f32 - q8.bsum[s] as f32);
+                let blk = &row[b * bpr..b * bpr + bpr];
+                let d = rdf16(&blk[0..2]);
+                for pair in 0..subs / 2 {
+                    let (code0, code1) = q2_0_unpack_64_avx2(load128(blk, 2 + pair * 16));
+                    let s0 = subs * b + 2 * pair;
+                    let s1 = s0 + 1;
+                    let q8v0 = load256(&q8.qs, s0 * 32);
+                    let iprod0 =
+                        hadd_i32_ymm(_mm256_madd_epi16(_mm256_maddubs_epi16(code0, q8v0), ones));
+                    sumf += d * q8.d[s0] * (iprod0 as f32 - q8.bsum[s0] as f32);
+                    let q8v1 = load256(&q8.qs, s1 * 32);
+                    let iprod1 =
+                        hadd_i32_ymm(_mm256_madd_epi16(_mm256_maddubs_epi16(code1, q8v1), ones));
+                    sumf += d * q8.d[s1] * (iprod1 as f32 - q8.bsum[s1] as f32);
                 }
             }
-            out[r] = sumf;
+        }
+        out[0] = sumf;
+        return;
+    }
+    out[..q8s.len()].fill(0.0);
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and this fn has
+    // the CPU features of the functions it calls.
+    unsafe {
+        for b in 0..nb {
+            let blk = &row[b * bpr..b * bpr + bpr];
+            let d = rdf16(&blk[0..2]);
+            for pair in 0..subs / 2 {
+                let (code0, code1) = q2_0_unpack_64_avx2(load128(blk, 2 + pair * 16));
+                let s0 = subs * b + 2 * pair;
+                let s1 = s0 + 1;
+                for (q8, o) in q8s.iter().zip(out.iter_mut()) {
+                    let q8v0 = load256(&q8.qs, s0 * 32);
+                    let iprod0 =
+                        hadd_i32_ymm(_mm256_madd_epi16(_mm256_maddubs_epi16(code0, q8v0), ones));
+                    *o += d * q8.d[s0] * (iprod0 as f32 - q8.bsum[s0] as f32);
+                    let q8v1 = load256(&q8.qs, s1 * 32);
+                    let iprod1 =
+                        hadd_i32_ymm(_mm256_madd_epi16(_mm256_maddubs_epi16(code1, q8v1), ones));
+                    *o += d * q8.d[s1] * (iprod1 as f32 - q8.bsum[s1] as f32);
+                }
+            }
         }
     }
 }
 
-/// AVX512-VNNI kernel for `vec_dot_q2_0_batch`: one zmm per 64 weights (two 32-sub-blocks fill the
-/// 64 bytes exactly), `dpbusd` in place of the maddubs+madd pair — the low 8 i32 lanes are the
-/// first sub-block, the high 8 the second. See the AVX2 variant's bit-identity note; the
-/// per-sub-block f32 adds stay SEPARATE and in scalar order. Mirrors
-/// [`vec_dot_q4_0_32_batch_vnni`].
+/// AVX512-VNNI kernel for `vec_dot_q2_0_batch`: unpacks each 16-byte / 64-weight group in
+/// registers into one `zmm` ([`q2_0_unpack_64_zmm`], two 32-element sub-blocks fill the 64 bytes
+/// exactly) with zero heap allocation, then runs `dpbusd` in place of the maddubs+madd pair — the
+/// low 8 i32 lanes are the first sub-block, the high 8 the second. See the AVX2 variant's
+/// bit-identity note; the per-sub-block f32 adds stay separate and in scalar order.
 ///
 /// # Safety
 /// The CPU must have AVX-512BW, AVX-512 VNNI and AVX-512VL. No length is the caller's duty:
-/// `assert_q8x32_batch_bounds` runs before the first load and bounds the row, every activation and
-/// `out`; the decoded codes are allocated for this call's blocks. The loads step through `QK / 32`
-/// sub-blocks of 32 bytes in each block, so by that division none passes its block (no layout
-/// assertion is involved).
+/// `assert_q8x32_batch_bounds` runs before the first load and bounds `row`, every activation in
+/// `q8s`, and `out`. Within each block of `2 + QK / 4` bytes (`QK ∈ {64, 128}`), `pair < QK / 64`
+/// keeps `load128(blk, 2 + pair * 16)` inside `blk`, and `s0 + 2 <= nb * (QK / 32)` keeps
+/// `load512(&q8.qs, s0 * 32)` inside `q8.qs`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -486,44 +549,69 @@ pub(super) unsafe fn vec_dot_q2_0_batch_vnni<const QK: usize>(
     out: &mut [f32],
 ) {
     use std::arch::x86_64::*;
+    const {
+        assert!(QK == Q2_0_QK || QK == PQ2_0_QK);
+    };
     let nb = in_f / QK;
     let subs = QK / 32;
+    let bpr = q2_0_block_bytes(QK);
     assert_q8x32_batch_bounds(
         "vec_dot_q2_0_batch_vnni",
         row,
-        nb.saturating_mul(q2_0_block_bytes(QK)),
+        nb.saturating_mul(bpr),
         q8s,
         nb.saturating_mul(QK),
         true,
         out,
     );
-    let (flat, d_arr) = q2_0_expand_codes::<QK>(row, nb);
-    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and it has the
-    // CPU features of the functions it calls.
-    unsafe {
-        for (r, q8) in q8s.iter().enumerate() {
-            let mut sumf = 0f32;
-            #[expect(
-                clippy::needless_range_loop,
-                reason = "`b` also numbers the block's sub-blocks in the activation"
-            )]
+    if q8s.is_empty() {
+        return;
+    }
+    let zero = _mm512_setzero_si512();
+    if let [q8] = q8s {
+        let mut sumf = 0f32;
+        // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and this fn
+        // has the CPU features of the functions it calls.
+        unsafe {
             for b in 0..nb {
-                let d = d_arr[b];
+                let blk = &row[b * bpr..b * bpr + bpr];
+                let d = rdf16(&blk[0..2]);
                 for pair in 0..subs / 2 {
                     let s0 = subs * b + 2 * pair;
                     let s1 = s0 + 1;
-                    let code_z = load512(&flat, s0 * 32);
+                    let code_z = q2_0_unpack_64_zmm(load128(blk, 2 + pair * 16));
                     let qx_z = load512(&q8.qs, s0 * 32);
-                    let sum32_z = _mm512_dpbusd_epi32(_mm512_setzero_si512(), code_z, qx_z);
-                    let lo_ymm = _mm512_castsi512_si256(sum32_z);
-                    let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
-                    let iprod0 = hadd_i32_ymm(lo_ymm);
-                    let iprod1 = hadd_i32_ymm(hi_ymm);
+                    let sum32_z = _mm512_dpbusd_epi32(zero, code_z, qx_z);
+                    let iprod0 = hadd_i32_ymm(_mm512_castsi512_si256(sum32_z));
+                    let iprod1 = hadd_i32_ymm(_mm512_extracti64x4_epi64::<1>(sum32_z));
                     sumf += d * q8.d[s0] * (iprod0 as f32 - q8.bsum[s0] as f32);
                     sumf += d * q8.d[s1] * (iprod1 as f32 - q8.bsum[s1] as f32);
                 }
             }
-            out[r] = sumf;
+        }
+        out[0] = sumf;
+        return;
+    }
+    out[..q8s.len()].fill(0.0);
+    // SAFETY: Every load is in bounds for the reasons this fn's # Safety gives, and this fn has
+    // the CPU features of the functions it calls.
+    unsafe {
+        for b in 0..nb {
+            let blk = &row[b * bpr..b * bpr + bpr];
+            let d = rdf16(&blk[0..2]);
+            for pair in 0..subs / 2 {
+                let s0 = subs * b + 2 * pair;
+                let s1 = s0 + 1;
+                let code_z = q2_0_unpack_64_zmm(load128(blk, 2 + pair * 16));
+                for (q8, o) in q8s.iter().zip(out.iter_mut()) {
+                    let qx_z = load512(&q8.qs, s0 * 32);
+                    let sum32_z = _mm512_dpbusd_epi32(zero, code_z, qx_z);
+                    let iprod0 = hadd_i32_ymm(_mm512_castsi512_si256(sum32_z));
+                    let iprod1 = hadd_i32_ymm(_mm512_extracti64x4_epi64::<1>(sum32_z));
+                    *o += d * q8.d[s0] * (iprod0 as f32 - q8.bsum[s0] as f32);
+                    *o += d * q8.d[s1] * (iprod1 as f32 - q8.bsum[s1] as f32);
+                }
+            }
         }
     }
 }
@@ -540,16 +628,15 @@ pub(super) fn vec_dot_q2_0_batch_scalar<const QK: usize>(
     let nb = in_f / QK;
     let subs = QK / 32;
     let bpr = q2_0_block_bytes(QK);
-    let mut d_arr = vec![0f32; nb];
-    for b in 0..nb {
-        d_arr[b] = rdf16(&row[b * bpr..b * bpr + 2]);
+    out[..q8s.len()].fill(0.0);
+    if q8s.is_empty() {
+        return;
     }
-    for (r, q8) in q8s.iter().enumerate() {
-        let mut sumf = 0f32;
-        for b in 0..nb {
-            let blk = &row[b * bpr..b * bpr + bpr];
-            let qs = &blk[2..bpr];
-            let d = d_arr[b];
+    for b in 0..nb {
+        let blk = &row[b * bpr..b * bpr + bpr];
+        let d = rdf16(&blk[0..2]);
+        let qs = &blk[2..bpr];
+        for (q8, o) in q8s.iter().zip(out.iter_mut()) {
             for sub in 0..subs {
                 let s = subs * b + sub;
                 let q8b = &q8.qs[s * 32..s * 32 + 32];
@@ -559,9 +646,8 @@ pub(super) fn vec_dot_q2_0_batch_scalar<const QK: usize>(
                     let code = ((qs[j / 4] >> ((j % 4) * 2)) & 3) as i32;
                     iprod += code * qa as i32;
                 }
-                sumf += d * q8.d[s] * (iprod as f32 - q8.bsum[s] as f32);
+                *o += d * q8.d[s] * (iprod as f32 - q8.bsum[s] as f32);
             }
         }
-        out[r] = sumf;
     }
 }

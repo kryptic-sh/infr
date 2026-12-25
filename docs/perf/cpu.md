@@ -845,7 +845,7 @@ is not measured.
 
 The worklist's quant-coverage, madvise and DeltaNet head-parallel slices all
 landed (results snapshot above). What it left open — native AVX-512 f16/bf16
-dots, broader op fusion and a VNNI tier for IQ4_XS — is in
+dots and broader op fusion — is in
 [`cpu-kernel-gaps`](../backlog/cpu-kernel-gaps.md); the declined DeltaNet
 input-clone elimination is in "DeltaNet input-clone elimination — declined",
 below.

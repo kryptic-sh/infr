@@ -23,7 +23,7 @@ item; a lower tier does not wait for every item above it.
    int8 tiers; the short Bonsai turns on the Xe1
    ([`xe1-mx550-beat-llama`](xe1-mx550-beat-llama.md), Slice 17).
 4. **Smaller or unproven gains:**
-   [`activation-retain-wddm`](activation-retain-wddm.md); plan 46's S0;
+   [`activation-retain-wddm`](activation-retain-wddm.md);
    [`int8-quantize-fusion`](int8-quantize-fusion.md); F16 GEMV S2 and S3; the
    parked RX 9060 XT tuning.
 5. **Cleanup:** the WDDM budget plan, plan 44 after plan 40's S2.
@@ -55,9 +55,9 @@ Widths 8 and 16 are checked on the Xe1/MX550 laptop, 64 on any AMD GPU.
 - **infr-windows-9060xt:** the Bonsai slices
   ([`bonsai-gpu-speed`](bonsai-gpu-speed.md));
   `windows-9060xt/refcache-floor-entries`, rebased once S9 and its `TABLE` slice
-  are on `main`; [`activation-retain-wddm`](activation-retain-wddm.md); plan
-  46's S0; [`amdwin-mrows-row-depth4096`](amdwin-mrows-row-depth4096.md); the
-  WDDM reservation run.
+  are on `main`; [`activation-retain-wddm`](activation-retain-wddm.md);
+  [`amdwin-mrows-row-depth4096`](amdwin-mrows-row-depth4096.md); the WDDM
+  reservation run.
 - **infr-linux-9060xt:** the RDNA4 tolerance reruns;
   [`float-prefill-tile-formats`](float-prefill-tile-formats.md); the Bonsai
   benchmark on the RX 9060 XT; plan 16's S1 and the float routing;

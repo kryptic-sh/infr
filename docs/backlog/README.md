@@ -380,7 +380,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [The Actions cache is over its limit](ci-cache-over-limit.md)
 - [Run only the CI jobs a pull request needs](ci-pr-scope.md)
 - [It is unknown whether CI runs the VNNI kernels](ci-vnni-coverage.md)
-- [No test fails when nothing reads a key's `Config` field](config-key-no-reader.md)
 - [CPU goldens CI does not run](cpu-goldens-not-in-ci.md)
 - [`infr-cpu` unsafe code the Miri job does not check](cpu-miri-unsafe-gaps.md)
 - [The DeepSeek V1 and V2-Lite tests need files from a trusted source](deepseek-test-files.md)

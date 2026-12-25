@@ -5,7 +5,7 @@
 //! filesystem. That is what taking the settings as a value buys: these tests run in parallel with
 //! each other and with everything else in the binary, with no lock and no restore guard.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::manifest::{BadValue, Grammar, KEYS, NOT_KNOBS, NOT_MIGRATED};
@@ -2728,4 +2728,79 @@ fn chat_template_file_parses_across_layers_and_resolves_relative_to_config_file(
         cli_layer(&["chat.template_file=none"]),
     ]);
     assert_eq!(cfg.chat.template_file, None);
+}
+
+// ── Every Config field has a production reader ──────────────────────────────
+
+/// Config fields that production code reads through a helper method on their config sub-struct
+/// rather than by naming the field directly outside `crates/infr-core/src/config/`.
+/// Each pair is `(config_path, helper_method)`.
+const CONFIG_HELPER_READERS: &[(&str, &str)] = &[
+    ("prof.metal_device_time", "metal_flush_per_op"),
+    ("prof.metal_device_time", "metal_counters"),
+    ("rope.scaling", "yarn_opt_in"),
+    ("rope.scale", "yarn_opt_in"),
+    ("rope.yarn_orig_ctx", "yarn_opt_in"),
+];
+
+/// Every `Config` leaf field (every `KEYS` entry and every env-key-less field) has at least one
+/// production reader outside `crates/infr-core/src/config/`.
+///
+/// `env_layer_reads_every_key` proves each `KEYS` variable reaches `PartialConfig`, and
+/// `manifest_paths_are_real_config_paths` proves its path is a field on `Config`; this test closes
+/// the third leg so a setting whose last reader is deleted fails instead of silently parsing and
+/// doing nothing.
+///
+/// Raw source scanning sees platform-gated readers (such as `infr-metal` on non-macOS hosts) on
+/// every OS. Comments, strings, plain assignments (`.field = …`), method calls (`.field(…)`),
+/// test files/directories and inline `#[cfg(test)] mod … { … }` blocks are excluded so a dead
+/// setting cannot be masked by docs, CLI/test overrides or tests.
+#[test]
+fn every_config_key_has_a_reader() {
+    let Some(crates) = repo_crates_dir() else {
+        return;
+    };
+    let scanned = super::reader_scan::scan_workspace_readers(&crates);
+
+    let all_paths = Config::all_paths();
+    let mut helper_paths: HashSet<&str> = HashSet::new();
+    for &(path, method) in CONFIG_HELPER_READERS {
+        assert!(
+            all_paths.iter().any(|p| p == path),
+            "CONFIG_HELPER_READERS entry `{path}` is not a field on Config"
+        );
+        let leaf = path.rsplit('.').next().expect("non-empty path");
+        assert!(
+            scanned.config_reads.contains(leaf),
+            "CONFIG_HELPER_READERS field `{path}` is not read inside crates/infr-core/src/config/"
+        );
+        assert!(
+            scanned.all_methods.contains(method),
+            "CONFIG_HELPER_READERS method `{method}` (for `{path}`) is not called in production \
+             code outside crates/infr-core/src/config/"
+        );
+        helper_paths.insert(path);
+    }
+
+    let unread: Vec<String> = all_paths
+        .iter()
+        .filter(|path| !helper_paths.contains(path.as_str()))
+        .filter(|path| {
+            let leaf = path.rsplit('.').next().expect("non-empty path");
+            let reads = if path.starts_with("kernels.metal.") {
+                scanned.per_crate_reads.get("infr-metal")
+            } else if path.starts_with("kernels.cpu.") {
+                scanned.per_crate_reads.get("infr-cpu")
+            } else {
+                Some(&scanned.all_reads)
+            };
+            !reads.is_some_and(|set| set.contains(leaf))
+        })
+        .cloned()
+        .collect();
+    assert!(
+        unread.is_empty(),
+        "these Config fields have no production reader outside crates/infr-core/src/config/ — \
+         wire them up or remove the dead setting: {unread:#?}"
+    );
 }

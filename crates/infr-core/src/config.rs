@@ -56,6 +56,8 @@ mod suggest;
 pub mod tune;
 
 #[cfg(test)]
+mod reader_scan;
+#[cfg(test)]
 mod tests;
 
 pub use chat::{ChatCfg, PartialChatCfg};

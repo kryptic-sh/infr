@@ -373,7 +373,10 @@ fn assert_ranged_partial_restarts(partial: &[u8], mark_done: &[usize]) {
         assert_eq!((hex, got_size), (hub.sha(name), body.len() as u64));
         assert_eq!(fs::read(&blob).unwrap(), body);
         assert!(!ranged_tmp.exists(), "ranged partial left behind");
-        assert!(!parts::plan_path(&ranged_tmp).exists(), "ranged plan left behind");
+        assert!(
+            !parts::plan_path(&ranged_tmp).exists(),
+            "ranged plan left behind"
+        );
         let served = hub.served_bodies(name);
         assert!(!served.is_empty(), "expected a full re-download");
         assert!(served.iter().all(|s| s.honoured), "{served:?}");

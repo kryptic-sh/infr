@@ -229,8 +229,7 @@ pub fn fetch_all(
         let run_worker = &run_worker;
         let mut handles = Vec::with_capacity(primaries.len());
         for (permit, first) in &mut primaries {
-            match std::thread::Builder::new()
-                .spawn_scoped(scope, move || run_worker(permit, first))
+            match std::thread::Builder::new().spawn_scoped(scope, move || run_worker(permit, first))
             {
                 Ok(h) => handles.push(h),
                 Err(e) => {

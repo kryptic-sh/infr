@@ -329,7 +329,8 @@ fn grow<'s>(scope: &'s std::thread::Scope<'s, '_>, job: &'s Job<'s>, budget: &'s
         && let Some(permit) = budget.try_grow()
         && let Err(e) = spawn_worker(scope, job, budget, permit)
     {
-        job.pb.suspend(|| debug!("{}: could not grow chunk workers ({e})", job.label));
+        job.pb
+            .suspend(|| debug!("{}: could not grow chunk workers ({e})", job.label));
     }
 }
 

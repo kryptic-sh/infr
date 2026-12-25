@@ -623,6 +623,81 @@ fn a_framed_value_close_before_another_parameter_ends_the_value() {
 }
 
 #[test]
+fn an_undeclared_parameter_inside_a_framed_value_stays_in_the_value() {
+    let text =
+        xml_call("<parameter=content>\nline1\n</parameter>\n<parameter=foo>\nbar\n</parameter>\n");
+    let (clean, calls) = parse_hermes_tool_calls(&text, &write_file_tools());
+    assert_eq!(clean, "");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].arguments,
+        json!({"content": "line1\n</parameter>\n<parameter=foo>\nbar"})
+    );
+
+    // Scanning continues past an undeclared parameter and closes at the next declared one.
+    let text = xml_call(
+        "<parameter=content>\nline1\n</parameter>\n<parameter=foo>\nbar\n</parameter>\n\
+         <parameter=path>\nout.txt\n</parameter>\n",
+    );
+    let (clean, calls) = parse_hermes_tool_calls(&text, &write_file_tools());
+    assert_eq!(clean, "");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].arguments,
+        json!({
+            "content": "line1\n</parameter>\n<parameter=foo>\nbar",
+            "path": "out.txt",
+        })
+    );
+}
+
+#[test]
+fn a_declared_parameter_closes_a_framed_value() {
+    for opener in ["<parameter=path>", "<parameter= path >"] {
+        let text = xml_call(&format!(
+            "<parameter=content>\nhello\n</parameter>\n{opener}\nout.txt\n</parameter>\n"
+        ));
+        let (clean, calls) = parse_hermes_tool_calls(&text, &write_file_tools());
+        assert_eq!(clean, "", "{opener}");
+        assert_eq!(calls.len(), 1, "{opener}");
+        assert_eq!(
+            calls[0].arguments,
+            json!({"content": "hello", "path": "out.txt"}),
+            "{opener}"
+        );
+    }
+}
+
+#[test]
+fn an_undeclared_tool_closes_a_framed_value_before_any_parameter() {
+    let text = "<tool_call>\n<function=other>\n<parameter=content>\nx\n</parameter>\n<parameter=foo>\ny\n</parameter>\n</function>\n</tool_call>";
+    for tools in [no_tools(), write_file_tools()] {
+        let (clean, calls) = parse_hermes_tool_calls(text, &tools);
+        assert_eq!(clean, "");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].arguments, json!({"content": "x", "foo": "y"}));
+    }
+}
+
+#[test]
+fn a_tool_with_empty_parameters_closes_a_framed_value_before_any_parameter() {
+    let empty_props = ToolSchemas::from_tools(&json!([{
+        "type": "function",
+        "function": {
+            "name": "ls",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    }]));
+    let text = "<tool_call>\n<function=ls>\n<parameter=content>\nx\n</parameter>\n<parameter=foo>\ny\n</parameter>\n</function>\n</tool_call>";
+    for tools in [declared(), empty_props] {
+        let (clean, calls) = parse_hermes_tool_calls(text, &tools);
+        assert_eq!(clean, "");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].arguments, json!({"content": "x", "foo": "y"}));
+    }
+}
+
+#[test]
 fn xml_text_around_the_parameters_makes_the_block_shown_not_called() {
     for body in [
         "<function=f>junk<parameter=a>1</parameter></function>",

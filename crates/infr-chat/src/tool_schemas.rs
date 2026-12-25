@@ -132,6 +132,16 @@ impl ToolSchemas {
         self.tools.contains_key(name)
     }
 
+    /// Does `tool` declare any parameters?
+    pub fn has_params(&self, tool: &str) -> bool {
+        self.tools.get(tool).is_some_and(|p| !p.is_empty())
+    }
+
+    /// Is `param` declared for `tool`?
+    pub fn declares_param(&self, tool: &str, param: &str) -> bool {
+        self.tools.get(tool).is_some_and(|p| p.contains_key(param))
+    }
+
     /// The kinds `param` of `tool` admits, or `None` when the tool or the parameter is not
     /// declared.
     pub fn param_types(&self, tool: &str, param: &str) -> Option<ParamTypes> {
@@ -428,9 +438,29 @@ mod tests {
 
     #[test]
     fn a_tool_without_parameters_is_declared_with_none() {
-        let tools = json!([{"type": "function", "function": {"name": "ping"}}, {"type": "x"}]);
+        let tools = json!([
+            {"type": "function", "function": {"name": "ping"}},
+            {"type": "function", "function": {
+                "name": "empty",
+                "parameters": {"type": "object", "properties": {}},
+            }},
+            {"type": "function", "function": {
+                "name": "write",
+                "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
+            }},
+            {"type": "x"},
+        ]);
         let schemas = ToolSchemas::from_tools(&tools);
         assert!(schemas.declares("ping") && !schemas.declares("pong"));
+        assert!(!schemas.has_params("ping") && !schemas.has_params("pong"));
+        assert!(!schemas.declares_param("ping", "a"));
         assert!(schemas.param_types("ping", "a").is_none());
+
+        assert!(schemas.declares("empty") && !schemas.has_params("empty"));
+        assert!(!schemas.declares_param("empty", "a"));
+
+        assert!(schemas.has_params("write"));
+        assert!(schemas.declares_param("write", "path"));
+        assert!(!schemas.declares_param("write", "other"));
     }
 }

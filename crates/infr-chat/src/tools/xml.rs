@@ -34,7 +34,7 @@ pub(super) fn parse_xml_function_body(body: &str, tools: &ToolSchemas) -> Option
         let key_end = after.find('>')?;
         let key = after[..key_end].trim().to_owned();
         let val_area = &after[key_end + 1..];
-        let (raw, after_value) = match framed_value_end(val_area) {
+        let (raw, after_value) = match framed_value_end(val_area, &name, tools) {
             Some(end) => (&val_area[..end.value_end], &val_area[end.rest_start..]),
             None => {
                 let vend = val_area.find(PARAM_CLOSE)?;
@@ -70,10 +70,12 @@ struct FramedEnd {
 
 /// The end of a value area that starts with `\n`, close to llama.cpp's qwen3-coder parser: at the
 /// first `\n</parameter>` followed, after any whitespace, by the next `<parameter=`, a
-/// `</function>` or the end of the text. Such a value may mention `<parameter=` or a
+/// `</function>` or the end of the text. When `tool` declares parameters in `tools`, only a
+/// `<parameter=NAME>` whose `NAME` is declared for `tool` counts as the next parameter; an
+/// undeclared name stays inside the value. Such a value may mention `<parameter=` or a
 /// `</parameter>` that no newline precedes. `None` when the area is not framed or never closes
 /// that way, leaving the compact rules to the caller.
-fn framed_value_end(val_area: &str) -> Option<FramedEnd> {
+fn framed_value_end(val_area: &str, tool: &str, tools: &ToolSchemas) -> Option<FramedEnd> {
     const FRAMED_CLOSE: &str = "\n</parameter>";
     if !val_area.starts_with('\n') {
         return None;
@@ -85,7 +87,7 @@ fn framed_value_end(val_area: &str) -> Option<FramedEnd> {
         let after = &val_area[rest_start..];
         let after_ws = after.trim_start();
         if after_ws.is_empty()
-            || after_ws.starts_with(PARAM_OPEN)
+            || is_next_param(after_ws, tool, tools)
             || after_ws.starts_with("</function>")
         {
             return Some(FramedEnd {
@@ -96,6 +98,22 @@ fn framed_value_end(val_area: &str) -> Option<FramedEnd> {
         from = close + 1;
     }
     None
+}
+
+/// Does `after_ws` open the next parameter of `tool`? When `tool` declares parameters in `tools`,
+/// only a declared parameter name closes the current framed value; when `tool` is undeclared or
+/// declares no parameters, any `<parameter=` opener does.
+fn is_next_param(after_ws: &str, tool: &str, tools: &ToolSchemas) -> bool {
+    let Some(after_open) = after_ws.strip_prefix(PARAM_OPEN) else {
+        return false;
+    };
+    if !tools.has_params(tool) {
+        return true;
+    }
+    let Some(key_end) = after_open.find('>') else {
+        return false;
+    };
+    tools.declares_param(tool, after_open[..key_end].trim())
 }
 
 /// One XML parameter's value, typed by the kinds its schema declares (`types`; `None` when the

@@ -30,18 +30,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and syntax-checked once at startup (UTF-8, ≤ 256 KiB), surfacing errors that
   name the path. `infr-chat` adds `load_template_file`, `TemplateFileError`,
   `CHAT_TEMPLATE_BYTES_MAX`, and `render_chat_{jinja,user,oai_thinking}_with`.
-
-### Added
-
 - **One man page per subcommand (`--man-dir <DIR>`):** writes `infr.1` and
   `infr-<sub>[-<sub>].1` for every visible subcommand via
   `clap_mangen::generate_to`, before reading config, initializing logs, or
   touching the GPU (`--man` still prints the root page to stdout). Packaging
   metadata (`man = "dir"`) and the GitHub Release completions/man archive now
   ship the full directory.
-
-### Added
-
 - **Cached prompt token counter and latency histograms on `GET /metrics`**:
   added `infr_prompt_tokens_cached_total` (counter) and Prometheus histograms
   `infr_time_to_first_token_seconds` and `infr_request_duration_seconds`.
@@ -93,6 +87,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   3-state `AtomicU8` (`compare_exchange`), so a reply that finishes before the
   deadline fires cannot be relabelled `finish_reason: "length"` by a racing
   timeout.
+- **XML tool-call framed values containing undeclared `<parameter=NAME>` tags**:
+  when a tool declares parameters in `ToolSchemas`, a newline-framed value now
+  keeps `\n</parameter>` followed by an undeclared `<parameter=NAME>` inside the
+  value instead of closing it early (adding `ToolSchemas::has_params` and
+  `ToolSchemas::declares_param`).
 
 ## [0.10.0] - 2026-12-24
 

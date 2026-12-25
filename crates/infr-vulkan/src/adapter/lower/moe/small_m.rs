@@ -10,7 +10,7 @@ use super::*;
 /// arm's `pool[&k]`); the owned variant is drained into `transient` via [`SmB::into_transient`] so
 /// it outlives `rec.finish()` (pooled buffers are moved into `transient` at the end of the loop).
 enum SmB {
-    Pool((&'static str, usize)),
+    Pool(ScratchKey),
     Own(Box<dyn Buffer>),
 }
 

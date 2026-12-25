@@ -104,19 +104,18 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
                 && graph.desc(*dst).dtype == infr_core::DType::F32
                 && next_linear_uses_decode_q8(be_, graph, fused_add, op_idx, *dst, nff_n);
             if fuse_q8 {
-                let Q8Act { qa, dact, sact } =
-                    alloc_q8_pooled(pool, be_, 1, nff_n, Q8_TAGS_DECODE)?;
+                let q8 = alloc_q8_pooled(pool, be_, 1, nff_n, Q8_TAGS_DECODE)?;
                 rec.silu_mul_q8(
                     g_,
                     u_,
                     y,
-                    pool[&qa].as_ref(),
-                    pool[&dact].as_ref(),
-                    pool[&sact].as_ref(),
+                    pool[&q8.qa].as_ref(),
+                    pool[&q8.dact].as_ref(),
+                    pool[&q8.sact].as_ref(),
                     n,
                     *swiglu_clamp,
                 );
-                *mmv_memo = Some((*dst, 1, nff_n, "mmv"));
+                *mmv_memo = Some(MmvMemo::q8(*dst, 1, nff_n, "mmv", &q8));
             } else {
                 rec.silu_mul(g_, u_, y, n, *swiglu_clamp);
             }
@@ -222,32 +221,32 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
         && next_linear_uses_decode_q8(be_, graph, fused_add, op_idx, *dst, nff);
     match act {
         Activation::Silu if fuse_q8 => {
-            let Q8Act { qa, dact, sact } = alloc_q8_pooled(pool, be_, 1, nff, Q8_TAGS_DECODE)?;
+            let q8 = alloc_q8_pooled(pool, be_, 1, nff, Q8_TAGS_DECODE)?;
             rec.silu_mul_fused_q8(
                 gu_,
                 y,
-                pool[&qa].as_ref(),
-                pool[&dact].as_ref(),
-                pool[&sact].as_ref(),
+                pool[&q8.qa].as_ref(),
+                pool[&q8.dact].as_ref(),
+                pool[&q8.sact].as_ref(),
                 rows,
                 nff,
                 *swiglu_clamp,
             );
-            *mmv_memo = Some((*dst, 1, nff, "mmv"));
+            *mmv_memo = Some(MmvMemo::q8(*dst, 1, nff, "mmv", &q8));
         }
         Activation::Gelu if fuse_q8 => {
-            let Q8Act { qa, dact, sact } = alloc_q8_pooled(pool, be_, 1, nff, Q8_TAGS_DECODE)?;
+            let q8 = alloc_q8_pooled(pool, be_, 1, nff, Q8_TAGS_DECODE)?;
             rec.gelu_mul_fused_q8(
                 gu_,
                 y,
-                pool[&qa].as_ref(),
-                pool[&dact].as_ref(),
-                pool[&sact].as_ref(),
+                pool[&q8.qa].as_ref(),
+                pool[&q8.dact].as_ref(),
+                pool[&q8.sact].as_ref(),
                 rows,
                 nff,
                 *swiglu_clamp,
             );
-            *mmv_memo = Some((*dst, 1, nff, "mmv"));
+            *mmv_memo = Some(MmvMemo::q8(*dst, 1, nff, "mmv", &q8));
         }
         Activation::Silu => rec.silu_mul_fused(gu_, y, rows, nff, *swiglu_clamp),
         Activation::Gelu => rec.gelu_mul_fused(gu_, y, rows, nff, *swiglu_clamp),

@@ -127,19 +127,19 @@ pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         && graph.desc(*dst).dtype == infr_core::DType::F32
         && next_linear_uses_decode_q8(be_, graph, fused_add, op_idx, *dst, dim_n);
     if fuse_q8 {
-        let Q8Act { qa, dact, sact } = alloc_q8_pooled(pool, be_, 1, dim_n, Q8_TAGS_DECODE)?;
+        let q8 = alloc_q8_pooled(pool, be_, 1, dim_n, Q8_TAGS_DECODE)?;
         rec.rmsnorm_q8(
             r(*x)?,
             r(*weight)?,
             r(*dst)?,
-            pool[&qa].as_ref(),
-            pool[&dact].as_ref(),
-            pool[&sact].as_ref(),
+            pool[&q8.qa].as_ref(),
+            pool[&q8.dact].as_ref(),
+            pool[&q8.sact].as_ref(),
             rows_n,
             dim_n,
             *eps,
         );
-        *mmv_memo = Some((*dst, 1, dim_n, "mmv"));
+        *mmv_memo = Some(MmvMemo::q8(*dst, 1, dim_n, "mmv", &q8));
         return Ok(());
     }
     rec.rmsnorm(r(*x)?, r(*weight)?, r(*dst)?, rows_n, dim_n, *eps);
@@ -719,20 +719,20 @@ pub(in crate::adapter) fn gated_rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result
         && graph.desc(*dst).dtype == infr_core::DType::F32
         && next_linear_uses_decode_q8(be_, graph, fused_add, op_idx, *dst, flat_dim);
     if fuse_q8 {
-        let Q8Act { qa, dact, sact } = alloc_q8_pooled(pool, be_, 1, flat_dim, Q8_TAGS_DECODE)?;
+        let q8 = alloc_q8_pooled(pool, be_, 1, flat_dim, Q8_TAGS_DECODE)?;
         rec.rmsnorm_gate_q8(
             r(*x)?,
             r(*weight)?,
             r(*gate)?,
             r(*dst)?,
-            pool[&qa].as_ref(),
-            pool[&dact].as_ref(),
-            pool[&sact].as_ref(),
+            pool[&q8.qa].as_ref(),
+            pool[&q8.dact].as_ref(),
+            pool[&q8.sact].as_ref(),
             n_head_n,
             head_dim_n,
             *eps,
         );
-        *mmv_memo = Some((*dst, 1, flat_dim, "mmv"));
+        *mmv_memo = Some(MmvMemo::q8(*dst, 1, flat_dim, "mmv", &q8));
         return Ok(());
     }
     rec.rmsnorm_gate(

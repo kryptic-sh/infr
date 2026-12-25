@@ -12,12 +12,8 @@ fn pooled_usage(
     tag: &'static str,
     bytes: usize,
     usage: BufferUsage,
-) -> Result<(&'static str, usize)> {
-    let key = (tag, bytes.max(4));
-    if let std::collections::hash_map::Entry::Vacant(e) = pool.entry(key) {
-        e.insert(be_.alloc_uninit(key.1, usage)?);
-    }
-    Ok(key)
+) -> Result<ScratchKey> {
+    pool.fallback_usage(be_, tag, bytes, usage)
 }
 
 /// Execute ONE paged `Op::MoeFfn`, recording INLINE into the ambient segment wherever residency
@@ -312,8 +308,8 @@ struct PagedFfn<'a, 'c> {
     gu_width: usize,
     rows: usize,
     n_slots: usize,
-    ids_key: (&'static str, usize),
-    wts: (&'static str, usize),
+    ids_key: ScratchKey,
+    wts: ScratchKey,
 }
 
 /// Where each role's experts are for this layer's dispatches: the role's bank (`buffer_identity`)

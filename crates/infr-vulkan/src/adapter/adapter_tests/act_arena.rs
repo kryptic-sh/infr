@@ -44,7 +44,389 @@ impl Drop for ResetArenaHooks {
     fn drop(&mut self) {
         TEST_ACT_ARENA_JUNK_FILL.with(|c| c.set(false));
         TEST_ACT_ARENA_PLANT_OVERLAP.with(|c| c.set(None));
+        TEST_ACT_ARENA_PLANT_SCRATCH_OVERLAP.with(|c| c.set(None));
+        TEST_ACT_ARENA_LAST_SCRATCH_STATS.with(|c| c.set(None));
+        crate::buffer::TEST_BIND_MAX_BYTES.with(|c| c.set(None));
     }
+}
+
+struct DummyBuf(usize);
+
+impl Buffer for DummyBuf {
+    fn len_bytes(&self) -> usize {
+        self.0
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+fn cpu_q8_env<'a>(
+    caps: &'a infr_core::backend::Capabilities,
+    vk: &'a infr_core::config::VulkanCfg,
+    tuning: &'a crate::tuning::Tuning,
+) -> arena_scratch::ArenaScratchEnv<'a> {
+    arena_scratch::ArenaScratchEnv {
+        caps,
+        vk,
+        kv_inline_decode: false,
+        tuning,
+        max_shared: 65536,
+        max_x: 65535,
+        i8_coopmat_ready: false,
+        i8cm_kq_ready: false,
+        rmsnorm_wide_q8_ok: true,
+        rmsnorm_gate_q8_ok: true,
+        hadamard_q8_ok: true,
+        hadamard_narrow_q8_ok: true,
+    }
+}
+
+/// A multi-op `RmsNorm -> Linear(Q4_K) -> AddBias -> Linear(Q4_K)` decode graph keeps the
+/// memoized Q8 activation scratch (`mmv_qa`, `mmv_dact`, `mmv_sact`) alive in a single
+/// `ExtraScratch` slot each across `AddBias`, from the `RmsNorm` producer (op 0) through the
+/// second `Linear` consumer (op 3), with all three ops mapped to those same slots.
+#[test]
+fn mmv_memo_chain_spans_producer_to_last_consumer_across_add_bias() {
+    const DIM: usize = 256;
+    const OUT_F: usize = 256;
+
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![1, DIM], DType::F32));
+    let w_norm = g.weight(TensorDesc::new(vec![DIM], DType::F32));
+    let w_q = g.weight(TensorDesc::new(vec![OUT_F, DIM], DType::Q4K));
+    let b_q = g.weight(TensorDesc::new(vec![OUT_F], DType::F32));
+    let w_k = g.weight(TensorDesc::new(vec![OUT_F, DIM], DType::Q4K));
+    let norm = g.internal(TensorDesc::new(vec![1, DIM], DType::F32));
+    let q = g.internal(TensorDesc::new(vec![1, OUT_F], DType::F32));
+    let k = g.internal(TensorDesc::new(vec![1, OUT_F], DType::F32));
+    let out = g.output(TensorDesc::new(vec![1, OUT_F], DType::F32));
+
+    // op 0: RmsNorm (fused Q8 producer)
+    g.push(Op::RmsNorm {
+        x,
+        weight: w_norm,
+        dst: norm,
+        rows: 1,
+        dim: DIM as u32,
+        eps: 1e-5,
+    });
+    // op 1: Linear(norm -> q, Q4_K)
+    g.push(Op::Linear {
+        x: norm,
+        weight: w_q,
+        dst: q,
+        m: 1,
+        in_f: DIM as u32,
+        out_f: OUT_F as u32,
+        w_off: 0,
+    });
+    // op 2: AddBias(q, b_q -> q) (preserves mmv_memo since dst != norm)
+    g.push(Op::AddBias {
+        x: q,
+        bias: b_q,
+        dst: q,
+        rows: 1,
+        n: OUT_F as u32,
+    });
+    // op 3: Linear(norm -> k, Q4_K) (reuses mmv_memo from op 0)
+    g.push(Op::Linear {
+        x: norm,
+        weight: w_k,
+        dst: k,
+        m: 1,
+        in_f: DIM as u32,
+        out_f: OUT_F as u32,
+        w_off: 0,
+    });
+    // op 4: Add(q, k -> out)
+    g.push(Op::Add {
+        a: q,
+        b: k,
+        dst: out,
+        n: OUT_F as u32,
+    });
+
+    let caps = nc_caps(true);
+    let cfg = crate::test_config();
+    let tuning = crate::tuning::Tuning {
+        mmv_mw_decode_int8: [true; crate::tuning::MMV_MW_DTYPES.len()],
+        mmv_mw_min_elems: 0,
+        rmsnorm_fuse_q8: true,
+        rmsnorm_fuse_q8_max_dim: 4096,
+        ..Default::default()
+    };
+    let env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);
+
+    let extra_plan = arena_scratch::collect_extra_scratch_with(
+        env,
+        &g,
+        &HashMap::new(),
+        &std::collections::HashSet::new(),
+        false,
+        |_| false,
+        |_| false,
+    );
+
+    assert_eq!(
+        extra_plan.extra.len(),
+        3,
+        "expected exactly one Q8 triplet (qa, dact, sact) for the whole memo chain"
+    );
+    for e in &extra_plan.extra {
+        assert_eq!(
+            (e.first_op, e.last_op),
+            (0, 3),
+            "memoized scratch {:?} must span RmsNorm (0) through second Linear (3) across AddBias",
+            e
+        );
+    }
+
+    let nblk = DIM / 32;
+    for (tag, bytes) in [
+        ("mmv_qa", DIM),
+        ("mmv_dact", nblk * 2),
+        ("mmv_sact", nblk * 2),
+    ] {
+        let aligned = bytes.max(4).next_multiple_of(4);
+        let s0 = extra_plan.planned[&(0, tag, aligned)];
+        let s1 = extra_plan.planned[&(1, tag, aligned)];
+        let s3 = extra_plan.planned[&(3, tag, aligned)];
+        assert_eq!(s0, s1, "op 1 must share {tag} slot with producer op 0");
+        assert_eq!(s0, s3, "op 3 must share {tag} slot across AddBias");
+    }
+
+    let arena = infr_core::graph::plan_arena_with_scratch(
+        &g,
+        STORAGE_OFFSET_ALIGN,
+        |desc| alloc_scratch_bytes(desc).unwrap().next_multiple_of(4),
+        &extra_plan.extra,
+    );
+    assert_eq!(arena.verify_no_overlaps(), Ok(()));
+    assert_eq!(arena.scratch_slots.len(), 3);
+}
+
+/// When `Internal + ExtraScratch` exceeds `maxStorageBufferRange` while `Internal`-only fits,
+/// `plan_arena_with_fallback` falls back to `InternalOnly`; when `Internal`-only also exceeds it,
+/// it falls back to `Separate`.
+#[test]
+fn max_storage_buffer_range_falls_back_to_internal_only_arena() {
+    let _reset = ResetArenaHooks;
+
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![1, 64], DType::F32));
+    let mid = g.internal(TensorDesc::new(vec![1, 64], DType::F32));
+    let out = g.output(TensorDesc::new(vec![1, 64], DType::F32));
+    g.push(Op::Add {
+        a: x,
+        b: x,
+        dst: mid,
+        n: 64,
+    });
+    g.push(Op::Add {
+        a: mid,
+        b: x,
+        dst: out,
+        n: 64,
+    });
+
+    let internal_plan = infr_core::graph::plan_arena(&g, STORAGE_OFFSET_ALIGN, |desc| {
+        alloc_scratch_bytes(desc).unwrap().next_multiple_of(4)
+    });
+    let internal_bytes = internal_plan.total_bytes.next_multiple_of(4);
+    let extra = vec![infr_core::graph::ExtraScratch {
+        id: 0,
+        size: internal_bytes * 2,
+        first_op: 0,
+        last_op: 1,
+    }];
+    let combined_plan = infr_core::graph::plan_arena_with_scratch(
+        &g,
+        STORAGE_OFFSET_ALIGN,
+        |desc| alloc_scratch_bytes(desc).unwrap().next_multiple_of(4),
+        &extra,
+    );
+    let combined_bytes = combined_plan.total_bytes.next_multiple_of(4);
+    assert!(combined_bytes > internal_bytes);
+
+    // Ceiling between Internal-only and Combined -> falls back to InternalOnly.
+    crate::buffer::TEST_BIND_MAX_BYTES.with(|c| c.set(Some(internal_bytes as u64)));
+    match plan_arena_with_fallback(&g, &extra).expect("plan") {
+        ArenaPlanOutcome::InternalOnly(plan) => {
+            assert!(plan.scratch_slots.is_empty());
+            assert_eq!(plan.slots.len(), 1);
+            assert_eq!(plan.total_bytes, internal_plan.total_bytes);
+        }
+        other => panic!("expected InternalOnly fallback, got {other:?}"),
+    }
+
+    // Ceiling below Internal-only -> falls back to Separate.
+    crate::buffer::TEST_BIND_MAX_BYTES.with(|c| c.set(Some((internal_bytes - 4) as u64)));
+    assert!(matches!(
+        plan_arena_with_fallback(&g, &extra).expect("plan"),
+        ArenaPlanOutcome::Separate
+    ));
+}
+
+/// `ScratchPool::get_or_alloc_with` serves planned `(op_idx, tag, aligned_bytes)` entries from
+/// `arena_slots` and allocates + reuses unplanned entries via `fallback`.
+#[test]
+fn scratch_pool_unplanned_request_allocates_and_reuses_via_fallback() {
+    let mut planned = HashMap::new();
+    planned.insert((0usize, "mmv_qa", 256usize), 0usize);
+    let mut pool = ScratchPool::with_arena(vec![Box::new(DummyBuf(256))], planned);
+
+    let alloc_calls = std::cell::Cell::new(0usize);
+    let alloc = |n: usize| -> Result<Box<dyn Buffer>> {
+        alloc_calls.set(alloc_calls.get() + 1);
+        Ok(Box::new(DummyBuf(n)))
+    };
+
+    // Planned hit at op 0: served from arena_slots without calling allocator.
+    pool.set_op(0);
+    let k0 = pool
+        .get_or_alloc_with("mmv_qa", 256, alloc)
+        .expect("arena hit");
+    assert_eq!(k0, ScratchKey::Arena(0));
+    assert_eq!(pool[&k0].len_bytes(), 256);
+    assert_eq!(alloc_calls.get(), 0);
+    assert_eq!(pool.arena_hits(), 1);
+    assert_eq!(pool.fallback_len(), 0);
+
+    // Unplanned op 1 with same tag/bytes: allocates via fallback.
+    pool.set_op(1);
+    let k1 = pool
+        .get_or_alloc_with("mmv_qa", 256, alloc)
+        .expect("fallback alloc");
+    assert_eq!(k1, ScratchKey::Pool(("mmv_qa", 256)));
+    assert_eq!(pool[&k1].len_bytes(), 256);
+    assert_eq!(alloc_calls.get(), 1);
+    assert_eq!(pool.fallback_len(), 1);
+
+    // Another unplanned op with same tag/bytes: reuses existing fallback buffer.
+    pool.set_op(2);
+    let k2 = pool
+        .get_or_alloc_with("mmv_qa", 256, alloc)
+        .expect("fallback reuse");
+    assert_eq!(k2, ScratchKey::Pool(("mmv_qa", 256)));
+    assert_eq!(alloc_calls.get(), 1);
+    assert_eq!(pool.fallback_len(), 1);
+
+    // Draining moves both fallback and arena_slots into transient.
+    let mut transient: Vec<Box<dyn Buffer>> = Vec::new();
+    pool.drain_into(&mut transient);
+    assert_eq!(transient.len(), 2);
+}
+
+/// When a producer and consumer resolve different `ScratchKey`s for the same `(tid, m, in_f, tag)`
+/// (for instance `Arena(s)` vs `Pool(k)`, two distinct `Arena` slots, or mismatched `"mmq_nc_lo"`
+/// `lo` keys), `MmvMemo::can_reuse` returns `false`, forcing re-quantization into the consumer's
+/// own buffers rather than reading uninitialized memory.
+#[test]
+fn mmv_memo_scratch_key_mismatch_forces_requantization() {
+    let tid = TensorId(7);
+    let arena_act = Q8Act {
+        qa: ScratchKey::Arena(0),
+        dact: ScratchKey::Arena(1),
+        sact: ScratchKey::Arena(2),
+    };
+    let other_arena_act = Q8Act {
+        qa: ScratchKey::Arena(3),
+        dact: ScratchKey::Arena(1),
+        sact: ScratchKey::Arena(2),
+    };
+    let pool_act = Q8Act {
+        qa: ScratchKey::Pool(("mmv_qa", 256)),
+        dact: ScratchKey::Pool(("mmv_dact", 16)),
+        sact: ScratchKey::Pool(("mmv_sact", 16)),
+    };
+
+    let producer_arena = MmvMemo::q8(tid, 1, 256, "mmv", &arena_act);
+    let producer_pool = MmvMemo::q8(tid, 1, 256, "mmv", &pool_act);
+
+    // Matching keys allow reuse.
+    assert!(MmvMemo::can_reuse(Some(producer_arena), producer_arena));
+    assert!(MmvMemo::can_reuse(Some(producer_pool), producer_pool));
+
+    // Arena vs Pool mismatch refuses reuse.
+    assert!(!MmvMemo::can_reuse(Some(producer_arena), producer_pool));
+    assert!(!MmvMemo::can_reuse(Some(producer_pool), producer_arena));
+
+    // Distinct Arena slot mismatch refuses reuse.
+    let consumer_other_arena = MmvMemo::q8(tid, 1, 256, "mmv", &other_arena_act);
+    assert!(!MmvMemo::can_reuse(
+        Some(producer_arena),
+        consumer_other_arena
+    ));
+
+    // `"mmq_nc_lo"` mismatch in `lo` (`qlo`/`slo`) refuses reuse even when `qa`/`dact`/`sact` match.
+    let lo_arena = MmvMemo::mmq(
+        tid,
+        64,
+        256,
+        "mmq_nc_lo",
+        ScratchKey::Arena(0),
+        ScratchKey::Arena(1),
+        ScratchKey::Arena(2),
+        Some((ScratchKey::Arena(3), ScratchKey::Arena(4))),
+    );
+    let lo_pool = MmvMemo::mmq(
+        tid,
+        64,
+        256,
+        "mmq_nc_lo",
+        ScratchKey::Arena(0),
+        ScratchKey::Arena(1),
+        ScratchKey::Arena(2),
+        Some((
+            ScratchKey::Pool(("mmq_qlo", 64 * 256)),
+            ScratchKey::Pool(("mmq_slo", 64 * 8 * 4)),
+        )),
+    );
+    assert!(MmvMemo::can_reuse(Some(lo_arena), lo_arena));
+    assert!(!MmvMemo::can_reuse(Some(lo_arena), lo_pool));
+
+    // End-to-end ScratchPool divergence: op 0 is planned in arena, op 1 is unplanned (fallback) so
+    // it must re-quantize and update the memo, then op 2 (also unplanned) reuses op 1's fallback.
+    let mut planned = HashMap::new();
+    planned.insert((0usize, "mmv_qa", 256usize), 0usize);
+    planned.insert((0usize, "mmv_dact", 16usize), 1usize);
+    planned.insert((0usize, "mmv_sact", 16usize), 2usize);
+    let mut pool = ScratchPool::with_arena(
+        vec![
+            Box::new(DummyBuf(256)),
+            Box::new(DummyBuf(16)),
+            Box::new(DummyBuf(16)),
+        ],
+        planned,
+    );
+    let alloc = |n: usize| -> Result<Box<dyn Buffer>> { Ok(Box::new(DummyBuf(n))) };
+
+    let resolve_q8 = |pool: &mut ScratchPool, op_idx: usize| -> Q8Act {
+        pool.set_op(op_idx);
+        Q8Act {
+            qa: pool.get_or_alloc_with("mmv_qa", 256, alloc).unwrap(),
+            dact: pool.get_or_alloc_with("mmv_dact", 16, alloc).unwrap(),
+            sact: pool.get_or_alloc_with("mmv_sact", 16, alloc).unwrap(),
+        }
+    };
+
+    let act0 = resolve_q8(&mut pool, 0);
+    let memo0 = MmvMemo::q8(tid, 1, 256, "mmv", &act0);
+
+    let act1 = resolve_q8(&mut pool, 1);
+    let memo1 = MmvMemo::q8(tid, 1, 256, "mmv", &act1);
+    assert!(
+        !MmvMemo::can_reuse(Some(memo0), memo1),
+        "unplanned op 1 must not reuse op 0's arena memo"
+    );
+
+    let act2 = resolve_q8(&mut pool, 2);
+    let memo2 = MmvMemo::q8(tid, 1, 256, "mmv", &act2);
+    assert!(
+        MmvMemo::can_reuse(Some(memo1), memo2),
+        "unplanned op 2 shares op 1's persistent fallback buffers and may reuse"
+    );
 }
 
 /// Multi-op transformer-like graph (`RmsNorm -> Linear -> RoPE -> Residual -> RmsNorm ->
@@ -456,5 +838,298 @@ fn act_arena_planted_overlap_is_caught_by_parity_and_junk_fill() {
     assert!(
         poisoned_out.iter().any(|v| v.is_nan()),
         "junk-fill must poison overlapping live slot with NaN"
+    );
+}
+
+fn backend_for_q4k_arena(enabled: bool) -> VulkanBackend {
+    let mut cfg = crate::test_config();
+    cfg.kernels.vulkan.replay = false;
+    cfg.kernels
+        .vulkan
+        .tune
+        .pin("memory.act_arena", if enabled { "true" } else { "false" });
+    cfg.kernels
+        .vulkan
+        .tune
+        .pin("mmv_mw.decode_int8@q4_k", "true");
+    cfg.kernels.vulkan.tune.pin("mmv_mw.min_elems", "0");
+    cfg.kernels.vulkan.tune.pin("mmv_mw.fuse_quant", "false");
+    cfg.kernels.vulkan.tune.pin("gemv.kq_warp", "false");
+    cfg.kernels.vulkan.tune.pin("gemv.kq_fma", "false");
+    cfg.kernels.vulkan.tune.pin("rmsnorm.fuse_q8", "true");
+    VulkanBackend::new_with(Arc::new(cfg)).expect("VulkanBackend")
+}
+
+fn patterned_pos(n: usize, salt: usize) -> Vec<f32> {
+    (0..n)
+        .map(|i| (((i * 17 + salt * 31) % 29) as f32 + 1.0) * 0.05)
+        .collect()
+}
+
+fn upload_bytes(be_: &VulkanBackend, bytes: &[u8], usage: BufferUsage) -> Box<dyn Buffer> {
+    let buf = be_.alloc(bytes.len(), usage).expect("alloc");
+    be_.upload(buf.as_ref(), bytes).expect("upload");
+    buf
+}
+
+fn download_u32(be_: &VulkanBackend, buf: &dyn Buffer, n: usize) -> Vec<u32> {
+    let mut raw = vec![0u8; n * 4];
+    be_.download(buf, &mut raw).expect("download");
+    bytemuck::cast_slice(&raw).to_vec()
+}
+
+/// Quantized `Q4_K` multi-op blocks (`RmsNorm` with `fuse_q8` -> `Linear(Q4_K)` -> `AddBias` ->
+/// `Linear(Q4_K)` -> `Add` -> `Argmax` at `m = 1`, plus `m = 4` prefill) produce bit-identical
+/// output across `memory.act_arena = false`, `true`, and `true` + debug NaN junk-fill, while
+/// serving all planned op-internal scratch from the arena (`fallback` empty).
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn act_arena_quantized_block_serves_op_scratch_from_arena_with_bit_identical_output() {
+    let _reset = ResetArenaHooks;
+    const DIM: usize = 256;
+    const OUT_F: usize = 256;
+
+    let be_off = backend_for_q4k_arena(false);
+    let be_on = backend_for_q4k_arena(true);
+    let wq_bytes = quant_blocks::q4k(&patterned_pos(OUT_F * DIM, 41));
+    let wk_bytes = quant_blocks::q4k(&patterned_pos(OUT_F * DIM, 43));
+
+    for m in [1usize, 4usize] {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![m, DIM], DType::F32));
+        let w_norm = g.weight(TensorDesc::new(vec![DIM], DType::F32));
+        let w_q = g.weight(TensorDesc::new(vec![OUT_F, DIM], DType::Q4K));
+        let b_q = g.weight(TensorDesc::new(vec![OUT_F], DType::F32));
+        let w_k = g.weight(TensorDesc::new(vec![OUT_F, DIM], DType::Q4K));
+        let norm = g.internal(TensorDesc::new(vec![m, DIM], DType::F32));
+        let q = g.internal(TensorDesc::new(vec![m, OUT_F], DType::F32));
+        let k = g.internal(TensorDesc::new(vec![m, OUT_F], DType::F32));
+        let sum = g.internal(TensorDesc::new(vec![m, OUT_F], DType::F32));
+        let out_id = g.output(TensorDesc::new(vec![m], DType::U32));
+
+        g.push(Op::RmsNorm {
+            x,
+            weight: w_norm,
+            dst: norm,
+            rows: m as u32,
+            dim: DIM as u32,
+            eps: 1e-5,
+        });
+        g.push(Op::Linear {
+            x: norm,
+            weight: w_q,
+            dst: q,
+            m: m as u32,
+            in_f: DIM as u32,
+            out_f: OUT_F as u32,
+            w_off: 0,
+        });
+        g.push(Op::AddBias {
+            x: q,
+            bias: b_q,
+            dst: q,
+            rows: m as u32,
+            n: OUT_F as u32,
+        });
+        g.push(Op::Linear {
+            x: norm,
+            weight: w_k,
+            dst: k,
+            m: m as u32,
+            in_f: DIM as u32,
+            out_f: OUT_F as u32,
+            w_off: 0,
+        });
+        g.push(Op::Add {
+            a: q,
+            b: k,
+            dst: sum,
+            n: (m * OUT_F) as u32,
+        });
+        g.push(Op::Argmax {
+            x: sum,
+            dst: out_id,
+            n: OUT_F as u32,
+            rows: m as u32,
+        });
+
+        let run = |be_: &VulkanBackend| -> Vec<u32> {
+            let plan = be_.compile(&g).expect("compile");
+            let bx = upload_f32(be_, &patterned(m * DIM, 51), BufferUsage::Activations);
+            let bwn = upload_f32(be_, &patterned(DIM, 53), BufferUsage::Weights);
+            let bwq = upload_bytes(be_, &wq_bytes, BufferUsage::Weights);
+            let bbq = upload_f32(be_, &patterned(OUT_F, 59), BufferUsage::Weights);
+            let bwk = upload_bytes(be_, &wk_bytes, BufferUsage::Weights);
+            let bout = be_
+                .alloc((m * 4).max(4), BufferUsage::Activations)
+                .expect("alloc out");
+            let mut b = Bindings::new();
+            b.bind(x, bx.as_ref());
+            b.bind(w_norm, bwn.as_ref());
+            b.bind(w_q, bwq.as_ref());
+            b.bind(b_q, bbq.as_ref());
+            b.bind(w_k, bwk.as_ref());
+            b.bind(out_id, bout.as_ref());
+            be_.execute(plan.as_ref(), &b).expect("execute");
+            download_u32(be_, bout.as_ref(), m)
+        };
+
+        let ref_ids = run(&be_off);
+
+        TEST_ACT_ARENA_LAST_SCRATCH_STATS.with(|c| c.set(None));
+        let arena_ids = run(&be_on);
+        assert_eq!(
+            ref_ids, arena_ids,
+            "m={m}: memory.act_arena=true must match baseline"
+        );
+        let (hits, fallback) = TEST_ACT_ARENA_LAST_SCRATCH_STATS
+            .with(std::cell::Cell::get)
+            .expect("scratch stats recorded");
+        assert!(
+            hits > 0,
+            "m={m}: expected ScratchPool to serve op-internal scratch from arena"
+        );
+        assert_eq!(
+            fallback, 0,
+            "m={m}: expected zero fallback allocations for planned quantized block"
+        );
+
+        TEST_ACT_ARENA_JUNK_FILL.with(|c| c.set(true));
+        let junk_ids = run(&be_on);
+        TEST_ACT_ARENA_JUNK_FILL.with(|c| c.set(false));
+        assert_eq!(
+            ref_ids, junk_ids,
+            "m={m}: memory.act_arena=true + junk-fill must match baseline"
+        );
+    }
+}
+
+/// Forcing a live `ExtraScratch` slot (`mmv_qa`, live ops `0..=2`) to alias a live `Internal`
+/// tensor (`q`, live ops `1..=3`) disagrees with the separate-buffer baseline without junk-fill
+/// and produces `NaN` when debug junk-fill poisons the dead scratch slot after op 2.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn act_arena_planted_scratch_overlap_is_caught_by_parity_and_junk_fill() {
+    let _reset = ResetArenaHooks;
+    const DIM: usize = 256;
+    const OUT_F: usize = 256;
+
+    let be_off = backend_for_q4k_arena(false);
+    let be_on = backend_for_q4k_arena(true);
+    if !be_on.caps().i8_dot {
+        return;
+    }
+
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![1, DIM], DType::F32));
+    let w_norm = g.weight(TensorDesc::new(vec![DIM], DType::F32));
+    let w_q = g.weight(TensorDesc::new(vec![OUT_F, DIM], DType::Q4K));
+    let w_k = g.weight(TensorDesc::new(vec![OUT_F, DIM], DType::Q4K));
+    let b_k = g.weight(TensorDesc::new(vec![OUT_F], DType::F32));
+    let norm = g.internal(TensorDesc::new(vec![1, DIM], DType::F32));
+    let q = g.internal(TensorDesc::new(vec![1, OUT_F], DType::F32));
+    let k = g.internal(TensorDesc::new(vec![1, OUT_F], DType::F32));
+    let out = g.output(TensorDesc::new(vec![1, OUT_F], DType::F32));
+
+    // op 0: RmsNorm (fuse_q8 -> ExtraScratch id 0 `mmv_qa`, live 0..=2)
+    g.push(Op::RmsNorm {
+        x,
+        weight: w_norm,
+        dst: norm,
+        rows: 1,
+        dim: DIM as u32,
+        eps: 1e-5,
+    });
+    // op 1: Linear(norm -> q, Q4_K) — q is live 1..=4
+    g.push(Op::Linear {
+        x: norm,
+        weight: w_q,
+        dst: q,
+        m: 1,
+        in_f: DIM as u32,
+        out_f: OUT_F as u32,
+        w_off: 0,
+    });
+    // op 2: Linear(norm -> k, Q4_K) — reuses `mmv_qa`, which dies after op 2
+    g.push(Op::Linear {
+        x: norm,
+        weight: w_k,
+        dst: k,
+        m: 1,
+        in_f: DIM as u32,
+        out_f: OUT_F as u32,
+        w_off: 0,
+    });
+    // op 3: AddBias(k, b_k -> k) — keeps op 2 and op 4 unfused so op 4 reads q after op 2's death
+    g.push(Op::AddBias {
+        x: k,
+        bias: b_k,
+        dst: k,
+        rows: 1,
+        n: OUT_F as u32,
+    });
+    // op 4: Add(q, k -> out) — reads q (live through op 4)
+    g.push(Op::Add {
+        a: q,
+        b: k,
+        dst: out,
+        n: OUT_F as u32,
+    });
+
+    let wq_bytes = quant_blocks::q4k(&patterned_pos(OUT_F * DIM, 61));
+    let wk_bytes = quant_blocks::q4k(&patterned_pos(OUT_F * DIM, 67));
+
+    let run = |be_: &VulkanBackend| -> Vec<f32> {
+        let plan = be_.compile(&g).expect("compile");
+        let bx = upload_f32(be_, &patterned(DIM, 71), BufferUsage::Activations);
+        let bwn = upload_f32(be_, &patterned(DIM, 73), BufferUsage::Weights);
+        let bwq = upload_bytes(be_, &wq_bytes, BufferUsage::Weights);
+        let bwk = upload_bytes(be_, &wk_bytes, BufferUsage::Weights);
+        let bbk = upload_f32(be_, &patterned(OUT_F, 79), BufferUsage::Weights);
+        let bout = be_
+            .alloc(OUT_F * 4, BufferUsage::Activations)
+            .expect("alloc out");
+        let mut b = Bindings::new();
+        b.bind(x, bx.as_ref());
+        b.bind(w_norm, bwn.as_ref());
+        b.bind(w_q, bwq.as_ref());
+        b.bind(w_k, bwk.as_ref());
+        b.bind(b_k, bbk.as_ref());
+        b.bind(out, bout.as_ref());
+        be_.execute(plan.as_ref(), &b).expect("execute");
+        download_f32(be_, bout.as_ref(), OUT_F)
+    };
+
+    let ref_out = run(&be_off);
+    assert!(ref_out.iter().all(|v| v.is_finite()));
+    let ref_bits: Vec<u32> = ref_out.iter().map(|v| v.to_bits()).collect();
+
+    // Clean arena matches baseline.
+    let clean_out = run(&be_on);
+    assert_eq!(
+        ref_bits,
+        clean_out.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+    );
+
+    // Planted scratch overlap: move ExtraScratch 0 (`mmv_qa`) onto live tensor `q`.
+    // Without junk-fill, op 1 overwrites `mmv_qa` with f32 `q` before op 2 reads `mmv_qa`.
+    TEST_ACT_ARENA_PLANT_SCRATCH_OVERLAP
+        .with(|c| c.set(Some((0, infr_core::graph::ArenaEntryId::Tensor(q)))));
+    let overlapped_out = run(&be_on);
+    assert_ne!(
+        ref_bits,
+        overlapped_out
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        "planted scratch overlap must disagree with baseline"
+    );
+
+    // With junk-fill, op 2 kills `mmv_qa` and poisons `q`'s bytes with quiet NaN before op 3.
+    TEST_ACT_ARENA_JUNK_FILL.with(|c| c.set(true));
+    let poisoned_out = run(&be_on);
+    assert!(
+        poisoned_out.iter().any(|v| v.is_nan()),
+        "junk-fill on dead ExtraScratch slot must poison overlapping live tensor with NaN"
     );
 }

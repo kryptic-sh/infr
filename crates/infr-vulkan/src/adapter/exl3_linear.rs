@@ -218,7 +218,7 @@ pub(super) fn exl3_linear(
     call: LinearCall<'_, '_, &dyn Buffer>,
     pool: &mut ScratchPool,
     transient: &mut Vec<Box<dyn Buffer>>,
-    mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
+    mmv_memo: &mut Option<MmvMemo>,
     rotated: Option<RotatedBufs<'_>>,
 ) -> Result<()> {
     let LinearCall {

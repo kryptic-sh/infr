@@ -33,7 +33,7 @@ pub(super) struct LinearCall<'a, 'r, W> {
     pub(super) in_f: usize,
     pub(super) out_f: usize,
     pub(super) rec: &'a Recorder<'r>,
-    pub(super) memo_prev: Option<(TensorId, usize, usize, &'static str)>,
+    pub(super) memo_prev: Option<MmvMemo>,
 }
 
 impl<'a, 'r, W> LinearCall<'a, 'r, W> {
@@ -74,22 +74,22 @@ impl<'a, 'r, W> LinearCall<'a, 'r, W> {
     }
 }
 
-pub(super) use float::{f16_fused_add_native_ok, float_linear};
-pub(super) use q8::{Q8_TAGS_DECODE, Q8Act, alloc_q8_pooled, quant_q8_pooled};
-pub(super) use quantized::{QuantWeight, decode_linear_uses_q8_memo, quant_linear};
+pub(super) use f32_prefill::mrow_tier_of;
+pub(super) use float::{f16_fused_add_native_ok, f16_native_gemv_choice, float_linear};
+pub(super) use mrow::{MrowArm, mrow_arm, untiled_int8_chunk};
+pub(super) use nc_gemm::{dp4a_kq_ok, mmq_wide_ok};
+pub(super) use nc_tier::{NcGemm, NcTier, gemm_route_caps, nc_gemm_choice};
+pub(super) use q8::{
+    Q8_TAGS_DECODE, Q8_TAGS_MMQ, Q8_TAGS_VERIFY, Q8Act, alloc_q8_pooled, quant_q8_pooled,
+};
+pub(super) use quantized::{
+    QuantWeight, decode_linear_uses_q8_memo, decode_linear_uses_q8_memo_for, quant_linear,
+};
 pub(super) use recurrent::{DeltaNetRoute, deltanet_route};
 
 #[cfg(test)]
-pub(super) use f32_prefill::{
-    kq_f32_prefill, moe_prefill_runs_int8, mrow_tier_of, prefill_is_f32_only,
-};
+pub(super) use f32_prefill::{kq_f32_prefill, moe_prefill_runs_int8, prefill_is_f32_only};
 #[cfg(test)]
-pub(super) use float::{F16NativeGemv, f16_native_gemv_choice, f16_native_gemv_sg_ok};
+pub(super) use float::{F16NativeGemv, f16_native_gemv_sg_ok};
 #[cfg(test)]
 pub(super) use kq_fma::{KqFmaFill, kq_fma_plan, kq_fma_split_plan};
-#[cfg(test)]
-pub(super) use mrow::{MrowArm, mrow_arm, untiled_int8_chunk};
-#[cfg(test)]
-pub(super) use nc_gemm::{dp4a_kq_ok, mmq_wide_ok};
-#[cfg(test)]
-pub(super) use nc_tier::{NcGemm, NcTier, gemm_route_caps, nc_gemm_choice};

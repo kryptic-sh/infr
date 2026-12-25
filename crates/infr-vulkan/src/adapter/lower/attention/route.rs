@@ -3,36 +3,59 @@
 
 use super::*;
 
+/// Device/config/tuning inputs for attention route selection, usable both with a live
+/// [`VulkanBackend`] and in CPU-only scratch planning tests.
+#[derive(Clone, Copy)]
+pub(in crate::adapter) struct AttnRouteEnv<'a> {
+    pub(in crate::adapter) caps: &'a infr_core::backend::Capabilities,
+    pub(in crate::adapter) vk: &'a infr_core::config::VulkanCfg,
+    pub(in crate::adapter) kv_inline_decode: bool,
+    pub(in crate::adapter) tuning: &'a crate::tuning::Tuning,
+    pub(in crate::adapter) max_shared: u32,
+}
+
+impl<'a> AttnRouteEnv<'a> {
+    pub(in crate::adapter) fn of(be_: &'a VulkanBackend) -> Self {
+        Self {
+            caps: be_.caps(),
+            vk: &be_.cfg().kernels.vulkan,
+            kv_inline_decode: be_.cfg().kv.inline_decode,
+            tuning: be_.tuning(),
+            max_shared: be_.max_shared_memory_bytes(),
+        }
+    }
+}
+
 /// The record-once decode's split-K sizing and which of its two kernels serves it.
-pub(super) struct ReplayRoute {
+pub(in crate::adapter) struct ReplayRoute {
     pub(super) window: usize,
     /// The score scale as pushed: 0.0 stands for the kernel's default `1/√hd`.
     pub(super) pscale: f32,
     pub(super) chunk: usize,
     pub(super) n_chunks: usize,
     /// Split-K, else the scalar decode.
-    pub(super) split: bool,
+    pub(in crate::adapter) split: bool,
 }
 
 /// What a static recording of one attention op does.
-pub(super) struct StaticRoute {
+pub(in crate::adapter) struct StaticRoute {
     pub(super) kdt: infr_core::DType,
     pub(super) vdt: infr_core::DType,
     /// Whether the K side is first expanded into an f16 scratch.
-    pub(super) deq_k: bool,
+    pub(in crate::adapter) deq_k: bool,
     /// Whether the V side is first expanded into an f16 scratch.
-    pub(super) deq_v: bool,
+    pub(in crate::adapter) deq_v: bool,
     /// Elements each expanded side holds.
-    pub(super) ne: usize,
+    pub(in crate::adapter) ne: usize,
     /// Whether the tier's K read is native Q8.
     pub(super) k_q8_eff: bool,
     /// Whether the tier's V read is native Q8.
     pub(super) v_q8_eff: bool,
-    pub(super) tier: Tier,
+    pub(in crate::adapter) tier: Tier,
 }
 
 /// The kernel tier of a static recording, with what only its recording reads.
-pub(super) enum Tier {
+pub(in crate::adapter) enum Tier {
     /// No tier takes the shape: the recording fails, after the prepass.
     Unserved,
     Flash(FlashTier),
@@ -46,18 +69,18 @@ pub(super) enum Tier {
 
 /// The coopmat flash prefill's variant.
 #[derive(Clone, Copy)]
-pub(super) struct FlashTier {
-    pub(super) flash_fold: Option<(u32, u32)>,
-    pub(super) flash_stage: crate::recorder::FlashStage,
-    pub(super) kv_coopmat_bda: bool,
+pub(in crate::adapter) struct FlashTier {
+    pub(in crate::adapter) flash_fold: Option<(u32, u32)>,
+    pub(in crate::adapter) flash_stage: crate::recorder::FlashStage,
+    pub(in crate::adapter) kv_coopmat_bda: bool,
     pub(super) flash_scale: f32,
 }
 
 /// The static split-K tier's sizing and variant.
 #[derive(Clone, Copy)]
-pub(super) struct SplitTier {
-    pub(super) chunk: usize,
-    pub(super) span: usize,
+pub(in crate::adapter) struct SplitTier {
+    pub(in crate::adapter) chunk: usize,
+    pub(in crate::adapter) span: usize,
     pub(super) canvas_lo: Option<usize>,
     pub(super) batched_attn: bool,
     pub(super) decode_inline: bool,
@@ -101,6 +124,15 @@ struct NonfaGate {
 
 /// The record-once decode's route.
 pub(super) fn replay(be_: &VulkanBackend, graph: &Graph, a: &AttnCall<'_>) -> ReplayRoute {
+    replay_with(AttnRouteEnv::of(be_), graph, a)
+}
+
+/// Pure version of [`replay`] taking [`AttnRouteEnv`].
+pub(in crate::adapter) fn replay_with(
+    env: AttnRouteEnv<'_>,
+    graph: &Graph,
+    a: &AttnCall<'_>,
+) -> ReplayRoute {
     let AttnCall {
         k_cache,
         nkv,
@@ -136,7 +168,7 @@ pub(super) fn replay(be_: &VulkanBackend, graph: &Graph, a: &AttnCall<'_>) -> Re
     // Baked MIN chunk, rising only when the capacity would exceed the
     // ATTN_MAX_CHUNKS scratch/combine cap; the kernel derives the effective adaptive
     // chunk from the live kv_len each token, so one recorded plan serves every depth.
-    let chunk = crate::attn_chunk::baked_min_chunk(cap_rows, be_.tuning().attn_decode_min_chunk);
+    let chunk = crate::attn_chunk::baked_min_chunk(cap_rows, env.tuning.attn_decode_min_chunk);
     let n_chunks = infr_core::tier::n_chunks(cap_rows, chunk);
     // A cache past `ATTN_PARTIAL_MAX_CHUNK * ATTN_MAX_CHUNKS` rows bakes a chunk the
     // partial kernel cannot stage; it takes the scalar decode instead.
@@ -153,6 +185,15 @@ pub(super) fn replay(be_: &VulkanBackend, graph: &Graph, a: &AttnCall<'_>) -> Re
 /// The static recording's route: how each KV side is read, then the first tier that takes the
 /// shape of flash, non-FA coopmat, non-coopmat flash, split-K and the scalar `attn_kv`.
 pub(super) fn static_route(be_: &VulkanBackend, graph: &Graph, a: &AttnCall<'_>) -> StaticRoute {
+    static_route_with(AttnRouteEnv::of(be_), graph, a)
+}
+
+/// Pure version of [`static_route`] taking [`AttnRouteEnv`].
+pub(in crate::adapter) fn static_route_with(
+    env: AttnRouteEnv<'_>,
+    graph: &Graph,
+    a: &AttnCall<'_>,
+) -> StaticRoute {
     let AttnCall {
         k_cache,
         v_cache,
@@ -165,12 +206,12 @@ pub(super) fn static_route(be_: &VulkanBackend, graph: &Graph, a: &AttnCall<'_>)
     } = *a;
     let kdt = graph.desc(*k_cache).dtype;
     let vdt = graph.desc(*v_cache).dtype;
-    let decode_inline = decode_inline(be_, a, kdt, vdt);
+    let decode_inline = decode_inline(env, a, kdt, vdt);
     // How far past kv_len each coopmat prefill tier reads K/V: shared by its gate below
     // and by the dequant scratch sizing, so the two cannot disagree.
     let flash_read_rows = kv_len.div_ceil(FLASH_KV_TILE) * FLASH_KV_TILE;
     let nonfa_read_rows = kv_len.div_ceil(NONFA_KV_TILE) * NONFA_KV_TILE;
-    let flash = flash_gate(be_, graph, a, kdt, vdt, flash_read_rows);
+    let flash = flash_gate(env, graph, a, kdt, vdt, flash_read_rows);
     let sides = kv_sides(a, kdt, vdt, decode_inline, flash.deq_fmt);
     let KvSides {
         deq_k,
@@ -197,14 +238,14 @@ pub(super) fn static_route(be_: &VulkanBackend, graph: &Graph, a: &AttnCall<'_>)
     // already the scalar decode/short-prefill path, dispatch with no coopmat and no
     // row-count ceiling, so they're a correct (if slower) fallback for ANY `rows`.
     let flash_ok = flash.geom && !(k_q8_eff || v_q8_eff);
-    let keys = key_span(be_, graph, a, sides);
+    let keys = key_span(env, graph, a, sides);
     let KeySpan {
         canvas_lo,
         batched_attn,
         swa_window,
         span,
     } = keys;
-    let nonfa = nonfa_gate(be_, graph, a, flash_ok, sides, &keys, nonfa_read_rows);
+    let nonfa = nonfa_gate(env, graph, a, flash_ok, sides, &keys, nonfa_read_rows);
     let NonfaGate {
         route,
         nonfa_too_big,
@@ -250,12 +291,12 @@ pub(super) fn static_route(be_: &VulkanBackend, graph: &Graph, a: &AttnCall<'_>)
             nkv,
             hd,
             kv_len,
-            be_.caps().f16_coopmat(),
+            env.caps.f16_coopmat(),
             canvas_lo.is_some(),
             k_q8_eff || v_q8_eff,
-            be_.cfg().kernels.vulkan.nc_fa,
+            env.vk.nc_fa,
             graph.mtp_verify,
-            be_.tuning(),
+            env.tuning,
         );
     // SWA ring layer past its wrap (kv_len outran the ring's rows): the coopmat
     // prefill tiers were gated off above (no ring row mapping in their tile loads),
@@ -277,7 +318,7 @@ pub(super) fn static_route(be_: &VulkanBackend, graph: &Graph, a: &AttnCall<'_>)
     // the split-K path instead: `attn_partial`'s `cap` push constant already carries a
     // correct (identity, since kv_len < att_cap_rows always holds) row mapping.
     let cap_short = nonfa_read_rows > att_cap_rows;
-    let chunk = split_chunk(be_, graph, a, &keys, ring_past, cap_short, &nonfa);
+    let chunk = split_chunk(env, graph, a, &keys, ring_past, cap_short, &nonfa);
     // ...and the chunk SIZE: a span past both caps (more than a million keys) would
     // need a chunk the partial kernel cannot stage, so it does not take split-K.
     let chunk_max = if batched_attn {
@@ -331,7 +372,7 @@ pub(super) fn static_route(be_: &VulkanBackend, graph: &Graph, a: &AttnCall<'_>)
 
 /// Whether a decode reads a low-bit block cache inline in `attn_partial`, with no prepass.
 fn decode_inline(
-    be_: &VulkanBackend,
+    env: AttnRouteEnv<'_>,
     a: &AttnCall<'_>,
     kdt: infr_core::DType,
     vdt: infr_core::DType,
@@ -367,7 +408,7 @@ fn decode_inline(
         0
     };
     let dec_span = kv_len - dec_swa_base;
-    let dec_chunk = crate::attn_chunk::static_chunk(dec_span, be_.tuning().attn_decode_min_chunk);
+    let dec_chunk = crate::attn_chunk::static_chunk(dec_span, env.tuning.attn_decode_min_chunk);
     // Only exclude a RING cache (SWA past its wrap) — its RROW-wrapped inline read is
     // correct but out of the kv_addr_parity coverage, so keep the prepass there for now.
     // (`cap_short` — the nonfa 256-row PREFILL tile-pad guard — is irrelevant to the
@@ -383,12 +424,12 @@ fn decode_inline(
         && is_kv_inline_decode(kdt)
         // OPT-IN (default OFF): the inline block decode does not beat the
         // dequant→f16 prepass, so it stays behind `kv.inline_decode` for A/B runs.
-        && be_.cfg().kv.inline_decode
+        && env.kv_inline_decode
 }
 
 /// The coopmat flash prefill's geometry and variant, KV formats aside.
 fn flash_gate(
-    be_: &VulkanBackend,
+    env: AttnRouteEnv<'_>,
     graph: &Graph,
     a: &AttnCall<'_>,
     kdt: infr_core::DType,
@@ -425,12 +466,12 @@ fn flash_gate(
     // `flash_row_gate` stay on `attn_partial` (measured faster there on 8B pp2@32k and
     // 30B pp8@16k). Planned here so `partials` sizes `flash_po`/`pm`/`pl` for the
     // resolved split count whenever the fold runs.
-    let max_shared = be_.max_shared_memory_bytes();
-    let flash_fold = if crate::recorder::flash_warp_on(be_.tuning()) {
+    let max_shared = env.max_shared;
+    let flash_fold = if crate::recorder::flash_warp_on(env.tuning) {
         crate::recorder::flash_fold_plan(
-            be_.tuning(),
+            env.tuning,
             max_shared,
-            be_.caps().compute_units,
+            env.caps.compute_units,
             rows,
             nh,
             nkv,
@@ -439,7 +480,7 @@ fn flash_gate(
     } else {
         None
     };
-    let flash_row_gate = flash_prefill_admits(rows, nkv, kv_len, graph.mtp_verify, be_.tuning());
+    let flash_row_gate = flash_prefill_admits(rows, nkv, kv_len, graph.mtp_verify, env.tuning);
     let flash_geom = flash_row_gate
             && hd == 128
             // The flash kernels read K in BN=64 column tiles, so the last tile over-reads up
@@ -453,7 +494,7 @@ fn flash_gate(
             // split-K path instead of over-reading past the allocation.
             && flash_read_rows <= att_cap_rows
             && matches!(mask, AttnMask::Causal)
-            && be_.caps().f16_coopmat()
+            && env.caps.f16_coopmat()
             && flash_shared_admits(max_shared)
             && matches!(graph.tensors[q.0 as usize].kind, TensorKind::Internal)
             && matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal);
@@ -466,19 +507,19 @@ fn flash_gate(
     } else {
         *scale
     };
-    let flash_deq_fmt = flash_dequant_fmt(be_.tuning(), flash_geom, max_shared, kdt, vdt);
+    let flash_deq_fmt = flash_dequant_fmt(env.tuning, flash_geom, max_shared, kdt, vdt);
     // Coopmat prefill shmem-staging mode (Levers 2 & 5). Dequant wins over the pure-f16
     // stage; both need the flash geometry and a device that fits the staged 32-row tile
     // (33,152 B). `attn_flash.stage` stages the f16 KV (cache, or the prepass f16 scratch
     // on a quant model) into shmem — the reuse experiment.
-    let flash_stage = flash_stage_mode(be_.tuning(), flash_geom, max_shared, flash_deq_fmt);
+    let flash_stage = flash_stage_mode(env.tuning, flash_geom, max_shared, flash_deq_fmt);
     // #74 slice 4 resurrection (`attn_flash.kv_bda`, opt-in,
     // default OFF): read the KV cache in the coopmat flash prefill by 64-bit device
     // address instead of bound SSBOs.
     // Only meaningful on the Off (f16) path — the Stage/Dequant builds have no BDA arm — so
     // gate it there. On RADV/RDNA3 this REGRESSES prefill (~0.8x, no saddr from a
     // buffer_reference coopmat base), so it stays off by default; kept for other silicon.
-    let kv_coopmat_bda = flash_kv_bda(be_.tuning(), flash_stage);
+    let kv_coopmat_bda = flash_kv_bda(env.tuning, flash_stage);
     FlashGate {
         geom: flash_geom,
         deq_fmt: flash_deq_fmt,
@@ -525,7 +566,7 @@ fn kv_sides(
 }
 
 /// The split-K tier's key span, and whether the rows-batched build takes it.
-fn key_span(be_: &VulkanBackend, graph: &Graph, a: &AttnCall<'_>, sides: KvSides) -> KeySpan {
+fn key_span(env: AttnRouteEnv<'_>, graph: &Graph, a: &AttnCall<'_>, sides: KvSides) -> KeySpan {
     let AttnCall {
         rows,
         kv_len,
@@ -553,7 +594,7 @@ fn key_span(be_: &VulkanBackend, graph: &Graph, a: &AttnCall<'_>, sides: KvSides
         canvas_lo.is_some(),
         k_q8_eff || v_q8_eff,
         graph.mtp_verify,
-        be_.tuning(),
+        env.tuning,
     );
     // The span the split-K tier reads (window-bounded; see the comment in `split_chunk`, which
     // sizes it).
@@ -577,7 +618,7 @@ fn key_span(be_: &VulkanBackend, graph: &Graph, a: &AttnCall<'_>, sides: KvSides
 
 /// The non-FA coopmat prefill's gate and, for a shape that passes it, its route.
 fn nonfa_gate(
-    be_: &VulkanBackend,
+    env: AttnRouteEnv<'_>,
     graph: &Graph,
     a: &AttnCall<'_>,
     flash_ok: bool,
@@ -626,7 +667,7 @@ fn nonfa_gate(
             && hd % 64 == 0
             && hd <= 512
             && !(k_q8_eff || v_q8_eff)
-            && be_.caps().f16_coopmat()
+            && env.caps.f16_coopmat()
             && matches!(graph.tensors[q.0 as usize].kind, TensorKind::Internal)
             && matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal);
     // Its score tile grows with the depth and is bound whole: past one binding's
@@ -646,7 +687,7 @@ fn nonfa_gate(
 
 /// The static split-K tier's chunk, bounded in count.
 fn split_chunk(
-    be_: &VulkanBackend,
+    env: AttnRouteEnv<'_>,
     graph: &Graph,
     a: &AttnCall<'_>,
     keys: &KeySpan,
@@ -722,7 +763,7 @@ fn split_chunk(
     // pos/window push constants (no layout change); the rows-batched mrows kernel and
     // Canvas don't, so they keep the full-range grid (base 0).
     let chunk = if canvas_lo.is_some() && kv_len >= 2 {
-        canvas_chunk(kv_len, be_.tuning().canvas_chunks)
+        canvas_chunk(kv_len, env.tuning.canvas_chunks)
     } else if batched_attn {
         ATTN_MROWS_CHUNK
     } else if split_k_fixed_chunk(rows, ring_past, cap_short, nonfa_too_big) {
@@ -744,7 +785,7 @@ fn split_chunk(
         // `attn_split.decode_min_chunk`. The verify rows share it because a chunk
         // boundary moves the result's last bits, and a verify row has to score its
         // position as the decode step would.
-        crate::attn_chunk::static_chunk(span, be_.tuning().attn_decode_min_chunk)
+        crate::attn_chunk::static_chunk(span, env.tuning.attn_decode_min_chunk)
     } else {
         infr_core::tier::adaptive_chunk(span, &ATTN_SPLIT)
     };

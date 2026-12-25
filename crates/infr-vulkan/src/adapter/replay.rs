@@ -153,15 +153,19 @@ fn stage_for_replay(be_: &VulkanBackend, wids: &[usize]) -> Result<()> {
 pub(super) fn unfuse_streamed_adds(
     plan: &mut infr_core::fusion::FusionPlan,
     graph: &Graph,
-    scratch: &[Option<Box<dyn Buffer>>],
     bindings: &Bindings,
     streamed: impl Fn(usize) -> bool,
 ) -> Result<()> {
     let mut unfuse: Vec<usize> = Vec::new();
     for &idx in plan.linear_add.keys() {
         if let Op::Linear { weight, .. } = &graph.ops[idx] {
+            if matches!(graph.tensors[weight.0 as usize].kind, TensorKind::Internal) {
+                continue;
+            }
             // No aliases: only a dense block streams, and an alias replaces a MoE expert bank.
-            let w = resolve(scratch, bindings, None, *weight)?;
+            let w = bindings
+                .get(*weight)
+                .ok_or_else(|| be(format!("vulkan adapter: unbound tensor {}", weight.0)))?;
             if streamed(crate::pager::buffer_identity(w)) {
                 unfuse.push(idx);
             }
@@ -320,9 +324,7 @@ fn record_decode_replay(
     // below checks each Linear against it without locking again.
     let streamed = recorded_streamed_weights(be_, graph, bindings, slots.as_ref());
     let mut plan = infr_core::fusion::plan_fusions(graph, &fusion_cfg(be_));
-    unfuse_streamed_adds(&mut plan, graph, &scratch, bindings, |wid| {
-        streamed.contains(&wid)
-    })?;
+    unfuse_streamed_adds(&mut plan, graph, bindings, |wid| streamed.contains(&wid))?;
     let fused_kv_write = plan.kv_write;
     let fused_add = plan.linear_add;
     let mut skip_op = plan.skip;
@@ -344,7 +346,7 @@ fn record_decode_replay(
 
     let mut transient: Vec<Box<dyn Buffer>> = Vec::new();
     let mut dyn_args: Vec<DynAttnCtx> = Vec::new();
-    let mut pool: ScratchPool = HashMap::new();
+    let mut pool = ScratchPool::unplanned();
     // Watchdog splitter (mirrors `execute_static`): the GPU hang watchdog is armed per SUBMIT, so
     // recording the whole decode into ONE command buffer makes it one indivisible watchdog job —
     // fine on a discrete GPU (tens of ms) and fatal on a slow integrated one, where a big-model
@@ -379,7 +381,7 @@ fn record_decode_replay(
             rec.params_advance(params.as_ref());
         }
         let mode = RopeMode::Dynamic(params.as_ref());
-        let mut mmv_memo: Option<(TensorId, usize, usize, &'static str)> = None;
+        let mut mmv_memo: Option<MmvMemo> = None;
         for (op_idx, op) in graph.ops.iter().enumerate() {
             if skip_op.contains(&op_idx) {
                 continue;
@@ -467,7 +469,7 @@ fn record_decode_replay(
         for c in dyn_args.drain(..) {
             transient.extend([c.args, c.pm, c.pl, c.pacc]);
         }
-        transient.extend(pool.into_values());
+        pool.drain_into(&mut transient);
         Ok(if self_advancing {
             log_sampled_ids(be_, graph, &rec, params.as_ref(), |id| {
                 resolve(&scratch, bindings, aliases, id)

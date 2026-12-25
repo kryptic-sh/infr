@@ -96,20 +96,20 @@ pub(in crate::adapter) fn hadamard(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
         && graph.desc(*dst).dtype == infr_core::DType::F32
         && norm_rope::next_linear_uses_decode_q8(be_, graph, fused_add, op_idx, *dst, n_n);
     if fuse_q8 {
-        let Q8Act { qa, dact, sact } = alloc_q8_pooled(pool, be_, 1, n_n, Q8_TAGS_DECODE)?;
+        let q8 = alloc_q8_pooled(pool, be_, 1, n_n, Q8_TAGS_DECODE)?;
         rec.hadamard_q8(
             r(*x)?,
             r(*signs)?,
             r(*dst)?,
-            pool[&qa].as_ref(),
-            pool[&dact].as_ref(),
-            pool[&sact].as_ref(),
+            pool[&q8.qa].as_ref(),
+            pool[&q8.dact].as_ref(),
+            pool[&q8.sact].as_ref(),
             rows_n,
             n_n,
             block_n,
             *inverse,
         )?;
-        *mmv_memo = Some((*dst, 1, n_n, "mmv"));
+        *mmv_memo = Some(MmvMemo::q8(*dst, 1, n_n, "mmv", &q8));
         return Ok(());
     }
     rec.hadamard(r(*x)?, r(*signs)?, r(*dst)?, rows_n, n_n, block_n, *inverse)?;

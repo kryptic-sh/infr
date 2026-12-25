@@ -17,7 +17,7 @@ pub(super) fn nc_prefill_gemm(
     kind: NcGemm,
     pool: &mut ScratchPool,
     transient: &mut Vec<Box<dyn Buffer>>,
-    mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
+    mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<()> {
     let LinearCall {
         be_,
@@ -99,7 +99,8 @@ pub(super) fn nc_prefill_gemm(
                 // the int8 coopmat arm's (`"mmq"`) only when m happens to be a multiple of 64.
                 // The two-code quantizer rounds its first code differently, so it has a tag too.
                 let tag = if lo { "mmq_nc_lo" } else { "mmq_nc" };
-                if memo_prev != Some((*x, m, in_f, tag)) {
+                let memo_cur = MmvMemo::mmq(*x, m, in_f, tag, qa, dact, sact, lo_bufs);
+                if !MmvMemo::can_reuse(memo_prev, memo_cur) {
                     match &lo_bufs {
                         Some((qlo, slo)) => rec.quant_q8_lo(
                             xb,
@@ -121,7 +122,7 @@ pub(super) fn nc_prefill_gemm(
                         ),
                     }
                 }
-                *mmv_memo = Some((*x, m, in_f, tag));
+                *mmv_memo = Some(memo_cur);
                 let (q, d, s) = (
                     pool[&qa].as_ref(),
                     pool[&dact].as_ref(),

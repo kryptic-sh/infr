@@ -1,7 +1,7 @@
 # 46 — One planned arena for a pass's working buffers
 
 **Status:** **GO** (owner authorized proceeding on our recommendation
-2026-12-25). S0, S1, and S2 are done; S3 is next.
+2026-12-25). S0, S1, S2, and S3 are done; S4 is next.
 
 ## Why
 
@@ -93,7 +93,14 @@ and keeps its own buffers until handled explicitly:
   ranges (`vkb`, `vkb_off`, `vkb_bytes`), explicit zero-fill for
   `needs_zero_fill` slots, `maxStorageBufferRange` fallback, and GPU
   bit-identity + debug NaN junk-fill + planted-overlap verification.
-- **S3 — op-internal scratch** in the same arena.
+- **S3 — op-internal scratch (done)** in the same arena, behind
+  `memory.act_arena` (default `false`): `ScratchPool` serves pre-planned
+  `ActSub` views keyed by `(op_idx, tag, aligned_bytes)` with automatic fallback
+  (and staging scratch kept in `fallback`), `adapter/arena_scratch.rs` predicts
+  op-internal scratch and `mmv_memo` chains across `AddBias`,
+  `alloc_arena_scratch` falls back to `Internal`-only on `maxStorageBufferRange`
+  overflow, and CPU + Vulkan GPU tests verify bit-identity, arena hits,
+  fallback, and planted scratch overlap + NaN junk-fill.
 - **S4 — the reserve:** lower `dense_act_reserve_at` to the planned size, so the
   expert cache grows, with nothing refused at 32k.
 - **S5 — defaults:** on where it wins; the recycler is removed once nothing

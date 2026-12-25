@@ -50,7 +50,7 @@ pub(in crate::adapter) fn quant_linear(
     call: QuantCall<'_, '_>,
     pool: &mut ScratchPool,
     transient: &mut Vec<Box<dyn Buffer>>,
-    mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
+    mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<()> {
     let QuantCall {
         be_,
@@ -226,7 +226,7 @@ pub(in crate::adapter) fn quant_linear(
 fn kq_gemv_route(
     c: QuantCall<'_, '_>,
     pool: &mut ScratchPool,
-    mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
+    mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<bool> {
     let QuantCall {
         be_,
@@ -260,7 +260,7 @@ fn kq_gemv_route(
                     (Q8_TAGS_VERIFY, "mmvr")
                 };
                 // Same x already quantized by the Linear before it? Reuse it (`mmv_memo`).
-                let q8 = quant_q8_pooled(
+                let (q8, _) = quant_q8_pooled(
                     rec,
                     pool,
                     be_,
@@ -268,9 +268,9 @@ fn kq_gemv_route(
                     m,
                     in_f,
                     tags,
-                    memo_prev == Some((*x, m, in_f, memo_tag)),
+                    Some((memo_prev, *x, memo_tag)),
                 )?;
-                *mmv_memo = Some((*x, m, in_f, memo_tag));
+                *mmv_memo = Some(MmvMemo::q8(*x, m, in_f, memo_tag, &q8));
                 if decode {
                     rec.linear_exp_kq_warp_i8_at(
                         dt,
@@ -318,7 +318,7 @@ fn kq_gemv_route(
 fn q2_warp_route(
     c: QuantCall<'_, '_>,
     pool: &mut ScratchPool,
-    mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
+    mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<bool> {
     let QuantCall {
         be_,
@@ -338,7 +338,7 @@ fn q2_warp_route(
     } = c;
     match q2_warp_gemv(be_, graph, dt, m, in_f, out_f, w_off) {
         Some(Q2Warp::Decode(mode)) => {
-            let Q8Act { qa, dact, .. } = quant_q8_pooled(
+            let (q8, _) = quant_q8_pooled(
                 rec,
                 pool,
                 be_,
@@ -346,15 +346,15 @@ fn q2_warp_route(
                 1,
                 in_f,
                 Q8_TAGS_DECODE,
-                memo_prev == Some((*x, 1, in_f, "mmv")),
+                Some((memo_prev, *x, "mmv")),
             )?;
-            *mmv_memo = Some((*x, 1, in_f, "mmv"));
+            *mmv_memo = Some(MmvMemo::q8(*x, 1, in_f, "mmv", &q8));
             rec.linear_mmv_q2_warp_mode_at(
                 dt,
                 w.addr,
                 w_off,
-                pool[&qa].as_ref(),
-                pool[&dact].as_ref(),
+                pool[&q8.qa].as_ref(),
+                pool[&q8.dact].as_ref(),
                 None,
                 y,
                 in_f,
@@ -364,7 +364,7 @@ fn q2_warp_route(
             return Ok(true);
         }
         Some(Q2Warp::Verify(mode)) => {
-            let Q8Act { qa, dact, .. } = quant_q8_pooled(
+            let (q8, _) = quant_q8_pooled(
                 rec,
                 pool,
                 be_,
@@ -372,15 +372,15 @@ fn q2_warp_route(
                 m,
                 in_f,
                 Q8_TAGS_VERIFY,
-                memo_prev == Some((*x, m, in_f, "mmvr")),
+                Some((memo_prev, *x, "mmvr")),
             )?;
-            *mmv_memo = Some((*x, m, in_f, "mmvr"));
+            *mmv_memo = Some(MmvMemo::q8(*x, m, in_f, "mmvr", &q8));
             rec.linear_mmv_q2_warp_mrow_mode_at(
                 dt,
                 w.addr,
                 w_off,
-                pool[&qa].as_ref(),
-                pool[&dact].as_ref(),
+                pool[&q8.qa].as_ref(),
+                pool[&q8.dact].as_ref(),
                 y,
                 m,
                 in_f,
@@ -400,7 +400,7 @@ fn mrow_route(
     c: QuantCall<'_, '_>,
     mrow_tier: NcTier<'_>,
     pool: &mut ScratchPool,
-    mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
+    mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<bool> {
     let QuantCall {
         be_,
@@ -444,17 +444,24 @@ fn mrow_route(
             // Same x already quantized by the immediately-preceding Linear(s)? Reuse it
             // (see `mmv_memo`'s doc — the take()/restore protocol guarantees nothing
             // rewrote x or the pooled qa in between).
-            let reuse = memo_prev == Some((*x, m, in_f, "mmvr"));
-            let Q8Act { qa, dact, sact } =
-                quant_q8_pooled(rec, pool, be_, xb, m, in_f, Q8_TAGS_VERIFY, reuse)?;
-            *mmv_memo = Some((*x, m, in_f, "mmvr"));
+            let (q8, _) = quant_q8_pooled(
+                rec,
+                pool,
+                be_,
+                xb,
+                m,
+                in_f,
+                Q8_TAGS_VERIFY,
+                Some((memo_prev, *x, "mmvr")),
+            )?;
+            *mmv_memo = Some(MmvMemo::q8(*x, m, in_f, "mmvr", &q8));
             rec.linear_mmv_mrow_at(
                 dt,
                 w.addr,
                 w_off,
-                pool[&qa].as_ref(),
-                pool[&dact].as_ref(),
-                pool[&sact].as_ref(),
+                pool[&q8.qa].as_ref(),
+                pool[&q8.dact].as_ref(),
+                pool[&q8.sact].as_ref(),
                 None,
                 y,
                 m,
@@ -470,7 +477,7 @@ fn mrow_route(
     // prepass over the rows in chunks (`untiled_int8_chunk`), not the per-row f32 GEMV, so a phase
     // without a cooperative matrix tier does not mix data types.
     if let Some(chunk) = untiled_int8_chunk(mrow_tier, graph, dt, m, in_f, out_f) {
-        let Q8Act { qa, dact, sact } = quant_q8_pooled(
+        let (q8, _) = quant_q8_pooled(
             rec,
             pool,
             be_,
@@ -478,16 +485,16 @@ fn mrow_route(
             m,
             in_f,
             Q8_TAGS_VERIFY,
-            memo_prev == Some((*x, m, in_f, "mmvr")),
+            Some((memo_prev, *x, "mmvr")),
         )?;
-        *mmv_memo = Some((*x, m, in_f, "mmvr"));
+        *mmv_memo = Some(MmvMemo::q8(*x, m, in_f, "mmvr", &q8));
         rec.linear_mmv_mrow_chunked_at(
             dt,
             w.addr,
             w_off,
-            pool[&qa].as_ref(),
-            pool[&dact].as_ref(),
-            pool[&sact].as_ref(),
+            pool[&q8.qa].as_ref(),
+            pool[&q8.dact].as_ref(),
+            pool[&q8.sact].as_ref(),
             y,
             m,
             chunk,
@@ -499,13 +506,15 @@ fn mrow_route(
     Ok(false)
 }
 
-/// Whether an `Op::Linear` at decode (`m == 1`) with weight dtype `dt` (resident or fused-add
-/// when `is_fused_add` is true) consumes the `Q8_TAGS_DECODE` (`"mmv"`) int8 activation memo
-/// (`mmv_memo`). Shared with `lower::norm_rope` and `lower::gated_act` so fused Q8 producers run
-/// only when the immediately-following `Linear` will reuse the quantized activations instead of
-/// running a float/F16/EXL3/fused-quant path.
-pub(in crate::adapter) fn decode_linear_uses_q8_memo(
-    be_: &VulkanBackend,
+/// Pure version of [`decode_linear_uses_q8_memo`] taking explicit capabilities, config, and tuning.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "device/config/tuning inputs plus the op's shape and fusion flag"
+)]
+pub(in crate::adapter) fn decode_linear_uses_q8_memo_for(
+    caps: &infr_core::backend::Capabilities,
+    vk: &infr_core::config::VulkanCfg,
+    tuning: &crate::tuning::Tuning,
     graph: &Graph,
     dt: infr_core::DType,
     in_f: usize,
@@ -522,48 +531,101 @@ pub(in crate::adapter) fn decode_linear_uses_q8_memo(
     {
         return false;
     }
-    if let Some((mode, act)) = kq_warp_gemv(be_, graph, dt, 1, in_f, out_f, w_off) {
+    let breaches = crate::recorder::bda_weight_breaches(dt, in_f, out_f, vk);
+    let moe_float = tuning.mmv_mw_moe_float && graph.has_routed_experts();
+    let act = kq_warp_act_for(caps, vk, tuning, dt, moe_float);
+    if let Some(mode) = kq_warp_choice(
+        tuning.gemv_kq_warp,
+        tuning.gemv_kq_warp_rows,
+        act,
+        dt,
+        1,
+        in_f,
+        w_off,
+        graph.mtp_verify,
+        breaches,
+    ) {
         return mode == KqFma::Decode && act == crate::kernels::KqWarpAct::ExpInt8;
     }
-    if kq_fma_gemv(be_, graph, dt, 1, in_f, out_f, w_off).is_some() {
+    if kq_fma_choice(
+        tuning.gemv_kq_fma,
+        dt,
+        1,
+        in_f,
+        w_off,
+        graph.mtp_verify,
+        breaches,
+    )
+    .is_some()
+    {
         return false;
     }
     if matches!(
-        q2_warp_gemv(be_, graph, dt, 1, in_f, out_f, w_off),
+        q2_warp_choice(
+            caps,
+            vk,
+            tuning,
+            dt,
+            1,
+            in_f,
+            out_f,
+            w_off,
+            graph.mtp_verify,
+            moe_float,
+            breaches,
+        ),
         Some(Q2Warp::Decode(_))
     ) {
         return true;
     }
-    let mw = (is_fused_add
-        || !crate::recorder::bda_weight_breaches(dt, in_f, out_f, &be_.cfg().kernels.vulkan))
-        && !moe_decode_float(be_, graph)
-        && mmv_mw_choice(
-            be_.caps(),
-            &be_.cfg().kernels.vulkan,
-            be_.tuning(),
-            dt,
-            in_f,
-            out_f,
-            is_fused_add,
-        );
+    let mw = (is_fused_add || !breaches)
+        && !moe_float
+        && mmv_mw_choice(caps, vk, tuning, dt, in_f, out_f, is_fused_add);
     if mw {
-        return !(be_.tuning().mmv_mw_fuse_quant
+        return !(tuning.mmv_mw_fuse_quant
             && crate::recorder::mmv_mrow_fuseq_variant(
-                &be_.cfg().kernels.vulkan,
+                vk,
                 dt,
                 in_f,
                 is_fused_add,
-                crate::recorder::MmvO4::of(be_.tuning()),
+                crate::recorder::MmvO4::of(tuning),
             )
             .is_some());
     }
     is_fused_add
-        && mmv_decode_enabled(&be_.cfg().kernels.vulkan)
-        && be_.tuning().mmv_decode_enabled
-        && be_.caps().i8_dot
+        && mmv_decode_enabled(vk)
+        && tuning.mmv_decode_enabled
+        && caps.i8_dot
         && in_f.is_multiple_of(32)
         && in_f * out_f >= MMV_MIN_ELEMS
         && crate::kernels::native_mmv_kernel_name(dt, true).is_some()
+}
+
+/// Whether an `Op::Linear` at decode (`m == 1`) with weight dtype `dt` (resident or fused-add
+/// when `is_fused_add` is true) consumes the `Q8_TAGS_DECODE` (`"mmv"`) int8 activation memo
+/// (`mmv_memo`). Shared with `lower::norm_rope` and `lower::gated_act` so fused Q8 producers run
+/// only when the immediately-following `Linear` will reuse the quantized activations instead of
+/// running a float/F16/EXL3/fused-quant path.
+pub(in crate::adapter) fn decode_linear_uses_q8_memo(
+    be_: &VulkanBackend,
+    graph: &Graph,
+    dt: infr_core::DType,
+    in_f: usize,
+    out_f: usize,
+    w_off: usize,
+    is_fused_add: bool,
+) -> bool {
+    decode_linear_uses_q8_memo_for(
+        be_.caps(),
+        &be_.cfg().kernels.vulkan,
+        be_.tuning(),
+        graph,
+        dt,
+        in_f,
+        out_f,
+        w_off,
+        is_fused_add,
+    )
 }
 
 /// The GEMV of a `Linear` no other route took: the int8 decode tiers of one row, else the
@@ -571,7 +633,7 @@ pub(in crate::adapter) fn decode_linear_uses_q8_memo(
 fn per_row_gemv(
     c: QuantCall<'_, '_>,
     pool: &mut ScratchPool,
-    mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
+    mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<()> {
     let QuantCall {
         be_,
@@ -626,7 +688,7 @@ fn per_row_gemv(
             rec.linear_mmv_mrow_fuseq_at(dt, w.addr, w_off, xb, None, y, 1, in_f, out_f);
             return Ok(());
         }
-        let Q8Act { qa, dact, sact } = quant_q8_pooled(
+        let (q8, _) = quant_q8_pooled(
             rec,
             pool,
             be_,
@@ -634,18 +696,18 @@ fn per_row_gemv(
             1,
             in_f,
             Q8_TAGS_DECODE,
-            memo_prev == Some((*x, 1, in_f, "mmv")),
+            Some((memo_prev, *x, "mmv")),
         )?;
-        *mmv_memo = Some((*x, 1, in_f, "mmv"));
+        *mmv_memo = Some(MmvMemo::q8(*x, 1, in_f, "mmv", &q8));
         // Same kernel/reduction as the m>=3 verify tier, dispatched at rows=1 — see the
         // fused-add branch above and `mmv_mw_choice`'s doc.
         rec.linear_mmv_mrow_at(
             dt,
             w.addr,
             w_off,
-            pool[&qa].as_ref(),
-            pool[&dact].as_ref(),
-            pool[&sact].as_ref(),
+            pool[&q8.qa].as_ref(),
+            pool[&q8.dact].as_ref(),
+            pool[&q8.sact].as_ref(),
             None,
             y,
             1,
@@ -666,8 +728,8 @@ fn per_row_gemv(
             // default caps only lm_head/embed do, a lowered cap can make any dense weight breach.
             && !crate::recorder::bda_weight_breaches(dt, in_f, out_f, &be_.cfg().kernels.vulkan)
     {
-        let Q8Act { qa, dact, sact } =
-            quant_q8_pooled(rec, pool, be_, xb, 1, in_f, Q8_TAGS_DECODE, false)?;
+        let (Q8Act { qa, dact, sact }, _) =
+            quant_q8_pooled(rec, pool, be_, xb, 1, in_f, Q8_TAGS_DECODE, None)?;
         rec.linear_mmv_at(
             dt,
             w.addr,

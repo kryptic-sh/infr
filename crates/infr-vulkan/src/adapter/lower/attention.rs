@@ -7,7 +7,7 @@
 use super::*;
 
 mod record;
-mod route;
+pub(in crate::adapter) mod route;
 
 use record::Recording;
 
@@ -168,30 +168,30 @@ pub(in crate::adapter) fn write_kv(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
 
 /// One `Op::Attention`, unpacked: what the route choice and every recording read of it.
 #[derive(Clone, Copy)]
-struct AttnCall<'o> {
-    q: &'o TensorId,
-    k_cache: &'o TensorId,
-    v_cache: &'o TensorId,
-    dst: &'o TensorId,
-    rows: usize,
-    kv_len: usize,
-    nh: usize,
-    nkv: usize,
-    hd: usize,
-    pos: usize,
-    scale: &'o f32,
-    mask: &'o AttnMask,
+pub(in crate::adapter) struct AttnCall<'o> {
+    pub(in crate::adapter) q: &'o TensorId,
+    pub(in crate::adapter) k_cache: &'o TensorId,
+    pub(in crate::adapter) v_cache: &'o TensorId,
+    pub(in crate::adapter) dst: &'o TensorId,
+    pub(in crate::adapter) rows: usize,
+    pub(in crate::adapter) kv_len: usize,
+    pub(in crate::adapter) nh: usize,
+    pub(in crate::adapter) nkv: usize,
+    pub(in crate::adapter) hd: usize,
+    pub(in crate::adapter) pos: usize,
+    pub(in crate::adapter) scale: &'o f32,
+    pub(in crate::adapter) mask: &'o AttnMask,
     /// Whether the K side is a planar Q8_0 cache.
-    k_q8: bool,
+    pub(in crate::adapter) k_q8: bool,
     /// Whether the V side is a planar Q8_0 cache.
-    v_q8: bool,
+    pub(in crate::adapter) v_q8: bool,
     /// Total elements of the K cache: where a planar Q8 cache's scales region starts.
-    cap: usize,
+    pub(in crate::adapter) cap: usize,
     /// Rows the bound cache holds.
-    att_cap_rows: usize,
+    pub(in crate::adapter) att_cap_rows: usize,
     /// Whether the decode split-K combine should fuse `quant_q8` into the `Q8_TAGS_DECODE`
     /// (`"mmv"`) memo for the immediately following decode `Op::Linear`.
-    fuse_q8: bool,
+    pub(in crate::adapter) fuse_q8: bool,
 }
 
 /// Whether the op immediately following an attention op at `op_idx` is a decode `Op::Linear`

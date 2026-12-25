@@ -19,6 +19,7 @@ use std::sync::Mutex;
 
 use crate::recorder::RecordedCmd;
 
+mod arena_scratch;
 mod choose;
 mod eligibility;
 mod exec;
@@ -428,14 +429,140 @@ fn precision_begin(
     }
 }
 
-/// Per-execute transient-scratch pool: the SAME (tag, bytes) key across ops returns the SAME
-/// buffer. Layers are serialized by dataflow and the recorder's hazard tracking turns each
-/// rewrite into an ordinary WAR/WAW barrier, so per-tag reuse is safe — and it cuts the held
-/// transient VRAM from O(n_layer) to O(1) buffers per tag. Without it, a long prefill holds every
-/// layer's flash-attention partials at once and can take the device down.
-type ScratchPool = HashMap<(&'static str, usize), Box<dyn Buffer>>;
+/// Key indexing one buffer in [`ScratchPool`]: either a pre-planned sub-view inside the forward's
+/// activation arena or an on-demand fallback allocation keyed by `(tag, bytes)`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(in crate::adapter) enum ScratchKey {
+    Arena(usize),
+    Pool((&'static str, usize)),
+}
 
-/// Get-or-alloc the pool buffer for (tag, bytes); returns the map key so callers can hold several
+/// Per-execute transient-scratch pool: serves pre-planned sub-views from the activation arena
+/// when `(op_idx, tag, aligned_bytes)` was planned, and otherwise reuses on-demand allocations by
+/// `(tag, bytes)`. Layers are serialized by dataflow and the recorder's hazard tracking turns each
+/// rewrite into an ordinary WAR/WAW barrier, so per-tag reuse is safe — and it cuts the held
+/// transient VRAM from O(n_layer) to O(1) buffers per tag.
+pub(in crate::adapter) struct ScratchPool {
+    fallback: HashMap<(&'static str, usize), Box<dyn Buffer>>,
+    arena_slots: Vec<Box<dyn Buffer>>,
+    planned: HashMap<(usize, &'static str, usize), usize>,
+    current_op: usize,
+    #[cfg(test)]
+    arena_hits: usize,
+}
+
+impl ScratchPool {
+    /// Create a pool with no planned arena slots (every allocation goes to `fallback`).
+    pub(in crate::adapter) fn unplanned() -> Self {
+        Self {
+            fallback: HashMap::new(),
+            arena_slots: Vec::new(),
+            planned: HashMap::new(),
+            current_op: 0,
+            #[cfg(test)]
+            arena_hits: 0,
+        }
+    }
+
+    /// Create a pool backed by materialized arena sub-views and a `(op_idx, tag, aligned_bytes)`
+    /// lookup table into `arena_slots`.
+    pub(in crate::adapter) fn with_arena(
+        arena_slots: Vec<Box<dyn Buffer>>,
+        planned: HashMap<(usize, &'static str, usize), usize>,
+    ) -> Self {
+        Self {
+            fallback: HashMap::new(),
+            arena_slots,
+            planned,
+            current_op: 0,
+            #[cfg(test)]
+            arena_hits: 0,
+        }
+    }
+
+    /// Record which graph op index is currently being lowered so [`pooled`] can match planned
+    /// arena entries for this op.
+    pub(in crate::adapter) fn set_op(&mut self, op_idx: usize) {
+        self.current_op = op_idx;
+    }
+
+    /// Drain all owned buffers (both fallback allocations and arena sub-views) into `transient`
+    /// so they outlive submitted segments until fences complete.
+    pub(in crate::adapter) fn drain_into(self, transient: &mut Vec<Box<dyn Buffer>>) {
+        transient.extend(self.fallback.into_values());
+        transient.extend(self.arena_slots);
+    }
+
+    /// Allocate or reuse a buffer in `fallback` with an explicit `usage`, bypassing `planned`
+    /// (used for host-visible staging scratch that must stay outside the device-local arena).
+    pub(in crate::adapter) fn fallback_usage(
+        &mut self,
+        be_: &VulkanBackend,
+        tag: &'static str,
+        bytes: usize,
+        usage: BufferUsage,
+    ) -> Result<ScratchKey> {
+        let key = (tag, bytes.max(4));
+        if let std::collections::hash_map::Entry::Vacant(e) = self.fallback.entry(key) {
+            e.insert(be_.alloc_uninit(key.1, usage)?);
+        }
+        Ok(ScratchKey::Pool(key))
+    }
+
+    /// Core lookup/allocation shared by [`pooled`] and CPU unit tests.
+    pub(in crate::adapter) fn get_or_alloc_with<F>(
+        &mut self,
+        tag: &'static str,
+        bytes: usize,
+        alloc: F,
+    ) -> Result<ScratchKey>
+    where
+        F: FnOnce(usize) -> Result<Box<dyn Buffer>>,
+    {
+        let min_bytes = bytes.max(4);
+        let aligned = min_bytes.next_multiple_of(4);
+        if let Some(&slot_idx) = self.planned.get(&(self.current_op, tag, aligned)) {
+            #[cfg(test)]
+            {
+                self.arena_hits += 1;
+            }
+            return Ok(ScratchKey::Arena(slot_idx));
+        }
+        let key = (tag, min_bytes);
+        if let std::collections::hash_map::Entry::Vacant(e) = self.fallback.entry(key) {
+            e.insert(alloc(key.1)?);
+        }
+        Ok(ScratchKey::Pool(key))
+    }
+
+    #[cfg(test)]
+    pub(in crate::adapter) fn arena_slot(&self, idx: usize) -> Option<&dyn Buffer> {
+        self.arena_slots.get(idx).map(Box::as_ref)
+    }
+
+    #[cfg(test)]
+    pub(in crate::adapter) fn arena_hits(&self) -> usize {
+        self.arena_hits
+    }
+
+    #[cfg(test)]
+    pub(in crate::adapter) fn fallback_len(&self) -> usize {
+        self.fallback.len()
+    }
+}
+
+impl std::ops::Index<&ScratchKey> for ScratchPool {
+    type Output = Box<dyn Buffer>;
+
+    fn index(&self, key: &ScratchKey) -> &Self::Output {
+        match key {
+            ScratchKey::Arena(slot) => &self.arena_slots[*slot],
+            ScratchKey::Pool(k) => &self.fallback[k],
+        }
+    }
+}
+
+/// Get-or-alloc the pool buffer for `(tag, bytes)`; returns the key so callers can hold several
 /// pool buffers at once via immutable indexing (`pool[&k].as_ref()`).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn pooled(
@@ -443,13 +570,11 @@ fn pooled(
     be_: &VulkanBackend,
     tag: &'static str,
     bytes: usize,
-) -> Result<(&'static str, usize)> {
-    let key = (tag, bytes.max(4));
-    if let std::collections::hash_map::Entry::Vacant(e) = pool.entry(key) {
-        // alloc_uninit: every pooled buffer is fully written before read within each op.
-        e.insert(be_.alloc_uninit(key.1, BufferUsage::Activations)?);
-    }
-    Ok(key)
+) -> Result<ScratchKey> {
+    // alloc_uninit: every pooled buffer is fully written before read within each op.
+    pool.get_or_alloc_with(tag, bytes, |n| {
+        be_.alloc_uninit(n, BufferUsage::Activations)
+    })
 }
 
 /// Per-execute Dynamic-attention shared state: ONE attn_live prologue + ONE pm/pl/pacc split
@@ -519,6 +644,81 @@ enum RopeMode<'a> {
     Dynamic(&'a dyn Buffer),
 }
 
+/// Quantized-activation memo: records which activation tensor and shape `(tid, m, in_f, tag)` was
+/// quantized AND the exact [`ScratchKey`]s (`qa`, `dact`, `sact`, plus optional `lo = (qlo, slo)`)
+/// that hold those quantized buffers.
+///
+/// Checking both the activation identity and every resolved [`ScratchKey`] guarantees a consumer
+/// reuses quantized activations only when it resolves the exact same backing buffers the producer
+/// wrote (same `Arena(slot)` interval or same persistent `Pool(k)` fallback). Any divergence
+/// between producer and consumer forces re-quantization instead of reading uninitialized memory.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::adapter) struct MmvMemo {
+    pub(in crate::adapter) tid: TensorId,
+    pub(in crate::adapter) m: usize,
+    pub(in crate::adapter) in_f: usize,
+    pub(in crate::adapter) tag: &'static str,
+    pub(in crate::adapter) qa: ScratchKey,
+    pub(in crate::adapter) dact: ScratchKey,
+    pub(in crate::adapter) sact: ScratchKey,
+    pub(in crate::adapter) lo: Option<(ScratchKey, ScratchKey)>,
+}
+
+impl MmvMemo {
+    /// Construct a memo for a standard 3-buffer [`Q8Act`] (`qa`, `dact`, `sact`).
+    pub(in crate::adapter) fn q8(
+        tid: TensorId,
+        m: usize,
+        in_f: usize,
+        tag: &'static str,
+        act: &Q8Act,
+    ) -> Self {
+        Self {
+            tid,
+            m,
+            in_f,
+            tag,
+            qa: act.qa,
+            dact: act.dact,
+            sact: act.sact,
+            lo: None,
+        }
+    }
+
+    /// Construct a memo for `nc_gemm`'s plain or two-code `mmq` buffers.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "activation identity plus its 3-to-5 resolved scratch keys"
+    )]
+    pub(in crate::adapter) fn mmq(
+        tid: TensorId,
+        m: usize,
+        in_f: usize,
+        tag: &'static str,
+        qa: ScratchKey,
+        dact: ScratchKey,
+        sact: ScratchKey,
+        lo: Option<(ScratchKey, ScratchKey)>,
+    ) -> Self {
+        Self {
+            tid,
+            m,
+            in_f,
+            tag,
+            qa,
+            dact,
+            sact,
+            lo,
+        }
+    }
+
+    /// Whether `prev` matches `current` in both activation identity and every resolved
+    /// [`ScratchKey`].
+    pub(in crate::adapter) fn can_reuse(prev: Option<Self>, current: Self) -> bool {
+        prev == Some(current)
+    }
+}
+
 /// What one `lower_op` call works on besides the op itself: the arms share it.
 struct LowerCtx<'a, 'r> {
     be_: &'a VulkanBackend,
@@ -554,7 +754,7 @@ struct LowerCtx<'a, 'r> {
     /// other op in between (which may rewrite `x` — e.g. next layer's RmsNorm into the same
     /// scratch id) invalidates the memo by construction, and the pool tag keeps one branch from
     /// trusting the other's scratch.
-    mmv_memo: &'a mut Option<(TensorId, usize, usize, &'static str)>,
+    mmv_memo: &'a mut Option<MmvMemo>,
     /// Dense layer streaming (see `pager::DensePagerSession`): `Some(arena_addr)` when this op is
     /// an `Op::Linear` whose weight is a streamed block — `arena_addr` is the resident slot's arena
     /// base BYTE address. The pool arena is a `bufferDeviceAddress` buffer read purely by 64-bit
@@ -604,7 +804,7 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     // Taken before any arm runs; see `LowerCtx::mmv_memo`.
     let memo_prev = cx.mmv_memo.take();
     if let Some(memo) = memo_prev
-        && preserves_mmv_memo(op, memo.0)
+        && preserves_mmv_memo(op, memo.tid)
     {
         *cx.mmv_memo = Some(memo);
     }

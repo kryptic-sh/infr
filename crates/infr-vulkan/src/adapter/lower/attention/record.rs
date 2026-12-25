@@ -19,8 +19,8 @@ pub(super) struct Recording<'a, 'r, 'o, R> {
 
 /// The pool keys of the f16 scratches the prepass filled; `None` for a side read from its cache.
 pub(super) struct PrepassKeys {
-    kc_key: Option<(&'static str, usize)>,
-    vc_key: Option<(&'static str, usize)>,
+    kc_key: Option<ScratchKey>,
+    vc_key: Option<ScratchKey>,
 }
 
 impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
@@ -194,7 +194,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         live_kv_len: usize,
         dyn_args: &mut Vec<DynAttnCtx>,
         pool: &mut ScratchPool,
-        mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
+        mmv_memo: &mut Option<MmvMemo>,
     ) -> Result<()> {
         if route.split {
             self.replay_split(route, params, live_kv_len, dyn_args, pool, mmv_memo)
@@ -211,7 +211,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         live_kv_len: usize,
         dyn_args: &mut Vec<DynAttnCtx>,
         pool: &mut ScratchPool,
-        mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
+        mmv_memo: &mut Option<MmvMemo>,
     ) -> Result<()> {
         let Recording { be_, rec, r, .. } = *self;
         let AttnCall {
@@ -296,10 +296,10 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         // `ctx`'s buffers outlive the submissions: the replay keeps them with its recording, a
         // static forward until its segments are waited for.
         if fuse_q8 {
-            let Q8Act { qa, dact, sact } = alloc_q8_pooled(pool, be_, 1, nh * hd, Q8_TAGS_DECODE)?;
-            let qa_b = pool[&qa].as_ref();
-            let dact_b = pool[&dact].as_ref();
-            let sact_b = pool[&sact].as_ref();
+            let q8 = alloc_q8_pooled(pool, be_, 1, nh * hd, Q8_TAGS_DECODE)?;
+            let qa_b = pool[&q8.qa].as_ref();
+            let dact_b = pool[&q8.dact].as_ref();
+            let sact_b = pool[&q8.sact].as_ref();
             match kv_addrs {
                 Some((ka, va)) =>
                 // SAFETY: as above the `if`.
@@ -360,7 +360,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
                     )
                 },
             }
-            *mmv_memo = Some((*dst, 1, nh * hd, "mmv"));
+            *mmv_memo = Some(MmvMemo::q8(*dst, 1, nh * hd, "mmv", &q8));
         } else {
             match kv_addrs {
                 Some((ka, va)) =>
@@ -558,7 +558,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         pool: &mut ScratchPool,
         route: &StaticRoute,
         keys: &PrepassKeys,
-        mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
+        mmv_memo: &mut Option<MmvMemo>,
     ) -> Result<()> {
         let AttnCall {
             rows,
@@ -787,7 +787,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         route: &StaticRoute,
         split: &SplitTier,
         keys: &PrepassKeys,
-        mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
+        mmv_memo: &mut Option<MmvMemo>,
     ) -> Result<()> {
         let Recording { be_, rec, r, .. } = *self;
         let AttnCall {
@@ -858,10 +858,10 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         // address → the `(Some, Some)` arm). `decode_inline` ⟹ `split_ok` here, so this
         // is the arm that fires. None for f16/Q8/prefill.
         let kv_ml = if decode_inline { Some(kdt) } else { None };
-        if let Some(Q8Act { qa, dact, sact }) = q8_keys {
-            let qa_b = pool[&qa].as_ref();
-            let dact_b = pool[&dact].as_ref();
-            let sact_b = pool[&sact].as_ref();
+        if let Some(q8) = q8_keys {
+            let qa_b = pool[&q8.qa].as_ref();
+            let dact_b = pool[&q8.dact].as_ref();
+            let sact_b = pool[&q8.sact].as_ref();
             match (kcb.device_addr(), vcb.device_addr()) {
                 (Some(ka), Some(va)) => rec.attn_kv_split_at_q8(
                     r(*q)?,
@@ -921,7 +921,7 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
                     batched_attn,
                 ),
             }
-            *mmv_memo = Some((*dst, 1, nh * hd, "mmv"));
+            *mmv_memo = Some(MmvMemo::q8(*dst, 1, nh * hd, "mmv", &q8));
         } else {
             match (kcb.device_addr(), vcb.device_addr()) {
                 (Some(ka), Some(va)) => rec.attn_kv_split_at(

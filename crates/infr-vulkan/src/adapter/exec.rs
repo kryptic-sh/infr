@@ -358,6 +358,16 @@ thread_local! {
     /// moving `victim`'s slot onto `target`'s offset (bypassing `verify_no_overlaps`).
     pub(super) static TEST_ACT_ARENA_PLANT_OVERLAP: std::cell::Cell<Option<(TensorId, TensorId)>> =
         const { std::cell::Cell::new(None) };
+    /// When `Some((victim_scratch_id, target))` on a test thread, `plan_arena_with_fallback`
+    /// plants an overlap by moving `victim_scratch_id`'s `ExtraScratchSlot` onto `target`'s
+    /// offset (another `ExtraScratch` or a live `Internal` tensor), bypassing `verify_no_overlaps`.
+    pub(super) static TEST_ACT_ARENA_PLANT_SCRATCH_OVERLAP:
+        std::cell::Cell<Option<(u32, infr_core::graph::ArenaEntryId)>> =
+        const { std::cell::Cell::new(None) };
+    /// Last static execute's `(arena_hits, fallback_len)` recorded from `ScratchPool` before
+    /// draining, so GPU tests can verify op-internal scratch landed in the arena.
+    pub(super) static TEST_ACT_ARENA_LAST_SCRATCH_STATS:
+        std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
 }
 
 /// Per-forward runtime state for a planned activation arena in `execute_static`.
@@ -366,16 +376,22 @@ struct ArenaRuntime {
     zeroed: Vec<bool>,
     #[cfg(test)]
     junk_filled: Vec<bool>,
+    #[cfg(test)]
+    scratch_junk_filled: Vec<bool>,
 }
 
 impl ArenaRuntime {
     fn new(plan: infr_core::graph::ArenaPlan) -> Self {
         let n = plan.slots.len();
+        #[cfg(test)]
+        let ns = plan.scratch_slots.len();
         Self {
             plan,
             zeroed: vec![false; n],
             #[cfg(test)]
             junk_filled: vec![false; n],
+            #[cfg(test)]
+            scratch_junk_filled: vec![false; ns],
         }
     }
 
@@ -396,13 +412,14 @@ impl ArenaRuntime {
         }
     }
 
-    /// Under `TEST_ACT_ARENA_JUNK_FILL`, poison every slot whose `last_op <= covered_end` with
-    /// quiet NaN (`0x7FC0_0000`) right after its last op.
+    /// Under `TEST_ACT_ARENA_JUNK_FILL`, poison every `Internal` and `ExtraScratch` slot whose
+    /// `last_op <= covered_end` with quiet NaN (`0x7FC0_0000`) right after its last op.
     #[cfg(test)]
     fn junk_fill_dead(
         &mut self,
         rec: &Recorder<'_>,
         scratch: &[Option<Box<dyn Buffer>>],
+        pool: &ScratchPool,
         covered_end: usize,
     ) {
         if !TEST_ACT_ARENA_JUNK_FILL.with(std::cell::Cell::get) {
@@ -415,6 +432,14 @@ impl ArenaRuntime {
                     rec.fill_word(buf.as_ref(), slot.size / 4, QUIET_NAN_BITS);
                 }
                 self.junk_filled[i] = true;
+            }
+        }
+        for (i, slot) in self.plan.scratch_slots.iter().enumerate() {
+            if !self.scratch_junk_filled[i] && slot.last_op <= covered_end {
+                if let Some(buf) = pool.arena_slot(i) {
+                    rec.fill_word(buf, slot.size / 4, QUIET_NAN_BITS);
+                }
+                self.scratch_junk_filled[i] = true;
             }
         }
     }
@@ -458,47 +483,110 @@ fn unfuse_arena_aliasing_adds(
     }
 }
 
-/// Allocate `Internal` scratch packed into one planned activation arena.
-/// Falls back cleanly to [`alloc_scratch`] if the planned arena exceeds `maxStorageBufferRange`.
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-fn alloc_arena_scratch(
-    be_: &VulkanBackend,
+/// Outcome of planning the activation arena against `maxStorageBufferRange`.
+#[derive(Debug)]
+pub(super) enum ArenaPlanOutcome {
+    /// Neither `Internal` tensors nor op-internal scratch needed any bytes.
+    Empty,
+    /// `Internal` tensors and op-internal `ExtraScratch` both fit in one bindable arena.
+    Combined(infr_core::graph::ArenaPlan),
+    /// Combined arena exceeded `maxStorageBufferRange`; `Internal`-only fits and op-internal
+    /// scratch falls back to `ScratchPool::unplanned()`.
+    InternalOnly(infr_core::graph::ArenaPlan),
+    /// Even `Internal`-only exceeded `maxStorageBufferRange`; fall back to separate allocations.
+    Separate,
+}
+
+/// Pure planning + `maxStorageBufferRange` fallback decision for [`alloc_arena_scratch`].
+pub(super) fn plan_arena_with_fallback(
     graph: &Graph,
-) -> Result<(ScratchSet, Option<ArenaRuntime>)> {
+    extra: &[infr_core::graph::ExtraScratch],
+) -> Result<ArenaPlanOutcome> {
     for decl in &graph.tensors {
         if matches!(decl.kind, TensorKind::Internal) {
             alloc_scratch_bytes(&decl.desc)?;
         }
     }
-    #[allow(unused_mut, reason = "test builds mutate the plan to plant an overlap")]
-    let mut plan = infr_core::graph::plan_arena(graph, STORAGE_OFFSET_ALIGN, |desc| {
+    let size_fn = |desc: &infr_core::tensor::TensorDesc| {
         alloc_scratch_bytes(desc)
             .expect("internal tensor dense dtype validated above")
             .next_multiple_of(4)
-    });
+    };
+    #[allow(unused_mut, reason = "test builds mutate the plan to plant an overlap")]
+    let mut plan =
+        infr_core::graph::plan_arena_with_scratch(graph, STORAGE_OFFSET_ALIGN, size_fn, extra);
     #[cfg(test)]
-    let planted = TEST_ACT_ARENA_PLANT_OVERLAP.with(std::cell::Cell::get);
+    let planted_tensor = TEST_ACT_ARENA_PLANT_OVERLAP.with(std::cell::Cell::get);
     #[cfg(test)]
-    if let Some((target, victim)) = planted
+    if let Some((target, victim)) = planted_tensor
         && let Some(target_off) = plan.slot_of(target).map(|s| s.offset)
         && let Some(slot) = plan.slots.iter_mut().find(|s| s.tid == victim)
     {
         slot.offset = target_off;
     }
+    #[cfg(test)]
+    let planted_scratch = TEST_ACT_ARENA_PLANT_SCRATCH_OVERLAP.with(std::cell::Cell::get);
+    #[cfg(test)]
+    if let Some((victim_id, target)) = planted_scratch {
+        let target_off = match target {
+            infr_core::graph::ArenaEntryId::Tensor(tid) => plan.slot_of(tid).map(|s| s.offset),
+            infr_core::graph::ArenaEntryId::Scratch(id) => {
+                plan.scratch_slot_of(id).map(|s| s.offset)
+            }
+        };
+        if let Some(off) = target_off
+            && let Some(slot) = plan.scratch_slots.iter_mut().find(|s| s.id == victim_id)
+        {
+            slot.offset = off;
+        }
+    }
     #[cfg(not(test))]
     debug_assert_eq!(plan.verify_no_overlaps(), Ok(()));
     #[cfg(test)]
-    if planted.is_none() {
+    if planted_tensor.is_none() && planted_scratch.is_none() {
         debug_assert_eq!(plan.verify_no_overlaps(), Ok(()));
     }
     if plan.total_bytes == 0 {
-        let scratch = (0..graph.tensors.len()).map(|_| None).collect();
-        return Ok((scratch, None));
+        return Ok(ArenaPlanOutcome::Empty);
     }
+    if crate::buffer::check_bindable_size(plan.total_bytes.next_multiple_of(4)).is_ok() {
+        return Ok(ArenaPlanOutcome::Combined(plan));
+    }
+    if !extra.is_empty() {
+        let internal_only = infr_core::graph::plan_arena(graph, STORAGE_OFFSET_ALIGN, size_fn);
+        debug_assert_eq!(internal_only.verify_no_overlaps(), Ok(()));
+        if internal_only.total_bytes == 0 {
+            return Ok(ArenaPlanOutcome::Empty);
+        }
+        if crate::buffer::check_bindable_size(internal_only.total_bytes.next_multiple_of(4)).is_ok()
+        {
+            return Ok(ArenaPlanOutcome::InternalOnly(internal_only));
+        }
+    }
+    Ok(ArenaPlanOutcome::Separate)
+}
+
+/// Allocate `Internal` tensors and planned op-internal scratch packed into one activation arena.
+/// Falls back to `Internal`-only (with `ScratchPool::unplanned()`) if the combined arena exceeds
+/// `maxStorageBufferRange`, and to [`alloc_scratch`] if `Internal`-only also exceeds it.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+fn alloc_arena_scratch(
+    be_: &VulkanBackend,
+    graph: &Graph,
+    extra_plan: arena_scratch::ExtraScratchPlan,
+) -> Result<(ScratchSet, Option<ArenaRuntime>, ScratchPool)> {
+    let (plan, planned_map) = match plan_arena_with_fallback(graph, &extra_plan.extra)? {
+        ArenaPlanOutcome::Empty => {
+            let scratch = (0..graph.tensors.len()).map(|_| None).collect();
+            return Ok((scratch, None, ScratchPool::unplanned()));
+        }
+        ArenaPlanOutcome::Separate => {
+            return Ok((alloc_scratch(be_, graph)?, None, ScratchPool::unplanned()));
+        }
+        ArenaPlanOutcome::InternalOnly(plan) => (plan, None),
+        ArenaPlanOutcome::Combined(plan) => (plan, Some(extra_plan.planned)),
+    };
     let arena_bytes = plan.total_bytes.next_multiple_of(4);
-    if crate::buffer::check_bindable_size(arena_bytes).is_err() {
-        return Ok((alloc_scratch(be_, graph)?, None));
-    }
     be_.shared.live()?;
     let arena = std::sync::Arc::new(be_.make_alloc(arena_bytes, BufferUsage::Activations)?);
     let mut scratch: ScratchSet = (0..graph.tensors.len()).map(|_| None).collect();
@@ -506,7 +594,25 @@ fn alloc_arena_scratch(
         let sub = crate::VkBuffer::act_sub(std::sync::Arc::clone(&arena), slot.offset, slot.size);
         scratch[slot.tid.0 as usize] = Some(Box::new(sub) as Box<dyn Buffer>);
     }
-    Ok((scratch, Some(ArenaRuntime::new(plan))))
+    let pool = match planned_map {
+        Some(planned) => {
+            let arena_slots: Vec<Box<dyn Buffer>> = plan
+                .scratch_slots
+                .iter()
+                .map(|slot| {
+                    let sub = crate::VkBuffer::act_sub(
+                        std::sync::Arc::clone(&arena),
+                        slot.offset,
+                        slot.size,
+                    );
+                    Box::new(sub) as Box<dyn Buffer>
+                })
+                .collect();
+            ScratchPool::with_arena(arena_slots, planned)
+        }
+        None => ScratchPool::unplanned(),
+    };
+    Ok((scratch, Some(ArenaRuntime::new(plan)), pool))
 }
 
 /// Per-execute static recording: allocate `Internal` scratch fresh, record every op via `lower_op`,
@@ -517,11 +623,6 @@ fn alloc_arena_scratch(
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Result<()> {
     be_.note_static_execute();
-    let (scratch, mut arena_rt) = if be_.tuning().memory_act_arena {
-        alloc_arena_scratch(be_, graph)?
-    } else {
-        (alloc_scratch(be_, graph)?, None)
-    };
 
     // Resident replacements for promoted paged expert banks (plan 14). The read lock is taken for
     // this whole forward, which is what keeps a promotion from landing between this snapshot and
@@ -534,8 +635,6 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         Some(&*aliases)
     };
 
-    let rope_pos = rope_positions(be_, graph, &scratch, bindings)?;
-
     let mut plan = infr_core::fusion::plan_fusions(graph, &fusion_cfg(be_));
     // Dense layer streaming: no streamed Linear keeps its residual Add fused.
     let dense_paged = if let Some(sess) = be_
@@ -544,13 +643,31 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         .expect("dense pager poisoned")
         .as_ref()
     {
-        unfuse_streamed_adds(&mut plan, graph, &scratch, bindings, |wid| {
-            sess.is_streamed(wid)
-        })?;
+        unfuse_streamed_adds(&mut plan, graph, bindings, |wid| sess.is_streamed(wid))?;
         true
     } else {
         false
     };
+    let is_dynamic = graph_decode_refusal(graph).is_none();
+
+    let (scratch, mut arena_rt, mut pool) = if be_.tuning().memory_act_arena {
+        let extra_plan = arena_scratch::collect_extra_scratch(
+            be_,
+            graph,
+            bindings,
+            aliases,
+            &plan.linear_add,
+            &plan.skip,
+            is_dynamic,
+            dense_paged,
+        );
+        alloc_arena_scratch(be_, graph, extra_plan)?
+    } else {
+        (alloc_scratch(be_, graph)?, None, ScratchPool::unplanned())
+    };
+
+    let rope_pos = rope_positions(be_, graph, &scratch, bindings)?;
+
     if let Some(rt) = &arena_rt {
         unfuse_arena_aliasing_adds(&mut plan, graph, &rt.plan);
     }
@@ -575,8 +692,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         None => RopeMode::Static(&rope_pos),
     };
     let mut dyn_args: Vec<DynAttnCtx> = Vec::new();
-    let mut pool: ScratchPool = HashMap::new();
-    let mut mmv_memo: Option<(TensorId, usize, usize, &'static str)> = None;
+    let mut mmv_memo: Option<MmvMemo> = None;
 
     // ── submit splitter ───────────────────────────────────────────────────────────────────────
     // The GPU hang watchdog is armed per SUBMIT, so recording the whole forward into ONE command
@@ -666,6 +782,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         // Every error of an op goes through `abort_segment`: the segment being recorded has no
         // `Drop`, so a bare `?` here would leak its descriptor pools.
         let mut covered_end = op_idx;
+        lowering.pool.set_op(op_idx);
         match lowering.record_op(op_idx, op, &mut segments.rec, &mut segments.stream) {
             Ok(Folded::Nothing) => {}
             Ok(Folded::NextOp) => {
@@ -683,7 +800,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
                 .rec
                 .as_ref()
                 .expect("segment always Some between ops");
-            rt.junk_fill_dead(rec, &scratch, covered_end);
+            rt.junk_fill_dead(rec, &scratch, lowering.pool, covered_end);
         }
         #[cfg(not(test))]
         let _ = covered_end;
@@ -692,7 +809,10 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     for c in dyn_args.drain(..) {
         transient.extend([c.args, c.pm, c.pl, c.pacc]);
     }
-    transient.extend(pool.into_values());
+    #[cfg(test)]
+    TEST_ACT_ARENA_LAST_SCRATCH_STATS
+        .with(|c| c.set(Some((pool.arena_hits(), pool.fallback_len()))));
+    pool.drain_into(&mut transient);
     let (last_serial, submitted_dispatches) = segments.finish()?;
     if let Some(t) = &tap {
         t.collect(be_, live_pos)?;
@@ -917,7 +1037,7 @@ struct StaticLowering<'be, 'a> {
     transient: &'a mut Vec<Box<dyn Buffer>>,
     dyn_args: &'a mut Vec<DynAttnCtx>,
     pool: &'a mut ScratchPool,
-    mmv_memo: &'a mut Option<(TensorId, usize, usize, &'static str)>,
+    mmv_memo: &'a mut Option<MmvMemo>,
 }
 
 impl<'be> StaticLowering<'be, '_> {

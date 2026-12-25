@@ -12,7 +12,7 @@ pub(super) fn coopmat_gemm(
     cm8_ok: bool,
     pool: &mut ScratchPool,
     transient: &mut Vec<Box<dyn Buffer>>,
-    mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
+    mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<()> {
     let QuantCall {
         be_,
@@ -252,8 +252,8 @@ fn i8cm_q8_gemm(
             out_f,
         );
     } else {
-        let Q8Act { qa, dact, .. } =
-            quant_q8_pooled(rec, pool, be_, xb, m, in_f, Q8_TAGS_MMQ, false)?;
+        let (Q8Act { qa, dact, .. }, _) =
+            quant_q8_pooled(rec, pool, be_, xb, m, in_f, Q8_TAGS_MMQ, None)?;
         rec.matmul_i8cm_q8_0(
             pool[&qa].as_ref(),
             pool[&dact].as_ref(),
@@ -274,7 +274,7 @@ fn i8cm_kq_gemm(
     tile: crate::kernels::I8cmTile,
     out: &dyn Buffer,
     pool: &mut ScratchPool,
-    mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
+    mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<()> {
     let QuantCall {
         be_,
@@ -293,19 +293,26 @@ fn i8cm_kq_gemm(
     // int8 cooperative-matrix K-quant GEMM (see `i8cm_kq_choice`): quantize
     // the activations to int8 per 32-block once, then integer WMMA on the
     // raw weight blocks.
-    let reuse = memo_prev == Some((*x, m, in_f, "mmq"));
-    let Q8Act { qa, dact, sact } =
-        quant_q8_pooled(rec, pool, be_, xb, m, in_f, Q8_TAGS_MMQ, reuse)?;
-    if !reuse {
+    let (q8, reused) = quant_q8_pooled(
+        rec,
+        pool,
+        be_,
+        xb,
+        m,
+        in_f,
+        Q8_TAGS_MMQ,
+        Some((memo_prev, *x, "mmq")),
+    )?;
+    if !reused {
         be_.note_i8cm_kq(crate::I8cmKqEvent::QuantPass);
     }
-    *mmv_memo = Some((*x, m, in_f, "mmq"));
+    *mmv_memo = Some(MmvMemo::q8(*x, m, in_f, "mmq", &q8));
     rec.matmul_i8cm_kq(
         dt,
         tile,
-        pool[&qa].as_ref(),
-        pool[&dact].as_ref(),
-        pool[&sact].as_ref(),
+        pool[&q8.qa].as_ref(),
+        pool[&q8.dact].as_ref(),
+        pool[&q8.sact].as_ref(),
         w.addr,
         w_off,
         out,

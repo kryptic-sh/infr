@@ -17,9 +17,9 @@ pub(in crate::adapter) const Q8_TAGS_MMQ: (&str, &str, &str) = ("mmq_qa", "mmq_d
 
 /// The pooled `quant_q8` outputs of one activation matrix, as pool keys.
 pub(in crate::adapter) struct Q8Act {
-    pub(in crate::adapter) qa: (&'static str, usize),
-    pub(in crate::adapter) dact: (&'static str, usize),
-    pub(in crate::adapter) sact: (&'static str, usize),
+    pub(in crate::adapter) qa: ScratchKey,
+    pub(in crate::adapter) dact: ScratchKey,
+    pub(in crate::adapter) sact: ScratchKey,
 }
 
 /// Get-or-alloc the three `quant_q8` output buffers `(qa, dact, sact)` for `m` rows of `in_f`
@@ -39,11 +39,12 @@ pub(in crate::adapter) fn alloc_q8_pooled(
     })
 }
 
-/// Get-or-alloc the three `quant_q8` outputs for `m` rows of `in_f` and, unless `reuse` says the
-/// same `x` was already quantized into them, record the quantize.
+/// Get-or-alloc the three `quant_q8` outputs for `m` rows of `in_f` and, unless `memo_check`
+/// confirms the same activation was already quantized into the exact same resolved [`ScratchKey`]s,
+/// record the quantize. Returns `(act, reused)`.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the recording and pool to quantize with, then one activation's shape and scratch tags"
+    reason = "the recording and pool to quantize with, then one activation's shape, scratch tags, and memo check"
 )]
 pub(in crate::adapter) fn quant_q8_pooled(
     rec: &Recorder<'_>,
@@ -53,10 +54,13 @@ pub(in crate::adapter) fn quant_q8_pooled(
     m: usize,
     in_f: usize,
     tags: (&'static str, &'static str, &'static str),
-    reuse: bool,
-) -> Result<Q8Act> {
+    memo_check: Option<(Option<MmvMemo>, TensorId, &'static str)>,
+) -> Result<(Q8Act, bool)> {
     let act = alloc_q8_pooled(pool, be_, m, in_f, tags)?;
-    if !reuse {
+    let reused = memo_check.is_some_and(|(prev, tid, memo_tag)| {
+        MmvMemo::can_reuse(prev, MmvMemo::q8(tid, m, in_f, memo_tag, &act))
+    });
+    if !reused {
         rec.quant_q8(
             xb,
             pool[&act.qa].as_ref(),
@@ -66,5 +70,5 @@ pub(in crate::adapter) fn quant_q8_pooled(
             in_f,
         );
     }
-    Ok(act)
+    Ok((act, reused))
 }

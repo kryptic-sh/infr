@@ -168,11 +168,13 @@ pub(super) const PARAMS: &[Param] = &[
         kind: Kind::Host,
         ty: Ty::Bool,
         axis: Axis::None,
-        doc: "pack a static forward's used Internal activation tensors into one lifetime-planned \
-              arena buffer instead of allocating one buffer per tensor (falls back to separate \
-              buffers if the planned arena exceeds maxStorageBufferRange)",
-        rule: "false (opt-in while the planned activation arena is validated across models)",
-        default: |_, _| Value::Bool(false),
+        doc: "pack a static forward's used Internal activation tensors and op-internal scratch \
+              into one lifetime-planned arena buffer instead of allocating one buffer per tensor \
+              (falls back to Internal-only or separate buffers if the planned arena exceeds \
+              maxStorageBufferRange)",
+        rule: "true (validated bit-identical across all cached model families on Vulkan with \
+               lower activation peak and reserve)",
+        default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.memory_act_arena),
         set: |t, _, v| t.memory_act_arena = v.flag(),
     },

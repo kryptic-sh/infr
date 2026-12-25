@@ -672,6 +672,7 @@ struct GraphEstimate {
     per_def: PlanStats,
     op_scratch: OpScratchAnalysis,
     combined: PlanStats,
+    combined_whole_id: PlanStats,
 }
 
 fn estimate_graph(graph: &Graph) -> GraphEstimate {
@@ -688,12 +689,18 @@ fn estimate_graph(graph: &Graph) -> GraphEstimate {
     let (combined, combined_placed) = plan_stats(&combined_ranges);
     assert_placements_valid(&combined_placed, ARENA_ALIGN);
 
+    let mut whole_combined_ranges = internals.whole_id_ranges.clone();
+    whole_combined_ranges.extend(op_scratch.per_op_ranges.iter().cloned());
+    let (combined_whole_id, whole_combined_placed) = plan_stats(&whole_combined_ranges);
+    assert_placements_valid(&whole_combined_placed, ARENA_ALIGN);
+
     GraphEstimate {
         internals,
         whole_id,
         per_def,
         op_scratch,
         combined,
+        combined_whole_id,
     }
 }
 
@@ -1233,8 +1240,12 @@ fn act_arena_reserve_covers_planned_arena_across_models() {
                 let want_ctx = (depth + batch).max(1);
                 let g = build_model_graph(&spec, batch, depth, want_ctx);
                 let est = estimate_graph(&g);
+                let hidden_io = (batch * spec.cfg.n_embd * 4) as u64;
                 let outside = outside_arena_transients(&spec.cfg, batch);
-                let need = est.combined.greedy_bytes as u64 + outside + logits_row_bytes(&spec.cfg);
+                let need = est.combined_whole_id.greedy_bytes as u64
+                    + hidden_io
+                    + outside
+                    + logits_row_bytes(&spec.cfg);
                 let arena_reserve =
                     dense_act_reserve_for(&spec.cfg, want_ctx, DEFAULT_PREFILL_CHUNK, true);
                 let separate_reserve =
@@ -1242,17 +1253,25 @@ fn act_arena_reserve_covers_planned_arena_across_models() {
                 assert!(
                     arena_reserve >= need,
                     "{} batch={batch} depth={depth}: arena reserve {arena_reserve} < needed {need} \
-                     (greedy={}, outside={outside}, logits={})",
+                     (whole_id_greedy={}, hidden_io={hidden_io}, outside={outside}, logits={})",
                     spec.name,
-                    est.combined.greedy_bytes,
+                    est.combined_whole_id.greedy_bytes,
                     logits_row_bytes(&spec.cfg),
                 );
                 assert!(
-                    arena_reserve < separate_reserve,
-                    "{} batch={batch} depth={depth}: arena reserve {arena_reserve} not below \
+                    arena_reserve <= separate_reserve,
+                    "{} batch={batch} depth={depth}: arena reserve {arena_reserve} exceeded \
                      separate {separate_reserve}",
                     spec.name,
                 );
+                if !spec.cfg.qwen35 || depth > 0 {
+                    assert!(
+                        arena_reserve < separate_reserve,
+                        "{} batch={batch} depth={depth}: arena reserve {arena_reserve} not below \
+                         separate {separate_reserve}",
+                        spec.name,
+                    );
+                }
             }
         }
     }

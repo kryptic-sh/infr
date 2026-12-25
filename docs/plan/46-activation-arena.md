@@ -1,7 +1,8 @@
 # 46 — One planned arena for a pass's working buffers
 
-**Status:** **GO** (owner authorized proceeding on our recommendation
-2026-12-25). S0, S1, S2, S3, and S4 are done; S5 is next.
+**Status:** **Done** (S0–S5 complete on 2026-12-25; ready to retire, with
+removing `recycle.rs` tracked as a follow-up once `DecodeReplay`, `fallback`,
+and un-arena'd transients no longer need it).
 
 ## Why
 
@@ -108,8 +109,24 @@ and keeps its own buffers until handled explicitly:
   outside-arena transients (`1.15x`) and unpadded `nonfa_s` score tiles when
   `act_arena` is active, verified across all 5 model families and 32k MoE/KV fit
   budgets.
-- **S5 — defaults:** on where it wins; the recycler is removed once nothing
-  needs it (`Breaking`).
+- **S5 — defaults (done):** validated on RX 7900 XTX (`Vulkan0`, RADV) across
+  all 5 cached model families (`Qwen3-8B`, `Qwen3-30B-A3B`, `gemma-3-12b`,
+  `Qwen3.5-4B-MTP`, `LFM3-1.7B`): 100% bit-identical output vs
+  `memory.act_arena=false`, `pp2048` slightly faster (`Qwen3-8B` 3843.7 vs
+  3838.6 t/s; `Qwen3-30B-A3B` 4521.5 vs 4512.5 t/s), `tg128` at `d0` and
+  `d16384` within 0.2%, and zero `ScratchPool` fallback misses. Diagnosed the
+  `activation reserve too low` warning on `pp2048`: because the runner reuses
+  one set of `Internal` `TensorId`s across layers, `plan_arena_with_scratch`
+  assigns whole-graph lifetimes to `Internal` tensors (which therefore stack
+  under op-scoped `ExtraScratch` rather than overlapping with each other), and
+  the runner's `x` input/output buffer (`rows * n_embd * 4`) lives outside the
+  arena. Updated `dense_act_reserve_for(..., true)` to model whole-graph
+  `Internal`s + `x` + op-scoped `ExtraScratch` peak + un-arena'd transients
+  (zero reserve warnings across all 5 models while still cutting the reserve by
+  ~55% on `Qwen3-8B` and ~64% on `Qwen3-30B-A3B`), flipped `memory.act_arena`
+  default to `true`, and regenerated all 12 tuning snapshots. `recycle.rs` stays
+  for now because `DecodeReplay`, `fallback`, and un-arena'd transients still
+  use it.
 
 ## Risks and how each is checked
 

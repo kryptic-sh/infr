@@ -47,6 +47,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Vulkan planned activation arena enabled by default (`memory.act_arena`)**:
+  static Vulkan forwards now pack used `Internal` activation tensors and
+  op-internal `ScratchPool` scratch into one lifetime-planned arena buffer
+  instead of allocating one buffer per tensor (falling back to `Internal`-only
+  or separate buffers when a forward exceeds `maxStorageBufferRange`), and
+  placement's `dense_act_reserve_at` sizes the activation reserve from the
+  planned arena peak. Bit-identical across all tested model families while
+  cutting the activation reserve by ~55% on Qwen3-8B and ~64% on Qwen3-30B-A3B.
 - **Vulkan decode RMSNorm + Q8 quantize fusion** (`rmsnorm_q8`,
   `rmsnorm_wide_q8`): decode `Op::RmsNorm` (`m == 1`, `dim % 32 == 0`,
   `dim <= rmsnorm.fuse_q8_max_dim`, default `1024`) now fuses `quant_q8` when

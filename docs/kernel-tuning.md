@@ -441,12 +441,15 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   `pp2048` `d0` prefill about 2% slower, so the recycler stays on at 64 MiB
   everywhere (`docs/internals/vulkan-memory.md`).
 - `memory.act_arena` (bool) packs a static forward's used `Internal` activation
-  tensors into one lifetime-planned arena buffer
-  (`infr_core::graph::plan_arena`) instead of allocating one buffer per tensor,
-  explicitly zeroing only tensors read before a clean full write and falling
-  back to separate buffers when the planned arena exceeds
-  `maxStorageBufferRange`. Default: `false` on every device while the planned
-  arena is validated across models.
+  tensors and op-internal `ScratchPool` scratch into one lifetime-planned arena
+  buffer (`infr_core::graph::plan_arena_with_scratch`) instead of allocating one
+  buffer per tensor, explicitly zeroing only tensors read before a clean full
+  write and falling back to `Internal`-only or separate buffers when the planned
+  arena exceeds `maxStorageBufferRange`. Default: `true` on every device.
+  Validated bit-identical across Qwen3-8B, Qwen3-30B-A3B, gemma-3-12b,
+  Qwen3.5-4B-MTP, and LFM3-1.7B on the RX 7900 XTX (`Vulkan0`, RADV): `pp2048`
+  is +0.1–0.2% faster, `tg128` at `d0` and `d16384` is within 0.2%, and the
+  activation reserve drops by ~55% on Qwen3-8B and ~64% on Qwen3-30B-A3B.
 - `logits.decode_row` chooses where the LM head writes a session's decode logits
   row (`auto` or `direct`). `auto` (the default) writes a device-local buffer
   that the host reads through one copy per row it reads (recorded in-graph as an

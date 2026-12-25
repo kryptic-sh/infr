@@ -87,6 +87,115 @@ fn compare_children_inherit_the_global_flags() {
     assert!(global_flag_args(&ConfigOverrides::default()).is_empty());
 }
 
+/// When `prof.out` is configured, each `infr bench` child gets its own per-model path via
+/// `--set prof.out=...` so neither a diffusion-gemma parent nor later models overwrite earlier
+/// profiles. Any inherited `--set prof.out=...` is replaced so the child does not reject a
+/// duplicate `--set` key.
+#[test]
+fn compare_children_get_a_per_model_prof_out_when_configured() {
+    let base_with_ext = Path::new("profiles").join("run.json");
+    let mut cfg = Config::default();
+    cfg.prof.out = Some(base_with_ext);
+    let cfg = Arc::new(cfg);
+    let overrides = ConfigOverrides {
+        config_path: Some("bench.toml".into()),
+        sets: vec![
+            "prof.out=profiles/run.json".into(),
+            "debug.chat=true".into(),
+        ],
+        flags: PartialConfig::default(),
+    };
+    let globals = global_flag_args(&overrides);
+
+    let mut mb_a = bench_harness("infr".into(), globals.clone());
+    mb_a.cfg = Arc::clone(&cfg);
+    mb_a.model = "org/repo:Q4_K_M".into();
+    let args_a: Vec<String> = mb_a
+        .bench_command(&["-p", "512"])
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let expected_a = format!(
+        "prof.out={}",
+        Path::new("profiles")
+            .join("run-org-repo-Q4_K_M.json")
+            .display()
+    );
+    assert_eq!(
+        args_a[..7],
+        [
+            "--config",
+            "bench.toml",
+            "--set",
+            "debug.chat=true",
+            "--set",
+            expected_a.as_str(),
+            "bench",
+        ],
+        "{args_a:?}"
+    );
+    assert_eq!(
+        args_a.iter().filter(|a| a.starts_with("prof.out=")).count(),
+        1,
+        "inherited --set prof.out must be replaced, not duplicated: {args_a:?}"
+    );
+
+    // A second model gets a distinct filename under the same parent directory and extension.
+    let mut mb_b = bench_harness("infr".into(), globals);
+    mb_b.cfg = cfg;
+    mb_b.model = "other/model:Q8_0".into();
+    let args_b: Vec<String> = mb_b
+        .bench_command(&["-p", "512"])
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let expected_b = format!(
+        "prof.out={}",
+        Path::new("profiles")
+            .join("run-other-model-Q8_0.json")
+            .display()
+    );
+    assert!(args_b.contains(&expected_b), "{args_b:?}");
+    assert_ne!(expected_a, expected_b);
+
+    // Without an extension, the sanitized model tag is appended directly to the stem.
+    let mut no_ext_cfg = Config::default();
+    no_ext_cfg.prof.out = Some(Path::new("profiles").join("run"));
+    let mut mb_no_ext = bench_harness("infr".into(), Vec::new());
+    mb_no_ext.cfg = Arc::new(no_ext_cfg);
+    mb_no_ext.model = "org/repo:Q4_K_M".into();
+    let args_no_ext: Vec<String> = mb_no_ext
+        .bench_command(&["-p", "512"])
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let expected_no_ext = format!(
+        "prof.out={}",
+        Path::new("profiles").join("run-org-repo-Q4_K_M").display()
+    );
+    assert_eq!(
+        args_no_ext[..3],
+        ["--set", expected_no_ext.as_str(), "bench"],
+        "{args_no_ext:?}"
+    );
+}
+
+/// When `prof.out` is `None`, `bench_command` adds no `--set prof.out=...` argument.
+#[test]
+fn compare_children_omit_prof_out_when_unconfigured() {
+    let mb = bench_harness("infr".into(), Vec::new());
+    let args: Vec<String> = mb
+        .bench_command(&["-p", "512"])
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !args.iter().any(|a| a.contains("prof.out")),
+        "unexpected prof.out arg: {args:?}"
+    );
+    assert_eq!(args[0], "bench", "{args:?}");
+}
+
 /// A child that fails is that cell's error and carries its stderr. The child here is this test
 /// binary, which rejects the bench flags and exits non-zero — a real failing process on every
 /// platform.

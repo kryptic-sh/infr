@@ -45,6 +45,43 @@ fn compare_infr_dev(dev: &str) -> &str {
     }
 }
 
+/// Turn a model spec (such as `org/repo:Q4_K_M` or a local path) into a filename-safe tag on
+/// Linux, macOS and Windows.
+fn sanitize_model_name(model: &str) -> String {
+    let s: String = model
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = s.trim_matches(['-', '.']);
+    if trimmed.is_empty() {
+        "model".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Derive a per-model `prof.out` path from the configured `base`: `<stem>-<sanitized>.<ext>`,
+/// preserving the parent directory and any extension.
+fn child_prof_out(base: &Path, model: &str) -> PathBuf {
+    let Some(stem) = base.file_stem() else {
+        return base.to_path_buf();
+    };
+    let mut name = stem.to_os_string();
+    name.push("-");
+    name.push(sanitize_model_name(model));
+    if let Some(ext) = base.extension() {
+        name.push(".");
+        name.push(ext);
+    }
+    base.with_file_name(name)
+}
+
 /// How much of a failed `infr bench` child's stderr its compare cell reports: the end, where the
 /// error is, rather than every log line before it.
 const BENCH_STDERR_LINES: usize = 5;
@@ -76,10 +113,9 @@ struct ModelBench {
     threads: usize,
     reps: usize,
     ubatch: usize,
-    /// The resolved process configuration. Only the DG arm needs it — [`dg_infr`](Self::dg_infr)
-    /// runs `dg_bench_run` IN-PROCESS (every other arm shells out to `infr bench`, which resolves
-    /// its own), and that function takes `sampling.ignore_eos` / `sampling.seed` from a
-    /// `Config` rather than from the environment.
+    /// The resolved process configuration: [`dg_infr`](Self::dg_infr) runs `dg_bench_run`
+    /// in-process using it, and [`bench_command`](Self::bench_command) reads `prof.out` from it to
+    /// give each child `infr bench` its own per-model profile path.
     cfg: Arc<Config>,
     /// This invocation's `--config` / `--set` flags ([`global_flag_args`]), handed to every
     /// `infr bench` child so it measures under the same configuration as the in-process arm.
@@ -192,9 +228,54 @@ impl ModelBench {
 
     /// The `infr bench --json` child [`infr_json`](Self::infr_json) runs: this invocation's global
     /// flags, then the bench arguments matched to the llama.cpp arm.
+    ///
+    /// When `prof.out` is configured, each child gets a per-model path via `--set prof.out=...`
+    /// (replacing any inherited `--set prof.out=...` so the child does not reject a duplicate
+    /// `--set` key). That keeps a multi-model `--sweep` — including one with an in-process
+    /// diffusion-gemma parent — from overwriting earlier models' profiles.
     fn bench_command(&self, args: &[&str]) -> std::process::Command {
         let mut c = std::process::Command::new(&self.exe);
-        c.args(&self.globals);
+        if let Some(base) = &self.cfg.prof.out {
+            let mut i = 0;
+            while i < self.globals.len() {
+                if self.globals[i] == "--config" {
+                    c.arg(&self.globals[i]);
+                    if let Some(val) = self.globals.get(i + 1) {
+                        c.arg(val);
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                    continue;
+                }
+                if self.globals[i] == "--set"
+                    && let Some(val) = self.globals.get(i + 1)
+                    && val
+                        .to_str()
+                        .and_then(|s| s.split_once('='))
+                        .is_some_and(|(k, _)| k.trim() == "prof.out")
+                {
+                    i += 2;
+                    continue;
+                }
+                if self.globals[i]
+                    .to_str()
+                    .and_then(|s| s.strip_prefix("--set="))
+                    .and_then(|s| s.split_once('='))
+                    .is_some_and(|(k, _)| k.trim() == "prof.out")
+                {
+                    i += 1;
+                    continue;
+                }
+                c.arg(&self.globals[i]);
+                i += 1;
+            }
+            let mut set_arg = std::ffi::OsString::from("prof.out=");
+            set_arg.push(child_prof_out(base, &self.model));
+            c.arg("--set").arg(set_arg);
+        } else {
+            c.args(&self.globals);
+        }
         c.arg("bench")
             .arg(&self.model)
             .args(["-r", &self.reps.to_string()]);

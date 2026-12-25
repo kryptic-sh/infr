@@ -452,12 +452,11 @@ fn wants_device_report(cfg: &Config, cmd: &Cmd) -> bool {
 }
 
 /// Does `cmd` run model forwards in this process? `compare` does not here: its `infr bench`
-/// children report for themselves, into the same `prof.out`, which an armed parent would print a
-/// false empty report after and overwrite. Its one in-process run, a diffusion-gemma model's, arms
-/// the report itself (`compare::ModelBench::dg_infr`). That keeps the parent out of `prof.out` for
-/// every `compare` but a `--sweep` mixing a diffusion-gemma model with others: there the parent is
-/// armed and its exit report still overwrites the last child's file
-/// (docs/backlog/compare-sweep-prof-out.md).
+/// children report for themselves (each to its own per-model `prof.out` path via
+/// `compare::ModelBench::bench_command`), while an armed parent with no in-process model would
+/// print a false empty report and write an empty `prof.out`. Its one in-process run, a
+/// diffusion-gemma model's, arms the report itself (`compare::ModelBench::dg_infr`) and writes to
+/// the parent's `prof.out` without colliding with any child's per-model path.
 fn runs_a_model(cmd: &Cmd) -> bool {
     match cmd {
         Cmd::Run { .. } | Cmd::Serve { .. } | Cmd::Multi { .. } | Cmd::Bench { .. } => true,

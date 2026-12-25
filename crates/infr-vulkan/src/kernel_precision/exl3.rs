@@ -171,26 +171,33 @@ fn a_planted_f16_trellis_accumulate_exceeds_the_bound() {
         };
         assert_eq!(c.gemv_stem(), stem);
         let inp = c.inputs();
-        let words: Vec<u32> = inp
-            .trellis
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|&w| u32::from_le_bytes(w))
-            .collect();
-        let mut push = [0u8; 16];
-        for (i, v) in [c.in_f, c.out_f, c.bits, c.splits].into_iter().enumerate() {
-            push[i * 4..i * 4 + 4].copy_from_slice(&(v as u32).to_ne_bytes());
+        let trellis_buf = up(&be, &inp.trellis, BufferUsage::Weights);
+        let w_addr = trellis_buf
+            .device_addr()
+            .expect("BufferUsage::Weights has a BDA address");
+        let mut push = [0u8; 24];
+        for (i, v) in [
+            c.in_f as u32,
+            c.out_f as u32,
+            c.bits as u32,
+            c.splits as u32,
+            w_addr as u32,
+            (w_addr >> 32) as u32,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            push[i * 4..i * 4 + 4].copy_from_slice(&v.to_ne_bytes());
         }
         // The folded build reads `suh` before its output; at one split its one plane is the
-        // GEMV's output either way.
-        let mut inputs: Vec<&[f32]> = vec![bytemuck::cast_slice(&words), &inp.x];
+        // GEMV's output either way. The trellis is read by BDA (`arena_lo`/`arena_hi`).
+        let mut inputs: Vec<&[f32]> = vec![&inp.x];
         if rotated {
             inputs.push(&inp.suh);
         }
         let groups = (c.out_f / infr_gguf::exl3::TILE) as u32;
         let run = |name: &'static str, spv: &[u32]| {
-            let kern = be.kernel(name, spv, inputs.len() + 1, 16);
+            let kern = be.kernel_sg(name, spv, inputs.len() + 1, 24, 32);
             be.run_kernel(kern, &inputs, c.out_f, &push, groups)
                 .expect("run the trellis GEMV")
         };

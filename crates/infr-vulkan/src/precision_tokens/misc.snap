@@ -99,13 +99,19 @@ exl3_mmv_had_w1
 exl3_mmv_had_w2
 exl3_mmv_had_w4
 exl3_mmv_w1
+exl3_mmv_w1_res
 exl3_mmv_w2
+exl3_mmv_w2_res
 exl3_mmv_w4
+exl3_mmv_w4_res
   1 call unpackHalf2x16
   1 const EXL3_ADD=64248484u
   1 const EXL3_MASK=0x8FFF8FFFu
   1 const EXL3_MUL=89226354u
   1 const EXL3_XOR=0x3B603B60u
+  1 qual precise
+
+exl3_reduce_had_res
   1 qual precise
 
 gelu_mul_fused_q8

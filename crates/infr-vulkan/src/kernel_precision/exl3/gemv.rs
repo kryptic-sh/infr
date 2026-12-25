@@ -244,7 +244,7 @@ impl Mmv {
 
     fn run(self, be: &crate::VulkanBackend, inp: &MmvInputs) -> Result<MmvOut, String> {
         let (in_f, out_f, bits, splits) = (self.in_f, self.out_f, self.bits, self.splits);
-        let t = up(be, &inp.trellis, BufferUsage::Activations);
+        let t = up(be, &inp.trellis, BufferUsage::Weights);
         let x = up_f32(be, &inp.x, BufferUsage::Activations);
         let suh = up_f32(be, &inp.suh, BufferUsage::Activations);
         let svh = up_f32(be, &inp.svh, BufferUsage::Activations);

@@ -16,7 +16,12 @@ layout(local_size_x = EXL3_HAD_BLOCK, local_size_y = 1, local_size_z = 1) in;
 layout(push_constant) uniform PC { uint n; uint splits; uint plane; } pc;
 layout(binding = 0) readonly buffer PB { float part[]; };
 layout(binding = 1) readonly buffer SB { float svh[]; };
+#ifdef USE_RES
+layout(binding = 2) readonly buffer RB { float res[]; };
+layout(binding = 3) buffer DB { float dst[]; };
+#else
 layout(binding = 2) buffer DB { float dst[]; };
+#endif
 
 shared float exl3_had_s[EXL3_HAD_BLOCK];
 
@@ -37,5 +42,13 @@ void main() {
     exl3_had_s[tid] = acc;
     barrier();
     HAD_STAGES(exl3_had_s, EXL3_HAD_BLOCK / 2u, EXL3_HAD_BLOCK, tid, EXL3_HAD_BLOCK)
+#ifdef USE_RES
+    // Round the multiply before adding `res[at]` so drivers cannot contract
+    // `exl3_had_s[tid] * svh[at] + res[at]` into an FMA and drift 1 ULP from
+    // `exl3_reduce_had` + `add`.
+    precise float scaled = exl3_had_s[tid] * svh[at];
+    dst[at] = scaled + res[at];
+#else
     dst[at] = exl3_had_s[tid] * svh[at];
+#endif
 }

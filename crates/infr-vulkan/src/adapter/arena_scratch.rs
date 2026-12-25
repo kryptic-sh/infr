@@ -698,7 +698,7 @@ fn collect_q8_producer(
             ..
         } => {
             if matches!(
-                exl3_linear::fold_of(graph, op_idx, env.tuning.exl3_mmv_fuse_had),
+                exl3_linear::fold_of(graph, op_idx, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
                 Some(exl3_linear::Fold::Skip)
             ) {
                 return;

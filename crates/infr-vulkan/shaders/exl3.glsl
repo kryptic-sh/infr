@@ -25,12 +25,15 @@
 //   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 //   SOFTWARE.
 //
-// The includer declares `readonly buffer { uint trellis[]; }`: the stored int16 tensor read as
+// Includes `native_weight_addr.glsl`: the stored int16 trellis tensor is read by 64-bit device
+// address (`w_addr`, set once in `main()` via `arena_base(pc.arena_lo, pc.arena_hi)`) as
 // little-endian 32-bit words, `[in / 16, out / 16]` tiles of `8 * bits` words each. Only u32 and
 // f32 arithmetic is used: no shaderFloat16, no shaderInt16. The host twin is
 // `infr_gguf::exl3` (`unpack_tile`, `codebook_3inst`).
 #ifndef EXL3_GLSL
 #define EXL3_GLSL
+
+#include "native_weight_addr.glsl"
 
 // The 3inst codebook's affine hash and masks (`INST3_*` of exl3.rs).
 const uint EXL3_MUL = 89226354u;
@@ -47,12 +50,12 @@ uint exl3_window(uint base, uint i, uint bits) {
     uint start = ((i + 1u) * bits + ring - 16u) % ring;
     uint word = start >> 5;
     uint off = start & 31u;
-    uint hi = trellis[base + word];
+    uint hi = arena_word(base + word);
     if (off <= 16u) {
         return (hi >> (16u - off)) & 0xFFFFu;
     }
     uint next = word + 1u == 8u * bits ? 0u : word + 1u;
-    uint lo = trellis[base + next];
+    uint lo = arena_word(base + next);
     return ((hi << (off - 16u)) | (lo >> (48u - off))) & 0xFFFFu;
 }
 

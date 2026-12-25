@@ -79,11 +79,17 @@ pub(in crate::adapter) fn linear(
                 "vulkan adapter: a streamed Linear weight is an EXL3 trellis",
             ));
         }
-        let rotated = match exl3_linear::fold_of(graph, op_idx, be_.tuning().exl3_mmv_fuse_had) {
+        let rotated = match exl3_linear::fold_of(
+            graph,
+            op_idx,
+            be_.tuning().exl3_mmv_fuse_had,
+            be_.cfg().kernels.vulkan.fuse_add,
+        ) {
             Some(exl3_linear::Fold::Linear(f)) => Some(exl3_linear::RotatedBufs {
                 x: r(f.x)?,
                 suh: r(f.suh)?,
                 svh: r(f.svh)?,
+                res: f.res.map(r).transpose()?,
                 dst: r(f.dst)?,
             }),
             _ => None,

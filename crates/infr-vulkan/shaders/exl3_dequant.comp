@@ -13,9 +13,10 @@
 #endif
 layout(local_size_x = 32 * TILES, local_size_y = 1, local_size_z = 1) in;
 
-layout(push_constant) uniform PC { uint in_f; uint out_f; uint bits; uint n_tiles; } pc;
-layout(binding = 0) readonly buffer TB { uint trellis[]; };
-layout(binding = 1) writeonly buffer DB { uint dst[]; };
+layout(push_constant) uniform PC {
+    uint in_f; uint out_f; uint bits; uint n_tiles; uint arena_lo; uint arena_hi;
+} pc;
+layout(binding = 0) writeonly buffer DB { uint dst[]; };
 
 #include "exl3.glsl"
 
@@ -32,6 +33,7 @@ void main() {
     uint tile = wg * uint(TILES) + (gl_LocalInvocationID.x >> 5);
     // A ragged last workgroup or a padding workgroup of the split grid; no barrier follows.
     if (tile >= pc.n_tiles) { return; }
+    w_addr = arena_base(pc.arena_lo, pc.arena_hi);
     uint lane = gl_LocalInvocationID.x & 31u;
     uint tn = pc.out_f >> 4;
     uint kt = tile / tn;

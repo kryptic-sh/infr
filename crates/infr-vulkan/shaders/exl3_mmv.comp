@@ -10,46 +10,57 @@
 // does (`hadamard.glsl`), so x_hat is bit for bit what the `Hadamard` op writes. A workgroup
 // rotates, in shared memory, the 128-blocks its k range overlaps (a range that does not start or
 // end on a block rotates the whole block and reads only its own tiles), `EXL3_HAD_CHUNK` blocks at
-// a time. Binding 2 is then `suh` and the output moves to binding 3, which always takes the
+// a time. Binding 1 is then `suh` and the output moves to binding 2, which always takes the
 // `splits` planes: `exl3_reduce_had` sums them, rotates each 128-block of the sum back and
 // multiplies by `svh`.
+//
+// -DUSE_RES (the `exl3_mmv_w*_res` builds, mutually exclusive with -DFWD_HAD) adds a residual
+// vector (`binding = 1`) directly into the final output write (`binding = 2`) for `splits == 1`.
 //
 // One warp's 32 lanes own a 16-column strip of the output, and each lane the 8 ring positions
 // `8t..8t+7` of every tile of it (`exl3_dequant.comp` has the fragment order): the rows
 // `(t % 4) * 2 + {0, 1, 8, 9}` of the columns `t / 4` and `t / 4 + 8`. A lane therefore keeps two
 // f32 accumulators, one per column, over the strip's tiles down the input, and the four lanes of a
-// column (`t % 4`) are summed at the end through shared memory in a fixed order.
+// column (`t % 4`) are summed at the end in registers via `subgroupClusteredAdd(..., 4u)` under
+// `wave64.glsl` (zero shared memory and zero barrier in the plain builds).
 // `WARPS` strips per workgroup (-DWARPS=n); the k tiles are cut into `splits` ranges, one
 // workgroup each. In the plain builds `splitk_reduce` sums their planes (`splits == 1` writes the
 // output itself); in the -DFWD_HAD builds `exl3_reduce_had` does (above).
 //
+// The trellis weight is read by 64-bit scalar-base BDA (`arena_lo`/`arena_hi`, `native_weight_addr.glsl`)
+// rather than a bound SSBO, lifting `maxStorageBufferRange`.
 // Weights are the fp16 `W_hat` of `exl3_dequant.comp`, widened exactly, summed with f32 fma: no
 // bit match with the host's order of summation is claimed (nothing is `precise` but the codebook).
 #extension GL_EXT_control_flow_attributes : require
 #ifndef WARPS
 #error "WARPS must be defined"
 #endif
+#if defined(FWD_HAD) && defined(USE_RES)
+#error "FWD_HAD and USE_RES are mutually exclusive (apply USE_RES in exl3_reduce_had)"
+#endif
 layout(local_size_x = 32 * WARPS, local_size_y = 1, local_size_z = 1) in;
 
-layout(push_constant) uniform PC { uint in_f; uint out_f; uint bits; uint splits; } pc;
-layout(binding = 0) readonly buffer TB { uint trellis[]; };
-layout(binding = 1) readonly buffer XB { float x[]; };
+layout(push_constant) uniform PC {
+    uint in_f; uint out_f; uint bits; uint splits; uint arena_lo; uint arena_hi;
+} pc;
+layout(binding = 0) readonly buffer XB { float x[]; };
 #ifdef FWD_HAD
-layout(binding = 2) readonly buffer SB { float suh[]; };
-layout(binding = 3) writeonly buffer YB { float y[]; };
+layout(binding = 1) readonly buffer SB { float suh[]; };
+layout(binding = 2) writeonly buffer YB { float y[]; };
 #include "hadamard.glsl"
 // `HADAMARD_BLOCK` of `infr_gguf::exl3`, and how many of them one shared-memory pass rotates.
 #define EXL3_HAD_BLOCK 128u
 #define EXL3_HAD_CHUNK 8u
 shared float exl3_xs[EXL3_HAD_CHUNK * EXL3_HAD_BLOCK];
-#else
+#elif defined(USE_RES)
+layout(binding = 1) readonly buffer RB { float res[]; };
 layout(binding = 2) writeonly buffer YB { float y[]; };
+#else
+layout(binding = 1) writeonly buffer YB { float y[]; };
 #endif
 
+#include "wave64.glsl"
 #include "exl3.glsl"
-
-// Two accumulators (columns `t / 4` and `t / 4 + 8`) per lane of each warp.
-shared float exl3_red[WARPS * 64];
 
 // The activation element `i` of the tile loop: the input itself, or the rotated copy in shared
 // memory whose first element is input element `xoff`.
@@ -84,11 +95,12 @@ void main() {
     uint per_split = (strips + uint(WARPS) - 1u) / uint(WARPS);
     // Flat workgroup index across `Recorder::dispatch_wide`'s 2-D split of a wide grid.
     uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-    // A padding workgroup of that split: the whole group leaves before the barrier.
+    // A padding workgroup of that split: the whole group leaves before any barrier or subgroup op.
     if (wg >= per_split * pc.splits) { return; }
+    w_addr = arena_base(pc.arena_lo, pc.arena_hi);
     uint split = wg / per_split;
-    uint warp = gl_LocalInvocationID.x >> 5;
-    uint lane = gl_LocalInvocationID.x & 31u;
+    uint warp = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
     uint strip = (wg % per_split) * uint(WARPS) + warp;
     uint tk = pc.in_f >> 4;
     uint per = (tk + pc.splits - 1u) / pc.splits;
@@ -120,20 +132,24 @@ void main() {
         barrier();
     }
 #else
-    // The last warp of the last workgroup may stand past the output; it takes part in the
-    // barrier with nothing to sum.
     if (strip < strips) {
         exl3_accumulate(kt0, kt1, 0u, strip, strips, lane, r0, acc0, acc1);
     }
 #endif
-    exl3_red[warp * 64u + lane * 2u] = acc0;
-    exl3_red[warp * 64u + lane * 2u + 1u] = acc1;
-    barrier();
-    if (lane < 16u && strip < strips) {
-        // Column c of the strip: the four lanes `4 * (c & 7) + {0..3}`, accumulator `c >> 3`.
-        uint c = lane;
-        uint at = warp * 64u + (c & 7u) * 8u + (c >> 3);
-        float s = ((exl3_red[at] + exl3_red[at + 2u]) + exl3_red[at + 4u]) + exl3_red[at + 6u];
-        y[split * pc.out_f + strip * 16u + c] = s;
+    // Each 4-lane cluster `4 * c0 + {0..3}` holds the four partial sums of columns `c0` and `c0 + 8`.
+    float s0 = subgroupClusteredAdd(acc0, 4u);
+    float s1 = subgroupClusteredAdd(acc1, 4u);
+    if ((lane & 3u) == 0u && strip < strips) {
+        uint c0 = lane >> 2;
+        uint col0 = strip * 16u + c0;
+        uint col1 = col0 + 8u;
+        uint plane_off = split * pc.out_f;
+#ifdef USE_RES
+        y[plane_off + col0] = s0 + res[col0];
+        y[plane_off + col1] = s1 + res[col1];
+#else
+        y[plane_off + col0] = s0;
+        y[plane_off + col1] = s1;
+#endif
     }
 }

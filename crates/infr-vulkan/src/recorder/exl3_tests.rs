@@ -39,9 +39,10 @@ mod tests {
         be
     }
 
-    /// `words` as an uploaded buffer (the trellis as the shaders read it: little-endian u32s).
+    /// `words` as an uploaded BDA weight buffer (the trellis as the shaders read it via
+    /// `native_weight_addr.glsl`: little-endian u32s).
     fn up_words(be: &VulkanBackend, words: &[u32]) -> Box<dyn Buffer> {
-        let b = be.alloc(words.len() * 4, BufferUsage::Staging).unwrap();
+        let b = be.alloc(words.len() * 4, BufferUsage::Weights).unwrap();
         be.upload(b.as_ref(), bytemuck::cast_slice(words)).unwrap();
         b
     }
@@ -551,37 +552,47 @@ mod tests {
         rec.finish().unwrap();
     }
 
-    /// Geometry the kernels cannot decode, and a buffer too small for what they read or write, are
-    /// refused by name rather than dispatched.
+    /// Geometry the kernels cannot decode, a non-BDA trellis buffer, and a buffer too small for
+    /// what they read or write, are refused by name rather than dispatched.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn exl3_kernels_refuse_geometry_they_cannot_decode() {
         let be = backend();
         let big = be.alloc(1 << 16, BufferUsage::Activations).unwrap();
+        let big_w = be.alloc(1 << 16, BufferUsage::Weights).unwrap();
         let rec = be.recorder().unwrap();
-        let b = big.as_ref();
-        assert!(rec.exl3_dequant_tiles(b, b, 16, 16, 9, 4).is_err());
-        assert!(rec.exl3_dequant_tiles(b, b, 16, 24, 3, 4).is_err());
-        assert!(rec.exl3_dequant_tiles(b, b, 16, 16, 3, 3).is_err());
-        assert!(rec.exl3_mmv_warps(b, b, b, b, 16, 16, 3, 2, 2).is_err());
-        assert!(rec.exl3_mmv_warps(b, b, b, b, 16, 16, 3, 0, 2).is_err());
-        assert!(rec.exl3_mmv_warps(b, b, b, b, 16, 16, 3, 1, 3).is_err());
+        let (b, bw) = (big.as_ref(), big_w.as_ref());
+        // A non-BDA buffer (no BufferUsage::Weights) is refused as a trellis.
+        assert!(rec.exl3_dequant_tiles(b, b, 32, 32, 3, 4).is_err());
+        assert!(rec.exl3_mmv_warps(b, b, b, b, 32, 32, 3, 2, 2).is_err());
+        assert!(rec.exl3_dequant_tiles(bw, b, 16, 16, 9, 4).is_err());
+        assert!(rec.exl3_dequant_tiles(bw, b, 16, 24, 3, 4).is_err());
+        assert!(rec.exl3_dequant_tiles(bw, b, 16, 16, 3, 3).is_err());
+        assert!(rec.exl3_mmv_warps(bw, b, b, b, 16, 16, 3, 2, 2).is_err());
+        assert!(rec.exl3_mmv_warps(bw, b, b, b, 16, 16, 3, 0, 2).is_err());
+        assert!(rec.exl3_mmv_warps(bw, b, b, b, 16, 16, 3, 1, 3).is_err());
         // The same calls, shaped right, are accepted: the refusals above are the geometry's.
-        rec.exl3_dequant_tiles(b, b, 32, 32, 3, 4).unwrap();
-        rec.exl3_mmv_warps(b, b, b, b, 32, 32, 3, 2, 2).unwrap();
+        rec.exl3_dequant_tiles(bw, b, 32, 32, 3, 4).unwrap();
+        rec.exl3_mmv_warps(bw, b, b, b, 32, 32, 3, 2, 2).unwrap();
 
         // Each buffer one byte short of what its kernel needs, the others large enough. For a
         // 32 x 32 weight at 3 bits: 4 tiles of 24 words, 2 KiB of f16, 128 B of x, 128 B of y, and
         // 2 planes of 128 B of partials.
         let short = |bytes: usize| be.alloc(bytes - 1, BufferUsage::Activations).unwrap();
-        let (trellis, dst, x, y, partials) =
-            (short(384), short(2048), short(128), short(128), short(256));
+        let short_w = |bytes: usize| be.alloc(bytes - 1, BufferUsage::Weights).unwrap();
+        let (trellis, dst, x, y, partials) = (
+            short_w(384),
+            short(2048),
+            short(128),
+            short(128),
+            short(256),
+        );
         assert!(
             rec.exl3_dequant_tiles(trellis.as_ref(), b, 32, 32, 3, 4)
                 .is_err()
         );
         assert!(
-            rec.exl3_dequant_tiles(b, dst.as_ref(), 32, 32, 3, 4)
+            rec.exl3_dequant_tiles(bw, dst.as_ref(), 32, 32, 3, 4)
                 .is_err()
         );
         assert!(
@@ -589,19 +600,19 @@ mod tests {
                 .is_err()
         );
         assert!(
-            rec.exl3_mmv_warps(b, x.as_ref(), b, b, 32, 32, 3, 2, 2)
+            rec.exl3_mmv_warps(bw, x.as_ref(), b, b, 32, 32, 3, 2, 2)
                 .is_err()
         );
         assert!(
-            rec.exl3_mmv_warps(b, b, b, y.as_ref(), 32, 32, 3, 2, 2)
+            rec.exl3_mmv_warps(bw, b, b, y.as_ref(), 32, 32, 3, 2, 2)
                 .is_err()
         );
         assert!(
-            rec.exl3_mmv_warps(b, b, partials.as_ref(), b, 32, 32, 3, 2, 2)
+            rec.exl3_mmv_warps(bw, b, partials.as_ref(), b, 32, 32, 3, 2, 2)
                 .is_err()
         );
         // One range writes `y` directly and touches no partials, so a short one is no matter.
-        rec.exl3_mmv_warps(b, b, partials.as_ref(), b, 32, 32, 3, 1, 2)
+        rec.exl3_mmv_warps(bw, b, partials.as_ref(), b, 32, 32, 3, 1, 2)
             .unwrap();
         rec.finish().unwrap();
     }
@@ -1312,5 +1323,306 @@ mod tests {
                 "split_k={split_k}: fused vs unfused output bits"
             );
         }
+    }
+
+    /// `exl3_mmv_res` (`-DUSE_RES`, `splits == 1`) matches separate `exl3_mmv` + `add` bit for
+    /// bit across all workgroup widths (`warps` 1, 2, 4), including in-place (`dst == res`) and
+    /// outputs that are not a multiple of `warps` strips.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn exl3_mmv_res_matches_mmv_plus_add_bit_for_bit() {
+        let be = backend();
+        let mut rng = Rng::new(0xA11C_E001_5EED_BEEF);
+        let shapes = [(128, 80, 3), (256, 48, 4), (512, 128, 2), (1024, 1024, 3)];
+        for (in_f, out_f, bits) in shapes {
+            let trellis = up_words(
+                &be,
+                &random_trellis(&mut rng, (in_f / TILE) * (out_f / TILE), bits),
+            );
+            let x = up_f32(&be, &(0..in_f).map(|_| rng.unit()).collect::<Vec<_>>());
+            let res_vals: Vec<f32> = (0..out_f).map(|_| rng.unit()).collect();
+            let res = up_f32(&be, &res_vals);
+            for warps in [1, 2, 4] {
+                let y_sep = nan_buffer(&be, out_f * 4);
+                let out_sep = nan_buffer(&be, out_f * 4);
+                let rec = be.recorder().unwrap();
+                rec.exl3_mmv_warps(
+                    trellis.as_ref(),
+                    x.as_ref(),
+                    y_sep.as_ref(),
+                    y_sep.as_ref(),
+                    in_f,
+                    out_f,
+                    bits,
+                    1,
+                    warps,
+                )
+                .unwrap();
+                rec.add(y_sep.as_ref(), res.as_ref(), out_sep.as_ref(), out_f);
+                rec.finish().unwrap();
+                let want = download_words(&be, out_sep.as_ref(), out_f);
+
+                // Out-of-place fused residual.
+                let out_fused = nan_buffer(&be, out_f * 4);
+                let ((), _, grids) = with_split(None, || {
+                    let rec = be.recorder().unwrap();
+                    rec.exl3_mmv_res_warps(
+                        trellis.as_ref(),
+                        x.as_ref(),
+                        res.as_ref(),
+                        out_fused.as_ref(),
+                        in_f,
+                        out_f,
+                        bits,
+                        warps,
+                    )
+                    .unwrap();
+                    rec.finish().unwrap();
+                });
+                let names: Vec<&'static str> = grids.iter().map(|(n, _)| *n).collect();
+                assert_eq!(names, [format!("exl3_mmv_w{warps}_res").as_str()]);
+                let got = download_words(&be, out_fused.as_ref(), out_f);
+                assert_eq!(
+                    got, want,
+                    "[{in_f}, {out_f}] {bits}b warps={warps} out-of-place"
+                );
+
+                // In-place fused residual (`y == res`).
+                let inplace = up_f32(&be, &res_vals);
+                let rec = be.recorder().unwrap();
+                rec.exl3_mmv_res_warps(
+                    trellis.as_ref(),
+                    x.as_ref(),
+                    inplace.as_ref(),
+                    inplace.as_ref(),
+                    in_f,
+                    out_f,
+                    bits,
+                    warps,
+                )
+                .unwrap();
+                rec.finish().unwrap();
+                let got_inplace = download_words(&be, inplace.as_ref(), out_f);
+                assert_eq!(
+                    got_inplace, want,
+                    "[{in_f}, {out_f}] {bits}b warps={warps} in-place"
+                );
+            }
+        }
+    }
+
+    /// `exl3_mmv_rotated_res` (`exl3_mmv_had_w*` + `exl3_reduce_had_res`) matches separate
+    /// `exl3_mmv_rotated` + `add` bit for bit across `splits == 1` and `splits > 1`, all `warps`,
+    /// and in-place `dst == res`.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn exl3_mmv_rotated_res_matches_rotated_plus_add_bit_for_bit() {
+        let be = backend();
+        let mut rng = Rng::new(0xB0B0_2026_1234_ABCD);
+        let shapes = [
+            (128, 128, 3, 1),
+            (256, 128, 4, 3),
+            (1024, 1024, 3, 4),
+            (3072, 1024, 3, 4),
+        ];
+        for (in_f, out_f, bits, splits) in shapes {
+            let trellis = up_words(
+                &be,
+                &random_trellis(&mut rng, (in_f / TILE) * (out_f / TILE), bits),
+            );
+            let x = up_f32(&be, &(0..in_f).map(|_| rng.unit()).collect::<Vec<_>>());
+            let suh = up_f32(&be, &(0..in_f).map(|_| rng.unit()).collect::<Vec<_>>());
+            let svh = up_f32(
+                &be,
+                &(0..out_f).map(|_| rng.unit() / 128.0).collect::<Vec<_>>(),
+            );
+            let res_vals: Vec<f32> = (0..out_f).map(|_| rng.unit()).collect();
+            let res = up_f32(&be, &res_vals);
+            for warps in [1, 2, 4] {
+                let p_sep = nan_buffer(&be, splits * out_f * 4);
+                let y_sep = nan_buffer(&be, out_f * 4);
+                let out_sep = nan_buffer(&be, out_f * 4);
+                let rec = be.recorder().unwrap();
+                rec.exl3_mmv_rotated_warps(
+                    trellis.as_ref(),
+                    x.as_ref(),
+                    suh.as_ref(),
+                    p_sep.as_ref(),
+                    svh.as_ref(),
+                    y_sep.as_ref(),
+                    in_f,
+                    out_f,
+                    bits,
+                    splits,
+                    warps,
+                )
+                .unwrap();
+                rec.add(y_sep.as_ref(), res.as_ref(), out_sep.as_ref(), out_f);
+                rec.finish().unwrap();
+                let want = download_words(&be, out_sep.as_ref(), out_f);
+
+                // Out-of-place fused residual.
+                let p_fused = nan_buffer(&be, splits * out_f * 4);
+                let out_fused = nan_buffer(&be, out_f * 4);
+                let ((), _, grids) = with_split(None, || {
+                    let rec = be.recorder().unwrap();
+                    rec.exl3_mmv_rotated_res_warps(
+                        trellis.as_ref(),
+                        x.as_ref(),
+                        suh.as_ref(),
+                        p_fused.as_ref(),
+                        svh.as_ref(),
+                        res.as_ref(),
+                        out_fused.as_ref(),
+                        in_f,
+                        out_f,
+                        bits,
+                        splits,
+                        warps,
+                    )
+                    .unwrap();
+                    rec.finish().unwrap();
+                });
+                let names: Vec<&'static str> = grids.iter().map(|(n, _)| *n).collect();
+                assert_eq!(
+                    names,
+                    [
+                        format!("exl3_mmv_had_w{warps}").as_str(),
+                        "exl3_reduce_had_res"
+                    ]
+                );
+                let got = download_words(&be, out_fused.as_ref(), out_f);
+                assert_eq!(
+                    got, want,
+                    "[{in_f}, {out_f}] {bits}b splits={splits} warps={warps} out-of-place"
+                );
+
+                // In-place fused residual (`dst == res`).
+                let p_in = nan_buffer(&be, splits * out_f * 4);
+                let inplace = up_f32(&be, &res_vals);
+                let rec = be.recorder().unwrap();
+                rec.exl3_mmv_rotated_res_warps(
+                    trellis.as_ref(),
+                    x.as_ref(),
+                    suh.as_ref(),
+                    p_in.as_ref(),
+                    svh.as_ref(),
+                    inplace.as_ref(),
+                    inplace.as_ref(),
+                    in_f,
+                    out_f,
+                    bits,
+                    splits,
+                    warps,
+                )
+                .unwrap();
+                rec.finish().unwrap();
+                let got_in = download_words(&be, inplace.as_ref(), out_f);
+                assert_eq!(
+                    got_in, want,
+                    "[{in_f}, {out_f}] {bits}b splits={splits} warps={warps} in-place"
+                );
+            }
+        }
+    }
+
+    /// Through the adapter, a decode EXL3 projection followed by a residual `Op::Add` fuses into
+    /// `[exl3_mmv_had_w*, exl3_reduce_had_res]` (zero `add` dispatch) when both `exl3_mmv.fuse_had`
+    /// and `fuse_add` are enabled, and matches `fuse_add=false` bit for bit.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn the_adapter_fuses_trailing_residual_add_into_exl3_reduce_had_res() {
+        use infr_core::{DType, Graph, Op, TensorDesc};
+        let mut rng = Rng::new(0xC0DE_4242_CAFE_BABE);
+        let (in_f, out_f) = (1024u32, 1024u32);
+        let trellis = words_to_bytes(&random_trellis(&mut rng, (in_f * out_f) as usize / 256, 3));
+        let f32s = |rng: &mut Rng, n: u32, scale: f32| {
+            infr_testkit::f32_bytes(&(0..n).map(|_| rng.unit() * scale).collect::<Vec<_>>())
+        };
+        let x = f32s(&mut rng, in_f, 1.0);
+        let suh = f32s(&mut rng, in_f, 1.0);
+        let svh = f32s(&mut rng, out_f, 1.0 / 128.0);
+        let res = f32s(&mut rng, out_f, 1.0);
+        let run = |fuse_add: bool| {
+            let mut cfg = crate::test_config();
+            cfg.kernels.vulkan.fuse_add = fuse_add;
+            cfg.kernels
+                .vulkan
+                .tune
+                .entries
+                .push(infr_core::config::TuneEntry {
+                    key: "exl3_mmv.fuse_had".into(),
+                    value: "true".into(),
+                    level: infr_core::config::TuneLevel::Cli,
+                });
+            let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+            let warps = be.tuning().exl3_mmv_warps;
+            let f32d = |n: u32| TensorDesc::new(vec![n as usize], DType::F32);
+            let mut g = Graph::new();
+            let (tx, tres, tout) = (
+                g.input(f32d(in_f)),
+                g.input(f32d(out_f)),
+                g.output(f32d(out_f)),
+            );
+            let (xr, yr, y) = (
+                g.internal(f32d(in_f)),
+                g.internal(f32d(out_f)),
+                g.internal(f32d(out_f)),
+            );
+            let (tsi, tso) = (g.weight(f32d(in_f)), g.weight(f32d(out_f)));
+            let tw = g.weight(TensorDesc::new(vec![(in_f * out_f) as usize], DType::Exl3));
+            g.push(Op::Hadamard {
+                x: tx,
+                signs: tsi,
+                dst: xr,
+                rows: 1,
+                n: in_f,
+                block: 128,
+                inverse: false,
+            });
+            g.push(Op::Linear {
+                x: xr,
+                weight: tw,
+                dst: yr,
+                m: 1,
+                in_f,
+                out_f,
+                w_off: 0,
+            });
+            g.push(Op::Hadamard {
+                x: yr,
+                signs: tso,
+                dst: y,
+                rows: 1,
+                n: out_f,
+                block: 128,
+                inverse: true,
+            });
+            g.push(Op::Add {
+                a: tres,
+                b: y,
+                dst: tout,
+                n: out_f,
+            });
+            let bound = [
+                (tx, x.clone()),
+                (tres, res.clone()),
+                (tsi, suh.clone()),
+                (tw, trellis.clone()),
+                (tso, svh.clone()),
+            ];
+            let (out, grids) = capture_test_grids(|| {
+                infr_testkit::run_graph(&be, &g, &bound, tout, out_f as usize)
+            });
+            let names: Vec<&'static str> = grids.iter().map(|(n, _)| *n).collect();
+            (out, names, warps)
+        };
+        let (fused, fused_names, warps) = run(true);
+        let (unfused, unfused_names, _) = run(false);
+        let had_mmv = format!("exl3_mmv_had_w{warps}");
+        assert_eq!(fused_names, [had_mmv.as_str(), "exl3_reduce_had_res"]);
+        assert_eq!(unfused_names, [had_mmv.as_str(), "exl3_reduce_had", "add"]);
+        let bits = |v: &[f32]| v.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&fused), bits(&unfused));
     }
 }

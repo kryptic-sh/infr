@@ -39,8 +39,9 @@ pub(super) fn check_rotated(graph: &Graph) -> Result<()> {
     Ok(())
 }
 
-/// A decode projection whose two rotations the GEMV folds in: the tensors the fused kernels read
-/// and write in place of the `Hadamard`, `Linear`, `Hadamard` triple's intermediate ones.
+/// A decode projection whose two rotations (and optional trailing residual `Op::Add`) the GEMV
+/// folds in: the tensors the fused kernels read and write in place of the `Hadamard`, `Linear`,
+/// `Hadamard` (and optional `Add`) ops' intermediate ones.
 #[derive(Clone, Copy)]
 pub(super) struct RotatedGemv {
     /// The un-rotated activation (the forward `Hadamard`'s `x`).
@@ -49,15 +50,19 @@ pub(super) struct RotatedGemv {
     pub suh: TensorId,
     /// The inverse rotation's signs, with the normalization folded in.
     pub svh: TensorId,
-    /// What the inverse `Hadamard` writes.
+    /// Optional residual tensor added in `exl3_reduce_had_res` when a trailing `Op::Add` folds
+    /// into the projection.
+    pub res: Option<TensorId>,
+    /// What the projection writes (the inverse `Hadamard`'s `dst`, or the folded `Add`'s `dst`).
     pub dst: TensorId,
 }
 
 /// What an op is to the fused decode projection of a trellis `Linear`.
 pub(super) enum Fold {
-    /// One of the two `Hadamard` ops: the fused `Linear` does its work.
+    /// One of the two `Hadamard` ops (or the trailing residual `Add`): the fused `Linear` does its
+    /// work.
     Skip,
-    /// The `Linear` itself, which runs the whole triple.
+    /// The `Linear` itself, which runs the whole sequence.
     Linear(RotatedGemv),
 }
 
@@ -68,23 +73,54 @@ const ROTATION_BLOCK: u32 = infr_gguf::exl3::HADAMARD_BLOCK as u32;
 /// (`exl3_mmv.fuse_had`) is on, a trellis `Linear` of one row (`m == 1`) sits between its
 /// rotations, each of one row and one 128-wide block that passes the host geometry check, and the
 /// rotated tensors `x_hat` and `y_hat` are internal and read by nothing else, since the fused
-/// kernels write neither. A triple that fails any of these (or when `fuse_had` is false) is left
-/// to the op-by-op path, which keeps every tensor it always did.
-pub(super) fn fold_of(graph: &Graph, op_idx: usize, fuse_had: bool) -> Option<Fold> {
+/// kernels write neither. When `fuse_add` (`kernels.vulkan.fuse_add`) is also on and the op
+/// immediately after the inverse `Hadamard` is a single-consumer residual `Op::Add` over `out_f`
+/// elements, that `Add` folds into `exl3_reduce_had_res` as well.
+pub(super) fn fold_of(
+    graph: &Graph,
+    op_idx: usize,
+    fuse_had: bool,
+    fuse_add: bool,
+) -> Option<Fold> {
     if !fuse_had {
         return None;
     }
     match graph.ops.get(op_idx)? {
-        Op::Linear { .. } => rotated_gemv(graph, op_idx).map(Fold::Linear),
-        Op::Hadamard { inverse: false, .. } => rotated_gemv(graph, op_idx + 1).map(|_| Fold::Skip),
-        Op::Hadamard { inverse: true, .. } => {
-            rotated_gemv(graph, op_idx.checked_sub(1)?).map(|_| Fold::Skip)
+        Op::Linear { .. } => rotated_gemv(graph, op_idx, fuse_add).map(Fold::Linear),
+        Op::Hadamard { inverse: false, .. } => {
+            rotated_gemv(graph, op_idx + 1, fuse_add).map(|_| Fold::Skip)
         }
+        Op::Hadamard { inverse: true, .. } => {
+            rotated_gemv(graph, op_idx.checked_sub(1)?, fuse_add).map(|_| Fold::Skip)
+        }
+        Op::Add { .. } => op_idx
+            .checked_sub(2)
+            .and_then(|lin| rotated_gemv(graph, lin, fuse_add))
+            .filter(|r| r.res.is_some())
+            .map(|_| Fold::Skip),
         _ => None,
     }
 }
 
-fn rotated_gemv(graph: &Graph, linear: usize) -> Option<RotatedGemv> {
+/// Whether `t` is `TensorKind::Internal` and not read by any op from `from` onwards before being
+/// written again.
+fn is_dead_internal_after(graph: &Graph, from: usize, t: TensorId) -> bool {
+    if graph.tensors[t.0 as usize].kind != TensorKind::Internal {
+        return false;
+    }
+    for op in &graph.ops[from..] {
+        let (reads, writes) = op.io();
+        if reads.contains(&t) {
+            return false;
+        }
+        if writes.contains(&t) {
+            break;
+        }
+    }
+    true
+}
+
+fn rotated_gemv(graph: &Graph, linear: usize, fuse_add: bool) -> Option<RotatedGemv> {
     let Op::Linear {
         x: x_hat,
         weight,
@@ -134,17 +170,38 @@ fn rotated_gemv(graph: &Graph, linear: usize) -> Option<RotatedGemv> {
     }
     // `x_hat` and `y_hat` are written by the unfused path alone: nothing after the triple may read
     // either before the op that writes it next, and neither is a tensor the caller reads back.
-    for t in [x_hat, y_hat] {
-        if graph.tensors[t.0 as usize].kind != TensorKind::Internal {
+    for t in [*x_hat, *y_hat] {
+        if !is_dead_internal_after(graph, linear + 2, t) {
             return None;
         }
-        for op in &graph.ops[linear + 2..] {
-            let (reads, writes) = op.io();
-            if reads.contains(t) {
-                return None;
-            }
-            if writes.contains(t) {
-                break;
+    }
+    let mut res = None;
+    let mut final_dst = *dst;
+    if fuse_add
+        && let Some(Op::Add {
+            a,
+            b,
+            dst: add_dst,
+            n,
+        }) = graph.ops.get(linear + 2)
+        && *n == *out_f
+        && is_dead_internal_after(graph, linear + 3, *dst)
+    {
+        let residual = if b == dst && a != dst {
+            Some(*a)
+        } else if a == dst && b != dst {
+            Some(*b)
+        } else {
+            None
+        };
+        if let Some(r) = residual {
+            // An Internal residual with no write before `linear` would need an arena zero-fill at
+            // `linear + 2`, which runs after `linear` — leave such an Add unfused.
+            let res_ready = graph.tensors[r.0 as usize].kind != TensorKind::Internal
+                || graph.ops[..linear].iter().any(|op| op.io().1.contains(&r));
+            if res_ready {
+                res = Some(r);
+                final_dst = *add_dst;
             }
         }
     }
@@ -152,7 +209,8 @@ fn rotated_gemv(graph: &Graph, linear: usize) -> Option<RotatedGemv> {
         x: *x,
         suh: *suh,
         svh: *svh,
-        dst: *dst,
+        res,
+        dst: final_dst,
     })
 }
 
@@ -161,6 +219,7 @@ pub(super) struct RotatedBufs<'a> {
     pub x: &'a dyn Buffer,
     pub suh: &'a dyn Buffer,
     pub svh: &'a dyn Buffer,
+    pub res: Option<&'a dyn Buffer>,
     pub dst: &'a dyn Buffer,
 }
 
@@ -240,16 +299,6 @@ pub(super) fn exl3_linear(
         ));
     }
     let bits = trellis_bits(weight, in_f, out_f)?;
-    // The kernels bind the trellis as one storage-buffer range.
-    let limit = crate::max_storage_buffer_range() as usize;
-    if weight.len_bytes() > limit {
-        return Err(be(format!(
-            "vulkan adapter: an EXL3 weight [{in_f}, {out_f}] of {} trellis bytes exceeds this \
-             device's maxStorageBufferRange ({limit} bytes), the most one descriptor binding may \
-             span; the trellis kernels do not chunk it",
-            weight.len_bytes()
-        )));
-    }
     if m == 1 {
         let splits = rec.exl3_mmv_splits(in_f);
         let partials = if splits > 1 {
@@ -261,6 +310,11 @@ pub(super) fn exl3_linear(
         // The fused kernels write the planes whatever their number, so one plane lands in `y`,
         // the rotated output no other op reads (`rotated_gemv`).
         if let Some(r) = rotated {
+            if let Some(res) = r.res {
+                return rec.exl3_mmv_rotated_res(
+                    weight, r.x, r.suh, part, r.svh, res, r.dst, in_f, out_f, bits, splits,
+                );
+            }
             return rec.exl3_mmv_rotated(
                 weight, r.x, r.suh, part, r.svh, r.dst, in_f, out_f, bits, splits,
             );
@@ -383,15 +437,54 @@ mod tests {
         linear(&mut g, xr, w, yr);
         hadamard(&mut g, yr, svh, y, true);
 
-        assert!(matches!(fold_of(&g, 0, true), Some(Fold::Skip)));
+        assert!(matches!(fold_of(&g, 0, true, true), Some(Fold::Skip)));
         assert!(matches!(
-            fold_of(&g, 1, true),
-            Some(Fold::Linear(r)) if r.x == x && r.suh == suh && r.svh == svh && r.dst == y
+            fold_of(&g, 1, true, true),
+            Some(Fold::Linear(r)) if r.x == x && r.suh == suh && r.svh == svh && r.res.is_none() && r.dst == y
         ));
-        assert!(matches!(fold_of(&g, 2, true), Some(Fold::Skip)));
+        assert!(matches!(fold_of(&g, 2, true, true), Some(Fold::Skip)));
 
         for op_idx in 0..3 {
-            assert!(fold_of(&g, op_idx, false).is_none(), "op {op_idx}");
+            assert!(fold_of(&g, op_idx, false, true).is_none(), "op {op_idx}");
         }
+    }
+
+    /// `fold_of` also absorbs a trailing residual `Op::Add` into `exl3_reduce_had_res` when both
+    /// `fuse_had` and `fuse_add` are true, and leaves the `Add` alone when `fuse_add` is false.
+    #[test]
+    fn fold_of_absorbs_trailing_residual_add() {
+        let mut g = Graph::new();
+        let (x, res, out) = (g.input(f32d(128)), g.input(f32d(128)), g.output(f32d(128)));
+        let (xr, yr, y) = (
+            g.internal(f32d(128)),
+            g.internal(f32d(128)),
+            g.internal(f32d(128)),
+        );
+        let (suh, svh) = (g.weight(f32d(128)), g.weight(f32d(128)));
+        let w = g.weight(TensorDesc::new(vec![128 * 128], infr_core::DType::Exl3));
+        hadamard(&mut g, x, suh, xr, false);
+        linear(&mut g, xr, w, yr);
+        hadamard(&mut g, yr, svh, y, true);
+        g.push(Op::Add {
+            a: res,
+            b: y,
+            dst: out,
+            n: 128,
+        });
+
+        assert!(matches!(fold_of(&g, 0, true, true), Some(Fold::Skip)));
+        assert!(matches!(
+            fold_of(&g, 1, true, true),
+            Some(Fold::Linear(r)) if r.x == x && r.res == Some(res) && r.dst == out
+        ));
+        assert!(matches!(fold_of(&g, 2, true, true), Some(Fold::Skip)));
+        assert!(matches!(fold_of(&g, 3, true, true), Some(Fold::Skip)));
+
+        // With fuse_add = false, the triple still folds without the Add.
+        assert!(matches!(
+            fold_of(&g, 1, true, false),
+            Some(Fold::Linear(r)) if r.x == x && r.res.is_none() && r.dst == y
+        ));
+        assert!(fold_of(&g, 3, true, false).is_none());
     }
 }

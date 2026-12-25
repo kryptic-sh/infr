@@ -1,8 +1,9 @@
-//! The EXL3 trellis kernels' part of the recorder (plan 31 S7d): `exl3_dequant.comp`, the trellis
-//! to the exact fp16 `W_hat` for the f16 GEMM, and `exl3_mmv.comp`, the decode GEMV over the
-//! trellis itself. Both take the weight as the stored int16 tensor read as little-endian u32
-//! words, `[in / 16, out / 16]` tiles of `8 * bits` words each. The Hadamard rotations around them
-//! are graph ops (`Recorder::hadamard`); nothing here applies a scale or a rotation.
+//! The EXL3 trellis kernels' part of the recorder: `exl3_dequant.comp`, the trellis to the exact
+//! fp16 `W_hat` for the f16 GEMM, and `exl3_mmv.comp`, the decode GEMV over the trellis itself.
+//! Both read the trellis by 64-bit scalar-base BDA (`native_weight_addr.glsl`) as the stored int16
+//! tensor read as little-endian u32 words, `[in / 16, out / 16]` tiles of `8 * bits` words each.
+//! The Hadamard rotations around them are graph ops (`Recorder::hadamard`) or folded into
+//! `exl3_mmv_rotated`; nothing in `exl3_dequant` or plain `exl3_mmv` applies a scale or a rotation.
 
 use super::*;
 
@@ -46,6 +47,17 @@ fn exl3_mmv_spv(warps: usize) -> Option<(&'static str, &'static [u32])> {
     })
 }
 
+/// The `exl3_mmv` build with residual add fused into the output write, of `warps` strips per
+/// workgroup (`splits == 1`).
+fn exl3_mmv_res_spv(warps: usize) -> Option<(&'static str, &'static [u32])> {
+    Some(match warps {
+        1 => build_spv!("exl3_mmv_w1_res"),
+        2 => build_spv!("exl3_mmv_w2_res"),
+        4 => build_spv!("exl3_mmv_w4_res"),
+        _ => return None,
+    })
+}
+
 /// The `exl3_mmv` build with the forward rotation folded in, of `warps` strips per workgroup.
 fn exl3_mmv_had_spv(warps: usize) -> Option<(&'static str, &'static [u32])> {
     Some(match warps {
@@ -57,7 +69,8 @@ fn exl3_mmv_had_spv(warps: usize) -> Option<(&'static str, &'static [u32])> {
 }
 
 /// The geometry both kernels need: a 16-multiple on each side, a width the format packs, and every
-/// index the shaders form in `u32` in range. Returns the tile grid `(in / 16, out / 16)`.
+/// index (including the 32-bit byte offset formed by `native_weight_addr.glsl`'s `arena_word`) in
+/// range. Returns the tile grid `(in / 16, out / 16)`.
 fn check_exl3(what: &str, in_f: usize, out_f: usize, bits: usize) -> Result<(usize, usize)> {
     let tile = infr_gguf::exl3::TILE;
     if !EXL3_BITS.contains(&bits) {
@@ -68,20 +81,30 @@ fn check_exl3(what: &str, in_f: usize, out_f: usize, bits: usize) -> Result<(usi
             "{what}: [{in_f}, {out_f}] is not a non-empty multiple of {tile} on each side"
         )));
     }
-    // The dequantizer addresses its output by element, the GEMV the trellis by tile word.
+    // The dequantizer addresses its output by element, and `arena_word(wi)` forms `wi << 2u` in
+    // 32 bits, so the trellis byte size must fit in u32 as well.
     let tiles = (in_f / tile) * (out_f / tile);
     let fits = in_f
         .checked_mul(out_f)
         .is_some_and(|e| u32::try_from(e).is_ok())
         && tiles
-            .checked_mul(8 * bits)
-            .is_some_and(|w| u32::try_from(w).is_ok());
+            .checked_mul(8 * bits * 4)
+            .is_some_and(|b| u32::try_from(b).is_ok());
     if !fits {
         return Err(be(format!(
             "{what}: [{in_f}, {out_f}] at {bits} bits exceeds the shader's u32 indices"
         )));
     }
     Ok((in_f / tile, out_f / tile))
+}
+
+/// The 64-bit BDA device address of `trellis` (required by `native_weight_addr.glsl`).
+fn trellis_addr(what: &str, trellis: &dyn Buffer) -> Result<u64> {
+    trellis.device_addr().ok_or_else(|| {
+        be(format!(
+            "{what}: the trellis buffer has no device address (allocate with BufferUsage::Weights)"
+        ))
+    })
 }
 
 /// `buf` holds at least `bytes`: the kernels index the buffers they are given unguarded, so a
@@ -97,7 +120,8 @@ fn need_bytes(what: &str, name: &str, buf: &dyn Buffer, bytes: usize) -> Result<
 }
 
 /// What both GEMV entry points check before recording: the geometry, a k range count the input has
-/// tiles for, and that the trellis and `x` hold what the kernel reads. Returns the tile grid.
+/// tiles for, a valid BDA address on the trellis, and that the trellis and `x` hold what the
+/// kernel reads. Returns the tile grid and the trellis device address.
 fn check_mmv_args(
     what: &str,
     trellis: &dyn Buffer,
@@ -106,16 +130,17 @@ fn check_mmv_args(
     out_f: usize,
     bits: usize,
     splits: usize,
-) -> Result<(usize, usize)> {
+) -> Result<(usize, usize, u64)> {
     let (tk, tn) = check_exl3(what, in_f, out_f, bits)?;
     if splits == 0 || splits > tk {
         return Err(be(format!(
             "{what}: {splits} k ranges over {tk} tiles of the input"
         )));
     }
+    let w_addr = trellis_addr(what, trellis)?;
     need_bytes(what, "the trellis", trellis, tk * tn * 8 * bits * 4)?;
     need_bytes(what, "x", x, in_f * 4)?;
-    Ok((tk, tn))
+    Ok((tk, tn, w_addr))
 }
 
 /// The width of one rotation block (`infr_gguf::exl3::HADAMARD_BLOCK`), which the fused kernels
@@ -161,6 +186,7 @@ impl Recorder<'_> {
                 "exl3_dequant: {tiles} tiles per workgroup is not one of {EXL3_DEQUANT_TILES:?}"
             )));
         };
+        let w_addr = trellis_addr("exl3_dequant", trellis)?;
         let n_tiles = tk * tn;
         need_bytes(
             "exl3_dequant",
@@ -169,23 +195,24 @@ impl Recorder<'_> {
             n_tiles * 8 * bits * 4,
         )?;
         need_bytes("exl3_dequant", "dst", dst, in_f * out_f * 2)?;
-        let k = self.be.kernel(name, spv, 2, 16);
-        let mut pc = Vec::with_capacity(16);
-        for w in [in_f, out_f, bits, n_tiles] {
-            pc.extend_from_slice(&(w as u32).to_ne_bytes());
+        let k = self.be.kernel(name, spv, 1, 24);
+        let mut pc = Vec::with_capacity(24);
+        for w in [
+            in_f as u32,
+            out_f as u32,
+            bits as u32,
+            n_tiles as u32,
+            w_addr as u32,
+            (w_addr >> 32) as u32,
+        ] {
+            pc.extend_from_slice(&w.to_ne_bytes());
         }
         // The f16 `W_hat` is the format's own definition, bit-exact with the host, not a rounding
         // this dispatch adds to a model's arithmetic: neutral. The GEMM that reads it as its
-        // weight declares `Weight::F16 { exact: true }` (plan 31 S7d-3; `precision_tests.rs`'s
-        // `Narrow::Exact`).
+        // weight declares `Weight::F16 { exact: true }` (`precision_tests.rs`'s `Narrow::Exact`).
+        self.read_by_address(trellis);
         self.neutral();
-        self.dispatch_wide(
-            k,
-            &[Self::vkb(trellis), Self::vkb(dst)],
-            1,
-            &pc,
-            n_tiles.div_ceil(tiles) as u32,
-        );
+        self.dispatch_wide(k, &[Self::vkb(dst)], 1, &pc, n_tiles.div_ceil(tiles) as u32);
         Ok(())
     }
 
@@ -259,13 +286,96 @@ impl Recorder<'_> {
         splits: usize,
         warps: usize,
     ) -> Result<()> {
-        let (_, tn) = check_mmv_args("exl3_mmv", trellis, x, in_f, out_f, bits, splits)?;
-        let Some((name, spv)) = exl3_mmv_spv(warps) else {
+        self.exl3_mmv_impl(
+            trellis, x, None, partials, y, in_f, out_f, bits, splits, warps,
+        )
+    }
+
+    /// [`Self::exl3_mmv`] with residual add fused directly into the output write (`splits == 1`):
+    /// `y[0..out_f] = x[0..in_f] · W_hat + res[0..out_f]`. Takes `exl3_mmv.warps` strips per
+    /// workgroup.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn exl3_mmv_res(
+        &self,
+        trellis: &dyn Buffer,
+        x: &dyn Buffer,
+        res: &dyn Buffer,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+        bits: usize,
+    ) -> Result<()> {
+        self.exl3_mmv_res_warps(
+            trellis,
+            x,
+            res,
+            y,
+            in_f,
+            out_f,
+            bits,
+            self.tuning().exl3_mmv_warps,
+        )
+    }
+
+    /// [`Self::exl3_mmv_res`] at an explicit `warps` (1, 2 or 4) strips per workgroup.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn exl3_mmv_res_warps(
+        &self,
+        trellis: &dyn Buffer,
+        x: &dyn Buffer,
+        res: &dyn Buffer,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+        bits: usize,
+        warps: usize,
+    ) -> Result<()> {
+        self.exl3_mmv_impl(trellis, x, Some(res), y, y, in_f, out_f, bits, 1, warps)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared implementation for plain and fused-residual exl3_mmv"
+    )]
+    fn exl3_mmv_impl(
+        &self,
+        trellis: &dyn Buffer,
+        x: &dyn Buffer,
+        res: Option<&dyn Buffer>,
+        partials: &dyn Buffer,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+        bits: usize,
+        splits: usize,
+        warps: usize,
+    ) -> Result<()> {
+        let (_, tn, w_addr) = check_mmv_args("exl3_mmv", trellis, x, in_f, out_f, bits, splits)?;
+        let spv_opt = if res.is_some() {
+            if splits != 1 {
+                return Err(be(format!(
+                    "exl3_mmv_res: fused residual requires splits == 1, got {splits}"
+                )));
+            }
+            exl3_mmv_res_spv(warps)
+        } else {
+            exl3_mmv_spv(warps)
+        };
+        let Some((name, spv)) = spv_opt else {
             return Err(be(format!(
                 "exl3_mmv: {warps} warps per workgroup is not one of {EXL3_MMV_WARPS:?}"
             )));
         };
         need_bytes("exl3_mmv", "y", y, out_f * 4)?;
+        if let Some(r) = res {
+            need_bytes("exl3_mmv", "res", r, out_f * 4)?;
+        }
         if splits > 1 {
             need_bytes("exl3_mmv", "partials", partials, splits * out_f * 4)?;
         }
@@ -273,20 +383,34 @@ impl Recorder<'_> {
         let Ok(groups) = u32::try_from(groups) else {
             return Err(be(format!("exl3_mmv: {groups} workgroups exceed u32")));
         };
-        let k = self.be.kernel(name, spv, 3, 16);
-        let mut pc = Vec::with_capacity(16);
-        for w in [in_f, out_f, bits, splits] {
-            pc.extend_from_slice(&(w as u32).to_ne_bytes());
+        let nbind = if res.is_some() { 3 } else { 2 };
+        let k = self.be.kernel_sg(name, spv, nbind, 24, 32);
+        let mut pc = Vec::with_capacity(24);
+        for w in [
+            in_f as u32,
+            out_f as u32,
+            bits as u32,
+            splits as u32,
+            w_addr as u32,
+            (w_addr >> 32) as u32,
+        ] {
+            pc.extend_from_slice(&w.to_ne_bytes());
         }
         let out = if splits == 1 { y } else { partials };
-        self.math(om::F32_LINEAR);
-        self.dispatch_wide(
-            k,
-            &[Self::vkb(trellis), Self::vkb(x), Self::vkb(out)],
-            1,
-            &pc,
-            groups,
-        );
+        self.read_by_address(trellis);
+        if let Some(r) = res {
+            self.math(om::F32_LINEAR);
+            self.dispatch_wide(
+                k,
+                &[Self::vkb(x), Self::vkb(r), Self::vkb(out)],
+                1,
+                &pc,
+                groups,
+            );
+        } else {
+            self.math(om::F32_LINEAR);
+            self.dispatch_wide(k, &[Self::vkb(x), Self::vkb(out)], 1, &pc, groups);
+        }
         if splits > 1 {
             let rk = self
                 .be
@@ -334,12 +458,13 @@ impl Recorder<'_> {
         bits: usize,
         splits: usize,
     ) -> Result<()> {
-        self.exl3_mmv_rotated_warps(
+        self.exl3_mmv_rotated_impl(
             trellis,
             x,
             suh,
             partials,
             svh,
+            None,
             dst,
             in_f,
             out_f,
@@ -368,8 +493,106 @@ impl Recorder<'_> {
         splits: usize,
         warps: usize,
     ) -> Result<()> {
+        self.exl3_mmv_rotated_impl(
+            trellis, x, suh, partials, svh, None, dst, in_f, out_f, bits, splits, warps,
+        )
+    }
+
+    /// [`Self::exl3_mmv_rotated`] with a residual add fused into `exl3_reduce_had_res`:
+    /// `dst = svh ⊙ H±·(x_hat · W_hat) + res`, bit for bit [`Self::exl3_mmv_rotated`] followed by
+    /// `add`, without the extra dispatch and barrier. `dst` may alias `res` or `partials`. Takes
+    /// `exl3_mmv.warps` strips per workgroup.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn exl3_mmv_rotated_res(
+        &self,
+        trellis: &dyn Buffer,
+        x: &dyn Buffer,
+        suh: &dyn Buffer,
+        partials: &dyn Buffer,
+        svh: &dyn Buffer,
+        res: &dyn Buffer,
+        dst: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+        bits: usize,
+        splits: usize,
+    ) -> Result<()> {
+        self.exl3_mmv_rotated_impl(
+            trellis,
+            x,
+            suh,
+            partials,
+            svh,
+            Some(res),
+            dst,
+            in_f,
+            out_f,
+            bits,
+            splits,
+            self.tuning().exl3_mmv_warps,
+        )
+    }
+
+    /// [`Self::exl3_mmv_rotated_res`] at an explicit `warps` (1, 2 or 4) strips per workgroup.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn exl3_mmv_rotated_res_warps(
+        &self,
+        trellis: &dyn Buffer,
+        x: &dyn Buffer,
+        suh: &dyn Buffer,
+        partials: &dyn Buffer,
+        svh: &dyn Buffer,
+        res: &dyn Buffer,
+        dst: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+        bits: usize,
+        splits: usize,
+        warps: usize,
+    ) -> Result<()> {
+        self.exl3_mmv_rotated_impl(
+            trellis,
+            x,
+            suh,
+            partials,
+            svh,
+            Some(res),
+            dst,
+            in_f,
+            out_f,
+            bits,
+            splits,
+            warps,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared implementation for plain and fused-residual exl3_mmv_rotated"
+    )]
+    fn exl3_mmv_rotated_impl(
+        &self,
+        trellis: &dyn Buffer,
+        x: &dyn Buffer,
+        suh: &dyn Buffer,
+        partials: &dyn Buffer,
+        svh: &dyn Buffer,
+        res: Option<&dyn Buffer>,
+        dst: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+        bits: usize,
+        splits: usize,
+        warps: usize,
+    ) -> Result<()> {
         const WHAT: &str = "exl3_mmv_rotated";
-        let (_, tn) = check_mmv_args(WHAT, trellis, x, in_f, out_f, bits, splits)?;
+        let (_, tn, w_addr) = check_mmv_args(WHAT, trellis, x, in_f, out_f, bits, splits)?;
         if !in_f.is_multiple_of(EXL3_HAD_BLOCK) || !out_f.is_multiple_of(EXL3_HAD_BLOCK) {
             return Err(be(format!(
                 "{WHAT}: [{in_f}, {out_f}] is not a multiple of the {EXL3_HAD_BLOCK}-wide rotation \
@@ -384,43 +607,67 @@ impl Recorder<'_> {
         need_bytes(WHAT, "suh", suh, in_f * 4)?;
         need_bytes(WHAT, "partials", partials, splits * out_f * 4)?;
         need_bytes(WHAT, "svh", svh, out_f * 4)?;
+        if let Some(r) = res {
+            need_bytes(WHAT, "res", r, out_f * 4)?;
+        }
         need_bytes(WHAT, "dst", dst, out_f * 4)?;
         let groups = tn.div_ceil(warps) * splits;
         let Ok(groups) = u32::try_from(groups) else {
             return Err(be(format!("{WHAT}: {groups} workgroups exceed u32")));
         };
-        let k = self.be.kernel(name, spv, 4, 16);
-        let mut pc = Vec::with_capacity(16);
-        for w in [in_f, out_f, bits, splits] {
-            pc.extend_from_slice(&(w as u32).to_ne_bytes());
+        let k = self.be.kernel_sg(name, spv, 3, 24, 32);
+        let mut pc = Vec::with_capacity(24);
+        for w in [
+            in_f as u32,
+            out_f as u32,
+            bits as u32,
+            splits as u32,
+            w_addr as u32,
+            (w_addr >> 32) as u32,
+        ] {
+            pc.extend_from_slice(&w.to_ne_bytes());
         }
+        self.read_by_address(trellis);
         self.math(om::F32_LINEAR);
         self.dispatch_wide(
             k,
-            &[
-                Self::vkb(trellis),
-                Self::vkb(x),
-                Self::vkb(suh),
-                Self::vkb(partials),
-            ],
+            &[Self::vkb(x), Self::vkb(suh), Self::vkb(partials)],
             1,
             &pc,
             groups,
         );
-        let (name, spv) = build_spv!("exl3_reduce_had");
-        let rk = self.be.kernel(name, spv, 3, 12);
         let mut rp = Vec::with_capacity(12);
         for w in [out_f, splits, out_f] {
             rp.extend_from_slice(&(w as u32).to_ne_bytes());
         }
-        self.neutral();
-        self.dispatch_wide(
-            rk,
-            &[Self::vkb(partials), Self::vkb(svh), Self::vkb(dst)],
-            1,
-            &rp,
-            (out_f / EXL3_HAD_BLOCK) as u32,
-        );
+        if let Some(r) = res {
+            let (name, spv) = build_spv!("exl3_reduce_had_res");
+            let rk = self.be.kernel(name, spv, 4, 12);
+            self.neutral();
+            self.dispatch_wide(
+                rk,
+                &[
+                    Self::vkb(partials),
+                    Self::vkb(svh),
+                    Self::vkb(r),
+                    Self::vkb(dst),
+                ],
+                1,
+                &rp,
+                (out_f / EXL3_HAD_BLOCK) as u32,
+            );
+        } else {
+            let (name, spv) = build_spv!("exl3_reduce_had");
+            let rk = self.be.kernel(name, spv, 3, 12);
+            self.neutral();
+            self.dispatch_wide(
+                rk,
+                &[Self::vkb(partials), Self::vkb(svh), Self::vkb(dst)],
+                1,
+                &rp,
+                (out_f / EXL3_HAD_BLOCK) as u32,
+            );
+        }
         Ok(())
     }
 }

@@ -1473,6 +1473,18 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
+        stems: &[Stem::Exact("exl3_reduce_had_res")],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel harness case yet: the residual-add build of exl3_reduce_had is held bit-for-bit to exl3_reduce_had + add by its own GPU parity test in recorder::exl3_tests",
+        ),
+    },
+    Row {
         stems: &[Stem::Prefix("qk_")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
@@ -1686,7 +1698,14 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
-        stems: &[Stem::Prefix("exl3_mmv_")],
+        stems: &[
+            Stem::Exact("exl3_mmv_w1"),
+            Stem::Exact("exl3_mmv_w2"),
+            Stem::Exact("exl3_mmv_w4"),
+            Stem::Exact("exl3_mmv_had_w1"),
+            Stem::Exact("exl3_mmv_had_w2"),
+            Stem::Exact("exl3_mmv_had_w4"),
+        ],
         unit: Some(ComputeUnit::Fma),
         allowed: &[F32_LINEAR],
         narrow: &[],
@@ -1694,6 +1713,22 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: Some("exl3_mmv"),
         reason: None,
+    },
+    Row {
+        stems: &[
+            Stem::Exact("exl3_mmv_w1_res"),
+            Stem::Exact("exl3_mmv_w2_res"),
+            Stem::Exact("exl3_mmv_w4_res"),
+        ],
+        unit: Some(ComputeUnit::Fma),
+        allowed: &[F32_LINEAR],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel harness case yet: the residual-add builds of exl3_mmv are held bit-for-bit to exl3_mmv + add by their own GPU parity test in recorder::exl3_tests",
+        ),
     },
     Row {
         stems: &[Stem::Exact("deltanet_prep")],

@@ -16,7 +16,7 @@ pub(super) fn run_dequant(
     t: &[u8],
     (in_f, out_f, bits, tiles): (usize, usize, usize, usize),
 ) -> Result<Vec<u16>, String> {
-    let bt = up(be, t, BufferUsage::Activations);
+    let bt = up(be, t, BufferUsage::Weights);
     let dst = zeros(be, in_f * out_f * 2);
     record(be, |rec| {
         rec.exl3_dequant_tiles(bt.as_ref(), dst.as_ref(), in_f, out_f, bits, tiles)

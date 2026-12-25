@@ -857,6 +857,13 @@ impl<'a> Recorder<'a> {
             self.label_gemv(name, rows, in_f, out_f);
             let k = self.be.kernel(name, spv, 4, 32);
             let groups = crate::kernels::idm_f16_coopvec_groups(rows, n_used, out_f);
+            if rows > 1 {
+                self.work_next(
+                    crate::work::Family::Gemv,
+                    crate::work::gemm_flops(rows * n_used, in_f, out_f),
+                    crate::work::Split::WideGrid,
+                );
+            }
             self.math(om::f16_operand(infr_core::DType::F16));
             self.dispatch_wide(k, &bufs, 1, &push, groups);
             return;
@@ -875,6 +882,13 @@ impl<'a> Recorder<'a> {
         let (name, spv) =
             crate::kernels::native_idm_build_spv(dtype).expect("native idm streamed spv");
         let k = self.be.kernel(name, spv, 4, 32);
+        if rows > 1 {
+            self.work_next(
+                crate::work::Family::Gemv,
+                crate::work::gemm_flops(rows * n_used, in_f, out_f),
+                crate::work::Split::WideGrid,
+            );
+        }
         self.math(om::F32_LINEAR);
         self.dispatch_wide(k, &bufs, 1, &push, (rows * n_used * out_f) as u32);
     }
@@ -1019,6 +1033,13 @@ impl<'a> Recorder<'a> {
             crate::linear::native_idm_paged_kernel_name(dtype).expect("native idm paged kernel");
         let spv = crate::kernels::native_idm_paged_build_spv(dtype).expect("native idm paged spv");
         let k = self.be.kernel(name, spv, 5, 36);
+        if rows > 1 {
+            self.work_next(
+                crate::work::Family::Gemv,
+                crate::work::gemm_flops(rows * n_used, in_f, out_f),
+                crate::work::Split::WideGrid,
+            );
+        }
         self.math(om::F32_LINEAR);
         self.dispatch_wide(k, &bufs, 1, &push, (rows * n_used * out_f) as u32);
     }

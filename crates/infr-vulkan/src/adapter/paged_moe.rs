@@ -530,6 +530,8 @@ fn paged_batched_ffn(
     let dda = pooled(pool, be_, "moe_pgb_dda", npad * (nff / 32) * 2)?;
     let dsa = pooled(pool, be_, "moe_pgb_dsa", npad * (nff / 32) * 2)?;
     let ye = pooled(pool, be_, "moe_pgb_ye", npad * ne * 4)?;
+    // `ae` stays allocated as an unread sink: the `-DQ8` shaders unconditionally write `y[i] = v`.
+    let fuse_act_q8 = lower::moe::fuses_act_q8(act, fused_gate_up, false, n_pairs, nff);
 
     let xb = r(x)?;
     rec.zero(pool[&counts].as_ref(), n_expert);
@@ -628,6 +630,16 @@ fn paged_batched_ffn(
     }
     match &ue {
         // Split: gate and up are separate [n_pairs, nff] buffers.
+        Some(ue) if fuse_act_q8 => rec.silu_mul_q8(
+            pool[&ge].as_ref(),
+            pool[ue].as_ref(),
+            pool[&ae].as_ref(),
+            pool[&dqa].as_ref(),
+            pool[&dda].as_ref(),
+            pool[&dsa].as_ref(),
+            n_pairs * nff,
+            swiglu_clamp,
+        ),
         Some(ue) => rec.silu_mul(
             pool[&ge].as_ref(),
             pool[ue].as_ref(),
@@ -638,6 +650,26 @@ fn paged_batched_ffn(
         // Fused: `ge` already holds [n_pairs, 2*nff] (gate half first, up half second per
         // row) from the single wide GEMM above — the resident batched fused arm's shape.
         None => match act {
+            Activation::Silu if fuse_act_q8 => rec.silu_mul_fused_q8(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                n_pairs,
+                nff,
+                swiglu_clamp,
+            ),
+            Activation::Gelu if fuse_act_q8 => rec.gelu_mul_fused_q8(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                n_pairs,
+                nff,
+                swiglu_clamp,
+            ),
             Activation::Silu => rec.silu_mul_fused(
                 pool[&ge].as_ref(),
                 pool[&ae].as_ref(),
@@ -657,14 +689,16 @@ fn paged_batched_ffn(
         },
     }
     rec.op_part(Part::ExpertsDown);
-    rec.quant_q8(
-        pool[&ae].as_ref(),
-        pool[&dqa].as_ref(),
-        pool[&dda].as_ref(),
-        pool[&dsa].as_ref(),
-        n_pairs,
-        nff,
-    );
+    if !fuse_act_q8 {
+        rec.quant_q8(
+            pool[&ae].as_ref(),
+            pool[&dqa].as_ref(),
+            pool[&dda].as_ref(),
+            pool[&dsa].as_ref(),
+            n_pairs,
+            nff,
+        );
+    }
     {
         let guard = be_.moe_pager().lock().expect("moe pager poisoned");
         let sess = guard.as_ref().expect("paged execution requires a session");

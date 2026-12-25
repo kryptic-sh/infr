@@ -161,6 +161,33 @@ struct MoeFfnCx<'a, 'c> {
 pub(in crate::adapter) const MOE_RELU_SQUARED_REFUSAL: &str =
     "vulkan adapter: MoeFfn does not implement Activation::ReluSquared";
 
+/// Whether the batched MoE arms fuse the gated activation's output Q8 quantization into its own
+/// dispatch (`silu_mul_q8` / `silu_mul_fused_q8` / `gelu_mul_fused_q8`) instead of writing `ae`
+/// for a separate `quant_q8` pass. Requires the down-projection on the plain quantizer
+/// (`down_hi == false`, so no outlier remainder buffer), a 32-aligned FFN width whose
+/// `n_pairs * nff` total fits in `u32` (the fused kernels' push-constant element count), and an
+/// activation with a `-DQ8` build: split SiLU, or fused SiLU/GELU.
+pub(in crate::adapter) fn fuses_act_q8(
+    act: Activation,
+    fused_gate_up: bool,
+    down_hi: bool,
+    n_pairs: usize,
+    nff: usize,
+) -> bool {
+    !down_hi
+        && nff > 0
+        && nff.is_multiple_of(32)
+        && n_pairs
+            .checked_mul(nff)
+            .and_then(|n| u32::try_from(n).ok())
+            .is_some()
+        && match act {
+            Activation::Silu => true,
+            Activation::Gelu => fused_gate_up,
+            Activation::Sigmoid | Activation::ReluSquared => false,
+        }
+}
+
 /// MoE FFN over any number of rows: router GEMV → GPU-resident top-k (gating-dependent weighting,
 /// ×scale) → expert SwiGLU → weighted accumulate, in the batched (`batched_ffn`) or the small-m
 /// (`small_m_ffn`) arm: batched only above `moe_small_m_threshold` rows, on a device with the int8

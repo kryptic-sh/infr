@@ -388,6 +388,8 @@ fn run_bucketed_experts(
         dha,
     } = pass;
     let (gw, dw) = (r(gate_exps)?, r(down_exps)?);
+    // `ae` stays allocated as an unread sink: the `-DQ8` shaders unconditionally write `y[i] = v`.
+    let fuse_act_q8 = super::fuses_act_q8(act, ue.is_none(), dha.is_some(), n_pairs, nff);
     // Gather+quant all assignments into the packed layout in one pass.
     let qh = qha.map(|k| pool[&k].as_ref());
     rec.quant_q8_gather_with(
@@ -462,13 +464,26 @@ fn run_bucketed_experts(
             rec.moe_weight_scale(pool[&ge].as_ref(), bucket_wts, n_pairs, nff);
             rec.moe_weight_scale(pool[&ue].as_ref(), bucket_wts, n_pairs, nff);
         }
-        rec.silu_mul(
-            pool[&ge].as_ref(),
-            pool[&ue].as_ref(),
-            pool[&ae].as_ref(),
-            n_pairs * nff,
-            swiglu_clamp,
-        );
+        if fuse_act_q8 {
+            rec.silu_mul_q8(
+                pool[&ge].as_ref(),
+                pool[&ue].as_ref(),
+                pool[&ae].as_ref(),
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                n_pairs * nff,
+                swiglu_clamp,
+            );
+        } else {
+            rec.silu_mul(
+                pool[&ge].as_ref(),
+                pool[&ue].as_ref(),
+                pool[&ae].as_ref(),
+                n_pairs * nff,
+                swiglu_clamp,
+            );
+        }
     } else {
         // Fused: `ge` already holds [n_pairs, 2*nff] (gate half first, up half second
         // per row) from the single wide GEMM above.
@@ -476,6 +491,26 @@ fn run_bucketed_experts(
             rec.moe_weight_scale(pool[&ge].as_ref(), bucket_wts, n_pairs, gu_width);
         }
         match act {
+            Activation::Silu if fuse_act_q8 => rec.silu_mul_fused_q8(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                n_pairs,
+                nff,
+                swiglu_clamp,
+            ),
+            Activation::Gelu if fuse_act_q8 => rec.gelu_mul_fused_q8(
+                pool[&ge].as_ref(),
+                pool[&ae].as_ref(),
+                pool[&dqa].as_ref(),
+                pool[&dda].as_ref(),
+                pool[&dsa].as_ref(),
+                n_pairs,
+                nff,
+                swiglu_clamp,
+            ),
             Activation::Silu => rec.silu_mul_fused(
                 pool[&ge].as_ref(),
                 pool[&ae].as_ref(),
@@ -500,15 +535,17 @@ fn run_bucketed_experts(
     }
     let dh = dha.map(|k| pool[&k].as_ref());
     rec.op_part(Part::ExpertsDown);
-    rec.quant_q8_with(
-        pool[&ae].as_ref(),
-        pool[&dqa].as_ref(),
-        pool[&dda].as_ref(),
-        pool[&dsa].as_ref(),
-        dh,
-        n_pairs,
-        nff,
-    );
+    if !fuse_act_q8 {
+        rec.quant_q8_with(
+            pool[&ae].as_ref(),
+            pool[&dqa].as_ref(),
+            pool[&dda].as_ref(),
+            pool[&dsa].as_ref(),
+            dh,
+            n_pairs,
+            nff,
+        );
+    }
     // The min-carrying down formats (Q4_K/Q5_K's K-quant min, Q5_1/Q4_1's legacy min)
     // bind `sact` — the rest of `MOE_MMQ_DTYPES` are symmetric (no min), and Q2_K
     // self-computes its own min term in-shader (see the gate/up `_needs_sact` comment

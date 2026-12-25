@@ -403,9 +403,7 @@ struct Streamed {
 /// generation is over.
 fn commit_cycle(
     cx: &SpecCx<'_>,
-    streamed: &mut Streamed,
-    out: &mut Vec<u32>,
-    committed: &mut Vec<u32>,
+    run: &mut SpecRun,
     accepted: &[u32],
     next_tok: u32,
     on_piece: &mut impl FnMut(&str),
@@ -418,29 +416,33 @@ fn commit_cycle(
         ignore_eos,
         ..
     } = *cx;
-    let Streamed { acc, printed } = streamed;
+    let Streamed { acc, printed } = &mut run.streamed;
     let hit_eos = |t: u32| !ignore_eos && cfg.is_eos(t);
     let mut stop = false;
     for &c in accepted {
         let eos_hit = hit_eos(c);
-        out.push(c);
-        committed.push(c);
-        if !eos_hit {
+        run.out.push(c);
+        run.committed.push(c);
+        if eos_hit {
+            run.natural_stop = true;
+        } else {
             crate::stream_token(model.tokenizer(), acc, printed, c, on_piece);
         }
-        if eos_hit || out.len() >= max_new || crate::sampling::abort_requested(req) {
+        if eos_hit || run.out.len() >= max_new || crate::sampling::abort_requested(req) {
             stop = true;
             break;
         }
     }
     if !stop {
         let eos_hit = hit_eos(next_tok);
-        out.push(next_tok);
-        committed.push(next_tok);
-        if !eos_hit {
+        run.out.push(next_tok);
+        run.committed.push(next_tok);
+        if eos_hit {
+            run.natural_stop = true;
+        } else {
             crate::stream_token(model.tokenizer(), acc, printed, next_tok, on_piece);
         }
-        if eos_hit || out.len() >= max_new || crate::sampling::abort_requested(req) {
+        if eos_hit || run.out.len() >= max_new || crate::sampling::abort_requested(req) {
             stop = true;
         }
     }
@@ -463,6 +465,7 @@ struct SpecRun {
     rng: u64,
     streamed: Streamed,
     out: Vec<u32>,
+    natural_stop: bool,
     cycle: usize,
     /// The per-cycle sections `INFR_PROF_STAGES`'s log line times, summed across the whole run,
     /// and the accept counters.
@@ -657,15 +660,7 @@ fn run_cycle(
         );
     }
 
-    let stop = commit_cycle(
-        cx,
-        &mut run.streamed,
-        &mut run.out,
-        &mut run.committed,
-        &cand[..accepted],
-        next_tok,
-        on_piece,
-    );
+    let stop = commit_cycle(cx, run, &cand[..accepted], next_tok, on_piece);
     if stop {
         return Ok(ControlFlow::Break(()));
     }
@@ -850,6 +845,7 @@ pub(super) fn generate_mtp_spec_core(
         rng,
         streamed: Streamed::default(),
         out: Vec::new(),
+        natural_stop: false,
         cycle: 0,
         timing: MtpTiming::default(),
     };
@@ -871,6 +867,7 @@ pub(super) fn generate_mtp_spec_core(
     let SpecRun {
         mut streamed,
         out,
+        natural_stop,
         cycle,
         timing,
         ..
@@ -901,7 +898,7 @@ pub(super) fn generate_mtp_spec_core(
         decode_secs: t_decode.elapsed().as_secs_f64(),
         n_cached: 0,
         ctx_full: false,
-        natural_stop: false,
+        natural_stop,
         grammar_stuck: false,
         n_chained: 0,
         decode_chain_allowed: None,

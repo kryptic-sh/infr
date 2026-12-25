@@ -113,6 +113,9 @@ impl SeamModel {
         let mut reply = ReplyStream::new(&self.tokenizer, on_piece);
         let mut t_next = *first.first().ok_or_else(|| anyhow!("empty first token"))?;
         let mut out: Vec<u32> = Vec::new();
+        let max_gen = reply_budget(max_new, session.max_ctx, n_prompt);
+        let mut natural_stop = false;
+        let mut ctx_full = false;
         // Persistent verify feed (= committed ++ this round's candidates). Reused across rounds:
         // each round syncs only the tokens committed SINCE the last round (`feed_committed_len`
         // tracks the committed prefix already in `feed`) then appends the fresh candidates, so the
@@ -127,24 +130,26 @@ impl SeamModel {
         // long draft just adds verify rows that get thrown away (measured net-NEGATIVE at
         // fixed k=4 on prose). Bounds [1, k].
         let mut ema = 2.0f64;
-        'outer: while out.len() < max_new {
+        'outer: while out.len() < max_gen {
             if crate::sampling::abort_requested(req) {
                 break;
             }
             // Commit the token the target already chose (initial sample or verify bonus).
             let is_eos = !ignore_eos && self.cfg.is_eos(t_next);
             out.push(t_next);
-            if !is_eos {
+            if is_eos {
+                natural_stop = true;
+            } else {
                 reply.push(t_next);
             }
             committed.push(t_next);
-            if is_eos || out.len() >= max_new || crate::sampling::abort_requested(req) {
+            if is_eos || out.len() >= max_gen || crate::sampling::abort_requested(req) {
                 break;
             }
             // Draft proposes up to k greedy continuations of the committed stream (its session
             // suffix-prefills the divergence from last round automatically).
             let k_now = (ema.round() as usize).clamp(1, k);
-            let budget = k_now.min(max_new - out.len());
+            let budget = k_now.min(max_gen - out.len());
             let td = std::time::Instant::now();
             let cand = match crate::seam::generate_dense_metal_session(
                 &draft_session.be,
@@ -177,6 +182,7 @@ impl SeamModel {
             feed_committed_len = committed.len();
             feed.extend_from_slice(&cand);
             if feed.len() + 1 > session.max_ctx {
+                ctx_full = true;
                 break; // context full: the committed stream is still exact
             }
             let td = td.elapsed();
@@ -220,11 +226,13 @@ impl SeamModel {
             for &c in &cand[..accepted] {
                 let is_eos = !ignore_eos && self.cfg.is_eos(c);
                 out.push(c);
-                if !is_eos {
+                if is_eos {
+                    natural_stop = true;
+                } else {
                     reply.push(c);
                 }
                 committed.push(c);
-                if is_eos || out.len() >= max_new || crate::sampling::abort_requested(req) {
+                if is_eos || out.len() >= max_gen || crate::sampling::abort_requested(req) {
                     break 'outer;
                 }
             }
@@ -234,18 +242,20 @@ impl SeamModel {
             t_next = next_tok;
         }
         reply.finish(req);
-        Ok(crate::GenStats {
+        let mut stats = crate::GenStats {
             n_prompt,
             prompt_secs,
             n_gen: out.len(),
             decode_secs: t1.elapsed().as_secs_f64(),
             n_cached: 0,
-            ctx_full: false,
-            natural_stop: false,
+            ctx_full,
+            natural_stop,
             grammar_stuck: false,
             n_chained: 0,
             decode_chain_allowed: None,
-        })
+        };
+        stats.ctx_full |= crate::ran_out_of_context(max_new, max_gen, &stats);
+        Ok(stats)
     }
 }
 

@@ -445,3 +445,80 @@ fn a_context_set_below_the_trained_one_holds_an_mtp_reply() {
     assert!(stats.n_prompt + stats.n_gen <= CTX, "{stats:?}");
     assert!(stats.ctx_full, "{stats:?}");
 }
+
+/// Variant of [`tiny_qwen35_mtp_model`] whose trunk always predicts `eos_token_id` (`VOCAB - 1`):
+/// zeroing `blk.0`'s residual projections keeps the trunk hidden equal to the all-`+1` embedding,
+/// and placing `+1` only in the EOS column of `output.weight` makes EOS the strict argmax.
+fn tiny_qwen35_mtp_eos_model() -> SyntheticModel {
+    const NE: usize = 32;
+    const VOCAB: usize = 16;
+    let mut m = tiny_qwen35_mtp_model(false);
+    for t in &mut m.tensors {
+        let len: usize = t.shape.iter().product();
+        match t.name.as_str() {
+            "token_embd.weight" => t.fill = Fill::Exact(vec![1.0; len]),
+            "blk.0.ssm_out.weight" | "blk.0.ffn_down.weight" => {
+                t.fill = Fill::Exact(vec![0.0; len]);
+            }
+            "output.weight" => {
+                let mut w = vec![0.0f32; NE * VOCAB];
+                w[(VOCAB - 1) * NE..VOCAB * NE].fill(1.0);
+                t.fill = Fill::Exact(w);
+            }
+            _ => {}
+        }
+    }
+    m
+}
+
+fn load_tiny_mtp_eos(
+    tag: &str,
+    ctx_override: Option<usize>,
+) -> (TempGguf, crate::SeamModel, super::MtpHeadWeights) {
+    let tmp = TempGguf::write(tag, &tiny_qwen35_mtp_eos_model());
+    let mut ec = crate::EngineConfig::default();
+    ec.sampling.temp = 0.0;
+    ec.sampling.ignore_eos = false;
+    ec.device.ctx = ctx_override.map(|n| infr_core::SizeSpec::Bytes(n as u64));
+    let model = crate::SeamModel::load_with(tmp.path(), None, Arc::new(ec))
+        .expect("load synthetic EOS MTP SeamModel");
+    let head = load_mtp_head(model.gguf(), model.config()).expect("load synthetic EOS MTP head");
+    (tmp, model, head)
+}
+
+#[test]
+fn mtp_cpu_eos_before_budget_sets_natural_stop_without_ctx_full() {
+    let (_tmp, model, head) = load_tiny_mtp_eos("mtp-eos-before-budget", None);
+    let mut emitted = String::new();
+    let (stats, _) = generate_mtp_spec_cpu_timed(&model, &head, "ab", 16, None, |p| {
+        emitted.push_str(p);
+    })
+    .expect("runs");
+    assert_eq!(stats.n_gen, 1, "{stats:?}");
+    assert!(stats.natural_stop, "{stats:?}");
+    assert!(!stats.ctx_full, "{stats:?}");
+    assert!(emitted.is_empty(), "EOS token must not be streamed");
+}
+
+#[test]
+fn mtp_cpu_eos_on_last_context_position_sets_natural_stop_without_ctx_full() {
+    const CTX: usize = 16;
+    let (_tmp, model, head) = load_tiny_mtp_eos("mtp-eos-last-ctx", Some(CTX));
+    // Prompt of CTX - 2 leaves room for exactly one generated token under `reply_budget`.
+    let prompt = "a".repeat(CTX - 2);
+    let (stats, _) =
+        generate_mtp_spec_cpu_timed(&model, &head, &prompt, 100, None, |_| {}).expect("runs");
+    assert_eq!(stats.n_gen, 1, "{stats:?}");
+    assert!(stats.natural_stop, "{stats:?}");
+    assert!(!stats.ctx_full, "{stats:?}");
+}
+
+#[test]
+fn mtp_cpu_budget_exhaustion_without_eos_leaves_natural_stop_false() {
+    let (_tmp, model, head) = load_tiny_mtp("mtp-budget-exhausted", false);
+    let (stats, _) =
+        generate_mtp_spec_cpu_timed(&model, &head, "ab", 4, None, |_| {}).expect("runs");
+    assert_eq!(stats.n_gen, 4, "{stats:?}");
+    assert!(!stats.natural_stop, "{stats:?}");
+    assert!(!stats.ctx_full, "{stats:?}");
+}

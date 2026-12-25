@@ -677,8 +677,9 @@ mod tests {
     #[test]
     fn a_panicking_job_leaves_the_pool_reusable_and_does_not_leak_its_flag() {
         let pool = SpinPool::new(&CpuCfg::default());
-        let prev = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
+        // The panic is expected and its message lands in this test's captured output. No
+        // `set_hook` to hide it: the hook is process-global and would also swallow the backtrace
+        // of any test panicking on another thread meanwhile.
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             pool.run(64, &|t| {
                 if t == 17 {
@@ -686,7 +687,6 @@ mod tests {
                 }
             });
         }));
-        std::panic::set_hook(prev);
         assert!(caught.is_err(), "a task panic must propagate to the caller");
         assert!(
             !pool.in_run.load(Ordering::Acquire),

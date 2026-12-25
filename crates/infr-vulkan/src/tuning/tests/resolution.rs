@@ -177,12 +177,12 @@ fn qualifiers_are_per_slot() {
     assert!(!r.tuning.mmv_decode_int8(infr_core::DType::Q5K));
 }
 
-/// The generic `mmv_mw.decode_int8` default set: all 16 `MMV_MW_DTYPES` formats, in order.
+/// The generic `mmv_mw.decode_int8` default set: all 18 `MMV_MW_DTYPES` formats, in order.
 pub(super) const DEFAULT_DECODE_INT8: &[infr_core::DType] = {
     use infr_core::DType::*;
     &[
         Q4K, Q6K, Q2K, Q3K, Q5K, Q8_0, Q4_0, Q5_0, Q4_1, Q5_1, Iq4Nl, Iq4Xs, Q2_0, Pq2_0, Q1_0,
-        Pq1_0,
+        Pq1_0, Tq1_0, Ptq1_0,
     ]
 };
 
@@ -191,6 +191,7 @@ pub(super) const DEFAULT_DECODE_INT8_NO_Q4K: &[infr_core::DType] = {
     use infr_core::DType::*;
     &[
         Q6K, Q2K, Q3K, Q5K, Q8_0, Q4_0, Q5_0, Q4_1, Q5_1, Iq4Nl, Iq4Xs, Q2_0, Pq2_0, Q1_0, Pq1_0,
+        Tq1_0, Ptq1_0,
     ]
 };
 
@@ -213,7 +214,7 @@ pub(super) fn decode_int8_set(t: &Tuning) -> Vec<infr_core::DType> {
 #[test]
 fn decode_int8_defaults_and_overrides() {
     let all: Vec<_> = super::MMV_MW_DTYPES.iter().map(|&(_, d)| d).collect();
-    assert_eq!(all.len(), 16);
+    assert_eq!(all.len(), 18);
     let mut no_rows = Config::default();
     no_rows.kernels.vulkan.tuning.rows = false;
     for (id, f) in fixtures() {

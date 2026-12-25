@@ -245,7 +245,7 @@ fn kq_warp_int8_act_resolves_and_serves_decode_and_verify() {
 #[test]
 fn q2_warp_decode_and_verify_share_one_choice() {
     use crate::kernels::Q2WarpMode;
-    use infr_core::DType::{Pq1_0, Pq2_0, Q1_0, Q2_0, Q4K, Q6K, Q8_0};
+    use infr_core::DType::{Pq1_0, Pq2_0, Ptq1_0, Q1_0, Q2_0, Q4K, Q6K, Q8_0, Tq1_0};
     let dot = infr_core::backend::Capabilities {
         i8_dot: true,
         ..Default::default()
@@ -271,7 +271,7 @@ fn q2_warp_decode_and_verify_share_one_choice() {
         );
         assert_eq!(t.mmv_q2_warp, want_mode);
 
-        for dt in [Q2_0, Pq2_0, Q1_0, Pq1_0, Q4K, Q6K, Q8_0] {
+        for dt in [Q2_0, Pq2_0, Q1_0, Pq1_0, Tq1_0, Ptq1_0, Q4K, Q6K, Q8_0] {
             for (in_f, out_f) in [
                 (64usize, 64usize),
                 (128, 64),
@@ -280,12 +280,13 @@ fn q2_warp_decode_and_verify_share_one_choice() {
                 (192, 65),
                 (256, 65),
             ] {
-                for w_off in [0usize, 128, 64, 32] {
+                for w_off in [0usize, 256, 128, 64, 32] {
                     for moe_float in [false, true] {
                         for breaches in [false, true] {
                             let align = match dt {
                                 Q2_0 | Pq1_0 => Some(64),
-                                Pq2_0 | Q1_0 => Some(128),
+                                Pq2_0 | Q1_0 | Ptq1_0 => Some(128),
+                                Tq1_0 => Some(256),
                                 _ => None,
                             };
                             let takes = want_mode != Q2WarpMode::Off
@@ -443,7 +444,7 @@ fn mrow_bands_stay_within_the_kernel_row_limits() {
 ///
 /// EVERY dtype with an int8 mrow build must be listed in `POLICY_DTYPES` — the k-quants, IQ4_XS,
 /// and the legacy 32-block family.
-const POLICY_DTYPES: [DType; 16] = [
+const POLICY_DTYPES: [DType; 18] = [
     DType::Q2K,
     DType::Q3K,
     DType::Q4K,
@@ -460,6 +461,8 @@ const POLICY_DTYPES: [DType; 16] = [
     DType::Pq2_0,
     DType::Q1_0,
     DType::Pq1_0,
+    DType::Tq1_0,
+    DType::Ptq1_0,
 ];
 
 #[test]

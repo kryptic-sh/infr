@@ -9,7 +9,8 @@
 packed metadata), S7 Part B `q2_0` / `q6_k` MMQ wide loads (`43f925ee`), S7 Part
 C `q4_0` / `q4_1` / `q5_1` / `q5_k` MMQ wide loads, S8 `mmq_wide` and `i8cm_kq`
 for `Q5_0`/`Q5_1` (`kq_fma` tracked on `rdna4-linux/float-tile-32`), S9 Part A
-(F16 `MR=16` band) and Part B1 (`Q1_0`/`PQ1_0` int8 `dp4a` + `MROW` + 1-warp
+(F16 `MR=16` band), Part B1 (`Q1_0`/`PQ1_0` int8 `dp4a` + `MROW` + 1-warp
+decode/verify) and Part B2 (`PTQ1_0`/`TQ1_0` int8 `dp4a` + `MROW` + 1-warp
 decode/verify), S10 `mla.comp` `kread2` (`38291e127`, PR #158; hardware A/B perf
 owed) and `deltanet_decode` (0-LDS single-warp decode), and S12 Vulkan work
 (`5779afacb`, PR #156; `exact_div.glsl` on `layernorm`/`softcap` dropped per
@@ -39,7 +40,7 @@ existing tolerance rows on every model it touches) and records shallow plus
 | `Q5_0`, `Q5_1`                 | `mmq_wide` and `i8cm_kq` done; `kq_fma` prefill tile coverage tracked on `rdna4-linux/float-tile-32`                                                            | S8 (partly done) |
 | `NVFP4`                        | Per-element `dq()` loop; `dqblk` run-decode still open                                                                                                          | S7               |
 | `F16`                          | Narrow `float16_t[]` reads done (`rope`, `attn_kv`, `native_gemv_f16_anyk*.comp`; `store_f16` stays on `float16_t`); `MR=16` done, wide prefill tile still open | S6 (done), S9    |
-| `PTQ1_0`, `Q1_0`, `TQ1_0`      | `Q1_0`/`PQ1_0` int8 `dp4a` + `MROW` + 1-warp done; `PTQ1_0`/`TQ1_0` still open                                                                                  | S9 (partly done) |
+| `PTQ1_0`, `Q1_0`, `TQ1_0`      | `Q1_0`/`PQ1_0`/`PTQ1_0`/`TQ1_0` int8 `dp4a` + `MROW` + 1-warp done                                                                                              | S9 (done)        |
 | `EXL3`                         | Missing `saddr` BDA, `wave64.glsl`, `USE_RES`, `MROW`, and fused prefill trellis GEMM                                                                           | S11              |
 
 ### Attention and KV formats
@@ -174,11 +175,11 @@ remaining float prefill tile (`kq_fma`) formats.
 Move `PTQ1_0`, `Q1_0` and `TQ1_0` onto the int8 `dp4a` + `MROW` tier, and add
 the F16 `MR=16` band and wide prefill tile.
 
-- **Part A & Part B1 done:** F16 `MR=16` band (`native_mrow_f16_m16`,
-  `m=9..=16`) and `Q1_0`/`PQ1_0` int8 `dp4a` + `MROW` (`native_mmv_mrow.comp`,
-  `native_gemv_mrow.comp`, and 1-warp `native_mmv_q2_warp{,_mrow}.comp` via
-  `mmv_unpack_q1.glsl`) landed; `PTQ1_0`/`TQ1_0` int8 `dp4a` + `MROW` and the
-  F16 wide prefill tile remain.
+- **Part A, Part B1 & Part B2 done:** F16 `MR=16` band (`native_mrow_f16_m16`,
+  `m=9..=16`), `Q1_0`/`PQ1_0` (`mmv_unpack_q1.glsl`), and `TQ1_0`/`PTQ1_0`
+  (`mmv_unpack_tq1.glsl`) int8 `dp4a` + `MROW` (`native_mmv_mrow.comp`,
+  `native_gemv_mrow.comp`, and 1-warp `native_mmv_q2_warp{,_mrow}.comp`) landed;
+  the F16 wide prefill tile remains.
 - **Tracks:** [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md),
   [`f16-gemv-structure`](../backlog/f16-gemv-structure.md).
 

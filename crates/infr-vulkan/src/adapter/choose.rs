@@ -625,8 +625,8 @@ pub(super) fn mmv_decode_enabled(vk: &infr_core::config::VulkanCfg) -> bool {
 /// `native_mmv_mrow` kernel.
 pub fn mrow_int8_prefill_dtypes(dt: infr_core::DType) -> bool {
     use infr_core::DType::{
-        Iq4Nl, Iq4Xs, Pq1_0, Pq2_0, Q1_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K, Q5_0, Q5_1, Q5K, Q6K,
-        Q8_0,
+        Iq4Nl, Iq4Xs, Pq1_0, Pq2_0, Ptq1_0, Q1_0, Q2_0, Q2K, Q3K, Q4_0, Q4_1, Q4K, Q5_0, Q5_1, Q5K,
+        Q6K, Q8_0, Tq1_0,
     };
     matches!(
         dt,
@@ -645,6 +645,8 @@ pub fn mrow_int8_prefill_dtypes(dt: infr_core::DType) -> bool {
             | Pq2_0
             | Q1_0
             | Pq1_0
+            | Tq1_0
+            | Ptq1_0
     )
 }
 
@@ -836,8 +838,8 @@ pub(super) fn kq_warp_gemv(
     .map(|mode| (mode, act))
 }
 
-/// Dispatch arm for the 1-warp int8 dp4a `Q2_0`/`PQ2_0`/`Q1_0`/`PQ1_0` GEMV (`mmv_mw.q2_warp`):
-/// decode (`m == 1`) or bit-identical multi-row MTP-verify twin
+/// Dispatch arm for the 1-warp int8 dp4a `Q2_0`/`PQ2_0`/`Q1_0`/`PQ1_0`/`TQ1_0`/`PTQ1_0` GEMV
+/// (`mmv_mw.q2_warp`): decode (`m == 1`) or bit-identical multi-row MTP-verify twin
 /// (`mtp_verify && m <= MROW16_BAND.max_m`), carrying the active [`crate::kernels::Q2WarpMode`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Q2Warp {
@@ -845,7 +847,8 @@ pub(super) enum Q2Warp {
     Verify(crate::kernels::Q2WarpMode),
 }
 
-/// Whether a `Linear` of `m` rows takes the 1-warp int8 dp4a `Q2_0`/`PQ2_0`/`Q1_0`/`PQ1_0` GEMV
+/// Whether a `Linear` of `m` rows takes the 1-warp int8 dp4a
+/// `Q2_0`/`PQ2_0`/`Q1_0`/`PQ1_0`/`TQ1_0`/`PTQ1_0` GEMV
 /// (`native_mmv_q2_warp.comp` / `native_mmv_q2_warp_mrow.comp`), and which arm. One predicate
 /// gates both decode and MTP-verify so the two streams stay bit-identical row for row.
 #[expect(
@@ -869,7 +872,8 @@ pub(super) fn q2_warp_choice(
     mode.outputs_per_wg()?;
     let align = match dt {
         infr_core::DType::Q2_0 | infr_core::DType::Pq1_0 => 64,
-        infr_core::DType::Pq2_0 | infr_core::DType::Q1_0 => 128,
+        infr_core::DType::Pq2_0 | infr_core::DType::Q1_0 | infr_core::DType::Ptq1_0 => 128,
+        infr_core::DType::Tq1_0 => 256,
         _ => return None,
     };
     let shape_ok = caps.i8_dot

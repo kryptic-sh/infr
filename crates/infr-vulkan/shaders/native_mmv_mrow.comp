@@ -27,7 +27,7 @@
 // shared-tree replacement measured as the real cost there; see native_gemv_mrow.comp's header).
 // -DFMT_Q4K / -DFMT_Q5K / -DFMT_Q6K / -DFMT_Q2K / -DFMT_Q3K / -DFMT_IQ4XS, plus the legacy 32-block
 // set -DFMT_Q8_0 / -DFMT_Q4_0 / -DFMT_Q5_0 / -DFMT_Q4_1 / -DFMT_Q5_1 / -DFMT_IQ4NL / -DFMT_Q2_0 /
-// -DFMT_Q1_0, select the weight format (the formats
+// -DFMT_Q1_0 / -DFMT_TQ1_0, select the weight format (the formats
 // with a symmetric-int8 tier on either the decode `mmv_mw` or the verify `mrow` side — see
 // the adapter's `mmv_mw_choice` (decode and MTP verify) and `mrow_int8_prefill_dtypes` (ordinary
 // prefill) docs for the per-dtype policy; others keep the dequant mrow fallback). Q2_K/Q3_K's
@@ -641,6 +641,79 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
         qp[j] = uint(mmv_unpack_q1(bits >> (j * 4u)));
     }
 }
+#endif
+
+#ifdef FMT_TQ1_0
+#define ARM_SINGLE_DP
+#define ARM_NO_MIN
+#ifndef TQ1_0_QK
+#define TQ1_0_QK 256
+#endif
+#include "mmv_unpack_tq1.glsl"
+// TQ1_0 (54 B / 256 elems) and Prism ML's PTQ1_0 (-DTQ1_0_QK=128, 28 B / 128 elems):
+// [u8 qs[3*QK/16]][u8 qh[QK/64]][f16 d], ternary via base-3 trit unpack in {-1, 0, +1}
+// (symmetric, no min term -> f1 = 0). Block/run addressing matches native_decode.glsl's dqblk:
+// TQ1_0's 54 B blocks are 2-byte aligned (branchless NW4 + NW(odd ? wb + 4u : wb) keeps the last
+// block OOB-safe on both parities); PTQ1_0's 28 B blocks are 7 aligned words (two NW4 loads).
+#if TQ1_0_QK == 256
+void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
+    uint bd = (gelem / 256u) * 54u;
+    uint run = (gelem % 256u) / 32u;
+    bool odd = (bd & 2u) != 0u;
+    uint dw = NW((bd + 52u) >> 2u);
+    f0 = wb_f16tof32(odd ? (dw >> 16u) : dw);
+    f1 = 0.0;
+    uint wba = (bd + (run < 5u ? 0u : 32u)) >> 2u;
+    uint wbb = (bd + (run < 5u ? 16u : (run == 7u ? 36u : 32u))) >> 2u;
+    uvec4 qA = NW4(wba);
+    uint qAt = NW(odd ? (wba + 4u) : wba);
+    uvec4 qB = NW4(wbb);
+    uint qBt = NW(odd ? (wbb + 4u) : wbb);
+    if (odd) {
+        qA = uvec4((qA.x >> 16u) | (qA.y << 16u), (qA.y >> 16u) | (qA.z << 16u),
+                   (qA.z >> 16u) | (qA.w << 16u), (qA.w >> 16u) | (qAt << 16u));
+        qB = uvec4((qB.x >> 16u) | (qB.y << 16u), (qB.y >> 16u) | (qB.z << 16u),
+                   (qB.z >> 16u) | (qB.w << 16u), (qB.w >> 16u) | (qBt << 16u));
+    }
+    if (run == 7u) { qB = uvec4(qB.w); }
+    uint mA = run < 5u ? mmv_tq1_pow3(run) * 0x01010101u
+                       : (run == 5u ? 0x01010101u : (run == 6u ? 0x09090909u : 0x51515151u));
+    uint mB = run < 5u ? mA
+                       : (run == 5u ? 0x03030303u : (run == 6u ? 0x1B1B1B1Bu : 0x1B090301u));
+    for (uint g = 0u; g < 8u; g++) {
+        uint x = g < 4u ? qA[g] : qB[g - 4u];
+        uint m = ((g < 4u ? mA : mB) >> (8u * (g & 3u))) & 0xFFu;
+        qp[g] = uint(mmv_unpack_tq1(x, m));
+    }
+}
+#elif TQ1_0_QK == 128
+void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
+    uint bd = (gelem / 128u) * 28u;
+    uint run = (gelem % 128u) / 32u;
+    uint wb = bd >> 2u;
+    uvec4 lo = NW4(wb);
+    uvec4 hi = NW4(wb + 3u);
+    f0 = wb_f16tof32(hi.w >> 16u);
+    f1 = 0.0;
+    uvec4 mid = hi.yzyz;
+    uint h = hi.w & 0xFFFFu;
+    uint h3 = ((h & 0xFFu) | ((h & 0xFF00u) << 8u)) * 3u;
+    uint qh = h | ((h3 & 0xFFu) << 16u) | ((h3 & 0x00FF0000u) << 8u);
+    uvec4 qA = run == 3u ? mid : lo;
+    uvec4 qB = run < 2u ? lo : (run == 2u ? mid : uvec4(mid.xy, qh, qh));
+    uint mA = run == 0u ? 0x01010101u : (run == 1u ? 0x09090909u
+                                        : (run == 2u ? 0x51515151u : 0x1B1B0909u));
+    uint mB = run == 0u ? 0x03030303u : (run == 1u ? 0x1B1B1B1Bu
+                                        : (run == 2u ? 0x03030101u : 0x09015151u));
+    for (uint g = 0u; g < 8u; g++) {
+        uint x = g < 4u ? qA[g] : qB[g - 4u];
+        uint m = ((g < 4u ? mA : mB) >> (8u * (g & 3u))) & 0xFFu;
+        qp[g] = uint(mmv_unpack_tq1(x, m));
+    }
+}
+#else
+#error "TQ1_0_QK is 256 or 128"
+#endif
 #endif
 
 #ifdef FMT_Q2K

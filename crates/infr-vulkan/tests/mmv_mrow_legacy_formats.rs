@@ -105,7 +105,12 @@ fn make_weights(dt: DType, nblocks: usize) -> Vec<u8> {
         .map(|i| ((i as u32).wrapping_mul(2654435761) >> 24) as u8)
         .collect();
     for (bi, b) in src.chunks_exact_mut(blk).enumerate() {
-        b[0..2].copy_from_slice(&f16b(0.25 + (bi % 11) as f32 * 0.05));
+        let scale = f16b(0.25 + (bi % 11) as f32 * 0.05);
+        match dt {
+            DType::Tq1_0 => b[52..54].copy_from_slice(&scale),
+            DType::Ptq1_0 => b[26..28].copy_from_slice(&scale),
+            _ => b[0..2].copy_from_slice(&scale),
+        }
         if matches!(dt, DType::Q4_1 | DType::Q5_1) {
             // Signed min, block-varying — a positive-only min would hide a sign error in the
             // `f1 = −m` fold.
@@ -419,12 +424,189 @@ fn wcode_q1(dt: DType, w: &[u8], gelem: usize) -> ([i32; 32], f32) {
     (q, d)
 }
 
+/// From-scratch decode of the 32-element slice starting at `gelem` inside a `TQ1_0` (`QK=256`,
+/// 54 B) or `PTQ1_0` (`QK=128`, 28 B) block: `[u8 qs[3*QK/16]][u8 qh[QK/64]][f16 d]`.
+/// Each byte packs 5 base-3 trits via `xi = (((b * 3^n) & 0xFF) * 3) >> 8`, value `xi - 1`.
+fn wcode_tq1(dt: DType, w: &[u8], gelem: usize) -> ([i32; 32], f32) {
+    const POW3: [u32; 5] = [1, 3, 9, 27, 81];
+    let (qk, bpb) = infr_gguf::block_layout(dt);
+    let c1 = qk / 8;
+    let c2 = qk / 16;
+    let qh = qk / 64;
+    let doff = c1 + c2 + qh;
+    let bd = (gelem / qk) * bpb;
+    let d = f16v(w[bd + doff], w[bd + doff + 1]);
+    let p0 = gelem % qk;
+    let mut q = [0i32; 32];
+    for (j, qj) in q.iter_mut().enumerate() {
+        let p = p0 + j;
+        let (src, n) = if p < 5 * c1 {
+            (w[bd + (p % c1)] as u32, p / c1)
+        } else if p < 5 * (c1 + c2) {
+            let pp = p - 5 * c1;
+            (w[bd + c1 + (pp % c2)] as u32, pp / c2)
+        } else {
+            let pp = p - 5 * (c1 + c2);
+            (w[bd + c1 + c2 + (pp % qh)] as u32, pp / qh)
+        };
+        let xi = (((src * POW3[n]) & 0xFF) * 3) >> 8;
+        *qj = xi as i32 - 1;
+    }
+    (q, d)
+}
+
 fn wcode_q1_or_q2(dt: DType, w: &[u8], gelem: usize) -> ([i32; 32], f32) {
     match dt {
         DType::Q1_0 | DType::Pq1_0 => wcode_q1(dt, w, gelem),
         DType::Q2_0 | DType::Pq2_0 => wcode_q2(dt, w, gelem),
+        DType::Tq1_0 | DType::Ptq1_0 => wcode_tq1(dt, w, gelem),
         _ => unreachable!(),
     }
+}
+
+/// Host-reference parity for `TQ1_0` and `PTQ1_0` int8 dp4a decode & multi-row GEMV (`FMT_TQ1_0`
+/// in `native_mmv_mrow.comp`, with `-DTQ1_0_QK=128` for `PTQ1_0`): exercises
+/// `rows ∈ {1, 2, 4, 8, 16}`, fused residual on/off at `rows = 1`, both `OUTS4` (`in_f < 2048`)
+/// and 2-output (`in_f >= 2048`) layouts, and odd block counts per row with odd `out_f` so both
+/// 4-byte block parities (for `TQ1_0`'s 54 B blocks) and the exact end-of-buffer boundary are hit.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn mmv_mrow_tq1_0_matches_host_reference() {
+    let be = VulkanBackend::new().unwrap();
+    let read = |b: &dyn infr_core::backend::Buffer, n: usize| -> Vec<u8> {
+        let mut out = vec![0u8; n];
+        be.download(b, &mut out).unwrap();
+        out
+    };
+    let mut worst = 0f64;
+    for (dt, qk, shapes) in [
+        (
+            DType::Tq1_0,
+            256usize,
+            [
+                (768usize, 65usize), // 3 * 256 (odd block count per row), OUTS4, odd out_f
+                (1792, 67),          // 7 * 256, OUTS4, odd out_f
+                (2048, 257),         // 8 * 256, 2-output, odd out_f
+                (2304, 129),         // 9 * 256 (odd block count per row), 2-output, odd out_f
+            ],
+        ),
+        (
+            DType::Ptq1_0,
+            128usize,
+            [
+                (384usize, 65usize), // 3 * 128 (odd block count per row), OUTS4, odd out_f
+                (1664, 67),          // 13 * 128, OUTS4, odd out_f
+                (2048, 257),         // 16 * 128, 2-output, odd out_f
+                (2176, 129),         // 17 * 128 (odd block count per row), 2-output, odd out_f
+            ],
+        ),
+    ] {
+        for &(in_f, out_f) in &shapes {
+            let src = make_weights(dt, in_f * out_f / qk);
+            let w = be
+                .alloc(src.len().next_multiple_of(4), BufferUsage::Weights)
+                .unwrap();
+            be.upload(w.as_ref(), &src).unwrap();
+            let nblk = in_f / 32;
+
+            for &m in &[1usize, 2, 4, 8, 16] {
+                let xs: Vec<f32> = (0..m * in_f)
+                    .map(|i| ((i % 97) as f32 - 48.0) * 0.021 + ((i % 13) as f32) * 0.004)
+                    .collect();
+                let x = be.alloc(m * in_f * 4, BufferUsage::Activations).unwrap();
+                be.upload(x.as_ref(), bytemuck::cast_slice(&xs)).unwrap();
+                let qa = be.alloc(m * in_f, BufferUsage::Activations).unwrap();
+                let dact = be.alloc(m * nblk * 2, BufferUsage::Activations).unwrap();
+                let sact = be.alloc(m * nblk * 2, BufferUsage::Activations).unwrap();
+                let y = be.alloc(m * out_f * 4, BufferUsage::Activations).unwrap();
+
+                let rec = be.recorder().unwrap();
+                rec.quant_q8(
+                    x.as_ref(),
+                    qa.as_ref(),
+                    dact.as_ref(),
+                    sact.as_ref(),
+                    m,
+                    in_f,
+                );
+                rec.finish().unwrap();
+
+                let qa_h: Vec<i32> = read(qa.as_ref(), m * in_f)
+                    .iter()
+                    .map(|&b| b as i8 as i32)
+                    .collect();
+                let da_h: Vec<f32> = read(dact.as_ref(), m * nblk * 2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| f16v(c[0], c[1]))
+                    .collect();
+
+                let res_vals: Vec<f32> = (0..out_f)
+                    .map(|i| ((i % 23) as f32 - 11.0) * 0.05)
+                    .collect();
+                let res_buf = be.alloc(out_f * 4, BufferUsage::Activations).unwrap();
+                be.upload(res_buf.as_ref(), bytemuck::cast_slice(&res_vals))
+                    .unwrap();
+
+                let res_modes: &[bool] = if m == 1 { &[false, true] } else { &[false] };
+                for &use_res in res_modes {
+                    let rec = be.recorder().unwrap();
+                    rec.linear_mmv_mrow(
+                        dt,
+                        w.as_ref(),
+                        0,
+                        qa.as_ref(),
+                        dact.as_ref(),
+                        sact.as_ref(),
+                        use_res.then_some(res_buf.as_ref()),
+                        y.as_ref(),
+                        m,
+                        in_f,
+                        out_f,
+                    );
+                    rec.finish().unwrap();
+
+                    let got: Vec<f32> =
+                        bytemuck::cast_slice::<u8, f32>(&read(y.as_ref(), m * out_f * 4)).to_vec();
+                    let mut worst_abs = 0f64;
+                    let mut sumsq = 0f64;
+                    for r in 0..m {
+                        for o in 0..out_f {
+                            let mut acc = 0f64;
+                            for s in 0..nblk {
+                                let (q, d) = wcode_tq1(dt, &src, o * in_f + s * 32);
+                                let mut dp = 0i64;
+                                for (j, &qj) in q.iter().enumerate() {
+                                    dp += qj as i64 * qa_h[r * in_f + s * 32 + j] as i64;
+                                }
+                                acc += d as f64 * da_h[r * nblk + s] as f64 * dp as f64;
+                            }
+                            if use_res {
+                                acc += res_vals[o] as f64;
+                            }
+                            let g = got[r * out_f + o] as f64;
+                            worst_abs = infr_testkit::nan_max64(worst_abs, (g - acc).abs());
+                            sumsq += acc * acc;
+                        }
+                    }
+                    let rms = (sumsq / (m * out_f) as f64).sqrt();
+                    let mr = worst_abs / rms;
+                    worst = worst.max(mr);
+                    println!(
+                        "  {dt:?} in{in_f} out{out_f} m{m} res={use_res}: worst |Δ| {worst_abs:.3e} / \
+                         out-RMS {rms:.3e} = {mr:.2e}"
+                    );
+                    assert!(
+                        mr < 2e-3,
+                        "{dt:?} {in_f}x{out_f} m={m} res={use_res}: int8 mrow diverges from host \
+                         reference ({mr:.2e} of output RMS)"
+                    );
+                }
+            }
+        }
+    }
+    println!("TQ1_0/PTQ1_0 int8 mrow == from-scratch host reference (worst {worst:.2e})");
 }
 
 /// Host-reference parity for `Q1_0` and `PQ1_0` int8 dp4a decode & multi-row GEMV (`FMT_Q1_0` in
@@ -762,8 +944,8 @@ struct Q2WarpDtypeCase<'a> {
     mrow_shapes: &'a [(usize, usize, usize)],
 }
 
-/// Q2_0 (QK=64), PQ2_0 (QK=128), Q1_0 (QK=128), and PQ1_0 (QK=64).
-const Q2_WARP_CASES: [Q2WarpDtypeCase<'static>; 4] = [
+/// Q2_0 (QK=64), PQ2_0 (QK=128), Q1_0 (QK=128), PQ1_0 (QK=64), TQ1_0 (QK=256), and PTQ1_0 (QK=128).
+const Q2_WARP_CASES: [Q2WarpDtypeCase<'static>; 6] = [
     Q2WarpDtypeCase {
         dt: DType::Q2_0,
         qk: 64,
@@ -831,6 +1013,33 @@ const Q2_WARP_CASES: [Q2WarpDtypeCase<'static>; 4] = [
             (192, 13, 64),
             (1536, 257, 256),
         ],
+    },
+    Q2WarpDtypeCase {
+        dt: DType::Tq1_0,
+        qk: 256,
+        m1_shapes: &[
+            (256usize, 1usize, 0usize),
+            (512, 1, 0),
+            (768, 13, 256), // odd block count (3) + odd w_base block (1)
+            (1024, 64, 256),
+            (1792, 37, 256), // odd block count (7) + odd w_base block (1)
+            (2048, 13, 0),
+        ],
+        mrow_shapes: &[(256usize, 1usize, 0usize), (768, 13, 256), (1536, 257, 256)],
+    },
+    Q2WarpDtypeCase {
+        dt: DType::Ptq1_0,
+        qk: 128,
+        m1_shapes: &[
+            (128usize, 1usize, 0usize),
+            (256, 1, 0),
+            (384, 13, 128), // odd block count (3) + odd w_base block (1)
+            (512, 257, 0),
+            (1024, 64, 256),
+            (1664, 37, 128), // odd block count (13) + odd w_base block (1)
+            (2048, 13, 0),
+        ],
+        mrow_shapes: &[(128usize, 1usize, 0usize), (384, 13, 128), (1536, 257, 256)],
     },
 ];
 
@@ -1109,6 +1318,8 @@ fn check_q2_warp_adapter_routing() {
         (DType::Pq2_0, 128usize, "mmv_mw.decode_int8@pq2_0", "pq2"),
         (DType::Q1_0, 128usize, "mmv_mw.decode_int8@q1_0", "q1"),
         (DType::Pq1_0, 64usize, "mmv_mw.decode_int8@pq1_0", "pq1"),
+        (DType::Tq1_0, 256usize, "mmv_mw.decode_int8@tq1_0", "tq1"),
+        (DType::Ptq1_0, 128usize, "mmv_mw.decode_int8@ptq1_0", "ptq1"),
     ] {
         for mode in ["nr2", "k16_nr1", "k16_nr2"] {
             let want_decode = format!("native_mmv_{prefix}_warp_{mode}");

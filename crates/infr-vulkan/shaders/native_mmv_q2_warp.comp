@@ -1,19 +1,20 @@
 #version 460
 // 1-warp (local_size_x = 32), zero-barrier (when gl_NumSubgroups == 1, or gl_SubgroupSize >= 16
-// under -DK16), low-register int8 dp4a Q2_0 / PQ2_0 / Q1_0 / PQ1_0 decode GEMV:
+// under -DK16), low-register int8 dp4a Q2_0 / PQ2_0 / Q1_0 / PQ1_0 / TQ1_0 / PTQ1_0 decode GEMV:
 //   y = x·Wᵀ (or y = res + x·Wᵀ under -DUSE_RES)
-// on pre-quantized int8 activations (qa/dact from quant_q8; Q2_0/PQ2_0/Q1_0/PQ1_0 are symmetric,
-// so sact is unused).
+// on pre-quantized int8 activations (qa/dact from quant_q8; all six formats are symmetric, so
+// sact is unused).
 //
-// Two K-reduction geometries sharing the exact same branchless aligned NW/NW2 weight-load and
+// Two K-reduction geometries sharing the exact same branchless aligned NW/NW2/NW4 weight-load and
 // on-the-fly unpack + dp4a inner loop (1 lane per 32-element sub-block):
 //   - Default (32 K-lanes/output): all 32 lanes cooperate on NR output rows (1024 elems/step),
 //     reduced via subgroupAdd (+ shared combine when gl_NumSubgroups > 1).
 //   - -DK16 (2×16 K-lanes/output): two independent 16-lane clusters each handle NR output rows
 //     (2*NR outputs/WG, 512 elems/step per cluster), reduced via subgroupClusteredAdd(..., 16u)
 //     with zero barrier when gl_SubgroupSize >= 16 (SIMD8 fallback uses shared memory + 1 barrier).
-// -DNR=1 | -DNR=2 (default), default Q2_0 (-DQ2_0_QK=64u | 128u for PQ2_0) or -DFMT_Q1_0
-// (-DQ1_0_QK=128u default for Q1_0 | 64u for PQ1_0), optional -DK16, optional -DUSE_RES.
+// -DNR=1 | -DNR=2 (default), default Q2_0 (-DQ2_0_QK=64u | 128u for PQ2_0), -DFMT_Q1_0
+// (-DQ1_0_QK=128u default for Q1_0 | 64u for PQ1_0), or -DFMT_TQ1_0 (-DTQ1_0_QK=256 default for
+// TQ1_0 | 128 for PTQ1_0), optional -DK16, optional -DUSE_RES.
 // Requires in_f % W_QK == 0 && w_base % W_QK == 0.
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
@@ -38,6 +39,22 @@
 #define W_SUB_SHIFT ((Q1_0_QK == 128u) ? 2u : 1u)
 #define W_SUB_MASK ((Q1_0_QK / 32u) - 1u)
 #define W_SUB_BYTES_SHIFT 2u
+#elif defined(FMT_TQ1_0)
+#ifndef TQ1_0_QK
+#define TQ1_0_QK 256
+#endif
+#define W_QK uint(TQ1_0_QK)
+#if TQ1_0_QK == 256
+#define W_BPB 54u
+#define W_SUB_SHIFT 3u
+#define W_SUB_MASK 7u
+#elif TQ1_0_QK == 128
+#define W_BPB 28u
+#define W_SUB_SHIFT 2u
+#define W_SUB_MASK 3u
+#else
+#error "TQ1_0_QK is 256 or 128"
+#endif
 #else
 #ifndef Q2_0_QK
 #define Q2_0_QK 64u
@@ -71,6 +88,8 @@ shared float red[NR * 4u]; // per-subgroup partials when gl_NumSubgroups > 1u (e
 
 #ifdef FMT_Q1_0
 #include "mmv_unpack_q1.glsl"
+#elif defined(FMT_TQ1_0)
+#include "mmv_unpack_tq1.glsl"
 #else
 #include "mmv_unpack_q2.glsl"
 #endif
@@ -109,8 +128,12 @@ void main() {
     for (uint s = tid; s < nsub; s += 32u) {
 #endif
         uint blk = s >> W_SUB_SHIFT;
-        uint sub_off = (s & W_SUB_MASK) << W_SUB_BYTES_SHIFT;
         uint sbb = blk * W_BPB;
+#ifdef FMT_TQ1_0
+        uint run = s & W_SUB_MASK;
+#else
+        uint sub_off = (s & W_SUB_MASK) << W_SUB_BYTES_SHIFT;
+#endif
 
         uvec4 a0 = qa4[s * 2u];
         uvec4 a1 = qa4[s * 2u + 1u];
@@ -148,6 +171,97 @@ void main() {
             precise float term = scale * float(dp);
             acc[r] += term;
         }
+#elif defined(FMT_TQ1_0)
+#if TQ1_0_QK == 256
+        uint offA = (run < 5u) ? 0u : 32u;
+        uint offB = (run < 5u) ? 16u : ((run == 7u) ? 36u : 32u);
+        uint mA = (run < 5u) ? (mmv_tq1_pow3(run) * 0x01010101u)
+                             : ((run == 5u) ? 0x01010101u
+                                            : ((run == 6u) ? 0x09090909u : 0x51515151u));
+        uint mB = (run < 5u) ? mA
+                             : ((run == 5u) ? 0x03030303u
+                                            : ((run == 6u) ? 0x1B1B1B1Bu : 0x1B090301u));
+        uint dws[NR];
+        uvec4 qAs[NR];
+        uint qAts[NR];
+        uvec4 qBs[NR];
+        uint qBts[NR];
+        [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+            uint bd = rb[r] + sbb;
+            bool odd = (bd & 2u) != 0u;
+            uint wba = (bd + offA) >> 2u;
+            uint wbb = (bd + offB) >> 2u;
+            dws[r] = NW((bd + 52u) >> 2u);
+            qAs[r] = NW4(wba);
+            qAts[r] = NW(odd ? (wba + 4u) : wba);
+            qBs[r] = NW4(wbb);
+            qBts[r] = NW(odd ? (wbb + 4u) : wbb);
+        }
+
+        [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+            bool odd = ((rb[r] + sbb) & 2u) != 0u;
+            float d = unpackHalf2x16(odd ? (dws[r] >> 16u) : dws[r]).x;
+            uvec4 qA = qAs[r];
+            uvec4 qB = qBs[r];
+            if (odd) {
+                qA = uvec4((qA.x >> 16u) | (qA.y << 16u), (qA.y >> 16u) | (qA.z << 16u),
+                           (qA.z >> 16u) | (qA.w << 16u), (qA.w >> 16u) | (qAts[r] << 16u));
+                qB = uvec4((qB.x >> 16u) | (qB.y << 16u), (qB.y >> 16u) | (qB.z << 16u),
+                           (qB.z >> 16u) | (qB.w << 16u), (qB.w >> 16u) | (qBts[r] << 16u));
+            }
+            if (run == 7u) { qB = uvec4(qB.w); }
+            int dp = 0;
+            dp += dotPacked4x8EXT(mmv_unpack_tq1(qA.x, mA & 0xFFu), int(a0.x));
+            dp += dotPacked4x8EXT(mmv_unpack_tq1(qA.y, (mA >> 8u) & 0xFFu), int(a0.y));
+            dp += dotPacked4x8EXT(mmv_unpack_tq1(qA.z, (mA >> 16u) & 0xFFu), int(a0.z));
+            dp += dotPacked4x8EXT(mmv_unpack_tq1(qA.w, mA >> 24u), int(a0.w));
+            dp += dotPacked4x8EXT(mmv_unpack_tq1(qB.x, mB & 0xFFu), int(a1.x));
+            dp += dotPacked4x8EXT(mmv_unpack_tq1(qB.y, (mB >> 8u) & 0xFFu), int(a1.y));
+            dp += dotPacked4x8EXT(mmv_unpack_tq1(qB.z, (mB >> 16u) & 0xFFu), int(a1.z));
+            dp += dotPacked4x8EXT(mmv_unpack_tq1(qB.w, mB >> 24u), int(a1.w));
+
+            precise float scale = d * da;
+            precise float term = scale * float(dp);
+            acc[r] += term;
+        }
+#else
+        uint mA = (run == 0u) ? 0x01010101u : ((run == 1u) ? 0x09090909u
+                                             : ((run == 2u) ? 0x51515151u : 0x1B1B0909u));
+        uint mB = (run == 0u) ? 0x03030303u : ((run == 1u) ? 0x1B1B1B1Bu
+                                             : ((run == 2u) ? 0x03030101u : 0x09015151u));
+        uvec4 los[NR];
+        uvec4 his[NR];
+        [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+            uint wb = (rb[r] + sbb) >> 2u;
+            los[r] = NW4(wb);
+            his[r] = NW4(wb + 3u);
+        }
+
+        [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+            uvec4 lo = los[r];
+            uvec4 hi = his[r];
+            float d = unpackHalf2x16(hi.w >> 16u).x;
+            uvec4 mid = hi.yzyz;
+            uint h = hi.w & 0xFFFFu;
+            uint h3 = ((h & 0xFFu) | ((h & 0xFF00u) << 8u)) * 3u;
+            uint qh = h | ((h3 & 0xFFu) << 16u) | ((h3 & 0x00FF0000u) << 8u);
+            uvec4 qA = (run == 3u) ? mid : lo;
+            uvec4 qB = (run < 2u) ? lo : ((run == 2u) ? mid : uvec4(mid.xy, qh, qh));
+            int dp = 0;
+            dp += dotPacked4x8EXT(mmv_unpack_tq1(qA.x, mA & 0xFFu), int(a0.x));
+            dp += dotPacked4x8EXT(mmv_unpack_tq1(qA.y, (mA >> 8u) & 0xFFu), int(a0.y));
+            dp += dotPacked4x8EXT(mmv_unpack_tq1(qA.z, (mA >> 16u) & 0xFFu), int(a0.z));
+            dp += dotPacked4x8EXT(mmv_unpack_tq1(qA.w, mA >> 24u), int(a0.w));
+            dp += dotPacked4x8EXT(mmv_unpack_tq1(qB.x, mB & 0xFFu), int(a1.x));
+            dp += dotPacked4x8EXT(mmv_unpack_tq1(qB.y, (mB >> 8u) & 0xFFu), int(a1.y));
+            dp += dotPacked4x8EXT(mmv_unpack_tq1(qB.z, (mB >> 16u) & 0xFFu), int(a1.z));
+            dp += dotPacked4x8EXT(mmv_unpack_tq1(qB.w, mB >> 24u), int(a1.w));
+
+            precise float scale = d * da;
+            precise float term = scale * float(dp);
+            acc[r] += term;
+        }
+#endif
 #else
         uint dws[NR];
         uvec2 qvs[NR];

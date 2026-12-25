@@ -1586,9 +1586,9 @@ activations quantized to int8 per 32-element block) on a device with an int8
 dot, and an MTP verify batch the int8 multi-row GEMV, so that the two streams
 match; off, both take the dequantizing float GEMVs. The formats are `q4_k`,
 `q6_k`, `q2_k`, `q3_k`, `q5_k`, `q8_0`, `q4_0`, `q5_0`, `q4_1`, `q5_1`,
-`iq4_nl`, `iq4_xs`, `q2_0`, `pq2_0`, `q1_0` and `pq1_0`. Default: on for all 16
-formats, with a table row turning `q4_k` off on AMD RDNA4 under RADV
-(`radv-rdna4-q4k-decode-float`, where the float GEMV measured faster;
+`iq4_nl`, `iq4_xs`, `q2_0`, `pq2_0`, `q1_0`, `pq1_0`, `tq1_0` and `ptq1_0`.
+Default: on for all 18 formats, with a table row turning `q4_k` off on AMD RDNA4
+under RADV (`radv-rdna4-q4k-decode-float`, where the float GEMV measured faster;
 `CHANGELOG.md`). `INFR_TUNE=mmv_mw.decode_int8=false` takes every format off the
 int8 decode GEMVs, `=true` puts every one on; `mmv_mw.decode_int8@q4_k=false`
 one format. Ordinary prefill does not read it.
@@ -1599,17 +1599,19 @@ one-row int8 decode GEMV (`0` removes the floor; `max` disables it). Default:
 MX550, Raphael iGPU under Mesa RADV, and RX 7900 XTX under Mesa RADV).
 
 `mmv_mw.q2_warp` selects the 1-warp (32-lane) int8 dp4a `Q2_0` / `PQ2_0` /
-`Q1_0` / `PQ1_0` decode GEMV (`native_mmv_q2_warp`) and its bit-identical
-multi-row MTP-verify twin (`native_mmv_q2_warp_mrow`) for `Q2_0`
+`Q1_0` / `PQ1_0` / `TQ1_0` / `PTQ1_0` decode GEMV (`native_mmv_q2_warp`) and its
+bit-identical multi-row MTP-verify twin (`native_mmv_q2_warp_mrow`) for `Q2_0`
 (`in_f % 64 == 0`, `w_base % 64 == 0`), `PQ2_0` (`in_f % 128 == 0`,
-`w_base % 128 == 0`), `Q1_0` (`in_f % 128 == 0`, `w_base % 128 == 0`), and
-`PQ1_0` (`in_f % 64 == 0`, `w_base % 64 == 0`) weights, controlled by
-`mmv_mw.decode_int8@q2_0` / `mmv_mw.decode_int8@pq2_0` /
-`mmv_mw.decode_int8@q1_0` / `mmv_mw.decode_int8@pq1_0`, `mmv_mw.moe_float`, and
-`mmv_mw.min_elems`. Accepted values: `off` (default, keeping `native_mmv_mrow`),
-`nr2` (32 K-lanes/output, 2 outputs/WG), `k16_nr1` (2×16 K-lanes/output, 2
-outputs/WG), or `k16_nr2` (2×16 K-lanes/output, 4 outputs/WG). Built-in rows set
-`nr2` on integrated Intel Xe1 under Mesa ANV
+`w_base % 128 == 0`), `Q1_0` (`in_f % 128 == 0`, `w_base % 128 == 0`), `PQ1_0`
+(`in_f % 64 == 0`, `w_base % 64 == 0`), `TQ1_0` (`in_f % 256 == 0`,
+`w_base % 256 == 0`), and `PTQ1_0` (`in_f % 128 == 0`, `w_base % 128 == 0`)
+weights, controlled by `mmv_mw.decode_int8@q2_0` / `mmv_mw.decode_int8@pq2_0` /
+`mmv_mw.decode_int8@q1_0` / `mmv_mw.decode_int8@pq1_0` /
+`mmv_mw.decode_int8@tq1_0` / `mmv_mw.decode_int8@ptq1_0`, `mmv_mw.moe_float`,
+and `mmv_mw.min_elems`. Accepted values: `off` (default, keeping
+`native_mmv_mrow`), `nr2` (32 K-lanes/output, 2 outputs/WG), `k16_nr1` (2×16
+K-lanes/output, 2 outputs/WG), or `k16_nr2` (2×16 K-lanes/output, 4 outputs/WG).
+Built-in rows set `nr2` on integrated Intel Xe1 under Mesa ANV
 (`intel-xe-lp-anv-integrated-mmv-q2-warp`) and `k16_nr1` on the NVIDIA MX550
 (`nvidia-mx550-mmv-q2-warp`).
 
@@ -1676,7 +1678,7 @@ the 9..=16 band that misses an int8 gate falls through to the tiled GEMM:
   of a `Linear` of that weight format take the int8 multi-row GEMV, subject to
   the gates above; `false` keeps it on the dequantizing multi-row GEMV. An MTP
   verify batch follows `mmv_mw.decode_int8` instead, so its stream matches
-  decode. Unqualified, it sets every format. Default: `true` for all 16 formats
+  decode. Unqualified, it sets every format. Default: `true` for all 18 formats
   with an int8 multi-row arm.
 
 `mmv_mrow.q4k_packed_meta` makes the Q4_K four-output int8 decode GEMV

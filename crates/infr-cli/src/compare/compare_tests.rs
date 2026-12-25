@@ -384,3 +384,228 @@ fn an_unreadable_model_says_why_it_has_no_mtp_measurement() {
     assert_eq!(log.matches(&reason).count(), 1, "{log}");
     assert!(log.contains(&path.display().to_string()), "{log}");
 }
+
+fn bench_harness_with_kv(
+    type_k: Option<infr_core::DType>,
+    type_v: Option<infr_core::DType>,
+) -> ModelBench {
+    let mut cfg = Config::default();
+    cfg.kv.type_k = type_k;
+    cfg.kv.type_v = type_v;
+    let mut mb = bench_harness("infr".into(), Vec::new());
+    mb.cfg = Arc::new(cfg);
+    mb
+}
+
+fn llama_argv(mb: &ModelBench, args: &[&str]) -> Vec<String> {
+    mb.llama_command(args)
+        .expect("llama-bench command")
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Unset and explicit f16 KV formats add neither `-ctk` nor `-ctv`, keeping the command line
+/// llama-bench saw before configured KV formats were forwarded.
+#[test]
+fn compare_llama_command_omits_kv_flags_by_default_and_for_f16() {
+    let expected: Vec<&str> = vec![
+        "-ngl", "99", "-dev", "vulkan0", "-fa", "auto", "-r", "1", "-o", "json", "-p", "512",
+    ];
+    for mb in [
+        bench_harness_with_kv(None, None),
+        bench_harness_with_kv(Some(infr_core::DType::F16), Some(infr_core::DType::F16)),
+    ] {
+        let args = llama_argv(&mb, &["-p", "512"]);
+        assert_eq!(args, expected, "{args:?}");
+        assert!(!args.iter().any(|a| a == "-ctk" || a == "-ctv"), "{args:?}");
+    }
+}
+
+/// A configured `kv.type_k` / `kv.type_v` reaches llama-bench as `-ctk` / `-ctv` with
+/// llama-bench's own dtype spelling, and one side alone forwards only its own flag.
+#[test]
+fn compare_llama_command_forwards_configured_kv_types() {
+    let mb = bench_harness_with_kv(Some(infr_core::DType::Q8_0), Some(infr_core::DType::Q8_0));
+    let args = llama_argv(&mb, &["-p", "512"]);
+    assert_eq!(
+        &args[args.len() - 6..],
+        ["-ctk", "q8_0", "-ctv", "q8_0", "-p", "512"],
+        "{args:?}"
+    );
+
+    let only_k = bench_harness_with_kv(Some(infr_core::DType::Q8_0), None);
+    let args = llama_argv(&only_k, &["-p", "512"]);
+    assert!(args.windows(2).any(|w| w == ["-ctk", "q8_0"]), "{args:?}");
+    assert!(!args.iter().any(|a| a == "-ctv"), "{args:?}");
+
+    let only_v = bench_harness_with_kv(None, Some(infr_core::DType::Q8_0));
+    let args = llama_argv(&only_v, &["-p", "512"]);
+    assert!(args.windows(2).any(|w| w == ["-ctv", "q8_0"]), "{args:?}");
+    assert!(!args.iter().any(|a| a == "-ctk"), "{args:?}");
+
+    for (dt, spelling) in [
+        (infr_core::DType::F32, "f32"),
+        (infr_core::DType::Bf16, "bf16"),
+        (infr_core::DType::Q4_0, "q4_0"),
+        (infr_core::DType::Q4_1, "q4_1"),
+        (infr_core::DType::Q5_0, "q5_0"),
+        (infr_core::DType::Q5_1, "q5_1"),
+        (infr_core::DType::Iq4Nl, "iq4_nl"),
+    ] {
+        let mb = bench_harness_with_kv(Some(dt), Some(dt));
+        let args = llama_argv(&mb, &[]);
+        assert!(
+            args.windows(2).any(|w| w == ["-ctk", spelling]),
+            "{dt:?}: {args:?}"
+        );
+        assert!(
+            args.windows(2).any(|w| w == ["-ctv", spelling]),
+            "{dt:?}: {args:?}"
+        );
+    }
+}
+
+/// A KV format llama-bench has no cache for (the infr-only TurboQuant types) is refused by config
+/// key and format name, on every Turbo variant and both sides.
+#[test]
+fn compare_llama_command_refuses_infr_only_kv_types() {
+    for (dt, spelling) in [
+        (infr_core::DType::Turbo2, "turbo2"),
+        (infr_core::DType::Turbo3, "turbo3"),
+        (infr_core::DType::Turbo4, "turbo4"),
+    ] {
+        for (is_k, key) in [(true, "kv.type_k"), (false, "kv.type_v")] {
+            let (type_k, type_v) = if is_k {
+                (Some(dt), Some(infr_core::DType::Q8_0))
+            } else {
+                (Some(infr_core::DType::Q8_0), Some(dt))
+            };
+            let mb = bench_harness_with_kv(type_k, type_v);
+            let err = mb
+                .llama_command(&["-p", "512"])
+                .expect_err("infr-only KV type has no llama-bench format");
+            let msg = format!("{err:#}");
+            assert!(msg.contains(key) && msg.contains(spelling), "{key}: {msg}");
+        }
+    }
+}
+
+/// Every compare command refuses an infr-only KV format before a model is resolved.
+#[test]
+fn compare_commands_refuse_infr_only_kv_types_before_resolving_a_model() {
+    let model = "org/re po".to_string();
+    let turns = ["2048,256".to_string()];
+    let depths = [16384usize];
+    let opts = StandardOpts {
+        depths: &depths,
+        gen_tokens: 256,
+        turns: &turns,
+        dev: "Vulkan0",
+        ngl: 99,
+        threads: 0,
+        reps: 1,
+        ubatch: 0,
+        llama_bench: "llama-bench",
+        json: true,
+    };
+    for (dt, spelling) in [
+        (infr_core::DType::Turbo2, "turbo2"),
+        (infr_core::DType::Turbo3, "turbo3"),
+        (infr_core::DType::Turbo4, "turbo4"),
+    ] {
+        for (is_k, key) in [(true, "kv.type_k"), (false, "kv.type_v")] {
+            let mut cfg = Config::default();
+            if is_k {
+                cfg.kv.type_k = Some(dt);
+            } else {
+                cfg.kv.type_v = Some(dt);
+            }
+            let cfg = Arc::new(cfg);
+            let checks = [
+                (
+                    "cmd_compare",
+                    cmd_compare(
+                        "org/re po",
+                        "Vulkan0",
+                        99,
+                        0,
+                        1,
+                        0,
+                        &[],
+                        1,
+                        &turns,
+                        "",
+                        &cfg,
+                        &[],
+                    )
+                    .expect_err("cmd_compare refuses an infr-only KV type"),
+                ),
+                (
+                    "cmd_compare_standard",
+                    cmd_compare_standard(std::slice::from_ref(&model), &opts, &cfg, &[])
+                        .expect_err("cmd_compare_standard refuses an infr-only KV type"),
+                ),
+                (
+                    "cmd_compare_sweep",
+                    cmd_compare_sweep(
+                        std::slice::from_ref(&model),
+                        4096,
+                        "Vulkan0",
+                        99,
+                        0,
+                        1,
+                        0,
+                        "llama-bench",
+                        &cfg,
+                        &[],
+                    )
+                    .expect_err("cmd_compare_sweep refuses an infr-only KV type"),
+                ),
+            ];
+            for (command, err) in checks {
+                let msg = format!("{err:#}");
+                assert!(
+                    msg.contains(key) && msg.contains(spelling),
+                    "{command} / {key}: {msg}"
+                );
+            }
+        }
+    }
+}
+
+/// The MTP and diffusion-gemma oracle arms forward configured KV cache formats to their CLIs
+/// (`-ctk` / `-ctv`) and omit them for unset or f16.
+#[test]
+fn compare_cli_arms_forward_configured_kv_types() {
+    let arm_args = |mb: &ModelBench| -> Vec<Vec<String>> {
+        [
+            mb.llama_cli_mtp_command(Path::new("llama-cli"), "128")
+                .expect("llama-cli command"),
+            mb.llama_diffusion_command(Path::new("llama-diffusion-cli"), false, "256")
+                .expect("llama-diffusion-cli command"),
+        ]
+        .iter()
+        .map(|cmd| {
+            cmd.get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        })
+        .collect()
+    };
+
+    let mb = bench_harness_with_kv(Some(infr_core::DType::Q8_0), Some(infr_core::DType::Q8_0));
+    for args in arm_args(&mb) {
+        assert!(args.windows(2).any(|w| w == ["-ctk", "q8_0"]), "{args:?}");
+        assert!(args.windows(2).any(|w| w == ["-ctv", "q8_0"]), "{args:?}");
+    }
+
+    for mb in [
+        bench_harness_with_kv(None, None),
+        bench_harness_with_kv(Some(infr_core::DType::F16), Some(infr_core::DType::F16)),
+    ] {
+        for args in arm_args(&mb) {
+            assert!(!args.iter().any(|a| a == "-ctk" || a == "-ctv"), "{args:?}");
+        }
+    }
+}

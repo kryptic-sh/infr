@@ -86,10 +86,48 @@ fn child_prof_out(base: &Path, model: &str) -> PathBuf {
 /// error is, rather than every log line before it.
 const BENCH_STDERR_LINES: usize = 5;
 
+/// The llama.cpp KV cache flags `-ctk` / `-ctv` for `cfg`'s configured KV formats, forwarded to
+/// `llama-bench` and the `llama-cli` / `llama-diffusion-cli` arms.
+///
+/// Unset and `f16` add nothing: f16 is llama.cpp's own default. A format llama.cpp's KV cache
+/// cannot hold (the infr-only TurboQuant types) is refused by name instead of passed as an invalid
+/// `-ctk`/`-ctv` value. Forwarding the configured format does not guarantee both tools run the
+/// same cache: `infr` can still fall back to `f16` where a model or backend gates a mixed or
+/// non-f16 cache (Metal mixed `q8_0`/`f16`, MLA), and the `--standard` provenance records each
+/// tool's actual KV formats (`kv_k`/`kv_v` for `infr`, `type_k`/`type_v` for llama.cpp).
+fn llama_kv_flags(cfg: &Config) -> anyhow::Result<Vec<&'static str>> {
+    use infr_core::DType;
+    let mut flags = Vec::new();
+    for (key, flag, dt) in [
+        ("kv.type_k", "-ctk", cfg.kv.type_k),
+        ("kv.type_v", "-ctv", cfg.kv.type_v),
+    ] {
+        let Some(dt) = dt else { continue };
+        let spelling = match dt {
+            DType::F16 => continue,
+            DType::F32 => "f32",
+            DType::Bf16 => "bf16",
+            DType::Q8_0 => "q8_0",
+            DType::Q4_0 => "q4_0",
+            DType::Q4_1 => "q4_1",
+            DType::Q5_0 => "q5_0",
+            DType::Q5_1 => "q5_1",
+            DType::Iq4Nl => "iq4_nl",
+            other => anyhow::bail!(
+                "{key}: llama-bench has no KV cache format for `{}`",
+                infr_core::decode_spec::block_spec(other).name
+            ),
+        };
+        flags.push(flag);
+        flags.push(spelling);
+    }
+    Ok(flags)
+}
+
 /// One model's infr-vs-llama.cpp bench harness: resolves the shared model ref once and shells
 /// out to `infr bench --json` / `llama-bench -o json` with MATCHED flags. Both the deep
 /// coding-agent scenarios (`cmd_compare`) and the multi-model survey (`cmd_compare_sweep`) run
-/// through this, so the two tools are always measured identically.
+/// through this, so both tools share one harness and the requested flags.
 struct ModelBench {
     exe: PathBuf,
     model: String,
@@ -304,7 +342,14 @@ impl ModelBench {
 
     /// Run `llama-bench -o json` and pick the row matching (n_prompt, n_gen): -pg adds extra rows.
     fn llama(&self, np: usize, ng: usize, args: &[&str]) -> Option<f64> {
-        let out = match self.llama_command(args).output() {
+        let mut cmd = match self.llama_command(args) {
+            Ok(cmd) => cmd,
+            Err(e) => {
+                tracing::warn!("llama-bench flags (np={np} ng={ng}): {e:#}");
+                return None;
+            }
+        };
+        let out = match cmd.output() {
             Ok(out) => out,
             Err(e) => {
                 tracing::warn!("running `{}` (np={np} ng={ng}): {e}", self.llama_bench);
@@ -334,9 +379,10 @@ impl ModelBench {
         figure
     }
 
-    /// The `llama-bench -o json` child [`llama`](Self::llama) runs: this harness's model, device
-    /// and repetitions, then the bench arguments matched to the infr arm.
-    fn llama_command(&self, args: &[&str]) -> std::process::Command {
+    /// The `llama-bench -o json` child [`llama`](Self::llama) runs: this harness's model, device,
+    /// repetitions and configured KV cache formats, then the bench arguments matched to the infr
+    /// arm.
+    fn llama_command(&self, args: &[&str]) -> anyhow::Result<std::process::Command> {
         use std::process::Command;
         let mut c = Command::new(&self.llama_bench);
         c.args(&self.llama_model_args);
@@ -358,8 +404,9 @@ impl ModelBench {
         if self.ubatch > 0 {
             c.args(["-ub", &self.ubatch.to_string()]);
         }
+        c.args(llama_kv_flags(&self.cfg)?);
         c.args(args);
-        c
+        Ok(c)
     }
 }
 
@@ -411,6 +458,8 @@ pub fn cmd_compare(
         .iter()
         .map(|t| Ok((t, parse_turn(t)?)))
         .collect::<anyhow::Result<Vec<_>>>()?;
+    // Also before resolving the model: a KV format llama-bench cannot hold refuses the run up front.
+    llama_kv_flags(cfg)?;
     let mb = ModelBench::new(
         model,
         dev,

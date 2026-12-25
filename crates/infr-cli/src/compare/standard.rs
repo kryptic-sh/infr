@@ -3,11 +3,11 @@
 //! as one JSON object. A device page's table adds a final `Run` column keyed to its `Runs` list
 //! (`docs/perf/README.md`), which is filled in when the output is pasted.
 
-use super::ModelBench;
 use super::cells::{
     ABBA, Cell, Tool, fmt_ratio, fmt_ts, load_1min, model_dir_name, parse_turn, refusal,
     split_model_name, standard_cells,
 };
+use super::{ModelBench, llama_kv_flags};
 use infr_core::config::Config;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -339,8 +339,10 @@ impl ModelBench {
     fn standard_llama(&self, cell: &Cell, prov: &mut Provenance) -> Result<Vec<f64>, Failure> {
         let args = cell.llama_args();
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let out = self
+        let mut cmd = self
             .llama_command(&args)
+            .map_err(|e| Failure::Error(format!("{e:#}")))?;
+        let out = cmd
             .output()
             .map_err(|e| Failure::Error(format!("running llama-bench: {e}")))?;
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -574,6 +576,7 @@ pub fn cmd_compare_standard(
         .collect::<anyhow::Result<Vec<_>>>()?;
     anyhow::ensure!(!opts.depths.is_empty(), "--ctx needs at least one depth");
     anyhow::ensure!(opts.reps > 0, "-r needs at least one repetition");
+    llama_kv_flags(cfg)?;
     let cells = standard_cells(opts.depths, opts.gen_tokens, &turns);
 
     emit(

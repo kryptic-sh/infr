@@ -65,26 +65,43 @@ impl ModelBench {
         }
     }
 
+    /// The `llama-cli` child [`llama_cli_mtp`](Self::llama_cli_mtp) runs: the fixed MTP
+    /// speculative-decode invocation at `-n n`, with the configured KV cache formats.
+    pub(super) fn llama_cli_mtp_command(
+        &self,
+        cli: &Path,
+        n: &str,
+    ) -> anyhow::Result<std::process::Command> {
+        use std::process::Command;
+        let mut c = Command::new(cli);
+        c.arg("-m")
+            .arg(&self.gguf_path)
+            .args(["-ngl", "99"])
+            .args(["-p", Self::MTP_PROMPT])
+            .args(["-n", n])
+            .args(["--temp", "0", "--single-turn", "-no-cnv"])
+            .args(["--spec-type", "draft-mtp", "--spec-draft-n-max", "6"]);
+        c.args(llama_kv_flags(&self.cfg)?);
+        Ok(c)
+    }
+
     /// Shell `llama-cli` directly with MTP spec decode on (`llama-bench` has no spec-decode mode at
     /// all) and parse the LAST `Generation: X t/s` line from its combined stdout+stderr (robust to
     /// which stream a given llama.cpp build writes the perf summary to). `-r` reps average,
     /// matching every other measurement this tool prints.
     pub(super) fn llama_cli_mtp(&self, n_gen: usize) -> Option<f64> {
-        use std::process::Command;
         let cli = self.llama_cli_path();
         let n = n_gen.to_string();
         let mut samples = Vec::with_capacity(self.reps.max(1));
         for _ in 0..self.reps.max(1) {
-            let out = Command::new(&cli)
-                .arg("-m")
-                .arg(&self.gguf_path)
-                .args(["-ngl", "99"])
-                .args(["-p", Self::MTP_PROMPT])
-                .args(["-n", &n])
-                .args(["--temp", "0", "--single-turn", "-no-cnv"])
-                .args(["--spec-type", "draft-mtp", "--spec-draft-n-max", "6"])
-                .output();
-            let out = match out {
+            let mut cmd = match self.llama_cli_mtp_command(&cli, &n) {
+                Ok(cmd) => cmd,
+                Err(e) => {
+                    tracing::warn!("llama-cli flags: {e:#}");
+                    return None;
+                }
+            };
+            let out = match cmd.output() {
                 Ok(out) => out,
                 Err(e) => {
                     tracing::warn!("running `{}`: {e}", cli.display());

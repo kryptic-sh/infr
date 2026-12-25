@@ -111,6 +111,28 @@ impl ModelBench {
         Self::fork_diffusion_cli_path(cpu)
     }
 
+    /// The `llama-diffusion-cli` child [`llama_diffusion`](Self::llama_diffusion) runs: this
+    /// harness's model, the fixed prompt and decode length, device placement, and the configured
+    /// KV cache formats.
+    pub(super) fn llama_diffusion_command(
+        &self,
+        cli: &Path,
+        cpu: bool,
+        n: &str,
+    ) -> anyhow::Result<std::process::Command> {
+        use std::process::Command;
+        let mut c = Command::new(cli);
+        c.args(&self.llama_model_args);
+        c.args(["-p", Self::DG_PROMPT, "-n", n]);
+        if cpu {
+            c.args(["-ngl", "0"]);
+        } else {
+            c.args(["-ngl", "999", "-dev", &self.dev]);
+        }
+        c.args(llama_kv_flags(&self.cfg)?);
+        Ok(c)
+    }
+
     /// Shell `llama-diffusion-cli` (see
     /// [`llama_diffusion_cli_path`](Self::llama_diffusion_cli_path) for the resolution precedence)
     /// at a fixed `-n <n_gen>` decode and parse its own throughput/in-step-parallel/step-count
@@ -123,7 +145,6 @@ impl ModelBench {
     /// [`fork_diffusion_cli_path`](Self::fork_diffusion_cli_path) directly instead of reporting a
     /// hard failure. Detected once per call and then stuck to for the remaining reps.
     fn llama_diffusion(&self, n_gen: usize) -> Option<DgLlamaResult> {
-        use std::process::Command;
         let cpu = self.ngl == 0;
         let mut cli = Self::llama_diffusion_cli_path(cpu);
         if !cli.is_file() {
@@ -137,14 +158,13 @@ impl ModelBench {
         }
         let n = n_gen.to_string();
         let run = |cli: &Path| -> Option<String> {
-            let mut c = Command::new(cli);
-            c.args(&self.llama_model_args);
-            c.args(["-p", Self::DG_PROMPT, "-n", &n]);
-            if cpu {
-                c.args(["-ngl", "0"]);
-            } else {
-                c.args(["-ngl", "999", "-dev", &self.dev]);
-            }
+            let mut c = match self.llama_diffusion_command(cli, cpu, &n) {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::warn!("llama-diffusion-cli flags: {e:#}");
+                    return None;
+                }
+            };
             let out = match c.output() {
                 Ok(out) => out,
                 Err(e) => {

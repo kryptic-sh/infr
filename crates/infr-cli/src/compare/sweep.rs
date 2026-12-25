@@ -35,6 +35,7 @@ pub fn cmd_compare_sweep(
     cfg: &Arc<Config>,
     globals: &[std::ffi::OsString],
 ) -> anyhow::Result<()> {
+    llama_kv_flags(cfg)?;
     const METRICS: [&str; 4] = ["pp512@d0", "tg128@d0", "tg64@d", "pp4@d"];
     // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
     println!(

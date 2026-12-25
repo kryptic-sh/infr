@@ -411,6 +411,16 @@ and `pg` token counts stay plain digits. Figures print to one decimal below 100
 each rep as its tool reports it (infr's at 2 decimals, llama.cpp's at full
 precision) and the means unrounded.
 
+`infr compare` forwards configured `kv.type_k` / `kv.type_v` formats (for
+example `--set kv.type_k=q8_0 --set kv.type_v=q8_0`) to `llama-bench`, and to
+the `llama-cli` / `llama-diffusion-cli` arms, as `-ctk` / `-ctv`. Unset and
+`f16` omit both flags, and a format llama.cpp cannot hold (`turbo*`) is refused
+before any model is resolved. Both tools are not guaranteed to run the same
+format: `infr` can still fall back to `f16` where a model or backend gates a
+mixed or non-f16 cache (Metal mixed `q8_0`/`f16`, MLA), and the `--standard`
+provenance records each tool's actual KV formats (`kv_k` / `kv_v` for `infr`,
+`type_k` / `type_v` for llama.cpp).
+
 `infr compare --standard <models...>` runs the standard set of
 `docs/plan/40-benchmark-standard.md` for each model:
 

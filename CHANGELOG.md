@@ -87,6 +87,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and atom-aligned flush/invalidate for non-coherent direct types, while
   pinning `Staging` and `StagingRing` to host-visible system RAM (never small
   BAR windows) under `staged` and on non-ReBAR/iGPU devices.
+- **`infr compare` forwards configured KV cache types (`-ctk` / `-ctv`)**:
+  `kv.type_k` / `kv.type_v` (e.g.
+  `--set kv.type_k=q8_0 --set kv.type_v=q8_0`) reach `llama-bench`,
+  `llama-cli` and `llama-diffusion-cli` as `-ctk` / `-ctv`, omitted for
+  unset/`f16`; formats llama.cpp cannot hold (`turbo*`) are refused. `infr`
+  can still fall back to `f16` (Metal mixed caches, MLA), and the `--standard`
+  provenance records each tool's actual KV formats.
 
 ### Changed
 

@@ -267,7 +267,8 @@ pub fn static_walk_live_positions(
             Op::AttnTemp { .. } => return Err("AttnTemp scales by its baked position"),
             // No position: elementwise, norms, projections, sampling, gathers, copies, MoE and
             // the recurrent ops (whose state is the bound buffer, read and written in place).
-            Op::RmsNorm { .. }
+            Op::ActQuant { .. }
+            | Op::RmsNorm { .. }
             | Op::RmsNormAdd { .. }
             | Op::LayerNorm { .. }
             | Op::Linear { .. }

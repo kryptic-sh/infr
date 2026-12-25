@@ -212,6 +212,14 @@ pub(super) fn emit_layer(
         dim: ne as u32,
         eps,
     });
+    if c.sub_norm {
+        g.push(Op::ActQuant {
+            x: hn,
+            dst: hn,
+            rows: batch as u32,
+            dim: ne as u32,
+        });
+    }
     // Prism `prism.hadamard`: a folded weight reads its input transformed. The mixer's
     // input projections share one transformed copy of `hn`; DeltaNet's alpha/beta, never
     // folded, read `hn` itself.
@@ -448,6 +456,14 @@ fn emit_ffn_input(
             rows: batch as u32,
             dim: ne as u32,
             eps,
+        });
+    }
+    if c.sub_norm {
+        g.push(Op::ActQuant {
+            x: hn,
+            dst: hn,
+            rows: batch as u32,
+            dim: ne as u32,
         });
     }
 }

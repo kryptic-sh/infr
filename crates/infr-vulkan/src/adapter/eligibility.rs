@@ -256,6 +256,7 @@ pub(super) fn graph_decode_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             // same replay-safety argument. ShortConv (LFM) is Conv1dSilu's argument again, and
             // HeadGate (LFM3) is pos-independent elementwise.
             Op::MoeFfn { .. }
+            | Op::ActQuant { .. }
             | Op::QkNorm { .. }
             | Op::GatedRmsNorm { .. }
             | Op::Softcap { .. }

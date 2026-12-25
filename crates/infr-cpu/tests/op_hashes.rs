@@ -412,6 +412,16 @@ fn norm_cases() -> Vec<Case> {
     let (rows, dim) = (5usize, 67usize);
     let mut v = Vec::new();
 
+    let mut c = Case::new("ActQuant");
+    let x = c.input_f32(vec![rows, dim], 1);
+    let dst = c.output(vec![rows, dim], DType::F32);
+    v.push(c.push(Op::ActQuant {
+        x,
+        dst,
+        rows: rows as u32,
+        dim: dim as u32,
+    }));
+
     let mut c = Case::new("RmsNorm");
     let x = c.input_f32(vec![rows, dim], 1);
     let w = c.weight_f32(vec![dim], 2);
@@ -1552,6 +1562,7 @@ fn cases() -> Vec<Case> {
 /// it is named here, and [`every_op_variant_has_a_case`] then fails until a case runs it.
 fn op_name(op: &Op) -> &'static str {
     match op {
+        Op::ActQuant { .. } => "ActQuant",
         Op::RmsNorm { .. } => "RmsNorm",
         Op::RmsNormAdd { .. } => "RmsNormAdd",
         Op::LayerNorm { .. } => "LayerNorm",
@@ -1600,7 +1611,7 @@ fn op_name(op: &Op) -> &'static str {
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 43;
+const OP_VARIANTS: usize = 44;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -1716,6 +1727,7 @@ const EXPECTED: &[(&str, u64)] = &[
     ("Linear Q8_0 m19 96x20", 0xdd970b1827d0ea00),
     ("Linear Q4K m5 512x20 reference", 0x9b5f3f511bad7f45),
     ("Linear Q8_0 m5 512x20 reference", 0x5d2958f17c07a5f1),
+    ("ActQuant", 0x0c4050558f44d6f6),
     ("RmsNorm", 0x27121e3fae28e214),
     ("RmsNormAdd", 0x9bca04ac6e03aa27),
     ("LayerNorm", 0xefe36c726570d899),

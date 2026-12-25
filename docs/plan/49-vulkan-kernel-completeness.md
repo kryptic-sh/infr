@@ -1,6 +1,6 @@
 # 49 — Vulkan kernel completeness (BitNet, sampling, MoE tails, RDNA4 matrix units)
 
-**Status:** in progress (S2, S3a done; 2026-12-25)
+**Status:** in progress (S1, S2, S3a done; 2026-12-25)
 
 ## Goal
 
@@ -29,7 +29,7 @@ target hardware.
 
 ## Ordered slices
 
-### S1 — BitNet per-token 8-bit activation rounding
+### S1 — BitNet per-token 8-bit activation rounding (done)
 
 Round the input of every BitNet ternary linear layer to 8 bits per token, scaled
 by that token's largest absolute value (matching `ActQuant` in Hugging Face
@@ -51,7 +51,7 @@ difference on float inputs.
     max logit diff 0.90 / 1.47 / 0.56).
   - Cross-backend parity (CPU, Vulkan, Metal CI) within tolerance rows.
   - Decode and prefill speed A/B on BitNet to confirm rounding overhead.
-- **Tracks:** [`bitnet-input-rounding`](../backlog/bitnet-input-rounding.md).
+- **Status:** done (closed `bitnet-input-rounding`).
 
 ### S2 — Sampler order: `top_p` before `temperature` (done)
 

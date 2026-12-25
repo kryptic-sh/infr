@@ -583,6 +583,14 @@ fn emit_output(
             eps,
         });
     }
+    if c.sub_norm {
+        g.push(Op::ActQuant {
+            x: attn,
+            dst: attn,
+            rows: batch as u32,
+            dim: qrow as u32,
+        });
+    }
     let out_x = match &hadamard {
         Some(h) if hfold(Site::MixerOut) => h.forward(g, attn, batch, qrow),
         _ => attn,

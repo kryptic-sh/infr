@@ -86,6 +86,16 @@ pub(super) fn next_linear_uses_decode_q8(
     )
 }
 
+pub(in crate::adapter) fn act_quant(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
+    let r = cx.resolver();
+    let LowerCtx { rec, .. } = cx;
+    let Op::ActQuant { x, dst, rows, dim } = op else {
+        unreachable!("`lower_op` sends only `Op::ActQuant` here");
+    };
+    rec.act_quant(r(*x)?, r(*dst)?, *rows as usize, *dim as usize);
+    Ok(())
+}
+
 pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
     let LowerCtx {

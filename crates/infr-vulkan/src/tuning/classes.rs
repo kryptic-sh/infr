@@ -24,6 +24,7 @@ use ShaderClass::{C1, C2, C3, C4, C5a, C5b};
 
 /// `(source file stem, class)`, sorted by name.
 pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
+    ("act_quant", C2),
     ("add", C5a),
     ("add_bias", C5a),
     ("add_scaled", C5a),

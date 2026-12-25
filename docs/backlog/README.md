@@ -47,7 +47,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [An XTX row for flash prefill at 4 to 7 query rows fails rule (c) on one Int8 cell](rdna3-flash-few-rows-row.md)
 - [F16 weights above 16 rows run fallback kernels](f16-gemv-structure.md)
 - [Beat llama.cpp across remaining Xe1 & MX550 shapes](xe1-mx550-beat-llama.md)
-- [BitNet's linear inputs are not rounded to 8 bits](bitnet-input-rounding.md)
 - [A driver may fold `mla_sg`'s batch of keys into its running sum](mla-sg-batch-order.md)
 - [AMD's 26.12.1 driver sums the one-head `attn_decode` differently](attn-decode-identity-amd.md)
 - [Keeping more activation memory may speed up prefill under WDDM](activation-retain-wddm.md)

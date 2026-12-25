@@ -1,0 +1,88 @@
+#version 460
+// Per-token 8-bit absmax activation rounding (`Op::ActQuant`, matching Hugging Face
+// transformers' `integrations/bitnet.py` `ActQuant`):
+//   amax    = max(max_{i=0..dim-1} |x[r, i]|, 1e-5)
+//   scale   = 127.0 / amax
+//   y[r, i] = clamp(roundEven(x[r, i] * scale), -128.0, 127.0) / scale
+// One workgroup per row, safe in-place (`dst == x`): Pass 1 reduces `max(|x|)` across the row
+// and `barrier()` synchronizes all reads before Pass 2 writes `y` (each thread reads and writes
+// its own strided indices). Uses `exact_div` for both divisions so Vulkan matches CPU binary32
+// `/` bit-for-bit.
+//
+// -DWIDE build (`act_quant_wide`): 1024-thread vec4 decode twin (`rows == 1 && dim >= 2048 &&
+// dim % 4 == 0`), matching `rmsnorm_wide`.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#include "wave64.glsl"
+#include "exact_div.glsl"
+
+#ifdef WIDE
+#define NTHREAD 1024u
+#define NSGMAX 32
+#else
+#define NTHREAD 256u
+#define NSGMAX 8
+#endif
+
+layout(local_size_x = NTHREAD, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC { uint rows; uint dim; } pc;
+#ifdef WIDE
+layout(binding = 0) readonly buffer XB { vec4 x4[]; };
+layout(binding = 1) buffer YB { vec4 y4[]; };
+#else
+layout(binding = 0) readonly buffer XB { float x[]; };
+layout(binding = 1) buffer YB { float y[]; };
+#endif
+
+shared float part[NSGMAX];
+
+void main() {
+    uint r = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (r >= pc.rows) { return; }
+    uint t = gl_LocalInvocationIndex;
+
+#ifdef WIDE
+    uint n4 = pc.dim >> 2u;
+    uint base4 = r * n4;
+    float mx = 0.0;
+    for (uint i = t; i < n4; i += NTHREAD) {
+        vec4 v = abs(x4[base4 + i]);
+        mx = max(mx, max(max(v.x, v.y), max(v.z, v.w)));
+    }
+#else
+    uint base = r * pc.dim;
+    float mx = 0.0;
+    for (uint i = t; i < pc.dim; i += NTHREAD) {
+        mx = max(mx, abs(x[base + i]));
+    }
+#endif
+
+    mx = subgroupMax(mx);
+    if (subgroupElect()) { part[gl_SubgroupID] = mx; }
+    barrier();
+
+    float amax = 1e-5;
+    uint nsg = gl_NumSubgroups;
+    for (uint s = 0u; s < nsg; s++) {
+        amax = max(amax, part[s]);
+    }
+    float scale = exact_div(127.0, amax);
+
+#ifdef WIDE
+    for (uint i = t; i < n4; i += NTHREAD) {
+        vec4 q = clamp(roundEven(x4[base4 + i] * scale), vec4(-128.0), vec4(127.0));
+        y4[base4 + i] = vec4(
+            exact_div(q.x, scale),
+            exact_div(q.y, scale),
+            exact_div(q.z, scale),
+            exact_div(q.w, scale)
+        );
+    }
+#else
+    for (uint i = t; i < pc.dim; i += NTHREAD) {
+        float q = clamp(roundEven(x[base + i] * scale), -128.0, 127.0);
+        y[base + i] = exact_div(q, scale);
+    }
+#endif
+}

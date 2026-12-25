@@ -918,3 +918,97 @@ fn rope_back_inverts_rope_forward() {
         }
     }
 }
+
+/// From-definition reference for `Op::ActQuant` (HF `transformers` `integrations/bitnet.py`).
+fn act_quant_ref(x: &[f32], rows: usize, dim: usize) -> Vec<f32> {
+    let mut out = vec![0f32; rows * dim];
+    for r in 0..rows {
+        let row = &x[r * dim..(r + 1) * dim];
+        let amax = row.iter().fold(1e-5_f32, |m, &v| m.max(v.abs()));
+        let scale = 127.0_f32 / amax;
+        for c in 0..dim {
+            out[r * dim + c] = (row[c] * scale).round_ties_even().clamp(-128.0, 127.0) / scale;
+        }
+    }
+    out
+}
+
+/// `Op::ActQuant` (BitNet per-token 8-bit absmax rounding): CPU vs Vulkan across multi-row
+/// (`act_quant`), single-row wide (`act_quant_wide`), `amax < 1e-5` clamp, exact `.5`
+/// ties-to-even values, and in-place (`dst == x`).
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn act_quant_parity() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+
+    // 1. Multi-row (300 cols, not a multiple of 256): exercises `amax < 1e-5` clamp (row 0),
+    //    exact `.5` ties-to-even at scale=1.0 (row 1: amax=127.0), and general rows (2..5).
+    let (rows, dim) = (5usize, 300usize);
+    let mut xi = synth(rows * dim, 71);
+    for (c, slot) in xi.iter_mut().enumerate().take(dim) {
+        *slot = if c % 2 == 0 { 1e-7 } else { -2e-7 };
+    }
+    let ties = [
+        127.0, 0.5, 1.5, 2.5, 3.5, -0.5, -1.5, -2.5, -3.5, 126.5, -126.5,
+    ];
+    for (c, &v) in ties.iter().enumerate() {
+        xi[dim + c] = v;
+    }
+    let expected = act_quant_ref(&xi, rows, dim);
+    // Sanity check ties-to-even on row 1 (scale == 1.0): 0.5->0, 1.5->2, 2.5->2, 3.5->4,
+    // -0.5->0, -1.5->-2, -2.5->-2, -3.5->-4.
+    assert_eq!(expected[dim + 1], 0.0);
+    assert_eq!(expected[dim + 2], 2.0);
+    assert_eq!(expected[dim + 3], 2.0);
+    assert_eq!(expected[dim + 4], 4.0);
+    assert_eq!(expected[dim + 5], 0.0);
+    assert_eq!(expected[dim + 6], -2.0);
+    assert_eq!(expected[dim + 7], -2.0);
+    assert_eq!(expected[dim + 8], -4.0);
+
+    let mut g = Graph::new();
+    let x = g.input(f32d(rows * dim));
+    let dst = g.output(f32d(rows * dim));
+    g.push(Op::ActQuant {
+        x,
+        dst,
+        rows: rows as u32,
+        dim: dim as u32,
+    });
+    let c = run(&cpu, &g, &[(x, &xi)], &[], dst, rows * dim);
+    let v = run(&vk, &g, &[(x, &xi)], &[], dst, rows * dim);
+    assert_eq!(c, expected, "CPU ActQuant multi-row diverges from ref");
+    assert_eq!(v, expected, "Vulkan ActQuant multi-row diverges from ref");
+
+    // 2. Single-row wide (dim=2560, BitNet n_embd, exercises `act_quant_wide` 1024-thread vec4)
+    //    and in-place (`dst == x`).
+    let wide_dim = 2560usize;
+    let mut xw = synth(wide_dim, 73);
+    for (c, &val) in ties.iter().enumerate() {
+        xw[c] = val;
+    }
+    let expected_w = act_quant_ref(&xw, 1, wide_dim);
+    let mut gw = Graph::new();
+    let x2 = gw.input(f32d(wide_dim));
+    let dst2 = gw.output(f32d(wide_dim));
+    gw.push(Op::Copy {
+        src: x2,
+        src_off: 0,
+        dst: dst2,
+        dst_off: 0,
+        n: wide_dim as u32,
+    });
+    gw.push(Op::ActQuant {
+        x: dst2,
+        dst: dst2,
+        rows: 1,
+        dim: wide_dim as u32,
+    });
+    let cw = run(&cpu, &gw, &[(x2, &xw)], &[], dst2, wide_dim);
+    let vw = run(&vk, &gw, &[(x2, &xw)], &[], dst2, wide_dim);
+    assert_eq!(cw, expected_w, "CPU ActQuant wide in-place diverges");
+    assert_eq!(vw, expected_w, "Vulkan ActQuant wide in-place diverges");
+}

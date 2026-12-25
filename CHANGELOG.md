@@ -103,6 +103,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **BitNet per-token 8-bit activation rounding (`Op::ActQuant`)**: BitNet
+  (`bitnet`, `bitnet-b1.58`) now rounds the input of every ternary linear layer
+  to 8 bits per token scaled by its max absolute value (`ActQuant` in Hugging
+  Face `transformers`), across CPU (`f32::round_ties_even`), Vulkan
+  (`act_quant.comp`, bit-identical via `roundEven` and `exact_div`, with a
+  1024-thread vec4 decode twin `act_quant_wide`), and Metal (`act_quant_f32` /
+  `act_quant_wide_f32` using `rint`), tightening `bitnet-b1.58-2B-4T` parity
+  against the published reference (64-token cosine 0.9335 → 0.9983, max logit
+  diff 1.47 → 0.46).
 - **Replayed `reasoning_content` in `/v1/chat/completions`**: `ChatMessageDto`
   now accepts `reasoning_content` and forwards it through `ChatMessage` and
   `infr-chat` to the model's chat template (omitting the key when `None`), so

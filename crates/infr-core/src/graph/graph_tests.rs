@@ -55,6 +55,12 @@ fn a_norm_over_a_non_f32_weight_is_refused_by_name_and_dtype() {
 /// [`io_names_every_tensor_an_op_holds`] complete.
 fn tensor_fields(op: &Op) -> Vec<TensorId> {
     match *op {
+        Op::ActQuant {
+            x,
+            dst,
+            rows: _,
+            dim: _,
+        } => vec![x, dst],
         Op::RmsNorm {
             x,
             weight,
@@ -543,6 +549,12 @@ fn every_op() -> Vec<Op> {
         TensorId(next.get())
     };
     vec![
+        Op::ActQuant {
+            x: t(),
+            dst: t(),
+            rows: 0,
+            dim: 0,
+        },
         Op::RmsNorm {
             x: t(),
             weight: t(),

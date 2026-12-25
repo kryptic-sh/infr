@@ -517,6 +517,7 @@ impl CpuBackend {
             Op::GatherI32 { .. } => self.op_gather_i32(cx, op)?,
             Op::Copy { .. } => self.op_copy(cx, op)?,
             Op::CopyStrided { .. } => self.op_copy_strided(cx, op)?,
+            Op::ActQuant { .. } => self.op_act_quant(cx, op)?,
             Op::RmsNorm { .. } => {
                 if let Some(&fused_add) = cx.fusion.and_then(|f| f.rms_norm_add.get(&cx.op_idx)) {
                     self.op_fused_rms_norm_add(cx, op, fused_add)?;

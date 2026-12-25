@@ -4,6 +4,59 @@ use super::*;
 
 #[test]
 #[ignore = "requires a Metal GPU"]
+fn act_quant_parity() {
+    // Multi-row (300 cols): `amax < 1e-5` clamp on row 0, exact `.5` ties-to-even at scale=1.0
+    // on row 1, and general rows 2..5.
+    let (rows, dim) = (5usize, 300usize);
+    let mut xi = rand_f32(rows * dim, 71);
+    for (c, slot) in xi.iter_mut().enumerate().take(dim) {
+        *slot = if c % 2 == 0 { 1e-7 } else { -2e-7 };
+    }
+    let ties = [
+        127.0, 0.5, 1.5, 2.5, 3.5, -0.5, -1.5, -2.5, -3.5, 126.5, -126.5,
+    ];
+    for (c, &v) in ties.iter().enumerate() {
+        xi[dim + c] = v;
+    }
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![rows, dim], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![rows, dim], DType::F32));
+    g.push(Op::ActQuant {
+        x,
+        dst,
+        rows: rows as u32,
+        dim: dim as u32,
+    });
+    assert_parity(&g, &[(x, f32_bytes(&xi))], dst, rows * dim, 1e-5);
+
+    // Single-row wide (2560 cols, exercises `act_quant_wide_f32`) in place (`dst == x`).
+    let wide_dim = 2560usize;
+    let mut xw = rand_f32(wide_dim, 73);
+    for (c, &v) in ties.iter().enumerate() {
+        xw[c] = v;
+    }
+    let mut gw = Graph::new();
+    let x2 = gw.input(TensorDesc::new(vec![1, wide_dim], DType::F32));
+    gw.push(Op::ActQuant {
+        x: x2,
+        dst: x2,
+        rows: 1,
+        dim: wide_dim as u32,
+    });
+    let bound = vec![(x2, f32_bytes(&xw))];
+    let cpu = run_multi(&CpuBackend::new(), &gw, &bound, &[(x2, wide_dim)]).remove(0);
+    let metal = run_multi(
+        &MetalBackend::new().expect("metal backend"),
+        &gw,
+        &bound,
+        &[(x2, wide_dim)],
+    )
+    .remove(0);
+    assert_close(&cpu, &metal, 1e-5, "in-place wide act_quant");
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
 fn rmsnorm_parity() {
     let (rows, dim) = (7usize, 512usize);
     let mut g = Graph::new();

@@ -822,6 +822,7 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::Softcap { .. } => lower::arithmetic::softcap(cx, op),
         Op::EmbedGather { .. } => lower::gather::embed_gather(cx, op),
         Op::GatherI32 { .. } => lower::gather::gather_i32(cx, op),
+        Op::ActQuant { .. } => lower::norm_rope::act_quant(cx, op),
         Op::RmsNorm { .. } => lower::norm_rope::rmsnorm(cx, op),
         Op::RmsNormAdd { .. } => lower::norm_rope::rmsnorm_add(cx, op),
         Op::LayerNorm { .. } => lower::norm_rope::layernorm(cx, op),

@@ -114,6 +114,58 @@ kernel void softcap_f32(device const float* x   [[buffer(0)]],
     if (gid < p.n) dst[gid] = p.cap * tanh(x[gid] / p.cap);
 }
 
+// Per-token 8-bit absmax activation rounding (`Op::ActQuant`, BitNet b1.58):
+//   amax  = max(max_i |x[r, i]|, 1e-5f)
+//   scale = 127.0f / amax
+//   dst[r, i] = clamp(rint(x[r, i] * scale), -128.0f, 127.0f) / scale
+// Safe in-place (`dst == x`): `simd_max` / `threadgroup_barrier` completes all Pass 1 reads
+// before Pass 2 writes, and each lane reads and writes its own strided indices.
+struct ActQuantParams { uint rows; uint dim; };
+kernel void act_quant_f32(device const float* x   [[buffer(0)]],
+                          device float*       dst [[buffer(1)]],
+                          constant ActQuantParams& p [[buffer(2)]],
+                          uint gid  [[thread_position_in_grid]],
+                          uint lane [[thread_index_in_simdgroup]]) {
+    uint row = gid / 32u;
+    if (row >= p.rows) return;
+    uint base = row * p.dim;
+    float mx = 0.0f;
+    for (uint i = lane; i < p.dim; i += 32u) { mx = max(mx, abs(x[base + i])); }
+    float amax = max(simd_max(mx), 1e-5f);
+    float scale = 127.0f / amax;
+    for (uint i = lane; i < p.dim; i += 32u) {
+        float q = clamp(rint(x[base + i] * scale), -128.0f, 127.0f);
+        dst[base + i] = q / scale;
+    }
+}
+
+kernel void act_quant_wide_f32(device const float* x   [[buffer(0)]],
+                               device float*       dst [[buffer(1)]],
+                               constant ActQuantParams& p [[buffer(2)]],
+                               uint tid  [[thread_position_in_threadgroup]],
+                               uint row  [[threadgroup_position_in_grid]],
+                               uint sg   [[simdgroup_index_in_threadgroup]],
+                               uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float red[8];
+    if (row >= p.rows) return;
+    uint base = row * p.dim;
+    float mx = 0.0f;
+    for (uint i = tid; i < p.dim; i += 256u) { mx = max(mx, abs(x[base + i])); }
+    mx = simd_max(mx);
+    if (lane == 0u) red[sg] = mx;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float amax = max(
+        max(max(red[0], red[1]), max(red[2], red[3])),
+        max(max(red[4], red[5]), max(red[6], red[7]))
+    );
+    amax = max(amax, 1e-5f);
+    float scale = 127.0f / amax;
+    for (uint i = tid; i < p.dim; i += 256u) {
+        float q = clamp(rint(x[base + i] * scale), -128.0f, 127.0f);
+        dst[base + i] = q / scale;
+    }
+}
+
 // ---- norms: one SIMD group (32 lanes) per normalized group. Lanes stride the group, `simd_sum`
 // reduces the sum-of-squares, then all 32 write the scaled output in parallel. (Decode has rows=1,
 // so the old one-thread-per-row kernel ran the whole reduction on a single thread — pathological.)

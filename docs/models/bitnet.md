@@ -38,66 +38,54 @@ prompts of 6, 64 and 512 tokens. `scripts/bitnet_reference.py` makes the fixture
 says how to run it.
 
 The published model rounds the input of every ternary linear layer to 8 bits per
-token. **infr does not do that yet**
-([`bitnet-input-rounding`](../backlog/bitnet-input-rounding.md)), so the test
-compares with transformers run without the rounding, which is what infr
-computes.
+token, scaled by that token's largest absolute value (`ActQuant` in
+transformers' `integrations/bitnet.py`): `amax = max(max_i |x_i|, 1e-5)`,
+`scale = 127.0 / amax`,
+`y_i = clamp(round_ties_even(x_i * scale), -128, 127) / scale`. infr emits
+`Op::ActQuant` in-place after `attn_norm`, `attn_sub_norm`, `ffn_norm` and
+`ffn_sub_norm` across CPU, Vulkan (`act_quant.comp`, bit-identical to CPU via
+`roundEven` and `exact_div`) and Metal (`act_quant_f32` / `act_quant_wide_f32`
+with `rint`), so the test compares directly against the published reference.
 
 ## Agreement
 
-`ggml-model-i2_s.gguf` on the CPU (13th Gen Intel Core i7-1355U), last-position
-logits over the whole vocabulary. With squared ReLU, against transformers
-without the input rounding. Neither side rounds the inputs here, so this is
-infr's own difference. What makes it up (the `f16` weights' scale, the KV
-format, the order of sums) has not been separated.
+`ggml-model-i2_s.gguf` on the CPU (AMD Ryzen 9 9950X3D), last-position logits
+against the published model (`reference` in the fixture, with 8-bit per-token
+input rounding), compared over the ids stored in the fixture:
 
-| Prompt tokens | Cosine    | Largest logit difference |
-| ------------- | --------- | ------------------------ |
-| 6             | 0.9999973 | 0.039                    |
-| 64            | 0.9999612 | 0.069                    |
-| 512           | 0.9999980 | 0.058                    |
+| Prompt tokens | Cosine (with `ActQuant`) | Largest diff (with `ActQuant`) | Cosine (float inputs, before) | Largest diff (before) | Cosine, SiLU (before) |
+| ------------- | ------------------------ | ------------------------------ | ----------------------------- | --------------------- | --------------------- |
+| 6             | 0.99953                  | 0.456                          | 0.99514                       | 0.90                  | -0.478                |
+| 64            | 0.99829                  | 0.460                          | 0.93350                       | 1.47                  | -0.029                |
+| 512           | 0.99984                  | 0.354                          | 0.99981                       | 0.56                  | -0.638                |
 
-The table covers the whole vocabulary. The `cpu_bitnet_*` test compares only the
-ids stored in the fixture, where the cosines are 0.9999978, 0.9999708 and
-0.9999980 and the largest differences 0.029, 0.067 and 0.046 at 6, 64 and 512
-tokens, the same on a Ryzen 5 7600.
-
-Against the published model. These figures are infr's own difference above plus
-the 8-bit input rounding infr does not do:
-
-| Prompt tokens | Cosine, squared ReLU | Largest difference | Cosine, SiLU (before) |
-| ------------- | -------------------- | ------------------ | --------------------- |
-| 6             | 0.99514              | 0.90               | -0.478                |
-| 64            | 0.93350              | 1.47               | -0.029                |
-| 512           | 0.99981              | 0.56               | -0.638                |
-
-The top token agrees with the published model's at all three lengths with
-squared ReLU.
+The top token agrees with the published model's at all three lengths. The
+residual 0.35–0.46 largest logit difference (vs 0.029–0.067 when both sides ran
+without input rounding) comes from step-function amplification across 120
+per-layer `round_ties_even` boundaries: any coordinate near a half-integer `.5`
+perturbed by the GGUF's `f16` weight scales, `f16` KV cache or reduction order
+flips by a full quantization step (`±amax/127`).
 
 ### Vulkan against the CPU
 
-The same file on an Intel Xe1 integrated GPU (Mesa ANV), against infr's own CPU
-logits over the whole vocabulary. The top token agrees at all three lengths.
+The same file on an AMD Radeon RX 7900 XTX (RADV, Mesa 26.3.3), against that
+machine's CPU over the whole vocabulary. `Op::ActQuant` itself is bit-identical
+between CPU and Vulkan (`act_quant_parity`); the logit spread below reflects the
+same step-function amplification of upstream `RmsNorm`/`Linear`/f16-KV
+differences. The top token agrees at all three lengths.
 
-| Prompt tokens | Cosine       | Largest logit difference |
-| ------------- | ------------ | ------------------------ |
-| 6             | 0.9999999983 | 0.0011                   |
-| 64            | 0.9999999495 | 0.0032                   |
-| 512           | 0.9999999955 | 0.0026                   |
-
-On an RX 9060 XT (RADV, Mesa 26.3.1), against that machine's CPU:
-
-| Prompt tokens | Cosine       | Largest logit difference |
-| ------------- | ------------ | ------------------------ |
-| 6             | 0.9999999977 | 0.0012                   |
-| 64            | 0.9999999776 | 0.0023                   |
-| 512           | 0.9999999934 | 0.0030                   |
+| Prompt tokens | Cosine  | Largest logit difference |
+| ------------- | ------- | ------------------------ |
+| 6             | 0.99979 | 0.398                    |
+| 64            | 0.99836 | 0.522                    |
+| 512           | 0.99981 | 0.575                    |
 
 ### Metal
 
-`infr-metal` computes squared ReLU in its gated kernels and on its expert paths,
-and refuses a clamp beside it. Its parity tests run it on synthetic tensors. No
-real-model run on Metal was made.
+`infr-metal` computes squared ReLU in its gated kernels and on its expert paths
+(refusing a clamp beside it), and implements `Op::ActQuant` (`act_quant_f32` and
+`act_quant_wide_f32` using `rint`). Its parity tests run both on synthetic
+tensors. No real-model run on Metal was made.
 
 ## What a user of the Microsoft GGUF sees
 

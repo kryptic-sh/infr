@@ -3,6 +3,10 @@
 use super::Entry;
 
 pub(super) const NORM: &[Entry] = &[
+    // Per-token 8-bit absmax activation rounding (`Op::ActQuant`, BitNet b1.58), and its 1024-
+    // thread vec4 decode twin (`rows == 1 && dim >= 2048 && dim % 4 == 0`).
+    ("act_quant", "act_quant", &[]),
+    ("act_quant", "act_quant_wide", &["-DWIDE"]),
     ("rmsnorm", "rmsnorm", &[]),
     // Decode twin of `rmsnorm`: 1024 threads + vec4 loads in the single rows==1 workgroup, to
     // buy back the memory-level parallelism the 256-thread build lacks (see rmsnorm.comp).

@@ -217,6 +217,7 @@ fn attnvec_threads(hd: usize) -> usize {
 /// Stable op label for the profiler.
 fn op_name(op: &Op) -> &'static str {
     match op {
+        Op::ActQuant { .. } => "ActQuant",
         Op::RmsNorm { .. } => "RmsNorm",
         Op::RmsNormAdd { .. } => "RmsNormAdd",
         Op::LayerNorm { .. } => "LayerNorm",
@@ -525,6 +526,7 @@ impl MetalBackend {
 
     fn run_op(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
         match op {
+            Op::ActQuant { .. } => self.act_quant(cx, op),
             Op::RmsNorm { .. } => self.rmsnorm(cx, op),
             Op::RmsNormAdd { .. } => self.rmsnorm_add(cx, op),
             Op::LayerNorm { .. } => self.layernorm(cx, op),

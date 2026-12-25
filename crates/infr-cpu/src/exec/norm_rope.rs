@@ -71,6 +71,26 @@ pub fn hyper_sinkhorn(m: &mut [f32], hc: usize, eps: f32, n_iter: u32) {
 }
 
 impl CpuBackend {
+    pub(super) fn op_act_quant(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx { vals, rc, .. } = cx;
+        let Op::ActQuant { x, dst, rows, dim } = *op else {
+            unreachable!("`exec_op` sends only `Op::ActQuant` here")
+        };
+        let (rows, dim) = (rows as usize, dim as usize);
+        let xs = &vals[x.0 as usize];
+        let mut out = rc.for_overwrite(rows * dim);
+        self.pool().for_chunks_mut(&mut out, dim, 4, &|r, orow| {
+            let xrow = &xs[r * dim..r * dim + dim];
+            let amax = xrow.iter().fold(1e-5_f32, |m, &v| m.max(v.abs()));
+            let scale = 127.0_f32 / amax;
+            for i in 0..dim {
+                orow[i] = (xrow[i] * scale).round_ties_even().clamp(-128.0, 127.0) / scale;
+            }
+        });
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
+
     pub(super) fn op_rms_norm(&self, cx: ExecCtx<'_>, op: &Op) -> Result<Option<TensorId>> {
         let ExecCtx {
             g,

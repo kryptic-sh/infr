@@ -132,6 +132,24 @@ pub struct CompSegment {
 /// `head_dim`) so a backend can execute an op without re-deriving layout from shapes.
 #[derive(Clone, Debug)]
 pub enum Op {
+    /// Per-token 8-bit absmax activation rounding (BitNet b1.58, matching Hugging Face
+    /// `transformers`' `integrations/bitnet.py` `ActQuant`): for each of `rows` rows of length
+    /// `dim`,
+    ///
+    /// ```text
+    /// amax     = max(max_{i=0..dim-1} |x[r, i]|, 1e-5)
+    /// scale    = 127.0 / amax
+    /// dst[r,i] = clamp(round_ties_even(x[r, i] * scale), -128.0, 127.0) / scale
+    /// ```
+    ///
+    /// Rounding is IEEE-754 round-half-to-even on every backend (`f32::round_ties_even` on CPU,
+    /// `roundEven` + `exact_div` on Vulkan, `rint` on Metal). Safe in place (`dst == x`).
+    ActQuant {
+        x: TensorId,
+        dst: TensorId,
+        rows: u32,
+        dim: u32,
+    },
     /// `dst = rmsnorm(x) * weight`, normalizing over the last `dim` of each of `rows` rows.
     /// A weightless RMSNorm (Gemma V-norm) sets `weight` to a ones tensor.
     RmsNorm {
@@ -1393,6 +1411,7 @@ impl Op {
     /// mapping lives in ONE place (was duplicated as `op_kind`/`op_name` in each backend).
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::ActQuant { .. } => "ActQuant",
             Self::RmsNorm { .. } => "RmsNorm",
             Self::RmsNormAdd { .. } => "RmsNormAdd",
             Self::LayerNorm { .. } => "LayerNorm",
@@ -1449,6 +1468,7 @@ impl Op {
     /// and written. Kept exhaustive (no `_` arm) so a new [`Op`] variant forces a decision here.
     pub fn io(&self) -> (Vec<TensorId>, Vec<TensorId>) {
         match *self {
+            Self::ActQuant { x, dst, .. } => (vec![x], vec![dst]),
             Self::RmsNorm { x, weight, dst, .. } => (vec![x, weight], vec![dst]),
             Self::RmsNormAdd { x, weight, dst, .. } => (vec![x, weight, dst], vec![dst]),
             Self::LayerNorm {

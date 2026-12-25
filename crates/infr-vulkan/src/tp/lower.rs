@@ -106,7 +106,9 @@ pub(super) fn lower_tp_graph(
                     }
                 }
             }
-            Op::RmsNorm { x, dst, .. } | Op::RmsNormAdd { x, dst, .. } => {
+            Op::ActQuant { x, dst, .. }
+            | Op::RmsNorm { x, dst, .. }
+            | Op::RmsNormAdd { x, dst, .. } => {
                 require(
                     shard_of(&state, x) == Shard::Rep,
                     i,

@@ -1327,6 +1327,18 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
+        stems: &[Stem::Exact("act_quant"), Stem::Exact("act_quant_wide")],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel harness case yet: per-token 8-bit absmax activation rounding (act_quant / act_quant_wide) is held bit-for-bit to the CPU reference by its own GPU parity test (act_quant_parity)",
+        ),
+    },
+    Row {
         stems: &[
             Stem::Exact("layernorm"),
             Stem::Exact("rmsnorm"),

@@ -63,6 +63,7 @@ pub(super) fn emit_ffn(
 /// The dense gate/up/down FFN, gate and up fused into one projection or apart.
 fn emit_dense(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, ffn_x: TensorId, lin: &Lin<'_>) {
     let MixerCtx {
+        c,
         batch,
         ne,
         eps,
@@ -116,6 +117,14 @@ fn emit_dense(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, ffn_x: TensorId,
                     eps,
                 });
             }
+            if c.sub_norm {
+                g.push(Op::ActQuant {
+                    x: actbuf,
+                    dst: actbuf,
+                    rows: batch as u32,
+                    dim: nff_l as u32,
+                });
+            }
             let down_in = down_x(g);
             g.push(Op::Linear {
                 x: down_in,
@@ -153,6 +162,14 @@ fn emit_dense(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, ffn_x: TensorId,
                     rows: batch as u32,
                     dim: nff_l as u32,
                     eps,
+                });
+            }
+            if c.sub_norm {
+                g.push(Op::ActQuant {
+                    x: actbuf,
+                    dst: actbuf,
+                    rows: batch as u32,
+                    dim: nff_l as u32,
                 });
             }
             let down_in = down_x(g);

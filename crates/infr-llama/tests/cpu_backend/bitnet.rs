@@ -13,15 +13,17 @@ use super::*;
 /// The reference logits; its header says what made them and how to regenerate it.
 const REFERENCE: &str = include_str!("../fixtures/bitnet_b158_transformers.txt");
 
-/// infr against `float_inputs`, over the fixture's ids. The measured agreement and what SiLU in
-/// place of squared ReLU scores are in `docs/models/bitnet.md`.
-const MIN_COSINE: f64 = 0.9999;
-const MAX_DIFFERENCE: f32 = 0.12;
+/// infr against `published` (8-bit per-token absmax input rounding), over the fixture's ids. The
+/// measured agreement and what SiLU in place of squared ReLU scores are in `docs/models/bitnet.md`.
+const MIN_COSINE: f64 = 0.997;
+const MAX_DIFFERENCE: f32 = 0.55;
 
 /// Vulkan against the CPU over the whole vocabulary, at every prompt; the measured figures are in
-/// `docs/models/bitnet.md`.
-const GPU_MIN_COSINE: f64 = 0.999999;
-const GPU_MAX_DIFFERENCE: f32 = 0.01;
+/// `docs/models/bitnet.md`. Wider than the pre-ActQuant float-input bounds because 120 per-layer
+/// 8-bit `round_ties_even` boundaries amplify upstream 1-ULP differences by a full quantization
+/// step (`±amax/127`); `Op::ActQuant` itself is bit-identical between CPU and Vulkan.
+const GPU_MIN_COSINE: f64 = 0.997;
+const GPU_MAX_DIFFERENCE: f32 = 0.70;
 
 /// One prompt of [`REFERENCE`] and the reference's logits of the sampled vocabulary ids.
 struct Prompt {
@@ -31,9 +33,13 @@ struct Prompt {
 
 struct Logit {
     id: usize,
-    /// As the published model computes it.
+    /// As the published model computes it (with per-token 8-bit absmax input rounding).
     published: f32,
-    /// Without the published model's 8-bit rounding of linear inputs, as infr computes it.
+    /// Without the published model's 8-bit rounding of linear inputs.
+    #[expect(
+        dead_code,
+        reason = "fixture column retained for comparison against pre-ActQuant runs"
+    )]
     float_inputs: f32,
 }
 
@@ -129,7 +135,7 @@ fn cpu_bitnet_prefill_matches_transformers() {
             "non-finite logit in the bitnet prefill output at {n} tokens"
         );
         let got: Vec<f32> = prompt.logits.iter().map(|l| last[l.id]).collect();
-        let want: Vec<f32> = prompt.logits.iter().map(|l| l.float_inputs).collect();
+        let want: Vec<f32> = prompt.logits.iter().map(|l| l.published).collect();
         let cos = cosine(&got, &want);
         let worst = largest_difference(&got, &want);
         eprintln!("bitnet at {n} tokens: cosine {cos}, largest difference {worst}");

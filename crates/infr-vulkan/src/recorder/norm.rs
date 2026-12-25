@@ -4,6 +4,41 @@ use super::*;
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
+    /// Per-token 8-bit absmax activation rounding (`act_quant.comp`, `Op::ActQuant`):
+    /// `amax = max(max_i |x[r, i]|, 1e-5)`, `scale = 127.0 / amax`,
+    /// `y[r, i] = clamp(roundEven(x[r, i] * scale), -128.0, 127.0) / scale`.
+    /// Safe in place (`y == x`). Single-row wide inputs (`rows == 1 && dim >= 2048 && dim % 4 == 0`)
+    /// take the 1024-thread vec4 `-DWIDE` twin when device limits admit it.
+    pub fn act_quant(&self, x: &dyn Buffer, y: &dyn Buffer, rows: usize, dim: usize) {
+        let sg = 32;
+        let wide = rows == 1
+            && self.be.tuning().rmsnorm_wide
+            && dim >= self.be.tuning().rmsnorm_wide_min_dim
+            && dim.is_multiple_of(4)
+            && self.be.kernel_limits().admits(
+                crate::kernels::act_quant_wide_spv(),
+                crate::spec::Shape::Pinned(sg),
+                self.be.shared.wave64,
+            );
+        let k = if wide {
+            self.be.kernel_sg(
+                "act_quant_wide",
+                crate::kernels::act_quant_wide_spv(),
+                2,
+                8,
+                sg,
+            )
+        } else {
+            self.be
+                .kernel_sg("act_quant", crate::kernels::act_quant_spv(), 2, 8, sg)
+        };
+        let mut push = [0u8; 8];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
+        self.neutral();
+        self.dispatch_wide(k, &[Self::vkb(x), Self::vkb(y)], 1, &push, rows as u32);
+    }
+
     /// Fused RMSNorm + in-place add: `dst[r*..] += rmsnorm(x)[r*..] * w`. One workgroup per row.
     /// Replaces the RmsNorm + Add dispatch pair (E2B per-layer projection tail).
     pub fn rmsnorm_add(

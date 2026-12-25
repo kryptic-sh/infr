@@ -40,6 +40,39 @@ fn hyper_check_hc(hc: u32, what: &str) -> Result<()> {
 }
 
 impl MetalBackend {
+    pub(super) fn act_quant(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { r, .. } = cx;
+        let Op::ActQuant { x, dst, rows, dim } = *op else {
+            unreachable!("`run_op` sends only `Op::ActQuant` here");
+        };
+        let (rows, dim) = (rows as usize, dim as usize);
+        let bx = self.ensure_device(r, x)?;
+        let bd = self.dev_dst(r, dst, rows * dim)?;
+        let wide_pso = (rows <= 4)
+            .then(|| self.pipelines.get("act_quant_wide_f32").ok())
+            .flatten()
+            .filter(|pl| pl.max_total_threads_per_threadgroup() >= 256);
+        let wide = wide_pso.is_some();
+        let pso = match wide_pso {
+            Some(pl) => pl,
+            None => self.pipelines.get("act_quant_f32")?,
+        };
+        let mut p = (rows as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(dim as u32).to_ne_bytes());
+        let tgw = if wide { 256 } else { 32 };
+        self.encode_tg_w(
+            r,
+            &pso,
+            &[bx.as_ref(), bd.as_ref()],
+            1 << 1,
+            &p,
+            rows * tgw,
+            tgw,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
     pub(super) fn rmsnorm(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
         let RunCtx { g, bindings, r, .. } = cx;
         let Op::RmsNorm {

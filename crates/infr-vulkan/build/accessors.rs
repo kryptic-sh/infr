@@ -319,6 +319,10 @@ const ACCESSORS: &[Accessor] = &[
     // on a device that takes that path, to check that a 32-wide workgroup is one subgroup scanned in
     // invocation order.
     profiled("wave64_probe"),
+    // SPIR-V for per-token 8-bit absmax activation rounding (`act_quant.comp`, `Op::ActQuant`)
+    // and its 1024-thread vec4 decode twin (`-DWIDE`).
+    profiled("act_quant"),
+    profiled("act_quant_wide"),
     // SPIR-V for the 256-thread subgroup RMSNorm (`y=rmsnorm(x,w)`). Used by the recorder's `rmsnorm`.
     profiled("rmsnorm"),
     // SPIR-V for the 1024-thread vec4 RMSNorm (`rmsnorm.comp`'s -DWIDE build) — the decode-shaped

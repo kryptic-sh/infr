@@ -149,7 +149,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Long-context performance is a priority: infr should serve coding agents](long-context-priority.md)
 - [No MoE model above 256 experts has ever been run](moe-above-256-experts.md)
 - [`moe_mmq.bm32_max_avg_rows` needs its crossover measured again](moe-bm32-crossover.md)
-- [Batched expert GEMMs take only whole 64-column tiles](moe-expert-gemm-tail-tiles.md)
 - [What still separates Vulkan MoE prefill and decode from llama.cpp on the RX 7900 XTX](moe-gap-rx7900xtx.md)
 - [Owner's decisions on the MoE switches and accuracy](moe-switch-decisions-queued.md)
 - [The MTP head copies the q+gate output apart](mtp-gate-copy.md)

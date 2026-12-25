@@ -3012,8 +3012,7 @@ keeps the small-batch expert path at any row count. The seam reads it through
 does for a device without the int8 dot (a full chunk through the path can hang
 the GPU). `moe_mmq.*` only picks a tile inside the arms.
 
-Recorded 2026-11-25, when the fix for the synthetic deepseek2 Q8_0 NaN landed
-(for [`moe-expert-gemm-tail-tiles`](backlog/moe-expert-gemm-tail-tiles.md)):
+Recorded 2026-11-25, when the fix for the synthetic deepseek2 Q8_0 NaN landed:
 
 The batched `MoeFfn` arms' expert GEMMs (`Recorder::matmul_mmq_experts` and
 `matmul_mmq_experts_paged`, every `native_gemm_mmq_*` EXPERT_GRID build) cover
@@ -3031,6 +3030,20 @@ The pre-fix repro ran clean under `VK_LAYER_KHRONOS_validation` on the discrete
 GPU: a zero-workgroup dispatch is legal and an uninitialised read is not
 flagged. The debug build's `alloc_uninit` poison (0xFF, NaN as f32) is what made
 the symptom a deterministic NaN.
+
+Follow-up resolution (2026-12-25):
+
+- `linear_native_id_multi`, `linear_native_id_multi_at`, and
+  `linear_native_id_multi_paged` now tag `work_next` when `rows > 1`
+  (`c05d5b86e`, verified by `gpu_seam_work_split_moe_id_multi`), so small-m MoE
+  chunks obey the work-bounded submit splitter instead of relying only on
+  `MOE_SMALL_M_CHUNK_MAX_ROWS`.
+- **Declined:** per-load `min()` and per-store tail-tile guards in the 17
+  `EXPERT_GRID` `native_gemm_mmq_*.comp` shaders. No known shipped MoE model has
+  unaligned `n_ff_exp`, and the host width gate (`moe_expert_gemm_widths_ok` ->
+  `linear_native_id_multi`) keeps aligned MoE shapes free of inner-loop shader
+  overhead while matching the f64 host reference to `<= 1.02e-6` of RMS on
+  `Vulkan0` (`moe_batched_ffn_widths`).
 
 `moe_mmq.bm32_max_avg_rows`, `moe_mmq.wide_bn_max_k`, and
 `moe_mmq.wide_bn_small_tile` control tile selection for batched MoE expert MMQ

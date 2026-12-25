@@ -86,12 +86,21 @@ const Q8_EXPERTS_MAX_PROMPT: usize = infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_RO
 /// percent apart (measured); NaN, or a column of the expert FFN left unwritten, is not.
 const Q8_EXPERTS_MAX_REL: f32 = 0.15;
 
+/// Tighter bound against CPU `reference()` mode (`kernels.cpu.reference = true`, f32 dequant
+/// without int8 activation rounding) at `n_ff_exp = 32`, where Vulkan stays on the small-m
+/// id-GEMV arm (`linear_native_id_multi`) with f32 activations.
+const Q8_EXPERTS_REF_MAX_REL: f32 = 1e-2;
+
 /// **Every prefill length on Vulkan is finite and near the CPU on the Q8_0-banked file**, at
 /// `n_ff_exp` 32 (half the batched expert GEMMs' column tile) and 64 (one tile). The first width
 /// once gave NaN logits from 10 tokens on, the first prompt whose chunk passed the small-m
 /// threshold: the batched gate/up GEMM covered its width in whole 64-column tiles, so at 32 it got
 /// no workgroups and its output was uninitialised scratch. [`FORCE_BIAS`] pins the routing, so the
 /// gap is arithmetic.
+///
+/// At `n_ff_exp = 32`, also verifies Vulkan against CPU `reference()` mode so the ~1e-2..1e-1 gap
+/// against the production CPU path is confirmed to come from CPU int8 activation rounding rather
+/// than from the small-m shader.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_deepseek2_q8_experts_prefill_matches_cpu() {
@@ -99,7 +108,13 @@ fn gpu_synthetic_deepseek2_q8_experts_prefill_matches_cpu() {
     for n_ff_exp in [32, 64] {
         let tmp = TempGguf::write("ds2-q8-experts", &grouped_q8_experts_model(n_ff_exp));
         let model = load(&tmp);
+        let ref_model = (n_ff_exp == 32).then(|| {
+            let mut cfg = env_cfg();
+            cfg.kernels.cpu.reference = true;
+            load_with(&tmp, cfg)
+        });
         let mut worst = 0f32;
+        let mut worst_ref = 0f32;
         for len in 1..=Q8_EXPERTS_MAX_PROMPT {
             let prompt = ml3_prompt(len);
             let gpu = model
@@ -113,12 +128,31 @@ fn gpu_synthetic_deepseek2_q8_experts_prefill_matches_cpu() {
                  RMS (NaN: a non-finite logit)"
             );
             worst = worst.max(rel);
+            if let Some(ref_model) = &ref_model {
+                let cpu_ref = ref_model
+                    .prefill_logits_cpu(&prompt)
+                    .expect("cpu reference prefill");
+                let rel_ref = max_abs_diff(&gpu, &cpu_ref) / rms(&cpu_ref);
+                assert!(
+                    rel_ref <= Q8_EXPERTS_REF_MAX_REL,
+                    "n_ff_exp {n_ff_exp}, {len} tokens: Vulkan misses CPU reference() by \
+                     {rel_ref:e} of the logit RMS (limit {Q8_EXPERTS_REF_MAX_REL:e})"
+                );
+                worst_ref = worst_ref.max(rel_ref);
+            }
         }
         println!(
             "synthetic deepseek2 q8 experts, n_ff_exp {n_ff_exp}: worst max|Δ| over 1..={} \
              tokens = {worst:e} of the logit RMS",
             Q8_EXPERTS_MAX_PROMPT
         );
+        if ref_model.is_some() {
+            println!(
+                "synthetic deepseek2 q8 experts, n_ff_exp {n_ff_exp} vs CPU reference(): worst \
+                 max|Δ| over 1..={} tokens = {worst_ref:e} of the logit RMS",
+                Q8_EXPERTS_MAX_PROMPT
+            );
+        }
     }
 }
 

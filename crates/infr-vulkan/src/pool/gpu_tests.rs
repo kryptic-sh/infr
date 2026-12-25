@@ -88,19 +88,30 @@ fn limited(room: u64) -> Option<VulkanBackend> {
 }
 
 /// [`limited`] on `cfg`.
+///
+/// Pins `memory.placement` to `"device_local"` so the `limited` / `MAX_DEVICE_BLOCK` /
+/// `fill_blocks` guard tests exercise device-local block sizing and [`commit_of`] even on
+/// integrated GPUs where `system` placement is the default.
 fn limited_with(room: u64, mut cfg: Config) -> Option<VulkanBackend> {
     let probe = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
     let v = probe.vram();
-    drop(probe);
     if !v.live {
         eprintln!("skip: no VK_EXT_memory_budget, so no block is charged whole");
         return None;
     }
-    let used = v.total - v.available;
+    let used = infr_testkit::settle::settled("the device's memory in use", || {
+        let v = probe.vram();
+        v.total.saturating_sub(v.available)
+    });
+    drop(probe);
     // The probe resolved this device's own headroom (`memory.guard_headroom_mib`), which the
     // limited backend keeps: sizing the limit with the generic default would leave a device
     // whose row sets less that many bytes more room than the test asks for.
     cfg.kernels.vulkan.max_vram = Some(SizeSpec::Bytes(used + v.guard_headroom + room));
+    cfg.kernels
+        .vulkan
+        .tune
+        .pin("memory.placement", "device_local");
     Some(VulkanBackend::new_with(Arc::new(cfg)).expect("VulkanBackend under a limit"))
 }
 
@@ -2356,6 +2367,109 @@ fn a_uma_buffer_takes_device_local_room_kept_by_empty_blocks() {
     assert_pool_consistent(&be, "after the spill check trimmed the kept blocks");
     drop(buf);
     drop(filler);
+}
+
+/// On unified memory, once a filler brings device-local room below `UMA_SPILL_MARGIN` plus the
+/// request's size while total UMA memory still has room, `make_buf_ex` spills a `Location::GpuOnly`
+/// buffer to the `BufferClass::UmaSpill` overflow heap (`Backing::Vram { spilled: true, .. }`)
+/// without charging `device_used`. To see it fail, have `uma_spill_target` return `None`.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_uma_buffer_spills_to_host_when_device_local_room_is_below_margin() {
+    let be = VulkanBackend::new_with(Arc::new(retaining_config(0, 0))).expect("backend");
+    let Some(uma_spill_ty) = be
+        .shared
+        .memory_plan
+        .placement(crate::BufferClass::UmaSpill)
+        .primary_type
+    else {
+        eprintln!("skip: not a unified-memory device with an overflow heap");
+        return;
+    };
+    if !be.shared.has_mem_budget {
+        eprintln!(
+            "skip: no VK_EXT_memory_budget, so device-local room does not follow allocations"
+        );
+        return;
+    }
+    const MARGIN: u64 = 256 * MIB;
+    const LEAVE: u64 = 16 * MIB;
+    const BUF_SIZE: u64 = 64 * MIB;
+    let room = || {
+        infr_testkit::settle::settled("the device-local room", || {
+            crate::device_local_room(&be.shared)
+        })
+    };
+    let dl_room = room();
+    let Some(filler_total) = dl_room.checked_sub(MARGIN + LEAVE).filter(|&f| f >= MIB) else {
+        eprintln!(
+            "skip: device-local room ({dl_room} B) is too small for the filler and spill margin"
+        );
+        return;
+    };
+    let total_room = guard_room(&be);
+    if total_room < filler_total + BUF_SIZE + LEAVE {
+        eprintln!(
+            "skip: total UMA room ({total_room} B) cannot hold the filler ({filler_total} B) \
+             and spilled buffer ({BUF_SIZE} B)"
+        );
+        return;
+    }
+    let max_chunk = be
+        .shared
+        .max_mem_alloc_size
+        .min(u64::from(crate::max_storage_buffer_range()))
+        .min(usize::MAX as u64)
+        .max(MIB);
+    let mut fillers = Vec::new();
+    while let Some(need_fill) = room().checked_sub(MARGIN + LEAVE).filter(|&f| f >= MIB) {
+        let chunk = need_fill.min(max_chunk);
+        let filler = be
+            .make_buf_ex(chunk as usize, Location::GpuOnly, "filler", true, false)
+            .expect("filler");
+        assert!(
+            !matches!(filler.backing, Backing::Vram { spilled: true, .. }),
+            "the filler fitted the device-local heap"
+        );
+        fillers.push(filler);
+    }
+    let left = room();
+    assert!(
+        left < MARGIN + BUF_SIZE,
+        "remaining device-local room ({left} B) must be below margin + buffer ({} B)",
+        MARGIN + BUF_SIZE
+    );
+    let used_before = device_used(&be);
+    let buf = be
+        .make_buf_ex(
+            BUF_SIZE as usize,
+            Location::GpuOnly,
+            "uma-spill",
+            true,
+            false,
+        )
+        .expect("spilled UMA buffer");
+    let used_after = device_used(&be);
+    assert!(
+        matches!(buf.backing, Backing::Vram { spilled: true, .. }),
+        "expected UMA buffer to spill to host when device-local room ({left} B) < {} B",
+        MARGIN + BUF_SIZE
+    );
+    let Backing::Vram { alloc, .. } = &buf.backing else {
+        unreachable!("asserted Backing::Vram above");
+    };
+    assert_eq!(
+        alloc.memory_type(),
+        uma_spill_ty,
+        "spilled UMA buffer must use the UmaSpill overflow memory type"
+    );
+    assert_eq!(
+        used_after, used_before,
+        "spilled UMA buffer must not increase device_used"
+    );
+    assert_pool_consistent(&be, "after the forced UMA spill");
+    drop(buf);
+    drop(fillers);
 }
 
 /// `Pool::trim` destroys every empty shared block and touches nothing live: the bytes it

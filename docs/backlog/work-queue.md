@@ -1,78 +1,84 @@
 # Priority order and per-machine queues
 
-2026-12-21.
+2026-12-26.
 
 Read this first when picking up the project. Replace it, do not append to it,
 whenever the queue changes.
 
-**Priority (owner, 2026-12-22).** What blocks other work, then wrong results,
-then the biggest speed gaps, then cleanup. A free machine takes its highest
-item; a lower tier does not wait for every item above it.
+**Priority (owner, 2026-12-26).** Accuracy defects first, then the model
+families, in the order of "Post-perf model priority order" in
+[`docs/plan/README.md`](../plan/README.md), then the remaining speed gaps. A
+free machine takes its highest item.
 
-1. **Unblock:** plan 23's S9 (`intel/tolerance-stack`: the Intel laptop's full
-   accuracy runs are left), then plan 41's S1.
-2. **Accuracy:** [`mx550-bonsai2-decode-bound`](mx550-bonsai2-decode-bound.md);
-   [`qwen3-deep-int8-kl-mean`](qwen3-deep-int8-kl-mean.md).
-3. **Biggest speed gaps:** [`bonsai-gpu-speed`](bonsai-gpu-speed.md);
-   [`f16-gemv-structure`](f16-gemv-structure.md) S1; the full float kernel
-   lineup for GPUs without fast int8 (plan 16, S1 and S3 to S6: full coverage,
-   no benchmark here, then the RX 580's owner tests it); every subgroup width
-   (plan 10, S6 onwards, and what S4 still owes; the hardware's own width
-   becomes the default once it has passed its accuracy checks on a GPU running
-   it, and a faster native width gets a tuning row); the `PTQ1_0` and `Q1_0`
-   int8 tiers; the short Bonsai turns on the Xe1
-   ([`xe1-mx550-beat-llama`](xe1-mx550-beat-llama.md), Slice 17).
-4. **Smaller or unproven gains:**
-   [`activation-retain-wddm`](activation-retain-wddm.md);
-   [`int8-quantize-fusion`](int8-quantize-fusion.md); F16 GEMV S2 and S3; the
-   parked RX 9060 XT tuning.
-5. **Cleanup:** the WDDM budget plan, plan 44 after plan 40's S2.
-6. **New model support**, after all of these.
-
-**Kernel slices of plans 10 and 16** are the kernels, their precision rows and
-their per-kernel tests, with no routing, so several machines write them at once,
-each owning the shader files it names. A slice lands off by default once its
-accuracy cases pass on one of our GPUs with the width or lineup forced
-(`docs/kernel-tuning.md`, "Subgroup width and rows of a `params.glsl` kernel").
-Widths 8 and 16 are checked on the Xe1/MX550 laptop, 64 on any AMD GPU.
+1. **Accuracy.**
+   - [`mx550-bonsai2-decode-bound`](mx550-bonsai2-decode-bound.md) (closes with
+     plan 23's S9 switch of the MX550 and the RX 7900 XTX);
+   - [`qwen3-deep-int8-kl-mean`](qwen3-deep-int8-kl-mean.md),
+     [`qwen3-ub32-prefill-rdna3`](qwen3-ub32-prefill-rdna3.md);
+   - [`mla-sg-batch-order`](mla-sg-batch-order.md) and
+     [`attn-decode-identity-amd`](attn-decode-identity-amd.md) (one slice);
+   - [`amdwin-deep-float-decode`](amdwin-deep-float-decode.md),
+     [`deltanet-chunked-split-tolerance`](deltanet-chunked-split-tolerance.md),
+     [`default-kernel-accuracy-audit`](default-kernel-accuracy-audit.md);
+   - [`rmsnorm-q8-wide-sum-order`](rmsnorm-q8-wide-sum-order.md),
+     [`flash-fold-fresh-acc-spread`](flash-fold-fresh-acc-spread.md);
+   - unblocking these: plan 23's S9 (`intel/tolerance-stack`, not on `main`),
+     then plan 41's S1 verification and S2a.
+2. **Models.** `mistral4` (plan 52 S1) is being finished on
+   `wrap/plan52-s1-mistral4`: fused expert banks, YaRN keys and a
+   large-activation check, then it lands (this replaces what
+   `parked-plan52-s1-mistral4.md` lists as left). Then plan 52's S2 and the rest
+   of the plan README's order.
+3. **Speed gaps** (worst cells are in each `docs/perf/devices/` page's lagging
+   table): Qwen3.6-35B-A3B prefill (short turns, 8k to 32k, and at depth) on the
+   XTX ([`qwen36-deep-prefill-xtx`](qwen36-deep-prefill-xtx.md)); ERNIE F16 on
+   the Raphael and XTX ([`f16-gemv-structure`](f16-gemv-structure.md));
+   Bonsai-format prefill and PTQ1_0 / Q1_0
+   ([`bonsai-gpu-speed`](bonsai-gpu-speed.md)); 2- and 4-row turns at depth
+   ([`short-turns-at-depth`](short-turns-at-depth.md)); the MoE
+   ([`moe-gap-rx7900xtx`](moe-gap-rx7900xtx.md)); the RDNA4 short turns
+   ([`rdna4-flash-few-rows-row`](rdna4-flash-few-rows-row.md)); plan 10 from S6
+   on and what its S4 still owes; plan 16's S1, the rest of its S3, and S4 to
+   S6.
 
 **Queues, in order.**
 
-- **mxaddict-pc** (orchestrator): plan 41's S1;
-  [`f16-gemv-structure`](f16-gemv-structure.md) S1 (the routing in
-  `adapter/linear_route/`, which this machine edits from now on);
-  [`int8-quantize-fusion`](int8-quantize-fusion.md); F16 S2 and S3; a fresh
-  `infr compare --standard` baseline on Raphael and the XTX; the XTX
-  `fresh_acc` + fold tolerance spread (no item holds it); its Windows-boot
-  device pages.
-- **infr-linux-intel-xe1-mx550:** only Intel/NVIDIA kernels and plan 41 (owner):
-  plan 23's S9 for its two GPUs;
-  [`xe1-mx550-beat-llama`](xe1-mx550-beat-llama.md) Slice 17;
-  [`qwen35-mixed-decode`](qwen35-mixed-decode.md),
-  [`qwen35-mx550-mixed-prefill`](qwen35-mx550-mixed-prefill.md) and
-  [`experimental-int8-kq-warp`](experimental-int8-kq-warp.md).
-- **infr-windows-9060xt:** the Bonsai slices
-  ([`bonsai-gpu-speed`](bonsai-gpu-speed.md));
-  `windows-9060xt/refcache-floor-entries`, rebased once S9 and its `TABLE` slice
-  are on `main`; [`activation-retain-wddm`](activation-retain-wddm.md);
-  [`amdwin-mrows-row-depth4096`](amdwin-mrows-row-depth4096.md); the WDDM
-  reservation run.
-- **infr-linux-9060xt:** the RDNA4 tolerance reruns;
-  [`float-prefill-tile-formats`](float-prefill-tile-formats.md); the Bonsai
-  benchmark on the RX 9060 XT; plan 16's S1 and the float routing;
-  [`rdna4-flash-few-rows-row`](rdna4-flash-few-rows-row.md);
+- **mxaddict-pc** (RX 7900 XTX and Raphael; orchestrator):
+  `qwen3-deep-int8-kl-mean`, `qwen3-ub32-prefill-rdna3`, the XTX's S9 switch;
+  [`rmsnorm-q8-wide-sum-order`](rmsnorm-q8-wide-sum-order.md) and
+  [`flash-fold-fresh-acc-spread`](flash-fold-fresh-acc-spread.md); finish and
+  land `mistral4`, then plan 52 S2;
+  [`qwen36-deep-prefill-xtx`](qwen36-deep-prefill-xtx.md);
+  [`int8-quantize-fusion`](int8-quantize-fusion.md) (Raphael parity and ABBA
+  first); [`f16-gemv-structure`](f16-gemv-structure.md) S3;
+  [`tunable-shape-cells-behind`](tunable-shape-cells-behind.md). When booted
+  into Windows ([`windows-boot-checks`](windows-boot-checks.md)):
+  [`deep-igpu-float-rerun`](deep-igpu-float-rerun.md) and the two AMD Windows
+  device pages (last full sweeps older than the RADV ones).
+- **infr-linux-intel-xe1-mx550** (Intel and NVIDIA kernels, and plan 23): S9 for
+  its two GPUs; [`xe1-mx550-beat-llama`](xe1-mx550-beat-llama.md) (Slices 16 to
+  18); [`qwen35-mixed-decode`](qwen35-mixed-decode.md) and
+  [`qwen35-mx550-mixed-prefill`](qwen35-mx550-mixed-prefill.md) (re-check after
+  S9); [`experimental-int8-kq-warp`](experimental-int8-kq-warp.md);
+  [`xe1-verify-subgroup-width`](xe1-verify-subgroup-width.md);
+  [`int8-tests-other-cards`](int8-tests-other-cards.md).
+- **infr-windows-9060xt:** `mla-sg-batch-order` with `attn-decode-identity-amd`;
+  `amdwin-deep-float-decode`; [`bonsai-gpu-speed`](bonsai-gpu-speed.md)
+  (re-measure PTQ1_0 and Q1_0 against the fork, record the gaps on its device
+  page, then warp builds);
+  [`activation-retain-wddm`](activation-retain-wddm.md);
+  [`wddm-video-memory-budget`](wddm-video-memory-budget.md) (the reservation
+  fill); `windows-9060xt/refcache-floor-entries` (not on `main`; waits for S9);
+  [`amdwin-sweep-owed`](amdwin-sweep-owed.md). The orchestrator owes the
+  decision in [`amdwin-mrows-row-depth4096`](amdwin-mrows-row-depth4096.md).
+- **infr-linux-9060xt:** plan 41's S1 verification;
+  [`float-prefill-tile-formats`](float-prefill-tile-formats.md) (landed as
+  `60b4e837a`; the miss and the order A/B are left);
   [`rdna4-route-tests-rerun`](rdna4-route-tests-rerun.md);
-  [`rdna4-mrows-min-rows-row`](rdna4-mrows-min-rows-row.md), with the rest of
-  its Raphael A/B;
-  [`deltanet-layer-major-untested`](deltanet-layer-major-untested.md);
-  [`flash-fresh-acc-speed`](flash-fresh-acc-speed.md).
-
-**Handed over (2026-12-23) to infr-linux-9060xt:** `xtx/int8-amplification`
-(`9e5c035d`), plan 41 S1's measurement of how far the int8 path amplifies small
-differences. The noise model, the cumulative and scaled sets and the op tap's
-exception are written; none of it has run. Left: the crates' checks,
-`gpu_int8_amplification`, `gpu_op_tap`, a red run for each new assertion, the
-doc figures (from the earlier noise model) and another review.
-
-**Parked branches on `origin`** are each named in their own item. Open outside
-pull requests are under `pr/*`.
+  [`rdna4-flash-few-rows-row`](rdna4-flash-few-rows-row.md) with
+  [`gqa-fold-rdna4`](gqa-fold-rdna4.md);
+  [`rdna4-mrows-min-rows-row`](rdna4-mrows-min-rows-row.md);
+  [`flash-fresh-acc-speed`](flash-fresh-acc-speed.md);
+  [`deltanet-layer-major-untested`](deltanet-layer-major-untested.md); plan 16's
+  S1; the Bonsai benchmark under RADV (its device page has no Bonsai cell); the
+  RDNA4 reruns in [`precision-s2-gaps`](precision-s2-gaps.md).

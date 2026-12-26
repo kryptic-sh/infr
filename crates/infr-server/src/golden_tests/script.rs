@@ -1,0 +1,215 @@
+//! The stub generator: it plays a fixed reply and records what the server handed it.
+
+use super::*;
+use std::sync::{Mutex, mpsc::Receiver};
+
+/// One thing a [`Script`] does while generating. `/v1/completions` sees only the text and the
+/// log probabilities.
+pub enum Step {
+    Think(&'static str),
+    Say(&'static str),
+    /// A tool call: its name and its arguments.
+    Call(&'static str, &'static str),
+    /// The log probability of the token `hi`, with one alternative.
+    Logprob,
+}
+
+/// The prompt length [`Script`] accepts.
+const SCRIPT_CONTEXT: u32 = 4096;
+
+/// The longest a [`Script`] waits for a test, so a broken server fails instead of hanging.
+pub(super) const WAIT_MAX: Duration = Duration::from_secs(10);
+
+/// What the server handed one call of the generator. A field the call does not receive is empty.
+#[derive(Debug, Default, PartialEq)]
+pub struct Seen {
+    pub(super) call: &'static str,
+    /// The messages in their `Debug` form, as [`ChatMessage`] has no equality.
+    pub(super) messages: String,
+    /// The `tools` array as text: the order of its keys changes the prompt, and `Value`'s
+    /// equality ignores it. Empty for none.
+    pub(super) tools: String,
+    pub(super) tool_choice: Option<ToolChoice>,
+    pub(super) prompt: String,
+    pub(super) params: GenParams,
+}
+
+/// A generator that plays a fixed reply.
+pub struct Script {
+    pub(super) steps: &'static [Step],
+    /// How the generation ends: a finish reason, or what makes its failure.
+    pub(super) end: Result<Finish, fn() -> anyhow::Error>,
+    /// The prompt length preparation reports; `None` prepares nothing.
+    pub(super) prompt: Option<u32>,
+    /// Preparation fails with this message.
+    pub(super) unready: Option<&'static str>,
+    /// Every call, in order.
+    pub(super) seen: Arc<Mutex<Vec<Seen>>>,
+    /// Generation stops after its first step until this receives.
+    pub(super) hold: Option<Mutex<Receiver<()>>>,
+    /// Generation goes on after its last step until the server cancels it.
+    pub(super) until_cancelled: bool,
+}
+
+impl Default for Script {
+    fn default() -> Self {
+        Self {
+            steps: &[Step::Say("Hello"), Step::Say(" world")],
+            end: Ok(Finish::Stop),
+            prompt: None,
+            unready: None,
+            seen: Arc::default(),
+            hold: None,
+            until_cancelled: false,
+        }
+    }
+}
+
+impl Script {
+    pub(super) fn playing(steps: &'static [Step]) -> Self {
+        Self {
+            steps,
+            ..Self::default()
+        }
+    }
+
+    fn record(&self, seen: Seen) {
+        self.seen.lock().unwrap().push(seen);
+    }
+
+    fn pause_after(&self, step: usize) {
+        if let (0, Some(hold)) = (step, &self.hold) {
+            // Released or timed out, the generation goes on either way.
+            let _ = hold.lock().unwrap().recv_timeout(WAIT_MAX);
+        }
+    }
+
+    fn end(&self, cancel: &AtomicBool) -> anyhow::Result<ChatOutcome> {
+        let started = Instant::now();
+        while self.until_cancelled
+            && !cancel.load(Ordering::Relaxed)
+            && started.elapsed() < WAIT_MAX
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if self.until_cancelled && !cancel.load(Ordering::Relaxed) {
+            anyhow::bail!("never cancelled");
+        }
+        match self.end {
+            Ok(finish) => Ok(ChatOutcome {
+                finish,
+                prompt_tokens: 7,
+                completion_tokens: 5,
+                cached_tokens: 2,
+            }),
+            Err(failure) => Err(failure()),
+        }
+    }
+
+    fn prepared(&self) -> anyhow::Result<Option<u32>> {
+        if let Some(message) = self.unready {
+            anyhow::bail!(message);
+        }
+        Ok(self.prompt)
+    }
+}
+
+impl ChatGenerator for Script {
+    fn status(&self) -> GeneratorStatus {
+        cpu_status()
+    }
+
+    fn vocab_size(&self) -> usize {
+        TEST_VOCAB
+    }
+
+    fn supports_logprobs(&self) -> bool {
+        true
+    }
+
+    fn prepare(
+        &self,
+        messages: &[ChatMessage],
+        tools: Option<&serde_json::Value>,
+        tool_choice: Option<&ToolChoice>,
+        params: &GenParams,
+    ) -> anyhow::Result<Option<PreparedRequest>> {
+        self.record(Seen {
+            call: "prepare",
+            messages: format!("{messages:?}"),
+            tools: tools.map_or_else(String::new, ToString::to_string),
+            tool_choice: tool_choice.cloned(),
+            prompt: String::new(),
+            params: params.clone(),
+        });
+        Ok(self
+            .prepared()?
+            .map(|n| PreparedRequest::new(n, Some(SCRIPT_CONTEXT), ())))
+    }
+
+    fn prepare_completion(&self, prompt: &str) -> anyhow::Result<Option<(u32, Option<u32>)>> {
+        self.record(Seen {
+            call: "prepare_completion",
+            prompt: prompt.into(),
+            ..Seen::default()
+        });
+        Ok(self.prepared()?.map(|n| (n, Some(SCRIPT_CONTEXT))))
+    }
+
+    fn chat(
+        &self,
+        messages: &[ChatMessage],
+        tools: Option<&serde_json::Value>,
+        tool_choice: Option<&ToolChoice>,
+        params: &GenParams,
+        cancel: &Arc<AtomicBool>,
+        on_delta: &mut dyn FnMut(Delta),
+    ) -> anyhow::Result<ChatOutcome> {
+        self.record(Seen {
+            call: "chat",
+            messages: format!("{messages:?}"),
+            tools: tools.map_or_else(String::new, ToString::to_string),
+            tool_choice: tool_choice.cloned(),
+            prompt: String::new(),
+            params: params.clone(),
+        });
+        for (i, step) in self.steps.iter().enumerate() {
+            on_delta(match step {
+                Step::Think(t) => Delta::Reasoning((*t).into()),
+                Step::Say(t) => Delta::Content((*t).into()),
+                Step::Call(name, arguments) => Delta::ToolCall {
+                    name: (*name).into(),
+                    arguments: (*arguments).into(),
+                },
+                Step::Logprob => Delta::Logprob(hi_logprob(params.top_logprobs)),
+            });
+            self.pause_after(i);
+        }
+        self.end(cancel)
+    }
+
+    fn complete_with_logprobs(
+        &self,
+        prompt: &str,
+        params: &GenParams,
+        cancel: &Arc<AtomicBool>,
+        on_text: &mut dyn FnMut(&str),
+        on_logprob: &mut dyn FnMut(infr_chat::TokenLogprob),
+    ) -> anyhow::Result<ChatOutcome> {
+        self.record(Seen {
+            call: "complete",
+            prompt: prompt.into(),
+            params: params.clone(),
+            ..Seen::default()
+        });
+        for (i, step) in self.steps.iter().enumerate() {
+            match step {
+                Step::Say(t) => on_text(t),
+                Step::Logprob => on_logprob(hi_logprob(params.top_logprobs)),
+                Step::Think(_) | Step::Call(..) => {}
+            }
+            self.pause_after(i);
+        }
+        self.end(cancel)
+    }
+}

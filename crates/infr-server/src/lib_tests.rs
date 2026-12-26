@@ -181,6 +181,24 @@ impl ChatGenerator for EchoGen {
     }
 }
 
+/// The log probability of the token `hi`, with one alternative when `top_logprobs` asks.
+pub fn hi_logprob(top_logprobs: usize) -> infr_chat::TokenLogprob {
+    let mut top = vec![infr_chat::TokenLogprobAlt {
+        token: 9,
+        text: "ho".into(),
+        bytes: b"ho".to_vec(),
+        logprob: -1.5,
+    }];
+    top.truncate(top_logprobs);
+    infr_chat::TokenLogprob {
+        token: 7,
+        text: "hi".into(),
+        bytes: b"hi".to_vec(),
+        logprob: -0.25,
+        top,
+    }
+}
+
 /// A generator that reports one token's log probability and then its text.
 pub struct LogprobGen;
 impl ChatGenerator for LogprobGen {
@@ -206,20 +224,7 @@ impl ChatGenerator for LogprobGen {
         on_delta: &mut dyn FnMut(Delta),
     ) -> anyhow::Result<ChatOutcome> {
         assert!(params.logprobs, "the server only asks when requested");
-        let mut top = vec![infr_chat::TokenLogprobAlt {
-            token: 9,
-            text: "ho".into(),
-            bytes: b"ho".to_vec(),
-            logprob: -1.5,
-        }];
-        top.truncate(params.top_logprobs);
-        on_delta(Delta::Logprob(infr_chat::TokenLogprob {
-            token: 7,
-            text: "hi".into(),
-            bytes: b"hi".to_vec(),
-            logprob: -0.25,
-            top,
-        }));
+        on_delta(Delta::Logprob(hi_logprob(params.top_logprobs)));
         on_delta(Delta::Content("hi".into()));
         Ok(ChatOutcome {
             finish: Finish::Stop,

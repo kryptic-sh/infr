@@ -1,0 +1,239 @@
+//! What each generation route hands the generator.
+
+use super::*;
+use infr_chat::ToolCall;
+
+/// Compact, with keys out of alphabetical order, as the generator must receive it.
+const TOOLS: &str = r#"[{"type":"function","function":{"name":"weather","description":"Now.","parameters":{"type":"object","properties":{"city":{"type":"string"},"at":{"type":"string"}}}}}]"#;
+
+/// Send `body` to `path` of a server capping replies at `reply_max`, and return what the
+/// generator was handed.
+async fn handed(path: &str, body: String, reply_max: u32) -> Vec<Seen> {
+    let script = Script::default();
+    let seen = script.seen.clone();
+    let mut cfg = Config::default();
+    cfg.serve.max_reply_tokens = reply_max;
+    let router = build_router(AppState::new(Arc::new(script), "m", 1, Arc::new(cfg)));
+    let reply = Reply::read(router, post(path, body)).await;
+    assert_eq!(reply.status(), 200, "{}", reply.0);
+    std::mem::take(&mut *seen.lock().unwrap())
+}
+
+fn message(role: &str, content: &str) -> ChatMessage {
+    ChatMessage {
+        role: role.into(),
+        content: content.into(),
+        ..ChatMessage::default()
+    }
+}
+
+#[tokio::test]
+async fn a_replayed_tool_loop_reaches_the_generator_in_order() {
+    let messages = concat!(
+        r#"[{"role":"system","content":"Be brief."},"#,
+        r#"{"role":"user","content":[{"type":"text","text":"Weather in "},{"type":"text","text":"Paris?"}]},"#,
+        r#"{"role":"assistant","content":null,"reasoning_content":"Look it up.","tool_calls":"#,
+        r#"[{"id":"abc123XYZ","type":"function","function":{"name":"weather","arguments":"{\"city\":\"Paris\",\"at\":\"noon\"}"}}]},"#,
+        r#"{"role":"tool","tool_call_id":"abc123XYZ","name":"weather","content":"Rain."},"#,
+        r#"{"role":"user","content":"And tomorrow?"}]"#,
+    );
+    let expected = vec![
+        message("system", "Be brief."),
+        message("user", "Weather in Paris?"),
+        ChatMessage {
+            reasoning_content: Some("Look it up.".into()),
+            tool_calls: Some(vec![ToolCall {
+                name: "weather".into(),
+                arguments: serde_json::json!({"city": "Paris", "at": "noon"}),
+                id: Some("abc123XYZ".into()),
+            }]),
+            ..message("assistant", "")
+        },
+        ChatMessage {
+            tool_call_id: Some("abc123XYZ".into()),
+            name: Some("weather".into()),
+            ..message("tool", "Rain.")
+        },
+        message("user", "And tomorrow?"),
+    ];
+    for stream in [false, true] {
+        let body = format!(
+            r#"{{"model":"m","messages":{messages},"tools":{TOOLS},"tool_choice":{{"type":"function","function":{{"name":"weather"}}}},"max_tokens":1000,"temperature":0.5,"seed":3,"stop":"END"{}}}"#,
+            stream_field(stream)
+        );
+        let call = |call| Seen {
+            call,
+            messages: format!("{expected:?}"),
+            tools: TOOLS.to_owned(),
+            tool_choice: Some(ToolChoice::Function("weather".into())),
+            prompt: String::new(),
+            params: GenParams {
+                max_tokens: Some(100),
+                temperature: Some(0.5),
+                seed: Some(3),
+                stop: vec!["END".into()],
+                stream,
+                ..GenParams::default()
+            },
+        };
+        assert_eq!(
+            handed(CHAT, body, 100).await,
+            [call("prepare"), call("chat")]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_raw_prompt_reaches_the_generator_as_sent() {
+    for stream in [false, true] {
+        let body = format!(
+            r#"{{"model":"m","prompt":" Once\nupon ","max_tokens":1000,"temperature":0.5{}}}"#,
+            stream_field(stream)
+        );
+        let prompt = " Once\nupon ".to_owned();
+        assert_eq!(
+            handed(TEXT, body, 100).await,
+            [
+                Seen {
+                    call: "prepare_completion",
+                    prompt: prompt.clone(),
+                    ..Seen::default()
+                },
+                Seen {
+                    call: "complete",
+                    prompt,
+                    params: GenParams {
+                        max_tokens: Some(100),
+                        temperature: Some(0.5),
+                        stream,
+                        ..GenParams::default()
+                    },
+                    ..Seen::default()
+                },
+            ]
+        );
+    }
+}
+
+/// Every field has a value of its own, so one that is dropped or crossed with another shows.
+/// The parameters are spelled out whole, so a new one has to be given a value here.
+#[tokio::test]
+async fn every_sampling_field_reaches_the_generator() {
+    let sampling = concat!(
+        r#","max_tokens":50,"temperature":0.5,"top_p":0.75,"top_k":4,"seed":3,"#,
+        r#""presence_penalty":0.25,"frequency_penalty":-0.25,"repeat_penalty":1.25,"#,
+        r#""repeat_last_n":32,"min_p":0.125,"logit_bias":{"5":2,"9":-3},"#,
+        r#""stop":["END","STOP"],"top_logprobs":6"#,
+    );
+    let params = |response_format| GenParams {
+        max_tokens: Some(50),
+        temperature: Some(0.5),
+        top_p: Some(0.75),
+        top_k: Some(4),
+        seed: Some(3),
+        presence_penalty: Some(0.25),
+        frequency_penalty: Some(-0.25),
+        repeat_penalty: Some(1.25),
+        repeat_last_n: Some(32),
+        min_p: Some(0.125),
+        logit_bias: vec![(5, 2.0), (9, -3.0)],
+        logprobs: true,
+        top_logprobs: 6,
+        stop: vec!["END".into(), "STOP".into()],
+        response_format,
+        tenant: None,
+        stream: false,
+    };
+
+    let extra = format!(
+        r#"{sampling},"logprobs":true,"response_format":{{"type":"json_schema","json_schema":{{"schema":{{"type":"object"}}}}}}"#
+    );
+    let format = ResponseFormat::JsonSchema(serde_json::json!({"type": "object"}));
+    let seen = handed(CHAT, chat_body(&extra), 100).await;
+    assert_eq!(seen.len(), 2);
+    for call in seen {
+        assert_eq!(call.params, params(Some(format.clone())), "{}", call.call);
+    }
+
+    let extra = format!(r#"{sampling},"logprobs":true"#);
+    let seen = handed(TEXT, completion_body(&extra), 100).await;
+    assert_eq!(seen.last().unwrap().params, params(None));
+}
+
+/// `max_completion_tokens` wins over `max_tokens`, and only then is the cap applied.
+#[tokio::test]
+async fn the_reply_budget_handed_over_is_capped() {
+    for (path, extra, want) in [
+        (CHAT, "", None),
+        (CHAT, r#","max_tokens":7"#, Some(7)),
+        (CHAT, r#","max_tokens":1000"#, Some(100)),
+        (
+            CHAT,
+            r#","max_completion_tokens":1000,"max_tokens":7"#,
+            Some(100),
+        ),
+        (
+            CHAT,
+            r#","max_completion_tokens":8,"max_tokens":1000"#,
+            Some(8),
+        ),
+        (TEXT, "", None),
+        (TEXT, r#","max_tokens":7"#, Some(7)),
+        (TEXT, r#","max_tokens":1000"#, Some(100)),
+    ] {
+        let seen = handed(path, body_for(path, extra), 100).await;
+        assert_eq!(
+            seen.last().unwrap().params.max_tokens,
+            want,
+            "{path} {extra}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn each_tool_choice_reaches_the_generator() {
+    for (choice, want) in [
+        (r#""auto""#, ToolChoice::Auto),
+        (r#""none""#, ToolChoice::None),
+        (r#""required""#, ToolChoice::Required),
+        (
+            r#"{"type":"function","function":{"name":"weather"}}"#,
+            ToolChoice::Function("weather".into()),
+        ),
+    ] {
+        let extra = format!(r#","tools":{TOOLS},"tool_choice":{choice}"#);
+        let seen = handed(CHAT, chat_body(&extra), 100).await;
+        assert_eq!(seen.len(), 2);
+        for call in seen {
+            assert_eq!(call.tool_choice, Some(want.clone()), "{choice}");
+            assert_eq!(call.tools, TOOLS, "{choice}");
+        }
+    }
+}
+
+/// Known gap: these change what a correct reply is, and reach nothing.
+#[tokio::test]
+async fn fields_the_server_does_not_act_on_reach_nothing_for_now() {
+    let plain = handed(CHAT, chat_body(""), 100).await;
+    for field in [
+        r#""parallel_tool_calls":false"#,
+        r#""reasoning_effort":"none""#,
+        r#""functions":[{"name":"f"}]"#,
+        r#""function_call":"auto""#,
+        r#""modalities":["audio"]"#,
+        r#""web_search_options":{}"#,
+        r#""moderation":{}"#,
+    ] {
+        let seen = handed(CHAT, chat_body(&format!(",{field}")), 100).await;
+        assert_eq!(seen, plain, "{field}");
+    }
+}
+
+/// Known gap: an unknown role reaches the template.
+#[tokio::test]
+async fn an_unknown_role_reaches_the_generator_for_now() {
+    let body = r#"{"model":"m","messages":[{"role":"wizard","content":"hi"}]}"#;
+    let seen = handed(CHAT, body.to_owned(), 100).await;
+    let want = format!("{:?}", [message("wizard", "hi")]);
+    assert_eq!(seen.last().unwrap().messages, want);
+}

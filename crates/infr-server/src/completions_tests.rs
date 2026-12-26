@@ -97,20 +97,7 @@ impl ChatGenerator for LogprobCompleteGen {
         on_logprob: &mut dyn FnMut(infr_chat::TokenLogprob),
     ) -> anyhow::Result<ChatOutcome> {
         assert!(params.logprobs, "the server only asks when requested");
-        let mut top = vec![infr_chat::TokenLogprobAlt {
-            token: 9,
-            text: "ho".into(),
-            bytes: b"ho".to_vec(),
-            logprob: -1.5,
-        }];
-        top.truncate(params.top_logprobs);
-        on_logprob(infr_chat::TokenLogprob {
-            token: 7,
-            text: "hi".into(),
-            bytes: b"hi".to_vec(),
-            logprob: -0.25,
-            top,
-        });
+        on_logprob(crate::tests::hi_logprob(params.top_logprobs));
         on_text("hi");
         Ok(ChatOutcome {
             finish: Finish::Stop,

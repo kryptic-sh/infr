@@ -331,3 +331,8 @@ async fn models_handler(State(state): State<AppState>, headers: HeaderMap) -> Re
 #[cfg(test)]
 #[path = "lib_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod golden_tests;
+#[cfg(test)]
+mod routes_tests;

@@ -9,8 +9,9 @@ not checked again.
 
 Left, each with the versions seen:
 
-- **RADV on the RX 9060 XT:** the faults of that driver and of the tools on its
-  machines.
+- **RADV on the RX 9060 XT:** run the two checks that its entries say were not
+  repeated under Mesa 26.3.1: how long the memory usage figure lags a free, and
+  whether an int8 cooperative matrix of `SINT8` x `UINT8` still hangs.
 - **AMD Windows:** the driver, Windows itself and the tools there.
 - **ANV and NVIDIA on the laptop:** run again, on the current driver versions
   and after the release, the entries not retried lately: the f16 round trip,

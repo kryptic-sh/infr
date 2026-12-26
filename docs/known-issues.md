@@ -181,10 +181,14 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
 ## A watchdog reset signals the fence and drops the work
 
 - **Affects:** AMD's Windows driver (integrated GPU), and `amdgpu` on Linux
-  under RADV (integrated GPU).
+  under RADV: the integrated GPU, and the RX 9060 XT (Mesa 26.3.1, kernel
+  7.3.7), last seen on 2026-12-27.
 - **Looks like:** a wait returns success after about 2 s or more, then the next
   submit reports a lost device; or a timestamp read with `WAIT` never returns
-  and spins a core.
+  and spins a core. infr's error reads "complete but never wrote its closing
+  timestamp". On the RX 9060 XT the kernel log has `ring comp_1.0.1 timeout`,
+  `Starting comp_1.0.1 ring reset`, then
+  `device wedged, but no recovery needed`; the next process runs normally.
 - **Cause:** seen: the reset force-signals the fence of the work it threw away.
   On Windows it is logged as `LiveKernelEvent` 0x141, not event 4101.
 - **Avoid it:** keep submits short; read timestamps without waiting and treat a
@@ -214,7 +218,7 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
 ## RADV's memory usage figure lags a process's own frees
 
 - **Affects:** Mesa RADV: the Raphael iGPU (Mesa 25.3.5), the RX 7900 XTX and
-  the RX 9060 XT.
+  the RX 9060 XT. Not checked again on the last under Mesa 26.3.1.
 - **Looks like:** the next `VK_EXT_memory_budget` reading still counts freed
   memory. On the RX 7900 XTX a dropped session settled half a second later; on
   the Raphael a dropped backend's 52 MiB was gone 100 ms later. On the RX 9060
@@ -277,6 +281,9 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
 - **Looks like:** the GPU hangs when an int8 (`SINT8` x `UINT8` to `SINT32`)
   cooperative matrix kernel runs; validation flags nothing.
 - **Cause:** seen at execution; not diagnosed. It enumerated as supported.
+  infr's kernels now multiply `SINT8` x `SINT8`: on the RX 9060 XT under Mesa
+  26.3.1 their tests ran without a hang (2026-12-24). The `UINT8` pair was not
+  run again.
 - **Avoid it:** the int8 tiers stay opt-in, or on by table row for the AMD
   Windows driver only ([kernel tuning](kernel-tuning.md)).
 - **Upstream:** not reported.

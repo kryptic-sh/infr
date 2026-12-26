@@ -302,7 +302,7 @@ impl SeamModel {
     ) -> Result<crate::GenStats> {
         let prompt_tokens: Vec<u32> = self.encode(prompt)?;
         // Stream each generated token: incrementally detokenize and emit the new suffix.
-        let mut reply = ReplyStream::new(&self.tokenizer, on_piece);
+        let mut reply = ReplyStream::new(&self.tokenizer, req, on_piece);
         let (_generated, stats) = self.with_cpu(|res| {
             crate::seam::generate_dense_cpu_mode(
                 res,
@@ -318,7 +318,7 @@ impl SeamModel {
                 |id| reply.push(id),
             )
         })?;
-        reply.finish(req);
+        reply.finish();
         Ok(stats)
     }
 
@@ -338,7 +338,7 @@ impl SeamModel {
         on_piece: impl FnMut(&str),
     ) -> Result<crate::GenStats> {
         let prompt_tokens: Vec<u32> = self.encode(prompt)?;
-        let mut reply = ReplyStream::new(&self.tokenizer, on_piece);
+        let mut reply = ReplyStream::new(&self.tokenizer, req, on_piece);
         // Its own resident, dropped with the call: the oracle is not a serving path, and its
         // backend runs a different mode from the model's kept one.
         let mut res = crate::seam::CpuResident::open(
@@ -360,7 +360,7 @@ impl SeamModel {
             req,
             |id| reply.push(id),
         )?;
-        reply.finish(req);
+        reply.finish();
         Ok(stats)
     }
 

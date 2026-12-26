@@ -110,7 +110,7 @@ impl SeamModel {
                 ..Default::default()
             });
         }
-        let mut reply = ReplyStream::new(&self.tokenizer, on_piece);
+        let mut reply = ReplyStream::new(&self.tokenizer, req, on_piece);
         let mut t_next = *first.first().ok_or_else(|| anyhow!("empty first token"))?;
         let mut out: Vec<u32> = Vec::new();
         let max_gen = reply_budget(max_new, session.max_ctx, n_prompt);
@@ -241,7 +241,7 @@ impl SeamModel {
             // all of `feed`, and the next prefix diff overwrites the stale rows.
             t_next = next_tok;
         }
-        reply.finish(req);
+        reply.finish();
         let mut stats = crate::GenStats {
             n_prompt,
             prompt_secs,

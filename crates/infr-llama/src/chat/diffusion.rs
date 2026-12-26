@@ -231,7 +231,7 @@ impl<B: Backend> DiffusionGemmaChat<B> {
         self.ensure_sess(&plan)?;
 
         // Stream each block's committed tokens through the shared incremental UTF-8-safe detok —
-        // the same helper every other backend's per-token decode loop uses (`crate::stream_token`)
+        // the same helper every other backend's per-token decode loop uses (`crate::stream_reply`)
         // — as soon as `diffusion_generate`'s `on_block` hands them over, so a block's text
         // appears as soon as it's decided rather than only after the whole turn finishes. `printed`
         // persists across every block (not reset per block), as it would across every token of a
@@ -242,7 +242,7 @@ impl<B: Backend> DiffusionGemmaChat<B> {
         let mut on_block = |committed: &[u32]| {
             // The whole block's ids are in hand, so they go through the shared incremental
             // UTF-8-safe detok at once: the same bytes as one id at a time, in one piece.
-            crate::stream_tokens(tokenizer, &mut printed, committed, &mut |p: &str| {
+            crate::stream_block(tokenizer, &mut printed, committed, req, &mut |p: &str| {
                 on_piece(p)
             });
         };

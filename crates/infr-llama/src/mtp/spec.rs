@@ -419,7 +419,7 @@ fn commit_cycle(
         if eos_hit {
             run.natural_stop = true;
         } else {
-            crate::stream_token(model.tokenizer(), printed, c, on_piece);
+            crate::stream_reply(model.tokenizer(), printed, &[c], req, on_piece);
         }
         if eos_hit || run.out.len() >= max_new || crate::sampling::abort_requested(req) {
             stop = true;
@@ -433,7 +433,7 @@ fn commit_cycle(
         if eos_hit {
             run.natural_stop = true;
         } else {
-            crate::stream_token(model.tokenizer(), printed, next_tok, on_piece);
+            crate::stream_reply(model.tokenizer(), printed, &[next_tok], req, on_piece);
         }
         if eos_hit || run.out.len() >= max_new || crate::sampling::abort_requested(req) {
             stop = true;

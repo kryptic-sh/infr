@@ -180,6 +180,13 @@ pub struct RequestCtx {
     /// [`with_tail_flush`](Self::with_tail_flush). `false` = it is dropped, as a streamed reply
     /// does.
     flush_tail: bool,
+    /// When the first token was generated, set once.
+    first_token: std::sync::OnceLock<std::time::Instant>,
+    /// Set where the backend hands tokens over a block at a time.
+    blocks: std::sync::atomic::AtomicBool,
+    /// How much reply text each generated token completed, waiting for the text callback to take
+    /// them. `None` unless [`with_reply_tokens`](Self::with_reply_tokens) asked.
+    reply_tokens: Option<std::sync::Mutex<Vec<usize>>>,
     /// Test-only: [`aborted`](Self::aborted) answers true from this poll on, counting from zero.
     /// The prefill loop polls once before each chunk, so a test can cancel between two chunks.
     #[cfg(test)]
@@ -199,6 +206,9 @@ impl RequestCtx {
             decode_feed: None,
             tenant: None,
             flush_tail: false,
+            first_token: Default::default(),
+            blocks: Default::default(),
+            reply_tokens: None,
             #[cfg(test)]
             abort_at_poll: None,
         }
@@ -217,6 +227,9 @@ impl RequestCtx {
             decode_feed: None,
             tenant: None,
             flush_tail: false,
+            first_token: Default::default(),
+            blocks: Default::default(),
+            reply_tokens: None,
             #[cfg(test)]
             abort_at_poll: None,
         }
@@ -283,6 +296,49 @@ impl RequestCtx {
     /// The ids set by [`with_decode_feed`](Self::with_decode_feed).
     pub(crate) fn decode_feed(&self) -> Option<&[u32]> {
         self.decode_feed.as_deref()
+    }
+
+    /// Keep, for each generated token, how many bytes of reply text it completed
+    /// ([`take_reply_tokens`](Self::take_reply_tokens)).
+    pub fn with_reply_tokens(mut self) -> Self {
+        self.reply_tokens = Some(Default::default());
+        self
+    }
+
+    /// One token was generated, completing `bytes` bytes of reply text: none for a token the text
+    /// leaves out, or the first part of a character. Every generation path calls this for each
+    /// token it streams, before the text goes to the caller.
+    pub fn token_generated(&self, bytes: usize) {
+        self.first_token.get_or_init(std::time::Instant::now);
+        if let Some(sink) = &self.reply_tokens {
+            sink.lock()
+                .expect("nothing panics while holding the sink")
+                .push(bytes);
+        }
+    }
+
+    /// Take the byte counts queued since the last call, one per token.
+    pub fn take_reply_tokens(&self) -> Vec<usize> {
+        self.reply_tokens.as_ref().map_or_default(|sink| {
+            std::mem::take(&mut *sink.lock().expect("nothing panics while holding the sink"))
+        })
+    }
+
+    /// When the first token was generated, or `None` before one is.
+    pub fn first_token(&self) -> Option<std::time::Instant> {
+        self.first_token.get().copied()
+    }
+
+    /// The backend generates tokens a block at a time, so the first one's time is its whole
+    /// block's and no decode speed follows from it ([`in_blocks`](Self::in_blocks)).
+    pub fn hands_over_blocks(&self) {
+        self.blocks
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the tokens came a block at a time.
+    pub fn in_blocks(&self) -> bool {
+        self.blocks.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Queue one token's log probability for the text callback to attach to the piece it belongs
@@ -360,6 +416,9 @@ impl RequestCtx {
             decode_feed: None,
             tenant: None,
             flush_tail: false,
+            first_token: Default::default(),
+            blocks: Default::default(),
+            reply_tokens: None,
             #[cfg(test)]
             abort_at_poll: None,
         }

@@ -588,7 +588,10 @@ impl ParallelSeam {
             self.model.per_layer_embd(),
             &prompt_tokens,
             budget,
-            |id| crate::stream_token(self.model.tokenizer(), &mut printed, id, &mut on_piece),
+            |id| {
+                let tokenizer = self.model.tokenizer();
+                crate::stream_reply(tokenizer, &mut printed, &[id], Some(req), &mut on_piece);
+            },
             &mut guard.kv,
             self.max_ctx,
             constraint,

@@ -522,3 +522,66 @@ fn mtp_cpu_budget_exhaustion_without_eos_leaves_natural_stop_false() {
     assert!(!stats.natural_stop, "{stats:?}");
     assert!(!stats.ctx_full, "{stats:?}");
 }
+
+/// A budget that ends on the context's last row is the limit, not the context; one token more is
+/// the context.
+#[test]
+fn an_mtp_reply_budget_that_just_fits_is_not_cut_by_the_context() {
+    const CTX: usize = 64;
+    let tmp = TempGguf::write("mtp-exact-ctx", &tiny_qwen35_mtp_model(false));
+    let mut ec = crate::EngineConfig::default();
+    ec.sampling.temp = 0.0;
+    ec.sampling.ignore_eos = true;
+    ec.device.ctx = Some(infr_core::SizeSpec::Bytes(CTX as u64));
+    let model = crate::SeamModel::load_with(tmp.path(), None, Arc::new(ec))
+        .expect("load synthetic MTP SeamModel");
+    let head = load_mtp_head(model.gguf(), model.config()).expect("load synthetic MTP head");
+    let room = CTX - model.encode("a").expect("encode").len() - 1;
+    for (max_new, cut) in [(room, false), (room + 1, true)] {
+        let (stats, _) =
+            generate_mtp_spec_cpu_timed(&model, &head, "a", max_new, None, |_| {}).expect("runs");
+        assert_eq!(
+            (stats.n_gen, stats.ctx_full),
+            (room, cut),
+            "max_new {max_new}"
+        );
+    }
+}
+
+/// Every token of a reply, speculative or not, is told to the request with the bytes of text it
+/// completed, and the first one is timed.
+#[test]
+fn a_generated_reply_tells_the_request_of_every_token() {
+    use crate::sampling::{RequestCtx, RequestSampling};
+    const MAX_NEW: usize = 6;
+    let tmp = TempGguf::write("mtp-token-tap", &tiny_qwen35_mtp_model(false));
+    let mut ec = crate::EngineConfig::default();
+    ec.sampling.temp = 0.0;
+    ec.sampling.ignore_eos = true;
+    let model = crate::SeamModel::load_with(tmp.path(), None, Arc::new(ec))
+        .expect("load synthetic MTP SeamModel");
+    let head = load_mtp_head(model.gguf(), model.config()).expect("load synthetic MTP head");
+    for speculative in [false, true] {
+        let req = RequestCtx::new(RequestSampling::default()).with_reply_tokens();
+        assert_eq!(req.first_token(), None);
+        let mut text = String::new();
+        let on_piece = |p: &str| text.push_str(p);
+        let stats = if speculative {
+            generate_mtp_spec_cpu_timed(&model, &head, "a", MAX_NEW, Some(&req), on_piece)
+                .expect("runs")
+                .0
+        } else {
+            model
+                .generate_cpu("a", MAX_NEW, Some(&req), on_piece)
+                .expect("runs")
+        };
+        let tokens = req.take_reply_tokens();
+        assert_eq!(tokens.len(), stats.n_gen, "speculative {speculative}");
+        assert_eq!(
+            tokens.iter().sum::<usize>(),
+            text.len(),
+            "speculative {speculative}"
+        );
+        assert!(req.first_token().is_some(), "speculative {speculative}");
+    }
+}

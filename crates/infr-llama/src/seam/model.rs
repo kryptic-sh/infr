@@ -508,7 +508,7 @@ impl SeamModel {
     }
 
     /// Raw tokenizer accessor for callers outside this module that need incremental detok (the
-    /// diffusion decode loop) via the shared [`crate::stream_token`] helper.
+    /// diffusion decode loop) via the shared [`crate::stream_reply`] helper.
     pub(crate) fn tokenizer(&self) -> &Tokenizer {
         &self.tokenizer
     }
@@ -520,7 +520,7 @@ impl SeamModel {
     }
 
     /// Detokenize ids back to text (`encode`'s twin, `skip_special_tokens=true` — matches
-    /// `crate::stream_token`'s convention so a thinking model's `<|channel>thought`/`<channel|>`
+    /// `crate::stream_reply`'s convention so a thinking model's `<|channel>thought`/`<channel|>`
     /// markers, which aren't in the tokenizer's added-specials set, still come through as text) —
     /// for callers that drive a decode loop directly on token ids (the diffusion decode loop's own
     /// tests) instead of through one of the `generate_*` string-in/string-out helpers.

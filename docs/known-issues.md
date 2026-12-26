@@ -61,6 +61,23 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
 - **Upstream:** not reported.
 - **Delete when:** unknown, retry at the next upgrade.
 
+## `rustdoc` before 1.101.0 loses links in a module's inner docs
+
+- **Affects:** `rustdoc` 1.95.0, 1.98.1 and 1.100.1; 1.101.0 accepts the same
+  source.
+- **Looks like:** ``unresolved link to `...` `` under
+  `-D rustdoc::broken_intra_doc_links`, for a link in a `//!` comment naming an
+  item of that module. `infr-core` got eight, in `config` and `precision`.
+- **Cause:** seen: it happens when the `mod` declaration also has a `///`
+  comment; without one the same link resolves. The fix,
+  [#162862](https://github.com/rust-lang/rust/pull/162862), splits a module's
+  outer and inner doc comments to resolve them.
+- **Avoid it:** run the doc check on current stable, as CI does.
+- **Upstream:**
+  [rust-lang/rust#134904](https://github.com/rust-lang/rust/issues/134904),
+  fixed in 1.101.0.
+- **Delete when:** `rust-version` in `Cargo.toml` is 1.101 or newer.
+
 ## Prettier versions disagree on the same file
 
 - **Affects:** `npx prettier` on the markdown docs.
@@ -278,20 +295,24 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
 
 ## Mesa folds an f16 round trip back to f32
 
-- **Affects:** Mesa NIR, seen on ANV (Raptor Lake-U iGPU).
+- **Affects:** Mesa NIR, seen on ANV 26.3.1 (Raptor Lake-U iGPU), recorded
+  2026-11-28; `attn_partial.comp` records RADV's ACO folding the scalar form
+  too.
 - **Looks like:** `float(float16_t(x))` returns `x` unrounded, so GPU and host
   codes differ.
 - **Cause:** NIR folds `f2f32(f2f16(x))` unless the conversions are exact, and
   GLSL cannot mark them so.
-- **Avoid it:** round on the bits (`f16_round`), or stage as `uint16_t`
-  ([what is left](backlog/anv-f16-round-trip-fold.md)).
+- **Avoid it:** round on the bits (`f16_round`), or stage as `uint16_t`.
+  `mlround` in `attn_partial.comp` still relies on the round trip: one NIR dump
+  of an inline Q4_0 build on ANV shows it folded, and the effect on results is
+  inferred ([what is left](backlog/anv-f16-round-trip-fold.md)).
 - **Upstream:** not reported.
 - **Delete when:** unknown, retry at the next upgrade.
 
 ## ANV returns `VK_SUCCESS` with a null pipeline
 
 - **Affects:** Mesa ANV, a cooperative-matrix tile size the device does not
-  support.
+  support; on an Arc A770, recorded 2026-07-08, Mesa version not recorded.
 - **Looks like:** a segmentation fault when the pipeline is bound or dispatched.
 - **Cause:** seen: `vkCreateComputePipelines` succeeds and returns
   `VK_NULL_HANDLE`.
@@ -301,7 +322,8 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
 
 ## ANV's memory budget ignores unwritten allocations
 
-- **Affects:** Mesa ANV on a unified-memory iGPU (RPL-U).
+- **Affects:** Mesa ANV 26.3.1 on a unified-memory iGPU (RPL-U, `i915`); last
+  seen 2026-12-26.
 - **Looks like:** `heapBudget` minus `heapUsage` does not drop when memory is
   allocated, only once it is written.
 - **Cause:** it reports the budget as `heapUsage` plus about 0.9 of
@@ -313,23 +335,28 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
 
 ## ANV's free memory figure comes back late after a free
 
-- **Affects:** Mesa ANV on a unified-memory iGPU (RPL-U).
-- **Looks like:** a backend opened right after another closes sees less room
-  than there is.
+- **Affects:** Mesa ANV 26.3.1 on a unified-memory iGPU (RPL-U, `i915`).
+- **Looks like:** a backend opened right after another closes, or a reading
+  taken right after a large free, sees less room than there is.
 - **Cause:** seen: the usage drops on the free at once, and the free figure
-  (from the budget) comes back about 2 s later.
-- **Avoid it:** nothing in the library
+  (from the budget) comes back later: about 2 s after a written 512 MiB buffer
+  (recorded 2026-11-27), about 2 ms after the 128 MiB upload staging ring
+  (2026-12-09). Why the two differ is not known.
+- **Avoid it:** after dropping the upload staging ring, infr polls briefly for
+  the reading to show it. Nothing covers a backend that closes
   ([what is left](backlog/anv-uma-budget-guard.md)).
 - **Upstream:** not reported.
 - **Delete when:** unknown, retry at the next upgrade.
 
 ## ANV loses the device after importing a read-only file mapping
 
-- **Affects:** Mesa ANV, `VK_EXT_external_memory_host`.
+- **Affects:** Mesa ANV 26.3.1 (RPL-U, `i915`), `VK_EXT_external_memory_host`;
+  seen 2026-12-07.
 - **Looks like:** the import succeeds and the device is lost at the next submit,
   even one that does not use it.
 - **Cause:** seen with `HOST_ALLOCATION` on a read-only `mmap`; a copy-on-write
-  mapping works.
+  mapping works. `HOST_MAPPED_FOREIGN_MEMORY` is refused for it, with
+  `ERROR_INVALID_EXTERNAL_HANDLE`.
 - **Avoid it:** infr tries the import on a throwaway backend first
   ([measurements](perf/vulkan-uma-memory.md#intel-xe1-igpu-mesa-anv)).
 - **Upstream:** not reported.
@@ -338,7 +365,7 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
 ## Sharing a dma-buf between ANV and the NVIDIA driver fails
 
 - **Affects:** Intel RPL-U Xe-LP on Mesa ANV 26.3.1-arch1.3 with an NVIDIA MX550
-  on driver 620.73.04, kernel 7.3.6-arch1-1.
+  on driver 620.73.04, kernel 7.3.6-arch1-1, recorded 2026-11-30.
 - **Looks like:** NVIDIA memory imported by ANV: the copy loses the Intel device
   with "intel: the execbuf ioctl keeps returning ENOMEM". ANV memory imported by
   NVIDIA: no error, and 498265 of 1048576 bytes read back wrong, the wrong ones
@@ -358,7 +385,7 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
 
 ## NVIDIA stops listing its GPU after 21 `VkInstance` lifetimes
 
-- **Affects:** NVIDIA driver 620.73.04.
+- **Affects:** NVIDIA driver 620.73.04 (MX550, Linux), recorded 2026-11-29.
 - **Looks like:** the GPU disappears from the enumeration partway through a test
   suite or `infr tune check`.
 - **Cause:** seen: 21 instances created and destroyed in one process.
@@ -369,13 +396,45 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
 ## The NVIDIA MX550 drops into a slow mode under sustained prefill
 
 - **Affects:** MX550 (TU117), drivers 620.73.04 (with GSP firmware, kernel
-  7.3.6) and 620.85.02.
+  7.3.6) and 620.85.02; last seen 2026-12-14. `llama-bench` meets it too.
 - **Looks like:** one forward takes 17.2 to 24.0 s of GPU time against 0.4 to
-  0.8 s.
+  0.8 s, with no Xid and no throttle reason.
 - **Cause:** not pinned down; device or driver.
 - **Avoid it:** the submit splitter bounds it
   ([diagnosis](internals/dispatch.md#the-mx550s-slow-mode-under-sustained-prefill-2026-12-01-to-2026-12-14);
   [next steps](backlog/mx550-slow-mode.md)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## Two frees on the NVIDIA MX550 moved the room about three times their size
+
+- **Affects:** NVIDIA driver 620.85.02 on an MX550 (no resizable BAR), Linux.
+- **Looks like:** the room summed over the two device-local heaps moved by more
+  than was freed: freeing the 128 MiB upload ring gave back 384 MiB
+  (2026-12-09), one 4 MiB block about 12 MiB (recorded 2026-12-16; its driver
+  was not noted, 620.85.02 being installed since 2026-12-07). A weight load did
+  not show it (2026-12-13): 396,361,728 bytes committed, room down 395,378,688.
+- **Cause:** seen: the driver lowers the 246 MiB BAR heap's budget by what is
+  allocated there, and a free in VRAM also moves that heap's usage and budget.
+  Why is not known.
+- **Avoid it:** `memory.staging_ring = auto` keeps the ring out of the BAR heap
+  ([kernel tuning](kernel-tuning.md), `memory.staging_ring`). The overstated
+  room is not handled ([what is left](backlog/nvidia-bar-room-overstated.md)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## A process can hang at exit after the NVIDIA driver loses the device
+
+- **Affects:** NVIDIA driver 620.85.02 on an MX550, Linux; seen once, on
+  2026-12-23, in one of seven logged runs of a bench that lost the device (by
+  our own bug, since fixed).
+- **Looks like:** the test reports the lost device and fails, then the process
+  stays; it was killed after 7208 s.
+- **Cause:** seen in the core: the main thread waits inside `libnvidia-eglcore`,
+  reached from `exit()` through `libEGL_nvidia`. The `VK_EXT_device_fault` count
+  query had also failed there, with `VK_ERROR_UNKNOWN`. infr leaves a lost
+  device undestroyed; whether that plays a part is not known.
+- **Avoid it:** nothing in infr; run GPU work under a short timeout.
 - **Upstream:** not reported.
 - **Delete when:** unknown, retry at the next upgrade.
 

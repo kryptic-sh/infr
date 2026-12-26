@@ -16,3 +16,6 @@ guard should count the BAR heap's budget at all on NVIDIA. The same small BAR
 heap contention also caused the retired `pool::differential_tests` to fall back
 on the second allocator, and linux-9060xt saw it end S4b's settle wait early on
 the MX550 (harmless there).
+
+Known issue:
+[Two frees on the NVIDIA MX550 moved the room about three times their size](../known-issues.md#two-frees-on-the-nvidia-mx550-moved-the-room-about-three-times-their-size).

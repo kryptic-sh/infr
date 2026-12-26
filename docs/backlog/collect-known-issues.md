@@ -3,17 +3,23 @@
 2026-12-27.
 
 [`known-issues.md`](../known-issues.md) holds the faults that the tree recorded.
-It was written by reading the tree, not by running anything, so a fault that
-only a machine's own notes or memory hold is missing, and no version in it was
-checked again.
+It was written by reading the tree, with little run again, so a fault that only
+a machine's own notes or memory hold is missing, and most versions in it were
+not checked again.
 
 Left, each with the versions seen:
 
 - **RADV on the RX 9060 XT:** the faults of that driver and of the tools on its
   machines.
 - **AMD Windows:** the driver, Windows itself and the tools there.
-- **ANV and NVIDIA on the laptop:** both drivers, and whether each entry that
-  names them still happens.
+- **ANV and NVIDIA on the laptop:** run again, on the current driver versions
+  and after the release, the entries not retried lately: the f16 round trip,
+  ANV's late free figure, its read-only import and the dma-buf sharing; and on
+  NVIDIA the 21 instances, the MX550's slow mode, its heap budgets and the hang
+  at exit.
+- **Workarounds in the code** for ANV and NVIDIA faults that do not name their
+  entries yet, as the rule asks: `staging/pricing.rs`, `wait_for_reclaim` and
+  `matmul_f32`'s null-handle check.
 
 Candidates left out, to add or drop once somebody knows more:
 

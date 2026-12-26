@@ -693,7 +693,8 @@ session that learns another sends it to the orchestrator, which adds it here.
   dispatched one, so cancel your own outdated runs.
 - All sessions share one GitHub API limit. Look at a run once, 20 to 30 minutes
   after it started, instead of polling it.
-- A job's log can be read only once the whole run has finished.
+- A finished job's log can be read while the run goes on:
+  `gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<id>/logs`.
 - Read a sha from `git rev-parse` after the push, then send it. Cite only pushed
   commits: a rebase changes the id and the citation goes dead.
 - Record the tree id the gate ran on (`git rev-parse HEAD^{tree}`) and compare

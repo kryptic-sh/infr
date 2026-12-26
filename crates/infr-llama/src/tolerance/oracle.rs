@@ -32,6 +32,8 @@
 //!   mismatch fails the run and names the entry. It catches a gap in the key or the fingerprint.
 //! - **[`Mode::Verify`]** recomputes every lookup and fails on any stored entry that differs, or
 //!   that is sealed and does not decode.
+//! - **[`Mode::Stored`]** computes nothing: a lookup with no usable stored entry is an error that
+//!   names it, and no served entry is canaried, so whoever computed the entries has to.
 //!
 //! # On disk
 //!
@@ -85,6 +87,13 @@ pub enum Mode {
     Verify,
     /// Always compute and store, never read.
     Refresh,
+    /// Serve a stored entry without the canary, and fail where there is no usable one: for a run
+    /// that must not spend the CPU's time, after one under [`Mode::On`] made the entries it asks
+    /// for. Not every lookup can be made beforehand or stored: one that depends on a GPU run's
+    /// answer (its tokens, its precision report, its graph shape) cannot be prepared, and an
+    /// emulated run that the table refuses while computing is never stored, so here it is an
+    /// error where [`Mode::On`] reports it as not emulated.
+    Stored,
 }
 
 /// How old an entry or generation may get, and how large the cache, before the cleanup removes
@@ -461,7 +470,8 @@ impl<'a> Oracle<'a> {
     }
 
     /// The run `q` asks for. Served from the cache under [`Mode::On`] when stored, the first
-    /// such run recomputed and compared bit for bit (the canary).
+    /// such run recomputed and compared bit for bit (the canary), and under [`Mode::Stored`]
+    /// served with no canary.
     pub fn run(&self, q: &Query) -> Result<ForcedLogits> {
         let (run, served) = self.lookup(q)?;
         if served && !self.canaried.get() {
@@ -501,7 +511,7 @@ impl<'a> Oracle<'a> {
                 q.summary(emulated)
             ))
         };
-        if cache.mode == Mode::On {
+        if matches!(cache.mode, Mode::On | Mode::Stored) {
             let t0 = Instant::now();
             if let Some(run) = cache.read(&key)? {
                 let dt = t0.elapsed();
@@ -509,6 +519,12 @@ impl<'a> Oracle<'a> {
                 log("hit", dt.as_secs_f64());
                 return Ok((run, true));
             }
+            ensure!(
+                cache.mode != Mode::Stored,
+                "reference cache: no usable stored entry {} ({}), and this lookup computes none",
+                cache.entry_path(&key).display(),
+                q.summary(emulated)
+            );
         }
         let t0 = Instant::now();
         let run = self.compute(q, emulated)?;
@@ -548,6 +564,13 @@ impl<'a> Oracle<'a> {
         match emulated {
             None => self.canaried.set(true),
             Some(_) => self.canaried_emulated.set(true),
+        }
+        if self
+            .cache
+            .as_ref()
+            .is_some_and(|(c, _)| c.mode == Mode::Stored)
+        {
+            return Ok(());
         }
         let fresh = self.compute(q, emulated)?;
         let Some((cache, weights)) = &self.cache else {

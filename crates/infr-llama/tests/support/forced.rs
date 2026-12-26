@@ -5,7 +5,7 @@
 //! it logs, and panic where it returns an error.
 
 use infr_llama::seam::{ForcedLogits, ForcedOn, PrefillHead, Routing};
-use infr_llama::tolerance::gate;
+use infr_llama::tolerance::gate::{self, Device as _};
 pub use infr_llama::tolerance::gate::{
     GPU_CONFIGS, GpuConfig, N_DECODE, Reference, SMALL_UBATCH, Scored, argmax, try_score,
     vulkan_float, vulkan_float_nocoopmat,
@@ -1561,12 +1561,17 @@ pub fn gate_deep(key: &str) {
     let need = infr_llama::seam::forced_want_ctx(longest, N_DECODE);
     let first = case.prompts[0][0];
     for (run, _) in &plan.runs {
-        let edit = gate::gpu_config(run)
-            .unwrap_or_else(|e| panic!("{e:#}"))
-            .edit;
-        let granted = case
-            .model
-            .forced_ctx_vulkan(edit, first, need)
+        let config = gate::gpu_config(run).unwrap_or_else(|e| panic!("{e:#}"));
+        let live = gate::Live {
+            model: &case.model,
+            on: ForcedOn::Vulkan,
+        };
+        let granted = live
+            .granted_ctx(&gate::CtxCall {
+                config,
+                first,
+                want: need,
+            })
             .unwrap_or_else(|e| panic!("{key} {run}: reading its KV context: {e:#}"));
         if let Err(why) = gate::capacity_verdict(run, granted, need) {
             eprintln!("skip: {key} {why}, on {device}");

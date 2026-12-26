@@ -23,7 +23,13 @@ fn with_checker(
     };
     let reference = Reference::new(&test).expect("the reference of no prompt");
     let mut log = |_: Event<'_>| {};
+    // Asked nothing: the generations judged are the test's own.
+    let live = Live {
+        model: &test.model,
+        on: ForcedOn::Vulkan,
+    };
     let mut checker = Checker {
+        device: &live,
         key: "key",
         table: "table",
         reference: &reference,

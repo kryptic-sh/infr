@@ -17,6 +17,10 @@
 #[path = "support/forced.rs"]
 mod forced;
 
+/// The gate driven by a stand-in device (`infr_llama::tolerance::gate::Device`).
+#[path = "support/device.rs"]
+mod device;
+
 /// The reference cache's tests on synthetic models (`infr_llama::tolerance::oracle`).
 #[path = "support/oracle.rs"]
 mod oracle;

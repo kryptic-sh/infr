@@ -238,12 +238,25 @@ fn tamper(path: &Path) -> String {
     let (magic, key, payload) =
         infr_core::kernel_cache::sealed_parts(&data).expect("a sealed entry");
     let mut payload = payload.to_vec();
-    // The payload ends with the routing tag; the byte before it is the last logit's top byte.
-    let at = payload.len() - 2;
+    let at = last_logit_top_byte(&payload);
     payload[at] ^= 0x40;
     let sealed = infr_core::kernel_cache::seal(magic, key, &payload).unwrap();
     std::fs::write(path, sealed).unwrap();
     path.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+/// Where the last logit's top byte lies in an entry's payload, walked from the front past the
+/// vocabulary size and prefill row count, the chunk starts, positions and sequence, each behind
+/// its length.
+fn last_logit_top_byte(payload: &[u8]) -> usize {
+    let len = |at: usize| u64::from_le_bytes(payload[at..at + 8].try_into().unwrap()) as usize;
+    let mut at = 16;
+    for width in [8, 8, 4] {
+        at += 8 + len(at) * width;
+    }
+    let logits = len(at);
+    assert!(logits > 0, "no logit to change");
+    at + 8 + logits * 4 - 1
 }
 
 /// Store only the shortest prompt's greedy run, then tamper with it.
@@ -284,6 +297,49 @@ fn the_canary_catches_a_tampered_entry() {
         Err(e) => format!("{e:#}"),
     };
     assert!(e.contains("canary") && e.contains(&name), "{e}");
+}
+
+/// A stored-only cache computes nothing: a lookup with no entry is an error naming it, and
+/// writes none; a stored entry is served as it is, with no canary, a tampered one among them.
+#[test]
+fn a_stored_only_cache_computes_and_canaries_nothing() {
+    let root = Root::new("stored-only");
+    let case = synthetic();
+    let (stored, lines) = open(&root, FP, Mode::Stored);
+    // An entry is named by its key, so the same lookup stored elsewhere says what it is called.
+    let elsewhere = Root::new("stored-only-name");
+    let (named, _) = open(&elsewhere, FP, Mode::On);
+    Oracle::new(&case.model, Some(&named))
+        .unwrap()
+        .run(&Query::greedy(&case.prompts[0], N_DECODE))
+        .unwrap();
+    let missing = named.entries()[0].file_name().unwrap().to_owned();
+    let e = match Reference::cached(&case, &stored) {
+        Ok(_) => panic!("a missing entry was computed"),
+        Err(e) => format!("{e:#}"),
+    };
+    assert!(
+        e.contains("no usable stored entry") && e.contains(&*missing.to_string_lossy()),
+        "{e}"
+    );
+    assert!(stored.entries().is_empty(), "{:?}", stored.entries());
+
+    let (on, _) = open(&root, FP, Mode::On);
+    let name = stored_and_tampered(&case, &on);
+    let shortest = case.prompts.iter().min_by_key(|p| p.len()).unwrap();
+    let oracle = Oracle::new(&case.model, Some(&stored)).unwrap();
+    let served = oracle
+        .run(&Query::greedy(shortest, N_DECODE))
+        .expect("the stored entry");
+    assert_eq!(last(&lines), "hit", "{name}");
+    assert_eq!(oracle.seconds().computed, 0.0);
+    let computed = forced::forced_reference(&case.model, shortest, N_DECODE);
+    assert!(bits(&served) != bits(&computed), "the entry was recomputed");
+    let lines = lines.lock().unwrap();
+    assert!(
+        !lines.iter().any(|l| l.starts_with("refcache canary")),
+        "{lines:?}"
+    );
 }
 
 /// A deep case whose short canary prefix is not in the cache canaries the deep entry it was

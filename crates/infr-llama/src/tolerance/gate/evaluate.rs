@@ -2,8 +2,8 @@
 //! ([`evaluate_with`]), what was measured per run, and what failed.
 
 use super::{
-    Case, EmulatedPrompts, Event, GpuConfig, Log, Overridden, Reference, entry, forced_with,
-    gpu_config, overridden,
+    Case, Device, EmulatedPrompts, Event, ForcedCall, GpuConfig, Live, Log, Overridden, Reference,
+    entry, gpu_config, overridden,
 };
 use crate::seam::{EmulationRefused, ForcedLogits, ForcedOn};
 use crate::tolerance::known_defects::RunEnv;
@@ -332,6 +332,23 @@ pub fn evaluate_with(
 pub fn evaluate_with_emulation(
     cmp: &Comparison,
     runs: &[(&str, PathClass)],
+    seen: impl FnMut(usize, &str, &ForcedLogits, Option<&Scored>),
+    adjust_run: impl FnMut(usize, &str, &mut ForcedLogits),
+    table_builder: impl FnMut(&PrecisionReport) -> Result<Emulation, Refusal>,
+    log: Log,
+) -> Result<Evaluation> {
+    let live = Live {
+        model: &cmp.test.model,
+        on: cmp.on,
+    };
+    evaluate_on(cmp, &live, runs, seen, adjust_run, table_builder, log)
+}
+
+/// [`evaluate_with_emulation`] with the runs under test taken from `device`.
+pub(super) fn evaluate_on(
+    cmp: &Comparison,
+    device: &dyn Device,
+    runs: &[(&str, PathClass)],
     mut seen: impl FnMut(usize, &str, &ForcedLogits, Option<&Scored>),
     mut adjust_run: impl FnMut(usize, &str, &mut ForcedLogits),
     mut table_builder: impl FnMut(&PrecisionReport) -> Result<Emulation, Refusal>,
@@ -342,6 +359,7 @@ pub fn evaluate_with_emulation(
     let mut states: Vec<RunState> = runs.iter().map(|_| RunState::default()).collect();
     let mut evaluator = Evaluator {
         cmp: *cmp,
+        device,
         findings: Findings::default(),
         seen: &mut seen,
         adjust_run: &mut adjust_run,
@@ -471,6 +489,7 @@ type TableBuilder<'a> = &'a mut dyn FnMut(&PrecisionReport) -> Result<Emulation,
 /// What the steps of one evaluation read and write.
 struct Evaluator<'a> {
     cmp: Comparison<'a>,
+    device: &'a dyn Device,
     findings: Findings,
     seen: Seen<'a>,
     adjust_run: AdjustRun<'a>,
@@ -509,22 +528,19 @@ impl Evaluator<'_> {
             class,
             ..
         } = *at;
-        let &GpuConfig {
-            edit, reference_kv, ..
-        } = gpu_config(name)?;
+        let config = gpu_config(name)?;
+        let &GpuConfig { reference_kv, .. } = config;
         let entry = outcome.entry;
         let reference = self.cmp.reference;
         let reference_run = match reference_kv {
             None => r.clone(),
             Some(kv) => reference.along_kv(r, kv)?,
         };
-        let mut g = forced_with(
-            &self.cmp.test.model,
-            self.cmp.on,
-            edit,
-            reference.case.head(ids),
-            r,
-        )?;
+        let mut g = self.device.forced(&ForcedCall {
+            config,
+            head: reference.case.head(ids),
+            along: r,
+        })?;
         (self.adjust_run)(pi, name, &mut g);
         if let Some(line) = tail_without_boundary(name, pi, &g) {
             self.findings.not_exercised.push(line);

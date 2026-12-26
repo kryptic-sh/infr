@@ -12,6 +12,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   harmony's `Start`, `End`, `Channel`, `Message`, `Constrain`, `Return` and
   `Call` (decoded as U+FDD5 to U+FDDB where a vocabulary has harmony's markers,
   and removed from every other reply as U+FDD0 to U+FDD4 are).
+- **`infr_llama::tolerance::oracle::Mode` has a `Stored` variant**, for a
+  reference cache that serves stored entries only, without the canary.
+  `infr_llama::tolerance::gate` also gains the `Device` trait, with `Live`, and
+  `check_on`, which judges the runs a given device answers with.
 - **`SeamModel::bench_vulkan` takes a `rep_pause`**, the time it busy-waits
   before each rep, and `BenchPlacement` gains the field `rep_pause`.
 - **`infr compare --standard --json` gives each round a `rep_pause_ms`**, `null`

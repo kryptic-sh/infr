@@ -1,13 +1,16 @@
-//! The gate's two halves put together ([`check`], [`check_cached`]): the forced runs and the
-//! greedy check, and the [`Verdict`] they come to.
+//! The gate's two halves put together ([`check`], [`check_cached`], [`check_on`]): the forced
+//! runs and the greedy check, and the [`Verdict`] they come to.
 
 use super::evaluate::refuse_left_out;
-use super::{Case, Comparison, Evaluation, Event, GateMode, Log, Reference, evaluate_with};
+use super::{
+    Case, Comparison, Device, Evaluation, Event, GateMode, Live, Log, Reference, evaluate_on,
+};
 use crate::seam::ForcedOn;
 use crate::tolerance::PathClass;
-use crate::tolerance::greedy::{GreedyOutcome, greedy};
+use crate::tolerance::greedy::{GreedyOutcome, greedy_on};
 use crate::tolerance::oracle::RefCache;
 use anyhow::Result;
+use infr_cpu::emulation::Emulation;
 
 /// What [`check`] found: the teacher-forced evaluation and the greedy check.
 #[derive(Clone, Debug, Default)]
@@ -81,15 +84,15 @@ impl Verdict {
     }
 }
 
-/// The gate: on every prompt, each of `runs` on the Vulkan device of `test`'s engine
-/// configuration must be within the tolerance table's entry for (`table`, its class) of the CPU
-/// reference of `reference` ([`evaluate_with`]), the reference's prefill rows must be what the
-/// case says of its model ([`Reference::check_prefill`]), and the greedy check ([`greedy`]) must
-/// hold the chained and the replayed decode, which no forced run exercises, to the per-token
-/// path, and the greedy tokens to the reference. `key` labels the logged events: every measured
-/// value, and the time each half took. What a pass does not cover on this model and device (a
-/// device that does not chain, a model with no batched prefill) is in the verdict's
-/// [`not_exercised`](Verdict::not_exercised).
+/// The gate: on every prompt, each of `runs` on the Vulkan device of `test`'s engine configuration
+/// must be within the tolerance table's entry for (`table`, its class) of the CPU reference of
+/// `reference` ([`evaluate_with`](super::evaluate_with)), the reference's prefill rows must be what
+/// the case says of its model ([`Reference::check_prefill`]), and the greedy check
+/// ([`greedy`](crate::tolerance::greedy::greedy)) must hold the chained and the replayed decode,
+/// which no forced run exercises, to the per-token path, and the greedy tokens to the reference.
+/// `key` labels the logged events: every measured value, and the time each half took. What a pass
+/// does not cover on this model and device (a device that does not chain, a model with no batched
+/// prefill) is in the verdict's [`not_exercised`](Verdict::not_exercised).
 ///
 /// `reference` and `test` are cases of the same model file. They are two so that the reference
 /// can be loaded apart from the configuration under test: the CPU reference runs under the
@@ -126,6 +129,29 @@ pub fn check_cached(
     cache: Option<&RefCache>,
     log: Log,
 ) -> Result<Verdict> {
+    let live = Live {
+        model: &test.model,
+        on: ForcedOn::Vulkan,
+    };
+    check_on(&live, key, table, reference, test, runs, cache, log)
+}
+
+/// [`check_cached`] with the runs under test taken from `device`, which stands for the Vulkan
+/// device of `test`'s engine configuration.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "what [`check_cached`] is given, and the device"
+)]
+pub fn check_on(
+    device: &dyn Device,
+    key: &str,
+    table: &str,
+    reference: &Case,
+    test: &Case,
+    runs: &[(&str, PathClass)],
+    cache: Option<&RefCache>,
+    log: Log,
+) -> Result<Verdict> {
     let t0 = std::time::Instant::now();
     let gate_mode =
         if test.model.engine_config().rope.scaling == infr_core::config::RopeScaling::File {
@@ -145,7 +171,15 @@ pub fn check_cached(
         emulated: true,
         gate_mode,
     };
-    let mut forced = evaluate_with(&cmp, runs, |_, _, _, _| {}, &mut *log)?;
+    let mut forced = evaluate_on(
+        &cmp,
+        device,
+        runs,
+        |_, _, _, _| {},
+        |_, _, _| {},
+        Emulation::from_report,
+        &mut *log,
+    )?;
     let Evaluation {
         failures,
         not_exercised,
@@ -167,7 +201,7 @@ pub fn check_cached(
             ..GreedyOutcome::default()
         }
     } else {
-        greedy(key, table, &reference, test, runs, &mut *log)?
+        greedy_on(device, key, table, &reference, test, runs, &mut *log)?
     };
     log(Event::Time {
         key,

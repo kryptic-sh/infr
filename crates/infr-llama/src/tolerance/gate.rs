@@ -6,9 +6,12 @@
 //! [`evaluate_with`] (and [`super::greedy::greedy`]), so a model is held to its rows the same way
 //! by the test suite and by the command. Nothing here prints: every measured value and timing
 //! goes to the caller's [`Log`] as an [`Event`], and what was measured, what failed and what was
-//! not exercised come back in an [`Evaluation`].
+//! not exercised come back in an [`Evaluation`]. The runs under test come from a [`Device`],
+//! which makes them as they are scored ([`Live`]) unless a caller hands another to
+//! [`check_on`].
 
 mod configs;
+mod device;
 mod evaluate;
 mod reference;
 mod runs;
@@ -18,6 +21,8 @@ pub use configs::{
     GPU_CONFIGS, GpuConfig, Overridden, gpu_config, kv_types, overridden, vulkan_float,
     vulkan_float_nocoopmat,
 };
+pub use device::{CtxCall, Device, DriverCall, ForcedCall, Live, TailCall};
+use evaluate::evaluate_on;
 pub use evaluate::{
     Comparison, EmulatedOutcome, Evaluation, GateMode, RunOutcome, Scored, evaluate_with,
     evaluate_with_emulation, score_routing, try_score, try_score_phases,
@@ -27,7 +32,7 @@ pub(super) use runs::entry;
 pub use runs::{
     FileIdentity, RopeRuns, capacity_verdict, check_file, deep_runs_for, runs_for, runs_under_rope,
 };
-pub use verdict::{Verdict, check, check_cached};
+pub use verdict::{Verdict, check, check_cached, check_on};
 
 use super::table::DEEP_TABLE;
 use super::{Entry, TABLE};

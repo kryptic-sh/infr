@@ -5847,6 +5847,12 @@ code (`tests/support/forced.rs`) keeps what only tests need: opening a case by
 key or from a synthetic or planted file, the measurement, the watchdog and the
 skips.
 
+The runs under test that `gate::check` and the greedy check score are asked of a
+`gate::Device`, as is the KV context a deep case is sized by: `gate::Live` gives
+the answers as they are needed, and `gate::check_on` takes another in its place.
+Whoever makes the runs checks for room first, and those checks are not asked of
+`gate::Device`.
+
 The gate's tests are `gpu_seam_tolerance_*` in
 `crates/infr-llama/tests/gpu_tolerance.rs`, ignored by default like every GPU
 test:
@@ -6523,6 +6529,10 @@ and fails on any key with two payloads (`--help` says what the other entries are
 worth). Its test is
 `python3 -B -m unittest scripts/refcache_payload_hashes_test.py`, which CI does
 not run.
+
+The library has one mode more, `Mode::Stored`, which no value here selects: it
+serves stored entries only, without the canary, and fails where there is no
+usable one.
 
 It is off whenever `CI` is set. It lives under the user cache directory,
 `$XDG_CACHE_HOME/infr/tolerance-reference`

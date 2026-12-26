@@ -16,7 +16,9 @@
 //! prints nothing itself: measured values go to the caller's [`Log`], and what it could not
 //! compare on the device or model comes back in [`GreedyOutcome::not_exercised`].
 
-use super::gate::{Case, Event, GpuConfig, Log, Reference, argmax, entry, gpu_config};
+use super::gate::{
+    Case, Device, DriverCall, Event, GpuConfig, Live, Log, Reference, TailCall, entry, gpu_config,
+};
 use super::oracle::{Pick, Query};
 use super::{Check, MIN_TOP1_SCORED, PathClass, TokenScore};
 use crate::seam::{ForcedLogits, ForcedOn, GreedyTail, PrefillHead};
@@ -162,7 +164,25 @@ pub fn greedy(
     runs: &[(&str, PathClass)],
     log: Log,
 ) -> Result<GreedyOutcome> {
+    let live = Live {
+        model: &test.model,
+        on: ForcedOn::Vulkan,
+    };
+    greedy_on(&live, key, table, reference, test, runs, log)
+}
+
+/// [`greedy`] with the generations and the driver's runs taken from `device`.
+pub(super) fn greedy_on(
+    device: &dyn Device,
+    key: &str,
+    table: &str,
+    reference: &Reference,
+    test: &Case,
+    runs: &[(&str, PathClass)],
+    log: Log,
+) -> Result<GreedyOutcome> {
     let mut checker = Checker {
+        device,
         key,
         table,
         reference,
@@ -222,6 +242,7 @@ type Along = (usize, Option<(&'static str, &'static str)>, Vec<u32>);
 
 /// What the steps of one greedy check read and write.
 struct Checker<'a> {
+    device: &'a dyn Device,
     key: &'a str,
     table: &'a str,
     reference: &'a Reference<'a>,
@@ -379,21 +400,15 @@ impl Checker<'_> {
         chain: Option<usize>,
         ignore_eos: bool,
     ) -> Result<GreedyTail> {
-        let &GpuConfig { edit, .. } = config.gpu;
         let at = &prompt.at;
-        self.test
-            .model
-            .greedy_tail_vulkan(
-                |c| {
-                    edit(c);
-                    if let Some(n) = chain {
-                        c.spec.decode_chain = n;
-                    }
-                    c.sampling.ignore_eos |= ignore_eos;
-                },
-                prompt.ids,
-                GREEDY_STEPS,
-            )
+        self.device
+            .tail(&TailCall {
+                config: config.gpu,
+                prompt: prompt.ids,
+                steps: GREEDY_STEPS,
+                chain,
+                ignore_eos,
+            })
             .with_context(|| format!("{at}, {what}"))
     }
 
@@ -406,20 +421,14 @@ impl Checker<'_> {
         config.precision.merge(&chained.precision);
         // One step more than the generations sample, so the driver has a row at the position
         // of each generation's tail row.
-        let &GpuConfig { edit, .. } = config.gpu;
         let at = &prompt.at;
         let stepped = self
-            .test
-            .model
-            .forced_logits(
-                ForcedOn::Vulkan,
-                edit,
-                prompt.ids,
-                GREEDY_STEPS + 1,
-                PrefillHead::Off,
-                None,
-                |_, row| argmax(row),
-            )
+            .device
+            .driver(&DriverCall {
+                config: config.gpu,
+                prompt: prompt.ids,
+                steps: GREEDY_STEPS + 1,
+            })
             .with_context(|| format!("{at}, teacher-forced driver"))?;
         Ok(Generations {
             replayed,

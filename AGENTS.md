@@ -1340,3 +1340,8 @@ and 2026-12-27):
 - We fix the nits ourselves unless the contributor offers to. Blockers and nits
   go into one comment, so that the contributor sees everything at once.
 - A squash names the reviewed head (`gh pr merge --squash --match-head-commit`).
+- We have no Mac. Where GitHub gives a pull request no macOS runner,
+  `digitaloten`'s test run on their own Mac counts as its macOS check (owner,
+  2026-12-27): of the pull request's head, or that head merged with `main`, with
+  the commands, the totals and the commit posted there. A release still needs
+  the macOS job itself.

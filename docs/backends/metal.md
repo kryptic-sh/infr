@@ -535,7 +535,9 @@ model files for the Metal tests:
   KV caches. Without its two model files these tests return early and count as
   passed.
 
-`infr pull` fetches the files; compare the `sha256` with the blob's name:
+`infr pull unsloth/Qwen3-0.6B-GGUF` and
+`infr pull unsloth/Llama-3.2-1B-Instruct-GGUF:Q8_0` fetch the files; compare the
+`sha256` with the blob's name:
 
 | File (`unsloth`)                                                | sha256                                                             |
 | --------------------------------------------------------------- | ------------------------------------------------------------------ |

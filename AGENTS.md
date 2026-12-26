@@ -1358,10 +1358,11 @@ missed in a pull request we then had to correct by hand:
 infr's own, beside the organisation's "Pull requests" rules (owner, 2026-12-26
 and 2026-12-27):
 
-- The orchestrating session checks for new pull requests, new pushes and replies
-  every 30 minutes, reviews and comments. A failing CI job is a blocker. A new
-  dependency, a large feature or one against a plan, and any security problem go
-  to the owner first.
+- Only the orchestrating session reviews, answers and merges pull requests. The
+  other sessions send it what they notice.
+- It checks for new pull requests, new pushes and replies every 30 minutes,
+  reviews and comments. A failing CI job is a blocker. A new dependency, a large
+  feature or one against a plan, and any security problem go to the owner first.
 - The review gives a verdict on size and on fit: a clear miss is a blocker, a
   small one a nit.
 - We fix the nits ourselves unless the contributor offers to. Blockers and nits

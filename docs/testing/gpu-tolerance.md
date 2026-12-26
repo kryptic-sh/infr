@@ -2443,21 +2443,19 @@ same 45 unexpected shadow cells. All 45 are `NotEmulated`, now known defects
   (`crates/infr-vulkan/src/init/capabilities.rs`, except the TP wrapper in
   `tp.rs`) and emits `Op::GatedRmsNorm`; the CPU sets it false
   (`crates/infr-cpu/src/lib.rs`) and emits `Op::QkNorm` + `Op::GatedAct`, so it
-  is device-independent. Evidence off this device:
-  [`mx550-bonsai2-decode-bound`](../backlog/mx550-bonsai2-decode-bound.md)
-  quotes the op-4 refusal for the `Q2_0` gate on the MX550 only, and the
-  office-infr sweep above counts the same `GraphShape`/`gated_rmsnorm` mismatch
-  on Xe1 and the MX550 without a per-model breakdown (nothing is recorded for
-  `PQ2_0` or `PTQ1_0` there). The entries stay per device, as the `qwen35-0.8b`
-  ones do. The `qwen35-0.8b` graph-mismatch entries' matcher ("filed no Linear
-  at Prefill op") does not pin the op; the Bonsai-2 ones pin "op 4", and the
-  `qwen35` ones are a candidate for the same tightening. `Q2_0` and `PQ2_0` run
-  `gpu`, `gpu-ub32`, `gpu-float`, `gpu-float-ub32`, `gpu-float-static` and
-  `gpu-kv-q8-float`; `PTQ1_0` runs `gpu`, `gpu-ub32` and `gpu-float-static`.
-  **Fixed (2026-12-19):** `GraphShape::gated_rmsnorm` now makes the emulated
-  reference build the GPU's fused `Op::GatedRmsNorm` graph, and the qwen35 and
-  Bonsai-2 `-graph-mismatch-` entries were removed (confirmation on a GPU
-  pending).
+  is device-independent. Evidence off this device: the `Q2_0` gate hit the op-4
+  refusal on the MX550, and the office-infr sweep above counts the same
+  `GraphShape`/`gated_rmsnorm` mismatch on Xe1 and the MX550 without a per-model
+  breakdown (nothing is recorded for `PQ2_0` or `PTQ1_0` there). The entries
+  stay per device, as the `qwen35-0.8b` ones do. The `qwen35-0.8b`
+  graph-mismatch entries' matcher ("filed no Linear at Prefill op") does not pin
+  the op; the Bonsai-2 ones pin "op 4", and the `qwen35` ones are a candidate
+  for the same tightening. `Q2_0` and `PQ2_0` run `gpu`, `gpu-ub32`,
+  `gpu-float`, `gpu-float-ub32`, `gpu-float-static` and `gpu-kv-q8-float`;
+  `PTQ1_0` runs `gpu`, `gpu-ub32` and `gpu-float-static`. **Fixed
+  (2026-12-19):** `GraphShape::gated_rmsnorm` now makes the emulated reference
+  build the GPU's fused `Op::GatedRmsNorm` graph, and the qwen35 and Bonsai-2
+  `-graph-mismatch-` entries were removed (confirmation on a GPU pending).
 - **5 are the ub32 tail conflict**
   ([`emulation-attention-gaps`](../backlog/emulation-attention-gaps.md)): "127
   conflicted ops in one run" on `gpu-ub32` prompt 1 of all three models and
@@ -2753,12 +2751,10 @@ the two entries removed
 12 on `Vulkan1` `gpu-ub32`). The office machine left its qwen35 cells unmatched,
 but the RX 9060 XT RADV entries (`qwen35-0.8b-*-graph-mismatch-rdna4`) set the
 precedent that the table takes them, one per configuration and device. Each
-still describes a graph-shape parity gap no device causes
-([`mx550-bonsai2-decode-bound`](../backlog/mx550-bonsai2-decode-bound.md)).
-**Fixed (2026-12-19):** `GraphShape::gated_rmsnorm` now makes the emulated
-reference build the GPU's fused `Op::GatedRmsNorm` graph, and the qwen35 and
-Bonsai-2 `-graph-mismatch-` entries were removed (confirmation on a GPU
-pending).
+still describes a graph-shape parity gap no device causes. **Fixed
+(2026-12-19):** `GraphShape::gated_rmsnorm` now makes the emulated reference
+build the GPU's fused `Op::GatedRmsNorm` graph, and the qwen35 and Bonsai-2
+`-graph-mismatch-` entries were removed (confirmation on a GPU pending).
 
 **EXL3 (`exl3-qwen3-0.6b-3.0bpw`) was skipped by the sweep**
 (`gpu_seam_tolerance_exl3_qwen3` ran 0.011 s there on `Vulkan0`, 0.019 s on
@@ -3384,12 +3380,11 @@ A/B of `gemm.coopmat_fresh_acc`, whose speed table stays there).
   tuning too and not this row's, and the shadow verdicts of the two arms are
   identical (45 `UNEXPECTED` in each, the same cells, from the Bonsai2 and ub32
   conflicted-ops cells; the Bonsai2 op-4 refusal, "the emulated GPU run filed no
-  Linear at Prefill op 4", is not this card's:
-  [`mx550-bonsai2-decode-bound`](../backlog/mx550-bonsai2-decode-bound.md)
-  records it for `gpu_seam_tolerance_bonsai2` from the MX550 (NVIDIA) run, a
-  `GraphShape` / `gated_rmsnorm` mismatch (Vulkan emits `Op::GatedRmsNorm`, the
-  CPU `Op::QkNorm` + `Op::GatedAct`); the ub32 conflicted-ops cells are not
-  shown to be device-independent here).
+  Linear at Prefill op 4", is not this card's: the MX550 (NVIDIA) run of
+  `gpu_seam_tolerance_bonsai2` hit it too, a `GraphShape` / `gated_rmsnorm`
+  mismatch (Vulkan emits `Op::GatedRmsNorm`, the CPU `Op::QkNorm` +
+  `Op::GatedAct`); the ub32 conflicted-ops cells are not shown to be
+  device-independent here).
 - Per-cell comparison, every model except lfm3-f16: no `UNEXPECTED` line in
   either 26-test log, and identical shadow verdicts except the three `lfm3-q4`
   `gpu-float`, `gpu-float-ub32` and `gpu-float-static` prompt 0 first `kl_mean`
@@ -5012,18 +5007,18 @@ S3), Float alone, from `measure_gpu_tolerance` at the prompts' own ends, native
 lanes, tuning rows on, on Windows with the AMD proprietary driver: `Vulkan0` the
 RX 7900 XTX at its defaults and `Vulkan1` the integrated RDNA2 GPU. The RX 7900
 XTX set every Float worst value (KL 7.731e-6, `gpu`, prompt 2, prefill); the
-integrated GPU measured at most 2.6e-7. On **2026-12-10** (Bonsai perf slice A,
-[`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md)), after `PQ2_0` gained the
-full int8 `dp4a` Vulkan tier (`mmv_mw.decode_int8@pq2_0 = true`,
-`native_mmv_pq2_warp`, `native_mmv_mrow`, `mmq`, `mmq_wide`, `i8cm`), `Int8` and
-`KvQ8` rows were added from `measure_gpu_tolerance` with `INFR_TOL_REFCACHE=on`
-on Linux across `Vulkan0` (Intel Xe1, Mesa 26.3.1 ANV) and `Vulkan1` (NVIDIA
-MX550, driver 620.85.02), leaving the `Float` row untouched. Every measured
-digit matched `Ternary-Bonsai-2-2B-Q2_0.gguf` (MX550 `gpu-ub32` decode prompt 2
-KL `9.2740e-3` at pos 183, mean `3.6126e-4`, cos `0.996907`, dev `7.7553e-3`,
-top1 32/32; Xe1 `gpu-ub32` KL `4.6388e-3`, `gpu` KL `4.2353e-4`; `KvQ8` worst KL
-`5.8430e-5` on Xe1, mean `3.7337e-6` and dev `2.0087e-3` on MX550), giving
-`Int8` `(1.9e-2, 7.3e-4, 0.9938, 1.2e-2, 1.00, 3)` and `KvQ8`
+integrated GPU measured at most 2.6e-7. On **2026-12-10** (`7af834405`), after
+`PQ2_0` gained the full int8 `dp4a` Vulkan tier
+(`mmv_mw.decode_int8@pq2_0 = true`, `native_mmv_pq2_warp`, `native_mmv_mrow`,
+`mmq`, `mmq_wide`, `i8cm`), `Int8` and `KvQ8` rows were added from
+`measure_gpu_tolerance` with `INFR_TOL_REFCACHE=on` on Linux across `Vulkan0`
+(Intel Xe1, Mesa 26.3.1 ANV) and `Vulkan1` (NVIDIA MX550, driver 620.85.02),
+leaving the `Float` row untouched. Every measured digit matched
+`Ternary-Bonsai-2-2B-Q2_0.gguf` (MX550 `gpu-ub32` decode prompt 2 KL `9.2740e-3`
+at pos 183, mean `3.6126e-4`, cos `0.996907`, dev `7.7553e-3`, top1 32/32; Xe1
+`gpu-ub32` KL `4.6388e-3`, `gpu` KL `4.2353e-4`; `KvQ8` worst KL `5.8430e-5` on
+Xe1, mean `3.7337e-6` and dev `2.0087e-3` on MX550), giving `Int8`
+`(1.9e-2, 7.3e-4, 0.9938, 1.2e-2, 1.00, 3)` and `KvQ8`
 `(1.2e-4, 7.5e-6, 0.99996, 3.1e-3, 1.00, 1)`. `gpu_seam_tolerance_bonsai2_pq2_0`
 now checks all six configurations (`gpu`, `gpu-ub32`, `gpu-float`,
 `gpu-float-ub32`, `gpu-float-static`, `gpu-kv-q8-float`) plus the greedy check
@@ -5086,7 +5081,17 @@ driver 620.85.02) and Intel Xe1 (`Vulkan0`, Mesa 26.3.1 ANV):
     pos 183); `gpu-ub32` `4.6388e-3` at pos 183 (mean `2.1254e-4`, vs `cpuprod`
     `1.3113e-3` at pos 181).
 
-**Ternary-Bonsai-2-2B's `PTQ1_0` row was set the same day** (`models/bonsai.md`
+The same cell, later (`Q2_0`, `gpu-ub32` prompt 2 decode). The RX 7900 XTX under
+RADV (Mesa 26.3.2) fails it too: KL 8.3623e-3 at position 183 (2026-12-22, run
+at `d74f845f`, which is not on `main`: its landed form `02f1d7cce` has another
+tree). Against the emulated reference, bound 1.0000e-2, both cards pass:
+4.1856e-3 on the MX550 (`9471140f`) and 3.5490e-3 on the RX 7900 XTX (commit and
+command not recorded). The owner decided on 2026-12-22 that the row is not
+widened, that `nvidia-mx550-mmv-q2-warp` stays, and that the old row stops
+binding on a card once that card is switched to the emulated gate
+([`mx550-bonsai2-decode-bound`](../backlog/mx550-bonsai2-decode-bound.md)).
+
+**Ternary-Bonsai-2-2B's `PTQ1_0` row was set 2026-12-06** (`models/bonsai.md`
 S4), Float alone because no Vulkan int8 tier takes `PTQ1_0` yet, from the same
 runs on the same devices. The checkpoint is ternary at group 128, so the
 `PTQ1_0` file holds the `PQ2_0` file's weights: compared on 2026-12-06, every
@@ -5099,7 +5104,7 @@ the integrated GPU at most 2.6e-7 again, so the Float row matches `PQ2_0`'s.
 included (89 of 89 on the RX 7900 XTX after S2b's fix). No planted bug was run
 against this row.
 
-**Bonsai-1.7B's `Q1_0` row was set the same day** (`models/bonsai.md` S5), Float
+**Bonsai-1.7B's `Q1_0` row was set 2026-12-06** (`models/bonsai.md` S5), Float
 alone, as no Vulkan int8 tier takes `Q1_0`, from the same kind of runs on the
 same devices. The model is `qwen3` with YaRN rope scaling in its file, which
 infr did not apply when the row was measured: the CPU reference and the GPU runs

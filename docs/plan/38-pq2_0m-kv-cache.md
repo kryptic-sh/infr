@@ -38,7 +38,8 @@ orthonormal Sylvester Hadamard matrix when the head width is a multiple of 64
 (`attn_rot_k` / `attn_rot_v` in `llama-kv-cache.cpp`). infr rotates only a
 session that names pq2_0m; widening that is
 [`kv-hadamard-rotation`](../backlog/kv-hadamard-rotation.md), an accuracy lever
-outside this plan.
+outside this plan. The fork's full rule is in
+[`models/bonsai.md`](../models/bonsai.md), "The fork's KV rotation".
 
 ## What already exists
 
@@ -103,8 +104,9 @@ does not copy them:
   emulation models it.
 
 Also relevant: [`kv-hadamard-rotation`](../backlog/kv-hadamard-rotation.md),
-already on `main` with the fork's measurements (S1 does not bring the branch's
-copy over again, and updates the entry where pq2_0m changes what is true);
+already on `main` (the fork's measurements are in
+[`models/bonsai.md`](../models/bonsai.md); S1 does not bring the branch's copy
+over again, and updates the entry where pq2_0m changes what is true);
 [`bonsai-fork-parity`](../backlog/bonsai-fork-parity.md) (this plan closes its
 KV item) and [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md) (the GPU speed
 work for Bonsai formats; S5 is the KV part).

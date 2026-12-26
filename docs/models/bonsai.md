@@ -143,8 +143,12 @@ blocks.
    `native_decode.glsl` at `Q2_0_QK = 128` (dense GEMV, multi-row GEMV, coopmat
    GEMM, the id / multi-slot / paged expert GEMVs and the embedding gather), and
    Metal's `DEC16_Q2_0_CODEC` (GEMV, row-tiled and cooperative GEMMs, embedding
-   gather; compile- and run-checked by Metal CI only). The int8 Vulkan tiers
-   `Q2_0` has do not take it yet
+   gather; compile- and run-checked by Metal CI only). It has `Q2_0`'s int8
+   `dp4a` Vulkan tier since 2026-12-10 (`7af834405`, whose message records the
+   gains over the float decode on the Xe1 and MX550; the six int8 shaders take
+   `-DQ2_0_QK=128u`, and `mmv_mw.decode_int8@pq2_0` is on).
+   `native_gemm_i8cm_pq2_0_{l,m}` has not been measured on an int8
+   cooperative-matrix GPU
    ([`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md)).
    `pq2_0_real_blocks_match_the_prism_fork` holds ten blocks of
    Ternary-Bonsai-2-2B-PQ2_0 to the fork's own `to_float`, bit for bit. Against
@@ -154,19 +158,20 @@ blocks.
    CPU), 0.99990 and 0.094 on Vulkan (RX 7900 XTX, fork Vulkan; 0.99995 and
    0.101 against the fork's CPU). The legacy `Q2_0` hint names the `PQ2_0` file
    as loadable. A Float tolerance row (`Ternary-Bonsai-2-2B-PQ2_0.gguf`,
-   measured on both GPUs here; no Int8 row, since no int8 tier takes the format)
+   measured on both GPUs here; `Int8` and `KvQ8` rows came with the int8 tier)
    and `gpu_seam_tolerance_bonsai2_pq2_0`, which passes on both GPUs, its greedy
    check included (on the RX 7900 XTX once S2b's greedy-check fix landed).
 5. **S4 — `PTQ1_0`. Done.** `DType::Ptq1_0` (ggml type id 143) runs on `TQ1_0`'s
    code with the block size as a parameter: `dequant_block`, the CPU row
    expansion `tq1_0_expand_row::<QK>`, the Vulkan decode in `native_decode.glsl`
    at `TQ1_0_QK = 128` (dense GEMV, coopmat GEMM, the id / multi-slot / paged
-   expert GEMVs and the embedding gather; `TQ1_0` has no multi-row GEMV or int8
-   tier, so neither has `PTQ1_0`), and Metal's `DEC16_TQ1_0_CODEC` (GEMV,
-   row-tiled and cooperative GEMMs, embedding gather; compile- and run-checked
-   by Metal CI only). The CPU dot is new, `vec_dot_ptq1_0_batch`, on the
-   32-element int8 activation as the fork pairs it with `Q8_0`; scalar only, as
-   `TQ1_0`'s are. `ptq1_0_real_blocks_match_the_prism_fork` holds ten blocks of
+   expert GEMVs and the embedding gather; multi-row and int8 `dp4a` kernels for
+   `TQ1_0` and `PTQ1_0` came later, `beb3626cb` and `9c6337076`), and Metal's
+   `DEC16_TQ1_0_CODEC` (GEMV, row-tiled and cooperative GEMMs, embedding gather;
+   compile- and run-checked by Metal CI only). The CPU dot is new,
+   `vec_dot_ptq1_0_batch`, on the 32-element int8 activation as the fork pairs
+   it with `Q8_0`; scalar only, as `TQ1_0`'s are.
+   `ptq1_0_real_blocks_match_the_prism_fork` holds ten blocks of
    Ternary-Bonsai-2-2B-PTQ1_0 to the fork's own `to_float`, bit for bit; every
    quantized tensor of the file decodes (the fork's `to_float`) to the same f32
    bits as the `PQ2_0` file's, and every f32 tensor is byte-identical, since the
@@ -187,10 +192,11 @@ blocks.
    the 32-element int8 activation (as the fork pairs both with `Q8_0`; scalar,
    its dot shared with `PTQ1_0`'s), the Vulkan decode `FMT_Q1_0` in
    `native_decode.glsl` at `Q1_0_QK` 128 and 64 (dense GEMV, coopmat GEMM, the
-   id / multi-slot / paged expert GEMVs and the embedding gather; no multi-row
-   GEMV or int8 tier) and Metal's `DEC16_Q1_0_CODEC` (compile- and run-checked
-   by Metal CI only). `q1_0_real_blocks_match_the_prism_fork` holds ten blocks
-   of `prism-ml/Bonsai-1.7B-gguf`'s `Bonsai-1.7B-Q1_0.gguf` to the fork's
+   id / multi-slot / paged expert GEMVs and the embedding gather; multi-row and
+   int8 `dp4a` kernels came later, `80cec1c59` and `9c6337076`) and Metal's
+   `DEC16_Q1_0_CODEC` (compile- and run-checked by Metal CI only).
+   `q1_0_real_blocks_match_the_prism_fork` holds ten blocks of
+   `prism-ml/Bonsai-1.7B-gguf`'s `Bonsai-1.7B-Q1_0.gguf` to the fork's
    `to_float`, bit for bit; **no real `PQ1_0` file was tested**:
    `pq1_0_synthetic_blocks_match_the_prism_fork` holds synthetic blocks to the
    fork's dequant, and it has no model or tolerance row. The model is `qwen3`
@@ -248,6 +254,70 @@ decode, `infr bench` under `INFR_PROF_OPS=1` (profiled, not a timing),
 | Raphael iGPU | `native_ptq1_0` (pp512)      | 422 ms  | 88.4 ms |
 
 infr uses no cooperative matrix on the iGPU, so its prefill is the GEMV.
+
+### What the transform still costs, and its kernels
+
+The S2b table's `op / skipped` column is the transform's cost with
+`Op::Hadamard` as first built: each folded input is one more dispatch (up to one
+per `Site` per layer, plus the head's and the embedding's inverse). Fusing the
+signs and butterfly into the op that writes the activation (the RMSNorm before
+`attn_*` / `ffn_*`, the gated activation before `ffn_down`) would remove them;
+it has not been tried. The kernels changed afterwards and the loss was not
+re-measured here: `d85631f65` cut `hadamard.comp`'s shared array to 4 KiB,
+`261a766f9` added the `-DQ8` builds that fuse the activation quantize into the
+output store, and `6869bddd6` added the builds for blocks of 512 and 1024, gave
+them `-DQ8`, and made the `gdn_v_grouped` regrouping one `Op::HadamardPerm`
+instead of one `Op::CopyStrided` per key head per value head. Metal's
+`hadamard_f32` still declares the `HADAMARD_MAX_BLOCK` threadgroup array (16
+KiB) at every block.
+
+### DeltaNet q/k normalization
+
+The fork keeps `x / max(‖x‖, eps)` (`ggml_l2_norm`, `src/models/qwen35.cpp`);
+infr and upstream compute `x / sqrt(‖x‖² + eps)`. On Ternary-Bonsai-2-2B (CPU,
+the 13-token fork dump) swapping infr's CPU to the fork's form moved the top
+logit by 0.013 and left the fork gap where it was (max |Δlogit| 0.124 to 0.131,
+probability cosine 0.9999959 to 0.9999960). Matching it means a gated flag
+through `Op::DeltaNet` on all three backends. Rule (orchestrator, 2026-12-24):
+follow the reference if the difference shows in the output. Whether this
+measurement counts as showing is not recorded, so it stays open in
+[`bonsai-fork-parity`](../backlog/bonsai-fork-parity.md).
+
+### The fork's KV rotation
+
+llama.cpp, upstream and the fork, rotates Q and K after RoPE, V before the cache
+write and the attention output after it, by an orthonormal Sylvester Hadamard
+matrix (`build_attn` in `llama-graph.cpp`, with the rotation inputs `self_k_rot`
+and `self_v_rot`). The fork's rule (`src/llama-kv-cache.cpp`, read 2026-12-13):
+K is rotated (`attn_rot_k`) when rotation is not disabled
+(`LLAMA_ATTN_ROT_DISABLE=1`, or `llama_model_set_attn_rot` setting
+`model.attn_rot` false), `n_embd_head_k_all > 0`, `type_k` is quantized
+(`ggml_is_quantized`) and `hparams.n_embd_head_k()` (layer `il = 0`'s width) is
+a multiple of 64; V (`attn_rot_v`) likewise with `n_embd_head_v_all` and
+`n_embd_head_v()`. `n_embd_head_k_all` is the head width shared by every layer
+of that cache, or -1 when its layers differ, so a sliding-window model's two
+caches each rotate at their own width (gemma4: 256 and 512). K's block is the
+widest power of two dividing that width, from 64 up; V's is 64 (the widening is
+commented out). The DeepSeek 3.2, V4, GLM-DSA and dots3 architectures also set
+`attn_rot_k` when the full K head width equals the indexer head size.
+
+So llama.cpp rotates the q8_0, q4_0, q4_1, q5_0, q5_1 and iq4_nl caches that
+infr leaves unrotated
+([`kv-hadamard-rotation`](../backlog/kv-hadamard-rotation.md)). The fork's CPU
+build measured on 2026-12-06 (branch `xtx-win/s6-pq2_0m-kv-parked`; not re-run),
+one 1258-token prompt, KL of the last row's next-token distribution from the
+same build's f16 cache, both sides at the named type:
+
+| KV   | Bonsai 2 2B, rot | Bonsai 2 2B, off | Qwen3.5-0.8B, rot | Qwen3.5-0.8B, off |
+| ---- | ---------------: | ---------------: | ----------------: | ----------------: |
+| q8_0 |          2.08e-6 |          1.49e-6 |           2.10e-4 |           1.89e-4 |
+| q5_1 |          8.67e-6 |          5.57e-6 |           4.19e-4 |           1.92e-3 |
+| q5_0 |          4.99e-6 |          3.87e-6 |           1.05e-3 |           6.42e-4 |
+| q4_1 |          2.43e-5 |          1.13e-5 |           5.96e-4 |           2.69e-3 |
+| q4_0 |          1.50e-5 |          3.90e-5 |           1.67e-3 |           1.78e-3 |
+
+One row is too noisy to decide on: the differences go both ways and stay small,
+unlike pq2_0m's (5.5e-4 against 2.4e-2 on Bonsai 2).
 
 ## Verification
 

@@ -739,6 +739,31 @@ its cost benchmark with the `INFR_MATH_BENCH_*` knobs, and the lint that banned
 the loose built-ins; `math_two_prod` survives as `rope_two_prod` in
 `rope_angle.glsl` and `math_div` as `exact_div` in `exact_div.glsl` (below).
 
+### Where the GPU computes by another formula than the CPU
+
+In these a kernel and the CPU reference differ in the formula, not only in a
+summation order, so they cannot be bit-equal however the sums are modelled (read
+in the code, 2026-12-26). Which side the emulation follows is decided in
+[plan 41](../plan/41-gpu-order-emulation.md), "Goal and acceptance".
+
+- **The sigmoid gate.** `mul_sigmoid.comp` computes `a / (1.0 + exp(-g))`, with
+  one rounding after the denominator. The CPU's `gated_act_row`
+  (`infr-cpu/src/kernels.rs`) takes `math::sigmoid_slice`, whose
+  `sigmoid_finish` (`infr-core/src/math.rs`) rounds `1.0 / (1.0 + e)`, and then
+  multiplies by `a`.
+- **DeltaNet's softplus.** The DeltaNet shaders (`deltanet.comp`,
+  `deltanet_decode.comp`, `deltanet_gates.comp`, `deltanet_gates_seq.comp`,
+  `deltanet_chunked.comp`, `deltanet_strided.comp`) compute
+  `log(1.0 + exp(-abs(x)))`; the CPU's `math::softplus` uses `ln_1p`.
+- **DeltaNet's normalization of `q` and `k`.** `deltanet_norm.comp`,
+  `deltanet_prep.comp`, `deltanet_chunked.comp` and `deltanet_decode.comp` form
+  a reciprocal and multiply by it (`deltanet_decode.comp` with `inversesqrt`,
+  the others with `1.0 / sqrt(..)`). `deltanet.comp`, `deltanet_strided.comp`
+  and the CPU's `deltanet_scan` (`infr-cpu/src/exec/recurrent.rs`) divide,
+  `x / n * qscale`. `deltanet_decode.comp` serves a one-row decode at key head
+  dim 128 where its shape and device limits admit it, so which formula decode
+  takes depends on the route.
+
 ### What stays exact, and why
 
 Two groups of operations are held to the CPU rather than to the driver: RoPE's

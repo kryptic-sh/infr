@@ -673,7 +673,16 @@ RDNA4, whose +0.65% (below) is within a clock difference.
   applied in the tensor core), which RDNA4 does not expose (no `e2m1` coopmat
   config). fp8/int8 coopmat stay as gated-off measurement paths; the win, if a
   low-bit-float model ever needs it, is a native weight format, not an
-  operand-type swap on a dequant-bound GEMM.
+  operand-type swap on a dequant-bound GEMM. A native FP4 coopmat GEMM is
+  blocked on the shader toolchain
+  ([`../kernel-tuning.md`](../kernel-tuning.md)). When it is not: both operands
+  must be E2M1, so activations need per-block scales (32 for MXFP4, 16 for
+  NVFP4) and every K-block's sub-product needs the rescale
+  `s_act[row] * s_w[col]`, which a plain coopmat cannot apply in-fragment (store
+  to shared and read back per block, or `coopMatPerElementNV` with coopmat2).
+  The probe records only `f4_coopmat: bool`, and FP4 hardware tiles likely have
+  K = 32 or 64, so the capability needs the tile shape before a kernel can be
+  gated on it.
 
 ## Measurements moved from the backlog
 

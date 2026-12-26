@@ -84,10 +84,10 @@ test holds the op's reduction bit for bit (through a copy that writes the sum
 out, as `elementwise::measure_elementwise_orders` already does for the norms and
 the softmax) and states what it leaves out.
 
-Where a kernel computes an op by another formula than the CPU reference
-([`gpu-cpu-formula-splits`](../backlog/gpu-cpu-formula-splits.md)), the plain
-CPU stays the reference for what is right, and it is the emulation that follows
-the GPU's formula.
+Where a kernel computes an op by another formula than the CPU reference (listed
+in [`internals/math.md`](../internals/math.md), "Where the GPU computes by
+another formula than the CPU"), the plain CPU stays the reference for what is
+right, and it is the emulation that follows the GPU's formula.
 
 **"Fully modelled"** is defined by the kernel inventory (S0c), not by this
 plan's prose: a phase of a cell is fully modelled on a device when every kernel

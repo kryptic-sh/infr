@@ -1385,6 +1385,26 @@ and not re-measured. RX 7900 XTX under RADV,
 ms, which is 1.5 ms per dispatch for a 32k-key span, against llama.cpp finishing
 the same 8-row prefill in 11.7 ms (0.42 ms a layer).
 
+**The batched route against the split-K partial on 2 to 4 rows (2026-12-20).**
+RX 7900 XTX, Mesa RADV 26.3.2, release build of `c9230ca6`, an
+`attn_mrows.min_rows` A/B under `gatr perf`, the default `12` against `4`, `3`
+and `2`, ubatch 1024:
+`infr bench <model> --dev Vulkan0 -p P -d 32768 -r 5 --ctx 33280 --json --set kernels.vulkan.tune.attn_mrows.min_rows=N`.
+Q4_K_M models, `t/s`, each the mean of two readings of five reps:
+
+| Cell       | Model | `12`  | `4`   | `3`   | `2`   |
+| ---------- | ----- | ----- | ----- | ----- | ----- |
+| pp4@d32768 | 0.6B  | 303.7 | 264.0 | 261.1 | 260.3 |
+| pp4@d32768 | 1.7B  | 291.2 | 246.6 | 251.3 | 251.0 |
+| pp4@d32768 | 8B    | 114.1 | 109.0 | 109.9 | 109.6 |
+| pp2@d32768 | 0.6B  | 259.4 |       |       | 133.4 |
+| pp2@d32768 | 1.7B  | 236.7 |       |       | 128.6 |
+| pp2@d32768 | 8B    | 94.6  |       |       | 57.9  |
+
+At 2 rows only `min_rows=2` changes the route. So the default `min_rows` stayed
+on this card (other devices have rows that lower it). Its 4-row turns have since
+moved to the flash tier by `radv-rdna3-flash-few-rows` (2026-12-25).
+
 ### Short-turn cells at 16k and 32k, RX 9060 XT (2026-12-08 sweep)
 
 Open work: [`short-turns-at-depth`](../backlog/short-turns-at-depth.md). RX 9060

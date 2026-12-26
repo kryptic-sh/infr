@@ -124,6 +124,37 @@ infr's Vulkan memory comes from heapr (owner, 2026-12-08; own repository on
 crates.io, owner, 2026-12-13), over one lock, except P2P and the UMA probe's
 import.
 
+## Shared blocks
+
+The block schedule, the own-block rule and the refit after a refusal are in
+[`../kernel-tuning.md`](../kernel-tuning.md), `memory.block_min_mib` /
+`block_max_mib`. A pooled buffer that gets a block of its own for being larger
+than the type's current block is charged by the guard as `Commit::Own` and freed
+when it drops; this is intended, not a bug.
+
+The growing blocks came with `aad0c0d6`. Measured 2026-12-07 for it, still on
+gpu-allocator, with `INFR_PROF_VRAM=1 infr bench <gguf> --pg 4096,64 -r 1` on
+Qwen3-0.6B and gemma-3-1b-it Q4_K_M: open pool blocks fell from 320 to 8 MiB on
+the MX550 (NVIDIA 620.85.02) and from 384 to 12 MiB on the Xe1 (ANV), the
+sub-allocated bytes unchanged. What a forward cost when it opened and destroyed
+those small blocks each time is in `30acc1136`'s message.
+
+## Releasing blocks under unified memory
+
+`VulkanShared::release_reclaimable` waits for the driver's budget to show the
+freed blocks only with a live budget and no `BudgetCeiling::AnvTracked` ceiling,
+so an integrated GPU under Mesa ANV's ceiling never waits (its doc comment in
+`crates/infr-vulkan/src/memory.rs`). The unified-memory spill
+(`uma_spill_target`, not run under `memory.placement = system`) releases when a
+buffer fits the device-local heap only with the empty pool blocks counted. On
+Windows `thread::sleep` of `RELEASE_POLL` typically sleeps about 15 ms, the
+timer's resolution (2026-12-16, on the Windows RX 9060 XT machine; command not
+recorded), and no wait that looped was found on AMD Windows. The 2.6 to 3.7 ms
+for a whole KV allocation, wait included, is from the RX 7900 XTX (`4b290dd5`;
+command and driver not recorded), which never takes this spill path. The cost on
+unified memory is open in
+[`unified-spill-release-wait`](../backlog/unified-spill-release-wait.md).
+
 ## Decisions
 
 A retry after a refusal runs outside the pool's lock: an eviction hook inside it

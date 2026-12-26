@@ -200,6 +200,18 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   65504 (an unnormalised down-projection input can get there) becomes inf.
   Unvalidated on hardware (compile-checked and `spirv-val`-validated;
   `moe_f16_coopvec_gemv_matches_host` is the parity test). Default: `false`.
+- Before reading a result of `gemv.coopvec` or `moe.coopvec`: each invocation
+  points `coopVecMatMulNV` at its own 16-row matrix tile with `RowMajor` layout,
+  not one shared matrix in `InferencingOptimal` layout (which needs a
+  `vkConvertCooperativeVectorMatrixNV` repack at load), so measure that layout
+  too before concluding coopvec does not pay. `probe_coopvec_combos` and the
+  `caps.coopvec_f16_f32` gate have only run their extension-absent path. Not
+  covered: quantized expert banks (coopvec takes f16, fp8 or int8 matrices, so a
+  Q8_0 or K-quant bank needs a repack or an int8 path), the paged pager arena
+  and the single-slot `linear_native_id`. RADV does not list
+  `VK_NV_cooperative_vector` (Mesa 26.1.4 in default and driconf modes; Mesa
+  26.3.3 on the RX 7900 XTX and Raphael, `vulkaninfo`), so AMD under RADV cannot
+  run them.
 - `moe.paged_decode_handoff` turns on the opt-in GPU-resident paged-MoE decode
   handoff. A small-m paged layer whose unrouted experts are not all resident
   records `moe_paged_hit` over the router's routed ids and the layer's frozen
@@ -224,6 +236,18 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   (`native_gemm_f8cm_cm2_q8_0`, `native_gemm_f8cm_cm2_q8_0_n128`, built from
   `native_gemm_f8cm_q8_0.comp -DUSE_CM2`), gated on
   `caps.f8_coopmat && caps.coopmat2 && gemm_f8cm.enabled`. Default: `false`.
+- **Native FP4 (`E2M1`) cooperative-matrix GEMM for MXFP4 / NVFP4: blocked on
+  the shader toolchain** (checked 2026-12-06 and again 2026-12-15).
+  `GL_EXT_float_e2m1` (`GL_EXT_ocp_microscaling_types`) adds `floate2m1_t` but
+  forbids it in buffer and shared memory, has no conversion from wider floats
+  and says nothing about cooperative matrices; glslang (shaderc v2026.3 in
+  Vulkan SDK 1.4.357.0, and upstream `main` at `235879694a`) rejects
+  `coopmat<floate2m1_t, ...>` as an invalid basic type. A hand-built SPIR-V type
+  through `GL_EXT_spirv_intrinsics` was declined as unverifiable without
+  hardware. The only FP4 matrix change found upstream is SPIRV-Headers #648
+  (Intel's `SPV_INTEL_subgroup_matrix_multiply_accumulate`). What a kernel would
+  have to handle is in [`perf/playbook.md`](perf/playbook.md), "Why no 8-bit
+  operand swap wins".
 - `gemm.kq_fma` turns on the fp32 quantized-weight prefill GEMM
   (`native_gemm_kq_fma`: Q4_K/Q6_K weights whose `in_f` is a multiple of 256,
   and Q4_0/Q5_0/Q8_0/Q4_1/Q5_1/IQ4_NL weights whose `in_f` is a multiple of 32,
@@ -2451,7 +2475,18 @@ order, and masked keys weigh 0 rather than being erased by a later correction),
 within the same CPU-reference bound. Unvalidated on hardware: no device it has
 been built on has coopmat2, so it is compile-checked and `spirv-val`-validated
 only, and `attention_prefill_flash_coopmat2_matches_cpu` is the parity test for
-an NVIDIA Ada or Blackwell run. Default: off.
+an NVIDIA Ada or Blackwell run. Its routing in
+`Recorder::attention_prefill_flash` (the precedence and the tile pick) is
+exercised only by that ignored test; the unit test covers the gate function
+`flash_coopmat2_ok`, not the routing. Default: off.
+
+`attn_flash_reg.force_br64` is deliberately not a parameter (2026-12-06): the
+register-O flash prefill (`Recorder::attention_prefill_flash_reg`, tile picked
+by `flash_reg_br`) has no production caller, only the recorder's GPU tests, so a
+parameter would change nothing a user runs. Expose it in the change that routes
+a production prefill to `attn_flash_reg`. It also keeps a fixed `1/√hd` score
+scale, so it needs a scale input before anything routes a non-default scale to
+it.
 
 `attn_nonfa.qk_warp` and `attn_nonfa.pv_warp` (both default `true`) pick the
 8-warp builds of the non-flash cooperative-matrix attention prefill (prefills of
@@ -3026,12 +3061,12 @@ row where it wins:
   dispatch cost"), and its prefill pays the fma GEMM on top of the rotations:
   the fix costs 0.72x of the coopmat route at pp512, narrowing to 0.88x at
   d16384. Native stays the default on every Vulkan device and no tuning row
-  turns `exl3.native` off, even where a card measures it slower; these are the
-  figures the open work in [`exl3-native-speed`](backlog/exl3-native-speed.md)
-  has to win back. Not measured: d32768 (skipped on the Xe1 for its time budget,
-  as a d16384 cell already takes minutes per run on the iGPU; not run on the RX
-  7900 XTX), the RX 9060 XT, and the MX550's dense arm (the dense model does not
-  fit its 2 GiB).
+  turns `exl3.native` off (orchestrator, 2026-12-08), even where a card measures
+  it slower; these are the figures the open work in
+  [`exl3-native-speed`](backlog/exl3-native-speed.md) has to win back. Not
+  measured: d32768 (skipped on the Xe1 for its time budget, as a d16384 cell
+  already takes minutes per run on the iGPU; not run on the RX 7900 XTX), the RX
+  9060 XT, and the MX550's dense arm (the dense model does not fit its 2 GiB).
 
 - `exl3.prefill_coopmat` (default `false` everywhere) lets the native path's
   multi-row linear take the f16 cooperative-matrix GEMM on a device that has it
@@ -3044,10 +3079,10 @@ row where it wins:
   rows take the per-row GEMV instead, slower. It reaches only this linear: no
   other model's GEMM choice changes. On the RX 7900 XTX (Vulkan0, RADV) with it
   on, `gpu_seam_tolerance_exl3_qwen3` fails at prefill position 0 and with it
-  off passes ([`exl3-vulkan-left`](backlog/exl3-vulkan-left.md)). Its cost in
-  prefill speed on the RX 7900 XTX is the native coopmat column above (the fma
-  route costs 0.72x of it at pp512, 0.88x at d16384); the RX 9060 XT is not
-  measured here.
+  off passes ([`internals/model-formats.md`](internals/model-formats.md), "On
+  Vulkan"). Its cost in prefill speed on the RX 7900 XTX is the native coopmat
+  column above (the fma route costs 0.72x of it at pp512, 0.88x at d16384); the
+  RX 9060 XT is not measured here.
 - `exl3_dequant.tiles` (`2`, `4` or `8`, default `4`) is the 16x16 trellis tiles
   per workgroup of `exl3_dequant`, one 32-lane fragment each, so 64, 128 or 256
   invocations (the `exl3_dequant_t{2,4,8}` builds).
@@ -3066,7 +3101,18 @@ row where it wins:
   projection's forward and inverse Hadamard rotations into `exl3_mmv_had_w*` and
   `exl3_reduce_had` (two dispatches instead of up to four, bit-identical). Off
   runs `hadamard`, `exl3_mmv_w*`, `splitk_reduce` (while `split_k > 1`) and
-  `hadamard` separately. Recorded 2026-12-10, when `exl3_mmv.fuse_had` landed:
+  `hadamard` separately.
+
+  In the folded kernels each `exl3_mmv_had` workgroup rotates the 128-blocks of
+  its k range itself, so every workgroup of a split repeats the same rotation
+  (the price of no extra dispatch and no intermediate write). A range that is
+  not a whole number of 128-blocks rotates the blocks it overlaps and reads only
+  its own tiles, so any `exl3_mmv.split_k` stays bit-identical
+  (`the_rotated_gemv_is_the_four_dispatches_bit_for_bit`). The blocks per
+  shared-memory pass (`EXL3_HAD_CHUNK` in `exl3_mmv.comp`) is a fixed constant,
+  not tuned.
+
+  Recorded 2026-12-10, when `exl3_mmv.fuse_had` landed:
 
   **The fold loses on slow/bandwidth-bound GPUs and wins on RX 7900 XTX; gated
   behind `exl3_mmv.fuse_had` (done 2026-12-10).** First measured on office-infr

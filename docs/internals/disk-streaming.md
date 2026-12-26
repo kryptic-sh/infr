@@ -662,6 +662,30 @@ layer-major prefill exactly when the dense pager runs (`spill_split_held`);
 `refuse_explicit_ctx` keeps the resident pricing, and the `Resident` retake is
 byte-identical to before.
 
+**A resident placement can clamp the context below the request**
+([`resident-fit-clamps-context`](../backlog/resident-fit-clamps-context.md)).
+Recorded 2026-12-07, before an explicit `--ctx` was kept under resident
+placement (`2a9e1f2e`, 2026-12-13). RX 7900 XTX (RADV Mesa 26.3.1),
+`gemma-4-31B-it-UD-Q5_K_XL.gguf`,
+`INFR_PROF_VRAM=1 infr bench <gguf> --dev Vulkan0 --pg 16384,64 -r 1`:
+
+- With another process holding about 1.7 GiB of VRAM (driver budget 22774.2 MiB
+  at the post-fit checkpoint), `7772c0f1` streamed (350 weight blocks across 16
+  pools, 266 slots cached, 15.69 GB arena and 2.15 GB ring, ctx 16464,
+  chunk 128) and ran pg16384+64 at 270.5 t/s.
+- With the device free (budget 24518.7 MiB), `7772c0f1` and `35a96771` both
+  placed the weights resident with a 256-row prefill chunk, then clamped the
+  context from 16464 to 13312 tokens against the 2.69 GiB left, and the run
+  ended "prompt 16384 + gen 64 exceeds the session KV capacity 13312".
+
+The command is still clamped: a `--pg` shape does not set `device.ctx`, so
+`post_load_ctx` treats the context as the session's own choice (read from the
+code, not re-run).
+
+Not a regression: both binaries agree at the same free VRAM. The MX550 shows the
+same boundary in small (Qwen3-1.7B on `7772c0f1`: the pre-load fit chose
+streamed at 3072, the post-load fit refused it).
+
 Recorded 2026-08-04 for
 [`memory-fit-estimates-left`](../backlog/memory-fit-estimates-left.md), when the
 context fit was sized from the measured VRAM instead of an estimate:

@@ -933,6 +933,12 @@ deepseek2 / deepseek32 now take their factor where llama.cpp does
 (`rope.scaling.factor`, else `rope.scale_linear`, zero as none), so the refusal
 and the parse read the same value.
 
+The owner's rule (2026-12-06): refuse flat out any rope format infr does not
+apply, and support every format real models of the listed architectures use. For
+the DeepSeek YaRN keys llama.cpp now reads for every arch, the decision is to
+follow the reference (orchestrator, 2026-12-24); it is not built yet
+([`rope-scaling-left`](backlog/rope-scaling-left.md)).
+
 **`[chat]`** — chat prompt rendering (`infr run`, `infr serve`). One knob:
 `template_file` (`INFR_CHAT_TEMPLATE_FILE`, `--chat-template-file <PATH>`,
 default unset) — path to a Jinja2 chat-template file that replaces the model's

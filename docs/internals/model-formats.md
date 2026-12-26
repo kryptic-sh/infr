@@ -223,6 +223,28 @@ about 1.4 GiB of the model above and do not fit a 2 GiB card with a context.
   reads. The model has one `Float` row, set by the dense route's worst values on
   an Intel Xe1; it holds the native path there and on the MX550.
 
+Why some of these limits stand (2026-12-08):
+
+- **The dense head.** A trellis head would need a `W_hat` scratch as large as
+  the dense head at every multi-row dispatch. Chunking by output columns takes a
+  tile-range parameter for `exl3_dequant` and a matching `exl3_mmv` window,
+  which were not built (a trellis tile index is `kt * tn + nt`, so a column
+  chunk is strided across tiles), and no GEMM writes a dst column slice.
+- **The scratch is provisioned at `compile`, not at load.** The runner compiles
+  each prefill chunk's graph (`dispatch` in `seam/runner/prefill.rs`), so an
+  allocation failure is an error before any recording, but after the model has
+  loaded. The fit prices the scratch, so it is not expected to fail; allocating
+  at load needs a backend hook the runner calls after placement, which does not
+  exist. The scratch never shrinks while the model lives.
+- **Padded widths** would need, on the native path, a zero pad of the
+  activations before the left rotation and a slice after the right one; the
+  dense path could slice them. No real padded EXL3 model has been run on any
+  backend.
+- **Other architectures** (MoE, MLA, DeltaNet and the like) run on the dense
+  fallback or the CPU. Multi-device wrappers refuse EXL3
+  (`Exl3Weights::Refused`) because sharding a trellis or a rotated activation
+  across ranks is untested.
+
 What is left is in [`exl3-vulkan-left`](../backlog/exl3-vulkan-left.md) and
 [`exl3-native-speed`](../backlog/exl3-native-speed.md).
 

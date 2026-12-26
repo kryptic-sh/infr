@@ -145,6 +145,11 @@ Verify batches and the attention tiers:
   `an_mtp_verify_batch_is_not_admitted_to_nc_fa`,
   `an_mtp_verify_batch_is_not_admitted_to_the_batched_attention_tier`, and the
   GPU test `an_mtp_verify_graph_dispatches_the_per_row_split_k_kernel`.
+- **Left as it was, by design:** a verify batch of `SPLIT_K_END_ROWS` rows or
+  more (the MTP prime, one un-chunked verify over the whole prompt) still takes
+  flash or non-FA, and differs from decode there. The decode floor serves only
+  the rows `split_ok` takes, and non-FA's score scratch grows with the square of
+  the prompt.
 - **What reached those tiers before the guard:** flash needed hd 128, f16
   coopmat, `rows * nkv >= attn_flash.min_head_rows`,
   `rows >= attn_flash.min_rows` and `attn_flash.min_kv_deep` keys. nc_fa needed

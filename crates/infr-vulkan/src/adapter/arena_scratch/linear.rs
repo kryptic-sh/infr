@@ -10,6 +10,7 @@ pub(super) fn collect_linear(
     b: &mut ScratchBuilder,
     env: ArenaScratchEnv<'_>,
     graph: &Graph,
+    folds: &exl3_linear::Exl3Folds,
     fused_add: &HashMap<usize, (TensorId, TensorId)>,
     op_idx: usize,
     op: &Op,
@@ -47,8 +48,15 @@ pub(super) fn collect_linear(
                 .exl3_mmv_split_k
                 .min(in_f / infr_gguf::exl3::TILE)
                 .max(1);
-            if splits > 1 {
-                b.add_op_local(op_idx, "exl3_part", splits * m * out_f * 4);
+            let bytes = splits * m * out_f * 4;
+            if let Some(exl3_linear::Fold::Linear(f)) = folds.fold(op_idx) {
+                // The fused kernels write their planes here while they read the forward rotation's
+                // `x`, last read one op earlier in the graph, and then write the `dst` of the last
+                // op they absorb. Booked from the one to the other, the planes overlap neither.
+                let last = op_idx + 1 + usize::from(f.res.is_some());
+                b.add_op_span_for(op_idx, op_idx - 1, last, "exl3_part", bytes);
+            } else if splits > 1 {
+                b.add_op_local(op_idx, "exl3_part", bytes);
             }
         } else {
             collect_float_linear(

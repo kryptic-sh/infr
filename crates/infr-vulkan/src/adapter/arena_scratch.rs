@@ -269,6 +269,7 @@ pub(super) fn collect_extra_scratch_with(
                     &mut b,
                     env,
                     graph,
+                    folds,
                     fused_add,
                     op_idx,
                     op,

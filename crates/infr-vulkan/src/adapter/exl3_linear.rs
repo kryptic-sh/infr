@@ -81,7 +81,17 @@ pub(in crate::adapter) struct Exl3Folds {
 impl Exl3Folds {
     /// Plan the folds of `graph` for the two fusion switches. Returns an empty table without
     /// scanning op I/O when `fuse_had` is off or no one-row EXL3 `Linear` exists.
-    pub(in crate::adapter) fn plan(graph: &Graph, fuse_had: bool, fuse_add: bool) -> Self {
+    ///
+    /// `add_rms_norm` is the fusion plan's ([`infr_core::fusion::FusionPlan::add_rms_norm`]). An
+    /// `Add` it fuses with the `RmsNorm` after it stays out of the projection: absorbed by both,
+    /// the add would run a second time and read a `dst` that the projection no longer writes. Such
+    /// a pair costs as many dispatches either way.
+    pub(in crate::adapter) fn plan(
+        graph: &Graph,
+        fuse_had: bool,
+        fuse_add: bool,
+        add_rms_norm: &HashMap<usize, usize>,
+    ) -> Self {
         if !fuse_had {
             return Self {
                 folds: HashMap::new(),
@@ -103,7 +113,7 @@ impl Exl3Folds {
         let liveness = TouchLiveness::build(graph, &candidates);
         let mut folds = HashMap::new();
         for lin in candidates {
-            let Some(gemv) = rotated_gemv(graph, &liveness, lin, fuse_add) else {
+            let Some(gemv) = rotated_gemv(graph, &liveness, lin, fuse_add, add_rms_norm) else {
                 continue;
             };
             folds.insert(lin, Fold::Linear(gemv));
@@ -286,18 +296,21 @@ fn fold_of(graph: &Graph, op_idx: usize, fuse_had: bool, fuse_add: bool) -> Opti
     if !fuse_had {
         return None;
     }
-    let liveness = ScanLiveness(graph);
+    let (liveness, none) = (ScanLiveness(graph), HashMap::new());
     match graph.ops.get(op_idx)? {
-        Op::Linear { .. } => rotated_gemv(graph, &liveness, op_idx, fuse_add).map(Fold::Linear),
+        Op::Linear { .. } => {
+            rotated_gemv(graph, &liveness, op_idx, fuse_add, &none).map(Fold::Linear)
+        }
         Op::Hadamard { inverse: false, .. } => {
-            rotated_gemv(graph, &liveness, op_idx + 1, fuse_add).map(|_| Fold::Skip)
+            rotated_gemv(graph, &liveness, op_idx + 1, fuse_add, &none).map(|_| Fold::Skip)
         }
         Op::Hadamard { inverse: true, .. } => {
-            rotated_gemv(graph, &liveness, op_idx.checked_sub(1)?, fuse_add).map(|_| Fold::Skip)
+            rotated_gemv(graph, &liveness, op_idx.checked_sub(1)?, fuse_add, &none)
+                .map(|_| Fold::Skip)
         }
         Op::Add { .. } => op_idx
             .checked_sub(2)
-            .and_then(|lin| rotated_gemv(graph, &liveness, lin, fuse_add))
+            .and_then(|lin| rotated_gemv(graph, &liveness, lin, fuse_add, &none))
             .filter(|r| r.res.is_some())
             .map(|_| Fold::Skip),
         _ => None,
@@ -309,6 +322,7 @@ fn rotated_gemv(
     liveness: &impl FoldLiveness,
     linear: usize,
     fuse_add: bool,
+    add_rms_norm: &HashMap<usize, usize>,
 ) -> Option<RotatedGemv> {
     let Op::Linear {
         x: x_hat,
@@ -349,8 +363,7 @@ fn rotated_gemv(
     else {
         return None;
     };
-    // The fused GEMV reads `x` while it writes the planes (`y_hat`'s buffer at one plane), so the
-    // forward input may not be the GEMV's output.
+    // An `x` that is also the GEMV's output is overwritten by the unfused path: left to it.
     if x == y_hat || fwd_dst != x_hat || inv_x != y_hat || n_in != in_f || n_out != out_f {
         return None;
     }
@@ -367,6 +380,7 @@ fn rotated_gemv(
     let mut res = None;
     let mut final_dst = *dst;
     if fuse_add
+        && !add_rms_norm.contains_key(&(linear + 2))
         && let Some(Op::Add {
             a,
             b,
@@ -492,14 +506,15 @@ pub(super) fn exl3_linear(
     let bits = trellis_bits(weight, in_f, out_f)?;
     if m == 1 {
         let splits = rec.exl3_mmv_splits(in_f);
-        let partials = if splits > 1 {
+        // The fused kernels write the planes whatever their number. One plane does not go to `y`:
+        // the arena may have placed `y` on the `x` they are reading, which the graph reads for the
+        // last time at the op before this one. The scratch is booked clear of it.
+        let partials = if splits > 1 || rotated.is_some() {
             Some(pooled(pool, be_, "exl3_part", splits * out_f * 4)?)
         } else {
             None
         };
         let part = partials.map_or(y, |k| pool[&k].as_ref());
-        // The fused kernels write the planes whatever their number, so one plane lands in `y`,
-        // the rotated output no other op reads (`rotated_gemv`).
         if let Some(r) = rotated {
             if let Some(res) = r.res {
                 return rec.exl3_mmv_rotated_res(
@@ -696,7 +711,7 @@ mod tests {
     /// Compare `Exl3Folds::plan` with the naive `fold_of` reference for every op and selector;
     /// returns whether any op folded.
     fn assert_plan_matches_fold_of(g: &Graph, fuse_had: bool, fuse_add: bool) -> bool {
-        let plan = Exl3Folds::plan(g, fuse_had, fuse_add);
+        let plan = Exl3Folds::plan(g, fuse_had, fuse_add, &HashMap::new());
         let mut any = false;
         for op_idx in 0..g.ops.len() {
             let want = fold_of(g, op_idx, fuse_had, fuse_add);
@@ -777,7 +792,7 @@ mod tests {
         assert!(!assert_plan_matches_fold_of(&g, false, true));
         assert!(!assert_plan_matches_fold_of(&g, false, false));
 
-        let folded = Exl3Folds::plan(&g, true, true);
+        let folded = Exl3Folds::plan(&g, true, true, &HashMap::new());
         assert!(matches!(folded.fold(0), Some(Fold::Skip)));
         assert!(matches!(
             folded.fold(1),
@@ -803,7 +818,7 @@ mod tests {
         assert!(matches!(folded.fold(10), Some(Fold::Skip)));
         assert!(matches!(folded.fold(11), Some(Fold::Skip)));
 
-        let no_add = Exl3Folds::plan(&g, true, false);
+        let no_add = Exl3Folds::plan(&g, true, false, &HashMap::new());
         assert!(matches!(
             no_add.fold(5),
             Some(Fold::Linear(r)) if r.res.is_none() && r.dst == y1i
@@ -820,7 +835,11 @@ mod tests {
         let (dx, dy) = (dense.input(f32d(128)), dense.output(f32d(128)));
         let dw = dense.weight(TensorDesc::new(vec![128 * 128], infr_core::DType::F16));
         linear(&mut dense, dx, dw, dy);
-        assert!(Exl3Folds::plan(&dense, true, true).folds.is_empty());
+        assert!(
+            Exl3Folds::plan(&dense, true, true, &HashMap::new())
+                .folds
+                .is_empty()
+        );
         assert!(!assert_plan_matches_fold_of(&dense, true, true));
     }
 
@@ -873,7 +892,11 @@ mod tests {
         ] {
             assert!(!assert_plan_matches_fold_of(&g, true, true));
             assert!(!assert_plan_matches_fold_of(&g, true, false));
-            assert!(Exl3Folds::plan(&g, true, true).folds.is_empty());
+            assert!(
+                Exl3Folds::plan(&g, true, true, &HashMap::new())
+                    .folds
+                    .is_empty()
+            );
         }
 
         // `x_hat` not Internal.
@@ -950,7 +973,7 @@ mod tests {
             n: 64,
         });
         assert!(assert_plan_matches_fold_of(&g, true, true));
-        let plan = Exl3Folds::plan(&g, true, true);
+        let plan = Exl3Folds::plan(&g, true, true, &HashMap::new());
         assert!(matches!(
             plan.fold(1),
             Some(Fold::Linear(r)) if r.res.is_none() && r.dst == y_inv
@@ -978,7 +1001,7 @@ mod tests {
             n: 128,
         });
         assert!(assert_plan_matches_fold_of(&g, true, true));
-        let plan = Exl3Folds::plan(&g, true, true);
+        let plan = Exl3Folds::plan(&g, true, true, &HashMap::new());
         assert!(matches!(
             plan.fold(1),
             Some(Fold::Linear(r)) if r.res.is_none() && r.dst == y_inv
@@ -1005,7 +1028,7 @@ mod tests {
             n: 128,
         });
         assert!(assert_plan_matches_fold_of(&g, true, true));
-        let plan = Exl3Folds::plan(&g, true, true);
+        let plan = Exl3Folds::plan(&g, true, true, &HashMap::new());
         assert!(matches!(
             plan.fold(1),
             Some(Fold::Linear(r)) if r.res.is_none() && r.dst == y_inv
@@ -1040,7 +1063,7 @@ mod tests {
             n: 128,
         });
         assert!(assert_plan_matches_fold_of(&g, true, true));
-        let plan = Exl3Folds::plan(&g, true, true);
+        let plan = Exl3Folds::plan(&g, true, true, &HashMap::new());
         assert!(matches!(
             plan.fold(1),
             Some(Fold::Linear(r)) if r.res.is_none() && r.dst == y_inv

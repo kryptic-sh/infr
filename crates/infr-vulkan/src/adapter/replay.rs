@@ -319,6 +319,7 @@ fn record_decode_replay(
         graph,
         be_.tuning().exl3_mmv_fuse_had,
         be_.cfg().kernels.vulkan.fuse_add,
+        &fused_add_rms_norm,
     );
     // A streamed Linear's slot address; `None` for every other op.
     let streamed_addr = |op: &Op| -> Result<Option<u64>> {

@@ -859,6 +859,7 @@ fn execute_static_inner(
                 &ssa,
                 be_.tuning().exl3_mmv_fuse_had,
                 be_.cfg().kernels.vulkan.fuse_add,
+                &plan.add_rms_norm,
             );
             let extra_plan = arena_scratch::collect_extra_scratch(
                 be_,
@@ -893,6 +894,7 @@ fn execute_static_inner(
                         graph,
                         be_.tuning().exl3_mmv_fuse_had,
                         be_.cfg().kernels.vulkan.fuse_add,
+                        &plan.add_rms_norm,
                     );
                     (
                         std::borrow::Cow::Borrowed(graph),
@@ -913,6 +915,7 @@ fn execute_static_inner(
                 graph,
                 be_.tuning().exl3_mmv_fuse_had,
                 be_.cfg().kernels.vulkan.fuse_add,
+                &plan.add_rms_norm,
             );
             (
                 std::borrow::Cow::Borrowed(graph),

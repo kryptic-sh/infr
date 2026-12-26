@@ -1647,6 +1647,135 @@ mod tests {
         assert_eq!(bits(&fused), bits(&unfused));
     }
 
+    /// Through the adapter, a decode projection, its residual `Add` and the `RmsNorm` after it: the
+    /// add runs once, with the norm and not in the projection as well, and `exl3_mmv.fuse_had` changes
+    /// no bit of the sum or of the norm. The projection stays two dispatches, planes first: its
+    /// `dst` may lie on the `x` that the first one reads.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn a_folded_projection_leaves_the_add_before_a_norm_to_add_rmsnorm() {
+        use infr_core::{DType, Graph, Op, TensorDesc};
+        let mut rng = Rng::new(0xADD0_4242_CAFE_0002);
+        let n = 1024u32;
+        let trellis = words_to_bytes(&random_trellis(&mut rng, (n * n) as usize / 256, 3));
+        let mut f32s = |scale: f32| {
+            infr_testkit::f32_bytes(&(0..n).map(|_| rng.unit() * scale).collect::<Vec<_>>())
+        };
+        let (x, suh, svh) = (f32s(1.0), f32s(1.0), f32s(1.0 / 128.0));
+        let (seed, weight) = (f32s(1.0), f32s(1.0));
+        let run = |fuse_had: bool, want_norm: bool| {
+            let mut cfg = crate::test_config();
+            let tune = &mut cfg.kernels.vulkan.tune;
+            tune.pin("exl3_mmv.fuse_had", &fuse_had.to_string());
+            let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+            let warps = be.tuning().exl3_mmv_warps;
+            let row = || TensorDesc::new(vec![n as usize], DType::F32);
+            let mut g = Graph::new();
+            let (tx, tseed) = (g.input(row()), g.input(row()));
+            let (xr, yr, sub) = (g.internal(row()), g.internal(row()), g.internal(row()));
+            let (hidden, normed) = (g.internal(row()), g.internal(row()));
+            let out = g.output(row());
+            let [tsi, tso, tn] = [(); 3].map(|()| g.weight(row()));
+            let tw = g.weight(TensorDesc::new(vec![(n * n) as usize], DType::Exl3));
+            let copy = |src, dst| Op::Copy {
+                src,
+                src_off: 0,
+                dst,
+                dst_off: 0,
+                n,
+            };
+            let turn = |x, signs, dst, inverse| Op::Hadamard {
+                x,
+                signs,
+                dst,
+                rows: 1,
+                n,
+                block: 128,
+                inverse,
+            };
+            // Tensors that are gone before the projection, all live at once: what the arena gives
+            // out after them holds their values, not the zeros it starts with.
+            let gone = [(); 8].map(|()| g.internal(row()));
+            for t in gone {
+                g.push(copy(tseed, t));
+            }
+            g.push(copy(tseed, hidden));
+            for t in gone {
+                g.push(Op::Add {
+                    a: hidden,
+                    b: t,
+                    dst: hidden,
+                    n,
+                });
+            }
+            g.push(turn(tx, tsi, xr, false));
+            g.push(Op::Linear {
+                x: xr,
+                weight: tw,
+                dst: yr,
+                m: 1,
+                in_f: n,
+                out_f: n,
+                w_off: 0,
+            });
+            g.push(turn(yr, tso, sub, true));
+            g.push(Op::Add {
+                a: hidden,
+                b: sub,
+                dst: hidden,
+                n,
+            });
+            g.push(Op::RmsNorm {
+                x: hidden,
+                weight: tn,
+                dst: normed,
+                rows: 1,
+                dim: n,
+                eps: 1e-6,
+            });
+            g.push(copy(if want_norm { normed } else { hidden }, out));
+            let bound = [
+                (tx, x.clone()),
+                (tseed, seed.clone()),
+                (tsi, suh.clone()),
+                (tw, trellis.clone()),
+                (tso, svh.clone()),
+                (tn, weight.clone()),
+            ];
+            let (got, grids) =
+                capture_test_grids(|| infr_testkit::run_graph(&be, &g, &bound, out, n as usize));
+            let names: Vec<&'static str> = grids.iter().map(|(name, _)| *name).collect();
+            let bits: Vec<u32> = got.iter().map(|f| f.to_bits()).collect();
+            (bits, names, warps)
+        };
+        // How many dispatches at the end are the add and the norm.
+        let tail_of = |ran: &[&str]| match ran {
+            [.., "add", norm] if norm.starts_with("rmsnorm") => 2,
+            [.., norm] if norm.starts_with("add_rmsnorm") => 1,
+            _ => panic!("no single add before the norm: {ran:?}"),
+        };
+        for want_norm in [true, false] {
+            let (folded, names, warps) = run(true, want_norm);
+            let (plain, plain_names, _) = run(false, want_norm);
+            assert!(
+                folded == plain,
+                "norm={want_norm}: the bits differ; ran {names:?}"
+            );
+            let had_mmv = format!("exl3_mmv_had_w{warps}");
+            let ran: Vec<&str> = names.into_iter().filter(|k| *k != "copy").collect();
+            // The add runs once after the projection: in `add_rmsnorm`, or by itself where the arena
+            // placed the pair so that it may not run fused.
+            let [.., mmv, "exl3_reduce_had"] = ran[..ran.len() - tail_of(&ran)] else {
+                panic!("the projection is not its two dispatches: {ran:?}");
+            };
+            assert_eq!(mmv, had_mmv, "{ran:?}");
+            // The reference rotates in dispatches of its own. Its add and norm may run fused or not,
+            // as the arena places them: the bits are the same.
+            let turns = plain_names.iter().filter(|k| k.starts_with("hadamard"));
+            assert_eq!(turns.count(), 2, "{plain_names:?}");
+        }
+    }
+
     /// `exl3_mmv_mrow` (`-DMROW`, `m = 2..=8`) matches per-row `exl3_mmv` bit for bit across
     /// `m = 2, 3, 4, 8`, `bits = 2, 3, 4`, `splits = 1` and `splits > 1`, and all workgroup
     /// widths (`warps = 1, 2, 4`), including outputs that are not a multiple of `warps` strips.

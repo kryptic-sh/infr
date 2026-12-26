@@ -445,6 +445,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr tune check`'s precision report records a fused producer's f32 result
+  as f32.** A dispatch that writes its result and the int8 codes of it (the
+  fused `-DQ8` kernels) marked both int8. An f32 Linear reading the result was
+  listed as inconsistent (text and `--json`), and the run could not be scored
+  against the emulated reference; an int8 GEMM wrongly reading the f32 result
+  passed, and is now listed. Output values were unaffected.
 - **The time to first token ends at the first generated token** on every
   generation route, in place of the first piece of reply: a reply of tool calls
   only reported about its whole duration, since its calls arrive as generation

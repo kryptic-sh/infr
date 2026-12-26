@@ -211,7 +211,13 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&eps.to_ne_bytes());
-        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.rounds_tail(
+            Rounds::ActInt8(Q8_PLAIN),
+            Outputs {
+                full: 2,
+                rounded: 3,
+            },
+        );
         self.dispatch_wide(
             k,
             &[
@@ -401,7 +407,7 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&eps.to_ne_bytes());
-        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
         self.dispatch_wide(
             k,
             &[
@@ -759,7 +765,7 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&eps.to_ne_bytes());
         // Binding order MUST be x, w, z, y, qa, dact, sact (matches the shader's -DGATE -DQ8
         // layout) so the hazard tracker's `n_out=4` marks the four outputs as written.
-        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
         self.dispatch_wide(
             k,
             &[

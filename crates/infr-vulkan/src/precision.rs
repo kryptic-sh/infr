@@ -6,7 +6,8 @@
 //! FFN it is lowering ([`crate::recorder::Recorder::op_part`]). Every recorder dispatch is
 //! marked as its kernel is chosen: one doing matrix or attention arithmetic with the
 //! [`Precision`] it computes in ([`crate::recorder::Recorder::math`]), one that does none but
-//! rounds what it writes with that rounding ([`crate::recorder::Recorder::rounds`]: an activation
+//! rounds what it writes with that rounding ([`crate::recorder::Recorder::rounds`], or
+//! [`crate::recorder::Recorder::rounds_tail`] where it writes several buffers: an activation
 //! quantize, an f16 store, a KV store or dequantize, the f16 probabilities), any other as neutral
 //! ([`crate::recorder::Recorder::neutral`]: a split-K reduce, a softmax combine, a router's
 //! top-k). The recorder's dispatch chokepoint then files each dispatch of the open op under the
@@ -20,8 +21,9 @@
 //! last prefill chunk's kernels from the chunks' before it.
 //!
 //! The chokepoint also sees the buffers each dispatch binds. The log remembers, per buffer, the
-//! rounding the last dispatch to write it declared, and holds every dispatch of arithmetic to
-//! what wrote its inputs ([`Precision::accepts`], [`Precision::needs`]): an int8 GEMM declared
+//! rounding the last dispatch to write it declared for it (a dispatch with several outputs names
+//! the ones it rounds, [`Outputs`]), and holds every dispatch of arithmetic to what wrote its
+//! inputs ([`Precision::accepts`], [`Precision::needs`]): an int8 GEMM declared
 //! with one quantizer that reads codes another one wrote, or that reads no quantizer's codes at
 //! all, is kept as [`Inconsistent`]. A buffer is matched by its handle and the offset it is bound
 //! at, which every quantizer and its GEMMs share.
@@ -59,10 +61,29 @@ pub enum Mark {
     /// [`Mark::Math`] with the order the kernel sums in, on a device that declares it
     /// ([`PrecisionLog::int8_reading`]).
     Ordered(Precision, ReduceOrder),
-    /// No arithmetic of its own; rounds what it writes.
+    /// No arithmetic of its own; rounds what it writes, which is one buffer.
     Rounds(Rounds),
+    /// [`Mark::Rounds`] for a dispatch that writes several buffers: which of them it rounds.
+    RoundsTail(Rounds, Outputs),
     /// No arithmetic of its own, and nothing rounded.
     Neutral,
+}
+
+/// The outputs of a dispatch that writes several, in binding order: those it keeps in full
+/// precision, then those it rounds (a fused producer's f32 result, then its int8 codes, scales
+/// and sums).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Outputs {
+    pub full: usize,
+    pub rounded: usize,
+}
+
+impl Outputs {
+    /// A fused producer's result, then the int8 codes, scales and sums of it.
+    pub const RESULT_THEN_Q8: Self = Self {
+        full: 1,
+        rounded: 3,
+    };
 }
 
 /// A bound buffer: its handle and the offset it is bound at.
@@ -125,8 +146,8 @@ struct State {
     tags: HashSet<(u32, DispatchTag)>,
     untagged: HashSet<Untagged>,
     inconsistent: HashSet<Inconsistent>,
-    /// The rounding the last dispatch to write each buffer declared; a buffer whose last writer
-    /// rounded nothing is absent.
+    /// The rounding the last dispatch to write each buffer declared for it; a buffer its last
+    /// writer did not round is absent.
     written: HashMap<BufKey, Rounds>,
 }
 
@@ -286,6 +307,10 @@ impl PrecisionLog {
 
     /// File one dispatch of `kernel` under the open op, with the mark set for it. `buffers` are
     /// the buffers it binds, the last `n_out` of them the ones it writes.
+    ///
+    /// # Panics
+    /// If the dispatch is marked as rounding and `n_out` is not what the mark names: one for
+    /// [`Mark::Rounds`], the sum of its [`Outputs`] for [`Mark::RoundsTail`].
     pub(crate) fn dispatched(&self, kernel: &'static str, buffers: &[BufKey], n_out: usize) {
         let mut s = self.state();
         let mark = s.next.take();
@@ -311,9 +336,27 @@ impl PrecisionLog {
             }
             _ => {}
         }
-        for w in writes {
-            match mark {
-                Some(Mark::Rounds(r)) => {
+        let rounded = match mark {
+            Some(Mark::Rounds(r)) => Some((
+                r,
+                Outputs {
+                    full: 0,
+                    rounded: 1,
+                },
+            )),
+            Some(Mark::RoundsTail(r, outputs)) => Some((r, outputs)),
+            _ => None,
+        };
+        if let Some((_, o)) = rounded {
+            assert_eq!(
+                o.full + o.rounded,
+                writes.len(),
+                "{kernel}: its rounding mark names {o:?}"
+            );
+        }
+        for (i, w) in writes.iter().enumerate() {
+            match rounded {
+                Some((r, o)) if i >= o.full => {
                     s.written.insert(*w, r);
                 }
                 _ => {
@@ -321,6 +364,12 @@ impl PrecisionLog {
                 }
             }
         }
+    }
+
+    /// The rounding the log remembers for `buffer`.
+    #[cfg(test)]
+    pub(crate) fn written(&self, buffer: BufKey) -> Option<Rounds> {
+        self.state().written.get(&buffer).copied()
     }
 
     /// Drop what the log remembers of `buffer`'s last writer: the buffer was freed (its handle may
@@ -477,7 +526,7 @@ fn file(
         }
     }
     let rounds = match mark {
-        Some(Mark::Rounds(r)) => Some(r),
+        Some(Mark::Rounds(r) | Mark::RoundsTail(r, _)) => Some(r),
         _ => None,
     };
     let router_row = crate::precision_table::is_f32_router_kernel(kernel);

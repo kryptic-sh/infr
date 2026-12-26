@@ -267,7 +267,8 @@ routed-expert FFN's expert GEMMs in `MoeFfn`; a router: `Part::Router` of
 `Mla`; a KV store: `WriteKv`) and the KV cache formats it touches. Every
 recorder dispatch is marked where its kernel is chosen: one of matrix or
 attention arithmetic with its precision (`Recorder::math`), one that only rounds
-what it writes with that rounding (`Recorder::rounds`: an activation quantize,
+what it writes with that rounding (`Recorder::rounds`, or
+`Recorder::rounds_tail` where it writes several buffers: an activation quantize,
 an f16 store, a KV store or dequantize), any other as neutral
 (`Recorder::neutral`: a split-K reduce, a softmax combine, a router's top-k).
 The recorder's dispatch chokepoint files each dispatch under the open op and the
@@ -607,11 +608,22 @@ block of its online softmax (`kv_tile`: `FLASH_KV_TILE`, the width every flash
 kernel that includes `attn_flash_softmax.glsl` has, held by a shader scan;
 `None` for a softmax over a whole row). A dispatch that does no arithmetic but
 rounds what it writes declares that rounding instead (`Rounds`, through
-`Recorder::rounds`): an activation quantize with its quantizer, an FP8
-activation or weight repack, an f32 value stored as f16 (a cast, RoPE, an f16
-norm), a KV store with its source rounding and cache format, a quantized KV
-cache expanded into an f16 scratch, and the f16 probabilities between the
-softmax and P·V. `neutral` is left for dispatches that round nothing.
+`Recorder::rounds` or `Recorder::rounds_tail`): an activation quantize with its
+quantizer, an FP8 activation or weight repack, an f32 value stored as f16 (a
+cast, RoPE, an f16 norm), a KV store with its source rounding and cache format,
+a quantized KV cache expanded into an f16 scratch, and the f16 probabilities
+between the softmax and P·V. `neutral` is left for dispatches that round
+nothing.
+
+The rounding belongs to what is written. A dispatch that writes one buffer is
+marked with `Recorder::rounds`; one that writes several names them with
+`Recorder::rounds_tail`: how many of its outputs, in binding order, keep full
+precision and how many after them it rounds (a fused producer's f32 result, then
+its int8 codes, scales and sums). The log refuses a mark whose counts are not
+the dispatch's outputs. An output kept in full precision puts no constraint on
+what reads it, so a Linear reading a fused producer's f32 result is consistent,
+except an int8 GEMM that needs a quantizer's codes and finds none, which is
+reported; a GEMV that quantizes its own input reads that result rightly.
 
 Each tag carries its graph (`precision::graph_id`: the graph's op kinds in order
 and whether it is an MTP verify forward, so the chunks of one prefill share it
@@ -1503,8 +1515,15 @@ output, is inconsistent; parts keep an op's precisions apart; every dispatch in
 the recorder's source is marked, and marked as rounding where its kernel stores
 narrower than f32, which a test reads off the source since no device reaches
 them all; and every shader that writes narrower than f32 is listed with where
-its rounding is declared, which a test reads off the shaders). The GPU tests
-above also assert that no dispatch was inconsistent.
+its rounding is declared, which a test reads off the shaders). Which outputs a
+mark rounds is held by
+`a_fused_producers_full_precision_output_is_not_recorded_as_rounded`,
+`an_int8_gemm_reading_a_fused_producers_full_precision_output_is_inconsistent`
+and `a_one_output_rounding_mark_on_several_outputs_is_refused`, the counts by
+`every_recorder_dispatch_is_marked` where the source gives them as literals, and
+each producer's own split by the GPU test
+`multi_output_producers_round_only_what_they_quantize`. The GPU tests above also
+assert that no dispatch was inconsistent.
 `gpu_seam_tolerance_precision_nocoopmat_reports_no_f16_operand` (gemma-3-1b):
 the FloatNoCoopmat run reports no F16-operand dispatch, and the Float run does
 on a device with the cooperative-matrix tier. What the gate's configurations

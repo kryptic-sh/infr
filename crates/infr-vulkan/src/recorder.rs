@@ -11,8 +11,8 @@ use std::collections::HashSet;
 
 use ash::vk;
 
-use crate::precision::Int8Reading;
 use crate::precision::{self as om, Q8_OUTLIER, Q8_PLAIN, Q8_ROW, Q8_TWO_CODE};
+use crate::precision::{Int8Reading, Outputs};
 use infr_core::emulate::order::ReduceOrder;
 use infr_core::precision::{Part, Precision, Rounds};
 use infr_core::{backend::Buffer, error::Result};

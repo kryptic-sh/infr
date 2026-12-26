@@ -31,6 +31,8 @@ mod mla;
 mod moe;
 #[path = "recorder_tests/norm_rope.rs"]
 mod norm_rope;
+#[path = "recorder_tests/precision_marks.rs"]
+mod precision_marks;
 #[path = "recorder_tests/shader_consts.rs"]
 mod shader_consts;
 #[path = "recorder_tests/transfer.rs"]

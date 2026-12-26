@@ -618,12 +618,18 @@ pub const ATTN_DECODE_DSW: u32 = 32;
 /// so they are correct on a ring cache and on a full-context one. `hd` must be exactly 128, 256 or
 /// 512 — every other head dim keeps `attn_partial`'s runtime `hd4` loops. `gqa_heads` 2 and 4
 /// (the `-DGQA_G` builds, see [`attn_decode_gqa_heads`]) exist for hd 128 without a window only.
+/// `short` (`attn_decode.short_pipeline`, asked for this head dim) takes the bit-identical
+/// `-DQK_SHORT` twin where there is one: hd 256, and hd 128 with two heads.
 pub fn attn_decode_kernel(
     hd: usize,
     swa: bool,
     dynac: bool,
     gqa_heads: usize,
+    short: bool,
 ) -> Option<(&'static str, &'static [u32])> {
+    if short && let Some(build) = attn_decode_short_kernel(hd, swa, dynac, gqa_heads) {
+        return Some(build);
+    }
     Some(match (hd, swa, dynac, gqa_heads) {
         (128, false, false, 1) => ("attn_decode", attn_decode_spv()),
         (128, false, true, 1) => ("attn_decode_dynac", attn_decode_dynac_spv()),
@@ -650,6 +656,38 @@ pub fn attn_decode_kernel(
         _ => return None,
     })
 }
+
+/// The `-DQK_SHORT` twin of the build [`attn_decode_kernel`] takes for the shape, or `None` where
+/// none is built.
+fn attn_decode_short_kernel(
+    hd: usize,
+    swa: bool,
+    dynac: bool,
+    gqa_heads: usize,
+) -> Option<(&'static str, &'static [u32])> {
+    Some(match (hd, swa, dynac, gqa_heads) {
+        (128, false, false, 2) => ("attn_decode_g2_short", attn_decode_g2_short_spv()),
+        (128, false, true, 2) => (
+            "attn_decode_g2_dynac_short",
+            attn_decode_g2_dynac_short_spv(),
+        ),
+        (256, false, false, 1) => ("attn_decode_hd256_short", attn_decode_hd256_short_spv()),
+        (256, false, true, 1) => (
+            "attn_decode_hd256_dynac_short",
+            attn_decode_hd256_dynac_short_spv(),
+        ),
+        (256, true, false, 1) => (
+            "attn_decode_hd256_swa_short",
+            attn_decode_hd256_swa_short_spv(),
+        ),
+        (256, true, true, 1) => (
+            "attn_decode_hd256_swa_dynac_short",
+            attn_decode_hd256_swa_dynac_short_spv(),
+        ),
+        _ => return None,
+    })
+}
+
 /// The query heads one `attn_decode` workgroup takes for a layer of `nh` heads over `nkv` kv heads
 /// when `attn_split.decode_gqa_heads` is `want`: its step for the layer's K/V size, [`attn_gqa_heads`]
 /// narrowing it to a count that divides the heads per kv head. Only hd 128 without a window has

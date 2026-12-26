@@ -332,6 +332,45 @@ pub(super) const ATTN: &[Entry] = &[
             "-DSELF_CHUNK",
         ],
     ),
+    // Short-pipeline twins (`-DQK_SHORT`, `attn_decode.short_pipeline`): half the keys in registers
+    // in the QK loop, bit-identical, for threads that spill in the full one (128 registers, ANV).
+    (
+        "attn_decode",
+        "attn_decode_g2_short",
+        &["-DGQA_G=2", "-DQK_SHORT"],
+    ),
+    (
+        "attn_decode",
+        "attn_decode_g2_dynac_short",
+        &["-DGQA_G=2", "-DUSE_PARAMS", "-DSELF_CHUNK", "-DQK_SHORT"],
+    ),
+    (
+        "attn_decode",
+        "attn_decode_hd256_short",
+        &["-DDHD4=64", "-DQK_SHORT"],
+    ),
+    (
+        "attn_decode",
+        "attn_decode_hd256_dynac_short",
+        &["-DDHD4=64", "-DUSE_PARAMS", "-DSELF_CHUNK", "-DQK_SHORT"],
+    ),
+    (
+        "attn_decode",
+        "attn_decode_hd256_swa_short",
+        &["-DDHD4=64", "-DSWA", "-DRING", "-DQK_SHORT"],
+    ),
+    (
+        "attn_decode",
+        "attn_decode_hd256_swa_dynac_short",
+        &[
+            "-DDHD4=64",
+            "-DSWA",
+            "-DRING",
+            "-DUSE_PARAMS",
+            "-DSELF_CHUNK",
+            "-DQK_SHORT",
+        ],
+    ),
     // Lever 1 (kv-decode-perf-levers #1): mainline low-bit KV decode reads the compact GGUF
     // block format INLINE (native_decode `dq()` on the cache via `dq_addr`=k_addr/v_addr), so
     // Q4/Q5 decode moves ¼ the traffic vs the dequant→f16 prepass + f16-scratch read. K and V

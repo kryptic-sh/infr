@@ -109,6 +109,16 @@ fn defaults_are_the_pre_table_rules() {
         assert_eq!(t.mmv_mrow_untiled_int8, id == "intel-rplu-igpu-anv", "{id}");
         assert_eq!(t.attn_nc_fa_gqa_heads, 2, "{id}");
         assert_eq!(t.attn_nc_fa_rows, 32, "{id}");
+        // On for a discrete Xe1 under ANV alone (`intel-xe1-discrete-decode-short-pipeline`).
+        let xe1_anv_discrete = f.arch == "IntelXe1"
+            && f.driver.as_deref() == Some("INTEL_OPEN_SOURCE_MESA")
+            && !f.integrated;
+        let short = if xe1_anv_discrete {
+            super::ShortPipeline::Hd128
+        } else {
+            super::ShortPipeline::Off
+        };
+        assert_eq!(t.attn_decode_short_pipeline, short, "{id}");
         assert_eq!(t.attn_mrows_mode, super::AttnMrowsMode::Auto, "{id}");
         assert_eq!(
             t.attn_mrows_gqa_heads,

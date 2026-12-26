@@ -902,6 +902,13 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("attn_decode_hd512_dynac"),
     unprofiled("attn_decode_hd512_swa"),
     unprofiled("attn_decode_hd512_swa_dynac"),
+    // The `-DQK_SHORT` twins (`attn_decode.short_pipeline`).
+    unprofiled("attn_decode_g2_short"),
+    unprofiled("attn_decode_g2_dynac_short"),
+    unprofiled("attn_decode_hd256_short"),
+    unprofiled("attn_decode_hd256_dynac_short"),
+    unprofiled("attn_decode_hd256_swa_short"),
+    unprofiled("attn_decode_hd256_swa_dynac_short"),
     // PROBE (docs/backlog/decode-at-depth-workgroup-width.md): LDS-staged K-tile decode pass 1 —
     // one whole 128-dim dot per THREAD out of shared memory instead of attn_partial's per-key
     // cross-lane `subgroupAdd`. Reachable ONLY from `Recorder::attn_kv_split_ktile_at`, whose only

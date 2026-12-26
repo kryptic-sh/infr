@@ -4,6 +4,7 @@ use super::types::{Axis, Kind, Param, Ty, U32, USIZE, Value, fixed_set, uint};
 use crate::tuning::ladder::Schedule;
 use crate::tuning::{
     ATTN_PREFILL_MAX_SPLITS, AttnMrowsMode, FLASH_FOLD_MAX_SPLITS, FLASH_FOLD_MIN_KV_PER_SPLIT,
+    ShortPipeline,
 };
 
 pub(super) const PARAMS: &[Param] = &[
@@ -586,6 +587,25 @@ pub(super) const PARAMS: &[Param] = &[
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.attn_decode_enabled),
         set: |t, _, v| t.attn_decode_enabled = v.flag(),
+    },
+    Param {
+        family: "attn_decode",
+        name: "short_pipeline",
+        kind: Kind::Variant,
+        ty: Ty::Choice(ShortPipeline::NAMES),
+        axis: Axis::None,
+        doc: "the head dims whose decode split-K pass 1 holds half the keys at a time in its Q·K \
+              loop (the attn_decode _short builds, bit-identical to the default ones), for a \
+              device whose threads spill registers in the full loop. hd128: with 2 query heads a \
+              workgroup (attn_split.decode_gqa_heads). hd256: every head-dim-256 build. all: \
+              both. Every other shape keeps its default build",
+        rule: "off on every device (rows can turn it on where it is measured faster)",
+        default: |_, _| Value::Text(ShortPipeline::Off.name().to_string()),
+        get: |t, _| Value::Text(t.attn_decode_short_pipeline.name().to_string()),
+        set: |t, _, v| {
+            t.attn_decode_short_pipeline =
+                ShortPipeline::from_name(v.text()).expect("validated as a short_pipeline value");
+        },
     },
     Param {
         family: "attn_decode",

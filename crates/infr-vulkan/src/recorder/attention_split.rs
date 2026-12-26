@@ -617,7 +617,13 @@ impl<'a> Recorder<'a> {
             1
         };
         let fast = if decode_only {
-            crate::kernels::attn_decode_kernel(hd, window > 0, false, gqa)
+            crate::kernels::attn_decode_kernel(
+                hd,
+                window > 0,
+                false,
+                gqa,
+                self.be.tuning().attn_decode_short_pipeline.covers(hd),
+            )
         } else {
             None
         };

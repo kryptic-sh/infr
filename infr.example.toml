@@ -423,6 +423,12 @@ replay = true # false records no decode replay tape
 # (bit-identical to the general attn_partial builds); false keeps attn_partial,
 # for an A/B. Default: true.
 # "attn_decode.enabled" = true
+# The head dims whose attn_decode builds hold half the keys in registers in their
+# Q.K loop (bit-identical), for a GPU whose threads spill registers inside the full
+# loop: "off", "hd128" (with 2 query heads a workgroup), "hd256" or "all". Other
+# shapes keep their build. Default: "off", "hd128" on a discrete Intel Xe1 under
+# Mesa ANV (measured on an Arc A750).
+# "attn_decode.short_pipeline" = "off"
 # Small-m (rows > 1) static split-K pass 1 uses the row-major grid
 # (rows * group, n_chunks, nkv) (-DROWS_X builds of attn_partial.comp,
 # bit-identical to the default grid) so every reader of one (kvh, chunk) K/V

@@ -15,8 +15,8 @@ use super::resolve::{self, Resolved, resolve_with};
 use super::table::{self, Row};
 use super::{
     ATTN_PREFILL_MAX_SPLITS, AttnMrowsMode, AttnSplit, DeltaNetPrefill, DeviceFacts,
-    FLASH_FOLD_MAX_SPLITS, LogitsDecodeRow, MMQ_DTYPES, MMV_MW_DTYPES, QueueFamily, StagingRing,
-    Tuning, arch_from_name, arch_name,
+    FLASH_FOLD_MAX_SPLITS, LogitsDecodeRow, MMQ_DTYPES, MMV_MW_DTYPES, QueueFamily, ShortPipeline,
+    StagingRing, Tuning, arch_from_name, arch_name,
 };
 
 mod audit;

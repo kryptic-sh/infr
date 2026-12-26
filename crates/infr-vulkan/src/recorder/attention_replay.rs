@@ -627,7 +627,13 @@ impl<'a> Recorder<'a> {
         };
         let gqa = crate::kernels::attn_decode_gqa_heads(schedule, nh, nkv, hd, window, size, llc);
 
-        let build = crate::kernels::attn_decode_kernel(hd, window > 0, true, gqa);
+        let build = crate::kernels::attn_decode_kernel(
+            hd,
+            window > 0,
+            true,
+            gqa,
+            self.be.tuning().attn_decode_short_pipeline.covers(hd),
+        );
         build.map(|(n, s)| (n, s, gqa))
     }
 

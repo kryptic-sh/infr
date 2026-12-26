@@ -398,6 +398,7 @@ mod tests {
                 prompt_tokens: 100,
                 completion_tokens: 20,
                 cached_tokens: 0,
+                ..Default::default()
             },
             Finish::Stop,
         );
@@ -530,6 +531,7 @@ mod tests {
                 prompt_tokens: 100,
                 completion_tokens: 10,
                 cached_tokens: 40,
+                ..Default::default()
             },
             Finish::Stop,
         );
@@ -539,6 +541,7 @@ mod tests {
                 prompt_tokens: 80,
                 completion_tokens: 5,
                 cached_tokens: 80,
+                ..Default::default()
             },
             Finish::Stop,
         );
@@ -566,6 +569,7 @@ mod tests {
                     prompt_tokens: 10,
                     completion_tokens: 5,
                     cached_tokens: 0,
+                    ..Default::default()
                 },
                 Finish::Stop,
             );

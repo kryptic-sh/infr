@@ -210,10 +210,31 @@ fn a_tagged_template_on_a_marked_vocabulary_ignores_the_markers() {
         (1, "hm"),
         "{deltas:?}"
     );
+    // A marker's token completes bytes the reader is not given: it counts where it stood, and
+    // the tokens after it where they are.
+    let reply = ["<think>", "\u{FDD0}", "a", "</think>", "b"];
+    let gguf = chat_gguf_with_tokens(
+        "{% for m in messages %}{{ m.content }}{% endfor %}",
+        &["[TOOL_CALLS]", "[ARGS]", "[THINK]", "[/THINK]"],
+    );
+    let marked = ScriptBackend::over(gguf, true, &reply);
+    let outcome = turn(&marked, Some(&weather_tools()), None, &params_with(None)).0;
+    assert_eq!(outcome.reasoning_tokens, 2, "a marker left out");
+
     let params = infr_server::GenParams {
         stop: vec!["hm<tool".into()],
         ..Default::default()
     };
     let (deltas, _) = run(&be, None, &params);
     assert_eq!(content_of(&deltas), "", "{deltas:?}");
+}
+
+/// Reasoning marked by Mistral's tokens is counted.
+#[test]
+fn a_mistral_reply_counts_its_reasoning_tokens() {
+    let be = backend(&["\u{FDD3}", "a", "b", "\u{FDD4}", "c"]);
+    assert_eq!(
+        turn(&be, None, None, &params_with(None)).0.reasoning_tokens,
+        2
+    );
 }

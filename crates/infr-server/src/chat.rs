@@ -200,7 +200,7 @@ pub async fn non_streaming(
     // client that gets `tool_calls` can act on it.
     let finish = if !tool_calls.is_empty() {
         Finish::ToolCalls
-    } else if deadline_hit {
+    } else if deadline_hit && outcome.finish != Finish::ContextFull {
         Finish::Length
     } else {
         outcome.finish
@@ -240,6 +240,7 @@ pub async fn non_streaming(
             },
             logprobs: want_logprobs.then(|| ChatLogprobs::from_tokens(&logprobs)),
             finish_reason: finish.as_str().into(),
+            context_full: finish == Finish::ContextFull,
         }],
         usage: UsageInfo::from_outcome(&outcome),
     })
@@ -380,7 +381,7 @@ pub async fn streaming(
                     created,
                     DeltaPayload::default(),
                     last_logprobs,
-                    Some(finish.as_str().into()),
+                    Some(finish),
                 ));
                 if include_usage {
                     job.send(sse_usage_chunk(cid, model_id, created, &outcome));
@@ -404,7 +405,7 @@ fn sse_chunk(
     created: i64,
     delta: DeltaPayload,
     logprobs: Option<ChatLogprobs>,
-    finish_reason: Option<String>,
+    finish: Option<Finish>,
 ) -> Event {
     let chunk = ChatCompletionChunk {
         id: cid.to_owned(),
@@ -415,7 +416,8 @@ fn sse_chunk(
             index: 0,
             delta,
             logprobs,
-            finish_reason,
+            finish_reason: finish.map(|f| f.as_str().into()),
+            context_full: finish == Some(Finish::ContextFull),
         }],
         usage: None,
     };

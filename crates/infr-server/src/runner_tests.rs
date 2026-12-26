@@ -41,6 +41,7 @@ impl ChatGenerator for LoopGen {
             prompt_tokens: 3,
             completion_tokens: 1,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 }
@@ -313,6 +314,7 @@ async fn queue_wait_counts_against_the_generation_deadline() {
                 prompt_tokens: 3,
                 completion_tokens: 1,
                 cached_tokens: 0,
+                ..Default::default()
             })
         }
     }
@@ -510,6 +512,7 @@ impl ChatGenerator for HangGen {
             prompt_tokens: 1,
             completion_tokens: 0,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 }
@@ -631,6 +634,7 @@ impl ChatGenerator for CountGen {
             prompt_tokens: tokens,
             completion_tokens: 1,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 
@@ -650,6 +654,7 @@ impl ChatGenerator for CountGen {
             prompt_tokens: self.tokens,
             completion_tokens: 1,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 }
@@ -732,6 +737,7 @@ impl ChatGenerator for SlowFirstToken {
             prompt_tokens: 1,
             completion_tokens: 1,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 }
@@ -886,6 +892,7 @@ impl ChatGenerator for SlowPrepare {
             prompt_tokens: 1,
             completion_tokens: 1,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 
@@ -904,6 +911,7 @@ impl ChatGenerator for SlowPrepare {
             prompt_tokens: 1,
             completion_tokens: 1,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 }
@@ -1142,6 +1150,7 @@ impl ChatGenerator for MaskErrorOnceGen {
             prompt_tokens: 3,
             completion_tokens: 2,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 }

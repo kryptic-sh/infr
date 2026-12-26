@@ -8,12 +8,19 @@ use crate::{GenParams, GeneratorStatus, ParamError};
 
 /// Why generation ended — the OpenAI `finish_reason`. The generator reports it; the handlers
 /// serialize it (a tool call still overrides to [`Finish::ToolCalls`] at the wire layer).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Finish {
-    /// EOS, or a `stop` sequence fired.
+    /// The model ended the reply itself.
+    #[default]
     Stop,
-    /// The `max_tokens` / `max_completion_tokens` budget was exhausted.
+    /// One of the request's stop sequences ended it: the one at this index of
+    /// [`GenParams::stop`], from which the request's empty strings are already dropped.
+    StopSequence(usize),
+    /// The `max_tokens` / `max_completion_tokens` budget was exhausted, or the request's
+    /// deadline passed.
     Length,
+    /// The context had no room for more, before the budget was used.
+    ContextFull,
     /// A tool call was emitted.
     ToolCalls,
 }
@@ -22,8 +29,8 @@ impl Finish {
     /// The spelling `finish_reason` carries on the wire.
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Stop => "stop",
-            Self::Length => "length",
+            Self::Stop | Self::StopSequence(_) => "stop",
+            Self::Length | Self::ContextFull => "length",
             Self::ToolCalls => "tool_calls",
         }
     }
@@ -272,7 +279,7 @@ pub fn generate(
 /// What one [`ChatGenerator::chat`] call produced: why it ended, plus the real token counts the
 /// handler needs for a truthful `usage` block (`total = prompt + completion`). Counts are what the
 /// generator actually tokenized/emitted — never a `content.len()/4` estimate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ChatOutcome {
     pub finish: Finish,
     /// The WHOLE prompt, including any part served from a KV prefix cache — OpenAI's
@@ -282,6 +289,33 @@ pub struct ChatOutcome {
     /// How many of `prompt_tokens` were reused from a KV prefix cache rather than prefilled
     /// (`usage.prompt_tokens_details.cached_tokens`). `0` for a generator with no prefix cache.
     pub cached_tokens: u32,
+    /// How many of `completion_tokens` were inside the reply's reasoning, its opening and
+    /// closing markers left out (`usage.completion_tokens_details.reasoning_tokens`). The tokens
+    /// of a stop sequence that fired inside the reasoning count. `0` for a reply without
+    /// reasoning, and for raw completions.
+    pub reasoning_tokens: u32,
+    /// When the first token was generated, which ends the time to first token. `None` from a
+    /// generator that does not say, for which the first piece of reply ends it.
+    pub first_token: Option<FirstToken>,
+}
+
+/// When a generation's first token came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstToken {
+    /// When it was generated: the time after it is the decode's.
+    Alone(std::time::Instant),
+    /// When the block of tokens holding it was generated, as diffusion models generate: how long
+    /// the decode of those tokens took is not known.
+    InBlock(std::time::Instant),
+}
+
+impl FirstToken {
+    /// When the first token was there.
+    pub fn at(self) -> std::time::Instant {
+        match self {
+            Self::Alone(at) | Self::InBlock(at) => at,
+        }
+    }
 }
 
 /// The request's prompt does not fit the model's context. A [`ChatGenerator`] returns it (as the

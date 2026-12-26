@@ -41,7 +41,8 @@ impl StreamJob {
             Ordering::AcqRel,
             Ordering::Acquire,
         ) {
-            Err(DEADLINE_HIT) => Finish::Length,
+            // A full context ended the reply by itself, whatever the timer did.
+            Err(DEADLINE_HIT) if finish != Finish::ContextFull => Finish::Length,
             Ok(_) | Err(_) => finish,
         }
     }

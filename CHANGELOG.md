@@ -27,6 +27,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_server` reports how a reply ended in full.** `Finish` gains
+  `StopSequence` (the index of the request's stop sequence that fired) and
+  `ContextFull`; `ChatOutcome` gains `reasoning_tokens` and `first_token` (the
+  new `FirstToken`), and implements `Default`, as `Finish` does;
+  `CompletionChoice` and `ChunkChoice` gain `context_full`, and `UsageInfo`
+  gains `completion_tokens_details`.
 - **A request whose client leaves is `result="cancelled"`** in
   `infr_requests_total`, logs one `request cancelled` line and is counted as
   `cancelled` in the periodic stats line. A hung-up stream was `ok` or `error`,
@@ -104,6 +110,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **A reply cut by a full context says so.** Its choice carries
+  `"context_full": true` beside `finish_reason: "length"`, on
+  `/v1/chat/completions` and `/v1/completions`, whole and streamed.
+- **`usage.completion_tokens_details.reasoning_tokens`** on
+  `/v1/chat/completions` counts the reply's tokens inside its reasoning; it is
+  left off a reply without reasoning. `infr_chat::ChatStream::reasoning_tokens`,
+  `infr_llama::sampling::RequestCtx::{with_reply_tokens, token_generated,
+  take_reply_tokens, first_token}` and `infr_server::StopMatcher::matched` are
+  what it and the other facts of a reply's end are read with.
 - **Mistral Small 4 (`mistral4`) support:** the arch string joins the
   `deepseek2` family (MLA, YaRN, group-limited MoE and shared expert). As in
   llama.cpp it takes the generic YaRN factor rule and reads
@@ -388,6 +403,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **The time to first token ends at the first generated token** on every
+  generation route, in place of the first piece of reply: a reply of tool calls
+  only reported about its whole duration, since its calls arrive as generation
+  ends, and its completion line now reports its decode speed. Diffusion models,
+  which generate a block at a time, log no decode speed.
 - **No `request deadline hit` for a finished reply.** A streamed chat reply with
   a tool call could still be "aborted" and warned about by a deadline that
   passed just after it finished.
@@ -480,8 +500,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A request refused for a bad field is now in the log and in the request and
   error counts. A field fault found while preparing a request logs the field as
   `param` in place of the error's text, which can quote the request.
-- The time to first token is counted from the first piece of reply of any kind,
-  and a reply with no text no longer logs a decode speed.
 
 ## [0.10.0] - 2026-12-24
 

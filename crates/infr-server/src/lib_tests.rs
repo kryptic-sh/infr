@@ -177,6 +177,7 @@ impl ChatGenerator for EchoGen {
             prompt_tokens: 3,
             completion_tokens: 2,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 }
@@ -231,6 +232,7 @@ impl ChatGenerator for LogprobGen {
             prompt_tokens: 1,
             completion_tokens: 1,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 }
@@ -717,6 +719,7 @@ impl ChatGenerator for VocabCountingGen {
             prompt_tokens: 1,
             completion_tokens: 1,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 }
@@ -757,6 +760,7 @@ impl ChatGenerator for TenantRecorder {
             prompt_tokens: 1,
             completion_tokens: 1,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 
@@ -774,6 +778,7 @@ impl ChatGenerator for TenantRecorder {
             prompt_tokens: 1,
             completion_tokens: 1,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 }
@@ -1028,6 +1033,7 @@ impl ChatGenerator for FormatProbe {
             prompt_tokens: 1,
             completion_tokens: 1,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 }

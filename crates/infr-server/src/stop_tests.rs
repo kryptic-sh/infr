@@ -97,3 +97,20 @@ fn nothing_is_emitted_after_a_hit() {
     assert_eq!(m.push("more"), "");
     assert_eq!(m.flush(), "");
 }
+
+/// The matcher says which sequence fired, across pieces; of several that start at the same
+/// place it is the shortest, however the reply is cut into pieces.
+#[test]
+fn the_matched_sequence_is_named() {
+    let stops = ["xx", "ENDING", "END"];
+    for pieces in [&["a ENDING"][..], &["a E", "N", "DING"]] {
+        let mut m = StopMatcher::new(stops.map(str::to_owned).to_vec());
+        assert_eq!(m.matched(), None);
+        let out: String = pieces.iter().map(|p| m.push(p)).collect();
+        assert_eq!(
+            (out.as_str(), m.matched()),
+            ("a ", Some("END")),
+            "{pieces:?}"
+        );
+    }
+}

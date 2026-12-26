@@ -246,8 +246,8 @@ impl Drop for ActiveGuard {
 #[derive(Debug)]
 pub struct ReqTally {
     started: Instant,
-    /// When the FIRST delta arrived: the boundary between prefill and decode. `None` means the
-    /// generation produced nothing.
+    /// When the FIRST delta arrived, which ends the prefill where the generator does not say
+    /// when its first token came. `None` means no delta did.
     first_delta: Option<Instant>,
     /// Text deltas seen (content + reasoning). Reconciled against the real token count at the end.
     deltas: u64,
@@ -269,8 +269,7 @@ impl ReqTally {
         }
     }
 
-    /// End the time to first token, if no delta has yet: called for a delta of any kind, so a
-    /// reply of tool calls only has one too.
+    /// Note the first delta, of any kind, so that a reply of tool calls only has one too.
     pub(super) fn mark_first_delta(&mut self) {
         if self.first_delta.is_none() {
             self.first_delta = Some(Instant::now());
@@ -301,11 +300,11 @@ impl ReqTally {
     /// Close the tally out against the generator's authoritative counts.
     pub(super) fn finish(&self, outcome: ChatOutcome, finish: Finish) -> ReqRecord {
         let total = self.started.elapsed();
-        // TTFT is the prefill boundary. With no delta at all (an empty completion) there is no
-        // boundary to draw, so the whole request counts as prefill and decode time is zero.
-        let prefill = self
-            .first_delta
-            .map_or(total, |t| t.saturating_duration_since(self.started));
+        // TTFT is the prefill boundary: the first generated token, or, from a generator that does
+        // not say when that was, the first delta. With neither (an empty completion) the whole
+        // request counts as prefill and decode time is zero.
+        let first = outcome.first_token.map(FirstToken::at).or(self.first_delta);
+        let prefill = first.map_or(total, |t| t.saturating_duration_since(self.started));
         ReqRecord {
             // The tokens this request actually PREFILLED: what its prefill time was spent on, and
             // what the throughput counters have always summed. A cached prefix cost nothing.
@@ -318,6 +317,11 @@ impl ReqTally {
             prefill,
             decode: total.saturating_sub(prefill),
             total,
+            timed: match outcome.first_token {
+                Some(FirstToken::Alone(_)) => true,
+                Some(FirstToken::InBlock(_)) => false,
+                None => self.deltas > 0,
+            },
             finish,
         }
     }
@@ -334,26 +338,29 @@ pub struct ReqRecord {
     window: u64,
     /// How many of `deltas` were counted into `window`.
     deltas_in_window: u64,
-    /// Time to the first delta — the prefill.
+    /// Time to the first token, or, where the generator does not say when that was, the first
+    /// delta: the prefill.
     pub(super) prefill: Duration,
-    /// From the first delta to the end — the decode.
+    /// From the end of `prefill` to the end: the decode.
     pub(super) decode: Duration,
     pub(super) total: Duration,
+    /// Whether `decode` is the decode's time. It is not for tokens that came a block at a time,
+    /// nor from a generator that does not say when its first one came and sends no text.
+    timed: bool,
     finish: Finish,
 }
 
 impl ReqRecord {
-    /// THIS request's prefill speed: prompt tokens over its time-to-first-delta. A per-request
+    /// THIS request's prefill speed: prompt tokens over its `prefill` time. A per-request
     /// number, unlike [`StatsWindow::prefill_tps`].
     fn prefill_tps(&self) -> f64 {
         per_second(u64::from(self.prompt_tokens), self.prefill)
     }
 
-    /// THIS request's decode speed: generated tokens over the time after the first delta.
-    /// 0 for a reply with no text delta: its calls may all arrive as generation ends, leaving
-    /// no decode time to divide by.
+    /// THIS request's decode speed: generated tokens over the time after the first one. 0 where
+    /// that time is not known.
     fn decode_tps(&self) -> f64 {
-        if self.deltas == 0 {
+        if !self.timed {
             return 0.0;
         }
         per_second(u64::from(self.gen_tokens), self.decode)

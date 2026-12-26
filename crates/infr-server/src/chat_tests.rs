@@ -298,6 +298,7 @@ impl ChatGenerator for CachedPrefixGen {
             prompt_tokens: 20,
             completion_tokens: 1,
             cached_tokens: 19,
+            ..Default::default()
         })
     }
 }
@@ -632,6 +633,7 @@ impl ChatGenerator for CallGen {
             prompt_tokens: 3,
             completion_tokens: 2,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 }

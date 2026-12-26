@@ -74,6 +74,9 @@ pub struct CompletionChoice {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub logprobs: Option<ChatLogprobs>,
     pub finish_reason: String,
+    /// The reply stopped at `length` because the context was full; left off otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub context_full: bool,
 }
 
 /// The reply's message.
@@ -111,6 +114,15 @@ pub struct UsageInfo {
     pub completion_tokens: u32,
     pub total_tokens: u32,
     pub prompt_tokens_details: PromptTokensDetails,
+    /// Left off a reply without reasoning.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completion_tokens_details: Option<CompletionTokensDetails>,
+}
+
+/// What the completion tokens went to.
+#[derive(Debug, Serialize)]
+pub struct CompletionTokensDetails {
+    pub reasoning_tokens: u32,
 }
 
 /// How much of the prompt was served from a KV prefix cache.
@@ -132,6 +144,11 @@ impl UsageInfo {
             prompt_tokens_details: PromptTokensDetails {
                 cached_tokens: outcome.cached_tokens,
             },
+            completion_tokens_details: (outcome.reasoning_tokens > 0).then_some(
+                CompletionTokensDetails {
+                    reasoning_tokens: outcome.reasoning_tokens,
+                },
+            ),
         }
     }
 }
@@ -161,6 +178,9 @@ pub struct ChunkChoice {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub logprobs: Option<ChatLogprobs>,
     pub finish_reason: Option<String>,
+    /// As [`CompletionChoice::context_full`], on the finishing chunk.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub context_full: bool,
 }
 
 /// The `delta` field inside a streaming chunk.  Fields absent when `None`.

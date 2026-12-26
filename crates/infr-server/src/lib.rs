@@ -79,8 +79,8 @@ pub use infr_chat::ToolChoice;
 pub use logprobs::{ChatLogprobs, ChatTokenLogprob, ChatTokenLogprobAlt, LogprobStops, TokenText};
 pub use oai::{
     AssistantMessage, ChatCompletionChunk, ChatCompletionResponse, ChatMessageDto, ChunkChoice,
-    CompletionChoice, DeltaPayload, ModelCard, ModelsResponse, OAIFunction, OAIToolCall,
-    PromptTokensDetails, UsageInfo, flatten_content,
+    CompletionChoice, CompletionTokensDetails, DeltaPayload, ModelCard, ModelsResponse,
+    OAIFunction, OAIToolCall, PromptTokensDetails, UsageInfo, flatten_content,
 };
 pub use request::{
     ChatRequest, GenParams, LogitBiasArg, ParamError, ResponseFormat, StreamOptions,
@@ -100,7 +100,8 @@ use error::{openai_event, openai_response, openai_status};
 use failure::{Failure, FailureKind, Logged};
 use generator::generate;
 pub use generator::{
-    ChatGenerator, ChatOutcome, ContextLengthExceeded, Finish, PreparedRequest, RequestedReply,
+    ChatGenerator, ChatOutcome, ContextLengthExceeded, Finish, FirstToken, PreparedRequest,
+    RequestedReply,
 };
 #[cfg(test)]
 use limits::{DEFAULT_MAX_REPLY_TOKENS, MAX_SSE_KEEPALIVE};

@@ -92,9 +92,11 @@ pub(super) fn run_completion(
     send(stops.flush());
     // `finish_reason`/`chat_outcome`, not a copy: `ctx_full` and `natural_stop` decide `length`
     // versus `stop`, and `prompt_tokens` is the WHOLE prompt, cached part included.
+    let stop = stop_index(params, stops.matched());
     Ok(chat_outcome(
-        finish_reason(stops.hit(), &stats, max_new),
+        finish_reason(stop, &stats, max_new),
         &stats,
+        &req,
     ))
 }
 
@@ -137,6 +139,45 @@ fn stop_sequences(params: &infr_server::GenParams) -> Vec<String> {
         .map(|s| infr_chat::strip_markers(s).into_owned())
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+/// Where `matched`, one of [`stop_sequences`], stands in the request's own stop sequences.
+fn stop_index(params: &infr_server::GenParams, matched: Option<&str>) -> Option<usize> {
+    let matched = matched?;
+    params
+        .stop
+        .iter()
+        .position(|s| infr_chat::strip_markers(s) == matched)
+}
+
+/// Where each generated token's text ends in the text the reply's reader was given, which is what
+/// [`infr_chat::ChatStream::reasoning_tokens`] reads.
+#[derive(Default)]
+struct TokenEnds {
+    ends: Vec<usize>,
+    /// The text given so far, in bytes.
+    given: usize,
+}
+
+impl TokenEnds {
+    /// The tokens that completed the next `given` bytes, each with the bytes it completed. Those
+    /// may be more than `given`, where a marker was left out of the text.
+    fn note(&mut self, tokens: Vec<usize>, given: usize) {
+        let limit = self.given + given;
+        let mut end = self.given;
+        for bytes in tokens {
+            end = limit.min(end + bytes);
+            self.ends.push(end);
+        }
+        self.given = limit;
+    }
+
+    /// Forgets the tokens that begin at or past `at`: a block is told whole, so it can hold
+    /// tokens past the stop sequence that ended the reply.
+    fn cut(&mut self, at: usize) {
+        let kept = self.ends.partition_point(|&end| end < at) + 1;
+        self.ends.truncate(kept);
+    }
 }
 
 /// `piece` as the reply's reader and stop sequences see it: a model whose format reads no marker
@@ -470,11 +511,15 @@ pub(super) fn run_prepared(
     // or leak into, any other in-flight request. The server's `cancel` (client disconnect or
     // deadline) is linked in rather than copied from a piece callback, so it also stops a
     // prefill that has not produced a piece yet.
-    let req = be
+    let mut req = be
         .request_ctx(request_sampling(params))
         .with_tenant(params.tenant)
         .with_tail_flush(!params.stream)
         .with_cancel(cancel.clone());
+    // Only a free reply can reason, and its reasoning's tokens are counted.
+    if matches!(plan, Plan::Free { .. }) {
+        req = req.with_reply_tokens();
+    }
     // A failure that is the request's fault, as the typed error serve answers `400`; `param` is
     // the field whose constraint a backend without grammar support could not apply, `None` for an
     // unconstrained reply.
@@ -524,18 +569,20 @@ pub(super) fn run_prepared(
                 // Cut short by the budget, a full context, a deadline or a hang-up: no call
                 // came out, and no partial text goes out in its place. Anything else is the
                 // grammar letting EOS through mid-call, which is the server's bug.
-                let cut = finish_reason(false, &gstats, max_new) == infr_server::Finish::Length
-                    || cancel.load(std::sync::atomic::Ordering::Relaxed);
-                return if cut {
-                    Ok(chat_outcome(infr_server::Finish::Length, &gstats))
-                } else {
-                    Err(anyhow::anyhow!(
-                        "forced tool call did not produce a parseable call"
-                    ))
+                use infr_server::Finish;
+                let finish = match finish_reason(None, &gstats, max_new) {
+                    ended @ (Finish::ContextFull | Finish::Length) => ended,
+                    _ if cancel.load(std::sync::atomic::Ordering::Relaxed) => Finish::Length,
+                    _ => {
+                        return Err(anyhow::anyhow!(
+                            "forced tool call did not produce a parseable call"
+                        ));
+                    }
                 };
+                return Ok(chat_outcome(finish, &gstats, &req));
             };
             on_delta(infr_chat::Delta::ToolCall { name, arguments });
-            Ok(chat_outcome(infr_server::Finish::ToolCalls, &gstats))
+            Ok(chat_outcome(infr_server::Finish::ToolCalls, &gstats, &req))
         }
         // `response_format`: the constrained reply streams as content as it is decided, or —
         // when the model took the grammar's tool-call branch — fires as calls at the end. A
@@ -575,9 +622,9 @@ pub(super) fn run_prepared(
             let finish = if reply.finish(on_delta) {
                 infr_server::Finish::ToolCalls
             } else {
-                finish_reason(stops.hit(), &stats, max_new)
+                finish_reason(stop_index(params, stops.matched()), &stats, max_new)
             };
-            Ok(chat_outcome(finish, &stats))
+            Ok(chat_outcome(finish, &stats, &req))
         }
         Plan::Free { tools } => {
             let mut stream = infr_chat::ChatStream::new(
@@ -592,23 +639,30 @@ pub(super) fn run_prepared(
             // token. The matcher and the latch are both per-call locals, so N concurrent requests
             // each stop on their OWN stop strings and nobody else's.
             let mut stops = infr_server::LogprobStops::new(stop_sequences(params));
+            let mut tokens = TokenEnds::default();
+            // What the reader was given that no token wrote, and the bytes it was given past that.
+            let mut opened = 0;
+            let mut sent = 0;
             let stats = {
                 let od = &mut *on_delta;
                 // Template-prefilled thinking (the PROMPT ends with the `<think>` opener): inject
                 // a synthetic opener so the splitter emits the head as Reasoning deltas,
                 // mirroring `Chat::turn` — run and serve expose thinking identically.
                 if infr_chat::prompt_prefills_think(&prompt) {
+                    opened = "<think>".len();
                     stream.push("<think>", &mut *od);
                 }
                 let mut send =
                     |out: Vec<infr_server::TokenText>, od: &mut dyn FnMut(infr_chat::Delta)| {
                         for run in out {
+                            sent += run.text.len();
                             stream.push_with_logprobs(&run.text, run.logprobs, od);
                         }
                     };
                 let stats = be
                     .generate(&prompt, max_new, None, &req, &mut |piece: &str| {
                         let piece = reply_piece(call_format, piece);
+                        tokens.note(req.take_reply_tokens(), piece.len());
                         send(stops.push(&piece, piece_logprobs(be, &req)), &mut *od);
                         // A stop sequence hit aborts THIS sequence's decode at its next poll,
                         // freeing the GPU slot promptly (the server's `cancel` already reaches it
@@ -623,10 +677,15 @@ pub(super) fn run_prepared(
                 stats
             };
             stream.finish(on_delta);
-            Ok(chat_outcome(
-                finish_reason(stops.hit(), &stats, max_new),
-                &stats,
-            ))
+            // The tokens after the last piece: they completed no text.
+            tokens.note(req.take_reply_tokens(), 0);
+            if let Some(matched) = stops.matched() {
+                tokens.cut(sent + matched.len());
+            }
+            let stop = stop_index(params, stops.matched());
+            let mut outcome = chat_outcome(finish_reason(stop, &stats, max_new), &stats, &req);
+            outcome.reasoning_tokens = stream.reasoning_tokens(opened, &tokens.ends) as u32;
+            Ok(outcome)
         }
     }
 }
@@ -730,36 +789,47 @@ impl ConstrainedReply {
     }
 }
 
-/// Why an unforced reply ended. A stop sequence is `stop`; a reply that used its whole budget is
-/// `length` — whether that budget was the request's `max_new` or the smaller room the engine found
-/// left in the context (`ctx_full`). Reporting the second as `stop` tells the client a truncated
-/// answer is complete. A reply that ended on EOS is `stop` even when the EOS was its last allowed
-/// token (`natural_stop`; backends that do not report it fall back to the count).
+/// Why an unforced reply ended. `stop` is the request's stop sequence that fired, by its index. A
+/// reply that used the whole of its budget is `Length`; one the context ended before that
+/// (`ctx_full`) is `ContextFull`, which a client is told is `length` too: reporting it as `stop`
+/// says a truncated answer is complete. A reply that ended on EOS is `Stop` even when the EOS was
+/// its last allowed token (`natural_stop`; backends that do not report it fall back to the
+/// count).
 pub(super) fn finish_reason(
-    stop_hit: bool,
+    stop: Option<usize>,
     stats: &infr_llama::GenStats,
     max_new: usize,
 ) -> infr_server::Finish {
-    if stop_hit {
-        infr_server::Finish::Stop
-    } else if !stats.natural_stop && (stats.n_gen >= max_new || stats.ctx_full) {
-        infr_server::Finish::Length
-    } else {
-        infr_server::Finish::Stop
+    match stop {
+        Some(i) => infr_server::Finish::StopSequence(i),
+        None if stats.natural_stop => infr_server::Finish::Stop,
+        None if stats.ctx_full => infr_server::Finish::ContextFull,
+        None if stats.n_gen >= max_new => infr_server::Finish::Length,
+        None => infr_server::Finish::Stop,
     }
 }
 
 /// The wire outcome of one generation. `prompt_tokens` is the WHOLE prompt (OpenAI's
-/// `usage.prompt_tokens`), not just the suffix a KV prefix-cache hit left to prefill.
+/// `usage.prompt_tokens`), not just the suffix a KV prefix-cache hit left to prefill. `req` says
+/// when the first token was generated.
 pub(super) fn chat_outcome(
     finish: infr_server::Finish,
     stats: &infr_llama::GenStats,
+    req: &infr_llama::sampling::RequestCtx,
 ) -> infr_server::ChatOutcome {
     infr_server::ChatOutcome {
         finish,
         prompt_tokens: (stats.n_prompt + stats.n_cached) as u32,
         completion_tokens: stats.n_gen as u32,
         cached_tokens: stats.n_cached as u32,
+        reasoning_tokens: 0,
+        first_token: req.first_token().map(|at| {
+            if req.in_blocks() {
+                infr_server::FirstToken::InBlock(at)
+            } else {
+                infr_server::FirstToken::Alone(at)
+            }
+        }),
     }
 }
 

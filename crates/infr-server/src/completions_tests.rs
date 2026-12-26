@@ -56,6 +56,7 @@ impl ChatGenerator for RawGen {
             prompt_tokens: 4,
             completion_tokens: 2,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 }
@@ -104,6 +105,7 @@ impl ChatGenerator for LogprobCompleteGen {
             prompt_tokens: 1,
             completion_tokens: 1,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 }
@@ -516,6 +518,7 @@ impl ChatGenerator for UncountedGen {
             prompt_tokens: 1,
             completion_tokens: 1,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 }

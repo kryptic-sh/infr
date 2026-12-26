@@ -62,6 +62,11 @@ pub struct Script {
     pub(super) until_cancelled: bool,
     /// What the model card reports.
     pub(super) context_length: Option<usize>,
+    /// The `reasoning_tokens` of the outcome.
+    pub(super) reasoning_tokens: u32,
+    /// Generation says when its first token came, before its first step, and then takes this
+    /// long.
+    pub(super) first_token_then: Option<Duration>,
 }
 
 impl Default for Script {
@@ -79,6 +84,8 @@ impl Default for Script {
             paused: None,
             until_cancelled: false,
             context_length: None,
+            reasoning_tokens: 0,
+            first_token_then: None,
         }
     }
 }
@@ -106,7 +113,20 @@ impl Script {
         }
     }
 
-    fn end(&self, cancel: &AtomicBool) -> anyhow::Result<ChatOutcome> {
+    /// The first token's signal, if the script gives one, and the time generation then takes.
+    fn signal(&self) -> Option<Instant> {
+        self.first_token_then.map(|rest| {
+            let at = Instant::now();
+            std::thread::sleep(rest);
+            at
+        })
+    }
+
+    fn end(
+        &self,
+        cancel: &AtomicBool,
+        first_token: Option<Instant>,
+    ) -> anyhow::Result<ChatOutcome> {
         if self.steps.is_empty() {
             // Nothing is sent: a test waits for this as for a first step.
             self.pause_after(0);
@@ -127,6 +147,8 @@ impl Script {
                 prompt_tokens: 7,
                 completion_tokens: 5,
                 cached_tokens: 2,
+                reasoning_tokens: self.reasoning_tokens,
+                first_token: first_token.map(FirstToken::Alone),
             }),
             Err(failure) => Err(failure()),
         }
@@ -216,6 +238,7 @@ impl ChatGenerator for Script {
             prompt: String::new(),
             params: params.clone(),
         });
+        let first_token = self.signal();
         for (i, step) in self.steps.iter().enumerate() {
             on_delta(match step {
                 Step::Think(t) => Delta::Reasoning((*t).into()),
@@ -228,7 +251,7 @@ impl ChatGenerator for Script {
             });
             self.pause_after(i);
         }
-        self.end(cancel)
+        self.end(cancel, first_token)
     }
 
     fn complete_with_logprobs(
@@ -245,6 +268,7 @@ impl ChatGenerator for Script {
             params: params.clone(),
             ..Seen::default()
         });
+        let first_token = self.signal();
         for (i, step) in self.steps.iter().enumerate() {
             match step {
                 Step::Say(t) => on_text(t),
@@ -253,6 +277,6 @@ impl ChatGenerator for Script {
             }
             self.pause_after(i);
         }
-        self.end(cancel)
+        self.end(cancel, first_token)
     }
 }

@@ -30,6 +30,7 @@ fn rec_in_window(
         prefill: Duration::from_millis(100),
         decode: Duration::from_millis(400),
         total: Duration::from_millis(500),
+        timed: deltas > 0,
         finish: Finish::Stop,
     }
 }
@@ -145,6 +146,7 @@ fn a_correction_never_retracts_another_requests_tokens() {
             prompt_tokens: 1,
             completion_tokens: 1,
             cached_tokens: 0,
+            ..Default::default()
         },
         Finish::Stop,
     ));
@@ -172,6 +174,7 @@ fn a_correction_applies_within_the_open_window_and_is_clamped_to_its_own_deltas(
             prompt_tokens: 1,
             completion_tokens: 2,
             cached_tokens: 0,
+            ..Default::default()
         },
         Finish::Stop,
     ));
@@ -191,6 +194,7 @@ fn a_correction_applies_within_the_open_window_and_is_clamped_to_its_own_deltas(
             prompt_tokens: 0,
             completion_tokens: 0,
             cached_tokens: 0,
+            ..Default::default()
         },
         Finish::Stop,
     );
@@ -408,4 +412,47 @@ fn arrival_log_emits_prompt_tokens_only_when_known() {
     }
     assert_eq!(find(&recorded[0], "prompt_tokens"), Some("42"));
     assert_eq!(find(&recorded[1], "prompt_tokens"), None);
+}
+
+/// A generator that says when the first token came leaves a decode time, text or none.
+#[test]
+fn a_signalled_first_token_times_a_reply_without_text() {
+    let tally = ReqTally::new();
+    std::thread::sleep(Duration::from_millis(20));
+    let first_token = Instant::now();
+    std::thread::sleep(Duration::from_millis(20));
+    let outcome = ChatOutcome {
+        completion_tokens: 5,
+        first_token: Some(FirstToken::Alone(first_token)),
+        ..Default::default()
+    };
+    let rec = tally.finish(outcome, Finish::ToolCalls);
+    assert!(
+        rec.prefill >= Duration::from_millis(20),
+        "{:?}",
+        rec.prefill
+    );
+    assert!(rec.prefill < rec.total, "{:?}", rec.prefill);
+    assert!(rec.decode_tps() > 0.0);
+}
+
+/// Tokens that came as one block end the prefill and time no decode, text or not.
+#[test]
+fn a_block_of_tokens_reports_no_decode_speed() {
+    let mut tally = ReqTally::new();
+    std::thread::sleep(Duration::from_millis(20));
+    let first_token = Instant::now();
+    tally.on_text_delta(&ServeStats::default());
+    let outcome = ChatOutcome {
+        completion_tokens: 256,
+        first_token: Some(FirstToken::InBlock(first_token)),
+        ..Default::default()
+    };
+    let rec = tally.finish(outcome, Finish::Stop);
+    assert!(
+        rec.prefill >= Duration::from_millis(20),
+        "{:?}",
+        rec.prefill
+    );
+    assert_eq!(rec.decode_tps(), 0.0);
 }

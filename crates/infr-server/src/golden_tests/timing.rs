@@ -142,7 +142,7 @@ async fn a_server_shutting_down_answers_503() {
 const HELD: Duration = Duration::from_millis(300);
 
 #[tokio::test]
-async fn a_reply_of_tool_calls_only_times_its_first_token_at_the_call() {
+async fn without_a_signal_a_reply_of_calls_times_its_first_token_at_the_call() {
     for stream in [false, true] {
         let (release, hold) = mpsc::channel();
         let (paused, called) = mpsc::channel();

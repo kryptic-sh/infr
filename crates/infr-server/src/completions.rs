@@ -237,6 +237,9 @@ struct TextChoice {
     index: usize,
     logprobs: Option<ChatLogprobs>,
     finish_reason: Option<String>,
+    /// As [`CompletionChoice::context_full`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    context_full: bool,
 }
 
 fn text_event(
@@ -245,20 +248,24 @@ fn text_event(
     created: i64,
     text: &str,
     logprobs: Option<ChatLogprobs>,
-    finish: Option<&str>,
+    finish: Option<Finish>,
 ) -> Event {
+    let mut choice = serde_json::json!({
+        "text": text,
+        "index": 0,
+        "logprobs": logprobs,
+        "finish_reason": finish.map(Finish::as_str),
+    });
+    if finish == Some(Finish::ContextFull) {
+        choice["context_full"] = true.into();
+    }
     Event::default()
         .json_data(serde_json::json!({
             "id": cid,
             "object": "text_completion",
             "created": created,
             "model": model,
-            "choices": [{
-                "text": text,
-                "index": 0,
-                "logprobs": logprobs,
-                "finish_reason": finish,
-            }],
+            "choices": [choice],
         }))
         .expect("strings and numbers always serialize, a non-finite float as null")
 }
@@ -355,7 +362,7 @@ async fn non_streaming(
         Err(failure) => return openai_response(&failure),
     };
     // A deadline hit is a truncation, as on the chat route: the generator saw only an abort.
-    let finish = if deadline_hit {
+    let finish = if deadline_hit && outcome.finish != Finish::ContextFull {
         Finish::Length
     } else {
         outcome.finish
@@ -377,6 +384,7 @@ async fn non_streaming(
             index: 0,
             logprobs: want_logprobs.then(|| ChatLogprobs::from_tokens(&logprobs)),
             finish_reason: Some(finish.as_str().into()),
+            context_full: finish == Finish::ContextFull,
         }],
         usage: UsageInfo::from_outcome(&outcome),
     })
@@ -443,7 +451,7 @@ async fn streaming(
                     created,
                     "",
                     last_logprobs,
-                    Some(finish.as_str()),
+                    Some(finish),
                 ));
                 if include_usage {
                     job.send(text_usage_event(cid, model_id, created, &outcome));

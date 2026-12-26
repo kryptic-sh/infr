@@ -18,7 +18,10 @@ Two invariants hold throughout every wave:
 ## Step 1 — Audit
 
 Review the full performance surface to identify gaps and optimization
-opportunities before writing code:
+opportunities before writing code. Start from the gaps already found on one
+backend
+([shader-guidelines.md](../internals/shader-guidelines.md#9-gaps-found-on-one-backend-to-look-for-on-the-others)),
+then cover:
 
 - **Vulkan GLSL shaders** (`crates/infr-vulkan/shaders/`) against
   [shader-guidelines.md](../internals/shader-guidelines.md) (subgroup-first

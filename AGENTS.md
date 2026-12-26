@@ -993,7 +993,9 @@ rules.
 ## Vulkan shaders
 
 `docs/internals/shader-guidelines.md`: before writing or modifying a Vulkan
-shader. The eight binding rules in short:
+shader, and its section 9 (gaps found on one backend, to look for on the others)
+before writing a kernel on any backend, Metal included. The eight binding Vulkan
+rules in short:
 
 1. **Subgroup-first reductions & `wave64.glsl`:** reduce with `subgroupAdd` /
    `subgroupMax` + `part[NSGMAX]` (or 1-warp zero-barrier), include

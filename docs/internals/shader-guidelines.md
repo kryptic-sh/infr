@@ -1,10 +1,12 @@
-# Vulkan shader guidelines
+# Shader guidelines
 
 The eight rules below are distilled from infr's fastest Vulkan compute kernels
 (`native_mmv_mrow.comp`, `native_gemv_bf16.comp`, `native_gemm_i8cm_kq.comp`,
 `qk_norm_rope.comp`, `attn_decode.comp`, `attn_flash_own.comp`, `rmsnorm.comp`
 and `quant_q8.comp`). Apply them whenever writing, specializing or auditing a
 Vulkan shader under `crates/infr-vulkan/shaders/`.
+[Section 9](#9-gaps-found-on-one-backend-to-look-for-on-the-others) lists gaps
+found on Metal and Intel; check it for a kernel on any backend.
 
 ## 1. Subgroup-first reductions and wave-width portability
 
@@ -125,3 +127,130 @@ Vulkan shader under `crates/infr-vulkan/shaders/`.
 - Update `crates/infr-vulkan/src/precision_table.rs` and
   `crates/infr-vulkan/src/precision_tokens/*.snap` whenever adding or changing a
   kernel build so precision-tag verification stays in sync.
+
+## 9. Gaps found on one backend, to look for on the others
+
+Mostly from digitaloten's pull requests (numbers below), Metal on an M3 Pro and
+Vulkan on an Arc A750 (Mesa ANV). Metal detail lives in
+[`backends/metal.md`](../backends/metal.md). "Elsewhere" is what the tree showed
+on 2026-12-26.
+
+### Routing and weight reads
+
+- **Weights converted on read** (#56, #57, #58). F16, BF16 and F32 Linears were
+  dequantized on the host to a cached f32 buffer. Look for a `dequant` or repack
+  in the weight load of a type the kernel could read. Native reads: one-row GEMV
+  2x (F16), 1.9x (BF16), F32 cold load 4.4x. Elsewhere: Vulkan and the CPU read
+  all three natively.
+- **No native kernel for a quant** (#44, #45). IQ2/IQ3 cached f32 at 4 to 8
+  times their size and could not run; Q5_K repacked to 8 bits (+10-14% native).
+  Native is not always faster: Q3_K and Q2_K measured 8% and 2% slower, yet
+  Metal reads them natively by default (`kernels.metal.kquant_native`).
+  Elsewhere: on Vulkan, without cooperative matrices, IQ2_XXS, IQ2_XS and
+  IQ3_XXS have no tile, and no device has a multi-row build
+  ([open](../backlog/vulkan-codebook-prefill-tiles.md)).
+- **Small row counts restream the weight** (#59, #60, #63). A multi-row batch in
+  a one-row GEMV; time grows with rows. A row tile: BF16 1.9x to 3.9x (2 to 32
+  rows), F32 1.8x to 5.6x (2 to 8). Elsewhere: Vulkan has multi-row builds for
+  F16, BF16, F32 and most quants, but no IQ1/IQ2/IQ3 one.
+- **No matrix-unit tile for a float type** (#61, #62). BF16 3x to 5x over the
+  row tile; F32 13x to 25x over per-row GEMV at 16 and 32 rows. Elsewhere: on a
+  coopmat device Vulkan keeps F32 on the row-tiled GEMV, never reaching its FMA
+  tile ([open](../backlog/vulkan-float-prefill-gaps.md)).
+- **Crossover too high or too low** (#50, #64, #65, #67, #84). Probe both sides
+  of each threshold. 16 rows down to 8 (F32, F16) or 6 (BF16) gained 1.2x to
+  1.35x; IQ4_NL at 2 to 4 rows took 8-39% less time on the row tile, Q5_K at
+  exactly 4 gained 4.7%. Elsewhere: F16 on the RX 7900 XTX goes the other way at
+  9 to 16 rows ([`vulkan-decode.md`](../perf/vulkan-decode.md)) and above 16 is
+  [open](../backlog/f16-gemv-structure.md), as are F32, BF16 and other cards.
+- **Vocabulary-wide `lm_head` on the small-batch GEMV** (#43). At 2 to 8 verify
+  rows it spawned per-output work; the GEMM tile gave +8% (MTP cycle), +3%
+  (spec). Elsewhere: Vulkan sends 5 to 8 rows past `mmv_mrow.wide_out_f_max` to
+  GEMM, but 2 to 4 rows keep the multi-row GEMV, not A/B'd
+  ([open](../backlog/vulkan-float-prefill-gaps.md)).
+- **Few query rows re-read a deep KV** (#86, #89). Exactly 4 rows: cooperative
+  flash +30% (2, 3 and 5 to 7 rows keep the vector kernel below 128 row-heads),
+  then 128 KV positions per tile +12% (one-op latency on CI's `macos-15`).
+  Elsewhere: **open on Vulkan.** `attn_mrows.min_rows` is 12 by default, and
+  only some rows lower it or send 4 rows to flash
+  ([turns](../backlog/short-turns-at-depth.md),
+  [flash row](../backlog/rdna4-flash-few-rows-row.md),
+  [mrows row](../backlog/rdna4-mrows-min-rows-row.md),
+  [AMD Windows](../backlog/amdwin-mrows-row-depth4096.md)). A 128-key flash tile
+  was [declined](../perf/vulkan-long-context.md) at BM=64 (shared memory); BM 16
+  or 32 was not tried.
+
+### Kernel shape and compiler output
+
+- **Register spills** (#194, #26). Intel's 32-lane kernels get 128 registers per
+  thread: see spills and fills in `INTEL_DEBUG=cs`. Holding two keys, not four,
+  in `attn_decode` gave 1.06x to 1.35x decode (`attn_decode.short_pipeline`;
+  gemma at head 256 loses). Runtime-indexed arrays spill too (Metal DeltaNet ran
+  1.7x slower). Elsewhere: `attn_mrows.subgroup` defaults to 32; only integrated
+  Xe1 under ANV has the 16 row ([open](../backlog/xe-anv-register-spills.md)).
+- **Decode cost in the unpack** (#52, #54, #79). Per-code extracts, loops left
+  rolled, scalar header loads: SWAR +6%, `[[unroll]]` +5%. A wide header load
+  helped prefill 1-2% but cost decode 1.9% until limited to the GEMM build.
+  Elsewhere: Vulkan has these (`mmv_mrow.q4k_packed_meta`, `[[unroll]]`).
+- **Inactive rows of an MoE tile computed** (#51). A partial expert tile ran the
+  whole 32-row multiply: skipping dead fragments cut 25-37% of the layer. Look
+  for a store guarded by `rowEnd` while the math is not. Elsewhere: Vulkan masks
+  (`live`) only in some `native_gemm_mmq_*` builds; the rest are
+  [open](../backlog/vulkan-moe-dead-rows.md).
+- **Shared values recomputed per consumer** (#71, #72). DeltaNet normalized q/k
+  and built the gates once per value head; one pass per token gave 9-36% (21%
+  end to end) and 2-7%, from 8 rows. Elsewhere: Vulkan prefill has the prepasses
+  (`deltanet_norm`, `deltanet_gates_seq`); decode stays inline on both; the CPU
+  renormalizes per value head, negligible beside the state update.
+- **Recurrence on too few threads** (#26, #78). One group per head, or per
+  channel with a serial row loop. A SIMD group per value column: 1.6x; all rows
+  of the convolution in parallel: +7%. Elsewhere: Vulkan has both
+  (`deltanet_seq`, `conv1d_silu_par`).
+- **Narrow or separate passes** (#68, #69). A wide-row RMSNorm on `float4`:
+  23-43% less dispatch time; gate folded into the norm: 1.1x to 1.5x. Elsewhere:
+  Vulkan has both (`rmsnorm` wide at one row, from `rmsnorm.wide_min_dim`;
+  Metal's takes up to 4 rows; `rmsnorm_gate`). Vulkan's 1024-thread wide norm
+  lost to 256 on Apple; [not A/B'd](../backlog/intel-igpu-performance.md) on
+  integrated GPUs.
+
+### Host, memory and accuracy
+
+- **Decode goes back to the host** (#49). Sampling or embed gather outside the
+  replay tape, or a single-threaded vocabulary argmax: +28% greedy, 2.75x
+  sampled. Elsewhere: Vulkan has a chained replay with device samplers
+  (`adapter/replay.rs`, `argmax`, `sample_topk`).
+- **Quantized KV expanded to f16 every token** (#27). Decode re-dequantizes the
+  whole prefix; Metal's native Q4_0 read was about 3x faster. Elsewhere:
+  Vulkan's `kv.inline_decode` is off by default, tied on the RX 7900 XTX and
+  unmeasured elsewhere.
+- **Reserve priced for scratch never allocated** (#189). A score tile a card
+  cannot use put the whole activation reserve at 2160 MiB (700 after) and cut
+  prefill chunks from 1024 to 256 rows. Compare the reserve with the logged
+  peak. Elsewhere: fixed on Vulkan with `nc_fa` on and f16 KV; CPU and Metal
+  allocate no tile either but keep the price
+  ([open](../backlog/memory-fit-estimates-left.md)).
+- **Int8 prefill defaults can lose speed and accuracy** (issue #191, #194). On
+  the A750 the default missed the deep int8 logit bound; three `gemm.*` settings
+  passed it. Gate each card before trusting a default. Elsewhere: integrated Xe1
+  has rows; [discrete is open](../backlog/xe1-discrete-int8-prefill.md).
+- **Width the driver picks** (#184). An array of one slot per subgroup sized for
+  16 lanes overflows at 8. Size by the smallest width or pin it. Elsewhere:
+  fixed in the Vulkan `reg` GEMV; unpinned FP reductions are
+  [listed](../backlog/unpinned-subgroup-width.md).
+- **Silent fallback** (#27, #28, #82). On Metal a kernel missing from the
+  library, or a route mapped to another format's kernel, gave slow or wrong
+  output with no error (35 against 104 t/s; zeros and NaN). Assert the
+  dispatched name. Elsewhere: Metal has a tripwire; Vulkan's SPIR-V is compiled
+  in.
+- **Activations rounded to f16 on the matrix unit** (#66). Metal's F16 tile went
+  past its bound and now stages f32. Elsewhere: the same rounding is why
+  `gemm.float_coopmat` is off on RDNA3 RADV, and still applies where it is on; a
+  two-term split is declined there ([`kernel-tuning.md`](../kernel-tuning.md)).
+- **A fast path that computes something else** (#38, #187, #188). Metal: a
+  replay tape keyed by buffer addresses replayed zeros. Vulkan: an in-place
+  output with only a shared-memory `barrier()` (no wrong output seen), and an
+  add claimed by two folds (garbage). A new tape, fusion or in-place build needs
+  these checks.
+- **A benchmark measuring another shape** (#85). Metal's `ppN` ran N-1 rows on a
+  reset KV. Elsewhere: the CPU and Vulkan benches already feed `depth + 1`
+  (`seam/model`).

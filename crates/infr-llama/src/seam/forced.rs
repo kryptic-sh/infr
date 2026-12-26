@@ -12,6 +12,8 @@ pub enum ForcedOn {
     Cpu,
     /// The Vulkan backend on the engine configuration's device.
     Vulkan,
+    /// The Metal backend; an error where the target is not macOS.
+    Metal,
 }
 
 /// Which prefill rows a teacher-forced run scores ([`crate::SeamModel::forced_logits`]). Each
@@ -46,8 +48,9 @@ pub struct ForcedLogits {
     pub prefill_rows: usize,
     /// The whole sequence the run fed: the prompt, then each forced token.
     pub seq: Vec<u32>,
-    /// The compute kernels the backend built for the run (Vulkan; empty on the CPU), so a test
-    /// can assert which kernel families a configuration actually reached.
+    /// The compute kernels the backend built for the run (Vulkan) or dispatched in it (Metal);
+    /// empty on the CPU. So a test can assert which kernel families a configuration actually
+    /// reached.
     pub kernels: Vec<&'static str>,
     /// The backend ran with the packed int8 dot (`Capabilities::i8_dot`: the device has it and
     /// `kernels.vulkan.i8_dot` did not turn it off); `false` on the CPU. A configuration meant to
@@ -490,6 +493,36 @@ pub fn forced_run_vulkan(
     out.device_integrated = Some(vk.tuning_report().device.integrated);
     out.device_id = Some(vk.tuning_report().device.device_id);
     out.precision = Some(vk.precision());
+    Ok(out)
+}
+
+/// [`forced_run`] on a fresh Metal backend. It fills in the kernels the run dispatched; the
+/// precision report stays `None`, since Metal files none.
+#[cfg(target_os = "macos")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+pub fn forced_run_metal(
+    g: &Gguf,
+    cfg: &Config,
+    ec: &std::sync::Arc<EngineConfig>,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    prompt: &[u32],
+    n_steps: usize,
+    head: PrefillHead,
+    route: Option<&Routing>,
+    next: impl FnMut(usize, &[f32]) -> u32,
+) -> AResult<ForcedLogits> {
+    let be =
+        infr_metal::MetalBackend::new_with(ec.clone()).map_err(|e| anyhow!("metal init: {e}"))?;
+    let bind = metal_upload_bind(&be);
+    be.observe_dispatches(true);
+    let mut out = forced_run(
+        &be, &bind, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, false, next,
+    )?;
+    out.kernels = be.dispatched_kernel_names();
     Ok(out)
 }
 

@@ -137,9 +137,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_llama::Config` gained `pub rope_yarn_attn_factor: f32`**
   (`rope.scaling.yarn_attn_factor`). Code that builds `Config` field by field
   needs it.
+- **`infr_llama::seam::ForcedOn` has a new variant, `Metal`.** Code that matches
+  it without `_` needs the new arm. Off macOS a run on it is an error.
 
 ### Added
 
+- **`measure_metal_tolerance` measures Metal's logits against the CPU
+  reference** on a Mac, with an f16 and a `q8_0` KV cache
+  (`docs/testing/gpu-tolerance.md`). It holds Metal to no bound.
 - **`attn_flash.hd256`** (`INFR_TUNE=attn_flash.hd256=false`, default `true`):
   switches off `attn_flash_own_bm16_hd256`, the cooperative-matrix flash prefill
   at head dim 256. Off, such a prefill takes the tier it would take without the

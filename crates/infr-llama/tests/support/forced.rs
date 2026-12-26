@@ -804,14 +804,7 @@ pub fn measure(key: &str) {
     };
     if depth.is_some() {
         let dev = test_device().map(|(integrated, _, _)| integrated);
-        let host = deep_host_verdict(
-            &case,
-            dev.unwrap_or(true),
-            infr_core::hostmem::available_bytes(),
-            infr_plat::mem::total(),
-        );
-        if let Err(why) = host {
-            eprintln!("skip: {key} {why}");
+        if !deep_host_fits(key, &case, dev.unwrap_or(true)) {
             return;
         }
     }
@@ -1081,7 +1074,7 @@ pub fn open_or_skip(key: &str) -> Option<Case> {
 
 /// `case`, the lookup of the model of `key`: with none, a failure where
 /// `INFR_TEST_REQUIRE_MODELS` requires models, else a printed `skip:` line.
-fn required_case(case: Option<Case>, key: &str) -> Option<Case> {
+pub fn required_case(case: Option<Case>, key: &str) -> Option<Case> {
     let policy = infr_testkit::RequireModels::from_env();
     if case.is_none() {
         // A key's model comes from the HF cache or from a directory a variable names.
@@ -1315,6 +1308,20 @@ pub fn deep_host_verdict(
     }
 }
 
+/// [`deep_host_verdict`] for the `key` model on this machine; `false` prints why as a `skip:` line.
+pub fn deep_host_fits(key: &str, case: &Case, integrated: bool) -> bool {
+    let host = deep_host_verdict(
+        case,
+        integrated,
+        infr_core::hostmem::available_bytes(),
+        infr_plat::mem::total(),
+    );
+    if let Err(why) = &host {
+        eprintln!("skip: {key} {why}");
+    }
+    host.is_ok()
+}
+
 /// The device a deep case of the `key` model runs on, named; `None`, with a printed `skip:`
 /// line, without a Vulkan device, without the host memory for `refs` CPU references of `case` at
 /// depth beside the run ([`deep_host_verdict`] per reference), or without the device room for a
@@ -1372,7 +1379,7 @@ pub fn gate_deep_depth(setting: Option<&str>) -> Result<usize, String> {
 
 /// Read `INFR_TOL_DEPTH` from the process environment: `None` when unset, `Some(value)` when set,
 /// panicking on a non-UTF-8 value.
-fn env_tol_depth_raw() -> Option<String> {
+pub fn env_tol_depth_raw() -> Option<String> {
     match std::env::var("INFR_TOL_DEPTH") {
         Ok(v) => Some(v),
         Err(std::env::VarError::NotPresent) => None,

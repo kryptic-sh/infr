@@ -164,6 +164,12 @@ impl SeamModel {
             crate::seam::ForcedOn::Vulkan => crate::seam::forced_run_vulkan(
                 g, c, &ec, embd, ple, prompt, n_steps, head, route, next,
             ),
+            #[cfg(target_os = "macos")]
+            crate::seam::ForcedOn::Metal => crate::seam::forced_run_metal(
+                g, c, &ec, embd, ple, prompt, n_steps, head, route, next,
+            ),
+            #[cfg(not(target_os = "macos"))]
+            crate::seam::ForcedOn::Metal => Err(anyhow!("the Metal backend runs on macOS only")),
         }
     }
 

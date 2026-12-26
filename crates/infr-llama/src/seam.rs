@@ -69,6 +69,8 @@ pub(crate) use binders::{
     generate_dense_vulkan_pipeline, generate_dense_vulkan_tp, generate_moe_vulkan_ep,
     vulkan_moe_binder, vulkan_upload_bind,
 };
+#[cfg(target_os = "macos")]
+pub(crate) use forced::forced_run_metal;
 #[cfg(test)]
 pub(crate) use forced::relabel_refusal;
 #[cfg(test)]

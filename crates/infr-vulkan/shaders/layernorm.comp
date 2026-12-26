@@ -63,7 +63,9 @@ void main() {
         vs += dot(d, d);
     }
     for (uint i = dim4 + t; i < pc.dim; i += NTHREAD) { float d = x[base + i] - mean; vs += d * d; }
-    float scale = inversesqrt(wg_sum(vs) / float(pc.dim) + pc.eps);
+    // A `precise` variance, as in `rmsnorm.comp`: builds that compute it must agree.
+    precise float var = wg_sum(vs) / float(pc.dim) + pc.eps;
+    float scale = inversesqrt(var);
 
     for (uint i = t * 4u; i < dim4; i += NTHREAD * 4u) {
         uint p = base + i;

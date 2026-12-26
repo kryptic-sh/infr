@@ -80,6 +80,19 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "attn_flash",
+        name: "hd256",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the head-dim-256 prefill takes attn_flash_own_bm16_hd256; off, the flash gate \
+              refuses it and it takes the tier it would take without that build",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.flash_hd256),
+        set: |t, _, v| t.flash_hd256 = v.flag(),
+    },
+    Param {
+        family: "attn_flash",
         name: "sg_rows",
         kind: Kind::Variant,
         ty: Ty::Bool,

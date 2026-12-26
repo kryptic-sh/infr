@@ -47,13 +47,14 @@ depth (Qwen3 on the q8 cache above all),
    `amd-proprietary-rdna4-flash-*` row), and the test-only `attn_flash_reg` BR64
    build against bm32 is not measured.
 4. **The coopmat `nonfa` tier materializes the whole score matrix per chunk
-   (read, certain; cost likely).** For hd ≠ 128 (gemma, qwen35) and windowed
-   layers, `attention_prefill_nonfa` computes `[mpad × kv_pad]` scores including
-   keys outside the causal or window range (masked only in softmax), writes and
+   (read, certain; cost likely).** For head dims the flash builds do not serve
+   (other than 128 and 256) and for windowed layers (gemma),
+   `attention_prefill_nonfa` computes `[mpad × kv_pad]` scores including keys
+   outside the causal or window range (masked only in softmax), writes and
    rereads them in f32 (the softmax overwrites them with f16 P), and allocates a
    larger tile (`nonfa_s`) each chunk. A window layer on a full-context cache
-   therefore pays for the whole depth. A flash kernel for hd 256, or limiting
-   the QK pass to the window, is the candidate.
+   therefore pays for the whole depth. Limiting the QK pass to the window is the
+   candidate.
 5. **The submit splitter caps a reset-prone device's learned rate (read, likely;
    modest).** In `work.rs`, `max_prior_gain` bounds a learned rate to a multiple
    of the prior, so Raphael's `nc_fa` estimate stays far above its measured cost

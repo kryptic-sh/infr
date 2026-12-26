@@ -628,7 +628,7 @@ impl<'a> Recorder<'a> {
             Self::vkb(dact),
             Self::vkb(sact),
         ]);
-        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
         self.dispatch_wide(k, &binds, 4, &push, groups);
     }
 
@@ -901,7 +901,7 @@ impl<'a> Recorder<'a> {
             Self::vkb(dact),
             Self::vkb(sact),
         ]);
-        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
         self.dispatch_wide(k, &binds, 4, &push, groups);
     }
 
@@ -1013,7 +1013,7 @@ impl<'a> Recorder<'a> {
         push[4..8].copy_from_slice(&(gate_stride_el as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(gate_row_width as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(gate_block_width as u32).to_ne_bytes());
-        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
         self.dispatch_wide(
             kern,
             &[
@@ -1081,7 +1081,7 @@ impl<'a> Recorder<'a> {
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(head_dim as u32).to_ne_bytes());
-        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
         self.dispatch_wide(
             kern,
             &[
@@ -1239,11 +1239,13 @@ impl<'a> Recorder<'a> {
         p[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         p[4..8].copy_from_slice(&(k as u32).to_ne_bytes());
         p[8..12].copy_from_slice(&32u32.to_ne_bytes());
-        self.rounds(Rounds::ActInt8(if hres.is_some() {
-            Q8_OUTLIER
-        } else {
-            Q8_PLAIN
-        }));
+        self.rounds_tail(
+            Rounds::ActInt8(if hres.is_some() { Q8_OUTLIER } else { Q8_PLAIN }),
+            Outputs {
+                full: 0,
+                rounded: 3 + usize::from(hres.is_some()),
+            },
+        );
         self.dispatch_wide(
             kq,
             bufs,
@@ -1292,7 +1294,13 @@ impl<'a> Recorder<'a> {
         p[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         p[4..8].copy_from_slice(&(k as u32).to_ne_bytes());
         p[8..12].copy_from_slice(&32u32.to_ne_bytes());
-        self.rounds(Rounds::ActInt8(Q8_TWO_CODE));
+        self.rounds_tail(
+            Rounds::ActInt8(Q8_TWO_CODE),
+            Outputs {
+                full: 0,
+                rounded: 5,
+            },
+        );
         self.dispatch_wide(
             kq,
             &bufs,
@@ -1616,7 +1624,7 @@ impl<'a> Recorder<'a> {
         ] {
             pc.extend_from_slice(&w.to_ne_bytes());
         }
-        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
         self.dispatch_wide(
             k,
             &[

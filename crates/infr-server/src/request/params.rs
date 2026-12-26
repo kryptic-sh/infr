@@ -33,7 +33,7 @@ pub struct GenParams {
     /// this struct carries to the generator.
     pub response_format: Option<ResponseFormat>,
     /// Which client's prefix cache this request may use: the index of the API key it presented,
-    /// when `serve.prefix_cache_per_key` is on; otherwise `None`, the one cache every request
+    /// when the prefix cache is kept apart per key; otherwise `None`, the one cache every request
     /// shares. An index, never the key, so nothing that logs or reports it can leak the token.
     pub tenant: Option<u32>,
     /// The reply is streamed. A streamed reply drops an incomplete UTF-8 tail the model ends on,

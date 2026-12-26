@@ -51,12 +51,13 @@ reviewer, none was run.
     test's output either way.
   - **Metal:** its tests open the backend with `expect` or `unwrap`; no test
     there returns on a failed open, and no Metal skip helper exists.
-- **No host-referenced cover for windowed or canvas split-K spans.**
+- **No host-referenced cover for canvas split-K spans.**
   `tests/attn_split_host.rs` holds exactly-once scanning against a host
-  attention for full-causal spans only, and is ignored;
-  `tests/attn_decode_parity.rs` has windowed and ring cases but compares two
-  kernel builds. `the_chunks_cover_each_key_once`, which only checked a helper
-  of its own, is deleted.
+  attention for full-causal spans only, and is ignored; windowed and ring spans
+  are held by `attn_decode_builds_match_their_emulation`, while
+  `tests/attn_decode_parity.rs` compares two kernel builds.
+  `the_chunks_cover_each_key_once`, which only checked a helper of its own, is
+  deleted.
 - **The AMD integrated `queue.family` row cannot be limited to Windows.** The
   tuning table's `Match` has no OS field, so an AMD integrated GPU on a Linux
   driver reporting the same driver id would get the compute-only family,

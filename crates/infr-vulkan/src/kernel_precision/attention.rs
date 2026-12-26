@@ -1,9 +1,10 @@
 //! The attention families of the per-kernel GPU harness: the decode kernels (the
 //! scalar `attn_kv` and the split-K `attn_partial` with `attn_combine`), the rows-batched split-K
 //! prefill (`attn_partial_mrows_c256` and its 16-lane twin `attn_partial_mrows_c256_sg16`, with
-//! `attn_combine`), the cooperative-matrix flash prefill (`attn_flash_own`, `attn_flash_warp` and
-//! `attn_flash_combine`; the two flash builds' 32-row tiles where the device's shared memory does
-//! not hold the 64-row ones), the fma flash tile `attn_nc_fa`, latent attention (`mla`, `mla_sg`)
+//! `attn_combine`), the cooperative-matrix flash prefill (`attn_flash_own`, `attn_flash_warp`,
+//! the head-dim-256 `attn_flash_own_bm16_hd256` and `attn_flash_combine`; the two head-dim-128
+//! builds' 32-row tiles where the device's shared memory does not hold the 64-row ones), the fma
+//! flash tile `attn_nc_fa`, latent attention (`mla`, `mla_sg`)
 //! and the online-softmax `attn.comp` (`attention`). Each case runs one attention op on inputs of
 //! its own, checks the one tagged kernel it dispatched and holds every output to an f64 reference
 //! over the operands rounded as the tag's descriptor says.
@@ -87,11 +88,14 @@
 //! case pins the tuning parameters that pick its kernel and says which it must dispatch.
 //!
 //! Two modules hold what the case list cannot. [`decode`] runs the `attn_decode` builds
-//! themselves, through the recorder, against `attn_partial`'s shape. [`sum_order`] holds `mla_sg`
-//! to adding its two running sums in one order, which no reference is needed for.
+//! themselves, and the `attn_partial` builds decode takes with the family off, through the
+//! recorder, against `attn_partial`'s shape. [`sum_order`] holds `mla_sg` to adding its two
+//! running sums in one order, which no reference is needed for.
 //!
 //! **Planted faults** ([`a_planted_dropped_p_rounding_exceeds_the_bound`],
+//! [`decode`]'s `a_planted_wrong_ring_row_exceeds_the_bound`,
 //! [`a_planted_wrong_kv_tile_exceeds_the_bound`], [`a_planted_missing_q_scale_exceeds_the_bound`],
+//! [`a_planted_missing_q_scale_on_the_hd256_flash_build_exceeds_the_bound`],
 //! [`a_planted_mrows_missing_q_scale_exceeds_the_bound`],
 //! [`a_planted_mrows_wrong_p_precision_exceeds_the_bound`]) run real kernels and score them
 //! against a reference the fault would have to match; none edits a shader.
@@ -436,6 +440,55 @@ fn a_planted_missing_q_scale_exceeds_the_bound() {
         caught_by(&caught)
     );
     // Unlike a P fault, a missing scale moves the scores far past the worst-case bound.
+    assert_eq!(caught_by(&caught), "the worst-case bound", "{err}");
+    score_against(&case, &inp, &r, &prec, &order, 1.0, &r.got)
+        .verdict()
+        .unwrap_or_else(|why| panic!("the same output against a scale of 1: {why}"));
+}
+
+/// The same missing-scale fault on the head-dim-256 flash build: run at scale 1, scored against
+/// `1/√hd`, past the worst-case bound; the same output passes against scale 1.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_planted_missing_q_scale_on_the_hd256_flash_build_exceeds_the_bound() {
+    let case = AttnCase::attention(
+        "attn_flash",
+        (64, 512, 8, 1, 256),
+        "attn_flash_own_bm16_hd256",
+        flash_tune!("false", "1"),
+    );
+    let inp = attn_inputs(&case, 0x5ca1e);
+    let Some(r) = run_attention(&case, &inp, 1.0) else {
+        say!("SKIPPED the planted missing Q scale: no Vulkan device");
+        return;
+    };
+    if !r.coopmat {
+        say!(
+            "SKIPPED the planted missing Q scale on {}: no cooperative matrices for the flash \
+             build",
+            r.device
+        );
+        return;
+    }
+    let (prec, _) = check_dispatch(&r.tags, &r.stem).expect("the flash dispatch");
+    let order = attn_order_of(&r.stem, &case, Some(r.chunk));
+    let caught = score_against(
+        &case,
+        &inp,
+        &r,
+        &prec,
+        &order,
+        f64::from(scale_f32(case.hd)),
+        &r.got,
+    );
+    let err = caught
+        .verdict()
+        .expect_err("an unscaled score must exceed the bound");
+    say!(
+        "planted missing Q scale on {}, caught by {}: {err}",
+        r.device,
+        caught_by(&caught)
+    );
     assert_eq!(caught_by(&caught), "the worst-case bound", "{err}");
     score_against(&case, &inp, &r, &prec, &order, 1.0, &r.got)
         .verdict()
@@ -1112,7 +1165,8 @@ fn the_planted_faults_on_the_host_exceed_the_bound() {
 }
 
 /// Every flash case, under its own pins, expects one build on each fixture device, named here
-/// per device: the 32-row tiles on the 32 KB ones, the 64-row ones on the 64 KB ones.
+/// per device: at head dim 128 the 32-row tiles on the 32 KB ones and the 64-row ones on the 64 KB
+/// ones, and the 16-row head-dim-256 build on all of them.
 #[test]
 fn every_flash_case_expects_the_tile_each_fixture_device_holds() {
     const BM32: (&str, &str) = ("attn_flash_warp_bm32", "attn_flash_own_bm32");
@@ -1141,6 +1195,7 @@ fn every_flash_case_expects_the_tile_each_fixture_device_holds() {
             let want = match case.stem {
                 "attn_flash_warp" => warp,
                 "attn_flash_own" => own,
+                "attn_flash_own_bm16_hd256" => "attn_flash_own_bm16_hd256",
                 other => panic!("no name listed for `{other}`"),
             };
             let got = expected_stem(case, facts.max_shared_memory, tuning.flash_force_bm32);

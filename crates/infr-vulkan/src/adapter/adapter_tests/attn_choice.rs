@@ -1262,6 +1262,9 @@ fn hd256_flash_admits_bm16_and_falls_back_cleanly() {
     use lower::attention::route::{AttnRouteEnv, Tier, static_route_with};
 
     let (rows, kv_len, nh, nkv, hd, cap) = (64usize, 256usize, 8usize, 2usize, 256usize, 512usize);
+    // The head dim and `attn_flash.hd256` of the next `route` call.
+    let head_dim = std::cell::Cell::new(hd);
+    let hd256_on = std::cell::Cell::new(true);
     let route = |rows: usize,
                  kv_len: usize,
                  cap: usize,
@@ -1277,7 +1280,9 @@ fn hd256_flash_admits_bm16_and_falls_back_cleanly() {
             ..Default::default()
         };
         let vk = VulkanCfg::default();
-        let tuning = crate::tuning::tests::fixture_tuning("unknown");
+        let mut tuning = crate::tuning::tests::fixture_tuning("unknown");
+        tuning.flash_hd256 = hd256_on.get();
+        let hd = head_dim.get();
         let env = AttnRouteEnv {
             caps: &caps,
             vk: &vk,
@@ -1427,4 +1432,159 @@ fn hd256_flash_admits_bm16_and_falls_back_cleanly() {
         DType::F16,
     );
     assert!(matches!(short_cache.tier, Tier::SplitK(_)));
+
+    // `attn_flash.hd256` off: the admitted shape takes the non-FA tier, and head dim 128 keeps
+    // flash.
+    hd256_on.set(false);
+    let admitted_shape = || {
+        route(
+            rows,
+            kv_len,
+            cap,
+            AttnMask::Causal,
+            true,
+            k64,
+            DType::F16,
+            DType::F16,
+        )
+        .tier
+    };
+    assert!(
+        matches!(admitted_shape(), Tier::Nonfa { .. }),
+        "attn_flash.hd256 off: hd=256 must not take Tier::Flash"
+    );
+    head_dim.set(128);
+    assert!(
+        matches!(admitted_shape(), Tier::Flash(_)),
+        "attn_flash.hd256 off: hd=128 must still take Tier::Flash"
+    );
+}
+
+/// `attn_flash.hd256` decides which kernels a head-dim-256 prefill of a full query tile or more
+/// dispatches: `attn_flash_own_bm16_hd256` on, the non-FA coopmat tier's off. Both outputs are
+/// held to the f64 host attention.
+#[test]
+#[ignore = "requires a Vulkan GPU with f16 cooperative matrices"]
+fn hd256_prefill_dispatches_flash_only_while_attn_flash_hd256_is_on() {
+    use infr_core::AttnMask;
+    const NAME: &str = "hd256_prefill_dispatches_flash_only_while_attn_flash_hd256_is_on";
+    /// Relative L2 of an output against the f64 host attention: a budget of two roundings to
+    /// f16, each a relative 2^-11 at most for a normal value rounded to nearest, for the P both
+    /// tiers round and the scaled Q the non-FA one rounds too. A budget, not a proven bound.
+    const REL_L2_MAX: f64 = 2.0 / 2048.0;
+    let (rows, kv_len, nh, nkv, hd, cap) =
+        (180usize, 700usize, 8usize, 2usize, 256usize, 1024usize);
+    let (q, k, v) = crate::attn_mrows_tests::tests::noisy_inputs(rows, kv_len, nh, nkv, hd, 1);
+    let want = crate::attn_mrows_tests::tests::reference((&q, &k, &v), rows, kv_len, nh, nkv, hd).o;
+    let cached = |x: &[f32]| {
+        let mut p = x.to_vec();
+        p.resize(cap * nkv * hd, 0.0);
+        p
+    };
+    let (kp, vp) = (cached(&k), cached(&v));
+    let n = rows * nh * hd;
+    for on in [true, false] {
+        let mut cfg = infr_testkit::env_config();
+        cfg.kernels
+            .vulkan
+            .tune
+            .pin("attn_flash.hd256", if on { "true" } else { "false" });
+        // The non-FA tier's builds, so the off arm's kernel names do not depend on the
+        // device's tuning rows.
+        cfg.kernels.vulkan.tune.pin("attn_nonfa.qk_warp", "true");
+        cfg.kernels.vulkan.tune.pin("attn_nonfa.pv_warp", "true");
+        // One split, so a tuned split count adds no combine kernel to either list.
+        cfg.kernels.vulkan.tune.pin("attn_flash.splits", "1");
+        cfg.kernels.vulkan.tune.pin("attn_pv.splits", "1");
+        let Some(be) =
+            infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
+        else {
+            return;
+        };
+        if !crate::test_has_f16_coopmat(&be, NAME) {
+            return;
+        }
+        if !flash_shared_admits(hd, be.max_shared_memory_bytes()) {
+            eprintln!(
+                "skip: {NAME} needs the hd=256 flash tile's shared memory, the device has {} B",
+                be.max_shared_memory_bytes()
+            );
+            return;
+        }
+        let mut g = Graph::new();
+        let qin = g.input(TensorDesc::new(vec![n], DType::F32));
+        let qt = g.internal(TensorDesc::new(vec![rows, nh * hd], DType::F16));
+        let kc = g.input(TensorDesc::new(vec![cap * nkv * hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![cap * nkv * hd], DType::F16));
+        let dst = g.internal(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+        let out = g.output(TensorDesc::new(vec![n], DType::F32));
+        let copy = |src, dst| Op::Copy {
+            src,
+            src_off: 0,
+            dst,
+            dst_off: 0,
+            n: n as u32,
+        };
+        g.push(copy(qin, qt));
+        g.push(Op::Attention {
+            q: qt,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask: AttnMask::Causal,
+            pos: (kv_len - rows) as u32,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        g.push(copy(dst, out));
+        let (got, grids) = crate::recorder::capture_test_grids(|| {
+            infr_testkit::run_graph(
+                &be,
+                &g,
+                &[
+                    (qin, infr_testkit::f32_bytes(&q)),
+                    (kc, infr_testkit::f16_bytes(&kp)),
+                    (vc, infr_testkit::f16_bytes(&vp)),
+                ],
+                out,
+                n,
+            )
+        });
+        let attention: Vec<_> = grids
+            .into_iter()
+            .map(|(name, _)| name)
+            .filter(|name| name.starts_with("attn_"))
+            .collect();
+        if on {
+            assert_eq!(
+                attention,
+                ["attn_flash_own_bm16_hd256"],
+                "attn_flash.hd256 on"
+            );
+        } else {
+            assert_eq!(
+                attention,
+                ["attn_qk_warp", "attn_softmax", "attn_pv_warp"],
+                "attn_flash.hd256 off"
+            );
+        }
+        let (mut diff, mut norm) = (0.0f64, 0.0f64);
+        for (g, w) in got.iter().zip(&want) {
+            diff += (f64::from(*g) - w).powi(2);
+            norm += w * w;
+        }
+        let rel = (diff / norm).sqrt();
+        println!("attn_flash.hd256={on} {attention:?}: relative L2 {rel:e}");
+        assert!(
+            rel < REL_L2_MAX,
+            "attn_flash.hd256={on}: relative L2 {rel:e} against the f64 host attention"
+        );
+    }
 }

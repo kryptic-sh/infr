@@ -258,7 +258,9 @@ void main() {
     float tot = 0.0;
     uint nsg = gl_NumSubgroups;
     for (uint s = 0u; s < nsg; s++) { tot += part[s]; }
-    float scale = inversesqrt(tot / float(pc.hd) + pc.eps);
+    // A `precise` mean, as in `rmsnorm.comp`: builds that compute it must agree.
+    precise float ms = tot / float(pc.hd) + pc.eps;
+    float scale = inversesqrt(ms);
 #ifdef Q8_CACHE
     uint cap = pc.kcap * pc.nheads * pc.hd;
     // Stage the normalized values rounded to f16 (what `rmsnorm_f16` writes) back into `ys` as raw

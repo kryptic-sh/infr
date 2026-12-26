@@ -17,6 +17,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   32-element run from zero and adds the run sums in order, where one running sum
   went over `k` in each split-K slice. This reaches the existing Q4_0, Q4_K and
   Q6_K tiles too, so their last bits change with the parameter on.
+- **The last bits of `rmsnorm`, `layernorm` and `qk_norm_rope_interleaved`
+  output can differ.** Their mean square (`layernorm`'s variance) plus `eps` is
+  now `precise`, so that builds of a norm that must agree round it alike, and
+  `glslc` carries that back to the squares and the row sum, which a driver may
+  no longer contract.
 - Fused-QKV prefill consumers (`QkNormRope`, `Rope`, `WriteKv`) read their
   strided slices directly, and Qwen2/2.5 Q/K/V biases fold into the
   Rope/WriteKv prologues on CPU and Vulkan.
@@ -39,6 +44,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   an `ok` one with its tokens, and a hung-up non-streaming request or a queued
   one was not counted at all. A cancelled request adds nothing to the token
   counters or the latency histograms.
+- **`infr serve` and `infr multi` need an API key or an allow list off
+  loopback.** On a non-loopback `--addr` (`0.0.0.0`, `[::]`, a LAN address) they
+  now refuse to start without one. Set `serve.api_keys` (`INFR_API_KEYS`), or
+  list the names and addresses clients use in `serve.allowed_hosts`
+  (`INFR_SERVE_ALLOWED_HOSTS=llm.example.com,192.168.1.10`); `*` accepts every
+  name, as before. The list checks the name a client sends; only a key limits
+  who may use the server. `infr_server`'s `serve`, `serve_listener` and
+  `serve_multi` check the same; a caller that serves `build_router` itself runs
+  the new `check_serve_config`.
+- **A `500` no longer carries the error's text.** Replies and stream error
+  frames hold a fixed message with a request id; the detail is in the server's
+  log, in the lines whose `req` is that id.
+- **The prefix cache is kept apart per API key when more than one key is
+  configured.** Keys no longer reuse each other's cached prompts; set
+  `serve.prefix_cache_per_key = false` to share one cache again. Metal
+  speculative decoding and diffusion-gemma (on every backend) keep one cache and
+  clear it when the key changes, so keys that take turns there lose the reuse.
+  `ServeCfg::prefix_cache_per_key` is now `Option<bool>`.
+- **The `Host` check no longer accepts names under `localhost`** such as
+  `app.localhost`. List the ones clients use in `serve.allowed_hosts`.
+- **In the config file, each element of `serve.api_keys` and
+  `serve.allowed_hosts` is one entry.** Write one per element, `"none"`
+  included; a host entry holding a comma is refused at startup. The other list
+  settings read an array the same way, and a nested array is refused. So is a
+  section written as anything but a table, such as `serve = 5` or `[[serve]]`.
 - **A `tokenizer.json` beside a GGUF is refused** when its decoder cannot be
   streamed as it reads. A `ByteLevel` decoder may only be followed by `Fuse`;
   `ByteFallback` may only follow a `Replace` of `▁` by a space, and may only be
@@ -115,6 +145,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`measure_metal_tolerance` measures Metal's logits against the CPU
   reference** on a Mac, with an f16 and a `q8_0` KV cache
   (`docs/testing/gpu-tolerance.md`). It holds Metal to no bound.
+- **`attn_flash.hd256`** (`INFR_TUNE=attn_flash.hd256=false`, default `true`):
+  switches off `attn_flash_own_bm16_hd256`, the cooperative-matrix flash prefill
+  at head dim 256. Off, such a prefill takes the tier it would take without the
+  build (the non-FA cooperative-matrix path from 64 rows, else split-K or
+  `attn_kv`), for A/B runs and for a device where it loses.
 - **A reply cut by a full context says so.** Its choice carries
   `"context_full": true` beside `finish_reason: "length"`, on
   `/v1/chat/completions` and `/v1/completions`, whole and streamed.
@@ -369,7 +404,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `!gemm.mmq_lo` `NcGemm::Mmq`, allocating 64-row-padded `mmq_*` scratch where
   required and skipping fusion under two-code `gemm.mmq_lo`). `rmsnorm_wide_q8`
   and `attn_combine_q8` stay decode-only (`m == 1`). Bit-identical to separate
-  producer + `quant_q8`.
+  producer + `quant_q8`, except where `rmsnorm_wide_q8` replaces the narrow
+  `rmsnorm` build (next entry).
 - **Vulkan decode RMSNorm + Q8 quantize fusion** (`rmsnorm_q8`,
   `rmsnorm_wide_q8`, `add_rmsnorm_q8`, `add_rmsnorm_wide_q8`): decode
   `Op::RmsNorm` / fused `Op::Add + Op::RmsNorm` (`m == 1`, `dim % 32 == 0`,
@@ -380,7 +416,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   shard for non-aliased inputs past `dim = 1024`; through the adapter, aliased
   decode norms past `dim = 1024` stay unfused rather than taking the non-wide
   build, while direct `Recorder` callers fall back to the non-wide single-WG
-  build. Bit-identical to separate `rmsnorm` / `add` + `rmsnorm` + `quant_q8`.
+  build. The int8 blocks and scales are bit-identical to `quant_q8` of the
+  fused `y`. That `y` is bit-identical to separate `rmsnorm` / `add` +
+  `rmsnorm` where both routes take builds of the same width; a wide Q8 build
+  below `rmsnorm.wide_min_dim`, where the separate route takes the narrow one,
+  sums in another order and can differ in the last bits. `rmsnorm_wide_q8` and
+  `rmsnorm_wide` agree because both take a `precise` mean: without it the two
+  rounded it differently on the MX550 at some widths.
 - **Vulkan F16 decode and small multi-row GEMV (`m=1..=16`)** now route to the
   coalesced `native_gemv_bf16.comp` F16 builds (`native_f16*` and
   `native_mrow_f16*` for `m<=8`, widths from `gemv.f16_rows`, default `1`;
@@ -408,11 +450,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr tune check`'s precision report records a fused producer's f32 result
+  as f32.** A dispatch that writes its result and the int8 codes of it (the
+  fused `-DQ8` kernels) marked both int8. An f32 Linear reading the result was
+  listed as inconsistent (text and `--json`), and the run could not be scored
+  against the emulated reference; an int8 GEMM wrongly reading the f32 result
+  passed, and is now listed. Output values were unaffected.
 - **The time to first token ends at the first generated token** on every
   generation route, in place of the first piece of reply: a reply of tool calls
   only reported about its whole duration, since its calls arrive as generation
   ends, and its completion line now reports its decode speed. Diffusion models,
   which generate a block at a time, log no decode speed.
+- **`serve.prefix_cache_per_key` now covers diffusion-gemma too.**
 - **No `request deadline hit` for a finished reply.** A streamed chat reply with
   a tool call could still be "aborted" and warned about by a deadline that
   passed just after it finished.

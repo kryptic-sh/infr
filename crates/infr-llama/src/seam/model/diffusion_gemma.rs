@@ -184,6 +184,20 @@ impl DiffusionGemmaSession<infr_metal::MetalBackend> {
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<B: infr_core::backend::Backend> DiffusionGemmaSession<B> {
+    /// Forget the cached prompt, keeping the weights and buffers: the next prefill starts at
+    /// row 0.
+    pub(crate) fn reset_cache(&mut self) {
+        if let Some(kv) = &mut self.state {
+            kv.reset();
+        }
+    }
+
+    /// The prompt tokens the cache holds.
+    #[cfg(test)]
+    pub(crate) fn cached_len(&self) -> usize {
+        self.state.as_ref().map_or(0, SeamKv::cached_len)
+    }
+
     /// The name of the device this session's backend bound (from
     /// [`infr_core::backend::Backend::capabilities`]).
     pub fn device_name(&self) -> String {

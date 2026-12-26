@@ -662,7 +662,13 @@ impl<'a> Recorder<'a> {
         let mut p = [0u8; 8];
         p[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         p[4..8].copy_from_slice(&(k as u32).to_ne_bytes());
-        self.rounds(Rounds::ActFp8);
+        self.rounds_tail(
+            Rounds::ActFp8,
+            Outputs {
+                full: 0,
+                rounded: 2,
+            },
+        );
         self.dispatch(
             kq,
             &[Self::vkb(a), Self::vkb(qa), Self::vkb(srow)],
@@ -690,7 +696,13 @@ impl<'a> Recorder<'a> {
         let mut p = [0u8; 8];
         p[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         p[4..8].copy_from_slice(&(k as u32).to_ne_bytes());
-        self.rounds(Rounds::ActInt8(Q8_ROW));
+        self.rounds_tail(
+            Rounds::ActInt8(Q8_ROW),
+            Outputs {
+                full: 0,
+                rounded: 2,
+            },
+        );
         self.dispatch(
             kq,
             &[Self::vkb(a), Self::vkb(qa), Self::vkb(dact_row)],

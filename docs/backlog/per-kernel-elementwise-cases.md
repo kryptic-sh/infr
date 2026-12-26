@@ -50,6 +50,8 @@ cases have these gaps:
   exercised by the 4096-wide norm case, and a wider row would. The lane and
   subgroup order is not varied. The layernorm's two sums share `rmsnorm`'s shape
   and are not measured on their own.
+- Measure the wide norm's `dot` order on RADV with the `precise` mean. If it is
+  in order there too, "in order" should be the adopted form.
 - Inputs keep every result normal: a device that flushes subnormals (Vulkan
   allows it) is not exercised, and no ulp allowance covers a flush.
 - `ops.rs`'s older host checks (`rmsnorm_matches_host`, `rope_matches_host`,

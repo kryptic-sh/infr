@@ -158,7 +158,7 @@ fn trim_canvas_short_canvas_no_panic() {
 
 /// Tiny synthetic `SeamModel` for driving `diffusion_generate` with a mock `DiffusionSession`
 /// without needing a real DiffusionGemma GGUF on disk.
-fn dummy_seam_model(tag: &str) -> crate::SeamModel {
+pub fn dummy_seam_model(tag: &str) -> crate::SeamModel {
     use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
     const NE: usize = 32;
     const NFF: usize = 64;

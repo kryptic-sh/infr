@@ -270,7 +270,9 @@ pub(super) enum DotOrder {
     CrossPairs,
 }
 
-/// How a norm's threads add their squares into their partial sums (`ss`), one conforming form.
+/// How a norm's threads add their squares into their partial sums (`ss`), one enumerated form. The
+/// squares' contractions into `ss` ([`Self::Fused`], and the [`Self::DotFromSs`] chains) are
+/// enumerated but ruled out by `precise`, which `glslc` carries from each norm's mean back to them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Squares {
     /// `ss + v·v`, the product rounded: as `rmsnorm.comp` and `layernorm.comp` write it.
@@ -348,9 +350,10 @@ fn dot4(v: &[f32], order: DotOrder, fused: bool) -> f32 {
     }
 }
 
-/// One conforming f32 evaluation of a norm: how its threads add their squares, and whether its
-/// output's final add (`rmsnorm_add`'s `dst + x·scale·w`, `layernorm`'s `… · w + b`) is
-/// contracted into an fma. The adopted form of each kind leads [`norm_forms`]' list.
+/// One enumerated f32 evaluation of a norm ([`Squares`] says which `precise` rules out): how its
+/// threads add their squares, and whether its output's final add (`rmsnorm_add`'s
+/// `dst + x·scale·w`, `layernorm`'s `… · w + b`) is contracted into an fma. The adopted form of
+/// each kind leads [`norm_forms`]' list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct NormForm {
     pub(super) squares: Squares,
@@ -384,8 +387,9 @@ const fn dot_from_ss(order: DotOrder, fused: bool) -> NormForm {
 }
 
 /// `rmsnorm_wide`'s forms: every [`DotOrder`] of its `dot(v, v)`, each rounded or fused, and the
-/// in-order and reversed chains started from `ss`, RADV's first (`measure_elementwise_orders`
-/// matches it bit for bit on exact squares).
+/// in-order and reversed chains started from `ss`. The adopted one, `reversed`, is first: RADV
+/// matched it before the mean was `precise` and has not been measured since; the Intel Xe1 and
+/// the MX550 add in order (`measure_reduction_orders`).
 const WIDE_NORM_FORMS: [(&str, NormForm); 12] = [
     ("reversed", dot_form(DotOrder::Reversed, false)),
     ("in order", dot_form(DotOrder::InOrder, false)),

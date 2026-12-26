@@ -29,6 +29,9 @@ fn field<'a>(line: &'a str, key: &str) -> &'a str {
 #[track_caller]
 fn holds(line: &str, want: &[String], varying: &[&str]) {
     let mut rest = line.to_owned();
+    for level in ["level=INFO ", "level=WARN "] {
+        rest = rest.replacen(level, "", 1);
+    }
     for key in varying {
         let pair = format!("{key}={} ", field(line, key));
         rest = rest.replacen(&pair, "", 1);

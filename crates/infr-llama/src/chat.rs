@@ -234,6 +234,19 @@ pub(crate) fn reset_session<B, X>(session: &mut Option<crate::seam::model::Dense
     }
 }
 
+/// Whose requests filled the KV caches of a chat that keeps one set of them for every tenant
+/// ([`crate::sampling::RequestCtx::with_tenant`]): diffusion-gemma and Metal speculative decoding.
+#[derive(Default)]
+pub(crate) struct CacheOwner(Option<u32>);
+
+impl CacheOwner {
+    /// Give the caches to `tenant`. `true` when another's requests filled them: the caller clears
+    /// them before this request reads them.
+    pub(crate) fn hand_to(&mut self, tenant: Option<u32>) -> bool {
+        std::mem::replace(&mut self.0, tenant) != tenant
+    }
+}
+
 /// The user's `device.ctx` (`INFR_CTX`) override in the shared size grammar (`8192`, `256k`,
 /// `50%`), unresolved. Vulkan wants the raw [`infr_core::SizeSpec`] (it routes `Bytes`/`Percent`
 /// to different VRAM-fit constructors); Metal resolves it through [`cfg_ctx`]. `None` = no
@@ -401,6 +414,16 @@ impl Chat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The caches are cleared on every change of tenant and kept while it stays, the untenanted
+    /// requests counting as one.
+    #[test]
+    fn a_shared_cache_is_cleared_when_the_tenant_changes() {
+        let mut owner = CacheOwner::default();
+        let cleared = [None, None, Some(0), Some(0), Some(1), Some(0), None]
+            .map(|tenant| owner.hand_to(tenant));
+        assert_eq!(cleared, [false, false, true, false, true, true, true]);
+    }
 
     /// A scripted [`ChatModel`] that records every rendered prompt and replies with a canned string
     /// (optionally wrapped in `<think>`). Proves the shared [`Chat`] orchestration WITHOUT a model:

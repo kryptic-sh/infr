@@ -93,23 +93,24 @@ same time). `infr serve` and `infr multi` start one with themselves, and log an
 error where the system does not let them; every other command starts one at its
 first render. A render that needs more stack or memory than a worker may take
 ends the worker, not `infr`: that request gets an error like that of any other
-template that fails, and the next render starts a new worker. An error the
-template did not raise itself counts only from a new worker: a used one, which
-an earlier render may have left short of memory, is replaced and the render
-repeated. A worker that holds more than 64 MiB after a render
-(`WORKER_IDLE_MEMORY_MAX_BYTES` in `worker.rs`) is not kept. A worker may take 2
-GiB (`worker::WORKER_MEMORY_MAX_BYTES`), and a prompt over 256 MiB
-(`worker::ANSWER_MAX_BYTES`) is refused. A render may take 60 seconds
-(`worker::RENDER_TIME_MAX`), the start of its worker and a repeat in a new one
-included; then it is ended with an error and not tried again. A worker gets none
-of `infr`'s environment but the library paths and the time zone, and ends with
-`infr`, however that ends. Another program built on `infr-chat` gets the same by
-calling `infr_chat::worker::init` first in its `main`.
+template that fails, and the next render starts a new worker. `infr serve` logs
+such an error and answers a `500`; only a `raise_exception` is the request's own
+`400`, with the template's message. An error the template did not raise itself
+counts only from a new worker: a used one, which an earlier render may have left
+short of memory, is replaced and the render repeated. A worker that holds more
+than 64 MiB after a render (`WORKER_IDLE_MEMORY_MAX_BYTES` in `worker.rs`) is
+not kept. A worker may take 2 GiB (`worker::WORKER_MEMORY_MAX_BYTES`), and a
+prompt over 256 MiB (`worker::ANSWER_MAX_BYTES`) is refused. A render may take
+60 seconds (`worker::RENDER_TIME_MAX`), the start of its worker and a repeat in
+a new one included; then it is ended with an error and not tried again. A worker
+gets none of `infr`'s environment but the library paths and the time zone, and
+ends with `infr`, however that ends. Another program built on `infr-chat` gets
+the same by calling `infr_chat::worker::init` first in its `main`.
 
 **After an upgrade, restart a running server.** On Linux it goes on starting
 workers from the program it runs, even when the file has been replaced. On macOS
 and Windows a new worker comes from the file: once a server needs one after an
-upgrade, its chat requests fail with an error that asks for the restart.
+upgrade, its chat requests fail, and the log asks for the restart.
 
 Checked 2026-12-24: 96 distinct templates (the cached GGUFs', this repository's
 fixtures and llama.cpp's `models/templates` at `89a6a4704`), eight conversations
@@ -634,20 +635,40 @@ as the chat route.
 
 ## Authentication, `/health` and the prefix cache
 
+`infr serve` and `infr multi` listen on `127.0.0.1:8080` unless `--addr` says
+otherwise. On a non-loopback address (`0.0.0.0`, `[::]`, a LAN address) they
+start only with an API key or a `serve.allowed_hosts` list, and refuse before
+loading a model when neither is set. The list holds the names and addresses
+clients put in `Host`, an IPv6 address in brackets (`[fd00::10]`), and `["*"]`
+accepts every one (see [Configuration](config.md)). The list checks the name a
+client sends; only an API key limits who may use the server.
+
 Set `serve.api_keys` (`INFR_API_KEYS`, comma-separated) to require
 `Authorization: Bearer <key>` with any one of the listed keys on every route but
 `/health`; unset or empty means no auth. `/health` has an empty body and needs
 no key: it answers `200`, or `503` once a Vulkan backend has been poisoned (a
 GPU wait timed out or the device was lost), which leaves every request on it
 failing until the process restarts. One poisoned model fails the probe for the
-whole process, since a restart is the only remedy. By default every request
-shares one KV prefix cache, so a client can tell from
-`usage.prompt_tokens_details.cached_tokens` or a fast first token that someone
-else's prompt starts with a prefix it guessed. With mutually distrustful
-clients, give each its own key and set `serve.prefix_cache_per_key`
-(`INFR_SERVE_PREFIX_CACHE_PER_KEY=1`): a request then reuses only what its own
-key cached, at the price of no reuse across keys. The server refuses to start
-with it on and no key. See [Configuration](config.md).
+whole process, since a restart is the only remedy.
+
+With more than one key configured the KV prefix cache is kept apart per key: a
+request reuses only what its own key cached, so
+`usage.prompt_tokens_details.cached_tokens` and the time to the first token say
+nothing about another client's prompts. Diffusion-gemma and Metal speculative
+decoding keep one cache and clear it when the key changes. With one key or none
+every request shares one cache. `serve.prefix_cache_per_key`
+(`INFR_SERVE_PREFIX_CACHE_PER_KEY`) overrides this either way: `false` shares
+across keys, for keys that trust each other, and `true` with no key is refused
+at startup. See [Configuration](config.md).
+
+## Server errors
+
+A failure of the server's own is a `500` `server_error` whose message is fixed
+and ends in a request id:
+`internal server error; the server log has the detail under request id 17`. A
+stream that has started sends the same body as its error frame. The id is the
+`req` field of the request's log lines, which hold what went wrong. A request's
+own mistake is answered with a `4xx` that explains it.
 
 ## Cancellation, errors and slot reuse
 

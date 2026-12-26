@@ -1,18 +1,66 @@
 //! The `attn_decode` builds, run themselves: every head width, with and without a sliding window,
 //! one and several query heads a workgroup, the full and the short Q·K pipeline, on the static
-//! path and the record-once replay.
+//! path and the record-once replay. The `attn_partial` builds decode takes with
+//! `attn_decode.enabled` off run the same shapes.
 //!
 //! The family is `attn_partial`'s decode arm with the other arms deleted, so each build is held to
-//! the reference, the bound and the floor of `attn_partial`'s shape at the same chunk. The graph
-//! path cannot pick a build (a short case takes `attn_kv`), so a case drives the recorder and
-//! asserts the one kernel it dispatched. A windowed case attends the last `keys` positions of a
-//! ring cache that has wrapped, against the reference of those keys alone.
+//! the reference, the bound and the floor of `attn_partial`'s shape at the chunk the run takes.
+//! The graph path cannot pick a build (a short case takes `attn_kv`), so a case drives the
+//! recorder and asserts the one kernel it dispatched. A ring case attends the last `keys`
+//! positions of a cache that has wrapped, against the reference of those keys alone.
 
 use super::super::direct::open_op;
 use super::super::elementwise::device_of;
 use super::*;
+use crate::attn_chunk::static_chunk;
 use crate::recorder::Recorder;
-use std::collections::BTreeSet;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The kernels a run takes: `attn_decode`'s builds, or `attn_partial` with the family off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Family {
+    Decode,
+    Partial,
+}
+
+/// How a run is recorded: with its shape as push constants, or as the record-once replay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CallPath {
+    Static,
+    Replay,
+}
+
+const CALL_PATHS: [CallPath; 2] = [CallPath::Static, CallPath::Replay];
+
+/// The Q·K loop `attn_decode.short_pipeline` picks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Pipeline {
+    Full,
+    Short,
+}
+
+/// The settings a backend is pinned to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Setting {
+    family: Family,
+    /// Query heads a workgroup takes.
+    heads: usize,
+    pipeline: Pipeline,
+}
+
+/// One run of a shape.
+#[derive(Clone, Copy, Debug)]
+struct DecodeRun {
+    setting: Setting,
+    path: CallPath,
+}
+
+/// The seed of a shape's operands.
+const SEED: u64 = 0xdec0de;
+
+/// The seed of the values a ring cache holds outside the window.
+const OUTSIDE_SEED: u64 = 0x0a75;
 
 /// One decode attention: `keys` attended keys and the cache they sit in.
 #[derive(Clone, Copy)]
@@ -21,9 +69,20 @@ struct Shape {
     nh: usize,
     nkv: usize,
     hd: usize,
-    /// Rows of the ring cache, or 0 for a full-context cache with no window. A ring shape's
-    /// window is `keys`.
+    /// Rows of the ring cache, or 0 for a full-context cache. A ring shape's window is `keys`.
     ring: usize,
+    /// The window of a full-context cache, at least `keys`, so that it attends every key and
+    /// still takes the windowed build. 0 is none.
+    window: usize,
+    /// Whether a full-context cache pushes its capacity, as a ring cache always does.
+    cap: bool,
+    /// The chunk the recorder is given, or 0 for the one the pinned floor gives.
+    chunk: usize,
+    /// The scale pushed, `None` for the host's `1/√hd`. 0 leaves the kernel to its own default.
+    scale: Option<f32>,
+    /// A shape for the keys a subgroup has left over after its paired loop: it runs only the
+    /// builds that have a short twin, and their twins, and not `attn_partial`.
+    leftover: bool,
 }
 
 const fn shape(keys: usize, nh: usize, nkv: usize, hd: usize, ring: usize) -> Shape {
@@ -33,12 +92,59 @@ const fn shape(keys: usize, nh: usize, nkv: usize, hd: usize, ring: usize) -> Sh
         nkv,
         hd,
         ring,
+        window: 0,
+        cap: false,
+        chunk: 0,
+        scale: None,
+        leftover: false,
     }
 }
 
-/// The 523- and 4107-key shapes end in a chunk of 11 keys, 6 and 5 a subgroup: the pipelined key
-/// loop takes whole trips and its tail has to follow with the rest. The 513-key shape ends in a
-/// chunk of one key, which the tail takes without a trip before it.
+/// A shape at a chunk of its own, the scale left to the kernel.
+const fn chunked(
+    keys: usize,
+    nh: usize,
+    nkv: usize,
+    hd: usize,
+    ring: usize,
+    chunk: usize,
+) -> Shape {
+    Shape {
+        chunk,
+        scale: Some(0.0),
+        ..shape(keys, nh, nkv, hd, ring)
+    }
+}
+
+impl Shape {
+    const fn capped(self) -> Self {
+        Self { cap: true, ..self }
+    }
+
+    const fn windowed(self, window: usize) -> Self {
+        Self { window, ..self }
+    }
+
+    const fn scaled(self, scale: f32) -> Self {
+        Self {
+            scale: Some(scale),
+            ..self
+        }
+    }
+
+    const fn leftover(self) -> Self {
+        Self {
+            leftover: true,
+            ..self
+        }
+    }
+}
+
+/// The 523- and 4107-key shapes of the first group end in a chunk of 11 keys, 6 and 5 a subgroup:
+/// the pipelined key loop takes whole trips and its tail has to follow with the rest. The 513-key
+/// shapes end in a chunk of one key, which the tail takes without a trip before it. The second
+/// group gives its chunk itself: past 16k a 64-key chunk on the static path and the replay's
+/// 512-key one, where `span / 32` must clamp to the kernel's score slab.
 const SHAPES: &[Shape] = &[
     shape(512, 16, 16, 128, 0),
     shape(4096, 16, 16, 128, 0),
@@ -52,9 +158,60 @@ const SHAPES: &[Shape] = &[
     shape(523, 8, 2, 512, 0),
     shape(4096, 8, 2, 512, 0),
     shape(523, 8, 2, 512, 2048),
+    // hd 128, no window.
+    chunked(2048, 32, 4, 128, 0, 512),
+    chunked(1000, 32, 4, 128, 0, 256),
+    chunked(513, 16, 2, 128, 0, 512),
+    chunked(3000, 16, 8, 128, 0, 256),
+    chunked(1024, 8, 8, 128, 0, 512),
+    chunked(40, 8, 2, 128, 0, 32),
+    chunked(1500, 16, 4, 128, 0, 256).scaled(1.0),
+    chunked(1200, 16, 4, 128, 0, 256).capped(),
+    chunked(8192, 32, 4, 128, 0, 256),
+    chunked(32768, 32, 4, 128, 0, 512),
+    chunked(32768, 32, 8, 128, 0, 512),
+    chunked(16416, 4, 2, 128, 0, 64),
+    // hd 128, windowed: rings, then a full-context cache under a window as wide or wider.
+    chunked(512, 32, 4, 128, 1024, 256),
+    chunked(300, 16, 4, 128, 768, 256),
+    chunked(513, 16, 4, 128, 1024, 512),
+    chunked(1000, 16, 4, 128, 0, 256).windowed(4096).capped(),
+    chunked(512, 16, 2, 128, 0, 256).windowed(512).capped(),
+    // hd 256.
+    chunked(2048, 16, 8, 256, 0, 512).capped(),
+    chunked(1000, 8, 4, 256, 0, 256).scaled(1.0),
+    chunked(1024, 16, 8, 256, 1536, 256),
+    chunked(513, 8, 4, 256, 1024, 512),
+    chunked(16416, 4, 1, 256, 0, 64),
+    // hd 512.
+    chunked(1024, 8, 2, 512, 0, 256).capped(),
+    chunked(700, 8, 2, 512, 0, 256).scaled(1.0),
+    chunked(512, 8, 2, 512, 1024, 256),
+    chunked(513, 8, 2, 512, 1024, 512),
 ];
 
-/// Every build of `attn_decode.comp` the crate has: a run of [`SHAPES`] has to dispatch each.
+/// The chunk of the leftover-key shapes.
+const LEFTOVER_CHUNK: usize = 32;
+
+/// [`SHAPES`] and the leftover-key shapes: every count of keys a subgroup can have left when its
+/// paired loop ends, in chunks from one key up, causal and windowed over a ring. At hd 256 the
+/// leftover key is the one the tail loop has to compute, not the main loop.
+fn shapes() -> Vec<Shape> {
+    let leftover = |keys, hd, ring| chunked(keys, 8, 2, hd, ring, LEFTOVER_CHUNK).leftover();
+    let mut out = SHAPES.to_vec();
+    // A full chunk, a second, then one to ten more keys.
+    for keys in 65..=74 {
+        out.push(leftover(keys, 128, 0));
+        out.push(leftover(keys, 256, 0));
+    }
+    // Under a window: a full chunk, then one to five more.
+    for keys in 33..=37 {
+        out.push(leftover(keys, 256, 48));
+    }
+    out
+}
+
+/// Every build of `attn_decode.comp` the crate has: a run of [`shapes`] has to dispatch each.
 fn built_decode() -> BTreeSet<String> {
     crate::precision_table::BUILT_STEMS
         .iter()
@@ -74,16 +231,56 @@ impl Shape {
     }
 
     fn window(&self) -> usize {
-        if self.ring == 0 { 0 } else { self.keys }
+        if self.ring == 0 {
+            self.window
+        } else {
+            self.keys
+        }
+    }
+
+    /// The chunk the recorder is given at the floor `min_chunk`, which the static path's
+    /// workgroups take as it is.
+    fn recorded_chunk(&self, min_chunk: usize) -> usize {
+        if self.chunk == 0 {
+            static_chunk(self.keys, min_chunk)
+        } else {
+            self.chunk
+        }
+    }
+
+    /// The chunk a run cuts the keys into: the replay's shaders raise the recorded one with the
+    /// span, as [`static_chunk`] does at that floor.
+    fn run_chunk(&self, min_chunk: usize, path: CallPath) -> usize {
+        let chunk = self.recorded_chunk(min_chunk);
+        match path {
+            CallPath::Static => chunk,
+            CallPath::Replay => static_chunk(self.keys, chunk),
+        }
+    }
+
+    fn pushed_scale(&self) -> f32 {
+        self.scale.unwrap_or_else(|| scale_f32(self.hd))
+    }
+
+    /// The scale the kernel multiplies by: its own default where it is pushed none.
+    fn taken_scale(&self) -> f32 {
+        let pushed = self.pushed_scale();
+        if pushed > 0.0 {
+            pushed
+        } else {
+            scale_f32(self.hd)
+        }
     }
 
     /// The query heads a workgroup can take: the `-DGQA_G` builds exist for hd 128 without a
     /// window, and take heads of one kv head.
     fn heads(&self) -> impl Iterator<Item = usize> {
-        let (group, grouped) = (self.nh / self.nkv, self.hd == 128 && self.ring == 0);
+        let (group, grouped) = (self.nh / self.nkv, self.hd == 128 && self.window() == 0);
+        let (hd, leftover) = (self.hd, self.leftover);
         [1, 2, 4]
             .into_iter()
             .filter(move |&g| g == 1 || (grouped && group.is_multiple_of(g)))
+            .filter(move |&g| !leftover || g == if hd == 128 { 2 } else { 1 })
     }
 
     /// Whether `attn_decode.short_pipeline` has a twin of the build this shape takes with
@@ -93,39 +290,89 @@ impl Shape {
     }
 
     /// The settings of `short_pipeline` that dispatch different builds.
-    fn pipelines(&self, heads: usize) -> impl Iterator<Item = bool> {
+    fn pipelines(&self, heads: usize) -> impl Iterator<Item = Pipeline> {
         let twin = self.has_short(heads);
-        [false, true]
+        [Pipeline::Full, Pipeline::Short]
             .into_iter()
-            .filter(move |&short| twin || !short)
+            .filter(move |&p| twin || p == Pipeline::Full)
     }
 
-    /// The build this shape must dispatch.
-    fn build(&self, heads: usize, replay: bool, short: bool) -> String {
+    /// The `attn_decode` build this shape must dispatch.
+    fn build(&self, heads: usize, path: CallPath, pipeline: Pipeline) -> String {
         let hd = if self.hd == 128 {
             String::new()
         } else {
             format!("_hd{}", self.hd)
         };
-        let swa = if self.ring == 0 { "" } else { "_swa" };
+        let swa = if self.window() == 0 { "" } else { "_swa" };
         let g = if heads == 1 {
             String::new()
         } else {
             format!("_g{heads}")
         };
-        let replay = if replay { "_dynac" } else { "" };
-        let short = if short { "_short" } else { "" };
+        let replay = match path {
+            CallPath::Static => "",
+            CallPath::Replay => "_dynac",
+        };
+        let short = match pipeline {
+            Pipeline::Full => "",
+            Pipeline::Short => "_short",
+        };
         format!("attn_decode{hd}{swa}{g}{replay}{short}")
     }
 
-    /// Whether in some chunk of the shape, cut at the floor `min_chunk`, a subgroup's pipelined
-    /// key loop takes a trip and leaves keys to the tail after it. The two subgroups take
-    /// alternate keys, and a trip takes 4 of a subgroup's keys in the full loop at head dim 128
-    /// and 2 in every other.
-    fn runs_the_tail_after_a_trip(&self, min_chunk: usize, short: bool) -> bool {
-        let chunk = crate::attn_chunk::static_chunk(self.keys, min_chunk);
+    /// The kernel `run` of this shape must dispatch.
+    fn kernel(&self, run: DecodeRun) -> String {
+        match (run.setting.family, run.path) {
+            (Family::Decode, path) => self.build(run.setting.heads, path, run.setting.pipeline),
+            (Family::Partial, CallPath::Static) => "attn_partial_bda".to_string(),
+            (Family::Partial, CallPath::Replay) => "attn_partial_dynac_bda".to_string(),
+        }
+    }
+
+    /// The runs of the shape: every `attn_decode` build it takes and, but for a leftover-key
+    /// shape, `attn_partial` on both call paths.
+    fn runs(&self) -> Vec<DecodeRun> {
+        let mut out = Vec::new();
+        for heads in self.heads() {
+            for path in CALL_PATHS {
+                for pipeline in self.pipelines(heads) {
+                    let setting = Setting {
+                        family: Family::Decode,
+                        heads,
+                        pipeline,
+                    };
+                    out.push(DecodeRun { setting, path });
+                }
+            }
+        }
+        if !self.leftover {
+            let setting = Setting {
+                family: Family::Partial,
+                heads: 1,
+                pipeline: Pipeline::Full,
+            };
+            out.extend(CALL_PATHS.map(|path| DecodeRun { setting, path }));
+        }
+        out
+    }
+
+    /// Whether in some chunk of a run of the shape a subgroup's pipelined key loop takes a trip
+    /// and leaves keys to the tail after it. The two subgroups take alternate keys, and a trip
+    /// takes 4 of a subgroup's keys in the full loop at head dim 128 and 2 in every other.
+    fn runs_the_tail_after_a_trip(
+        &self,
+        min_chunk: usize,
+        path: CallPath,
+        pipeline: Pipeline,
+    ) -> bool {
+        let chunk = self.run_chunk(min_chunk, path);
         let last = self.keys - (self.keys.div_ceil(chunk) - 1) * chunk;
-        let width = if self.hd == 128 && !short { 4 } else { 2 };
+        let width = if self.hd == 128 && pipeline == Pipeline::Full {
+            4
+        } else {
+            2
+        };
         [chunk.min(self.keys), last].iter().any(|&len| {
             [len.div_ceil(2), len / 2]
                 .iter()
@@ -135,23 +382,56 @@ impl Shape {
 
     /// The attention case of the attended keys alone, which the reference and floor are of.
     fn case(&self) -> AttnCase {
+        self.case_of(self.keys, self.nh, self.nkv)
+    }
+
+    fn case_of(&self, keys: usize, nh: usize, nkv: usize) -> AttnCase {
         AttnCase::attention(
             "attn_decode",
-            (1, self.keys, self.nh, self.nkv, self.hd),
+            (1, keys, nh, nkv, self.hd),
             "attn_partial",
             DECODE_TUNE,
         )
     }
 
+    /// The operands of the attended keys. [`attn_inputs`] draws Q and K for the scale `1/√hd`,
+    /// so Q is shrunk for a larger one: the scores keep their spread, and no one key takes the
+    /// softmax and hides a fault in the rest.
+    fn inputs(&self) -> AttnInputs {
+        let mut inp = attn_inputs(&self.case(), SEED);
+        let shrink = scale_f32(self.hd) / self.taken_scale();
+        for x in &mut inp.q {
+            *x = emulate::round(Round::F16, *x * shrink);
+        }
+        inp
+    }
+
+    fn label(&self) -> String {
+        format!(
+            "keys={} nh={} nkv={} hd={} ring={} window={} cap={} chunk={} scale={}",
+            self.keys,
+            self.nh,
+            self.nkv,
+            self.hd,
+            self.ring,
+            self.window(),
+            u8::from(self.cap),
+            self.chunk,
+            self.pushed_scale()
+        )
+    }
+
     /// `rows`, one per attended key, laid out as the kernel reads them: attended key `i` sits at
-    /// ring row `(lo + i) % ring`, `lo` the first attended position.
-    fn cache(&self, rows: &[f32]) -> Vec<f32> {
+    /// ring row `(lo + i + shift) % ring`, `lo` the first attended position. A ring's other rows
+    /// hold those of `outside`, which a kernel that read one would show. A nonzero `shift` is a
+    /// planted fault.
+    fn cache(&self, rows: &[f32], outside: Option<&[f32]>, shift: usize) -> Vec<f32> {
         let row = self.nkv * self.hd;
         let cap = if self.ring == 0 { self.keys } else { self.ring };
         let lo = self.kv_len() - self.keys;
-        let mut out = vec![0.0; cap * row];
+        let mut out = outside.map_or_else(|| vec![0.0; cap * row], |o| o[..cap * row].to_vec());
         for i in 0..self.keys {
-            let at = ((lo + i) % cap) * row;
+            let at = ((lo + i + shift) % cap) * row;
             out[at..at + row].copy_from_slice(&rows[i * row..(i + 1) * row]);
         }
         out
@@ -164,11 +444,12 @@ fn run_build(
     be: &VulkanBackend,
     s: &Shape,
     inp: &AttnInputs,
-    scale: f32,
     chunk: usize,
-    replay: bool,
+    path: CallPath,
+    shift: usize,
 ) -> Vec<f32> {
     let (kv, nh, nkv, hd, window) = (s.kv_len(), s.nh, s.nkv, s.hd, s.window());
+    let scale = s.pushed_scale();
     let n_chunks = s.keys.div_ceil(chunk);
     let upload = |x: &[f32], usage| {
         let b = be.alloc(x.len() * 2, usage).expect("alloc");
@@ -177,7 +458,9 @@ fn run_build(
         b
     };
     let act = |bytes| be.alloc(bytes, BufferUsage::Activations).expect("alloc");
-    let (kc, vc) = (s.cache(&inp.k), s.cache(&inp.v));
+    let outside = (s.ring > 0).then(|| attn_inputs(&s.case_of(s.ring, nh, nkv), OUTSIDE_SEED));
+    let kc = s.cache(&inp.k, outside.as_ref().map(|o| o.k.as_slice()), shift);
+    let vc = s.cache(&inp.v, outside.as_ref().map(|o| o.v.as_slice()), shift);
     let q = upload(&inp.q, BufferUsage::Activations);
     let (k, v) = (
         upload(&kc, BufferUsage::KvCache),
@@ -185,7 +468,7 @@ fn run_build(
     );
     let ka = k.device_addr().expect("the K address");
     let va = v.device_addr().expect("the V address");
-    let cap = if s.ring == 0 { 0 } else { kc.len() };
+    let cap = if s.ring == 0 && !s.cap { 0 } else { kc.len() };
     let (pm, pl) = (act(nh * n_chunks * 4), act(nh * n_chunks * 4));
     let (pacc, o) = (act(nh * n_chunks * hd * 4), act(nh * hd * 4));
     let params = act(8);
@@ -197,7 +480,7 @@ fn run_build(
     )
     .expect("upload");
     let rec: Recorder = be.recorder().expect("a recorder");
-    if replay {
+    if path == CallPath::Replay {
         let heads = rec.attn_split_replay_gqa_heads(kv, nh, nkv, hd, chunk, window, false, true);
         rec.attn_live_prologue(params.as_ref(), args.as_ref(), nh / heads, chunk, window);
         // SAFETY: the prologue above wrote `args` for this call, the attended span is at most
@@ -263,44 +546,62 @@ fn run_build(
     got
 }
 
-/// A backend that takes the decode family with `heads` query heads a workgroup, and the short
-/// Q·K pipeline where `short` says so. Both settings are pinned: a device's row may turn it on.
-fn decode_backend(heads: usize, short: bool) -> Option<VulkanBackend> {
+/// A backend pinned to `setting`. Every parameter is pinned: a device's row may turn one on.
+fn decode_backend(setting: Setting) -> Option<VulkanBackend> {
     let mut cfg = infr_testkit::env_config();
     for (key, value) in DECODE_TUNE {
         cfg.kernels.vulkan.tune.pin(key, value);
     }
-    cfg.kernels.vulkan.tune.pin("attn_decode.enabled", "true");
+    cfg.kernels.vulkan.tune.pin(
+        "attn_decode.enabled",
+        match setting.family {
+            Family::Decode => "true",
+            Family::Partial => "false",
+        },
+    );
     cfg.kernels
         .vulkan
         .tune
-        .pin("attn_split.decode_gqa_heads", &heads.to_string());
+        .pin("attn_split.decode_gqa_heads", &setting.heads.to_string());
     cfg.kernels.vulkan.tune.pin(
         "attn_decode.short_pipeline",
-        if short { "all" } else { "off" },
+        match setting.pipeline {
+            Pipeline::Full => "off",
+            Pipeline::Short => "all",
+        },
     );
     infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))
 }
 
-/// One build's output held to `reference` and `floor`, once its dispatch is the build the shape
-/// expects.
+/// A reference and its floor, for the descriptor and chunk they were made under.
+struct Held {
+    prec: Precision,
+    chunk: usize,
+    reference: RowRef,
+    floor: f64,
+}
+
+/// One run's output held to the reference and floor, once its dispatch is `want`. `held` keeps
+/// the references made for this shape, which builds of one chunk share. `shift` is
+/// [`Shape::cache`]'s.
 fn score_build(
     be: &VulkanBackend,
     s: &Shape,
     inp: &AttnInputs,
-    heads: usize,
-    replay: bool,
-    short: bool,
-) -> Result<(Score, String), String> {
-    let scale = scale_f32(s.hd);
-    let chunk = crate::attn_chunk::static_chunk(s.keys, be.tuning().attn_decode_min_chunk);
-    let case = s.case();
-    let order = attn_order_of("attn_partial", &case, Some(chunk));
-    let want = s.build(heads, replay, short);
+    path: CallPath,
+    shift: usize,
+    want: &str,
+    held: &mut Vec<Held>,
+) -> Result<Score, String> {
+    let min_chunk = be.tuning().attn_decode_min_chunk;
+    let chunk = s.run_chunk(min_chunk, path);
     open_op(be);
-    let got = run_build(be, s, inp, scale, chunk, replay);
+    let got = run_build(be, s, inp, s.recorded_chunk(min_chunk), path, shift);
     be.precision_log().end_op();
     let report = be.precision();
+    let tags = be.precision_log().tags();
+    // The next run on this backend files its dispatch alone.
+    be.precision_log().reset();
     // `open_op` files the dispatches under the prefill phase.
     let phase = report.phase(Phase::Prefill);
     assert!(phase.untagged.is_empty(), "untagged dispatches: {phase}");
@@ -308,63 +609,74 @@ fn score_build(
         phase.inconsistent.is_empty(),
         "inconsistent dispatches: {phase}"
     );
-    let (prec, _) = check_dispatch(&be.precision_log().tags(), &want)?;
-    let reference = attention_reference(&case, inp, &prec, &order, f64::from(scale))?;
-    let floor = attention_floor(
-        &case,
-        inp,
-        &roundings(&prec)?,
-        &order,
-        CoopmatUnit::Unmodelled,
-        scale,
-    );
-    let floor = reference.score(&floor).rms_ratio;
-    Ok((reference.score(&got).with_floor(floor), want))
+    let (prec, _) = check_dispatch(&tags, want)?;
+    let at = match held.iter().position(|h| h.prec == prec && h.chunk == chunk) {
+        Some(at) => at,
+        None => {
+            let case = s.case();
+            let order = attn_order_of("attn_partial", &case, Some(chunk));
+            let scale = s.taken_scale();
+            let reference = attention_reference(&case, inp, &prec, &order, f64::from(scale))?;
+            let floor = attention_floor(
+                &case,
+                inp,
+                &roundings(&prec)?,
+                &order,
+                CoopmatUnit::Unmodelled,
+                scale,
+            );
+            let floor = reference.score(&floor).rms_ratio;
+            held.push(Held {
+                prec,
+                chunk,
+                reference,
+                floor,
+            });
+            held.len() - 1
+        }
+    };
+    Ok(held[at].reference.score(&got).with_floor(held[at].floor))
 }
 
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn attn_decode_builds_match_their_emulation() {
+    let mut backends = BTreeMap::new();
     let mut ran = BTreeSet::new();
     let mut failures = Vec::new();
     let mut device = String::new();
-    for s in SHAPES {
-        let inp = attn_inputs(&s.case(), 0xdec0de);
-        for heads in s.heads() {
-            for (replay, short) in [false, true]
-                .into_iter()
-                .flat_map(|replay| s.pipelines(heads).map(move |short| (replay, short)))
-            {
-                // A backend each, so the precision log holds this run's dispatch alone.
-                let Some(be) = decode_backend(heads, short) else {
-                    assert!(
-                        ran.is_empty(),
-                        "no device opened after {} builds",
-                        ran.len()
-                    );
-                    assert!(failures.is_empty(), "attn_decode:\n{}", failures.join("\n"));
-                    say!("SKIPPED the attn_decode builds: no Vulkan device");
-                    return;
-                };
-                device = device_of(&be);
-                let label = format!(
-                    "keys={} nh={} nkv={} hd={} ring={}",
-                    s.keys, s.nh, s.nkv, s.hd, s.ring
-                );
-                match score_build(&be, s, &inp, heads, replay, short) {
-                    Ok((score, build)) => {
-                        let verdict = score.verdict();
-                        say!(
-                            "attn_decode {label:<44} {build:<36} {} {score}",
-                            if verdict.is_ok() { "PASS" } else { "FAIL" }
-                        );
-                        if let Err(why) = verdict {
-                            failures.push(format!("{label} `{build}`: {why}"));
-                        }
-                        ran.insert(build);
-                    }
-                    Err(why) => failures.push(format!("{label}: {why}")),
+    for s in shapes() {
+        let inp = s.inputs();
+        let mut held = Vec::new();
+        for run in s.runs() {
+            let want = s.kernel(run);
+            let opened = backends.len();
+            let be = match backends.entry(run.setting) {
+                Entry::Occupied(slot) => slot.into_mut(),
+                Entry::Vacant(slot) => {
+                    let Some(be) = decode_backend(run.setting) else {
+                        assert!(opened == 0, "no device opened after {opened} backends");
+                        say!("SKIPPED the attn_decode builds: no Vulkan device");
+                        return;
+                    };
+                    device = device_of(&be);
+                    slot.insert(be)
                 }
+            };
+            let label = s.label();
+            match score_build(be, &s, &inp, run.path, 0, &want, &mut held) {
+                Ok(score) => {
+                    let verdict = score.verdict();
+                    say!(
+                        "attn_decode {label:<80} {want:<36} {} {score}",
+                        if verdict.is_ok() { "PASS" } else { "FAIL" }
+                    );
+                    if let Err(why) = verdict {
+                        failures.push(format!("{label} `{want}`: {why}"));
+                    }
+                    ran.insert(want);
+                }
+                Err(why) => failures.push(format!("{label} `{want}`: {why}")),
             }
         }
     }
@@ -373,20 +685,125 @@ fn attn_decode_builds_match_their_emulation() {
         ran.len()
     );
     assert!(failures.is_empty(), "attn_decode:\n{}", failures.join("\n"));
-    assert_eq!(ran, built_decode(), "builds run");
+    let mut expected = built_decode();
+    expected.extend(["attn_partial_bda", "attn_partial_dynac_bda"].map(String::from));
+    assert_eq!(ran, expected, "builds run");
+}
+
+/// A ring cache laid out one row off puts a row from outside the window into it and drops the
+/// newest key, which a kernel that mapped a position to the wrong row would do. The output must
+/// leave the bound, and the same run on the right layout must stay inside it, static and
+/// replayed.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_planted_wrong_ring_row_exceeds_the_bound() {
+    let s = shape(523, 4, 1, 256, 1024);
+    let inp = s.inputs();
+    let setting = Setting {
+        family: Family::Decode,
+        heads: 1,
+        pipeline: Pipeline::Full,
+    };
+    let Some(be) = decode_backend(setting) else {
+        say!("SKIPPED the planted wrong ring row: no Vulkan device");
+        return;
+    };
+    let mut held = Vec::new();
+    for path in CALL_PATHS {
+        let want = s.build(setting.heads, path, setting.pipeline);
+        let caught = score_build(&be, &s, &inp, path, 1, &want, &mut held).expect("the dispatch");
+        let err = caught
+            .verdict()
+            .expect_err("a cache one row off must exceed the bound");
+        say!(
+            "planted wrong ring row in `{want}` on {}: {err}",
+            device_of(&be)
+        );
+        score_build(&be, &s, &inp, path, 0, &want, &mut held)
+            .expect("the dispatch")
+            .verdict()
+            .unwrap_or_else(|why| panic!("`{want}` on the right layout: {why}"));
+    }
+}
+
+/// The most query heads of the first kv head the dropped-key test scores, which bounds its work.
+const HOST_HEADS: usize = 2;
+
+/// Every shape can see a key fault: the host's floor with the last attended key dropped leaves
+/// the limit the floor sets. A shape whose softmax one key takes would pass such a fault.
+///
+/// It scores up to [`HOST_HEADS`] query heads of the first kv head, and counts the outputs of
+/// the others as exact, so the fault's RMS over the whole output is at least what it holds. Its
+/// limit rests on the floor of those heads alone, where the GPU test's rests on the whole
+/// output's floor.
+#[test]
+fn a_dropped_key_leaves_the_bound_in_every_decode_shape() {
+    let prec = row_of(TABLE, "attn_partial").expect("the row").allowed[0];
+    let r = roundings(&prec).expect("roundings");
+    let min_chunk: usize = DECODE_TUNE[0].1.parse().expect("a chunk floor");
+    let mut blind = Vec::new();
+    let mut least = f64::INFINITY;
+    for s in shapes() {
+        let heads = (s.nh / s.nkv).min(HOST_HEADS);
+        let full = s.inputs();
+        let first_kv_head = |x: &[f32]| -> Vec<f32> {
+            x.chunks(s.nkv * s.hd)
+                .flat_map(|row| &row[..s.hd])
+                .copied()
+                .collect()
+        };
+        let inp = AttnInputs {
+            q: full.q[..heads * s.hd].to_vec(),
+            k: first_kv_head(&full.k),
+            v: first_kv_head(&full.v),
+            cap: full.cap,
+        };
+        let case = s.case_of(s.keys, heads, 1);
+        let dropped = s.case_of(s.keys - 1, heads, 1);
+        let chunks: BTreeSet<usize> = CALL_PATHS
+            .iter()
+            .map(|&path| s.run_chunk(min_chunk, path))
+            .collect();
+        for chunk in chunks {
+            let order = attn_order_of("attn_partial", &case, Some(chunk));
+            let scale = s.taken_scale();
+            let reference = attention_reference(&case, &inp, &prec, &order, f64::from(scale))
+                .expect("a reference");
+            let host = |case: &AttnCase| {
+                attention_floor(case, &inp, &r, &order, CoopmatUnit::Unmodelled, scale)
+            };
+            let floor = reference.score(&host(&case)).rms_ratio;
+            let fault = reference.score(&host(&dropped)).with_floor(floor);
+            let diluted = fault.rms_ratio * (heads as f64 / s.nh as f64).sqrt();
+            let margin = fault.worst_ratio.max(diluted / fault.rms_limit());
+            least = least.min(margin);
+            if margin <= 1.0 {
+                blind.push(format!("{} at chunk {chunk}: {margin:.3}", s.label()));
+            }
+        }
+    }
+    say!("a dropped key in the decode shapes: at least {least:.1}x the limit");
+    assert!(
+        blind.is_empty(),
+        "shapes that would pass a dropped key, with the fault's ratio to the limit:\n{}",
+        blind.join("\n")
+    );
 }
 
 /// The shapes reach every `attn_decode.comp` build the crate has, static and replayed, and in
-/// each reach the key loop's tail after a pipelined trip.
+/// each reach the key loop's tail after a pipelined trip. Every head width has a ring shape,
+/// whose ring has wrapped and holds its window.
 #[test]
 fn the_decode_shapes_name_every_attn_decode_build() {
     let min_chunk: usize = DECODE_TUNE[0].1.parse().expect("a chunk floor");
-    let named = |keep: &dyn Fn(&Shape, bool) -> bool| -> BTreeSet<String> {
+    let all = shapes();
+    let named = |keep: &dyn Fn(&Shape, CallPath, Pipeline) -> bool| -> BTreeSet<String> {
         let mut names = BTreeSet::new();
-        for s in SHAPES {
-            for heads in s.heads() {
-                for short in s.pipelines(heads).filter(|&short| keep(s, short)) {
-                    names.extend([false, true].map(|replay| s.build(heads, replay, short)));
+        for s in &all {
+            for run in s.runs() {
+                let decode = run.setting.family == Family::Decode;
+                if decode && keep(s, run.path, run.setting.pipeline) {
+                    names.insert(s.kernel(run));
                 }
             }
         }
@@ -394,9 +811,22 @@ fn the_decode_shapes_name_every_attn_decode_build() {
     };
     let built = built_decode();
     assert!(!built.is_empty(), "no attn_decode build");
-    assert_eq!(named(&|_, _| true), built);
+    assert_eq!(named(&|_, _, _| true), built);
     assert_eq!(
-        named(&|s, short| s.runs_the_tail_after_a_trip(min_chunk, short)),
+        named(&|s, path, pipeline| s.runs_the_tail_after_a_trip(min_chunk, path, pipeline)),
         built
     );
+    for s in all.iter().filter(|s| s.ring > 0) {
+        assert!(
+            s.ring >= s.keys && s.kv_len() > s.ring,
+            "{}: the ring is shorter than its window, or never wraps",
+            s.label()
+        );
+    }
+    for hd in [128, 256, 512] {
+        assert!(
+            all.iter().any(|s| s.hd == hd && s.ring > 0),
+            "no ring shape at head dim {hd}"
+        );
+    }
 }

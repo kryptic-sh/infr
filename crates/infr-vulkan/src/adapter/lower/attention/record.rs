@@ -293,6 +293,8 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         // window and head group, recorded just above into `rec` by the first op of the key, or into
         // a recording submitted before it. The span attended is within `n_chunks * chunk`: at most
         // the window, or `kv_len` within the cache's rows, which is checked before each run.
+        // `kv_len` is the decoded position plus one, so at least 1: a negative position is refused
+        // (`held_through`), and a self-advancing replay advances `params` before it reads them.
         // `ctx`'s buffers outlive the submissions: the replay keeps them with its recording, a
         // static forward until its segments are waited for.
         if fuse_q8 {

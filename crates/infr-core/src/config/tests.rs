@@ -90,8 +90,8 @@ fn default_config_matches_documented_defaults() {
     assert!(d.kernels.metal.pipeline_cache);
     assert_eq!(d.serve.max_reply_tokens, 131_072);
     assert_eq!(d.serve.api_keys, None);
-    // The prefix cache is shared by every request unless the operator partitions it per key.
-    assert!(!d.serve.prefix_cache_per_key);
+    // Unset, so the server partitions the prefix cache by how many keys there are.
+    assert_eq!(d.serve.prefix_cache_per_key, None);
     // A per-request wall-clock deadline is OFF unless the operator asks for one: it truncates a
     // legitimate slow reply, so it cannot be a shipped default.
     assert_eq!(d.serve.request_timeout_secs, 0);
@@ -410,8 +410,9 @@ fn every_boolean_variable_reads_one_grammar() {
     };
     let off = ["", "0", "false", "off", "no", "FALSE", "Off", "No"];
     let on = ["1", "true", "on", "yes", "TRUE", "On", "Yes"];
-    // The boolean keys that are off unless something turns them on. `paging.layer_major` is
-    // unset (the placement decides); every other boolean key is on.
+    // The boolean keys that are off unless something turns them on. Those in `OPTIONAL` are
+    // unset (something else decides); every other boolean key is on.
+    const OPTIONAL: &[&str] = &["paging.layer_major", "serve.prefix_cache_per_key"];
     const OFF_BY_DEFAULT: &[&str] = &[
         "sampling.ignore_eos",
         "kv.inline_decode",
@@ -439,7 +440,6 @@ fn every_boolean_variable_reads_one_grammar() {
         "debug.moe_counts_dump",
         "debug.poison_uninit",
         "debug.full_barrier",
-        "serve.prefix_cache_per_key",
     ];
     let mut off_seen = 0;
     let mut switches = 0;
@@ -451,8 +451,9 @@ fn every_boolean_variable_reads_one_grammar() {
         }
         switches += 1;
         let shipped = Config::default();
-        if key.path == "paging.layer_major" {
-            assert_eq!(shipped.paging.layer_major, None, "{}", key.path);
+        if OPTIONAL.contains(&key.path) {
+            let unset = Some("none".to_owned());
+            assert_eq!(shipped.path_value(key.path), unset, "{}", key.path);
         } else {
             let default_off = OFF_BY_DEFAULT.contains(&key.path);
             off_seen += usize::from(default_off);
@@ -476,9 +477,10 @@ fn every_boolean_variable_reads_one_grammar() {
                 assert_eq!(got.as_deref(), Some(want), "{}={word:?}", key.env);
                 let set = format!("{}={word}", key.path);
                 let cfg = Config::load_from_layers(&[file_layer(&file), cli_layer(&[&set])]);
-                // An empty `--set` unsets the one optional boolean instead.
-                if word.is_empty() && key.path == "paging.layer_major" {
-                    assert_eq!(cfg.paging.layer_major, None, "--set {set}");
+                // An empty `--set` unsets an optional boolean instead.
+                if word.is_empty() && OPTIONAL.contains(&key.path) {
+                    let got = cfg.path_value(key.path);
+                    assert_eq!(got.as_deref(), Some("none"), "--set {set}");
                 } else {
                     assert_eq!(
                         cfg.path_value(key.path).as_deref(),
@@ -532,25 +534,23 @@ fn non_boolean_grammars_are_preserved() {
         keys(file_layer("[serve]\napi_keys = [\"a\", \"b\"]\n")),
         Some(vec!["a".to_string(), "b".to_string()])
     );
-    // The partition switch is off unless set, and `0` is off.
+    // The partition switch is unset unless given, which is not the same as `0`.
     let per_key = |layer: PartialConfig| {
         Config::load_from_layers(&[layer])
             .serve
             .prefix_cache_per_key
     };
-    assert!(per_key(env_layer(&[(
-        "INFR_SERVE_PREFIX_CACHE_PER_KEY",
-        "1"
-    )])));
-    assert!(!per_key(env_layer(&[(
-        "INFR_SERVE_PREFIX_CACHE_PER_KEY",
-        "0"
-    )])));
-    assert!(!per_key(env_layer(&[(
-        "INFR_SERVE_PREFIX_CACHE_PER_KEY",
-        ""
-    )])));
-    assert!(per_key(cli_layer(&["serve.prefix_cache_per_key=true"])));
+    assert_eq!(per_key(env_layer(&[])), None);
+    for (value, want) in [("1", true), ("0", false), ("", false)] {
+        let layer = env_layer(&[("INFR_SERVE_PREFIX_CACHE_PER_KEY", value)]);
+        assert_eq!(per_key(layer), Some(want), "{value:?}");
+    }
+    for (set, want) in [("true", true), ("false", false)] {
+        let layer = cli_layer(&[&format!("serve.prefix_cache_per_key={set}")]);
+        assert_eq!(per_key(layer), Some(want), "{set}");
+        let file = file_layer(&format!("[serve]\nprefix_cache_per_key = {set}\n"));
+        assert_eq!(per_key(file), Some(want), "{set}");
+    }
     // `INFR_REQUEST_TIMEOUT_SECS=0` is a VALUE ("no deadline"), not a bad one: it must survive the
     // layer so it can turn a file-configured deadline back off. Its sibling
     // `INFR_SERVE_MAX_REPLY_TOKENS=0` is the opposite — zero there is nonsense and is refused.
@@ -2782,4 +2782,103 @@ fn every_config_key_has_a_reader() {
         "these Config fields have no production reader outside crates/infr-core/src/config/ — \
          wire them up or remove the dead setting: {unread:#?}"
     );
+}
+
+/// A config file's array is read element by element: each trimmed, the empty ones dropped, and
+/// nothing split or reread.
+#[test]
+fn a_config_file_array_keeps_its_elements() {
+    let load = |text: &str| Config::load_from_layers(&[file_layer(text)]);
+    let disabled = |array: &str| {
+        let cfg = load(&format!("[kernels.vulkan.tuning]\ndisable = {array}\n"));
+        cfg.kernels.vulkan.tuning.disable
+    };
+    assert_eq!(disabled(r#"[" k ", " "]"#), ["k"]);
+    assert_eq!(disabled(r#"["a,b", "c"]"#), ["a,b", "c"]);
+    assert_eq!(disabled("[]"), [""; 0]);
+
+    let hosts = |value: &str| {
+        load(&format!("[serve]\nallowed_hosts = {value}\n"))
+            .serve
+            .allowed_hosts
+    };
+    assert_eq!(hosts(r#"["none"]"#), Some(vec!["none".to_string()]));
+    assert_eq!(hosts(r#"["", " "]"#), None);
+    // A bare string keeps the `--set` grammar.
+    assert_eq!(hosts(r#""none""#), None);
+    let two = Some(vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(hosts(r#""a, b""#), two);
+
+    let tune = load("[kernels.vulkan]\ntune = [\"gemm.kq_fma=a,b\"]\n")
+        .kernels
+        .vulkan
+        .tune;
+    let entries: Vec<_> = tune
+        .entries
+        .iter()
+        .map(|e| (e.key.as_str(), e.value.as_str()))
+        .collect();
+    assert_eq!(entries, [("gemm.kq_fma", "a,b")]);
+
+    let pipeline = |value: &str| format!("[multi]\npipeline = {value}\n");
+    for value in [r#"[0, "Vulkan1"]"#, r#""0,Vulkan1""#] {
+        assert_eq!(
+            load(&pipeline(value)).multi.pipeline,
+            Some(vec![0, 1]),
+            "{value}"
+        );
+    }
+    for (value, says) in [
+        (r#"["0,1"]"#, "'0,1' is not VulkanN"),
+        ("[[0, 1]]", "or an array of those"),
+    ] {
+        let refused = file::parse_str(&pipeline(value), Path::new("infr.toml")).unwrap_err();
+        assert!(refused.to_string().contains(says), "{value}: {refused}");
+    }
+
+    // A key inside `tune` holds one value, so an array there is that value, joined.
+    let family = load("[kernels.vulkan.tune.gemm]\nkq_fma = [1, 2]\n")
+        .kernels
+        .vulkan
+        .tune;
+    assert_eq!(family.entries[0].value, "1,2");
+
+    // An unknown key warns whatever its value's shape.
+    for text in [
+        "[multi]\nnot_a_key = [[0]]\n",
+        "not_a_key = 1979-05-27\n",
+        "[[not_a_key]]\nx = 1\n",
+        "[device]\nctx.not_a_key = [[0]]\n",
+    ] {
+        let (_, warnings) = file::parse_str(text, Path::new("infr.toml")).unwrap();
+        assert_eq!(warnings.len(), 1, "{text}: {warnings:?}");
+        assert!(warnings[0].contains("unknown key"), "{}", warnings[0]);
+    }
+}
+
+/// The environment and `--set` have one string for a list, so the comma separates its items.
+#[test]
+fn a_list_in_the_environment_or_set_splits_at_commas() {
+    for layer in [
+        env_layer(&[("INFR_TUNE_DISABLE", " a , b ,")]),
+        cli_layer(&["kernels.vulkan.tuning.disable= a , b ,"]),
+    ] {
+        let cfg = Config::load_from_layers(&[layer]);
+        assert_eq!(cfg.kernels.vulkan.tuning.disable, ["a", "b"]);
+    }
+}
+
+/// A section's name holding anything but a table stops the start, rather than dropping what it
+/// holds.
+#[test]
+fn a_section_written_as_anything_but_a_table_is_refused() {
+    for (text, section) in [
+        ("[[serve]]\nmax_reply_tokens = 1\n", "serve"),
+        ("serve = 5\n", "serve"),
+        ("[[kernels.vulkan]]\ngemm_warp = false\n", "kernels.vulkan"),
+    ] {
+        let refused = file::parse_str(text, Path::new("infr.toml")).unwrap_err();
+        let want = format!("must be written as `[{section}]`");
+        assert!(refused.to_string().contains(&want), "{text}: {refused}");
+    }
 }

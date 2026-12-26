@@ -2335,13 +2335,14 @@ At head dim 256 the coopmat flash prefill takes the dedicated
 kernel with the head split across the same two column bands, so its shared
 memory stays 588 B a query row (9,408 B at `BM=16`, inside every 32 KiB device)
 while `ATTN_FLASH_MAX_HD` stays 128 for the shared-O hd<=128 builds' 32 KiB `Os`
-slab. It is taken only for causal prefill on the bound direct-read path
-(`attn_flash.stage`, `attn_flash.dequant` and `attn_flash.kv_bda` stay
-hd=128-only), with f16 K/V (a quantized cache reaches it through the
-`dequant_kv_f16` prepass), padded scratch, and a 64-key tile-padded K read that
-fits the cache's row capacity; `attn_flash_combine` loops over the head when
-`hd > 128`, so split-K merges hd=256 partials too. Shapes outside those gates
-fall through to `attn_nc_fa`, the non-FA coopmat tier or split-K as before.
+slab. It is taken only with `attn_flash.hd256` on (the default), for causal
+prefill on the bound direct-read path (`attn_flash.stage`, `attn_flash.dequant`
+and `attn_flash.kv_bda` stay hd=128-only), with f16 K/V (a quantized cache
+reaches it through the `dequant_kv_f16` prepass), padded scratch, and a 64-key
+tile-padded K read that fits the cache's row capacity; `attn_flash_combine`
+loops over the head when `hd > 128`, so split-K merges hd=256 partials too.
+Shapes outside those gates fall through to `attn_nc_fa`, the non-FA coopmat tier
+or split-K as before.
 
 `attn_flash.sg_rows` sends the coopmat flash prefill at head dim 128 over a
 bound f16 KV cache to `attn_flash_sg`, in which each of a workgroup's four
@@ -2387,8 +2388,9 @@ driver (`amd-proprietary-rdna3-flash-gqa-fold`)
 - `attn_flash.fold_kv_per_split` (`1..=max`, default `256`) is the fewest keys a
   raised GQA-fold split covers.
 
-`attn_flash.warp`, `attn_flash.kv_bda`, `attn_flash.stage` and
-`attn_flash.dequant` select among the cooperative-matrix flash prefill's builds:
+`attn_flash.warp`, `attn_flash.kv_bda`, `attn_flash.stage`, `attn_flash.dequant`
+and `attn_flash.hd256` select among the cooperative-matrix flash prefill's
+builds:
 
 - `attn_flash.warp` (default `true`) takes the register-tiled warp builds
   (`attn_flash_warp*`, and the `attn_flash_own`, `attn_flash_sg` and GQA-fold
@@ -2404,6 +2406,52 @@ driver (`amd-proprietary-rdna3-flash-gqa-fold`)
 - `attn_flash.dequant` (default `false`) decodes a `Q4_0`, `Q4_1`, `Q5_0` or
   `Q5_1` KV cache (K and V in the same format) inside the flash kernel instead
   of a `dequant_kv_f16` prepass, and wins over `attn_flash.stage`.
+- `attn_flash.hd256` (default `true`) serves a head-dim-256 prefill from
+  `attn_flash_own_bm16_hd256`. Off, the flash gate refuses it and the shape
+  takes the tier it would take without the build: from 64 rows the non-FA
+  cooperative-matrix path (`attn_qk_warp`, `attn_softmax`, `attn_pv_warp`),
+  below that split-K, and split-K or `attn_kv` where those do not serve (a cache
+  too short for the non-FA tier's 256-key read, for one). Measured on an RX 9060
+  XT (RADV, Mesa 26.3.1, 2026-12-26, commit `33035fedb`). That commit has no
+  such parameter: "off" is the commit with a local patch that made the flash
+  gate refuse head dim 256, which `INFR_TUNE=attn_flash.hd256=false` gives now.
+  - Speed: Qwen3.5-0.8B Q4_K_M,
+    `infr bench <gguf> --dev Vulkan0 -p 512 -n 0 -d D -r 8`, order on off off on
+    after a warm-up, mean of the last 6 reps, t/s, the two runs of each arm
+    (q8_0 KV cache: `--set kv.type_k=q8_0 --set kv.type_v=q8_0`):
+
+    | KV cache | d     | on               | off            |
+    | -------- | ----- | ---------------- | -------------- |
+    | f16      | 16384 | 11816.4, 11740.9 | 7014.6, 7013.6 |
+    | f16      | 32768 | 8980.0, 8964.6   | 3500.6, 3495.5 |
+    | q8_0     | 16384 | 11331.8, 11250.8 | 6846.6, 6837.2 |
+    | q8_0     | 32768 | 8548.1, 8533.6   | 3427.2, 3422.4 |
+
+  - Accuracy per op: relative L2 of the output against an f64 host attention on
+    inputs with 8 query heads, 2 KV heads and head dim 256, Gaussian K, V and
+    queries, each query leaning on one key, at 180 rows over 180 keys and 512
+    rows over 1900 keys:
+
+    | Path      | f16, 180 keys | f16, 1900 keys | q8_0, 180 keys | q8_0, 1900 keys |
+    | --------- | ------------- | -------------- | -------------- | --------------- |
+    | flash     | 1.05e-5       | 2.25e-5        | 2.13e-4        | 2.54e-4         |
+    | non-FA    | 1.69e-4       | 2.12e-4        | 2.72e-4        | 3.31e-4         |
+    | `attn_kv` | 3.3e-7        | not measured   | 2.13e-4        | not measured    |
+    | split-K   | not measured  | 4.4e-7         | not measured   | 2.53e-4         |
+
+    With a q8_0 cache, rounding the dequantised cache to f16 alone gives 2.13e-4
+    and 2.53e-4.
+
+  So with the switch off, from 64 rows the non-FA path replaces the build
+  wherever the key count rounded up to 256 fits the cache, unless its score tile
+  is too large for one storage binding, which takes split-K. Where the cache is
+  too short, a span longer than split-K's 512-key chunk takes split-K and a
+  shorter one `attn_kv`. Accuracy was measured at 180 and 1900 keys only, not at
+  the depths the speed was measured at, and nothing is claimed for deeper: with
+  an f16 cache the flash error about doubled from the one to the other (with
+  q8_0 it went from 2.13e-4 to 2.54e-4). At those two depths the build was more
+  accurate than the non-FA path, and with an f16 cache `attn_kv` and split-K
+  were more accurate than the build.
 
 `attn_flash.fresh_acc` (default `false`; no built-in row sets it yet) selects
 the fresh-accumulator twins (suffix `_fa`) of the hd=128 coopmat flash prefill

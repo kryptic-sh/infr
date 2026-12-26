@@ -238,8 +238,8 @@ fn host_rms(stem: &str, host: &[f32], want: &[Bounded], mag: &[f64]) -> f64 {
 /// Each form's moved outputs are printed: a form can equal the floor on a shape (`rmsnorm_nw` at
 /// 128 wide gives each of its 256 threads at most one square, which an fma of it onto zero rounds as
 /// the product does), so the test asserts only that the forms move outputs somewhere. Red if an
-/// enumerated form, which a conforming driver may take, would fail the RMS against the floor
-/// while correct.
+/// enumerated form would fail the RMS against the floor while correct. The squares' contractions
+/// into `ss` are enumerated but ruled out by `precise`, and held all the same.
 #[test]
 fn every_enumerated_norm_form_stays_within_the_multiple_of_the_floor() {
     let (mut checked, mut moved) = (0, 0);

@@ -31,10 +31,34 @@ pub enum SetPathError {
     Value(String),
 }
 
+/// A value as a layer spells it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Spelled<'a> {
+    /// One string: `--set`'s, or a TOML scalar.
+    Text(&'a str),
+    /// A TOML array's elements.
+    Array(&'a [String]),
+}
+
+impl Spelled<'_> {
+    /// Read as a `T`.
+    pub(crate) fn read<T: ConfigValue>(self) -> Result<T, String> {
+        match self {
+            Self::Text(raw) => T::parse_set(raw),
+            Self::Array(items) => T::parse_array(items),
+        }
+    }
+}
+
 /// A config leaf's value grammar: how `--set`/the TOML file spell it, and how it prints back.
 pub trait ConfigValue: Sized {
     /// Parse a `--set` / TOML scalar into the field's type.
     fn parse_set(raw: &str) -> Result<Self, String>;
+    /// Parse a TOML array's elements. A list takes each element whole; every other type reads
+    /// them joined by commas.
+    fn parse_array(items: &[String]) -> Result<Self, String> {
+        Self::parse_set(&items.join(","))
+    }
     /// Render for `path_value` (diagnostics + the polarity tests).
     fn to_display(&self) -> String;
     /// Set a path BELOW this leaf (`leaf.rest`). Only an open map (a leaf whose keys are not
@@ -178,16 +202,23 @@ impl ConfigValue for crate::simd::SimdTier {
     }
 }
 
+/// The names among `items`: each trimmed, the empty ones skipped.
+fn names<'a>(items: impl Iterator<Item = &'a str>) -> Vec<String> {
+    items
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 impl ConfigValue for Vec<String> {
-    /// A comma-separated list of names (a TOML array arrives joined with commas). Empty items are
-    /// skipped, so `""` is the empty list.
+    /// A comma-separated list of names. Items are trimmed and empty ones skipped, so `""` is the
+    /// empty list.
     fn parse_set(raw: &str) -> Result<Self, String> {
-        Ok(raw
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect())
+        Ok(names(raw.split(',')))
+    }
+    fn parse_array(items: &[String]) -> Result<Self, String> {
+        Ok(names(items.iter().map(String::as_str)))
     }
     fn to_display(&self) -> String {
         self.join(",")
@@ -200,6 +231,14 @@ impl ConfigValue for Vec<usize> {
     /// the env layer applies it so that too few devices is a loud error.
     fn parse_set(raw: &str) -> Result<Self, String> {
         super::parse_device_spec(raw, 0)
+    }
+    fn parse_array(items: &[String]) -> Result<Self, String> {
+        items
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(super::device::parse_device)
+            .collect()
     }
     fn to_display(&self) -> String {
         self.iter()
@@ -215,6 +254,14 @@ impl<T: ConfigValue> ConfigValue for Option<T> {
             Ok(None)
         } else {
             T::parse_set(raw).map(Some)
+        }
+    }
+    /// An array with nothing in it is unset; `"none"` in one is an element like any other.
+    fn parse_array(items: &[String]) -> Result<Self, String> {
+        if items.iter().all(|s| s.trim().is_empty()) {
+            Ok(None)
+        } else {
+            T::parse_array(items).map(Some)
         }
     }
     fn to_display(&self) -> String {
@@ -337,17 +384,26 @@ macro_rules! cfg_struct {
                 $( if let ::core::option::Option::Some(v) = self.$lf { base.$lf = v; } )*
             }
 
-            /// Set one dotted path from its `--set` / TOML spelling.
+            /// Set one dotted path from its `--set` / TOML scalar spelling.
             pub fn set_path(
                 &mut self,
                 path: &str,
                 raw: &str,
             ) -> ::core::result::Result<(), $crate::config::SetPathError> {
+                self.set_spelled(path, $crate::config::partial::Spelled::Text(raw))
+            }
+
+            /// [`Self::set_path`] for a value in either spelling.
+            pub(crate) fn set_spelled(
+                &mut self,
+                path: &str,
+                value: $crate::config::partial::Spelled<'_>,
+            ) -> ::core::result::Result<(), $crate::config::SetPathError> {
                 let (head, tail) = $crate::config::partial::split_path(path);
                 $(
                     if head == stringify!($sf) {
                         return match tail {
-                            ::core::option::Option::Some(t) => self.$sf.set_path(t, raw),
+                            ::core::option::Option::Some(t) => self.$sf.set_spelled(t, value),
                             ::core::option::Option::None => {
                                 ::core::result::Result::Err($crate::config::SetPathError::Unknown)
                             }
@@ -357,11 +413,21 @@ macro_rules! cfg_struct {
                 $(
                     if head == stringify!($lf) {
                         let ::core::option::Option::Some(t) = tail else {
-                            let v = <$LT as $crate::config::partial::ConfigValue>::parse_set(raw)
+                            let v = value
+                                .read::<$LT>()
                                 .map_err($crate::config::SetPathError::Value)?;
                             // Within a layer, too, an open map keeps what it already holds.
                             <$LT as $crate::config::partial::ConfigValue>::fold(&mut self.$lf, v);
                             return ::core::result::Result::Ok(());
+                        };
+                        // A key below an open map holds one value, arrays joined.
+                        let joined;
+                        let raw = match value {
+                            $crate::config::partial::Spelled::Text(raw) => raw,
+                            $crate::config::partial::Spelled::Array(items) => {
+                                joined = items.join(",");
+                                &joined
+                            }
                         };
                         return <$LT as $crate::config::partial::ConfigValue>::set_below(
                             &mut self.$lf,

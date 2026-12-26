@@ -73,6 +73,14 @@ Value grammars: booleans accept `true`/`false` (and `1`/`0`, `yes`/`no`,
 device lists take an array of indices or `VulkanN` strings; an `Option` field is
 cleared with `""` or `"none"`.
 
+A list in the file is best written as an array, whose elements are each read as
+written: trimmed, empty ones dropped, a comma part of its element and `"none"` a
+value like any other. A bare string in the file, the environment and `--set`
+have one string for the whole list, so there the comma separates the items. This
+concerns `serve.api_keys`, `serve.allowed_hosts`,
+`kernels.vulkan.tuning.disable`, `kernels.vulkan.tune` (where a key inside it
+takes one value) and the `multi` device lists.
+
 ### Unknown keys warn; wrong types fail
 
 An unrecognized key — or a whole unrecognized section — is **warned about on
@@ -92,6 +100,8 @@ A **known** key given a value that does not parse into its type is a hard error:
 ```
 Error: config `device.ctx`: expected a size/count like 8192, 256k or 50% (got "banana")
 ```
+
+So is a section written as anything but a table (`serve = 5`, `[[serve]]`).
 
 The environment is as strict: an `INFR_*` number, size or MiB count that does
 not parse is a hard error at startup, on every subcommand, naming the variable
@@ -203,13 +213,14 @@ the fence's state and, on a lost device that offers `VK_EXT_device_fault`, the
 driver's fault report. The backend is then unusable: every later call returns
 the same error without touching the device, and teardown leaks rather than frees
 what the GPU may still be using. `infr run` prints it and exits non-zero;
-`infr serve` fails that request and every later one on that model with the same
-error, so restart the server. `0` waits forever (for debugging). Any other value
-below 5000 is refused when the backend is created: that floor is a guard against
-a typo (a value meant in seconds), NOT a safe setting, since legitimate waits
-far longer than 5 s have been measured. One wait can cover several pipelined
-forward segments, so heavy chunks on a slow device make long waits. Measured
-with a temporary log (not in the tree) of every successful wait:
+`infr serve` answers that request and every later one on that model with a `500`
+and logs the same error for each, so restart the server. `0` waits forever (for
+debugging). Any other value below 5000 is refused when the backend is created:
+that floor is a guard against a typo (a value meant in seconds), NOT a safe
+setting, since legitimate waits far longer than 5 s have been measured. One wait
+can cover several pipelined forward segments, so heavy chunks on a slow device
+make long waits. Measured with a temporary log (not in the tree) of every
+successful wait:
 
 | Device               | Workload                                                               | Longest wait         |
 | -------------------- | ---------------------------------------------------------------------- | -------------------- |
@@ -673,53 +684,64 @@ all `stages`. Old spellings were dropped cleanly and are simply no longer read.
 
 **`[serve]`** — `api_keys` (`INFR_API_KEYS`; the bearer tokens the API accepts,
 one per client — a comma-separated list in the environment and `--set`, a list
-in the file; unset, **empty** or only empty entries means no auth. It gates
-`/v1/chat/completions`, `/v1/completions`, `/v1/models`, `/v1/models/{id}`,
-`/metrics` and `/status`, never `/health`), `prefix_cache_per_key` (below),
-`max_reply_tokens`, `request_timeout_secs` (per-request wall-clock deadline in
-seconds; `0`, the default, means no deadline — a deadline truncates a legitimate
-slow reply, so it is opt-in), and `stats_interval_secs` (`INFR_SERVE_STATS_SECS`
-— how often the server logs its throughput line, default `5`; `0` switches the
-line off). Per-request sampling is not here — it stays on the request. Four more
-keys shape the HTTP surface:
+in the file; unset, **empty** or only empty entries means no auth. Entries are
+trimmed and empty ones dropped, in the file, the environment and `--set` alike.
+It gates `/v1/chat/completions`, `/v1/completions`, `/v1/models`,
+`/v1/models/{id}`, `/metrics` and `/status`, never `/health`),
+`prefix_cache_per_key` (below), `max_reply_tokens`, `request_timeout_secs`
+(per-request wall-clock deadline in seconds; `0`, the default, means no deadline
+— a deadline truncates a legitimate slow reply, so it is opt-in), and
+`stats_interval_secs` (`INFR_SERVE_STATS_SECS` — how often the server logs its
+throughput line, default `5`; `0` switches the line off). Per-request sampling
+is not here — it stays on the request. Four more keys shape the HTTP surface:
 
-| key                    | env                               | what it does                                                                                                                                 |
-| ---------------------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `prefix_cache_per_key` | `INFR_SERVE_PREFIX_CACHE_PER_KEY` | partition the KV prefix cache per API key (default off, one cache shared by every request); needs `api_keys`, or the server refuses to start |
-| `allowed_hosts`        | `INFR_SERVE_ALLOWED_HOSTS`        | host names a request's `Host` header may carry (comma-separated in the environment, a list in the file); `*` turns the check off             |
-| `sse_keepalive_secs`   | `INFR_SERVE_SSE_KEEPALIVE_SECS`   | how long a streamed reply may stay silent before the server sends an SSE comment line; `0` sends none                                        |
-| `max_body_bytes`       | `INFR_SERVE_MAX_BODY_BYTES`       | the largest request body accepted; a larger one is a `413`                                                                                   |
+| key                    | env                               | what it does                                                                                                                                    |
+| ---------------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prefix_cache_per_key` | `INFR_SERVE_PREFIX_CACHE_PER_KEY` | partition the KV prefix cache per API key (unset: on with more than one key, else off); `true` needs `api_keys`, or the server refuses to start |
+| `allowed_hosts`        | `INFR_SERVE_ALLOWED_HOSTS`        | host names a request's `Host` header may carry (comma-separated in the environment, a list in the file); `*` turns the check off                |
+| `sse_keepalive_secs`   | `INFR_SERVE_SSE_KEEPALIVE_SECS`   | how long a streamed reply may stay silent before the server sends an SSE comment line; `0` sends none                                           |
+| `max_body_bytes`       | `INFR_SERVE_MAX_BODY_BYTES`       | the largest request body accepted; a larger one is a `413`                                                                                      |
 
 **`prefix_cache_per_key` keeps one client from probing another's prompts.** With
 the cache shared, a request whose prompt starts with something an earlier
 request cached is answered faster and reports the reuse in
 `usage.prompt_tokens_details.cached_tokens`, so a client can test whether
-someone else's conversation starts with a prefix it guessed. Turn the setting on
-when the keys belong to mutually distrustful clients: each key is then its own
-tenant, a request reuses only what its own key cached, and a slot another key
-filled is cleared before it is handed out. The costs are no reuse across keys (a
-system prompt several keys send is prefilled once per key) and slots that are
-still shared, so one key's traffic can evict another's cached prefix. The tenant
-is the key's position in `api_keys`; the key itself is never logged or reported.
-With the setting on and no key configured the server refuses to start, since
-there is nothing to partition by. It covers the Vulkan engine and the Vulkan and
-Metal conversation slots (the CPU backend keeps its weights between requests but
-no KV cache, so it has no prefix to share); Metal speculative decoding refuses a
-request with it on.
+someone else's conversation starts with a prefix it guessed. Unset, the setting
+is therefore on when more than one key is configured and off with one key or
+none; `false` shares the cache between keys that trust each other, and `true`
+partitions with a single key too. An empty `INFR_SERVE_PREFIX_CACHE_PER_KEY` is
+`false`, as for every switch. Partitioned, each key is its own tenant, a request
+reuses only what its own key cached, and a slot another key filled is cleared
+before it is handed out. The costs are no reuse across keys (a system prompt
+several keys send is prefilled once per key) and slots that are still shared, so
+one key's traffic can evict another's cached prefix. The tenant is the key's
+position in `api_keys`; the key itself is never logged or reported. With the
+setting `true` and no key configured the server refuses to start, since there is
+nothing to partition by. It covers the Vulkan engine's slots and the Vulkan and
+Metal conversation slots. Diffusion-gemma (CPU, Vulkan and Metal) and Metal
+speculative decoding keep one cache for all keys and, partitioned, clear it when
+the key changes, so keys that take turns there lose the reuse. Other models on
+the CPU backend keep their weights between requests but no KV cache, so they
+have no prefix to share.
 
 **The `Host` check is DNS-rebinding protection.** A web page whose hostname
 re-resolves to `127.0.0.1` is same-origin with a local server and could drive
 it, but its requests still carry the page's own hostname. With `allowed_hosts`
 unset, the check guards only a server with no API key bound to a loopback
-address: it accepts `localhost`, any `*.localhost` name, `127.0.0.1`, `[::1]`
-and the bind host, on any port (so an SSH or container port forward works), and
-a request with no `Host` at all, which no browser sends. Anything else is a
-`403` whose body names this key. A server with an API key, or one bound to a
-non-loopback address, is not checked unless the key is set; once set, the listed
-names are allowed in addition to the loopback ones and the check always applies,
-which is the reverse-proxy and custom-hostname case. An entry that could never
-match (a URL, a path, a `*.x` pattern) stops the server at startup. `/health` is
-never checked.
+address: it accepts `localhost`, `127.0.0.1`, `[::1]` and the bind host, on any
+port (so an SSH or container port forward works), and a request with no `Host`
+at all, which no browser sends. Anything else is a `403` whose body names this
+key; a name under `localhost`, such as `app.localhost`, is one of those unless
+it is listed. A server with an API key is not checked unless `allowed_hosts` is
+set; once set, the listed names are allowed in addition to the loopback ones and
+the check always applies, which is the reverse-proxy and custom-hostname case. A
+server on a non-loopback address (`0.0.0.0`, `[::]`, a LAN address) refuses to
+start without an API key or this list; list the names and addresses clients use,
+for example `["llm.example.com", "192.168.1.10", "[fd00::10]"]` (an IPv6 address
+in brackets), or `["*"]` to accept every one. The list checks the name a client
+sends; only an API key limits who may use the server. An entry that could never
+match (a URL, a path, a `*.x` pattern, two names in one element) stops the
+server at startup. `/health` is never checked.
 
 **`response_format`** is enforced, not ignored: `json_object` constrains the
 reply to a JSON object and `json_schema` to the given schema, streamed or not,

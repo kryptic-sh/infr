@@ -82,7 +82,9 @@ void main() {
         if (t < stride) { red[t] += red[t + stride]; }
         barrier();
     }
-    float scale = inversesqrt(red[0] / float(pc.hd) + pc.eps);
+    // A `precise` mean, as in `rmsnorm.comp`: builds that compute it must agree.
+    precise float ms = red[0] / float(pc.hd) + pc.eps;
+    float scale = inversesqrt(ms);
 
 #ifdef USE_PARAMS
     uint rope_pos = p_pos;

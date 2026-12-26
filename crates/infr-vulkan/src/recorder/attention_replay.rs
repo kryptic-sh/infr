@@ -124,6 +124,7 @@ impl<'a> Recorder<'a> {
     ///   same recording; a later one may be in that recording or in one submitted after it.
     /// - Every span the recording runs with (`kv_len`, or `min(kv_len, window)` with a window) is
     ///   at most `n_chunks * chunk` keys.
+    /// - `kv_len` is at least one: pass 1 divides by the live chunk count.
     /// - `args` lives until those submissions have completed.
     #[expect(
         clippy::too_many_arguments,
@@ -567,7 +568,7 @@ impl<'a> Recorder<'a> {
             16,
             32,
         );
-        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
         self.dispatch(
             k2,
             &[

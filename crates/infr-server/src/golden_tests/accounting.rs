@@ -144,12 +144,12 @@ fn endings() -> Vec<Ending> {
                 unready: Some("template broke"),
                 ..Script::default()
             },
-            "template broke",
+            "server_error",
         ),
         replied(
             "panic in preparation",
             || Script {
-                panics_preparing: true,
+                panics_preparing: Some("scripted panic"),
                 ..Script::default()
             },
             "server_error",
@@ -160,7 +160,7 @@ fn endings() -> Vec<Ending> {
                 end: Err(|| anyhow::anyhow!("boom")),
                 ..Script::default()
             },
-            "boom",
+            "server_error",
         ),
         replied(
             "request fault found while generating",
@@ -305,7 +305,7 @@ async fn end(route: &Route, way: Way, stream: bool) -> (AppState, Router) {
         }
         Way::NoEngine => {
             let reply = Reply::read(router.clone(), request).await.0;
-            assert!(reply.contains("no engine loaded"), "{reply}");
+            assert!(reply.contains("server_error"), "{reply}");
         }
         Way::CutByDeadline => {
             let reply = Reply::read(router.clone(), request).await.0;

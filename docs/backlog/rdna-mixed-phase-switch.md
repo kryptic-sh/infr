@@ -40,3 +40,11 @@ defect or fix it, and score Gemma-3 and the MoE models on the XTX, which that
 run left out. ERNIE's int8 decode, over its bound in that run, is inside it with
 the GPU's sum order emulated (same doc, "What computing the int8 Linears in the
 GPU's order moved").
+
+Scored by that rule from a gate log of 2026-12-26, the RX 9060 XT keeps two
+causes after the switch: gemma-3-1b's first tokens on the 12-token prompt
+([`short-prompt-int8-accuracy`](short-prompt-int8-accuracy.md)), and
+Ternary-Bonsai-2-2B `Q2_0` and `PQ2_0` on theirs, whose KL mean is 1.1 times the
+limit in the first tokens (1.61e-4 against 1.47e-4) and in the prefill (7.46e-5
+against 7.04e-5). ERNIE, Qwen3-1.7B, Qwen3.5-0.8B and the deep gates were not in
+that log.

@@ -708,7 +708,7 @@ impl<'a> Recorder<'a> {
             16,
             32,
         );
-        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
         self.dispatch_wide(
             k2,
             &[

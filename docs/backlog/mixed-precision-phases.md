@@ -29,14 +29,22 @@ The mixed phases, with the Linear kernels of each data type the report named:
   coopmat, where the mix is the deliberate `radv-rdna4-q4k-decode-float` row.
   Open: the AMD Windows `*-decode-mixed-*-win` entries were recorded on
   2026-12-13 (`066da464`), before `8bef1c62`. Gate runs on the RX 9060 XT
-  (2026-12-24, `70cb7b8e` and `f9f6138c`, driver 26.12.1) report these stale:
-  `<model>-gpu-decode-mixed-f32-i8-rdna4-win` and
-  `<model>-gpu-ub32-decode-mixed-f32-i8-rdna4-win` for `ernie-0.3b-q4`,
-  `gemma3-1b`, `lfm3-q4` and `qwen3-0.6b`, and
-  `lfm3-q4-gpu-prefill-mixed-f32-f16-i8-rdna4-win`. They stay in the table until
-  the cause is confirmed (`8bef1c62` is the first candidate, not proven), so the
-  ERNIE Q4, Gemma-3, LFM3 Q4 and Qwen3-0.6B gates fail there. The `-rdna2-win`
-  ones are not re-run.
+  (2026-12-24, `70cb7b8e` and `f9f6138c`, driver 26.12.1) reported
+  `ernie-0.3b-q4-gpu-decode-mixed-f32-i8-rdna4-win` and its `gpu-ub32` twin
+  stale. Both stay until the ERNIE Q4 gate is rerun there, so it fails there.
+  The same entries for Gemma-3, LFM3 Q4 and Qwen3-0.6B, and LFM3 Q4's
+  `gpu-prefill-mixed-f32-f16-i8` one, are removed
+  (`docs/testing/gpu-tolerance.md`, "The RX 9060 XT's stale AMD Windows
+  entries"); which commit cleared them was not isolated (`8bef1c62` is the first
+  candidate). The `-rdna2-win` ones are not re-run.
+- **Prefill mixes with no entry on the RX 9060 XT under AMD Windows**
+  (`66c3a807c`, driver 26.12.1), logged `UNEXPECTED`, which is advisory under
+  the default gate mode. F16-operand beside Int8/b32: Qwen3-0.6B `gpu` prompt 0
+  and `gpu-ub32` prompts 0 and 1; LFM3 Q4 and Qwen3.5-0.8B `gpu` and `gpu-ub32`
+  prompt 0. All three types: Qwen3.5-0.8B `gpu-ub32` prompt 1. F32 beside
+  F16-operand: Qwen3-0.6B and Qwen3-1.7B `gpu-float-ub32` prompt 1; Qwen3.5-0.8B
+  on every other prompt of `gpu`, `gpu-ub32`, `gpu-float`, `gpu-float-ub32` and
+  `gpu-float-static`. Fix each or enter it as a known defect.
 - **Qwen3-0.6B `gpu-ub32` prefill, both devices, and `gpu-float-ub32` prefill on
   the RX 7900 XTX**: the same f32 GEMVs (`native_q4k_rm2_reg`, `native_q6k`, and
   their `_res`/`_rm2` builds in the float run) beside the int8 or

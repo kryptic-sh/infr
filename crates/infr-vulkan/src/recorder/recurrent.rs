@@ -830,7 +830,13 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&(kconv as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
-        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.rounds_tail(
+            Rounds::ActInt8(Q8_PLAIN),
+            Outputs {
+                full: 2,
+                rounded: 3,
+            },
+        );
         self.dispatch(
             kern,
             &[
@@ -907,7 +913,7 @@ impl<'a> Recorder<'a> {
             20,
             32,
         );
-        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
         self.dispatch_wide(
             k1,
             &[

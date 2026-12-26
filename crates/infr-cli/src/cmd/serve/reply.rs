@@ -113,9 +113,9 @@ pub(super) fn tool_parsing_allowed(
 }
 
 /// A generation that failed under a forced tool call. Its text is the failure's outermost message
-/// under this prefix, which is what the server answers with, and its causes are the failure's own,
-/// which the server logs after it. The failure itself is left out of the chain, where it would
-/// repeat that message.
+/// under this prefix and its causes are the failure's own; the server logs the two together and
+/// answers neither. The failure itself is left out of the chain, where it would repeat that
+/// message.
 #[derive(Debug)]
 struct ForcedCallFailed(anyhow::Error);
 
@@ -697,11 +697,11 @@ pub(super) fn unsupported_constraint(
     e: &anyhow::Error,
     param: &'static str,
 ) -> Option<anyhow::Error> {
-    e.downcast_ref::<infr_llama::grammar::ConstraintUnsupported>()?;
+    let u = e.downcast_ref::<infr_llama::grammar::ConstraintUnsupported>()?;
     Some(
         infr_server::ParamError {
             param,
-            message: format!("{e}: this request needs grammar-constrained generation"),
+            message: format!("{u}: this request needs grammar-constrained generation"),
         }
         .into(),
     )

@@ -74,7 +74,7 @@ impl Drop for ClockGuard {
 ///
 /// Symptom when the limit IS hit: `tmpl.render` returns `minijinja::Error` with
 /// `ErrorKind::OutOfFuel` ("ran out of fuel"), which [`render_core`] wraps as
-/// [`TemplateError::Render`] — so `serve` answers with the template error message and `infr run`
+/// [`TemplateError::Render`] — so `serve` logs it and answers a `500`, and `infr run`
 /// stops with it, exactly as for any other malformed template (there is no fallback prompt
 /// format). Nothing hangs and no slot leaks.
 pub const CHAT_TEMPLATE_FUEL: u64 = 100_000_000;
@@ -777,8 +777,8 @@ pub fn render_chat_jinja_with_at(
 /// or `None`. Assistant `tool_calls` are emitted as `{type:"function", function:{name, arguments}}`
 /// with `arguments` as a JSON object (templates `| tojson` it).
 ///
-/// Errors carry the real cause ([`TemplateError`]) so serve can return the render error message
-/// instead of a bare 500.
+/// Errors carry the real cause ([`TemplateError`]), which serve logs; a template's own refusal
+/// (`raise_exception`) it answers with that message, as the request's fault.
 pub fn render_chat_oai(
     gguf: &Gguf,
     tokenizer: &Tokenizer,

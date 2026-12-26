@@ -20,9 +20,7 @@ What has been verified where:
   the fork it came from tested an earlier version on an RX 580.
 - **macOS:** the `macos-15` CI runner builds the workspace and runs
   `cargo test -p infr-metal`; [backends/metal.md](backends/metal.md) records
-  measurements from an M3 Pro. A comment in `.github/workflows/ci.yml` says no
-  one on the project has a Metal device, so how those numbers were taken is
-  unverified here.
+  measurements and a test run from an M3 Pro.
 
 CI builds, lints and unit-tests on `ubuntu-26.04`, `macos-15` and `windows-2025`
 (one job per OS), and runs one end-to-end CPU generation on Windows

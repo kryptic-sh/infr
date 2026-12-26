@@ -1050,8 +1050,8 @@ impl ChatGenerator for CausedGen {
     }
 }
 
-/// A server error's causes reach the log, on every path that reports one; the reply carries the
-/// outermost message alone.
+/// A server error's causes reach the log, on every path that reports one, under the request id the
+/// reply names; the reply carries none of them.
 #[tokio::test]
 async fn a_failure_is_logged_with_its_causes_and_answered_without_them() {
     capture_log();
@@ -1095,14 +1095,17 @@ async fn a_failure_is_logged_with_its_causes_and_answered_without_them() {
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         let reply = String::from_utf8(bytes.to_vec()).unwrap();
         assert!(
-            reply.contains("outer") && !reply.contains(cause),
+            !reply.contains("outer") && !reply.contains(cause),
             "{route} {cause}: {reply}"
         );
+        let (_, after) = reply.split_once("under request id ").expect("an id");
+        let id: String = after.chars().take_while(char::is_ascii_digit).collect();
         let logged = logged();
         assert!(
             logged
                 .iter()
-                .any(|l| l.contains(&format!("outer: {cause}"))),
+                .any(|l| l.contains(&format!(" req={id} "))
+                    && l.contains(&format!("outer: {cause}"))),
             "{route} {cause}: {logged:#?}"
         );
     }
@@ -1172,7 +1175,7 @@ async fn a_mask_time_grammar_error_fails_without_poisoning_the_session() {
     assert!(
         err["error"]["message"]
             .as_str()
-            .is_some_and(|m| m.contains("grammar mask failed")),
+            .is_some_and(|m| m.contains("under request id ") && !m.contains("grammar mask")),
         "{err}"
     );
     let next = post_chat(router, unary_body).await;
@@ -1201,7 +1204,7 @@ async fn a_mask_time_grammar_error_fails_without_poisoning_the_session() {
     assert!(
         err_frame["error"]["message"]
             .as_str()
-            .is_some_and(|m| m.contains("grammar mask failed")),
+            .is_some_and(|m| m.contains("under request id ") && !m.contains("grammar mask")),
         "{err_frame}"
     );
     assert!(

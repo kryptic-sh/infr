@@ -143,6 +143,7 @@ pub struct SpecMetalChat {
     k: usize,
     target_session: Option<crate::seam::model::DenseMetalSession>,
     draft_session: Option<crate::seam::model::DenseMetalSession>,
+    owner: super::CacheOwner,
 }
 
 #[cfg(target_os = "macos")]
@@ -155,6 +156,7 @@ impl SpecMetalChat {
             k,
             target_session: None,
             draft_session: None,
+            owner: Default::default(),
         }
     }
 
@@ -223,13 +225,15 @@ impl ChatModel for SpecMetalChat {
         // penalties would be ignored.
         if let Some(r) = req {
             r.sampling().refuse_seam_only_fields("Metal speculative")?;
-            // Its slots are picked without a tenant, so a partitioned prefix cache would not be
-            // one here: refuse rather than serve it from the shared cache.
-            if r.tenant().is_some() {
-                anyhow::bail!(
-                    "serve.prefix_cache_per_key is not supported by Metal speculative decoding"
-                );
-            }
+        }
+        // Its slots are picked without a tenant, so one pair of caches serves every request: a
+        // change of tenant starts from empty ones, and nothing of another's is reused.
+        if self
+            .owner
+            .hand_to(req.and_then(crate::sampling::RequestCtx::tenant))
+        {
+            super::reset_session(&mut self.target_session);
+            super::reset_session(&mut self.draft_session);
         }
         self.ensure_sessions()?;
         // Split borrows: sessions come out of the options for the call.

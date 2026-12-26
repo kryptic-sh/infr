@@ -12,18 +12,24 @@ on:
     types: [opened, synchronize, reopened, closed]
   workflow_dispatch: {}
 
-# A superseded run is cancelled only on pull requests. Each pull request has
-# one group with `cancel-in-progress: true`, so a newer push (`synchronize`),
-# a reopen, or closing/merging the PR cancels any older queued or running run
-# for that PR. Pushes to `main` or `v*` tags and manual `workflow_dispatch`
-# runs each get their own group per ref and sha with
-# `cancel-in-progress: false` and are never cancelled.
+# A superseded run is cancelled only where that is safe. Each pull request has
+# one group and pushes to a branch share another, so a newer push cancels the
+# older queued or running one: superseded pushes held the org's shared runners
+# for hours. A newer push to main cancels the bump commit's run too, so push
+# nothing to main between a release's bump commit and its tag. A tag push is
+# the release and must finish, and a workflow_dispatch is started by hand, so
+# each gets a group of its own (the run id) and is never cancelled. A shared
+# group would not do, even with cancel-in-progress false: by default GitHub
+# keeps one waiting run per group, and a newer one cancels it.
+# Closing or merging a PR cancels its runs too (`closed` under `on:` above).
 concurrency:
   group: >-
     ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' &&
-    github.event.pull_request.number || format('{0}-{1}', github.ref,
-    github.sha) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    github.event.pull_request.number || (github.event_name == 'push' &&
+    github.ref_type == 'branch' && github.ref) || github.run_id }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' || (github.event_name == 'push' &&
+    github.ref_type == 'branch') }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -113,7 +119,7 @@ jobs:
       # The planted-bug demonstration that needs no GPU or model: every bug of
       # `docs/testing/gpu-tolerance.md`'s Mutations section planted in the synthetic
       # models and scored on the CPU reference, so the gate is shown to fail
-      # on every push, and the pure comparison the shadow-gate demonstration judges
+      # in CI, and the pure comparison the shadow-gate demonstration judges
       # its faults by, on synthetic rows. Linux only, like the feature's clippy run.
       - name: The planted-bug CPU demonstration
         if: ${{ !cancelled() && steps.checks.outputs.setup-ok == 'true' }}
@@ -443,8 +449,8 @@ jobs:
   # `--nocapture` is load-bearing, not debug noise: `tests/pcache.rs` prints the
   # cold-vs-warm pipeline-cache breakdown (MSL front end, which is NOT cached,
   # versus PSO creation, which is), and `tests/device_facts.rs` prints what this
-  # runner's device allows; this log is the ONLY place either exists — no one on
-  # this project has a Metal device.
+  # runner's device allows; this log is the only place that records either for
+  # each completed run.
   #
   # The bandwidth probes (`gemv_bw`, `deltanet_bw`, `moe_bw`,
   # `dispatch_overhead`) are evidence, not checks, and took most of the Metal
@@ -835,10 +841,12 @@ jobs:
           upload: "true"
 
   # One verdict over every check job, so a run has a single check that stands
-  # for all of them instead of one per job and leg. It runs `if: always()`
-  # except on a pull request's `closed` event (where every check job and
-  # `ci-verdict` itself are skipped so the run only cancels any older
-  # in-progress run for that PR), and the action fails on a needed job that
+  # for all of them instead of one per job and leg. It runs unless the
+  # run is cancelled, and never on a pull request's `closed` event (where every
+  # check job and `ci-verdict` itself are skipped so the run only cancels any
+  # older in-progress run for that PR). `!cancelled()`, not `always()`: a job
+  # that still runs after a cancel keeps the cancelled run, and its concurrency
+  # group, alive until a runner takes it. The action fails on a needed job that
   # failed, was cancelled, or was skipped without being allowed to be. Two are
   # skipped by design: `dist` on pull requests (its dry run is for pushes and
   # manual runs) and `linux-arm-check` on tags (`dist` covers that target
@@ -858,7 +866,7 @@ jobs:
         windows-smoke,
         dist,
       ]
-    if: ${{ always() && github.event.action != 'closed' }}
+    if: ${{ !cancelled() && github.event.action != 'closed' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:

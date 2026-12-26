@@ -33,6 +33,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::partial::Spelled;
 use super::{Config, ConfigError, PartialConfig, SetPathError};
 
 /// Resolve and parse the config file. Returns the layer plus the file it came from; `None` means
@@ -111,7 +112,8 @@ pub fn parse_str(text: &str, label: &Path) -> Result<(PartialConfig, Vec<String>
     Ok((partial, warnings))
 }
 
-/// Recursive descent over the document, turning each scalar leaf into a `set_path` call.
+/// Recursive descent over the document, turning each leaf into a `set_path` call, an array with
+/// its elements kept apart.
 fn walk(
     table: &toml::Table,
     prefix: &str,
@@ -138,13 +140,38 @@ fn walk(
             }
             continue;
         }
-        let Some(raw) = scalar(value) else {
+        // Checked before the value is: `set_path` calls a section's own name unknown, which
+        // would only warn and drop all the section holds.
+        let section_prefix = format!("{path}.");
+        if known.iter().any(|k| k.starts_with(&section_prefix)) {
+            return Err(ConfigError::Value {
+                message: format!("is a section, which must be written as `[{path}]`"),
+                path,
+            });
+        }
+        let set = match value {
+            toml::Value::Array(items) => items
+                .iter()
+                .map(scalar)
+                .collect::<Option<Vec<_>>>()
+                .map(|items| out.set_spelled(&path, Spelled::Array(&items))),
+            _ => scalar(value).map(|raw| out.set_path(&path, &raw)),
+        };
+        let Some(set) = set else {
+            // A value of a shape no key takes is an error only on a key that exists.
+            if matches!(
+                PartialConfig::default().set_path(&path, ""),
+                Err(SetPathError::Unknown)
+            ) {
+                warnings.push(unknown_line(&path));
+                continue;
+            }
             return Err(ConfigError::Value {
                 path,
-                message: "expected a string, number, boolean or array".to_string(),
+                message: "expected a string, number, boolean, or an array of those".to_string(),
             });
         };
-        match out.set_path(&path, &raw) {
+        match set {
             Ok(()) => {}
             Err(SetPathError::Unknown) => warnings.push(unknown_line(&path)),
             Err(SetPathError::Value(message)) => return Err(ConfigError::Value { path, message }),
@@ -170,18 +197,13 @@ fn unknown_line(path: &str) -> String {
     }
 }
 
-/// A TOML scalar (or a flat array, for the device lists) in the `--set` spelling. `None` for a
-/// value shape no config field can hold.
+/// A TOML scalar in the `--set` spelling. `None` for a value shape no config field can hold.
 fn scalar(value: &toml::Value) -> Option<String> {
     Some(match value {
         toml::Value::String(s) => s.clone(),
         toml::Value::Integer(i) => i.to_string(),
         toml::Value::Float(f) => f.to_string(),
         toml::Value::Boolean(b) => b.to_string(),
-        toml::Value::Array(items) => {
-            let parts: Option<Vec<String>> = items.iter().map(scalar).collect();
-            parts?.join(",")
-        }
-        toml::Value::Datetime(_) | toml::Value::Table(_) => return None,
+        toml::Value::Array(_) | toml::Value::Datetime(_) | toml::Value::Table(_) => return None,
     })
 }

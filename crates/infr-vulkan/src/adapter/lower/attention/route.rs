@@ -494,7 +494,7 @@ fn flash_gate(
     let flash_row_gate = flash_prefill_admits(rows, nkv, kv_len, graph.mtp_verify, env.tuning);
     let flash_geom = flash_row_gate
             && (hd == crate::recorder::ATTN_FLASH_MAX_HD
-                || hd == crate::recorder::ATTN_FLASH_HD256_MAX_HD)
+                || (hd == crate::recorder::ATTN_FLASH_HD256_MAX_HD && env.tuning.flash_hd256))
             // The flash kernels read K in BN=64 column tiles, so the last tile over-reads up
             // to kv_len.div_ceil(64)*64 rows (masked in softmax, but a real global read the
             // direct coopMatLoad arm can't guard; V past kv_len is staged as zeros

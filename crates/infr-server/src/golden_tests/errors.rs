@@ -2,6 +2,7 @@
 //! checks, which `routes_tests` covers for every route.
 
 use super::*;
+use crate::tests::{capture_log, logged};
 
 async fn answer(path: &str, body: String) -> Reply {
     Reply::read(serving(Script::default()), post(path, body)).await
@@ -288,10 +289,10 @@ async fn a_failed_preparation_is_a_500_streamed_or_not() {
     for extra in ["", r#","stream":true"#] {
         chat_reply(script(), extra)
             .await
-            .is_json(500, &server_error("template broke"));
+            .is_json(500, &internal_error());
         completion_reply(script(), extra)
             .await
-            .is_json(500, &server_error("template broke"));
+            .is_json(500, &internal_error());
     }
 }
 
@@ -303,7 +304,7 @@ async fn a_failed_generation_is_an_error_status_or_an_error_frame() {
     /// What makes a failure, its status, and its body for a route's input field.
     type Fault = (fn() -> anyhow::Error, u16, fn(&str) -> String);
     let failures: [Fault; 3] = [
-        (|| anyhow::anyhow!("boom"), 500, |_| server_error("boom")),
+        (|| anyhow::anyhow!("boom"), 500, |_| internal_error()),
         (
             || {
                 ParamError {
@@ -368,7 +369,7 @@ async fn a_panic_during_a_stream_is_an_error_frame() {
         end: Err(|| panic!("scripted panic")),
         ..Script::default()
     };
-    let error = server_error("internal error: generation ended without a terminal frame");
+    let error = internal_error();
     chat_reply(panicking(), r#","stream":true"#)
         .await
         .is_stream(&[ROLE, &error, "[DONE]"]);
@@ -378,9 +379,9 @@ async fn a_panic_during_a_stream_is_an_error_frame() {
 }
 
 #[tokio::test]
-async fn a_server_with_no_engine_says_so() {
+async fn a_server_with_no_engine_answers_500() {
     let headless = || build_router(AppState::headless("m", Arc::new(Config::default())));
-    let error = server_error("no engine loaded");
+    let error = internal_error();
     for (path, opening) in [(CHAT, &[ROLE][..]), (TEXT, &[][..])] {
         Reply::read(headless(), post(path, body_for(path, "")))
             .await
@@ -389,6 +390,79 @@ async fn a_server_with_no_engine_says_so() {
         Reply::read(headless(), post(path, body_for(path, stream_field(true))))
             .await
             .is_stream(&frames);
+    }
+}
+
+/// A failure's detail, which is for the log: here a path.
+const DETAIL: &str = "/srv/models/a-detail-for-the-log.gguf";
+
+/// The reply's status and body as sent, the request's id included.
+async fn sent(script: Script, path: &str, stream: bool) -> (u16, String) {
+    let request = post(path, body_for(path, stream_field(stream)));
+    let reply = serving(script).oneshot(request).await.unwrap();
+    let status = reply.status().as_u16();
+    let bytes = reply.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+/// Wherever a request fails for a reason of the server's own, the reply holds the request's id
+/// and none of the detail, and the log holds the detail under that id, at `error`.
+#[tokio::test]
+async fn a_server_failure_logs_its_detail_under_the_id_it_answers() {
+    capture_log();
+    type Fault = (&'static str, fn() -> Script);
+    let faults: [Fault; 4] = [
+        ("preparation error", || Script {
+            unready: Some(DETAIL),
+            ..Script::default()
+        }),
+        ("preparation panic", || Script {
+            panics_preparing: Some(DETAIL),
+            ..Script::default()
+        }),
+        ("generation error", || Script {
+            steps: &[],
+            end: Err(|| anyhow::anyhow!("cannot read {DETAIL}").context("loading")),
+            ..Script::default()
+        }),
+        ("generation panic", || Script {
+            steps: &[],
+            end: Err(|| panic!("cannot read {DETAIL}")),
+            ..Script::default()
+        }),
+    ];
+    for (fault, script) in faults {
+        for path in [CHAT, TEXT] {
+            for stream in [false, true] {
+                let case = format!("{fault}, {path}, stream={stream}");
+                let (status, body) = sent(script(), path, stream).await;
+                // A stream has sent its `200` before generation can fail.
+                let streamed = stream && fault.starts_with("generation");
+                assert_eq!(status, if streamed { 200 } else { 500 }, "{case}: {body}");
+                assert!(!body.contains(DETAIL), "{case}: {body}");
+                let ids = values_after(&body, ID_MARKER, |c| c.is_ascii_digit());
+                let [id] = ids[..] else {
+                    panic!("{case}: one id in {body}");
+                };
+                let under_id = format!(" req={id} ");
+                // A stream's panic is logged by a task that may still be running.
+                let waited = Instant::now();
+                let found = loop {
+                    let line = logged()
+                        .into_iter()
+                        .find(|l| l.contains(&under_id) && l.contains(DETAIL));
+                    if let Some(line) = line {
+                        break line;
+                    }
+                    assert!(
+                        waited.elapsed() < script::WAIT_MAX,
+                        "{case}: no line under{under_id}holds the detail"
+                    );
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                };
+                assert!(found.contains("level=ERROR "), "{case}: {found}");
+            }
+        }
     }
 }
 

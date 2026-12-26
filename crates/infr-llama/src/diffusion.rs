@@ -603,4 +603,4 @@ pub fn is_diffusion_gemma(path: &std::path::Path) -> infr_gguf::Result<bool> {
 
 #[cfg(test)]
 #[path = "diffusion_tests.rs"]
-mod tests;
+pub(crate) mod tests;

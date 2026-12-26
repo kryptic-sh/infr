@@ -35,13 +35,24 @@ impl<'a> Recorder<'a> {
     }
 
     /// The next dispatch does no matrix or attention arithmetic of its own but rounds what it
-    /// writes as `r` (an activation quantize, an f16 store, a KV store or dequantize): the
-    /// precision log holds the dispatches that read it to their declared precision.
+    /// writes, one buffer, as `r` (an f16 store, a KV store or dequantize): the precision log
+    /// holds the dispatches that read it to their declared precision. A dispatch that writes
+    /// several buffers says which of them with [`Self::rounds_tail`].
     pub(crate) fn rounds(&self, r: Rounds) {
         if self.math_on {
             self.be
                 .precision_log()
                 .mark_next(crate::precision::Mark::Rounds(r));
+        }
+    }
+
+    /// [`Self::rounds`] for a dispatch that writes several buffers: the first `outputs.full`
+    /// keep full precision, the `outputs.rounded` after them are rounded as `r`.
+    pub(crate) fn rounds_tail(&self, r: Rounds, outputs: Outputs) {
+        if self.math_on {
+            self.be
+                .precision_log()
+                .mark_next(crate::precision::Mark::RoundsTail(r, outputs));
         }
     }
 

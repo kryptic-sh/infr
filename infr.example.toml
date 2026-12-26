@@ -372,7 +372,9 @@ replay = true # false records no decode replay tape
 # padded query/output scratch, a 64-key tile-padded K read that fits the cache's
 # row capacity, shared memory for the 9,408 B tile and the row floor met; other
 # shapes fall through to attn_nc_fa, the non-FA coopmat tier or split-K as
-# before. Default: on where the flash gate admits hd=256.
+# before. Default: on where the flash gate admits hd=256. attn_flash.hd256 turns
+# the build off: the shape then takes the tier it would take without it.
+# "attn_flash.hd256" = true
 # Fresh-accumulator twins (_fa) of the hd=128 coopmat flash prefill builds over
 # an f16 KV cache (attn_flash_sg, attn_flash_warp*, attn_flash_own* and the GQA
 # fold): each KV block's P.V sums in a zeroed accumulator tile added into the
@@ -674,14 +676,17 @@ metal_debug = false
 
 [serve]
 # Bearer tokens for the HTTP API, one per client. Unset, empty, or only empty
-# entries means NO auth. Default: unset = no auth.
+# entries means NO auth. Entries are trimmed and empty ones dropped.
+# Default: unset = no auth.
 # api_keys = ["hunter2", "swordfish"]
 
 # Partition the KV prefix cache per API key, so a client cannot learn from
 # `cached_tokens` or the time to first token whether another client's prompt
-# starts with a prefix it guessed. Off (default): one cache shared by every
-# request. Needs api_keys: the server refuses to start with this on and no key.
-# prefix_cache_per_key = true
+# starts with a prefix it guessed. Unset (default): on when api_keys holds more
+# than one key, off with one key or none. false shares one cache between keys
+# that trust each other. true needs api_keys: the server refuses to start with it
+# on and no key.
+# prefix_cache_per_key = false
 
 # The most a reply may be when the request names its own `max_tokens`: a larger ask is cut
 # to this. A request that names none gets `sampling.max_new`.
@@ -697,8 +702,10 @@ request_timeout_secs = 0
 stats_interval_secs = 5
 
 # Host names a request's `Host` header may carry. Unset, only a keyless loopback
-# server is checked, and it accepts the loopback names on any port. Set, these
-# names are allowed as well and the check always applies. ["*"] turns it off.
+# server is checked, and it accepts `localhost`, 127.0.0.1 and [::1] on any port.
+# Set, these names are allowed as well and the check always applies. ["*"] turns
+# it off. A server on a non-loopback address (--addr 0.0.0.0:8080) needs this or
+# api_keys to start. An IPv6 address goes in brackets: ["[fd00::10]"].
 # allowed_hosts = ["llm.example.com"]
 
 # Seconds a streamed reply may stay silent before an SSE comment line is sent,

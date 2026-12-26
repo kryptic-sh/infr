@@ -18,8 +18,7 @@ use infr_core::config::Config;
 use crate::{AppState, FailureKind, configured_api_keys, openai_response};
 
 /// The loopback names a keyless loopback server answers to, whatever loopback address it is bound
-/// to, beside every `*.localhost` name (RFC 6761 reserves those for loopback). IPv6 literals keep
-/// the brackets a `Host` header spells them with.
+/// to. IPv6 literals keep the brackets a `Host` header spells them with.
 const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
 
 /// The shortest time between two warnings about refused hosts. Anyone who can reach the port can
@@ -85,15 +84,43 @@ pub fn check_allowed_hosts(cfg: &Config) -> anyhow::Result<()> {
         if entry.is_empty() || entry == "*" {
             continue;
         }
+        if entry.contains(',') {
+            anyhow::bail!(
+                "serve.allowed_hosts entry {entry:?} holds a comma; write each name as an \
+                 element of its own, as in [\"a.example\", \"b.example\"]"
+            );
+        }
         if entry.contains('*') || split_host(entry).is_none() {
             anyhow::bail!(
                 "serve.allowed_hosts entry {entry:?} is not a host name or address (with an \
-                 optional port); write the bare name a client puts in its Host header, or `*` \
-                 alone to turn the check off"
+                 optional port); write the bare name a client puts in its Host header, an IPv6 \
+                 address in brackets (`[fd00::10]`), or `*` alone to turn the check off"
             );
         }
     }
     Ok(())
+}
+
+/// Whether `addr` is a loopback address, an IPv4-mapped IPv6 one (`::ffff:127.0.0.1`) included.
+fn is_loopback(addr: SocketAddr) -> bool {
+    addr.ip().to_canonical().is_loopback()
+}
+
+/// Refuse to serve on a non-loopback `addr` with neither an API key nor a
+/// `serve.allowed_hosts`: serving off loopback takes one of the two.
+pub fn check_exposure(cfg: &Config, addr: SocketAddr) -> anyhow::Result<()> {
+    if is_loopback(addr) || !configured_api_keys(cfg).is_empty() || allowed_hosts(cfg).is_some() {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "refusing to serve on {addr}: a non-loopback address needs an API key or a list of the \
+         host names it answers to. Set serve.api_keys (INFR_API_KEYS=<a secret>), or \
+         serve.allowed_hosts to the names and addresses clients use, an IPv6 one in brackets \
+         (INFR_SERVE_ALLOWED_HOSTS='llm.example.com,192.168.1.10,[fd00::10]'). The list checks \
+         the name a client sends; only a key limits who may use the server. To accept every \
+         name, set serve.allowed_hosts = [\"*\"] in the config file or \
+         INFR_SERVE_ALLOWED_HOSTS='*'. Or bind a loopback address (--addr 127.0.0.1:8080)."
+    );
 }
 
 /// Whether a request naming `host` (`None`: no `Host` header at all) may proceed, for a server
@@ -102,10 +129,10 @@ pub fn check_allowed_hosts(cfg: &Config) -> anyhow::Result<()> {
 /// A web page whose hostname its owner re-resolves to `127.0.0.1` becomes same-origin with a
 /// loopback server, and a keyless one would answer it — but the page's requests still carry the
 /// page's hostname. So a keyless server bound to a loopback address answers only the loopback
-/// names, `*.localhost`, and its own bind address. A server with an API key, or bound to a
-/// non-loopback address, chose its exposure and is not checked — unless `serve.allowed_hosts` is
-/// set, which always turns the check on and allows the listed names beside the loopback ones;
-/// `*` turns it off.
+/// names and its own bind address. A server with an API key is not checked unless
+/// `serve.allowed_hosts` is set, which always turns the check on and allows the listed names
+/// beside the loopback ones; `*` turns it off. Without a key, a non-loopback address is served
+/// only with that list ([`check_exposure`]).
 ///
 /// Ports are not compared: the attacker picks the name a page resolves, never the port it
 /// reaches — and a client behind `ssh -L` or a container port mapping names a port the server
@@ -117,8 +144,7 @@ fn host_allowed(cfg: &Config, bind: Option<SocketAddr>, host: Option<&str>) -> b
         Some(list) if list.iter().any(|h| h.trim() == "*") => return true,
         Some(_) => {}
         None => {
-            let exposed =
-                !configured_api_keys(cfg).is_empty() || !bind.is_some_and(|a| a.ip().is_loopback());
+            let exposed = !configured_api_keys(cfg).is_empty() || !bind.is_some_and(is_loopback);
             if exposed {
                 return true;
             }
@@ -131,8 +157,6 @@ fn host_allowed(cfg: &Config, bind: Option<SocketAddr>, host: Option<&str>) -> b
         return false;
     };
     LOOPBACK_HOSTS.contains(&name.as_str())
-        // RFC 6761 has resolvers answer `*.localhost` with loopback themselves.
-        || name.ends_with(".localhost")
         || bind.is_some_and(|b| name == bind_host(b))
         || listed.is_some_and(|list| {
             list.iter()
@@ -218,8 +242,8 @@ mod tests {
         Some(s.parse().unwrap())
     }
 
-    /// The default policy guards a keyless loopback server: the loopback names, `*.localhost`
-    /// and its own bind address pass on any port (a forwarded port is not the attack), as does a
+    /// The default policy guards a keyless loopback server: the loopback names and its own bind
+    /// address pass on any port (a forwarded port is not the attack), as does a
     /// request with no `Host` (no browser sends one); every other name — the rebinding page's,
     /// or a non-loopback alias like `host.docker.internal` — is refused.
     #[test]
@@ -235,8 +259,6 @@ mod tests {
             "127.0.0.1:9999",
             "[::1]:8080",
             "[::1]",
-            "app.localhost",
-            "a.b.localhost:3000",
         ] {
             assert!(host_allowed(&c, bind, Some(ok)), "{ok} must pass");
         }
@@ -246,6 +268,8 @@ mod tests {
             "evil.example:8080",
             "host.docker.internal",
             "localhost.evil.example",
+            "app.localhost",
+            "a.b.localhost:3000",
             "127.0.0.2:8080",
             "user@localhost:8080",
             "",
@@ -255,6 +279,11 @@ mod tests {
                 "{refused} must be refused"
             );
         }
+
+        // An IPv4-mapped loopback address is loopback, so it is guarded too.
+        let mapped = addr("[::ffff:127.0.0.1]:8080");
+        assert!(host_allowed(&c, mapped, Some("localhost:8080")));
+        assert!(!host_allowed(&c, mapped, Some("evil.example:8080")));
 
         // The bind address itself passes, here an IPv6 one, bracketed as a `Host` spells it.
         let v6 = addr("[::1]:9000");
@@ -267,8 +296,74 @@ mod tests {
         ));
     }
 
-    /// A server with an API key, or bound off loopback, chose its exposure and is not checked —
-    /// and neither is one whose bind address is unknown.
+    /// A name under `localhost` passes only when the list holds it.
+    #[test]
+    fn a_name_under_localhost_passes_when_listed() {
+        let c = cfg(None, Some(&["app.localhost"]));
+        let bind = addr("127.0.0.1:8080");
+        assert!(host_allowed(&c, bind, Some("app.localhost:8080")));
+        assert!(!host_allowed(&c, bind, Some("other.localhost:8080")));
+    }
+
+    /// Every pairing of a bind address, an API key and an allow list: only a non-loopback address
+    /// with neither a key nor a list is refused.
+    #[test]
+    fn a_non_loopback_address_needs_a_key_or_an_allow_list() {
+        let loopback = [
+            "127.0.0.1:8080",
+            "127.0.0.5:0",
+            "[::1]:8080",
+            "[::ffff:127.0.0.1]:8080",
+        ];
+        let exposed = [
+            "0.0.0.0:8080",
+            "[::]:8080",
+            "192.168.1.10:8080",
+            "10.0.0.2:80",
+            "[fe80::1]:8080",
+            "[2001:db8::1]:8080",
+            "[::ffff:192.168.1.10]:8080",
+        ];
+        // An empty key is no key, and a list of blanks is no list.
+        let keys = [(None, false), (Some(""), false), (Some("k"), true)];
+        let lists: [(Option<&[&str]>, bool); 5] = [
+            (None, false),
+            (Some(&[]), false),
+            (Some(&[" ", ""]), false),
+            (Some(&["llm.example.com"]), true),
+            (Some(&["*"]), true),
+        ];
+        for (addresses, is_local) in [(&loopback[..], true), (&exposed[..], false)] {
+            for address in addresses {
+                for (key, keyed) in keys {
+                    for (list, listed) in lists {
+                        let got = check_exposure(&cfg(key, list), address.parse().unwrap());
+                        assert_eq!(
+                            got.is_ok(),
+                            is_local || keyed || listed,
+                            "{address}, key {key:?}, allowed {list:?}: {got:?}"
+                        );
+                    }
+                }
+            }
+        }
+        let e = check_exposure(&cfg(None, None), "0.0.0.0:8080".parse().unwrap())
+            .unwrap_err()
+            .to_string();
+        for named in [
+            "0.0.0.0:8080",
+            "INFR_API_KEYS=",
+            "INFR_SERVE_ALLOWED_HOSTS='llm.example.com",
+            "[fd00::10]",
+            "serve.allowed_hosts = [\"*\"]",
+            "only a key",
+        ] {
+            assert!(e.contains(named), "{named}: {e}");
+        }
+    }
+
+    /// A server with an API key is not checked by default, and neither is a router that does not
+    /// know its bind address. A keyless non-loopback one never starts ([`check_exposure`]).
     #[test]
     fn exposed_servers_are_not_checked_by_default() {
         assert!(host_allowed(
@@ -322,13 +417,25 @@ mod tests {
     #[test]
     fn an_unmatchable_allowed_host_is_a_config_error() {
         for ok in [
-            &["llm.example.com", "10.0.0.2:8000", "[::1]", "*"][..],
+            &[
+                "llm.example.com",
+                "10.0.0.2:8000",
+                "[::1]",
+                "[fd00::10]",
+                "*",
+            ][..],
             &[""][..],
         ] {
             assert!(check_allowed_hosts(&cfg(None, Some(ok))).is_ok(), "{ok:?}");
         }
         assert!(check_allowed_hosts(&cfg(None, None)).is_ok());
-        for bad in ["http://x", "x/path", "*.example.com", "user@x"] {
+        for bad in [
+            "http://x",
+            "x/path",
+            "*.example.com",
+            "user@x",
+            "a.example,b.example",
+        ] {
             let e = check_allowed_hosts(&cfg(None, Some(&[bad]))).unwrap_err();
             assert!(e.to_string().contains(bad), "{bad}: {e}");
         }

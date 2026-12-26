@@ -148,11 +148,12 @@ impl<'a> Recorder<'a> {
 
     /// Fused pre-norm residual add + RMSNorm + `quant_q8`: writes the residual `a + b`, f32 `y`
     /// and the int8 activation blocks `(qa, dact, sact)` in one dispatch (`add_rmsnorm.comp`'s
-    /// `-DQ8` and `-DWIDE -DQ8` builds), bit-identical to `add` + `rmsnorm` + `quant_q8`. The
-    /// WIDE decode build shards pass 2 across workgroups past 1024 elements via `q8_grid`, but
-    /// only when `residual` and `y` are disjoint from `a`/`b`; an aliased launch past `dim = 1024`
-    /// uses the non-wide single-workgroup build instead (at `dim <= 1024`, `split == 1`, so the
-    /// wide build stays safe). Caller guarantees `dim > 0 && dim % 32 == 0`.
+    /// `-DQ8` and `-DWIDE -DQ8` builds), bit-identical to `add` + the matching-width `rmsnorm` /
+    /// `rmsnorm_wide` + `quant_q8`. The WIDE decode build shards pass 2 across workgroups past
+    /// 1024 elements via `q8_grid`, but only when `residual` and `y` are disjoint from `a`/`b`; an
+    /// aliased launch past `dim = 1024` uses the non-wide single-workgroup build instead (at
+    /// `dim <= 1024`, `split == 1`, so the wide build stays safe). Caller guarantees
+    /// `dim > 0 && dim % 32 == 0`.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant"
@@ -210,7 +211,13 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&eps.to_ne_bytes());
-        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.rounds_tail(
+            Rounds::ActInt8(Q8_PLAIN),
+            Outputs {
+                full: 2,
+                rounded: 3,
+            },
+        );
         self.dispatch_wide(
             k,
             &[
@@ -400,7 +407,7 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&eps.to_ne_bytes());
-        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
         self.dispatch_wide(
             k,
             &[
@@ -758,7 +765,7 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&eps.to_ne_bytes());
         // Binding order MUST be x, w, z, y, qa, dact, sact (matches the shader's -DGATE -DQ8
         // layout) so the hazard tracker's `n_out=4` marks the four outputs as written.
-        self.rounds(Rounds::ActInt8(Q8_PLAIN));
+        self.rounds_tail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
         self.dispatch_wide(
             k,
             &[

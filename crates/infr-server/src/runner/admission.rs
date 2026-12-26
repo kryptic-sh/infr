@@ -36,8 +36,8 @@ pub async fn prepare_bounded<T: Send + 'static>(
     .await
     .map_err(|e| {
         ctx.count.failed();
-        tracing::warn!(req = ctx.id, error = %e, "request preparation failed");
-        Failure::internal(e.to_string())
+        tracing::error!(req = ctx.id, error = %e, "request preparation failed");
+        Failure::internal(ctx.id)
     })
 }
 

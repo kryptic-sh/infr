@@ -55,17 +55,19 @@ pub(super) fn attn_order_of(stem: &str, case: &AttnCase, chunk: Option<usize>) -
         },
         // A flash tile's rows (`BM_TILE`) size its workgroup and arrays and set `qmax`, so `kvend`:
         // a smaller tile stops sooner, skipping only fully masked blocks. Keys keep their order.
-        "attn_flash_own" | "attn_flash_own_bm32" | "attn_flash_warp" | "attn_flash_warp_bm32" => {
-            AttnOrder {
-                qk: QkOrder::Coopmat,
-                tile: FLASH_TILE,
-                split: Some(flash_split(case.kv, case.splits())),
-                rowsum: RowSum::Cluster4x16,
-                pv: PvOrder::Coopmat,
-                combine: Combine::Flash,
-                norm: Norm::Div,
-            }
-        }
+        "attn_flash_own"
+        | "attn_flash_own_bm32"
+        | "attn_flash_own_bm16_hd256"
+        | "attn_flash_warp"
+        | "attn_flash_warp_bm32" => AttnOrder {
+            qk: QkOrder::Coopmat,
+            tile: FLASH_TILE,
+            split: Some(flash_split(case.kv, case.splits())),
+            rowsum: RowSum::Cluster4x16,
+            pv: PvOrder::Coopmat,
+            combine: Combine::Flash,
+            norm: Norm::Div,
+        },
         "attn_nc_fa_hd128_g2" | "attn_nc_fa_hd256_g2" => AttnOrder {
             qk: QkOrder::Sequential,
             tile: FLASH_TILE,

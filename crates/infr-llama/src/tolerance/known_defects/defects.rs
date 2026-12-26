@@ -1745,20 +1745,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                native_gemm_warp_* with Int8/b32 native_mmv_mrow_*_m16 (prompt 0)",
     },
     KnownDefect {
-        id: "gemma3-1b-gpu-decode-mixed-f32-i8-rdna4-win",
-        backlog: "mixed-precision-phases",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu",
-        scope: RDNA4_QUANT,
-        matcher: DefectMatch::MixedPhase {
-            phase: "decode",
-            linear_math: &["F32", "Int8/b32"],
-        },
-        note: "gemma-3-1b gpu decode on AMD Windows RDNA4 (RX 9060 XT) mixes F32 \
-               native_q4k_rm2_reg/native_q5_0/native_q8_0 GEMVs with Int8/b32 \
-               native_mmv_mrow_* (prompts 0, 1, 2)",
-    },
-    KnownDefect {
         id: "gemma3-1b-gpu-ub32-prefill-mixed-f16-i8-rdna4-win",
         backlog: "mixed-precision-phases",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
@@ -1770,34 +1756,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "gemma-3-1b gpu-ub32 prefill on AMD Windows RDNA4 (RX 9060 XT) mixes F16-operand \
                native_gemm_warp_* with Int8/b32 native_mmv_mrow_*_m16 (prompt 0)",
-    },
-    KnownDefect {
-        id: "gemma3-1b-gpu-ub32-decode-mixed-f32-i8-rdna4-win",
-        backlog: "mixed-precision-phases",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_QUANT,
-        matcher: DefectMatch::MixedPhase {
-            phase: "decode",
-            linear_math: &["F32", "Int8/b32"],
-        },
-        note: "gemma-3-1b gpu-ub32 decode on AMD Windows RDNA4 (RX 9060 XT) mixes F32 \
-               native_q4k_rm2_reg/native_q5_0/native_q8_0 GEMVs with Int8/b32 \
-               native_mmv_mrow_* (prompts 0, 1, 2)",
-    },
-    KnownDefect {
-        id: "gemma3-1b-gpu-float-ub32-decode-kl-max-rdna4-win",
-        backlog: "shadow-gate-findings",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-float-ub32",
-        scope: RDNA4_FLOAT,
-        matcher: DefectMatch::Numeric {
-            phase: "decode",
-            metric: "kl_max",
-            max_measured: 2.58e-4,
-        },
-        note: "gemma-3-1b gpu-float-ub32 prompt 2 decode kl_max 2.4197e-4 at pos 179 over the \
-               2.1558e-4 shadow bound, on AMD Windows RDNA4 (RX 9060 XT)",
     },
     KnownDefect {
         id: "gemma3-1b-gpu-float-nocoopmat-ub32-prefill-kl-max-rdna4-win",
@@ -1812,34 +1770,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "gemma-3-1b gpu-float-nocoopmat-ub32 prompt 2 prefill kl_max 1.3496e-4 at pos \
                115 over the 6.3913e-5 shadow bound, on AMD Windows RDNA4 (RX 9060 XT)",
-    },
-    KnownDefect {
-        id: "lfm3-q4-gpu-prefill-mixed-f32-f16-i8-rdna4-win",
-        backlog: "mixed-precision-phases",
-        model: "LFM3-1.7B-Q4_K_M.gguf",
-        config: "gpu",
-        scope: RDNA4_QUANT,
-        matcher: DefectMatch::MixedPhase {
-            phase: "prefill",
-            linear_math: &["F32", "F16-operand", "Int8/b32"],
-        },
-        note: "LFM3-1.7B Q4_K_M gpu prefill on AMD Windows RDNA4 (RX 9060 XT) mixes F32 \
-               native_q4k with F16-operand native_gemm_warp_* and Int8/b32 \
-               native_mmv_mrow_*_m16 (prompt 0)",
-    },
-    KnownDefect {
-        id: "lfm3-q4-gpu-decode-mixed-f32-i8-rdna4-win",
-        backlog: "mixed-precision-phases",
-        model: "LFM3-1.7B-Q4_K_M.gguf",
-        config: "gpu",
-        scope: RDNA4_QUANT,
-        matcher: DefectMatch::MixedPhase {
-            phase: "decode",
-            linear_math: &["F32", "Int8/b32"],
-        },
-        note: "LFM3-1.7B Q4_K_M gpu decode on AMD Windows RDNA4 (RX 9060 XT) mixes F32 \
-               native_q4k_rm2_reg/native_q6k GEMVs with Int8/b32 native_mmv_mrow_* (prompts 0, \
-               1, 2)",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-prefill-mixed-f32-f16-rdna4-win",
@@ -1865,22 +1795,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             linear_math: &["F32", "F16-operand", "Int8/b32"],
         },
         note: "LFM3-1.7B Q4_K_M gpu-ub32 prefill on AMD Windows RDNA4 (RX 9060 XT) mixes F32 \
-               native_q4k with F16-operand native_gemm_warp_* and Int8/b32 \
-               native_mmv_mrow_*_m16 (prompt 0)",
-    },
-    KnownDefect {
-        id: "lfm3-q4-gpu-ub32-decode-mixed-f32-i8-rdna4-win",
-        backlog: "mixed-precision-phases",
-        model: "LFM3-1.7B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_QUANT,
-        matcher: DefectMatch::MixedPhase {
-            phase: "decode",
-            linear_math: &["F32", "Int8/b32"],
-        },
-        note: "LFM3-1.7B Q4_K_M gpu-ub32 decode on AMD Windows RDNA4 (RX 9060 XT) mixes F32 \
-               native_q4k_rm2_reg/native_q6k GEMVs with Int8/b32 native_mmv_mrow_* (prompts 0, \
-               2)",
+               native_mrow_q6k/native_q4k with F16-operand native_gemm_warp_* and Int8/b32 \
+               native_mmv_mrow_*_m4 (prompt 1)",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-ub32-prefill-mixed-f32-f16-rdna4-win",
@@ -2065,34 +1981,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                native_gemv_f16_anyk with F16-operand native_gemm_f16 and native_gemm_warp_f16_sk \
                (prompts 0, 1, 2), with gemm.float_coopmat=true forced; the default row turns it \
                off",
-    },
-    KnownDefect {
-        id: "qwen3-0.6b-gpu-decode-mixed-f32-i8-rdna4-win",
-        backlog: "mixed-precision-phases",
-        model: "Qwen3-0.6B-Q4_K_M.gguf",
-        config: "gpu",
-        scope: RDNA4_QUANT,
-        matcher: DefectMatch::MixedPhase {
-            phase: "decode",
-            linear_math: &["F32", "Int8/b32"],
-        },
-        note: "Qwen3-0.6B gpu decode on AMD Windows RDNA4 (RX 9060 XT) mixes F32 \
-               native_q4k_rm2_reg/native_q6k GEMVs with Int8/b32 native_mmv_mrow_* (prompts 0, \
-               1, 2)",
-    },
-    KnownDefect {
-        id: "qwen3-0.6b-gpu-ub32-decode-mixed-f32-i8-rdna4-win",
-        backlog: "mixed-precision-phases",
-        model: "Qwen3-0.6B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_QUANT,
-        matcher: DefectMatch::MixedPhase {
-            phase: "decode",
-            linear_math: &["F32", "Int8/b32"],
-        },
-        note: "Qwen3-0.6B gpu-ub32 decode on AMD Windows RDNA4 (RX 9060 XT) mixes F32 \
-               native_q4k_rm2_reg/native_q6k GEMVs with Int8/b32 native_mmv_mrow_* (prompts 0, \
-               2)",
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-prefill-mixed-f16-i8-rdna4-win",

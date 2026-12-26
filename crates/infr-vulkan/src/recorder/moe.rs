@@ -427,11 +427,13 @@ impl<'a> Recorder<'a> {
         p[0..4].copy_from_slice(&(n_slots as u32).to_ne_bytes());
         p[4..8].copy_from_slice(&(k_dim as u32).to_ne_bytes());
         p[8..12].copy_from_slice(&32u32.to_ne_bytes());
-        self.rounds(Rounds::ActInt8(if hres.is_some() {
-            Q8_OUTLIER
-        } else {
-            Q8_PLAIN
-        }));
+        self.rounds_tail(
+            Rounds::ActInt8(if hres.is_some() { Q8_OUTLIER } else { Q8_PLAIN }),
+            Outputs {
+                full: 0,
+                rounded: 3 + usize::from(hres.is_some()),
+            },
+        );
         self.dispatch_wide(
             kq,
             bufs,

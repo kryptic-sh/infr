@@ -1071,7 +1071,11 @@ load-bearing on RADV, not only on drivers that contract more.
 shared array it marks everything feeding that local `NoContraction`, the hot
 loop included (0 to 44 marks in one GEMV, the output unchanged). Put the step
 that needs it in a function of its own, and count the `NoContraction`
-decorations of each build before and after.
+decorations of each build before and after. The reach can also change the order
+in which a driver adds a `dot()` that feeds the `precise` value, not only rule
+out an fma: with `rmsnorm.comp`'s mean `precise`, the Intel Xe1 (Mesa 26.3.1)
+adds `rmsnorm_wide`'s `dot(v, v)` in order, where without it it adds it
+reversed.
 
 ### What the removed library cost
 

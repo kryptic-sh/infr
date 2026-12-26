@@ -267,7 +267,8 @@ routed-expert FFN's expert GEMMs in `MoeFfn`; a router: `Part::Router` of
 `Mla`; a KV store: `WriteKv`) and the KV cache formats it touches. Every
 recorder dispatch is marked where its kernel is chosen: one of matrix or
 attention arithmetic with its precision (`Recorder::math`), one that only rounds
-what it writes with that rounding (`Recorder::rounds`: an activation quantize,
+what it writes with that rounding (`Recorder::rounds`, or
+`Recorder::rounds_tail` where it writes several buffers: an activation quantize,
 an f16 store, a KV store or dequantize), any other as neutral
 (`Recorder::neutral`: a split-K reduce, a softmax combine, a router's top-k).
 The recorder's dispatch chokepoint files each dispatch under the open op and the
@@ -607,11 +608,22 @@ block of its online softmax (`kv_tile`: `FLASH_KV_TILE`, the width every flash
 kernel that includes `attn_flash_softmax.glsl` has, held by a shader scan;
 `None` for a softmax over a whole row). A dispatch that does no arithmetic but
 rounds what it writes declares that rounding instead (`Rounds`, through
-`Recorder::rounds`): an activation quantize with its quantizer, an FP8
-activation or weight repack, an f32 value stored as f16 (a cast, RoPE, an f16
-norm), a KV store with its source rounding and cache format, a quantized KV
-cache expanded into an f16 scratch, and the f16 probabilities between the
-softmax and P·V. `neutral` is left for dispatches that round nothing.
+`Recorder::rounds` or `Recorder::rounds_tail`): an activation quantize with its
+quantizer, an FP8 activation or weight repack, an f32 value stored as f16 (a
+cast, RoPE, an f16 norm), a KV store with its source rounding and cache format,
+a quantized KV cache expanded into an f16 scratch, and the f16 probabilities
+between the softmax and P·V. `neutral` is left for dispatches that round
+nothing.
+
+The rounding belongs to what is written. A dispatch that writes one buffer is
+marked with `Recorder::rounds`; one that writes several names them with
+`Recorder::rounds_tail`: how many of its outputs, in binding order, keep full
+precision and how many after them it rounds (a fused producer's f32 result, then
+its int8 codes, scales and sums). The log refuses a mark whose counts are not
+the dispatch's outputs. An output kept in full precision puts no constraint on
+what reads it, so a Linear reading a fused producer's f32 result is consistent,
+except an int8 GEMM that needs a quantizer's codes and finds none, which is
+reported; a GEMV that quantizes its own input reads that result rightly.
 
 Each tag carries its graph (`precision::graph_id`: the graph's op kinds in order
 and whether it is an MTP verify forward, so the chunks of one prefill share it
@@ -1503,8 +1515,15 @@ output, is inconsistent; parts keep an op's precisions apart; every dispatch in
 the recorder's source is marked, and marked as rounding where its kernel stores
 narrower than f32, which a test reads off the source since no device reaches
 them all; and every shader that writes narrower than f32 is listed with where
-its rounding is declared, which a test reads off the shaders). The GPU tests
-above also assert that no dispatch was inconsistent.
+its rounding is declared, which a test reads off the shaders). Which outputs a
+mark rounds is held by
+`a_fused_producers_full_precision_output_is_not_recorded_as_rounded`,
+`an_int8_gemm_reading_a_fused_producers_full_precision_output_is_inconsistent`
+and `a_one_output_rounding_mark_on_several_outputs_is_refused`, the counts by
+`every_recorder_dispatch_is_marked` where the source gives them as literals, and
+each producer's own split by the GPU test
+`multi_output_producers_round_only_what_they_quantize`. The GPU tests above also
+assert that no dispatch was inconsistent.
 `gpu_seam_tolerance_precision_nocoopmat_reports_no_f16_operand` (gemma-3-1b):
 the FloatNoCoopmat run reports no F16-operand dispatch, and the Float run does
 on a device with the cooperative-matrix tier. What the gate's configurations
@@ -2512,12 +2531,41 @@ the small Q4_K Linears the int8 multi-row GEMV: at `70cb7b8e`, setting only
 `mmv_mrow.min_elems=8388608` brings `native_q4k` back in a 12-token prefill,
 while the previous `mmv_mrow.min_m` (3) and `mmv_mw.min_elems` (2097152) do not.
 It is recorded as the known defect `lfm3-q4-gpu-prefill-mixed-f16-int8-rdna4`,
-not as a pass. Under the AMD Windows driver stale entries stay (decode mixes, an
-LFM3 prefill mix and a Gemma-3 `kl_max`), so the ERNIE Q4, Gemma-3, LFM3 Q4 and
-Qwen3-0.6B gates still fail there until they are resolved
-([`mixed-precision-phases`](../backlog/mixed-precision-phases.md),
-[`shadow-gate-findings`](../backlog/shadow-gate-findings.md)). Exl3 runs are
-owed ([`precision-s2-gaps`](../backlog/precision-s2-gaps.md)).
+not as a pass. Under the AMD Windows driver the two ERNIE Q4 decode-mix entries,
+reported stale, stay, so that gate still fails there until they are resolved
+([`mixed-precision-phases`](../backlog/mixed-precision-phases.md)); the stale
+Gemma-3, LFM3 Q4 and Qwen3-0.6B entries are removed (below). Exl3 runs are owed
+([`precision-s2-gaps`](../backlog/precision-s2-gaps.md)).
+
+#### The RX 9060 XT's stale AMD Windows entries
+
+`gpu_seam_tolerance_qwen3`, `gpu_seam_tolerance_gemma3` and
+`gpu_seam_tolerance_lfm3_q4` on the RX 9060 XT (`Vulkan0`), AMD Windows driver
+26.12.1, commit `66c3a807c` (run before its rebase, with the same kernel code),
+2026-12-26/27, `INFR_TOL_REFCACHE=on`, `INFR_TEST_REQUIRE_MODELS=all`. Each
+failed only through `forced::settle` naming the entries below stale, and they
+are removed. In every mixed decode cell the decode's Linears now run `Int8/b32`
+only. The figures are the largest among the prompts the entry covered; kl_max is
+held to its row's limit, the larger of the shadow bound and the row's floor, and
+kl_mean to its bound.
+
+| Entry (`…-rdna4-win`)                     | Prompts | Runs as now               | Largest kl_max (limit)                  | Largest kl_mean (bound)   |
+| ----------------------------------------- | ------- | ------------------------- | --------------------------------------- | ------------------------- |
+| `qwen3-0.6b-gpu-decode-mixed-f32-i8`      | 0, 1, 2 | decode `Int8/b32`         | `8.8507e-3` p0 pos 33 (`2.8744e-2`)     | `1.1852e-3` (`2.5385e-3`) |
+| `qwen3-0.6b-gpu-ub32-decode-mixed-f32-i8` | 0, 2    | decode `Int8/b32`         | `8.8507e-3` p0 pos 33 (`2.8744e-2`)     | `1.1375e-3` (`2.1093e-3`) |
+| `gemma3-1b-gpu-decode-mixed-f32-i8`       | 0, 1, 2 | decode `Int8/b32`         | `2.9954e-2` p1 pos 46 (`1.6034e-1`)     | `3.8362e-3` (`7.1117e-3`) |
+| `gemma3-1b-gpu-ub32-decode-mixed-f32-i8`  | 0, 1, 2 | decode `Int8/b32`         | `2.9954e-2` p1 pos 46 (`1.6034e-1`)     | `3.8362e-3` (`7.1117e-3`) |
+| `gemma3-1b-gpu-float-ub32-decode-kl-max`  | 2       | decode `F32`              | `1.6221e-4` p2 pos 179 (`2.1558e-4`)    | `8.1517e-6` (`2.0000e-5`) |
+| `lfm3-q4-gpu-prefill-mixed-f32-f16-i8`    | 0       | `F16-operand`, `Int8/b32` | prefill `2.5818e-3` pos 6 (`1.0000e-2`) | `1.0756e-3` (`3.4833e-3`) |
+| `lfm3-q4-gpu-decode-mixed-f32-i8`         | 0, 1, 2 | decode `Int8/b32`         | `4.1429e-3` p1 pos 63 (`1.0000e-2`)     | `9.3732e-4` (`2.0000e-3`) |
+| `lfm3-q4-gpu-ub32-decode-mixed-f32-i8`    | 0, 2    | decode `Int8/b32`         | `3.0487e-3` p2 pos 184 (`1.0000e-2`)    | `6.6979e-4` (`2.0000e-3`) |
+
+The Gemma-3 `kl_max` cell read `2.4197e-4` at that position when it was entered.
+The LFM3 `gpu` prompt 0 prefill is not cleared: it lost its F32 `native_q4k` but
+still mixes, so it is logged `UNEXPECTED`
+([`mixed-precision-phases`](../backlog/mixed-precision-phases.md), which lists
+the other such cells of these runs). The commit that moved each result was not
+isolated. No run on the pruned tree has confirmed the removal yet.
 
 ### linux-xtx: RX 7900 XTX and Raphael iGPU, ERNIE, LFM3 and Qwen3.5 (2026-12-13)
 
@@ -2738,7 +2786,9 @@ buckets under this driver, so they hold every RDNA4 and RDNA2 part under it
 (other RDNA4 cards, discrete RX 6000, other Raphael iGPUs), not only these two;
 three entries sit within about 2% of their shadow bound and could go stale on
 another part: `qwen3-1.7b-gpu-ub32-decode-kl-max-rdna2-win` (1.01x),
-`gemma3-1b-gpu-first-kl-max-rdna2-win` and its `gpu-ub32` twin (1.02x).
+`gemma3-1b-gpu-first-kl-max-rdna2-win` and its `gpu-ub32` twin (1.02x). Some
+`AmdRdna4` entries have since been removed as stale, with their replayed cells
+([above](#the-rx-9060-xts-stale-amd-windows-entries)).
 
 **Live re-run:** the AMD Windows entries ran live on a tree carrying the port's
 entries, including the two since-removed STALE ones, on top of the S9 order
@@ -3431,13 +3481,65 @@ keys, RMS over u·Σ|t| against a floor of 0.4381:
 
 Not run: RADV, and any speed measurement.
 
-### The `attn_decode` builds against their emulation on AMD's Windows 26.12.1 (2026-12-26)
+### What holds the `attn_decode` builds (2026-12-27)
 
-`attn_decode_builds_match_their_emulation`, release build, the tree of the
-`mla_sg` fix above on `33035fedb`: all 22 builds pass on the RX 9060 XT and on
-the Raphael. The highest RMS over its floor on the RX 9060 XT is 1.30x,
-`attn_decode_hd256` at 4,096 keys (1.2011 against 0.9224). Not run: RADV and
+`attn_decode_builds_match_their_emulation`
+(`kernel_precision/attention/decode.rs`) holds every `attn_decode` build, and
+the `attn_partial` builds decode takes with `attn_decode.enabled` off, to the
+CPU reference at the chunk each path cuts. It covers the shapes of three tests
+that still compare them bit for bit
+(`attn_decode_is_bit_identical_to_attn_partial`,
+`attn_decode_gqa_heads_are_bit_identical` and
+`attn_decode_short_pipeline_is_bit_identical`): a driver may round two builds of
+one sum apart, and `a_planted_wrong_ring_row_exceeds_the_bound` shows that the
+bound catches a mistake in the row map. A shape's Q is shrunk for a scale over
+`1/√hd`, and `a_dropped_key_leaves_the_bound_in_every_decode_shape`, a host
+test, holds that no shape would pass the last attended key dropped. With `RROW`
+in `attn_ring.glsl` off by one row in the shader itself, the test fails on the
+Raphael in every `_swa` build and in `attn_partial` on the shapes with a ring,
+and in no other run.
+
+**On AMD's Windows driver 26.12.1** (2026-12-27), release build of these tests
+on `30a5f712`, with `INFR_DEV=Vulkan0` (RX 9060 XT) and `Vulkan1` (Raphael
+iGPU):
+
+```text
+cargo nextest run --release -p infr-vulkan --locked --run-ignored only \
+  --no-capture -E 'test(/kernel_precision::attention::decode::/)'
+```
+
+Each card ran 342 runs of 24 kernels, the 22 `attn_decode` builds and the two
+`attn_partial` ones, none out of bounds, in 20 s and 15 s. The planted wrong row
+left the bound on both call paths, at 13,635 times its floor. Worst RMS error
+over its floor:
+
+| Build                                 | RX 9060 XT | Raphael |
+| ------------------------------------- | ---------- | ------- |
+| All                                   | 1.30       | 1.16    |
+| `attn_decode`, one head at hd128      | 1.15       | 1.16    |
+| `attn_decode_swa`, one head, windowed | 1.04       | 1.04    |
+
+The highest on the RX 9060 XT is at head dim 256: `attn_decode_hd256` and
+`attn_partial` at 4,096 keys, and `attn_decode_hd256_short` at 67. The one-head
+hd128 worst on both cards is at 16,416 keys in chunks of 64. Not run: RADV and
 other cards.
+
+Nothing in the shader pins bit identity between the builds. The three tests
+still ask for it, and go once the new test has run under RADV, on the Xe1 and on
+the MX550. On the RX 9060 XT under 26.12.1 those that compare the one-head build
+with `attn_partial` and with the grouped builds fail, and the short-pipeline one
+compares builds whose figures differ there. On the Raphael, the builds compared
+at one chunk print the same figures, which does not show that their bits are
+equal. On the RX 9060 XT the figures differ, the cause not shown:
+
+- the one-head hd128 build without a window from `attn_partial` and from the
+  `_g2`/`_g4` builds in every shape;
+- `attn_decode_swa` from `attn_partial` in 3 of 7 shapes;
+- the hd256 `_short` builds from the full ones in every shape, causal and
+  windowed.
+
+Neither AMD's 26.11.2 nor RADV 26.3.1 rounded the one-head build apart from
+those on that card. Pinning the order was not tried.
 
 ### The fresh-accumulator row on the RX 9060 XT, accuracy runs (2026-12-13)
 
@@ -8481,7 +8583,13 @@ holds what plan 23 S5g leaves.
   (`bfab1ad7`), and the measurement names the forms a device matches; on exact
   squares fusing is invisible, so it tells the `dot` orders apart, not
   contraction. The `dot` chains started from `ss` move nothing on the 4096-wide
-  case, where each of the 1024 threads takes one `vec4` and `ss` is zero.
+  case, where each of the 1024 threads takes one `vec4` and `ss` is zero. The
+  norms' mean is now `precise`, which `glslc` carries back to the squares and
+  the row sum as `NoContraction`: a conforming driver can no longer fuse a
+  square into `ss`, or start a `dot` chain from it. Those forms are still
+  checked. Fusing inside `dot` and in an output's multiply-add stays open. The
+  Intel Xe1 now adds `rmsnorm_wide`'s `dot` in order, as the MX550 does; RADV is
+  not measured with the `precise` mean.
 - The floors assume 32-lane subgroups, which every reducing kernel here pins
   (`kernel_sg(.., 32)`).
 

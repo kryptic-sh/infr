@@ -47,6 +47,16 @@ pub(super) const X: BufKey = (1, 0);
 const QA: BufKey = (2, 0);
 pub(super) const Y: BufKey = (3, 0);
 
+/// The output a GEMM under test writes.
+const OUT: BufKey = (4, 0);
+
+/// A fused producer of [`X`]: the f32 result [`Y`], then the codes [`QA`] with their scales and
+/// sums.
+fn run_fused(log: &PrecisionLog) {
+    let quantized = Mark::RoundsTail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
+    run(log, quantized, "rmsnorm_q8", &[X], &[Y, QA, (5, 0), (6, 0)]);
+}
+
 /// A dispatch of `kernel` marked `m`, reading `reads` and writing `writes`.
 pub(super) fn run(
     log: &PrecisionLog,
@@ -500,6 +510,69 @@ fn a_gemm_declared_with_another_quantizer_than_wrote_its_input_is_inconsistent()
         vec![(Part::ExpertsGateUp, int8(Q8_OUTLIER), "mmq_hi")]
     );
     assert!(r.to_string().contains("INCONSISTENT"), "{r}");
+}
+
+/// A fused producer writes its f32 result and, after it, the int8 codes, scales and sums of it:
+/// only the latter are int8, so an f32 GEMV reading the result is consistent and so is the int8
+/// GEMM reading the codes.
+#[test]
+fn a_fused_producers_full_precision_output_is_not_recorded_as_rounded() {
+    let (g, lin, _) = graph();
+    let log = PrecisionLog::default();
+    log.enable();
+    log.set_phase(Phase::Prefill);
+    log.begin_op(&g, 0, &lin);
+    run_fused(&log);
+    run(&log, Mark::Math(F32_LINEAR), "gemv", &[Y], &[OUT]);
+    run(&log, Mark::Math(int8(Q8_PLAIN)), "mmq", &[QA], &[OUT]);
+    let r = log.report();
+    assert!(r.prefill.inconsistent.is_empty(), "{r}");
+    assert_eq!(log.written(Y), None);
+    assert_eq!(log.written(QA), Some(Rounds::ActInt8(Q8_PLAIN)));
+}
+
+/// An int8 GEMM that reads a fused producer's f32 result has no quantizer's codes to read.
+#[test]
+fn an_int8_gemm_reading_a_fused_producers_full_precision_output_is_inconsistent() {
+    let (g, lin, _) = graph();
+    let log = PrecisionLog::default();
+    log.enable();
+    log.set_phase(Phase::Prefill);
+    log.begin_op(&g, 0, &lin);
+    run_fused(&log);
+    run(&log, Mark::Math(int8(Q8_PLAIN)), "mmq", &[Y], &[OUT]);
+    assert_eq!(
+        log.report().prefill.inconsistent,
+        vec![Inconsistent {
+            phase: Phase::Prefill,
+            op: "Linear",
+            graph: graph_id(&g),
+            index: 0,
+            kernel: "mmq",
+            declared: int8(Q8_PLAIN),
+            read: None,
+            weight: None,
+        }]
+    );
+}
+
+/// A rounding mark that does not name every buffer its dispatch writes is refused, so a kernel
+/// with several outputs cannot mark them all by saying nothing.
+#[test]
+#[should_panic(expected = "rmsnorm_q8: its rounding mark names Outputs { full: 0, rounded: 1 }")]
+fn a_one_output_rounding_mark_on_several_outputs_is_refused() {
+    let (g, lin, _) = graph();
+    let log = PrecisionLog::default();
+    log.enable();
+    log.set_phase(Phase::Prefill);
+    log.begin_op(&g, 0, &lin);
+    run(
+        &log,
+        Mark::Rounds(Rounds::ActInt8(Q8_PLAIN)),
+        "rmsnorm_q8",
+        &[X],
+        &[Y, QA],
+    );
 }
 
 /// The parts of an op file their own precisions, so a router in f32 beside int8 experts is no
@@ -1149,6 +1222,8 @@ const NARROW: &[(&str, Narrow)] = &[
         "rmsnorm",
         Narrow::Methods(&[
             "rmsnorm_f16",
+            "rmsnorm_q8",
+            "rmsnorm_gate_q8",
             "rmsnorm_kv_f16_at",
             "rmsnorm_kv_f16_dyn_at",
             "rmsnorm_kv_q8_at",
@@ -1286,6 +1361,62 @@ fn rounds_decoded_kv(src: &str) -> bool {
     src.contains("mlround(") || (src.contains("defined(DEQUANT)") && src.contains("= float16_t("))
 }
 
+/// `args` split at the commas outside every bracket, each part trimmed; a trailing comma adds
+/// none.
+fn top_level_args(args: &str) -> Vec<&str> {
+    let (mut depth, mut start, mut parts) = (0i32, 0, Vec::new());
+    for (i, c) in args.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(args[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(args[start..].trim());
+    parts.retain(|p| !p.is_empty());
+    parts
+}
+
+/// The arguments of the first call in `code`, from its `(` to the matching `)`.
+fn call_args(code: &str) -> Vec<&str> {
+    let open = code.find('(').expect("a call");
+    let mut depth = 0i32;
+    for (i, c) in code[open..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return top_level_args(&code[open + 1..open + i]);
+        }
+    }
+    panic!("an unclosed call: {code}");
+}
+
+/// How many outputs the rounding mark that `code` begins with names, where its source says so as
+/// literals or as [`Outputs::RESULT_THEN_Q8`].
+fn marked_outputs(code: &str) -> Option<usize> {
+    if code.starts_with("self.rounds(") {
+        return Some(1);
+    }
+    let outputs = *call_args(code).get(1)?;
+    if outputs == "Outputs::RESULT_THEN_Q8" {
+        let o = Outputs::RESULT_THEN_Q8;
+        return Some(o.full + o.rounded);
+    }
+    let fields = outputs.strip_prefix("Outputs {")?.strip_suffix('}')?;
+    let field = |f: &str, name: &str| f.strip_prefix(name)?.trim().parse::<usize>().ok();
+    match *top_level_args(fields).as_slice() {
+        [full, rounded] => Some(field(full, "full:")? + field(rounded, "rounded:")?),
+        _ => None,
+    }
+}
+
 /// `mark`, one `self.math(..)` line of a method whose code lines are `method`, is
 /// `self.math(om::<fn>(k, v))` with `k` and `v` each a [`kv_inline`] call,
 /// [`KvRead::F16Inline`], or a name [`bound_once_to_kv_inline`] in `method`.
@@ -1298,20 +1429,7 @@ fn kv_from_inline(mark: &str, method: &[&str]) -> bool {
     else {
         return false;
     };
-    // Split at the commas outside parentheses.
-    let (mut depth, mut start, mut parts) = (0i32, 0, Vec::new());
-    for (i, c) in args.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            ',' if depth == 0 => {
-                parts.push(args[start..i].trim());
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    parts.push(args[start..].trim());
+    let parts = top_level_args(args);
     parts.len() == 2
         && parts.iter().all(|a| {
             a.starts_with("om::kv_inline(")
@@ -1479,12 +1597,14 @@ fn every_f16_rounding_kv_read_is_declared() {
 }
 
 /// Every dispatch the recorder records outside its dispatch helpers is marked in its source: a
-/// `self.math(..)`, `self.math_in(..)`, `self.rounds(..)` or `self.neutral()` since the dispatch
-/// before it in the same method. A dispatch in a `match` arm (`=> self.dispatch…`) shares the
-/// mark before its `match` with the other arms, so it needs one without taking it. A dispatch of
-/// a kernel [`NARROW`] names (in a method it lists, or after a literal it lists) is marked as
-/// rounding. Read off the source because the dispatches a model reaches depend on the device: a
-/// GPU run cannot see them all.
+/// `self.math(..)`, `self.math_in(..)`, `self.rounds(..)`, `self.rounds_tail(..)` or
+/// `self.neutral()` since the dispatch before it in the same method. A dispatch in a `match` arm
+/// (`=> self.dispatch…`) shares the mark before its `match` with the other arms, so it needs one
+/// without taking it. A dispatch of a kernel [`NARROW`] names (in a method it lists, or after a
+/// literal it lists) is marked as rounding, and a rounding mark names as many outputs as its
+/// dispatch writes: checked where the source gives both as literals, and the methods where it
+/// does not are listed here. Read off the source because the dispatches a model reaches depend
+/// on the device: a GPU run cannot see them all.
 #[test]
 fn every_recorder_dispatch_is_marked() {
     #[derive(Clone, Copy, PartialEq)]
@@ -1516,18 +1636,33 @@ fn every_recorder_dispatch_is_marked() {
             _ => None,
         })
         .collect();
-    let files = recorder_source_files();
+    // Without their comments, so a call's arguments can be read across lines.
+    let files: Vec<(String, String)> = recorder_source_files()
+        .into_iter()
+        .map(|(file, body)| {
+            let code = body
+                .lines()
+                .map(|l| format!("{}\n", l.split("//").next().unwrap_or("")))
+                .collect();
+            (file, code)
+        })
+        .collect();
     let mut checked = 0usize;
     let mut per_file: Vec<(&str, usize)> = Vec::new();
     let mut methods_seen = Vec::new();
     let mut literals_seen = 0usize;
     let mut unmarked = Vec::new();
     let mut not_rounding = Vec::new();
+    let (mut counted, mut uncounted, mut miscounted) = (0usize, Vec::new(), Vec::new());
     for (file, body) in &files {
         let (mut method, mut armed, mut rounding_literal) = ("", Armed::No, false);
         let before = checked;
-        for (i, line) in body.lines().enumerate() {
-            let code = line.split("//").next().unwrap_or("");
+        let mut marked = None;
+        let mut at_byte = 0;
+        for (i, code) in body.split_inclusive('\n').enumerate() {
+            let line_at = at_byte;
+            at_byte += code.len();
+            let code = code.trim_end_matches('\n');
             if let Some(name) = method_head(code) {
                 method = name;
                 methods_seen.push(method);
@@ -1546,8 +1681,12 @@ fn every_recorder_dispatch_is_marked() {
                 armed = Armed::Math;
                 continue;
             }
-            if code.contains("self.rounds(") {
+            let rounding = code
+                .find("self.rounds(")
+                .or_else(|| code.find("self.rounds_tail("));
+            if let Some(at) = rounding {
                 armed = Armed::Rounds;
+                marked = marked_outputs(&body[line_at + at..]);
                 continue;
             }
             if code.contains("self.neutral()") {
@@ -1565,6 +1704,15 @@ fn every_recorder_dispatch_is_marked() {
             }
             checked += 1;
             let at = format!("{file}, line {} in {method}", i + 1);
+            if armed == Armed::Rounds {
+                let call = line_at + code.find("self.dispatch").expect("a rounding dispatch");
+                let written = call_args(&body[call..])[2].parse::<usize>().ok();
+                match (marked, written) {
+                    (Some(m), Some(w)) if m == w => counted += 1,
+                    (Some(m), Some(w)) => miscounted.push(format!("{at}: {m} marked, {w} written")),
+                    _ => uncounted.push(method),
+                }
+            }
             if armed == Armed::No {
                 unmarked.push(at.clone());
             }
@@ -1598,6 +1746,17 @@ fn every_recorder_dispatch_is_marked() {
     let mut scanned: Vec<String> = per_file.iter().map(|(f, _)| f.to_string()).collect();
     scanned.sort();
     assert_eq!(on_disk, scanned, "the scan skipped a recorder source file");
+    assert!(
+        miscounted.is_empty(),
+        "rounding marks that do not name their dispatch's outputs: {miscounted:#?}"
+    );
+    assert!(counted > 0, "no rounding mark's count was compared");
+    uncounted.dedup();
+    assert_eq!(
+        uncounted,
+        ["quant_q8_with", "quant_q8_lo", "quant_q8_gather_with"],
+        "the methods whose output counts the scan cannot read"
+    );
     // Every file the scan reads must hold dispatches, or be named in `NO_DISPATCHES` with its
     // reason: a module that drops out of `recorder_source_files`, or whose dispatches move
     // somewhere the scan does not read, then fails by name instead of passing with fewer checks.

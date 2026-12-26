@@ -1068,6 +1068,11 @@ missed in a pull request we then had to correct by hand:
 
 - One change per pull request, based on current `main`. A stacked pull request
   names the one it is stacked on.
+- Keep it small enough to be reviewed properly (owner, 2026-12-27): split a
+  large change into pull requests that each build and make sense alone, a move
+  or a refactor apart from the change that needs it.
+- Follow the repository's structure, design, naming and coding standards, as the
+  rules in this file state them and the code around the change shows them.
 - Tick every box in the pull request template's checklist. An item that does not
   apply is ticked too, with "N/A" and the reason after it, so the list reads
   complete and an unticked box always means work still owed.
@@ -1096,8 +1101,8 @@ missed in a pull request we then had to correct by hand:
 - A fix's test exercises the line that changed. Say in the pull request that you
   saw it fail.
 - GPU tests are `#[ignore]`d and CI has no GPU, so a green run says nothing
-  about a shader or kernel change. Say which ignored tests you ran and on which
-  device.
+  about a shader or kernel change. Say which ignored tests you ran, on which
+  device and at which commit.
 - GPU tests use tolerance testing, not hash goldens. A new test of what a GPU
   kernel or a GPU run of a model produces compares it with a reference within a
   stated bound: the tolerance harness
@@ -1202,8 +1207,31 @@ missed in a pull request we then had to correct by hand:
 infr's own, for outside pull requests:
 
 - Review every outside pull request with a fresh independent reviewer.
-- Anything marked should-fix counts as a blocker.
-- With no blockers: ACK, merge, fix any nits ourselves, and thank the
-  contributor.
+- The review also judges two things (owner, 2026-12-27), and a clear miss on
+  either is a blocker, a small one a nit:
+  - **Size:** small enough to be reviewed properly. One that is not goes back
+    with a proposal for how to split it. What a reviewer can verify counts, not
+    the lines: a mechanical move, one move per commit, can be long.
+  - **Fit:** it follows the repository's structure, design, naming, coding
+    standards and the other rules in this file. The finding names the rule and
+    the file, so that it is not a matter of taste.
+- The same reviewer reads a pull request's later rounds; a move or a split is
+  compared by the reviewer's own script, shown to catch a planted change first.
+- Stacked pull requests are each reviewed against the one below and merged from
+  the bottom.
+- Read CI by job, on the exact head. A job cancelled without a step never got a
+  runner: neither a pass nor a failure. Rerun it once the whole run has
+  finished, and don't merge on it where the change is specific to that platform.
+- Anything marked should-fix in code or tests counts as a blocker. Wording and
+  outdated docs are nits (owner, 2026-12-27).
+- Keep a pull request's commits when each one is clean and builds, and squash
+  the rest (owner, 2026-12-27). Kept commits land by fast-forward where the
+  reviewed head contains `main`'s tip, so that a stack above it stays valid,
+  else by rebase; a squash names the reviewed head (`--match-head-commit`).
+- With no blockers: ACK, merge, post the nits and fix them ourselves. If the
+  merge has to wait, ask the contributor not to push for the nits: a push
+  restarts CI and voids the review.
 - Otherwise: post the blockers and nits together in one review so the
   contributor sees everything at once.
+- Thank the contributor every time, and keep comments casual and terse, but
+  always say what was checked and what happens next.

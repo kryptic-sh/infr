@@ -18,6 +18,8 @@ request".
 Tick every box. One that does not apply is ticked too, with "N/A" and the reason
 after it: an unticked box means work still owed.
 
+- [ ] It is one change, small enough to be reviewed properly
+- [ ] It follows the repository's structure, design, naming and coding standards
 - [ ] Commit subjects are Conventional Commits of at most 72 characters, with
       bodies wrapped at 72 columns
 - [ ] `CHANGELOG.md` has an entry under `[Unreleased]`; a changed public API is

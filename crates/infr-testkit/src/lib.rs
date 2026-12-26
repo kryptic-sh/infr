@@ -49,6 +49,7 @@ mod oracle;
 pub mod require_models;
 pub mod settle;
 mod synth;
+mod temp_path;
 
 pub use attn_temp::{AttnTempCase, attn_temp_cases, check_attn_temp};
 pub use gpu_env::{
@@ -63,6 +64,7 @@ pub use near_tie::{NearTie, near_tie_block, near_ties};
 pub use oracle::{dequant_oracle, ref_linear};
 pub use require_models::{RequireModels, optional_model, required_model, test_name};
 pub use synth::{f16_bytes, f32_bytes, gen_f32, lcg_bytes, synth_scales, synth_weight};
+pub use temp_path::unique_path;
 
 use infr_core::backend::{Backend, Bindings, BufferUsage};
 use infr_core::graph::Graph;

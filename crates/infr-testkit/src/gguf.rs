@@ -5,6 +5,7 @@
 //! A tensor's pseudo-random fill is seeded by its NAME, not by its position in the file, so two
 //! variants of a model that add or remove one tensor differ only in that tensor.
 
+use crate::unique_path;
 use infr_core::DType;
 use std::path::{Path, PathBuf};
 
@@ -421,7 +422,7 @@ fn synth_dir() -> PathBuf {
 
 impl TempGguf {
     pub fn write(tag: &str, model: &SyntheticModel) -> Self {
-        let path = Self::unique_path(&synth_dir(), "infr-synth", tag);
+        let path = unique_path(&synth_dir(), &format!("infr-synth-{tag}"), ".gguf");
         std::fs::write(&path, model.to_gguf_bytes()).expect("write synthetic GGUF");
         Self(path)
     }
@@ -429,17 +430,9 @@ impl TempGguf {
     /// An edited copy of a model file, its whole `bytes`, written into `dir` — for a test that
     /// plants a bug in a real model, too large for a memory-backed temporary directory.
     pub fn write_copy(dir: &Path, tag: &str, bytes: &[u8]) -> Self {
-        let path = Self::unique_path(dir, "infr-copy", tag);
+        let path = unique_path(dir, &format!("infr-copy-{tag}"), ".gguf");
         std::fs::write(&path, bytes).expect("write the edited GGUF copy");
         Self(path)
-    }
-
-    /// A file name in `dir` no other test of this process uses: the counter keeps
-    /// concurrently-running tests in one binary from colliding on a name.
-    fn unique_path(dir: &Path, prefix: &str, tag: &str) -> PathBuf {
-        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        dir.join(format!("{prefix}-{tag}-{}-{n}.gguf", std::process::id()))
     }
 
     pub fn path(&self) -> &Path {

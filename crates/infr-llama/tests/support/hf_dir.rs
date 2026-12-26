@@ -13,7 +13,7 @@ pub type StTensor = (String, &'static str, Vec<usize>, Vec<u8>);
 /// byte-level vocabulary, and `tensors` in one `model.safetensors`.
 pub fn synthetic_dir(tag: &str, config: &serde_json::Value, tensors: &[StTensor]) -> PathBuf {
     use serde_json::json;
-    let dir = std::env::temp_dir().join(format!("infr-hf-{tag}-{}", std::process::id()));
+    let dir = infr_testkit::unique_path(&std::env::temp_dir(), &format!("infr-hf-{tag}"), "");
     std::fs::create_dir_all(&dir).expect("temp dir");
     let write = |name: &str, bytes: &[u8]| std::fs::write(dir.join(name), bytes).expect(name);
     write("config.json", config.to_string().as_bytes());

@@ -46,12 +46,8 @@ fn qwen35_forced_tapped(
     delta_strided: bool,
 ) -> (crate::seam::ForcedLogits, Vec<usize>) {
     use infr_cpu::emulation::{AttnEmu, Emulation, LinearEmu};
-    let tap = std::env::temp_dir().join(format!(
-        "infr-q35-gated-rmsnorm-{:?}-{}-{}.txt",
-        shape.map(|s| s.gated_rmsnorm),
-        delta_strided,
-        std::process::id()
-    ));
+    // Tests share a process and pass the same arguments: each call needs its own file.
+    let tap = infr_testkit::unique_path(&std::env::temp_dir(), "infr-q35-gated-rmsnorm", ".txt");
     let _ = std::fs::remove_file(&tap);
     let mut ec = EngineConfig::default();
     ec.debug.cpu_op_hash = Some(tap.clone());
@@ -95,6 +91,40 @@ fn qwen35_forced_tapped(
         })
         .collect();
     (out, counts)
+}
+
+/// Calls with identical arguments running at once each count only their own ops.
+#[test]
+fn concurrent_tapped_runs_each_count_only_their_own_ops() {
+    const THREADS: usize = 4;
+    const ROUNDS: usize = 8;
+    let (g, cfg) = open_synthetic("qwen35-tap-concurrent", &qwen35_gguf(false));
+    let prompt = [3u32, 1, 4, 1, 5, 9, 2, 6];
+    let labels = ["CopyStrided", "DeltaNet"];
+    let run = || qwen35_forced_tapped(&g, &cfg, None, &prompt, &labels, false).1;
+    let alone = run();
+    assert!(
+        alone.iter().all(|&n| n > 0),
+        "a lone run ran {alone:?} of {labels:?}"
+    );
+    for round in 0..ROUNDS {
+        // One barrier a round: a thread that panics leaves no later wait to hang on.
+        let start = std::sync::Barrier::new(THREADS);
+        std::thread::scope(|s| {
+            let threads: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        run()
+                    })
+                })
+                .collect();
+            for t in threads {
+                let counts = t.join().expect("a tapped run");
+                assert_eq!(counts, alone, "round {round}: {labels:?}");
+            }
+        });
+    }
 }
 
 /// A qwen35 GPU run fuses the DeltaNet silu-gated RMSNorm into one `Op::GatedRmsNorm`

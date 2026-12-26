@@ -71,11 +71,14 @@ pub fn assert_row_count_identity(
     n_gen: usize,
     ubatches: &[usize],
 ) {
-    let tap = std::env::temp_dir().join(format!(
-        "infr-row-identity-{}-{}.txt",
-        what.replace(|c: char| !c.is_ascii_alphanumeric(), "-"),
-        std::process::id()
-    ));
+    let tap = infr_testkit::unique_path(
+        &std::env::temp_dir(),
+        &format!(
+            "infr-row-identity-{}",
+            what.replace(|c: char| !c.is_ascii_alphanumeric(), "-")
+        ),
+        ".txt",
+    );
     let runs: Vec<(usize, Run)> = ubatches
         .iter()
         .map(|&u| (u, run(load, base, prompt, n_gen, u, &tap)))

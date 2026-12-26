@@ -24,7 +24,8 @@ use std::time::{Duration, Instant};
 /// A compiled compute pipeline together with the name of the kernel it was made from.
 ///
 /// The dispatch sites take this, never a bare `ComputePipelineState`, so a kernel cannot be
-/// encoded without its name reaching [`MetalBackend::dispatched_kernel_names`]
+/// encoded without its name reaching
+/// [`MetalBackend::dispatched_kernel_names`](crate::MetalBackend::dispatched_kernel_names)
 /// (`crate::MetalBackend`). Dereferences to the pipeline for the cap reads.
 #[derive(Clone)]
 pub struct Pso {

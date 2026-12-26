@@ -4,7 +4,7 @@ use super::reply::ReplyStream;
 use super::*;
 
 /// A persistent Metal seam session — the Apple-GPU twin of [`DenseVulkanSession`]: owns the
-/// backend and the conversation [`SlotPool`], so every later
+/// backend and the conversation `SlotPool`, so every later
 /// [`SeamModel::generate_metal_session`] call prefills only the suffix that differs from its
 /// slot's previous turn, and concurrent conversations (serve) each keep their own KV slot off
 /// the one shared weight upload. Slot switches re-record the decode replay tape (its fingerprint
@@ -124,8 +124,8 @@ impl SeamModel {
     }
 
     /// Token-level bench on the **Metal** backend through the agnostic seam (the Apple-GPU twin of
-    /// [`bench`](Self::bench)): prefill `n_prompt` tokens of `workload`, decode `n_gen` as it
-    /// says, return the timing.
+    /// [`bench_cpu`](Self::bench_cpu)): prefill `n_prompt` tokens of `workload`, decode `n_gen` as
+    /// it says, return the timing.
     /// Lets `infr bench` (with `INFR_METAL=1`) measure pp/tg directly comparable to `llama-bench`
     /// on the Metal build.
     /// Runs through a persistent [`DenseMetalSession`] so backend, uploaded weights, compiled

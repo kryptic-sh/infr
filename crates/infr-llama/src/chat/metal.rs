@@ -11,8 +11,9 @@ use anyhow::Result;
 use infr_core::backend::Backend;
 
 /// Metal seam backend for dense/MoE with a persistent session — the Apple-GPU twin of
-/// [`DenseSeamChat`]: weights upload once, the KV cache persists across turns, and each turn
-/// prefills only the suffix that differs from the previous rendered history.
+/// [`DenseSeamChat`](crate::chat::DenseSeamChat): weights upload once, the KV cache persists
+/// across turns, and each turn prefills only the suffix that differs from the previous rendered
+/// history.
 #[cfg(target_os = "macos")]
 pub struct MetalSeamChat {
     model: SeamModel,

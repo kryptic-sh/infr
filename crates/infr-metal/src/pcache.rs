@@ -486,8 +486,9 @@ fn seed_archive(
 /// metal-rs 0.33 is deprecated and its untested bindings are exactly this kind of trap. The other
 /// descriptor-taking wrapper, `new_compute_pipeline_state_with_reflection`, sends the right
 /// message but then `retain`s and wraps the reflection out-param unconditionally — with
-/// [`MTLPipelineOption::None`] that pointer is nil, and `foreign_types` wraps pointers in a
-/// `NonNull`. So: the raw call, `options = None`, `reflection = NULL`.
+/// [`MTLPipelineOption::None`](metal::MTLPipelineOption::None) that pointer is nil, and
+/// `foreign_types` wraps pointers in a `NonNull`. So: the raw call, `options = None`,
+/// `reflection = NULL`.
 ///
 /// **`FailOnBinaryArchiveMiss` is deliberately not among the options** — a miss must recompile.
 fn pipeline_from_descriptor(

@@ -10,31 +10,35 @@ use diffusion_visual::DiffusionVisual;
 /// same one `infr serve` emits OpenAI deltas from), dimming the reasoning so it's visually
 /// distinct from the answer. Because run and serve consume one splitter, every thinking model is
 /// exposed identically on both surfaces — a new reasoning format lands in `infr-chat` once. On a
-/// non-TTY the raw model text passes through untouched (markers preserved for piped output).
-struct ThinkRender {
+/// non-TTY the model's text passes through to `piped` (textual markers kept; the control-token
+/// marker characters of [`infr_chat::Marker`] left out).
+struct ThinkRender<W = std::io::Stdout> {
     split: infr_chat::ChatStream,
     in_think: bool,
     tty: bool,
+    piped: W,
 }
 impl ThinkRender {
     /// `thinking` is whether thinking is on for the turn, as its prompt was rendered
-    /// ([`infr_chat::thinking_enabled`]).
-    fn new(thinking: bool) -> Self {
+    /// ([`infr_chat::thinking_enabled`]); `format` is how the model writes its calls.
+    fn new(thinking: bool, format: infr_chat::OutputFormat) -> Self {
         use std::io::IsTerminal;
         Self {
-            split: infr_chat::ChatStream::new(None, thinking),
+            split: infr_chat::ChatStream::new(None, thinking, format),
             in_think: false,
             tty: std::io::stdout().is_terminal(),
+            piped: std::io::stdout(),
         }
     }
+}
+impl<W: std::io::Write> ThinkRender<W> {
     fn feed(&mut self, delta: &str) {
         use std::io::Write;
         if !self.tty {
-            // print-ok: program OUTPUT — the token-streaming path, which writes stdout raw and
-            // takes no lock (see `infr_plat::signal::install_handlers`); `tracing` allocates and
-            // locks.
-            print!("{delta}");
-            let _ = std::io::stdout().flush();
+            // Program output, as `print!` writes it, a failure included.
+            write!(self.piped, "{}", infr_chat::strip_markers(delta))
+                .expect("failed printing to stdout");
+            let _ = self.piped.flush();
             return;
         }
         let in_think = &mut self.in_think;
@@ -224,7 +228,11 @@ pub fn cmd_run(
     // first turn's reported prefill rate measures prefill, not one-time pipeline builds — a cold
     // diffusion-gemma prefill measured 26 t/s vs 1424 t/s warm, all compile.
     model.warmup()?;
-    let mut chat = infr_llama::chat::Chat::new(model, infr_chat::thinking_enabled(&cfg));
+    let mut chat = infr_llama::chat::Chat::new(
+        model,
+        infr_chat::thinking_enabled(&cfg),
+        infr_llama::chat::output_format_of(&gguf, tok.as_deref(), &cfg)?,
+    );
     // Live denoise canvas view (diffusion-gemma only — see `DiffusionVisual`'s doc); `None` when
     // unset/not-DG/not-a-tty leaves `run_chat_turn` on the exact pre-existing `chat.turn` path.
     let mut visual = if is_dg {
@@ -376,7 +384,7 @@ fn run_chat_turn(
     // minutes, and a change landing inside that window would otherwise go unmentioned until the
     // next turn — or, for a one-shot `infr run`, never.
     watch.check()?;
-    let mut render = ThinkRender::new(thinking);
+    let mut render = ThinkRender::new(thinking, chat.output_format());
     let stats = match visual {
         Some(v) => {
             // Both closures below only need transient access (never concurrently — generation is

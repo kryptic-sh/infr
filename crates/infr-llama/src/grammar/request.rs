@@ -3,9 +3,10 @@
 
 use super::{Constraint, ConstraintEnv, GrammarRejected, caps, shape};
 use anyhow::{Result, anyhow};
-use infr_chat::ToolChoice;
+use infr_chat::{Marker, MarkerIds, OutputFormat, ToolChoice};
 use llguidance::api::TopLevelGrammar;
 use serde_json::Value;
+use std::fmt::Write;
 use tokenizers::Tokenizer;
 
 /// `e` blamed on the request's `tools` when it is a [`GrammarRejected`]; any other error as is.
@@ -23,10 +24,20 @@ fn blame_tools(e: anyhow::Error) -> anyhow::Error {
 #[derive(Default)]
 pub struct ToolConstrainer {
     env: std::sync::OnceLock<std::result::Result<ConstraintEnv, String>>,
+    format: OutputFormat,
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl ToolConstrainer {
+    /// A constrainer for a model that writes its calls in `format`; the default is for
+    /// [`OutputFormat::Tagged`].
+    pub fn for_format(format: OutputFormat) -> Self {
+        Self {
+            format,
+            ..Self::default()
+        }
+    }
+
     /// The forced tool-call constraint for one request, or `None` for `"auto"`/`"none"`/absent
     /// `tool_choice` — and when `tools` is absent, without reading `tool_choice` at all.
     /// `tokenizer`, `vocab` and `eos_ids` must be the same on every call: they only shape the
@@ -39,8 +50,15 @@ impl ToolConstrainer {
         tools: Option<&Value>,
         tool_choice: Option<&ToolChoice>,
     ) -> Result<Option<Constraint>> {
-        let Some(grammar) = forced_tool_grammar(tools, tool_choice)? else {
+        let Some(tools) = forced_tools(tools, tool_choice) else {
             return Ok(None);
+        };
+        let grammar = match self.format {
+            OutputFormat::Tagged => forced_tool_call_grammar(&tools)?,
+            OutputFormat::Mistral { call_id } => {
+                let calls = MistralCalls::new(&tools, tokenizer, call_id)?;
+                TopLevelGrammar::from_lark(format!("start: call\n{}", calls.rules))
+            }
         };
         self.env(tokenizer, vocab, eos_ids)?
             .constraint(grammar)
@@ -49,12 +67,12 @@ impl ToolConstrainer {
     }
 
     /// The constraint for a `response_format` reply: a JSON value matching `schema`, or — when
-    /// `tools` are offered and callable — one or more Hermes `<tool_call>` blocks instead, each
-    /// body constrained like a forced call's. The JSON is the whole reply, so the prompt must be
-    /// rendered with thinking off. Shares the forced calls' environment, under the same
-    /// once-per-model contract for `tokenizer`, `vocab` and `eos_ids`. A schema llguidance
-    /// cannot compile fails with [`GrammarRejected`], blaming the tools when one of their schemas
-    /// is the one at fault.
+    /// `tools` are offered and callable — one or more calls instead, in the model's format (Hermes
+    /// `<tool_call>` blocks, or Mistral's marked calls), each constrained like a forced call's. The
+    /// JSON is the whole reply, so the prompt must be rendered with thinking off. Shares the forced
+    /// calls' environment, under the same once-per-model contract for `tokenizer`, `vocab` and
+    /// `eos_ids`. A schema llguidance cannot compile fails with [`GrammarRejected`], blaming the
+    /// tools when one of their schemas is the one at fault.
     pub fn response_constraint(
         &self,
         tokenizer: &Tokenizer,
@@ -70,17 +88,33 @@ impl ToolConstrainer {
         let Some(tools) = tools else {
             return env.constraint(TopLevelGrammar::from_json_schema(reply));
         };
-        let call = call_schema(tools)?;
-        let grammar = response_format_grammar(
-            &reply,
-            &call,
-            &env.marker("<tool_call>"),
-            &env.marker("</tool_call>"),
-        )?;
+        // With the combined grammar, the calls alone as it has them.
+        let (grammar, calls_alone) = match self.format {
+            OutputFormat::Tagged => {
+                let call = call_schema(tools)?;
+                let grammar = response_format_grammar(
+                    &reply,
+                    &call,
+                    &env.marker("<tool_call>"),
+                    &env.marker("</tool_call>"),
+                )?;
+                (grammar, TopLevelGrammar::from_json_schema(call))
+            }
+            OutputFormat::Mistral { call_id } => {
+                let MistralCalls { open, rules } = MistralCalls::new(tools, tokenizer, call_id)?;
+                // Each call opens with its marker's token, the first included.
+                let grammar = TopLevelGrammar::from_lark(format!(
+                    "start: reply | calls\nreply: %json {reply}\ncalls: ({open} call)+\n{rules}",
+                    reply = serde_json::to_string(&reply)?,
+                ));
+                let alone = format!("start: {open} call\n{rules}");
+                (grammar, TopLevelGrammar::from_lark(alone))
+            }
+        };
         env.constraint(grammar).map_err(|e| {
-            // The combined grammar does not say which half failed: the call schema compiled on
-            // its own does, and it is only compiled again on this failure path.
-            match env.constraint(TopLevelGrammar::from_json_schema(call)) {
+            // The combined grammar does not say which half failed: the calls compiled on their
+            // own do, and they are only compiled again on this failure path.
+            match env.constraint(calls_alone) {
                 Err(tools_err) => blame_tools(tools_err),
                 Ok(_) => e,
             }
@@ -109,37 +143,116 @@ pub fn forces_tool_call(tools: Option<&Value>, tool_choice: Option<&ToolChoice>)
         )
 }
 
-/// The grammar a `tool_choice` forces over `tools`: [`ToolChoice::Required`] (any tool) or
-/// [`ToolChoice::Function`] (that one), `None` for [`ToolChoice::Auto`]/[`ToolChoice::None`]/absent.
-fn forced_tool_grammar(
-    tools: Option<&Value>,
-    tool_choice: Option<&ToolChoice>,
-) -> Result<Option<TopLevelGrammar>> {
-    let Some(tools) = tools.filter(|_| forces_tool_call(tools, tool_choice)) else {
-        return Ok(None);
+/// The `tools` a `tool_choice` forces a call to: all of them ([`ToolChoice::Required`]) or the
+/// named one ([`ToolChoice::Function`]); `None` for [`ToolChoice::Auto`]/[`ToolChoice::None`]/absent.
+fn forced_tools(tools: Option<&Value>, tool_choice: Option<&ToolChoice>) -> Option<Value> {
+    let tools = tools.filter(|_| forces_tool_call(tools, tool_choice))?;
+    let Some(ToolChoice::Function(name)) = tool_choice else {
+        return Some(tools.clone());
     };
-    let only = match tool_choice {
-        Some(ToolChoice::Function(name)) => Some(name.as_str()),
-        _ => None,
+    let arr = tools.as_array().cloned().unwrap_or_default();
+    Some(Value::Array(
+        arr.into_iter()
+            .filter(|t| {
+                t.get("function")
+                    .and_then(|f| f.get("name"))
+                    .and_then(Value::as_str)
+                    == Some(name.as_str())
+            })
+            .collect(),
+    ))
+}
+
+/// Mistral's calls as lark: the rule `call`, what follows a `[TOOL_CALLS]` token (`open`): a tool's
+/// name, its `[CALL_ID]` when the template writes one, `[ARGS]` and the arguments. The markers are
+/// control tokens, which no byte literal matches, so they are named by id.
+struct MistralCalls {
+    open: String,
+    rules: String,
+}
+
+impl MistralCalls {
+    fn new(tools: &Value, tokenizer: &Tokenizer, call_id: bool) -> Result<Self> {
+        // The same refusals and size bounds as every other call grammar, over all the tools.
+        call_schema(tools)?;
+        let ids = MarkerIds::of(tokenizer);
+        let token = |marker: Marker| {
+            ids.as_ref()
+                .and_then(|ids| ids.id(marker))
+                .map(|id| format!("<[{id}]>"))
+                .ok_or_else(|| anyhow!("the vocabulary has no {} token", marker.token_text()))
+        };
+        let args = token(Marker::Args)?;
+        let id = if call_id {
+            format!("{} CALL_ID ", token(Marker::CallId)?)
+        } else {
+            String::new()
+        };
+        let mut names = Vec::new();
+        let mut rules = String::new();
+        for (i, tool) in tools.as_array().into_iter().flatten().enumerate() {
+            // `call_schema` has checked that both are there.
+            let name = tool["function"]["name"].as_str().unwrap_or_default();
+            // What the reply's reader cannot give back: a name is never empty, and a marker
+            // character never reaches it from the reply's text.
+            if name.is_empty() || infr_chat::strip_markers(name) != name {
+                return Err(GrammarRejected::tools(
+                    "a tool's `function.name` is empty or holds a reserved noncharacter",
+                ));
+            }
+            let mut params = object_schema(tool["function"].get("parameters"))?;
+            shape::drop_dialect(&mut params);
+            let params = with_json_options(&params);
+            shape::check_shape(&params).map_err(|r| GrammarRejected::tools(r.message))?;
+            names.push(format!("call{i}"));
+            // Writing into a `String` cannot fail.
+            let _ = writeln!(
+                rules,
+                "call{i}: {name} {id}{args} %json {params}",
+                name = serde_json::to_string(name)?,
+                params = serde_json::to_string(&params)?,
+            );
+        }
+        if names.is_empty() {
+            return Err(GrammarRejected::tools("`tools` has no tool to call"));
+        }
+        let _ = writeln!(rules, "call: {}", names.join(" | "));
+        if call_id {
+            rules.push_str("CALL_ID: /[a-zA-Z0-9]{9}/\n");
+        }
+        Ok(Self {
+            open: token(Marker::ToolCalls)?,
+            rules,
+        })
+    }
+}
+
+/// `parameters` as a schema of an object, which a marked call's arguments are: a schema that
+/// names no type is given one, and one that rules objects out is refused. Absent or empty
+/// parameters are any object, as llama.cpp's `common_chat_tool_parameters` has it. Giving an
+/// untyped schema the type goes further than llama.cpp, which passes it on as it is, and narrows
+/// what the client declared.
+fn object_schema(parameters: Option<&Value>) -> Result<Value> {
+    let mut schema = match parameters {
+        None | Some(Value::Null | Value::Bool(true)) => serde_json::json!({}),
+        Some(schema) => schema.clone(),
     };
-    let filtered;
-    let tools = if let Some(name) = only {
-        let arr = tools.as_array().cloned().unwrap_or_default();
-        filtered = Value::Array(
-            arr.into_iter()
-                .filter(|t| {
-                    t.get("function")
-                        .and_then(|f| f.get("name"))
-                        .and_then(Value::as_str)
-                        == Some(name)
-                })
-                .collect(),
-        );
-        &filtered
-    } else {
-        tools
+    let allowed = match schema.as_object_mut() {
+        Some(obj) => match obj.get("type") {
+            None => true,
+            Some(Value::String(t)) => t == "object",
+            Some(Value::Array(types)) => types.iter().any(|t| t == "object"),
+            Some(_) => false,
+        },
+        None => false,
     };
-    forced_tool_call_grammar(tools).map(Some)
+    if !allowed {
+        return Err(GrammarRejected::tools(
+            "a tool's `parameters` admit no object, which a call's arguments are",
+        ));
+    }
+    schema["type"] = "object".into();
+    Ok(schema)
 }
 
 /// Build a JSON-schema grammar constraining the tool-call BODY — a single JSON object
@@ -257,3 +370,7 @@ fn response_format_grammar(
     );
     Ok(TopLevelGrammar::from_lark(lark))
 }
+
+#[cfg(test)]
+#[path = "mistral_tests.rs"]
+mod mistral_tests;

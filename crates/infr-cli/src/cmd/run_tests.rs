@@ -90,3 +90,33 @@ fn a_reply_the_context_cut_is_said_once() {
     assert!(cut.contains("--ctx"), "{cut}");
     assert_eq!(said(false), "");
 }
+
+/// Piped output carries the model's text without the control-token marker characters.
+#[test]
+fn piped_output_holds_no_marker_character() {
+    let mut render = ThinkRender {
+        split: infr_chat::ChatStream::new(None, true, infr_chat::OutputFormat::Tagged),
+        in_think: false,
+        tty: false,
+        piped: Vec::new(),
+    };
+    render.feed("\u{FDD3}why\u{FDD4}<think>kept</think>");
+    render.feed("\u{FDD0}f\u{FDD1}{}");
+    assert_eq!(render.piped, b"why<think>kept</think>f{}");
+}
+
+/// The display splits reasoning from the answer by the model's format, markers included.
+#[test]
+fn marked_reasoning_is_displayed_as_reasoning() {
+    let format = infr_chat::OutputFormat::Mistral { call_id: false };
+    let mut render = ThinkRender::new(true, format);
+    let (mut reasoning, mut content) = (String::new(), String::new());
+    let mut on_delta = |d| match d {
+        infr_chat::Delta::Reasoning(t) => reasoning.push_str(&t),
+        infr_chat::Delta::Content(t) => content.push_str(&t),
+        _ => {}
+    };
+    render.split.push("\u{FDD3}why\u{FDD4}Paris", &mut on_delta);
+    render.split.finish(&mut on_delta);
+    assert_eq!((reasoning.as_str(), content.as_str()), ("why", "Paris"));
+}

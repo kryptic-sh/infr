@@ -1047,6 +1047,7 @@ pub fn render_template_at(
     now: Option<SystemTime>,
 ) -> Result<String, RenderError> {
     map_developer_role(template, &mut msgs);
+    crate::reasoning::replay_thinking_blocks(template, &mut msgs);
     let job = RenderJob {
         template,
         msgs,

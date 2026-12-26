@@ -322,6 +322,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Check whether gemma-4-E2B's chat template calls `strftime_now`](chat-template-clock.md)
 - [Chat templates: gaps against Python that could be closed](chat-template-python-gaps.md)
 - [DeepSeek: chat-template end tokens and two tokenizer names, unchecked](deepseek-tokenizer-checks.md)
+- [Run the Mistral tool-call round trip on a real model](mistral-tool-call-real-model.md)
 - [Sampling and constrained decoding: what a first full read found](sampling-constrained-read.md)
 - [`%Z` in `strftime_now` was never run on a non-English Windows](strftime-zone-name-windows.md)
 - [Pre-tokenizers infr does not have](tokenizer-llama-cpp-differences.md)

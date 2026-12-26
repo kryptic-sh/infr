@@ -27,6 +27,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   streamed as it reads. A `ByteLevel` decoder may only be followed by `Fuse`;
   `ByteFallback` may only follow a `Replace` of `▁` by a space, and may only be
   followed by `Fuse` and then a `Strip` of one leading space.
+- **`infr_chat::ChatStream::new` takes the model's `infr_chat::OutputFormat`**
+  as a third argument, which says how the reply's calls and reasoning are
+  marked. `Tagged` where there is no template.
+- **`infr_llama::chat::Chat::new` takes the model's `infr_chat::OutputFormat`**
+  as a third argument, so that the chat keeps a reply's reasoning out of its
+  history. `output_format_of` reads it from the model's file; `Tagged` where
+  there is no template.
 - **`Op::RmsNormAdd` gained `scale: f32`** (`dst = (dst + rmsnorm(x) *
   weight) * scale`); `scale == 1.0` leaves the arithmetic unchanged.
 - **`Op::MoeSharedExpertAdd::gate` is now `Option<TensorId>`**: `Some` is
@@ -96,6 +103,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   llama.cpp's logits and with infr's own `deepseek2` path. It has not been run
   from a real file, and GPU runs of one may overflow on large expert
   activations.
+- **Mistral's tool-call and reasoning format** (`[TOOL_CALLS]name[ARGS]{json}`,
+  `[CALL_ID]`, `[THINK]…[/THINK]`) is read by `infr serve` and `infr run` for a
+  model whose template writes it: streamed calls, parallel ones included,
+  reasoning split from content, forced and `required` tool choice,
+  `response_format` with tools, and `reasoning_content` replayed as `thinking`
+  blocks where the template takes them. These markers are control tokens, which
+  a reply left out, so a call reached the client as its name and arguments in
+  `content`. New `infr_chat::{OutputFormat, Marker, MarkerIds, strip_markers}`,
+  `output_format_of` and `ToolConstrainer::for_format`. For a vocabulary with
+  `[TOOL_CALLS]` and `[ARGS]`, the pieces of `ChatModel::generate` and
+  `Chat::turn` hold the markers as the noncharacters of `infr_chat::Marker`.
+  Those code points, U+FDD0 to U+FDD4, written as text are removed from every
+  model's reply and from `stop` strings.
 - **Model-family graph and kernel fusions**: DiffusionGemma's router input
   pre-scales `ffn_gate_inp.scale` by `1/sqrt(ne)` at load so `RmsNorm ->
   Scale -> MulVec` collapses to one `Op::RmsNorm` (two dispatches saved per

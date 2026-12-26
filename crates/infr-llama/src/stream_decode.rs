@@ -2,7 +2,11 @@
 //!
 //! A token that stands for bytes is decoded here, one UTF-8 sequence at a time, so what waits for
 //! more bytes is the incomplete character alone, wherever the tokens' boundaries fall. Any other
-//! token is read by the tokenizer's decoder next to the token before it, never the whole reply.
+//! token is read by the tokenizer's decoder next to the token before it, never the whole reply. A
+//! marker token ([`infr_chat::Marker`]) is its noncharacter, which nothing else may put in the
+//! text.
+use infr_chat::{Marker, MarkerIds};
+use std::borrow::Cow;
 use tokenizers::{DecoderWrapper, Tokenizer};
 
 /// Where a streaming decode stands. Its size does not grow with the reply.
@@ -24,6 +28,8 @@ pub struct StreamOffsets {
 pub enum Piece {
     /// A special token or an id that names no token: it never reaches the decoder.
     Skipped,
+    /// A control token an output parser reads, kept though it is special.
+    Marker(Marker),
     /// Bytes of a byte-level vocabulary.
     ByteLevel(Vec<u8>),
     /// A SentencePiece byte-fallback token.
@@ -65,6 +71,10 @@ impl StreamDecode for Tokenizer {
     }
 
     fn piece(&self, id: u32, route: Route) -> Piece {
+        // Before the skip rule: a marker is a special token.
+        if let Some(marker) = MarkerIds::of(self).and_then(|markers| markers.get(id)) {
+            return Piece::Marker(marker);
+        }
         let Some(token) = decoded_token(self, id) else {
             return Piece::Skipped;
         };
@@ -263,8 +273,15 @@ pub fn tail_flush(req: Option<&crate::sampling::RequestCtx>) -> bool {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn decode_next(tokenizer: &impl StreamDecode, at: &mut StreamOffsets, id: u32, out: &mut String) {
     let route = *at.route.get_or_insert_with(|| tokenizer.route());
+    let from = out.len();
     match tokenizer.piece(id, route) {
         Piece::Skipped => return,
+        // Not left context: it says nothing about the text around it.
+        Piece::Marker(marker) => {
+            give_up(at, out);
+            out.push(marker.as_char());
+            return;
+        }
         Piece::ByteLevel(bytes) => {
             at.per_byte = false;
             push_bytes(at, &bytes, out);
@@ -282,6 +299,12 @@ fn decode_next(tokenizer: &impl StreamDecode, at: &mut StreamOffsets, id: u32, o
             give_up(at, out);
             push_text(tokenizer, at.last, id, out);
         }
+    }
+    // Only a marker's own token may put its character in the stream. Stripped from the assembled
+    // text, since byte tokens can spell one and never reach the decoder.
+    if let Cow::Owned(kept) = infr_chat::strip_markers(&out[from..]) {
+        out.truncate(from);
+        out.push_str(&kept);
     }
     at.last = Some(id);
 }
@@ -608,6 +631,18 @@ mod stream_tests {
             assert_eq!(got, tok.decode(&ids, true).unwrap(), "{ids:?}");
             assert!(got.ends_with('\u{4E16}'), "{got:?}");
         }
+    }
+
+    /// A marker says nothing about the text around it: the token after it reads after the text
+    /// before it, so a decoder that strips a reply's first space keeps this one.
+    #[test]
+    fn a_marker_is_not_left_context() {
+        let mut spm = spm_sidecar();
+        let markers = ["[TOOL_CALLS]", "[ARGS]"];
+        spm.add_special_tokens(&markers.map(|t| tokenizers::AddedToken::from(t, true)));
+        let args = spm.token_to_id("[ARGS]").unwrap();
+        let got = stream_and_finish(&spm, &[3, args, 4], false).concat();
+        assert_eq!(got, "Hello\u{FDD1} world");
     }
 
     /// A text token ends the character before it, which is replaced where it stands.

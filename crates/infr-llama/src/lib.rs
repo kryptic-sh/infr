@@ -18,6 +18,8 @@ pub use seam::model::{BENCH_TEXT_BUILTIN, BenchPlacement, BenchWorkload, SeamMod
 pub mod diffusion;
 mod eog;
 mod gguf_meta;
+#[cfg(test)]
+mod marker_tests;
 mod per_layer_embd;
 mod stream_decode;
 #[cfg(test)]

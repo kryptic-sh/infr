@@ -12,8 +12,10 @@
 //!   tool calls across every supported dialect (Hermes JSON, XML parameters, Gemma pipe-marker,
 //!   and Llama-3 bare JSON).
 
+mod format;
 mod generation;
 mod logprob;
+mod markers;
 mod pyformat;
 mod pystr;
 mod pyvalue;
@@ -25,7 +27,9 @@ mod tool_schemas;
 mod tools;
 pub mod worker;
 
+pub use format::OutputFormat;
 pub use logprob::{TokenLogprob, TokenLogprobAlt};
+pub use markers::{Marker, MarkerIds, strip_markers};
 pub use reasoning::{split_channels, split_reasoning, split_think};
 pub use stream::{ChatStream, Delta, prompt_prefills_think};
 pub use template::{

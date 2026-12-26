@@ -1,5 +1,8 @@
 //! Splitting a reply into reasoning and answer: the channel markers, and `<think>`.
 
+use serde_json::{Value, json};
+
+use crate::markers::Marker;
 use crate::stream::think_gate::{LeadingThink, leading_think};
 
 /// The marker that begins the final-answer channel.
@@ -110,3 +113,38 @@ pub fn split_think(text: &str, thinking: bool) -> (String, String) {
     }
     (reasoning.trim().to_owned(), content.trim().to_owned())
 }
+
+/// For a template that takes reasoning as `thinking` content blocks between `[THINK]` markers,
+/// move each assistant message's `reasoning_content` into such a block, ahead of its text.
+pub fn replay_thinking_blocks(template: &str, messages: &mut [Value]) {
+    if !(template.contains(Marker::Think.token_text()) && template.contains("'thinking'")) {
+        return;
+    }
+    for message in messages {
+        let Some(obj) = message.as_object_mut() else {
+            continue;
+        };
+        if obj.get("role").and_then(Value::as_str) != Some("assistant") {
+            continue;
+        }
+        let Some(Value::String(reasoning)) = obj.remove("reasoning_content") else {
+            continue;
+        };
+        if reasoning.is_empty() {
+            continue;
+        }
+        let mut blocks = vec![json!({"type": "thinking", "thinking": reasoning})];
+        match obj.remove("content") {
+            Some(Value::String(text)) if !text.is_empty() => {
+                blocks.push(json!({"type": "text", "text": text}));
+            }
+            Some(Value::Array(parts)) => blocks.extend(parts),
+            _ => {}
+        }
+        obj.insert("content".into(), Value::Array(blocks));
+    }
+}
+
+#[cfg(test)]
+#[path = "reasoning_tests.rs"]
+mod tests;

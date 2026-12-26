@@ -132,6 +132,11 @@ impl ToolSchemas {
         self.tools.contains_key(name)
     }
 
+    /// Does a declared tool's name start with `prefix`?
+    pub fn declares_prefix(&self, prefix: &str) -> bool {
+        self.tools.keys().any(|name| name.starts_with(prefix))
+    }
+
     /// Does `tool` declare any parameters?
     pub fn has_params(&self, tool: &str) -> bool {
         self.tools.get(tool).is_some_and(|p| !p.is_empty())

@@ -308,6 +308,7 @@ fn route_reply(calls_allowed: bool, pieces: &[&str]) -> (Vec<infr_chat::Delta>, 
     let mut out = Vec::new();
     let mut reply = ConstrainedReply::new(
         calls_allowed.then(|| infr_chat::ToolSchemas::from_tools(&weather_tools())),
+        infr_chat::OutputFormat::Tagged,
     );
     for p in pieces {
         reply.push(p, &mut |d| out.push(d));
@@ -380,6 +381,11 @@ fn chat_only_gguf() -> infr_testkit::gguf::TempGguf {
 
 /// [`chat_only_gguf`] with the chat template `template`.
 fn chat_only_gguf_with(template: &str) -> infr_testkit::gguf::TempGguf {
+    chat_gguf_with_tokens(template, &[])
+}
+
+/// [`chat_only_gguf_with`] with `extra` CONTROL tokens in the vocabulary too.
+fn chat_gguf_with_tokens(template: &str, extra: &[&str]) -> infr_testkit::gguf::TempGguf {
     use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
     // The byte-level alphabet: one token per byte, as GPT-2's BPE spells bytes.
     let mut bytes: Vec<String> = (0u8..=255)
@@ -405,6 +411,10 @@ fn chat_only_gguf_with(template: &str) -> infr_testkit::gguf::TempGguf {
     ] {
         tokens.push(t.to_string());
         types.push(ty);
+    }
+    for t in extra {
+        tokens.push((*t).to_string());
+        types.push(3);
     }
     let eos = tokens.iter().position(|t| t == "<|im_end|>").expect("eos") as u32;
     let model = SyntheticModel {
@@ -2045,3 +2055,6 @@ fn model_id_of_handles_gguf_hf_snapshots_and_local_dirs() {
         expected_cwd_name
     );
 }
+
+#[path = "mistral_tests.rs"]
+mod mistral;

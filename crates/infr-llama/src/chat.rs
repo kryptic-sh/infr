@@ -26,7 +26,7 @@ pub use cpu::CpuDenseChat;
 pub use diffusion::DiffusionGemmaChat;
 #[cfg(target_os = "macos")]
 pub use metal::{MetalSeamChat, SpecMetalChat};
-pub use renderer::OaiRenderer;
+pub use renderer::{OaiRenderer, output_format_of};
 pub use vulkan::DenseSeamChat;
 
 // Chat-template rendering (`render_chat_jinja`, `render_chat_user`) lives in the shared `infr-chat`
@@ -88,6 +88,10 @@ pub trait ChatModel {
     }
 
     /// Generate a completion for the already-rendered `prompt`, streaming decoded text to `on_piece`.
+    ///
+    /// For a vocabulary with `[TOOL_CALLS]` and `[ARGS]`, those and the other control tokens of
+    /// [`infr_chat::Marker`] arrive as their noncharacters: read the pieces through an
+    /// [`infr_chat::ChatStream`] given the model's format, or [`infr_chat::strip_markers`] them.
     ///
     /// `req` is the in-flight SEQUENCE's own state (`infr serve`): its sampling overrides, its
     /// stop-sequence abort latch, and its turn on the GPU baton. `None` — `infr run`, `bench`, every
@@ -260,8 +264,8 @@ pub(crate) fn cfg_ctx(cfg: &crate::EngineConfig, n_ctx_train: usize) -> Option<u
 /// `<think>` after the answer started stays in history. Unterminated reasoning (truncated turn) →
 /// empty.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-fn strip_think(reply: &str, thinking: bool) -> String {
-    let mut stream = infr_chat::ChatStream::new(None, thinking);
+fn strip_think(reply: &str, thinking: bool, format: infr_chat::OutputFormat) -> String {
+    let mut stream = infr_chat::ChatStream::new(None, thinking, format);
     let mut content = String::new();
     let mut on_delta = |d: infr_chat::Delta| {
         if let infr_chat::Delta::Content(text) = d {
@@ -280,6 +284,8 @@ pub struct Chat {
     model: Box<dyn ChatModel>,
     /// Thinking is on for the turns (`thinking_enabled`), as the model's prompts are rendered.
     thinking: bool,
+    /// How the model writes its calls, which says how its reasoning is marked.
+    format: infr_chat::OutputFormat,
     history: Vec<(String, String)>,
 }
 
@@ -288,18 +294,28 @@ impl Chat {
     /// Wrap a per-backend [`ChatModel`] in the shared multi-turn chat. `thinking` is whether
     /// thinking is on for its turns, the value its prompts are rendered with
     /// ([`infr_chat::thinking_enabled`] of the model's config); history keeps a reply's answer by
-    /// that rule ([`infr_chat::ChatStream`]).
-    pub fn new(model: Box<dyn ChatModel>, thinking: bool) -> Self {
+    /// that rule ([`infr_chat::ChatStream`]). `format` is how the model writes its calls
+    /// ([`output_format_of`]), [`infr_chat::OutputFormat::Tagged`] where there is no template to
+    /// say.
+    pub fn new(model: Box<dyn ChatModel>, thinking: bool, format: infr_chat::OutputFormat) -> Self {
         Self {
             model,
             thinking,
+            format,
             history: Vec::new(),
         }
+    }
+
+    /// How the model writes its calls, for the reader of [`turn`](Self::turn)'s pieces.
+    pub fn output_format(&self) -> infr_chat::OutputFormat {
+        self.format
     }
 
     /// Run one user turn: append the message, re-render the FULL history through the model's chat
     /// template, generate the reply (streamed to `on_piece`), strip the `<think>` reasoning from what
     /// we store, and keep the answer for the next turn. Returns per-turn [`GenStats`].
+    ///
+    /// `on_piece` gets the pieces of [`ChatModel::generate`], marker characters included.
     pub fn turn(
         &mut self,
         message: &str,
@@ -364,8 +380,10 @@ impl Chat {
                 return Err(e);
             }
         };
-        self.history
-            .push(("assistant".into(), strip_think(&answer, self.thinking)));
+        self.history.push((
+            "assistant".into(),
+            strip_think(&answer, self.thinking, self.format),
+        ));
         Ok(stats)
     }
 
@@ -443,6 +461,20 @@ mod tests {
         );
     }
 
+    /// Reasoning marked by control tokens is no part of the answer history keeps.
+    #[test]
+    fn marked_reasoning_stays_out_of_history() {
+        let model = ScriptModel {
+            rendered: Default::default(),
+            reply: "\u{FDD3}why\u{FDD4}Paris".into(),
+        };
+        let format = infr_chat::OutputFormat::Mistral { call_id: false };
+        let mut chat = Chat::new(Box::new(model), true, format);
+        chat.turn("capital of France?", 8, &mut |_| {}).unwrap();
+        assert_eq!(chat.output_format(), format);
+        assert_eq!(chat.history[1].1, "Paris");
+    }
+
     #[test]
     fn shared_chat_accumulates_history_and_strips_think() {
         let rendered = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -450,7 +482,7 @@ mod tests {
             rendered: rendered.clone(),
             reply: "<think>reason</think>\n\nParis".into(),
         };
-        let mut chat = Chat::new(Box::new(model), true);
+        let mut chat = Chat::new(Box::new(model), true, infr_chat::OutputFormat::Tagged);
 
         // Turn 1.
         let mut streamed = String::new();
@@ -488,7 +520,7 @@ mod tests {
                 rendered: Default::default(),
                 reply: reply.into(),
             };
-            let mut chat = Chat::new(Box::new(model), thinking);
+            let mut chat = Chat::new(Box::new(model), thinking, infr_chat::OutputFormat::Tagged);
             chat.turn("how?", 8, &mut |_| {}).unwrap();
             assert_eq!(chat.history[1].1, stored, "thinking {thinking}");
         }
@@ -536,7 +568,7 @@ mod tests {
             rendered: rendered.clone(),
             fail_next: std::cell::Cell::new(true),
         };
-        let mut chat = Chat::new(Box::new(model), true);
+        let mut chat = Chat::new(Box::new(model), true, infr_chat::OutputFormat::Tagged);
 
         // Turn 1 fails inside `generate`.
         let before = chat.history.len();
@@ -583,6 +615,8 @@ mod tests {
 
     #[test]
     fn strip_think_variants() {
+        let strip_think =
+            |reply, thinking| super::strip_think(reply, thinking, infr_chat::OutputFormat::Tagged);
         // Matches `ChatStream` (what `ThinkRender` displays): the first `<think>` block is
         // reasoning, and content is concatenated and trimmed.
         assert_eq!(strip_think("<think>a</think>b", true), "b");

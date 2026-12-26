@@ -4,6 +4,36 @@ use super::template_err;
 use crate::{Route, StreamDecode, byte_level_bytes, hex_byte_token};
 use anyhow::{Context, Result};
 
+/// How the model at `path` writes its tool calls, for a caller with no [`OaiRenderer`]. The
+/// vocabulary (the `tokenizer.json` at `tokenizer_path`, or the GGUF's) is only loaded when the
+/// template is one that writes Mistral's calls.
+///
+/// # Errors
+///
+/// The GGUF, the template file or the tokenizer cannot be read.
+pub fn output_format_of(
+    path: &std::path::Path,
+    tokenizer_path: Option<&std::path::Path>,
+    ecfg: &crate::EngineConfig,
+) -> Result<infr_chat::OutputFormat> {
+    use infr_core::WeightSource;
+    let file = ecfg
+        .chat
+        .template_file
+        .as_deref()
+        .map(infr_chat::load_template_file)
+        .transpose()?;
+    let gguf = infr_gguf::Gguf::open(path).context("open gguf")?;
+    let template = file
+        .as_deref()
+        .or_else(|| gguf.metadata().str("tokenizer.chat_template"));
+    if !template.is_some_and(infr_chat::OutputFormat::template_is_mistral) {
+        return Ok(infr_chat::OutputFormat::Tagged);
+    }
+    let tokenizer = crate::tokenizer::load_tokenizer(&gguf, tokenizer_path)?;
+    Ok(infr_chat::OutputFormat::detect(template, &tokenizer))
+}
+
 /// Standalone OpenAI-shaped prompt renderer over a GGUF's own chat template — tool specs and prior
 /// tool calls/results included (`infr_chat::render_chat_oai`). Model-independent: the serve-side
 /// render for seam-backed [`ChatModel`](super::ChatModel)s, so serve never needs a loaded model
@@ -26,6 +56,8 @@ pub struct OaiRenderer {
     /// `tokenizer.ggml.add_bos_token` (or `tokenizer.ggml.model == "llama"` when absent) at open
     /// time so mistyped metadata fails on open instead of silently defaulting.
     add_bos: bool,
+    /// How the model writes its tool calls, told at open time from the template and vocabulary.
+    format: infr_chat::OutputFormat,
     /// Forced tool-call and `response_format` constraints, sharing one tokenizer environment
     /// across requests.
     tools: crate::grammar::ToolConstrainer,
@@ -95,6 +127,13 @@ impl OaiRenderer {
             }
         };
         let route = tokenizer.route();
+        let format = {
+            use infr_core::WeightSource;
+            let template = chat_template
+                .as_deref()
+                .or_else(|| gguf.metadata().str("tokenizer.chat_template"));
+            infr_chat::OutputFormat::detect(template, &tokenizer)
+        };
         Ok(Self {
             gguf,
             tokenizer,
@@ -103,10 +142,16 @@ impl OaiRenderer {
             eos_ids,
             bos_id,
             add_bos,
-            tools: crate::grammar::ToolConstrainer::default(),
+            format,
+            tools: crate::grammar::ToolConstrainer::for_format(format),
             ecfg,
             chat_template,
         })
+    }
+
+    /// How this model writes its tool calls.
+    pub fn output_format(&self) -> infr_chat::OutputFormat {
+        self.format
     }
 
     /// The engine configuration this renderer holds (see the `ecfg` field) — the serve adapter

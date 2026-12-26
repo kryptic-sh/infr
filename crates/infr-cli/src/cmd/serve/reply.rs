@@ -60,7 +60,7 @@ pub(super) fn run_completion(
         .with_tenant(params.tenant)
         .with_tail_flush(!params.stream)
         .with_cancel(cancel.clone());
-    let mut stops = infr_server::LogprobStops::new(params.stop.clone());
+    let mut stops = infr_server::LogprobStops::new(stop_sequences(params));
     let mut send = |out: Vec<infr_server::TokenText>| {
         for run in out {
             if let Some(cb) = on_logprob.as_mut() {
@@ -75,7 +75,9 @@ pub(super) fn run_completion(
     };
     let stats = be
         .generate(&prompt, max_new, None, &req, &mut |piece: &str| {
-            send(stops.push(piece, piece_logprobs(be, &req)));
+            // A completion is raw text: no control token shows in it, a marker included.
+            let piece = infr_chat::strip_markers(piece);
+            send(stops.push(&piece, piece_logprobs(be, &req)));
             if stops.hit() {
                 req.abort();
             }
@@ -124,6 +126,43 @@ impl std::fmt::Display for ForcedCallFailed {
 impl std::error::Error for ForcedCallFailed {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.0.source()
+    }
+}
+
+/// The request's stop sequences without marker characters: no client stops on a control token.
+fn stop_sequences(params: &infr_server::GenParams) -> Vec<String> {
+    params
+        .stop
+        .iter()
+        .map(|s| infr_chat::strip_markers(s).into_owned())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// `piece` as the reply's reader and stop sequences see it: a model whose format reads no marker
+/// has none in its reply.
+fn reply_piece(format: infr_chat::OutputFormat, piece: &str) -> std::borrow::Cow<'_, str> {
+    match format {
+        infr_chat::OutputFormat::Mistral { .. } => piece.into(),
+        infr_chat::OutputFormat::Tagged => infr_chat::strip_markers(piece),
+    }
+}
+
+/// The `(name, arguments JSON)` of the call a reply forced under `format` holds, `body` being what
+/// followed [`infr_chat::OutputFormat::call_primer`]; `None` when it holds no complete call.
+fn forced_call(
+    format: infr_chat::OutputFormat,
+    body: &str,
+    declared: &infr_chat::ToolSchemas,
+) -> Option<(String, String)> {
+    match format {
+        infr_chat::OutputFormat::Tagged => forced_tool_call(body),
+        infr_chat::OutputFormat::Mistral { .. } => {
+            let reply = format!("{}{body}", format.call_opener());
+            let (_, calls) = format.parse_calls(&reply, declared);
+            let call = calls.into_iter().next()?;
+            Some((call.name, serde_json::to_string(&call.arguments).ok()?))
+        }
     }
 }
 
@@ -178,7 +217,7 @@ fn resolve_logprob(
 
 /// How one request's reply is generated, decided from the request before anything runs.
 pub(super) enum Plan {
-    /// A forced `tool_choice`: the prompt is primed with the `<tool_call>` opener and the call body
+    /// A forced `tool_choice`: the prompt is primed with the format's call opener and the call body
     /// is grammar-constrained. Wins over `response_format` — the reply is a call, not content.
     ForcedTool(infr_llama::grammar::Constraint),
     /// `response_format`: the whole reply is grammar-constrained JSON — or tool calls, when `tools`
@@ -201,21 +240,24 @@ pub(super) enum Plan {
 pub(super) struct Prepared {
     pub(super) prompt: String,
     pub(super) plan: Plan,
+    /// How the model writes its tool calls, for reading the reply.
+    call_format: infr_chat::OutputFormat,
+    /// The request's declared tools, which a forced call's name is read against.
+    declared: infr_chat::ToolSchemas,
 }
 
 /// Render the request's prompt and build the constraint it needs.
 ///
-/// A request the backend cannot constrain, or whose schema the grammar engine rejects, fails with
-/// a [`infr_server::ParamError`] — a `400` naming the field at fault — never an unconstrained
-/// reply.
+/// A request the backend cannot constrain, or whose schema the grammar engine rejects, fails with a
+/// [`infr_server::ParamError`] — a `400` naming the field at fault — never an unconstrained reply.
 ///
-/// `response_format` renders with thinking OFF: its grammar constrains the whole reply to JSON,
-/// and the reasoning markers are the model's own special tokens, which that grammar does not
-/// model. A forced `tool_choice` renders the same way, because its prompt ends in the
-/// `<tool_call>` opener: with thinking on, a template that prefills `<think>` would leave the call
-/// inside an unclosed reasoning block. Both arms therefore drop reasoning. llama.cpp's server
-/// instead lets the model reason first and constrains only what follows, through a per-template
-/// reasoning parser this crate does not have; reason-first was not taken here.
+/// `response_format` renders with thinking OFF: its grammar constrains the whole reply to JSON, and
+/// the reasoning markers are the model's own special tokens, which that grammar does not model. A
+/// forced `tool_choice` renders the same way, because its prompt ends in the format's call opener
+/// ([`infr_chat::OutputFormat::call_primer`]): with thinking on, a template that prefills `<think>`
+/// would leave the call inside an unclosed reasoning block. Both arms therefore drop reasoning.
+/// llama.cpp's server instead lets the model reason first and constrains only what follows, through
+/// a per-template reasoning parser this crate does not have; reason-first was not taken here.
 pub(super) fn prepare(
     be: &dyn GenBackend,
     messages: &[infr_chat::ChatMessage],
@@ -236,6 +278,13 @@ pub(super) fn prepare(
         }
         .into())
     };
+    let call_format = be.renderer().output_format();
+    let declared = || {
+        tools.map_or_else(
+            infr_chat::ToolSchemas::default,
+            infr_chat::ToolSchemas::from_tools,
+        )
+    };
     // Each constraint is checked for first and compiled second: a backend that cannot apply one
     // is refused before any grammar is built for it.
     if infr_llama::grammar::forces_tool_call(tools, tool_choice) {
@@ -252,8 +301,10 @@ pub(super) fn prepare(
             .render_no_think(messages, tools)
             .map_err(template_refused)?;
         return Ok(Prepared {
-            prompt: format!("{prompt}<tool_call>\n"),
+            prompt: format!("{prompt}{}", call_format.call_primer()),
             plan: Plan::ForcedTool(constraint),
+            call_format,
+            declared: declared(),
         });
     }
     let calls = tools
@@ -266,6 +317,8 @@ pub(super) fn prepare(
                 .render(messages, tools)
                 .map_err(template_refused)?,
             plan: Plan::Free { tools: calls },
+            call_format,
+            declared: Default::default(),
         });
     };
     need_constraint("response_format")?;
@@ -280,6 +333,8 @@ pub(super) fn prepare(
             .render_no_think(messages, tools)
             .map_err(template_refused)?,
         plan: Plan::Json { constraint, calls },
+        call_format,
+        declared: Default::default(),
     })
 }
 
@@ -375,7 +430,8 @@ pub(super) fn run_chat(
 /// Generate a [`Prepared`] request, shared by every serve backend: honour a FORCED tool_choice or
 /// a `response_format` with the constraint it carries, then stream the reply — through the
 /// reasoning/content/tool-call splitter, or for constrained JSON through [`ConstrainedReply`] —
-/// with stop sequences applied to the raw text.
+/// with stop sequences applied to the raw text (marker characters left out of it for a format that
+/// reads none).
 ///
 /// The request's `logit_bias`, `min_p` and penalties shape a constrained reply too: they reach the
 /// constrained decode through the same per-request sampling as a free one, and act within what the
@@ -398,7 +454,12 @@ pub(super) fn run_prepared(
     // sign that anything was wrong. One `fstat` per request, on the request thread. See
     // `infr_gguf::watch` for what this can and cannot see.
     be.weights().check()?;
-    let Prepared { prompt, plan } = prepared;
+    let Prepared {
+        prompt,
+        plan,
+        call_format,
+        declared,
+    } = prepared;
     // The request's `max_tokens`/`max_completion_tokens` wins; `sampling.max_new` is the
     // server-side default for requests that don't set one (see `GenBackend::max_new_default`).
     let max_new = params
@@ -452,7 +513,7 @@ pub(super) fn run_prepared(
                     gstats.n_gen
                 ));
             }
-            let Some((name, arguments)) = forced_tool_call(&body) else {
+            let Some((name, arguments)) = forced_call(call_format, &body, &declared) else {
                 // Cut short by the budget, a full context, a deadline or a hang-up: no call
                 // came out, and no partial text goes out in its place. Anything else is the
                 // grammar letting EOS through mid-call, which is the server's bug.
@@ -476,8 +537,8 @@ pub(super) fn run_prepared(
             mut constraint,
             calls,
         } => {
-            let mut stops = infr_server::StopMatcher::new(params.stop.clone());
-            let mut reply = ConstrainedReply::new(calls);
+            let mut stops = infr_server::StopMatcher::new(stop_sequences(params));
+            let mut reply = ConstrainedReply::new(calls, call_format);
             let stats = be
                 .generate(
                     &prompt,
@@ -485,7 +546,10 @@ pub(super) fn run_prepared(
                     Some(&mut constraint),
                     &req,
                     &mut |piece| {
-                        reply.push(&stops.push(piece), &mut *on_delta);
+                        reply.push(
+                            &stops.push(&reply_piece(call_format, piece)),
+                            &mut *on_delta,
+                        );
                         if stops.hit() {
                             req.abort();
                         }
@@ -512,6 +576,7 @@ pub(super) fn run_prepared(
             let mut stream = infr_chat::ChatStream::new(
                 tools,
                 infr_chat::thinking_enabled(be.renderer().engine_cfg()),
+                call_format,
             );
             // Stop sequences run on the RAW decoded text, BEFORE the reasoning/tool splitter — so
             // a stop string that spans two tokens still fires, and a partial stop prefix is held
@@ -519,7 +584,7 @@ pub(super) fn run_prepared(
             // THIS sequence's own `RequestCtx`, which its decode loop polls after the current
             // token. The matcher and the latch are both per-call locals, so N concurrent requests
             // each stop on their OWN stop strings and nobody else's.
-            let mut stops = infr_server::LogprobStops::new(params.stop.clone());
+            let mut stops = infr_server::LogprobStops::new(stop_sequences(params));
             let stats = {
                 let od = &mut *on_delta;
                 // Template-prefilled thinking (the PROMPT ends with the `<think>` opener): inject
@@ -536,7 +601,8 @@ pub(super) fn run_prepared(
                     };
                 let stats = be
                     .generate(&prompt, max_new, None, &req, &mut |piece: &str| {
-                        send(stops.push(piece, piece_logprobs(be, &req)), &mut *od);
+                        let piece = reply_piece(call_format, piece);
+                        send(stops.push(&piece, piece_logprobs(be, &req)), &mut *od);
                         // A stop sequence hit aborts THIS sequence's decode at its next poll,
                         // freeing the GPU slot promptly (the server's `cancel` already reaches it
                         // through `req`).
@@ -575,10 +641,6 @@ pub(super) fn unsupported_constraint(
     )
 }
 
-/// The text a model emits to open a Hermes tool call — the `response_format` grammar's call
-/// branch, and the opener the forced tool path primes.
-const TOOL_CALL_OPEN: &str = "<tool_call>";
-
 /// Routes a `response_format` reply: content as it arrives, or — when the grammar let the model
 /// call tools and it did — calls, parsed once the reply ends. The grammar admits exactly those two
 /// shapes, so the first non-blank text decides which one this is.
@@ -594,11 +656,17 @@ pub(super) struct ConstrainedReply {
     /// The declared tools the call block is parsed against (empty when the grammar has no call
     /// branch, and then never consulted).
     tools: infr_chat::ToolSchemas,
+    /// How the model writes the calls.
+    format: infr_chat::OutputFormat,
 }
 
 impl ConstrainedReply {
-    pub(super) fn new(tools: Option<infr_chat::ToolSchemas>) -> Self {
+    pub(super) fn new(
+        tools: Option<infr_chat::ToolSchemas>,
+        format: infr_chat::OutputFormat,
+    ) -> Self {
         Self {
+            format,
             calls: tools.is_none().then_some(false),
             held: String::new(),
             tools: tools.unwrap_or_default(),
@@ -618,9 +686,10 @@ impl ConstrainedReply {
             return;
         }
         let head = self.held.trim_start();
-        if head.starts_with(TOOL_CALL_OPEN) {
+        let open = self.format.call_opener();
+        if head.starts_with(open) {
             self.calls = Some(true);
-        } else if !TOOL_CALL_OPEN.starts_with(head) {
+        } else if !open.starts_with(head) {
             self.calls = Some(false);
             on_delta(infr_chat::Delta::Content(std::mem::take(&mut self.held)));
         }
@@ -633,7 +702,7 @@ impl ConstrainedReply {
             return false;
         }
         if self.calls == Some(true) {
-            let (rest, calls) = infr_chat::parse_hermes_tool_calls(&self.held, &self.tools);
+            let (rest, calls) = self.format.parse_calls(&self.held, &self.tools);
             if !calls.is_empty() {
                 if !rest.trim().is_empty() {
                     on_delta(infr_chat::Delta::Content(rest));
@@ -648,7 +717,8 @@ impl ConstrainedReply {
                 return true;
             }
         }
-        on_delta(infr_chat::Delta::Content(self.held));
+        let held = infr_chat::strip_markers(&self.held).into_owned();
+        on_delta(infr_chat::Delta::Content(held));
         false
     }
 }

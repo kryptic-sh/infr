@@ -26,7 +26,11 @@ fn run_thinking(
     thinking: bool,
 ) -> (String, String, Vec<(String, String)>) {
     let mut out: Vec<Delta> = Vec::new();
-    let mut s = ChatStream::new(test_tools(allow_tools), thinking);
+    let mut s = ChatStream::new(
+        test_tools(allow_tools),
+        thinking,
+        crate::OutputFormat::Tagged,
+    );
     {
         let mut od = |d: Delta| out.push(d);
         for p in pieces {
@@ -58,7 +62,7 @@ fn logprobs_ride_the_token_aligned_content_chunks() {
         }
     }
     let mut out: Vec<Delta> = Vec::new();
-    let mut s = ChatStream::new(None, true);
+    let mut s = ChatStream::new(None, true, crate::OutputFormat::Tagged);
     for c in "abcdefghijklmnop".chars() {
         s.push_with_logprobs(&c.to_string(), vec![lp(c)], &mut |d| out.push(d));
     }
@@ -92,7 +96,7 @@ fn logprobs_ride_the_token_aligned_content_chunks() {
 /// followed by content, or is left over at the end, fails the test.
 fn content_chunks(pieces: &[(&str, u32)], allow_tools: bool) -> Vec<(String, Vec<u32>)> {
     let mut out: Vec<Delta> = Vec::new();
-    let mut s = ChatStream::new(test_tools(allow_tools), true);
+    let mut s = ChatStream::new(test_tools(allow_tools), true, crate::OutputFormat::Tagged);
     for &(piece, id) in pieces {
         let lp = crate::TokenLogprob {
             token: id,
@@ -216,7 +220,7 @@ fn reasoning_entries_do_not_pile_up() {
         logprob: -1.0,
         top: Vec::new(),
     };
-    let mut s = ChatStream::new(None, true);
+    let mut s = ChatStream::new(None, true, crate::OutputFormat::Tagged);
     let mut out = Vec::new();
     s.push_with_logprobs("<think>", vec![lp(0, "<think>")], &mut |d| out.push(d));
     let mut most = 0;
@@ -270,7 +274,7 @@ fn output_does_not_depend_on_chunking() {
     ];
     fn feed(pieces: &[&str], tools: bool, entries: bool) -> (String, String, String) {
         let mut out = Vec::new();
-        let mut s = ChatStream::new(test_tools(tools), true);
+        let mut s = ChatStream::new(test_tools(tools), true, crate::OutputFormat::Tagged);
         for (i, p) in pieces.iter().enumerate() {
             let lps = if entries {
                 vec![crate::TokenLogprob {
@@ -913,7 +917,7 @@ fn a_leading_json_answer_streams_before_finish() {
         " and the prose after it keeps coming",
         " for a while longer.",
     ];
-    let mut s = ChatStream::new(test_tools(true), true);
+    let mut s = ChatStream::new(test_tools(true), true, crate::OutputFormat::Tagged);
     let mut streamed = String::new();
     for p in pieces {
         s.push(p, &mut |d| {
@@ -943,7 +947,7 @@ fn content_before_a_late_think_is_streamed() {
         "It is 4.",
     ];
     let mut out = Vec::new();
-    let mut s = ChatStream::new(None, true);
+    let mut s = ChatStream::new(None, true, crate::OutputFormat::Tagged);
     for p in pieces {
         s.push(p, &mut |d| out.push(d));
     }
@@ -1162,7 +1166,7 @@ fn prose_around_a_removed_call_is_not_glued() {
 /// Every delta, in emission order (streaming + finish).
 fn deltas(pieces: &[&str]) -> Vec<Delta> {
     let mut out = Vec::new();
-    let mut s = ChatStream::new(test_tools(true), true);
+    let mut s = ChatStream::new(test_tools(true), true, crate::OutputFormat::Tagged);
     for p in pieces {
         s.push(p, &mut |d| out.push(d));
     }

@@ -4,7 +4,11 @@
 //! exposed the same way on every surface; a new reasoning format (e.g. channel markers) lands
 //! here once and everywhere at once.
 
+mod mistral;
 pub mod think_gate;
+
+use mistral::MarkedStream;
+pub use mistral::parse_marked;
 
 use think_gate::{LEADING_WS, LeadingThink, ThinkGate, leading_think};
 
@@ -68,6 +72,11 @@ pub struct ChatStream {
     bare: BareJson,
     /// Token log probabilities waiting for the content delta that carries their text.
     logprobs: Vec<TokenSpan>,
+    /// How the model writes its calls ([`ChatStream::new`]).
+    format: crate::OutputFormat,
+    /// Set from a Mistral-format reply's first control-token marker on ([`crate::markers`]): it
+    /// reads the rest of the reply.
+    marked: Option<MarkedStream>,
 }
 
 /// The bytes of [`ChatStream::raw`] one group of sampled tokens produced, with their log
@@ -249,7 +258,14 @@ impl ChatStream {
     /// thinking is on for the request (`thinking_enabled`, which the prompt was rendered with):
     /// on, a `<think>` anywhere in the reply may open reasoning; off, only one the reply opens
     /// with does, because the template closed the reasoning block and a later one is prose.
-    pub fn new(tools: Option<crate::ToolSchemas>, thinking: bool) -> Self {
+    /// `format` is how the model writes its calls, [`crate::OutputFormat::Tagged`] where there is
+    /// no template to say: only a Mistral-format reply is read by its control-token markers, and in
+    /// any other they are dropped, as other control tokens are.
+    pub fn new(
+        tools: Option<crate::ToolSchemas>,
+        thinking: bool,
+        format: crate::OutputFormat,
+    ) -> Self {
         Self {
             raw: String::new(),
             sent_r: 0,
@@ -266,6 +282,8 @@ impl ChatStream {
             cur_final: Cursor::default(),
             bare: BareJson::default(),
             logprobs: Vec::new(),
+            format,
+            marked: None,
         }
     }
 
@@ -277,6 +295,53 @@ impl ChatStream {
     /// its entries ride the part that is content. The piece is the unit because only the decoder
     /// knows how its tokens' bytes became text.
     pub fn push_with_logprobs(
+        &mut self,
+        piece: &str,
+        logprobs: Vec<crate::TokenLogprob>,
+        on_delta: &mut dyn FnMut(Delta),
+    ) {
+        match self.format {
+            crate::OutputFormat::Tagged => {
+                let piece = crate::markers::strip_markers(piece);
+                self.push_plain(&piece, logprobs, on_delta);
+            }
+            crate::OutputFormat::Mistral { .. } => {
+                if let Some((piece, logprobs)) = self.hand_over(piece, logprobs, on_delta) {
+                    self.push_plain(piece, logprobs, on_delta);
+                }
+            }
+        }
+    }
+
+    /// Give `piece` to the marked reader if one is reading, or if `piece` holds the reply's first
+    /// marker: what comes before it is read to its end as a reply of its own. Returns the piece
+    /// back when it is not the marked reader's.
+    fn hand_over<'a>(
+        &mut self,
+        mut piece: &'a str,
+        mut logprobs: Vec<crate::TokenLogprob>,
+        on_delta: &mut dyn FnMut(Delta),
+    ) -> Option<(&'a str, Vec<crate::TokenLogprob>)> {
+        if self.marked.is_none() {
+            let Some(at) = piece.find(|c| crate::markers::Marker::from_char(c).is_some()) else {
+                return Some((piece, logprobs));
+            };
+            if at > 0 {
+                // The entries are of the tokens that spelled this: a marker's own has no text.
+                self.push_plain(&piece[..at], std::mem::take(&mut logprobs), on_delta);
+                piece = &piece[at..];
+            }
+            self.emit(true, on_delta);
+            self.logprobs.clear();
+            self.marked = Some(MarkedStream::new(self.tools.clone()));
+        }
+        if let Some(marked) = &mut self.marked {
+            marked.push(piece, logprobs, on_delta);
+        }
+        None
+    }
+
+    fn push_plain(
         &mut self,
         piece: &str,
         logprobs: Vec<crate::TokenLogprob>,
@@ -301,15 +366,17 @@ impl ChatStream {
     }
 
     pub fn push(&mut self, piece: &str, on_delta: &mut dyn FnMut(Delta)) {
-        self.raw.push_str(piece);
-        self.emit(false, on_delta);
+        self.push_with_logprobs(piece, Vec::new(), on_delta);
     }
 
     /// Flush the held-back tails (no marker can still be forming) and settle every stretch that
     /// streaming held back from a tool-call opener: its calls fire, or it is emitted as content
     /// when it holds none.
     pub fn finish(&mut self, on_delta: &mut dyn FnMut(Delta)) {
-        self.emit(true, on_delta);
+        match &mut self.marked {
+            Some(marked) => marked.finish(on_delta),
+            None => self.emit(true, on_delta),
+        }
         // What is left never reached `content` (reasoning, a marker, a parsed-away call).
         self.logprobs.clear();
     }

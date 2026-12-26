@@ -107,6 +107,15 @@ bytes, the snapshot the estimate adds).
   HEAD — `[h0 q | h0 gate | h1 q | h1 gate | …]` — not as two contiguous blocks.
   Splitting it as two blocks was the one real bug of the CPU reference bring-up.
 
+## Fine-tunes
+
+Fine-tunes on `qwen35` / `qwen35moe` run unchanged. **Ornith-1.0**
+(DeepReinforce.AI, agentic coding) was validated 2026-07-09: the 9B rides
+`qwen35` and the 35B rides `qwen35moe` with no code changes
+(`infr run ornith-ai/Ornith-1.0-9B-GGUF:Q4_K_M "..."`). Prism ML's
+Ternary-Bonsai 2 also rides `qwen35`, through the `prism.hadamard` weight
+contract ([bonsai.md](bonsai.md)).
+
 ## References (read for math, reimplement — both MIT)
 
 - HF transformers `modeling_qwen3_next` (recurrence: fused_recurrent +

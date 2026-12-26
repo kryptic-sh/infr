@@ -59,8 +59,9 @@ layer tier on the CPU backend only; the shipped V4-Flash file runs there from
 disk, timings in [`docs/perf/cpu.md`](perf/cpu.md), unchecked by any oracle).
 
 Fine-tunes on those backbones run with no code change (Ornith-1.0 and
-Ternary-Bonsai are the validated examples — see the root
-[`README.md`](../README.md)).
+Ternary-Bonsai are the validated examples — see
+[`models/qwen35.md`](models/qwen35.md) and
+[`models/bonsai.md`](models/bonsai.md)).
 
 ---
 

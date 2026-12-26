@@ -49,7 +49,8 @@ A conversion that loses precision is never done silently at load.
 `Gguf::open` takes the directory, single-file or sharded
 (`model.safetensors.index.json`). Each safetensors file is mapped as one shard,
 so the graph builders, the pager's disk tier and the weight watch read it
-unchanged, and `tensor_bytes` stays a mapped slice.
+unchanged, and `tensor_bytes` stays a mapped slice. Pickle weights
+(`pytorch_model.bin` and the like) are refused.
 
 - **Metadata and names:** `infr-gguf`'s `hf/` maps `config.json` onto the GGUF
   keys and HF tensor names onto GGUF names, per arch, following llama.cpp's

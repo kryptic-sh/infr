@@ -330,10 +330,11 @@ pub(super) trait VkHooks: Send + Sync {
 
 /// A [`VkHooks`] wrapper as a backend, reached through `Deref` for its own fields. It forwards
 /// to the Vulkan backend what the decode loop and its slot ask: allocation, transfers,
-/// compile and execute, the replay and chain answers, the paging answers and the KV layout,
-/// going through a hook where there is one, and it hands out the device's `memory()` whole. Every
-/// other method keeps the trait's default, not the device's: the KV overflow report, the
-/// weight-progress scope, `copy_kv_prefix`, `op_phase`, `host_streams` and `deltanet_strided`.
+/// compile and execute, the replay and chain answers, the paging answers, the KV layout and
+/// the activation-arena and attention-score-tile answers, going through a hook where there is
+/// one, and it hands out the device's `memory()` whole. Every other method keeps the trait's
+/// default, not the device's: the KV overflow report, the weight-progress scope,
+/// `copy_kv_prefix`, `op_phase`, `host_streams` and `deltanet_strided`.
 pub(super) struct Hooked<H>(pub(super) H);
 
 impl<H> std::ops::Deref for Hooked<H> {
@@ -352,6 +353,12 @@ impl<H: VkHooks> infr_core::backend::Backend for Hooked<H> {
     }
     fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
         self.0.vk().memory()
+    }
+    fn act_arena(&self) -> bool {
+        self.0.vk().act_arena()
+    }
+    fn attn_score_tile(&self) -> bool {
+        self.0.vk().attn_score_tile()
     }
     fn kv_row_align(&self) -> infr_core::KvRowAlign {
         self.0.vk().kv_row_align()

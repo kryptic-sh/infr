@@ -152,6 +152,8 @@ struct RoomOnly {
     moe_experts: Option<bool>,
     /// Whether it reports the planned activation arena (`Backend::act_arena`).
     act_arena: bool,
+    /// Whether it reports `Backend::attn_score_tile`.
+    score_tile: bool,
     /// What it holds back that a release returns (`DeviceMemory::reclaimable`).
     held: Option<Held>,
 }
@@ -176,6 +178,7 @@ impl RoomOnly {
             caps_i8_dot: false,
             moe_experts: None,
             act_arena: false,
+            score_tile: true,
             held: None,
         }
     }
@@ -191,6 +194,7 @@ impl RoomOnly {
             caps_i8_dot: false,
             moe_experts: None,
             act_arena: false,
+            score_tile: true,
             held: None,
         }
     }
@@ -214,6 +218,14 @@ impl RoomOnly {
     /// This backend reporting `Backend::act_arena`.
     fn with_act_arena(self, act_arena: bool) -> Self {
         Self { act_arena, ..self }
+    }
+
+    /// This backend reporting no use for the non-flash score tile.
+    fn without_score_tile(self) -> Self {
+        Self {
+            score_tile: false,
+            ..self
+        }
     }
 
     /// This backend with the spill armed or not.
@@ -303,6 +315,9 @@ impl infr_core::backend::Backend for RoomOnly {
     }
     fn act_arena(&self) -> bool {
         self.act_arena
+    }
+    fn attn_score_tile(&self) -> bool {
+        self.score_tile
     }
     fn dense_paged(&self) -> bool {
         self.streamed

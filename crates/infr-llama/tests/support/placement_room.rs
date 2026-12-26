@@ -67,7 +67,11 @@ pub struct PlainShape {
 }
 
 /// `seam::dense_act_reserve_at` for a [`PlainShape`]: the activation reserve the dense placement
-/// prices a resident session at, for a `want_ctx`-token context prefilled in `ubatch`-row chunks.
+/// prices a resident session at, for a `want_ctx`-token context prefilled in `ubatch`-row chunks,
+/// on a backend that prices the score tile. On one that does not the placement's figure is no
+/// larger at chunks of 256 rows and up, where this over-estimates or is equal; below that rung
+/// (a head-128 model's short-turn split-K charge) the placement's figure can be larger, so this
+/// can under-estimate there.
 pub fn dense_act_reserve_at(s: &PlainShape, want_ctx: usize, ubatch: usize) -> u64 {
     let rows = ubatch.min(want_ctx).max(1).next_multiple_of(64) as u64;
     let hd_shapes = if s.swa_window > 0 && s.head_dim_swa != s.head_dim {

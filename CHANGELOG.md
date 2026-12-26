@@ -309,6 +309,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Prefill chunk on Vulkan devices without the 16x16x16 f16 cooperative
+  matrix**: the activation reserve no longer charges them the non-flash
+  attention score tile, which they never allocate, so long-context models keep a
+  taller prefill chunk. Where a model carried the tile, it still does with
+  `kernels.vulkan.nc_fa` off, a KV cache format other than f16, a model with a
+  lightning indexer, or a DiffusionGemma canvas pass (whose canvas mask always
+  takes split-K over the canvas rows). Uniform-head-128 no-SWA models never
+  carried it on any backend. Below the 256-row rung, a short turn's split-K
+  partials are priced using a 63-row, 33-chunk bound, which can exceed the
+  tile-shaped term where that route needs it. The adaptive grid's 1024-key chunk
+  ceiling and the rows-batched grid's fixed 256-key chunks both pass 33 chunks
+  at deeper spans (about 34k and 8k keys), so that bound is a reserve floor.
 - **EXL3 decode outside the replay no longer writes garbage with
   `exl3_mmv.fuse_had` on (Vulkan)**: the residual add after a projection was
   absorbed into the projection and run again by the fused `Add + RmsNorm`, which

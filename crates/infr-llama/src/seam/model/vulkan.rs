@@ -144,7 +144,8 @@ impl SeamModel {
                 crate::seam::moe_experts_run_int8(&vk),
             )
             .with_decode_logits_of(&vk)
-            .with_act_arena(vk.act_arena()),
+            .with_act_arena(vk.act_arena())
+            .with_score_tile(vk.attn_score_tile()),
         );
         let scope = crate::seam::PlacementScope::enter(pins.clone());
         let rung = self.fit_explicit_ctx(&vk, max_ctx, 1);
@@ -188,7 +189,8 @@ impl SeamModel {
                 crate::seam::moe_experts_run_int8(&vk),
             )
             .with_decode_logits_of(&vk)
-            .with_act_arena(vk.act_arena()),
+            .with_act_arena(vk.act_arena())
+            .with_score_tile(vk.attn_score_tile()),
         );
         let scope = crate::seam::PlacementScope::enter(pins.clone());
         let max_ctx = self.clamp_default_ctx(&vk, self.session_ctx(self.cfg.n_ctx_train));
@@ -229,7 +231,8 @@ impl SeamModel {
                 crate::seam::moe_experts_run_int8(&vk),
             )
             .with_decode_logits_of(&vk)
-            .with_act_arena(vk.act_arena()),
+            .with_act_arena(vk.act_arena())
+            .with_score_tile(vk.attn_score_tile()),
         );
         let scope = crate::seam::PlacementScope::enter(pins.clone());
         // A pure recurrent-state arch has no per-token KV to size a fraction of — fall back to

@@ -315,7 +315,8 @@ impl SeamModel {
                 crate::seam::moe_experts_run_int8(&vk),
             )
             .with_decode_logits_of(&vk)
-            .with_act_arena(vk.act_arena()),
+            .with_act_arena(vk.act_arena())
+            .with_score_tile(vk.attn_score_tile()),
         );
         Ok(DiffusionGemmaSession::new_vulkan(vk, pins, max_ctx))
     }

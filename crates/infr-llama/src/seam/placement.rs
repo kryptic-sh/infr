@@ -45,6 +45,21 @@ pub use layer_major::{
 ///   2-byte tile, which is no larger), so the term stops at [`NONFA_TILE_BIND_MAX_BYTES`] a chunk.
 ///   Uniform-hd-128 no-SWA models (llama/qwen3) ride the single-pass flash tier: no score
 ///   tiles, only the (negligible) flash_pm/pl partials — term skipped.
+///   A backend that cannot use the tile's room ([`Backend::attn_score_tile`]) is charged the
+///   split-K partials of a short turn instead (`short_turn_split_bytes`), at every chunk height.
+///   Below the 256-row rung a head-128 model is charged the part beyond its `nonfa_pv` room
+///   (`attn_pv_extra`) of a 63-row, 33-chunk bound, floored by the short-turn partials clamped to
+///   the tile-shaped size. That bound is the adaptive per-row grid's target (32, 33 when floor
+///   division rounds up); its 1024-key chunk ceiling passes 33 chunks past about 34k keys, and
+///   the rows-batched grid, which takes the short turns with few KV heads, uses fixed 256-key
+///   chunks and passes 33 chunks past about 8k keys. So for deeper spans that bound
+///   (`head128_split_bound`) is a reserve floor, not a maximum. Where a model carried the tile, it
+///   keeps it with a lightning indexer (its score buffer grows with depth on every device), and a
+///   DiffusionGemma model keeps it too (a canvas mask refuses the non-coopmat flash tier and
+///   always takes split-K over the `canvas_length` rows, whose partials outgrow a short turn's
+///   price at depth). Uniform-hd-128 no-SWA models keep no tile term on any backend; on a backend
+///   without the tile they take the same below-256-row shortfall charge, and their price is
+///   unchanged at 256 rows and up.
 ///
 /// Times [`ACT_RESERVE_PAD`]. What is deliberately NOT here any more: a fixed 256 MiB that stood
 /// in for the pool's block granularity, retained upload staging and weight-buffer padding.
@@ -68,7 +83,8 @@ pub fn dense_act_reserve_at(cfg: &Config, want_ctx: usize, ubatch: usize) -> u64
 /// baseline; when `true`, the analytical planned-arena peak (cross-layer live streams plus the
 /// peak over non-overlapping SSA per-layer phases and op-scoped `ExtraScratch`) plus un-arena'd
 /// transients (batched MoE routing/bucket buffers and DeltaNet split-scan scratch) scaled by
-/// [`ACT_ARENA_RESERVE_PAD`], plus the unpadded non-flash score tile and [`logits_row_bytes`],
+/// [`ACT_ARENA_RESERVE_PAD`], plus the unpadded non-flash score tile (or what stands in for it,
+/// see [`dense_act_reserve_at`] and [`Backend::attn_score_tile`]) and [`logits_row_bytes`],
 /// never exceeding the separate-buffer baseline.
 pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_arena: bool) -> u64 {
     // Prefill GEMM outputs pad rows to 64 (see the Vulkan adapter's `alloc_scratch`).
@@ -84,17 +100,46 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
     // When ONLY the SWA layers miss the flash tier (hd == 128, e.g. gemma3-12b: full layers are
     // Causal+hd128 = flash), the widest score tile is the SWA ring's `window + chunk` rows, not
     // the full context.
-    let attn_s = if cfg.swa_window == 0 && cfg.max_head_dim() == 128 {
+    let kv_span = if cfg.max_head_dim() == 128 && cfg.swa_window > 0 {
+        want_ctx.min(cfg.swa_window.saturating_add(ubatch))
+    } else {
+        want_ctx
+    };
+    let head128_no_window = cfg.swa_window == 0 && cfg.max_head_dim() == 128;
+    let head128_with_window = cfg.swa_window > 0 && cfg.max_head_dim() == 128;
+    let mut attn_s = if head128_no_window {
         0
     } else {
-        let kv_span = if cfg.max_head_dim() == 128 {
-            want_ctx.min(cfg.swa_window + ubatch)
-        } else {
-            want_ctx
-        };
         (4 * cfg.n_head * kv_span.next_multiple_of(256))
             .min((NONFA_TILE_BIND_MAX_BYTES / rows) as usize)
     };
+    // The lightning indexer's score buffer is `[rows, kv_len]` whatever the device, and this term
+    // is what covers it. A canvas model keeps the tile's price too: `nc_fa_admits` refuses a
+    // canvas mask and `split_k_forced` forces split-K for it, over `canvas_length` rows rather
+    // than a short turn's at most 63.
+    let score_tile =
+        with_placement_pins(|p| p.score_tile) || cfg.indexer_top_k > 0 || cfg.canvas_length > 0;
+    // The non-FA `pv` room the base carries; a head-128 model's short-turn split partials below
+    // the 256-row rung are charged the part beyond it.
+    let attn_pv_extra = rows.saturating_mul(
+        32u64
+            .saturating_mul(cfg.n_head as u64)
+            .saturating_mul(cfg.max_head_dim() as u64)
+            .saturating_add(64u64.saturating_mul(cfg.n_head as u64)),
+    );
+    let mut split_bytes = 0;
+    if !score_tile && attn_s > 0 {
+        let chunked_split =
+            short_turn_split_bytes(cfg, want_ctx, ubatch.min(want_ctx)).min(rows * attn_s as u64);
+        split_bytes = if head128_with_window && rows < 256 {
+            head128_split_bound(cfg)
+                .saturating_sub(attn_pv_extra)
+                .max(chunked_split)
+        } else {
+            chunked_split
+        };
+        attn_s = 0;
+    }
     // MoE expert scratch (`moe_*` / `moe_pgb_*` in the Vulkan adapter). Its pools are sized by
     // (row, expert) PAIRS, not rows — the batched path buckets every row's `n_used` picks and runs
     // them through the expert FFN together — so the per-row cost carries an `n_used` multiplier.
@@ -133,8 +178,19 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
     };
     let per_row =
         (12 * cfg.n_ff + 96 * cfg.n_embd + attn_pv + attn_s + moe + deltanet + shortconv) as u64;
+    let split_shortfall = if !score_tile && head128_no_window && rows < 256 {
+        // The adaptive per-row grid's target is ~32 chunks (33 with rounding), whatever the
+        // context; pricing the short turn at 63 rows over those chunks covers it while staying
+        // below the 256-row price.
+        head128_split_bound(cfg).saturating_sub(attn_pv_extra)
+    } else {
+        0
+    };
     let logits = logits_row_bytes(cfg);
-    let separate = (rows * per_row * ACT_RESERVE_PAD.0 / ACT_RESERVE_PAD.1).saturating_add(logits);
+    let separate = (rows * per_row * ACT_RESERVE_PAD.0 / ACT_RESERVE_PAD.1)
+        .saturating_add(split_bytes)
+        .saturating_add(split_shortfall)
+        .saturating_add(logits);
     if !act_arena {
         return separate;
     }
@@ -161,12 +217,6 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
     // chains), and `Graph::ssa_split_internals` gives every per-layer phase disjoint `Internal`
     // lifetimes, so attention, dense FFN, MoE FFN, and recurrent mixers reuse the same arena
     // space instead of stacking.
-    let attn_pv_extra = rows.saturating_mul(
-        32u64
-            .saturating_mul(n_head)
-            .saturating_mul(max_hd)
-            .saturating_add(64u64.saturating_mul(n_head)),
-    );
     let attn_internals_per_row = 6u64
         .saturating_mul(max_qrow)
         // qwen35 keeps `qg` (`[rows, 2*max_qrow]`) live across `Op::Attention` for the
@@ -205,14 +255,11 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
     } else {
         0
     };
-    let attn_s_total = if cfg.swa_window == 0 && cfg.max_head_dim() == 128 {
-        0
+    let attn_s_total = if head128_no_window {
+        split_shortfall
+    } else if !score_tile {
+        split_bytes
     } else {
-        let kv_span = if cfg.max_head_dim() == 128 {
-            want_ctx.min(cfg.swa_window.saturating_add(ubatch))
-        } else {
-            want_ctx
-        };
         let kv_pad = (kv_span as u64).saturating_add(255) & !255;
         rows.saturating_mul(4)
             .saturating_mul(n_head)
@@ -298,6 +345,36 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
         .saturating_add(attn_s_total)
         .saturating_add(logits)
         .min(separate)
+}
+
+/// The reserve floor for a head-128 short turn: 63 rows over 33 chunks, the adaptive per-row
+/// grid's target (32, 33 when floor division rounds up). Its 1024-key chunk ceiling makes the
+/// adaptive grid pass 33 chunks past about 34k keys, and the rows-batched grid uses fixed 256-key
+/// chunks instead, passing 33 chunks past about 8k keys where it is used (few KV heads). Both
+/// grids can therefore need more than this bound; it is a floor, not their maximum.
+fn head128_split_bound(cfg: &Config) -> u64 {
+    63u64
+        .saturating_mul(cfg.n_head as u64)
+        .saturating_mul(33)
+        .saturating_mul(cfg.max_head_dim() as u64 + 2)
+        .saturating_mul(4)
+}
+
+/// The split-K partials (`split_pm`, `split_pl`, `split_pacc`) of a `turn`-row prefill over
+/// `span_keys` keys: what a turn below the flash row floor holds on a device without the score tile,
+/// where longer prefills take `attn_nc_fa`, which holds nothing. Priced at the most rows split-K
+/// takes there (63); 256-key chunks under a head 128 wide or less (the rows-batched grid's fixed
+/// chunk, which a raised flash row floor can reach there) and 512 otherwise; and the larger of
+/// that chunked count or one chunk per 64 keys up to 64 chunks.
+fn short_turn_split_bytes(cfg: &Config, span_keys: usize, turn: usize) -> u64 {
+    let rows = turn.clamp(1, 63) as u64;
+    let span = span_keys as u64;
+    let chunk = if cfg.max_head_dim() <= 128 { 256 } else { 512 };
+    let chunks = span.div_ceil(chunk).max(span.div_ceil(64).min(64));
+    rows.saturating_mul(cfg.n_head as u64)
+        .saturating_mul(chunks)
+        .saturating_mul(cfg.max_head_dim() as u64 + 2)
+        .saturating_mul(4)
 }
 
 /// The device bytes of one session's decode logits row: the device-local buffer
@@ -521,7 +598,8 @@ pub(super) fn default_ubatch_rows(caps: &infr_core::backend::Capabilities) -> us
 pub(super) fn backend_chunk_scope(be: &dyn Backend, cfg: &Config) -> PlacementScope {
     use std::sync::atomic::Ordering::Relaxed;
     let pins = PlacementPins::for_model(&be.capabilities(), cfg, moe_experts_run_int8(be))
-        .with_act_arena(be.act_arena());
+        .with_act_arena(be.act_arena())
+        .with_score_tile(be.attn_score_tile());
     let rows = pins.default_ubatch;
     with_placement_pins(|cur| {
         let pinned = cur.ubatch.load(Relaxed);
@@ -628,6 +706,9 @@ pub struct PlacementPins {
     /// Whether the backend runs its forward passes through the planned activation arena
     /// ([`Backend::act_arena`]), lowering [`dense_act_reserve_at`] to the planned peak.
     pub(super) act_arena: bool,
+    /// Whether [`dense_act_reserve_at`] prices the non-flash score tile
+    /// ([`Backend::attn_score_tile`]). `true` where nothing says otherwise.
+    pub(super) score_tile: bool,
 }
 
 impl PlacementPins {
@@ -644,6 +725,7 @@ impl PlacementPins {
             kv_spill_priced: Default::default(),
             logits_direct: false,
             act_arena: false,
+            score_tile: true,
         }
     }
 
@@ -658,6 +740,13 @@ impl PlacementPins {
     /// ([`Backend::act_arena`]).
     pub(crate) fn with_act_arena(mut self, active: bool) -> Self {
         self.act_arena = active;
+        self
+    }
+
+    /// Set whether the session's backend can use the room of the non-flash score tile
+    /// ([`Backend::attn_score_tile`]).
+    pub(crate) fn with_score_tile(mut self, priced: bool) -> Self {
+        self.score_tile = priced;
         self
     }
 
@@ -752,6 +841,13 @@ pub fn debug_assert_pins_for(be: &dyn Backend) {
              made for it (`seam::enter_backend_scope`, or a session's own pins)",
             be.name()
         );
+        debug_assert_eq!(
+            with_placement_pins(|p| p.score_tile),
+            be.attn_score_tile(),
+            "the placement pins in force disagree with `{}` on `attn_score_tile`: enter a scope \
+             made for it (`seam::enter_backend_scope`, or a session's own pins)",
+            be.name()
+        );
     }
 }
 
@@ -776,7 +872,9 @@ pub fn enter_backend_scope(be: &dyn Backend) -> Option<PlacementScope> {
         None
     } else {
         Some(PlacementScope::enter(std::sync::Arc::new(
-            PlacementPins::for_caps(&be.capabilities()).with_act_arena(be.act_arena()),
+            PlacementPins::for_caps(&be.capabilities())
+                .with_act_arena(be.act_arena())
+                .with_score_tile(be.attn_score_tile()),
         )))
     }
 }

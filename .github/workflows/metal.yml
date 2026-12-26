@@ -1,8 +1,8 @@
 name: Metal
 
 # A fast loop for Metal work, run by hand: `gh workflow run metal.yml --ref
-# <branch> -f filter=<test name filter>`. Nobody on the project has a Mac, so this
-# runner's Metal device is the only place a Metal kernel ever runs
+# <branch> -f filter=<test name filter>`. This runner's Metal device is
+# the only one a branch can be checked on without a Mac
 # (`docs/plan/39-metal-parity-through-ci.md`). GitHub offers a dispatch only for
 # a workflow on the default branch, so this file lands on `main` before it can
 # run a branch.

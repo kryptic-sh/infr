@@ -67,12 +67,12 @@ through the build jobs skips a release. macOS is retried but not cached
   for model-level coverage on all three platforms.**
 - **`macos`** runs, among its steps, the Metal parity suite, which needs a real
   Metal device and `--include-ignored`. `tests/pcache.rs`'s `--nocapture` output
-  is the only place the cold-vs-warm pipeline-cache measurement exists, so it is
-  load-bearing rather than debug noise, and `tests/device_facts.rs` prints what
-  the runner's Metal device allows (its families, memory and every pipeline's
-  thread cap). The bandwidth probes (`gemv_bw`, `deltanet_bw`, `moe_bw`,
-  `dispatch_overhead`) are evidence, not checks, and are not in this job's test
-  list.
+  is the only place the cold-vs-warm pipeline-cache measurement is recorded for
+  every push, so it is load-bearing rather than debug noise, and
+  `tests/device_facts.rs` prints what the runner's Metal device allows (its
+  families, memory and every pipeline's thread cap). The bandwidth probes
+  (`gemv_bw`, `deltanet_bw`, `moe_bw`, `dispatch_overhead`) are evidence, not
+  checks, and are not in this job's test list.
 - **`metal.yml`** is a dispatch-only workflow for Metal work, not part of a pull
   request's checks. It runs the `macos` job's Metal steps for `infr-metal`
   alone, with a test-name `filter`, the list of test targets (`tests`), the

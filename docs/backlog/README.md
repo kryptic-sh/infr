@@ -135,7 +135,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [The batched-MoE expert GEMM grid is refused past the x limit, not split](expert-gemm-grid-limit.md)
 - [Two attention-at-depth kernels never built](flash-prefill-kv-staging.md)
 - [What the score-scale input to the flash kernels left](flash-score-scale-left.md)
-- [The float prefill tile's five new formats are written, not finished](float-prefill-tile-formats.md)
+- [The float prefill tile's five new formats: one gate miss and the order A/B](float-prefill-tile-formats.md)
 - [Shapes that need a new kernel build before they can be tuned](kernel-shapes-needing-builds.md)
 - [`gemm.kq_fma` stays off until it passes the float rows and the prefill is f32 throughout](kq-fma-gemm-default.md)
 - [What `gemm.kq_fma` costs a 12-token prefill is half recorded](kq-fma-short-prefill-cost.md)

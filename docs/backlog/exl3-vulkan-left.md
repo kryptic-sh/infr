@@ -3,10 +3,11 @@
 2026-12-08.
 
 Plan 31 S7d-3 landed the native path (`exl3.native`, default on): the packed
-trellis stays in VRAM, `exl3_mmv` serves one row, `exl3_dequant` plus the f16
-GEMM serve more, the rotations are graph ops (`seam::exl3::Rotations`), and the
-LM head stays a dense F16 weight. The measured dispatch cost, the VRAM fit, the
-`exl3.prefill_coopmat` finding and the dense fallback's looser bound are in
+trellis stays in VRAM, `exl3_mmv` serves one row and, in its multi-row builds,
+up to `EXL3_MROW_MAX`, `exl3_dequant` plus the f16 GEMM serve more, the
+rotations are graph ops (`seam::exl3::Rotations`), and the LM head stays a dense
+F16 weight. The measured dispatch cost, the VRAM fit, the `exl3.prefill_coopmat`
+finding and the dense fallback's looser bound are in
 `docs/internals/model-formats.md` ("EXL3"). What is left:
 
 - **The LM head is dense.** Its trellis (117 MB for this model) would need a
@@ -17,14 +18,10 @@ LM head stays a dense F16 weight. The measured dispatch cost, the VRAM fit, the
   tile-range parameter (a first and a count of tile columns, with the matching
   `exl3_mmv` window) was not built; a column-chunked head with it is the way to
   put the trellis head back. Not measured against a column-chunked head.
-- **Open from S7d-2.** `exl3_mmv` still reads each position's window with two
-  word loads. `exl3_linear` refuses a trellis past `maxStorageBufferRange`
-  rather than chunking it; no trellis of this model comes near it (the largest
-  projection's is 1.2 MB). The decode GEMV parameters `exl3_mmv.warps`,
-  `exl3_mmv.split_k` and `exl3_dequant.tiles` are guesses, unmeasured.
-  `exl3_mmv` takes one activation row with no offset, so there is no row-count
-  threshold: more than one row dequantizes, and a row-batched GEMV (spec-verify
-  at two to eight rows) is a new kernel.
+- **Open from S7d-2.** `exl3_mmv` still reads each position's window one word at
+  a time (`exl3_window`, a second load where it straddles two). The decode GEMV
+  parameters `exl3_mmv.warps`, `exl3_mmv.split_k` and `exl3_dequant.tiles` are
+  guesses, unmeasured.
 - **The `W_hat` scratch is allocated at the first compile of a multi-row graph,
   not at load.** `adapter::compile` provisions it
   (`VulkanBackend::provision_exl3_scratch`), and the runner compiles each

@@ -575,7 +575,6 @@ impl ParallelSeam {
         // generation ceiling is a default, not a demand. An over-long PROMPT still errors cleanly
         // in the runner.
         let budget = crate::seam::model::reply_budget(max_new, self.max_ctx, prompt_tokens.len());
-        let mut acc: Vec<u32> = Vec::new();
         let mut printed = crate::StreamOffsets::default();
         // Resolve `ubatch_rows` against THIS engine's pins for the decode (warm calls
         // must agree with the buffers placement sized). Concurrent requests share the one cell.
@@ -589,27 +588,13 @@ impl ParallelSeam {
             self.model.per_layer_embd(),
             &prompt_tokens,
             budget,
-            |id| {
-                crate::stream_token(
-                    self.model.tokenizer(),
-                    &mut acc,
-                    &mut printed,
-                    id,
-                    &mut on_piece,
-                )
-            },
+            |id| crate::stream_token(self.model.tokenizer(), &mut printed, id, &mut on_piece),
             &mut guard.kv,
             self.max_ctx,
             constraint,
             Some(req),
         )?;
-        crate::finish_stream(
-            self.model.tokenizer(),
-            &acc,
-            &mut printed,
-            crate::tail_flush(Some(req)),
-            &mut on_piece,
-        );
+        crate::finish_stream(&mut printed, crate::tail_flush(Some(req)), &mut on_piece);
         stats.ctx_full = crate::ran_out_of_context(max_new, budget, &stats);
         Ok(stats)
     }

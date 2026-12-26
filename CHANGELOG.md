@@ -18,6 +18,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **A `tokenizer.json` beside a GGUF is refused** when its decoder cannot be
+  streamed as it reads. A `ByteLevel` decoder may only be followed by `Fuse`;
+  `ByteFallback` may only follow a `Replace` of `▁` by a space, and may only be
+  followed by `Fuse` and then a `Strip` of one leading space.
 - **`Op::RmsNormAdd` gained `scale: f32`** (`dst = (dst + rmsnorm(x) *
   weight) * scale`); `scale == 1.0` leaves the arithmetic unchanged.
 - **`Op::MoeSharedExpertAdd::gate` is now `Option<TensorId>`**: `Some` is
@@ -338,6 +342,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`native_q4k_rm2_reg`, with its residual build) had shared slots for subgroups
   of 16 lanes or more only, and would have written past them on a driver that
   ran it at 8. It pins no width, so it now has a slot for each.
+- **Streamed detokenization does work linear in the reply's length** (the
+  server, `infr run` and diffusion replies). A character goes out as soon as its
+  last byte arrives, even from a token that also starts the next one, and bytes
+  that can no longer make a character go out as U+FFFD while the reply still
+  runs. A reply that ends inside a character keeps the characters already
+  complete, and a U+FFFD the model wrote itself is sent at once.
 - **Metal KV cache bounds**: a decode position taken from the bound positions
   buffer is checked against the KV cache and score bias before anything is
   submitted, and a position outside them (or a negative one) is refused with an

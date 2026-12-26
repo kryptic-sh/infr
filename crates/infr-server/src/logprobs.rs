@@ -76,6 +76,11 @@ impl ChatLogprobs {
 /// text a stop sequence cut in the middle keeps its entry, which still describes the whole sampled
 /// token, as every entry does; the tokens of the stop sequence itself, and any after it, have none.
 /// Entries pushed with no text cover nothing returned and are dropped.
+///
+/// A group goes by when its entries were queued, not by whose bytes the piece holds: the entry of
+/// a token that ends one character and starts another, or that shows an earlier one cannot be
+/// completed, goes out with that piece (the character or its U+FFFD) even if the token's own
+/// bytes never become text.
 #[derive(Debug, Default)]
 pub struct LogprobStops {
     stops: StopMatcher,

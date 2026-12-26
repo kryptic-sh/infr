@@ -188,7 +188,8 @@ const SIDECAR_CHECK_SAMPLES: usize = 64;
 /// The model's tokenizer: the `tokenizer.json` at `sidecar` when the caller found one beside the
 /// GGUF and it agrees with the GGUF's vocabulary, else the one embedded in the GGUF. Every
 /// consumer of one model — generation, the chat renderer, the tool-call grammar — loads through
-/// here, so they cannot disagree on the vocabulary.
+/// here, so they cannot disagree on the vocabulary. A sidecar that would be used is refused when
+/// its decoder cannot be streamed (see [`crate::check_decoder`]).
 pub fn load_tokenizer(g: &Gguf, sidecar: Option<&std::path::Path>) -> Result<Tokenizer> {
     let Some(path) = sidecar else {
         return build_tokenizer(g);
@@ -209,6 +210,9 @@ pub fn load_tokenizer(g: &Gguf, sidecar: Option<&std::path::Path>) -> Result<Tok
 /// llama or gemma4, or a malformed vocabulary) has nothing to fall back to, and for an unsupported
 /// model the GGUF's spellings legitimately differ from its `tokenizer.json`: the sidecar is the
 /// only way to run it.
+///
+/// A sidecar this keeps is refused when its decoder cannot be streamed; the error says to remove
+/// the file where the embedded tokenizer can take its place.
 fn choose_tokenizer(
     md: &Metadata,
     sidecar: Tokenizer,
@@ -221,10 +225,10 @@ fn choose_tokenizer(
              using it unverified",
             path.display()
         );
-        return Ok(sidecar);
+        return streamable(sidecar, md, path);
     }
     let Some((id, gguf, side)) = bad.first() else {
-        return Ok(sidecar);
+        return streamable(sidecar, md, path);
     };
     let evidence = format!(
         "disagrees with the GGUF's vocabulary on {} of {checked} sampled token ids \
@@ -246,9 +250,22 @@ fn choose_tokenizer(
                  tokenizer.json.",
                 path.display(),
             );
-            Ok(sidecar)
+            streamable(sidecar, md, path)
         }
     }
+}
+
+/// `sidecar`, refused when its decoder cannot be streamed (see [`crate::check_decoder`]).
+fn streamable(sidecar: Tokenizer, md: &Metadata, path: &std::path::Path) -> Result<Tokenizer> {
+    let Err(error) = crate::check_decoder(&sidecar) else {
+        return Ok(sidecar);
+    };
+    let remedy = if tokenizer_from_metadata(md).is_ok() {
+        "; remove the file to use the GGUF's own tokenizer"
+    } else {
+        ""
+    };
+    Err(anyhow!("{}: {error}{remedy}", path.display()))
 }
 
 /// Compare a sample of the GGUF's token ids, spread over the ids both vocabularies have, with the

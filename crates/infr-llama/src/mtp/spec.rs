@@ -392,13 +392,6 @@ fn settle_trunk(
     Ok(false)
 }
 
-/// The ids streamed so far and how much of their text went out.
-#[derive(Default)]
-struct Streamed {
-    acc: Vec<u32>,
-    printed: crate::StreamOffsets,
-}
-
 /// Commit and stream a cycle's accepted drafts, then the target's own token. `true`: the
 /// generation is over.
 fn commit_cycle(
@@ -416,7 +409,7 @@ fn commit_cycle(
         ignore_eos,
         ..
     } = *cx;
-    let Streamed { acc, printed } = &mut run.streamed;
+    let printed = &mut run.printed;
     let hit_eos = |t: u32| !ignore_eos && cfg.is_eos(t);
     let mut stop = false;
     for &c in accepted {
@@ -426,7 +419,7 @@ fn commit_cycle(
         if eos_hit {
             run.natural_stop = true;
         } else {
-            crate::stream_token(model.tokenizer(), acc, printed, c, on_piece);
+            crate::stream_token(model.tokenizer(), printed, c, on_piece);
         }
         if eos_hit || run.out.len() >= max_new || crate::sampling::abort_requested(req) {
             stop = true;
@@ -440,7 +433,7 @@ fn commit_cycle(
         if eos_hit {
             run.natural_stop = true;
         } else {
-            crate::stream_token(model.tokenizer(), acc, printed, next_tok, on_piece);
+            crate::stream_token(model.tokenizer(), printed, next_tok, on_piece);
         }
         if eos_hit || run.out.len() >= max_new || crate::sampling::abort_requested(req) {
             stop = true;
@@ -463,7 +456,7 @@ struct SpecRun {
     pending_h: Vec<f32>,
     n_past: usize,
     rng: u64,
-    streamed: Streamed,
+    printed: crate::StreamOffsets,
     out: Vec<u32>,
     natural_stop: bool,
     cycle: usize,
@@ -843,7 +836,7 @@ pub(super) fn generate_mtp_spec_core(
         pending_h,
         n_past: p,
         rng,
-        streamed: Streamed::default(),
+        printed: crate::StreamOffsets::default(),
         out: Vec::new(),
         natural_stop: false,
         cycle: 0,
@@ -865,20 +858,14 @@ pub(super) fn generate_mtp_spec_core(
     }
 
     let SpecRun {
-        mut streamed,
+        mut printed,
         out,
         natural_stop,
         cycle,
         timing,
         ..
     } = run;
-    crate::finish_stream(
-        model.tokenizer(),
-        &streamed.acc,
-        &mut streamed.printed,
-        crate::tail_flush(req),
-        &mut on_piece,
-    );
+    crate::finish_stream(&mut printed, crate::tail_flush(req), &mut on_piece);
 
     if time_mtp {
         let (dp, vp, cp) = timing.phase_shares();

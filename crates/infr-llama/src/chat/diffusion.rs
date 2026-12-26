@@ -233,25 +233,18 @@ impl<B: Backend> DiffusionGemmaChat<B> {
         // Stream each block's committed tokens through the shared incremental UTF-8-safe detok —
         // the same helper every other backend's per-token decode loop uses (`crate::stream_token`)
         // — as soon as `diffusion_generate`'s `on_block` hands them over, so a block's text
-        // appears as soon as it's decided rather than only after the whole turn finishes. `acc`/
-        // `printed` persist across every block (not reset per block), same as they would across
-        // every token of a single flat loop: a multi-byte char split across a block boundary is
-        // held back exactly like one split across two tokens of the same block.
+        // appears as soon as it's decided rather than only after the whole turn finishes. `printed`
+        // persists across every block (not reset per block), as it would across every token of a
+        // single flat loop: a multi-byte char split across a block boundary is held back exactly
+        // like one split across two tokens of the same block.
         let tokenizer = self.model.tokenizer();
-        let mut acc: Vec<u32> = Vec::new();
         let mut printed = crate::StreamOffsets::default();
         let mut on_block = |committed: &[u32]| {
-            // The whole block's ids are in hand, so decode the committed span in ONE pass through
-            // the shared incremental UTF-8-safe detok — NOT once per id over the growing `acc`
-            // (that was O(total²): every token re-decoded the entire accumulator). Same holdback
-            // semantics, same emitted bytes; only the per-token redundant decode is gone.
-            crate::stream_tokens(
-                tokenizer,
-                &mut acc,
-                &mut printed,
-                committed,
-                &mut |p: &str| on_piece(p),
-            );
+            // The whole block's ids are in hand, so they go through the shared incremental
+            // UTF-8-safe detok at once: the same bytes as one id at a time, in one piece.
+            crate::stream_tokens(tokenizer, &mut printed, committed, &mut |p: &str| {
+                on_piece(p)
+            });
         };
 
         // Poll both process shutdown (Ctrl-C / SIGTERM) and any per-request abort latch (stop
@@ -275,13 +268,9 @@ impl<B: Backend> DiffusionGemmaChat<B> {
             Some(&stop),
         )?;
 
-        crate::finish_stream(
-            tokenizer,
-            &acc,
-            &mut printed,
-            crate::tail_flush(req),
-            &mut |p: &str| on_piece(p),
-        );
+        crate::finish_stream(&mut printed, crate::tail_flush(req), &mut |p: &str| {
+            on_piece(p)
+        });
 
         let mut stats = result.stats;
         // A reply that used the whole of a budget the context trimmed (without ending naturally)

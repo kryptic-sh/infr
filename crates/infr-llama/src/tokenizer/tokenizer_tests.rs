@@ -591,6 +591,51 @@ fn a_foreign_sidecar_falls_back_to_the_embedded_tokenizer() {
     );
 }
 
+/// A sidecar that would be used, checked or not, is refused at load when its decoder cannot be
+/// streamed as it reads. Removing it is offered only where the GGUF's own tokenizer can be built.
+#[test]
+fn a_sidecar_with_a_decoder_the_stream_cannot_keep_is_refused() {
+    use tokenizers::DecoderWrapper;
+    use tokenizers::decoders::byte_level::ByteLevel;
+    use tokenizers::decoders::sequence::Sequence;
+    use tokenizers::decoders::strip::Strip;
+    let tokens: Vec<String> = (0..300).map(|i| format!("t{i}")).collect();
+    let refs: Vec<&str> = tokens.iter().map(String::as_str).collect();
+    let sidecar = || {
+        let v = refs
+            .iter()
+            .zip(0..)
+            .map(|(n, i)| (n.to_string(), i))
+            .collect();
+        let mut tok = Tokenizer::new(BPE::builder().vocab_and_merges(v, vec![]).build().unwrap());
+        tok.with_decoder(Some(Sequence::new(vec![
+            DecoderWrapper::ByteLevel(ByteLevel::default()),
+            DecoderWrapper::Strip(Strip::new(' ', 1, 0)),
+        ])));
+        tok
+    };
+    let merges = vec![("tokenizer.ggml.merges", MetaValue::Arr(vec![]))];
+    let mut bare = Metadata::default();
+    bare.kv
+        .insert("tokenizer.ggml.model".into(), MetaValue::Str("rwkv".into()));
+    let path = std::path::Path::new("tokenizer.json");
+    for (md, removable) in [
+        (vocab_md("gpt2", &refs, merges), true),
+        (bare, false),
+        (vocab_md("wpm", &["other"; 300], vec![]), false),
+    ] {
+        let Err(error) = choose_tokenizer(&md, sidecar(), path) else {
+            panic!("loaded");
+        };
+        let error = format!("{error:#}");
+        assert!(
+            error.starts_with("tokenizer.json: unsupported decoder") && error.contains("Strip"),
+            "{error}"
+        );
+        assert_eq!(error.contains("remove the file"), removable, "{error}");
+    }
+}
+
 /// Every mapped `tokenizer.ggml.pre` name splits and merges like llama.cpp's pre-type of that
 /// name. Two probes read the merges: `abc` is an entry the merges cannot reach (there is no
 /// `ab c` merge), so only `ignore_merges` emits it whole; `2024` is reachable through the

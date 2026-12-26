@@ -1,6 +1,7 @@
 //! The OpenAI-shaped renderer `infr serve` uses: prompts, constraints and token bytes from a
 //! GGUF's tokenizer and chat template, without a loaded model.
 use super::template_err;
+use crate::{Route, StreamDecode, byte_level_bytes, hex_byte_token};
 use anyhow::{Context, Result};
 
 /// Standalone OpenAI-shaped prompt renderer over a GGUF's own chat template — tool specs and prior
@@ -10,9 +11,9 @@ use anyhow::{Context, Result};
 pub struct OaiRenderer {
     gguf: infr_gguf::Gguf,
     tokenizer: tokenizers::Tokenizer,
-    /// Whether the tokenizer's decoder is byte-level (see [`decodes_byte_level`]), which decides
-    /// how a token's text maps back to bytes in [`token_bytes`].
-    byte_level: bool,
+    /// The tokenizer's route (see [`crate::decoder_route`]), which decides how a token's text
+    /// maps back to bytes in [`token_bytes`].
+    route: Route,
     eos: Option<u32>,
     /// All end-of-generation ids (`eos` plus chat/EOT/EOM stop tokens from `eog::eog_ids`),
     /// passed to llguidance so constrained replies can terminate on any chat EOG token rather than
@@ -93,11 +94,11 @@ impl OaiRenderer {
                 crate::md_str(gguf.metadata(), "tokenizer.ggml.model")? == Some("llama")
             }
         };
-        let byte_level = decodes_byte_level(&tokenizer);
+        let route = tokenizer.route();
         Ok(Self {
             gguf,
             tokenizer,
-            byte_level,
+            route,
             eos,
             eos_ids,
             bos_id,
@@ -220,7 +221,7 @@ impl OaiRenderer {
     /// token that only completes in context comes back as its raw byte with a replacement
     /// character in the text, rather than the replacement character's own three bytes.
     pub fn token_text(&self, id: u32) -> Option<(String, Vec<u8>)> {
-        let bytes = token_bytes(&self.tokenizer, self.byte_level, id)?;
+        let bytes = token_bytes(&self.tokenizer, self.route, id)?;
         Some((String::from_utf8_lossy(&bytes).into_owned(), bytes))
     }
 
@@ -233,75 +234,23 @@ impl OaiRenderer {
     }
 }
 
-/// Whether `tok` decodes through GPT-2's byte-to-unicode alphabet: a `ByteLevel` decoder, alone or
-/// inside a `Sequence`. The decoder is what renders a reply, so it also covers a `tokenizer.json`
-/// sidecar, which replaces the one built from the GGUF.
-fn decodes_byte_level(tok: &tokenizers::Tokenizer) -> bool {
-    use tokenizers::DecoderWrapper;
-    match tok.get_decoder() {
-        Some(DecoderWrapper::ByteLevel(_)) => true,
-        Some(DecoderWrapper::Sequence(seq)) => seq
-            .get_decoders()
-            .iter()
-            .any(|d| matches!(d, DecoderWrapper::ByteLevel(_))),
-        _ => false,
-    }
-}
-
-/// A token's raw bytes: `<0xXX>` byte-fallback tokens unpacked (non-byte-level vocabularies only:
-/// in a byte-level one `<0x41>` is six characters of text), the byte-level alphabet mapped
-/// back when `byte_level` (see [`decodes_byte_level`]), and everything else decoded through the
-/// tokenizer's decoder. A SentencePiece piece such as `ón` is spelled with characters that also
-/// sit in the byte-level alphabet, so the vocabulary kind, not the characters, picks the mapping.
-fn token_bytes(tok: &tokenizers::Tokenizer, byte_level: bool, id: u32) -> Option<Vec<u8>> {
+/// A token's raw bytes, by the decoder's `route`: a `<0xXX>` token unpacked where the decoder has
+/// the byte fallback (anywhere else it is six characters of text), the byte-level alphabet mapped
+/// back where the decoder is byte-level, and everything else decoded through the decoder. A
+/// SentencePiece piece such as `ón` is spelled with characters that also sit in the byte-level
+/// alphabet, so the decoder, not the characters, picks the mapping.
+fn token_bytes(tok: &tokenizers::Tokenizer, route: Route, id: u32) -> Option<Vec<u8>> {
     if let Some(raw) = tok.id_to_token(id) {
-        if !byte_level && let Some(byte) = hex_byte_token(&raw) {
-            return Some(vec![byte]);
-        }
-        if byte_level && let Some(bytes) = byte_level_bytes(&raw) {
-            return Some(bytes);
+        let bytes = match route {
+            Route::ByteFallback => hex_byte_token(&raw).map(|byte| vec![byte]),
+            Route::ByteLevel => byte_level_bytes(&raw),
+            Route::Text => None,
+        };
+        if bytes.is_some() {
+            return bytes;
         }
     }
     tok.decode(&[id], true).ok().map(String::into_bytes)
-}
-
-/// A GGUF byte-fallback token (`<0xE4>`), as the single byte it stands for.
-fn hex_byte_token(raw: &str) -> Option<u8> {
-    let hex = raw.strip_prefix("<0x")?.strip_suffix('>')?;
-    if hex.len() != 2 {
-        return None;
-    }
-    u8::from_str_radix(hex, 16).ok()
-}
-
-/// GPT-2's byte-to-unicode alphabet, inverted: a byte-level BPE token's chars back to its bytes.
-/// `None` when any char is outside the alphabet (an SPM token, a literal Unicode piece), so the
-/// caller falls back to the decoder.
-fn byte_level_bytes(raw: &str) -> Option<Vec<u8>> {
-    use std::collections::HashMap;
-    use std::sync::OnceLock;
-    static INVERSE: OnceLock<HashMap<char, u8>> = OnceLock::new();
-    let inverse = INVERSE.get_or_init(|| {
-        let mut bytes: Vec<u8> = Vec::new();
-        bytes.extend(b'!'..=b'~');
-        bytes.extend(0xA1..=0xAC);
-        bytes.extend(0xAE..=0xFF);
-        let mut chars: Vec<u32> = bytes.iter().map(|&b| u32::from(b)).collect();
-        let mut next = 0u32;
-        for b in 0..=u8::MAX {
-            if !bytes.contains(&b) {
-                bytes.push(b);
-                chars.push(256 + next);
-                next += 1;
-            }
-        }
-        bytes
-            .into_iter()
-            .zip(chars)
-            .filter_map(|(b, c)| char::from_u32(c).map(|c| (c, b)))
-            .collect()
-    });
-    raw.chars().map(|c| inverse.get(&c).copied()).collect()
 }
 
 #[cfg(test)]
@@ -345,10 +294,10 @@ mod tests {
         crate::tokenizer::tokenizer_from_metadata(&md).expect("synthetic vocab")
     }
 
-    /// A literal `<0x41>` piece is one byte only where `<0xXX>` is the byte fallback: in a
-    /// byte-level vocabulary it is six characters of text.
+    /// A literal `<0x41>` piece is one byte only where the decoder has the byte fallback:
+    /// elsewhere it is six characters of text.
     #[test]
-    fn hex_byte_pieces_are_bytes_only_outside_byte_level_vocabularies() {
+    fn hex_byte_pieces_are_bytes_only_under_the_byte_fallback() {
         let spm = synthetic_vocab(
             "llama",
             &["<unk>", "<0x41>"],
@@ -357,14 +306,20 @@ mod tests {
                 MetaValue::Arr([0.0, -1.0].map(MetaValue::F64).to_vec()),
             )],
         );
-        assert_eq!(token_bytes(&spm, false, 1), Some(vec![0x41]));
+        assert_eq!(token_bytes(&spm, spm.route(), 1), Some(vec![0x41]));
+        let mut plain = spm.clone();
+        plain.with_decoder(Some(tokenizers::decoders::fuse::Fuse::default()));
+        assert_eq!(
+            token_bytes(&plain, plain.route(), 1),
+            Some(b"<0x41>".to_vec())
+        );
 
         let bpe = synthetic_vocab(
             "gpt2",
             &["a", "<0x41>"],
             vec![("tokenizer.ggml.merges", MetaValue::Arr(Vec::new()))],
         );
-        assert_eq!(token_bytes(&bpe, true, 1), Some(b"<0x41>".to_vec()));
+        assert_eq!(token_bytes(&bpe, bpe.route(), 1), Some(b"<0x41>".to_vec()));
     }
 
     /// An SPM piece spelled only with characters of GPT-2's byte alphabet (`ó` is U+00F3, a byte
@@ -380,9 +335,9 @@ mod tests {
                 MetaValue::Arr([0.0, -1.0].map(MetaValue::F64).to_vec()),
             )],
         );
-        assert!(!decodes_byte_level(&spm));
+        assert_eq!(spm.route(), Route::ByteFallback);
         assert_eq!(
-            token_bytes(&spm, false, 1),
+            token_bytes(&spm, spm.route(), 1),
             Some("\u{f3}n".as_bytes().to_vec())
         );
 
@@ -391,15 +346,15 @@ mod tests {
             &["a", "\u{0120}hello", "\u{c3}\u{b3}n", "\u{c3}"],
             vec![("tokenizer.ggml.merges", MetaValue::Arr(Vec::new()))],
         );
-        assert!(decodes_byte_level(&bpe));
-        assert_eq!(token_bytes(&bpe, true, 1), Some(b" hello".to_vec()));
+        assert_eq!(bpe.route(), Route::ByteLevel);
+        assert_eq!(token_bytes(&bpe, bpe.route(), 1), Some(b" hello".to_vec()));
         assert_eq!(
-            token_bytes(&bpe, true, 2),
+            token_bytes(&bpe, bpe.route(), 2),
             Some("\u{f3}n".as_bytes().to_vec())
         );
         // A lone lead byte is no text of its own: only the alphabet gives it back as `0xC3`, where
         // the decoder would hand back a replacement character.
-        assert_eq!(token_bytes(&bpe, true, 3), Some(vec![0xC3]));
+        assert_eq!(token_bytes(&bpe, bpe.route(), 3), Some(vec![0xC3]));
     }
 
     /// `OaiRenderer::open_with_tokenizer` refuses a mistyped `bos_token_id` or `eos_token_id`

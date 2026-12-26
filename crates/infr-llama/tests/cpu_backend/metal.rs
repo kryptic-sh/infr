@@ -196,17 +196,37 @@ fn metal_llama_replay_matches_static() {
     );
 }
 
+/// A fixed instant (2026-11-19 12:00:00 UTC; the same instant as `PROMPT_TIME` in
+/// `cpu_act_quant.rs`, another test crate) for `render_chat_at`, so chat templates that stamp
+/// `strftime_now`'s date into their system block (Llama-3.x's `Today Date:` line) render the same
+/// prompt every day.
+fn fixed_chat_time() -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_795_089_600)
+}
+
 /// The audit's pooled Metal scratch buffers must remain coherent when attention repeatedly reuses
 /// them across layers and tokens. Exercise the coupled-Q8 q-cast and the decoupled-KV dequant
 /// prepasses on a prompt wide enough to enter prefill attention before continuing through decode.
+///
+/// Every pair's greedy reply must equal the REFERENCE CPU backend's with an f16 KV cache, for the
+/// reason in [`seam_vulkan_matches_cpu`]'s doc. The KV formats round differently, so an exact match
+/// needs a prompt whose reply has no near tie: a changed prompt or date can fail here without a
+/// defect (`docs/backlog/metal-kv-q8-near-tie.md`).
 #[cfg(target_os = "macos")]
 #[test]
 fn metal_kv_scratch_paths_are_coherent() {
-    const EXPECTED: u64 = 0xef91_912b_db14_c7fd;
     let path = need_model!(llama32_1b(), "Llama-3.2-1B");
     let mut _tlk = test_serial_lock();
     let prompt =
         "Explain how a CPU instruction pipeline works and list its common hazards. ".repeat(6);
+    let cpu_model = model_cfg(&path, |c| kv_types(c, "f16", "f16"));
+    let rendered = cpu_model
+        .render_chat_at(&prompt, Some(fixed_chat_time()))
+        .expect("render chat");
+    let mut expected = String::new();
+    cpu_model
+        .generate_cpu_reference(&rendered, 16, None, |p| expected.push_str(p))
+        .expect("cpu reference generation");
     for (k, v) in [
         ("q8_0", "q8_0"),
         ("f16", "q4_1"),
@@ -218,7 +238,6 @@ fn metal_kv_scratch_paths_are_coherent() {
         ("f16", "turbo4"),
     ] {
         let model = model_cfg(&path, |c| kv_types(c, k, v));
-        let rendered = model.render_chat(&prompt).expect("render chat");
         let mut out = String::new();
         model
             .generate_metal(&rendered, 16, None, |p| out.push_str(p))
@@ -233,9 +252,9 @@ fn metal_kv_scratch_paths_are_coherent() {
             out.chars().take(64).collect::<String>()
         );
         assert_eq!(
-            fnv1a(&out),
-            EXPECTED,
-            "Metal K={k} V={v} generation changed: {out:?}"
+            out, expected,
+            "Metal K={k} V={v} differs from the CPU reference with K=f16 V=f16:\n  \
+             CPU:   {expected:?}\n  Metal: {out:?}"
         );
     }
 }

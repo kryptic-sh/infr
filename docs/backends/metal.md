@@ -375,7 +375,7 @@ is never used; a miss must recompile, not error.
 `INFR_PROF_STAGES` prints the breakdown: library-compile ms, PSO count and ms,
 archive hits vs misses, blob size. `MetalBackend::pipeline_cache_stats()`
 returns the same numbers plus the per-kernel `served` map (name → came from the
-archive). So that every push leaves a record, the macOS CI job runs
+archive). So that each completed run leaves a record, the macOS CI job runs
 `infr-metal`'s tests (every target but the bandwidth probes) with
 `--include-ignored --nocapture` so `tests/pcache.rs`'s cold-vs-warm table —
 front end vs back end, side by side — lands in the log permanently. If the

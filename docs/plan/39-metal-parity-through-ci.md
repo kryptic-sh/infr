@@ -45,8 +45,7 @@ records what the runner allows.
   S17 and S18, and in S16 the `RmsNormAdd` half (it replaces a host loop). It
   puts OFF by default S16's plain-`Rope` half, which replaces the static
   `rope_f32` GPU dispatch with a taped one; its switch stays for users to try.
-- **Whole-model check.** It runs on every push to `main`, in `ci.yml`'s macOS
-  job.
+- **Whole-model check.** It runs on pushes to `main`, in `ci.yml`'s macOS job.
 - **Bandwidth probes.** `tests/gemv_bw.rs`, `deltanet_bw.rs`, `moe_bw.rs` and
   `dispatch_overhead.rs` move out of the default macOS job into the dispatch
   workflow. In run 49049926541 they dominate the test step (see Why), not the

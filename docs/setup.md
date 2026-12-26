@@ -14,6 +14,10 @@ What has been verified where:
   on the AMD proprietary (Adrenalin) Vulkan driver.
 - **Linux:** the device pages under [perf/devices/](perf/devices/) record AMD
   (Mesa RADV) and Intel (Mesa ANV) GPUs on Linux.
+- **Unverified — older AMD GCN GPUs** (wave64-only, Polaris and Vega class, no
+  cooperative matrix): they run the same kernels on 64-lane waves without
+  coopmat, but this version has only been checked by forcing that path on RDNA;
+  the fork it came from tested an earlier version on an RX 580.
 - **macOS:** the `macos-15` CI runner builds the workspace and runs
   `cargo test -p infr-metal`; [backends/metal.md](backends/metal.md) records
   measurements from an M3 Pro. A comment in `.github/workflows/ci.yml` says no

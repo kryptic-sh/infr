@@ -15,6 +15,8 @@ pub(super) fn encode(f: &ForcedLogits) -> Result<Vec<u8>> {
             && !f.f16_coopmat
             && f.device_arch.is_none()
             && f.device_driver.is_none()
+            && f.device_integrated.is_none()
+            && f.device_id.is_none()
             && f.precision.is_none(),
         "a run that built kernels, used GPU capabilities or reported its precision is not a CPU \
          reference run"
@@ -140,6 +142,8 @@ pub(super) fn decode(b: &[u8]) -> Result<ForcedLogits> {
         coopmat_fresh_acc: false,
         device_arch: None,
         device_driver: None,
+        device_integrated: None,
+        device_id: None,
         routing,
         chunk_starts,
         precision: None,

@@ -41,12 +41,15 @@
 // `subgroupMax`, `subgroupAdd`), giving bit-identical `y`, `qa`, `dact` and `sact`. The
 // `-DWIDE -DQ8` decode build splits pass 2 across workgroups, one per 1024-element shard, so
 // every subgroup runs `exact_div` once regardless of `dim` while every shard recomputes the
-// identical full-row pass 1; both passes read `x` scalar so an in-place `y == x` alias has no
-// vec4-vs-scalar race. This sharded launch is sound only when `y` does not overlap `x` past
-// `dim = 1024` (at `dim <= 1024`, `split == 1`, so the wide build stays safe; past there the host
-// takes the non-wide build, or leaves the norm unfused through the adapter). Mutually exclusive
-// with ADD/F16IO/NO_WEIGHT (and WIDE with GATE). Requires requiredSubgroupSize=32 (wave32 → 8
-// subgroups, or 32 under WIDE).
+// identical full-row pass 1. Both passes read `x` scalar, which gives one declared type per
+// buffer but does not order the passes: pass 1 in thread t reads elements j..j+3 while pass 2
+// writes them from other threads, and a plain `barrier()` orders shared memory only, so the
+// wide Q8 build issues `memoryBarrierBuffer()` before the pass-1 barrier. In place (`y == x`)
+// is allowed up to `dim = 1024`, where `split == 1`; past there the host takes the non-wide
+// build, or leaves the norm unfused through the adapter, because the shards' pass 2 writes
+// cannot be ordered against another shard's pass 1 reads by a workgroup barrier. Mutually
+// exclusive with ADD/F16IO/NO_WEIGHT (and WIDE with GATE). Requires requiredSubgroupSize=32
+// (wave32 → 8 subgroups, or 32 under WIDE).
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #ifdef F16IO
@@ -104,9 +107,10 @@ layout(push_constant) uniform PC { uint rows; uint dim; float eps;
 } pc;
 #ifdef WIDE
 #ifdef Q8
-// Scalar reads in both passes so an in-place `y == x` alias is race-free (the wide build only
-// takes an in-place `x`/`y` up to `dim = 1024`, where `split == 1`), and pass 2's wave32
-// subgroups each own a contiguous 32-element Q8 block.
+// Scalar reads in both passes give one declared type per buffer; an in-place `y == x` alias is
+// ordered by the `memoryBarrierBuffer()` before the pass-1 barrier (the wide build only takes
+// an in-place `x`/`y` up to `dim = 1024`, where `split == 1`), and pass 2's wave32 subgroups
+// each own a contiguous 32-element Q8 block.
 layout(binding = 0) readonly buffer XB { float x[]; };
 layout(binding = 1) readonly buffer WB { float w[]; };
 layout(binding = 2) buffer YB { float y[]; };
@@ -204,8 +208,8 @@ void main() {
     float ss = 0.0;
 #ifdef Q8
     // Scalar loads grouped into `rmsnorm_wide`'s vec4 chunks and reduced with `dot(v, v)`, so the
-    // scale stays bit-identical to the wide reference while an in-place `y == x` alias is
-    // race-free.
+    // scale stays bit-identical to the wide reference; an in-place `y == x` alias is ordered by
+    // the `memoryBarrierBuffer()` before the pass-1 barrier.
     for (uint i = t; i < n4; i += NTHREAD) {
         uint j = (base4 + i) << 2u;
         vec4 v = vec4(x[j], x[j + 1u], x[j + 2u], x[j + 3u]);
@@ -231,6 +235,11 @@ void main() {
 
     ss = subgroupAdd(ss);
     if (subgroupElect()) { part[gl_SubgroupID] = ss; }
+#if defined(Q8) && defined(WIDE)
+    // Pass 1 reads `x` scalar across threads while pass 2 writes scalar `y`, which may alias
+    // it; a plain `barrier()` orders only shared memory.
+    memoryBarrierBuffer();
+#endif
     barrier();
 
     float tot = 0.0;

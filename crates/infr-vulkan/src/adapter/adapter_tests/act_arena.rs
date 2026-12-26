@@ -166,7 +166,12 @@ fn mmv_memo_chain_spans_producer_to_last_consumer_across_add_bias() {
     let extra_plan = arena_scratch::collect_extra_scratch_with(
         env,
         &g,
-        &exl3_linear::Exl3Folds::plan(&g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
+        &exl3_linear::Exl3Folds::plan(
+            &g,
+            env.tuning.exl3_mmv_fuse_had,
+            env.vk.fuse_add,
+            &HashMap::new(),
+        ),
         &HashMap::new(),
         &HashMap::new(),
         &HashMap::new(),
@@ -444,7 +449,12 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
         let extra_plan = arena_scratch::collect_extra_scratch_with(
             env,
             &g,
-            &exl3_linear::Exl3Folds::plan(&g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
+            &exl3_linear::Exl3Folds::plan(
+                &g,
+                env.tuning.exl3_mmv_fuse_had,
+                env.vk.fuse_add,
+                &HashMap::new(),
+            ),
             &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
@@ -508,7 +518,12 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
         let extra_plan = arena_scratch::collect_extra_scratch_with(
             env,
             &g,
-            &exl3_linear::Exl3Folds::plan(&g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
+            &exl3_linear::Exl3Folds::plan(
+                &g,
+                env.tuning.exl3_mmv_fuse_had,
+                env.vk.fuse_add,
+                &HashMap::new(),
+            ),
             &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
@@ -573,6 +588,7 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
                 &g,
                 env_plain.tuning.exl3_mmv_fuse_had,
                 env_plain.vk.fuse_add,
+                &HashMap::new(),
             ),
             &HashMap::new(),
             &HashMap::new(),
@@ -599,7 +615,12 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
         let plan_lo = arena_scratch::collect_extra_scratch_with(
             env_lo,
             &g,
-            &exl3_linear::Exl3Folds::plan(&g, env_lo.tuning.exl3_mmv_fuse_had, env_lo.vk.fuse_add),
+            &exl3_linear::Exl3Folds::plan(
+                &g,
+                env_lo.tuning.exl3_mmv_fuse_had,
+                env_lo.vk.fuse_add,
+                &HashMap::new(),
+            ),
             &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
@@ -1646,7 +1667,12 @@ fn small_m_q4k_moe_scratch_serves_every_moe_sm_tag_from_the_planned_arena() {
         let extra_plan = arena_scratch::collect_extra_scratch_with(
             env,
             &g,
-            &exl3_linear::Exl3Folds::plan(&g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
+            &exl3_linear::Exl3Folds::plan(
+                &g,
+                env.tuning.exl3_mmv_fuse_had,
+                env.vk.fuse_add,
+                &HashMap::new(),
+            ),
             &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
@@ -1734,7 +1760,12 @@ fn new_q8_producers_plan_their_linear_consumer_memo() {
         arena_scratch::collect_extra_scratch_with(
             env,
             g,
-            &exl3_linear::Exl3Folds::plan(g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
+            &exl3_linear::Exl3Folds::plan(
+                g,
+                env.tuning.exl3_mmv_fuse_had,
+                env.vk.fuse_add,
+                &HashMap::new(),
+            ),
             &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
@@ -1946,7 +1977,12 @@ fn small_m_q4k_moe_publishes_xb_q8_for_a_following_linear() {
     let extra_plan = arena_scratch::collect_extra_scratch_with(
         env,
         &g,
-        &exl3_linear::Exl3Folds::plan(&g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
+        &exl3_linear::Exl3Folds::plan(
+            &g,
+            env.tuning.exl3_mmv_fuse_had,
+            env.vk.fuse_add,
+            &HashMap::new(),
+        ),
         &HashMap::new(),
         &HashMap::new(),
         &HashMap::new(),
@@ -2066,7 +2102,12 @@ fn small_m_q4k_moe_reuses_a_preceding_linears_xb_q8_memo() {
     let extra_plan = arena_scratch::collect_extra_scratch_with(
         env,
         &g,
-        &exl3_linear::Exl3Folds::plan(&g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
+        &exl3_linear::Exl3Folds::plan(
+            &g,
+            env.tuning.exl3_mmv_fuse_had,
+            env.vk.fuse_add,
+            &HashMap::new(),
+        ),
         &HashMap::new(),
         &HashMap::new(),
         &HashMap::new(),
@@ -2143,7 +2184,12 @@ fn prefill_fused_add_linear_plans_arena_scratch() {
     let extra_plan = arena_scratch::collect_extra_scratch_with(
         env,
         &g,
-        &exl3_linear::Exl3Folds::plan(&g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add),
+        &exl3_linear::Exl3Folds::plan(
+            &g,
+            env.tuning.exl3_mmv_fuse_had,
+            env.vk.fuse_add,
+            &HashMap::new(),
+        ),
         &fused_add,
         &HashMap::new(),
         &HashMap::new(),
@@ -2592,7 +2638,12 @@ fn fused_indexer_mask_stretches_lidx_scratch_through_the_absorbed_topk_mask() {
         },
     );
     assert!(fusion.indexer_mask.contains_key(&0));
-    let exl3 = exl3_linear::Exl3Folds::plan(&g, env.tuning.exl3_mmv_fuse_had, env.vk.fuse_add);
+    let exl3 = exl3_linear::Exl3Folds::plan(
+        &g,
+        env.tuning.exl3_mmv_fuse_had,
+        env.vk.fuse_add,
+        &HashMap::new(),
+    );
     let fused = arena_scratch::collect_extra_scratch_with(
         env,
         &g,

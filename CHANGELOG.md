@@ -51,6 +51,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   split-scan scratch now use `ScratchPool`. `VramInfo::held` now counts only the
   pool's empty device-local blocks, released by
   `VulkanShared::release_reclaimable`.
+- **Known-defect scoping sees integrated GPUs and device ids.**
+  `infr_llama::seam::ForcedLogits` gains `pub device_integrated: Option<bool>`
+  and `pub device_id: Option<u32>`, and
+  `infr_llama::tolerance::known_defects::RunEnv` and `DeviceScope::Targeted`
+  each gain `integrated` and `device_id`. Code that builds these by field, or
+  matches `Targeted` without `..`, needs the new fields.
 
 ### Added
 
@@ -315,6 +321,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tile-shaped term where that route needs it. The adaptive grid's 1024-key chunk
   ceiling and the rows-batched grid's fixed 256-key chunks both pass 33 chunks
   at deeper spans (about 34k and 8k keys), so that bound is a reserve floor.
+- **EXL3 decode outside the replay no longer writes garbage with
+  `exl3_mmv.fuse_had` on (Vulkan)**: the residual add after a projection was
+  absorbed into the projection and run again by the fused `Add + RmsNorm`, which
+  read a tensor nobody had written. The add now stays with the norm. Decode
+  leaves the replay with `kernels.vulkan.replay = false`, or with a KV cache
+  format other than f16 or q8_0 on both sides. `exl3_mmv.fuse_had` is on by
+  default only on discrete RDNA3 under RADV.
+- **A fused EXL3 decode projection no longer shares its scratch with the input it
+  reads (Vulkan, `exl3_mmv.fuse_had`)**: the activation arena could place the
+  projection's partial planes on the rotated-in activation the same dispatch was
+  still reading. The planes are now booked for all the ops the fold absorbs, and
+  a single plane (`exl3_mmv.split_k = 1`) has scratch of its own. The same
+  decode path as above could reach it.
+- **Float Q4_K decode GEMV on 8-lane subgroups**: the default single-row kernel
+  (`native_q4k_rm2_reg`, with its residual build) had shared slots for subgroups
+  of 16 lanes or more only, and would have written past them on a driver that
+  ran it at 8. It pins no width, so it now has a slot for each.
 - **BitNet per-token 8-bit activation rounding (`Op::ActQuant`)**: BitNet
   (`bitnet`, `bitnet-b1.58`) now rounds the input of every ternary linear layer
   to 8 bits per token scaled by its max absolute value (`ActQuant` in Hugging

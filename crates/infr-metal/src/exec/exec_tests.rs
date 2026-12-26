@@ -286,7 +286,15 @@ fn rmsnorm_has_vec4_decode_entrypoint() {
 fn rmsnorm_add_has_a_gpu_entrypoint() {
     let src = include_str!("../../shaders/elementwise_norms.metal");
     assert!(src.contains("kernel void rmsnorm_add_f32"));
-    assert!(src.contains("dst[base + i] += x[base + i] * s * w[i];"));
+    // dst accumulates the normed row, then takes `Op::RmsNormAdd`'s scale.
+    assert!(contains_tokens(
+        src,
+        "float v = dst[base + i] + x[base + i] * s * w[i];"
+    ));
+    assert!(contains_tokens(
+        src,
+        "dst[base + i] = (p.scale == 1.0f) ? v : v * p.scale;"
+    ));
 }
 
 #[test]

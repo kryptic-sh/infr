@@ -232,7 +232,11 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
-        stems: &[Stem::Exact("attn_kv"), Stem::Exact("attn_partial")],
+        stems: &[
+            Stem::Exact("attn_kv"),
+            Stem::Exact("attn_partial"),
+            Stem::Prefix("attn_decode"),
+        ],
         unit: Some(ComputeUnit::Fma),
         allowed: &[ATTN_F32],
         narrow: &[],
@@ -269,7 +273,6 @@ pub static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
-            Stem::Prefix("attn_decode"),
             Stem::Prefix("attn_dsplit_"),
             Stem::Prefix("attn_ktile_"),
             Stem::Prefix("attn_kv_"),
@@ -303,7 +306,7 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: None,
         reason: Some(
-            "no per-kernel case yet: the replay (_dyn, _dynac), BDA, Q8, the other rows-batched (_bda, _g2, _g4, un-chunked), head-dim-general, sinks, bias and compressed-segment builds, attn_decode, the dsplit and ktile probes, and the other attn_nc_fa builds (docs/backlog/per-kernel-attention-cases.md)",
+            "no per-kernel case yet: the replay (_dyn, _dynac), BDA, Q8, the other rows-batched (_bda, _g2, _g4, un-chunked), head-dim-general, sinks, bias and compressed-segment builds, the dsplit and ktile probes, and the other attn_nc_fa builds (docs/backlog/per-kernel-attention-cases.md)",
         ),
     },
     Row {

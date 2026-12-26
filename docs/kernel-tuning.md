@@ -2512,7 +2512,11 @@ rows of 16 heads past 2,096,896 keys).
 `mla.sg_enabled` (default `true`) lets DeepSeek MLA attention take the subgroup
 single-pass tier (`mla.comp`'s `-DMLA_SG` builds) on a device that can pin
 `mla.sg_width`; off, it takes the scalar two-pass builds. The two are not
-bit-identical (the tier's online softmax sums in another order).
+bit-identical (the tier's online softmax sums in another order). The tier sums
+its keys a batch at a time and adds each batch into the running sums of the
+weights and of the weighted V, and marks those two adds `precise` so that a
+driver keeps the order (AMD's Windows driver 26.12.1 did not on an RX 9060 XT).
+The scalar builds add key by key.
 
 `attn_decode.short_pipeline` (`off`, `hd128`, `hd256` or `all`; default `off`,
 `hd128` on a discrete Intel Xe1 under Mesa's ANV, measured faster on an Arc

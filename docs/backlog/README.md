@@ -50,7 +50,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [A warp prefill GEMM for `Q2_0` is parked](q2-warp-prefill-gemm.md)
 - [F16 weights above 16 rows run fallback kernels](f16-gemv-structure.md)
 - [Beat llama.cpp across remaining Xe1 & MX550 shapes](xe1-mx550-beat-llama.md)
-- [A driver may fold `mla_sg`'s batch of keys into its running sum](mla-sg-batch-order.md)
+- [Running sums and promised orders a driver may still regroup](mla-sg-batch-order.md)
 - [AMD's 26.12.1 driver sums the one-head `attn_decode` differently](attn-decode-identity-amd.md)
 - [Recheck the RX 9060 XT's tuning rows under AMD Windows](amdwin-rx9060xt-tuning-recheck.md)
 - [Does keeping more activation memory still help under WDDM?](activation-retain-wddm.md)

@@ -389,6 +389,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   passed just after it finished.
 - **A generation that fails on a request field logs the field's name**, as a
   refusal before generation does.
+- **DeepSeek latent attention no longer loses accuracy at depth on AMD's Windows
+  driver 26.12.1 (Vulkan, `mla.sg_enabled`)**: on an RX 9060 XT it added the
+  keys' weights up in another order, which made the kernel's rounding error about
+  five times as large at 4,096 keys. The `mla_sg*` kernels now fix the order.
 - **DeepSeek rope keys read as llama.cpp reads them.** On `deepseek2`,
   `deepseek32` and `deepseek4`, a `rope.scaling.original_context_length` of 0
   falls back to the trained context. On `deepseek2` and `deepseek32`, a rope

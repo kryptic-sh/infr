@@ -3370,6 +3370,75 @@ bits; Q is zero in those inputs, so Q·K, the `exp`, the rescale and P's roundin
 are not exercised; and `attn_flash_own_bm32` has no direct bitwise test against
 the 64-row build.
 
+### `mla_sg`'s running sums on AMD's Windows 26.12.1 (2026-12-24, 2026-12-26)
+
+`mla_sg` keeps two running sums over the keys, the weighted V in `sv` and the
+weights in `l`, and adds `MLA_SG_KB` keys up in `acc` and `psum` first. On the
+RX 9060 XT under AMD's Windows driver 26.12.1 (`attn_mla`, 1 row over 4096 keys)
+`attn_mla_matches_its_emulation` failed: an RMS of 2.0779 u·Σ|t| against a floor
+of 0.3887, about what the scalar `mla` reads there (2.0635), which adds key by
+key and is that way by design. Six runs gave the same figure, half of them
+without the pipeline cache.
+
+The figures in the paragraph above, the table and the two experiments below are
+from before the two adds were marked `precise`, and from before `38291e12`
+(#158), which rewrote the score and V loops of `mla.comp` and the floor in
+`mla_floor`. Their floor and figures can't be compared with those of 2026-12-26,
+further down.
+
+| Device, driver                          | `mla_sg`, RMS over u·Σ\|t\| |
+| --------------------------------------- | --------------------------- |
+| RX 9060 XT, Windows 26.11.2, 2026-12-23 | 0.3782                      |
+| RX 9060 XT, Windows 26.12.1, 2026-12-24 | 2.0779                      |
+| RX 9060 XT, RADV (Mesa 26.3.1)          | 0.3804                      |
+| Raphael iGPU, Windows 26.12.1           | 0.3530                      |
+
+The SPIR-V was byte-identical on both Windows drivers. The driver's machine code
+showed it regrouping `l * alpha + psum`, so that the batch went into `l` key by
+key. `measure_attention_orders` cannot see that, since with Q zero every weight
+is 1 and their sum is exact. Of the 269 kernel listings read, `mla_sg` was the
+only one flagged.
+
+Two experiments each fixed it, with `precise` on one of the two sums. Declared
+on a variable of `main`, it also reached the score sums, so neither is the
+kernel as it is now:
+
+| `precise` on           | RX 9060 XT | Raphael |
+| ---------------------- | ---------- | ------- |
+| `acc` and the new `sv` | 0.3917     | 0.3898  |
+| `psum` and the new `l` | 0.3917     | 0.3886  |
+
+The machine code was read through `VK_AMD_shader_info`, with the pipeline cache
+off. The dump code is not on `main`.
+
+**Before and after the fix, on the current source** (2026-12-26, release build,
+AMD's Windows driver 26.12.1, the tree of the fix on `33035fedb`; "old" is the
+same tree with `33035fedb`'s `mla.comp`). `attn_mla`, `mla_sg`, 1 row over 4,096
+keys, RMS over u·Σ|t| against a floor of 0.4381:
+
+| Card       | Old shader                  | Fixed                |
+| ---------- | --------------------------- | -------------------- |
+| RX 9060 XT | 2.0509 (4.68x floor), fails | 0.4148 (0.95x floor) |
+| Raphael    | 0.4007, passes              | 0.3991               |
+
+`mla_sg_adds_sv_and_l_in_one_order`, the worst |sv/l - 1| against a limit of
+3.576e-7:
+
+| Card       | Old shader                                 | Fixed               |
+| ---------- | ------------------------------------------ | ------------------- |
+| RX 9060 XT | 1.287e-5, 8192 of 8192 outputs over, fails | 5.960e-8, none over |
+| Raphael    | 1.192e-7, none over                        | 1.192e-7, none over |
+
+Not run: RADV, and any speed measurement.
+
+### The `attn_decode` builds against their emulation on AMD's Windows 26.12.1 (2026-12-26)
+
+`attn_decode_builds_match_their_emulation`, release build, the tree of the
+`mla_sg` fix above on `33035fedb`: all 22 builds pass on the RX 9060 XT and on
+the Raphael. The highest RMS over its floor on the RX 9060 XT is 1.30x,
+`attn_decode_hd256` at 4,096 keys (1.2011 against 0.9224). Not run: RADV and
+other cards.
+
 ### The fresh-accumulator row on the RX 9060 XT, accuracy runs (2026-12-13)
 
 Moved here on 2026-12-15 from `perf/devices/rx9060xt-radv.md` (the 2026-12-13

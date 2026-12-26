@@ -143,6 +143,24 @@ shared float sv[MLA_MAX_KV_LORA_RANK];
 // Batch `i` writes half `i & 1`, so the single barrier inside batch `i+1` is what orders batch
 // `i`'s read against batch `i+2`'s write to that same half. One barrier per batch, not two.
 shared float sgred[2 * MLA_SG_KB * MLA_NSG];
+// `l` and `sv` are running sums over every key: the running sum rescaled, plus a batch summed on
+// its own first. That keeps the rounding error of a long sum small only if the driver adds in that
+// order, and AMD's Windows driver 26.12.1 on an RX 9060 XT added a batch into `l` key by key.
+// `precise` (SPIR-V `NoContraction`) on this one multiply and add stops it. The order inside a
+// batch is left to the driver, and so are its multiply-adds.
+//
+// Spelled `*` and `+`, not `fma`: glslang puts no `NoContraction` on an `fma`, so a driver may
+// still split and regroup one. Functions of their own because on a variable of `main` glslang
+// carries `precise` back through every value it is computed from, the score dots among them, and
+// it stops at a function's parameters.
+float running_sum(float sum, float alpha, float batch_sum) {
+    precise float s = sum * alpha + batch_sum;
+    return s;
+}
+vec2 running_sum(vec2 sum, vec2 alpha, vec2 batch_sum) {
+    precise vec2 s = sum * alpha + batch_sum;
+    return s;
+}
 #else
 // Scratch for the tree reduction (one slot per lane).
 shared float red[128];
@@ -311,7 +329,7 @@ void main() {
             pb[b] = (jj + b < n_keys) ? exp(sc[b] - m_new) : 0.0;
             psum += pb[b];
         }
-        l = l * alpha + psum;
+        l = running_sum(l, alpha, psum);
         m = m_new;
         // One read-modify-write of `sv` for the whole batch: the batch's contributions sum in a
         // register first.
@@ -332,8 +350,9 @@ void main() {
                     }
                 }
                 uint d = 2u * dp;
-                sv[d] = sv[d] * alpha + acc.x;
-                sv[d + 1u] = sv[d + 1u] * alpha + acc.y;
+                vec2 next = running_sum(vec2(sv[d], sv[d + 1u]), vec2(alpha), acc);
+                sv[d] = next.x;
+                sv[d + 1u] = next.y;
             }
         }
         batch++;

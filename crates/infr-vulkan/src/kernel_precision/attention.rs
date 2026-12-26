@@ -86,6 +86,10 @@
 //! latent attention runs both of its tiers where the subgroup tier's width can be pinned. Every
 //! case pins the tuning parameters that pick its kernel and says which it must dispatch.
 //!
+//! Two modules hold what the case list cannot. [`decode`] runs the `attn_decode` builds
+//! themselves, through the recorder, against `attn_partial`'s shape. [`sum_order`] holds `mla_sg`
+//! to adding its two running sums in one order, which no reference is needed for.
+//!
 //! **Planted faults** ([`a_planted_dropped_p_rounding_exceeds_the_bound`],
 //! [`a_planted_wrong_kv_tile_exceeds_the_bound`], [`a_planted_missing_q_scale_exceeds_the_bound`],
 //! [`a_planted_mrows_missing_q_scale_exceeds_the_bound`],
@@ -110,10 +114,12 @@ use infr_testkit::bound::{self, Score};
 use std::sync::Arc;
 
 mod cases;
+mod decode;
 mod floor;
 mod inputs;
 mod reference;
 mod run;
+mod sum_order;
 
 use cases::{
     AttnCase, DECODE_TUNE, Kind, MLA_SCALAR_TUNE, MLA_SG_TUNE, MROWS_SG16_TUNE, MROWS_SG32_TUNE,
@@ -904,6 +910,28 @@ fn the_attention_block_widths_are_the_built_kernels() {
         ),
         [batch.as_str()]
     );
+}
+
+/// Every `mla_sg` build adds a batch into both of its running sums through `mla.comp`'s
+/// `running_sum`, whose `precise` holds the order: a plain expression there lets a driver regroup
+/// it.
+#[test]
+fn every_mla_sg_build_adds_into_its_running_sums_through_running_sum() {
+    let stems: Vec<&str> = crate::precision_table::BUILT_STEMS
+        .iter()
+        .copied()
+        .filter(|s| s.starts_with("mla_sg"))
+        .collect();
+    assert_eq!(stems.len(), 4, "{stems:?}");
+    for stem in stems {
+        let code = built_code(stem);
+        for call in [
+            "l = running_sum(l, alpha, psum);",
+            "next = running_sum(vec2(sv[d], sv[d + 1u]), vec2(alpha), acc);",
+        ] {
+            assert!(code.contains(call), "{stem}: no `{call}`");
+        }
+    }
 }
 
 /// Every case id is a family some case runs.

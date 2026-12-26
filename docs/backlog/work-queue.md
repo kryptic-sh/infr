@@ -23,8 +23,10 @@ free machine takes its highest item.
      plan 23's S9 switch of the MX550 and the RX 7900 XTX);
    - [`qwen3-deep-int8-kl-mean`](qwen3-deep-int8-kl-mean.md),
      [`qwen3-ub32-prefill-rdna3`](qwen3-ub32-prefill-rdna3.md);
-   - [`mla-sg-batch-order`](mla-sg-batch-order.md) and
-     [`attn-decode-identity-amd`](attn-decode-identity-amd.md) (one slice);
+   - [`mla-sg-batch-order`](mla-sg-batch-order.md) (RADV checks and timing of
+     the `mla_sg` fix, then the other kernels) and
+     [`attn-decode-identity-amd`](attn-decode-identity-amd.md) (timing; the
+     bit-identity tests wait for the owner);
    - [`amdwin-deep-float-decode`](amdwin-deep-float-decode.md),
      [`deltanet-chunked-split-tolerance`](deltanet-chunked-split-tolerance.md),
      [`default-kernel-accuracy-audit`](default-kernel-accuracy-audit.md);
@@ -91,8 +93,8 @@ free machine takes its highest item.
 - **infr-windows-9060xt:** [`amdwin-gates-owed`](amdwin-gates-owed.md) and
   [`amdwin-big-moe-gates`](amdwin-big-moe-gates.md);
   [`amdwin-int8-decode-drift`](amdwin-int8-decode-drift.md);
-  [`amdwin-rx9060xt-tuning-recheck`](amdwin-rx9060xt-tuning-recheck.md);
-  `mla-sg-batch-order` with `attn-decode-identity-amd`;
+  [`amdwin-rx9060xt-tuning-recheck`](amdwin-rx9060xt-tuning-recheck.md); the
+  timing left in `mla-sg-batch-order` and `attn-decode-identity-amd`;
   `amdwin-deep-float-decode`; [`bonsai-gpu-speed`](bonsai-gpu-speed.md)
   (re-measure PTQ1_0 and Q1_0 against the fork, record the gaps on its device
   page, then warp builds);

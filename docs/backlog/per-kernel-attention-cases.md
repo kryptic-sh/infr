@@ -9,23 +9,26 @@ S5f's attention cases (`kernel_precision/attention/cases.rs`) cover `attn_kv`,
 does not hold the 64-row tile) with `attn_flash_combine` (prefill on a coopmat
 device), `attn_nc_fa_hd128_g2` and `attn_nc_fa_hd256_g2`, `mla_sg` and `mla`,
 and `attention` (`attn.comp`, reached only through `Recorder::attention`), all
-over f16 K and V caches with no sinks, bias, soft cap or compressed segment. The
-rows in `precision_table/table.rs` that name this item have no case:
+over f16 K and V caches with no sinks, bias, soft cap or compressed segment.
+`attention/decode.rs` covers every `attn_decode` build, static and replayed (run
+on the RX 9060 XT and the Raphael under AMD's Windows driver only; RADV and the
+other cards are owed). The rows in `precision_table/table.rs` that name this
+item have no case:
 
 - The three-pass attention (`attn_qk*`, `attn_softmax`, `attn_pv*`,
   `attn_pv_reduce`), which the XTX takes for head dim 256 prefill: its scores
   are f32 and its probabilities f16, and its Q is scaled first
   (`ATTN_THREE_PASS`); `roundings` refuses the scaled Q, so the reference needs
   a pre-scaled Q first.
-- Other builds: the decode replay (`attn_partial_dyn`, `_dynac`,
-  `attn_combine_live`, `attn_live`), the BDA, Q8, the other rows-batched
-  (`_bda`, `_g2`, `_g4`, un-chunked), head-dim-general, sinks, bias and
-  compressed-segment builds, `attn_decode`, the dsplit and ktile probes, the
-  other `attn_nc_fa` builds, and the other flash builds (bm16 tiles, the other
-  bm32 tiles, GQA fold, fused, register-O, subgroup-row, cm2, staged and BDA).
-  The replay path keeps its own host mirror, `tests/attn_split_host.rs` (with
-  its `host_attention`), which also covers the combine's batch-of-8 edges no
-  case reaches.
+- Other builds: the decode replay of `attn_partial` (`attn_partial_dyn`,
+  `_dynac`; its `attn_live` and `attn_combine_live` run in the `attn_decode`
+  replay cases), the BDA, Q8, the other rows-batched (`_bda`, `_g2`, `_g4`,
+  un-chunked), head-dim-general, sinks, bias and compressed-segment builds, the
+  dsplit and ktile probes, the other `attn_nc_fa` builds, and the other flash
+  builds (bm16 tiles, the other bm32 tiles, GQA fold, fused, register-O,
+  subgroup-row, cm2, staged and BDA). The replay path keeps its own host mirror,
+  `tests/attn_split_host.rs` (with its `host_attention`), which also covers the
+  combine's batch-of-8 edges no case reaches.
 - The `_bm32` flash builds get an emulation case only where the 64-row tile does
   not fit. On 64 KiB devices they have none, although the row
   `radv-rdna4-flash-bm32` forces that tile on RDNA4 under RADV (where

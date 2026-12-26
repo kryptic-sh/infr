@@ -20,6 +20,3 @@ Owed:
   ([`rdna-mixed-phase-switch`](rdna-mixed-phase-switch.md)), and Gemma-3 `gpu`
   and `gpu-ub32` prompt 0 first-position `kl_max` and `kl_mean` over their
   bounds.
-- **`gemma3-1b-gpu-float-ub32-decode-kl-max-rdna4-win` is stale** on the RX 9060
-  XT under AMD Windows (driver 26.12.1) at `70cb7b8e` and at `f9f6138c`, cause
-  unknown, so the Gemma-3 gate fails there until it is resolved.

@@ -2531,12 +2531,41 @@ the small Q4_K Linears the int8 multi-row GEMV: at `70cb7b8e`, setting only
 `mmv_mrow.min_elems=8388608` brings `native_q4k` back in a 12-token prefill,
 while the previous `mmv_mrow.min_m` (3) and `mmv_mw.min_elems` (2097152) do not.
 It is recorded as the known defect `lfm3-q4-gpu-prefill-mixed-f16-int8-rdna4`,
-not as a pass. Under the AMD Windows driver stale entries stay (decode mixes, an
-LFM3 prefill mix and a Gemma-3 `kl_max`), so the ERNIE Q4, Gemma-3, LFM3 Q4 and
-Qwen3-0.6B gates still fail there until they are resolved
-([`mixed-precision-phases`](../backlog/mixed-precision-phases.md),
-[`shadow-gate-findings`](../backlog/shadow-gate-findings.md)). Exl3 runs are
-owed ([`precision-s2-gaps`](../backlog/precision-s2-gaps.md)).
+not as a pass. Under the AMD Windows driver the two ERNIE Q4 decode-mix entries,
+reported stale, stay, so that gate still fails there until they are resolved
+([`mixed-precision-phases`](../backlog/mixed-precision-phases.md)); the stale
+Gemma-3, LFM3 Q4 and Qwen3-0.6B entries are removed (below). Exl3 runs are owed
+([`precision-s2-gaps`](../backlog/precision-s2-gaps.md)).
+
+#### The RX 9060 XT's stale AMD Windows entries
+
+`gpu_seam_tolerance_qwen3`, `gpu_seam_tolerance_gemma3` and
+`gpu_seam_tolerance_lfm3_q4` on the RX 9060 XT (`Vulkan0`), AMD Windows driver
+26.12.1, commit `66c3a807c` (run before its rebase, with the same kernel code),
+2026-12-26/27, `INFR_TOL_REFCACHE=on`, `INFR_TEST_REQUIRE_MODELS=all`. Each
+failed only through `forced::settle` naming the entries below stale, and they
+are removed. In every mixed decode cell the decode's Linears now run `Int8/b32`
+only. The figures are the largest among the prompts the entry covered; kl_max is
+held to its row's limit, the larger of the shadow bound and the row's floor, and
+kl_mean to its bound.
+
+| Entry (`…-rdna4-win`)                     | Prompts | Runs as now               | Largest kl_max (limit)                  | Largest kl_mean (bound)   |
+| ----------------------------------------- | ------- | ------------------------- | --------------------------------------- | ------------------------- |
+| `qwen3-0.6b-gpu-decode-mixed-f32-i8`      | 0, 1, 2 | decode `Int8/b32`         | `8.8507e-3` p0 pos 33 (`2.8744e-2`)     | `1.1852e-3` (`2.5385e-3`) |
+| `qwen3-0.6b-gpu-ub32-decode-mixed-f32-i8` | 0, 2    | decode `Int8/b32`         | `8.8507e-3` p0 pos 33 (`2.8744e-2`)     | `1.1375e-3` (`2.1093e-3`) |
+| `gemma3-1b-gpu-decode-mixed-f32-i8`       | 0, 1, 2 | decode `Int8/b32`         | `2.9954e-2` p1 pos 46 (`1.6034e-1`)     | `3.8362e-3` (`7.1117e-3`) |
+| `gemma3-1b-gpu-ub32-decode-mixed-f32-i8`  | 0, 1, 2 | decode `Int8/b32`         | `2.9954e-2` p1 pos 46 (`1.6034e-1`)     | `3.8362e-3` (`7.1117e-3`) |
+| `gemma3-1b-gpu-float-ub32-decode-kl-max`  | 2       | decode `F32`              | `1.6221e-4` p2 pos 179 (`2.1558e-4`)    | `8.1517e-6` (`2.0000e-5`) |
+| `lfm3-q4-gpu-prefill-mixed-f32-f16-i8`    | 0       | `F16-operand`, `Int8/b32` | prefill `2.5818e-3` pos 6 (`1.0000e-2`) | `1.0756e-3` (`3.4833e-3`) |
+| `lfm3-q4-gpu-decode-mixed-f32-i8`         | 0, 1, 2 | decode `Int8/b32`         | `4.1429e-3` p1 pos 63 (`1.0000e-2`)     | `9.3732e-4` (`2.0000e-3`) |
+| `lfm3-q4-gpu-ub32-decode-mixed-f32-i8`    | 0, 2    | decode `Int8/b32`         | `3.0487e-3` p2 pos 184 (`1.0000e-2`)    | `6.6979e-4` (`2.0000e-3`) |
+
+The Gemma-3 `kl_max` cell read `2.4197e-4` at that position when it was entered.
+The LFM3 `gpu` prompt 0 prefill is not cleared: it lost its F32 `native_q4k` but
+still mixes, so it is logged `UNEXPECTED`
+([`mixed-precision-phases`](../backlog/mixed-precision-phases.md), which lists
+the other such cells of these runs). The commit that moved each result was not
+isolated. No run on the pruned tree has confirmed the removal yet.
 
 ### linux-xtx: RX 7900 XTX and Raphael iGPU, ERNIE, LFM3 and Qwen3.5 (2026-12-13)
 
@@ -2757,7 +2786,9 @@ buckets under this driver, so they hold every RDNA4 and RDNA2 part under it
 (other RDNA4 cards, discrete RX 6000, other Raphael iGPUs), not only these two;
 three entries sit within about 2% of their shadow bound and could go stale on
 another part: `qwen3-1.7b-gpu-ub32-decode-kl-max-rdna2-win` (1.01x),
-`gemma3-1b-gpu-first-kl-max-rdna2-win` and its `gpu-ub32` twin (1.02x).
+`gemma3-1b-gpu-first-kl-max-rdna2-win` and its `gpu-ub32` twin (1.02x). Some
+`AmdRdna4` entries have since been removed as stale, with their replayed cells
+([above](#the-rx-9060-xts-stale-amd-windows-entries)).
 
 **Live re-run:** the AMD Windows entries ran live on a tree carrying the port's
 entries, including the two since-removed STALE ones, on top of the S9 order

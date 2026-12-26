@@ -388,8 +388,8 @@ counted; `note_untimed_replay` is never called) and
 runner) are CI-checkable in part: a guard test can assert the counter and the
 driver's refusal, and the timings wait. The runner is SHORT on 20 kernels
 (listed in `docs/backends/metal.md`), so CI covers their fallbacks only. On a
-contributor's M3 Pro the tests launched 12 of them; the other eight have no
-test.
+contributor's M3 Pro the tests launched 12 of them; the other eight have no test
+([`metal-kernels-without-a-test`](../backlog/metal-kernels-without-a-test.md)).
 
 ## Risks
 

@@ -76,6 +76,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [gemma-3's int8 rows on the non-coopmat dp4a tier: what the two-code fix leaves](gemma3-dp4a-int8-left.md)
 - [Three ops the GPU computes by another formula than the CPU reference](gpu-cpu-formula-splits.md)
 - [GPU kernels overflow f16 on large activations](gpu-large-activation-overflow.md)
+- [The Hadamard emulation test expects the shuffle builds on every device](hadamard-emulation-without-shuffle.md)
 - [The Raphael's int8 verdict at 16k hangs on one position](igpu-deep-int8-one-position.md)
 - [The order floor cannot cover the int8 GEMV's own valid lane layouts](int8-floor-lane-layouts.md)
 - [No int8 order is declared under AMD's Windows driver](int8-reading-amdwin.md)

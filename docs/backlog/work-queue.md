@@ -29,11 +29,9 @@ free machine takes its highest item.
      [`flash-fold-fresh-acc-spread`](flash-fold-fresh-acc-spread.md);
    - unblocking these: plan 23's S9 (`intel/tolerance-stack`, not on `main`),
      then plan 41's S1 verification and S2a.
-2. **Models.** `mistral4` (plan 52 S1) is being finished on
-   `wrap/plan52-s1-mistral4`: fused expert banks, YaRN keys and a
-   large-activation check, then it lands (this replaces what
-   `parked-plan52-s1-mistral4.md` lists as left). Then plan 52's S2 and the rest
-   of the plan README's order.
+2. **Models.** After `mistral4` (plan 52 S1), the GPU fix for large activations
+   ([`gpu-large-activation-overflow`](gpu-large-activation-overflow.md)), then
+   plan 52's S2 and the rest of the plan README's order.
 3. **Speed gaps** (worst cells are in each `docs/perf/devices/` page's lagging
    table): Qwen3.6-35B-A3B prefill (short turns, 8k to 32k, and at depth) on the
    XTX ([`qwen36-deep-prefill-xtx`](qwen36-deep-prefill-xtx.md)); ERNIE F16 on
@@ -57,9 +55,9 @@ free machine takes its highest item.
 - **mxaddict-pc** (RX 7900 XTX and Raphael; orchestrator):
   `qwen3-deep-int8-kl-mean`, `qwen3-ub32-prefill-rdna3`, the XTX's S9 switch;
   [`rmsnorm-q8-wide-sum-order`](rmsnorm-q8-wide-sum-order.md) and
-  [`flash-fold-fresh-acc-spread`](flash-fold-fresh-acc-spread.md); finish and
-  land `mistral4`, then plan 52 S2;
-  [`qwen36-deep-prefill-xtx`](qwen36-deep-prefill-xtx.md);
+  [`flash-fold-fresh-acc-spread`](flash-fold-fresh-acc-spread.md);
+  [`gpu-large-activation-overflow`](gpu-large-activation-overflow.md), then plan
+  52 S2; [`qwen36-deep-prefill-xtx`](qwen36-deep-prefill-xtx.md);
   [`int8-quantize-fusion`](int8-quantize-fusion.md) (Raphael parity and ABBA
   first); [`f16-gemv-structure`](f16-gemv-structure.md) S3;
   [`tunable-shape-cells-behind`](tunable-shape-cells-behind.md). When booted

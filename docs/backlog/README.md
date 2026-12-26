@@ -42,7 +42,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## Work queue
 
-- [Parked branch: `wrap/plan52-s1-mistral4` (`mistral4` support)](parked-plan52-s1-mistral4.md)
 - [Priority order and per-machine queues](work-queue.md)
 - [The tolerance gates are owed on both AMD Windows cards](amdwin-gates-owed.md)
 - [ERNIE-21B and Qwen3-30B are not gated on RDNA4 under AMD Windows](amdwin-big-moe-gates.md)
@@ -77,6 +76,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [RDNA3's float flash prefill at 32k: the `fresh_acc` + fold spread is not run](flash-fold-fresh-acc-spread.md)
 - [gemma-3's int8 rows on the non-coopmat dp4a tier: what the two-code fix leaves](gemma3-dp4a-int8-left.md)
 - [Three ops the GPU computes by another formula than the CPU reference](gpu-cpu-formula-splits.md)
+- [GPU kernels overflow f16 on large activations](gpu-large-activation-overflow.md)
 - [The Raphael's int8 verdict at 16k hangs on one position](igpu-deep-int8-one-position.md)
 - [The order floor cannot cover the int8 GEMV's own valid lane layouts](int8-floor-lane-layouts.md)
 - [No int8 order is declared under AMD's Windows driver](int8-reading-amdwin.md)
@@ -309,6 +309,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [LFM3 shapes infr refuses, and an untested qwen35 conversion](lfm3-refused-shapes.md)
 - [What the LFM3 phase did not verify](lfm3-unverified.md)
 - [Llama 4 past its first attention chunk](llama4-chunked-attention.md)
+- [Mistral Small 4: real-file metadata, tokenizer and oracle checks](mistral4-real-file-check.md)
 - [Formats beyond GGUF: safetensors, FP8, MLX, EXL3 and more](model-formats-left.md)
 - [What it takes to turn MTP back on](mtp-unpark.md)
 - [Some rope paths accept a negative or non-finite factor](rope-factor-unchecked.md)

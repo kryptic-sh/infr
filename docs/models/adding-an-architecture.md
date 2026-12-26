@@ -215,7 +215,7 @@ Not declined, not planned.
 `deepseek2`; synthetic files only, compared on the CPU with llama.cpp's logits
 and infr's own `deepseek2` path). It has not been run from a real file, and GPU
 runs of one may
-overflow on large expert activations.
+[overflow on large expert activations](../backlog/gpu-large-activation-overflow.md).
 
 **Planned in [plan 52](../plan/52-hot-model-families.md) (in progress):**
 `mistral3` (Mistral Small 3.1/3.2, Ministral 3, Devstral Small/2 — `llama` +

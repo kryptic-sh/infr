@@ -1,7 +1,7 @@
 # 52 — Hot open-weight model families
 
-**Status:** S1 in progress (2026-12-26); next in the model order, now that the
-kernel perf wave has landed.
+**Status:** in progress (2026-12-26): S1 (`mistral4`) code written, checked on
+synthetic files only; S2 is next in the model order, S3–S6 not started.
 
 ## Goal
 
@@ -39,22 +39,32 @@ architectures:
 
 ## Ordered slices
 
-### S1 — `mistral4` (Mistral Small 4)
+### S1 — `mistral4` (Mistral Small 4) — code landed 2026-12-26, checks open
 
 Near-zero-code alias onto `deepseek2`. In `ref/llama.cpp`
 (`src/models/mistral4.cpp`, 6 lines, and `src/models/models.h`),
 `llama_model_mistral4` subclasses `llama_model_deepseek2` directly and reuses
 its hparams loader, tensor loader, and graph builder unchanged.
 
-- **Work:**
-  - Dump a real Mistral Small 4 GGUF to confirm metadata keys (`mistral4.*`
-    prefix) and tokenizer (`tekken` pre-tokenizer).
-  - Add `MISTRAL4` to `crates/infr-llama/src/arch.rs` (`TRANSFORMER`, `ALL`,
-    `ffn_activation`) and wire `mistral4` into `deepseek2` parsing in
-    `crates/infr-llama/src/config/parse.rs`.
-  - Verify `tekken` tokenization and EOG markers against `llama.cpp`.
-- **Verification:** CPU logit parity vs `llama.cpp`, CPU golden, GPU seam test,
-  and `infr compare`.
+- **Landed:**
+  - `MISTRAL4` registered in `crates/infr-llama/src/arch.rs` (`TRANSFORMER`,
+    `ALL`, `ffn_activation`) and wired through `deepseek2` parsing/refusals and
+    sampling defaults; `mistral4` uses `mistral4.*` metadata keys with the same
+    `blk.*` tensors.
+  - `Config::deepseek2` covers `mistral4`; the one arch-string rule in
+    `llama_model_deepseek2::get_yarn_attn_factor` (`mscale = mscale_all_dim`
+    only when `arch == LLM_ARCH_DEEPSEEK2`) is mirrored by a private
+    `deepseek2_arch` flag, so a non-unit multiplier gives `mistral4` the generic
+    ratio like `deepseek32`.
+  - The fused `ffn_gate_up_exps` expert bank of llama.cpp's Mistral Small 4
+    converter, and the file's `yarn_beta_fast` / `yarn_beta_slow` /
+    `yarn_ext_factor` / `yarn_attn_factor`.
+  - Synthetic cases in
+    `crates/infr-llama/tests/synthetic_deepseek2/mistral4.rs`, comparing on the
+    CPU with infr's own `deepseek2` path, and with llama.cpp's logits in
+    `mistral4_llama_cpp.rs`.
+- **Still owed:** a real file's metadata, tokenizer, logits, GPU run and speed,
+  tracked in [the backlog](../backlog/mistral4-real-file-check.md).
 
 ### S2 — `mistral3` (Mistral Small 3.1/3.2, Ministral 3 3B/8B/14B, Devstral Small/2)
 

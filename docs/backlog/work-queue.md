@@ -41,6 +41,10 @@ free machine takes its highest item.
    on and what its S4 still owes; plan 16's S1, the rest of its S3, and S4 to
    S6.
 
+**Beside the model work** (owner, 2026-12-26):
+[plan 59](../plan/59-serve-api.md), the OpenAI and Anthropic APIs in
+`infr serve`, on mxaddict-pc.
+
 **Queues, in order.**
 
 - **mxaddict-pc** (RX 7900 XTX and Raphael; orchestrator):

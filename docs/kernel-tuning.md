@@ -256,8 +256,9 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   multi-row GEMV must match the m = 1 decode's. The `native_gemm_kq_fma` tile's
   sums of 32-element runs cost registers: on RADV the `q4k_t128` build went from
   128 to 192 VGPRs and from 3002 to 3065 instructions against one running sum
-  (`81f8dc06`, 2026-12-22), which matters most on GCN, where fewer waves then
-  fit. The two orders have not been timed against each other.
+  (2026-12-22, before the tile landed in `60b4e837a`), which matters most on
+  GCN, where fewer waves then fit. The two orders have not been timed against
+  each other.
 - `gemm.kq_fma_split_k` lets that GEMM split its k range across workgroups when
   its tiles alone would leave compute units idle, each slice a whole number of
   the format's blocks (256 elements for Q4_K/Q6_K, 32 for the rest);
@@ -1024,8 +1025,18 @@ driver (Qwen3-1.7B Q4_K_M pp512 7580.6 and 7504.5 to 11901.5 and 11869.9 t/s,
 two interleaved runs); the row matches Linux AMDGPU-PRO too, where nothing was
 measured. `amd-proprietary-rdna4-i8cm-kq-off` sets it back to `false` on RDNA4
 under that driver, because the speedup was measured on RDNA3 and RDNA4 runs the
-gfx12 build of the kernel, which nobody has timed or held to the tolerance gate.
-Under RADV no row sets it: it arms there but loses prefill (below).
+gfx12 build of the kernel. Under RADV no row sets it: it arms there but loses
+prefill (below).
+
+Recorded 2026-12-23 for `Q2_0` under the RDNA4 row's driver (RX 9060 XT, AMD
+Windows 26.11.2): this GEMM is much further from the CPU reference than the
+64x64 `native_gemm_q2_0` tile, and no faster than an f16 warp GEMM
+([`q2-warp-prefill-gemm`](backlog/q2-warp-prefill-gemm.md), not landed).
+Ternary-Bonsai-8B `Q2_0_g64`, a 1089-token prompt, 64x64 tile then this GEMM:
+prefill KL max 3.70e-5 and 1.54e-2, mean 9.28e-7 and 2.76e-4; decode KL mean
+9.87e-5 and 2.47e-4; top-1 equal. pp512 at depth 0 on the 8B ran 942 t/s with
+the 64x64 tile, 2507 with this GEMM and 2576 with the f16 warp GEMM. The other
+formats are unmeasured there.
 
 `gemm_i8cm_kq.l_fill_per_cu` (`0..=max`, default `2`) is the workgroups per
 compute unit the large tile's grid (`I8cmTile::L`, 128 tokens x 128 weight rows)
@@ -2033,8 +2044,8 @@ split-K attention tier (`attn_partial_mrows_c256`) for small-m deep-KV prefills:
   `attn_partial_bda`, whose time grows with the row count (496 µs per layer at 2
   rows, 881 µs at 4), where 8 rows take `attn_flash_sg` at 240 µs per layer;
   `attn_flash.min_rows = 2` changed nothing there; the rows-batched tier takes
-  those shapes once `min_rows` admits them (an RDNA4 RADV row at `3` is held on
-  a branch, not in `table.toml`). On the RX 7900 XTX (RADV, Mesa 26.3.2) a
+  those shapes once `min_rows` admits them (an RDNA4 RADV row at `3` is held
+  back, not in `table.toml`). On the RX 7900 XTX (RADV, Mesa 26.3.2) a
   2026-12-20 A/B of `12`, `4`, `3` and `2` at pp2 and pp4 at d0, d16384 and
   d32768 on Qwen3-0.6B, 1.7B and 8B, per kernel path: at pp2 only `2` takes the
   batched path and it costs 21% to 49% at d16384 and d32768; at pp4 the batched
@@ -2243,6 +2254,45 @@ split-K attention tier (`attn_partial_mrows_c256`) for small-m deep-KV prefills:
     `gpu-float` pre-existing shadow FAIL `7.6298e-5 > 6.2956e-5` on both arms).
 
   This backs `intel-xe-lp-anv-integrated-mrows-sg16`.
+
+Recorded 2026-12-14, `attn_mrows.min_rows` 12 (the default) against 3 on the RX
+9060 XT under AMD Windows 26.11.2: infr `633b548e`, llama.cpp `b3dceab`,
+`infr bench` and `llama-bench` `-r 2`, Qwen3 `Q4_K_M`, f16 KV, `min_kv` 8192,
+two runs per arm (in the order 12, 3, 3, 12 for pp3 and 12, 4, 3, 2, 2, 3, 4, 12
+for pp4), llama.cpp before and after. The load was not recorded. t/s:
+
+| Model | Cell       | 12            | 3             | llama.cpp     |
+| ----- | ---------- | ------------- | ------------- | ------------- |
+| 0.6B  | pp3@d16384 | 129.0 / 134.8 | 221.0 / 223.0 | 270.8 / 298.1 |
+| 0.6B  | pp4@d16384 | 142.8 / 142.8 | 293.7 / 290.8 | 383.1 / 396.7 |
+| 0.6B  | pp3@d32768 | 71.2 / 71.2   | 113.1 / 114.1 | 186.6 / 173.3 |
+| 0.6B  | pp4@d32768 | 74.4 / 74.9   | 148.0 / 148.6 | 237.4 / 241.9 |
+| 1.7B  | pp3@d16384 | 124.2 / 124.0 | 193.7 / 196.1 | 233.3 / 231.6 |
+| 1.7B  | pp4@d16384 | 132.9 / 133.5 | 255.0 / 255.8 | 280.4 / 298.3 |
+| 1.7B  | pp3@d32768 | 68.6 / 68.7   | 106.5 / 106.6 | 152.6 / 151.7 |
+| 1.7B  | pp4@d32768 | 72.0 / 71.9   | 138.0 / 138.3 | 193.0 / 197.3 |
+| 8B    | pp3@d16384 | 64.2 / 64.1   | 77.7 / 77.8   | 101.9 / 107.5 |
+| 8B    | pp4@d16384 | 69.2 / 69.6   | 100.8 / 101.1 | 133.4 / 137.0 |
+| 8B    | pp3@d32768 | 39.2 / 38.7   | 50.7 / 50.5   | 82.9 / 83.1   |
+| 8B    | pp4@d32768 | 41.2 / 41.2   | 66.0 / 65.8   | 107.7 / 107.8 |
+
+pp2 is unchanged at 3 (at `2` it gained on 0.6B and 1.7B at d16384 and d32768
+and not on 8B). At `min_rows = 3`, lowering `min_kv` from 8192 to 4096 at d4096
+(`-r 3`, t/s, two runs each; 2048 reads about the same as 4096):
+
+| Model | Cell | `min_kv` 8192 | `min_kv` 4096 |
+| ----- | ---- | ------------- | ------------- |
+| 0.6B  | pp3  | 498 / 483     | 596 / 594     |
+| 0.6B  | pp4  | 540 / 550     | 743 / 745     |
+| 1.7B  | pp3  | 383 / 385     | 433 / 427     |
+| 1.7B  | pp4  | 445 / 447     | 548 / 552     |
+| 8B    | pp3  | 131 / 130     | 136 / 136     |
+| 8B    | pp4  | 157 / 157     | 175 / 175     |
+
+At `min_rows = 2`, 8B pp2 at d4096 loses a little to the lower `min_kv` (85.5 /
+85.3 to 83.2 / 83.0). The row (`min_rows` 3, `min_kv` 4096) against the default
+takes pp8, pp16 and pp32 at d4096 up by 18% to 53% on the three models, and
+leaves pp512 at d4096 and those three at d8192 within 1.1%.
 
 `attn_flash.row_own` puts the cooperative-matrix flash prefill's O tile in
 loop-carried accumulators (`attn_flash_own`) instead of the shared `Os` slab.
@@ -2528,8 +2578,9 @@ with and without the residual:
   the row loop stays unrolled. It has not been timed there.
 
 **The other drivers** (2026-12-22, `d60f5658` or the builds of `4a7b1800`
-against `99864cb4`; on the RX 7900 XTX, `f105a818` against `25009fa7`; the
-`sg_gemv` cases pass on each, at every width the GPU can pin):
+against the width change as it was before it landed as `d94c9ca43`; on the RX
+7900 XTX, `f105a818` without and with that change; the `sg_gemv` cases pass on
+each, at every width the GPU can pin):
 
 | GPU, driver                     | Default width                                                                                            | Native 64 under `INFR_FORCE_WAVE64=1` against the emulated 32                                              |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |

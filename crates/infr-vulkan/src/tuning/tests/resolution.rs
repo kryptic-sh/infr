@@ -132,8 +132,9 @@ params = { "gemv_sg.rows" = 2 }
 }
 
 /// The int8 coopmat K-quant GEMM stays off on an RDNA4 card under the AMD proprietary driver,
-/// whose driver-wide row turns it on for RDNA3: the layout probe now arms it there, and nothing
-/// has measured it. RDNA3 under that driver keeps it on; a user still opts in.
+/// whose driver-wide row turns it on for RDNA3: the layout probe now arms it there, and only
+/// `Q2_0` has been measured, not in its favour. RDNA3 under that driver keeps it on; a user
+/// still opts in.
 #[test]
 fn i8cm_kq_stays_off_on_rdna4_under_amd_proprietary() {
     let rdna4 = fixture("rx9060xt-amdwin");

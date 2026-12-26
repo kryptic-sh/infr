@@ -34,8 +34,9 @@ command = "infr bench <model> -p 512 -n 0 -r 3, two interleaved runs against the
 evidence = "pp512 Qwen3-1.7B Q4_K_M 7580.6/7504.5 -> 11901.5/11869.9 t/s; LFM3-1.7B 7165.3/7045.8 -> 12098.1/12075.9; SmolLM3-3B 4000.9/3994.2 -> 6258.9/6253.3 (commit 9d197bb1, CHANGELOG)"
 
 # Keeps the row above off RDNA4: its speedup was measured on RDNA3, and RDNA4 runs the gfx12 build
-# of the kernel (a different accumulator layout), which nobody has timed or held to the tolerance
-# gate there yet. Unmeasured, so off; `INFR_TUNE=gemm_i8cm_kq.enabled=true` opts in.
+# of the kernel (a different accumulator layout). On Q2_0 there it is far further from the CPU
+# reference than the 64x64 tile, and the other formats are unmeasured. So off;
+# `INFR_TUNE=gemm_i8cm_kq.enabled=true` opts in.
 [[row]]
 id = "amd-proprietary-rdna4-i8cm-kq-off"
 match = { vendor = "amd", arch = "AmdRdna4", driver = "AMD_PROPRIETARY" }
@@ -45,10 +46,10 @@ params = { "gemm_i8cm_kq.enabled" = false }
 [row.source]
 by = "infr maintainers"
 device = "AMD Radeon RX 9060 XT (GFX1200)"
-driver = "AMD Windows driver 2.0.416 (AMD_PROPRIETARY)"
-date = "2026-11-29"
-command = "none: the row records that RDNA4 is unmeasured, not a measurement"
-evidence = "unmeasured on RDNA4 (docs/backlog/rdna4-unmeasured.md); amd-proprietary-i8cm-kq's numbers are RDNA3's"
+driver = "AMD Windows driver 26.11.2 (AMD_PROPRIETARY)"
+date = "2026-12-23"
+command = "commit 75d7209b with a prototype of the q2 warp change (not landed, docs/backlog/q2-warp-prefill-gemm.md): infr bench prism-ml/Ternary-Bonsai-8B-gguf:Q2_0_g64 -p 512 -n 0 -r 6 --dev Vulkan0, first rep dropped, arms by --set of gemm.q2_warp, gemm.coopmat_fresh_acc and gemm_i8cm_kq.enabled alternated (plain, warp, fresh, this GEMM and back), under gatr perf; KL against the CPU reference with measure_gpu_tolerance on a 1089-token prompt"
+evidence = "Q2_0 only, other formats unmeasured: Ternary-Bonsai-8B Q2_0_g64 pp512@d0 942 (64x64 tile), 2507 (this GEMM), 2576 (f16 warp) t/s; prefill KL max 3.70e-5 -> 1.54e-2 with this GEMM; figures in docs/kernel-tuning.md, gemm_i8cm_kq.enabled"
 
 [[row]]
 id = "amd-proprietary-rdna4-wddm-budget-90"

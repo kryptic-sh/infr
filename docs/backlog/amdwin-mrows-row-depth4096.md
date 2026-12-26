@@ -22,10 +22,20 @@ doc, "The AMD Windows mrows row, the spread".
   d32768 on one build: the runs on record had `min_kv = 4096`, which also
   changes the chunks between 4096 and 8192. In those runs the row was no worse
   than the default at d16384 at every height run (2, 3, 4 and the default).
+- (c) send these turns to flash with the GQA fold instead, **not measured**:
+  `attn_flash.gqa_fold=true`, `sg_rows=true`, `min_rows=2`, `min_head_rows=16`,
+  `min_kv_deep=4096`. An A/B of the default, the row and this arm is owed (speed
+  at pp2 to pp4, d4096 to d32768, with pp8 to pp32 as controls, since `gqa_fold`
+  moves those too), then accuracy. Only a profile of the arm exists (2026-12-14,
+  Qwen3-1.7B `Q4_K_M`, `633b548e`, 26.11.2, one `INFR_PROF_OPS=1` run a cell;
+  kernel time a dispatch, without the combine pass of 5 to 20 us): at d4096 pp2
+  122.3 and pp3 123.2 us (`attn_flash_warp_bm32`), pp4 68.0 us
+  (`attn_flash_own_fold_bm16`); at d16384 470.1, 471.4 and 233.9 us on the same
+  kernels.
 
 Recommendation (not an answer): (b), since the d16384 runs so far show no
 exceedance the default does not have.
 
-The raw output is on `windows-9060xt/ub-spread-parked` (`d085d12e`,
-`parked/ub-spread/`), beside that day's gate runs. Once the decision is made,
-the branch's deletion is the owner's to approve.
+**Speed:** `min_rows = 3` takes pp3 and pp4 at 16k and 32k up by 21 to 105%, and
+`min_kv = 4096` adds more at d4096 (figures:
+[`kernel-tuning.md`](../kernel-tuning.md), `attn_mrows.min_rows`).

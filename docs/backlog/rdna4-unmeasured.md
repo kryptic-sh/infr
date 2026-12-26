@@ -3,9 +3,11 @@
 2026-11-29.
 
 - **The int8 coopmat GEMMs under the AMD Windows driver.** The layout probe now
-  knows gfx12's layout and each kernel has a `_gfx12` build, but neither has run
-  under this driver. `amd-proprietary-rdna4-i8cm-kq-off` keeps the K-quant tier
-  off until it has. Needed on the RX 9060 XT with
+  knows gfx12's layout and each kernel has a `_gfx12` build. Only the `Q2_0`
+  GEMM was measured under this driver
+  ([`kernel-tuning.md`](../kernel-tuning.md), `gemm_i8cm_kq.enabled`); the other
+  formats and the Q8_0 tier are not. `amd-proprietary-rdna4-i8cm-kq-off` keeps
+  every format off. Needed on the RX 9060 XT with
   `INFR_TUNE=gemm_i8cm_kq.enabled=true,gemm.i8_coopmat_q8=true`: the init line
   naming the layout, the op parity tests (`i8cm_kq_matches_its_decomposition`,
   `i8cm_q8_0_matches_its_decomposition`, `i8cm_matches_resident`), the tolerance

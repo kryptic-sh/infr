@@ -6,11 +6,17 @@ On the RX 9060 XT (RADV), 2- to 4-token turns at 16k and 32k ran at 0.40x to
 0.70x of llama.cpp. The rows-batched split-K tier serves them once
 `attn_mrows.min_rows` admits them. The orchestrator chose 3 (2026-12-14): 2
 costs Qwen3-8B 6 to 9% on 2-token turns at depth. Speeds:
-`docs/perf/devices/rx9060xt-radv.md`, "2026-12-14: `attn_mrows.min_rows`".
+`docs/perf/devices/rx9060xt-radv.md` at `14056113a`, "2026-12-14:
+`attn_mrows.min_rows`". At d0 and d4096, where `min_kv` gates the tier, the
+arms' means differ by -1.4% to +3.8%. A profile of 4-row turns at d8192 on
+Qwen3-0.6B (2026-12-14,
+`INFR_UBATCH=4 INFR_PROF_OPS=1 infr bench <model> -p 64 -n 0 -d 8192 -r 1`)
+reads 171.1 us a dispatch for `attn_partial_mrows_c256_bda` with the row and
+277.7 us for `attn_partial_bda` without.
 
-**Parked:** `radv-rdna4-mrows-min-rows` with its snapshot, test and docs on
-`rdna4-linux/mrows-min-rows-3-wip` (`23faec42`), not built since its rebase; the
-snapshot hash needs `INFR_TUNING_SNAPSHOT_UPDATE`.
+**Not landed:** the row `radv-rdna4-mrows-min-rows` (`attn_mrows.min_rows = 3`,
+AMD RDNA4 under Mesa RADV), to be written again with its tuning tests and
+snapshot.
 
 **Blocked on** the owner's rule (c) (`docs/testing/gpu-tolerance.md`, "Gating a
 route change at depth"). Measured at 16k, `gpu-float` only, heights 3 to 7: the

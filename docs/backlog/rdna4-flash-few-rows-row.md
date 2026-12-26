@@ -7,10 +7,14 @@ A row setting `attn_flash.min_rows = 2`, `attn_flash.min_head_rows = 16` and
 flash builds instead of the per-row split-K pass. Reported speed on the RX 9060
 XT: pp2 to pp4 1.4 to 3.5x, pp8 1.05 to 1.37x, pp512 flat.
 
-**Parked:** `rdna4-linux/flash-few-rows` (`5d26aec8`) holds the row, its tuning
-tests and one plan check; not built since its rebase, and the snapshot hash
-needs `INFR_TUNING_SNAPSHOT_UPDATE`. The accuracy tests are on `main`
-(`attn_flash_few_rows_tests.rs`).
+**Not landed:** the row (`radv-rdna4-flash-few-rows`, AMD RDNA4 under Mesa
+RADV), to be written again with its tuning tests and snapshot. Its values were
+provisional, pending an A/B against `attn_flash.min_rows = 4` and
+`attn_flash.min_head_rows = 32`. The accuracy tests are on `main`
+(`attn_flash_few_rows_tests.rs`); worth adding to their `case_pick` is an assert
+that the fold build's plan follows the fold rule (`rows * g >= 8` folds, at the
+16-row tile, `g` being the query heads per KV head), so that a change to it does
+not pass as a skipped case.
 
 **Why it is held:** it fails the owner's rule (c) at 16k with the plain
 accumulate: Qwen3-0.6B `gpu-float`, height 5, prefill KL 2.241e-4 against the

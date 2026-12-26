@@ -851,8 +851,8 @@ them; `gpu` and `gpu-ub32` are equal on the XTX and Raphael; the XTX is the RX
 there, the Raphael cells from its kernel inventory run in the all four-output
 layout, its default. The RX 9060 XT (RDNA4, RADV Mesa 26.3.1, 2026-12-23) cells
 are its gates at `1013c600`. Its before trees differ from that by more than this
-change, so its moves are not attributed to it alone: `81f8dc06` for gemma3 (the
-float tile's branch, never on main, with `gemm.kq_fma` on) and `d60f5658` for
+change, so its moves are not attributed to it alone: for gemma3 the float tile
+before it landed as `60b4e837a` (with `gemm.kq_fma` on) and `d60f5658` for
 ERNIE.
 
 | Cell                                | Device     | Before                  | After                   | Bound, before to after                        |
@@ -3256,6 +3256,12 @@ so a fresh tile per block takes 16 accumulator floors plus the floors of every
 product. The product floors do not depend on the accumulator. A fresh tile per
 step would leave 3 accumulator floors a step and every product floor, and costs
 three more f32 adds per fragment per block.
+
+**Under AMD's Windows driver (2026-12-14).** At `9f42c778` the five
+fresh-accumulator tests (`attn_flash_few_rows_tests` and the two `fresh_acc`
+adapter tests) passed on the RX 9060 XT, AMD Windows 26.11.2, with nearly the
+same bias as under RADV: `attn_flash_sg` at 16,449 keys over 8 splits reads
+-3.08e-6 plain and -4.25e-7 fresh.
 
 ### `attn_flash.fresh_acc` at 16k on Qwen3-1.7B: a loss is not resolved from the split-count spread (2026-12-22)
 
@@ -6419,7 +6425,7 @@ of several rows and takes the tier too.
 **The RDNA4 RADV mrows row, ub3 to ub7 (2026-12-14).**
 [`rdna4-mrows-min-rows-row`](../backlog/rdna4-mrows-min-rows-row.md) keeps the
 row's status. The row, `radv-rdna4-mrows-min-rows` (`attn_mrows.min_rows = 3`),
-is held on `rdna4-linux/mrows-min-rows-3-wip` and is not in `table.toml`.
+was held back and is not in `table.toml`.
 
 **Accuracy at the row's row counts, what was run.** The gate's deep case
 (`gate_deep`, `gpu_deep_tolerance`) has no chunk-height knob, so it never takes
@@ -6476,9 +6482,8 @@ runs' `TOL` lines on 2026-12-14, and the reference times off their
 
 **The RDNA4 RADV flash few-rows row (2026-12-14 and 2026-12-15).**
 `attn_flash.min_rows=2`, `attn_flash.min_head_rows=16`,
-`attn_flash.gqa_fold=true`, held on `rdna4-linux/flash-few-rows`. RX 9060 XT
-(Mesa 26.3.1), `measure_gpu_tolerance`, Qwen3-0.6B, `gpu-float`,
-`INFR_TOL_ROWS=1`.
+`attn_flash.gqa_fold=true`, held back and not in `table.toml`. RX 9060 XT (Mesa
+26.3.1), `measure_gpu_tolerance`, Qwen3-0.6B, `gpu-float`, `INFR_TOL_ROWS=1`.
 
 - **16k, plain accumulate, height 5** (the height that dispatches
   `attn_flash_own_fold_bm16`): prefill KL 2.2407e-4 in both reps of one build,

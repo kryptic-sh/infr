@@ -46,6 +46,8 @@ free machine takes its highest item.
    on and what its S4 still owes; plan 16's S1, the rest of its S3, and S4 to
    S6.
 
+**After the v0.11.0 work:** [`q2-warp-prefill-gemm`](q2-warp-prefill-gemm.md).
+
 **Beside the model work** (owner, 2026-12-26):
 [plan 59](../plan/59-serve-api.md), the OpenAI and Anthropic APIs in
 `infr serve`, on mxaddict-pc.
@@ -62,8 +64,9 @@ free machine takes its highest item.
   first); [`f16-gemv-structure`](f16-gemv-structure.md) S3;
   [`tunable-shape-cells-behind`](tunable-shape-cells-behind.md). When booted
   into Windows ([`windows-boot-checks`](windows-boot-checks.md)):
-  [`deep-igpu-float-rerun`](deep-igpu-float-rerun.md) and the two AMD Windows
-  device pages (last full sweeps older than the RADV ones).
+  [`deep-igpu-float-rerun`](deep-igpu-float-rerun.md),
+  [`i8cm-kq-per-format`](i8cm-kq-per-format.md)'s RDNA3 measurement and the two
+  AMD Windows device pages (last full sweeps older than the RADV ones).
 - **infr-linux-intel-xe1-mx550** (Intel and NVIDIA kernels, and plan 23): S9 for
   its two GPUs; [`xe1-mx550-beat-llama`](xe1-mx550-beat-llama.md) (Slices 16 to
   18); [`qwen35-mixed-decode`](qwen35-mixed-decode.md) and
@@ -85,10 +88,6 @@ free machine takes its highest item.
   fill); `windows-9060xt/refcache-floor-entries` (not on `main`; waits for S9);
   [`amdwin-sweep-owed`](amdwin-sweep-owed.md). The orchestrator owes the
   decision in [`amdwin-mrows-row-depth4096`](amdwin-mrows-row-depth4096.md).
-  Parked, both on a tree from before the refactor and neither fully checked:
-  `windows-9060xt/q2-warp-gemm` (a warp GEMM for Q2_0) and
-  `windows-9060xt/i8cm-per-format` (`gemm_i8cm_kq` chosen per format; off for
-  Q2_0, whose prefill KL maximum was 417 times the float tile's).
 - **infr-linux-9060xt:** plan 41's S1 verification;
   [`float-prefill-tile-formats`](float-prefill-tile-formats.md) (landed as
   `60b4e837a`; the miss and the order A/B are left);

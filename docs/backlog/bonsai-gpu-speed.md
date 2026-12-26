@@ -24,8 +24,9 @@ through the other sessions.
     takes 19. `Q1_0` runs the same way. Slice E below.
   - **Prefill, `Q2_0` / `PQ2_0`:** 0.37 to 0.64 from pp512 up. The plain
     `native_gemm_*` tile is 79% (2-2B) to 89% (1.7B) of pp512's device time;
-    `native_gemm_warp.comp` has no Bonsai build. At d16k it is only 55% on 2-2B,
-    so the warp tile alone cannot close that cell.
+    `native_gemm_warp.comp` has no Bonsai build on `main`; a `Q2_0` one is
+    parked ([`q2-warp-prefill-gemm`](q2-warp-prefill-gemm.md)). At d16k it is
+    only 55% on 2-2B, so the warp tile alone cannot close that cell.
   - **`Q1_0`, everything:** pp512 616 / 9479 (0.065), pp2 13.0 / 520 (0.025),
     tg128 114 / 340 (0.334) on 1.7B, all measured before the run decode
     (`dqblk`): re-measure against the fork. With it, `pp512@d16k` is 0.693 of

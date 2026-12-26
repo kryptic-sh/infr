@@ -237,11 +237,13 @@ impl VulkanBackend {
     /// on. Its generic default is off; the built-in table's `amd-proprietary-i8cm-kq` row turns it
     /// on under the AMD proprietary driver (`DriverId::AMD_PROPRIETARY`, which Linux AMDGPU-PRO
     /// reports as well as the Windows driver; only the Windows driver was measured, CHANGELOG),
-    /// and `INFR_TUNE=gemm_i8cm_kq.enabled=false` turns it off. RADV stays on the f16 coopmat GEMM
-    /// until someone measures it there: int8 coopmat hung an older Mesa (commit ad82a77), and the
-    /// earlier Q8_0 int8 coopmat kernel lost to f16 on RDNA4 RADV (docs/perf/playbook.md). An
-    /// RDNA4 card stays off under the AMD proprietary driver too (the
-    /// `amd-proprietary-rdna4-i8cm-kq-off` row): the kernel was only timed on RDNA3.
+    /// and `INFR_TUNE=gemm_i8cm_kq.enabled=false` turns it off. RADV stays on the f16 coopmat
+    /// GEMM: this one lost prefill there (docs/kernel-tuning.md, `gemm_i8cm_kq.enabled`), int8
+    /// coopmat hung an older Mesa (commit ad82a77), and the earlier Q8_0 int8 coopmat kernel lost
+    /// to f16 on RDNA4 RADV (docs/perf/playbook.md). An RDNA4 card stays off under the AMD
+    /// proprietary driver too (the `amd-proprietary-rdna4-i8cm-kq-off` row): the speedup was
+    /// measured on RDNA3, and on RDNA4 under that driver only `Q2_0` has been measured, where this
+    /// kernel is further from the CPU reference (same doc).
     pub(crate) fn i8cm_kq_ready(&self) -> bool {
         self.i8cm_kq_wanted() && self.i8cm_layout().is_some()
     }

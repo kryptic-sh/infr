@@ -46,10 +46,12 @@
 //                       GQA_G to a divisor of nh/nkv (`kernels::attn_gqa_heads`).
 //   * `-DQK_SHORT`      (GQA_G = 2, or hd=256; `attn_decode.short_pipeline`) the QK loop holds half
 //                       the keys at a time, for a device whose threads have too few registers for
-//                       the full pipeline: 32 lanes of the default loop need more than the 128
-//                       registers Mesa's ANV gives an Intel Xe1 thread, and spill inside it. Every
-//                       key's score is the same statement over the same operands, and at hd=256 the
-//                       same keys are left to the tail loop, so the output is bit-identical.
+//                       the full pipeline. Of the shapes with a short build, only hd=128 with
+//                       GQA_G = 2 was shown to spill inside the Q·K loop: at the 32 lanes these
+//                       kernels pin, Mesa's ANV gives an Intel Xe1 thread 128 registers
+//                       (docs/kernel-tuning.md). Every key's score is the same statement over the
+//                       same operands, and at hd=256 the same keys are left to the tail loop, so
+//                       the output is bit-identical.
 //
 // SPECIALIZED HARD in every build (the host gate in `Recorder::attn_kv_split_impl` /
 // `attn_kv_split_dynac_impl` falls back to `attn_partial` for anything else):

@@ -160,8 +160,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Rope → QkNorm → WriteKv` chain into one kernel; fused writes stay
   bit-identical to the unfused paths.
 - **Faster decode attention on discrete Intel Arc Xe1 (DG2) cards under Mesa
-  ANV**: Qwen3-0.6B, Qwen3-1.7B and Qwen3-8B decode up to 1.35 times faster,
-  with output unchanged bit for bit.
+  ANV** (`attn_decode.short_pipeline`, `hd128` there by default): on an Arc
+  A750, the only discrete card timed, Qwen3-0.6B, Qwen3-1.7B and Qwen3-8B Q4_K_M
+  decode 1.06 to 1.35 times faster (`tg64`, depths 0 to 32k; 8B to 16k), with
+  output unchanged bit for bit. It applies at head size 128 with two query heads
+  a workgroup.
 - **Vulkan EXL3 multi-row GEMV (`exl3_mmv_mrow_w{1,2,4}` for `m = 2..=8`)**:
   added `-DMROW` to `exl3_mmv.comp` so small multi-row EXL3 projections
   (`2..=8` rows) decode each trellis tile once per `(kt, strip)` and multiply

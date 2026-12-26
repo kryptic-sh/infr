@@ -2512,10 +2512,10 @@ single-pass tier (`mla.comp`'s `-DMLA_SG` builds) on a device that can pin
 bit-identical (the tier's online softmax sums in another order).
 
 `attn_decode.short_pipeline` (`off`, `hd128`, `hd256` or `all`; default `off`,
-`hd128` on a discrete Intel Xe1 under Mesa's ANV, measured on an Arc A750 only)
-names the head dims whose decode split-K attention holds half as many keys in
-registers at a time in its Q·K loop: two instead of four at head dim 128 with 2
-query heads a workgroup, one instead of two at head dim 256 (the
+`hd128` on a discrete Intel Xe1 under Mesa's ANV, measured faster on an Arc
+A750) names the head dims whose decode split-K attention holds half as many keys
+in registers at a time in its Q·K loop: two instead of four at head dim 128 with
+2 query heads a workgroup, one instead of two at head dim 256 (the
 `attn_decode_*_short` builds). Other shapes have no such build and keep theirs.
 It is for a GPU whose threads have few registers: at the 32 lanes these kernels
 pin, ANV gives an Intel Xe1 thread 128 of them. The output is bit-identical
@@ -2524,15 +2524,16 @@ At head dim 256 the short loop still advances by pairs of keys, because the tail
 loop that takes an odd last key keeps the driver from fusing its two dots and
 the main loop does not.
 
-Where a build spills decides whether this helps, not how much. Compiled by
-Mesa 26.3.3 ANV (`INTEL_DEBUG=cs` on an Arc A750), the two-head build at head
-dim 128 spills inside its Q·K loop (32 spills and 156 fills in all, 55 fills in
-that loop), and the short one nowhere. The head-dim-256 builds that decode
-replays spill 4:5 (4:6 with a window), none of it in the Q·K loop: the short
-loop has nothing to remove there and is 8 to 13% more instructions per key
-(ANV's listing of the loop, `sync` left out, over the keys one trip scores; 8%
-without a window, 13% with one), and gemma-3 decodes at 0.93 to 0.96 of its
-speed. A per-kernel profile at depth 4096 (commit `8c92028a`, 2026-12-26, 32
+On that A750, where a build spills decides whether this helps, not how much.
+Compiled by Mesa 26.3.3 ANV (`INTEL_DEBUG=cs` on an Arc A750), the two-head
+build at head dim 128 spills inside its Q·K loop (32 spills and 156 fills in
+all, 55 fills in that loop), and the short one nowhere. The head-dim-256 builds
+that decode replays spill 4:5 (4:6 with a window), none of it in the Q·K loop:
+the short loop has nothing to remove there and is 8 to 13% more instructions per
+key (ANV's listing of the loop, `sync` left out, over the keys one trip scores;
+8% without a window, 13% with one), and gemma-3 decodes at 0.93 to 0.96 of its
+speed. A per-kernel profile at depth 4096 (commit `8c92028a` on the
+contributor's fork (pull request 194), not in this repository, 2026-12-26, 32
 tokens, `INFR_PROF_OPS=1` with `INFR_SEAM_REPLAY=0`, order off, short, short,
 off, one repetition each; the 1-minute load was 2.75 at the start, above the
 limit of 1) puts gemma-3-1b's loss in the windowed layers: 58.7 and 58.2 us a
@@ -2544,43 +2545,72 @@ us. All kernels other than `attn_decode` together take less in the short arm,
 kernels, unexplained. Code size does not explain the loss in the windowed
 layers. The likely reason, not tested, is that the short loop has the loads of
 one key in flight instead of two, which a dispatch over few keys cannot hide
-behind other threads. The one-head head-dim-128 build does not
-spill. With 4 heads a workgroup half the keys were not enough (147:568 to
-69:244), so there is no short build of it; `attn_split.decode_gqa_heads` is 2 by
-default, so a model with 4 query heads to a kv head, such as Qwen3-8B, runs the
-two-head build unless 4 is asked for.
+behind other threads. The one-head head-dim-128 build does not spill. With 4
+heads a workgroup half the keys were not enough (147:568 to 69:244), so there is
+no short build of it; `attn_split.decode_gqa_heads` is 2 by default, so a model
+with 4 query heads to a kv head, such as Qwen3-8B, runs the two-head build
+unless 4 is asked for.
 
 Decode on that A750 (`tg64`, 2026-12-26, commit `8c92028a` on the branch
-`measured/decode-short-pipeline`; order off, short, short, off after a discarded
-warm-up of both, 6 repetitions (4 from depth 16384), the first dropped for both
-tools; mean of two alternated runs an arm):
+`measured/decode-short-pipeline` of the contributor's fork, not in this
+repository; order off, short, short, off after a discarded warm-up of both, 6
+repetitions (4 from depth 16384), the first dropped for both tools; mean of two
+alternated runs an arm). llama.cpp is `5090ef2882aa`, run before and after each
+cell:
 
-| Model                | Head dim | Depth | Full loop t/s | Short loop t/s | short/full |
-| -------------------- | -------- | ----- | ------------- | -------------- | ---------- |
-| Qwen3-0.6B Q4_K_M    | 128      | 0     | 210.08        | 242.69         | 1.155      |
-| Qwen3-0.6B Q4_K_M    | 128      | 4096  | 128.59        | 158.05         | 1.229      |
-| Qwen3-0.6B Q4_K_M    | 128      | 16384 | 59.26         | 79.53          | 1.342      |
-| Qwen3-0.6B Q4_K_M    | 128      | 32768 | 33.33         | 44.90          | 1.347      |
-| Qwen3-1.7B Q4_K_M    | 128      | 0     | 120.81        | 132.22         | 1.094      |
-| Qwen3-1.7B Q4_K_M    | 128      | 4096  | 88.83         | 103.40         | 1.164      |
-| Qwen3-1.7B Q4_K_M    | 128      | 16384 | 48.75         | 62.29          | 1.278      |
-| Qwen3-1.7B Q4_K_M    | 128      | 32768 | 30.10         | 39.14          | 1.300      |
-| Qwen3-8B Q4_K_M      | 128      | 0     | 44.99         | 47.73          | 1.061      |
-| Qwen3-8B Q4_K_M      | 128      | 4096  | 33.13         | 37.09          | 1.120      |
-| Qwen3-8B Q4_K_M      | 128      | 16384 | 19.16         | 23.73          | 1.238      |
-| gemma-3-1b-it Q4_K_M | 256      | 0     | 155.17        | 148.63         | 0.958      |
-| gemma-3-1b-it Q4_K_M | 256      | 4096  | 130.69        | 121.01         | 0.926      |
-| gemma-3-1b-it Q4_K_M | 256      | 16384 | 111.85        | 103.79         | 0.928      |
-| gemma-3-1b-it Q4_K_M | 256      | 32768 | 105.54        | 98.23          | 0.931      |
+| Model                | Head dim | Depth | llama.cpp t/s | Full loop t/s | Short loop t/s | short/full | full/llama.cpp | short/llama.cpp |
+| -------------------- | -------- | ----- | ------------- | ------------- | -------------- | ---------- | -------------- | --------------- |
+| Qwen3-0.6B Q4_K_M    | 128      | 0     | 174.85        | 210.08        | 242.69         | 1.155      | 1.201          | 1.388           |
+| Qwen3-0.6B Q4_K_M    | 128      | 4096  | 128.69        | 128.59        | 158.05         | 1.229      | 0.999          | 1.228           |
+| Qwen3-0.6B Q4_K_M    | 128      | 16384 | 71.12         | 59.26         | 79.53          | 1.342      | 0.833          | 1.118           |
+| Qwen3-0.6B Q4_K_M    | 128      | 32768 | 45.48         | 33.33         | 44.90          | 1.347      | 0.733          | 0.987           |
+| Qwen3-1.7B Q4_K_M    | 128      | 0     | 144.97        | 120.81        | 132.22         | 1.094      | 0.833          | 0.912           |
+| Qwen3-1.7B Q4_K_M    | 128      | 4096  | 111.95        | 88.83         | 103.40         | 1.164      | 0.793          | 0.924           |
+| Qwen3-1.7B Q4_K_M    | 128      | 16384 | 66.26         | 48.75         | 62.29          | 1.278      | 0.736          | 0.940           |
+| Qwen3-1.7B Q4_K_M    | 128      | 32768 | 43.55         | 30.10         | 39.14          | 1.300      | 0.691          | 0.899           |
+| Qwen3-8B Q4_K_M      | 128      | 0     | 49.64         | 44.99         | 47.73          | 1.061      | 0.906          | 0.962           |
+| Qwen3-8B Q4_K_M      | 128      | 4096  | 41.00         | 33.13         | 37.09          | 1.120      | 0.808          | 0.905           |
+| Qwen3-8B Q4_K_M      | 128      | 16384 | 26.89         | 19.16         | 23.73          | 1.238      | 0.713          | 0.882           |
+| gemma-3-1b-it Q4_K_M | 256      | 0     | 116.68        | 155.17        | 148.63         | 0.958      | 1.330          | 1.274           |
+| gemma-3-1b-it Q4_K_M | 256      | 4096  | 113.97        | 130.69        | 121.01         | 0.926      | 1.147          | 1.062           |
+| gemma-3-1b-it Q4_K_M | 256      | 16384 | 107.47        | 111.85        | 103.79         | 0.928      | 1.041          | 0.966           |
+| gemma-3-1b-it Q4_K_M | 256      | 32768 | 96.94         | 105.54        | 98.23          | 0.931      | 1.089          | 1.013           |
 
 Qwen3-8B: at d16384 the runs of both arms kept 0.54 GiB of the 2.29 GiB f16 KV
-cache in system memory, since it does not fit beside the weights in 8 GB;
-d32768 was not run (memory). The row
-`intel-xe1-discrete-decode-short-pipeline` turns `hd128` on for the class, not
-only for that card: the output is the same bits, and the spill comes from the
-128 registers and the compiler the class shares. An integrated Xe1 has the same
-128 registers a thread and may gain as well, but it has not been timed, so its
-default stays off; no other device has been timed either.
+cache in system memory, since it does not fit beside the weights in 8 GB; d32768
+was not run (memory). The row `intel-xe1-discrete-decode-short-pipeline` turns
+`hd128` on for the class, not only for that card: the output is the same bits,
+and the spill comes from the 128 registers and the compiler the class shares. No
+other discrete card has been timed.
+
+The row is for discrete cards only: an integrated Xe1 has the same 128 registers
+a thread, but was slower with the short loop at depth. Core i7-1355U, commit
+`8de72ce62` (the head of pull request 194, not a commit on `main`), Mesa 26.3.1,
+2026-12-26, under `gatr perf`, f16 KV, Q4_K_M, `tg64`;
+`INFR_TUNE="attn_decode.short_pipeline=off|hd128" infr bench <model> --dev Vulkan0 -p 0 -n 64 -d <depth> --ctx <ctx> -r 2 --json`,
+one warm-up discarded, arms in the order off, `hd128`, `hd128`, off, each the
+mean of 2 repetitions; 1-minute load 0.00 to 0.93 at the cells' starts. The
+context (`--ctx`) was 1024, 5120, 17408 and 33792 tokens at the four depths
+(Qwen3-1.7B: 17408 and 33792 at its two). At depths 0 and 4096 the `hd128` arm
+ran with
+`INFR_TUNE="attn_decode.short_pipeline=hd128,attn_split.decode_gqa_heads=2"`.
+llama.cpp was not run beside these.
+
+| Model      | Depth | off t/s (two arms) | hd128 t/s (two arms) | hd128/off            |
+| ---------- | ----- | ------------------ | -------------------- | -------------------- |
+| Qwen3-0.6B | 0     | 45.65, 45.69       | 45.05, 45.01         | 0.986                |
+| Qwen3-0.6B | 4096  | 22.47, 22.39       | 22.42, 22.44         | 1.000                |
+| Qwen3-0.6B | 16384 | 8.97, 8.93         | 8.37, 8.38           | 0.936                |
+| Qwen3-0.6B | 32768 | 4.36, 4.92         | 3.59, 3.58           | 0.773                |
+| Qwen3-1.7B | 16384 | 6.70, 6.57         | 6.39, 6.27           | 0.954                |
+| Qwen3-1.7B | 32768 | 4.15, not run      | 3.11, not run        | 0.749 (one arm each) |
+
+The two off arms of Qwen3-0.6B at depth 32768 differ by 13%, so read the size of
+that loss loosely; both `hd128` arms are below both. The added setting at depths
+0 and 4096 is needed because the short build does not run at one head, which the
+iGPU's ladder takes there: those two cells compare two heads short against one
+head full. Qwen3-1.7B was not measured at those two depths. Why the integrated
+part loses is not explained ([open](backlog/xe-anv-register-spills.md)).
 
 `attn_split.decode_gqa_heads` (`auto`, 1, 2, 4, or a ladder) is how many query
 heads of one KV group a workgroup of the decode split-K attention

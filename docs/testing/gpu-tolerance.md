@@ -1290,13 +1290,13 @@ anti-vacuity). Structured results live on `RunOutcome::shadow`
 Two gate modes (`gate::GateMode`) and the card control whether shadow failures
 affect the test verdict.
 
-**Switched cards** (`tolerance::switch_over::SWITCHED_DEVICES`): an integrated
-Intel Xe1 under Mesa ANV, and the NVIDIA MX550 by its device id under the
-proprietary driver, both without 16x16x16 f16 cooperative matrices. Every other
-card, Arc Alchemist and other pre-Turing NVIDIA cards among them, is unswitched
-until swept. The owner's decision (2026-12-22): "On a card that has switched to
-the new checks, the old limits should stop counting, only the new style limits
-should be adhered to." So on a switched card, in either mode:
+**Switched cards** (`tolerance::switch_over::SWITCHED_DEVICES`): none yet. Two
+are prepared for it (`CANDIDATE_DEVICES`): an integrated Intel Xe1 under Mesa
+ANV, and the NVIDIA MX550 by its device id under the proprietary driver, both
+without 16x16x16 f16 cooperative matrices. Every card not in `SWITCHED_DEVICES`
+is unswitched. The owner's decision (2026-12-22): "On a card that has switched
+to the new checks, the old limits should stop counting, only the new style
+limits should be adhered to." So on a switched card, in either mode:
 
 - No limit of `TABLE` or `DEEP_TABLE` fails a run: not the KL, logit, cosine,
   rank and top-1 limits of any phase, not the routing near-tie misses, not the
@@ -1334,8 +1334,8 @@ On an unswitched card:
 - `GateMode::TableWithShadow` (normal runs): holds the run to its row, and
   evaluates and logs every shadow check beside it; shadow failures are only
   logged. Real shadow failures and `NotEmulated` gaps on RX 7900 XTX and Raphael
-  iGPU under RADV, and, from before they switched, on the Intel Xe1 (ANV) and
-  NVIDIA MX550, are recorded in "Shadow sweeps by device" below.
+  iGPU under RADV, and on the Intel Xe1 (ANV) and NVIDIA MX550, are recorded in
+  "Shadow sweeps by device" below.
 - `GateMode::Emulated` (selected automatically by `gate::check_cached` when
   `rope.scaling != RopeScaling::File`, i.e., opt-in YaRN): holds the run
   directly to the S7 shadow gate instead of `TABLE` rows. Any unexpected KL,
@@ -2499,7 +2499,7 @@ without a factor.
 | gemma3-1b     | gpu      | p1     | decode | 6.726e-2 → 8.697e-2            | 8.504e-3 → 1.083e-2           | 0.955629 → 0.966636         |
 | gemma3-1b     | gpu      | p2     | decode | 3.478e-3 → 7.534e-3            | 6.659e-4 → 6.015e-4           | 0.999172 → 0.995531         |
 
-### office-infr: the switched cards' default-tuning audit
+### office-infr: the candidate cards' default-tuning audit
 
 At `9471140f`, default tuning, `INFR_TEST_REQUIRE_MODELS` not set, on the Intel
 Xe1 (Mesa ANV) and the NVIDIA MX550 (proprietary driver). The rows still bound

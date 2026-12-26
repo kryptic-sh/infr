@@ -9,7 +9,7 @@
 //! failures only logged.
 //!
 //! The cooperative-matrix class is part of a device's key, beside architecture and driver: the
-//! sweeps that switched these devices ran without the matrices, and a run with them takes other
+//! sweeps of the [`CANDIDATE_DEVICES`] ran without the matrices, and a run with them takes other
 //! float kernels, so their evidence does not carry over. The rest of the key narrows each entry:
 //! the Xe1 one takes every integrated Xe1 under ANV, of which one was swept, and so not Arc
 //! Alchemist, which shares the bucket; the NVIDIA one takes the MX550's device id, not another
@@ -18,11 +18,13 @@
 use super::known_defects::{DeviceScope, MX550_ID, RunEnv};
 use super::shadow::{ShadowRunOutcome, ShadowVerdict};
 
-/// The devices switched over, each keyed as a known-defect scope is.
+/// The devices switched over, each keyed as a known-defect scope is. None is yet:
+/// [`CANDIDATE_DEVICES`] are the ones prepared for it.
 ///
-/// Being listed means that `gate::evaluate_with` holds a run on the device to the shadow gate
-/// instead of its row, so the `gpu_seam_tolerance_*` and `gpu_deep_tolerance_*` tests and
-/// `infr tune check` all do.
+/// Being listed means that `gate::evaluate_with`, given this list as its
+/// [`Comparison::switched`](super::gate::Comparison::switched), holds a run on the device to the
+/// shadow gate instead of its row, so the `gpu_seam_tolerance_*` and `gpu_deep_tolerance_*` tests
+/// and `infr tune check` all do.
 ///
 /// A run on a listed device with no prompt emulated and scored fails, even when `KNOWN_DEFECTS`
 /// entries account for every refusal.
@@ -30,7 +32,11 @@ use super::shadow::{ShadowRunOutcome, ShadowVerdict};
 /// A device is added only once a sweep of it at default tuning leaves no unexpected cell: each
 /// one fixed, or entered in `KNOWN_DEFECTS`. An entry covers every card of its key, not only the
 /// card swept.
-pub const SWITCHED_DEVICES: &[DeviceScope] = &[
+pub const SWITCHED_DEVICES: &[DeviceScope] = &[];
+
+/// The keys of the cards prepared for the switch: what [`SWITCHED_DEVICES`] lists once they are
+/// switched. The tests of a switched card's gate inject this list.
+pub const CANDIDATE_DEVICES: &[DeviceScope] = &[
     // An integrated Xe1 under Mesa ANV.
     device("IntelXe1", "INTEL_OPEN_SOURCE_MESA", None, Some(true)),
     // The MX550 under the proprietary driver.
@@ -62,9 +68,10 @@ const fn device(
     }
 }
 
-/// Whether the shadow gate replaces the tolerance rows on a run executed in `env`.
-pub fn is_switched(env: &RunEnv) -> bool {
-    SWITCHED_DEVICES.iter().any(|d| d.matches(env))
+/// Whether the shadow gate replaces the tolerance rows on a run executed in `env`, with `devices`
+/// switched over.
+pub fn is_switched(env: &RunEnv, devices: &[DeviceScope]) -> bool {
+    devices.iter().any(|d| d.matches(env))
 }
 
 /// The line marking `what`, a limit of a tolerance row, as not binding on a switched device.
@@ -263,9 +270,9 @@ mod tests {
     }
 
     #[test]
-    fn the_switched_list_matches_exactly_the_xe1_anv_and_mx550_devices() {
-        assert_eq!(SWITCHED_DEVICES.len(), 2);
-        for scope in SWITCHED_DEVICES {
+    fn the_candidate_list_matches_exactly_the_xe1_anv_and_mx550_devices() {
+        assert_eq!(CANDIDATE_DEVICES.len(), 2);
+        for scope in CANDIDATE_DEVICES {
             assert!(
                 matches!(
                     scope,
@@ -292,7 +299,7 @@ mod tests {
                     has_i8_dot,
                     ..card.clone()
                 };
-                assert!(is_switched(&run), "{run:?}");
+                assert!(is_switched(&run, CANDIDATE_DEVICES), "{run:?}");
             }
             for (arch, driver) in [
                 ("IntelXe1", "INTEL_PROPRIETARY_WINDOWS"),
@@ -307,14 +314,14 @@ mod tests {
                     driver: Some(driver.to_string()),
                     ..card.clone()
                 };
-                assert!(!is_switched(&other), "{other:?}");
+                assert!(!is_switched(&other, CANDIDATE_DEVICES), "{other:?}");
             }
             // A swept card with the cooperative matrices the sweeps lacked.
             let matrices = RunEnv {
                 has_f16_coopmat: true,
                 ..card.clone()
             };
-            assert!(!is_switched(&matrices), "{matrices:?}");
+            assert!(!is_switched(&matrices, CANDIDATE_DEVICES), "{matrices:?}");
         }
         // Other cards of the two buckets: Arc Alchemist and a GTX 1650.
         let arc = env("IntelXe1", "INTEL_OPEN_SOURCE_MESA", 0x56a0, false);
@@ -330,7 +337,7 @@ mod tests {
         // A run that names no device (Metal, the CPU reference).
         let none = RunEnv::no_coopmat();
         for other in [arc, gtx, unknown_kind, unknown_id, none] {
-            assert!(!is_switched(&other), "{other:?}");
+            assert!(!is_switched(&other, CANDIDATE_DEVICES), "{other:?}");
         }
     }
 }

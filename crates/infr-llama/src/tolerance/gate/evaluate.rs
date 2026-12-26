@@ -6,7 +6,7 @@ use super::{
     entry, gpu_config, overridden,
 };
 use crate::seam::{EmulationRefused, ForcedLogits, ForcedOn};
-use crate::tolerance::known_defects::{KNOWN_DEFECTS, KnownDefect, RunEnv};
+use crate::tolerance::known_defects::{DeviceScope, KNOWN_DEFECTS, KnownDefect, RunEnv};
 use crate::tolerance::order_floor::OrderFloor;
 use crate::tolerance::shadow::{ShadowRunOutcome, ShadowVerdict};
 use crate::tolerance::switch_over;
@@ -313,8 +313,12 @@ pub struct Comparison<'a> {
     /// Score each run against the CPU reference emulating the run's own precision report and
     /// evaluate the shadow gate ([`RunOutcome::emulated`], [`RunOutcome::shadow`]). Forced on
     /// whenever `gate_mode` is [`GateMode::Emulated`], and on a switched device
-    /// ([`switch_over::SWITCHED_DEVICES`]).
+    /// ([`switched`](Self::switched)).
     pub emulated: bool,
+    /// The devices switched over, on which the shadow gate replaces the rows:
+    /// [`switch_over::SWITCHED_DEVICES`] wherever a real device is judged. A test that stands a
+    /// run in for a card's injects the list it means to test.
+    pub switched: &'a [DeviceScope],
     /// Whether `TABLE` / `DEEP_TABLE` rows or the emulated gate decides the verdict.
     pub gate_mode: GateMode,
 }
@@ -645,7 +649,7 @@ impl Evaluator<'_> {
         })?;
         (self.adjust_run)(pi, name, &mut g);
         // Read off the run's device facts, which a run without a precision report has too.
-        state.switched |= switch_over::is_switched(&RunEnv::from_forced(&g));
+        state.switched |= switch_over::is_switched(&RunEnv::from_forced(&g), self.cmp.switched);
         let switched = state.switched;
         outcome.row_binds &= !switched;
         if switched {
@@ -682,6 +686,7 @@ impl Evaluator<'_> {
         } else if emulates {
             let (emulated, shadow_verdict) = reference.emulate_logged(
                 reference.case.deep_emulate || switched,
+                switched,
                 &at.label,
                 r,
                 &reference_run,

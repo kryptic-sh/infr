@@ -373,6 +373,7 @@ fn list_the_kernels_of_the_binding_cells() {
                 on: ForcedOn::Vulkan,
                 emulated: true,
                 gate_mode: GateMode::TableWithShadow,
+                switched: infr_llama::tolerance::switch_over::SWITCHED_DEVICES,
             };
             let mut reports = Vec::new();
             let evaluation = gate::evaluate_with(

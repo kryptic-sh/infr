@@ -286,11 +286,25 @@ impl<'a> Reference<'a> {
         log: Log,
     ) -> Result<(EmulatedOutcome, ShadowVerdict)> {
         let deep = self.case.deep_emulate;
-        self.emulate_logged(deep, label, r, reference_run, g, kv, f32_scored, table, log)
+        let env = RunEnv::from_forced(g);
+        let switched = switch_over::is_switched(&env, switch_over::SWITCHED_DEVICES);
+        self.emulate_logged(
+            deep,
+            switched,
+            label,
+            r,
+            reference_run,
+            g,
+            kv,
+            f32_scored,
+            table,
+            log,
+        )
     }
 
     /// [`emulate_and_log`](Self::emulate_and_log), a deep case's emulated run made when `deep`
-    /// rather than as [`Case::deep_emulate`] says.
+    /// rather than as [`Case::deep_emulate`] says. `switched` is whether the run's device is
+    /// switched over, which the logged lines say.
     #[expect(
         clippy::too_many_arguments,
         reason = "one GPU run and what it is scored with"
@@ -298,6 +312,7 @@ impl<'a> Reference<'a> {
     pub(super) fn emulate_logged(
         &self,
         deep: bool,
+        switched: bool,
         label: &str,
         r: &ForcedLogits,
         reference_run: &ForcedLogits,
@@ -324,7 +339,6 @@ impl<'a> Reference<'a> {
                 ShadowVerdict::NotEmulated("the run reported no precision".into())
             }
         };
-        let switched = switch_over::is_switched(&RunEnv::from_forced(g));
         log(Event::Values(&emulated_lines(
             label, switched, f32_scored, &outcome,
         )));

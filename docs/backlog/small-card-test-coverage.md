@@ -2,9 +2,9 @@
 
 2026-11-30.
 
-**Kind:** coverage gap. The MX550 is a switched card: a case its gate skips
-leaves the test green and is named on a `NOT SCORED: ` line
-(`docs/testing/gpu-tolerance.md`, "Running it"). A full sweep of both switched
+**Kind:** coverage gap. The MX550 is a candidate for the shadow gate's switch: a
+case its gate skips leaves the test green and is named on a `NOT SCORED: ` line
+(`docs/testing/gpu-tolerance.md`, "Running it"). A full sweep of both candidate
 cards is due, and prunes this list of the gate's cases not scored there:
 
 - `lfm3-q4`: fits, having opened and run; the run was stopped inside it, so no
@@ -17,7 +17,7 @@ cards is due, and prunes this list of the gate's cases not scored there:
   downloaded, and neither can fit on the 2 GB card.
 - Deep, as last recorded 2026-12-14: `gpu_deep_tolerance_qwen3` skipped
   (`docs/testing/gpu-tolerance.md`, "At depth"). The other deep passes recorded
-  then were judged by the rows: neither switched card has a deep emulated sweep
+  then were judged by the rows: neither candidate card has a deep emulated sweep
   ([`shadow-gate-switch-over`](shadow-gate-switch-over.md)).
 
 The list and figures that follow are of 2026-11-30, and the list needs a

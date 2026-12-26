@@ -2,10 +2,10 @@
 
 2026-12-22.
 
-**Kind:** coverage gap on a switched card. **Blocked on:** a full sweep of both
-switched cards, which is due and prunes this list; some cases also need more
-host memory than that laptop has free. A skipped case leaves its test green and
-is named on a `NOT SCORED: ` line (`docs/testing/gpu-tolerance.md`, "Running
+**Kind:** coverage gap on a card to be switched. **Blocked on:** a full sweep of
+both candidate cards, which is due and prunes this list; some cases also need
+more host memory than that laptop has free. A skipped case leaves its test green
+and is named on a `NOT SCORED: ` line (`docs/testing/gpu-tolerance.md`, "Running
 it").
 
 - `lfm3-f16` (`gpu_seam_tolerance_lfm3_f16`): skipped, needing about 11.0 GB of

@@ -10,5 +10,4 @@ whose bound was `1.0213e-2`: it could have got about 2.7 times worse than its
 bound unseen. Every `Numeric` entry has this gap.
 
 Fix: a prompt list on `Numeric`, or a ceiling relative to each row's own limit.
-The stale check must then fire per prompt. It touches every entry, so it waits
-until `intel/tolerance-stack`, which edits the same module, has landed.
+The stale check must then fire per prompt. It touches every entry.

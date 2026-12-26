@@ -1068,14 +1068,15 @@ pub fn check_room(host_bytes: u64, device_bytes: u64) -> Option<Checked> {
         }
     });
     let report = vk.tuning_report();
-    let switched = switch_over::is_switched(&RunEnv {
+    let env = RunEnv {
         has_f16_coopmat: infr_core::backend::Backend::capabilities(&vk).f16_coopmat(),
         arch: Some(report.device.arch),
         driver: report.device.driver.clone(),
         device_id: Some(report.device.device_id),
         integrated: Some(report.device.integrated),
         ..RunEnv::no_coopmat()
-    });
+    };
+    let switched = switch_over::is_switched(&env, switch_over::SWITCHED_DEVICES);
     let facts = report.device.clone();
     drop(vk);
     let dev = device.split(' ').next().unwrap_or_default().to_string();
@@ -1821,6 +1822,7 @@ pub fn evaluation_of(
         on,
         emulated: false,
         gate_mode: gate::GateMode::TableWithShadow,
+        switched: switch_over::SWITCHED_DEVICES,
     };
     gate::evaluate_with(&cmp, runs, seen, &mut |e| println!("{e}"))
         .unwrap_or_else(|e| panic!("{e:#}"))

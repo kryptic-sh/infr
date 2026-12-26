@@ -11,6 +11,7 @@ use crate::tolerance::PathClass;
 use crate::tolerance::greedy::{GreedyOutcome, ask_greedy, greedy_on};
 use crate::tolerance::known_defects::KNOWN_DEFECTS;
 use crate::tolerance::oracle::RefCache;
+use crate::tolerance::switch_over;
 use anyhow::{Context, Result};
 use infr_cpu::emulation::Emulation;
 
@@ -172,6 +173,7 @@ pub fn check_on(
         on: ForcedOn::Vulkan,
         emulated: true,
         gate_mode,
+        switched: switch_over::SWITCHED_DEVICES,
     };
     let mut forced = evaluate_on(
         KNOWN_DEFECTS,

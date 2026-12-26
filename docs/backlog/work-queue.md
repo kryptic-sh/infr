@@ -51,8 +51,9 @@ free machine takes its highest item.
      [`default-kernel-accuracy-audit`](default-kernel-accuracy-audit.md);
    - [`rmsnorm-q8-wide-sum-order`](rmsnorm-q8-wide-sum-order.md),
      [`flash-fold-fresh-acc-spread`](flash-fold-fresh-acc-spread.md);
-   - unblocking these: plan 23's S9 (`intel/tolerance-stack`, not on `main`),
-     then plan 41's S1 verification and S2a.
+   - unblocking these: plan 23's S9 switch
+     ([`shadow-gate-switch-over`](shadow-gate-switch-over.md)), then plan 41's
+     S1 verification and S2a.
 2. **Models.** Qwen3.8-27B's check ([plan 33](../plan/33-qwen38-support.md),
    Stage A: the logits on infr-linux-9060xt, with a quant that fits 16 GB, the
    18 GB `Q4_K_M` streamed on both 16 GB cards, as the test of a dense model

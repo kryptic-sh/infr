@@ -149,6 +149,7 @@ fn evaluate_against(
         on: infr_llama::seam::ForcedOn::CpuReference,
         emulated,
         gate_mode,
+        switched: infr_llama::tolerance::switch_over::CANDIDATE_DEVICES,
     };
     let mut log = String::new();
     let forced = gate::evaluate_against(
@@ -263,6 +264,69 @@ fn a_run_past_its_row_but_within_the_emulated_bound_fails_only_an_unswitched_car
 #[test]
 fn a_deep_run_past_its_row_but_within_the_emulated_bound_fails_only_an_unswitched_card() {
     assert_the_row_binds_only_unswitched_cards(synthetic_deep(false), "Qwen3-0.6B-Q4_K_M.gguf");
+}
+
+/// With no card switched the shadow gate only logs: a run its row passes keeps that verdict
+/// however far it is from its emulated reference, on the candidate cards too.
+#[test]
+fn with_no_card_switched_a_shadow_failure_changes_no_row_verdict() {
+    use infr_core::precision::Round;
+    use infr_cpu::emulation::ActEmu;
+    use infr_llama::tolerance::gate::{self, Comparison, GateMode, Verdict};
+
+    const TABLE: &str = "synthetic-f32";
+    let clean = forced::open_case(TABLE).expect("synthetic model");
+    let reference = forced::reference(&clean);
+    let runs = gate::runs_for(TABLE).expect("the synthetic model's row");
+    // The run is the f32 one, so its row passes; the emulation given for it is a bf16 one.
+    let run = |card, emulated| {
+        let cmp = Comparison {
+            key: TABLE,
+            table: TABLE,
+            reference: &reference,
+            test: &clean,
+            on: infr_llama::seam::ForcedOn::CpuReference,
+            emulated,
+            gate_mode: GateMode::TableWithShadow,
+            switched: &[],
+        };
+        let forced = gate::evaluate_with_emulation(
+            &cmp,
+            &runs,
+            |_, _, _, _| {},
+            |_, _, g| {
+                on_card(g, card);
+                g.precision = Some(f32_report());
+            },
+            |_| Ok(uniform_emulation(ActEmu::Round(Round::Bf16))),
+            &mut |_| {},
+        )
+        .expect("the evaluation ran");
+        Verdict {
+            forced,
+            greedy: Default::default(),
+        }
+    };
+    for card in [XE1_CARD, MX550_CARD, RDNA3_CARD] {
+        let rows_alone = run(card, false);
+        let shadowed = run(card, true);
+        let shadow = shadowed.forced.runs[0].shadow.as_ref().expect("shadow");
+        assert!(
+            !shadow.failures.is_empty(),
+            "{card:?}: the shadow gate passed, so this shows nothing"
+        );
+        assert_eq!(
+            shadowed.forced.failures, rows_alone.forced.failures,
+            "{card:?}"
+        );
+        assert_eq!(
+            shadowed.forced.bound_failures, rows_alone.forced.bound_failures,
+            "{card:?}"
+        );
+        assert!(shadowed.forced.failures.is_empty(), "{card:?}");
+        assert!(shadowed.forced.runs.iter().all(|o| o.row_binds), "{card:?}");
+        assert!(!settle_fails(&shadowed), "{card:?}");
+    }
 }
 
 #[test]

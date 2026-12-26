@@ -156,6 +156,7 @@ fn prompts(
         on: ForcedOn::Vulkan,
         emulated: true,
         gate_mode: GateMode::Emulated,
+        switched: infr_llama::tolerance::switch_over::SWITCHED_DEVICES,
     };
     let _guard = forced::watchdog(&format!("shadow {}", t.key), forced::GATE_TIMEOUT);
     let eval = gate::evaluate_with(

@@ -1417,12 +1417,12 @@ fn nothing_on_the_reference_path_names_an_excluded_module() {
         (
             "tolerance/gate/evaluate.rs",
             &[
-                "use crate::tolerance::known_defects::{KNOWN_DEFECTS, KnownDefect, RunEnv};",
+                "use crate::tolerance::known_defects::{DeviceScope, KNOWN_DEFECTS, KnownDefect, RunEnv};",
                 "use crate::tolerance::order_floor::OrderFloor;",
                 "use crate::tolerance::switch_over;",
                 "switch_over::bind(",
                 "for s in &shadow.known_defects.stale_defects {",
-                "state.switched |= switch_over::is_switched(&RunEnv::from_forced(&g));",
+                "state.switched |= switch_over::is_switched(&RunEnv::from_forced(&g), self.cmp.switched);",
                 "switch_over::row_note(switched, &rs.violations())",
                 "switch_over::row_note(switched, &tol.violations(ps))",
                 "switch_over::not_binding(&f)",
@@ -1437,15 +1437,17 @@ fn nothing_on_the_reference_path_names_an_excluded_module() {
                 "use crate::tolerance::known_defects::RunEnv;",
                 "use crate::tolerance::order_floor::OrderFloor;",
                 "use crate::tolerance::switch_over;",
-                "let switched = switch_over::is_switched(&RunEnv::from_forced(g));",
+                "let switched = switch_over::is_switched(&env, switch_over::SWITCHED_DEVICES);",
             ],
         ),
         (
             "tolerance/gate/verdict.rs",
             &[
                 "use crate::tolerance::known_defects::KNOWN_DEFECTS;",
+                "use crate::tolerance::switch_over;",
                 ".flat_map(|s| s.known_defects.stale_defects.iter().map(|d| d.summary()))",
                 ".flat_map(|s| s.known_defects.unexpected_failures.iter().cloned())",
+                "switched: switch_over::SWITCHED_DEVICES,",
             ],
         ),
         (

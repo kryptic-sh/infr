@@ -3,12 +3,12 @@
 2026-12-09.
 
 **Tag:** vulkan · accuracy · tolerance · **Blocked on:** a run on the MX550, and
-the switch of the RX 7900 XTX
+the switch of the MX550 and the RX 7900 XTX
 
 `gpu_seam_tolerance_bonsai2` (`Ternary-Bonsai-2-2B-Q2_0.gguf`, prism-ml) is past
 its `TABLE` row in one cell, `gpu-ub32` prompt 2 decode, on both cards, and
 passes the emulated check there on both. The MX550's figures are in
-`docs/testing/gpu-tolerance.md`, "office-infr: the switched cards'
+`docs/testing/gpu-tolerance.md`, "office-infr: the candidate cards'
 default-tuning audit"; on the RX 7900 XTX (RADV, Mesa 26.3.2, `d74f845f`, which
 is not on `main`: its landed form is `02f1d7cce`) KL is 8.3623e-3 at position
 183, and 3.5490e-3 against the emulated reference, bound 1.0000e-2. The row was
@@ -35,7 +35,7 @@ passes (KL `5.8203e-3` of `1.0e-2`).
 
 Left:
 
-- MX550: the row no longer binds there. Owed is the test green on the card with
-  that rule in the tree.
+- MX550: the row stops binding when the card is switched. Owed is the test green
+  on the card then.
 - RX 7900 XTX: the test stays red until that card is switched
   ([`shadow-gate-switch-over`](shadow-gate-switch-over.md)).

@@ -574,6 +574,7 @@ fn the_gate_scores_the_emulated_reference_beside_the_f32_one() {
             on: ForcedOn::CpuReference,
             emulated,
             gate_mode: gate::GateMode::TableWithShadow,
+            switched: infr_llama::tolerance::switch_over::SWITCHED_DEVICES,
         };
         let mut logged = String::new();
         let e = gate::evaluate_with(&cmp, &runs, |_, _, _, _| {}, &mut |ev| {

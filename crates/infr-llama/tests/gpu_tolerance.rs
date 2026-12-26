@@ -93,6 +93,7 @@ fn synthetic_verdict(
         on: infr_llama::seam::ForcedOn::CpuReference,
         emulated: false,
         gate_mode: gate::GateMode::TableWithShadow,
+        switched: infr_llama::tolerance::switch_over::SWITCHED_DEVICES,
     };
     infr_llama::tolerance::gate::Verdict {
         forced: gate::evaluate_with(&cmp, &runs, |_, _, _, _| {}, &mut |_| {})
@@ -279,6 +280,7 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
         on: infr_llama::seam::ForcedOn::CpuReference,
         emulated: true,
         gate_mode: GateMode::TableWithShadow,
+        switched: infr_llama::tolerance::switch_over::SWITCHED_DEVICES,
     };
     for over in [false, true] {
         let mut shadow_log = String::new();
@@ -405,6 +407,7 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
         on: infr_llama::seam::ForcedOn::CpuReference,
         emulated: true,
         gate_mode: GateMode::Emulated,
+        switched: infr_llama::tolerance::switch_over::SWITCHED_DEVICES,
     };
     let eval_yarn_pass = gate::evaluate_with_emulation(
         &cmp_emu_pass,
@@ -437,6 +440,7 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
         on: infr_llama::seam::ForcedOn::CpuReference,
         emulated: true,
         gate_mode: GateMode::Emulated,
+        switched: infr_llama::tolerance::switch_over::SWITCHED_DEVICES,
     };
     let eval_yarn_fail = gate::evaluate_with_emulation(
         &cmp_emu_over,
@@ -679,6 +683,7 @@ fn known_defects_excuse_matched_entries_and_fail_when_stale() {
         on: infr_llama::seam::ForcedOn::CpuReference,
         emulated: true,
         gate_mode: GateMode::Emulated,
+        switched: infr_llama::tolerance::switch_over::SWITCHED_DEVICES,
     };
     let mut matched_log = String::new();
     let eval_matched = gate::evaluate_with_emulation(
@@ -848,7 +853,7 @@ fn a_metal_run_off_macos_is_an_error() {
 #[derive(Clone, Copy, Debug)]
 struct Card(&'static str, &'static str, u32, bool);
 
-// The two switched cards, two others of their buckets (Arc Alchemist and a GTX 1650), and one of
+// The two candidate cards, two others of their buckets (Arc Alchemist and a GTX 1650), and one of
 // another vendor.
 const XE1_CARD: Card = Card("IntelXe1", "INTEL_OPEN_SOURCE_MESA", 0xa721, true);
 const MX550_CARD: Card = Card("NvidiaPreTuring", "NVIDIA_PROPRIETARY", 0x1f9f, false);
@@ -893,6 +898,7 @@ fn shadow_verdict_through(
         on: infr_llama::seam::ForcedOn::CpuReference,
         emulated: true,
         gate_mode,
+        switched: infr_llama::tolerance::switch_over::CANDIDATE_DEVICES,
     };
     let forced = gate::evaluate_with_emulation(
         &cmp,
@@ -1436,6 +1442,7 @@ fn a_prompt_left_out_of_the_emulation_has_no_shadow_verdict() {
         on: infr_llama::seam::ForcedOn::CpuReference,
         emulated: true,
         gate_mode: GateMode::TableWithShadow,
+        switched: infr_llama::tolerance::switch_over::SWITCHED_DEVICES,
     };
     let mut log = String::new();
     let eval = gate::evaluate_with_emulation(
@@ -1494,6 +1501,7 @@ fn an_emulated_gate_refuses_a_case_that_leaves_prompts_out() {
         on: infr_llama::seam::ForcedOn::CpuReference,
         emulated: true,
         gate_mode: GateMode::Emulated,
+        switched: infr_llama::tolerance::switch_over::SWITCHED_DEVICES,
     };
     let runs = [("gpu", Float)];
     let refused = gate::evaluate_with_emulation(
@@ -1611,6 +1619,7 @@ fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
         on: infr_llama::seam::ForcedOn::CpuReference,
         emulated: true,
         gate_mode: GateMode::TableWithShadow,
+        switched: infr_llama::tolerance::switch_over::SWITCHED_DEVICES,
     };
     let mut log_shadow = String::new();
     let eval_shadow = gate::evaluate_with_emulation(
@@ -1803,6 +1812,7 @@ fn tolerance_checks_go_red_with_the_evaluation_cpu() {
             on: infr_llama::seam::ForcedOn::CpuReference,
             emulated: false,
             gate_mode: gate::GateMode::TableWithShadow,
+            switched: infr_llama::tolerance::switch_over::SWITCHED_DEVICES,
         };
         gate::evaluate_with(&cmp, &runs, |_, _, _, _| {}, &mut |_| {}).expect("the evaluation ran")
     };

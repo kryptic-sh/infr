@@ -1,18 +1,19 @@
-# Switch the remaining devices to the shadow gate
+# Switch devices to the shadow gate
 
 2026-12-13.
 
 The shadow gate replaces the rows only on the devices in
-`tolerance::switch_over::SWITCHED_DEVICES` (an integrated Intel Xe1 under ANV
-and the NVIDIA MX550, both without 16x16x16 f16 cooperative matrices). On every
-other device an `UNEXPECTED` line is logged and the run stays green, so a cell
-the `TABLE` row allows, or a known-defect entry with too low a ceiling or too
-narrow a scope, goes unseen there.
+`tolerance::switch_over::SWITCHED_DEVICES`, which lists none yet. On every other
+device an `UNEXPECTED` line is logged and the run stays green, so a cell the
+`TABLE` row allows, or a known-defect entry with too low a ceiling or too narrow
+a scope, goes unseen there.
 
 Open, each a sweep of the device at default tuning (cells from forced overrides,
 such as `gemm.float_coopmat=true` on RADV, do not count), its `UNEXPECTED` cells
 fixed or entered as known defects, and then its `SWITCHED_DEVICES` entry:
 
+- An integrated Xe1 under ANV and the MX550, their keys ready in
+  `CANDIDATE_DEVICES`: moving them over is the change that switches them.
 - RDNA2 and RDNA3 under RADV (Raphael, RX 7900 XTX): also waiting on
   [`int8-floor-lane-layouts`](int8-floor-lane-layouts.md) and their unentered
   cells ([`shadow-gate-findings`](shadow-gate-findings.md)). Both need a rerun
@@ -26,15 +27,15 @@ fixed or entered as known defects, and then its `SWITCHED_DEVICES` entry:
 - Every other card, Arc Alchemist and the other pre-Turing NVIDIA cards
   included, and every other architecture and driver: no sweep.
 
-On the two switched devices some cases still have no verdict at default tuning
-([`xe1-unscored-cases`](xe1-unscored-cases.md),
+On the two candidate cards (Xe1, MX550) some cases still have no verdict at
+default tuning ([`xe1-unscored-cases`](xe1-unscored-cases.md),
 [`small-card-test-coverage`](small-card-test-coverage.md)), so their gate can
 fail there on a cell nobody entered. Audit them and fix or enter what they
-report. `gpu_seam_tolerance_exl3_qwen3` owes a run on both switched cards (Xe1,
-MX550), then on the RX 7900 XTX. On the switched cards a run with no prompt
-emulated and scored fails; on the XTX read the shadow verdicts, which are only
-logged there. The deep cases (`gpu_deep_tolerance_*`) have no shadow sweep on
-the switched cards, and check no known defects: a deep defect needs a
+report. `gpu_seam_tolerance_exl3_qwen3` owes a run on both candidate cards (Xe1,
+MX550), then on the RX 7900 XTX. Once a card is switched, a run there with no
+prompt emulated and scored fails; on the XTX read the shadow verdicts, which are
+only logged there. The deep cases (`gpu_deep_tolerance_*`) have no shadow sweep
+on the candidate cards, and check no known defects: a deep defect needs a
 depth-scoped entry, which the table cannot express yet. The `gpu_planted_*` and
 `gpu_seam_tolerance_goes_red_on_a_scaled_weight` tests are owed a run on both,
 to show the shadow gate catches what the rows did.

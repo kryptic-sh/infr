@@ -196,6 +196,27 @@ pub(crate) const MMQ_DTYPES: &[(&str, infr_core::DType)] = {
     ]
 };
 
+/// The quant formats the `gemm_i8cm_kq.enabled` parameter is qualified by, in its storage order,
+/// with the qualifier spelling a key uses (`gemm_i8cm_kq.enabled@q2_0`): every format
+/// `native_gemm_i8cm_kq` has a build for.
+pub(crate) const I8CM_KQ_DTYPES: &[(&str, infr_core::DType)] = {
+    use infr_core::DType::*;
+    &[
+        ("q4_k", Q4K),
+        ("q6_k", Q6K),
+        ("q2_k", Q2K),
+        ("q3_k", Q3K),
+        ("q5_k", Q5K),
+        ("q8_0", Q8_0),
+        ("q4_0", Q4_0),
+        ("q4_1", Q4_1),
+        ("iq4_nl", Iq4Nl),
+        ("iq4_xs", Iq4Xs),
+        ("q2_0", Q2_0),
+        ("pq2_0", Pq2_0),
+    ]
+};
+
 /// The most split-K partials the coopmat attention prefill can take: the adapter sizes the
 /// `attn_pv` (`nonfa_pv`) partials scratch and the unfolded flash (`flash_po`/`pm`/`pl`) scratch
 /// for this many, and the `attn_flash.*` / `attn_pv.*` split counts are bounded by it. The
@@ -723,8 +744,9 @@ pub(crate) struct Tuning {
     pub gemm_warp_wide_min_grid: usize,
     pub gemm_warp_wide_tile: bool,
     pub gemm_warp_direct_a: bool,
-    /// `gemm_i8cm_kq.*`: the int8 cooperative-matrix K-quant prefill GEMM.
-    pub i8cm_kq_enabled: bool,
+    /// `gemm_i8cm_kq.enabled@<format>`, in [`I8CM_KQ_DTYPES`] order: the formats whose prefill
+    /// `Linear` may take the int8 cooperative-matrix GEMM ([`Tuning::i8cm_kq`]).
+    pub i8cm_kq_enabled: [bool; I8CM_KQ_DTYPES.len()],
     pub i8cm_kq_l_fill_per_cu: usize,
     /// `gemm_bf16cm.enabled`: opt-in native bfloat16 cooperative-matrix prefill GEMM
     /// (`native_gemm_warp -DBF16CM`, requires `caps.bf16_coopmat()`).
@@ -896,5 +918,20 @@ impl Tuning {
             .iter()
             .position(|&(_, d)| d == dt)
             .is_some_and(|i| self.gemm_mmq_lo[i])
+    }
+
+    /// `gemm_i8cm_kq.enabled` for `dt`: whether its prefill `Linear` may take the int8
+    /// cooperative-matrix GEMM. `false` for a format the parameter has no qualifier for, which has
+    /// no build of it.
+    pub fn i8cm_kq(&self, dt: infr_core::DType) -> bool {
+        I8CM_KQ_DTYPES
+            .iter()
+            .position(|&(_, d)| d == dt)
+            .is_some_and(|i| self.i8cm_kq_enabled[i])
+    }
+
+    /// Whether `gemm_i8cm_kq.enabled` is on for any format, so the run could dispatch the GEMM.
+    pub fn i8cm_kq_any(&self) -> bool {
+        self.i8cm_kq_enabled.contains(&true)
     }
 }

@@ -139,7 +139,7 @@ fn rows_off_drops_the_driver_rows_and_says_so() {
     let mut cfg = Config::default();
     cfg.kernels.vulkan.tuning.rows = false;
     let r = resolve_fixture("rx7900xtx-amdwin", &cfg);
-    assert!(!r.tuning.i8cm_kq_enabled && !r.tuning.split_k_scale_by_cu);
+    assert!(!r.tuning.i8cm_kq_any() && !r.tuning.split_k_scale_by_cu);
     assert!(r.report.rows_off);
     let text = r.report.show();
     assert!(

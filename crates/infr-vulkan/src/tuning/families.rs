@@ -7,7 +7,7 @@
 
 use super::ladder::Schedule;
 use super::width;
-use super::{DeviceFacts, Tuning, MMQ_DTYPES, MMV_MW_DTYPES};
+use super::{DeviceFacts, Tuning, I8CM_KQ_DTYPES, MMQ_DTYPES, MMV_MW_DTYPES};
 
 /// How a parameter acts on the kernels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +225,8 @@ pub(crate) enum Axis {
     Dtype,
     /// One value per quant format of [`MMQ_DTYPES`] (`gemm.mmq_lo@q2_0`).
     MmqDtype,
+    /// One value per quant format of [`I8CM_KQ_DTYPES`] (`gemm_i8cm_kq.enabled@q2_0`).
+    I8cmDtype,
 }
 
 impl Axis {
@@ -234,13 +236,14 @@ impl Axis {
             Axis::None => Vec::new(),
             Axis::Dtype => MMV_MW_DTYPES.iter().map(|&(n, _)| n).collect(),
             Axis::MmqDtype => MMQ_DTYPES.iter().map(|&(n, _)| n).collect(),
+            Axis::I8cmDtype => I8CM_KQ_DTYPES.iter().map(|&(n, _)| n).collect(),
         }
     }
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             Axis::None => "-",
-            Axis::Dtype | Axis::MmqDtype => "dtype",
+            Axis::Dtype | Axis::MmqDtype | Axis::I8cmDtype => "dtype",
         }
     }
 }
@@ -2433,14 +2436,16 @@ pub(crate) static PARAMS: &[Param] = &[
         name: "enabled",
         kind: Kind::Variant,
         ty: Ty::Bool,
-        axis: Axis::None,
-        doc: "int8 cooperative-matrix K-quant (Q2_K-Q6_K) / Q2_0 / PQ2_0 / IQ4_NL / IQ4_XS / \
-              Q8_0 / Q4_0 / Q4_1 prefill GEMM (still needs int8 coopmat and the init-time layout \
+        axis: Axis::I8cmDtype,
+        doc: "per weight format (I8CM_KQ_DTYPES), whether the prefill Linear takes the int8 \
+              cooperative-matrix GEMM (native_gemm_i8cm_kq: the K-quants Q2_K-Q6_K, Q2_0, PQ2_0, \
+              IQ4_NL, IQ4_XS, Q8_0, Q4_0, Q4_1; still needs int8 coopmat and the init-time layout \
               check)",
-        rule: "false (the measured driver's row turns it on)",
+        rule: "false for every format (rows turn every format on for AMD_PROPRIETARY outside \
+               RDNA4)",
         default: |_, _| Value::Bool(false),
-        get: |t, _| Value::Bool(t.i8cm_kq_enabled),
-        set: |t, _, v| t.i8cm_kq_enabled = v.flag(),
+        get: |t, q| Value::Bool(t.i8cm_kq_enabled[q.expect("qualified")]),
+        set: |t, q, v| t.i8cm_kq_enabled[q.expect("qualified")] = v.flag(),
     },
     Param {
         family: "gemm_i8cm_kq",

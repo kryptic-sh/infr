@@ -176,6 +176,30 @@ fn mmq_dtypes_matches_moe_mmq_dtypes_set() {
     );
 }
 
+/// `I8CM_KQ_DTYPES`, the qualifiers of `gemm_i8cm_kq.enabled`, names exactly the formats
+/// `native_gemm_i8cm_kq` has a build for, once each.
+#[test]
+fn i8cm_kq_dtypes_are_the_formats_with_a_build() {
+    use std::collections::HashSet;
+
+    let listed: HashSet<_> = super::I8CM_KQ_DTYPES.iter().map(|&(_, d)| d).collect();
+    assert_eq!(listed.len(), super::I8CM_KQ_DTYPES.len(), "duplicate DType");
+    let built: HashSet<_> = super::MMQ_DTYPES
+        .iter()
+        .chain(super::MMV_MW_DTYPES)
+        .map(|&(_, d)| d)
+        .filter(|&d| {
+            crate::gemm::native_gemm_i8cm_kq_spv(
+                d,
+                crate::gemm::I8cmTile::L,
+                crate::caps::I8cmLayout::Rdna3Interleaved,
+            )
+            .is_some()
+        })
+        .collect();
+    assert_eq!(listed, built);
+}
+
 /// `gemm.mmq_lo` is qualified by [`super::MMQ_DTYPES`] and is on only on the class its table row
 /// names, integrated Xe1 (Xe-LP and Xe-LPG) under ANV — where one int8 code per activation failed
 /// gemma-3's tolerance rows — except `@q2_0` and `@pq2_0`, which

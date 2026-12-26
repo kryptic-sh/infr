@@ -131,27 +131,41 @@ params = { "gemv_sg.rows" = 2 }
     assert_eq!(source("rx9060xt-radv"), "default");
 }
 
-/// The int8 coopmat K-quant GEMM stays off on an RDNA4 card under the AMD proprietary driver,
-/// whose driver-wide row turns it on for RDNA3: the layout probe now arms it there, and nothing
-/// has measured it. RDNA3 under that driver keeps it on; a user still opts in.
+/// The int8 coopmat GEMM stays off for every format on an RDNA4 card under the AMD proprietary
+/// driver, whose driver-wide row turns every format on for RDNA3. A user still sets any format
+/// alone.
 #[test]
 fn i8cm_kq_stays_off_on_rdna4_under_amd_proprietary() {
     let rdna4 = fixture("rx9060xt-amdwin");
     let builtin = table::builtin();
     let r = resolve_with(&rdna4, &Config::default(), builtin, None).unwrap();
-    assert_eq!(
-        value_of(&r, "gemm_i8cm_kq.enabled"),
-        (
-            "false".into(),
-            "row amd-proprietary-rdna4-i8cm-kq-off".into()
-        )
-    );
-    assert!(!r.tuning.i8cm_kq_enabled);
-    let on = env_cfg(&[("INFR_TUNE", "gemm_i8cm_kq.enabled=true")]);
+    for &(q, _) in super::I8CM_KQ_DTYPES {
+        assert_eq!(
+            value_of(&r, &format!("gemm_i8cm_kq.enabled@{q}")),
+            (
+                "false".into(),
+                "row amd-proprietary-rdna4-i8cm-kq-off".into()
+            ),
+            "{q}"
+        );
+    }
+    let on = env_cfg(&[("INFR_TUNE", "gemm_i8cm_kq.enabled@q2_0=true")]);
     let r = resolve_with(&rdna4, &on, builtin, None).unwrap();
-    assert!(r.tuning.i8cm_kq_enabled);
-    assert!(fixture_tuning("rx7900xtx-amdwin").i8cm_kq_enabled);
-    assert!(!fixture_tuning("rx9060xt-radv").i8cm_kq_enabled);
+    assert!(r.tuning.i8cm_kq(infr_core::DType::Q2_0));
+    assert!(!r.tuning.i8cm_kq(infr_core::DType::Pq2_0));
+}
+
+/// Every fixture device's formats on the int8 coopmat GEMM: all of them under the AMD proprietary
+/// driver outside RDNA4, none elsewhere.
+#[test]
+fn i8cm_kq_formats_follow_the_driver_and_arch() {
+    for (id, f) in fixtures() {
+        let t = fixture_tuning(&id);
+        let want = f.driver.as_deref() == Some("AMD_PROPRIETARY") && f.arch != "AmdRdna4";
+        for &(q, dt) in super::I8CM_KQ_DTYPES {
+            assert_eq!(t.i8cm_kq(dt), want, "{id} {q}");
+        }
+    }
 }
 
 /// A qualified setting applies to its qualifier only and beats an unqualified one at its level.

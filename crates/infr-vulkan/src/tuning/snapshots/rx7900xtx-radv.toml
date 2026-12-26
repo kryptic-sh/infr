@@ -1,6 +1,6 @@
 device = "AMD Radeon RX 7900 XTX (RADV NAVI31) (AmdRdna3, MESA_RADV)"
 match = "vendor=amd arch=AmdRdna3 driver=MESA_RADV integrated=false device_id=0x744c cu=96 subgroup=32-64 driver_version=0x6803001"
-hash = "66269ea4"
+hash = "52664d90"
 rows = [
   "radv-rdna3-flash-row-own [class row, maintainer] sets attn_flash.row_own",
   "radv-rdna3-flash-sg-rows [class row, maintainer] sets attn_flash.sg_rows",
@@ -198,7 +198,18 @@ rows = [
 "gemm.mmq_lo@pq2_0" = { value = "false", source = "default" }
 "gemm.mmq_wide" = { value = "off", source = "default" }
 "gemm.mmq_wide_min_m" = { value = "65", source = "default" }
-"gemm_i8cm_kq.enabled" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q4_k" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q6_k" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q2_k" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q3_k" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q5_k" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q8_0" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q4_0" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q4_1" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@iq4_nl" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@iq4_xs" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q2_0" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@pq2_0" = { value = "false", source = "default" }
 "gemm_i8cm_kq.l_fill_per_cu" = { value = "2", source = "default" }
 "gemm_bf16cm.enabled" = { value = "false", source = "default" }
 "gemm_f8cm.enabled" = { value = "false", source = "default" }

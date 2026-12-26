@@ -175,18 +175,19 @@ fn run_case(
     );
 }
 
-/// Probe whether `gemm_i8cm_kq` is armed on `be` by running a small `Q4K` `Op::Linear` and
-/// observing `be.i8cm_kq_counts()`. Avoids a silent skip if `Q2_0` routing itself were broken.
+/// Probe whether `gemm_i8cm_kq` is armed for `Q2_0` on `be` by running a small `Q2_0`
+/// `Op::Linear` and observing `be.i8cm_kq_counts()`. `gemm_i8cm_kq.enabled` is per format, so no
+/// other format's Linear says whether this test's runs.
 fn i8cm_kq_armed(be: &VulkanBackend) -> bool {
     let (m, k, n) = (64usize, 256usize, 64usize);
-    let w = infr_testkit::synth_weight(DType::Q4K, n * k, 1);
+    let w = synth_q2_0(n * k, 1);
     let wb = be.alloc(w.len(), BufferUsage::Weights).unwrap();
     be.upload(wb.as_ref(), &w).unwrap();
     let xb = be.alloc(m * k * 4, BufferUsage::Activations).unwrap();
     let yb = be.alloc(m * n * 4, BufferUsage::Readback).unwrap();
     let mut g = Graph::new();
     let xi = g.input(TensorDesc::new(vec![m, k], DType::F32));
-    let wi = g.weight(TensorDesc::new(vec![n, k], DType::Q4K));
+    let wi = g.weight(TensorDesc::new(vec![n, k], DType::Q2_0));
     let yi = g.output(TensorDesc::new(vec![m, n], DType::F32));
     g.push(Op::Linear {
         x: xi,

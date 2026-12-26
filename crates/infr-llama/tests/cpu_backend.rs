@@ -1427,7 +1427,7 @@ fn gpu_seam_int8_prefill_tracks_cpu() {
     let armed = infr_testkit::gpu_or_skip(infr_vulkan::VulkanBackend::new_with(
         std::sync::Arc::new(env_cfg()),
     ))
-    .is_some_and(|vk| vk.int8_coopmat_prefill());
+    .is_some_and(|vk| vk.int8_coopmat_prefill(infr_core::DType::Q4K));
     if !armed {
         eprintln!(
             "gpu_seam_int8_prefill_tracks_cpu: no int8 coopmat prefill GEMM on this device — skipped"

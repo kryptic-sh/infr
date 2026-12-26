@@ -211,18 +211,19 @@ fn run_case(
     );
 }
 
-/// Probe whether `gemm_i8cm_kq` is armed on `be` by running a small `Q4K` `Op::Linear` and
-/// observing `be.i8cm_kq_counts()`.
-fn i8cm_kq_armed(be: &VulkanBackend) -> bool {
+/// Probe whether `gemm_i8cm_kq` is armed for `dt` on `be` by running a small `Op::Linear` of that
+/// format and observing `be.i8cm_kq_counts()`. `gemm_i8cm_kq.enabled` is per format, so no other
+/// format's Linear says whether this one runs.
+fn i8cm_kq_armed(be: &VulkanBackend, dt: DType) -> bool {
     let (m, k, n) = (64usize, 256usize, 64usize);
-    let w = infr_testkit::synth_weight(DType::Q4K, n * k, 1);
+    let w = synth_legacy(dt, n * k, 1);
     let wb = be.alloc(w.len(), BufferUsage::Weights).unwrap();
     be.upload(wb.as_ref(), &w).unwrap();
     let xb = be.alloc(m * k * 4, BufferUsage::Activations).unwrap();
     let yb = be.alloc(m * n * 4, BufferUsage::Readback).unwrap();
     let mut g = Graph::new();
     let xi = g.input(TensorDesc::new(vec![m, k], DType::F32));
-    let wi = g.weight(TensorDesc::new(vec![n, k], DType::Q4K));
+    let wi = g.weight(TensorDesc::new(vec![n, k], dt));
     let yi = g.output(TensorDesc::new(vec![m, n], DType::F32));
     g.push(Op::Linear {
         x: xi,
@@ -250,10 +251,17 @@ fn i8cm_legacy_tiles_and_odd_k_match_cpu() {
     let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
         return;
     };
-    if !i8cm_kq_armed(&be) {
-        eprintln!("i8cm_legacy_tiles_and_odd_k_match_cpu: int8 coopmat GEMM not armed — skipped");
-        return;
-    }
+    // Each format is probed on its own: a format its row leaves off is skipped by name.
+    let armed = |dt: DType| {
+        let armed = i8cm_kq_armed(&be, dt);
+        if !armed {
+            eprintln!(
+                "i8cm_legacy_tiles_and_odd_k_match_cpu: int8 coopmat GEMM not armed for {dt:?} — \
+                 skipped"
+            );
+        }
+        armed
+    };
 
     let report = be.tuning_report();
     let cu = report.device.compute_units as usize;
@@ -273,6 +281,9 @@ fn i8cm_legacy_tiles_and_odd_k_match_cpu() {
         (DType::Q4_1, "native_gemm_i8cm_q4_1"),
         (DType::Iq4Nl, "native_gemm_i8cm_iq4_nl"),
     ] {
+        if !armed(dt) {
+            continue;
+        }
         // 1. Medium tile (`_m`, 64×64, BK_STEP=4): partial M (97), K=256, N=128.
         run_case(&be, dt, "m_partial", 97, 256, 128, 0, ExpectTile::M, 1);
 
@@ -321,6 +332,9 @@ fn i8cm_legacy_tiles_and_odd_k_match_cpu() {
         (DType::Q3K, "native_gemm_i8cm_q3k"),
         (DType::Q2K, "native_gemm_i8cm_q2k"),
     ] {
+        if !armed(dt) {
+            continue;
+        }
         run_case(&be, dt, "m_partial", 97, 256, 128, 0, ExpectTile::M, 1);
         run_case(&be, dt, "m_w_off256", 64, 512, 64, 256, ExpectTile::M, 2);
         run_case(

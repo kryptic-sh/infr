@@ -1,6 +1,6 @@
 device = "Unknown GPU (Other, driver unreported)"
 match = "vendor=other arch=Other driver=unreported integrated=false device_id=0x0001 cu=0 subgroup=32-32 driver_version=0x0"
-hash = "22ad85e5"
+hash = "cea94cc2"
 rows = []
 
 [params]
@@ -190,7 +190,18 @@ rows = []
 "gemm.mmq_lo@pq2_0" = { value = "false", source = "default" }
 "gemm.mmq_wide" = { value = "off", source = "default" }
 "gemm.mmq_wide_min_m" = { value = "65", source = "default" }
-"gemm_i8cm_kq.enabled" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q4_k" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q6_k" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q2_k" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q3_k" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q5_k" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q8_0" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q4_0" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q4_1" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@iq4_nl" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@iq4_xs" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q2_0" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@pq2_0" = { value = "false", source = "default" }
 "gemm_i8cm_kq.l_fill_per_cu" = { value = "2", source = "default" }
 "gemm_bf16cm.enabled" = { value = "false", source = "default" }
 "gemm_f8cm.enabled" = { value = "false", source = "default" }

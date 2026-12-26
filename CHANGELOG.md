@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`gemm_i8cm_kq.enabled` is set per weight format**
+  (`gemm_i8cm_kq.enabled@<format>`, for the formats `native_gemm_i8cm_kq` has a
+  build for). `infr tune list` and `infr tune show` name the qualified keys; the
+  unqualified key still sets every format.
+  `infr_vulkan::VulkanBackend::int8_coopmat_prefill` takes the weight's `DType`.
 - **The Vulkan backend refuses a device whose compute stage cannot require a
   subgroup size** (`requiredSubgroupSizeStages` without `COMPUTE`), as one
   without subgroup size control. It used to pin a width there anyway.

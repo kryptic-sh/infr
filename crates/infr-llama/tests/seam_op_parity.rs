@@ -8707,7 +8707,7 @@ fn kquant_linear_within_int8_bound(
     let before = vk.i8cm_kq_counts();
     let got = kq_linear_run(&vk, dt, &bank, &x, (m, in_f, out_f, w_off));
     let after = vk.i8cm_kq_counts();
-    if vk.int8_coopmat_prefill() {
+    if vk.int8_coopmat_prefill(dt) {
         let ran = (
             after.large_tile - before.large_tile,
             after.medium_tile - before.medium_tile,
@@ -8885,7 +8885,7 @@ fn kquant_quant_memo_matches_per_projection_quantization() {
         eprintln!("kquant_quant_memo: no Vulkan device — skipped");
         return;
     };
-    if !vk.int8_coopmat_prefill() {
+    if !vk.int8_coopmat_prefill(DType::Q4K) {
         eprintln!("kquant_quant_memo: no int8 coopmat GEMM on this device — skipped");
         return;
     }

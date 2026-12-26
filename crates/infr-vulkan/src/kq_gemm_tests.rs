@@ -31,6 +31,8 @@
 // (`infr-core/tests/no_bare_print.rs`) reads its skip notices as test output.
 #[cfg(test)]
 mod tests {
+    mod i8cm_shapes;
+
     use crate::gemm::{I8cmTile, DP4A_KQ_TILE};
     use crate::recorder::Recorder;
     use crate::VulkanBackend;

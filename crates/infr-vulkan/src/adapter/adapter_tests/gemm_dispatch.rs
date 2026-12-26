@@ -605,3 +605,90 @@ fn kq_fma_declines_a_breaching_weight() {
         "{off:.2e} of the output RMS off the host"
     );
 }
+
+/// With `gemm_i8cm_kq.enabled` on for `Q2_0` and `PQ2_0` alone, a model mixing formats takes
+/// `native_gemm_i8cm_kq` for those two `Linear`s, in either layout's build, and not for the `Q4_K`
+/// one.
+#[test]
+#[ignore = "requires a Vulkan GPU with f16 and int8 cooperative matrices"]
+fn only_the_enabled_formats_take_the_int8_coopmat_gemm() {
+    let mut cfg = crate::test_config();
+    for (key, value) in [
+        ("gemm_i8cm_kq.enabled", "false"),
+        ("gemm_i8cm_kq.enabled@q2_0", "true"),
+        ("gemm_i8cm_kq.enabled@pq2_0", "true"),
+    ] {
+        cfg.kernels.vulkan.tune.pin(key, value);
+    }
+    let Some(be) =
+        infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
+    else {
+        return;
+    };
+    let caps = be.capabilities();
+    if !caps.f16_coopmat() || !caps.i8_coopmat() || be.i8cm_layout().is_none() {
+        eprintln!("skip: no int8 coopmat GEMM on this device");
+        return;
+    }
+
+    let (m, in_f, out_f) = (512usize, 1024usize, 1024usize);
+    let formats = [DType::Q2_0, DType::Pq2_0, DType::Q4K];
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let ios: Vec<(TensorId, TensorId)> = formats
+        .iter()
+        .map(|&dt| {
+            let wi = g.weight(TensorDesc::new(vec![out_f, in_f], dt));
+            let yi = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+            g.push(Op::Linear {
+                x: xi,
+                weight: wi,
+                dst: yi,
+                m: m as u32,
+                in_f: in_f as u32,
+                out_f: out_f as u32,
+                w_off: 0,
+            });
+            (wi, yi)
+        })
+        .collect();
+    let x = infr_testkit::gen_f32(m * in_f, 0x18);
+    let xb = be.alloc(x.len() * 4, BufferUsage::Activations).unwrap();
+    be.upload(xb.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+    let buffers: Vec<_> = formats
+        .iter()
+        .map(|&dt| {
+            let bytes = infr_testkit::synth_weight(dt, out_f * in_f, 0x18);
+            let wb = be.alloc(bytes.len(), BufferUsage::Weights).unwrap();
+            be.upload(wb.as_ref(), &bytes).unwrap();
+            let yb = be.alloc(m * out_f * 4, BufferUsage::Activations).unwrap();
+            (wb, yb)
+        })
+        .collect();
+    let plan = be.compile(&g).expect("compile");
+    let mut binds = Bindings::new();
+    binds.bind(xi, xb.as_ref());
+    for (&(wi, yi), (wb, yb)) in ios.iter().zip(&buffers) {
+        binds.bind(wi, wb.as_ref());
+        binds.bind(yi, yb.as_ref());
+    }
+    let ((), grids) = crate::recorder::capture_test_grids(|| {
+        be.execute(plan.as_ref(), &binds).expect("execute");
+    });
+    let i8cm: Vec<&str> = grids
+        .iter()
+        .map(|&(k, _)| k)
+        .filter(|k| k.starts_with("native_gemm_i8cm_"))
+        .collect();
+    assert_eq!(
+        i8cm.len(),
+        2,
+        "one int8 coopmat GEMM per ternary Linear: {grids:?}"
+    );
+    for prefix in ["native_gemm_i8cm_q2_0_", "native_gemm_i8cm_pq2_0_"] {
+        assert!(
+            i8cm.iter().any(|k| k.starts_with(prefix)),
+            "no {prefix} dispatch: {grids:?}"
+        );
+    }
+}

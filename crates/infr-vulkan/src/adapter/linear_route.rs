@@ -1172,7 +1172,7 @@ pub(super) fn quant_linear(
                 && be_.caps().bf16_coopmat()
                 && (bf16cm_wide || bf16cm_narrow)
                 && be_.tuning().gemm_bf16cm_enabled;
-            let i8cm_kq_tile = if be_.i8cm_kq_ready() {
+            let i8cm_kq_tile = if be_.i8cm_kq_ready_for(dt) {
                 i8cm_kq_choice(
                     dt,
                     m,

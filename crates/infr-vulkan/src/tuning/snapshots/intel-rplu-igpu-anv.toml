@@ -1,6 +1,6 @@
 device = "Intel(R) Graphics (RPL-U) (IntelXe1, INTEL_OPEN_SOURCE_MESA, integrated)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=true device_id=0xa721 cu=0 subgroup=8-32 driver_version=0x6803001"
-hash = "cdce8d64"
+hash = "0e080875"
 rows = [
   "intel-xe-lp-anv-integrated-mmq-lo [class row, maintainer] sets gemm.mmq_lo",
   "intel-xe-lp-anv-integrated-mmq-lo-q2-off [class row, maintainer] sets gemm.mmq_lo@pq2_0, gemm.mmq_lo@q2_0",
@@ -204,7 +204,18 @@ rows = [
 "gemm.mmq_lo@pq2_0" = { value = "false", source = "row intel-xe-lp-anv-integrated-mmq-lo-q2-off" }
 "gemm.mmq_wide" = { value = "128x64", source = "row intel-xe-lp-anv-integrated-gemm-mmq-wide" }
 "gemm.mmq_wide_min_m" = { value = "65", source = "default" }
-"gemm_i8cm_kq.enabled" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q4_k" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q6_k" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q2_k" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q3_k" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q5_k" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q8_0" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q4_0" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q4_1" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@iq4_nl" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@iq4_xs" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@q2_0" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled@pq2_0" = { value = "false", source = "default" }
 "gemm_i8cm_kq.l_fill_per_cu" = { value = "2", source = "default" }
 "gemm_bf16cm.enabled" = { value = "false", source = "default" }
 "gemm_f8cm.enabled" = { value = "false", source = "default" }

@@ -16,7 +16,7 @@ use super::table::{self, Row};
 use super::{
     arch_from_name, arch_name, AttnMrowsMode, AttnSplit, DeltaNetPrefill, DeviceFacts,
     LogitsDecodeRow, QueueFamily, StagingRing, Tuning, ATTN_PREFILL_MAX_SPLITS,
-    FLASH_FOLD_MAX_SPLITS, MMQ_DTYPES, MMV_MW_DTYPES,
+    FLASH_FOLD_MAX_SPLITS, I8CM_KQ_DTYPES, MMQ_DTYPES, MMV_MW_DTYPES,
 };
 
 mod audit;

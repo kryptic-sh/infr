@@ -951,25 +951,33 @@ the 8-warp `BN=256` f16 projection GEMM (`gemm_proj_warp`) over the 64x64
 prefill GEMM (`native_gemm_i8cm_q8_0`) where `caps.i8_coopmat` holds and the
 accumulator-layout probe recognised the driver's layout.
 
-`gemm_i8cm_kq.enabled` (default `false`) turns on the int8 cooperative-matrix
-prefill GEMM (`native_gemm_i8cm_kq`) for the K-quants (Q2_K to Q6_K), Q2_0,
-PQ2_0, IQ4_NL, IQ4_XS, Q8_0, Q4_0 and Q4_1 weights. It still needs int8
-cooperative matrices and an accumulator layout the init-time probe recognised
-(`i8cm_kq_ready`); a shape off every tile, or one whose grid passes the
-workgroup-count limit, falls back to the GEMM it would otherwise take (the f16
-cooperative-matrix GEMM, or for Q4_K the dp4a mmq GEMM where no warp tile fits);
-for Q8_0, `gemm_f8cm.enabled` and `gemm.i8_coopmat_q8` sit earlier in the
-dispatch chain and take a resident weight first when on. Two rows set it, and
-`INFR_TUNE=gemm_i8cm_kq.enabled=…` or
-`--set kernels.vulkan.tune.gemm_i8cm_kq.enabled=…` overrides them:
-`amd-proprietary-i8cm-kq` sets it `true` under the AMD proprietary driver
-(`AMD_PROPRIETARY`), measured on 2026-11-15 on an RX 7900 XTX under the Windows
-driver (Qwen3-1.7B Q4_K_M pp512 7580.6 and 7504.5 to 11901.5 and 11869.9 t/s,
-two interleaved runs); the row matches Linux AMDGPU-PRO too, where nothing was
-measured. `amd-proprietary-rdna4-i8cm-kq-off` sets it back to `false` on RDNA4
-under that driver, because the speedup was measured on RDNA3 and RDNA4 runs the
-gfx12 build of the kernel, which nobody has timed or held to the tolerance gate.
-Under RADV no row sets it: it arms there but loses prefill (below).
+`gemm_i8cm_kq.enabled@<format>` (default `false`) turns on the int8
+cooperative-matrix prefill GEMM (`native_gemm_i8cm_kq`) for weights of one
+format: `q2_k`, `q3_k`, `q4_k`, `q5_k`, `q6_k`, `q2_0`, `pq2_0`, `iq4_nl`,
+`iq4_xs`, `q8_0`, `q4_0` or `q4_1`; the unqualified `gemm_i8cm_kq.enabled` sets
+every one. It still needs int8 cooperative matrices and an accumulator layout
+the init-time probe recognised (`i8cm_kq_ready_for`); a shape off every tile, or
+one whose grid passes the workgroup-count limit, falls back to the GEMM it would
+otherwise take (the f16 cooperative-matrix GEMM, or for Q4_K the dp4a mmq GEMM
+where no warp tile fits); for Q8_0, `gemm_f8cm.enabled` and `gemm.i8_coopmat_q8`
+sit earlier in the dispatch chain and take a resident weight first when on. Two
+rows set it, and `INFR_TUNE=gemm_i8cm_kq.enabled=…` or
+`--set kernels.vulkan.tune.gemm_i8cm_kq.enabled=…` (with or without `@<format>`)
+overrides them: `amd-proprietary-i8cm-kq` sets every format `true` under the AMD
+proprietary driver (`AMD_PROPRIETARY`), measured on 2026-11-15 on an RX 7900 XTX
+under the Windows driver (Qwen3-1.7B Q4_K_M pp512 7580.6 and 7504.5 to 11901.5
+and 11869.9 t/s, two interleaved runs); the row matches Linux AMDGPU-PRO too,
+where nothing was measured. `amd-proprietary-rdna4-i8cm-kq-off` sets every
+format back to `false` on RDNA4 under that driver, where RDNA4 runs the gfx12
+build of the kernel. `q2_0` stays off there, measured on 2026-12-23 on an RX
+9060 XT under the AMD Windows driver 26.11.2, because this GEMM is further from
+the CPU reference and the f16 warp GEMM is as fast. Ternary-Bonsai-8B Q2_0_g64
+on a 1089-token prompt, today's kernel then this GEMM: prefill KL max 3.70e-5
+and 1.54e-2, mean 9.28e-7 and 2.76e-4; decode KL mean 9.87e-5 and 2.47e-4; top-1
+equal. Ternary-Bonsai-2B Q2_0: prefill KL max 1.11e-4 and 2.94e-3, mean 4.11e-5
+and 1.70e-4. pp512 at depth 0 on the 8B ran 942 t/s as shipped, 2507 with this
+GEMM and 2576 with the f16 warp GEMM. The K-quants are unmeasured there. Under
+RADV no row sets it: it arms there but loses prefill (below).
 
 `gemm_i8cm_kq.l_fill_per_cu` (`0..=max`, default `2`) is the workgroups per
 compute unit the large tile's grid (`I8cmTile::L`, 128 tokens x 128 weight rows)

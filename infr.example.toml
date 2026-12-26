@@ -468,10 +468,12 @@ act_recycle_mb = 64
 # "gemm.i8_coopmat_q8" = false
 # int8 cooperative-matrix K-quant (Q2_K to Q6_K), Q2_0, PQ2_0, IQ4_NL, IQ4_XS,
 # Q8_0, Q4_0 and Q4_1 prefill GEMM (native_gemm_i8cm_kq; needs caps.i8_coopmat and
-# a recognised accumulator layout). Default: false (built-in row
-# amd-proprietary-i8cm-kq sets true under AMD_PROPRIETARY;
-# amd-proprietary-rdna4-i8cm-kq-off sets false on RDNA4).
+# a recognised accumulator layout), per weight format (@q4_k, @q2_0, ...; the
+# unqualified key sets all). Default: false (built-in row amd-proprietary-i8cm-kq
+# sets true under AMD_PROPRIETARY; amd-proprietary-rdna4-i8cm-kq-off sets false on
+# RDNA4).
 # "gemm_i8cm_kq.enabled" = false
+# "gemm_i8cm_kq.enabled@q2_0" = true
 # Workgroups per compute unit gemm_i8cm_kq's large 128x128 tile's grid must reach
 # before it takes over the 64x64 tile. Default: 2.
 # "gemm_i8cm_kq.l_fill_per_cu" = 2

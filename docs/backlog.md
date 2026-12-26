@@ -4753,7 +4753,7 @@ configured path with the model's short name added, passed through
 `prof.out` holds the parent's report and profile the ordinary models in a
 separate run.
 
-### B-RDNA4-I8CM-LAYOUT — the int8 coopmat GEMMs on RDNA4: built, off by default, unverified on the AMD Windows driver (2026-11-30)
+### B-RDNA4-I8CM-LAYOUT — the int8 coopmat GEMMs on RDNA4: built, off by default (2026-11-30)
 
 **Kind:** follow-up of a landed fix. "feat(vulkan): run the int8 coopmat GEMMs
 on gfx12's layout" made the layout probe classify RDNA3's interleaved and
@@ -4764,10 +4764,10 @@ XTX's probe still picking the RDNA3 layout under the AMD Windows driver.
 
 Left open:
 
-- **The AMD Windows driver on RDNA4** has not run the new probe or the `_gfx12`
-  builds; no Windows RDNA4 box is running (windows-9060xt-infr stopped
-  2026-11-29). The row `amd-proprietary-rdna4-i8cm-kq-off` keeps the K-quant
-  tier off there until it has.
+- **The AMD Windows driver on RDNA4**: `amd-proprietary-rdna4-i8cm-kq-off` keeps
+  every format off. Only `Q2_0` is measured there (no faster than the f16 warp
+  GEMM, `docs/kernel-tuning.md`); the K-quants and the other formats are
+  unmeasured.
 
 **Decided 2026-11-30: it stays off under RADV.** It is off by default on RDNA4
 (the Q8_0 tier behind `INFR_I8_COOPMAT=1`, `gemm_i8cm_kq.enabled` off under
@@ -5197,9 +5197,8 @@ per CU), and almost none of it is in use. In order:
    measure at depth (pp512 at d0, d8192 and d32768) and on the deep tolerance
    check, and decide by the depth rule. Also find why on RADV the `gpu` (Int8)
    prefill gives exactly the `gpu-float` figures in the deep check: whether any
-   int8 prefill kernel runs on RDNA4 there. Under the AMD Windows driver the
-   tier has never run (B-RDNA4-UNMEASURED below); that needs a Windows RDNA4
-   box.
+   int8 prefill kernel runs on RDNA4 there. Under the AMD Windows driver it is
+   off too, and the K-quants are unmeasured there (B-RDNA4-UNMEASURED below).
 2. **The bf16 cooperative-matrix GEMM** (`INFR_BF16_COOPMAT`, the `-DBF16CM`
    build of `native_gemm_warp`): never validated on RDNA4 hardware. Correctness
    first (its parity tests), then speed against the f16-operand path on bf16
@@ -5253,10 +5252,11 @@ old probe, which assumed RDNA3's layout, at the same element ((1,0) read back as
 129, expected 17). The int8 coopmat GEMMs now have a `_gfx12` build per kernel
 that the probe's result selects (`caps::I8cmLayout`), so the probe arms the tier
 on RDNA4; it stays off by default there, under RADV because a measurement put it
-at +0.65% (B-RDNA4-I8CM-LAYOUT), under the AMD Windows driver because it has not
-run there. An RDNA4 card whose driver predates `VK_EXT_shader_float8` classifies
-as `AmdRdna3`, so under the AMD proprietary driver `amd-proprietary-i8cm-kq`
-would turn the K-quant GEMM on for it, in the gfx12 build.
+at +0.65% (B-RDNA4-I8CM-LAYOUT), under the AMD Windows driver because on `Q2_0`
+it is no faster than the f16 warp GEMM and the other formats are unmeasured. An
+RDNA4 card whose driver predates `VK_EXT_shader_float8` classifies as
+`AmdRdna3`, so under the AMD proprietary driver `amd-proprietary-i8cm-kq` would
+turn the K-quant GEMM on for it, in the gfx12 build.
 
 What is confirmed: the RX 9060 XT advertises `VK_EXT_shader_float8` with
 `shaderFloat8` true under Mesa RADV 25.3.5 and under the AMD Windows driver

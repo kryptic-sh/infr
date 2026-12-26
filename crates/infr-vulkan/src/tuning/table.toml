@@ -34,8 +34,8 @@ command = "infr bench <model> -p 512 -n 0 -r 3, two interleaved runs against the
 evidence = "pp512 Qwen3-1.7B Q4_K_M 7580.6/7504.5 -> 11901.5/11869.9 t/s; LFM3-1.7B 7165.3/7045.8 -> 12098.1/12075.9; SmolLM3-3B 4000.9/3994.2 -> 6258.9/6253.3 (commit 9d197bb1, CHANGELOG)"
 
 # Keeps the row above off RDNA4: its speedup was measured on RDNA3, and RDNA4 runs the gfx12 build
-# of the kernel (a different accumulator layout), which nobody has timed or held to the tolerance
-# gate there yet. Unmeasured, so off; `INFR_TUNE=gemm_i8cm_kq.enabled=true` opts in.
+# of the kernel (a different accumulator layout). On Q2_0 there the f16 warp GEMM is as fast, and
+# the other formats are unmeasured. So off; `INFR_TUNE=gemm_i8cm_kq.enabled=true` opts in.
 [[row]]
 id = "amd-proprietary-rdna4-i8cm-kq-off"
 match = { vendor = "amd", arch = "AmdRdna4", driver = "AMD_PROPRIETARY" }
@@ -45,10 +45,10 @@ params = { "gemm_i8cm_kq.enabled" = false }
 [row.source]
 by = "infr maintainers"
 device = "AMD Radeon RX 9060 XT (GFX1200)"
-driver = "AMD Windows driver 2.0.416 (AMD_PROPRIETARY)"
-date = "2026-11-29"
-command = "none: the row records that RDNA4 is unmeasured, not a measurement"
-evidence = "unmeasured on RDNA4 (docs/backlog.md B-RDNA4-UNMEASURED); amd-proprietary-i8cm-kq's numbers are RDNA3's"
+driver = "AMD Windows driver 26.11.2 (AMD_PROPRIETARY)"
+date = "2026-12-23"
+command = "infr bench <model> -p 512 -n 0: the default, this GEMM on, and the f16 warp GEMM"
+evidence = "measured 2026-12-23 on the RX 9060 XT, AMD Windows 26.11.2, Ternary-Bonsai-8B Q2_0_g64, pp512@d0 942 today, 2507 i8cm, 2576 f16 warp t/s; the K-quants there still unmeasured"
 
 [[row]]
 id = "amd-proprietary-rdna4-wddm-budget-90"

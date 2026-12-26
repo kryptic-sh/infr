@@ -19,8 +19,11 @@ fn defaults_are_the_pre_table_rules() {
         let amd_prop = f.driver.as_deref() == Some("AMD_PROPRIETARY");
         assert_eq!(t.split_k_scale_by_cu, amd_prop, "{id}");
         // Except on RDNA4, where `amd-proprietary-rdna4-i8cm-kq-off` (added after the table)
-        // keeps the int8 coopmat KQ path off until it is measured there.
-        assert_eq!(t.i8cm_kq_enabled, amd_prop && f.arch != "AmdRdna4", "{id}");
+        // keeps the int8 coopmat KQ path off for every format.
+        for &(q, dt) in super::I8CM_KQ_DTYPES {
+            let want = amd_prop && f.arch != "AmdRdna4";
+            assert_eq!(t.i8cm_kq(dt), want, "{id} {q}");
+        }
         assert_eq!(
             (t.split_k_fixed_grid, t.split_k_fill_per_cu),
             (128, 4),

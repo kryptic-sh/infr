@@ -318,7 +318,7 @@ fn nc_mmq_q8_0(lo: bool) -> &'static str {
 /// build for its accumulator layout, else the dp4a mmq GEMM — for a streamed weight the
 /// arena-addressed build of that same shader.
 fn narrow_q4k_gemm(be: &VulkanBackend) -> &'static str {
-    if be.int8_coopmat_prefill() {
+    if be.int8_coopmat_prefill(DType::Q4K) {
         if be.int8_coopmat_gfx12() {
             "native_gemm_i8cm_q4k_m_gfx12"
         } else {
@@ -668,7 +668,7 @@ fn streamed_quant_takes_the_resident_kernels() {
         return;
     };
     let caps = be.capabilities();
-    let int8_coopmat = be.int8_coopmat_prefill();
+    let int8_coopmat = [DType::Q4K, DType::Q6K].map(|dt| (dt, be.int8_coopmat_prefill(dt)));
     drop(be);
 
     // Decode: no tier counter, so the bits are the check.
@@ -709,7 +709,7 @@ fn streamed_quant_takes_the_resident_kernels() {
 
     // A prefill chunk: the int8 coopmat GEMM, or the dp4a K-quant GEMM without f16 coopmat.
     let gemms = (ROUTE_BLOCKS * ROUTE_PASSES) as u64;
-    for dt in [DType::Q4K, DType::Q6K] {
+    for (dt, int8_coopmat) in int8_coopmat {
         let (kq, tier) = route_check(&RouteCase {
             dt,
             m: 200,

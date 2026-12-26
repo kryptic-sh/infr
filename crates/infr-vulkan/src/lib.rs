@@ -3879,11 +3879,11 @@ impl VulkanBackend {
         self.shared.arena_barriers.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Whether prefill Linears on Q4_K/Q5_K/Q6_K weights take the int8 cooperative-matrix GEMM
-    /// on this backend (see `i8cm_kq_ready`): a test asks this to know which numerics it scores,
-    /// and to say so when it skips.
-    pub fn int8_coopmat_prefill(&self) -> bool {
-        self.i8cm_kq_ready()
+    /// Whether prefill Linears on weights of format `dt` take the int8 cooperative-matrix GEMM
+    /// on this backend (see `i8cm_kq_ready_for`): a test asks this to know which numerics it
+    /// scores, and to say so when it skips.
+    pub fn int8_coopmat_prefill(&self, dt: infr_core::DType) -> bool {
+        self.i8cm_kq_ready_for(dt)
     }
 
     /// Whether the int8 cooperative-matrix GEMMs dispatch their gfx12-layout builds, whose kernel
@@ -5941,23 +5941,29 @@ impl VulkanBackend {
     }
 
     /// The int8 cooperative-matrix K-quant prefill GEMM (`native_gemm_i8cm_kq.comp`) may be
-    /// dispatched: the accumulator-layout probe recognised the layout (the kernel descales
-    /// in-fragment exactly like the Q8_0 one), and the `gemm_i8cm_kq.enabled` tuning parameter is
-    /// on. Its generic default is off; the built-in table's `amd-proprietary-i8cm-kq` row turns it
-    /// on under the AMD proprietary driver (`DriverId::AMD_PROPRIETARY`, which Linux AMDGPU-PRO
-    /// reports as well as the Windows driver; only the Windows driver was measured, CHANGELOG),
-    /// and `INFR_TUNE=gemm_i8cm_kq.enabled=false` turns it off. RADV stays on the f16 coopmat GEMM
+    /// dispatched for some format: the accumulator-layout probe recognised the layout (the kernel
+    /// descales in-fragment exactly like the Q8_0 one), and the `gemm_i8cm_kq.enabled` tuning
+    /// parameter is on for at least one format. Its generic default is off; the built-in table's
+    /// `amd-proprietary-i8cm-kq` row turns it on for every format under the AMD proprietary
+    /// driver (`DriverId::AMD_PROPRIETARY`, which Linux AMDGPU-PRO reports as well as the Windows
+    /// driver; only the Windows driver was measured, CHANGELOG), and
+    /// `INFR_TUNE=gemm_i8cm_kq.enabled=false` turns it off. RADV stays on the f16 coopmat GEMM
     /// until someone measures it there: int8 coopmat hung an older Mesa (commit ad82a77), and the
     /// earlier Q8_0 int8 coopmat kernel lost to f16 on RDNA4 RADV (docs/perf/playbook.md). An
-    /// RDNA4 card stays off under the AMD proprietary driver too (the
-    /// `amd-proprietary-rdna4-i8cm-kq-off` row): the kernel was only timed on RDNA3.
+    /// RDNA4 card stays off under the AMD proprietary driver too, every format (the
+    /// `amd-proprietary-rdna4-i8cm-kq-off` row).
     pub(crate) fn i8cm_kq_ready(&self) -> bool {
         self.i8cm_kq_wanted() && self.i8cm_layout().is_some()
     }
 
+    /// [`Self::i8cm_kq_ready`] for a `Linear` on weights of format `dt`.
+    pub(crate) fn i8cm_kq_ready_for(&self, dt: infr_core::DType) -> bool {
+        self.tuning().i8cm_kq(dt) && self.i8cm_layout().is_some()
+    }
+
     /// Whether this run could dispatch the K-quant int8 coopmat GEMM, before the layout probe.
     fn i8cm_kq_wanted(&self) -> bool {
-        self.tuning().i8cm_kq_enabled
+        self.tuning().i8cm_kq_any()
     }
 
     /// Known-answer check of this driver's int8 coopmat accumulator fragment layout, run once at

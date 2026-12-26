@@ -524,12 +524,13 @@ What a run on a real Mac adds to CI, whose runner has a paravirtual GPU and no
 model files for the Metal tests:
 
 - **SHORT kernels.** An Apple M3 Pro reports 137 cap-checked kernels, none
-  SHORT. Logging every launch in `note_dispatch` showed that the tests reach 12
-  of the runner's 20. The parity tests in `attention.rs` and `attention_kv.rs`
-  reach ten: `attention_canvas32_f16kv`, both `attnsplit32_*` and the static
-  `attnvec_*` except `attnvec_q8kv_hd64`. The real-model tests reach that one
-  and `attnvec_dyn_f16kv_hd128`. No test reaches `attention_canvas32_f32` or the
-  other seven `attnvec_dyn_*`.
+  SHORT, so the tests launch all 20 that are SHORT on the runner. The parity
+  tests in `attention.rs`, `attention_kv.rs` and `decode_tape.rs` launch 19;
+  `attnvec_q8kv_hd64` runs only in the real-model tests. `decode_tape.rs` and
+  the two `attention_canvas_split32_*` tests assert that the kernel they name
+  ran, and report `not exercised` where the device cannot take it. Two of the
+  replay tests go past row 1,024, where a simdgroup takes its second block of
+  rows.
 - **Real models.** `crates/infr-llama/tests/cpu_backend/metal.rs` runs
   speculative decoding, chained decode, slot sharing, replay and the quantized
   KV caches. Without its two model files these tests return early and count as

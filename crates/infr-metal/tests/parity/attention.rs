@@ -892,16 +892,24 @@ fn attn_temp_matches_the_reference_factor() {
 // test here). `lo` here is an arbitrary fixed split (not derived from a real prompt/SWA-window
 // pair) — the mask doesn't care, it's just a row-independent bound.
 
-// hd=128: routes to the NSG=32 kernel (attention_canvas32_f16kv — hd <= 128 and the device's
+// hd=128: routes to the NSG=32 kernel (attention_canvas32_* — hd <= 128 and the device's
 // threadgroup cap fits 1024 threads).
-#[test]
-#[ignore = "requires a Metal GPU"]
-fn attention_canvas_split32_matches_reference() {
+fn canvas_split32_case(test: &str, kernel: &'static str, kv: DType, tol: f32) {
     let (rows, kv_len, nh, nkv, hd, lo) = (32usize, 136usize, 8usize, 2usize, 128usize, 40usize);
+    let be = MetalBackend::new().expect("metal backend");
+    // A device that cannot take the kernel runs the 8-wide one, which is still compared below.
+    let fits = be.kernel_fits(kernel, 1024);
+    let cache = |v: &[f32]| {
+        if kv == DType::F16 {
+            f16_bytes(v)
+        } else {
+            f32_bytes(v)
+        }
+    };
     let mut g = Graph::new();
     let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
-    let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
-    let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], kv));
+    let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], kv));
     let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
     g.push(Op::Attention {
         q,
@@ -924,10 +932,41 @@ fn attention_canvas_split32_matches_reference() {
     });
     let bound = vec![
         (q, f32_bytes(&rand_f32(rows * nh * hd, 501))),
-        (kc, f16_bytes(&rand_f32(kv_len * nkv * hd, 502))),
-        (vc, f16_bytes(&rand_f32(kv_len * nkv * hd, 503))),
+        (kc, cache(&rand_f32(kv_len * nkv * hd, 502))),
+        (vc, cache(&rand_f32(kv_len * nkv * hd, 503))),
     ];
-    assert_parity(&g, &bound, dst, rows * nh * hd, 5e-3);
+    let out_n = rows * nh * hd;
+    let cpu = run(&CpuBackend::new(), &g, &bound, dst, out_n);
+    be.observe_dispatches(true);
+    let mtl = run(&be, &g, &bound, dst, out_n);
+    match fits {
+        Ok(()) => be.assert_kernel_dispatched(kernel),
+        Err(why) => infr_testkit::not_exercised(test, &why),
+    }
+    be.observe_dispatches(false);
+    assert_close(&cpu, &mtl, tol, kernel);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_canvas_split32_matches_reference() {
+    canvas_split32_case(
+        "attention_canvas_split32_matches_reference",
+        "attention_canvas32_f16kv",
+        DType::F16,
+        5e-3,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_canvas_split32_f32_matches_reference() {
+    canvas_split32_case(
+        "attention_canvas_split32_f32_matches_reference",
+        "attention_canvas32_f32",
+        DType::F32,
+        1e-4,
+    );
 }
 
 // hd=256 (gemma-shaped): hd > 128 excludes the NSG=32 kernel — routes to attention_canvas_f16kv

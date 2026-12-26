@@ -10,16 +10,15 @@ questions on the Raphael and the stale known-defect entries of the RX 9060 XT
 under Windows. Then one commit is the candidate, and every machine runs the full
 round on it. The two questions:
 
-- gemma-3-1b `Q4_K_M`, config `gpu`, prompt 1: outside its Int8 row since
-  `54af6ceae`, which makes the norm scale's mean precise. Whether that is a
-  defect or how far this prompt scatters from rounding alone is being measured
-  (infr-linux-9060xt).
-- LFM3 `Q4_K_M` under AMD Windows, prompts 1 and 2: the emulated gate refuses
-  the report, since 11 dispatches disagree with what wrote their inputs. Either
-  the marks are wrong or f32 Linears read rounded values (infr-windows-9060xt).
-
-Last commit with a green CPU gate: `fc03887eb`. After it, batches keep to about
-10 slices, with the full gate at the end of each.
+- gemma-3-1b `Q4_K_M`, config `gpu`, prompt 1: its prefill leaves the Int8 row
+  on the Raphael at `e1a9bd342`. Under RADV that is how far the prompt scatters:
+  of 24 one-ulp perturbations of a norm weight, 8 leave the row before
+  `54af6ceae` and 10 with it (paired by seed, p = 0.60). Open: the same under
+  AMD's driver, and what `gemm.mmq_lo` (a second int8 code) costs, which brings
+  the prompt far inside the row (infr-linux-9060xt, infr-windows-9060xt).
+- LFM3 `Q4_K_M` under AMD Windows, prompts 1 and 2: at `2d58193c3` the emulated
+  gate refused the report. `97b199776`, which came later, fixes this symptom;
+  the rerun has to show it (infr-windows-9060xt).
 
 **Priority (owner, 2026-12-26).** Accuracy defects first, then the model
 families, in the order of "Post-perf model priority order" in

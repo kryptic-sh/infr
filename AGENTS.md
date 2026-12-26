@@ -826,6 +826,11 @@ session that learns another sends it to the orchestrator, which adds it here.
 - Compare how many tests a filter selected with how many you expect. A test
   behind a cargo feature (`gpu_planted_*` needs `--features mutations`) vanishes
   from the run without a word.
+- A figure belongs to the tree that was built, not to the one you meant to
+  build. Print `git rev-parse HEAD HEAD^{tree}` and the number of changed files
+  into the log's first lines, and copy the sha from there. Five gates were
+  credited to a commit whose fixes the build did not have, because its subjects
+  matched.
 - A test of summation order or contraction needs inputs whose products and sums
   round. On exact inputs every order gives the same bits, and the test passes on
   the wrong one. Reading the shader does not settle it either: the driver may

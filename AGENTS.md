@@ -424,8 +424,10 @@ on every command. Run GPU commands one at a time.
   opens a REPL. Auto-pulls. `--max-new`, `--temp 0 --seed N` for repeatable
   output, `--no-think` for `<think>` models.
 - `infr serve <model> [--addr 127.0.0.1:8080] [-n <slots>] [--ctx <tokens>]`:
-  the OpenAI-compatible server. `-n` divides the context window by the slot
-  count. Routes and request fields are in `docs/server.md`.
+  the OpenAI-compatible server. By default each of the `-n` slots gets what fits
+  in VRAM divided by the slot count, at most the trained context; a percentage
+  `--ctx` is a share of that fit, divided the same way, and a token count is per
+  slot. Routes and request fields are in `docs/server.md`.
 - `infr bench <model> -p 512 -n 0` (prefill) or `-p 0 -n 128` (decode), with
   `-d <depth>`, `-r <reps>`, `--ctx`, `--pg P,G`, `--json`. The default workload
   is random ids, as `llama-bench` feeds, so figures compare; `--workload text`

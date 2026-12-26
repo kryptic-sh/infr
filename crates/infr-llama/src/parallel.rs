@@ -30,8 +30,8 @@
 //! raising `-np` can never OOM a device that `-np 1` fit. (It is NOT the same footprint — when the
 //! trained window is below the fit, `-np 4` does allocate more total KV than `-np 1`; what it
 //! cannot do is exceed the budget. The visible cost is the per-request window shrinking.) An
-//! explicit `--ctx C` is used verbatim per slot, and the Vulkan alloc-time budget guard is left to
-//! fail it cleanly if `N * C` truly doesn't fit.
+//! explicit `--ctx C` is per slot: the part of `N * C` that does not fit in device memory spills to
+//! system RAM under `kv.overflow`, and where it cannot spill, the start is refused.
 //!
 //! Slots are forked EAGERLY at startup (weights are shared through `Arc<SeamWeights>`; a fork costs
 //! only its own KV + IO buffers). That means a VRAM refusal happens at boot with a clear message,

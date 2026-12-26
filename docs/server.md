@@ -192,8 +192,11 @@ A card holds `id`, `object`, `owned_by`, and:
   It is one slot's context after every clamp (`--ctx`, the VRAM fit, the split
   across `--parallel` slots), less the row the engine keeps in reserve, so it is
   one less than `/status`'s `ctx_per_slot` and equals the length an over-long
-  prompt's error quotes. For a diffusion model it is the longest prompt. Left
-  out where the server does not know it.
+  prompt's error quotes. In that split a `--ctx` token count is per slot, while
+  by default each slot gets what fits in VRAM divided by the slot count, at most
+  the trained context, and a percentage is a share of that fit, divided the same
+  way. For a diffusion model it is the longest prompt. Left out where the server
+  does not know it.
 
 ## Metrics and status
 

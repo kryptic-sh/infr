@@ -94,7 +94,8 @@ pub fn cmd_serve(
 
     // `--ctx` is the PER-SLOT context. `DeviceOpts::overrides` already validated it into
     // `device.ctx` (shared size grammar `8192`/`256k`/`50%`); the ParallelSeam below takes it from
-    // the resolved config and divides it across the slots. One grammar, one meaning
+    // the resolved config: a token count is each slot's window, a percentage a share of the VRAM
+    // fit divided among the slots. One grammar, one meaning
     // (`infr_core::parse_size`, which is also what the `INFR_CTX` env layer parses).
     let is_dg = infr_llama::diffusion::is_diffusion_gemma(&gguf)?;
     let is_vulkan = !is_dg && matches!(selected_backend(cfg)?, Backend::Vulkan(_));

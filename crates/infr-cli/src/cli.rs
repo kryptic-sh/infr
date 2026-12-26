@@ -379,8 +379,9 @@ pub enum Cmd {
         /// Each slot owns a full KV cache, so the DEFAULT per-slot context is the VRAM-fit window
         /// divided by N: the N slots together stay inside the same VRAM budget one slot is held to,
         /// and raising `-np` can never OOM a box that `-np 1` fit. The visible cost is a smaller
-        /// per-request window. Pass `--ctx` to pin the per-slot window instead (then `N * ctx` must
-        /// fit, and the Vulkan budget guard will say so if it doesn't).
+        /// per-request window. Pass `--ctx` to pin the per-slot window instead: the part of
+        /// `N * ctx` that does not fit in VRAM spills to system RAM (`kv.overflow`, on by default),
+        /// and where it cannot spill, the start is refused.
         /// `--np` is accepted as an alias (llama-server spells this `-np`; clap shorts are a single
         /// character, so `-n` is the short form and `--np` the familiar long one).
         ///

@@ -5,10 +5,19 @@
 Read this first when picking up the project. Replace it, do not append to it,
 whenever the queue changes.
 
-**Open batch** (since `17e7cf1b0`): still open before v0.11.0 are the precision
-log's marks, the norm fix, the submit limit for latent attention, the server's
-defaults and the stale known-defect entries of the RX 9060 XT under Windows.
-Then one commit is the candidate, and every machine runs the full round on it.
+**Open batch** (since `17e7cf1b0`): still open before v0.11.0 are two accuracy
+questions on the Raphael and the stale known-defect entries of the RX 9060 XT
+under Windows. Then one commit is the candidate, and every machine runs the full
+round on it. The two questions:
+
+- gemma-3-1b `Q4_K_M`, config `gpu`, prompt 1: outside its Int8 row since
+  `54af6ceae`, which makes the norm scale's mean precise. Whether that is a
+  defect or how far this prompt scatters from rounding alone is being measured
+  (infr-linux-9060xt).
+- LFM3 `Q4_K_M` under AMD Windows, prompts 1 and 2: the emulated gate refuses
+  the report, since 11 dispatches disagree with what wrote their inputs. Either
+  the marks are wrong or f32 Linears read rounded values (infr-windows-9060xt).
+
 Last commit with a green CPU gate: `fc03887eb`. After it, batches keep to about
 10 slices, with the full gate at the end of each.
 
@@ -95,16 +104,16 @@ of coders is a start: each session adjusts it to what its machine carries.
   [`deep-igpu-float-rerun`](deep-igpu-float-rerun.md),
   [`i8cm-kq-per-format`](i8cm-kq-per-format.md)'s RDNA3 measurement and the two
   AMD Windows device pages (last full sweeps older than the RADV ones).
-- **infr-linux-intel-xe1-mx550** (Intel and NVIDIA kernels, and plan 23): the
-  norm fix; plan 60's S3, S4 and S8; S9 for its two GPUs;
+- **infr-linux-intel-xe1-mx550** (Intel and NVIDIA kernels, and plan 23): plan
+  60's S3, S4 and S8; S9 for its two GPUs;
   [`xe1-mx550-beat-llama`](xe1-mx550-beat-llama.md) (Slices 16 to 18);
   [`qwen35-mixed-decode`](qwen35-mixed-decode.md) and
   [`qwen35-mx550-mixed-prefill`](qwen35-mx550-mixed-prefill.md) (re-check after
   S9); [`experimental-int8-kq-warp`](experimental-int8-kq-warp.md);
   [`xe1-verify-subgroup-width`](xe1-verify-subgroup-width.md);
   [`int8-tests-other-cards`](int8-tests-other-cards.md).
-- **infr-windows-9060xt:** the stale entries; plan 60's S7; plan 59 from slice 7
-  on; [`amdwin-gates-owed`](amdwin-gates-owed.md) and
+- **infr-windows-9060xt:** the stale entries; the LFM3 question above; plan 60's
+  S7; plan 59 from slice 7 on; [`amdwin-gates-owed`](amdwin-gates-owed.md) and
   [`amdwin-big-moe-gates`](amdwin-big-moe-gates.md);
   [`amdwin-int8-decode-drift`](amdwin-int8-decode-drift.md);
   [`amdwin-rx9060xt-tuning-recheck`](amdwin-rx9060xt-tuning-recheck.md); the
@@ -116,10 +125,11 @@ of coders is a start: each session adjusts it to what its machine carries.
   fill); `windows-9060xt/refcache-floor-entries` (not on `main`; waits for S9);
   [`amdwin-sweep-owed`](amdwin-sweep-owed.md). The orchestrator owes the
   decision in [`amdwin-mrows-row-depth4096`](amdwin-mrows-row-depth4096.md).
-- **infr-linux-9060xt:** the submit limit for latent attention, then for the
-  kernels in [`work-bound-gaps`](work-bound-gaps.md); byte ranges in the
-  precision log; the latent attention's speed; plan 60's S1, then S5; plan 52's
-  S2 (`mistral3`); plan 41's S1 verification;
+- **infr-linux-9060xt:** the Gemma 3 question above; the
+  [latent attention's prefill](../plan/latent-attention-prefill.md); the submit
+  limit for the kernels in [`work-bound-gaps`](work-bound-gaps.md); byte ranges
+  in the precision log; plan 60's S1, then S5; plan 52's S2 (`mistral3`); plan
+  41's S1 verification;
   [`float-prefill-tile-formats`](float-prefill-tile-formats.md) (landed as
   `60b4e837a`; the miss and the order A/B are left);
   [`rdna4-route-tests-rerun`](rdna4-route-tests-rerun.md);

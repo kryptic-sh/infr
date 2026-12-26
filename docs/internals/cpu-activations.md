@@ -506,7 +506,7 @@ not its place in the round, so a difference of up to about 1.2% between two
 binaries is unresolved even when it holds in N of N rounds: "within the noise of
 `1b16e66b`" stands, while "+1.90% against `main`" means somewhere between about
 0.7% and 3.1%. Rotating the physical copies between rounds would remove the
-offset ([`chat-template-clock`](../backlog/chat-template-clock.md)).
+offset.
 
 So the split's prefill cost is gone to within the noise on every workload,
 native and baseline: `this` is within ±1.43% of `before` on every prefill

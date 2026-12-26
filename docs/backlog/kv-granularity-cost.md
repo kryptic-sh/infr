@@ -11,8 +11,8 @@ a device that commits more than a buffer's price cannot eat it
 small; on the RX 7900 XTX and the iGPUs it is tens of MiB, so the rule costs up
 to one whole KV buffer of device placement per cache and moves that much
 attention traffic to PCIe per token. Nothing was measured on those devices, and
-the MX550's measured overshoot is ~426 KiB per buffer, so a whole buffer is a
-large margin.
+the MX550's measured overshoot is about 426 kB (416 KiB) per buffer, so a whole
+buffer is a large margin.
 
 Not measurable on office-infr: the Xe1 is unified memory, where `kv.overflow`
 does nothing, and the MX550's buffers are small enough that the margin is

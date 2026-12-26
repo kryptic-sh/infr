@@ -165,8 +165,9 @@ Every slice reports `pp512` at depth 0, 16,384 and 32,768.
   in the tile's rows, so the cache is read about once, not 20 times. By its
   rule, llama.cpp does not fold here (20 heads against a tile of 16 rows), so
   this may win outright. Also a replay for `Op::Mla`.
-- **S6. The experts,** as an item of its own: 370 ms of a 512-row forward
-  against 269 ms for all of llama.cpp's.
+- **S6. The experts,** as an item of its own
+  ([`latent-attention-experts-prefill`](../backlog/latent-attention-experts-prefill.md)):
+  370 ms of a 512-row forward against 269 ms for all of llama.cpp's.
 
 `deepseek32` keeps S1's core until the flash kernel takes a key bias.
 

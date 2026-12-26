@@ -259,9 +259,11 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   rule keeps pushes off `main` until the release is published. Don't re-run an
   older `main` run: it rejoins the shared group and cancels the newest commit's
   run. A `v*` tag push and a manual `workflow_dispatch` run, on `main` too, get
-  a group per ref and sha with `cancel-in-progress: false`, so no push to `main`
-  cancels them. `cron.yml` never cancels, and `metal.yml`, which only runs by
-  hand, gives each run a group of its own.
+  a group of their own (the run id) with `cancel-in-progress: false`, so no
+  newer run cancels them, running or waiting. A shared group would not do: by
+  default GitHub keeps one waiting run per group, and a newer one cancels it.
+  `cron.yml` (scheduled and manual runs) and `metal.yml` (manual only) give each
+  run a group of its own too.
 - **Runner cost.** Windows and macOS bill at higher multipliers than Linux. If a
   job ever needs trimming, Windows and macOS are the expensive ones; the
   Linux-only checks are cheap to keep.

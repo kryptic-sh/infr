@@ -18,14 +18,15 @@ on:
 # for hours. A newer push to main cancels the bump commit's run too, so push
 # nothing to main between a release's bump commit and its tag. A tag push is
 # the release and must finish, and a workflow_dispatch is started by hand, so
-# both keep their own group per ref and sha and are never cancelled.
+# each gets a group of its own (the run id) and is never cancelled. A shared
+# group would not do, even with cancel-in-progress false: by default GitHub
+# keeps one waiting run per group, and a newer one cancels it.
 # Closing or merging a PR cancels its runs too (`closed` under `on:` above).
 concurrency:
   group: >-
     ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' &&
     github.event.pull_request.number || (github.event_name == 'push' &&
-    github.ref_type == 'branch' && github.ref) || format('{0}-{1}', github.ref,
-    github.sha) }}
+    github.ref_type == 'branch' && github.ref) || github.run_id }}
   cancel-in-progress: >-
     ${{ github.event_name == 'pull_request' || (github.event_name == 'push' &&
     github.ref_type == 'branch') }}

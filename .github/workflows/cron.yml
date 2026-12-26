@@ -28,10 +28,11 @@ on:
 permissions:
   contents: read
 
+# Scheduled and manual runs are never cancelled, so each gets a group of its own
+# (the run id). A shared group would not do, even with cancel-in-progress false:
+# by default GitHub keeps one waiting run per group, and a newer one cancels it.
 concurrency:
-  group: cron-${{ github.workflow }}-${{ github.ref }}
-  # NOT cancel-in-progress: a manual dispatch must not kill a scheduled run
-  # partway through 45 minutes of interpretation.
+  group: cron-${{ github.run_id }}
   cancel-in-progress: false
 
 env:

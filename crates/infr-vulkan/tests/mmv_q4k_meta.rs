@@ -70,7 +70,9 @@ impl Inputs {
             .collect();
         let dact: Vec<u16> = dact.iter().map(|v| v.to_bits()).collect();
         let sact: Vec<u16> = sact.iter().map(|v| v.to_bits()).collect();
-        let residual: Vec<f32> = (0..out_f).map(|i| (i % 23) as f32 * 0.025 - 0.25).collect();
+        let residual: Vec<f32> = (0..rows * out_f)
+            .map(|i| (i % 23) as f32 * 0.025 - 0.25)
+            .collect();
         Self {
             qa: upload(be, bytemuck::cast_slice(&qa), BufferUsage::Activations),
             dact: upload(be, bytemuck::cast_slice(&dact), BufferUsage::Activations),
@@ -166,6 +168,9 @@ fn expected_kernel(
     let mut name = format!("native_mmv_mrow_{fmt}");
     if rows > 8 {
         name.push_str("_m16");
+        if res {
+            name.push_str("_res");
+        }
         if packed {
             name.push_str("_packed_meta");
         }
@@ -278,10 +283,6 @@ fn packed_metadata_matches_scalar_exact() {
                     let x_old = Inputs::new(&old, rows, in_f, out_f);
                     let x_new = Inputs::new(&new, rows, in_f, out_f);
                     for res in [false, true] {
-                        // Residual shaders are built only at MRV=4 and dispatched for rows=1.
-                        if res && (rows != 1 || !m4) {
-                            continue;
-                        }
                         let before = (old.built_kernel_names(), new.built_kernel_names());
                         let want =
                             x_old.run(&old, dtype, w_old.as_ref(), base, rows, in_f, out_f, res);

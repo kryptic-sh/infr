@@ -67,7 +67,7 @@ pub(super) const LINEAR: &[Entry] = &[
     ),
     // Multi-row (verify) twin of the kq_fma decode GEMV above (MR=4 rows per workgroup
     // sharing each superblock's weight-word load — see native_gemv_kq_fma_mrow.comp). No
-    // USE_RES builds: the fused residual is a decode-only (m=1) shape.
+    // USE_RES builds: a multi-row fused add on this route records Linear then Add.
     (
         "native_gemv_kq_fma_mrow",
         "native_gemv_kq_fma_mrow_q4k",
@@ -911,10 +911,10 @@ pub(super) const MMV: &[Entry] = &[
         "native_mmv_mrow_q6k_o4",
         &["-DFMT_Q6K", "-DOUTS4"],
     ),
-    // rows=1 DECODE builds (-DUSE_RES, always the narrow -DMRV tier since decode's rows is always
-    // 1): decode (m=1) dispatches THIS shader, not native_mmv_mw.comp, on every vendor, for the
-    // dtypes that need decode/verify bit-identity, since the two associate their sums differently
-    // (see the adapter's `mmv_mw_choice`).
+    // Fused-residual builds (-DUSE_RES) of the narrow -DMRV tier; `build/main.rs` adds the twins
+    // of the other layouts. Decode (m=1) dispatches THIS shader, not native_mmv_mw.comp, on every
+    // vendor, for the dtypes that need decode/verify bit-identity, since the two associate their
+    // sums differently (see the adapter's `mmv_mw_choice`).
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4k_m4_res",
@@ -1014,7 +1014,7 @@ pub(super) const MMV: &[Entry] = &[
         "native_mmv_mrow_q3k_o4_m4",
         &["-DFMT_Q3K", "-DOUTS4", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
-    // rows=1 DECODE builds (-DUSE_RES) — see the Q4_K/Q6_K -DUSE_RES block above; same
+    // -DUSE_RES builds — see the Q4_K/Q6_K -DUSE_RES block above; same
     // reasoning, needed here too since Q2_K/Q3_K's decode tier is policy-gated symmetric with
     // their mrow tier (`mmv_mw.decode_int8`/`mrow_int8_dtype_ok`).
     (
@@ -1199,8 +1199,9 @@ pub(super) const MMV: &[Entry] = &[
     // that are not k-quants: without it their decode and small-m prefill take the f32 dequant
     // path. Their int8 packing is a port of the dp4a GEMM's mmq unpack (same
     // nibble/qh/codebook/min conventions), word-parallelized — see native_mmv_mrow.comp's
-    // legacy-format section. Full {plain,o4} x {default,narrow} MR + the rows=1 -DUSE_RES decode
-    // twins + the widest MR tier, the matrix Q4_K/Q5_K carry.
+    // legacy-format section. Full {plain,o4} x {default,narrow} MR + the narrow tier's -DUSE_RES
+    // fused-residual builds (`build/main.rs` adds the twins of the other layouts) + the widest MR
+    // tier, the matrix Q4_K/Q5_K carry.
     ("native_mmv_mrow", "native_mmv_mrow_q8_0", &["-DFMT_Q8_0"]),
     (
         "native_mmv_mrow",

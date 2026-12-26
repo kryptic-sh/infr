@@ -73,14 +73,14 @@ pub const ATTN_MROWS_MAX_HD: usize = 128;
 /// thread of.
 pub const F32_MO_MAX_TPO_LOG2: usize = 8;
 
-/// Refuse a fused residual on more than one row where the build holds one row of it and adds it
-/// to every output row (the decode-only FUSE_QUANT mrow builds).
+/// Refuse a fused residual on more than one row of a FUSE_QUANT mrow build: the adapter only
+/// records it for one-row decode, and no test compares it past one row.
 #[track_caller]
 pub(super) fn assert_residual_rows(kernel: &str, residual: bool, rows: usize) {
     assert!(
         !residual || rows == 1,
-        "{kernel}: fused residual is decode-only (got rows={rows}) — its shader adds one row of \
-         residual to every output row"
+        "{kernel}: fused residual is decode-only (got rows={rows}) — this build is untested past \
+         one row"
     );
 }
 
@@ -647,7 +647,10 @@ mod tests {
         assert_residual_rows("linear_mmv_mrow_fuseq_at", false, 2);
         let refused =
             std::panic::catch_unwind(|| assert_residual_rows("linear_mmv_mrow_fuseq_at", true, 2));
-        assert!(refused.is_err(), "two rows took one row's residual");
+        assert!(
+            refused.is_err(),
+            "a fused residual on two rows was let through"
+        );
     }
 
     #[test]

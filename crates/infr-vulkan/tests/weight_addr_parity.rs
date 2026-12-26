@@ -1940,15 +1940,12 @@ fn repack_matches_resident() {
     println!("ok: repack_q8_to_f8 streamed");
 }
 
-// ─── fused-residual family: native/mmv/mmv_mrow `-DUSE_RES` streamed twins ───────
-// The decode Linear+Add fusion (`linear_add_native` / `linear_add_mmv` / `linear_mmv_mrow` with
-// `Some(residual)`) dispatches resident weights today — the fused-add peephole filters streamed
-// weights OUT before this path is ever reached (the adapter's `unfuse_streamed_adds`). The tests
-// here cover the matching `_res_streamed` SPIR-V + Rust plumbing, so the resident-BDA endgame
-// (deleting every bound-SSBO weight path) has a residual twin ready when that filter is eventually
-// lifted. Same bitwise contract as the rest of this file (offset 0 AND a non-zero offset with a
-// garbage prefix), with a non-trivial MIXED-SIGN residual buffer so a dropped or zeroed residual
-// add shows up as a visibly wrong answer instead of an accidental pass.
+// ─── fused-residual family: the `linear_add_*` / `linear_mmv_mrow` `_at` recorders ───────
+// The Linear+Add fusion records these for a resident weight's address and a streamed slot's arena
+// base alike. Same bitwise contract as the rest of this file (the call that takes the weight
+// buffer against the `_at` call at offset 0 AND at a non-zero offset behind a garbage prefix),
+// with a non-trivial MIXED-SIGN residual buffer so a dropped or zeroed residual add shows up as a
+// visibly wrong answer instead of an accidental pass.
 
 /// Mixed-sign residual values — deliberately not all-positive/all-zero so a broken (or missing)
 /// residual add can't pass by producing a coincidentally-plausible magnitude.
@@ -2052,8 +2049,7 @@ fn linear_mmv_mrow_residual_matches_resident() {
         eprintln!("skip: no Vulkan device");
         return;
     };
-    // rows=1: the only shape a fused residual is ever legal at (the decode Linear+Add fusion) —
-    // see linear_mmv_mrow's doc.
+    // One row, the decode shape. Residuals over more rows are compared in `mmv_q4k_meta.rs`.
     let (in_f, out_f, rows) = (256usize, 8usize, 1usize);
     let dtype = DType::Q4K;
     let q = quantize_x(&be, rows, in_f);

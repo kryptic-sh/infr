@@ -8,7 +8,7 @@
 //! result depends only on its own `qa`/`dact`/`sact` slice, never on `rows`, so this test proves
 //! decode-shape (rows=1) and verify-shape (rows=3 for the `m4` tier, rows=8 for the 8-row tier)
 //! agree bit-for-bit, for every dtype on the int8-decode/mrow tier — the set
-//! `native_mmv_mrow_variant_name` builds a `-DUSE_RES` rows=1 twin for: the k-quants (Q4_K, Q6_K,
+//! `native_mmv_mrow_variant_name` has `-DUSE_RES` builds for: the k-quants (Q4_K, Q6_K,
 //! Q2_K, Q3_K, Q5_K), IQ4_XS, the legacy 32-block family (Q8_0, Q4_0, Q5_0, Q4_1, Q5_1, IQ4_NL),
 //! and Bonsai ternary `Q2_0` / `PQ2_0`. All formats now default to on in `mmv_mw.decode_int8`, and
 //! this test exercises the kernels directly so it guards bit-identity across every format

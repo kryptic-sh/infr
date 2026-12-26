@@ -680,9 +680,11 @@ metal_debug = false
 
 # Partition the KV prefix cache per API key, so a client cannot learn from
 # `cached_tokens` or the time to first token whether another client's prompt
-# starts with a prefix it guessed. Off (default): one cache shared by every
-# request. Needs api_keys: the server refuses to start with this on and no key.
-# prefix_cache_per_key = true
+# starts with a prefix it guessed. Unset (default): on when api_keys holds more
+# than one key, off with one key or none. false shares one cache between keys
+# that trust each other. true needs api_keys: the server refuses to start with it
+# on and no key.
+# prefix_cache_per_key = false
 
 # The most a reply may be when the request names its own `max_tokens`: a larger ask is cut
 # to this. A request that names none gets `sampling.max_new`.

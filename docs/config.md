@@ -685,29 +685,34 @@ It gates `/v1/chat/completions`, `/v1/completions`, `/v1/models`,
 throughput line, default `5`; `0` switches the line off). Per-request sampling
 is not here — it stays on the request. Four more keys shape the HTTP surface:
 
-| key                    | env                               | what it does                                                                                                                                 |
-| ---------------------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `prefix_cache_per_key` | `INFR_SERVE_PREFIX_CACHE_PER_KEY` | partition the KV prefix cache per API key (default off, one cache shared by every request); needs `api_keys`, or the server refuses to start |
-| `allowed_hosts`        | `INFR_SERVE_ALLOWED_HOSTS`        | host names a request's `Host` header may carry (comma-separated in the environment, a list in the file); `*` turns the check off             |
-| `sse_keepalive_secs`   | `INFR_SERVE_SSE_KEEPALIVE_SECS`   | how long a streamed reply may stay silent before the server sends an SSE comment line; `0` sends none                                        |
-| `max_body_bytes`       | `INFR_SERVE_MAX_BODY_BYTES`       | the largest request body accepted; a larger one is a `413`                                                                                   |
+| key                    | env                               | what it does                                                                                                                                    |
+| ---------------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prefix_cache_per_key` | `INFR_SERVE_PREFIX_CACHE_PER_KEY` | partition the KV prefix cache per API key (unset: on with more than one key, else off); `true` needs `api_keys`, or the server refuses to start |
+| `allowed_hosts`        | `INFR_SERVE_ALLOWED_HOSTS`        | host names a request's `Host` header may carry (comma-separated in the environment, a list in the file); `*` turns the check off                |
+| `sse_keepalive_secs`   | `INFR_SERVE_SSE_KEEPALIVE_SECS`   | how long a streamed reply may stay silent before the server sends an SSE comment line; `0` sends none                                           |
+| `max_body_bytes`       | `INFR_SERVE_MAX_BODY_BYTES`       | the largest request body accepted; a larger one is a `413`                                                                                      |
 
 **`prefix_cache_per_key` keeps one client from probing another's prompts.** With
 the cache shared, a request whose prompt starts with something an earlier
 request cached is answered faster and reports the reuse in
 `usage.prompt_tokens_details.cached_tokens`, so a client can test whether
-someone else's conversation starts with a prefix it guessed. Turn the setting on
-when the keys belong to mutually distrustful clients: each key is then its own
-tenant, a request reuses only what its own key cached, and a slot another key
-filled is cleared before it is handed out. The costs are no reuse across keys (a
-system prompt several keys send is prefilled once per key) and slots that are
-still shared, so one key's traffic can evict another's cached prefix. The tenant
-is the key's position in `api_keys`; the key itself is never logged or reported.
-With the setting on and no key configured the server refuses to start, since
-there is nothing to partition by. It covers the Vulkan engine and the Vulkan and
-Metal conversation slots (the CPU backend keeps its weights between requests but
-no KV cache, so it has no prefix to share); Metal speculative decoding refuses a
-request with it on.
+someone else's conversation starts with a prefix it guessed. Unset, the setting
+is therefore on when more than one key is configured and off with one key or
+none; `false` shares the cache between keys that trust each other, and `true`
+partitions with a single key too. An empty `INFR_SERVE_PREFIX_CACHE_PER_KEY` is
+`false`, as for every switch. Partitioned, each key is its own tenant, a request
+reuses only what its own key cached, and a slot another key filled is cleared
+before it is handed out. The costs are no reuse across keys (a system prompt
+several keys send is prefilled once per key) and slots that are still shared, so
+one key's traffic can evict another's cached prefix. The tenant is the key's
+position in `api_keys`; the key itself is never logged or reported. With the
+setting `true` and no key configured the server refuses to start, since there is
+nothing to partition by. It covers the Vulkan engine's slots and the Vulkan and
+Metal conversation slots. Diffusion-gemma (CPU, Vulkan and Metal) and Metal
+speculative decoding keep one cache for all keys and, partitioned, clear it when
+the key changes, so keys that take turns there lose the reuse. Other models on
+the CPU backend keep their weights between requests but no KV cache, so they
+have no prefix to share.
 
 **The `Host` check is DNS-rebinding protection.** A web page whose hostname
 re-resolves to `127.0.0.1` is same-origin with a local server and could drive

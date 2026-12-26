@@ -51,6 +51,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A `500` no longer carries the error's text.** Replies and stream error
   frames hold a fixed message with a request id; the detail is in the server's
   log, in the lines whose `req` is that id.
+- **The prefix cache is kept apart per API key when more than one key is
+  configured.** Keys no longer reuse each other's cached prompts; set
+  `serve.prefix_cache_per_key = false` to share one cache again. Metal
+  speculative decoding and diffusion-gemma (on every backend) keep one cache and
+  clear it when the key changes, so keys that take turns there lose the reuse.
+  `ServeCfg::prefix_cache_per_key` is now `Option<bool>`.
 - **A `tokenizer.json` beside a GGUF is refused** when its decoder cannot be
   streamed as it reads. A `ByteLevel` decoder may only be followed by `Fuse`;
   `ByteFallback` may only follow a `Replace` of `▁` by a space, and may only be
@@ -420,6 +426,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   only reported about its whole duration, since its calls arrive as generation
   ends, and its completion line now reports its decode speed. Diffusion models,
   which generate a block at a time, log no decode speed.
+- **`serve.prefix_cache_per_key` now covers diffusion-gemma too.**
 - **No `request deadline hit` for a finished reply.** A streamed chat reply with
   a tool call could still be "aborted" and warned about by a deadline that
   passed just after it finished.

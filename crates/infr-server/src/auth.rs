@@ -86,12 +86,20 @@ pub fn auth_gate(cfg: &Config, headers: &HeaderMap) -> Option<Failure> {
         .then(|| FailureKind::Unauthorized.into())
 }
 
+/// Whether the prefix cache is kept apart per API key: as `serve.prefix_cache_per_key` says, and
+/// where it is unset, when more than one key is configured.
+fn partitions_prefix_cache(cfg: &Config) -> bool {
+    cfg.serve
+        .prefix_cache_per_key
+        .unwrap_or_else(|| configured_api_keys(cfg).len() > 1)
+}
+
 /// The tenant a request that passed [`auth_gate`] belongs to: the position of its key among the
-/// configured ones when `serve.prefix_cache_per_key` is on, otherwise `None` — the one prefix
-/// cache every request shares. `None` as well when no key is configured, which
-/// [`check_prefix_cache_partition`] refuses at startup with the setting on.
+/// configured ones when the cache is kept apart per key ([`partitions_prefix_cache`]), otherwise
+/// `None` — the one prefix cache every request shares. `None` as well when no key is configured,
+/// which [`check_prefix_cache_partition`] refuses at startup with the setting on.
 pub fn request_tenant(cfg: &Config, headers: &HeaderMap) -> Option<u32> {
-    if !cfg.serve.prefix_cache_per_key {
+    if !partitions_prefix_cache(cfg) {
         return None;
     }
     matching_key(&configured_api_keys(cfg), authorization(headers))
@@ -102,7 +110,7 @@ pub fn request_tenant(cfg: &Config, headers: &HeaderMap) -> Option<u32> {
 /// per key, and with none every request would share one partition — the setting would look on and
 /// do nothing.
 pub fn check_prefix_cache_partition(cfg: &Config) -> anyhow::Result<()> {
-    if cfg.serve.prefix_cache_per_key && configured_api_keys(cfg).is_empty() {
+    if cfg.serve.prefix_cache_per_key == Some(true) && configured_api_keys(cfg).is_empty() {
         anyhow::bail!(
             "serve.prefix_cache_per_key (INFR_SERVE_PREFIX_CACHE_PER_KEY) needs at least one key \
              in serve.api_keys (INFR_API_KEYS): the prefix cache is partitioned per API key, and \

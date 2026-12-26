@@ -649,14 +649,17 @@ Set `serve.api_keys` (`INFR_API_KEYS`, comma-separated) to require
 no key: it answers `200`, or `503` once a Vulkan backend has been poisoned (a
 GPU wait timed out or the device was lost), which leaves every request on it
 failing until the process restarts. One poisoned model fails the probe for the
-whole process, since a restart is the only remedy. By default every request
-shares one KV prefix cache, so a client can tell from
-`usage.prompt_tokens_details.cached_tokens` or a fast first token that someone
-else's prompt starts with a prefix it guessed. With mutually distrustful
-clients, give each its own key and set `serve.prefix_cache_per_key`
-(`INFR_SERVE_PREFIX_CACHE_PER_KEY=1`): a request then reuses only what its own
-key cached, at the price of no reuse across keys. The server refuses to start
-with it on and no key. See [Configuration](config.md).
+whole process, since a restart is the only remedy.
+
+With more than one key configured the KV prefix cache is kept apart per key: a
+request reuses only what its own key cached, so
+`usage.prompt_tokens_details.cached_tokens` and the time to the first token say
+nothing about another client's prompts. Diffusion-gemma and Metal speculative
+decoding keep one cache and clear it when the key changes. With one key or none
+every request shares one cache. `serve.prefix_cache_per_key`
+(`INFR_SERVE_PREFIX_CACHE_PER_KEY`) overrides this either way: `false` shares
+across keys, for keys that trust each other, and `true` with no key is refused
+at startup. See [Configuration](config.md).
 
 ## Server errors
 

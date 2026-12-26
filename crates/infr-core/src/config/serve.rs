@@ -12,18 +12,19 @@ cfg_struct! {
         /// among others is dropped, not a key that matches an empty token. Entries are trimmed.
         api_keys: Option<Vec<String>> = None,
         /// `INFR_SERVE_PREFIX_CACHE_PER_KEY`: partition the KV prefix cache per API key, so a
-        /// request reuses only a prefix cached by a request with the same key. OFF by default, the
-        /// cache is shared by every request.
+        /// request reuses only a prefix cached by a request with the same key. Unset, the cache
+        /// is partitioned when `api_keys` holds more than one key, and shared by every request
+        /// with one key or none; set, it decides either way.
         ///
         /// Shared, a request that reuses a prefix is answered faster and reports it in
         /// `usage.prompt_tokens_details.cached_tokens`, so a client can tell whether another
         /// client's conversation starts with a prefix it guessed. That is no concern for one user
-        /// or one trust domain; with mutually distrustful clients, give each a key and turn this
-        /// on. The price is cross-client reuse: a system prompt several keys send is prefilled
+        /// or one trust domain, who can turn this off where several keys serve them. The price of
+        /// partitioning is cross-client reuse: a system prompt several keys send is prefilled
         /// once per key, and the slots are shared between keys, so one key's cached prefixes
-        /// compete with every other's. Requires `api_keys`; the server refuses to start with this
-        /// on and no key, since there is nothing to partition by.
-        prefix_cache_per_key: bool = false,
+        /// compete with every other's. Turned on, it requires `api_keys`; the server refuses to
+        /// start with it on and no key, since there is nothing to partition by.
+        prefix_cache_per_key: Option<bool> = None,
         /// `INFR_SERVE_MAX_REPLY_TOKENS`: the most tokens one reply may be. `0` is refused in the
         /// environment; from the file or `--set` the server takes its default instead.
         max_reply_tokens: u32 = 131_072,

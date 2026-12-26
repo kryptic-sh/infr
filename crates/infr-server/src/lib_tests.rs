@@ -783,10 +783,10 @@ impl ChatGenerator for TenantRecorder {
     }
 }
 
-/// Each API key is its own tenant when `serve.prefix_cache_per_key` is on, on the chat and the
-/// completions route alike: the same key is the same tenant every time, two keys are two, and
-/// the tenant is a position, never the token. With the setting off every request is untenanted,
-/// whichever key it carries, so the one shared cache is what it always was.
+/// Each API key is its own tenant when the prefix cache is kept apart per key, on the chat and
+/// the completions route alike: the same key is the same tenant every time, two keys are two, and
+/// the tenant is a position, never the token. Unset, that is the case with more than one key; the
+/// setting decides either way when given.
 #[tokio::test]
 async fn the_tenant_follows_the_key_only_when_the_cache_is_partitioned() {
     let route = |uri: &str, key: &str| {
@@ -804,13 +804,20 @@ async fn the_tenant_follows_the_key_only_when_the_cache_is_partitioned() {
             .body(Body::from(body))
             .unwrap()
     };
-    for (per_key, want) in [
-        (true, [Some(0), Some(1), Some(0), Some(1)]),
-        (false, [None; 4]),
+    let two = ["alpha", "beta"];
+    // An empty entry is no key: this is one.
+    let one = ["alpha", ""];
+    let apart = [Some(0), Some(1), Some(0), Some(1)];
+    for (keys, per_key, want) in [
+        (two, None, apart),
+        (two, Some(true), apart),
+        (two, Some(false), [None; 4]),
+        (one, None, [None; 4]),
+        (one, Some(true), [Some(0); 4]),
     ] {
         let rec = Arc::new(TenantRecorder(Default::default()));
         let mut cfg = Config::default();
-        cfg.serve.api_keys = Some(vec!["alpha".into(), "beta".into()]);
+        cfg.serve.api_keys = Some(keys.map(str::to_owned).to_vec());
         cfg.serve.prefix_cache_per_key = per_key;
         let router = build_router(AppState::new(rec.clone(), "m", 1, Arc::new(cfg)));
         for (uri, key) in [
@@ -819,13 +826,14 @@ async fn the_tenant_follows_the_key_only_when_the_cache_is_partitioned() {
             ("/v1/completions", "alpha"),
             ("/v1/completions", "beta"),
         ] {
+            let key = if keys.contains(&key) { key } else { "alpha" };
             let resp = router.clone().oneshot(route(uri, key)).await.unwrap();
             assert_eq!(resp.status(), StatusCode::OK, "{uri} {key}");
         }
         assert_eq!(
             *rec.0.lock().unwrap(),
             want,
-            "serve.prefix_cache_per_key = {per_key}"
+            "keys {keys:?}, serve.prefix_cache_per_key = {per_key:?}"
         );
     }
 }
@@ -836,7 +844,7 @@ async fn the_tenant_follows_the_key_only_when_the_cache_is_partitioned() {
 fn a_partitioned_cache_without_a_key_is_refused_at_startup() {
     let mut cfg = Config::default();
     assert!(check_prefix_cache_partition(&cfg).is_ok(), "off, no key");
-    cfg.serve.prefix_cache_per_key = true;
+    cfg.serve.prefix_cache_per_key = Some(true);
     for keys in [None, Some(vec![]), Some(vec![String::new()])] {
         cfg.serve.api_keys = keys.clone();
         let e = check_prefix_cache_partition(&cfg).unwrap_err().to_string();
@@ -850,7 +858,7 @@ fn a_partitioned_cache_without_a_key_is_refused_at_startup() {
 #[tokio::test]
 async fn serving_with_a_partitioned_cache_and_no_key_fails_before_binding() {
     let mut cfg = Config::default();
-    cfg.serve.prefix_cache_per_key = true;
+    cfg.serve.prefix_cache_per_key = Some(true);
     let state = AppState::headless("m", Arc::new(cfg));
     let e = serve_state(state, "127.0.0.1:0".parse().unwrap())
         .await
@@ -930,7 +938,7 @@ async fn serve_listener_serves_on_an_already_bound_listener() {
     let _ = server.await;
 
     let mut cfg = Config::default();
-    cfg.serve.prefix_cache_per_key = true;
+    cfg.serve.prefix_cache_per_key = Some(true);
     let bad_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let e = serve_listener(
         Arc::new(EchoGen("probe")),

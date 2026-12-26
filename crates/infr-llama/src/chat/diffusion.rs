@@ -22,6 +22,7 @@ pub struct DiffusionGemmaChat<B> {
     open: fn(&SeamModel, usize) -> Result<DiffusionGemmaSession<B>>,
     sess: Option<DiffusionGemmaSession<B>>,
     max_ctx: usize,
+    owner: super::CacheOwner,
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -33,6 +34,7 @@ impl DiffusionGemmaChat<infr_vulkan::VulkanBackend> {
             open: SeamModel::diffusion_gemma_vulkan_session,
             sess: None,
             max_ctx: 0,
+            owner: Default::default(),
         }
     }
 }
@@ -46,6 +48,7 @@ impl DiffusionGemmaChat<infr_cpu::CpuBackend> {
             open: |model, max_ctx| Ok(model.diffusion_gemma_cpu_session(max_ctx)),
             sess: None,
             max_ctx: 0,
+            owner: Default::default(),
         }
     }
 }
@@ -60,6 +63,7 @@ impl DiffusionGemmaChat<infr_metal::MetalBackend> {
             open: SeamModel::diffusion_gemma_metal_session,
             sess: None,
             max_ctx: 0,
+            owner: Default::default(),
         }
     }
 }
@@ -197,6 +201,15 @@ impl<B: Backend> DiffusionGemmaChat<B> {
         // `generate`).
         if let Some(r) = req {
             r.sampling().refuse_seam_only_fields("diffusion-gemma")?;
+        }
+        // One session serves every tenant: a request of another tenant than the last starts from
+        // an empty cache, on the same weights and buffers.
+        if self
+            .owner
+            .hand_to(req.and_then(crate::sampling::RequestCtx::tenant))
+            && let Some(sess) = &mut self.sess
+        {
+            sess.reset_cache();
         }
         let enc = self
             .model
@@ -393,8 +406,37 @@ fn resolve_seed(req_seed: Option<u64>, cfg_seed: Option<u64>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        SESSION_MARGIN, TurnPlan, ensure_session_slot, max_prompt, plan_turn, resolve_seed,
+        ChatModel, DiffusionGemmaChat, SESSION_MARGIN, TurnPlan, ensure_session_slot, max_prompt,
+        plan_turn, resolve_seed,
     };
+    use crate::sampling::{RequestCtx, RequestSampling};
+
+    /// The next request of the same tenant finds the cached prompt in the session, and another
+    /// tenant's finds the session empty.
+    #[test]
+    fn a_change_of_tenant_starts_the_session_from_an_empty_cache() {
+        let model = crate::diffusion::tests::dummy_seam_model("dg-tenant");
+        let mut chat = DiffusionGemmaChat::new_cpu(model);
+        const PROMPT: [u32; 3] = [1, 2, 3];
+        for (tenant, kept) in [
+            (None, PROMPT.len()),
+            (Some(0), 0),
+            (Some(0), PROMPT.len()),
+            (Some(1), 0),
+            (None, 0),
+        ] {
+            // Fill the session's cache as the last turn left it.
+            let plan = chat.plan(PROMPT.len(), 0).unwrap();
+            chat.ensure_sess(&plan).unwrap();
+            let sess = chat.sess.as_mut().unwrap();
+            sess.prefill(&chat.model, &PROMPT).unwrap();
+            // No reply tokens: the request reaches the session and decodes nothing.
+            let req = RequestCtx::new(RequestSampling::default()).with_tenant(tenant);
+            chat.generate("!\"#", 0, Some(&req), &mut |_| {}).unwrap();
+            let rows = chat.sess.as_ref().unwrap().cached_len();
+            assert_eq!(rows, kept, "{tenant:?}");
+        }
+    }
 
     /// A turn's session is sized to the turn but never past the trained context, and its reply
     /// budget is trimmed to the whole blocks that still fit — so the prompt bound serve checks

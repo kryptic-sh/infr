@@ -458,7 +458,7 @@ fn serve(get: Get, p: &mut PartialServeCfg) -> Result<(), ConfigError> {
     // The `--set` list grammar, as for the host list below: a value with no names in it (``, ` `,
     // `,`, `none`) means "no auth", not "unset".
     p.api_keys = opt_list(get, "INFR_API_KEYS");
-    p.prefix_cache_per_key = switch(get, "INFR_SERVE_PREFIX_CACHE_PER_KEY")?;
+    p.prefix_cache_per_key = switch(get, "INFR_SERVE_PREFIX_CACHE_PER_KEY")?.map(Some);
     p.max_reply_tokens = above_zero(get, "INFR_SERVE_MAX_REPLY_TOKENS", "a cap above zero")?;
     // NO `> 0` filter here, unlike the cap above: `0` is a MEANINGFUL value for this knob ("no
     // deadline"), not a bad one. Dropping it would make `INFR_REQUEST_TIMEOUT_SECS=0` mean "the

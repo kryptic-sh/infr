@@ -90,8 +90,8 @@ fn default_config_matches_documented_defaults() {
     assert!(d.kernels.metal.pipeline_cache);
     assert_eq!(d.serve.max_reply_tokens, 131_072);
     assert_eq!(d.serve.api_keys, None);
-    // The prefix cache is shared by every request unless the operator partitions it per key.
-    assert!(!d.serve.prefix_cache_per_key);
+    // Unset, so the server partitions the prefix cache by how many keys there are.
+    assert_eq!(d.serve.prefix_cache_per_key, None);
     // A per-request wall-clock deadline is OFF unless the operator asks for one: it truncates a
     // legitimate slow reply, so it cannot be a shipped default.
     assert_eq!(d.serve.request_timeout_secs, 0);
@@ -410,8 +410,9 @@ fn every_boolean_variable_reads_one_grammar() {
     };
     let off = ["", "0", "false", "off", "no", "FALSE", "Off", "No"];
     let on = ["1", "true", "on", "yes", "TRUE", "On", "Yes"];
-    // The boolean keys that are off unless something turns them on. `paging.layer_major` is
-    // unset (the placement decides); every other boolean key is on.
+    // The boolean keys that are off unless something turns them on. Those in `OPTIONAL` are
+    // unset (something else decides); every other boolean key is on.
+    const OPTIONAL: &[&str] = &["paging.layer_major", "serve.prefix_cache_per_key"];
     const OFF_BY_DEFAULT: &[&str] = &[
         "sampling.ignore_eos",
         "kv.inline_decode",
@@ -439,7 +440,6 @@ fn every_boolean_variable_reads_one_grammar() {
         "debug.moe_counts_dump",
         "debug.poison_uninit",
         "debug.full_barrier",
-        "serve.prefix_cache_per_key",
     ];
     let mut off_seen = 0;
     let mut switches = 0;
@@ -451,8 +451,9 @@ fn every_boolean_variable_reads_one_grammar() {
         }
         switches += 1;
         let shipped = Config::default();
-        if key.path == "paging.layer_major" {
-            assert_eq!(shipped.paging.layer_major, None, "{}", key.path);
+        if OPTIONAL.contains(&key.path) {
+            let unset = Some("none".to_owned());
+            assert_eq!(shipped.path_value(key.path), unset, "{}", key.path);
         } else {
             let default_off = OFF_BY_DEFAULT.contains(&key.path);
             off_seen += usize::from(default_off);
@@ -476,9 +477,10 @@ fn every_boolean_variable_reads_one_grammar() {
                 assert_eq!(got.as_deref(), Some(want), "{}={word:?}", key.env);
                 let set = format!("{}={word}", key.path);
                 let cfg = Config::load_from_layers(&[file_layer(&file), cli_layer(&[&set])]);
-                // An empty `--set` unsets the one optional boolean instead.
-                if word.is_empty() && key.path == "paging.layer_major" {
-                    assert_eq!(cfg.paging.layer_major, None, "--set {set}");
+                // An empty `--set` unsets an optional boolean instead.
+                if word.is_empty() && OPTIONAL.contains(&key.path) {
+                    let got = cfg.path_value(key.path);
+                    assert_eq!(got.as_deref(), Some("none"), "--set {set}");
                 } else {
                     assert_eq!(
                         cfg.path_value(key.path).as_deref(),
@@ -532,25 +534,23 @@ fn non_boolean_grammars_are_preserved() {
         keys(file_layer("[serve]\napi_keys = [\"a\", \"b\"]\n")),
         Some(vec!["a".to_string(), "b".to_string()])
     );
-    // The partition switch is off unless set, and `0` is off.
+    // The partition switch is unset unless given, which is not the same as `0`.
     let per_key = |layer: PartialConfig| {
         Config::load_from_layers(&[layer])
             .serve
             .prefix_cache_per_key
     };
-    assert!(per_key(env_layer(&[(
-        "INFR_SERVE_PREFIX_CACHE_PER_KEY",
-        "1"
-    )])));
-    assert!(!per_key(env_layer(&[(
-        "INFR_SERVE_PREFIX_CACHE_PER_KEY",
-        "0"
-    )])));
-    assert!(!per_key(env_layer(&[(
-        "INFR_SERVE_PREFIX_CACHE_PER_KEY",
-        ""
-    )])));
-    assert!(per_key(cli_layer(&["serve.prefix_cache_per_key=true"])));
+    assert_eq!(per_key(env_layer(&[])), None);
+    for (value, want) in [("1", true), ("0", false), ("", false)] {
+        let layer = env_layer(&[("INFR_SERVE_PREFIX_CACHE_PER_KEY", value)]);
+        assert_eq!(per_key(layer), Some(want), "{value:?}");
+    }
+    for (set, want) in [("true", true), ("false", false)] {
+        let layer = cli_layer(&[&format!("serve.prefix_cache_per_key={set}")]);
+        assert_eq!(per_key(layer), Some(want), "{set}");
+        let file = file_layer(&format!("[serve]\nprefix_cache_per_key = {set}\n"));
+        assert_eq!(per_key(file), Some(want), "{set}");
+    }
     // `INFR_REQUEST_TIMEOUT_SECS=0` is a VALUE ("no deadline"), not a bad one: it must survive the
     // layer so it can turn a file-configured deadline back off. Its sibling
     // `INFR_SERVE_MAX_REPLY_TOKENS=0` is the opposite — zero there is nonsense and is refused.

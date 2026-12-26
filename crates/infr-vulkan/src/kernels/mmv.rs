@@ -303,6 +303,45 @@ pub fn native_mmv_mrow_packed_meta_spv(
     }
 }
 
+/// The one-row (`-DMRV=1`) builds of `native_mmv_mrow.comp`, which `mmv_mrow.m1_decode` selects for
+/// a one-row dispatch: kernel-cache name and SPIR-V, or `None` for a format without them (all but
+/// Q4_K and Q6_K). `packed_meta` picks Q4_K's packed-metadata twin and means nothing to Q6_K.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_mmv_mrow_m1_spv(
+    dtype: infr_core::DType,
+    o4: bool,
+    packed_meta: bool,
+    res: bool,
+) -> Option<(&'static str, &'static [u32])> {
+    use infr_core::DType::{Q4K, Q6K};
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            Some(($name, s))
+        }};
+    }
+    match (dtype, o4, packed_meta, res) {
+        (Q4K, false, false, false) => v!("native_mmv_mrow_q4k_m1"),
+        (Q4K, false, false, true) => v!("native_mmv_mrow_q4k_m1_res"),
+        (Q4K, true, false, false) => v!("native_mmv_mrow_q4k_o4_m1"),
+        (Q4K, true, false, true) => v!("native_mmv_mrow_q4k_o4_m1_res"),
+        (Q4K, false, true, false) => v!("native_mmv_mrow_q4k_m1_packed_meta"),
+        (Q4K, false, true, true) => v!("native_mmv_mrow_q4k_m1_res_packed_meta"),
+        (Q4K, true, true, false) => v!("native_mmv_mrow_q4k_o4_m1_packed_meta"),
+        (Q4K, true, true, true) => v!("native_mmv_mrow_q4k_o4_m1_res_packed_meta"),
+        (Q6K, false, _, false) => v!("native_mmv_mrow_q6k_m1"),
+        (Q6K, false, _, true) => v!("native_mmv_mrow_q6k_m1_res"),
+        (Q6K, true, _, false) => v!("native_mmv_mrow_q6k_o4_m1"),
+        (Q6K, true, _, true) => v!("native_mmv_mrow_q6k_o4_m1_res"),
+        _ => None,
+    }
+}
+
 /// FUSE_QUANT twin of [`native_mmv_mrow_variant_spv`] — kernel-cache name + SPIR-V for the
 /// inline-activation-quantization variants. Q4_K/Q6_K only, m4+res combos only (decode).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

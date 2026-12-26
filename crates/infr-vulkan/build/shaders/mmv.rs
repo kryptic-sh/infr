@@ -900,6 +900,27 @@ pub(super) const MMV: &[Entry] = &[
         "native_mmv_mrow_q6k_o4_m4",
         &["-DFMT_Q6K", "-DOUTS4", "-DMRV=MMV_MROW_M4_ROWS"],
     ),
+    // One row, the decode shape (`mmv_mrow.m1_decode`): no code for rows that are not there.
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4k_m1",
+        &["-DFMT_Q4K", "-DMRV=1"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q4k_o4_m1",
+        &["-DFMT_Q4K", "-DOUTS4", "-DMRV=1"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q6k_m1",
+        &["-DFMT_Q6K", "-DMRV=1"],
+    ),
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q6k_o4_m1",
+        &["-DFMT_Q6K", "-DOUTS4", "-DMRV=1"],
+    ),
     (
         "native_mmv_mrow",
         "native_mmv_mrow_q4k_o4",

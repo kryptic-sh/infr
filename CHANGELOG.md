@@ -46,6 +46,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr bench --rep-pause-ms`** busy-waits before each rep with no GPU work
   (Vulkan, off by default). The result line and `--json` show it where it was
   set.
+- **Opt-in one-row int8 decode GEMV for Q4_K and Q6_K (`mmv_mrow.m1_decode`,
+  default `false`)**: decode takes a build of `native_mmv_mrow.comp` compiled
+  for one row (`native_mmv_mrow_*_m1`) instead of the four-row one. On the one
+  card tested (Arc A750, Mesa ANV) the output is the same and Qwen3-0.6B,
+  Qwen3-1.7B and gemma-3-1b decode 1.02 to 1.07 times as fast.
 
 ### Changed
 

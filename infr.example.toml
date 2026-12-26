@@ -473,6 +473,13 @@ replay = true # false records no decode replay tape
 # integrated Intel Xe1 under Mesa ANV only (the NVIDIA MX550 row is held for an accuracy
 # margin).
 # "mmv_mrow.untiled_int8" = true
+# Whether one-row decode of a Q4_K or Q6_K weight takes the int8 GEMV built for one row
+# instead of four. The output was the same on the one card tested (Arc A750, Mesa ANV); elsewhere
+# it is unproven that one row and several rows still give the same bits, which speculative
+# decoding needs. On that card Qwen3-0.6B, 1.7B and gemma-3-1b decode 1.02 to 1.07 times as
+# fast.
+# Default: false.
+# "mmv_mrow.m1_decode" = false
 # Non-coopmat dp4a K-quant prefill GEMM row floor (`m > dp4a_kq_min_rows`, 1..=4096).
 # "gemm.dp4a_kq_min_rows" = 64
 # Whether the non-coopmat tier's int8 prefill GEMMs of a weight format run on two

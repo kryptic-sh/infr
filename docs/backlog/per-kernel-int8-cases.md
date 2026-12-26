@@ -14,15 +14,15 @@ them that state an order are held bit for bit by
   mirrors stay (`kq_gemm_tests.rs`, `mmv_mrow_legacy_formats.rs`,
   `mmv_mw_parity.rs`).
 - Builds: the GEMV's 16-row (`_m16`), residual (`_res`), fused-quantizer
-  (`_fuseq`) and non-packed Q4_K four-output builds, the expert GEMVs
-  (`native_mmv_id_*`), `native_mmv_mw_*` and `native_mmv_q*`; `mmq`'s expert
-  (`_xp`), two-code (`_lo`), wide and bound-weight (`native_gemm_mmq_q4k`,
-  `native_gemm_mmq_q6k`) builds; the dp4a `_lo` builds; the RDNA4 (`_gfx12`)
-  int8 coopmat builds (a device taking them prints the family as skipped, and
-  `i8cm_kq_matches_its_decomposition` keeps their decomposition for every
-  format), the Q8_0 int8 coopmat kernel (`native_gemm_i8cm_q8_0`, `_streamed`)
-  and its row-scale build (`_rowscale`, which needs a case through the row-scale
-  quantizer).
+  (`_fuseq`) and non-packed Q4_K four-output builds (the one-row `_m1` builds
+  have their cases), the expert GEMVs (`native_mmv_id_*`), `native_mmv_mw_*` and
+  `native_mmv_q*`; `mmq`'s expert (`_xp`), two-code (`_lo`), wide and
+  bound-weight (`native_gemm_mmq_q4k`, `native_gemm_mmq_q6k`) builds; the dp4a
+  `_lo` builds; the RDNA4 (`_gfx12`) int8 coopmat builds (a device taking them
+  prints the family as skipped, and `i8cm_kq_matches_its_decomposition` keeps
+  their decomposition for every format), the Q8_0 int8 coopmat kernel
+  (`native_gemm_i8cm_q8_0`, `_streamed`) and its row-scale build (`_rowscale`,
+  which needs a case through the row-scale quantizer).
 - The fp8 path: the E4M3 coopmat GEMM (`native_gemm_f8cm_*`), its row quantizer
   (`quant_f8_row`) and the Q8_0-to-E4M3 weight repack (`repack_q8_to_f8`).
   Covering them takes an E4M3 emulation of the activations and the repacked

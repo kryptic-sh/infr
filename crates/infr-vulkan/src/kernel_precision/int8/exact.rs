@@ -159,6 +159,7 @@ pub(super) fn int8_order_classes() -> [(&'static str, Int8Case, &'static [usize]
         no_coopmat,
         tune,
         stem,
+        res: false,
     };
     [
         (

@@ -172,7 +172,8 @@ pub(super) fn mmv_o4(vk: &infr_core::config::VulkanCfg, in_f: usize, o4: MmvO4) 
 
 /// When [`mmv_o4`] takes the four-outputs build: the `mmv_mrow.o4_max_in_f` and
 /// `mmv_mrow.o4_all_widths` tuning parameters (the latter on by default on an integrated GPU),
-/// and whether its Q4_K builds take their packed-metadata twin (`mmv_mrow.q4k_packed_meta`).
+/// whether its Q4_K builds take their packed-metadata twin (`mmv_mrow.q4k_packed_meta`), and
+/// whether one row takes a one-row build (`mmv_mrow.m1_decode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MmvO4 {
     /// Below this input width.
@@ -181,6 +182,9 @@ pub struct MmvO4 {
     pub all_widths: bool,
     /// The Q4_K builds read each super-block header with one 16-byte load.
     pub q4k_packed_meta: bool,
+    /// A one-row dispatch takes its one-row build (`mmv_mrow.m1_decode`), where the format has one
+    /// and `mmv_m4` is on.
+    pub m1_decode: bool,
 }
 
 impl MmvO4 {
@@ -189,6 +193,7 @@ impl MmvO4 {
             max_in_f: t.mmv_o4_max_in_f,
             all_widths: t.mmv_o4_all_widths,
             q4k_packed_meta: t.mmv_q4k_packed_meta,
+            m1_decode: t.mmv_m1_decode,
         }
     }
 }
@@ -217,8 +222,17 @@ pub fn mmv_mrow_variant(
         return crate::kernels::native_mmv_mrow_m16_spv(dtype, res).map(|(n, s)| (n, s, 2));
     }
     let packed_meta = o4.q4k_packed_meta;
+    let m1_decode = o4.m1_decode;
     let o4 = mmv_o4(vk, in_f, o4);
     let m4 = rows <= MMV_MROW_M4_ROWS && vk.mmv_m4;
+    // One row, in a build without code for the others; same lanes, same order.
+    if rows == 1
+        && m4
+        && m1_decode
+        && let Some((n, s)) = crate::kernels::native_mmv_mrow_m1_spv(dtype, o4, packed_meta, res)
+    {
+        return Some((n, s, if o4 { 4 } else { 2 }));
+    }
     // Q4_K and Q5_K builds have a packed-metadata twin: same dots, same lanes, one 16-byte header
     // load instead of the six or eight byte reads of `d`, `dmin` and the sub-block's scale bytes.
     // `mmv_mrow.q4k_packed_meta` A/Bs the pair.

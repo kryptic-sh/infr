@@ -755,6 +755,8 @@ pub(crate) struct Tuning {
     pub mmv_o4_all_widths: bool,
     /// `mmv_mrow.q4k_packed_meta`: the Q4_K four-outputs builds take their packed-metadata twin.
     pub mmv_q4k_packed_meta: bool,
+    /// `mmv_mrow.m1_decode`: a one-row int8 GEMV takes its `-DMRV=1` build.
+    pub mmv_m1_decode: bool,
     /// `mmv_mrow.untiled_int8`: a `Linear` past the multi-row bands that the tiled tier cannot
     /// take runs the int8 multi-row GEMV in row chunks (the adapter's `untiled_int8_chunk`).
     pub mmv_mrow_untiled_int8: bool,

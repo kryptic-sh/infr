@@ -440,7 +440,8 @@ fn fused_add_gemv(
             // Decode (m=1) dispatches the SAME kernel/reduction as the m>=3 verify
             // tier (`linear_mmv_mrow`, rows=1) — see `mmv_mw_choice`'s doc. This is
             // the fix for the mmv_mw/mrow reassociation gap (README footnote 3):
-            // bit-identical to its m>=3 twin at the same position.
+            // bit-identical to its m>=3 twin at the same position, unless
+            // `mmv_mrow.m1_decode` gives decode a build of its own.
             rec.linear_mmv_mrow_at(
                 dt,
                 w_addr,

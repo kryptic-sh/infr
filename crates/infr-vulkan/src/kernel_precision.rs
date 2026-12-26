@@ -122,7 +122,10 @@ use kq_fma::{KqFmaCase, kq_fma_cases, kq_fma_inputs, score_kq_fma_run};
 use operands::{Inputs, Lcg, W_DECADES, X_DECADES, add_outlier, inputs, pack_weight, zero_block};
 pub use reference::store_ulp;
 use reference::{operand_roundings, reference, reference_n, slack};
-use runner::{LinearRun, Run, check_dispatch, linear_run_config, run, run_linear, run_linear_with};
+use runner::{
+    LinearRun, Run, assert_built_stems_are_cased, check_dispatch, linear_run_config, run,
+    run_linear, run_linear_add, run_linear_with,
+};
 
 /// Output columns of every case: a multiple of 64 and 128, so the GEMM tiers take it.
 const N: usize = 128;

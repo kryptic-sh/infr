@@ -449,8 +449,9 @@ fn hadamard_q8_matches_separate_hadamard_and_quant_q8_bit_for_bit() {
         eprintln!("skip: no Vulkan device");
         return;
     };
-    // Narrow build (`hadamard_s128_q8`, including tail chunks < 128) + wide single-tile
-    // (`block=1024`) + wide multi-tile (`block=2048`, `block=4096`).
+    // Narrow build (`hadamard_s128_q8`, including tail chunks < 128) + the shuffle builds
+    // (`block=512`, `block=1024`; the wide one in a single tile where the device does not run
+    // them) + wide multi-tile (`block=2048`, `block=4096`).
     for rows in [1usize, 2, 4, 8, 16, 64] {
         for (n, block) in [
             (96usize, 32usize),

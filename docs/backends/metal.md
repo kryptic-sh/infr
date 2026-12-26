@@ -12,11 +12,9 @@ reasoning behind it.
 
 **Provenance.** The table was recorded in commit `e95d74b9` (2026-07-04) from an
 M3 Pro measured at the time; `4dce39ba` (2026-07-05) only realigned it, and was
-written blind on Linux. No machine on the project has a Mac now (see "Shader
-compilation and the on-disk pipeline cache" below, which says so), so nothing
-here has been re-measured, and many changes have landed since: read the ratios
-as a July snapshot, not as current. Fresh numbers are owed by
-[`metal-perf-sweep`](../backlog/metal-perf-sweep.md).
+written blind on Linux. Nothing here has been re-measured, and many changes have
+landed since: read the ratios as a July snapshot, not as current. Fresh numbers
+are owed by [`metal-perf-sweep`](../backlog/metal-perf-sweep.md).
 
 | model                 | pp512 | tg128 | tg64@d4096 |
 | --------------------- | ----- | ----- | ---------- |
@@ -377,7 +375,7 @@ is never used; a miss must recompile, not error.
 `INFR_PROF_STAGES` prints the breakdown: library-compile ms, PSO count and ms,
 archive hits vs misses, blob size. `MetalBackend::pipeline_cache_stats()`
 returns the same numbers plus the per-kernel `served` map (name → came from the
-archive). Since nobody on this project has a Metal device, the macOS CI job runs
+archive). So that every push leaves a record, the macOS CI job runs
 `infr-metal`'s tests (every target but the bandwidth probes) with
 `--include-ignored --nocapture` so `tests/pcache.rs`'s cold-vs-warm table —
 front end vs back end, side by side — lands in the log permanently. If the
@@ -519,6 +517,55 @@ parity pass on those ops does not exercise that kernel. Every SHORT kernel needs
 The `attnvec` and `attnvec_dyn` kernels at head width 256 are not SHORT (cap
 576, need 512), nor are the flash2 kernels, `attnsplit_*` or
 `attention_canvas_*`.
+
+### Runs on Apple hardware
+
+What a run on a real Mac adds to CI, whose runner has a paravirtual GPU and no
+model files for the Metal tests:
+
+- **SHORT kernels.** An Apple M3 Pro reports 137 cap-checked kernels, none
+  SHORT. Logging every launch in `note_dispatch` showed that the tests reach 12
+  of the runner's 20. The parity tests in `attention.rs` and `attention_kv.rs`
+  reach ten: `attention_canvas32_f16kv`, both `attnsplit32_*` and the static
+  `attnvec_*` except `attnvec_q8kv_hd64`. The real-model tests reach that one
+  and `attnvec_dyn_f16kv_hd128`. No test reaches `attention_canvas32_f32` or the
+  other seven `attnvec_dyn_*`.
+- **Real models.** `crates/infr-llama/tests/cpu_backend/metal.rs` runs
+  speculative decoding, chained decode, slot sharing, replay and the quantized
+  KV caches. Without its two model files these tests return early and count as
+  passed.
+
+`infr pull unsloth/Qwen3-0.6B-GGUF` and
+`infr pull unsloth/Llama-3.2-1B-Instruct-GGUF:Q8_0` fetch the files; compare the
+`sha256` with the blob's name:
+
+| File (`unsloth`)                                                | sha256                                                             |
+| --------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `Qwen3-0.6B-GGUF`, `Qwen3-0.6B-Q4_K_M.gguf`                     | `ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a` |
+| `Llama-3.2-1B-Instruct-GGUF`, `Llama-3.2-1B-Instruct-Q8_0.gguf` | `3f87a880027e7b9ea8e0da9e4009584336f352af444a0e6e5c20721ac4c7ffd1` |
+
+```bash
+cargo nextest run --workspace --locked --no-fail-fast
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test -p infr-metal --locked --lib --test parity \
+  --test shared_decode_parity --test kernel_names --test backend \
+  --test device_facts --test policy --test pcache --test pcache_blob \
+  -- --include-ignored --nocapture
+INFR_TEST_REQUIRE_MODELS=1 cargo nextest run -p infr-llama --locked \
+  --test cpu_backend -j 1 --no-fail-fast -E 'test(/^metal::/)'
+```
+
+The latest run (replace it, do not add rows):
+
+| Fact                    | Value                                                 |
+| ----------------------- | ----------------------------------------------------- |
+| machine, system         | Apple M3 Pro, 18 GB; macOS 26.7.1; Rust 1.101.0       |
+| commit, date            | `25e1b4a2`, 2026-12-26                                |
+| workspace tests, clippy | 3,786 passed, 0 failed, 1,249 ignored (`-j 6`); clean |
+| `infr-metal` suite      | 389 passed, 0 failed, no `not exercised` line         |
+| real-model Metal tests  | 6 passed, 0 failed                                    |
+
+Report a failure as an issue, with the command and its output.
 
 ## Negative results (measured — don't re-try without new evidence)
 

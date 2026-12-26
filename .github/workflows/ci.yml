@@ -443,8 +443,8 @@ jobs:
   # `--nocapture` is load-bearing, not debug noise: `tests/pcache.rs` prints the
   # cold-vs-warm pipeline-cache breakdown (MSL front end, which is NOT cached,
   # versus PSO creation, which is), and `tests/device_facts.rs` prints what this
-  # runner's device allows; this log is the ONLY place either exists — no one on
-  # this project has a Metal device.
+  # runner's device allows; this log is the only place that records either for
+  # every push.
   #
   # The bandwidth probes (`gemv_bw`, `deltanet_bw`, `moe_bw`,
   # `dispatch_overhead`) are evidence, not checks, and took most of the Metal

@@ -1019,9 +1019,10 @@ rules in short:
    per entry, guard sub-32 KB LDS variants, and expose knobs in
    `crates/infr-vulkan/src/tuning/`.
 6. **Deterministic math:** use `exact_div.glsl`, `rope_angle.glsl`,
-   `safe_tanh.glsl`, `roundEven`, `precise`/`fma` for bit-identical twins,
-   bit-level `f16_round`/`f16_ceil`, plain literal global `const`s (no
-   `uintBitsToFloat`), and no value-affecting atomics.
+   `safe_tanh.glsl`, `roundEven`, `precise` on `a * b + c`, never on `fma` (it
+   does not pin one), for bit-identical twins, bit-level `f16_round`/`f16_ceil`,
+   plain literal global `const`s (no `uintBitsToFloat`), and no value-affecting
+   atomics.
 7. **Measured hardware choices:** prefer `dotPacked4x8EXT` + add over
    `dotPacked4x8AccSatEXT`, probe layouts at runtime (`coopmat_i8_layout.comp`),
    and avoid dequant-bound low-bit coopmat swaps without a native low-bit weight

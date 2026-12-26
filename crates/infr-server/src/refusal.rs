@@ -6,7 +6,10 @@
 
 use axum::extract::rejection::JsonRejection;
 
-use crate::{AppState, ContextLengthExceeded, Failure, Logged, openai_status, stats::next_req_id};
+use crate::{
+    AppState, ContextLengthExceeded, Failure, FailureKind, Logged, openai_status,
+    stats::next_req_id,
+};
 
 /// Refuse the request on `route` with `failure`, a fault of one of its fields. `model` is the
 /// request's `model`.
@@ -48,10 +51,14 @@ pub fn log_unprepared(req: u64, input: &str, e: &anyhow::Error) {
             (logged.param, logged.error)
         }
     };
-    tracing::warn!(
-        req,
-        param,
-        error = error.map(tracing::field::display),
-        "request refused before generation"
-    );
+    let error = error.map(tracing::field::display);
+    // A fault of the request's is a warning; one of the server's own is an error.
+    if matches!(
+        Failure::from_error(e, input, req).kind,
+        FailureKind::Internal(_)
+    ) {
+        tracing::error!(req, param, error, "request refused before generation");
+    } else {
+        tracing::warn!(req, param, error, "request refused before generation");
+    }
 }

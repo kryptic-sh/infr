@@ -108,14 +108,9 @@ pub async fn run_unary<T: Send + 'static>(
         Ok(out) => Ok((out, deadline_hit)),
         Err(e) => {
             ctx.count.failed();
-            let logged = Logged::of(&e);
-            tracing::warn!(
-                req = req_id,
-                param = logged.param,
-                error = logged.error.map(tracing::field::display),
-                "request failed"
-            );
-            Err(Failure::from_error(&e, input))
+            let failure = Failure::from_error(&e, input, req_id);
+            failure.report(req_id, &e);
+            Err(failure)
         }
     }
 }

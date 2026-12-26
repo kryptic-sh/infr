@@ -1101,6 +1101,9 @@ impl tracing::Subscriber for Capture {
         }
         let mut line = Line(String::new());
         event.record(&mut line);
+        // Last, after a space, so that a line's fields all read ` key=value `.
+        let level = event.metadata().level();
+        let _ = std::fmt::Write::write_fmt(&mut line.0, format_args!("level={level} "));
         let stall = STALLS
             .lock()
             .unwrap()

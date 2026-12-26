@@ -63,7 +63,8 @@ impl StreamJob {
     /// the same typed error the non-streaming path answers with a 400, so a client can tell it from
     /// a crash; `input` is the field an over-long prompt's error names.
     pub fn fail(&mut self, e: &anyhow::Error, input: &'static str) {
-        self.done.fail_with(&Failure::from_error(e, input), e);
+        let failure = Failure::from_error(e, input, self.done.count.req);
+        self.done.fail_with(&failure, e);
     }
 }
 
@@ -109,8 +110,8 @@ pub async fn run_streamed(
         .map(|dl| arm_deadline_at(dl.at, dl.total, cancel.clone(), deadline_state.clone()));
 
     let engine = entry.engine.clone();
-    let count = ctx.count.clone();
-    tokio::task::spawn_blocking(move || {
+    let (req_id, count) = (ctx.id, ctx.count.clone());
+    let job = tokio::task::spawn_blocking(move || {
         // Held for exactly this generation; freed for the next queued request on return. The
         // `active` gauge is released by the same return (or unwind).
         let _slot = slot;
@@ -137,6 +138,12 @@ pub async fn run_streamed(
             engine,
         });
     });
+    // The guard above answers for a panic but cannot name it: log its text under the request's id.
+    tokio::spawn(async move {
+        if let Err(e) = job.await {
+            tracing::error!(req = req_id, error = %e, "generation task failed");
+        }
+    });
 
     // Bridge the mpsc receiver to an async Stream for axum's Sse.
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
@@ -158,11 +165,11 @@ pub async fn run_streamed(
 /// 1. `[DONE]` is ALWAYS the final frame. A strict SSE client blocks until it sees the sentinel, so
 ///    a swallowed panic must never leave it unsent.
 /// 2. A generation that never reached its terminal frame is reported AS A FAILURE — error frame,
-///    failure count, and a `warn!` carrying the `req` id — unless its client has left, which
+///    failure count, and a log line carrying the `req` id — unless its client has left, which
 ///    makes it a cancellation.
 ///
-/// The streaming path discards its `spawn_blocking` join handle, so a panic in
-/// `ChatGenerator::chat` unwinds past the `match res` and the `Err` arm never runs. Without the
+/// Nothing waits for the streaming path's `spawn_blocking` task before the stream ends, so a panic
+/// in `ChatGenerator::chat` unwinds past the `match res` and the `Err` arm never runs. Without the
 /// guard owning the failure path, the wire would show the role chunk and then `[DONE]` with no
 /// error frame and no terminal `finish_reason`, indistinguishable from a short success, and the
 /// throughput line would count neither a failure nor a completion.
@@ -186,14 +193,17 @@ impl DoneGuard {
         self.settled = true;
     }
 
-    /// Report this request as failed, exactly once: terminal error frame, failure count, `warn!`.
-    /// A generation that fails once its client has left is cancelled instead.
+    /// Report this request as failed, exactly once: terminal error frame, failure count, log
+    /// line. A generation that fails once its client has left is cancelled instead.
     ///
     /// The ONE place a streaming failure is recorded, so the wire frame, the statistic and the log
     /// line cannot drift apart or be emitted twice. Called explicitly by the paths that know why
     /// they failed, and by [`Drop`] for the paths that never got the chance.
     pub fn fail(&mut self, msg: &str) {
-        self.fail_with(&Failure::internal(msg), &anyhow::Error::msg(msg.to_owned()));
+        self.fail_with(
+            &Failure::internal(self.count.req),
+            &anyhow::Error::msg(msg.to_owned()),
+        );
     }
 
     /// [`Self::fail`] with the frame's failure given apart from `error`, which is what the log
@@ -211,13 +221,7 @@ impl DoneGuard {
         // there, so the count and the log are NOT conditional on it.
         let _ = self.tx.send(Ok(openai_event(failure)));
         if self.count.failed() {
-            let logged = Logged::of(error);
-            tracing::warn!(
-                req = self.count.req,
-                param = logged.param,
-                error = logged.error.as_deref(),
-                "request failed"
-            );
+            failure.report(self.count.req, error);
         }
     }
 }

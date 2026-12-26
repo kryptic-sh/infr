@@ -667,8 +667,8 @@ fn a_cancelled_forced_tool_call_keeps_the_type_of_its_cancellation() {
     assert!(err.is::<infr_core::RequestCancelled>(), "{err:#}");
 }
 
-/// A failed forced call answers with the outermost message only; its causes stay on the error, for
-/// the server to log, each of them once.
+/// A failed forced call's message is its outermost one only; its causes stay on the error, for the
+/// server to log, each of them once.
 #[test]
 fn a_failed_forced_tool_call_keeps_the_cause_out_of_the_answer() {
     let err = failed_forced_call(|| {
@@ -2098,6 +2098,17 @@ fn model_id_of_handles_gguf_hf_snapshots_and_local_dirs() {
         model_id_of(".", std::path::Path::new(".")),
         expected_cwd_name
     );
+}
+
+/// The `400` says what the backend cannot do, and none of what was added to the error on the way.
+#[test]
+fn an_unsupported_constraint_is_answered_without_the_errors_context() {
+    let e = anyhow::Error::new(infr_llama::grammar::ConstraintUnsupported)
+        .context("context for the log");
+    let answered = unsupported_constraint(&e, "response_format").expect("a refusal");
+    let text = answered.to_string();
+    assert!(text.contains("grammar-constrained generation"), "{text}");
+    assert!(!text.contains("context for the log"), "{text}");
 }
 
 #[path = "mistral_tests.rs"]

@@ -93,23 +93,24 @@ same time). `infr serve` and `infr multi` start one with themselves, and log an
 error where the system does not let them; every other command starts one at its
 first render. A render that needs more stack or memory than a worker may take
 ends the worker, not `infr`: that request gets an error like that of any other
-template that fails, and the next render starts a new worker. An error the
-template did not raise itself counts only from a new worker: a used one, which
-an earlier render may have left short of memory, is replaced and the render
-repeated. A worker that holds more than 64 MiB after a render
-(`WORKER_IDLE_MEMORY_MAX_BYTES` in `worker.rs`) is not kept. A worker may take 2
-GiB (`worker::WORKER_MEMORY_MAX_BYTES`), and a prompt over 256 MiB
-(`worker::ANSWER_MAX_BYTES`) is refused. A render may take 60 seconds
-(`worker::RENDER_TIME_MAX`), the start of its worker and a repeat in a new one
-included; then it is ended with an error and not tried again. A worker gets none
-of `infr`'s environment but the library paths and the time zone, and ends with
-`infr`, however that ends. Another program built on `infr-chat` gets the same by
-calling `infr_chat::worker::init` first in its `main`.
+template that fails, and the next render starts a new worker. `infr serve` logs
+such an error and answers a `500`; only a `raise_exception` is the request's own
+`400`, with the template's message. An error the template did not raise itself
+counts only from a new worker: a used one, which an earlier render may have left
+short of memory, is replaced and the render repeated. A worker that holds more
+than 64 MiB after a render (`WORKER_IDLE_MEMORY_MAX_BYTES` in `worker.rs`) is
+not kept. A worker may take 2 GiB (`worker::WORKER_MEMORY_MAX_BYTES`), and a
+prompt over 256 MiB (`worker::ANSWER_MAX_BYTES`) is refused. A render may take
+60 seconds (`worker::RENDER_TIME_MAX`), the start of its worker and a repeat in
+a new one included; then it is ended with an error and not tried again. A worker
+gets none of `infr`'s environment but the library paths and the time zone, and
+ends with `infr`, however that ends. Another program built on `infr-chat` gets
+the same by calling `infr_chat::worker::init` first in its `main`.
 
 **After an upgrade, restart a running server.** On Linux it goes on starting
 workers from the program it runs, even when the file has been replaced. On macOS
 and Windows a new worker comes from the file: once a server needs one after an
-upgrade, its chat requests fail with an error that asks for the restart.
+upgrade, its chat requests fail, and the log asks for the restart.
 
 Checked 2026-12-24: 96 distinct templates (the cached GGUFs', this repository's
 fixtures and llama.cpp's `models/templates` at `89a6a4704`), eight conversations
@@ -648,6 +649,15 @@ clients, give each its own key and set `serve.prefix_cache_per_key`
 (`INFR_SERVE_PREFIX_CACHE_PER_KEY=1`): a request then reuses only what its own
 key cached, at the price of no reuse across keys. The server refuses to start
 with it on and no key. See [Configuration](config.md).
+
+## Server errors
+
+A failure of the server's own is a `500` `server_error` whose message is fixed
+and ends in a request id:
+`internal server error; the server log has the detail under request id 17`. A
+stream that has started sends the same body as its error frame. The id is the
+`req` field of the request's log lines, which hold what went wrong. A request's
+own mistake is answered with a `4xx` that explains it.
 
 ## Cancellation, errors and slot reuse
 

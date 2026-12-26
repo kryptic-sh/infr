@@ -64,8 +64,11 @@ fn message(kind: &FailureKind) -> Cow<'_, str> {
         FailureKind::InvalidParam(text)
         | FailureKind::InvalidBody(text)
         | FailureKind::BodyTooLarge(text)
-        | FailureKind::UnsupportedMediaType(text)
-        | FailureKind::Internal(text) => text.as_str().into(),
+        | FailureKind::UnsupportedMediaType(text) => text.as_str().into(),
+        FailureKind::Internal(req) => {
+            format!("internal server error; the server log has the detail under request id {req}")
+                .into()
+        }
         FailureKind::ContextLength(counts) => counts.to_string().into(),
         FailureKind::Unauthorized => "missing or invalid Authorization bearer token".into(),
         FailureKind::HostRefused(host) => format!(

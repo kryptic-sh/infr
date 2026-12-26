@@ -203,13 +203,14 @@ the fence's state and, on a lost device that offers `VK_EXT_device_fault`, the
 driver's fault report. The backend is then unusable: every later call returns
 the same error without touching the device, and teardown leaks rather than frees
 what the GPU may still be using. `infr run` prints it and exits non-zero;
-`infr serve` fails that request and every later one on that model with the same
-error, so restart the server. `0` waits forever (for debugging). Any other value
-below 5000 is refused when the backend is created: that floor is a guard against
-a typo (a value meant in seconds), NOT a safe setting, since legitimate waits
-far longer than 5 s have been measured. One wait can cover several pipelined
-forward segments, so heavy chunks on a slow device make long waits. Measured
-with a temporary log (not in the tree) of every successful wait:
+`infr serve` answers that request and every later one on that model with a `500`
+and logs the same error for each, so restart the server. `0` waits forever (for
+debugging). Any other value below 5000 is refused when the backend is created:
+that floor is a guard against a typo (a value meant in seconds), NOT a safe
+setting, since legitimate waits far longer than 5 s have been measured. One wait
+can cover several pipelined forward segments, so heavy chunks on a slow device
+make long waits. Measured with a temporary log (not in the tree) of every
+successful wait:
 
 | Device               | Workload                                                               | Longest wait         |
 | -------------------- | ---------------------------------------------------------------------- | -------------------- |

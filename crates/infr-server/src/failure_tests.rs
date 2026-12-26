@@ -1,4 +1,5 @@
 use super::*;
+use crate::tests::{capture_log, logged};
 use crate::{RequestedReply, openai_response};
 
 const REQUEST: &str = "invalid_request_error";
@@ -64,8 +65,9 @@ every_kind! {
         504, SERVER, None, "request deadline exceeded while waiting for a slot";
     FailureKind::ShuttingDown => FailureKind::ShuttingDown.into(),
         503, SERVER, None, "server shutting down";
-    FailureKind::Internal(_) => Failure::internal("m"),
-        500, SERVER, None, "m";
+    FailureKind::Internal(_) => Failure::internal(7),
+        500, SERVER, None,
+        "internal server error; the server log has the detail under request id 7";
 }
 
 #[tokio::test]
@@ -89,7 +91,7 @@ async fn every_kind_has_its_status_type_param_and_code() {
 #[test]
 fn an_overflows_counts_reach_the_failure() {
     let error = anyhow::Error::new(overflow()).context("generating");
-    let failure = Failure::from_error(&error, "messages");
+    let failure = Failure::from_error(&error, "messages", 7);
     let FailureKind::ContextLength(counts) = &failure.kind else {
         panic!("{failure:?}");
     };
@@ -101,4 +103,17 @@ fn an_overflows_counts_reach_the_failure() {
             can_lower: true
         })
     );
+}
+
+#[test]
+fn a_cancellation_is_not_logged_as_an_error_of_the_servers_own() {
+    capture_log();
+    let cancelled = anyhow::Error::new(infr_core::RequestCancelled);
+    let lost = anyhow::anyhow!("the device was lost");
+    for (req, error, level) in [(71_001, &cancelled, "WARN"), (71_002, &lost, "ERROR")] {
+        Failure::from_error(error, "messages", req).report(req, error);
+        let want = format!(" req={req} ");
+        let line = logged().into_iter().find(|l| l.contains(&want)).unwrap();
+        assert!(line.contains(&format!("level={level} ")), "{line}");
+    }
 }

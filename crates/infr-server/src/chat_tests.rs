@@ -209,8 +209,8 @@ async fn streaming_error_emits_error_frame_not_stop() {
     // ever claimed a clean "stop".
     assert!(text.contains("\"error\""), "missing error frame: {text}");
     assert!(
-        text.contains("boom mid-stream"),
-        "error message lost: {text}"
+        text.contains("under request id ") && !text.contains("boom mid-stream"),
+        "the frame names the request's id and not the error: {text}"
     );
     assert!(text.contains("[DONE]"), "sentinel missing: {text}");
     assert!(

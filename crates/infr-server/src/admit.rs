@@ -156,7 +156,7 @@ pub async fn admit<P: Prompt>(
         Err(e) => {
             ctx.count.failed();
             log_unprepared(ctx.id, endpoint.input, &e);
-            Err(Failure::from_error(&e, endpoint.input))
+            Err(Failure::from_error(&e, endpoint.input, ctx.id))
         }
     }
 }

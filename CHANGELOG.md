@@ -39,6 +39,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   an `ok` one with its tokens, and a hung-up non-streaming request or a queued
   one was not counted at all. A cancelled request adds nothing to the token
   counters or the latency histograms.
+- **A `500` no longer carries the error's text.** Replies and stream error
+  frames hold a fixed message with a request id; the detail is in the server's
+  log, in the lines whose `req` is that id.
 - **A `tokenizer.json` beside a GGUF is refused** when its decoder cannot be
   streamed as it reads. A `ByteLevel` decoder may only be followed by `Fuse`;
   `ByteFallback` may only follow a `Replace` of `▁` by a space, and may only be

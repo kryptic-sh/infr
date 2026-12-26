@@ -48,8 +48,8 @@ pub struct Script {
     pub(super) unready: Option<&'static str>,
     /// Told when preparation starts, which then waits until the receiver receives.
     pub(super) hold_preparing: Option<(Sender<()>, Mutex<Receiver<()>>)>,
-    /// Preparation panics.
-    pub(super) panics_preparing: bool,
+    /// Preparation panics with this message.
+    pub(super) panics_preparing: Option<&'static str>,
     /// Preparation refuses `response_format` with this message.
     pub(super) refuses: Option<&'static str>,
     /// Every call, in order.
@@ -77,7 +77,7 @@ impl Default for Script {
             prompt: None,
             unready: None,
             hold_preparing: None,
-            panics_preparing: false,
+            panics_preparing: None,
             refuses: None,
             seen: Arc::default(),
             hold: None,
@@ -160,7 +160,9 @@ impl Script {
             let _ = preparing.send(());
             let _ = hold.lock().unwrap().recv_timeout(WAIT_MAX);
         }
-        assert!(!self.panics_preparing, "scripted panic");
+        if let Some(message) = self.panics_preparing {
+            panic!("{message}");
+        }
         if let Some(message) = self.unready {
             anyhow::bail!(message);
         }

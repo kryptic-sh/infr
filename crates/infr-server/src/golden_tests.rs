@@ -50,9 +50,19 @@ fn invalid(message: &str, param: &str, code: &str) -> String {
     )
 }
 
-/// The body of the server's own failure.
+/// The words before the request's id in the body of the server's own failure.
+const ID_MARKER: &str = "under request id ";
+
+/// The body of a failure that is not the request's fault.
 fn server_error(message: &str) -> String {
     format!(r#"{{"error":{{"message":"{message}","type":"server_error"}}}}"#)
+}
+
+/// The body of a `500`, [`normalise`]d.
+fn internal_error() -> String {
+    server_error(&format!(
+        "internal server error; the server log has the detail {ID_MARKER}ID"
+    ))
 }
 
 /// The most tool calls a scripted reply makes.
@@ -89,7 +99,8 @@ fn id_millis(id: &str) -> u128 {
 /// - `"id":"chatcmpl-<millis>-<n>"` and `"id":"cmpl-<millis>-<n>"` become `…-ID"`,
 /// - `"created":<digits>` becomes `"created":0`,
 /// - `"id":"<tool call id>"` becomes `"id":"CALL<index>"`, only for the id [`tool_call_id`]
-///   derives from this reply's own id.
+///   derives from this reply's own id,
+/// - the request id in the server's own failure becomes `ID`.
 ///
 /// Every id and every `created` of one reply must be the same value.
 fn normalise(body: &str) -> String {
@@ -113,6 +124,12 @@ fn normalise(body: &str) -> String {
                 &format!(r#""id":"CALL{index}""#),
             );
         }
+    }
+    for id in values_after(body, ID_MARKER, |c| c.is_ascii_digit()) {
+        out = out.replace(
+            &format!(r#"{ID_MARKER}{id}""#),
+            &format!(r#"{ID_MARKER}ID""#),
+        );
     }
     let marker = r#""created":"#;
     let created = if is_model_card(body) {
@@ -357,6 +374,10 @@ fn normalising_touches_only_the_ids_and_times_of_the_run() {
     assert_eq!(
         normalise(&body),
         format!(r#"{kept}"id":"chatcmpl-ID","created":0,"c":[{{"id":"CALL1"}}]}}"#)
+    );
+    assert_eq!(
+        normalise(r#"{"message":"… under request id 41","n":41}"#),
+        r#"{"message":"… under request id ID","n":41}"#
     );
     // A tool call id derived from another reply's id is not this reply's, and stays.
     let other = tool_call_id("chatcmpl-12-4", 0);

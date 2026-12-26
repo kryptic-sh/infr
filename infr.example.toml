@@ -372,7 +372,9 @@ replay = true # false records no decode replay tape
 # padded query/output scratch, a 64-key tile-padded K read that fits the cache's
 # row capacity, shared memory for the 9,408 B tile and the row floor met; other
 # shapes fall through to attn_nc_fa, the non-FA coopmat tier or split-K as
-# before. Default: on where the flash gate admits hd=256.
+# before. Default: on where the flash gate admits hd=256. attn_flash.hd256 turns
+# the build off: the shape then takes the tier it would take without it.
+# "attn_flash.hd256" = true
 # Fresh-accumulator twins (_fa) of the hd=128 coopmat flash prefill builds over
 # an f16 KV cache (attn_flash_sg, attn_flash_warp*, attn_flash_own* and the GQA
 # fold): each KV block's P.V sums in a zeroed accumulator tile added into the

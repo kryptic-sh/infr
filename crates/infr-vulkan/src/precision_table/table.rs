@@ -175,6 +175,7 @@ pub static TABLE: &[Row] = &[
             // device's shared memory (docs/backlog/per-kernel-attention-cases.md).
             Stem::Exact("attn_flash_own"),
             Stem::Exact("attn_flash_own_bm32"),
+            Stem::Exact("attn_flash_own_bm16_hd256"),
             Stem::Exact("attn_flash_warp"),
             Stem::Exact("attn_flash_warp_bm32"),
         ],
@@ -190,7 +191,8 @@ pub static TABLE: &[Row] = &[
         stems: &[
             Stem::Exact("attn_flash_own_bm32_fa"),
             Stem::Exact("attn_flash_own_fa"),
-            Stem::Prefix("attn_flash_own_bm16"),
+            Stem::Exact("attn_flash_own_bm16"),
+            Stem::Exact("attn_flash_own_bm16_fa"),
             Stem::Prefix("attn_flash_own_fold"),
             Stem::Prefix("attn_flash_partial_bm32"),
             Stem::Prefix("attn_flash_partial_stage"),
@@ -216,7 +218,7 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: None,
         reason: Some(
-            "no per-kernel case yet: the other flash builds (the bm16 tile, the bm32 tiles other than `attn_flash_warp_bm32` and `attn_flash_own_bm32`, the GQA fold, the fused, register-O, subgroup-row, cm2, staged, BDA and fresh-accumulator `_fa` builds) (docs/backlog/per-kernel-attention-cases.md)",
+            "no per-kernel case yet: the other flash builds (the head-dim-128 bm16 tile, the bm32 tiles other than `attn_flash_warp_bm32` and `attn_flash_own_bm32`, the GQA fold, the fused, register-O, subgroup-row, cm2, staged, BDA and fresh-accumulator `_fa` builds) (docs/backlog/per-kernel-attention-cases.md)",
         ),
     },
     Row {

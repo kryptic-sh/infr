@@ -135,6 +135,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`attn_flash.hd256`** (`INFR_TUNE=attn_flash.hd256=false`, default `true`):
+  switches off `attn_flash_own_bm16_hd256`, the cooperative-matrix flash prefill
+  at head dim 256. Off, such a prefill takes the tier it would take without the
+  build (the non-FA cooperative-matrix path from 64 rows, else split-K or
+  `attn_kv`), for A/B runs and for a device where it loses.
 - **A reply cut by a full context says so.** Its choice carries
   `"context_full": true` beside `finish_reason: "length"`, on
   `/v1/chat/completions` and `/v1/completions`, whole and streamed.

@@ -159,6 +159,7 @@ fn defaults_are_the_pre_table_rules() {
         // `amd-proprietary-rdna3-flash-row-own` (the AMD Windows driver) take the accumulator-O
         // prefill on the discrete RDNA3 parts they were measured on (bit-identical output).
         assert_eq!(t.flash_row_own, rdna3_discrete, "{id}");
+        assert!(t.flash_hd256, "{id}");
         assert_eq!(t.moe_small_m, 8, "{id}");
         // The per-route int8 switches turn a route off alone; their defaults are the routes every
         // measured device runs, so all four are on.

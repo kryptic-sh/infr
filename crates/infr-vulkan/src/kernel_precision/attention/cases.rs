@@ -141,6 +141,7 @@ macro_rules! flash_tune {
             ("attn_flash.stage", "false"),
             ("attn_flash.kv_bda", "false"),
             ("attn_flash.fresh_acc", "false"),
+            ("attn_flash.hd256", "true"),
         ]
     };
 }
@@ -336,6 +337,33 @@ pub(super) fn cases() -> Vec<AttnCase> {
             "attn_flash",
             (64, DEEP, 8, 2, 128),
             "attn_flash_warp",
+            flash_tune!("false", "4"),
+        )
+        .on_ramp(),
+        // The head-dim-256 flash build, the one build at that head dim, on both kinds of inputs.
+        a(
+            "attn_flash",
+            (64, SHALLOW, 8, 1, 256),
+            "attn_flash_own_bm16_hd256",
+            flash_tune!("false", "1"),
+        ),
+        a(
+            "attn_flash",
+            (64, DEEP, 8, 1, 256),
+            "attn_flash_own_bm16_hd256",
+            flash_tune!("false", "4"),
+        ),
+        a(
+            "attn_flash",
+            (64, 512, 8, 1, 256),
+            "attn_flash_own_bm16_hd256",
+            flash_tune!("false", "1"),
+        )
+        .on_ramp(),
+        a(
+            "attn_flash",
+            (64, DEEP, 8, 1, 256),
+            "attn_flash_own_bm16_hd256",
             flash_tune!("false", "4"),
         )
         .on_ramp(),

@@ -37,3 +37,7 @@ loops without cooperative matrices, and K/V re-read per chunk on a span far past
 the 96 MiB LLC. Profile (b) in [`amdwin-sweep-owed`](amdwin-sweep-owed.md)
 (Qwen3-0.6B pp4 at depth 32768, attention against the rest) is owed and says
 whether `attn_partial_bda` is the whole gap on the RX 9060 XT too.
+
+**Also untried:** a flash tile with 128 KV positions at BM 16 or 32 for 2 to 7
+rows. Metal's C128 tile gained 12% at 4 rows (pull request 89); `BN=128` was
+declined only at BM=64, for shared memory (`docs/perf/vulkan-long-context.md`).

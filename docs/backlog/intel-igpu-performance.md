@@ -88,3 +88,6 @@ rule in AGENTS.md: output unchanged or no further from the CPU reference.
   topology query (a raw ioctl, Linux-only, outside `caps.rs`). That would be a
   new mechanism, the owner's call. The CPU model is not a source, because the
   i5-1335U and the i7-1355U share the id at 80 and 96 EU.
+- **Two defaults never A/B'd on an integrated GPU.** The wide rmsnorm runs 1024
+  threads, which lost to 256 on Apple (pull request 68), and `kv.inline_decode`
+  is off, measured only on the RX 7900 XTX.

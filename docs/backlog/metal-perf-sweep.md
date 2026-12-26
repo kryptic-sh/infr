@@ -14,3 +14,6 @@ depth cells and both tools' raw t/s, recorded on a new device page and in
 `results.md`. The goal (beat llama.cpp on every supported model) cannot be
 judged on Metal without it. When fresh numbers land, drop the provenance note
 above the table in `docs/backends/metal.md` along with the old table.
+
+Include Q2_K and Q3_K with `kernels.metal.kquant_native` on and off: both read
+natively by default, though pull request 45 measured native 2% and 8% slower.

@@ -59,6 +59,12 @@ at that point:
      (rounded up to 64) x 4 bytes beside the output itself. With 262,144 entries
      and 256 rows that is 268 MB. It concerns DiffusionGemma's canvas,
      speculative verification and prefills with several head rows.
+   - CPU and Metal keep the score-tile price (`Backend::attn_score_tile`
+     defaults to true) though neither allocates the tile (CPU: one score vector
+     per row and head; Metal: threadgroup memory). Metal does allocate
+     `rows * kv_len` for the lightning indexer, and an f16 scratch that grows
+     with depth for KV types it cannot read natively, so dropping the price
+     needs the KV-type condition Vulkan's override uses (2026-12-26).
 2. **The chunk rung is still chosen pre-load, against the light weight
    estimate.** The re-clamp can LOWER it (`repin_ubatch_lower`) when that buys
    context, but placement's resident-vs-stream decision itself is unchanged and

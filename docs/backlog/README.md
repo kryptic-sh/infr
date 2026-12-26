@@ -116,6 +116,8 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Confirm `ernie-21b-moe` tolerance gate on RX 9060 XT after VRAM settle](tolerance-gate-vram-settle.md)
 - [Kernels that add across lanes at a width the driver picks](unpinned-subgroup-width.md)
 - [Three CPU-vs-Vulkan tests still pass or fail on a whole-vocab logit cosine](vocab-cosine-tests.md)
+- [Discrete Xe1's default int8 prefill misses the deep tolerance bound](xe1-discrete-int8-prefill.md)
+  (#191)
 - [On the Xe1 the 8-row Q4_K verify kernel is compiled at another subgroup width than decode](xe1-verify-subgroup-width.md)
 
 ## Vulkan kernels and performance
@@ -190,7 +192,10 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [The specialized subgroup GEMV: GCN, and width 8 on the Xe1](subgroup-gemv-widths.md)
 - [The XTX and Raphael cells still behind llama.cpp, and the owed reruns](tunable-shape-cells-behind.md)
 - [Research kernels for hardware no maintainer has](untested-hardware-kernels.md)
+- [Without cooperative matrices, IQ2_XXS, IQ2_XS and IQ3_XXS prefill row by row](vulkan-codebook-prefill-tiles.md)
+- [Vulkan float prefill: F32 route, crossovers and the wide `lm_head`](vulkan-float-prefill-gaps.md)
 - [Vulkan lowering review, 2026-11-12: what was fixed, refused and left](vulkan-lowering-review-left.md)
+- [Some MoE expert GEMMs compute the dead rows of a partial tile](vulkan-moe-dead-rows.md)
 - [Vulkan findings confirmed by reading and not fixed](vulkan-review-findings-unfixed.md)
 - [Cross-process Vulkan sharing does not exist on Windows](vulkan-sharing-on-windows.md)
 - [Open Vulkan routing questions only other vendors' hardware can answer](vulkan-vendor-routing-questions.md)
@@ -237,6 +242,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Other shaders that test for NaN/Inf, and two masked-V tests that skip on both GPUs](nonfinite-bit-tests.md)
 - [`VK_NV_cooperative_matrix2` is gated and has kernels; no device here reaches them](nvidia-coopmat2-unrun.md)
 - [Qwen3.5-0.8B prefill mixes F32 `native_q8_0` with int8 on the MX550](qwen35-mx550-mixed-prefill.md)
+- [Intel Xe1: register spills not yet audited](xe-anv-register-spills.md)
 - [On the Xe1 the four-output int8 GEMV is slower than the two-output one](xe1-mrow-two-outputs.md)
 - [The Intel ANV rows match every integrated Xe1 GPU](xe1-rows-match-all-xe1.md)
 

@@ -246,9 +246,27 @@ A request a generation route refuses (a bad or unsupported field, a body that
 does not parse, an over-long prompt) counts as a failed request and leaves one
 `request refused before generation` warning. For a field at fault the line names
 it and never quotes the request. A request the key or `Host` check turns away is
-not counted. The time to first token ends at the first piece of reply of any
-kind, a tool call included; since calls are usually handed over as generation
-ends, it is close to the whole duration for a reply of calls only.
+not counted.
+
+A generation request counts once in `infr_requests_total`, as `result="ok"`,
+`"error"` or `"cancelled"`. It is cancelled when its client leaves before the
+reply is finished, streamed or not, whether it was still waiting, prefilling or
+generating. It leaves one `request cancelled` line, which carries the error
+where the generation failed after its client left (a non-streaming request logs
+that in a line of its own). It adds nothing to the token counters or the latency
+histograms, though the pieces already generated stay in the periodic stats
+line's `gen_tokens`; that line counts it in `completed` and in `cancelled`.
+
+The time to first token runs from the start of generation, once a slot is held,
+to the first generated token, on both generation routes and whether or not the
+reply is streamed, whatever the token is part of: reasoning, text or a tool
+call, forced or not. So a reply of tool calls only, which the client gets as
+generation ends, does not count that time as its wait for a first token, and its
+completion line reports a decode speed (diffusion aside, below). An
+end-of-sequence token that is the whole reply is not timed, and the whole
+duration stands for it. Diffusion models generate a block at a time, so their
+first token is timed when the first block is done, and their completion line
+reports no decode speed (`decode_tps=0.0`).
 
 `GET /metrics` serves Prometheus counters, histograms and gauges
 (`infr_requests_total`, `infr_prompt_tokens_total`,
@@ -339,6 +357,47 @@ are ignored.
 (`sampling.max_new`), not llama.cpp's "until the context is full": an unbounded
 reply is what the default budget exists to prevent (see the `max_tokens` field's
 doc comment in `crates/infr-server/src/request.rs`).
+
+## How a reply ended
+
+`finish_reason` is `stop`, `length` or `tool_calls`. A `length` reply used up
+its budget (`max_tokens`, or the request deadline) or filled the context. When
+the context was full before the budget was used, the choice also carries
+`"context_full": true`, on a whole reply and on the finishing chunk of a stream,
+on both generation routes:
+
+```json
+{
+  "index": 0,
+  "message": { "role": "assistant", "content": "…" },
+  "finish_reason": "length",
+  "context_full": true
+}
+```
+
+It is left off otherwise, so a budget that ends exactly on the last token the
+context holds is a plain `length`. A reply with tool calls finishes as
+`tool_calls` and never carries it.
+
+On `/v1/chat/completions`, `usage`, whole or streamed, counts the tokens that
+were inside the reply's reasoning, the markers that open and close it left out:
+
+```json
+{
+  "prompt_tokens": 7,
+  "completion_tokens": 5,
+  "total_tokens": 12,
+  "prompt_tokens_details": { "cached_tokens": 2 },
+  "completion_tokens_details": { "reasoning_tokens": 3 }
+}
+```
+
+`completion_tokens_details` is left off a reply without reasoning, and off every
+`/v1/completions` reply, which is raw text. The count covers reasoning marked by
+`<think>` (a block the template opened included, and one the limit cut off), by
+Mistral's `[THINK]` tokens and by channel markers. A stop sequence that fires
+inside the reasoning is cut off the reply, and its tokens count; so do those of
+one that is itself the closing marker (`</think>`).
 
 ## Control-token text in messages
 

@@ -9,6 +9,7 @@ mod accounting;
 mod chat;
 mod completions;
 mod errors;
+mod facts;
 mod inputs;
 mod listing;
 mod logs;
@@ -266,21 +267,57 @@ async fn completion_reply(script: Script, extra: &str) -> Reply {
     Reply::read(serving(script), request).await
 }
 
+/// The longest the server may take to give up what a client left, well under the time a
+/// [`Script`] waits to be cancelled.
+const LEFT_MAX: Duration = Duration::from_secs(5);
+
+/// Wait until `done`, or fail with `what`.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    let waited = async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(LEFT_MAX, waited).await.expect(what);
+}
+
 /// The request counters of `/metrics`.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Counted {
     ok: f64,
     error: f64,
+    cancelled: f64,
     prompt_tokens: f64,
     cached_tokens: f64,
     generated_tokens: f64,
 }
 
 impl Counted {
+    /// One reply of a [`Script`].
+    const OK: Self = Self {
+        ok: 1.0,
+        error: 0.0,
+        cancelled: 0.0,
+        prompt_tokens: 5.0,
+        cached_tokens: 2.0,
+        generated_tokens: 5.0,
+    };
+
     /// One request that failed, and nothing else.
     const FAILED: Self = Self {
         ok: 0.0,
         error: 1.0,
+        cancelled: 0.0,
+        prompt_tokens: 0.0,
+        cached_tokens: 0.0,
+        generated_tokens: 0.0,
+    };
+
+    /// One request whose client left, and nothing else.
+    const CANCELLED: Self = Self {
+        ok: 0.0,
+        error: 0.0,
+        cancelled: 1.0,
         prompt_tokens: 0.0,
         cached_tokens: 0.0,
         generated_tokens: 0.0,
@@ -297,6 +334,7 @@ impl Counted {
         Self {
             ok: value(r#"infr_requests_total{result="ok"}"#),
             error: value(r#"infr_requests_total{result="error"}"#),
+            cancelled: value(r#"infr_requests_total{result="cancelled"}"#),
             prompt_tokens: value("infr_prompt_tokens_total"),
             cached_tokens: value("infr_prompt_tokens_cached_total"),
             generated_tokens: value("infr_generation_tokens_total"),

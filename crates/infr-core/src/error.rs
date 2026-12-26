@@ -52,6 +52,13 @@ pub fn backend(msg: impl std::fmt::Display) -> Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// A request's own abort latch stopped its generation before there was anything to return: its
+/// client hung up, or its deadline passed, during the prompt prefill. No fault. The process-wide
+/// shutdown latch is [`Error::Aborted`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("aborted: request cancelled during prompt prefill")]
+pub struct RequestCancelled;
+
 #[cfg(test)]
 pub mod tests {
     use super::Error;

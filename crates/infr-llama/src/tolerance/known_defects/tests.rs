@@ -828,7 +828,6 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
     assert_eq!(
         stale_xe1,
         [
-            "gemma3-1b-gpu-int8-decode-kl-max-xe1",
             "gemma3-1b-gpu-int8-decode-kl-mean-xe1",
             "gemma3-1b-gpu-int8-decode-mixed-xe1",
         ],
@@ -922,6 +921,8 @@ fn office_mx550_env() -> RunEnv {
 /// `UNEXPECTED:` line.
 /// The MX550 prompt 2 `first` `kl_max` cell was dropped after the Int8 floor re-judge
 /// (`docs/testing/gpu-tolerance.md`, "The per-row `kl_max` floor"): the floor passes it.
+/// The Xe1 prompt 1 decode `kl_max` cell was dropped too (`docs/testing/gpu-tolerance.md`,
+/// "The per-row `kl_max` floor"): it no longer fails.
 #[test]
 fn the_office_machine_cells_are_all_accounted_for() {
     let model = "gemma-3-1b-it-Q4_K_M.gguf";
@@ -958,11 +959,7 @@ fn the_office_machine_cells_are_all_accounted_for() {
                 (0, vec![mixed_decode()]),
                 (
                     1,
-                    vec![
-                        numeric("decode", "kl_max", 6.3592e-2),
-                        numeric("decode", "kl_mean", 9.6546e-3),
-                        mixed_decode(),
-                    ],
+                    vec![numeric("decode", "kl_mean", 9.6546e-3), mixed_decode()],
                 ),
                 (2, vec![mixed_decode()]),
             ],
@@ -1272,7 +1269,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
             );
         }
     }
-    assert_eq!(checked, 28, "every office-infr entry must be checked");
+    assert_eq!(checked, 26, "every office-infr entry must be checked");
 }
 
 /// Replays `verdicts` of one `(model, config)` run through the real table and asserts every
@@ -2055,85 +2052,51 @@ fn the_exl3_tail_conflict_entries_cover_every_coopmat_class_but_rdna4_radv() {
     }
 }
 
-/// One device of the Vulkan tuning table's fixtures, as [`RunEnv`] reports it, with its vendor id.
+/// One device of the Vulkan tuning table's fixtures, as [`RunEnv`] reports it, with what the
+/// table resolves on it.
 struct FixtureDevice {
-    id: String,
-    vendor_id: i64,
+    id: &'static str,
     env: RunEnv,
+    report: infr_vulkan::tuning::TuningReport,
 }
 
 /// The tuning table's fixture devices (`infr-vulkan/src/tuning/fixtures.toml`).
 fn fixture_devices() -> Vec<FixtureDevice> {
-    let text = include_str!("../../../../infr-vulkan/src/tuning/fixtures.toml");
-    let doc: toml::Table = toml::from_str(text).expect("fixtures.toml parses");
-    let devices = doc["device"].as_array().expect("[[device]] rows");
-    devices
-        .iter()
-        .map(|d| {
-            let text = |key: &str| d.get(key).and_then(toml::Value::as_str);
-            let flag = |key: &str| d[key].as_bool().expect("a boolean");
-            let number = |key: &str| d[key].as_integer().expect("a number");
+    infr_vulkan::tuning::builtin_fixture_reports()
+        .expect("the fixtures resolve")
+        .into_iter()
+        .map(|(id, report)| {
+            let device = &report.device;
             // The two arch buckets this file's tests ask about; any other is not looked up.
             let arch = ["IntelXe1", "NvidiaPreTuring"]
                 .into_iter()
-                .find(|a| text("arch") == Some(a));
-            FixtureDevice {
-                id: text("id").expect("an id").to_string(),
-                vendor_id: number("vendor_id"),
-                env: RunEnv {
-                    has_f16_coopmat: flag("matrix_units"),
-                    float_coopmat: true,
-                    quant_coopmat: true,
-                    coopmat_fresh_acc: false,
-                    has_i8_dot: flag("dot_accelerated"),
-                    arch,
-                    driver: text("driver").map(Into::into),
-                    integrated: Some(flag("integrated")),
-                    device_id: Some(u32::try_from(number("device_id")).expect("a PCI id")),
-                },
-            }
+                .find(|&a| device.arch == a);
+            let env = RunEnv {
+                has_f16_coopmat: device.matrix_units,
+                float_coopmat: true,
+                quant_coopmat: true,
+                coopmat_fresh_acc: false,
+                has_i8_dot: device.dot_accelerated,
+                arch,
+                driver: device.driver.clone(),
+                integrated: Some(device.integrated),
+                device_id: Some(device.device_id),
+            };
+            FixtureDevice { id, env, report }
         })
         .collect()
 }
 
-/// Whether the built-in tuning table (`infr-vulkan/src/tuning/table.toml`) turns `param` on for
-/// `device`. Of the rows that match it and set the parameter, one that names the device
-/// decides before one for its class, and then the one with more match keys, as in the table's own
-/// resolution. A match key this reader does not know fails the test, so a row cannot be read as
-/// wider than it is.
-fn the_table_turns_on(param: &str, device: &FixtureDevice) -> bool {
-    let text = include_str!("../../../../infr-vulkan/src/tuning/table.toml");
-    let doc: toml::Table = toml::from_str(text).expect("table.toml parses");
-    let rows = doc["row"].as_array().expect("[[row]] rows");
-    rows.iter()
-        .filter_map(|row| {
-            let value = row.get("params")?.get(param)?;
-            let keys = row["match"].as_table().expect("a match table");
-            Some((keys, value.as_bool().expect("a boolean parameter")))
-        })
-        .filter(|(keys, _)| {
-            keys.iter().all(|(key, want)| match key.as_str() {
-                "vendor" => {
-                    let id = match want.as_str().expect("a vendor name") {
-                        "intel" => 0x8086,
-                        "nvidia" => 0x10de,
-                        "amd" => 0x1002,
-                        other => panic!("vendor `{other}`: teach this test its id"),
-                    };
-                    device.vendor_id == id
-                }
-                "arch" => want.as_str() == device.env.arch,
-                "driver" => want.as_str() == device.env.driver.as_deref(),
-                "integrated" => want.as_bool() == device.env.integrated,
-                "device_id" => {
-                    let hex = want.as_str().expect("a device id").trim_start_matches("0x");
-                    u32::from_str_radix(hex, 16).ok() == device.env.device_id
-                }
-                other => panic!("match key `{other}`: teach this test how a row matches on it"),
-            })
-        })
-        .max_by_key(|(keys, _)| (keys.contains_key("device_id"), keys.len()))
-        .is_some_and(|(_, on)| on)
+/// Whether `param` is on for `device`, by a row of the built-in tuning table or by its generic
+/// default.
+fn is_on(param: &str, device: &FixtureDevice) -> bool {
+    let resolved = device
+        .report
+        .params
+        .iter()
+        .find(|p| p.key == param)
+        .expect("a parameter the table knows");
+    resolved.value == "true"
 }
 
 /// The Xe1 and MX550 entries are caused by a `gemv.kq_warp` row, or were measured on that row's
@@ -2165,13 +2128,13 @@ fn the_kq_warp_entries_apply_exactly_where_a_row_turns_it_on() {
         for device in devices.iter().filter(|d| d.env.arch == Some(arch)) {
             if defect.scope.matches(&device.env) {
                 assert!(
-                    the_table_turns_on("gemv.kq_warp", device),
+                    is_on("gemv.kq_warp", device),
                     "{} applies to {}, where gemv.kq_warp is off",
                     defect.id,
                     device.id
                 );
                 applies += 1;
-                covered.insert(device.id.as_str());
+                covered.insert(device.id);
             } else {
                 kept_out += 1;
             }
@@ -2183,7 +2146,7 @@ fn the_kq_warp_entries_apply_exactly_where_a_row_turns_it_on() {
     for device in devices.iter().filter(|d| d.env.arch.is_some()) {
         for param in ["gemv.kq_warp", "gemv.kq_fma"] {
             assert!(
-                !the_table_turns_on(param, device) || covered.contains(device.id.as_str()),
+                !is_on(param, device) || covered.contains(device.id),
                 "{param} is on for {}, which has no known-defect entry",
                 device.id
             );

@@ -133,7 +133,8 @@ mod softmax;
 
 use activations::activation_cases;
 pub(super) use bounded::{Bounded, ulp32};
-use bounded::{DIV_ULPS, ROUNDED_ULPS, RSQRT_ULPS, SPEC_SINCOS_ABS, sin_cos};
+pub use bounded::{DIV_ULPS, ROUNDED_ULPS, RSQRT_ULPS};
+use bounded::{SPEC_SINCOS_ABS, sin_cos};
 pub(super) use norms::host_exp;
 use norms::norm_cases;
 pub(super) use norms::silu;

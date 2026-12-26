@@ -4,13 +4,13 @@
 use super::*;
 
 /// A correctly rounded `+`, `-` or `*`: half an ulp of the result.
-pub(super) const ROUNDED_ULPS: f64 = 0.5;
+pub const ROUNDED_ULPS: f64 = 0.5;
 
 /// The Vulkan spec's precision of `x / y` (for `|y|` in `[2^-126, 2^126]`).
-pub(super) const DIV_ULPS: f64 = 2.5;
+pub const DIV_ULPS: f64 = 2.5;
 
 /// The Vulkan spec's precision of `inversesqrt`.
-pub(super) const RSQRT_ULPS: f64 = 2.0;
+pub const RSQRT_ULPS: f64 = 2.0;
 
 /// The Vulkan spec's precision of `sin` and `cos` on `[-π, π]`, absolute. Outside that range the
 /// spec gives none.

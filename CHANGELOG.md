@@ -20,9 +20,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Fused-QKV prefill consumers (`QkNormRope`, `Rope`, `WriteKv`) read their
   strided slices directly, and Qwen2/2.5 Q/K/V biases fold into the
   Rope/WriteKv prologues on CPU and Vulkan.
+- **The `KvQ8` tolerance row of `Ternary-Bonsai-2-2B-PQ2_0.gguf` takes a cosine
+  of 0.9999**, the `Q2_0` file's, where it asked 0.99996: the RX 9060 XT under
+  RADV measures 0.999948, inside every other bound of the row. `infr tune check`
+  judges that file by it.
 
 ### Breaking
 
+- **`infr_server` reports how a reply ended in full.** `Finish` gains
+  `StopSequence` (the index of the request's stop sequence that fired) and
+  `ContextFull`; `ChatOutcome` gains `reasoning_tokens` and `first_token` (the
+  new `FirstToken`), and implements `Default`, as `Finish` does;
+  `CompletionChoice` and `ChunkChoice` gain `context_full`, and `UsageInfo`
+  gains `completion_tokens_details`.
+- **A request whose client leaves is `result="cancelled"`** in
+  `infr_requests_total`, logs one `request cancelled` line and is counted as
+  `cancelled` in the periodic stats line. A hung-up stream was `ok` or `error`,
+  an `ok` one with its tokens, and a hung-up non-streaming request or a queued
+  one was not counted at all. A cancelled request adds nothing to the token
+  counters or the latency histograms.
 - **A `tokenizer.json` beside a GGUF is refused** when its decoder cannot be
   streamed as it reads. A `ByteLevel` decoder may only be followed by `Fuse`;
   `ByteFallback` may only follow a `Replace` of `▁` by a space, and may only be
@@ -99,6 +115,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`measure_metal_tolerance` measures Metal's logits against the CPU
   reference** on a Mac, with an f16 and a `q8_0` KV cache
   (`docs/testing/gpu-tolerance.md`). It holds Metal to no bound.
+- **A reply cut by a full context says so.** Its choice carries
+  `"context_full": true` beside `finish_reason: "length"`, on
+  `/v1/chat/completions` and `/v1/completions`, whole and streamed.
+- **`usage.completion_tokens_details.reasoning_tokens`** on
+  `/v1/chat/completions` counts the reply's tokens inside its reasoning; it is
+  left off a reply without reasoning. `infr_chat::ChatStream::reasoning_tokens`,
+  `infr_llama::sampling::RequestCtx::{with_reply_tokens, token_generated,
+  take_reply_tokens, first_token}` and `infr_server::StopMatcher::matched` are
+  what it and the other facts of a reply's end are read with.
 - **Mistral Small 4 (`mistral4`) support:** the arch string joins the
   `deepseek2` family (MLA, YaRN, group-limited MoE and shared expert). As in
   llama.cpp it takes the generic YaRN factor rule and reads
@@ -165,8 +190,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Rope → QkNorm → WriteKv` chain into one kernel; fused writes stay
   bit-identical to the unfused paths.
 - **Faster decode attention on discrete Intel Arc Xe1 (DG2) cards under Mesa
-  ANV**: Qwen3-0.6B, Qwen3-1.7B and Qwen3-8B decode up to 1.35 times faster,
-  with output unchanged bit for bit.
+  ANV** (`attn_decode.short_pipeline`, `hd128` there by default): on an Arc
+  A750, the only discrete card timed, Qwen3-0.6B, Qwen3-1.7B and Qwen3-8B Q4_K_M
+  decode 1.06 to 1.35 times faster (`tg64`, depths 0 to 32k; 8B to 16k), with
+  output unchanged bit for bit. It applies at head size 128 with two query heads
+  a workgroup.
 - **Vulkan EXL3 multi-row GEMV (`exl3_mmv_mrow_w{1,2,4}` for `m = 2..=8`)**:
   added `-DMROW` to `exl3_mmv.comp` so small multi-row EXL3 projections
   (`2..=8` rows) decode each trellis tile once per `(kt, strip)` and multiply
@@ -280,7 +308,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `native_mmv_mrow`, `native_gemv_mrow` and `exl3_mmv_mrow` gain row-indexed
   `-DUSE_RES` epilogues (`m = 1..=16`); dense `mmq` and `fma` prefill GEMMs gain
   residual epilogues, and `LinearAddCfg::allow_prefill` is enabled for Vulkan,
-  with routes lacking a residual build keeping the same pair unfused.
+  with routes lacking a residual build keeping the same pair unfused. A one-row
+  EXL3 projection folded by `exl3_mmv.fuse_had` takes its trailing residual add
+  too.
 - **Discrete AMD RDNA3 under Mesa RADV lowers the flash-attention entry floors
   to `attn_flash.min_rows = 4` and `attn_flash.min_head_rows = 16`** (new row
   `radv-rdna3-flash-few-rows`): `pp4` at 16k / 32k depth rises +40.0% / +54.5%
@@ -378,6 +408,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **The time to first token ends at the first generated token** on every
+  generation route, in place of the first piece of reply: a reply of tool calls
+  only reported about its whole duration, since its calls arrive as generation
+  ends, and its completion line now reports its decode speed. Diffusion models,
+  which generate a block at a time, log no decode speed.
+- **No `request deadline hit` for a finished reply.** A streamed chat reply with
+  a tool call could still be "aborted" and warned about by a deadline that
+  passed just after it finished.
+- **A generation that fails on a request field logs the field's name**, as a
+  refusal before generation does.
+- **DeepSeek latent attention no longer loses accuracy at depth on AMD's Windows
+  driver 26.12.1 (Vulkan, `mla.sg_enabled`)**: on an RX 9060 XT it added the
+  keys' weights up in another order, which made the kernel's rounding error about
+  five times as large at 4,096 keys. The `mla_sg*` kernels now fix the order.
 - **DeepSeek rope keys read as llama.cpp reads them.** On `deepseek2`,
   `deepseek32` and `deepseek4`, a `rope.scaling.original_context_length` of 0
   falls back to the trained context. On `deepseek2` and `deepseek32`, a rope
@@ -386,31 +430,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`deepseek2` files with a fused `ffn_gate_up_exps` expert bank load.** The
   bank was looked for only as the split gate and up pair, so a file in the form
   llama.cpp's Mistral Small 4 converter writes failed.
-- **Prefill chunk on Vulkan devices without the 16x16x16 f16 cooperative
-  matrix**: the activation reserve no longer charges them the non-flash
-  attention score tile, which they never allocate, so long-context models keep a
-  taller prefill chunk. Where a model carried the tile, it still does with
-  `kernels.vulkan.nc_fa` off, a KV cache format other than f16, a model with a
-  lightning indexer, or a DiffusionGemma canvas pass (whose canvas mask always
-  takes split-K over the canvas rows). Uniform-head-128 no-SWA models never
-  carried it on any backend. Below the 256-row rung, a short turn's split-K
-  partials are priced using a 63-row, 33-chunk bound, which can exceed the
-  tile-shaped term where that route needs it. The adaptive grid's 1024-key chunk
-  ceiling and the rows-batched grid's fixed 256-key chunks both pass 33 chunks
-  at deeper spans (about 34k and 8k keys), so that bound is a reserve floor.
-- **EXL3 decode outside the replay no longer writes garbage with
-  `exl3_mmv.fuse_had` on (Vulkan)**: the residual add after a projection was
-  absorbed into the projection and run again by the fused `Add + RmsNorm`, which
-  read a tensor nobody had written. The add now stays with the norm. Decode
-  leaves the replay with `kernels.vulkan.replay = false`, or with a KV cache
-  format other than f16 or q8_0 on both sides. `exl3_mmv.fuse_had` is on by
-  default only on discrete RDNA3 under RADV.
-- **A fused EXL3 decode projection no longer shares its scratch with the input it
-  reads (Vulkan, `exl3_mmv.fuse_had`)**: the activation arena could place the
-  projection's partial planes on the rotated-in activation the same dispatch was
-  still reading. The planes are now booked for all the ops the fold absorbs, and
-  a single plane (`exl3_mmv.split_k = 1`) has scratch of its own. The same
-  decode path as above could reach it.
+- **Longer prefill chunks on Vulkan devices without the 16x16x16 f16
+  cooperative matrix**: with the default f16 KV cache and `nc_fa` on, the
+  activation reserve no longer charges models for an attention score tile these
+  devices never allocate, so long-context models that were charged it keep a
+  taller prefill chunk.
+- **Saving Metal pipeline caches from several backends at once (`infr-metal`)**:
+  a program that embeds `infr-metal` and saves the pipeline caches of several
+  Metal backends at the same time could crash or fail with "cannot pack". The
+  saves now take turns.
 - **Float Q4_K decode GEMV on 8-lane subgroups**: the default single-row kernel
   (`native_q4k_rm2_reg`, with its residual build) had shared slots for subgroups
   of 16 lanes or more only, and would have written past them on a driver that
@@ -477,8 +505,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A request refused for a bad field is now in the log and in the request and
   error counts. A field fault found while preparing a request logs the field as
   `param` in place of the error's text, which can quote the request.
-- The time to first token is counted from the first piece of reply of any kind,
-  and a reply with no text no longer logs a decode speed.
 
 ## [0.10.0] - 2026-12-24
 

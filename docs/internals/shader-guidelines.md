@@ -95,9 +95,19 @@ found on Metal and Intel; check it for a kernel on any backend.
   elementwise divisions — those intentionally use native `/` per
   [`docs/internals/math.md`](math.md).
 - Use `roundEven` for quantization rounding to match CPU tie-to-even behavior.
-- Mark accumulators `precise` and use explicit `fma` where decode and verify
-  twins must agree bit for bit, so the driver cannot contract multiply-adds
-  differently between builds.
+- Existing decode and verify twins mark their accumulators `precise` and use an
+  explicit `fma`. That they agree bit for bit is measured, not guaranteed: see
+  the next bullet.
+- glslang puts no `NoContraction` on an explicit `fma`, under `precise` either.
+  Compiling `precise float x = fma(a, b, c);` beside
+  `precise float y = a * b + c;` with shaderc v2026.4 (glslang
+  11.1.0-1566-ge1b562a8), at `-O` and `-O0`, `spirv-dis` shows
+  `OpDecorate … NoContraction` on the `OpFMul` and the `OpFAdd`, and none on the
+  `OpExtInst … Fma`. So where the order of a sum must hold, spell its
+  multiply-add `a * b + c`.
+  [`mla-sg-batch-order`](../backlog/mla-sg-batch-order.md) lists the kernels
+  that use `precise` with `fma`. What Mesa does with an `fma`, and how far
+  `precise` reaches, are in [`math.md`](math.md).
 - Use bit-level `f16_round` / `f16_ceil` where exact half-float rounding is
   required.
 - Keep global `const` initializers to plain literals: never use

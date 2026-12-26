@@ -688,7 +688,9 @@ fn seam_vulkan_matches_cpu_cfg(
     f: impl FnOnce(&mut infr_llama::EngineConfig),
 ) {
     let model = model_cfg(path, f);
-    let rendered = model.render_chat(prompt).expect("render chat");
+    let rendered = model
+        .render_chat_at(prompt, Some(fixed_chat_time()))
+        .expect("render chat");
     let mut cpu_txt = String::new();
     model
         .generate_cpu_reference(&rendered, n, None, |p| cpu_txt.push_str(p))
@@ -715,6 +717,14 @@ fn llama32_1b() -> Option<PathBuf> {
         "unsloth/Llama-3.2-1B-Instruct-GGUF",
         "Llama-3.2-1B-Instruct-Q8_0.gguf",
     )
+}
+
+/// A fixed instant (2026-11-19 12:00:00 UTC; the same instant as `PROMPT_TIME` in
+/// `cpu_act_quant.rs`, another test crate) for `render_chat_at`, so chat templates that stamp
+/// `strftime_now`'s date into their system block (Llama-3.x's `Today Date:` line) render the same
+/// prompt every day.
+fn fixed_chat_time() -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_795_089_600)
 }
 
 fn smollm3_3b() -> Option<PathBuf> {

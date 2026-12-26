@@ -389,7 +389,7 @@ pub fn native_rm_streamed_build_spv(
 /// `gemv_variants_all_have_a_build` holds the two together.
 pub const GEMV_RM_V2_VARIANTS: &[&str] = &["reg", "sg", "dbuf", "wg128"];
 
-/// SPIR-V + kernel name for an experimental RM kernel variant (env-gated, default OFF) — the ONLY
+/// SPIR-V + kernel name for a `gemv.variant` RM kernel build (`reg` is the default) — the ONLY
 /// weight build for this family (the bound-SSBO resident build died with the eager
 /// `Recorder::linear_native_rm_v2` caller, its sole consumer). Returns (kernel_name, spv) for the
 /// given variant + dtype + res combination. `res`: `linear_add_native`'s default route (the "reg"

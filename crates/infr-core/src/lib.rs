@@ -48,7 +48,7 @@ pub use backend::{
     initial_submit_dispatch_cap, integrated_ubatch_rows, run_segmented, segment_cut,
     submit_cap_from_measurement,
 };
-pub use error::{Error, Result};
+pub use error::{Error, RequestCancelled, Result};
 pub use graph::{Activation, AttnMask, Graph, Op, TensorDecl, TensorKind};
 pub use loader::{MetaValue, Metadata, TensorInfo, WeightSource};
 pub use pager::{BlockId, NOT_RESIDENT, Pager, PagerStats, Resolution};

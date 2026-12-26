@@ -6,7 +6,7 @@
 
 use serde_json::Value;
 
-use super::{Delta, ObjectScan};
+use super::{Delta, ObjectScan, Ranges};
 use crate::markers::Marker;
 use crate::{ToolCall, ToolSchemas};
 
@@ -78,11 +78,19 @@ pub(super) struct MarkedStream {
     id_len: usize,
     /// Token log probabilities waiting for the content delta that carries their text.
     logprobs: Vec<crate::TokenLogprob>,
+    /// Bytes of the reply read so far, what came before this reader included.
+    pub(super) at: usize,
+    /// Whether the reply, once over, ended inside its reasoning.
+    pub(super) ends_reasoning: bool,
+    /// The bytes of the reply that went out as reasoning.
+    pub(super) reasoned: Ranges,
 }
 
 impl MarkedStream {
-    pub(super) fn new(tools: Option<ToolSchemas>) -> Self {
+    /// A reader of the reply from its byte `at` on.
+    pub(super) fn new(tools: Option<ToolSchemas>, at: usize) -> Self {
         Self {
+            at,
             tools,
             bounded: true,
             ..Self::default()
@@ -104,15 +112,23 @@ impl MarkedStream {
             let Some(marker) = Marker::from_char(c) else {
                 continue;
             };
-            self.text(&piece[from..at], on_delta);
+            self.segment(&piece[from..at], on_delta);
             self.marker(marker, on_delta);
+            self.at += c.len_utf8();
             from = at + c.len_utf8();
         }
-        self.text(&piece[from..], on_delta);
+        self.segment(&piece[from..], on_delta);
+    }
+
+    /// A stretch holding no marker, counted into the reply's bytes.
+    fn segment(&mut self, text: &str, on_delta: &mut dyn FnMut(Delta)) {
+        self.text(text, on_delta);
+        self.at += text.len();
     }
 
     /// The reply is over: a call that never completed is content.
     pub(super) fn finish(&mut self, on_delta: &mut dyn FnMut(Delta)) {
+        self.ends_reasoning = matches!(self.state, State::Reasoning);
         self.abandon(on_delta);
         self.state = State::Content;
         self.held.clear();
@@ -201,6 +217,7 @@ impl MarkedStream {
                 }
                 State::Reasoning => {
                     self.logprobs.clear();
+                    self.reasoned.push(self.at, self.at + text.len());
                     on_delta(Delta::Reasoning(text.to_owned()));
                     return;
                 }
@@ -299,7 +316,7 @@ fn name_like(name: &str) -> bool {
 
 /// The content and calls of a whole marked reply that a grammar held to the declared `tools`.
 pub fn parse_marked(text: &str, tools: &ToolSchemas) -> (String, Vec<ToolCall>) {
-    let mut stream = MarkedStream::new(Some(tools.clone()));
+    let mut stream = MarkedStream::new(Some(tools.clone()), 0);
     stream.bounded = false;
     let (mut content, mut calls) = (String::new(), Vec::new());
     let mut on_delta = |delta| match delta {

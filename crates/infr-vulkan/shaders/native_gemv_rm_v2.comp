@@ -5,8 +5,8 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #endif
 #include "wave64.glsl"
-// Experimental decode GEMV variants for RM kernel tuning (env-gated, default OFF).
-// Variants selected via compile flags:
+// Decode GEMV variants of the RM kernel, picked by the `gemv.variant` tuning parameter: `reg` is
+// its default, the others are opt-in, and `none` takes the plain RM path. Compile flags:
 //   VARIANT_SG    — subgroup shuffle reduce (replaces shared-mem tree + 2 barriers per row)
 //   VARIANT_DBUF  — double-buffered dequant: pre-load next dqblk while computing current dot
 //   VARIANT_WG128 — 128-thread workgroup (2x memory requests in flight)

@@ -177,6 +177,7 @@ impl ChatGenerator for EchoGen {
             prompt_tokens: 3,
             completion_tokens: 2,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 }
@@ -231,6 +232,7 @@ impl ChatGenerator for LogprobGen {
             prompt_tokens: 1,
             completion_tokens: 1,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 }
@@ -597,12 +599,18 @@ pub fn deadline_entry(generator: Arc<dyn ChatGenerator>) -> ModelEntry {
     AppState::new(generator, "m", 1, Arc::new(Config::default())).route("m")
 }
 
+/// The count of a request a test builds itself.
+pub fn test_count(id: u64, stats: Arc<ServeStats>) -> Arc<RequestCount> {
+    RequestCount::new(id, "/v1/chat/completions", "m".into(), stats)
+}
+
 /// The per-request context the two generation paths take, with a fresh (undrained) stats sink —
 /// the handler builds this from the request; a test that calls `streaming`/`non_streaming`
 /// directly has to build its own.
 pub fn test_ctx(deadline: Option<Duration>, stream: bool) -> ReqCtx {
+    let id = next_req_id();
     ReqCtx {
-        id: next_req_id(),
+        id,
         cid: "cid".into(),
         model_id: "m".into(),
         created: 0,
@@ -610,7 +618,7 @@ pub fn test_ctx(deadline: Option<Duration>, stream: bool) -> ReqCtx {
         keep_alive: None,
         stream,
         include_usage: false,
-        stats: Arc::default(),
+        count: test_count(id, Arc::default()),
     }
 }
 
@@ -711,6 +719,7 @@ impl ChatGenerator for VocabCountingGen {
             prompt_tokens: 1,
             completion_tokens: 1,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 }
@@ -751,6 +760,7 @@ impl ChatGenerator for TenantRecorder {
             prompt_tokens: 1,
             completion_tokens: 1,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 
@@ -768,6 +778,7 @@ impl ChatGenerator for TenantRecorder {
             prompt_tokens: 1,
             completion_tokens: 1,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 }
@@ -1022,6 +1033,7 @@ impl ChatGenerator for FormatProbe {
             prompt_tokens: 1,
             completion_tokens: 1,
             cached_tokens: 0,
+            ..Default::default()
         })
     }
 }
@@ -1058,6 +1070,14 @@ async fn the_body_limit_is_configurable() {
 /// logs from a blocking thread; a test tells its own lines apart by what it put in them.
 static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// Lines holding one of these texts keep whoever logs them for that long.
+static STALLS: std::sync::Mutex<Vec<(&str, Duration)>> = std::sync::Mutex::new(Vec::new());
+
+/// From now on, keep the thread that logs a line holding `text` for `time`.
+pub fn stall_logging(text: &'static str, time: Duration) {
+    STALLS.lock().unwrap().push((text, time));
+}
+
 struct Capture;
 
 impl tracing::Subscriber for Capture {
@@ -1081,7 +1101,15 @@ impl tracing::Subscriber for Capture {
         }
         let mut line = Line(String::new());
         event.record(&mut line);
+        let stall = STALLS
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|&(text, time)| line.0.contains(text).then_some(time));
         LOGGED.lock().unwrap().push(line.0);
+        if let Some(time) = stall {
+            std::thread::sleep(time);
+        }
     }
 }
 

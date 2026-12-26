@@ -5,10 +5,13 @@
 Read this first when picking up the project. Replace it, do not append to it,
 whenever the queue changes.
 
-**Open batch** (since `17e7cf1b0`): the GPU test faults, `mistral4`, the fusion
-memory fixes, Mistral chat, the server's golden replies, the plan names and the
-tests' card choice. Last commit with a green CPU gate: `fc03887eb`. The GPU half
-of the full gate (kernel tests on every card, tolerance) is owed at its end.
+**Open batch** (since `17e7cf1b0`): landed are the GPU test faults, `mistral4`,
+the fusion memory fixes, Mistral chat, the first four slices of plan 59 and
+Xe1's short decode pipeline; still open are the precision log's marks, the
+server's request admission and defaults, the last exact-match quant tests, the
+plan names and the tests' card choice. It ends with v0.11.0. Last commit with a
+green CPU gate: `fc03887eb`. The GPU half of the full gate (kernel tests on
+every card, tolerance) is owed at its end.
 
 **Priority (owner, 2026-12-26).** Accuracy defects first, then the model
 families, in the order of "Post-perf model priority order" in
@@ -20,8 +23,12 @@ free machine takes its highest item.
      plan 23's S9 switch of the MX550 and the RX 7900 XTX);
    - [`qwen3-deep-int8-kl-mean`](qwen3-deep-int8-kl-mean.md),
      [`qwen3-ub32-prefill-rdna3`](qwen3-ub32-prefill-rdna3.md);
-   - [`mla-sg-batch-order`](mla-sg-batch-order.md) and
-     [`attn-decode-identity-amd`](attn-decode-identity-amd.md) (one slice);
+   - [`mla-sg-batch-order`](mla-sg-batch-order.md) (RADV checks and timing of
+     the `mla_sg` fix, then the other kernels) and
+     [`attn-decode-identity-amd`](attn-decode-identity-amd.md) (timing; the
+     bit-identity tests retire under the owner's rule in
+     [`AGENTS.md`](../../AGENTS.md) once the cases cover them, and
+     infr-windows-9060xt is adding the missing cases on a branch);
    - [`amdwin-deep-float-decode`](amdwin-deep-float-decode.md),
      [`deltanet-chunked-split-tolerance`](deltanet-chunked-split-tolerance.md),
      [`default-kernel-accuracy-audit`](default-kernel-accuracy-audit.md);
@@ -29,7 +36,8 @@ free machine takes its highest item.
      [`flash-fold-fresh-acc-spread`](flash-fold-fresh-acc-spread.md);
    - unblocking these: plan 23's S9 (`intel/tolerance-stack`, not on `main`),
      then plan 41's S1 verification and S2a.
-2. **Models.** After `mistral4` (plan 52 S1), the GPU fix for large activations
+2. **Models.** After v0.11.0 (it moves output bits, so every tolerance row
+   reruns), the GPU fix for large activations
    ([`gpu-large-activation-overflow`](gpu-large-activation-overflow.md)), then
    plan 52's S2 and the rest of the plan README's order.
 3. **Speed gaps** (worst cells are in each `docs/perf/devices/` page's lagging
@@ -42,7 +50,19 @@ free machine takes its highest item.
    ([`moe-gap-rx7900xtx`](moe-gap-rx7900xtx.md)); the RDNA4 short turns
    ([`rdna4-flash-few-rows-row`](rdna4-flash-few-rows-row.md)); plan 10 from S6
    on and what its S4 still owes; plan 16's S1, the rest of its S3, and S4 to
-   S6.
+   S6. Gaps found on one backend and still open on others, in order:
+   1. 2 to 7 rows at 16k and 32k on the RX 9060 XT
+      ([`short-turns-at-depth`](short-turns-at-depth.md));
+   2. F32 weights on the FMA tile, then the float crossovers above 16 rows, on
+      the RX 7900 XTX and RX 9060 XT
+      ([`vulkan-float-prefill-gaps`](vulkan-float-prefill-gaps.md));
+   3. the `live` mask in the other MoE expert GEMMs
+      ([`vulkan-moe-dead-rows`](vulkan-moe-dead-rows.md));
+   4. codebook prefill on the Xe1, MX550 and Raphael
+      ([`vulkan-codebook-prefill-tiles`](vulkan-codebook-prefill-tiles.md));
+   5. register spills on Xe1
+      ([`xe-anv-register-spills`](xe-anv-register-spills.md));
+   6. a wide `lm_head` at 2 to 4 rows (`vulkan-float-prefill-gaps`).
 
 **After the v0.11.0 work:** [`q2-warp-prefill-gemm`](q2-warp-prefill-gemm.md).
 
@@ -72,12 +92,12 @@ free machine takes its highest item.
   S9); [`experimental-int8-kq-warp`](experimental-int8-kq-warp.md);
   [`xe1-verify-subgroup-width`](xe1-verify-subgroup-width.md);
   [`int8-tests-other-cards`](int8-tests-other-cards.md).
-- **infr-windows-9060xt** (offline since 2026-12-26, no return date):
-  [`amdwin-gates-owed`](amdwin-gates-owed.md) and
+- **infr-windows-9060xt:** [`amdwin-gates-owed`](amdwin-gates-owed.md) and
   [`amdwin-big-moe-gates`](amdwin-big-moe-gates.md);
   [`amdwin-int8-decode-drift`](amdwin-int8-decode-drift.md);
-  [`amdwin-rx9060xt-tuning-recheck`](amdwin-rx9060xt-tuning-recheck.md);
-  `mla-sg-batch-order` with `attn-decode-identity-amd`;
+  [`amdwin-rx9060xt-tuning-recheck`](amdwin-rx9060xt-tuning-recheck.md); the
+  timing left in `mla-sg-batch-order` and `attn-decode-identity-amd`; the
+  missing `attn_decode` cases ([plan 60](../plan/60-retire-exact-tests.md));
   `amdwin-deep-float-decode`; [`bonsai-gpu-speed`](bonsai-gpu-speed.md)
   (re-measure PTQ1_0 and Q1_0 against the fork, record the gaps on its device
   page, then warp builds);

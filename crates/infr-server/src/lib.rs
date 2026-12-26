@@ -49,9 +49,11 @@ use axum::{
     routing::{get, post},
 };
 use infr_chat::{ChatMessage, Delta, ToolCall};
+use infr_core::RequestCancelled;
 use infr_core::config::{Config, TEMPERATURE_RANGE, TOP_P_RANGE};
 use serde::{Deserialize, Serialize};
 
+mod admit;
 mod auth;
 mod chat;
 mod completions;
@@ -77,14 +79,16 @@ pub use infr_chat::ToolChoice;
 pub use logprobs::{ChatLogprobs, ChatTokenLogprob, ChatTokenLogprobAlt, LogprobStops, TokenText};
 pub use oai::{
     AssistantMessage, ChatCompletionChunk, ChatCompletionResponse, ChatMessageDto, ChunkChoice,
-    CompletionChoice, DeltaPayload, ModelCard, ModelsResponse, OAIFunction, OAIToolCall,
-    PromptTokensDetails, UsageInfo, flatten_content,
+    CompletionChoice, CompletionTokensDetails, DeltaPayload, ModelCard, ModelsResponse,
+    OAIFunction, OAIToolCall, PromptTokensDetails, UsageInfo, flatten_content,
 };
 pub use request::{
     ChatRequest, GenParams, LogitBiasArg, ParamError, ResponseFormat, StreamOptions,
 };
 pub use status::{DeviceMemory, GeneratorStatus};
 pub use stop::StopMatcher;
+
+use admit::{Admitted, Asked, Counted, Endpoint, Prompt, admit};
 
 #[cfg(test)]
 use auth::matching_key;
@@ -93,10 +97,11 @@ use auth::{
 };
 use chat::chat_completions_handler;
 use error::{openai_event, openai_response, openai_status};
-use failure::{Failure, FailureKind};
+use failure::{Failure, FailureKind, Logged};
 use generator::generate;
 pub use generator::{
-    ChatGenerator, ChatOutcome, ContextLengthExceeded, Finish, PreparedRequest, RequestedReply,
+    ChatGenerator, ChatOutcome, ContextLengthExceeded, Finish, FirstToken, PreparedRequest,
+    RequestedReply,
 };
 #[cfg(test)]
 use limits::{DEFAULT_MAX_REPLY_TOKENS, MAX_SSE_KEEPALIVE};
@@ -107,7 +112,7 @@ use request::{
     MAX_TOP_LOGPROBS, check_against_model, minus_one_is_unset, null_is_default, parse_tool_choice,
     validate_tool_choice, validate_tools, whole_number, whole_or_absent,
 };
-use runner::{ReqCtx, RequestDeadline, prepare_bounded, run_streamed, run_unary};
+use runner::{ReqCtx, RequestCount, RequestDeadline, prepare_bounded, run_streamed, run_unary};
 pub use state::AppState;
 use state::ModelEntry;
 use stats::{

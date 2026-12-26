@@ -109,6 +109,7 @@ mod reference;
 mod runner;
 mod sg_gemv;
 
+pub use elementwise::{DIV_ULPS, ROUNDED_ULPS, RSQRT_ULPS};
 use float_linear::{
     Case, FRESH_ACC, FRESH_ACC_KEY, KQ_FMA, NO_KQ_FMA, cases, expected_stem, family_of,
     fresh_acc_twin, judge, run_family, score_run,
@@ -117,7 +118,8 @@ pub use floor::CoopmatUnit;
 use floor::{FRESH_ACC_BK, FRESH_ACC_SUFFIX, host_floor, host_floor_n, order_of};
 use kq_fma::{KqFmaCase, kq_fma_cases, kq_fma_inputs, score_kq_fma_run};
 use operands::{Inputs, Lcg, W_DECADES, X_DECADES, inputs, pack_weight};
-use reference::{operand_roundings, reference, reference_n, slack, store_ulp};
+pub use reference::store_ulp;
+use reference::{operand_roundings, reference, reference_n, slack};
 use runner::{LinearRun, Run, check_dispatch, linear_run_config, run, run_linear, run_linear_with};
 
 /// Output columns of every case: a multiple of 64 and 128, so the GEMM tiers take it.

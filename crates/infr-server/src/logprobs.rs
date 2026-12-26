@@ -119,6 +119,11 @@ impl LogprobStops {
         self.stops.hit()
     }
 
+    /// The stop sequence that fired ([`StopMatcher::matched`]).
+    pub fn matched(&self) -> Option<&str> {
+        self.stops.matched()
+    }
+
     /// Feed one decoded piece and the entries of the tokens that produced it. Returns the text now
     /// safe to send, split where it changes group so a caller can keep a delta from splitting a
     /// token. A group with entries is handed out whole, so its text waits while the matcher holds

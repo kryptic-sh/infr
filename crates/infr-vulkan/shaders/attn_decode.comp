@@ -18,9 +18,10 @@
 // below is COPIED from `attn_partial.comp`'s matching `hd4` arm with the runtime `hd4` folded to a
 // literal and the canvas/Q8/mainline/small-m arms deleted. In particular the reduction stays a PLAIN
 // `subgroupAdd` (`OpGroupNonUniformFAdd ... Reduce`), never a clustered one: the clustered form
-// makes ACO build a different reduction tree, and the point of this slice is that the output is
-// BIT-IDENTICAL to the `attn_partial` build it replaces, so no golden moves and no accuracy question
-// arises. `tests/attn_decode_parity.rs` asserts that on raw bits, and kernels/kernels_tests.rs's
+// makes ACO build a different reduction tree, and the aim of this slice is an output equal bit for
+// bit to the `attn_partial` build it replaces. Nothing here pins that; it is measured per driver by
+// `tests/attn_decode_parity.rs`. The `attn_decode` cases of the per-kernel precision harness hold
+// every build to the reference. kernels/kernels_tests.rs's
 // `attn_decode_reduction_is_not_clustered` reads the Operation word out of the compiled SPIR-V.
 // (Measured caveat: on RADV/RDNA3 a FULL-WIDTH cluster happens to lower to the same tree, so the
 // clustered spelling did not actually move a bit here — but that is a driver accident, not a
@@ -41,15 +42,20 @@
 //                       instead of being loaded again by each head's own workgroup. Every head
 //                       keeps the one-head build's arithmetic statement for statement (its own
 //                       `subgroupAdd` per key, the same thread→key maps, the same reduction
-//                       trees), only interleaved, so the output is bit-identical to GQA_G = 1.
+//                       trees), only interleaved. That makes a bit-identical output to GQA_G = 1
+//                       likely, not certain: nothing pins it either.
 //                       The grid shrinks to nh/GQA_G workgroups per chunk; the host narrows
 //                       GQA_G to a divisor of nh/nkv (`kernels::attn_gqa_heads`).
 //   * `-DQK_SHORT`      (GQA_G = 2, or hd=256; `attn_decode.short_pipeline`) the QK loop holds half
 //                       the keys at a time, for a device whose threads have too few registers for
-//                       the full pipeline: 32 lanes of the default loop need more than the 128
-//                       registers Mesa's ANV gives an Intel Xe1 thread, and spill inside it. Every
-//                       key's score is the same statement over the same operands, and at hd=256 the
-//                       same keys are left to the tail loop, so the output is bit-identical.
+//                       the full pipeline. Of the shapes with a short build, only hd=128 with
+//                       GQA_G = 2 was shown to spill inside the Q·K loop: at the 32 lanes these
+//                       kernels pin, Mesa's ANV gives an Intel Xe1 thread 128 registers
+//                       (docs/kernel-tuning.md). Every key's score is the same statement over the
+//                       same operands, and at hd=256 the same keys are left to the tail loop. That
+//                       aims at the full loop's output bit for bit. Nothing pins it; it is measured
+//                       per driver by `attn_decode_short_pipeline_is_bit_identical` in
+//                       `tests/attn_decode_parity.rs`.
 //
 // SPECIALIZED HARD in every build (the host gate in `Recorder::attn_kv_split_impl` /
 // `attn_kv_split_dynac_impl` falls back to `attn_partial` for anything else):
@@ -244,8 +250,8 @@ void main() {
     // independent loads before the dependent subgroupAdds → 4 loads in flight per wave.
     uint kb = pc.nkv * 32u;
 #ifdef QK_SHORT
-    // Two keys at a time. The tail below computes a key exactly as this loop does, so which of the
-    // two takes a leftover key does not matter here (at hd=256 it does).
+    // Two keys at a time. The tail below spells a key's score as this loop does, so which of the
+    // two takes a leftover key is not expected to matter here (at hd=256 it does).
     for (; j + nsg < j1; j += 2u * nsg) {
         vec4 a0 = attn_kread4(RROW(j) * kb + kvh * 32u + lane);
         vec4 a1 = attn_kread4(RROW(j + nsg) * kb + kvh * 32u + lane);
@@ -366,9 +372,9 @@ void main() {
         // must stay a runtime value, because it is what stops ACO from fusing `part + dot(..)`
         // across the two (four) terms into one FMA chain. Dropping it costs 1 ULP on the chunk
         // scores, which the combine's `exp(m_c - M)` weight then amplifies into a visibly
-        // non-bit-identical output (measured on `hd256 swa513 kv1500 ring1024 single-key chunk`:
-        // 136/2048 outputs off by one bit). Bit-identity is the whole safety argument for this
-        // family, so the redundant compare is load-bearing.
+        // non-bit-identical output (measured with ACO on `hd256 swa513 kv1500 ring1024 single-key
+        // chunk`: 136/2048 outputs off by one bit). The redundant compare keeps the two shaders
+        // equal where that was measured; it pins nothing on another compiler.
         uint kbase4 = (RROW(j) * pc.nkv + kvh) * uint(DHD4);
         float part = 0.0;
         for (uint i = 0u; i < uint(DHD4 / 32); i++) {

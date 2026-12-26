@@ -453,7 +453,7 @@ fn reasoning_spans_skip_think_inside_tool_blocks() {
             .into_iter()
             .map(|s| match s {
                 Span::Text(_, t) => (false, t.to_owned()),
-                Span::Reasoning(r) => (true, r.to_owned()),
+                Span::Reasoning(_, r) => (true, r.to_owned()),
             })
             .collect()
     }
@@ -548,7 +548,7 @@ fn span_openers(reply: &str, thinking: bool) -> Vec<usize> {
     let mut out = Vec::new();
     let mut spans = reasoning_spans(reply, thinking).into_iter().peekable();
     while let Some(span) = spans.next() {
-        if let (Span::Text(at, t), Some(Span::Reasoning(_))) = (span, spans.peek()) {
+        if let (Span::Text(at, t), Some(Span::Reasoning(_, _))) = (span, spans.peek()) {
             out.push(at + t.len());
         }
     }
@@ -657,7 +657,7 @@ fn chat_stream_agrees_with_reasoning_spans_on_generated_replies() {
             let want: String = reasoning_spans(reply, false)
                 .into_iter()
                 .filter_map(|s| match s {
-                    Span::Reasoning(r) => Some(r),
+                    Span::Reasoning(_, r) => Some(r),
                     Span::Text(..) => None,
                 })
                 .collect();
@@ -674,7 +674,7 @@ fn chat_stream_agrees_with_reasoning_spans_on_generated_replies() {
             let want: String = reasoning_spans(reply, true)
                 .into_iter()
                 .filter_map(|s| match s {
-                    Span::Reasoning(r) => Some(r),
+                    Span::Reasoning(_, r) => Some(r),
                     Span::Text(..) => None,
                 })
                 .collect();
@@ -1452,4 +1452,112 @@ fn leading_brace_non_call_survives_as_content() {
     );
     assert!(t.is_empty(), "non-call misparsed: {t:?}");
     assert!(c.contains("not json here"), "content dropped: {c:?}");
+}
+
+/// The reasoning's tokens of a reply streamed one token a piece, with `skip` bytes opened by the
+/// prompt ahead of them.
+fn counted(tokens: &[&str], format: crate::OutputFormat, skip: bool) -> usize {
+    counted_past(tokens, 0, format, skip, true)
+}
+
+/// [`counted`] of a reply with `cut` more tokens whose text was never pushed.
+fn counted_past(
+    tokens: &[&str],
+    cut: usize,
+    format: crate::OutputFormat,
+    skip: bool,
+    tools: bool,
+) -> usize {
+    let mut stream = ChatStream::new(test_tools(tools), true, format);
+    let mut on_delta = |_| {};
+    let opened = if skip { "<think>" } else { "" };
+    stream.push(opened, &mut on_delta);
+    let mut end = 0;
+    let mut ends: Vec<usize> = tokens
+        .iter()
+        .map(|t| {
+            stream.push(t, &mut on_delta);
+            end += t.len();
+            end
+        })
+        .collect();
+    stream.finish(&mut on_delta);
+    ends.extend((1..=cut).map(|i| end + i));
+    stream.reasoning_tokens(opened.len(), &ends)
+}
+
+#[test]
+fn reasoning_tokens_are_counted_in_every_format() {
+    let tagged = crate::OutputFormat::Tagged;
+    let mistral = crate::OutputFormat::Mistral { call_id: false };
+    type Case = (&'static str, &'static [&'static str], usize);
+    let cases: [Case; 9] = [
+        (
+            "think",
+            &["<think>", "\n", "plan", "</think>", "\n", "yes"],
+            2,
+        ),
+        ("cut off", &["<think>", "a", " b"], 2),
+        (
+            "after content",
+            &["hi ", "<think>", "a", "</think>", "b"],
+            1,
+        ),
+        (
+            "channel",
+            &["<|channel>thought", "a", "b", "<channel|>", "x"],
+            2,
+        ),
+        ("channel cut off", &["<|channel>thought", "a", "b"], 2),
+        (
+            "in a held stretch",
+            &["<tool_call>", "<think>", "r", "</think>", "x"],
+            1,
+        ),
+        // A token that wrote no text, and one that ends the reasoning and starts the closer.
+        ("no text", &["<think>", "a", "", "b</think>", "c"], 3),
+        ("no text at the end", &["<think>", "a", ""], 2),
+        ("none", &["a long answer ", "with no reasoning"], 0),
+    ];
+    for (name, tokens, want) in cases {
+        assert_eq!(counted(tokens, tagged, false), want, "{name}");
+    }
+    // A stop sequence inside the reasoning is cut off the reply, so its tokens are never pushed:
+    // here each case's last two ends lie past what was.
+    let cut: [(&str, &[&str], crate::OutputFormat, bool); 5] = [
+        ("think", &["<think>", "a"], tagged, false),
+        ("right after the opener", &["<think>"], tagged, false),
+        ("opened by the prompt", &[], tagged, true),
+        ("channel", &["<|channel>thought"], tagged, false),
+        ("mistral", &["\u{FDD3}"], mistral, false),
+    ];
+    for (name, pushed, format, skip) in cut {
+        let opener = usize::from(matches!(pushed.first(), Some(&t) if t != "a"));
+        let want = pushed.len() - opener + 2;
+        // The opener is found by another route where the request declares no tools.
+        for tools in [true, false] {
+            assert_eq!(
+                counted_past(pushed, 2, format, skip, tools),
+                want,
+                "stop: {name}, tools: {tools}"
+            );
+        }
+    }
+    let after = ["<think>", "a", "</think>", "b"];
+    assert_eq!(
+        counted_past(&after, 2, tagged, false, true),
+        1,
+        "stop after reasoning"
+    );
+
+    let opened = ["a", " b", "</think>", "yes"];
+    assert_eq!(counted(&opened, tagged, true), 2, "opened by the prompt");
+    let marked = ["\u{FDD3}", "a", "b", "\u{FDD4}", "x"];
+    assert_eq!(counted(&marked, mistral, false), 2, "mistral");
+    let marked = ["hi", "\u{FDD3}", "a", "b"];
+    assert_eq!(
+        counted(&marked, mistral, false),
+        2,
+        "mistral cut off, after content"
+    );
 }

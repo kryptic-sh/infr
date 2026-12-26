@@ -2,7 +2,7 @@
 
 **Status:** approved by the owner 2026-12-26, decisions D1 to D4 included. The
 audit was made the same day against `8ba824481` and is folded in below. Slices 1
-to 4 are done; slice 5 is next. Its findings come from reading: confirm each
+to 6 are done; slice 7 is next. Its findings come from reading: confirm each
 with a failing test first.
 
 ## Goal
@@ -45,10 +45,7 @@ in August 2026. Images and audio wait for models that take them
 ## What the audit found
 
 **Gaps in today's routes.** `parallel_tool_calls: false` and `reasoning_effort`
-change what a correct reply is and are ignored without a word; honour both. On a
-real model a reply made only of tool calls still reports about its whole
-duration as time to first token: its calls arrive as generation ends, so the
-generator has to signal the first token.
+change what a correct reply is and are ignored without a word; honour both.
 
 **Facts the design rests on** (Claude Code's gateway docs, and `openai/codex` at
 `f8cc658`, read 2026-12-26):
@@ -75,10 +72,8 @@ generator has to signal the first token.
   a tool result, results placed before text, reasoning that comes after text,
   and `sequence_number`.
 
-**What the engine lacks:** which stop string fired, a thinking switch per
-request, a full context told apart from `max_tokens`, the counts behind an
-over-long prompt, a limit of one tool call, a count of reasoning tokens, a
-first-token signal.
+**What the engine lacks:** a thinking switch per request, the counts behind an
+over-long prompt and a limit of one tool call.
 
 ## Slices
 
@@ -94,13 +89,16 @@ order; 6 and 7 can overlap 4 and 5; Responses needs 5 to 7 only.
 4. **One failure type (done),** built by the auth, host and body layers too and
    worded for OpenAI in one place. Anthropic's wording, and the choice between
    them by path, come with slice 8.
-5. **One admission path** (prepare, count, limits, log, metrics) for every
-   route.
-6. **Engine:** the matched stop string, context full, reasoning tokens, the
-   first-token signal.
+5. **One admission path (done)** (prepare, count, limits, log, metrics) for
+   every route.
+6. **Engine (done):** the matched stop string, context full, reasoning tokens,
+   the first-token signal.
 7. **Engine:** thinking and effort per request, one call at most; the chat
    fields that use them.
-8. **Messages, not streamed,** `count_tokens`, and sign-in by `x-api-key`.
+8. **Messages, not streamed,** `count_tokens`, and sign-in by `x-api-key`. A
+   route that admits a request and only counts its tokens must claim its
+   `RequestCount`, or it counts as cancelled. A deadline that fires as a stop
+   sequence ends the reply turns `Finish::StopSequence` into `Length`.
 9. **Messages streamed,** with early headers and pings.
 10. **Claude Code:** folding, attribution, tool references, recorded requests,
     prefix-reuse tests, the guide.

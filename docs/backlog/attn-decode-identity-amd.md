@@ -1,9 +1,8 @@
 # AMD's 26.12.1 driver sums the one-head `attn_decode` differently
 
-2026-12-24.
+2026-12-24, cut down on 2026-12-26.
 
-**Tag:** vulkan · accuracy · amd · **Goes in:** one slice with
-[`mla-sg-batch-order`](mla-sg-batch-order.md)
+**Tag:** vulkan · accuracy · amd
 
 `attn_decode_is_bit_identical_to_attn_partial` and
 `attn_decode_gqa_heads_are_bit_identical` fail on the RX 9060 XT under AMD's
@@ -37,10 +36,6 @@ paths, shows which kernels differ:
   replayed: 130 runs a card, none out of bounds. The one-head build's worst RMS
   error is 1.07 times its floor on the RX 9060 XT and 1.05 on the Raphael;
   `attn_decode_swa`'s is 1.15 on both.
-- **No test on `main` holds them to a reference:**
-  `attn_decode_matches_its_emulation` runs `attn_kv` and `attn_partial`. The
-  one-head build runs models with a 128-wide head and as many kv heads as query
-  heads.
 
 **What a user sees: nothing within one run on this card.** Under this driver
 `attn_split.decode_gqa_heads` is a fixed 2 on both devices, a layer's head
@@ -49,19 +44,23 @@ So depth moves no layer from one of these kernels to another. The rows that set
 a ladder, which does change with depth, are for the Xe1 (ANV), the MX550
 (NVIDIA) and the RX 9060 XT under RADV.
 
-**The cause is not shown.** A guess is the one behind `mla_sg`: nothing in
-`attn_decode.comp` pins the order or the contraction of its sums.
+**The cause is not shown.** A guess is that nothing in `attn_decode.comp` pins
+the order or the contraction of its sums, which its comments now say. The
+driver's machine code would show it:
+[`mla-sg-batch-order`](mla-sg-batch-order.md) says how to read it.
 
-**To do:**
+**Open:**
 
-- Add a precision case that runs `attn_decode*` itself: head widths 128, 256 and
-  512, with and without a window, static and replayed. The scratch test to start
-  from is `scratch_decode_family_errors` on
-  `windows-9060xt/attn-decode-errors-parked` (`1704e5597`, based on
-  `a516e3660`).
+- The two tests go once tolerance cases cover them (the owner's rule in
+  [`AGENTS.md`](../../AGENTS.md); [plan 60](../plan/60-retire-exact-tests.md)
+  lists what the case lacks, and infr-windows-9060xt is adding it on a branch).
+  Until then they stay as strict as they are, and a run on 26.12.1 is expected
+  to fail both at that shape with that count. Another shape or count is a new
+  finding.
+- `attn_decode_builds_match_their_emulation`
+  (`kernel_precision/attention/decode.rs`), which holds every build to the
+  reference, is not run under RADV or on other cards. Under Windows it passes on
+  both cards ([`gpu-tolerance.md`](../testing/gpu-tolerance.md), "The
+  `attn_decode` builds against their emulation").
 - Time what pinning the kernel's dot product costs at 16k and 32k, on this
   driver and under RADV.
-- The owner decides what becomes of the two bit-identity tests. Until then they
-  stay as strict as they are.
-- Until then a run on 26.12.1 is expected to fail both tests at that shape with
-  that count. Another shape or count is a new finding.

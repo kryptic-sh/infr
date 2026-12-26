@@ -5,8 +5,9 @@
 On an Arc A750 (Mesa 26.3.3 ANV) gemma-3-1b spends more of its decode in the
 windowed layers' `attn_decode_hd256_swa_dynac` than in any other attention
 kernel: 58.7 and 58.2 us a dispatch at depth 4096, 41 ms of 275 ms device time
-over 32 tokens (commit `8c92028a`, 2026-12-26, `INFR_PROF_OPS=1` with
-`INFR_SEAM_REPLAY=0`, order off, short, short, off). A window is 512 keys and
+over 32 tokens (commit `8c92028a` on the contributor's fork of pull request 194,
+not in this repository, 2026-12-26, `INFR_PROF_OPS=1` with `INFR_SEAM_REPLAY=0`,
+order off, short, short, off). A window is 512 keys and
 `attn_split.decode_min_chunk` is 64, so a dispatch is 8 chunks for each of 4
 heads: 32 workgroups on 28 Xe-cores, far fewer threads than the card runs.
 

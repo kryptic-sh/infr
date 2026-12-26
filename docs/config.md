@@ -736,8 +736,8 @@ mistake for load. Its `prefill_tps`/`decode_tps` are the whole server's tokens
 divided by the WALL time of that one interval — not cumulative, and not the same
 number as the per-request `prefill_tps`/`decode_tps` on the `request done` line,
 which are that one request's own speeds (`prompt_tokens / TTFT` and
-`gen_tokens / (total - TTFT)`). Request logging carries **counts only, never
-prompt text**.
+`gen_tokens / (total - TTFT)`; a diffusion model's line has `decode_tps=0.0`).
+Request logging carries **counts only, never prompt text**.
 
 **`[hub]`** — model acquisition (`infr pull`, and the auto-pull `infr run` /
 `infr serve` do when a model is missing). One knob: `pull_jobs`

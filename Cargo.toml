@@ -142,11 +142,17 @@ redundant_pub_crate = "warn"
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cargo-clippy"))'] }
 
-# Line tables only, in dev and in the test profile that inherits it: every test program links the
-# whole crate, and full debug info is most of its size. Backtraces still name files and lines. For
-# variables in a debugger, build once with `CARGO_PROFILE_DEV_DEBUG=full`.
+# Line tables only for our own crates, and no debug info for dependencies, in dev and in the test
+# profile that inherits it: every test program links its whole dependency tree again, debug info is
+# much of its size, and worktrees that link at once are bound by the disk. Backtraces still name
+# files and lines in our frames; frames of code compiled inside a dependency keep only the function.
+# A panic message still names its file and line wherever it is. For variables in a debugger, build
+# once with `CARGO_PROFILE_DEV_DEBUG=full`, which does not reach dependencies (docs/setup.md).
 [profile.dev]
 debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 # `cargo test` builds dev (-O0); the CPU interpreter, GGUF dequant, and f16 conversions at -O0 are
 # 10-50x slower, which turns the locally-gated model tests (CI skips them — no GGUFs in its cache)

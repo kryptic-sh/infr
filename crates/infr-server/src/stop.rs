@@ -22,7 +22,8 @@ pub struct StopMatcher {
     stops: Vec<String>,
     /// Text seen but not yet emitted (a possible stop prefix).
     held: String,
-    hit: bool,
+    /// The index in `stops` of the one that fired.
+    hit: Option<usize>,
 }
 
 impl StopMatcher {
@@ -31,7 +32,7 @@ impl StopMatcher {
         Self {
             stops: stops.into_iter().filter(|s| !s.is_empty()).collect(),
             held: String::new(),
-            hit: false,
+            hit: None,
         }
     }
 
@@ -42,12 +43,18 @@ impl StopMatcher {
 
     /// A stop sequence has fired: generation must halt and no further text may be emitted.
     pub fn hit(&self) -> bool {
-        self.hit
+        self.hit.is_some()
+    }
+
+    /// The stop sequence that fired. Where several start at the same place it is the shortest,
+    /// which is the one a reply arriving a character at a time completes first.
+    pub fn matched(&self) -> Option<&str> {
+        self.hit.map(|i| self.stops[i].as_str())
     }
 
     /// Feed one decoded piece; returns the text that is now SAFE to emit (possibly empty).
     pub fn push(&mut self, piece: &str) -> String {
-        if self.hit {
+        if self.hit() {
             return String::new();
         }
         if self.stops.is_empty() {
@@ -56,13 +63,14 @@ impl StopMatcher {
         self.held.push_str(piece);
 
         // 1. Full match anywhere in the held tail -> emit the head, drop the stop and the rest.
-        if let Some(cut) = self
+        if let Some((cut, _, stop)) = self
             .stops
             .iter()
-            .filter_map(|s| self.held.find(s.as_str()))
+            .enumerate()
+            .filter_map(|(i, s)| self.held.find(s.as_str()).map(|at| (at, s.len(), i)))
             .min()
         {
-            self.hit = true;
+            self.hit = Some(stop);
             let out = self.held[..cut].to_string();
             self.held.clear();
             return out;
@@ -78,7 +86,7 @@ impl StopMatcher {
 
     /// End of generation with no stop hit: whatever is still held was never a stop, so emit it.
     pub fn flush(&mut self) -> String {
-        if self.hit {
+        if self.hit() {
             return String::new();
         }
         std::mem::take(&mut self.held)

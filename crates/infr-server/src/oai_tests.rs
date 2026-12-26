@@ -120,12 +120,14 @@ fn chat_completion_response_stop_serializes() {
             },
             logprobs: None,
             finish_reason: "stop".into(),
+            context_full: false,
         }],
         usage: UsageInfo {
             prompt_tokens: 10,
             completion_tokens: 5,
             total_tokens: 15,
             prompt_tokens_details: PromptTokensDetails { cached_tokens: 0 },
+            completion_tokens_details: None,
         },
     };
     let v: serde_json::Value = serde_json::to_value(&resp).unwrap();
@@ -155,12 +157,14 @@ fn chat_completion_response_with_reasoning_content() {
             },
             logprobs: None,
             finish_reason: "stop".into(),
+            context_full: false,
         }],
         usage: UsageInfo {
             prompt_tokens: 0,
             completion_tokens: 0,
             total_tokens: 0,
             prompt_tokens_details: PromptTokensDetails { cached_tokens: 0 },
+            completion_tokens_details: None,
         },
     };
     let v: serde_json::Value = serde_json::to_value(&resp).unwrap();
@@ -196,12 +200,14 @@ fn chat_completion_response_tool_calls_finish_reason() {
             },
             logprobs: None,
             finish_reason: "tool_calls".into(),
+            context_full: false,
         }],
         usage: UsageInfo {
             prompt_tokens: 0,
             completion_tokens: 0,
             total_tokens: 0,
             prompt_tokens_details: PromptTokensDetails { cached_tokens: 0 },
+            completion_tokens_details: None,
         },
     };
     let v: serde_json::Value = serde_json::to_value(&resp).unwrap();
@@ -232,6 +238,7 @@ fn streaming_chunk_role_delta() {
             },
             logprobs: None,
             finish_reason: None,
+            context_full: false,
         }],
         usage: None,
     };
@@ -260,6 +267,7 @@ fn streaming_chunk_content_delta() {
             },
             logprobs: None,
             finish_reason: None,
+            context_full: false,
         }],
         usage: None,
     };
@@ -283,6 +291,7 @@ fn streaming_chunk_reasoning_content_delta() {
             },
             logprobs: None,
             finish_reason: None,
+            context_full: false,
         }],
         usage: None,
     };
@@ -314,6 +323,7 @@ fn streaming_chunk_tool_call_delta() {
             },
             logprobs: None,
             finish_reason: None,
+            context_full: false,
         }],
         usage: None,
     };
@@ -336,6 +346,7 @@ fn streaming_chunk_finish_reason() {
             delta: DeltaPayload::default(), // empty delta {}
             logprobs: None,
             finish_reason: Some("stop".into()),
+            context_full: false,
         }],
         usage: None,
     };
@@ -475,6 +486,7 @@ fn usage_total_is_prompt_plus_completion() {
         prompt_tokens: 17,
         completion_tokens: 5,
         cached_tokens: 0,
+        ..Default::default()
     };
     let usage = UsageInfo::from_outcome(&outcome);
     assert_eq!(usage.total_tokens, 22);

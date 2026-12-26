@@ -153,34 +153,44 @@ fn gen_stats(
 fn a_reply_cut_by_the_context_finishes_as_length() {
     use infr_server::Finish;
     assert_eq!(
-        finish_reason(false, &gen_stats(4000, 0, 95, true), 2048),
-        Finish::Length
+        finish_reason(None, &gen_stats(4000, 0, 95, true), 2048),
+        Finish::ContextFull
     );
     assert_eq!(
-        finish_reason(false, &gen_stats(10, 0, 95, false), 2048),
+        finish_reason(None, &gen_stats(10, 0, 95, false), 2048),
         Finish::Stop
     );
     assert_eq!(
-        finish_reason(false, &gen_stats(10, 0, 2048, false), 2048),
+        finish_reason(None, &gen_stats(10, 0, 2048, false), 2048),
         Finish::Length
     );
     assert_eq!(
-        finish_reason(true, &gen_stats(4000, 0, 95, true), 2048),
-        Finish::Stop
+        finish_reason(Some(1), &gen_stats(4000, 0, 95, true), 2048),
+        Finish::StopSequence(1)
+    );
+    // The budget ran out with the context's last row: the limit, not the context.
+    assert_eq!(
+        finish_reason(None, &gen_stats(10, 0, 95, false), 95),
+        Finish::Length
     );
     // EOS as the last allowed token: the model finished, it was not cut off.
     let eos_at_budget = infr_llama::GenStats {
         natural_stop: true,
         ..gen_stats(10, 0, 2048, false)
     };
-    assert_eq!(finish_reason(false, &eos_at_budget, 2048), Finish::Stop);
+    assert_eq!(finish_reason(None, &eos_at_budget, 2048), Finish::Stop);
 }
 
 /// `prompt_tokens` is the whole prompt — the prefilled suffix plus the cached prefix — and
 /// the cached part is reported on its own.
 #[test]
 fn the_outcome_counts_the_whole_prompt() {
-    let o = chat_outcome(infr_server::Finish::Stop, &gen_stats(1, 19_999, 7, false));
+    let req = infr_llama::sampling::RequestCtx::new(Default::default());
+    let o = chat_outcome(
+        infr_server::Finish::Stop,
+        &gen_stats(1, 19_999, 7, false),
+        &req,
+    );
     assert_eq!(
         (o.prompt_tokens, o.cached_tokens, o.completion_tokens),
         (20_000, 19_999, 7)
@@ -445,6 +455,10 @@ struct ScriptBackend {
     natural_stop: bool,
     /// What `generate` reports as `grammar_stuck`.
     grammar_stuck: bool,
+    /// What `generate` reports as `ctx_full`.
+    ctx_full: bool,
+    /// Whether the reply's tokens are all told before one piece holds their text.
+    one_piece: bool,
     /// The error `generate` fails with.
     failure: Option<fn() -> anyhow::Error>,
     prompts: std::sync::Mutex<Vec<String>>,
@@ -471,6 +485,8 @@ impl ScriptBackend {
             reply: reply.to_vec(),
             natural_stop: true,
             grammar_stuck: false,
+            ctx_full: false,
+            one_piece: false,
             failure: None,
             prompts: Default::default(),
         }
@@ -479,6 +495,13 @@ impl ScriptBackend {
     /// The same backend, reporting its reply as cut off (`natural_stop: false`).
     fn cut_off(mut self) -> Self {
         self.natural_stop = false;
+        self
+    }
+
+    /// The same backend, reporting its reply as ended by a full context.
+    fn full(mut self) -> Self {
+        self.natural_stop = false;
+        self.ctx_full = true;
         self
     }
 
@@ -524,20 +547,30 @@ impl GenBackend for ScriptBackend {
         prompt: &str,
         _max_new: usize,
         _constraint: Option<&mut infr_llama::grammar::Constraint>,
-        _req: &infr_llama::sampling::RequestCtx,
+        req: &infr_llama::sampling::RequestCtx,
         on_piece: &mut dyn FnMut(&str),
     ) -> anyhow::Result<infr_llama::GenStats> {
         self.prompts.lock().unwrap().push(prompt.to_string());
         if let Some(failure) = self.failure {
             return Err(failure());
         }
-        for p in &self.reply {
-            on_piece(p);
+        if self.one_piece {
+            req.hands_over_blocks();
+            for p in &self.reply {
+                req.token_generated(p.len());
+            }
+            on_piece(&self.reply.concat());
+        } else {
+            for p in &self.reply {
+                req.token_generated(p.len());
+                on_piece(p);
+            }
         }
         Ok(infr_llama::GenStats {
             n_gen: self.reply.len(),
             natural_stop: self.natural_stop,
             grammar_stuck: self.grammar_stuck,
+            ctx_full: self.ctx_full,
             ..Default::default()
         })
     }
@@ -611,26 +644,36 @@ fn an_unfinished_forced_tool_call_finishes_as_length() {
     assert_eq!(deltas, 0);
 }
 
+/// The error of a forced tool call whose generation ends in what `failure` makes.
+fn failed_forced_call(failure: fn() -> anyhow::Error) -> anyhow::Error {
+    let mut be = ScriptBackend::new(true, &[]);
+    be.failure = Some(failure);
+    run_chat(
+        &be,
+        &user_hi(),
+        Some(&weather_tools()),
+        Some(&infr_chat::ToolChoice::Required),
+        &infr_server::GenParams::default(),
+        &Default::default(),
+        &mut |_| {},
+    )
+    .expect_err("the generation failed")
+}
+
+/// The server tells a cancellation from a failure by its type.
+#[test]
+fn a_cancelled_forced_tool_call_keeps_the_type_of_its_cancellation() {
+    let err = failed_forced_call(|| infr_core::RequestCancelled.into());
+    assert!(err.is::<infr_core::RequestCancelled>(), "{err:#}");
+}
+
 /// A failed forced call answers with the outermost message only; its causes stay on the error, for
 /// the server to log, each of them once.
 #[test]
 fn a_failed_forced_tool_call_keeps_the_cause_out_of_the_answer() {
-    let failed = |failure: fn() -> anyhow::Error| {
-        let mut be = ScriptBackend::new(true, &[]);
-        be.failure = Some(failure);
-        run_chat(
-            &be,
-            &user_hi(),
-            Some(&weather_tools()),
-            Some(&infr_chat::ToolChoice::Required),
-            &infr_server::GenParams::default(),
-            &Default::default(),
-            &mut |_| {},
-        )
-        .expect_err("the generation failed")
-    };
-
-    let err = failed(|| anyhow::anyhow!("the device was lost").context("submitting the step"));
+    let err = failed_forced_call(|| {
+        anyhow::anyhow!("the device was lost").context("submitting the step")
+    });
     assert_eq!(
         err.to_string(),
         "forced tool call failed: submitting the step"
@@ -640,7 +683,7 @@ fn a_failed_forced_tool_call_keeps_the_cause_out_of_the_answer() {
         "forced tool call failed: submitting the step: the device was lost"
     );
 
-    let err = failed(|| anyhow::anyhow!("the device was lost"));
+    let err = failed_forced_call(|| anyhow::anyhow!("the device was lost"));
     assert_eq!(
         format!("{err:#}"),
         "forced tool call failed: the device was lost"
@@ -1311,6 +1354,7 @@ impl GenBackend for TokenScript {
                 -(id as f32) / 100.0,
                 Vec::new(),
             ));
+            req.token_generated(piece.len());
             if !piece.is_empty() {
                 on_piece(piece);
             }
@@ -2058,3 +2102,190 @@ fn model_id_of_handles_gguf_hf_snapshots_and_local_dirs() {
 
 #[path = "mistral_tests.rs"]
 mod mistral;
+
+/// One chat turn of `be`, and its deltas' reasoning text.
+fn turn(
+    be: &ScriptBackend,
+    tools: Option<&serde_json::Value>,
+    tool_choice: Option<&infr_chat::ToolChoice>,
+    params: &infr_server::GenParams,
+) -> (infr_server::ChatOutcome, String) {
+    let mut reasoning = String::new();
+    let outcome = run_chat(
+        be,
+        &user_hi(),
+        tools,
+        tool_choice,
+        params,
+        &Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        &mut |d| {
+            if let infr_chat::Delta::Reasoning(t) = d {
+                reasoning.push_str(&t);
+            }
+        },
+    )
+    .expect("generate");
+    (outcome, reasoning)
+}
+
+/// The outcome names the request's stop sequence that fired, by its place in the request, when
+/// it arrives split over several tokens.
+#[test]
+fn the_outcome_names_the_stop_sequence_that_fired() {
+    use infr_server::Finish;
+    let params = infr_server::GenParams {
+        stop: ["xx", "\u{FDD0}", "ENDING", "END"]
+            .map(str::to_owned)
+            .to_vec(),
+        ..Default::default()
+    };
+    let be = ScriptBackend::new(false, &["a E", "N", "D more"]);
+    assert_eq!(
+        turn(&be, None, None, &params).0.finish,
+        Finish::StopSequence(3)
+    );
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let out = run_completion(&be, "a", &params, &cancel, &mut |_| {}, None).expect("generate");
+    assert_eq!(out.finish, Finish::StopSequence(3));
+    // And through the constrained route.
+    let be = ScriptBackend::new(true, &["a E", "N", "D more"]);
+    let params = infr_server::GenParams {
+        response_format: Some(infr_server::ResponseFormat::JsonObject),
+        ..params
+    };
+    assert_eq!(
+        turn(&be, None, None, &params).0.finish,
+        Finish::StopSequence(3)
+    );
+}
+
+/// Every way of generating reports a full context as such.
+#[test]
+fn every_plan_reports_a_full_context() {
+    use infr_server::Finish;
+    let tools = weather_tools();
+    let required = infr_chat::ToolChoice::Required;
+    let json = params_with(Some(infr_server::ResponseFormat::JsonObject));
+    let plain = params_with(None);
+    let be = || ScriptBackend::new(true, &["{\"a"]).full();
+    for (name, outcome) in [
+        ("free", turn(&be(), None, None, &plain).0),
+        ("json", turn(&be(), None, None, &json).0),
+        (
+            "forced",
+            turn(&be(), Some(&tools), Some(&required), &plain).0,
+        ),
+    ] {
+        assert_eq!(outcome.finish, Finish::ContextFull, "{name}");
+    }
+}
+
+/// The reasoning's tokens are counted from the reply, a reasoning block the prompt opened and
+/// one the limit cut included.
+#[test]
+fn the_outcome_counts_the_reasoning_tokens() {
+    const OPENS: &str = "<think>";
+    let prefilled = format!("{{% for m in messages %}}{{{{ m.content }}}}{{% endfor %}}{OPENS}");
+    let cases: [(&str, Option<&str>, &[&'static str], u32); 4] = [
+        ("whole", None, &["<think>", "a", " b", "</think>", "c"], 2),
+        ("cut off", None, &["<think>", "a", " b"], 2),
+        (
+            "opened",
+            Some(&prefilled),
+            &["a", " b", " c", "</think>", "d"],
+            3,
+        ),
+        ("none", None, &["a", "b"], 0),
+    ];
+    for (name, template, reply, want) in cases {
+        let be = match template {
+            Some(t) => ScriptBackend::with_template(t, false, reply),
+            None => ScriptBackend::new(false, reply),
+        };
+        let (outcome, reasoning) = turn(&be, None, None, &params_with(None));
+        assert_eq!(outcome.reasoning_tokens, want, "{name}: {reasoning:?}");
+        // A stop sequence after the reasoning changes none of it.
+        let stop = infr_server::GenParams {
+            stop: vec!["zzz".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            turn(&be, None, None, &stop).0.reasoning_tokens,
+            want,
+            "{name}"
+        );
+    }
+}
+
+/// Every plan's outcome says when the first token was generated, and a reply of no tokens none.
+#[test]
+fn every_plan_signals_its_first_token() {
+    let tools = weather_tools();
+    let required = infr_chat::ToolChoice::Required;
+    let plain = params_with(None);
+    let json = params_with(Some(infr_server::ResponseFormat::JsonObject));
+    let call: &[&'static str] = &[r#"{"name": "get_weather"}"#];
+    let be = || ScriptBackend::new(true, call);
+    for (name, outcome) in [
+        ("free", turn(&be(), None, None, &plain).0),
+        ("json", turn(&be(), None, None, &json).0),
+        (
+            "forced",
+            turn(&be(), Some(&tools), Some(&required), &plain).0,
+        ),
+    ] {
+        assert!(outcome.first_token.is_some(), "{name}");
+    }
+    let none = ScriptBackend::new(false, &[]);
+    assert_eq!(turn(&none, None, None, &plain).0.first_token, None);
+}
+
+/// A token that completed no text after the last piece counts too, and several tokens in one
+/// piece are each held against their own bytes.
+#[test]
+fn every_token_of_the_reasoning_is_counted_however_it_arrives() {
+    let params = params_with(None);
+    // The last token is told and hands over no piece.
+    let be = TokenScript::new(
+        &[(1, b"<think>", "<think>"), (2, b"a", "a"), (3, b"", "")],
+        &[],
+    );
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut drop_delta = |_| {};
+    let outcome = run_chat(
+        &be,
+        &user_hi(),
+        None,
+        None,
+        &params,
+        &cancel,
+        &mut drop_delta,
+    )
+    .expect("generate");
+    assert_eq!(outcome.reasoning_tokens, 2, "no piece");
+
+    let mut be = ScriptBackend::new(false, &["<think>", "a", "b", "</think>", "c"]);
+    be.one_piece = true;
+    let outcome = turn(&be, None, None, &params).0;
+    assert_eq!(outcome.reasoning_tokens, 2, "one piece");
+    let first = outcome.first_token;
+    assert!(
+        matches!(first, Some(infr_server::FirstToken::InBlock(_))),
+        "{first:?}"
+    );
+
+    let be = ScriptBackend::new(false, &["<think>", "a", "ST", "OP"]);
+    let stopped = infr_server::GenParams {
+        stop: vec!["STOP".into()],
+        ..Default::default()
+    };
+    let outcome = turn(&be, None, None, &stopped).0;
+    assert_eq!(outcome.finish, infr_server::Finish::StopSequence(0));
+    assert_eq!(outcome.reasoning_tokens, 3, "a stop inside the reasoning");
+
+    // A block is told whole before the stop is looked for in it.
+    let mut be = ScriptBackend::new(false, &["<think>", "a", "ST", "OP", "c", "d"]);
+    be.one_piece = true;
+    let outcome = turn(&be, None, None, &stopped).0;
+    assert_eq!(outcome.reasoning_tokens, 3, "a stop inside a block");
+}

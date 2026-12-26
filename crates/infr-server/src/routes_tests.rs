@@ -69,6 +69,12 @@ const ROWS: &[Row] = &[
     },
 ];
 
+/// The paths of the routes that take a `POST`: those that generate.
+pub fn post_routes() -> BTreeSet<&'static str> {
+    let posts = ROWS.iter().filter(|r| r.method == "POST");
+    posts.map(|r| r.path).collect()
+}
+
 const HOST: &str = "good.example";
 const BODY_MAX: u64 = 1024;
 

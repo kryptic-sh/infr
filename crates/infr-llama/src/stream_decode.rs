@@ -211,36 +211,70 @@ pub fn byte_level_bytes(raw: &str) -> Option<Vec<u8>> {
     raw.chars().map(|c| inverse.get(&c).copied()).collect()
 }
 
-/// UTF-8-safe incremental detokenizer for streaming: emits the text `id` completes, holding back
-/// the bytes of a character split across tokens until it completes. Mirrors the GPU path's
-/// streamer.
+/// UTF-8-safe incremental detokenizer for streaming: emits the text `ids` complete, in one
+/// `on_piece` call at most, holding back the bytes of a character split across tokens until it
+/// completes. A caller that already holds every id of a chunk (diffusion's per-block `on_block`)
+/// commits it whole, and gets the same bytes as one id at a time. Mirrors the GPU path's streamer.
+///
+/// `req` is told of each token, with the bytes it completed, before the text goes out
+/// ([`RequestCtx::token_generated`](crate::sampling::RequestCtx::token_generated)).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn stream_reply(
+    tokenizer: &impl StreamDecode,
+    at: &mut StreamOffsets,
+    ids: &[u32],
+    req: Option<&crate::sampling::RequestCtx>,
+    on_piece: &mut impl FnMut(&str),
+) {
+    let mut text = String::new();
+    for &id in ids {
+        let before = text.len();
+        decode_next(tokenizer, at, id, &mut text);
+        if let Some(req) = req {
+            req.token_generated(text.len() - before);
+        }
+    }
+    if !text.is_empty() {
+        on_piece(&text);
+    }
+}
+
+/// [`stream_reply`] of a block of tokens that were generated together (diffusion): `req` is
+/// also told that no token of it was timed on its own
+/// ([`RequestCtx::in_blocks`](crate::sampling::RequestCtx::in_blocks)).
+pub fn stream_block(
+    tokenizer: &impl StreamDecode,
+    at: &mut StreamOffsets,
+    block: &[u32],
+    req: Option<&crate::sampling::RequestCtx>,
+    on_piece: &mut impl FnMut(&str),
+) {
+    if let Some(req) = req {
+        req.hands_over_blocks();
+    }
+    stream_reply(tokenizer, at, block, req, on_piece);
+}
+
+/// [`stream_reply`] of one token no request generated.
+#[cfg(test)]
 pub fn stream_token(
     tokenizer: &impl StreamDecode,
     at: &mut StreamOffsets,
     id: u32,
     on_piece: &mut impl FnMut(&str),
 ) {
-    stream_tokens(tokenizer, at, &[id], on_piece);
+    stream_reply(tokenizer, at, &[id], None, on_piece);
 }
 
-/// Like [`stream_token`], but commits a whole SPAN of ids at once, for callers that already hold
-/// every id of a chunk (diffusion's per-block `on_block`). It emits the same bytes as feeding the
-/// ids through [`stream_token`] one at a time, in one `on_piece` call at most.
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
+/// [`stream_reply`] of a span no request generated.
+#[cfg(test)]
 pub fn stream_tokens(
     tokenizer: &impl StreamDecode,
     at: &mut StreamOffsets,
     ids: &[u32],
     on_piece: &mut impl FnMut(&str),
 ) {
-    let mut text = String::new();
-    for &id in ids {
-        decode_next(tokenizer, at, id, &mut text);
-    }
-    if !text.is_empty() {
-        on_piece(&text);
-    }
+    stream_reply(tokenizer, at, ids, None, on_piece);
 }
 
 /// Ends a stream: with `flush`, emits an incomplete character still held, as the decoder's U+FFFD
@@ -922,5 +956,31 @@ mod stream_tests {
             assert_eq!(without.concat(), want);
             assert_eq!(stream_and_finish(tok, ids, true), without);
         }
+    }
+
+    /// A span committed whole tells the request of each of its tokens, a character split across
+    /// two counting for the one that completes it, and only the first is timed.
+    #[test]
+    fn a_span_tells_the_request_of_each_token() {
+        use crate::sampling::{RequestCtx, RequestSampling};
+        let tok = byte_level();
+        let ids = tok.encode("a\u{e9}b", false).unwrap().get_ids().to_vec();
+        let req = RequestCtx::new(RequestSampling::default()).with_reply_tokens();
+        let mut pieces = Vec::new();
+        let mut at = StreamOffsets::default();
+        assert!(!req.in_blocks());
+        stream_block(&tok, &mut at, &ids, Some(&req), &mut |p: &str| {
+            assert!(req.first_token().is_some(), "told before the text goes out");
+            pieces.push(p.to_owned());
+        });
+        assert_eq!(pieces, [" a\u{e9}b"]);
+        // The pre-tokenizer puts a space first.
+        assert_eq!(req.take_reply_tokens(), [1, 1, 0, 2, 1]);
+        assert_eq!(req.take_reply_tokens(), [] as [usize; 0]);
+        assert!(req.in_blocks());
+        // A token at a time is not a block.
+        let req = RequestCtx::new(RequestSampling::default());
+        stream_reply(&tok, &mut at, &ids[..1], Some(&req), &mut |_| {});
+        assert!(!req.in_blocks());
     }
 }

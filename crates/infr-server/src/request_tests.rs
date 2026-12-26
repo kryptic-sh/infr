@@ -432,6 +432,7 @@ async fn repeat_last_n_reaches_chat_generator_or_is_a_400() {
                 prompt_tokens: 1,
                 completion_tokens: 1,
                 cached_tokens: 0,
+                ..Default::default()
             })
         }
     }

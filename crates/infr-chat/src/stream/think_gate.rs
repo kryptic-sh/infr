@@ -91,6 +91,11 @@ impl ThinkGate {
         }
     }
 
+    /// Where the accepted opener sits, if one has been found.
+    pub(super) fn opened_at(&self) -> Option<usize> {
+        self.latched
+    }
+
     /// The offset of the reply's reasoning opener, `None` while there is none (yet). `tools` is
     /// the request's declared tools: without them no call is parsed, so no block gates anything.
     pub(super) fn open(
@@ -114,7 +119,8 @@ impl ThinkGate {
             return self.latched;
         }
         let Some(tools) = tools else {
-            return self.think.find(raw, THINK_OPEN);
+            self.latched = self.think.find(raw, THINK_OPEN);
+            return self.latched;
         };
         let found = self.scan(raw, tools, final_flush);
         self.latched = found;

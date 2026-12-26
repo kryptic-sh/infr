@@ -512,8 +512,9 @@ mod tests {
             ),
             (
                 "native_gemv_rm_v2.comp",
-                "linear_native.rs::linear_native_rm_v2_at / linear_add_native_at: opt-in \
-                 experimental RM GEMV variants; no cross-build bit-identity promise",
+                "linear_native.rs::linear_native_rm_v2_at / linear_add_native_at: the \
+                 `gemv.variant` RM GEMV builds, `reg` by default; no cross-build bit-identity \
+                 promise",
             ),
         ];
 

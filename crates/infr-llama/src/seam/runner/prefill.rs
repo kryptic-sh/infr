@@ -132,7 +132,7 @@ pub(super) fn batched_prefill(mut cx: PrefillCtx<'_, '_>) -> AResult<usize> {
                     if infr_core::shutdown::shutdown_requested() {
                         anyhow::bail!("aborted: shutdown requested");
                     }
-                    anyhow::bail!("aborted: request cancelled during prompt prefill");
+                    return Err(infr_core::RequestCancelled.into());
                 }
                 // One dispatch = one turn on the GPU. Dropped at the end of the iteration, handing
                 // the baton to whichever sequence has been waiting longest. Everything the upload

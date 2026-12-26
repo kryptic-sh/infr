@@ -6,22 +6,21 @@
 
 use axum::extract::rejection::JsonRejection;
 
-use crate::{
-    AppState, ContextLengthExceeded, Failure, ParamError, openai_status, stats::next_req_id,
-};
+use crate::{AppState, ContextLengthExceeded, Failure, Logged, openai_status, stats::next_req_id};
 
-/// Refuse the request on `route` for its field `param`. `model` is the request's `model`.
-pub fn refuse(state: &AppState, route: &str, model: &str, param: &str, message: String) -> Failure {
+/// Refuse the request on `route` with `failure`, a fault of one of its fields. `model` is the
+/// request's `model`.
+pub fn refuse(state: &AppState, route: &str, model: &str, failure: Failure) -> Failure {
     state.stats.fold_failure();
     let model = state.route(model).id;
     tracing::warn!(
         req = next_req_id(),
         route,
         model = &*model,
-        param,
+        param = failure.param.as_deref(),
         "request refused before generation"
     );
-    Failure::invalid_param(param, message)
+    failure
 }
 
 /// Refuse the request on `route` whose body did not parse.
@@ -41,23 +40,18 @@ pub fn refuse_body(state: &AppState, route: &str, rejection: JsonRejection) -> F
 /// Log the refusal of request `req` by its preparation, after its arrival line. `input` is the
 /// route's prompt field.
 pub fn log_unprepared(req: u64, input: &str, e: &anyhow::Error) {
-    if let Some(p) = e.downcast_ref::<ParamError>() {
-        // Its text can quote the request.
-        tracing::warn!(req, param = p.param, "request refused before generation");
-    } else if let Some(c) = e.downcast_ref::<ContextLengthExceeded>() {
-        // Its text is built from the field's name and token counts alone.
-        tracing::warn!(
-            req,
-            param = input,
-            error = %c,
-            "request refused before generation"
-        );
-    } else {
-        // A failure of the server's own.
-        tracing::warn!(
-            req,
-            error = %format_args!("{e:#}"),
-            "request refused before generation"
-        );
-    }
+    // A context length's text is built from the field's name and token counts alone.
+    let (param, error) = match e.downcast_ref::<ContextLengthExceeded>() {
+        Some(c) => (Some(input), Some(c.to_string())),
+        None => {
+            let logged = Logged::of(e);
+            (logged.param, logged.error)
+        }
+    };
+    tracing::warn!(
+        req,
+        param,
+        error = error.map(tracing::field::display),
+        "request refused before generation"
+    );
 }

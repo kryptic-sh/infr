@@ -819,8 +819,6 @@ attn_softmax_s16
 
 mla
 mla_bias
-mla_sg
-mla_sg_bias
   1 call exact_div
   1 call unpackHalf2x16
   1 const EXACT_DIV_CORRECTION_STEPS=16
@@ -831,6 +829,24 @@ mla_sg_bias
 
 mla_ff
 mla_ff_bias
+  2 call exact_div
+  1 call unpackHalf2x16
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  19 qual precise
+
+mla_sg
+mla_sg_bias
+  1 call exact_div
+  1 call unpackHalf2x16
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  21 qual precise
+
 mla_sg_ff
 mla_sg_ff_bias
   2 call exact_div
@@ -839,5 +855,5 @@ mla_sg_ff_bias
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
-  19 qual precise
+  21 qual precise
 

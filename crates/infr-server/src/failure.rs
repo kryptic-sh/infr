@@ -28,6 +28,29 @@ pub enum FailureKind {
     Internal(String),
 }
 
+/// What a log line holds of an error: of a [`ParamError`] the field alone, of any other the
+/// error with its causes.
+#[derive(Default)]
+pub struct Logged {
+    pub param: Option<&'static str>,
+    pub error: Option<String>,
+}
+
+impl Logged {
+    pub fn of(e: &anyhow::Error) -> Self {
+        match e.downcast_ref::<ParamError>() {
+            Some(p) => Self {
+                param: Some(p.param),
+                error: None,
+            },
+            None => Self {
+                param: None,
+                error: Some(format!("{e:#}")),
+            },
+        }
+    }
+}
+
 /// One failed request, as every layer and route hands it on.
 #[derive(Debug)]
 pub struct Failure {
@@ -71,6 +94,12 @@ impl Failure {
 
     pub fn internal(message: impl Into<String>) -> Self {
         FailureKind::Internal(message.into()).into()
+    }
+}
+
+impl From<ParamError> for Failure {
+    fn from(p: ParamError) -> Self {
+        Self::invalid_param(p.param, p.message)
     }
 }
 

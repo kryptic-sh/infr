@@ -803,30 +803,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                Int8/b32 native_mmv_mrow_q5_0_o4_m4/q8_0_o4_m4 on all 3 prompts",
     },
     KnownDefect {
-        id: "gemma3-1b-gpu-int8-decode-kl-max-xe1",
-        backlog: "shadow-gate-findings",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("IntelXe1"),
-            driver: Some("INTEL_OPEN_SOURCE_MESA"),
-            integrated: Some(true),
-            device_id: None,
-        },
-        matcher: DefectMatch::Numeric {
-            phase: "decode",
-            metric: "kl_max",
-            max_measured: 6.8e-2,
-        },
-        note: "gemma-3-1b gpu prompt 1 decode kl_max 6.3592e-2 over the 1.7367e-2 shadow bound on \
-               Intel Xe1 ANV",
-    },
-    KnownDefect {
         id: "gemma3-1b-gpu-int8-decode-kl-mean-xe1",
         backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
@@ -872,30 +848,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "gemma-3-1b gpu-ub32 decode on Intel Xe1 ANV mixes F32 native_gemv_kq_warp_q4k/q6k \
                with Int8/b32 native_mmv_mrow_q5_0_o4_m4/q8_0_o4_m4 on all 3 prompts",
-    },
-    KnownDefect {
-        id: "gemma3-1b-gpu-ub32-int8-decode-kl-max-xe1",
-        backlog: "shadow-gate-findings",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("IntelXe1"),
-            driver: Some("INTEL_OPEN_SOURCE_MESA"),
-            integrated: Some(true),
-            device_id: None,
-        },
-        matcher: DefectMatch::Numeric {
-            phase: "decode",
-            metric: "kl_max",
-            max_measured: 6.8e-2,
-        },
-        note: "gemma-3-1b gpu-ub32 prompt 1 decode kl_max 6.3592e-2 over the 1.7367e-2 shadow bound \
-               on Intel Xe1 ANV",
     },
     KnownDefect {
         id: "gemma3-1b-gpu-ub32-int8-decode-kl-mean-xe1",

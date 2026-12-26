@@ -313,7 +313,7 @@ impl SeamModel {
         on_piece: impl FnMut(&str),
     ) -> Result<crate::GenStats> {
         let prompt_tokens: Vec<u32> = self.encode(prompt)?;
-        let mut reply = ReplyStream::new(&self.tokenizer, on_piece);
+        let mut reply = ReplyStream::new(&self.tokenizer, req, on_piece);
         let slot = session.pool.pick(
             &session.be,
             &self.cfg,
@@ -348,7 +348,7 @@ impl SeamModel {
         // later turn would cap `max_new` against a window that was never allocated.
         session.refresh_max_ctx(slot);
         let (_generated, mut stats) = res?;
-        reply.finish(req);
+        reply.finish();
         let effective_budget = reply_budget(max_new, session.max_ctx, prompt_tokens.len());
         stats.ctx_full = crate::ran_out_of_context(max_new, effective_budget, &stats);
         Ok(stats)

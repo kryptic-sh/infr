@@ -485,7 +485,7 @@ pub(super) const GEMV: &[Entry] = &[
         "native_q6k_rm4_res",
         &["-DFMT_Q6K", "-DRM=4", "-DUSE_RES"],
     ),
-    // ── Experimental RM kernel variants (env-gated, default OFF) ──────────────────────────
+    // ── RM kernel builds picked by `gemv.variant` (`reg` by default) ──────────────────────────
     // Subgroup shuffle tree-reduce (replaces shared-mem + 2 barriers per row)
     (
         "native_gemv_rm_v2",

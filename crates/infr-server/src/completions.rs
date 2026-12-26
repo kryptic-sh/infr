@@ -8,10 +8,48 @@ use super::*;
 /// text only, because the raw path hands the backend a string.
 const TOKEN_ARRAY: &str = "token-array prompts are not supported; send the prompt as text";
 
-const ROUTE: &str = "/v1/completions";
-
 /// The request field a raw completion's prompt comes from, which its prompt errors name.
 const INPUT: &str = "prompt";
+
+const ENDPOINT: Endpoint = Endpoint {
+    route: "/v1/completions",
+    input: INPUT,
+    new_id: || make_id().replacen("chatcmpl-", "cmpl-", 1),
+};
+
+/// A raw completion's prompt.
+struct TextPrompt(String);
+
+impl Prompt for TextPrompt {
+    type Ready = ();
+
+    fn size(&self) -> (usize, usize) {
+        (1, self.0.len())
+    }
+
+    /// A backend that cannot count a raw prompt answers `None`, and its generator then reports an
+    /// overflow, which reaches the client as the same `400`.
+    fn prepare(
+        &self,
+        engine: &dyn ChatGenerator,
+        _params: &GenParams,
+    ) -> anyhow::Result<Option<Counted<()>>> {
+        Ok(engine
+            .prepare_completion(&self.0)?
+            .map(|(tokens, max)| Counted {
+                tokens,
+                max,
+                ready: (),
+            }))
+    }
+
+    /// Nothing to continue from. Refused only when the count is known: without one, a model that
+    /// adds a BOS still has a token to continue from, and the generator reports an empty prompt as
+    /// this same error.
+    fn count_fault(&self, tokens: u32) -> Option<ParamError> {
+        (tokens == 0).then(ParamError::empty_prompt)
+    }
+}
 
 /// A `/v1/completions` request (OpenAI's legacy wire format). Unknown fields are ignored, as on the
 /// chat route — `user` among them, which OpenAI clients send routinely.
@@ -199,6 +237,9 @@ struct TextChoice {
     index: usize,
     logprobs: Option<ChatLogprobs>,
     finish_reason: Option<String>,
+    /// As [`CompletionChoice::context_full`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    context_full: bool,
 }
 
 fn text_event(
@@ -207,20 +248,24 @@ fn text_event(
     created: i64,
     text: &str,
     logprobs: Option<ChatLogprobs>,
-    finish: Option<&str>,
+    finish: Option<Finish>,
 ) -> Event {
+    let mut choice = serde_json::json!({
+        "text": text,
+        "index": 0,
+        "logprobs": logprobs,
+        "finish_reason": finish.map(Finish::as_str),
+    });
+    if finish == Some(Finish::ContextFull) {
+        choice["context_full"] = true.into();
+    }
     Event::default()
         .json_data(serde_json::json!({
             "id": cid,
             "object": "text_completion",
             "created": created,
             "model": model,
-            "choices": [{
-                "text": text,
-                "index": 0,
-                "logprobs": logprobs,
-                "finish_reason": finish,
-            }],
+            "choices": [choice],
         }))
         .expect("strings and numbers always serialize, a non-finite float as null")
 }
@@ -251,86 +296,24 @@ pub async fn completions_handler(
         // A body the extractor refused keeps the status that says why (413 for an oversize body,
         // 415 for a missing JSON content type); everything else is the `400` an OpenAI client
         // expects, not axum's `422`.
-        Err(e) => return openai_response(&refuse_body(&state, ROUTE, e)),
+        Err(e) => return openai_response(&refuse_body(&state, ENDPOINT.route, e)),
     };
-    let refused =
-        |e: ParamError| openai_response(&refuse(&state, ROUTE, &req.model, e.param, e.message));
-    let prompt = match req.validate().and_then(|()| req.prompt_text()) {
-        Ok(p) => p,
-        Err(e) => return refused(e),
-    };
-    let mut params = match GenParams::from_request(&req.sampling_shape()) {
-        Ok(p) => p,
-        Err(e) => return refused(e),
-    };
-    params.max_tokens = clamp_max_tokens(params.max_tokens, max_reply_tokens(&state.cfg));
-    params.tenant = request_tenant(&state.cfg, &headers);
-
-    let entry = state.route(&req.model);
-    if let Err(e) = check_against_model(&params, &entry) {
-        return refused(e);
-    }
-    let ctx = ReqCtx {
-        id: next_req_id(),
-        cid: make_id().replacen("chatcmpl-", "cmpl-", 1),
-        model_id: entry.id.to_string(),
-        created: unix_ts(),
-        deadline: request_timeout(&state.cfg).and_then(RequestDeadline::arm),
-        keep_alive: sse_keep_alive(&state.cfg),
+    let asked = Asked {
+        model: &req.model,
         stream: req.stream,
-        include_usage: req.stream_options.as_ref().is_some_and(|o| o.include_usage),
-        stats: state.stats.clone(),
+        stream_options: req.stream_options.as_ref(),
     };
-
-    // Count the prompt BEFORE queueing for a slot, under the same bound the chat route prepares
-    // under. An over-long one would otherwise wait for a slot it can never use, and a streamed one
-    // would be handed a `200` before the overflow was known. A backend that cannot count a raw
-    // prompt answers `None`, and its generator then reports the overflow, which reaches the client
-    // as the same `400`.
-    let (prompt, counted) = match entry.engine.clone() {
-        None => (prompt, Ok(None)),
-        Some(engine) => {
-            let joined = prepare_bounded(&entry, &ctx, move || {
-                let counted = engine.prepare_completion(&prompt);
-                (prompt, counted)
-            })
-            .await;
-            match joined {
-                Ok(parts) => parts,
-                Err(failure) => return openai_response(&failure),
-            }
-        }
+    let admitted = match admit(&state, &headers, ENDPOINT, asked, parse(&req)).await {
+        Ok(admitted) => admitted,
+        Err(failure) => return openai_response(&failure),
     };
-    let prompt_tokens = counted.as_ref().ok().copied().flatten().map(|(n, _)| n);
-    let refused = match counted {
-        Err(e) => Some(e),
-        // Nothing to continue from. Refused only when the count is known: without one, a model
-        // that adds a BOS still has a token to continue from, and the generator reports an empty
-        // prompt as this same error.
-        Ok(Some((0, _))) => Some(ParamError::empty_prompt().into()),
-        Ok(Some((tokens, Some(max)))) if tokens > max => Some(
-            ContextLengthExceeded::prompt_too_long(INPUT, max as usize, tokens as usize).into(),
-        ),
-        Ok(_) => None,
-    };
-
-    log_request_start(
-        ctx.id,
-        RequestStart {
-            route: ROUTE,
-            model: &ctx.model_id,
-            messages: 1,
-            prompt_chars: prompt.len(),
-            prompt_tokens,
-            max_tokens: params.max_tokens,
-            stream: ctx.stream,
-        },
-    );
-    if let Some(e) = refused {
-        ctx.stats.fold_failure();
-        log_unprepared(ctx.id, INPUT, &e);
-        return openai_response(&Failure::from_error(&e, INPUT));
-    }
+    let Admitted {
+        entry,
+        ctx,
+        params,
+        prompt: TextPrompt(prompt),
+        ..
+    } = admitted;
 
     let echo = req.echo;
     if ctx.stream {
@@ -340,6 +323,14 @@ pub async fn completions_handler(
     }
 }
 
+/// The parameters and prompt of `req`, or the first fault in its fields.
+fn parse(req: &CompletionRequest) -> Result<(GenParams, TextPrompt), Failure> {
+    req.validate()?;
+    let prompt = req.prompt_text()?;
+    let params = GenParams::from_request(&req.sampling_shape())?;
+    Ok((params, TextPrompt(prompt)))
+}
+
 async fn non_streaming(
     entry: ModelEntry,
     prompt: String,
@@ -347,7 +338,7 @@ async fn non_streaming(
     params: GenParams,
     ctx: ReqCtx,
 ) -> Response {
-    let stats_blk = ctx.stats.clone();
+    let stats_blk = ctx.count.stats.clone();
     let want_logprobs = params.logprobs;
     let ran = run_unary(&entry, &ctx, INPUT, move |engine, cancel| {
         let mut text = if echo { prompt.clone() } else { String::new() };
@@ -370,24 +361,19 @@ async fn non_streaming(
         Ok(ran) => ran,
         Err(failure) => return openai_response(&failure),
     };
-    let ReqCtx {
-        id: req_id,
-        cid,
-        model_id,
-        created,
-        stream,
-        stats,
-        ..
-    } = ctx;
     // A deadline hit is a truncation, as on the chat route: the generator saw only an abort.
-    let finish = if deadline_hit {
+    let finish = if deadline_hit && outcome.finish != Finish::ContextFull {
         Finish::Length
     } else {
         outcome.finish
     };
-    let rec = tally.finish(outcome, finish);
-    stats.fold_completion(&rec);
-    log_request_done(req_id, &model_id, stream, &rec);
+    ctx.settle(&tally, outcome, finish);
+    let ReqCtx {
+        cid,
+        model_id,
+        created,
+        ..
+    } = ctx;
     Json(TextCompletionResponse {
         id: cid,
         object: "text_completion",
@@ -398,6 +384,7 @@ async fn non_streaming(
             index: 0,
             logprobs: want_logprobs.then(|| ChatLogprobs::from_tokens(&logprobs)),
             finish_reason: Some(finish.as_str().into()),
+            context_full: finish == Finish::ContextFull,
         }],
         usage: UsageInfo::from_outcome(&outcome),
     })
@@ -412,23 +399,23 @@ async fn streaming(
     ctx: ReqCtx,
 ) -> Response {
     // The job's own copy: it runs on the blocking thread, past this borrow of `ctx`.
-    let ReqCtx {
-        id: req_id,
-        cid,
-        model_id,
-        created,
-        stream,
-        include_usage,
-        stats,
-        ..
-    } = ctx.clone();
+    let own = ctx.clone();
     run_streamed(&entry, &ctx, move |mut job| {
+        let ReqCtx {
+            cid,
+            model_id,
+            created,
+            include_usage,
+            count,
+            ..
+        } = &own;
+        let (created, include_usage) = (*created, *include_usage);
         let Some(engine) = job.engine.clone() else {
             job.done.fail("no engine loaded");
             return;
         };
         if echo {
-            job.send(text_event(&cid, &model_id, created, &prompt, None, None));
+            job.send(text_event(cid, model_id, created, &prompt, None, None));
         }
         let mut tally = ReqTally::new();
         let pending_logprobs = std::cell::RefCell::new(Vec::new());
@@ -437,20 +424,21 @@ async fn streaming(
             &params,
             &job.cancel,
             &mut |piece| {
-                tally.on_text_delta(&stats);
+                tally.on_text_delta(&count.stats);
                 let mut pending = pending_logprobs.borrow_mut();
                 let logprobs = if pending.is_empty() {
                     None
                 } else {
                     Some(ChatLogprobs::from_tokens(&std::mem::take(&mut *pending)))
                 };
-                job.send(text_event(&cid, &model_id, created, piece, logprobs, None));
+                job.send(text_event(cid, model_id, created, piece, logprobs, None));
             },
             &mut |lp| pending_logprobs.borrow_mut().push(lp),
         );
         match res {
             Ok(outcome) => {
                 let finish = job.finish(outcome.finish);
+                job.settle(&own, &tally, outcome, finish);
                 let pending_logprobs = pending_logprobs.into_inner();
                 let last_logprobs = if pending_logprobs.is_empty() {
                     None
@@ -458,19 +446,16 @@ async fn streaming(
                     Some(ChatLogprobs::from_tokens(&pending_logprobs))
                 };
                 job.send(text_event(
-                    &cid,
-                    &model_id,
+                    cid,
+                    model_id,
                     created,
                     "",
                     last_logprobs,
-                    Some(finish.as_str()),
+                    Some(finish),
                 ));
                 if include_usage {
-                    job.send(text_usage_event(&cid, &model_id, created, &outcome));
+                    job.send(text_usage_event(cid, model_id, created, &outcome));
                 }
-                let rec = tally.finish(outcome, finish);
-                stats.fold_completion(&rec);
-                log_request_done(req_id, &model_id, stream, &rec);
                 job.done.settled();
             }
             Err(e) => job.fail(&e, INPUT),

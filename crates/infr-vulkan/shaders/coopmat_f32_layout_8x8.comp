@@ -1,0 +1,35 @@
+#version 460
+// KNOWN-ANSWER PROBE for the 8x8 f32 accumulator layout attn_flash_cm8.comp reads element by
+// element (see coopmat_i8_layout.comp for why the mapping has to be measured). Pinned at subgroup
+// 8. A[r][k] = [1, r, 0..], B[k][c] = [c + 1, 8, 0..], so C[r][c] = 8*r + c + 1: every element
+// distinct, non-zero and exact in f16 and f32.
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_basic : require
+layout(local_size_x = 8, local_size_y = 1, local_size_z = 1) in;
+layout(binding = 0) readonly buffer ABuf { float16_t a[]; }; // [8,16] row-major
+layout(binding = 1) readonly buffer BBuf { float16_t b[]; }; // [16,8] column-major: b[c*16+k]
+// outv[0] = elements per lane, outv[1] = gl_SubgroupSize, outv[2 + lane*8 + i] = component i.
+layout(binding = 2) writeonly buffer OutBuf { int outv[]; };
+void main() {
+    coopmat<float16_t, gl_ScopeSubgroup, 8, 16, gl_MatrixUseA> af;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 8, gl_MatrixUseB> bf;
+    coopmat<float, gl_ScopeSubgroup, 8, 8, gl_MatrixUseAccumulator> c =
+        coopmat<float, gl_ScopeSubgroup, 8, 8, gl_MatrixUseAccumulator>(0.0);
+    coopMatLoad(af, a, 0, 16, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatLoad(bf, b, 0, 16, gl_CooperativeMatrixLayoutColumnMajor);
+    c = coopMatMulAdd(af, bf, c);
+    uint lane = gl_SubgroupInvocationID;
+    uint len = c.length();
+    if (lane == 0u) {
+        outv[0] = int(len);
+        outv[1] = int(gl_SubgroupSize);
+    }
+    for (uint i = 0u; i < len; i++) {
+        if (lane < 8u && i < 8u) {
+            outv[2u + lane * 8u + i] = int(c[i]);
+        }
+    }
+}

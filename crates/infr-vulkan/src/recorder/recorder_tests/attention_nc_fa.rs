@@ -989,12 +989,25 @@ type NcFaBenchCell = (
 );
 
 /// The `attn_nc_fa` microbenchmark's cells: each model shape at a shallow, an 8K-deep and a
-/// 32K-deep context, 512 query rows (one prefill ubatch). The windowed shape reads a ring
+/// 32K-deep context, 512 query rows (one prefill ubatch), and the attention of a 512-token prompt
+/// behind 16384 tokens. The windowed shape reads a ring
 /// cache sized as the runner sizes it (window plus ubatch, rounded up to 64 rows).
 const NC_FA_BENCH_CELLS: &[NcFaBenchCell] = &[
     ("qwen3-1.7b nh16/8 hd128", 512, 512, 16, 8, 128, 0, None),
     ("qwen3-1.7b nh16/8 hd128", 512, 8192, 16, 8, 128, 0, None),
     ("qwen3-1.7b nh16/8 hd128", 512, 32768, 16, 8, 128, 0, None),
+    ("qwen3-1.7b nh16/8 hd128", 512, 16896, 16, 8, 128, 0, None),
+    ("gemma3-1b nh4/1 hd256", 512, 16896, 4, 1, 256, 0, None),
+    (
+        "gemma3-1b nh4/1 hd256",
+        512,
+        16896,
+        4,
+        1,
+        256,
+        512,
+        Some(1024),
+    ),
     ("qwen3-8b nh32/8 hd128", 512, 512, 32, 8, 128, 0, None),
     ("qwen3-8b nh32/8 hd128", 512, 8192, 32, 8, 128, 0, None),
     ("qwen3-8b nh32/8 hd128", 512, 32768, 32, 8, 128, 0, None),
@@ -1077,8 +1090,9 @@ fn nc_fa_bench_peak_estimate(be: &VulkanBackend) -> Option<f64> {
 /// covers creating the recorder, recording, submitting and waiting on the fence as well as
 /// the kernel, a fixed cost that weighs most on the shallow cells. The work bound is off
 /// (`submit.budget_ms = 0`) so each dispatch runs whole; other tuning comes from the
-/// environment (`INFR_TUNE`), which is how two builds are compared. A measurement, not a
-/// check: it asserts nothing.
+/// environment (`INFR_TUNE`), which is how two builds are compared. Where `attn_flash_cm8` takes
+/// the cell (`attn_flash.cm8`), it is timed as well, with how many times faster it is. A
+/// measurement, not a check: it asserts nothing.
 #[test]
 #[ignore = "requires a Vulkan GPU; a microbenchmark"]
 fn attention_prefill_nc_fa_bench() {
@@ -1126,32 +1140,53 @@ fn attention_prefill_nc_fa_bench() {
         let out = be
             .alloc(rows * nh * hd * 4, BufferUsage::Activations)
             .unwrap();
-        let once = || {
-            let rec = be.recorder().unwrap();
-            let t0 = std::time::Instant::now();
-            rec.attention_prefill_nc_fa(
-                bq.as_ref(),
-                bk.as_ref(),
-                bv.as_ref(),
-                out.as_ref(),
-                rows,
-                kv_len,
-                nh,
-                nkv,
-                hd,
-                kv_len - rows,
-                window,
-                0.0,
-                rcap * nkv * hd,
-            );
-            rec.finish().unwrap();
-            t0.elapsed().as_secs_f64() * 1e3
+        let time = |cm8: bool| {
+            let once = || {
+                let rec = be.recorder().unwrap();
+                let t0 = std::time::Instant::now();
+                if cm8 {
+                    rec.attention_prefill_cm8(
+                        bq.as_ref(),
+                        bk.as_ref(),
+                        bv.as_ref(),
+                        out.as_ref(),
+                        rows,
+                        kv_len,
+                        nh,
+                        nkv,
+                        hd,
+                        kv_len - rows,
+                        window,
+                        0.0,
+                        rcap * nkv * hd,
+                    );
+                } else {
+                    rec.attention_prefill_nc_fa(
+                        bq.as_ref(),
+                        bk.as_ref(),
+                        bv.as_ref(),
+                        out.as_ref(),
+                        rows,
+                        kv_len,
+                        nh,
+                        nkv,
+                        hd,
+                        kv_len - rows,
+                        window,
+                        0.0,
+                        rcap * nkv * hd,
+                    );
+                }
+                rec.finish().unwrap();
+                t0.elapsed().as_secs_f64() * 1e3
+            };
+            once();
+            let runs = if kv_len >= 32768 { 3 } else { 5 };
+            let mut ms: Vec<f64> = (0..runs).map(|_| once()).collect();
+            ms.sort_by(f64::total_cmp);
+            (ms[runs / 2], ms)
         };
-        once();
-        let runs = if kv_len >= 32768 { 3 } else { 5 };
-        let mut ms: Vec<f64> = (0..runs).map(|_| once()).collect();
-        ms.sort_by(f64::total_cmp);
-        let med = ms[runs / 2];
+        let (med, ms) = time(false);
         let gflop = 4.0 * (rows * kv_len * hd * nh) as f64 / 1e9;
         let rate = gflop / (med / 1e3);
         // The keys each row attends to (causal end, window base), for a rate a windowed cell
@@ -1175,5 +1210,13 @@ fn attention_prefill_nc_fa_bench() {
                 None => "peak unknown".to_string(),
             },
         );
+        if be.attn_cm8_takes(nh, nkv, hd) {
+            let (matrix, ms) = time(true);
+            println!(
+                "{:<24} attn_flash_cm8: {matrix:>9.2} ms, {:.2}x  (runs {ms:.2?})",
+                "",
+                med / matrix
+            );
+        }
     }
 }

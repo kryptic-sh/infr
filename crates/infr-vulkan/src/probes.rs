@@ -276,35 +276,92 @@ impl VulkanBackend {
         }
     }
 
+    /// The 8x8x16 flash prefill may be dispatched: `attn_flash.cm8` engaged (the device has the
+    /// tile and pins a subgroup of 8) and its accumulator layout was verified.
+    pub(crate) fn attn_cm8_ready(&self) -> bool {
+        self.tuning().flash_cm8
+            && self.shared.caps.f16_coopmat_8x8()
+            && self.shared.cm8_layout_ok.get() == Some(&true)
+    }
+
+    /// Check once at init that this driver lays an 8x8 f32 accumulator out as `attn_flash_cm8`
+    /// reads it ([`crate::caps::check_cm8_layout`]). Does nothing unless `attn_flash.cm8` engaged;
+    /// a refusal leaves prefill on `attn_nc_fa`, with an error that says why.
+    pub(crate) fn verify_cm8_layout(&self) {
+        if !(self.tuning().flash_cm8 && self.shared.caps.f16_coopmat_8x8()) {
+            return;
+        }
+        let (a, b) = crate::caps::cm8_probe_inputs();
+        let verdict = self
+            .run_layout_probe(
+                "coopmat_f32_layout_8x8",
+                crate::kernels::coopmat_f32_layout_8x8_spv(),
+                crate::caps::CM8_SUBGROUP,
+                bytemuck::cast_slice(&a),
+                bytemuck::cast_slice(&b),
+                crate::caps::CM8_PROBE_WORDS,
+            )
+            .map_err(|e| format!("the probe could not run ({e})"))
+            .and_then(|out| crate::caps::check_cm8_layout(&out));
+        if let Err(why) = &verdict {
+            tracing::error!(
+                "[infr] attn_flash.cm8 REFUSED: {why}. The kernel would return plausible wrong \
+                 numbers on this driver, so prefill attention stays on attn_nc_fa."
+            );
+        }
+        let _ = self.shared.cm8_layout_ok.set(verdict.is_ok());
+    }
+
     /// Dispatch `coopmat_i8_layout.comp` once and return its readback (see
-    /// [`crate::caps::check_i8_coopmat_layout`] for what the words mean). Built through the
-    /// FALLIBLE kernel path and torn down immediately: a driver that refuses the pipeline for this
-    /// coopmat config is answering the probe's question, not crashing the process.
+    /// [`crate::caps::check_i8_coopmat_layout`] for what the words mean), at the subgroup of 32
+    /// the kernel it probes for is pinned to: its lane->element arithmetic only holds there.
     fn run_i8_coopmat_layout_probe(&self) -> Result<Vec<i32>> {
+        let (a, b) = crate::caps::frag_probe_inputs();
+        self.run_layout_probe(
+            "coopmat_i8_layout",
+            crate::kernels::coopmat_i8_layout_spv(),
+            32,
+            bytemuck::cast_slice(&a),
+            bytemuck::cast_slice(&b),
+            crate::caps::FRAG_PROBE_WORDS,
+        )
+    }
+
+    /// Dispatch the accumulator-layout probe `spv` once at a pinned `subgroup` over the operands
+    /// `a` and `b`, and return the `words` it wrote. Built through the FALLIBLE kernel path and
+    /// torn down immediately: a driver that refuses the pipeline for this coopmat config is
+    /// answering the probe's question, not crashing the process.
+    fn run_layout_probe(
+        &self,
+        name: &'static str,
+        spv: &[u32],
+        subgroup: u32,
+        a: &[u8],
+        b: &[u8],
+        words: usize,
+    ) -> Result<Vec<i32>> {
         let k = crate::ops::try_make_compute_kernel(
             &self.shared.device,
             self.shared.pipeline_cache,
-            "coopmat_i8_layout",
-            crate::kernels::coopmat_i8_layout_spv(),
+            name,
+            spv,
             3,
             0,
-            // The kernel this probes is dispatched at a pinned subgroup 32, and its lane->element
-            // arithmetic only holds there; pin the probe identically.
-            Some(32),
+            // Pinned as the kernel it probes for is.
+            Some(subgroup),
             self.shared.push_descriptor.is_some(),
             self.kernel_limits(),
             self.shared.rte_f16.load(Ordering::Relaxed),
             self.shared.wave64,
         )?;
         let run = || -> Result<Vec<i32>> {
-            let (a, b) = crate::caps::frag_probe_inputs();
             let abuf = self.alloc(a.len(), BufferUsage::Staging)?;
             let bbuf = self.alloc(b.len(), BufferUsage::Staging)?;
-            self.upload(abuf.as_ref(), bytemuck::cast_slice(&a))?;
-            self.upload(bbuf.as_ref(), bytemuck::cast_slice(&b))?;
+            self.upload(abuf.as_ref(), a)?;
+            self.upload(bbuf.as_ref(), b)?;
             // Zero-initialised (the `alloc` calloc contract) — which is what makes an element the
             // device never writes detectable as a mismatch rather than as stale VRAM.
-            let out = self.alloc(crate::caps::FRAG_PROBE_WORDS * 4, BufferUsage::Readback)?;
+            let out = self.alloc(words * 4, BufferUsage::Readback)?;
             let vk_bufs = [
                 as_vk_buf(abuf.as_ref())?.buffer,
                 as_vk_buf(bbuf.as_ref())?.buffer,
@@ -321,7 +378,7 @@ impl VulkanBackend {
                 binding.bind(cmd, k.pipeline_layout);
                 shared.device.cmd_dispatch(cmd, 1, 1, 1);
             })?;
-            let mut bytes = vec![0u8; crate::caps::FRAG_PROBE_WORDS * 4];
+            let mut bytes = vec![0u8; words * 4];
             self.download(out.as_ref(), &mut bytes)?;
             Ok(bytemuck::cast_slice(&bytes).to_vec())
         };

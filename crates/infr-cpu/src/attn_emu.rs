@@ -12,7 +12,9 @@
 //! - The flash kernels (`attn_flash_softmax.glsl`): f32 scores against a running max that moves
 //!   with each block of [`AttnEmu::kv_tile`] keys, f16 probabilities against that max into P·V, the
 //!   row's sum over the probabilities before they round, and the sum and the output rescaled by
-//!   `exp(old max - new max)` when the max moves.
+//!   `exp(old max - new max)` when the max moves. They are causal, and their blocks start at key 0.
+//! - A block-wise kernel that also reads a sliding window declares its blocks on a fixed grid of
+//!   key positions ([`AttnEmu::kv_tile_aligned`]), so a row's blocks follow from its window alone.
 //!
 //! **Not reproduced:** the summation order of a dot, of a row's sum and of P·V (a cooperative
 //! matrix, a subgroup reduction and a split-K partition each sum in an order of their own), the
@@ -48,6 +50,8 @@ pub struct AttnEmu {
     pub q_scaled: bool,
     /// The keys per block of an online softmax, or `None` for one over the whole row.
     pub kv_tile: Option<usize>,
+    /// The blocks lie on multiples of `kv_tile` key positions, so a windowed row has them too.
+    pub kv_tile_aligned: bool,
 }
 
 impl AttnEmu {
@@ -60,6 +64,7 @@ impl AttnEmu {
         p: Round::None,
         q_scaled: false,
         kv_tile: None,
+        kv_tile_aligned: false,
     };
 
     /// `precision`, the one the attention op `name` declared, as an emulation. `rounds` are the
@@ -78,6 +83,7 @@ impl AttnEmu {
             p,
             q_scaled,
             kv_tile,
+            kv_tile_aligned,
             ..
         } = precision
         else {
@@ -91,6 +97,7 @@ impl AttnEmu {
             p,
             q_scaled,
             kv_tile: kv_tile.map(|t| t as usize),
+            kv_tile_aligned,
         };
         if name == "Mla" {
             // `mla.comp` computes in f32 throughout, so anything else is a declaration this
@@ -107,6 +114,15 @@ impl AttnEmu {
         }
         if kv_tile == Some(0) {
             return Err("an attention op declared a block of 0 keys".into());
+        }
+        if kv_tile_aligned && kv_tile.is_none() {
+            return Err("an attention op declared aligned blocks of keys and no block".into());
+        }
+        if q == Round::F16Exp15 || s == Round::F16Exp15 {
+            return Err(format!(
+                "an attention op declared {precision:?}: a query or a score passes 2, where \
+                 F16Exp15 holds only infinity"
+            ));
         }
         // A dequantize prepass, or the cast of an f32 cache, leaves the f16 scratch the kernel
         // reads. The report does not say which side it holds, which only matters when the two
@@ -162,10 +178,17 @@ impl AttnEmu {
                     .into(),
             );
         }
-        if self.kv_tile.is_some() && (g.window > 0 || g.canvas_lo.is_some()) {
+        if self.kv_tile.is_some() && g.canvas_lo.is_some() {
             return Err(
-                "an online softmax over blocks declared on a windowed or bidirectional mask: the \
-                 flash kernels are causal only"
+                "an online softmax over blocks declared on a bidirectional mask: the flash \
+                 kernels are causal only"
+                    .into(),
+            );
+        }
+        if self.kv_tile.is_some() && g.window > 0 && !self.kv_tile_aligned {
+            return Err(
+                "an online softmax over blocks declared on a windowed mask without saying where \
+                 the blocks lie: a flash kernel that does not is causal only"
                     .into(),
             );
         }
@@ -223,8 +246,14 @@ impl AttnEmu {
             Some(tile) => {
                 let (mut max, mut sum) = (FLASH_MAX_INIT, 0.0f32);
                 let mut e = vec![0.0f32; tile];
-                for b0 in (lo..hi).step_by(tile) {
-                    let b1 = (b0 + tile).min(hi);
+                // A causal row starts at key 0, on the grid either way.
+                let start = if self.kv_tile_aligned {
+                    lo - lo % tile
+                } else {
+                    lo
+                };
+                for grid in (start..hi).step_by(tile) {
+                    let (b0, b1) = (grid.max(lo), (grid + tile).min(hi));
                     let e = &mut e[..b1 - b0];
                     for (x, j) in e.iter_mut().zip(b0..b1) {
                         *x = score(j);

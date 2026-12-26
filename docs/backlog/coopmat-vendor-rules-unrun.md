@@ -36,9 +36,10 @@ them.
   `mx550-nvidia`'s `NvidiaPreTuring` needs no `warps_per_sm`.
 - Whether the Intel `Tile8Only` verdict is the right shape for `infr` at all. It
   was chosen so the `_cm8` `native_gemm_warp` builds stay reachable on Alchemist
-  (they are the only kernels at that shape, and the only reason the opt-in
-  exists); the alternative — refusing Intel pre-Xe2 coopmat outright, as
-  upstream does — would make those builds dead code on every Intel part.
+  (they and `attn_flash_cm8` are the only kernels at that shape, and the only
+  reason the opt-ins exist); the alternative — refusing Intel pre-Xe2 coopmat
+  outright, as upstream does — would make those builds dead code on every Intel
+  part.
 - That an `AMD_PROPRIETARY` refusal is survivable: it drops the device to the
   non-coopmat ladder, which is a large prefill regression, not a failure. There
   is no force-on knob to override the deny-list; adding one

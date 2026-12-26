@@ -1,6 +1,6 @@
 //! The table as sorted text, what a cache of emulated runs keys by.
 
-use super::{Emulation, EntryKey, SumOrder};
+use super::{AttnEmu, Emulation, EntryKey, SumOrder};
 use infr_core::precision::Part;
 
 /// `key`'s op and forward as the fingerprint writes them: an op filed for every forward as its
@@ -15,6 +15,30 @@ fn key_text(key: EntryKey, part: Option<Part>) -> String {
         Some(f) => format!("{op} forward {f}"),
         None => op,
     }
+}
+
+/// An attention entry as text. The key grid (`kv_tile_aligned`) is written only where it is on, as
+/// the sum order below is: a stored report of kernels without one keeps its text.
+fn attention_text(a: &AttnEmu) -> String {
+    let AttnEmu {
+        q,
+        k,
+        v,
+        s,
+        p,
+        q_scaled,
+        kv_tile,
+        kv_tile_aligned,
+    } = a;
+    let aligned = if *kv_tile_aligned {
+        ", kv_tile_aligned: true"
+    } else {
+        ""
+    };
+    format!(
+        "AttnEmu {{ q: {q:?}, k: {k:?}, v: {v:?}, s: {s:?}, p: {p:?}, q_scaled: {q_scaled:?}, \
+         kv_tile: {kv_tile:?}{aligned} }}"
+    )
 }
 
 impl Emulation {
@@ -58,7 +82,7 @@ impl Emulation {
         lines.extend(
             self.attention
                 .iter()
-                .map(|(&k, v)| format!("attention {} {v:?}", key_text(k, None))),
+                .map(|(&k, v)| format!("attention {} {}", key_text(k, None), attention_text(v))),
         );
         if let Some((parts, kv)) = &self.uniform {
             lines.extend(parts.iter().map(|(p, v)| format!("uniform {p:?} {v:?}")));
@@ -68,7 +92,7 @@ impl Emulation {
             lines.push(format!("uniform order {o:?} computed"));
         }
         if let Some(a) = &self.uniform_attention {
-            lines.push(format!("uniform attention {a:?}"));
+            lines.push(format!("uniform attention {}", attention_text(a)));
         }
         // Only a non-default order is written: a fingerprint with no such line is that of the
         // default order.

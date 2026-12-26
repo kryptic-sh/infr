@@ -20,6 +20,7 @@ fn declared(
         acc: Acc::F32,
         q_scaled,
         kv_tile,
+        kv_tile_aligned: false,
     }
 }
 
@@ -498,6 +499,22 @@ fn rounding_past_q_k_and_v_refuses_what_no_kernel_does() {
         .attend(&pool, dots, &g(false, 0, Some(0)), &mut out)
         .unwrap_err();
     assert!(err.contains("causal only"), "{err}");
+    // Blocks on a fixed grid of keys take a window, and still no canvas.
+    let grid = AttnEmu {
+        kv_tile_aligned: true,
+        ..FLASH
+    };
+    assert!(
+        grid.attend(&pool, dots, &g(false, 4, None), &mut out)
+            .is_ok()
+    );
+    let err = grid
+        .attend(&pool, dots, &g(false, 0, Some(0)), &mut out)
+        .unwrap_err();
+    assert!(
+        err.contains("bidirectional") && !err.contains("windowed"),
+        "{err}"
+    );
     // The three-pass attention reads a window.
     let split = AttnEmu {
         s: Round::F16,
@@ -510,4 +527,85 @@ fn rounding_past_q_k_and_v_refuses_what_no_kernel_does() {
             .attend(&pool, dots, &g(false, 4, None), &mut out)
             .is_ok()
     );
+}
+
+/// Known answer: [`SCORES`] under a window of 3, so keys 1 to 3, in blocks of 2 on the grid of key
+/// positions: key 1 alone, then keys 2 and 3. Blocks counted from the row's first key would be 1
+/// and 2, then 3, and round another probability.
+#[test]
+fn a_windowed_row_folds_on_the_grid_of_key_positions() {
+    let row = |emu: AttnEmu, window| {
+        let g = Geometry {
+            qs: &[1.0],
+            ks: &SCORES,
+            vs: &VALUES,
+            rows: 1,
+            kv_len: 4,
+            nh: 1,
+            nkv: 1,
+            hd: 1,
+            scale: 1.0,
+            pos: 3,
+            cap_rows: 0,
+            window,
+            canvas_lo: None,
+            extras: false,
+        };
+        let mut o = [0.0f32];
+        emu.row(Dots::resolve::<false>(), &g, 0, 0, &mut o);
+        o[0]
+    };
+    let grid = AttnEmu {
+        kv_tile_aligned: true,
+        ..FLASH
+    };
+    let e1 = (-1.0f64).exp();
+    let p = f16(e1);
+    let sum = e1 * e1 + e1 + 1.0;
+    let on_grid = (e1 * e1 * VALUES[1] as f64 + p * VALUES[2] as f64 + VALUES[3] as f64) / sum;
+    let from_first = (e1 * (p * VALUES[1] as f64 + VALUES[2] as f64) + VALUES[3] as f64) / sum;
+    assert!((on_grid - from_first).abs() > 1e-5, "the two walks agree");
+    let got = f64::from(row(grid, 3));
+    assert!((got - on_grid).abs() < 1e-6, "{got} against {on_grid}");
+    // A causal row lies on the grid already: the same bits with and without it.
+    assert_eq!(row(grid, 0).to_bits(), row(FLASH, 0).to_bits());
+}
+
+/// Aligned blocks need a block.
+#[test]
+fn aligned_blocks_without_a_width_are_refused() {
+    let mut bad = declared(
+        Round::F16,
+        KvRead::Stored,
+        KvRead::Stored,
+        Round::None,
+        Round::None,
+        false,
+        None,
+    );
+    let Precision::Attention {
+        kv_tile_aligned, ..
+    } = &mut bad
+    else {
+        unreachable!("an attention declaration")
+    };
+    *kv_tile_aligned = true;
+    let err = AttnEmu::from_precision("Attention", bad, &[], &[DType::F16]).unwrap_err();
+    assert!(err.contains("aligned"), "{err}");
+}
+
+/// The scaled f16 of a probability holds only infinity from about 2 on, so an op that declares it
+/// for its query or its scores is refused; for the probabilities it is taken.
+#[test]
+fn the_scaled_f16_is_taken_for_probabilities_alone() {
+    let take = |q, s, p| {
+        let prec = declared(q, KvRead::Stored, KvRead::Stored, s, p, false, Some(32));
+        AttnEmu::from_precision("Attention", prec, &[], &[DType::F16])
+    };
+    let exp15 = Round::F16Exp15;
+    assert!(take(Round::F16, Round::None, exp15).is_ok());
+    for (q, s) in [(exp15, Round::None), (Round::F16, exp15)] {
+        let err = take(q, s, Round::None).unwrap_err();
+        assert!(err.contains("F16Exp15"), "{err}");
+    }
 }

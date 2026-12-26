@@ -1075,16 +1075,7 @@ impl<'a> Recorder<'a> {
         };
         let n_bufs = if sinks.is_some() { 5 } else { 4 };
         let k = self.be.kernel(name, spv, n_bufs, 36);
-        let mut p = [0u8; 36];
-        p[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
-        p[4..8].copy_from_slice(&(kv_len as u32).to_ne_bytes());
-        p[8..12].copy_from_slice(&(nh as u32).to_ne_bytes());
-        p[12..16].copy_from_slice(&(nkv as u32).to_ne_bytes());
-        p[16..20].copy_from_slice(&(hd as u32).to_ne_bytes());
-        p[20..24].copy_from_slice(&(pos as u32).to_ne_bytes());
-        p[24..28].copy_from_slice(&(window as u32).to_ne_bytes());
-        p[28..32].copy_from_slice(&scale.to_ne_bytes());
-        p[32..36].copy_from_slice(&(cap as u32).to_ne_bytes());
+        let p = prefill_tile_push(rows, kv_len, nh, nkv, hd, pos, window, scale, cap);
         // One workgroup per (query tile of bm / gqa rows, group of gqa heads; gqa divides nh),
         // reading only `gl_WorkGroupID`.
         let groups = (rows.div_ceil(bm / gqa) * (nh / gqa)) as u32;
@@ -1309,4 +1300,29 @@ impl<'a> Recorder<'a> {
             );
         }
     }
+}
+
+/// The bytes [`prefill_tile_push`] writes.
+pub(super) const PREFILL_TILE_PUSH_BYTES: usize = 36;
+
+/// The push block `attn_nc_fa` and `attn_flash_cm8` share. `scale` 0 takes the kernel's `1/√hd`,
+/// and `cap` is the cache's elements, from which it derives the ring's rows.
+#[expect(clippy::too_many_arguments, reason = "one argument per push constant")]
+pub(super) fn prefill_tile_push(
+    rows: usize,
+    kv_len: usize,
+    nh: usize,
+    nkv: usize,
+    hd: usize,
+    pos: usize,
+    window: usize,
+    scale: f32,
+    cap: usize,
+) -> [u8; PREFILL_TILE_PUSH_BYTES] {
+    let mut p = [0u8; PREFILL_TILE_PUSH_BYTES];
+    let words = [rows, kv_len, nh, nkv, hd, pos, window].map(|v| v as u32);
+    p[..28].copy_from_slice(bytemuck::cast_slice(&words));
+    p[28..32].copy_from_slice(&scale.to_ne_bytes());
+    p[32..36].copy_from_slice(&(cap as u32).to_ne_bytes());
+    p
 }

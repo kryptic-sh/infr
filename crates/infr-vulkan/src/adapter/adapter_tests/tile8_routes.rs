@@ -56,6 +56,7 @@ fn the_8x8_tile_without_gemm_cm8_leaves_every_quantized_route_alone() {
         };
         let tuning = crate::tuning::Tuning {
             gemm_cm8,
+            flash_cm8: tile.is_some(),
             gemm_mmq: true,
             gemm_mmq_fallback: true,
             gemm_quant_coopmat: true,
@@ -129,20 +130,18 @@ fn a_quantized_linear_takes_the_cm8_gemm_only_under_gemm_cm8() {
     for add in [false, true] {
         for on in [true, false] {
             let mut cfg = crate::test_config();
-            cfg.kernels.vulkan.tune.pin("gemm.cm8", "true");
+            // `attn_flash.cm8` gets the device the tile; `gemm.cm8` is what the routes read.
+            cfg.kernels.vulkan.tune.pin("attn_flash.cm8", "true");
+            let gemm_cm8 = if on { "true" } else { "false" };
+            cfg.kernels.vulkan.tune.pin("gemm.cm8", gemm_cm8);
             let made = VulkanBackend::new_with(std::sync::Arc::new(cfg));
-            let Some(mut be_) = infr_testkit::gpu_or_skip_noted(made) else {
+            let Some(be_) = infr_testkit::gpu_or_skip_noted(made) else {
                 return;
             };
             if !be_.caps().f16_coopmat_8x8() {
                 infr_testkit::not_exercised(NAME, "no usable 8x8x16 f16 cooperative matrix");
                 return;
             }
-            // What another parameter leaves behind: the device with the tile, `gemm.cm8` off.
-            std::sync::Arc::get_mut(&mut be_.shared)
-                .expect("a new backend is the only owner")
-                .tuning
-                .gemm_cm8 = on;
             let (g, xi, wi, ri, out) = q4k_graph(add);
             let mut bound = vec![(xi, infr_testkit::f32_bytes(&x)), (wi, w.clone())];
             let mut want = plain.clone();

@@ -61,12 +61,17 @@ const F16_MIN_NORMAL: f32 = 1.0 / 16384.0;
 /// 2^24: f16's subnormal grid is its reciprocal.
 const F16_SUBNORMAL_STEPS: f32 = 16_777_216.0;
 
-/// `x` rounded as `r` declares: to the nearest f16 or bf16, ties to even, or unchanged.
+/// The factor [`Round::F16Exp15`] rounds under, 2^15.
+const F16_EXP15: f32 = 32768.0;
+
+/// `x` rounded as `r` declares: to the nearest value of the narrow type, ties to even, or
+/// unchanged.
 pub fn round(r: Round, x: f32) -> f32 {
     match r {
         Round::None => x,
         Round::F16 => f16::from_f32(x).to_f32(),
         Round::Bf16 => bf16::from_f32(x).to_f32(),
+        Round::F16Exp15 => f16::from_f32(x * F16_EXP15).to_f32() / F16_EXP15,
     }
 }
 
@@ -361,6 +366,29 @@ mod tests {
         assert_eq!(round(Round::Bf16, 257.0), 256.0);
         assert_eq!(round(Round::Bf16, 259.0), 260.0);
         assert_eq!(round(Round::None, 257.0), 257.0);
+    }
+
+    /// `F16Exp15` agrees with f16 where f16 is normal and below 2, where it overflows. It keeps 11
+    /// bits down to 2^-29 and has its subnormal grid at 2^-39.
+    #[test]
+    fn the_scaled_f16_rounding_keeps_small_probabilities() {
+        for x in [1.0f32, 0.36787945, 0.1, 1.0 / 3.0, 2f32.powi(-14)] {
+            assert_eq!(round(Round::F16Exp15, x), round(Round::F16, x), "{x}");
+        }
+        assert_eq!(round(Round::F16Exp15, 2.0), f32::INFINITY);
+        // e^-10 is subnormal in f16, which keeps about 9 bits of it.
+        let x = (-10.0f32).exp();
+        let rel = |r| ((round(r, x) - x) / x).abs();
+        assert!(rel(Round::F16) > 2f32.powi(-12), "{}", rel(Round::F16));
+        assert!(rel(Round::F16Exp15) <= 2f32.powi(-11));
+        // Below half of f16's smallest subnormal, f16 holds only zero.
+        let tiny = 2f32.powi(-29);
+        assert_eq!(round(Round::F16, tiny), 0.0);
+        assert_eq!(round(Round::F16Exp15, tiny), tiny);
+        assert_eq!(
+            round(Round::F16Exp15, 2.5 * 2f32.powi(-39)),
+            2.0 * 2f32.powi(-39)
+        );
     }
 
     #[test]

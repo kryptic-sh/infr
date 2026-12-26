@@ -3,11 +3,11 @@
 //! prefill (`attn_partial_mrows_c256` and its 16-lane twin `attn_partial_mrows_c256_sg16`, with
 //! `attn_combine`), the cooperative-matrix flash prefill (`attn_flash_own`, `attn_flash_warp`,
 //! the head-dim-256 `attn_flash_own_bm16_hd256` and `attn_flash_combine`; the two head-dim-128
-//! builds' 32-row tiles where the device's shared memory does not hold the 64-row ones), the fma
-//! flash tile `attn_nc_fa`, latent attention (`mla`, `mla_sg`)
-//! and the online-softmax `attn.comp` (`attention`). Each case runs one attention op on inputs of
-//! its own, checks the one tagged kernel it dispatched and holds every output to an f64 reference
-//! over the operands rounded as the tag's descriptor says.
+//! builds' 32-row tiles where the device's shared memory does not hold the 64-row ones), the flash
+//! prefill on 8x8x16 tiles (`attn_flash_cm8`), the fma flash tile `attn_nc_fa`, latent
+//! attention (`mla`, `mla_sg`) and the online-softmax `attn.comp` (`attention`). Each case runs one
+//! attention op on inputs of its own, checks the one tagged kernel it dispatched and holds every
+//! output to an f64 reference over the operands rounded as the tag's descriptor says.
 //!
 //! **The reference** ([`reference_row`]) is the softmax the descriptor defines, in f64: Q, K and
 //! V rounded as declared ([`infr_core::emulate::round`], the rounding the CPU's attention
@@ -84,6 +84,8 @@
 //! masked) and `attn.comp` families run on any device; the 16-lane `attn_mrows` (`_sg16`) cases
 //! run where the device can pin subgroup width 16 and print SKIPPED elsewhere (such as fixed-32
 //! NVIDIA devices); the flash family needs cooperative matrices and prints SKIPPED elsewhere;
+//! the `attn_flash_cm8` cases need the 8x8x16 f16 tile and a pinned subgroup width of 8 and print
+//! SKIPPED elsewhere, while a device that has both and whose layout probe refuses fails them;
 //! latent attention runs both of its tiers where the subgroup tier's width can be pinned. Every
 //! case pins the tuning parameters that pick its kernel and says which it must dispatch.
 //!
@@ -100,7 +102,9 @@
 //! [`a_planted_mrows_wrong_p_precision_exceeds_the_bound`]) run real kernels and score them
 //! against a reference the fault would have to match; none edits a shader.
 
-use super::{CoopmatUnit, Lcg, assert_most_round, check_dispatch, rounded_of};
+use super::{
+    CoopmatUnit, Lcg, assert_built_stems_are_cased, assert_most_round, check_dispatch, rounded_of,
+};
 use crate::VulkanBackend;
 use crate::precision_table::{TABLE, row_of};
 use crate::recorder::flash_routed_build;
@@ -144,10 +148,11 @@ use run::{
 };
 
 /// The case ids of the attention families, as the table's rows name them.
-pub(super) const CASE_IDS: [&str; 6] = [
+pub(super) const CASE_IDS: [&str; 7] = [
     "attn_decode",
     "attn_mrows",
     "attn_flash",
+    "attn_flash_cm8",
     "attn_nc_fa",
     "attn_mla",
     "attn_online",
@@ -181,6 +186,17 @@ const ATTN_MROWS_CHUNK: usize = crate::adapter::ATTN_MROWS_CHUNK;
 /// descriptor declares as its `kv_tile`.
 const FLASH_TILE: usize = crate::recorder::FLASH_KV_TILE;
 
+/// The online-softmax block of `attn_flash_cm8` at head dim `hd`, as its descriptor declares it.
+fn flash_cm8_tile(hd: usize) -> usize {
+    match crate::precision::attn_flash_cm8(hd) {
+        Precision::Attention {
+            kv_tile: Some(tile),
+            ..
+        } => tile as usize,
+        other => panic!("{other:?} declares no block of keys"),
+    }
+}
+
 /// Keys per online-softmax batch of `mla_sg` (`mla.comp`'s `MLA_SG_KB`).
 const MLA_SG_BATCH: usize = 8;
 
@@ -211,6 +227,12 @@ fn attn_mrows_matches_its_emulation() {
 #[ignore = "requires a Vulkan GPU"]
 fn attn_flash_matches_its_emulation() {
     run_attention_family("attn_flash");
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn attn_flash_cm8_matches_its_emulation() {
+    run_attention_family("attn_flash_cm8");
 }
 
 #[test]
@@ -314,6 +336,7 @@ fn with_tile(prec: Precision, tile: usize) -> Precision {
         p,
         acc,
         q_scaled,
+        kv_tile_aligned,
         ..
     } = prec
     else {
@@ -328,6 +351,7 @@ fn with_tile(prec: Precision, tile: usize) -> Precision {
         acc,
         q_scaled,
         kv_tile: Some(tile as u32),
+        kv_tile_aligned,
     }
 }
 
@@ -1022,6 +1046,21 @@ fn the_attention_block_widths_are_the_built_kernels() {
             "{stem}"
         );
     }
+    for (stem, hd) in [
+        ("attn_flash_cm8_hd128", 128),
+        ("attn_flash_cm8_hd128_g2", 128),
+        ("attn_flash_cm8_hd128_g4", 128),
+        ("attn_flash_cm8_hd256", 256),
+        ("attn_flash_cm8_hd256_g2", 256),
+        ("attn_flash_cm8_hd256_g4", 256),
+    ] {
+        let bn = format!("{}u", flash_cm8_tile(hd));
+        assert_eq!(
+            values_after(&built_code(stem), "const uint BN =", ';'),
+            [bn.as_str()],
+            "{stem}"
+        );
+    }
     let batch = MLA_SG_BATCH.to_string();
     assert_eq!(
         values_after(
@@ -1053,6 +1092,18 @@ fn every_mla_sg_build_adds_into_its_running_sums_through_running_sum() {
             assert!(code.contains(call), "{stem}: no `{call}`");
         }
     }
+}
+
+/// The rows of `attn_flash_cm8` name its case by prefix, so the case has to run every build under
+/// them: a build added without one fails here.
+#[test]
+fn the_cm8_cases_run_every_cm8_build() {
+    let cases = cases();
+    let ours = cases.iter().filter(|c| c.family == "attn_flash_cm8");
+    assert_built_stems_are_cased(
+        |stem| stem.starts_with("attn_flash_cm8"),
+        ours.map(|c| c.stem),
+    );
 }
 
 /// Every case id is a family some case runs.

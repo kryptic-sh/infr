@@ -10,6 +10,8 @@ pub(super) struct AttnRun {
     pub(super) tags: Vec<DispatchTag>,
     /// The device ran cooperative matrices for this run.
     pub(super) coopmat: bool,
+    /// `attn_flash_cm8` was ready for this run (`VulkanBackend::attn_cm8_ready`).
+    pub(super) attn_cm8: bool,
     /// `mla_sg`'s tier was open to the run (`kernels::mla_sg_tier`: the device pins the subgroup
     /// width its fixup sums, and the case left `mla.sg_enabled` on).
     pub(super) mla_sg: bool,
@@ -65,6 +67,12 @@ fn finish(be: &VulkanBackend, case: &AttnCase, got: Vec<f32>) -> AttnRun {
         phase.inconsistent.is_empty(),
         "inconsistent dispatches: {phase}"
     );
+    // Device init turns the parameter off where the tile or its pin is missing, so on here means the
+    // layout probe refused a card that has both: a failure, not a kernel the card cannot take.
+    assert!(
+        !be.tuning().flash_cm8 || be.attn_cm8_ready(),
+        "the device has the 8x8x16 tile and its layout probe refused it"
+    );
     let facts = &be.tuning_report().device;
     AttnRun {
         got,
@@ -75,6 +83,7 @@ fn finish(be: &VulkanBackend, case: &AttnCase, got: Vec<f32>) -> AttnRun {
         ),
         tags: be.precision_log().tags(),
         coopmat: be.caps().f16_coopmat(),
+        attn_cm8: be.attn_cm8_ready(),
         mla_sg: crate::kernels::mla_sg_tier(be.tuning(), be.caps()),
         mrows_sg: be.tuning().attn_mrows_subgroup,
         unit: CoopmatUnit::of(facts.arch),
@@ -509,6 +518,9 @@ pub fn check_online_attention(
 pub(super) fn unreachable_reason(case: &AttnCase, run: &AttnRun) -> Option<&'static str> {
     if case.family == "attn_flash" && !run.coopmat {
         return Some("the device runs no cooperative matrices, so prefill takes attn_nc_fa");
+    }
+    if case.family == "attn_flash_cm8" && !run.attn_cm8 {
+        return Some("the device has no verified 8x8x16 f16 cooperative matrix at subgroup 8");
     }
     if case.stem.ends_with("_sg16") && run.mrows_sg != 16 {
         return Some(

@@ -214,19 +214,19 @@ Selects the 8x8x16 f16 cooperative-matrix tile and the `native_gemm_warp` `_cm8`
 prefill GEMM on a device whose only trusted f16 tile it is and that can pin a
 subgroup of 16 (Intel Arc / ANV XMX); no effect where 16x16x16 is available or
 no usable 8x8x16 tile exists (`infr tune show` and the startup log say why).
-Every other coopmat kernel stays on its non-coopmat fallback on an 8x8x16
-device. Cooperative matrix on Intel pre-Xe2 is a documented regression in
-llama.cpp, so it stays off everywhere.
+Every other coopmat kernel but `attn_flash_cm8` (`attn_flash.cm8`) stays on its
+non-coopmat fallback on an 8x8x16 device. Cooperative matrix on Intel pre-Xe2 is
+a documented regression in llama.cpp, so it stays off everywhere.
 
 **Capability trust rules (`caps::coopmat_trust`):**
 `crates/infr-vulkan/src/caps/coopmat.rs` filters the enumerated coopmat shape
 list (`init/capabilities.rs`, `init/coopmat.rs`) matching llama.cpp's
 `ggml_vk_khr_cooperative_matrix_support`: AMD proprietary + AMDVLK are trusted
 only on RDNA3+, and Intel pre-Xe2 drops 16x16x16 while keeping 8x8x16 behind
-`gemm.cm8=true`. Generalizing known-answer validation to f16/bf16/f8 coopmat
-tiers was considered and declined: unlike int8 (which reads accumulator elements
-directly), those tiers only move data via `coopMatLoad`/ `coopMatStore` with an
-explicit layout enum.
+`gemm.cm8=true` or `attn_flash.cm8=true`. Generalizing known-answer validation
+to f16/bf16/f8 coopmat tiers was considered and declined: unlike int8 (which
+reads accumulator elements directly), those tiers only move data via
+`coopMatLoad`/ `coopMatStore` with an explicit layout enum.
 
 ### `gemm.act_scale`
 

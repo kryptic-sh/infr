@@ -7,7 +7,8 @@ S5f's attention cases (`kernel_precision/attention/cases.rs`) cover `attn_kv`,
 `attn_partial_mrows_c256_sg16` with `attn_combine` (`attn_mrows`),
 `attn_flash_own` and `attn_flash_warp` (their `_bm32` builds where shared memory
 does not hold the 64-row tile) and `attn_flash_own_bm16_hd256` with
-`attn_flash_combine` (prefill on a coopmat device), `attn_nc_fa_hd128_g2` and
+`attn_flash_combine` (prefill on a coopmat device), every `attn_flash_cm8` build
+(on a device with the 8x8x16 tile), `attn_nc_fa_hd128_g2` and
 `attn_nc_fa_hd256_g2`, `mla_sg` (with `mla_sg_ff`, `mla_sg_bias` and
 `mla_sg_ff_bias`) and `mla`, and `attention` (`attn.comp`, reached only through
 `Recorder::attention`), all over f16 K and V caches with no sinks, soft cap or
@@ -19,6 +20,11 @@ Raphael under AMD's Windows driver and under RADV, the RX 7900 XTX under RADV,
 the Xe1 and the MX550; not on other cards). The rows in
 `precision_table/table.rs` that name this item have no case:
 
+- Sliding windows: every case is causal, `attn_flash_cm8`'s included, although
+  its blocks lie on a fixed grid so that a windowed row can be emulated. Windows
+  are held to an f64 reference in `recorder_tests/attention_cm8.rs` and to known
+  answers in `attn_emu_tests.rs`; a case needs a window in `AttnCase`, the
+  reference's block grid and the floor.
 - The three-pass attention (`attn_qk*`, `attn_softmax`, `attn_pv*`,
   `attn_pv_reduce`), which serves a head-dim-256 prefill only where the flash
   build is refused: its scores are f32 and its probabilities f16, and its Q is

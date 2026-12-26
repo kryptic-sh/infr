@@ -8,6 +8,7 @@ fn narrow(r: Round, x: f64) -> f64 {
         Round::None => x,
         Round::F16 => f16::from_f64(x).to_f64(),
         Round::Bf16 => bf16::from_f64(x).to_f64(),
+        Round::F16Exp15 => f16::from_f64(x * 32768.0).to_f64() / 32768.0,
     }
 }
 

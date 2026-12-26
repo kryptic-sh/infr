@@ -27,7 +27,8 @@ turned out not to be this: it is the AMD Windows driver's `tanh`.
   the combine's weight of 0 does not cancel a NaN. Closing it needs a per-row
   select in the P·V step, which coopmat does not give: a scalar P·V for the
   diagonal tile (not bit-identical to the coopmat sum), or a recompute of such a
-  tile on a non-finite result.
+  tile on a non-finite result. `attn_flash_cm8` (8x8x16 tiles) has the same span
+  over its whole tile, up to 64 rows: P·V there is a coopmat product too.
 - **Not exposed:** the per-row split-K decode and small-batch kernels walk only
   each row's live keys: `attn_partial.comp` clamps the chunk to
   `[max(base, lo), qpos1)` and `attn_decode.comp` loops over `[j0, j1)` inside

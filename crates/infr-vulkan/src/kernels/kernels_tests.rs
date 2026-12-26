@@ -1972,3 +1972,66 @@ fn coopmat_gemm_bench() {
         );
     }
 }
+
+/// The `attn_flash_cm8` builds: one per head dim and head count, none for another shape, and each
+/// within the 32 KiB of shared memory that lets four workgroups share a DG2 core.
+#[test]
+fn the_cm8_flash_builds_cover_their_shapes_within_32_kib() {
+    for (hd, rows) in [(128, 64), (256, 32)] {
+        let shared = flash_cm8_shared_bytes(hd).expect("a build");
+        assert!(shared <= 32 * 1024, "hd {hd}: {shared} bytes");
+        for g in [1, 2, 4] {
+            let (name, spv, bm) = attn_flash_cm8_spv(hd, g).expect("a build");
+            let suffix = if g > 1 {
+                format!("_g{g}")
+            } else {
+                String::new()
+            };
+            assert_eq!(name, format!("attn_flash_cm8_hd{hd}{suffix}"));
+            assert_eq!(bm, rows, "{name}");
+            assert_eq!(spirv_workgroup_bytes(spv), shared as usize, "{name}");
+        }
+    }
+    for (hd, g) in [(64, 1), (192, 2), (512, 1), (128, 8), (256, 0)] {
+        assert!(attn_flash_cm8_spv(hd, g).is_none(), "hd {hd}, {g} heads");
+    }
+}
+
+/// The scaled score, the subtraction from it and the running sum carry `NoContraction` in every
+/// `attn_flash_cm8` build: a driver that fused them in one `GQA_G` build and not in another would
+/// break their bit identity. The only undecorated float multiplies are by 2^15 and 2^-15, exact.
+#[test]
+fn the_cm8_flash_builds_forbid_contraction_where_bits_must_agree() {
+    const OP_DECORATE: u32 = 71;
+    const NO_CONTRACTION: u32 = 42;
+    const OP_FADD: u32 = 129;
+    const OP_FSUB: u32 = 131;
+    const OP_FMUL: u32 = 133;
+    for hd in [128, 256] {
+        for g in [1, 2, 4] {
+            let (name, spv, _) = attn_flash_cm8_spv(hd, g).expect("a build");
+            let mut fixed = std::collections::HashSet::new();
+            let (mut loose_sums, mut fixed_products) = (0, 0);
+            let mut at = 5;
+            while at < spv.len() {
+                let (words, op) = ((spv[at] >> 16) as usize, spv[at] & 0xffff);
+                if op == OP_DECORATE && spv[at + 2] == NO_CONTRACTION {
+                    fixed.insert(spv[at + 1]);
+                }
+                let held = words > 2 && fixed.contains(&spv[at + 2]);
+                if matches!(op, OP_FADD | OP_FSUB) && !held {
+                    loose_sums += 1;
+                }
+                if op == OP_FMUL && held {
+                    fixed_products += 1;
+                }
+                at += words;
+            }
+            assert_eq!(loose_sums, 0, "{name}: an add or subtract may be fused");
+            assert_eq!(
+                fixed_products, 9,
+                "{name}: eight scores and the running sum"
+            );
+        }
+    }
+}

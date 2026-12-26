@@ -51,10 +51,10 @@ pooled descriptor fallback via `INFR_PUSH_DESC=0`), `VK_EXT_memory_budget`,
 - **Cooperative-matrix trust (`CoopmatTrust`):** 16×16×16 F16 cooperative
   matrices (`Enumerated`) are enabled by default on trusted drivers (AMD RDNA3+,
   NVIDIA Turing+, Intel Xe2+); Intel Xe1/Alchemist refuses 16×16×16
-  (`Tile8Only`, with 8×8×16 XMX behind opt-in `gemm.cm8`); non-coopmat parts
-  (RDNA2 iGPUs, GCN, NVIDIA Pre-Turing such as MX550, and Xe1 defaults) take the
-  `gemm.mmq` / `dp4a` and non-coopmat flash attention (`attn_nc_fa` /
-  `attn_mrows`) tiers.
+  (`Tile8Only`, with 8×8×16 XMX behind opt-in `gemm.cm8` or `attn_flash.cm8`);
+  non-coopmat parts (RDNA2 iGPUs, GCN, NVIDIA Pre-Turing such as MX550, and Xe1
+  defaults) take the `gemm.mmq` / `dp4a` and non-coopmat flash attention
+  (`attn_nc_fa` / `attn_mrows`) tiers.
 
 ## Memory architecture, BDA arenas, and UMA vs. discrete
 

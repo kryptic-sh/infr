@@ -45,9 +45,11 @@ pub async fn run_unary<T: Send + 'static>(
             && cancel_blk.load(Ordering::Relaxed)
             && deadline_state_blk.load(Ordering::Acquire) != DEADLINE_HIT
         {
+            let logged = Logged::of(e);
             tracing::info!(
                 req = req_id,
-                error = %format_args!("{e:#}"),
+                param = logged.param,
+                error = logged.error.map(tracing::field::display),
                 "request failed after its client left"
             );
         }
@@ -106,7 +108,13 @@ pub async fn run_unary<T: Send + 'static>(
         Ok(out) => Ok((out, deadline_hit)),
         Err(e) => {
             ctx.count.failed();
-            tracing::warn!(req = req_id, error = %format_args!("{e:#}"), "request failed");
+            let logged = Logged::of(&e);
+            tracing::warn!(
+                req = req_id,
+                param = logged.param,
+                error = logged.error.map(tracing::field::display),
+                "request failed"
+            );
             Err(Failure::from_error(&e, input))
         }
     }

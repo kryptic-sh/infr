@@ -241,15 +241,36 @@ fn cancellation(path: &str, model: &str) -> Vec<String> {
     want
 }
 
+/// What the log holds of the error a generation ends in.
+#[derive(Clone, Copy, Debug)]
+enum Held {
+    Nothing,
+    Error(&'static str),
+    Field(&'static str),
+}
+
 /// What a cancelled generation ends in, and what the log holds of it: nothing of the engine's
 /// answer to the cancellation itself.
-type Cancelled = (fn() -> anyhow::Error, Option<&'static str>);
+type Cancelled = (fn() -> anyhow::Error, Held);
 
-const CANCELLED: [Cancelled; 2] = [
-    (|| anyhow::anyhow!("device lost"), Some("device lost")),
+const CANCELLED: [Cancelled; 3] = [
+    (
+        || anyhow::anyhow!("device lost"),
+        Held::Error("device lost"),
+    ),
     // What a backend returns when its prefill is cancelled.
-    (|| infr_core::RequestCancelled.into(), None),
+    (|| infr_core::RequestCancelled.into(), Held::Nothing),
+    (field_fault, Held::Field("response_format")),
 ];
+
+/// A fault of a request's field, found while generating.
+fn field_fault() -> anyhow::Error {
+    ParamError {
+        param: "response_format",
+        message: "a-message-the-log-leaves-out".into(),
+    }
+    .into()
+}
 
 /// A cancellation takes the place of a completion or a failure, and a failure found once the
 /// client had left is still recorded.
@@ -259,7 +280,7 @@ async fn a_request_whose_client_left_logs_its_cancellation_and_only_a_real_failu
     let routes = [(CHAT, false), (CHAT, true), (TEXT, false), (TEXT, true)];
     let cases = routes
         .into_iter()
-        .flat_map(|(path, stream)| [0, 1].map(|end| (path, stream, end)));
+        .flat_map(|(path, stream)| [0, 1, 2].map(|end| (path, stream, end)));
     for (path, stream, end) in cases {
         let (error, held) = CANCELLED[end];
         let model = format!("log-left-{}-{stream}-{end}", path.len());
@@ -290,28 +311,60 @@ async fn a_request_whose_client_left_logs_its_cancellation_and_only_a_real_failu
         let mut lines = lines_naming(&model);
         lines.remove(0);
         let mut want = cancellation(path, &model);
-        match held {
-            // The line of a stream carries the error.
-            Some(error) if stream => want.push(format!("error={error:?}")),
-            // A whole reply's cancellation is logged apart, before or after.
-            Some(error) => {
-                let at = lines
-                    .iter()
-                    .position(|l| l.contains("after its client left"))
-                    .unwrap_or_else(|| panic!("{case}: {lines:?}"));
-                let failed = lines.remove(at);
-                let want = [
-                    "message=request failed after its client left".to_owned(),
-                    format!("error={error}"),
-                ];
-                holds(&failed, &want, &["req"]);
-            }
-            None => {}
+        // The line of a stream holds it; a whole reply's is logged apart, before or after.
+        let field = |quoted| match held {
+            Held::Nothing => None,
+            Held::Error(error) if quoted => Some(format!("error={error:?}")),
+            Held::Error(error) => Some(format!("error={error}")),
+            Held::Field(param) => Some(format!("param={param:?}")),
+        };
+        if stream {
+            want.extend(field(true));
+        } else if let Some(field) = field(false) {
+            let at = lines
+                .iter()
+                .position(|l| l.contains("after its client left"))
+                .unwrap_or_else(|| panic!("{case}: {lines:?}"));
+            let failed = lines.remove(at);
+            let want = [
+                "message=request failed after its client left".to_owned(),
+                field,
+            ];
+            holds(&failed, &want, &["req"]);
         }
         let [left] = &lines[..] else {
             panic!("{case}: one more line: {lines:?}");
         };
         holds(left, &want, &["req"]);
+    }
+}
+
+/// As for a refusal, the line names the field; the client still gets the message.
+#[tokio::test]
+async fn a_field_fault_found_while_generating_is_logged_by_its_field() {
+    for (path, stream) in [(CHAT, false), (CHAT, true), (TEXT, false), (TEXT, true)] {
+        let model = format!("log-fault-{}-{stream}", path.len());
+        let script = Script {
+            end: Err(field_fault),
+            ..Script::default()
+        };
+        let named = format!("{model:?}");
+        let body = body_for(path, stream_field(stream)).replacen(r#""m""#, &named, 1);
+        capture_log();
+        let state = AppState::new(
+            Arc::new(script),
+            model.as_str(),
+            1,
+            Arc::new(Config::default()),
+        );
+        let reply = Reply::read(build_router(state), post(path, body)).await.0;
+        assert!(reply.contains("a-message-the-log-leaves-out"), "{reply}");
+        let lines = lines_naming(&model);
+        let [_, failed] = &lines[..] else {
+            panic!("{path}, stream {stream}: two lines: {lines:?}");
+        };
+        let want = strings(&["message=request failed", r#"param="response_format""#]);
+        holds(failed, &want, &["req"]);
     }
 }
 

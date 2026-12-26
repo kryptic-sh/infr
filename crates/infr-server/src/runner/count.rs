@@ -63,19 +63,20 @@ impl RequestCount {
     }
 
     /// [`Self::cancelled`] for a generation that ended in `error` once its client had left. The
-    /// line carries it, as it may be the only trace of a fault of the server's, unless it is the
-    /// engine's answer to the cancellation itself.
+    /// line holds what [`Logged`] keeps of it, as it may be the only trace of a fault of the
+    /// server's, and nothing of the engine's answer to the cancellation itself.
     pub fn cancelled_with(&self, error: Option<&anyhow::Error>) {
         if self.claim() {
-            let error = error
+            let logged = error
                 .filter(|e| !e.is::<RequestCancelled>())
-                .map(|e| format!("{e:#}"));
+                .map_or_else(Logged::default, Logged::of);
             self.stats.fold_cancelled();
             tracing::info!(
                 req = self.req,
                 route = self.route,
                 model = &*self.model,
-                error = error.as_deref(),
+                param = logged.param,
+                error = logged.error.as_deref(),
                 "request cancelled: the client left"
             );
         }

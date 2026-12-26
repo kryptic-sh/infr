@@ -210,8 +210,13 @@ impl DoneGuard {
         // there, so the count and the log are NOT conditional on it.
         let _ = self.tx.send(Ok(openai_event(failure)));
         if self.count.failed() {
-            let error = format!("{error:#}");
-            tracing::warn!(req = self.count.req, error = &*error, "request failed");
+            let logged = Logged::of(error);
+            tracing::warn!(
+                req = self.count.req,
+                param = logged.param,
+                error = logged.error.as_deref(),
+                "request failed"
+            );
         }
     }
 }

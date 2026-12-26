@@ -97,7 +97,7 @@ use auth::{
 };
 use chat::chat_completions_handler;
 use error::{openai_event, openai_response, openai_status};
-use failure::{Failure, FailureKind};
+use failure::{Failure, FailureKind, Logged};
 use generator::generate;
 pub use generator::{
     ChatGenerator, ChatOutcome, ContextLengthExceeded, Finish, PreparedRequest, RequestedReply,

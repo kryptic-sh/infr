@@ -217,6 +217,82 @@ turbo2/3/4 destroy small models outright (garbage on a 0.6B on every backend —
 they need a model with margin to spend). Write quantization is byte-identical
 between the CPU reference and every `writekv_*` kernel.
 
+**Metal's `q8_0` cache is no farther from the CPU reference than its own small
+arithmetic differences can explain**, checked to about a factor of 2; a smaller
+error of its own is not ruled out. Measured on one Mac (Apple M3 Pro, macOS
+26.7.1), two models and prompts of up to 2,065 tokens, and not gated: the
+tolerance table has no Metal rows. Mean KL in nats from the reference with the
+same cache, prefill / 32 decode steps, without the first two positions:
+
+| Model (Q4_K_M) | Prompt tokens | Metal, f16 cache | Metal, `q8_0` cache | Reference, `q8_0`, nudged | What `q8_0` costs the reference |
+| -------------- | ------------- | ---------------- | ------------------- | ------------------------- | ------------------------------- |
+| Llama-3.2-1B   | 12            | 1.9e-6 / 1.9e-7  | 8.7e-5 / 6.3e-5     | 2.0e-4 / 1.1e-4           | 2.3e-4 / 2.1e-4                 |
+| Llama-3.2-1B   | 34            | 2.5e-6 / 1.2e-6  | 1.8e-4 / 2.0e-4     | 3.0e-4 / 2.7e-4           | 9.2e-4 / 4.0e-4                 |
+| Llama-3.2-1B   | 180           | 2.3e-6 / 1.2e-6  | 2.9e-4 / 4.8e-4     | 3.2e-4 / 4.2e-4           | 4.2e-4 / 7.3e-4                 |
+| Llama-3.2-1B   | 2,065         | 2.8e-6 / 7.9e-7  | 6.9e-4 / 3.2e-4     | 8.0e-4 / 2.1e-4           | 6.5e-4 / 2.2e-4                 |
+| Qwen3-0.6B     | 12            | 2.2e-6 / 6.0e-7  | 7.1e-4 / 4.4e-4     | 4.7e-4 / 4.0e-4           | 5.2e-3 / 4.5e-3                 |
+| Qwen3-0.6B     | 34            | 1.8e-6 / 1.2e-6  | 3.2e-4 / 4.7e-4     | 3.1e-4 / 4.5e-4           | 1.0e-2 / 8.7e-3                 |
+| Qwen3-0.6B     | 180           | 3.5e-6 / 2.3e-6  | 8.9e-4 / 8.8e-4     | 1.2e-3 / 8.1e-4           | 2.4e-2 / 5.6e-2                 |
+| Qwen3-0.6B     | 2,065         | 3.4e-6 / 9.3e-6  | 1.4e-3 / 2.2e-3     | 1.4e-3 / 2.5e-3           | 1.6e-2 / 1.8e-2                 |
+
+- **Nudged** is the reference against itself after the K and V values of every
+  layer, as they are written to the cache, are each multiplied by 1 plus a
+  pseudo-random factor between -a and +a; the mean of a run with a and one with
+  -a. The amount a, 2.1e-4 to 8.5e-4, is set per mean: with an f32 cache it
+  moves the reference as far as Metal's f32 run is from it. A second f32 run at
+  that amount landed at 0.54 to 2.15 times Metal's distance, hence the factor
+  of 2. It is an upper estimate, since Metal's f32 distance also holds its
+  arithmetic outside the cache.
+- **What `q8_0` costs** is the reference with a `q8_0` cache against itself with
+  an f16 one.
+
+The rule, set before the run, asked the nudged reference for at least half of
+Metal's `q8_0` mean KL. All 16 means reach it, with 0.66 to 2.24 of it (from
+unrounded means). It shows that an error of this size is enough, not that Metal
+has no other small error beside it. The odd ones:
+
+- Llama-3.2-1B at 2,065 tokens is the one place where Metal is farther than what
+  `q8_0` costs, 1.07 times in prefill and 1.47 times in decode. Its decode share
+  is one of the two at 0.66. Its prefill has a lowest cosine of 0.9901, where
+  the table's `KvQ8` row for short prompts asks for 0.9915; the model has no row
+  for long ones.
+- Qwen3-0.6B at 12 tokens, prefill, is the other share of 0.66.
+- Qwen3-0.6B at 2,065 tokens, decode, exceeds the short `Float` row with an f16
+  cache and is inside the deep rows, which were set at 16,384 tokens.
+
+Every other line is inside the table's short `Float` and `KvQ8` rows.
+
+Read off the code, not measured: the amount is about the rounding of half
+precision (4.9e-4). A prompt's batched matmuls (`linear_*_cmm` and
+`linear_*_cmm_ks` in `moe.metal`) cast weights and activations to `half`, and
+their K and V fill the cache that decode reads; a single-row step multiplies in
+f32 (`linear.metal`). `q8_0` amplifies a small difference because a value near
+the edge of a step falls into the next one, 1/127 of its block's largest value
+away.
+
+The Metal columns are from `5ceabc13`, the same lines as pull request 196 on an
+older main. The rest is from `0416a161`, one commit on top of it (branch
+`measured/metal-kv-q8-probe`), and so are Metal's figures for the longest
+prompt. Both are on the contributor's fork, not in this repo.
+`INFR_TOL_DEPTH=2000` gives the longest prompt, of which the last 128 rows are
+scored; the first test then skips without about 8.5 GB of free memory on an 18
+GB Mac:
+
+```bash
+t() {
+  INFR_TOL_MODELS=qwen3-0.6b,llama32-1b cargo test -p infr-llama --locked \
+    --test gpu_tolerance -- --include-ignored --nocapture --exact "metal::$1"
+}
+t measure_metal_tolerance  # Metal's columns
+t calibrated_nudge         # at 0416a161: the nudged column
+t q8_cache_cost_and_nudge  # at 0416a161: what q8_0 costs
+t near_tie_of_4_july       # at 0416a161
+```
+
+A near tie can go either way. On one prompt (Llama-3.2-1B Q8_0, a chat dated 4
+July 2026) the reference prefers a word by 0.141 nats with an f16 cache, and so
+does Metal; with `q8_0` it is 0.029 against Metal's -0.004.
+
 ## Decode latency: wide small-op kernels + the replay tape
 
 The GPU-counter profiler's first reading found gemma decode spending 20% of its

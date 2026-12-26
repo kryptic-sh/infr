@@ -93,9 +93,15 @@ const TEMP_TTL: Duration = Duration::from_secs(3600);
 /// CPU/Metal parity test, an MTP trunk+head pair) never write the same temp file.
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Held around `serializeToURL:`. When several archives of one process are serialized at the same
+/// time, each on its own thread, Metal can fail the call ("cannot pack") or read a null pointer and
+/// take the process down. [`State`]'s lock covers one archive, so backends that save together need
+/// this one. Apple documents no threading rule for the call.
+static SERIALIZE: Mutex<()> = Mutex::new(());
+
 /// Live state behind one lock: what the archive contains, whether it needs saving, and whether we
-/// have given up on it. One mutex, never nested, so the debounced save cannot deadlock against a
-/// concurrent `get()`.
+/// have given up on it. One mutex; the only lock taken under it is [`SERIALIZE`], and nothing takes
+/// a lock under that one, so the debounced save cannot deadlock against a concurrent `get()`.
 struct State {
     /// Function names known to be IN the archive — seeded from the blob's manifest and extended as
     /// pipelines are added. Sorted (a `BTreeSet`) so an unchanged run re-serializes byte-identical
@@ -308,7 +314,7 @@ impl ArchiveCache {
             st.broken = true;
             return;
         };
-        let serialized = objc::rc::autoreleasepool(|| self.archive.serialize_to_url(&url));
+        let serialized = serialize(&self.archive, &url);
         let ok = match serialized {
             Ok(true) => true,
             Ok(false) => false,
@@ -511,6 +517,15 @@ fn pipeline_from_descriptor(
         }
         Ok(ComputePipelineState::from_ptr(pso.cast()))
     }
+}
+
+/// `serializeToURL:`, one archive at a time in this process (see [`SERIALIZE`]). A poisoned lock is
+/// taken all the same: it guards no data, and a backend being dropped must still save.
+fn serialize(archive: &BinaryArchive, url: &metal::URL) -> std::result::Result<bool, String> {
+    let _one_at_a_time = SERIALIZE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    objc::rc::autoreleasepool(|| archive.serialize_to_url(url))
 }
 
 /// A fresh, empty archive (a descriptor with no URL). `None` if this device will not make one,
@@ -824,5 +839,59 @@ mod tests {
         assert!(!hit);
         assert!(st.broken);
         assert!(st.present.is_empty());
+    }
+
+    /// Without the lock in [`serialize`] this fails in most runs, with Metal's "cannot pack" error;
+    /// the parity suite could then also die with SIGSEGV.
+    #[test]
+    #[ignore = "requires a Metal GPU"]
+    fn archives_serialized_from_several_threads_are_all_written() {
+        const TEST: &str = "archives_serialized_from_several_threads_are_all_written";
+        const THREADS: usize = 8;
+        const SAVES: usize = 10;
+
+        let device = Device::system_default().expect("a Metal device");
+        if !supports_binary_archives(&device) {
+            infr_testkit::not_exercised(TEST, "no binary archives on this device");
+            return;
+        }
+        // The options of `Pipelines::build`.
+        let options = metal::CompileOptions::new();
+        options.set_fast_math_enabled(false);
+        let library = device
+            .new_library_with_source(&crate::msl_source(), &options)
+            .expect("the kernels compile");
+        let functions: Vec<_> = library
+            .function_names()
+            .iter()
+            .filter_map(|name| library.get_function(name, None).ok())
+            .take(SAVES)
+            .collect();
+        assert_eq!(functions.len(), SAVES);
+
+        let dir = infr_testkit::unique_path(&std::env::temp_dir(), "infr-metal-serialize", "");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::thread::scope(|s| {
+            for t in 0..THREADS {
+                let (device, functions, dir) = (&device, &functions, &dir);
+                s.spawn(move || {
+                    let archive = empty_archive(device).expect("an empty archive");
+                    for (i, function) in functions.iter().enumerate() {
+                        // Metal writes no file for an archive that has not changed since its last
+                        // save, so each save adds a kernel, as a backend's do.
+                        let desc = ComputePipelineDescriptor::new();
+                        desc.set_compute_function(Some(function));
+                        archive
+                            .add_compute_pipeline_functions_with_descriptor(&desc)
+                            .expect("a kernel is added");
+                        let out = dir.join(format!("{t}-{i}.bin"));
+                        let url = file_url(&out).expect("a file URL");
+                        assert_eq!(serialize(&archive, &url), Ok(true));
+                        assert!(std::fs::metadata(&out).unwrap().len() > 0);
+                    }
+                });
+            }
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

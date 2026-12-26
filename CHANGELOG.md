@@ -378,6 +378,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **No `request deadline hit` for a finished reply.** A streamed chat reply with
+  a tool call could still be "aborted" and warned about by a deadline that
+  passed just after it finished.
 - **DeepSeek rope keys read as llama.cpp reads them.** On `deepseek2`,
   `deepseek32` and `deepseek4`, a `rope.scaling.original_context_length` of 0
   falls back to the trained context. On `deepseek2` and `deepseek32`, a rope

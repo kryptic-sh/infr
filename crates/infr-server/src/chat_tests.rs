@@ -1,7 +1,8 @@
 use super::*;
 use crate::tests::{
-    EchoGen, FailGen, FormatProbe, LogprobGen, TEST_VOCAB, VocabCountingGen, body_json, cpu_status,
-    multi_router, post_chat, router_for, sse_frames,
+    EchoGen, FailGen, FormatProbe, LogprobGen, TEST_VOCAB, VocabCountingGen, body_json,
+    capture_log, cpu_status, deadline_entry, multi_router, post_chat, router_for, sse_frames,
+    stall_logging, test_ctx, user_msg,
 };
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
@@ -597,4 +598,72 @@ async fn malformed_tools_and_unknown_tool_choices_are_400s_naming_the_field() {
         assert_eq!(body_json(resp).await["error"]["param"], param, "{extra}");
     }
     assert!(probe.0.lock().unwrap().is_empty());
+}
+
+/// Makes one tool call, and keeps the request's abort latch for the test.
+#[derive(Default)]
+struct CallGen(std::sync::OnceLock<Arc<AtomicBool>>);
+
+impl ChatGenerator for CallGen {
+    fn status(&self) -> GeneratorStatus {
+        cpu_status()
+    }
+
+    fn vocab_size(&self) -> usize {
+        TEST_VOCAB
+    }
+
+    fn chat(
+        &self,
+        _: &[ChatMessage],
+        _: Option<&serde_json::Value>,
+        _: Option<&ToolChoice>,
+        _: &GenParams,
+        cancel: &Arc<AtomicBool>,
+        on_delta: &mut dyn FnMut(Delta),
+    ) -> anyhow::Result<ChatOutcome> {
+        let _ = self.0.set(cancel.clone());
+        on_delta(Delta::ToolCall {
+            name: "weather".into(),
+            arguments: "{}".into(),
+        });
+        Ok(ChatOutcome {
+            finish: Finish::Stop,
+            prompt_tokens: 3,
+            completion_tokens: 2,
+            cached_tokens: 0,
+        })
+    }
+}
+
+/// A deadline that passes after a streamed tool-call reply finished, while its job still closes,
+/// aborts nothing. The completion line holds the job past the deadline.
+#[tokio::test]
+async fn a_late_deadline_leaves_a_finished_tool_call_reply_alone() {
+    const DEADLINE: Duration = Duration::from_secs(1);
+    const HELD: Duration = DEADLINE.saturating_mul(2);
+    capture_log();
+    stall_logging(r#"model="late-timer" "#, HELD);
+    let generator = Arc::new(CallGen::default());
+    let ctx = ReqCtx {
+        model_id: "late-timer".into(),
+        ..test_ctx(Some(DEADLINE), true)
+    };
+    let started = Instant::now();
+    let resp = streaming(
+        deadline_entry(generator.clone()),
+        None,
+        user_msg(),
+        None,
+        None,
+        GenParams::default(),
+        ctx,
+    )
+    .await;
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let body = String::from_utf8_lossy(&body);
+    assert!(body.contains(r#""finish_reason":"tool_calls""#), "{body}");
+    assert!(started.elapsed() >= HELD, "the job was not held");
+    let cancel = generator.0.get().expect("the generator ran");
+    assert!(!cancel.load(Ordering::Relaxed), "the watchdog fired");
 }

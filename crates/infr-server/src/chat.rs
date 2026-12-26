@@ -358,11 +358,13 @@ pub async fn streaming(
         match res {
             Ok(outcome) => {
                 // Same honesty rule as the non-streaming path: a deadline is "length", and a
-                // tool call still wins.
+                // tool call still wins. The finish is claimed either way, so that a timer that
+                // fires from here on finds the reply done.
+                let claimed = job.finish(outcome.finish);
                 let finish = if saw_tool_call {
                     Finish::ToolCalls
                 } else {
-                    job.finish(outcome.finish)
+                    claimed
                 };
                 // Finish chunk: empty delta + finish_reason. Entries a generator emitted with no
                 // text after them ride here rather than being lost.

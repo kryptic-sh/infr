@@ -224,12 +224,13 @@ fn render(state: &AppState) -> String {
     life.ttft.render(
         &mut out,
         "infr_time_to_first_token_seconds",
-        "Time from request start to first generated token for finished requests.",
+        "Time from the start of generation, once a slot is held, to the first generated token \
+         for finished requests.",
     );
     life.request_duration.render(
         &mut out,
         "infr_request_duration_seconds",
-        "Total duration of finished requests from start to completion.",
+        "Time from the start of generation to the end of finished requests.",
     );
 
     family(

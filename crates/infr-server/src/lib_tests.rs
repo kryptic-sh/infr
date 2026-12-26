@@ -1058,6 +1058,14 @@ async fn the_body_limit_is_configurable() {
 /// logs from a blocking thread; a test tells its own lines apart by what it put in them.
 static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// Lines holding one of these texts keep whoever logs them for that long.
+static STALLS: std::sync::Mutex<Vec<(&str, Duration)>> = std::sync::Mutex::new(Vec::new());
+
+/// From now on, keep the thread that logs a line holding `text` for `time`.
+pub fn stall_logging(text: &'static str, time: Duration) {
+    STALLS.lock().unwrap().push((text, time));
+}
+
 struct Capture;
 
 impl tracing::Subscriber for Capture {
@@ -1081,7 +1089,15 @@ impl tracing::Subscriber for Capture {
         }
         let mut line = Line(String::new());
         event.record(&mut line);
+        let stall = STALLS
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|&(text, time)| line.0.contains(text).then_some(time));
         LOGGED.lock().unwrap().push(line.0);
+        if let Some(time) = stall {
+            std::thread::sleep(time);
+        }
     }
 }
 

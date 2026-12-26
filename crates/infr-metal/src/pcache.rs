@@ -872,6 +872,7 @@ mod tests {
 
         let dir = infr_testkit::unique_path(&std::env::temp_dir(), "infr-metal-serialize", "");
         std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = RemoveOnDrop(dir.clone());
         std::thread::scope(|s| {
             for t in 0..THREADS {
                 let (device, functions, dir) = (&device, &functions, &dir);
@@ -893,6 +894,15 @@ mod tests {
                 });
             }
         });
-        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A test's directory, removed when the test ends, on a failed assertion too.
+    struct RemoveOnDrop(PathBuf);
+
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            // Cleanup only: nothing can act on a failure here.
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 }

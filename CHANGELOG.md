@@ -456,6 +456,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   could go in one submit past the driver's 2 s limit: an RX 9060 XT under RADV
   lost the device on a 512-token prefill. The work bound now splits such
   forwards into several submits, a decode step over a long context included.
+- **The precision report follows the bytes a dispatch binds.** It matched a
+  buffer only at the offset it was bound at, so with the activation arena
+  (`memory.act_arena`) a chunked int8 `Linear` could be listed as inconsistent
+  for reading a dead buffer that had started where one of its chunks did, and a
+  wrong writer at another offset of the same bytes went unlisted.
+  `infr tune check` prints this report. Output values were unaffected.
 - **`infr tune check`'s precision report records a fused producer's f32 result
   as f32.** A dispatch that writes its result and the int8 codes of it (the
   fused `-DQ8` kernels) marked both int8. An f32 Linear reading the result was

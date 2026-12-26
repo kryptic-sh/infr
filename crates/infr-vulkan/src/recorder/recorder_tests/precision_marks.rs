@@ -3,8 +3,11 @@
 //! it in one dispatch, and the quantizers, which write only rounded ones.
 
 use super::*;
+use crate::precision_spans::Span;
 use ash::vk::Handle;
+use infr_core::graph::{Graph, Op};
 use infr_core::precision::Rounds;
+use infr_core::{DType, TensorDesc};
 
 /// Each buffer's size in bytes, past what any case binds.
 const BUF_BYTES: usize = 64 * 1024;
@@ -227,11 +230,164 @@ fn multi_output_producers_round_only_what_they_quantize() {
         let outputs = c.full.iter().map(|&i| (i, None));
         for (i, want) in outputs.chain(c.rounded.iter().map(|&i| (i, Some(c.rounds)))) {
             let b = Recorder::vkb(refs[i]);
-            let got = be.precision_log().written((b.buffer.as_raw(), b.offset));
+            let got = be.precision_log().written(Span::from(&b));
             if got != want {
                 wrong.push(format!("{} buffer {i}: {got:?}, not {want:?}", c.name));
             }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// An arena sub-buffer shares its handle with its neighbours: a copy or a fill forgets the bytes
+/// it writes and no other, dropping the sub-buffer forgets nothing, and dropping the arena forgets
+/// all of it.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_transfer_into_an_arena_sub_buffer_forgets_only_what_it_writes() {
+    /// Each sub-buffer's bytes: an aligned offset apart.
+    const SUB: usize = 2 * STORAGE_OFFSET_ALIGN;
+    let opened = VulkanBackend::new_with(std::sync::Arc::new(crate::test_config()));
+    let Some(be) = infr_testkit::gpu_or_skip_noted(opened) else {
+        return;
+    };
+    be.record_precision();
+    let arena = std::sync::Arc::new(
+        be.make_alloc(4 * SUB, BufferUsage::Activations)
+            .expect("arena"),
+    );
+    let sub = |i| VkBuffer::act_sub(std::sync::Arc::clone(&arena), i * SUB, SUB);
+    let (a, b, c, d) = (sub(0), sub(1), sub(2), sub(3));
+    let span = |i: usize, offset: usize, bytes: usize| Span {
+        handle: arena.buffer.as_raw(),
+        start: (i * SUB + offset) as u64,
+        len: bytes as u64,
+    };
+    let log = be.precision_log();
+    let rounds = Rounds::ActInt8(om::Q8_PLAIN);
+    for i in 0..4 {
+        log.mark_next(om::Mark::Rounds(rounds));
+        log.dispatched("quant_q8", &[span(i, 0, SUB)], 1);
+    }
+    let src = be.alloc(SUB, BufferUsage::Activations).expect("source");
+    let rec = be.recorder().expect("recorder");
+    // Half of `b` from its middle, and the first half of `c`.
+    rec.copy(src.as_ref(), 0, &b, SUB / 2, SUB / 2);
+    rec.zero(&c, SUB / 8);
+    rec.finish().expect("finish");
+
+    let kept = |i, offset, bytes| log.written(span(i, offset, bytes)) == Some(rounds);
+    assert!(kept(0, 0, SUB), "the sub-buffer before the copy's");
+    assert!(kept(1, 0, SUB / 2), "the bytes before the copy");
+    assert!(!kept(1, SUB / 2, SUB / 2), "the bytes copied");
+    assert!(!kept(2, 0, SUB / 2), "the bytes filled");
+    assert!(kept(2, SUB / 2, SUB / 2), "the bytes after the fill");
+    assert!(kept(3, 0, SUB), "the sub-buffer after the fill's");
+    drop((a, b, c, d));
+    assert!(kept(0, 0, SUB), "a dropped sub-buffer");
+    let handle = arena.buffer.as_raw();
+    drop(arena);
+    assert_eq!(log.written(Span::whole(handle)), None, "the arena dropped");
+}
+
+/// A write inside the activations the chunks of the multi-row GEMV read is found by the bytes it
+/// covers, although none of their bindings starts where it does.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_chunk_reads_what_was_written_inside_its_rows() {
+    const CHUNK: usize = 16;
+    const ROWS: usize = 2 * CHUNK;
+    const IN_F: usize = 256;
+    const OUT_F: usize = 16;
+    let opened = VulkanBackend::new_with(std::sync::Arc::new(crate::test_config()));
+    let Some(be) = infr_testkit::gpu_or_skip_noted(opened) else {
+        return;
+    };
+    if !be.caps().i8_dot {
+        infr_testkit::note_skip(&"the int8 GEMV needs the packed int8 dot");
+        return;
+    }
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![ROWS, IN_F], DType::F32));
+    let weight = g.weight(TensorDesc::new(vec![OUT_F, IN_F], DType::Q4K));
+    let dst = g.output(TensorDesc::new(vec![ROWS, OUT_F], DType::F32));
+    g.push(Op::Linear {
+        x,
+        weight,
+        dst,
+        m: ROWS as u32,
+        in_f: IN_F as u32,
+        out_f: OUT_F as u32,
+        w_off: 0,
+    });
+    be.record_precision();
+    be.op_phase(infr_core::precision::Phase::Prefill);
+    let log = be.precision_log();
+    log.begin_op(&g, 0, &g.ops[0]);
+
+    let alloc = || {
+        let b = be
+            .alloc(BUF_BYTES, BufferUsage::Activations)
+            .expect("alloc");
+        be.upload(b.as_ref(), &[0u8; BUF_BYTES]).expect("upload");
+        b
+    };
+    let (input, qa, dact, sact, y) = (alloc(), alloc(), alloc(), alloc(), alloc());
+    let w = be.bda_weight_alloc_for_test(BUF_BYTES).expect("weight");
+    be.upload(w.as_ref(), &[0u8; BUF_BYTES]).expect("upload");
+    let rec = be.recorder().expect("recorder");
+    rec.quant_q8(
+        input.as_ref(),
+        qa.as_ref(),
+        dact.as_ref(),
+        sact.as_ref(),
+        ROWS,
+        IN_F,
+    );
+    // Inside the second chunk's rows, where no chunk starts.
+    let second = (CHUNK * IN_F) as u64;
+    let inside = Span {
+        start: second + STORAGE_OFFSET_ALIGN as u64,
+        len: STORAGE_OFFSET_ALIGN as u64,
+        ..Span::from(&Recorder::vkb(qa.as_ref()))
+    };
+    let two_code = Rounds::ActInt8(om::Q8_TWO_CODE);
+    log.mark_next(om::Mark::Rounds(two_code));
+    log.dispatched("quant_q8_lo", &[inside], 1);
+    log.take_bound();
+    rec.linear_mmv_mrow_chunked_at(
+        DType::Q4K,
+        w.device_addr().expect("address"),
+        0,
+        qa.as_ref(),
+        dact.as_ref(),
+        sact.as_ref(),
+        y.as_ref(),
+        ROWS,
+        CHUNK,
+        IN_F,
+        OUT_F,
+    );
+    rec.finish().expect("finish");
+
+    let starts: Vec<u64> = log
+        .take_bound()
+        .iter()
+        .flat_map(|b| &b.reads)
+        .filter(|r| r.handle == inside.handle)
+        .map(|r| r.start)
+        .collect();
+    assert!(
+        starts.contains(&second) && !starts.contains(&inside.start),
+        "{starts:?}"
+    );
+    let report = be.precision();
+    assert!(
+        report
+            .prefill
+            .inconsistent
+            .iter()
+            .any(|i| i.read == Some(two_code)),
+        "{report}"
+    );
 }

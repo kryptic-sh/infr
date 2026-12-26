@@ -20,13 +20,13 @@
 //! same graph and phase before it ([`PrecisionLog::forwards_ran`]), so a report can tell a short
 //! last prefill chunk's kernels from the chunks' before it.
 //!
-//! The chokepoint also sees the buffers each dispatch binds. The log remembers, per buffer, the
+//! The chokepoint also sees the bytes each dispatch binds. The log remembers, per byte range, the
 //! rounding the last dispatch to write it declared for it (a dispatch with several outputs names
 //! the ones it rounds, [`Outputs`]), and holds every dispatch of arithmetic to what wrote its
 //! inputs ([`Precision::accepts`], [`Precision::needs`]): an int8 GEMM declared
 //! with one quantizer that reads codes another one wrote, or that reads no quantizer's codes at
-//! all, is kept as [`Inconsistent`]. A buffer is matched by its handle and the offset it is bound
-//! at, which every quantizer and its GEMMs share.
+//! all, is kept as [`Inconsistent`]. What a dispatch writes and reads is matched by the bytes it
+//! binds ([`Span`]), not by the offset they start at.
 //!
 //! Every dispatch under an open op is also counted by site, the ops `classify` does not name
 //! (norms, activations, RoPE, the residual adds) included, which are filed nowhere else
@@ -38,6 +38,7 @@
 //! reads one bool per dispatch and the adapter one atomic per op.
 
 use crate::caps::DeviceArch;
+use crate::precision_spans::{Span, Written};
 use crate::recorder::FLASH_KV_TILE;
 use crate::tuning::{DeviceFacts, arch_name, driver_name};
 use ash::vk;
@@ -85,9 +86,6 @@ impl Outputs {
         rounded: 3,
     };
 }
-
-/// A bound buffer: its handle and the offset it is bound at.
-pub type BufKey = (u64, u64);
 
 /// The op being lowered.
 #[derive(Clone, Copy)]
@@ -146,9 +144,20 @@ struct State {
     tags: HashSet<(u32, DispatchTag)>,
     untagged: HashSet<Untagged>,
     inconsistent: HashSet<Inconsistent>,
-    /// The rounding the last dispatch to write each buffer declared for it; a buffer its last
+    /// The rounding the last dispatch to write each byte declared for it; a byte its last
     /// writer did not round is absent.
-    written: HashMap<BufKey, Rounds>,
+    written: Written,
+    #[cfg(test)]
+    bound: Vec<Bound>,
+}
+
+/// A dispatch as the log was handed it, for a test that checks what was bound.
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub struct Bound {
+    pub kernel: &'static str,
+    pub reads: Vec<Span>,
+    pub writes: Vec<Span>,
 }
 
 /// One backend's precision log.
@@ -311,10 +320,16 @@ impl PrecisionLog {
     /// # Panics
     /// If the dispatch is marked as rounding and `n_out` is not what the mark names: one for
     /// [`Mark::Rounds`], the sum of its [`Outputs`] for [`Mark::RoundsTail`].
-    pub(crate) fn dispatched(&self, kernel: &'static str, buffers: &[BufKey], n_out: usize) {
+    pub(crate) fn dispatched(&self, kernel: &'static str, buffers: &[Span], n_out: usize) {
         let mut s = self.state();
         let mark = s.next.take();
         let (reads, writes) = buffers.split_at(buffers.len() - n_out);
+        #[cfg(test)]
+        s.bound.push(Bound {
+            kernel,
+            reads: reads.to_vec(),
+            writes: writes.to_vec(),
+        });
         match (s.phase, s.op, s.other) {
             (Some(phase), Some(op), _) => {
                 count(&mut s, phase, true, op.graph, op.index, op.name, kernel);
@@ -355,32 +370,32 @@ impl PrecisionLog {
             );
         }
         for (i, w) in writes.iter().enumerate() {
-            match rounded {
-                Some((r, o)) if i >= o.full => {
-                    s.written.insert(*w, r);
-                }
-                _ => {
-                    s.written.remove(w);
-                }
-            }
+            let rounds = rounded.and_then(|(r, o)| (i >= o.full).then_some(r));
+            s.written.write(*w, rounds);
         }
     }
 
-    /// The rounding the log remembers for `buffer`.
+    /// Every dispatch filed since the last call, in order.
     #[cfg(test)]
-    pub(crate) fn written(&self, buffer: BufKey) -> Option<Rounds> {
-        self.state().written.get(&buffer).copied()
+    pub(crate) fn take_bound(&self) -> Vec<Bound> {
+        std::mem::take(&mut self.state().bound)
     }
 
-    /// Drop what the log remembers of `buffer`'s last writer: the buffer was freed (its handle may
-    /// come back for another buffer) or the host wrote it. A no-op while the log is off.
-    pub(crate) fn forget(&self, buffer: BufKey) {
+    /// A rounding the log remembers for some byte of `span`.
+    #[cfg(test)]
+    pub(crate) fn written(&self, span: Span) -> Option<Rounds> {
+        self.state().written.overlapping(span).next()
+    }
+
+    /// Drop what the log remembers of `span`'s last writers: the buffer was freed (its handle may
+    /// come back for another buffer) or the host wrote these bytes. A no-op while the log is off.
+    pub(crate) fn forget(&self, span: Span) {
         if self.on() {
             self.state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .written
-                .remove(&buffer);
+                .forget(span);
         }
     }
 
@@ -469,7 +484,7 @@ fn file(
     op: OpenOp,
     mark: Option<Mark>,
     kernel: &'static str,
-    reads: &[BufKey],
+    reads: &[Span],
 ) {
     let role = if op.part == Part::Router {
         OpRole::Router
@@ -495,8 +510,7 @@ fn file(
     if let Some(p) = prec {
         let inputs: Vec<Rounds> = reads
             .iter()
-            .filter_map(|b| s.written.get(b))
-            .copied()
+            .flat_map(|&b| s.written.overlapping(b))
             .collect();
         let mut flag = |read, weight| {
             s.inconsistent.insert(Inconsistent {
@@ -963,3 +977,7 @@ mod tests;
 #[cfg(test)]
 #[path = "precision_dispatch_tests.rs"]
 mod dispatch_tests;
+
+#[cfg(test)]
+#[path = "precision_spans_tests.rs"]
+mod spans_tests;

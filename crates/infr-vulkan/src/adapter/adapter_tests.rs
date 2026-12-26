@@ -37,6 +37,8 @@ mod moe_paged_ep;
 mod moe_paged_handoff;
 #[path = "adapter_tests/op_tap.rs"]
 mod op_tap;
+#[path = "adapter_tests/precision_log.rs"]
+mod precision_log;
 #[path = "adapter_tests/quant_blocks.rs"]
 mod quant_blocks;
 #[path = "adapter_tests/refusals.rs"]

@@ -126,9 +126,8 @@ of coders is a start: each session adjusts it to what its machine carries.
   decision in [`amdwin-mrows-row-depth4096`](amdwin-mrows-row-depth4096.md).
 - **infr-linux-9060xt:** the Gemma 3 question above; the
   [latent attention's prefill](../plan/latent-attention-prefill.md); the submit
-  limit for the kernels in [`work-bound-gaps`](work-bound-gaps.md); byte ranges
-  in the precision log; plan 60's S1, then S5; plan 52's S2 (`mistral3`); plan
-  41's S1 verification;
+  limit for the kernels in [`work-bound-gaps`](work-bound-gaps.md); plan 60's
+  S1, then S5; plan 52's S2 (`mistral3`); plan 41's S1 verification;
   [`float-prefill-tile-formats`](float-prefill-tile-formats.md) (landed as
   `60b4e837a`; the miss and the order A/B are left);
   [`rdna4-route-tests-rerun`](rdna4-route-tests-rerun.md);

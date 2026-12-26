@@ -52,6 +52,7 @@ mod pcache;
 pub mod pipeline;
 mod pool;
 mod precision;
+mod precision_spans;
 mod precision_table;
 #[cfg(test)]
 mod precision_tokens;
@@ -550,7 +551,9 @@ impl Backend for VulkanBackend {
             return Ok(());
         }
         // The host's bytes replace whatever a dispatch last rounded into this buffer.
-        self.shared.precision.forget(vk_dst.precision_key());
+        self.shared
+            .precision
+            .forget(vk_dst.precision_span(0, src.len() as u64));
 
         // ── Direct write: any PERSISTENTLY MAPPED destination ─────────────────────────────────
         // Host-visible staging/readback buffers, direct-mapped ReBAR weight blocks, and UMA

@@ -640,7 +640,9 @@ impl VulkanBackend {
     /// clobber whatever tensor happens to sit at the block's byte 0.
     pub(crate) fn fill_buf(&self, buf: &VkBuffer, byte: u8) -> Result<()> {
         // Like `upload`: the fill replaces what a dispatch last rounded into the buffer.
-        self.shared.precision.forget(buf.precision_key());
+        self.shared
+            .precision
+            .forget(buf.precision_span(0, fill_span(buf.size)));
         if let Some(ptr) = buf.mapped_ptr() {
             // SAFETY: `ptr` maps the buffer's `size` bytes for as long as `buf` lives. That no
             // other thread writes them meanwhile is the caller's.

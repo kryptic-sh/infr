@@ -2,6 +2,7 @@
 //! the profiling labels and the timestamp stamped before each dispatch.
 
 use super::*;
+use crate::precision_spans::Span;
 
 /// Intern a profiling shape label, leaking each DISTINCT string at most ONCE and handing back the
 /// same `&'static str` for every later occurrence.
@@ -111,13 +112,13 @@ impl<'a> Recorder<'a> {
         // is on — and where the precision log files them, with the buffers they bind.
         self.dispatches.set(self.dispatches.get() + 1);
         if self.math_on {
-            let mut keys = [(0u64, 0u64); MAX_DISPATCH_BINDINGS];
-            for (k, b) in keys.iter_mut().zip(buffers) {
-                *k = (vk::Handle::as_raw(b.buffer), b.offset);
+            let mut spans = [Span::default(); MAX_DISPATCH_BINDINGS];
+            for (s, b) in spans.iter_mut().zip(buffers) {
+                *s = Span::from(b);
             }
             self.be
                 .precision_log()
-                .dispatched(label, &keys[..buffers.len()], n_out);
+                .dispatched(label, &spans[..buffers.len()], n_out);
         }
         if self.first_op.get().is_none() {
             self.first_op.set(Some(label));

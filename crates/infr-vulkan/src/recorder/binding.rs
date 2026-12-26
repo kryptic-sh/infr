@@ -242,14 +242,19 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    /// `b` at the handle and offset [`Self::vkb`] binds it at, without its range checks: how a
-    /// transfer names the buffer it writes to the precision log.
-    pub(super) fn bound_at(b: &dyn Buffer) -> vk::DescriptorBufferInfo {
+    /// The `bytes` bytes of `b` from `offset`, as [`Self::vkb`] would name them, without its range
+    /// checks: how a transfer names what it writes to the precision log. Only the region written:
+    /// an arena sub-buffer's handle holds its neighbours too.
+    pub(super) fn bound_at(
+        b: &dyn Buffer,
+        offset: usize,
+        bytes: usize,
+    ) -> vk::DescriptorBufferInfo {
         let vb = Self::vk_of(b);
         vk::DescriptorBufferInfo {
             buffer: vb.buffer,
-            offset: vb.precision_key().1,
-            range: vk::WHOLE_SIZE,
+            offset: (vb.sub_offset + offset) as u64,
+            range: bytes as u64,
         }
     }
 

@@ -659,23 +659,27 @@ short and a long prompt legitimately take different kernels; its forwards are
 merged by number, its counts summed, and both describe no one run.
 
 **Checked against the buffers.** The recorder's dispatch chokepoint passes the
-buffers each dispatch binds (handle and offset) to the log, which keeps, per
-buffer, the rounding its last writer declared, and forgets it when the buffer is
-freed (a later buffer may reuse the handle), the host uploads or fills it, or a
-buffer copy overwrites it. Each dispatch of arithmetic is held to what wrote its
-inputs (`Precision::accepts`, `Precision::needs`): int8 codes must be read by an
-int8 kernel declaring the quantizer that wrote them, a non-fused int8 or FP8
-kernel must read some quantizer's output, f16-cast activations must be read by a
-kernel declaring f16 activations, f16 probabilities by attention declaring them,
-and a dequantized KV scratch by attention that reads it as stored. A Linear
-dispatch declaring its weight read as stored in F32 (`Weight::F32`) is also held
-to the weight the graph declares for the part of the op it runs in (the Linear's
+byte ranges each dispatch binds to the log, which keeps, per byte range, the
+rounding its last writer declared. A write takes over the bytes it binds and
+leaves an older range what lies outside them (a chunk of an output is bound to
+its tensor's end). The log forgets a range when its buffer is freed (a later
+buffer may reuse the handle), when the host uploads or fills it, or a buffer
+copy overwrites it, and, in the activation arena, when the tensor or scratch
+that owned it dies: a later slot over the same bytes is padded, and nothing may
+write the padding. Each dispatch of arithmetic is held to what wrote its inputs
+(`Precision::accepts`, `Precision::needs`): int8 codes must be read by an int8
+kernel declaring the quantizer that wrote them, a non-fused int8 or FP8 kernel
+must read some quantizer's output, f16-cast activations must be read by a kernel
+declaring f16 activations, f16 probabilities by attention declaring them, and a
+dequantized KV scratch by attention that reads it as stored. A Linear dispatch
+declaring its weight read as stored in F32 (`Weight::F32`) is also held to the
+weight the graph declares for the part of the op it runs in (the Linear's
 weight, the router's, the experts' gate and up banks, or their down bank): over
 a weight of another type it is inconsistent, naming that type
 (`Inconsistent::weight`; "read an F32 weight stored Q4K" in the line). A
 disagreement is kept as **inconsistent** (`PhaseMath::inconsistent`,
 `; INCONSISTENT …` in the line): a mis-tag, or a kernel that does not read what
-its declaration says. Matching by buffer rather than by the last quantizer that
+its declaration says. Matching by bytes rather than by the last quantizer that
 ran keeps interleaved plain and outlier quantizers in one forward apart. An
 attention kernel that rounds a quantized KV cache to f16 inside itself (the
 `-DDEQUANT` flash builds, `attn_partial`'s mainline formats) reads no buffer

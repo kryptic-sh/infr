@@ -1,6 +1,8 @@
 //! The activation arena of a static execute.
 
+use super::arena_deaths::SlotDeaths;
 use super::*;
+use ash::vk::Handle;
 
 #[cfg(test)]
 thread_local! {
@@ -31,6 +33,8 @@ pub(super) struct ArenaRuntime {
     pending_zf: Vec<usize>,
     /// Next `pending_zf` entry not yet zero-filled; entries before it have been reported.
     zf_cursor: usize,
+    /// The slots the precision log has yet to forget; none while it is off.
+    pub(super) deaths: SlotDeaths,
     #[cfg(test)]
     junk_filled: Vec<bool>,
     #[cfg(test)]
@@ -49,6 +53,7 @@ impl ArenaRuntime {
             plan,
             pending_zf,
             zf_cursor: 0,
+            deaths: SlotDeaths::default(),
             #[cfg(test)]
             junk_filled: vec![false; n],
             #[cfg(test)]
@@ -431,5 +436,9 @@ pub(super) fn alloc_arena_scratch(
         }
         None => ScratchPool::unplanned(),
     };
-    Ok(Some((scratch, Some(ArenaRuntime::new(plan)), pool)))
+    let mut runtime = ArenaRuntime::new(plan);
+    if be_.precision_log().on() {
+        runtime.deaths = SlotDeaths::of(&runtime.plan, arena.buffer.as_raw());
+    }
+    Ok(Some((scratch, Some(runtime), pool)))
 }

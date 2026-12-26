@@ -637,6 +637,8 @@ fn execute_static_inner(
         }
         segments.cut_if_due()?;
         if let Some(rt) = &mut arena_rt {
+            rt.deaths
+                .drain(op_idx, |span| be_.precision_log().forget(span));
             let rec = segments
                 .rec
                 .as_ref()

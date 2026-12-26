@@ -122,8 +122,6 @@ impl VulkanBackend {
     ) -> Result<()> {
         let s = as_own_vk_buf(&self.shared, src)?;
         let d = as_own_vk_buf(&self.shared, dst)?;
-        // Like `upload`: the copied bytes replace what a dispatch last rounded into `dst`.
-        self.shared.precision.forget(d.precision_key());
         // BOTH sides, unlike `upload`/`download` which each have only one device buffer to police.
         // An oversize range here is a `vkCmdCopyBuffer` region that runs off the end of the source
         // and/or the destination — a VUID violation the driver is free to turn into a GPU fault or
@@ -136,6 +134,12 @@ impl VulkanBackend {
                 s.size,
             )?;
             check_extent("copy_buffer", "into", dst_off.saturating_add(bytes), d.size)?;
+        }
+        // Like `upload`: the copied bytes replace what a dispatch last rounded into them.
+        for &(_, dst_off, bytes) in ranges {
+            self.shared
+                .precision
+                .forget(d.precision_span(dst_off, bytes as u64));
         }
         // `sub_offset` — 0 for every ordinary buffer (all of today's callers pass KV/state
         // Activations buffers, whose handle IS the tensor), but a resident-BDA sub-tensor shares

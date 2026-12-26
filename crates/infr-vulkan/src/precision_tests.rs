@@ -1,4 +1,5 @@
 use super::*;
+use crate::precision_spans::Span;
 use infr_core::emulate::order::{BlockSum, Int8Order, Lanes, Term};
 use infr_core::precision::{Inconsistent, Int8Act, Math};
 use infr_core::{TensorDesc, TensorId};
@@ -43,18 +44,24 @@ pub(super) fn graph() -> (Graph, Op, Op) {
 }
 
 /// Buffers standing for the activation `x`, its int8 codes `qa`, and an output `y`.
-pub(super) const X: BufKey = (1, 0);
-const QA: BufKey = (2, 0);
-pub(super) const Y: BufKey = (3, 0);
+pub(super) const X: Span = Span::whole(1);
+const QA: Span = Span::whole(2);
+pub(super) const Y: Span = Span::whole(3);
 
 /// The output a GEMM under test writes.
-const OUT: BufKey = (4, 0);
+const OUT: Span = Span::whole(4);
 
 /// A fused producer of [`X`]: the f32 result [`Y`], then the codes [`QA`] with their scales and
 /// sums.
 fn run_fused(log: &PrecisionLog) {
     let quantized = Mark::RoundsTail(Rounds::ActInt8(Q8_PLAIN), Outputs::RESULT_THEN_Q8);
-    run(log, quantized, "rmsnorm_q8", &[X], &[Y, QA, (5, 0), (6, 0)]);
+    run(
+        log,
+        quantized,
+        "rmsnorm_q8",
+        &[X],
+        &[Y, QA, Span::whole(5), Span::whole(6)],
+    );
 }
 
 /// A dispatch of `kernel` marked `m`, reading `reads` and writing `writes`.
@@ -62,11 +69,11 @@ pub(super) fn run(
     log: &PrecisionLog,
     m: Mark,
     kernel: &'static str,
-    reads: &[BufKey],
-    writes: &[BufKey],
+    reads: &[Span],
+    writes: &[Span],
 ) {
     log.mark_next(m);
-    let all: Vec<BufKey> = reads.iter().chain(writes).copied().collect();
+    let all: Vec<Span> = reads.iter().chain(writes).copied().collect();
     log.dispatched(kernel, &all, writes.len());
 }
 

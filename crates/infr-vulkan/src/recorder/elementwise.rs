@@ -337,7 +337,7 @@ impl<'a> Recorder<'a> {
         // Transfer chokepoint: previously un-stamped, so copy time silently landed in the
         // preceding label's bucket. Distinct from the `copy_strided` compute kernel.
         self.neutral();
-        self.stamp("copy_buffer", &[Self::bound_at(dst)], 1);
+        self.stamp("copy_buffer", &[Self::bound_at(dst, dst_offset, bytes)], 1);
         let device = &self.be.shared.device;
         // `cmd_copy_buffer` takes raw handles + explicit byte offsets, not a descriptor — go
         // through `vk_handle`, not `vkb` (whose sub-range `DescriptorBufferInfo` doesn't apply
@@ -1167,7 +1167,7 @@ impl<'a> Recorder<'a> {
         // Transfer chokepoint (see `copy`): previously an un-stamped blind spot.
         self.neutral();
         let label = if word == 0 { "zero_fill" } else { "fill_word" };
-        self.stamp(label, &[Self::bound_at(buf)], 1);
+        self.stamp(label, &[Self::bound_at(buf, 0, n * 4)], 1);
         // `cmd_fill_buffer` takes a raw handle + explicit byte offset, not a descriptor — go
         // through `vk_handle`, not `vkb`. The fill starts at the buffer's `sub_offset` (0 for every
         // ordinary buffer): a sub-view shares its arena's handle, and a fill at byte 0 would

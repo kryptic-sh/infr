@@ -380,14 +380,13 @@ impl VkBuffer {
         }
     }
 
-    /// This buffer as the precision log keys it: its handle and the offset a dispatch binds it at
-    /// (`Recorder::vkb`'s: the sub-tensor's offset for a resident-BDA weight, else 0).
-    pub(crate) fn precision_key(&self) -> precision::BufKey {
-        let offset = match &self.backing {
-            Backing::BdaSub(_) | Backing::ActSub(_) => self.sub_offset as u64,
-            _ => 0,
-        };
-        (vk::Handle::as_raw(self.buffer), offset)
+    /// The `bytes` bytes of this buffer from `offset`, as the precision log names them.
+    pub(crate) fn precision_span(&self, offset: usize, bytes: u64) -> precision_spans::Span {
+        precision_spans::Span {
+            handle: vk::Handle::as_raw(self.buffer),
+            start: (self.sub_offset + offset) as u64,
+            len: bytes,
+        }
     }
 
     /// Persistently-mapped host pointer for host-visible buffers — pooled host-visible allocations
@@ -494,8 +493,23 @@ impl VkBuffer {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Drop for VkBuffer {
     fn drop(&mut self) {
-        // A later buffer may reuse the handle: it must not inherit this one's last rounding.
-        self.shared.precision.forget(self.precision_key());
+        match &self.backing {
+            // The arena lives on, and a later tensor may already have written these bytes. What
+            // was rounded here is forgotten where the slot dies (`adapter/arena_deaths.rs`).
+            Backing::ActSub(_) => {}
+            // The block lives on too, and holds its other tensors.
+            Backing::BdaSub(_) => self
+                .shared
+                .precision
+                .forget(self.precision_span(0, self.size as u64)),
+            // A later buffer may reuse the handle: it must not inherit this one's roundings.
+            _ => self
+                .shared
+                .precision
+                .forget(precision_spans::Span::whole(vk::Handle::as_raw(
+                    self.buffer,
+                ))),
+        }
         // Release this buffer's share of the live-activation tally (see `VulkanShared::act_live`).
         // `act_peak` is a high-water mark and deliberately never comes back down.
         if self.act_bytes > 0 {

@@ -19,6 +19,7 @@ use std::sync::Mutex;
 
 use crate::recorder::RecordedCmd;
 
+mod arena_deaths;
 mod arena_runtime;
 mod arena_scratch;
 mod choose;

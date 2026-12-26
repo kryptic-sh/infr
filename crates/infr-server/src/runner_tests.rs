@@ -275,7 +275,7 @@ async fn queued_request_times_out_while_waiting_to_prepare() {
     )
     .await
     .expect("prepare wait must respect the deadline");
-    let resp = *res.unwrap_err();
+    let resp = openai_response(&res.unwrap_err());
     assert_eq!(resp.status(), StatusCode::GATEWAY_TIMEOUT);
     let win = stats.drain(Duration::from_secs(1));
     assert_eq!((win.completed, win.failed), (1, 1));

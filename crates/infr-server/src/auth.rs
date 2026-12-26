@@ -2,14 +2,14 @@
 
 use axum::{
     extract::{Request, State},
-    http::{HeaderMap, StatusCode},
+    http::HeaderMap,
     middleware::Next,
     response::Response,
 };
 use infr_core::config::Config;
 use subtle::ConstantTimeEq;
 
-use crate::{AppState, invalid_request};
+use crate::{AppState, Failure, FailureKind, openai_response};
 
 /// [`auth_gate`] as a layer, for the route that takes a body. A handler's extractors all run
 /// before its first statement, so a check inside the handler comes AFTER the JSON body has been
@@ -18,7 +18,7 @@ use crate::{AppState, invalid_request};
 /// headers alone.
 pub async fn require_auth(State(state): State<AppState>, req: Request, next: Next) -> Response {
     if let Some(denied) = auth_gate(&state.cfg, req.headers()) {
-        return denied;
+        return openai_response(&denied);
     }
     next.run(req).await
 }
@@ -64,35 +64,26 @@ pub fn authorization(headers: &HeaderMap) -> Option<&str> {
     headers.get("authorization").and_then(|v| v.to_str().ok())
 }
 
-/// The optional bearer gate every PROTECTED route runs first: `Some(401)` when the request must be
-/// refused, `None` when it may proceed.
+/// The optional bearer gate every PROTECTED route runs first: a [`Failure`] when the request must
+/// be refused, `None` when it may proceed.
 ///
 /// Enforced ONLY when `serve.api_keys` (`INFR_API_KEYS`) configures a key; with none this returns
 /// `None` for everything, so the default localhost server stays open.
 ///
 /// It exists as ONE function because the gate is a policy, not a line of handler code: a route
 /// that skips it lets an unauthenticated caller inventory a server whose operator set a key, and a
-/// handler spelling the check inline would drift on the message or the status. The 401 body is the
-/// shared [`error_body`](crate::error::error_body) envelope, so it deserializes the same as every
-/// other failure this server reports.
+/// handler spelling the check inline would drift on the message or the status. The refusal is a
+/// [`Failure`] like every other, so it is worded and deserializes the same.
 ///
 /// `/health` deliberately does NOT call this — see [`health_handler`](crate::health_handler).
-pub fn auth_gate(cfg: &Config, headers: &HeaderMap) -> Option<Response> {
+pub fn auth_gate(cfg: &Config, headers: &HeaderMap) -> Option<Failure> {
     let keys = configured_api_keys(cfg);
     if keys.is_empty() {
         return None;
     }
-    // OpenAI's own 401: the request is at fault (`invalid_request_error`), not the server.
     matching_key(&keys, authorization(headers))
         .is_none()
-        .then(|| {
-            invalid_request(
-                StatusCode::UNAUTHORIZED,
-                None,
-                Some("invalid_api_key"),
-                "missing or invalid Authorization bearer token".into(),
-            )
-        })
+        .then(|| FailureKind::Unauthorized.into())
 }
 
 /// The tenant a request that passed [`auth_gate`] belongs to: the position of its key among the

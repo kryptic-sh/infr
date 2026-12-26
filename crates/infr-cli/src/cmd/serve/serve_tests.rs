@@ -202,8 +202,7 @@ fn a_context_overflow_becomes_the_servers_typed_error() {
             .expect("an overflow must map")
             .downcast_ref::<infr_server::ContextLengthExceeded>()
             .expect("the server's type")
-            .message
-            .clone()
+            .to_string()
     };
     assert_eq!(
         message("messages", 5000, 0, true),

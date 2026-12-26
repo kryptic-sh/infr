@@ -52,9 +52,8 @@ impl StreamJob {
     /// the same typed error the non-streaming path answers with a 400, so a client can tell it from
     /// a crash; `input` is the field an over-long prompt's error names.
     pub fn fail(&mut self, e: &anyhow::Error, input: &'static str) {
-        let body = request_error_body(e, input)
-            .unwrap_or_else(|| error_body(&e.to_string(), "server_error"));
-        self.done.fail_with(body, &format!("{e:#}"));
+        self.done
+            .fail_with(&Failure::from_error(e, input), &format!("{e:#}"));
     }
 }
 
@@ -78,7 +77,7 @@ pub async fn run_streamed(
     // open-but-silent stream.
     let slot = match acquire_slot(entry, ctx).await {
         Ok(slot) => slot,
-        Err(resp) => return *resp,
+        Err(failure) => return openai_response(&failure),
     };
 
     // Per-request abort latch: set when the client disconnects and polled by the generator's decode
@@ -184,19 +183,19 @@ impl DoneGuard {
     /// line cannot drift apart or be emitted twice. Called explicitly by the paths that know why
     /// they failed, and by [`Drop`] for the paths that never got the chance.
     pub fn fail(&mut self, msg: &str) {
-        self.fail_with(error_body(msg, "server_error"), msg);
+        self.fail_with(&Failure::internal(msg), msg);
     }
 
-    /// [`Self::fail`] with the frame's body given apart from `msg`, which is what the log line
+    /// [`Self::fail`] with the frame's failure given apart from `msg`, which is what the log line
     /// says.
-    fn fail_with(&mut self, body: serde_json::Value, msg: &str) {
+    fn fail_with(&mut self, failure: &Failure, msg: &str) {
         if self.settled {
             return;
         }
         self.settled = true;
         // A failed send just means the client is already gone; the accounting still has to be
         // right, so the fold and the log are NOT conditional on it.
-        let _ = self.tx.send(Ok(sse_error_event(&body)));
+        let _ = self.tx.send(Ok(openai_event(failure)));
         self.stats.fold_failure();
         tracing::warn!(req = self.req_id, error = msg, "request failed");
     }

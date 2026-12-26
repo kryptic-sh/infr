@@ -430,12 +430,12 @@ impl ChatGenerator for OverflowGen {
         _cancel: &Arc<AtomicBool>,
         _on_delta: &mut dyn FnMut(Delta),
     ) -> anyhow::Result<ChatOutcome> {
-        Err(ContextLengthExceeded {
-            message: "too long".into(),
-        }
-        .into())
+        Err(ContextLengthExceeded::prompt_too_long("messages", 8, 9).into())
     }
 }
+
+const OVERFLOW: &str = "This model's maximum context length is 8 tokens. However, your \
+     messages resulted in 9 tokens. Please reduce the length of the messages.";
 
 /// An over-long prompt is the client's to fix — `400 context_length_exceeded`, which OpenAI clients
 /// act on, not the `500` they retry unchanged.
@@ -451,7 +451,7 @@ async fn an_over_long_prompt_is_a_400_context_length_exceeded() {
     assert_eq!(v["error"]["type"], "invalid_request_error");
     assert_eq!(v["error"]["code"], "context_length_exceeded");
     assert_eq!(v["error"]["param"], "messages");
-    assert_eq!(v["error"]["message"], "too long");
+    assert_eq!(v["error"]["message"], OVERFLOW);
 }
 
 /// On a stream the `200` is already out, so the over-long prompt arrives as the terminal error
@@ -480,7 +480,7 @@ async fn an_over_long_prompt_on_a_stream_is_a_typed_error_frame() {
     assert_eq!(err["error"]["type"], "invalid_request_error");
     assert_eq!(err["error"]["code"], "context_length_exceeded");
     assert_eq!(err["error"]["param"], "messages");
-    assert_eq!(err["error"]["message"], "too long");
+    assert_eq!(err["error"]["message"], OVERFLOW);
 }
 
 /// A generator that refuses every request as the client's fault, either before generating

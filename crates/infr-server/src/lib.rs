@@ -56,6 +56,7 @@ mod auth;
 mod chat;
 mod completions;
 mod error;
+mod failure;
 mod generator;
 mod host;
 mod limits;
@@ -91,12 +92,12 @@ use auth::{
     auth_gate, check_prefix_cache_partition, configured_api_keys, request_tenant, require_auth,
 };
 use chat::chat_completions_handler;
-use error::{
-    body_rejection, error_body, error_response, invalid_request, json_error, param_error,
-    request_error_body, sse_error_event,
-};
+use error::{openai_event, openai_response, openai_status};
+use failure::{Failure, FailureKind};
 use generator::generate;
-pub use generator::{ChatGenerator, ChatOutcome, ContextLengthExceeded, Finish, PreparedRequest};
+pub use generator::{
+    ChatGenerator, ChatOutcome, ContextLengthExceeded, Finish, PreparedRequest, RequestedReply,
+};
 #[cfg(test)]
 use limits::{DEFAULT_MAX_REPLY_TOKENS, MAX_SSE_KEEPALIVE};
 use limits::{clamp_max_tokens, max_body_bytes, max_reply_tokens, request_timeout, sse_keep_alive};

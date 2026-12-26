@@ -316,16 +316,12 @@ async fn a_failed_generation_is_an_error_status_or_an_error_frame() {
             |_| invalid("schema refused", r#""response_format""#, "null"),
         ),
         (
-            || {
-                ContextLengthExceeded {
-                    message: "too long".into(),
-                }
-                .into()
-            },
+            || ContextLengthExceeded::prompt_too_long("messages", 8, 9).into(),
             400,
             |input| {
                 invalid(
-                    "too long",
+                    "This model's maximum context length is 8 tokens. However, your messages \
+                     resulted in 9 tokens. Please reduce the length of the messages.",
                     &format!(r#""{input}""#),
                     r#""context_length_exceeded""#,
                 )

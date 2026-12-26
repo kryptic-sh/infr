@@ -4,20 +4,14 @@
 //! A refusal for a field's fault is logged by the field's name, without any error text that can
 //! quote the request.
 
-use axum::{extract::rejection::JsonRejection, response::Response};
+use axum::extract::rejection::JsonRejection;
 
 use crate::{
-    AppState, ContextLengthExceeded, ParamError, body_rejection, param_error, stats::next_req_id,
+    AppState, ContextLengthExceeded, Failure, ParamError, openai_status, stats::next_req_id,
 };
 
 /// Refuse the request on `route` for its field `param`. `model` is the request's `model`.
-pub fn refuse(
-    state: &AppState,
-    route: &str,
-    model: &str,
-    param: &str,
-    message: String,
-) -> Response {
+pub fn refuse(state: &AppState, route: &str, model: &str, param: &str, message: String) -> Failure {
     state.stats.fold_failure();
     let model = state.route(model).id;
     tracing::warn!(
@@ -27,21 +21,21 @@ pub fn refuse(
         param,
         "request refused before generation"
     );
-    param_error(Some(param), message)
+    Failure::invalid_param(param, message)
 }
 
 /// Refuse the request on `route` whose body did not parse.
-pub fn refuse_body(state: &AppState, route: &str, rejection: JsonRejection) -> Response {
+pub fn refuse_body(state: &AppState, route: &str, rejection: JsonRejection) -> Failure {
     state.stats.fold_failure();
     // The status answered, which is not always the rejection's own.
-    let response = body_rejection(rejection);
+    let failure = Failure::from(rejection);
     tracing::warn!(
         req = next_req_id(),
         route,
-        status = response.status().as_u16(),
+        status = openai_status(&failure.kind).as_u16(),
         "request refused before generation"
     );
-    response
+    failure
 }
 
 /// Log the refusal of request `req` by its preparation, after its arrival line. `input` is the
@@ -51,7 +45,7 @@ pub fn log_unprepared(req: u64, input: &str, e: &anyhow::Error) {
         // Its text can quote the request.
         tracing::warn!(req, param = p.param, "request refused before generation");
     } else if let Some(c) = e.downcast_ref::<ContextLengthExceeded>() {
-        // Its constructors put only the field's name and token counts in the text.
+        // Its text is built from the field's name and token counts alone.
         tracing::warn!(
             req,
             param = input,

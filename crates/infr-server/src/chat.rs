@@ -12,9 +12,10 @@ pub async fn chat_completions_handler(
 ) -> Response {
     let Json(req) = match body {
         Ok(j) => j,
-        Err(e) => return refuse_body(&state, ROUTE, e),
+        Err(e) => return openai_response(&refuse_body(&state, ROUTE, e)),
     };
-    let refused = |param: &str, message| refuse(&state, ROUTE, &req.model, param, message);
+    let refused =
+        |param: &str, message| openai_response(&refuse(&state, ROUTE, &req.model, param, message));
     if let Err(e) = unsupported::check(&req) {
         return refused(&e.param, e.message);
     }
@@ -69,7 +70,7 @@ pub async fn chat_completions_handler(
             .await;
             match joined {
                 Ok(parts) => parts,
-                Err(resp) => return *resp,
+                Err(failure) => return openai_response(&failure),
             }
         }
     };
@@ -111,7 +112,7 @@ pub async fn chat_completions_handler(
     if let Some(e) = refused {
         ctx.stats.fold_failure();
         log_unprepared(ctx.id, CHAT_INPUT, &e);
-        return error_response(&e, CHAT_INPUT);
+        return openai_response(&Failure::from_error(&e, CHAT_INPUT));
     }
 
     if ctx.stream {
@@ -221,7 +222,7 @@ pub async fn non_streaming(
     .await;
     let ((reasoning, content, tool_calls, logprobs, outcome, tally), deadline_hit) = match ran {
         Ok(ran) => ran,
-        Err(resp) => return *resp,
+        Err(failure) => return openai_response(&failure),
     };
     let ReqCtx {
         id: req_id,

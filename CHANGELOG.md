@@ -31,6 +31,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   weight) * scale`); `scale == 1.0` leaves the arithmetic unchanged.
 - **`Op::MoeSharedExpertAdd::gate` is now `Option<TensorId>`**: `Some` is
   qwen35moe's sigmoid gate and `None` is Llama4's plain `moe + shexp` sum.
+- **`infr_server::ContextLengthExceeded` holds the counts, not a message.** Its
+  `message` field is replaced by `input`, `maximum`, `prompt_tokens` and `reply`
+  (the new `infr_server::RequestedReply`); `to_string()` gives the text a client
+  is told. The constructors are unchanged.
 - **`infr_server` builds on axum 0.8.** `build_router` returns an axum 0.8
   `Router`, so an embedder that mounts it must take axum 0.8 as well. axum 0.8
   drops `axum-core`'s `async-trait` dependency and adds a generic `Listener` for

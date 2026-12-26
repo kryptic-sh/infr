@@ -14,7 +14,7 @@ use axum::{
 use serde::Serialize;
 use std::sync::atomic::Ordering;
 
-use crate::{AppState, auth_gate};
+use crate::{AppState, auth_gate, openai_response};
 
 /// Where a generator runs and how much room it has there, as [`crate::ChatGenerator::status`]
 /// reports it.
@@ -85,7 +85,7 @@ struct Slots {
 /// Gated by the API key like `/v1/models`: it names every model and the hardware under them.
 pub async fn status_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(denied) = auth_gate(&state.cfg, &headers) {
-        return denied;
+        return openai_response(&denied);
     }
     Json(StatusResponse {
         version: env!("CARGO_PKG_VERSION"),

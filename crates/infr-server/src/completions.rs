@@ -251,9 +251,10 @@ pub async fn completions_handler(
         // A body the extractor refused keeps the status that says why (413 for an oversize body,
         // 415 for a missing JSON content type); everything else is the `400` an OpenAI client
         // expects, not axum's `422`.
-        Err(e) => return refuse_body(&state, ROUTE, e),
+        Err(e) => return openai_response(&refuse_body(&state, ROUTE, e)),
     };
-    let refused = |e: ParamError| refuse(&state, ROUTE, &req.model, e.param, e.message);
+    let refused =
+        |e: ParamError| openai_response(&refuse(&state, ROUTE, &req.model, e.param, e.message));
     let prompt = match req.validate().and_then(|()| req.prompt_text()) {
         Ok(p) => p,
         Err(e) => return refused(e),
@@ -296,7 +297,7 @@ pub async fn completions_handler(
             .await;
             match joined {
                 Ok(parts) => parts,
-                Err(resp) => return *resp,
+                Err(failure) => return openai_response(&failure),
             }
         }
     };
@@ -328,7 +329,7 @@ pub async fn completions_handler(
     if let Some(e) = refused {
         ctx.stats.fold_failure();
         log_unprepared(ctx.id, INPUT, &e);
-        return error_response(&e, INPUT);
+        return openai_response(&Failure::from_error(&e, INPUT));
     }
 
     let echo = req.echo;
@@ -367,7 +368,7 @@ async fn non_streaming(
     .await;
     let ((text, logprobs, outcome, tally), deadline_hit) = match ran {
         Ok(ran) => ran,
-        Err(resp) => return *resp,
+        Err(failure) => return openai_response(&failure),
     };
     let ReqCtx {
         id: req_id,

@@ -287,31 +287,46 @@ pub struct ChatOutcome {
 /// The request's prompt does not fit the model's context. A [`ChatGenerator`] returns it (as the
 /// `anyhow` error) so the server can answer `400` with OpenAI's `context_length_exceeded` code:
 /// OpenAI clients retry a `5xx` unchanged, but treat this code as final and shorten the
-/// conversation instead.
+/// conversation instead. It holds the counts that did not fit; its `Display` is what an OpenAI
+/// client is told.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextLengthExceeded {
-    /// What the client is told: which counts did not fit.
-    pub message: String,
+    /// The request field the prompt came from: `messages` on the chat route, `prompt` on
+    /// `/v1/completions`.
+    pub input: String,
+    /// The most tokens a request may use.
+    pub maximum: usize,
+    /// The whole prompt's tokens.
+    pub prompt_tokens: usize,
+    /// The room the reply was given, when the prompt fits but not along with it.
+    pub reply: Option<RequestedReply>,
+}
+
+/// The reply's part of a request that did not fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestedReply {
+    /// The tokens the reply was given room for.
+    pub tokens: usize,
+    /// Whether the client can lower it: a budget it never chose, or one of zero, is nothing it
+    /// can lower.
+    pub can_lower: bool,
 }
 
 impl ContextLengthExceeded {
-    /// A prompt of `prompt_tokens` that is longer than `context_length`, in OpenAI's own wording
-    /// (client-side error mappers match on it). `input` names the request field the prompt came
-    /// from: `messages` on the chat route, `prompt` on `/v1/completions`.
+    /// A prompt of `prompt_tokens` that is longer than `context_length`. `input` names the
+    /// request field the prompt came from.
     pub fn prompt_too_long(input: &str, context_length: usize, prompt_tokens: usize) -> Self {
         Self {
-            message: format!(
-                "This model's maximum context length is {context_length} tokens. However, your \
-                 {input} resulted in {prompt_tokens} tokens. Please reduce the length of the \
-                 {input}."
-            ),
+            input: input.into(),
+            maximum: context_length,
+            prompt_tokens,
+            reply: None,
         }
     }
 
     /// A prompt of `prompt_tokens` that fits, but not with the `reply_tokens` the reply was given
-    /// room for, in the same wording. Lowering the reply budget is suggested only when
-    /// `can_lower_reply`: a budget the client never chose, or one of zero, is nothing it can
-    /// lower. `input` is as for [`Self::prompt_too_long`].
+    /// room for. `can_lower_reply` is as for [`RequestedReply::can_lower`], and `input` as for
+    /// [`Self::prompt_too_long`].
     pub fn reply_too_long(
         input: &str,
         context_length: usize,
@@ -319,25 +334,13 @@ impl ContextLengthExceeded {
         reply_tokens: usize,
         can_lower_reply: bool,
     ) -> Self {
-        let advice = if can_lower_reply {
-            format!("Please reduce the length of the {input} or completion.")
-        } else {
-            format!("Please reduce the length of the {input}.")
-        };
         Self {
-            message: format!(
-                "This model's maximum context length is {context_length} tokens. However, you \
-                 requested {} tokens ({prompt_tokens} in the {input}, {reply_tokens} in the \
-                 completion). {advice}",
-                prompt_tokens + reply_tokens
-            ),
+            reply: Some(RequestedReply {
+                tokens: reply_tokens,
+                can_lower: can_lower_reply,
+            }),
+            ..Self::prompt_too_long(input, context_length, prompt_tokens)
         }
-    }
-}
-
-impl std::fmt::Display for ContextLengthExceeded {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
     }
 }
 

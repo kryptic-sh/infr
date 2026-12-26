@@ -16,7 +16,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use crate::{AppState, GeneratorStatus, ReqRecord, auth_gate};
+use crate::{AppState, GeneratorStatus, ReqRecord, auth_gate, openai_response};
 
 /// The media type of the text exposition format.
 const CONTENT_TYPE_TEXT: &str = "text/plain; version=0.0.4; charset=utf-8";
@@ -140,7 +140,7 @@ impl Lifetime {
 /// model. Prometheus sends the token through a scrape config's `authorization` block.
 pub async fn metrics_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(denied) = auth_gate(&state.cfg, &headers) {
-        return denied;
+        return openai_response(&denied);
     }
     ([(CONTENT_TYPE, CONTENT_TYPE_TEXT)], render(&state)).into_response()
 }

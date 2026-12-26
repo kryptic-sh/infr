@@ -1,106 +1,158 @@
-//! The OpenAI error envelope: how each failure is shaped and which status it gets.
+//! The OpenAI wording of a [`Failure`]: its status, envelope, `type`, `code` and message, as an
+//! HTTP reply or a stream's error frame. And [`ParamError`], a generator's refusal of a field.
+
+use std::borrow::Cow;
 
 use axum::{
     Json,
-    extract::rejection::JsonRejection,
     http::StatusCode,
     response::{IntoResponse, Response, sse::Event},
 };
 
-use crate::ContextLengthExceeded;
+use crate::{ContextLengthExceeded, Failure, FailureKind};
+
+/// How the envelope classes a failure.
+enum Class {
+    /// An `invalid_request_error`: the request is at fault and resending it unchanged will not
+    /// help. It carries `param` and `code`, OpenAI's machine-readable reason, each `null` where
+    /// there is none.
+    Request { code: Option<&'static str> },
+    /// A `server_error`, which carries neither: OpenAI's own 5xx bodies do not.
+    Server,
+}
+
+fn class(kind: &FailureKind) -> Class {
+    let code = match kind {
+        FailureKind::InvalidParam(_)
+        | FailureKind::InvalidBody(_)
+        | FailureKind::BodyTooLarge(_)
+        | FailureKind::UnsupportedMediaType(_)
+        | FailureKind::HostRefused(_) => None,
+        FailureKind::ContextLength(_) => Some("context_length_exceeded"),
+        FailureKind::Unauthorized => Some("invalid_api_key"),
+        FailureKind::ModelNotFound(_) => Some("model_not_found"),
+        FailureKind::Timeout(_) | FailureKind::ShuttingDown | FailureKind::Internal(_) => {
+            return Class::Server;
+        }
+    };
+    Class::Request { code }
+}
+
+/// The HTTP status of the reply. A stream that has started carries none.
+///
+/// A body the extractor refused is a `400`, not axum's default `422`, which no OpenAI client
+/// expects; an over-long one keeps its `413` and a missing JSON content type its `415`.
+pub fn openai_status(kind: &FailureKind) -> StatusCode {
+    match kind {
+        FailureKind::InvalidParam(_)
+        | FailureKind::InvalidBody(_)
+        | FailureKind::ContextLength(_) => StatusCode::BAD_REQUEST,
+        FailureKind::BodyTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+        FailureKind::UnsupportedMediaType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        FailureKind::Unauthorized => StatusCode::UNAUTHORIZED,
+        FailureKind::HostRefused(_) => StatusCode::FORBIDDEN,
+        FailureKind::ModelNotFound(_) => StatusCode::NOT_FOUND,
+        FailureKind::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
+        FailureKind::ShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
+        FailureKind::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+/// What the client is told.
+fn message(kind: &FailureKind) -> Cow<'_, str> {
+    match kind {
+        FailureKind::InvalidParam(text)
+        | FailureKind::InvalidBody(text)
+        | FailureKind::BodyTooLarge(text)
+        | FailureKind::UnsupportedMediaType(text)
+        | FailureKind::Internal(text) => text.as_str().into(),
+        FailureKind::ContextLength(counts) => counts.to_string().into(),
+        FailureKind::Unauthorized => "missing or invalid Authorization bearer token".into(),
+        FailureKind::HostRefused(host) => format!(
+            "Host {host:?} is not allowed. Add it to serve.allowed_hosts \
+             (INFR_SERVE_ALLOWED_HOSTS), or set that to \"*\" to turn the Host check off."
+        )
+        .into(),
+        FailureKind::ModelNotFound(id) => format!("The model `{id}` does not exist").into(),
+        FailureKind::Timeout(stage) => format!("request deadline exceeded while {stage}").into(),
+        FailureKind::ShuttingDown => "server shutting down".into(),
+    }
+}
 
 /// The OpenAI error envelope — `{"error": {"message": .., "type": ..}}` — that every failure this
 /// server reports is wrapped in, whether it leaves as an HTTP body or as an SSE frame.
 ///
 /// This is a WIRE format: clients (the OpenAI SDKs, `curl | jq .error.message`) match on the outer
 /// key and on `type`. An `invalid_request_error` adds `param` and `code` on top rather than being a
-/// different envelope, so a renamed key cannot reach only some of the responses.
-pub fn error_body(msg: &str, ty: &str) -> serde_json::Value {
-    serde_json::json!({"error": {"message": msg, "type": ty}})
-}
-
-/// A terminal SSE error frame: `data: {"error":{...}}`. Distinguishable from a normal
-/// `chat.completion.chunk` and from `[DONE]`, so a client can tell a mid-stream failure apart from
-/// a clean completion.
-pub fn sse_error_event(body: &serde_json::Value) -> Event {
-    Event::default().data(body.to_string())
-}
-
-pub fn json_error(status: StatusCode, msg: String) -> Response {
-    (status, Json(error_body(&msg, "server_error"))).into_response()
-}
-
-/// An `invalid_request_error` — the request is at fault and resending it unchanged will not help.
-/// `param` names the offending field and `code` is OpenAI's machine-readable reason, where there
-/// is one (`null` otherwise).
-///
-/// The fields on top of the shared [`error_body`] are `param` and `code`, deliberately absent from
-/// the server-error responses rather than emitted as nulls there: `param` only means something when
-/// a specific request field is at fault, and OpenAI's own 5xx bodies carry neither. `code` is
-/// present even when null because SDKs read `error.code` on a 4xx. Appending them keeps the key
-/// order (`message`, `type`, `param`, `code`) the responses have always had; `serde_json`'s
-/// `preserve_order` makes that order observable on the wire.
-pub fn invalid_request(
-    status: StatusCode,
-    param: Option<&str>,
-    code: Option<&str>,
-    msg: String,
-) -> Response {
-    (status, Json(invalid_request_body(param, code, &msg))).into_response()
-}
-
-/// The body of [`invalid_request`], for the SSE error frame as well as the HTTP response.
-fn invalid_request_body(param: Option<&str>, code: Option<&str>, msg: &str) -> serde_json::Value {
-    let mut body = error_body(msg, "invalid_request_error");
-    body["error"]["param"] = serde_json::json!(param);
-    body["error"]["code"] = serde_json::json!(code);
-    body
-}
-
-/// The over-long-prompt error, identical on both paths: a `400` body, or a streamed error frame.
-/// `input` is the request field the prompt came from — `messages`, or a raw completion's `prompt`.
-fn context_length_body(c: &ContextLengthExceeded, input: &str) -> serde_json::Value {
-    invalid_request_body(Some(input), Some("context_length_exceeded"), &c.message)
-}
-
-/// The `400` body for a generator error that is the request's fault — an over-long prompt, or a
-/// [`ParamError`] the generator could not honour — or `None` for a failure of the server's own.
-/// `input` is as for [`context_length_body`].
-pub fn request_error_body(e: &anyhow::Error, input: &str) -> Option<serde_json::Value> {
-    if let Some(c) = e.downcast_ref::<ContextLengthExceeded>() {
-        return Some(context_length_body(c, input));
-    }
-    e.downcast_ref::<ParamError>()
-        .map(|p| invalid_request_body(Some(p.param), None, &p.message))
-}
-
-/// A generator error as an HTTP response: its typed body with a `400`, else a `500`.
-pub fn error_response(e: &anyhow::Error, input: &str) -> Response {
-    match request_error_body(e, input) {
-        Some(body) => (StatusCode::BAD_REQUEST, Json(body)).into_response(),
-        None => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+/// different envelope, so a renamed key cannot reach only some of the responses. Appending them
+/// keeps the key order (`message`, `type`, `param`, `code`) the responses have always had;
+/// `serde_json`'s `preserve_order` makes that order observable on the wire.
+fn body(failure: &Failure) -> serde_json::Value {
+    let message = message(&failure.kind);
+    let envelope = |ty| serde_json::json!({"error": {"message": message, "type": ty}});
+    match class(&failure.kind) {
+        Class::Server => envelope("server_error"),
+        Class::Request { code } => {
+            let mut body = envelope("invalid_request_error");
+            body["error"]["param"] = serde_json::json!(failure.param);
+            body["error"]["code"] = serde_json::json!(code);
+            body
+        }
     }
 }
 
-/// A body the JSON extractor refused. Malformed JSON and wrong field types are a `400` (not axum's
-/// default `422`, which no OpenAI client expects); a body over the size limit keeps its `413` and a
-/// missing JSON content type its `415`, because those say something a client can fix differently.
-pub fn body_rejection(e: JsonRejection) -> Response {
-    let status = match e.status() {
-        s @ (StatusCode::PAYLOAD_TOO_LARGE | StatusCode::UNSUPPORTED_MEDIA_TYPE) => s,
-        _ => StatusCode::BAD_REQUEST,
-    };
-    invalid_request(status, None, None, e.body_text())
+/// The failure as an OpenAI client's HTTP reply.
+pub fn openai_response(failure: &Failure) -> Response {
+    (openai_status(&failure.kind), Json(body(failure))).into_response()
 }
 
-/// OpenAI-shaped 400 for a bad request parameter (`invalid_request_error`, with the offending
-/// `param` named). NOT a clamp and NOT a panic — see
-/// [`GenParams::from_request`](crate::GenParams::from_request).
-pub fn param_error(param: Option<&str>, msg: String) -> Response {
-    invalid_request(StatusCode::BAD_REQUEST, param, None, msg)
+/// The failure as a terminal SSE error frame: `data: {"error":{...}}`. Distinguishable from a
+/// normal `chat.completion.chunk` and from `[DONE]`, so a client can tell a mid-stream failure
+/// apart from a clean completion.
+pub fn openai_event(failure: &Failure) -> Event {
+    Event::default().data(body(failure).to_string())
 }
 
-/// An OpenAI-shaped 400: `{"error":{"message":..,"type":"invalid_request_error","param":..}}`.
+/// OpenAI's own wording, which client-side error mappers match on. Lowering the reply budget is
+/// suggested only when the client can.
+impl std::fmt::Display for ContextLengthExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            input,
+            maximum,
+            prompt_tokens,
+            reply,
+        } = self;
+        write!(
+            f,
+            "This model's maximum context length is {maximum} tokens. However, "
+        )?;
+        match reply {
+            None => write!(
+                f,
+                "your {input} resulted in {prompt_tokens} tokens. Please reduce the length of \
+                 the {input}."
+            ),
+            Some(reply) => {
+                let or_completion = if reply.can_lower {
+                    " or completion"
+                } else {
+                    ""
+                };
+                write!(
+                    f,
+                    "you requested {} tokens ({prompt_tokens} in the {input}, {} in the \
+                     completion). Please reduce the length of the {input}{or_completion}.",
+                    prompt_tokens + reply.tokens,
+                    reply.tokens
+                )
+            }
+        }
+    }
+}
+
+/// A request field at fault: a `400` `invalid_request_error` naming `param`. NOT a clamp and NOT
+/// a panic — see [`GenParams::from_request`](crate::GenParams::from_request).
 ///
 /// Also an error a [`ChatGenerator`](crate::ChatGenerator) returns (as the `anyhow` error) for a
 /// request it cannot honour — a `response_format` schema its grammar engine rejects, a constraint

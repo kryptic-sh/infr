@@ -9,13 +9,13 @@ use std::{
 
 use axum::{
     extract::{Request, State},
-    http::{StatusCode, uri::Authority},
+    http::uri::Authority,
     middleware::Next,
     response::Response,
 };
 use infr_core::config::Config;
 
-use crate::{AppState, configured_api_keys, invalid_request};
+use crate::{AppState, FailureKind, configured_api_keys, openai_response};
 
 /// The loopback names a keyless loopback server answers to, whatever loopback address it is bound
 /// to, beside every `*.localhost` name (RFC 6761 reserves those for loopback). IPv6 literals keep
@@ -64,16 +64,7 @@ pub async fn host_gate(State(state): State<AppState>, req: Request, next: Next) 
             "refused a request for a host not in serve.allowed_hosts"
         );
     }
-    invalid_request(
-        StatusCode::FORBIDDEN,
-        None,
-        None,
-        format!(
-            "Host {:?} is not allowed. Add it to serve.allowed_hosts \
-             (INFR_SERVE_ALLOWED_HOSTS), or set that to \"*\" to turn the Host check off.",
-            host.unwrap_or_default()
-        ),
-    )
+    openai_response(&FailureKind::HostRefused(host.unwrap_or_default().into()).into())
 }
 
 /// The configured `serve.allowed_hosts`, `None` when unset — or set to nothing, an empty value
@@ -173,7 +164,10 @@ fn bind_host(bind: SocketAddr) -> String {
 mod tests {
     use super::*;
     use crate::build_router;
-    use axum::{body::Body, http::Request as HttpRequest};
+    use axum::{
+        body::Body,
+        http::{Request as HttpRequest, StatusCode},
+    };
     use http_body_util::BodyExt;
     use std::sync::Arc;
     use tower::ServiceExt;

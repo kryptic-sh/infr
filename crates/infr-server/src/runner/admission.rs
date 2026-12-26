@@ -5,12 +5,12 @@ use super::*;
 /// Run `f` — a request's preparation: template render, tokenization, prompt count — on a blocking
 /// thread, admitted by the model's preparation bound ([`ModelEntry::prepares`]). Every route that
 /// readies a request before it queues goes through here, so they share one bound. A failure is
-/// already the response, counted and logged.
+/// already counted and logged.
 pub async fn prepare_bounded<T: Send + 'static>(
     entry: &ModelEntry,
     ctx: &ReqCtx,
     f: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, Box<Response>> {
+) -> Result<T, Failure> {
     // A client that hangs up while waiting here drops this future, and its place in the queue
     // with it; the permit is held for exactly the preparation.
     let acquired = match ctx.deadline {
@@ -27,10 +27,7 @@ pub async fn prepare_bounded<T: Send + 'static>(
     };
     let Ok(permit) = acquired else {
         ctx.stats.fold_failure();
-        return Err(Box::new(json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "server shutting down".into(),
-        )));
+        return Err(FailureKind::ShuttingDown.into());
     };
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -40,7 +37,7 @@ pub async fn prepare_bounded<T: Send + 'static>(
     .map_err(|e| {
         ctx.stats.fold_failure();
         tracing::warn!(req = ctx.id, error = %e, "request preparation failed");
-        Box::new(json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+        Failure::internal(e.to_string())
     })
 }
 
@@ -55,24 +52,21 @@ pub(super) struct Slot {
 }
 
 /// Record and answer a request whose wall-clock deadline expired while queued before generation.
-fn queue_timeout(ctx: &ReqCtx, dl: RequestDeadline, stage: &str) -> Box<Response> {
+fn queue_timeout(ctx: &ReqCtx, dl: RequestDeadline, stage: &'static str) -> Failure {
     ctx.stats.fold_failure();
     tracing::warn!(
         req = ctx.id,
         timeout_s = dl.total.as_secs(),
         "request deadline hit while {stage}"
     );
-    Box::new(json_error(
-        StatusCode::GATEWAY_TIMEOUT,
-        format!("request deadline exceeded while {stage}"),
-    ))
+    FailureKind::Timeout(stage).into()
 }
 
 /// Wait for a free slot ON THIS MODEL. With `--parallel N`, the (N+1)'th concurrent request to
 /// this model queues HERE — in the async runtime, holding no thread — and is admitted FIFO as soon
 /// as one of that model's generations finishes. A different model's slots are independent. The
 /// guard is what the periodic line's `queued` counts; it drops however the wait ends.
-pub(super) async fn acquire_slot(entry: &ModelEntry, ctx: &ReqCtx) -> Result<Slot, Box<Response>> {
+pub(super) async fn acquire_slot(entry: &ModelEntry, ctx: &ReqCtx) -> Result<Slot, Failure> {
     let stats = &ctx.stats;
     let queued = QueuedGuard::new(stats.clone());
     let acquired = match ctx.deadline {
@@ -90,10 +84,7 @@ pub(super) async fn acquire_slot(entry: &ModelEntry, ctx: &ReqCtx) -> Result<Slo
     let Ok(permit) = acquired else {
         stats.fold_failure();
         tracing::warn!(req = ctx.id, "rejected — server shutting down");
-        return Err(Box::new(json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "server shutting down".into(),
-        )));
+        return Err(FailureKind::ShuttingDown.into());
     };
     drop(queued);
     Ok(Slot {

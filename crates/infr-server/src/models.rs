@@ -6,11 +6,13 @@
 use axum::{
     Json,
     extract::{Path, State, rejection::PathRejection},
-    http::{HeaderMap, StatusCode},
+    http::HeaderMap,
     response::{IntoResponse, Response},
 };
 
-use crate::{AppState, ModelCard, ModelsResponse, auth_gate, invalid_request, state::ModelEntry};
+use crate::{
+    AppState, Failure, ModelCard, ModelsResponse, auth_gate, openai_response, state::ModelEntry,
+};
 
 fn card(state: &AppState, entry: &ModelEntry) -> ModelCard {
     ModelCard {
@@ -25,7 +27,7 @@ fn card(state: &AppState, entry: &ModelEntry) -> ModelCard {
 /// The hosted model list.
 pub async fn list_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(denied) = auth_gate(&state.cfg, &headers) {
-        return denied;
+        return openai_response(&denied);
     }
     Json(ModelsResponse {
         object: "list",
@@ -42,17 +44,12 @@ pub async fn model_handler(
     id: Result<Path<String>, PathRejection>,
 ) -> Response {
     if let Some(denied) = auth_gate(&state.cfg, &headers) {
-        return denied;
+        return openai_response(&denied);
     }
     // A path that is not UTF-8 once decoded names no model either.
     let id = id.map_or_else(|_| String::new(), |Path(id)| id);
     match state.models.iter().find(|m| *m.id == *id) {
         Some(entry) => Json(card(&state, entry)).into_response(),
-        None => invalid_request(
-            StatusCode::NOT_FOUND,
-            Some("model"),
-            Some("model_not_found"),
-            format!("The model `{id}` does not exist"),
-        ),
+        None => openai_response(&Failure::model_not_found(&id)),
     }
 }

@@ -4,17 +4,16 @@ use super::admission::acquire_slot;
 use super::deadline::{DEADLINE_FINISHED, DEADLINE_HIT, DEADLINE_RUNNING};
 use super::*;
 
-/// The non-streaming generation both routes share: wait for a slot, run `job` on a blocking thread
-/// holding it with the routed engine and the request's abort latch, and wait for it under the
-/// deadline. Returns what `job` produced and whether the deadline cut it short. A failure is
-/// already the response, counted and logged; `input` is the request field an over-long prompt's
-/// error names.
+/// The non-streaming generation both routes share: wait for a slot, run `job` on a blocking
+/// thread holding it with the routed engine and the request's abort latch, and wait for it under
+/// the deadline. Returns what `job` produced and whether the deadline cut it short. A failure is
+/// already counted and logged; `input` is the request field an over-long prompt's error names.
 pub async fn run_unary<T: Send + 'static>(
     entry: &ModelEntry,
     ctx: &ReqCtx,
     input: &'static str,
     job: impl FnOnce(&dyn ChatGenerator, &Arc<AtomicBool>) -> anyhow::Result<T> + Send + 'static,
-) -> Result<(T, bool), Box<Response>> {
+) -> Result<(T, bool), Failure> {
     let req_id = ctx.id;
     let slot = acquire_slot(entry, ctx).await?;
     let engine_arc = entry.engine.clone();
@@ -95,7 +94,7 @@ pub async fn run_unary<T: Send + 'static>(
         Err(e) => {
             ctx.stats.fold_failure();
             tracing::warn!(req = req_id, error = %format_args!("{e:#}"), "request failed");
-            Err(Box::new(error_response(&e, input)))
+            Err(Failure::from_error(&e, input))
         }
     }
 }

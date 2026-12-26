@@ -704,7 +704,7 @@ pub(super) fn unsupported_sampling(e: &anyhow::Error) -> Option<anyhow::Error> {
 /// [`infr_server::ContextLengthExceeded`], which it answers `400 context_length_exceeded` instead
 /// of `500`; `None` for any other error.
 ///
-/// The wording is the server's (`ContextLengthExceeded`'s constructors), naming `input`, the
+/// The wording is the server's (`ContextLengthExceeded`'s `Display`), naming `input`, the
 /// request field the prompt came from: `messages` for a chat turn, `prompt` for a raw completion.
 /// Lowering `max_tokens` is suggested only when the client set it and it is part of the overflow.
 /// The length quoted is the usable one: the engine keeps a row of the context in reserve, so a

@@ -19,10 +19,10 @@ or is a mass migration out of proportion to the defect:
   subgroup reduce would be wrong on a 16-lane device without
   `requiredSubgroupSize = 32`) and the `l` reduce is only within-tolerance
   rather than byte-identical.
-- **`qk_norm_rope` vs `_interleaved`** look duplicated but differ in
-  push-constant and binding layouts (`kcap` + the SWA ring modulo). Folding them
-  means reconciling those structs and the `build/shaders/` compile list, for a
-  DRY gain.
+- **Nothing dispatches `qk_norm_rope_interleaved*` outside tests** (checked
+  2026-12-27): the adapter reads an interleaved source through `qk_norm_rope`'s
+  strides. Remove the shader, its builds, its `Recorder` methods and their
+  tests?
 
 Re-read 2026-11-12: none is a clear pure win; each needs GPU byte-identity runs.
 The audit's `partial_cmp(..).unwrap()` theme is closed — the last production

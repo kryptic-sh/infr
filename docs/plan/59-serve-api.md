@@ -2,7 +2,7 @@
 
 **Status:** approved by the owner 2026-12-26, decisions D1 to D4 included. The
 audit was made the same day against `8ba824481` and is folded in below. Slices 1
-and 2 are done; slice 3 is next. Its findings come from reading: confirm each
+to 3 are done; slice 4 is next. Its findings come from reading: confirm each
 with a failing test first.
 
 ## Goal
@@ -90,7 +90,7 @@ order; 6 and 7 can overlap 4 and 5; Responses needs 5 to 7 only.
 2. **Gaps that need no engine work (done)**, and `GET /v1/models/{id}`. The
    model card gets `context_length`, the tokens one request really gets, and a
    refused field answers "unsupported parameter" with its name: hrdr reads both.
-3. **Moves only:** split `request.rs` and `runner.rs`.
+3. **Moves only (done):** split `request.rs` and `runner.rs`.
 4. **One failure type, worded per API**, in the auth, host and body layers too.
 5. **One admission path** (prepare, count, limits, log, metrics) for every
    route.

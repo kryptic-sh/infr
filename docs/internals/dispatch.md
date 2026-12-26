@@ -92,7 +92,8 @@ submits opened by the bound; NVIDIA 620.85.02), an Intel Xe1 (40 of 92 rows,
 159; Mesa 26.3.1) and a 2-CU integrated GPU (37 of 13 rows, 18; RADV of Mesa
 26.3.3). Against each layer timed alone the prior was slow by 2.7 times on the
 MX550, 30 on the Xe1 and 3.9 on the integrated GPU. One row over a deep cache
-was not timed on the first two.
+was not timed on the first two. An RX 7900 XTX (RADV of Mesa 26.3.3) sent 66
+layers of 512 rows, 3.2 s of them, in 17 submits.
 
 Once something has been timed, the margin is smaller. The rate is learned per
 kernel name, so a prefill that runs much faster than the prior pulls it down to

@@ -1,7 +1,7 @@
 # Latent attention's prefill, tiled over rows and keys
 
-**Status:** draft 2026-12-27, for the orchestrator to read. No code before that;
-the profile in S0 runs first. The first work on the RX 9060 XT after v0.11.0.
+**Status:** accepted 2026-12-27, not started. S0 decides on the tile before any
+kernel is written. The first work on the RX 9060 XT after v0.11.0.
 
 Latent attention (`Op::Mla`: `deepseek2`, `deepseek32`, `mistral4`, and
 GLM-4.7-Flash, which is a `deepseek2` file) is the largest gap to llama.cpp on
@@ -10,9 +10,8 @@ that card, and it grows with depth.
 ## What was measured
 
 GLM-4.7-Flash `Q2_K` (`unsloth`), RX 9060 XT, Mesa RADV 26.3.1, 2026-12-27, t/s.
-infr is the build whose commit is
-`fix(vulkan): bound latent attention's submits`; llama.cpp is `db11654`.
-`infr bench <gguf> --dev Vulkan0 <cell>` against
+infr is `36863a1bf`, measured before it was rebased to land; llama.cpp is
+`db11654`. `infr bench <gguf> --dev Vulkan0 <cell>` against
 `llama-bench -ngl 99 -dev Vulkan0 <cell>`, `-r 3`, two runs a tool, alternated,
 under `gatr perf` at a 1-minute load below 1.
 
@@ -141,26 +140,33 @@ Every slice reports `pp512` at depth 0, 16,384 and 32,768.
   the work at depth 0 is in the matrices, not how much of the time is. (3) A
   scratch build of the 576/512 tile: registers, spills and waves from RADV's
   shader statistics, with `WARPS_N` 2 and 4. **If the tile spills, the design
-  changes here.**
+  changes here.** (4) One cell each at 1024 and 2048 rows a forward: once the
+  core is tiled, more rows a forward may pay for the experts too.
 - **S1. Three steps in place of one.** Lower `Op::Mla` as absorb (with the
   query's rope), core and project. Absorb and project become matrix multiplies
   of all rows a head; the core is `mla.comp` built to start from an absorbed
-  query. No change of `Op`, so CPU and Metal are untouched. _Accuracy:_ a case
-  each for absorb and project against the emulated reference, with a planted
-  transposed matrix, the classic porting fault here.
+  query. No change of `Op`, so CPU and Metal are untouched. If the multiplies
+  want the weights as `Q8_0` anyway, that part of S3 moves here, so that no f32
+  path is built only to be deleted; decided after S0, and written here.
+  _Accuracy:_ a case each for absorb and project against the emulated reference,
+  with a planted transposed matrix, the classic porting fault here.
 - **S2. The flash core (C).** The 576/512 build of `attn_flash_own`, split over
   the keys as today, with `attn_flash_combine`. Causal, no key bias, no wrapped
   ring; everything else stays on S1's core. _Accuracy:_ a new case in the
   `attn_flash` family with unequal widths and 20 heads over one, shallow and
   deep, plus a planted fault that reads the values at stride 512. It adds two
   roundings that `mla.comp` does not have, the query to f16 and the weights P to
-  f16; the emulation models both.
+  f16; the emulation models both. _Timed before its default flips:_ the RX 9060
+  XT and the RX 7900 XTX under RADV, and the RX 9060 XT under AMD's Windows
+  driver. The padding that limits the waves is a tuning parameter with a row per
+  card.
 - **S3. The matrices as `Q8_0`**, unwidened, and the price of what stays widened
   corrected. _Accuracy:_ the values are the file's either way; the case compares
   the `Q8_0` product with the widened one within the computed bound.
 - **S4. Cards without matrix units (D):** the same tile over shared memory, from
-  `attn_nc_fa`, which stops at a head of 512. For the MX550 and Raphael; needs
-  their timings.
+  `attn_nc_fa`, which stops at a head of 512. Timed on the Ryzen 5 7600's
+  Raphael first, with GLM if the host memory allows and as kernel timings if
+  not, then on the Xe1 and the MX550 with kernel timings and the synthetic case.
 - **S5. Decode.** One row, 20 heads: the GQA fold puts the 20 heads of a token
   in the tile's rows, so the cache is read about once, not 20 times. By its
   rule, llama.cpp does not fold here (20 heads against a tile of 16 rows), so
@@ -171,20 +177,17 @@ Every slice reports `pp512` at depth 0, 16,384 and 32,768.
 
 `deepseek32` keeps S1's core until the flash kernel takes a key bias.
 
-**The gate.** The tolerance table has no `deepseek2` model today, so the present
-kernel is held by its kernel case and the synthetic models only. S1 needs one
-first. GLM-4.7-Flash `Q2_K` comes from an accepted source but is 11.3 GB, slow
-as a CPU reference; its bound must come from the emulated gate, computed and not
-fitted. The current kernel is scored on it before any new one, so that S1 and S2
-are compared with today's figure.
+**The gate.** The tolerance table has no `deepseek2` model today: the present
+kernel is held by its kernel case and by CPU comparisons of synthetic models.
+Before S1 it gets two:
 
-## Open questions
-
-1. GLM as the gate's `deepseek2` model, or a smaller one converted from the
-   publisher's own files (DeepSeek-V2-Lite)?
-2. S3 changes what the weights are on the device. Before S2, for the memory, or
-   after it?
-3. Which machine times S4 once S2 is in?
+- **GLM-4.7-Flash `Q2_K`** (11.3 GB). Its CPU references are slow, computed once
+  and cached. Its bound comes from the emulated gate, computed and not fitted.
+  Today's kernel is scored first, on the RX 9060 XT, so that S1 and S2 have a
+  figure to be compared with.
+- **A synthetic model** for cards under 12 GB, which never run GLM, and for CI's
+  CPU part. It needs GLM's widths (a key row of 576, values of 512), or it never
+  reaches S2's kernel; it saves in layers, experts and vocabulary instead.
 
 ## Done when
 

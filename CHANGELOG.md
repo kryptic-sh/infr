@@ -275,7 +275,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `native_mmv_mrow`, `native_gemv_mrow` and `exl3_mmv_mrow` gain row-indexed
   `-DUSE_RES` epilogues (`m = 1..=16`); dense `mmq` and `fma` prefill GEMMs gain
   residual epilogues, and `LinearAddCfg::allow_prefill` is enabled for Vulkan,
-  with routes lacking a residual build keeping the same pair unfused.
+  with routes lacking a residual build keeping the same pair unfused. A one-row
+  EXL3 projection folded by `exl3_mmv.fuse_had` takes its trailing residual add
+  too.
 - **Discrete AMD RDNA3 under Mesa RADV lowers the flash-attention entry floors
   to `attn_flash.min_rows = 4` and `attn_flash.min_head_rows = 16`** (new row
   `radv-rdna3-flash-few-rows`): `pp4` at 16k / 32k depth rises +40.0% / +54.5%
@@ -393,19 +395,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tile-shaped term where that route needs it. The adaptive grid's 1024-key chunk
   ceiling and the rows-batched grid's fixed 256-key chunks both pass 33 chunks
   at deeper spans (about 34k and 8k keys), so that bound is a reserve floor.
-- **EXL3 decode outside the replay no longer writes garbage with
-  `exl3_mmv.fuse_had` on (Vulkan)**: the residual add after a projection was
-  absorbed into the projection and run again by the fused `Add + RmsNorm`, which
-  read a tensor nobody had written. The add now stays with the norm. Decode
-  leaves the replay with `kernels.vulkan.replay = false`, or with a KV cache
-  format other than f16 or q8_0 on both sides. `exl3_mmv.fuse_had` is on by
-  default only on discrete RDNA3 under RADV.
-- **A fused EXL3 decode projection no longer shares its scratch with the input it
-  reads (Vulkan, `exl3_mmv.fuse_had`)**: the activation arena could place the
-  projection's partial planes on the rotated-in activation the same dispatch was
-  still reading. The planes are now booked for all the ops the fold absorbs, and
-  a single plane (`exl3_mmv.split_k = 1`) has scratch of its own. The same
-  decode path as above could reach it.
 - **Float Q4_K decode GEMV on 8-lane subgroups**: the default single-row kernel
   (`native_q4k_rm2_reg`, with its residual build) had shared slots for subgroups
   of 16 lanes or more only, and would have written past them on a driver that

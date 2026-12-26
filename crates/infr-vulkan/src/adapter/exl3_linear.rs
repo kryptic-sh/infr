@@ -85,7 +85,8 @@ impl Exl3Folds {
     /// `add_rms_norm` is the fusion plan's ([`infr_core::fusion::FusionPlan::add_rms_norm`]). An
     /// `Add` it fuses with the `RmsNorm` after it stays out of the projection: absorbed by both,
     /// the add would run a second time and read a `dst` that the projection no longer writes. Such
-    /// a pair costs as many dispatches either way.
+    /// a pair costs as many dispatches either way, unless the arena then unfuses it
+    /// (`unfuse_arena_aliasing_adds`): the add keeps a dispatch of its own.
     pub(in crate::adapter) fn plan(
         graph: &Graph,
         fuse_had: bool,

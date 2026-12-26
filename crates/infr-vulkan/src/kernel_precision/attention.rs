@@ -88,10 +88,12 @@
 //! case pins the tuning parameters that pick its kernel and says which it must dispatch.
 //!
 //! Two modules hold what the case list cannot. [`decode`] runs the `attn_decode` builds
-//! themselves, through the recorder, against `attn_partial`'s shape. [`sum_order`] holds `mla_sg`
-//! to adding its two running sums in one order, which no reference is needed for.
+//! themselves, and the `attn_partial` builds decode takes with the family off, through the
+//! recorder, against `attn_partial`'s shape. [`sum_order`] holds `mla_sg` to adding its two
+//! running sums in one order, which no reference is needed for.
 //!
 //! **Planted faults** ([`a_planted_dropped_p_rounding_exceeds_the_bound`],
+//! [`decode`]'s `a_planted_wrong_ring_row_exceeds_the_bound`,
 //! [`a_planted_wrong_kv_tile_exceeds_the_bound`], [`a_planted_missing_q_scale_exceeds_the_bound`],
 //! [`a_planted_missing_q_scale_on_the_hd256_flash_build_exceeds_the_bound`],
 //! [`a_planted_mrows_missing_q_scale_exceeds_the_bound`],

@@ -3450,13 +3450,65 @@ keys, RMS over u·Σ|t| against a floor of 0.4381:
 
 Not run: RADV, and any speed measurement.
 
-### The `attn_decode` builds against their emulation on AMD's Windows 26.12.1 (2026-12-26)
+### What holds the `attn_decode` builds (2026-12-27)
 
-`attn_decode_builds_match_their_emulation`, release build, the tree of the
-`mla_sg` fix above on `33035fedb`: all 22 builds pass on the RX 9060 XT and on
-the Raphael. The highest RMS over its floor on the RX 9060 XT is 1.30x,
-`attn_decode_hd256` at 4,096 keys (1.2011 against 0.9224). Not run: RADV and
+`attn_decode_builds_match_their_emulation`
+(`kernel_precision/attention/decode.rs`) holds every `attn_decode` build, and
+the `attn_partial` builds decode takes with `attn_decode.enabled` off, to the
+CPU reference at the chunk each path cuts. It covers the shapes of three tests
+that still compare them bit for bit
+(`attn_decode_is_bit_identical_to_attn_partial`,
+`attn_decode_gqa_heads_are_bit_identical` and
+`attn_decode_short_pipeline_is_bit_identical`): a driver may round two builds of
+one sum apart, and `a_planted_wrong_ring_row_exceeds_the_bound` shows that the
+bound catches a mistake in the row map. A shape's Q is shrunk for a scale over
+`1/√hd`, and `a_dropped_key_leaves_the_bound_in_every_decode_shape`, a host
+test, holds that no shape would pass the last attended key dropped. With `RROW`
+in `attn_ring.glsl` off by one row in the shader itself, the test fails on the
+Raphael in every `_swa` build and in `attn_partial` on the shapes with a ring,
+and in no other run.
+
+**On AMD's Windows driver 26.12.1** (2026-12-27), release build of these tests
+on `30a5f712`, with `INFR_DEV=Vulkan0` (RX 9060 XT) and `Vulkan1` (Raphael
+iGPU):
+
+```text
+cargo nextest run --release -p infr-vulkan --locked --run-ignored only \
+  --no-capture -E 'test(/kernel_precision::attention::decode::/)'
+```
+
+Each card ran 342 runs of 24 kernels, the 22 `attn_decode` builds and the two
+`attn_partial` ones, none out of bounds, in 20 s and 15 s. The planted wrong row
+left the bound on both call paths, at 13,635 times its floor. Worst RMS error
+over its floor:
+
+| Build                                 | RX 9060 XT | Raphael |
+| ------------------------------------- | ---------- | ------- |
+| All                                   | 1.30       | 1.16    |
+| `attn_decode`, one head at hd128      | 1.15       | 1.16    |
+| `attn_decode_swa`, one head, windowed | 1.04       | 1.04    |
+
+The highest on the RX 9060 XT is at head dim 256: `attn_decode_hd256` and
+`attn_partial` at 4,096 keys, and `attn_decode_hd256_short` at 67. The one-head
+hd128 worst on both cards is at 16,416 keys in chunks of 64. Not run: RADV and
 other cards.
+
+Nothing in the shader pins bit identity between the builds. The three tests
+still ask for it, and go once the new test has run under RADV, on the Xe1 and on
+the MX550. On the RX 9060 XT under 26.12.1 those that compare the one-head build
+with `attn_partial` and with the grouped builds fail, and the short-pipeline one
+compares builds whose figures differ there. On the Raphael, the builds compared
+at one chunk print the same figures, which does not show that their bits are
+equal. On the RX 9060 XT the figures differ, the cause not shown:
+
+- the one-head hd128 build without a window from `attn_partial` and from the
+  `_g2`/`_g4` builds in every shape;
+- `attn_decode_swa` from `attn_partial` in 3 of 7 shapes;
+- the hd256 `_short` builds from the full ones in every shape, causal and
+  windowed.
+
+Neither AMD's 26.11.2 nor RADV 26.3.1 rounded the one-head build apart from
+those on that card. Pinning the order was not tried.
 
 ### The fresh-accumulator row on the RX 9060 XT, accuracy runs (2026-12-13)
 

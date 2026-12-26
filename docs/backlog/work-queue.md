@@ -24,10 +24,9 @@ free machine takes its highest item.
      [`qwen3-ub32-prefill-rdna3`](qwen3-ub32-prefill-rdna3.md);
    - [`mla-sg-batch-order`](mla-sg-batch-order.md) (RADV checks and timing of
      the `mla_sg` fix, then the other kernels) and
-     [`attn-decode-identity-amd`](attn-decode-identity-amd.md) (timing; the
-     bit-identity tests retire under the owner's rule in
-     [`AGENTS.md`](../../AGENTS.md) once the cases cover them, and
-     infr-windows-9060xt is adding the missing cases on a branch);
+     [`attn-decode-identity-amd`](attn-decode-identity-amd.md) (the runs under
+     RADV, on the Xe1 and on the MX550 that the bit-identity tests' retirement
+     waits for);
    - [`amdwin-deep-float-decode`](amdwin-deep-float-decode.md),
      [`deltanet-chunked-split-tolerance`](deltanet-chunked-split-tolerance.md),
      [`default-kernel-accuracy-audit`](default-kernel-accuracy-audit.md);
@@ -112,11 +111,9 @@ of coders is a start: each session adjusts it to what its machine carries.
   [`amdwin-big-moe-gates`](amdwin-big-moe-gates.md);
   [`amdwin-int8-decode-drift`](amdwin-int8-decode-drift.md);
   [`amdwin-rx9060xt-tuning-recheck`](amdwin-rx9060xt-tuning-recheck.md); the
-  timing left in `mla-sg-batch-order` and `attn-decode-identity-amd`; the
-  missing `attn_decode` cases ([plan 60](../plan/60-retire-exact-tests.md));
-  `amdwin-deep-float-decode`; [`bonsai-gpu-speed`](bonsai-gpu-speed.md)
-  (re-measure PTQ1_0 and Q1_0 against the fork, record the gaps on its device
-  page, then warp builds);
+  timing left in `mla-sg-batch-order`; `amdwin-deep-float-decode`;
+  [`bonsai-gpu-speed`](bonsai-gpu-speed.md) (re-measure PTQ1_0 and Q1_0 against
+  the fork, record the gaps on its device page, then warp builds);
   [`activation-retain-wddm`](activation-retain-wddm.md);
   [`wddm-video-memory-budget`](wddm-video-memory-budget.md) (the reservation
   fill); `windows-9060xt/refcache-floor-entries` (not on `main`; waits for S9);

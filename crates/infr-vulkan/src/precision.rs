@@ -384,6 +384,12 @@ impl PrecisionLog {
         }
     }
 
+    /// Forget everything filed, so that a harness reusing one backend reads one run at a time.
+    #[cfg(test)]
+    pub(crate) fn reset(&self) {
+        *self.state() = State::default();
+    }
+
     /// Every distinct dispatch tag filed so far, in a fixed order, for the per-kernel harness that
     /// holds each one to the precision table.
     #[cfg(test)]

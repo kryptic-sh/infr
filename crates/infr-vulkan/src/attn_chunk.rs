@@ -14,9 +14,11 @@
 //! How a chunk's key range is indexed is the kernels' own arithmetic, with no host copy to test
 //! here. That every live key is scanned exactly once is held on a device, against a host
 //! attention, by `tests/attn_split_host.rs`, an ignored test, and only for full-causal spans (no
-//! window, no canvas) up to its largest case. `tests/attn_decode_parity.rs` has windowed and ring
-//! cases, but compares two builds of the partial pass with each other, not with a host
-//! reference, so nothing host-referenced covers a windowed or a canvas span.
+//! window, no canvas) up to its largest case. Windowed and ring spans are held to a host
+//! reference by `attn_decode_builds_match_their_emulation`
+//! (`kernel_precision/attention/decode.rs`, ignored too), while `tests/attn_decode_parity.rs`
+//! compares builds of the partial pass with each other. Nothing host-referenced covers a canvas
+//! span.
 //!
 //! The floor is the tuning parameter `attn_split.decode_min_chunk`. An MTP verify batch scores
 //! the positions a decode step would, so it takes the decode floor too (`uses_decode_floor`).

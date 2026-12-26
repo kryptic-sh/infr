@@ -39,7 +39,7 @@ architectures:
 | Slice | Family / models                        | upstream arch (`src/models/`)                                                                                       | Lines | Core delta over infr today                                                                                                      |
 | ----- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------- |
 | S1    | ByteDance Seed-OSS-36B                 | `seed_oss` (`seed-oss.cpp`)                                                                                         | 140   | Dense GQA + `llama` skeleton + post-attention RMSNorm and SiLU FFN                                                              |
-| S2    | OpenAI gpt-oss-20b / 120b              | `gpt-oss` (`openai-moe.cpp`)                                                                                        | 161   | Alternating SWA (every 2 layers) with its own rope base, attention sinks, SWIGLU_OAI_MOE, biased routed MoE                     |
+| S2    | OpenAI gpt-oss-20b / 120b              | `gpt-oss` (`openai-moe.cpp`)                                                                                        | 161   | Alternating SWA (every 2 layers), attention sinks, `swiglu_oai` routed MoE with router and expert biases, harmony format        |
 | S3    | — (`glm4moe` declined; folded into S9) | — (declined, see [adding-an-architecture.md](../models/adding-an-architecture.md#families-considered-and-declined)) | —     | Post-norm MoE skeleton shared with `glm5-next` (S9); no standalone `glm4moe` slice                                              |
 | S4    | Xiaomi MiMo-V2-Flash                   | `mimo2` (`mimo2.cpp`)                                                                                               | 375   | Per-layer SWA pattern + SWA rope base, optional attention sinks, attention value scale, sigmoid MoE + weights norm              |
 | S5    | StepFun Step-3.5-Flash                 | `step35` (`step35.cpp`)                                                                                             | 532   | SWA pattern, per-layer partial RoPE, head-wise attention gate, SwiGLU clamps, sigmoid MoE + shared expert                       |
@@ -51,9 +51,10 @@ architectures:
 
 ## Shared preconditions
 
-- **Attention sinks** already exist in `Op::Attention` (`sinks`) and `Op::Mla`,
-  proven by `deepseek4`; S2, S4 and S10 only wire `attn_sinks` weights and
-  config.
+- **Attention sinks** already exist in `Op::Attention` (`sinks`; `Op::Mla` has
+  none), proven by `deepseek4`; S2, S4 and S10 wire `attn_sinks` weights and
+  config. S2 also needs them in the fast kernels (S2f), which `deepseek4` never
+  did.
 - **SwiGLU clamps** already exist on `Op::GatedAct`, `Op::GatedActFused` and
   `Op::MoeFfn` (`swiglu_clamp`), proven by `deepseek4`; S5, S9 and S10 set the
   clamp vectors from their GGUF keys.
@@ -96,44 +97,106 @@ upstream llama.cpp's `seed-oss.cpp` (140 lines).
 
 ### S2 — `gpt-oss` (OpenAI gpt-oss-20b / gpt-oss-120b)
 
-Upstream llama.cpp's `openai-moe.cpp` (161 lines): an MXFP4-quantised MoE (24
-layers / 20b, 36 layers / 120b) with 32 experts, top-4 routing.
+Upstream llama.cpp's `openai-moe.cpp`: a routed MoE with GQA attention, 24
+layers (20b) or 36 (120b). The 120b has 128 experts
+(`tests/snapshots/gpt-oss-120b.schema`: 64 heads, 8 KV heads). Read from
+`src/models/openai-moe.cpp`, `conversion/gpt_oss.py`,
+`common/parsers/gpt-oss.cpp` and `models/templates/openai-gpt-oss-120b.jinja` at
+`89a6a470`; no real header has been dumped.
 
 - **GGUF keys:** `{arch}.attention.layer_norm_rms_epsilon`,
-  `{arch}.expert_feed_forward_length` (per-layer array),
-  `{arch}.attention.sliding_window`, `{arch}.rope.freq_base_swa`,
-  `{arch}.expert_gating_func` (softmax-weight softmax gating in this builder),
-  `{arch}.expert_weights_scale`, plus standard rope/attention/context keys.
-- **Delta over infr today:**
-  - Alternating sliding-window pattern with period 2 (`load_swa_pattern(ml, 2)`:
-    every second layer is full attention), using `rope.freq_base_swa` for the
-    SWA layers — infr's `swa_pattern`/`swa_rope_theta` support this, but
-    `set_swa_pattern(2)` semantics and the SWA rope base must be verified
-    against the reference.
-  - Per-layer attention sinks (`attn_sinks`, width `n_head`), already supported
-    by `Op::Attention`.
-  - `LLM_FFN_SWIGLU_OAI_MOE` activation: SwiGLU with the gpt-oss `alpha`/`beta`
-    clamp and softmax-after-top-k weight normalisation applied over the selected
-    experts, on biased expert projections (`ffn_gate_inp.bias`,
-    `ffn_gate_exps.bias`, `ffn_up_exps.bias`, `ffn_down_exps.bias`,
-    `attn_output.bias`). New `Op` or an extension of `Op::MoeFfn`'s
-    activation/clamp field is needed for SWIGLU_OAI_MOE; attention-output bias
-    can use `Op::AddBias`.
-  - No dense layers, post-attention RMSNorm (`attn_post_norm`) before the MoE
-    branch.
-- **Tokenizer:** gpt-oss uses the o200k-harmony vocabulary; verify the
-  `tokenizer.ggml.pre` string (`gpt-4o` / `LLAMA4_PRE_RE` is the likely mapping
-  in upstream llama.cpp) against the real header and add a row if it differs.
-  EOG tokens and the harmony chat markers need checking against upstream's
-  tokenizer handling.
-- **Work:** register `gpt-oss` in `arch.rs` and `config/parse.rs`; parse the SWA
-  pattern and `rope.freq_base_swa`; load all MoE/attention biases; add the
-  SWIGLU_OAI_MOE activation path (shared CPU/Vulkan/Metal op, `Op::io()`
-  completeness and `seam_op_parity` cases); wire the graph.
-- **Verification:** CPU logit parity vs upstream llama.cpp on a real gpt-oss
-  GGUF (MXFP4 dequant path or an F16 synthetic fixture), CPU golden, loose MoE
-  GPU seam test, tokenizer parity on ASCII/Unicode/code/chat prompts, and
-  `infr compare`.
+  `{arch}.expert_feed_forward_length` (the converter writes a scalar; the loader
+  also takes an array), `{arch}.attention.sliding_window`, the expert count and
+  used count, and the usual rope, attention and context keys.
+  `expert_gating_func` and `expert_weights_scale` are not read: the gating is
+  hardcoded to softmax over the selected logits.
+- **Absent keys are normal.** The converter writes neither
+  `attention.sliding_window_pattern` nor `rope.freq_base_swa`. llama.cpp then
+  takes a pattern of 2 (layers 0, 2, 4, ... slide, the others are full) and
+  `rope.freq_base` for the sliding layers. infr's `gemma` path defaults to 6 and
+  10000, and reads the window only for the archs it names, so `gpt-oss` needs
+  its own defaults.
+- **YaRN applies** through the generic rope scaling keys, with no log
+  multiplier. `yarn.rs` gates it by arch, so `gpt-oss` must be added.
+- **Expert weights:** MXFP4, as the converter repacks them. The CPU and Vulkan
+  have MXFP4 expert kernels; Metal has MXFP4 dense kernels but no MXFP4 expert
+  kernel (its on-device MoE takes Q4_K and Q6_K, the rest goes through the host
+  path).
+- **Norms:** `post_attention_norm` is the norm before the FFN. There is no
+  `ffn_norm`.
+- **Biases:** `attn_output.bias` and the router and expert biases
+  (`ffn_gate_inp`, `ffn_gate_exps`, `ffn_up_exps`, `ffn_down_exps`) are all
+  required tensors. The router bias is added to the logits **before** top-k, so
+  it moves both the selection and the weights (softmax over the selected biased
+  logits). `Op::MoeFfn::exp_probs_b` biases the selection only and cannot carry
+  it. The gate, up and down biases are per expert, and `Op::MoeFfn` has no field
+  for them.
+- **Activation (`swiglu_oai`):** `x = min(gate, 7)`, `y = clamp(up, -7, 7)`,
+  output `x / (1 + exp(-1.702 x)) * (y + 1)`. None of infr's `Activation`
+  variants, with or without `swiglu_clamp`, computes this. Plan 52's
+  `minimax-m3` uses the same function.
+- **Attention sinks** (`attn_sinks`, one per head, every layer). `Op::Attention`
+  has them, but the only caller (`deepseek4`) has one KV head and slides on
+  every layer. gpt-oss has 8 KV heads and alternates. On Vulkan only the scalar
+  `attn_kv` builds take sinks (f16 KV), on Metal only the sinks/bias kernels,
+  and a sinks graph is never replayed on decode.
+- **Harmony format:** messages are
+  `<|start|>role<|channel|>name<|message|>…<|end|>` with the channels
+  `analysis`, `commentary` and `final`. A tool call names `to=functions.<name>`
+  in the role or the channel header, with an optional `<|constrain|>` type. The
+  template takes past reasoning in a message's `thinking` field (llama.cpp
+  copies a message's `reasoning_content` into it, and then drops `content` if
+  the message has tool calls), reads `reasoning_effort` (default `medium`), and
+  stamps the date with `strftime_now`. infr's `infr-chat` `reasoning.rs` and
+  `stream.rs` already match `<|channel|>thought` and call it the gpt-oss format;
+  that is not harmony, and S2e replaces it.
+- **End of generation:** `<|return|>` and `<|call|>`, not `<|end|>`, which only
+  closes a message. `eog.rs` already has this rule.
+- **Tokenizer:** `gpt2` model with a BPE pre-type; `gpt-4o` is expected (already
+  in `BPE_PRE_TYPES`), to be confirmed on the header. llama.cpp renders
+  `<|start|>`, `<|channel|>`, `<|message|>` and `<|constrain|>` rather than
+  hiding them as control tokens, since the parser needs them.
+
+#### Slices
+
+S2a comes first. S2b and S2c follow it and are independent of each other. S2d
+needs S2a, and S2b or S2c for its GPU runs. S2e is independent of the math until
+its end-to-end test. S2f follows S2d, and S2g comes last.
+
+- **S2a — op contract and CPU.** The `swiglu_oai` activation, a router logit
+  bias and per-expert gate, up and down biases on `Op::MoeFfn` (and
+  `Op::MoeRoute` for the router bias), with `Op::io()` and the CPU reference.
+  Tests: a host reference for the activation with gate and up past both clamps
+  on each side; distinct non-zero biases for every expert, chosen so that
+  dropping the router bias, or applying it to the selection only, changes the
+  top-k or the weights.
+- **S2b — Vulkan MoE.** The same on the resident and paged expert routes, the
+  biases paged or bound with their experts; a route that lacks them refuses.
+  Tests: `seam_op_parity` against the CPU with S2a's inputs, on every expert
+  route the graph can take, with MXFP4 experts among the inputs, asserting the
+  dispatched kernel.
+- **S2c — Metal MoE.** The same parity cases, MXFP4 experts included, run by
+  CI's macOS job.
+- **S2d — config, weights, graph.** Register `gpt-oss`, parse the keys and
+  defaults above, load the sinks and biases, emit the graph. Step 0 of the
+  recipe (dump the header) comes first here. Tests: a synthetic GGUF without the
+  pattern and SWA rope base keys, compared with llama.cpp's logits past the
+  sliding window, with non-zero biases and sinks and more than one KV head; a
+  missing bias tensor is refused.
+- **S2e — harmony parser and server.** Channel parsing to `content` and
+  reasoning, tool calls in both header forms, the `thinking` field and
+  `reasoning_effort` as a request field (`docs/server.md`). Tests: token-id
+  stream tests through the real detokenizer, split at every token boundary; the
+  rendered prompt compared with llama.cpp's with a pinned clock for the
+  template's date; a turn ends at `<|return|>` and `<|call|>`, not at `<|end|>`.
+- **S2f — sinks in the fast attention kernels** (Vulkan and Metal tiers, and
+  decode replay). Tests: several KV heads with a window shorter than the
+  context, full and sliding layers, distinct sinks large enough to matter,
+  against the CPU and the scalar path, asserting that the fast kernel ran; a
+  replayed decode matches a re-recorded one.
+- **S2g — real file: logits and speed.** A gpt-oss-20b GGUF: CPU and GPU logits
+  against llama.cpp's on the same token ids at several prompt lengths, one past
+  the sliding window; a tolerance row; tokenizer parity; `infr compare`.
 
 ### S3 — `glm4moe`: declined, folded into `glm5-next` (S9)
 

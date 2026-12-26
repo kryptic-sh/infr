@@ -18,9 +18,6 @@ Left, each with the versions seen:
   ANV's late free figure, its read-only import and the dma-buf sharing; and on
   NVIDIA the 21 instances, the MX550's slow mode, its heap budgets and the hang
   at exit.
-- **Workarounds in the code** for ANV and NVIDIA faults that do not name their
-  entries yet, as the rule asks: `staging/pricing.rs`, `wait_for_reclaim` and
-  `matmul_f32`'s null-handle check.
 
 Candidates left out, to add or drop once somebody knows more:
 

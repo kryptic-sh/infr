@@ -36,6 +36,10 @@ pub const RECLAIM_POLL_MAX_STEPS: usize = 50;
 /// `heapUsage` and `heapBudget` at +0 ms and returns the freed `shmem` pages to `MemAvailable`
 /// ~2 ms later; RADV / `amdgpu` TTM reclaim returns freed BOs asynchronously) settle before the
 /// post-load context fit reads the room.
+///
+/// Known issue: docs/known-issues.md, "ANV's free memory figure comes back late after a free".
+///
+/// Known issue: docs/known-issues.md, "RADV's memory usage figure lags a process's own frees".
 pub fn wait_for_reclaim(
     before: u64,
     counted_ring_bytes: u64,

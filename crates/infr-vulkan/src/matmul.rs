@@ -479,6 +479,7 @@ impl VulkanBackend {
         // signal a per-pipeline compile failure inside an otherwise-successful batch call). Using
         // that handle in a later vkCmdBindPipeline/vkCmdDispatch is how the segfault manifested —
         // check here and fail with a clear error instead of dereferencing garbage downstream.
+        // Known issue: docs/known-issues.md, "ANV returns `VK_SUCCESS` with a null pipeline".
         if pipeline == vk::Pipeline::null() {
             return Err(be(
                 "create_compute_pipelines: driver returned VK_SUCCESS with a null pipeline handle \

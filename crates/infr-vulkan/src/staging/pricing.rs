@@ -162,6 +162,9 @@ pub fn staging_heap_budget_below_size_from(
 /// readings at (`memory.wddm_budget_pct` on Windows) are left out on purpose: under WDDM they put
 /// every device-local heap's budget below its size whatever the driver does, which says nothing
 /// about the ring. A staging type in the card's own heap (ReBAR) is never this case.
+///
+/// Known issue: docs/known-issues.md,
+/// "Two frees on the NVIDIA MX550 moved the room about three times their size".
 pub fn staging_heap_lowers_budget_from(plan: &MemoryPlan, reading: &[(u64, u64)]) -> bool {
     staging_heap_budget_below_size_from(plan, reading, |_| None)
 }

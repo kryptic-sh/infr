@@ -291,13 +291,21 @@ fn a_replayed_linear_over_a_streamed_weight_is_reported_untapped() {
     let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
         return; // no GPU — self-skip
     };
+    if !be_.caps().f16 {
+        infr_testkit::note_skip(
+            &"a Linear+Add over an f16 weight stays unfused without shaderFloat16",
+        );
+        return;
+    }
     be_.record_precision();
     be_.op_phase(Phase::Decode);
     let n = HEADS * HD;
     let mut graph = rope_attention(HEADS, 1, HD, ROWS);
-    // The RoPE's input becomes the output of a Linear ahead of it.
+    // The RoPE's input becomes the output of a Linear and its residual Add ahead of it.
     let x = graph.g.input(TensorDesc::new(vec![n], DType::F32));
-    let weight = graph.g.weight(TensorDesc::new(vec![n, n], DType::F32));
+    let weight = graph.g.weight(TensorDesc::new(vec![n, n], DType::F16));
+    let residual = graph.g.input(TensorDesc::new(vec![n], DType::F32));
+    let projected = graph.g.internal(TensorDesc::new(vec![n], DType::F32));
     graph.g.tensors[graph.x.0 as usize].kind = infr_core::graph::TensorKind::Internal;
     graph.g.inputs.retain(|&id| id != graph.x);
     graph.g.ops.insert(
@@ -305,19 +313,28 @@ fn a_replayed_linear_over_a_streamed_weight_is_reported_untapped() {
         Op::Linear {
             x,
             weight,
-            dst: graph.x,
+            dst: projected,
             m: 1,
             in_f: n as u32,
             out_f: n as u32,
             w_off: 0,
         },
     );
+    graph.g.ops.insert(
+        1,
+        Op::Add {
+            a: projected,
+            b: residual,
+            dst: graph.x,
+            n: n as u32,
+        },
+    );
 
-    let bytes = n * n * 4;
-    let stride = crate::linear::dense_stream_slot_stride(DType::F32, bytes);
+    let bytes = n * n * 2;
+    let stride = crate::linear::dense_stream_slot_stride(DType::F16, bytes);
     be_.init_dense_pager(DensePagerLayout {
         pools: vec![DensePoolSpec {
-            dtype: DType::F32,
+            dtype: DType::F16,
             slot_bytes: stride,
             n_slots: 1,
             n_blocks: 1,
@@ -327,9 +344,8 @@ fn a_replayed_linear_over_a_streamed_weight_is_reported_untapped() {
     })
     .unwrap();
     let placeholder = be_.alloc(4, BufferUsage::Weights).unwrap();
-    let w: Vec<f32> = values(n * n, 6);
     let w: Arc<dyn AsRef<[u8]> + Send + Sync> =
-        Arc::new(bytemuck::cast_slice::<f32, u8>(&w).to_vec());
+        Arc::new(infr_testkit::f16_bytes(&values(n * n, 6)));
     be_.register_dense_stream(
         0,
         crate::pager::buffer_identity(placeholder.as_ref()),
@@ -351,6 +367,7 @@ fn a_replayed_linear_over_a_streamed_weight_is_reported_untapped() {
         bytemuck::cast_slice::<f32, u8>(&values(n, 1)),
     )
     .unwrap();
+    let residual_buf = buf(n * 4, BufferUsage::Activations);
     let qw = buf(HD * 4, BufferUsage::Weights);
     let pos = buf(4, BufferUsage::Staging);
     let kc = buf(ROWS * HD * 2, BufferUsage::KvCache);
@@ -360,6 +377,7 @@ fn a_replayed_linear_over_a_streamed_weight_is_reported_untapped() {
     for (id, b) in [
         (x, &input),
         (weight, &placeholder),
+        (residual, &residual_buf),
         (graph.qw, &qw),
         (graph.pos, &pos),
         (graph.kc, &kc),
@@ -375,6 +393,9 @@ fn a_replayed_linear_over_a_streamed_weight_is_reported_untapped() {
     let tapped = op_tap::take();
     assert_eq!(be_.decode_recordings(), 1, "the forward was not replayed");
     let untapped: Vec<(usize, &str)> = tapped.untapped.iter().map(|u| (u.op, u.why)).collect();
-    assert_eq!(untapped, [(0, "a streamed weight")]);
-    assert_eq!(ops(&tapped), [vec![1], vec![2]]);
+    assert_eq!(
+        untapped,
+        [(0, "a streamed weight"), (1, "a streamed weight")]
+    );
+    assert_eq!(ops(&tapped), [vec![2], vec![3]]);
 }

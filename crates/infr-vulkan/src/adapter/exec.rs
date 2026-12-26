@@ -1323,24 +1323,24 @@ enum Folded {
 /// What `execute_static` lowers each op of its walk against. The buffers it fills are borrowed, so
 /// they stay the forward's own locals (see `ForwardSegments` on why their place matters). `'be` is
 /// the backend's own lifetime, which the recorders share; `'a` is that of the borrowed locals.
-struct StaticLowering<'be, 'a> {
+pub(super) struct StaticLowering<'be, 'a> {
     be_: &'be VulkanBackend,
     graph: &'a Graph,
-    folds: &'a exl3_linear::Exl3Folds,
+    pub(super) folds: &'a exl3_linear::Exl3Folds,
     scratch: &'a [Option<Box<dyn Buffer>>],
     bindings: &'a Bindings<'a>,
     aliases: Option<&'a crate::pager::WeightAliases>,
     dense_paged: bool,
-    fused_kv_write: &'a HashMap<usize, infr_core::fusion::KvWrite>,
-    fused_add: &'a HashMap<usize, (TensorId, TensorId)>,
-    fused_add_rms_norm: &'a HashMap<usize, usize>,
-    fused_rmsnorm_act_quant: &'a HashMap<usize, usize>,
-    fused_moe_add: &'a HashMap<usize, FusedMoeAdd>,
-    fused_shared_expert_add: &'a HashMap<usize, FusedMoeAdd>,
-    fused_mla_kv: &'a HashMap<usize, infr_core::fusion::MlaKvNormRope>,
-    fused_indexer_kv: &'a HashMap<usize, infr_core::fusion::IndexerKvWrite>,
-    fused_rope_gain: &'a HashMap<usize, usize>,
-    fused_indexer_mask: &'a HashMap<usize, usize>,
+    pub(super) fused_kv_write: &'a HashMap<usize, infr_core::fusion::KvWrite>,
+    pub(super) fused_add: &'a HashMap<usize, (TensorId, TensorId)>,
+    pub(super) fused_add_rms_norm: &'a HashMap<usize, usize>,
+    pub(super) fused_rmsnorm_act_quant: &'a HashMap<usize, usize>,
+    pub(super) fused_moe_add: &'a HashMap<usize, FusedMoeAdd>,
+    pub(super) fused_shared_expert_add: &'a HashMap<usize, FusedMoeAdd>,
+    pub(super) fused_mla_kv: &'a HashMap<usize, infr_core::fusion::MlaKvNormRope>,
+    pub(super) fused_indexer_kv: &'a HashMap<usize, infr_core::fusion::IndexerKvWrite>,
+    pub(super) fused_rope_gain: &'a HashMap<usize, usize>,
+    pub(super) fused_indexer_mask: &'a HashMap<usize, usize>,
     mode: &'a RopeMode<'a>,
     live_kv_len: usize,
     tap: &'a mut Option<ForwardTap>,
@@ -1412,11 +1412,12 @@ impl<'be> StaticLowering<'be, '_> {
         // Linear arm with the pool arena + slot element base substituted for the placeholder
         // (see `LowerCtx::wsub`). No readbacks anywhere: layer order is deterministic,
         // so every miss is known the moment the op is reached.
+        let fusions = self.tap_fusions();
         if self.dense_paged
             && let Some(wid) = self.streamed_weight(op)?
         {
             if let Some(t) = &self.tap {
-                t.skipped(&[op_idx], "a streamed weight");
+                fusions.skip_unit(t, op_idx, "a streamed weight");
             }
             let arena_addr = stage_dense_linear(be_, rec, stream, wid)?;
             let segment = rec.as_ref().expect("segment always Some between ops");
@@ -1426,16 +1427,7 @@ impl<'be> StaticLowering<'be, '_> {
         let segment = rec.as_ref().expect("segment always Some between ops");
         let (scratch, bindings, aliases) = (self.scratch, self.bindings, self.aliases);
         let buffer = |id| resolve(scratch, bindings, aliases, id);
-        let folded = op_tap_folded(
-            op_idx,
-            self.fused_kv_write,
-            self.fused_add,
-            self.fused_add_rms_norm,
-            self.fused_rmsnorm_act_quant,
-            self.fused_moe_add,
-            self.fused_shared_expert_add,
-        );
-        crate::op_tap::before(self.tap, be_, segment, op_idx, folded, buffer)?;
+        crate::op_tap::before(self.tap, be_, segment, || fusions.unit(op_idx), buffer)?;
         self.lower(op_idx, op, segment, None)?;
         if let Some(t) = self.tap {
             t.after(segment, buffer)?;

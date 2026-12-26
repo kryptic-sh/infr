@@ -30,6 +30,7 @@ mod paged_handoff;
 mod paged_moe;
 mod paged_stream;
 mod replay;
+mod tap_fusions;
 #[cfg(test)]
 #[path = "adapter/adapter_tests.rs"]
 mod tests;
@@ -56,6 +57,7 @@ use paged_handoff::*;
 use paged_moe::*;
 use paged_stream::*;
 use replay::*;
+use tap_fusions::TapFusions;
 
 /// Vulkan-specific compiled plan. Carries the cloned graph (like the old `GraphPlan`) plus, for an
 /// eligible single-token decode graph, a lazily-built record-once replay (see [`DecodeReplay`]). An
@@ -779,30 +781,6 @@ pub(in crate::adapter) fn fused_shared_expert_add_map(
     plan: &infr_core::fusion::FusionPlan,
 ) -> HashMap<usize, FusedMoeAdd> {
     fused_add_map(&plan.shared_expert_add, &plan.shared_expert_add_dst_is_a)
-}
-
-/// Whether `op_idx` is the absorbing op of a planned pair, and whether the first op's output
-/// stays live as a written output of the fused unit (`Add + RmsNorm` keeps the residual output).
-pub(in crate::adapter) fn op_tap_folded(
-    op_idx: usize,
-    fused_kv_write: &HashMap<usize, infr_core::fusion::KvWrite>,
-    fused_add: &HashMap<usize, (TensorId, TensorId)>,
-    fused_add_rms_norm: &HashMap<usize, usize>,
-    fused_rmsnorm_act_quant: &HashMap<usize, usize>,
-    fused_moe_add: &HashMap<usize, FusedMoeAdd>,
-    fused_shared_expert_add: &HashMap<usize, FusedMoeAdd>,
-) -> Option<bool> {
-    if fused_add_rms_norm.contains_key(&op_idx) || fused_rmsnorm_act_quant.contains_key(&op_idx) {
-        Some(true)
-    } else if fused_kv_write.contains_key(&op_idx)
-        || fused_add.contains_key(&op_idx)
-        || fused_moe_add.contains_key(&op_idx)
-        || fused_shared_expert_add.contains_key(&op_idx)
-    {
-        Some(false)
-    } else {
-        None
-    }
 }
 
 /// What one `lower_op` call works on besides the op itself: the arms share it.

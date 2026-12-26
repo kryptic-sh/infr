@@ -45,6 +45,8 @@ mod refusals;
 mod replay;
 #[path = "adapter_tests/shader_bounds.rs"]
 mod shader_bounds;
+#[path = "adapter_tests/tap_units.rs"]
+mod tap_units;
 
 /// A device without cooperative matrices (the only kind that takes the non-coopmat tier), with
 /// the packed int8 dot on or off.

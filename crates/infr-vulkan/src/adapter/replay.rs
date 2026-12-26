@@ -416,29 +416,27 @@ fn record_decode_replay(
                 continue;
             }
             let buffer = |id| resolve(&scratch, bindings, aliases, id);
+            let fusions = TapFusions {
+                kv_write: &fused_kv_write,
+                add: &fused_add,
+                add_rms_norm: &fused_add_rms_norm,
+                rmsnorm_act_quant: &fused_rmsnorm_act_quant,
+                moe_add: &fused_moe_add,
+                shared_expert_add: &fused_shared_expert_add,
+                mla_kv: &fused_mla_kv,
+                indexer_kv: &fused_indexer_kv,
+                rope_gain: &fused_rope_gain,
+                indexer_mask: &fused_indexer_mask,
+                folds: &folds,
+            };
             // The e2b gate above takes its pair before this, so it is reported there.
             if wsub.is_some() {
                 // The bound weight is the placeholder: the op reads the arena.
                 if let Some(t) = &tap {
-                    t.skipped(&[op_idx], "a streamed weight");
+                    fusions.skip_unit(t, op_idx, "a streamed weight");
                 }
             } else {
-                crate::op_tap::before(
-                    &mut tap,
-                    be_,
-                    &rec,
-                    op_idx,
-                    op_tap_folded(
-                        op_idx,
-                        &fused_kv_write,
-                        &fused_add,
-                        &fused_add_rms_norm,
-                        &fused_rmsnorm_act_quant,
-                        &fused_moe_add,
-                        &fused_shared_expert_add,
-                    ),
-                    buffer,
-                )?;
+                crate::op_tap::before(&mut tap, be_, &rec, || fusions.unit(op_idx), buffer)?;
             }
             lower_op(
                 LowerCtx {

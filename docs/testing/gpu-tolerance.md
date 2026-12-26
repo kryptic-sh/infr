@@ -1551,9 +1551,9 @@ Started, the forward's own command buffer copies what each op's kernels read
 ahead of them and what they wrote behind them into host buffers, on the static
 recording and on the decode replay's (read back after each replay). A replay
 tape recorded with the tap in another state is recorded again. The graph gains
-no output, so fusion and kernel choice are the untapped run's. A fused pair
-(`Rope` or `QkNormRope` with its `WriteKv`, `Linear` with its `Add`) is one
-unit.
+no output, so fusion and kernel choice are the untapped run's. A fused run of
+ops (`Rope` or `QkNormRope` with its `WriteKv`, `Linear` with its `Add`, the MLA
+key write, a folded EXL3 projection) is one unit.
 
 The test then rebuilds each unit as a graph of its own and runs it twice on the
 CPU over the captured bytes: emulating, from the entry the gate's emulation

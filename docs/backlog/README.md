@@ -82,6 +82,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Small errors the Q2_K/Q3_K host test misses](mmv-host-reference-gaps.md)
 - [The full-softmax MoE weight has no regression test, and cannot have one here](moe-softmax-subnormal-test.md)
 - [ERNIE-0.3B's 3-row tail takes an F32 LM head](mrow-tail-mixed-phase.md)
+- [No test sees the static streamed path report its untapped ops](op-tap-static-streamed-skip.md)
 - [Per-kernel attention cases left](per-kernel-attention-cases.md)
 - [Per-kernel elementwise cases left](per-kernel-elementwise-cases.md)
 - [Per-kernel GEMV and GEMM cases left](per-kernel-gemv-gemm-cases.md)

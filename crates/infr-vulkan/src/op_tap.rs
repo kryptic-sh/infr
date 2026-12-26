@@ -11,9 +11,9 @@
 //! barriers would also order a pair of dispatches that lacks a barrier of its own, so a tapped run
 //! cannot show such a race.
 //!
-//! A fused pair is one unit ([`TappedUnit::ops`]): what the fused kernel reads, and what it writes.
-//! A unit's forward is filed under the phase and number the precision log gives it, so a tap
-//! captures only where the backend records precision
+//! A fused run of ops is one unit ([`TappedUnit::ops`]): what the fused kernel reads, and what it
+//! writes. A unit's forward is filed under the phase and number the precision log gives it, so a
+//! tap captures only where the backend records precision
 //! ([`crate::VulkanBackend::record_precision`]).
 
 use crate::VulkanBackend;
@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Which ops to tap: `(graph, op index)`.
 type Keep = Arc<dyn Fn(&Graph, usize) -> bool + Send + Sync>;
 
-/// One op, or one fused pair, as one forward ran it.
+/// One op, or one fused run of ops, as one forward ran it.
 #[derive(Clone)]
 pub struct TappedUnit {
     pub phase: Phase,
@@ -143,10 +143,14 @@ pub(crate) struct ForwardTap {
 }
 
 /// The tensors the unit of `ops` reads from memory and those it writes. A tensor one op of a
-/// fused pair hands the next is neither read from outside nor, unless `keep_first_out`, written
+/// fused unit hands a later one is neither read from outside nor, unless `keep_first_out`, written
 /// as an output: `Add + RmsNorm` keeps the residual `add_dst` written by the first op, while
-/// `Linear + Add`, `MoeFfn + Add` and `Rope + WriteKv` elide the first op's intermediate write.
-fn unit_io(graph: &Graph, ops: &[usize], keep_first_out: bool) -> (Vec<TensorId>, Vec<TensorId>) {
+/// `Linear + Add`, `MoeFfn + Add` and `Rope + WriteKv` elide the intermediate write.
+pub(crate) fn unit_io(
+    graph: &Graph,
+    ops: &[usize],
+    keep_first_out: bool,
+) -> (Vec<TensorId>, Vec<TensorId>) {
     let mut reads = Vec::new();
     let mut within = HashSet::new();
     let mut writes = Vec::new();
@@ -326,34 +330,20 @@ impl ForwardTap {
     }
 }
 
-/// The unit the adapter lowers at `op_idx`: the op, and the one a fusion folded into it. `folded`
-/// is `Some(keep_first_out)` when the op absorbs the next one (`keep_first_out` true for
-/// `Add + RmsNorm`, whose residual output stays live).
-pub(crate) fn unit_at(graph: &Graph, op_idx: usize, folded: Option<bool>) -> Vec<usize> {
-    debug_assert!(
-        folded.is_none() || op_idx + 1 < graph.ops.len(),
-        "a folded op needs its absorbed neighbor at op_idx + 1"
-    );
-    match folded {
-        Some(_) => vec![op_idx, op_idx + 1],
-        None => vec![op_idx],
-    }
-}
-
-/// [`ForwardTap::before`] where a test taps, nothing otherwise.
+/// [`ForwardTap::before`] where a test taps, nothing otherwise. `unit` is the ops the adapter is
+/// about to lower and whether each of them leaves its outputs written; `None` when they dispatch
+/// nothing of their own.
 pub(crate) fn before<'a>(
     tap: &mut Option<ForwardTap>,
     be_: &VulkanBackend,
     rec: &crate::recorder::Recorder<'_>,
-    op_idx: usize,
-    folded: Option<bool>,
+    unit: impl FnOnce() -> Option<(Vec<usize>, bool)>,
     resolve: impl Fn(TensorId) -> Result<&'a dyn Buffer>,
 ) -> Result<()> {
-    match tap {
-        Some(t) => {
-            let ops = unit_at(&t.graph, op_idx, folded);
-            t.before(be_, rec, ops, folded.unwrap_or(false), resolve)
-        }
-        None => Ok(()),
+    if let Some(t) = tap
+        && let Some((ops, keep_first_out)) = unit()
+    {
+        t.before(be_, rec, ops, keep_first_out, resolve)?;
     }
+    Ok(())
 }

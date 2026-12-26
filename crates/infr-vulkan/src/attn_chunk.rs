@@ -75,6 +75,18 @@ pub fn live_chunk_bound(chunk: usize, n_chunks: usize) -> usize {
     n_chunks.min(long.max(63))
 }
 
+/// The chunks a replayed decode lays its partials out in: the head stride of `pm`, `pl` and `pacc`,
+/// which sizes those buffers and is what both shader passes address them by. `packed`
+/// (`attn_split.combine_fast`) takes the most the prologue can count, else the whole recorded
+/// capacity. It depends on nothing that moves between tokens, so a recording keeps one layout.
+pub fn replay_stride(packed: bool, chunk: usize, n_chunks: usize) -> usize {
+    if packed {
+        live_chunk_bound(chunk, n_chunks)
+    } else {
+        n_chunks
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,5 +313,24 @@ mod tests {
         assert!(uses_decode_floor(1, true));
         assert!(uses_decode_floor(7, true));
         assert!(!uses_decode_floor(7, false));
+    }
+
+    /// The packed stride holds every live count of a recording, however far its span grows, and
+    /// never exceeds the capacity the caller may have sized its buffers by.
+    #[test]
+    fn the_packed_stride_holds_every_live_count_and_fits_the_capacity() {
+        for chunk in [1usize, 16, 64, 512] {
+            for n_chunks in [1usize, 33, 63, 64, 100, 513, 1024] {
+                let stride = replay_stride(true, chunk, n_chunks);
+                assert!(stride <= n_chunks, "chunk {chunk} x {n_chunks}");
+                for span in 1..=(chunk * n_chunks).min(1 << 17) {
+                    let live = span.div_ceil(live_chunk(chunk, span));
+                    assert!(live <= stride, "chunk {chunk} x {n_chunks}, span {span}");
+                }
+                assert_eq!(replay_stride(false, chunk, n_chunks), n_chunks);
+            }
+        }
+        // It packs where it matters: a 32k cache at the slow class's floor, 65 chunks for 513.
+        assert_eq!(replay_stride(true, 64, 513), 65);
     }
 }

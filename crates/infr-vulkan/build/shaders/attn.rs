@@ -1427,6 +1427,16 @@ pub(super) const ATTN_KV: &[Entry] = &[
         "attn_combine_live_q8_sinks",
         &["-DUSE_LIVE", "-DQ8", "-DSINKS"],
     ),
+    (
+        "attn_combine",
+        "attn_combine_live_fast",
+        &["-DUSE_LIVE", "-DCOMBINE_FAST"],
+    ),
+    (
+        "attn_combine",
+        "attn_combine_live_fast_q8",
+        &["-DUSE_LIVE", "-DQ8", "-DCOMBINE_FAST"],
+    ),
     ("attn_live", "attn_live", &[]),
     ("attn_kv", "attn_kv", &[]),
     ("attn_kv", "attn_kv_dyn", &["-DUSE_PARAMS"]),

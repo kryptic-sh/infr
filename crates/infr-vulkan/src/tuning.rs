@@ -984,6 +984,10 @@ pub(crate) struct Tuning {
     /// (`Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `IQ4_NL`) inline in the shader (and records replay via
     /// `quant_kv_*_dyn` + `attn_partial_dynac_ml_*_bda`) instead of a `dequant_kv_f16` prepass.
     pub kv_inline_decode: bool,
+    /// `attn_split.combine_fast`: the replayed split-K decode runs the `-DCOMBINE_FAST` combine, on
+    /// scratch buffers laid out by `attn_chunk::replay_stride`. Bit-identical to the plain one on the
+    /// Arc A750 under ANV (Mesa 26.3.3).
+    pub attn_combine_fast: bool,
     /// `attn_mrows.*`: the rows-batched split-K attention tier (`attn_partial_mrows_c256`).
     pub attn_mrows_mode: AttnMrowsMode,
     pub attn_mrows_min_rows: usize,

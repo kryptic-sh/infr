@@ -127,7 +127,12 @@ pub static TABLE: &[Row] = &[
     // Named under `attn_decode` (each row carries one case id); `attn_mrows` also dispatches
     // `attn_combine`.
     Row {
-        stems: &[Stem::Exact("attn_combine")],
+        stems: &[
+            Stem::Exact("attn_combine"),
+            Stem::Exact("attn_combine_live"),
+            Stem::Exact("attn_combine_live_fast"),
+            Stem::Exact("attn_combine_live_sinks"),
+        ],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
@@ -148,8 +153,6 @@ pub static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
-            Stem::Exact("attn_combine_live"),
-            Stem::Exact("attn_combine_live_sinks"),
             Stem::Exact("attn_combine_sinks"),
             Stem::Exact("attn_flash_combine_sinks"),
             Stem::Exact("attn_pv_reduce"),
@@ -163,7 +166,7 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: None,
         reason: Some(
-            "no per-kernel case yet: the replay combine (_live), the three-pass attention's P·V reduce and the attention temperature scale (docs/backlog/per-kernel-attention-cases.md)",
+            "no per-kernel case yet: the three-pass attention's P·V reduce and the attention temperature scale (docs/backlog/per-kernel-attention-cases.md)",
         ),
     },
     Row {
@@ -203,8 +206,20 @@ pub static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
+            Stem::Exact("attn_combine_live_fast_q8"),
             Stem::Exact("attn_combine_live_q8"),
             Stem::Exact("attn_combine_live_q8_sinks"),
+        ],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[Store::Int8, Store::F16],
+        router: false,
+        orders: &[],
+        case: Some("attn_decode"),
+        reason: None,
+    },
+    Row {
+        stems: &[
             Stem::Exact("attn_combine_q8"),
             Stem::Exact("attn_combine_q8_sinks"),
         ],
@@ -215,7 +230,7 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: None,
         reason: Some(
-            "no per-kernel harness case yet: the fused decode attention combine + Q8 quantizers are held bit-for-bit to attn_combine / attn_combine_live + quant_q8 by their own GPU parity test (attn_combine_q8_parity)",
+            "no per-kernel harness case yet: the fused static decode combine + Q8 quantizer is held bit-for-bit to attn_combine + quant_q8 by its own GPU parity test (attn_combine_q8_parity)",
         ),
     },
     Row {

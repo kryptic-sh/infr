@@ -212,8 +212,8 @@ been dumped and run; no GGUF of any other open phase's family has been yet: step
 Not declined, not planned.
 
 **Supported since 2026-12-26:** `mistral4` (Mistral Small 4, alias onto
-`deepseek2`; synthetic files only, compared on the CPU with infr's own
-`deepseek2` path). It has not been run from a real file, and GPU
+`deepseek2`; synthetic files only, compared on the CPU with llama.cpp's logits
+and infr's own `deepseek2` path). It has not been run from a real file, and GPU
 runs of one may
 overflow on large expert activations.
 

@@ -81,7 +81,7 @@ from the GGUF's own `tokenizer.chat_template`.
 | DiffusionGemma      | `diffusion-gemma`                     | block text-diffusion MoE, entropy-bound denoise decode — [`docs/models/diffusion-gemma.md`](docs/models/diffusion-gemma.md)                                                                                     |
 | BitNet b1.58        | `bitnet`, `bitnet-b1.58`              | ternary `TQ2_0` weights; SiLU and squared-ReLU FFN variants — [`docs/models/bitnet.md`](docs/models/bitnet.md)                                                                                                  |
 | DeepSeek V1–V3.2    | `deepseek`, `deepseek2`, `deepseek32` | softmax MoE + shared expert / MLA + YaRN / lightning indexer; V1 CPU-tested, V2–V3 on V2-Lite, V3.2 synthetic only — [`docs/models/deepseek.md`](docs/models/deepseek.md)                                       |
-| Mistral Small 4     | `mistral4`                            | DeepSeek2-style MLA, YaRN and group-limited MoE; synthetic files only; not run from a real file, and GPU runs may overflow     |
+| Mistral Small 4     | `mistral4`                            | DeepSeek2-style MLA, YaRN and group-limited MoE; synthetic files checked against llama.cpp on the CPU; not run from a real file, and GPU runs may overflow     |
 | DeepSeek V4         | `deepseek4`                           | every tier on CPU; synthetic files match llama.cpp, V4-Flash `Q2_K_S` streams from disk on CPU ([`docs/perf/cpu.md`](docs/perf/cpu.md)), no oracle — [`docs/models/deepseek-v4.md`](docs/models/deepseek-v4.md) |
 
 Fine-tunes on these backbones run unchanged: **Ornith-1.0** on `qwen35` (9B) and

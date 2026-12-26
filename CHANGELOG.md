@@ -93,7 +93,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `mistral4.rope.scaling.yarn_beta_fast` / `yarn_beta_slow` / `yarn_ext_factor`
   / `yarn_attn_factor`, and the fused `ffn_gate_up_exps` expert bank its
   converter writes. Covered by synthetic files only, compared on the CPU with
-  infr's own `deepseek2` path. It has not been run
+  llama.cpp's logits and with infr's own `deepseek2` path. It has not been run
   from a real file, and GPU runs of one may overflow on large expert
   activations.
 - **Model-family graph and kernel fusions**: DiffusionGemma's router input

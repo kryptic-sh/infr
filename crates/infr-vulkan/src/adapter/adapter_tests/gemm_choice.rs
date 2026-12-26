@@ -36,9 +36,9 @@ fn float_weights_skip_native_tiers() {
 }
 
 /// The 8x8x16 `_cm8` cooperative-matrix tier (Intel Arc/Xe2 XMX) covers all 21 supported formats
-/// with paired plain + `_res` SPIR-V modules, and `cm8_gemm_ok` gates on 8x8x16 capability,
-/// resident weight buffer, `route_caps`, shape divisibility (`in_f % 64`, `out_f % 128`), and
-/// supported dtype without needing an Xe2 GPU.
+/// with paired plain + `_res` SPIR-V modules, and `cm8_gemm_ok` gates on `gemm.cm8`, 8x8x16
+/// capability, resident weight buffer, `route_caps`, shape divisibility (`in_f % 64`,
+/// `out_f % 128`), and supported dtype without needing an Xe2 GPU.
 #[test]
 fn cm8_gemm_ok_routes_all_supported_formats_and_gates_caps_and_shape() {
     use infr_core::DType::*;
@@ -80,6 +80,14 @@ fn cm8_gemm_ok_routes_all_supported_formats_and_gates_caps_and_shape() {
         ..Capabilities::default()
     };
     let caps_none = Capabilities::default();
+    let on = crate::tuning::Tuning {
+        gemm_cm8: true,
+        ..Default::default()
+    };
+    let off = crate::tuning::Tuning {
+        gemm_cm8: false,
+        ..Default::default()
+    };
 
     for (dt, expected_stem) in supported {
         let (name, spv) = crate::kernels::native_gemm_warp_cm8_build_spv(dt)
@@ -95,28 +103,43 @@ fn cm8_gemm_ok_routes_all_supported_formats_and_gates_caps_and_shape() {
         let route_on = gemm_route_caps(&caps_cm8, dt, true, true, true);
         assert!(route_on.is_none(), "{dt:?}");
         assert!(
-            cm8_gemm_ok(&caps_cm8, &route_on, dt, true, true, 256, 256),
+            cm8_gemm_ok(&caps_cm8, &on, &route_on, dt, true, true, 256, 256),
             "{dt:?} should route to _cm8 on 8x8x16 caps"
         );
+        // The tile alone, which another parameter may have asked for, is not enough.
+        assert!(!cm8_gemm_ok(
+            &caps_cm8, &off, &None, dt, true, true, 256, 256
+        ));
         // Rejects 16x16x16, non-coopmat, streamed weight, gemm_ok=false, and unaligned shapes.
-        assert!(!cm8_gemm_ok(&caps_cm16, &None, dt, true, true, 256, 256));
-        assert!(!cm8_gemm_ok(&caps_none, &None, dt, true, true, 256, 256));
-        assert!(!cm8_gemm_ok(&caps_cm8, &None, dt, true, false, 256, 256));
-        assert!(!cm8_gemm_ok(&caps_cm8, &None, dt, false, true, 256, 256));
-        assert!(!cm8_gemm_ok(&caps_cm8, &None, dt, true, true, 96, 256));
-        assert!(!cm8_gemm_ok(&caps_cm8, &None, dt, true, true, 256, 192));
+        assert!(!cm8_gemm_ok(
+            &caps_cm16, &on, &None, dt, true, true, 256, 256
+        ));
+        assert!(!cm8_gemm_ok(
+            &caps_none, &on, &None, dt, true, true, 256, 256
+        ));
+        assert!(!cm8_gemm_ok(
+            &caps_cm8, &on, &None, dt, true, false, 256, 256
+        ));
+        assert!(!cm8_gemm_ok(
+            &caps_cm8, &on, &None, dt, false, true, 256, 256
+        ));
+        assert!(!cm8_gemm_ok(&caps_cm8, &on, &None, dt, true, true, 96, 256));
+        assert!(!cm8_gemm_ok(
+            &caps_cm8, &on, &None, dt, true, true, 256, 192
+        ));
 
         // Respects gemm.float_coopmat / gemm.quant_coopmat / coopmat=false via route_caps.
         let is_float = matches!(dt, F16 | Bf16);
         let route_off = gemm_route_caps(&caps_cm8, dt, !is_float, is_float, true);
         assert!(route_off.is_some(), "{dt:?}");
         assert!(
-            !cm8_gemm_ok(&caps_cm8, &route_off, dt, true, true, 256, 256),
+            !cm8_gemm_ok(&caps_cm8, &on, &route_off, dt, true, true, 256, 256),
             "{dt:?} must respect route_caps disable"
         );
         let route_no_coopmat = gemm_route_caps(&caps_cm8, dt, true, true, false);
         assert!(!cm8_gemm_ok(
             &caps_cm8,
+            &on,
             &route_no_coopmat,
             dt,
             true,
@@ -136,7 +159,7 @@ fn cm8_gemm_ok_routes_all_supported_formats_and_gates_caps_and_shape() {
             "{dt:?} should not have a _cm8_res build"
         );
         assert!(
-            !cm8_gemm_ok(&caps_cm8, &None, dt, true, true, 256, 256),
+            !cm8_gemm_ok(&caps_cm8, &on, &None, dt, true, true, 256, 256),
             "{dt:?} should not route to _cm8"
         );
     }

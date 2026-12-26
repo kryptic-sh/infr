@@ -57,7 +57,8 @@ pub(super) struct Run {
     pub(super) grids: crate::recorder::TestGrids,
     /// Whether the device ran cooperative matrices for this run.
     pub(super) coopmat: bool,
-    /// The f16 tile the device was given is the 8x8x16 one (`gemm.cm8`), which `coopmat` leaves out.
+    /// Whether the `gemm.cm8` GEMM can run: the parameter is on and the device was given the 8x8x16
+    /// f16 tile, which `coopmat` leaves out.
     pub(super) f16_cm8: bool,
     /// Whether the device has an accelerated packed int8 dot.
     pub(super) i8_dot: bool,
@@ -234,7 +235,7 @@ fn run_linear_on(
         tags: be.precision_log().tags(),
         grids,
         coopmat: be.caps().f16_coopmat(),
-        f16_cm8: be.caps().f16_coopmat_8x8(),
+        f16_cm8: be.caps().f16_coopmat_8x8() && be.tuning().gemm_cm8,
         i8_dot: be.caps().i8_dot,
         i8cm_kq: be.i8cm_kq_ready(),
         arch: facts.arch,

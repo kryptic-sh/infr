@@ -10,6 +10,8 @@ pub(super) struct PropertyFacts {
     pub(super) device_name: String,
     pub(super) subgroup_min: u32,
     pub(super) subgroup_max: u32,
+    /// The device can pin a subgroup of 8.
+    pub(super) pins_8: bool,
     /// The device can pin a subgroup of 16.
     pub(super) pins_16: bool,
     pub(super) max_compute_workgroup_subgroups: u32,
@@ -77,6 +79,7 @@ pub(super) fn query_properties(
         ),
         _ => (0, 0),
     };
+    let pins_8 = has_sgsize && subgroup_min <= 8 && 8 <= subgroup_max;
     let pins_16 = has_sgsize && subgroup_min <= 16 && 16 <= subgroup_max;
     let max_compute_workgroup_subgroups = sgsize_props.max_compute_workgroup_subgroups;
     PropertyFacts {
@@ -86,6 +89,7 @@ pub(super) fn query_properties(
         device_name,
         subgroup_min,
         subgroup_max,
+        pins_8,
         pins_16,
         max_compute_workgroup_subgroups,
     }

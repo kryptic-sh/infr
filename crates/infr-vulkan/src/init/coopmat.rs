@@ -222,8 +222,9 @@ pub(super) fn select_coopmat_sub_tiers(
     // f16 tile drops every coopmat sub-tier below with it.
     // `has_coop_matrix` = ANY usable f16 coopmat shape — drives the ext enable + the device's
     // feature chain. On a 16x16x16 device this is exactly the old boolean; on an 8x8x16-only device
-    // it is false unless `gemm.cm8` selected the 8x8x16 shape in `probe_support` (default OFF: the
-    // ext is then NOT enabled, byte-identical to the pre-shape-table behavior there).
+    // it is false unless a parameter with `_cm8` builds selected that shape in `probe_support`
+    // (default OFF: the ext is then NOT enabled, byte-identical to the pre-shape-table behavior
+    // there).
     let has_coop_matrix = coopmat_f16.is_some();
     // f8 coopmat is a coopmat sub-tier, so dropping coopmat drops it too.
     let coopmat_f8 = coopmat_f8.filter(|_| has_coop_matrix);

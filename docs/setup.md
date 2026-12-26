@@ -253,9 +253,16 @@ cargo test --release -p infr-vulkan -p infr-llama -- --include-ignored --test-th
 are much faster with `--release`. `--test-threads 1` keeps the GPU tests from
 contending for one device's memory.
 
-Dev and test builds keep line tables only: a backtrace names files and lines,
-but a debugger shows no variables. For those, build with
-`CARGO_PROFILE_DEV_DEBUG=full` set.
+Dev and test builds keep line tables for the workspace's crates and no debug
+info for dependencies: a backtrace names files and lines in infr's frames but
+only the function for code compiled inside a dependency. A debugger shows no
+variables. For variables in infr's crates, build with
+`CARGO_PROFILE_DEV_DEBUG=full` set. It does not reach dependencies: for those
+too, also pass the override for one command:
+
+```bash
+CARGO_PROFILE_DEV_DEBUG=full cargo test --config 'profile.dev.package."*".debug="full"'
+```
 
 Three ignored `infr-vulkan` library tests open more than one device (`multi.rs`,
 `pipeline.rs` and `adapter/adapter_tests/moe_paged_ep.rs` call

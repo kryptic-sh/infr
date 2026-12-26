@@ -5,6 +5,11 @@
 Read this first when picking up the project. Replace it, do not append to it,
 whenever the queue changes.
 
+**Open batch** (since `17e7cf1b0`): the GPU test faults, `mistral4`, the fusion
+memory fixes, Mistral chat, the server's golden replies, the plan names and the
+tests' card choice. Last commit with a green CPU gate: `fc03887eb`. The GPU half
+of the full gate (kernel tests on every card, tolerance) is owed at its end.
+
 **Priority (owner, 2026-12-26).** Accuracy defects first, then the model
 families, in the order of "Post-perf model priority order" in
 [`docs/plan/README.md`](../plan/README.md), then the remaining speed gaps. A

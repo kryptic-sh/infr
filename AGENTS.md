@@ -493,7 +493,8 @@ on every command. Run GPU commands one at a time.
   code is a defect, the same as a failing test; grep the docs for the names a
   change touches before committing. The list in "Changelog and docs, in the same
   pull request" below applies to direct commits too.
-- Run what CI's `linux` job runs before pushing: `cargo fmt --all -- --check`,
+- The CPU part of the full gate ("How work is run" below says when it is due) is
+  what CI's `linux` job runs: `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets --locked -- -D warnings` (plus the
   same with `--features infr-llama/mutations`, and
   `cargo clippy -p infr-cli --all-targets --locked --features profile -- -D warnings`),
@@ -519,10 +520,10 @@ on every command. Run GPU commands one at a time.
   This catches `cfg`-gated drift before pushing; crates pulling C/C++
   dependencies (`ring`, `onig_sys`) stay covered by the native CI jobs.
 - Watch CI for the pushed commit, inspect its jobs, and resolve failures before
-  considering the slice complete. Poll CI with `gh run view`, not `gh run watch`
-  (which blocks and burns API quota on repeated polling). A successful push
-  alone is not verification. A push cancels the run before it, so let a run
-  finish before pushing the next slice when its verdict is still owed.
+  another slice lands. Poll CI with `gh run view`, not `gh run watch` (which
+  blocks and burns API quota on repeated polling). A successful push alone is
+  not verification. A push cancels the run before it, so the next slice of a
+  batch need not wait for it, but the batch's last commit needs a finished run.
 - macOS CI blocks a release, not a slice. On a push to `main`, a macOS job that
   fails or never gets a runner does not hold the slice back unless the change is
   macOS- or Metal-specific; do not wait for it or rerun it. On a `v*` tag every
@@ -537,10 +538,22 @@ on every command. Run GPU commands one at a time.
   goes through a coder agent and then a separate reviewer agent that reads the
   diff without being told what to conclude, and the orchestrator re-checks both
   reports against the tree before committing.
-- Between review rounds the coder runs a light gate:
-  `cargo fmt --all -- --check`, clippy, and the tests of the crates the change
-  touches. The full gate above (what CI runs) runs once, on the final tree,
-  before the slice is pushed.
+- Slices land in batches of at most about 10. Each passes the light gate before
+  it lands, and the full gate runs once, on the batch's last commit.
+  - Light gate: `cargo fmt --all -- --check`, workspace clippy, the tests of the
+    crates the slice touches, of those that depend on them
+    (`cargo nextest run --workspace --locked -E 'rdeps(<crate>)'`) and of
+    `infr-core`, whose tests scan the whole tree's sources, the doc-link check
+    and `cargo machete`. A change to `cfg`-gated code adds that platform's
+    clippy (see "Branch and delivery").
+  - A change that can alter results (a kernel, a fusion, planning, math, memory
+    layout) also passes the ignored GPU tests that name the changed kernel or
+    route, on one card, before it lands. No two of these on the same path
+    without a full gate between.
+  - Full gate: CI on that commit, plus what CI cannot run: the ignored kernel
+    tests on every card and the tolerance gate.
+  - `docs/backlog/work-queue.md` names an open batch and the last commit with a
+    green full gate. No release from `main` while one is open.
 - `docs/perf/kernel-optimization-loop.md`: before starting a kernel, shader, or
   host/runtime performance optimization wave (audit → batch plan → light-gated
   slices → end-of-plan full gate, GPU parity, ABBA benchmarks, and per-device

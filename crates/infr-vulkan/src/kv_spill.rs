@@ -95,8 +95,8 @@ pub fn kv_overflow_vram_cap(cfg: &infr_core::config::Config) -> Option<u64> {
 /// price (a host-mapped buffer's GPU page tables, a driver that rounds or re-budgets —
 /// docs/backlog/kv-estimate-left.md) comes out of the reserve instead. Holding one buffer of room
 /// past the reserve absorbs it; the MX550's measured overshoot is recorded with its run in
-/// `docs/backlog/mx550-vram-reserves.md`. A cache whose whole extent fits with one buffer to spare
-/// still places every buffer.
+/// `docs/kernel-tuning.md`, "A whole-buffer placement past the price". A cache whose whole extent
+/// fits with one buffer to spare still places every buffer.
 ///
 /// The allocation decides each buffer with it against the live budget and this backend's tally;
 /// [`kv_vram_bytes`] applies it to a whole cache before anything is allocated.

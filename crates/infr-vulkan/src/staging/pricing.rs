@@ -179,7 +179,8 @@ pub fn staging_heap_lowers_budget_from(plan: &MemoryPlan, reading: &[(u64, u64)]
 /// its own bytes. Where the driver reports the budget below the heap's size it also lowers the
 /// budget by what is allocated there, so the figure falls by twice the ring's bytes while
 /// `budget - usage` stays positive; twice the counted bytes is the upper bound on that fall, and
-/// the MX550's reading is recorded in `docs/backlog/mx550-vram-reserves.md`.
+/// the MX550's reading is recorded in `docs/kernel-tuning.md`, "The fit planned room the guard did
+/// not have".
 ///
 /// Where the ceiling binds (`memory.wddm_budget_pct` of a separate small staging heap on Windows
 /// WDDM — ReBAR main VRAM heaps are excluded by the `size < largest_local` guard in

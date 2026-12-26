@@ -548,8 +548,9 @@ Analysis, profiles, and lever A/Bs live in
   - llama.cpp: Bonsai fork at `ba8becb`,
     `ref/llama.cpp-bonsai/build/bin/llama-bench` (Vulkan), ubatch 512
     (`llama-bench` does not report its build type).
-  - Models: `prism-ml/Ternary-Bonsai-2-2B-gguf` (`PTQ1_0`, file
-    `Ternary-Bonsai-2-2B-PQ2_0.gguf`, `PTQ1_0` quant); KV `f16/f16`.
+  - Models: `prism-ml/Ternary-Bonsai-2-2B-gguf`, `PTQ1_0`, file
+    `Ternary-Bonsai-2-2B-PTQ1_0.gguf` (the quant was not recorded in the
+    command); KV `f16/f16`.
   - Driver: Mesa RADV 26.3.3, `--dev Vulkan0`; kernel `7.3.10-arch1-1`.
   - Command:
     `gatr perf -- target/release/infr compare --dev Vulkan0 -r 3 --llama-bench ref/llama.cpp-bonsai/build/bin/llama-bench --standard prism-ml/Ternary-Bonsai-2-2B-gguf`.

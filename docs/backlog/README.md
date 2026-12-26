@@ -152,7 +152,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Shapes that need a new kernel build before they can be tuned](kernel-shapes-needing-builds.md)
 - [`gemm.kq_fma` stays off until it passes the float rows and the prefill is f32 throughout](kq-fma-gemm-default.md)
 - [What `gemm.kq_fma` costs a 12-token prefill is half recorded](kq-fma-short-prefill-cost.md)
-- [A prefill with latent attention outruns the GPU's time limit](latent-attention-submit-timeout.md)
 - [LFM3 against llama.cpp: CPU closed, Vulkan items left](lfm3-vulkan-gap.md)
 - [The cache-aware decode ladder's cells owed](llc-decode-ladder-cells.md)
 - [Give each stream its share of the GPU's cache](llc-share-per-stream.md)

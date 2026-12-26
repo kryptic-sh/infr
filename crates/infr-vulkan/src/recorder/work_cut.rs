@@ -88,8 +88,8 @@ impl<'a> Recorder<'a> {
     /// Say what the NEXT dispatch costs, for the work bound (`crate::work`): its kernel `family`,
     /// its `flops`, and how its grid may be cut. Consumed by that dispatch, which is then split
     /// into ranges, timed and counted toward the submit's work as the bound decides; a dispatch
-    /// nobody tagged is recorded as one, uncounted. Ops tag only work over more than one row: a
-    /// decode step is never touched.
+    /// nobody tagged is recorded as one, uncounted. Ops tag only work over more than one row, so
+    /// a decode step is not touched, except latent attention (`Recorder::mla`).
     pub(crate) fn work_next(
         &self,
         family: crate::work::Family,

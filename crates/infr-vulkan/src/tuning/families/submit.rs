@@ -26,8 +26,9 @@ pub(super) const PARAMS: &[Param] = &[
         kind: Kind::Host,
         ty: uint(0, 60_000),
         axis: Axis::None,
-        doc: "estimated GPU time, in ms, past which a forward's work is cut: a prefill GEMM or \
-              GEMV estimated above it is recorded as ranges of its grid, each in its own submit \
+        doc: "estimated GPU time, in ms, past which a forward's work is cut: a prefill GEMM, \
+              GEMV or attention, or latent attention at any row count, estimated above it is \
+              recorded as ranges of its grid, each in its own submit \
               (at most one range per workgroup along the cut dimension), and a submit is closed \
               at the next op boundary once its estimated work reaches it, so a submit can hold \
               up to about twice this (0 = no work bound; the dispatch-count splitter still \
@@ -46,9 +47,9 @@ pub(super) const PARAMS: &[Param] = &[
         ty: uint(1, U32),
         axis: Axis::None,
         doc: "throughput, in GFLOP/s for the whole device, the work estimate assumes for the \
-              slowest prefill kernel family before this process has measured the kernel \
-              (faster families scale it up; a timed dispatch or a segment's GPU time replaces \
-              it, within a bounded gain)",
+              slowest GEMV before this process has measured the kernel (faster families scale \
+              it up and latent attention down; a timed dispatch or a segment's GPU time \
+              replaces it, within a bounded gain)",
         rule: "8 per compute unit (2 units when the count is unknown)",
         default: |f, _| Value::Uint(crate::work::prior_gflops(f.compute_units) as u64),
         get: |t, _| Value::Uint(u64::from(t.submit_prior_gflops)),

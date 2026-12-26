@@ -1,12 +1,15 @@
-//! The work bound (`docs/internals/dispatch.md`, `crate::work`) cuts a heavy prefill GEMM or GEMV
-//! into ranges of its workgroup grid, each in its own submit, without changing a bit of the output.
+//! The work bound (`docs/internals/dispatch.md`, `crate::work`) cuts a heavy dispatch of a prefill
+//! GEMM or GEMV, or of latent attention at any row count, into ranges of its workgroup grid, each
+//! in its own submit, without changing a bit of the output.
 //!
-//! Each case runs a two-layer chain of `Op::Linear` once with the bound off
-//! (`submit.budget_ms = 0`) and once with a budget so small, and a prior so slow
-//! (`submit.prior_gflops = 1`), that every tagged dispatch is cut, on fresh backends, and compares
-//! the outputs bit for bit. The forced kernel masks route the same graph to each kernel family that
-//! can be cut: the per-row GEMV on a two-dimensional and on a one-row grid (int8 and matrix kernels
-//! off), the int8 GEMMs (matrix kernels off) and the device's default tier.
+//! Each parity case runs a graph once with the bound off (`submit.budget_ms = 0`) and once with a
+//! budget so small, and a prior so slow (`submit.prior_gflops = 1`), that the tagged dispatches
+//! are cut, on fresh backends, and compares the outputs bit for bit. For the GEMMs and GEMVs the
+//! graph is a chain of `Op::Linear`, and the forced kernel masks route it to each kernel family
+//! that can be cut: the per-row GEMV on a two-dimensional and on a one-row grid (int8 and matrix
+//! kernels off), the int8 GEMMs (matrix kernels off) and the device's default tier. For latent
+//! attention it is a chain of `Op::Mla`, over every build a graph reaches. One case runs such a
+//! chain under the default settings instead, long enough that one submit would be reset.
 //!
 //! Observables: `VulkanBackend::work_splits` (dispatches cut), `segment_cuts().work` (submits the
 //! cuts opened) and `split_kernels` (which kernels were cut), so a case that cut nothing fails
@@ -23,7 +26,7 @@
 //! --ignored --nocapture` (also under `INFR_FORCE_WAVE64=1`).
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
 use infr_core::config::Config;
-use infr_core::{DType, Graph, Op, TensorDesc};
+use infr_core::{AttnMask, DType, Graph, Op, TensorDesc, TensorId};
 use infr_vulkan::VulkanBackend;
 use std::sync::Arc;
 
@@ -67,6 +70,8 @@ struct Run {
     /// The dispatch count the forward reported to the submit splitter.
     dispatches: u64,
     kernels: Vec<&'static str>,
+    /// The wall time of the forward alone, the uploads and the download left out.
+    took: std::time::Duration,
 }
 
 /// `x[rows, dim] -> Linear -> Linear -> y[rows, dim]` with `dt` weights, on `be`.
@@ -119,19 +124,33 @@ fn run_chain(be: &VulkanBackend, dt: DType, rows: usize, widths: &[usize]) -> Ru
         let bytes = weight(in_f * out_f, 41 + l as u32);
         weights.push((wi, upload(&bytes, BufferUsage::Weights)));
     }
-    let plan = be.compile(&g).expect("compile");
     let xb = upload(bytemuck::cast_slice(&x), BufferUsage::Activations);
-    let yb: Box<dyn Buffer> = be.alloc(rows * dim * 4, BufferUsage::Readback).unwrap();
+    let mut bound = vec![(xi, xb)];
+    bound.extend(weights);
+    execute(be, &g, &bound, y, rows * dim)
+}
+
+/// Run `g` on `be` with `bound`'s buffers, and read back its `len`-float output `y`.
+fn execute(
+    be: &VulkanBackend,
+    g: &Graph,
+    bound: &[(TensorId, Box<dyn Buffer>)],
+    y: TensorId,
+    len: usize,
+) -> Run {
+    let plan = be.compile(g).expect("compile");
+    let yb: Box<dyn Buffer> = be.alloc(len * 4, BufferUsage::Readback).unwrap();
     let mut binds = Bindings::new();
-    binds.bind(xi, xb.as_ref());
-    for (wi, wb) in &weights {
-        binds.bind(*wi, wb.as_ref());
+    for (id, b) in bound {
+        binds.bind(*id, b.as_ref());
     }
     binds.bind(y, yb.as_ref());
     let (splits0, cuts0) = (be.work_splits(), be.segment_cuts().work);
     let ranges0 = be.work_split_ranges();
+    let t = std::time::Instant::now();
     be.execute(plan.as_ref(), &binds).expect("execute");
-    let mut out = vec![0f32; rows * dim];
+    let took = t.elapsed();
+    let mut out = vec![0f32; len];
     be.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut out))
         .unwrap();
     assert!(out.iter().all(|v| v.is_finite()), "output is not finite");
@@ -142,6 +161,7 @@ fn run_chain(be: &VulkanBackend, dt: DType, rows: usize, widths: &[usize]) -> Ru
         work_cuts: be.segment_cuts().work - cuts0,
         dispatches: be.last_forward_dispatches(),
         kernels: be.split_kernels(),
+        took,
     }
 }
 
@@ -160,11 +180,17 @@ fn case(label: &str, masks: &[(&str, &str)], dt: DType, rows: usize, dim: usize)
         return;
     };
     let want = run(&off, dt, rows, dim);
+    let got = run(&tiny, dt, rows, dim);
+    assert_cut_run(label, &want, &got);
+}
+
+/// `want` ran with the bound off and `got` under the tiny budget: `got` was cut, into submits of
+/// its own, and its output is `want`'s bit for bit.
+fn assert_cut_run(label: &str, want: &Run, got: &Run) {
     assert_eq!(
         want.splits, 0,
         "{label}: the bound off still cut a dispatch"
     );
-    let got = run(&tiny, dt, rows, dim);
     println!(
         "{label}: {} dispatch(es) cut, {} submit(s) opened by cuts, kernels {:?}",
         got.splits, got.work_cuts, got.kernels
@@ -509,4 +535,274 @@ fn gpu_seam_work_split_moe_id_multi_sg() {
         mismatch, None,
         "moe id_multi_sg: cut output differs at element {mismatch:?}"
     );
+}
+
+/// The shape of a chain of latent attention layers, and which of the kernel's optional reads it
+/// binds.
+#[derive(Clone, Copy)]
+struct MlaChain {
+    layers: usize,
+    rows: usize,
+    kv_len: usize,
+    heads: usize,
+    lora: usize,
+    nope: usize,
+    rope: usize,
+    freq_factors: bool,
+    key_bias: bool,
+}
+
+/// `q[rows, heads * d] -> Mla -> ... -> Mla -> y[rows, heads * d]` over one latent cache, where
+/// `d = nope + rope` is both the query's and the value's width per head, on `be`.
+fn run_mla(be: &VulkanBackend, c: MlaChain) -> Run {
+    let d = c.nope + c.rope;
+    let key_len = c.lora + c.rope;
+    let width = c.heads * d;
+    // Scaled so a layer's output stays near its input: `wk_b` and `wv_b` sum over `nope` and
+    // `lora` terms.
+    let noise = |n: usize, seed: usize, scale: f32| -> Vec<f32> {
+        infr_testkit::gen_f32(n, seed)
+            .iter()
+            .map(|v| v * scale)
+            .collect()
+    };
+    let upload = |bytes: &[u8], usage| {
+        let b = be.alloc(bytes.len(), usage).unwrap();
+        be.upload(b.as_ref(), bytes).unwrap();
+        b
+    };
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![c.rows, width], DType::F32));
+    let k = g.input(TensorDesc::new(vec![c.kv_len, key_len], DType::F16));
+    let wk = g.weight(TensorDesc::new(vec![c.heads, c.lora * c.nope], DType::F32));
+    let wv = g.weight(TensorDesc::new(vec![c.heads, c.lora * d], DType::F32));
+    let y = g.output(TensorDesc::new(vec![c.rows, width], DType::F32));
+    let mut bound = vec![
+        (
+            q,
+            upload(
+                bytemuck::cast_slice(&noise(c.rows * width, 5, 1.0)),
+                BufferUsage::Activations,
+            ),
+        ),
+        (
+            k,
+            upload(
+                &infr_testkit::f16_bytes(&noise(c.kv_len * key_len, 7, 1.0)),
+                BufferUsage::Activations,
+            ),
+        ),
+        (
+            wk,
+            upload(
+                bytemuck::cast_slice(&noise(
+                    c.heads * c.lora * c.nope,
+                    11,
+                    (c.nope as f32).sqrt().recip(),
+                )),
+                BufferUsage::Weights,
+            ),
+        ),
+        (
+            wv,
+            upload(
+                bytemuck::cast_slice(&noise(
+                    c.heads * c.lora * d,
+                    13,
+                    (c.lora as f32).sqrt().recip(),
+                )),
+                BufferUsage::Weights,
+            ),
+        ),
+    ];
+    let mut optional = |g: &mut Graph, shape: Vec<usize>, values: Vec<f32>| {
+        let id = g.input(TensorDesc::new(shape, DType::F32));
+        let b = upload(bytemuck::cast_slice(&values), BufferUsage::Activations);
+        bound.push((id, b));
+        id
+    };
+    let freq_factors = c.freq_factors.then(|| {
+        let ff = (0..c.rope / 2).map(|p| 1.0 + p as f32 / 16.0).collect();
+        optional(&mut g, vec![c.rope / 2], ff)
+    });
+    let key_bias = c.key_bias.then(|| {
+        let bias = noise(c.rows * c.kv_len, 17, 1.0);
+        optional(&mut g, vec![c.rows, c.kv_len], bias)
+    });
+    let mut src = q;
+    for l in 0..c.layers {
+        let dst = if l + 1 == c.layers {
+            y
+        } else {
+            g.internal(TensorDesc::new(vec![c.rows, width], DType::F32))
+        };
+        g.push(Op::Mla {
+            q: src,
+            k_cache: k,
+            wk_b: wk,
+            wv_b: wv,
+            dst,
+            rows: c.rows as u32,
+            kv_len: c.kv_len as u32,
+            n_head: c.heads as u32,
+            q_head_dim: d as u32,
+            kv_lora_rank: c.lora as u32,
+            qk_nope_dim: c.nope as u32,
+            qk_rope_dim: c.rope as u32,
+            v_head_dim: d as u32,
+            scale: (d as f32).sqrt().recip(),
+            mask: AttnMask::Causal,
+            pos: c.kv_len.saturating_sub(c.rows) as u32,
+            theta: 10_000.0,
+            freq_factors,
+            key_bias,
+        });
+        src = dst;
+    }
+    execute(be, &g, &bound, y, c.rows * width)
+}
+
+/// Latent attention under the tiny budget, on every build a graph can reach (the subgroup and
+/// the scalar kernel, each with and without the YaRN divisors and the score mask): a two-layer
+/// prefill, cut between rows; one row as a decode step records it, cut between heads; and one
+/// layer of more (row, head) workgroups than one grid side may hold, which must still be cut
+/// into a range per row. The subgroup builds are skipped where their width cannot be pinned.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn gpu_seam_work_split_mla_chain() {
+    let base = MlaChain {
+        layers: 2,
+        rows: 8,
+        kv_len: 32,
+        heads: 20,
+        lora: 64,
+        nope: 32,
+        rope: 32,
+        freq_factors: false,
+        key_bias: false,
+    };
+    // Past 65535 workgroups, and small in each so the uncut run is short on any device. One
+    // layer: a second would be estimated from what the first one's ranges measured.
+    let many = MlaChain {
+        layers: 1,
+        rows: 64,
+        heads: 1100,
+        lora: 8,
+        nope: 8,
+        rope: 8,
+        ..base
+    };
+    // The ranges the cut run must have, where the estimate asks for more than there are rows.
+    let shapes = [
+        ("prefill", base, None),
+        ("one row", MlaChain { rows: 1, ..base }, None),
+        ("many groups", many, Some(many.rows as u64)),
+    ];
+    let Some(sg_width_open) = backend(&[]).map(|be| {
+        let caps = be.capabilities();
+        // `mla.comp`'s `MLA_SG_WIDTH`.
+        (caps.subgroup_min..=caps.subgroup_max).contains(&32)
+    }) else {
+        eprintln!("skip: no Vulkan device");
+        return;
+    };
+    for sg in [true, false] {
+        if sg && !sg_width_open {
+            eprintln!("skip: the subgroup builds, this device cannot pin a subgroup size of 32");
+            continue;
+        }
+        let pin = format!("submit.budget_ms=0,mla.sg_enabled={sg}");
+        let cut = format!("{},mla.sg_enabled={sg}", TINY.1);
+        for (shape, chain, ranges) in shapes {
+            for (freq_factors, key_bias) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let chain = MlaChain {
+                    freq_factors,
+                    key_bias,
+                    ..chain
+                };
+                let mut kernel = String::from(if sg { "mla_sg" } else { "mla" });
+                if freq_factors {
+                    kernel.push_str("_ff");
+                }
+                if key_bias {
+                    kernel.push_str("_bias");
+                }
+                let label = format!("{kernel} {shape}");
+                // A fresh backend for the cut run: one that has timed the kernel would
+                // estimate from that, and cut nothing.
+                let (Some(off), Some(tiny)) = (
+                    backend(&[("INFR_TUNE", &pin)]),
+                    backend(&[("INFR_TUNE", &cut)]),
+                ) else {
+                    eprintln!("skip: no Vulkan device");
+                    return;
+                };
+                let want = run_mla(&off, chain);
+                let got = run_mla(&tiny, chain);
+                assert_cut_run(&label, &want, &got);
+                assert!(
+                    got.kernels.contains(&kernel.as_str()),
+                    "{label}: {kernel} was not among the cut kernels {:?}",
+                    got.kernels
+                );
+                if let Some(ranges) = ranges {
+                    assert_eq!(got.ranges, ranges, "{label}: ranges of the cut dispatch");
+                }
+            }
+        }
+    }
+}
+
+/// The GPU work [`gpu_seam_work_split_mla_default_settings`] aims its forward at, counted from a
+/// layer timed alone, which reads higher than a layer in a chain: enough for the chain to pass
+/// the watchdog's limit of about 2 s.
+const MLA_TARGET: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// A chain of latent attention layers at GLM-4.7-Flash's head dimensions, sized from short
+/// probe runs to [`MLA_TARGET`] of GPU work, completes under the default settings in
+/// several submits. In one submit the driver resets the queue.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn gpu_seam_work_split_mla_default_settings() {
+    let Some(be) = backend(&[]) else {
+        eprintln!("skip: no Vulkan device");
+        return;
+    };
+    let chain = |layers, rows| MlaChain {
+        layers,
+        rows,
+        kv_len: 512,
+        heads: 20,
+        lora: 512,
+        nope: 192,
+        rope: 64,
+        freq_factors: false,
+        key_bias: false,
+    };
+    // The second of two runs, so pipeline creation is not in it.
+    let time = |c| {
+        run_mla(&be, c);
+        run_mla(&be, c).took
+    };
+    // A layer of about 150 ms, from a probe small enough for the slowest part.
+    let probe = time(chain(1, 8));
+    let rows = (8.0 * 0.15 / probe.as_secs_f64()).clamp(8.0, 512.0) as usize;
+    let layer = time(chain(1, rows));
+    let layers = (MLA_TARGET.as_secs_f64() / layer.as_secs_f64())
+        .ceil()
+        .clamp(2.0, 128.0) as usize;
+    let got = run_mla(&be, chain(layers, rows));
+    println!(
+        "{layers} layers of {rows} rows: {:.0} ms ({:.0} ms a layer alone), {} submit(s) opened \
+         by the work bound",
+        got.took.as_secs_f64() * 1e3,
+        layer.as_secs_f64() * 1e3,
+        got.work_cuts
+    );
+    assert!(got.work_cuts > 0, "the work bound opened no submit");
+    if got.took < std::time::Duration::from_secs(2) {
+        println!("this device was too fast to prove that one submit would have been reset");
+    }
 }

@@ -987,8 +987,7 @@ fn execute_static_inner(
         .iter()
         .all(|op| !matches!(op, Op::Linear { m, .. } if *m > 1));
     // The splitter's second bound is the estimated GPU time recorded into the segment
-    // (`crate::work`). Only multi-row GEMMs and GEMVs carry an estimate, so a single-token
-    // forward never reaches it.
+    // (`crate::work`). Of a single-token forward's ops only latent attention carries an estimate.
     let limits = forward_limits(be_, single_token);
     // Paged forwards only: see `EarlySubmit`. It reuses the splitter's submit-and-continue
     // (`ForwardSegments::cut_if_due`), so its segments are pipelined, windowed and timed exactly

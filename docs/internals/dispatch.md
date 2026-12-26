@@ -32,9 +32,104 @@ over-budget tagged dispatch through its `DISPATCH_BASE` twin (`rollover`).
 Segment GPU time is measured (`account_segment` returns `gpu_ns`);
 `ForwardClock` is `pub(crate)`.
 
-The estimate covers only multi-row GEMM and GEMV and `attention_prefill_nc_fa`
-(`tag_gemm*` for m>1, `work_next`); `work.rs` says a decode step is never split,
-timed or cut by it.
+The estimate covers multi-row GEMM and GEMV, `attention_prefill_nc_fa`
+(`tag_gemm*` for m>1, `work_next`) and latent attention (`Recorder::mla`, every
+`mla.comp` build, at any row count). Of a decode step only latent attention is
+estimated, so only it is split, timed or cut by the bound.
+
+Latent attention's FLOPs are weighted (`work::MlaWork`). Per (row, head) the
+kernel reads that head's whole `wk_b` and `wv_b`, which runs many times slower
+per FLOP than the part that grows with the keys, so the first counts
+`MLA_MATRIX_WEIGHT` times. A dispatch of few workgroups, a decode step's one
+row, is charged as `MLA_FILL_GROUPS` of them. The keys are the mean over the
+rows of what the mask lets each attend, and the family's speed-up
+(`LATENT_SPEEDUP`) is under 1: the whole kernel is priced slower than the
+slowest GEMV.
+
+`Recorder::mla` lays the dispatch out as a head per `x` and a row per `y`, so a
+cut falls between rows, or between heads for one row, however many (row, head)
+workgroups there are; only a side past the guaranteed group count takes
+`dispatch_wide`'s layout. Each range is charged an equal share of the estimate,
+though in a causal prefill from position 0 the later rows attend more keys, so
+its last range runs up to about twice its charge.
+
+One dispatch, measured (2026-12-27, RADV) at 20 heads, `kv_lora_rank` 512,
+`qk_nope` 192, `qk_rope` 64 and `v_head` 256, in ms, with the prior's estimate
+when every row attends all the keys:
+
+| Device     | Rows |  Keys | `mla_sg` | `mla` | Prior |
+| ---------- | ---: | ----: | -------: | ----: | ----: |
+| RX 9060 XT |   32 |   512 |     17.4 |  10.6 |    66 |
+| RX 9060 XT |  512 |   512 |      164 |   227 |  1059 |
+| RX 9060 XT |   32 |  4096 |     17.6 |  24.4 |   144 |
+| RX 9060 XT |  128 |  4096 |     62.6 |  89.8 |   577 |
+| RX 9060 XT |   32 | 32768 |      139 |   191 |   768 |
+| RX 9060 XT |    1 |   512 |      0.9 |  0.95 |    13 |
+| RX 9060 XT |    1 |  4096 |      3.3 |   7.1 |    29 |
+| RX 9060 XT |    1 | 32768 |       36 |    79 |   154 |
+| 2-CU iGPU  |   16 |   512 |      130 |   261 |   530 |
+| 2-CU iGPU  |    4 |   512 |     37.5 |  73.4 |   212 |
+| 2-CU iGPU  |    4 |  4096 |     51.4 |   121 |   461 |
+| 2-CU iGPU  |    1 |   512 |     12.1 |  20.4 |   212 |
+| 2-CU iGPU  |    1 | 16384 |     39.6 |  67.9 |  1317 |
+
+**What the margin under the limit rests on.** The prior is
+`submit.prior_gflops`, 8 GFLOP/s per compute unit, 2 units assumed where the
+driver reports none (an Intel device `caps` has no table entry for), and the
+budget is `submit.budget_ms`. A submit holds up to two budgets, so with a prior
+that is right or slow it takes at most 1 s (500 ms on a reset-prone device) of
+the 2 s. A prior too fast by a factor _f_ makes that _f_ times as long: from 2
+(4 on a reset-prone device) a first submit, before any dispatch has been timed,
+can reach the limit. In the table the prior is slow by 1.9 to 33 times, so a
+device would have to run this kernel that much slower per compute unit, times 2
+or 4, than the one measured. The likeliest one is an NVIDIA part counted by its
+SMs, such as the MX550: its 16 SMs get half the prior of the 32-CU RX 9060 XT,
+with the same budget, on a far slower chip.
+
+At the default settings `gpu_seam_work_split_mla_default_settings` sent about
+3.9 s of prefill layers without a reset on an MX550 (32 layers of 85 rows, 10
+submits opened by the bound; NVIDIA 620.85.02), an Intel Xe1 (40 of 92 rows,
+159; Mesa 26.3.1) and a 2-CU integrated GPU (37 of 13 rows, 18; RADV of Mesa
+26.3.3). Against each layer timed alone the prior was slow by 2.7 times on the
+MX550, 30 on the Xe1 and 3.9 on the integrated GPU. One row over a deep cache
+was not timed on the first two.
+
+Once something has been timed, the margin is smaller. The rate is learned per
+kernel name, so a prefill that runs much faster than the prior pulls it down to
+the gain floor (`max_prior_gain`: half the prior under a 500 ms budget, a third
+under 250 ms), and a one-row dispatch of the same kernel is then estimated at
+that rate. For a shape whose prior is exactly right, two budgets of such
+estimates are 2 s of work, 1.5 s on a reset-prone device. For the one-row shapes
+of the table they come to at most about 1 s on the RX 9060 XT (`mla` at 32,768
+keys; about 0.5 s with `mla_sg`) and 0.15 s on the integrated GPU.
+
+That thin margin does not last: a one-row dispatch estimated at the budget over
+`WATCH_FRACTION` or more is itself timed, and the rate is the slowest of the
+last `TIMED_WINDOW` samples, so one slow row raises it at once and only the
+submits recorded before that sample is read back use the prefill's rate: about
+`MAX_INFLIGHT` waiting ones and the one being recorded. A smaller dispatch is
+never timed, but a submit of such dispatches closes less than one of them past
+the budget, about half of the two budgets above.
+
+**What the bound costs.** GLM-4.7-Flash `Q2_K` on the RX 9060 XT (2026-12-27,
+`infr bench`, under `gatr perf`, 1-minute load 0.04 to 1.44, the fix against the
+commit before it, runs alternated), in t/s, two runs an arm:
+
+| Cell                              | `INFR_SUBMIT_DISPATCHES` | Without the bound | With it      |
+| --------------------------------- | ------------------------ | ----------------- | ------------ |
+| `-p 0 -n 64 -d 0`, last of 6 reps | 64                       | 59.42, 59.33      | 59.38, 59.30 |
+| the same                          | unset                    | 57.00, 55.07      | 54.81, 54.56 |
+| `-p 0 -n 32 -d 4096`, mean of 2   | 64                       | 5.04, 5.04        | 5.03, 5.03   |
+
+With the same starting cap the decode costs nothing at depth 0 and about 0.2% at
+4096 keys, where the cap had come down to 26 without the bound and 22 with it.
+With the cap unset it was 2.4% lower at depth 0, inside the 3.5% between two
+runs of the same build. A prefill of 512 tokens at the defaults, which reset the
+card before, ran at 66.12 and 65.54 t/s (means of 3), against 65.66 and 65.10
+for the commit before it at a cap of 64. Deeper decode and the integrated GPU
+were not measured. For one row at 16,384 keys the prior is 33 times slow on the
+integrated GPU, so by the estimate each layer is still cut in two there once a
+rate is learned.
 
 ## The dispatch cap
 
@@ -54,7 +149,10 @@ hard-coded 2 s, measured only on RADV (2.06 s) and AMD Windows TDR.
 
 - **Prefill:** all three bounds.
 - **Decode:**
-  - Static walk: the dispatch cap only; rows=1 is never tagged.
+  - Static walk: the dispatch cap, and the work bound for latent attention, the
+    only op tagged at rows=1. A model with it always decodes by this walk: the
+    replay refuses `Op::Mla` (`DecodeRefusal::NoDynKernel`), so it is not
+    chained either.
   - Replay (`record_decode_replay`): cap frozen at record time, no work bound,
     no timestamps, no ratchet feedback.
   - Chained (`execute_chain`): `max_chain` reads the live cap.

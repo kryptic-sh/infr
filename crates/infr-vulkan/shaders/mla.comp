@@ -183,9 +183,9 @@ vec2 kread2(uint j, uint d_pair) {
 
 void main() {
     uint tid = gl_LocalInvocationID.x;
-    // Flat workgroup index over the rows × n_head grid — recovers the index when the dispatch
-    // split into a 2-D grid beyond 65535 groups (see `Recorder::dispatch_wide`); a no-op for
-    // 1-D dispatches (gy == 1, gl_NumWorkGroups.x == the true count).
+    // Flat workgroup index over the rows × n_head pairs. `Recorder::mla` dispatches a head per
+    // x and a row per y; past the guaranteed group count it takes `Recorder::dispatch_wide`'s
+    // layout, whose padding groups the `tok >= pc.rows` return below drops.
     uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     uint tok = wg / pc.n_head;
     uint h   = wg % pc.n_head;

@@ -491,3 +491,63 @@ fn mla_ring_and_mask_matches_cpu_reference_at(sg: bool) {
         );
     }
 }
+
+/// `Recorder::mla` lays a head per `x` and a row per `y`, so the work bound can cut between any
+/// two rows; with a side past the split point it takes `dispatch_wide`'s layout, and the shader
+/// recovers the same (row, head) pairs from either, to the bit.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn mla_grid_is_heads_by_rows_until_a_side_passes_the_split_point() {
+    let (rows, nh, lora, nope, rope) = (4usize, 2usize, 8usize, 8usize, 8usize);
+    let (key_len, qhd, kv_len) = (lora + rope, nope + rope, 6usize);
+    let be = be_with(|_| {});
+    let values = |n: usize| -> Vec<f32> { (0..n).map(|i| (i % 13) as f32 / 16.0).collect() };
+    let q = upf32(&be, &values(rows * nh * qhd));
+    let k = upf16(&be, &values(kv_len * key_len));
+    let wk = upf32(&be, &values(nh * lora * nope));
+    let wv = upf32(&be, &values(nh * lora * qhd));
+    let rf = be.rope_freq_table(1e4, rope).unwrap();
+    let run = |split| {
+        let out = nan_buffer(&be, rows * nh * qhd * 4, BufferUsage::Readback);
+        let (_, grids) = record_counting_grids(&be, split, |rec| {
+            rec.mla(
+                q.as_ref(),
+                k.as_ref(),
+                wk.as_ref(),
+                wv.as_ref(),
+                out.as_ref(),
+                rows as u32,
+                kv_len as u32,
+                nh as u32,
+                qhd as u32,
+                lora as u32,
+                nope as u32,
+                rope as u32,
+                qhd as u32,
+                0.25,
+                (kv_len - rows) as u32,
+                0,
+                0,
+                1e4,
+                &*rf,
+                kv_len as u32,
+                0,
+                None,
+                None,
+            );
+        });
+        let grids: Vec<[u32; 3]> = grids.into_iter().map(|(_, grid)| grid).collect();
+        let bits: Vec<u32> = download_f32(&be, out.as_ref(), rows * nh * qhd)
+            .iter()
+            .map(|v| v.to_bits())
+            .collect();
+        (grids, bits)
+    };
+    let (grid, by_rows) = run(None);
+    assert_eq!(grid, [[nh as u32, rows as u32, 1]]);
+    // Four rows are past a split point of three, so the eight groups go three to a row.
+    let (grid, wide) = run(Some(3));
+    assert_eq!(grid, [wide_grid((rows * nh) as u32, Some(3))]);
+    assert!(by_rows.iter().all(|&b| f32::from_bits(b).is_finite()));
+    assert_eq!(by_rows, wide);
+}

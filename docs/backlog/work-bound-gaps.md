@@ -13,8 +13,9 @@ measured", has the measurements. What it does not do:
   that call `work_next` directly (`linear_native_at`, `linear_kq_fma_mrow_nr`,
   `linear_kq_warp_mrow_nr`, `linear_mmv_q2_warp_mrow_mode_at`,
   `attention_prefill_nc_fa`), say what they cost, and only over more than one
-  row (`internals/dispatch.md`, "The work model"). The GEMMs with no estimate
-  are `matmul_proj_at`, `matmul_bf16cm`, the opt-in `matmul_i8cm_q8_0*` and
+  row; latent attention (`Recorder::mla`) at any row count
+  (`internals/dispatch.md`, "The work model"). The GEMMs with no estimate are
+  `matmul_proj_at`, `matmul_bf16cm`, the opt-in `matmul_i8cm_q8_0*` and
   `matmul_f8cm_q8_0*` tiers, and the batched MoE expert GEMM
   (`matmul_mmq_experts`, `matmul_mmq_experts_paged`). So are the multi-row GEMVs
   of the 2-to-16 row band (`native_mmv_mrow*`), every other attention kernel,
@@ -25,6 +26,23 @@ measured", has the measurements. What it does not do:
   FLOPs and `work::Split` (`Flat` only if the shader does not read
   `gl_NumWorkGroups`, which `record_dispatch` checks against the SPIR-V), and
   add its kernel to `tests/work_split_parity.rs`.
+- **Latent attention's prior was fitted on two AMD parts only.** The weights in
+  `work::MlaWork` come from an RX 9060 XT and the 2-CU integrated GPU under
+  RADV, at one set of head dimensions (GLM-4.7-Flash's). The synthetic
+  default-settings test also ran without a reset on an MX550 and an Intel Xe1
+  (`internals/dispatch.md`, "The work model"), but one row over a deep cache was
+  not timed there. No `deepseek2`, `deepseek32` or `mistral4` model other than
+  GLM-4.7-Flash was run, and they share `mla.comp`.
+- **On the Xe1 the latent attention estimate is far too high:** that test cut 40
+  layers into 159 submits of about 25 ms, against 10 submits for 32 layers on
+  the MX550. The device reports no compute units, so 2 are assumed. What the
+  extra submits cost was not measured.
+- **A kernel's prefill and its one-row dispatches share one learned rate**, so a
+  fast prefill lowers the estimate of a one-row dispatch of latent attention
+  until that is timed (`internals/dispatch.md`, "The work model"). Proposed fix:
+  a `Family::LatentRow`, with rates keyed by kernel name and family. First time
+  one row over a deep cache on a slow NVIDIA card (the MX550 class): only its
+  prefill was measured.
 - **A batched MoE layer is one op with most of its work untagged.** One
   `Op::MoeFfn` records one tagged dispatch (the router GEMV) and expert GEMMs
   with no estimate. The RX 7900 XTX figures (151 ms estimated against 270 to 288

@@ -3456,47 +3456,50 @@ nothing measured, and no cut from the work bound below either.
 `submit.budget_ms` bounds work rather than dispatches, on every device and from
 the first forward. Its default is 250 on an integrated GPU or a slow-class
 device (the ones above that start with a dispatch cap) and 500 elsewhere. The
-heavy prefill kernels estimate their GPU time before they are recorded: the
-prefill GEMMs and the per-row GEMV over more than one row, and the non-coopmat
-flash prefill attention ([`work-bound-gaps`](backlog/work-bound-gaps.md) names
-the GEMMs that carry no estimate yet). A dispatch estimated past the budget is
-cut into ranges of its workgroup grid, each in a submit of its own, with output
-bit-identical to the whole dispatch; and a submit is closed at the next op
-boundary once the work recorded into it reaches the budget. So the budget is
-where cutting starts, not a ceiling: a submit that was just under it takes one
-more op and can hold about twice the budget, and a dispatch has at most one
-range per workgroup along the dimension that is cut, so a range of a very coarse
-grid can still pass it. The watchdog counts a submit's time, not a dispatch's
-(on the integrated GPU measured, eight dispatches of 0.39 s in one submit were
-reset like one dispatch of 3.1 s, and the same eight in eight submits
-completed), so the ranges need their own submits. 250 is an eighth of the 2 s
-limit: the estimate before a kernel has been measured is a guess, a second
-program using the GPU stretches a submit (by about a second in one measurement),
-and 250 ms is what the dispatch-count splitter already aims at. 500 is a quarter
-of it: Windows' `TdrDelay` is not per adapter, so a fast discrete card is under
-the same limit, and once its estimates have been corrected to what its submits
-measure, a submit of twice the budget is twice the budget of real work, 1 s, the
-forward time from which the dispatch-count splitter treats any device as in
-danger. `0` turns the work bound off; the dispatch-count splitter still applies.
+heavy kernels estimate their GPU time before they are recorded: the prefill
+GEMMs and the per-row GEMV over more than one row, the non-coopmat flash prefill
+attention, and latent attention (`mla.comp`) at any row count, so a decode step
+of it too ([`work-bound-gaps`](backlog/work-bound-gaps.md) names the GEMMs that
+carry no estimate yet). A dispatch estimated past the budget is cut into ranges
+of its workgroup grid, each in a submit of its own, with output bit-identical to
+the whole dispatch; and a submit is closed at the next op boundary once the work
+recorded into it reaches the budget. So the budget is where cutting starts, not
+a ceiling: a submit that was just under it takes one more op and can hold about
+twice the budget, and a dispatch has at most one range per workgroup along the
+dimension that is cut, so a range of a very coarse grid can still pass it. The
+watchdog counts a submit's time, not a dispatch's (on the integrated GPU
+measured, eight dispatches of 0.39 s in one submit were reset like one dispatch
+of 3.1 s, and the same eight in eight submits completed), so the ranges need
+their own submits. 250 is an eighth of the 2 s limit: the estimate before a
+kernel has been measured is a guess, a second program using the GPU stretches a
+submit (by about a second in one measurement), and 250 ms is what the
+dispatch-count splitter already aims at. 500 is a quarter of it: Windows'
+`TdrDelay` is not per adapter, so a fast discrete card is under the same limit,
+and once its estimates have been corrected to what its submits measure, a submit
+of twice the budget is twice the budget of real work, 1 s, the forward time from
+which the dispatch-count splitter treats any device as in danger. `0` turns the
+work bound off; the dispatch-count splitter still applies.
 
 The estimate is the op's FLOPs over a throughput: the one learned for that
 kernel earlier in the process when there is one, else `submit.prior_gflops`, 8
 GFLOP/s per compute unit (16 on a device that reports none), scaled up for the
 faster kernel families (8 times for an accelerated int8 dot, 16 for matrix
-units). The prior is meant to be pessimistic, so a device's first forward is cut
-more than it needs, not less, and only what the GPU measured replaces it, in two
-ways. A dispatch estimated at a thirty-second of the budget or more is timed,
-and the kernel's rate is the slowest of its last four such samples, with the
-prior counted for the ones it does not have yet: one slow reading is forgotten
-after four more, and the rate only comes down when four in a row read faster,
-from the first sample on. And the GPU time of every submit of a forward is set
-against the estimate of the kernels in it that have no timed dispatch, as if
-they had taken all of that time: when even so they ran faster than estimated,
-they are scaled to it by one shared factor. Taken together, in the mix that
-submit ran, those kernels are then never estimated under what was measured; one
-of them that is slower against its prior than the others can still come out too
-fast, within the bound below. A submit that ran slower changes nothing, and one
-made mostly of timed kernels corrects nothing.
+units) and down for latent attention, whose FLOPs are also weighted
+(`internals/dispatch.md`, "The work model"). The prior is meant to be
+pessimistic, so a device's first forward is cut more than it needs, not less,
+and only what the GPU measured replaces it, in two ways. A dispatch estimated at
+a thirty-second of the budget or more is timed, and the kernel's rate is the
+slowest of its last four such samples, with the prior counted for the ones it
+does not have yet: one slow reading is forgotten after four more, and the rate
+only comes down when four in a row read faster, from the first sample on. And
+the GPU time of every submit of a forward is set against the estimate of the
+kernels in it that have no timed dispatch, as if they had taken all of that
+time: when even so they ran faster than estimated, they are scaled to it by one
+shared factor. Taken together, in the mix that submit ran, those kernels are
+then never estimated under what was measured; one of them that is slower against
+its prior than the others can still come out too fast, within the bound below. A
+submit that ran slower changes nothing, and one made mostly of timed kernels
+corrects nothing.
 
 No measurement raises a kernel's throughput past a bound over its prior, so one
 bad reading cannot take a kernel out of the work bound. The bound follows from

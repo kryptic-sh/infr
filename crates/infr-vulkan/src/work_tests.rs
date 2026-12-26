@@ -572,3 +572,200 @@ fn a_user_budget_wins() {
     let big = WorkModel::new(600_000 / 10, prior_gflops(2), true, true);
     assert_eq!(big.pieces(est, 172), 1);
 }
+
+/// A causal prefill of latent attention at GLM-4.7-Flash's head dimensions, from the start.
+fn mla_work() -> MlaWork {
+    MlaWork {
+        rows: 512,
+        n_head: 20,
+        kv_len: 512,
+        pos: 0,
+        mask_type: 0,
+        window: 0,
+        canvas_lo: 0,
+        kv_lora_rank: 512,
+        qk_nope_dim: 192,
+        qk_rope_dim: 64,
+        v_head_dim: 256,
+    }
+}
+
+#[test]
+fn mla_work_grows_with_rows_heads_and_keys() {
+    let base = mla_work();
+    for more in [
+        MlaWork { rows: 1024, ..base },
+        MlaWork { n_head: 40, ..base },
+        MlaWork {
+            kv_len: 4096,
+            pos: 3584,
+            ..base
+        },
+    ] {
+        assert!(more.flops() > base.flops(), "{more:?}");
+    }
+}
+
+/// Each part is counted: the matrix products with no keys to attend to, the matrices' two
+/// dimensions, and each key.
+#[test]
+fn mla_work_counts_the_matrices_and_the_keys() {
+    let no_keys = MlaWork {
+        mask_type: 2,
+        canvas_lo: 512,
+        ..mla_work()
+    };
+    let matrix = 2 * 512 * (192 + 256) * MLA_MATRIX_WEIGHT;
+    assert_eq!(no_keys.flops(), 512 * 20 * matrix);
+    let per_key = 2 * (512 + 64) + 2 * 512;
+    let one_key = MlaWork {
+        canvas_lo: 511,
+        ..no_keys
+    };
+    assert_eq!(one_key.flops() - no_keys.flops(), 512 * 20 * per_key);
+    for wider in [
+        MlaWork {
+            qk_nope_dim: 384,
+            ..no_keys
+        },
+        MlaWork {
+            v_head_dim: 512,
+            ..no_keys
+        },
+    ] {
+        assert!(wider.flops() > no_keys.flops(), "{wider:?}");
+    }
+}
+
+/// The keys follow the shader's range: the mean over the rows of a causal prefill, cut by a
+/// window, and the whole span of a canvas.
+#[test]
+fn mla_work_counts_the_keys_the_mask_lets_a_row_attend() {
+    let base = mla_work();
+    assert_eq!(base.keys(), 257);
+    let deep = MlaWork {
+        kv_len: 4096,
+        pos: 3584,
+        ..base
+    };
+    assert_eq!(deep.keys(), 3841);
+    assert_eq!(
+        MlaWork {
+            window: 100,
+            ..deep
+        }
+        .keys(),
+        100
+    );
+    let sliding = MlaWork {
+        mask_type: 1,
+        window: 64,
+        ..deep
+    };
+    assert_eq!(sliding.keys(), 64);
+    let canvas = MlaWork {
+        mask_type: 2,
+        canvas_lo: 96,
+        ..deep
+    };
+    assert_eq!(canvas.keys(), 4000);
+}
+
+/// Fewer workgroups than `MLA_FILL_GROUPS` are charged as that many, so one row costs no less
+/// than the floor; past it the work follows the rows.
+#[test]
+fn mla_work_charges_a_small_grid_as_a_full_one() {
+    let at = |rows| {
+        MlaWork {
+            rows,
+            kv_len: 4096,
+            pos: 4096,
+            ..mla_work()
+        }
+        .flops()
+    };
+    let group = at(128) / (128 * 20);
+    assert_eq!(at(1), MLA_FILL_GROUPS * group);
+    assert_eq!(at(6), MLA_FILL_GROUPS * group);
+    assert_eq!(at(7), 7 * 20 * group);
+}
+
+#[test]
+fn mla_work_saturates_instead_of_overflowing() {
+    let huge = MlaWork {
+        rows: u32::MAX,
+        n_head: u32::MAX,
+        kv_len: u32::MAX,
+        pos: u32::MAX,
+        mask_type: 0,
+        window: 0,
+        canvas_lo: 0,
+        kv_lora_rank: u32::MAX,
+        qk_nope_dim: u32::MAX,
+        qk_rope_dim: u32::MAX,
+        v_head_dim: u32::MAX,
+    };
+    assert_eq!(huge.flops(), u64::MAX);
+}
+
+/// The prior is never faster than latent attention was measured to run, one dispatch at a time,
+/// on the two cards of the table in `docs/internals/dispatch.md`, "The work model": the slower of
+/// `mla_sg` and `mla` in each row, at the head dimensions of [`mla_work`] with every row attending
+/// all the keys.
+#[test]
+fn the_latent_attention_prior_is_no_faster_than_the_measured_dispatches() {
+    /// Rows, keys, and the microseconds of the slower build.
+    type Measured = (u32, u32, u64);
+    // Compute units, whether integrated, and the dispatches.
+    let cards: [(u32, bool, &[Measured]); 2] = [
+        (
+            32,
+            false,
+            &[
+                (32, 512, 17_400),
+                (512, 512, 227_000),
+                (32, 4096, 24_400),
+                (128, 4096, 89_800),
+                (32, 32768, 191_000),
+                (1, 512, 950),
+                (1, 4096, 7_100),
+                (1, 32768, 79_000),
+            ],
+        ),
+        (
+            2,
+            true,
+            &[
+                (16, 512, 261_000),
+                (4, 512, 73_400),
+                (4, 4096, 121_000),
+                (1, 512, 20_400),
+                (1, 16384, 67_900),
+            ],
+        ),
+    ];
+    for (compute_units, integrated, dispatches) in cards {
+        let model = WorkModel::new(
+            default_budget_ms(integrated),
+            prior_gflops(compute_units),
+            true,
+            integrated,
+        );
+        for &(rows, keys, measured_us) in dispatches {
+            let work = MlaWork {
+                rows,
+                kv_len: keys,
+                pos: keys - 1,
+                ..mla_work()
+            };
+            assert_eq!(work.keys(), u64::from(keys));
+            let prior_ns = model.estimate("mla", Family::Latent, work.flops());
+            assert!(
+                prior_ns >= measured_us * 1_000,
+                "{compute_units} CUs, {rows} rows, {keys} keys: the prior's {} us is under the \
+                 measured {measured_us} us",
+                prior_ns / 1_000
+            );
+        }
+    }
+}

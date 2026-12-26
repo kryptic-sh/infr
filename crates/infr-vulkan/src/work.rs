@@ -4,9 +4,9 @@
 //! an engine reset (`LiveKernelEvent` 0x141), on Linux amdgpu's job timeout. A bound on
 //! dispatches per submit (`VulkanShared::submit_dispatch_cap`) cannot see a dispatch that is
 //! heavy on its own, which a slow device meets at a large batch: a prefill GEMV over 512 rows on
-//! the 2-CU integrated GPU here is one 1.5 s dispatch. So the heavy prefill GEMMs and GEMVs, and
-//! the non-coopmat flash prefill attention, say what they cost before they are recorded
-//! (`Recorder::work_next`), and the recorder
+//! the 2-CU integrated GPU here is one 1.5 s dispatch. So the heavy prefill GEMMs and GEMVs, the
+//! non-coopmat flash prefill attention and latent attention say what they cost before they are
+//! recorded (`Recorder::work_next`), and the recorder
 //!
 //! - splits a dispatch whose estimate passes the budget into several dispatches over ranges of
 //!   its workgroup grid (`vkCmdDispatchBase`), each in a submit of its own and each running the
@@ -39,9 +39,10 @@
 //! work without an estimate, a tagged dispatch that stays whole, and a range held to one
 //! workgroup can each put more into a submit than [`SUBMIT_BUDGETS`] budgets. Until a segment
 //! has completed, a device's first forward runs on the prior alone.
-//! Dispatches with no estimate (every other kernel) count as free, as do single-row ones: a
-//! decode step is never split, timed or cut by this, and the dispatch cap is what bounds a
-//! submit of those.
+//! Dispatches with no estimate (every other kernel) count as free, as do single-row GEMMs, GEMVs
+//! and flash attention: a decode step of those is never split, timed or cut by this, and the
+//! dispatch cap is what bounds a submit of them. Latent attention is the exception: its single
+//! row reads every key of a long cache, so it is tagged at any row count.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -143,9 +144,10 @@ pub fn ticks_between(start: u64, end: u64, valid_bits: u32) -> u64 {
     end.wrapping_sub(start) & mask
 }
 
-/// `submit.prior_gflops` per compute unit. Measured on the 2-CU integrated GPU (RDNA2), the slowest
-/// family, the per-row GEMV, ran at 19 to 30 GFLOP/s depending on the weight's shape (9 to 15 per
-/// unit); this keeps the prior under the slowest of those.
+/// `submit.prior_gflops` per compute unit. Measured on the 2-CU integrated GPU (RDNA2), the per-row
+/// GEMV, the slowest of the GEMM and GEMV kernels, ran at 19 to 30 GFLOP/s depending on the
+/// weight's shape (9 to 15 per unit); this keeps the prior under the slowest of those. Latent
+/// attention scales it down ([`LATENT_SPEEDUP`]).
 const PRIOR_GFLOPS_PER_CU: u32 = 8;
 
 /// The compute units assumed when the device reports none: the weakest part measured.
@@ -170,11 +172,16 @@ const WATCH_FRACTION: u64 = 32;
 /// fast as the per-row GEMV (690 against 30 GFLOP/s); this keeps the prior pessimistic.
 const INT8_SPEEDUP: f64 = 8.0;
 
+/// The prior throughput of latent attention as a multiple of `submit.prior_gflops`, under the
+/// slowest GEMV's: measured, its dots over the key cache, with a barrier every few keys, ran
+/// slower than the GEMV prior on a dispatch of few workgroups.
+const LATENT_SPEEDUP: f64 = 0.25;
+
 /// The prior throughput of a cooperative-matrix GEMM as a multiple of `submit.prior_gflops`: a
 /// fraction of what the RX 7900 XTX's matrix units run.
 const MATRIX_SPEEDUP: f64 = 16.0;
 
-/// How a kernel family's throughput compares with the prior, the slowest family's.
+/// How a kernel family's throughput compares with the prior, the slowest GEMV's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
     /// A GEMV run over several rows: it streams the weight once per row (the prefill fallback
@@ -186,15 +193,19 @@ pub enum Family {
     Int8,
     /// A cooperative-matrix GEMM (f16 or int8).
     Matrix,
+    /// Latent attention (`mla.comp`), a float kernel, over the weighted FLOPs of
+    /// [`MlaWork::flops`].
+    Latent,
 }
 
 impl Family {
-    /// The family's prior throughput as a multiple of `submit.prior_gflops`: [`INT8_SPEEDUP`]
-    /// for an int8 dot the device accelerates (one the driver only emulates gets none) and
-    /// [`MATRIX_SPEEDUP`] for matrix units.
+    /// The family's prior throughput as a multiple of `submit.prior_gflops`: [`LATENT_SPEEDUP`]
+    /// for latent attention, [`INT8_SPEEDUP`] for an int8 dot the device accelerates (one the
+    /// driver only emulates gets none) and [`MATRIX_SPEEDUP`] for matrix units.
     fn speedup(self, dot_accelerated: bool) -> f64 {
         match self {
             Self::Gemv | Self::FloatTile => 1.0,
+            Self::Latent => LATENT_SPEEDUP,
             Self::Int8 if dot_accelerated => INT8_SPEEDUP,
             Self::Int8 => 1.0,
             Self::Matrix => MATRIX_SPEEDUP,
@@ -228,6 +239,74 @@ pub struct WorkTag {
 /// The FLOPs of a GEMM or GEMV over `rows` rows of a `in_f` x `out_f` weight.
 pub fn gemm_flops(rows: usize, in_f: usize, out_f: usize) -> u64 {
     2 * rows as u64 * in_f as u64 * out_f as u64
+}
+
+/// What a FLOP of `mla.comp`'s per-(row, head) matrix products counts for against one of its work
+/// over the keys ([`MlaWork::flops`]): the products over `wk_b` and `wv_b` were measured to run
+/// many times slower per FLOP than the dots over the key cache, so one rate over plain FLOPs is
+/// wrong by that factor one way or the other.
+const MLA_MATRIX_WEIGHT: u64 = 12;
+
+/// The fewest workgroups an `mla.comp` dispatch is charged for. A dispatch of few workgroups,
+/// a single row, was measured to run several times slower per FLOP than a prefill: the shader
+/// barriers every few keys, so (we infer) with too few groups in flight to fill the GPU its time
+/// follows one group's latency and not the GPU's throughput.
+const MLA_FILL_GROUPS: u64 = 128;
+
+/// The shape of one `Op::Mla` dispatch: one workgroup per (row, head).
+#[derive(Clone, Copy, Debug)]
+pub struct MlaWork {
+    pub rows: u32,
+    pub n_head: u32,
+    pub kv_len: u32,
+    /// The first row's position.
+    pub pos: u32,
+    /// The shader's `mask_type`, `window` and `canvas_lo` push constants.
+    pub mask_type: u32,
+    pub window: u32,
+    pub canvas_lo: u32,
+    pub kv_lora_rank: u32,
+    pub qk_nope_dim: u32,
+    pub qk_rope_dim: u32,
+    pub v_head_dim: u32,
+}
+
+impl MlaWork {
+    /// The keys a row attends, averaged over the rows, as `mla.comp` derives its range: the
+    /// learned time per FLOP is set against this estimate, so counting `kv_len` for every row
+    /// would read a prefill from the start as twice as fast as it is. The ranges of a dispatch cut
+    /// between rows are each charged an equal share, though in such a prefill the later rows
+    /// attend more keys: its last range runs up to about twice its charge.
+    fn keys(&self) -> u64 {
+        let kv_len = u64::from(self.kv_len);
+        if self.mask_type == 2 {
+            return kv_len - u64::from(self.canvas_lo).min(kv_len);
+        }
+        let first = (u64::from(self.pos) + 1).min(kv_len);
+        let last = (u64::from(self.pos) + u64::from(self.rows)).min(kv_len);
+        let mean = (first + last).div_ceil(2);
+        if self.mask_type == 1 || self.window > 0 {
+            mean.min(u64::from(self.window))
+        } else {
+            mean
+        }
+    }
+
+    /// The dispatch's FLOPs, weighted: per workgroup the two per-head matrix products, counted
+    /// [`MLA_MATRIX_WEIGHT`] times, and for each key the score's dot over the key row and the
+    /// value's sum over its latent columns, two FLOPs per multiply-add. At least
+    /// [`MLA_FILL_GROUPS`] workgroups are charged.
+    pub fn flops(&self) -> u64 {
+        let lora = u64::from(self.kv_lora_rank);
+        let matrix =
+            (2 * lora).saturating_mul(u64::from(self.qk_nope_dim) + u64::from(self.v_head_dim));
+        let per_key = 2 * (lora + u64::from(self.qk_rope_dim)) + 2 * lora;
+        let group = matrix
+            .saturating_mul(MLA_MATRIX_WEIGHT)
+            .saturating_add(per_key.saturating_mul(self.keys()));
+        let groups = u64::from(self.rows) * u64::from(self.n_head);
+        groups.max(MLA_FILL_GROUPS).saturating_mul(group)
+    }
 }
 
 /// The estimated work recorded into one segment (one command buffer), by kernel: what
@@ -270,7 +349,7 @@ pub struct WorkModel {
     budget_ns: u64,
     /// [`max_prior_gain`] of the budget and the device class.
     max_gain: f64,
-    /// The slowest family's prior time per FLOP.
+    /// The prior time per FLOP at a speed-up of 1.
     prior_ns_per_flop: f64,
     dot_accelerated: bool,
     /// What has been learned so far, by kernel name.

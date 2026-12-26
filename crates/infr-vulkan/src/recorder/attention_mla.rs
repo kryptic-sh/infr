@@ -5,8 +5,8 @@ use super::*;
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
-    /// MLA attention (DeepSeek V2/V3 absorbed form). One workgroup per (token, head) — the dispatch
-    /// below is `rows * n_head` groups — and that group's 128 lanes cooperate on the one head's
+    /// MLA attention (DeepSeek V2/V3 absorbed form). One workgroup per (token, head), laid out as
+    /// an `n_head` by `rows` grid, and that group's 128 lanes cooperate on the one head's
     /// math. The KV cache holds ONE row per token (key_length = kv_lora_rank + qk_rope_dim wide).
     ///
     /// The kernel's `sq`/`sv` shared arrays are fixed-size; the caller must have checked the dims
@@ -105,7 +105,36 @@ impl<'a> Recorder<'a> {
             self.be.kernel(name, spv, bufs.len(), 60)
         };
         self.math(om::ATTN_F32_Q);
-        self.dispatch_wide(k, &bufs, 1, &push, rows * n_head);
+        // Tagged for one row too: a decode step over a deep cache is seconds over the layers.
+        let work = crate::work::MlaWork {
+            rows,
+            n_head,
+            kv_len,
+            pos,
+            mask_type,
+            window,
+            canvas_lo,
+            kv_lora_rank,
+            qk_nope_dim,
+            qk_rope_dim,
+            v_head_dim,
+        };
+        self.work_next(
+            crate::work::Family::Latent,
+            work.flops(),
+            crate::work::Split::WideGrid,
+        );
+        // The shader takes its flat (row, head) index as `x + y * gl_NumWorkGroups.x`, so a
+        // head per `x` and a row per `y` is that index with no padding, and the work bound cuts
+        // between whole rows however many workgroups there are (`Split::WideGrid`). A grid with a
+        // side past the guaranteed limit takes `dispatch_wide`'s layout instead.
+        let split = Self::split_point_x();
+        let (x, y) = if rows.max(n_head) <= split {
+            (n_head, rows)
+        } else {
+            Self::wide_grid(rows * n_head, split)
+        };
+        self.dispatch3(k, &bufs, 1, &push, x, y, 1);
     }
 
     /// Expand `Op::LightningIndexer`'s `[rows, top_k]` key indices into the additive `[rows,

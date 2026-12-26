@@ -562,9 +562,10 @@ replay = true # false records no decode replay tape
 # = false turns that file off too).
 # "device.llc_bytes" = 100663296
 # "submit.budget_ms" = 250   # estimated GPU time, in ms, past which work is cut:
-#                            # a heavier prefill GEMM is recorded as ranges,
-#                            # each its own submit, and a submit closes at the
-#                            # next op once it holds this much. 0 = off.
+#                            # a heavier prefill GEMM or latent attention is
+#                            # recorded as ranges, each its own submit, and a
+#                            # submit closes at the next op once it holds this
+#                            # much. 0 = off.
 #                            # Default: 250 integrated or slow-class, else 500
 # "submit.prior_gflops" = 16 # throughput assumed before a kernel is measured
 # Default prefill chunk height (rows per forward, 16..=4096) when

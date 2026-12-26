@@ -450,6 +450,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A prompt of a few hundred tokens no longer resets the GPU on models with
+  latent attention** (`deepseek2`, such as GLM-4.7-Flash, `deepseek32` and
+  `mistral4`; Vulkan). `mla.comp` carried no cost estimate, so a whole forward
+  could go in one submit past the driver's 2 s limit: an RX 9060 XT under RADV
+  lost the device on a 512-token prefill. The work bound now splits such
+  forwards into several submits, a decode step over a long context included.
 - **`infr tune check`'s precision report records a fused producer's f32 result
   as f32.** A dispatch that writes its result and the int8 codes of it (the
   fused `-DQ8` kernels) marked both int8. An f32 Linear reading the result was

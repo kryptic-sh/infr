@@ -88,11 +88,11 @@ pub fn build_chat_model(
     }
 }
 
-/// The Metal dense/MoE [`ChatModel`] for run AND serve: the persistent-session seam chat, or —
-/// with `INFR_SPEC_DRAFT=<gguf>` — speculative decoding (a small same-tokenizer draft proposes up
-/// to `INFR_SPEC_K` tokens per round, default 6; one batched target forward verifies; greedy-only,
-/// pays off for ~8B-class targets — issue #16). One selection funnel so run and serve can never
-/// disagree on how the Metal model is built.
+/// The Metal dense/MoE [`ChatModel`](infr_llama::chat::ChatModel) for run AND serve: the
+/// persistent-session seam chat, or — with `INFR_SPEC_DRAFT=<gguf>` — speculative decoding (a small
+/// same-tokenizer draft proposes up to `INFR_SPEC_K` tokens per round, default 6; one batched
+/// target forward verifies; greedy-only, pays off for ~8B-class targets — issue #16). One selection
+/// funnel so run and serve can never disagree on how the Metal model is built.
 #[cfg(target_os = "macos")]
 fn metal_chat_model(
     gguf: &Path,

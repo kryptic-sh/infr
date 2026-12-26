@@ -578,9 +578,9 @@ pub(crate) fn generate_dense_vulkan_session(
 }
 
 /// Metal seam runner: the SAME dense forward as [`generate_dense_cpu`], on the reference Metal
-/// backend through the agnostic [`Graph`]. Weights are uploaded to Metal buffers in their NATIVE
-/// GGUF dtype (the backend dequantizes lazily in its own `bytes_to_f32`, exactly like the CPU
-/// interpreter — so a quant weight occupies ~quant size, not 8× f32).
+/// backend through the agnostic [`Graph`](infr_core::graph::Graph). Weights are uploaded to Metal
+/// buffers in their NATIVE GGUF dtype (the backend dequantizes lazily in its own `bytes_to_f32`,
+/// exactly like the CPU interpreter — so a quant weight occupies ~quant size, not 8× f32).
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one input of the run, handed on to the runner"

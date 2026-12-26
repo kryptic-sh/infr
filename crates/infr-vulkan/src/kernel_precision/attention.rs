@@ -87,10 +87,11 @@
 //! latent attention runs both of its tiers where the subgroup tier's width can be pinned. Every
 //! case pins the tuning parameters that pick its kernel and says which it must dispatch.
 //!
-//! Two modules hold what the case list cannot. [`decode`] runs the `attn_decode` builds
+//! Three modules hold what the case list cannot. [`decode`] runs the `attn_decode` builds
 //! themselves, and the `attn_partial` builds decode takes with the family off, through the
-//! recorder, against `attn_partial`'s shape. [`sum_order`] holds `mla_sg` to adding its two
-//! running sums in one order, which no reference is needed for.
+//! recorder, against `attn_partial`'s shape. [`combine`] runs the replayed combines the same way,
+//! at growing lengths of one recording. [`sum_order`] holds `mla_sg` to adding its two running
+//! sums in one order, which no reference is needed for.
 //!
 //! **Planted faults** ([`a_planted_dropped_p_rounding_exceeds_the_bound`],
 //! [`decode`]'s `a_planted_wrong_ring_row_exceeds_the_bound`,
@@ -100,7 +101,9 @@
 //! [`a_planted_mrows_wrong_p_precision_exceeds_the_bound`]) run real kernels and score them
 //! against a reference the fault would have to match; none edits a shader.
 
-use super::{CoopmatUnit, Lcg, assert_most_round, check_dispatch, rounded_of};
+use super::{
+    CoopmatUnit, Lcg, assert_built_stems_are_cased, assert_most_round, check_dispatch, rounded_of,
+};
 use crate::VulkanBackend;
 use crate::precision_table::{TABLE, row_of};
 use crate::recorder::flash_routed_build;
@@ -118,6 +121,7 @@ use infr_testkit::bound::{self, Score};
 use std::sync::Arc;
 
 mod cases;
+mod combine;
 mod decode;
 mod floor;
 mod inputs;
@@ -130,12 +134,15 @@ use cases::{
     AttnCase, DECODE_TUNE, Kind, MLA_SCALAR_TUNE, MLA_SG_TUNE, MROWS_SG16_TUNE, MROWS_SG32_TUNE,
     NC_FA_TUNE, cases, family_of, flash_tune,
 };
-use floor::{attention_floor, attention_floor_rows, attn_order_of, mla_floor, qk_f32, scale_f32};
+use floor::{
+    attention_floor, attention_floor_rows, attention_floor_sinks, attn_order_of, mla_floor, qk_f32,
+    scale_f32,
+};
 use inputs::{AttnInputs, MlaInputs, attn_inputs, f32_inputs, mla_inputs, ramp_inputs};
 use order_checks::compared_outputs;
 use reference::{
-    Roundings, RowRef, RowSpec, attention_reference, attention_reference_rows, mla_reference,
-    mla_scale, narrow_step, reference_row, roundings,
+    Roundings, RowRef, RowSpec, attention_reference, attention_reference_rows,
+    attention_reference_sinks, mla_reference, mla_scale, narrow_step, reference_row, roundings,
 };
 pub use run::check_online_attention;
 use run::{

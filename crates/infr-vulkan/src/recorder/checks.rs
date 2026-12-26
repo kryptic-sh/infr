@@ -62,6 +62,18 @@ pub(super) fn attn_combine_ntile(hd: usize, q8: bool) -> u32 {
     }
 }
 
+/// Head-dim tile count for `attn_combine_live_fast[_q8]`: one workgroup, a subgroup of `sg`
+/// lanes, for every 32 dims (64 at 64 lanes) where they divide `hd` (4 at hd=128 and 32 lanes), else
+/// [`attn_combine_ntile`].
+pub(super) fn attn_combine_fast_ntile(hd: usize, q8: bool, sg: u32) -> u32 {
+    let block = sg.max(32) as usize;
+    if hd > 0 && hd.is_multiple_of(block) {
+        (hd / block) as u32
+    } else {
+        attn_combine_ntile(hd, q8)
+    }
+}
+
 /// The widest head `attn_partial.comp` takes: its query and V partials are unrolled for this many
 /// dims and no more.
 pub const ATTN_SPLIT_MAX_HD: usize = 512;
@@ -585,6 +597,43 @@ mod expert_gemv_len_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The packed combine's tiles at every width a device can run it at: they divide the head, a Q8
+    /// tile is whole blocks of 32 dims, and none is narrower than the subgroup that fills it where
+    /// the head can be cut that way.
+    #[test]
+    fn the_packed_combine_cuts_a_head_by_the_subgroup() {
+        for (hd, narrow, wide) in [
+            (64, 2, 1),
+            (128, 4, 2),
+            (256, 8, 4),
+            (512, 16, 8),
+            (32, 1, attn_combine_ntile(32, true)),
+            (96, 3, attn_combine_ntile(96, true)),
+        ] {
+            for sg in [8, 16, 32] {
+                assert_eq!(
+                    attn_combine_fast_ntile(hd, true, sg),
+                    narrow,
+                    "{hd} at {sg}"
+                );
+            }
+            assert_eq!(attn_combine_fast_ntile(hd, true, 64), wide, "{hd} at 64");
+        }
+        for sg in [8, 16, 32, 64] {
+            for hd in (32..=512).step_by(32) {
+                for q8 in [false, true] {
+                    let tiles = attn_combine_fast_ntile(hd, q8, sg) as usize;
+                    assert!(hd.is_multiple_of(tiles), "{hd} at {sg}");
+                    assert!(!q8 || (hd / tiles).is_multiple_of(32), "{hd} at {sg}");
+                }
+            }
+            assert_eq!(
+                attn_combine_fast_ntile(48, false, sg),
+                attn_combine_ntile(48, false)
+            );
+        }
+    }
 
     /// Each limit as the recorder passes it, with the kernel it names.
     const LIMITS: [(&str, usize, usize); 3] = [

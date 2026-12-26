@@ -353,6 +353,24 @@ does). `auto` evaluates `1@0;2@1;4@4` over
 Qwen3-0.6B `d4096`;
 [`perf/vulkan-long-context.md`](../perf/vulkan-long-context.md)).
 
+### `attn_split.combine_fast`
+
+- **Type / default:** `bool`, default `false`; no built-in row sets it.
+
+Gives the replayed split-K decode another second pass, `attn_combine_live_fast`
+and `attn_combine_live_fast_q8` (the `-DCOMBINE_FAST` builds of
+`attn_combine.comp`). The workgroup is one subgroup, so a `subgroupMax` takes
+the place of two shared arrays and a barrier (a third of the shared memory is
+left), a head whose size is a multiple of 32 gets a workgroup for every 32 dims
+(of 64, for every 64 on a device that runs at 64 lanes), and the partials are
+laid out by the most chunks a token can count (`attn_chunk::replay_stride`)
+instead of by the recorded capacity. The output is bit-identical on the Arc A750
+under ANV (Mesa 26.3.3); another driver may fuse a multiply-add in one build and
+not in the other, so the test (`attn_combine_live_builds_match_their_emulation`)
+holds both to a computed bound instead. Static decode and prefill keep their
+combine, and so does a layer with attention sinks, whose term the packed builds
+do not have.
+
 ### `attn_split.rows_x`
 
 - **Type / default:** `bool`, default `false`; enabled on integrated AMD RDNA2

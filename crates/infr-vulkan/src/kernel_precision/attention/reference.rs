@@ -251,6 +251,32 @@ pub(super) fn attention_reference_rows(
     scale: f64,
     rows: &[usize],
 ) -> Result<RowRef, String> {
+    reference_rows(case, inp, prec, order, scale, rows, None)
+}
+
+/// [`attention_reference`] with an attention sink a head: head `h` also attends a key of score
+/// `sinks[h]` whose value is zero, which is what the sink adds to its softmax.
+pub(super) fn attention_reference_sinks(
+    case: &AttnCase,
+    inp: &AttnInputs,
+    prec: &Precision,
+    order: &AttnOrder,
+    scale: f64,
+    sinks: &[f32],
+) -> Result<RowRef, String> {
+    let rows: Vec<usize> = (0..case.rows).collect();
+    reference_rows(case, inp, prec, order, scale, &rows, Some(sinks))
+}
+
+fn reference_rows(
+    case: &AttnCase,
+    inp: &AttnInputs,
+    prec: &Precision,
+    order: &AttnOrder,
+    scale: f64,
+    rows: &[usize],
+    sinks: Option<&[f32]>,
+) -> Result<RowRef, String> {
     let r = roundings(prec)?;
     let (q, k, v) = (
         rounded(r.q, &inp.q),
@@ -266,9 +292,20 @@ pub(super) fn attention_reference_rows(
             let kvh = h / (case.nh / case.nkv);
             let at_k = |j: usize| (j * case.nkv + kvh) * hd_k;
             let at_v = |j: usize| (j * case.nkv + kvh) * hd_v;
-            let keys: Vec<&[f64]> = (0..n).map(|j| &k[at_k(j)..at_k(j) + hd_k]).collect();
-            let vals: Vec<&[f64]> = (0..n).map(|j| &v[at_v(j)..at_v(j) + hd_v]).collect();
+            let mut keys: Vec<&[f64]> = (0..n).map(|j| &k[at_k(j)..at_k(j) + hd_k]).collect();
+            let mut vals: Vec<&[f64]> = (0..n).map(|j| &v[at_v(j)..at_v(j) + hd_v]).collect();
             let qh = &q[(row * case.nh + h) * hd_k..][..hd_k];
+            // The key along Q whose scaled score is the sink.
+            let sink = sinks.map(|sinks| {
+                let along = f64::from(sinks[h]) / (scale * qh.iter().map(|x| x * x).sum::<f64>());
+                let key: Vec<f64> = qh.iter().map(|x| x * along).collect();
+                (key, vec![0.0; hd_v])
+            });
+            if let Some((key, val)) = &sink {
+                keys.push(key);
+                vals.push(val);
+            }
+            let n = keys.len();
             let spec = row_spec(order, &r, scale, hd_k, n);
             out.extend(reference_row(&spec, qh, &keys, &vals, &vec![0.0; n]));
         }

@@ -14,11 +14,12 @@ or is a mass migration out of proportion to the defect:
   from the session: the adapter cannot see that point. It only matters on a
   device with a ladder value and no figure yet (Intel Xe1, MX550), until one
   sweep succeeds and is on disk.
-- **`attn_combine.comp` recomputes `mm` / `l` over all `nch` in every lane
-  (perf).** Deferred because it is dispatched without a pinned subgroup size (a
-  subgroup reduce would be wrong on a 16-lane device without
-  `requiredSubgroupSize = 32`) and the `l` reduce is only within-tolerance
-  rather than byte-identical.
+- **`attn_combine.comp` recomputes `l` over all `nch` in every lane, and the
+  plain builds `mm` too (perf).** The packed builds (`attn_split.combine_fast`)
+  take `mm` with a `subgroupMax` over a workgroup that is one subgroup of the
+  device's native width. The plain unquantized ones are dispatched without a
+  pinned subgroup size, where a subgroup reduce would be wrong on a 16-lane
+  device. A reduced `l` is only within tolerance, not byte-identical.
 - **Nothing dispatches `qk_norm_rope_interleaved*` outside tests** (checked
   2026-12-27): the adapter reads an interleaved source through `qk_norm_rope`'s
   strides. Remove the shader, its builds, its `Recorder` methods and their

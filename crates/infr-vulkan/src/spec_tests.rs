@@ -111,10 +111,11 @@ pub mod tests {
             let is_expected = if src == "native_gemv_rm_v2.comp" {
                 args.iter()
                     .any(|&a| a == "-DVARIANT_SG" || a == "-DVARIANT_REG")
+            } else if src == "attn_combine.comp" {
+                args.contains(&"-DQ8") || args.contains(&"-DCOMBINE_FAST")
             } else if matches!(
                 src,
-                "attn_combine.comp"
-                    | "conv1d_silu.comp"
+                "conv1d_silu.comp"
                     | "conv1d_silu_par.comp"
                     | "deltanet.comp"
                     | "deltanet_chunked.comp"

@@ -273,6 +273,8 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
                 && c.gqa == gqa
         };
         if !dyn_args.iter().any(key) {
+            let p_stride =
+                crate::attn_chunk::replay_stride(be_.tuning().attn_combine_fast, chunk, n_chunks);
             let args = be_.alloc_uninit(16, BufferUsage::Activations)?;
             rec.attn_live_prologue(params, args.as_ref(), nh / gqa, chunk, window);
             dyn_args.push(DynAttnCtx {
@@ -283,9 +285,9 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
                 window,
                 gqa,
                 args,
-                pm: be_.alloc_uninit(nh * n_chunks * 4, BufferUsage::Activations)?,
-                pl: be_.alloc_uninit(nh * n_chunks * 4, BufferUsage::Activations)?,
-                pacc: be_.alloc_uninit(nh * n_chunks * hd * 4, BufferUsage::Activations)?,
+                pm: be_.alloc_uninit(nh * p_stride * 4, BufferUsage::Activations)?,
+                pl: be_.alloc_uninit(nh * p_stride * 4, BufferUsage::Activations)?,
+                pacc: be_.alloc_uninit(nh * p_stride * hd * 4, BufferUsage::Activations)?,
             });
         }
         let ctx = dyn_args

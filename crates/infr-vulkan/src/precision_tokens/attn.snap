@@ -1,6 +1,7 @@
 attention
 attn_combine
 attn_combine_live
+attn_combine_live_fast
 attn_combine_live_sinks
 attn_combine_sinks
 attn_flash_combine
@@ -9,6 +10,7 @@ attn_live
 attn_pv_reduce
 mla_q_rope_norope
 
+attn_combine_live_fast_q8
 attn_combine_live_q8
 attn_combine_live_q8_sinks
 attn_combine_q8

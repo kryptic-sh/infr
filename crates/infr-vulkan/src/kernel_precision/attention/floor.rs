@@ -142,14 +142,20 @@ struct Partial {
 }
 
 /// One row of a kernel of shape `order`, in f32: the scores `s` (scaled) of the attended keys,
-/// their values `vals`, P rounded to `p`, on a device whose coopmat unit is `unit`.
+/// their values `vals`, P rounded to `p`, on a device whose coopmat unit is `unit`. A `sink` joins
+/// the softmax where the chunks are combined, after them, as the decode combine adds it.
 fn floor_row(
     order: &AttnOrder,
     unit: CoopmatUnit,
     p_round: Round,
     s: &[f32],
     vals: &[&[f32]],
+    sink: Option<f32>,
 ) -> Vec<f32> {
+    assert!(
+        sink.is_none() || order.combine == Combine::Chunks,
+        "only the decode combine's sink is modelled"
+    );
     let n = s.len();
     let width = vals[0].len();
     let seg = order.split.unwrap_or(n).max(1);
@@ -232,12 +238,15 @@ fn floor_row(
             }
         }
         Combine::Chunks | Combine::Flash => {
-            let big_m = partials.iter().fold(f32::NEG_INFINITY, |a, p| a.max(p.m));
+            let big_m = partials
+                .iter()
+                .fold(sink.unwrap_or(f32::NEG_INFINITY), |a, p| a.max(p.m));
             let w: Vec<f32> = partials.iter().map(|p| (p.m - big_m).exp()).collect();
             let l = partials
                 .iter()
                 .zip(&w)
                 .fold(0.0f32, |a, (p, &w)| a + p.l * w);
+            let l = sink.map_or(l, |x| l + (x - big_m).exp());
             (0..width)
                 .map(|d| {
                     let acc = partials
@@ -285,6 +294,32 @@ pub(super) fn attention_floor_rows(
     scale: f32,
     rows: &[usize],
 ) -> Vec<f32> {
+    floor_rows(case, inp, r, (order, unit), scale, rows, None)
+}
+
+/// [`attention_floor`] of a decode case with an attention sink a head.
+pub(super) fn attention_floor_sinks(
+    case: &AttnCase,
+    inp: &AttnInputs,
+    r: &Roundings,
+    order: &AttnOrder,
+    scale: f32,
+    sinks: &[f32],
+) -> Vec<f32> {
+    let shape = (order, CoopmatUnit::Unmodelled);
+    let rows: Vec<usize> = (0..case.rows).collect();
+    floor_rows(case, inp, r, shape, scale, &rows, Some(sinks))
+}
+
+fn floor_rows(
+    case: &AttnCase,
+    inp: &AttnInputs,
+    r: &Roundings,
+    (order, unit): (&AttnOrder, CoopmatUnit),
+    scale: f32,
+    rows: &[usize],
+    sinks: Option<&[f32]>,
+) -> Vec<f32> {
     let hd_k = case.hd_k();
     let hd_v = case.hd;
     let q: Vec<f32> = inp.q.iter().map(|&x| emulate::round(r.q, x)).collect();
@@ -302,7 +337,8 @@ pub(super) fn attention_floor_rows(
                 .map(|j| qk_f32(order.qk, unit, qh, &k[at_k(j)..at_k(j) + hd_k]) * scale)
                 .collect();
             let vals: Vec<&[f32]> = (0..n).map(|j| &v[at_v(j)..at_v(j) + hd_v]).collect();
-            out.extend(floor_row(order, unit, r.p, &s, &vals));
+            let sink = sinks.map(|sinks| sinks[h]);
+            out.extend(floor_row(order, unit, r.p, &s, &vals, sink));
         }
     }
     out
@@ -354,7 +390,7 @@ pub(super) fn mla_floor(
             let vals: Vec<&[f32]> = (0..n)
                 .map(|j| &inp.cache[j * key_len..][..MLA_LORA])
                 .collect();
-            let lat = floor_row(order, CoopmatUnit::Unmodelled, Round::None, &s, &vals);
+            let lat = floor_row(order, CoopmatUnit::Unmodelled, Round::None, &s, &vals, None);
             for d in 0..MLA_VHD {
                 out.push((0..MLA_LORA).fold(0.0f32, |a, i| {
                     a + lat[i] * inp.wv[h * MLA_LORA * MLA_VHD + i + d * MLA_LORA]

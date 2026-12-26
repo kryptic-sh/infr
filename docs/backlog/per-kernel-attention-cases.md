@@ -22,16 +22,17 @@ case:
   build is refused: its scores are f32 and its probabilities f16, and its Q is
   scaled first (`ATTN_THREE_PASS`); `roundings` refuses the scaled Q, so the
   reference needs a pre-scaled Q first.
-- Other builds: the decode replay of `attn_partial` (`attn_partial_dyn`,
-  `_dynac`; its `attn_live` and `attn_combine_live` run in the `attn_decode`
-  replay cases), the other BDA builds, Q8, the other rows-batched (`_bda`,
-  `_g2`, `_g4`, un-chunked), head-dim-general, sinks, bias and
+- Other builds: the decode replay of `attn_partial` (`attn_partial_dyn` and the
+  `_dynac` builds; of those only `attn_partial_dynac` itself runs, behind
+  `attn_live` and ahead of the replayed combines in `attention/combine.rs`,
+  which judges the combine's output and not the partials), the other BDA builds,
+  Q8, the other rows-batched (`_bda`, `_g2`, `_g4`, un-chunked),
+  head-dim-general, sinks (but the replayed combines), bias and
   compressed-segment builds, the dsplit and ktile probes, the other `attn_nc_fa`
   builds, and the other flash builds (head-dim-128 bm16 tiles, the other bm32
   tiles, GQA fold, fused, register-O, subgroup-row, cm2, staged and BDA). The
   replay path keeps its own host mirror, `tests/attn_split_host.rs` (with its
-  `host_attention`), which also covers the combine's batch-of-8 edges no case
-  reaches.
+  `host_attention`).
 - The `_bm32` flash builds get an emulation case only where the 64-row tile does
   not fit. On 64 KiB devices they have none, although the row
   `radv-rdna4-flash-bm32` forces that tile on RDNA4 under RADV (where

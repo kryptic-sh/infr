@@ -534,12 +534,17 @@ impl<'a> Recorder<'a> {
                 self.capped_warps(p1_sg, crate::kernels::ATTN_DECODE_WG),
             ),
         );
+        // The grid the prologue can write is held to the device's limit here, at the most live
+        // chunks a `kv_len` within the recorded capacity (`n_chunks * chunk`) gives it.
+        let combine_fast = self.be.tuning().attn_combine_fast;
+        let bound = crate::attn_chunk::live_chunk_bound(chunk, n_chunks);
+        let p_stride = crate::attn_chunk::replay_stride(combine_fast, chunk, n_chunks);
         let mut p1 = [0u8; 60];
         p1[4..8].copy_from_slice(&(nh as u32).to_ne_bytes());
         p1[8..12].copy_from_slice(&(nkv as u32).to_ne_bytes());
         p1[12..16].copy_from_slice(&(hd as u32).to_ne_bytes());
         p1[16..20].copy_from_slice(&(chunk as u32).to_ne_bytes());
-        p1[20..24].copy_from_slice(&(n_chunks as u32).to_ne_bytes());
+        p1[20..24].copy_from_slice(&(p_stride as u32).to_ne_bytes());
         p1[24..28].copy_from_slice(&(window as u32).to_ne_bytes());
         p1[28..32].copy_from_slice(&scale.to_ne_bytes());
         p1[32..36].copy_from_slice(&(cap as u32).to_ne_bytes());
@@ -549,10 +554,8 @@ impl<'a> Recorder<'a> {
             p1[52..56].copy_from_slice(&(v_addr as u32).to_ne_bytes());
             p1[56..60].copy_from_slice(&((v_addr >> 32) as u32).to_ne_bytes());
         }
-        // The grid the prologue can write is held to the device's limit here, at the most live
-        // chunks a `kv_len` within the recorded capacity (`n_chunks * chunk`) gives it.
         let per_chunk = nh / fast.map_or(1, |(_, _, gqa)| gqa);
-        let most = (per_chunk * crate::attn_chunk::live_chunk_bound(chunk, n_chunks)) as u32;
+        let most = (per_chunk * bound) as u32;
         if let Err(why) = self.be.kernel_limits().check_grid(p1name, [most, 1, 1]) {
             self.fail(infr_core::error::backend(why));
             return;
@@ -578,11 +581,19 @@ impl<'a> Recorder<'a> {
         unsafe { self.dispatch_indirect(k1, &bound, 3, &p1[..plen], indirect, at) };
 
         // pass 2: combine over the live chunks
-        let ntile = attn_combine_ntile(hd, q8_out.is_some());
+        // The packed builds have no sink term, so a layer with sinks keeps its own build and tile
+        // count. Its partials are still laid out by `p_stride`: layers share them whatever their
+        // sinks.
+        let packed = combine_fast && sinks.is_none();
+        let ntile = if packed {
+            attn_combine_fast_ntile(hd, q8_out.is_some(), self.native_sg())
+        } else {
+            attn_combine_ntile(hd, q8_out.is_some())
+        };
         // attn_combine.comp splits hd as `hdt = hd/ntile`; a non-divisor ntile drops the top
         // hd-ntile*hdt dims (left uninitialized). ntile is 4 only when hd%4==0 (or 4/2/1 with
-        // hdt%32==0 for `-DQ8`), else 1, so hd%ntile==0 always holds — this pins that invariant
-        // at the call site (never fires for shipped hd).
+        // hdt%32==0 for `-DQ8`, or hd/32 when packed), else 1, so hd%ntile==0 always
+        // holds — this pins that invariant at the call site (never fires for shipped hd).
         debug_assert!(
             hd.is_multiple_of(ntile as usize),
             "attn_combine: hd ({hd}) must be a multiple of ntile ({ntile}); hdt=hd/ntile would drop dims"
@@ -590,7 +601,7 @@ impl<'a> Recorder<'a> {
         let mut p2 = [0u8; 20];
         p2[0..4].copy_from_slice(&(nh as u32).to_ne_bytes());
         p2[4..8].copy_from_slice(&(hd as u32).to_ne_bytes());
-        p2[8..12].copy_from_slice(&(n_chunks as u32).to_ne_bytes());
+        p2[8..12].copy_from_slice(&(p_stride as u32).to_ne_bytes());
         p2[12..16].copy_from_slice(&ntile.to_ne_bytes());
         p2[16..20].copy_from_slice(&(nh as u32).to_ne_bytes());
         let p2_len = if sinks.is_some() { 20 } else { 16 };
@@ -602,6 +613,7 @@ impl<'a> Recorder<'a> {
                 nh,
                 hd,
                 ntile,
+                packed,
                 &p2[..p2_len],
             );
         } else if let Some(sk) = sinks {
@@ -627,12 +639,22 @@ impl<'a> Recorder<'a> {
                 nh as u32 * ntile,
             );
         } else {
-            let k2 = self.be.kernel(
-                "attn_combine_live",
-                crate::kernels::attn_combine_live_spv(),
-                5,
-                16,
-            );
+            let k2 = if packed {
+                self.be.kernel_params(
+                    "attn_combine_live_fast",
+                    crate::kernels::attn_combine_live_fast_spv(),
+                    5,
+                    16,
+                    crate::spec::KernelParams::single(self.native_sg(), 1),
+                )
+            } else {
+                self.be.kernel(
+                    "attn_combine_live",
+                    crate::kernels::attn_combine_live_spv(),
+                    5,
+                    16,
+                )
+            };
             self.neutral();
             self.dispatch(
                 k2,
@@ -651,7 +673,8 @@ impl<'a> Recorder<'a> {
     }
 
     /// Fused `-DQ8` pass 2 of [`Self::attn_kv_split_dynac_impl`]: merges live chunks into `o` and
-    /// quantizes `o` into `(qa, dact, sact)` in one wave32 dispatch.
+    /// quantizes `o` into `(qa, dact, sact)` in one dispatch. `packed`: with
+    /// `attn_combine_live_fast_q8`, whose tile count `ntile` then is; never with `sinks`.
     #[expect(
         clippy::too_many_arguments,
         reason = "partials, args, optional sinks, fused Q8 outputs, shape, and push bytes"
@@ -664,6 +687,7 @@ impl<'a> Recorder<'a> {
         nh: usize,
         hd: usize,
         ntile: u32,
+        packed: bool,
         p2: &[u8],
     ) {
         assert!(
@@ -697,9 +721,20 @@ impl<'a> Recorder<'a> {
                 nh as u32 * ntile,
             );
         } else {
+            let (name, spv) = if packed {
+                (
+                    "attn_combine_live_fast_q8",
+                    crate::kernels::attn_combine_live_fast_q8_spv(),
+                )
+            } else {
+                (
+                    "attn_combine_live_q8",
+                    crate::kernels::attn_combine_live_q8_spv(),
+                )
+            };
             let k2 = self.be.kernel_params(
-                "attn_combine_live_q8",
-                crate::kernels::attn_combine_live_q8_spv(),
+                name,
+                spv,
                 8,
                 16,
                 crate::spec::KernelParams::single(self.native_sg(), 1),

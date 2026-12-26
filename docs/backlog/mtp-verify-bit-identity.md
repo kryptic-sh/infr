@@ -15,11 +15,6 @@ does. Keeping a batch below `SPLIT_K_END_ROWS` rows off flash, nc_fa and the
 rows-batched tier (`flash_prefill_admits`, `nc_fa_admits`, `batched_attn_ok`) is
 done, see `docs/models/mtp.md`, "How infr runs it". What is left:
 
-- **Left as it was, by design:** a verify batch of `SPLIT_K_END_ROWS` rows or
-  more (the MTP prime, one un-chunked verify over the whole prompt) still takes
-  flash or non-FA, and differs from decode there. The decode floor serves only
-  the rows `split_ok` takes, and non-FA's score scratch grows with the square of
-  the prompt.
 - **Gap, no end-to-end test:** `mtp_spec_matches_target_only_greedy`
   (`crates/infr-llama/tests/cpu_backend/mtp.rs`) never reaches 8192 keys, so it
   exercises none of those guards, and it already fails at shallow depth on int8

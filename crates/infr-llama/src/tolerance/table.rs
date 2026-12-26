@@ -460,11 +460,12 @@ pub const TABLE: &[Entry] = &[
         t(1.2e-4, 7.5e-6, 0.99996, 3.1e-3, 1.00, 1),
         t(1.2e-4, 7.5e-6, 0.99996, 3.1e-3, 1.00, 1),
     ),
-    // The same model's `PTQ1_0` file, Float alone for the same reason (no int8 tier takes
-    // `PTQ1_0`). Its weights are the `PQ2_0` file's: every quantized tensor of the two files
-    // decodes (the fork's `to_float`) to the same f32 bits and every f32 tensor is byte-identical
-    // (checked 2026-12-06), the checkpoint being ternary at group 128, which both formats hold
-    // exactly. The float kernels accumulate the decoded values alike, so `measure_gpu_tolerance` on
+    // The same model's `PTQ1_0` file, Float alone: no int8 tier took `PTQ1_0` when the row was set,
+    // and no Int8 row is measured since one does. Its weights are the `PQ2_0` file's: every
+    // quantized tensor of the two files decodes (the fork's `to_float`) to the same f32 bits and
+    // every f32 tensor is byte-identical (checked 2026-12-06), the checkpoint being ternary at
+    // group 128, which both formats hold exactly. The float kernels accumulate the decoded values
+    // alike, so `measure_gpu_tolerance` on
     // 2026-12-06 (same setup as the row above) gave the RX 7900 XTX the `PQ2_0` file's worst values
     // to the last digit, and the row is that one.
     row(
@@ -473,8 +474,8 @@ pub const TABLE: &[Entry] = &[
         t(1.6e-5, 1.6e-6, 0.99998, 9.6e-4, 0.25, 1),
         t(1.6e-5, 1.6e-6, 0.99998, 9.6e-4, 0.25, 1),
     ),
-    // Prism ML's 1-bit Bonsai-1.7B (`qwen3`, `Q1_0`), Float alone: no Vulkan int8 tier takes
-    // `Q1_0`, so its `gpu` runs measure what its `gpu-float` runs do. The file declares YaRN rope
+    // Prism ML's 1-bit Bonsai-1.7B (`qwen3`, `Q1_0`), Float alone: no Vulkan int8 tier took `Q1_0`
+    // when the row was set, and no Int8 row is measured since one does. The file declares YaRN rope
     // scaling, which infr applies (`Config::yarn_rope_divisors`, `Config::yarn_score_gain`). The
     // bounds below were measured BEFORE it was, with YaRN unapplied on both sides, infr's GPU
     // against infr's CPU, and a re-measure with it applied left them standing

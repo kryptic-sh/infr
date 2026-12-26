@@ -5092,43 +5092,45 @@ binding on a card once that card is switched to the emulated gate
 ([`mx550-bonsai2-decode-bound`](../backlog/mx550-bonsai2-decode-bound.md)).
 
 **Ternary-Bonsai-2-2B's `PTQ1_0` row was set 2026-12-06** (`models/bonsai.md`
-S4), Float alone because no Vulkan int8 tier takes `PTQ1_0` yet, from the same
-runs on the same devices. The checkpoint is ternary at group 128, so the
-`PTQ1_0` file holds the `PQ2_0` file's weights: compared on 2026-12-06, every
-quantized tensor of the two files decodes (the fork's `to_float`) to the same
-f32 bits and every f32 tensor is byte-identical. And the float kernels
-accumulate the decoded values alike: the RX 7900 XTX gave the `PQ2_0` Float
-row's worst values to the last digit (KL 7.731e-6, `gpu`, prompt 2, prefill) and
-the integrated GPU at most 2.6e-7 again, so the Float row matches `PQ2_0`'s.
+S4), Float alone (no Vulkan int8 tier took `PTQ1_0` then; one has since
+`beb3626cb`, and no `Int8` row is measured), from the same runs on the same
+devices. The checkpoint is ternary at group 128, so the `PTQ1_0` file holds the
+`PQ2_0` file's weights: compared on 2026-12-06, every quantized tensor of the
+two files decodes (the fork's `to_float`) to the same f32 bits and every f32
+tensor is byte-identical. And the float kernels accumulate the decoded values
+alike: the RX 7900 XTX gave the `PQ2_0` Float row's worst values to the last
+digit (KL 7.731e-6, `gpu`, prompt 2, prefill) and the integrated GPU at most
+2.6e-7 again, so the Float row matches `PQ2_0`'s.
 `gpu_seam_tolerance_bonsai2_ptq1_0` passes on both GPUs, its greedy check
 included (89 of 89 on the RX 7900 XTX after S2b's fix). No planted bug was run
 against this row.
 
 **Bonsai-1.7B's `Q1_0` row was set 2026-12-06** (`models/bonsai.md` S5), Float
-alone, as no Vulkan int8 tier takes `Q1_0`, from the same kind of runs on the
-same devices. The model is `qwen3` with YaRN rope scaling in its file, which
-infr did not apply when the row was measured: the CPU reference and the GPU runs
-both left it out, so the row holds the GPU to infr's CPU and says nothing about
-the distance to llama.cpp. infr applies it now, on the CPU reference and the GPU
-alike, and the row stands unchanged with it. Re-measured 2026-12-07
-(`measure_gpu_tolerance` with YaRN applied, release build of `7aa9925e`,
-reference cache refreshed for the model, RADV Mesa 26.3.1), the first run moved
-the worst GPU-against-reference values over the Float configurations up about
-fourfold on both GPUs. RX 7900 XTX: KL 1.5855e-5, mean 1.295e-6, cosine
-0.999992, logit deviation 1.0100e-3 (`gpu`, prompt 2, prefill), against the
-unapplied row's source figures KL 3.543e-6 and deviation 4.54e-4 and its bounds
-KL 7.1e-6 and deviation 6.9e-4, so `gpu_seam_tolerance_bonsai_q1_0` failed
-there. Raphael iGPU: KL 1.2164e-6, mean 1.50e-7, logit deviation 2.279e-4
-(`gpu`, prompt 2, decode), from 3.2e-7 unapplied, inside the row. No top-1 miss
-and no rank above 0 on either device; the first rows measure at most KL 5.18e-7
-(XTX). After the flash prefill took YaRN's score scale (same command, reference
-cache `on`), the XTX's worst is KL 4.1278e-6, mean 3.6657e-7, cosine 0.999995,
-logit deviation 4.1921e-4 (`gpu-ub32`, prompt 2, prefill; `gpu`'s own worst is
-KL 3.5577e-6, deviation 3.5029e-4), no top-1 miss, no rank above 0. That removes
-most of the XTX's rise, consistent with the non-flash route being its main cause
-there; a residual above the unapplied figure (3.543e-6) remains. The iGPU never
-takes flash, so this change cannot move it: its fourfold rise is unexplained.
-Both gates pass: `gpu_seam_tolerance_bonsai_q1_0` on `Vulkan0` and on `Vulkan1`
+alone (no Vulkan int8 tier took `Q1_0` then; one has since `80cec1c59`, and no
+`Int8` row is measured), from the same kind of runs on the same devices. The
+model is `qwen3` with YaRN rope scaling in its file, which infr did not apply
+when the row was measured: the CPU reference and the GPU runs both left it out,
+so the row holds the GPU to infr's CPU and says nothing about the distance to
+llama.cpp. infr applies it now, on the CPU reference and the GPU alike, and the
+row stands unchanged with it. Re-measured 2026-12-07 (`measure_gpu_tolerance`
+with YaRN applied, release build of `7aa9925e`, reference cache refreshed for
+the model, RADV Mesa 26.3.1), the first run moved the worst
+GPU-against-reference values over the Float configurations up about fourfold on
+both GPUs. RX 7900 XTX: KL 1.5855e-5, mean 1.295e-6, cosine 0.999992, logit
+deviation 1.0100e-3 (`gpu`, prompt 2, prefill), against the unapplied row's
+source figures KL 3.543e-6 and deviation 4.54e-4 and its bounds KL 7.1e-6 and
+deviation 6.9e-4, so `gpu_seam_tolerance_bonsai_q1_0` failed there. Raphael
+iGPU: KL 1.2164e-6, mean 1.50e-7, logit deviation 2.279e-4 (`gpu`, prompt 2,
+decode), from 3.2e-7 unapplied, inside the row. No top-1 miss and no rank above
+0 on either device; the first rows measure at most KL 5.18e-7 (XTX). After the
+flash prefill took YaRN's score scale (same command, reference cache `on`), the
+XTX's worst is KL 4.1278e-6, mean 3.6657e-7, cosine 0.999995, logit deviation
+4.1921e-4 (`gpu-ub32`, prompt 2, prefill; `gpu`'s own worst is KL 3.5577e-6,
+deviation 3.5029e-4), no top-1 miss, no rank above 0. That removes most of the
+XTX's rise, consistent with the non-flash route being its main cause there; a
+residual above the unapplied figure (3.543e-6) remains. The iGPU never takes
+flash, so this change cannot move it: its fourfold rise is unexplained. Both
+gates pass: `gpu_seam_tolerance_bonsai_q1_0` on `Vulkan0` and on `Vulkan1`
 (greedy check included), the row unchanged. Prism's qwen3 Bonsai-1.7B (`Q1_0`)
 and Ternary-Bonsai-1.7B / 8B (`Q2_0_g64`), YaRN factor 4, load with YaRN
 applied; no cached file was refused by the new rope checks.

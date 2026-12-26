@@ -5,12 +5,9 @@
 Owner request.
 
 The owner put this ahead of Bonsai and right after plan 23 (2026-12-06). The
-loader refuses, and the archs apply, the rope formats real models declare; the
-survey and the refusal rules are in `docs/config.md` ("Rope scaling a model file
-declares"), the checks against llama.cpp in `docs/testing/gpu-tolerance.md`
-("Against llama.cpp: rope scaling a file declares"). Owner's rule (2026-12-06):
-refuse flat out any rope format infr does not apply, and support every format
-real models of the listed architectures use.
+owner's rule and the refusals are in `docs/config.md` ("Rope scaling a model
+file declares"), the checks against llama.cpp in `docs/testing/gpu-tolerance.md`
+("Against llama.cpp: rope scaling a file declares").
 
 **Open: DeepSeek and the keys llama.cpp now reads for every arch.**
 `llama_model_base::load_hparams` at `89a6a470` (upstream #33032) reads
@@ -22,10 +19,10 @@ behaviour. infr's DeepSeek path still ignores them (corners 32 / 1, full ramp,
 `Config`'s `rope_yarn_beta_fast` / `_slow`), so it differs from the current
 reference only for a file declaring them. Such files exist: llama.cpp's
 converter writes the betas into Mistral-converted `deepseek2` files
-(`set_mistral_config` and `TextModel.set_gguf_parameters`). Following the new
-reference means `Config::from_gguf` reading them for deepseek2 / deepseek32
-through `Yarn::declared`'s helpers and that test changing; not done, because it
-flips a recorded decision, which only the owner may do.
+(`set_mistral_config` and `TextModel.set_gguf_parameters`). **Follow the
+reference** (orchestrator, 2026-12-24): `Config::from_gguf` reads them for
+deepseek2 / deepseek32 through `Yarn::declared`'s helpers, and that test
+changes. Not built.
 
 **Owed:**
 

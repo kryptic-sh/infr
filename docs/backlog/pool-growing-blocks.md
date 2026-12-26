@@ -2,34 +2,18 @@
 
 2026-12-07.
 
-The pool (`heapr` over `heapr_vulkan`) sizes each memory type's next shared
-block from `MIN_DEVICE_BLOCK` / `MIN_HOST_BLOCK`, doubling up to
-`MAX_DEVICE_BLOCK` / `MAX_HOST_BLOCK` (`crates/infr-vulkan/src/pool.rs`), the
-schedule gpu-allocator 0.28 had; a block is capped at its heap. A refused
-block-opening request is now sized to the request itself;
-[`pool-fit-request-untracked`](pool-fit-request-untracked.md) lists what that
-leaves open.
-
-Measured with `INFR_PROF_VRAM=1 infr bench <gguf> --pg 4096,64 -r 1`, Qwen3-0.6B
-and gemma-3-1b-it Q4_K_M: open pool blocks went from 320 to 8 MiB on the MX550
-(`Vulkan1`, NVIDIA 620.85.02) and from 384 to 12 MiB on the Xe1 (`Vulkan0`,
-ANV), the sub-allocated bytes unchanged. Without a block kept between forwards a
-forward opened and destroyed 5 blocks on Qwen3.5-0.8B and 3 on gemma3-1b on the
-Xe1 (2 to 5% of prefill).
+The Vulkan pool's shared blocks start small and double
+([`internals/vulkan-memory.md`](../internals/vulkan-memory.md), "Shared blocks",
+with the Xe1 and MX550 figures).
+[`pool-fit-request-untracked`](pool-fit-request-untracked.md) lists what the
+refit after a refusal leaves open.
 
 Open:
 
-- **Behaviour that is new and not a bug:** the pool gives a request its own
-  block when it is larger than the type's current block size, so while few
-  blocks are open a pooled buffer below `DEDICATED_MIN` but above the current
-  block gets its own `VkDeviceMemory`, freed when it drops. The guard charges it
-  as `Commit::Own` (a personal block).
-- **Not measured:** the RX 7900 XTX and Raphael (where the old blocks were a far
-  smaller share of the heap) and any Windows driver; and whether a workload that
-  allocates many such mid-size pooled buffers at once comes near
-  `maxMemoryAllocationCount` or pays for the extra allocations in time.
-- **Not covered by any test of the pool:** a buffer with an allocation of its
-  own (a dedicated one, or a pooled request larger than the block its type would
-  open) and every non-`Activations` usage under the block-retention and trim
-  tests. The pool's unit tests allocate with no activation tally, and the block
-  retention and trim cases are in `gpu_tests`.
+- **Not measured:** block counts on the RX 7900 XTX and Raphael (where the old
+  blocks were a far smaller share of the heap) and any Windows driver; and
+  whether a workload that allocates many pooled buffers larger than the current
+  block at once comes near `maxMemoryAllocationCount` or pays for the extra
+  allocations in time.
+- **Test gap** (`pool/gpu_tests.rs`, read 2026-12-26): no block-retention or
+  trim test keeps a host-visible block.

@@ -10,5 +10,5 @@ already does that for `deepseek32`, so this looks like a small slice. Read in
 the code; no such file was run, and the loader rules for GLM 4.7 Lite have only
 synthetic tests.
 
-Whether to read a `deepseek2` file's YaRN betas is open in
+Reading a `deepseek2` file's YaRN betas is owed in
 [`rope-scaling-left`](rope-scaling-left.md).

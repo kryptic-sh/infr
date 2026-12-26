@@ -13,9 +13,10 @@ an `out` result, not a value-returning call), confirms via `spirv-dis` that it
 lowers to `OpCooperativeMatrixPerElementOpNV` with no shared memory and no
 `OpControlBarrier`, and it benches two epilogue strategies (single-tile and a
 full 512×2048×2048 int8 GEMM) to answer whether per-element access removes the
-int8 "rescale tax". **It has never been run** — RADV does not expose the
-extension and there is no NVIDIA part here. So the question it was built to
-answer is still open.
+int8 "rescale tax". It has been run on RDNA4 RADV behind the driconf flag
+`radv_cooperative_matrix2_nv=true`, where per-element access did not help
+([`perf/playbook.md`](../perf/playbook.md)). **It has not been run on NVIDIA**,
+and there is no NVIDIA part here, so the question is open there.
 
 The direct motivation was the int8-coopmat fragment-layout question (closed by
 `95fa3ce`, which verifies the empirically derived mapping with an init-time

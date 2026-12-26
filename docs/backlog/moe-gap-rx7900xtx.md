@@ -4,20 +4,16 @@
 
 **Tag:** vulkan · perf · **Blocked on:** nothing; each item is its own slice
 
-The RADV column of this gap is as recorded in
-`docs/perf/devices/rx7900xtx-radv.md` at `7df8e808b` (run 9, `5721c1df`). On
-`Qwen3-30B-A3B Q4_K_M` it is behind llama.cpp at `tg128@d0` (0.873), `tg64@d4k`
-(0.863), `pp2@d0` (0.762), `pp4@d0` (0.859) and `pp8@d0` (0.936), at parity on
-`pp512@d0` (1.005) and `pp4k@d32k` (1.005), and ahead on `pp16@d0` (1.095) and
-the other context loads (1.041–1.146). At 16k and 32k, both
-`Qwen3-30B-A3B Q4_K_M` and `Qwen3-8B Q4_K_M` beat `llama.cpp` at `7df8e808b` on
-`pp4`/`pp8`/`pp16` at 1.041–1.963x, leaving `pp2` (MoE 0.772/0.657, 8B
-0.950/0.786), `tg256@d16k`/`@d32k` (MoE 0.706/0.648, 8B 1.007/0.828) and
-`pg2048,256@d16k`/`@d32k` (MoE 0.865/0.776, 8B 1.057/0.812) as the open gaps at
-depth. The paragraphs below are the AMD Windows driver's, and the experts' int8
-prefill tier the Windows driver runs is off under RADV (the dense GEMM lost
-there: `docs/kernel-tuning.md`, the `gemm_i8cm_kq` RADV paragraph), which is the
-first difference to explain in the prefill row.
+The RADV column of this gap is in
+[`perf/devices/rx7900xtx-radv.md`](../perf/devices/rx7900xtx-radv.md), run 13
+(2026-12-26, `25f3a9b5`). On `Qwen3-30B-A3B Q4_K_M` it is behind llama.cpp at
+`pp512@d0`, `tg128@d0`, `pp2@d0` to `pp8@d0` and `tg64@d4k` (0.787 to 0.990),
+and at depth at `pp2`, `tg256` and `pg2048,256`, 16k and 32k (0.649 to 0.858);
+the other context loads and short turns are ahead. The paragraphs below are the
+AMD Windows driver's, and the experts' int8 prefill tier the Windows driver runs
+is off under RADV (the dense GEMM lost there: `docs/kernel-tuning.md`, the
+`gemm_i8cm_kq` RADV paragraph), which is the first difference to explain in the
+prefill row.
 
 Measured on the RX 7900 XTX with the AMD Windows driver (not RADV), pp512 / tg,
 `INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1` against llama.cpp `5676dfbe0`'s

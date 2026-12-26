@@ -828,8 +828,9 @@ session that learns another sends it to the orchestrator, which adds it here.
   build replaces it.
 - Before a full gate, check the free disk space: a cold one needs tens of
   gigabytes.
-- `gatr job` registers a job; it does not wait for other jobs. On a small
-  machine, start one only when `gatr status` lists none running.
+- gatr limits jobs by number and CPU, not by disk. Several cold builds that link
+  at once can keep an SSD fully busy and slow every job: check
+  `/proc/pressure/io` (Linux) before starting another build.
 - A shader that builds here can fail in CI, whose `glslc` is older. Keep a
   global `const` in GLSL to plain literals: one set from `uintBitsToFloat(...)`
   built locally and failed there.
@@ -893,9 +894,9 @@ session that learns another sends it to the orchestrator, which adds it here.
   wrong more often than right.
 - A regression is diagnosed before it is reverted: keep the version that showed
   it until you know where the time went.
-- gatr starts every waiting job at once when a perf lock frees, so GPU profiles
-  queued as separate jobs overlap. Run them one after another in one script, or
-  under `gatr perf`.
+- When a perf lock frees, gatr starts waiting jobs side by side up to its
+  limits. A GPU profile needs `--gpu`, or it overlaps another one; one whose
+  figures matter runs under `gatr perf`.
 - `gatr perf` runs back to back let one waiting job in per gap, so another
   agent's checks can starve. Hold the later runs on a flag file until those are
   done.

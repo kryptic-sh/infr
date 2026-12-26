@@ -71,7 +71,7 @@ pub(super) fn reference(
 
 /// One ulp of `v` in the narrow store `s`. A store this harness has no float spacing for
 /// (int8 codes, fp8) is not a float case.
-pub(super) fn store_ulp(s: Store, v: f64) -> f64 {
+pub fn store_ulp(s: Store, v: f64) -> f64 {
     fn spacing(at: f64, up: f64, down: f64) -> f64 {
         if up.is_finite() { up - at } else { at - down }
     }

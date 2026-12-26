@@ -786,6 +786,27 @@ so a device that does not fails with the differing block printed.
   the tens of thousands. `rope_angle_matches_f64` holds the sine and cosine to
   f64, and `exact_div` bit for bit to the CPU's quotient (the driver's `/` is
   held to Vulkan's 2.5 ulp for comparison; RADV's was measured 1.77 ulp away).
+- **Known limit: the angle itself is f32.** The frequencies (`rope_freqs`'s
+  table) and the product `pos * freq` are binary32, so against exact angles the
+  error grows with the position. The CPU reference takes the same angles, so no
+  comparison with it can show this. The figures are the L2 distance of the f16
+  output from the exact-angle f64 result rounded to f16, over the norm of the
+  unrounded result, so they leave out the f16 store's own rounding, about 2e-4
+  relative. 64 rows from each start position, on the RX 9060 XT (RADV, Mesa
+  26.3.1), with the same figures on the Raphael iGPU:
+
+  | head / rope / theta |      0 |   2048 |   16384 |   32704 |
+  | ------------------- | -----: | -----: | ------: | ------: |
+  | 256 / 64 / 1e7      | 6.0e-6 | 1.7e-5 |  5.0e-5 |  7.9e-5 |
+  | 128 / 128 / 1e6     | 1.1e-5 | 4.4e-5 | 1.37e-4 | 2.28e-4 |
+  | 256 / 256 / 1e6     | 6.2e-6 | 4.1e-5 | 1.36e-4 | 2.33e-4 |
+
+  Measured the same way against the f64 result at the shared f32 angle, the
+  fused QK norm and rope's four f16 builds without frequency factors that write
+  a bound buffer stay between 2e-6 and 1e-5 at every position, and
+  `qk_norm_rope_builds_match_f64_at_the_shared_angle` holds each output of those
+  builds to that result.
+
 - **RoPE's divide is exact**, on evidence. The divide `ang / ff[p]` (YaRN and
   proportional rope) is `exact_div`. With the native `/` in `qk_norm_rope.comp`,
   Bonsai-1.7B Q1_0 `gpu-float-static` prompt 2 prefill missed the gate at

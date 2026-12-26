@@ -70,6 +70,10 @@
 | Qwen3-8B                     | Q4_K_M | pg8192,512@d32k | 230      | 337           | 0.68       | 1   |
 | Qwen3-30B-A3B (MoE, offload) | Q4_K_M | tg128@d0        | 50.4     | 66.67         | 0.756      | 3   |
 | Qwen3-30B-A3B (MoE, offload) | Q4_K_M | tg64@d4k        | 50.0     | 59.74         | 0.837      | 3   |
+| GLM-4.7-Flash (MoE)          | Q2_K   | pp512@d0        | 65.15    | 1,906.48      | 0.034      | 4   |
+| GLM-4.7-Flash (MoE)          | Q2_K   | pp2k@d0         | 91.49    | 1,898.87      | 0.048      | 4   |
+| GLM-4.7-Flash (MoE)          | Q2_K   | tg128@d0        | 52.59    | 116.44        | 0.45       | 4   |
+| GLM-4.7-Flash (MoE)          | Q2_K   | pp512@d16k      | 7.21     | 621.97        | 0.012      | 4   |
 
 ## Winning (infr/llama >= 1.0)
 
@@ -208,3 +212,19 @@ Where each run's reading is written down:
     t/s, spread 130.3%, best rep 971.6), so round 2 (925.0 to 948.0) is the
     figure to read. The ratio column is the quotient of the two printed means,
     computed here, not printed by a tool.
+- **Run 4 — 2026-12-27, GLM-4.7-Flash, after the slice that bounds latent
+  attention's submits.** The model's first cells here (`unsloth`, `Q2_K`, 11.3
+  GB, resident). Before that slice the default `pp512` reset the card.
+  - infr: `36863a1bf`, measured before that slice was rebased to land, so
+    without the slices that landed just before it;
+    `infr bench <gguf> --dev Vulkan0 <cell>`.
+  - llama.cpp: `db11654`, `llama-bench -ngl 99 -dev Vulkan0 <cell>`.
+  - Driver and device: Mesa RADV 26.3.1, kernel 7.3.7-arch1-1, `Vulkan0`.
+  - Depth 0: infr, llama.cpp, infr, llama.cpp in each cell, `-r 3`; the table
+    has the mean of each tool's two runs (infr 65.29 and 65.01, 91.45 and 91.52,
+    52.44 and 52.73). `pp512@d16k`: one run a tool, llama.cpp `-r 3`, infr
+    `-r 1` (831 s, most of it the untimed fill).
+  - Ubatch: each tool's default (infr 1024, llama-bench 512).
+  - Load: under `gatr perf`, 1-minute load 0.14 to 0.86 at the start of each
+    depth-0 run, 0.97 and 0.76 at the deep ones.
+  - Not run: `pp512@d32k`, whose untimed fill takes about an hour in infr.

@@ -22,6 +22,9 @@ pub(super) enum FfnW {
         router: TensorId,
         gate_exps: TensorId,
         up_exps: TensorId,
+        /// `gate_exps` and `up_exps` are one handle, the layer's `ffn_gate_up_exps` bank
+        /// ([`Config::is_fused_exps_layer`](crate::Config::is_fused_exps_layer)).
+        fused_gate_up: bool,
         down_exps: TensorId,
         /// Shared expert (qwen35moe / llama4): `Some` when `Config::shexp_ff > 0` — a dense SwiGLU
         /// branch run on the SAME input as the routed bank and summed with its output. qwen35moe

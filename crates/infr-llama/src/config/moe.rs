@@ -285,6 +285,22 @@ impl Config {
         self.diffusion_gemma || self.gemma4_moe
     }
 
+    /// Whether routed layer `il` carries its gate and up experts as one fused
+    /// `ffn_gate_up_exps` bank (see `Config::fused_exps_layers`). `false` for the dual-FFN archs,
+    /// whose fused bank is [`Config::dual_moe`]'s.
+    pub fn is_fused_exps_layer(&self, il: usize) -> bool {
+        self.fused_exps_layers.contains(&il)
+    }
+
+    /// Whether every expert gate/up GEMM is one of twice `n_ff_exp`: the dual-FFN archs, and a
+    /// model whose every routed layer ships the fused bank.
+    pub fn gate_up_experts_fused(&self) -> bool {
+        self.dual_moe()
+            || (0..self.n_layer)
+                .filter(|&l| self.is_moe_layer(l))
+                .all(|l| self.is_fused_exps_layer(l))
+    }
+
     /// Whether layer `il` uses the routed-expert (MoE) FFN: past the `n_layer_dense_lead` leading
     /// dense layers AND on the `moe_interleave_step` (when one is set), as `ernie4-5-moe.cpp`
     /// tests both. Each other arch sets at most one of the two: DeepSeek V1/V2/V3.2 a dense lead,

@@ -620,6 +620,20 @@ fn token_embd_vocab(g: &Gguf) -> Result<usize> {
     token_rows(rows)
 }
 
+/// The layers whose file carries a fused `blk.{l}.ffn_gate_up_exps.weight` bank.
+fn fused_exps_layers(g: &Gguf) -> std::collections::BTreeSet<usize> {
+    g.tensors()
+        .iter()
+        .filter_map(|t| {
+            t.name
+                .strip_prefix("blk.")?
+                .strip_suffix(".ffn_gate_up_exps.weight")?
+                .parse()
+                .ok()
+        })
+        .collect()
+}
+
 /// The vocabulary a token embedding of `rows` rows gives.
 pub(super) fn token_rows(rows: usize) -> Result<usize> {
     model_number("token_embd.weight's row count", rows as u64)
@@ -934,6 +948,11 @@ impl Config {
             n_layer_dense_lead,
             optional_router_bias: deepseek2 || ernie4_5_moe,
             deepseek2,
+            fused_exps_layers: if deepseek2 && !deepseek32 {
+                fused_exps_layers(g)
+            } else {
+                std::collections::BTreeSet::new()
+            },
             deepseek32,
             deepseek4,
             compress_ratios,

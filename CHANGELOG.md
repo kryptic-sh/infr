@@ -341,6 +341,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`deepseek2` files with a fused `ffn_gate_up_exps` expert bank load.** The
+  bank was looked for only as the split gate and up pair, so a file in the form
+  llama.cpp's Mistral Small 4 converter writes failed.
 - **Prefill chunk on Vulkan devices without the 16x16x16 f16 cooperative
   matrix**: the activation reserve no longer charges them the non-flash
   attention score tile, which they never allocate, so long-context models keep a

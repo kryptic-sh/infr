@@ -501,10 +501,11 @@ pub fn moe_experts_run_int8(be: &dyn Backend) -> bool {
 /// expert GEMM (`moe_experts_int8` false: `caps.i8_dot` off, or the `moe.int8_experts` tuning
 /// switch turned off), so its chunks are held to
 /// [`infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS`], the rows that path was measured at. Gate/up
-/// are one GEMM of twice `n_ff_exp` when fused ([`Config::dual_moe`], as the runner emits them).
+/// are one GEMM of twice `n_ff_exp` when fused ([`Config::gate_up_experts_fused`], as the runner
+/// emits them).
 pub fn moe_small_m_chunk_cap(cfg: &Config, moe_experts_int8: bool) -> Option<usize> {
     let mc = cfg.moe.as_ref()?;
-    let gate_up_width = if cfg.dual_moe() {
+    let gate_up_width = if cfg.gate_up_experts_fused() {
         2 * mc.n_ff_exp
     } else {
         mc.n_ff_exp

@@ -763,9 +763,15 @@ pub(super) fn session_stable(
                 })
             } else {
                 moe_layers().all(|l| {
-                    moe_mmq_ok(dt(format!("blk.{l}.ffn_gate_exps.weight")))
-                        && moe_mmq_ok(dt(format!("blk.{l}.ffn_up_exps.weight")))
-                        && moe_mmq_ok(dt(format!("blk.{l}.ffn_down_exps.weight")))
+                    let gate_up: &[&str] = if c.is_fused_exps_layer(l) {
+                        &["ffn_gate_up_exps"]
+                    } else {
+                        &["ffn_gate_exps", "ffn_up_exps"]
+                    };
+                    gate_up
+                        .iter()
+                        .chain(&["ffn_down_exps"])
+                        .all(|bank| moe_mmq_ok(dt(format!("blk.{l}.{bank}.weight"))))
                 })
             }
     };

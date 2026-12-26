@@ -272,6 +272,13 @@ pub struct Config {
     /// form with asymmetric K/V dims + single K row), YaRN rope scaling, and group-limited MoE
     /// routing with router bias correction. See docs/models/deepseek.md § Stage 2.
     pub deepseek2: bool,
+    /// The routed layers whose file ships the gate and up experts as one `ffn_gate_up_exps` bank
+    /// (`[n_embd, 2*n_ff_exp, n_expert]`, gate rows first) instead of the `ffn_gate_exps` /
+    /// `ffn_up_exps` pair. llama.cpp's `deepseek2` loader tries the fused bank first, per layer;
+    /// its Mistral Small 4 converter writes it. Only filled for `deepseek2`
+    /// (`deepseek32`'s loader takes the pair alone); the dual-FFN archs always fuse and are
+    /// covered by [`Config::dual_moe`] instead.
+    pub(crate) fused_exps_layers: std::collections::BTreeSet<usize>,
     /// DeepSeek V3.2: `true` only for `arch == "deepseek32"`, which also sets
     /// [`Config::deepseek2`] (every MLA/KV/MoE gate is shared verbatim). This flag alone gates what
     /// V3.2 adds: the three `indexer_*` hyperparameters below, the per-layer lightning-indexer

@@ -137,6 +137,10 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
                 _ => vec![ne, mc.n_ff_exp, mc.n_expert],
             }
         }
+        "ffn_gate_up_exps.weight" if moe_layer && c.is_fused_exps_layer(l) => {
+            let mc = c.moe?;
+            vec![ne, 2 * mc.n_ff_exp, mc.n_expert]
+        }
         "ffn_gate_inp_shexp.weight" if moe_layer => vec![ne],
         "ffn_gate_shexp.weight" | "ffn_up_shexp.weight" if moe_layer => vec![ne, c.shexp_ff],
         "ffn_down_shexp.weight" if moe_layer => vec![c.shexp_ff, ne],
@@ -504,6 +508,22 @@ mod tests {
         assert_checked(&cfg, "blk.0.attn_v_b.weight", &[32, 20, 4]);
         assert_eq!(
             expected_weight_shape(&cfg, "blk.0.indexer.proj.weight"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_fused_expert_bank_shape_is_checked() {
+        let cfg = Config {
+            n_layer: 2,
+            n_embd: 64,
+            fused_exps_layers: [1].into(),
+            moe: Some(moe(16, 4, 32)),
+            ..Config::default()
+        };
+        assert_checked(&cfg, "blk.1.ffn_gate_up_exps.weight", &[64, 64, 16]);
+        assert_eq!(
+            expected_weight_shape(&cfg, "blk.0.ffn_gate_up_exps.weight"),
             None
         );
     }

@@ -555,8 +555,12 @@ fn declare_dual_moe(d: &mut Declarer<'_>) -> FfnW {
 fn upload_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
     up.wload_layer(l, "ffn_gate_inp.weight")?;
-    up.wload_layer(l, "ffn_gate_exps.weight")?;
-    up.wload_layer(l, "ffn_up_exps.weight")?;
+    if c.is_fused_exps_layer(l) {
+        up.wload_layer(l, "ffn_gate_up_exps.weight")?;
+    } else {
+        up.wload_layer(l, "ffn_gate_exps.weight")?;
+        up.wload_layer(l, "ffn_up_exps.weight")?;
+    }
     up.wload_layer(l, "ffn_down_exps.weight")?;
     // Optional per layer where the reference loads it so (`Config::optional_router_bias`:
     // deepseek2, ernie4_5-moe).
@@ -604,10 +608,16 @@ fn upload_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
 fn declare_moe(d: &mut Declarer<'_>, l: usize) -> FfnW {
     let cx = d.cx;
     let c = cx.c;
+    let router = d.wpush();
+    let gate_exps = d.wpush();
+    let fused_gate_up = c.is_fused_exps_layer(l);
+    // A fused bank is one upload: `up_exps` is the SAME handle as `gate_exps`, never read.
+    let up_exps = if fused_gate_up { gate_exps } else { d.wpush() };
     FfnW::Moe {
-        router: d.wpush(),
-        gate_exps: d.wpush(),
-        up_exps: d.wpush(),
+        router,
+        gate_exps,
+        up_exps,
+        fused_gate_up,
         down_exps: d.wpush(),
         // ONE slot, two possible tensors: on deepseek4 `upload_moe` uploads
         // `ffn_gate_tid2eid.weight` on a hash-routed layer and `exp_probs_b.bias` on every

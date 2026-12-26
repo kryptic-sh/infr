@@ -160,6 +160,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Why the LM head slows down when it writes VRAM under replay on the RX 7900 XTX](lm-head-vram-write.md)
 - [What grows with depth on the Vulkan prefill-at-depth path](long-context-prefill-audit.md)
 - [Long-context performance is a priority: infr should serve coding agents](long-context-priority.md)
+- [GLM's shallow decode is faster with a dispatch cap than at the defaults](mla-decode-early-submit.md)
 - [No MoE model above 256 experts has ever been run](moe-above-256-experts.md)
 - [`moe_mmq.bm32_max_avg_rows` needs its crossover measured again](moe-bm32-crossover.md)
 - [What still separates Vulkan MoE prefill and decode from llama.cpp on the RX 7900 XTX](moe-gap-rx7900xtx.md)

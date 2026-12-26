@@ -263,6 +263,14 @@ The table and its resolution are built: `crates/infr-vulkan/src/tuning/` and
 
 Each is green on Linux and Windows CI and needs no macOS verification.
 
+A kernel slice (the kernel conversions, S6 to S8, S11 and S12 here, and S3 to S6
+of [plan 16](16-float-lineup.md)) is the kernels, their precision rows and their
+per-kernel tests, with no routing, so several machines write them at once, each
+owning the shader files it names. It lands off by default once its accuracy
+cases pass on one of our GPUs with the width or lineup forced
+(`docs/kernel-tuning.md`, "Subgroup width and rows of a `params.glsl` kernel").
+Widths 8 and 16 are checked on the Xe1/MX550 laptop, 64 on any AMD GPU.
+
 | #   | Slice                                                                                                                                                                                                                                                                                                                                                                                    | Verification                                                                                                              |
 | --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | S2  | Contributor doc v0 (`docs/kernel-tuning.md`) and an issue form for tuning reports; links from the README and perf docs                                                                                                                                                                                                                                                                   | reads true against S1                                                                                                     |

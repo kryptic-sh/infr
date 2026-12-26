@@ -19,9 +19,10 @@ machines run no benchmark for it: correctness is verified here with the lineup
 forced, and once S1 and S3 to S6 are on `main` the RX 580's owner is asked to
 test the whole lineup. The default changes (S2) only after that.
 
-Nothing here is built. Statements marked **guess** are guesses. The format
-table's "what people run" column comes from reading the tensor types of the
-cached GGUF files, not from a survey.
+Of the slices, only S3's tile arms are built (`60b4e837a`), off behind
+`gemm.kq_fma`. Statements marked **guess** are guesses. The format table's "what
+people run" column comes from reading the tensor types of the cached GGUF files,
+not from a survey.
 
 **Relation to plan 20.** [Plan 20](20-reference-kernels.md) makes the most
 accurate kernels the default for an untested GPU. This plan's Float lineup is
@@ -63,10 +64,13 @@ weight for every row (slow), and a dash means int8 only.
 | -------------------------------- | ---------------------------- | -------- | ------------------- | -------------------------------------------------- |
 | F32, F16, BF16                   | T                            | G        | never batched       | every file                                         |
 | Q4_K, Q6_K                       | T (`in_f` a multiple of 256) | G, tuned | —                   | every Q4_K_M file                                  |
-| Q4_0                             | T (`in_f` a multiple of 256) | G        | —                   |                                                    |
-| Q5_0, Q8_0, Q4_1, Q5_1, IQ4_NL   | R                            | G        | —                   | gemma-3 and Qwen2.5 Q4_K_M files; Qwen3.5 UD files |
+| Q4_0                             | T (`in_f` a multiple of 32)  | G        | —                   |                                                    |
+| Q5_0, Q8_0, Q4_1, Q5_1, IQ4_NL   | T (`in_f` a multiple of 32)  | G        | —                   | gemma-3 and Qwen2.5 Q4_K_M files; Qwen3.5 UD files |
 | Q5_K, Q3_K, Q2_K, IQ4_XS         | R                            | G        | —                   | ERNIE-21B, Qwen3.5 UD, gemma-4 E2B                 |
 | the other IQ, TQ and fp4 formats | R                            | G        | — or small-m        | rare                                               |
+
+Every T cell of a quantized format is the tile only under `gemm.kq_fma`; with it
+off, as it is by default, those prefills are R or int8.
 
 Every format has some f32 kernel, so a float lineup is reachable with no new
 kernel. What is missing is speed: the R cells, the MoE batched column, and the T
@@ -81,7 +85,7 @@ its row up to the int8 side, or records here why the trick does not apply.
 
 | Trick (int8 kernel)                                                                                                                      | Float today                                                            | Slice                             |
 | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | --------------------------------- |
-| Weight tile decoded once into shared memory, register-blocked outputs (`native_gemm_mmq_*`)                                              | `native_gemm_kq_fma`, Q4_0, Q4_K and Q6_K only                         | S3, S5                            |
+| Weight tile decoded once into shared memory, register-blocked outputs (`native_gemm_mmq_*`)                                              | `native_gemm_kq_fma`: Q4_K, Q6_K and the 32-element formats            | S3, S5                            |
 | 128-row tile with 64 or 128 columns, weights cached in registers, shared arrays laid out without bank conflicts (`native_gemm_mmq_wide`) | 128 rows by 64 or 128 columns; register caching and layout to compare  | S3                                |
 | Split-K when the grid is too small to fill the GPU                                                                                       | done (`gemm.kq_fma_split_k`)                                           | S3 and S5 keep it for new formats |
 | Every expert of a MoE layer in one dispatch, indirect grid included (`_xp`, `_xpg`)                                                      | none                                                                   | S4                                |
@@ -167,48 +171,52 @@ Under the accuracy rule, each slice shows its output is in the right class.
 
 ## Slices
 
-Each ships alone through coder then reviewer. Every kernel takes its subgroup
-width from plan 10's S3 mechanism, so that slice comes before S3 here. Build
-order: S1, S3, S5, S4, S6, then the RX 580 run, then S2. S7 needs benchmarks on
-our GPUs and waits outside this scope.
+Each ships alone through coder then reviewer; what a kernel slice holds and when
+it lands is in [plan 10](10-tunable-kernels.md#5-slices). Every kernel takes its
+subgroup width from plan 10's S3 mechanism, so that slice comes before S3 here.
+Build order: S1, S3, S5, S4, S6, then the RX 580 run, then S2. S7 needs
+benchmarks on our GPUs and waits outside this scope.
 
-| #   | Slice                                                                                                                                                                                                                                                              | Unlocks                                                                                      |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
-| S1  | The lineup plumbing, no new kernel: the graph stamp, the backend hook, `linear.lineup` (default `int8`), the single gate at every int8 site, f32 kernels unconditional under Float, the two-dimensional tile grid, and the seam's MoE chunk cap asking the backend | opt-in Float for every model; Q4_K_M dense files fully tiled                                 |
-| S2  | **Last, after the RX 580 run on the finished lineup.** Default `auto`: Float where the dot is not accelerated (decision 1 below); class (a) always Float                                                                                                           | every model float by default on class (b)                                                    |
-| S3  | Tile arms for the 32-element formats (Q5_0, Q8_0, Q4_1, Q5_1, IQ4_NL) and the multiple-of-32 gate                                                                                                                                                                  | gemma-3 and Qwen2.5 Q4_K_M                                                                   |
-| S4  | The f32 expert GEMM, resident then paged                                                                                                                                                                                                                           | Qwen3-30B-A3B; ERNIE-21B with S5                                                             |
-| S5  | K-quant arms (Q5_K, Q3_K, Q2_K, IQ4_XS), then the generic arm for the rest                                                                                                                                                                                         | Qwen3.5 UD files, low-bit files                                                              |
-| S6  | Tuned f32 decode GEMVs, with their residual builds and multi-row twins for `m` = 2 to 16, for every format with an int8 decode or multi-row kernel; one body per kernel, a format is a define                                                                      | decode and short batches at the int8 kernels' structure in every format                      |
-| S7  | GPUs with a native int8 dot: per kernel family on both GPUs here, float against int8 for accuracy (tolerance rows) and speed (alternated, quiet window); float becomes the default where it is not slower                                                          | better accuracy at no cost on the hardware most users have; the rest reported for a decision |
+| #   | Slice                                                                                                                                                                                                                                                                                                                                                                        | Unlocks                                                                                      |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| S1  | The lineup plumbing, no new kernel: the graph stamp, the backend hook, `linear.lineup` (default `int8`), the single gate at every int8 site, f32 kernels unconditional under Float, the two-dimensional tile grid, and the seam's MoE chunk cap asking the backend                                                                                                           | opt-in Float for every model; Q4_K_M dense files fully tiled                                 |
+| S2  | **Last, after the RX 580 run on the finished lineup.** Default `auto`: Float where the dot is not accelerated (decision 1 below); class (a) always Float                                                                                                                                                                                                                     | every model float by default on class (b)                                                    |
+| S3  | **Arms and gate landed (`60b4e837a`).** Tile arms for the 32-element formats (Q5_0, Q8_0, Q4_1, Q5_1, IQ4_NL) and the multiple-of-32 gate. Left: one gate miss and the order A/B ([`float-prefill-tile-formats`](../backlog/float-prefill-tile-formats.md)), and comparing the register caching and shared-array layout with `native_gemm_mmq_wide` ("Tricks to carry over") | gemma-3 and Qwen2.5 Q4_K_M                                                                   |
+| S4  | The f32 expert GEMM, resident then paged                                                                                                                                                                                                                                                                                                                                     | Qwen3-30B-A3B; ERNIE-21B with S5                                                             |
+| S5  | K-quant arms (Q5_K, Q3_K, Q2_K, IQ4_XS), then the generic arm for the rest                                                                                                                                                                                                                                                                                                   | Qwen3.5 UD files, low-bit files                                                              |
+| S6  | Tuned f32 decode GEMVs, with their residual builds and multi-row twins for `m` = 2 to 16, for every format with an int8 decode or multi-row kernel; one body per kernel, a format is a define                                                                                                                                                                                | decode and short batches at the int8 kernels' structure in every format                      |
+| S7  | GPUs with a native int8 dot: per kernel family on both GPUs here, float against int8 for accuracy (tolerance rows) and speed (alternated, quiet window); float becomes the default where it is not slower                                                                                                                                                                    | better accuracy at no cost on the hardware most users have; the rest reported for a decision |
 
 ## Found on the way, to fix whatever this plan does
 
 - **The f32 K-quant tile uses plain FMA accumulation (plan 23 S10,
-  2026-12-11).** Before plan 23, `native_gemm_kq_fma` had put gemma-3 outside
-  its pre-plan-23 `FloatNoCoopmat` `TABLE` row on the integrated GPU under RADV
-  (worst KL 2.65e-3 against a bound of 1.8e-3; 1.74e-3 on the RX 7900 XTX; the
-  per-row f32 GEMV gives 7.1e-4) because its single f32 running sum per output
-  over `k` had ~7.1× the GEMV's per-Linear RMS error against f64 on gemma-3
-  (`7.85e-7` vs `1.10e-7`) and ~12.5× on Qwen3-0.6B (`1.00e-5` vs `8.02e-7`).
-  Kahan compensation of 32-element partials (`kahanStep`) and a compensated
-  split-K reduce (`splitk_reduce_kahan`) had been added to pull it under that
-  `TABLE` row (3.4e-4 on the integrated GPU and 1.5e-4 on the RX 7900 XTX under
-  RADV; 7.8e-4 vs 1.6e-3 and 4.8e-4 vs 3.0e-4 under the AMD Windows driver). In
-  plan 23 S10 (`docs/testing/gpu-tolerance.md`, "The fp32 K-quant prefill GEMM
-  in the float runs"), both workarounds were removed: `native_gemm_kq_fma` now
-  accumulates directly into one `acc[8][TNV]` with `fma(...)` and its split-K
-  path uses plain `splitk_reduce`. Under plan 23 it passes its own S5d
-  per-kernel bound (`kq_fma_gemm_matches_its_emulation`, RMS `1.000×` its
-  `SequentialFma` floor on both RADV GPUs) and the S7 whole-model shadow gate
-  (`gemma3-1b` `gpu-float-nocoopmat` prompt 1 prefill `kl_max` `4.67e-4` on
-  `Vulkan1` / `8.62e-5` on `Vulkan0` vs bound `4.34e-3`; `qwen3-0.6b` passes
-  shadow and `TABLE` on `Vulkan1`), while the pre-plan-23 `FloatNoCoopmat`
-  `TABLE` gap on gemma-3 reopens with `gemm.kq_fma` set (`4.01e-3` on `Vulkan1`
-  / `2.56e-3` on `Vulkan0` vs `1.8e-3`) until S9 retires `TABLE`. Whether
-  `gemm.kq_fma` goes on under Float stays S1's decision once S9 lands and
-  target-class speed measurements are in (`docs/testing/gpu-tolerance.md`, "The
-  fp32 K-quant prefill GEMM in the float runs").
+  2026-12-11).** Since `60b4e837a` it sums 32-element runs and adds them in
+  order (`Order::BlockedFma`); the figures in this entry belong to the earlier
+  single running sum. Before plan 23, `native_gemm_kq_fma` had put gemma-3
+  outside its pre-plan-23 `FloatNoCoopmat` `TABLE` row on the integrated GPU
+  under RADV (worst KL 2.65e-3 against a bound of 1.8e-3; 1.74e-3 on the RX 7900
+  XTX; the per-row f32 GEMV gives 7.1e-4) because its single f32 running sum per
+  output over `k` had ~7.1× the GEMV's per-Linear RMS error against f64 on
+  gemma-3 (`7.85e-7` vs `1.10e-7`) and ~12.5× on Qwen3-0.6B (`1.00e-5` vs
+  `8.02e-7`). Kahan compensation of 32-element partials (`kahanStep`) and a
+  compensated split-K reduce (`splitk_reduce_kahan`) had been added to pull it
+  under that `TABLE` row (3.4e-4 on the integrated GPU and 1.5e-4 on the RX 7900
+  XTX under RADV; 7.8e-4 vs 1.6e-3 and 4.8e-4 vs 3.0e-4 under the AMD Windows
+  driver). In plan 23 S10 (`docs/testing/gpu-tolerance.md`, "The fp32 K-quant
+  prefill GEMM in the float runs"), both workarounds were removed:
+  `native_gemm_kq_fma` now accumulates directly into one `acc[8][TNV]` with
+  `fma(...)` and its split-K path uses plain `splitk_reduce`. Under plan 23 it
+  passes its own S5d per-kernel bound (`kq_fma_gemm_matches_its_emulation`, RMS
+  `1.000×` its `SequentialFma` floor on both RADV GPUs) and the S7 whole-model
+  shadow gate (`gemma3-1b` `gpu-float-nocoopmat` prompt 1 prefill `kl_max`
+  `4.67e-4` on `Vulkan1` / `8.62e-5` on `Vulkan0` vs bound `4.34e-3`;
+  `qwen3-0.6b` passes shadow and `TABLE` on `Vulkan1`), while the pre-plan-23
+  `FloatNoCoopmat` `TABLE` gap on gemma-3 reopens with `gemm.kq_fma` set
+  (`4.01e-3` on `Vulkan1` / `2.56e-3` on `Vulkan0` vs `1.8e-3`) until S9 retires
+  `TABLE`. Whether `gemm.kq_fma` goes on under Float stays S1's decision once S9
+  lands and target-class speed measurements are in
+  (`docs/testing/gpu-tolerance.md`, "The fp32 K-quant prefill GEMM in the float
+  runs").
 - **Int8 sites the single gate must also cover**, found during the PR #112
   follow-up: the int8 cooperative-matrix arms (`i8cm_q8_0`, `i8cm_kq`) are gated
   by the coopmat probe, not `i8_dot`; class (b) runs the int8 multi-row GEMV at

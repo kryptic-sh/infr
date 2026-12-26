@@ -24,13 +24,18 @@ Open:
   Also owed from plan 12's S4: a forced `pp512` against the int8 kernel on the
   RX 7900 XTX, and on the RX 580 (the reporter's card) a `pp512` against
   llama.cpp with a profile; the contributor's figures are in `CHANGELOG.md`.
-- **To turn it on, the tier's prefill has to be f32 throughout:** an f32 tile
-  for what `nc_gemm_choice` still sends to `mmq` there. On gemma-3 that is Q5_0
-  (q/k/v, gate/up) and Q8_0 (v, the head), plus any Q4_0/Q4_K/Q6_K Linear whose
-  `in_f` is not a multiple of 256 (all of gemma-3's, `in_f = 1152`); in general
-  every format of `infr_core::tensor::MOE_MMQ_DTYPES` the tile does not cover.
-  Then the run is in the Float class and the default can go on once the tile
-  meets the float rows under the gate in force.
+- **To turn it on, the tier's prefill has to be f32 throughout.** Since plan
+  16's S3 (`60b4e837a`) the tile covers Q4_0, Q5_0, Q8_0, Q4_1, Q5_1 and IQ4_NL
+  at an `in_f` that is a multiple of 32, and Q4_K and Q6_K at a multiple of 256,
+  so gemma-3's `in_f = 1152` Q5_0 and Q8_0 Linears are covered. What
+  `nc_gemm_choice` still sends elsewhere there is a format with no build (plan
+  16's S5) and the routed experts (S4). Then the run is in the Float class and
+  the default can go on once the tile meets the float rows under the gate in
+  force.
+- **The full gate with `gemm.kq_fma` on has no recorded run for the current
+  summation order** (sums of 32-element runs): the run had not finished when the
+  figures in `docs/testing/gpu-tolerance.md`, "The fp32 K-quant prefill GEMM in
+  the float runs", were taken.
 - **Not established why the mix is worse than all-int8.** The guess, untested:
   error cancellation between the int8 Linears that a partial switch to f32
   breaks. Ruled out by runs that did not move the figures: the activation memo,

@@ -8,16 +8,16 @@
 (`111d976c`), S6 (`91d6edcf` `rope`, `attn_kv`, `native_gemv_f16_anyk*.comp`;
 `store_f16.comp` intentionally stays on `float16_t`), S7 Part A (`Q4_K`/`Q5_K`
 packed metadata), S7 Part B `q2_0` / `q6_k` MMQ wide loads (`43f925ee`), S7 Part
-C `q4_0` / `q4_1` / `q5_1` / `q5_k` MMQ wide loads, S8 `mmq_wide` and `i8cm_kq`
-for `Q5_0`/`Q5_1` (`kq_fma` tracked on `rdna4-linux/float-tile-32`), S9 (F16
-`MR=16` band, `Q1_0`/`PQ1_0`/`PTQ1_0`/`TQ1_0` int8 `dp4a` + `MROW` + 1-warp
-decode/verify, and wide `F16`/`BF16`/`F32` FMA prefill tile), S10 `mla.comp`
-`kread2` (`38291e127`, PR #158; hardware A/B perf owed), `deltanet_decode`
-(0-LDS single-warp decode), and `hadamard.comp` LDS reduction (`d85631f65`),
-S11a EXL3 `saddr` BDA / `wave64.glsl` / `USE_RES` (`51f3aadfc`) and S11b EXL3
-`MROW` (`m = 2..=8`), and S12 Vulkan work (`5779afacb`, PR #156;
-`exact_div.glsl` on `layernorm`/`softcap` dropped per `docs/internals/math.md`)
-done; next: S7 remaining (`NVFP4` `dqblk`) and S11c (EXL3 prefill trellis GEMM).
+C `q4_0` / `q4_1` / `q5_1` / `q5_k` MMQ wide loads, S8 `mmq_wide`, `i8cm_kq` and
+`kq_fma` for `Q5_0`/`Q5_1` (`kq_fma`: `60b4e837a`), S9 (F16 `MR=16` band,
+`Q1_0`/`PQ1_0`/`PTQ1_0`/`TQ1_0` int8 `dp4a` + `MROW` + 1-warp decode/verify, and
+wide `F16`/`BF16`/`F32` FMA prefill tile), S10 `mla.comp` `kread2` (`38291e127`,
+PR #158; hardware A/B perf owed), `deltanet_decode` (0-LDS single-warp decode),
+and `hadamard.comp` LDS reduction (`d85631f65`), S11a EXL3 `saddr` BDA /
+`wave64.glsl` / `USE_RES` (`51f3aadfc`) and S11b EXL3 `MROW` (`m = 2..=8`), and
+S12 Vulkan work (`5779afacb`, PR #156; `exact_div.glsl` on `layernorm`/`softcap`
+dropped per `docs/internals/math.md`) done; next: S7 remaining (`NVFP4` `dqblk`)
+and S11c (EXL3 prefill trellis GEMM).
 
 ## Goal
 
@@ -40,7 +40,7 @@ existing tolerance rows on every model it touches) and records shallow plus
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
 | `Q4_K`, `Q5_K`                 | Packed metadata (`wb_k4`) on `Q5_K` and all `Q4_K` `mmv_mrow` builds (Part A done)                                                                          | S7 (done)         |
 | `Q6_K`, `Q3_K`, `Q8_0`, `Q4_0` | Odd-stride funnel-shifted `rw4` / SWAR weight loads across `native_gemm_mmq_*` (Parts B & C)                                                                | S7                |
-| `Q5_0`, `Q5_1`                 | `mmq_wide` and `i8cm_kq` done; `kq_fma` prefill tile coverage tracked on `rdna4-linux/float-tile-32`                                                        | S8 (partly done)  |
+| `Q5_0`, `Q5_1`                 | `mmq_wide`, `i8cm_kq` and the `kq_fma` prefill tile done (`kq_fma` off by default, `gemm.kq_fma`)                                                           | S8 (done)         |
 | `NVFP4`                        | Per-element `dq()` loop; `dqblk` run-decode still open                                                                                                      | S7                |
 | `F16`                          | Narrow `float16_t[]` reads done (`rope`, `attn_kv`, `native_gemv_f16_anyk*.comp`; `store_f16` stays on `float16_t`); `MR=16` and wide FMA prefill tile done | S6, S9 (done)     |
 | `PTQ1_0`, `Q1_0`, `TQ1_0`      | `Q1_0`/`PQ1_0`/`PTQ1_0`/`TQ1_0` int8 `dp4a` + `MROW` + 1-warp done                                                                                          | S9 (done)         |
@@ -165,16 +165,17 @@ resolve `NVFP4` `dqblk` run-decode.
   [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md),
   [`nvfp4-run-decode`](../backlog/nvfp4-run-decode.md).
 
-### S8 — Complete `mmq_wide`, `i8cm_kq` (`Q5_0`/`Q5_1`), and `kq_fma` coverage (`mmq_wide` & `i8cm_kq` done)
+### S8 — Complete `mmq_wide`, `i8cm_kq` (`Q5_0`/`Q5_1`), and `kq_fma` coverage (done)
 
 Finish `Q5_0` / `Q5_1` coverage in `mmq_wide` and `i8cm_kq`, and complete the
 remaining float prefill tile (`kq_fma`) formats.
 
-- **Partly done:** `FMT_Q5_1` in `native_gemm_mmq_wide.comp` (all 4 builds:
-  `128x64` / `128x128` × plain / `-DACT_LO`, alongside existing `FMT_Q5_0`) and
-  `FMT_Q5_0` / `FMT_Q5_1` in `kq_stage.glsl` + `native_gemm_i8cm_kq.comp` (all 4
-  builds per format: `_l` / `_m` × RDNA3 / `_gfx12`) landed; `kq_fma` remains
-  tracked on `rdna4-linux/float-tile-32`.
+- **Done:** `FMT_Q5_1` in `native_gemm_mmq_wide.comp` (all 4 builds: `128x64` /
+  `128x128` × plain / `-DACT_LO`, alongside existing `FMT_Q5_0`) and `FMT_Q5_0`
+  / `FMT_Q5_1` in `kq_stage.glsl` + `native_gemm_i8cm_kq.comp` (all 4 builds per
+  format: `_l` / `_m` × RDNA3 / `_gfx12`) landed; `native_gemm_kq_fma` took
+  `Q5_0`, `Q5_1`, `Q8_0`, `Q4_1` and `IQ4_NL` in `60b4e837a`, off by default
+  behind `gemm.kq_fma`. The formats it still lacks are plan 16's S5.
 - **Tracks:**
   [`float-prefill-tile-formats`](../backlog/float-prefill-tile-formats.md).
 

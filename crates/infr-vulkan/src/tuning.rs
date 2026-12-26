@@ -33,6 +33,25 @@ pub use table::{DefaultAuditCandidate, RedundantDefault, TableAudit, audit_built
 use crate::caps::DeviceArch;
 use ash::vk;
 
+/// Each fixture device of the table (`fixtures.toml`), by id, with what the built-in table and the
+/// generic defaults resolve on it: for the tests of other crates, so that none repeats how a row
+/// matches a device.
+///
+/// # Errors
+///
+/// Returns the resolver's message when a fixture cannot be resolved.
+#[doc(hidden)]
+pub fn builtin_fixture_reports() -> Result<Vec<(&'static str, TuningReport)>, String> {
+    let cfg = infr_core::config::Config::default();
+    table::builtin_fixtures()
+        .iter()
+        .map(|(id, facts)| {
+            let resolved = resolve::resolve_with_file_quiet(facts, &cfg, None)?;
+            Ok((id.as_str(), resolved.report))
+        })
+        .collect()
+}
+
 /// What the tuning table may know about a device: everything its rows can match on and every
 /// fact a generic default is derived from. Gathered once, at backend creation, from what the
 /// backend already probed — no query of its own.

@@ -3,7 +3,7 @@
 /// Element / block type of a tensor.
 ///
 /// Quantized variants are stored as GGUF blocks; the backend owns dequant.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum DType {
     F32,
     F16,

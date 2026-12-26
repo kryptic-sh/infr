@@ -23,10 +23,10 @@ use std::sync::{Arc, Mutex};
 const FP: &str = "test-fingerprint";
 
 /// A private cache root for one test, removed when dropped.
-struct Root(PathBuf);
+pub struct Root(pub PathBuf);
 
 impl Root {
-    fn new(tag: &str) -> Self {
+    pub fn new(tag: &str) -> Self {
         let d = std::env::temp_dir().join(format!("infr-refcache-it-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         Self(d)

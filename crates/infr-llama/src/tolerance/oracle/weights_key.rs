@@ -9,8 +9,8 @@ use std::path::Path;
 
 /// The key lines of `g`'s weights: one per shard of its file (its index, length and a SHA-256
 /// over its bytes), and for a Hugging Face directory the lines of the side files beside the
-/// shards ([`side_file_lines`]). A GGUF's key is its shards' lines alone.
-pub(super) fn weights_lines(g: &Gguf) -> Result<String> {
+/// shards. A GGUF's key is its shards' lines alone.
+pub fn weights_lines(g: &Gguf) -> Result<String> {
     let mut out = String::new();
     for (i, shard) in g.shard_handles().iter().enumerate() {
         let len = shard.stamp.len;

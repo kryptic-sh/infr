@@ -30,6 +30,12 @@ mod oracle;
 #[path = "support/metal.rs"]
 mod metal;
 
+/// A device run saved and scored later, and its tests.
+#[path = "support/saved.rs"]
+mod saved;
+#[path = "support/saved/saved_tests.rs"]
+mod saved_tests;
+
 /// The planted-bug demonstrations, built only with the `mutations` feature.
 #[cfg(feature = "mutations")]
 #[path = "planted/mod.rs"]

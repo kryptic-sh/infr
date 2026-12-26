@@ -9,11 +9,14 @@ use anyhow::{Result, anyhow, bail, ensure};
 /// behind a tag). An error
 /// for a run that built kernels, used the packed int8 dot or reported what its dispatches computed
 /// in: the CPU does none of these, and none is read back.
-pub(super) fn encode(f: &ForcedLogits) -> Result<Vec<u8>> {
+pub fn encode(f: &ForcedLogits) -> Result<Vec<u8>> {
     ensure!(
         f.kernels.is_empty()
             && !f.i8_dot
             && !f.f16_coopmat
+            && !f.float_coopmat
+            && !f.quant_coopmat
+            && !f.coopmat_fresh_acc
             && f.device_arch.is_none()
             && f.device_driver.is_none()
             && f.device_integrated.is_none()
@@ -74,7 +77,7 @@ pub(super) fn encode_routing(out: &mut Vec<u8>, r: &Routing) {
 
 /// [`encode`]'s inverse. An error for bytes it did not write (a short field, a length past the end,
 /// anything left over) and for a run whose rows do not fit its positions and sequence.
-pub(super) fn decode(b: &[u8]) -> Result<ForcedLogits> {
+pub fn decode(b: &[u8]) -> Result<ForcedLogits> {
     let mut r = Reader(b);
     let vocab = r.usize()?;
     let prefill_rows = r.usize()?;

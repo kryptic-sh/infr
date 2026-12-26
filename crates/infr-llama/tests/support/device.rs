@@ -14,7 +14,7 @@ use std::cell::RefCell;
 
 /// What the stand-in gets wrong.
 #[derive(Clone, Copy, PartialEq)]
-enum Fault {
+pub enum Fault {
     None,
     /// Every forced run's last decode row puts another token on top.
     Forced,
@@ -22,14 +22,22 @@ enum Fault {
     Tail,
 }
 
-struct StandIn<'a> {
+pub struct StandIn<'a> {
     case: &'a forced::Case,
     fault: Fault,
     /// What it was asked, in order.
     asked: RefCell<Vec<String>>,
 }
 
-impl StandIn<'_> {
+impl<'a> StandIn<'a> {
+    pub fn new(case: &'a forced::Case, fault: Fault) -> Self {
+        Self {
+            case,
+            fault,
+            asked: RefCell::new(Vec::new()),
+        }
+    }
+
     fn stepped(&self, prompt: &[u32], steps: usize) -> Result<ForcedLogits> {
         self.case.model.forced_logits(
             ForcedOn::CpuReference,
@@ -146,11 +154,7 @@ fn expected(prompts: usize) -> Vec<String> {
 
 /// The gate on the synthetic model with a stand-in faulted as `fault`, and what it was asked.
 fn gate_on(case: &forced::Case, fault: Fault) -> (Verdict, Vec<String>) {
-    let device = StandIn {
-        case,
-        fault,
-        asked: RefCell::new(Vec::new()),
-    };
+    let device = StandIn::new(case, fault);
     let verdict = gate::check_on(
         &device,
         "synthetic-f32",

@@ -22,10 +22,13 @@ use crate::emulate::order::ReduceOrder;
 use std::collections::BTreeMap;
 
 mod descriptor;
+mod serial;
 pub use descriptor::{
     Acc, Act, Int8Act, Int8Block, Int8Quant, Int8Variant, KvRead, Math, MathClass, MinSum, OpRole,
     Part, Phase, Precision, QRound, Round, Rounds, ScaleType, Weight,
 };
+use serial::Name;
+pub use serial::intern;
 mod dispatches;
 pub use dispatches::{DispatchCounts, DispatchSite, UnplacedSite};
 mod graph_ops;
@@ -35,15 +38,19 @@ pub use tags::{DispatchTag, Inconsistent, Untagged};
 
 /// What one op of a phase ran: the precision of each of its kernels of matrix or attention
 /// arithmetic, and the roundings its other dispatches wrote.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OpEntry {
     pub role: OpRole,
     /// The op's kind, as the graph names it.
-    pub name: &'static str,
+    #[serde(deserialize_with = "serial::names")]
+    pub name: Name,
+    #[serde(deserialize_with = "serial::names")]
     pub math: Vec<(Part, Precision, &'static str)>,
     /// The order each kernel of [`Self::math`] was declared to sum in, for those that declared
     /// one. Kernels of one part may differ here: that is not a conflict.
+    #[serde(deserialize_with = "serial::names")]
     pub orders: Vec<(Part, ReduceOrder, &'static str)>,
+    #[serde(deserialize_with = "serial::names")]
     pub rounds: Vec<(Rounds, &'static str)>,
     pub kv: Vec<DType>,
 }
@@ -130,7 +137,7 @@ impl OpEntry {
 
 /// The forwards a run executed of one graph in one phase: how many, and which of them replayed a
 /// recording made in an earlier forward, filing no tag of their own.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GraphForwards {
     /// Forwards executed, recorded or replayed; they are numbered from 0.
     pub run: u32,
@@ -140,7 +147,7 @@ pub struct GraphForwards {
 }
 
 /// What one phase of a run computed in.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PhaseMath {
     /// The data types the phase's non-exempt Linear dispatches computed in, finest first.
     pub linear: Vec<Math>,
@@ -148,6 +155,7 @@ pub struct PhaseMath {
     /// ([`DispatchTag::is_f32_weight_exempt`]), sorted. They compute in [`Math::F32`], count
     /// toward [`PhaseMath::effective`] and are left out of [`PhaseMath::linear`],
     /// [`PhaseMath::kernels`] and [`PhaseMath::mixed`].
+    #[serde(deserialize_with = "serial::names")]
     pub f32_weight: Vec<&'static str>,
     /// The data types the phase's router-exempt dispatches ([`DispatchTag::is_router_exempt`])
     /// computed in (strictly `Math::F32`), finest first.
@@ -161,12 +169,15 @@ pub struct PhaseMath {
     /// routers file under `OpRole::Linear` beside dense Linears and experts so
     /// [`PhaseMath::linear_kernels`] lists every kernel behind [`PhaseMath::linear`] and
     /// [`PhaseMath::mixed`]) and that type, sorted.
+    #[serde(deserialize_with = "serial::names")]
     pub kernels: Vec<(OpRole, Math, &'static str)>,
     /// What the backend could not place, as `(role, op kind, kernel)` (see [`Untagged`]).
+    #[serde(deserialize_with = "serial::names")]
     pub untagged: Vec<(OpRole, &'static str, Option<&'static str>)>,
     /// Each tagged op by its graph ([`graph_id`]) and its index in it: the precision of every
     /// kernel it ran (and its order, where declared), over every forward of the run. In a report
     /// [`merged`](PrecisionReport::merge) over several runs, the union of the runs' ops.
+    #[serde(with = "serial::pairs")]
     pub ops: BTreeMap<(u64, u32), OpEntry>,
     /// The ops whose forwards filed different entries (a precision, a rounding, a KV format), by
     /// graph, index and forward ([`PrecisionReport::from_forward_tags`]): what each forward that
@@ -174,9 +185,11 @@ pub struct PhaseMath {
     /// other kernels than the chunks before it; an emulation reproduces such an op forward by
     /// forward. An op every forward of which filed alike, or a conflicted op, is in
     /// [`Self::ops`] only.
+    #[serde(with = "serial::pairs")]
     pub forwards: BTreeMap<(u64, u32, u32), OpEntry>,
     /// The forwards the run executed of each graph ([`graph_id`]) in the phase; empty for a
     /// report built without them ([`PrecisionReport::from_tags`]).
+    #[serde(with = "serial::pairs")]
     pub graph_forwards: BTreeMap<u64, GraphForwards>,
     /// The ops, by graph, index and part, whose kernels declared more than one precision in one
     /// forward or violated the router precision contract: ones an emulation of the run cannot
@@ -186,10 +199,12 @@ pub struct PhaseMath {
     pub inconsistent: Vec<Inconsistent>,
     /// The dispatches recorded under the ops the report classifies, counted by site. Beside the
     /// ops' filed entries, which say what each computed in, not how often.
+    #[serde(with = "serial::pairs")]
     pub dispatched: DispatchCounts,
     /// The dispatches recorded under the ops [`classify`] does not name (norms, activations,
     /// RoPE, the residual adds): they carry no precision, order or verdict, and nothing but the
     /// count is filed.
+    #[serde(with = "serial::pairs")]
     pub unclassified: DispatchCounts,
 }
 
@@ -450,7 +465,7 @@ impl std::fmt::Display for PhaseMath {
 }
 
 /// What a run computed in, per phase.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PrecisionReport {
     pub prefill: PhaseMath,
     pub decode: PhaseMath,
@@ -459,6 +474,7 @@ pub struct PrecisionReport {
     /// The dispatches made outside every op of a phase, counted by site. With each phase's
     /// [`PhaseMath::dispatched`] and [`PhaseMath::unclassified`] they are every dispatch
     /// recorded.
+    #[serde(with = "serial::pairs")]
     pub unplaced: BTreeMap<UnplacedSite, u64>,
 }
 

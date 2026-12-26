@@ -9,7 +9,9 @@ use crate::DType;
 /// forwards after it, or a block-diffusion model's canvas denoise steps. A model whose prompt
 /// takes no batched prefill feeds it through per-token forwards, which are [`Phase::Decode`]
 /// here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Phase {
     Prefill,
     Decode,
@@ -34,7 +36,9 @@ impl Phase {
 
 /// The kind of graph op a dispatch was recorded for. Only these ops are tagged: the rest (norms,
 /// RoPE, activations, residual adds, sampling) do no matrix or attention arithmetic.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum OpRole {
     /// A projection: a dense Linear, or a routed-expert FFN's expert GEMMs.
     Linear,
@@ -49,7 +53,9 @@ pub enum OpRole {
 
 /// How an int8 kernel's activations were quantized. Every Vulkan activation quantizer works on
 /// 32-element blocks or whole rows; the CPU's 256-element blocks have no GPU kernel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Int8Act {
     /// 32-element blocks, one scale each.
     Block32,
@@ -63,7 +69,9 @@ pub enum Int8Act {
 }
 
 /// The data type one dispatch computed its arithmetic in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Math {
     /// f32 arithmetic and accumulation, the activations not rounded on their way in. A weight
     /// stored narrower and widened exactly to f32 (a dequantized block, an f16 weight) counts
@@ -136,7 +144,9 @@ impl std::fmt::Display for MathClass {
 // ─── the per-op precision descriptor ───────────────────────────────────────────────────────
 
 /// How a value was rounded on its way into a kernel's arithmetic, or on its way out to memory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Round {
     /// Kept in f32.
     None,
@@ -147,7 +157,9 @@ pub enum Round {
 }
 
 /// The elements one int8 activation scale covers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Int8Block {
     /// 32 consecutive elements of a row, each block with its scale and the f16 sum of its
     /// dequantized elements.
@@ -157,7 +169,9 @@ pub enum Int8Block {
 }
 
 /// Which int8 activation quantizer ran.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Int8Variant {
     /// One code per element, rounded against the f32 scale `amax / 127`; the scale is then stored
     /// in the [`ScaleType`].
@@ -172,7 +186,9 @@ pub enum Int8Variant {
 }
 
 /// The type an activation scale (and a block's sum) is stored in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum ScaleType {
     F16,
     /// Kept in f32: a quantizer fused into its GEMV, whose scales never leave registers.
@@ -180,14 +196,18 @@ pub enum ScaleType {
 }
 
 /// How an int8 quantizer rounds a scaled element to its code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum QRound {
     /// To nearest, ties to even, then clamped to ±127.
     TiesEven,
 }
 
 /// An int8 activation quantizer, as the emulation must reproduce it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct Int8Quant {
     pub block: Int8Block,
     pub variant: Int8Variant,
@@ -208,7 +228,9 @@ impl Int8Quant {
 }
 
 /// What a Linear's activations were rounded to before its arithmetic.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Act {
     F32,
     F16,
@@ -224,7 +246,9 @@ pub enum Act {
 }
 
 /// What a Linear's weights were turned into for its arithmetic.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Weight {
     /// Stored and read strictly as f32 (no dequantization or widening): the weight the graph
     /// declares is F32, as the model file stores it. A kernel declares this only over such a
@@ -267,7 +291,9 @@ impl Weight {
 /// that `Σx` as its quantizer stored it or takes it from the activations' codes, which is the sum
 /// of the activations as decoded. A declaration of the kernel, whatever format it runs on: only a
 /// format with a minimum per 32-element block (Q4_K, Q5_K, Q4_1, Q5_1) has a term it changes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum MinSum {
     /// The activations' own sum, as decoded: a kernel that sums the codes, or reads no sum.
     None,
@@ -277,7 +303,9 @@ pub enum MinSum {
 }
 
 /// What a kernel accumulates its products in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Acc {
     F32,
     /// Integer dot products within a block, scaled into an f32 sum.
@@ -285,7 +313,9 @@ pub enum Acc {
 }
 
 /// How an attention kernel reads the K or V it is bound to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum KvRead {
     /// Decoded to f32 exactly from the format it is stored in: the cache, or the f16 scratch a
     /// dequantize dispatch of the same op wrote ([`Rounds::KvDequantF16`]).
@@ -297,7 +327,9 @@ pub enum KvRead {
 
 /// The precision a kernel of matrix or attention arithmetic computes in: what it rounds its
 /// inputs to, what it accumulates in, and what it rounds between its stages.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Precision {
     Linear {
         act: Act,
@@ -401,7 +433,7 @@ impl Precision {
 
 /// A dispatch that does no matrix or attention arithmetic of its own but rounds what it writes,
 /// which a later dispatch reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Rounds {
     /// Activations quantized to int8 codes, scales and sums.
     ActInt8(Int8Quant),
@@ -421,7 +453,19 @@ pub enum Rounds {
 
 /// A part of an op that runs more than one projection: a routed-expert FFN's router and its
 /// expert GEMMs. Every other op is [`Part::Whole`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub enum Part {
     #[default]
     Whole,

@@ -90,6 +90,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **A precision report serializes.** `infr_core::precision::PrecisionReport` and
+  the types in it implement `Serialize` and `Deserialize`, in a format that is
+  not stable, and `infr_core::precision::intern` gives the names in it their
+  `'static` form. `infr_llama::tolerance::oracle` exports `encode_run`,
+  `decode_run` and `weights_lines`, and `infr_vulkan` exports
+  `resolve_infr_dev_index`.
 - **OpenAI gpt-oss** (`gpt-oss`: gpt-oss-20b and 120b) loads and runs on the CPU
   and on one Vulkan device with its experts resident: attention sinks,
   alternating sliding-window layers, q/k/v and output biases and a biased routed

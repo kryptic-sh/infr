@@ -1,6 +1,7 @@
 //! What a backend records: one tag per distinct kind of dispatch, and the dispatches it could not
 //! place or found inconsistent with their inputs.
 
+use super::serial::Name;
 use super::{Math, OpRole, Part, Phase, Precision, Rounds};
 #[cfg(doc)]
 use super::{PhaseMath, Weight, graph_id};
@@ -97,16 +98,18 @@ pub struct Untagged {
 
 /// A dispatch whose declared precision disagrees with what wrote the buffers it read, or with
 /// the weight it ran over: a mis-tag, or a kernel that does not read what its declaration says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Inconsistent {
     pub phase: Phase,
     /// The op's kind, as the graph names it.
-    pub op: &'static str,
+    #[serde(deserialize_with = "super::serial::names")]
+    pub op: Name,
     /// The op's graph ([`graph_id`]).
     pub graph: u64,
     /// The op's index in its graph.
     pub index: u32,
-    pub kernel: &'static str,
+    #[serde(deserialize_with = "super::serial::names")]
+    pub kernel: Name,
     pub declared: Precision,
     /// The rounding an input carried that `declared` does not accept; `None` when `declared`
     /// needs a rounding none of the inputs carried ([`Precision::needs`]), or when the weight

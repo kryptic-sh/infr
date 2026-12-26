@@ -14,7 +14,7 @@ use super::*;
 ///     unparseable value is a HARD ERROR — silently running on a different GPU than asked produces
 ///     plausible-but-wrong numbers, so a typo must fail loudly.
 ///
-/// The range check is [`resolve_snapshot_index`]'s, against the snapshot the request resolves
+/// The range check is `resolve_snapshot_index`'s, against the snapshot the request resolves
 /// through.
 pub fn resolve_infr_dev_index(spec: Option<&str>) -> Result<Option<usize>> {
     // Which specs name a Vulkan device at all is `vulkan_dev_spec`'s to say, shared with the

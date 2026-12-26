@@ -72,7 +72,9 @@ pub fn block_terms_into(
 /// conforming driver may take. What a driver computes is measured apart and declared beside the
 /// term ([`ReduceOrder::Int8Lanes`]): RADV on RDNA2, RDNA3 and RDNA4 contracts
 /// `native_mmv_mrow`'s multiply-adds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Term {
     /// `acc = (acc + s·dA·I) − m·sA`. The source writes `acc += s·dA·I − m·sA`
     /// (`native_mmv_mrow`'s `f0 * da * float(dp) - f1 * sa`, `native_gemm_mmq_*`'s
@@ -118,7 +120,9 @@ impl Term {
 }
 
 /// Which product of `s₀·I₀ + s₁·I₁` a driver fuses into the add.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum HalfFused {
     Neither,
     First,
@@ -132,7 +136,9 @@ pub enum HalfFused {
 /// the contractions, Q4_K's minimum term taken after the scaled dot, and the scaled dot's
 /// product taken as `s·(dA·I)`, not every reassociation. With `x = s·dA`
 /// (rounded), `M = m·sA` and the halves' `Iₕ`:
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Form {
     /// `acc + (x·I − M)`, every product rounded: as the one-scale sources write it.
     Written,
@@ -230,7 +236,9 @@ impl Form {
 }
 
 /// How a kernel spreads an output's blocks over its threads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Lanes {
     /// One thread adds every block in order (the tiled GEMMs: each thread owns its outputs).
     Sequential,
@@ -244,7 +252,9 @@ pub enum Lanes {
 
 /// The reduction order of an int8 kernel: how each block's term is formed and added, and over how
 /// many lanes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct Int8Order {
     pub lanes: Lanes,
     pub term: Term,
@@ -252,7 +262,19 @@ pub struct Int8Order {
 
 /// The order a quantizer's subgroup add sums a block's products in, where its scale is an f32
 /// and the sum therefore rounds ([`crate::emulate::quantize_summing`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub enum BlockSum {
     /// Element order: the host's sum, standing for a driver nothing is measured on.
     #[default]
@@ -266,7 +288,9 @@ pub enum BlockSum {
 /// ([`crate::precision::DispatchTag::order`]): the kernel's own part, fixed by its source, and
 /// the driver's, measured per device generation; a backend declares nothing where it has not
 /// measured the driver's. A reduction shape has a variant here only where a backend declares it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum ReduceOrder {
     /// The int8 kernels' block terms over their lanes ([`int8_dot_in_form`]).
     Int8Lanes {

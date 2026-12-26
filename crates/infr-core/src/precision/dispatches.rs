@@ -1,19 +1,24 @@
 //! How often each op of a run dispatched each kernel, the ops the report does not classify
 //! included, and the dispatches made under no op: what a kernel inventory of a run reads.
 
+use super::serial::Name;
 use super::{Phase, PrecisionReport};
 use std::collections::BTreeMap;
 
 /// One kernel under one op of a graph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct DispatchSite {
     /// The op's graph ([`graph_id`](super::graph_id)).
     pub graph: u64,
     /// The op's index in its graph's op list.
     pub index: u32,
     /// The op's kind, as the graph names it.
-    pub op: &'static str,
-    pub kernel: &'static str,
+    #[serde(deserialize_with = "super::serial::names")]
+    pub op: Name,
+    #[serde(deserialize_with = "super::serial::names")]
+    pub kernel: Name,
 }
 
 /// How many dispatches were recorded at each site. A forward that replays a recording records
@@ -23,14 +28,18 @@ pub type DispatchCounts = BTreeMap<DispatchSite, u64>;
 /// A kernel dispatched outside every op of a phase: with no op open (the decode replay's position
 /// advance and sampled-id log, which belong to the forward and not to one of its ops, and the
 /// cache-size bandwidth sweep a decode may run inside its forward), or with no phase marked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct UnplacedSite {
     /// The phase: of the forward open around a dispatch with no op, `None` with no forward open
     /// or no phase marked.
     pub phase: Option<Phase>,
     /// The op open with no phase marked; `None` with no op open.
-    pub op: Option<&'static str>,
-    pub kernel: &'static str,
+    #[serde(deserialize_with = "super::serial::names")]
+    pub op: Option<Name>,
+    #[serde(deserialize_with = "super::serial::names")]
+    pub kernel: Name,
 }
 
 impl PrecisionReport {

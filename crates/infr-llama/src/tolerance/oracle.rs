@@ -67,9 +67,12 @@ mod weights_key;
 use cleanup::{
     Kind, cleanup, generations, name_kind, remove_generation_if_bare, remove_owned, stale_by_name,
 };
+/// The cache's encoding of a run, for whatever else has to keep one bit for bit. It holds what a
+/// CPU reference run holds, so a device run's other fields are the caller's to keep.
+pub use codec::{decode as decode_run, encode as encode_run};
 use codec::{decode, encode, encode_routing, same_bits};
 pub use query::{Emulated, Pick, Query};
-use weights_key::weights_lines;
+pub use weights_key::weights_lines;
 
 /// The code fingerprint `build.rs` computed for this build, or `None` when it had no sources to
 /// hash.

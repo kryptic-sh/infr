@@ -1,8 +1,6 @@
 //! The `Recorder`'s account of what it records: the dispatch count, the first and last kernel,
 //! the profiling labels and the timestamp stamped before each dispatch.
 
-use std::collections::HashSet;
-
 use super::*;
 
 /// Intern a profiling shape label, leaking each DISTINCT string at most ONCE and handing back the
@@ -22,20 +20,11 @@ use super::*;
 /// (kernel, m, k, n) combination in the graph — so interning turns an unbounded per-token leak
 /// into a bounded one-time cost, while keeping the `&'static str` the label plumbing needs.
 ///
-/// The `Mutex` is fine here: this function is only ever reached under INFR_PROF_OP_SHAPES. The
-/// non-profiling path never calls it, never formats a string, and never touches this lock —
-/// callers check `self.op_shapes` first. A poisoned lock is recovered rather than propagated: a
-/// panic elsewhere must not turn profiling into a second, unrelated crash.
+/// The interner's lock is fine here: this function is only ever reached under
+/// INFR_PROF_OP_SHAPES. The non-profiling path never calls it, never formats a string, and never
+/// touches it — callers check `self.op_shapes` first.
 pub(super) fn intern_label(s: String) -> &'static str {
-    static INTERN: std::sync::LazyLock<std::sync::Mutex<HashSet<&'static str>>> =
-        std::sync::LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
-    let mut set = INTERN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(&hit) = set.get(s.as_str()) {
-        return hit;
-    }
-    let leaked: &'static str = Box::leak(s.into_boxed_str());
-    set.insert(leaked);
-    leaked
+    infr_core::precision::intern(&s)
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

@@ -1,6 +1,8 @@
 //! Norms and rope.
 
 use super::*;
+use crate::kernel_precision::{DIV_ULPS, ROUNDED_ULPS, RSQRT_ULPS, store_ulp};
+use crate::precision_table::Store;
 
 /// `kernels.vulkan.force_wave64` puts a device that can pin 32 on the wave64 path a GCN part
 /// takes: no cooperative-matrix tier, the subgroup range a wave64-only part reports, and a
@@ -439,4 +441,284 @@ fn qk_norm_rope_matches_cpu() {
     run_qk_norm_rope(17, 1, 512, 512, 1e6, 5, 5, false); // gemma4 full K
     run_qk_norm_rope(17, 16, 512, 512, 1e6, 5, 0, true); // gemma4 full Q + freq_factors
     run_qk_norm_rope(17, 1, 512, 512, 1e6, 5, 5, true); // gemma4 full K + freq_factors
+}
+
+/// What an f32 → f16 store on `be` may do where Vulkan leaves it to the implementation.
+struct F16Store {
+    /// Declared by infr only where its probe saw truncation and the device allows the
+    /// declaration (`spirv.rs`).
+    rounds_to_nearest: bool,
+    /// A subnormal result may read back as zero: no shader declares `DenormPreserve`.
+    flushes_subnormals: bool,
+}
+
+/// Ask the backend's own `store_f16`: two values three quarters of an f16 step past ±1, and
+/// values f16 holds only as subnormals.
+fn probe_f16_store(be: &VulkanBackend) -> F16Store {
+    // f16 has 10 fraction bits, so its step at 1 is 2^-10.
+    let step = 2f32.powi(-10);
+    let past = 1.0 + 0.75 * step;
+    // The ends and the middle of f16's subnormal range: its least step, 2^-24, up to half its
+    // least normal value, 2^-14.
+    let subnormals = [-24, -20, -15].map(|e| 2f32.powi(e));
+    let values: Vec<f32> = [past]
+        .into_iter()
+        .chain(subnormals)
+        .flat_map(|v| [v, -v])
+        .collect();
+    let n = values.len();
+    let src = upf32(be, &values);
+    let dst = nan_buffer(be, n * 2, BufferUsage::Activations);
+    let rec = be.recorder().unwrap();
+    rec.store_f16(src.as_ref(), dst.as_ref(), n, 0);
+    rec.finish().unwrap();
+    let got = download_f16(be, dst.as_ref(), n);
+    F16Store {
+        rounds_to_nearest: got[..2] == [1.0 + step, -(1.0 + step)],
+        flushes_subnormals: got[2..] != values[2..],
+    }
+}
+
+/// One case of the fused QK norm and rope: q of `rows` rows and `nheads` heads of `hd`, its
+/// first `rope_dim` elements rotated from position `pos` on.
+#[derive(Clone, Copy, Debug)]
+struct QkRopeCase {
+    rows: usize,
+    nheads: usize,
+    hd: usize,
+    rope_dim: usize,
+    theta: f32,
+    pos: u32,
+    eps: f32,
+}
+
+/// Every output of a [`QkRopeCase`] in f64, with what f32 arithmetic may add to its error.
+struct QkRopeHost {
+    want: Vec<f64>,
+    /// `|a| + |b|` of the two normalised inputs of an output's rotation, or `|value|` of an
+    /// unrotated one.
+    mag: Vec<f64>,
+    f32_err: Vec<f64>,
+}
+
+/// The f64 result of `case` over `x` (each head's q followed by its gate) and the norm weights
+/// `nw`. The angle is the one the kernels share with the CPU reference, `pos as f32 * freq` in
+/// f32, so the bound holds the arithmetic on it and not the angle's own rounding.
+fn qk_norm_rope_f64(case: QkRopeCase, x: &[f32], nw: &[f32]) -> QkRopeHost {
+    let QkRopeCase {
+        rows,
+        nheads,
+        hd,
+        rope_dim,
+        theta,
+        pos,
+        eps,
+    } = case;
+    // Error counts in ulps, each at most `f32::EPSILON` of its value. An add or multiply costs
+    // `ROUNDED_ULPS`, which assumes round to nearest, as does taking the host's `pos * freq`
+    // for the device's angle.
+    let unit = f64::from(f32::EPSILON);
+    // The shaders' `local_size_x`.
+    const THREADS: usize = 64;
+    // The sum of squares, all of one sign: the square, the adds of one thread's `hd / THREADS`
+    // terms and the levels of the reduction tree over the threads.
+    let sum = ((hd / THREADS) as f64 + f64::from(THREADS.ilog2())) * ROUNDED_ULPS;
+    // The divide by `hd`, then `+ eps`.
+    let mean = sum + DIV_ULPS + ROUNDED_ULPS;
+    // `inversesqrt` halves its argument's error and adds its own.
+    let scale = mean / 2.0 + RSQRT_ULPS;
+    // `x * scale * nw`.
+    let input = scale + 2.0 * ROUNDED_ULPS;
+    // Sine and cosine are each within `ROPE_SINCOS_ABS`; a rotated output then takes a multiply
+    // per term and one add (a contraction into `fma` only drops a rounding).
+    let rotated = input + crate::ops::ROPE_SINCOS_ABS / unit + 2.0 * ROUNDED_ULPS;
+
+    let freqs = infr_core::math::rope_freqs(theta, rope_dim);
+    let half = rope_dim / 2;
+    let n = rows * nheads * hd;
+    let (mut want, mut mag, mut f32_err) = (vec![0f64; n], vec![0f64; n], vec![0f64; n]);
+    for r in 0..rows {
+        for h in 0..nheads {
+            let q = &x[(r * nheads + h) * 2 * hd..][..hd];
+            let mean_sq = q.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / hd as f64;
+            let norm = 1.0 / (mean_sq + f64::from(eps)).sqrt();
+            let v: Vec<f64> = q
+                .iter()
+                .zip(nw)
+                .map(|(&q, &w)| f64::from(q) * norm * f64::from(w))
+                .collect();
+            let base = (r * nheads + h) * hd;
+            for i in rope_dim..hd {
+                want[base + i] = v[i];
+                mag[base + i] = v[i].abs();
+                f32_err[base + i] = input * unit * v[i].abs();
+            }
+            for p in 0..half {
+                let (a, b) = (v[p], v[p + half]);
+                let angle = f64::from((pos + r as u32) as f32 * freqs[p]);
+                let (s, c) = angle.sin_cos();
+                for (i, out) in [(p, a * c - b * s), (p + half, a * s + b * c)] {
+                    want[base + i] = out;
+                    mag[base + i] = a.abs() + b.abs();
+                    f32_err[base + i] = rotated * unit * (a.abs() + b.abs());
+                }
+            }
+        }
+    }
+    QkRopeHost { want, mag, f32_err }
+}
+
+/// A recorder entry for the fused QK norm and rope, by the kernel it dispatches.
+#[derive(Clone, Copy)]
+enum QkRopeBuild {
+    Plain,
+    PlainDyn,
+    Interleaved,
+    InterleavedDyn,
+}
+
+impl QkRopeBuild {
+    const ALL: [Self; 4] = [
+        Self::Plain,
+        Self::PlainDyn,
+        Self::Interleaved,
+        Self::InterleavedDyn,
+    ];
+
+    fn kernel(self) -> &'static str {
+        match self {
+            Self::Plain => "qk_norm_rope",
+            Self::PlainDyn => "qk_norm_rope_dyn",
+            Self::Interleaved => "qk_norm_rope_interleaved",
+            Self::InterleavedDyn => "qk_norm_rope_interleaved_dyn",
+        }
+    }
+
+    /// Run `case` over `x` and `nw` and return q's f16 outputs, holding the dispatch to this
+    /// build's kernel.
+    fn run(self, be: &VulkanBackend, case: QkRopeCase, x: &[f32], nw: &[f32]) -> Vec<f32> {
+        let QkRopeCase {
+            rows,
+            nheads,
+            hd,
+            rope_dim,
+            theta,
+            pos,
+            eps,
+        } = case;
+        let (x, nw) = (upf32(be, x), upf32(be, nw));
+        let (x, nw) = (x.as_ref(), nw.as_ref());
+        let params = be.alloc(8, BufferUsage::Activations).unwrap();
+        be.upload(params.as_ref(), bytemuck::cast_slice(&[pos, 0]))
+            .unwrap();
+        let params = params.as_ref();
+        let freqs = be.rope_freq_table(theta, rope_dim).unwrap();
+        let freqs = freqs.as_ref();
+        let n = rows * nheads * hd;
+        let y = nan_buffer(be, n * 2, BufferUsage::Activations);
+        let (head, row) = (2 * hd, nheads * 2 * hd);
+        let at = pos as usize;
+        let (_, grids) = record_counting_grids(be, None, |rec| {
+            let y = y.as_ref();
+            match self {
+                Self::Plain => rec.qk_norm_rope(
+                    x, nw, y, rows, nheads, hd, rope_dim, theta, freqs, at, 0, eps, None, 0, row,
+                    head,
+                ),
+                Self::PlainDyn => rec.qk_norm_rope_dyn(
+                    x, nw, params, None, y, rows, nheads, hd, rope_dim, theta, freqs, 0, eps, 0, 0,
+                    row, head,
+                ),
+                Self::Interleaved => rec.qk_norm_rope_interleaved(
+                    x, nw, y, rows, nheads, hd, rope_dim, theta, freqs, at, 0, eps, row,
+                ),
+                Self::InterleavedDyn => rec.qk_norm_rope_interleaved_dyn(
+                    x, nw, params, y, rows, nheads, hd, rope_dim, theta, freqs, 0, eps, row,
+                ),
+            }
+        });
+        let groups = (rows * nheads) as u32;
+        assert_eq!(grids, [(self.kernel(), wide_grid(groups, None))]);
+        download_f16(be, y.as_ref(), n)
+    }
+}
+
+/// Each output of the fused QK norm and rope's f16 builds without frequency factors that write
+/// a bound buffer (static or dynamic position, packed or interleaved source), over q beside its
+/// gate, is within the f16 store's rounding and the f32 arithmetic's own error of the f64 result
+/// at the shared angle, near the origin and deep in a context.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn qk_norm_rope_builds_match_f64_at_the_shared_angle() {
+    let be = be_with(|_| {});
+    let store = probe_f16_store(&be);
+    // How much of an f16 step the store may be off by.
+    let steps = if store.rounds_to_nearest { 0.5 } else { 1.0 };
+    // f16's least normal value.
+    let min_normal = f64::from(half::f16::MIN_POSITIVE);
+    let mut rng = rngr::XorShift64::new(0x716b_726f_7065);
+    let mut uniform = |n: usize, mid: f32| -> Vec<f32> {
+        (0..n).map(|_| mid + 2.0 * rng.next_f32() - 1.0).collect()
+    };
+    let (rows, nheads, eps) = (64usize, 8usize, 1e-6f32);
+    for (hd, rope_dim, theta) in [(256, 64, 1e7f32), (128, 128, 1e6), (256, 256, 1e6)] {
+        for pos in [0u32, 16, 200, 2048, 16384, 32704] {
+            let case = QkRopeCase {
+                rows,
+                nheads,
+                hd,
+                rope_dim,
+                theta,
+                pos,
+                eps,
+            };
+            let x = uniform(rows * nheads * 2 * hd, 0.0);
+            // Norm weights uniform in [0, 2).
+            let nw = uniform(hd, 1.0);
+            let host = qk_norm_rope_f64(case, &x, &nw);
+            let slack: Vec<f64> = host
+                .want
+                .iter()
+                .zip(&host.f32_err)
+                .map(|(w, e)| {
+                    let top = w.abs() + e;
+                    let rounding = steps * store_ulp(Store::F16, top);
+                    // An output that may be subnormal may be lost whole where the store
+                    // flushes.
+                    if store.flushes_subnormals && w.abs() - e < min_normal {
+                        rounding.max(top)
+                    } else {
+                        rounding
+                    }
+                })
+                .collect();
+            let bound: Vec<f64> = slack
+                .iter()
+                .zip(&host.f32_err)
+                .map(|(s, e)| s + e)
+                .collect();
+            for build in QkRopeBuild::ALL {
+                let got = build.run(&be, case, &x, &nw);
+                // The per-output bound only: an f16 store hides what an RMS of f32 error
+                // would show (see `infr_testkit::bound::score`).
+                let score =
+                    infr_testkit::bound::score_each(&got, &host.want, &host.mag, &bound, &slack);
+                let name = build.kernel();
+                eprintln!(
+                    "{name} {case:?} steps {steps} flush {}: {}",
+                    store.flushes_subnormals,
+                    score.worst_in_bound()
+                );
+                let i = score.worst_index;
+                assert!(
+                    score.worst_ratio <= 1.0,
+                    "{name} {case:?}: {}: {} vs {}, bound {:e}",
+                    score.worst_output(),
+                    got[i],
+                    host.want[i],
+                    bound[i],
+                );
+            }
+        }
+    }
 }

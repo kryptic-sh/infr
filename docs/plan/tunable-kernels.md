@@ -388,8 +388,8 @@ cover perf turn-offs and the reference tier's kernel choices. A mask makes the
 backend behave like a device without the feature, whereas a tuning parameter
 chooses between correct kernels on the hardware present (`gemm.cm8` showed even
 a probe-read opt-in can move: the probe resolves tuning first, picks the tile
-twice — once without the opt-in for the tuning facts — and `settle_gemm_cm8`
-turns it off where unusable). Specifically:
+twice — once without the opt-in for the tuning facts — and `settle_cm8` turns it
+off where unusable). Specifically:
 
 - **Device capability masks applied in the probe (for hardware simulation):**
   - `coopmat` (and `f16`, `force_wave64`): the device facts that select tuning

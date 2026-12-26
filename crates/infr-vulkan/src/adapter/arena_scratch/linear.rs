@@ -169,6 +169,7 @@ fn collect_float_linear(
     if is_f16
         && cm8_gemm_ok(
             env.caps,
+            env.tuning,
             &route_caps,
             dt,
             gemm_ok,
@@ -333,6 +334,7 @@ fn collect_quant_linear(
         && in_f.is_multiple_of(32);
     let cm8_ok = cm8_gemm_ok(
         env.caps,
+        env.tuning,
         &route_caps,
         dt,
         gemm_ok,

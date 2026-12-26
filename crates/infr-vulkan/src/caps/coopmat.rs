@@ -12,9 +12,9 @@ use super::*;
 ///    device that enumerates it (RADV/RDNA3+, NVIDIA, and reportedly some Battlemage drivers)
 ///    always gets it, regardless of `allow_8x8x16` — the opt-in must never move a device off the
 ///    proven kernel set.
-/// 2. [`COOPMAT_TILE_8`] (8x8x16, Intel Arc/ANV XMX) — only when `allow_8x8x16` (the
-///    `gemm.cm8` tuning parameter for f16; only `native_gemm_warp`'s `_cm8` builds exist at this
-///    shape, and Alchemist coopmat is a llama.cpp-documented regression, so it stays default-OFF).
+/// 2. [`COOPMAT_TILE_8`] (8x8x16, Intel Arc/ANV XMX) — only when `allow_8x8x16` (a tuning
+///    parameter whose `_cm8` builds take this shape, [`select_f16_coopmat_shape`]; Alchemist
+///    coopmat is a llama.cpp-documented regression, so each stays default-OFF).
 /// 3. `None` — no shape any kernel here is built for; the non-coopmat tiers take over.
 ///
 /// Pure function of the enumerated list + the opt-in flag (no env reads) so the selection is
@@ -36,23 +36,30 @@ pub fn select_coopmat_shape(
 }
 
 /// The f16 cooperative-matrix tile the device runs: [`select_coopmat_shape`] over the trusted f16
-/// shapes with `gemm_cm8` (the `gemm.cm8` tuning parameter) as its 8x8x16 opt-in, `None` unless
-/// the tier is `usable` (f16 and coopmat not masked off, not wave64), and [`COOPMAT_TILE_8`] only
-/// where the device `pins_16`: the `_cm8` builds run 128 threads as 8 warps of 16 lanes
-/// (XMX/DPAS is SIMD16-native) and reuse the kernel's 8-warp index math.
+/// shapes, `None` unless the tier is `usable` (f16 and coopmat not masked off, not wave64). Either
+/// opt-in allows [`COOPMAT_TILE_8`], each only where the device pins the width its builds run at:
 ///
-/// The probe calls it twice: once with `gemm_cm8 = false` for the tuning facts (`matrix_units`,
-/// which only a 16x16x16 tile sets, so the opt-in cannot move it), then with the resolved
-/// parameter for the tile the device is created with.
+/// * `cm8_sg8`, a parameter whose builds pin 8, where the device `pins_8`: DG2's 8x8x16 XMX
+///   (`dpas.8x8`) is SIMD8-native;
+/// * `gemm_cm8` (`gemm.cm8`, the `native_gemm_warp` `_cm8` builds) where it `pins_16`:
+///   those run 128 threads as 8 warps of 16 lanes and reuse the kernel's 8-warp index math.
+///
+/// The tile being picked does not say which parameter asked for it, so a route also reads its own,
+/// which [`settle_cm8`] turns off without its pin.
+///
+/// The probe calls it twice: once with both opt-ins off for the tuning facts (`matrix_units`,
+/// which only a 16x16x16 tile sets, so an opt-in cannot move it), then with the resolved
+/// parameters for the tile the device is created with.
 pub fn select_f16_coopmat_shape(
     trusted_f16_shapes: impl IntoIterator<Item = (u32, u32, u32)>,
     gemm_cm8: bool,
+    cm8_sg8: bool,
     usable: bool,
+    pins_8: bool,
     pins_16: bool,
 ) -> Option<(u32, u32, u32)> {
-    select_coopmat_shape(trusted_f16_shapes, gemm_cm8)
-        .filter(|_| usable)
-        .filter(|&s| s != COOPMAT_TILE_8 || pins_16)
+    let allow_8x8 = (cm8_sg8 && pins_8) || (gemm_cm8 && pins_16);
+    select_coopmat_shape(trusted_f16_shapes, allow_8x8).filter(|_| usable)
 }
 
 /// Extension-added `VkComponentTypeKHR` raw values (ash 0.38 predates these variants, so match by

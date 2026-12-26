@@ -134,6 +134,7 @@ pub(super) fn probe_support(
         device_name,
         subgroup_min,
         subgroup_max,
+        pins_8,
         pins_16,
         max_compute_workgroup_subgroups,
     } = query_properties(
@@ -205,9 +206,9 @@ pub(super) fn probe_support(
     // tier here: f16 is a coopmat prerequisite, so `!f16` ⇒ NO coopmat too — preserve that
     // AND, it is not a bug. A cooperative matrix spans the whole subgroup, and every coopmat
     // kernel here is written for 32-lane (or 16-lane) subgroups rather than 64-lane waves.
-    // The tile is picked twice: without the 8x8x16 opt-in for the tuning facts (only a
-    // 16x16x16 tile sets `matrix_units`, so the opt-in cannot move them), then with the
-    // resolved `gemm.cm8` below, which is the tile the device is created with.
+    // The tile is picked twice: without the 8x8x16 opt-ins for the tuning facts (only a
+    // 16x16x16 tile sets `matrix_units`, so an opt-in cannot move them), then with the
+    // resolved parameters below, which is the tile the device is created with.
     let f16c = vk::ComponentTypeKHR::FLOAT16;
     let trusted_f16: Vec<(u32, u32, u32)> = coopmat_configs
         .iter()
@@ -219,11 +220,13 @@ pub(super) fn probe_support(
         .collect();
     let has_f16 = has_f16 && vkcfg.f16;
     let f16_coopmat_usable = has_f16 && vkcfg.coopmat && !wave64;
-    let f16_shape = |gemm_cm8: bool| {
+    let f16_shape = |gemm_cm8: bool, cm8_sg8: bool| {
         crate::caps::select_f16_coopmat_shape(
             trusted_f16.iter().copied(),
             gemm_cm8,
+            cm8_sg8,
             f16_coopmat_usable,
+            pins_8,
             pins_16,
         )
     };
@@ -247,10 +250,10 @@ pub(super) fn probe_support(
         subgroup_max,
         wave64: sg_mode.is_wave64(),
         max_shared_memory: props.limits.max_compute_shared_memory_size,
-        matrix_units: f16_shape(false) == Some(infr_core::COOPMAT_TILE_16),
+        matrix_units: f16_shape(false, false) == Some(infr_core::COOPMAT_TILE_16),
         dot_accelerated: device_probe.dot4x8_signed_accelerated,
     };
-    let (tuned, tuning_report, coopmat_f16) = resolve_tuning(&facts, cfg, f16_shape)?;
+    let (tuned, tuning_report, coopmat_f16) = resolve_tuning(&facts, cfg, f16_shape, pins_16)?;
     let CoopmatSubTiers {
         has_coop_matrix,
         coopmat_f8,
@@ -459,17 +462,20 @@ type ResolvedTuning = (
 fn resolve_tuning(
     facts: &tuning::DeviceFacts,
     cfg: &Config,
-    f16_shape: impl Fn(bool) -> Option<(u32, u32, u32)>,
+    f16_shape: impl Fn(bool, bool) -> Option<(u32, u32, u32)>,
+    pins_16: bool,
 ) -> Result<ResolvedTuning> {
     let tuning::resolve::Resolved {
         tuning: mut tuned,
         report: mut tuning_report,
     } = tuning::resolve::resolve(facts, cfg).map_err(be)?;
-    let coopmat_f16 = f16_shape(tuned.gemm_cm8);
+    // No parameter with builds that pin 8 yet.
+    let cm8_sg8 = false;
+    let coopmat_f16 = f16_shape(tuned.gemm_cm8, cm8_sg8);
     // `gemm.cm8` is a tester's A/B switch, so say whether it engaged: on a 16x16x16 device,
     // or one with no usable 8x8x16 f16 tile, it changes nothing and the kernel set is the
     // default one.
-    match crate::caps::settle_gemm_cm8(&mut tuned.gemm_cm8, coopmat_f16) {
+    match crate::caps::settle_cm8(&mut tuned.gemm_cm8, coopmat_f16, 16, pins_16) {
         Ok(false) => {}
         Ok(true) => tracing::info!(
             "[infr] gemm.cm8: 8x8x16 f16 coopmat selected — native_gemm_warp _cm8 prefill \

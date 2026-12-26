@@ -275,8 +275,9 @@ impl Capabilities {
     pub fn f16_coopmat(&self) -> bool {
         self.coopmat_f16 == Some(COOPMAT_TILE_16)
     }
-    /// The 8x8x16 f16 tile was selected (Intel Arc XMX under `gemm.cm8`) — gates ONLY the
-    /// `native_gemm_warp` `_cm8` builds; every other coopmat family has no kernel at this shape.
+    /// The 8x8x16 f16 tile was selected (Intel Arc XMX, under a tuning parameter such as
+    /// `gemm.cm8`) — gates ONLY the `_cm8` builds, and not which of them: a caller reads its own
+    /// parameter too. Every other coopmat family has no kernel at this shape.
     pub fn f16_coopmat_8x8(&self) -> bool {
         self.coopmat_f16 == Some(COOPMAT_TILE_8)
     }

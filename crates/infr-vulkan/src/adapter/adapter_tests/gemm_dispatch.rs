@@ -41,7 +41,11 @@ fn q4k_linear_graph(m: usize, in_f: usize, out_f: usize) -> (Graph, TensorId, Te
 }
 
 /// The input, the Q4_K weight bytes and the host reference of a `q4k_linear_graph` shape.
-fn q4k_linear_case(m: usize, in_f: usize, out_f: usize) -> (Vec<f32>, Vec<u8>, Vec<f32>) {
+pub(super) fn q4k_linear_case(
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+) -> (Vec<f32>, Vec<u8>, Vec<f32>) {
     let x: Vec<f32> = (0..m * in_f)
         .map(|i| ((i % 89) as f32 - 44.0) * 0.013)
         .collect();
@@ -54,7 +58,7 @@ fn q4k_linear_case(m: usize, in_f: usize, out_f: usize) -> (Vec<f32>, Vec<u8>, V
 }
 
 /// The largest absolute difference of `got` from `want`, as a fraction of `want`'s RMS.
-fn worst_of_rms(got: &[f32], want: &[f32]) -> f64 {
+pub(super) fn worst_of_rms(got: &[f32], want: &[f32]) -> f64 {
     assert_eq!(got.len(), want.len());
     let rms = (want.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / want.len() as f64).sqrt();
     let worst = got.iter().zip(want).fold(0f64, |a, (g, w)| {

@@ -61,6 +61,8 @@ mod replay_cap;
 mod shader_bounds;
 #[path = "adapter_tests/tap_units.rs"]
 mod tap_units;
+#[path = "adapter_tests/tile8_routes.rs"]
+mod tile8_routes;
 
 /// A device without cooperative matrices (the only kind that takes the non-coopmat tier), with
 /// the packed int8 dot on or off.

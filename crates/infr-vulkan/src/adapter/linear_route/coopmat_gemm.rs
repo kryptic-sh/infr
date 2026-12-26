@@ -23,12 +23,19 @@ fn buffers_overlap(a: &dyn Buffer, b: &dyn Buffer) -> bool {
 }
 
 /// Whether the 8x8x16 `_cm8` cooperative-matrix prefill tile (Intel Arc/Xe2 XMX) takes this
-/// `Op::Linear`. Requires a resident weight buffer (`resident_buf`), `caps.f16_coopmat_8x8()`
-/// (only true when the device enumerates 8x8x16 f16 AND `gemm.cm8` is on), `route_caps.is_none()`
-/// (respecting `gemm.float_coopmat` / `gemm.quant_coopmat` / `exl3_prefill_coopmat`), shape
-/// alignment (`out_f % 128 == 0 && in_f % 64 == 0`), and a compiled `_cm8` SPIR-V for `dt`.
+/// `Op::Linear`. Requires a resident weight buffer (`resident_buf`), `gemm.cm8`, which device init
+/// turned off where it cannot engage, and `caps.f16_coopmat_8x8()`. The tile in `caps` is not
+/// enough: another parameter with `_cm8` builds may have picked it. Also requires
+/// `route_caps.is_none()` (respecting `gemm.float_coopmat` / `gemm.quant_coopmat` /
+/// `exl3_prefill_coopmat`), shape alignment (`out_f % 128 == 0 && in_f % 64 == 0`), and a compiled
+/// `_cm8` SPIR-V for `dt`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is one input of the shared predicate"
+)]
 pub(in crate::adapter) fn cm8_gemm_ok(
     caps: &infr_core::backend::Capabilities,
+    tuning: &crate::tuning::Tuning,
     route_caps: &Option<infr_core::backend::Capabilities>,
     dt: infr_core::DType,
     gemm_ok: bool,
@@ -39,6 +46,7 @@ pub(in crate::adapter) fn cm8_gemm_ok(
     gemm_ok
         && resident_buf
         && route_caps.is_none()
+        && tuning.gemm_cm8
         && caps.f16_coopmat_8x8()
         && out_f.is_multiple_of(128)
         && in_f.is_multiple_of(64)

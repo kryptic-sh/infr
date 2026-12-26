@@ -572,6 +572,7 @@ fn fused_prefill_gemm(
         let cm8_ok = is_f16
             && cm8_gemm_ok(
                 be_.caps(),
+                be_.tuning(),
                 &route_caps,
                 dt,
                 gemm_ok,
@@ -642,6 +643,7 @@ fn fused_prefill_gemm(
         gemm_ok && route_caps.is_none() && be_.caps().f16_coopmat() && native_dense_supported(dt);
     let cm8_ok = cm8_gemm_ok(
         be_.caps(),
+        be_.tuning(),
         &route_caps,
         dt,
         gemm_ok,

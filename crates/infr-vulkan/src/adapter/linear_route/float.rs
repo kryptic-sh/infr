@@ -122,6 +122,7 @@ pub(in crate::adapter) fn float_linear(
     let cm8_ok = is_f16
         && cm8_gemm_ok(
             be_.caps(),
+            be_.tuning(),
             &route_caps,
             dt,
             gemm_ok,

@@ -762,7 +762,7 @@ fn with_new_meta(mut m: SyntheticModel, key: &str, v: Meta) -> SyntheticModel {
 /// The first `len` ids of the oracle prompt: drawn from the vocabulary minus the double quote and
 /// the backslash, which the command line and llama.cpp's prompt escaping would rewrite, and minus
 /// the EOS id.
-fn ml3_prompt(len: usize) -> Vec<u32> {
+fn oracle_prompt(len: usize) -> Vec<u32> {
     let vocab = ds2_dims(N_GROUPS, N_GROUPS_USED, None).vocab as u32;
     let skip = |id: u32| matches!(token_text(id), '"' | '\\') || id == 2;
     let ids: Vec<u32> = (0..vocab).filter(|&id| !skip(id)).collect();
@@ -774,6 +774,7 @@ fn ml3_prompt(len: usize) -> Vec<u32> {
 mod deepseek2;
 mod deepseek32;
 mod deepseek4;
+mod llama_cpp_oracle;
 mod mistral_large3;
 mod mla_magnitude;
 mod vulkan;

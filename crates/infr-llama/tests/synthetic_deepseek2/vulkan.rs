@@ -116,7 +116,7 @@ fn gpu_synthetic_deepseek2_q8_experts_prefill_matches_cpu() {
         let mut worst = 0f32;
         let mut worst_ref = 0f32;
         for len in 1..=Q8_EXPERTS_MAX_PROMPT {
-            let prompt = ml3_prompt(len);
+            let prompt = oracle_prompt(len);
             let gpu = model
                 .prefill_logits_vulkan(&prompt)
                 .expect("vulkan prefill");
@@ -177,7 +177,7 @@ fn gpu_synthetic_deepseek2_q8_experts_long_prompt_matches_cpu() {
         &grouped_q8_experts_model(Q8_EXPERTS_NARROW_FF),
     );
     let model = load(&tmp);
-    let prompt = ml3_prompt(Q8_EXPERTS_LONG_PROMPT);
+    let prompt = oracle_prompt(Q8_EXPERTS_LONG_PROMPT);
     let gpu = model
         .prefill_logits_vulkan(&prompt)
         .expect("vulkan prefill");
@@ -214,7 +214,7 @@ fn gpu_synthetic_deepseek2_q8_experts_paged_matches_cpu() {
         &grouped_q8_experts_model(Q8_EXPERTS_NARROW_FF),
     );
     let model = load(&tmp);
-    let prompt = ml3_prompt(Q8_EXPERTS_MAX_PROMPT);
+    let prompt = oracle_prompt(Q8_EXPERTS_MAX_PROMPT);
     let tail = model
         .greedy_tail_vulkan(
             |c| c.paging.cache = Some(infr_core::SizeSpec::Bytes(Q8_EXPERTS_PAGER_BYTES)),

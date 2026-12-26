@@ -1,7 +1,9 @@
 //! Mistral-Large-3's attention temperature, against llama.cpp.
 
+use super::llama_cpp_oracle::{
+    ORACLE_KV, ORACLE_MAX_ABS, Oracle, OracleRun, as_llama_cpp_file, load_kv,
+};
 use super::*;
-use std::fmt::Write as _;
 
 // ─── Mistral-Large-3's attention temperature, against llama.cpp ───────────────────
 //
@@ -32,9 +34,6 @@ const ML3_TEMP_SCALE: f32 = 0.1;
 /// and two more steps of the floor past it.
 const ML3_PROMPT_LENS: [usize; 3] = [ML3_TEMP_LENGTH as usize, ML3_TEMP_LENGTH as usize + 1, 40];
 
-/// The llama.cpp logits for [`mistral_large3_model`] at each of [`ML3_PROMPT_LENS`].
-const ML3_ORACLE_FIXTURE: &str = "tests/fixtures/synthetic_mistral_large3_llama_cpp.txt";
-
 /// The expert-bank format of [`mistral_large3_quantized_model`]: one the batched MoE prefill has a
 /// kernel for.
 const ML3_EXPERT_DTYPE: infr_core::tensor::DType = infr_core::tensor::DType::Q8_0;
@@ -56,26 +55,7 @@ fn mistral_large3_model() -> SyntheticModel {
         &k("rope.scaling.original_context_length"),
         Meta::U32(ML3_TEMP_LENGTH),
     );
-    m = with_meta(
-        m,
-        "tokenizer.ggml.tokens",
-        Meta::StrArr(
-            (0..d.vocab as u32)
-                .map(|i| token_text(i).to_string())
-                .collect(),
-        ),
-    );
-    m = with_new_meta(m, "tokenizer.ggml.add_bos_token", Meta::Bool(false));
-    // The absorbed-MLA cache shape every DeepSeek converter writes (`DeepseekV2Model`): one KV
-    // head of one `[latent | rope]` key row, with the latent as the value. llama.cpp sizes its
-    // cache from them; infr derives all three from the MLA keys.
-    m = with_new_meta(m, &k("attention.head_count_kv"), Meta::U32(1));
-    m = with_new_meta(m, &k("attention.key_length"), Meta::U32(d.kv_row() as u32));
-    m = with_new_meta(
-        m,
-        &k("attention.value_length"),
-        Meta::U32(d.kv_lora_rank as u32),
-    );
+    m = as_llama_cpp_file(m, "deepseek2", &d);
     m = with_new_meta(
         m,
         &k("attention.temperature_length"),
@@ -113,91 +93,12 @@ fn mistral_large3_quantized_model() -> SyntheticModel {
     m
 }
 
-/// The byte length and FNV-1a digest of `model`'s GGUF, as the fixture's `# gguf:` line records.
-fn ml3_gguf_identity(model: &SyntheticModel) -> String {
-    let bytes = model.to_gguf_bytes();
-    format!(
-        "{} bytes, fnv1a64 {:#018x}",
-        bytes.len(),
-        infr_testkit::gguf::fnv1a64(&bytes)
-    )
-}
-
-/// One llama.cpp run in the fixture: the prompt ids and the last position's logits.
-struct Ml3Run {
-    tokens: Vec<u32>,
-    logits: Vec<f32>,
-}
-
-/// The fixture's `# gguf:` identity and its runs: `# tokens:` lists a run's prompt ids, and the
-/// value lines after it are its logits.
-fn read_ml3_fixture() -> (String, Vec<Ml3Run>) {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(ML3_ORACLE_FIXTURE);
-    let text =
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let mut identity = None;
-    let mut runs: Vec<Ml3Run> = Vec::new();
-    for line in text.lines() {
-        if let Some(id) = line.strip_prefix("# gguf: ") {
-            identity = Some(id.to_string());
-        } else if let Some(ids) = line.strip_prefix("# tokens:") {
-            runs.push(Ml3Run {
-                tokens: ids
-                    .split_whitespace()
-                    .map(|t| t.parse().expect("a token id"))
-                    .collect(),
-                logits: Vec::new(),
-            });
-        } else if !line.starts_with('#') && !line.trim().is_empty() {
-            runs.last_mut()
-                .unwrap_or_else(|| panic!("{}: a logit before any `# tokens:`", path.display()))
-                .logits
-                .push(line.trim().parse().expect("a logit"));
-        }
-    }
-    let identity = identity.unwrap_or_else(|| panic!("{} names no `# gguf:`", path.display()));
-    (identity, runs)
-}
-
-/// The fixture's runs, checked to be for [`ML3_PROMPT_LENS`]' prompts and the model's vocabulary.
-fn ml3_oracle_runs() -> Vec<Ml3Run> {
-    let (_, runs) = read_ml3_fixture();
-    let lens: Vec<usize> = runs.iter().map(|r| r.tokens.len()).collect();
-    assert_eq!(lens, ML3_PROMPT_LENS, "the fixture is for other lengths");
-    let vocab = ds2_dims(N_GROUPS, N_GROUPS_USED, None).vocab;
-    for Ml3Run { tokens, logits } in &runs {
-        assert_eq!(
-            *tokens,
-            ml3_prompt(tokens.len()),
-            "the fixture is for another prompt"
-        );
-        assert_eq!(logits.len(), vocab, "the fixture is for another vocabulary");
-    }
-    runs
-}
-
-/// The KV cache format the oracle runs at, on both engines, by the name llama.cpp's
-/// `--cache-type-k`/`--cache-type-v` and infr's `kv.type_k`/`kv.type_v` share: f32, so that what
-/// separates them is summation order and not where each rounds its cache to f16. infr's CPU MLA
-/// arm reads it natively; llama.cpp also runs with flash attention off, whose CPU path rounds the
-/// query to f16.
-const ML3_ORACLE_KV: &str = "f32";
-
-/// [`load`] with both KV sides pinned to the format named `kv`.
-fn load_kv(tmp: &TempGguf, kv: &str) -> infr_llama::SeamModel {
-    let mut cfg = env_cfg();
-    let dt = infr_core::budget::parse_kv_dtype(kv).expect("a KV format name");
-    cfg.kv.type_k = Some(dt);
-    cfg.kv.type_k_specified = true;
-    cfg.kv.type_v = Some(dt);
-    cfg.kv.type_v_specified = true;
-    load_with(tmp, cfg)
-}
-
-/// The bound on infr's CPU logits against llama.cpp's on the Mistral-Large-3-shaped file, both at
-/// [`ML3_ORACLE_KV`]. The fixture header records the gaps measured when the data was made, and the
-/// gap the temperature itself makes, which this bound separates by orders of magnitude.
-const ML3_ORACLE_MAX_ABS: f32 = 1e-4;
+/// The llama.cpp data of [`mistral_large3_model`].
+const ML3_ORACLE: Oracle = Oracle {
+    fixture: "tests/fixtures/synthetic_mistral_large3_llama_cpp.txt",
+    lens: &ML3_PROMPT_LENS,
+    regenerate: ML3_REGENERATE,
+};
 
 /// **The external oracle for the attention temperature, in CI.** infr's CPU prefill of the
 /// Mistral-Large-3-shaped file against llama.cpp's logits at every stored length: below the
@@ -210,11 +111,11 @@ const ML3_ORACLE_MAX_ABS: f32 = 1e-4;
 #[test]
 fn synthetic_mistral_large3_cpu_matches_llama_cpp() {
     let tmp = TempGguf::write("ml3-oracle-cpu", &mistral_large3_model());
-    let model = load_kv(&tmp, ML3_ORACLE_KV);
-    for Ml3Run {
+    let model = load_kv(&tmp, ORACLE_KV);
+    for OracleRun {
         tokens,
         logits: want,
-    } in ml3_oracle_runs()
+    } in ML3_ORACLE.runs()
     {
         let got = model.prefill_logits_cpu(&tokens).expect("cpu prefill");
         let err = max_abs_diff(&got, &want);
@@ -224,7 +125,7 @@ fn synthetic_mistral_large3_cpu_matches_llama_cpp() {
             tokens.len()
         );
         assert!(
-            err < ML3_ORACLE_MAX_ABS,
+            err < ORACLE_MAX_ABS,
             "infr's CPU misses llama.cpp by {err} at {} tokens on the synthetic Mistral-Large-3",
             tokens.len()
         );
@@ -270,7 +171,7 @@ fn ml3_attn_temps(
 #[test]
 fn synthetic_mistral_large3_straddling_chunk_matches_one_row_at_a_time() {
     let tmp = TempGguf::write("ml3-straddle", &mistral_large3_quantized_model());
-    let prompt = ml3_prompt(*ML3_PROMPT_LENS.last().expect("lengths"));
+    let prompt = oracle_prompt(*ML3_PROMPT_LENS.last().expect("lengths"));
     let len = ML3_TEMP_LENGTH;
     let (chunked, temps) = ml3_attn_temps(&tmp, &prompt, None);
     println!("mistral-large-3 chunked AttnTemp (rows, pos): {temps:?}");
@@ -307,7 +208,7 @@ fn synthetic_mistral_large3_straddling_chunk_matches_one_row_at_a_time() {
 fn gpu_synthetic_mistral_large3_straddling_chunk_matches_one_row_at_a_time() {
     let _lk = gpu_serial_lock();
     let tmp = TempGguf::write("ml3-straddle-vk", &mistral_large3_quantized_model());
-    let prompt = ml3_prompt(*ML3_PROMPT_LENS.last().expect("lengths"));
+    let prompt = oracle_prompt(*ML3_PROMPT_LENS.last().expect("lengths"));
     let (_, temps) = ml3_attn_temps(&tmp, &prompt, None);
     assert!(
         temps
@@ -351,10 +252,10 @@ fn gpu_synthetic_mistral_large3_matches_llama_cpp() {
     let _lk = gpu_serial_lock();
     let tmp = TempGguf::write("ml3-oracle-vk", &mistral_large3_model());
     let model = load_kv(&tmp, "f16");
-    for Ml3Run {
+    for OracleRun {
         tokens,
         logits: want,
-    } in ml3_oracle_runs()
+    } in ML3_ORACLE.runs()
     {
         let len = tokens.len();
         let got = model
@@ -386,7 +287,7 @@ fn gpu_synthetic_mistral_large3_matches_llama_cpp() {
 fn temperature_is_inert_before_its_length(
     logits: impl Fn(&str, &SyntheticModel, &[u32]) -> Vec<f32>,
 ) {
-    let below = ml3_prompt(ML3_TEMP_LENGTH as usize);
+    let below = oracle_prompt(ML3_TEMP_LENGTH as usize);
     let on = logits("ml3-on-below", &mistral_large3_model(), &below);
     let off = logits(
         "ml3-off-below",
@@ -400,7 +301,7 @@ fn temperature_is_inert_before_its_length(
         "the temperature moved the logits before its length"
     );
 
-    let past = ml3_prompt(*ML3_PROMPT_LENS.last().expect("lengths"));
+    let past = oracle_prompt(*ML3_PROMPT_LENS.last().expect("lengths"));
     assert_moves(
         "mistral-large-3 temperature on vs off past its length",
         &logits("ml3-on-past", &mistral_large3_model(), &past),
@@ -426,113 +327,47 @@ fn gpu_synthetic_mistral_large3_temperature_is_inert_before_its_length() {
     });
 }
 
-/// The command that regenerates [`ML3_ORACLE_FIXTURE`].
+/// The command that regenerates [`ML3_ORACLE`]'s file.
 const ML3_REGENERATE: &str = "INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo \
                               test -p infr-llama --test synthetic_deepseek2 -- --ignored \
                               synthetic_mistral_large3_regenerate_llama_cpp_fixture";
 
 /// **The checked-in llama.cpp data was made from the file [`mistral_large3_model`] writes today.**
-/// A change to the builder or to the testkit's GGUF writer that moves a byte of the file fails
-/// here, rather than leaving infr scored against data for another model.
 #[test]
 fn synthetic_mistral_large3_llama_cpp_fixture_matches_its_gguf() {
-    let (identity, _) = read_ml3_fixture();
-    assert_eq!(
-        identity,
-        ml3_gguf_identity(&mistral_large3_model()),
-        "{ML3_ORACLE_FIXTURE} was made from another GGUF; regenerate it with `{ML3_REGENERATE}`"
-    );
+    ML3_ORACLE.assert_made_from(&mistral_large3_model());
 }
 
-/// Recompute [`ML3_ORACLE_FIXTURE`]: write the synthetic GGUF, run `llama-debug --save-logits` on
-/// each prompt's text (the binary `INFR_LLAMA_DEBUG` names), check llama.cpp tokenized it to
-/// exactly those ids, and record its last-position logits with the build's version line, the
-/// command, the file's identity, and what infr's CPU measured against them. The result is compared
-/// with the checked-in file, or written into the directory `INFR_LLAMA_FIXTURE_OUT` names, so
-/// running every ignored test with llama.cpp configured never rewrites the tree. Without
-/// `INFR_LLAMA_DEBUG` it returns at once.
+/// Recompute [`ML3_ORACLE`]'s file ([`Oracle::regenerate_from`]), with what infr's CPU measured
+/// against it.
 #[test]
 #[ignore = "recomputes the llama.cpp fixture: needs INFR_LLAMA_DEBUG (a llama-debug binary)"]
 fn synthetic_mistral_large3_regenerate_llama_cpp_fixture() {
-    use infr_testkit::llama_cpp::{
-        llama_cpp_version, llama_debug_logits, run_headless, write_or_compare_fixture,
-    };
-    let Ok(exe) = std::env::var("INFR_LLAMA_DEBUG") else {
-        eprintln!("skip: INFR_LLAMA_DEBUG not set");
-        return;
-    };
     let model = mistral_large3_model();
-    let tmp = TempGguf::write("ml3-oracle", &model);
-    let version = llama_cpp_version(&exe);
-    let ours = load_kv(&tmp, ML3_ORACLE_KV);
+    let tmp = TempGguf::write("ml3-oracle-ours", &model);
+    let ours = load_kv(&tmp, ORACLE_KV);
     let ours_f16 = load_kv(&tmp, "f16");
     let tmp_off = TempGguf::write("ml3-oracle-off", &mistral_large3_without_temperature());
-    let ours_off = load_kv(&tmp_off, ML3_ORACLE_KV);
-    let kv = ML3_ORACLE_KV;
-    // Flash attention off: llama.cpp's CPU flash path rounds the query to f16, which put the two
-    // engines 4e-3 apart where the f32 path leaves them 4e-6 apart (measured at generation). No
-    // device: a build with a GPU backend would otherwise offload and compute other bits than the
-    // CPU-only build the data was made with, and compare mode needs identical data lines.
-    let args: [&std::ffi::OsStr; 8] = [
-        "--cache-type-k".as_ref(),
-        kv.as_ref(),
-        "--cache-type-v".as_ref(),
-        kv.as_ref(),
-        "--flash-attn".as_ref(),
-        "off".as_ref(),
-        "--device".as_ref(),
-        "none".as_ref(),
-    ];
-    // The build's own device list, recorded so a regeneration on another build can be told apart.
-    let devices: String = run_headless(&exe, &["--list-devices".as_ref()])
-        .lines()
-        .skip_while(|l| !l.starts_with("Available devices"))
-        .map(|l| format!("#   {}\n", l.trim()))
-        .collect();
-    let mut header = format!(
+    let ours_off = load_kv(&tmp_off, ORACLE_KV);
+    ML3_ORACLE.regenerate_from(
+        "ml3-oracle",
+        &model,
         "# llama.cpp logits for the synthetic Mistral-Large-3-shaped deepseek2 model\n\
-         # (`mistral_large3_model` in synthetic_deepseek2/mistral_large3.rs) at the last position of each prompt,\n\
-         # one per vocabulary id.\n\
-         # llama.cpp {version}, run on the CPU (`--device none`); `llama-debug --list-devices`:\n\
-         {devices}\
-         # Regenerate: {ML3_REGENERATE}\n\
-         # which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
-         --logits-output-dir <dir> --cache-type-k {kv} --cache-type-v {kv} \
-         --flash-attn off --device none\n\
-         # gguf: {}\n",
-        ml3_gguf_identity(&model)
+         # (`mistral_large3_model` in synthetic_deepseek2/mistral_large3.rs) at the last position \
+         of each prompt,\n\
+         # one per vocabulary id.\n",
+        |ids, logits| {
+            let cpu = ours.prefill_logits_cpu(ids).expect("cpu prefill");
+            let off = ours_off.prefill_logits_cpu(ids).expect("cpu prefill");
+            let f16 = ours_f16.prefill_logits_cpu(ids).expect("cpu prefill");
+            format!(
+                "infr CPU at {} tokens: max |logit diff| {:e}; with the temperature off {:e}; \
+                 at an f16 KV cache {:e}",
+                ids.len(),
+                max_abs_diff(&cpu, logits),
+                max_abs_diff(&off, logits),
+                max_abs_diff(&f16, logits)
+            )
+        },
     );
-    let mut body = String::new();
-    for len in ML3_PROMPT_LENS {
-        let ids = ml3_prompt(len);
-        let prompt: String = ids.iter().map(|&id| token_text(id)).collect();
-        let (tokens, logits) = llama_debug_logits(&exe, tmp.path(), &prompt, &args);
-        assert_eq!(tokens, ids, "llama.cpp tokenized the prompt differently");
-        assert!(
-            logits.iter().all(|v| v.is_finite()),
-            "non-finite llama.cpp logits"
-        );
-        let cpu = ours.prefill_logits_cpu(&ids).expect("cpu prefill");
-        let off = ours_off.prefill_logits_cpu(&ids).expect("cpu prefill");
-        let f16 = ours_f16.prefill_logits_cpu(&ids).expect("cpu prefill");
-        let _ = writeln!(
-            header,
-            "# infr CPU at {len} tokens: max |logit diff| {:e}; with the temperature off {:e}; \
-             at an f16 KV cache {:e}",
-            max_abs_diff(&cpu, &logits),
-            max_abs_diff(&off, &logits),
-            max_abs_diff(&f16, &logits)
-        );
-        let ids: Vec<String> = tokens.iter().map(u32::to_string).collect();
-        let _ = writeln!(body, "# tokens: {}", ids.join(" "));
-        for v in &logits {
-            let _ = writeln!(body, "{v}");
-        }
-    }
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(ML3_ORACLE_FIXTURE);
-    let text = format!("{header}{body}");
-    if let Some(written) = write_or_compare_fixture(&path, &text) {
-        println!("wrote {}", written.display());
-    }
-    print!("{header}");
 }

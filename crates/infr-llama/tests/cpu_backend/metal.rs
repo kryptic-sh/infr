@@ -206,7 +206,7 @@ fn metal_llama_replay_matches_static() {
 /// Every pair's greedy reply must equal the REFERENCE CPU backend's with an f16 KV cache, for the
 /// reason in [`seam_vulkan_matches_cpu`]'s doc. The KV formats round differently, so an exact match
 /// needs a prompt whose reply has no near tie: a changed prompt or date can fail here without a
-/// defect (`docs/backlog/metal-kv-q8-near-tie.md`).
+/// defect (`docs/backends/metal.md`, "Quantized KV caches").
 #[cfg(target_os = "macos")]
 #[test]
 fn metal_kv_scratch_paths_are_coherent() {

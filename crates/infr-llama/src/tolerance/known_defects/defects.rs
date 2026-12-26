@@ -1704,34 +1704,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     //    `AmdRdna4` bucket, so every RDNA4 part under this driver is held to these ceilings, not
     //    just the 9060 XT; the numbers are the 9060 XT's.
     KnownDefect {
-        id: "ernie-0.3b-q4-gpu-decode-mixed-f32-i8-rdna4-win",
-        backlog: "mixed-precision-phases",
-        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
-        config: "gpu",
-        scope: RDNA4_QUANT,
-        matcher: DefectMatch::MixedPhase {
-            phase: "decode",
-            linear_math: &["F32", "Int8/b32"],
-        },
-        note: "ERNIE-4.5-0.3B Q4_K_M gpu decode on AMD Windows RDNA4 (RX 9060 XT) mixes F32 \
-               native_q4k_rm2_reg/native_q6k GEMVs with Int8/b32 native_mmv_mrow_* (prompts 0, \
-               1, 2)",
-    },
-    KnownDefect {
-        id: "ernie-0.3b-q4-gpu-ub32-decode-mixed-f32-i8-rdna4-win",
-        backlog: "mixed-precision-phases",
-        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_QUANT,
-        matcher: DefectMatch::MixedPhase {
-            phase: "decode",
-            linear_math: &["F32", "Int8/b32"],
-        },
-        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 decode on AMD Windows RDNA4 (RX 9060 XT) mixes \
-               F32 native_q4k_rm2_reg/native_q6k GEMVs with Int8/b32 native_mmv_mrow_* \
-               (prompts 0, 2)",
-    },
-    KnownDefect {
         id: "gemma3-1b-gpu-prefill-mixed-f16-i8-rdna4-win",
         backlog: "mixed-precision-phases",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
@@ -2012,148 +1984,9 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     //    driver gives no cooperative matrices (`coopmat_trust`; the run is in
     //    docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). The scope is the `AmdRdna2`
     //    bucket, so every RDNA2 part under this driver (other Raphael iGPUs, discrete RX 6000
-    //    cards) is held to these entries, the numbers being the Ryzen 5 7600's. Three entries sit
-    //    within about 2% of their shadow bound and could go stale on another part:
-    //    `qwen3-1.7b-gpu-ub32-decode-kl-max-rdna2-win` (1.01x) and
-    //    `gemma3-1b-gpu-first-kl-max-rdna2-win` with its `gpu-ub32` twin (1.02x) ──────────────
-    KnownDefect {
-        id: "ernie-0.3b-q4-gpu-decode-mixed-f32-i8-rdna2-win",
-        backlog: "mixed-precision-phases",
-        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
-        config: "gpu",
-        scope: RDNA2_QUANT,
-        matcher: DefectMatch::MixedPhase {
-            phase: "decode",
-            linear_math: &["F32", "Int8/b32"],
-        },
-        note: "ERNIE-4.5-0.3B Q4_K_M gpu decode on AMD Windows RDNA2 (Ryzen 5 7600 iGPU) mixes \
-               F32 native_q4k_rm2_reg/native_q6k GEMVs with Int8/b32 native_mmv_mrow_* \
-               (prompts 0, 1, 2)",
-    },
-    KnownDefect {
-        id: "ernie-0.3b-q4-gpu-ub32-decode-mixed-f32-i8-rdna2-win",
-        backlog: "mixed-precision-phases",
-        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA2_QUANT,
-        matcher: DefectMatch::MixedPhase {
-            phase: "decode",
-            linear_math: &["F32", "Int8/b32"],
-        },
-        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 decode on AMD Windows RDNA2 (Ryzen 5 7600 iGPU) \
-               mixes F32 native_q4k_rm2_reg/native_q6k GEMVs with Int8/b32 native_mmv_mrow_* \
-               (prompts 0, 2)",
-    },
-    KnownDefect {
-        id: "ernie-0.3b-q4-gpu-ub32-tail-conflict-rdna2-win",
-        backlog: "emulation-attention-gaps",
-        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA2_QUANT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 prompt 1 (32+3 chunks) hits 1 conflicted op on \
-               AMD Windows RDNA2 (Ryzen 5 7600 iGPU)",
-    },
-    KnownDefect {
-        id: "gemma3-1b-gpu-first-kl-max-rdna2-win",
-        backlog: "shadow-gate-findings",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu",
-        scope: RDNA2_QUANT,
-        matcher: DefectMatch::Numeric {
-            phase: "first",
-            metric: "kl_max",
-            max_measured: 1.32e-2,
-        },
-        note: "gemma-3-1b gpu prompt 0 first kl_max 1.2392e-2 at pos 1 over the 1.2146e-2 \
-               shadow bound, on AMD Windows RDNA2 (Ryzen 5 7600 iGPU)",
-    },
-    KnownDefect {
-        id: "gemma3-1b-gpu-decode-mixed-f32-i8-rdna2-win",
-        backlog: "mixed-precision-phases",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu",
-        scope: RDNA2_QUANT,
-        matcher: DefectMatch::MixedPhase {
-            phase: "decode",
-            linear_math: &["F32", "Int8/b32"],
-        },
-        note: "gemma-3-1b gpu decode on AMD Windows RDNA2 (Ryzen 5 7600 iGPU) mixes F32 \
-               native_q4k_rm2_reg/native_q5_0/native_q8_0 GEMVs with Int8/b32 \
-               native_mmv_mrow_* (prompts 0, 1, 2)",
-    },
-    KnownDefect {
-        id: "gemma3-1b-gpu-prefill-top1-rdna2-win",
-        backlog: "shadow-gate-findings",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu",
-        scope: RDNA2_QUANT,
-        matcher: DefectMatch::Numeric {
-            phase: "prefill",
-            metric: "top1",
-            max_measured: 1.8,
-        },
-        note: "gemma-3-1b gpu prompt 2 prefill top-1 miss at pos 156, widest 1.682 nats over \
-               the 1.50-nat near-tie margin, on AMD Windows RDNA2 (Ryzen 5 7600 iGPU)",
-    },
-    KnownDefect {
-        id: "gemma3-1b-gpu-ub32-first-kl-max-rdna2-win",
-        backlog: "shadow-gate-findings",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA2_QUANT,
-        matcher: DefectMatch::Numeric {
-            phase: "first",
-            metric: "kl_max",
-            max_measured: 1.32e-2,
-        },
-        note: "gemma-3-1b gpu-ub32 prompt 0 first kl_max 1.2392e-2 at pos 1 over the 1.2146e-2 \
-               shadow bound, on AMD Windows RDNA2 (Ryzen 5 7600 iGPU)",
-    },
-    KnownDefect {
-        id: "gemma3-1b-gpu-ub32-decode-mixed-f32-i8-rdna2-win",
-        backlog: "mixed-precision-phases",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA2_QUANT,
-        matcher: DefectMatch::MixedPhase {
-            phase: "decode",
-            linear_math: &["F32", "Int8/b32"],
-        },
-        note: "gemma-3-1b gpu-ub32 decode on AMD Windows RDNA2 (Ryzen 5 7600 iGPU) mixes F32 \
-               native_q4k_rm2_reg/native_q5_0/native_q8_0 GEMVs with Int8/b32 \
-               native_mmv_mrow_* (prompts 0, 1, 2)",
-    },
-    KnownDefect {
-        id: "gemma3-1b-gpu-ub32-prefill-top1-rdna2-win",
-        backlog: "shadow-gate-findings",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA2_QUANT,
-        matcher: DefectMatch::Numeric {
-            phase: "prefill",
-            metric: "top1",
-            max_measured: 1.8,
-        },
-        note: "gemma-3-1b gpu-ub32 prompt 2 prefill top-1 miss at pos 156, widest 1.682 nats \
-               over the 1.50-nat near-tie margin, on AMD Windows RDNA2 (Ryzen 5 7600 iGPU)",
-    },
-    KnownDefect {
-        id: "lfm3-q4-gpu-decode-mixed-f32-i8-rdna2-win",
-        backlog: "mixed-precision-phases",
-        model: "LFM3-1.7B-Q4_K_M.gguf",
-        config: "gpu",
-        scope: RDNA2_QUANT,
-        matcher: DefectMatch::MixedPhase {
-            phase: "decode",
-            linear_math: &["F32", "Int8/b32"],
-        },
-        note: "LFM3-1.7B Q4_K_M gpu decode on AMD Windows RDNA2 (Ryzen 5 7600 iGPU) mixes F32 \
-               native_q4k_rm2_reg/native_q6k GEMVs with Int8/b32 native_mmv_mrow_* (prompts 0, \
-               1, 2)",
-    },
+    //    cards) is held to these entries, the numbers being the Ryzen 5 7600's.
+    //    `qwen3-1.7b-gpu-ub32-decode-kl-max-rdna2-win` sits within about 2% of its shadow bound
+    //    (1.01x) and could go stale on another part ─────────────────────────────────────────────
     KnownDefect {
         id: "lfm3-q4-gpu-prefill-mixed-f32-i8-rdna2-win",
         backlog: "mixed-precision-phases",
@@ -2169,32 +2002,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                some prompts) (prompts 1, 2)",
     },
     KnownDefect {
-        id: "lfm3-q4-gpu-ub32-decode-mixed-f32-i8-rdna2-win",
-        backlog: "mixed-precision-phases",
-        model: "LFM3-1.7B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA2_QUANT,
-        matcher: DefectMatch::MixedPhase {
-            phase: "decode",
-            linear_math: &["F32", "Int8/b32"],
-        },
-        note: "LFM3-1.7B Q4_K_M gpu-ub32 decode on AMD Windows RDNA2 (Ryzen 5 7600 iGPU) mixes \
-               F32 native_q4k_rm2_reg/native_q6k GEMVs with Int8/b32 native_mmv_mrow_* \
-               (prompts 0, 2)",
-    },
-    KnownDefect {
-        id: "lfm3-q4-gpu-ub32-tail-conflict-rdna2-win",
-        backlog: "emulation-attention-gaps",
-        model: "LFM3-1.7B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA2_QUANT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "LFM3-1.7B Q4_K_M gpu-ub32 prompt 1 (a 32-row chunk plus a short \
-               tail) hits 12 conflicted ops on AMD Windows RDNA2 (Ryzen 5 7600 iGPU)",
-    },
-    KnownDefect {
         id: "lfm3-q4-gpu-ub32-prefill-mixed-f32-i8-rdna2-win",
         backlog: "mixed-precision-phases",
         model: "LFM3-1.7B-Q4_K_M.gguf",
@@ -2205,48 +2012,9 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             linear_math: &["F32", "Int8/b32"],
         },
         note: "LFM3-1.7B Q4_K_M gpu-ub32 prefill on AMD Windows RDNA2 (Ryzen 5 7600 iGPU) \
-               mixes F32 native_q4k with Int8/b32 native_gemm_mmq_*_streamed (and \
-               native_gemm_dp4a_* on some prompts) (prompt 2)",
-    },
-    KnownDefect {
-        id: "qwen3-0.6b-gpu-decode-mixed-f32-i8-rdna2-win",
-        backlog: "mixed-precision-phases",
-        model: "Qwen3-0.6B-Q4_K_M.gguf",
-        config: "gpu",
-        scope: RDNA2_QUANT,
-        matcher: DefectMatch::MixedPhase {
-            phase: "decode",
-            linear_math: &["F32", "Int8/b32"],
-        },
-        note: "Qwen3-0.6B gpu decode on AMD Windows RDNA2 (Ryzen 5 7600 iGPU) mixes F32 \
-               native_q4k_rm2_reg/native_q6k GEMVs with Int8/b32 native_mmv_mrow_* (prompts 0, \
-               1, 2)",
-    },
-    KnownDefect {
-        id: "qwen3-0.6b-gpu-ub32-decode-mixed-f32-i8-rdna2-win",
-        backlog: "mixed-precision-phases",
-        model: "Qwen3-0.6B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA2_QUANT,
-        matcher: DefectMatch::MixedPhase {
-            phase: "decode",
-            linear_math: &["F32", "Int8/b32"],
-        },
-        note: "Qwen3-0.6B gpu-ub32 decode on AMD Windows RDNA2 (Ryzen 5 7600 iGPU) mixes F32 \
-               native_q4k_rm2_reg/native_q6k GEMVs with Int8/b32 native_mmv_mrow_* (prompts 0, \
-               2)",
-    },
-    KnownDefect {
-        id: "qwen3-0.6b-gpu-ub32-tail-conflict-rdna2-win",
-        backlog: "emulation-attention-gaps",
-        model: "Qwen3-0.6B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA2_QUANT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "Qwen3-0.6B gpu-ub32 prompt 1 (32+1 chunks) hits 56 conflicted ops on AMD \
-               Windows RDNA2 (Ryzen 5 7600 iGPU)",
+               mixes F32 native_mrow_q6k and native_q4k with Int8/b32 \
+               native_gemm_mmq_*_streamed and native_mmv_mrow_* (prompt 1), and F32 native_q4k \
+               with Int8/b32 native_gemm_mmq_*_streamed (prompt 2)",
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-ub32-decode-kl-max-rdna2-win",

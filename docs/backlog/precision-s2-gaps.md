@@ -34,15 +34,18 @@
   it; a method that calls `kv_inline` with `None` for a dequant build, for one,
   passes it. Cross-checking each dispatch's declared KV read against the kernel
   actually bound, at run time, is plan 23 S5's job.
-- **The per-forward emulation has run on the RX 7900 XTX and the Raphael iGPU
-  (Mesa RADV) and on the RX 9060 XT (Mesa RADV and the AMD Windows driver)
-  only.** How it works: `docs/testing/gpu-tolerance.md`, "The precision report".
-  Gate runs on the RX 9060 XT have pruned its `ub32` tail-conflict entries under
-  Mesa RADV (Qwen3-1.7B, ERNIE, LFM3 Q4_K_M, Qwen3.5 and Bonsai-2) and under the
-  AMD Windows driver (ERNIE, LFM3 Q4_K_M, Qwen3 and Qwen3.5), exl3 apart
-  (2026-12-24, `main` at `70cb7b8e`). Owed on RDNA4 RADV: an `exl3` run as a
-  check of the emulation, with no RDNA4 RADV tail-conflict entry to prune. Owed
-  on every other device class: a gate run that scores the cells its
+- **The per-forward emulation has run on the RX 7900 XTX (Mesa RADV), and on the
+  Raphael iGPU and the RX 9060 XT (Mesa RADV and the AMD Windows driver) only.**
+  How it works: `docs/testing/gpu-tolerance.md`, "The precision report". Gate
+  runs on the RX 9060 XT have pruned its `ub32` tail-conflict entries under Mesa
+  RADV (Qwen3-1.7B, ERNIE, LFM3 Q4_K_M, Qwen3.5 and Bonsai-2) and under the AMD
+  Windows driver (ERNIE, LFM3 Q4_K_M, Qwen3 and Qwen3.5), exl3 apart
+  (2026-12-24, `main` at `70cb7b8e`). On the Raphael iGPU under the AMD Windows
+  driver, the `rdna2-win` tail-conflict entries of ERNIE, LFM3 Q4 and Qwen3-0.6B
+  are pruned (`dbc3dd9a1`); `qwen35-0.8b-gpu-ub32-tail-conflict-rdna2-win` is
+  still owed. Owed on RDNA4 RADV: an `exl3` run as a check of the emulation,
+  with no RDNA4 RADV tail-conflict entry to prune. Owed on every other device
+  class with such entries: a gate run that scores the cells its
   `*-gpu-ub32-tail-conflict*` and `*-gpu-float-ub32-tail-conflict*` entries
   excuse (all `NotEmulated` "conflicted op") and prunes the entries it reports
   stale, unless a count mismatch or a conflict within one forward shows up

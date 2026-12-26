@@ -19,6 +19,15 @@ the MX550 with the ceiling lifted. The
 `crates/infr-llama/src/tolerance/known_defects/defects.rs` hold the cells until
 this is decided.
 
+**Also under AMD's Windows driver** (26.12.1, gate runs on `dbc3dd9a1`,
+2026-12-27): the same cell's prefill runs F32 `native_mrow_q6k` beside int8 on
+the Raphael iGPU, and beside int8 and f16 on the RX 9060 XT; neither has an
+entry. LFM3 Q4's `gpu-ub32` prompt 1 runs it too, with F32 `native_q4k`, on both
+cards, held by `lfm3-q4-gpu-ub32-prefill-mixed-f32-i8-rdna2-win` and
+`lfm3-q4-gpu-ub32-prefill-mixed-f32-f16-i8-rdna4-win`. The logs name the kernel,
+not the Linear or why it takes f32; neither card was run with the ceiling
+lifted.
+
 **Not run:** a discrete Arc. The ceiling is the same there, so its tail mixes
 too, but it has no entry: the first run on one records its own set.
 

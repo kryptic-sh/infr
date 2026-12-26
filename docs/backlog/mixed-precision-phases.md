@@ -28,23 +28,30 @@ The mixed phases, with the Linear kernels of each data type the report named:
   `qwen3-0.6b-gpu-ub32-decode-mixed-radv`) now match only `AmdRdna4` with
   coopmat, where the mix is the deliberate `radv-rdna4-q4k-decode-float` row.
   Open: the AMD Windows `*-decode-mixed-*-win` entries were recorded on
-  2026-12-13 (`066da464`), before `8bef1c62`. Gate runs on the RX 9060 XT
-  (2026-12-24, `70cb7b8e` and `f9f6138c`, driver 26.12.1) reported
-  `ernie-0.3b-q4-gpu-decode-mixed-f32-i8-rdna4-win` and its `gpu-ub32` twin
-  stale. Both stay until the ERNIE Q4 gate is rerun there, so it fails there.
-  The same entries for Gemma-3, LFM3 Q4 and Qwen3-0.6B, and LFM3 Q4's
-  `gpu-prefill-mixed-f32-f16-i8` one, are removed
-  (`docs/testing/gpu-tolerance.md`, "The RX 9060 XT's stale AMD Windows
-  entries"); which commit cleared them was not isolated (`8bef1c62` is the first
-  candidate). The `-rdna2-win` ones are not re-run.
-- **Prefill mixes with no entry on the RX 9060 XT under AMD Windows**
-  (`66c3a807c`, driver 26.12.1), logged `UNEXPECTED`, which is advisory under
-  the default gate mode. F16-operand beside Int8/b32: Qwen3-0.6B `gpu` prompt 0
-  and `gpu-ub32` prompts 0 and 1; LFM3 Q4 and Qwen3.5-0.8B `gpu` and `gpu-ub32`
-  prompt 0. All three types: Qwen3.5-0.8B `gpu-ub32` prompt 1. F32 beside
-  F16-operand: Qwen3-0.6B and Qwen3-1.7B `gpu-float-ub32` prompt 1; Qwen3.5-0.8B
-  on every other prompt of `gpu`, `gpu-ub32`, `gpu-float`, `gpu-float-ub32` and
+  2026-12-13 (`066da464`), before `8bef1c62`. On the RX 9060 XT the ones for
+  ERNIE Q4, Gemma-3, LFM3 Q4 and Qwen3-0.6B, and LFM3 Q4's
+  `gpu-prefill-mixed-f32-f16-i8` one, are removed, and on the Raphael iGPU ERNIE
+  Q4's, Gemma-3's, Qwen3-0.6B's and LFM3 Q4's decode ones
+  (`docs/testing/gpu-tolerance.md`, "The stale AMD Windows entries"); which
+  commit cleared them was not isolated (`8bef1c62` is the first candidate). LFM3
+  Q4's two `rdna2-win` prefill ones stay: prompts 1 and 2 still mix.
+- **Prefill mixes with no entry on the RX 9060 XT under AMD Windows** (driver
+  26.12.1; Qwen3-0.6B, ERNIE Q4 and LFM3 Q4 on `dbc3dd9a1`, Qwen3.5-0.8B and
+  Qwen3-1.7B on a build of `66c3a807c` from before its rebase), logged
+  `UNEXPECTED`, which is advisory under the default gate mode. F16-operand
+  beside Int8/b32: Qwen3-0.6B `gpu` prompt 0 and `gpu-ub32` prompts 0 and 1;
+  LFM3 Q4, Qwen3.5-0.8B and ERNIE Q4 `gpu` and `gpu-ub32` prompt 0. All three
+  types: Qwen3.5-0.8B and ERNIE Q4 `gpu-ub32` prompt 1. F32 beside F16-operand:
+  Qwen3-0.6B and Qwen3-1.7B `gpu-float-ub32` prompt 1; Qwen3.5-0.8B on every
+  other prompt of `gpu`, `gpu-ub32`, `gpu-float`, `gpu-float-ub32` and
   `gpu-float-static`. Fix each or enter it as a known defect.
+- **The same on the Raphael iGPU under AMD Windows** (`dbc3dd9a1`): ERNIE Q4
+  `gpu-ub32` prompt 1 prefill mixes F32 `native_mrow_q6k` (the 3-row tail,
+  [`mrow-tail-mixed-phase`](mrow-tail-mixed-phase.md)) with Int8/b32
+  `native_gemm_mmq_*` and `native_mmv_mrow_*`. The cell was refused before the
+  per-forward emulation and has no mixed-phase entry. Its first-position
+  `kl_max` is undecided under the strict limit
+  ([figures](../testing/gpu-tolerance.md#the-stale-amd-windows-entries)).
 - **Qwen3-0.6B `gpu-ub32` prefill, both devices, and `gpu-float-ub32` prefill on
   the RX 7900 XTX**: the same f32 GEMVs (`native_q4k_rm2_reg`, `native_q6k`, and
   their `_res`/`_rm2` builds in the float run) beside the int8 or

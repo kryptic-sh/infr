@@ -20,7 +20,9 @@
   Qwen3-0.6B's RADV ones earlier), have pruned that card's `rdna4` entries (the
   exl3 ones apart) and, with them, the two Qwen3 `gpu-float-ub32` `-amd-windows`
   entries. Those two named every AMD card with coopmat on that driver, though
-  only the RX 9060 XT was run. The owed runs are in
+  only the RX 9060 XT was run. On the Raphael iGPU under that driver, ERNIE
+  Q4's, LFM3 Q4's and Qwen3-0.6B's `rdna2-win` ones are pruned (those cells are
+  emulated on `dbc3dd9a1`). The owed runs are in
   [`precision-s2-gaps`](precision-s2-gaps.md) (its per-forward emulation
   bullet), and the exl3 prune steps are below and the others' in the doc comment
   of `the_qwen3_tail_conflict_entries_cover_their_classes`.

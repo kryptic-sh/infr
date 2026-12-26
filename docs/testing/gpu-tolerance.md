@@ -1183,7 +1183,9 @@ re-judged:
   line. All three entries stay, since each still matches a real failure:
   `gemma3-1b-gpu-first-kl-max-rdna2-win`,
   `gemma3-1b-gpu-ub32-first-kl-max-rdna2-win`,
-  `qwen3-1.7b-gpu-ub32-decode-kl-max-rdna2-win`.
+  `qwen3-1.7b-gpu-ub32-decode-kl-max-rdna2-win`. The two Gemma-3 ones were later
+  reported stale and removed
+  ([The stale AMD Windows entries](#the-stale-amd-windows-entries)).
 
 Each phase that takes the floor shows `floor=` at its worst row and
 `floor_rows: lifted=L/N saved=S max_floor/bound=R worst_lifted=pos P floor=F set_by=A/B`:
@@ -2558,41 +2560,143 @@ the small Q4_K Linears the int8 multi-row GEMV: at `70cb7b8e`, setting only
 `mmv_mrow.min_elems=8388608` brings `native_q4k` back in a 12-token prefill,
 while the previous `mmv_mrow.min_m` (3) and `mmv_mw.min_elems` (2097152) do not.
 It is recorded as the known defect `lfm3-q4-gpu-prefill-mixed-f16-int8-rdna4`,
-not as a pass. Under the AMD Windows driver the two ERNIE Q4 decode-mix entries,
-reported stale, stay, so that gate still fails there until they are resolved
-([`mixed-precision-phases`](../backlog/mixed-precision-phases.md)); the stale
-Gemma-3, LFM3 Q4 and Qwen3-0.6B entries are removed (below). Exl3 runs are owed
+not as a pass. Under the AMD Windows driver the stale ERNIE Q4, Gemma-3, LFM3 Q4
+and Qwen3-0.6B entries are removed (below). Exl3 runs are owed
 ([`precision-s2-gaps`](../backlog/precision-s2-gaps.md)).
 
-#### The RX 9060 XT's stale AMD Windows entries
+#### The stale AMD Windows entries
 
+**The rerun.** Unless a sentence says otherwise, the figures below come from one
+rerun of the seam gates of Qwen3-0.6B, Gemma-3, LFM3 Q4 and ERNIE Q4 on both
+cards: a release build of `dbc3dd9a1` with the table and test edits that remove
+these entries (the `gemma3-1b-gpu-ub32-prefill-top1-rdna2-win` one was removed
+afterwards, on the rerun's own report), AMD Windows driver 26.12.1, 2026-12-27,
+one card at a time, `INFR_TOL_REFCACHE=on`, `INFR_TEST_REQUIRE_MODELS=all`.
+
+**RX 9060 XT: Qwen3-0.6B, Gemma-3 and LFM3 Q4.** Earlier runs of
 `gpu_seam_tolerance_qwen3`, `gpu_seam_tolerance_gemma3` and
-`gpu_seam_tolerance_lfm3_q4` on the RX 9060 XT (`Vulkan0`), AMD Windows driver
-26.12.1, commit `66c3a807c` (run before its rebase, with the same kernel code),
-2026-12-26/27, `INFR_TOL_REFCACHE=on`, `INFR_TEST_REQUIRE_MODELS=all`. Each
-failed only through `forced::settle` naming the entries below stale, and they
-are removed. In every mixed decode cell the decode's Linears now run `Int8/b32`
-only. The figures are the largest among the prompts the entry covered; kl_max is
+`gpu_seam_tolerance_lfm3_q4` on the RX 9060 XT (`Vulkan0`) named the entries
+below stale, and they are removed. All three gates passed on the rerun. In every
+mixed decode cell the decode's Linears now run `Int8/b32` only. The figures are
+the largest among the prompts the entry covered. In the decode rows, kl_max is
 held to its row's limit, the larger of the shadow bound and the row's floor, and
-kl_mean to its bound.
+kl_mean to its bound. The LFM3 Q4 prefill row is a mixed phase, so both its
+figures are shown against the strict limit for mixed phases (described below);
+the `gpu-ub32` prompt 0 prefill has the same figures.
 
 | Entry (`…-rdna4-win`)                     | Prompts | Runs as now               | Largest kl_max (limit)                  | Largest kl_mean (bound)   |
 | ----------------------------------------- | ------- | ------------------------- | --------------------------------------- | ------------------------- |
-| `qwen3-0.6b-gpu-decode-mixed-f32-i8`      | 0, 1, 2 | decode `Int8/b32`         | `8.8507e-3` p0 pos 33 (`2.8744e-2`)     | `1.1852e-3` (`2.5385e-3`) |
-| `qwen3-0.6b-gpu-ub32-decode-mixed-f32-i8` | 0, 2    | decode `Int8/b32`         | `8.8507e-3` p0 pos 33 (`2.8744e-2`)     | `1.1375e-3` (`2.1093e-3`) |
-| `gemma3-1b-gpu-decode-mixed-f32-i8`       | 0, 1, 2 | decode `Int8/b32`         | `2.9954e-2` p1 pos 46 (`1.6034e-1`)     | `3.8362e-3` (`7.1117e-3`) |
-| `gemma3-1b-gpu-ub32-decode-mixed-f32-i8`  | 0, 1, 2 | decode `Int8/b32`         | `2.9954e-2` p1 pos 46 (`1.6034e-1`)     | `3.8362e-3` (`7.1117e-3`) |
-| `gemma3-1b-gpu-float-ub32-decode-kl-max`  | 2       | decode `F32`              | `1.6221e-4` p2 pos 179 (`2.1558e-4`)    | `8.1517e-6` (`2.0000e-5`) |
-| `lfm3-q4-gpu-prefill-mixed-f32-f16-i8`    | 0       | `F16-operand`, `Int8/b32` | prefill `2.5818e-3` pos 6 (`1.0000e-2`) | `1.0756e-3` (`3.4833e-3`) |
-| `lfm3-q4-gpu-decode-mixed-f32-i8`         | 0, 1, 2 | decode `Int8/b32`         | `4.1429e-3` p1 pos 63 (`1.0000e-2`)     | `9.3732e-4` (`2.0000e-3`) |
-| `lfm3-q4-gpu-ub32-decode-mixed-f32-i8`    | 0, 2    | decode `Int8/b32`         | `3.0487e-3` p2 pos 184 (`1.0000e-2`)    | `6.6979e-4` (`2.0000e-3`) |
+| `qwen3-0.6b-gpu-decode-mixed-f32-i8`      | 0, 1, 2 | decode `Int8/b32`         | `5.8499e-3` p2 pos 195 (`4.8351e-2`)    | `9.7911e-4` (`2.5385e-3`) |
+| `qwen3-0.6b-gpu-ub32-decode-mixed-f32-i8` | 0, 2    | decode `Int8/b32`         | `1.4709e-2` p2 pos 195 (`2.3463e-2`)    | `1.2092e-3` (`2.1093e-3`) |
+| `gemma3-1b-gpu-decode-mixed-f32-i8`       | 0, 1, 2 | decode `Int8/b32`         | `1.2858e-2` p1 pos 62 (`3.0909e-1`)     | `2.2926e-3` (`7.1117e-3`) |
+| `gemma3-1b-gpu-ub32-decode-mixed-f32-i8`  | 0, 1, 2 | decode `Int8/b32`         | `1.2858e-2` p1 pos 62 (`3.0909e-1`)     | `2.2926e-3` (`7.1117e-3`) |
+| `gemma3-1b-gpu-float-ub32-decode-kl-max`  | 2       | decode `F32`              | `6.9080e-5` p2 pos 179 (`2.1558e-4`)    | `4.1212e-6` (`2.0000e-5`) |
+| `lfm3-q4-gpu-prefill-mixed-f32-f16-i8`    | 0       | `F16-operand`, `Int8/b32` | prefill `3.2228e-3` pos 6 (`8.2287e-3`) | `1.3165e-3` (`3.4833e-3`) |
+| `lfm3-q4-gpu-decode-mixed-f32-i8`         | 0, 1, 2 | decode `Int8/b32`         | `3.0103e-3` p1 pos 63 (`1.0000e-2`)     | `8.2392e-4` (`2.0000e-3`) |
+| `lfm3-q4-gpu-ub32-decode-mixed-f32-i8`    | 0, 2    | decode `Int8/b32`         | `2.5054e-3` p0 pos 24 (`1.0000e-2`)     | `5.3864e-4` (`2.0000e-3`) |
 
 The Gemma-3 `kl_max` cell read `2.4197e-4` at that position when it was entered.
 The LFM3 `gpu` prompt 0 prefill is not cleared: it lost its F32 `native_q4k` but
 still mixes, so it is logged `UNEXPECTED`
 ([`mixed-precision-phases`](../backlog/mixed-precision-phases.md), which lists
 the other such cells of these runs). The commit that moved each result was not
-isolated. No run on the pruned tree has confirmed the removal yet.
+isolated.
+
+**RX 9060 XT: ERNIE Q4. Raphael iGPU: ERNIE Q4, Qwen3-0.6B and Gemma-3.**
+Earlier runs of `gpu_seam_tolerance_ernie_q4` on the RX 9060 XT (`Vulkan0`), and
+of it, `gpu_seam_tolerance_qwen3` and `gpu_seam_tolerance_gemma3` on the Raphael
+iGPU (`Vulkan1`), named the entries below stale, and they are removed. Those
+runs, on 2026-12-27, were built from `main` at `2d58193c3` plus the earlier
+removals. The figures are from the rerun and read as in the table above. The
+ERNIE Q4 gate on both cards and the Raphael's Qwen3-0.6B gate passed on it.
+
+The Raphael's Gemma-3 gate did not: table rows are over their bounds on prompt 1
+of `gpu` and `gpu-ub32` and on prompt 2 of `gpu`, which is open. The rerun also
+logs `UNEXPECTED` on prompt 2's prefill of `gpu-float-ub32` and
+`gpu-float-nocoopmat-ub32`: `kl_max` `1.2064e-4` at pos 115 over its row limit
+`1.0666e-4` (shadow bound `6.3913e-5`). The earlier run had `7.5218e-5` there,
+inside the limit. Those two lines are not part of the test failure, and their
+cause has not been looked for.
+
+| Entry                                                  | Prompts | Runs as now       | Largest kl_max (limit)               | Largest kl_mean (bound)   |
+| ------------------------------------------------------ | ------- | ----------------- | ------------------------------------ | ------------------------- |
+| `ernie-0.3b-q4-gpu-decode-mixed-f32-i8-rdna4-win`      | 0, 1, 2 | decode `Int8/b32` | `1.5542e-2` p0 pos 36 (`1.7472e-2`)  | `2.7277e-3` (`3.5868e-3`) |
+| `ernie-0.3b-q4-gpu-ub32-decode-mixed-f32-i8-rdna4-win` | 0, 2    | decode `Int8/b32` | `1.5542e-2` p0 pos 36 (`1.7472e-2`)  | `2.7277e-3` (`3.5868e-3`) |
+| `ernie-0.3b-q4-gpu-decode-mixed-f32-i8-rdna2-win`      | 0, 1, 2 | decode `Int8/b32` | `1.0851e-2` p1 pos 41 (`1.9870e-2`)  | `2.5071e-3` (`5.7041e-3`) |
+| `ernie-0.3b-q4-gpu-ub32-decode-mixed-f32-i8-rdna2-win` | 0, 2    | decode `Int8/b32` | `9.0237e-3` p0 pos 36 (`1.7472e-2`)  | `1.8744e-3` (`3.5868e-3`) |
+| `qwen3-0.6b-gpu-decode-mixed-f32-i8-rdna2-win`         | 0, 1, 2 | decode `Int8/b32` | `1.1686e-2` p0 pos 33 (`2.8744e-2`)  | `1.3762e-3` (`4.5286e-3`) |
+| `qwen3-0.6b-gpu-ub32-decode-mixed-f32-i8-rdna2-win`    | 0, 2    | decode `Int8/b32` | `1.1686e-2` p0 pos 33 (`2.8744e-2`)  | `1.4833e-3` (`3.4663e-3`) |
+| `gemma3-1b-gpu-first-kl-max-rdna2-win`                 | 0       | first `Int8/b32`  | `7.2983e-3` p0 pos 1 (`1.2146e-2`)   | `3.8468e-3` (`7.2357e-3`) |
+| `gemma3-1b-gpu-ub32-first-kl-max-rdna2-win`            | 0       | first `Int8/b32`  | `7.2983e-3` p0 pos 1 (`1.2146e-2`)   | `3.8468e-3` (`7.2357e-3`) |
+| `gemma3-1b-gpu-decode-mixed-f32-i8-rdna2-win`          | 0, 1, 2 | decode `Int8/b32` | `5.5784e-2` p2 pos 179 (`7.5392e-1`) | `7.0759e-3` (`4.4920e-2`) |
+| `gemma3-1b-gpu-ub32-decode-mixed-f32-i8-rdna2-win`     | 0, 1, 2 | decode `Int8/b32` | `2.4265e-1` p2 pos 179 (`7.5392e-1`) | `1.5993e-2` (`4.4920e-2`) |
+
+`gemma3-1b-gpu-prefill-top1-rdna2-win` and its `gpu-ub32` twin excused a top-1
+miss, not a KL figure: position 156 of prompt 2's prefill, 1.682 nats against
+the 1.50-nat margin. In the earlier run and in the rerun, `gpu` agreed at 69 of
+69 positions above the margin, widest miss 0.465 nats. `gpu-ub32` agreed at 68
+of 69, widest 1.682, in the earlier run and at 69 of 69, widest 0.571, in the
+rerun. The cause was not isolated.
+
+The two `-tail-conflict-rdna2-win` entries excused a refusal, not a figure:
+`gpu-ub32` prompt 1 was not emulated, with 1 conflicted op for ERNIE Q4 (36
+tokens) and 56 for Qwen3-0.6B (34 tokens). Both cells are emulated now, with 109
+and 253 prefill ops kept by forward: the emulation works per forward
+(`1f858fd2`, "The precision report"), where kernels that differ between the
+prompt's chunks used to refuse the run. The unmixed phases are inside their
+limits. ERNIE Q4's first and prefill phases mix data types, so they are in the
+next table.
+
+| Model      | Phase   | kl_max (limit)                   | kl_mean (bound)           |
+| ---------- | ------- | -------------------------------- | ------------------------- |
+| ERNIE Q4   | decode  | `6.1300e-3` pos 41 (`1.9870e-2`) | `2.5315e-3` (`5.7041e-3`) |
+| Qwen3-0.6B | first   | `4.4685e-3` pos 0 (`8.5781e-2`)  | `3.9448e-3` (`4.6066e-2`) |
+| Qwen3-0.6B | prefill | `3.9574e-3` pos 23 (`2.3191e-2`) | `1.0290e-3` (`3.5363e-3`) |
+| Qwen3-0.6B | decode  | `1.7116e-2` pos 39 (`3.4142e-2`) | `1.8858e-3` (`4.5286e-3`) |
+
+The ERNIE Q4 cell still fails on its math: its prefill mixes F32
+`native_mrow_q6k` with Int8/b32 `native_gemm_mmq_*` and `native_mmv_mrow_*`, and
+no entry covers that, so it is logged `UNEXPECTED`. The RX 9060 XT's ERNIE Q4
+gate logs `UNEXPECTED` prefill mixes on `gpu` and `gpu-ub32` too
+([`mixed-precision-phases`](../backlog/mixed-precision-phases.md)).
+
+The gate still holds these mixed phases to the Int8 class. The owner's rule of
+2026-12-27 holds a mixed phase to the strictest fixed limit among its types, or
+2.5 times the run's own emulated offset where that is larger.
+`scripts/score-gate-log.py` computes that strict limit from the same logs, and
+all figures are inside the class the gate uses today:
+
+| Card, ERNIE Q4 cell                 | Types                      | Phase   | kl_max (strict limit)     | kl_mean (strict limit)    |
+| ----------------------------------- | -------------------------- | ------- | ------------------------- | ------------------------- |
+| Raphael, `gpu-ub32` p1              | F32, Int8/b32              | first   | `8.0884e-3` (`5.7377e-3`) | `4.0909e-3` (`5.1530e-3`) |
+| Raphael, `gpu-ub32` p1              | F32, Int8/b32              | prefill | `9.4985e-3` (`2.8467e-2`) | `2.6291e-3` (`5.8632e-3`) |
+| RX 9060 XT, `gpu` and `gpu-ub32` p0 | F16-operand, Int8/b32      | first   | `1.2144e-3` (`5.1423e-3`) | `6.1443e-4` (`4.7098e-3`) |
+| RX 9060 XT, `gpu` and `gpu-ub32` p0 | F16-operand, Int8/b32      | prefill | `3.2994e-3` (`5.6110e-3`) | `1.5067e-3` (`2.8608e-3`) |
+| RX 9060 XT, `gpu-ub32` p1           | F32, F16-operand, Int8/b32 | first   | `5.2509e-6` (`5.0000e-5`) | `2.8050e-6` (`2.0726e-5`) |
+| RX 9060 XT, `gpu-ub32` p1           | F32, F16-operand, Int8/b32 | prefill | `4.6835e-3` (`8.5662e-3`) | `1.7651e-4` (`3.3027e-4`) |
+
+Every figure is inside its strict limit but one: the Raphael's first-position
+kl_max is over it and under that row's order floor (`8.3526e-3`), which the
+script calls undecided.
+
+**Raphael iGPU: LFM3 Q4.** An earlier run of `gpu_seam_tolerance_lfm3_q4` there,
+built as the earlier runs above, named five entries stale. Two of them are the
+prefill entries for `gpu` and `gpu-ub32`, named only because prompts 1 and 2
+were refused in that run, so they stay. The other three are removed. The rerun's
+gate passed, with all three prompts judged.
+
+| Entry                                            | Prompts | Runs as now       | Largest kl_max (limit)               | Largest kl_mean (bound)   |
+| ------------------------------------------------ | ------- | ----------------- | ------------------------------------ | ------------------------- |
+| `lfm3-q4-gpu-decode-mixed-f32-i8-rdna2-win`      | 0, 1, 2 | decode `Int8/b32` | `4.7582e-3` p1 pos 60 (`1.0000e-2`)  | `1.7505e-3` (`2.8280e-3`) |
+| `lfm3-q4-gpu-ub32-decode-mixed-f32-i8-rdna2-win` | 0, 2    | decode `Int8/b32` | `5.3237e-3` p2 pos 181 (`1.5855e-2`) | `7.0136e-4` (`2.0000e-3`) |
+
+The third, `lfm3-q4-gpu-ub32-tail-conflict-rdna2-win`, excused a refusal:
+`gpu-ub32` prompt 1 (35 tokens) was not emulated, with 12 conflicted ops. It is
+emulated now, with 130 prefill ops kept by forward.
+
+`lfm3-q4-gpu-prefill-mixed-f32-i8-rdna2-win` and its `gpu-ub32` twin stay:
+prompts 1 and 2 of both cells still run `Int8 MIXED; linear F32 Int8/b32` in
+prefill, and the gate matches both entries.
 
 ### linux-xtx: RX 7900 XTX and Raphael iGPU, ERNIE, LFM3 and Qwen3.5 (2026-12-13)
 
@@ -2796,26 +2900,26 @@ those cells), conflicts under
 and the `qwen35-0.8b` graph mismatches (5 and 5). Mixed entries match the exact
 math signature the run shows; `kl` ceilings sit 6.2% to 6.7% over the measured
 figure (three significant digits), which each note records; the two top-1
-entries (`gemma3-1b-gpu-prefill-top1-rdna2-win` and its `ub32` twin) follow the
-existing 1.8 ceiling (+7.0% over the 1.682-nat widest miss).
-`the_amd_windows_cells_are_all_accounted_for` replays the cells of the two runs
-that the older entries did not cover (the 77 and 47 `UNEXPECTED:` cells that
-remain after the two floor-cleared `Vulkan0` cells and the four `Vulkan1`
-`gemma3-1b` `gpu-float*` prompt 2 prefill cells were dropped; not the 12
-`known,` cells above, which the coopmat-scoped entries already matched) through
-the table, with each run's environment derived from its configuration by the
-shared `run_env_for`: no unexpected cell, no stale entry, every AMD Windows
-entry exercised. `the_amd_windows_entries_stay_scoped_to_their_devices` holds
-each entry off the other AMD Windows device, the other `i8_dot` class, a run
-with `gemm.float_coopmat` off, RADV (RDNA2, 3, 4), AMDVLK, RDNA3 under Windows,
-Xe1, the MX550 and a generic env. The scopes are the `AmdRdna4` and `AmdRdna2`
+entries (`gemma3-1b-gpu-prefill-top1-rdna2-win` and its `gpu-ub32` twin, both
+since removed as stale) followed the existing 1.8 ceiling (+7.0% over the
+1.682-nat widest miss). `the_amd_windows_cells_are_all_accounted_for` replays
+the cells of the two runs that the older entries did not cover (the 77 and 47
+`UNEXPECTED:` cells that remain after the two floor-cleared `Vulkan0` cells and
+the four `Vulkan1` `gemma3-1b` `gpu-float*` prompt 2 prefill cells were dropped;
+not the 12 `known,` cells above, which the coopmat-scoped entries already
+matched) through the table, with each run's environment derived from its
+configuration by the shared `run_env_for`: no unexpected cell, no stale entry,
+every AMD Windows entry exercised.
+`the_amd_windows_entries_stay_scoped_to_their_devices` holds each entry off the
+other AMD Windows device, the other `i8_dot` class, a run with
+`gemm.float_coopmat` off, RADV (RDNA2, 3, 4), AMDVLK, RDNA3 under Windows, Xe1,
+the MX550 and a generic env. The scopes are the `AmdRdna4` and `AmdRdna2`
 buckets under this driver, so they hold every RDNA4 and RDNA2 part under it
 (other RDNA4 cards, discrete RX 6000, other Raphael iGPUs), not only these two;
-three entries sit within about 2% of their shadow bound and could go stale on
-another part: `qwen3-1.7b-gpu-ub32-decode-kl-max-rdna2-win` (1.01x),
-`gemma3-1b-gpu-first-kl-max-rdna2-win` and its `gpu-ub32` twin (1.02x). Some
-`AmdRdna4` entries have since been removed as stale, with their replayed cells
-([above](#the-rx-9060-xts-stale-amd-windows-entries)).
+`qwen3-1.7b-gpu-ub32-decode-kl-max-rdna2-win` sits within about 2% of its shadow
+bound (1.01x) and could go stale on another part. Some entries of both buckets
+have since been removed as stale, with their replayed cells
+([above](#the-stale-amd-windows-entries)).
 
 **Live re-run:** the AMD Windows entries ran live on a tree carrying the port's
 entries, including the two since-removed STALE ones, on top of the S9 order

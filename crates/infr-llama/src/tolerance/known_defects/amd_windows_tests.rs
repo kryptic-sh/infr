@@ -98,29 +98,12 @@ fn amd_windows_device(arch: &'static str, has_f16_coopmat: bool) -> RunEnv {
 /// `Vulkan0`, RX 9060 XT. Two groups of `kl_max` atoms are not replayed because the per-row
 /// order floor clears them: the `gemma3-1b` `gpu-float-nocoopmat` and `-static` prompt 2 prefill
 /// cells (the float floor), and the ERNIE prompt 0 decode `kl_max` atom of `gpu` and `gpu-ub32`
-/// (the Int8 floor, `docs/testing/gpu-tolerance.md`, "The per-row `kl_max` floor"). The ERNIE
-/// cells still replay their mixed-math atoms. Atoms whose entry was removed because a later gate
-/// run reported it stale are not replayed either (`docs/testing/gpu-tolerance.md`, "The RX 9060
-/// XT's stale AMD Windows entries"). The LFM3-Q4 `gpu-ub32` prompt 1 cell follows the run at
-/// `66c3a807c`, where the three-way mix has moved from prompt 0 since the sweep.
+/// (the Int8 floor, `docs/testing/gpu-tolerance.md`, "The per-row `kl_max` floor"). Atoms whose
+/// entry was removed because a later gate run reported it stale are not replayed either
+/// (`docs/testing/gpu-tolerance.md`, "The stale AMD Windows entries"). The LFM3-Q4 `gpu-ub32`
+/// prompt 1 cell follows the gate runs since the sweep (last at `dbc3dd9a1`), where the three-way
+/// mix has moved from prompt 0.
 const RDNA4_CELLS: &[Cell] = &[
-    Cell {
-        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
-        config: "gpu",
-        prompts: &[
-            (0, &[Atom::Mixed("decode", F32_INT8)]),
-            (1, &[Atom::Mixed("decode", F32_INT8)]),
-            (2, &[Atom::Mixed("decode", F32_INT8)]),
-        ],
-    },
-    Cell {
-        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        prompts: &[
-            (0, &[Atom::Mixed("decode", F32_INT8)]),
-            (2, &[Atom::Mixed("decode", F32_INT8)]),
-        ],
-    },
     Cell {
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
@@ -276,120 +259,23 @@ const RDNA4_REFUSED: &[(&str, &str, u32)] = &[
     ("Qwen3.5-0.8B-Q4_K_M.gguf", "gpu-float-ub32", 127),
 ];
 
-/// `Vulkan1`, Ryzen 5 7600 iGPU.
+/// `Vulkan1`, Ryzen 5 7600 iGPU. The LFM3-Q4 `gpu-ub32` prompt 1 mix follows the run at
+/// `dbc3dd9a1`: the sweep's run refused that prompt instead of judging it.
 const RDNA2_CELLS: &[Cell] = &[
     Cell {
-        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
-        config: "gpu",
-        prompts: &[
-            (0, &[Atom::Mixed("decode", F32_INT8)]),
-            (1, &[Atom::Mixed("decode", F32_INT8)]),
-            (2, &[Atom::Mixed("decode", F32_INT8)]),
-        ],
-    },
-    Cell {
-        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        prompts: &[
-            (0, &[Atom::Mixed("decode", F32_INT8)]),
-            (1, &[Atom::Conflicted(1)]),
-            (2, &[Atom::Mixed("decode", F32_INT8)]),
-        ],
-    },
-    Cell {
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu",
-        prompts: &[
-            (
-                0,
-                &[
-                    Atom::Numeric("first", "kl_max", 1.2392e-2),
-                    Atom::Mixed("decode", F32_INT8),
-                ],
-            ),
-            (1, &[Atom::Mixed("decode", F32_INT8)]),
-            (
-                2,
-                &[
-                    Atom::Numeric("prefill", "top1", 1.682),
-                    Atom::Mixed("decode", F32_INT8),
-                ],
-            ),
-        ],
-    },
-    Cell {
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        prompts: &[
-            (
-                0,
-                &[
-                    Atom::Numeric("first", "kl_max", 1.2392e-2),
-                    Atom::Mixed("decode", F32_INT8),
-                ],
-            ),
-            (1, &[Atom::Mixed("decode", F32_INT8)]),
-            (
-                2,
-                &[
-                    Atom::Numeric("prefill", "top1", 1.682),
-                    Atom::Mixed("decode", F32_INT8),
-                ],
-            ),
-        ],
-    },
-    Cell {
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         prompts: &[
-            (0, &[Atom::Mixed("decode", F32_INT8)]),
-            (
-                1,
-                &[
-                    Atom::Mixed("prefill", F32_INT8),
-                    Atom::Mixed("decode", F32_INT8),
-                ],
-            ),
-            (
-                2,
-                &[
-                    Atom::Mixed("prefill", F32_INT8),
-                    Atom::Mixed("decode", F32_INT8),
-                ],
-            ),
+            (1, &[Atom::Mixed("prefill", F32_INT8)]),
+            (2, &[Atom::Mixed("prefill", F32_INT8)]),
         ],
     },
     Cell {
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         prompts: &[
-            (0, &[Atom::Mixed("decode", F32_INT8)]),
-            (1, &[Atom::Conflicted(12)]),
-            (
-                2,
-                &[
-                    Atom::Mixed("prefill", F32_INT8),
-                    Atom::Mixed("decode", F32_INT8),
-                ],
-            ),
-        ],
-    },
-    Cell {
-        model: "Qwen3-0.6B-Q4_K_M.gguf",
-        config: "gpu",
-        prompts: &[
-            (0, &[Atom::Mixed("decode", F32_INT8)]),
-            (1, &[Atom::Mixed("decode", F32_INT8)]),
-            (2, &[Atom::Mixed("decode", F32_INT8)]),
-        ],
-    },
-    Cell {
-        model: "Qwen3-0.6B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        prompts: &[
-            (0, &[Atom::Mixed("decode", F32_INT8)]),
-            (1, &[Atom::Conflicted(56)]),
-            (2, &[Atom::Mixed("decode", F32_INT8)]),
+            (1, &[Atom::Mixed("prefill", F32_INT8)]),
+            (2, &[Atom::Mixed("prefill", F32_INT8)]),
         ],
     },
     Cell {
@@ -404,13 +290,21 @@ const RDNA2_CELLS: &[Cell] = &[
     },
 ];
 
+/// The `ub32` prompt 1 refusals the Raphael iGPU reported and a later gate run reported stale, in
+/// the form of [`RDNA4_REFUSED`].
+const RDNA2_REFUSED: &[(&str, &str, u32)] = &[
+    ("ERNIE-4.5-0.3B-PT-Q4_K_M.gguf", "gpu-ub32", 1),
+    ("LFM3-1.7B-Q4_K_M.gguf", "gpu-ub32", 12),
+    ("Qwen3-0.6B-Q4_K_M.gguf", "gpu-ub32", 56),
+];
+
 /// The cells the two GPUs reported that no earlier entry covered, replayed through the real
 /// table: a ceiling below the measurement, a mistyped scope string or a missing entry fails
 /// here, where the table-with-shadow gate mode would only log an `UNEXPECTED:` line. Left out
 /// are the cells the older entries already matched on these devices (Bonsai's prefill mixing and
 /// `synthetic-f16`'s `gpu-ub32` tail conflict), and the `qwen35-0.8b` prompts refused on the
 /// graph-shape mismatch the emulated reference no longer makes (`GraphShape::gated_rmsnorm`).
-/// The RX 9060 XT's refusals in [`RDNA4_REFUSED`] must match no entry. The matched entries
+/// The refusals in [`RDNA4_REFUSED`] and [`RDNA2_REFUSED`] must match no entry. The matched entries
 /// must be exactly the AMD Windows ones plus the all-device `exl3-qwen3-gpu-ub32-graph-mismatch`,
 /// which the exl3 cell's other prompts reach.
 #[test]
@@ -433,19 +327,24 @@ fn the_amd_windows_cells_are_all_accounted_for() {
     }
     // No entry may excuse these refusals: one that comes back is a regression, which the gate's
     // default `GateMode::TableWithShadow` only logs.
-    for &(model, config, ops) in RDNA4_REFUSED {
-        let refused = verdict(&[Atom::Conflicted(ops)]);
-        let ShadowVerdict::NotEmulated(reason) = &refused else {
-            unreachable!("a conflict is a refusal");
-        };
-        let expected = format!("{config} prompt 1 shadow: not emulated ({reason})");
-        let env = run_env_for(config, &amd_windows_device("AmdRdna4", true));
-        let report = evaluate_default_run(model, config, &env, &[(1, refused)], &[]);
-        assert_eq!(
-            report.unexpected_failures,
-            [expected],
-            "{model} {config}: an entry excuses the refusal"
-        );
+    for (arch, has_coopmat_tier, refusals) in [
+        ("AmdRdna4", true, RDNA4_REFUSED),
+        ("AmdRdna2", false, RDNA2_REFUSED),
+    ] {
+        for &(model, config, ops) in refusals {
+            let refused = verdict(&[Atom::Conflicted(ops)]);
+            let ShadowVerdict::NotEmulated(reason) = &refused else {
+                unreachable!("a conflict is a refusal");
+            };
+            let expected = format!("{config} prompt 1 shadow: not emulated ({reason})");
+            let env = run_env_for(config, &amd_windows_device(arch, has_coopmat_tier));
+            let report = evaluate_default_run(model, config, &env, &[(1, refused)], &[]);
+            assert_eq!(
+                report.unexpected_failures,
+                [expected],
+                "{arch} {model} {config}: an entry excuses the refusal"
+            );
+        }
     }
     let amd_windows_ids: BTreeSet<&str> = KNOWN_DEFECTS
         .iter()
@@ -572,5 +471,5 @@ fn the_amd_windows_entries_stay_scoped_to_their_devices() {
             );
         }
     }
-    assert_eq!(checked, 42, "every AMD Windows entry must be checked");
+    assert_eq!(checked, 25, "every AMD Windows entry must be checked");
 }

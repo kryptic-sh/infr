@@ -1,6 +1,6 @@
 device = "Unknown GPU (Other, driver unreported)"
 match = "vendor=other arch=Other driver=unreported integrated=false device_id=0x0001 cu=0 subgroup=32-32 driver_version=0x0"
-hash = "d407104f"
+hash = "fdaf4558"
 rows = []
 
 [params]
@@ -245,6 +245,7 @@ rows = []
 "gemm.mmq_lo@ptq1_0" = { value = "false", source = "default" }
 "gemm.mmq_lo@tq2_0" = { value = "false", source = "default" }
 "gemm.act_scale" = { value = "off", source = "default" }
+"gemm.mmq_lo_joint" = { value = "false", source = "default" }
 "gemm.mmq_wide" = { value = "off", source = "default" }
 "gemm.mmq_wide_min_m" = { value = "65", source = "default" }
 "gemm.fma_wide_min_m" = { value = "65", source = "default" }

@@ -962,7 +962,8 @@ pub(super) const INT8: &[Entry] = &[
     ),
     // Wide, low-register, barrier-amortized non-coopmat dp4a prefill MMQ GEMM
     // (`native_gemm_mmq_wide.comp`; `gemm.mmq_wide`): 7 formats x 2 widths (128x64, 128x128)
-    // x 2 modes (plain, -DACT_LO). Resident BDA only.
+    // x 2 modes (plain, -DACT_LO), and `gemm.mmq_lo_joint`'s -DACT_LO_JOINT builds of the 128x64
+    // two-code tile. Resident BDA only.
     (
         "native_gemm_mmq_wide",
         "native_gemm_mmq_wide_q4k_128x64",
@@ -972,6 +973,11 @@ pub(super) const INT8: &[Entry] = &[
         "native_gemm_mmq_wide",
         "native_gemm_mmq_wide_q4k_128x64_lo",
         &["-DFMT_Q4K", "-DBN_TILE=64", "-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q4k_128x64_lo_joint",
+        &["-DFMT_Q4K", "-DBN_TILE=64", "-DACT_LO", "-DACT_LO_JOINT"],
     ),
     (
         "native_gemm_mmq_wide",
@@ -995,6 +1001,11 @@ pub(super) const INT8: &[Entry] = &[
     ),
     (
         "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q6k_128x64_lo_joint",
+        &["-DFMT_Q6K", "-DBN_TILE=64", "-DACT_LO", "-DACT_LO_JOINT"],
+    ),
+    (
+        "native_gemm_mmq_wide",
         "native_gemm_mmq_wide_q6k_128x128",
         &["-DFMT_Q6K", "-DBN_TILE=128"],
     ),
@@ -1015,6 +1026,11 @@ pub(super) const INT8: &[Entry] = &[
     ),
     (
         "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q5_0_128x64_lo_joint",
+        &["-DFMT_Q5_0", "-DBN_TILE=64", "-DACT_LO", "-DACT_LO_JOINT"],
+    ),
+    (
+        "native_gemm_mmq_wide",
         "native_gemm_mmq_wide_q5_0_128x128",
         &["-DFMT_Q5_0", "-DBN_TILE=128"],
     ),
@@ -1032,6 +1048,11 @@ pub(super) const INT8: &[Entry] = &[
         "native_gemm_mmq_wide",
         "native_gemm_mmq_wide_q5_1_128x64_lo",
         &["-DFMT_Q5_1", "-DBN_TILE=64", "-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q5_1_128x64_lo_joint",
+        &["-DFMT_Q5_1", "-DBN_TILE=64", "-DACT_LO", "-DACT_LO_JOINT"],
     ),
     (
         "native_gemm_mmq_wide",
@@ -1072,6 +1093,11 @@ pub(super) const INT8: &[Entry] = &[
         "native_gemm_mmq_wide",
         "native_gemm_mmq_wide_q8_0_128x64_lo",
         &["-DFMT_Q8_0", "-DBN_TILE=64", "-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q8_0_128x64_lo_joint",
+        &["-DFMT_Q8_0", "-DBN_TILE=64", "-DACT_LO", "-DACT_LO_JOINT"],
     ),
     (
         "native_gemm_mmq_wide",
@@ -1412,11 +1438,17 @@ pub(super) const MMQ_CODES: &[Entry] = &[
     // The non-coopmat tier's two-code activations (tuning parameter `gemm.mmq_lo`): quant_q8.comp's
     // `-DLO` doc.
     ("quant_q8", "quant_q8_lo", &["-DLO"]),
-    // The dense mmq tiles that read both codes against one staged weight tile (`-DACT_LO`).
+    // The dense mmq tiles that read both codes against one staged weight tile (`-DACT_LO`), and the
+    // same tiles with both codes in one integer sum (`-DACT_LO_JOINT`, `gemm.mmq_lo_joint`).
     (
         "native_gemm_mmq_q4_k",
         "native_gemm_mmq_q4k_lo",
         &["-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_q4_k",
+        "native_gemm_mmq_q4k_lo_joint",
+        &["-DACT_LO", "-DACT_LO_JOINT"],
     ),
     (
         "native_gemm_mmq_q6_k",
@@ -1424,14 +1456,29 @@ pub(super) const MMQ_CODES: &[Entry] = &[
         &["-DACT_LO"],
     ),
     (
+        "native_gemm_mmq_q6_k",
+        "native_gemm_mmq_q6k_lo_joint",
+        &["-DACT_LO", "-DACT_LO_JOINT"],
+    ),
+    (
         "native_gemm_mmq_q5_0",
         "native_gemm_mmq_q5_0_lo",
         &["-DACT_LO"],
     ),
     (
+        "native_gemm_mmq_q5_0",
+        "native_gemm_mmq_q5_0_lo_joint",
+        &["-DACT_LO", "-DACT_LO_JOINT"],
+    ),
+    (
         "native_gemm_mmq_q8_0",
         "native_gemm_mmq_q8_0_lo",
         &["-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_q8_0",
+        "native_gemm_mmq_q8_0_lo_joint",
+        &["-DACT_LO", "-DACT_LO_JOINT"],
     ),
     (
         "native_gemm_mmq_q4_0",
@@ -1449,14 +1496,29 @@ pub(super) const MMQ_CODES: &[Entry] = &[
         &["-DACT_LO"],
     ),
     (
+        "native_gemm_mmq_q4_1",
+        "native_gemm_mmq_q4_1_lo_joint",
+        &["-DACT_LO", "-DACT_LO_JOINT"],
+    ),
+    (
         "native_gemm_mmq_q5_1",
         "native_gemm_mmq_q5_1_lo",
         &["-DACT_LO"],
     ),
     (
+        "native_gemm_mmq_q5_1",
+        "native_gemm_mmq_q5_1_lo_joint",
+        &["-DACT_LO", "-DACT_LO_JOINT"],
+    ),
+    (
         "native_gemm_mmq_q5_k",
         "native_gemm_mmq_q5k_lo",
         &["-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_q5_k",
+        "native_gemm_mmq_q5k_lo_joint",
+        &["-DACT_LO", "-DACT_LO_JOINT"],
     ),
     ("quant_q8", "quant_q8_gather_hi", &["-DGATHER", "-DHI"]),
     (

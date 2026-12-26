@@ -500,6 +500,34 @@ previous defaults `A` (`64c810e43`, `dp4a_kq=true`, `mmq_wide=off`,
   `667.4` -> `886.5 t/s` (`1.328x`) across the whole commit pair. No tolerance
   gate runs a `Q4_0` or `IQ4_XS` model in this repository.
 
+### `gemm.mmq_lo_joint`
+
+- **Type / default:** `bool`, default `false`.
+
+Picks how a dense `mmq` tile takes the two codes of `gemm.mmq_lo`. Off, each
+code has its own integer sum, conversion and scaled term. On, the tile sums
+`code1 * 254 + code2` as one integer and converts and scales it once
+(`-DACT_LO_JOINT`): the 64x64 tile in `Q4_K`, `Q6_K`, `Q5_0`, `Q5_1`, `Q8_0`,
+`Q4_1` and `Q5_K`, and `gemm.mmq_wide`'s `128x64` tile in `Q4_K`, `Q6_K`,
+`Q5_0`, `Q5_1` and `Q8_0`, which then stages one 32-element block at a time in
+about half the shared memory. `Q4_0` and `IQ4_XS` have a split `_lo` build only
+and keep it; other wide builds, the two-pass formats and `native_gemm_dp4a_kq`
+do not read it. The integer sum is exact; its conversion to `f32` is exact for
+`Q4_K`, `Q4_1`, `Q6_K` and `Q5_0` and rounds once for `Q5_K`, `Q5_1` and `Q8_0`.
+The last bits differ from the split form, so each form is bit-identical only
+between its own two tiles.
+
+Measured on the Intel Arc A750 alone (Mesa ANV 26.3.3, Q4_K_M files,
+`gemm.dp4a_kq=false,gemm.mmq_lo=true`, two rounds per form in mirrored order;
+commit `b2cb9b42` on the contributor's fork, branch `measured/joint-tile`, not
+in this repo). On the `128x64` tile, `pp512` at depth 0, `pp2048` at depth 0 and
+`pp512` at depths 16,384 and 32,768, split to joint in t/s: Qwen3-0.6B 5,584.7
+to 6,559.8, 5,414.4 to 5,756.1, 808.7 to 812.5 and 376.3 to 384.0; Qwen3-1.7B
+2,479.3 to 2,724.7, 2,429.4 to 2,655.4, 672.3 to 688.6 and 359.5 to 363.7;
+gemma-3-1b-it 4,109.0 to 4,443.7, 5,113.1 to 5,223.5, 2,247.9 to 2,348.4 and
+1,585.5 to 1,631.3. The 64x64 tile moves by -0.6% to +1.6%. It stays off by
+default because no other card has been timed.
+
 ### `gemm.dp4a_kq` and `gemm.dp4a_kq_min_rows`
 
 - **`gemm.dp4a_kq`:** `bool`, default `true`; built-in rows turn it off on

@@ -432,6 +432,23 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "gemm",
+        name: "mmq_lo_joint",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "where gemm.mmq_lo runs a dense mmq tile on two int8 codes per activation, sum both \
+              codes as one integer (code1 * 254 + code2) and convert and scale it once, instead of \
+              adding a scaled term per code: the 64x64 tile in Q4_K, Q6_K, Q5_0, Q5_1, Q8_0, \
+              Q4_1 and Q5_K, gemm.mmq_wide's 128x64 tile in Q4_K, Q6_K, Q5_0, Q5_1 and Q8_0; \
+              formats without a joint build keep the split form",
+        rule: "false: rounds differently from the two-term form, and is measured on the Intel Arc \
+               A750 alone (docs/kernel-tuning.md)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.gemm_mmq_lo_joint),
+        set: |t, _, v| t.gemm_mmq_lo_joint = v.flag(),
+    },
+    Param {
+        family: "gemm",
         name: "mmq_wide",
         kind: Kind::Variant,
         ty: Ty::Choice(crate::kernels::MmqWideTile::NAMES),

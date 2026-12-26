@@ -578,7 +578,8 @@ fn collect_nc_gemm(
                 && crate::kernels::native_gemm_dp4a_kq_lo_spv(dt).is_some()
                 && crate::kernels::dp4a_kq_lo_shared_bytes(dt)
                     <= env.caps.max_shared_memory_bytes as usize;
-            let mmq_lo = crate::kernels::native_gemm_mmq_lo_spv(dt).is_some();
+            let mmq_lo =
+                crate::kernels::native_gemm_mmq_lo_spv(dt, crate::kernels::LoForm::Split).is_some();
             let lo = env.tuning.gemm_mmq_lo(dt)
                 && (kq_lo || mmq_lo || !infr_core::tensor::moe_mmq_needs_sact(dt));
             let kq = if lo && !kq_lo && mmq_lo { false } else { kq };

@@ -795,7 +795,7 @@ fn mmq_wide_shared_matches_shader() {
     let decls = [
         "shared uvec4 As4[BM * (BK_BLKS * 2u)];",
         "shared uvec4 As2_4[BM * (BK_BLKS * 2u)];",
-        "shared uint Bs[16u * BN];",
+        "shared uint Bs[(BK_BLKS * WPB) * BN];",
         "shared float Ad[BK_BLKS * BM];",
         "shared float Asum[BK_BLKS * BM];",
         "shared float Alo[BK_BLKS * BM];",
@@ -828,120 +828,151 @@ fn mmq_wide_shared_matches_shader() {
         Q4K, Q6K, Q5_0, Q5_1, Q8_0, Q4_0, Iq4Nl, Iq4Xs, Mxfp4, Q2_0, Pq2_0, Q1_0, Pq1_0, Tq1_0,
         Ptq1_0,
     ] {
-        assert_eq!(mmq_wide_shared_bytes(dt, MmqWideTile::Off, false), 0);
+        assert_eq!(mmq_wide_shared_bytes(dt, MmqWideTile::Off, None), 0);
         for tile in [MmqWideTile::Tile128x64, MmqWideTile::Tile128x128] {
-            for lo in [false, true] {
+            for lo in [None, Some(LoForm::Split)] {
                 assert!(native_gemm_mmq_wide_spv(dt, tile, lo).is_some());
                 let bytes = mmq_wide_shared_bytes(dt, tile, lo);
                 assert!(
                     bytes > 0 && bytes < 32 * 1024,
-                    "{dt:?} {tile:?} lo={lo}: {bytes} B exceeds 32 KB"
+                    "{dt:?} {tile:?} lo={lo:?}: {bytes} B exceeds 32 KB"
                 );
             }
         }
     }
     for dt in [Q4K, Q5_1] {
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, false),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, None),
             15_360
         );
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, true),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, Some(LoForm::Split)),
             24_576
         );
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, false),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, None),
             20_480
         );
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, true),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, Some(LoForm::Split)),
             29_696
         );
     }
     assert_eq!(
-        mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x64, false),
+        mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x64, None),
         14_336
     );
     assert_eq!(
-        mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x64, true),
+        mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x64, Some(LoForm::Split)),
         22_528
     );
     assert_eq!(
-        mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x128, false),
+        mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x128, None),
         19_456
     );
     assert_eq!(
-        mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x128, true),
+        mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x128, Some(LoForm::Split)),
         27_648
     );
     for dt in [Q5_0, Q8_0, Q4_0, Q2_0, Pq2_0, Q1_0, Pq1_0, Tq1_0, Ptq1_0] {
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, false),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, None),
             13_824
         );
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, true),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, Some(LoForm::Split)),
             22_016
         );
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, false),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, None),
             18_432
         );
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, true),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, Some(LoForm::Split)),
             26_624
         );
     }
     for dt in [Iq4Nl, Iq4Xs, Mxfp4] {
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, false),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, None),
             14_848
         );
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, true),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, Some(LoForm::Split)),
             23_040
         );
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, false),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, None),
             19_456
         );
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, true),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, Some(LoForm::Split)),
             27_648
         );
     }
     assert_eq!(
-        mmq_wide_shared_bytes(infr_core::DType::Iq2S, MmqWideTile::Tile128x64, false),
+        mmq_wide_shared_bytes(infr_core::DType::Iq2S, MmqWideTile::Tile128x64, None),
         22_528
     );
     assert_eq!(
-        mmq_wide_shared_bytes(infr_core::DType::Iq2S, MmqWideTile::Tile128x64, true),
+        mmq_wide_shared_bytes(
+            infr_core::DType::Iq2S,
+            MmqWideTile::Tile128x64,
+            Some(LoForm::Split)
+        ),
         30_720
     );
     assert_eq!(
-        mmq_wide_shared_bytes(infr_core::DType::Iq2S, MmqWideTile::Tile128x128, false),
+        mmq_wide_shared_bytes(infr_core::DType::Iq2S, MmqWideTile::Tile128x128, None),
         27_648
     );
     assert_eq!(
-        mmq_wide_shared_bytes(infr_core::DType::Iq2S, MmqWideTile::Tile128x128, true),
+        mmq_wide_shared_bytes(
+            infr_core::DType::Iq2S,
+            MmqWideTile::Tile128x128,
+            Some(LoForm::Split)
+        ),
         35_840
     );
     assert_eq!(
-        mmq_wide_shared_bytes(infr_core::DType::Iq3S, MmqWideTile::Tile128x64, false),
+        mmq_wide_shared_bytes(infr_core::DType::Iq3S, MmqWideTile::Tile128x64, None),
         15_872
     );
     assert_eq!(
-        mmq_wide_shared_bytes(infr_core::DType::Iq3S, MmqWideTile::Tile128x64, true),
+        mmq_wide_shared_bytes(
+            infr_core::DType::Iq3S,
+            MmqWideTile::Tile128x64,
+            Some(LoForm::Split)
+        ),
         24_064
     );
     assert_eq!(
-        mmq_wide_shared_bytes(infr_core::DType::Iq3S, MmqWideTile::Tile128x128, false),
+        mmq_wide_shared_bytes(infr_core::DType::Iq3S, MmqWideTile::Tile128x128, None),
         20_480
     );
     assert_eq!(
-        mmq_wide_shared_bytes(infr_core::DType::Iq3S, MmqWideTile::Tile128x128, true),
+        mmq_wide_shared_bytes(
+            infr_core::DType::Iq3S,
+            MmqWideTile::Tile128x128,
+            Some(LoForm::Split)
+        ),
         28_672
     );
+    // The joint builds stage one block, `BK_BLKS = 1`, in half the memory.
+    for want in ["const uint BK_BLKS = 1u;", "const uint BK_BLKS = 2u;"] {
+        assert_eq!(src.matches(want).count(), 1, "{want}");
+    }
+    for (dt, bytes) in [
+        (Q4K, 11_776),
+        (Q5_1, 11_776),
+        (Q6K, 11_264),
+        (Q5_0, 11_008),
+        (Q8_0, 11_008),
+    ] {
+        let (tile, lo) = (MmqWideTile::Tile128x64, Some(LoForm::Joint));
+        assert!(native_gemm_mmq_wide_spv(dt, tile, lo).is_some(), "{dt:?}");
+        assert_eq!(mmq_wide_shared_bytes(dt, tile, lo), bytes, "{dt:?}");
+    }
 }
 
 /// [`DP4A_KQ_TILE`] is what the recorder sizes the grid and the adapter gates shapes by; the

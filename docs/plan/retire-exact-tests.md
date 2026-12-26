@@ -285,7 +285,7 @@ section lists. The slice column points to "Slices" below. Paths are under
   - `tests/mmv_mrow_legacy_formats.rs`: `mmv_q2_warp_and_mrow_parity`
   - `src/kq_gemm_tests.rs`: `i8cm_kq_matches_its_decomposition`,
     `i8cm_q8_0_matches_its_decomposition`,
-    `mmq_wide_matches_mmq_and_decomposition_across_all_20_builds`
+    `mmq_wide_matches_mmq_and_decomposition_across_all_builds`
   - `tests/weight_addr_parity.rs`: `i8cm_matches_resident`
 
 ### B8. Split attention: pointer, quantized and row-parameter builds

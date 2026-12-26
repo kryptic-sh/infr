@@ -33,7 +33,7 @@
 #[cfg(test)]
 mod tests {
     use crate::VulkanBackend;
-    use crate::kernels::{DP4A_KQ_TILE, I8cmTile};
+    use crate::kernels::{DP4A_KQ_TILE, I8cmTile, LoForm};
     use crate::recorder::Recorder;
     use infr_core::DType;
     use infr_core::backend::{Backend, Buffer, BufferUsage};
@@ -725,15 +725,16 @@ mod tests {
             let mut fused_worst: Option<(f64, f64)> = None;
             // Every way the tier runs the format: the plain tile once per code ("mmq", "dp4a"),
             // the adapter's two-pass arm ("mmq two-pass": plain tile on each code, then
-            // `add_scaled`), and the `-DACT_LO` builds that read both codes ("... fused").
+            // `add_scaled`), and the `-DACT_LO` builds that read both codes ("... fused"), the
+            // dense tile's in both `LoForm`s.
             // A format whose GEMM reads the block sum runs only fused: the plain GEMM cannot read
             // the second code's sum on the first code's scale.
             let kinds: &[&str] = match dt {
-                DType::Q4K | DType::Q5K => &["mmq fused", "dp4a fused"],
-                DType::Q6K => &["mmq", "dp4a", "mmq fused", "dp4a fused"],
-                DType::Q5_0 | DType::Q8_0 => &["mmq", "mmq fused"],
+                DType::Q4K | DType::Q5K => &["mmq fused", "mmq joint fused", "dp4a fused"],
+                DType::Q6K => &["mmq", "dp4a", "mmq fused", "mmq joint fused", "dp4a fused"],
+                DType::Q5_0 | DType::Q8_0 => &["mmq", "mmq fused", "mmq joint fused"],
                 DType::Q4_0 | DType::Iq4Xs => &["mmq", "mmq two-pass", "mmq fused"],
-                DType::Q4_1 | DType::Q5_1 => &["mmq fused"],
+                DType::Q4_1 | DType::Q5_1 => &["mmq fused", "mmq joint fused"],
                 _ => &["mmq"],
             };
             for &kind in kinds {
@@ -814,8 +815,14 @@ mod tests {
                         );
                     } else {
                         let ([q, d, s], [ql, sl]) = (codes, second);
+                        let form = if kind == "mmq joint fused" {
+                            LoForm::Joint
+                        } else {
+                            LoForm::Split
+                        };
                         rec.matmul_mmq_lo_at(
                             dt,
+                            form,
                             [q, d, s, ql, sl],
                             w_addr,
                             W_BASE,
@@ -1002,127 +1009,132 @@ mod tests {
                 "block ({r}, {b}): two-code scale {l}, plain {p}"
             );
         }
-        let (wbuf, w_host, _) = fx.weights(DType::Q8_0);
-        let w_addr = wbuf.device_addr().expect("weights carry a device address");
-        let read = |out: &dyn Buffer| {
-            let mut v = vec![0f32; rows * N];
-            be.download(out, bytemuck::cast_slice_mut(&mut v)).unwrap();
-            v
-        };
-        let one = be.alloc(rows * N * 4, BufferUsage::Activations).unwrap();
-        let two = be.alloc(rows * N * 4, BufferUsage::Activations).unwrap();
-        let rec = be.recorder().unwrap();
-        rec.matmul_mmq_at(
-            DType::Q8_0,
-            fx.qa.as_ref(),
-            fx.dact.as_ref(),
-            fx.sact.as_ref(),
-            w_addr,
-            W_BASE,
-            one.as_ref(),
-            M,
-            K,
-            N,
-        );
-        rec.matmul_mmq_lo_at(
-            DType::Q8_0,
-            [
-                lo.qa.as_ref(),
-                lo.dact.as_ref(),
-                lo.sact.as_ref(),
-                qlo.as_ref(),
-                slo.as_ref(),
-            ],
-            w_addr,
-            W_BASE,
-            two.as_ref(),
-            M,
-            K,
-            N,
-        );
-        rec.finish().unwrap();
-        let (one, two) = (read(one.as_ref()), read(two.as_ref()));
-        for r in 0..4 {
-            for o in 0..N {
-                let (a, b) = (one[r * N + o] as f64, two[r * N + o] as f64);
-                assert_eq!(
-                    a.is_finite(),
-                    b.is_finite(),
-                    "row {r} col {o}: one code {a}, two codes {b}"
-                );
-            }
-        }
-        assert!(
-            one[..N].iter().chain(&two[..N]).all(|v| v.is_finite()),
-            "row 0, the largest finite block, must stay finite"
-        );
-        assert!(
-            two[N..2 * N].iter().all(|v| !v.is_finite()),
-            "row 1, an inf block, must not read finite"
-        );
-        // Row 0's large block is one element over zeros: its scale's last step decides the dot.
-        // Two codes carry what the first leaves fully only when the first is taken against the
-        // scale the GEMM reads (65504); against amax / 127 itself they come about 4 times closer
-        // than one code, not 10.
-        let worst = |got: &[f32], r: usize, w_host: &[f32]| {
-            worst_of((0..N).map(|o| {
-                let (mut exact, mut mag) = (0f64, 0f64);
-                for k in 0..K {
-                    let t = x[r * K + k] as f64 * w_host[o * K + k] as f64;
-                    exact += t;
-                    mag += t.abs();
+        for form in [LoForm::Split, LoForm::Joint] {
+            let (wbuf, w_host, _) = fx.weights(DType::Q8_0);
+            let w_addr = wbuf.device_addr().expect("weights carry a device address");
+            let read = |out: &dyn Buffer| {
+                let mut v = vec![0f32; rows * N];
+                be.download(out, bytemuck::cast_slice_mut(&mut v)).unwrap();
+                v
+            };
+            let one = be.alloc(rows * N * 4, BufferUsage::Activations).unwrap();
+            let two = be.alloc(rows * N * 4, BufferUsage::Activations).unwrap();
+            let rec = be.recorder().unwrap();
+            rec.matmul_mmq_at(
+                DType::Q8_0,
+                fx.qa.as_ref(),
+                fx.dact.as_ref(),
+                fx.sact.as_ref(),
+                w_addr,
+                W_BASE,
+                one.as_ref(),
+                M,
+                K,
+                N,
+            );
+            rec.matmul_mmq_lo_at(
+                DType::Q8_0,
+                form,
+                [
+                    lo.qa.as_ref(),
+                    lo.dact.as_ref(),
+                    lo.sact.as_ref(),
+                    qlo.as_ref(),
+                    slo.as_ref(),
+                ],
+                w_addr,
+                W_BASE,
+                two.as_ref(),
+                M,
+                K,
+                N,
+            );
+            rec.finish().unwrap();
+            let (one, two) = (read(one.as_ref()), read(two.as_ref()));
+            for r in 0..4 {
+                for o in 0..N {
+                    let (a, b) = (one[r * N + o] as f64, two[r * N + o] as f64);
+                    assert_eq!(
+                        a.is_finite(),
+                        b.is_finite(),
+                        "{form:?} row {r} col {o}: one code {a}, two codes {b}"
+                    );
                 }
-                (got[o] as f64 - exact).abs() / mag
-            }))
-        };
-        let (e1, e2) = (worst(&one[..N], 0, &w_host), worst(&two[..N], 0, &w_host));
-        eprintln!("row 0: worst error / term sum, one code {e1:e}, two codes {e2:e}");
-        assert!(
-            e2 * 10.0 <= e1,
-            "row 0: two codes {e2:e} not 10x closer to the exact dot than one ({e1:e})"
-        );
-        // Row 4 through a format with a min term, whose block sum f16 would not hold.
-        let (wbuf, w_host, _) = fx.weights_with(DType::Q4_1, true);
-        let w_addr = wbuf.device_addr().expect("weights carry a device address");
-        let one = be.alloc(rows * N * 4, BufferUsage::Activations).unwrap();
-        let two = be.alloc(rows * N * 4, BufferUsage::Activations).unwrap();
-        let rec = be.recorder().unwrap();
-        rec.matmul_mmq_at(
-            DType::Q4_1,
-            fx.qa.as_ref(),
-            fx.dact.as_ref(),
-            fx.sact.as_ref(),
-            w_addr,
-            W_BASE,
-            one.as_ref(),
-            M,
-            K,
-            N,
-        );
-        rec.matmul_mmq_lo_at(
-            DType::Q4_1,
-            [
-                lo.qa.as_ref(),
-                lo.dact.as_ref(),
-                lo.sact.as_ref(),
-                qlo.as_ref(),
-                slo.as_ref(),
-            ],
-            w_addr,
-            W_BASE,
-            two.as_ref(),
-            M,
-            K,
-            N,
-        );
-        rec.finish().unwrap();
-        let (one, two) = (read(one.as_ref()), read(two.as_ref()));
-        let [e1, e2] = [&one, &two].map(|got| worst(&got[4 * N..5 * N], 4, &w_host));
-        eprintln!("row 4: worst error / term sum, one code {e1:e}, two codes {e2:e}");
-        assert!(
-            e1 <= ROW4_TOL && e2 * 10.0 <= e1,
-            "row 4: one code {e1:e}, two codes {e2:e}, not within {ROW4_TOL:e} and 10x closer"
-        );
+            }
+            assert!(
+                one[..N].iter().chain(&two[..N]).all(|v| v.is_finite()),
+                "row 0, the largest finite block, must stay finite"
+            );
+            assert!(
+                two[N..2 * N].iter().all(|v| !v.is_finite()),
+                "row 1, an inf block, must not read finite"
+            );
+            // Row 0's large block is one element over zeros: its scale's last step decides the dot.
+            // Two codes carry what the first leaves fully only when the first is taken against the
+            // scale the GEMM reads (65504); against amax / 127 itself they come about 4 times closer
+            // than one code, not 10.
+            let worst = |got: &[f32], r: usize, w_host: &[f32]| {
+                worst_of((0..N).map(|o| {
+                    let (mut exact, mut mag) = (0f64, 0f64);
+                    for k in 0..K {
+                        let t = x[r * K + k] as f64 * w_host[o * K + k] as f64;
+                        exact += t;
+                        mag += t.abs();
+                    }
+                    (got[o] as f64 - exact).abs() / mag
+                }))
+            };
+            let (e1, e2) = (worst(&one[..N], 0, &w_host), worst(&two[..N], 0, &w_host));
+            eprintln!("{form:?} row 0: worst error / term sum, one code {e1:e}, two codes {e2:e}");
+            assert!(
+                e2 * 10.0 <= e1,
+                "{form:?} row 0: two codes {e2:e} not 10x closer to the exact dot than one ({e1:e})"
+            );
+            // Row 4 through a format with a min term: its block sum is past f16's range and
+            // stays finite now that `sact` is the code sum times the scale.
+            let (wbuf, w_host, _) = fx.weights_with(DType::Q4_1, true);
+            let w_addr = wbuf.device_addr().expect("weights carry a device address");
+            let one = be.alloc(rows * N * 4, BufferUsage::Activations).unwrap();
+            let two = be.alloc(rows * N * 4, BufferUsage::Activations).unwrap();
+            let rec = be.recorder().unwrap();
+            rec.matmul_mmq_at(
+                DType::Q4_1,
+                fx.qa.as_ref(),
+                fx.dact.as_ref(),
+                fx.sact.as_ref(),
+                w_addr,
+                W_BASE,
+                one.as_ref(),
+                M,
+                K,
+                N,
+            );
+            rec.matmul_mmq_lo_at(
+                DType::Q4_1,
+                form,
+                [
+                    lo.qa.as_ref(),
+                    lo.dact.as_ref(),
+                    lo.sact.as_ref(),
+                    qlo.as_ref(),
+                    slo.as_ref(),
+                ],
+                w_addr,
+                W_BASE,
+                two.as_ref(),
+                M,
+                K,
+                N,
+            );
+            rec.finish().unwrap();
+            let (one, two) = (read(one.as_ref()), read(two.as_ref()));
+            let [e1, e2] = [&one, &two].map(|got| worst(&got[4 * N..5 * N], 4, &w_host));
+            eprintln!("{form:?} row 4: worst error / term sum, one code {e1:e}, two codes {e2:e}");
+            assert!(
+                e1 <= ROW4_TOL && e2 * 10.0 <= e1,
+                "{form:?} row 4: one code {e1:e}, two codes {e2:e}, not within {ROW4_TOL:e} and 10x closer"
+            );
+        }
     }
 
     /// `M x K` activations for the two-code test, by row: `r % 4 == 0` gemma-3-like (ordinary
@@ -2189,89 +2201,92 @@ mod tests {
                 be.upload(wbuf.as_ref(), &bank).unwrap();
                 let w_addr = wbuf.device_addr().expect("weights carry a device address");
 
-                let out_plain = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
-                let out_lo = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
-                let rec = be.recorder().unwrap();
-                rec.matmul_mmq_at(
-                    dt,
-                    qa.as_ref(),
-                    dact.as_ref(),
-                    sact.as_ref(),
-                    w_addr,
-                    w_base,
-                    out_plain.as_ref(),
-                    m,
-                    k,
-                    n,
-                );
-                rec.matmul_mmq_lo_at(
-                    dt,
-                    [
-                        qa_lo.as_ref(),
-                        dact_lo.as_ref(),
-                        sact_lo.as_ref(),
-                        qlo.as_ref(),
-                        slo.as_ref(),
-                    ],
-                    w_addr,
-                    w_base,
-                    out_lo.as_ref(),
-                    m,
-                    k,
-                    n,
-                );
-                rec.finish().unwrap();
+                for form in [LoForm::Split, LoForm::Joint] {
+                    let out_plain = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
+                    let out_lo = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
+                    let rec = be.recorder().unwrap();
+                    rec.matmul_mmq_at(
+                        dt,
+                        qa.as_ref(),
+                        dact.as_ref(),
+                        sact.as_ref(),
+                        w_addr,
+                        w_base,
+                        out_plain.as_ref(),
+                        m,
+                        k,
+                        n,
+                    );
+                    rec.matmul_mmq_lo_at(
+                        dt,
+                        form,
+                        [
+                            qa_lo.as_ref(),
+                            dact_lo.as_ref(),
+                            sact_lo.as_ref(),
+                            qlo.as_ref(),
+                            slo.as_ref(),
+                        ],
+                        w_addr,
+                        w_base,
+                        out_lo.as_ref(),
+                        m,
+                        k,
+                        n,
+                    );
+                    rec.finish().unwrap();
 
-                let mut got_plain = vec![0f32; mpad * n];
-                let mut got_lo = vec![0f32; mpad * n];
-                be.download(out_plain.as_ref(), bytemuck::cast_slice_mut(&mut got_plain))
-                    .unwrap();
-                be.download(out_lo.as_ref(), bytemuck::cast_slice_mut(&mut got_lo))
-                    .unwrap();
+                    let mut got_plain = vec![0f32; mpad * n];
+                    let mut got_lo = vec![0f32; mpad * n];
+                    be.download(out_plain.as_ref(), bytemuck::cast_slice_mut(&mut got_plain))
+                        .unwrap();
+                    be.download(out_lo.as_ref(), bytemuck::cast_slice_mut(&mut got_lo))
+                        .unwrap();
 
-                let (mut worst_plain, mut worst_lo) = (0f64, 0f64);
-                for r in 0..m {
-                    for o in 0..n {
-                        let (mut want_p, mut mag_p) = (0f64, 0f64);
-                        let (mut want_l, mut mag_l) = (0f64, 0f64);
-                        for b in 0..nblk {
-                            let da_p = f16_at(&dact_h, r * nblk + b);
-                            let da_l = f16_at(&dact_lo_h, r * nblk + b);
-                            let (mut dot_p, mut dot_l) = (0f64, 0f64);
-                            for j in b * 32..(b + 1) * 32 {
-                                let w = w_host[o * k + j] as f64;
-                                let qp = qa_h[r * k + j] as i8 as f64;
-                                let ql = qa_lo_h[r * k + j] as i8 as f64
-                                    + qlo_h[r * k + j] as i8 as f64 * lo_step;
-                                dot_p += qp * w;
-                                mag_p += (qp * w * da_p).abs();
-                                dot_l += ql * w;
-                                mag_l += (ql * w * da_l).abs();
+                    let (mut worst_plain, mut worst_lo) = (0f64, 0f64);
+                    for r in 0..m {
+                        for o in 0..n {
+                            let (mut want_p, mut mag_p) = (0f64, 0f64);
+                            let (mut want_l, mut mag_l) = (0f64, 0f64);
+                            for b in 0..nblk {
+                                let da_p = f16_at(&dact_h, r * nblk + b);
+                                let da_l = f16_at(&dact_lo_h, r * nblk + b);
+                                let (mut dot_p, mut dot_l) = (0f64, 0f64);
+                                for j in b * 32..(b + 1) * 32 {
+                                    let w = w_host[o * k + j] as f64;
+                                    let qp = qa_h[r * k + j] as i8 as f64;
+                                    let ql = qa_lo_h[r * k + j] as i8 as f64
+                                        + qlo_h[r * k + j] as i8 as f64 * lo_step;
+                                    dot_p += qp * w;
+                                    mag_p += (qp * w * da_p).abs();
+                                    dot_l += ql * w;
+                                    mag_l += (ql * w * da_l).abs();
+                                }
+                                want_p += da_p * dot_p;
+                                want_l += da_l * dot_l;
                             }
-                            want_p += da_p * dot_p;
-                            want_l += da_l * dot_l;
-                        }
-                        let gp = got_plain[r * n + o] as f64;
-                        let gl = got_lo[r * n + o] as f64;
-                        let ep = (gp - want_p).abs() / mag_p;
-                        let el = (gl - want_l).abs() / mag_l;
-                        worst_plain = worst_plain.max(ep);
-                        worst_lo = worst_lo.max(el);
-                        assert!(
-                            ep <= DEC_TOL,
-                            "{dt:?} plain (m={m},k={k},n={n},w_base={w_base}) row {r} col {o}: \
+                            let gp = got_plain[r * n + o] as f64;
+                            let gl = got_lo[r * n + o] as f64;
+                            let ep = (gp - want_p).abs() / mag_p;
+                            let el = (gl - want_l).abs() / mag_l;
+                            worst_plain = worst_plain.max(ep);
+                            worst_lo = worst_lo.max(el);
+                            assert!(
+                                ep <= DEC_TOL,
+                                "{dt:?} plain (m={m},k={k},n={n},w_base={w_base}) row {r} col {o}: \
                              got {gp} want {want_p} (rel {ep:e})"
-                        );
-                        assert!(
-                            el <= DEC_TOL,
-                            "{dt:?} act_lo (m={m},k={k},n={n},w_base={w_base}) row {r} col {o}: \
+                            );
+                            assert!(
+                                el <= DEC_TOL,
+                                "{dt:?} act_lo {form:?} (m={m},k={k},n={n},w_base={w_base}) row {r} col {o}: \
                              got {gl} want {want_l} (rel {el:e})"
-                        );
+                            );
+                        }
                     }
+                    eprintln!(
+                        "{dt:?} (m={m},k={k},n={n},w_base={w_base}): worst rel err plain={worst_plain:e}, act_lo {form:?}={worst_lo:e}"
+                    );
                 }
-                eprintln!(
-                    "{dt:?} (m={m},k={k},n={n},w_base={w_base}): worst rel err plain={worst_plain:e}, act_lo={worst_lo:e}"
-                );
             }
         }
 
@@ -2340,6 +2355,7 @@ mod tests {
     fn mmq_64x64_reference(
         be: &VulkanBackend,
         dt: DType,
+        form: LoForm,
         acts: &TwoCodeActs,
         w_addr: u64,
         w_base: usize,
@@ -2358,7 +2374,7 @@ mod tests {
         let mpad = m.div_ceil(64) * 64;
         let ref_plain_b = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
         let ref_lo_b = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
-        let has_mmq_lo = crate::kernels::native_gemm_mmq_lo_spv(dt).is_some();
+        let has_mmq_lo = crate::kernels::native_gemm_mmq_lo_spv(dt, form).is_some();
         let mut ref_lo_tmp = None;
         let rec = be.recorder().unwrap();
         rec.matmul_mmq_at(
@@ -2376,6 +2392,7 @@ mod tests {
         if has_mmq_lo {
             rec.matmul_mmq_lo_at(
                 dt,
+                form,
                 [
                     qa_lo.as_ref(),
                     dact_lo.as_ref(),
@@ -2448,9 +2465,9 @@ mod tests {
         be: &VulkanBackend,
         dt: DType,
         tile: crate::kernels::MmqWideTile,
+        form: LoForm,
         acts: &TwoCodeActs,
-        w_addr: u64,
-        w_base: usize,
+        (w_addr, w_base): (u64, usize),
         (m, k, n): (usize, usize, usize),
     ) -> (Vec<f32>, Vec<f32>) {
         let TwoCodeActs {
@@ -2489,6 +2506,7 @@ mod tests {
         rec.matmul_mmq_wide_lo_at(
             dt,
             tile,
+            form,
             [
                 qa_lo.as_ref(),
                 dact_lo.as_ref(),
@@ -2532,14 +2550,14 @@ mod tests {
     /// except on AMD's proprietary driver, and that rows `m..mpad` in `c` stay untouched.
     #[test]
     #[ignore = "requires a Vulkan GPU with int8 dot"]
-    fn mmq_wide_matches_mmq_and_decomposition_across_all_20_builds() {
+    fn mmq_wide_matches_mmq_and_decomposition_across_all_builds() {
         use crate::kernels::MmqWideTile::{Tile128x64, Tile128x128};
         let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
             return;
         };
         if !be.caps().i8_dot {
             infr_testkit::note_skip(
-                &"mmq_wide_matches_mmq_and_decomposition_across_all_20_builds: \
+                &"mmq_wide_matches_mmq_and_decomposition_across_all_builds: \
                  no int8 dot here",
             );
             return;
@@ -2558,6 +2576,7 @@ mod tests {
             (192, 1152, 128, 2),
         ];
 
+        let mut compared = 0;
         for &(m, k, n, w_base_blks) in shapes {
             let nblk = k / 32;
             let mpad = m.div_ceil(64) * 64;
@@ -2624,138 +2643,156 @@ mod tests {
                 be.upload(wbuf.as_ref(), &padded_bank).unwrap();
                 let w_addr = wbuf.device_addr().expect("weights carry a device address");
 
-                let (ref_plain, ref_lo, has_mmq_lo) =
-                    mmq_64x64_reference(&be, dt, &acts, w_addr, w_base, (m, k, n));
+                for form in [LoForm::Split, LoForm::Joint] {
+                    let (ref_plain, ref_lo, has_mmq_lo) =
+                        mmq_64x64_reference(&be, dt, form, &acts, w_addr, w_base, (m, k, n));
 
-                for tile in [Tile128x64, Tile128x128] {
-                    let (got_plain, got_lo) =
-                        run_mmq_wide(&be, dt, tile, &acts, w_addr, w_base, (m, k, n));
-
-                    // Padding rows m..mpad must remain untouched.
-                    for r in m..mpad {
-                        for o in 0..n {
+                    for tile in [Tile128x64, Tile128x128] {
+                        if crate::kernels::native_gemm_mmq_wide_spv(dt, tile, Some(form)).is_none()
+                        {
                             assert_eq!(
-                                got_plain[r * n + o].to_bits(),
-                                SENTINEL.to_bits(),
-                                "{dt:?} {tile:?} plain overwrote padding row {r} col {o}"
+                                form,
+                                LoForm::Joint,
+                                "{dt:?} {tile:?} has no two-code build"
                             );
-                            assert_eq!(
-                                got_lo[r * n + o].to_bits(),
-                                SENTINEL.to_bits(),
-                                "{dt:?} {tile:?} lo overwrote padding row {r} col {o}"
-                            );
+                            continue;
                         }
-                    }
+                        compared += usize::from(form == LoForm::Joint);
+                        let (got_plain, got_lo) =
+                            run_mmq_wide(&be, dt, tile, form, &acts, (w_addr, w_base), (m, k, n));
 
-                    let (mut worst_dec_p, mut worst_dec_l) = (0f64, 0f64);
-                    let (mut worst_mmq_p, mut worst_mmq_l) = (0f64, 0f64);
-                    let (mut worst_ref_p, mut worst_ref_l) = (0f64, 0f64);
-                    let (mut bits_p, mut bits_l) = (0usize, 0usize);
-                    for r in 0..m {
-                        for o in 0..n {
-                            let (mut want_p, mut mag_p) = (0f64, 0f64);
-                            let (mut want_l, mut mag_l) = (0f64, 0f64);
-                            for b in 0..nblk {
-                                let da_p = f16_at(&dact_h, r * nblk + b);
-                                let sa_p = da_p * i16_at(&sact_h, r * nblk + b);
-                                let da_l = f16_at(&dact_lo_h, r * nblk + b);
-                                let min = mins[o * nblk + b] as f64;
-                                let (mut dot_p, mut dot_l, mut sum_l) = (0f64, 0f64, 0f64);
-                                for j in b * 32..(b + 1) * 32 {
-                                    let w = w_host[o * k + j] as f64 - min;
-                                    let qp = qa_h[r * k + j] as i8 as f64;
-                                    let ql = qa_lo_h[r * k + j] as i8 as f64
-                                        + qlo_h[r * k + j] as i8 as f64 * lo_step;
-                                    dot_p += qp * w;
-                                    mag_p += (qp * w * da_p).abs();
-                                    dot_l += ql * w;
-                                    sum_l += ql;
-                                    mag_l += (ql * w * da_l).abs();
-                                }
-                                want_p += da_p * dot_p + sa_p * min;
-                                mag_p += (sa_p * min).abs();
-                                want_l += da_l * dot_l + da_l * sum_l * min;
-                                mag_l += (da_l * sum_l * min).abs();
-                            }
-                            let gp = got_plain[r * n + o] as f64;
-                            let gl = got_lo[r * n + o] as f64;
-                            let rp = ref_plain[r * n + o] as f64;
-                            let rl = ref_lo[r * n + o] as f64;
-                            let ep = (gp - want_p).abs() / mag_p;
-                            let el = (gl - want_l).abs() / mag_l;
-                            let mp = (gp - rp).abs() / mag_p;
-                            let ml = (gl - rl).abs() / mag_l;
-                            let xp = (rp - want_p).abs() / mag_p;
-                            let xl = (rl - want_l).abs() / mag_l;
-                            worst_ref_p = worst_ref_p.max(xp);
-                            worst_ref_l = worst_ref_l.max(xl);
-                            bits_p += usize::from(
-                                got_plain[r * n + o].to_bits() != ref_plain[r * n + o].to_bits(),
-                            );
-                            bits_l += usize::from(
-                                got_lo[r * n + o].to_bits() != ref_lo[r * n + o].to_bits(),
-                            );
-                            worst_dec_p = worst_dec_p.max(ep);
-                            worst_dec_l = worst_dec_l.max(el);
-                            worst_mmq_p = worst_mmq_p.max(mp);
-                            worst_mmq_l = worst_mmq_l.max(ml);
-                            assert!(
-                                ep <= DEC_TOL,
-                                "{dt:?} {tile:?} plain (m={m},k={k},n={n},w_base={w_base}) \
-                                 row {r} col {o}: got {gp} want {want_p} (rel {ep:e})"
-                            );
-                            assert!(
-                                el <= DEC_TOL,
-                                "{dt:?} {tile:?} act_lo (m={m},k={k},n={n},w_base={w_base}) \
-                                 row {r} col {o}: got {gl} want {want_l} (rel {el:e})"
-                            );
-                            assert!(
-                                xp <= DEC_TOL,
-                                "{dt:?} {tile:?} 64x64 mmq plain (m={m},k={k},n={n},w_base={w_base}) \
-                                 row {r} col {o}: got {rp} want {want_p} (rel {xp:e})"
-                            );
-                            assert!(
-                                xl <= DEC_TOL,
-                                "{dt:?} {tile:?} 64x64 mmq act_lo (m={m},k={k},n={n},w_base={w_base}) \
-                                 row {r} col {o}: got {rl} want {want_l} (rel {xl:e})"
-                            );
-                            assert!(
-                                mp <= MMQ_TOL,
-                                "{dt:?} {tile:?} plain vs 64x64 mmq (m={m},k={k},n={n},w_base={w_base}) \
-                                 row {r} col {o}: wide {gp} ref {rp} (rel {mp:e})"
-                            );
-                            if bit_exact {
+                        // Padding rows m..mpad must remain untouched.
+                        for r in m..mpad {
+                            for o in 0..n {
                                 assert_eq!(
                                     got_plain[r * n + o].to_bits(),
-                                    ref_plain[r * n + o].to_bits(),
-                                    "{dt:?} {tile:?} plain not bitwise identical to 64x64 mmq \
-                                     (m={m},k={k},n={n},w_base={w_base}) row {r} col {o}: wide {gp} ref {rp}"
+                                    SENTINEL.to_bits(),
+                                    "{dt:?} {tile:?} plain overwrote padding row {r} col {o}"
                                 );
-                            }
-                            assert!(
-                                ml <= MMQ_TOL,
-                                "{dt:?} {tile:?} act_lo vs 64x64 mmq (m={m},k={k},n={n},w_base={w_base}) \
-                                 row {r} col {o}: wide {gl} ref {rl} (rel {ml:e})"
-                            );
-                            if bit_exact && has_mmq_lo {
                                 assert_eq!(
                                     got_lo[r * n + o].to_bits(),
-                                    ref_lo[r * n + o].to_bits(),
-                                    "{dt:?} {tile:?} act_lo not bitwise identical to 64x64 mmq_lo \
-                                     (m={m},k={k},n={n},w_base={w_base}) row {r} col {o}: wide {gl} ref {rl}"
+                                    SENTINEL.to_bits(),
+                                    "{dt:?} {tile:?} lo overwrote padding row {r} col {o}"
                                 );
                             }
                         }
-                    }
-                    eprintln!(
-                        "{dt:?} {tile:?} (m={m},k={k},n={n},w_base={w_base}): \
+
+                        let (mut worst_dec_p, mut worst_dec_l) = (0f64, 0f64);
+                        let (mut worst_mmq_p, mut worst_mmq_l) = (0f64, 0f64);
+                        let (mut worst_ref_p, mut worst_ref_l) = (0f64, 0f64);
+                        let (mut bits_p, mut bits_l) = (0usize, 0usize);
+                        for r in 0..m {
+                            for o in 0..n {
+                                let (mut want_p, mut mag_p) = (0f64, 0f64);
+                                let (mut want_l, mut mag_l) = (0f64, 0f64);
+                                for b in 0..nblk {
+                                    let da_p = f16_at(&dact_h, r * nblk + b);
+                                    let sa_p = da_p * i16_at(&sact_h, r * nblk + b);
+                                    let da_l = f16_at(&dact_lo_h, r * nblk + b);
+                                    let min = mins[o * nblk + b] as f64;
+                                    let (mut dot_p, mut dot_l, mut sum_l) = (0f64, 0f64, 0f64);
+                                    for j in b * 32..(b + 1) * 32 {
+                                        let w = w_host[o * k + j] as f64 - min;
+                                        let qp = qa_h[r * k + j] as i8 as f64;
+                                        let ql = qa_lo_h[r * k + j] as i8 as f64
+                                            + qlo_h[r * k + j] as i8 as f64 * lo_step;
+                                        dot_p += qp * w;
+                                        mag_p += (qp * w * da_p).abs();
+                                        dot_l += ql * w;
+                                        sum_l += ql;
+                                        mag_l += (ql * w * da_l).abs();
+                                    }
+                                    want_p += da_p * dot_p + sa_p * min;
+                                    mag_p += (sa_p * min).abs();
+                                    want_l += da_l * dot_l + da_l * sum_l * min;
+                                    mag_l += (da_l * sum_l * min).abs();
+                                }
+                                let gp = got_plain[r * n + o] as f64;
+                                let gl = got_lo[r * n + o] as f64;
+                                let rp = ref_plain[r * n + o] as f64;
+                                let rl = ref_lo[r * n + o] as f64;
+                                let ep = (gp - want_p).abs() / mag_p;
+                                let el = (gl - want_l).abs() / mag_l;
+                                let mp = (gp - rp).abs() / mag_p;
+                                let ml = (gl - rl).abs() / mag_l;
+                                let xp = (rp - want_p).abs() / mag_p;
+                                let xl = (rl - want_l).abs() / mag_l;
+                                worst_ref_p = worst_ref_p.max(xp);
+                                worst_ref_l = worst_ref_l.max(xl);
+                                bits_p += usize::from(
+                                    got_plain[r * n + o].to_bits()
+                                        != ref_plain[r * n + o].to_bits(),
+                                );
+                                bits_l += usize::from(
+                                    got_lo[r * n + o].to_bits() != ref_lo[r * n + o].to_bits(),
+                                );
+                                worst_dec_p = worst_dec_p.max(ep);
+                                worst_dec_l = worst_dec_l.max(el);
+                                worst_mmq_p = worst_mmq_p.max(mp);
+                                worst_mmq_l = worst_mmq_l.max(ml);
+                                assert!(
+                                    ep <= DEC_TOL,
+                                    "{dt:?} {tile:?} plain (m={m},k={k},n={n},w_base={w_base}) \
+                                 row {r} col {o}: got {gp} want {want_p} (rel {ep:e})"
+                                );
+                                assert!(
+                                    el <= DEC_TOL,
+                                    "{dt:?} {tile:?} act_lo {form:?} (m={m},k={k},n={n},w_base={w_base}) \
+                                 row {r} col {o}: got {gl} want {want_l} (rel {el:e})"
+                                );
+                                assert!(
+                                    xp <= DEC_TOL,
+                                    "{dt:?} {tile:?} 64x64 mmq plain (m={m},k={k},n={n},w_base={w_base}) \
+                                 row {r} col {o}: got {rp} want {want_p} (rel {xp:e})"
+                                );
+                                assert!(
+                                    xl <= DEC_TOL,
+                                    "{dt:?} {tile:?} 64x64 mmq act_lo {form:?} (m={m},k={k},n={n},w_base={w_base}) \
+                                 row {r} col {o}: got {rl} want {want_l} (rel {xl:e})"
+                                );
+                                assert!(
+                                    mp <= MMQ_TOL,
+                                    "{dt:?} {tile:?} plain vs 64x64 mmq (m={m},k={k},n={n},w_base={w_base}) \
+                                 row {r} col {o}: wide {gp} ref {rp} (rel {mp:e})"
+                                );
+                                if bit_exact {
+                                    assert_eq!(
+                                        got_plain[r * n + o].to_bits(),
+                                        ref_plain[r * n + o].to_bits(),
+                                        "{dt:?} {tile:?} plain not bitwise identical to 64x64 mmq \
+                                     (m={m},k={k},n={n},w_base={w_base}) row {r} col {o}: wide {gp} ref {rp}"
+                                    );
+                                }
+                                assert!(
+                                    ml <= MMQ_TOL,
+                                    "{dt:?} {tile:?} act_lo {form:?} vs 64x64 mmq (m={m},k={k},n={n},w_base={w_base}) \
+                                 row {r} col {o}: wide {gl} ref {rl} (rel {ml:e})"
+                                );
+                                if bit_exact && has_mmq_lo {
+                                    assert_eq!(
+                                        got_lo[r * n + o].to_bits(),
+                                        ref_lo[r * n + o].to_bits(),
+                                        "{dt:?} {tile:?} act_lo {form:?} not bitwise identical to 64x64 mmq_lo \
+                                     (m={m},k={k},n={n},w_base={w_base}) row {r} col {o}: wide {gl} ref {rl}"
+                                    );
+                                }
+                            }
+                        }
+                        eprintln!(
+                            "{dt:?} {tile:?} {form:?} (m={m},k={k},n={n},w_base={w_base}): \
                          dec plain={worst_dec_p:e} lo={worst_dec_l:e} | \
                          vs64 plain={worst_mmq_p:e} lo={worst_mmq_l:e} | \
                          64 plain={worst_ref_p:e} lo={worst_ref_l:e} | \
                          bits differing plain={bits_p} lo={bits_l}"
-                    );
+                        );
+                    }
                 }
             }
         }
+        assert_eq!(
+            compared,
+            5 * shapes.len(),
+            "every joint build meets its 64x64 twin on every shape"
+        );
     }
 }

@@ -388,6 +388,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   activation reserve no longer charges models for an attention score tile these
   devices never allocate, so long-context models that were charged it keep a
   taller prefill chunk.
+- **Saving Metal pipeline caches from several backends at once (`infr-metal`)**:
+  a program that embeds `infr-metal` and saves the pipeline caches of several
+  Metal backends at the same time could crash or fail with "cannot pack". The
+  saves now take turns.
 - **Float Q4_K decode GEMV on 8-lane subgroups**: the default single-row kernel
   (`native_q4k_rm2_reg`, with its residual build) had shared slots for subgroups
   of 16 lanes or more only, and would have written past them on a driver that

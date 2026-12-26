@@ -69,16 +69,16 @@ free machine takes its highest item.
 [plan 59](../plan/59-serve-api.md), the OpenAI and Anthropic APIs in
 `infr serve`, on infr-windows-9060xt from slice 7 on.
 
-**Who takes what** (owner, 2026-12-27: share the work by each machine's specs).
-A slice goes to the machine whose card its evidence needs; one that needs no
-card goes by its weight:
+**Who takes what** (owner, 2026-12-27; the rules are in
+[`AGENTS.md`](../../AGENTS.md), "Agent Orchestration and Workload"). The number
+of coders is a start: each session adjusts it to what its machine carries.
 
-| Machine                    | Host                           | Cards                             | Takes                                                                               | Coders at once |
-| -------------------------- | ------------------------------ | --------------------------------- | ----------------------------------------------------------------------------------- | -------------- |
-| mxaddict-pc                | Ryzen 9 9950X3D, 64 GB         | RX 7900 XTX (24 GB), Raphael      | landing and full gates, models over 16 GB, MoE, CPU kernels, workspace-wide changes | 3              |
-| infr-linux-9060xt          | Ryzen 5 7600, 32 GB            | RX 9060 XT (16 GB), Raphael; RADV | Vulkan kernels and the runtime around them, models up to 16 GB                      | 2              |
-| infr-windows-9060xt        | Ryzen 5 7600, 32 GB, low disk  | the same cards; AMD Windows       | Windows and its driver, the server API                                              | 2              |
-| infr-linux-intel-xe1-mx550 | Core i7-1355U, 15 GB, a laptop | Xe1, MX550 (2 GB)                 | Intel and NVIDIA kernels, the accuracy switch of its cards, small models            | 1              |
+| Machine                    | Host                           | Cards                             | Takes                                                                               | Coders to start with |
+| -------------------------- | ------------------------------ | --------------------------------- | ----------------------------------------------------------------------------------- | -------------------- |
+| mxaddict-pc                | Ryzen 9 9950X3D, 64 GB         | RX 7900 XTX (24 GB), Raphael      | landing and full gates, models over 16 GB, MoE, CPU kernels, workspace-wide changes | 3                    |
+| infr-linux-9060xt          | Ryzen 5 7600, 32 GB            | RX 9060 XT (16 GB), Raphael; RADV | Vulkan kernels and the runtime around them, models up to 16 GB                      | 2                    |
+| infr-windows-9060xt        | Ryzen 5 7600, 32 GB, low disk  | the same cards; AMD Windows       | Windows and its driver, the server API                                              | 2                    |
+| infr-linux-intel-xe1-mx550 | Core i7-1355U, 15 GB, a laptop | Xe1, MX550 (2 GB)                 | Intel and NVIDIA kernels, the accuracy switch of its cards, small models            | 1                    |
 
 **Queues, in order.**
 

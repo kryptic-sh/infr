@@ -611,6 +611,33 @@ on every command. Run GPU commands one at a time.
   of one commit failed to compile against the other's `infr-vulkan` this way).
   Check that the two binaries differ (`cmp`).
 
+## Agent Orchestration and Workload
+
+The owner's rules (2026-12-27). The orchestrating session:
+
+1. **Shares work fairly** among all infr sessions that are working, its own
+   machine included.
+2. **Weighs it by compute:** what each machine's cores, memory, disk and GPU
+   carry.
+3. **Matches it to the task:** a Windows fix to the Windows machine, an Intel
+   fix to the Intel one, a unified-memory fix to one with an integrated GPU, and
+   so on.
+4. **Keeps every queue filled** past the current slice, so that a session that
+   finishes goes straight on, and checks this at each landing and each report.
+
+Every session, the orchestrator's too:
+
+5. **Finds its own sweet spot:** enough agents to saturate the machine's
+   compute, not so many that everything slows down. It adds one while cores,
+   memory, disk and GPU have room, and runs one fewer when builds queue in
+   `gatr`, memory runs short or the disk is the bottleneck (on Linux,
+   `some avg60` in `/proc/pressure/io` and `/proc/pressure/memory`). Reading,
+   reviewing and writing cost little: when builds are the limit, that work goes
+   on.
+
+The hosts, their cards and the live queues are in
+[`docs/backlog/work-queue.md`](docs/backlog/work-queue.md).
+
 ## Where a memory goes
 
 The owner's rules (2026-12-22), by what the fact depends on:

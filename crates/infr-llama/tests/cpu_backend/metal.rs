@@ -98,7 +98,7 @@ fn metal_decode_chain_matches_per_token_sampling() {
     assert_eq!(chained, per_token, "chained Metal sampling diverged");
 }
 
-/// Metal twin of [`gpu_seam_multi_slot_prefix_sharing`]: the same interleaved-conversation
+/// Metal twin of `gpu_seam_multi_slot_prefix_sharing`: the same interleaved-conversation
 /// contract through `DenseMetalSession`'s slot pool — fork shares the one weight upload
 /// (Arc), seeding is the backend-generic `copy_buffer`, and every slot switch re-records the
 /// decode replay tape (its fingerprint covers the bound KV/IO buffer addresses).
@@ -173,7 +173,10 @@ fn metal_seam_multi_slot_prefix_sharing() {
 fn metal_llama_replay_matches_static() {
     let path = need_model!(llama32_1b(), "Llama-3.2-1B");
     let prompt = model_default(&path)
-        .render_chat("Count from one to five, digits only.")
+        .render_chat_at(
+            "Count from one to five, digits only.",
+            Some(fixed_chat_time()),
+        )
         .expect("render chat");
 
     // `kernels.vulkan.replay` is the SEAM's half of `INFR_SEAM_REPLAY` (the Vulkan
@@ -194,14 +197,6 @@ fn metal_llama_replay_matches_static() {
         replay, statc,
         "Metal replay diverged from static Llama decode"
     );
-}
-
-/// A fixed instant (2026-11-19 12:00:00 UTC; the same instant as `PROMPT_TIME` in
-/// `cpu_act_quant.rs`, another test crate) for `render_chat_at`, so chat templates that stamp
-/// `strftime_now`'s date into their system block (Llama-3.x's `Today Date:` line) render the same
-/// prompt every day.
-fn fixed_chat_time() -> std::time::SystemTime {
-    std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_795_089_600)
 }
 
 /// The audit's pooled Metal scratch buffers must remain coherent when attention repeatedly reuses

@@ -309,12 +309,15 @@ fn no_op_is_claimed_by_two_folds() {
 #[test]
 fn a_fused_projections_planes_overlap_nothing_live_across_the_fold() {
     let mut worst = 0f64;
+    let mut narrowly_shared = false;
     for (name, dims) in SIZES {
         let graph = sized(dims).ssa_split_internals().into_owned();
         let folds = folds_of(&graph);
         for splits in [8usize, 4, 2, 1] {
             let scratch = scratch_of(&graph, true, splits);
             let arena = arena_of(&graph, &scratch.extra);
+            let absorbed = folds.with_absorbed_writes(&fusions(&graph).skip);
+            assert_eq!(arena.verify_absorbed_writes(&graph, &absorbed), Ok(()));
             let mut folded = 0;
             let mut overlaps = Vec::new();
             for (op, out_f) in linears(&graph) {
@@ -360,7 +363,12 @@ fn a_fused_projections_planes_overlap_nothing_live_across_the_fold() {
                     narrow[id].size = 0;
                 }
             }
-            let before = arena_of(&graph, &narrow).total_bytes;
+            let narrow = arena_of(&graph, &narrow);
+            // Planes booked so narrowly share bytes with a `dst`, and the check says so.
+            if splits > 1 {
+                narrowly_shared |= narrow.verify_absorbed_writes(&graph, &absorbed).is_err();
+            }
+            let before = narrow.total_bytes;
             let growth = arena.total_bytes as f64 / before as f64 - 1.0;
             eprintln!(
                 "{name} split_k={splits}: arena {before} -> {} bytes ({:+.2}%)",
@@ -371,6 +379,7 @@ fn a_fused_projections_planes_overlap_nothing_live_across_the_fold() {
         }
     }
     assert!(worst < 0.03, "the arena grew by {:.2}%", worst * 100.0);
+    assert!(narrowly_shared, "the absorbed-write check saw no fold");
 }
 
 /// Unfolded, a projection books its planes for its own op alone, and none for a single plane.

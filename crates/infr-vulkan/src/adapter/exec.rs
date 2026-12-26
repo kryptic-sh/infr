@@ -934,6 +934,7 @@ fn execute_static_inner(
 
     if let Some(rt) = &arena_rt {
         unfuse_arena_aliasing_adds(&mut plan, graph, &rt.plan);
+        arena_scratch::debug_check_absorbed_writes(&rt.plan, graph, &folds, &plan.skip);
     }
     let fused_moe_add = fused_moe_add_map(&plan);
     let fused_shared_expert_add = fused_shared_expert_add_map(&plan);

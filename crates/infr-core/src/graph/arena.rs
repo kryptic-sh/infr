@@ -10,6 +10,7 @@ use super::{Graph, Op, TensorKind};
 use crate::tensor::{TensorDesc, TensorId};
 use std::borrow::Cow;
 use std::cmp::Reverse;
+use std::collections::HashSet;
 
 /// Placement of one used [`TensorKind::Internal`] tensor inside an [`ArenaPlan`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -257,6 +258,66 @@ impl ArenaPlan {
             }
         }
 
+        Ok(())
+    }
+
+    /// Verify that no scratch entry live at a fused dispatch overlaps a tensor that dispatch
+    /// writes for an op it absorbed. `skip` holds the absorbed op indices; each is counted as
+    /// written by the nearest earlier op not in it, ahead of the op index the arena books the
+    /// tensor from, so [`Self::verify_no_overlaps`] cannot see the pair.
+    ///
+    /// The count is wrong for the `Copy` a V-norm KV write folds and the first `CopyStrided` of an
+    /// MLA key write, which come before their anchor: the anchor does their work and nothing
+    /// writes their `dst`. The op ahead of them is then held to one tensor more than it needs,
+    /// which is safe.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ArenaOverlapError::Overlap`] for the first such pair found.
+    pub fn verify_absorbed_writes(
+        &self,
+        graph: &Graph,
+        skip: &HashSet<usize>,
+    ) -> Result<(), ArenaOverlapError> {
+        for &absorbed in skip {
+            let Some(writer) = (0..absorbed).rev().find(|i| !skip.contains(i)) else {
+                continue;
+            };
+            let mut hit = None;
+            graph.ops[absorbed].visit_io(
+                |_| {},
+                |id| {
+                    let Some(t) = self.slot_of(id).filter(|t| t.size > 0) else {
+                        return;
+                    };
+                    let scratch = self.scratch_slots.iter().find(|s| {
+                        s.size > 0
+                            && (s.first_op..=s.last_op).contains(&writer)
+                            && s.offset < t.offset + t.size
+                            && t.offset < s.offset + s.size
+                    });
+                    hit = hit.or_else(|| scratch.map(|s| (*t, *s)));
+                },
+            );
+            if let Some((t, s)) = hit {
+                return Err(ArenaOverlapError::Overlap {
+                    a: ArenaEntry {
+                        id: ArenaEntryId::Tensor(t.tid),
+                        offset: t.offset,
+                        size: t.size,
+                        first_op: t.first_op,
+                        last_op: t.last_op,
+                    },
+                    b: ArenaEntry {
+                        id: ArenaEntryId::Scratch(s.id),
+                        offset: s.offset,
+                        size: s.size,
+                        first_op: s.first_op,
+                        last_op: s.last_op,
+                    },
+                });
+            }
+        }
         Ok(())
     }
 }
@@ -721,6 +782,63 @@ mod tests {
         assert!(plan.slots.is_empty());
         assert!(plan.scratch_slots.is_empty());
         assert_eq!(plan.verify_no_overlaps(), Ok(()));
+    }
+
+    #[test]
+    fn verify_absorbed_writes_holds_the_writers_scratch_off_an_absorbed_write() {
+        let mut g = Graph::new();
+        let x = g.input(f32_desc(128));
+        let t = g.internal(f32_desc(128));
+        let early = g.output(f32_desc(128));
+        let out = g.output(f32_desc(128));
+        // Op 0's dispatch also does op 1, which writes `t`.
+        g.push(Op::Add {
+            a: x,
+            b: x,
+            dst: early,
+            n: 128,
+        });
+        g.push(Op::Add {
+            a: x,
+            b: x,
+            dst: t,
+            n: 128,
+        });
+        g.push(Op::Add {
+            a: t,
+            b: x,
+            dst: out,
+            n: 128,
+        });
+        let skip = HashSet::from([1]);
+        let plan = |last_op| {
+            let scratch = [ExtraScratch {
+                id: 0,
+                size: 512,
+                first_op: 0,
+                last_op,
+            }];
+            plan_arena_with_scratch(&g, 256, dense_size, &scratch)
+        };
+
+        // Booked for its own op only, the scratch shares `t`'s bytes.
+        let short = plan(0);
+        assert_eq!(short.verify_no_overlaps(), Ok(()));
+        assert!(matches!(
+            short.verify_absorbed_writes(&g, &skip),
+            Err(ArenaOverlapError::Overlap { .. })
+        ));
+        assert_eq!(plan(1).verify_absorbed_writes(&g, &skip), Ok(()));
+
+        // A zero-size slot covers no bytes, wherever it lies.
+        let mut empty_scratch = short.clone();
+        empty_scratch.scratch_slots[0].size = 0;
+        empty_scratch.scratch_slots[0].offset = 256;
+        assert_eq!(empty_scratch.verify_absorbed_writes(&g, &skip), Ok(()));
+        let mut empty_tensor = short;
+        empty_tensor.slots[0].size = 0;
+        empty_tensor.slots[0].offset = 256;
+        assert_eq!(empty_tensor.verify_absorbed_writes(&g, &skip), Ok(()));
     }
 
     #[test]

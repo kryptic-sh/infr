@@ -2676,3 +2676,159 @@ fn fused_indexer_mask_stretches_lidx_scratch_through_the_absorbed_topk_mask() {
         (0, 0)
     );
 }
+
+/// The MTP head's FFN block (`resid + sub -> layer_out`): its down `Linear` absorbs the residual
+/// `Add`, so it writes `layer_out` one op before the arena books it from, while its own scratch
+/// ends with it. The two must not share bytes.
+#[test]
+fn a_fused_linear_add_keeps_its_scratch_off_the_adds_output() {
+    use infr_core::fusion::{FusionCfg, LinearAddCfg, MlaIndexerFolds, plan_fusions};
+    const NE: usize = 256;
+    const NFF: usize = 1024;
+
+    // `ReluSquared` never quantizes for its consumer, so the down `Linear` books its own scratch
+    // at the fused dispatch. After a `Silu` the `GatedAct` books that scratch over its own op and
+    // the `Linear`, which stops short of the `Add` too, but first fit happens to place it off the
+    // `Add`'s output, so such an arm cannot show the overlap.
+    for (rows, coopmat) in [(1, false), (512, false), (512, true)] {
+        let activation = Activation::ReluSquared;
+        let mut g = Graph::new();
+        let act = |g: &mut Graph, n| g.internal(TensorDesc::new(vec![rows, n], DType::F32));
+        let resid = act(&mut g, NE);
+        let hn = act(&mut g, NE);
+        let gate = act(&mut g, NFF);
+        let up = act(&mut g, NFF);
+        let actbuf = act(&mut g, NFF);
+        let sub = act(&mut g, NE);
+        let layer_out = act(&mut g, NE);
+        let input = g.input(TensorDesc::new(vec![rows, NE], DType::F32));
+        let out = g.output(TensorDesc::new(vec![rows, NE], DType::F32));
+        let w_norm = g.weight(TensorDesc::new(vec![NE], DType::F32));
+        let w_gate = g.weight(TensorDesc::new(vec![NFF, NE], DType::Q4K));
+        let w_up = g.weight(TensorDesc::new(vec![NFF, NE], DType::Q4K));
+        let w_down = g.weight(TensorDesc::new(vec![NE, NFF], DType::Q4K));
+        let (rows_u, ne, nff) = (rows as u32, NE as u32, NFF as u32);
+        let norm = |x, dst| Op::RmsNorm {
+            x,
+            weight: w_norm,
+            dst,
+            rows: rows_u,
+            dim: ne,
+            eps: 1e-5,
+        };
+        let linear = |x, weight, dst, in_f, out_f| Op::Linear {
+            x,
+            weight,
+            dst,
+            m: rows_u,
+            in_f,
+            out_f,
+            w_off: 0,
+        };
+        g.push(Op::Add {
+            a: input,
+            b: input,
+            dst: resid,
+            n: rows_u * ne,
+        });
+        g.push(norm(resid, hn));
+        g.push(linear(hn, w_gate, gate, ne, nff));
+        g.push(linear(hn, w_up, up, ne, nff));
+        g.push(Op::GatedAct {
+            gate,
+            up,
+            dst: actbuf,
+            rows: rows_u,
+            nff,
+            act: activation,
+            up_off: 0,
+            up_stride: 0,
+            gate_stride: 0,
+            gate_block_width: 0,
+            swiglu_clamp: None,
+        });
+        g.push(linear(actbuf, w_down, sub, nff, ne));
+        g.push(Op::Add {
+            a: resid,
+            b: sub,
+            dst: layer_out,
+            n: rows_u * ne,
+        });
+        g.push(norm(layer_out, out));
+
+        let fusion = plan_fusions(
+            &g,
+            &FusionCfg {
+                linear_add: Some(LinearAddCfg {
+                    weight_ok: &|_| true,
+                    enabled: true,
+                    allow_prefill: true,
+                }),
+                kv_write: None,
+                add_rms_norm: false,
+                moe_add: false,
+                shared_expert_add: false,
+                rmsnorm_act_quant: false,
+                mla_indexer: MlaIndexerFolds::default(),
+            },
+        );
+        assert_eq!(fusion.linear_add.get(&5), Some(&(resid, layer_out)));
+
+        let mut caps = nc_caps(true);
+        caps.coopmat_f16 = coopmat.then_some((16, 16, 16));
+        let cfg = crate::test_config();
+        let tuning = crate::tuning::Tuning {
+            mmv_mw_decode_int8: [true; crate::tuning::MMV_MW_DTYPES.len()],
+            mmv_mw_min_elems: 0,
+            mmv_mrow_enabled: false,
+            gemm_mmq: true,
+            // Quantized weights reach the warp GEMM, and its `lin_a16`, only with this on.
+            gemm_quant_coopmat: coopmat,
+            rmsnorm_fuse_q8: true,
+            rmsnorm_fuse_q8_max_dim: 4096,
+            ..Default::default()
+        };
+        let env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);
+        let extra = arena_scratch::collect_extra_scratch_with(
+            env,
+            &g,
+            &exl3_linear::Exl3Folds::plan(
+                &g,
+                env.tuning.exl3_mmv_fuse_had,
+                env.vk.fuse_add,
+                &HashMap::new(),
+            ),
+            &fusion.linear_add,
+            &HashMap::new(),
+            &HashMap::new(),
+            &fusion.skip,
+            false,
+            |_| false,
+            |_| false,
+        );
+        assert_eq!(
+            coopmat,
+            extra.planned.keys().any(|k| k.0 == 5 && k.1 == "lin_a16"),
+        );
+        let extra = extra.extra;
+        let arena = infr_core::graph::plan_arena_with_scratch(
+            &g,
+            STORAGE_OFFSET_ALIGN,
+            |desc| alloc_scratch_bytes(desc).unwrap().next_multiple_of(4),
+            &extra,
+        );
+        assert!(
+            arena
+                .scratch_slots
+                .iter()
+                .any(|s| s.first_op <= 5 && s.last_op >= 5),
+            "rows {rows} coopmat {coopmat}: no scratch is live at the fused dispatch, so nothing is checked"
+        );
+        assert_eq!(arena.verify_no_overlaps(), Ok(()));
+        assert_eq!(
+            arena.verify_absorbed_writes(&g, &fusion.skip),
+            Ok(()),
+            "rows {rows} coopmat {coopmat}"
+        );
+    }
+}

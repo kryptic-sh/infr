@@ -118,6 +118,19 @@ pub fn has_mtp_head(path: &std::path::Path) -> infr_gguf::Result<bool> {
         > 0)
 }
 
+/// The head's graph as a `rows`-row forward at `start_pos` builds it, with `Q4_K` stand-ins for
+/// its weights, for the arena reserve estimate.
+#[cfg(test)]
+pub(crate) fn mtp_graph_for_estimate(
+    cfg: &crate::Config,
+    max_ctx: usize,
+    rows: usize,
+    start_pos: usize,
+) -> infr_core::graph::Graph {
+    let wspecs = [(infr_core::tensor::DType::Q4K, 32); 16];
+    build_mtp_graph(cfg, &wspecs, max_ctx, rows, start_pos, false, true).0
+}
+
 #[cfg(test)]
 #[path = "mtp/mtp_tests.rs"]
 mod tests;

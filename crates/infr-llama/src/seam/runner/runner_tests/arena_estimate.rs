@@ -15,6 +15,7 @@ use crate::seam::{
     PlacementPins, PlacementScope, dense_act_reserve_at, dense_act_reserve_for, logits_row_bytes,
 };
 use infr_core::backend::{Backend, Buffer, BufferUsage};
+use infr_core::fusion::{FusionCfg, KvWriteMode, LinearAddCfg, MlaIndexerFolds, plan_fusions};
 use infr_core::graph::{
     Activation, AttnMask, ExtraScratch, Graph, MoeGating, Op, TensorKind, plan_arena_with_scratch,
 };
@@ -451,6 +452,35 @@ struct OpScratchAnalysis {
     per_op_ranges: Vec<LiveRange>,
 }
 
+/// The ops `plan_fusions` absorbs with every fold on. The scratches this model books are held at
+/// least as long as under a device with folds off, though not every op it absorbs is among these:
+/// without `linear_add`, `add_rms_norm` takes an `RmsNorm` this plan leaves. Nor do longer
+/// lifetimes bound a device's arena, since first-fit placement is not monotone in them.
+fn absorbed_ops(graph: &Graph) -> HashSet<usize> {
+    plan_fusions(
+        graph,
+        &FusionCfg {
+            linear_add: Some(LinearAddCfg {
+                weight_ok: &|_| true,
+                enabled: true,
+                allow_prefill: true,
+            }),
+            kv_write: Some(KvWriteMode::Full),
+            add_rms_norm: true,
+            moe_add: true,
+            shared_expert_add: true,
+            rmsnorm_act_quant: true,
+            mla_indexer: MlaIndexerFolds {
+                mla_kv: true,
+                indexer_kv: true,
+                rope_gain: true,
+                indexer_mask: true,
+            },
+        },
+    )
+    .skip
+}
+
 fn analyze_op_scratch(graph: &Graph, attn: AttentionScratchModel) -> OpScratchAnalysis {
     let mut pool_keys: HashSet<(&'static str, usize)> = HashSet::new();
     let mut per_op_ranges: Vec<LiveRange> = Vec::new();
@@ -778,6 +808,17 @@ fn analyze_op_scratch(graph: &Graph, attn: AttentionScratchModel) -> OpScratchAn
     }
 
     let pooled_today_bytes: usize = pool_keys.iter().map(|&(_, b)| b).sum();
+    // As the adapter's planner does: a producer's scratch stays live through the ops fused into
+    // its dispatch. The `Copy` a V-norm KV write folds and the first `CopyStrided` of an MLA key
+    // write belong to the anchor after them, so the op ahead holds its scratch one op longer than
+    // it needs, which is safe.
+    let absorbed = absorbed_ops(graph);
+    for r in &mut per_op_ranges {
+        while absorbed.contains(&(r.end + 1)) {
+            r.end += 1;
+        }
+    }
+
     OpScratchAnalysis {
         pooled_today_bytes,
         peak_single_op_bytes,
@@ -1004,6 +1045,8 @@ struct ModelSpec {
     fuse_gu: bool,
     shexp_wgu: bool,
     rope_freqs_len: Option<usize>,
+    /// Whether the layers carry `attn_v`; without it V is a copy of K.
+    has_wv: bool,
 }
 
 fn weight_layout(spec: &ModelSpec, gpu_embed: bool) -> (usize, crate::seam::weights::WeightLayout) {
@@ -1017,8 +1060,12 @@ fn weight_layout(spec: &ModelSpec, gpu_embed: bool) -> (usize, crate::seam::weig
             count += 9;
         } else if c.is_shortconv_layer(l) {
             count += 3;
+        } else if c.deepseek2 {
+            // q (or q_a, its norm and q_b), kv_a, its norm, k_b, v_b, output
+            count += if c.is_lite { 6 } else { 8 };
         } else {
-            count += 3; // q, k, v (split; Q4_K_M mixes V dtype)
+            // q, k, v (split; Q4_K_M mixes V dtype)
+            count += 2 + usize::from(spec.has_wv);
             if c.qkv_bias {
                 count += 3;
             }
@@ -1062,6 +1109,7 @@ fn weight_layout(spec: &ModelSpec, gpu_embed: bool) -> (usize, crate::seam::weig
         layers.push(start..count);
     }
     count += 2; // output_norm + lm_head
+    count += usize::from(c.gemma4); // the V-norm's unit weight
     if gpu_embed && spec.untied_lm {
         count += 1; // token_embd
     }
@@ -1117,9 +1165,21 @@ fn build_model_graph_for_span(
     let n = spec.cfg.n_layer;
     let gpu_embed = true;
     let (slot_count, layout) = weight_layout(spec, gpu_embed);
-    let wspecs = vec![(DType::Q4K, 32); slot_count];
+    let mut wspecs = vec![(DType::Q4K, 32); slot_count];
+    if spec.cfg.gemma4 {
+        // The V-norm's unit weight, the walk's last slot, is F32 as the runner uploads it: the
+        // planner folds the norm into its KV write only then.
+        wspecs[slot_count - 1] = (DType::F32, spec.cfg.head_dim);
+    }
+    if spec.cfg.deepseek2 && spec.cfg.is_lite {
+        // Likewise each layer's `attn_kv_a_norm`, after attn_norm, q and kv_a: the MLA key write
+        // folds only with an F32 weight.
+        for slots in &layout.layers {
+            wspecs[slots.start + 3] = (DType::F32, spec.cfg.kv_lora_rank);
+        }
+    }
     let layer_has_epb = vec![false; n];
-    let has_wv = vec![true; n];
+    let has_wv = vec![spec.has_wv; n];
     let has_wk = vec![true; n];
     let has_k_norm = vec![true; n];
     let out_scale = vec![None; n];
@@ -1233,6 +1293,7 @@ fn qwen3_8b_spec() -> ModelSpec {
         fuse_gu: true,
         shexp_wgu: false,
         rope_freqs_len: None,
+        has_wv: true,
     }
 }
 
@@ -1277,6 +1338,7 @@ fn qwen3_30b_a3b_spec() -> ModelSpec {
         fuse_gu: false,
         shexp_wgu: false,
         rope_freqs_len: None,
+        has_wv: true,
     }
 }
 
@@ -1314,6 +1376,7 @@ fn gemma3_12b_spec() -> ModelSpec {
         fuse_gu: true,
         shexp_wgu: false,
         rope_freqs_len: None,
+        has_wv: true,
     }
 }
 
@@ -1356,6 +1419,7 @@ fn qwen35_4b_spec() -> ModelSpec {
         fuse_gu: true,
         shexp_wgu: false,
         rope_freqs_len: None,
+        has_wv: true,
     }
 }
 
@@ -1404,6 +1468,7 @@ fn lfm3_17b_spec() -> ModelSpec {
         fuse_gu: true,
         shexp_wgu: false,
         rope_freqs_len: Some(64),
+        has_wv: true,
     }
 }
 
@@ -1434,6 +1499,7 @@ fn gemma3_1b_spec() -> ModelSpec {
         fuse_gu: true,
         shexp_wgu: false,
         rope_freqs_len: None,
+        has_wv: true,
     }
 }
 
@@ -1466,6 +1532,63 @@ fn diffusion_gemma_spec() -> ModelSpec {
         fuse_gu: true,
         shexp_wgu: false,
         rope_freqs_len: None,
+        has_wv: true,
+    }
+}
+
+/// gemma-3-12b's shape as gemma4 writes its full-attention layers: no `attn_v`, so V is a copy of
+/// K, normalized on its way into the KV cache.
+fn gemma4_no_wv_spec() -> ModelSpec {
+    let base = gemma3_12b_spec();
+    ModelSpec {
+        name: "gemma4-no-attn_v",
+        cfg: Config {
+            gemma4: true,
+            ..base.cfg
+        },
+        has_wv: false,
+        ..base
+    }
+}
+
+/// DeepSeek-V2-Lite's MLA attention, every layer with the dense FFN.
+fn deepseek2_lite_spec() -> ModelSpec {
+    let n_layer = 27;
+    ModelSpec {
+        name: "DeepSeek-V2-Lite",
+        cfg: Config {
+            deepseek2: true,
+            is_lite: true,
+            n_layer,
+            n_head: 16,
+            n_kv: 1,
+            n_kv_swa: 1,
+            n_embd: 2048,
+            n_ff: 10_944,
+            n_ff_layers: vec![10_944; n_layer],
+            n_layer_kv_from_start: n_layer,
+            head_dim: 192,
+            head_dim_swa: 192,
+            rope_dim: 64,
+            rope_dim_swa: 64,
+            kv_lora_rank: 512,
+            qk_rope_dim: 64,
+            head_k_mla: 128,
+            v_head_dim: 128,
+            rope_theta: 10_000.0,
+            swa_rope_theta: 10_000.0,
+            rope_attn_factor: 1.0,
+            rms_eps: 1e-6,
+            vocab: 102_400,
+            ffn_act: Some(Activation::Silu),
+            n_ctx_train: 163_840,
+            ..Default::default()
+        },
+        untied_lm: false,
+        fuse_gu: true,
+        shexp_wgu: false,
+        rope_freqs_len: None,
+        has_wv: true,
     }
 }
 
@@ -1730,6 +1853,63 @@ fn act_arena_reserve_covers_planned_arena_across_models() {
                     spec.name,
                 );
             }
+        }
+    }
+}
+
+/// Plan `g`'s arena with the mirrored scratch, check that a `from` op's scratch is held through
+/// the `into` op fused into it, and check the placement reserve covers the plan.
+fn assert_fused_shape_covered(
+    label: &str,
+    cfg: &Config,
+    g: &Graph,
+    batch: usize,
+    want_ctx: usize,
+    from: fn(&Op) -> bool,
+    into: fn(&Op) -> bool,
+) {
+    let est = estimate_graph(g);
+    let extended = est
+        .op_scratch
+        .per_op_ranges
+        .iter()
+        .any(|r| r.end > r.start && from(&g.ops[r.start]) && into(&g.ops[r.start + 1]));
+    assert!(extended, "{label}: no scratch spans the fused pair");
+    let planned = est.combined.greedy_bytes;
+    let need = planned as u64
+        + (batch * cfg.n_embd * 4) as u64
+        + outside_arena_transients(cfg, batch)
+        + logits_row_bytes(cfg);
+    let reserve = dense_act_reserve_for(cfg, want_ctx, DEFAULT_PREFILL_CHUNK, true);
+    assert!(
+        reserve >= need,
+        "{label} batch={batch} ctx={want_ctx}: arena reserve {reserve} < needed {need}"
+    );
+}
+
+/// The graphs on which the planner keeps a scratch live past its own op: the MTP head's
+/// `layer_out`, the V copy folded into its norm, and MLA's first `CopyStrided`.
+#[test]
+fn act_arena_reserve_covers_scratch_held_through_fused_ops() {
+    let linear: fn(&Op) -> bool = |op| matches!(op, Op::Linear { .. });
+    for depth in REPORT_DEPTHS {
+        for batch in [DEFAULT_PREFILL_CHUNK, 1] {
+            let want_ctx = depth + batch;
+            let mtp = qwen35_4b_spec().cfg;
+            let g = crate::mtp::mtp_graph_for_estimate(&mtp, want_ctx, batch, depth);
+            assert_fused_shape_covered("MTP head", &mtp, &g, batch, want_ctx, linear, |op| {
+                matches!(op, Op::Add { .. })
+            });
+            let gemma = gemma4_no_wv_spec();
+            let g = build_model_graph(&gemma, batch, depth, want_ctx);
+            assert_fused_shape_covered(gemma.name, &gemma.cfg, &g, batch, want_ctx, linear, |op| {
+                matches!(op, Op::Copy { .. })
+            });
+            let mla = deepseek2_lite_spec();
+            let g = build_model_graph(&mla, batch, depth, want_ctx);
+            assert_fused_shape_covered(mla.name, &mla.cfg, &g, batch, want_ctx, linear, |op| {
+                matches!(op, Op::CopyStrided { .. })
+            });
         }
     }
 }

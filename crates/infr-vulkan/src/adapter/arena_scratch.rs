@@ -399,6 +399,21 @@ pub(super) fn collect_extra_scratch_with(
         }
     }
 
+    // A fused dispatch writes the outputs of the ops it absorbed, which the arena books only from
+    // those ops on: keep its scratch live through them, so the two never share bytes. The EXL3
+    // folds are not in `skip_op` and book their own span, which also reaches back to the forward
+    // rotation's input (`collect_linear`).
+    //
+    // Not every skipped op is its predecessor's: the `Copy` a V-norm KV write folds and the first
+    // `CopyStrided` of an MLA key write are done by the anchor after them, and nothing writes
+    // their `dst`. Scratch of the op ahead of them is held one op longer than it needs, which is
+    // safe.
+    for e in &mut b.extra {
+        while skip_op.contains(&(e.last_op + 1)) {
+            e.last_op += 1;
+        }
+    }
+
     ExtraScratchPlan {
         extra: b.extra,
         planned: b.planned,
@@ -431,4 +446,29 @@ fn folds_e2b_gate(
             ..
         } if gate == dst && g_dst == dst && *up_stride != 0
     )
+}
+
+/// Debug builds check that no scratch still live lies under a tensor an absorbed op writes (see
+/// `ArenaPlan::verify_absorbed_writes`). Skipped, as `plan_arena_with_fallback`'s overlap check
+/// is, only when a test plants an overlap.
+pub(super) fn debug_check_absorbed_writes(
+    plan: &infr_core::graph::ArenaPlan,
+    graph: &Graph,
+    folds: &exl3_linear::Exl3Folds,
+    skip: &HashSet<usize>,
+) {
+    #[cfg(test)]
+    if super::exec::TEST_ACT_ARENA_PLANT_OVERLAP
+        .with(std::cell::Cell::get)
+        .is_some()
+        || super::exec::TEST_ACT_ARENA_PLANT_SCRATCH_OVERLAP
+            .with(std::cell::Cell::get)
+            .is_some()
+    {
+        return;
+    }
+    debug_assert_eq!(
+        plan.verify_absorbed_writes(graph, &folds.with_absorbed_writes(skip)),
+        Ok(())
+    );
 }

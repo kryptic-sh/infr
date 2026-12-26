@@ -132,7 +132,9 @@ pub(in crate::adapter) fn coopmat_gemm_fused(
         }
     }
     if el.i8cm_kq_tile.is_none() {
-        // i8cm_kq skips the out_overlaps guard: accumulators stay in registers until the epilogue reads res[off] before writing c[off], and xb is pre-quantized into pool buffers.
+        // i8cm_kq skips the out_overlaps guard: accumulators stay in registers until the epilogue
+        // reads res[off] before writing c[off], and xb is pre-quantized into pool buffers. Those do
+        // not overlap `y` because the arena keeps them apart (`collect_extra_scratch_with`).
         if matches!(dt, infr_core::DType::Q4K)
             && !el.warp_ok
             && be_.caps().i8_dot

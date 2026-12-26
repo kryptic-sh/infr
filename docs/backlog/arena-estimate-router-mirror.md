@@ -21,17 +21,18 @@ in `4ce92a17`'s ancestors (`Add`/`RmsNorm`/`GatedRmsNorm`/`GatedAct`/`Hadamard`
 scratch, fused `Add+RmsNorm`, and the MoE residual/batched additions). Those
 buffers are real in the planned arena, so the coverage tests can pass while the
 arena needs more; the live `activation_peak` measurement is the check until the
-model shares the adapter's collector.
+model shares the adapter's collector. It does hold each scratch through the ops
+`plan_fusions` absorbs, every fold on, as the adapter's planner does.
 
 `collect_extra_scratch_with` (`crates/infr-vulkan/src/adapter/arena_scratch.rs`)
 already routes a graph on CPU without a device. Expose it, or a narrow wrapper
-over it, to the test crate and replace both mirrors with a call. Until then,
-any change to the attention route, the split-K chunk policy or the adapter's
-scratch planners must update this test in the same commit.
+over it, to the test crate and replace both mirrors with a call. Until then, any
+change to the attention route, the split-K chunk policy or the adapter's scratch
+planners must update this test in the same commit.
 
-The router copy also drifts from the adapter in three details: it reads
-`kv_q8` where `route.rs`'s `kv_sides` hands the gates `k_q8_eff`/`v_q8_eff` (a
-quantized side the prepass dequantizes is not native Q8 to them); it leaves out
-the KV prepass scratch (`kvdeq_k`/`kvdeq_v` in `arena_scratch.rs`); and it pins
+The router copy also drifts from the adapter in three details: it reads `kv_q8`
+where `route.rs`'s `kv_sides` hands the gates `k_q8_eff`/`v_q8_eff` (a quantized
+side the prepass dequantizes is not native Q8 to them); it leaves out the KV
+prepass scratch (`kvdeq_k`/`kvdeq_v` in `arena_scratch.rs`); and it pins
 `attn_split.decode_min_chunk` to 64 where the slow classes (the GCN and unknown
 fixtures) run 16.

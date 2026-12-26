@@ -131,6 +131,22 @@ impl Exl3Folds {
     pub(in crate::adapter) fn fold(&self, op_idx: usize) -> Option<Fold> {
         self.folds.get(&op_idx).copied()
     }
+
+    /// `skip` with the ops each fused projection absorbs after its `Linear`, as
+    /// [`infr_core::graph::ArenaPlan::verify_absorbed_writes`] takes them. The forward rotation
+    /// is left out: nobody writes its `dst`.
+    pub(in crate::adapter) fn with_absorbed_writes(
+        &self,
+        skip: &std::collections::HashSet<usize>,
+    ) -> std::collections::HashSet<usize> {
+        let mut absorbed = skip.clone();
+        for (&lin, fold) in &self.folds {
+            if let Fold::Linear(f) = fold {
+                absorbed.extend(lin + 1..=lin + 1 + usize::from(f.res.is_some()));
+            }
+        }
+        absorbed
+    }
 }
 
 /// Liveness queries a fold candidate needs beyond its local four-op window.

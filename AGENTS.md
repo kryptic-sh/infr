@@ -1077,9 +1077,21 @@ missed in a pull request we then had to correct by hand:
   for a model, a host reference for a single op. Do not add a GPU test that pins
   a stored hash, digest or byte-exact golden value, and do not add or re-bless a
   golden file: GPUs and drivers legitimately differ in the last bits, so such a
-  test fails on hardware that is right. Comparing two kernels bit for bit inside
-  one test, on the same device and input, is fine, and is how "this change keeps
-  the output identical" is shown.
+  test fails on hardware that is right. Comparing two kernels bit for bit, on
+  the same device and input, is fine as evidence that a change keeps the output
+  identical; it does not stay as the test of a kernel's accuracy (next bullet).
+- **Old bit-for-bit tests are retired as soon as a tolerance test covers them
+  (owner, 2026-12-27); don't ask per test.** This holds for kernel against
+  kernel, kernel against the CPU's bits, and model text or token ids. Covered
+  means the same builds, shapes and formats, scored against the emulated or f64
+  reference with a computed bound, and seen to fail on a planted mistake. Until
+  then the old test stays as strict as it is; missing coverage is written, not
+  waited for. The change that adds the coverage removes the old test and names
+  the covering one. Exactness stays where it does not depend on a driver's
+  rounding: copied bytes, integer codes, index maths, padding workgroups that
+  write nothing, one pipeline run twice; and in the tests that fit the emulated
+  reference to a card's own order (`int8_mmv_reproduces_its_order_bit_for_bit`),
+  since the computed bounds rest on it.
 - The tolerance gate keeps its CPU reference in an on-disk cache
   (`INFR_TOL_REFCACHE`: `on` by default, `off`, `verify`, `refresh`, `clear`;
   off when `CI` is set). Say which mode a reported run used; `verify` recomputes

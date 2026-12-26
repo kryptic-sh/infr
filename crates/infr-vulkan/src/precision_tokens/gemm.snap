@@ -922,6 +922,7 @@ native_gemm_mmq_q4_0_lo
 native_gemm_mmq_q4_0_res
 native_gemm_mmq_q6k
 native_gemm_mmq_q6k_lo
+native_gemm_mmq_q6k_lo_joint
 native_gemm_mmq_q6k_res
 native_gemm_mmq_q6k_streamed
 native_gemm_mmq_q6k_xp_hi
@@ -970,17 +971,21 @@ native_gemm_mmq_q3_k_res
 
 native_gemm_mmq_q4_1
 native_gemm_mmq_q4_1_lo
+native_gemm_mmq_q4_1_lo_joint
 native_gemm_mmq_q4_1_res
 native_gemm_mmq_q4k
 native_gemm_mmq_q4k_lo
+native_gemm_mmq_q4k_lo_joint
 native_gemm_mmq_q4k_res
 native_gemm_mmq_q4k_streamed
 native_gemm_mmq_q4k_xp_hi
 native_gemm_mmq_q5_1
 native_gemm_mmq_q5_1_lo
+native_gemm_mmq_q5_1_lo_joint
 native_gemm_mmq_q5_1_res
 native_gemm_mmq_q5k
 native_gemm_mmq_q5k_lo
+native_gemm_mmq_q5k_lo_joint
 native_gemm_mmq_q5k_res
   1 call unpackHalf2x16
   1 const BLK=32u
@@ -1023,9 +1028,11 @@ native_gemm_mmq_q4k_xp32w_hi
 
 native_gemm_mmq_q5_0
 native_gemm_mmq_q5_0_lo
+native_gemm_mmq_q5_0_lo_joint
 native_gemm_mmq_q5_0_res
 native_gemm_mmq_q8_0
 native_gemm_mmq_q8_0_lo
+native_gemm_mmq_q8_0_lo_joint
 native_gemm_mmq_q8_0_res
   1 call unpackHalf2x16
   1 const BK_BLKS=4u
@@ -1185,6 +1192,40 @@ native_gemm_mmq_wide_q4k_128x64
 native_gemm_mmq_wide_q4k_128x64_lo
   2 call unpackHalf2x16
   1 const BK_BLKS=2u
+  1 const BLK=32u
+  1 const BM=128u
+  1 const THREADS=256u
+  1 const TN=4u
+  1 const TN_CHUNK=4u
+  1 type float16_t
+  1 type int16_t
+
+native_gemm_mmq_wide_q4k_128x64_lo_joint
+  2 call unpackHalf2x16
+  1 const BK_BLKS=1u
+  1 const BLK=32u
+  1 const BM=128u
+  1 const THREADS=256u
+  1 const TN=4u
+  1 const TN_CHUNK=4u
+  1 type float16_t
+  1 type int16_t
+
+native_gemm_mmq_wide_q5_0_128x64_lo_joint
+native_gemm_mmq_wide_q6k_128x64_lo_joint
+native_gemm_mmq_wide_q8_0_128x64_lo_joint
+  1 call unpackHalf2x16
+  1 const BK_BLKS=1u
+  1 const BLK=32u
+  1 const BM=128u
+  1 const THREADS=256u
+  1 const TN=4u
+  1 const TN_CHUNK=4u
+  1 type float16_t
+
+native_gemm_mmq_wide_q5_1_128x64_lo_joint
+  1 call unpackHalf2x16
+  1 const BK_BLKS=1u
   1 const BLK=32u
   1 const BM=128u
   1 const THREADS=256u

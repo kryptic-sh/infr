@@ -81,6 +81,8 @@ pub(super) use float::{
 };
 pub(super) use kq_fma::{KqFmaFill, fma_wide_plan};
 pub(super) use mrow::{MrowArm, moe_verify_keep_float, mrow_arm, untiled_int8_chunk};
+#[cfg(test)]
+pub(super) use nc_gemm::lo_form;
 pub(super) use nc_gemm::{dp4a_kq_ok, mmq_wide_ok, nc_prefill_gemm};
 pub(super) use nc_tier::{NcGemm, NcTier, gemm_route_caps, nc_gemm_choice};
 pub(super) use q8::{

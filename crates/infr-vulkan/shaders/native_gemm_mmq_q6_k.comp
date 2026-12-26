@@ -114,6 +114,9 @@ layout(binding = 3) writeonly buffer CB { float c[]; };         // [m, n]
 #if defined(ACT_LO) && (defined(EXPERT_GRID) || defined(PAGED) || defined(ACT_HI))
 #error "ACT_LO is built for the dense GEMM only"
 #endif
+#if defined(ACT_LO_JOINT) && !defined(ACT_LO)
+#error "ACT_LO_JOINT is a form of ACT_LO"
+#endif
 shared uint As[BM * SP];
 #ifdef ACT_LO
 #include "quant_lo.glsl"
@@ -287,6 +290,17 @@ void main() {
         [[unroll]] for (uint i = 0u; i < TM; i++)
             dval[i] = float(dact[(wgRow + tr * TM + i) * nblk32 + blk32]);
 #endif
+#ifdef ACT_LO_JOINT
+        // One integer for both codes, `code1 * QUANT_Q8_LO_DIV + code2`, in units of the second
+        // code's step: one conversion, one scale and one block sum, as native_gemm_mmq_wide.comp
+        // does it (the two tiles agree bit for bit).
+        [[unroll]] for (uint i = 0u; i < TM; i++) {
+            dval[i] = dval[i] * (1.0 / QUANT_Q8_LO_DIV);
+            [[unroll]] for (uint h = 0u; h < 2u; h++)
+                [[unroll]] for (uint j = 0u; j < TN; j++)
+                    qsum[h][i][j] = qsum[h][i][j] * int(QUANT_Q8_LO_DIV) + qsum2[h][i][j];
+        }
+#endif
         // Sub-block 0 then sub-block 1 into each accumulator. The integer dp4a sums equal the old
         // 16-per-step loop's exactly, but the float accumulation is free to contract differently
         // (FMA), so outputs move at ulp level against it — measured up to 5.3e-5 on values near 22.
@@ -298,7 +312,7 @@ void main() {
                 }
             }
         }
-#ifdef ACT_LO
+#if defined(ACT_LO) && !defined(ACT_LO_JOINT)
         // The second code's term on the first's scale, then scaled down to its own step.
         [[unroll]] for (uint i = 0u; i < TM; i++) {
             [[unroll]] for (uint h = 0u; h < 2u; h++) {

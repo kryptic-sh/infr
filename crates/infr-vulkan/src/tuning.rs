@@ -1100,6 +1100,9 @@ pub(crate) struct Tuning {
     /// `gemm.act_scale`: per-row power-of-two activation scaling before f16 casts in the
     /// cooperative-matrix GEMMs (`off` or `row`).
     pub gemm_act_scale: crate::kernels::ActScale,
+    /// `gemm.mmq_lo_joint`: the mmq tiles that read two codes per activation sum both as one
+    /// integer (`-DACT_LO_JOINT`) where such a build exists.
+    pub gemm_mmq_lo_joint: bool,
     /// `gemm.mmq_wide`: tile width of the wide, low-register non-coopmat dp4a prefill MMQ GEMM
     /// (`native_gemm_mmq_wide.comp`): `off`, `128x64`, or `128x128`.
     pub gemm_mmq_wide: crate::kernels::MmqWideTile,

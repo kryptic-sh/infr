@@ -897,14 +897,26 @@ impl MmqWideTile {
     }
 }
 
+/// How a `-DACT_LO` mmq tile takes the two codes of an activation (`gemm.mmq_lo_joint`). The two
+/// forms round differently, so each is bit-identical only to the other tile of its own form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoForm {
+    /// One integer dot, conversion and scaled term per code.
+    Split,
+    /// `code1 * QUANT_Q8_LO_DIV + code2` summed as one integer (`-DACT_LO_JOINT`): one conversion
+    /// and one scaled term for both codes.
+    Joint,
+}
+
 /// SPIR-V for the wide non-coopmat dp4a prefill MMQ GEMM (`native_gemm_mmq_wide.comp`):
-/// `(kernel cache name, spv)` for `(dtype, tile, lo)`, or `None` when `tile == Off` or `dtype`
-/// has no wide build.
+/// `(kernel cache name, spv)` for `(dtype, tile, lo)`, or `None` when `tile == Off` or there is no
+/// such build. `lo` is `None` for one code per activation; [`LoForm::Joint`] is built for
+/// `Tile128x64` in Q4_K, Q6_K, Q5_0, Q5_1 and Q8_0.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_gemm_mmq_wide_spv(
     dtype: infr_core::DType,
     tile: MmqWideTile,
-    lo: bool,
+    lo: Option<LoForm>,
 ) -> Option<(&'static str, &'static [u32])> {
     macro_rules! spv {
         ($name:literal) => {{
@@ -913,118 +925,129 @@ pub fn native_gemm_mmq_wide_spv(
             ($name, S.get_or_init(|| spv_words(BYTES)).as_slice())
         }};
     }
+    use LoForm::*;
     use MmqWideTile::*;
     use infr_core::DType::*;
     Some(match (dtype, tile, lo) {
-        (Q4K, Tile128x64, false) => spv!("native_gemm_mmq_wide_q4k_128x64"),
-        (Q4K, Tile128x64, true) => spv!("native_gemm_mmq_wide_q4k_128x64_lo"),
-        (Q4K, Tile128x128, false) => spv!("native_gemm_mmq_wide_q4k_128x128"),
-        (Q4K, Tile128x128, true) => spv!("native_gemm_mmq_wide_q4k_128x128_lo"),
-        (Q6K, Tile128x64, false) => spv!("native_gemm_mmq_wide_q6k_128x64"),
-        (Q6K, Tile128x64, true) => spv!("native_gemm_mmq_wide_q6k_128x64_lo"),
-        (Q6K, Tile128x128, false) => spv!("native_gemm_mmq_wide_q6k_128x128"),
-        (Q6K, Tile128x128, true) => spv!("native_gemm_mmq_wide_q6k_128x128_lo"),
-        (Q5_0, Tile128x64, false) => spv!("native_gemm_mmq_wide_q5_0_128x64"),
-        (Q5_0, Tile128x64, true) => spv!("native_gemm_mmq_wide_q5_0_128x64_lo"),
-        (Q5_0, Tile128x128, false) => spv!("native_gemm_mmq_wide_q5_0_128x128"),
-        (Q5_0, Tile128x128, true) => spv!("native_gemm_mmq_wide_q5_0_128x128_lo"),
-        (Q5_1, Tile128x64, false) => spv!("native_gemm_mmq_wide_q5_1_128x64"),
-        (Q5_1, Tile128x64, true) => spv!("native_gemm_mmq_wide_q5_1_128x64_lo"),
-        (Q5_1, Tile128x128, false) => spv!("native_gemm_mmq_wide_q5_1_128x128"),
-        (Q5_1, Tile128x128, true) => spv!("native_gemm_mmq_wide_q5_1_128x128_lo"),
-        (Q4_1, Tile128x64, false) => spv!("native_gemm_mmq_wide_q4_1_128x64"),
-        (Q4_1, Tile128x64, true) => spv!("native_gemm_mmq_wide_q4_1_128x64_lo"),
-        (Q4_1, Tile128x128, false) => spv!("native_gemm_mmq_wide_q4_1_128x128"),
-        (Q4_1, Tile128x128, true) => spv!("native_gemm_mmq_wide_q4_1_128x128_lo"),
-        (Q8_0, Tile128x64, false) => spv!("native_gemm_mmq_wide_q8_0_128x64"),
-        (Q8_0, Tile128x64, true) => spv!("native_gemm_mmq_wide_q8_0_128x64_lo"),
-        (Q8_0, Tile128x128, false) => spv!("native_gemm_mmq_wide_q8_0_128x128"),
-        (Q8_0, Tile128x128, true) => spv!("native_gemm_mmq_wide_q8_0_128x128_lo"),
-        (Q2_0, Tile128x64, false) => spv!("native_gemm_mmq_wide_q2_0_128x64"),
-        (Q2_0, Tile128x64, true) => spv!("native_gemm_mmq_wide_q2_0_128x64_lo"),
-        (Q2_0, Tile128x128, false) => spv!("native_gemm_mmq_wide_q2_0_128x128"),
-        (Q2_0, Tile128x128, true) => spv!("native_gemm_mmq_wide_q2_0_128x128_lo"),
-        (Pq2_0, Tile128x64, false) => spv!("native_gemm_mmq_wide_pq2_0_128x64"),
-        (Pq2_0, Tile128x64, true) => spv!("native_gemm_mmq_wide_pq2_0_128x64_lo"),
-        (Pq2_0, Tile128x128, false) => spv!("native_gemm_mmq_wide_pq2_0_128x128"),
-        (Pq2_0, Tile128x128, true) => spv!("native_gemm_mmq_wide_pq2_0_128x128_lo"),
-        (Q1_0, Tile128x64, false) => spv!("native_gemm_mmq_wide_q1_0_128x64"),
-        (Q1_0, Tile128x64, true) => spv!("native_gemm_mmq_wide_q1_0_128x64_lo"),
-        (Q1_0, Tile128x128, false) => spv!("native_gemm_mmq_wide_q1_0_128x128"),
-        (Q1_0, Tile128x128, true) => spv!("native_gemm_mmq_wide_q1_0_128x128_lo"),
-        (Pq1_0, Tile128x64, false) => spv!("native_gemm_mmq_wide_pq1_0_128x64"),
-        (Pq1_0, Tile128x64, true) => spv!("native_gemm_mmq_wide_pq1_0_128x64_lo"),
-        (Pq1_0, Tile128x128, false) => spv!("native_gemm_mmq_wide_pq1_0_128x128"),
-        (Pq1_0, Tile128x128, true) => spv!("native_gemm_mmq_wide_pq1_0_128x128_lo"),
-        (Tq1_0, Tile128x64, false) => spv!("native_gemm_mmq_wide_tq1_0_128x64"),
-        (Tq1_0, Tile128x64, true) => spv!("native_gemm_mmq_wide_tq1_0_128x64_lo"),
-        (Tq1_0, Tile128x128, false) => spv!("native_gemm_mmq_wide_tq1_0_128x128"),
-        (Tq1_0, Tile128x128, true) => spv!("native_gemm_mmq_wide_tq1_0_128x128_lo"),
-        (Ptq1_0, Tile128x64, false) => spv!("native_gemm_mmq_wide_ptq1_0_128x64"),
-        (Ptq1_0, Tile128x64, true) => spv!("native_gemm_mmq_wide_ptq1_0_128x64_lo"),
-        (Ptq1_0, Tile128x128, false) => spv!("native_gemm_mmq_wide_ptq1_0_128x128"),
-        (Ptq1_0, Tile128x128, true) => spv!("native_gemm_mmq_wide_ptq1_0_128x128_lo"),
-        (Q4_0, Tile128x64, false) => spv!("native_gemm_mmq_wide_q4_0_128x64"),
-        (Q4_0, Tile128x64, true) => spv!("native_gemm_mmq_wide_q4_0_128x64_lo"),
-        (Q4_0, Tile128x128, false) => spv!("native_gemm_mmq_wide_q4_0_128x128"),
-        (Q4_0, Tile128x128, true) => spv!("native_gemm_mmq_wide_q4_0_128x128_lo"),
-        (Iq4Nl, Tile128x64, false) => spv!("native_gemm_mmq_wide_iq4_nl_128x64"),
-        (Iq4Nl, Tile128x64, true) => spv!("native_gemm_mmq_wide_iq4_nl_128x64_lo"),
-        (Iq4Nl, Tile128x128, false) => spv!("native_gemm_mmq_wide_iq4_nl_128x128"),
-        (Iq4Nl, Tile128x128, true) => spv!("native_gemm_mmq_wide_iq4_nl_128x128_lo"),
-        (Iq4Xs, Tile128x64, false) => spv!("native_gemm_mmq_wide_iq4_xs_128x64"),
-        (Iq4Xs, Tile128x64, true) => spv!("native_gemm_mmq_wide_iq4_xs_128x64_lo"),
-        (Iq4Xs, Tile128x128, false) => spv!("native_gemm_mmq_wide_iq4_xs_128x128"),
-        (Iq4Xs, Tile128x128, true) => spv!("native_gemm_mmq_wide_iq4_xs_128x128_lo"),
-        (Mxfp4, Tile128x64, false) => spv!("native_gemm_mmq_wide_mxfp4_128x64"),
-        (Mxfp4, Tile128x64, true) => spv!("native_gemm_mmq_wide_mxfp4_128x64_lo"),
-        (Mxfp4, Tile128x128, false) => spv!("native_gemm_mmq_wide_mxfp4_128x128"),
-        (Mxfp4, Tile128x128, true) => spv!("native_gemm_mmq_wide_mxfp4_128x128_lo"),
-        (Iq2S, Tile128x64, false) => spv!("native_gemm_mmq_wide_iq2_s_128x64"),
-        (Iq2S, Tile128x64, true) => spv!("native_gemm_mmq_wide_iq2_s_128x64_lo"),
-        (Iq2S, Tile128x128, false) => spv!("native_gemm_mmq_wide_iq2_s_128x128"),
-        (Iq2S, Tile128x128, true) => spv!("native_gemm_mmq_wide_iq2_s_128x128_lo"),
-        (Iq3S, Tile128x64, false) => spv!("native_gemm_mmq_wide_iq3_s_128x64"),
-        (Iq3S, Tile128x64, true) => spv!("native_gemm_mmq_wide_iq3_s_128x64_lo"),
-        (Iq3S, Tile128x128, false) => spv!("native_gemm_mmq_wide_iq3_s_128x128"),
-        (Iq3S, Tile128x128, true) => spv!("native_gemm_mmq_wide_iq3_s_128x128_lo"),
+        (Q4K, Tile128x64, None) => spv!("native_gemm_mmq_wide_q4k_128x64"),
+        (Q4K, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_q4k_128x64_lo"),
+        (Q4K, Tile128x128, None) => spv!("native_gemm_mmq_wide_q4k_128x128"),
+        (Q4K, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_q4k_128x128_lo"),
+        (Q6K, Tile128x64, None) => spv!("native_gemm_mmq_wide_q6k_128x64"),
+        (Q6K, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_q6k_128x64_lo"),
+        (Q6K, Tile128x128, None) => spv!("native_gemm_mmq_wide_q6k_128x128"),
+        (Q6K, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_q6k_128x128_lo"),
+        (Q5_0, Tile128x64, None) => spv!("native_gemm_mmq_wide_q5_0_128x64"),
+        (Q5_0, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_q5_0_128x64_lo"),
+        (Q5_0, Tile128x128, None) => spv!("native_gemm_mmq_wide_q5_0_128x128"),
+        (Q5_0, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_q5_0_128x128_lo"),
+        (Q5_1, Tile128x64, None) => spv!("native_gemm_mmq_wide_q5_1_128x64"),
+        (Q5_1, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_q5_1_128x64_lo"),
+        (Q5_1, Tile128x128, None) => spv!("native_gemm_mmq_wide_q5_1_128x128"),
+        (Q5_1, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_q5_1_128x128_lo"),
+        (Q4_1, Tile128x64, None) => spv!("native_gemm_mmq_wide_q4_1_128x64"),
+        (Q4_1, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_q4_1_128x64_lo"),
+        (Q4_1, Tile128x128, None) => spv!("native_gemm_mmq_wide_q4_1_128x128"),
+        (Q4_1, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_q4_1_128x128_lo"),
+        (Q8_0, Tile128x64, None) => spv!("native_gemm_mmq_wide_q8_0_128x64"),
+        (Q8_0, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_q8_0_128x64_lo"),
+        (Q8_0, Tile128x128, None) => spv!("native_gemm_mmq_wide_q8_0_128x128"),
+        (Q8_0, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_q8_0_128x128_lo"),
+        (Q2_0, Tile128x64, None) => spv!("native_gemm_mmq_wide_q2_0_128x64"),
+        (Q2_0, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_q2_0_128x64_lo"),
+        (Q2_0, Tile128x128, None) => spv!("native_gemm_mmq_wide_q2_0_128x128"),
+        (Q2_0, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_q2_0_128x128_lo"),
+        (Pq2_0, Tile128x64, None) => spv!("native_gemm_mmq_wide_pq2_0_128x64"),
+        (Pq2_0, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_pq2_0_128x64_lo"),
+        (Pq2_0, Tile128x128, None) => spv!("native_gemm_mmq_wide_pq2_0_128x128"),
+        (Pq2_0, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_pq2_0_128x128_lo"),
+        (Q1_0, Tile128x64, None) => spv!("native_gemm_mmq_wide_q1_0_128x64"),
+        (Q1_0, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_q1_0_128x64_lo"),
+        (Q1_0, Tile128x128, None) => spv!("native_gemm_mmq_wide_q1_0_128x128"),
+        (Q1_0, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_q1_0_128x128_lo"),
+        (Pq1_0, Tile128x64, None) => spv!("native_gemm_mmq_wide_pq1_0_128x64"),
+        (Pq1_0, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_pq1_0_128x64_lo"),
+        (Pq1_0, Tile128x128, None) => spv!("native_gemm_mmq_wide_pq1_0_128x128"),
+        (Pq1_0, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_pq1_0_128x128_lo"),
+        (Tq1_0, Tile128x64, None) => spv!("native_gemm_mmq_wide_tq1_0_128x64"),
+        (Tq1_0, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_tq1_0_128x64_lo"),
+        (Tq1_0, Tile128x128, None) => spv!("native_gemm_mmq_wide_tq1_0_128x128"),
+        (Tq1_0, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_tq1_0_128x128_lo"),
+        (Ptq1_0, Tile128x64, None) => spv!("native_gemm_mmq_wide_ptq1_0_128x64"),
+        (Ptq1_0, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_ptq1_0_128x64_lo"),
+        (Ptq1_0, Tile128x128, None) => spv!("native_gemm_mmq_wide_ptq1_0_128x128"),
+        (Ptq1_0, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_ptq1_0_128x128_lo"),
+        (Q4_0, Tile128x64, None) => spv!("native_gemm_mmq_wide_q4_0_128x64"),
+        (Q4_0, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_q4_0_128x64_lo"),
+        (Q4_0, Tile128x128, None) => spv!("native_gemm_mmq_wide_q4_0_128x128"),
+        (Q4_0, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_q4_0_128x128_lo"),
+        (Iq4Nl, Tile128x64, None) => spv!("native_gemm_mmq_wide_iq4_nl_128x64"),
+        (Iq4Nl, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_iq4_nl_128x64_lo"),
+        (Iq4Nl, Tile128x128, None) => spv!("native_gemm_mmq_wide_iq4_nl_128x128"),
+        (Iq4Nl, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_iq4_nl_128x128_lo"),
+        (Iq4Xs, Tile128x64, None) => spv!("native_gemm_mmq_wide_iq4_xs_128x64"),
+        (Iq4Xs, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_iq4_xs_128x64_lo"),
+        (Iq4Xs, Tile128x128, None) => spv!("native_gemm_mmq_wide_iq4_xs_128x128"),
+        (Iq4Xs, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_iq4_xs_128x128_lo"),
+        (Mxfp4, Tile128x64, None) => spv!("native_gemm_mmq_wide_mxfp4_128x64"),
+        (Mxfp4, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_mxfp4_128x64_lo"),
+        (Mxfp4, Tile128x128, None) => spv!("native_gemm_mmq_wide_mxfp4_128x128"),
+        (Mxfp4, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_mxfp4_128x128_lo"),
+        (Iq2S, Tile128x64, None) => spv!("native_gemm_mmq_wide_iq2_s_128x64"),
+        (Iq2S, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_iq2_s_128x64_lo"),
+        (Iq2S, Tile128x128, None) => spv!("native_gemm_mmq_wide_iq2_s_128x128"),
+        (Iq2S, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_iq2_s_128x128_lo"),
+        (Iq3S, Tile128x64, None) => spv!("native_gemm_mmq_wide_iq3_s_128x64"),
+        (Iq3S, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_iq3_s_128x64_lo"),
+        (Iq3S, Tile128x128, None) => spv!("native_gemm_mmq_wide_iq3_s_128x128"),
+        (Iq3S, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_iq3_s_128x128_lo"),
+        (Q4K, Tile128x64, Some(Joint)) => spv!("native_gemm_mmq_wide_q4k_128x64_lo_joint"),
+        (Q6K, Tile128x64, Some(Joint)) => spv!("native_gemm_mmq_wide_q6k_128x64_lo_joint"),
+        (Q5_0, Tile128x64, Some(Joint)) => spv!("native_gemm_mmq_wide_q5_0_128x64_lo_joint"),
+        (Q5_1, Tile128x64, Some(Joint)) => spv!("native_gemm_mmq_wide_q5_1_128x64_lo_joint"),
+        (Q8_0, Tile128x64, Some(Joint)) => spv!("native_gemm_mmq_wide_q8_0_128x64_lo_joint"),
         _ => return None,
     })
 }
 
 /// Shared memory, in bytes, of `native_gemm_mmq_wide.comp` for `(dtype, tile, lo)`. The adapter
 /// checks this against `caps.max_shared_memory_bytes` before routing to the wide tile.
-pub fn mmq_wide_shared_bytes(dtype: infr_core::DType, tile: MmqWideTile, lo: bool) -> usize {
+pub fn mmq_wide_shared_bytes(
+    dtype: infr_core::DType,
+    tile: MmqWideTile,
+    lo: Option<LoForm>,
+) -> usize {
     let (Some(bm), Some(bn)) = (tile.bm(), tile.bn()) else {
         return 0;
     };
-    const BK_BLKS: usize = 2;
-    const ACT_WORDS_PER_ROW: usize = BK_BLKS * 8; // 4 uvec4s = 16 u32s, zero padding
-    let mut words = bm * ACT_WORDS_PER_ROW + 16 * bn + bm * BK_BLKS; // As4, Bs[16 * BN], Ad
-    if lo {
-        words += bm * ACT_WORDS_PER_ROW; // As2_4
+    // 32-element blocks staged per barrier pair.
+    let bk_blks = if lo == Some(LoForm::Joint) { 1 } else { 2 };
+    let act_words_per_row = bk_blks * 8; // 2 uvec4s a block, zero padding
+    let mut words = bm * act_words_per_row + 8 * bk_blks * bn + bm * bk_blks; // As4, Bs, Ad
+    if lo.is_some() {
+        words += bm * act_words_per_row; // As2_4
     }
     match dtype {
         infr_core::DType::Q4K | infr_core::DType::Q5_1 | infr_core::DType::Q4_1 => {
-            words += bm * BK_BLKS + 2 * bn * BK_BLKS; // Asum, Bdl, Bmm
-            if lo {
-                words += bm * BK_BLKS; // Alo
+            words += bm * bk_blks + 2 * bn * bk_blks; // Asum, Bdl, Bmm
+            if lo == Some(LoForm::Split) {
+                words += bm * bk_blks; // Alo
             }
         }
         infr_core::DType::Q6K => {
-            words += 2 * bn * BK_BLKS; // Bdl[BK_BLKS * 2 * BN]
+            words += 2 * bn * bk_blks; // Bdl[BK_BLKS * 2 * BN]
         }
         infr_core::DType::Iq4Nl | infr_core::DType::Iq4Xs | infr_core::DType::Mxfp4 => {
-            words += bn * BK_BLKS + 256; // Bdl[BK_BLKS * BN] + pair_lut[256]
+            words += bn * bk_blks + 256; // Bdl[BK_BLKS * BN] + pair_lut[256]
         }
         infr_core::DType::Iq2S => {
-            words += 2 * bn * BK_BLKS + 2048; // Bdl[BK_BLKS * 2 * BN] + G_IQ2S[2048]
+            words += 2 * bn * bk_blks + 2048; // Bdl[BK_BLKS * 2 * BN] + G_IQ2S[2048]
         }
         infr_core::DType::Iq3S => {
-            words += bn * BK_BLKS + 512; // Bdl[BK_BLKS * BN] + G_IQ3S[512]
+            words += bn * bk_blks + 512; // Bdl[BK_BLKS * BN] + G_IQ3S[512]
         }
         _ => {
-            words += bn * BK_BLKS; // Bdl[BK_BLKS * BN]
+            words += bn * bk_blks; // Bdl[BK_BLKS * BN]
         }
     }
     words * 4
@@ -1510,8 +1533,12 @@ pub fn native_gemm_routed_name(name: &str, fresh_acc: bool) -> &str {
 /// The dense mmq tile that reads both codes of the two-code activations in one pass (`-DACT_LO`,
 /// weight by 64-bit address), for the dtypes that have one: every format whose GEMM reads the
 /// block sum (`infr_core::tensor::MOE_MMQ_SACT_DTYPES`), Q5_0, Q8_0, Q4_0 and IQ4_XS. The
-/// other symmetric formats run their plain tile once per code.
-pub fn native_gemm_mmq_lo_spv(dtype: infr_core::DType) -> Option<(&'static str, &'static [u32])> {
+/// other symmetric formats run their plain tile once per code. Q4_0 and IQ4_XS have only the
+/// Split form; the other built formats have both.
+pub fn native_gemm_mmq_lo_spv(
+    dtype: infr_core::DType,
+    form: LoForm,
+) -> Option<(&'static str, &'static [u32])> {
     macro_rules! spv {
         ($name:literal) => {{
             const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
@@ -1519,16 +1546,24 @@ pub fn native_gemm_mmq_lo_spv(dtype: infr_core::DType) -> Option<(&'static str, 
             ($name, S.get_or_init(|| spv_words(BYTES)).as_slice())
         }};
     }
-    Some(match dtype {
-        infr_core::DType::Q4K => spv!("native_gemm_mmq_q4k_lo"),
-        infr_core::DType::Q6K => spv!("native_gemm_mmq_q6k_lo"),
-        infr_core::DType::Q5_0 => spv!("native_gemm_mmq_q5_0_lo"),
-        infr_core::DType::Q8_0 => spv!("native_gemm_mmq_q8_0_lo"),
-        infr_core::DType::Q4_0 => spv!("native_gemm_mmq_q4_0_lo"),
-        infr_core::DType::Iq4Xs => spv!("native_gemm_mmq_iq4_xs_lo"),
-        infr_core::DType::Q4_1 => spv!("native_gemm_mmq_q4_1_lo"),
-        infr_core::DType::Q5_1 => spv!("native_gemm_mmq_q5_1_lo"),
-        infr_core::DType::Q5K => spv!("native_gemm_mmq_q5k_lo"),
+    use LoForm::*;
+    Some(match (dtype, form) {
+        (infr_core::DType::Q4K, Split) => spv!("native_gemm_mmq_q4k_lo"),
+        (infr_core::DType::Q4K, Joint) => spv!("native_gemm_mmq_q4k_lo_joint"),
+        (infr_core::DType::Q6K, Split) => spv!("native_gemm_mmq_q6k_lo"),
+        (infr_core::DType::Q6K, Joint) => spv!("native_gemm_mmq_q6k_lo_joint"),
+        (infr_core::DType::Q5_0, Split) => spv!("native_gemm_mmq_q5_0_lo"),
+        (infr_core::DType::Q5_0, Joint) => spv!("native_gemm_mmq_q5_0_lo_joint"),
+        (infr_core::DType::Q8_0, Split) => spv!("native_gemm_mmq_q8_0_lo"),
+        (infr_core::DType::Q8_0, Joint) => spv!("native_gemm_mmq_q8_0_lo_joint"),
+        (infr_core::DType::Q4_1, Split) => spv!("native_gemm_mmq_q4_1_lo"),
+        (infr_core::DType::Q4_1, Joint) => spv!("native_gemm_mmq_q4_1_lo_joint"),
+        (infr_core::DType::Q5_1, Split) => spv!("native_gemm_mmq_q5_1_lo"),
+        (infr_core::DType::Q5_1, Joint) => spv!("native_gemm_mmq_q5_1_lo_joint"),
+        (infr_core::DType::Q5K, Split) => spv!("native_gemm_mmq_q5k_lo"),
+        (infr_core::DType::Q5K, Joint) => spv!("native_gemm_mmq_q5k_lo_joint"),
+        (infr_core::DType::Q4_0, Split) => spv!("native_gemm_mmq_q4_0_lo"),
+        (infr_core::DType::Iq4Xs, Split) => spv!("native_gemm_mmq_iq4_xs_lo"),
         _ => return None,
     })
 }

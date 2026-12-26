@@ -27,7 +27,12 @@ const GAIN: f64 = 30.0;
 /// added above it.
 fn backend(lo: bool) -> Option<VulkanBackend> {
     let lo = lo.to_string();
-    let mut cfg = infr_testkit::gpu_env::env_config_with_tune(&[("gemm.mmq_lo", lo.as_str())]);
+    backend_with(&[("gemm.mmq_lo", lo.as_str())])
+}
+
+/// [`backend`] with `tune` as this test's settings.
+fn backend_with(tune: &[(&str, &str)]) -> Option<VulkanBackend> {
+    let mut cfg = infr_testkit::gpu_env::env_config_with_tune(tune);
     cfg.kernels.vulkan.coopmat = false;
     infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg)))
 }
@@ -156,6 +161,80 @@ fn mmq_lo_runs_two_codes_through_the_adapter() {
         assert!(
             e2 * GAIN <= e1,
             "{dt:?}: two codes {e2:e} not {GAIN}x closer to the exact dot than one ({e1:e})"
+        );
+    }
+}
+
+/// `gemm.mmq_lo_joint` picks the joint two-code build of the tile the format runs on, the wide
+/// tile and the 64x64 one alike, and leaves a format without a joint build (Q4_0, IQ4_XS) on its
+/// split one. Each output is held to the exact dot as in
+/// `mmq_lo_runs_two_codes_through_the_adapter`.
+#[test]
+#[ignore = "requires a Vulkan GPU with int8 dot"]
+fn mmq_lo_joint_picks_the_joint_builds_through_the_adapter() {
+    let Some(probe) = backend(true) else {
+        infr_testkit::note_skip(&"no Vulkan device");
+        return;
+    };
+    if !probe.capabilities().i8_dot {
+        infr_testkit::note_skip(
+            &"no int8 dot here (or `kernels.vulkan.i8_dot` off), so no int8 GEMM runs",
+        );
+        return;
+    }
+    drop(probe);
+    let x = activations();
+    for (dt, wide, joint, kernel) in [
+        (
+            DType::Q4K,
+            "128x64",
+            "true",
+            "native_gemm_mmq_wide_q4k_128x64_lo_joint",
+        ),
+        (
+            DType::Q4K,
+            "128x64",
+            "false",
+            "native_gemm_mmq_wide_q4k_128x64_lo",
+        ),
+        (DType::Q4K, "off", "true", "native_gemm_mmq_q4k_lo_joint"),
+        (DType::Q4_0, "off", "true", "native_gemm_mmq_q4_0_lo"),
+        (DType::Iq4Xs, "off", "true", "native_gemm_mmq_iq4_xs_lo"),
+        (
+            DType::Q8_0,
+            "128x64",
+            "true",
+            "native_gemm_mmq_wide_q8_0_128x64_lo_joint",
+        ),
+        (DType::Q5K, "128x64", "true", "native_gemm_mmq_q5k_lo_joint"),
+        (
+            DType::Q2_0,
+            "128x64",
+            "true",
+            "native_gemm_mmq_wide_q2_0_128x64_lo",
+        ),
+    ] {
+        let wb = infr_testkit::synth_weight(dt, OUT_F * IN_F, 7);
+        let w = infr_testkit::dequant_oracle(dt, &wb);
+        let be = backend_with(&[
+            ("gemm.dp4a_kq", "false"),
+            ("gemm.mmq_lo", "true"),
+            ("gemm.mmq_wide", wide),
+            ("gemm.mmq_wide_min_m", "1"),
+            ("gemm.mmq_lo_joint", joint),
+        ])
+        .expect("Vulkan device");
+        let (y1, _) = linear(&backend(false).expect("Vulkan device"), dt, &wb, &x);
+        let (y2, built) = linear(&be, dt, &wb, &x);
+        assert!(
+            built.contains(&kernel),
+            "{dt:?}: {kernel} did not run ({built:?})"
+        );
+        let (e1, e2) = (worst_error(&y1, &x, &w), worst_error(&y2, &x, &w));
+        println!("{dt:?} {kernel}: one code {e1:e}, two codes {e2:e}");
+        assert!(
+            e2 * GAIN <= e1,
+            "{dt:?} {kernel}: two codes {e2:e} not {GAIN}x closer to the exact dot than one ({e1:e})"
         );
     }
 }

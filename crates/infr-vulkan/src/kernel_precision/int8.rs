@@ -395,7 +395,7 @@ fn the_two_pass_mmq_declares_the_two_code_quantizer() {
         res: false,
     };
     assert!(
-        crate::kernels::native_gemm_mmq_lo_spv(case.dtype).is_none(),
+        crate::kernels::native_gemm_mmq_lo_spv(case.dtype, crate::kernels::LoForm::Split).is_none(),
         "{:?} has a fused two-code build, so it does not take the two-pass arm",
         case.dtype
     );

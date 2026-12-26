@@ -309,6 +309,59 @@ fn mmq_wide_ok_gates_tile_min_m_dtype_shape_and_shared() {
     // Tight shared-memory cap allows plain 128x128 (20,480 B) but rejects lo (29,696 B).
     assert!(mmq_wide_ok(&t128, 24 * 1024, Q4K, false, 128, 256, 128, 0));
     assert!(!mmq_wide_ok(&t128, 24 * 1024, Q4K, true, 128, 256, 128, 0));
+    // The joint two-code build (`gemm.mmq_lo_joint`) stages half as much, so it fits where the
+    // split one (24,576 B) does not; one code is not affected, and a format without a joint build
+    // is held to its split one (22,016 B).
+    const SH12K: usize = 12 * 1024;
+    let joint = fixture_tuning_env(
+        "unknown",
+        &[("INFR_TUNE", "gemm.mmq_wide=128x64,gemm.mmq_lo_joint=true")],
+    );
+    assert!(!mmq_wide_ok(&t64, SH12K, Q4K, true, 128, 256, 128, 0));
+    assert!(mmq_wide_ok(&joint, SH12K, Q4K, true, 128, 256, 128, 0));
+    assert!(!mmq_wide_ok(&joint, SH12K, Q4K, false, 128, 256, 128, 0));
+    assert!(!mmq_wide_ok(&joint, SH12K, Q2_0, true, 128, 256, 128, 0));
+    assert!(mmq_wide_ok(&joint, SH32K, Q2_0, true, 128, 256, 128, 0));
+}
+
+/// `gemm.mmq_lo_joint` picks the joint form only where a joint build exists: every format
+/// with a 64x64 `_lo` build resolves to a build, Q4_0 and IQ4_XS fall back to Split, and the
+/// other formats (with no `_lo` build) stay on Split.
+#[test]
+fn lo_form_picks_joint_only_where_a_joint_build_exists() {
+    use crate::kernels::{LoForm, native_gemm_mmq_lo_spv};
+    use crate::tuning::tests::fixture_tuning_env;
+    use infr_core::DType::{Iq4Xs, Q4_0, Q4_1, Q4K, Q5_0, Q5_1, Q5K, Q6K, Q8_0};
+    let joint = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm.mmq_lo_joint=true")]);
+    for dt in [Q4K, Q6K, Q5_0, Q5_1, Q8_0, Q4_1, Q5K] {
+        assert_eq!(lo_form(&joint, dt), LoForm::Joint, "{dt:?}");
+        assert!(
+            native_gemm_mmq_lo_spv(dt, LoForm::Joint).is_some(),
+            "{dt:?}"
+        );
+    }
+    for dt in [Q4_0, Iq4Xs] {
+        assert_eq!(lo_form(&joint, dt), LoForm::Split, "{dt:?}");
+        assert!(
+            native_gemm_mmq_lo_spv(dt, LoForm::Split).is_some(),
+            "{dt:?}: two-code build"
+        );
+    }
+    for dt in crate::tuning::MMQ_DTYPES.iter().map(|&(_, dt)| dt) {
+        let form = lo_form(&joint, dt);
+        if native_gemm_mmq_lo_spv(dt, LoForm::Split).is_some() {
+            assert!(
+                native_gemm_mmq_lo_spv(dt, form).is_some(),
+                "{dt:?}: lo_form chose {form:?} without a build"
+            );
+        } else {
+            assert_eq!(form, LoForm::Split, "{dt:?}: no build to choose");
+        }
+    }
+    let split = fixture_tuning_env("unknown", &[]);
+    for dt in crate::tuning::MMQ_DTYPES.iter().map(|&(_, dt)| dt) {
+        assert_eq!(lo_form(&split, dt), LoForm::Split, "{dt:?}");
+    }
 }
 
 /// [`split_k_window`] for `cu` compute units at the defaults, with the CU scaling on (`true`,

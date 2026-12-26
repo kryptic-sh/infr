@@ -34,11 +34,19 @@ and the other left as it is:
 | `psum` and the new `l` | 0.3917     | 0.3886  |
 
 So the driver changes the additions of this loop, and on the RX 9060 XT pinning
-either sum stops it for both. Which sum it changes is not shown. A guess: `l`,
-because `measure_attention_orders` still reports `mla_sg batches` as matching
-bit for bit there, which rules out a change to `sv` on its inputs, and it cannot
-see the order of `l` (with Q zero every weight is 1 and their sum is exact). The
-driver's machine code was not read.
+either sum stops it for both. The driver's machine code shows which one it
+changes: `l`. It regroups `l * alpha + psum`, so the batch goes into the running
+sum key by key. `measure_attention_orders` cannot see that, since with Q zero
+every weight is 1 and their sum is exact. Of the 269 kernel listings read,
+`mla_sg` was the only one flagged.
+
+To dump the machine code, use `windows-9060xt/attn-decode-errors-parked`
+(`1704e5597`): `INFR_DUMP_ISA=<dir>` writes it for each pipeline through
+`VK_AMD_shader_info`. Turn the pipeline cache off for the run.
+
+The scalar `mla` has the same error by design (RMS 2.06 at 4,096 keys). It is
+the default only on GPUs that run wave64 alone; `mla.sg_enabled=false` selects
+it elsewhere.
 
 **To do:**
 

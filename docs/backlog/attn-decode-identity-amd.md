@@ -31,12 +31,16 @@ paths, shows which kernels differ:
 - The distance grows with depth, from 79 ulp at 40 keys to 14,979 ulp at 32,768.
   It is the largest of any output, small ones included, so it says nothing about
   the error.
-- **How accurate the differing kernels are on this driver is not known.** No
-  test holds an `attn_decode*` kernel to a reference:
-  `attn_decode_matches_its_emulation` runs `attn_kv` and `attn_partial`. They
-  were covered only by being bit-identical to `attn_partial`, which the one-head
-  hd128 build and `attn_decode_swa` no longer are. The one-head build runs
-  models with a 128-wide head and as many kv heads as query heads.
+- **The differing kernels are accurate, only rounded differently.** A scratch
+  test scored every `attn_decode*` build and `attn_partial` against
+  `attn_partial`'s emulated order, over 28 shapes up to 32,768 keys, static and
+  replayed: 130 runs a card, none out of bounds. The one-head build's worst RMS
+  error is 1.07 times its floor on the RX 9060 XT and 1.05 on the Raphael;
+  `attn_decode_swa`'s is 1.15 on both.
+- **No test on `main` holds them to a reference:**
+  `attn_decode_matches_its_emulation` runs `attn_kv` and `attn_partial`. The
+  one-head build runs models with a 128-wide head and as many kv heads as query
+  heads.
 
 **What a user sees: nothing within one run on this card.** Under this driver
 `attn_split.decode_gqa_heads` is a fixed 2 on both devices, a layer's head
@@ -50,12 +54,14 @@ a ladder, which does change with depth, are for the Xe1 (ANV), the MX550
 
 **To do:**
 
-- Compare the driver's machine code of `attn_decode`, `attn_partial` and
-  `attn_decode_g2` at hd128 gqa8 kv2048 c512.
-- Score `attn_partial`, `attn_decode`, `attn_decode_g2` and `attn_decode_swa`
-  against an f64 host reference at every shape, and add a precision case that
-  runs `attn_decode*` itself.
-- Then pin the sum, and time today's kernel against it at 16k and 32k, on this
-  driver and under RADV. The tests stay as strict as they are.
+- Add a precision case that runs `attn_decode*` itself: head widths 128, 256 and
+  512, with and without a window, static and replayed. The scratch test to start
+  from is `scratch_decode_family_errors` on
+  `windows-9060xt/attn-decode-errors-parked` (`1704e5597`, based on
+  `a516e3660`).
+- Time what pinning the kernel's dot product costs at 16k and 32k, on this
+  driver and under RADV.
+- The owner decides what becomes of the two bit-identity tests. Until then they
+  stay as strict as they are.
 - Until then a run on 26.12.1 is expected to fail both tests at that shape with
   that count. Another shape or count is a new finding.

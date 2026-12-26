@@ -71,7 +71,12 @@ free machine takes its highest item.
   S9); [`experimental-int8-kq-warp`](experimental-int8-kq-warp.md);
   [`xe1-verify-subgroup-width`](xe1-verify-subgroup-width.md);
   [`int8-tests-other-cards`](int8-tests-other-cards.md).
-- **infr-windows-9060xt:** `mla-sg-batch-order` with `attn-decode-identity-amd`;
+- **infr-windows-9060xt** (offline since 2026-12-26, no return date):
+  [`amdwin-gates-owed`](amdwin-gates-owed.md) and
+  [`amdwin-big-moe-gates`](amdwin-big-moe-gates.md);
+  [`amdwin-int8-decode-drift`](amdwin-int8-decode-drift.md);
+  [`amdwin-rx9060xt-tuning-recheck`](amdwin-rx9060xt-tuning-recheck.md);
+  `mla-sg-batch-order` with `attn-decode-identity-amd`;
   `amdwin-deep-float-decode`; [`bonsai-gpu-speed`](bonsai-gpu-speed.md)
   (re-measure PTQ1_0 and Q1_0 against the fork, record the gaps on its device
   page, then warp builds);
@@ -80,6 +85,10 @@ free machine takes its highest item.
   fill); `windows-9060xt/refcache-floor-entries` (not on `main`; waits for S9);
   [`amdwin-sweep-owed`](amdwin-sweep-owed.md). The orchestrator owes the
   decision in [`amdwin-mrows-row-depth4096`](amdwin-mrows-row-depth4096.md).
+  Parked, both on a tree from before the refactor and neither fully checked:
+  `windows-9060xt/q2-warp-gemm` (a warp GEMM for Q2_0) and
+  `windows-9060xt/i8cm-per-format` (`gemm_i8cm_kq` chosen per format; off for
+  Q2_0, whose prefill KL maximum was 417 times the float tile's).
 - **infr-linux-9060xt:** plan 41's S1 verification;
   [`float-prefill-tile-formats`](float-prefill-tile-formats.md) (landed as
   `60b4e837a`; the miss and the order A/B are left);

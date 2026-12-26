@@ -17,8 +17,8 @@ fn may_be_ring_cache(graph: &Graph, cache: TensorId) -> bool {
     })
 }
 
-/// Refuse a strided `x` on an op whose kernels read it densely; only `Op::QkNormRope` has strided
-/// builds.
+/// Refuse a strided `x` on an op whose kernels read it densely; only `Op::QkNormRope` and the f16
+/// NORM forward `Op::Rope` have strided builds.
 fn refuse_strided_x(x_stride: u32, what: &str) -> Result<()> {
     if x_stride != 0 {
         return Err(be(format!(
@@ -496,9 +496,6 @@ pub(in crate::adapter) fn qk_norm_rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<
     // DYNAMIC path, where the row must be derived from the live params pos in-kernel (the
     // ring modulo rides the same params channel as the pos itself — never a baked
     // constant).
-    // The strided (interleaved q+gate) kernels have no frequency-factor build and the ff
-    // builds read `x` densely, so the pair has no kernel at all — refuse rather than read
-    // the wrong rows.
     // `qk_norm_rope.comp` stages one head in `shared float xs[QK_NORM_ROPE_MAX_HD]`.
     if *head_dim > QK_NORM_ROPE_MAX_HD {
         return Err(be(format!(
@@ -601,7 +598,7 @@ pub(in crate::adapter) fn qk_norm_rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<
                         *x_head_stride as usize,
                     ),
                 }
-            } // x_stride > 0
+            }
         }
         RopeMode::Dynamic(params) => {
             // gemma4 proportional RoPE (full-attention layers): the ff divisors bind via
@@ -680,7 +677,7 @@ pub(in crate::adapter) fn qk_norm_rope(cx: LowerCtx<'_, '_>, op: &Op) -> Result<
                         *x_head_stride as usize,
                     ),
                 }
-            } // x_stride > 0
+            }
         }
     }
     Ok(())

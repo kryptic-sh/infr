@@ -1033,6 +1033,224 @@ fn llama4_chain_graph_matches_unfused_cache() {
     }
 }
 
+/// A replayed fused `QkNormRope → WriteKv` into a ring cache, at a position past its rows,
+/// writes row `pos % rows` with the unfused static rotation's bytes and leaves every other byte
+/// alone: dense, fused-QKV and interleaved q+gate sources, with and without frequency factors,
+/// f16 and Q8_0.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn replayed_qk_norm_rope_wraps_a_ring_cache() {
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    let (nh, nkv, hd, cap_rows, eps, theta) = (2usize, 2usize, 64usize, 4usize, 1e-6, 1e4f32);
+    let rs = nkv * hd;
+    let pos_val = cap_rows + 2;
+    let row = pos_val % cap_rows;
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 7 + i * i + salt) % 31) as f32 - 15.0) * 0.07)
+            .collect()
+    };
+    let w: Vec<f32> = synth(hd, 2).iter().map(|v| v + 1.5).collect();
+    let ff: Vec<f32> = (0..hd / 2).map(|p| 1.0 + p as f32 * 0.25).collect();
+    let b_w = upf32(&be, &w);
+    let b_ff = upf32(&be, &ff);
+    let b_q = upf32(&be, &synth(nh * hd, 3));
+    let b_pos = be.alloc(4, BufferUsage::Staging).unwrap();
+    be.upload(b_pos.as_ref(), &(pos_val as i32).to_le_bytes())
+        .unwrap();
+    // (x_off, x_stride, x_head_stride)
+    let sources = [(0, 0, 0), (rs, 3 * rs, hd), (0, 2 * rs, 0)];
+    for (x_off, x_stride, x_head_stride) in sources {
+        let x = synth(x_stride.max(rs), 1);
+        let head_stride = match (x_head_stride, x_stride) {
+            (0, 0) => hd,
+            (0, stride) => stride / nkv,
+            (heads, _) => heads,
+        };
+        let packed: Vec<f32> = (0..nkv)
+            .flat_map(|h| x[x_off + h * head_stride..][..hd].to_vec())
+            .collect();
+        let b_x = upf32(&be, &x);
+        let b_packed = upf32(&be, &packed);
+        for dt in [DType::F16, DType::Q8_0] {
+            let mut unfactored = Vec::new();
+            for with_ff in [false, true] {
+                let what = format!(
+                    "{dt:?} ff={with_ff} x_off={x_off} x_stride={x_stride} \
+                     x_head_stride={x_head_stride}"
+                );
+                let bytes = cache_bytes(dt, cap_rows * rs);
+                let prefill: Vec<u8> = (0..bytes).map(|i| (i * 7 + 3) as u8).collect();
+                let patterned = || {
+                    let b = be.alloc(bytes, BufferUsage::KvCache).unwrap();
+                    be.upload(b.as_ref(), &prefill).unwrap();
+                    b
+                };
+
+                // The unfused reference: rotate the packed copy into an f16 output, statically,
+                // then store it at the wrapped row.
+                let mut g = Graph::new();
+                let x_i = g.input(TensorDesc::new(vec![rs], DType::F32));
+                let w_i = g.weight(TensorDesc::new(vec![hd], DType::F32));
+                let ff_i = with_ff.then(|| g.weight(TensorDesc::new(vec![hd / 2], DType::F32)));
+                let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+                let dst = g.output(TensorDesc::new(vec![rs], DType::F16));
+                g.push(Op::QkNormRope {
+                    x: x_i,
+                    weight: w_i,
+                    positions: pos,
+                    dst,
+                    rows: 1,
+                    n_head: nkv as u32,
+                    head_dim: hd as u32,
+                    rope_dim: hd as u32,
+                    theta,
+                    eps,
+                    freq_factors: ff_i,
+                    x_stride: 0,
+                    x_off: 0,
+                    x_head_stride: 0,
+                });
+                let y = be.alloc(rs * 2, BufferUsage::Activations).unwrap();
+                let mut bind = Bindings::new();
+                bind.bind(x_i, b_packed.as_ref())
+                    .bind(w_i, b_w.as_ref())
+                    .bind(pos, b_pos.as_ref())
+                    .bind(dst, y.as_ref());
+                if let Some(f) = ff_i {
+                    bind.bind(f, b_ff.as_ref());
+                }
+                let plan = be.compile(&g).unwrap();
+                be.execute(plan.as_ref(), &bind).unwrap();
+                let ref_cache = patterned();
+                run(&be, |rec| match dt {
+                    DType::F16 => rec.copy(y.as_ref(), 0, ref_cache.as_ref(), row * rs * 2, rs * 2),
+                    _ => rec.store_q8(
+                        y.as_ref(),
+                        ref_cache.as_ref(),
+                        rs,
+                        row * rs,
+                        cap_rows * rs,
+                        true,
+                        0,
+                    ),
+                });
+                let want = read(&be, ref_cache.as_ref(), bytes);
+                assert_ne!(want, prefill, "{what}: the reference wrote nothing");
+                if with_ff {
+                    assert_ne!(want, unfactored, "{what}: the factors changed nothing");
+                } else {
+                    unfactored.clone_from(&want);
+                }
+
+                // The replayed decode step: the same rotation fused into the ring cache.
+                let mut g = Graph::new();
+                let x_i = g.input(TensorDesc::new(vec![x.len()], DType::F32));
+                let w_i = g.weight(TensorDesc::new(vec![hd], DType::F32));
+                let ff_i = with_ff.then(|| g.weight(TensorDesc::new(vec![hd / 2], DType::F32)));
+                let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+                let q = g.input(TensorDesc::new(vec![nh * hd], DType::F32));
+                let q16 = g.internal(TensorDesc::new(vec![nh * hd], DType::F16));
+                let k16 = g.internal(TensorDesc::new(vec![rs], DType::F16));
+                let kc = g.input(TensorDesc::new(vec![cap_rows * rs], dt));
+                let vc = g.input(TensorDesc::new(vec![cap_rows * rs], dt));
+                let out = g.output(TensorDesc::new(vec![nh * hd], DType::F32));
+                g.push(Op::QkNormRope {
+                    x: x_i,
+                    weight: w_i,
+                    positions: pos,
+                    dst: k16,
+                    rows: 1,
+                    n_head: nkv as u32,
+                    head_dim: hd as u32,
+                    rope_dim: hd as u32,
+                    theta,
+                    eps,
+                    freq_factors: ff_i,
+                    x_stride: x_stride as u32,
+                    x_off: x_off as u32,
+                    x_head_stride: x_head_stride as u32,
+                });
+                g.push(Op::WriteKv {
+                    src: k16,
+                    cache: kc,
+                    rows: 1,
+                    row_stride: rs as u32,
+                    pos: pos_val as u32,
+                    src_off: 0,
+                    src_stride: 0,
+                    bias: None,
+                });
+                g.push(Op::Rope {
+                    x: q,
+                    positions: pos,
+                    dst: q16,
+                    rows: 1,
+                    n_head: nh as u32,
+                    head_dim: hd as u32,
+                    rope_dim: hd as u32,
+                    theta,
+                    freq_factors: None,
+                    neox: false,
+                    backward: false,
+                    x_stride: 0,
+                    x_off: 0,
+                    bias: None,
+                });
+                g.push(Op::Attention {
+                    q: q16,
+                    k_cache: kc,
+                    v_cache: vc,
+                    dst: out,
+                    rows: 1,
+                    kv_len: cap_rows as u32,
+                    n_head: nh as u32,
+                    n_kv: nkv as u32,
+                    head_dim: hd as u32,
+                    scale: 1.0 / (hd as f32).sqrt(),
+                    mask: AttnMask::SlidingWindow(2),
+                    pos: pos_val as u32,
+                    sinks: None,
+                    key_bias: None,
+                    comp: None,
+                });
+                assert!(decode_eligible(&be, &g), "{what}: not the record-once path");
+                let b_kc = patterned();
+                let b_vc = patterned();
+                let b_out = be.alloc(nh * hd * 4, BufferUsage::Activations).unwrap();
+                let mut bind = Bindings::new();
+                bind.bind(x_i, b_x.as_ref())
+                    .bind(w_i, b_w.as_ref())
+                    .bind(pos, b_pos.as_ref())
+                    .bind(q, b_q.as_ref())
+                    .bind(kc, b_kc.as_ref())
+                    .bind(vc, b_vc.as_ref())
+                    .bind(out, b_out.as_ref());
+                if let Some(f) = ff_i {
+                    bind.bind(f, b_ff.as_ref());
+                }
+                let plan = be.compile(&g).unwrap();
+                let (res, grids) =
+                    crate::recorder::capture_test_grids(|| be.execute(plan.as_ref(), &bind));
+                res.unwrap();
+                let kernel = match (dt, with_ff) {
+                    (DType::F16, false) => "qk_norm_rope_dyn_bda",
+                    (DType::F16, true) => "qk_norm_rope_dyn_ff_bda",
+                    (_, false) => "qk_norm_rope_q8_dyn_bda",
+                    (_, true) => "qk_norm_rope_q8_dyn_ff_bda",
+                };
+                assert!(
+                    grids.iter().any(|&(k, _)| k == kernel),
+                    "{what}: {kernel} did not record: {grids:?}"
+                );
+                assert_eq!(read(&be, b_kc.as_ref(), bytes), want, "{what}");
+            }
+        }
+    }
+}
+
 /// Fused MLA `mla_kv_norm_rope_write` matches the unfused rmsnorm + rope + store_f16 chain.
 #[test]
 #[ignore = "requires a Vulkan GPU"]

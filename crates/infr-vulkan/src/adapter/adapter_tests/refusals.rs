@@ -214,24 +214,20 @@ fn refused(res: Result<()>, want: &str) {
     assert!(e.contains(want), "refused for another reason: {e}");
 }
 
-/// `Op::QkNormRope` shapes no kernel serves are refused by name: a strided `x` together with
-/// frequency factors (the strided builds take none), and a head wider than the kernels'
-/// shared head buffer. The neighbouring shapes — strided without factors, a head exactly at
-/// the bound — still run.
+/// An `Op::QkNormRope` head wider than the kernels' shared head buffer is refused by name; a
+/// head exactly at the bound still runs.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn qk_norm_rope_unservable_shapes_are_refused() {
     let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
         return; // no GPU — self-skip
     };
-    let run = |hd: usize, strided: bool, ff: bool| {
+    let run = |hd: usize| {
         let nh = 2usize;
-        let x_stride = if strided { 2 * nh * hd } else { 0 };
         let mut g = Graph::new();
-        let x = g.input(TensorDesc::new(vec![2 * nh * hd], DType::F32));
+        let x = g.input(TensorDesc::new(vec![nh * hd], DType::F32));
         let w = g.weight(TensorDesc::new(vec![hd], DType::F32));
         let pos = g.input(TensorDesc::new(vec![1], DType::I32));
-        let f = ff.then(|| g.weight(TensorDesc::new(vec![hd / 2], DType::F32)));
         let dst = g.output(TensorDesc::new(vec![nh * hd], DType::F16));
         g.push(Op::QkNormRope {
             x,
@@ -244,19 +240,16 @@ fn qk_norm_rope_unservable_shapes_are_refused() {
             rope_dim: hd as u32,
             theta: 1e4,
             eps: 1e-6,
-            freq_factors: f,
-            x_stride: x_stride as u32,
+            freq_factors: None,
+            x_stride: 0,
             x_off: 0,
             x_head_stride: 0,
         });
         run_zeroed(&be_, &g, &[])
     };
     let max = QK_NORM_ROPE_MAX_HD as usize;
-    run(64, true, false).expect("strided x without factors must run");
-    run(64, false, true).expect("factors without a stride must run");
-    run(max, false, false).expect("a head at the bound must run");
-    refused(run(64, true, true), "both x_stride and freq_factors");
-    refused(run(max + 64, false, false), "exceeds the kernel's");
+    run(max).expect("a head at the bound must run");
+    refused(run(max + 64), "exceeds the kernel's");
 }
 
 /// A frequency table shorter than the pairs its op rotates is refused.
@@ -347,10 +340,10 @@ fn a_strided_x_is_refused_by_qk_norm_and_rope() {
     );
 }
 
-/// The record-once `_dyn` rope kernels without a ring row mapping (`rope_f16_dyn`, the
-/// interleaved `qk_norm_rope`) must not take a fused K write into a cache a sliding-window
-/// attention reads: once the position outran a ring's rows they would write past it. Refused
-/// by name; the same graphs over a causal (full-context) cache still record and run.
+/// The record-once `_dyn` rope kernels without a ring row mapping (`rope_f16_dyn`, dense and
+/// strided) must not take a fused K write into a cache a sliding-window attention reads: once
+/// the position outran a ring's rows they would write past it. Refused by name; the same graphs
+/// over a causal (full-context) cache still record and run.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn record_once_rope_into_a_ring_cache_is_refused() {
@@ -358,7 +351,7 @@ fn record_once_rope_into_a_ring_cache_is_refused() {
         return; // no GPU — self-skip
     };
     let (nh, nkv, hd, rows) = (2usize, 1usize, 64usize, 4usize);
-    let run = |interleaved: bool, mask: AttnMask| {
+    let run = |strided: bool, mask: AttnMask| {
         let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
         let f16d = |n: usize| TensorDesc::new(vec![n], DType::F16);
         let mut g = Graph::new();
@@ -369,44 +362,24 @@ fn record_once_rope_into_a_ring_cache_is_refused() {
         let q16 = g.internal(f16d(nh * hd));
         let k16 = g.internal(f16d(nkv * hd));
         let dst = g.output(f32d(nh * hd));
-        if interleaved {
-            let kx = g.input(f32d(2 * nkv * hd));
-            let kw = g.weight(f32d(hd));
-            g.push(Op::QkNormRope {
-                x: kx,
-                weight: kw,
-                positions: pos,
-                dst: k16,
-                rows: 1,
-                n_head: nkv as u32,
-                head_dim: hd as u32,
-                rope_dim: hd as u32,
-                theta: 1e4,
-                eps: 1e-6,
-                freq_factors: None,
-                x_stride: (2 * nkv * hd) as u32,
-                x_off: 0,
-                x_head_stride: 0,
-            });
-        } else {
-            let kx = g.input(f32d(nkv * hd));
-            g.push(Op::Rope {
-                x: kx,
-                positions: pos,
-                dst: k16,
-                rows: 1,
-                n_head: nkv as u32,
-                head_dim: hd as u32,
-                rope_dim: hd as u32,
-                theta: 1e4,
-                freq_factors: None,
-                x_stride: 0,
-                neox: false,
-                backward: false,
-                x_off: 0,
-                bias: None,
-            });
-        }
+        let x_stride = if strided { 2 * nkv * hd } else { 0 };
+        let kx = g.input(f32d(x_stride.max(nkv * hd)));
+        g.push(Op::Rope {
+            x: kx,
+            positions: pos,
+            dst: k16,
+            rows: 1,
+            n_head: nkv as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e4,
+            freq_factors: None,
+            x_stride: x_stride as u32,
+            neox: false,
+            backward: false,
+            x_off: 0,
+            bias: None,
+        });
         g.push(Op::WriteKv {
             src: k16,
             cache: kc,
@@ -464,14 +437,14 @@ fn record_once_rope_into_a_ring_cache_is_refused() {
             ],
         )
     };
-    for interleaved in [false, true] {
-        run(interleaved, AttnMask::Causal).unwrap_or_else(|e| {
-            panic!("interleaved={interleaved}: a full-context cache must still run: {e}")
+    for (strided, says) in [
+        (false, "record-once Op::Rope cannot"),
+        (true, "record-once strided/bias Op::Rope cannot"),
+    ] {
+        run(strided, AttnMask::Causal).unwrap_or_else(|e| {
+            panic!("strided={strided}: a full-context cache must still run: {e}")
         });
-        refused(
-            run(interleaved, AttnMask::SlidingWindow(2)),
-            "sliding-window ring KV cache",
-        );
+        refused(run(strided, AttnMask::SlidingWindow(2)), says);
     }
 }
 

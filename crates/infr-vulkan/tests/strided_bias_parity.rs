@@ -18,6 +18,11 @@ fn pattern(seed: usize, i: usize) -> f32 {
     ((seed * 37 + i * 13 + i * i * 7) % 97) as f32 / 16.0 - 3.0
 }
 
+/// Per-pair RoPE frequency divisors, none of them one past the first pair.
+fn freq_factors(hd: usize) -> Vec<f32> {
+    (0..hd / 2).map(|p| 1.0 + p as f32 * 0.25).collect()
+}
+
 /// Run `g` over `bound` inputs and `reads` buffers (allocating a zero buffer for a read id not
 /// already in `bound`), returning each read buffer's bytes in order.
 fn run_graph(
@@ -146,6 +151,7 @@ fn strided_qk_norm_rope_matches_packed_on_gpu() {
     let x_off = nh * hd;
     let src: Vec<f32> = (0..rows * stride).map(|i| pattern(3, i)).collect();
     let weight: Vec<f32> = (0..hd).map(|i| 0.5 + pattern(4, i).abs() * 0.25).collect();
+    let factors = freq_factors(hd);
     let pos = vec![3i32; rows];
     let mut packed = vec![0f32; rows * nh * hd];
     for r in 0..rows {
@@ -155,7 +161,7 @@ fn strided_qk_norm_rope_matches_packed_on_gpu() {
             }
         }
     }
-    let run = |strided: bool, data: &[f32]| -> Vec<u8> {
+    let run = |strided: bool, with_ff: bool, data: &[f32]| -> Vec<u8> {
         let mut g = Graph::new();
         let n = if strided {
             rows * stride
@@ -165,6 +171,7 @@ fn strided_qk_norm_rope_matches_packed_on_gpu() {
         let x = g.input(TensorDesc::new(vec![n], DType::F32));
         let w = g.weight(TensorDesc::new(vec![hd], DType::F32));
         let p = g.input(TensorDesc::new(vec![rows], DType::I32));
+        let f = with_ff.then(|| g.weight(TensorDesc::new(vec![hd / 2], DType::F32)));
         let dst = g.output(TensorDesc::new(vec![rows * nh * hd], DType::F16));
         g.push(Op::QkNormRope {
             x,
@@ -177,27 +184,38 @@ fn strided_qk_norm_rope_matches_packed_on_gpu() {
             rope_dim: hd as u32,
             theta: 1e4,
             eps: 1e-6,
-            freq_factors: None,
+            freq_factors: f,
             x_stride: if strided { stride as u32 } else { 0 },
             x_off: if strided { x_off as u32 } else { 0 },
             x_head_stride: if strided { hd as u32 } else { 0 },
         });
+        let mut bound = vec![
+            (x, f32_bytes(data), BufferUsage::Activations),
+            (w, f32_bytes(&weight), BufferUsage::Weights),
+            (p, i32_bytes(&pos), BufferUsage::Activations),
+        ];
+        if let Some(f) = f {
+            bound.push((f, f32_bytes(&factors), BufferUsage::Weights));
+        }
         run_graph(
             &be,
             &g,
-            &[
-                (x, f32_bytes(data), BufferUsage::Activations),
-                (w, f32_bytes(&weight), BufferUsage::Weights),
-                (p, i32_bytes(&pos), BufferUsage::Activations),
-            ],
+            &bound,
             &[(dst, rows * nh * hd * 2, BufferUsage::Readback)],
         )[0]
         .clone()
     };
-    assert_eq!(
-        run(true, &src),
-        run(false, &packed),
-        "strided QkNormRope must match packed on GPU"
+    for with_ff in [false, true] {
+        assert_eq!(
+            run(true, with_ff, &src),
+            run(false, with_ff, &packed),
+            "strided QkNormRope ff={with_ff} must match packed on GPU"
+        );
+    }
+    assert_ne!(
+        run(false, true, &packed),
+        run(false, false, &packed),
+        "the frequency factors must change the rotation"
     );
 }
 
@@ -361,6 +379,7 @@ fn strided_qk_norm_rope_write_kv_matches_unfused_on_gpu() {
     let x_off = rs;
     let src: Vec<f32> = (0..rows * stride).map(|i| pattern(9, i)).collect();
     let weight: Vec<f32> = (0..hd).map(|i| 0.5 + pattern(10, i).abs() * 0.25).collect();
+    let factors = freq_factors(hd);
     let pos = vec![1i32; rows];
     let mut packed = vec![0f32; rows * rs];
     for r in 0..rows {
@@ -371,12 +390,13 @@ fn strided_qk_norm_rope_write_kv_matches_unfused_on_gpu() {
     for dt in [DType::F16, DType::Q8_0] {
         let elems = cap_rows * rs;
         let bytes = cache_bytes(dt, elems);
-        let run = |strided: bool, data: &[f32]| -> Vec<u8> {
+        let run = |strided: bool, with_ff: bool, data: &[f32]| -> Vec<u8> {
             let mut g = Graph::new();
             let n = if strided { rows * stride } else { rows * rs };
             let x = g.input(TensorDesc::new(vec![n], DType::F32));
             let w = g.weight(TensorDesc::new(vec![hd], DType::F32));
             let p = g.input(TensorDesc::new(vec![rows], DType::I32));
+            let f = with_ff.then(|| g.weight(TensorDesc::new(vec![hd / 2], DType::F32)));
             let k16 = g.internal(TensorDesc::new(vec![rows * rs], DType::F16));
             let cache = g.input(TensorDesc::new(vec![elems], dt));
             g.push(Op::QkNormRope {
@@ -390,7 +410,7 @@ fn strided_qk_norm_rope_write_kv_matches_unfused_on_gpu() {
                 rope_dim: hd as u32,
                 theta: 1e4,
                 eps: 1e-6,
-                freq_factors: None,
+                freq_factors: f,
                 x_stride: if strided { stride as u32 } else { 0 },
                 x_off: if strided { x_off as u32 } else { 0 },
                 x_head_stride: if strided { hd as u32 } else { 0 },
@@ -405,18 +425,28 @@ fn strided_qk_norm_rope_write_kv_matches_unfused_on_gpu() {
                 src_stride: 0,
                 bias: None,
             });
-            let bound = vec![
+            let mut bound = vec![
                 (x, f32_bytes(data), BufferUsage::Activations),
                 (w, f32_bytes(&weight), BufferUsage::Weights),
                 (p, i32_bytes(&pos), BufferUsage::Activations),
                 (cache, vec![0u8; bytes], BufferUsage::KvCache),
             ];
+            if let Some(f) = f {
+                bound.push((f, f32_bytes(&factors), BufferUsage::Weights));
+            }
             run_graph(&be, &g, &bound, &[(cache, bytes, BufferUsage::KvCache)])[0].clone()
         };
-        assert_eq!(
-            run(true, &src),
-            run(false, &packed),
-            "strided fused QkNormRope→WriteKv {dt:?} must match packed unfused"
+        for with_ff in [false, true] {
+            assert_eq!(
+                run(true, with_ff, &src),
+                run(false, with_ff, &packed),
+                "strided fused QkNormRope→WriteKv {dt:?} ff={with_ff} must match packed unfused"
+            );
+        }
+        assert_ne!(
+            run(false, true, &packed),
+            run(false, false, &packed),
+            "{dt:?}: the frequency factors must change the written row"
         );
     }
 }

@@ -762,6 +762,33 @@ the KL divergence and the logit deviation, worst and mean, of each side by side,
 followed by the S7 shadow verdict block (`shadow: PASS`, `shadow: FAIL`, or
 `shadow: NOT_EMULATED`).
 
+`python3 scripts/score-gate-log.py <log>` scores a saved log again by the rule
+for phases that mix data types (each metric held to the strictest bound among
+the phase's types), which the harness does not yet apply. It applies no
+known-defect entry and not the run-level vacuity checks. It reads the log of one
+uninterrupted run of the short-prompt gate: an interrupted run stays in the file
+and keeps it at 2 whatever is rerun after it, and a deep or `INFR_TOL_HEAD=last`
+log has no `first` line, so it exits 2. It exits:
+
+- **0** when every shadow verdict in the log passes and nothing shows that
+  evidence is missing.
+- **1** when a phase or a routing check fails, or a prompt was not emulated.
+- **2** when no verdict can be given, which wins over 1: nothing to score, a
+  line it cannot parse, a block that is not whole, a run with a precision block
+  and no verdict, a test aborted, not run or left without its `test result:`
+  line, a nextest run without its `Summary` line, a failed test in which nothing
+  fails by this rule (a lost device or another harness fault, but also a failure
+  of a table row or a stale known-defect entry alone: read its panic), or a
+  phase or routing that is `undecided`. A mixed phase is undecided when its
+  worst row is over the strict bound but under its order floor (the log holds no
+  other row's floor), and its routing when a flip is over the strict near tie
+  (the log does not say in which phase).
+
+A model the harness skipped is listed in the summary and is outside the verdict.
+So is a run without a verdict whose test then passed, which was scored against
+its table only. The script's test is
+`python3 -B -m unittest scripts/score_gate_log_test.py`, which CI does not run.
+
 **The shadow whole-model gate** (plan 23 S7,
 `crates/infr-llama/src/tolerance/shadow.rs`). On every emulated GPU run,
 `tolerance::shadow::evaluate_prompt` judges the GPU's distance from its emulated

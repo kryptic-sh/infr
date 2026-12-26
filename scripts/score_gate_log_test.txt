@@ -1,0 +1,54 @@
+[32;1m        PASS[0m [  12.345s] [35;1minfr-llama::gpu_tolerance[0m [34;1mgpu_seam_tolerance_excerpt[0m
+  stdout [1m───[0m
+
+    synthetic-f32 gpu (Float) prompt 0 (12 tokens), precision:
+    prefill: F32; linear none; f32-weight native_gemv_f32_mrow8_v4; attention F32; KV F16
+    decode: F32; linear none; f32-weight native_gemv_f32_v4; attention F32; KV F16
+    synthetic-f32 gpu (Float) prompt 0 (12 tokens), shadow: PASS
+      first    [F32] kl_max=1.6663e-12 (pos 1, offset=1.7852e-6, bound=5.0000e-5, floor=3.3252e-8) floor_rows: lifted=0/2 saved=0 max_floor/bound=0.00 kl_mean=1.0187e-12 (offset=8.9261e-7, bound=1.0000e-5) top1=2/2 (near=0.25, widest=0.000) mixed=false
+      prefill  [F32] kl_max=1.7271e-7 (pos 9, offset=1.9371e-5, bound=5.0000e-5, floor=1.9462e-7) floor_rows: lifted=0/9 saved=0 max_floor/bound=0.00 kl_mean=2.0605e-8 (offset=4.4793e-6, bound=1.1198e-5) top1=7/7 (near=0.25, widest=0.000) mixed=false
+      decode   [F32] kl_max=1.2649e-6 (pos 22, offset=1.0031e-4, bound=2.5076e-4, floor=1.2914e-6) floor_rows: lifted=0/32 saved=0 max_floor/bound=0.01 kl_mean=1.1731e-7 (offset=1.5106e-5, bound=3.7766e-5) top1=28/28 (near=0.25, widest=0.000) mixed=false
+
+    bonsai2-2b gpu (Int8) prompt 0 (12 tokens), precision:
+    prefill: Int8 [33mMIXED[0m; linear F16-operand Int8/b32; f32-weight native_gemv_f32_mrow8_v4; attention F32; KV F16
+      prefill linear kernels: native_gemm_q2_0=F16-operand native_mmv_mrow_q2_0_m16=Int8/b32 native_mmv_mrow_q2_0_m16_res=Int8/b32
+    decode: Int8; linear Int8/b32; f32-weight native_gemv_f32_v4; attention F32; KV F16
+    bonsai2-2b gpu (Int8) prompt 0 (12 tokens), shadow: [31;1mFAIL[0m
+      first    [Int8] kl_max=1.6773e-4 (pos 0, offset=9.1966e-5, bound=1.0000e-2, floor=2.2525e-4) floor_rows: lifted=0/2 saved=0 max_floor/bound=0.02 kl_mean=1.6078e-4 (offset=5.8941e-5, bound=5.0000e-3) top1=0/0 (near=1.50, widest=0.000) mixed=true
+      prefill  [Int8] kl_max=1.8364e-4 (pos 4, offset=5.5373e-5, bound=1.0000e-2, floor=2.6813e-4) floor_rows: lifted=0/9 saved=0 max_floor/bound=0.03 kl_mean=7.4554e-5 (offset=2.8167e-5, bound=2.0000e-3) top1=6/6 (near=1.50, widest=0.000) mixed=true
+      decode   [Int8] kl_max=4.5355e-4 (pos 37, offset=1.9402e-4, bound=1.0000e-2, floor=4.8172e-4) floor_rows: lifted=0/32 saved=0 max_floor/bound=0.05 kl_mean=6.3162e-5 (offset=2.6000e-5, bound=2.0000e-3) top1=27/27 (near=1.50, widest=0.000) mixed=false
+      FAIL: prefill [Int8]: mixed Linear data types (F16-operand Int8/b32; kernels: native_gemm_q2_0=F16-operand, native_mmv_mrow_q2_0_m16=Int8/b32, native_mmv_mrow_q2_0_m16_res=Int8/b32)
+
+    bonsai2-2b gpu-ub32 (Int8) prompt 1 (34 tokens), precision:
+    prefill: Int8 [33mMIXED[0m; linear F16-operand Int8/b32; f32-weight native_gemv_f32_mrow8_v4 native_gemv_f32_v4; attention F32; KV F16; 181 ops by forward
+      prefill linear kernels: native_gemm_q2_0=F16-operand native_mmv_mrow_q2_0_m4=Int8/b32 native_mmv_mrow_q2_0_m4_res=Int8/b32
+    decode: Int8; linear Int8/b32; f32-weight native_gemv_f32_v4; attention F32; KV F16
+    bonsai2-2b gpu-ub32 (Int8) prompt 1 (34 tokens), shadow: [31;1mFAIL[0m
+      first    [Int8] kl_max=5.1475e-7 (pos 0, offset=3.2922e-7, bound=1.0000e-2, floor=1.2750e-6) floor_rows: lifted=0/2 saved=0 max_floor/bound=0.00 kl_mean=4.3956e-7 (offset=2.5579e-7, bound=5.0000e-3) top1=0/0 (near=1.50, widest=0.000) mixed=true
+      prefill  [Int8] kl_max=1.5882e-5 (pos 32, offset=4.5575e-5, bound=1.0000e-2, floor=1.7875e-4) floor_rows: lifted=0/31 saved=0 max_floor/bound=0.02 kl_mean=1.2147e-6 (offset=1.7837e-6, bound=2.0000e-3) top1=8/8 (near=1.50, widest=0.000) mixed=true
+      decode   [Int8] kl_max=3.0121e-4 (pos 61, offset=1.8709e-4, bound=1.0000e-2, floor=3.8360e-4) floor_rows: lifted=0/32 saved=0 max_floor/bound=0.06 kl_mean=1.2566e-4 (offset=7.5363e-5, bound=2.0000e-3) top1=6/6 (near=1.50, widest=0.005) mixed=false
+      FAIL: prefill [Int8]: mixed Linear data types (F16-operand Int8/b32; kernels: native_gemm_q2_0=F16-operand, native_mmv_mrow_q2_0_m4=Int8/b32, native_mmv_mrow_q2_0_m4_res=Int8/b32)
+
+    bonsai2-2b gpu-kv-q8-float (KvQ8) prompt 0 (12 tokens), precision:
+    prefill: F16-operand; linear F16-operand; f32-weight native_gemv_f32_mrow8_v4; attention F32; KV Q8_0
+    decode: F32; linear F32; f32-weight native_gemv_f32_v4; attention F32; KV Q8_0
+    bonsai2-2b gpu-kv-q8-float (KvQ8) prompt 0 (12 tokens), shadow: PASS
+      first    [KV8] kl_max=1.3445e-6 (pos 0, offset=1.0927e-6, bound=1.0000e-3, floor=n/a) kl_mean=9.3669e-7 (offset=8.8644e-7, bound=5.0000e-4) top1=0/0 (near=1.00, widest=0.000) mixed=false
+      prefill  [KV8] kl_max=4.4633e-6 (pos 4, offset=3.3395e-6, bound=5.0000e-3, floor=n/a) kl_mean=1.2590e-6 (offset=1.5289e-6, bound=1.0000e-3) top1=7/7 (near=1.00, widest=0.000) mixed=false
+[2m      decode   [KV8] kl_max=8.8224e-6 (pos 37, offset=1.3924e-5, bound=5.0000e-3, floor=n/a) kl_mean=1.2653e-6 (offset=1.7413e-6, bound=1.0000e-3) top1=27/27 (near=1.00, widest=0.000) mixed=false[0m
+
+    gemma3-1b gpu-float-nocoopmat-static (FloatNoCoopmat) prompt 2 (180 tokens), precision:
+    prefill: F32; linear F32; attention F32; KV F16
+    decode: F32; linear F32; attention F32; KV F16
+    gemma3-1b gpu-float-nocoopmat-static (FloatNoCoopmat) prompt 2 (180 tokens), shadow: PASS
+      first    [F32] kl_max=1.9285e-6 (pos 0, offset=1.5712e-6, bound=5.0000e-5, floor=3.5355e-6) floor_rows: lifted=0/2 saved=0 max_floor/bound=0.14 kl_mean=1.3720e-6 (offset=7.8560e-7, bound=1.0000e-5) top1=1/1 (near=0.25, widest=0.000) mixed=false
+      prefill  [F32] kl_max=7.0561e-5 (pos 115, offset=2.5565e-5, bound=6.3913e-5, floor=1.0666e-4) floor_rows: lifted=1/177 saved=1 max_floor/bound=1.67 worst_lifted=pos 115 floor=1.0666e-4 set_by=Pairwise/LaneTree64 kl_mean=3.0752e-6 (offset=1.5263e-6, bound=1.0000e-5) top1=156/156 (near=0.25, widest=0.000) mixed=false
+      decode   [F32] kl_max=1.2769e-5 (pos 179, offset=7.0885e-6, bound=5.0000e-5, floor=1.1198e-5) floor_rows: lifted=0/32 saved=0 max_floor/bound=0.22 kl_mean=7.8213e-7 (offset=4.9609e-7, bound=1.0000e-5) top1=32/32 (near=0.25, widest=0.000) mixed=false
+
+    synthetic-moe gpu (Float) prompt 0 (12 tokens), precision:
+    prefill: no tagged op
+    decode: F32; linear F32; f32-weight native_gemv_f32_v4; router F32; attention F32; KV F16
+    synthetic-moe gpu (Float) prompt 0 (12 tokens), shadow: PASS
+      decode   [F32] kl_max=1.3134e-6 (pos 34, offset=1.0302e-4, bound=2.5754e-4, floor=2.7798e-6) floor_rows: lifted=0/32 saved=0 max_floor/bound=0.01 kl_mean=1.0807e-7 (offset=1.1879e-5, bound=2.9697e-5) top1=26/26 (near=0.25, widest=0.000) mixed=false
+      routing  flips=0 misses=0/79 (near=1.2500e-2, widest=0.0000e0)
+

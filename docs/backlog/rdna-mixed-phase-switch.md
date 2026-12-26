@@ -8,6 +8,9 @@ the strictest bound among its types, and the mix is still printed (owner,
 gate still reports "mixed Linear data types", which fails once a card is in
 `SWITCHED_DEVICES`.
 
+Until then `scripts/score-gate-log.py` scores a saved gate log by that rule
+(`docs/testing/gpu-tolerance.md`, "In the gate").
+
 - **RX 7900 XTX** (`d74f845f`, Mesa 26.3.2), prefill, F16-operand GEMMs beside
   F32 or Int8 tails: Qwen3-0.6B, ERNIE-0.3B Q4 and Ternary-Bonsai-2-2B `Q2_0`
   and `PQ2_0` (`gpu`, `gpu-ub32`; all but ERNIE also `gpu-float-ub32`),

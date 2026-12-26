@@ -207,6 +207,11 @@ fn fixed_chat_time() -> std::time::SystemTime {
 /// The audit's pooled Metal scratch buffers must remain coherent when attention repeatedly reuses
 /// them across layers and tokens. Exercise the coupled-Q8 q-cast and the decoupled-KV dequant
 /// prepasses on a prompt wide enough to enter prefill attention before continuing through decode.
+///
+/// Every pair's greedy reply must equal the REFERENCE CPU backend's with an f16 KV cache, for the
+/// reason in [`seam_vulkan_matches_cpu`]'s doc. The KV formats round differently, so an exact match
+/// needs a prompt whose reply has no near tie: a changed prompt or date can fail here without a
+/// defect (`docs/backlog/metal-kv-q8-near-tie.md`).
 #[cfg(target_os = "macos")]
 #[test]
 fn metal_kv_scratch_paths_are_coherent() {
@@ -220,8 +225,8 @@ fn metal_kv_scratch_paths_are_coherent() {
         .expect("render chat");
     let mut expected = String::new();
     cpu_model
-        .generate_cpu(&rendered, 16, None, |p| expected.push_str(p))
-        .expect("cpu generation");
+        .generate_cpu_reference(&rendered, 16, None, |p| expected.push_str(p))
+        .expect("cpu reference generation");
     for (k, v) in [
         ("q8_0", "q8_0"),
         ("f16", "q4_1"),
@@ -248,7 +253,7 @@ fn metal_kv_scratch_paths_are_coherent() {
         );
         assert_eq!(
             out, expected,
-            "Metal K={k} V={v} differs from CPU K=f16 V=f16:\n  \
+            "Metal K={k} V={v} differs from the CPU reference with K=f16 V=f16:\n  \
              CPU:   {expected:?}\n  Metal: {out:?}"
         );
     }

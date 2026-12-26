@@ -255,6 +255,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## Metal
 
+- [A crash while saving Metal pipelines leaves `<UUID>.metallib` files](metal-archive-temp-leftovers.md)
 - [Metal's benches have no segmented runner](metal-bench-runner.md)
 - [Metal: command-buffer errors and waits are untested](metal-command-buffer-errors.md)
 - [DiffusionGemma has never run on an Apple GPU](metal-diffusion-gemma-unvalidated.md)

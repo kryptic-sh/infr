@@ -349,7 +349,10 @@ them is cacheable:
   (`src/pcache.rs`): an `MTLBinaryArchive` is seeded at backend init from
   `~/.cache/infr/metal-pipelines-<device>.bin`, passed as
   `MTLComputePipelineDescriptor.binaryArchives` at every creation, extended as
-  new kernels appear, and re-serialized (debounced, and on drop).
+  new kernels appear, and re-serialized (debounced, and on drop). One archive is
+  serialized at a time in a process: when several are, `serializeToURL:` can
+  fail with "cannot pack" or crash the process. Apple documents no threading
+  rule for it.
 
 The archive grows lazily during a run, so the lifecycle is Vulkan's
 (`infr-vulkan/src/pcache.rs`); the bytes go through the shared
@@ -463,7 +466,8 @@ device-free halves are unit tests: `src/pcache_blob.rs` (payload framing, key
 composition, device token — run on any OS by `tests/pcache_blob.rs`, which
 includes the module by path, as `tests/policy.rs` does for `src/policy.rs`,
 `src/exec/float_shapes.rs` and `src/exec/moe_grouped.rs`) and `src/pcache.rs`
-(save debounce, temp-path shapes).
+(save debounce, temp-path shapes). One more there needs a GPU: it serializes
+archives from several threads at once.
 
 ### CI runner device facts
 

@@ -8566,12 +8566,19 @@ INFR_UPDATE_OFFSETS=1 INFR_TOL_REFCACHE=on gatr job -- \
 
 ## Not measured
 
-- **Metal.** Nothing here ran on Apple hardware; the harness drives the CPU and
-  Vulkan seams only. A Mac owner would add a `ForcedOn::Metal` arm to
-  `SeamModel::forced_logits` (the Metal seam runs the same
-  `generate_dense_backend`), run `measure_gpu_tolerance` on the gated models,
-  and add Metal rows to the table from those numbers. For a routed-expert model
-  that arm also needs `Op::MoeRoute` on Metal, which refuses it by name today.
+- **Metal** has no rows in the table and no gate. `measure_metal_tolerance`
+  measures it on a Mac: the models of `INFR_TOL_MODELS` with an f16 and a `q8_0`
+  KV cache, each against the CPU reference with the same cache. It skips the
+  `q8_0` line where the run kept an f16 cache, and a deep prompt the host has no
+  memory for. For a routed-expert model `Op::MoeRoute` is also missing on Metal,
+  which refuses it by name today. What the gate needs is plan 39's S2.
+
+  ```bash
+  INFR_TOL_MODELS=qwen3-0.6b cargo nextest run -p infr-llama --release \
+    --test gpu_tolerance --run-ignored all --no-capture \
+    -E 'test(=metal::measure_metal_tolerance)'
+  ```
+
 - **Windows, for everything routed-expert**: the synthetic MoE's row, its gate
   test, the own-routing check and its planted bugs ran under RADV only.
 - **Real MoE models** in the gate (two are measured above, none has a row),

@@ -21,6 +21,11 @@ mod forced;
 #[path = "support/oracle.rs"]
 mod oracle;
 
+/// Metal measured against the CPU reference.
+#[cfg(target_os = "macos")]
+#[path = "support/metal.rs"]
+mod metal;
+
 /// The planted-bug demonstrations, built only with the `mutations` feature.
 #[cfg(feature = "mutations")]
 #[path = "planted/mod.rs"]
@@ -743,6 +748,28 @@ fn known_defects_excuse_matched_entries_and_fail_when_stale() {
     };
     assert!(verdict_metal.stale_known_defects().is_empty());
     assert!(!settle_fails(&verdict_metal));
+}
+
+/// `ForcedOn` names Metal on every OS; without the backend a run on it says why it fails.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_metal_run_off_macos_is_an_error() {
+    let case = forced::open_case("synthetic-f32").expect("synthetic model");
+    let head = infr_llama::seam::PrefillHead::All;
+    let run = case.model.forced_logits(
+        infr_llama::seam::ForcedOn::Metal,
+        |_| {},
+        &case.prompts[0],
+        1,
+        head,
+        None,
+        |_, _| 0,
+    );
+    let err = run
+        .map(|_| ())
+        .expect_err("no Metal backend here")
+        .to_string();
+    assert!(err.contains("runs on macOS only"), "{err}");
 }
 
 /// The deep case's host-memory check refuses a host without the room and admits one with it, on

@@ -91,9 +91,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_llama::Config` gained `pub rope_yarn_attn_factor: f32`**
   (`rope.scaling.yarn_attn_factor`). Code that builds `Config` field by field
   needs it.
+- **`infr_llama::seam::ForcedOn` has a new variant, `Metal`.** Code that matches
+  it without `_` needs the new arm. Off macOS a run on it is an error.
 
 ### Added
 
+- **`measure_metal_tolerance` measures Metal's logits against the CPU
+  reference** on a Mac, with an f16 and a `q8_0` KV cache
+  (`docs/testing/gpu-tolerance.md`). It holds Metal to no bound.
 - **Mistral Small 4 (`mistral4`) support:** the arch string joins the
   `deepseek2` family (MLA, YaRN, group-limited MoE and shared expert). As in
   llama.cpp it takes the generic YaRN factor rule and reads

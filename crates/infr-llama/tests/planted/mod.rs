@@ -456,7 +456,7 @@ fn demonstrate(t: &Target, on: ForcedOn, runs: &[(&str, PathClass)], bugs: &[Bug
             Some(d) => d,
             None => return,
         },
-        _ => format!("{on:?}"),
+        ForcedOn::CpuReference | ForcedOn::Cpu | ForcedOn::Metal => format!("{on:?}"),
     };
     let t0 = std::time::Instant::now();
     let reference = forced::reference(&clean);

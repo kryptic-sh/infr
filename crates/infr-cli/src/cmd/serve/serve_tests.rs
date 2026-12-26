@@ -2100,6 +2100,21 @@ fn model_id_of_handles_gguf_hf_snapshots_and_local_dirs() {
     );
 }
 
+/// `infr serve` and `infr multi` refuse an unprotected non-loopback address before they look for
+/// a model: the one named here does not exist.
+#[test]
+fn an_unprotected_address_is_refused_before_the_model_is_resolved() {
+    let cfg = Arc::new(Config::default());
+    let specified = PartialConfig::default();
+    let model = "/no-such-directory/no-such-model.gguf";
+    let served = cmd_serve(model, "0.0.0.0:8080", None, &cfg, &specified);
+    let hosted = cmd_multi(&[model.to_owned()], "[::]:8080", 1, &cfg, &specified);
+    for started in [served, hosted] {
+        let e = started.unwrap_err().to_string();
+        assert!(e.contains("serve.allowed_hosts"), "{e}");
+    }
+}
+
 /// The `400` says what the backend cannot do, and none of what was added to the error on the way.
 #[test]
 fn an_unsupported_constraint_is_answered_without_the_errors_context() {

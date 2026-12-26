@@ -20,7 +20,8 @@
 //! from the environment here.
 //!
 //! Every route but `/health` also passes the `Host` check (`host::host_gate`,
-//! `serve.allowed_hosts`), which guards a keyless loopback server against DNS rebinding.
+//! `serve.allowed_hosts`), which guards a keyless loopback server against DNS rebinding. A
+//! non-loopback address is served only with an API key or that list ([`check_serve_config`]).
 //!
 //! Delta mapping:
 //!   `Delta::Reasoning`  -> `delta.reasoning_content`
@@ -128,6 +129,10 @@ use stats::{
 ///
 /// The `Host` check is layered over every route but `/health`, which is added after it: a layer
 /// wraps only the routes already on the router.
+///
+/// The router does not check its settings or the address it is served on: a caller that serves it
+/// runs [`check_serve_config`] first. Its `Host` check applies to a router that does not know its
+/// bind address only when `serve.allowed_hosts` is set.
 pub fn build_router(state: AppState) -> Router {
     let body_limit = max_body_bytes(&state.cfg);
     Router::new()
@@ -163,8 +168,8 @@ pub fn build_router(state: AppState) -> Router {
 ///
 /// # Errors
 ///
-/// A `serve.*` setting that cannot be honoured, an address that cannot be bound, or a failure
-/// of the accept loop.
+/// What [`check_serve_config`] refuses, an address that cannot be bound, or a failure of the
+/// accept loop.
 pub async fn serve(
     generator: Arc<dyn ChatGenerator>,
     model_id: String,
@@ -183,8 +188,8 @@ pub async fn serve(
 ///
 /// # Errors
 ///
-/// A `serve.*` setting that cannot be honoured, an unqueryable listener address, or a failure
-/// of the accept loop.
+/// What [`check_serve_config`] refuses, an unqueryable listener address, or a failure of the
+/// accept loop.
 pub async fn serve_listener(
     generator: Arc<dyn ChatGenerator>,
     model_id: String,
@@ -222,16 +227,23 @@ pub async fn serve_multi(
     serve_state(AppState::multi(entries, cfg), addr).await
 }
 
-/// Validate startup config before binding or accepting.
-fn check_serve_config(cfg: &Config) -> anyhow::Result<()> {
+/// Validate the `serve.*` settings for a server on `addr`. [`serve`], [`serve_listener`] and
+/// [`serve_multi`] run this before they accept; a caller with a model to load can run it first,
+/// and one that serves [`build_router`] itself must.
+///
+/// # Errors
+/// A setting that cannot be honoured, or a non-loopback `addr` with neither an API key nor
+/// `serve.allowed_hosts`.
+pub fn check_serve_config(cfg: &Config, addr: SocketAddr) -> anyhow::Result<()> {
     host::check_allowed_hosts(cfg)?;
+    host::check_exposure(cfg, addr)?;
     check_prefix_cache_partition(cfg)?;
     Ok(())
 }
 
 /// Bind `addr` and run the axum server over a fully-built [`AppState`] (single- or multi-model).
 async fn serve_state(state: AppState, addr: SocketAddr) -> anyhow::Result<()> {
-    check_serve_config(&state.cfg)?;
+    check_serve_config(&state.cfg, addr)?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     serve_state_listener(state, listener).await
 }
@@ -242,11 +254,11 @@ async fn serve_state_listener(
     mut state: AppState,
     listener: tokio::net::TcpListener,
 ) -> anyhow::Result<()> {
-    check_serve_config(&state.cfg)?;
     let n_models = state.models.len();
     // The bound address, not the requested one: with port 0 only the listener knows the port a
     // client's `Host` will name.
     let addr = listener.local_addr()?;
+    check_serve_config(&state.cfg, addr)?;
     state.bind = Some(addr);
     // The periodic throughput reporter, unless `serve.stats_interval_secs` is 0. It reads the
     // SAME shutdown latch the drain path does, and it is aborted here as well: whichever way the

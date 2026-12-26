@@ -635,6 +635,14 @@ as the chat route.
 
 ## Authentication, `/health` and the prefix cache
 
+`infr serve` and `infr multi` listen on `127.0.0.1:8080` unless `--addr` says
+otherwise. On a non-loopback address (`0.0.0.0`, `[::]`, a LAN address) they
+start only with an API key or a `serve.allowed_hosts` list, and refuse before
+loading a model when neither is set. The list holds the names and addresses
+clients put in `Host`, an IPv6 address in brackets (`[fd00::10]`), and `["*"]`
+accepts every one (see [Configuration](config.md)). The list checks the name a
+client sends; only an API key limits who may use the server.
+
 Set `serve.api_keys` (`INFR_API_KEYS`, comma-separated) to require
 `Authorization: Bearer <key>` with any one of the listed keys on every route but
 `/health`; unset or empty means no auth. `/health` has an empty body and needs

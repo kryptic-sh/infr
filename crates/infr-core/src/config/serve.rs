@@ -9,7 +9,7 @@ cfg_struct! {
         /// `INFR_API_KEYS`: the bearer tokens the HTTP API accepts, one per client (a "tenant"; see
         /// `prefix_cache_per_key`). In the environment and `--set` a comma-separated list, in the
         /// file a list. Unset, empty, or holding only empty entries means NO auth. An empty entry
-        /// among others is dropped, not a key that matches an empty token.
+        /// among others is dropped, not a key that matches an empty token. Entries are trimmed.
         api_keys: Option<Vec<String>> = None,
         /// `INFR_SERVE_PREFIX_CACHE_PER_KEY`: partition the KV prefix cache per API key, so a
         /// request reuses only a prefix cached by a request with the same key. OFF by default, the
@@ -56,8 +56,9 @@ cfg_struct! {
         /// (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`) and the bind host, on any port, and a
         /// request with no `Host`. That is DNS-rebinding protection: a web page whose hostname
         /// re-resolves to `127.0.0.1` is same-origin with the server and could otherwise drive
-        /// it, but its requests carry its own hostname. A server with an API key, or one bound to
-        /// a non-loopback address, has chosen its exposure and is not checked. Set, the listed
+        /// it, but its requests carry its own hostname. A server with an API key has chosen its
+        /// exposure and is not checked. A server bound to a non-loopback address refuses to start
+        /// without a key or this list. Set, the listed
         /// names are allowed IN ADDITION to the loopback ones, and the check applies whatever the
         /// bind address or key — the reverse-proxy and custom-hostname case. `/health` is never
         /// checked.

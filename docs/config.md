@@ -674,15 +674,16 @@ all `stages`. Old spellings were dropped cleanly and are simply no longer read.
 
 **`[serve]`** — `api_keys` (`INFR_API_KEYS`; the bearer tokens the API accepts,
 one per client — a comma-separated list in the environment and `--set`, a list
-in the file; unset, **empty** or only empty entries means no auth. It gates
-`/v1/chat/completions`, `/v1/completions`, `/v1/models`, `/v1/models/{id}`,
-`/metrics` and `/status`, never `/health`), `prefix_cache_per_key` (below),
-`max_reply_tokens`, `request_timeout_secs` (per-request wall-clock deadline in
-seconds; `0`, the default, means no deadline — a deadline truncates a legitimate
-slow reply, so it is opt-in), and `stats_interval_secs` (`INFR_SERVE_STATS_SECS`
-— how often the server logs its throughput line, default `5`; `0` switches the
-line off). Per-request sampling is not here — it stays on the request. Four more
-keys shape the HTTP surface:
+in the file; unset, **empty** or only empty entries means no auth. Entries are
+trimmed and empty ones dropped, in the file, the environment and `--set` alike.
+It gates `/v1/chat/completions`, `/v1/completions`, `/v1/models`,
+`/v1/models/{id}`, `/metrics` and `/status`, never `/health`),
+`prefix_cache_per_key` (below), `max_reply_tokens`, `request_timeout_secs`
+(per-request wall-clock deadline in seconds; `0`, the default, means no deadline
+— a deadline truncates a legitimate slow reply, so it is opt-in), and
+`stats_interval_secs` (`INFR_SERVE_STATS_SECS` — how often the server logs its
+throughput line, default `5`; `0` switches the line off). Per-request sampling
+is not here — it stays on the request. Four more keys shape the HTTP surface:
 
 | key                    | env                               | what it does                                                                                                                                 |
 | ---------------------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -715,10 +716,15 @@ unset, the check guards only a server with no API key bound to a loopback
 address: it accepts `localhost`, any `*.localhost` name, `127.0.0.1`, `[::1]`
 and the bind host, on any port (so an SSH or container port forward works), and
 a request with no `Host` at all, which no browser sends. Anything else is a
-`403` whose body names this key. A server with an API key, or one bound to a
-non-loopback address, is not checked unless the key is set; once set, the listed
-names are allowed in addition to the loopback ones and the check always applies,
-which is the reverse-proxy and custom-hostname case. An entry that could never
+`403` whose body names this key. A server with an API key is not checked unless
+`allowed_hosts` is set; once set, the listed names are allowed in addition to
+the loopback ones and the check always applies, which is the reverse-proxy and
+custom-hostname case. A server on a non-loopback address (`0.0.0.0`, `[::]`, a
+LAN address) refuses to start without an API key or this list; list the names
+and addresses clients use, for example
+`["llm.example.com", "192.168.1.10", "[fd00::10]"]` (an IPv6 address in
+brackets), or `["*"]` to accept every one. The list checks the name a client
+sends; only an API key limits who may use the server. An entry that could never
 match (a URL, a path, a `*.x` pattern) stops the server at startup. `/health` is
 never checked.
 

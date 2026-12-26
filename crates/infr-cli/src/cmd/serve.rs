@@ -82,9 +82,10 @@ pub fn cmd_serve(
     if let Some(path) = cfg.chat.template_file.as_deref() {
         infr_chat::load_template_file(path)?;
     }
+    let sockaddr: std::net::SocketAddr = addr.parse().context("invalid --addr")?;
+    infr_server::check_serve_config(cfg, sockaddr)?;
     let (gguf, tok) = resolve(model, cfg)?;
     let model_id = model_id_of(model, &gguf);
-    let sockaddr: std::net::SocketAddr = addr.parse().context("invalid --addr")?;
     start_template_worker();
     // `--parallel` was EXPLICITLY set iff `Some`; the concurrent-path slot count defaults to 1, so
     // an unflagged `infr serve` hands one request the whole context window rather than a quarter of
@@ -231,6 +232,7 @@ pub fn cmd_multi(
     specified: &PartialConfig,
 ) -> anyhow::Result<()> {
     let sockaddr: std::net::SocketAddr = addr.parse().context("invalid --addr")?;
+    infr_server::check_serve_config(cfg, sockaddr)?;
     let parallel = parallel.max(1);
 
     // `infr multi` is the VULKAN concurrent engine only — the reference backends have no multi-slot

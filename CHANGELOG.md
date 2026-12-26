@@ -39,6 +39,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   an `ok` one with its tokens, and a hung-up non-streaming request or a queued
   one was not counted at all. A cancelled request adds nothing to the token
   counters or the latency histograms.
+- **`infr serve` and `infr multi` need an API key or an allow list off
+  loopback.** On a non-loopback `--addr` (`0.0.0.0`, `[::]`, a LAN address) they
+  now refuse to start without one. Set `serve.api_keys` (`INFR_API_KEYS`), or
+  list the names and addresses clients use in `serve.allowed_hosts`
+  (`INFR_SERVE_ALLOWED_HOSTS=llm.example.com,192.168.1.10`); `*` accepts every
+  name, as before. The list checks the name a client sends; only a key limits
+  who may use the server. `infr_server`'s `serve`, `serve_listener` and
+  `serve_multi` check the same; a caller that serves `build_router` itself runs
+  the new `check_serve_config`.
 - **A `500` no longer carries the error's text.** Replies and stream error
   frames hold a fixed message with a request id; the detail is in the server's
   log, in the lines whose `req` is that id.

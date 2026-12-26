@@ -674,7 +674,8 @@ metal_debug = false
 
 [serve]
 # Bearer tokens for the HTTP API, one per client. Unset, empty, or only empty
-# entries means NO auth. Default: unset = no auth.
+# entries means NO auth. Entries are trimmed and empty ones dropped.
+# Default: unset = no auth.
 # api_keys = ["hunter2", "swordfish"]
 
 # Partition the KV prefix cache per API key, so a client cannot learn from
@@ -697,8 +698,10 @@ request_timeout_secs = 0
 stats_interval_secs = 5
 
 # Host names a request's `Host` header may carry. Unset, only a keyless loopback
-# server is checked, and it accepts the loopback names on any port. Set, these
-# names are allowed as well and the check always applies. ["*"] turns it off.
+# server is checked, and it accepts the loopback names on any port.
+# Set, these names are allowed as well and the check always applies. ["*"] turns
+# it off. A server on a non-loopback address (--addr 0.0.0.0:8080) needs this or
+# api_keys to start. An IPv6 address goes in brackets: ["[fd00::10]"].
 # allowed_hosts = ["llm.example.com"]
 
 # Seconds a streamed reply may stay silent before an SSE comment line is sent,

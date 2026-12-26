@@ -859,6 +859,20 @@ async fn serving_with_a_partitioned_cache_and_no_key_fails_before_binding() {
     assert!(e.contains("serve.api_keys"), "{e}");
 }
 
+/// The exposure check is on the path every server start takes, before the port is bound.
+#[tokio::test]
+async fn serving_off_loopback_with_no_key_and_no_list_fails_before_binding() {
+    let state = AppState::headless("m", Arc::new(Config::default()));
+    let served = tokio::time::timeout(
+        Duration::from_secs(5),
+        serve_state(state, "0.0.0.0:0".parse().unwrap()),
+    )
+    .await
+    .expect("the server started");
+    let e = served.unwrap_err().to_string();
+    assert!(e.contains("serve.allowed_hosts"), "{e}");
+}
+
 /// `serve_listener` serves on an already-bound listener without rebinding, populates the bound
 /// address for the `Host` check, and enforces the same startup config checks as [`serve`].
 #[tokio::test]

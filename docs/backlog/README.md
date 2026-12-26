@@ -41,6 +41,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## Work queue
 
+- [Parked branch: `wrap/plan52-s1-mistral4` (`mistral4` support)](parked-plan52-s1-mistral4.md)
 - [Priority order and per-machine queues](work-queue.md)
 - [Bonsai-2 Q2_0's `gpu-ub32` decode is past its old row on the MX550 and the RX 7900 XTX under RADV](mx550-bonsai2-decode-bound.md)
 - [Optimize the Vulkan and Metal kernels for every Bonsai format](bonsai-gpu-speed.md)

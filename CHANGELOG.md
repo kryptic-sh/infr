@@ -23,6 +23,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **A request whose client leaves is `result="cancelled"`** in
+  `infr_requests_total`, logs one `request cancelled` line and is counted as
+  `cancelled` in the periodic stats line. A hung-up stream was `ok` or `error`,
+  an `ok` one with its tokens, and a hung-up non-streaming request or a queued
+  one was not counted at all. A cancelled request adds nothing to the token
+  counters or the latency histograms.
 - **A `tokenizer.json` beside a GGUF is refused** when its decoder cannot be
   streamed as it reads. A `ByteLevel` decoder may only be followed by `Fuse`;
   `ByteFallback` may only follow a `Replace` of `▁` by a space, and may only be

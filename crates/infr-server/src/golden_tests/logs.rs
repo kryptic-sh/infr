@@ -223,3 +223,123 @@ async fn a_zero_token_prompt_logs_its_arrival_and_a_refusal() {
     ]);
     holds(refused, &want, &["req"]);
 }
+
+/// The lines of the request whose arrival or cancellation names `model`.
+fn lines_naming(model: &str) -> Vec<String> {
+    let needle = format!("model={model:?} ");
+    let mut lines = logged();
+    let named = lines.iter().find(|l| l.contains(&needle)).expect("no line");
+    let req = format!(" req={} ", field(named, "req"));
+    lines.retain(|l| l.contains(&req));
+    lines
+}
+
+/// The fields of the cancellation line of a request of `path` for `model`.
+fn cancellation(path: &str, model: &str) -> Vec<String> {
+    let mut want = strings(&["message=request cancelled: the client left"]);
+    want.extend([format!("route={path:?}"), format!("model={model:?}")]);
+    want
+}
+
+/// What a cancelled generation ends in, and what the log holds of it: nothing of the engine's
+/// answer to the cancellation itself.
+type Cancelled = (fn() -> anyhow::Error, Option<&'static str>);
+
+const CANCELLED: [Cancelled; 2] = [
+    (|| anyhow::anyhow!("device lost"), Some("device lost")),
+    // What a backend returns when its prefill is cancelled.
+    (|| infr_core::RequestCancelled.into(), None),
+];
+
+/// A cancellation takes the place of a completion or a failure, and a failure found once the
+/// client had left is still recorded.
+#[tokio::test]
+async fn a_request_whose_client_left_logs_its_cancellation_and_only_a_real_failure() {
+    capture_log();
+    let routes = [(CHAT, false), (CHAT, true), (TEXT, false), (TEXT, true)];
+    let cases = routes
+        .into_iter()
+        .flat_map(|(path, stream)| [0, 1].map(|end| (path, stream, end)));
+    for (path, stream, end) in cases {
+        let (error, held) = CANCELLED[end];
+        let model = format!("log-left-{}-{stream}-{end}", path.len());
+        let (paused, generating) = std::sync::mpsc::channel();
+        let script = Script {
+            steps: &[],
+            end: Err(error),
+            until_cancelled: true,
+            paused: Some(paused),
+            ..Script::default()
+        };
+        let config = Arc::new(Config::default());
+        let state = AppState::new(Arc::new(script), model.as_str(), 1, config);
+        let named = format!("{model:?}");
+        let body = body_for(path, stream_field(stream)).replacen(r#""m""#, &named, 1);
+        let client = tokio::spawn(build_router(state.clone()).oneshot(post(path, body)));
+        until("never generated", || generating.try_recv().is_ok()).await;
+        if stream {
+            drop(client.await.unwrap().unwrap());
+        } else {
+            client.abort();
+            assert!(client.await.unwrap_err().is_cancelled());
+        }
+        let slots = &state.models[0].slots;
+        until("never cancelled", || slots.available_permits() == 1).await;
+
+        let case = format!("{path}, stream {stream}, {held:?}");
+        let mut lines = lines_naming(&model);
+        lines.remove(0);
+        let mut want = cancellation(path, &model);
+        match held {
+            // The line of a stream carries the error.
+            Some(error) if stream => want.push(format!("error={error:?}")),
+            // A whole reply's cancellation is logged apart, before or after.
+            Some(error) => {
+                let at = lines
+                    .iter()
+                    .position(|l| l.contains("after its client left"))
+                    .unwrap_or_else(|| panic!("{case}: {lines:?}"));
+                let failed = lines.remove(at);
+                let want = [
+                    "message=request failed after its client left".to_owned(),
+                    format!("error={error}"),
+                ];
+                holds(&failed, &want, &["req"]);
+            }
+            None => {}
+        }
+        let [left] = &lines[..] else {
+            panic!("{case}: one more line: {lines:?}");
+        };
+        holds(left, &want, &["req"]);
+    }
+}
+
+/// A client that leaves before the arrival line leaves the one line, which says what it left.
+#[tokio::test]
+async fn a_cancellation_before_the_arrival_line_names_its_route_and_model() {
+    capture_log();
+    for path in [CHAT, TEXT] {
+        let model = format!("log-early-{}", path.len());
+        let script = Arc::new(Script::default());
+        let config = Arc::new(Config::default());
+        let state = AppState::new(script, model.as_str(), 1, config);
+        let prepares = state.models[0].prepares.clone();
+        let held = prepares.clone().acquire_owned().await.unwrap();
+        // As in the outcome table: a waiting request holds two handles on its queue.
+        let handles = Arc::strong_count(&prepares) + 2;
+        let named = format!("{model:?}");
+        let body = body_for(path, "").replacen(r#""m""#, &named, 1);
+        let client = tokio::spawn(build_router(state).oneshot(post(path, body)));
+        until("never queued", || Arc::strong_count(&prepares) == handles).await;
+        client.abort();
+        assert!(client.await.unwrap_err().is_cancelled());
+        drop(held);
+
+        let lines = lines_naming(&model);
+        let [left] = &lines[..] else {
+            panic!("{path}: one line: {lines:?}");
+        };
+        holds(left, &cancellation(path, &model), &["req"]);
+    }
+}

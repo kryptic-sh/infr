@@ -100,7 +100,9 @@ order; 6 and 7 can overlap 4 and 5; Responses needs 5 to 7 only.
    first-token signal.
 7. **Engine:** thinking and effort per request, one call at most; the chat
    fields that use them.
-8. **Messages, not streamed,** `count_tokens`, and sign-in by `x-api-key`.
+8. **Messages, not streamed,** `count_tokens`, and sign-in by `x-api-key`. A
+   route that admits a request and only counts its tokens must claim its
+   `RequestCount`, or it counts as cancelled.
 9. **Messages streamed,** with early headers and pings.
 10. **Claude Code:** folding, attribution, tool references, recorded requests,
     prefix-reuse tests, the guide.

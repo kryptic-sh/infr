@@ -4,11 +4,13 @@
 use super::*;
 
 mod admission;
+mod count;
 mod deadline;
 mod stream;
 mod unary;
 
 pub use admission::prepare_bounded;
+pub use count::RequestCount;
 pub use deadline::RequestDeadline;
 #[cfg(test)]
 use deadline::{DEADLINE_FINISHED, DEADLINE_HIT, DEADLINE_RUNNING, arm_deadline};
@@ -38,16 +40,19 @@ pub struct ReqCtx {
     pub(super) stream: bool,
     /// `stream_options.include_usage`: end the stream with a `usage` chunk.
     pub(super) include_usage: bool,
-    pub(super) stats: Arc<ServeStats>,
+    /// The request's one count, and through it the server's counters.
+    pub(super) count: Arc<RequestCount>,
 }
 
 impl ReqCtx {
     /// Count a generation that ended with a reply, and log its completion line: the one place
-    /// either happens.
+    /// either happens. A stream goes through [`stream::StreamJob::settle`], which first asks whether
+    /// its client is still there.
     pub(super) fn settle(&self, tally: &ReqTally, outcome: ChatOutcome, finish: Finish) {
         let rec = tally.finish(outcome, finish);
-        self.stats.fold_completion(&rec);
-        log_request_done(self.id, &self.model_id, self.stream, &rec);
+        if self.count.completed(&rec) {
+            log_request_done(self.id, &self.model_id, self.stream, &rec);
+        }
     }
 }
 

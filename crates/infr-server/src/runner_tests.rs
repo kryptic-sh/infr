@@ -2,7 +2,7 @@ use super::*;
 use crate::chat::{non_streaming, streaming};
 use crate::tests::{
     EchoGen, FormatProbe, TEST_VOCAB, body_json, capture_log, cpu_status, deadline_entry, logged,
-    post_chat, router_for, sse_frames, test_ctx, user_msg,
+    post_chat, router_for, sse_frames, test_count, test_ctx, user_msg,
 };
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
@@ -213,7 +213,7 @@ async fn queued_request_times_out_while_waiting_for_a_slot() {
     for stream in [false, true] {
         let stats: Arc<ServeStats> = Arc::default();
         let ctx = ReqCtx {
-            stats: stats.clone(),
+            count: test_count(0, stats.clone()),
             ..test_ctx(Some(Duration::from_millis(50)), stream)
         };
         let fut = async {
@@ -266,7 +266,7 @@ async fn queued_request_times_out_while_waiting_to_prepare() {
     let _held = entry.prepares.clone().acquire_owned().await.unwrap();
     let stats: Arc<ServeStats> = Arc::default();
     let ctx = ReqCtx {
-        stats: stats.clone(),
+        count: test_count(0, stats.clone()),
         ..test_ctx(Some(Duration::from_millis(50)), false)
     };
     let res = tokio::time::timeout(
@@ -1256,8 +1256,7 @@ async fn stream_job_finish_claims_completion_before_late_watchdog() {
         deadline_state: deadline_state.clone(),
         done: DoneGuard {
             tx,
-            req_id: 1,
-            stats: Arc::default(),
+            count: test_count(1, Arc::default()),
             settled: false,
         },
         engine: None,

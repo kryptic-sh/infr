@@ -611,26 +611,36 @@ fn an_unfinished_forced_tool_call_finishes_as_length() {
     assert_eq!(deltas, 0);
 }
 
+/// The error of a forced tool call whose generation ends in what `failure` makes.
+fn failed_forced_call(failure: fn() -> anyhow::Error) -> anyhow::Error {
+    let mut be = ScriptBackend::new(true, &[]);
+    be.failure = Some(failure);
+    run_chat(
+        &be,
+        &user_hi(),
+        Some(&weather_tools()),
+        Some(&infr_chat::ToolChoice::Required),
+        &infr_server::GenParams::default(),
+        &Default::default(),
+        &mut |_| {},
+    )
+    .expect_err("the generation failed")
+}
+
+/// The server tells a cancellation from a failure by its type.
+#[test]
+fn a_cancelled_forced_tool_call_keeps_the_type_of_its_cancellation() {
+    let err = failed_forced_call(|| infr_core::RequestCancelled.into());
+    assert!(err.is::<infr_core::RequestCancelled>(), "{err:#}");
+}
+
 /// A failed forced call answers with the outermost message only; its causes stay on the error, for
 /// the server to log, each of them once.
 #[test]
 fn a_failed_forced_tool_call_keeps_the_cause_out_of_the_answer() {
-    let failed = |failure: fn() -> anyhow::Error| {
-        let mut be = ScriptBackend::new(true, &[]);
-        be.failure = Some(failure);
-        run_chat(
-            &be,
-            &user_hi(),
-            Some(&weather_tools()),
-            Some(&infr_chat::ToolChoice::Required),
-            &infr_server::GenParams::default(),
-            &Default::default(),
-            &mut |_| {},
-        )
-        .expect_err("the generation failed")
-    };
-
-    let err = failed(|| anyhow::anyhow!("the device was lost").context("submitting the step"));
+    let err = failed_forced_call(|| {
+        anyhow::anyhow!("the device was lost").context("submitting the step")
+    });
     assert_eq!(
         err.to_string(),
         "forced tool call failed: submitting the step"
@@ -640,7 +650,7 @@ fn a_failed_forced_tool_call_keeps_the_cause_out_of_the_answer() {
         "forced tool call failed: submitting the step: the device was lost"
     );
 
-    let err = failed(|| anyhow::anyhow!("the device was lost"));
+    let err = failed_forced_call(|| anyhow::anyhow!("the device was lost"));
     assert_eq!(
         format!("{err:#}"),
         "forced tool call failed: the device was lost"

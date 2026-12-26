@@ -331,7 +331,7 @@ async fn non_streaming(
     params: GenParams,
     ctx: ReqCtx,
 ) -> Response {
-    let stats_blk = ctx.stats.clone();
+    let stats_blk = ctx.count.stats.clone();
     let want_logprobs = params.logprobs;
     let ran = run_unary(&entry, &ctx, INPUT, move |engine, cancel| {
         let mut text = if echo { prompt.clone() } else { String::new() };
@@ -398,7 +398,7 @@ async fn streaming(
             model_id,
             created,
             include_usage,
-            stats,
+            count,
             ..
         } = &own;
         let (created, include_usage) = (*created, *include_usage);
@@ -416,7 +416,7 @@ async fn streaming(
             &params,
             &job.cancel,
             &mut |piece| {
-                tally.on_text_delta(stats);
+                tally.on_text_delta(&count.stats);
                 let mut pending = pending_logprobs.borrow_mut();
                 let logprobs = if pending.is_empty() {
                     None
@@ -430,6 +430,7 @@ async fn streaming(
         match res {
             Ok(outcome) => {
                 let finish = job.finish(outcome.finish);
+                job.settle(&own, &tally, outcome, finish);
                 let pending_logprobs = pending_logprobs.into_inner();
                 let last_logprobs = if pending_logprobs.is_empty() {
                     None
@@ -447,7 +448,6 @@ async fn streaming(
                 if include_usage {
                     job.send(text_usage_event(cid, model_id, created, &outcome));
                 }
-                own.settle(&tally, outcome, finish);
                 job.done.settled();
             }
             Err(e) => job.fail(&e, INPUT),

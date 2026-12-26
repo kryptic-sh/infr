@@ -38,6 +38,19 @@ pub async fn run_unary<T: Send + 'static>(
             anyhow::bail!("no engine loaded");
         };
         let out = job(&*engine, &cancel_blk);
+        // The abort latched by no deadline is a hang-up's: nobody is left to read this result,
+        // so a failure is recorded here.
+        if let Err(e) = &out
+            && !e.is::<RequestCancelled>()
+            && cancel_blk.load(Ordering::Relaxed)
+            && deadline_state_blk.load(Ordering::Acquire) != DEADLINE_HIT
+        {
+            tracing::info!(
+                req = req_id,
+                error = %format_args!("{e:#}"),
+                "request failed after its client left"
+            );
+        }
         // Claim completion before returning so a deadline that fires while the join handle wakes
         // up cannot relabel a finished reply as `Finish::Length`.
         let _ = deadline_state_blk.compare_exchange(
@@ -92,7 +105,7 @@ pub async fn run_unary<T: Send + 'static>(
     match joined.map_err(anyhow::Error::from).and_then(|r| r) {
         Ok(out) => Ok((out, deadline_hit)),
         Err(e) => {
-            ctx.stats.fold_failure();
+            ctx.count.failed();
             tracing::warn!(req = req_id, error = %format_args!("{e:#}"), "request failed");
             Err(Failure::from_error(&e, input))
         }

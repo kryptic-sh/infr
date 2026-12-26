@@ -59,7 +59,10 @@ enum Way {
     CutByDeadline,
     LeavesQueued(Queue),
     LeavesPreparing,
-    LeavesGenerating,
+    /// The client leaves while the script generates, before or after its first piece.
+    LeavesGenerating(fn() -> Script),
+    /// The client reads the finishing frame of a stream, or a whole reply, and leaves.
+    LeavesAfterReply,
 }
 
 struct Ending {
@@ -208,44 +211,54 @@ fn endings() -> Vec<Ending> {
             Way::TimesOut(Queue::Slot),
             [Counted::FAILED; 2],
         ),
-        // Today a request whose client is gone before it generates is counted nowhere, and so
-        // is a whole reply whose client leaves during generation. This is what the server does,
-        // not a rule: how a hang-up should count is open.
         counted(
             "client gone waiting to prepare",
             Way::LeavesQueued(Queue::Prepare),
-            [Counted::NONE; 2],
+            [Counted::CANCELLED; 2],
         ),
         counted(
             "client gone waiting for a slot",
             Way::LeavesQueued(Queue::Slot),
-            [Counted::NONE; 2],
+            [Counted::CANCELLED; 2],
         ),
         counted(
             "client gone while preparing",
             Way::LeavesPreparing,
-            [Counted::NONE; 2],
+            [Counted::CANCELLED; 2],
         ),
-        // A generation goes on to count itself only where it is streamed.
         counted(
             "client gone while generating",
-            Way::LeavesGenerating,
-            [Counted::NONE, Counted::OK],
+            Way::LeavesGenerating(Script::default),
+            [Counted::CANCELLED; 2],
+        ),
+        // A backend cancelled before its first piece may fail or end.
+        counted(
+            "client gone during prefill",
+            Way::LeavesGenerating(|| Script {
+                steps: &[],
+                end: Err(|| anyhow::anyhow!("aborted")),
+                ..Script::default()
+            }),
+            [Counted::CANCELLED; 2],
+        ),
+        Ending {
+            only: Some(CHAT),
+            ..counted(
+                "client gone during a forced tool call",
+                Way::LeavesGenerating(|| Script {
+                    steps: &[],
+                    end: Ok(Finish::Length),
+                    ..Script::default()
+                }),
+                [Counted::CANCELLED; 2],
+            )
+        },
+        counted(
+            "client gone after the reply",
+            Way::LeavesAfterReply,
+            [Counted::OK; 2],
         ),
     ]
-}
-
-/// The longest the server may take to give up what a client left, well under the time a
-/// [`Script`] waits to be cancelled.
-const LEFT_MAX: Duration = Duration::from_secs(5);
-
-async fn until(what: &str, done: impl Fn() -> bool) {
-    let waited = async {
-        while !done() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    tokio::time::timeout(LEFT_MAX, waited).await.expect(what);
 }
 
 /// End one request of `route` the `way` given, and return what the server then holds.
@@ -267,10 +280,10 @@ async fn end(route: &Route, way: Way, stream: bool) -> (AppState, Router) {
             hold_preparing: Some((preparing, Mutex::new(held_preparing))),
             ..Script::default()
         },
-        Way::LeavesGenerating => Script {
+        Way::LeavesGenerating(script) => Script {
             until_cancelled: true,
             paused: Some(paused),
-            ..Script::default()
+            ..script()
         },
         _ => Script::default(),
     };
@@ -329,7 +342,7 @@ async fn end(route: &Route, way: Way, stream: bool) -> (AppState, Router) {
             let permits = &state.models[0].prepares;
             until("never finished", || permits.available_permits() == 1).await;
         }
-        Way::LeavesGenerating => {
+        Way::LeavesGenerating(_) => {
             let client = tokio::spawn(router.clone().oneshot(request));
             until("never generated", || generating.try_recv().is_ok()).await;
             if stream {
@@ -341,6 +354,22 @@ async fn end(route: &Route, way: Way, stream: bool) -> (AppState, Router) {
             // The slot is freed after whatever the generation counts.
             let slots = &state.models[0].slots;
             until("never cancelled", || slots.available_permits() == 1).await;
+        }
+        Way::LeavesAfterReply if stream => {
+            let response = router.clone().oneshot(request).await.unwrap();
+            let mut body = response.into_body();
+            let mut text = String::new();
+            while !text.contains(r#""finish_reason":"stop""#) {
+                let frame = tokio::time::timeout(LEFT_MAX, body.frame()).await;
+                let data = frame.expect("no finish").unwrap().unwrap();
+                text.push_str(std::str::from_utf8(data.data_ref().unwrap()).unwrap());
+            }
+            drop(body);
+            let slots = &state.models[0].slots;
+            until("never finished", || slots.available_permits() == 1).await;
+        }
+        Way::LeavesAfterReply => {
+            assert_eq!(Reply::read(router.clone(), request).await.status(), 200);
         }
     }
     (state, router)
@@ -367,8 +396,12 @@ async fn every_ending_is_counted_on_every_route_streamed_or_not() {
         // The periodic line counts what `/metrics` does.
         let window = state.stats.drain(Duration::from_secs(1));
         assert_eq!(
-            (window.completed, window.failed),
-            ((want.ok + want.error) as u64, want.error as u64),
+            (window.completed, window.failed, window.cancelled),
+            (
+                (want.ok + want.error + want.cancelled) as u64,
+                want.error as u64,
+                want.cancelled as u64
+            ),
             "{case}"
         );
     });

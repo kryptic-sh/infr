@@ -172,10 +172,7 @@ fn qwen35_aborted_prefill_matches_a_fresh_slot() {
     run(&first, &mut slot, None).expect("first turn");
     let req = crate::sampling::RequestCtx::new(Default::default()).abort_at_poll(1);
     let err = run(&cut, &mut slot, Some(&req)).expect_err("the prefill was not cancelled");
-    assert!(
-        err.to_string().contains("cancelled during prompt prefill"),
-        "{err}"
-    );
+    assert!(err.is::<infr_core::RequestCancelled>(), "{err}");
     let after = run(&then, &mut slot, None).expect("turn after the cancel");
     assert_eq!(fresh.len(), Q35_VOCAB);
     assert_eq!(
@@ -398,10 +395,7 @@ fn ring_after_an_aborted_prefill_matches_a_fresh_slot() {
     run(&a, &mut slot, None).expect("first turn");
     let req = crate::sampling::RequestCtx::new(Default::default()).abort_at_poll(9);
     let err = run(&b, &mut slot, Some(&req)).expect_err("the prefill was not cancelled");
-    assert!(
-        err.to_string().contains("cancelled during prompt prefill"),
-        "{err}"
-    );
+    assert!(err.is::<infr_core::RequestCancelled>(), "{err}");
     assert_eq!(slot.as_ref().expect("slot").written_end, 92);
     let after = run(&c, &mut slot, None).expect("turn after the cancel");
     assert_eq!(fresh.len(), Q35_VOCAB);

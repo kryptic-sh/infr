@@ -1,6 +1,6 @@
 use super::*;
 use crate::chat::non_streaming;
-use crate::tests::{EchoGen, FailGen, deadline_entry, test_ctx, user_msg};
+use crate::tests::{EchoGen, FailGen, deadline_entry, test_count, test_ctx, user_msg};
 
 // --- request / throughput logging ---------------------------------------
 
@@ -280,7 +280,7 @@ fn request_ids_are_monotonic_and_distinct() {
 async fn a_served_request_folds_its_counts_into_the_window() {
     let stats: Arc<ServeStats> = Arc::default();
     let ctx = ReqCtx {
-        stats: stats.clone(),
+        count: test_count(0, stats.clone()),
         ..test_ctx(None, false)
     };
     let resp = non_streaming(
@@ -313,7 +313,7 @@ async fn a_served_request_folds_its_counts_into_the_window() {
 async fn a_failed_request_is_counted_as_a_failure() {
     let stats: Arc<ServeStats> = Arc::default();
     let ctx = ReqCtx {
-        stats: stats.clone(),
+        count: test_count(0, stats.clone()),
         ..test_ctx(None, false)
     };
     let resp = non_streaming(

@@ -45,10 +45,12 @@ pub struct ServeStats {
     /// a delta is a text piece and is only approximately a token (a think-tag boundary can split
     /// or merge one). The correction is signed, hence `i64`.
     interval_gen_tokens: AtomicI64,
-    /// Requests that COMPLETED in this interval (success or failure).
+    /// Requests that ENDED in this interval (success, failure or cancellation).
     interval_completed: AtomicU64,
     /// Requests that FAILED in this interval — a subset of `interval_completed`.
     interval_failed: AtomicU64,
+    /// Requests whose client left in this interval — a subset of `interval_completed`.
+    interval_cancelled: AtomicU64,
     /// Gauge: requests generating right now (holding a slot permit).
     pub(super) active: AtomicU64,
     /// Gauge: requests admitted by the handler but still waiting for a slot permit.
@@ -113,6 +115,14 @@ impl ServeStats {
         self.lifetime.fold_failure();
     }
 
+    /// Fold one request whose client left before its reply was finished. As for a failure, its
+    /// tokens are those its deltas already added.
+    pub(super) fn fold_cancelled(&self) {
+        self.interval_completed.fetch_add(1, Ordering::Relaxed);
+        self.interval_cancelled.fetch_add(1, Ordering::Relaxed);
+        self.lifetime.fold_cancelled();
+    }
+
     /// Take the interval counters (resetting them to zero) and sample the gauges. `elapsed` is the
     /// REAL time since the last drain, not the nominal period — a tick that ran late must not
     /// inflate the rate it reports.
@@ -126,6 +136,7 @@ impl ServeStats {
             gen_tokens: self.interval_gen_tokens.swap(0, Ordering::Relaxed).max(0) as u64,
             completed: self.interval_completed.swap(0, Ordering::Relaxed),
             failed: self.interval_failed.swap(0, Ordering::Relaxed),
+            cancelled: self.interval_cancelled.swap(0, Ordering::Relaxed),
             active: self.active.load(Ordering::Relaxed),
             queued: self.queued.load(Ordering::Relaxed),
             busy_slots: 0,
@@ -142,6 +153,7 @@ pub struct StatsWindow {
     gen_tokens: u64,
     pub(super) completed: u64,
     pub(super) failed: u64,
+    pub(super) cancelled: u64,
     active: u64,
     queued: u64,
     /// Slot permits held across every hosted model — KV slot occupancy.
@@ -451,6 +463,7 @@ pub async fn stats_reporter(state: AppState, period: Duration) {
                 prompt_tokens = window.prompt_tokens,
                 completed = window.completed,
                 failed = window.failed,
+                cancelled = window.cancelled,
                 active = window.active,
                 queued = window.queued,
                 kv_slots = format_args!("{}/{}", window.busy_slots, window.total_slots),

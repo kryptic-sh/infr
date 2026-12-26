@@ -26,7 +26,7 @@ pub async fn prepare_bounded<T: Send + 'static>(
         }
     };
     let Ok(permit) = acquired else {
-        ctx.stats.fold_failure();
+        ctx.count.failed();
         return Err(FailureKind::ShuttingDown.into());
     };
     tokio::task::spawn_blocking(move || {
@@ -35,7 +35,7 @@ pub async fn prepare_bounded<T: Send + 'static>(
     })
     .await
     .map_err(|e| {
-        ctx.stats.fold_failure();
+        ctx.count.failed();
         tracing::warn!(req = ctx.id, error = %e, "request preparation failed");
         Failure::internal(e.to_string())
     })
@@ -53,7 +53,7 @@ pub(super) struct Slot {
 
 /// Record and answer a request whose wall-clock deadline expired while queued before generation.
 fn queue_timeout(ctx: &ReqCtx, dl: RequestDeadline, stage: &'static str) -> Failure {
-    ctx.stats.fold_failure();
+    ctx.count.failed();
     tracing::warn!(
         req = ctx.id,
         timeout_s = dl.total.as_secs(),
@@ -67,7 +67,7 @@ fn queue_timeout(ctx: &ReqCtx, dl: RequestDeadline, stage: &'static str) -> Fail
 /// as one of that model's generations finishes. A different model's slots are independent. The
 /// guard is what the periodic line's `queued` counts; it drops however the wait ends.
 pub(super) async fn acquire_slot(entry: &ModelEntry, ctx: &ReqCtx) -> Result<Slot, Failure> {
-    let stats = &ctx.stats;
+    let stats = &ctx.count.stats;
     let queued = QueuedGuard::new(stats.clone());
     let acquired = match ctx.deadline {
         None => entry.slots.clone().acquire_owned().await,
@@ -82,7 +82,7 @@ pub(super) async fn acquire_slot(entry: &ModelEntry, ctx: &ReqCtx) -> Result<Slo
         }
     };
     let Ok(permit) = acquired else {
-        stats.fold_failure();
+        ctx.count.failed();
         tracing::warn!(req = ctx.id, "rejected — server shutting down");
         return Err(FailureKind::ShuttingDown.into());
     };

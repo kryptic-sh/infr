@@ -246,9 +246,20 @@ A request a generation route refuses (a bad or unsupported field, a body that
 does not parse, an over-long prompt) counts as a failed request and leaves one
 `request refused before generation` warning. For a field at fault the line names
 it and never quotes the request. A request the key or `Host` check turns away is
-not counted. The time to first token ends at the first piece of reply of any
-kind, a tool call included; since calls are usually handed over as generation
-ends, it is close to the whole duration for a reply of calls only.
+not counted.
+
+A generation request counts once in `infr_requests_total`, as `result="ok"`,
+`"error"` or `"cancelled"`. It is cancelled when its client leaves before the
+reply is finished, streamed or not, whether it was still waiting, prefilling or
+generating. It leaves one `request cancelled` line, which carries the error
+where the generation failed after its client left (a non-streaming request logs
+that in a line of its own). It adds nothing to the token counters or the latency
+histograms, though the pieces already generated stay in the periodic stats
+line's `gen_tokens`; that line counts it in `completed` and in `cancelled`.
+
+The time to first token ends at the first piece of reply of any kind, a tool
+call included; since calls are usually handed over as generation ends, it is
+close to the whole duration for a reply of calls only.
 
 `GET /metrics` serves Prometheus counters, histograms and gauges
 (`infr_requests_total`, `infr_prompt_tokens_total`,

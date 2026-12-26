@@ -11,7 +11,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [The chat route adds a BOS only where the template writes one](chat-bos-policy.md)
 - [Text parts of a message are joined with nothing between them](chat-text-parts-separator.md)
 - [Make `CI verdict` a required status check on `main`?](ci-verdict-required-check.md)
-- [Client hang-ups have no outcome of their own in logs or metrics](client-hangup-accounting.md)
 - [gemma-3-1b's CPU distance is int8 rounding noise](gemma3-cpu-int8-noise.md)
 - [How strict the GGUF reader should be](gguf-strictness.md)
 - [Does the heapr migration count as done?](heapr-completion.md)

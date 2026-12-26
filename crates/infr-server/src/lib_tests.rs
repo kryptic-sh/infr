@@ -597,12 +597,18 @@ pub fn deadline_entry(generator: Arc<dyn ChatGenerator>) -> ModelEntry {
     AppState::new(generator, "m", 1, Arc::new(Config::default())).route("m")
 }
 
+/// The count of a request a test builds itself.
+pub fn test_count(id: u64, stats: Arc<ServeStats>) -> Arc<RequestCount> {
+    RequestCount::new(id, "/v1/chat/completions", "m".into(), stats)
+}
+
 /// The per-request context the two generation paths take, with a fresh (undrained) stats sink —
 /// the handler builds this from the request; a test that calls `streaming`/`non_streaming`
 /// directly has to build its own.
 pub fn test_ctx(deadline: Option<Duration>, stream: bool) -> ReqCtx {
+    let id = next_req_id();
     ReqCtx {
-        id: next_req_id(),
+        id,
         cid: "cid".into(),
         model_id: "m".into(),
         created: 0,
@@ -610,7 +616,7 @@ pub fn test_ctx(deadline: Option<Duration>, stream: bool) -> ReqCtx {
         keep_alive: None,
         stream,
         include_usage: false,
-        stats: Arc::default(),
+        count: test_count(id, Arc::default()),
     }
 }
 

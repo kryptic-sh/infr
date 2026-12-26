@@ -690,10 +690,7 @@ fn batched_prefill_cancelled_between_chunks_is_not_reused() {
     let Err(err) = chunked.generate(&prompt, 1, &mut s, Some(&req)) else {
         panic!("the prefill was not cancelled")
     };
-    assert!(
-        err.to_string().contains("cancelled during prompt prefill"),
-        "{err}"
-    );
+    assert!(err.is::<infr_core::RequestCancelled>(), "{err}");
     let kv = s.as_ref().expect("a session");
     assert!(
         kv.cached.is_empty(),
@@ -832,10 +829,7 @@ fn layer_major_prefill_cancelled_between_layers_is_not_reused() {
     let Err(err) = lm.generate(&prompt, 1, &mut s, Some(&req)) else {
         panic!("the prefill was not cancelled")
     };
-    assert!(
-        err.to_string().contains("cancelled during prompt prefill"),
-        "{err}"
-    );
+    assert!(err.is::<infr_core::RequestCancelled>(), "{err}");
     let ratios: Vec<usize> = (0..lm.cfg.n_layer)
         .map(|l| lm.cfg.layer_compress_ratio(l))
         .collect();

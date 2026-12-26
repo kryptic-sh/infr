@@ -82,8 +82,9 @@ pub async fn admit<P: Prompt>(
     // client that omitted/mis-named the model sees which one answered.
     let entry = state.route(asked.model);
     check_against_model(&params, &entry).map_err(|e| refused(e.into()))?;
+    let id = next_req_id();
     let ctx = ReqCtx {
-        id: next_req_id(),
+        id,
         cid: (endpoint.new_id)(),
         model_id: entry.id.to_string(),
         created: unix_ts(),
@@ -94,7 +95,7 @@ pub async fn admit<P: Prompt>(
         keep_alive: sse_keep_alive(&state.cfg),
         stream: asked.stream,
         include_usage: asked.stream_options.is_some_and(|o| o.include_usage),
-        stats: state.stats.clone(),
+        count: RequestCount::new(id, endpoint.route, entry.id.clone(), state.stats.clone()),
     };
 
     // Prepare the request before queueing for a slot and before a stream's `200`: the arrival
@@ -153,7 +154,7 @@ pub async fn admit<P: Prompt>(
             ready,
         }),
         Err(e) => {
-            ctx.stats.fold_failure();
+            ctx.count.failed();
             log_unprepared(ctx.id, endpoint.input, &e);
             Err(Failure::from_error(&e, endpoint.input))
         }

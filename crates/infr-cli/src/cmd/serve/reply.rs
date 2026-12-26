@@ -503,7 +503,14 @@ pub(super) fn run_prepared(
                     &mut |p: &str| body.push_str(p),
                 )
                 .map_err(|e| {
-                    refusal(&e, Some("tool_choice")).unwrap_or_else(|| ForcedCallFailed(e).into())
+                    refusal(&e, Some("tool_choice")).unwrap_or_else(|| {
+                        // Unwrapped: the server tells a client that left by the type.
+                        if e.is::<infr_core::RequestCancelled>() {
+                            e
+                        } else {
+                            ForcedCallFailed(e).into()
+                        }
+                    })
                 })?;
             if gstats.grammar_stuck {
                 // The call grammar is ours, built from the tools' schemas: one that allows

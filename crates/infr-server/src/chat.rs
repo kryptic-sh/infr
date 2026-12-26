@@ -136,7 +136,7 @@ pub async fn non_streaming(
     ctx: ReqCtx,
 ) -> Response {
     let cid_blk = ctx.cid.clone();
-    let stats_blk = ctx.stats.clone();
+    let stats_blk = ctx.count.stats.clone();
     let want_logprobs = params.logprobs;
 
     let ran = run_unary(&entry, &ctx, CHAT_INPUT, move |engine, cancel| {
@@ -267,7 +267,7 @@ pub async fn streaming(
             model_id,
             created,
             include_usage,
-            stats,
+            count,
             ..
         } = &own;
         let (created, include_usage) = (*created, *include_usage);
@@ -316,14 +316,14 @@ pub async fn streaming(
                         return;
                     }
                     Delta::Reasoning(t) => {
-                        tally.on_text_delta(stats);
+                        tally.on_text_delta(&count.stats);
                         DeltaPayload {
                             reasoning_content: Some(t),
                             ..Default::default()
                         }
                     }
                     Delta::Content(t) => {
-                        tally.on_text_delta(stats);
+                        tally.on_text_delta(&count.stats);
                         DeltaPayload {
                             content: Some(t),
                             ..Default::default()
@@ -366,6 +366,7 @@ pub async fn streaming(
                 } else {
                     claimed
                 };
+                job.settle(&own, &tally, outcome, finish);
                 // Finish chunk: empty delta + finish_reason. Entries a generator emitted with no
                 // text after them ride here rather than being lost.
                 let last_logprobs = if pending_logprobs.is_empty() {
@@ -384,10 +385,8 @@ pub async fn streaming(
                 if include_usage {
                     job.send(sse_usage_chunk(cid, model_id, created, &outcome));
                 }
-                // Fold the request's tallies in ONCE, here, and log its completion line. The
-                // finish chunk above IS this stream's terminal frame, so the guard must not
+                // The finish chunk above IS this stream's terminal frame, so the guard must not
                 // also report a failure when it drops.
-                own.settle(&tally, outcome, finish);
                 job.done.settled();
             }
             Err(e) => job.fail(&e, CHAT_INPUT),

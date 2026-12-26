@@ -107,6 +107,10 @@ impl Script {
     }
 
     fn end(&self, cancel: &AtomicBool) -> anyhow::Result<ChatOutcome> {
+        if self.steps.is_empty() {
+            // Nothing is sent: a test waits for this as for a first step.
+            self.pause_after(0);
+        }
         let started = Instant::now();
         while self.until_cancelled
             && !cancel.load(Ordering::Relaxed)

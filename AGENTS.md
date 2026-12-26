@@ -1333,9 +1333,10 @@ infr's own, beside the organisation's "Pull requests" rules (owner, 2026-12-26
 and 2026-12-27):
 
 - The orchestrating session checks for new pull requests, new pushes and replies
-  every 30 minutes, and merges without asking when there are no blockers. A new
-  dependency, a large feature or one against a plan, and any security problem go
-  to the owner first.
+  every 30 minutes, reviews and comments. The owner gives the final yes for
+  every merge, for that pull request or as a standing permission (2026-12-27). A
+  failing CI job is a blocker. A new dependency, a large feature or one against
+  a plan, and any security problem go to the owner first.
 - The review gives a verdict on size and on fit: a clear miss is a blocker, a
   small one a nit.
 - We fix the nits ourselves unless the contributor offers to. Blockers and nits

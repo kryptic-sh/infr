@@ -1,4 +1,4 @@
-//! The lightning indexer.
+//! The lightning indexer, and the score mask made from its indices.
 
 use super::*;
 
@@ -149,5 +149,25 @@ fn lightning_indexer_parity() {
         ));
         println!("LightningIndexer metal {}: cpu={cpu:?}", c.name);
         assert_eq!(mtl, cpu, "LightningIndexer metal {}: diverges", c.name);
+
+        // `Op::TopkMask` over those indices, bit for bit too: it only writes 0.0 and -inf.
+        let mask = g.output(TensorDesc::new(vec![c.rows * c.kv_len], DType::F32));
+        g.push(Op::TopkMask {
+            idx: dst,
+            dst: mask,
+            rows: c.rows as u32,
+            kv_len: c.kv_len as u32,
+            top_k: c.top_k as u32,
+        });
+        let n = c.rows * c.kv_len;
+        let cpu = bits(run(&CpuBackend::new(), &g, &bound, mask, n));
+        let mtl = bits(run(
+            &MetalBackend::new().expect("metal backend"),
+            &g,
+            &bound,
+            mask,
+            n,
+        ));
+        assert_eq!(mtl, cpu, "TopkMask metal {}: diverges", c.name);
     }
 }

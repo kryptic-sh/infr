@@ -244,6 +244,12 @@ MoE decode tapes (the device expert path resolves all data dependence on-GPU),
 and so does the llama arch (`Op::Rope` reads the bound positions buffer,
 replay-safe by construction).
 
+A live position, replayed or taken by the static walk, is a value in a buffer
+that nothing on the GPU bounds, so the driver reads it before it submits
+anything and refuses one that is negative or, with the steps of a chain after
+it, past a KV cache or a score bias (`policy::check_decode_position`). A graph
+whose rope ops name different positions tensors is not taped.
+
 **The tape is a per-backend cache matched on a fingerprint of the op sequence
 and the bound buffers' allocation uids, and it is invalidated on `compile()`.**
 It was once matched on buffer addresses, which collide across independent

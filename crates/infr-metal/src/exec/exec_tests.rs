@@ -122,6 +122,13 @@ fn a_kv_write_past_the_cache_end_is_refused() {
     // A replay tape's position is dynamic: only the row count is checkable.
     assert!(check_kv_write(32, 1, 8, 99, true).is_ok());
     assert!(check_kv_write(32, 5, 8, 0, true).is_err());
+    // The writers' element index is 32 bits wide: rows of 2^16 elements run out at row 2^16.
+    let (rs, huge) = (1 << 16, 1 << 33);
+    assert!(check_kv_write(huge, 1, rs, rs - 1, false).is_ok());
+    assert!(check_kv_write(huge, 1, rs, rs, false).is_err());
+    // A replayed position may reach any row, so the whole cache has to be indexable.
+    assert!(check_kv_write(huge / 2, 1, rs, 0, true).is_ok());
+    assert!(check_kv_write(huge, 1, rs, 0, true).is_err());
 }
 
 #[test]
@@ -1107,4 +1114,146 @@ fn replay_gpu_decode_ops_observe_dynamic_inputs() {
         6,
         "declining a chain must not execute any graph side effects",
     );
+}
+
+/// [`replayable_decode_graph`] with K and V writes before its attention, over 8-row caches: a
+/// decode position outside them is refused by the recording run, the replay and the chain, and
+/// nothing is written.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn a_replay_past_the_kv_cache_is_refused() {
+    const HD: usize = 256;
+    const ROWS: usize = 8;
+    const TEST: &str = "a_replay_past_the_kv_cache_is_refused";
+    let be = MetalBackend::new().expect("Metal backend");
+    let kernel = dyn_attnvec_kern(DType::F16, HD);
+    if let Err(why) = be.kernel_fits(kernel, attnvec_threads(HD)) {
+        infr_testkit::not_exercised(TEST, &why);
+        return;
+    }
+    let (mut g, t) = replayable_decode_graph(HD);
+    let at = g
+        .ops
+        .iter()
+        .position(|op| matches!(op, Op::Attention { .. }))
+        .expect("an attention");
+    for cache in [t.v_cache, t.k_cache] {
+        g.ops.insert(
+            at,
+            Op::WriteKv {
+                src: t.q,
+                cache,
+                rows: 1,
+                row_stride: HD as u32,
+                pos: 0,
+                src_off: 0,
+                src_stride: 0,
+                bias: None,
+            },
+        );
+    }
+
+    let alloc = |bytes: &[u8]| -> Box<dyn Buffer> {
+        let buf = be.alloc(bytes.len(), BufferUsage::Activations).unwrap();
+        be.upload(buf.as_ref(), bytes).unwrap();
+        buf
+    };
+    let floats = |n: usize, v: f32| alloc(bytemuck::cast_slice(&vec![v; n]));
+    let halves = |n: usize| alloc(&vec![0u8; n * 2]);
+    let rope_x = floats(HD, 0.0);
+    let rope_weight = floats(HD, 1.0);
+    let norm_weight = floats(HD, 1.0);
+    let positions = alloc(bytemuck::cast_slice(&[0i32]));
+    let q = floats(HD, 1.0);
+    let k_cache = halves(ROWS * HD);
+    let v_cache = halves(ROWS * HD);
+    let ids = alloc(bytemuck::cast_slice(&[1i32]));
+    let table = halves(8 * HD);
+    let gathered = floats(HD, 0.0);
+    let logits = floats(128, 0.0);
+    let uniform = floats(64, 0.0);
+    let greedy = alloc(&[0u8; 4]);
+    let mut bindings = Bindings::new();
+    for (id, buf) in [
+        (t.rope_x, &rope_x),
+        (t.rope_weight, &rope_weight),
+        (t.norm_weight, &norm_weight),
+        (t.positions, &positions),
+        (t.q, &q),
+        (t.k_cache, &k_cache),
+        (t.v_cache, &v_cache),
+        (t.ids, &ids),
+        (t.table, &table),
+        (t.gathered, &gathered),
+        (t.logits, &logits),
+        (t.uniform, &uniform),
+        // The chain feeds each step the id the one before it sampled.
+        (t.sampled, &ids),
+        (t.greedy, &greedy),
+    ] {
+        bindings.bind(id, buf.as_ref());
+    }
+    let set = |p: i32| {
+        be.upload(positions.as_ref(), bytemuck::cast_slice(&[p]))
+            .unwrap();
+    };
+    let caches = || {
+        [&k_cache, &v_cache].map(|buf| {
+            let mut bytes = vec![0u8; ROWS * HD * 2];
+            be.download(buf.as_ref(), &mut bytes).unwrap();
+            bytes
+        })
+    };
+    let refused = |run: Result<()>, why: &str| {
+        let before = caches();
+        let e = run.expect_err("the decode ran").to_string();
+        assert!(e.contains(why), "{e}");
+        assert!(caches() == before, "a refused decode wrote the cache");
+    };
+    const PAST: &str = "-row KV cache";
+    const NEGATIVE: &str = "is negative";
+
+    assert_eq!(be.replay_blocker(&g, &bindings), None);
+    // A rope op reading a second positions tensor keeps the graph off the tape.
+    let (mut two, _) = replayable_decode_graph(HD);
+    let other = two.input(TensorDesc::new(vec![1], DType::I32));
+    let mut rope = two.ops[0].clone();
+    let Op::QkNormRope {
+        positions: from, ..
+    } = &mut rope
+    else {
+        panic!("the decode graph starts with its rope");
+    };
+    *from = other;
+    two.push(rope);
+    bindings.bind(other, positions.as_ref());
+    assert!(!replay_shape(&two, &bindings, be.metal()));
+    // The recording run.
+    let plan = be.compile(&g).unwrap();
+    for (p, why) in [(ROWS as i32, PAST), (-1, NEGATIVE)] {
+        set(p);
+        refused(be.execute(plan.as_ref(), &bindings), why);
+        refused(be.execute_chain(plan.as_ref(), &bindings, 1).map(drop), why);
+    }
+    assert!(be.replay.lock().unwrap().is_none(), "nothing was recorded");
+
+    set(0);
+    be.execute(plan.as_ref(), &bindings)
+        .expect("within the cache");
+    assert!(be.replay.lock().unwrap().is_some(), "a tape was recorded");
+    // The replay.
+    for (p, why) in [(ROWS as i32, PAST), (-1, NEGATIVE)] {
+        set(p);
+        refused(be.execute(plan.as_ref(), &bindings), why);
+        refused(be.execute_chain(plan.as_ref(), &bindings, 1).map(drop), why);
+    }
+    // A chain that starts inside the cache and would end past it.
+    set(ROWS as i32 - 2);
+    refused(
+        be.execute_chain(plan.as_ref(), &bindings, 3).map(drop),
+        PAST,
+    );
+    be.execute_chain(plan.as_ref(), &bindings, 2)
+        .expect("a chain to the last row")
+        .expect("the plan chains");
 }

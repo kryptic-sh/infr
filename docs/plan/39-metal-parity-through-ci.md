@@ -253,16 +253,14 @@ makes a command buffer fail.
 
 ### S7 — review leftovers
 
-- **Does:** the replayed `WriteKv` position is not bounds-checked
-  (`writekv_dyn_*`;
-  [`metal-kv-write-position`](../backlog/metal-kv-write-position.md)): add the
-  capacity check, testable once S1 makes tapes record on CI. Add `cargo doc` for
-  the Apple target to the `metal-check` job.
+- **Does:** add `cargo doc` for the Apple target to the `metal-check` job.
 - **Stale text fixed here:** `docs/backends/metal.md` saying the tape
   fingerprint uses bound-buffer addresses (it uses buffer uids, `replay_fp`) and
   calling the llama family "replay-safe" (plain `Rope` never tapes, see S16).
-- **Verified by:** red first for the capacity check; the rest is deletion and
-  docs, checked by the build and `cargo doc`.
+- **Not compared** in the 2026-12-09 read of the Metal KV code: ggml-metal,
+  `math::softplus` against `deltanet_gates_f32`'s formula, and the Metal test
+  code.
+- **Verified by:** deletion and docs, checked by the build and `cargo doc`.
 
 ### S8 — the precision report
 

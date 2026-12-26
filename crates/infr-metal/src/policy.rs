@@ -308,6 +308,116 @@ pub fn static_walk_live_positions(
     Ok(positions)
 }
 
+/// Can a single-row decode of `g` take `pos`, the position its bound positions buffer names, and
+/// the `steps - 1` positions after it? `Err` for a negative one, which the kernels read as a
+/// `u32`, and for rows that would end past the shallowest KV cache `g` reads or writes. Metal has
+/// no ring wrap, so an attention window bounds nothing. A single-row attention's `key_bias` is
+/// read up to the live length, so it must hold that many keys.
+pub fn check_decode_position(
+    g: &infr_core::graph::Graph,
+    pos: i32,
+    steps: usize,
+) -> Result<(), String> {
+    use infr_core::graph::Op;
+    let first = usize::try_from(pos)
+        .map_err(|_| format!("metal backend: decode position {pos} is negative"))?;
+    let mut depth = usize::MAX;
+    let mut write_rows = 1;
+    let mut bias_keys = usize::MAX;
+    let mut bound = |cache, row: usize| depth = depth.min(g.desc(cache).numel() / row.max(1));
+    for op in &g.ops {
+        match *op {
+            Op::Attention {
+                rows,
+                k_cache,
+                v_cache,
+                n_kv,
+                head_dim,
+                key_bias,
+                ..
+            } => {
+                // More than one row keeps its baked length, which `check_attention` holds the
+                // bias to.
+                if let (1, Some(bias)) = (rows, key_bias) {
+                    bias_keys = bias_keys.min(g.desc(bias).numel());
+                }
+                let row = (n_kv as usize).saturating_mul(head_dim as usize);
+                bound(k_cache, row);
+                bound(v_cache, row);
+            }
+            Op::WriteKv {
+                cache,
+                rows,
+                row_stride,
+                ..
+            } => {
+                bound(cache, row_stride as usize);
+                write_rows = write_rows.max(rows as usize);
+            }
+            _ => {}
+        }
+    }
+    let last = first.checked_add(steps.saturating_sub(1));
+    if bias_keys != usize::MAX && last.is_none_or(|last| last >= bias_keys) {
+        return Err(format!(
+            "metal backend: a decode of {steps} step(s) from position {pos} runs past the \
+             {bias_keys}-key score bias"
+        ));
+    }
+    let end = last.and_then(|last| last.checked_add(write_rows));
+    match end {
+        Some(end) if end <= depth => Ok(()),
+        _ => Err(format!(
+            "metal backend: a decode of {steps} step(s) from position {pos} runs past the \
+             {depth}-row KV cache"
+        )),
+    }
+}
+
+/// Do the QkNormRope and Rope ops of `g` all take their positions from one tensor? A replay tape
+/// needs it: each fused KV write takes its row from its own op's buffer, while the driver checks,
+/// and a chain advances, only the first.
+pub fn one_positions_tensor(g: &infr_core::graph::Graph) -> bool {
+    use infr_core::graph::Op;
+    let mut positions = g.ops.iter().filter_map(|op| match op {
+        Op::QkNormRope { positions, .. } | Op::Rope { positions, .. } => Some(*positions),
+        _ => None,
+    });
+    let first = positions.next();
+    positions.all(|p| Some(p) == first)
+}
+
+/// The KV writers and their kernels count and index elements in 32 bits: refuse a write of `rows`
+/// rows of `row_stride` elements, ending at row `end_rows`, when the count or an index would wrap.
+pub fn check_kv_index(rows: usize, end_rows: usize, row_stride: usize) -> Result<(), String> {
+    let count_fits = rows
+        .checked_mul(row_stride)
+        .is_some_and(|n| u32::try_from(n).is_ok());
+    // The last index is one short of the end.
+    let index_fits = end_rows
+        .checked_mul(row_stride)
+        .is_some_and(|end| u32::try_from(end.saturating_sub(1)).is_ok());
+    if count_fits && index_fits {
+        return Ok(());
+    }
+    Err(format!(
+        "metal Op::WriteKv: {rows} rows up to row {end_rows}, {row_stride} elements wide, \
+         exceed the KV writers' 32-bit element index"
+    ))
+}
+
+/// The `[rows, kv_len]` slots of an `Op::TopkMask`, which its kernels index in 32 bits: refuse a
+/// mask with more.
+pub fn topk_mask_slots(rows: u32, kv_len: u32) -> Result<usize, String> {
+    let slots = u64::from(rows) * u64::from(kv_len);
+    u32::try_from(slots).map(|n| n as usize).map_err(|_| {
+        format!(
+            "metal Op::TopkMask: {rows} rows of {kv_len} keys exceed the mask kernels' uint \
+             element index"
+        )
+    })
+}
+
 /// Is `op`'s routing one the MoE kernels and the host path implement? `Err` says what is missing.
 ///
 /// Both paths select by softmax, renormalize the top-k and weight the expert outputs. A graph

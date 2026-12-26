@@ -284,19 +284,22 @@ impl MetalBackend {
                  cannot all name keys inside the mask row"
             )));
         }
+        let slots = policy::topk_mask_slots(rows, kv_len).map_err(Error::Unsupported)?;
         let bi = self.ensure_device(r, idx)?;
-        let bd = self.dev_dst(r, dst, (rows as usize) * (kv_len as usize))?;
+        let bd = self.dev_dst(r, dst, slots)?;
         let mut p = rows.to_ne_bytes().to_vec();
         p.extend_from_slice(&kv_len.to_ne_bytes());
         p.extend_from_slice(&top_k.to_ne_bytes());
-        let pso = self.pipelines.get("topk_mask_f32")?;
+        let fill = self.pipelines.get("topk_mask_fill_f32")?;
+        self.encode_w(r, &fill, &[bd.as_ref()], 1, &p, slots);
+        let set = self.pipelines.get("topk_mask_set_f32")?;
         self.encode_w(
             r,
-            &pso,
+            &set,
             &[bi.as_ref(), bd.as_ref()],
             1 << 1,
             &p,
-            rows as usize,
+            (rows as usize) * (top_k as usize),
         );
         r.loc[dst.0 as usize] = Loc::Device;
         Ok(())

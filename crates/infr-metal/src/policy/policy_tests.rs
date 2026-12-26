@@ -336,7 +336,10 @@ fn a_per_token_growing_request_reallocates_logarithmically() {
 /// like a llama decode step: plain `Rope` for Q and K, one f16 KV write and one causal
 /// attention row. `with` adds or changes ops before the graph is judged.
 mod static_walk {
-    use super::super::static_walk_live_positions;
+    use super::super::{
+        check_decode_position, check_kv_index, one_positions_tensor, static_walk_live_positions,
+        topk_mask_slots,
+    };
     use infr_core::graph::{AttnMask, Graph, Op};
     use infr_core::tensor::TensorId;
     use infr_core::{DType, TensorDesc};
@@ -416,6 +419,129 @@ mod static_walk {
         };
         with(&mut g, &ids);
         g
+    }
+
+    /// [`llama_decode`]'s caches hold 16 rows.
+    #[test]
+    fn a_decode_position_outside_the_kv_cache_is_refused() {
+        let g = llama_decode(|_, _| {});
+        check_decode_position(&g, 0, 1).expect("the first row");
+        check_decode_position(&g, 15, 1).expect("the last row");
+        check_decode_position(&g, 0, 16).expect("a chain to the last row");
+        for (pos, steps) in [(16, 1), (15, 2), (0, 17), (i32::MAX, 1), (1, usize::MAX)] {
+            let e = check_decode_position(&g, pos, steps).expect_err("past the cache");
+            assert!(e.contains("16-row KV cache"), "{e}");
+        }
+        for pos in [-1, i32::MIN] {
+            let e = check_decode_position(&g, pos, 1).expect_err("negative");
+            assert!(e.contains("is negative"), "{e}");
+        }
+    }
+
+    #[test]
+    fn every_cache_and_written_row_bounds_the_decode_position() {
+        // A V cache shallower than K.
+        let g = llama_decode(|g, _| {
+            let short = g.input(TensorDesc::new(vec![12 * HD], DType::F16));
+            for op in &mut g.ops {
+                if let Op::Attention { v_cache, .. } = op {
+                    *v_cache = short;
+                }
+            }
+        });
+        check_decode_position(&g, 11, 1).expect("the last row");
+        check_decode_position(&g, 12, 1).expect_err("past V");
+        // A K cache shallower than V and than the written one.
+        let g = llama_decode(|g, _| {
+            let short = g.input(TensorDesc::new(vec![12 * HD], DType::F16));
+            for op in &mut g.ops {
+                if let Op::Attention { k_cache, .. } = op {
+                    *k_cache = short;
+                }
+            }
+        });
+        check_decode_position(&g, 11, 1).expect("the last row");
+        check_decode_position(&g, 12, 1).expect_err("past K");
+        // A written cache shallower than the attended ones.
+        let g = llama_decode(|g, ids| {
+            let short = g.input(TensorDesc::new(vec![8 * HD], DType::F16));
+            for op in &mut g.ops {
+                if let Op::WriteKv { cache, .. } = op {
+                    assert_eq!(*cache, ids.k_cache);
+                    *cache = short;
+                }
+            }
+        });
+        check_decode_position(&g, 8, 1).expect_err("past the written cache");
+        // A write of more than one row ends further on.
+        let g = llama_decode(|g, _| {
+            for op in &mut g.ops {
+                if let Op::WriteKv { rows, .. } = op {
+                    *rows = 2;
+                }
+            }
+        });
+        check_decode_position(&g, 14, 1).expect("two rows up to the end");
+        check_decode_position(&g, 15, 1).expect_err("the second row is past the end");
+        // A window bounds nothing without a ring.
+        let g = llama_decode(|g, _| {
+            for op in &mut g.ops {
+                if let Op::Attention { mask, .. } = op {
+                    *mask = AttnMask::SlidingWindow(4);
+                }
+            }
+        });
+        check_decode_position(&g, 16, 1).expect_err("no ring wrap");
+    }
+
+    #[test]
+    fn a_kv_index_past_32_bits_is_refused() {
+        check_kv_index(1, 1 << 16, 1 << 16).expect("the last index is u32::MAX");
+        check_kv_index(1, (1 << 16) + 1, 1 << 16).expect_err("an index of 2^32");
+        check_kv_index(1 << 16, 1 << 16, 1 << 16).expect_err("2^32 elements in one write");
+        check_kv_index(1, usize::MAX, 2).expect_err("overflows");
+    }
+
+    #[test]
+    fn a_top_k_mask_past_32_bits_is_refused() {
+        assert_eq!(topk_mask_slots(1, u32::MAX), Ok(u32::MAX as usize));
+        topk_mask_slots(1 << 16, 1 << 16).expect_err("2^32 slots");
+    }
+
+    #[test]
+    fn a_score_bias_bounds_the_decode_position() {
+        let with_bias = |rows_now: u32| {
+            llama_decode(|g, _| {
+                let bias = g.input(TensorDesc::new(vec![4], DType::F32));
+                for op in &mut g.ops {
+                    if let Op::Attention { rows, key_bias, .. } = op {
+                        *rows = rows_now;
+                        *key_bias = Some(bias);
+                    }
+                }
+            })
+        };
+        let g = with_bias(1);
+        check_decode_position(&g, 3, 1).expect("the last key");
+        let e = check_decode_position(&g, 4, 1).expect_err("past the bias");
+        assert!(e.contains("4-key score bias"), "{e}");
+        check_decode_position(&g, 2, 3).expect_err("a later step past the bias");
+        // More than one row keeps its baked length.
+        check_decode_position(&with_bias(2), 4, 1).expect("the live position is not used");
+    }
+
+    #[test]
+    fn a_tape_needs_one_positions_tensor() {
+        assert!(one_positions_tensor(&llama_decode(|_, _| {})));
+        let g = llama_decode(|g, _| {
+            let other = g.input(TensorDesc::new(vec![1], DType::I32));
+            let last = g.ops.iter_mut().rev().find_map(|op| match op {
+                Op::Rope { positions, .. } => Some(positions),
+                _ => None,
+            });
+            *last.expect("a rope") = other;
+        });
+        assert!(!one_positions_tensor(&g));
     }
 
     #[test]

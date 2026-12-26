@@ -280,7 +280,7 @@ fn op_name(op: &Op) -> &'static str {
 /// buffer, read off the shared-memory buffer: it overrides the baked pos/kv_len in the
 /// position-consuming arms. Single-execute callers bind positions equal to the baked value, so
 /// this is the identity for them; the seam's replay loop is where they differ.
-fn live_position(g: &infr_core::graph::Graph, bindings: &Bindings) -> Option<u32> {
+fn live_position(g: &infr_core::graph::Graph, bindings: &Bindings) -> Option<i32> {
     let decode_shaped = g
         .ops
         .iter()
@@ -299,8 +299,20 @@ fn live_position(g: &infr_core::graph::Graph, bindings: &Bindings) -> Option<u32
     // SAFETY: a shared-storage buffer's contents are CPU-visible and page-aligned, and this one
     // holds at least the four bytes read. Only an entry point holding `MetalBackend::access` gets
     // here, so nothing writes them meanwhile.
-    let v = unsafe { *(buf.raw.contents() as *const i32) };
-    u32::try_from(v).ok()
+    Some(unsafe { *(buf.raw.contents() as *const i32) })
+}
+
+/// Refuse, before anything is encoded, a decode whose [`live_position`] and the `steps - 1` after
+/// it do not fit its KV caches. Neither the tape's kernels nor the static walk's attention can.
+fn check_live_position(
+    g: &infr_core::graph::Graph,
+    bindings: &Bindings,
+    steps: usize,
+) -> Result<()> {
+    match live_position(g, bindings) {
+        Some(pos) => policy::check_decode_position(g, pos, steps).map_err(Error::Backend),
+        None => Ok(()),
+    }
 }
 
 /// What recording needs beyond a plain walk (`replay_shape` held): the tape must read and write
@@ -380,6 +392,8 @@ impl MetalBackend {
             .expect("metal backend: plan is not a GraphPlan")
             .graph;
 
+        check_live_position(g, bindings, 1)?;
+
         // Decode replay: if this exact (graph shape, bindings) pair was recorded, re-encode the
         // tape and skip the graph walk entirely (see `Tape`). The engine's replay loop re-executes
         // one compiled plan with stable bindings, so after the first recorded token every
@@ -436,7 +450,8 @@ impl MetalBackend {
             cur_op: "",
             dynpos: None,
         };
-        r.dynpos = live_position(g, bindings);
+        // `execute_graph` has refused a negative one.
+        r.dynpos = live_position(g, bindings).and_then(|p| u32::try_from(p).ok());
         let (skip, kv_write) = {
             let plan = infr_core::fusion::plan_fusions(g, &fusion_cfg());
             r.fused = plan.linear_add;

@@ -5,7 +5,8 @@ use super::*;
 /// Refuse an `Op::WriteKv` that would write past the end of its cache (`cache_elems` declared
 /// elements, rows `rs` wide). Metal's writers index rows directly by position, with no ring wrap.
 /// A replay tape (`dynamic_pos`) reads the position from the positions buffer on the GPU, so only
-/// the rows-fit-at-all bound is checkable when recording; the baked `pos` is not the replayed one.
+/// the rows-fit-at-all bound is checkable here: the baked `pos` is not the replayed one, which the
+/// replay driver checks before each submit (`policy::check_decode_position`).
 pub(super) fn check_kv_write(
     cache_elems: usize,
     rows: usize,
@@ -16,7 +17,10 @@ pub(super) fn check_kv_write(
     let cap_rows = cache_elems / rs.max(1);
     let first = if dynamic_pos { 0 } else { pos };
     match first.checked_add(rows) {
-        Some(end) if end <= cap_rows => Ok(()),
+        // A replayed position may reach any row of the cache (`policy::check_decode_position`).
+        Some(end) if end <= cap_rows => {
+            policy::check_kv_index(rows, if dynamic_pos { cap_rows } else { end }, rs)
+        }
         _ if dynamic_pos => Err(format!(
             "metal Op::WriteKv: {rows} rows exceed the KV cache's {cap_rows} rows \
              (row width {rs})"

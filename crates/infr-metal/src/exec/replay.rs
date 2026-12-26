@@ -84,6 +84,9 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
     if g.no_decode_replay {
         return false;
     }
+    if !policy::one_positions_tensor(g) {
+        return false;
+    }
     let mut has_rope = false;
     let mut has_attn = false;
     for op in &g.ops {
@@ -460,6 +463,10 @@ impl MetalBackend {
         if feed_buf.raw.as_ptr() != sampled_buf.raw.as_ptr() {
             return Ok(None);
         }
+
+        // Every step of the chain, before the first runs: `advance` moves the position on the
+        // device, where nothing bounds it.
+        check_live_position(g, bindings, n)?;
 
         // Got before any step runs: once one has, the ids come back unless a command buffer
         // fails, which is an error.

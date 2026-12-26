@@ -338,6 +338,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`native_q4k_rm2_reg`, with its residual build) had shared slots for subgroups
   of 16 lanes or more only, and would have written past them on a driver that
   ran it at 8. It pins no width, so it now has a slot for each.
+- **Metal KV cache bounds**: a decode position taken from the bound positions
+  buffer is checked against the KV cache and score bias before anything is
+  submitted, and a position outside them (or a negative one) is refused with an
+  error. A KV write past the writers' 32-bit element index is refused too, and
+  `Op::TopkMask` no longer fills its whole key range from one thread per row.
 - **BitNet per-token 8-bit activation rounding (`Op::ActQuant`)**: BitNet
   (`bitnet`, `bitnet-b1.58`) now rounds the input of every ternary linear layer
   to 8 bits per token scaled by its max absolute value (`ActQuant` in Hugging

@@ -1209,21 +1209,21 @@ kernel void mla_f16kv_ff_bias(device const float* q       [[buffer(0)]],
 
 // ---- `Op::TopkMask`: expand `Op::LightningIndexer`'s `[rows, top_k]` key indices into the
 // additive `[rows, kv_len]` f32 score mask `mla_f16kv_bias` adds — 0.0 at every selected key,
-// -inf elsewhere. One THREAD per query row: the fill and the scatter then need no barrier at all
-// (a threadgroup-wide version would), and `rows` is a batch height, not a context length.
+// -inf elsewhere. Two dispatches, the fill over every slot and then the scatter over every index,
+// so neither walks the context length in one thread. The serial encoder orders them.
 struct TopkMaskParams { uint rows; uint kv_len; uint top_k; };
-kernel void topk_mask_f32(device const uint*  idx [[buffer(0)]],
-                          device float*       dst [[buffer(1)]],
-                          constant TopkMaskParams& p [[buffer(2)]],
-                          uint gid [[thread_position_in_grid]]) {
-    if (gid >= p.rows) return;
-    uint dbase = gid * p.kv_len;
-    for (uint j = 0u; j < p.kv_len; j++) {
-        dst[dbase + j] = -INFINITY; // exp(-inf - finite_max) == 0 exactly
-    }
-    for (uint k = 0u; k < p.top_k; k++) {
-        dst[dbase + idx[gid * p.top_k + k]] = 0.0f;
-    }
+kernel void topk_mask_fill_f32(device float*       dst [[buffer(0)]],
+                               constant TopkMaskParams& p [[buffer(1)]],
+                               uint gid [[thread_position_in_grid]]) {
+    if (gid >= p.rows * p.kv_len) return;
+    dst[gid] = -INFINITY; // exp(-inf - finite_max) == 0 exactly
+}
+kernel void topk_mask_set_f32(device const uint*  idx [[buffer(0)]],
+                              device float*       dst [[buffer(1)]],
+                              constant TopkMaskParams& p [[buffer(2)]],
+                              uint gid [[thread_position_in_grid]]) {
+    if (gid >= p.rows * p.top_k) return;
+    dst[(gid / p.top_k) * p.kv_len + idx[gid]] = 0.0f;
 }
 
 // ---- DeepSeek V3.2 lightning indexer (`Op::LightningIndexer`) — the top-k KEY SELECTOR that

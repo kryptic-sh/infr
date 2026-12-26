@@ -828,7 +828,6 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
     assert_eq!(
         stale_xe1,
         [
-            "gemma3-1b-gpu-int8-decode-kl-max-xe1",
             "gemma3-1b-gpu-int8-decode-kl-mean-xe1",
             "gemma3-1b-gpu-int8-decode-mixed-xe1",
         ],
@@ -922,6 +921,8 @@ fn office_mx550_env() -> RunEnv {
 /// `UNEXPECTED:` line.
 /// The MX550 prompt 2 `first` `kl_max` cell was dropped after the Int8 floor re-judge
 /// (`docs/testing/gpu-tolerance.md`, "The per-row `kl_max` floor"): the floor passes it.
+/// The Xe1 prompt 1 decode `kl_max` cell was dropped too (`docs/testing/gpu-tolerance.md`,
+/// "The per-row `kl_max` floor"): it no longer fails.
 #[test]
 fn the_office_machine_cells_are_all_accounted_for() {
     let model = "gemma-3-1b-it-Q4_K_M.gguf";
@@ -958,11 +959,7 @@ fn the_office_machine_cells_are_all_accounted_for() {
                 (0, vec![mixed_decode()]),
                 (
                     1,
-                    vec![
-                        numeric("decode", "kl_max", 6.3592e-2),
-                        numeric("decode", "kl_mean", 9.6546e-3),
-                        mixed_decode(),
-                    ],
+                    vec![numeric("decode", "kl_mean", 9.6546e-3), mixed_decode()],
                 ),
                 (2, vec![mixed_decode()]),
             ],
@@ -1272,7 +1269,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
             );
         }
     }
-    assert_eq!(checked, 28, "every office-infr entry must be checked");
+    assert_eq!(checked, 26, "every office-infr entry must be checked");
 }
 
 /// Replays `verdicts` of one `(model, config)` run through the real table and asserts every

@@ -1099,8 +1099,19 @@ re-judged:
   `main` as `e3157fa9`), `INFR_TOL_REFCACHE=on`:
   `1 test run: 1 passed (1 slow), 59 skipped`.
   `gemma3-1b-gpu-int8-decode-kl-max-xe1` and
-  `gemma3-1b-gpu-ub32-int8-decode-kl-max-xe1` stay. Both still fire: prompt 1,
-  decode, kl_max `3.6062e-2` at pos 53, over its row limit `3.2494e-2`.
+  `gemma3-1b-gpu-ub32-int8-decode-kl-max-xe1` stayed (prompt 1, decode, kl_max
+  `3.6062e-2` at pos 53, over its row limit `3.2494e-2`). Both are removed:
+  `gpu_seam_tolerance_gemma3` on main `c04bf9276` (2026-12-26, integrated Xe1,
+  Mesa 26.3.1, `INFR_TOL_REFCACHE=on`) failed only through `forced::settle`
+  naming them stale. On `gpu` and `gpu-ub32` alike, prompt 1, decode, Int8, no
+  row is over its limit; the largest is kl_max `5.0563e-2` at pos 62, inside
+  that row's floor `9.6837e-2`. kl_mean is `5.9520e-3`, still over its shadow
+  bound `3.7666e-3`, so the `kl-mean` and `mixed` entries stay. The run on main
+  `70cb7b8e` (2026-12-24, same card and driver) still had kl_max `3.6062e-2` at
+  pos 53, over its row limit, and printed identical CPU reference offsets and
+  floors, so the GPU's result moved between `70cb7b8e` and `c04bf9276`; the
+  commit was not isolated. No run on the pruned tree has confirmed the removal
+  yet.
 - NVIDIA MX550, proprietary (`arch NvidiaPreTuring`), re-judged on office-infr
   (driver 620.85.02, `Vulkan1`) with `gpu_seam_tolerance_gemma3` on tree
   `a2615032` (landed on `main` as `e3157fa9`), `INFR_TOL_REFCACHE=on`, a
@@ -2192,8 +2203,9 @@ New on these devices:
   capture. Those entries landed (`gemma3-1b-gpu-int8-decode-mixed-xe1` with its
   `kl-max`/`kl-mean` twins, the `gpu-ub32` set, and the twelve `mx550` entries
   after them; the two Int8 first `kl_max` `mx550` ones were pruned later, under
-  [`kv8-order-floor`](../backlog/kv8-order-floor.md)), scoped to a non-coopmat
-  integrated Xe1 under ANV and to the MX550's device id.
+  [`kv8-order-floor`](../backlog/kv8-order-floor.md), and the two Xe1 decode
+  `kl_max` ones were removed on 2026-12-26), scoped to a non-coopmat integrated
+  Xe1 under ANV and to the MX550's device id.
 - **`NotEmulated` (71 on each):** the same device-independent family as above —
   qwen35's `GraphShape`/`gated_rmsnorm` mismatch (43), EXL3's dense-vs-native
   graph indices (23), and `ub32` conflicted tails (5) — none matched by an S8

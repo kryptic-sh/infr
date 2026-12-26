@@ -152,10 +152,13 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
     kl_mean 9.6546e-3 against bound 3.7666e-3 (offset 1.5066e-3), and kl_max
     3.6062e-2 at pos 53 over its row limit 3.2494e-2 (shadow bound 1.7367e-2,
     emulated offset 6.9467e-3), the known gemma3 prompt-1 sensitivity
-    ([`shadow-gate-findings`](backlog/shadow-gate-findings.md)). Each arm's
-    kl_mean is 1.38 times its own bound for `exp_int8` (2.3440e-2 / 1.6934e-2)
-    and 2.56 times for `f32` (9.6546e-3 / 3.7666e-3), scored against different
-    references. The emulation does not model the `exp_` kernels' own lane order
+    ([`shadow-gate-findings`](backlog/shadow-gate-findings.md)). On main
+    `c04bf9276` (2026-12-26) the default arm on `gpu` and `gpu-ub32` alike is
+    still over the kl_mean bound (5.9520e-3) on prompt 1, with no kl_max row
+    over its limit. Each arm's kl_mean is 1.38 times its own bound for
+    `exp_int8` (2.3440e-2 / 1.6934e-2) and 2.56 times for `f32` (9.6546e-3 /
+    3.7666e-3), scored against different references. The emulation does not
+    model the `exp_` kernels' own lane order
     ([`per-kernel-int8-cases`](backlog/per-kernel-int8-cases.md)), so the
     `exp_int8` figure points at the kernel or the ops around it without proving
     it. The planned work is

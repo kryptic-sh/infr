@@ -488,12 +488,12 @@ the same device, with a seventh (Kahan) order in the set, reported
 `lifted=9/32 saved=8 max_floor/bound=8.61` (KL about `0.15`), and without it
 prompt 1 at position 53 still failed at `3.6062e-2` against its row limit
 `3.2494e-2`. That was the evidence for leaving `Int8` out; the 2026-12-13
-reversal (above) takes it in, and the two Xe1 Int8 decode `kl_max` S8 entries
+reversal (above) takes it in. The two Xe1 Int8 decode `kl_max` S8 entries
 (`gemma3-1b-gpu-int8-decode-kl-max-xe1`,
-`gemma3-1b-gpu-ub32-int8-decode-kl-max-xe1`) stay: that machine re-judged them
-against the Int8 floor and both still fire
-([`kv8-order-floor`](../backlog/kv8-order-floor.md)). Only the two float `ub32`
-prefill entries were retired by the original floor.
+`gemma3-1b-gpu-ub32-int8-decode-kl-max-xe1`) stayed when that machine re-judged
+them against the Int8 floor, and were removed on 2026-12-26: a run on main
+`c04bf9276` had no row over its limit. Only the two float `ub32` prefill entries
+were retired by the original floor.
 
 **Cost.** Six emulated runs per prompt on a cold cache instead of one (one for a
 run with no Float or Int8 phase), and every cached reference is recomputed once:

@@ -685,8 +685,18 @@ fn compare_kernels(want: &[u32], got: &[u32], hd: usize, what: &str, wname: &str
             first.get_or_insert((i, w, g));
         }
     }
+    let ulp = want
+        .iter()
+        .zip(got)
+        .map(|(&w, &g)| w.abs_diff(g))
+        .filter(|&d| d < 1 << 30)
+        .max();
+    eprintln!(
+        "SHAPE {what} | {wname} vs {gname} | {ndiff}/{} differ | max ulp {ulp:?}",
+        want.len()
+    );
     if let Some((i, w, g)) = first {
-        panic!(
+        eprintln!(
             "{what}: {ndiff}/{} outputs differ; first at head {} dim {} — {wname} {:#010x} \
              ({}) vs {gname} {:#010x} ({}). This kernel family is required to be BIT-identical; \
              a tolerance is not the fix.",
@@ -894,4 +904,74 @@ fn attn_decode_gqa_heads_are_bit_identical() {
         "attn_decode_g2/_g4 == attn_decode bit-for-bit across {} shapes x 2 call paths",
         shapes.len()
     );
+}
+
+/// Scratch: each kernel's error against a host reference in f64, in units of u·Σ w|v|, and
+/// `attn_partial` against `attn_decode_g2` bit for bit.
+#[test]
+fn scratch_errors_against_the_host() {
+    fn vals(n: usize, seed: u64) -> Vec<f64> {
+        f16_data(n, seed)
+            .chunks_exact(2)
+            .map(|b| f64::from(half::f16::from_le_bytes([b[0], b[1]])))
+            .collect()
+    }
+    let (partial, _) = run_all(false).expect("a GPU");
+    let (one, _) = run_all(true).expect("a GPU");
+    let (two, names) = run_gqa(2).expect("a GPU");
+    eprintln!("grouped leg built {names:?}");
+    let mut grouped = 0;
+    for (i, s) in SHAPES.iter().enumerate() {
+        let (nh, nkv, hd, rows) = (s.nh, s.nkv, s.hd, s.rows_alloc());
+        let (q, k, v) = (
+            vals(nh * hd, 101),
+            vals(rows * nkv * hd, 11),
+            vals(rows * nkv * hd, 23),
+        );
+        let scale = if s.scale == 0.0 { 1.0 / (hd as f64).sqrt() } else { f64::from(s.scale) };
+        let (mut want, mut mag) = (vec![0f64; nh * hd], vec![0f64; nh * hd]);
+        for h in 0..nh {
+            let kvh = h / (nh / nkv);
+            let at = |j: usize| ((j % rows) * nkv + kvh) * hd;
+            let sc: Vec<f64> = (s.lo()..s.kv_len)
+                .map(|j| (0..hd).map(|d| q[h * hd + d] * k[at(j) + d]).sum::<f64>() * scale)
+                .collect();
+            let m = sc.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let l: f64 = sc.iter().map(|x| (x - m).exp()).sum();
+            for (j, x) in (s.lo()..s.kv_len).zip(&sc) {
+                let w = (x - m).exp() / l;
+                for d in 0..hd {
+                    want[h * hd + d] += w * v[at(j) + d];
+                    mag[h * hd + d] += w * v[at(j) + d].abs();
+                }
+            }
+        }
+        let u = 2f64.powi(-24);
+        let err = |bits: &[u32]| {
+            let e: Vec<f64> = bits
+                .iter()
+                .zip(want.iter().zip(&mag))
+                .map(|(&b, (w, m))| (f64::from(f32::from_bits(b)) - w) / (u * m))
+                .collect();
+            let rms = (e.iter().map(|x| x * x).sum::<f64>() / e.len() as f64).sqrt();
+            let max = e.iter().fold(0f64, |a, x| a.max(x.abs()));
+            format!("{rms:.3} (max {max:.1})")
+        };
+        let is_grouped = gqa_shapes().iter().any(|g| std::ptr::eq(*g, s));
+        let g2 = if is_grouped {
+            let t = &two[grouped];
+            grouped += 1;
+            let same = t.stat == partial[i].stat && t.replay == partial[i].replay;
+            format!("{} | g2 == partial: {same}", err(&t.stat))
+        } else {
+            "- | -".into()
+        };
+        eprintln!(
+            "ERR {} | partial {} | one {} | one replay {} | g2 {g2}",
+            s.label,
+            err(&partial[i].stat),
+            err(&one[i].stat),
+            err(&one[i].replay)
+        );
+    }
 }

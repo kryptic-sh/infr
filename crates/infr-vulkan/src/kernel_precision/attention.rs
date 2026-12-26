@@ -2936,3 +2936,136 @@ fn attn_mrows_sg32_and_sg16_orders_are_distinct() {
         );
     }
 }
+
+/// Scratch: the split decode builds by device address, each held to `attn_partial`'s reference,
+/// bound and floor.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn scratch_decode_family_errors() {
+    // (attended keys, query heads, kv heads, head width, ring rows or 0). A ring case runs at position
+    // `2 * ring + keys - 1` with a window of `keys`.
+    let shapes = [
+        (512, 8, 2, 256, 0),
+        (4096, 8, 2, 256, 0),
+        (16384, 8, 2, 256, 0),
+        (512, 4, 1, 256, 1024),
+        (512, 4, 1, 256, 4096),
+        (4096, 8, 4, 256, 8192),
+        (513, 8, 2, 512, 0),
+        (4096, 8, 2, 512, 0),
+        (16384, 8, 2, 512, 0),
+        (1024, 8, 2, 512, 2048),
+        (128, 16, 16, 128, 0),
+        (512, 16, 16, 128, 0),
+        (2048, 16, 16, 128, 0),
+        (4096, 16, 16, 128, 0),
+        (16384, 16, 16, 128, 0),
+        (32768, 16, 16, 128, 0),
+        (512, 32, 8, 128, 0),
+        (4096, 32, 8, 128, 0),
+        (16384, 32, 8, 128, 0),
+        (32768, 32, 8, 128, 0),
+        (4096, 16, 8, 128, 0),
+        (256, 16, 4, 128, 512),
+        (256, 16, 4, 128, 2048),
+        (4096, 16, 4, 128, 8192),
+        (513, 16, 16, 128, 1024),
+        (1024, 16, 8, 128, 2048),
+        (4096, 16, 8, 128, 8192),
+        (4095, 16, 16, 128, 8192),
+    ];
+    for (n, nh, nkv, hd, ring) in shapes {
+        let case = AttnCase::attention("attn_decode", (1, n, nh, nkv, hd), "attn_partial", DECODE_TUNE);
+        let inp = attn_inputs(&case, 0xdec0de);
+        let scale = scale_f32(hd);
+        // The precision the split declares, whatever build runs: Q, K and V in f16, P in f32. A
+        // short case's own run takes `attn_kv`, so the tags come from a run of 512 keys.
+        let probe = AttnCase::attention("attn_decode", (1, 512, nh, nkv, hd), "attn_partial", DECODE_TUNE);
+        let probe_inp = attn_inputs(&probe, 1);
+        let run = run_attention(&probe, &probe_inp, scale).expect("a GPU");
+        let (prec, _) = check_dispatch(&run.tags, &run.stem).expect("attn_partial's tag");
+        let chunk = crate::attn_chunk::static_chunk(n, 64);
+        let order = attn_order_of("attn_partial", &case, Some(chunk));
+        let reference =
+            attention_reference(&case, &inp, &prec, &order, f64::from(scale)).expect("a reference");
+        let floor = attention_floor(&case, &inp, &roundings(&prec).unwrap(), &order, run.unit, scale);
+        let floor = reference.score(&floor).rms_ratio;
+        // The cache as the kernel reads it: a ring holds attended key i at row (lo + i) % ring.
+        let row = nkv * hd;
+        let (rows, kv, window) = if ring == 0 { (n, n, 0) } else { (ring, 2 * ring + n / 2 + 7, n) };
+        let lo = kv - n;
+        let (mut kc, mut vc) = (vec![0f32; rows * row], vec![0f32; rows * row]);
+        for i in 0..n {
+            let at = ((lo + i) % rows) * row;
+            kc[at..at + row].copy_from_slice(&inp.k[i * row..(i + 1) * row]);
+            vc[at..at + row].copy_from_slice(&inp.v[i * row..(i + 1) * row]);
+        }
+        let mut first: Option<Vec<u32>> = None;
+        for (enabled, heads) in [("false", "1"), ("true", "1"), ("true", "2"), ("true", "4")] {
+            if heads != "1" && (hd != 128 || window != 0 || nh / nkv % heads.parse::<usize>().unwrap() != 0) {
+                continue;
+            }
+            let mut cfg = infr_testkit::env_config();
+            cfg.kernels.vulkan.tune.pin("attn_decode.enabled", enabled);
+            cfg.kernels.vulkan.tune.pin("attn_split.decode_gqa_heads", heads);
+            let be = VulkanBackend::new_with(Arc::new(cfg)).expect("a GPU");
+            let up = |x: &[f32], usage| {
+                let b = be.alloc(x.len() * 2, usage).unwrap();
+                be.upload(b.as_ref(), &infr_testkit::f16_bytes(x)).unwrap();
+                b
+            };
+            let q = up(&inp.q, BufferUsage::Activations);
+            let (k, v) = (up(&kc, BufferUsage::KvCache), up(&vc, BufferUsage::KvCache));
+            let (ka, va) = (k.device_addr().unwrap(), v.device_addr().unwrap());
+            let chunks = n.div_ceil(chunk);
+            let act = |b: usize| be.alloc(b, BufferUsage::Activations).unwrap();
+            let (pm, pl, pacc) = (act(nh * chunks * 4), act(nh * chunks * 4), act(nh * chunks * hd * 4));
+            let cap = if ring == 0 { 0 } else { rows * row };
+            for replay in [false, true] {
+                let o = act(nh * hd * 4);
+                let rec = be.recorder().unwrap();
+                if replay {
+                    let params = act(8);
+                    be.upload(params.as_ref(), bytemuck::cast_slice(&[(kv - 1) as u32, kv as u32])).unwrap();
+                    let args = act(16);
+                    let gqa = rec.attn_split_replay_gqa_heads(kv, nh, nkv, hd, chunk, window, false, true);
+                    rec.attn_live_prologue(params.as_ref(), args.as_ref(), nh / gqa, chunk, window);
+                    rec.attn_kv_split_dynac_at(
+                        q.as_ref(), k.as_ref(), v.as_ref(), ka, va, o.as_ref(), pm.as_ref(), pl.as_ref(),
+                        pacc.as_ref(), params.as_ref(), args.as_ref(), kv, nh, nkv, hd, chunk, chunks, scale,
+                        window, false, cap,
+                    );
+                } else {
+                    rec.attn_kv_split_at(
+                        q.as_ref(), k.as_ref(), v.as_ref(), ka, va, o.as_ref(), pm.as_ref(), pl.as_ref(),
+                        pacc.as_ref(), 1, kv - 1, kv, nh, nkv, hd, chunk, chunks, scale, window, None, false,
+                        false, cap, false, None,
+                    );
+                }
+                rec.finish().unwrap();
+                let mut got = vec![0f32; nh * hd];
+                be.download(o.as_ref(), bytemuck::cast_slice_mut(&mut got)).unwrap();
+                let bits: Vec<u32> = got.iter().map(|x| x.to_bits()).collect();
+                let s = reference.score(&got).with_floor(floor);
+                let max = got
+                    .iter()
+                    .zip(reference.want.iter().zip(&reference.mag))
+                    .map(|(&g, (w, m))| (f64::from(g) - w).abs() / (bound::F32_UNIT * m))
+                    .fold(0.0, f64::max);
+                let names = be.built_kernel_names();
+                let name = names
+                    .iter()
+                    .rev()
+                    .find(|n| n.starts_with("attn_decode") || n.starts_with("attn_partial"))
+                    .expect("a split kernel");
+                let differ = first.as_ref().map_or(0, |f| f.iter().zip(&bits).filter(|(a, b)| a != b).count());
+                first.get_or_insert(bits);
+                eprintln!(
+                    "FAM hd={hd} keys={n} nh={nh} nkv={nkv} ring={ring} | {name} replay={replay} | rms {:.4} floor {floor:.4} = {:.2}x | max {max:.1} | bound {:.5} | differ from attn_partial {differ}/{} | {}",
+                    s.rms_ratio, s.rms_ratio / floor, s.worst_ratio, nh * hd,
+                    match s.verdict() { Ok(()) => "PASS", Err(_) => "FAIL" }
+                );
+            }
+        }
+    }
+}

@@ -280,6 +280,9 @@ pub(super) fn device_extensions(
     if has_ext_mem_dma_buf {
         ext_ptrs.push(c"VK_EXT_external_memory_dma_buf".as_ptr());
     }
+    if std::env::var_os("INFR_DUMP_ISA").is_some() {
+        ext_ptrs.push(c"VK_AMD_shader_info".as_ptr());
+    }
     if has_ext_mem_host {
         ext_ptrs.push(c"VK_EXT_external_memory_host".as_ptr());
     }

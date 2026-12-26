@@ -608,7 +608,7 @@ impl VulkanBackend {
                 "planted build failure of kernel {name:?} {params:?}"
             )));
         }
-        try_make_compute_kernel(
+        let built = try_make_compute_kernel(
             &self.shared.device,
             self.shared.pipeline_cache,
             name,
@@ -622,7 +622,19 @@ impl VulkanBackend {
                 .rte_f16
                 .load(std::sync::atomic::Ordering::Relaxed),
             self.shared.wave64,
-        )
+        );
+        if let (Some(dir), Ok(k)) = (std::env::var_os("INFR_DUMP_ISA"), &built) {
+            let info = ash::amd::shader_info::Device::new(self.shared.instance, &self.shared.device);
+            let text = unsafe {
+                info.get_shader_info_disassembly(k.pipeline, vk::ShaderStageFlags::COMPUTE)
+            };
+            match text {
+                Ok(t) => std::fs::write(std::path::Path::new(&dir).join(format!("{name}.txt")), t)
+                    .expect("write the dump"),
+                Err(e) => eprintln!("no disassembly of {name}: {e}"),
+            }
+        }
+        built
     }
 
     /// Why the build of the kernel `k` stands in for failed ([`ComputeKernel::unbuilt`]).

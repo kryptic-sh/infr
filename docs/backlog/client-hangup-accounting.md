@@ -9,6 +9,8 @@ Waiting on the owner.
   `fold_failure` runs.
 - A hung-up stream counts as `ok`/`stop` after prefill, as an error during
   prefill, and as `ok`/`length` during a forced tool call.
+- A request whose client leaves while it waits to prepare or for a slot, or
+  while it is prepared, counts nowhere, streamed or not.
 
 Options:
 

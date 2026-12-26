@@ -2,7 +2,11 @@
 
 use super::*;
 
-const ROUTE: &str = "/v1/chat/completions";
+const ENDPOINT: Endpoint = Endpoint {
+    route: "/v1/chat/completions",
+    input: CHAT_INPUT,
+    new_id: make_id,
+};
 
 /// Bearer auth for this route is [`require_auth`], layered in front of it by [`build_router`].
 pub async fn chat_completions_handler(
@@ -12,126 +16,81 @@ pub async fn chat_completions_handler(
 ) -> Response {
     let Json(req) = match body {
         Ok(j) => j,
-        Err(e) => return openai_response(&refuse_body(&state, ROUTE, e)),
+        Err(e) => return openai_response(&refuse_body(&state, ENDPOINT.route, e)),
     };
-    let refused =
-        |param: &str, message| openai_response(&refuse(&state, ROUTE, &req.model, param, message));
-    if let Err(e) = unsupported::check(&req) {
-        return refused(&e.param, e.message);
-    }
-    let mut params = match GenParams::from_request(&req) {
-        Ok(p) => p,
-        Err(e) => return refused(e.param, e.message),
-    };
-    // Cap an absurd explicit budget so one request can't pin a slot forever. Unset stays unset.
-    params.max_tokens = clamp_max_tokens(params.max_tokens, max_reply_tokens(&state.cfg));
-    params.tenant = request_tenant(&state.cfg, &headers);
-    let (messages, tools, tool_choice) = match engine_input(&req) {
-        Ok(input) => input,
-        Err(e) => return refused(e.param, e.message),
-    };
-
-    // Route to the hosted model named in the request (exact id), else the default (first) entry.
-    // The response `model` field echoes the entry ACTUALLY served, not the raw request string, so a
-    // client that omitted/mis-named the model sees which one answered.
-    let entry = state.route(&req.model);
-    if let Err(e) = check_against_model(&params, &entry) {
-        return refused(e.param, e.message);
-    }
-    let model_id = entry.id.to_string();
-    let ctx = ReqCtx {
-        id: next_req_id(),
-        cid: make_id(),
-        model_id,
-        created: unix_ts(),
-        // Resolved and armed HERE, once, so preparation, slot queueing and generation share one
-        // wall-clock budget and nothing reaches for the config from inside a blocking task.
-        // `None` (the default) = no deadline.
-        deadline: request_timeout(&state.cfg).and_then(RequestDeadline::arm),
-        keep_alive: sse_keep_alive(&state.cfg),
+    let asked = Asked {
+        model: &req.model,
         stream: req.stream,
-        include_usage: req.stream_options.as_ref().is_some_and(|o| o.include_usage),
-        stats: state.stats.clone(),
+        stream_options: req.stream_options.as_ref(),
     };
-    let prompt_chars = messages.iter().map(|m| m.content.len()).sum();
-    let n_messages = messages.len();
-
-    // Prepare the request before queueing for a slot and before a stream's `200`: the arrival
-    // line gets the real prompt count, and an over-long or unservable request is refused here
-    // instead of after it waited for a slot (or, streamed, as an error frame after a `200`).
-    let (messages, tools, tool_choice, params, prepared) = match entry.engine.clone() {
-        None => (messages, tools, tool_choice, params, Ok(None)),
-        Some(engine) => {
-            let joined = prepare_bounded(&entry, &ctx, move || {
-                let prepared =
-                    engine.prepare(&messages, tools.as_ref(), tool_choice.as_ref(), &params);
-                (messages, tools, tool_choice, params, prepared)
-            })
-            .await;
-            match joined {
-                Ok(parts) => parts,
-                Err(failure) => return openai_response(&failure),
-            }
-        }
+    let admitted = match admit(&state, &headers, ENDPOINT, asked, parse(&req)).await {
+        Ok(admitted) => admitted,
+        Err(failure) => return openai_response(&failure),
     };
-    let prompt_tokens = prepared
-        .as_ref()
-        .ok()
-        .and_then(|p| p.as_ref().map(|p| p.prompt_tokens));
-    let (prepared, refused) = match prepared {
-        Err(e) => (None, Some(e)),
-        Ok(Some(PreparedRequest {
-            prompt_tokens,
-            context_length: Some(max),
-            ..
-        })) if prompt_tokens > max => (
-            None,
-            Some(
-                ContextLengthExceeded::prompt_too_long(
-                    CHAT_INPUT,
-                    max as usize,
-                    prompt_tokens as usize,
-                )
-                .into(),
-            ),
-        ),
-        Ok(p) => (p, None),
-    };
-    log_request_start(
-        ctx.id,
-        RequestStart {
-            route: ROUTE,
-            model: &ctx.model_id,
-            messages: n_messages,
-            prompt_chars,
-            prompt_tokens,
-            max_tokens: params.max_tokens,
-            stream: ctx.stream,
-        },
-    );
-    if let Some(e) = refused {
-        ctx.stats.fold_failure();
-        log_unprepared(ctx.id, CHAT_INPUT, &e);
-        return openai_response(&Failure::from_error(&e, CHAT_INPUT));
-    }
+    let Admitted {
+        entry,
+        ctx,
+        params,
+        prompt:
+            ChatPrompt {
+                messages,
+                tools,
+                tool_choice,
+            },
+        ready,
+    } = admitted;
 
     if ctx.stream {
-        streaming(entry, prepared, messages, tools, tool_choice, params, ctx).await
+        streaming(entry, ready, messages, tools, tool_choice, params, ctx).await
     } else {
-        non_streaming(entry, prepared, messages, tools, tool_choice, params, ctx).await
+        non_streaming(entry, ready, messages, tools, tool_choice, params, ctx).await
     }
+}
+
+/// The parameters and prompt of `req`, or the first fault in its fields.
+fn parse(req: &ChatRequest) -> Result<(GenParams, ChatPrompt), Failure> {
+    unsupported::check(req).map_err(|e| Failure::invalid_param(&e.param, e.message))?;
+    let params = GenParams::from_request(req)?;
+    Ok((params, engine_input(req)?))
 }
 
 /// What a chat request hands the generator besides its parameters: the messages, the `tools`
 /// array and the parsed `tool_choice`.
-type EngineInput = (
-    Vec<ChatMessage>,
-    Option<serde_json::Value>,
-    Option<ToolChoice>,
-);
+struct ChatPrompt {
+    messages: Vec<ChatMessage>,
+    tools: Option<serde_json::Value>,
+    tool_choice: Option<ToolChoice>,
+}
 
-/// The request's [`EngineInput`], or the field at fault.
-fn engine_input(req: &ChatRequest) -> Result<EngineInput, ParamError> {
+impl Prompt for ChatPrompt {
+    type Ready = PreparedRequest;
+
+    fn size(&self) -> (usize, usize) {
+        let chars = self.messages.iter().map(|m| m.content.len()).sum();
+        (self.messages.len(), chars)
+    }
+
+    fn prepare(
+        &self,
+        engine: &dyn ChatGenerator,
+        params: &GenParams,
+    ) -> anyhow::Result<Option<Counted<PreparedRequest>>> {
+        let prepared = engine.prepare(
+            &self.messages,
+            self.tools.as_ref(),
+            self.tool_choice.as_ref(),
+            params,
+        )?;
+        Ok(prepared.map(|p| Counted {
+            tokens: p.prompt_tokens,
+            max: p.context_length,
+            ready: p,
+        }))
+    }
+}
+
+/// The request's [`ChatPrompt`], or the field at fault.
+fn engine_input(req: &ChatRequest) -> Result<ChatPrompt, ParamError> {
     if req.messages.is_empty() {
         return Err(ParamError {
             param: CHAT_INPUT,
@@ -156,7 +115,11 @@ fn engine_input(req: &ChatRequest) -> Result<EngineInput, ParamError> {
     // would quietly generate ordinary text instead.
     validate_tools(tools.as_ref())?;
     validate_tool_choice(tool_choice.as_ref(), tools.as_ref())?;
-    Ok((messages, tools, tool_choice))
+    Ok(ChatPrompt {
+        messages,
+        tools,
+        tool_choice,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -224,16 +187,6 @@ pub async fn non_streaming(
         Ok(ran) => ran,
         Err(failure) => return openai_response(&failure),
     };
-    let ReqCtx {
-        id: req_id,
-        cid,
-        model_id,
-        created,
-        stream,
-        stats,
-        ..
-    } = ctx;
-
     // A deadline hit is a TRUNCATION, not a failure: the client keeps the partial reply (a 500
     // would throw away work it can use) and `finish_reason` says "length", which is OpenAI's
     // reason for a completion that ran out of budget.
@@ -253,9 +206,13 @@ pub async fn non_streaming(
         outcome.finish
     };
     // Fold the request's tallies in ONCE, here, and log its completion line.
-    let rec = tally.finish(outcome, finish);
-    stats.fold_completion(&rec);
-    log_request_done(req_id, &model_id, stream, &rec);
+    ctx.settle(&tally, outcome, finish);
+    let ReqCtx {
+        cid,
+        model_id,
+        created,
+        ..
+    } = ctx;
     Json(ChatCompletionResponse {
         id: cid,
         object: "chat.completion",
@@ -303,22 +260,21 @@ pub async fn streaming(
     ctx: ReqCtx,
 ) -> Response {
     // The job's own copy: it runs on the blocking thread, past this borrow of `ctx`.
-    let ReqCtx {
-        id: req_id,
-        cid,
-        model_id,
-        created,
-        stream,
-        include_usage,
-        stats,
-        ..
-    } = ctx.clone();
-
+    let own = ctx.clone();
     run_streamed(&entry, &ctx, move |mut job| {
+        let ReqCtx {
+            cid,
+            model_id,
+            created,
+            include_usage,
+            stats,
+            ..
+        } = &own;
+        let (created, include_usage) = (*created, *include_usage);
         // First chunk: the role delta, before any text.
         job.send(sse_chunk(
-            &cid,
-            &model_id,
+            cid,
+            model_id,
             created,
             DeltaPayload {
                 role: Some("assistant".into()),
@@ -360,14 +316,14 @@ pub async fn streaming(
                         return;
                     }
                     Delta::Reasoning(t) => {
-                        tally.on_text_delta(&stats);
+                        tally.on_text_delta(stats);
                         DeltaPayload {
                             reasoning_content: Some(t),
                             ..Default::default()
                         }
                     }
                     Delta::Content(t) => {
-                        tally.on_text_delta(&stats);
+                        tally.on_text_delta(stats);
                         DeltaPayload {
                             content: Some(t),
                             ..Default::default()
@@ -376,7 +332,7 @@ pub async fn streaming(
                     Delta::ToolCall { name, arguments } => {
                         let tc = OAIToolCall {
                             index: tc_index,
-                            id: tool_call_id(&cid, tc_index),
+                            id: tool_call_id(cid, tc_index),
                             kind: "function",
                             function: OAIFunction { name, arguments },
                         };
@@ -395,7 +351,7 @@ pub async fn streaming(
                         &mut pending_logprobs,
                     )))
                 };
-                job.send(sse_chunk(&cid, &model_id, created, payload, logprobs, None));
+                job.send(sse_chunk(cid, model_id, created, payload, logprobs, None));
             },
         );
 
@@ -416,22 +372,20 @@ pub async fn streaming(
                     Some(ChatLogprobs::from_tokens(&pending_logprobs))
                 };
                 job.send(sse_chunk(
-                    &cid,
-                    &model_id,
+                    cid,
+                    model_id,
                     created,
                     DeltaPayload::default(),
                     last_logprobs,
                     Some(finish.as_str().into()),
                 ));
                 if include_usage {
-                    job.send(sse_usage_chunk(&cid, &model_id, created, &outcome));
+                    job.send(sse_usage_chunk(cid, model_id, created, &outcome));
                 }
                 // Fold the request's tallies in ONCE, here, and log its completion line. The
                 // finish chunk above IS this stream's terminal frame, so the guard must not
                 // also report a failure when it drops.
-                let rec = tally.finish(outcome, finish);
-                stats.fold_completion(&rec);
-                log_request_done(req_id, &model_id, stream, &rec);
+                own.settle(&tally, outcome, finish);
                 job.done.settled();
             }
             Err(e) => job.fail(&e, CHAT_INPUT),

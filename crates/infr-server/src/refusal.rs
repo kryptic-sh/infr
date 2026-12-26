@@ -10,18 +10,19 @@ use crate::{
     AppState, ContextLengthExceeded, Failure, ParamError, openai_status, stats::next_req_id,
 };
 
-/// Refuse the request on `route` for its field `param`. `model` is the request's `model`.
-pub fn refuse(state: &AppState, route: &str, model: &str, param: &str, message: String) -> Failure {
+/// Refuse the request on `route` with `failure`, a fault of one of its fields. `model` is the
+/// request's `model`.
+pub fn refuse(state: &AppState, route: &str, model: &str, failure: Failure) -> Failure {
     state.stats.fold_failure();
     let model = state.route(model).id;
     tracing::warn!(
         req = next_req_id(),
         route,
         model = &*model,
-        param,
+        param = failure.param.as_deref(),
         "request refused before generation"
     );
-    Failure::invalid_param(param, message)
+    failure
 }
 
 /// Refuse the request on `route` whose body did not parse.

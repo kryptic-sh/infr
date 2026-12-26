@@ -41,6 +41,16 @@ pub struct ReqCtx {
     pub(super) stats: Arc<ServeStats>,
 }
 
+impl ReqCtx {
+    /// Count a generation that ended with a reply, and log its completion line: the one place
+    /// either happens.
+    pub(super) fn settle(&self, tally: &ReqTally, outcome: ChatOutcome, finish: Finish) {
+        let rec = tally.finish(outcome, finish);
+        self.stats.fold_completion(&rec);
+        log_request_done(self.id, &self.model_id, self.stream, &rec);
+    }
+}
+
 #[cfg(test)]
 #[path = "runner_tests.rs"]
 mod tests;

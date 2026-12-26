@@ -1,89 +1,382 @@
-//! What each way a request can end adds to the counters of `/metrics`.
+//! What each way a request can end adds to the counters of `/metrics`, on every route that
+//! generates, streamed or not. A `POST` route added to the router joins [`ROUTES`] or fails here.
 
 use super::*;
+use crate::routes_tests::post_routes;
+use std::sync::{Mutex, mpsc};
+use tokio::sync::Semaphore;
 
-/// One way a generation request ends.
-struct Ending {
-    name: &'static str,
-    script: fn() -> Script,
-    extra: &'static str,
-    shutting_down: bool,
-    counted: Counted,
+/// A route that generates, and its plain request for `model` with `extra` fields.
+struct Route {
+    path: &'static str,
+    body: fn(&str, &str) -> String,
 }
 
-fn ending(name: &'static str, script: fn() -> Script) -> Ending {
+const ROUTES: &[Route] = &[
+    Route {
+        path: CHAT,
+        body: |model, extra| {
+            format!(r#"{{"model":"{model}","messages":[{{"role":"user","content":"hi"}}]{extra}}}"#)
+        },
+    },
+    Route {
+        path: TEXT,
+        body: |model, extra| format!(r#"{{"model":"{model}","prompt":"Once"{extra}}}"#),
+    },
+];
+
+/// Where a request waits before it generates.
+#[derive(Clone, Copy)]
+enum Queue {
+    Prepare,
+    Slot,
+}
+
+impl Queue {
+    fn of(self, state: &AppState) -> Arc<Semaphore> {
+        match self {
+            Self::Prepare => state.models[0].prepares.clone(),
+            Self::Slot => state.models[0].slots.clone(),
+        }
+    }
+}
+
+/// One way a generation request ends.
+#[derive(Clone, Copy)]
+enum Way {
+    /// The client stays for a reply holding `says`.
+    Replied {
+        script: fn() -> Script,
+        model: &'static str,
+        extra: &'static str,
+        says: &'static str,
+    },
+    /// The server hosts the model without a generator.
+    NoEngine,
+    ShuttingDown,
+    TimesOut(Queue),
+    /// The deadline passes while the reply is generated.
+    CutByDeadline,
+    LeavesQueued(Queue),
+    LeavesPreparing,
+    LeavesGenerating,
+}
+
+struct Ending {
+    name: &'static str,
+    way: Way,
+    /// What is counted for a whole reply, and for a streamed one.
+    counted: [Counted; 2],
+    /// The one route this can happen on; `None` for every route.
+    only: Option<&'static str>,
+}
+
+fn replied(name: &'static str, script: fn() -> Script, says: &'static str) -> Ending {
     Ending {
         name,
-        script,
-        extra: "",
-        shutting_down: false,
-        counted: Counted::FAILED,
+        way: Way::Replied {
+            script,
+            model: "m",
+            extra: "",
+            says,
+        },
+        counted: [Counted::FAILED; 2],
+        only: None,
+    }
+}
+
+fn refused(name: &'static str, extra: &'static str, says: &'static str) -> Ending {
+    Ending {
+        name,
+        way: Way::Replied {
+            script: Script::default,
+            model: "m",
+            extra,
+            says,
+        },
+        counted: [Counted::FAILED; 2],
+        only: None,
+    }
+}
+
+fn counted(name: &'static str, way: Way, counted: [Counted; 2]) -> Ending {
+    Ending {
+        name,
+        way,
+        counted,
+        only: None,
     }
 }
 
 fn endings() -> Vec<Ending> {
+    let answered = |name, model| {
+        let way = Way::Replied {
+            script: Script::default,
+            model,
+            extra: "",
+            says: "Hello",
+        };
+        counted(name, way, [Counted::OK; 2])
+    };
     vec![
-        Ending {
-            counted: Counted {
-                ok: 1.0,
-                error: 0.0,
-                prompt_tokens: 5.0,
-                cached_tokens: 2.0,
-                generated_tokens: 5.0,
+        answered("answered", "m"),
+        answered("unknown model", "nope"),
+        refused("refused parameter", r#","temperature":3"#, "temperature"),
+        refused(
+            "refused body",
+            r#","max_tokens":-5"#,
+            "invalid_request_error",
+        ),
+        replied(
+            "over-long prompt",
+            || Script {
+                prompt: Some(5000),
+                ..Script::default()
             },
-            ..ending("success", Script::default)
+            "context_length_exceeded",
+        ),
+        replied(
+            "failed preparation",
+            || Script {
+                unready: Some("template broke"),
+                ..Script::default()
+            },
+            "template broke",
+        ),
+        replied(
+            "panic in preparation",
+            || Script {
+                panics_preparing: true,
+                ..Script::default()
+            },
+            "server_error",
+        ),
+        replied(
+            "failed generation",
+            || Script {
+                end: Err(|| anyhow::anyhow!("boom")),
+                ..Script::default()
+            },
+            "boom",
+        ),
+        replied(
+            "request fault found while generating",
+            || Script {
+                end: Err(|| ParamError::empty_prompt().into()),
+                ..Script::default()
+            },
+            "prompt is empty",
+        ),
+        replied(
+            "panic in generation",
+            || Script {
+                end: Err(|| panic!("scripted panic")),
+                ..Script::default()
+            },
+            "server_error",
+        ),
+        Ending {
+            only: Some(TEXT),
+            ..replied(
+                "zero-token prompt",
+                || Script {
+                    prompt: Some(0),
+                    ..Script::default()
+                },
+                "prompt is empty",
+            )
         },
         Ending {
-            extra: r#","temperature":3"#,
-            ..ending("refused parameter", Script::default)
+            counted: [Counted::OK; 2],
+            only: Some(CHAT),
+            ..replied(
+                "tool-call reply",
+                || Script::playing(&[Call("weather", "{}")]),
+                "tool_calls",
+            )
         },
-        Ending {
-            extra: r#","max_tokens":-5"#,
-            ..ending("refused body", Script::default)
-        },
-        ending("over-long prompt", || Script {
-            prompt: Some(5000),
-            ..Script::default()
-        }),
-        ending("failed preparation", || Script {
-            unready: Some("template broke"),
-            ..Script::default()
-        }),
-        ending("failed generation", || Script {
-            end: Err(|| anyhow::anyhow!("boom")),
-            ..Script::default()
-        }),
-        ending("request fault found while generating", || Script {
-            end: Err(|| ParamError::empty_prompt().into()),
-            ..Script::default()
-        }),
-        Ending {
-            shutting_down: true,
-            ..ending("shutting down", Script::default)
-        },
+        counted("no engine", Way::NoEngine, [Counted::FAILED; 2]),
+        counted("cut by the deadline", Way::CutByDeadline, [Counted::OK; 2]),
+        counted("shutting down", Way::ShuttingDown, [Counted::FAILED; 2]),
+        counted(
+            "times out waiting to prepare",
+            Way::TimesOut(Queue::Prepare),
+            [Counted::FAILED; 2],
+        ),
+        counted(
+            "times out waiting for a slot",
+            Way::TimesOut(Queue::Slot),
+            [Counted::FAILED; 2],
+        ),
+        // Today a request whose client is gone before it generates is counted nowhere, and so
+        // is a whole reply whose client leaves during generation. This is what the server does,
+        // not a rule: how a hang-up should count is open.
+        counted(
+            "client gone waiting to prepare",
+            Way::LeavesQueued(Queue::Prepare),
+            [Counted::NONE; 2],
+        ),
+        counted(
+            "client gone waiting for a slot",
+            Way::LeavesQueued(Queue::Slot),
+            [Counted::NONE; 2],
+        ),
+        counted(
+            "client gone while preparing",
+            Way::LeavesPreparing,
+            [Counted::NONE; 2],
+        ),
+        // A generation goes on to count itself only where it is streamed.
+        counted(
+            "client gone while generating",
+            Way::LeavesGenerating,
+            [Counted::NONE, Counted::OK],
+        ),
     ]
 }
 
-#[tokio::test]
-async fn every_ending_is_counted_on_both_routes_streamed_or_not() {
-    for case in endings() {
-        for path in [CHAT, TEXT] {
-            for stream in [false, true] {
-                let script = Arc::new((case.script)());
-                let state = AppState::new(script, "m", 1, Arc::new(Config::default()));
-                if case.shutting_down {
-                    state.models[0].slots.close();
-                }
-                let router = build_router(state);
-                let extra = format!("{}{}", case.extra, stream_field(stream));
-                Reply::read(router.clone(), post(path, body_for(path, &extra))).await;
-                assert_eq!(
-                    Counted::read(router).await,
-                    case.counted,
-                    "{}: {path}, stream {stream}",
-                    case.name
-                );
+/// The longest the server may take to give up what a client left, well under the time a
+/// [`Script`] waits to be cancelled.
+const LEFT_MAX: Duration = Duration::from_secs(5);
+
+async fn until(what: &str, done: impl Fn() -> bool) {
+    let waited = async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(LEFT_MAX, waited).await.expect(what);
+}
+
+/// End one request of `route` the `way` given, and return what the server then holds.
+async fn end(route: &Route, way: Way, stream: bool) -> (AppState, Router) {
+    let mut cfg = Config::default();
+    if let Way::TimesOut(_) | Way::CutByDeadline = way {
+        cfg.serve.request_timeout_secs = 2;
+    }
+    let (paused, generating) = mpsc::channel();
+    let (preparing, prepares) = mpsc::channel();
+    let (release, held_preparing) = mpsc::channel();
+    let script = match way {
+        Way::Replied { script, .. } => script(),
+        Way::CutByDeadline => Script {
+            until_cancelled: true,
+            ..Script::default()
+        },
+        Way::LeavesPreparing => Script {
+            hold_preparing: Some((preparing, Mutex::new(held_preparing))),
+            ..Script::default()
+        },
+        Way::LeavesGenerating => Script {
+            until_cancelled: true,
+            paused: Some(paused),
+            ..Script::default()
+        },
+        _ => Script::default(),
+    };
+    let state = match way {
+        Way::NoEngine => AppState::headless("m", Arc::new(cfg)),
+        _ => AppState::new(Arc::new(script), "m", 1, Arc::new(cfg)),
+    };
+    let router = build_router(state.clone());
+    let (model, extra) = match way {
+        Way::Replied { model, extra, .. } => (model, extra),
+        _ => ("m", ""),
+    };
+    let extra = format!("{extra}{}", stream_field(stream));
+    let request = post(route.path, (route.body)(model, &extra));
+    match way {
+        Way::Replied { says, .. } => {
+            let reply = Reply::read(router.clone(), request).await.0;
+            assert!(reply.contains(says), "{says:?} in {reply}");
+        }
+        Way::NoEngine => {
+            let reply = Reply::read(router.clone(), request).await.0;
+            assert!(reply.contains("no engine loaded"), "{reply}");
+        }
+        Way::CutByDeadline => {
+            let reply = Reply::read(router.clone(), request).await.0;
+            assert!(reply.contains(r#""finish_reason":"length""#), "{reply}");
+        }
+        Way::ShuttingDown => {
+            state.models[0].slots.close();
+            assert_eq!(Reply::read(router.clone(), request).await.status(), 503);
+        }
+        Way::TimesOut(queue) => {
+            let _held = queue.of(&state).acquire_owned().await.unwrap();
+            assert_eq!(Reply::read(router.clone(), request).await.status(), 504);
+        }
+        Way::LeavesQueued(queue) => {
+            let semaphore = queue.of(&state);
+            let held = semaphore.clone().acquire_owned().await.unwrap();
+            // A request that waits holds two handles on its queue: its routed entry's, and
+            // that of the pending `acquire_owned`.
+            let handles = Arc::strong_count(&semaphore) + 2;
+            let client = tokio::spawn(router.clone().oneshot(request));
+            until("never queued", || Arc::strong_count(&semaphore) == handles).await;
+            assert!(!client.is_finished(), "still waiting");
+            client.abort();
+            assert!(client.await.unwrap_err().is_cancelled());
+            drop(held);
+        }
+        Way::LeavesPreparing => {
+            let client = tokio::spawn(router.clone().oneshot(request));
+            until("never prepared", || prepares.try_recv().is_ok()).await;
+            client.abort();
+            assert!(client.await.unwrap_err().is_cancelled());
+            release.send(()).unwrap();
+            // The permit is returned when the abandoned preparation ends.
+            let permits = &state.models[0].prepares;
+            until("never finished", || permits.available_permits() == 1).await;
+        }
+        Way::LeavesGenerating => {
+            let client = tokio::spawn(router.clone().oneshot(request));
+            until("never generated", || generating.try_recv().is_ok()).await;
+            if stream {
+                drop(client.await.unwrap().unwrap());
+            } else {
+                client.abort();
+                assert!(client.await.unwrap_err().is_cancelled());
             }
+            // The slot is freed after whatever the generation counts.
+            let slots = &state.models[0].slots;
+            until("never cancelled", || slots.available_permits() == 1).await;
         }
     }
+    (state, router)
+}
+
+#[tokio::test]
+async fn every_ending_is_counted_on_every_route_streamed_or_not() {
+    let cases = endings().into_iter().flat_map(|ending| {
+        let routes = ROUTES
+            .iter()
+            .filter(move |r| ending.only.is_none_or(|path| path == r.path));
+        routes.flat_map(move |route| {
+            let Ending {
+                name, way, counted, ..
+            } = ending;
+            [(false, counted[0]), (true, counted[1])]
+                .map(|(stream, want)| (name, way, route, stream, want))
+        })
+    });
+    let checks = cases.map(|(name, way, route, stream, want)| async move {
+        let case = format!("{name}: {}, stream {stream}", route.path);
+        let (state, router) = end(route, way, stream).await;
+        assert_eq!(Counted::read(router).await, want, "{case}");
+        // The periodic line counts what `/metrics` does.
+        let window = state.stats.drain(Duration::from_secs(1));
+        assert_eq!(
+            (window.completed, window.failed),
+            ((want.ok + want.error) as u64, want.error as u64),
+            "{case}"
+        );
+    });
+    futures_util::future::join_all(checks).await;
+}
+
+#[test]
+fn every_route_that_generates_has_a_row_here() {
+    let rows = ROUTES.iter().map(|r| r.path).collect();
+    assert_eq!(post_routes(), rows);
 }

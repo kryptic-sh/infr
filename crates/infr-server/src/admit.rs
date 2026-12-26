@@ -1,0 +1,161 @@
+//! The one way a generation request is admitted, between a route's parsing of its fields and its
+//! generation: limits, the routed model, preparation, the arrival line, and the count and log line
+//! of a refusal. A route says what it is ([`Endpoint`]) and what its prompt is ([`Prompt`]); the
+//! order of the steps is [`admit()`]'s. The slot comes after, in [`crate::runner`].
+
+use super::*;
+
+/// What a route is, as far as admission needs it.
+pub struct Endpoint {
+    /// The path, which the log names.
+    pub route: &'static str,
+    /// The request field the prompt comes from, which its errors name.
+    pub input: &'static str,
+    /// Makes a reply's id.
+    pub new_id: fn() -> String,
+}
+
+/// What admission reads of a request beside its parsed form, refused or not.
+pub struct Asked<'a> {
+    /// The request's `model`, as sent.
+    pub model: &'a str,
+    pub stream: bool,
+    pub stream_options: Option<&'a StreamOptions>,
+}
+
+/// The prompt of one request, as its route parsed it.
+pub trait Prompt: Send + 'static {
+    /// What preparation hands to generation.
+    type Ready: Send + 'static;
+
+    /// The messages and the prompt's bytes, for the arrival line.
+    fn size(&self) -> (usize, usize);
+
+    /// Ready and count the prompt on `engine`; `None` where the backend cannot before generating.
+    fn prepare(
+        &self,
+        engine: &dyn ChatGenerator,
+        params: &GenParams,
+    ) -> anyhow::Result<Option<Counted<Self::Ready>>>;
+
+    /// The fault of a prompt of `tokens` tokens, other than not fitting.
+    fn count_fault(&self, _tokens: u32) -> Option<ParamError> {
+        None
+    }
+}
+
+/// A counted prompt.
+pub struct Counted<T> {
+    pub tokens: u32,
+    /// The longest prompt the model accepts, where it is known.
+    pub max: Option<u32>,
+    pub ready: T,
+}
+
+/// A request that may queue for a slot.
+pub struct Admitted<P: Prompt> {
+    pub entry: ModelEntry,
+    pub ctx: ReqCtx,
+    pub params: GenParams,
+    pub prompt: P,
+    /// `None` where nothing was prepared.
+    pub ready: Option<P::Ready>,
+}
+
+/// Admit the request `parsed`, the route's reading of its fields or the fault it found in them.
+/// A failure is already counted and logged, and is the caller's to word.
+pub async fn admit<P: Prompt>(
+    state: &AppState,
+    headers: &HeaderMap,
+    endpoint: Endpoint,
+    asked: Asked<'_>,
+    parsed: Result<(GenParams, P), Failure>,
+) -> Result<Admitted<P>, Failure> {
+    let refused = |failure| refuse(state, endpoint.route, asked.model, failure);
+    let (mut params, prompt) = parsed.map_err(refused)?;
+    // Cap an absurd explicit budget so one request can't pin a slot forever. Unset stays unset.
+    params.max_tokens = clamp_max_tokens(params.max_tokens, max_reply_tokens(&state.cfg));
+    params.tenant = request_tenant(&state.cfg, headers);
+
+    // Route to the hosted model named in the request (exact id), else the default (first) entry.
+    // The response `model` field echoes the entry ACTUALLY served, not the raw request string, so a
+    // client that omitted/mis-named the model sees which one answered.
+    let entry = state.route(asked.model);
+    check_against_model(&params, &entry).map_err(|e| refused(e.into()))?;
+    let ctx = ReqCtx {
+        id: next_req_id(),
+        cid: (endpoint.new_id)(),
+        model_id: entry.id.to_string(),
+        created: unix_ts(),
+        // Resolved and armed HERE, once, so preparation, slot queueing and generation share one
+        // wall-clock budget and nothing reaches for the config from inside a blocking task.
+        // `None` (the default) = no deadline.
+        deadline: request_timeout(&state.cfg).and_then(RequestDeadline::arm),
+        keep_alive: sse_keep_alive(&state.cfg),
+        stream: asked.stream,
+        include_usage: asked.stream_options.is_some_and(|o| o.include_usage),
+        stats: state.stats.clone(),
+    };
+
+    // Prepare the request before queueing for a slot and before a stream's `200`: the arrival
+    // line gets the real prompt count, and an over-long or unservable request is refused here
+    // instead of after it waited for a slot (or, streamed, as an error frame after a `200`).
+    let (prompt, params, counted) = match entry.engine.clone() {
+        None => (prompt, params, Ok(None)),
+        Some(engine) => {
+            prepare_bounded(&entry, &ctx, move || {
+                let counted = prompt.prepare(&*engine, &params);
+                (prompt, params, counted)
+            })
+            .await?
+        }
+    };
+    let prompt_tokens = counted
+        .as_ref()
+        .ok()
+        .and_then(|c| c.as_ref().map(|c| c.tokens));
+    let checked = counted.and_then(|counted| {
+        let Some(Counted { tokens, max, ready }) = counted else {
+            return Ok(None);
+        };
+        if let Some(fault) = prompt.count_fault(tokens) {
+            return Err(fault.into());
+        }
+        if let Some(max) = max.filter(|&max| tokens > max) {
+            return Err(ContextLengthExceeded::prompt_too_long(
+                endpoint.input,
+                max as usize,
+                tokens as usize,
+            )
+            .into());
+        }
+        Ok(Some(ready))
+    });
+    let (messages, prompt_chars) = prompt.size();
+    log_request_start(
+        ctx.id,
+        RequestStart {
+            route: endpoint.route,
+            model: &ctx.model_id,
+            messages,
+            prompt_chars,
+            prompt_tokens,
+            max_tokens: params.max_tokens,
+            stream: ctx.stream,
+        },
+    );
+    match checked {
+        Ok(ready) => Ok(Admitted {
+            entry,
+            ctx,
+            params,
+            prompt,
+            ready,
+        }),
+        Err(e) => {
+            ctx.stats.fold_failure();
+            log_unprepared(ctx.id, endpoint.input, &e);
+            Err(Failure::from_error(&e, endpoint.input))
+        }
+    }
+}

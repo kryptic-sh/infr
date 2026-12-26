@@ -74,6 +74,12 @@ impl Failure {
     }
 }
 
+impl From<ParamError> for Failure {
+    fn from(p: ParamError) -> Self {
+        Self::invalid_param(p.param, p.message)
+    }
+}
+
 /// A failure that names no request field.
 impl From<FailureKind> for Failure {
     fn from(kind: FailureKind) -> Self {

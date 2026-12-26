@@ -2,7 +2,7 @@
 
 **Status:** approved by the owner 2026-12-26, decisions D1 to D4 included. The
 audit was made the same day against `8ba824481` and is folded in below. Slices 1
-to 4 are done; slice 5 is next. Its findings come from reading: confirm each
+to 5 are done; slice 6 is next. Its findings come from reading: confirm each
 with a failing test first.
 
 ## Goal
@@ -94,8 +94,8 @@ order; 6 and 7 can overlap 4 and 5; Responses needs 5 to 7 only.
 4. **One failure type (done),** built by the auth, host and body layers too and
    worded for OpenAI in one place. Anthropic's wording, and the choice between
    them by path, come with slice 8.
-5. **One admission path** (prepare, count, limits, log, metrics) for every
-   route.
+5. **One admission path (done)** (prepare, count, limits, log, metrics) for
+   every route.
 6. **Engine:** the matched stop string, context full, reasoning tokens, the
    first-token signal.
 7. **Engine:** thinking and effort per request, one call at most; the chat

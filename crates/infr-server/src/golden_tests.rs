@@ -267,7 +267,7 @@ async fn completion_reply(script: Script, extra: &str) -> Reply {
 }
 
 /// The request counters of `/metrics`.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Counted {
     ok: f64,
     error: f64,
@@ -277,6 +277,24 @@ struct Counted {
 }
 
 impl Counted {
+    /// Nothing counted.
+    const NONE: Self = Self {
+        ok: 0.0,
+        error: 0.0,
+        prompt_tokens: 0.0,
+        cached_tokens: 0.0,
+        generated_tokens: 0.0,
+    };
+
+    /// One reply of a [`Script`].
+    const OK: Self = Self {
+        ok: 1.0,
+        error: 0.0,
+        prompt_tokens: 5.0,
+        cached_tokens: 2.0,
+        generated_tokens: 5.0,
+    };
+
     /// One request that failed, and nothing else.
     const FAILED: Self = Self {
         ok: 0.0,

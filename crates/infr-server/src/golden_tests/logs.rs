@@ -204,3 +204,22 @@ async fn a_fault_found_in_preparation_is_logged_by_name_without_its_text() {
         holds(refused, &want, &["req"]);
     }
 }
+
+#[tokio::test]
+async fn a_zero_token_prompt_logs_its_arrival_and_a_refusal() {
+    let script = Script {
+        prompt: Some(0),
+        ..Script::default()
+    };
+    let body = r#"{"model":"log-empty","prompt":"Once"}"#;
+    let lines = lines_of(script, "log-empty", TEXT, body.to_owned()).await;
+    let [start, refused] = &lines[..] else {
+        panic!("two lines: {lines:?}");
+    };
+    assert!(start.contains(" prompt_tokens=0 "), "{start}");
+    let want = strings(&[
+        "message=request refused before generation",
+        r#"param="prompt""#,
+    ]);
+    holds(refused, &want, &["req"]);
+}

@@ -52,6 +52,7 @@ use infr_chat::{ChatMessage, Delta, ToolCall};
 use infr_core::config::{Config, TEMPERATURE_RANGE, TOP_P_RANGE};
 use serde::{Deserialize, Serialize};
 
+mod admit;
 mod auth;
 mod chat;
 mod completions;
@@ -85,6 +86,8 @@ pub use request::{
 };
 pub use status::{DeviceMemory, GeneratorStatus};
 pub use stop::StopMatcher;
+
+use admit::{Admitted, Asked, Counted, Endpoint, Prompt, admit};
 
 #[cfg(test)]
 use auth::matching_key;

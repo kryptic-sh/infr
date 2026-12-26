@@ -109,13 +109,11 @@ async fn a_request_that_times_out_in_a_queue_answers_504() {
             _ => state.models[0].prepares.clone(),
         };
         let _held = queue.acquire_owned().await.unwrap();
-        let router = build_router(state);
         let request = post(path, body_for(path, stream_field(stream)));
         let case = format!("{path}, stream {stream}, {stage}");
         let body = server_error(&format!("request deadline exceeded while {stage}"));
-        let reply = Reply::read(router.clone(), request).await;
+        let reply = Reply::read(build_router(state), request).await;
         assert_eq!(reply.0, Reply::json(504, &body), "{case}");
-        assert_eq!(Counted::read(router).await, Counted::FAILED, "{case}");
     });
     futures_util::future::join_all(checks).await;
 }
@@ -173,4 +171,53 @@ async fn a_reply_of_tool_calls_only_times_its_first_token_at_the_call() {
         // The whole hold follows the call; half of it leaves room for the clocks.
         assert!(apart > HELD.as_secs_f64() / 2.0, "stream {stream}: {apart}");
     }
+}
+
+/// How long a request is kept waiting before it may generate.
+const KEPT_WAITING: Duration = Duration::from_secs(1);
+
+/// The duration and the time to first token leave out the wait to prepare and for a slot.
+#[tokio::test]
+async fn the_request_clock_starts_when_generation_does() {
+    let cases = [CHAT, TEXT].into_iter().flat_map(|path| {
+        [false, true]
+            .into_iter()
+            .flat_map(move |stream| [false, true].map(move |preparing| (path, stream, preparing)))
+    });
+    let checks = cases.map(|(path, stream, preparing)| async move {
+        let state = AppState::new(
+            Arc::new(Script::default()),
+            "m",
+            1,
+            Arc::new(Config::default()),
+        );
+        let queue = if preparing {
+            state.models[0].prepares.clone()
+        } else {
+            state.models[0].slots.clone()
+        };
+        let held = queue.acquire_owned().await.unwrap();
+        let router = build_router(state);
+        let request = post(path, body_for(path, stream_field(stream)));
+        let release = async {
+            tokio::time::sleep(KEPT_WAITING).await;
+            drop(held);
+        };
+        let (reply, ()) = tokio::join!(Reply::read(router.clone(), request), release);
+        assert_eq!(reply.status(), 200);
+        let metrics = Reply::read(router, get_request("/metrics")).await.0;
+        for name in [
+            "infr_request_duration_seconds",
+            "infr_time_to_first_token_seconds",
+        ] {
+            let prefix = format!("{name}_sum ");
+            let line = metrics.lines().find_map(|l| l.strip_prefix(&prefix));
+            let seconds: f64 = line.unwrap().parse().unwrap();
+            assert!(
+                seconds < KEPT_WAITING.as_secs_f64() / 2.0,
+                "{path}, stream {stream}, preparing {preparing}: {name} {seconds}"
+            );
+        }
+    });
+    futures_util::future::join_all(checks).await;
 }

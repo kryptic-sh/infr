@@ -1795,8 +1795,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             linear_math: &["F32", "F16-operand", "Int8/b32"],
         },
         note: "LFM3-1.7B Q4_K_M gpu-ub32 prefill on AMD Windows RDNA4 (RX 9060 XT) mixes F32 \
-               native_q4k with F16-operand native_gemm_warp_* and Int8/b32 \
-               native_mmv_mrow_*_m16 (prompt 0)",
+               native_mrow_q6k/native_q4k with F16-operand native_gemm_warp_* and Int8/b32 \
+               native_mmv_mrow_*_m4 (prompt 1)",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-ub32-prefill-mixed-f32-f16-rdna4-win",

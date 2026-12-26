@@ -101,7 +101,8 @@ fn amd_windows_device(arch: &'static str, has_f16_coopmat: bool) -> RunEnv {
 /// (the Int8 floor, `docs/testing/gpu-tolerance.md`, "The per-row `kl_max` floor"). The ERNIE
 /// cells still replay their mixed-math atoms. Atoms whose entry was removed because a later gate
 /// run reported it stale are not replayed either (`docs/testing/gpu-tolerance.md`, "The RX 9060
-/// XT's stale AMD Windows entries").
+/// XT's stale AMD Windows entries"). The LFM3-Q4 `gpu-ub32` prompt 1 cell follows the run at
+/// `66c3a807c`, where the three-way mix has moved from prompt 0 since the sweep.
 const RDNA4_CELLS: &[Cell] = &[
     Cell {
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
@@ -147,7 +148,7 @@ const RDNA4_CELLS: &[Cell] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         prompts: &[
-            (0, &[Atom::Mixed("prefill", F32_F16_INT8)]),
+            (1, &[Atom::Mixed("prefill", F32_F16_INT8)]),
             (2, &[Atom::Mixed("prefill", F32_F16)]),
         ],
     },

@@ -1,8 +1,9 @@
 # 59 — The OpenAI and Anthropic APIs in `infr serve`
 
 **Status:** approved by the owner 2026-12-26, decisions D1 to D4 included. The
-audit was made the same day against `8ba824481` and is folded in below; no code
-yet. Its findings come from reading: confirm each with a failing test first.
+audit was made the same day against `8ba824481` and is folded in below. Slice 1,
+the tests of today's replies, is done; slice 2 is next. Its findings come from
+reading: confirm each with a failing test first.
 
 ## Goal
 
@@ -88,9 +89,11 @@ over-long prompt, a limit of one tool call, a count of reasoning tokens.
 New code goes in its own modules (`anthropic/`, `responses/`). 1 to 5 run in
 order; 6 and 7 can overlap 4 and 5; Responses needs 5 to 7 only.
 
-1. **Tests first:** golden replies of today's routes, and one table over every
-   route for the key, host, body-limit and error-shape checks.
-2. **The gaps above that need no engine work**, and `GET /v1/models/{id}`.
+1. **Tests first (done):** golden replies of today's routes, and one table over
+   every route for the key, host, body-limit and error-shape checks.
+2. **The gaps above that need no engine work**, and `GET /v1/models/{id}`. The
+   model card gets `context_length`, the tokens one request really gets, and a
+   refused field answers "unsupported parameter" with its name: hrdr reads both.
 3. **Moves only:** split `request.rs` and `runner.rs`.
 4. **One failure type, worded per API**, in the auth, host and body layers too.
 5. **One admission path** (prepare, count, limits, log, metrics) for every

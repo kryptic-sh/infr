@@ -21,6 +21,24 @@ to the f32 CPU reference, `measure_gpu_tolerance` at `25e1b4a2e`, KL max / mean:
 | C, `mmv_mrow.enabled = false`  | 2.67e-6 / 1.46e-6 | 2.36e-5 / 5.10e-6 | 9 of 9        |
 | the CPU's int8 path, for scale | 1.62e-2 / 8.52e-3 | 2.13e-2 / 6.90e-3 | 9 of 9        |
 
+No int8 kernel is wrong. The op tap (`tests/gpu_op_tap.rs`), which runs each op
+on the emulation with the GPU's own inputs, found every int8 Linear bit-equal to
+it along this prompt and the 32 tokens after it: 156 in the prefill and 3776 in
+the decode (Ternary-Bonsai-2-2B `Q2_0`: 126 and 4064). The other int8 kernels
+are far off on the same tokens too (KL max / mean to the f32 reference, at
+`c57c20e6b`, where the shipped setting gets one top-1 more than in the table
+above):
+
+| Int8 kernel                                | first             | prefill           | prefill top-1 |
+| ------------------------------------------ | ----------------- | ----------------- | ------------- |
+| multi-row GEMV, 11 rows at once (shipped)  | 2.28e-2 / 1.17e-2 | 4.95e-2 / 9.64e-3 | 8 of 9        |
+| multi-row GEMV, `INFR_TOL_UBATCH=8`        | 3.42e-3 / 1.92e-3 | 5.03e-2 / 1.03e-2 | 7 of 9        |
+| multi-row GEMV, `INFR_TOL_UBATCH=4`        | 3.45e-3 / 1.94e-3 | 5.01e-2 / 1.03e-2 | 7 of 9        |
+| one row at a time, `INFR_TOL_UBATCH=1`     | 9.36e-3 / 4.80e-3 | 2.91e-2 / 5.42e-3 | 7 of 9        |
+| `mmq` tile (no multi-row GEMV, no coopmat) | 9.59e-3 / 5.07e-3 | 7.53e-2 / 1.31e-2 | 6 of 9        |
+
+So the figures are the price of int8 activations on a short prompt.
+
 What B and C cost: `infr bench -p P -n 0 -d 0 -r 12`, Q4_K_M, mean of the last 8
 reps, two runs an arm in the order A B C C B A, t/s; the 1-minute load was 10 at
 the start and 6 at the end, so differences of a few percent are not reliable:
@@ -39,10 +57,10 @@ the start and 6 at the end, so differences of a few percent are not reliable:
 
 What is open:
 
-1. Why the GPU is that far from the reference that emulates its int8: codes that
-   flip and a prompt that amplifies them, or one op that differs from its
-   emulation. The op tap (`tests/gpu_op_tap.rs`) tells them apart. Compare the
-   same tokens through a taller chunk's int8 kernels and the per-row GEMV too.
+1. Which small input differences flip int8 codes here, which this prompt then
+   seems to amplify (not shown: the flips were not counted). The largest
+   difference of any other op in the tap's prefill is the QK norm and RoPE's,
+   4.8e-5 relative RMS.
 2. What llama.cpp's Vulkan build does on the same token ids, against its own CPU
    f32 logits.
 3. Then a floor for `min_elems`: A, B and a value between that keeps int8 for

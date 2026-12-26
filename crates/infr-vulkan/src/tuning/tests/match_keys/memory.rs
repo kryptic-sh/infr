@@ -158,9 +158,9 @@ fn memory_upload_takes_its_three_words_only() {
 }
 
 /// `memory.placement` takes exactly `auto`, `device_local` and `system`: each parses to its
-/// value and prints back as itself, defaults to `auto` on every fixture device except the RADV
-/// RDNA2 integrated GPU (`raphael-igpu-radv`, whose row selects `system`), and anything else is
-/// an error that names the setting and the three words.
+/// value and prints back as itself, defaults to `auto` on every fixture device including the
+/// RADV RDNA2 integrated GPU (`raphael-igpu-radv`, whose `system` placement is opt-in), and
+/// anything else is an error that names the setting and the three words.
 #[test]
 fn memory_placement_takes_its_three_words_only() {
     use crate::tuning::MemoryPlacement;
@@ -168,24 +168,22 @@ fn memory_placement_takes_its_three_words_only() {
     let facts = fixture("raphael-igpu-radv");
     for (id, _) in fixtures() {
         let r = resolve_fixture(&id, &Config::default());
-        if id == "raphael-igpu-radv" {
-            assert_eq!(r.tuning.placement, MemoryPlacement::System, "{id}");
-            assert_eq!(
-                value_of(&r, "memory.placement"),
-                (
-                    "system".into(),
-                    "row radv-rdna2-integrated-memory-placement".into()
-                )
-            );
-        } else {
-            assert_eq!(r.tuning.placement, MemoryPlacement::Auto, "{id}");
-            assert_eq!(
-                value_of(&r, "memory.placement"),
-                ("auto".into(), "default".into()),
-                "{id}"
-            );
-        }
+        assert_eq!(r.tuning.placement, MemoryPlacement::Auto, "{id}");
+        assert_eq!(
+            value_of(&r, "memory.placement"),
+            ("auto".into(), "default".into()),
+            "{id}"
+        );
     }
+    let explicit_system = resolve_with(
+        &facts,
+        &env_cfg(&[("INFR_TUNE", "memory.placement=system")]),
+        &[],
+        None,
+    )
+    .unwrap();
+    assert_eq!(explicit_system.tuning.placement, MemoryPlacement::System);
+    assert_eq!(value_of(&explicit_system, "memory.placement").0, "system");
     for (word, value) in MemoryPlacement::ALL {
         let cfg = env_cfg(&[("INFR_TUNE", &format!("memory.placement={word}"))]);
         let r = resolve_with(&facts, &cfg, &[], None).unwrap();

@@ -119,16 +119,16 @@ pub(super) const PARAMS: &[Param] = &[
         kind: Kind::Host,
         ty: Ty::Choice(MemoryPlacement::NAMES),
         axis: Axis::None,
-        doc: "where weights, KV cache, and activations live on an integrated GPU. auto: \
-              device_local unless a device/driver tuning row selects system. device_local: \
-              device-local memory (with UMA overflow spill fallback on integrated GPUs). system: \
-              on unified-memory GPUs with a non-device-local host-visible system heap, place \
-              weights, KV cache, and activations directly in system memory (falling back per \
-              allocation to device-local when the system heap fills) and disable MoE paging, \
-              dense layer streaming, and the host tier; no-op on discrete GPUs and single-heap \
-              integrated GPUs",
-        rule: "auto (RADV RDNA2 integrated GPUs default to system via table row; AMD Windows \
-               Raphael, Intel Xe1 ANV, and all discrete GPUs stay on device_local)",
+        doc: "where weights, KV cache, and activations live on an integrated GPU. auto: always \
+              device_local on every built-in device (no built-in device/driver tuning row selects \
+              system; system is opt-in). device_local: device-local memory (with UMA overflow \
+              spill fallback on integrated GPUs). system: on unified-memory GPUs with a \
+              non-device-local host-visible system heap, place weights, KV cache, and activations \
+              directly in system memory (falling back per allocation to device-local when the \
+              system heap fills) and disable MoE paging, dense layer streaming, and the host \
+              tier; no-op on discrete GPUs and single-heap integrated GPUs",
+        rule: "auto resolves to device_local on every built-in device (no built-in device/driver \
+               tuning row selects system; system is opt-in)",
         default: |_, _| Value::Text(MemoryPlacement::Auto.name().to_string()),
         get: |t, _| Value::Text(t.placement.name().to_string()),
         set: |t, _, v| {

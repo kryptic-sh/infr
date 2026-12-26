@@ -279,9 +279,15 @@ That is unlike the AMD Windows driver on the same iGPU model, a separate machine
 slower. RADV's device-local reads (49 to 54 GB/s) are themselves below the
 Windows driver's 62.6.
 
-So under RADV plan 25 S4's `system` placement costs no speed, and it fills
-faster (28.2 GB/s against 13.1 through today's ring). It has two limits on this
-box:
+In the microbenchmark probe under RADV, `system` placement matched device-local
+read speed and filled faster (28.2 GB/s against 13.1 through today's ring).
+However, an end-to-end ABBA run on the Ryzen 9 9950X3D iGPU (Mesa RADV 26.3.3,
+kernel `7.3.10-arch1-1`, release `25f3a9b5b`, `-r 3`, `ubatch=128`, `kv=f16`,
+under `gatr perf`) found `device_local` 30.2%–30.6% faster on decode:
+`Qwen3-0.6B` `tg128@d0` 78.39 vs 60.19 t/s and `pp512@d0` 638.73 vs 621.99 t/s;
+`Qwen3-1.7B` `tg128@d0` 30.40 vs 23.28 t/s and `pp512@d0` 247.45 vs 239.89 t/s.
+So `system` placement stays opt-in rather than default
+([`kernel-tuning.md`](../kernel-tuning.md)). It has two limits on this box:
 
 - **Size.** The system heap is heap 0, 5.24 GiB, half the device-local heap, so
   a `system` default caps the weights it can hold. The heap sizes follow the RAM
@@ -291,9 +297,7 @@ box:
   needs, is refused under RADV, both read-only and copy-on-write. Only an
   anonymous allocation imports, and that is 3 to 14% slower.
 
-So `system` could be RADV's default for weights that fit heap 0, with
-`device_local` past it. Under the AMD Windows driver it stays off. Only this one
-RADV iGPU was measured.
+Under the AMD Windows driver it stays off. Only this one RADV iGPU was measured.
 
 ## RX 9060 XT, RADV
 

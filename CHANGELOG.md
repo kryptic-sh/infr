@@ -143,12 +143,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Vulkan `memory.placement` (`auto | device_local | system`) for integrated
   GPUs**: `MemoryPlan` now supports placing weights, KV cache, activations, and
   pager arenas directly in host-visible system memory on two-heap integrated
-  GPUs (defaulting to `system` on RDNA2 integrated GPUs under RADV via
-  `radv-rdna2-integrated-memory-placement`, while keeping AMD Windows Raphael,
-  single-heap Intel Xe1 ANV, and all discrete GPUs on `device_local`), falling
-  back per allocation to device-local memory when the system heap fills,
-  folding the UMA overflow fallback into `MemoryPlan`, and disabling MoE
-  paging, dense layer streaming, and the host tier under `system` placement.
+  GPUs (defaulting to `device_local` on every device; `system` remains opt-in
+  through `memory.placement=system`, since an end-to-end ABBA run on the Ryzen 9
+  9950X3D RDNA2 iGPU under Mesa RADV 26.3.3 found `device_local` faster on every
+  cell by 2.7% to 30.6%, including `Qwen3-0.6B` `tg128@d0` 60.19 -> 78.39 and
+  `Qwen3-1.7B` `tg128@d0` 23.28 -> 30.40 t/s), falling back per allocation to
+  device-local memory when the system heap fills, folding the UMA overflow
+  fallback into `MemoryPlan`, and disabling MoE paging, dense layer streaming,
+  and the host tier under `system` placement.
 - **Vulkan `memory.upload` (`auto | direct | staged`) and ReBAR direct weight
   upload**: `MemoryPlan` now routes resident weight uploads directly through a
   full-VRAM Resizable BAR mapping under `auto` on discrete GPUs (never on small

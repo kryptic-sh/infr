@@ -258,7 +258,7 @@ pub(super) const ATTN: &[Entry] = &[
         &["-DUSE_PARAMS", "-DSELF_CHUNK"],
     ),
     // `attn_split.decode_gqa_heads`: one workgroup takes 2 or 4 query heads of one kv head, so
-    // each K/V row it loads serves them all (hd 128 without a window; bit-identical to the
+    // each K/V row it loads serves them all (hd 128 without a window; the arithmetic of the
     // one-head builds above).
     ("attn_decode", "attn_decode_g2", &["-DGQA_G=2"]),
     (
@@ -333,7 +333,7 @@ pub(super) const ATTN: &[Entry] = &[
         ],
     ),
     // Short-pipeline twins (`-DQK_SHORT`, `attn_decode.short_pipeline`): half the keys in registers
-    // in the QK loop, bit-identical, for threads that spill in the full one (128 registers, ANV).
+    // in the QK loop, for threads that spill in the full one (128 registers, ANV).
     (
         "attn_decode",
         "attn_decode_g2_short",

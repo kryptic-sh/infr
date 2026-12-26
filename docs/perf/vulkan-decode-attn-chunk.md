@@ -72,9 +72,11 @@ back to the scalar kernel: decode there goes 39.24 -> 45.74 tok/s (+16.6%).
 Shallow kv is where the old floor hurt most, because below 64 keys the split
 path did not qualify at all. From 2048 keys up nothing changes.
 
-Correctness: `attn_decode_parity` still passes bitwise (`f32::to_bits`, no
-tolerance) on both legs — static push-constant and record-once replay — across
-its 8 shapes x 12 configs, including single-key chunks and a ring past its wrap.
+Correctness: `attn_decode_parity` (since replaced by
+`attn_decode_builds_match_their_emulation`) still passed bitwise
+(`f32::to_bits`, no tolerance) on both legs — static push-constant and
+record-once replay — across its 8 shapes x 12 configs, including single-key
+chunks and a ring past its wrap.
 
 ## Reproduce
 

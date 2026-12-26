@@ -542,11 +542,11 @@ pub(super) const PARAMS: &[Param] = &[
         ty: Ty::Schedule(&[1, 2, 4]),
         axis: Axis::None,
         doc: "query heads of one kv group a decode split-K workgroup (attn_decode) takes, so \
-              each K/V row it loads serves that many heads (the _g2/_g4 builds, bit-identical \
-              to 1; hd 128 without a window only); auto: a ladder over the layer's K/V bytes \
-              against device.llc_bytes, 1@0;2@1;4@4 unless a row or setting supplies another; \
-              a layer whose heads per kv head a step does not divide takes the largest of 2 and \
-              1 that does",
+              each K/V row it loads serves that many heads (the _g2/_g4 builds, with 1's \
+              arithmetic per head; hd 128 without a window only); auto: a ladder over the \
+              layer's K/V bytes against device.llc_bytes, 1@0;2@1;4@4 unless a row or setting \
+              supplies another; a layer whose heads per kv head a step does not divide takes \
+              the largest of 2 and 1 that does",
         rule: "2 (cross-tier win across discrete AMD RDNA3, integrated AMD RDNA2, integrated \
                Intel Xe1 and NVIDIA MX550; `auto` selects the cache-aware ladder 1@0;2@1;4@4 \
                against device.llc_bytes; rows set ladders on RX 7900 XTX RADV, RX 9060 XT RADV, \
@@ -594,7 +594,7 @@ pub(super) const PARAMS: &[Param] = &[
         ty: Ty::Bool,
         axis: Axis::None,
         doc: "the decode split-K pass 1 takes the decode-only attn_decode builds where one serves \
-              the shape (bit-identical to the general attn_partial builds it replaces), else \
+              the shape (with the arithmetic of the general attn_partial builds it replaces), else \
               attn_partial",
         rule: "true",
         default: |_, _| Value::Bool(true),
@@ -608,7 +608,7 @@ pub(super) const PARAMS: &[Param] = &[
         ty: Ty::Choice(ShortPipeline::NAMES),
         axis: Axis::None,
         doc: "the head dims whose decode split-K pass 1 holds half the keys at a time in its Q·K \
-              loop (the attn_decode _short builds, bit-identical to the default ones), for a \
+              loop (the attn_decode _short builds, with the default ones' arithmetic), for a \
               device whose threads spill registers in the full loop. hd128: with 2 query heads a \
               workgroup (attn_split.decode_gqa_heads). hd256: every head-dim-256 build. all: \
               both. Every other shape keeps its default build",

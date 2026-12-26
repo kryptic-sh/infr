@@ -357,7 +357,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   attention now admits high-GQA / low-`nkv` shapes, the rows-batched prefill
   shares K/V across 4 heads (bit-identical to 1), and decode steps
   `1@0;2@1;4@4` against the 96 MiB last-level cache (bit-identical across `1`,
-  `2` and `4`).
+  `2` and `4` as measured on that card under Mesa RADV).
 - **Vulkan MoE `small_m` `native_gemv_id_multi_sg` serves `rows > 1`**
   (`45d356503`): subgroup id-GEMV now takes multi-row MoE small-m dispatches
   with `Split::WideGrid` work splitting, with GPU parity coverage for `Q6_K`,

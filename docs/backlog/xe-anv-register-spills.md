@@ -12,11 +12,10 @@ Open:
 
 - **Discrete Xe1 cards other than the A750 (`0x56a1`) are untimed.** The row
   `intel-xe1-discrete-decode-short-pipeline` covers the class by the owner's
-  decision. On each such card: run
-  `attn_decode_short_pipeline_is_bit_identical`, then `infr bench -p 0 -n 64` on
-  Qwen3-0.6B and Qwen3-1.7B Q4_K_M at depths 0, 4096, 16384 and 32768,
-  `attn_decode.short_pipeline` `off` against `hd128` alternated under
-  `gatr perf`, with `llama-bench` beside.
+  decision. On each such card: run `attn_decode_builds_match_their_emulation`,
+  then `infr bench -p 0 -n 64` on Qwen3-0.6B and Qwen3-1.7B Q4_K_M at depths 0,
+  4096, 16384 and 32768, `attn_decode.short_pipeline` `off` against `hd128`
+  alternated under `gatr perf`, with `llama-bench` beside.
 - The integrated Xe1 (Core i7-1355U) was slower with `hd128` at depth
   (`attn_decode.short_pipeline`, [figures](../kernel-tuning.md)), so the row is
   discrete only; the head-256 short builds were not timed there. Why it loses is

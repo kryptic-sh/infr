@@ -1,8 +1,8 @@
 //! Decode split-K attention against a host reference: the partial pass and `attn_combine.comp`
 //! together must give the softmax attention a plain f64 loop gives, at every chunk count.
 //!
-//! `attn_decode_parity` compares two builds of the partial pass with each other, and both feed
-//! the same combine, so an error in the combine cancels there. This file is what holds the
+//! `attn_decode_builds_match_their_emulation` (`kernel_precision/attention/decode.rs`) scores the
+//! partial builds through this combine at the chunk counts its shapes give. This file holds the
 //! combine itself: it loads the partials in batches of 8 chunks with a scalar tail, so the chunk
 //! counts below sit on both sides of every batch edge, and the replay cases leave workgroups past
 //! the live key range whose partials the combine must not read into the result.

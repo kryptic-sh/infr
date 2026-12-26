@@ -3,6 +3,11 @@
 **Status:** planned 2026-12-27; starts after v0.11.0, with S1. Inventory read at
 `3e83831f2`; nothing was run.
 
+Since the inventory, the `attn_decode` bit-for-bit tests of
+`tests/attn_decode_parity.rs` have gone:
+`attn_decode_builds_match_their_emulation` covers them, and "Counts" and A leave
+them out.
+
 The owner's rule (2026-12-27): a GPU test that demands exact equality goes as
 soon as a tolerance test covers the same builds and shapes. That is a per-kernel
 case scored against its emulation or an f64 reference with a computed bound, or
@@ -16,12 +21,12 @@ The rule, and what counts as covered, is in [`AGENTS.md`](../../AGENTS.md),
 
 | Crate                   | A: retire | B: needs a case first | C: keep | D: decide | Total   |
 | ----------------------- | --------- | --------------------- | ------- | --------- | ------- |
-| `infr-vulkan`           | 11        | 82                    | 148     | 11        | 252     |
+| `infr-vulkan`           | 8         | 82                    | 148     | 11        | 249     |
 | `infr-llama`            | 1         | 34                    | 54      | 8         | 97      |
-| **Vulkan total**        | **12**    | **116**               | **202** | **19**    | **349** |
+| **Vulkan total**        | **9**     | **116**               | **202** | **19**    | **346** |
 | `infr-metal` (separate) | 0         | 0                     | 17      | 7         | 24      |
 
-Of the 12 in A, one may go as it stands.
+Of the 9 in A, one may go as it stands.
 
 A model gate judged by measured rows does not count: its bound is not computed.
 
@@ -78,9 +83,6 @@ Do not delete one of these by the table alone.
 | `the_rotated_gemv_is_the_four_dispatches_bit_for_bit` (`src/recorder/exl3_tests.rs`)                   | `exl3_mmv`, `exl3_reduce_had`, `hadamard`                            | The cases run 256 outputs and up to 8 splits, the test 128 to 3072 and 64 splits: add 1024 and 3072 outputs and a 64-split case, then delete.                                                                                           |
 | `the_adapter_fuses_a_decode_projection_unless_fold_of_refuses_it` (`src/recorder/exl3_tests.rs`)       | the same three                                                       | The cases call the recorder: compare the fused and the unfused outputs with a host reference inside the cases' bound. Keep the fold and refusal assertions, and the rewritten graphs' equality with the plain one (the same pipelines). |
 | `exl3_mmv_fuse_had_routes_and_matches_bit_for_bit` (`src/recorder/exl3_tests.rs`)                      | the same three                                                       | The same: judge both routes against a host reference. Keep the route assertions.                                                                                                                                                        |
-| `attn_decode_is_bit_identical_to_attn_partial` (`tests/attn_decode_parity.rs`)                         | `attn_decode_builds_match_their_emulation` (added in `404d150c3`)    | Run it under RADV, on the Xe1 and on the MX550 (it has run under AMD Windows only), then delete; ready on `windows-9060xt/attn-decode-retire`.                                                                                          |
-| `attn_decode_gqa_heads_are_bit_identical` (`tests/attn_decode_parity.rs`)                              | the same                                                             | The same.                                                                                                                                                                                                                               |
-| `attn_decode_short_pipeline_is_bit_identical` (`tests/attn_decode_parity.rs`)                          | the same                                                             | The same.                                                                                                                                                                                                                               |
 | `hadamard_vulkan_is_the_cpu_bits` (`infr-llama`, `tests/seam_op_parity/hadamard.rs`)                   | `hadamard`                                                           | Add an in-place run and a block below 32 to the case. Keep the grids past the workgroup limit as a split-grid test (split against unsplit).                                                                                             |
 
 ## B. Needs a case first
@@ -621,7 +623,7 @@ shared, and their conflicts are settled at landing. Paths are under
 - S10's model cases wait for plan 23 S9; `penalties` does not. Then start with
   the small models and the continued session. The MoE cases wait for the owner.
 - The A list needs no slice of its own. One goes at once; each of the other
-  eleven goes with the addition or run its row names.
+  eight goes with the addition or run its row names.
 
 ## The five most important gaps
 
@@ -643,6 +645,8 @@ After these: no gate scores a continued session or a real MoE model, resident or
 paged.
 
 ## Method and checks
+
+The figures here are the inventory's, and count the tests retired since.
 
 - Universe: tests marked `#[ignore`. `grep -rn '#\[ignore'` gives 703 lines in
   `infr-vulkan`, 288 in `infr-llama` (one is not a test) and 263 in

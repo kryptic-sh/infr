@@ -26,19 +26,20 @@ Xe1 and MX550 cells of 2026-12-10, which ship the `1@0;2@1` rows
   (4.1 to 2.7 ms a layer; one d8192 run takes 14 minutes). A smaller model or a
   shorter `-n` would make it finish.
 - **Ignored probe/bench tests record a decode attention without settling the
-  figure.** `attn_decode_parity.rs` (both recorders), `attn_ktile_probe.rs`,
-  `gemm_bench.rs` and `kv_q8_roundtrip.rs` call `attn_kv_split*` /
-  `attn_live_prologue` without `let _ = be.llc();` first (read in the code
-  2026-12-13: none of the four calls `llc()`). Where a ladder value is in force
-  with no kept figure or row (`INFR_TUNE=attn_split.decode_gqa_heads=auto`, or
-  the built-in `"1@0;2@1"` rows on Intel Xe1 ANV and NVIDIA MX550, which have no
+  figure.** `kernel_precision/attention/decode.rs` (both recorders),
+  `attn_ktile_probe.rs`, `gemm_bench.rs` and `kv_q8_roundtrip.rs` call
+  `attn_kv_split*` / `attn_live_prologue` without `let _ = be.llc();` first
+  (read in the code: none of the four calls `llc()`; `decode.rs` on 2026-12-27,
+  the others on 2026-12-13). Where a ladder value is in force with no kept
+  figure or row (`INFR_TUNE=attn_split.decode_gqa_heads=auto`, or the built-in
+  `"1@0;2@1"` rows on Intel Xe1 ANV and NVIDIA MX550, which have no
   `device.llc_bytes` row), the figure is settled, and so swept, inside the open
-  recording, charging the sweep to it and skewing a timing probe;
-  `attn_decode_parity.rs` and `gemm_bench.rs` pin fixed integer values so they
-  bypass `be.llc()` regardless. The production path settles in
-  `execute`/`execute_chain` (`settle_llc_for_decode` in `adapter/exec.rs`); the
-  fix is to settle before recording, as `attn_split_host`, `kv_addr_parity` and
-  `attn_dsplit_probe.rs` already do.
+  recording, charging the sweep to it and skewing a timing probe; `decode.rs`
+  and `gemm_bench.rs` pin fixed integer values so they bypass `be.llc()`
+  regardless. The production path settles in `execute`/`execute_chain`
+  (`settle_llc_for_decode` in `adapter/exec.rs`); the fix is to settle before
+  recording, as `attn_split_host`, `kv_addr_parity` and `attn_dsplit_probe.rs`
+  already do.
 - **`execute_chain`'s ladder-band decline is untested.** The ignored GPU test
   `a_grouped_decode_tape_records_one_decision_per_op_and_re_records_across_a_band`
   covers the per-token `execute` re-record; the chain branch (`execute_chain`'s

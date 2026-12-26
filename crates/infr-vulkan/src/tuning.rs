@@ -525,7 +525,7 @@ impl MemoryPlacement {
 }
 
 /// `attn_decode.short_pipeline`: the head dims whose split-K pass takes its `-DQK_SHORT` twin,
-/// bit-identical with half the keys in registers. Head dims are switched apart because the two
+/// with half the keys in registers. Head dims are switched apart because the two
 /// loops differ: at 128 the short one still has two keys in flight, at 256 only one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ShortPipeline {

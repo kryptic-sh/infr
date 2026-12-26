@@ -568,8 +568,9 @@ impl<'a> Recorder<'a> {
         // The grid is attn_partial's unless a `-DGQA_G` build takes several heads per workgroup
         // (`gqa` below), which divides its head count. It is `attn_partial_bda`'s hd=128 f16 inner
         // loop with every other arm deleted, which is worth 120 → 96 VGPRs and 4.75 → 2.75 KB LDS
-        // (occupancy 12 → 16 waves/SIMD). The reduction is the same plain `subgroupAdd`, so the
-        // output is BIT-identical — `tests/attn_decode_parity.rs` asserts that on raw bits.
+        // (occupancy 12 → 16 waves/SIMD). The reduction is the same plain `subgroupAdd`; nothing
+        // pins the driver's rounding, so both are held to the reference within its bound
+        // (`kernel_precision/attention/decode.rs`).
         //
         // Every condition below is an arm no member of the specialized family has. Two axes ARE
         // covered (slice 3b): the head dim, via the `hd` argument to `attn_decode_kernel` (128 /

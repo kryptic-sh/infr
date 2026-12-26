@@ -23,10 +23,7 @@ free machine takes its highest item.
    - [`qwen3-deep-int8-kl-mean`](qwen3-deep-int8-kl-mean.md),
      [`qwen3-ub32-prefill-rdna3`](qwen3-ub32-prefill-rdna3.md);
    - [`mla-sg-batch-order`](mla-sg-batch-order.md) (RADV checks and timing of
-     the `mla_sg` fix, then the other kernels) and
-     [`attn-decode-identity-amd`](attn-decode-identity-amd.md) (the runs under
-     RADV, on the Xe1 and on the MX550 that the bit-identity tests' retirement
-     waits for);
+     the `mla_sg` fix, then the other kernels);
    - [`amdwin-deep-float-decode`](amdwin-deep-float-decode.md),
      [`deltanet-chunked-split-tolerance`](deltanet-chunked-split-tolerance.md),
      [`default-kernel-accuracy-audit`](default-kernel-accuracy-audit.md);

@@ -16,8 +16,7 @@
 //! attention, by `tests/attn_split_host.rs`, an ignored test, and only for full-causal spans (no
 //! window, no canvas) up to its largest case. Windowed and ring spans are held to a host
 //! reference by `attn_decode_builds_match_their_emulation`
-//! (`kernel_precision/attention/decode.rs`, ignored too), while `tests/attn_decode_parity.rs`
-//! compares builds of the partial pass with each other. Nothing host-referenced covers a canvas
+//! (`kernel_precision/attention/decode.rs`, ignored too); nothing host-referenced covers a canvas
 //! span.
 //!
 //! The floor is the tuning parameter `attn_split.decode_min_chunk`. An MTP verify batch scores

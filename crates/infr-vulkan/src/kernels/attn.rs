@@ -618,8 +618,8 @@ pub const ATTN_DECODE_DSW: u32 = 32;
 /// so they are correct on a ring cache and on a full-context one. `hd` must be exactly 128, 256 or
 /// 512 — every other head dim keeps `attn_partial`'s runtime `hd4` loops. `gqa_heads` 2 and 4
 /// (the `-DGQA_G` builds, see [`attn_decode_gqa_heads`]) exist for hd 128 without a window only.
-/// `short` (`attn_decode.short_pipeline`, asked for this head dim) takes the bit-identical
-/// `-DQK_SHORT` twin where there is one: hd 256, and hd 128 with two heads.
+/// `short` (`attn_decode.short_pipeline`, asked for this head dim) takes the `-DQK_SHORT` twin
+/// where there is one: hd 256, and hd 128 with two heads.
 pub fn attn_decode_kernel(
     hd: usize,
     swa: bool,

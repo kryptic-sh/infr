@@ -1645,9 +1645,11 @@ cooperative matrices. It replaces `kernels.vulkan.dn_chunk_scan`, `dn_chunk` and
 and `chunked_split` what `INFR_DN_CHUNK_SCAN` did.
 
 `attn_decode.enabled` (default `true`) lets the decode split-K pass 1 take the
-decode-only `attn_decode` builds where one serves the shape; their output is
-bit-identical to the general `attn_partial` builds, which `false` keeps for an
-A/B. It replaces `kernels.vulkan.attn_decode` (`INFR_NO_ATTN_DECODE`).
+decode-only `attn_decode` builds where one serves the shape. They do the
+arithmetic of the general `attn_partial` builds, which `false` keeps for an A/B,
+and both are held to the CPU reference within its bound
+(`attn_decode_builds_match_their_emulation`); a driver may round them apart in
+the last bits. It replaces `kernels.vulkan.attn_decode` (`INFR_NO_ATTN_DECODE`).
 
 `deltanet_seq.ncol` (2, the state columns one `deltanet_seq` workgroup owns),
 `attn_decode.dsw` (32, the lanes that share one key's dot in the decode split-K
@@ -2573,11 +2575,13 @@ in registers at a time in its Q·K loop: two instead of four at head dim 128 wit
 2 query heads a workgroup, one instead of two at head dim 256 (the
 `attn_decode_*_short` builds). Other shapes have no such build and keep theirs.
 It is for a GPU whose threads have few registers: at the 32 lanes these kernels
-pin, ANV gives an Intel Xe1 thread 128 of them. The output is bit-identical
-(`attn_decode_short_pipeline_is_bit_identical`, shown on an Arc A750 under ANV).
-At head dim 256 the short loop still advances by pairs of keys, because the tail
-loop that takes an odd last key keeps the driver from fusing its two dots and
-the main loop does not.
+pin, ANV gives an Intel Xe1 thread 128 of them. The short builds do the default
+ones' arithmetic and are held to the CPU reference within its bound
+(`attn_decode_builds_match_their_emulation`); their output was bit-identical to
+the default ones' on an Arc A750 under ANV, which no test requires. At head dim
+256 the short loop still advances by pairs of keys, because the tail loop that
+takes an odd last key keeps the driver from fusing its two dots and the main
+loop does not.
 
 On that A750, where a build spills decides whether this helps, not how much.
 Compiled by Mesa 26.3.3 ANV (`INTEL_DEBUG=cs` on an Arc A750), the two-head
@@ -2675,27 +2679,27 @@ so the heads that share a KV head each load that chunk's K and V rows; at 2 or 4
 loads serves that many heads. It applies at head dim 128 without a sliding
 window, where those builds exist; other layers take 1, and a layer whose heads
 per KV head the value does not divide takes the largest of 2 and 1 that does.
-The output is bit-identical to 1. It pays where a layer's K/V no longer fits the
-device's last-level cache: on the RX 7900 XTX, Qwen3-8B decode at depth 32768 is
-24.3% faster at 2 than at 1, on the Raphael iGPU Qwen3-1.7B at depth 8192 is
-7.0% faster, on integrated Intel Xe1 Qwen3-0.6B is 11% to 43% faster at depths
-16384 to 32768, and on the NVIDIA MX550 Qwen3-0.6B at depth 4096 is 3.5% faster
-([`perf/vulkan-long-context.md`](perf/vulkan-long-context.md)). Default: `2`
-(proven bit-identical cross-tier win across discrete AMD RDNA3, integrated AMD
-RDNA2, integrated Intel Xe1, and NVIDIA MX550). `auto` selects the built-in
-ladder `1@0;2@1;4@4` over the layer's K and V bytes together
-(`kv_len · nkv · hd · element size · 2`) against `device.llc_bytes`: one head
-while the K/V fits the cache, two from one cache's worth, four from four (two
-query heads a KV head clamp the top step to 2; an unknown cache figure keeps 1).
-An explicit `auto`, fixed value, or ladder in the tuning file, config,
-`INFR_TUNE` or `--set` replaces the default. Built-in ladder rows override the
-default where measured: `auto` (`1@0;2@1;4@4`) on the RX 7900 XTX under Mesa
-RADV (`radv-rx7900xtx-decode-gqa-ladder`), `"2@0;4@4"` on the RX 9060 XT under
-RADV (`radv-rx9060xt-decode-gqa-ladder`), and `"1@0;2@1"` on integrated Intel
-Xe1 under Mesa ANV (`intel-xe-lp-anv-integrated-decode-gqa-ladder`) and on the
-NVIDIA MX550 (`nvidia-mx550-decode-gqa-ladder`), taking `1` while the layer fits
-cache and `2` past it, without `auto`'s `4@4` step, which loses on those two
-devices.
+Each head's arithmetic is that of 1, and both are held to the CPU reference
+within its bound. It pays where a layer's K/V no longer fits the device's
+last-level cache: on the RX 7900 XTX, Qwen3-8B decode at depth 32768 is 24.3%
+faster at 2 than at 1, on the Raphael iGPU Qwen3-1.7B at depth 8192 is 7.0%
+faster, on integrated Intel Xe1 Qwen3-0.6B is 11% to 43% faster at depths 16384
+to 32768, and on the NVIDIA MX550 Qwen3-0.6B at depth 4096 is 3.5% faster
+([`perf/vulkan-long-context.md`](perf/vulkan-long-context.md)). Default: `2` (a
+cross-tier win across discrete AMD RDNA3, integrated AMD RDNA2, integrated Intel
+Xe1, and NVIDIA MX550). `auto` selects the built-in ladder `1@0;2@1;4@4` over
+the layer's K and V bytes together (`kv_len · nkv · hd · element size · 2`)
+against `device.llc_bytes`: one head while the K/V fits the cache, two from one
+cache's worth, four from four (two query heads a KV head clamp the top step to
+2; an unknown cache figure keeps 1). An explicit `auto`, fixed value, or ladder
+in the tuning file, config, `INFR_TUNE` or `--set` replaces the default.
+Built-in ladder rows override the default where measured: `auto` (`1@0;2@1;4@4`)
+on the RX 7900 XTX under Mesa RADV (`radv-rx7900xtx-decode-gqa-ladder`),
+`"2@0;4@4"` on the RX 9060 XT under RADV (`radv-rx9060xt-decode-gqa-ladder`),
+and `"1@0;2@1"` on integrated Intel Xe1 under Mesa ANV
+(`intel-xe-lp-anv-integrated-decode-gqa-ladder`) and on the NVIDIA MX550
+(`nvidia-mx550-decode-gqa-ladder`), taking `1` while the layer fits cache and
+`2` past it, without `auto`'s `4@4` step, which loses on those two devices.
 
 `attn_split.rows_x` (`false` or `true`, default `false`) switches static small-m
 (`rows > 1`) split-K attention pass 1 (`attn_partial.comp`) to the row-major

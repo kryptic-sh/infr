@@ -14,10 +14,13 @@ head of a KV group loaded that group's K and V rows again: four loads of every
 row on Qwen3-8B (32 query heads over 8 KV heads), two on Qwen3-1.7B (16 over 8).
 The tuning parameter `attn_split.decode_gqa_heads` (`docs/kernel-tuning.md`) has
 one workgroup take 2 or 4 heads of a KV head, loading each row once for all of
-them, with each head's arithmetic unchanged: the output is bit-identical
-(`attn_decode_gqa_heads_are_bit_identical`). llama.cpp's Vulkan flash attention
-does the same at decode: it makes the query rows of a workgroup the `gqa_ratio`
-heads of one KV head (`ggml_vk_flash_attn`, `flash_attn_decode_phase_1.comp`).
+them, with each head's arithmetic unchanged, so the output was bit-identical
+where it was tested. The test `attn_decode_gqa_heads_are_bit_identical`, which
+the sections below record, has since been replaced by
+`attn_decode_builds_match_their_emulation`, which holds every build to the CPU
+reference. llama.cpp's Vulkan flash attention does the same at decode: it makes
+the query rows of a workgroup the `gqa_ratio` heads of one KV head
+(`ggml_vk_flash_attn`, `flash_attn_decode_phase_1.comp`).
 
 The earlier attempt at grouping
 ([`decode-at-depth-workgroup-width`](../backlog/decode-at-depth-workgroup-width.md))
@@ -167,10 +170,10 @@ the dispatches and the loads are in
 `attn_split.decode_gqa_heads`, `1`, `2`, `4` and `auto`".
 
 The parity tests (`attn_decode_parity`, `attn_split_host`, `--include-ignored`)
-pass in parallel on both GPUs under RADV: once on the RX 9060 XT (`INFR_DEV=0`),
-and in six logged runs on the Raphael iGPU (`INFR_DEV=1`). The tests do not
-print the device; `infr devices` maps 0 and 1 to those cards. Under the AMD
-Windows driver the same tests fail in parallel on the Raphael
+passed in parallel on both GPUs under RADV: once on the RX 9060 XT
+(`INFR_DEV=0`), and in six logged runs on the Raphael iGPU (`INFR_DEV=1`). The
+tests do not print the device; `infr devices` maps 0 and 1 to those cards. Under
+the AMD Windows driver the same tests failed in parallel on the Raphael
 ([`igpu-staged-upload-corrupt`](../backlog/igpu-staged-upload-corrupt.md)).
 
 **Recorded 2026-12-01 (`ea994aad`), AMD Windows driver:** The parity tests
@@ -341,7 +344,7 @@ the RX 9060 XT, no model loses at depth here. So the table rows
 `intel-xe-lp-anv-integrated-decode-gqa2` and `nvidia-mx550-decode-gqa2` set 2
 and took the shallow cost under the depth rule; both were deleted when 2 became
 the generic default (`82100dd7`). `attn_decode_gqa_heads_are_bit_identical`
-passes on both devices.
+passed on both devices.
 
 What was not measured:
 
@@ -534,8 +537,8 @@ RDNA3. Asked on the PR (2026-11-28) to keep it on their branch. If it comes
 back, it should be a per-device tuning parameter in
 `crates/infr-vulkan/src/tuning/` rather than a global `kernels.vulkan.*` key,
 and needs: a test running every (head dim, group) build it adds, with a
-per-shape check that the batched kernel ran; timings out of code comments;
-`attn_decode_parity.rs`'s module doc updated; a Breaking entry for any new
+per-shape check that the batched kernel ran; timings out of code comments; its
+builds in `kernel_precision/attention/decode.rs`; a Breaking entry for any new
 `VulkanCfg` field; and the MTP verify path gated the same way as decode.
 
 ## The float Q4_K GEMV under the AMD Windows driver

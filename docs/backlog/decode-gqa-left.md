@@ -24,12 +24,11 @@ attention with GQA groups").
 - **Not covered by the grouped builds:** head dims 256 and 512 and
   sliding-window layers (gemma's global layers are hd 256 with GQA), the planar
   Q8 and mainline-quant KV caches, and the bound-SSBO dispatch. Each takes 1.
-- **Bit identity on Raphael holds only run serially under the AMD Windows
-  driver.** In parallel there the parity tests fail on random shapes, one-head
-  legs included, because the parity binary now holds two GPU tests: see
-  [`igpu-staged-upload-corrupt`](igpu-staged-upload-corrupt.md), which is not a
-  decode-attention defect. The passing runs are in `docs/perf/vulkan-decode.md`,
-  "RX 9060 XT under RADV".
+- **Run GPU tests serially on the Raphael under the AMD Windows driver.** Tests
+  in parallel there have failed on random shapes, from large staged uploads
+  landing wrong, not from decode attention: see
+  [`igpu-staged-upload-corrupt`](igpu-staged-upload-corrupt.md), which owes the
+  check that the fix removed it.
 - **No hd-128 model without GQA is cached here**, so "a model without GQA is not
   slower" rests on the narrowing (such a layer takes the unchanged one-head
   build) and on G=1 matching the base build within the spread on the XTX.

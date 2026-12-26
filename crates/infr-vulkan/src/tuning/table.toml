@@ -731,7 +731,7 @@ by = "infr maintainers"
 device = "AMD Radeon RX 7900 XTX (Navi 31, 96 CUs)"
 driver = "Mesa 26.3.1 RADV (MESA_RADV)"
 date = "2026-12-25"
-command = "attn_decode_gqa_heads_are_bit_identical on Vulkan0; selects the cache-aware 1@0;2@1;4@4 ladder against radv-rx7900xtx-llc (device.llc_bytes = 96 MiB)"
+command = "attn_decode_gqa_heads_are_bit_identical on Vulkan0; selects the cache-aware 1@0;2@1;4@4 ladder against radv-rx7900xtx-llc (device.llc_bytes = 96 MiB). That test has since been replaced by attn_decode_builds_match_their_emulation, which passed on this card under Mesa 26.3.3 RADV on 2026-12-27"
 evidence = "bit-identical across 1, 2 and 4 (attn_decode_gqa_heads_are_bit_identical); uses 1 head per workgroup when KV fits inside the 96 MiB Infinity Cache, 2 past 1x LLC, and 4 past 4x LLC, scoped to the RX 7900 XTX device row where device.llc_bytes is set"
 
 [[row]]

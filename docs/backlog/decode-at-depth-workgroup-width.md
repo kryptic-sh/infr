@@ -23,11 +23,11 @@ the OLD reference, so the ratios overstate the remaining headroom by the 4–8%
 slice 3a already took. Treat it as a mid-depth lever: it does NOT close the
 headline gap, where the model is still ~0.64× at d32768. Before leaning on that
 probe again, spend ten minutes on **the unexplained 9.6e-7 drift at w=32** —
-`attn_decode` itself is bit-identical, and neither making every reduction
-`subgroupClusteredAdd(., 32u)` nor constant-folding `sqrt(float(pc.hd))`
-reproduces it. Also note `dsplit_bench`'s "SHIPPED reference" leg now measures
-`attn_decode`, so re-run it under `INFR_TUNE=attn_decode.enabled=false` to
-compare against the old baseline.
+`attn_decode` itself matched `attn_partial` bit for bit when this was looked at,
+and neither making every reduction `subgroupClusteredAdd(., 32u)` nor
+constant-folding `sqrt(float(pc.hd))` reproduces it. Also note `dsplit_bench`'s
+"SHIPPED reference" leg now measures `attn_decode`, so re-run it under
+`INFR_TUNE=attn_decode.enabled=false` to compare against the old baseline.
 
 **Still falling back to `attn_partial`** — each would need its own member of the
 `attn_decode` family: planar-Q8 and mainline-inline quant KV (**this is what

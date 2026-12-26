@@ -13,8 +13,9 @@ only through `Recorder::attention`), all over f16 K and V caches with no sinks,
 bias, soft cap or compressed segment. `attention/decode.rs` covers every
 `attn_decode` build, static and replayed, and the `attn_partial_bda` and
 `_dynac_bda` builds (run on the RX 9060 XT and the Raphael under AMD's Windows
-driver only; RADV, the Xe1, the MX550 and the other cards are owed). The rows in
-`precision_table/table.rs` that name this item have no case:
+driver and under RADV, the RX 7900 XTX under RADV, the Xe1 and the MX550; not on
+other cards). The rows in `precision_table/table.rs` that name this item have no
+case:
 
 - The three-pass attention (`attn_qk*`, `attn_softmax`, `attn_pv*`,
   `attn_pv_reduce`), which serves a head-dim-256 prefill only where the flash

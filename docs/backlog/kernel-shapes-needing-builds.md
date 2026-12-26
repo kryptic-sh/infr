@@ -9,13 +9,13 @@ shape that has only one build would change nothing.
 
 - **`attn_decode.{dsw, wg}` are `fixed`, not settable** (2026-12-06): every
   `attn_decode.comp` build reduces a key's dot over the whole 32-lane subgroup
-  with a plain `subgroupAdd` in a 64-thread workgroup, and that is what keeps it
-  bit-identical to `attn_partial`. The `attn_partial_dsplit` probe that covered
-  `DSW` 1..32 × `DWG` 64/128 is a separate, probe-only kernel. Making them
-  settable means porting `-DDSW`/`-DDWG` into `attn_decode.comp` for every build
-  (hd 128/256/512, SWA, GQA, dynac), giving up bit identity for `DSW < 32` (a
-  clustered reduction, so tolerance rows instead) and choosing the width from
-  the workgroup count (the
+  with a plain `subgroupAdd` in a 64-thread workgroup, the arithmetic of
+  `attn_partial`, and `attn_decode_builds_match_their_emulation` holds every
+  build to the CPU reference. The `attn_partial_dsplit` probe that covered `DSW`
+  1..32 × `DWG` 64/128 is a separate, probe-only kernel. Making them settable
+  means porting `-DDSW`/`-DDWG` into `attn_decode.comp` for every build (hd
+  128/256/512, SWA, GQA, dynac), modelling the clustered reduction's order for
+  `DSW < 32` in that test, and choosing the width from the workgroup count (the
   [`decode-at-depth-workgroup-width`](decode-at-depth-workgroup-width.md) "(b)"
   lever); the probe found narrow widths win only at 512–1024 workgroups and lose
   at 2048.

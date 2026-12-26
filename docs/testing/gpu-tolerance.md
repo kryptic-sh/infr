@@ -3513,9 +3513,8 @@ Not run: RADV, and any speed measurement.
 `attn_decode_builds_match_their_emulation`
 (`kernel_precision/attention/decode.rs`) holds every `attn_decode` build, and
 the `attn_partial` builds decode takes with `attn_decode.enabled` off, to the
-CPU reference at the chunk each path cuts. It covers the shapes of three tests
-that still compare them bit for bit
-(`attn_decode_is_bit_identical_to_attn_partial`,
+CPU reference at the chunk each path cuts. It replaces three tests that compared
+them bit for bit (`attn_decode_is_bit_identical_to_attn_partial`,
 `attn_decode_gqa_heads_are_bit_identical` and
 `attn_decode_short_pipeline_is_bit_identical`): a driver may round two builds of
 one sum apart, and `a_planted_wrong_ring_row_exceeds_the_bound` shows that the
@@ -3548,16 +3547,29 @@ over its floor:
 
 The highest on the RX 9060 XT is at head dim 256: `attn_decode_hd256` and
 `attn_partial` at 4,096 keys, and `attn_decode_hd256_short` at 67. The one-head
-hd128 worst on both cards is at 16,416 keys in chunks of 64. Not run: RADV and
-other cards.
+hd128 worst on both cards is at 16,416 keys in chunks of 64.
 
-Nothing in the shader pins bit identity between the builds. The three tests
-still ask for it, and go once the new test has run under RADV, on the Xe1 and on
-the MX550. On the RX 9060 XT under 26.12.1 those that compare the one-head build
-with `attn_partial` and with the grouped builds fail, and the short-pipeline one
-compares builds whose figures differ there. On the Raphael, the builds compared
-at one chunk print the same figures, which does not show that their bits are
-equal. On the RX 9060 XT the figures differ, the cause not shown:
+**On other drivers** (2026-12-27), release builds: the Xe1 and the MX550 on
+`09d9d771f`; the Mesa 26.3.3 cards on that commit cherry-picked onto
+`e0c68edfa`; the Mesa 26.3.1 RADV cards on `e1a9bd342`. Each card ran the same
+342 runs of 24 kernels, none skipped and none out of bounds, and the planted
+wrong row left the bound on each:
+
+| Card         | Driver            | Highest RMS over its floor                          |
+| ------------ | ----------------- | --------------------------------------------------- |
+| RX 7900 XTX  | RADV, Mesa 26.3.3 | 1.40                                                |
+| Raphael iGPU | RADV, Mesa 26.3.3 | 1.40                                                |
+| RX 9060 XT   | RADV, Mesa 26.3.1 | 1.40, `attn_partial_dynac_bda` at 4,096 keys, hd256 |
+| Raphael iGPU | RADV, Mesa 26.3.1 | 1.40, `attn_partial_dynac_bda` at 4,096 keys, hd256 |
+| Intel Xe1    | Mesa 26.3.1       | 1.45, the `_g2` builds at 71 keys, hd128            |
+| NVIDIA MX550 | 620.85.02         | 1.40, the `_g2` builds at 67 keys, hd128            |
+
+Not run: other cards.
+
+Bit identity between the builds is not required, and nothing pins it. On the
+Raphael under AMD's Windows driver, the builds compared at one chunk print the
+same figures, which does not show that their bits are equal. On the RX 9060 XT
+under 26.12.1 the figures differ, the cause not shown:
 
 - the one-head hd128 build without a window from `attn_partial` and from the
   `_g2`/`_g4` builds in every shape;
@@ -5549,7 +5561,7 @@ INFR_DEV=Vulkan0 cargo nextest run --release --run-ignored all --test-threads 1 
     | binary(shared_decode_parity) | binary(pager_gemv_parity)
     | binary(pager_mmq_parity) | binary(first_forward_split)
     | binary(work_split_parity) | binary(dense_float_stream_parity)
-    | binary(attn_decode_parity) | binary(attn_split_host)
+    | binary(attn_split_host)
     | binary(kq_fma_gemv) | binary(nc_gemm_parity) | test(linear_f32)))
   | test(gpu_seam) | test(gpu_synthetic) | test(gpu_prefill) | test(lfm3)
   | test(qwen35) | test(gemma) | test(paged) | test(deepseek) | test(dsv4)
@@ -5566,15 +5578,15 @@ tokens deep per configuration.
 
 The second line of `infr-vulkan` binaries came with the kernels of PRs 105 to
 107 (2026-11-22): the float decode GEMVs' streamed parity, decode split-K
-attention against its general build and against a host reference, the fp32
-K-quant GEMVs with the tuning parameter that selects them, and `small_m_bench`'s
-two f32 GEMV parity tests by name. The last line keeps the micro-benches that
-share those binaries out. The logits tail's binary (`logits_tail`) left the
-filter on 2026-12-09: its two checks moved to the per-kernel harness (the
-`softcap` and `argmax` families of `kernel_precision`, which `kind(lib)`
-selects), and what is left of it is its timing bench. `binary(nc_gemm_parity)`
-was added on 2026-11-27 for the prefill GEMM tiles' parity and determinism tests
-(the pre-plan-23 Kahan-enforcement tests
+attention against a host reference (its builds are scored in `kind(lib)`), the
+fp32 K-quant GEMVs with the tuning parameter that selects them, and
+`small_m_bench`'s two f32 GEMV parity tests by name. The last line keeps the
+micro-benches that share those binaries out. The logits tail's binary
+(`logits_tail`) left the filter on 2026-12-09: its two checks moved to the
+per-kernel harness (the `softcap` and `argmax` families of `kernel_precision`,
+which `kind(lib)` selects), and what is left of it is its timing bench.
+`binary(nc_gemm_parity)` was added on 2026-11-27 for the prefill GEMM tiles'
+parity and determinism tests (the pre-plan-23 Kahan-enforcement tests
 `nc_kq_fma_gemm_is_as_accurate_as_the_gemv` and
 `nc_kq_fma_splitk_is_as_accurate_as_the_gemv` were replaced in plan 23 S10 by
 `kernel_precision::kq_fma_gemm_matches_its_emulation`, which `kind(lib)`

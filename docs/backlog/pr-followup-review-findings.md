@@ -54,8 +54,7 @@ reviewer, none was run.
 - **No host-referenced cover for canvas split-K spans.**
   `tests/attn_split_host.rs` holds exactly-once scanning against a host
   attention for full-causal spans only, and is ignored; windowed and ring spans
-  are held by `attn_decode_builds_match_their_emulation`, while
-  `tests/attn_decode_parity.rs` compares two kernel builds.
+  are held by `attn_decode_builds_match_their_emulation`.
   `the_chunks_cover_each_key_once`, which only checked a helper of its own, is
   deleted.
 - **The AMD integrated `queue.family` row cannot be limited to Windows.** The

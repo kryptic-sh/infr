@@ -42,11 +42,7 @@ for each attention build first. `native_gemm.comp`, `sample_topk.comp` and most
 
 - Comments in `native_gemm_mmq_iq2_s.comp`, `attn_nc_fa.comp` (`GQA_G`,
   `ROWS64`), `attn_partial_mrows.comp` (`GQA_G`), `native_gemv_f32.comp`
-  (`MROW`), `native_gemv_rm.comp` and `native_gemv_kq_fma_mrow.comp`, and the
-  comments on `attn_decode`'s bit identity outside its shader
-  (`recorder/attention_split.rs`, `tests/attn_decode_parity.rs`, and for the
-  `_short` builds `kernels/attn.rs`, `tuning.rs`, `tuning/families/attention.rs`
-  and `build/shaders/attn.rs`).
+  (`MROW`), `native_gemv_rm.comp` and `native_gemv_kq_fma_mrow.comp`.
 - `precise` on an explicit `fma`, which puts no `NoContraction` on it
   ([shader guidelines](../internals/shader-guidelines.md), rule 6):
   `native_gemv_kq_warp.comp`, `native_gemv_kq_warp_mrow.comp` and

@@ -1,7 +1,7 @@
 # 52 — Hot open-weight model families
 
-**Status:** not started (2026-12-25); waits on kernel perf wave
-([Plan 48](48-shader-guidelines-rollout.md), [Plan 51](51-cpu-kernel-speed.md)).
+**Status:** S1 in progress (2026-12-26); next in the model order, now that the
+kernel perf wave has landed.
 
 ## Goal
 

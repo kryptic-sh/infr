@@ -750,11 +750,11 @@ session that learns another sends it to the orchestrator, which adds it here.
 
 ## What to work on
 
-- **The order (owner, 2026-12-22):** what blocks other work, then accuracy, then
-  the biggest speed gaps, then smaller gains, then cleanup. New model support
-  comes last, after all of these. A free machine takes the highest item it can
-  do. The target is to beat llama.cpp on every supported model and on every
-  machine's hardware, shallow and at 16k and 32k depth, with accuracy held.
+- **The order (owner, 2026-12-26):** what blocks other work, then accuracy
+  defects, then new model families, then the remaining speed gaps, then smaller
+  gains and cleanup. A free machine takes the highest item it can do. The target
+  is to beat llama.cpp on every supported model and on every machine's hardware,
+  shallow and at 16k and 32k depth, with accuracy held.
   `docs/backlog/work-queue.md` has the current queue.
 - Accuracy comes first. A performance change is accepted when its output stays
   within the accuracy bounds: unchanged (shown by a bit-identity check), or held

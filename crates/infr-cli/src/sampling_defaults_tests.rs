@@ -49,6 +49,7 @@ fn arch_sampling_table_is_family_specific() {
     // Qwen3.x thinking rec; also the fallback for any unknown arch.
     assert_eq!(arch_sampling(QWEN3), (0.6, 20, 0.95));
     assert_eq!(arch_sampling(QWEN35_MOE), (0.6, 20, 0.95));
+    assert_eq!(arch_sampling(MISTRAL4), (0.6, 20, 0.95));
     assert_eq!(arch_sampling("some-future-arch"), (0.6, 20, 0.95));
     // Qwen2/2.5 runs hotter with a tighter nucleus.
     assert_eq!(arch_sampling(QWEN2), (0.7, 20, 0.8));

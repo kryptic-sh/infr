@@ -492,46 +492,43 @@ fn mla_score_scale(c: &Config, dims: &MlaDims) -> f32 {
     let MlaDims {
         qk_nope, qk_rope, ..
     } = *dims;
-    // YaRN mscale² adjustment (llama.cpp `src/models/deepseek2.cpp`, applied as a
-    // CONSTANT whenever yarn scaling is on — not gated on context length): the
-    // interpolated frequencies soften the attention, so the score is boosted by
-    // `mscale²` where `mscale = attn_factor_org * (1 + 0.1*log_mul*ln(1/freq_scale))`
-    // and `attn_factor_org = yarn_attn_factor * (1 + 0.1*ln(1/freq_scale))` with
-    // `yarn_attn_factor = ratio/(1 + 0.1*ln(1/freq_scale))` when log_mul != 0
-    // (`config::yarn_mscale_ratio`; on deepseek2 the ratio is 1, so attn_factor_org =
-    // 1.0 for V2-Lite's log_mul = 0.707). ggml's rope ALSO scales
-    // the q_pe/k_pe vectors themselves by `attn_factor_org` (`rope_yarn`'s `mscale`);
-    // that reaches only the rotary half of the score, so it cannot be folded into this
-    // whole-score scale — the `mla_q_gain` multiply in `emit_mla_attention` applies it, and
-    // the kernels need only the frequency divisors.
-    // The GGUF's `rope.scaling.attn_factor` multiplies `attn_factor` BEFORE
-    // `attn_factor_org` is recovered from it, matching llama-context.cpp's
-    // `cparams.yarn_attn_factor *= hparams.rope_attn_factor`. Plain (non-yarn) MLA has
-    // `freq_scale = 1`, so the same expression collapses to `attn_factor²/sqrt(...)`.
-    if c.rope_scaling_yarn {
-        // fs_inv = ln(1/freq_scale) = ln(factor) — NOT ln(1/factor) (that is the
-        // negative; the GGUF's factor=40 gives +ln 40 = +3.6889).
-        let fs_inv = infr_core::math::ln(c.rope_scaling_factor);
-        // `yarn_mscale_ratio` is exactly 1 on deepseek2, and differs from it on
-        // deepseek32 with a multiplier other than 1 (the reference keys that rule on
-        // the arch string).
-        let yarn_attn_factor = if c.rope_yarn_log_mul != 0.0 {
-            crate::config::yarn_mscale_ratio(
-                c.deepseek32,
-                c.rope_scaling_factor,
-                c.rope_yarn_log_mul,
-            ) * (1.0 / (1.0 + 0.1 * fs_inv))
-        } else {
-            1.0
-        };
-        let attn_factor = yarn_attn_factor * c.rope_attn_factor;
-        let attn_factor_org = attn_factor * (1.0 + 0.1 * fs_inv);
-        let mscale = attn_factor_org * (1.0 + 0.1 * c.rope_yarn_log_mul * fs_inv);
-        mscale * mscale / ((qk_nope + qk_rope) as f32).sqrt()
+    // YaRN mscale² adjustment (llama.cpp `src/models/deepseek2.cpp`, applied as a CONSTANT —
+    // not gated on context length): the interpolated frequencies soften the attention, so the
+    // score is boosted by `mscale²` where `mscale = attn_factor_org * (1 + 0.1*log_mul*ln(f))`,
+    // `attn_factor_org = attn_factor * (1 + 0.1*ln(f))` and `attn_factor` is llama-context.cpp's
+    // `cparams.yarn_attn_factor`, `rope.scaling.attn_factor` included. ggml's rope ALSO scales
+    // the q_pe/k_pe vectors themselves; that reaches only the rotary half of the score, so it
+    // cannot be folded into this whole-score scale — the `mla_q_gain` multiply in
+    // `emit_mla_attention` applies it (`Config::mla_rope_magnitude`), and the kernels need only
+    // the frequency divisors. Without YaRN `f` is 1, so this collapses to
+    // `attn_factor²/sqrt(...)`.
+    //
+    // fs_inv = ln(1/freq_scale) = ln(factor) — NOT ln(1/factor) (that is the negative; the
+    // GGUF's factor=40 gives +ln 40 = +3.6889). Without YaRN `freq_scale` is 1.
+    let fs_inv = if c.rope_scaling_yarn {
+        infr_core::math::ln(c.rope_scaling_factor)
     } else {
-        let mscale = c.rope_attn_factor;
-        mscale * mscale / ((qk_nope + qk_rope) as f32).sqrt()
-    }
+        0.0
+    };
+    let yarn_attn_factor = if c.rope_yarn_ext_factor == 0.0 {
+        // No ramp: llama.cpp takes `rope.scaling.yarn_attn_factor` as it stands.
+        c.rope_yarn_attn_factor
+    } else if c.rope_scaling_yarn && c.rope_yarn_log_mul != 0.0 {
+        // `yarn_mscale_ratio` is exactly 1 on the `deepseek2` arch string, and differs from it on
+        // `deepseek32` and `mistral4` with a multiplier other than 1 (the reference keys that rule
+        // on the arch string).
+        crate::config::yarn_mscale_ratio(
+            c.deepseek2_arch,
+            c.rope_scaling_factor,
+            c.rope_yarn_log_mul,
+        ) * (1.0 / (1.0 + 0.1 * fs_inv))
+    } else {
+        1.0
+    };
+    let attn_factor = yarn_attn_factor * c.rope_attn_factor;
+    let attn_factor_org = attn_factor * (1.0 + 0.1 * fs_inv);
+    let mscale = attn_factor_org * (1.0 + 0.1 * c.rope_yarn_log_mul * fs_inv);
+    mscale * mscale / ((qk_nope + qk_rope) as f32).sqrt()
 }
 
 /// The MLA attention over the cached keys, and `wo` into `sub`.
@@ -639,3 +636,7 @@ fn emit_mla_attention(
         w_off: 0,
     });
 }
+
+#[cfg(test)]
+#[path = "mla_tests.rs"]
+mod tests;

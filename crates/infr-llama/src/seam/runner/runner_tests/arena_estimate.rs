@@ -1578,6 +1578,7 @@ fn deepseek2_lite_spec() -> ModelSpec {
             rope_theta: 10_000.0,
             swa_rope_theta: 10_000.0,
             rope_attn_factor: 1.0,
+            rope_yarn_attn_factor: 1.0,
             rms_eps: 1e-6,
             vocab: 102_400,
             ffn_act: Some(Activation::Silu),

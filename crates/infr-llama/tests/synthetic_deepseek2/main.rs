@@ -775,6 +775,7 @@ mod deepseek2;
 mod deepseek32;
 mod deepseek4;
 mod llama_cpp_oracle;
+mod mistral4;
 mod mistral_large3;
 mod mla_magnitude;
 mod vulkan;

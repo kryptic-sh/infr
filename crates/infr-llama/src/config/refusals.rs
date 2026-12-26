@@ -84,8 +84,8 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
             add(&FFN_SCALES);
         }
         // `llama_model_deepseek2::graph`: build_attn(wo_s) and output_s only — the MLA projections
-        // and both FFN shapes take no scale.
-        arch::DEEPSEEK2 => add(&["attn_output", "output"]),
+        // and both FFN shapes take no scale. `mistral4` reuses that graph unchanged.
+        arch::DEEPSEEK2 | arch::MISTRAL4 => add(&["attn_output", "output"]),
         // `llama_model_deepseek32::graph`: build_attn(wo_s), the dense build_ffn, build_moe_ffn
         // (*_exps_s), the shared expert's build_ffn(*_shexp_s), output_s.
         arch::DEEPSEEK32 => {
@@ -234,7 +234,7 @@ pub(super) struct RopeReads {
 /// - **A scaling type and factor** (`load_hparams`): an absent `rope.scaling.type` is `linear`;
 ///   an absent or zero factor (`rope.scaling.factor`, else the older `rope.scale_linear`) is no
 ///   scaling, as is a factor of 1 and the type `none`. Anything else scales. infr applies it on
-///   deepseek2 / deepseek32 and qwen2 / qwen3 / qwen3moe for `yarn` (the qwen archs through
+///   deepseek2 / mistral4 / deepseek32 and qwen2 / qwen3 / qwen3moe for `yarn` (the qwen archs through
 ///   `Yarn::declared`, whose rope must cover the whole head) and on deepseek4 (whose branch above
 ///   checks the type itself) and for `linear` on gemma3 (`gemma3_linear_factor`: its global
 ///   layers), and nowhere else: `linear` on any other arch and `yarn` on any other arch are
@@ -258,8 +258,10 @@ pub(super) struct RopeReads {
 /// - **A `rope.scaling.type` that is not a string**: llama.cpp's typed `get_key` throws on it.
 ///
 /// `rope_freqs.weight` is applied wherever llama.cpp applies it (`Config::rope_freq_factors`), and
-/// the keys only other archs' loaders read (`rope.scaling.alpha`, the `yarn_*` keys) cannot change
-/// these archs' math.
+/// `rope.scaling.alpha`, which only other archs' loaders read, cannot change these archs' math.
+/// The `yarn_*` keys are not checked here: what each path reads of them is `ArchCtx::rope_scaling`'s
+/// (the ramp corners and the extrapolation and attention factors of a `mistral4` file, not those
+/// of a `deepseek*` one).
 pub(super) fn refuse_unapplied_rope(
     g: &Gguf,
     arch: &str,

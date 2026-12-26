@@ -12,7 +12,7 @@ use super::qwen35::{check_recurrent_layers, qwen35_recurrent_block, qwen35_rope_
 use super::refusals::{
     RopeReads, qkv_projection_biases, refuse_unapplied_rope, refuse_unapplied_weight_scales,
 };
-use super::rope::rope_dimension_count;
+use super::rope::{RopeScaling, rope_dimension_count};
 use super::{Config, LLAMA4_ATTN_CHUNK, MoeConfig};
 use crate::yarn::Yarn;
 use crate::{check_per_layer_len, meta_f64, meta_u64, meta_value_kind};
@@ -55,6 +55,7 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::QWEN2
         | crate::arch::DEEPSEEK
         | crate::arch::DEEPSEEK2
+        | crate::arch::MISTRAL4
         | crate::arch::DEEPSEEK32
         | crate::arch::DEEPSEEK4
         | crate::arch::BITNET
@@ -125,12 +126,16 @@ impl<'a> ArchCtx<'a> {
         let deepseek = arch == crate::arch::DEEPSEEK;
         // DeepSeek V3.2 IS deepseek2 plus the lightning indexer: the same absorbed MLA, the same
         // one-compressed-row KV geometry, the same group-limited MoE with router bias, the same
-        // dense-lead threshold and the same YaRN. So `deepseek2` — which is what every one of those
-        // gates reads, here and in `seam` — widens to cover it, exactly as `gemma4` widens over
-        // `diffusion-gemma` and `qwen35` over `qwen35moe` below. `deepseek32` alone gates the parts
-        // that genuinely differ (mandatory MLA / q_lora_rank / expert_gating_func, the indexer).
+        // dense-lead threshold and the same YaRN. Mistral Small 4 (`mistral4`) is the same alias:
+        // llama.cpp's `llama_model_mistral4` subclasses `llama_model_deepseek2` and reuses its
+        // loaders and graph, with only `mistral4.*` metadata keys. So `deepseek2` — which is what
+        // every one of those gates reads, here and in `seam` — widens to cover both, exactly as
+        // `gemma4` widens over `diffusion-gemma` and `qwen35` over `qwen35moe` below. `deepseek32`
+        // alone gates the parts that genuinely differ (mandatory MLA / q_lora_rank /
+        // expert_gating_func, the indexer).
         let deepseek32 = arch == crate::arch::DEEPSEEK32;
-        let deepseek2 = arch == crate::arch::DEEPSEEK2 || deepseek32;
+        let deepseek2 =
+            arch == crate::arch::DEEPSEEK2 || arch == crate::arch::MISTRAL4 || deepseek32;
         // DeepSeek V4 does NOT widen `deepseek2`, and that is the whole point: V4 is not MLA. It
         // has no `kv_lora_rank`, no `wk_b`/`wv_b` and no compressed-KV row, so every `deepseek2`
         // gate — the MLA mixer, `kv_row_elems`' 576-wide row, the f16-only cache, the group-limited
@@ -707,19 +712,21 @@ impl Config {
         // The model's trained context length (its default max context). Default 8192 if absent.
         let n_ctx_train = declared_context_length(g, &arch)?;
         let yarn_file = Yarn::declared(g, &arch, n_ctx_train)?;
-        let (
-            rope_scaling_yarn,
-            rope_scaling_factor,
-            rope_scaling_orig_ctx,
-            rope_attn_factor,
-            rope_yarn_beta_fast,
-            rope_yarn_beta_slow,
-        ) = cx.rope_scaling(n_ctx_train, yarn_file)?;
-        // Only the generic archs read it; DeepSeek ramps in full.
-        let rope_yarn_ext_factor = yarn_file.map_or(0.0, |y| y.ext_factor);
+        let RopeScaling {
+            yarn: rope_scaling_yarn,
+            factor: rope_scaling_factor,
+            orig_ctx: rope_scaling_orig_ctx,
+            attn_factor: rope_attn_factor,
+            beta_fast: rope_yarn_beta_fast,
+            beta_slow: rope_yarn_beta_slow,
+            ext_factor: rope_yarn_ext_factor,
+            yarn_attn_factor: rope_yarn_attn_factor,
+        } = cx.rope_scaling(n_ctx_train, yarn_file)?;
         let rope_linear_factor = gemma3_linear_factor(g, &arch)?;
         cx.check_mla_rope(
             rope_scaling_yarn,
+            rope_yarn_ext_factor,
+            rope_yarn_attn_factor,
             rope_scaling_factor,
             rope_yarn_log_mul,
             rope_attn_factor,
@@ -948,6 +955,7 @@ impl Config {
             n_layer_dense_lead,
             optional_router_bias: deepseek2 || ernie4_5_moe,
             deepseek2,
+            deepseek2_arch: arch == crate::arch::DEEPSEEK2,
             fused_exps_layers: if deepseek2 && !deepseek32 {
                 fused_exps_layers(g)
             } else {
@@ -986,6 +994,7 @@ impl Config {
             rope_yarn_beta_fast,
             rope_yarn_beta_slow,
             rope_yarn_ext_factor,
+            rope_yarn_attn_factor,
             rope_linear_factor,
             is_lite,
             #[cfg(feature = "mutations")]

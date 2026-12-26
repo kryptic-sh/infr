@@ -14,11 +14,12 @@ use infr_core::loader::MetaValue;
 /// the `mscale_all_dims` there), before dividing it by `1 + 0.1·ln(f)` and multiplying in
 /// `rope.scaling.attn_factor`. `get_mscale(f, m) = 0.1·m·ln(f) + 1` for `f > 1`, else 1.
 ///
-/// The rule is keyed on the arch string: `mscale` is 1, except on `deepseek2` with a multiplier
-/// other than 1, where it is the multiplier itself and the ratio is exactly 1. `deepseek32` has no
-/// such case, so there a multiplier other than 1 leaves a ratio, in the rope magnitude
-/// ([`mla_rope_mscale`]) and in the MLA score scale the runner derives from it both.
-pub fn yarn_mscale_ratio(deepseek32: bool, factor: f32, log_mul: f32) -> f32 {
+/// The rule is keyed on the arch string: `mscale` is the multiplier (`mscale_all_dim`) only on
+/// `deepseek2` itself, which carries `llama_model_deepseek2::get_yarn_attn_factor`'s special case
+/// so a multiplier other than 1 leaves a ratio of exactly 1. Every other arch — `deepseek32` and
+/// `mistral4` included — takes the generic ratio `get_mscale(f, 1) / get_mscale(f, m)`, in the
+/// rope magnitude ([`mla_rope_mscale`]) and in the MLA score scale the runner derives from it.
+pub fn yarn_mscale_ratio(deepseek2_arch: bool, factor: f32, log_mul: f32) -> f32 {
     let get_mscale = |m: f32| {
         if factor <= 1.0 {
             1.0
@@ -26,7 +27,7 @@ pub fn yarn_mscale_ratio(deepseek32: bool, factor: f32, log_mul: f32) -> f32 {
             0.1 * m * infr_core::math::ln(factor) + 1.0
         }
     };
-    let mscale = if !deepseek32 && log_mul != 1.0 {
+    let mscale = if deepseek2_arch && log_mul != 1.0 {
         log_mul
     } else {
         1.0
@@ -45,19 +46,28 @@ pub fn yarn_mscale_ratio(deepseek32: bool, factor: f32, log_mul: f32) -> f32 {
 /// `rope.scaling.attn_factor` alone. The two `1 + 0.1·ln(f)` cancel, leaving the ratio times
 /// `rope.scaling.attn_factor`, which on `deepseek2` with a multiplier is that factor alone.
 ///
+/// With `ext_factor == 0` (a `mistral4` file's to declare) neither `get_yarn_attn_factor` nor
+/// `rope_yarn` computes anything: `attn_factor` is `rope.scaling.yarn_attn_factor` (`yarn_attn`)
+/// times `rope.scaling.attn_factor`, YaRN or not.
+///
 /// [`Config::mla_rope_magnitude`] hands this to the runner, which applies it.
 pub(super) fn mla_rope_mscale(
-    deepseek32: bool,
+    deepseek2_arch: bool,
     yarn: bool,
+    ext_factor: f32,
+    yarn_attn: f32,
     factor: f32,
     log_mul: f32,
     attn_factor: f32,
 ) -> f32 {
+    if ext_factor == 0.0 {
+        return yarn_attn * attn_factor;
+    }
     if !yarn {
         return attn_factor;
     }
     let ratio = if log_mul != 0.0 {
-        yarn_mscale_ratio(deepseek32, factor, log_mul)
+        yarn_mscale_ratio(deepseek2_arch, factor, log_mul)
     } else if factor > 1.0 {
         // `get_mscale(f, 1)`.
         0.1 * infr_core::math::ln(factor) + 1.0
@@ -74,6 +84,7 @@ impl ArchCtx<'_> {
     pub(super) fn mla_keys(&self) -> Result<(usize, usize, usize, usize, usize)> {
         let Self {
             g,
+            arch,
             deepseek2,
             deepseek32,
             ..
@@ -110,7 +121,8 @@ impl ArchCtx<'_> {
                 };
                 let qlr = model_number(&qlr_key, qlr)?;
                 let kvlr_key = mk("attention.kv_lora_rank");
-                let kvlr = meta_u64(g, &kvlr_key)?.context("deepseek2.attention.kv_lora_rank")?;
+                let kvlr =
+                    meta_u64(g, &kvlr_key)?.with_context(|| format!("{kvlr_key} missing"))?;
                 let kvlr = model_number(&kvlr_key, kvlr)?;
                 // No default for either MLA length: `head_k_mla`/`v_head_dim` below are derived
                 // from them and nothing downstream can detect a wrong guess — the attention is
@@ -119,11 +131,11 @@ impl ArchCtx<'_> {
                 // which infr does not implement; refuse the file instead.
                 let key_mla = mk("attention.key_length_mla");
                 let Some(klen) = meta_u64(g, &key_mla)? else {
-                    bail!("{key_mla} missing: deepseek2 MLA head dims cannot be derived");
+                    bail!("{key_mla} missing: {arch} MLA head dims cannot be derived");
                 };
                 let value_mla = mk("attention.value_length_mla");
                 let Some(vlen) = meta_u64(g, &value_mla)? else {
-                    bail!("{value_mla} missing: deepseek2 MLA head dims cannot be derived");
+                    bail!("{value_mla} missing: {arch} MLA head dims cannot be derived");
                 };
                 let rope_key = mk("rope.dimension_count");
                 let qkr = even_rope_dimension(&rope_key, meta_u64(g, &rope_key)?.unwrap_or(64))?;
@@ -196,21 +208,22 @@ impl ArchCtx<'_> {
     pub(super) fn check_mla_rope(
         &self,
         rope_scaling_yarn: bool,
+        rope_yarn_ext_factor: f32,
+        rope_yarn_attn_factor: f32,
         rope_scaling_factor: f32,
         rope_yarn_log_mul: f32,
         rope_attn_factor: f32,
     ) -> Result<()> {
         let Self {
-            arch,
-            deepseek2,
-            deepseek32,
-            ..
+            arch, deepseek2, ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         if deepseek2 {
             let m = mla_rope_mscale(
-                deepseek32,
+                arch == crate::arch::DEEPSEEK2,
                 rope_scaling_yarn,
+                rope_yarn_ext_factor,
+                rope_yarn_attn_factor,
                 rope_scaling_factor,
                 rope_yarn_log_mul,
                 rope_attn_factor,
@@ -221,11 +234,13 @@ impl ArchCtx<'_> {
             if !(m * m).is_finite() {
                 bail!(
                     "{arch} MLA rope: ggml_rope_ext would scale the rotary halves of Q and K by \
-                     {m} ({} = {rope_attn_factor}, {} = {}, {} = {rope_scaling_factor}, YaRN {})",
+                     {m} ({} = {rope_attn_factor}, {} = {}, {} = {rope_scaling_factor}, {} = \
+                     {rope_yarn_attn_factor}, YaRN {})",
                     mk("rope.scaling.attn_factor"),
                     mk("rope.scaling.yarn_log_multiplier"),
                     rope_yarn_log_mul * 0.1,
                     mk("rope.scaling.factor"),
+                    mk("rope.scaling.yarn_attn_factor"),
                     if rope_scaling_yarn { "on" } else { "off" },
                 );
             }
@@ -651,8 +666,10 @@ impl Config {
             return 1.0;
         }
         mla_rope_mscale(
-            self.deepseek32,
+            self.deepseek2_arch,
             self.rope_scaling_yarn,
+            self.rope_yarn_ext_factor,
+            self.rope_yarn_attn_factor,
             self.rope_scaling_factor,
             self.rope_yarn_log_mul,
             self.rope_attn_factor,

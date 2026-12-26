@@ -267,15 +267,22 @@ pub struct Config {
     /// none) and ernie4_5-moe. deepseek4 requires it per layer and is handled on its own; every
     /// other arch's reference never loads it.
     pub optional_router_bias: bool,
-    /// DeepSeek V2+: `true` for `arch == "deepseek2"` AND for `arch == "deepseek32"` (V3.2 is the
-    /// same skeleton plus an indexer — see [`Config::deepseek32`]). Gates MLA attention (absorbed
-    /// form with asymmetric K/V dims + single K row), YaRN rope scaling, and group-limited MoE
-    /// routing with router bias correction. See docs/models/deepseek.md § Stage 2.
+    /// DeepSeek V2+: `true` for `arch == "deepseek2"`, `arch == "deepseek32"` (V3.2 is the same
+    /// skeleton plus an indexer — see [`Config::deepseek32`]) and `arch == "mistral4"` (Mistral
+    /// Small 4's class subclasses `llama_model_deepseek2` and reuses its loaders and graph).
+    /// Gates MLA attention (absorbed form with asymmetric K/V dims + single K row), YaRN rope
+    /// scaling, and group-limited MoE routing with router bias correction. See
+    /// docs/models/deepseek.md § Stage 2.
     pub deepseek2: bool,
+    /// `true` only for `arch == "deepseek2"` itself: `llama_model_deepseek2::get_yarn_attn_factor`
+    /// applies its `mscale = mscale_all_dim` cancellation only when the arch string equals
+    /// `LLM_ARCH_DEEPSEEK2`; `deepseek32` and `mistral4` use the generic ratio. `false` from
+    /// `Default`.
+    pub(crate) deepseek2_arch: bool,
     /// The routed layers whose file ships the gate and up experts as one `ffn_gate_up_exps` bank
     /// (`[n_embd, 2*n_ff_exp, n_expert]`, gate rows first) instead of the `ffn_gate_exps` /
     /// `ffn_up_exps` pair. llama.cpp's `deepseek2` loader tries the fused bank first, per layer;
-    /// its Mistral Small 4 converter writes it. Only filled for `deepseek2`
+    /// its Mistral Small 4 converter writes it. Only filled for `deepseek2` and `mistral4`
     /// (`deepseek32`'s loader takes the pair alone); the dual-FFN archs always fuse and are
     /// covered by [`Config::dual_moe`] instead.
     pub(crate) fused_exps_layers: std::collections::BTreeSet<usize>,
@@ -439,17 +446,24 @@ pub struct Config {
     /// `dsv4_rope_attn_factor` in place of `cparams.yarn_attn_factor`.
     pub rope_attn_factor: f32,
     /// YaRN: the ramp's high-frequency corner, the `beta_fast` of
-    /// `ggml_rope_yarn_corr_dims`'s START dim. `rope.scaling.yarn_beta_fast` on the generic archs;
-    /// always `YARN_BETA_FAST` on DeepSeek, whose loaders here do not read it.
+    /// `ggml_rope_yarn_corr_dims`'s START dim. `rope.scaling.yarn_beta_fast` on the generic archs
+    /// and `mistral4`; always `YARN_BETA_FAST` on the `deepseek*` arch strings, which do not read
+    /// it here (docs/backlog/rope-scaling-left.md).
     pub rope_yarn_beta_fast: f32,
     /// YaRN: the ramp's low-frequency corner, the `beta_slow` of
-    /// `ggml_rope_yarn_corr_dims`'s END dim. `rope.scaling.yarn_beta_slow` on the generic archs;
-    /// always `YARN_BETA_SLOW` on DeepSeek, whose loaders here do not read it.
+    /// `ggml_rope_yarn_corr_dims`'s END dim. `rope.scaling.yarn_beta_slow` on the generic archs
+    /// and `mistral4`; always `YARN_BETA_SLOW` on the `deepseek*` arch strings.
     pub rope_yarn_beta_slow: f32,
-    /// YaRN on the generic archs: how much of the ramp applies — `rope.scaling.yarn_ext_factor`,
-    /// else 1 for a `"yarn"` file. `0.0` on every other model: DeepSeek's ramp is always the full
-    /// one (`YARN_EXT_FACTOR`).
+    /// YaRN: how much of the ramp applies (`cparams.yarn_ext_factor`). On the generic archs and
+    /// `mistral4` it is `rope.scaling.yarn_ext_factor`, else 1 for a `"yarn"` file and 0 for any
+    /// other; on the `deepseek2` and `deepseek32` arch strings it is 1 under YaRN and 0 without,
+    /// whatever the file says. `0.0` on every other model, `deepseek4` among them, whose rope
+    /// takes `YARN_EXT_FACTOR` itself.
     pub rope_yarn_ext_factor: f32,
+    /// `rope.scaling.yarn_attn_factor` of a `mistral4` file, which llama.cpp takes as the rope's
+    /// attention factor when [`Config::rope_yarn_ext_factor`] is 0 and computes its own over
+    /// otherwise; `1.0` (llama.cpp's default) on every other model.
+    pub rope_yarn_attn_factor: f32,
     /// gemma3's `linear` rope scaling: the factor (`rope.scaling.factor`) that divides every angle
     /// of the global (non-sliding-window) layers, which llama.cpp's
     /// `llama_model::get_rope_freq_scale` applies as `1 / factor` while the sliding-window layers

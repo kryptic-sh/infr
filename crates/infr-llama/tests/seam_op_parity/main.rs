@@ -349,5 +349,6 @@ mod indexer;
 mod linear;
 mod mla;
 mod moe;
+mod moe_large_acts;
 mod norm_rope;
 mod recurrent;

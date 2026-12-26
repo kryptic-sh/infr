@@ -691,14 +691,14 @@ pub(super) fn session_stable(
     // this GGUF inflates to 163840. Bound as a per-step f32 Input exactly like `rope_freqs`.
     // `None` = plain rope (non-yarn models).
     let yarn_ff: Option<Vec<f32>> = if c.rope_scaling_yarn && c.qk_rope_dim > 0 {
-        // The two ramp corners are `beta_fast`/`beta_slow` (`ggml_rope_yarn_corr_dims`), at
-        // llama.cpp's defaults whatever the GGUF declares (see `Config::rope_yarn_beta_fast`).
+        // The two ramp corners are `beta_fast`/`beta_slow` (`ggml_rope_yarn_corr_dims`): see
+        // `Config::rope_yarn_beta_fast` for which arches take the file's.
         Some(crate::yarn::yarn_freq_divisors(
             c.qk_rope_dim,
             c.rope_theta,
             c.rope_scaling_orig_ctx,
             c.rope_scaling_factor,
-            crate::yarn::YARN_EXT_FACTOR,
+            c.rope_yarn_ext_factor,
             c.rope_yarn_beta_fast,
             c.rope_yarn_beta_slow,
         ))

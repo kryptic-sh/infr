@@ -96,6 +96,126 @@ fn deepseek2_missing_value_length_mla_is_refused() {
     );
 }
 
+/// A `mistral4` file's refusals name its own keys and arch, not `deepseek2`'s.
+#[test]
+fn mistral4_missing_mla_keys_are_refused_under_their_own_prefix() {
+    for key in [
+        "attention.kv_lora_rank",
+        "attention.key_length_mla",
+        "attention.value_length_mla",
+    ] {
+        let keys: Vec<_> = DEEPSEEK2_BASE_KEYS
+            .iter()
+            .filter(|(k, _)| *k != key)
+            .copied()
+            .collect();
+        let why = refusal(config_from_fixture(
+            "m4-no-mla-key",
+            &arch_fixture("mistral4", &keys),
+        ));
+        assert!(why.contains(&format!("mistral4.{key} missing")), "{why:?}");
+        assert!(!why.contains("deepseek2"), "{why:?}");
+    }
+}
+
+/// llama.cpp reads the YaRN ramp corners for every arch, and `mistral4` takes them from the file.
+#[test]
+fn mistral4_reads_the_yarn_ramp_corners() {
+    let parse = |tag: &str, extra: &[(&'static str, u32)]| {
+        let mut keys = DEEPSEEK2_BASE_KEYS.to_vec();
+        keys.extend_from_slice(extra);
+        config_from_fixture(tag, &arch_fixture("mistral4", &keys)).expect("a mistral4 file loads")
+    };
+    let cfg = parse("m4-beta-default", &[]);
+    assert_eq!(
+        (cfg.rope_yarn_beta_fast, cfg.rope_yarn_beta_slow),
+        (32.0, 1.0)
+    );
+    let cfg = parse(
+        "m4-beta-set",
+        &[
+            ("rope.scaling.yarn_beta_fast", 16),
+            ("rope.scaling.yarn_beta_slow", 2),
+        ],
+    );
+    assert_eq!(
+        (cfg.rope_yarn_beta_fast, cfg.rope_yarn_beta_slow),
+        (16.0, 2.0)
+    );
+}
+
+/// `rope.scaling.yarn_ext_factor` / `yarn_attn_factor` as llama.cpp reads them
+/// (`llama-context.cpp`): a `mistral4` file's are honoured, the `deepseek2` arch strings keep
+/// theirs unread.
+#[test]
+fn mistral4_reads_the_yarn_extrapolation_and_attention_factors() {
+    let parse = |arch: &str, tag: &str, ty: &str, factors: &[(&str, f32)]| {
+        let mut f = arch_fixture(arch, DEEPSEEK2_BASE_KEYS);
+        f.meta.push((
+            format!("{arch}.rope.scaling.type"),
+            Meta::Str(ty.to_string()),
+        ));
+        for &(key, v) in factors {
+            f.meta
+                .push((format!("{arch}.rope.scaling.{key}"), Meta::F32(v)));
+        }
+        config_from_fixture(tag, &f)
+    };
+    let read = |arch: &str, tag: &str, ty: &str, factors: &[(&str, f32)]| {
+        let cfg = parse(arch, tag, ty, factors).expect("the file loads");
+        (cfg.rope_yarn_ext_factor, cfg.rope_yarn_attn_factor)
+    };
+    let both = [("yarn_ext_factor", 0.5), ("yarn_attn_factor", 1.5)];
+    assert_eq!(
+        read("mistral4", "m4-ext-unset-yarn", "yarn", &[]),
+        (1.0, 1.0)
+    );
+    assert_eq!(
+        read("mistral4", "m4-ext-unset-none", "none", &[]),
+        (0.0, 1.0)
+    );
+    assert_eq!(read("mistral4", "m4-ext-set", "yarn", &both), (0.5, 1.5));
+    let negative = [("yarn_ext_factor", -1.0)];
+    assert_eq!(
+        read("mistral4", "m4-ext-negative", "yarn", &negative),
+        (1.0, 1.0)
+    );
+    assert_eq!(read("deepseek2", "ds2-ext-set", "yarn", &both), (1.0, 1.0));
+    let Err(why) = parse(
+        "mistral4",
+        "m4-ext-inf",
+        "yarn",
+        &[("yarn_ext_factor", f32::INFINITY)],
+    ) else {
+        panic!("an infinite yarn_ext_factor must fail");
+    };
+    assert!(
+        format!("{why:#}").contains("mistral4.rope.scaling.yarn_ext_factor"),
+        "{why:#}"
+    );
+}
+
+/// With `yarn_ext_factor` 0 llama.cpp computes no attention factor of its own: ggml's rope takes
+/// `yarn_attn_factor · attn_factor`, with or without YaRN; otherwise the key is unread.
+#[test]
+fn a_zero_extrapolation_factor_takes_the_files_attention_factor() {
+    for yarn in [true, false] {
+        assert_eq!(
+            mla_rope_mscale(false, yarn, 0.0, 1.5, 40.0, 0.707, 2.0),
+            3.0,
+            "yarn={yarn}"
+        );
+    }
+    assert_eq!(
+        mla_rope_mscale(false, true, 0.5, 1.5, 40.0, 0.707, 2.0),
+        mla_rope_mscale(false, true, 1.0, 1.0, 40.0, 0.707, 2.0)
+    );
+    assert_eq!(
+        mla_rope_mscale(false, false, 0.5, 1.5, 40.0, 0.707, 2.0),
+        2.0
+    );
+}
+
 /// Mirrors `GGML_ASSERT(n_embd_head_qk_nope >= 1)`: an all-rotary key width leaves no NOPE
 /// dim, which the old code clamped to 1 and ran anyway.
 #[test]
@@ -240,9 +360,10 @@ fn explicit_zero_gating_is_refused_where_the_reference_cannot_run_it() {
     );
 }
 
-/// The YaRN knobs: `rope.scaling.attn_factor` is read, while the ramp corners stay at
-/// llama.cpp's `llama_hparams` defaults even when the file declares others, because
-/// `deepseek2.cpp` and `deepseek32.cpp` never read `rope.scaling.yarn_beta_fast` / `_slow`.
+/// The YaRN knobs: `rope.scaling.attn_factor` is read, while the ramp corners of the `deepseek2`
+/// and `deepseek32` arch strings stay at llama.cpp's `llama_hparams` defaults even when the file
+/// declares others. Current llama.cpp does read them; following it is an open owner decision
+/// (docs/backlog/rope-scaling-left.md), so this pins the recorded behaviour.
 #[test]
 fn deepseek2_yarn_knobs_match_the_reference() {
     let cfg = config_from_fixture("ds2-yarn-default", &deepseek2_fixture(DEEPSEEK2_BASE_KEYS))
@@ -327,20 +448,21 @@ fn deepseek2_mla_rope_magnitude_matches_the_reference() {
         "{err}"
     );
 
-    assert_eq!(mla_rope_mscale(false, true, 40.0, 0.707, 1.0), 1.0);
+    assert_eq!(mla_rope_mscale(true, true, 1.0, 1.0, 40.0, 0.707, 1.0), 1.0);
     assert_eq!(
-        mla_rope_mscale(false, true, 1.0, 0.0, 1.0),
+        mla_rope_mscale(true, true, 1.0, 1.0, 1.0, 0.0, 1.0),
         1.0,
         "no stretch, no magnitude"
     );
-    assert_eq!(mla_rope_mscale(false, false, 40.0, 0.0, 2.0), 2.0);
+    assert_eq!(mla_rope_mscale(true, false, 0.0, 1.0, 40.0, 0.0, 2.0), 2.0);
 }
 
 /// `llama-context.cpp`'s YaRN attention factor is keyed on the arch string: its
-/// `mscale = mscale_all_dims` special case is `LLM_ARCH_DEEPSEEK2`'s alone, so a `deepseek32`
-/// file with a multiplier other than 1 keeps the ratio `get_mscale(f, 1) / get_mscale(f, m)`,
-/// in the rope magnitude and in the score scale both. The expected values are that formula in
-/// f64; V3.2's own multiplier (1) and the no-stretch case agree with `deepseek2` exactly.
+/// `mscale = mscale_all_dims` special case is `LLM_ARCH_DEEPSEEK2`'s alone, so a `deepseek32` or
+/// `mistral4` file with a multiplier other than 1 keeps the ratio
+/// `get_mscale(f, 1) / get_mscale(f, m)`, in the rope magnitude and in the score scale both. The
+/// expected values are that formula in f64; V3.2's own multiplier (1) and the no-stretch case
+/// agree with `deepseek2` exactly.
 #[test]
 fn yarn_mscale_ratio_follows_the_reference_arch_rule() {
     let get_mscale = |f: f64, m: f64| {
@@ -351,22 +473,30 @@ fn yarn_mscale_ratio_follows_the_reference_arch_rule() {
         }
     };
     let want = get_mscale(40.0, 1.0) / get_mscale(40.0, 0.707);
-    let got = yarn_mscale_ratio(true, 40.0, 0.707);
+    let got = yarn_mscale_ratio(false, 40.0, 0.707);
     assert!(
         ((f64::from(got) - want) / want).abs() < 1e-6,
-        "deepseek32 at 0.707: {got} against {want}"
+        "global/generic rule at 0.707: {got} against {want}"
     );
     assert!(want > 1.08, "the ratio must be one a test can see: {want}");
     assert_eq!(
-        mla_rope_mscale(true, true, 40.0, 0.707, 2.0),
+        mla_rope_mscale(false, true, 1.0, 1.0, 40.0, 0.707, 2.0),
         got * 2.0,
         "the magnitude is the ratio times rope.scaling.attn_factor"
     );
 
-    assert_eq!(yarn_mscale_ratio(false, 40.0, 0.707), 1.0, "deepseek2");
-    for deepseek32 in [false, true] {
-        assert_eq!(yarn_mscale_ratio(deepseek32, 40.0, 1.0), 1.0, "V3.2's 1");
-        assert_eq!(yarn_mscale_ratio(deepseek32, 1.0, 0.707), 1.0, "no stretch");
+    assert_eq!(yarn_mscale_ratio(true, 40.0, 0.707), 1.0, "deepseek2");
+    for deepseek2_arch in [false, true] {
+        assert_eq!(
+            yarn_mscale_ratio(deepseek2_arch, 40.0, 1.0),
+            1.0,
+            "V3.2's 1"
+        );
+        assert_eq!(
+            yarn_mscale_ratio(deepseek2_arch, 1.0, 0.707),
+            1.0,
+            "no stretch"
+        );
     }
 }
 

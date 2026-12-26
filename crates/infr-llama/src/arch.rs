@@ -104,6 +104,17 @@ pub const DEEPSEEK: &str = "deepseek";
 /// llama.cpp keeps them in one model class (`src/models/deepseek2.cpp`). See docs/models/deepseek.md
 /// § Stage 2.
 pub const DEEPSEEK2: &str = "deepseek2";
+/// Mistral Small 4 (`mistral4`): llama.cpp's `llama_model_mistral4` subclasses
+/// `llama_model_deepseek2` and reuses its hparams loader, tensor loader and graph builder
+/// unchanged (`src/models/mistral4.cpp`, `src/models/models.h`), so every MLA/KV/MoE and YaRN
+/// gate that reads [`crate::Config::deepseek2`] is shared verbatim. `mistral4.*` names its metadata
+/// keys, while weights keep the `blk.*` names. One reference rule is keyed on the arch string
+/// rather than inherited: `llama_model_deepseek2::get_yarn_attn_factor` takes its
+/// `mscale = mscale_all_dim` special case only when `arch == LLM_ARCH_DEEPSEEK2`, so a `mistral4`
+/// file with a non-unit `rope.scaling.yarn_log_multiplier` uses the generic ratio (as
+/// [`DEEPSEEK32`] does), which `Config::mla_rope_magnitude` and the MLA score scale mirror. A
+/// `mistral4` file's `rope.scaling.yarn_*` keys are read too (`ArchCtx::rope_scaling`).
+pub const MISTRAL4: &str = "mistral4";
 /// DeepSeek V3.2: [`DEEPSEEK2`]'s absorbed MLA + group-limited MoE verbatim, plus the per-layer
 /// "lightning indexer" that scores every (query, key) pair and keeps the top
 /// `attention.indexer.top_k` keys for the real attention. Non-MLA is rejected outright and
@@ -155,10 +166,9 @@ pub fn is_bitnet(arch: &str) -> bool {
 /// infr does not run, so that a new architecture has no activation until one is written here.
 pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
     Some(match arch {
-        LLAMA | LLAMA4 | QWEN2 | QWEN3 | QWEN3_MOE | BITNET | DEEPSEEK | DEEPSEEK2 | DEEPSEEK32
-        | DEEPSEEK4 | QWEN35 | QWEN35_MOE | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE | LFM3 => {
-            Activation::Silu
-        }
+        LLAMA | LLAMA4 | QWEN2 | QWEN3 | QWEN3_MOE | BITNET | DEEPSEEK | DEEPSEEK2 | MISTRAL4
+        | DEEPSEEK32 | DEEPSEEK4 | QWEN35 | QWEN35_MOE | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE
+        | LFM3 => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         BITNET_B158 => Activation::ReluSquared,
         _ => return None,
@@ -181,6 +191,7 @@ pub const TRANSFORMER: &[&str] = &[
     BITNET,
     BITNET_B158,
     DEEPSEEK,
+    MISTRAL4,
     SMOLLM3,
     ERNIE4_5,
     ERNIE4_5_MOE,
@@ -282,6 +293,7 @@ pub const ALL: &[&str] = &[
     BITNET_B158,
     DEEPSEEK,
     DEEPSEEK2,
+    MISTRAL4,
     DEEPSEEK32,
     DEEPSEEK4,
     QWEN35,

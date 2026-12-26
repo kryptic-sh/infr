@@ -81,9 +81,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `function_call`, `modalities`, `audio`, `web_search_options` and
   `moderation`, `ChatMessageDto` has `function_call`, and `ModelCard` has
   `created` and `context_length`.
+- **`infr_llama::Config` gained `pub rope_yarn_attn_factor: f32`**
+  (`rope.scaling.yarn_attn_factor`). Code that builds `Config` field by field
+  needs it.
 
 ### Added
 
+- **Mistral Small 4 (`mistral4`) support:** the arch string joins the
+  `deepseek2` family (MLA, YaRN, group-limited MoE and shared expert). As in
+  llama.cpp it takes the generic YaRN factor rule and reads
+  `mistral4.rope.scaling.yarn_beta_fast` / `yarn_beta_slow` / `yarn_ext_factor`
+  / `yarn_attn_factor`, and the fused `ffn_gate_up_exps` expert bank its
+  converter writes. Covered by synthetic files only, compared on the CPU with
+  infr's own `deepseek2` path. It has not been run
+  from a real file, and GPU runs of one may overflow on large expert
+  activations.
 - **Model-family graph and kernel fusions**: DiffusionGemma's router input
   pre-scales `ffn_gate_inp.scale` by `1/sqrt(ne)` at load so `RmsNorm ->
   Scale -> MulVec` collapses to one `Op::RmsNorm` (two dispatches saved per

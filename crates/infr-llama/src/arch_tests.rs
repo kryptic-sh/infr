@@ -81,6 +81,7 @@ fn every_architecture_states_its_ffn_activation() {
         (BITNET_B158, ReluSquared),
         (DEEPSEEK, Silu),
         (DEEPSEEK2, Silu),
+        (MISTRAL4, Silu),
         (DEEPSEEK32, Silu),
         (DEEPSEEK4, Silu),
         (QWEN35, Silu),

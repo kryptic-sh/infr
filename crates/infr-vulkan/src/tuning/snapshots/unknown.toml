@@ -1,6 +1,6 @@
 device = "Unknown GPU (Other, driver unreported)"
 match = "vendor=other arch=Other driver=unreported integrated=false device_id=0x0001 cu=0 subgroup=32-32 driver_version=0x0"
-hash = "3bc917be"
+hash = "32d25c52"
 rows = []
 
 [params]
@@ -155,6 +155,7 @@ rows = []
 "attn_split.decode_gqa_heads" = { value = "2", source = "default" }
 "attn_split.rows_x" = { value = "false", source = "default" }
 "attn_split.hd_spec" = { value = "true", source = "default" }
+"attn_split.combine_fast" = { value = "false", source = "default" }
 "attn_split.max_chunk" = { value = "1024", source = "fixed" }
 "attn_decode.enabled" = { value = "true", source = "default" }
 "attn_decode.short_pipeline" = { value = "off", source = "default" }

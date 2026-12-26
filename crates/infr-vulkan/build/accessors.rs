@@ -1253,6 +1253,9 @@ const ACCESSORS: &[Accessor] = &[
     // -DUSE_LIVE -DQ8 build).
     profiled("attn_combine_live_q8"),
     profiled("attn_combine_live_q8_sinks"),
+    // SPIR-V for the 4 KB-SLM / subgroupMax replay combine (`attn_combine.comp`'s -DCOMBINE_FAST).
+    profiled("attn_combine_live_fast"),
+    profiled("attn_combine_live_fast_q8"),
     // SPIR-V for the split-K replay prologue (indirect args + live count from kv_len).
     profiled("attn_live"),
 ];

@@ -640,6 +640,22 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "attn_split",
+        name: "combine_fast",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the replayed split-K decode combines its partials with attn_combine_live_fast[_q8]: \
+              one subgroupMax and one barrier in place of two loops over shared memory, a third of \
+              that memory, a workgroup for every 32 dims of a head, and scratch buffers packed to \
+              the most chunks a token can count. Bit-identical on the Arc A750 under ANV (Mesa \
+              26.3.3); another driver may fuse a multiply-add in one build and not the other",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.attn_combine_fast),
+        set: |t, _, v| t.attn_combine_fast = v.flag(),
+    },
+    Param {
+        family: "attn_split",
         name: "max_chunk",
         kind: Kind::Fixed,
         ty: uint(64, crate::adapter::ATTN_PARTIAL_MAX_CHUNK as u64),

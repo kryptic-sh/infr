@@ -90,9 +90,10 @@ pub(super) use bounded::{
     order_figures, sigmoid, sqrt,
 };
 pub(super) use quantizers::{
-    ORDINARY_MAX, OUTLIER, OUTLIER_SWEEP, Stored, block_scale, outlier_rows, quant_bufs, stored,
+    ORDINARY_MAX, OUTLIER, OUTLIER_SWEEP, Stored, block_scale, judge_quant, outlier_rows,
+    quant_bufs, stored,
 };
-use quantizers::{QUANT_K, QUANT_TOKENS, TIED_MAX, judge_quant, quant_case};
+use quantizers::{QUANT_K, QUANT_TOKENS, TIED_MAX, quant_case};
 use router::{
     ROUTERS, Router, SIGMOID, boundary_ties, check_selection, judge_router, router_b_case,
     router_case, router_inputs, run_topk, selection, weights,

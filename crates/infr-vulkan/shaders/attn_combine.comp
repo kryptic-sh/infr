@@ -8,11 +8,15 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_8bit_storage : require
+#endif
+#if defined(Q8) || defined(COMBINE_FAST)
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #define P_SG_DEFAULT 32
 #include "params.glsl"
+#ifdef Q8
 #include "exact_div.glsl"
+#endif
 #define AC_WG P_SG
 #else
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
@@ -55,9 +59,22 @@ layout(binding = AC_B_OUT + 3) writeonly buffer SBuf { int16_t sact[]; };
 #endif
 
 #include "shared_limits.glsl"
+#if defined(COMBINE_FAST) && defined(SINKS)
+#error "the packed combine has no sink term: a layer with sinks keeps the plain SINKS build"
+#endif
+#ifndef COMBINE_FAST
 shared float spm[ATTN_MAX_CHUNKS];
 shared float spl[ATTN_MAX_CHUNKS];
+#endif
 shared float wexp[ATTN_MAX_CHUNKS];
+
+// The packed build keeps its loops rolled: a chunk count the driver can bound otherwise becomes 32
+// predicated copies of the body.
+#ifdef COMBINE_FAST
+#define LOOP [[dont_unroll]]
+#else
+#define LOOP
+#endif
 
 void main() {
     // The grid may be split in two dimensions (`Recorder::dispatch_wide`); its last row can have
@@ -78,6 +95,38 @@ void main() {
 #else
     uint nch = pc.n_chunks;
 #endif
+#ifdef COMBINE_FAST
+    // The workgroup is one subgroup, so subgroupMax takes the place of spm[] and a barrier, and pl
+    // is read where it is summed. l adds its chunks in the plain build's order.
+    float lmax = -3.0e38;
+    LOOP for (uint c = t; c < nch; c += AC_WG) {
+        float m = pm[base + c];
+        wexp[c] = m;
+        lmax = max(lmax, m);
+    }
+    float mm = subgroupMax(lmax);
+    LOOP for (uint c = t; c < nch; c += AC_WG) {
+        wexp[c] = exp(wexp[c] - mm);
+    }
+    barrier();
+    float l = 0.0;
+    uint cl = 0u;
+    LOOP for (; cl + 4u <= nch; cl += 4u) {
+        float p0 = pl[base + cl];
+        float p1 = pl[base + cl + 1u];
+        float p2 = pl[base + cl + 2u];
+        float p3 = pl[base + cl + 3u];
+        float w0 = wexp[cl];
+        float w1 = wexp[cl + 1u];
+        float w2 = wexp[cl + 2u];
+        float w3 = wexp[cl + 3u];
+        l += p0 * w0;
+        l += p1 * w1;
+        l += p2 * w2;
+        l += p3 * w3;
+    }
+    LOOP for (; cl < nch; cl++) { l += pl[base + cl] * wexp[cl]; }
+#else
     for (uint c = t; c < nch; c += AC_WG) {
         spm[c] = pm[base + c];
         spl[c] = pl[base + c];
@@ -96,13 +145,14 @@ void main() {
 #ifdef SINKS
     l += exp(sk_h - mm);
 #endif
+#endif
     float inv = 1.0 / l;
 #ifdef Q8
     if (P_SG == 32u) {
-        for (uint d = d0 + t; d < d0 + hdt; d += 32u) {
+        LOOP for (uint d = d0 + t; d < d0 + hdt; d += 32u) {
             float acc = 0.0;
             uint c = 0u;
-            for (; c + 8u <= nch; c += 8u) {
+            LOOP for (; c + 8u <= nch; c += 8u) {
                 float v[8];
                 [[unroll]] for (uint k = 0u; k < 8u; k++) v[k] = pacc[(base + c + k) * hd + d];
                 [[unroll]] for (uint k = 0u; k < 8u; k++) {
@@ -110,7 +160,7 @@ void main() {
                     if (w != 0.0) { acc += v[k] * w; }
                 }
             }
-            for (; c < nch; c++) {
+            LOOP for (; c < nch; c++) {
                 if (wexp[c] != 0.0) { acc += pacc[(base + c) * hd + d] * wexp[c]; }
             }
             uint idx = h * hd + d;
@@ -193,13 +243,13 @@ void main() {
         }
     }
 #else
-    for (uint d = d0 + t; d < d0 + hdt; d += 32u) {
+    LOOP for (uint d = d0 + t; d < d0 + hdt; d += AC_WG) {
         float acc = 0.0;
         // Skip zero-weight chunks: the self-chunking partial leaves pacc UNINITIALIZED for
         // workgroups past the live kv range (0 × garbage could be NaN, so test the weight).
         // The loads of a batch go out before any weight test so they overlap.
         uint c = 0u;
-        for (; c + 8u <= nch; c += 8u) {
+        LOOP for (; c + 8u <= nch; c += 8u) {
             float v[8];
             [[unroll]] for (uint k = 0u; k < 8u; k++) v[k] = pacc[(base + c + k) * hd + d];
             [[unroll]] for (uint k = 0u; k < 8u; k++) {
@@ -207,7 +257,7 @@ void main() {
                 if (w != 0.0) { acc += v[k] * w; }
             }
         }
-        for (; c < nch; c++) {
+        LOOP for (; c < nch; c++) {
             if (wexp[c] != 0.0) { acc += pacc[(base + c) * hd + d] * wexp[c]; }
         }
         o[h * hd + d] = acc * inv;

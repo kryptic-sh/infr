@@ -1,12 +1,11 @@
 //! What the Metal device under test allows, printed as `device_fact:` and `kernel_cap:` lines.
 //!
-//! Nobody on this project has a Mac, so the macOS runner is the only Metal device the code ever
-//! meets, and it is a paravirtual one. Every kernel test that follows from here asks "can CI check
-//! this kernel?", and the answer is the per-pipeline thread cap: the executor compares each
-//! wide-threadgroup pipeline's `maxTotalThreadsPerThreadgroup` with what the kernel needs and
-//! falls back below it, so a green test may have run the fallback. The device test records the
-//! caps (`.github/workflows/metal.yml` lists the lines in the step summary) so a change can say
-//! which kernels the runner takes.
+//! The macOS runner is the only Metal device every push meets, and it is a paravirtual one. Every
+//! kernel test that follows from here asks "can CI check this kernel?", and the answer is the
+//! per-pipeline thread cap: the executor compares each wide-threadgroup pipeline's
+//! `maxTotalThreadsPerThreadgroup` with what the kernel needs and falls back below it, so a green
+//! test may have run the fallback. The device test records the caps (`.github/workflows/metal.yml`
+//! lists the lines in the step summary) so a change can say which kernels the runner takes.
 //!
 //! The device test asserts what can go wrong on a device that answered: an empty name, a zero
 //! working set, zero threadgroup memory, a zero cap, a pipeline that would not build. The values

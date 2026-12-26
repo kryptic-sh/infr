@@ -424,8 +424,6 @@ fn qknormrope_hd256_partial_parity() {
 // the Vulkan probes (`norm_rope.rs` and `attention.rs` in `infr-llama/tests/seam_op_parity/`); here
 // the CPU interpreter — which those references already validated — is the oracle, exactly as every
 // other test in this suite.
-// NOTE: these tests have never run on Apple hardware in this session (no Apple hardware
-// available); the macOS CI job is the first real execution of these three.
 
 /// `Op::QkNorm { weight: None }` — deepseek4's weightless per-head Q norm. Heads with wildly
 /// different magnitudes, so a whole-row reduction (the mistake) cannot pass.

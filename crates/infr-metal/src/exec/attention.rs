@@ -234,8 +234,8 @@ impl MetalBackend {
         // `adapter/lower/attention/route.rs`). `k_raw`/`v_raw` above already resolve to an f16
         // view for every KV dtype this reaches (Q8_0 was rejected earlier — no split-canvas
         // sibling for it yet).
-        // UNVERIFIED: this whole branch was written without a Mac, and never run on
-        // hardware; CPU + Vulkan remain the validated references for Canvas.
+        // This branch was written without a Mac. The `attention_canvas_*` parity tests compare it
+        // with the CPU reference; the CI runner takes the 8-wide kernel (docs/backends/metal.md).
         if let Some(lo) = canvas_lo {
             return self.attention_canvas(r, &a, lo, f16, k_raw, v_raw);
         }

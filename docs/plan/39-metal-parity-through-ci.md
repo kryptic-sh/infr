@@ -10,20 +10,20 @@ real Apple Silicon hardware).
 Source: a read-only survey of the Metal backend against Vulkan, read from the
 code at 23a7096c, plus CI run 49049926541 (job `test-macos`). Every code claim
 below was re-read on that tree when this plan was written; a claim that did not
-hold was left out. Nothing here was run on a Mac.
+hold was left out. Nothing here was run on a Mac when it was written.
 
 ## Why
 
-Nobody on the project has a Mac (`docs/setup.md`, and the `macos` job's comment
-in `.github/workflows/ci.yml`). Most of what the Metal backend
-(`crates/infr-metal`) lacks waits on hardware. But CI's `macos-15` runner has a
-real Metal device: run 49049926541 reports "Apple Paravirtual device". That run
-was a cold build ("No cache found"; `cargo build` 2m08s) and took about 4.5
-minutes in all. Its test step took about 90 s: the 211 parity tests finished in
-18.30 s, and the bandwidth probes took about 64 s of the rest (the longest
-binary alone, 58.76 s). The `_cmm` simdgroup-matrix probes and the
-`MTLBinaryArchive` cache both worked. So a Metal kernel can be written blind and
-still checked: correctness yes, speed no.
+This plan was written without a Mac. A contributor has since run the tests on an
+M3 Pro (`docs/backends/metal.md`, "Runs on Apple hardware"), but no push is
+checked there. Most of what the Metal backend (`crates/infr-metal`) lacks waits
+on hardware. But CI's `macos-15` runner has a real Metal device: run 49049926541
+reports "Apple Paravirtual device". That run was a cold build ("No cache found";
+`cargo build` 2m08s) and took about 4.5 minutes in all. Its test step took about
+90 s: the 211 parity tests finished in 18.30 s, and the bandwidth probes took
+about 64 s of the rest (the longest binary alone, 58.76 s). The `_cmm`
+simdgroup-matrix probes and the `MTLBinaryArchive` cache both worked. So a Metal
+kernel can be written blind and still checked: correctness yes, speed no.
 
 **What CI can prove:** that a kernel compiles, that its output matches the CPU
 reference within a stated bound, that a whole small model's logits match, that a
@@ -386,10 +386,10 @@ also waits on `docs/internals/disk-streaming.md` §7).
 counted; `note_untimed_replay` is never called) and
 [`metal-bench-runner`](../backlog/metal-bench-runner.md) (no segmented bench
 runner) are CI-checkable in part: a guard test can assert the counter and the
-driver's refusal, and the timings wait. The 20 kernels the runner is SHORT on
-(listed in `docs/backends/metal.md`) need their parity and route tests run on a
-device whose `maxTotalThreadsPerThreadgroup` is at least 1024 for them; until
-then CI covers their fallbacks only.
+driver's refusal, and the timings wait. The runner is SHORT on 20 kernels
+(listed in `docs/backends/metal.md`), so CI covers their fallbacks only. On a
+contributor's M3 Pro the tests launched 12 of them; the other eight have no
+test.
 
 ## Risks
 

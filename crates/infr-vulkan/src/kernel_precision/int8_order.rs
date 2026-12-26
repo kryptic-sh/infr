@@ -144,6 +144,7 @@ struct Operands {
     x: Vec<f32>,
     w_bytes: Vec<u8>,
     w: Vec<WBlock>,
+    /// `rows × OUTS`, one value per row and output.
     residual: Vec<f32>,
 }
 
@@ -189,7 +190,9 @@ fn operands(dtype: DType, rows: usize, k: usize, outlier: bool) -> Operands {
             blk[lane] = OUTLIER * others * if r % 2 == 0 { 1.0 } else { -1.0 };
         }
     }
-    let residual = (0..OUTS).map(|_| rng.value(false, X_DECADES)).collect();
+    let residual = (0..rows * OUTS)
+        .map(|_| rng.value(false, X_DECADES))
+        .collect();
     let mut w_bytes = weight_bytes(dtype, OUTS * k, seed as u32 ^ 0x5eed);
     align_weight(dtype, &mut w_bytes, k);
     let w = decode(dtype, &w_bytes);
@@ -363,9 +366,9 @@ fn least_codes(codes: &[i8]) -> Vec<usize> {
 /// the code whose shift moves the output least, by a nonzero `s·dA·(activation code)`, out of
 /// `least`, `q`'s [`least_codes`].
 ///
-/// This control is thinnest on Q8_0's one-row residual builds with an outlier: at the wider of
-/// [`WIDTHS`] the outlier makes the sums so large that the smallest shift shows on almost no
-/// output. A changed seed or width can leave it none.
+/// This control is thinnest on the outlier input set, on Q8_0's and Q6_K's builds, with a
+/// residual or without: the outlier makes the sums so large that the smallest shift shows on few
+/// outputs. A changed seed or width can leave a build none.
 fn shift_code(
     dtype: DType,
     q: &Quantized,
@@ -451,7 +454,7 @@ impl Tally {
             let rows = w.chunks(nb).zip(w_bytes.chunks(w_bytes.len() / OUTS));
             for (o, (wr, row)) in rows.enumerate() {
                 let terms = block_terms(q, wr, min).unwrap_or_else(|e| panic!("{e}"));
-                let add = |v: f32| residual.map_or(v, |res| res[o] + v);
+                let add = |v: f32| residual.map_or(v, |res| res[r * OUTS + o] + v);
                 let sum = int8_dot_in_form(order.lanes, form, &terms);
                 let (exact, _) = exact_and_mag(&terms, halves(dtype));
                 let (host, gpu) = (add(sum), got[r * OUTS + o]);
@@ -1114,11 +1117,12 @@ fn the_bit_identity_inputs_tell_every_candidate_apart() {
                     let residual = b.res.then_some(op.residual.as_slice());
                     let got: Vec<f32> = q
                         .iter()
-                        .flat_map(|q| {
+                        .enumerate()
+                        .flat_map(|(r, q)| {
                             op.w.chunks(k / BLOCK).enumerate().map(move |(o, wr)| {
                                 let terms = block_terms(q, wr, min).unwrap();
                                 let v = int8_dot_in_form(order.lanes, form, &terms);
-                                residual.map_or(v, |r| r[o] + v)
+                                residual.map_or(v, |res| res[r * OUTS + o] + v)
                             })
                         })
                         .collect();

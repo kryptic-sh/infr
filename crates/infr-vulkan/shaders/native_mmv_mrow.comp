@@ -16,9 +16,9 @@
 // order, same subgroupAdd width, whatever `rows` is. This is the fix for the mmv_mw/mrow
 // reassociation gap README footnote 3 described (no decode tier dispatches mmv_mw on any vendor;
 // only its parity tests do, see the adapter's `mmv_mw_choice`). `-DUSE_RES` fuses a
-// residual add (`y = residual + x·Wᵀ`) — only ever dispatched at rows=1 (the decode Linear+Add
-// fusion); the shader does not special-case this, it just adds `r_buf` unconditionally, which is
-// only reached by row 0 when rows=1.
+// residual add (`y = residual + x·Wᵀ`) with one residual value per row and output. The
+// residual builds that also quantize (`-DFUSE_QUANT`) are dispatched at rows=1 only
+// (`assert_residual_rows`).
 // Measured (E2B pp4@d4096, 7900 XTX): the GEMV class 21.0 → 17.0us/op, pp4 366 → 383 t/s (the
 // adapter gates it to >= 8M-element non-vocab weights — see the Linear lowering's gate doc).
 // NUM_ROWS=2: one workgroup per 2 consecutive outputs (grid = ceil(out_f/2)), the activation
@@ -68,10 +68,10 @@ layout(binding = 3) readonly buffer SA { float16_t sact[]; };   // per-block Σ 
 #endif
 #ifdef USE_RES
 #ifdef FUSE_QUANT
-layout(binding = 1) readonly buffer RB2 { float r_buf[]; };     // residual [out_f] — rows=1 only
+layout(binding = 1) readonly buffer RB2 { float r_buf[]; };     // residual [rows, out_f], dispatched at rows=1 only
 layout(binding = 2) buffer YB { float y_buf[]; };
 #else
-layout(binding = 4) readonly buffer RB2 { float r_buf[]; };     // residual [out_f] — rows=1 only
+layout(binding = 4) readonly buffer RB2 { float r_buf[]; };     // residual [rows, out_f]
 layout(binding = 5) buffer YB { float y_buf[]; };
 #endif
 #else

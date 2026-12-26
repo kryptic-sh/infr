@@ -287,6 +287,7 @@ fn plan_linear_add(
 ) {
     for (i, op) in graph.ops.iter().enumerate() {
         let Op::Linear {
+            x,
             dst,
             m,
             weight,
@@ -324,6 +325,10 @@ fn plan_linear_add(
         } else {
             continue;
         };
+        // The fused dispatch writes `add_dst` while it still reads `x`.
+        if add_dst == x {
+            continue;
+        }
         // Live-range bound (see module docs): the Linear's `dst` must be consumed ONLY by this Add
         // before it is next rewritten — eliding the standalone write is unsafe if anything else
         // reads the un-added projection (the `dst` scratch may be recycled by a later layer).
@@ -2360,6 +2365,47 @@ mod tests {
         external.tensors[dst.0 as usize].kind = TensorKind::Output;
         let plan = plan_fusions(&external, &cfg);
         assert!(plan.linear_add.is_empty());
+    }
+
+    /// `x = x + W·x` stays unfused: the fused dispatch would overwrite `x` while reading it.
+    #[test]
+    fn linear_add_into_its_own_input_is_not_fused() {
+        let all: &dyn Fn(DType) -> bool = &|_| true;
+        let cfg = FusionCfg {
+            linear_add: Some(LinearAddCfg {
+                weight_ok: all,
+                enabled: true,
+                allow_prefill: true,
+            }),
+            kv_write: None,
+            add_rms_norm: false,
+            moe_add: false,
+            shared_expert_add: false,
+            rmsnorm_act_quant: false,
+            mla_indexer: MlaIndexerFolds::default(),
+        };
+        let mut g = Graph::new();
+        let x = g.internal(TensorDesc::new(vec![4, 8], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![8, 8], DType::F16));
+        let dst = g.internal(TensorDesc::new(vec![4, 8], DType::F32));
+        g.push(Op::Linear {
+            x,
+            weight: w,
+            dst,
+            m: 4,
+            in_f: 8,
+            out_f: 8,
+            w_off: 0,
+        });
+        g.push(Op::Add {
+            a: x,
+            b: dst,
+            dst: x,
+            n: 32,
+        });
+        let plan = plan_fusions(&g, &cfg);
+        assert!(plan.linear_add.is_empty());
+        assert!(plan.skip.is_empty());
     }
 
     fn plan_kv(g: &Graph) -> FusionPlan {

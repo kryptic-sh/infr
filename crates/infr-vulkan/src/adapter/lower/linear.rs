@@ -242,21 +242,6 @@ fn fused_add_gemv(
     transient: &mut Vec<Box<dyn Buffer>>,
     mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<bool> {
-    let overwrites_x = cx.final_dst == cx.x;
-    let fused = fused_add_gemv_record(cx, pool, transient, mmv_memo)?;
-    if fused && overwrites_x {
-        *mmv_memo = None;
-    }
-    Ok(fused)
-}
-
-/// Records the fused `Linear + Add` residual dispatch for [`fused_add_gemv`].
-fn fused_add_gemv_record(
-    cx: FusedAddGemv<'_, '_>,
-    pool: &mut ScratchPool,
-    transient: &mut Vec<Box<dyn Buffer>>,
-    mmv_memo: &mut Option<MmvMemo>,
-) -> Result<bool> {
     let FusedAddGemv {
         be_,
         graph,

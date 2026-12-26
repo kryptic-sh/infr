@@ -2,8 +2,8 @@
 
 2026-12-24.
 
-**Tag:** vulkan · accuracy · amd · **Waits for:** the refactor landing, then one
-slice with [`mla-sg-batch-order`](mla-sg-batch-order.md)
+**Tag:** vulkan · accuracy · amd · **Goes in:** one slice with
+[`mla-sg-batch-order`](mla-sg-batch-order.md)
 
 `attn_decode_is_bit_identical_to_attn_partial` and
 `attn_decode_gqa_heads_are_bit_identical` fail on the RX 9060 XT under AMD's

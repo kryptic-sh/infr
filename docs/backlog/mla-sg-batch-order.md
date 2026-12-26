@@ -2,7 +2,7 @@
 
 2026-12-24.
 
-**Tag:** vulkan · accuracy · amd · **Waits for:** the refactor landing
+**Tag:** vulkan · accuracy · amd
 
 `mla_sg` keeps two running sums over the keys: the weighted V in `sv` and the
 weights in `l`. It adds `MLA_SG_KB` keys up in `acc` and `psum` first, which

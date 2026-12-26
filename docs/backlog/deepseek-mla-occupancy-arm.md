@@ -4,6 +4,9 @@
 
 **Tag:** deepseek · vulkan · perf · **Blocked on:** nothing
 
+Prefill, and one tile over all heads at decode, are planned in
+[`plan/latent-attention-prefill.md`](../plan/latent-attention-prefill.md).
+
 **Re-measured 2026-08-12** on the forward that adds attention to the residual
 ONCE (7e778ee) — every number below is from this box today, RX 7900 XTX / RADV,
 `JenniSD/DeepSeek-V2-Lite-Chat-Q4_K_M-GGUF`, oracle = `llama-bench` on

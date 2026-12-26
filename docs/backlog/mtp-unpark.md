@@ -99,5 +99,10 @@ only `spec_accept`.
   the fused draft chain either. The trunk estimate also counts one snapshot copy
   that a device with a one-step decode chain (CPU, Metal) never allocates, a
   small over-count on the safe side.
+- **Does each MTP reply keep device memory?** (2026-12-26, read, not run).
+  `DenseSeamChat` keeps one backend for every reply (`mtp_vk`), while
+  `generate_mtp_spec_vulkan_timed_on` binds the weights anew per call, and
+  `BdaWeightArena` never reuses the space of a freed weight. Compare the device
+  memory after the first, second and third reply (`INFR_PROF_VRAM=1`).
 - **Not measured:** the speed MTP would give after either option. mtp.md's only
   figures are the llama.cpp oracle's and the parked rationale's.

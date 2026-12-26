@@ -838,7 +838,7 @@ fn gemma4_copy_fold_v_norm_graph_matches_unfused_cache() {
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn llama4_chain_graph_matches_unfused_cache() {
-    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
         return;
     };
     let (nh, nkv, hd, cap_rows, eps, theta) = (2usize, 1usize, 64usize, 4usize, 1e-6, 1e4f32);
@@ -852,7 +852,6 @@ fn llama4_chain_graph_matches_unfused_cache() {
     let xq = synth(nh * hd, 2);
     let vproj = synth(stride, 3);
     let w_ones = vec![1.0f32; hd];
-    let rf = be.rope_freq_table(theta, hd).unwrap();
     for dt in [DType::F16, DType::Q8_0] {
         for replay in [false, true] {
             let mut cfg: VulkanCfg = crate::test_config().kernels.vulkan;
@@ -860,6 +859,7 @@ fn llama4_chain_graph_matches_unfused_cache() {
             let mut full = crate::test_config();
             full.kernels.vulkan = cfg;
             let be = VulkanBackend::new_with(std::sync::Arc::new(full)).unwrap();
+            let rf = be.rope_freq_table(theta, hd).unwrap();
             let mut g = Graph::new();
             let xk_i = g.input(TensorDesc::new(vec![stride], DType::F32));
             let xq_i = g.input(TensorDesc::new(vec![nh * hd], DType::F32));

@@ -15,6 +15,7 @@ use infr_testkit::lcg_bytes;
 mod attention;
 mod attention_kv;
 mod compress_pool;
+mod decode_tape;
 mod elementwise;
 mod empty_tensors;
 mod gated;

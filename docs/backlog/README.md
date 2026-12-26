@@ -276,7 +276,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Metal: command-buffer errors and waits are untested](metal-command-buffer-errors.md)
 - [DiffusionGemma has never run on an Apple GPU](metal-diffusion-gemma-unvalidated.md)
 - [Metal's pipeline archive saves leave folders in the GPU archiver cache](metal-gpuarchiver-folders.md)
-- [Eight Metal attention kernels that no test launches](metal-kernels-without-a-test.md)
 - [Metal's `q8_0` KV cache flips a near tie the CPU does not](metal-kv-q8-near-tie.md)
 - [Q4_1, Q5_0 and Q5_1 KV caches take the f16 prepass on Metal](metal-kv-quant-prepass.md)
 - [Metal's only numbers are from July, with no device page](metal-perf-sweep.md)

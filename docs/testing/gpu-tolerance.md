@@ -2321,7 +2321,10 @@ entries (every config) are removed: 25 entries are scoped to RDNA4 RADV (45 with
 the Bonsai-2 entries below) and the replay no longer carries the `lfm3-f16`
 runs. The 75 and 50 above are the sweep as it ran, before the row. The row's
 effect on those cells is measured in `docs/kernel-tuning.md`,
-`gemm.float_coopmat`.
+`gemm.float_coopmat`. The LFM3 Q4 cells the replay takes from the run of
+2026-12-26 instead of the sweep: `gpu` prompt 0 prefill, now F16-operand and
+Int8/b32; `gpu-ub32` prompt 0 prefill, not replayed because no entry matches it;
+and `gpu-ub32` prompt 1 prefill, added.
 
 **ERNIE, LFM3 and Qwen3.5 were run on the RX 7900 XTX and the Raphael iGPU on
 2026-12-13** (below, "linux-xtx"). The entries here stay scoped to RDNA4 RADV,
@@ -2486,12 +2489,22 @@ RADV, phases still mix data types in many cells: prefill under `gpu` as well as
 under the `ub32` and float configurations, and decode too (Qwen3.5 `gpu` and
 `gpu-ub32` among them). Some cells match a mixed-phase entry and the others are
 logged as `UNEXPECTED`, which is advisory under the default gate mode
-([`rdna-mixed-phase-switch`](../backlog/rdna-mixed-phase-switch.md)).
-`lfm3-q4-gpu-prefill-mixed-3way-rdna4` is stale too and is kept
-([`shadow-gate-findings`](../backlog/shadow-gate-findings.md)). Under the AMD
-Windows driver more stale entries stay (decode mixes, an LFM3 prefill mix and a
-Gemma-3 `kl_max`), so the ERNIE Q4, Gemma-3, LFM3 Q4 and Qwen3-0.6B gates still
-fail there until they are resolved
+([`rdna-mixed-phase-switch`](../backlog/rdna-mixed-phase-switch.md)). LFM3 Q4
+`gpu` prompt 0 prefill mixes F16-operand
+(`native_gemm_warp_q6k_n128_ag_bm16_fa`) and Int8/b32
+(`native_mmv_mrow_q4k_m16_packed_meta`, `native_mmv_mrow_q6k_m16`) on the RX
+9060 XT under RADV (`25e1b4a2e`, 2026-12-26): against the emulated reference, KL
+max 3.586e-3 and mean 1.790e-3, 7 of 7 top-1 above the margin. That is inside
+the Int8 bound (1.224e-2 and 5.793e-3) and about 36 and 90 times outside the
+F16-operand floor (1.0e-4 and 2.0e-5, the fixed floor, not a computed bound). No
+F32 kernel runs there because `mmv_mrow.min_elems` defaults to 0, which gives
+the small Q4_K Linears the int8 multi-row GEMV: at `70cb7b8e`, setting only
+`mmv_mrow.min_elems=8388608` brings `native_q4k` back in a 12-token prefill,
+while the previous `mmv_mrow.min_m` (3) and `mmv_mw.min_elems` (2097152) do not.
+It is recorded as the known defect `lfm3-q4-gpu-prefill-mixed-f16-int8-rdna4`,
+not as a pass. Under the AMD Windows driver stale entries stay (decode mixes, an
+LFM3 prefill mix and a Gemma-3 `kl_max`), so the ERNIE Q4, Gemma-3, LFM3 Q4 and
+Qwen3-0.6B gates still fail there until they are resolved
 ([`mixed-precision-phases`](../backlog/mixed-precision-phases.md),
 [`shadow-gate-findings`](../backlog/shadow-gate-findings.md)). Exl3 runs are
 owed ([`precision-s2-gaps`](../backlog/precision-s2-gaps.md)).

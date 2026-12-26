@@ -1682,6 +1682,41 @@ the 9..=16 band that misses an int8 gate falls through to the tiled GEMM:
   cross-tier win across integrated Intel Xe1 under Mesa ANV, integrated AMD
   RDNA2 under `AMD_PROPRIETARY` and Mesa RADV, NVIDIA MX550, and RX 7900 XTX
   under Mesa RADV).
+
+  On the RX 9060 XT (Mesa 26.3.1 RADV, LFM3-1.7B Q4_K_M), from `8388608` to `0`:
+
+  - Accuracy, one model, one prompt, one card (`70cb7b8e`,
+    `measure_gpu_tolerance`, config `gpu`, prompt 0 of 12 tokens, against the
+    f32 reference). Linears that ran in float at `8388608` run in int8 at `0`,
+    which is where the added distance comes from; the output stays inside the
+    Int8 bounds.
+
+    | Figure                         | `8388608` | `0`     |
+    | ------------------------------ | --------- | ------- |
+    | First positions, KL max        | 5.70e-3   | 2.43e-2 |
+    | Prefill, KL max                | 1.57e-3   | 2.83e-3 |
+    | Prefill, KL mean               | 7.43e-4   | 1.34e-3 |
+    | Decode, KL max                 | 4.86e-4   | 1.01e-3 |
+    | First positions, top-1 matches | 1 of 2    | 2 of 2  |
+
+    The top-1 miss at `8388608` is a near tie (0.138 nats).
+
+  - Prefill t/s (`25e1b4a2e`, `infr bench <model> -p P -n 0 -d D -r 20` under
+    `gatr perf`, mean of the last 10 reps; per cell one unmeasured `-r 3`
+    warm-up, then 4 runs per value in the order `0`, `8388608`, `8388608`, `0`,
+    `0`, `8388608`, `8388608`, `0`): `pp2` 333.83 to 330.88 (-0.9%), `pp4`
+    588.90 to 605.19 (+2.8%), `pp8` 914.31 to 1008.73 (+10.3%), `pp12` 1172.91
+    to 1253.77 (+6.9%), `pp16` 1378.12 to 1432.31 (+3.9%), `pp24` 1759.40 to
+    1758.22, `pp32` 2297.00 to 2295.24, `pp48` 3289.64 to 3300.32, `pp64`
+    4353.95 to 4355.27, `pp512` 9749.61 to 9700.77 (-0.5%); at depth 16384,
+    `pp12` 855.39 to 900.61 (+5.3%), `pp32` 2434.30 to 2434.82, `pp64` 3003.69
+    to 3011.57, `pp512` 7467.80 to 7463.34. Depth 32768 was not run.
+  - `pp2` is slower at `0`, and the arms do not overlap (330.13 to 331.74 t/s at
+    `0`, 332.64 to 334.97 at `8388608`).
+
+  On this card `0` wins only at 4 to 16 rows. The default stays `0`, since the
+  output is inside the Int8 bounds, and there is no row for this card.
+
 - `mmv_mrow.min_m` (`2..=16`) is the fewest token rows `m` that take the int8
   multi-row GEMV. Default: `2` (promoted cross-tier win across integrated Intel
   Xe1 under Mesa ANV, integrated AMD RDNA2 under `AMD_PROPRIETARY` and Mesa

@@ -1365,6 +1365,11 @@ pub(super) fn run_env_for(config: &str, device: &RunEnv) -> RunEnv {
 /// reported are not among the replayed cells: the per-forward emulation removed them, and each must
 /// match no entry.
 ///
+/// Some `lfm3-q4` cells depart from the sweep and follow the runs under the shipped tuning: `gpu`
+/// prompt 0 prefill mixes F16-operand and Int8/b32, `gpu-ub32` prompt 1 prefill mixes F32,
+/// F16-operand and Int8/b32, and `gpu-ub32` prompt 0 replays its decode only, since no entry
+/// matches its prefill.
+///
 /// The `lfm3-f16` and `synthetic-f16` cells are not replayed: on RDNA4 RADV the
 /// `radv-rdna4-float-coopmat-off` tuning row runs F16 prefill on the fma GEMM, which is F32 linear
 /// math and passes.
@@ -1413,7 +1418,7 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
             lfm3_q4,
             "gpu",
             vec![
-                (0, pre_dec(F32_F16_INT8)),
+                (0, pre_dec(F16_INT8)),
                 (1, pre_dec(F32_F16)),
                 (2, pre_dec(F32_F16)),
             ],
@@ -1421,7 +1426,11 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
         (
             lfm3_q4,
             "gpu-ub32",
-            vec![(0, pre_dec(F32_F16_INT8)), (2, pre_dec(F32_F16))],
+            vec![
+                (0, dec()),
+                (1, pre_dec(F32_F16_INT8)),
+                (2, pre_dec(F32_F16)),
+            ],
         ),
         (
             qwen3_17,

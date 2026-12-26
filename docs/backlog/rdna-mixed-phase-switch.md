@@ -18,7 +18,7 @@ gate still reports "mixed Linear data types", which fails once a card is in
   `UNEXPECTED` for a mix, by prompt. Prefill:
   - ERNIE-0.3B Q4: `gpu` 0; `gpu-ub32` 0 and 1.
   - Qwen3-0.6B: `gpu` 0; `gpu-ub32` 0 and 1; `gpu-float-ub32` 1.
-  - LFM3 Q4: `gpu` 0; `gpu-ub32` 0.
+  - LFM3 Q4: `gpu-ub32` 0.
   - Qwen3-1.7B: `gpu-ub32` 1; `gpu-float-ub32` 1.
   - Ternary-Bonsai-2-2B `Q2_0` and `PQ2_0`: `gpu` 0; `gpu-ub32` 0 and 1;
     `gpu-float-ub32` 1. `PTQ1_0`: `gpu-ub32` 1.
@@ -27,6 +27,13 @@ gate still reports "mixed Linear data types", which fails once a card is in
   Decode: Qwen3.5-0.8B `gpu` and `gpu-ub32`, on every prompt. The cells that
   match a mixed-phase entry are not listed; the 2026-12-12 sweep's are in
   `docs/testing/gpu-tolerance.md`, "Mixed phases, by model".
+
+  LFM3 Q4 `gpu` 0 prefill was logged there too and now has the entry
+  `lfm3-q4-gpu-prefill-mixed-f16-int8-rdna4`. It is outside the F16-operand
+  floor and is expected to fail the strictest-bound rule when that lands: the
+  F16-operand offsets of the same prompt's `gpu-float` prefill (KL max
+  3.2809e-6, mean 1.3930e-6, run of 2026-12-26) are small enough that the
+  computed bound stays at the floor.
 
 When the rule is on `main`: rerun both cards, enter what still fails as a known
 defect or fix it, and score Gemma-3 and the MoE models on the XTX, which that

@@ -954,7 +954,7 @@ fn attention_canvas_split32_matches_reference() {
         "attention_canvas_split32_matches_reference",
         "attention_canvas32_f16kv",
         DType::F16,
-        5e-3,
+        1e-4,
     );
 }
 

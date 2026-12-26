@@ -1,5 +1,5 @@
-//! The `attnvec_dyn_*` kernels, which only a replayed decode tape launches: recorded at one
-//! position, replayed at another, against the CPU reference at the second.
+//! The `attnvec_dyn_*` kernels, which run only on a decode tape, in the step that records it and in
+//! every replay: recorded at one position, replayed at another, each against the CPU reference.
 
 use super::*;
 use infr_core::budget::kv_fmt_bytes;
@@ -107,39 +107,44 @@ fn decode_graph(dtype: DType, hd: usize, cache_rows: usize, pos: usize) -> (Grap
     (g, ids)
 }
 
-/// Record a tape at [`RECORDED`], replay it at `live` and compare both with the CPU.
+/// What a decode step attends with: the queries `[HEADS, hd]`, and the K and V rows
+/// `[cache_rows, KV_HEADS, hd]`.
+struct Rows {
+    q: Vec<f32>,
+    k: Vec<f32>,
+    v: Vec<f32>,
+}
+
+/// Random queries, keys and values: every row up to the live one carries weight, and every head has
+/// a query, keys and values of its own. A kernel that skips rows, or reads another head's, is off.
+/// The queries are three times the keys' size, so that the scores differ enough to tell heads
+/// apart.
+fn random_rows(hd: usize, live: usize, seed: u64) -> Rows {
+    let len = cache_rows(live) * KV_HEADS * hd;
+    let q = rand_f32(HEADS * hd, seed).iter().map(|x| 3.0 * x).collect();
+    Rows {
+        q,
+        k: rand_f32(len, seed + 1),
+        v: rand_f32(len, seed + 2),
+    }
+}
+
+/// [`random_rows`] with the weight on the edge of what a step at `live` may read.
 ///
-/// The key at the live row is a multiple of the query, so it takes almost all of the softmax
-/// weight, and the row after it holds the same key with the opposite value. A kernel that stops
-/// one row early, reads one row too many or keeps the recorded position is then off by about the
-/// value's size, where over random rows one key more or less stays inside the tolerance.
+/// The key at the live row is a multiple of every head's query, so it takes almost all of the
+/// softmax weight, and the row after it holds the same key with the opposite value. A kernel that
+/// stops one row early, reads one row too many or keeps the recorded position is then off by about
+/// the value's size, where over random rows one key more or less moves little.
 /// A key count one too long with the right position changes nothing: the kernels mask by position
 /// and use the count only to keep their reads inside the cache.
 ///
 /// Past the first pass a simdgroup rescales what it has summed whenever a larger score arrives. So
 /// a `live` there also gets a key one pass earlier, which the same simdgroup reads first: it scores
 /// one less than the live key and keeps about a quarter of the weight, with a value of its own.
-fn a_replayed_step_matches_the_cpu(
-    test: &str,
-    kernel: &'static str,
-    dtype: DType,
-    hd: usize,
-    live: usize,
-) {
-    let be = MetalBackend::new().expect("metal backend");
-    // 32 simdgroups of 32 threads: what the executor asks for at head widths 64 and 128.
-    if let Err(why) = be.kernel_fits(kernel, 1024) {
-        infr_testkit::not_exercised(test, &why);
-        return;
-    }
-
-    let seed = 700 + hd as u64;
-    let direction = rand_f32(hd, seed);
-    let query: Vec<f32> = direction.iter().copied().cycle().take(HEADS * hd).collect();
-    let cache_rows = cache_rows(live);
-    let mut k = rand_f32(cache_rows * KV_HEADS * hd, seed + 1);
-    let mut v = rand_f32(cache_rows * KV_HEADS * hd, seed + 2);
-    let signs = rand_f32(hd, seed + 3);
+fn rows_at_the_edge(hd: usize, live: usize, seed: u64) -> Rows {
+    let Rows { mut k, mut v, .. } = random_rows(hd, live, seed);
+    let direction = rand_f32(hd, seed + 3);
+    let signs = rand_f32(hd, seed + 4);
     let mut put = |row: usize, key: f32, value: f32, signs: &[f32]| {
         for i in 0..KV_HEADS * hd {
             k[row * KV_HEADS * hd + i] = key * direction[i % hd];
@@ -153,12 +158,51 @@ fn a_replayed_step_matches_the_cpu(
         let score = direction.iter().map(|x| x * x).sum::<f32>() / (hd as f32).sqrt();
         put(earlier, 4.0 - 1.0 / score, 4.0, &rand_f32(hd, seed + 5));
     }
+    let q = direction.iter().copied().cycle().take(HEADS * hd).collect();
+    Rows { q, k, v }
+}
+
+/// Record a tape at [`RECORDED`], replay it at `live` and compare both steps with the CPU, over
+/// [`random_rows`] and over [`rows_at_the_edge`].
+fn a_replayed_step_matches_the_cpu(
+    test: &str,
+    kernel: &'static str,
+    dtype: DType,
+    hd: usize,
+    live: usize,
+) {
+    let be = MetalBackend::new().expect("metal backend");
+    // 32 simdgroups of 32 threads: what the executor asks for at head widths 64 and 128.
+    if let Err(why) = be.kernel_fits(kernel, 1024) {
+        infr_testkit::not_exercised(test, &why);
+        return;
+    }
+    let seed = 700 + hd as u64;
+    for (what, rows) in [
+        ("random rows", random_rows(hd, live, seed)),
+        ("rows at the edge", rows_at_the_edge(hd, live, seed)),
+    ] {
+        replay_over(&be, kernel, dtype, hd, live, what, &rows);
+    }
+}
+
+/// One tape of [`a_replayed_step_matches_the_cpu`], over `rows`.
+fn replay_over(
+    be: &MetalBackend,
+    kernel: &'static str,
+    dtype: DType,
+    hd: usize,
+    live: usize,
+    what: &str,
+    rows: &Rows,
+) {
+    let cache_rows = cache_rows(live);
     let inputs = [
-        f32_bytes(&rand_f32(hd, seed + 4)),
+        f32_bytes(&rand_f32(hd, 699)),
         f32_bytes(&vec![1.0; hd]),
-        f32_bytes(&query),
-        written_cache(dtype, &k, hd),
-        written_cache(dtype, &v, hd),
+        f32_bytes(&rows.q),
+        written_cache(dtype, &rows.k, hd),
+        written_cache(dtype, &rows.v, hd),
     ];
     let bound = |t: &Decode, pos: usize| {
         vec![
@@ -200,14 +244,26 @@ fn a_replayed_step_matches_the_cpu(
 
     let recorded = step();
     be.assert_kernel_dispatched(kernel);
-    assert_close(&on_the_cpu(RECORDED), &recorded, 6e-3, "recorded step");
+    assert_close(
+        &on_the_cpu(RECORDED),
+        &recorded,
+        1e-4,
+        &format!("recorded step, {what}"),
+    );
 
-    be.upload(buffers[0].1.as_ref(), &i32_bytes(&[live as i32]))
+    let positions = buffers.iter().find(|(id, _)| *id == t.positions);
+    let (_, positions) = positions.expect("the positions are bound");
+    be.upload(positions.as_ref(), &i32_bytes(&[live as i32]))
         .unwrap();
     let replayed = step();
     be.assert_kernel_replayed(kernel);
     be.observe_dispatches(false);
-    assert_close(&on_the_cpu(live), &replayed, 6e-3, "replayed step");
+    assert_close(
+        &on_the_cpu(live),
+        &replayed,
+        1e-4,
+        &format!("replayed step, {what}"),
+    );
 }
 
 macro_rules! replayed_kernels {

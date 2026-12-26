@@ -82,6 +82,9 @@ Implement and land each slice sequentially:
   before setting it as default, even while the full-matrix sweep is deferred to
   Step 4. This keeps defaults backed by measurement without blocking on a full
   sweep.
+- **Record the slice's speed:** once it has landed, put the new infr figures of
+  the cells it touches on the card's page ([README.md](README.md#device-pages),
+  "After a slice"). llama.cpp is not run again until Step 4.
 
 ## Step 4 — End-of-plan full gate, GPU parity, ABBA benchmarks & per-device doc update
 

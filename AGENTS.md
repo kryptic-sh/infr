@@ -1287,13 +1287,30 @@ missed in a pull request we then had to correct by hand:
   after, on its device, at `-r 3`, with llama.cpp's `t/s` and the ratio, even
   when it targets something else (owner, 2026-12-14): that is an agent's turn
   deep in a session. A cell the machine has no room for is listed as not run.
+- **Record the speed after each slice, on the device page** (owner, 2026-12-27).
+  A slice that can change speed (a kernel, fusion, tuning value, the recorder,
+  placement, the runtime around them) is measured once it has landed, on the
+  cards of the machine that did it: the models and shapes it touches, plus the
+  two deep cells above. The new infr `t/s` replaces the old one in that card's
+  page under `docs/perf/devices/`, for each model, quant and shape measured,
+  slower ones too, in a docs commit right after the slice.
+  - **Only infr is measured again.** The compared engine's `t/s` stays as
+    recorded, and the ratio becomes the new infr figure over it. The cell moves
+    between Lagging and Winning when it crosses 1.0. How the `Run` column names
+    both runs: `docs/perf/README.md`, "After a slice".
+  - A cell that got more than about 3% slower, and more than its reps spread, is
+    diagnosed, not just recorded.
+  - Another machine that measures the slice records its own cards. A slice that
+    cannot change speed (docs, tests) records nothing.
 - **Re-run the full hardware sweep periodically (every 3–5 stacked perf
   changes).** Individual slices verify their own A/B cells to isolate one lever
   at a time, but stacked changes interact across models, depths, and memory
   tiers. Once 3–5 perf changes have landed on a device, run a fresh full
   hardware sweep (`infr compare --standard`, which carries the 16k/32k deep
   cells) and update the device's summary tables in `docs/perf/devices/`,
-  deleting what it supersedes, and `docs/perf/results.md`.
+  deleting what it supersedes, and `docs/perf/results.md`. The sweep measures
+  the compared engine again too, which renews the figures the slices in between
+  are held against.
 - **Diff every sweep cell-by-cell against the prior recorded run.** Do not judge
   a sweep by `infr/oracle >= 1.0` alone: compare early cells (`pp2`–`pp16`,
   `tg128`, `pp512`) against the previous run's `infr t/s` on

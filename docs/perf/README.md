@@ -72,8 +72,8 @@ the same fact in the same place on any of them.
 running on that machine edits it: it is the only one that can measure, and the
 only one that knows the facts in the header. A session that finds a stale figure
 on another machine's page records it in the backlog (`docs/backlog/`) instead.
-Each session updates the pages it owns in the same commit as the change that
-moved a number (AGENTS.md, "Keep the docs up to date"). The owners:
+Each session updates the pages it owns after each slice that can change speed
+("After a slice", below). The owners:
 
 | page                                  | machine                              |
 | ------------------------------------- | ------------------------------------ |
@@ -193,9 +193,32 @@ referenced by those tables — nothing else.
 - A measurement that is not about the card (a CPU math table, say) moves to the
   doc that owns its topic.
 
+**After a slice** (owner, 2026-12-27). The page follows each slice that can
+change speed, not only the sweeps, so that it stays current:
+
+1. Once the slice has landed, measure infr at that commit on the cells the slice
+   touches, plus `pp512@d16k` and `pp512@d32k`, with the command, reps and
+   settings the page's figure was taken with.
+2. Do not run the compared engine again. Its recorded `t/s` is a fixed
+   reference: the new ratio is the new infr `t/s` over the recorded one, to two
+   decimals where either `t/s` is a rounded integer. A cell with no reference
+   yet gets both tools measured.
+3. Replace the infr `t/s`, the ratio and the run in the cell's row, and move the
+   row to the other table when it crosses 1.0. Slower results are recorded too.
+4. Add one `Runs` entry for the slice: date, infr sha, driver, command, reps and
+   load. The `Run` column reads `19, ref 11`: infr from Run 19, the compared
+   engine from Run 11. An entry stays as long as a row names it, either way.
+5. Commit the page on its own right after the slice, since it names the slice's
+   sha.
+
+A full sweep measures both tools and renews the references. If the driver, the
+memory or the tool's settings have changed since the reference was taken, say so
+in the `Runs` entry: the ratio then includes that change until the next sweep.
+
 **How a measurement is recorded.** Every entry states:
 
-- the date, the `infr` sha (or both shas of an A/B), and the oracle build;
+- the date, the `infr` sha (or both shas of an A/B), and the oracle build, or
+  the run its figure comes from;
 - the exact command line, with `--config` and the env knobs set, and the model
   and quant;
 - the rounds (`-r`), whether the arms were alternated (A, B, A, B) or ran in
@@ -216,7 +239,8 @@ matched flags, so it shifts when _either_ side changes. A row that drops between
 two snapshots may mean upstream got faster, not that infr got slower — the
 `Runs` list in the device file under [devices/](devices/) names the
 `llama-bench` build each figure used, and comparing across different oracles is
-invalid.
+invalid. Between sweeps the recorded llama.cpp figure is a fixed reference
+("After a slice", above), so there a ratio moves only with infr.
 
 **To ask "did WE regress?", compare infr against infr.** Build the older commit
 and A/B it on the same GPU, alternating order with cooldowns between runs. The

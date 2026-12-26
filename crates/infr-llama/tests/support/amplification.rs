@@ -387,10 +387,36 @@ impl Probe for Perturb {
 /// The tensors each op of an emulated run's prefill wrote, and each Linear's activations.
 #[derive(Default)]
 pub struct Capture {
-    /// By `(graph, forward, op, tensor)`.
-    pub written: HashMap<(u64, u32, usize, u32), Vec<f32>>,
+    /// By `(graph, forward, op, output)`, `output` counting the op's writes. Not by tensor id:
+    /// the GPU run may have split the tapped graph's internal tensors per definition
+    /// ([`Graph::ssa_split_internals`]), which the emulated run's graph is not.
+    pub written: HashMap<(u64, u32, usize, usize), Vec<f32>>,
     /// By `(graph, forward, op)`.
     pub linear_x: HashMap<(u64, u32, usize), Vec<f32>>,
+}
+
+impl Capture {
+    /// What the emulated run wrote where the unit of `ops` leaves `tensor` of `graph`, the
+    /// tapped graph: behind the last op of the unit that writes it, which in a unit that keeps
+    /// each op's outputs need not be the unit's last op.
+    pub fn of_unit(&self, graph: &Graph, forward: u32, ops: &[usize], tensor: TensorId) -> &[f32] {
+        let (op, output) = ops
+            .iter()
+            .rev()
+            .find_map(|&i| {
+                let writes = graph.ops[i].io().1;
+                writes.iter().position(|&t| t == tensor).map(|k| (i, k))
+            })
+            .unwrap_or_else(|| panic!("no op of the unit {ops:?} writes tensor {}", tensor.0));
+        self.written
+            .get(&(graph_id(graph), forward, op, output))
+            .unwrap_or_else(|| {
+                panic!(
+                    "the emulated run kept nothing of tensor {} from op {op} of the unit {ops:?}",
+                    tensor.0
+                )
+            })
+    }
 }
 
 impl Probe for Capture {
@@ -407,10 +433,10 @@ impl Probe for Capture {
         if site.phase != Phase::Prefill {
             return;
         }
-        for TensorId(id) in graph.ops[site.op].io().1 {
+        for (output, TensorId(id)) in graph.ops[site.op].io().1.into_iter().enumerate() {
             if let Some(v) = values.get(id as usize).filter(|v| !v.is_empty()) {
                 self.written
-                    .insert((site.graph, site.forward, site.op, id), v.clone());
+                    .insert((site.graph, site.forward, site.op, output), v.clone());
             }
         }
     }

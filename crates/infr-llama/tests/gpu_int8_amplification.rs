@@ -27,11 +27,12 @@ mod amplification;
 
 use amplification::{Applied, Capture, FAMILIES, Perturb};
 use infr_core::DType;
+use infr_core::TensorDesc;
 use infr_core::emulate;
-use infr_core::graph::Op;
+use infr_core::graph::{Graph, Op};
 use infr_core::precision::{Act, Phase, Precision, graph_id};
 use infr_cpu::emulation::Emulation;
-use infr_cpu::op_probe;
+use infr_cpu::op_probe::{self, Probe, Site};
 use infr_llama::seam::{ForcedLogits, ForcedOn, PrefillHead};
 use infr_llama::tolerance::gate::{self, try_score};
 use infr_llama::tolerance::oracle::{Emulated, Query};
@@ -528,7 +529,7 @@ fn the_emulated_prefill_is_compared_with_the_gpus(key: &str) {
                 continue;
             }
             let dtype = graph.desc(*tensor).dtype;
-            let ours = &capture.written[&(id, unit.forward, last, tensor.0)];
+            let ours = capture.of_unit(graph, unit.forward, &unit.ops, *tensor);
             let width = op_tap::row_width(graph, last + 1, *tensor);
             let stored = bytes_of(dtype, ours);
             let d = op_tap::diff(dtype, width, gpu, &stored, &vec![true; ours.len()]);
@@ -572,4 +573,80 @@ fn every_int8_linears_own_emulated_input_is_compared_with_the_gpus_along_a_gemma
 #[ignore = "requires a Vulkan GPU and the cached ERNIE 0.3B Q4"]
 fn every_int8_linears_own_emulated_input_is_compared_with_the_gpus_along_an_ernie_prefill() {
     the_emulated_prefill_is_compared_with_the_gpus("ernie-0.3b-q4");
+}
+
+/// The tap reads a graph whose internal tensors the GPU run split per definition and a unit of
+/// which may keep each op's outputs; the emulated run's graph is neither.
+#[test]
+fn a_units_outputs_are_found_in_the_run_of_the_unsplit_graph() {
+    let mut g = Graph::new();
+    let act = |g: &mut Graph| g.internal(TensorDesc::new(vec![1, 4], DType::F32));
+    let (hidden, sub, hn) = (act(&mut g), act(&mut g), act(&mut g));
+    let weight = g.weight(TensorDesc::new(vec![4], DType::F32));
+    let norm = |x| Op::RmsNorm {
+        x,
+        weight,
+        dst: hn,
+        rows: 1,
+        dim: 4,
+        eps: 1e-5,
+    };
+    g.push(norm(hidden));
+    g.push(Op::Add {
+        a: hidden,
+        b: sub,
+        dst: hidden,
+        n: 4,
+    });
+    g.push(norm(hidden));
+    g.push(norm(hidden));
+    g.push(Op::ActQuant {
+        x: hn,
+        dst: hn,
+        rows: 1,
+        dim: 4,
+    });
+    let dst_id = g.internal(TensorDesc::new(vec![1], DType::I32));
+    let dst_prob = act(&mut g);
+    g.push(Op::ArgmaxProb {
+        x: hn,
+        dst_id,
+        dst_prob,
+        n: 4,
+    });
+
+    // A value of its own for each output of each op.
+    let value = |op: usize, output: usize| (10 * op + output) as f32;
+    let mut capture = Capture::default();
+    for op in 0..g.ops.len() {
+        let mut values = vec![Vec::new(); g.tensors.len()];
+        for (output, t) in g.ops[op].io().1.into_iter().enumerate() {
+            values[t.0 as usize] = vec![value(op, output); 4];
+        }
+        let site = Site {
+            phase: Phase::Prefill,
+            graph: graph_id(&g),
+            forward: 0,
+            op,
+        };
+        capture.after(site, &g, &mut values);
+    }
+
+    let split = g.ssa_split_internals();
+    let writes = |op: usize, output: usize| split.ops[op].io().1[output];
+    let found = |ops: &[usize], tensor| capture.of_unit(&split, 0, ops, tensor)[0];
+    assert_ne!(
+        writes(2, 0),
+        hn,
+        "the second norm writes a tensor of its own"
+    );
+    // The residual is the first op's, not the unit's last.
+    assert_eq!(found(&[1, 2], writes(1, 0)), value(1, 0));
+    assert_eq!(found(&[1, 2], writes(2, 0)), value(2, 0));
+    // An in-place pair writes one tensor twice: the later op's value is what it leaves.
+    assert_eq!(writes(3, 0), writes(4, 0), "the quantizer writes in place");
+    assert_eq!(found(&[3, 4], writes(4, 0)), value(4, 0));
+    // Each output of an op that has two.
+    assert_eq!(found(&[5], writes(5, 0)), value(5, 0));
+    assert_eq!(found(&[5], writes(5, 1)), value(5, 1));
 }

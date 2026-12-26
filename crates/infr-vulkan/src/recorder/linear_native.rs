@@ -512,7 +512,7 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// `-DSTREAMED` twin of an experimental RM kernel variant (`native_gemv_rm_v2.comp`, slice A1
+    /// `-DSTREAMED` twin of a `gemv.variant` RM kernel build (`native_gemv_rm_v2.comp`, slice A1
     /// build-variant: see `crate::kernels::native_rm_v2_streamed_build_spv`). `m=1` decode only,
     /// `RM=2` fixed (all current variant builds). Dispatched through
     /// [`Self::linear_native_routed_at`] when a GEMV variant is configured.

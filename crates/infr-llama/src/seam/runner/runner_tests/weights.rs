@@ -286,18 +286,15 @@ fn qwen35_hadamard_folded_vulkan_matches_cpu() {
     let (g, cfg) = open_synthetic("q35-hd-vk", &folded);
     let ec = EngineConfig::default();
     let cpu = infr_cpu::CpuBackend::new();
+    // The CPU reference runs before the Vulkan backend's placement scope, which refuses it.
+    let cases = [&[3u32][..], &[3, 1, 4, 1, 5, 9, 2, 6]].map(|prompt| {
+        let bind = crate::seam::cpu_upload_bind(&cpu);
+        (prompt, fresh_logits(&cpu, &bind, &g, &cfg, &ec, prompt))
+    });
     let _scope = crate::seam::enter_backend_scope(&vk);
     let bind =
         crate::seam::vulkan_moe_binder(&vk, &g, &cfg, &ec, true, 64).expect("vulkan weight binder");
-    for prompt in [&[3u32][..], &[3, 1, 4, 1, 5, 9, 2, 6]] {
-        let want = fresh_logits(
-            &cpu,
-            &crate::seam::cpu_upload_bind(&cpu),
-            &g,
-            &cfg,
-            &ec,
-            prompt,
-        );
+    for (prompt, want) in cases {
         let got = fresh_logits(&vk, &*bind, &g, &cfg, &ec, prompt);
         let err = max_abs_diff(&got, &want);
         println!(

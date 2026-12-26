@@ -100,7 +100,7 @@ curl -s localhost:8080/v1/chat/completions \
 `infr serve` is a drop-in backend for OpenAI-API clients (hrdr, opencode, ...):
 `/v1/chat/completions` and `/v1/completions` with streaming, a persistent KV
 prefix cache (common-prefix diff), tool calling, `logprobs`, structured output,
-optional API keys, and `/health`, `/metrics`, `/status`
+optional API keys, and `/v1/models`, `/health`, `/metrics`, `/status`
 ([`docs/server.md`](docs/server.md)).
 
 Everything else is one typed value resolved from four layers, later wins:

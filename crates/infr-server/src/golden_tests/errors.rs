@@ -117,7 +117,7 @@ async fn an_unknown_response_format_type_is_refused() {
 
 #[tokio::test]
 async fn a_body_that_does_not_parse_is_a_400_naming_no_param() {
-    let chat_without_model = r#"{"messages":[{"role":"user","content":"hi"}]}"#;
+    let chat_without_messages = r#"{"model":"m"}"#;
     for (path, body, message) in [
         (
             CHAT,
@@ -126,9 +126,9 @@ async fn a_body_that_does_not_parse_is_a_400_naming_no_param() {
         ),
         (
             CHAT,
-            chat_without_model.to_owned(),
-            "Failed to deserialize the JSON body into the target type: missing field `model` \
-             at line 1 column 45",
+            chat_without_messages.to_owned(),
+            "Failed to deserialize the JSON body into the target type: missing field `messages` \
+             at line 1 column 13",
         ),
     ] {
         answer(path, body)
@@ -137,26 +137,97 @@ async fn a_body_that_does_not_parse_is_a_400_naming_no_param() {
     }
 }
 
-/// Known gap: OpenAI allows `null` for both, and neither parses.
 #[tokio::test]
-async fn a_null_stream_or_echo_is_refused_for_now() {
-    for (path, body, message) in [
+async fn a_null_optional_field_is_answered_as_an_absent_one() {
+    for (path, extra) in [
+        (CHAT, r#","stream":null"#),
+        (CHAT, r#","model":null"#),
+        (TEXT, r#","stream":null"#),
+        (TEXT, r#","echo":null"#),
+    ] {
+        let plain = answer(path, body_for(path, "")).await;
+        // A second `model` would be a duplicate field.
+        let body = body_for(path, extra).replacen(
+            r#""model":"m","#,
+            "",
+            usize::from(extra.contains("model")),
+        );
+        assert_eq!(plain.status(), 200, "{path} {extra}");
+        assert_eq!(answer(path, body).await.0, plain.0, "{path} {extra}");
+    }
+    for path in [CHAT, TEXT] {
+        let extra = r#","stream":true,"stream_options":{"include_usage":null}"#;
+        let plain = answer(path, body_for(path, stream_field(true))).await;
+        assert_eq!(
+            answer(path, body_for(path, extra)).await.0,
+            plain.0,
+            "{path}"
+        );
+    }
+}
+
+/// An unknown name has always fallen to the default model, and so does no name.
+#[tokio::test]
+async fn a_request_without_a_model_is_answered_by_the_default() {
+    for (path, body) in [
+        (CHAT, r#"{"messages":[{"role":"user","content":"hi"}]}"#),
+        (TEXT, r#"{"prompt":"Once"}"#),
+    ] {
+        let reply = answer(path, body.to_owned()).await;
+        assert_eq!(reply.status(), 200, "{}", reply.0);
+        assert!(reply.0.contains(r#""model":"m""#), "{}", reply.0);
+    }
+}
+
+#[tokio::test]
+async fn a_field_asking_for_what_the_server_cannot_give_is_refused_by_name() {
+    for (field, param, detail) in [
+        (r#""functions":[{"name":"f"}]"#, "functions", ""),
+        (r#""function_call":"auto""#, "function_call", ""),
+        (r#""function_call":{"name":"f"}"#, "function_call", ""),
         (
-            CHAT,
-            chat_body(r#","stream":null"#),
-            "Failed to deserialize the JSON body into the target type: stream: invalid type: \
-             null, expected a boolean at line 1 column 70",
+            r#""modalities":["text","audio"]"#,
+            "modalities",
+            r#" with \"audio\""#,
+        ),
+        (r#""audio":{"voice":"alloy","format":"wav"}"#, "audio", ""),
+        (r#""web_search_options":{}"#, "web_search_options", ""),
+        (r#""moderation":{}"#, "moderation", ""),
+    ] {
+        let message =
+            format!("unsupported parameter: {param}{detail} is not supported by this server");
+        for stream in ["", r#","stream":true"#] {
+            chat_reply(Script::default(), &format!(",{field}{stream}"))
+                .await
+                .is_json(400, &invalid(&message, &format!(r#""{param}""#), "null"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_role_or_call_the_server_does_not_take_is_refused_by_name() {
+    for (second, param, message) in [
+        (
+            r#"{"role":"wizard","content":"hi"}"#,
+            "messages[1].role",
+            r#"messages[1].role: unknown role \"wizard\"; expected one of system, developer, user, assistant, tool"#,
         ),
         (
-            TEXT,
-            completion_body(r#","echo":null"#),
-            "Failed to deserialize the JSON body into the target type: echo: invalid type: \
-             null, expected a boolean at line 1 column 40",
+            r#"{"role":"function","name":"f","content":"hi"}"#,
+            "messages[1].role",
+            r#"unsupported parameter: messages[1].role \"function\" is not supported by this server"#,
+        ),
+        (
+            r#"{"role":"assistant","content":null,"function_call":{"name":"f","arguments":"{}"}}"#,
+            "messages[1].function_call",
+            "unsupported parameter: messages[1].function_call is not supported by this server",
         ),
     ] {
-        answer(path, body)
+        let body =
+            format!(r#"{{"model":"m","messages":[{{"role":"user","content":"hi"}},{second}]}}"#);
+        answer(CHAT, body)
             .await
-            .is_json(400, &invalid(message, "null", "null"));
+            .is_json(400, &invalid(message, &format!(r#""{param}""#), "null"));
     }
 }
 

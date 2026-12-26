@@ -34,6 +34,13 @@ fn rec_in_window(
     }
 }
 
+/// Calls that all arrive as generation ends leave no decode time, not an enormous speed.
+#[test]
+fn a_reply_with_no_text_delta_reports_no_decode_speed() {
+    assert_eq!(rec(10, 5, 0).decode_tps(), 0.0);
+    assert!(rec(10, 5, 5).decode_tps() > 0.0);
+}
+
 /// **The whole point of the periodic line.** Its numbers must describe the INTERVAL, so a drain
 /// has to leave the counters at zero — a cumulative counter would turn every rate into an
 /// average-since-boot, which looks plausible and is useless.

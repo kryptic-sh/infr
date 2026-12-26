@@ -177,7 +177,33 @@ is compiled as `{% with %}`; where that is looser than Jinja2 is in
 `crates/infr-chat/src/generation.rs`. A tag with a non-ASCII space before `%}`
 is refused, where Jinja2 accepts it.
 
+## Models
+
+`GET /v1/models` lists the hosted models, and `GET /v1/models/{id}` returns one
+card by its exact id, which takes the rest of the path, so an `org/repo:quant`
+id needs no escaping. An unknown id answers `404` with `code: "model_not_found"`
+and `param: "model"`.
+
+A card holds `id`, `object`, `owned_by`, and:
+
+- `created`: Unix seconds at which the server started with the model. It holds
+  for the life of the process; the file carries no publish date of the model.
+- `context_length`: the tokens one request may use, prompt and reply together.
+  It is one slot's context after every clamp (`--ctx`, the VRAM fit, the split
+  across `--parallel` slots), less the row the engine keeps in reserve, so it is
+  one less than `/status`'s `ctx_per_slot` and equals the length an over-long
+  prompt's error quotes. For a diffusion model it is the longest prompt. Left
+  out where the server does not know it.
+
 ## Metrics and status
+
+A request a generation route refuses (a bad or unsupported field, a body that
+does not parse, an over-long prompt) counts as a failed request and leaves one
+`request refused before generation` warning. For a field at fault the line names
+it and never quotes the request. A request the key or `Host` check turns away is
+not counted. The time to first token ends at the first piece of reply of any
+kind, a tool call included; since calls are usually handed over as generation
+ends, it is close to the whole duration for a reply of calls only.
 
 `GET /metrics` serves Prometheus counters, histograms and gauges
 (`infr_requests_total`, `infr_prompt_tokens_total`,
@@ -226,9 +252,43 @@ of `text` parts (an assistant turn's `refusal` part too) or `null`; an
 that is a number, a boolean or an object answer `400` naming `messages` and
 saying the input is not supported yet.
 
-A field the server does not read is ignored, one asking for something it does
-not do (`functions`, `modalities`, llama.cpp's `grammar`) included: the reply is
-generated as if it were absent.
+`model` picks a hosted model by its exact id; absent, `null` or unknown, it is
+the default (first) model, and the reply's `model` names the one that answered.
+An optional field may be `null`, which means the same as leaving it out.
+
+A message's `role` is `system`, `developer`, `user`, `assistant` or `tool`; any
+other answers `400` naming `messages[i].role`.
+
+These ask for a reply the server cannot give, and answer `400` with that field
+as `param` and a message holding `unsupported parameter` and its name:
+
+| Field                       | Refused when                              |
+| --------------------------- | ----------------------------------------- |
+| `functions`                 | it asks for something                     |
+| `function_call`             | it asks for something other than `"none"` |
+| `modalities`                | it contains `"audio"`                     |
+| `audio`                     | it asks for something                     |
+| `web_search_options`        | it asks for something                     |
+| `moderation`                | it asks for something                     |
+| `messages[i].role`          | it is `"function"`                        |
+| `messages[i].function_call` | it asks for something                     |
+
+A field "asks for something" unless it is absent, `null`, `false`, `""` or `[]`;
+an empty object does ask.
+
+Other fields the server does not read are ignored, and the reply is generated as
+if they were absent. Among them are OpenAI's hints, which do not change what a
+correct reply is: `store` (nothing is stored), `prediction`, `verbosity`,
+`service_tier`, `prompt_cache_key`, `prompt_cache_options`,
+`prompt_cache_retention`, `metadata`, `user`, `safety_identifier` and
+`stream_options.include_obfuscation`; `reasoning_content` is read on messages,
+and `cache_control` on messages and content parts is ignored.
+`parallel_tool_calls` and `reasoning_effort` are ignored too, for now: a reply
+may carry several tool calls, and reasoning follows `sampling.think`.
+llama.cpp's `grammar` is not supported either.
+
+On `/v1/completions` the chat-only fields above are not part of the request and
+are ignored.
 
 `max_tokens: -1` means the server's default budget on both routes
 (`sampling.max_new`), not llama.cpp's "until the context is full": an unbounded

@@ -130,6 +130,13 @@ pub trait ChatGenerator: Send + Sync {
     /// requests are running.
     fn status(&self) -> GeneratorStatus;
 
+    /// The tokens one request may use, prompt and reply together: what is left of a slot's
+    /// context after every clamp, the bound an over-long prompt is refused against. `None`,
+    /// the default, where it is not known. Must not wait on a generation.
+    fn context_length(&self) -> Option<usize> {
+        None
+    }
+
     /// Has the backend under this generator failed for good, so that every later request on it
     /// errors until the process restarts (a Vulkan fence timeout or lost device)? `/health` turns
     /// 503 once any hosted generator says so. Must not wait on a generation. Default `false`: the

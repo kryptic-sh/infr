@@ -331,6 +331,10 @@ impl infr_server::ChatGenerator for SeamGenerator {
         }
     }
 
+    fn context_length(&self) -> Option<usize> {
+        GenBackend::max_prompt_tokens(self)
+    }
+
     fn vocab_size(&self) -> usize {
         self.vocab
     }
@@ -424,6 +428,10 @@ impl infr_server::ChatGenerator for ParallelGenerator {
                 unified: vram.uma,
             }),
         }
+    }
+
+    fn context_length(&self) -> Option<usize> {
+        GenBackend::max_prompt_tokens(self)
     }
 
     fn vocab_size(&self) -> usize {

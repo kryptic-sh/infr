@@ -34,6 +34,13 @@ const ROWS: &[Row] = &[
     },
     Row {
         method: "GET",
+        path: "/v1/models/{*id}",
+        keyed: true,
+        host_checked: true,
+        body: None,
+    },
+    Row {
+        method: "GET",
         path: "/metrics",
         keyed: true,
         host_checked: true,
@@ -108,9 +115,9 @@ fn every_route_of_the_router_has_a_row() {
 /// The reading above sees a route that has no row.
 #[test]
 fn an_added_route_shows_in_the_list() {
-    let added = router().route("/v1/models/{id}", get(|| async {}));
+    let added = router().route("/v1/added/{id}", get(|| async {}));
     let paths = routes_of(&added);
-    assert!(paths.contains("/v1/models/{id}"), "{paths:?}");
+    assert!(paths.contains("/v1/added/{id}"), "{paths:?}");
     assert_eq!(paths.len(), ROWS.len() + 1);
 }
 
@@ -127,7 +134,11 @@ impl<'a> Sent<'a> {
     fn right(row: &Row) -> Self {
         Self {
             method: row.method,
-            path: row.path,
+            // The hosted model is `m`.
+            path: match row.path {
+                "/v1/models/{*id}" => "/v1/models/m",
+                path => path,
+            },
             key: Some("s3cret"),
             host: HOST,
             body: row.body.map(str::to_owned),

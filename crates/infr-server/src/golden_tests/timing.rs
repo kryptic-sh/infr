@@ -138,3 +138,39 @@ async fn a_server_shutting_down_answers_503() {
         }
     }
 }
+
+/// How long the generator is held after its call, so the reply's duration and its time to first
+/// token come apart.
+const HELD: Duration = Duration::from_millis(300);
+
+#[tokio::test]
+async fn a_reply_of_tool_calls_only_times_its_first_token_at_the_call() {
+    for stream in [false, true] {
+        let (release, hold) = mpsc::channel();
+        let (paused, called) = mpsc::channel();
+        let script = Script {
+            steps: &[Call("weather", "{}")],
+            hold: Some(Mutex::new(hold)),
+            paused: Some(paused),
+            ..Script::default()
+        };
+        let router = serving(script);
+        let releaser = std::thread::spawn(move || {
+            called.recv_timeout(script::WAIT_MAX).expect("no call");
+            std::thread::sleep(HELD);
+            release.send(())
+        });
+        let request = post(CHAT, chat_body(stream_field(stream)));
+        assert_eq!(Reply::read(router.clone(), request).await.status(), 200);
+        releaser.join().unwrap().unwrap();
+        let metrics = Reply::read(router, get_request("/metrics")).await.0;
+        let sum = |name: &str| -> f64 {
+            let prefix = format!("{name}_sum ");
+            let line = metrics.lines().find_map(|l| l.strip_prefix(&prefix));
+            line.unwrap().parse().unwrap()
+        };
+        let apart = sum("infr_request_duration_seconds") - sum("infr_time_to_first_token_seconds");
+        // The whole hold follows the call; half of it leaves room for the clocks.
+        assert!(apart > HELD.as_secs_f64() / 2.0, "stream {stream}: {apart}");
+    }
+}

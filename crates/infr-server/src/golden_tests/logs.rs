@@ -123,16 +123,46 @@ async fn a_generator_that_cannot_count_logs_no_prompt_tokens() {
     holds(&lines[0], &want, &["req"]);
 }
 
-/// Known gap: a request refused for a bad parameter has no arrival line, nor any other that
-/// names the model. One refused for its length has an arrival line and a warning.
 #[tokio::test]
-async fn a_refused_parameter_is_not_logged_for_now() {
-    for (path, field) in [(CHAT, r#""messages":[]"#), (TEXT, r#""prompt":[1]"#)] {
+async fn a_refused_parameter_is_logged_once_by_name() {
+    for (path, field, param) in [
+        (CHAT, r#""messages":[]"#, "messages"),
+        (TEXT, r#""prompt":[1]"#, "prompt"),
+    ] {
         let model = format!("log-refused-{}", path.len());
         let body = format!(r#"{{"model":"{model}",{field}}}"#);
         let lines = lines_of(Script::default(), &model, path, body).await;
-        assert_eq!(lines, Vec::<String>::new());
+        let [refused] = &lines[..] else {
+            panic!("one line: {lines:?}");
+        };
+        let mut want = strings(&["message=request refused before generation"]);
+        want.extend([
+            format!("route={path:?}"),
+            format!("model={model:?}"),
+            format!("param={param:?}"),
+        ]);
+        holds(refused, &want, &["req"]);
     }
+}
+
+/// A body that does not parse can quote the prompt in its error, which the log never holds.
+#[tokio::test]
+async fn a_refused_body_is_logged_without_its_text() {
+    let body = r#"{"model":"m","messages":"a-prompt-no-log-may-hold"}"#;
+    lines_of(Script::default(), "log-unparsed", CHAT, body.to_owned()).await;
+    let lines = logged();
+    assert!(
+        lines
+            .iter()
+            .all(|l| !l.contains("a-prompt-no-log-may-hold")),
+        "{lines:?}"
+    );
+    let want = r#"route="/v1/chat/completions" status=400 "#;
+    assert!(lines.iter().any(|l| l.contains(want)), "{lines:?}");
+}
+
+#[tokio::test]
+async fn an_over_long_prompt_logs_its_arrival_and_a_refusal() {
     let script = Script {
         prompt: Some(5000),
         ..Script::default()
@@ -147,4 +177,30 @@ async fn a_refused_parameter_is_not_logged_for_now() {
         refused.contains("message=request refused before generation "),
         "{refused}"
     );
+    assert!(refused.contains(r#" param="prompt" "#), "{refused}");
+    let figures = "maximum context length is 4096 tokens. However, your prompt resulted in \
+                   5000 tokens";
+    assert!(refused.contains(figures), "{refused}");
+}
+
+/// A fault preparation finds can quote the request, as a schema's `$ref` is quoted.
+#[tokio::test]
+async fn a_fault_found_in_preparation_is_logged_by_name_without_its_text() {
+    for path in [CHAT, TEXT] {
+        let model = format!("log-unprepared-{}", path.len());
+        let script = Script {
+            refuses: Some("a-quote-no-log-may-hold"),
+            ..Script::default()
+        };
+        let body = body_for(path, "").replacen(r#""m""#, &format!("{model:?}"), 1);
+        let lines = lines_of(script, &model, path, body).await;
+        let [_, refused] = &lines[..] else {
+            panic!("two lines: {lines:?}");
+        };
+        let want = strings(&[
+            "message=request refused before generation",
+            r#"param="response_format""#,
+        ]);
+        holds(refused, &want, &["req"]);
+    }
 }

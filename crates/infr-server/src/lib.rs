@@ -7,7 +7,8 @@
 //!
 //! Routes (`auth` = gated by `serve.api_keys` when any is configured — see `auth_gate`):
 //!   GET  /health                -> 200 OK, or 503 once a backend is poisoned           (open)
-//!   GET  /v1/models             -> { object: "list", data: [{ id, object, owned_by }] } (auth)
+//!   GET  /v1/models             -> { object: "list", data: [model card] }               (auth)
+//!   GET  /v1/models/{id}        -> one model card (the id may hold slashes)             (auth)
 //!   GET  /metrics               -> Prometheus text exposition (see `metrics`)          (auth)
 //!   GET  /status                -> JSON: per-model backend, device, ctx, slots, memory (auth)
 //!   POST /v1/chat/completions   -> chat.completion | SSE chat.completion.chunk stream   (auth)
@@ -60,13 +61,16 @@ mod host;
 mod limits;
 mod logprobs;
 mod metrics;
+mod models;
 mod oai;
+mod refusal;
 mod request;
 mod runner;
 mod state;
 mod stats;
 mod status;
 mod stop;
+mod unsupported;
 
 pub use infr_chat::ToolChoice;
 pub use logprobs::{ChatLogprobs, ChatTokenLogprob, ChatTokenLogprobAlt, LogprobStops, TokenText};
@@ -97,8 +101,9 @@ pub use generator::{ChatGenerator, ChatOutcome, ContextLengthExceeded, Finish, P
 use limits::{DEFAULT_MAX_REPLY_TOKENS, MAX_SSE_KEEPALIVE};
 use limits::{clamp_max_tokens, max_body_bytes, max_reply_tokens, request_timeout, sse_keep_alive};
 use oai::{CHAT_INPUT, dto_to_engine, make_id, tool_call_id, unix_ts};
+use refusal::{log_unprepared, refuse, refuse_body};
 use request::{
-    MAX_TOP_LOGPROBS, check_against_model, minus_one_is_unset, parse_tool_choice,
+    MAX_TOP_LOGPROBS, check_against_model, minus_one_is_unset, null_is_default, parse_tool_choice,
     validate_tool_choice, validate_tools, whole_number, whole_or_absent,
 };
 use runner::{ReqCtx, RequestDeadline, prepare_bounded, run_streamed, run_unary};
@@ -120,7 +125,8 @@ use stats::{
 pub fn build_router(state: AppState) -> Router {
     let body_limit = max_body_bytes(&state.cfg);
     Router::new()
-        .route("/v1/models", get(models_handler))
+        .route("/v1/models", get(models::list_handler))
+        .route("/v1/models/{*id}", get(models::model_handler))
         .route("/metrics", get(metrics::metrics_handler))
         .route("/status", get(status::status_handler))
         .route(
@@ -293,35 +299,6 @@ async fn health_handler(State(state): State<AppState>) -> StatusCode {
     } else {
         StatusCode::OK
     }
-}
-
-/// The hosted model list — GATED by the same bearer check as `/v1/chat/completions`.
-///
-/// This endpoint enumerates every model id the process is serving. With `serve.api_keys` set the
-/// operator has said the server is not open to whoever can reach the port, and an unauthenticated
-/// caller must not be able to inventory what is hosted (which names to try, how many devices are
-/// behind it, which private fine-tune is loaded) — that is reconnaissance.
-///
-/// Returns a [`Response`] rather than `Json<ModelsResponse>` so the 401 can share the body shape
-/// the chat handler returns. With auth DISABLED (the default) [`auth_gate`] returns `None` and the
-/// endpoint is open.
-async fn models_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if let Some(denied) = auth_gate(&state.cfg, &headers) {
-        return denied;
-    }
-    Json(ModelsResponse {
-        object: "list",
-        data: state
-            .models
-            .iter()
-            .map(|m| ModelCard {
-                id: m.id.to_string(),
-                object: "model",
-                owned_by: "local",
-            })
-            .collect(),
-    })
-    .into_response()
 }
 
 // ---------------------------------------------------------------------------

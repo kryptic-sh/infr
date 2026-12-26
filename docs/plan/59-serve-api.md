@@ -1,9 +1,9 @@
 # 59 — The OpenAI and Anthropic APIs in `infr serve`
 
 **Status:** approved by the owner 2026-12-26, decisions D1 to D4 included. The
-audit was made the same day against `8ba824481` and is folded in below. Slice 1,
-the tests of today's replies, is done; slice 2 is next. Its findings come from
-reading: confirm each with a failing test first.
+audit was made the same day against `8ba824481` and is folded in below. Slices 1
+and 2 are done; slice 3 is next. Its findings come from reading: confirm each
+with a failing test first.
 
 ## Goal
 
@@ -44,16 +44,11 @@ in August 2026. Images and audio wait for models that take them
 
 ## What the audit found
 
-**Gaps in today's routes.** `stream: null` and `echo: null` do not parse, though
-the spec allows them. `/v1/models` lacks `created`. Unknown message roles reach
-the template. A reply made only of tool calls reports its whole duration as time
-to first token, and a request refused for a bad parameter is in neither the log
-nor the metrics. These fields change what a correct reply is and are ignored
-without a word: `parallel_tool_calls: false`, `reasoning_effort`, `functions`
-and `function_call`, audio `modalities`, `web_search_options`, `moderation`.
-Honour the first two and refuse the rest by name. Hints such as `verbosity`,
-`service_tier`, `prompt_cache_key`, `metadata` and `user` are documented as
-ignored.
+**Gaps in today's routes.** `parallel_tool_calls: false` and `reasoning_effort`
+change what a correct reply is and are ignored without a word; honour both. On a
+real model a reply made only of tool calls still reports about its whole
+duration as time to first token: its calls arrive as generation ends, so the
+generator has to signal the first token.
 
 **Facts the design rests on** (Claude Code's gateway docs, and `openai/codex` at
 `f8cc658`, read 2026-12-26):
@@ -82,7 +77,8 @@ ignored.
 
 **What the engine lacks:** which stop string fired, a thinking switch per
 request, a full context told apart from `max_tokens`, the counts behind an
-over-long prompt, a limit of one tool call, a count of reasoning tokens.
+over-long prompt, a limit of one tool call, a count of reasoning tokens, a
+first-token signal.
 
 ## Slices
 
@@ -91,14 +87,15 @@ order; 6 and 7 can overlap 4 and 5; Responses needs 5 to 7 only.
 
 1. **Tests first (done):** golden replies of today's routes, and one table over
    every route for the key, host, body-limit and error-shape checks.
-2. **The gaps above that need no engine work**, and `GET /v1/models/{id}`. The
+2. **Gaps that need no engine work (done)**, and `GET /v1/models/{id}`. The
    model card gets `context_length`, the tokens one request really gets, and a
    refused field answers "unsupported parameter" with its name: hrdr reads both.
 3. **Moves only:** split `request.rs` and `runner.rs`.
 4. **One failure type, worded per API**, in the auth, host and body layers too.
 5. **One admission path** (prepare, count, limits, log, metrics) for every
    route.
-6. **Engine:** the matched stop string, context full, reasoning tokens.
+6. **Engine:** the matched stop string, context full, reasoning tokens, the
+   first-token signal.
 7. **Engine:** thinking and effort per request, one call at most; the chat
    fields that use them.
 8. **Messages, not streamed,** `count_tokens`, and sign-in by `x-api-key`.

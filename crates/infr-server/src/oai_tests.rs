@@ -356,6 +356,8 @@ fn models_response_serializes() {
             id: "my-model".into(),
             object: "model",
             owned_by: "local",
+            created: 7,
+            context_length: None,
         }],
     };
     let v: serde_json::Value = serde_json::to_value(&resp).unwrap();
@@ -363,6 +365,8 @@ fn models_response_serializes() {
     assert_eq!(v["data"][0]["id"], "my-model");
     assert_eq!(v["data"][0]["object"], "model");
     assert_eq!(v["data"][0]["owned_by"], "local");
+    assert_eq!(v["data"][0]["created"], 7);
+    assert!(v["data"][0].get("context_length").is_none());
 }
 
 // --- flatten_content unit tests ----------------------------------------

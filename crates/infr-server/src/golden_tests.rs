@@ -114,7 +114,11 @@ fn normalise(body: &str) -> String {
         }
     }
     let marker = r#""created":"#;
-    let created = values_after(body, marker, |c| c.is_ascii_digit());
+    let created = if is_model_card(body) {
+        Vec::new()
+    } else {
+        values_after(body, marker, |c| c.is_ascii_digit())
+    };
     if let Some(first) = created.first() {
         assert!(
             created.iter().all(|c| c == first),
@@ -123,6 +127,12 @@ fn normalise(body: &str) -> String {
         out = out.replace(&format!("{marker}{first}"), &format!("{marker}0"));
     }
     out
+}
+
+/// A model card's `created` is when the server started, not the time of the request, so it is
+/// left to the test to set and compare.
+fn is_model_card(body: &str) -> bool {
+    body.contains(r#""object":"model""#)
 }
 
 fn unix_millis() -> u128 {
@@ -162,7 +172,10 @@ impl Reply {
         let body = String::from_utf8(bytes.to_vec()).unwrap();
         for t in values_after(&body, r#""created":"#, |c| c.is_ascii_digit()) {
             let t: i64 = t.parse().unwrap();
-            assert!((before..=unix_ts()).contains(&t), "created: {t}");
+            assert!(
+                is_model_card(&body) || (before..=unix_ts()).contains(&t),
+                "created: {t}"
+            );
         }
         for id in ID_PREFIXES.iter().flat_map(|p| reply_ids(&body, p)) {
             let t = id_millis(id);

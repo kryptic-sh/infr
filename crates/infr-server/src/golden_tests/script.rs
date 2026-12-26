@@ -1,7 +1,10 @@
 //! The stub generator: it plays a fixed reply and records what the server handed it.
 
 use super::*;
-use std::sync::{Mutex, mpsc::Receiver};
+use std::sync::{
+    Mutex,
+    mpsc::{Receiver, Sender},
+};
 
 /// One thing a [`Script`] does while generating. `/v1/completions` sees only the text and the
 /// log probabilities.
@@ -43,12 +46,18 @@ pub struct Script {
     pub(super) prompt: Option<u32>,
     /// Preparation fails with this message.
     pub(super) unready: Option<&'static str>,
+    /// Preparation refuses `response_format` with this message.
+    pub(super) refuses: Option<&'static str>,
     /// Every call, in order.
     pub(super) seen: Arc<Mutex<Vec<Seen>>>,
     /// Generation stops after its first step until this receives.
     pub(super) hold: Option<Mutex<Receiver<()>>>,
+    /// Told when generation reaches the pause of `hold`.
+    pub(super) paused: Option<Sender<()>>,
     /// Generation goes on after its last step until the server cancels it.
     pub(super) until_cancelled: bool,
+    /// What the model card reports.
+    pub(super) context_length: Option<usize>,
 }
 
 impl Default for Script {
@@ -58,9 +67,12 @@ impl Default for Script {
             end: Ok(Finish::Stop),
             prompt: None,
             unready: None,
+            refuses: None,
             seen: Arc::default(),
             hold: None,
+            paused: None,
             until_cancelled: false,
+            context_length: None,
         }
     }
 }
@@ -78,6 +90,10 @@ impl Script {
     }
 
     fn pause_after(&self, step: usize) {
+        if let (0, Some(paused)) = (step, &self.paused) {
+            // Nobody listening is no reason to stop.
+            let _ = paused.send(());
+        }
         if let (0, Some(hold)) = (step, &self.hold) {
             // Released or timed out, the generation goes on either way.
             let _ = hold.lock().unwrap().recv_timeout(WAIT_MAX);
@@ -110,6 +126,13 @@ impl Script {
         if let Some(message) = self.unready {
             anyhow::bail!(message);
         }
+        if let Some(message) = self.refuses {
+            return Err(ParamError {
+                param: "response_format",
+                message: message.into(),
+            }
+            .into());
+        }
         Ok(self.prompt)
     }
 }
@@ -125,6 +148,10 @@ impl ChatGenerator for Script {
 
     fn supports_logprobs(&self) -> bool {
         true
+    }
+
+    fn context_length(&self) -> Option<usize> {
+        self.context_length
     }
 
     fn prepare(

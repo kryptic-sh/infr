@@ -16,6 +16,9 @@ pub struct ChatMessageDto {
     /// next turn so the model sees its own calls.
     #[serde(default)]
     pub tool_calls: Option<serde_json::Value>,
+    /// OpenAI's retired spelling of a tool call, which is refused.
+    #[serde(default)]
+    pub function_call: Option<serde_json::Value>,
     #[serde(default)]
     pub tool_call_id: Option<String>,
     #[serde(default)]
@@ -39,6 +42,13 @@ pub struct ModelCard {
     pub id: String,
     pub object: &'static str,
     pub owned_by: &'static str,
+    /// Unix seconds at which the server started with the model.
+    pub created: i64,
+    /// The tokens one request may use, prompt and reply together: the longest prompt
+    /// [`ChatGenerator::context_length`](crate::ChatGenerator::context_length) reports. Left
+    /// off where it is not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_length: Option<usize>,
 }
 
 // ---------------------------------------------------------------------------

@@ -66,6 +66,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `infr_llama::tolerance::known_defects::RunEnv` and `DeviceScope::Targeted`
   each gain `integrated` and `device_id`. Code that builds these by field, or
   matches `Targeted` without `..`, needs the new fields.
+- **`/v1/chat/completions` refuses what it cannot give** instead of answering
+  as if it were not there: `functions`, `function_call` (other than `"none"`),
+  `modalities` with `"audio"`, `audio`, `web_search_options` and `moderation`
+  answer `400` with `unsupported parameter` and the field's name, as do a
+  message with role `function` or a `function_call`. A message role other than
+  `system`, `developer`, `user`, `assistant` or `tool` answers `400` naming
+  `messages[i].role`.
+- **`infr_server` types gained fields.** `ChatRequest` has `functions`,
+  `function_call`, `modalities`, `audio`, `web_search_options` and
+  `moderation`, `ChatMessageDto` has `function_call`, and `ModelCard` has
+  `created` and `context_length`.
 
 ### Added
 
@@ -205,6 +216,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`native_gemm_mmq_*`), wide low-register tiles (`native_gemm_mmq_wide_*`),
   and int8 cooperative-matrix K-quant prefill GEMMs (`native_gemm_i8cm_*`) for
   these formats.
+- **`GET /v1/models/{id}`** returns one model's card, or `404`
+  `model_not_found`. An `org/repo:quant` id needs no escaping.
+- **Model cards carry `created`** (when the server started) **and
+  `context_length`**, the tokens one request may use, prompt and reply together.
+  `infr_server::ChatGenerator` gained `context_length`, `None` by default.
 
 ### Changed
 
@@ -403,6 +419,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   keeps `\n</parameter>` followed by an undeclared `<parameter=NAME>` inside the
   value instead of closing it early (adding `ToolSchemas::has_params` and
   `ToolSchemas::declares_param`).
+- `infr serve` accepts `null` for `stream`, `echo`,
+  `stream_options.include_usage` and `model`, and a request without `model` is
+  answered by the default model.
+- A request refused for a bad field is now in the log and in the request and
+  error counts. A field fault found while preparing a request logs the field as
+  `param` in place of the error's text, which can quote the request.
+- The time to first token is counted from the first piece of reply of any kind,
+  and a reply with no text no longer logs a decode speed.
 
 ## [0.10.0] - 2026-12-24
 

@@ -2,6 +2,8 @@
 
 use super::*;
 
+const ROUTE: &str = "/v1/chat/completions";
+
 /// Bearer auth for this route is [`require_auth`], layered in front of it by [`build_router`].
 pub async fn chat_completions_handler(
     State(state): State<AppState>,
@@ -10,18 +12,22 @@ pub async fn chat_completions_handler(
 ) -> Response {
     let Json(req) = match body {
         Ok(j) => j,
-        Err(e) => return body_rejection(e),
+        Err(e) => return refuse_body(&state, ROUTE, e),
     };
+    let refused = |param: &str, message| refuse(&state, ROUTE, &req.model, param, message);
+    if let Err(e) = unsupported::check(&req) {
+        return refused(&e.param, e.message);
+    }
     let mut params = match GenParams::from_request(&req) {
         Ok(p) => p,
-        Err(e) => return param_error(Some(e.param), e.message),
+        Err(e) => return refused(e.param, e.message),
     };
     // Cap an absurd explicit budget so one request can't pin a slot forever. Unset stays unset.
     params.max_tokens = clamp_max_tokens(params.max_tokens, max_reply_tokens(&state.cfg));
     params.tenant = request_tenant(&state.cfg, &headers);
     let (messages, tools, tool_choice) = match engine_input(&req) {
         Ok(input) => input,
-        Err(e) => return param_error(Some(e.param), e.message),
+        Err(e) => return refused(e.param, e.message),
     };
 
     // Route to the hosted model named in the request (exact id), else the default (first) entry.
@@ -29,7 +35,7 @@ pub async fn chat_completions_handler(
     // client that omitted/mis-named the model sees which one answered.
     let entry = state.route(&req.model);
     if let Err(e) = check_against_model(&params, &entry) {
-        return param_error(Some(e.param), e.message);
+        return refused(e.param, e.message);
     }
     let model_id = entry.id.to_string();
     let ctx = ReqCtx {
@@ -93,7 +99,7 @@ pub async fn chat_completions_handler(
     log_request_start(
         ctx.id,
         RequestStart {
-            route: "/v1/chat/completions",
+            route: ROUTE,
             model: &ctx.model_id,
             messages: n_messages,
             prompt_chars,
@@ -104,11 +110,7 @@ pub async fn chat_completions_handler(
     );
     if let Some(e) = refused {
         ctx.stats.fold_failure();
-        tracing::warn!(
-            req = ctx.id,
-            error = %format_args!("{e:#}"),
-            "request refused before generation"
-        );
+        log_unprepared(ctx.id, CHAT_INPUT, &e);
         return error_response(&e, CHAT_INPUT);
     }
 
@@ -189,25 +191,28 @@ pub async fn non_streaming(
             tool_choice.as_ref(),
             &params,
             cancel,
-            &mut |delta| match delta {
-                Delta::Reasoning(t) => {
-                    tally.on_text_delta(&stats_blk);
-                    reasoning.push_str(&t);
+            &mut |delta| {
+                tally.mark_first_delta();
+                match delta {
+                    Delta::Reasoning(t) => {
+                        tally.on_text_delta(&stats_blk);
+                        reasoning.push_str(&t);
+                    }
+                    Delta::Content(t) => {
+                        tally.on_text_delta(&stats_blk);
+                        content.push_str(&t);
+                    }
+                    Delta::ToolCall { name, arguments } => {
+                        let idx = tool_calls.len();
+                        tool_calls.push(OAIToolCall {
+                            index: idx,
+                            id: tool_call_id(&cid_blk, idx),
+                            kind: "function",
+                            function: OAIFunction { name, arguments },
+                        });
+                    }
+                    Delta::Logprob(t) => logprobs.push(t),
                 }
-                Delta::Content(t) => {
-                    tally.on_text_delta(&stats_blk);
-                    content.push_str(&t);
-                }
-                Delta::ToolCall { name, arguments } => {
-                    let idx = tool_calls.len();
-                    tool_calls.push(OAIToolCall {
-                        index: idx,
-                        id: tool_call_id(&cid_blk, idx),
-                        kind: "function",
-                        function: OAIFunction { name, arguments },
-                    });
-                }
-                Delta::Logprob(t) => logprobs.push(t),
             },
         )?;
 
@@ -347,6 +352,7 @@ pub async fn streaming(
             &params,
             &job.cancel,
             &mut |delta| {
+                tally.mark_first_delta();
                 let payload = match delta {
                     Delta::Logprob(t) => {
                         pending_logprobs.push(t);

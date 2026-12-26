@@ -10,15 +10,16 @@ use super::*;
 /// Top-level chat completion request (OpenAI wire format).
 ///
 /// A field this struct does not declare is IGNORED (no `deny_unknown_fields`), so that an OpenAI
-/// client sending `user` or `store` is not refused. That includes fields asking for something the
-/// server does not do, such as `functions`, `modalities` or llama.cpp's `grammar`: the reply is
-/// generated as if they were absent. A declared field with an invalid value is a `400`
-/// ([`GenParams::from_request`]), and so is `n` above 1.
+/// client sending `user` or `store` is not refused; llama.cpp's `grammar` is one. A declared
+/// field with an invalid value is a `400` ([`GenParams::from_request`]), and so is `n` above 1
+/// or a field asking for something the server does not do, such as `functions`.
 #[derive(Debug, Deserialize)]
 pub struct ChatRequest {
+    /// Absent, `null` or unknown is the default model.
+    #[serde(default, deserialize_with = "null_is_default")]
     pub model: String,
     pub messages: Vec<ChatMessageDto>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_is_default")]
     pub stream: bool,
     #[serde(default)]
     pub tools: Option<serde_json::Value>,
@@ -85,6 +86,19 @@ pub struct ChatRequest {
     /// malformed one is a `400` naming the field rather than a body rejection.
     #[serde(default)]
     pub response_format: Option<serde_json::Value>,
+    // The rest are declared only to be refused (see the `unsupported` module).
+    #[serde(default)]
+    pub functions: Option<serde_json::Value>,
+    #[serde(default)]
+    pub function_call: Option<serde_json::Value>,
+    #[serde(default)]
+    pub modalities: Option<serde_json::Value>,
+    #[serde(default)]
+    pub audio: Option<serde_json::Value>,
+    #[serde(default)]
+    pub web_search_options: Option<serde_json::Value>,
+    #[serde(default)]
+    pub moderation: Option<serde_json::Value>,
 }
 
 /// What the reply must look like — a validated OpenAI `response_format`. `{"type":"text"}`, like an
@@ -251,8 +265,17 @@ impl<'de> Deserialize<'de> for LogitBiasArg {
 /// carries `usage` and an empty `choices` array, just before `[DONE]`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct StreamOptions {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_is_default")]
     pub include_usage: bool,
+}
+
+/// A field where `null` means the same as absent.
+pub fn null_is_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Option::unwrap_or_default)
 }
 
 /// An optional integer field where `-1` means "not set". llama.cpp-style clients send `-1` for

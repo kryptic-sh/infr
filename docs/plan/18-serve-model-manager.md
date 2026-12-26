@@ -557,8 +557,9 @@ load elsewhere. Multi-GPU splits of one model are out of scope.
 
 **Reporting:**
 
-- `/v1/models`: every declared model, whatever its state, with the standard
-  fields only.
+- `/v1/models` and `/v1/models/{id}`: every declared model, whatever its state,
+  with the card `docs/server.md` describes. A model that is not loaded reports
+  no `context_length`: the field is left out rather than guessed.
 - `/health`: unchanged, `200` while the process serves.
 - `/status`: per model `state`, `pinned`, `share_bytes`, `charged_bytes`,
   `streamed_slots` (held of total, for a demoted model), `last_used`, `loads`,

@@ -218,22 +218,44 @@ async fn fields_the_server_does_not_act_on_reach_nothing_for_now() {
     for field in [
         r#""parallel_tool_calls":false"#,
         r#""reasoning_effort":"none""#,
-        r#""functions":[{"name":"f"}]"#,
-        r#""function_call":"auto""#,
-        r#""modalities":["audio"]"#,
-        r#""web_search_options":{}"#,
-        r#""moderation":{}"#,
     ] {
         let seen = handed(CHAT, chat_body(&format!(",{field}")), 100).await;
         assert_eq!(seen, plain, "{field}");
     }
 }
 
-/// Known gap: an unknown role reaches the template.
 #[tokio::test]
-async fn an_unknown_role_reaches_the_generator_for_now() {
-    let body = r#"{"model":"m","messages":[{"role":"wizard","content":"hi"}]}"#;
-    let seen = handed(CHAT, body.to_owned(), 100).await;
-    let want = format!("{:?}", [message("wizard", "hi")]);
-    assert_eq!(seen.last().unwrap().messages, want);
+async fn hints_and_neutral_values_change_nothing() {
+    let plain = handed(CHAT, chat_body(""), 100).await;
+    for field in [
+        r#""functions":null"#,
+        r#""functions":[]"#,
+        r#""function_call":null"#,
+        r#""function_call":"none""#,
+        r#""modalities":["text"]"#,
+        r#""modalities":null"#,
+        r#""audio":null"#,
+        r#""web_search_options":null"#,
+        r#""moderation":null"#,
+        r#""store":true,"metadata":{"a":"b"},"user":"u","service_tier":"auto""#,
+        r#""verbosity":"low","prompt_cache_key":"k""#,
+    ] {
+        let seen = handed(CHAT, chat_body(&format!(",{field}")), 100).await;
+        assert_eq!(seen, plain, "{field}");
+    }
+    let marked = concat!(
+        r#"{"model":"m","messages":[{"role":"user","cache_control":{"type":"ephemeral"},"#,
+        r#""function_call":null,"content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]}]}"#,
+    );
+    assert_eq!(handed(CHAT, marked.to_owned(), 100).await, plain);
+}
+
+#[tokio::test]
+async fn every_role_the_server_takes_reaches_the_generator() {
+    for role in ["system", "developer", "user", "assistant", "tool"] {
+        let body = format!(r#"{{"model":"m","messages":[{{"role":"{role}","content":"hi"}}]}}"#);
+        let seen = handed(CHAT, body, 100).await;
+        let want = format!("{:?}", [message(role, "hi")]);
+        assert_eq!(seen.last().unwrap().messages, want);
+    }
 }

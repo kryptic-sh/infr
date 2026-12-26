@@ -257,6 +257,14 @@ impl ReqTally {
         }
     }
 
+    /// End the time to first token, if no delta has yet: called for a delta of any kind, so a
+    /// reply of tool calls only has one too.
+    pub(super) fn mark_first_delta(&mut self) {
+        if self.first_delta.is_none() {
+            self.first_delta = Some(Instant::now());
+        }
+    }
+
     /// Called from the generator's `on_delta` callback for a TEXT delta. A few increments, one
     /// relaxed atomic load and one relaxed atomic add — no lock, no allocation, nothing that can
     /// block the decode loop.
@@ -267,9 +275,7 @@ impl ReqTally {
     /// single token; that is one token on an interval line, and closing it would mean a lock on the
     /// decode path, which is the one thing this whole structure exists to avoid.
     pub(super) fn on_text_delta(&mut self, stats: &ServeStats) {
-        if self.first_delta.is_none() {
-            self.first_delta = Some(Instant::now());
-        }
+        self.mark_first_delta();
         let w = stats.window();
         if w != self.window {
             self.window = w;
@@ -332,7 +338,12 @@ impl ReqRecord {
     }
 
     /// THIS request's decode speed: generated tokens over the time after the first delta.
+    /// 0 for a reply with no text delta: its calls may all arrive as generation ends, leaving
+    /// no decode time to divide by.
     fn decode_tps(&self) -> f64 {
+        if self.deltas == 0 {
+            return 0.0;
+        }
         per_second(u64::from(self.gen_tokens), self.decode)
     }
 }

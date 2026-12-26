@@ -1120,6 +1120,11 @@ fn a_late_session_bounds_the_next_prepared_request() {
     assert_eq!(GenBackend::max_prompt_tokens(&generator), None);
     limit.store(4095, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(GenBackend::max_prompt_tokens(&generator), Some(4095));
+    // The model card's `context_length` is this bound.
+    assert_eq!(
+        infr_server::ChatGenerator::context_length(&generator),
+        Some(4095)
+    );
     // While a generation holds the model, the last value read stands.
     let held = generator.model.lock().unwrap();
     limit.store(10, std::sync::atomic::Ordering::Relaxed);

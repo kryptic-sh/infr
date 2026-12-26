@@ -5,7 +5,7 @@ use std::{net::SocketAddr, sync::Arc, time::Instant};
 use infr_core::config::Config;
 use tokio::sync::Semaphore;
 
-use crate::{ChatGenerator, ServeStats, host::LogThrottle};
+use crate::{ChatGenerator, ServeStats, host::LogThrottle, oai::unix_ts};
 
 /// One hosted model: its wire id, its generator, and its OWN admission semaphore.
 ///
@@ -73,6 +73,9 @@ pub struct AppState {
     pub(crate) stats: Arc<ServeStats>,
     /// When this state was built, for `/status`'s uptime.
     pub(crate) started: Instant,
+    /// The same moment as Unix seconds: every model card's `created`. A model is loaded once,
+    /// before this state exists, so the value holds for the life of the process.
+    pub(crate) created: i64,
     /// The address the listener is bound to, which the `Host` check (`host::host_gate`) reads.
     /// `None` for a router served some other way, which is then checked only when
     /// `serve.allowed_hosts` is set.
@@ -100,6 +103,7 @@ impl AppState {
             cfg,
             stats: Arc::default(),
             started: Instant::now(),
+            created: unix_ts(),
             bind: None,
             host_refusals: Arc::default(),
         }
@@ -128,6 +132,7 @@ impl AppState {
             cfg,
             stats: Arc::default(),
             started: Instant::now(),
+            created: unix_ts(),
             bind: None,
             host_refusals: Arc::default(),
         }
@@ -141,6 +146,7 @@ impl AppState {
             cfg,
             stats: Arc::default(),
             started: Instant::now(),
+            created: unix_ts(),
             bind: None,
             host_refusals: Arc::default(),
         }
@@ -160,9 +166,10 @@ impl AppState {
         })
     }
 
-    /// Route a request's `model` field to a hosted entry: an exact id match, else the default
-    /// (first) entry — mirroring OpenAI servers, which never 404 on the model name. Returns a clone
-    /// of the entry's `Arc` handles (cheap) so the caller owns them across the `spawn_blocking`.
+    /// Route a generation request's `model` field to a hosted entry: an exact id match, else
+    /// the default (first) entry, where OpenAI answers `model_not_found`. Only
+    /// `GET /v1/models/{id}` does that here. Returns a clone of the entry's `Arc` handles
+    /// (cheap) so the caller owns them across the `spawn_blocking`.
     pub(crate) fn route(&self, requested: &str) -> ModelEntry {
         self.models
             .iter()

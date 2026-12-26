@@ -33,14 +33,13 @@ fn endings() -> Vec<Ending> {
             },
             ..ending("success", Script::default)
         },
-        // Known gap: a request refused for a bad parameter is not counted.
         Ending {
             extra: r#","temperature":3"#,
-            counted: Counted {
-                error: 0.0,
-                ..Counted::FAILED
-            },
             ..ending("refused parameter", Script::default)
+        },
+        Ending {
+            extra: r#","max_tokens":-5"#,
+            ..ending("refused body", Script::default)
         },
         ending("over-long prompt", || Script {
             prompt: Some(5000),

@@ -210,6 +210,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   decode 1.06 to 1.35 times faster (`tg64`, depths 0 to 32k; 8B to 16k), with
   output unchanged bit for bit. It applies at head size 128 with two query heads
   a workgroup.
+- **Opt-in one-row int8 decode GEMV for Q4_K and Q6_K
+  (`mmv_mrow.m1_decode`, default `false`)**: decode takes a build of
+  `native_mmv_mrow.comp` compiled for one row (`native_mmv_mrow_*_m1`) instead of
+  the four-row one. On the one card tested (Arc A750, Mesa ANV) the output is the
+  same and Qwen3-0.6B, Qwen3-1.7B and gemma-3-1b decode 1.02 to 1.07 times as
+  fast.
 - **Vulkan EXL3 multi-row GEMV (`exl3_mmv_mrow_w{1,2,4}` for `m = 2..=8`)**:
   added `-DMROW` to `exl3_mmv.comp` so small multi-row EXL3 projections
   (`2..=8` rows) decode each trellis tile once per `(kt, strip)` and multiply

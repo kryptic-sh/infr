@@ -15,9 +15,79 @@ pub const MMV_TUNE: &[(&str, &str)] = &[
     ("mmv_mrow.o4_max_in_f", "2048"),
     ("mmv_mrow.o4_all_widths", "false"),
     ("mmv_mrow.q4k_packed_meta", "true"),
+    ("mmv_mrow.m1_decode", "false"),
     ("mmv_mw.fuse_quant", "false"),
     ("gemv.kq_fma", "false"),
     ("gemv.kq_warp", "false"),
+];
+
+/// [`MMV_TUNE`] with the one-row builds on, Q4_K's packed-header twin as `packed_meta` says, and the
+/// four-output build at every width (the default of an integrated GPU) as `all_widths` says. The
+/// last pin of a key wins.
+const fn one_row_tune(
+    packed_meta: &'static str,
+    all_widths: &'static str,
+) -> [(&'static str, &'static str); MMV_TUNE.len() + 3] {
+    let mut tune = [("mmv_mrow.m1_decode", "true"); MMV_TUNE.len() + 3];
+    let mut i = 0;
+    while i < MMV_TUNE.len() {
+        tune[i] = MMV_TUNE[i];
+        i += 1;
+    }
+    tune[i] = ("mmv_mrow.q4k_packed_meta", packed_meta);
+    tune[i + 1] = ("mmv_mrow.o4_all_widths", all_widths);
+    tune
+}
+
+const ONE_ROW_TUNE: &[(&str, &str)] = &one_row_tune("true", "false");
+const ONE_ROW_WIDE_O4_TUNE: &[(&str, &str)] = &one_row_tune("true", "true");
+const ONE_ROW_BYTE_META_TUNE: &[(&str, &str)] = &one_row_tune("false", "false");
+const ONE_ROW_BYTE_META_WIDE_O4_TUNE: &[(&str, &str)] = &one_row_tune("false", "true");
+
+/// The one-row GEMV builds (`mmv_mrow.m1_decode`) of one weight format and one set of pins.
+struct OneRowBuilds {
+    dtype: DType,
+    tune: &'static [(&'static str, &'static str)],
+    /// The same pins with the four-output build at every width.
+    wide_o4_tune: &'static [(&'static str, &'static str)],
+    /// The stems of the four-output and of the two-output build, each without and with the residual.
+    stems: [[&'static str; 2]; 2],
+}
+
+const ONE_ROW_BUILDS: [OneRowBuilds; 3] = [
+    OneRowBuilds {
+        dtype: DType::Q4K,
+        tune: ONE_ROW_TUNE,
+        wide_o4_tune: ONE_ROW_WIDE_O4_TUNE,
+        stems: [
+            [
+                "native_mmv_mrow_q4k_o4_m1_packed_meta",
+                "native_mmv_mrow_q4k_o4_m1_res_packed_meta",
+            ],
+            [
+                "native_mmv_mrow_q4k_m1_packed_meta",
+                "native_mmv_mrow_q4k_m1_res_packed_meta",
+            ],
+        ],
+    },
+    OneRowBuilds {
+        dtype: DType::Q4K,
+        tune: ONE_ROW_BYTE_META_TUNE,
+        wide_o4_tune: ONE_ROW_BYTE_META_WIDE_O4_TUNE,
+        stems: [
+            ["native_mmv_mrow_q4k_o4_m1", "native_mmv_mrow_q4k_o4_m1_res"],
+            ["native_mmv_mrow_q4k_m1", "native_mmv_mrow_q4k_m1_res"],
+        ],
+    },
+    OneRowBuilds {
+        dtype: DType::Q6K,
+        tune: ONE_ROW_TUNE,
+        wide_o4_tune: ONE_ROW_WIDE_O4_TUNE,
+        stems: [
+            ["native_mmv_mrow_q6k_o4_m1", "native_mmv_mrow_q6k_o4_m1_res"],
+            ["native_mmv_mrow_q6k_m1", "native_mmv_mrow_q6k_m1_res"],
+        ],
+    },
 ];
 
 /// The input width from which [`MMV_TUNE`] takes the two-output build: its pinned
@@ -68,14 +138,21 @@ pub(super) struct Int8Case {
     pub(super) no_coopmat: bool,
     pub(super) tune: &'static [(&'static str, &'static str)],
     pub(super) stem: &'static str,
+    /// Whether an `Op::Add` of [`Int8Case::residual`] follows the Linear, for its kernel to fuse.
+    pub(super) res: bool,
 }
 
 impl Int8Case {
     /// The case's weight starts one block of its format into the tensor, so its blocks sit where a
     /// slice of a larger weight puts them: a Q4_0 or Q8_0 block, and a Q6_K superblock, on a
-    /// 2-mod-4 byte boundary.
+    /// 2-mod-4 byte boundary. With a residual it starts at the tensor's first element: a Linear at an
+    /// offset keeps its `Add` apart.
     pub(super) fn w_off(&self) -> usize {
-        infr_gguf::block_layout(self.dtype).0
+        if self.res {
+            0
+        } else {
+            infr_gguf::block_layout(self.dtype).0
+        }
     }
 
     pub(super) fn linear(&self) -> LinearRun {
@@ -91,7 +168,45 @@ impl Int8Case {
     }
 
     pub(super) fn label(&self) -> String {
-        format!("{:?} m={} k={} n={}", self.dtype, self.m, self.k, self.n)
+        let res = if self.res { " +res" } else { "" };
+        format!(
+            "{:?} m={} k={} n={}{res}",
+            self.dtype, self.m, self.k, self.n
+        )
+    }
+
+    /// The residual the case adds, one value per output over [`X_DECADES`] decades, if it adds one.
+    pub(super) fn residual(&self) -> Option<Vec<f32>> {
+        let mut rng = Lcg::new((self.k * 31 + self.n) as u64 ^ 0x4e5);
+        self.res.then(|| {
+            (0..self.m * self.n)
+                .map(|_| rng.value(false, X_DECADES))
+                .collect()
+        })
+    }
+
+    /// Run the case on `x`, the weight tensor's bytes and `residual`, or `None` where no device
+    /// opens.
+    pub(super) fn run(&self, x: &[f32], w_bytes: &[u8], residual: Option<&[f32]>) -> Option<Run> {
+        match residual {
+            Some(r) => run_linear_add(&self.linear(), x, w_bytes, r),
+            None => run_linear(&self.linear(), x, w_bytes),
+        }
+    }
+
+    /// The case's reference, floors and bound over `x` and the weight `w`, its residual included.
+    pub(super) fn evaluate(
+        &self,
+        prec: &Precision,
+        x: &[f32],
+        w: &[WBlock],
+    ) -> Result<Evaluated, String> {
+        let shape = (self.m, self.k, self.n);
+        let mut e = evaluate(prec, int8_order_of(self.stem), self.dtype, x, w, shape)?;
+        if let Some(r) = self.residual() {
+            e.add_residual(&r);
+        }
+        Ok(e)
     }
 
     /// The case's inputs: the activations, the weight tensor's bytes and the case's weight rows
@@ -141,6 +256,7 @@ pub(super) fn cases_of(id: &'static str) -> Vec<Int8Case> {
         no_coopmat,
         tune,
         stem,
+        res: false,
     };
     let mut out = Vec::new();
     match id {
@@ -161,6 +277,26 @@ pub(super) fn cases_of(id: &'static str) -> Vec<Int8Case> {
                 for (m, k) in shapes {
                     let stem = mmv_stem(dtype, k, m);
                     out.push(case(dtype, (m, k), MMV_N, false, MMV_TUNE, stem));
+                }
+            }
+            // Each one-row build at the width that gives each lane one block, and at one where
+            // each lane loops.
+            // The four-output ones run twice more, at widths that take them only where
+            // `mmv_mrow.o4_all_widths` is on.
+            for builds in ONE_ROW_BUILDS {
+                let dtype = builds.dtype;
+                let [o4, o2] = builds.stems;
+                for (tune, stems, ks) in [
+                    (builds.tune, o4, [512, 1536]),
+                    (builds.wide_o4_tune, o4, [MMV_O4_MAX_IN_F, 6400]),
+                    (builds.tune, o2, [MMV_O4_MAX_IN_F, LONG_K + 512]),
+                ] {
+                    for (res, stem) in [false, true].into_iter().zip(stems) {
+                        out.extend(ks.map(|k| Int8Case {
+                            res,
+                            ..case(dtype, (1, k), MMV_N, false, tune, stem)
+                        }));
+                    }
                 }
             }
         }

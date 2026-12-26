@@ -446,9 +446,11 @@ impl<'a> Recorder<'a> {
     ///
     /// `rows == 1` is not a special case: it is THE m=1 decode kernel now (see
     /// `native_mmv_mrow.comp`'s header). A row's math depends only on its own `qa`/`dact`/`sact`
-    /// slice and is bit-identical whatever `rows` is — same threads, same sub-block
-    /// striding, same accumulation order, same subgroupAdd width — which is exactly the guarantee
-    /// `mmv_row1_bit_identical` proves and MTP token-identity needs. `residual`: fused
+    /// slice and, with `mmv_mrow.m1_decode` off, is bit-identical whatever `rows` is — same threads,
+    /// same sub-block striding, same accumulation order, same subgroupAdd width — which is exactly
+    /// the guarantee `mmv_row1_bit_identical` proves and MTP token-identity needs. With it on, one
+    /// row of Q4_K or Q6_K takes a build of its own, and equal bits are up to the driver.
+    /// `residual`: fused
     /// `y = residual + x·Wᵀ` (the decode Linear+Add fusion and the multi-row prefill/verify
     /// epilogue, one residual row per output row) or `None` for the plain `y = x·Wᵀ` write.
     #[expect(

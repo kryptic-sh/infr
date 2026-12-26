@@ -1,6 +1,7 @@
 //! One Linear run through a fresh backend with recording on, and the check of what it dispatched.
 
 use super::*;
+use std::collections::BTreeSet;
 
 /// The one tagged kernel of a run that dispatched `expect`, and its row, or what is wrong: a tag
 /// the table refuses, another kernel, or none or several.
@@ -25,6 +26,27 @@ pub(super) fn check_dispatch(
             other.iter().map(|t| t.kernel).collect::<Vec<_>>()
         )),
     }
+}
+
+/// Fails unless the built stems that `ours` picks are exactly the picked ones among `cased`, the
+/// stems a family's cases dispatch: so a new build without a case is named by its test.
+pub(super) fn assert_built_stems_are_cased(
+    ours: impl Fn(&str) -> bool,
+    cased: impl IntoIterator<Item = &'static str>,
+) {
+    let built: BTreeSet<&str> = crate::precision_table::BUILT_STEMS
+        .iter()
+        .copied()
+        .filter(|stem| ours(stem))
+        .collect();
+    let cased: BTreeSet<&str> = cased.into_iter().filter(|stem| ours(stem)).collect();
+    assert!(!built.is_empty(), "the filter picks no built stem");
+    let without: Vec<_> = built.difference(&cased).collect();
+    let unbuilt: Vec<_> = cased.difference(&built).collect();
+    assert!(
+        without.is_empty() && unbuilt.is_empty(),
+        "built without a case: {without:?}; cased but not built: {unbuilt:?}"
+    );
 }
 
 /// What one run produced.
@@ -129,6 +151,30 @@ pub(super) fn run_linear_with(
     w_bytes: &[u8],
 ) -> Option<Run> {
     let cfg = linear_run_config(infr_testkit::env_config(), op, no_i8_dot);
+    run_linear_on(cfg, op, x, w_bytes, None)
+}
+
+/// [`run_linear`] followed by an `Op::Add` of `residual` (`m × n`), which the adapter fuses into
+/// the Linear's kernel where that has a residual build.
+pub(super) fn run_linear_add(
+    op: &LinearRun,
+    x: &[f32],
+    w_bytes: &[u8],
+    residual: &[f32],
+) -> Option<Run> {
+    let mut cfg = linear_run_config(infr_testkit::env_config(), op, false);
+    cfg.kernels.vulkan.fuse_add = true;
+    run_linear_on(cfg, op, x, w_bytes, Some(residual))
+}
+
+/// `op` on a fresh backend of `cfg`, with `residual` added to its result where there is one.
+fn run_linear_on(
+    cfg: infr_core::config::Config,
+    op: &LinearRun,
+    x: &[f32],
+    w_bytes: &[u8],
+    residual: Option<&[f32]>,
+) -> Option<Run> {
     let be = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))?;
     be.record_precision();
     be.op_phase(Phase::Decode);
@@ -142,23 +188,31 @@ pub(super) fn run_linear_with(
     };
     let wid = g.weight(TensorDesc::new(w_shape, op.dtype));
     let dst = g.output(TensorDesc::new(vec![m, n], DType::F32));
+    let mut bindings = vec![(xid, infr_testkit::f32_bytes(x)), (wid, w_bytes.to_vec())];
+    let sum = residual.map(|r| {
+        let rid = g.input(TensorDesc::new(vec![m, n], DType::F32));
+        bindings.push((rid, infr_testkit::f32_bytes(r)));
+        (rid, g.internal(TensorDesc::new(vec![m, n], DType::F32)))
+    });
     g.push(Op::Linear {
         x: xid,
         weight: wid,
-        dst,
+        dst: sum.map_or(dst, |(_, y)| y),
         m: m as u32,
         in_f: k as u32,
         out_f: n as u32,
         w_off: op.w_off as u32,
     });
-    let (got, grids) = crate::recorder::capture_test_grids(|| {
-        infr_testkit::run_graph(
-            &be,
-            &g,
-            &[(xid, infr_testkit::f32_bytes(x)), (wid, w_bytes.to_vec())],
+    if let Some((a, b)) = sum {
+        g.push(Op::Add {
+            a,
+            b,
             dst,
-            m * n,
-        )
+            n: (m * n) as u32,
+        });
+    }
+    let (got, grids) = crate::recorder::capture_test_grids(|| {
+        infr_testkit::run_graph(&be, &g, &bindings, dst, m * n)
     });
     let report = be.precision();
     let phase = report.phase(Phase::Decode);

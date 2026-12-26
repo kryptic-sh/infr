@@ -8,12 +8,15 @@
 // dp4a + 8 L2-resident activation-word loads (activations pre-quantized per 32-block by
 // `quant_q8`: qa/dact/sact, layout [m, nblk]).
 //
-// rows = 1 (`-DUSE_RES` optionally set): THIS is also the m=1 DECODE kernel now — the single-row
-// case is not a separate code path, it is this shader with pc.rows=1 (see `Recorder::
+// rows = 1 (`-DUSE_RES` optionally set): THIS is also the m=1 DECODE kernel now — by default the
+// single-row case is not a separate code path, it is this shader with pc.rows=1 (see `Recorder::
 // linear_mmv_mrow`'s doc). A row's contribution depends only on its own qa/dact/sact slice, never
-// on `rows`, so decode (m=1) and verify (more rows) are bit-identical at the same weight/
-// activation/position by construction — same threads, same sub-block striding, same accumulation
-// order, same subgroupAdd width, whatever `rows` is. This is the fix for the mmv_mw/mrow
+// on `rows`, so within one build decode (m=1) and verify (more rows) are bit-identical at the same
+// weight/activation/position by construction — same threads, same sub-block striding, same
+// accumulation order, same subgroupAdd width, whatever `rows` is. With `mmv_mrow.m1_decode` on,
+// Q4_K and Q6_K decode runs an `_m1` build of this source (-DMRV=1) instead: the same threads,
+// striding and order, but compiled apart, so equal bits are then up to how the driver contracts
+// the two builds. This is the fix for the mmv_mw/mrow
 // reassociation gap README footnote 3 described (no decode tier dispatches mmv_mw on any vendor;
 // only its parity tests do, see the adapter's `mmv_mw_choice`). `-DUSE_RES` fuses a
 // residual add (`y = residual + x·Wᵀ`) with one residual value per row and output. The

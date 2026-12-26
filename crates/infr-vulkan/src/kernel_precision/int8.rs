@@ -36,6 +36,9 @@
 //! times it, the factor again the margin for contraction into an fma. A block is one leaf or two
 //! where a float kernel's is 32 products, so the bound is far tighter than the float GEMMs'.
 //!
+//! A residual build adds its residual to the reduced sum: one more leaf, and one more rounding on
+//! each of the others, so a case with a residual counts one more ([`Evaluated::add_residual`]).
+//!
 //! **The floor** is the RMS of a host f32 evaluation of the same leaves in the kernel's own shape,
 //! [`Int8Order`] (read from each shader, [`int8_order_of`]): how the kernel forms each block's
 //! term ([`Term`]: which multiplies round, which are fused, whether a two-scale block's halves are
@@ -66,7 +69,10 @@
 //! unaltered reference; neither edits a shader.
 
 use super::moe::{FUSED, Floors, WRITTEN, conforming_floors, forms_note, order_figures};
-use super::{LONG_K, Lcg, LinearRun, N, Run, X_DECADES, check_dispatch, run_linear};
+use super::{
+    LONG_K, Lcg, LinearRun, N, Run, X_DECADES, assert_built_stems_are_cased, check_dispatch,
+    run_linear, run_linear_add,
+};
 use crate::precision::Q8_PLAIN;
 use crate::precision_table::{TABLE, row_of};
 use half::f16;
@@ -105,7 +111,7 @@ pub(super) use cases::{MMV_N, MMV_TUNE, mmv_stem};
 pub(super) use exact::measure_int8_orders;
 use exact::{encode_exact, exact_int8_inputs, int8_order_classes, written_form_differs};
 pub(super) use forms::{candidates, int8_order_of};
-use reference::{activations, bound_k, leaves, quantize_rows};
+use reference::{Evaluated, activations, bound_k, leaves, quantize_rows};
 pub(super) use reference::{evaluate, exact_and_mag};
 pub(super) use weight::{halves, has_min, tensor_bytes, weight_bytes};
 
@@ -132,7 +138,7 @@ fn score_run(case: &Int8Case, run: &Run, x: &[f32], w: &[WBlock]) -> Result<Scor
         ));
     }
     let order = int8_order_of(case.stem);
-    let e = evaluate(&prec, order, case.dtype, x, w, (case.m, case.k, case.n))?;
+    let e = case.evaluate(&prec, x, w)?;
     let score =
         bound::score(&run.got, &e.want, &e.mag, e.bound_k, &|_| 0.0).with_floor(e.rms_of(&e.host));
     let (others, fail) = e.conforming();
@@ -153,7 +159,7 @@ fn run_int8_family(id: &'static str) {
     let (mut worst, mut worst_rms) = (0.0f64, 0.0f64);
     for (i, case) in cases.iter().enumerate() {
         let (x, w_bytes, w) = case.inputs();
-        let r = run_linear(&case.linear(), &x, &w_bytes);
+        let r = case.run(&x, &w_bytes, case.residual().as_deref());
         // The first case's run says whether the device reaches the family at all.
         if i == 0 {
             let Some(r) = &r else {
@@ -238,6 +244,7 @@ const PLANTED: Int8Case = Int8Case {
     no_coopmat: true,
     tune: MMQ_TUNE,
     stem: "native_gemm_mmq_q4k_streamed",
+    res: false,
 };
 
 /// The block whose activation scale the planted wrong scale replaces with the next block's.
@@ -322,6 +329,40 @@ fn a_planted_swapped_block_order_exceeds_the_bound() {
     }
 }
 
+/// A residual build that adds each output's neighbour's residual exceeds the bound: what the real
+/// kernel computes on a residual rotated by one column.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_planted_shifted_residual_exceeds_the_bound() {
+    let cases = cases_of("int8_mmv");
+    for case in cases.iter().filter(|c| c.res) {
+        let (x, w_bytes, w) = case.inputs();
+        let mut shifted = case.residual().expect("a residual case");
+        shifted.rotate_left(1);
+        let Some(r) = case.run(&x, &w_bytes, Some(&shifted)) else {
+            say!("SKIPPED the planted shifted residual: no Vulkan device");
+            return;
+        };
+        if let Some(why) = unreachable_reason(case.family, &r) {
+            say!(
+                "SKIPPED the planted shifted residual on {}: {why}",
+                r.device
+            );
+            return;
+        }
+        let caught = score_run(case, &r, &x, &w)
+            .unwrap_or_else(|why| panic!("{}: {why}", case.label()))
+            .score;
+        let err = caught
+            .verdict()
+            .expect_err("the planted residual must fail");
+        assert!(
+            err.contains("its bound"),
+            "caught by the bound itself: {err}"
+        );
+    }
+}
+
 // ─── the two-pass mmq arm's tag ───────────────────────────────────────────────────────────────
 
 /// Pinned for the dense `mmq` tile on two codes per activation (`gemm.mmq_lo`, which the Intel Xe1
@@ -349,6 +390,7 @@ fn the_two_pass_mmq_declares_the_two_code_quantizer() {
         no_coopmat: true,
         tune: MMQ_TWO_PASS_TUNE,
         stem: "native_gemm_mmq_q4_0",
+        res: false,
     };
     assert!(
         crate::kernels::native_gemm_mmq_lo_spv(case.dtype).is_none(),
@@ -458,6 +500,15 @@ fn every_int8_case_expects_a_built_stem_whose_row_names_its_family() {
     for (_, case, _) in int8_order_classes() {
         assert!(cases_of(case.family).iter().any(|c| c.stem == case.stem));
     }
+}
+
+/// Every built one-row GEMV stem has a case that dispatches it.
+#[test]
+fn every_one_row_gemv_build_has_a_case() {
+    assert_built_stems_are_cased(
+        |stem| stem.starts_with("native_mmv_mrow_") && stem.split('_').any(|part| part == "m1"),
+        cases_of("int8_mmv").iter().map(|c| c.stem),
+    );
 }
 
 /// [`decode`] is the host dequant: each element's `s·q − m`, exact in f64, rounds to the f32 the
@@ -634,10 +685,7 @@ fn the_int8_orders_are_sums_and_differ_where_rounding_shows() {
 #[test]
 fn the_host_models_pass_the_bound_and_the_planted_faults_on_the_host_do_not() {
     let prec = crate::precision::int8(Q8_PLAIN);
-    let eval = |case: &Int8Case, x: &[f32], w: &[WBlock]| {
-        let order = int8_order_of(case.stem);
-        evaluate(&prec, order, case.dtype, x, w, (case.m, case.k, case.n)).unwrap()
-    };
+    let eval = |case: &Int8Case, x: &[f32], w: &[WBlock]| case.evaluate(&prec, x, w).unwrap();
     for id in CASE_IDS {
         let case = cases_of(id)[0];
         let (x, _, w) = case.inputs();
@@ -695,8 +743,7 @@ fn every_enumerated_int8_form_stays_within_the_multiple_of_the_floor() {
     for id in CASE_IDS {
         for case in cases_of(id) {
             let (x, _, w) = case.inputs();
-            let order = int8_order_of(case.stem);
-            let e = evaluate(&prec, order, case.dtype, &x, &w, (case.m, case.k, case.n)).unwrap();
+            let e = case.evaluate(&prec, &x, &w).unwrap();
             let figures = order_figures(&e.host, &e.floors[1..]);
             moved += figures.iter().filter(|&&(_, d, _)| d > 0).count();
             let figures: Vec<String> = figures

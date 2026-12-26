@@ -98,6 +98,23 @@ pub struct Evaluated {
 }
 
 impl Evaluated {
+    /// The same outputs with `residual` added after the reduced sum: one more leaf, and one more
+    /// rounded add on every other.
+    pub(super) fn add_residual(&mut self, residual: &[f32]) {
+        assert_eq!(residual.len(), self.want.len(), "a residual per output");
+        for ((want, mag), &r) in self.want.iter_mut().zip(&mut self.mag).zip(residual) {
+            *want += f64::from(r);
+            *mag += f64::from(r).abs();
+        }
+        let floors = self.floors.iter_mut().map(|(_, host)| host);
+        for host in std::iter::once(&mut self.host).chain(floors) {
+            for (h, &r) in host.iter_mut().zip(residual) {
+                *h += r;
+            }
+        }
+        self.bound_k += 1;
+    }
+
     /// The RMS ratio the host values `host` score against this reference and bound.
     pub(crate) fn rms_of(&self, host: &[f32]) -> f64 {
         bound::score(host, &self.want, &self.mag, self.bound_k, &|_| 0.0).rms_ratio

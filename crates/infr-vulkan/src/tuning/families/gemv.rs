@@ -611,6 +611,26 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "mmv_mrow",
+        name: "m1_decode",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "a one-row dispatch (decode) of a Q4_K or Q6_K weight takes a build compiled for one \
+              row (native_mmv_mrow _m1) instead of the four-row one. Speculative decoding needs \
+              one row and several rows to give the same bits, and with this on they come from \
+              different builds: the output was the same on the one card tested (Arc A750, Mesa \
+              ANV), elsewhere that is unproven. There Qwen3-0.6B, 1.7B and gemma-3-1b Q4_K_M \
+              decode 1.02 to 1.07 times as fast (tg64, depth 0 to 16384). Other formats keep \
+              the four-row build, mmv_mw.fuse_quant takes a one-row dispatch first, and with \
+              kernels.vulkan.mmv_m4 off every format keeps the eight-row one",
+        rule: "false: its speed was measured, and its output compared with the four-row builds', on \
+               one card only",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.mmv_m1_decode),
+        set: |t, _, v| t.mmv_m1_decode = v.flag(),
+    },
+    Param {
+        family: "mmv_mrow",
         name: "untiled_int8",
         kind: Kind::Variant,
         ty: Ty::Bool,

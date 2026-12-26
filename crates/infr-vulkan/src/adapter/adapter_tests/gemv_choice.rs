@@ -950,6 +950,49 @@ fn mmv_q4k_meta_selects_the_packed_twin() {
     );
 }
 
+/// `mmv_mrow.m1_decode` swaps the one-row build in for a one-row dispatch of Q4_K or Q6_K, in the
+/// same layout, header and residual form, and changes no other pick: not more rows, not another
+/// format, and nothing with `mmv_m4` off.
+#[test]
+fn mmv_m1_decode_selects_the_one_row_twin() {
+    use crate::recorder::{MmvO4, mmv_mrow_variant};
+    let mut one_row = std::collections::BTreeSet::new();
+    for knobs in 0..16u32 {
+        let [integrated, mmv_m4, res, meta] = [1, 2, 4, 8].map(|bit| knobs & bit != 0);
+        let vk = infr_core::config::VulkanCfg {
+            mmv_m4,
+            ..Default::default()
+        };
+        for &dt in &POLICY_DTYPES {
+            for (in_f, rows) in [1024usize, 4096]
+                .into_iter()
+                .flat_map(|k| (1..=16).map(move |r| (k, r)))
+            {
+                let pick = |m1_decode| {
+                    let o4 = MmvO4 {
+                        q4k_packed_meta: meta,
+                        m1_decode,
+                        ..o4_of(integrated)
+                    };
+                    mmv_mrow_variant(&vk, dt, rows, in_f, res, o4).map(|(n, _, outs)| (n, outs))
+                };
+                let (off, on) = (pick(false), pick(true));
+                let at = format!("{dt:?} knobs={knobs:#b} in_f={in_f} rows={rows}");
+                if rows == 1 && mmv_m4 && matches!(dt, DType::Q4K | DType::Q6K) {
+                    let (four, outs) = off.expect("a four-row build");
+                    let want = four.replace("_m4", "_m1");
+                    assert_ne!(four, want, "{at}");
+                    assert_eq!(on, Some((want.as_str(), outs)), "{at}");
+                    one_row.insert(want);
+                } else {
+                    assert_eq!(on, off, "{at}");
+                }
+            }
+        }
+    }
+    assert_eq!(one_row.len(), 12, "{one_row:?}");
+}
+
 /// Who gets the packed-metadata build: on by default across every device class (even with
 /// `INFR_TUNE_ROWS=0`), and toggled either way round when `mmv_mrow.q4k_packed_meta` is set.
 #[test]

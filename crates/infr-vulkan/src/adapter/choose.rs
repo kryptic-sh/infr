@@ -997,9 +997,10 @@ pub(super) fn moe_decode_float(be_: &VulkanBackend, graph: &Graph) -> bool {
 /// summation order differs, enough to flip an occasional greedy argmax between plain decode and
 /// an MTP verify batch. "Both streams int8" is necessary but not sufficient; the two must be
 /// bit-identical at the same position. A row's math in `native_mmv_mrow.comp` depends only on its
-/// own activation slice, never on `rows`, so decode and verify are bit-identical by construction
-/// (`mmv_row1_bit_identical`). No decode tier dispatches `native_mmv_mw.comp` on any vendor; only
-/// its parity tests do.
+/// own activation slice, never on `rows`, so with `mmv_mrow.m1_decode` off decode and verify are
+/// bit-identical by construction (`mmv_row1_bit_identical`); with it on, Q4_K and Q6_K decode runs a
+/// build of its own, and equal bits are up to the driver. No decode tier dispatches
+/// `native_mmv_mw.comp` on any vendor; only its parity tests do.
 ///
 /// Symmetry (MTP verify only): the same parameter gates every format's entry into the m>=3 int8
 /// `mrow` kernel for an MTP-verify batch (`Graph::mtp_verify`, see [`mrow_int8_dtype_ok`]'s

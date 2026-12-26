@@ -172,3 +172,15 @@ fn mmv_mrow_thresholds_default_and_override() {
         assert!(e.contains("out of range"), "{bad}: {e}");
     }
 }
+
+/// `mmv_mrow.m1_decode` is off on every fixture and follows an override into what the recorder's
+/// selection reads.
+#[test]
+fn mmv_mrow_m1_decode_defaults_off_and_takes_an_override() {
+    use crate::recorder::MmvO4;
+    for (id, _) in fixtures() {
+        assert!(!MmvO4::of(&fixture_tuning(&id)).m1_decode, "{id}");
+        let on = fixture_tuning_env(&id, &[("INFR_TUNE", "mmv_mrow.m1_decode=true")]);
+        assert!(MmvO4::of(&on).m1_decode, "{id}");
+    }
+}

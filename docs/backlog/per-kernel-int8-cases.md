@@ -14,12 +14,12 @@ them that state an order are held bit for bit by
   mirrors stay (`kq_gemm_tests.rs`, `mmv_mrow_legacy_formats.rs`,
   `mmv_mw_parity.rs`).
 - Builds: the GEMV's 16-row (`_m16`), residual (`_res`), fused-quantizer
-  (`_fuseq`) and non-packed Q4_K four-output builds, the expert GEMVs
-  (`native_mmv_id_*`), `native_mmv_mw_*` and `native_mmv_q*`; the 1-warp K-quant
-  GEMVs on int8 activations (`exp_native_gemv_kq_warp_i8_*` and
-  `exp_native_gemv_kq_warp_mrow_i8_*`, held only by
-  `kq_warp_i8_gemv_and_mrow_parity`, with no emulation of their lane order);
-  `mmq`'s expert (`_xp`), two-code (`_lo`), wide and bound-weight
+  (`_fuseq`) and non-packed Q4_K builds (the one-row `_m1` builds have their
+  cases), the expert GEMVs (`native_mmv_id_*`), `native_mmv_mw_*` and
+  `native_mmv_q*`; the 1-warp K-quant GEMVs on int8 activations
+  (`exp_native_gemv_kq_warp_i8_*` and `exp_native_gemv_kq_warp_mrow_i8_*`, held
+  only by `kq_warp_i8_gemv_and_mrow_parity`, with no emulation of their lane
+  order); `mmq`'s expert (`_xp`), two-code (`_lo`), wide and bound-weight
   (`native_gemm_mmq_q4k`, `native_gemm_mmq_q6k`) builds; the dp4a `_lo` builds;
   the RDNA4 (`_gfx12`) int8 coopmat builds (a device taking them prints the
   family as skipped, and `i8cm_kq_matches_its_decomposition` keeps their

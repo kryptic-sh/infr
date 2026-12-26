@@ -80,6 +80,7 @@ struct Build {
     res: bool,
     all_widths: bool,
     packed_meta: bool,
+    m1_decode: bool,
     /// The row counts that pick it.
     rows: BTreeSet<usize>,
 }
@@ -89,14 +90,15 @@ fn builds() -> BTreeMap<&'static str, Build> {
     let vk = infr_core::config::VulkanCfg::default();
     let mut out = BTreeMap::new();
     for dtype in FORMATS {
-        for (all_widths, packed_meta) in
-            [(false, true), (false, false), (true, true), (true, false)]
-        {
+        for knobs in 0..8u32 {
+            let (packed_meta, all_widths) = (knobs & 1 == 0, knobs & 2 != 0);
+            let m1_decode = knobs & 4 != 0;
             for (rows, res) in (1..=16).flat_map(|r| [(r, false), (r, true)]) {
                 let o4 = MmvO4 {
                     max_in_f: 0,
                     all_widths,
                     q4k_packed_meta: packed_meta,
+                    m1_decode,
                 };
                 let Some((stem, ..)) = mmv_mrow_variant(&vk, dtype, rows, WIDTHS[0], res, o4)
                 else {
@@ -108,6 +110,7 @@ fn builds() -> BTreeMap<&'static str, Build> {
                         res,
                         all_widths,
                         packed_meta,
+                        m1_decode,
                         rows: BTreeSet::new(),
                     })
                     .rows
@@ -581,6 +584,7 @@ fn run_build(stem: &'static str, b: &Build) -> Result<Result<Ran, String>, Strin
         ("mmv_mrow.o4_all_widths", flag(b.all_widths)),
         ("mmv_mrow.o4_max_in_f", "0"),
         ("mmv_mrow.q4k_packed_meta", flag(b.packed_meta)),
+        ("mmv_mrow.m1_decode", flag(b.m1_decode)),
     ];
     let Some(be) = backend(&tune) else {
         return Ok(Err("no Vulkan device".into()));

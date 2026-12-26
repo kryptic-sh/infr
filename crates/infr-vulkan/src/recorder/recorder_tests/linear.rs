@@ -15,6 +15,7 @@ fn fused_add_residual_builds_are_selected_for_multi_row_and_streamed_shapes() {
         max_in_f: 0,
         all_widths: true,
         q4k_packed_meta: false,
+        m1_decode: false,
     };
     for rows in [2usize, 4, 8, 9, 16] {
         let (name, _, _) = mmv_mrow_variant(&vk, DType::Q4K, rows, 256, true, o4)

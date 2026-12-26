@@ -53,6 +53,7 @@ fn defaults_are_the_pre_table_rules() {
             (2048, f.integrated),
             "{id}"
         );
+        assert!(!t.mmv_m1_decode, "{id}");
         // The per-format int8 decode set defaults to all 12 formats (`DEFAULT_DECODE_INT8`),
         // except where `radv-rdna4-q4k-decode-float` turns Q4_K off on RDNA4 under RADV.
         assert_eq!(

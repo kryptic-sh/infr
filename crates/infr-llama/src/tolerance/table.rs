@@ -453,12 +453,15 @@ pub const TABLE: &[Entry] = &[
     // (`Vulkan1`). From position 2 on: KL 5.8430e-5 (Xe1, prompt 2, prefill), mean 3.7337e-6 and
     // logit deviation 2.0087e-3 (MX550, prompt 2, decode), cosine 0.999982 (Xe1, prompt 2,
     // decode), no top-1 miss and nothing ranked above the reference's choice. The first rows
-    // measure less (KL 2.0e-6) and take the steady bound.
+    // measure less (KL 2.0e-6) and take the steady bound. The cosine bound is the `Q2_0` file's
+    // row's, not the rule's, for the RX 9060 XT (RDNA4) under RADV, which measures 0.999948. The
+    // owner approved the value; no planted bug was run against this row. The run and what changed
+    // there: `docs/testing/gpu-tolerance.md`, "The table".
     row(
         "Ternary-Bonsai-2-2B-PQ2_0.gguf",
         KvQ8,
-        t(1.2e-4, 7.5e-6, 0.99996, 3.1e-3, 1.00, 1),
-        t(1.2e-4, 7.5e-6, 0.99996, 3.1e-3, 1.00, 1),
+        t(1.2e-4, 7.5e-6, 0.9999, 3.1e-3, 1.00, 1),
+        t(1.2e-4, 7.5e-6, 0.9999, 3.1e-3, 1.00, 1),
     ),
     // The same model's `PTQ1_0` file, Float alone: no int8 tier took `PTQ1_0` when the row was set,
     // and no Int8 row is measured since one does. Its weights are the `PQ2_0` file's: every

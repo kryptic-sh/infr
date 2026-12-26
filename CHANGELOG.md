@@ -20,6 +20,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Fused-QKV prefill consumers (`QkNormRope`, `Rope`, `WriteKv`) read their
   strided slices directly, and Qwen2/2.5 Q/K/V biases fold into the
   Rope/WriteKv prologues on CPU and Vulkan.
+- **The `KvQ8` tolerance row of `Ternary-Bonsai-2-2B-PQ2_0.gguf` takes a cosine
+  of 0.9999**, the `Q2_0` file's, where it asked 0.99996: the RX 9060 XT under
+  RADV measures 0.999948, inside every other bound of the row. `infr tune check`
+  judges that file by it.
 
 ### Breaking
 

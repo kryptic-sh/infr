@@ -5104,7 +5104,15 @@ Xe1, mean `3.7337e-6` and dev `2.0087e-3` on MX550), giving `Int8`
 now checks all six configurations (`gpu`, `gpu-ub32`, `gpu-float`,
 `gpu-float-ub32`, `gpu-float-static`, `gpu-kv-q8-float`) plus the greedy check
 and passed on both `Vulkan0` (Xe1) and `Vulkan1` (MX550). No planted bug was run
-against this row.
+against this row. The `KvQ8` row's cosine bound was widened on 2026-12-26 to
+`0.9999`, the `Q2_0` file's `KvQ8` value (owner's decision): the RX 9060 XT
+(RDNA4) under RADV, a device the row had not been measured on, gave cosine
+0.999948 at `25e1b4a2e` (`gpu-kv-q8-float`, prompt 2, prefill, position 115),
+every other figure inside the row. Since `9bb80f5ae` this cell takes the hd256
+flash attention (`attn_flash_own_bm16_hd256`) in place of `attn_kv`; whether
+that or another change moved this position was not isolated. Per op the two are
+equally accurate on a `q8_0` cache (relative L2 `2.13e-4` each against an f64
+host at 180 rows of cache, the same card and commit).
 
 Recorded 2026-12-09, when the `Q2_0` file's `gpu-ub32` prompt 2 decode was found
 past its row on the NVIDIA MX550 (`gpu_seam_tolerance_bonsai2`):

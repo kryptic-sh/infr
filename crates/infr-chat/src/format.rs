@@ -66,6 +66,21 @@ impl OutputFormat {
             Self::Mistral { .. } => crate::stream::parse_marked(text, tools),
         }
     }
+
+    /// [`Self::parse_calls`] for a reply that may make one call: the first is returned, the
+    /// later ones are dropped, a call started after it and not finished included, and the other
+    /// text is left.
+    pub fn parse_first_call(self, text: &str, tools: &ToolSchemas) -> (String, Vec<ToolCall>) {
+        match self {
+            Self::Tagged => {
+                let text = crate::stream::one_call_prefix(text, tools);
+                let (rest, mut calls) = crate::parse_hermes_tool_calls(text, tools);
+                calls.truncate(1);
+                (rest, calls)
+            }
+            Self::Mistral { .. } => crate::stream::parse_marked_first(text, tools),
+        }
+    }
 }
 
 #[cfg(test)]

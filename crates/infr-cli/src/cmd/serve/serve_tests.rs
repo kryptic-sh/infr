@@ -2322,3 +2322,77 @@ fn every_token_of_the_reasoning_is_counted_however_it_arrives() {
     let outcome = turn(&be, None, None, &stopped).0;
     assert_eq!(outcome.reasoning_tokens, 3, "a stop inside a block");
 }
+
+/// `parallel_tool_calls: false` sends at most one call, whatever the model wrote.
+#[test]
+fn a_request_without_parallel_calls_gets_one_call() {
+    let be = ScriptBackend::new(
+        false,
+        &[
+            "<tool_call>{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Oslo\"}}</tool_call>",
+            "<tool_call>{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Rome\"}}</tool_call>",
+        ],
+    );
+    let request: infr_server::ChatRequest = serde_json::from_value(serde_json::json!({
+        "messages": [{"role": "user", "content": "hi"}],
+        "tools": weather_tools(),
+        "parallel_tool_calls": false,
+    }))
+    .expect("request");
+    let params = infr_server::GenParams::from_request(&request).expect("params");
+    let mut calls = Vec::new();
+    run_chat(
+        &be,
+        &user_hi(),
+        Some(&weather_tools()),
+        None,
+        &params,
+        &Default::default(),
+        &mut |delta| {
+            if let infr_chat::Delta::ToolCall { arguments, .. } = delta {
+                calls.push(arguments);
+            }
+        },
+    )
+    .expect("reply");
+    assert_eq!(calls, [r#"{"city":"Oslo"}"#]);
+}
+
+/// A JSON reply that took the grammar's call branch is held to one call too, streamed or not.
+#[test]
+fn a_json_reply_without_parallel_calls_gets_one_call() {
+    let be = ScriptBackend::new(
+        true,
+        &[
+            "<tool_call>{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Oslo\"}}</tool_call>",
+            "\n<tool_call>{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Ro",
+        ],
+    )
+    .cut_off();
+    for stream in [false, true] {
+        let params = infr_server::GenParams {
+            response_format: Some(infr_server::ResponseFormat::JsonObject),
+            single_tool_call: true,
+            stream,
+            ..Default::default()
+        };
+        let (mut content, mut calls) = (String::new(), 0);
+        let out = run_chat(
+            &be,
+            &user_hi(),
+            Some(&weather_tools()),
+            None,
+            &params,
+            &Default::default(),
+            &mut |delta| match delta {
+                infr_chat::Delta::Content(t) => content.push_str(&t),
+                infr_chat::Delta::ToolCall { .. } => calls += 1,
+                _ => {}
+            },
+        )
+        .expect("reply");
+        assert_eq!((calls, content.as_str()), (1, ""), "stream {stream}");
+        assert_eq!(out.finish, infr_server::Finish::ToolCalls);
+        assert_eq!(out.completion_tokens, 2, "the dropped call's tokens count");
+    }
+}

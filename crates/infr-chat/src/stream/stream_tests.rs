@@ -444,6 +444,23 @@ fn a_think_in_arguments_is_reasoning_when_no_tools_are_offered() {
     assert!(c.starts_with("<tool_call>"), "{c:?}");
 }
 
+/// The tool-call blocks are read once for all the reasoning spans of a text, so that a reply
+/// of many spans takes time in its length.
+#[test]
+fn many_reasoning_spans_read_the_call_blocks_once() {
+    let text = "<think>r</think> <tool_call>c</tool_call> ".repeat(100);
+    let mut blocks = crate::tools::CallBlocks::new(&text);
+    let found = spans_over(&mut blocks, &text, true)
+        .iter()
+        .filter(|s| matches!(s, Span::Reasoning(..)))
+        .count();
+    assert_eq!(found, 100);
+    let searched = blocks.searched();
+    // More than finding the first opener of each dialect takes: the blocks were walked here.
+    assert!(searched > 3 * text.len() / 2, "not walked here: {searched}");
+    assert!(searched <= 4 * text.len(), "{searched}");
+}
+
 /// Held stretches split on the same rule as the stream: a `<think>` in a closed block or in
 /// the leading object is text, one in a block with no closer opens reasoning.
 #[test]

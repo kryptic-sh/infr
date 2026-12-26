@@ -40,6 +40,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Activation::SwigluOai` on a dense gated op. The Metal backend refuses them
   all. `infr_core::graph` gains `GatedFields`,
   `check_unimplemented_gated_fields`, `SWIGLU_OAI_ALPHA` and `SWIGLU_OAI_LIMIT`.
+- **`infr serve` honours `parallel_tool_calls: false`**, which it ignored: the
+  reply carries the first tool call only, and a value that is not a bool is a
+  `400`. `infr_server`'s `ChatRequest` gains `parallel_tool_calls` and
+  `GenParams` gains `single_tool_call`.
 
 ### Added
 

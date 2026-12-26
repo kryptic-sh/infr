@@ -329,6 +329,14 @@ fn invalid_values_are_param_errors_not_clamps() {
         (r#"{"model":"m","messages":[],"n":1.5}"#, "n"),
         (r#"{"model":"m","messages":[],"n":"1"}"#, "n"),
         (
+            r#"{"model":"m","messages":[],"parallel_tool_calls":"false"}"#,
+            "parallel_tool_calls",
+        ),
+        (
+            r#"{"model":"m","messages":[],"parallel_tool_calls":0}"#,
+            "parallel_tool_calls",
+        ),
+        (
             r#"{"model":"m","messages":[],"top_logprobs":0.5}"#,
             "top_logprobs",
         ),

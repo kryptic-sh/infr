@@ -1,5 +1,6 @@
 //! Parsing model OUTPUT back into tool calls, whatever dialect wrote them. Pure logic, no IO.
 
+mod blocks;
 mod hermes;
 mod pipe;
 mod trace;
@@ -9,6 +10,7 @@ use serde_json::Value;
 
 use crate::tool_schemas::ToolSchemas;
 
+pub use blocks::CallBlocks;
 pub use hermes::parse_hermes_tool_calls;
 pub use hermes::{HERMES_CLOSE, HERMES_OPEN};
 pub use pipe::parse_tool_calls;

@@ -143,6 +143,7 @@ impl CompletionRequest {
             stream: self.stream,
             tools: None,
             tool_choice: None,
+            parallel_tool_calls: None,
             max_tokens: self.max_tokens,
             max_completion_tokens: None,
             temperature: self.temperature,

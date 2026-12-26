@@ -125,7 +125,8 @@ async fn every_sampling_field_reaches_the_generator() {
         r#""repeat_last_n":32,"min_p":0.125,"logit_bias":{"5":2,"9":-3},"#,
         r#""stop":["END","STOP"],"top_logprobs":6"#,
     );
-    let params = |response_format| GenParams {
+    let params = |response_format, single_tool_call| GenParams {
+        single_tool_call,
         max_tokens: Some(50),
         temperature: Some(0.5),
         top_p: Some(0.75),
@@ -146,18 +147,23 @@ async fn every_sampling_field_reaches_the_generator() {
     };
 
     let extra = format!(
-        r#"{sampling},"logprobs":true,"response_format":{{"type":"json_schema","json_schema":{{"schema":{{"type":"object"}}}}}}"#
+        r#"{sampling},"logprobs":true,"parallel_tool_calls":false,"response_format":{{"type":"json_schema","json_schema":{{"schema":{{"type":"object"}}}}}}"#
     );
     let format = ResponseFormat::JsonSchema(serde_json::json!({"type": "object"}));
     let seen = handed(CHAT, chat_body(&extra), 100).await;
     assert_eq!(seen.len(), 2);
     for call in seen {
-        assert_eq!(call.params, params(Some(format.clone())), "{}", call.call);
+        assert_eq!(
+            call.params,
+            params(Some(format.clone()), true),
+            "{}",
+            call.call
+        );
     }
 
     let extra = format!(r#"{sampling},"logprobs":true"#);
     let seen = handed(TEXT, completion_body(&extra), 100).await;
-    assert_eq!(seen.last().unwrap().params, params(None));
+    assert_eq!(seen.last().unwrap().params, params(None, false));
 }
 
 /// `max_completion_tokens` wins over `max_tokens`, and only then is the cap applied.
@@ -211,16 +217,34 @@ async fn each_tool_choice_reaches_the_generator() {
     }
 }
 
-/// Known gap: these change what a correct reply is, and reach nothing.
+/// Known gap: this changes what a correct reply is, and reaches nothing.
 #[tokio::test]
-async fn fields_the_server_does_not_act_on_reach_nothing_for_now() {
+async fn a_field_the_server_does_not_act_on_reaches_nothing_for_now() {
     let plain = handed(CHAT, chat_body(""), 100).await;
-    for field in [
-        r#""parallel_tool_calls":false"#,
-        r#""reasoning_effort":"none""#,
+    let extra = r#","reasoning_effort":"none""#;
+    assert_eq!(handed(CHAT, chat_body(extra), 100).await, plain);
+}
+
+/// Only `false` limits a reply to one call, and the calls of the history stay.
+#[tokio::test]
+async fn parallel_tool_calls_false_reaches_the_generator() {
+    let history = concat!(
+        r#"{"model":"m","messages":[{"role":"user","content":"hi"},"#,
+        r#"{"role":"assistant","content":null,"tool_calls":["#,
+        r#"{"id":"a","type":"function","function":{"name":"weather","arguments":"{}"}},"#,
+        r#"{"id":"b","type":"function","function":{"name":"weather","arguments":"{}"}}]},"#,
+        r#"{"role":"tool","tool_call_id":"a","content":"1"},"#,
+        r#"{"role":"tool","tool_call_id":"b","content":"2"}]"#,
+    );
+    for (field, single) in [
+        ("", false),
+        (r#","parallel_tool_calls":null"#, false),
+        (r#","parallel_tool_calls":true"#, false),
+        (r#","parallel_tool_calls":false"#, true),
     ] {
-        let seen = handed(CHAT, chat_body(&format!(",{field}")), 100).await;
-        assert_eq!(seen, plain, "{field}");
+        for call in handed(CHAT, format!("{history}{field}}}"), 100).await {
+            assert_eq!(call.params.single_tool_call, single, "{field}");
+        }
     }
 }
 

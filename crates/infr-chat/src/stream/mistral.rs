@@ -6,7 +6,7 @@
 
 use serde_json::Value;
 
-use super::{Delta, ObjectScan, Ranges};
+use super::{CallLimit, Delta, ObjectScan, Ranges};
 use crate::markers::Marker;
 use crate::{ToolCall, ToolSchemas};
 
@@ -48,6 +48,9 @@ enum State {
     Content,
     /// After a call: whitespace is held until what follows it is known.
     AfterCall,
+    /// In a call past the last one allowed that a marker out of place broke: what follows is its
+    /// text, until a marker that starts something.
+    Dropped,
     Reasoning,
     Name,
     Id,
@@ -84,6 +87,8 @@ pub(super) struct MarkedStream {
     pub(super) ends_reasoning: bool,
     /// The bytes of the reply that went out as reasoning.
     pub(super) reasoned: Ranges,
+    /// The calls the reply may still make, what came before this reader counted in.
+    pub(super) calls: CallLimit,
 }
 
 impl MarkedStream {
@@ -126,10 +131,11 @@ impl MarkedStream {
         self.at += text.len();
     }
 
-    /// The reply is over: a call that never completed is content.
+    /// The reply is over: a call that never completed is content, unless the reply has made all
+    /// the calls it may.
     pub(super) fn finish(&mut self, on_delta: &mut dyn FnMut(Delta)) {
         self.ends_reasoning = matches!(self.state, State::Reasoning);
-        self.abandon(on_delta);
+        self.cut_short(on_delta);
         self.state = State::Content;
         self.held.clear();
         self.logprobs.clear();
@@ -138,7 +144,7 @@ impl MarkedStream {
     fn marker(&mut self, marker: Marker, on_delta: &mut dyn FnMut(Delta)) {
         match marker {
             Marker::Think => {
-                self.abandon(on_delta);
+                self.cut_short(on_delta);
                 self.state = State::Reasoning;
             }
             Marker::ThinkEnd => {
@@ -147,7 +153,7 @@ impl MarkedStream {
                 }
             }
             Marker::ToolCalls => {
-                self.abandon(on_delta);
+                self.cut_short(on_delta);
                 // Whitespace between two calls is neither's, nor are its tokens' entries.
                 self.held.clear();
                 self.logprobs.clear();
@@ -173,9 +179,26 @@ impl MarkedStream {
             // A marker out of place is dropped, as every control token is.
             Marker::CallId | Marker::Args => {
                 if matches!(self.state, State::Args { .. }) {
-                    self.abandon(on_delta);
+                    let dropped = self.calls.is_spent();
+                    self.cut_short(on_delta);
+                    if dropped {
+                        self.state = State::Dropped;
+                    }
                 }
             }
+        }
+    }
+
+    /// Give up a call that something interrupted before it was complete: dropped when it is one
+    /// too many, else [`abandoned`](Self::abandon).
+    fn cut_short(&mut self, on_delta: &mut dyn FnMut(Delta)) {
+        let reading = matches!(self.state, State::Name | State::Id | State::Args { .. });
+        if reading && self.calls.is_spent() {
+            self.held.clear();
+            self.logprobs.clear();
+            self.state = State::Content;
+        } else {
+            self.abandon(on_delta);
         }
     }
 
@@ -213,6 +236,10 @@ impl MarkedStream {
                         self.state = State::Content;
                         self.content(held, on_delta);
                     }
+                    return;
+                }
+                State::Dropped => {
+                    self.logprobs.clear();
                     return;
                 }
                 State::Reasoning => {
@@ -290,7 +317,9 @@ impl MarkedStream {
         self.held.clear();
         self.logprobs.clear();
         self.state = State::AfterCall;
-        on_delta(Delta::ToolCall { name, arguments });
+        if self.calls.admit() {
+            on_delta(Delta::ToolCall { name, arguments });
+        }
     }
 
     /// The call's name: a declared one as written, else what was written without the whitespace
@@ -316,8 +345,19 @@ fn name_like(name: &str) -> bool {
 
 /// The content and calls of a whole marked reply that a grammar held to the declared `tools`.
 pub fn parse_marked(text: &str, tools: &ToolSchemas) -> (String, Vec<ToolCall>) {
+    read_whole(text, tools, CallLimit::default())
+}
+
+/// [`parse_marked`] for a reply that may make one call: the first, what comes after it read as
+/// [`crate::ChatStream::single_call`] reads it.
+pub fn parse_marked_first(text: &str, tools: &ToolSchemas) -> (String, Vec<ToolCall>) {
+    read_whole(text, tools, CallLimit::new(true))
+}
+
+fn read_whole(text: &str, tools: &ToolSchemas, limit: CallLimit) -> (String, Vec<ToolCall>) {
     let mut stream = MarkedStream::new(Some(tools.clone()), 0);
     stream.bounded = false;
+    stream.calls = limit;
     let (mut content, mut calls) = (String::new(), Vec::new());
     let mut on_delta = |delta| match delta {
         Delta::Content(t) => content.push_str(&t),

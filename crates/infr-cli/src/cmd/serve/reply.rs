@@ -592,7 +592,8 @@ pub(super) fn run_prepared(
             calls,
         } => {
             let mut stops = infr_server::StopMatcher::new(stop_sequences(params));
-            let mut reply = ConstrainedReply::new(calls, call_format);
+            let mut reply =
+                ConstrainedReply::new(calls, call_format).single_call(params.single_tool_call);
             let stats = be
                 .generate(
                     &prompt,
@@ -631,7 +632,8 @@ pub(super) fn run_prepared(
                 tools,
                 infr_chat::thinking_enabled(be.renderer().engine_cfg()),
                 call_format,
-            );
+            )
+            .single_call(params.single_tool_call);
             // Stop sequences run on the RAW decoded text, BEFORE the reasoning/tool splitter — so
             // a stop string that spans two tokens still fires, and a partial stop prefix is held
             // back instead of being streamed out (see `StopMatcher`). A hit latches an abort on
@@ -725,6 +727,8 @@ pub(super) struct ConstrainedReply {
     tools: infr_chat::ToolSchemas,
     /// How the model writes the calls.
     format: infr_chat::OutputFormat,
+    /// Send one call at most.
+    single_call: bool,
 }
 
 impl ConstrainedReply {
@@ -737,7 +741,13 @@ impl ConstrainedReply {
             calls: tools.is_none().then_some(false),
             held: String::new(),
             tools: tools.unwrap_or_default(),
+            single_call: false,
         }
+    }
+
+    pub(super) fn single_call(mut self, single: bool) -> Self {
+        self.single_call = single;
+        self
     }
 
     pub(super) fn push(&mut self, text: &str, on_delta: &mut dyn FnMut(infr_chat::Delta)) {
@@ -769,7 +779,11 @@ impl ConstrainedReply {
             return false;
         }
         if self.calls == Some(true) {
-            let (rest, calls) = self.format.parse_calls(&self.held, &self.tools);
+            let (rest, calls) = if self.single_call {
+                self.format.parse_first_call(&self.held, &self.tools)
+            } else {
+                self.format.parse_calls(&self.held, &self.tools)
+            };
             if !calls.is_empty() {
                 if !rest.trim().is_empty() {
                     on_delta(infr_chat::Delta::Content(rest));

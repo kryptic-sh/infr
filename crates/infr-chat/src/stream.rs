@@ -4,12 +4,15 @@
 //! exposed the same way on every surface; a new reasoning format (e.g. channel markers) lands
 //! here once and everywhere at once.
 
+mod call_limit;
 mod mistral;
 mod reasoning_tokens;
 pub mod think_gate;
 
+pub use call_limit::one_call_prefix;
+use call_limit::{CallLimit, partial_opener};
 use mistral::MarkedStream;
-pub use mistral::parse_marked;
+pub use mistral::{parse_marked, parse_marked_first};
 
 use think_gate::{LEADING_WS, LeadingThink, ThinkGate, leading_think};
 
@@ -81,6 +84,8 @@ pub struct ChatStream {
     /// Set from a Mistral-format reply's first control-token marker on ([`crate::markers`]): it
     /// reads the rest of the reply.
     marked: Option<MarkedStream>,
+    /// The calls the reply may still make ([`ChatStream::single_call`]).
+    calls: CallLimit,
 }
 
 use reasoning_tokens::Ranges;
@@ -292,7 +297,17 @@ impl ChatStream {
             reasoned: Ranges::default(),
             format,
             marked: None,
+            calls: CallLimit::default(),
         }
+    }
+
+    /// With `single`, the reply makes one call at most: the first complete one. Later ones are
+    /// dropped, a call started after it and not finished included, while the text between and
+    /// after them stays content.
+    #[must_use]
+    pub fn single_call(mut self, single: bool) -> Self {
+        self.calls.single = single;
+        self
     }
 
     /// [`push`](Self::push) with the log probabilities of the tokens that produced `piece`. The
@@ -341,7 +356,9 @@ impl ChatStream {
             }
             self.emit(true, on_delta);
             self.logprobs.clear();
-            self.marked = Some(MarkedStream::new(self.tools.clone(), self.raw.len()));
+            let mut marked = MarkedStream::new(self.tools.clone(), self.raw.len());
+            marked.calls = self.calls;
+            self.marked = Some(marked);
         }
         if let Some(marked) = &mut self.marked {
             marked.push(piece, logprobs, on_delta);
@@ -507,9 +524,15 @@ impl ChatStream {
                     false,
                     out,
                     stop,
+                    &mut self.calls,
                 );
                 self.sent_lead = end;
             }
+        }
+        // A cut-off call past the one allowed runs to the end of the reply: all from there on is
+        // its text, what reads as reasoning included.
+        if self.calls.is_cut() {
+            return;
         }
         // Reasoning region: between `<think>` and `</think>` (or end, while still thinking).
         if let Some(to) = think_open {
@@ -538,6 +561,7 @@ impl ChatStream {
         let tool_open = self.tool_open_at(cs, final_flush).filter(|&t| t >= cs);
         let (c_end, hold) = match tool_open {
             Some(t) => (t, false),
+            None if final_flush && self.calls.is_spent() => (self.cut_off_call(cs), false),
             None => (self.raw.len(), !final_flush),
         };
         let from = cs + self.sent_c;
@@ -554,7 +578,18 @@ impl ChatStream {
                 true,
                 out,
                 t,
+                &mut self.calls,
             );
+        }
+    }
+
+    /// Where a call that the reply's end cut off begins in the content region at `cs`, which no
+    /// opener holds: a JSON object the region opens with and leaves open, or the start of an
+    /// opener at its very end. The buffer's length when there is neither.
+    fn cut_off_call(&self, cs: usize) -> usize {
+        match self.bare.head {
+            BareHead::Open(at) if self.bare.cs == Some(cs) => at,
+            _ => cs + partial_opener(&self.raw[cs..]),
         }
     }
 }
@@ -574,6 +609,9 @@ struct Rules<'a> {
 /// [`crate::parse_hermes_tool_calls`]) — nothing the model wrote is dropped, and a stretch with no
 /// call is emitted byte for byte.
 ///
+/// Where `limit` allows the reply one call, the calls after it are removed too. A call started
+/// after it and not finished ends the reply where it starts ([`CallLimit::sendable`]).
+///
 /// Whitespace is touched only at an edge a removed call left (between two calls the parser itself
 /// leaves one gap). A call that opens a text span leaves the gap after it judged against what the
 /// reader already has (`shown_gap`, kept up to date here): nothing shown yet, or a gap there
@@ -586,13 +624,18 @@ fn settle_held(
     at_end: bool,
     out: &mut Sink<'_>,
     base: usize,
+    limit: &mut CallLimit,
 ) {
     let Rules { tools, thinking } = rules;
     let mut fired = Vec::new();
     let spans = reasoning_spans(held, thinking);
+    let count = spans.len();
     // Only the stretch's last text span can end the reply; an earlier one is followed by more.
     let last_text = spans.iter().rposition(|s| matches!(s, Span::Text(..)));
     for (i, span) in spans.into_iter().enumerate() {
+        if limit.is_cut() {
+            break;
+        }
         let (at, text) = match span {
             Span::Reasoning(off, r) => {
                 if !r.is_empty() {
@@ -603,6 +646,8 @@ fn settle_held(
             }
             Span::Text(off, t) => (base + off, t),
         };
+        let sendable = limit.sendable(text, tools, at_end && i + 1 == count);
+        let text = &text[..sendable];
         // Each model replies in its own dialect, so the parser tries every one: hermes JSON,
         // qwen3.5/3.6 XML, gemma pipe-marker and llama3 bare JSON. It records where kept bytes
         // came from only when there are entries to place.
@@ -619,7 +664,13 @@ fn settle_held(
             crate::tools::parse_any_tool_calls_traced::<crate::tools::Origins>(text, tools)
         };
         let content = if calls.is_empty() {
-            // Emitted verbatim, so the entries of the tokens it holds ride it.
+            // Emitted verbatim, so the entries of the tokens it holds ride it. Before a call
+            // that cut the reply it ends the reply, and takes no gap with it.
+            let text = if limit.is_cut() {
+                text.trim_end()
+            } else {
+                text
+            };
             if !text.is_empty() {
                 emit_logprobs(out, |s| s.start < at + text.len() && s.end > at);
             }
@@ -639,7 +690,7 @@ fn settle_held(
                     lo = gap.len();
                 }
             }
-            if at_end && closes_with_cut && Some(i) == last_text {
+            if limit.is_cut() || (at_end && closes_with_cut && Some(i) == last_text) {
                 hi = lo + clean.text[lo..].trim_end().len();
             }
             // The parser only removes text and rewrites whitespace at a cut, and it traces where
@@ -669,7 +720,7 @@ fn settle_held(
             note_shown(shown_gap, content);
             (out.on_delta)(Delta::Content(content.to_owned()));
         }
-        fired.extend(calls);
+        fired.extend(calls.into_iter().filter(|_| limit.admit()));
     }
     // The rest of the stretch is reasoning, markers or calls, none of which is content. A group
     // that runs on past the stretch's end stays for the content it may still reach.
@@ -734,6 +785,15 @@ enum Span<'a> {
 /// included). With `thinking` off only a `<think>` the text opens with is one, and nothing after
 /// its `</think>` is ([`ThinkGate`] follows the same rule).
 fn reasoning_spans(text: &str, thinking: bool) -> Vec<Span<'_>> {
+    spans_over(&mut crate::tools::CallBlocks::new(text), text, thinking)
+}
+
+/// [`reasoning_spans`] over the tool-call blocks of `text`, read once for all its spans.
+fn spans_over<'a>(
+    blocks: &mut crate::tools::CallBlocks<'_>,
+    text: &'a str,
+    thinking: bool,
+) -> Vec<Span<'a>> {
     const TO: &str = think_gate::THINK_OPEN;
     const TC: &str = "</think>";
     let mut out = Vec::new();
@@ -749,11 +809,11 @@ fn reasoning_spans(text: &str, thinking: bool) -> Vec<Span<'_>> {
             }
         } else {
             match leading_object(&text[at..]) {
-                Leading::Closed(end) => think_outside_calls(text, at + end),
+                Leading::Closed(end) => think_outside_calls(blocks, text, at + end),
                 Leading::Unclosed(open) => {
                     text[at + open + 1..].find(TO).map(|o| at + open + 1 + o)
                 }
-                Leading::No => think_outside_calls(text, at),
+                Leading::No => think_outside_calls(blocks, text, at),
             }
         };
         let Some(o) = opener else { break };
@@ -791,34 +851,24 @@ fn leading_object(text: &str) -> Leading {
         .map_or(Leading::Unclosed(lo), Leading::Closed)
 }
 
-/// The first `<think>` in `text[from..]` that no tool-call block that closes contains.
-fn think_outside_calls(text: &str, mut from: usize) -> Option<usize> {
-    use crate::tools::{HERMES_CLOSE, HERMES_OPEN, TC_CLOSE, TC_OPEN, pipe_block_end};
+/// The first `<think>` in `text[from..]` that no tool-call block that closes contains. `blocks`
+/// are those of `text`, and `from` never goes back from one call to the next.
+fn think_outside_calls(
+    blocks: &mut crate::tools::CallBlocks<'_>,
+    text: &str,
+    mut from: usize,
+) -> Option<usize> {
     const TO: &str = think_gate::THINK_OPEN;
     loop {
-        let rest = &text[from..];
-        let think = from + rest.find(TO)?;
-        let hermes = rest.find(HERMES_OPEN).map(|at| (from + at, false));
-        let pipe = rest.find(TC_OPEN).map(|at| (from + at, true));
-        let opener = [hermes, pipe].into_iter().flatten().min();
-        let Some((at, is_pipe)) = opener.filter(|&(at, _)| at < think) else {
+        let think = from + text[from..].find(TO)?;
+        let Some(block) = blocks.next(from).filter(|b| b.at < think) else {
             return Some(think);
         };
-        let (body, end) = if is_pipe {
-            let body = at + TC_OPEN.len();
-            (body, pipe_block_end(text, body).map(|c| c + TC_CLOSE.len()))
-        } else {
-            let body = at + HERMES_OPEN.len();
-            let end = text[body..]
-                .find(HERMES_CLOSE)
-                .map(|c| body + c + HERMES_CLOSE.len());
-            (body, end)
-        };
-        match end {
+        match block.end {
             // The block closes: its text, `<think>` included, is the call's.
             Some(end) => from = end,
             // No closer: judged from its opener on.
-            None => return text[body..].find(TO).map(|t| body + t),
+            None => return text[block.body..].find(TO).map(|t| block.body + t),
         }
     }
 }

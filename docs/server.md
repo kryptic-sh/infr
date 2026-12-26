@@ -346,10 +346,25 @@ correct reply is: `store` (nothing is stored), `prediction`, `verbosity`,
 `service_tier`, `prompt_cache_key`, `prompt_cache_options`,
 `prompt_cache_retention`, `metadata`, `user`, `safety_identifier` and
 `stream_options.include_obfuscation`; `reasoning_content` is read on messages,
-and `cache_control` on messages and content parts is ignored.
-`parallel_tool_calls` and `reasoning_effort` are ignored too, for now: a reply
-may carry several tool calls, and reasoning follows `sampling.think`.
-llama.cpp's `grammar` is not supported either.
+and `cache_control` on messages and content parts is ignored. `reasoning_effort`
+is ignored too, for now: reasoning follows `sampling.think`. llama.cpp's
+`grammar` is not supported either.
+
+`parallel_tool_calls: false` limits a reply to one tool call. Absent, `null` or
+`true` a reply may carry several, and a value that is not a bool answers `400`.
+The first complete call is sent; where the dialects mix, "first" takes Hermes
+calls before pipe calls (see [Streamed tool calls](#streamed-tool-calls)). Later
+ones are dropped, while text the model wrote between or after them stays in
+`content`, as does a later block that closes but does not parse as a call, with
+its markup. A call started after the first and not finished ends the reply where
+it starts: nothing from there on is sent, what reads as reasoning included. So
+does a `{` left open at the start of the text after `</think>`, once a call was
+made. A Mistral reply marked with control tokens differs: a marker that
+interrupts a later call drops that call and the reply is read on from a marker
+that starts something (`[THINK]`, `[TOOL_CALLS]`). Prose that quotes a bare
+`<tool_call>` or `<|tool_call>` after the first call reads as such a call.
+Generation is not stopped at the first call, so `usage` counts the dropped
+calls' tokens. The calls replayed in `messages` are not limited.
 
 On `/v1/completions` the chat-only fields above are not part of the request and
 are ignored.
@@ -550,8 +565,9 @@ is settled at `finish`. Decided on the way, and worth knowing:
   a valid call, in both the Hermes and the pipe dialect (an XML block with an
   unclosed `<parameter=…>`, a compact value holding a `<parameter=` opener, or
   stray text around the parameters is one; a newline-framed value may contain
-  these tags). A block cut off by `max_tokens` appears in the reply. A reply
-  with no parsed call is emitted byte for byte
+  these tags). A block cut off by `max_tokens` appears in the reply, except
+  after the one call that [`parallel_tool_calls: false`](#request-fields)
+  allows. A reply with no parsed call is emitted byte for byte
   (`a_reply_with_no_parsed_call_is_byte_identical`).
 - **Whitespace changes only at a removed call.** Where a removed call had
   whitespace on both sides, one gap survives: the side holding a line break (the

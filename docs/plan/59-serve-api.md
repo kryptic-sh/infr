@@ -44,8 +44,8 @@ in August 2026. Images and audio wait for models that take them
 
 ## What the audit found
 
-**Gaps in today's routes.** `parallel_tool_calls: false` and `reasoning_effort`
-change what a correct reply is and are ignored without a word; honour both.
+**Gaps in today's routes.** `reasoning_effort` changes what a correct reply is
+and is ignored without a word; honour it.
 
 **Facts the design rests on** (Claude Code's gateway docs, and `openai/codex` at
 `f8cc658`, read 2026-12-26):

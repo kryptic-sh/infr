@@ -43,6 +43,9 @@ pub struct ChatRequest {
     /// {"name":..}}`. Parsed into [`ToolChoice`] by `parse_tool_choice`.
     #[serde(default)]
     pub tool_choice: Option<serde_json::Value>,
+    /// OpenAI `parallel_tool_calls`: `false` allows one tool call a reply. A raw value, as `n`.
+    #[serde(default)]
+    pub parallel_tool_calls: Option<serde_json::Value>,
     /// `-1` means "not set": the server's default reply budget (`sampling.max_new`), NOT
     /// llama.cpp's `n_predict: -1` "until the context is full" — an unbounded reply is what the
     /// default budget exists to prevent.

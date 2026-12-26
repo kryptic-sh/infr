@@ -32,6 +32,10 @@ pub struct GenParams {
     /// `None` for free text. Not sampling, but the same "what this request asked for" the rest of
     /// this struct carries to the generator.
     pub response_format: Option<ResponseFormat>,
+    /// The reply may make one tool call at most (`parallel_tool_calls: false`): the generator
+    /// sends the first complete call and drops any after it. Calls replayed in the history are
+    /// not limited by it.
+    pub single_tool_call: bool,
     /// Which client's prefix cache this request may use: the index of the API key it presented,
     /// when the prefix cache is kept apart per key; otherwise `None`, the one cache every request
     /// shares. An index, never the key, so nothing that logs or reports it can leak the token.
@@ -142,6 +146,7 @@ impl GenParams {
             top_logprobs,
             stop,
             response_format: ResponseFormat::from_request(req.response_format.as_ref())?,
+            single_tool_call: parse_single_tool_call(req.parallel_tool_calls.as_ref())?,
             // Not the request's to say: the handler sets it from the key the request presented.
             tenant: None,
             stream: req.stream,
@@ -164,6 +169,18 @@ impl GenParams {
             }),
             None => Ok(()),
         }
+    }
+}
+
+/// Whether `parallel_tool_calls` limits the reply to one call: only `false` does.
+fn parse_single_tool_call(v: Option<&serde_json::Value>) -> Result<bool, ParamError> {
+    match v {
+        None | Some(serde_json::Value::Null | serde_json::Value::Bool(true)) => Ok(false),
+        Some(serde_json::Value::Bool(false)) => Ok(true),
+        Some(_) => Err(ParamError {
+            param: "parallel_tool_calls",
+            message: "parallel_tool_calls must be true or false".into(),
+        }),
     }
 }
 

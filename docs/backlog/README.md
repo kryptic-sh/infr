@@ -347,6 +347,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Cancelling a DiffusionGemma request has never been tried on a live server](diffusion-cancel-live-server.md)
 - [CLI, hub, chat templates and platform crate, 2026-11-12: fixed and left](hub-and-chat-leftovers.md)
 - [Untested parts of the logprobs and completions routes](logprobs-routes-untested.md)
+- [Stop the decode at the first call when a reply may make one](one-call-early-stop.md)
 - [Findings the second pass over the 2026-11 pull requests left open](pr-audit-findings.md)
 - [`infr serve`: what a request leaves out of its log and gauges](serve-admission-leftovers.md)
 - [Streaming callbacks run while the slot holds the GPU](serve-callbacks-hold-gpu-turn.md)

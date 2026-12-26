@@ -38,18 +38,18 @@
 // `(qa, dact, sact)` in one dispatch. Host gates `dim % 32 == 0`; each wave32 subgroup owns one
 // contiguous 32-element block (`blk = i >> 5u` in the loop builds, `blk = shard * 32u +
 // gl_SubgroupID` under WIDE) and runs the exact `quant_q8` rounding (`exact_div`, `roundEven`,
-// `subgroupMax`, `subgroupAdd`), giving bit-identical `y`, `qa`, `dact` and `sact`. The
-// `-DWIDE -DQ8` decode build splits pass 2 across workgroups, one per 1024-element shard, so
-// every subgroup runs `exact_div` once regardless of `dim` while every shard recomputes the
-// identical full-row pass 1. Both passes read `x` scalar, which gives one declared type per
-// buffer but does not order the passes: pass 1 in thread t reads elements j..j+3 while pass 2
-// writes them from other threads, and a plain `barrier()` orders shared memory only, so the
-// wide Q8 build issues `memoryBarrierBuffer()` before the pass-1 barrier. In place (`y == x`)
-// is allowed up to `dim = 1024`, where `split == 1`; past there the host takes the non-wide
-// build, or leaves the norm unfused through the adapter, because the shards' pass 2 writes
-// cannot be ordered against another shard's pass 1 reads by a workgroup barrier. Mutually
-// exclusive with ADD/F16IO/NO_WEIGHT (and WIDE with GATE). Requires requiredSubgroupSize=32
-// (wave32 → 8 subgroups, or 32 under WIDE).
+// `subgroupMax`, `subgroupAdd`), giving `y`, `qa`, `dact` and `sact` bit-identical to the
+// build of the same width followed by `quant_q8`. The `-DWIDE -DQ8` decode build splits pass 2
+// across workgroups, one per 1024-element shard, so every subgroup runs `exact_div` once
+// regardless of `dim` while every shard recomputes the identical full-row pass 1. Both passes
+// read `x` scalar, which gives one declared type per buffer but does not order the passes: pass 1
+// in thread t reads elements j..j+3 while pass 2 writes them from other threads, and a plain
+// `barrier()` orders shared memory only, so the wide Q8 build issues `memoryBarrierBuffer()`
+// before the pass-1 barrier. In place (`y == x`) is allowed up to `dim = 1024`, where `split ==
+// 1`; past there the host takes the non-wide build, or leaves the norm unfused through the
+// adapter, because the shards' pass 2 writes cannot be ordered against another shard's pass 1
+// reads by a workgroup barrier. Mutually exclusive with ADD/F16IO/NO_WEIGHT (and WIDE with GATE).
+// Requires requiredSubgroupSize=32 (wave32 → 8 subgroups, or 32 under WIDE).
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #ifdef F16IO
@@ -216,7 +216,8 @@ void main() {
         ss += dot(v, v);
     }
 #else
-    // Pass 1: sum of squares, vec4-wide. dot(v,v) is one 4-way FMA chain.
+    // Pass 1: sum of squares, one `dot(v, v)` per `vec4`. The `precise` mean below makes `glslc`
+    // mark the `dot` and the adds `NoContraction`.
     for (uint i = t; i < n4; i += NTHREAD) {
         vec4 v = x4[base4 + i];
         ss += dot(v, v);
@@ -245,7 +246,12 @@ void main() {
     float tot = 0.0;
     uint nsg = gl_NumSubgroups;
     for (uint s = 0u; s < nsg; s++) { tot += part[s]; }
-    float scale = inversesqrt(tot / float(pc.dim) + pc.eps);
+    // `precise`: without it, `rmsnorm_wide` and `rmsnorm_wide_q8` rounded this line
+    // differently on the MX550 at some dims; with it they are equal. It is not isolated in a
+    // function (`docs/internals/math.md`) on purpose: builds that must agree on the mean must agree
+    // on the sum that feeds it too, so its reach into the squares and the row sum is wanted.
+    precise float ms = tot / float(pc.dim) + pc.eps;
+    float scale = inversesqrt(ms);
 
 #ifdef ACT_QUANT
     // Pass 2: normalize into dst (in place when x aliases dst), accumulating max(|y|) in

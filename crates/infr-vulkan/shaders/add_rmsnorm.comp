@@ -11,17 +11,18 @@
 // `-DQ8` build (`add_rmsnorm_q8`, and `-DWIDE -DQ8` for `add_rmsnorm_wide_q8`): fuses
 // `quant_q8` into pass 2 — each wave32 subgroup owns one contiguous 32-element block and runs
 // the exact `quant_q8` rounding (`exact_div`, `roundEven`, `subgroupMax`, `subgroupAdd`),
-// giving bit-identical `y`, `qa`, `dact` and `sact`. The `-DWIDE -DQ8` decode build splits pass
-// 2 across workgroups, one per 1024-element shard, so every subgroup runs `exact_div` once
-// regardless of `dim` while every shard recomputes the identical full-row pass 1. Every `-DQ8`
-// build reads `a` and `b` scalar per element in both passes, which gives one declared type per
-// buffer but does not order the passes: pass 1 in thread t reads elements j..j+3 while pass 2
-// writes `res` and `y` from other threads, and a plain `barrier()` orders shared memory only,
-// so the wide Q8 build issues `memoryBarrierBuffer()` before the pass-1 barrier. In place
-// (`res` aliasing `a` or `b`) is allowed up to `dim = 1024`, where `split == 1`; past there
-// the host takes the non-wide build, or leaves Q8 unfused through the adapter, because the
-// shards' pass 2 writes cannot be ordered against another shard's pass 1 reads by a workgroup
-// barrier. Host gates `dim % 32 == 0`; requires requiredSubgroupSize=32.
+// giving `y`, `qa`, `dact` and `sact` bit-identical to `add` + the `rmsnorm` build of the same
+// width + `quant_q8`. The `-DWIDE -DQ8` decode build splits pass 2 across workgroups, one per
+// 1024-element shard, so every subgroup runs `exact_div` once regardless of `dim` while every
+// shard recomputes the identical full-row pass 1. Every `-DQ8` build reads `a` and `b` scalar per
+// element in both passes, which gives one declared type per buffer but does not order the passes:
+// pass 1 in thread t reads elements j..j+3 while pass 2 writes `res` and `y` from other threads,
+// and a plain `barrier()` orders shared memory only, so the wide Q8 build issues
+// `memoryBarrierBuffer()` before the pass-1 barrier. In place (`res` aliasing `a` or `b`) is
+// allowed up to `dim = 1024`, where `split == 1`; past there the host takes the non-wide build,
+// or leaves Q8 unfused through the adapter, because the shards' pass 2 writes cannot be ordered
+// against another shard's pass 1 reads by a workgroup barrier. Host gates `dim % 32 == 0`;
+// requires requiredSubgroupSize=32.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #ifdef Q8
@@ -150,7 +151,9 @@ void main() {
     float tot = 0.0;
     uint nsg = gl_NumSubgroups;
     for (uint s = 0u; s < nsg; s++) { tot += part[s]; }
-    float scale = inversesqrt(tot / float(pc.dim) + pc.eps);
+    // A `precise` mean, as in `rmsnorm.comp`: builds that compute it must agree.
+    precise float ms = tot / float(pc.dim) + pc.eps;
+    float scale = inversesqrt(ms);
 
 #ifdef Q8
     // Pass 2: write the residual `a + b`, normalize and quantize to Q8 in one pass.

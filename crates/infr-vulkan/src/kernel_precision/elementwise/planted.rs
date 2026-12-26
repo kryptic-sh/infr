@@ -439,12 +439,11 @@ fn a_planted_narrow_softmax_exceeds_the_bound() {
 }
 
 /// `rmsnorm.comp`'s scale line, and the planted copy's.
-pub(super) const RSQRT_LINE: &str = "float scale = inversesqrt(tot / float(pc.dim) + pc.eps);";
-const ONE_OVER_SQRT_LINE: &str = "float scale = 1.0 / sqrt(tot / float(pc.dim) + pc.eps);";
+pub(super) const RSQRT_LINE: &str = "float scale = inversesqrt(ms);";
+const ONE_OVER_SQRT_LINE: &str = "float scale = 1.0 / sqrt(ms);";
 /// The same copy with the scale `precise`, so the compiler may not fold the reciprocal of the
 /// root back into one `inversesqrt`.
-const PRECISE_ONE_OVER_SQRT_LINE: &str =
-    "precise float scale = 1.0 / sqrt(tot / float(pc.dim) + pc.eps);";
+const PRECISE_ONE_OVER_SQRT_LINE: &str = "precise float scale = 1.0 / sqrt(ms);";
 
 /// Rows whose every step before the scale is exact, so a row's output 1 is the kernel's
 /// `inversesqrt` of a known argument: small integers (each square, and the row's sum of squares,

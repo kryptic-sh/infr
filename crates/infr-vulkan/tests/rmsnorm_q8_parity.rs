@@ -10,10 +10,12 @@ use infr_vulkan::VulkanBackend;
 
 /// Deterministic input rows and weight covering zeros (including an all-zero 32-element block),
 /// negatives, half-way rounding ties, small values and outliers across `rows` distinct rows.
-fn make_inputs(rows: usize, dim: usize) -> (Vec<f32>, Vec<f32>) {
+/// `seed` varies the pseudo-random values.
+fn make_inputs(rows: usize, dim: usize, seed: u64) -> (Vec<f32>, Vec<f32>) {
     let mut x = Vec::with_capacity(rows * dim);
     let mut w = Vec::with_capacity(dim);
-    let mut state: u64 = 0x9e37_79b9_7f4a_7c15 ^ ((rows as u64) << 32) ^ (dim as u64);
+    let mut state: u64 =
+        0x9e37_79b9_7f4a_7c15 ^ ((rows as u64) << 32) ^ (dim as u64) ^ (seed << 16);
     let mut next_u32 = || -> u32 {
         state = state
             .wrapping_mul(6364136223846793005)
@@ -63,11 +65,18 @@ fn make_inputs(rows: usize, dim: usize) -> (Vec<f32>, Vec<f32>) {
     (x, w)
 }
 
-fn check_dim(be: &VulkanBackend, rows: usize, dim: usize, in_place: bool, wide_build: bool) {
+fn check_dim(
+    be: &VulkanBackend,
+    rows: usize,
+    dim: usize,
+    in_place: bool,
+    wide_build: bool,
+    seed: u64,
+) {
     let total = rows * dim;
     let nblk = total / 32;
     let eps = 1e-6f32;
-    let (x, w) = make_inputs(rows, dim);
+    let (x, w) = make_inputs(rows, dim, seed);
 
     let xbuf = be.alloc(total * 4, BufferUsage::Activations).unwrap();
     let wbuf = be.alloc(dim * 4, BufferUsage::Activations).unwrap();
@@ -151,7 +160,7 @@ fn check_dim(be: &VulkanBackend, rows: usize, dim: usize, in_place: bool, wide_b
     be.download(s_got.as_ref(), &mut s_got_b).unwrap();
 
     let mode = if in_place { "in-place" } else { "out-of-place" };
-    let tag = format!("rmsnorm_q8 ({mode}) rows={rows} dim={dim}");
+    let tag = format!("rmsnorm_q8 ({mode}) rows={rows} dim={dim} seed={seed}");
     assert_eq!(y_got_b, y_ref_b[..total * 4], "{tag}: y bits differ");
     assert_eq!(qa_got_b, qa_ref_b[..total], "{tag}: qa bits differ");
     assert_eq!(d_got_b, d_ref_b[..nblk * 2], "{tag}: dact bits differ");
@@ -170,8 +179,8 @@ fn rmsnorm_q8_matches_separate_rmsnorm_and_quant_q8_bit_for_bit() {
     };
     for rows in [1usize, 2, 4, 8, 16, 64] {
         for dim in [1024usize, 1536, 2048, 4096, 8192] {
-            check_dim(&be_narrow, rows, dim, false, false);
-            check_dim(&be_narrow, rows, dim, true, false);
+            check_dim(&be_narrow, rows, dim, false, false, 0);
+            check_dim(&be_narrow, rows, dim, true, false, 0);
         }
     }
 
@@ -184,12 +193,15 @@ fn rmsnorm_q8_matches_separate_rmsnorm_and_quant_q8_bit_for_bit() {
         .pin("rmsnorm.wide_min_dim", "1024");
     let be_wide = VulkanBackend::new_with(Arc::new(cfg_wide)).unwrap();
     for dim in [1024usize, 1152, 1280, 1536, 2048, 3584, 4096, 5120, 8192] {
-        check_dim(&be_wide, 1, dim, false, true);
-        check_dim(&be_wide, 1, dim, true, true);
+        // Several seeds: whether the two wide builds round the scale alike depends on the sum.
+        for seed in 0..8u64 {
+            check_dim(&be_wide, 1, dim, false, true, seed);
+            check_dim(&be_wide, 1, dim, true, true, seed);
+        }
     }
     eprintln!(
         "rmsnorm_q8 (rows 1, 2, 4, 8, 16, 64, out-of-place and in-place) / rmsnorm_wide_q8 \
-         (rows 1, out-of-place and in-place) bit-identical to rmsnorm + quant_q8 across \
+         (rows 1, 8 seeds, out-of-place and in-place) bit-identical to rmsnorm + quant_q8 across \
          1024, 1152, 1280, 1536, 2048, 3584, 4096, 5120, 8192"
     );
 }
@@ -205,9 +217,9 @@ fn check_gate_shape(
     let total = rows * flat_dim;
     let nblk = total / 32;
     let eps = 1e-6f32;
-    let (x, _) = make_inputs(rows, flat_dim);
-    let (z, _) = make_inputs(rows, flat_dim);
-    let (_, w) = make_inputs(1, head_dim);
+    let (x, _) = make_inputs(rows, flat_dim, 0);
+    let (z, _) = make_inputs(rows, flat_dim, 0);
+    let (_, w) = make_inputs(1, head_dim, 0);
 
     let xbuf = be.alloc(total * 4, BufferUsage::Activations).unwrap();
     let wbuf = be.alloc(head_dim * 4, BufferUsage::Activations).unwrap();
@@ -335,7 +347,7 @@ fn check_hadamard_shape(
 ) {
     let total = rows * n;
     let nblk = total / 32;
-    let (x, w) = make_inputs(rows, n);
+    let (x, w) = make_inputs(rows, n, 0);
     let signs: Vec<f32> = w
         .iter()
         .map(|&v| if v >= 0.0 { 1.0 } else { -1.0 })
@@ -496,7 +508,7 @@ fn rmsnorm_q8_in_place_matches_out_of_place_bit_for_bit() {
         let total = rows * dim;
         let nblk = total / 32;
         let eps = 1e-6f32;
-        let (x, w) = make_inputs(rows, dim);
+        let (x, w) = make_inputs(rows, dim, 0);
         let wbuf = be.alloc(dim * 4, BufferUsage::Activations).unwrap();
         be.upload(wbuf.as_ref(), bytemuck::cast_slice(&w)).unwrap();
 

@@ -645,8 +645,9 @@ pub(super) fn composites_sampled<'a>(n: usize) -> Vec<Sampled<'a>> {
             fixed: Some(4096),
         },
     ];
-    // The norms' scale, with the width and the epsilon pushed, as `rmsnorm.comp` has them, over
-    // one set of sums.
+    // The norms' scale, with the width and the epsilon pushed: `rmsnorm.comp`'s expression without
+    // the `precise` it puts on the mean, which a composite's expression cannot carry. Over one set
+    // of sums.
     let sums = lazy(move || samples(2, n, |r| [positive(r), 0.0, 0.0]));
     let widths = DIMS
         .iter()

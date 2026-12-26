@@ -53,7 +53,9 @@ void main() {
     float tot = 0.0;
     uint nsg = gl_NumSubgroups;
     for (uint s = 0u; s < nsg; s++) { tot += part[s]; }
-    float scale = inversesqrt(tot / float(pc.kv_lora) + pc.eps);
+    // A `precise` mean, as in `rmsnorm.comp`: builds that compute it must agree.
+    precise float ms = tot / float(pc.kv_lora) + pc.eps;
+    float scale = inversesqrt(ms);
 
     uint out_row = (pc.cache_pos + r) * pc.key_len;
     for (uint i = t; i < pc.kv_lora; i += NTHREAD) {

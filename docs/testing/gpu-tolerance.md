@@ -8481,7 +8481,13 @@ holds what plan 23 S5g leaves.
   (`bfab1ad7`), and the measurement names the forms a device matches; on exact
   squares fusing is invisible, so it tells the `dot` orders apart, not
   contraction. The `dot` chains started from `ss` move nothing on the 4096-wide
-  case, where each of the 1024 threads takes one `vec4` and `ss` is zero.
+  case, where each of the 1024 threads takes one `vec4` and `ss` is zero. The
+  norms' mean is now `precise`, which `glslc` carries back to the squares and
+  the row sum as `NoContraction`: a conforming driver can no longer fuse a
+  square into `ss`, or start a `dot` chain from it. Those forms are still
+  checked. Fusing inside `dot` and in an output's multiply-add stays open. The
+  Intel Xe1 now adds `rmsnorm_wide`'s `dot` in order, as the MX550 does; RADV is
+  not measured with the `precise` mean.
 - The floors assume 32-lane subgroups, which every reducing kernel here pins
   (`kernel_sg(.., 32)`).
 

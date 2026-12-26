@@ -17,6 +17,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   32-element run from zero and adds the run sums in order, where one running sum
   went over `k` in each split-K slice. This reaches the existing Q4_0, Q4_K and
   Q6_K tiles too, so their last bits change with the parameter on.
+- **The last bits of `rmsnorm`, `layernorm` and `qk_norm_rope_interleaved`
+  output can differ.** Their mean square (`layernorm`'s variance) plus `eps` is
+  now `precise`, so that builds of a norm that must agree round it alike, and
+  `glslc` carries that back to the squares and the row sum, which a driver may
+  no longer contract.
 - Fused-QKV prefill consumers (`QkNormRope`, `Rope`, `WriteKv`) read their
   strided slices directly, and Qwen2/2.5 Q/K/V biases fold into the
   Rope/WriteKv prologues on CPU and Vulkan.
@@ -394,7 +399,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `!gemm.mmq_lo` `NcGemm::Mmq`, allocating 64-row-padded `mmq_*` scratch where
   required and skipping fusion under two-code `gemm.mmq_lo`). `rmsnorm_wide_q8`
   and `attn_combine_q8` stay decode-only (`m == 1`). Bit-identical to separate
-  producer + `quant_q8`.
+  producer + `quant_q8`, except where `rmsnorm_wide_q8` replaces the narrow
+  `rmsnorm` build (next entry).
 - **Vulkan decode RMSNorm + Q8 quantize fusion** (`rmsnorm_q8`,
   `rmsnorm_wide_q8`, `add_rmsnorm_q8`, `add_rmsnorm_wide_q8`): decode
   `Op::RmsNorm` / fused `Op::Add + Op::RmsNorm` (`m == 1`, `dim % 32 == 0`,
@@ -405,7 +411,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   shard for non-aliased inputs past `dim = 1024`; through the adapter, aliased
   decode norms past `dim = 1024` stay unfused rather than taking the non-wide
   build, while direct `Recorder` callers fall back to the non-wide single-WG
-  build. Bit-identical to separate `rmsnorm` / `add` + `rmsnorm` + `quant_q8`.
+  build. The int8 blocks and scales are bit-identical to `quant_q8` of the
+  fused `y`. That `y` is bit-identical to separate `rmsnorm` / `add` +
+  `rmsnorm` where both routes take builds of the same width; a wide Q8 build
+  below `rmsnorm.wide_min_dim`, where the separate route takes the narrow one,
+  sums in another order and can differ in the last bits. `rmsnorm_wide_q8` and
+  `rmsnorm_wide` agree because both take a `precise` mean: without it the two
+  rounded it differently on the MX550 at some widths.
 - **Vulkan F16 decode and small multi-row GEMV (`m=1..=16`)** now route to the
   coalesced `native_gemv_bf16.comp` F16 builds (`native_f16*` and
   `native_mrow_f16*` for `m<=8`, widths from `gemv.f16_rows`, default `1`;

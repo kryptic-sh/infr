@@ -36,7 +36,7 @@
 //! |b|·e_a + e_a·e_b` for a product, the reciprocal's interval for a quotient and
 //! `inversesqrt`, `e^x·(e^δ − 1)` for `exp`), so a bound is an upper bound however the errors of
 //! shared intermediates correlate. A compiler may contract a multiply and an add into an fma
-//! (none of these shaders is `precise`), which drops a rounding and stays inside the bound; it
+//! where `precise` does not reach them, which drops a rounding and stays inside the bound; it
 //! may also reassociate a product, which changes no error term above. Denormal results are kept
 //! out of every case's inputs: Vulkan lets a device flush them, which no ulp allowance covers.
 //!
@@ -46,10 +46,13 @@
 //! in order, its subgroup's lanes by [`infr_core::emulate::order::adjacent_tree`], the subgroups'
 //! partials in order;
 //! `measure_elementwise_orders` measures that order on the device). That floor is one driver's
-//! arithmetic: a driver may contract `ss + v·v` or an output's final multiply-add into an fma, and
-//! adds `rmsnorm_wide`'s `dot(v, v)` in an order GLSL leaves to it (RADV's is not the in-order
-//! one). So each RMS-judged norm also checks that the other forms the harness enumerates
-//! ([`norm_forms`](norms::norm_forms): those contractions and `dot` orders, not every
+//! arithmetic: a driver may contract an output's final multiply-add into an fma, and adds
+//! `rmsnorm_wide`'s `dot(v, v)` in an order GLSL leaves to it (the Intel Xe1 and the MX550 add it
+//! in order; RADV added it reversed when measured before the mean was `precise`).
+//! A driver may no longer contract `ss + v·v`: each norm's mean is `precise`, which `glslc` carries
+//! back to the squares and the row sum. So each RMS-judged norm also checks that the other forms
+//! the harness enumerates ([`norm_forms`](norms::norm_forms): contractions and `dot` orders, the
+//! squares' contractions into `ss` among them although `precise` now rules them out, and not every
 //! reassociation GLSL allows nor the lanes' tree, docs/backlog/per-kernel-elementwise-cases.md)
 //! keep their host RMS within `RMS_MULTIPLE` times the adopted floor's
 //! ([`super::moe::conforming_floors`]), as the MoE cases do. `mag` is the output's own magnitude

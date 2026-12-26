@@ -24,6 +24,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Two `native_mmv_mw` tests still divide by the result](mmv-floor-metrics.md)
 - [Which status answers a deadline that fires during prefill?](prefill-deadline-status.md)
 - [Qwen3-1.7B's Int8 bound is set by one run](qwen3-1-7b-int8-bound.md)
+- [Qwen3-0.6B Q2_K's exact-match test sits on near ties](qwen3-q2k-near-tie-prompt.md)
 - [Should the released 0.4.0 changelog MTP claims be edited?](released-changelog-mtp-claims.md)
 - [A second `<think>` is content in plain text and reasoning after a tool call](second-think-block.md)
 - [What the per-key prefix cache leaves open](serve-prefix-cache-partition.md)

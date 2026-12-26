@@ -26,9 +26,10 @@ use answer::{
 };
 #[path = "saved/cleanup.rs"]
 mod cleanup;
+pub use super::forced::step::{NAME_MAX_BYTES, check_name};
 use cleanup::{
     EXT, FAILED, MANIFEST, REMOVAL_PAUSE, REMOVAL_TRIES, being_removed, bytes_under,
-    refuse_unless_dir, remove_case,
+    refuse_unless_dir, remove_case, stored_dirs,
 };
 pub use cleanup::{FAILED_KEEP, sweep};
 #[path = "saved/identity.rs"]
@@ -43,43 +44,12 @@ const FAILED_MAGIC: [u8; 8] = *b"INFRTRF1";
 /// Writers running together each measure before they write, and so can pass it by about one
 /// record each.
 pub const MAX_BYTES: u64 = 24 << 30;
-pub const NAME_MAX_BYTES: usize = 64;
 /// The directory of the cases' lock files, beside the runs: no run's name starts with `.`.
 const LOCKS: &str = ".locks";
 /// How long a record or a skip waits for the case's lock before it is refused: long enough for
 /// a sweep looking at the case. A holder that finishes within it is replaced, as by a run
 /// started just after it.
 const SWEEP_WAIT: Duration = Duration::from_secs(1);
-
-/// A run's or a case's name is a directory's, so it is held to what cannot name another, on any
-/// system.
-pub fn check_name(name: &str) -> Result<()> {
-    ensure!(
-        !name.is_empty() && name.len() <= NAME_MAX_BYTES,
-        "a saved run's name holds 1 to {NAME_MAX_BYTES} bytes, not {}",
-        name.len()
-    );
-    ensure!(
-        !name.starts_with('.')
-            && !name.ends_with('.')
-            && name
-                .bytes()
-                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-')),
-        "a saved run's name is made of a-z, 0-9, `.`, `_` and `-`, and neither starts nor ends \
-         with `.`: {name:?}"
-    );
-    // Windows reads these as devices, whatever follows a `.`.
-    let stem = name.split('.').next().unwrap_or(name);
-    let port = |prefix: &str| {
-        stem.strip_prefix(prefix)
-            .is_some_and(|n: &str| n.len() == 1 && n.bytes().all(|b| b.is_ascii_digit()))
-    };
-    ensure!(
-        !matches!(stem, "con" | "prn" | "aux" | "nul") && !port("com") && !port("lpt"),
-        "a saved run's name is not a device's: {name:?}"
-    );
-    Ok(())
-}
 
 /// The file whose lock is the case's. It lies outside the directories a removal takes, and is
 /// never deleted: a process could then still hold the deleted file's lock while another makes
@@ -225,6 +195,19 @@ impl Store {
         self.root.join(&self.run).join(&self.case)
     }
 
+    /// The names of the cases the run holds, a failed one marked.
+    pub fn cases(&self) -> Result<Vec<String>> {
+        let mut names: Vec<String> = stored_dirs(&self.root.join(&self.run))?
+            .into_iter()
+            .map(|(name, dir)| match dir.join(FAILED).is_file() {
+                true => format!("{name} (failed)"),
+                false => name,
+            })
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
     fn held(&self, lock: FileLock) -> Held {
         Held {
             dir: self.dir(),
@@ -278,6 +261,7 @@ impl Store {
     /// Start saving what `device` answers, in place of anything saved before.
     pub fn record<'a>(&'a self, device: &'a dyn Device) -> Result<Recorder<'a>> {
         let held = self.lock_for_run()?;
+        self.note_replaced(&held);
         held.begin()?;
         Ok(Recorder {
             store: self,
@@ -291,8 +275,35 @@ impl Store {
     /// Save that the run skipped the case, and why.
     pub fn skip(&self, identity: Identity, card: Card, commit: &str, why: &str) -> Result<()> {
         let held = self.lock_for_run()?;
+        self.note_replaced(&held);
         held.begin()?;
         held.write_manifest(identity, card, commit, Outcome::Skipped(why.to_string()))
+    }
+
+    fn note_replaced(&self, held: &Held) {
+        if let Some(line) = self.replaces(held) {
+            eprintln!("{line}");
+        }
+    }
+
+    /// The line to print before what is saved of the case is replaced, where no `score` has
+    /// judged it: it may be another card's.
+    pub fn replaces(&self, held: &Held) -> Option<String> {
+        if held.dir.join(FAILED).is_file() {
+            return None;
+        }
+        let data = std::fs::read(held.dir.join(MANIFEST)).ok()?;
+        let card = unseal(&data, MANIFEST_MAGIC, b"")
+            .ok()
+            .and_then(|payload| serde_json::from_slice::<Manifest>(payload).ok())
+            .map_or_else(
+                || "a card its damaged manifest does not say".to_string(),
+                |manifest| manifest.card.name,
+            );
+        Some(format!(
+            "note: replacing the saved case {}/{}, which was made on {card} and not scored",
+            self.run, self.case
+        ))
     }
 
     /// The saved case, for a scorer that is `identity` and was asked for the device `asked`.
@@ -388,6 +399,13 @@ impl Recorder<'_> {
             sha256: sha256(&sealed),
         });
         Ok(())
+    }
+
+    /// Save that the run skipped the case after all, in place of what it had saved of it.
+    pub fn skip(self, identity: Identity, card: Card, commit: &str, why: &str) -> Result<()> {
+        self.held.begin()?;
+        self.held
+            .write_manifest(identity, card, commit, Outcome::Skipped(why.to_string()))
     }
 
     /// List what was saved: from here on the case exists.

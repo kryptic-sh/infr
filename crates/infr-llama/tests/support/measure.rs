@@ -3,10 +3,10 @@
 
 use super::{
     Case, DIAGNOSIS_CONFIGS, GPU_CONFIGS, GpuConfig, Reference, deep_host_fits, env_tol_depth_raw,
-    forced_along, line, open_case, open_deep_case, parse_tol_depth, ref_cache, reference_case,
-    required_case, route_line, rows_line, score, test_device,
+    forced_along, integrated_device, line, open_case, open_deep_case, parse_tol_depth, ref_cache,
+    reference_case, required_case, route_line, rows_line, score,
 };
-use infr_llama::seam::{ForcedLogits, ForcedOn, PrefillHead};
+use infr_llama::seam::{ForcedLogits, ForcedOn, GreedyTail, PrefillHead};
 use infr_llama::tolerance::gate;
 use infr_llama::tolerance::oracle::{Pick, Query, RefCache, Seconds};
 
@@ -15,6 +15,33 @@ pub fn selected_prompts(n_prompts: usize, prompts: Option<&[usize]>) -> Vec<usiz
     (0..n_prompts)
         .filter(|pi| prompts.is_none_or(|p| p.contains(pi)))
         .collect()
+}
+
+/// The prompts a measurement of `n_prompts` takes under `INFR_TOL_PROMPTS` (`prompts`); an
+/// error where that is none of them, so that a measurement of nothing is not one that passed.
+pub fn measured_prompts(n_prompts: usize, prompts: Option<&[usize]>) -> Result<Vec<usize>, String> {
+    let selected = selected_prompts(n_prompts, prompts);
+    if selected.is_empty() {
+        return Err(format!(
+            "INFR_TOL_PROMPTS={prompts:?} selects none of the {n_prompts} prompts"
+        ));
+    }
+    Ok(selected)
+}
+
+/// The configurations a measurement runs under `INFR_TOL_ONLY` (`only`): the gate's, or those
+/// named, the diagnosis ones among them; an error where that is none.
+pub fn measured_configs(only: Option<&[String]>) -> Result<Vec<&'static GpuConfig>, String> {
+    let named = |name: &str| only.is_some_and(|o| o.iter().any(|n| n == name));
+    let gated = GPU_CONFIGS
+        .iter()
+        .filter(|c| only.is_none() || named(c.name));
+    let diagnosis = DIAGNOSIS_CONFIGS.iter().filter(|c| named(c.name));
+    let configs: Vec<_> = gated.chain(diagnosis).collect();
+    if configs.is_empty() {
+        return Err(format!("INFR_TOL_ONLY={only:?} names no configuration"));
+    }
+    Ok(configs)
 }
 
 /// The reference [`gate::Case`] for [`measure`]: [`reference_case`] restricted to the prompt
@@ -105,65 +132,116 @@ pub fn format_ref_time_lines(key: &str, spent: Seconds) -> [String; 3] {
 /// that depth instead ([`open_deep_case`]): its tail and decode rows, against the reference alone
 /// (no CPU production run), once the host has the memory for it ([`deep_host_verdict`]).
 pub fn measure(key: &str) {
-    let count = |k: &str, v: Option<String>| v.map(|v| v.parse::<usize>().expect(k));
-    let depth = parse_tol_depth(env_tol_depth_raw().as_deref()).unwrap_or_else(|e| panic!("{e}"));
-    let opened = match depth {
-        Some(d) => open_deep_case(key, d),
-        None => open_case(key),
-    };
-    let Some(case) = required_case(opened, key) else {
+    let Some(measurement) = Measurement::open(key, integrated_device) else {
         return;
     };
-    if depth.is_some() {
-        let dev = test_device().map(|(integrated, _, _)| integrated);
-        if !deep_host_fits(key, &case, dev.unwrap_or(true)) {
-            return;
+    let reference = reference_with_cache(&measurement.ref_case, ref_cache());
+    measurement.score(&reference, &measurement.live(), true);
+}
+
+/// One model's measurement as the environment asks for it ([`measure`]), opened.
+pub struct Measurement {
+    key: String,
+    pub case: Case,
+    pub ref_case: gate::Case,
+    depth: Option<usize>,
+    configs: Vec<&'static GpuConfig>,
+    static_decode: bool,
+    submit: Option<usize>,
+    ubatch: Option<usize>,
+    head: PrefillHead,
+    split: Option<usize>,
+    rows: bool,
+    own_routing: bool,
+    selected: Vec<usize>,
+}
+
+impl Measurement {
+    /// `None` without the model or without the host memory for its deep case (`integrated` says
+    /// whether the device that would run it shares the host's memory). A panic where the
+    /// environment selects no prompt or no configuration.
+    pub fn open(key: &str, integrated: impl FnOnce() -> bool) -> Option<Self> {
+        let count = |k: &str, v: Option<String>| v.map(|v| v.parse::<usize>().expect(k));
+        let depth =
+            parse_tol_depth(env_tol_depth_raw().as_deref()).unwrap_or_else(|e| panic!("{e}"));
+        let opened = match depth {
+            Some(d) => open_deep_case(key, d),
+            None => open_case(key),
+        };
+        let case = required_case(opened, key)?;
+        if depth.is_some() && !deep_host_fits(key, &case, integrated()) {
+            return None;
         }
+        let only: Option<Vec<String>> = std::env::var("INFR_TOL_ONLY")
+            .ok()
+            .map(|v| v.split(',').map(str::to_string).collect());
+        let static_decode =
+            infr_testkit::switch("INFR_TOL_REPLAY", std::env::var_os("INFR_TOL_REPLAY"))
+                == Some(false);
+        // Diagnosis knobs: the submit-splitter cap, the prefill chunk height, which prefill rows
+        // get the harness's head, and which prompts run.
+        let submit = count("INFR_TOL_SUBMIT", std::env::var("INFR_TOL_SUBMIT").ok());
+        let ubatch = count("INFR_TOL_UBATCH", std::env::var("INFR_TOL_UBATCH").ok());
+        let head = match std::env::var("INFR_TOL_HEAD").as_deref() {
+            Ok("last") => PrefillHead::LastOfChunk,
+            Ok("off") => PrefillHead::Off,
+            _ => PrefillHead::All,
+        };
+        let prompts: Option<Vec<usize>> = std::env::var("INFR_TOL_PROMPTS").ok().map(|v| {
+            v.split(',')
+                .map(|i| i.parse().expect("prompt index"))
+                .collect()
+        });
+        let split = count("INFR_TOL_SPLIT", std::env::var("INFR_TOL_SPLIT").ok());
+        let rows =
+            infr_testkit::switch("INFR_TOL_ROWS", std::env::var_os("INFR_TOL_ROWS")) == Some(true);
+        let own_routing = infr_testkit::switch(
+            "INFR_TOL_OWN_ROUTING",
+            std::env::var_os("INFR_TOL_OWN_ROUTING"),
+        ) == Some(true);
+        let selected = measured_prompts(case.prompts.len(), prompts.as_deref())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let configs = measured_configs(only.as_deref()).unwrap_or_else(|e| panic!("{e}"));
+        let ref_case = measure_reference_case(&case, &selected);
+        Some(Self {
+            key: key.to_string(),
+            case,
+            ref_case,
+            depth,
+            configs,
+            static_decode,
+            submit,
+            ubatch,
+            head,
+            split,
+            rows,
+            own_routing,
+            selected,
+        })
     }
-    let only: Option<Vec<String>> = std::env::var("INFR_TOL_ONLY")
-        .ok()
-        .map(|v| v.split(',').map(str::to_string).collect());
-    let static_decode =
-        infr_testkit::switch("INFR_TOL_REPLAY", std::env::var_os("INFR_TOL_REPLAY")) == Some(false);
-    // Diagnosis knobs: the submit-splitter cap, the prefill chunk height, which prefill rows get
-    // the harness's head, and which prompts run.
-    let submit = count("INFR_TOL_SUBMIT", std::env::var("INFR_TOL_SUBMIT").ok());
-    let ubatch = count("INFR_TOL_UBATCH", std::env::var("INFR_TOL_UBATCH").ok());
-    let head = match std::env::var("INFR_TOL_HEAD").as_deref() {
-        Ok("last") => PrefillHead::LastOfChunk,
-        Ok("off") => PrefillHead::Off,
-        _ => PrefillHead::All,
-    };
-    let prompts: Option<Vec<usize>> = std::env::var("INFR_TOL_PROMPTS").ok().map(|v| {
-        v.split(',')
-            .map(|i| i.parse().expect("prompt index"))
-            .collect()
-    });
-    let split = count("INFR_TOL_SPLIT", std::env::var("INFR_TOL_SPLIT").ok());
-    let rows =
-        infr_testkit::switch("INFR_TOL_ROWS", std::env::var_os("INFR_TOL_ROWS")) == Some(true);
-    let own_routing = infr_testkit::switch(
-        "INFR_TOL_OWN_ROUTING",
-        std::env::var_os("INFR_TOL_OWN_ROUTING"),
-    ) == Some(true);
-    let selected = selected_prompts(case.prompts.len(), prompts.as_deref());
-    if selected.is_empty() {
-        return;
+
+    /// The device that makes the measurement's runs now.
+    pub fn live(&self) -> Measuring<'_> {
+        Measuring(self)
     }
-    let ref_case = measure_reference_case(&case, &selected);
-    let reference = reference_with_cache(&ref_case, ref_cache());
-    let model = &case.model;
-    for (si, &pi) in selected.iter().enumerate() {
-        let ids = &case.prompts[pi];
+
+    /// The reference's run the `si`th selected prompt, prompt `pi`, is forced along, and the
+    /// prefill rows that are scored.
+    fn position(
+        &self,
+        reference: &Reference<'_>,
+        si: usize,
+        pi: usize,
+    ) -> (PrefillHead, ForcedLogits) {
         // A deep prompt scores its tail, whatever INFR_TOL_HEAD says: every row of it would be
         // gigabytes of logits.
-        let head = if depth.is_some() {
-            case.head(ids)
+        let head = if self.depth.is_some() {
+            self.case.head(&self.case.prompts[pi])
         } else {
-            head
+            self.head
         };
         let mut r = reference.runs[si].clone();
-        if let Some(p) = split {
+        if let Some(p) = self.split {
             // The same sequence with the prompt ending at `p`: on the CPU reference the rows are
             // the greedy run's (`forced_run_reproduces_the_cpu_reference_on_every_path`); only
             // which of them the batched prefill produced changes.
@@ -182,110 +260,173 @@ pub fn measure(key: &str) {
                 .run(&q)
                 .expect("cpu reference run at the moved prompt end");
         }
-        let t0 = std::time::Instant::now();
-        // At depth the CPU production run costs minutes and sets no row, so it is left out.
-        let prod = depth.is_none().then(|| {
-            forced_along(
-                model,
-                ForcedOn::Cpu,
-                |_| {},
-                PrefillHead::All,
-                &r,
-                r.routing.as_ref().filter(|_| !own_routing),
-            )
-        });
-        let t_prod = t0.elapsed();
-        let tag = |what: &str| format!("model={key} prompt={pi} len={} {what}", ids.len());
-        if let Some(prod) = &prod {
-            println!(
-                "{}",
-                line(&tag("pair=cpuprod-ref"), &score(&r, prod, 0.0, 0.0))
-            );
-            if let Some(l) = route_line(&tag("pair=cpuprod-ref"), &r, prod) {
-                println!("{l}");
+        (head, r)
+    }
+
+    /// Make every CPU reference run the measurement reads that no device run decides.
+    pub fn prepare(&self, reference: &Reference<'_>) {
+        for (si, &pi) in self.selected.iter().enumerate() {
+            let (_, r) = self.position(reference, si, pi);
+            for &config in &self.configs {
+                measure_kv_reference(reference, &r, config.reference_kv);
             }
         }
-        let named = |name: &str| only.as_ref().is_some_and(|o| o.iter().any(|n| n == name));
-        let diagnosis = DIAGNOSIS_CONFIGS.iter().filter(|c| named(c.name));
-        let gated = GPU_CONFIGS
-            .iter()
-            .filter(|c| only.is_none() || named(c.name));
-        let mut prompt_kv_computed = 0.0;
-        let mut prompt_kv_read = 0.0;
-        for &GpuConfig {
-            name,
-            edit,
-            reference_kv: kv,
-        } in gated.chain(diagnosis)
-        {
-            let (kv_ref, kv_computed, kv_read) = measure_kv_reference(&reference, &r, kv);
-            prompt_kv_computed += kv_computed;
-            prompt_kv_read += kv_read;
-            let target_ref = kv_ref.as_ref().unwrap_or(&r);
+    }
+
+    /// Ask `device` every run [`Measurement::score`] asks of it, and score none.
+    pub fn ask(&self, reference: &Reference<'_>, device: &dyn gate::Device) {
+        for (si, &pi) in self.selected.iter().enumerate() {
+            let (head, r) = self.position(reference, si, pi);
+            for &config in &self.configs {
+                device
+                    .forced(&gate::ForcedCall {
+                        config,
+                        head,
+                        along: &r,
+                    })
+                    .unwrap_or_else(|e| panic!("{} prompt {pi} {}: {e:#}", self.key, config.name));
+            }
+        }
+    }
+
+    /// Score `device`'s runs and print the measurement; `live` where they are made as they are
+    /// asked for, so that the time each takes is its run's and is printed.
+    pub fn score(&self, reference: &Reference<'_>, device: &dyn gate::Device, live: bool) {
+        let (key, model) = (&self.key, &self.case.model);
+        for (si, &pi) in self.selected.iter().enumerate() {
+            let ids = &self.case.prompts[pi];
+            let (head, r) = self.position(reference, si, pi);
             let t0 = std::time::Instant::now();
-            let g = forced_along(
-                model,
-                ForcedOn::Vulkan,
-                |c| {
-                    edit(c);
-                    c.kernels.vulkan.replay &= !static_decode;
-                    if submit.is_some() {
-                        c.device.submit_dispatches = submit;
-                    }
-                    if ubatch.is_some() {
-                        c.device.ubatch = ubatch;
-                    }
-                },
-                head,
-                &r,
-                r.routing.as_ref().filter(|_| !own_routing),
-            );
-            let t_gpu = t0.elapsed();
-            println!(
-                "{}",
-                line(
-                    &tag(&format!("pair={name}-ref")),
-                    &score(target_ref, &g, 0.0, 0.0)
+            // At depth the CPU production run costs minutes and sets no row, so it is left out.
+            let prod = self.depth.is_none().then(|| {
+                forced_along(
+                    model,
+                    ForcedOn::Cpu,
+                    |_| {},
+                    PrefillHead::All,
+                    &r,
+                    r.routing.as_ref().filter(|_| !self.own_routing),
                 )
-            );
+            });
+            let t_prod = t0.elapsed();
+            let tag = |what: &str| format!("model={key} prompt={pi} len={} {what}", ids.len());
             if let Some(prod) = &prod {
                 println!(
                     "{}",
-                    line(
-                        &tag(&format!("pair={name}-cpuprod")),
-                        &score(prod, &g, 0.0, 0.0)
-                    )
+                    line(&tag("pair=cpuprod-ref"), &score(&r, prod, 0.0, 0.0))
                 );
+                if let Some(l) = route_line(&tag("pair=cpuprod-ref"), &r, prod) {
+                    println!("{l}");
+                }
             }
-            if let Some(l) = route_line(&tag(&format!("pair={name}-ref")), &r, &g) {
-                println!("{l}");
-            }
-            if rows {
+            let mut prompt_kv_computed = 0.0;
+            let mut prompt_kv_read = 0.0;
+            for &config in &self.configs {
+                let &GpuConfig {
+                    name,
+                    reference_kv: kv,
+                    ..
+                } = config;
+                let (kv_ref, kv_computed, kv_read) = measure_kv_reference(reference, &r, kv);
+                prompt_kv_computed += kv_computed;
+                prompt_kv_read += kv_read;
+                let target_ref = kv_ref.as_ref().unwrap_or(&r);
+                let t0 = std::time::Instant::now();
+                let g = device
+                    .forced(&gate::ForcedCall {
+                        config,
+                        head,
+                        along: &r,
+                    })
+                    .unwrap_or_else(|e| panic!("{key} prompt {pi} {name}: {e:#}"));
+                let t_gpu = t0.elapsed();
                 println!(
                     "{}",
-                    rows_line(&tag(&format!("pair={name}-ref")), target_ref, &g)
+                    line(
+                        &tag(&format!("pair={name}-ref")),
+                        &score(target_ref, &g, 0.0, 0.0)
+                    )
                 );
-                println!("KERNELS {} {:?}", tag(&format!("pair={name}")), g.kernels);
+                if let Some(prod) = &prod {
+                    println!(
+                        "{}",
+                        line(
+                            &tag(&format!("pair={name}-cpuprod")),
+                            &score(prod, &g, 0.0, 0.0)
+                        )
+                    );
+                }
+                if let Some(l) = route_line(&tag(&format!("pair={name}-ref")), &r, &g) {
+                    println!("{l}");
+                }
+                if self.rows {
+                    println!(
+                        "{}",
+                        rows_line(&tag(&format!("pair={name}-ref")), target_ref, &g)
+                    );
+                    println!("KERNELS {} {:?}", tag(&format!("pair={name}")), g.kernels);
+                }
+                if live {
+                    if kv.is_some() {
+                        eprintln!(
+                            "time {key} prompt {pi} {name}: {:.1}s (kv reference: computed {:.1}s, read {:.1}s)",
+                            t_gpu.as_secs_f64(),
+                            kv_computed,
+                            kv_read,
+                        );
+                    } else {
+                        eprintln!("time {key} prompt {pi} {name}: {:.1}s", t_gpu.as_secs_f64());
+                    }
+                }
             }
-            if kv.is_some() {
-                eprintln!(
-                    "time {key} prompt {pi} {name}: {:.1}s (kv reference: computed {:.1}s, read {:.1}s)",
-                    t_gpu.as_secs_f64(),
-                    kv_computed,
-                    kv_read,
-                );
-            } else {
-                eprintln!("time {key} prompt {pi} {name}: {:.1}s", t_gpu.as_secs_f64());
-            }
+            eprintln!(
+                "time {key} prompt {pi}: kv reference computed {:.1}s, read {:.1}s, cpu production {:.1}s",
+                prompt_kv_computed,
+                prompt_kv_read,
+                t_prod.as_secs_f64()
+            );
         }
-        eprintln!(
-            "time {key} prompt {pi}: kv reference computed {:.1}s, read {:.1}s, cpu production {:.1}s",
-            prompt_kv_computed,
-            prompt_kv_read,
-            t_prod.as_secs_f64()
-        );
+        for line in format_ref_time_lines(key, reference.oracle().seconds()) {
+            eprintln!("{line}");
+        }
     }
-    for line in format_ref_time_lines(key, reference.oracle().seconds()) {
-        eprintln!("{line}");
+}
+
+/// [`Measurement::live`]'s device: the forced runs of a measurement, with its diagnosis knobs.
+/// A measurement asks nothing else of a device.
+pub struct Measuring<'a>(&'a Measurement);
+
+impl gate::Device for Measuring<'_> {
+    fn granted_ctx(&self, _: &gate::CtxCall) -> anyhow::Result<usize> {
+        anyhow::bail!("a measurement asks only forced runs")
+    }
+
+    fn forced(&self, call: &gate::ForcedCall) -> anyhow::Result<ForcedLogits> {
+        let m = self.0;
+        Ok(forced_along(
+            &m.case.model,
+            ForcedOn::Vulkan,
+            |c| {
+                (call.config.edit)(c);
+                c.kernels.vulkan.replay &= !m.static_decode;
+                if m.submit.is_some() {
+                    c.device.submit_dispatches = m.submit;
+                }
+                if m.ubatch.is_some() {
+                    c.device.ubatch = m.ubatch;
+                }
+            },
+            call.head,
+            call.along,
+            call.along.routing.as_ref().filter(|_| !m.own_routing),
+        ))
+    }
+
+    fn driver(&self, _: &gate::DriverCall) -> anyhow::Result<ForcedLogits> {
+        anyhow::bail!("a measurement asks only forced runs")
+    }
+
+    fn tail(&self, _: &gate::TailCall) -> anyhow::Result<GreedyTail> {
+        anyhow::bail!("a measurement asks only forced runs")
     }
 }

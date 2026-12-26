@@ -488,6 +488,9 @@ fn demonstrate_shadow(t: &Target, run: (&str, PathClass), fine: f32) {
 #[test]
 #[ignore = "needs Qwen3-0.6B Q4_K_M and a Vulkan GPU"]
 fn gpu_planted_shadow_int8_qwen3() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     demonstrate_shadow(&QWEN3, ("gpu", Int8), 1.10);
 }
 
@@ -495,6 +498,9 @@ fn gpu_planted_shadow_int8_qwen3() {
 #[test]
 #[ignore = "needs Llama-3.2-1B-Instruct Q4_K_M and a Vulkan GPU"]
 fn gpu_planted_shadow_int8_llama32() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     demonstrate_shadow(&LLAMA32, ("gpu", Int8), 1.10);
 }
 
@@ -504,6 +510,9 @@ fn gpu_planted_shadow_int8_llama32() {
 #[test]
 #[ignore = "needs ERNIE-4.5-0.3B Q4_K_M and a Vulkan GPU"]
 fn gpu_planted_shadow_int8_ernie_q4() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     demonstrate_shadow(&ERNIE_Q4, ("gpu", Int8), 1.10);
 }
 

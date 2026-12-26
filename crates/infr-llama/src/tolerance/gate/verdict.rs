@@ -3,13 +3,14 @@
 
 use super::evaluate::refuse_left_out;
 use super::{
-    Case, Comparison, Device, Evaluation, Event, GateMode, Live, Log, Reference, evaluate_on,
+    Case, Comparison, Device, Evaluation, Event, ForcedCall, GateMode, Live, Log, Reference,
+    evaluate_on, gpu_config,
 };
 use crate::seam::ForcedOn;
 use crate::tolerance::PathClass;
-use crate::tolerance::greedy::{GreedyOutcome, greedy_on};
+use crate::tolerance::greedy::{GreedyOutcome, ask_greedy, greedy_on};
 use crate::tolerance::oracle::RefCache;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use infr_cpu::emulation::Emulation;
 
 /// What [`check`] found: the teacher-forced evaluation and the greedy check.
@@ -153,12 +154,7 @@ pub fn check_on(
     log: Log,
 ) -> Result<Verdict> {
     let t0 = std::time::Instant::now();
-    let gate_mode =
-        if test.model.engine_config().rope.scaling == infr_core::config::RopeScaling::File {
-            GateMode::TableWithShadow
-        } else {
-            GateMode::Emulated
-        };
+    let gate_mode = gate_mode_of(test);
     // Ahead of the reference, whose runs take far longer than the refusal.
     refuse_left_out(gate_mode, key, reference)?;
     let reference = Reference::with_cache(reference, cache)?;
@@ -217,4 +213,50 @@ pub fn check_on(
         log(Event::Time { key, what, seconds });
     }
     Ok(Verdict { forced, greedy })
+}
+
+/// The gate that holds `test`'s runs: the table's rows, or the emulated reference's bounds under
+/// an opt-in rope, which the rows were not measured with.
+fn gate_mode_of(test: &Case) -> GateMode {
+    if test.model.engine_config().rope.scaling == infr_core::config::RopeScaling::File {
+        GateMode::TableWithShadow
+    } else {
+        GateMode::Emulated
+    }
+}
+
+/// Ask `device` every run [`check_on`] may ask of it for `reference`, `test` and `runs`, and
+/// judge none: what a device has to have saved for a check made of it later. The KV context a
+/// deep case is sized by is not among them; its caller asks it. A case that [`check_on`] refuses
+/// for the prompts it leaves out of its emulation is refused here too, before the device is used.
+pub fn ask_on(
+    device: &dyn Device,
+    key: &str,
+    reference: &Reference,
+    test: &Case,
+    runs: &[(&str, PathClass)],
+) -> Result<()> {
+    refuse_left_out(gate_mode_of(test), key, reference.case)?;
+    for (pi, (ids, along)) in reference
+        .case
+        .prompts
+        .iter()
+        .zip(&reference.runs)
+        .enumerate()
+    {
+        for &(name, _) in runs {
+            device
+                .forced(&ForcedCall {
+                    config: gpu_config(name)?,
+                    head: reference.case.head(ids),
+                    along,
+                })
+                .with_context(|| format!("{name} prompt {pi}"))?;
+        }
+    }
+    // A deep case runs no greedy check.
+    if test.tail.is_none() {
+        ask_greedy(device, test, runs)?;
+    }
+    Ok(())
 }

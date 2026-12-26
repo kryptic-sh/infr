@@ -5851,7 +5851,8 @@ The runs under test that `gate::check` and the greedy check score are asked of a
 `gate::Device`, as is the KV context a deep case is sized by: `gate::Live` gives
 the answers as they are needed, and `gate::check_on` takes another in its place.
 Whoever makes the runs checks for room first, and those checks are not asked of
-`gate::Device`.
+`gate::Device`. `gate::ask_on` asks one everything `check_on` may ask it, and
+judges nothing ("In three steps" below).
 
 The gate's tests are `gpu_seam_tolerance_*` in
 `crates/infr-llama/tests/gpu_tolerance.rs`, ignored by default like every GPU
@@ -6498,6 +6499,92 @@ reads the kernels a run BUILT, which are built lazily when first recorded: a
 superset of what ran, so its negative check is the conservative one; its marker
 list is typed by hand
 ([`tolerance-gate-blind-spots`](../backlog/tolerance-gate-blind-spots.md)).
+
+### In three steps
+
+A case computes its CPU references while its job holds the card. To hold the
+card only while it is used, the gate and the measurement can be run in three
+steps, each a job of its own, over one saved run named by `INFR_TOL_RUN`
+(`a`-`z`, digits, `.`, `_`, `-`):
+
+```text
+export INFR_TOL_RUN=qwen3
+t='cargo nextest run -p infr-llama --release --test gpu_tolerance
+  --run-ignored all --test-threads 1 --no-capture -E test(=gpu_seam_tolerance_qwen3)'
+
+INFR_TOL_STEP=prepare gatr job --size large --what "tolerance prepare" -- $t
+INFR_DEV=Vulkan0 INFR_TOL_STEP=run gatr job --size medium --gpu --what "tolerance run" -- $t
+INFR_TOL_STEP=score gatr job --size large --what "tolerance score" -- $t
+```
+
+- `prepare` opens no device. It stores in the reference cache the CPU references
+  that no device run decides: the greedy runs, the KV-format references and a
+  deep case's. It needs that cache, so it fails under `CI` or
+  `INFR_TOL_REFCACHE=off`. It also builds the test binary, before any card is
+  held.
+- `run` makes the device's runs and saves every answer: logits, precision
+  report, kernels, chosen tokens, device and driver. It reads the references
+  `prepare` stored and computes none; a missing one is an error naming it.
+- `score` opens no device. It computes the emulated references and order floors
+  and makes the verdict with the checks, limits and defect entries of the
+  one-step run, and `scripts/score-gate-log.py` reads its log.
+
+**The gate passed only if both `run` and `score` exit 0 under the same filter.**
+The other `gpu_seam_tolerance_*` checks, and the planted-defect tests, drive the
+device and judge as they go: `run` and the one-step run make them, and their
+result there is the only one they have. In `prepare` and `score` they print a
+`skip:` line and pass, and a test without that guard panics where it asks the
+harness (`tests/support/forced.rs`) for a device there.
+
+For the saved cases, the gate's and the measurement's, `prepare` and `run` pass
+and fail nothing: nextest reports the test as passed, and its `NOT JUDGED` line,
+which shows only with `--no-capture`, says that it was not judged. A case that
+`run` skipped for room is reported as skipped by `score`, which decides no skip
+of its own.
+
+`score` takes a saved case only from the same test binary, model files, engine
+configuration and `INFR_TOL_*` selections as its own, so give all three steps
+the same environment and build nothing in between. `INFR_DEV` may be left unset
+there; one naming another device than the run's is refused. A case the filter
+selects and the run does not hold fails. A step without its model prints `skip:`
+as one step does, or fails under `INFR_TEST_REQUIRE_MODELS`; `score` fails
+rather than skips where the run holds the case. After each case it judges or
+takes as skipped, `score` lists what the run still holds, so that cases a
+narrower filter left out are seen.
+
+`run` fails without a Vulkan device. `INFR_TOL_RUN` without `INFR_TOL_STEP` is
+refused, as are a step without a run name, and `INFR_TOL_PROMPTS` or
+`INFR_TOL_ONLY` that select nothing. The settings of `INFR_TOL_REFCACHE` that
+leave no cache, `clear` among them, fail both `prepare` and `run`. A gate case's
+`run` step has the watchdog of the one-step gate; `prepare` and `score` drive no
+device and have none, and a measurement has none in any step. A case the gate
+refuses under an opt-in rope, for the prompts it leaves out of its emulation, is
+refused by `run` before the device is used.
+
+Saved runs live in `tolerance-runs/<run>/<case>/` under infr's cache directory,
+beside the reference cache. Use a name per card. Together they hold at most
+`MAX_BYTES` (`crates/infr-llama/tests/support/saved.rs`); a `run` that would
+pass it fails and saves nothing of its case. A passing `score` removes the case.
+One that failed can be scored again, and one that failed or was never finished
+is kept for `FAILED_KEEP` and removed by the next `run` after that. A case not
+scored yet is never removed: `run` under the same name replaces it, saying so,
+and deleting its directory discards it.
+
+What the split saves in card time, `gpu_seam_tolerance_qwen3` on the Raphael
+integrated GPU (RADV, Mesa 26.3.3), 2026-12-27. Each figure is a single run, on
+a loaded machine, without the perf lock:
+
+| Run                              |  Time | Holds the card |
+| -------------------------------- | ----: | -------------- |
+| `prepare`                        |  40 s | no             |
+| `run`                            | 224 s | yes            |
+| `score`, computing emulated runs | 510 s | no             |
+| one step, emulated runs cached   | 323 s | yes            |
+
+Both verdicts passed all 54 phases with the same figures in
+`scripts/score-gate-log.py`. The emulated references cannot exist before `run`,
+since they follow the precision the device reports, so a first one-step run of a
+case computes them while it holds the card.
 
 ## The reference cache
 

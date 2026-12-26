@@ -148,7 +148,7 @@ pub(super) fn remove_case(dir: &Path) -> Result<()> {
 }
 
 /// The directories in `dir` under a name a store gives, links left out.
-fn stored_dirs(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
+pub(super) fn stored_dirs(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
     Ok(entries(dir)?
         .into_iter()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))

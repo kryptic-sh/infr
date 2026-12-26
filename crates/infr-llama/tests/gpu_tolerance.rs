@@ -36,6 +36,10 @@ mod saved;
 #[path = "support/saved/saved_tests.rs"]
 mod saved_tests;
 
+/// The gate in three steps, a saved run among them.
+#[path = "support/steps.rs"]
+mod steps;
+
 /// The planted-bug demonstrations, built only with the `mutations` feature.
 #[cfg(feature = "mutations")]
 #[path = "planted/mod.rs"]
@@ -1147,6 +1151,15 @@ fn an_emulated_gate_refuses_a_case_that_leaves_prompts_out() {
     config.rope.yarn_orig_ctx = Some(128);
     yarn.model = infr_llama::SeamModel::load_with(file.path(), None, std::sync::Arc::new(config))
         .expect("load under YaRN");
+    // A saved run's device half refuses it too, before it asks the device anything.
+    let live = gate::Live {
+        model: &yarn.model,
+        on: infr_llama::seam::ForcedOn::CpuReference,
+    };
+    let refused = gate::ask_on(&live, "synthetic-f32", &reference, &yarn, &runs)
+        .expect_err("the device was asked for a case that leaves prompts out under YaRN");
+    assert!(refused.to_string().starts_with(SAID), "{refused:#}");
+
     restricted.emulated_prompts = only(&[9]);
     let refused = gate::check(
         "synthetic-f32",
@@ -1361,7 +1374,7 @@ fn measure_gpu_tolerance() {
         return;
     };
     for key in keys.split(',') {
-        forced::measure(key);
+        steps::measure(key);
     }
 }
 
@@ -1481,15 +1494,14 @@ const RED_SCALE: f32 = 1.02;
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_tolerance_goes_red_on_a_scaled_weight() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     let _guard = forced::watchdog("the red-path case", forced::GATE_TIMEOUT);
     let clean = forced::open_case("synthetic-f32").expect("synthetic model");
     let scaled = forced::open_case_scaled("synthetic-f32", Some((RED_TENSOR, RED_SCALE)))
         .expect("synthetic model");
-    if infr_testkit::gpu_or_skip(infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(
-        forced::env_cfg(),
-    )))
-    .is_none()
-    {
+    if forced::open_backend().is_none() {
         eprintln!("skip: no Vulkan device");
         return;
     }
@@ -1511,14 +1523,13 @@ fn gpu_seam_tolerance_goes_red_on_a_scaled_weight() {
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_tolerance_prefill_head_leaves_decode_unchanged() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     use infr_llama::seam::{ForcedOn, PrefillHead};
     let _guard = forced::watchdog("the prefill-head check", forced::GATE_TIMEOUT);
     let case = forced::open_case("synthetic-f32").expect("synthetic model");
-    if infr_testkit::gpu_or_skip(infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(
-        forced::env_cfg(),
-    )))
-    .is_none()
-    {
+    if forced::open_backend().is_none() {
         eprintln!("skip: no Vulkan device");
         return;
     }
@@ -1599,16 +1610,15 @@ const INT8_KERNEL_MARKERS: &[&str] = &["mmq", "i8", "dp4a", "quant_q8", "native_
 #[test]
 #[ignore = "needs Qwen3-0.6B Q4_K_M and a Vulkan GPU"]
 fn gpu_seam_tolerance_float_runs_build_no_int8_kernel() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     use infr_llama::seam::ForcedOn;
     let _guard = forced::watchdog("the int8-free check", forced::GATE_TIMEOUT);
     let Some(case) = forced::open_or_skip("qwen3-0.6b") else {
         return;
     };
-    if infr_testkit::gpu_or_skip(infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(
-        forced::env_cfg(),
-    )))
-    .is_none()
-    {
+    if forced::open_backend().is_none() {
         eprintln!("skip: no Vulkan device");
         return;
     }
@@ -1645,6 +1655,9 @@ fn gpu_seam_tolerance_float_runs_build_no_int8_kernel() {
 #[test]
 #[ignore = "needs Qwen3-0.6B and ERNIE-4.5-21B-A3B Q4_K_M and a Vulkan GPU"]
 fn gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     use infr_llama::seam::{ForcedOn, PrefillHead};
     let _guard = forced::watchdog("the MoE decode switch check", forced::GATE_TIMEOUT);
     let edit = |name: &str| {
@@ -1767,6 +1780,9 @@ const COOPMAT_GEMM_MARKER: &str = "gemm_warp";
 #[test]
 #[ignore = "needs gemma-3-1b-it Q4_K_M and a Vulkan GPU"]
 fn gpu_seam_tolerance_nocoopmat_runs_build_no_coopmat_gemm() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     use infr_llama::seam::ForcedOn;
     let _guard = forced::watchdog("the coopmat-free check", forced::GATE_TIMEOUT);
     let Some(case) = forced::open_or_skip("gemma3-1b") else {
@@ -1944,6 +1960,9 @@ fn precision_complete_refuses_a_phase_with_no_attention() {
 #[test]
 #[ignore = "needs Qwen3-0.6B Q4_K_M and a Vulkan GPU"]
 fn gpu_seam_tolerance_precision_float_runs_compute_in_no_int8() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     let _guard = forced::watchdog("the precision float check", forced::GATE_TIMEOUT);
     let Some(case) = forced::open_or_skip("qwen3-0.6b") else {
         return;
@@ -1999,6 +2018,9 @@ fn gpu_seam_tolerance_precision_float_runs_compute_in_no_int8() {
 #[test]
 #[ignore = "needs gemma-3-1b-it Q4_K_M and a Vulkan GPU"]
 fn gpu_seam_tolerance_precision_nocoopmat_reports_no_f16_operand() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     use infr_core::precision::{MathClass, PhaseMath};
     let _guard = forced::watchdog("the precision coopmat check", forced::GATE_TIMEOUT);
     let Some(case) = forced::open_or_skip("gemma3-1b") else {
@@ -2052,6 +2074,9 @@ fn gpu_seam_tolerance_precision_nocoopmat_reports_no_f16_operand() {
 #[test]
 #[ignore = "needs gemma-3-1b-it Q4_K_M and a Vulkan GPU"]
 fn gpu_seam_tolerance_precision_reports_a_mixed_decode() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     use infr_core::precision::MathClass;
     let _guard = forced::watchdog("the precision mixed check", forced::GATE_TIMEOUT);
     let Some(case) = forced::open_or_skip("gemma3-1b") else {
@@ -2099,6 +2124,9 @@ fn gpu_seam_tolerance_precision_reports_a_mixed_decode() {
 #[test]
 #[ignore = "needs Qwen3-30B-A3B Q4_K_M and a Vulkan GPU"]
 fn gpu_seam_tolerance_precision_router_is_not_mixed() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     use infr_core::precision::{Math, MathClass};
     let _guard = forced::watchdog("the precision router check", forced::GATE_TIMEOUT);
     let Some(case) = forced::open_or_skip("qwen3-30b-moe") else {
@@ -2161,6 +2189,9 @@ fn gpu_seam_tolerance_precision_router_is_not_mixed() {
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn a_context_short_of_the_deep_floor_keeps_its_prefill_tail_on_f32_attention() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     use infr_core::precision::MathClass;
     let _guard = forced::watchdog("the short-context attention check", forced::GATE_TIMEOUT);
     let case = forced::open_case("synthetic-f32").expect("synthetic model");
@@ -2218,6 +2249,9 @@ fn a_context_short_of_the_deep_floor_keeps_its_prefill_tail_on_f32_attention() {
 #[test]
 #[ignore = "measurement: needs cached models and a Vulkan GPU"]
 fn measure_precision() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     let Ok(keys) = std::env::var("INFR_PRECISION_MODELS") else {
         eprintln!("skip: INFR_PRECISION_MODELS unset");
         return;
@@ -2243,13 +2277,13 @@ fn measure_precision() {
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_tolerance_synthetic_f32() {
-    forced::gate("synthetic-f32");
+    steps::gate("synthetic-f32");
 }
 
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_tolerance_synthetic_f16() {
-    forced::gate("synthetic-f16");
+    steps::gate("synthetic-f16");
 }
 
 /// The synthetic routed-expert model, forced along the reference's expert selections, on the
@@ -2258,14 +2292,14 @@ fn gpu_seam_tolerance_synthetic_f16() {
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_tolerance_synthetic_moe() {
-    forced::gate(forced::SYNTHETIC_MOE);
+    steps::gate(forced::SYNTHETIC_MOE);
 }
 
 /// The synthetic latent-attention model, with GLM-4.7-Flash's widths, against its rows.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn gpu_seam_tolerance_synthetic_mla() {
-    forced::gate(forced::SYNTHETIC_MLA);
+    steps::gate(forced::SYNTHETIC_MLA);
 }
 
 /// What a forced run reads back as a router's own selection is the selection its expert layer
@@ -2279,14 +2313,13 @@ fn gpu_seam_tolerance_synthetic_mla() {
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_tolerance_own_routing_is_the_selection_it_runs() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     use infr_llama::seam::{ForcedOn, PrefillHead};
     let _guard = forced::watchdog("the own-routing check", forced::GATE_TIMEOUT);
     let case = forced::open_case(forced::SYNTHETIC_MOE).expect("synthetic model");
-    if infr_testkit::gpu_or_skip(infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(
-        forced::env_cfg(),
-    )))
-    .is_none()
-    {
+    if forced::open_backend().is_none() {
         eprintln!("skip: no Vulkan device");
         return;
     }
@@ -2343,6 +2376,9 @@ fn gpu_seam_tolerance_own_routing_is_the_selection_it_runs() {
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_tolerance_paged_experts_are_the_resident_bits() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     paged_experts_are_the_resident_bits(forced::SYNTHETIC_MOE);
 }
 
@@ -2351,6 +2387,9 @@ fn gpu_seam_tolerance_paged_experts_are_the_resident_bits() {
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_tolerance_paged_experts_beside_a_rewritten_bank_are_the_resident_bits() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     paged_experts_are_the_resident_bits(forced::SYNTHETIC_MOE_MIXED);
 }
 
@@ -2359,11 +2398,7 @@ fn gpu_seam_tolerance_paged_experts_beside_a_rewritten_bank_are_the_resident_bit
 fn paged_experts_are_the_resident_bits(key: &str) {
     let _guard = forced::watchdog("the paged-experts check", forced::GATE_TIMEOUT);
     let case = forced::open_case(key).expect("synthetic model");
-    if infr_testkit::gpu_or_skip(infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(
-        forced::env_cfg(),
-    )))
-    .is_none()
-    {
+    if forced::open_backend().is_none() {
         eprintln!("skip: no Vulkan device");
         return;
     }
@@ -2466,13 +2501,12 @@ fn expert_layers_of(model: &infr_testkit::gguf::SyntheticModel) -> (usize, usize
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_tolerance_static_decode_is_the_replayed_bits() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     use infr_llama::seam::{ForcedOn, PrefillHead};
     let _guard = forced::watchdog("the static-decode check", forced::GATE_TIMEOUT);
-    if infr_testkit::gpu_or_skip(infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(
-        forced::env_cfg(),
-    )))
-    .is_none()
-    {
+    if forced::open_backend().is_none() {
         eprintln!("skip: no Vulkan device");
         return;
     }
@@ -2519,43 +2553,43 @@ const PAGED_CACHE: u64 = 64 << 20;
 #[test]
 #[ignore = "needs Qwen3-0.6B Q4_K_M and a Vulkan GPU"]
 fn gpu_seam_tolerance_qwen3() {
-    forced::gate("qwen3-0.6b");
+    steps::gate("qwen3-0.6b");
 }
 
 #[test]
 #[ignore = "needs Qwen3-1.7B Q4_K_M and a Vulkan GPU"]
 fn gpu_seam_tolerance_qwen3_1_7b() {
-    forced::gate("qwen3-1.7b");
+    steps::gate("qwen3-1.7b");
 }
 
 #[test]
 #[ignore = "needs gemma-3-1b-it Q4_K_M and a Vulkan GPU"]
 fn gpu_seam_tolerance_gemma3() {
-    forced::gate("gemma3-1b");
+    steps::gate("gemma3-1b");
 }
 
 #[test]
 #[ignore = "needs Qwen3.5-0.8B Q4_K_M and a Vulkan GPU"]
 fn gpu_seam_tolerance_qwen35() {
-    forced::gate("qwen35-0.8b");
+    steps::gate("qwen35-0.8b");
 }
 
 #[test]
 #[ignore = "needs Ternary-Bonsai-2-2B Q2_0 and a Vulkan GPU"]
 fn gpu_seam_tolerance_bonsai2() {
-    forced::gate("bonsai2-2b");
+    steps::gate("bonsai2-2b");
 }
 
 #[test]
 #[ignore = "needs Ternary-Bonsai-2-2B PQ2_0 and a Vulkan GPU"]
 fn gpu_seam_tolerance_bonsai2_pq2_0() {
-    forced::gate("bonsai2-2b-pq2_0");
+    steps::gate("bonsai2-2b-pq2_0");
 }
 
 #[test]
 #[ignore = "needs Ternary-Bonsai-2-2B PTQ1_0 and a Vulkan GPU"]
 fn gpu_seam_tolerance_bonsai2_ptq1_0() {
-    forced::gate("bonsai2-2b-ptq1_0");
+    steps::gate("bonsai2-2b-ptq1_0");
 }
 
 /// Bonsai-1.7B declares YaRN rope scaling (`qwen3`, factor 4), which infr applies on the GPU and
@@ -2566,38 +2600,38 @@ fn gpu_seam_tolerance_bonsai2_ptq1_0() {
 #[test]
 #[ignore = "needs Bonsai-1.7B Q1_0 and a Vulkan GPU"]
 fn gpu_seam_tolerance_bonsai_q1_0() {
-    forced::gate("bonsai-1.7b-q1_0");
+    steps::gate("bonsai-1.7b-q1_0");
 }
 
 #[test]
 #[ignore = "needs LFM3-1.7B Q4_K_M and a Vulkan GPU"]
 fn gpu_seam_tolerance_lfm3_q4() {
-    forced::gate("lfm3-q4");
+    steps::gate("lfm3-q4");
 }
 
 #[test]
 #[ignore = "needs LFM3-1.7B F16 and a Vulkan GPU"]
 fn gpu_seam_tolerance_lfm3_f16() {
-    forced::gate("lfm3-f16");
+    steps::gate("lfm3-f16");
 }
 
 #[test]
 #[ignore = "needs ERNIE-4.5-0.3B Q4_K_M and a Vulkan GPU"]
 fn gpu_seam_tolerance_ernie_q4() {
-    forced::gate("ernie-0.3b-q4");
+    steps::gate("ernie-0.3b-q4");
 }
 
 #[test]
 #[ignore = "needs ERNIE-4.5-0.3B F16 and a Vulkan GPU"]
 fn gpu_seam_tolerance_ernie_f16() {
-    forced::gate("ernie-0.3b-f16");
+    steps::gate("ernie-0.3b-f16");
 }
 
 /// GLM-4.7-Flash, a `deepseek2` file: latent attention and routed experts.
 #[test]
 #[ignore = "needs GLM-4.7-Flash Q2_K and a Vulkan GPU"]
 fn gpu_seam_tolerance_glm47_flash() {
-    forced::gate("glm47-flash-q2k");
+    steps::gate("glm47-flash-q2k");
 }
 
 /// The EXL3 model, a model directory (`INFR_EXL3_DUMP_MODEL`, `forced::DIR_MODELS`),
@@ -2607,7 +2641,7 @@ fn gpu_seam_tolerance_glm47_flash() {
 #[test]
 #[ignore = "needs the Qwen3-0.6B EXL3 3.0bpw directory and a Vulkan GPU"]
 fn gpu_seam_tolerance_exl3_qwen3() {
-    forced::gate("exl3-qwen3-0.6b-3.0bpw");
+    steps::gate("exl3-qwen3-0.6b-3.0bpw");
 }
 
 // ─── at depth (`docs/testing/gpu-tolerance.md`, "At depth") ─────────────────────────────
@@ -2619,17 +2653,17 @@ fn gpu_seam_tolerance_exl3_qwen3() {
 #[test]
 #[ignore = "deep: needs Qwen3-0.6B Q4_K_M and a Vulkan GPU"]
 fn gpu_deep_tolerance_qwen3() {
-    forced::gate_deep("qwen3-0.6b");
+    steps::gate_deep("qwen3-0.6b");
 }
 
 #[test]
 #[ignore = "deep: needs gemma-3-1b-it Q4_K_M and a Vulkan GPU"]
 fn gpu_deep_tolerance_gemma3() {
-    forced::gate_deep("gemma3-1b");
+    steps::gate_deep("gemma3-1b");
 }
 
 #[test]
 #[ignore = "deep: needs Qwen3.5-0.8B Q4_K_M and a Vulkan GPU"]
 fn gpu_deep_tolerance_qwen35() {
-    forced::gate_deep("qwen35-0.8b");
+    steps::gate_deep("qwen35-0.8b");
 }

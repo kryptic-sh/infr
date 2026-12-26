@@ -767,6 +767,9 @@ fn demonstrate_quant_on_the_gpu(t: &Target) {
 #[test]
 #[ignore = "needs Qwen3-0.6B Q4_K_M and a Vulkan GPU"]
 fn gpu_planted_qwen3() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     demonstrate_quant_on_the_gpu(&QWEN3);
 }
 
@@ -774,6 +777,9 @@ fn gpu_planted_qwen3() {
 #[test]
 #[ignore = "needs Llama-3.2-1B-Instruct Q4_K_M and a Vulkan GPU"]
 fn gpu_planted_llama32() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     demonstrate_quant_on_the_gpu(&LLAMA32);
 }
 
@@ -798,6 +804,9 @@ fn planted_gemma3_bugs_fail_the_fine_row_on_the_cpu() {
 #[test]
 #[ignore = "needs gemma-3-1b-it Q4_K_M and a Vulkan GPU"]
 fn gpu_planted_gemma3() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     let mut bugs = DENSE_BUGS.to_vec();
     bugs.push(Bug::NibbleMap);
     demonstrate(
@@ -816,6 +825,9 @@ fn gpu_planted_gemma3() {
 #[test]
 #[ignore = "needs ERNIE-4.5-0.3B F16 and a Vulkan GPU"]
 fn gpu_planted_ernie_f16() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     demonstrate(&ERNIE_F16, ForcedOn::Vulkan, &[("gpu", Float)], DENSE_BUGS);
 }
 
@@ -826,6 +838,9 @@ fn gpu_planted_ernie_f16() {
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn gpu_planted_router_bias() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     demonstrate(&MOE, ForcedOn::Vulkan, &[("gpu", Float)], MOE_BUGS);
 }
 
@@ -836,6 +851,9 @@ fn gpu_planted_router_bias() {
 #[test]
 #[ignore = "deep: needs Qwen3-0.6B Q4_K_M and a Vulkan GPU"]
 fn gpu_deep_tolerance_planted_window_qwen3() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     let t = &QWEN3;
     let _guard = forced::watchdog("the deep planted window", forced::DEEP_GATE_TIMEOUT);
     let Some(mut clean) = open_clean(t) else {

@@ -131,6 +131,9 @@ fn recording_bug_fails_the_greedy_check(bug: Bug, says: &str, never: &str) {
 #[test]
 #[ignore = "needs Qwen3-0.6B Q4_K_M and a Vulkan GPU"]
 fn gpu_planted_replay_feeds_stale_token() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     recording_bug_fails_the_greedy_check(Bug::ReplayFeedsStaleToken, CHOSE, LEFT);
 }
 
@@ -140,6 +143,9 @@ fn gpu_planted_replay_feeds_stale_token() {
 #[test]
 #[ignore = "needs Qwen3-0.6B Q4_K_M and a Vulkan GPU"]
 fn gpu_planted_replay_rewrites_last_row() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     recording_bug_fails_the_greedy_check(Bug::ReplayRewritesLastRow, LEFT, CHOSE);
 }
 
@@ -169,6 +175,9 @@ const GREEDY_GROSS: &[Bug] = &[Bug::GateUpSwapped, Bug::RopePairing];
 #[test]
 #[ignore = "needs Qwen3-0.6B Q4_K_M and a Vulkan GPU"]
 fn gpu_planted_greedy_tokens() {
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
     let t = &QWEN3;
     let Some(clean) = open_clean(t) else {
         return;

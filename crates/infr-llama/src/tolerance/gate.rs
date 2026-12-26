@@ -32,7 +32,7 @@ pub(super) use runs::entry;
 pub use runs::{
     FileIdentity, RopeRuns, capacity_verdict, check_file, deep_runs_for, runs_for, runs_under_rope,
 };
-pub use verdict::{Verdict, check, check_cached, check_on};
+pub use verdict::{Verdict, ask_on, check, check_cached, check_on};
 
 use super::table::DEEP_TABLE;
 use super::{Entry, TABLE};

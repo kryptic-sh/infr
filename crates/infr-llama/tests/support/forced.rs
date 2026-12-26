@@ -5,7 +5,7 @@
 //! it logs, and panic where it returns an error.
 
 use infr_llama::seam::{ForcedLogits, ForcedOn, PrefillHead, Routing};
-use infr_llama::tolerance::gate::{self, Device as _};
+use infr_llama::tolerance::gate;
 pub use infr_llama::tolerance::gate::{
     GPU_CONFIGS, GpuConfig, N_DECODE, Reference, SMALL_UBATCH, Scored, argmax, try_score,
     vulkan_float, vulkan_float_nocoopmat,
@@ -42,12 +42,15 @@ mod placement_room;
 /// The routed-expert (MoE) half: the synthetic model, the routing comparison, its self-check.
 #[path = "routed.rs"]
 mod routed;
+/// Which step of a split gate this process is.
+#[path = "step.rs"]
+pub mod step;
 use infr_llama::{EngineConfig, SeamModel};
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 pub use latent::{SYNTHETIC_MLA, synthetic_mla};
 pub use measure::{
-    format_ref_time_lines, measure, measure_kv_reference, measure_reference_case,
-    reference_with_cache, selected_prompts,
+    Measurement, format_ref_time_lines, measure, measure_kv_reference, measure_reference_case,
+    measured_configs, measured_prompts, reference_with_cache, selected_prompts,
 };
 pub use routed::{SYNTHETIC_MOE, route_line, self_check_on_a_synthetic_moe, synthetic_moe};
 
@@ -868,12 +871,19 @@ pub fn gpu_config_edit(name: &str) -> fn(&mut EngineConfig) {
         .edit
 }
 
+/// A Vulkan backend under [`env_cfg`], or `None` without one ([`infr_testkit::gpu_or_skip`]):
+/// the one place the tests open it to check for a device, which panics in a step that opens none.
+pub fn open_backend() -> Option<infr_vulkan::VulkanBackend> {
+    step::refuse_a_device(step::split().map(|s| s.step));
+    infr_testkit::gpu_or_skip(infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(
+        env_cfg(),
+    )))
+}
+
 /// The device the tests load on, if a Vulkan backend opens: `(integrated, name, backend)`, the
 /// backend being the one opened here, which nothing has allocated on yet.
 fn test_device() -> Option<(bool, String, infr_vulkan::VulkanBackend)> {
-    let vk = infr_testkit::gpu_or_skip(infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(
-        env_cfg(),
-    )))?;
+    let vk = open_backend()?;
     let dev = infr_vulkan::VulkanBackend::enumerate_devices(&env_cfg())
         .ok()?
         .into_iter()
@@ -931,29 +941,64 @@ pub fn resident_device_beside_copy_for(key: &str, bytes: u64) -> Option<String> 
 /// device below the resident floor for `device_bytes` (`hostroom::resident_device_verdict`, read
 /// on the backend [`test_device`] opens).
 fn checked_device(key: &str, host_bytes: u64, device_bytes: u64) -> Option<String> {
+    said(key, check_room(host_bytes, device_bytes)?)
+}
+
+/// The device a case would run on, and whether there is room for it there.
+pub struct Checked {
+    /// How the tests name it in their lines.
+    pub device: String,
+    /// Its selector, `Vulkan<index>`.
+    pub dev: String,
+    pub facts: infr_vulkan::tuning::DeviceFacts,
+    /// Why the case is not run on it, if it is not.
+    pub room: Result<(), String>,
+}
+
+/// [`checked_device`]'s reading, with its refusal kept rather than printed: `None`, with a
+/// printed `skip:` line, only without a Vulkan device.
+pub fn check_room(host_bytes: u64, device_bytes: u64) -> Option<Checked> {
     let Some((integrated, device, vk)) = test_device() else {
         eprintln!("skip: no Vulkan device");
         return None;
     };
-    let verdict = hostroom::host_room(integrated, host_bytes).and_then(|()| {
+    let room = hostroom::host_room(integrated, host_bytes).and_then(|()| {
         if integrated {
             Ok(())
         } else {
             hostroom::resident_device_verdict(&vk, device_bytes)
         }
     });
+    let facts = vk.tuning_report().device.clone();
     drop(vk);
-    if let Err(why) = verdict {
-        eprintln!("skip: {key} {why}, on {device}");
+    let dev = device.split(' ').next().unwrap_or_default().to_string();
+    Some(Checked {
+        device,
+        dev,
+        facts,
+        room,
+    })
+}
+
+/// `checked`'s device when it has the room, else `None` with the `skip:` line of the `key` model.
+fn said(key: &str, checked: Checked) -> Option<String> {
+    if let Err(why) = &checked.room {
+        eprintln!("skip: {key} {why}, on {}", checked.device);
         return None;
     }
-    Some(device)
+    Some(checked.device)
+}
+
+/// Whether the device the tests load on is integrated; `true`, the stricter for host memory,
+/// without one.
+pub fn integrated_device() -> bool {
+    test_device().is_none_or(|(integrated, _, _)| integrated)
 }
 
 /// What the log says of a run list the environment's rope changed ([`gate::runs_under_rope`]):
 /// one line for each run left out. Silent with the file's own rope. [`measure`] gates nothing
 /// and keeps every run.
-fn report_rope_plan(key: &str, plan: &gate::RopeRuns) {
+pub fn report_rope_plan(key: &str, plan: &gate::RopeRuns) {
     for run in &plan.skipped {
         eprintln!(
             "skip: {key} run {run} under YaRN: {}",
@@ -965,12 +1010,27 @@ fn report_rope_plan(key: &str, plan: &gate::RopeRuns) {
     }
 }
 
+/// What follows a check before its result: what it did not exercise, then its `time` line.
+pub fn report_check(verdict: &gate::Verdict, time: &str) {
+    for n in verdict.not_exercised() {
+        eprintln!("{n}");
+    }
+    eprintln!("{time}");
+}
+
 /// The end of a gate: what `verdict` failed on. A fault of the harness or of the run
 /// ([`gate::Verdict::harness_failures`]: a row that could not be scored, a non-finite logit, a
 /// reference with no batched prefill, a greedy recording or chain failure) and any comparison
 /// with a bound ([`gate::Verdict::bound_failures`]) both fail the test. An `Err` from
 /// [`gate::check_cached`] panics before this. A run with both lists names both in its one panic.
 pub fn settle(subject: &str, verdict: &gate::Verdict) {
+    if let Some(why) = failure(subject, verdict) {
+        panic!("{why}");
+    }
+}
+
+/// What [`settle`] fails `subject` with, `None` where `verdict` passes it.
+pub fn failure(subject: &str, verdict: &gate::Verdict) -> Option<String> {
     let harness = verdict.harness_failures();
     let bounds = verdict.bound_failures();
     let stale: Vec<String> = verdict
@@ -978,28 +1038,29 @@ pub fn settle(subject: &str, verdict: &gate::Verdict) {
         .into_iter()
         .filter(|s| !harness.contains(s))
         .collect();
-    if !harness.is_empty() || !bounds.is_empty() || !stale.is_empty() {
-        let mut why = Vec::new();
-        if !harness.is_empty() {
-            why.push(format!(
-                "failed in the harness, not on a bound:\n  {}",
-                harness.join("\n  ")
-            ));
-        }
-        if !bounds.is_empty() {
-            why.push(format!(
-                "outside the GPU tolerance of the CPU reference:\n  {}",
-                bounds.join("\n  ")
-            ));
-        }
-        if !stale.is_empty() {
-            why.push(format!(
-                "has stale known-defect entry(ies) (remove from KNOWN_DEFECTS):\n  {}",
-                stale.join("\n  ")
-            ));
-        }
-        panic!("{subject} {}", why.join("\nand "));
+    if harness.is_empty() && bounds.is_empty() && stale.is_empty() {
+        return None;
     }
+    let mut why = Vec::new();
+    if !harness.is_empty() {
+        why.push(format!(
+            "failed in the harness, not on a bound:\n  {}",
+            harness.join("\n  ")
+        ));
+    }
+    if !bounds.is_empty() {
+        why.push(format!(
+            "outside the GPU tolerance of the CPU reference:\n  {}",
+            bounds.join("\n  ")
+        ));
+    }
+    if !stale.is_empty() {
+        why.push(format!(
+            "has stale known-defect entry(ies) (remove from KNOWN_DEFECTS):\n  {}",
+            stale.join("\n  ")
+        ));
+    }
+    Some(format!("{subject} {}", why.join("\nand ")))
 }
 
 /// The gate ([`gate::check`], with the runs the table's rows give the `key` model,
@@ -1032,13 +1093,8 @@ pub fn gate(key: &str) {
         println!("{e}")
     })
     .unwrap_or_else(|e| panic!("{e:#}"));
-    for n in verdict.not_exercised() {
-        eprintln!("{n}");
-    }
-    eprintln!(
-        "time {key}: {:.1}s on {device}",
-        t_case.elapsed().as_secs_f64()
-    );
+    let time = t_case.elapsed().as_secs_f64();
+    report_check(&verdict, &format!("time {key}: {time:.1}s on {device}"));
     settle(key, &verdict);
 }
 
@@ -1148,11 +1204,13 @@ pub fn deep_host_fits(key: &str, case: &Case, integrated: bool) -> bool {
 /// depth beside the run ([`deep_host_verdict`] per reference), or without the device room for a
 /// resident run ([`resident_device_for`]). Checked before anything runs.
 pub fn deep_device_for(key: &str, case: &Case, refs: u64) -> Option<String> {
-    let Some((integrated, device, vk)) = test_device() else {
-        eprintln!("skip: no Vulkan device");
-        return None;
-    };
-    drop(vk);
+    said(key, deep_room(case, refs)?)
+}
+
+/// [`deep_device_for`]'s reading, with its refusal kept as [`check_room`] keeps it.
+pub fn deep_room(case: &Case, refs: u64) -> Option<Checked> {
+    let mut checked = check_room(case.bytes, case.bytes)?;
+    let integrated = integrated_device();
     let host = deep_host_verdict(
         case,
         integrated,
@@ -1161,10 +1219,9 @@ pub fn deep_device_for(key: &str, case: &Case, refs: u64) -> Option<String> {
         infr_plat::mem::total(),
     );
     if let Err(why) = host {
-        eprintln!("skip: {key} {why}, on {device}");
-        return None;
+        checked.room = Err(why);
     }
-    resident_device_for(key, case.bytes)
+    Some(checked)
 }
 
 /// What one CPU reference of `case` at depth holds in host memory, as [`deep_host_verdict`]
@@ -1250,28 +1307,13 @@ pub const DEEP_GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// device), checked before the reference is computed. Under an opt-in YaRN it runs and reports
 /// as [`gate`] does, and sizes only the runs it makes.
 pub fn gate_deep(key: &str) {
-    let depth = gate_deep_depth(env_tol_depth_raw().as_deref()).unwrap_or_else(|e| panic!("{e}"));
-    let deep_emulate = parse_tol_deep_emulate(env_tol_deep_emulate_raw().as_deref())
-        .unwrap_or_else(|e| panic!("{e}"));
+    let settings = deep_settings();
     let _guard = watchdog(&format!("the {key} deep tolerance case"), DEEP_GATE_TIMEOUT);
     let Some(mut case) = open_or_skip(key) else {
         return;
     };
-    make_deep(&mut case, depth);
-    case.deep_emulate = deep_emulate;
-    if depth != gate::DEEP_DEPTH {
-        eprintln!(
-            "note: {key} deep gate running at INFR_TOL_DEPTH={depth} \
-             (DEEP_TABLE rows were measured at {})",
-            gate::DEEP_DEPTH
-        );
-    }
-    if deep_emulate {
-        eprintln!(
-            "note: {key} deep gate running with INFR_TOL_DEEP_EMULATE=1 \
-             (emulated shadow and order floor enabled)"
-        );
-    }
+    apply_deep(key, &mut case, &settings);
+    let depth = settings.depth;
     let Some(device) = deep_device_for(key, &case, 1) else {
         return;
     };
@@ -1284,26 +1326,13 @@ pub fn gate_deep(key: &str) {
     // Each run's context on this device, with the reference's model loaded as it will be during
     // the runs, but before the reference is computed: a card whose placement cannot hold the
     // depth would otherwise compute the reference and then overflow in the run.
-    let longest = case.prompts.iter().map(Vec::len).max().unwrap_or(0);
-    let need = infr_llama::seam::forced_want_ctx(longest, N_DECODE);
-    let first = case.prompts[0][0];
-    for (run, _) in &plan.runs {
-        let config = gate::gpu_config(run).unwrap_or_else(|e| panic!("{e:#}"));
-        let live = gate::Live {
-            model: &case.model,
-            on: ForcedOn::Vulkan,
-        };
-        let granted = live
-            .granted_ctx(&gate::CtxCall {
-                config,
-                first,
-                want: need,
-            })
-            .unwrap_or_else(|e| panic!("{key} {run}: reading its KV context: {e:#}"));
-        if let Err(why) = gate::capacity_verdict(run, granted, need) {
-            eprintln!("skip: {key} {why}, on {device}");
-            return;
-        }
+    let live = gate::Live {
+        model: &case.model,
+        on: ForcedOn::Vulkan,
+    };
+    if let Some(why) = short_context(&live, key, &context_calls(&case, &plan.runs)) {
+        eprintln!("skip: {key} {why}, on {device}");
+        return;
     }
     report_rope_plan(key, &plan);
     let t_case = std::time::Instant::now();
@@ -1317,14 +1346,76 @@ pub fn gate_deep(key: &str) {
         &mut |e| println!("{e}"),
     )
     .unwrap_or_else(|e| panic!("{e:#}"));
-    for n in verdict.not_exercised() {
-        eprintln!("{n}");
-    }
-    eprintln!(
-        "time {key} deep (d{depth}): {:.1}s on {device}",
-        t_case.elapsed().as_secs_f64()
-    );
+    let time = t_case.elapsed().as_secs_f64();
+    let time = format!("time {key} deep (d{depth}): {time:.1}s on {device}");
+    report_check(&verdict, &time);
     settle(&format!("{key} at depth {depth}"), &verdict);
+}
+
+/// How the environment asks for a deep case.
+pub struct DeepSettings {
+    /// `INFR_TOL_DEPTH` ([`gate_deep_depth`]).
+    pub depth: usize,
+    /// `INFR_TOL_DEEP_EMULATE` ([`parse_tol_deep_emulate`]).
+    pub emulate: bool,
+}
+
+/// [`DeepSettings`] from the environment, a malformed value a panic.
+pub fn deep_settings() -> DeepSettings {
+    let depth = gate_deep_depth(env_tol_depth_raw().as_deref()).unwrap_or_else(|e| panic!("{e}"));
+    let emulate = parse_tol_deep_emulate(env_tol_deep_emulate_raw().as_deref())
+        .unwrap_or_else(|e| panic!("{e}"));
+    DeepSettings { depth, emulate }
+}
+
+/// Make `case`, of the `key` model, the deep case `settings` ask for, and say where they differ
+/// from the gate's own.
+pub fn apply_deep(key: &str, case: &mut Case, settings: &DeepSettings) {
+    let &DeepSettings { depth, emulate } = settings;
+    make_deep(case, depth);
+    case.deep_emulate = emulate;
+    if depth != gate::DEEP_DEPTH {
+        eprintln!(
+            "note: {key} deep gate running at INFR_TOL_DEPTH={depth} \
+             (DEEP_TABLE rows were measured at {})",
+            gate::DEEP_DEPTH
+        );
+    }
+    if emulate {
+        eprintln!(
+            "note: {key} deep gate running with INFR_TOL_DEEP_EMULATE=1 \
+             (emulated shadow and order floor enabled)"
+        );
+    }
+}
+
+/// What a deep case asks of each of `runs`' context before anything runs.
+pub fn context_calls(case: &gate::Case, runs: &[(&str, PathClass)]) -> Vec<gate::CtxCall> {
+    let longest = case.prompts.iter().map(Vec::len).max().unwrap_or(0);
+    let want = infr_llama::seam::forced_want_ctx(longest, N_DECODE);
+    let first = case.prompts[0][0];
+    runs.iter()
+        .map(|(run, _)| gate::CtxCall {
+            config: gate::gpu_config(run).unwrap_or_else(|e| panic!("{e:#}")),
+            first,
+            want,
+        })
+        .collect()
+}
+
+/// Why `device` grants one of `calls` less KV context than it asks for, if it does.
+pub fn short_context(
+    device: &dyn gate::Device,
+    key: &str,
+    calls: &[gate::CtxCall],
+) -> Option<String> {
+    calls.iter().find_map(|call| {
+        let run = call.config.name;
+        let granted = device
+            .granted_ctx(call)
+            .unwrap_or_else(|e| panic!("{key} {run}: reading its KV context: {e:#}"));
+        gate::capacity_verdict(run, granted, call.want).err()
+    })
 }
 
 /// The engine configuration the gate's CPU reference loads under: the shipped defaults, plus
@@ -1418,6 +1509,13 @@ pub fn refuse_without_cache(asked: bool, has_fingerprint: bool) -> bool {
     asked && !has_fingerprint
 }
 
+/// [`cache_choice`] of the environment, a malformed setting a panic.
+pub fn env_cache_choice() -> CacheChoice {
+    let setting = std::env::var("INFR_TOL_REFCACHE").ok();
+    cache_choice(std::env::var_os("CI").is_some(), setting.as_deref())
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
 /// The reference cache the gate reads, as [`cache_choice`] decides from the environment. Opened
 /// once per process, which is when its cleanup runs; its lines go to stderr. A cache that cannot
 /// be opened is reported in one line and the gate runs without it, unless
@@ -1426,9 +1524,7 @@ pub fn ref_cache() -> Option<&'static RefCache> {
     static CACHE: std::sync::OnceLock<Option<RefCache>> = std::sync::OnceLock::new();
     CACHE
         .get_or_init(|| {
-            let setting = std::env::var("INFR_TOL_REFCACHE").ok();
-            let choice = cache_choice(std::env::var_os("CI").is_some(), setting.as_deref())
-                .unwrap_or_else(|e| panic!("{e}"));
+            let choice = env_cache_choice();
             let root = RefCache::default_root();
             let (mode, asked) = match choice {
                 CacheChoice::Off(why) => {

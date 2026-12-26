@@ -110,7 +110,16 @@ fn a_saved_run_gives_the_verdict_the_device_gave() {
         let root = Root::new(tag);
         let store = Store::new(&root.0, "run", "seam-synthetic").unwrap();
         let recorder = store.record(&device).unwrap();
-        judge(&case, &recorder);
+        // What the `run` step asks, not what a check asks as it judges.
+        let reference = gate::Reference::new(&case).unwrap();
+        gate::ask_on(
+            &recorder,
+            "synthetic-f32",
+            &reference,
+            &case,
+            &RUNS.map(|c| (c, Float)),
+        )
+        .unwrap();
         recorder.finish(identity(), card(), "commit").unwrap();
         let (scored, values) = judge(&case, &ready(&store));
 
@@ -517,6 +526,23 @@ fn a_recorded_skip_wins_and_a_saved_answer_cannot_make_one() {
         }
         Loaded::Ready(_) => panic!("a skipped case loaded as run"),
     }
+}
+
+/// What a new run of a case would throw away unjudged is named, with its card.
+#[test]
+fn replacing_an_unscored_case_names_its_card() {
+    let root = Root::new("saved-replaces");
+    let store = Store::new(&root.0, "run", "case").unwrap();
+    let replaces = |store: &Store| store.replaces(&store.lock().unwrap());
+    assert_eq!(replaces(&store), None);
+    saved_ctx(&store, 100, &ctx_of_100());
+    let line = replaces(&store).expect("an unscored case");
+    assert!(
+        line.contains("run/case") && line.contains(&card().name),
+        "{line}"
+    );
+    store.lock().unwrap().keep_failed().unwrap();
+    assert_eq!(replaces(&store), None);
 }
 
 #[test]

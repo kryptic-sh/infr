@@ -538,6 +538,14 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
         "tolerance gate: the CPU-reference cache mode, `on`, `off`, `verify`, `refresh` or `clear` (infr-llama/tests/support/forced.rs).",
     ),
     (
+        "INFR_TOL_STEP",
+        "tolerance gate: the step of a gate split in three, `prepare`, `run` or `score`, unset for one step; read by the test harness before any configuration exists (infr-llama/tests/support/step.rs).",
+    ),
+    (
+        "INFR_TOL_RUN",
+        "tolerance gate: the name of the saved run a step of a split gate belongs to (infr-llama/tests/support/step.rs).",
+    ),
+    (
         "INFR_UPDATE_OFFSETS",
         "tolerance offset report generator: writes `crates/infr-llama/src/tolerance/offsets.toml` when set to `1` (infr-llama/tests/tolerance_offsets.rs).",
     ),

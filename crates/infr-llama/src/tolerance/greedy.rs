@@ -279,6 +279,78 @@ struct PromptRun<'a> {
     at: String,
 }
 
+/// The chain the replayed generation asks for, one replay per token.
+const REPLAYED_CHAIN: Option<usize> = Some(1);
+
+/// One production greedy generation, as the check asks for it: at the chain `chain` where one is
+/// given and ignoring end tokens where `ignore_eos`.
+fn tail_of(
+    device: &dyn Device,
+    config: &'static GpuConfig,
+    prompt: &[u32],
+    chain: Option<usize>,
+    ignore_eos: bool,
+) -> Result<GreedyTail> {
+    device.tail(&TailCall {
+        config,
+        prompt,
+        steps: GREEDY_STEPS,
+        chain,
+        ignore_eos,
+    })
+}
+
+/// The runs every check makes of a prompt in a configuration; `at` names them in an error.
+fn generations(
+    device: &dyn Device,
+    config: &'static GpuConfig,
+    prompt: &[u32],
+    at: &str,
+) -> Result<Generations> {
+    let replayed = tail_of(device, config, prompt, REPLAYED_CHAIN, false)
+        .with_context(|| format!("{at}, one replay per token"))?;
+    let chained =
+        tail_of(device, config, prompt, None, false).with_context(|| format!("{at}, chained"))?;
+    // One step more than the generations sample, so the driver has a row at the position of
+    // each generation's tail row.
+    let stepped = device
+        .driver(&DriverCall {
+            config,
+            prompt,
+            steps: GREEDY_STEPS + 1,
+        })
+        .with_context(|| format!("{at}, teacher-forced driver"))?;
+    Ok(Generations {
+        replayed,
+        chained,
+        stepped,
+    })
+}
+
+/// Ask `device` everything [`greedy_on`] may ask it for `test` in `runs`, and judge nothing.
+/// A check runs a generation that resumed from the prefill boundary again, unless it has failed
+/// it already: that is asked of every such generation here, so what a check asks is among it.
+pub(super) fn ask_greedy(
+    device: &dyn Device,
+    test: &Case,
+    runs: &[(&str, PathClass)],
+) -> Result<()> {
+    for &(name, _) in runs.iter().filter(|r| GREEDY_CONFIGS.contains(&r.0)) {
+        let config = gpu_config(name)?;
+        for (label, ids) in prompts_of(test) {
+            let at = format!("{name} {label} greedy");
+            let made = generations(device, config, ids, &at)?;
+            for (chain, t) in [(REPLAYED_CHAIN, &made.replayed), (None, &made.chained)] {
+                if t.resumed_at_boundary {
+                    tail_of(device, config, ids, chain, true)
+                        .with_context(|| format!("{at}, end tokens ignored"))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The runs of one prompt: the two production generations and the teacher-forced driver.
 struct Generations {
     replayed: GreedyTail,
@@ -377,7 +449,7 @@ impl Checker<'_> {
         self.check_chains(config.name, prompt, &runs, path.own.len());
         for (what, run_chain, t) in [
             ("chained", None, &runs.chained),
-            ("replayed", Some(1), &runs.replayed),
+            ("replayed", REPLAYED_CHAIN, &runs.replayed),
         ] {
             self.hold_generation(config, prompt, &path, what, run_chain, t)?;
         }
@@ -390,8 +462,8 @@ impl Checker<'_> {
         self.hold_to_reference(config, prompt, &path, &runs.chained.ids)
     }
 
-    /// One production greedy generation from the prompt, at the chain `chain` where one is
-    /// given and ignoring end tokens where `ignore_eos`; `what` names it in an error.
+    /// One production greedy generation from the prompt ([`tail_of`]); `what` names it in an
+    /// error.
     fn tail(
         &self,
         config: &ConfigRun,
@@ -401,40 +473,16 @@ impl Checker<'_> {
         ignore_eos: bool,
     ) -> Result<GreedyTail> {
         let at = &prompt.at;
-        self.device
-            .tail(&TailCall {
-                config: config.gpu,
-                prompt: prompt.ids,
-                steps: GREEDY_STEPS,
-                chain,
-                ignore_eos,
-            })
+        tail_of(self.device, config.gpu, prompt.ids, chain, ignore_eos)
             .with_context(|| format!("{at}, {what}"))
     }
 
-    /// Make a prompt's runs, merging the two generations' precision into the configuration's
-    /// before the driver runs.
+    /// Make a prompt's runs, merging the two generations' precision into the configuration's.
     fn generate(&self, config: &mut ConfigRun, prompt: &PromptRun) -> Result<Generations> {
-        let replayed = self.tail(config, prompt, "one replay per token", Some(1), false)?;
-        let chained = self.tail(config, prompt, "chained", None, false)?;
-        config.precision.merge(&replayed.precision);
-        config.precision.merge(&chained.precision);
-        // One step more than the generations sample, so the driver has a row at the position
-        // of each generation's tail row.
-        let at = &prompt.at;
-        let stepped = self
-            .device
-            .driver(&DriverCall {
-                config: config.gpu,
-                prompt: prompt.ids,
-                steps: GREEDY_STEPS + 1,
-            })
-            .with_context(|| format!("{at}, teacher-forced driver"))?;
-        Ok(Generations {
-            replayed,
-            chained,
-            stepped,
-        })
+        let made = generations(self.device, config.gpu, prompt.ids, &prompt.at)?;
+        config.precision.merge(&made.replayed.precision);
+        config.precision.merge(&made.chained.precision);
+        Ok(made)
     }
 
     /// Where the per-token path says a generation from a prompt of `plen` tokens stops.

@@ -54,7 +54,7 @@ cfg_struct! {
         /// the server at startup.
         ///
         /// Unset, the check guards only a KEYLESS LOOPBACK server, and allows the loopback names
-        /// (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`) and the bind host, on any port, and a
+        /// (`localhost`, `127.0.0.1`, `[::1]`) and the bind host, on any port, and a
         /// request with no `Host`. That is DNS-rebinding protection: a web page whose hostname
         /// re-resolves to `127.0.0.1` is same-origin with the server and could otherwise drive
         /// it, but its requests carry its own hostname. A server with an API key has chosen its

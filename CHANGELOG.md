@@ -57,6 +57,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   speculative decoding and diffusion-gemma (on every backend) keep one cache and
   clear it when the key changes, so keys that take turns there lose the reuse.
   `ServeCfg::prefix_cache_per_key` is now `Option<bool>`.
+- **The `Host` check no longer accepts names under `localhost`** such as
+  `app.localhost`. List the ones clients use in `serve.allowed_hosts`.
 - **A `tokenizer.json` beside a GGUF is refused** when its decoder cannot be
   streamed as it reads. A `ByteLevel` decoder may only be followed by `Fuse`;
   `ByteFallback` may only follow a `Replace` of `▁` by a space, and may only be

@@ -700,7 +700,7 @@ request_timeout_secs = 0
 stats_interval_secs = 5
 
 # Host names a request's `Host` header may carry. Unset, only a keyless loopback
-# server is checked, and it accepts the loopback names on any port.
+# server is checked, and it accepts `localhost`, 127.0.0.1 and [::1] on any port.
 # Set, these names are allowed as well and the check always applies. ["*"] turns
 # it off. A server on a non-loopback address (--addr 0.0.0.0:8080) needs this or
 # api_keys to start. An IPv6 address goes in brackets: ["[fd00::10]"].

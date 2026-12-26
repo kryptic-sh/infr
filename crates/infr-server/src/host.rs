@@ -18,8 +18,7 @@ use infr_core::config::Config;
 use crate::{AppState, FailureKind, configured_api_keys, openai_response};
 
 /// The loopback names a keyless loopback server answers to, whatever loopback address it is bound
-/// to, beside every `*.localhost` name (RFC 6761 reserves those for loopback). IPv6 literals keep
-/// the brackets a `Host` header spells them with.
+/// to. IPv6 literals keep the brackets a `Host` header spells them with.
 const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
 
 /// The shortest time between two warnings about refused hosts. Anyone who can reach the port can
@@ -124,7 +123,7 @@ pub fn check_exposure(cfg: &Config, addr: SocketAddr) -> anyhow::Result<()> {
 /// A web page whose hostname its owner re-resolves to `127.0.0.1` becomes same-origin with a
 /// loopback server, and a keyless one would answer it — but the page's requests still carry the
 /// page's hostname. So a keyless server bound to a loopback address answers only the loopback
-/// names, `*.localhost`, and its own bind address. A server with an API key is not checked unless
+/// names and its own bind address. A server with an API key is not checked unless
 /// `serve.allowed_hosts` is set, which always turns the check on and allows the listed names
 /// beside the loopback ones; `*` turns it off. Without a key, a non-loopback address is served
 /// only with that list ([`check_exposure`]).
@@ -152,8 +151,6 @@ fn host_allowed(cfg: &Config, bind: Option<SocketAddr>, host: Option<&str>) -> b
         return false;
     };
     LOOPBACK_HOSTS.contains(&name.as_str())
-        // RFC 6761 has resolvers answer `*.localhost` with loopback themselves.
-        || name.ends_with(".localhost")
         || bind.is_some_and(|b| name == bind_host(b))
         || listed.is_some_and(|list| {
             list.iter()
@@ -239,8 +236,8 @@ mod tests {
         Some(s.parse().unwrap())
     }
 
-    /// The default policy guards a keyless loopback server: the loopback names, `*.localhost`
-    /// and its own bind address pass on any port (a forwarded port is not the attack), as does a
+    /// The default policy guards a keyless loopback server: the loopback names and its own bind
+    /// address pass on any port (a forwarded port is not the attack), as does a
     /// request with no `Host` (no browser sends one); every other name — the rebinding page's,
     /// or a non-loopback alias like `host.docker.internal` — is refused.
     #[test]
@@ -256,8 +253,6 @@ mod tests {
             "127.0.0.1:9999",
             "[::1]:8080",
             "[::1]",
-            "app.localhost",
-            "a.b.localhost:3000",
         ] {
             assert!(host_allowed(&c, bind, Some(ok)), "{ok} must pass");
         }
@@ -267,6 +262,8 @@ mod tests {
             "evil.example:8080",
             "host.docker.internal",
             "localhost.evil.example",
+            "app.localhost",
+            "a.b.localhost:3000",
             "127.0.0.2:8080",
             "user@localhost:8080",
             "",
@@ -291,6 +288,15 @@ mod tests {
             addr("127.0.0.5:8080"),
             Some("127.0.0.5:1")
         ));
+    }
+
+    /// A name under `localhost` passes only when the list holds it.
+    #[test]
+    fn a_name_under_localhost_passes_when_listed() {
+        let c = cfg(None, Some(&["app.localhost"]));
+        let bind = addr("127.0.0.1:8080");
+        assert!(host_allowed(&c, bind, Some("app.localhost:8080")));
+        assert!(!host_allowed(&c, bind, Some("other.localhost:8080")));
     }
 
     /// Every pairing of a bind address, an API key and an allow list: only a non-loopback address

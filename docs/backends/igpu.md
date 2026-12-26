@@ -79,6 +79,9 @@ coherently — slow (prefill ~3 t/s, decode ~0.4 t/s on 2 CU) but correct.
 
 ## The blocker that dominated the campaign: the per-submit watchdog
 
+Known issue:
+[A watchdog reset signals the fence and drops the work](../known-issues.md#a-watchdog-reset-signals-the-fence-and-drops-the-work).
+
 **The GPU hang watchdog is armed per SUBMIT, and infr recorded an entire forward
 pass into ONE command buffer.** On the 2-CU iGPU a Qwen3-8B prefill chunk is
 ~2.05 s of GPU work in a single job, and the device kills a job at ~2.06 s — a
@@ -183,6 +186,9 @@ page under `docs/perf/devices/` records these models, so they live here. PQ2_0
 - Qwen3-0.6B-Q2_K degenerates into repetition on the dGPU too = model quality.
 
 ## Operational rule (learned the hard way)
+
+Known issue:
+[A process that dies mid-submit wedges an integrated AMD GPU](../known-issues.md#a-process-that-dies-mid-submit-wedges-an-integrated-amd-gpu).
 
 **NEVER let a `timeout`/SIGTERM kill `infr` mid-GPU-submit on the iGPU.** It
 leaves an unkillable D-state task in `dma_fence_wait` holding the device, and

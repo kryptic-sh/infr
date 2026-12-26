@@ -438,6 +438,11 @@ collaborator:
 Everything from here on is infr's own: it adds to the organisation rules above
 and, where it says otherwise, it wins here.
 
+## Known issues
+
+- [`docs/known-issues.md`](docs/known-issues.md): read it when a build, a link,
+  a driver or CI fails in a way our code does not explain.
+
 ## Shell and local tests
 
 - Use Git Bash on Windows when available. Do not use PowerShell.
@@ -737,7 +742,8 @@ on every command. Run GPU commands one at a time.
   `git archive` stamps files with the commit time, older than the other tree's
   build output, so cargo silently reuses the other commit's artifacts (a build
   of one commit failed to compile against the other's `infr-vulkan` this way).
-  Check that the two binaries differ (`cmp`).
+  Check that the two binaries differ (`cmp`)
+  ([known issue](docs/known-issues.md#cargo-reuses-a-stale-build-of-sources-with-older-file-times)).
 
 ## Agent Orchestration and Workload
 
@@ -850,7 +856,8 @@ session that learns another sends it to the orchestrator, which adds it here.
   `/proc/pressure/io` (Linux) before starting another build.
 - A shader that builds here can fail in CI, whose `glslc` is older. Keep a
   global `const` in GLSL to plain literals: one set from `uintBitsToFloat(...)`
-  built locally and failed there.
+  built locally and failed there
+  ([known issue](docs/known-issues.md#an-older-glslc-rejects-uintbitstofloat-in-a-global-const)).
 - Stopping a script can leave the build or the GPU run it started going, even
   after the `gatr` lock is free. Look for its child processes, and end them by
   PID, before starting the next job or switching the tree's commit.
@@ -873,8 +880,10 @@ session that learns another sends it to the orchestrator, which adds it here.
 - `gh run list --branch main` lists every workflow's runs. Add
   `--workflow ci.yml`, or another one's green run looks like CI's.
 - A macOS job that was cancelled with no steps never got a runner. Read the
-  check run's annotations before looking for a bug.
-- Prettier versions disagree on the same file: run `npx --yes prettier@3.10.3`.
+  check run's annotations before looking for a bug
+  ([known issue](docs/known-issues.md#a-github-macos-job-never-gets-a-runner)).
+- Prettier versions disagree on the same file: run `npx --yes prettier@3.10.3`
+  ([known issue](docs/known-issues.md#prettier-versions-disagree-on-the-same-file)).
 - Give a sub-agent the exact tool paths and known limits in its brief, or each
   fresh one finds them out again.
 - A question goes up the chain: a sub-agent asks its session, a session asks the

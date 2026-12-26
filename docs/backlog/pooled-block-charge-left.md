@@ -75,3 +75,6 @@ about to commit, before the allocation it admits. Left:
   the same lag; not investigated.
 - Not run on Windows, Metal (which has no gpu-allocator) or any driver other
   than RADV.
+
+Known issue:
+[RADV's memory usage figure lags a process's own frees](../known-issues.md#radvs-memory-usage-figure-lags-a-processs-own-frees).

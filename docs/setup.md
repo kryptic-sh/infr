@@ -438,7 +438,8 @@ file.
 
 - **`glslc failed to compile` on Ubuntu 24.04** — its `glslc` package is shaderc
   2023.8, known not to build the shaders. Use a current Vulkan SDK or Ubuntu
-  26.04's package.
+  26.04's package
+  ([known issue](known-issues.md#ubuntu-2404s-glslc-cannot-compile-the-shaders)).
 - Other Linux-specific failures are not recorded in the tree.
 
 ### macOS

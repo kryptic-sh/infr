@@ -89,6 +89,10 @@ found on Metal and Intel; check it for a kernel on any backend.
 
 ## 6. Deterministic math
 
+Known issue:
+[An older `glslc` rejects `uintBitsToFloat` in a global `const`](../known-issues.md#an-older-glslc-rejects-uintbitstofloat-in-a-global-const),
+[`glslang` puts no `NoContraction` on an explicit `fma`](../known-issues.md#glslang-puts-no-nocontraction-on-an-explicit-fma).
+
 - Use the shared deterministic includes (`rope_angle.glsl`, `safe_tanh.glsl`)
   instead of ad-hoc inline formulas. Use `exact_div.glsl` only for bit-exact
   quantizers (and currently RoPE's `ff` divide), not for general norm or

@@ -15,6 +15,7 @@ pub const DENIED_BACKOFF: Duration = Duration::from_millis(20);
 /// fixture in the shared temp root: on Windows something else on the host (antivirus, the
 /// indexer) can deny a fresh path there for a moment, and `tempfile` tries a fresh name only
 /// after `AlreadyExists`. Any other error, and the last denial, come back as they are.
+/// Known issue: docs/known-issues.md, "Creating a temp file on a Windows runner is denied".
 pub fn retry_denied<T>(create: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     retry_denied_with(DENIED_BACKOFF, create)
 }

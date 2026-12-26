@@ -88,8 +88,9 @@ layout(binding = 3) buffer YB { float16_t y[]; };
 shared float xs[QK_NORM_ROPE_MAX_HD];
 #ifdef Q8_CACHE
 // The f16-rounded post-norm/rope values, staged as raw f16 bits for the per-block Q8 quantizer.
-// `uint16_t` keeps the round trip on the bits: `float(float16_t(x))` folds back to `x` on Mesa
-// (see `docs/backlog/anv-f16-round-trip-fold.md`), losing the rounding the unfused f16 buffer keeps.
+// `uint16_t` keeps the round trip on the bits: `float(float16_t(x))` folds back to `x` on Mesa (see
+// `docs/known-issues.md`, "Mesa folds an f16 round trip back to f32"), losing the rounding the
+// unfused f16 buffer keeps.
 shared uint16_t ys[QK_NORM_ROPE_MAX_HD];
 #endif
 shared float red[64];

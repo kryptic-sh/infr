@@ -247,6 +247,7 @@ pub fn try_make_compute_kernel(
     // a segfault on Intel/Mesa ANV: a coopmat pipeline whose tile size the device doesn't support).
     // Binding/dispatching that handle later is the actual crash — fail loudly HERE instead, with
     // the offending kernel named, rather than deref garbage downstream.
+    // Known issue: docs/known-issues.md, "ANV returns `VK_SUCCESS` with a null pipeline".
     if pipeline == vk::Pipeline::null() {
         undo(device);
         return Err(be(format!(

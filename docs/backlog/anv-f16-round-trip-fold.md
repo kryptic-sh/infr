@@ -28,3 +28,6 @@ those two `OpFConvert`s decorated `NoContraction` kept them. Left:
   to 0, so `sact + slo` would then miss it, by at most 6.1e-5 absolute.
   Theoretical: the devices that run `gemm.mmq_lo` keep f16 denormals, and a
   flushing device would flush a subnormal `dact` too.
+
+Known issue:
+[Mesa folds an f16 round trip back to f32](../known-issues.md#mesa-folds-an-f16-round-trip-back-to-f32).

@@ -67,6 +67,9 @@ is filled once. The spread is (max − min) / median over the same samples.
 
 ## Raphael iGPU, AMD Windows driver
 
+Known issue:
+[Staged uploads land wrong under AMD Windows on one Raphael iGPU](../known-issues.md#staged-uploads-land-wrong-under-amd-windows-on-one-raphael-igpu).
+
 Vulkan1, AMD Radeon(TM) Graphics (RDNA2, 2 CUs), driver 25.10.42, 512 MiB per
 arm, under `agent-lock perf` (no other agent job ran; the CPU was about 4% busy
 when read before the runs; the desktop is on the other GPU).
@@ -341,6 +344,9 @@ choose for weights. Two notes for the upload path:
 - A ring moved to system memory (`device_local/staged`) drops to 3.6 GB/s.
 
 ## Intel Xe1 iGPU, Mesa ANV
+
+Known issue:
+[ANV loses the device after importing a read-only file mapping](../known-issues.md#anv-loses-the-device-after-importing-a-read-only-file-mapping).
 
 The laptop's Intel iGPU, which the driver names `Intel(R) Graphics (RPL-U)`
 (Xe-LP), under Mesa 26.3.1 ANV (i915 kernel driver, Arch Linux), as Vulkan0.

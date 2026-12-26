@@ -19,3 +19,6 @@ staging type exists and never places staging in a `small_bar_window` heap.
 **Owed:** run `staged_40_mib_upload_round_trip_is_bit_identical` on
 mxaddict-pc's Raphael iGPU under the AMD Windows driver to confirm 0/40
 corruptions, then delete this item.
+
+Known issue:
+[Staged uploads land wrong under AMD Windows on one Raphael iGPU](../known-issues.md#staged-uploads-land-wrong-under-amd-windows-on-one-raphael-igpu).

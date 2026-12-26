@@ -37,11 +37,14 @@ runs:
     # #93 shows its optimizer rejecting deltanet_prep.comp's cooperative-matrix
     # multiply-add (whether it also lacks GL_EXT_integer_dot_product is
     # unverified). ubuntu-26.04 carries shaderc 2026.1, which builds them all.
+    # Known issue: docs/known-issues.md, "Ubuntu 24.04's `glslc` cannot compile the shaders".
     #
     # The cache holds the `.deb` files apt downloaded for glslc and whatever it
     # pulled in with it. On 2026-11-11 the runners could not resolve the Ubuntu
     # mirrors for long enough to fail three runs in a row, which a retry alone
     # does not survive.
+    # Known issue: docs/known-issues.md,
+    # "A package-feed outage fails the `glslc` install, and the run".
     - name: Install glslc (apt)
       id: linux
       if: runner.os == 'Linux'

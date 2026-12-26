@@ -29,3 +29,6 @@
   was dropped would cover every caller, where
   [`tolerance-gate-vram-settle`](tolerance-gate-vram-settle.md)'s options cover
   only `tolerance::gate`; or leave it, since it fails toward less room.
+
+Known issue:
+[RADV's memory usage figure lags a process's own frees](../known-issues.md#radvs-memory-usage-figure-lags-a-processs-own-frees).

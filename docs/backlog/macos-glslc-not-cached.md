@@ -10,3 +10,6 @@ index even with the bottle on disk, so the thing to try is caching the installed
 
 Also never run: the two fallback paths on Linux and Windows (feed down with an
 older entry; a cached copy that does not install).
+
+Known issue:
+[A package-feed outage fails the `glslc` install, and the run](../known-issues.md#a-package-feed-outage-fails-the-glslc-install-and-the-run).

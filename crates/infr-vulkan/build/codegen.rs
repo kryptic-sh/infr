@@ -143,6 +143,8 @@ pub fn gen_gemm_map(out: &Path, builds: &[Build]) {
 /// the two cannot drift. Written as a decimal literal, because older glslang (shaderc 2026.3) does
 /// not fold `uintBitsToFloat` in a global `const` initializer. `{:?}` prints the shortest decimal
 /// that parses back to the same `f32`, so the literal is the constant's exact value.
+/// Known issue: docs/known-issues.md,
+/// "An older `glslc` rejects `uintBitsToFloat` in a global `const`".
 pub fn gen_rope_limits(out: &Path) {
     let literal = format!("{:?}", infr_core::math::ROPE_ANGLE_MAX);
     let s = format!(

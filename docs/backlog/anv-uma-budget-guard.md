@@ -104,3 +104,8 @@ the free at once while the free figure came back about 2 s later. Left:
   `device_used`, which leaves out spilled buffers (`Backing::Vram { spilled }`),
   against a total that counts every heap. Found while reading for this fix, not
   reproduced; no such device is known.
+
+Known issue:
+[ANV's memory budget ignores unwritten allocations](../known-issues.md#anvs-memory-budget-ignores-unwritten-allocations),
+[ANV's free memory figure comes back late after a free](../known-issues.md#anvs-free-memory-figure-comes-back-late-after-a-free),
+[RADV's memory usage figure lags a process's own frees](../known-issues.md#radvs-memory-usage-figure-lags-a-processs-own-frees).

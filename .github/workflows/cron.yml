@@ -94,6 +94,7 @@ jobs:
   # `SpinPool::new`'s `rayon::current_num_threads()`. That is upstream code and
   # not something this repo can fix; Tree Borrows accepts it and still checks
   # everything this pool does.
+  # Known issue: docs/known-issues.md, "Miri rejects a retag inside `rayon_core`".
   #
   # `-Zmiri-ignore-leaks`: rayon's global pool threads are never joined, and miri
   # treats main exiting with live threads as an error. Nothing to do with the

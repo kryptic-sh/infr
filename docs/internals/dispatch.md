@@ -189,6 +189,9 @@ reset with a large `-u`.)_
 
 ### 0c. What cuts the work off on the integrated GPU (2026-11-18, later)
 
+Known issue:
+[A watchdog reset signals the fence and drops the work](../known-issues.md#a-watchdog-reset-signals-the-fence-and-drops-the-work).
+
 With bounded waits in place (`device.gpu_wait_timeout_ms`, see `gpu_wait.rs`)
 the reproduction of section 0b ends in an error instead of a hang, which made
 more of it measurable. All runs on `Vulkan1`; the harness runs are Qwen3.5-0.8B,
@@ -805,6 +808,9 @@ variants ran on the XTX only.
 The experiment code is not in the tree.
 
 ### The MX550's slow mode under sustained prefill (2026-12-01 to 2026-12-14)
+
+Known issue:
+[The NVIDIA MX550 drops into a slow mode under sustained prefill](../known-issues.md#the-nvidia-mx550-drops-into-a-slow-mode-under-sustained-prefill).
 
 Device or driver behaviour, cause outside infr not pinned down; worked around by
 the submit splitter, which bounds it. On the NVIDIA MX550 (TU117, proprietary

@@ -45,6 +45,8 @@ pub struct DeviceId {
 /// `VkDevice`. Drivers do not survive unbounded instance lifetimes in one process (NVIDIA's stops
 /// listing its GPU after a fixed number of them), and creating one is slow, so the process creates
 /// one and never destroys it.
+/// Known issue: docs/known-issues.md,
+/// "NVIDIA stops listing its GPU after 21 `VkInstance` lifetimes".
 ///
 /// **Lifetime.** Created by the first [`shared_vk`] that succeeds and never destroyed: it is leaked
 /// at exit, where the OS reclaims it with the process, as for any process-lifetime singleton. A

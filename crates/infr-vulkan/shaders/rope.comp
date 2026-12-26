@@ -162,8 +162,8 @@ layout(binding = 3) readonly buffer FB { float ff[]; };
 #if defined(POST_L2NORM) || defined(Q8_CACHE)
 #include "shared_limits.glsl"
 // The f16-rounded staged values as raw f16 bits: a `shared float` would let Mesa fold
-// `float(float16_t(x))` to `x` (see `docs/backlog/anv-f16-round-trip-fold.md`), losing the rounding
-// the unfused f16 buffer keeps.
+// `float(float16_t(x))` to `x` (see `docs/known-issues.md`, "Mesa folds an f16 round trip back to
+// f32"), losing the rounding the unfused f16 buffer keeps.
 shared uint16_t ys[QK_NORM_ROPE_MAX_HD];
 #endif
 #ifdef POST_L2NORM

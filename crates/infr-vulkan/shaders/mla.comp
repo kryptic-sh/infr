@@ -153,6 +153,7 @@ shared float sgred[2 * MLA_SG_KB * MLA_NSG];
 // still split and regroup one. Functions of their own because on a variable of `main` glslang
 // carries `precise` back through every value it is computed from, the score dots among them, and
 // it stops at a function's parameters.
+// Known issue: docs/known-issues.md, "`glslang` puts no `NoContraction` on an explicit `fma`".
 float running_sum(float sum, float alpha, float batch_sum) {
     precise float s = sum * alpha + batch_sum;
     return s;
@@ -177,6 +178,8 @@ vec2 kread2(uint j, uint d_pair) {
 // barrier means a caller's subsequent read of the result by lane 0 is ordered.
 // NOTE: the reduction is INLINED at both call sites in `main` — a `barrier()` inside this
 // helper, called from a loop, deadlocked the workgroup on RDNA3 (RADV/ACO). Keep it that way.
+// Known issue: docs/known-issues.md,
+// "A `barrier()` in a function called from a loop deadlocks RADV on RDNA3".
 
 void main() {
     uint tid = gl_LocalInvocationID.x;

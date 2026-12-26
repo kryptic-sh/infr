@@ -471,6 +471,8 @@ impl VulkanBackend {
 /// Between the NVIDIA proprietary driver and ANV, a copy from the imported buffer loses the
 /// importing device in one direction and reads wrong bytes in the other. Refusing every pair across
 /// drivers returns the error each transport already answers with its host-bounce fallback.
+/// Known issue: docs/known-issues.md,
+/// "Sharing a dma-buf between ANV and the NVIDIA driver fails".
 fn import_same_driver(
     exporter: Option<vk::DriverId>,
     importer: Option<vk::DriverId>,

@@ -92,6 +92,8 @@ impl PendingSegment {
 /// segment's two-stamp pool, null when it was recorded untimed; it is only read here, never
 /// destroyed. Returns the interval in ns, `None` for an untimed segment.
 ///
+/// Known issue: docs/known-issues.md, "A watchdog reset signals the fence and drops the work".
+///
 /// The stamps double as a completion check. A signalled fence does not prove the work ran: after a
 /// hang-watchdog reset (Windows TDR, an engine timeout) AMD's Windows driver signalled the fence of
 /// a forward on the integrated GPU after about 6 s, and a `WAIT` read of its stamps then never

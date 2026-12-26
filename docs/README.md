@@ -33,6 +33,12 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
 `config.md`, `kernel-tuning.md`, `server.md` (user-facing reference) and
 `sponsoring.md`.
 
+## When something fails
+
+- [known-issues.md](known-issues.md): faults in compilers, build tools, CI
+  runners, drivers, operating systems and dependencies that we meet and cannot
+  fix here.
+
 ## Getting started
 
 - [setup.md](setup.md): build and run infr on Linux, macOS and Windows,

@@ -118,6 +118,7 @@ float f16_read_ceil(float x) {
 // magnitude, where f16 rounds to inf, and NaN unchanged. Taken on the bits rather than as
 // `float(float16_t(x))`: a driver may fold that round trip back to `x` (Mesa's inexact
 // algebraic rules do), which would lose exactly the rounding the remainder is taken against.
+// Known issue: docs/known-issues.md, "Mesa folds an f16 round trip back to f32".
 float f16_round(float x) {
     float a = abs(x);
     if (a < 6.103515625e-05) {

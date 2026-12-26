@@ -7,6 +7,8 @@
 // may compute it that way, and for a large argument e^x overflows in both the numerator and the
 // denominator, and inf / inf is NaN; some drivers return NaN there instead of +-1. A large
 // argument is therefore not one to hand the built-in.
+// Known issue: docs/known-issues.md,
+// "AMD's Windows driver returns NaN from `tanh` of a large argument".
 //
 // The clamp changes no result on a driver whose `tanh` is correct: in binary32, tanh(x) already
 // rounds to exactly +-1.0 for |x| above about 9.01, so every argument past the limit gives the

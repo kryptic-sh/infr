@@ -766,6 +766,9 @@ in the code, 2026-12-26). Which side the emulation follows is decided in
 
 ### What stays exact, and why
 
+Known issue:
+[AMD's Windows driver returns NaN from `tanh` of a large argument](../known-issues.md#amds-windows-driver-returns-nan-from-tanh-of-a-large-argument).
+
 Two groups of operations are held to the CPU rather than to the driver: RoPE's
 angle (the Dekker product of its reduction and the divide by the frequency
 factor, held to f64 and to the CPU's quotient), and the quantizers' scale and

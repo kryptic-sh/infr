@@ -28,6 +28,7 @@ pub const SETTLE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 ///
 /// Settled means stable, not released: a driver that holds the figure flat for longer than the
 /// readings span and only then moves it passes here early, with the freed memory still counted.
+/// Known issue: docs/known-issues.md, "RADV's memory usage figure lags a process's own frees".
 pub fn settled(what: &str, mut read: impl FnMut() -> u64) -> u64 {
     let start = std::time::Instant::now();
     let first = read();

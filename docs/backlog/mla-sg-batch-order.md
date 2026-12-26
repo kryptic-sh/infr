@@ -54,3 +54,6 @@ for each attention build first. `native_gemm.comp`, `sample_topk.comp` and most
   whether any driver splits or regroups one.
 
 Pin each order or say it is measured, per driver.
+
+Known issue:
+[`glslang` puts no `NoContraction` on an explicit `fma`](../known-issues.md#glslang-puts-no-nocontraction-on-an-explicit-fma).

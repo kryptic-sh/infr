@@ -96,6 +96,7 @@ pub fn budget_ceiling<H>(
 /// one driver whose free figure is known not to drop with an allocation. Elsewhere the probe could
 /// only confirm the reading is honest, and its allocations are not free of effect on every driver
 /// (docs/backlog/amdwin-igpu-nan-budget.md).
+/// Known issue: docs/known-issues.md, "ANV's memory budget ignores unwritten allocations".
 pub fn budget_probe_applies(probe: &crate::caps::DeviceProbe, unified_memory: bool) -> bool {
     unified_memory
         && probe.driver_id_reported

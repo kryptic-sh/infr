@@ -10,6 +10,9 @@
 //! every subsequent client got `ENOMEM` opening the render node and the GPU vanished from Vulkan
 //! enumeration until a reboot. Two `amdgpu_gpu_recover` cycles did not free it.
 //!
+//! Known issue: docs/known-issues.md,
+//! "A process that dies mid-submit wedges an integrated AMD GPU".
+//!
 //! There are driver bugs under that, but the loaded gun is ours: `infr` installed no signal
 //! handlers at all, so the default disposition (terminate immediately) fired mid-ioctl. The fix is
 //! this latch:

@@ -97,6 +97,8 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// time, each on its own thread, Metal can fail the call ("cannot pack") or read a null pointer and
 /// take the process down. [`State`]'s lock covers one archive, so backends that save together need
 /// this one. Apple documents no threading rule for the call.
+/// Known issue: docs/known-issues.md,
+/// "Metal fails or crashes when two archives are serialized at once".
 static SERIALIZE: Mutex<()> = Mutex::new(());
 
 /// Live state behind one lock: what the archive contains, whether it needs saving, and whether we

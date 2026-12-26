@@ -23,3 +23,6 @@ quickest repro.
   PRs 105 to 107 and 112). Whether any other device shows a slow mode like this
   is not known; the RX 580 contributor's issue (#124) is the place to ask for an
   `infr bench -p 2048 -n 0 -r 6` with `gemm.kq_fma` on.
+
+Known issue:
+[The NVIDIA MX550 drops into a slow mode under sustained prefill](../known-issues.md#the-nvidia-mx550-drops-into-a-slow-mode-under-sustained-prefill).

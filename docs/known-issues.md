@@ -1,0 +1,414 @@
+# Known issues
+
+Faults in software infr depends on and cannot fix here: compilers, build tools,
+CI runners, drivers, operating systems and dependencies. Each entry says what is
+affected, what it looks like, what causes it, how to avoid it, where it stands
+upstream, and what lets us delete the entry. Work of ours that follows from one
+is a [backlog](backlog/README.md) item. A version is the one a run or a document
+recorded, not the only one affected. The entries are grouped as build and tools,
+CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
+
+## Ubuntu 24.04's `glslc` cannot compile the shaders
+
+- **Affects:** shaderc 2023.8, Ubuntu 24.04's `glslc` package.
+- **Looks like:** `glslc failed to compile shaders/...`.
+- **Cause:** issue #93 shows its optimizer rejecting `deltanet_prep.comp`'s
+  cooperative-matrix multiply-add. Whether it also lacks
+  `GL_EXT_integer_dot_product` is unverified.
+- **Avoid it:** a current Vulkan SDK, or Ubuntu 26.04's package
+  ([setup](setup.md), [CI](testing/ci-matrix.md)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## An older `glslc` rejects `uintBitsToFloat` in a global `const`
+
+- **Affects:** shaderc 2026.3's glslang; the newer local one built it.
+- **Looks like:** a shader that builds here fails in CI.
+- **Cause:** it does not fold `uintBitsToFloat(...)` in the initializer of a
+  global `const`.
+- **Avoid it:** keep global `const` initializers to plain literals
+  ([shader rules](internals/shader-guidelines.md)); `gen_rope_limits`
+  (`crates/infr-vulkan/build/codegen.rs`) writes `ROPE_SINCOS_MAX` as a decimal
+  literal for it.
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## `glslang` puts no `NoContraction` on an explicit `fma`
+
+- **Affects:** shaderc v2026.4 (glslang 11.1.0-1566-ge1b562a8), at `-O` and
+  `-O0`.
+- **Looks like:** `precise float x = fma(a, b, c);` gets no `NoContraction` in
+  `spirv-dis`, unlike `precise float y = a * b + c;`.
+- **Cause:** seen in the SPIR-V: the decoration is on `OpFMul` and `OpFAdd`
+  only, not on `OpExtInst ... Fma`.
+- **Avoid it:** where the order of a sum must hold, spell its multiply-add
+  `a * b + c` ([shader rules](internals/shader-guidelines.md),
+  [kernels that still use `fma`](backlog/mla-sg-batch-order.md)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## Cargo reuses a stale build of sources with older file times
+
+- **Affects:** two source trees sharing one `CARGO_TARGET_DIR`, such as two
+  commits exported with `git archive`.
+- **Looks like:** one commit fails to compile against the other's `infr-vulkan`,
+  or a build "succeeds" and tests the wrong code.
+- **Cause:** `git archive` stamps files with the commit time, older than the
+  other tree's build output, so cargo takes them as unchanged.
+- **Avoid it:** one target directory per tree; otherwise
+  `find <dir>/crates -type f -exec touch {} +` before each build, and `cmp` the
+  binaries ([AGENTS.md](../AGENTS.md), "How work is run").
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## Prettier versions disagree on the same file
+
+- **Affects:** `npx prettier` on the markdown docs.
+- **Looks like:** different versions disagree on the same file.
+- **Cause:** not diagnosed.
+- **Avoid it:** `npx --yes prettier@3.10.3`.
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## `tokenizers`' trainer code breaks the MSVC link
+
+- **Affects:** Windows MSVC builds with `tokenizers` 0.20's `esaxx_fast`
+  feature.
+- **Looks like:** the `LNK4098` linker warning, which fails a build that denies
+  linker warnings, as CI did.
+- **Cause:** its C++ build links the static C runtime, which clashes with the
+  dynamic one.
+- **Avoid it:** keep `default-features = false` without `esaxx_fast` (the root
+  `Cargo.toml`).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## Miri rejects a retag inside `rayon_core`
+
+- **Affects:** Miri under its default Stacked Borrows model, with `rayon`.
+- **Looks like:** the Miri job fails inside `rayon_core`'s thread registry,
+  reached from `rayon::current_num_threads()`.
+- **Cause:** code upstream of us; Tree Borrows accepts it.
+- **Avoid it:** `-Zmiri-tree-borrows`, as `.github/workflows/cron.yml` does.
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## `llguidance`'s decimal arithmetic cannot enforce some number limits
+
+- **Affects:** `llguidance` 1.11.0 and `derivre` 0.3.13 (`Cargo.lock`);
+  `grammar/caps.rs` was written against `llguidance` 1.9.
+- **Looks like:** a `400` for a schema with a very fine or very large
+  `multipleOf`, two steps that combine badly, or an integer bound beyond `i64`.
+- **Cause:** its `multipleOf` matcher works in 32 bits, so a step finer than
+  `NUMBER_STEP` is computed wrong; a large enough coefficient is compiled slowly
+  or fails at the first mask; it holds integer bounds as `i64`; and its float
+  conversion mangles a step such as `0.0007`.
+- **Avoid it:** `check_schema` in `crates/infr-llama/src/grammar/caps.rs`
+  refuses the others, with `MAX_STEP_COEFFICIENT` as infr's safety margin on the
+  coefficient, while `0.0007` gets `llguidance`'s own error; `cap_numbers`
+  inserts no finer step ([server reference](server.md),
+  [what is left](backlog/serve-json-mode-leftovers.md)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## `llguidance` refuses valid schemas with added bounds in intersections
+
+- **Affects:** `llguidance` 1.11.0 (`Cargo.lock`); `grammar/caps.rs` was written
+  against 1.9.
+- **Looks like:** a valid schema is refused once number bounds or the "any
+  value" definition are added inside `allOf`, an applicator beside sibling
+  keywords, or a property that also matches a pattern property.
+- **Cause:** not known.
+- **Avoid it:** infr adds nothing there, so a run of digits there can reach
+  `max_tokens` ([server reference](server.md),
+  [what is left](backlog/serve-json-mode-leftovers.md)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## A GitHub macOS job never gets a runner
+
+- **Affects:** the `macos` job on GitHub-hosted runners.
+- **Looks like:** the job is cancelled with no steps.
+- **Cause:** no runner was assigned. The check run's annotations say why.
+- **Avoid it:** read the annotations before looking for a bug. It does not hold
+  a slice that is not macOS- or Metal-specific, but it still blocks a release
+  ([AGENTS.md](../AGENTS.md), "Branch and delivery").
+- **Upstream:** none known.
+- **Delete when:** unknown.
+
+## A package-feed outage fails the `glslc` install, and the run
+
+- **Affects:** CI runners: apt on Ubuntu, Homebrew and GitHub Packages on macOS.
+- **Looks like:** every job fails at the install step; a release is skipped. On
+  2026-11-11 the runners could not resolve the Ubuntu mirrors for three runs in
+  a row.
+- **Cause:** the feed is unreachable from the runner.
+- **Avoid it:** `.github/actions/install-glslc` retries, and caches on Linux and
+  Windows ([CI](testing/ci-matrix.md)). macOS has no cache
+  ([backlog](backlog/macos-glslc-not-cached.md)).
+- **Upstream:** none known.
+- **Delete when:** unknown.
+
+## Creating a temp file on a Windows runner is denied
+
+- **Affects:** `windows-2025` runners, `tempfile` 3.27.
+- **Looks like:** `PermissionDenied`, "Access is denied" (os error 5), from
+  `NamedTempFile::new()` or `tempdir()` in the shared temp root.
+- **Cause:** not reproduced. Inferred: antivirus or the indexer holds the fresh
+  path; `tempfile` does not try another name after a denial.
+- **Avoid it:** wrap the call in `infr_plat::test_support::retry_denied`
+  ([history](testing/ci-matrix.md#temp-files-on-windows)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## A watchdog reset signals the fence and drops the work
+
+- **Affects:** AMD's Windows driver (integrated GPU), and `amdgpu` on Linux
+  under RADV (integrated GPU).
+- **Looks like:** a wait returns success after about 2 s or more, then the next
+  submit reports a lost device; or a timestamp read with `WAIT` never returns
+  and spins a core.
+- **Cause:** seen: the reset force-signals the fence of the work it threw away.
+  On Windows it is logged as `LiveKernelEvent` 0x141, not event 4101.
+- **Avoid it:** keep submits short; read timestamps without waiting and treat a
+  missing closing one as a lost device ([dispatch](internals/dispatch.md),
+  [iGPU](backends/igpu.md);
+  [what is unchecked](backlog/bounded-gpu-waits-unverified.md)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## A process that dies mid-submit wedges an integrated AMD GPU
+
+- **Affects:** `amdgpu` on Linux, integrated GPUs.
+- **Looks like:** a task stuck unkillable in D state (`drm_suballoc_insert`, or
+  `dma_fence_wait`), its buffers never released, so later clients get `ENOMEM`
+  opening the render node; the GPU leaves the Vulkan enumeration
+  (`no such Vulkan device`) until reboot. Two `amdgpu_gpu_recover` cycles did
+  not free it.
+- **Cause:** seen after a `SIGTERM` with a prefill submit in flight. That there
+  are driver bugs underneath is inferred, not diagnosed.
+- **Avoid it:** the CLI drains the GPU on the first `SIGINT` or `SIGTERM`
+  (`infr_core::shutdown`). `SIGKILL`, a second signal, or a host without the
+  handler still dies mid-submit; give a GPU job a generous `timeout`
+  ([iGPU](backends/igpu.md#operational-rule-learned-the-hard-way)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## RADV's memory usage figure lags a process's own frees
+
+- **Affects:** Mesa RADV: the Raphael iGPU (Mesa 25.3.5), the RX 7900 XTX and
+  the RX 9060 XT.
+- **Looks like:** the next `VK_EXT_memory_budget` reading still counts freed
+  memory. On the RX 7900 XTX a dropped session settled half a second later; on
+  the Raphael a dropped backend's 52 MiB was gone 100 ms later. On the RX 9060
+  XT a paged run opened right after a resident one was refused, with about 11 to
+  14 GiB of freed memory still counted.
+- **Cause:** seen: the driver's reported usage falls late.
+- **Avoid it:** settle the reading before sizing on it (`infr_testkit::settle`);
+  [pooled blocks](backlog/pooled-block-charge-left.md),
+  [shared instance](backlog/shared-instance-loose-ends.md),
+  [budget ceiling](backlog/anv-uma-budget-guard.md).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## AMD's proprietary and AMDVLK drivers report cooperative matrix on every GPU
+
+- **Affects:** `AMD_PROPRIETARY` and `AMD_OPEN_SOURCE` (AMDVLK) drivers, GPUs
+  older than RDNA3.
+- **Looks like:** coopmat support reported by a card with no matrix unit.
+- **Cause:** not our observation: llama.cpp's comment on its own rule, which
+  infr follows.
+- **Avoid it:** infr refuses it there (`coopmat_trust`); Mesa RADV is believed.
+- **Upstream:** none known.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## AMD's Windows driver returns NaN from `tanh` of a large argument
+
+- **Affects:** the AMD Windows driver (`driver_version=0x800161`) on the Ryzen
+  9950X3D iGPU. The RX 7900 XTX under the same driver family returns ±1, as does
+  RADV on the same chip.
+- **Looks like:** NaN logits deep into a long prompt: a gemma-3-1b GELU gate of
+  16.8 reached it.
+- **Cause:** inferred: Vulkan lets a driver compute `tanh` from `exp`, which
+  would overflow to inf / inf. Seen: NaN at 16.8, correct up to 12.
+- **Avoid it:** `safe_tanh.glsl`, which every shader takes
+  ([math](internals/math.md#what-stays-exact-and-why)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## Staged uploads land wrong under AMD Windows on one Raphael iGPU
+
+- **Affects:** the AMD Windows driver on one machine's Raphael iGPU. The driver
+  of the corrupted runs is not recorded; a probe on 25.10.42 came back right 20
+  of 20 ([measurements](perf/vulkan-uma-memory.md)). A second Raphael (Ryzen 5
+  7600, 26.11.2) had 0 of 160 bad, but it has no separate 256 MiB heap, so that
+  does not clear the bug.
+- **Looks like:** a 40 MiB upload comes back wrong in 19 to 20 of 40 round
+  trips: a 2 MiB block lands 64 KiB or 1.6 MiB further on.
+- **Cause:** seen with staging in the separate 256 MiB device-local host-visible
+  heap; none from system RAM. The sequence that triggers it is not pinned down.
+- **Avoid it:** infr keeps staging in host-visible system memory
+  ([measurements](perf/vulkan-uma-memory.md);
+  [check owed](backlog/igpu-staged-upload-corrupt.md)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## RADV's int8 cooperative matrix hung the GPU
+
+- **Affects:** an older Mesa RADV (commit `ad82a77`'s time; version not
+  recorded).
+- **Looks like:** the GPU hangs when an int8 (`SINT8` x `UINT8` to `SINT32`)
+  cooperative matrix kernel runs; validation flags nothing.
+- **Cause:** seen at execution; not diagnosed. It enumerated as supported.
+- **Avoid it:** the int8 tiers stay opt-in, or on by table row for the AMD
+  Windows driver only ([kernel tuning](kernel-tuning.md)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## A `barrier()` in a function called from a loop deadlocks RADV on RDNA3
+
+- **Affects:** Mesa RADV (ACO) on RDNA3; version not recorded.
+- **Looks like:** the workgroup deadlocks.
+- **Cause:** seen with `mla.comp`'s sum reduction as a helper; the same tree in
+  `argmax.comp`'s `main` works. Not diagnosed.
+- **Avoid it:** write the reduction inline (`mla.comp`,
+  `lightning_indexer.comp`).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## Mesa folds an f16 round trip back to f32
+
+- **Affects:** Mesa NIR, seen on ANV (Raptor Lake-U iGPU).
+- **Looks like:** `float(float16_t(x))` returns `x` unrounded, so GPU and host
+  codes differ.
+- **Cause:** NIR folds `f2f32(f2f16(x))` unless the conversions are exact, and
+  GLSL cannot mark them so.
+- **Avoid it:** round on the bits (`f16_round`), or stage as `uint16_t`
+  ([what is left](backlog/anv-f16-round-trip-fold.md)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## ANV returns `VK_SUCCESS` with a null pipeline
+
+- **Affects:** Mesa ANV, a cooperative-matrix tile size the device does not
+  support.
+- **Looks like:** a segmentation fault when the pipeline is bound or dispatched.
+- **Cause:** seen: `vkCreateComputePipelines` succeeds and returns
+  `VK_NULL_HANDLE`.
+- **Avoid it:** pick only enumerated tile shapes, and check the handle.
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## ANV's memory budget ignores unwritten allocations
+
+- **Affects:** Mesa ANV on a unified-memory iGPU (RPL-U).
+- **Looks like:** `heapBudget` minus `heapUsage` does not drop when memory is
+  allocated, only once it is written.
+- **Cause:** it reports the budget as `heapUsage` plus about 0.9 of
+  `MemAvailable`.
+- **Avoid it:** infr probes this at open and holds readings to a ceiling
+  ([what is left](backlog/anv-uma-budget-guard.md)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## ANV's free memory figure comes back late after a free
+
+- **Affects:** Mesa ANV on a unified-memory iGPU (RPL-U).
+- **Looks like:** a backend opened right after another closes sees less room
+  than there is.
+- **Cause:** seen: the usage drops on the free at once, and the free figure
+  (from the budget) comes back about 2 s later.
+- **Avoid it:** nothing in the library
+  ([what is left](backlog/anv-uma-budget-guard.md)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## ANV loses the device after importing a read-only file mapping
+
+- **Affects:** Mesa ANV, `VK_EXT_external_memory_host`.
+- **Looks like:** the import succeeds and the device is lost at the next submit,
+  even one that does not use it.
+- **Cause:** seen with `HOST_ALLOCATION` on a read-only `mmap`; a copy-on-write
+  mapping works.
+- **Avoid it:** infr tries the import on a throwaway backend first
+  ([measurements](perf/vulkan-uma-memory.md#intel-xe1-igpu-mesa-anv)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## Sharing a dma-buf between ANV and the NVIDIA driver fails
+
+- **Affects:** Intel RPL-U Xe-LP on Mesa ANV 26.3.1-arch1.3 with an NVIDIA MX550
+  on driver 620.73.04, kernel 7.3.6-arch1-1.
+- **Looks like:** NVIDIA memory imported by ANV: the copy loses the Intel device
+  with "intel: the execbuf ioctl keeps returning ENOMEM". ANV memory imported by
+  NVIDIA: no error, and 498265 of 1048576 bytes read back wrong, the wrong ones
+  zero.
+- **Cause:** unknown. Each import itself succeeds, so Vulkan reports nothing.
+- **Avoid it:** `p2p_import` refuses an export from another driver, and the
+  transports stage through host RAM. The repro is `p2p_external_memory_probe`
+  (`crates/infr-vulkan/tests/interconnect_probe.rs`) with the refusal disabled;
+  it runs every direction in one process, so those after the loss report a lost
+  device. The per-direction results above came from a throwaway test, not in the
+  tree, that ran one direction per process.
+  [What is left](backlog/dmabuf-cross-driver.md).
+- **Upstream:** not reported.
+- **Delete when:** both directions move verified bytes across repeated copies,
+  in separate processes, on a named driver pair and version, and that pair is
+  allowed.
+
+## NVIDIA stops listing its GPU after 21 `VkInstance` lifetimes
+
+- **Affects:** NVIDIA driver 620.73.04.
+- **Looks like:** the GPU disappears from the enumeration partway through a test
+  suite or `infr tune check`.
+- **Cause:** seen: 21 instances created and destroyed in one process.
+- **Avoid it:** one `VkInstance` per process (`SharedVk`).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## The NVIDIA MX550 drops into a slow mode under sustained prefill
+
+- **Affects:** MX550 (TU117), drivers 620.73.04 (with GSP firmware, kernel
+  7.3.6) and 620.85.02.
+- **Looks like:** one forward takes 17.2 to 24.0 s of GPU time against 0.4 to
+  0.8 s.
+- **Cause:** not pinned down; device or driver.
+- **Avoid it:** the submit splitter bounds it
+  ([diagnosis](internals/dispatch.md#the-mx550s-slow-mode-under-sustained-prefill-2026-12-01-to-2026-12-14);
+  [next steps](backlog/mx550-slow-mode.md)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## Metal fails or crashes when two archives are serialized at once
+
+- **Affects:** Metal's `MTLBinaryArchive`; versions not recorded.
+- **Looks like:** `serializeToURL:` fails with "cannot pack", or the process
+  crashes on a null pointer.
+- **Cause:** seen with several threads saving together; Apple documents no
+  threading rule for the call.
+- **Avoid it:** one save at a time in a process (`SERIALIZE` in
+  `crates/infr-metal/src/pcache.rs`; [Metal](backends/metal.md)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## A crash while Metal saves an archive leaves `<UUID>.metallib` files
+
+- **Affects:** Apple M3 Pro, macOS 26.7.1.
+- **Looks like:** stray `.metallib` files in infr's cache directory, 0.4 to 0.6
+  MB or empty.
+- **Cause:** `serializeToURL:` writes a temporary file of its own beside the
+  target.
+- **Avoid it:** delete them by hand; the sweep does not
+  ([backlog](backlog/metal-archive-temp-leftovers.md)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## Each Metal archive save leaves a folder in Apple's GPU archiver cache
+
+- **Affects:** Apple M3 Pro, macOS 26.7.1.
+- **Looks like:** `gpuarchiver-<6 hex digits>` folders under
+  `com.apple.gpuarchiver`, about 764 KiB each in a sample, that do not go away.
+- **Cause:** Metal writes them, one per save.
+- **Avoid it:** nothing yet ([backlog](backlog/metal-gpuarchiver-folders.md)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.

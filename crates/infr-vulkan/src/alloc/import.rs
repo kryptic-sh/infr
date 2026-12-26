@@ -475,6 +475,8 @@ impl VulkanBackend {
     /// prefix of `bytes` and reading it on the GPU completes without losing the device or
     /// corrupting bytes. Guards against drivers such as Mesa ANV that accept `vkAllocateMemory`
     /// on a read-only file mapping and lose the device on the next submit.
+    /// Known issue: docs/known-issues.md,
+    /// "ANV loses the device after importing a read-only file mapping".
     fn probe_read_only_import(&self, bytes: &Arc<dyn AsRef<[u8]> + Send + Sync>) -> bool {
         let mut cfg = (*self.cfg).clone();
         cfg.kernels.vulkan.pipeline_cache_disk = false;

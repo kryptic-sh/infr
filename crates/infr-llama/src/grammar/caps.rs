@@ -6,6 +6,12 @@
 //! rewrites a schema so every number it admits is bounded, the way llama.cpp's
 //! `json-schema-to-grammar` bounds its `integral-part` and `decimal-part`, without refusing any
 //! value the schema's own keywords single out.
+//!
+//! Known issue: docs/known-issues.md,
+//! "`llguidance`'s decimal arithmetic cannot enforce some number limits".
+//!
+//! Known issue: docs/known-issues.md,
+//! "`llguidance` refuses valid schemas with added bounds in intersections".
 
 use serde_json::{Map, Value};
 

@@ -198,6 +198,7 @@ pub(super) fn select_coopmat_sub_tiers(
     // in addition to `caps.i8_coopmat()`, AND that the accumulator-layout known-answer probe
     // recognised this driver's layout (`verify_i8_coopmat_layout`), before ever dispatching the
     // kernel.
+    // Known issue: docs/known-issues.md, "RADV's int8 cooperative matrix hung the GPU".
     let i8c = vk::ComponentTypeKHR::SINT8;
     let i32c = vk::ComponentTypeKHR::SINT32;
     let coopmat_i8 = crate::caps::select_coopmat_shape(

@@ -182,6 +182,8 @@ pub enum CoopmatTrust {
 ///   only on RDNA3 or newer ([`DeviceArch::rdna3_or_newer`]). `MESA_RADV` — this box — is
 ///   believed on any architecture, exactly as upstream does, so RADV behaviour is unchanged by this
 ///   rule.
+///   Known issue: docs/known-issues.md,
+///   "AMD's proprietary and AMDVLK drivers report cooperative matrix on every GPU".
 /// * **Intel pre-Xe2 regresses on cooperative matrix** (upstream allows Xe2, plus an INTEGRATED Xe1
 ///   on the Windows proprietary driver). infr refuses only the 16x16x16 tier there rather than all
 ///   coopmat: the 8x8x16 tile Alchemist actually enumerates is already behind a default-off opt-in

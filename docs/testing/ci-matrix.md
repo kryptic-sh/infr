@@ -5,6 +5,11 @@ single-platform.
 
 ## The matrix
 
+Known issue:
+[Ubuntu 24.04's `glslc` cannot compile the shaders](../known-issues.md#ubuntu-2404s-glslc-cannot-compile-the-shaders),
+[A package-feed outage fails the `glslc` install, and the run](../known-issues.md#a-package-feed-outage-fails-the-glslc-install-and-the-run),
+[A GitHub macOS job never gets a runner](../known-issues.md#a-github-macos-job-never-gets-a-runner).
+
 Each OS has one job, built on `kryptic-sh/actions/rust-checks`: `linux`
 (`ubuntu-26.04`), `windows` (`windows-2025`) and `macos` (`macos-15`). The
 action sets up the toolchain, the cache and nextest, then runs each generic
@@ -274,6 +279,9 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   sha they pushed, and the orchestrator watches its CI run.
 
 ## Temp files on Windows
+
+Known issue:
+[Creating a temp file on a Windows runner is denied](../known-issues.md#creating-a-temp-file-on-a-windows-runner-is-denied).
 
 Recorded 2026-11-17 to 2026-12-06, as Windows test runs failed to create temp
 files:

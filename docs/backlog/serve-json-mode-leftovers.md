@@ -27,3 +27,7 @@ unless marked. The decisions and what JSON mode does are in `docs/server.md`,
   `max_prompt_tokens` overrides in `chat/metal.rs`; JSON mode on Metal; the
   DiffusionGemma reply trim on a real model (its sizing is tested as a pure
   function).
+
+Known issue:
+[`llguidance`'s decimal arithmetic cannot enforce some number limits](../known-issues.md#llguidances-decimal-arithmetic-cannot-enforce-some-number-limits),
+[`llguidance` refuses valid schemas with added bounds in intersections](../known-issues.md#llguidance-refuses-valid-schemas-with-added-bounds-in-intersections).

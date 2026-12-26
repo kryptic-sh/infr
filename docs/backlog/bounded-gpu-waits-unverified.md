@@ -72,3 +72,6 @@
   reproduction exits and `infr devices` lists both GPUs afterwards); a
   long-lived embedder that recreates backends after a failure would keep the
   leaked one.
+
+Known issue:
+[A watchdog reset signals the fence and drops the work](../known-issues.md#a-watchdog-reset-signals-the-fence-and-drops-the-work).

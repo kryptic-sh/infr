@@ -1,6 +1,7 @@
 //! Placement decisions: the prefill chunk and its pins.
 
 use super::*;
+use infr_vulkan::{ATTN_MROWS_CHUNK, ATTN_SPLIT, SPLIT_K_END_ROWS};
 
 mod room;
 #[cfg(test)]
@@ -48,18 +49,18 @@ pub use layer_major::{
 ///   A backend that cannot use the tile's room ([`Backend::attn_score_tile`]) is charged the
 ///   split-K partials of a short turn instead (`short_turn_split_bytes`), at every chunk height.
 ///   Below the 256-row rung a head-128 model is charged the part beyond its `nonfa_pv` room
-///   (`attn_pv_extra`) of a 63-row, 33-chunk bound, floored by the short-turn partials clamped to
-///   the tile-shaped size. That bound is the adaptive per-row grid's target (32, 33 when floor
-///   division rounds up); its 1024-key chunk ceiling passes 33 chunks past about 34k keys, and
-///   the rows-batched grid, which takes the short turns with few KV heads, uses fixed 256-key
-///   chunks and passes 33 chunks past about 8k keys. So for deeper spans that bound
-///   (`head128_split_bound`) is a reserve floor, not a maximum. Where a model carried the tile, it
-///   keeps it with a lightning indexer (its score buffer grows with depth on every device), and a
-///   DiffusionGemma model keeps it too (a canvas mask refuses the non-coopmat flash tier and
-///   always takes split-K over the `canvas_length` rows, whose partials outgrow a short turn's
-///   price at depth). Uniform-hd-128 no-SWA models keep no tile term on any backend; on a backend
-///   without the tile they take the same below-256-row shortfall charge, and their price is
-///   unchanged at 256 rows and up.
+///   (`attn_pv_extra`) of `head128_split_bound`, floored by the short-turn partials clamped to the
+///   tile-shaped size. That bound counts one chunk past the adaptive per-row grid's target
+///   ([`ATTN_SPLIT`], whose floor division can add one). The grid's chunk ceiling passes that count
+///   on deep enough spans, and the rows-batched grid, which takes the short turns with few KV
+///   heads, passes it sooner with its fixed [`ATTN_MROWS_CHUNK`]-key chunks. So for deeper spans it
+///   is a reserve floor, not a maximum. Where a model carried the tile, it keeps it with a
+///   lightning indexer (its score buffer grows with depth on every device), and a DiffusionGemma
+///   model keeps it too (a canvas mask refuses the non-coopmat flash tier and always takes split-K
+///   over the `canvas_length` rows, whose partials outgrow a short turn's price at depth).
+///   Uniform-hd-128 no-SWA models keep no tile term on any backend; on a backend without the tile
+///   they take the same below-256-row shortfall charge, and their price is unchanged at 256 rows
+///   and up.
 ///
 /// Times [`ACT_RESERVE_PAD`]. What is deliberately NOT here any more: a fixed 256 MiB that stood
 /// in for the pool's block granularity, retained upload staging and weight-buffer padding.
@@ -119,7 +120,7 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
     // The lightning indexer's score buffer is `[rows, kv_len]` whatever the device, and this term
     // is what covers it. A canvas model keeps the tile's price too: `nc_fa_admits` refuses a
     // canvas mask and `split_k_forced` forces split-K for it, over `canvas_length` rows rather
-    // than a short turn's at most 63.
+    // than a short turn's, which stay below `SPLIT_K_END_ROWS`.
     let score_tile =
         with_placement_pins(|p| p.score_tile) || cfg.indexer_top_k > 0 || cfg.canvas_length > 0;
     // The non-FA `pv` room the base carries; a head-128 model's short-turn split partials below
@@ -182,9 +183,8 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
     let per_row =
         (12 * cfg.n_ff + 96 * cfg.n_embd + attn_pv + attn_s + moe + deltanet + shortconv) as u64;
     let split_shortfall = if !score_tile && head128_no_window && rows < 256 {
-        // The adaptive per-row grid's target is ~32 chunks (33 with rounding), whatever the
-        // context; pricing the short turn at 63 rows over those chunks covers it while staying
-        // below the 256-row price.
+        // The adaptive per-row grid aims for a fixed chunk count whatever the context, so the
+        // short turn's bound covers it while staying below the 256-row price.
         head128_split_bound(cfg).saturating_sub(attn_pv_extra)
     } else {
         0
@@ -362,30 +362,47 @@ fn padded_dst_bytes(cfg: &Config, rows: u64) -> u64 {
     rows.saturating_mul(4).saturating_mul(cfg.n_embd as u64)
 }
 
-/// The reserve floor for a head-128 short turn: 63 rows over 33 chunks, the adaptive per-row
-/// grid's target (32, 33 when floor division rounds up). Its 1024-key chunk ceiling makes the
-/// adaptive grid pass 33 chunks past about 34k keys, and the rows-batched grid uses fixed 256-key
-/// chunks instead, passing 33 chunks past about 8k keys where it is used (few KV heads). Both
-/// grids can therefore need more than this bound; it is a floor, not their maximum.
+/// The reserve floor for a head-128 short turn: the most rows per-row split-K takes there (one
+/// below [`SPLIT_K_END_ROWS`]) over one chunk past the adaptive per-row grid's target
+/// ([`ATTN_SPLIT`], whose floor division can add one). The grid's chunk ceiling makes it pass that
+/// count on deep spans, and the rows-batched grid, used with few KV heads, passes it sooner with
+/// its fixed [`ATTN_MROWS_CHUNK`]-key chunks. Both grids can therefore need more than this bound;
+/// it is a floor, not their maximum.
 fn head128_split_bound(cfg: &Config) -> u64 {
-    63u64
+    (SPLIT_K_END_ROWS as u64 - 1)
         .saturating_mul(cfg.n_head as u64)
-        .saturating_mul(33)
+        .saturating_mul(ATTN_SPLIT.target_chunks as u64 + 1)
         .saturating_mul(cfg.max_head_dim() as u64 + 2)
         .saturating_mul(4)
 }
 
+/// The key chunk a short turn is priced at under a head wider than 128. This is the price's own
+/// assumption, not a router constant: the adaptive grid ([`ATTN_SPLIT`]) picks the chunk there.
+const SHORT_TURN_WIDE_HD_CHUNK: usize = 512;
+
+/// The most chunks a short turn is priced at while its chunk is the adaptive grid's floor
+/// (`ATTN_SPLIT.min_chunk`): the price's own margin, not a router constant.
+const SHORT_TURN_FLOOR_CHUNKS_MAX: u64 = 64;
+
 /// The split-K partials (`split_pm`, `split_pl`, `split_pacc`) of a `turn`-row prefill over
 /// `span_keys` keys: what a turn below the flash row floor holds on a device without the score tile,
 /// where longer prefills take `attn_nc_fa`, which holds nothing. Priced at the most rows split-K
-/// takes there (63); 256-key chunks under a head 128 wide or less (the rows-batched grid's fixed
-/// chunk, which a raised flash row floor can reach there) and 512 otherwise; and the larger of
-/// that chunked count or one chunk per 64 keys up to 64 chunks.
+/// takes there (one below [`SPLIT_K_END_ROWS`]); [`ATTN_MROWS_CHUNK`]-key chunks under a head 128
+/// wide or less (the rows-batched grid's fixed chunk, which a raised flash row floor can reach
+/// there) and [`SHORT_TURN_WIDE_HD_CHUNK`]-key chunks otherwise; and the larger of that chunked
+/// count or the floor-sized chunks up to [`SHORT_TURN_FLOOR_CHUNKS_MAX`].
 fn short_turn_split_bytes(cfg: &Config, span_keys: usize, turn: usize) -> u64 {
-    let rows = turn.clamp(1, 63) as u64;
+    let rows = turn.clamp(1, SPLIT_K_END_ROWS - 1) as u64;
     let span = span_keys as u64;
-    let chunk = if cfg.max_head_dim() <= 128 { 256 } else { 512 };
-    let chunks = span.div_ceil(chunk).max(span.div_ceil(64).min(64));
+    let chunk = if cfg.max_head_dim() <= 128 {
+        ATTN_MROWS_CHUNK
+    } else {
+        SHORT_TURN_WIDE_HD_CHUNK
+    } as u64;
+    let floor_chunks = span
+        .div_ceil(ATTN_SPLIT.min_chunk as u64)
+        .min(SHORT_TURN_FLOOR_CHUNKS_MAX);
+    let chunks = span.div_ceil(chunk).max(floor_chunks);
     rows.saturating_mul(cfg.n_head as u64)
         .saturating_mul(chunks)
         .saturating_mul(cfg.max_head_dim() as u64 + 2)

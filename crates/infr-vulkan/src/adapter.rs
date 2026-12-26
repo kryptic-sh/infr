@@ -38,7 +38,8 @@ mod tests;
 use crate::telemetry::PagedHandoffEvent;
 use choose::*;
 pub use choose::{
-    ATTN_MAX_CHUNKS, ATTN_MROWS_CHUNK, ATTN_PARTIAL_MAX_CHUNK, ATTN_SPLIT, mrow_int8_prefill_dtypes,
+    ATTN_MAX_CHUNKS, ATTN_MROWS_CHUNK, ATTN_PARTIAL_MAX_CHUNK, ATTN_SPLIT, SPLIT_K_END_ROWS,
+    mrow_int8_prefill_dtypes,
 };
 use eligibility::*;
 #[cfg(test)]

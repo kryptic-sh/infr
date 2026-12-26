@@ -383,18 +383,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`deepseek2` files with a fused `ffn_gate_up_exps` expert bank load.** The
   bank was looked for only as the split gate and up pair, so a file in the form
   llama.cpp's Mistral Small 4 converter writes failed.
-- **Prefill chunk on Vulkan devices without the 16x16x16 f16 cooperative
-  matrix**: the activation reserve no longer charges them the non-flash
-  attention score tile, which they never allocate, so long-context models keep a
-  taller prefill chunk. Where a model carried the tile, it still does with
-  `kernels.vulkan.nc_fa` off, a KV cache format other than f16, a model with a
-  lightning indexer, or a DiffusionGemma canvas pass (whose canvas mask always
-  takes split-K over the canvas rows). Uniform-head-128 no-SWA models never
-  carried it on any backend. Below the 256-row rung, a short turn's split-K
-  partials are priced using a 63-row, 33-chunk bound, which can exceed the
-  tile-shaped term where that route needs it. The adaptive grid's 1024-key chunk
-  ceiling and the rows-batched grid's fixed 256-key chunks both pass 33 chunks
-  at deeper spans (about 34k and 8k keys), so that bound is a reserve floor.
+- **Longer prefill chunks on Vulkan devices without the 16x16x16 f16
+  cooperative matrix**: with the default f16 KV cache and `nc_fa` on, the
+  activation reserve no longer charges models for an attention score tile these
+  devices never allocate, so long-context models that were charged it keep a
+  taller prefill chunk.
 - **Float Q4_K decode GEMV on 8-lane subgroups**: the default single-row kernel
   (`native_q4k_rm2_reg`, with its residual build) had shared slots for subgroups
   of 16 lanes or more only, and would have written past them on a driver that

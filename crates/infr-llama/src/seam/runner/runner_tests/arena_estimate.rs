@@ -20,7 +20,8 @@ use infr_core::graph::{
     Activation, AttnMask, ExtraScratch, Graph, MoeGating, Op, TensorKind, plan_arena_with_scratch,
 };
 use infr_core::tensor::{DType, TensorDesc, TensorId};
-use infr_core::tier::{AttnSplitCfg, ChunkRounding, adaptive_chunk, cap_chunk_count};
+use infr_core::tier::{adaptive_chunk, cap_chunk_count};
+use infr_vulkan::{ATTN_MROWS_CHUNK, ATTN_SPLIT};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
 
@@ -42,17 +43,10 @@ const NONFA_KV_TILE: usize = 256;
 /// Maximum single storage buffer binding for non-flash score tiles.
 const NONFA_TILE_BIND_MAX_BYTES: usize = u32::MAX as usize;
 
-/// Attention split-K constants mirrored from `infr_vulkan::adapter` (`ATTN_MROWS_CHUNK`,
-/// `ATTN_PARTIAL_MAX_CHUNK`, `ATTN_MAX_CHUNKS`, `ATTN_SPLIT`).
-const ATTN_MROWS_CHUNK: usize = 256;
+/// Attention split-K constants mirrored from `infr_vulkan::adapter` (`ATTN_PARTIAL_MAX_CHUNK`,
+/// `ATTN_MAX_CHUNKS`).
 const ATTN_PARTIAL_MAX_CHUNK: usize = 1024;
 const ATTN_MAX_CHUNKS: usize = 1024;
-const ATTN_SPLIT: AttnSplitCfg = AttnSplitCfg {
-    target_chunks: 32,
-    min_chunk: 64,
-    max_chunk: ATTN_PARTIAL_MAX_CHUNK,
-    rounding: ChunkRounding::Down,
-};
 
 /// The router's attention row floors on a device without the 16x16x16 f16 coopmat tile, as the
 /// shipped tuning rows set them (`attn_flash.min_kv_deep`, `attn_nc_fa.min_head_rows`,

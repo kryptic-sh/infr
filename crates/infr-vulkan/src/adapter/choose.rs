@@ -38,7 +38,7 @@ pub(super) fn flash_prefill_covers(
 /// The query rows from which per-row split-K stops being the default tier of a static attention:
 /// flash (and, past it, non-FA) always admits this many rows, and `split_ok` serves fewer. Ring,
 /// capacity-limited and canvas shapes still take split-K above it.
-pub(super) const SPLIT_K_END_ROWS: usize = 64;
+pub const SPLIT_K_END_ROWS: usize = 64;
 
 /// The bytes of the two scratch buffers the non-FA coopmat prefill binds whole for a chunk, as
 /// `(scores, split-K PV partials)`: the `[nh, mpad, kv_pad]` score tile of `score_bytes` a score
@@ -306,7 +306,7 @@ pub(super) fn nc_fa_admits(
         && nc_fa_enabled
 }
 
-/// Flash-decoding split-K chunk policy: ~32 chunks/head, each 64..[`ATTN_PARTIAL_MAX_CHUNK`] keys,
+/// Flash-decoding split-K chunk policy: ~32 chunks/head, each 64..`ATTN_PARTIAL_MAX_CHUNK` keys,
 /// floor-rounded (the measured Vulkan `attn_partial` shape — see
 /// [`infr_core::tier::ChunkRounding`] for why the rounding is config and not a shared constant).
 /// Decode rows, and the MTP verify rows that must match them, take the same shape with the floor of

@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use infr_core::backend::{Backend, Bindings, BufferUsage};
+use infr_core::backend::{Backend, Bindings, BufferUsage, DeviceMemory};
 use infr_core::config::Config;
 use infr_core::{DType, Graph, Op, TensorDesc};
 use infr_vulkan::VulkanBackend;
@@ -117,7 +117,8 @@ fn assert_close(got: &[u8], want: &[u8], what: &str) {
         let g = f32::from_ne_bytes(*g);
         let w = f32::from_ne_bytes(*w);
         let diff = (g - w).abs();
-        if diff > worst.0 {
+        // A NaN compares false with everything: keep it as the worst, so that it fails.
+        if diff.is_nan() || diff > worst.0 {
             worst = (diff, i, g, w);
         }
     }
@@ -401,5 +402,229 @@ fn coopmat_fused_add_partial_last_tile_m150_matches_unfused() {
             &format!("{label} m=150 partial-last-tile fused Linear+Add"),
         );
         println!("ok: {label} m=150 partial-last-tile _res Linear+Add matches unfused");
+    }
+}
+
+/// Run `layers` of `Linear(m, K -> N) -> Add` whose residual and destination are one `Input`, each
+/// layer with its own weight, on a fresh backend. Returns the residual, the backend's peak of live
+/// activation bytes, the names of the kernels it built and the segments its dispatch cap cut.
+/// `cap` is `device.submit_dispatches`.
+fn run_fused_layers(
+    tune: &[(&str, &str)],
+    fuse_add: bool,
+    layers: usize,
+    m: usize,
+    cap: Option<usize>,
+) -> (Vec<u8>, u64, Vec<&'static str>, u64) {
+    const WEIGHTS: usize = 4;
+    assert!(layers <= WEIGHTS);
+    let mut cfg = config(fuse_add, tune);
+    cfg.device.submit_dispatches = cap;
+    let be = VulkanBackend::new_with(Arc::new(cfg)).unwrap();
+    let x: Vec<f32> = (0..m * K)
+        .map(|i| ((i as f32 * 0.13 + 1.0).sin()) * 0.5)
+        .collect();
+    let h: Vec<f32> = (0..m * N)
+        .map(|i| 1.5 + ((i as f32 * 0.09).cos()) * 0.5)
+        .collect();
+    let xb = be.alloc(x.len() * 4, BufferUsage::Activations).unwrap();
+    be.upload(xb.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+    let hb = be.alloc(h.len() * 4, BufferUsage::Activations).unwrap();
+    be.upload(hb.as_ref(), bytemuck::cast_slice(&h)).unwrap();
+    // Every run uploads all of them, so the layer count changes only what is recorded.
+    let weights: Vec<_> = (0..WEIGHTS)
+        .map(|l| {
+            let w = q4k_weight(N, K, 23 + l);
+            let wb = be.alloc(w.len(), BufferUsage::Weights).unwrap();
+            be.upload(wb.as_ref(), &w).unwrap();
+            wb
+        })
+        .collect();
+
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![m, K], DType::F32));
+    let hi = g.input(TensorDesc::new(vec![m, N], DType::F32));
+    let mid = g.internal(TensorDesc::new(vec![m, N], DType::F32));
+    let wis: Vec<_> = (0..layers)
+        .map(|_| g.weight(TensorDesc::new(vec![N * K], DType::Q4K)))
+        .collect();
+    for &wi in &wis {
+        g.push(Op::Linear {
+            x: xi,
+            weight: wi,
+            dst: mid,
+            m: m as u32,
+            in_f: K as u32,
+            out_f: N as u32,
+            w_off: 0,
+        });
+        g.push(Op::Add {
+            a: hi,
+            b: mid,
+            dst: hi,
+            n: (m * N) as u32,
+        });
+    }
+    let plan = be.compile(&g).expect("compile the layers");
+    let mut binds = Bindings::new();
+    binds.bind(xi, xb.as_ref());
+    binds.bind(hi, hb.as_ref());
+    for (&wi, wb) in wis.iter().zip(&weights) {
+        binds.bind(wi, wb.as_ref());
+    }
+    be.execute(plan.as_ref(), &binds)
+        .expect("execute the layers");
+    let mut out = vec![0u8; m * N * 4];
+    be.download(hb.as_ref(), &mut out).unwrap();
+    let cuts = be.segment_cuts().watchdog;
+    (out, be.activation_peak(), be.built_kernel_names(), cuts)
+}
+
+/// [`assert_close`] with one bound for every element, scaled by the largest magnitude in `want`:
+/// over several layers the partial sums are far larger than an element where they cancel, so its
+/// rounding does not shrink with its final value.
+fn assert_close_to_largest(got: &[u8], want: &[u8], what: &str) {
+    assert_eq!(got.len(), want.len(), "{what}: output byte length differs");
+    let floats = |bytes: &[u8]| -> Vec<f32> {
+        let words = bytes.as_chunks::<4>().0.iter();
+        words.map(|w| f32::from_ne_bytes(*w)).collect()
+    };
+    let (got, want) = (floats(got), floats(want));
+    let largest = want.iter().fold(0.0f32, |max, w| max.max(w.abs()));
+    assert!(largest.is_finite(), "{what}: the unfused run is not finite");
+    let bound = 1e-5 * largest.max(1.0);
+    for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+        let diff = (g - w).abs();
+        // False for a NaN too, so one fails.
+        assert!(
+            diff <= bound,
+            "{what}: element {i} differs: fused {g} vs unfused {w} (abs diff {diff}, bound {bound})"
+        );
+    }
+}
+
+/// The prefill tiers that record a fused residual through the padded destination.
+#[derive(Clone, Copy)]
+enum FusedTier {
+    Warptile,
+    I8cmKq,
+    NcMmq,
+}
+
+impl FusedTier {
+    fn tune(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Warptile => &[("gemm_i8cm_kq.enabled", "false")],
+            Self::I8cmKq => &[("gemm_i8cm_kq.enabled", "true")],
+            Self::NcMmq => &[
+                ("gemm_i8cm_kq.enabled", "false"),
+                ("gemm.quant_coopmat", "false"),
+                ("gemm.mmq", "true"),
+                ("gemm.mmq_wide", "off"),
+                ("gemm.mmq_lo@q4_k", "false"),
+                ("gemm.dp4a_kq", "false"),
+                ("gemm.kq_fma", "false"),
+            ],
+        }
+    }
+
+    /// The prefix of the `_res` kernel that proves the tier ran.
+    fn res_kernel(self) -> &'static str {
+        match self {
+            Self::Warptile => "native_gemm_warp",
+            Self::I8cmKq => "native_gemm_i8cm_q4k",
+            Self::NcMmq => "native_gemm_mmq_q4k",
+        }
+    }
+
+    /// Why a device with `caps` cannot run the tier, if it cannot.
+    fn refusal(self, caps: &infr_core::backend::Capabilities) -> Option<&'static str> {
+        match self {
+            Self::Warptile if !caps.f16_coopmat() => Some("no 16x16x16 f16 coopmat"),
+            Self::I8cmKq if !caps.f16_coopmat() => Some("no 16x16x16 f16 coopmat"),
+            Self::NcMmq if !caps.i8_dot => Some("no int8 dot"),
+            Self::NcMmq if caps.f16_coopmat_8x8() => {
+                Some("the 8x8x16 coopmat tile takes Q4_K ahead of the non-coopmat tier")
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Fused layers writing into an `Input` share one padded GEMM destination: the peak of live
+/// activation bytes does not grow with the layers and sits one such buffer above the unfused
+/// run's, with the same values out up to rounding: nothing here is `precise`, so the two builds of
+/// a GEMM may contract differently (see [`assert_close_to_largest`]). A run cut into one submit per
+/// layer reuses the buffer across submits and gives the uncut run's bytes. `m = 150` leaves a
+/// partial last tile.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn coopmat_fused_add_layers_share_one_padded_destination() {
+    let Some(probe) =
+        infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(config(true, &[]))))
+    else {
+        eprintln!("skip: no Vulkan device");
+        return;
+    };
+    let caps = probe.capabilities();
+    drop(probe);
+    for (label, tier) in [
+        ("warptile", FusedTier::Warptile),
+        ("i8cm_kq", FusedTier::I8cmKq),
+        ("nc_mmq", FusedTier::NcMmq),
+    ] {
+        let skip = |why: &str| {
+            infr_testkit::note_skip(&format!(
+                "NOT RUN coopmat_fused_add_layers_share_one_padded_destination ({label}): {why}"
+            ));
+        };
+        if let Some(why) = tier.refusal(&caps) {
+            skip(why);
+            continue;
+        }
+        let (tune, res_kernel) = (tier.tune(), tier.res_kernel());
+        for m in [128usize, 150] {
+            let (got, four_layers, fused_names, _) = run_fused_layers(tune, true, 4, m, None);
+            if matches!(tier, FusedTier::I8cmKq)
+                && !fused_names.iter().any(|n| n.contains("native_gemm_i8cm"))
+            {
+                skip("the int8 coopmat K-quant GEMM is not armed on this device");
+                break;
+            }
+            let (_, one_layer, _, _) = run_fused_layers(tune, true, 1, m, None);
+            let (want, unfused, unfused_names, _) = run_fused_layers(tune, false, 4, m, None);
+            let (split, _, _, cuts) = run_fused_layers(tune, true, 4, m, Some(1));
+            assert!(
+                fused_names
+                    .iter()
+                    .any(|n| n.starts_with(res_kernel) && is_res_kernel(n)),
+                "{label} m={m}: no {res_kernel} _res kernel ran: {fused_names:?}"
+            );
+            assert!(
+                !unfused_names.iter().any(|n| is_res_kernel(n)),
+                "{label} m={m}: fuse_add=false dispatched a _res kernel: {unfused_names:?}"
+            );
+            assert_eq!(
+                four_layers, one_layer,
+                "{label} m={m}: the activation peak grew with the layers"
+            );
+            let padded = (m.next_multiple_of(64) * N * 4) as u64;
+            assert_eq!(
+                four_layers - unfused,
+                padded,
+                "{label} m={m}: expected one padded destination over the unfused run"
+            );
+            assert_close_to_largest(
+                &got,
+                &want,
+                &format!("{label} m={m}: four fused layers against unfused ones"),
+            );
+            assert!(cuts >= 3, "{label} m={m}: the cap cut {cuts} segments");
+            assert!(
+                split == got,
+                "{label} m={m}: cutting between the layers changed the output"
+            );
+            println!("ok: {label} m={m} four fused layers share one padded destination");
+        }
     }
 }

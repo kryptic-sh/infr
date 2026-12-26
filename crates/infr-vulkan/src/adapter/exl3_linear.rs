@@ -497,7 +497,6 @@ pub(super) fn provision_scratch(be_: &VulkanBackend, graph: &Graph) -> Result<()
 pub(super) fn exl3_linear(
     call: LinearCall<'_, '_, &dyn Buffer>,
     pool: &mut ScratchPool,
-    transient: &mut Vec<Box<dyn Buffer>>,
     mmv_memo: &mut Option<MmvMemo>,
     rotated: Option<RotatedBufs<'_>>,
 ) -> Result<()> {
@@ -573,7 +572,6 @@ pub(super) fn exl3_linear(
             ..call.with_weight(addr)
         },
         pool,
-        transient,
         mmv_memo,
         be_.tuning().exl3_prefill_coopmat,
     )

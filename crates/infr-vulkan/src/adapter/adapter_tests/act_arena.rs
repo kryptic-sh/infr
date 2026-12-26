@@ -756,6 +756,39 @@ fn scratch_pool_unplanned_request_allocates_and_reuses_via_fallback() {
     assert_eq!(transient.len(), 2);
 }
 
+/// The padded GEMM destination is one buffer per size, handed out and back: a second take while it
+/// is out is refused, and draining the pool keeps it alive.
+#[test]
+fn scratch_pool_padded_destination_is_one_buffer_taken_and_returned() {
+    let mut pool = ScratchPool::unplanned();
+    let alloc_calls = std::cell::Cell::new(0usize);
+    let alloc = |n: usize| -> Result<Box<dyn Buffer>> {
+        alloc_calls.set(alloc_calls.get() + 1);
+        Ok(Box::new(DummyBuf(n)))
+    };
+
+    let first = pool.take_padded(256, alloc).expect("first take");
+    let refused = pool
+        .take_padded(256, alloc)
+        .err()
+        .expect("a taken buffer is not handed out twice");
+    assert!(
+        refused.to_string().contains("already taken"),
+        "wrong refusal: {refused}"
+    );
+    pool.put_padded(256, first);
+    let again = pool.take_padded(256, alloc).expect("take after put");
+    assert_eq!(alloc_calls.get(), 1);
+    pool.put_padded(256, again);
+    let other = pool.take_padded(512, alloc).expect("another size");
+    pool.put_padded(512, other);
+    assert_eq!(alloc_calls.get(), 2);
+
+    let mut transient: Vec<Box<dyn Buffer>> = Vec::new();
+    pool.drain_into(&mut transient);
+    assert_eq!(transient.len(), 2);
+}
+
 /// When a producer and consumer resolve different `ScratchKey`s for the same `(tid, m, in_f, tag)`
 /// (for instance `Arena(s)` vs `Pool(k)`, two distinct `Arena` slots, or mismatched `"mmq_nc_lo"`
 /// `lo` keys), `MmvMemo::can_reuse` returns `false`, forcing re-quantization into the consumer's

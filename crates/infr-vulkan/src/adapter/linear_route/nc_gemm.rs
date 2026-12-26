@@ -17,7 +17,6 @@ pub(in crate::adapter) fn nc_prefill_gemm(
     kind: NcGemm,
     residual: Option<&dyn Buffer>,
     pool: &mut ScratchPool,
-    transient: &mut Vec<Box<dyn Buffer>>,
     mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<bool> {
     let LinearCall {
@@ -80,7 +79,7 @@ pub(in crate::adapter) fn nc_prefill_gemm(
             return Ok(false);
         }
     }
-    with_padded_dst(be_, graph, rec, dst, y, m, out_f, transient, |out| {
+    with_padded_dst(be_, graph, rec, dst, y, m, out_f, pool, |pool, out| {
         match kind {
             NcGemm::Mmq => {
                 // Same pooled scratch tags/sizes as the coopmat tier's Q4_K-mmq arm — one shape's

@@ -51,8 +51,14 @@ at that point:
      at prefill_chunk 128, stayed inside it (64 of 72 MiB).
    - On a device without the 16x16x16 f16 coopmat tile the reserve drops the
      score tile but still charges the `nonfa_pv` partials such a device never
-     allocates. Dropping them needs the split-K partials of short turns priced on
-     their own first, which today share that room.
+     allocates. Dropping them needs the split-K partials of short turns priced
+     on their own first, which today share that room.
+   - **The padded copy of a `logits` output of several rows is not priced**
+     (2026-12-26, read from the code, not measured): a tiled GEMM writes it
+     through `with_padded_dst`, into a padded buffer of vocabulary x rows
+     (rounded up to 64) x 4 bytes beside the output itself. With 262,144 entries
+     and 256 rows that is 268 MB. It concerns DiffusionGemma's canvas,
+     speculative verification and prefills with several head rows.
 2. **The chunk rung is still chosen pre-load, against the light weight
    estimate.** The re-clamp can LOWER it (`repin_ubatch_lower`) when that buys
    context, but placement's resident-vs-stream decision itself is unchanged and

@@ -42,7 +42,6 @@ use super::*;
 pub(in crate::adapter) fn float_linear(
     call: LinearCall<'_, '_, u64>,
     pool: &mut ScratchPool,
-    transient: &mut Vec<Box<dyn Buffer>>,
     mmv_memo: &mut Option<MmvMemo>,
     coopmat: bool,
 ) -> Result<()> {
@@ -136,7 +135,7 @@ pub(in crate::adapter) fn float_linear(
     }
     if is_gemm {
         // Same padded-dst dance as every other tiled GEMM (`with_padded_dst`).
-        with_padded_dst(be_, graph, rec, dst, y, m, out_f, transient, |out| {
+        with_padded_dst(be_, graph, rec, dst, y, m, out_f, pool, |pool, out| {
             let splits = be_.split_k_splits(m, in_f, out_f);
             if splits > 1
                 && in_f.is_multiple_of(64)
@@ -164,7 +163,7 @@ pub(in crate::adapter) fn float_linear(
             Ok(())
         })
     } else if let Some(kind) = nc {
-        nc_prefill_gemm(call, kind, None, pool, transient, mmv_memo)?;
+        nc_prefill_gemm(call, kind, None, pool, mmv_memo)?;
         Ok(())
     } else if !is_f16 {
         // Full-precision projection weight (gemma4 E2B per-layer inp_gate/proj, DeepSeek V4's

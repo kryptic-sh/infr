@@ -450,6 +450,9 @@ pub(in crate::adapter) enum ScratchKey {
 /// transient VRAM from O(n_layer) to O(1) buffers per tag.
 pub(in crate::adapter) struct ScratchPool {
     fallback: HashMap<(&'static str, usize), Box<dyn Buffer>>,
+    /// Padded GEMM destinations by size (see [`ScratchPool::take_padded`]); `None` while one is
+    /// taken out.
+    padded: HashMap<usize, Option<Box<dyn Buffer>>>,
     arena_slots: Vec<Box<dyn Buffer>>,
     planned: HashMap<(usize, &'static str, usize), usize>,
     current_op: usize,
@@ -462,6 +465,7 @@ impl ScratchPool {
     pub(in crate::adapter) fn unplanned() -> Self {
         Self {
             fallback: HashMap::new(),
+            padded: HashMap::new(),
             arena_slots: Vec::new(),
             planned: HashMap::new(),
             current_op: 0,
@@ -478,6 +482,7 @@ impl ScratchPool {
     ) -> Self {
         Self {
             fallback: HashMap::new(),
+            padded: HashMap::new(),
             arena_slots,
             planned,
             current_op: 0,
@@ -492,11 +497,39 @@ impl ScratchPool {
         self.current_op = op_idx;
     }
 
-    /// Drain all owned buffers (both fallback allocations and arena sub-views) into `transient`
-    /// so they outlive submitted segments until fences complete.
+    /// Drain all owned buffers (fallback allocations, padded destinations and arena sub-views)
+    /// into `transient` so they outlive submitted segments until fences complete.
     pub(in crate::adapter) fn drain_into(self, transient: &mut Vec<Box<dyn Buffer>>) {
         transient.extend(self.fallback.into_values());
+        transient.extend(self.padded.into_values().flatten());
         transient.extend(self.arena_slots);
+    }
+
+    /// Take out the padded GEMM destination of `bytes`, from `alloc` on first use; hand it back
+    /// with [`put_padded`](Self::put_padded). Asking again while it is out is refused: one buffer
+    /// cannot hold two results. It is never planned in the arena, so it stays one buffer across
+    /// ops, from a GEMM's write to the copy back.
+    pub(in crate::adapter) fn take_padded<F>(
+        &mut self,
+        bytes: usize,
+        alloc: F,
+    ) -> Result<Box<dyn Buffer>>
+    where
+        F: FnOnce(usize) -> Result<Box<dyn Buffer>>,
+    {
+        if let Some(slot) = self.padded.get_mut(&bytes) {
+            return slot
+                .take()
+                .ok_or_else(|| be("vulkan adapter: the padded GEMM destination is already taken"));
+        }
+        let buf = alloc(bytes)?;
+        self.padded.insert(bytes, None);
+        Ok(buf)
+    }
+
+    /// Return a buffer from [`take_padded`](Self::take_padded) for the next op to reuse.
+    pub(in crate::adapter) fn put_padded(&mut self, bytes: usize, buf: Box<dyn Buffer>) {
+        self.padded.insert(bytes, Some(buf));
     }
 
     /// Allocate or reuse a buffer in `fallback` with an explicit `usage`, bypassing `planned`

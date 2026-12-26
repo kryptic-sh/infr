@@ -70,6 +70,8 @@ pub use layer_major::{
 /// The session's decode logits row ([`logits_row_bytes`]) is added after the pad: a device
 /// allocation the session holds for its whole life, priced by its size rather than left to
 /// [`ACT_RESERVE_PAD`], which covers the gap between the per-row terms and the measured peaks.
+/// The fused residuals' `n_embd`-wide padded GEMM destination (`padded_dst_bytes`) is added after
+/// the pad too: one buffer the layers of a forward share, priced by its size.
 ///
 /// Always taken at an EXPLICIT chunk height: every caller (the try-resident sweep, the streaming
 /// budget, the context-fit math) walks [`ubatch_candidates`] rather than assuming the default
@@ -84,7 +86,8 @@ pub fn dense_act_reserve_at(cfg: &Config, want_ctx: usize, ubatch: usize) -> u64
 /// peak over non-overlapping SSA per-layer phases and op-scoped `ExtraScratch`) plus un-arena'd
 /// transients (batched MoE routing/bucket buffers and DeltaNet split-scan scratch) scaled by
 /// [`ACT_ARENA_RESERVE_PAD`], plus the unpadded non-flash score tile (or what stands in for it,
-/// see [`dense_act_reserve_at`] and [`Backend::attn_score_tile`]) and [`logits_row_bytes`],
+/// see [`dense_act_reserve_at`] and [`Backend::attn_score_tile`]), [`logits_row_bytes`] and the
+/// fused residuals' `n_embd`-wide padded GEMM destination (`padded_dst_bytes`, in both settings),
 /// never exceeding the separate-buffer baseline.
 pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_arena: bool) -> u64 {
     // Prefill GEMM outputs pad rows to 64 (see the Vulkan adapter's `alloc_scratch`).
@@ -187,10 +190,12 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
         0
     };
     let logits = logits_row_bytes(cfg);
+    let padded_dst = padded_dst_bytes(cfg, rows);
     let separate = (rows * per_row * ACT_RESERVE_PAD.0 / ACT_RESERVE_PAD.1)
         .saturating_add(split_bytes)
         .saturating_add(split_shortfall)
-        .saturating_add(logits);
+        .saturating_add(logits)
+        .saturating_add(padded_dst);
     if !act_arena {
         return separate;
     }
@@ -344,7 +349,17 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
     padded
         .saturating_add(attn_s_total)
         .saturating_add(logits)
+        .saturating_add(padded_dst)
         .min(separate)
+}
+
+/// The `n_embd`-wide padded GEMM destination of the fused residuals in a prefill of `rows` (a
+/// multiple of 64), and no other: the Vulkan adapter writes their GEMM there, outside the arena,
+/// because the `hidden` Input they add into is not a row-padded `Internal`, and every layer
+/// shares it. The adapter keeps one such buffer per size, so a multi-row `logits` output holds a
+/// further one, which this does not price.
+fn padded_dst_bytes(cfg: &Config, rows: u64) -> u64 {
+    rows.saturating_mul(4).saturating_mul(cfg.n_embd as u64)
 }
 
 /// The reserve floor for a head-128 short turn: 63 rows over 33 chunks, the adaptive per-row

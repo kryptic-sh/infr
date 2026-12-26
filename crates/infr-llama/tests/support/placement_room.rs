@@ -99,6 +99,9 @@ pub fn dense_act_reserve_at(s: &PlainShape, want_ctx: usize, ubatch: usize) -> u
         n_used * (3 * n_ff_exp * 4 + s.n_embd * 4 + n_ff_exp + s.n_embd)
     });
     let per_row = (12 * s.n_ff + 96 * s.n_embd + attn_pv + attn_s + moe) as u64;
-    // The session's decode logits row, an f32 per vocabulary entry (`seam::logits_row_bytes`).
-    rows * per_row * ACT_RESERVE_PAD.0 / ACT_RESERVE_PAD.1 + s.vocab as u64 * 4
+    // The session's decode logits row, an f32 per vocabulary entry (`seam::logits_row_bytes`),
+    // and the padded GEMM destination, `rows` rows of `n_embd` f32.
+    rows * per_row * ACT_RESERVE_PAD.0 / ACT_RESERVE_PAD.1
+        + s.vocab as u64 * 4
+        + rows * s.n_embd as u64 * 4
 }

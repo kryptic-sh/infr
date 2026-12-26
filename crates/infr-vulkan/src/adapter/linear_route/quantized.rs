@@ -61,7 +61,6 @@ pub(super) type QuantCall<'a, 'r> = LinearCall<'a, 'r, QuantWeight<'a>>;
 pub(in crate::adapter) fn quant_linear(
     call: QuantCall<'_, '_>,
     pool: &mut ScratchPool,
-    transient: &mut Vec<Box<dyn Buffer>>,
     mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<()> {
     let QuantCall {
@@ -215,18 +214,11 @@ pub(in crate::adapter) fn quant_linear(
         )));
     }
     if is_gemm {
-        coopmat_gemm(call, cm8_ok, pool, transient, mmv_memo)?;
+        coopmat_gemm(call, cm8_ok, pool, mmv_memo)?;
     } else if let Some(kind) = nc {
         // Non-coopmat prefill GEMM tier (see the NON-COOPMAT doc above), reading the weight by
         // address.
-        nc_prefill_gemm(
-            call.with_weight(w.addr),
-            kind,
-            None,
-            pool,
-            transient,
-            mmv_memo,
-        )?;
+        nc_prefill_gemm(call.with_weight(w.addr), kind, None, pool, mmv_memo)?;
     } else if native_dense_supported(dt) {
         per_row_gemv(call, pool, mmv_memo)?;
     } else {

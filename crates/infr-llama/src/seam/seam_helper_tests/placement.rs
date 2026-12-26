@@ -453,13 +453,15 @@ fn act_reserve_is_the_measured_model() {
     let per_row = 12 * 21504 + 96 * 5376 + attn_pv + attn_s;
     let unpadded = rows * per_row;
     let row = 262_144 * 4; // the decode logits row, an f32 per vocabulary entry
+    let padded_dst = rows * 5376 * 4; // the padded GEMM destination, outside the pad
     let got = super::dense_act_reserve_at(&cfg, ctx, ubatch);
     assert_eq!(
         got,
-        unpadded * super::ACT_RESERVE_PAD.0 / super::ACT_RESERVE_PAD.1 + row,
-        "reserve must be the per-row model times the pad, plus the logits row"
+        unpadded * super::ACT_RESERVE_PAD.0 / super::ACT_RESERVE_PAD.1 + padded_dst + row,
+        "reserve must be the per-row model times the pad, plus the padded destination and the \
+         logits row"
     );
-    assert_eq!(got, 703_332_352);
+    assert_eq!(got, 706_084_864);
     // No other fixed term: halving the rows must halve the reserve above the logits row, which
     // a constant would floor.
     let half = super::dense_act_reserve_at(&cfg, ctx, 64);
@@ -487,18 +489,22 @@ fn act_reserve_caps_the_score_tile_at_one_binding() {
     let rows: u64 = 1024;
     let attn_pv: u64 = 32 * 16 * 256;
     let per_row = 12 * 12288 + 96 * 4096 + attn_pv;
-    let row = 32_000 * 4;
+    // The decode logits row and the padded GEMM destination, both outside the pad.
+    let unpadded_terms = 32_000 * 4 + rows * 4096 * 4;
     let pad = |x: u64| x * super::ACT_RESERVE_PAD.0 / super::ACT_RESERVE_PAD.1;
     let uncapped = 4 * 16 * ctx as u64;
     assert!(rows * uncapped > super::NONFA_TILE_BIND_MAX_BYTES);
     let got = super::dense_act_reserve_at(&cfg, ctx, ubatch);
     assert_eq!(
         got,
-        pad(rows * (per_row + super::NONFA_TILE_BIND_MAX_BYTES / rows)) + row
+        pad(rows * (per_row + super::NONFA_TILE_BIND_MAX_BYTES / rows)) + unpadded_terms
     );
     // Below the cap the tile is priced whole, as the measured-model test pins.
     let shallow = super::dense_act_reserve_at(&cfg, 32_768, ubatch);
-    assert_eq!(shallow, pad(rows * (per_row + 4 * 16 * 32_768)) + row);
+    assert_eq!(
+        shallow,
+        pad(rows * (per_row + 4 * 16 * 32_768)) + unpadded_terms
+    );
 }
 
 /// qwen35 adds to the reserve its DeltaNet scratch and the attention's `qg`, an f32 q and an f32

@@ -19,7 +19,6 @@ pub(in crate::adapter) fn linear(
         op_idx,
         rec,
         fused_add,
-        transient,
         pool,
         mmv_memo,
         wsub,
@@ -90,7 +89,7 @@ pub(in crate::adapter) fn linear(
             }),
             _ => None,
         };
-        return exl3_linear::exl3_linear(call.with_weight(w), pool, transient, mmv_memo, rotated);
+        return exl3_linear::exl3_linear(call.with_weight(w), pool, mmv_memo, rotated);
     }
     // Fused Linear+Add residual: one fused dispatch adds the residual in the epilogue when the
     // selected route has a residual build; otherwise the pair runs cleanly unfused (the Linear
@@ -121,11 +120,11 @@ pub(in crate::adapter) fn linear(
                 out_f,
                 memo_prev,
             };
-            if fused_add_gemv(fused, pool, transient, mmv_memo)? {
+            if fused_add_gemv(fused, pool, mmv_memo)? {
                 return Ok(());
             }
         }
-        linear_weighted(call, w, wsub, pool, transient, mmv_memo)?;
+        linear_weighted(call, w, wsub, pool, mmv_memo)?;
         let n = m * out_f;
         let linear_is_a = matches!(
             graph.ops.get(op_idx + 1),
@@ -139,7 +138,7 @@ pub(in crate::adapter) fn linear(
         *mmv_memo = None;
         return Ok(());
     }
-    linear_weighted(call, w, wsub, pool, transient, mmv_memo)
+    linear_weighted(call, w, wsub, pool, mmv_memo)
 }
 
 /// The non-residual Linear routing: a streamed weight runs the arena-addressed route its
@@ -150,7 +149,6 @@ fn linear_weighted(
     w: &dyn Buffer,
     wsub: Option<u64>,
     pool: &mut ScratchPool,
-    transient: &mut Vec<Box<dyn Buffer>>,
     mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<()> {
     let LinearCall { dt, .. } = call;
@@ -164,13 +162,7 @@ fn linear_weighted(
         // A float weight runs the resident float dispatch with the slot's address in place
         // of the resident buffer's: the same kernels, the same routing, the same bytes.
         if matches!(dt, infr_core::DType::F16 | infr_core::DType::F32) {
-            return float_linear(
-                call.with_weight(arena_addr),
-                pool,
-                transient,
-                mmv_memo,
-                true,
-            );
+            return float_linear(call.with_weight(arena_addr), pool, mmv_memo, true);
         }
         // Placement admits only `dense_stream_supported` dtypes, and everything past the
         // float arm above is a native one — anything else here would read the wrong bytes.
@@ -185,7 +177,6 @@ fn linear_weighted(
                 buffer: None,
             }),
             pool,
-            transient,
             mmv_memo,
         );
     }
@@ -195,7 +186,7 @@ fn linear_weighted(
         let w_addr = w
             .device_addr()
             .ok_or_else(|| be("vulkan adapter: a float Linear weight without a device address"))?;
-        return float_linear(call.with_weight(w_addr), pool, transient, mmv_memo, true);
+        return float_linear(call.with_weight(w_addr), pool, mmv_memo, true);
     }
     let w_addr = w
         .device_addr()
@@ -206,7 +197,6 @@ fn linear_weighted(
             buffer: Some(w),
         }),
         pool,
-        transient,
         mmv_memo,
     )?;
     Ok(())
@@ -239,7 +229,6 @@ struct FusedAddGemv<'a, 'r> {
 fn fused_add_gemv(
     cx: FusedAddGemv<'_, '_>,
     pool: &mut ScratchPool,
-    transient: &mut Vec<Box<dyn Buffer>>,
     mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<bool> {
     let FusedAddGemv {
@@ -321,7 +310,7 @@ fn fused_add_gemv(
             }
             return fused_prefill_gemm(
                 be_, graph, rec, dt, w_addr, wbuf, x, xb, rr, yf, final_dst, m, in_f, out_f,
-                memo_prev, pool, transient, mmv_memo,
+                memo_prev, pool, mmv_memo,
             );
         }
         if dt == infr_core::DType::F16 {
@@ -340,7 +329,7 @@ fn fused_add_gemv(
             }
             return fused_prefill_gemm(
                 be_, graph, rec, dt, w_addr, wbuf, x, xb, rr, yf, final_dst, m, in_f, out_f,
-                memo_prev, pool, transient, mmv_memo,
+                memo_prev, pool, mmv_memo,
             );
         }
         return Ok(false);
@@ -534,7 +523,6 @@ fn fused_prefill_gemm(
     out_f: usize,
     memo_prev: Option<MmvMemo>,
     pool: &mut ScratchPool,
-    transient: &mut Vec<Box<dyn Buffer>>,
     mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<bool> {
     if dt == infr_core::DType::F16 {
@@ -582,7 +570,7 @@ fn fused_prefill_gemm(
                 rec,
                 memo_prev,
             };
-            return nc_prefill_gemm(call, kind, Some(rr), pool, transient, mmv_memo);
+            return nc_prefill_gemm(call, kind, Some(rr), pool, mmv_memo);
         }
         return Ok(false);
     }
@@ -626,7 +614,7 @@ fn fused_prefill_gemm(
             rec,
             memo_prev,
         };
-        return coopmat_gemm_fused(call, cm8_ok, rr, pool, transient, mmv_memo);
+        return coopmat_gemm_fused(call, cm8_ok, rr, pool, mmv_memo);
     }
     if let Some(kind) = nc_gemm_choice(nc_tier, graph, dt, gemm_ok, m, in_f, out_f, 0) {
         let call = LinearCall {
@@ -645,7 +633,7 @@ fn fused_prefill_gemm(
             rec,
             memo_prev,
         };
-        return nc_prefill_gemm(call, kind, Some(rr), pool, transient, mmv_memo);
+        return nc_prefill_gemm(call, kind, Some(rr), pool, mmv_memo);
     }
     // Per-row GEMV fallback route: the residual build is the same native GEMV with the residual
     // added in its epilogue, row-indexed by the shader.

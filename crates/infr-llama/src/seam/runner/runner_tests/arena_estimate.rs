@@ -1750,12 +1750,15 @@ fn activation_arena_estimate_builds_all_model_families() {
 }
 
 /// Outside-arena `BufferUsage::Activations` transients allocated during a forward pass of
-/// `batch` rows on `cfg`: batched MoE routing/bucket buffers and DeltaNet split-scan scratch.
+/// `batch` rows on `cfg`: the padded GEMM destination, batched MoE routing/bucket buffers and
+/// DeltaNet split-scan scratch.
 fn outside_arena_transients(cfg: &Config, batch: usize) -> u64 {
     if batch <= 1 {
         return 0;
     }
     let rows = batch as u64;
+    // The adapter's `with_padded_dst` sizes its temp to whole 64-row tiles of f32.
+    let padded_dst = rows.next_multiple_of(64) * cfg.n_embd as u64 * 4;
     let moe = cfg.moe.as_ref().map_or(0, |m| {
         let n_moe = (0..cfg.n_layer).filter(|&l| cfg.is_moe_layer(l)).count() as u64;
         n_moe * 4 * (rows * m.n_expert as u64 + 3 * m.n_expert as u64 + 5 * rows * m.n_used as u64)
@@ -1777,7 +1780,68 @@ fn outside_arena_transients(cfg: &Config, batch: usize) -> u64 {
     } else {
         0
     };
-    moe + dn
+    padded_dst + moe + dn
+}
+
+/// The reserve carries exactly one padded GEMM destination, at both reserve paths: the prefill
+/// graph's Linears whose residual Add writes an `Input` all have one size, `n_embd` columns of f32
+/// over whole 64-row tiles, which is the key the Vulkan adapter's `with_padded_dst` pools by.
+#[test]
+fn the_reserve_holds_one_padded_destination_for_a_fused_prefill() {
+    let small = ModelSpec {
+        cfg: Config {
+            n_embd: 1024,
+            ..qwen3_8b_spec().cfg
+        },
+        ..qwen3_8b_spec()
+    };
+    let want_ctx = 4096;
+    for spec in [qwen3_8b_spec(), small] {
+        for batch in [150, DEFAULT_PREFILL_CHUNK] {
+            let g = build_model_graph(&spec, batch, 0, want_ctx);
+            let sizes: HashSet<u64> = g
+                .ops
+                .windows(2)
+                .filter_map(|w| match (&w[0], &w[1]) {
+                    (Op::Linear { m, out_f, dst, .. }, Op::Add { a, b, dst: sum, .. })
+                        if *m > 1
+                            && (a == dst || b == dst)
+                            && matches!(g.tensors[sum.0 as usize].kind, TensorKind::Input) =>
+                    {
+                        Some((*m as usize).next_multiple_of(64) as u64 * u64::from(*out_f) * 4)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sizes.len(), 1, "n_embd={} batch={batch}", spec.cfg.n_embd);
+            let temp = sizes.into_iter().next().unwrap();
+
+            let rows = batch.next_multiple_of(64) as u64;
+            let cfg = &spec.cfg;
+            let (n_ff, n_embd) = (cfg.n_ff as u64, cfg.n_embd as u64);
+            let max_qrow = (cfg.n_head * cfg.head_dim) as u64;
+            let per_row = 12 * n_ff + 96 * n_embd + 32 * max_qrow;
+            let logits = logits_row_bytes(cfg);
+            let (num, den) = crate::seam::placement::ACT_RESERVE_PAD;
+            let separate = rows * per_row * num / den + logits + temp;
+            assert_eq!(
+                dense_act_reserve_for(cfg, want_ctx, batch, false),
+                separate,
+                "separate, n_embd={} batch={batch}",
+                cfg.n_embd
+            );
+            let attn = 6 * max_qrow + 32 * max_qrow + 64 * cfg.n_head as u64;
+            let ffn = (12 * n_ff).max(8 * n_ff + 6 * n_embd);
+            let (num, den) = crate::seam::placement::ACT_ARENA_RESERVE_PAD;
+            let arena = rows * (4 * n_embd + attn.max(ffn)) * num / den + logits + temp;
+            assert_eq!(
+                dense_act_reserve_for(cfg, want_ctx, batch, true),
+                arena.min(separate),
+                "arena, n_embd={} batch={batch}",
+                cfg.n_embd
+            );
+        }
+    }
 }
 
 #[test]

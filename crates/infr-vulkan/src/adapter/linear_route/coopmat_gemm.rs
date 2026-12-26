@@ -83,10 +83,9 @@ pub(super) fn coopmat_gemm(
     c: QuantCall<'_, '_>,
     cm8_ok: bool,
     pool: &mut ScratchPool,
-    transient: &mut Vec<Box<dyn Buffer>>,
     mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<()> {
-    coopmat_gemm_inner(c, cm8_ok, None, pool, transient, mmv_memo)
+    coopmat_gemm_inner(c, cm8_ok, None, pool, mmv_memo)
 }
 
 /// Fused `Linear+Add` coopmat prefill GEMM: the selected coopmat route with its `-DUSE_RES`
@@ -98,7 +97,6 @@ pub(in crate::adapter) fn coopmat_gemm_fused(
     cm8_ok: bool,
     residual: &dyn Buffer,
     pool: &mut ScratchPool,
-    transient: &mut Vec<Box<dyn Buffer>>,
     mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<bool> {
     let QuantCall {
@@ -124,8 +122,7 @@ pub(in crate::adapter) fn coopmat_gemm_fused(
             if out_overlaps(residual) || out_overlaps(xb) {
                 return Ok(false);
             }
-            return coopmat_gemm_inner(c, cm8_ok, Some(residual), pool, transient, mmv_memo)
-                .map(|()| true);
+            return coopmat_gemm_inner(c, cm8_ok, Some(residual), pool, mmv_memo).map(|()| true);
         }
         if el.f8cm_ok || el.i8cm_ok || el.bf16cm_ok {
             return Ok(false);
@@ -160,7 +157,7 @@ pub(in crate::adapter) fn coopmat_gemm_fused(
             return Ok(false);
         }
     }
-    coopmat_gemm_inner(c, cm8_ok, Some(residual), pool, transient, mmv_memo).map(|()| true)
+    coopmat_gemm_inner(c, cm8_ok, Some(residual), pool, mmv_memo).map(|()| true)
 }
 
 fn coopmat_gemm_inner(
@@ -168,7 +165,6 @@ fn coopmat_gemm_inner(
     cm8_ok: bool,
     residual: Option<&dyn Buffer>,
     pool: &mut ScratchPool,
-    transient: &mut Vec<Box<dyn Buffer>>,
     mmv_memo: &mut Option<MmvMemo>,
 ) -> Result<()> {
     let QuantCall {
@@ -187,9 +183,9 @@ fn coopmat_gemm_inner(
         ..
     } = c;
     // GEMM writes ceil(m/64)*64 rows; `with_padded_dst` writes an Internal (row-padded)
-    // `dst` direct and a non-Internal dst (the lm_head `logits` Output) via a padded
-    // temp + copy of the m real rows. Same dance as the nc tier.
-    with_padded_dst(be_, graph, rec, dst, y, m, out_f, transient, |out| {
+    // `dst` direct and any other dst via the padded temp + copy of the m real rows. Same dance
+    // as the nc tier.
+    with_padded_dst(be_, graph, rec, dst, y, m, out_f, pool, |pool, out| {
         let el = gemm_eligibility(&c);
         // The tiers below that bind the weight buffer run only on a resident weight.
         let bound = |ok: bool| w.buffer.filter(|_| ok);

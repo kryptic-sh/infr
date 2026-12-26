@@ -61,6 +61,63 @@ KV allocation-cost probing (`dedicated_commit` in
 `crates/infr-vulkan/src/probes/kv_cost.rs`) also resolves its probe memory type
 via `MemoryPlan::resolve_for(BufferClass::KvCache, req.memory_type_bits)`.
 
+## The padded prefill destination
+
+A tiled prefill GEMM writes whole 64-row tiles, so a destination that is not a
+row-padded `Internal` (the `hidden` `Input` a fused residual writes, the lm_head
+`logits` `Output`) is computed into a padded buffer and copied back
+(`with_padded_dst`). That buffer is one per size for the whole forward
+(`ScratchPool::take_padded`), and `dense_act_reserve_at` counts the fused
+residuals' one.
+
+It was once a fresh buffer per GEMM, all alive until the forward ended. After
+the coopmat residual fusion (`1a62b739c`) that was two per layer, about 1.1 GiB
+on Qwen3 8B at 1024 rows, missing from the activation reserve, and prefill was
+slower under AMD's Windows driver.
+
+Measured 2026-12-26 on the RX 9060 XT, Windows, driver 26.12.1, Qwen3 8B Q4_K_M,
+`infr bench` under `gatr perf`, raw t/s. The arms are v0.10.0, `main` at
+`25e1b4a2e`, and `25e1b4a2e` plus the shared buffer, the last also with
+`memory.retain_mib=512`. Two runs per arm in A B B A order, one at d32768.
+llama.cpp's t/s was not measured.
+
+| Cell           | v0.10.0 | `25e1b4a2e` | Shared buffer | Shared, `retain_mib=512` |
+| -------------- | ------- | ----------- | ------------- | ------------------------ |
+| `pp512@d0`     | 1910.1  | 1823.8      | 1946.0        | 1949.2                   |
+| `pp2048@d0`    | 1736.5  | 1721.3      | 1793.8        | 1792.7                   |
+| `pp512@d16384` | 864.9   | 849.9       | 865.8         | 866.9                    |
+| `pp512@d32768` | 586.1   | 578.0       | 585.3         | 585.9                    |
+
+On the RX 7900 XTX (`Vulkan0`, RADV, Mesa 26.3.3, the same day) the gain is
+memory, not speed. The arms are `3f6cf7207` without and with the shared buffer.
+In `infr bench -p 2048 -n 0 -r 3` on the same model, `INFR_PROF_VRAM=1` showed
+the activations' peak fall from 1322 to 186 MiB and the blocks opened per
+forward from 73 to 2. Raw t/s, `infr bench <model> -p P -n 0 -d D --ctx 40960`
+under `gatr perf`, two runs per arm in A B B A order (`-r 10` for `pp512@d0` and
+the 0.8B, `-r 5` for `pp2048@d0`, `-r 3` at depth; 1-minute load 5.7 falling to
+2.1). llama.cpp's t/s was not measured.
+
+| Model, cell               | Without | Shared buffer |
+| ------------------------- | ------- | ------------- |
+| Qwen3 8B, `pp512@d0`      | 3967.2  | 3974.4        |
+| Qwen3 8B, `pp2048@d0`     | 3800.1  | 3811.0        |
+| Qwen3 8B, `pp512@d16384`  | 1986.4  | 2012.8        |
+| Qwen3 8B, `pp512@d32768`  | 1291.2  | 1294.5        |
+| Qwen3.5 0.8B, `pp2048@d0` | 30119.5 | 30150.4       |
+
+Every logit of Qwen3 0.6B Q4_K_M over three prompts (12, 34 and 180 tokens) and
+their forced decode is bit-identical between the two arms.
+
+## Retention under RADV
+
+On the RX 7900 XTX (`Vulkan0`, RADV, Mesa 26.3.1), Qwen3-30B-A3B streamed
+(`Q4_K_M` under `INFR_VRAM_LIMIT=10g` and `Q8_0`, `pp2048 -u 512` and `tg128` at
+`d0`, `16k` and `32k`), `memory.retain_mib=512` together with the since removed
+`memory.act_pool_max_mib=512` cut block opens to 5 per 11 prefill forwards for
+about 320 MiB more at peak, and every cell stayed within about 1% of the
+default. `retain_mib` was not measured alone. Source: `docs/plan/36-heapr.md`,
+S4d, at `ea89a7868`.
+
 ## Who allocates
 
 infr's Vulkan memory comes from heapr (owner, 2026-12-08; own repository on

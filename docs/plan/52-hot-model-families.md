@@ -68,8 +68,9 @@ the standard `llama` transformer block plus:
   (`attention.temperature_scale`), which maps directly onto infr's existing
   `Op::AttnTemp`;
 - `tekken` pre-tokenizer (`crates/infr-llama/src/tokenizer.rs` already maps
-  `tekken` to `TEKKEN_PRE_RE` with `ignore_merges = true`, unchecked against a
-  real Mistral 3 vocabulary).
+  `tekken` to `TEKKEN_PRE_RE` with `ignore_merges = true`; its ids match
+  llama.cpp's on Ministral 3's vocabulary, not yet checked on a Mistral Small
+  3.x one).
 
 - **Work:**
   - Dump Ministral 3 (3B or 8B) and Mistral Small 3.1/3.2 GGUFs to verify exact
@@ -77,8 +78,8 @@ the standard `llama` transformer block plus:
   - Register `mistral3` in `arch.rs` and `config/parse.rs`, enabling
     `Op::AttnTemp` when `attention.temperature_scale != 0.0` (with floor scale
     from `rope.scaling.original_context_length`) and YaRN scaling.
-  - Verify `tekken` pre-tokenizer and EOG handling against `llama.cpp` on a real
-    Mistral 3 vocabulary.
+  - Verify EOG handling against `llama.cpp`, and `tekken` ids on a Mistral Small
+    3.x vocabulary.
 - **Verification:** CPU logit parity vs `llama.cpp`, CPU golden, strict
   token-identical GPU seam test, and `infr compare` on a local Ministral 3 or
   Mistral Small 3.x quant.

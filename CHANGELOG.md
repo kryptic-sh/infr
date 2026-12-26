@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The `tekken` and `pixtral` pre-tokenizers split as llama.cpp does**, not as
+  the regex in Mistral's `tokenizer.json`: only ASCII letters have a case, so a
+  run such as `ПриветМир` or `éAb` stays one pre-token. Ids are unchanged on the
+  Ministral 3 vocabulary; a vocabulary with merges across such a boundary now
+  gets llama.cpp's ids.
 - **`gemm.kq_fma`'s tile sums differently.** `native_gemm_kq_fma` sums each
   32-element run from zero and adds the run sums in order, where one running sum
   went over `k` in each split-K slice. This reaches the existing Q4_0, Q4_K and
@@ -353,6 +358,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   submitted, and a position outside them (or a negative one) is refused with an
   error. A KV write past the writers' 32-bit element index is refused too, and
   `Op::TopkMask` no longer fills its whole key range from one thread per row.
+- **`tokenizer.ggml.pre = "tekken-num3"` is supported.** Such files fell back to
+  the GPT-2 regex with a warning and could tokenize differently from llama.cpp;
+  they now split digit runs in groups of three from the right.
 - **BitNet per-token 8-bit activation rounding (`Op::ActQuant`)**: BitNet
   (`bitnet`, `bitnet-b1.58`) now rounds the input of every ternary linear layer
   to 8 bits per token scaled by its max absolute value (`ActQuant` in Hugging

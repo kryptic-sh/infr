@@ -49,8 +49,32 @@ pub(super) const DEEPSEEK_V3_PRE_RES: [&str; 3] = [
 /// letter runs are split by case (upper-run then lower-run) — distinct from the Qwen regex.
 pub(super) const LLAMA4_PRE_RE: &str = r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
+/// llama.cpp's Tekken split around its digit alternative(s).
+///
+/// This is not the regex of Mistral's `tokenizer.json`, which splits letter runs on
+/// `\p{Lu}`/`\p{Ll}`: llama.cpp runs an expanded form whose two cases are "a letter or mark other
+/// than `a-z`" and "other than `A-Z`", so only ASCII letters have a case and every other letter or
+/// mark counts as both.
+macro_rules! tekken_pre_re {
+    ($digits:literal) => {
+        concat!(
+            r"[^\r\n\p{L}\p{N}]?[[\p{L}\p{M}]&&[^a-z]]*[[\p{L}\p{M}]&&[^A-Z]]+",
+            r"|[^\r\n\p{L}\p{N}]?[[\p{L}\p{M}]&&[^a-z]]+[[\p{L}\p{M}]&&[^A-Z]]*",
+            "|",
+            $digits,
+            r"| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+",
+        )
+    };
+}
+
 /// Tekken pre-tokenizer regex (`tokenizer.ggml.pre` `tekken` and `pixtral` → llama.cpp's `TEKKEN`
-/// pre-type, the original split from Mistral's `tokenizer.json`). `LLAMA4_PRE_RE` without the
-/// contraction suffixes on the letter runs, and with every digit its own pre-token (`\p{N}`, not
-/// `\p{N}{1,3}`).
-pub(super) const TEKKEN_PRE_RE: &str = r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+/// pre-type): every digit is its own pre-token.
+pub(super) const TEKKEN_PRE_RE: &str = tekken_pre_re!(r"\p{N}");
+
+/// Tekken with digit runs in groups of three counted from the right (`tokenizer.ggml.pre`
+/// `tekken-num3` → llama.cpp's `TEKKEN_NUM3` pre-type). llama.cpp's digit alternatives carry no
+/// lookbehind, so they look ahead to the end of the run before every group, which is quadratic in
+/// the run's length. The lookbehind here does that once, at the run's start: no other alternative
+/// consumes a digit, so what is left inside a run is always a multiple of three.
+pub(super) const TEKKEN_NUM3_PRE_RE: &str =
+    tekken_pre_re!(r"(?<!\p{N})\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))|\p{N}{1,3}");

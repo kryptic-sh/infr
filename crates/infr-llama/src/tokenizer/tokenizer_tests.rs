@@ -732,6 +732,12 @@ fn pre_types_split_and_merge_like_the_reference() {
         &["Hello", "World", " it", "'s"],
         &["3", "3", "3", "3", " x"],
     ];
+    // As TEKKEN, with digit runs in groups of three from the right.
+    const TEKKEN_NUM3: Chunks = [
+        &["e\u{301}x"],
+        &["Hello", "World", " it", "'s"],
+        &["3", "333", " x"],
+    ];
     // (names, probe chunks, ids of "2024", ids of "abc"), by what llama.cpp does with them.
     let expected: &[Row] = &[
         (
@@ -781,6 +787,7 @@ fn pre_types_split_and_merge_like_the_reference() {
         (&["qwen35"], QWEN35, &SINGLES, &MERGED),
         (&["qwen4"], QWEN35, &SINGLES, &IGNORED),
         (&["tekken", "pixtral"], TEKKEN, &SINGLES, &IGNORED),
+        (&["tekken-num3"], TEKKEN_NUM3, &SINGLES, &IGNORED),
         (
             &["llama4", "gpt-4o", "kanana2", "talkie", "minimax-m2"],
             GPT4O,
@@ -842,7 +849,7 @@ fn pre_types_split_and_merge_like_the_reference() {
     assert_eq!(named, table);
 }
 
-/// `tekken` and `pixtral` split on case and take digits one at a time (llama.cpp's `TEKKEN`
+/// `tekken` and `pixtral` split on ASCII case and take digits one at a time (llama.cpp's `TEKKEN`
 /// pre-type), with `ignore_merges`: the vocabulary has no merges, so only `ignore_merges` can
 /// emit ` Hello` whole. The pre-split check catches a regex that kept the contraction suffix
 /// of GPT-4o's, which would give ` it's` as one chunk.
@@ -885,6 +892,280 @@ fn tekken_pre_types_split_on_case_and_digits_like_the_reference() {
             bpe_pre_chunks(pre, "12345 HelloWorld it's"),
             ["1", "2", "3", "4", "5", " Hello", "World", " it", "'s"],
             "{pre}"
+        );
+    }
+}
+
+/// `tekken`, `pixtral` and `tekken-num3` split as llama.cpp does: only ASCII letters have a case,
+/// every other letter or mark counts as both, and `tekken-num3` groups digits in threes from the
+/// right. The chunks are what `unicode_regex_split` printed for llama.cpp's two regexes (the
+/// `TEKKEN` and `TEKKEN_NUM3` arms of `llm_tokenizer_bpe`, `byte_encode = false`), from a probe
+/// compiled against `src/unicode.cpp` and `src/unicode-data.cpp` at llama.cpp `89a6a470`.
+#[test]
+fn tekken_splits_as_llama_cpp_beyond_ascii() {
+    type Cases = &'static [(&'static str, &'static [&'static str])];
+    const DIGITS_ONE_BY_ONE: Cases = &[
+        ("éAb ПриветМир ΑβΓ", &["éAb", " ПриветМир", " ΑβΓ"]),
+        (
+            "HelloWorld IŞIK dışİç",
+            &["Hello", "World", " IŞ", "IK", " dışİç"],
+        ),
+        ("a\u{301}B ǅa Ⓐⓐx", &["a\u{301}", "B", " ǅa", " Ⓐⓐ", "x"]),
+        (
+            "x\u{345}y Ⅻ1 ½²٣",
+            &["x\u{345}y", " ", "Ⅻ", "1", " ", "½", "²", "٣"],
+        ),
+        (
+            "1234567 12345.6789 ١٢٣٤",
+            &[
+                "1", "2", "3", "4", "5", "6", "7", " ", "1", "2", "3", "4", "5", ".", "6", "7",
+                "8", "9", " ", "١", "٢", "٣", "٤",
+            ],
+        ),
+        (
+            "a\u{a0}b\u{3000} \r\n\t/x/\n\n  y  ",
+            &[
+                "a",
+                "\u{a0}b",
+                "\u{3000} \r\n",
+                "\t",
+                "/x",
+                "/\n\n",
+                " ",
+                " y",
+                "  ",
+            ],
+        ),
+    ];
+    const DIGITS_IN_THREES: Cases = &[
+        ("éAb ПриветМир ΑβΓ", &["éAb", " ПриветМир", " ΑβΓ"]),
+        (
+            "HelloWorld IŞIK dışİç",
+            &["Hello", "World", " IŞ", "IK", " dışİç"],
+        ),
+        ("a\u{301}B ǅa Ⓐⓐx", &["a\u{301}", "B", " ǅa", " Ⓐⓐ", "x"]),
+        ("x\u{345}y Ⅻ1 ½²٣", &["x\u{345}y", " ", "Ⅻ1", " ", "½²٣"]),
+        (
+            "1234567 12345.6789 ١٢٣٤",
+            &[
+                "1", "234", "567", " ", "12", "345", ".", "6", "789", " ", "١", "٢٣٤",
+            ],
+        ),
+        (
+            "a\u{a0}b\u{3000} \r\n\t/x/\n\n  y  ",
+            &[
+                "a",
+                "\u{a0}b",
+                "\u{3000} \r\n",
+                "\t",
+                "/x",
+                "/\n\n",
+                " ",
+                " y",
+                "  ",
+            ],
+        ),
+    ];
+    for (pre, cases) in [
+        ("tekken", DIGITS_ONE_BY_ONE),
+        ("pixtral", DIGITS_ONE_BY_ONE),
+        ("tekken-num3", DIGITS_IN_THREES),
+    ] {
+        for (text, want) in cases {
+            assert_eq!(bpe_pre_chunks(pre, text), *want, "{pre}: {text:?}");
+        }
+    }
+}
+
+/// A long digit run splits in time linear in its length under `tekken-num3`. llama.cpp's own
+/// digit alternatives rescan the rest of the run before every group, which at this length is
+/// minutes of work and no load can bring under the bound.
+#[test]
+fn tekken_num3_splits_a_long_digit_run_in_linear_time() {
+    const DIGITS: usize = 1_200_000;
+    let text = "1".repeat(DIGITS);
+    let start = std::time::Instant::now();
+    let chunks = bpe_pre_chunks("tekken-num3", &text);
+    let took = start.elapsed();
+    assert_eq!(chunks.len(), DIGITS / 3);
+    assert!(chunks.iter().all(|c| c == "111"));
+    assert!(took.as_secs() < 60, "{DIGITS} digits took {took:?}");
+}
+
+/// The grammar engine reloads the tokenizer through `toktrie_hf_tokenizers`, which compiles the
+/// pre-split patterns with `fancy-regex` in place of Oniguruma. Both have to split the same, which
+/// the merges here turn into ids: over digit groups, and across a case boundary that splits (ASCII
+/// `oW`) and one that does not (the last byte of `é` with `A`).
+#[test]
+fn tekken_patterns_split_the_same_for_the_grammar_engine() {
+    let mut tokens: Vec<String> = tokenizers::pre_tokenizers::byte_level::ByteLevel::alphabet()
+        .into_iter()
+        .map(String::from)
+        .collect();
+    tokens.sort_unstable();
+    tokens.extend(["23", "234", "56", "567", "oW", "\u{a9}A"].map(String::from));
+    let tokens: Vec<&str> = tokens.iter().map(String::as_str).collect();
+    for pre in ["tekken", "tekken-num3"] {
+        let md = vocab_md(
+            "gpt2",
+            &tokens,
+            vec![
+                (
+                    "tokenizer.ggml.merges",
+                    str_arr(&["2 3", "23 4", "5 6", "56 7", "o W", "\u{a9} A"]),
+                ),
+                ("tokenizer.ggml.pre", MetaValue::Str(pre.into())),
+            ],
+        );
+        let tok = tokenizer_from_metadata(&md).expect("synthetic BPE vocab");
+        let env = crate::grammar::build_tok_env(&tok, tokens.len(), &[0]).expect("tok env");
+        let id_of = |t: &str| tokens.iter().position(|x| *x == t).expect("a token") as u32;
+        let ids = tok
+            .encode("HelloWorld éAb", false)
+            .expect("encode")
+            .get_ids()
+            .to_vec();
+        assert!(!ids.contains(&id_of("oW")), "{pre}: {ids:?}");
+        assert!(ids.contains(&id_of("\u{a9}A")), "{pre}: {ids:?}");
+        for text in ["1234567", "x 234567 é234Ab", "a.1234 ٢٣٤", "HelloWorld éAb"] {
+            let ids = tok.encode(text, false).expect("encode").get_ids().to_vec();
+            assert_eq!(env.tokenize_bytes(text.as_bytes()), ids, "{pre}: {text:?}");
+        }
+    }
+}
+
+/// Ministral 3's vocabulary (`tokenizer.ggml.pre = "tekken"`) tokenizes as llama.cpp does: the
+/// ids `llama-tokenize -m <gguf> -f <file> --ids --no-escape` printed for each string at
+/// llama.cpp `89a6a470`, without the leading BOS, which the tokenizer here does not add.
+///
+/// This vocabulary has no merge across a non-ASCII case boundary, so splitting with the
+/// `tokenizer.json` regex gives the same ids: `tekken_splits_as_llama_cpp_beyond_ascii` is the test
+/// that catches a return to it.
+#[test]
+#[ignore = "needs unsloth/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M in the HF cache"]
+fn ministral3_tokenizes_as_llama_cpp() {
+    let Some(path) = crate::test_hub_gguf_optional(
+        "unsloth/Ministral-3-3B-Instruct-2512-GGUF",
+        "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf",
+    ) else {
+        return;
+    };
+    let g = Gguf::open(&path).expect("open the Ministral 3 GGUF");
+    assert_eq!(g.metadata().str("tokenizer.ggml.pre"), Some("tekken"));
+    let tok = build_tokenizer(&g).expect("Ministral 3 tokenizer");
+    let cases: &[(&str, &[u32])] = &[
+        (
+            "The quick brown fox isn't here; they've gone to McDonald's iPhone store.",
+            &[
+                1784, 7586, 22980, 94137, 10045, 2405, 3226, 1059, 2127, 6483, 13141, 1317, 5303,
+                31609, 1681, 1623, 16742, 8141, 1046,
+            ],
+        ),
+        (
+            "def parseHTTPResponse(x):\n    return x*2  # OK!!!\r\n\tif (a != b) { c += 1_000; }\n",
+            &[
+                3149, 13442, 30499, 6566, 4790, 3640, 1293, 1850, 2460, 1042, 1050, 1032, 2569,
+                23313, 55237, 1013, 1010, 3353, 1319, 1097, 3942, 1289, 1041, 1445, 1272, 5773,
+                1032, 1049, 1095, 1048, 1048, 1048, 1059, 1826,
+            ],
+        ),
+        (
+            "Ünïcödé café naïve ÉCOLE Straße déjàVu éAb",
+            &[
+                39453, 1110, 105678, 29487, 1337, 35858, 98355, 4664, 9335, 3561, 27277, 15718,
+                57338, 1782, 10746,
+            ],
+        ),
+        (
+            "cafe\u{301} E\u{301}COLE \u{301}x",
+            &[
+                3173, 3070, 1204, 1129, 1436, 1204, 1129, 9335, 3561, 1032, 1204, 1129, 1120,
+            ],
+        ),
+        (
+            "Привет, мир! ПриветМир ВСЁ ещё",
+            &[
+                45497, 13745, 1044, 50430, 1033, 18698, 13745, 9911, 60080, 3192, 5111, 1208, 1129,
+                34313,
+            ],
+        ),
+        (
+            "Γειά σου Κόσμε ΑΒΓαβγ καλημέραΚόσμε",
+            &[
+                82822, 5104, 2863, 3241, 2785, 10516, 2714, 2004, 20087, 8326, 106505, 82822, 1713,
+                5467, 3375, 8943, 11718, 13175, 5825, 41660, 2714, 2004, 20087,
+            ],
+        ),
+        (
+            "İstanbul'da IŞIK ışık İİ dışİç",
+            &[
+                29522, 31279, 24819, 1362, 59915, 65015, 1032, 7820, 13070, 9438, 29522, 64044,
+                29522, 1940,
+            ],
+        ),
+        (
+            "北京是中国的首都。日本語のテキストABC한국어",
+            &[
+                40600, 2499, 23841, 2713, 17606, 16834, 1320, 10008, 15199, 2439, 7282, 14742,
+                13854, 37638, 2316, 6430, 2897,
+            ],
+        ),
+        (
+            "مرحبا بالعالم، كَيْفَ حَالُكَ؟ ١٢٣٤٥",
+            &[
+                4341, 1708, 26986, 52373, 6946, 1601, 2046, 31450, 1566, 2739, 2183, 57381, 3404,
+                60552, 6944, 1032, 39812, 60407, 77729, 83626, 76889,
+            ],
+        ),
+        (
+            "ǅ ǈ Ⓐⓐ Ⅻ ⅻ ½ ² x² ﬁ ＡＢｃｄ",
+            &[
+                1199, 1133, 1032, 1199, 1136, 3221, 1146, 1182, 1226, 1147, 1144, 1032, 23056,
+                1171, 1032, 23056, 1187, 1032, 28504, 1032, 16077, 2460, 16077, 42120, 1172, 1129,
+                1032, 99977, 1342, 1162, 6495, 1131, 6495, 1132,
+            ],
+        ),
+        (
+            "ok 👍🏽 family 👨\u{200d}👩\u{200d}👧! ❤️ a\u{200c}b",
+            &[
+                1662, 119685, 1145, 1141, 1240, 1159, 1143, 1189, 5135, 119685, 1145, 1168, 29568,
+                1240, 1159, 1145, 1169, 29568, 1240, 1159, 1145, 1167, 1033, 3221, 1157, 1164,
+                1239, 1184, 1143, 1261, 2255, 1098,
+            ],
+        ),
+        (
+            "1234567890123456 + 3.14159265 = 1,000,000 and x1234567",
+            &[
+                1049, 1050, 1051, 1052, 1053, 1054, 1055, 1056, 1057, 1048, 1049, 1050, 1051, 1052,
+                1053, 1054, 1867, 1032, 1051, 1046, 1049, 1052, 1049, 1053, 1057, 1050, 1054, 1053,
+                1376, 1032, 1049, 1044, 1048, 1048, 1048, 1044, 1048, 1048, 1048, 1321, 2460, 1049,
+                1050, 1051, 1052, 1053, 1054, 1055,
+            ],
+        ),
+        (
+            "  leading,   inner\truns\t\tand\n\n\nnewlines\n   \n \t\r\n\r\n/path//\n/ end   ",
+            &[
+                1032, 8924, 1044, 1256, 9879, 33406, 6679, 1009, 1009, 1421, 4688, 3080, 21067,
+                1010, 1293, 1010, 29356, 1013, 1010, 1013, 1010, 109366, 15308, 1047, 2362, 1293,
+            ],
+        ),
+        (
+            "nb\u{a0}sp ideo\u{3000}space a\u{2028}b c\u{85}d e\u{200b}f",
+            &[
+                11807, 3997, 2308, 4006, 1111, 114840, 12398, 1261, 1287, 1168, 1098, 1272, 1194,
+                1133, 1100, 1324, 26580, 1102,
+            ],
+        ),
+        (
+            "<s>[INST] Hello[/INST]</s>[SYSTEM_PROMPT]x[/SYSTEM_PROMPT] <unk> [TOOL_CALLS]",
+            &[1, 3, 45383, 4, 2, 17, 1120, 18, 1032, 0, 1032, 9],
+        ),
+    ];
+    for (text, want) in cases {
+        assert_eq!(
+            tok.encode(*text, false).expect("encode").get_ids(),
+            *want,
+            "infr and llama.cpp tokenize {text:?} differently"
         );
     }
 }

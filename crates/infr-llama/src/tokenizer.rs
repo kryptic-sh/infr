@@ -371,6 +371,7 @@ const BPE_PRE_TYPES: &[(&str, PreSplit, bool)] = &[
     ("glm5", PreSplit::One(LLAMA3_PRE_RE), true),
     ("tekken", PreSplit::One(TEKKEN_PRE_RE), true),
     ("pixtral", PreSplit::One(TEKKEN_PRE_RE), true),
+    ("tekken-num3", PreSplit::One(TEKKEN_NUM3_PRE_RE), true),
     // The pre-types llama.cpp splits with the GPT-2 regex itself (its `GPT2`, `MPT`, `OLMO`,
     // `JAIS`, `TRILLION` and `GRANITE_DOCLING` pre-types), which is what ByteLevel applies.
     ("gpt-2", PreSplit::Gpt2, false),

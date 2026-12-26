@@ -23,8 +23,9 @@ Options:
 
 **No decision needed, `/v1/completions`:** without the key, `OaiRenderer` adds a
 BOS only for `llama`. llama.cpp also does for the `llama-bpe` group, `tekken`,
-`chameleon` and `bert`, and for `gemma4` even when the key says no. Take the
-default from the pre-type, as `BPE_PRE_TYPES` does for `ignore_merges`.
+`tekken-num3`, `nemotron-3.5-embed`, `chameleon` and `bert`, and for `gemma4`
+even when the key says no. Take the default from the pre-type, as
+`BPE_PRE_TYPES` does for `ignore_merges`.
 
 **Not checked:** whether the Hugging Face tokenizer prefixes a space on ERNIE
 4.5. Baidu's config has `add_prefix_space: false`; the GGUF lacks the key, so

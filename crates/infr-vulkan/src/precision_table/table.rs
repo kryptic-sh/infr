@@ -740,7 +740,6 @@ pub static TABLE: &[Row] = &[
             Stem::Exact("native_gemv_f16_anyk_noext"),
             Stem::Exact("native_gemv_f16_anyk_res"),
             Stem::Prefix("native_bf16_sgrot"),
-            Stem::Prefix("native_gemv_kq_"),
             Stem::Prefix("native_id_"),
             Stem::Prefix("native_idm_bf16"),
             Stem::Prefix("native_idm_f32"),
@@ -840,6 +839,16 @@ pub static TABLE: &[Row] = &[
         reason: Some(
             "no per-kernel case yet: the dequantizing GEMVs over quantized weights, and the float GEMV variants that only a tuning knob or a device capability selects (docs/backlog/per-kernel-gemv-gemm-cases.md)",
         ),
+    },
+    Row {
+        stems: &[Stem::Prefix("native_gemv_kq_")],
+        unit: Some(ComputeUnit::Fma),
+        allowed: &[F32_LINEAR],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: Some("kq_gemv"),
+        reason: None,
     },
     Row {
         stems: &[
@@ -1216,11 +1225,8 @@ pub static TABLE: &[Row] = &[
         narrow: &[],
         router: false,
         orders: &[],
-        case: None,
-        reason: Some(
-            "no per-kernel harness case yet: the 1-warp K-quant GEMVs on int8 activations are \
-             held by the kq_warp_i8_gemv_and_mrow_parity host-reference test (docs/backlog/per-kernel-int8-cases.md)",
-        ),
+        case: Some("kq_gemv"),
+        reason: None,
     },
     Row {
         stems: &[

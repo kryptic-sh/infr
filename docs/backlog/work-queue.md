@@ -104,7 +104,8 @@ of coders is a start: each session adjusts it to what its machine carries.
   [`i8cm-kq-per-format`](i8cm-kq-per-format.md)'s RDNA3 measurement and the two
   AMD Windows device pages (last full sweeps older than the RADV ones).
 - **infr-linux-intel-xe1-mx550** (Intel and NVIDIA kernels, and plan 23): plan
-  60's S3, S4 and S8; S9 for its two GPUs;
+  60's S3 (the missing shapes and the adapter's routes; its runs on other
+  drivers go to the machines that have them), S4 and S8; S9 for its two GPUs;
   [`xe1-mx550-beat-llama`](xe1-mx550-beat-llama.md) (Slices 16 to 18);
   [`qwen35-mixed-decode`](qwen35-mixed-decode.md) and
   [`qwen35-mx550-mixed-prefill`](qwen35-mx550-mixed-prefill.md) (re-check after

@@ -7,7 +7,7 @@ use super::*;
 /// block an f16 scale whose block's largest magnitude spans [`X_DECADES`] decades centred on 1,
 /// codes uniform in ±127, and one lane at ±127. Row `min(m, 2) − 1` has an all-zero block, whose
 /// scale and codes are zero.
-pub(super) fn activations(m: usize, k: usize, seed: u64) -> Vec<f32> {
+pub(in crate::kernel_precision) fn activations(m: usize, k: usize, seed: u64) -> Vec<f32> {
     let mut rng = Lcg::new(seed);
     let mut x = Vec::with_capacity(m * k);
     for _ in 0..m * k / BLOCK {
@@ -82,7 +82,7 @@ pub(super) fn leaves(dtype: DType, k: usize) -> usize {
 
 /// The `k` of [`bound::score`] for an output of `leaves` leaves: `γ` of it bounds the rounding
 /// (the int8 module doc derives it).
-pub(super) fn bound_k(leaves: usize) -> usize {
+pub(in crate::kernel_precision) fn bound_k(leaves: usize) -> usize {
     leaves - 1 + INT8_LEAF_MULTIPLIES
 }
 

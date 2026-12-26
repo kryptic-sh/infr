@@ -235,13 +235,13 @@ fn align_weight(dtype: DType, bytes: &mut [u8], k: usize) {
 }
 
 /// A tree over lane partials.
-type Tree = fn(Vec<f32>) -> f32;
+pub(super) type Tree = fn(Vec<f32>) -> f32;
 
 fn in_turn(v: Vec<f32>) -> f32 {
     v.into_iter().fold(0.0, |a, b| a + b)
 }
 
-const TREES: [(&str, Tree); 3] = [
+pub(super) const TREES: [(&str, Tree); 3] = [
     ("adjacent tree", adjacent_tree),
     ("halving tree", halving_tree),
     ("lanes in turn", in_turn),

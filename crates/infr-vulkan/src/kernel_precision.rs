@@ -62,9 +62,10 @@
 //! decode GEMV and the Hadamard transforms**, with the measurement of its prefill GEMM's
 //! workaround, are [`exl3`]'s; **the convolutions and the DeltaNet recurrence** are
 //! [`recurrent`]'s; **the F16 builds of the BF16 GEMV**, which no model run selects yet,
-//! [`f16_gemv`]'s; **the subgroup decode GEMV at every width** is [`sg_gemv`]'s. They drive the
-//! recorder directly ([`direct`]), so each stage is judged on the inputs it reads, and record
-//! precision tags under an open op, held to the table.
+//! [`f16_gemv`]'s; **the subgroup decode GEMV at every width** is [`sg_gemv`]'s; **the K-quant
+//! GEMVs over Q4_K and Q6_K** are [`kq_gemv`]'s. They drive the recorder directly ([`direct`]), so
+//! each stage is judged on the inputs it reads, and record precision tags under an open op, held
+//! to the table.
 
 /// Print a line of the harness's report. Only a `#[test]` reaches this module and no `tracing`
 /// subscriber is installed under one, so a `tracing` line would never show; `cargo nextest ...
@@ -101,6 +102,7 @@ mod floor;
 mod int8;
 mod int8_order;
 mod kq_fma;
+mod kq_gemv;
 mod moe;
 mod moe_mmq;
 mod operands;
@@ -117,7 +119,7 @@ use float_linear::{
 pub use floor::CoopmatUnit;
 use floor::{FRESH_ACC_BK, FRESH_ACC_SUFFIX, host_floor, host_floor_n, order_of};
 use kq_fma::{KqFmaCase, kq_fma_cases, kq_fma_inputs, score_kq_fma_run};
-use operands::{Inputs, Lcg, W_DECADES, X_DECADES, inputs, pack_weight};
+use operands::{Inputs, Lcg, W_DECADES, X_DECADES, add_outlier, inputs, pack_weight, zero_block};
 pub use reference::store_ulp;
 use reference::{operand_roundings, reference, reference_n, slack};
 use runner::{LinearRun, Run, check_dispatch, linear_run_config, run, run_linear, run_linear_with};
@@ -660,6 +662,7 @@ fn measure_reduction_orders() {
     f16_gemv::measure_f16_orders();
     recurrent::measure_recurrent_orders();
     sg_gemv::measure_sg_gemv_orders();
+    kq_gemv::measure_kq_gemv_orders();
 }
 
 /// The share of outputs, in percent, on which modelling `native_gemv_f16_anyk` as sequential must
@@ -890,6 +893,7 @@ fn the_table_and_the_harness_name_the_same_cases() {
             .chain(&f16_gemv::CASE_IDS)
             .chain(&recurrent::CASE_IDS)
             .chain(&sg_gemv::CASE_IDS)
+            .chain(&kq_gemv::CASE_IDS)
     };
     for row in TABLE {
         if let Some(id) = row.case {

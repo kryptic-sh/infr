@@ -9265,6 +9265,29 @@ the order: the same lanes, the same chunks paired the same way. A case's RMS is
 judged against `bound::RMS_MULTIPLE` times its floor's, which leaves room for
 the order a compiler picks inside a step.
 
+## K-quant GEMV per-kernel cases
+
+The GEMVs over Q4_K and Q6_K weights have their own family, `kq_gemv`
+(`src/kernel_precision/kq_gemv.rs`), driving the recorder:
+`native_gemv_kq_fma*`, `native_gemv_kq_warp*` and the experimental
+`exp_native_gemv_kq_warp*`, with their multi-row twins and residual builds.
+There is no Q5_K build. Each output is held to a bound taken on the leaves the
+shader adds, so a Q4_K minimum or a Q6_K rebias that cancels in the decoded
+weight still counts (the int8 builds' leaves are their exact integer dots over
+groups of four codes), and the RMS to the shader's own f32 arithmetic on the
+host, which every enumerated order of a subgroup add has to fit. Planted tests
+drop a superblock and clear a Q4_K minimum in each kernel family, and
+`INFR_DEV=Vulkan0 cargo nextest run -p infr-vulkan --lib --run-ignored all -E 'test(kq_gemv::)' --test-threads 1 --no-capture`
+runs them.
+
+Recorded 2026-12-27, when the cases were first run, on an Intel Xe1 (RPL-U, Mesa
+ANV 26.3.1) and an NVIDIA MX550 (620.85.02) with that filter: every case passes
+on both, the worst output at 0.0135 of its bound and the worst RMS at 1.000 of
+its floor, and each planted fault fails. On both, the adjacent tree matches the
+device bit for bit on the one-row shape `measure_reduction_orders` takes. The
+nearest another order comes to `RMS_MULTIPLE` is lanes in turn on the int8 Q4_K
+build, at 1.977 times the floor (one row, `k` 768, on the MX550).
+
 ## Data-type offset report (plan 23 S6)
 
 Independent of any GPU or driver, `infr_llama::tolerance::offsets` measures the

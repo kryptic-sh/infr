@@ -105,8 +105,9 @@ pub(super) use cases::{MMV_N, MMV_TUNE, mmv_stem};
 pub(super) use exact::measure_int8_orders;
 use exact::{encode_exact, exact_int8_inputs, int8_order_classes, written_form_differs};
 pub(super) use forms::{candidates, int8_order_of};
-use reference::{activations, bound_k, leaves, quantize_rows};
+pub(super) use reference::{activations, bound_k};
 pub(super) use reference::{evaluate, exact_and_mag};
+use reference::{leaves, quantize_rows};
 pub(super) use weight::{halves, has_min, tensor_bytes, weight_bytes};
 
 /// What [`score_run`] found: the score against the adopted floor, the floor's order, and the

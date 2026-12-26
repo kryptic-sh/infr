@@ -63,6 +63,18 @@ pub(super) fn pack_weight(dtype: DType, w: &[f32]) -> (Vec<f32>, Vec<u8>) {
     }
 }
 
+/// Zero one 32-element block of the `m × k` activations, in row `min(m, 2) − 1`, so a kernel
+/// meets a block that adds nothing.
+pub(super) fn zero_block(x: &mut [f32], m: usize, k: usize) {
+    let row = m.min(2) - 1;
+    x[row * k + 32..row * k + 64].fill(0.0);
+}
+
+/// Put one activation far past the rest, so that one term leads an output's sum.
+pub(super) fn add_outlier(x: &mut [f32]) {
+    x[7] = 4096.0;
+}
+
 /// Seeded operands. The activations carry an all-zero block of 32 (row 1, or row 0 for one row)
 /// and one outlier 40 times the largest ordinary value; the weight an all-zero block and an
 /// outlier of its own. `same_sign` makes every product positive and leaves the blocks and
@@ -80,9 +92,8 @@ pub(super) fn inputs(dtype: DType, m: usize, k: usize, same_sign: bool) -> Input
         .map(|_| rng.value(same_sign, W_DECADES))
         .collect();
     if !same_sign {
-        let zero_row = m.min(2) - 1;
-        x[zero_row * k + 32..zero_row * k + 64].fill(0.0);
-        x[7] = 4096.0;
+        zero_block(&mut x, m, k);
+        add_outlier(&mut x);
         w[k + 64..k + 96].fill(0.0);
         w[2 * k + 5] = 2048.0;
     }

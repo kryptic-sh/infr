@@ -166,9 +166,8 @@ pub(super) fn kq_fma_inputs(case: &KqFmaCase) -> Inputs {
     let mut x: Vec<f32> = (0..case.m * case.k)
         .map(|_| rng.value(false, X_DECADES))
         .collect();
-    let zero_row = case.m.min(2) - 1;
-    x[zero_row * case.k + 32..zero_row * case.k + 64].fill(0.0);
-    x[7] = 4096.0;
+    zero_block(&mut x, case.m, case.k);
+    add_outlier(&mut x);
     let prefix = if case.w_off > 0 {
         int8::weight_bytes(case.dtype, case.w_off, seed as u32 ^ 0xbad0)
     } else {

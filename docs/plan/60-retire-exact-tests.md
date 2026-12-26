@@ -1,7 +1,7 @@
 # Retire bit-for-bit GPU tests
 
-**Status:** planned 2026-12-27; starts after v0.11.0, with S1. Inventory read at
-`3e83831f2`; nothing was run.
+**Status:** planned 2026-12-27; the case of S3 is written, and the rest starts
+after v0.11.0, with S1. Inventory read at `3e83831f2`; nothing was run.
 
 Since the inventory, the `attn_decode` bit-for-bit tests of
 `tests/attn_decode_parity.rs` have gone:
@@ -50,9 +50,9 @@ for each cased stem in the harness sources, then reading the case structs:
 - `rope`: the four `rope_f16_l2norm_*bda` builds.
 
 So the fused `Linear` + `Add` tests are in B, although the table reads as if
-they were covered. Only `f16_gemv`, `sg_gemv` and `moe_accumulate` run residual
-builds. The table needs a check that every cased stem is one its case list
-expects; without it, retiring by table lookup removes real coverage.
+they were covered. Only `f16_gemv`, `sg_gemv`, `kq_gemv` and `moe_accumulate`
+run residual builds. The table needs a check that every cased stem is one its
+case list expects; without it, retiring by table lookup removes real coverage.
 `docs/backlog/per-kernel-int8-cases.md` already lists the int8 residual builds
 as open.
 
@@ -87,8 +87,9 @@ Do not delete one of these by the table alone.
 
 ## B. Needs a case first
 
-Grouped by missing case. The slice column points to "Slices" below. Paths are
-under `crates/infr-vulkan/src/kernel_precision/` unless they say otherwise.
+Grouped by missing case; B3's case exists, and its tests wait on what its
+section lists. The slice column points to "Slices" below. Paths are under
+`crates/infr-vulkan/src/kernel_precision/` unless they say otherwise.
 
 | Id  | Gap                                                          | Tests                   | Slice |
 | --- | ------------------------------------------------------------ | ----------------------- | ----- |
@@ -176,12 +177,16 @@ under `crates/infr-vulkan/src/kernel_precision/` unless they say otherwise.
 
 ### B3. fp32 K-quant decode GEMVs
 
-- **Missing case:** `native_gemv_kq_fma*`, `native_gemv_kq_warp*`, their `_mrow`
-  builds and the experimental `exp_native_gemv_kq_warp_i8_*`; Q4_K, Q5_K and
-  Q6_K, 1, 2, 4, 7 and 8 rows, `k` 512, 1536, 2048. The host comparison these
-  tests have is a fixed tolerance. That a verify row carries the decode row's
-  bits is a separate promise (see D).
-- **Harness:** A new `kq_gemv.rs` beside `kq_fma.rs`.
+- **Case:** `kq_gemv` (`kq_gemv.rs`) judges `native_gemv_kq_fma*`,
+  `native_gemv_kq_warp*`, their `_mrow` builds and the experimental
+  `exp_native_gemv_kq_warp*`, over Q4_K and Q6_K (there is no Q5_K build).
+- **Left:** run it on the drivers the tests guard other than Intel's ANV and
+  NVIDIA's, where it passes with its planted faults seen to fail. The cases call
+  the recorder, so the adapter's routes these tests also assert are not covered
+  by it, and that a verify row carries the decode row's bits is a separate
+  promise (see D). The cases also do not run these tests' other shapes: `k`
+  1024, 2560 and 3072, 3, 5, 9 and 16 rows, their output counts (13 to 8448) and
+  a weight offset of 2304.
 - **Tests it retires (4):**
   - `tests/kq_fma_gemv.rs`: `kq_fma_mrow_parity`,
     `kq_fma_verify_rows_match_decode_rows`, `kq_warp_gemv_and_mrow_parity`,
@@ -591,22 +596,23 @@ rest can run side by side; `precision_table/table.rs` and the backlog lists are
 shared, and their conflicts are settled at landing. Paths are under
 `crates/infr-vulkan/src/kernel_precision/`.
 
-| Slice | Work                                                                        | Files                                                                                                                                                                                                                                                                                                                                                  | Closes | Tests retired | Machine                                                                   |
-| ----- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------ | ------------- | ------------------------------------------------------------------------- |
-| S1    | Residual `Linear` builds, and a host guard that every cased stem has a case | `../precision_table/table.rs`, `../kernel_precision.rs`, `runner.rs`, and every file with a case list: `float_linear.rs`, `kq_fma.rs`, `f16_gemv.rs`, `sg_gemv.rs`, `int8.rs`, `int8/cases.rs`, `moe_mmq.rs`, `moe/{router,quantizers,accumulate}.rs`, `exl3/{dequant,gemv,hadamard}.rs`, `recurrent.rs`, `attention.rs`, `attention/`, `elementwise/` | B1     | 2             | RX 7900 XTX and Raphael, RADV; then the RX 9060 XT for the coopmat builds |
-| S2    | Fused producer + Q8, `add_rmsnorm`, `act_quant`, `head_gate`                | `elementwise/{norms,activations}.rs`, `exl3/hadamard.rs`, `recurrent.rs`, `moe/quantizers.rs`                                                                                                                                                                                                                                                          | B2     | 19            | Raphael; one check run on each other driver                               |
-| S3    | fp32 K-quant decode GEMVs                                                   | new `kq_gemv.rs`                                                                                                                                                                                                                                                                                                                                       | B3     | 4             | Xe1 (their default route) and MX550                                       |
-| S4    | `attn_nc_fa` and rows-batched builds                                        | new `attention/nc_fa_cases.rs`                                                                                                                                                                                                                                                                                                                         | B4     | 5             | Raphael, Xe1, MX550                                                       |
-| S5    | Flash builds                                                                | new `attention/flash_cases.rs`                                                                                                                                                                                                                                                                                                                         | B5     | 8             | RX 9060 XT under RADV and Windows; RX 7900 XTX for its own rows           |
-| S6    | Fused K/V writes and rope builds                                            | `elementwise/rope.rs`, new `kv_write.rs`                                                                                                                                                                                                                                                                                                               | B6     | 17            | RX 7900 XTX or Raphael                                                    |
-| S7    | int8 GEMV and GEMM formats and builds                                       | `int8/weight.rs`, `int8_order.rs`, new `int8/format_cases.rs`                                                                                                                                                                                                                                                                                          | B7     | 8             | RX 9060 XT under Windows (it regroups sums; the `_gfx12` builds) and RADV |
-| S8    | Split attention: pointer, quantized and row-parameter builds                | new `attention/split_cases.rs`, new `kv_store.rs`                                                                                                                                                                                                                                                                                                      | B8     | 10            | MX550 or Xe1                                                              |
-| S9    | EXL3 residual and multi-row, paged experts, shared expert, DeltaNet         | `exl3/gemv.rs`, `moe_mmq.rs`, `moe/accumulate.rs`, new `deltanet_decode.rs`                                                                                                                                                                                                                                                                            | B9     | 9             | RX 7900 XTX                                                               |
-| S10   | Model cases on the emulated gate, and `penalties`                           | `crates/infr-llama/tests/gpu_tolerance.rs`, new `penalties.rs`                                                                                                                                                                                                                                                                                         | B10    | 34            | RX 7900 XTX first; then every card                                        |
+| Slice | Work                                                                                                                  | Files                                                                                                                                                                                                                                                                                                                                                                | Closes | Tests retired | Machine                                                                   |
+| ----- | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ------------- | ------------------------------------------------------------------------- |
+| S1    | Residual `Linear` builds, and a host guard that every cased stem has a case                                           | `../precision_table/table.rs`, `../kernel_precision.rs`, `runner.rs`, and every file with a case list: `float_linear.rs`, `kq_fma.rs`, `f16_gemv.rs`, `sg_gemv.rs`, `int8.rs`, `int8/cases.rs`, `kq_gemv.rs`, `moe_mmq.rs`, `moe/{router,quantizers,accumulate}.rs`, `exl3/{dequant,gemv,hadamard}.rs`, `recurrent.rs`, `attention.rs`, `attention/`, `elementwise/` | B1     | 2             | RX 7900 XTX and Raphael, RADV; then the RX 9060 XT for the coopmat builds |
+| S2    | Fused producer + Q8, `add_rmsnorm`, `act_quant`, `head_gate`                                                          | `elementwise/{norms,activations}.rs`, `exl3/hadamard.rs`, `recurrent.rs`, `moe/quantizers.rs`                                                                                                                                                                                                                                                                        | B2     | 19            | Raphael; one check run on each other driver                               |
+| S3    | fp32 K-quant decode GEMVs: the other drivers, the adapter's routes, the missing shapes, the verify row's bits (B3, D) | `kq_gemv.rs`                                                                                                                                                                                                                                                                                                                                                         | B3     | 4             | Xe1 and MX550 for the new shapes, then every other driver the tests guard |
+| S4    | `attn_nc_fa` and rows-batched builds                                                                                  | new `attention/nc_fa_cases.rs`                                                                                                                                                                                                                                                                                                                                       | B4     | 5             | Raphael, Xe1, MX550                                                       |
+| S5    | Flash builds                                                                                                          | new `attention/flash_cases.rs`                                                                                                                                                                                                                                                                                                                                       | B5     | 8             | RX 9060 XT under RADV and Windows; RX 7900 XTX for its own rows           |
+| S6    | Fused K/V writes and rope builds                                                                                      | `elementwise/rope.rs`, new `kv_write.rs`                                                                                                                                                                                                                                                                                                                             | B6     | 17            | RX 7900 XTX or Raphael                                                    |
+| S7    | int8 GEMV and GEMM formats and builds                                                                                 | `int8/weight.rs`, `int8_order.rs`, new `int8/format_cases.rs`                                                                                                                                                                                                                                                                                                        | B7     | 8             | RX 9060 XT under Windows (it regroups sums; the `_gfx12` builds) and RADV |
+| S8    | Split attention: pointer, quantized and row-parameter builds                                                          | new `attention/split_cases.rs`, new `kv_store.rs`                                                                                                                                                                                                                                                                                                                    | B8     | 10            | MX550 or Xe1                                                              |
+| S9    | EXL3 residual and multi-row, paged experts, shared expert, DeltaNet                                                   | `exl3/gemv.rs`, `moe_mmq.rs`, `moe/accumulate.rs`, new `deltanet_decode.rs`                                                                                                                                                                                                                                                                                          | B9     | 9             | RX 7900 XTX                                                               |
+| S10   | Model cases on the emulated gate, and `penalties`                                                                     | `crates/infr-llama/tests/gpu_tolerance.rs`, new `penalties.rs`                                                                                                                                                                                                                                                                                                       | B10    | 34            | RX 7900 XTX first; then every card                                        |
 
 - S1 comes first: its guard says which other rows overclaim. It lands before S2,
-  S6 and S9 start, since they share files with it, and S7 follows the residual
-  field it adds to `int8/cases.rs`. The rest do not wait.
+  S6, S9 and the code left of S3 start, since they share files with it, and S7
+  follows the residual field it adds to `int8/cases.rs`. The rest do not wait,
+  nor do S3's runs on other drivers.
 - S1's guard is host-only, in `kernel_precision.rs` beside
   `the_table_and_the_harness_name_the_same_cases`: it collects the stems each
   case list expects over every capability combination and compares them with the
@@ -635,9 +641,9 @@ shared, and their conflicts are settled at landing. Paths are under
    None of the fused builds has a case.
 3. **Flash builds (B5).** The tuning table selects `sg_rows` and `gqa_fold` on
    RDNA3 and the 32-row tile on RDNA4. Each is held only to another build.
-4. **`attn_nc_fa`, rows-batched attention and fp32 K-quant decode (B3, B4).**
-   Default routes on Xe1, MX550 or Raphael, drivers that order sums differently
-   from the ones the pairs were written on.
+4. **`attn_nc_fa` and rows-batched attention (B4).** Default routes on Xe1,
+   MX550 or Raphael, drivers that order sums differently from the ones the pairs
+   were written on.
 5. **Fused K/V writes (B6).** An error here stays in the cache for the whole
    session. 17 tests wait on it.
 

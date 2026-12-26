@@ -7,7 +7,7 @@ use axum::{
     response::{IntoResponse, Response, sse::Event},
 };
 
-use crate::{ContextLengthExceeded, ParamError};
+use crate::ContextLengthExceeded;
 
 /// The OpenAI error envelope — `{"error": {"message": .., "type": ..}}` — that every failure this
 /// server reports is wrapped in, whether it leaves as an HTTP body or as an SSE frame.
@@ -98,4 +98,35 @@ pub fn body_rejection(e: JsonRejection) -> Response {
 /// [`GenParams::from_request`](crate::GenParams::from_request).
 pub fn param_error(param: Option<&str>, msg: String) -> Response {
     invalid_request(StatusCode::BAD_REQUEST, param, None, msg)
+}
+
+/// An OpenAI-shaped 400: `{"error":{"message":..,"type":"invalid_request_error","param":..}}`.
+///
+/// Also an error a [`ChatGenerator`](crate::ChatGenerator) returns (as the `anyhow` error) for a
+/// request it cannot honour — a `response_format` schema its grammar engine rejects, a constraint
+/// its backend cannot apply: the server answers it as this `400` (a terminal error frame when
+/// streaming), not a `500`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParamError {
+    pub param: &'static str,
+    pub message: String,
+}
+
+impl std::fmt::Display for ParamError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ParamError {}
+
+impl ParamError {
+    /// A `/v1/completions` prompt that comes to no tokens at all — empty text on a model that adds
+    /// no BOS — which leaves the model nothing to continue from.
+    pub fn empty_prompt() -> Self {
+        Self {
+            param: "prompt",
+            message: "prompt is empty; send at least one token of text".into(),
+        }
+    }
 }

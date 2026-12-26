@@ -3,6 +3,8 @@
 
 use super::*;
 
+pub use crate::error::ParamError;
+
 // ---------------------------------------------------------------------------
 // Request DTOs
 // ---------------------------------------------------------------------------
@@ -371,36 +373,6 @@ pub struct GenParams {
     /// The reply is streamed. A streamed reply drops an incomplete UTF-8 tail the model ends on,
     /// as llama.cpp's does; a non-streamed one returns it as U+FFFD.
     pub stream: bool,
-}
-
-/// An OpenAI-shaped 400: `{"error":{"message":..,"type":"invalid_request_error","param":..}}`.
-///
-/// Also an error a [`ChatGenerator`] returns (as the `anyhow` error) for a request it cannot
-/// honour — a `response_format` schema its grammar engine rejects, a constraint its backend cannot
-/// apply: the server answers it as this `400` (a terminal error frame when streaming), not a `500`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ParamError {
-    pub param: &'static str,
-    pub message: String,
-}
-
-impl std::fmt::Display for ParamError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for ParamError {}
-
-impl ParamError {
-    /// A `/v1/completions` prompt that comes to no tokens at all — empty text on a model that adds
-    /// no BOS — which leaves the model nothing to continue from.
-    pub fn empty_prompt() -> Self {
-        Self {
-            param: "prompt",
-            message: "prompt is empty; send at least one token of text".into(),
-        }
-    }
 }
 
 /// OpenAI's upper bound for `top_logprobs`.

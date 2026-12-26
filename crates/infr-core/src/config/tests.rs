@@ -2783,3 +2783,102 @@ fn every_config_key_has_a_reader() {
          wire them up or remove the dead setting: {unread:#?}"
     );
 }
+
+/// A config file's array is read element by element: each trimmed, the empty ones dropped, and
+/// nothing split or reread.
+#[test]
+fn a_config_file_array_keeps_its_elements() {
+    let load = |text: &str| Config::load_from_layers(&[file_layer(text)]);
+    let disabled = |array: &str| {
+        let cfg = load(&format!("[kernels.vulkan.tuning]\ndisable = {array}\n"));
+        cfg.kernels.vulkan.tuning.disable
+    };
+    assert_eq!(disabled(r#"[" k ", " "]"#), ["k"]);
+    assert_eq!(disabled(r#"["a,b", "c"]"#), ["a,b", "c"]);
+    assert_eq!(disabled("[]"), [""; 0]);
+
+    let hosts = |value: &str| {
+        load(&format!("[serve]\nallowed_hosts = {value}\n"))
+            .serve
+            .allowed_hosts
+    };
+    assert_eq!(hosts(r#"["none"]"#), Some(vec!["none".to_string()]));
+    assert_eq!(hosts(r#"["", " "]"#), None);
+    // A bare string keeps the `--set` grammar.
+    assert_eq!(hosts(r#""none""#), None);
+    let two = Some(vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(hosts(r#""a, b""#), two);
+
+    let tune = load("[kernels.vulkan]\ntune = [\"gemm.kq_fma=a,b\"]\n")
+        .kernels
+        .vulkan
+        .tune;
+    let entries: Vec<_> = tune
+        .entries
+        .iter()
+        .map(|e| (e.key.as_str(), e.value.as_str()))
+        .collect();
+    assert_eq!(entries, [("gemm.kq_fma", "a,b")]);
+
+    let pipeline = |value: &str| format!("[multi]\npipeline = {value}\n");
+    for value in [r#"[0, "Vulkan1"]"#, r#""0,Vulkan1""#] {
+        assert_eq!(
+            load(&pipeline(value)).multi.pipeline,
+            Some(vec![0, 1]),
+            "{value}"
+        );
+    }
+    for (value, says) in [
+        (r#"["0,1"]"#, "'0,1' is not VulkanN"),
+        ("[[0, 1]]", "or an array of those"),
+    ] {
+        let refused = file::parse_str(&pipeline(value), Path::new("infr.toml")).unwrap_err();
+        assert!(refused.to_string().contains(says), "{value}: {refused}");
+    }
+
+    // A key inside `tune` holds one value, so an array there is that value, joined.
+    let family = load("[kernels.vulkan.tune.gemm]\nkq_fma = [1, 2]\n")
+        .kernels
+        .vulkan
+        .tune;
+    assert_eq!(family.entries[0].value, "1,2");
+
+    // An unknown key warns whatever its value's shape.
+    for text in [
+        "[multi]\nnot_a_key = [[0]]\n",
+        "not_a_key = 1979-05-27\n",
+        "[[not_a_key]]\nx = 1\n",
+        "[device]\nctx.not_a_key = [[0]]\n",
+    ] {
+        let (_, warnings) = file::parse_str(text, Path::new("infr.toml")).unwrap();
+        assert_eq!(warnings.len(), 1, "{text}: {warnings:?}");
+        assert!(warnings[0].contains("unknown key"), "{}", warnings[0]);
+    }
+}
+
+/// The environment and `--set` have one string for a list, so the comma separates its items.
+#[test]
+fn a_list_in_the_environment_or_set_splits_at_commas() {
+    for layer in [
+        env_layer(&[("INFR_TUNE_DISABLE", " a , b ,")]),
+        cli_layer(&["kernels.vulkan.tuning.disable= a , b ,"]),
+    ] {
+        let cfg = Config::load_from_layers(&[layer]);
+        assert_eq!(cfg.kernels.vulkan.tuning.disable, ["a", "b"]);
+    }
+}
+
+/// A section's name holding anything but a table stops the start, rather than dropping what it
+/// holds.
+#[test]
+fn a_section_written_as_anything_but_a_table_is_refused() {
+    for (text, section) in [
+        ("[[serve]]\nmax_reply_tokens = 1\n", "serve"),
+        ("serve = 5\n", "serve"),
+        ("[[kernels.vulkan]]\ngemm_warp = false\n", "kernels.vulkan"),
+    ] {
+        let refused = file::parse_str(text, Path::new("infr.toml")).unwrap_err();
+        let want = format!("must be written as `[{section}]`");
+        assert!(refused.to_string().contains(&want), "{text}: {refused}");
+    }
+}

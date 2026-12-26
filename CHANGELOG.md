@@ -59,6 +59,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `ServeCfg::prefix_cache_per_key` is now `Option<bool>`.
 - **The `Host` check no longer accepts names under `localhost`** such as
   `app.localhost`. List the ones clients use in `serve.allowed_hosts`.
+- **In the config file, each element of `serve.api_keys` and
+  `serve.allowed_hosts` is one entry.** Write one per element, `"none"`
+  included; a host entry holding a comma is refused at startup. The other list
+  settings read an array the same way, and a nested array is refused. So is a
+  section written as anything but a table, such as `serve = 5` or `[[serve]]`.
 - **A `tokenizer.json` beside a GGUF is refused** when its decoder cannot be
   streamed as it reads. A `ByteLevel` decoder may only be followed by `Fuse`;
   `ByteFallback` may only follow a `Replace` of `▁` by a space, and may only be

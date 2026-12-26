@@ -73,6 +73,14 @@ Value grammars: booleans accept `true`/`false` (and `1`/`0`, `yes`/`no`,
 device lists take an array of indices or `VulkanN` strings; an `Option` field is
 cleared with `""` or `"none"`.
 
+A list in the file is best written as an array, whose elements are each read as
+written: trimmed, empty ones dropped, a comma part of its element and `"none"` a
+value like any other. A bare string in the file, the environment and `--set`
+have one string for the whole list, so there the comma separates the items. This
+concerns `serve.api_keys`, `serve.allowed_hosts`,
+`kernels.vulkan.tuning.disable`, `kernels.vulkan.tune` (where a key inside it
+takes one value) and the `multi` device lists.
+
 ### Unknown keys warn; wrong types fail
 
 An unrecognized key — or a whole unrecognized section — is **warned about on
@@ -92,6 +100,8 @@ A **known** key given a value that does not parse into its type is a hard error:
 ```
 Error: config `device.ctx`: expected a size/count like 8192, 256k or 50% (got "banana")
 ```
+
+So is a section written as anything but a table (`serve = 5`, `[[serve]]`).
 
 The environment is as strict: an `INFR_*` number, size or MiB count that does
 not parse is a hard error at startup, on every subcommand, naming the variable
@@ -730,8 +740,8 @@ start without an API key or this list; list the names and addresses clients use,
 for example `["llm.example.com", "192.168.1.10", "[fd00::10]"]` (an IPv6 address
 in brackets), or `["*"]` to accept every one. The list checks the name a client
 sends; only an API key limits who may use the server. An entry that could never
-match (a URL, a path, a `*.x` pattern) stops the server at startup. `/health` is
-never checked.
+match (a URL, a path, a `*.x` pattern, two names in one element) stops the
+server at startup. `/health` is never checked.
 
 **`response_format`** is enforced, not ignored: `json_object` constrains the
 reply to a JSON object and `json_schema` to the given schema, streamed or not,

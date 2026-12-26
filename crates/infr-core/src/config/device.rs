@@ -60,10 +60,19 @@ cfg_struct! {
     }
 }
 
+/// One device of a list: `VulkanN` or a bare index.
+pub(super) fn parse_device(part: &str) -> Result<usize, String> {
+    part.strip_prefix("Vulkan")
+        .unwrap_or(part)
+        .parse::<usize>()
+        .map_err(|_| format!("'{part}' is not VulkanN or a device index"))
+}
+
 /// Parse a multi-GPU device spec (`Vulkan0,Vulkan1,…`; a bare index `N` is also accepted) into
 /// physical device indices, requiring at least `min` of them.
 ///
-/// **The one copy of this grammar**: the env layer, the TOML file and `--set` all come here.
+/// **The one copy of this grammar**: the env layer, the TOML file and `--set` all come here, or,
+/// for a TOML array's elements, to `parse_device`.
 ///
 /// `min` is the fewest devices the caller accepts. It differs per setting, since expert
 /// parallelism works on one device and a split needs more. `0` skips the check, which is what
@@ -78,12 +87,7 @@ pub fn parse_device_spec(spec: &str, min: usize) -> Result<Vec<usize>, String> {
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|part| {
-            part.strip_prefix("Vulkan")
-                .unwrap_or(part)
-                .parse::<usize>()
-                .map_err(|_| format!("'{part}' is not VulkanN or a device index"))
-        })
+        .map(parse_device)
         .collect::<Result<_, _>>()?;
     if devs.len() < min {
         return Err(format!(

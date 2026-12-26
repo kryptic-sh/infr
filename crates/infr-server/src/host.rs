@@ -84,6 +84,12 @@ pub fn check_allowed_hosts(cfg: &Config) -> anyhow::Result<()> {
         if entry.is_empty() || entry == "*" {
             continue;
         }
+        if entry.contains(',') {
+            anyhow::bail!(
+                "serve.allowed_hosts entry {entry:?} holds a comma; write each name as an \
+                 element of its own, as in [\"a.example\", \"b.example\"]"
+            );
+        }
         if entry.contains('*') || split_host(entry).is_none() {
             anyhow::bail!(
                 "serve.allowed_hosts entry {entry:?} is not a host name or address (with an \
@@ -423,7 +429,13 @@ mod tests {
             assert!(check_allowed_hosts(&cfg(None, Some(ok))).is_ok(), "{ok:?}");
         }
         assert!(check_allowed_hosts(&cfg(None, None)).is_ok());
-        for bad in ["http://x", "x/path", "*.example.com", "user@x"] {
+        for bad in [
+            "http://x",
+            "x/path",
+            "*.example.com",
+            "user@x",
+            "a.example,b.example",
+        ] {
             let e = check_allowed_hosts(&cfg(None, Some(&[bad]))).unwrap_err();
             assert!(e.to_string().contains(bad), "{bad}: {e}");
         }

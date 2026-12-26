@@ -145,7 +145,12 @@ pub fn check_key(key: &str) -> Result<(), String> {
 /// `family.param[@qualifier]=value`, comma-separated. Spaces around items are ignored and an empty
 /// item is skipped, so `""` is the empty list.
 pub fn parse_list(raw: &str) -> Result<Vec<TuneEntry>, String> {
-    raw.split(',')
+    parse_items(raw.split(','))
+}
+
+/// One `family.param[@qualifier]=value` per item.
+fn parse_items<'a>(items: impl Iterator<Item = &'a str>) -> Result<Vec<TuneEntry>, String> {
+    items
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|item| {
@@ -170,6 +175,12 @@ impl ConfigValue for TuneMap {
     fn parse_set(raw: &str) -> Result<Self, String> {
         Ok(Self {
             entries: parse_list(raw)?,
+        })
+    }
+
+    fn parse_array(items: &[String]) -> Result<Self, String> {
+        Ok(Self {
+            entries: parse_items(items.iter().map(String::as_str))?,
         })
     }
 

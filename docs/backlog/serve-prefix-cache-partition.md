@@ -23,5 +23,5 @@
   `INFR_SERVE_PREFIX_CACHE_PER_KEY=1`. Options: keep `--set` and the variable
   (nothing to do), or add a `serve` flag for this one knob.
 - **A key containing a comma, or equal to `none`,** cannot be given through
-  `INFR_API_KEYS` or `--set` (the shared list grammar); the config file takes
-  it.
+  `INFR_API_KEYS` or `--set` (the shared list grammar); an array in the config
+  file takes it.

@@ -351,6 +351,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Pager survey leftovers: MoE touch costs, test-only GPU pager surface, MoE DRAM policy](pager-survey-leftovers.md)
 - [The slot-indexed pager was only run on the RX 7900 XTX](pager-unverified-devices.md)
 - [Paging optimizations found by review, measured but not built](paging-optimizations.md)
+- [gemma-4-E2B is refused on a 2 GB card that could stream it](per-layer-table-on-small-cards.md)
 - [What a request-sized block near the budget leaves unchecked](pool-fit-request-untracked.md)
 - [What the pool's growing blocks leave open](pool-growing-blocks.md)
 - [What the pooled-block charge left](pooled-block-charge-left.md)

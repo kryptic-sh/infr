@@ -5,16 +5,22 @@
 ERNIE-4.5-0.3B's prompt 1 `gpu-ub32` prefill tail (3 rows after the 32-row
 chunk) mixes data types on the Intel Xe1 and the NVIDIA MX550: one Q6_K Linear
 runs F32 `native_mrow_q6k` beside the int8 kernels. The Linear is the tied Q6_K
-LM head (`out_f` 103424). It fails `mmv_gate` on `mmv_mrow.max_out_f`
-(default 65536) in `mrow_arm` and takes `MrowArm::F32`. Confirmed on the Xe1
+LM head (`out_f` 103424). It fails `mmv_gate` on `mmv_mrow.max_out_f` (65536 by
+default) in `mrow_arm` and takes `MrowArm::F32`. Confirmed on the Xe1
 (`Vulkan0`): a run with `INFR_TUNE=mmv_mrow.max_out_f=1000000` on main
 `04ab732c`, `INFR_TOL_REFCACHE=on`, reported that cell's prefill as Int8 only
 and passed with 0 UNEXPECTED. The ceiling is deliberate (it keeps vocab-sized
 heads off the int8 multi-row GEMV), not a device row, so every device in the
-bucket mixes. Not run on the MX550 with the ceiling lifted. The
+bucket mixes. The MX550 entry holds its whole bucket. The Xe1 entry holds
+integrated parts only: its set also names two-code int8, which comes from
+`gemm.mmq_lo`, and a row turns that on for an integrated Xe1 only. Not run on
+the MX550 with the ceiling lifted. The
 `ernie-0.3b-q4-gpu-ub32-int8-prefill-mixed-xe1` and `-mx550` entries in
 `crates/infr-llama/src/tolerance/known_defects/defects.rs` hold the cells until
 this is decided.
+
+**Not run:** a discrete Arc. The ceiling is the same there, so its tail mixes
+too, but it has no entry: the first run on one records its own set.
 
 **Decision it waits on:**
 

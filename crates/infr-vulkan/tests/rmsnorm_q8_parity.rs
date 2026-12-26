@@ -183,14 +183,14 @@ fn rmsnorm_q8_matches_separate_rmsnorm_and_quant_q8_bit_for_bit() {
         .tune
         .pin("rmsnorm.wide_min_dim", "1024");
     let be_wide = VulkanBackend::new_with(Arc::new(cfg_wide)).unwrap();
-    for dim in [1024usize, 1536, 2048, 4096, 8192] {
+    for dim in [1024usize, 1152, 1280, 1536, 2048, 3584, 4096, 5120, 8192] {
         check_dim(&be_wide, 1, dim, false, true);
         check_dim(&be_wide, 1, dim, true, true);
     }
     eprintln!(
         "rmsnorm_q8 (rows 1, 2, 4, 8, 16, 64, out-of-place and in-place) / rmsnorm_wide_q8 \
          (rows 1, out-of-place and in-place) bit-identical to rmsnorm + quant_q8 across \
-         1024, 1536, 2048, 4096, 8192"
+         1024, 1152, 1280, 1536, 2048, 3584, 4096, 5120, 8192"
     );
 }
 
@@ -473,4 +473,114 @@ fn hadamard_q8_matches_separate_hadamard_and_quant_q8_bit_for_bit() {
          hadamard + quant_q8 across rows 1, 2, 4, 8, 16, 64 and (96,32), (192,64), (256,128), \
          (512,512), (1024,1024), (2048,2048), (4096,4096)"
     );
+}
+
+/// In-place `rmsnorm_q8` (`x == y`, as DeepSeek V4's in-place `q_a_norm` runs it) against the
+/// same call with separate buffers, bit for bit, at the wide Q8 dims 288, 512, 768 and 1024.
+/// The wide build is used in place only up to `dim = 1024` (`split == 1`); past that the
+/// recorder falls back to the non-wide single-workgroup build, so this compares the wide build
+/// with itself rather than against the narrow `rmsnorm` reference, whose pass-1 sum order
+/// differs below `dim = 1024`.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn rmsnorm_q8_in_place_matches_out_of_place_bit_for_bit() {
+    let mut cfg = Config::default();
+    cfg.kernels.vulkan.tune.pin("rmsnorm.wide", "true");
+    let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg))) else {
+        eprintln!("skip: no Vulkan device");
+        return;
+    };
+    for dim in [288usize, 512, 768, 1024] {
+        let rows = 1usize;
+        let total = rows * dim;
+        let nblk = total / 32;
+        let eps = 1e-6f32;
+        let (x, w) = make_inputs(rows, dim);
+        let wbuf = be.alloc(dim * 4, BufferUsage::Activations).unwrap();
+        be.upload(wbuf.as_ref(), bytemuck::cast_slice(&w)).unwrap();
+
+        // Out-of-place: x -> y_sep.
+        let xbuf = be.alloc(total * 4, BufferUsage::Activations).unwrap();
+        be.upload(xbuf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+        let y_sep = be.alloc(total * 4, BufferUsage::Activations).unwrap();
+        let qa_sep = be.alloc(total, BufferUsage::Activations).unwrap();
+        let d_sep = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
+        let s_sep = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
+
+        // In-place: x_in is both input and output.
+        let x_in = be.alloc(total * 4, BufferUsage::Activations).unwrap();
+        be.upload(x_in.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+        let qa_in = be.alloc(total, BufferUsage::Activations).unwrap();
+        let d_in = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
+        let s_in = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
+
+        let rec = be.recorder().unwrap();
+        rec.rmsnorm_q8(
+            xbuf.as_ref(),
+            wbuf.as_ref(),
+            y_sep.as_ref(),
+            qa_sep.as_ref(),
+            d_sep.as_ref(),
+            s_sep.as_ref(),
+            rows,
+            dim,
+            eps,
+        );
+        rec.rmsnorm_q8(
+            x_in.as_ref(),
+            wbuf.as_ref(),
+            x_in.as_ref(),
+            qa_in.as_ref(),
+            d_in.as_ref(),
+            s_in.as_ref(),
+            rows,
+            dim,
+            eps,
+        );
+        rec.finish().unwrap();
+        let built = be.built_kernel_names();
+        if !built.contains(&"rmsnorm_wide_q8") {
+            eprintln!("skip: device does not admit rmsnorm_wide_q8 (built: {built:?})");
+            return;
+        }
+        assert!(
+            !built.contains(&"rmsnorm_q8"),
+            "rmsnorm_q8 in-place dim={dim}: the narrow build ran (built: {built:?})"
+        );
+
+        let mut y_sep_b = vec![0u8; total * 4];
+        let mut y_in_b = vec![0u8; total * 4];
+        let mut qa_sep_b = vec![0u8; total];
+        let mut qa_in_b = vec![0u8; total];
+        let mut d_sep_b = vec![0u8; nblk * 2];
+        let mut d_in_b = vec![0u8; nblk * 2];
+        let mut s_sep_b = vec![0u8; nblk * 2];
+        let mut s_in_b = vec![0u8; nblk * 2];
+        be.download(y_sep.as_ref(), &mut y_sep_b).unwrap();
+        be.download(x_in.as_ref(), &mut y_in_b).unwrap();
+        be.download(qa_sep.as_ref(), &mut qa_sep_b).unwrap();
+        be.download(qa_in.as_ref(), &mut qa_in_b).unwrap();
+        be.download(d_sep.as_ref(), &mut d_sep_b).unwrap();
+        be.download(d_in.as_ref(), &mut d_in_b).unwrap();
+        be.download(s_sep.as_ref(), &mut s_sep_b).unwrap();
+        be.download(s_in.as_ref(), &mut s_in_b).unwrap();
+
+        assert_eq!(
+            y_in_b, y_sep_b,
+            "rmsnorm_q8 in-place dim={dim}: y bits differ"
+        );
+        assert_eq!(
+            qa_in_b, qa_sep_b,
+            "rmsnorm_q8 in-place dim={dim}: qa bits differ"
+        );
+        assert_eq!(
+            d_in_b, d_sep_b,
+            "rmsnorm_q8 in-place dim={dim}: dact bits differ"
+        );
+        assert_eq!(
+            s_in_b, s_sep_b,
+            "rmsnorm_q8 in-place dim={dim}: sact bits differ"
+        );
+    }
+    eprintln!("rmsnorm_q8 in-place == out-of-place bit for bit at dims 288, 512, 768, 1024");
 }

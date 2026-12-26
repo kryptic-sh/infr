@@ -52,10 +52,17 @@ predates S2a, which built the contract on `qwen35` (below).
   - `--reasoning-effort-allow/-fallback`, because Bonsai 2's template raises on
     `high`.
 
-The models: Ternary Bonsai 2 (2B, 4B, 9B, 27B) on `qwen35`, shipped as `PTQ1_0`,
-`PQ2_0` and group-64 `Q2_0`; the older Ternary Bonsai line (`Q2_0_g64`, already
-supported); a 1-bit Bonsai line on `Q1_0` / `PQ1_0` (inferred, not confirmed
-from the fork's docs).
+The models: Ternary Bonsai 2 (2B, 4B, 9B, 27B) on `qwen35`, shipped as `PTQ1_0`
+(ggml type id 143, group 128), `PQ2_0` (type id 142, group 128) and group-64
+`Q2_0`; the older Ternary Bonsai line (`qwen3`, `Q2_0_g64`, already supported) —
+the 1.7B and the 8B files were read here, while the 4B and the
+`superkaiii/Ternary-Bonsai-4B-GGUF` `TQ2_0` repack were not; a 1-bit Bonsai line
+on `Q1_0` (type id 41) / `PQ1_0` (type id 144) (inferred, not confirmed from the
+fork's docs). `Q2_0` is 2.25 bpw, GGML type id 42, with native in-shader dequant
+and dp4a mmq on the GPU (numbers in [`perf/results.md`](../perf/results.md)).
+Model refs: Ternary-Bonsai 2 `prism-ml/Ternary-Bonsai-2-2B-gguf:Q2_0` / `:PQ2_0`
+/ `:PTQ1_0`; Bonsai-1.7B `prism-ml/Bonsai-1.7B-gguf` (`qwen3`, YaRN rope scaling
+applied).
 
 ## As built: S1 to S5 (2026-12-06 and 2026-12-07)
 

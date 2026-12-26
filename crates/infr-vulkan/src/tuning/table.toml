@@ -788,17 +788,3 @@ driver = "Mesa 26.3.1 RADV (MESA_RADV)"
 date = "2026-12-07"
 command = "infr bench Qwen3-0.6B-Q4_K_M.gguf --dev Vulkan0 --ctx 33536 -r 1 --json -p P -n N -d D, the release build of 4e0a17e2 (logits.decode_row absent: the row on a device buffer) against this row's build, alternated A B B A A B under agent-lock perf, f16 KV, default llama-bench workload; the build of abdda370 (before the device row) alternated in A B C C B A A B C C B A on tg128"
 evidence = "device row -> direct (means of the runs listed, raw t/s): tg128 618.75 (617.93/618.92/619.25/618.91, 4 runs) -> 653.96 (655.09/653.35/653.81/653.60, 4 runs), +5.7%, and abdda370 653.45 (653.18/652.73/654.17/653.74); tg64@d16384 271.98 (272.38/271.56/272.01) -> 277.66 (277.59/278.21/277.17), +2.1%; tg64@d32768 171.57 (171.62/171.56/171.53) -> 174.19 (174.00/174.11/174.45), +1.5%; pp512 28400.21 -> 28480.75 (+0.3%, within the run spread, which the prefill tap does not touch). The LM head writing VRAM loses its overlap with the surrounding work under replay on this card (about 160 us a token against about 80 us writing host memory); memory type does not predict it, a BAR-mapped VRAM row is as slow (docs/backlog/lm-head-vram-write.md). The 9060 XT under RADV is flat either way (-0.6 to +0.6%), so it keeps auto"
-
-[[row]]
-id = "radv-rdna2-integrated-memory-placement"
-match = { vendor = "amd", arch = "AmdRdna2", driver = "MESA_RADV", integrated = true }
-verified = "maintainer"
-params = { "memory.placement" = "system" }
-
-[row.source]
-by = "infr maintainers"
-device = "AMD Ryzen 5 7600 6-Core Processor (RADV RAPHAEL_MENDOCINO, RDNA2, 2 CUs)"
-driver = "Mesa 25.3.5 RADV (MESA_RADV)"
-date = "2026-12-02"
-command = "INFR_DEV=Vulkan1 cargo test -p infr-vulkan --release --lib uma_probe -- --ignored --nocapture (at 93f4ce23, 512 MiB per arm, medians over 5 timed rounds after 1 warm-up)"
-evidence = "system/uncached (type 2, heap 0, 5.24 GiB) read at 54.3 GB/s (3% spread) vs 49.0 to 53.7 GB/s across device_local arms, filled at 28.24 GB/s vs 13.05 GB/s staged_today (2.16x faster), and matched every int8 GEMV (363.1/962.0/1603.3 us vs 364.0/968.1/1622.7 us) and f32 GEMV (1755.3/5239.6/5518.9 us vs 1760.1/5261.1/5526.4 us) within ~1%, bit-identical with 5/5 checksums and 20/20 40 MiB round-trips passing; allocations past the 5.24 GiB system heap fall back to device-local memory (docs/perf/vulkan-uma-memory.md)"

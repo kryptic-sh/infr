@@ -51,6 +51,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   split-scan scratch now use `ScratchPool`. `VramInfo::held` now counts only the
   pool's empty device-local blocks, released by
   `VulkanShared::release_reclaimable`.
+- **Known-defect scoping sees integrated GPUs and device ids.**
+  `infr_llama::seam::ForcedLogits` gains `pub device_integrated: Option<bool>`
+  and `pub device_id: Option<u32>`, and
+  `infr_llama::tolerance::known_defects::RunEnv` and `DeviceScope::Targeted`
+  each gain `integrated` and `device_id`. Code that builds these by field, or
+  matches `Targeted` without `..`, needs the new fields.
 
 ### Added
 
@@ -143,12 +149,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Vulkan `memory.placement` (`auto | device_local | system`) for integrated
   GPUs**: `MemoryPlan` now supports placing weights, KV cache, activations, and
   pager arenas directly in host-visible system memory on two-heap integrated
-  GPUs (defaulting to `system` on RDNA2 integrated GPUs under RADV via
-  `radv-rdna2-integrated-memory-placement`, while keeping AMD Windows Raphael,
-  single-heap Intel Xe1 ANV, and all discrete GPUs on `device_local`), falling
-  back per allocation to device-local memory when the system heap fills,
-  folding the UMA overflow fallback into `MemoryPlan`, and disabling MoE
-  paging, dense layer streaming, and the host tier under `system` placement.
+  GPUs (defaulting to `device_local` on every device; `system` remains opt-in
+  through `memory.placement=system`, since an end-to-end ABBA run on the Ryzen 9
+  9950X3D RDNA2 iGPU under Mesa RADV 26.3.3 found `device_local` faster on every
+  cell by 2.7% to 30.6%, including `Qwen3-0.6B` `tg128@d0` 60.19 -> 78.39 and
+  `Qwen3-1.7B` `tg128@d0` 23.28 -> 30.40 t/s), falling back per allocation to
+  device-local memory when the system heap fills, folding the UMA overflow
+  fallback into `MemoryPlan`, and disabling MoE paging, dense layer streaming,
+  and the host tier under `system` placement.
 - **Vulkan `memory.upload` (`auto | direct | staged`) and ReBAR direct weight
   upload**: `MemoryPlan` now routes resident weight uploads directly through a
   full-VRAM Resizable BAR mapping under `auto` on discrete GPUs (never on small
@@ -314,6 +322,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   still reading. The planes are now booked for all the ops the fold absorbs, and
   a single plane (`exl3_mmv.split_k = 1`) has scratch of its own. The same
   decode path as above could reach it.
+- **Float Q4_K decode GEMV on 8-lane subgroups**: the default single-row kernel
+  (`native_q4k_rm2_reg`, with its residual build) had shared slots for subgroups
+  of 16 lanes or more only, and would have written past them on a driver that
+  ran it at 8. It pins no width, so it now has a slot for each.
 - **BitNet per-token 8-bit activation rounding (`Op::ActQuant`)**: BitNet
   (`bitnet`, `bitnet-b1.58`) now rounds the input of every ternary linear layer
   to 8 bits per token scaled by its max absolute value (`ActQuant` in Hugging

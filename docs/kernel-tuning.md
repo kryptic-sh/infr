@@ -426,12 +426,20 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   and the host tier because the weights are already in GPU-accessible system
   memory. On discrete GPUs and single-heap integrated GPUs (such as Intel Xe1
   under ANV, which exposes no non-device-local system heap), `system` is a no-op
-  and resolves to `device_local`. Built-in row
-  `radv-rdna2-integrated-memory-placement` sets `system` on RDNA2 integrated
-  GPUs under RADV, where system memory matches device-local read bandwidth and
-  GEMV times while filling more than 2x faster
-  ([vulkan-uma-memory.md](perf/vulkan-uma-memory.md)); AMD Windows Raphael
-  (where system reads are 2.0 to 3.4x slower) stays on `device_local`.
+  and resolves to `device_local`. No built-in row selects `system`: it remains
+  opt-in through `memory.placement=system`. On the Ryzen 9 9950X3D's RDNA2
+  integrated GPU under Mesa RADV 26.3.3 (kernel `7.3.10-arch1-1`, release at
+  `25f3a9b5b`), an end-to-end ABBA run (`system` / `device_local` /
+  `device_local` / `system`, under `gatr perf`) had `device_local` ahead on
+  every cell: Qwen3-0.6B Q4_K_M `tg128@d0` 60.19 t/s (60.17 / 60.20) against
+  78.39 t/s (78.40 / 78.38) (+30.2%), `pp512@d0` 621.99 (622.17 / 621.80)
+  against 638.73 (638.99 / 638.47) (+2.7%); Qwen3-1.7B Q4_K_M `tg128@d0` 23.28
+  (23.28 / 23.27) against 30.40 (30.39 / 30.40) (+30.6%), `pp512@d0` 239.89
+  (239.96 / 239.82) against 247.45 (247.43 / 247.46) (+3.2%). System reads
+  matched device-local bandwidth in the earlier probe
+  ([vulkan-uma-memory.md](perf/vulkan-uma-memory.md)), but the end-to-end result
+  decides the default; AMD Windows Raphael (where system reads are 2.0 to 3.4x
+  slower) also stays on `device_local`.
 - `memory.block_min_mib` and `memory.block_max_mib` (1 to 4096 each) are the
   block schedule of the Vulkan pool (heapr) for a memory type that is not
   host-visible: a type's first shared block is the minimum, each further open

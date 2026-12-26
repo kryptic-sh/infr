@@ -79,8 +79,8 @@ fn limited(room: u64) -> Option<VulkanBackend> {
 /// [`limited`] on `cfg`.
 ///
 /// Pins `memory.placement` to `"device_local"` so the `limited` / `MAX_DEVICE_BLOCK` /
-/// `fill_blocks` guard tests exercise device-local block sizing and [`commit_of`] even on
-/// integrated GPUs where `system` placement is the default.
+/// `fill_blocks` guard tests exercise device-local block sizing and [`commit_of`] regardless of
+/// any user-configured `memory.placement=system` override or device defaults.
 fn limited_with(room: u64, mut cfg: Config) -> Option<VulkanBackend> {
     let probe = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
     let v = probe.vram();
@@ -1488,7 +1488,7 @@ fn a_dropped_buffer_is_freed_to_the_pool() {
 
 /// The tests' configuration with `memory.retain_mib` at `retain_mib` and `memory.placement`
 /// pinned to `device_local` so the empty-block and UMA-spill tests exercise device-local blocks
-/// even on integrated GPUs where `system` is the default.
+/// regardless of any user-configured `memory.placement=system` override or device defaults.
 fn retaining_config(retain_mib: u32) -> Config {
     let mut cfg = test_config();
     cfg.kernels

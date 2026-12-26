@@ -798,6 +798,8 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
         has_i8_dot: true,
         arch: Some("AmdRdna3"),
         driver: Some("AMD_PROPRIETARY".into()),
+        integrated: None,
+        device_id: None,
     };
     let rdna4 = RunEnv {
         has_f16_coopmat: true,
@@ -807,6 +809,8 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
         has_i8_dot: true,
         arch: Some("AmdRdna4"),
         driver: Some("MESA_RADV".into()),
+        integrated: None,
+        device_id: None,
     };
     let pass_clean = evaluate_prompt(&clean_report, &scores, &scores, None, None);
     let rep_xe1 = evaluate_default_run(
@@ -891,6 +895,8 @@ fn office_xe1_env() -> RunEnv {
         has_i8_dot: true,
         arch: Some("IntelXe1"),
         driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
+        integrated: Some(true),
+        device_id: Some(0xa721),
     }
 }
 
@@ -904,6 +910,8 @@ fn office_mx550_env() -> RunEnv {
         has_i8_dot: true,
         arch: Some("NvidiaPreTuring"),
         driver: Some("NVIDIA_PROPRIETARY".into()),
+        integrated: Some(false),
+        device_id: Some(0x1f9f),
     }
 }
 
@@ -1133,6 +1141,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 has_i8_dot: true,
                 arch: Some("AmdRdna3"),
                 driver: Some("MESA_RADV".into()),
+                integrated: None,
+                device_id: None,
             },
         ),
         (
@@ -1145,6 +1155,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 has_i8_dot: true,
                 arch: Some("AmdRdna2"),
                 driver: Some("MESA_RADV".into()),
+                integrated: None,
+                device_id: None,
             },
         ),
         (
@@ -1157,6 +1169,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 has_i8_dot: true,
                 arch: Some("AmdRdna3"),
                 driver: Some("AMD_PROPRIETARY".into()),
+                integrated: None,
+                device_id: None,
             },
         ),
         (
@@ -1169,6 +1183,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 has_i8_dot: true,
                 arch: Some("AmdRdna4"),
                 driver: Some("MESA_RADV".into()),
+                integrated: None,
+                device_id: None,
             },
         ),
         (
@@ -1181,6 +1197,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 has_i8_dot: true,
                 arch: Some("IntelXe2"),
                 driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
+                integrated: None,
+                device_id: None,
             },
         ),
         (
@@ -1193,6 +1211,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 has_i8_dot: true,
                 arch: Some("IntelXe1"),
                 driver: Some("INTEL_PROPRIETARY_WINDOWS".into()),
+                integrated: None,
+                device_id: None,
             },
         ),
         (
@@ -1205,6 +1225,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 has_i8_dot: true,
                 arch: Some("NvidiaAmpere"),
                 driver: Some("NVIDIA_PROPRIETARY".into()),
+                integrated: None,
+                device_id: None,
             },
         ),
     ];
@@ -1361,6 +1383,8 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
         has_i8_dot: true,
         arch: Some("AmdRdna4"),
         driver: Some("MESA_RADV".into()),
+        integrated: None,
+        device_id: None,
     };
     let bonsai = "Bonsai-1.7B-Q1_0.gguf";
     let ernie = "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf";
@@ -1526,6 +1550,8 @@ fn the_lfm3_q4_first_kl_mean_cells_follow_the_fresh_acc_setting() {
         has_i8_dot: true,
         arch: Some("AmdRdna4"),
         driver: Some("MESA_RADV".into()),
+        integrated: None,
+        device_id: None,
     };
     let model = "LFM3-1.7B-Q4_K_M.gguf";
     let verdict = |failures| ShadowVerdict::Fail {
@@ -1638,6 +1664,8 @@ fn the_synthetic_f16_tail_conflict_follows_the_float_coopmat_setting() {
         has_i8_dot: true,
         arch: Some(arch),
         driver: Some(driver.into()),
+        integrated: None,
+        device_id: None,
     };
     for (label, env) in [
         ("RDNA3 XTX RADV", env(true, true, "AmdRdna3", "MESA_RADV")),
@@ -1675,6 +1703,8 @@ fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
         has_i8_dot: i8_dot,
         arch: Some(arch),
         driver: Some(driver.into()),
+        integrated: None,
+        device_id: None,
     };
     // The shipped RDNA4 RADV run: the `radv-rdna4-coopmat-fresh-acc` row has fresh accumulators on.
     let own = RunEnv {
@@ -1856,6 +1886,8 @@ fn the_qwen3_tail_conflict_entries_cover_their_classes() {
         has_i8_dot: true,
         arch: Some(arch),
         driver: Some(driver.into()),
+        integrated: None,
+        device_id: None,
     };
     let covered = [
         ("RDNA3 AMDVLK", env(true, "AmdRdna3", "AMD_OPEN_SOURCE")),
@@ -1932,6 +1964,8 @@ fn the_exl3_tail_conflict_entries_cover_every_coopmat_class_but_rdna4_radv() {
         has_i8_dot: true,
         arch: Some(arch),
         driver: Some(driver.into()),
+        integrated: None,
+        device_id: None,
     };
     let applies = |env: &RunEnv| {
         KNOWN_DEFECTS
@@ -2010,4 +2044,223 @@ fn the_exl3_tail_conflict_entries_cover_every_coopmat_class_but_rdna4_radv() {
     ] {
         assert_eq!(applies(&no_coopmat_env), 0, "no entry on {label}");
     }
+}
+
+/// One device of the Vulkan tuning table's fixtures, as [`RunEnv`] reports it, with its vendor id.
+struct FixtureDevice {
+    id: String,
+    vendor_id: i64,
+    env: RunEnv,
+}
+
+/// The tuning table's fixture devices (`infr-vulkan/src/tuning/fixtures.toml`).
+fn fixture_devices() -> Vec<FixtureDevice> {
+    let text = include_str!("../../../../infr-vulkan/src/tuning/fixtures.toml");
+    let doc: toml::Table = toml::from_str(text).expect("fixtures.toml parses");
+    let devices = doc["device"].as_array().expect("[[device]] rows");
+    devices
+        .iter()
+        .map(|d| {
+            let text = |key: &str| d.get(key).and_then(toml::Value::as_str);
+            let flag = |key: &str| d[key].as_bool().expect("a boolean");
+            let number = |key: &str| d[key].as_integer().expect("a number");
+            // The two arch buckets this file's tests ask about; any other is not looked up.
+            let arch = ["IntelXe1", "NvidiaPreTuring"]
+                .into_iter()
+                .find(|a| text("arch") == Some(a));
+            FixtureDevice {
+                id: text("id").expect("an id").to_string(),
+                vendor_id: number("vendor_id"),
+                env: RunEnv {
+                    has_f16_coopmat: flag("matrix_units"),
+                    float_coopmat: true,
+                    quant_coopmat: true,
+                    coopmat_fresh_acc: false,
+                    has_i8_dot: flag("dot_accelerated"),
+                    arch,
+                    driver: text("driver").map(Into::into),
+                    integrated: Some(flag("integrated")),
+                    device_id: Some(u32::try_from(number("device_id")).expect("a PCI id")),
+                },
+            }
+        })
+        .collect()
+}
+
+/// Whether the built-in tuning table (`infr-vulkan/src/tuning/table.toml`) turns `param` on for
+/// `device`. Of the rows that match it and set the parameter, one that names the device
+/// decides before one for its class, and then the one with more match keys, as in the table's own
+/// resolution. A match key this reader does not know fails the test, so a row cannot be read as
+/// wider than it is.
+fn the_table_turns_on(param: &str, device: &FixtureDevice) -> bool {
+    let text = include_str!("../../../../infr-vulkan/src/tuning/table.toml");
+    let doc: toml::Table = toml::from_str(text).expect("table.toml parses");
+    let rows = doc["row"].as_array().expect("[[row]] rows");
+    rows.iter()
+        .filter_map(|row| {
+            let value = row.get("params")?.get(param)?;
+            let keys = row["match"].as_table().expect("a match table");
+            Some((keys, value.as_bool().expect("a boolean parameter")))
+        })
+        .filter(|(keys, _)| {
+            keys.iter().all(|(key, want)| match key.as_str() {
+                "vendor" => {
+                    let id = match want.as_str().expect("a vendor name") {
+                        "intel" => 0x8086,
+                        "nvidia" => 0x10de,
+                        "amd" => 0x1002,
+                        other => panic!("vendor `{other}`: teach this test its id"),
+                    };
+                    device.vendor_id == id
+                }
+                "arch" => want.as_str() == device.env.arch,
+                "driver" => want.as_str() == device.env.driver.as_deref(),
+                "integrated" => want.as_bool() == device.env.integrated,
+                "device_id" => {
+                    let hex = want.as_str().expect("a device id").trim_start_matches("0x");
+                    u32::from_str_radix(hex, 16).ok() == device.env.device_id
+                }
+                other => panic!("match key `{other}`: teach this test how a row matches on it"),
+            })
+        })
+        .max_by_key(|(keys, _)| (keys.contains_key("device_id"), keys.len()))
+        .is_some_and(|(_, on)| on)
+}
+
+/// The Xe1 and MX550 entries are caused by a `gemv.kq_warp` row, or were measured on that row's
+/// device only. Each applies to a device the table turns it on for and to no other: a wider scope
+/// goes stale on the rest of the architecture bucket, and fails the gate there. And each such
+/// device, or one that `gemv.kq_fma` puts on a float one-row GEMV, has an entry, though not every
+/// entry: one that gains a row brings entries of its own. The ERNIE entries are left out: their
+/// float Linear comes from the `mmv_mrow.max_out_f` ceiling, which every device has, not from
+/// these rows.
+#[test]
+fn the_kq_warp_entries_apply_exactly_where_a_row_turns_it_on() {
+    let devices = fixture_devices();
+    let mut covered = std::collections::BTreeSet::new();
+    let mut checked = 0;
+    let mut kept_out = 0;
+    for defect in KNOWN_DEFECTS {
+        let DeviceScope::Targeted {
+            arch: Some(arch @ ("IntelXe1" | "NvidiaPreTuring")),
+            ..
+        } = defect.scope
+        else {
+            continue;
+        };
+        if defect.backlog == "mrow-tail-mixed-phase" {
+            continue;
+        }
+        checked += 1;
+        let mut applies = 0;
+        for device in devices.iter().filter(|d| d.env.arch == Some(arch)) {
+            if defect.scope.matches(&device.env) {
+                assert!(
+                    the_table_turns_on("gemv.kq_warp", device),
+                    "{} applies to {}, where gemv.kq_warp is off",
+                    defect.id,
+                    device.id
+                );
+                applies += 1;
+                covered.insert(device.id.as_str());
+            } else {
+                kept_out += 1;
+            }
+        }
+        assert!(applies > 0, "{} applies to no fixture device", defect.id);
+    }
+    assert!(checked > 0, "no entry was checked");
+    assert!(kept_out > 0, "no entry leaves out a device of its bucket");
+    for device in devices.iter().filter(|d| d.env.arch.is_some()) {
+        for param in ["gemv.kq_warp", "gemv.kq_fma"] {
+            assert!(
+                !the_table_turns_on(param, device) || covered.contains(device.id.as_str()),
+                "{param} is on for {}, which has no known-defect entry",
+                device.id
+            );
+        }
+    }
+}
+
+/// The entries a clean run of `model` under `config` on `env` reports as stale.
+fn stale_after_a_clean_run(model: &str, config: &str, env: &RunEnv) -> Vec<&'static str> {
+    let clean: Vec<(usize, ShadowVerdict)> = (0..3)
+        .map(|prompt| {
+            (
+                prompt,
+                ShadowVerdict::Pass {
+                    phases: Vec::new(),
+                    routing: None,
+                },
+            )
+        })
+        .collect();
+    evaluate_default_run(model, config, env, &clean, &[])
+        .stale_defects
+        .iter()
+        .map(|d| d.id)
+        .collect()
+}
+
+/// The MX550's entries hold the MX550 alone: another NVIDIA part of its architecture bucket (a GTX
+/// 1650, `0x1f82`), or one whose backend does not report an id, matches none of them, and a clean
+/// run there reports nothing stale. The fixtures have no other device of that bucket, so the test
+/// against the tuning table cannot show this.
+#[test]
+fn another_pre_turing_nvidia_is_not_held_to_the_mx550_entries() {
+    let mx550 = office_mx550_env();
+    let others = [Some(0x1f82), None].map(|device_id| RunEnv {
+        device_id,
+        ..office_mx550_env()
+    });
+    let mut checked = 0;
+    for defect in KNOWN_DEFECTS {
+        if !defect.id.ends_with("-mx550") || defect.backlog == "mrow-tail-mixed-phase" {
+            continue;
+        }
+        checked += 1;
+        let stale = |env: &RunEnv| stale_after_a_clean_run(defect.model, defect.config, env);
+        assert!(defect.scope.matches(&mx550), "{} on the MX550", defect.id);
+        assert!(stale(&mx550).contains(&defect.id), "{}", defect.id);
+        for env in &others {
+            let id = env.device_id;
+            assert!(!defect.scope.matches(env), "{} on {id:x?}", defect.id);
+            assert!(stale(env).is_empty(), "{id:x?}: {:?}", stale(env));
+        }
+    }
+    assert!(checked > 0, "no MX550 entry was checked");
+}
+
+/// The integrated Xe1's entries hold integrated parts alone, ERNIE's included: a discrete Arc
+/// (the A750, `0x56a1`), or an Xe1 whose backend does not say which it is, matches none of them,
+/// and a clean run there reports none of them stale.
+#[test]
+fn a_discrete_arc_is_not_held_to_the_integrated_xe1_entries() {
+    let xe1 = office_xe1_env();
+    let arc = RunEnv {
+        integrated: Some(false),
+        device_id: Some(0x56a1),
+        ..office_xe1_env()
+    };
+    let unsaid = RunEnv {
+        integrated: None,
+        ..office_xe1_env()
+    };
+    let mut checked = 0;
+    for defect in KNOWN_DEFECTS.iter().filter(|d| d.id.ends_with("-xe1")) {
+        checked += 1;
+        let stale = |env: &RunEnv| stale_after_a_clean_run(defect.model, defect.config, env);
+        assert!(defect.scope.matches(&xe1), "{} on its device", defect.id);
+        assert!(stale(&xe1).contains(&defect.id), "{}", defect.id);
+        for env in [&arc, &unsaid] {
+            let integrated = env.integrated;
+            assert!(
+                !defect.scope.matches(env),
+                "{} on {integrated:?}",
+                defect.id
+            );
+            assert!(!stale(env).contains(&defect.id), "{}", defect.id);
+        }
+    }
+    assert!(checked > 0, "no Xe1 entry was checked");
 }

@@ -41,6 +41,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## Work queue
 
+- [Parked branch: `wrap/plan52-s1-mistral4` (`mistral4` support)](parked-plan52-s1-mistral4.md)
 - [Priority order and per-machine queues](work-queue.md)
 - [Bonsai-2 Q2_0's `gpu-ub32` decode is past its old row on the MX550 and the RX 7900 XTX under RADV](mx550-bonsai2-decode-bound.md)
 - [Optimize the Vulkan and Metal kernels for every Bonsai format](bonsai-gpu-speed.md)
@@ -51,9 +52,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Keeping more activation memory may speed up prefill under WDDM](activation-retain-wddm.md)
 - [Fuse the int8 activation quantize into its producer](int8-quantize-fusion.md)
 - [Read the WDDM video-memory budget from DXGI](wddm-video-memory-budget.md)
-- [Final end-of-wave perf sweep](final-perf-sweep.md)
-- [Update the kryptic.sh infr project page](kryptic-sh-infr-page.md)
-- [Shorten and modernize `README.md` layout](readme-modern-layout.md)
 
 ## Tolerance and accuracy
 
@@ -73,7 +71,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Three ops the GPU computes by another formula than the CPU reference](gpu-cpu-formula-splits.md)
 - [The order floor cannot cover the int8 GEMV's own valid lane layouts](int8-floor-lane-layouts.md)
 - [No int8 order is declared under AMD's Windows driver](int8-reading-amdwin.md)
-- [Known-defect scopes are wider than the tuning rows they describe](known-defect-device-id-scope.md)
 - [A numeric known defect excuses every prompt of its config](known-defect-prompt-scope.md)
 - [llama.cpp rotates every quantized KV cache; infr rotates none on main](kv-hadamard-rotation.md)
 - [Should a quantized KV cache take the per-row `kl_max` floor?](kv8-order-floor.md)
@@ -100,6 +97,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [The reference cache overflows its cap, and a bound edit empties it](reference-cache-cap.md)
 - [What the CPU-reference cache does not cover yet](reference-cache-uncovered.md)
 - [What the CPU reference still reads from infr-vulkan](reference-cache-vulkan-residue.md)
+- [The wide Q8 rmsnorm fusion changes `y` bits below `rmsnorm.wide_min_dim`](rmsnorm-q8-wide-sum-order.md)
 - [The shader scan cannot tell an f32 kernel from data movement](shader-scan-fma-blind.md)
 - [Shadow-gate findings: the entries and runs still owed](shadow-gate-findings.md)
 - [Make UNEXPECTED shadow verdicts binding in `forced::settle`](shadow-gate-switch-over.md)

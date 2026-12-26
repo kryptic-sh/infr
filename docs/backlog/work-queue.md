@@ -26,7 +26,9 @@ free machine takes its highest item.
    - [`mla-sg-batch-order`](mla-sg-batch-order.md) (RADV checks and timing of
      the `mla_sg` fix, then the other kernels) and
      [`attn-decode-identity-amd`](attn-decode-identity-amd.md) (timing; the
-     bit-identity tests wait for the owner);
+     bit-identity tests retire under the owner's rule in
+     [`AGENTS.md`](../../AGENTS.md) once the cases cover them, and
+     infr-windows-9060xt is adding the missing cases on a branch);
    - [`amdwin-deep-float-decode`](amdwin-deep-float-decode.md),
      [`deltanet-chunked-split-tolerance`](deltanet-chunked-split-tolerance.md),
      [`default-kernel-accuracy-audit`](default-kernel-accuracy-audit.md);
@@ -94,7 +96,8 @@ free machine takes its highest item.
   [`amdwin-big-moe-gates`](amdwin-big-moe-gates.md);
   [`amdwin-int8-decode-drift`](amdwin-int8-decode-drift.md);
   [`amdwin-rx9060xt-tuning-recheck`](amdwin-rx9060xt-tuning-recheck.md); the
-  timing left in `mla-sg-batch-order` and `attn-decode-identity-amd`;
+  timing left in `mla-sg-batch-order` and `attn-decode-identity-amd`; the
+  missing `attn_decode` cases ([plan 60](../plan/60-retire-exact-tests.md));
   `amdwin-deep-float-decode`; [`bonsai-gpu-speed`](bonsai-gpu-speed.md)
   (re-measure PTQ1_0 and Q1_0 against the fork, record the gaps on its device
   page, then warp builds);

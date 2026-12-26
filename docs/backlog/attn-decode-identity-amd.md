@@ -51,9 +51,12 @@ driver's machine code would show it:
 
 **Open:**
 
-- The owner decides what becomes of the two bit-identity tests. Until then they
-  stay as strict as they are, and a run on 26.12.1 is expected to fail both at
-  that shape with that count. Another shape or count is a new finding.
+- The two tests go once tolerance cases cover them (the owner's rule in
+  [`AGENTS.md`](../../AGENTS.md); [plan 60](../plan/60-retire-exact-tests.md)
+  lists what the case lacks, and infr-windows-9060xt is adding it on a branch).
+  Until then they stay as strict as they are, and a run on 26.12.1 is expected
+  to fail both at that shape with that count. Another shape or count is a new
+  finding.
 - `attn_decode_builds_match_their_emulation`
   (`kernel_precision/attention/decode.rs`), which holds every build to the
   reference, is not run under RADV or on other cards. Under Windows it passes on

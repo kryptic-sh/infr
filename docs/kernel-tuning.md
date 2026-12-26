@@ -253,7 +253,11 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   after that, the whole graph keeps its int8 routes, as without the parameter.
   That covers a weight the tile cannot cover that goes to the `mmq` tile and
   int8 routed experts. An MTP verify batch is never demoted, since its int8
-  multi-row GEMV must match the m = 1 decode's.
+  multi-row GEMV must match the m = 1 decode's. The `native_gemm_kq_fma` tile's
+  sums of 32-element runs cost registers: on RADV the `q4k_t128` build went from
+  128 to 192 VGPRs and from 3002 to 3065 instructions against one running sum
+  (`81f8dc06`, 2026-12-22), which matters most on GCN, where fewer waves then
+  fit. The two orders have not been timed against each other.
 - `gemm.kq_fma_split_k` lets that GEMM split its k range across workgroups when
   its tiles alone would leave compute units idle, each slice a whole number of
   the format's blocks (256 elements for Q4_K/Q6_K, 32 for the rest);

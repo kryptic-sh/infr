@@ -1005,6 +1005,20 @@ eliminating the earlier -4.1% regression) and Qwen3-30B-A3B Q4_K_M 217.75 ->
 
 ## Producer-Q8 fusion and 64-lane RoPE on RX 7900 XTX (2026-12-25)
 
+The Vulkan decode producers that write the next `Linear`'s int8 blocks
+themselves (their int8 blocks and scales verified bit-identical to a separate
+`quant_q8` on the RX 7900 XTX and the Raphael iGPU; the fused `y` is not
+bit-identical on every route,
+[`rmsnorm-q8-wide-sum-order`](../backlog/rmsnorm-q8-wide-sum-order.md)):
+`rmsnorm_q8` / `rmsnorm_wide_q8` (`39b73ec9`; `rmsnorm.fuse_q8`, default `true`,
+and `rmsnorm.fuse_q8_max_dim`, default `1024`), `silu_mul_q8`,
+`silu_mul_fused_q8`, `gelu_mul_fused_q8` (`4d9416aa`), `attn_combine_q8`,
+`attn_combine_live_q8` (`c227d836`), `rmsnorm_gate_q8`, `hadamard_q8` and the
+pre-norm `add_rmsnorm_q8`. `rmsnorm_add` (`rmsnorm.comp -DADD`) has no `-DQ8`
+build: emitting the blocks of the updated `dst` is bit-identical to
+`quant_q8(dst)`, but no graph puts a decode `Op::Linear` right after
+`Op::RmsNormAdd`.
+
 Measured at `5be63609` on RX 7900 XTX (`Vulkan0`, RADV Mesa `26.3.3`), release
 build, default llama-bench workload (`-r 5`):
 

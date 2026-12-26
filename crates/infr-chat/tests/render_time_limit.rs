@@ -7,7 +7,7 @@ mod harness;
 use std::time::{Duration, Instant};
 
 use infr_chat::worker::init_with_time_limit;
-use infr_chat::{RenderError, render_template};
+use infr_chat::{RenderError, ThinkingVars, render_probe, render_template};
 use serde_json::Value;
 
 const LIMIT: Duration = Duration::from_secs(3);
@@ -20,6 +20,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "a_render_without_end_is_an_error_at_the_limit",
         a_render_without_end_is_an_error_at_the_limit,
+    ),
+    (
+        "a_probe_s_render_ends_at_the_probe_s_deadline",
+        a_probe_s_render_ends_at_the_probe_s_deadline,
     ),
     #[cfg(target_os = "linux")]
     (
@@ -77,6 +81,16 @@ fn a_render_without_end_is_an_error_at_the_limit() {
         );
         assert!((LIMIT..LIMIT * 2).contains(&took), "{took:?}, used: {used}");
     }
+}
+
+/// The thinking probe's renders share a deadline of their own, which a worker keeps where it
+/// comes before the render limit.
+fn a_probe_s_render_ends_at_the_probe_s_deadline() {
+    let start = Instant::now();
+    let flag = ThinkingVars::flag(true);
+    render_probe(WITHOUT_END, flag, start + LIMIT / 3).unwrap_err();
+    let took = start.elapsed();
+    assert!((LIMIT / 3..LIMIT).contains(&took), "{took:?}");
 }
 
 /// The render is repeated in a new worker, which gets what is left of the time and not a limit of

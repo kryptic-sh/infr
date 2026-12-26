@@ -22,6 +22,7 @@ mod pyvalue;
 mod reasoning;
 mod stream;
 mod template;
+mod thinking;
 mod tojson;
 mod tool_schemas;
 mod tools;
@@ -32,12 +33,18 @@ pub use logprob::{TokenLogprob, TokenLogprobAlt};
 pub use markers::{Marker, MarkerIds, strip_markers};
 pub use reasoning::{split_channels, split_reasoning, split_think};
 pub use stream::{ChatStream, Delta, prompt_prefills_think};
+#[doc(hidden)]
+pub use template::render_probe;
 pub use template::{
     CHAT_TEMPLATE_BYTES_MAX, RenderError, TemplateError, TemplateFileError, load_template_file,
     render_chat_jinja, render_chat_jinja_at, render_chat_jinja_with, render_chat_jinja_with_at,
     render_chat_oai, render_chat_oai_thinking, render_chat_oai_thinking_with, render_chat_user,
     render_chat_user_at, render_chat_user_with, render_chat_user_with_at, render_template,
     render_template_at, thinking_enabled,
+};
+pub use thinking::{
+    Effort, REASONING_OPENERS, TEMPLATE_MESSAGE_CAPACITY, Thinking, ThinkingSupport, ThinkingVars,
+    bounded_message, may_reason, thinking_support,
 };
 pub use tool_schemas::{ParamTypes, ToolSchemas};
 pub use tools::{

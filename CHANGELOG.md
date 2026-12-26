@@ -44,6 +44,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reply carries the first tool call only, and a value that is not a bool is a
   `400`. `infr_server`'s `ChatRequest` gains `parallel_tool_calls` and
   `GenParams` gains `single_tool_call`.
+- **`infr_chat::render_chat_oai_thinking_with` takes `ThinkingVars`** in place
+  of the `enable_thinking` bool, so that a render can name a `reasoning_effort`
+  too.
 
 ### Added
 
@@ -132,6 +135,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `stop`, which told the client the model had ended it. A forced tool call cut
   this way is answered with no call, not a `500`. On Vulkan, a stop that arrives
   while a forward is being recorded still fails the request.
+- **A forced `tool_choice` and `response_format` switch reasoning off on a
+  template that only `reasoning_effort: "none"` switches off**, which kept
+  reasoning into the constrained reply's prompt: they were told
+  `enable_thinking` alone.
 
 ## [0.11.0] - 2026-12-28
 

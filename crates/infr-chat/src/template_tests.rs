@@ -19,6 +19,7 @@ fn render_template(
         eos_token,
         add_generation_prompt,
         enable_thinking,
+        reasoning_effort: None,
         now: None,
     })
 }
@@ -33,6 +34,7 @@ fn render_at(src: &str, now: Option<SystemTime>) -> Result<String, minijinja::Er
         eos_token: "",
         add_generation_prompt: true,
         enable_thinking: true,
+        reasoning_effort: None,
         now,
     })
 }

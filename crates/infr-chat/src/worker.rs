@@ -178,6 +178,8 @@ struct OwnedJob {
     add_generation_prompt: bool,
     enable_thinking: bool,
     #[serde(default)]
+    reasoning_effort: Option<String>,
+    #[serde(default)]
     now_unix_secs: Option<i64>,
 }
 
@@ -198,6 +200,7 @@ impl OwnedJob {
             eos_token: &self.eos_token,
             add_generation_prompt: self.add_generation_prompt,
             enable_thinking: self.enable_thinking,
+            reasoning_effort: self.reasoning_effort.as_deref(),
             now,
         })?)
     }
@@ -234,6 +237,7 @@ fn write_job(job: RenderJob<'_>) -> Vec<u8> {
         ("eos_token", job.eos_token.into()),
         ("add_generation_prompt", job.add_generation_prompt.into()),
         ("enable_thinking", job.enable_thinking.into()),
+        ("reasoning_effort", job.reasoning_effort.into()),
         (
             "now_unix_secs",
             job.now.map(system_time_to_unix_secs).into(),
@@ -283,7 +287,16 @@ pub(crate) struct Pool {
 
 impl Pool {
     pub(crate) fn render(&self, job: RenderJob<'_>) -> Result<String, RenderError> {
-        let deadline = Instant::now() + self.render_time_max;
+        self.render_by(job, Instant::now() + self.render_time_max)
+    }
+
+    /// [`Self::render`] with a caller's `deadline`, where that comes before the render limit.
+    pub(crate) fn render_by(
+        &self,
+        job: RenderJob<'_>,
+        deadline: Instant,
+    ) -> Result<String, RenderError> {
+        let deadline = deadline.min(Instant::now() + self.render_time_max);
         let job = write_job(job);
         // Something else can have ended a worker while it was idle, and an earlier render can have
         // left it short of memory. So a used one that fails says nothing about this template, and
@@ -353,7 +366,11 @@ impl Pool {
 fn read_answer(json: &[u8]) -> (Result<String, RenderError>, bool) {
     match serde_json::from_slice(json) {
         Ok(Answer { rendered, keep }) => (
-            rendered.map_err(|(message, raised)| RenderError { message, raised }),
+            rendered.map_err(|(message, raised)| RenderError {
+                message,
+                raised,
+                transient: false,
+            }),
             keep,
         ),
         Err(e) => (Err(protocol_error(&e)), false),
@@ -370,6 +387,7 @@ fn failure(message: String) -> RenderError {
     RenderError {
         message,
         raised: None,
+        transient: true,
     }
 }
 
@@ -597,6 +615,7 @@ mod tests {
             eos_token: "",
             add_generation_prompt: false,
             enable_thinking: false,
+            reasoning_effort: None,
             now: Some(fixed),
         });
         let owned = read_job(&bytes).unwrap();
@@ -612,6 +631,7 @@ mod tests {
             eos_token: "",
             add_generation_prompt: false,
             enable_thinking: false,
+            reasoning_effort: None,
             now: None,
         });
         let live_owned = read_job(&live_bytes).unwrap();
@@ -622,5 +642,24 @@ mod tests {
         let legacy = br#"{"template":"ok","msgs":[],"tools":null,"bos_token":"","eos_token":"","add_generation_prompt":false,"enable_thinking":false}"#;
         let legacy_owned = read_job(legacy).unwrap();
         assert_eq!(legacy_owned.now_unix_secs, None);
+    }
+
+    /// An effort reaches the template, and without one the variable is not defined.
+    #[test]
+    fn the_reasoning_effort_round_trips_through_the_worker_protocol() {
+        for (reasoning_effort, printed) in [(Some("low"), "low"), (None, "undefined")] {
+            let bytes = write_job(RenderJob {
+                template: "{{ reasoning_effort if reasoning_effort is defined else 'undefined' }}",
+                msgs: vec![],
+                tools: Value::Null,
+                bos_token: "",
+                eos_token: "",
+                add_generation_prompt: false,
+                enable_thinking: true,
+                reasoning_effort,
+                now: None,
+            });
+            assert_eq!(read_job(&bytes).unwrap().render().unwrap(), printed);
+        }
     }
 }

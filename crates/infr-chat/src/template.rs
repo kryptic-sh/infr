@@ -8,7 +8,7 @@ use std::io::Read;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use infr_core::WeightSource; // brings `Gguf::metadata()` into scope
 use infr_core::config::Config;
@@ -17,7 +17,7 @@ use infr_gguf::Gguf;
 use serde_json::Value;
 use tokenizers::Tokenizer;
 
-use crate::ChatMessage;
+use crate::{ChatMessage, ThinkingVars};
 
 /// Compiled-environment cache keyed by the raw template source. A GGUF's chat template never
 /// changes across a process, but `serve` re-renders it on every request/turn — building the
@@ -458,6 +458,9 @@ impl std::error::Error for TemplateError {}
 pub struct RenderError {
     pub(crate) message: String,
     pub(crate) raised: Option<String>,
+    /// The render got no answer (out of time, a worker lost or not started), which says nothing
+    /// lasting about the template.
+    pub(crate) transient: bool,
 }
 
 impl RenderError {
@@ -490,6 +493,7 @@ impl From<minijinja::Error> for RenderError {
         Self {
             message: format!("{e:#}"),
             raised,
+            transient: false,
         }
     }
 }
@@ -763,7 +767,7 @@ pub fn render_chat_jinja_with_at(
         Value::Null,
         add_generation_prompt,
         cfg,
-        thinking_enabled(cfg),
+        ThinkingVars::flag(thinking_enabled(cfg)),
         now,
     )
 }
@@ -826,7 +830,7 @@ pub fn render_chat_oai_thinking(
         tools,
         add_generation_prompt,
         cfg,
-        enable_thinking,
+        ThinkingVars::flag(enable_thinking),
     )
 }
 
@@ -851,7 +855,7 @@ pub fn render_chat_oai_thinking_with(
     tools: Option<&Value>,
     add_generation_prompt: bool,
     cfg: &Config,
-    enable_thinking: bool,
+    thinking: ThinkingVars,
 ) -> Result<String, TemplateError> {
     let msgs: Vec<Value> = messages.iter().map(message_to_json).collect();
     let tools = tools.cloned().unwrap_or(Value::Null);
@@ -864,7 +868,7 @@ pub fn render_chat_oai_thinking_with(
         tools,
         add_generation_prompt,
         cfg,
-        enable_thinking,
+        thinking,
         None,
     )
 }
@@ -918,7 +922,7 @@ fn render_core(
     tools: Value,
     add_generation_prompt: bool,
     cfg: &Config,
-    think: bool,
+    thinking: ThinkingVars,
     now: Option<SystemTime>,
 ) -> Result<String, TemplateError> {
     let template = match template_override {
@@ -945,15 +949,16 @@ fn render_core(
     // ignored by non-thinking templates, and thinking-capable models (Qwen3, Qwen3.5)
     // then behave the same under `infr run`/`serve` regardless of what their template's own
     // default is (Qwen3.5 defaults itself OFF via `enable_thinking is defined and is true`).
-    // `think` is that default (`thinking_enabled`) unless the caller overrides it for one render.
-    match render_template_at(
+    // `thinking` is that default (`thinking_enabled`) unless the caller overrides it for one
+    // render.
+    match render_template_vars(
         template,
         msgs,
         tools,
         &bos,
         &eos_s,
         add_generation_prompt,
-        think,
+        thinking,
         now,
     ) {
         Ok(s) => {
@@ -1038,12 +1043,39 @@ pub fn render_template(
 )]
 pub fn render_template_at(
     template: &str,
-    mut msgs: Vec<Value>,
+    msgs: Vec<Value>,
     tools: Value,
     bos_token: &str,
     eos_token: &str,
     add_generation_prompt: bool,
     enable_thinking: bool,
+    now: Option<SystemTime>,
+) -> Result<String, RenderError> {
+    render_template_vars(
+        template,
+        msgs,
+        tools,
+        bos_token,
+        eos_token,
+        add_generation_prompt,
+        ThinkingVars::flag(enable_thinking),
+        now,
+    )
+}
+
+/// [`render_template_at`] with every thinking variable.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of one render"
+)]
+pub fn render_template_vars(
+    template: &str,
+    mut msgs: Vec<Value>,
+    tools: Value,
+    bos_token: &str,
+    eos_token: &str,
+    add_generation_prompt: bool,
+    thinking: ThinkingVars,
     now: Option<SystemTime>,
 ) -> Result<String, RenderError> {
     map_developer_role(template, &mut msgs);
@@ -1055,11 +1087,38 @@ pub fn render_template_at(
         bos_token,
         eos_token,
         add_generation_prompt,
-        enable_thinking,
+        enable_thinking: thinking.enable_thinking,
+        reasoning_effort: thinking.reasoning_effort,
         now,
     };
     match crate::worker::pool() {
         Some(pool) => pool.render(job),
+        None => Ok(render_here(job)?),
+    }
+}
+
+/// One render of the thinking probe's conversation, a single user turn. The clock stands at a
+/// fixed instant, so that a template that writes the time renders alike each time. Where renders
+/// go to a worker, it is answered by `deadline` or not at all. Exported for the test of that
+/// deadline.
+pub fn render_probe(
+    template: &str,
+    thinking: ThinkingVars,
+    deadline: Instant,
+) -> Result<String, RenderError> {
+    let job = RenderJob {
+        template,
+        msgs: vec![serde_json::json!({"role": "user", "content": "hi"})],
+        tools: Value::Null,
+        bos_token: "",
+        eos_token: "",
+        add_generation_prompt: true,
+        enable_thinking: thinking.enable_thinking,
+        reasoning_effort: thinking.reasoning_effort,
+        now: Some(SystemTime::UNIX_EPOCH),
+    };
+    match crate::worker::pool() {
+        Some(pool) => pool.render_by(job, deadline),
         None => Ok(render_here(job)?),
     }
 }
@@ -1073,6 +1132,8 @@ pub struct RenderJob<'a> {
     pub eos_token: &'a str,
     pub add_generation_prompt: bool,
     pub enable_thinking: bool,
+    /// The `reasoning_effort` variable, undefined where `None`.
+    pub reasoning_effort: Option<&'a str>,
     /// Fixed instant for `strftime_now`; `None` reads [`SystemTime::now`].
     pub now: Option<SystemTime>,
 }
@@ -1113,14 +1174,17 @@ fn render_compiled(
     // The request's lists and dicts print as Python's `repr` wherever minijinja prints them.
     use crate::pyvalue::from_json;
     use minijinja::Value as V;
-    let ctx = V::from_iter([
+    let effort = job
+        .reasoning_effort
+        .map(|effort| ("reasoning_effort", V::from(effort)));
+    let ctx = V::from_iter(effort.into_iter().chain([
         ("messages", from_json(&Value::Array(job.msgs))),
         ("tools", from_json(&job.tools)),
         ("add_generation_prompt", V::from(job.add_generation_prompt)),
         ("bos_token", V::from(job.bos_token)),
         ("eos_token", V::from(job.eos_token)),
         ("enable_thinking", V::from(job.enable_thinking)),
-    ]);
+    ]));
     tmpl.render(ctx)
 }
 

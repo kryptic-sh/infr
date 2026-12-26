@@ -179,32 +179,78 @@ impl OaiRenderer {
         messages: &[infr_chat::ChatMessage],
         tools: Option<&serde_json::Value>,
     ) -> Result<String> {
-        self.render_thinking(messages, tools, infr_chat::thinking_enabled(&self.ecfg))
+        let enabled = infr_chat::thinking_enabled(&self.ecfg);
+        self.render_thinking(messages, tools, infr_chat::ThinkingVars::flag(enabled))
+    }
+
+    /// The chat template prompts are rendered with: the override, else the file's own.
+    fn template(&self) -> Option<&str> {
+        use infr_core::WeightSource;
+        self.chat_template
+            .as_deref()
+            .or_else(|| self.gguf.metadata().str("tokenizer.chat_template"))
+    }
+
+    /// What the chat template does with the thinking variables, `None` where it is not known
+    /// (see [`infr_chat::thinking_support`]).
+    pub fn thinking_support(&self) -> Option<std::sync::Arc<infr_chat::ThinkingSupport>> {
+        infr_chat::thinking_support(self.template()?)
+    }
+
+    /// Whether the model may reason, by its template and vocabulary
+    /// (see [`infr_chat::may_reason`]).
+    pub fn may_reason(&self) -> bool {
+        let vocabulary_opens = infr_chat::REASONING_OPENERS
+            .iter()
+            .any(|m| self.tokenizer.token_to_id(m).is_some());
+        infr_chat::may_reason(
+            self.template(),
+            self.thinking_support().is_some(),
+            vocabulary_opens,
+        )
+    }
+
+    /// [`Self::render`] with the reasoning one request asks for, whatever `sampling.think`
+    /// says. Off is [`Self::render_no_think`].
+    ///
+    /// # Errors
+    ///
+    /// The chat template fails to render.
+    pub fn render_as(
+        &self,
+        messages: &[infr_chat::ChatMessage],
+        tools: Option<&serde_json::Value>,
+        thinking: infr_chat::Thinking,
+    ) -> Result<String> {
+        if thinking == infr_chat::Thinking::Off {
+            return self.render_no_think(messages, tools);
+        }
+        self.render_thinking(messages, tools, thinking.vars(None))
     }
 
     /// [`Self::render`] with the model's reasoning switched off for this one prompt, whatever
     /// `sampling.think` says — for a reply that must be nothing but grammar-constrained JSON.
     ///
-    /// The template's `enable_thinking` is the switch, and a template that ignores it still
-    /// prefills an open `<think>`: that block is closed here, empty, the way thinking templates
-    /// close it themselves when told not to think, so the reply starts at the answer.
+    /// The switch is what [`Self::thinking_support`] found it to be, `enable_thinking` false
+    /// where it found none. A template that ignores it still prefills an open `<think>`: that
+    /// block is closed here, empty, the way thinking templates close it themselves when told not
+    /// to think, so the reply starts at the answer.
     pub fn render_no_think(
         &self,
         messages: &[infr_chat::ChatMessage],
         tools: Option<&serde_json::Value>,
     ) -> Result<String> {
-        let mut prompt = self.render_thinking(messages, tools, false)?;
-        if infr_chat::prompt_prefills_think(&prompt) {
-            prompt.push_str("\n</think>\n\n");
-        }
-        Ok(prompt)
+        let vars = infr_chat::Thinking::Off.vars(self.thinking_support().as_deref());
+        Ok(close_prefilled_think(
+            self.render_thinking(messages, tools, vars)?,
+        ))
     }
 
     fn render_thinking(
         &self,
         messages: &[infr_chat::ChatMessage],
         tools: Option<&serde_json::Value>,
-        enable_thinking: bool,
+        thinking: infr_chat::ThinkingVars,
     ) -> Result<String> {
         infr_chat::render_chat_oai_thinking_with(
             &self.gguf,
@@ -215,7 +261,7 @@ impl OaiRenderer {
             tools,
             true,
             &self.ecfg,
-            enable_thinking,
+            thinking,
         )
         .map_err(|e| template_err(e, self.ecfg.chat.template_file.as_deref()))
     }
@@ -277,6 +323,15 @@ impl OaiRenderer {
         let text = |skip: bool| self.tokenizer.decode(&[id], skip).ok();
         text(true).is_some_and(|t| t.is_empty()) && text(false).is_some_and(|t| !t.is_empty())
     }
+}
+
+/// `prompt`, rendered with reasoning off, with the `<think>` block a template left open closed
+/// empty.
+fn close_prefilled_think(mut prompt: String) -> String {
+    if infr_chat::prompt_prefills_think(&prompt) {
+        prompt.push_str("\n</think>\n\n");
+    }
+    prompt
 }
 
 /// A token's raw bytes, by the decoder's `route`: a `<0xXX>` token unpacked where the decoder has
@@ -755,6 +810,49 @@ mod tests {
         assert_eq!(llama_r.eos, Some(2));
         assert_eq!(llama_r.eos_ids, vec![2]);
         assert_eq!(llama_r.render(&[], None).unwrap(), "eos=</s>");
+    }
+
+    /// Off is told as the template takes it, and on carries the effort.
+    #[test]
+    fn a_request_s_thinking_reaches_the_template() {
+        use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
+        // Switches off by the effort only, and leaves a `<think>` open whatever it is told.
+        let template = "{% if reasoning_effort is defined %}\
+            {{ enable_thinking }} {{ reasoning_effort }} {% else %}unset {% endif %}\
+            {% if reasoning_effort is defined and reasoning_effort == 'none' %}quiet{% endif %}\
+            <think>";
+        let gguf = TempGguf::write(
+            "oai-thinking",
+            &SyntheticModel {
+                meta: vec![
+                    ("tokenizer.ggml.model".into(), Meta::Str("gpt2".into())),
+                    (
+                        "tokenizer.ggml.tokens".into(),
+                        Meta::StrArr(vec!["<eos>".into()]),
+                    ),
+                    ("tokenizer.ggml.token_type".into(), Meta::I32Arr(vec![3])),
+                    ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
+                    ("tokenizer.ggml.eos_token_id".into(), Meta::U32(0)),
+                    ("tokenizer.chat_template".into(), Meta::Str(template.into())),
+                ],
+                tensors: Vec::new(),
+            },
+        );
+        let r = OaiRenderer::open(gguf.path(), Default::default()).expect("open");
+        let rendered = |thinking| r.render_as(&[], None, thinking).expect("render");
+        assert_eq!(
+            rendered(infr_chat::Thinking::Off),
+            "False none quiet<think>\n</think>\n\n"
+        );
+        let high = infr_chat::Thinking::On {
+            effort: Some(infr_chat::Effort::High),
+        };
+        assert_eq!(rendered(high), "True high <think>");
+        assert_eq!(
+            r.render_no_think(&[], None).expect("render"),
+            "False none quiet<think>\n</think>\n\n"
+        );
+        assert_eq!(r.render(&[], None).expect("render"), "unset <think>");
     }
 
     #[test]

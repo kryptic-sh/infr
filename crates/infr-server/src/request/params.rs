@@ -36,6 +36,9 @@ pub struct GenParams {
     /// sends the first complete call and drops any after it. Calls replayed in the history are
     /// not limited by it.
     pub single_tool_call: bool,
+    /// What the request asks of the model's reasoning. `None` leaves `sampling.think` in
+    /// charge.
+    pub thinking: Option<ThinkingAsk>,
     /// Which client's prefix cache this request may use: the index of the API key it presented,
     /// when the prefix cache is kept apart per key; otherwise `None`, the one cache every request
     /// shares. An index, never the key, so nothing that logs or reports it can leak the token.
@@ -147,6 +150,10 @@ impl GenParams {
             stop,
             response_format: ResponseFormat::from_request(req.response_format.as_ref())?,
             single_tool_call: parse_single_tool_call(req.parallel_tool_calls.as_ref())?,
+            thinking: super::thinking::parse(
+                req.reasoning_effort.as_ref(),
+                req.chat_template_kwargs.as_ref(),
+            )?,
             // Not the request's to say: the handler sets it from the key the request presented.
             tenant: None,
             stream: req.stream,

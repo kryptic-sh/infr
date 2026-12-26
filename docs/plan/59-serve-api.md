@@ -2,7 +2,7 @@
 
 **Status:** approved by the owner 2026-12-26, decisions D1 to D4 included. The
 audit was made the same day against `8ba824481` and is folded in below. Slices 1
-to 6 are done; slice 7 is next. Its findings come from reading: confirm each
+to 7 are done; slice 8 is next. Its findings come from reading: confirm each
 with a failing test first.
 
 ## Goal
@@ -44,9 +44,6 @@ in August 2026. Images and audio wait for models that take them
 
 ## What the audit found
 
-**Gaps in today's routes.** `reasoning_effort` changes what a correct reply is
-and is ignored without a word; honour it.
-
 **Facts the design rests on** (Claude Code's gateway docs, and `openai/codex` at
 `f8cc658`, read 2026-12-26):
 
@@ -72,8 +69,7 @@ and is ignored without a word; honour it.
   a tool result, results placed before text, reasoning that comes after text,
   and `sequence_number`.
 
-**What the engine lacks:** a thinking switch per request, the counts behind an
-over-long prompt and a limit of one tool call.
+**What the engine lacks:** the counts behind an over-long prompt.
 
 ## Slices
 
@@ -93,8 +89,8 @@ order; 6 and 7 can overlap 4 and 5; Responses needs 5 to 7 only.
    every route.
 6. **Engine (done):** the matched stop string, context full, reasoning tokens,
    the first-token signal.
-7. **Engine:** thinking and effort per request, one call at most; the chat
-   fields that use them.
+7. **Engine (done):** thinking and effort per request, one call at most; the
+   chat fields that use them.
 8. **Messages, not streamed,** `count_tokens`, and sign-in by `x-api-key`. A
    route that admits a request and only counts its tokens must claim its
    `RequestCount`, or it counts as cancelled. A deadline that fires as a stop

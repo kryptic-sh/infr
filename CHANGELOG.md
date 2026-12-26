@@ -47,6 +47,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_chat::render_chat_oai_thinking_with` takes `ThinkingVars`** in place
   of the `enable_thinking` bool, so that a render can name a `reasoning_effort`
   too.
+- **`infr serve` acts on `reasoning_effort` and
+  `chat_template_kwargs.enable_thinking`** of a chat request, which it ignored:
+  they override `sampling.think`, a bad value or a level the model cannot take
+  is a `400`, and any other key of `chat_template_kwargs` that asks for
+  something is refused by name. `infr_server`'s `ChatRequest` gains
+  `reasoning_effort` and `chat_template_kwargs`, and `GenParams` gains
+  `thinking` (`ThinkingAsk`).
+- **A chat template's refusal is repeated in part.** The `400` naming `messages`
+  carries the template's message as one line of up to 512 characters, a cut one
+  ending in `…`, and leaves it out where it reads as an unsupported parameter,
+  which a client takes as "drop the field".
 
 ### Added
 
@@ -60,6 +71,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   card tested, the output is the same, and Qwen3-0.6B, Qwen3-1.7B and gemma-3-1b
   `Q4_K_M` decode 1.01 to 1.07 times as fast. Weights in other formats keep
   their kernels and their speed.
+- **Reasoning on or off, and how hard, per chat request**: `reasoning_effort`
+  and `chat_template_kwargs.enable_thinking` on `/v1/chat/completions`
+  (`docs/server.md`). What a chat template does with them is learnt by rendering
+  it: `infr_chat::thinking_support`, `Thinking`, `Effort`, and
+  `infr_llama::chat::OaiRenderer`'s `thinking_support`, `may_reason` and
+  `render_as`.
 
 ### Changed
 

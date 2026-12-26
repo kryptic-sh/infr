@@ -2,7 +2,7 @@
 
 2026-12-15.
 
-**Waiting on the owner**, three separate answers. What the fork does is in
+**Waiting on the owner**, two separate answers. What the fork does is in
 `docs/models/bonsai.md`.
 
 1. **MTP draft head** (`nextn.draft_head`, and the `dspark` / `dflash`
@@ -23,10 +23,3 @@
    the bias is defined in the rotated basis. Trade-off: a possible accuracy
    gain, not measured in infr, against one more KV path on three backends.
    Recommendation (not an answer): (c).
-3. **Reasoning-effort fallback** (`--reasoning-effort-allow/-fallback`; Bonsai
-   2's template raises on `high`). `infr serve` reads no `reasoning_effort`
-   field, so nothing fails today. Options: (a) decline until the field is
-   supported; (b) then map a refused effort to an allowed one, which silently
-   changes the request; (c) then answer 400 naming the allowed efforts, which
-   breaks clients that always send `high`. Recommendation (not an answer): (a)
-   now, and (c) over (b) when the field lands.

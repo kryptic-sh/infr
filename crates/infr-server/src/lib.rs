@@ -85,7 +85,7 @@ pub use oai::{
     OAIFunction, OAIToolCall, PromptTokensDetails, UsageInfo, flatten_content,
 };
 pub use request::{
-    ChatRequest, GenParams, LogitBiasArg, ParamError, ResponseFormat, StreamOptions,
+    ChatRequest, GenParams, LogitBiasArg, ParamError, ResponseFormat, StreamOptions, ThinkingAsk,
 };
 pub use status::{DeviceMemory, GeneratorStatus};
 pub use stop::StopMatcher;

@@ -2,6 +2,10 @@
 
 mod generator;
 mod reply;
+mod thinking;
+#[cfg(test)]
+#[path = "serve/thinking_tests.rs"]
+mod thinking_tests;
 
 use crate::*;
 use generator::{GenBackend, ParallelGenerator, SeamGenerator};

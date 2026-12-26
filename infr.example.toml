@@ -78,7 +78,8 @@ ubatch_parallel = 256
 # Never stop at EOS. Bench pins this on for its own runs.
 ignore_eos = false
 
-# Let the model think (`<think>`) where its template supports it.
+# Let the model think (`<think>`) where its template supports it. A chat request
+# to `infr serve` can say otherwise (docs/server.md).
 think = true
 
 # ── kv cache ─────────────────────────────────────────────────────────────────

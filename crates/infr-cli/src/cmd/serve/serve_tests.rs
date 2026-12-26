@@ -448,9 +448,9 @@ fn chat_gguf_with_tokens(template: &str, extra: &[&str]) -> infr_testkit::gguf::
 /// A serve backend over [`chat_only_gguf`]'s renderer, with no model: `generate` records the
 /// prompt and replies with `reply`'s pieces. `renders` counts every reach for the renderer —
 /// the render, the constraint build and the token count all go through it.
-struct ScriptBackend {
-    _gguf: infr_testkit::gguf::TempGguf,
-    renderer: infr_llama::chat::OaiRenderer,
+pub(super) struct ScriptBackend {
+    pub(super) gguf: infr_testkit::gguf::TempGguf,
+    pub(super) renderer: infr_llama::chat::OaiRenderer,
     watch: infr_llama::WeightWatch,
     constrains: bool,
     renders: std::sync::atomic::AtomicUsize,
@@ -465,7 +465,7 @@ struct ScriptBackend {
     one_piece: bool,
     /// The error `generate` fails with.
     failure: Option<fn() -> anyhow::Error>,
-    prompts: std::sync::Mutex<Vec<String>>,
+    pub(super) prompts: std::sync::Mutex<Vec<String>>,
 }
 
 impl ScriptBackend {
@@ -474,16 +474,20 @@ impl ScriptBackend {
     }
 
     /// A backend whose chat template is `template`.
-    fn with_template(template: &str, constrains: bool, reply: &[&'static str]) -> Self {
+    pub(super) fn with_template(template: &str, constrains: bool, reply: &[&'static str]) -> Self {
         Self::over(chat_only_gguf_with(template), constrains, reply)
     }
 
-    fn over(gguf: infr_testkit::gguf::TempGguf, constrains: bool, reply: &[&'static str]) -> Self {
+    pub(super) fn over(
+        gguf: infr_testkit::gguf::TempGguf,
+        constrains: bool,
+        reply: &[&'static str],
+    ) -> Self {
         Self {
             renderer: infr_llama::chat::OaiRenderer::open(gguf.path(), Arc::new(Config::default()))
                 .expect("renderer"),
             watch: infr_llama::WeightWatch::open_model(gguf.path()).expect("watch"),
-            _gguf: gguf,
+            gguf,
             constrains,
             renders: Default::default(),
             reply: reply.to_vec(),
@@ -587,7 +591,7 @@ fn params_with(format: Option<infr_server::ResponseFormat>) -> infr_server::GenP
     }
 }
 
-fn user_hi() -> [infr_chat::ChatMessage; 1] {
+pub(super) fn user_hi() -> [infr_chat::ChatMessage; 1] {
     [infr_chat::ChatMessage {
         role: "user".into(),
         content: "hi".into(),
@@ -595,7 +599,7 @@ fn user_hi() -> [infr_chat::ChatMessage; 1] {
     }]
 }
 
-fn weather_tools() -> serde_json::Value {
+pub(super) fn weather_tools() -> serde_json::Value {
     serde_json::json!([{"type": "function", "function": {
         "name": "get_weather",
         "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}
@@ -946,7 +950,7 @@ fn response_format_and_tools_combine_as_openai_does() {
         assert!(p.prompt.ends_with(NO_THINK));
     }
     let free = prepare(&be, &msgs, Some(&tools), None, &params_with(None)).expect("prepare");
-    assert!(matches!(&free.plan, Plan::Free { tools: Some(t) } if t.declares("get_weather")));
+    assert!(matches!(&free.plan, Plan::Free { tools: Some(t), .. } if t.declares("get_weather")));
     assert!(
         !free.prompt.ends_with(NO_THINK),
         "thinking stays on: {:?}",
@@ -1559,7 +1563,7 @@ fn control_tokens_are_hidden_and_markers_are_not() {
 /// The served model these tests load when it is in the HF cache. Where
 /// `INFR_TEST_REQUIRE_MODELS` requires it, a missing file fails the test instead of skipping it:
 /// a skip passes, so a wrong cache path would otherwise report green without running anything.
-fn cached_qwen3_0_6b() -> Option<PathBuf> {
+pub(super) fn cached_qwen3_0_6b() -> Option<PathBuf> {
     cached_model("unsloth/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q4_K_M.gguf")
 }
 
@@ -1576,7 +1580,7 @@ fn cached_model(repo: &str, file: &str) -> Option<PathBuf> {
 
 /// `gguf` served on the CPU backend, one slot, on a free local port: the port and the server's
 /// task (abort it when done).
-async fn serve_on_cpu(
+pub(super) async fn serve_on_cpu(
     gguf: &Path,
     cfg: &Arc<Config>,
 ) -> (u16, tokio::task::JoinHandle<anyhow::Result<()>>) {
@@ -1598,7 +1602,7 @@ async fn serve_on_cpu(
 }
 
 /// One HTTP/1.1 request to `port`, read to the end; the status and the body.
-async fn http_post(port: u16, path: &str, body: &str) -> (u16, String) {
+pub(super) async fn http_post(port: u16, path: &str, body: &str) -> (u16, String) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut conn = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await

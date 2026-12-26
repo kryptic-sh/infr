@@ -8,6 +8,9 @@ use crate::ChatRequest;
 /// The roles a chat message may have.
 const ROLES: [&str; 5] = ["system", "developer", "user", "assistant", "tool"];
 
+/// How much of a client's own key a refusal repeats, in characters.
+pub const ECHOED_KEY_CAPACITY: usize = 64;
+
 /// The field a request is refused for.
 pub struct Unsupported {
     /// The `param` of the `400`: the field, indexed for one inside `messages`.
@@ -53,6 +56,16 @@ pub fn check(req: &ChatRequest) -> Result<(), Unsupported> {
             return Err(Unsupported::parameter(param, ""));
         }
     }
+    // Only `enable_thinking` reaches the template, so any other key that asks for something
+    // would be left out of the prompt.
+    if let Some(Value::Object(kwargs)) = &req.chat_template_kwargs {
+        for (key, value) in kwargs {
+            if key != "enable_thinking" && asks(Some(value)) {
+                let param = format!("chat_template_kwargs.{}", short_name(key));
+                return Err(Unsupported::parameter(param, ""));
+            }
+        }
+    }
     let function_call = req.function_call.as_ref();
     let modalities = req.modalities.as_ref();
     for (name, detail, refused) in [
@@ -78,9 +91,17 @@ pub fn check(req: &ChatRequest) -> Result<(), Unsupported> {
     Ok(())
 }
 
+/// A key the client named, bounded and on one line, for a refusal to repeat.
+fn short_name(key: &str) -> String {
+    key.chars()
+        .take(ECHOED_KEY_CAPACITY)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 /// Whether a field asks for something: it is there and not `null`, `false`, `""` or `[]`. An
 /// empty object does ask, as `web_search_options: {}` turns the search on.
-fn asks(v: Option<&Value>) -> bool {
+pub fn asks(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null | Value::Bool(false)) => false,
         Some(Value::String(s)) => !s.is_empty(),

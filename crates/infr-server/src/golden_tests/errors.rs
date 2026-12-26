@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::tests::{capture_log, logged};
+use crate::unsupported::ECHOED_KEY_CAPACITY;
 
 async fn answer(path: &str, body: String) -> Reply {
     Reply::read(serving(Script::default()), post(path, body)).await
@@ -203,6 +204,21 @@ async fn a_field_asking_for_what_the_server_cannot_give_is_refused_by_name() {
                 .is_json(400, &invalid(&message, &format!(r#""{param}""#), "null"));
         }
     }
+}
+
+/// The key is the client's own text, so it comes back on one line and cut.
+#[tokio::test]
+async fn a_refused_template_kwarg_is_named_on_one_line_and_bounded() {
+    let key = "x".repeat(2 * ECHOED_KEY_CAPACITY);
+    let field = format!(r#","chat_template_kwargs":{{"a\n{key}":true}}"#);
+    let name = format!(
+        "chat_template_kwargs.a {}",
+        &key[..ECHOED_KEY_CAPACITY - "a ".len()]
+    );
+    let message = format!("unsupported parameter: {name} is not supported by this server");
+    chat_reply(Script::default(), &field)
+        .await
+        .is_json(400, &invalid(&message, &format!(r#""{name}""#), "null"));
 }
 
 #[tokio::test]

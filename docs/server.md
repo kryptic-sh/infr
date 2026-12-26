@@ -306,9 +306,10 @@ DiffusionGemma apply none of `logit_bias`, `min_p`, `logprobs` and the
 penalties, so a request with one active answers `400` naming it. `n` above 1 is
 not supported and answers `400`. So does a conversation the model's chat
 template refuses with `raise_exception` (roles that do not alternate, a system
-message it forbids): it answers `400` naming `messages`, with the template's
-message. A message with `role: "developer"` is mapped to `"system"` before
-rendering unless the model's chat template uses `<|channel|>` markers, so
+message it forbids): it answers `400` naming `messages`, with the start of the
+template's message ([reasoning per request](#reasoning-per-request) says what of
+it is repeated). A message with `role: "developer"` is mapped to `"system"`
+before rendering unless the model's chat template uses `<|channel|>` markers, so
 templates that only render `system`, `user`, `assistant` and `tool` do not
 silently drop developer instructions. A message `content` is a string, an array
 of `text` parts (an assistant turn's `refusal` part too) or `null`; an
@@ -346,8 +347,7 @@ correct reply is: `store` (nothing is stored), `prediction`, `verbosity`,
 `service_tier`, `prompt_cache_key`, `prompt_cache_options`,
 `prompt_cache_retention`, `metadata`, `user`, `safety_identifier` and
 `stream_options.include_obfuscation`; `reasoning_content` is read on messages,
-and `cache_control` on messages and content parts is ignored. `reasoning_effort`
-is ignored too, for now: reasoning follows `sampling.think`. llama.cpp's
+and `cache_control` on messages and content parts is ignored. llama.cpp's
 `grammar` is not supported either.
 
 `parallel_tool_calls: false` limits a reply to one tool call. Absent, `null` or
@@ -373,6 +373,71 @@ are ignored.
 (`sampling.max_new`), not llama.cpp's "until the context is full": an unbounded
 reply is what the default budget exists to prevent (see the `max_tokens` field's
 doc comment in `crates/infr-server/src/request.rs`).
+
+### Reasoning per request
+
+A chat request can say whether the model reasons, and how hard, whatever
+`sampling.think` says; `/v1/completions` ignores both fields.
+
+| Field                                  | Values                                                                     |
+| -------------------------------------- | -------------------------------------------------------------------------- |
+| `reasoning_effort`                     | `null`, `"none"` (off), `minimal`, `low`, `medium`, `high`, `xhigh`, `max` |
+| `chat_template_kwargs.enable_thinking` | `null`, `true`, `false`                                                    |
+
+Any other key of `chat_template_kwargs` that asks for something is refused by
+name, as an unsupported parameter.
+
+The request's values reach the chat template as `enable_thinking` and
+`reasoning_effort`. What a template does with them is learnt once, by rendering
+it with each value, never from the model's name. A level the template takes is
+accepted, which does not mean that it changes the reply: a template may ignore
+it.
+
+A model **does not reason** where nothing points to it: its vocabulary has no
+`<think>` or `[THINK]`, and it has no template, or one that was probed and
+mentions neither thinking nor reasoning.
+
+`"none"` or `enable_thinking: false` on a free reply:
+
+- the template shows how it is switched off (by the flag, or by `none` as the
+  effort): it is told so;
+- the template reads the level and shows no way to be told (gpt-oss): `400`;
+- otherwise it is accepted, since clients send `none` by default. A prompt that
+  ends inside a reasoning block has that block closed, empty, which stops the
+  reasoning of such a template. Where the template reads neither variable
+  (granite-3.3, Kimi-K2-Thinking), or how it is switched off is not known (it
+  raises on `none`, or writes only part of the level), it **may have no
+  effect**: a reasoning block that opens the reply is still returned as
+  `reasoning_content`, counted in `reasoning_tokens`, so read the reply.
+
+A level (`minimal` to `max`) on a model that does not reason answers `400` with
+a message holding `unsupported parameter: reasoning_effort` (`"none"` and `null`
+are accepted). `enable_thinking: true` there is accepted and changes nothing:
+the prompt is as `sampling.think` has it.
+
+A bad value answers `400` with `param`, and its body never holds "unsupported
+parameter" or a phrase like it, so that a client which drops a refused field
+does not drop this one: an unknown string or type, the two fields contradicting
+each other, and a level the template raises on. The last names the levels the
+template takes, or repeats the start of the template's own message where they
+are not told apart. A level the probe did not see refused (below) is refused the
+same way when the template raises on the request's own messages and renders them
+without it.
+
+A template that raises on the messages whatever level it is told answers `400`
+with `param` `messages`. Every message of a template's own is sent as one line
+of up to 512 characters, a cut one ending in `…`, and left out where it holds
+one of those phrases.
+
+With a forced `tool_choice` or a `response_format` the fields are checked the
+same way, except that no switch is needed: such a reply is rendered with
+thinking off.
+
+The probe's conversation is a single user message. It does not see a
+conversation that overrides the switch itself (SmolLM3 with `/no_think` in its
+system message), or a level a template reads only with tools or on a later turn.
+A template with its own word for off (tencent-Hy3's `no_think`, which is also
+its default) cannot be told that word.
 
 ## How a reply ended
 
@@ -508,15 +573,16 @@ A forced `tool_choice` (`"required"` or a named function) that runs out of
 and no `tool_calls`, so read `finish_reason` before trusting that a call came
 back.
 
-A forced `tool_choice` is rendered with thinking off, whatever `sampling.think`
-or `--think` says, so no reasoning comes back with the call. A `response_format`
-reply is rendered the same way, because its grammar constrains the whole reply
-and does not model the reasoning markers. A forced prompt ends in the format's
-call opener (`<tool_call>`, or [Mistral's](#mistrals-format) `[TOOL_CALLS]`),
-which on a template that prefills `<think>` would sit inside an unclosed
-reasoning block. Declined: letting the model reason first and constraining only
-what follows, as llama.cpp's server does, because that needs a per-template
-reasoning parser this crate does not have.
+A forced `tool_choice` is rendered with thinking off, whatever `sampling.think`,
+`--think` or the [request's fields](#reasoning-per-request) say, so no reasoning
+comes back with the call. A `response_format` reply is rendered the same way,
+because its grammar constrains the whole reply and does not model the reasoning
+markers. A forced prompt ends in the format's call opener (`<tool_call>`, or
+[Mistral's](#mistrals-format) `[TOOL_CALLS]`), which on a template that prefills
+`<think>` would sit inside an unclosed reasoning block. Declined: letting the
+model reason first and constraining only what follows, as llama.cpp's server
+does, because that needs a per-template reasoning parser this crate does not
+have.
 
 A constrained reply whose grammar gets stuck, allowing no token while not
 accepting, is not a normal stop: a forced tool call and a `response_format`

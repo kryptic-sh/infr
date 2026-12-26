@@ -272,6 +272,8 @@ pub(super) enum Plan {
     /// `tools`, the declared schemas, when tools are offered and callable (`None` otherwise).
     Free {
         tools: Option<infr_chat::ToolSchemas>,
+        /// The prompt was rendered with reasoning on: the splitter reads a `<think>` as such.
+        thinking: bool,
     },
 }
 
@@ -326,9 +328,19 @@ pub(super) fn prepare(
             infr_chat::ToolSchemas::from_tools,
         )
     };
+    let forced = infr_llama::grammar::forces_tool_call(tools, tool_choice);
+    // What the request asks of the reasoning is checked whatever the reply is held to, though
+    // only a free reply reasons.
+    let thinking = match params.thinking {
+        Some(ask) => {
+            let free = !forced && params.response_format.is_none();
+            thinking::resolve(be.renderer(), ask, free)?
+        }
+        None => None,
+    };
     // Each constraint is checked for first and compiled second: a backend that cannot apply one
     // is refused before any grammar is built for it.
-    if infr_llama::grammar::forces_tool_call(tools, tool_choice) {
+    if forced {
         need_constraint("tool_choice")?;
     }
     if let Some(constraint) = be
@@ -352,12 +364,22 @@ pub(super) fn prepare(
         .filter(|_| tool_parsing_allowed(tools, tool_choice))
         .map(infr_chat::ToolSchemas::from_tools);
     let Some(format) = &params.response_format else {
+        let renderer = be.renderer();
+        let prompt = match thinking {
+            Some(thinking) => renderer.render_as(messages, tools, thinking),
+            None => renderer.render(messages, tools),
+        }
+        .map_err(|e| level_or_messages_refused(renderer, messages, tools, params.thinking, e))?;
+        let thinking = thinking.map_or_else(
+            || infr_chat::thinking_enabled(renderer.engine_cfg()),
+            |t| t != infr_chat::Thinking::Off,
+        );
         return Ok(Prepared {
-            prompt: be
-                .renderer()
-                .render(messages, tools)
-                .map_err(template_refused)?,
-            plan: Plan::Free { tools: calls },
+            prompt,
+            plan: Plan::Free {
+                tools: calls,
+                thinking,
+            },
             call_format,
             declared: Default::default(),
         });
@@ -396,20 +418,56 @@ fn refuse_logprobs_with(
     .into())
 }
 
+/// The message the template raised, where `e` is its `raise_exception`.
+fn raised(e: &anyhow::Error) -> Option<&str> {
+    e.downcast_ref::<infr_chat::TemplateError>()
+        .and_then(infr_chat::TemplateError::raised)
+}
+
 /// A chat template that refused the messages (`raise_exception`: roles that do not alternate, a
-/// system message it forbids) as the [`infr_server::ParamError`] naming `messages` with the
-/// template's own message; any other error as is.
+/// system message it forbids) as the [`infr_server::ParamError`] naming `messages`, with the
+/// template's own message where that is fit to send; any other error as is.
 fn template_refused(e: anyhow::Error) -> anyhow::Error {
-    let raised = e
-        .downcast_ref::<infr_chat::TemplateError>()
-        .and_then(infr_chat::TemplateError::raised);
-    match raised {
+    match raised(&e) {
         Some(message) => infr_server::ParamError {
             param: "messages",
-            message: format!("the chat template refused the messages: {message}"),
+            message: thinking::with_what_it_says("the chat template refused the messages", message),
         }
         .into(),
         None => e,
+    }
+}
+
+/// [`template_refused`] of a render that was asked for a level: where the template renders the
+/// same messages without it, the level is what it refused. The probe does not see a level read
+/// only with tools or on a later turn.
+fn level_or_messages_refused(
+    renderer: &infr_llama::chat::OaiRenderer,
+    messages: &[infr_chat::ChatMessage],
+    tools: Option<&serde_json::Value>,
+    ask: Option<infr_server::ThinkingAsk>,
+    e: anyhow::Error,
+) -> anyhow::Error {
+    let Some(infr_server::ThinkingAsk {
+        thinking: infr_chat::Thinking::On {
+            effort: Some(effort),
+        },
+        field,
+    }) = ask
+    else {
+        return template_refused(e);
+    };
+    let Some(message) = raised(&e) else {
+        return e;
+    };
+    let without = infr_chat::Thinking::On { effort: None };
+    match renderer.render_as(messages, tools, without) {
+        Ok(_) => infr_server::ParamError {
+            param: field,
+            message: thinking::template_refused_level(effort, message),
+        }
+        .into(),
+        Err(e) => template_refused(e),
     }
 }
 
@@ -627,13 +685,9 @@ pub(super) fn run_prepared(
             };
             Ok(chat_outcome(finish, &stats, &req))
         }
-        Plan::Free { tools } => {
-            let mut stream = infr_chat::ChatStream::new(
-                tools,
-                infr_chat::thinking_enabled(be.renderer().engine_cfg()),
-                call_format,
-            )
-            .single_call(params.single_tool_call);
+        Plan::Free { tools, thinking } => {
+            let mut stream = infr_chat::ChatStream::new(tools, thinking, call_format)
+                .single_call(params.single_tool_call);
             // Stop sequences run on the RAW decoded text, BEFORE the reasoning/tool splitter — so
             // a stop string that spans two tokens still fires, and a partial stop prefix is held
             // back instead of being streamed out (see `StopMatcher`). A hit latches an abort on

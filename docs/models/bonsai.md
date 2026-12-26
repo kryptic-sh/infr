@@ -50,7 +50,10 @@ predates S2a, which built the contract on `qwen35` (below).
   - MTP draft heads (`nextn.draft_head`) and the `dspark` / `dflash` drafters.
   - `--kv-mean-center` for q4_0 K caches.
   - `--reasoning-effort-allow/-fallback`, because Bonsai 2's template raises on
-    `high`.
+    `high`. `infr serve` has no fallback: it answers a level a template raises
+    on with a `400` naming the levels it takes
+    ([server](../server.md#reasoning-per-request)). The template in
+    Ternary-Bonsai-2-2B's GGUF reads no `reasoning_effort` (read 2026-12-27).
 
 The models: Ternary Bonsai 2 (2B, 4B, 9B, 27B) on `qwen35`, shipped as `PTQ1_0`
 (ggml type id 143, group 128), `PQ2_0` (type id 142, group 128) and group-64

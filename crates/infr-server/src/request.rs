@@ -7,6 +7,7 @@ mod lenient;
 mod logit_bias;
 mod params;
 mod response_format;
+mod thinking;
 mod tools;
 
 pub use lenient::{minus_one_is_unset, null_is_default, whole_number, whole_or_absent};
@@ -15,6 +16,7 @@ pub use logit_bias::LogitBiasArg;
 use params::STOP_SEQUENCE_MAX_BYTES;
 pub use params::{GenParams, MAX_TOP_LOGPROBS, check_against_model};
 pub use response_format::ResponseFormat;
+pub use thinking::ThinkingAsk;
 pub use tools::{parse_tool_choice, validate_tool_choice, validate_tools};
 
 pub use crate::error::ParamError;
@@ -46,6 +48,13 @@ pub struct ChatRequest {
     /// OpenAI `parallel_tool_calls`: `false` allows one tool call a reply. A raw value, as `n`.
     #[serde(default)]
     pub parallel_tool_calls: Option<serde_json::Value>,
+    /// OpenAI `reasoning_effort`: `"none"` switches reasoning off, a level asks for it. A raw
+    /// value, as `n`.
+    #[serde(default)]
+    pub reasoning_effort: Option<serde_json::Value>,
+    /// llama.cpp/vLLM extension; only `enable_thinking` is taken. A raw value, as `n`.
+    #[serde(default)]
+    pub chat_template_kwargs: Option<serde_json::Value>,
     /// `-1` means "not set": the server's default reply budget (`sampling.max_new`), NOT
     /// llama.cpp's `n_predict: -1` "until the context is full" — an unbounded reply is what the
     /// default budget exists to prevent.

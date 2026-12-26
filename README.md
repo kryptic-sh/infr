@@ -53,8 +53,8 @@ periods. Each such change is listed under `Breaking` in `CHANGELOG.md`.
   [`docs/models/bonsai.md`](docs/models/bonsai.md)).
 - **Server:** OpenAI-compatible HTTP with streaming, a persistent KV prefix
   cache across requests, multi-slot serving, tool calling, `logprobs`,
-  structured output, `/health`, `/metrics` and `/status`
-  ([`docs/server.md`](docs/server.md)).
+  structured output, reasoning on or off and its effort per request, `/health`,
+  `/metrics` and `/status` ([`docs/server.md`](docs/server.md)).
 - **Paging and streaming:** MoE experts and dense layers page through VRAM, DRAM
   and disk LRU caches
   ([`docs/internals/disk-streaming.md`](docs/internals/disk-streaming.md)).
@@ -101,8 +101,8 @@ curl -s localhost:8080/v1/chat/completions \
 `infr serve` is a drop-in backend for OpenAI-API clients (hrdr, opencode, ...):
 `/v1/chat/completions` and `/v1/completions` with streaming, a persistent KV
 prefix cache (common-prefix diff), tool calling, `logprobs`, structured output,
-optional API keys, and `/v1/models`, `/health`, `/metrics`, `/status`
-([`docs/server.md`](docs/server.md)).
+`reasoning_effort`, optional API keys, and `/v1/models`, `/health`, `/metrics`,
+`/status` ([`docs/server.md`](docs/server.md)).
 
 Everything else is one typed value resolved from four layers, later wins:
 `defaults < TOML < INFR_* env < CLI flags / --set`. The config file is the first

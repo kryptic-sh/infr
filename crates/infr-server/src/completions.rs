@@ -144,6 +144,8 @@ impl CompletionRequest {
             tools: None,
             tool_choice: None,
             parallel_tool_calls: None,
+            reasoning_effort: None,
+            chat_template_kwargs: None,
             max_tokens: self.max_tokens,
             max_completion_tokens: None,
             temperature: self.temperature,

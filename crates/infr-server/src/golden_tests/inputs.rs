@@ -1,7 +1,7 @@
 //! What each generation route hands the generator.
 
 use super::*;
-use infr_chat::ToolCall;
+use infr_chat::{Effort, Thinking, ToolCall};
 
 /// Compact, with keys out of alphabetical order, as the generator must receive it.
 const TOOLS: &str = r#"[{"type":"function","function":{"name":"weather","description":"Now.","parameters":{"type":"object","properties":{"city":{"type":"string"},"at":{"type":"string"}}}}}]"#;
@@ -125,8 +125,9 @@ async fn every_sampling_field_reaches_the_generator() {
         r#""repeat_last_n":32,"min_p":0.125,"logit_bias":{"5":2,"9":-3},"#,
         r#""stop":["END","STOP"],"top_logprobs":6"#,
     );
-    let params = |response_format, single_tool_call| GenParams {
+    let params = |response_format, single_tool_call, thinking| GenParams {
         single_tool_call,
+        thinking,
         max_tokens: Some(50),
         temperature: Some(0.5),
         top_p: Some(0.75),
@@ -147,7 +148,7 @@ async fn every_sampling_field_reaches_the_generator() {
     };
 
     let extra = format!(
-        r#"{sampling},"logprobs":true,"parallel_tool_calls":false,"response_format":{{"type":"json_schema","json_schema":{{"schema":{{"type":"object"}}}}}}"#
+        r#"{sampling},"logprobs":true,"parallel_tool_calls":false,"reasoning_effort":"xhigh","response_format":{{"type":"json_schema","json_schema":{{"schema":{{"type":"object"}}}}}}"#
     );
     let format = ResponseFormat::JsonSchema(serde_json::json!({"type": "object"}));
     let seen = handed(CHAT, chat_body(&extra), 100).await;
@@ -155,7 +156,11 @@ async fn every_sampling_field_reaches_the_generator() {
     for call in seen {
         assert_eq!(
             call.params,
-            params(Some(format.clone()), true),
+            params(
+                Some(format.clone()),
+                true,
+                Some(asked(Some(Effort::Xhigh), "reasoning_effort"))
+            ),
             "{}",
             call.call
         );
@@ -163,7 +168,7 @@ async fn every_sampling_field_reaches_the_generator() {
 
     let extra = format!(r#"{sampling},"logprobs":true"#);
     let seen = handed(TEXT, completion_body(&extra), 100).await;
-    assert_eq!(seen.last().unwrap().params, params(None, false));
+    assert_eq!(seen.last().unwrap().params, params(None, false, None));
 }
 
 /// `max_completion_tokens` wins over `max_tokens`, and only then is the cap applied.
@@ -217,12 +222,47 @@ async fn each_tool_choice_reaches_the_generator() {
     }
 }
 
-/// Known gap: this changes what a correct reply is, and reaches nothing.
+fn asked(effort: Option<Effort>, field: &'static str) -> ThinkingAsk {
+    ThinkingAsk {
+        thinking: Thinking::On { effort },
+        field,
+    }
+}
+
+/// `null` asks for nothing, `none` is off, and `enable_thinking` is heard where no effort says
+/// more.
 #[tokio::test]
-async fn a_field_the_server_does_not_act_on_reaches_nothing_for_now() {
-    let plain = handed(CHAT, chat_body(""), 100).await;
-    let extra = r#","reasoning_effort":"none""#;
-    assert_eq!(handed(CHAT, chat_body(extra), 100).await, plain);
+async fn the_reasoning_fields_reach_the_generator() {
+    let off = |field| ThinkingAsk {
+        thinking: Thinking::Off,
+        field,
+    };
+    let effort = "reasoning_effort";
+    let switch = "chat_template_kwargs.enable_thinking";
+    let low = Some(asked(Some(Effort::Low), effort));
+    for (extra, want) in [
+        ("", None),
+        (r#","reasoning_effort":null"#, None),
+        (r#","chat_template_kwargs":{"enable_thinking":null}"#, None),
+        (r#","reasoning_effort":"none""#, Some(off(effort))),
+        (r#","reasoning_effort":"low""#, low),
+        (
+            r#","reasoning_effort":"low","chat_template_kwargs":{"enable_thinking":true}"#,
+            low,
+        ),
+        (
+            r#","chat_template_kwargs":{"enable_thinking":true}"#,
+            Some(asked(None, switch)),
+        ),
+        (
+            r#","chat_template_kwargs":{"enable_thinking":false}"#,
+            Some(off(switch)),
+        ),
+    ] {
+        for call in handed(CHAT, chat_body(extra), 100).await {
+            assert_eq!(call.params.thinking, want, "{extra}");
+        }
+    }
 }
 
 /// Only `false` limits a reply to one call, and the calls of the history stay.

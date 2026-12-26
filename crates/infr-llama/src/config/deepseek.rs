@@ -77,6 +77,43 @@ pub(super) fn mla_rope_mscale(
     ratio * attn_factor
 }
 
+/// The `mscale` whose square `Op::Mla` multiplies its scores by (over `√q_head_dim`):
+/// `attn_factor_org · (1 + 0.1·log_mul·ln(factor))` under YaRN, and the attention factor alone
+/// without it (llama.cpp `src/models/deepseek2.cpp`). `attn_factor_org` is
+/// `attn_factor · (1 + 0.1·ln(factor))`, and `attn_factor` is `llama-context.cpp`'s
+/// `cparams.yarn_attn_factor`, `rope.scaling.attn_factor` included. The parameters are
+/// [`mla_rope_mscale`]'s.
+pub fn mla_score_mscale(
+    deepseek2_arch: bool,
+    yarn: bool,
+    ext_factor: f32,
+    yarn_attn: f32,
+    factor: f32,
+    log_mul: f32,
+    attn_factor: f32,
+) -> f32 {
+    // fs_inv = ln(1/freq_scale) = ln(factor) — NOT ln(1/factor) (that is the negative; the
+    // GGUF's factor=40 gives +ln 40 = +3.6889). Without YaRN `freq_scale` is 1.
+    let fs_inv = if yarn {
+        infr_core::math::ln(factor)
+    } else {
+        0.0
+    };
+    let yarn_attn_factor = if ext_factor == 0.0 {
+        // No ramp: llama.cpp takes `rope.scaling.yarn_attn_factor` as it stands.
+        yarn_attn
+    } else if yarn && log_mul != 0.0 {
+        // `yarn_mscale_ratio` is exactly 1 on the `deepseek2` arch string, and differs from it on
+        // `deepseek32` and `mistral4` with a multiplier other than 1 (the reference keys that rule
+        // on the arch string).
+        yarn_mscale_ratio(deepseek2_arch, factor, log_mul) * (1.0 / (1.0 + 0.1 * fs_inv))
+    } else {
+        1.0
+    };
+    let attn_factor_org = yarn_attn_factor * attn_factor * (1.0 + 0.1 * fs_inv);
+    attn_factor_org * (1.0 + 0.1 * log_mul * fs_inv)
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl ArchCtx<'_> {
     /// The DeepSeek2 MLA metadata keys, as `(q_lora_rank, kv_lora_rank, key_length_mla,
@@ -204,7 +241,8 @@ impl ArchCtx<'_> {
         Ok((expert_gating_func, expert_weights_norm, rope_yarn_log_mul))
     }
 
-    /// Refuse a DeepSeek MLA file whose rope magnitude has a square that is not finite.
+    /// Refuse a DeepSeek MLA file whose rope magnitude or score scale has a square that is not
+    /// finite.
     pub(super) fn check_mla_rope(
         &self,
         rope_scaling_yarn: bool,
@@ -242,6 +280,27 @@ impl ArchCtx<'_> {
                     mk("rope.scaling.factor"),
                     mk("rope.scaling.yarn_attn_factor"),
                     if rope_scaling_yarn { "on" } else { "off" },
+                );
+            }
+            let s = mla_score_mscale(
+                arch == crate::arch::DEEPSEEK2,
+                rope_scaling_yarn,
+                rope_yarn_ext_factor,
+                rope_yarn_attn_factor,
+                rope_scaling_factor,
+                rope_yarn_log_mul,
+                rope_attn_factor,
+            );
+            if !(s * s).is_finite() {
+                bail!(
+                    "{arch} MLA rope: the attention scores would be scaled by the square of {s} \
+                     ({} = {}, {} = {rope_scaling_factor}, {} = {rope_attn_factor}, {} = \
+                     {rope_yarn_attn_factor})",
+                    mk("rope.scaling.yarn_log_multiplier"),
+                    rope_yarn_log_mul * 0.1,
+                    mk("rope.scaling.factor"),
+                    mk("rope.scaling.attn_factor"),
+                    mk("rope.scaling.yarn_attn_factor"),
                 );
             }
         }

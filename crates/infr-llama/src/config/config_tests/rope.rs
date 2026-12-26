@@ -620,3 +620,26 @@ fn invalid_rope_dimension_count_is_refused() {
         "exceeds head_dim",
     );
 }
+
+/// llama.cpp's `n_ctx_orig_yarn` falls back to the trained context when the file's
+/// `original_context_length` is zero, on every arch that reads it.
+#[test]
+fn a_zero_original_context_length_is_the_trained_context() {
+    let files = [
+        ("deepseek2", arch_fixture("deepseek2", DEEPSEEK2_BASE_KEYS)),
+        ("mistral4", arch_fixture("mistral4", DEEPSEEK2_BASE_KEYS)),
+        ("deepseek4", super::bounds::deepseek4(&[])),
+    ];
+    for (arch, mut f) in files {
+        let keys = [
+            format!("{arch}.context_length"),
+            format!("{arch}.rope.scaling.original_context_length"),
+        ];
+        f.meta.retain(|(k, _)| !keys.contains(k));
+        let [context, original] = keys;
+        f.meta
+            .extend([(context, Meta::U32(16384)), (original, Meta::U32(0))]);
+        let cfg = config_from_fixture(&format!("orig-zero-{arch}"), &f).expect("loads");
+        assert_eq!(cfg.rope_scaling_orig_ctx, 16384, "{arch}");
+    }
+}

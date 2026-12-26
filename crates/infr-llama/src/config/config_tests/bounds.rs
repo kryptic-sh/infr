@@ -267,7 +267,7 @@ fn deepseek32(overrides: &[(&str, Meta)]) -> SyntheticModel {
 }
 
 /// A two-layer DeepSeek V4 file, one layer compressing by 4 and one by 128.
-fn deepseek4(overrides: &[(&str, Meta)]) -> SyntheticModel {
+pub(super) fn deepseek4(overrides: &[(&str, Meta)]) -> SyntheticModel {
     const KEYS: &[(&str, u32)] = &[
         ("block_count", 2),
         ("embedding_length", 64),

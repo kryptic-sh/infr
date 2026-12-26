@@ -7,6 +7,7 @@ use crate::{meta_f64, meta_u64, meta_value_kind};
 use anyhow::{Result, bail};
 use infr_core::WeightSource;
 use infr_core::config::RopeCfg;
+use infr_core::loader::MetaValue;
 use infr_gguf::Gguf;
 
 /// A rotary dimension count (`rope.dimension_count` or `rope.dimension_count_swa`): positive,
@@ -59,7 +60,8 @@ impl ArchCtx<'_> {
         // DeepSeek V2+ YaRN: `rope.scaling.type` (string; `"yarn"` enables the full frequency
         // ramp), `rope.scaling.factor` (the interpolate factor; llama.cpp defaults it to 1.0 when
         // the GGUF omits it), and `rope.scaling.original_context_length` (the corr_dim ramp's
-        // `n_ctx_orig`; falls back to `context_length` like llama.cpp's `n_ctx_orig_yarn`).
+        // `n_ctx_orig`; absent or zero, it falls back to `context_length` like llama.cpp's
+        // `n_ctx_orig_yarn`).
         // `rope.scaling.attn_factor` and the two ramp corners come along here: all three feed the
         // same YaRN arithmetic (`seam::runner`'s `yarn_ff` ramp and `mla_scale`), and their
         // defaults are llama.cpp's `llama_hparams` initializers. `llama_model_base::load_hparams`
@@ -80,13 +82,26 @@ impl ArchCtx<'_> {
             };
             // `load_hparams` takes the factor from `rope.scaling.factor`, else the older
             // `rope.scale_linear`, and reads an absent or zero one as no scaling.
-            let factor = match meta_f64(g, &mk("rope.scaling.factor"))? {
-                Some(f) => Some(f),
-                None => meta_f64(g, &mk("rope.scale_linear"))?,
+            let mut factor_key = mk("rope.scaling.factor");
+            let mut factor = meta_f64(g, &factor_key)?;
+            if factor.is_none() {
+                factor_key = mk("rope.scale_linear");
+                factor = meta_f64(g, &factor_key)?;
             }
-            .filter(|&f| f != 0.0)
-            .unwrap_or(1.0) as f32;
+            let factor = factor.filter(|&f| f != 0.0).unwrap_or(1.0) as f32;
+            // Its logarithm and reciprocal reach the score scale and the frequencies for every type
+            // but `"none"`, under which llama.cpp never scales. An absent type is `linear` there,
+            // which infr refuses with a factor (`refuse_unapplied_rope`).
+            let scales = g.metadata().get(&type_key).and_then(MetaValue::as_str) != Some("none");
+            let usable = factor > 0.0 && factor.is_finite() && (1.0 / factor).is_finite();
+            if scales && !usable {
+                bail!(
+                    "{factor_key} = {factor} is not a finite positive number with a finite \
+                     reciprocal"
+                );
+            }
             let orig_ctx = meta_u64(g, &mk("rope.scaling.original_context_length"))?
+                .filter(|&n| n != 0)
                 .map_or(n_ctx_train, |n| n as usize);
             let attn_factor = meta_f64(g, &mk("rope.scaling.attn_factor"))?.unwrap_or(1.0) as f32;
             let knob = |key: &str, default: f32| -> Result<f32> {
@@ -151,6 +166,7 @@ impl ArchCtx<'_> {
                 other => bail!("{type_key} = {other:?}: deepseek4 supports none, linear and yarn"),
             };
             let orig_ctx = meta_u64(g, &mk("rope.scaling.original_context_length"))?
+                .filter(|&n| n != 0)
                 .map_or(n_ctx_train, |n| n as usize);
             // `rope.scaling.attn_factor` is not read: `deepseek4.cpp` passes its own
             // `dsv4_rope_attn_factor` to every rope instead of `cparams.yarn_attn_factor`, the

@@ -12,7 +12,9 @@ mod qwen35;
 mod refusals;
 mod rope;
 
-pub use deepseek::yarn_mscale_ratio;
+pub use deepseek::mla_score_mscale;
+#[cfg(test)]
+use deepseek::yarn_mscale_ratio;
 use gemma::periodic_swa_layer;
 use infr_core::graph::Activation;
 pub use moe::MoeConfig;

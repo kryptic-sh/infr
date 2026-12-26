@@ -650,3 +650,86 @@ fn dsv4_compressed_rope_divisors_match_ggml_yarn_closed_form() {
     };
     assert_eq!(not_v4.dsv4_compressed_rope_divisors(), None);
 }
+
+/// `load_hparams` reads an absent or zero factor as no scaling; a negative or non-finite one has
+/// no logarithm to scale the scores by, also with `yarn_ext_factor` 0, where the magnitude
+/// never reads it.
+#[test]
+fn an_mla_rope_factor_that_is_not_finite_and_positive_is_refused_by_name() {
+    for arch in ["deepseek2", "mistral4"] {
+        for key in ["rope.scaling.factor", "rope.scale_linear"] {
+            for (i, v) in [f32::INFINITY, f32::NAN, -4.0, 1e-39]
+                .into_iter()
+                .enumerate()
+            {
+                let mut f = arch_fixture(arch, DEEPSEEK2_BASE_KEYS);
+                f.meta.extend([
+                    (
+                        format!("{arch}.rope.scaling.type"),
+                        Meta::Str("yarn".into()),
+                    ),
+                    (
+                        format!("{arch}.rope.scaling.yarn_ext_factor"),
+                        Meta::F32(0.0),
+                    ),
+                    (format!("{arch}.{key}"), Meta::F32(v)),
+                ]);
+                let tag = format!("mla-factor-{arch}-{}-{i}", key.len());
+                let why = refusal(config_from_fixture(&tag, &f));
+                assert!(
+                    why.contains(&format!("{arch}.{key} = ")) && why.contains("finite positive"),
+                    "{arch} {key} {v}: {why:?}"
+                );
+            }
+        }
+    }
+}
+
+/// On the `deepseek2` arch string the magnitude ignores `yarn_log_multiplier`, which the score
+/// scale squares.
+#[test]
+fn an_mla_score_scale_that_overflows_is_refused() {
+    let mut f = arch_fixture("deepseek2", DEEPSEEK2_BASE_KEYS);
+    f.meta.extend([
+        (
+            "deepseek2.rope.scaling.type".to_string(),
+            Meta::Str("yarn".into()),
+        ),
+        ("deepseek2.rope.scaling.factor".to_string(), Meta::F32(40.0)),
+        (
+            "deepseek2.rope.scaling.yarn_log_multiplier".to_string(),
+            Meta::F32(1e30),
+        ),
+    ]);
+    let why = refusal(config_from_fixture("mla-score-overflow", &f));
+    assert!(
+        why.contains("attention scores") && why.contains("yarn_log_multiplier"),
+        "{why:?}"
+    );
+}
+
+/// llama.cpp scales nothing under type `none`, so its factor is not judged; it reads `linear`,
+/// and an absent type as `linear`, with the factor.
+#[test]
+fn an_mla_rope_factor_is_checked_only_where_the_type_uses_it() {
+    let parse = |tag: &str, ty: Option<&str>| {
+        let mut f = arch_fixture("deepseek2", DEEPSEEK2_BASE_KEYS);
+        if let Some(ty) = ty {
+            f.meta.push((
+                "deepseek2.rope.scaling.type".to_string(),
+                Meta::Str(ty.to_string()),
+            ));
+        }
+        f.meta
+            .push(("deepseek2.rope.scaling.factor".to_string(), Meta::F32(-4.0)));
+        config_from_fixture(tag, &f)
+    };
+    parse("mla-factor-none", Some("none")).expect("type none never reads the factor");
+    for (tag, ty) in [
+        ("mla-factor-linear", Some("linear")),
+        ("mla-factor-absent", None),
+    ] {
+        let why = refusal(parse(tag, ty));
+        assert!(why.contains("finite positive"), "{ty:?}: {why:?}");
+    }
+}

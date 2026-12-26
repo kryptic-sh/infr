@@ -907,6 +907,10 @@ naming the arch and the key, type or factor:
   `kq_scale = mscale² / √d`, where infr's non-YaRN `mla_scale` is
   `rope_attn_factor² / √d`. deepseek4 keeps its own check (none, linear and yarn
   on its compressed tiers);
+- on deepseek2 / mistral4 / deepseek32, unless the type is `none`, a factor that
+  is not a finite positive number with a finite reciprocal; and, with or without
+  YaRN, a rope magnitude or MLA score scale that overflows f32 (from
+  `rope.scaling.attn_factor` alone, say);
 - `linear` scaling with a `rope.scaling.yarn_ext_factor` above 0 (llama.cpp then
   ramps the angles and scales their magnitude as YaRN does), or with a
   `rope.scaling.yarn_attn_factor` other than 1 (llama.cpp scales every rope's

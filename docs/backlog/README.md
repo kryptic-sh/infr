@@ -311,6 +311,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Llama 4 past its first attention chunk](llama4-chunked-attention.md)
 - [Formats beyond GGUF: safetensors, FP8, MLX, EXL3 and more](model-formats-left.md)
 - [What it takes to turn MTP back on](mtp-unpark.md)
+- [Some rope paths accept a negative or non-finite factor](rope-factor-unchecked.md)
 - [What is left of applying every rope scaling our architectures' models declare](rope-scaling-left.md)
 - [Seam emitters against llama.cpp, 2026-11-12: fixed, capped, refused and left](seam-emitters-capped.md)
 

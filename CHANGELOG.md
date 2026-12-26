@@ -353,6 +353,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **DeepSeek rope keys read as llama.cpp reads them.** On `deepseek2`,
+  `deepseek32` and `deepseek4`, a `rope.scaling.original_context_length` of 0
+  falls back to the trained context. On `deepseek2` and `deepseek32`, a rope
+  factor that is not a finite positive number (unless the scaling type is
+  `none`), or a magnitude or score scale that overflows, is refused at load.
 - **`deepseek2` files with a fused `ffn_gate_up_exps` expert bank load.** The
   bank was looked for only as the split gate and up pair, so a file in the form
   llama.cpp's Mistral Small 4 converter writes failed.

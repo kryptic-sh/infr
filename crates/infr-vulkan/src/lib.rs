@@ -101,7 +101,10 @@ pub use memory_plan::{
 pub use p2p::{P2pExport, P2pHandleType};
 pub use pacing::SegmentCuts;
 pub use pipeline::{PipelineBackend, PipelineBuffer};
-pub use recorder::{FlashStage, RecordedCmd, Recorder, check_bda_chunk_cap};
+pub use recorder::{
+    DELTANET_CHUNKED_SHARED_BYTES, DELTANET_SPLIT_SHARED_BYTES, FlashStage, RecordedCmd, Recorder,
+    check_bda_chunk_cap,
+};
 pub use staging::{
     WeightLoadCost, staging_ring_bytes, staging_ring_charge_from, staging_ring_price_from,
 };

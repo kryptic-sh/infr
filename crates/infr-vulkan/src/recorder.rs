@@ -101,6 +101,7 @@ pub use pending::PendingSegment;
 use pending::account_segment;
 pub use recorded::RecordedCmd;
 pub use recorded::RecordedSegment;
+pub use recurrent::{DELTANET_CHUNKED_SHARED_BYTES, DELTANET_SPLIT_SHARED_BYTES};
 use stamps::intern_label;
 
 #[cfg(test)]

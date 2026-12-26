@@ -8,7 +8,7 @@ mod bench_support;
 
 use bench_support::backend_with as be_with;
 use infr_core::backend::{Backend, Buffer, BufferUsage};
-use infr_vulkan::VulkanBackend;
+use infr_vulkan::{DELTANET_CHUNKED_SHARED_BYTES, DELTANET_SPLIT_SHARED_BYTES, VulkanBackend};
 
 fn profile<T>(be: &VulkanBackend, small: T, discrete: T) -> T {
     if be.capabilities().integrated {
@@ -25,11 +25,8 @@ fn supported(available: bool, variant: &str) -> bool {
     available
 }
 
-// Static arrays in deltanet_chunked.comp; runtime kd/vd do not shrink these.
-const DELTANET_CHUNKED_SHARED_BYTES: u32 = (2 * 32 * 128 + 32 * 32 + 32 * 32 + 5 * 32 + 256) * 4;
-// deltanet_prep.comp is the split peak: f32 kn/qn/red/nrm and f16 knf/qnf.
+// Static arrays in the DeltaNet shaders; runtime kd/vd do not shrink these.
 // deltanet_scan.comp uses (128*8 + 32*32 + 32*8 + 3*32) f32s; gates has no shared arrays.
-const DELTANET_SPLIT_SHARED_BYTES: u32 = (2 * 32 * 128 + 256 + 32) * 4 + 2 * 32 * 128 * 2;
 
 fn shared_capacity(available: u32, required: u32, variant: &str) -> bool {
     supported(

@@ -1459,9 +1459,31 @@ fn deltanet_strided_selects_the_strided_kernels() {
         assert_eq!(names(&g), want, "chunked route strided={strided}");
         assert_eq!(g.len(), 1);
     };
+    // `deltanet_prep` needs f16 cooperative matrices, which `deltanet_route` asks for, and its
+    // shared memory.
+    let has_split = be.caps().f16_coopmat()
+        && be.max_shared_memory_bytes() >= crate::DELTANET_SPLIT_SHARED_BYTES;
+    if !has_split {
+        eprintln!(
+            "skip: the chunked-split arm needs the f16 cooperative matrix tier and {} bytes of \
+             shared memory",
+            crate::DELTANET_SPLIT_SHARED_BYTES
+        );
+    }
+    let has_chunked = be.max_shared_memory_bytes() >= crate::DELTANET_CHUNKED_SHARED_BYTES;
+    if !has_chunked {
+        eprintln!(
+            "skip: the chunked arm needs {} bytes of shared memory",
+            crate::DELTANET_CHUNKED_SHARED_BYTES
+        );
+    }
     for strided in [false, true] {
         seq(strided);
-        split(strided);
-        chunked(strided);
+        if has_split {
+            split(strided);
+        }
+        if has_chunked {
+            chunked(strided);
+        }
     }
 }

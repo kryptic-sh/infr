@@ -3,6 +3,16 @@
 
 use super::*;
 
+/// The shared memory `deltanet_chunked.comp` declares: f32 `kn`/`qn` over its chunk of 32 rows
+/// of `DN_MAX_KD` key dims, two 32x32 solve tiles, five per-row scalars and `red`.
+pub const DELTANET_CHUNKED_SHARED_BYTES: u32 =
+    ((2 * 32 * DN_MAX_KD + 2 * 32 * 32 + 5 * 32 + 256) * 4) as u32;
+
+/// The shared memory `deltanet_prep.comp`, the chunked-split route's peak, declares: f32
+/// `kn`/`qn`/`red`/`nrm` and f16 `knf`/`qnf`, over a chunk of 32 rows of `DN_MAX_KD` key dims.
+pub const DELTANET_SPLIT_SHARED_BYTES: u32 =
+    ((2 * 32 * DN_MAX_KD + 256 + 32) * 4 + 2 * 32 * DN_MAX_KD * 2) as u32;
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
     /// Gated-DeltaNet recurrence, one token (qwen35 SSM). The persistent `state` buffer

@@ -1,6 +1,6 @@
 device = "Unknown GPU (Other, driver unreported)"
 match = "vendor=other arch=Other driver=unreported integrated=false device_id=0x0001 cu=0 subgroup=32-32 driver_version=0x0"
-hash = "17795adf"
+hash = "e0c70e5e"
 rows = []
 
 [params]
@@ -130,6 +130,7 @@ rows = []
 "attn_flash.fold_kv_per_split" = { value = "256", source = "default" }
 "attn_flash.warp" = { value = "true", source = "default" }
 "attn_flash.kv_bda" = { value = "false", source = "default" }
+"attn_flash.cm8" = { value = "false", source = "default" }
 "attn_flash.stage" = { value = "false", source = "default" }
 "attn_flash.dequant" = { value = "false", source = "default" }
 "attn_flash.fresh_acc" = { value = "false", source = "default" }

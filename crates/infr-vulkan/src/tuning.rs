@@ -917,6 +917,10 @@ pub(crate) struct Tuning {
     /// `attn_flash.kv_bda`: the coopmat flash prefill reads the KV cache by device address
     /// (`_bda` builds).
     pub flash_kv_bda: bool,
+    /// `attn_flash.cm8`: the prefill attention of head dims 128 and 256 runs on the 8x8x16 f16
+    /// cooperative matrices (`crate::kernels::attn_flash_cm8_spv`) where the device has that tile
+    /// and its layout was verified (`VulkanBackend::attn_cm8_ready`).
+    pub flash_cm8: bool,
     /// `attn_flash.stage`: the coopmat flash prefill stages the f16 KV through shared memory.
     pub flash_stage: bool,
     /// `attn_flash.dequant`: the coopmat flash prefill decodes a low-bit KV cache in-kernel.

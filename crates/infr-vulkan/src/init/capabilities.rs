@@ -253,7 +253,8 @@ pub(super) fn probe_support(
         matrix_units: f16_shape(false, false) == Some(infr_core::COOPMAT_TILE_16),
         dot_accelerated: device_probe.dot4x8_signed_accelerated,
     };
-    let (tuned, tuning_report, coopmat_f16) = resolve_tuning(&facts, cfg, f16_shape, pins_16)?;
+    let (tuned, tuning_report, coopmat_f16) =
+        resolve_tuning(&facts, cfg, f16_shape, pins_8, pins_16)?;
     let CoopmatSubTiers {
         has_coop_matrix,
         coopmat_f8,
@@ -457,22 +458,21 @@ type ResolvedTuning = (
     Option<(u32, u32, u32)>,
 );
 
-/// Resolve the tuning for `facts`, then the f16 tile under its `gemm.cm8`, noting where that asks
-/// for what the device cannot give.
+/// Resolve the tuning for `facts`, then the f16 tile under its `gemm.cm8` and `attn_flash.cm8`,
+/// noting where either asks for what the device cannot give.
 fn resolve_tuning(
     facts: &tuning::DeviceFacts,
     cfg: &Config,
     f16_shape: impl Fn(bool, bool) -> Option<(u32, u32, u32)>,
+    pins_8: bool,
     pins_16: bool,
 ) -> Result<ResolvedTuning> {
     let tuning::resolve::Resolved {
         tuning: mut tuned,
         report: mut tuning_report,
     } = tuning::resolve::resolve(facts, cfg).map_err(be)?;
-    // No parameter with builds that pin 8 yet.
-    let cm8_sg8 = false;
-    let coopmat_f16 = f16_shape(tuned.gemm_cm8, cm8_sg8);
-    // `gemm.cm8` is a tester's A/B switch, so say whether it engaged: on a 16x16x16 device,
+    let coopmat_f16 = f16_shape(tuned.gemm_cm8, tuned.flash_cm8);
+    // Each is a tester's A/B switch, so say whether it engaged: on a 16x16x16 device,
     // or one with no usable 8x8x16 f16 tile, it changes nothing and the kernel set is the
     // default one.
     match crate::caps::settle_cm8(&mut tuned.gemm_cm8, coopmat_f16, 16, pins_16) {
@@ -484,6 +484,17 @@ fn resolve_tuning(
         Err(why) => {
             tracing::warn!("[infr] gemm.cm8 has no effect: {why} — kernel set unchanged");
             tuning_report.note("gemm.cm8", why);
+        }
+    }
+    match crate::caps::settle_cm8(&mut tuned.flash_cm8, coopmat_f16, 8, pins_8) {
+        Ok(false) => {}
+        Ok(true) => tracing::info!(
+            "[infr] attn_flash.cm8: 8x8x16 f16 coopmat selected — attn_flash_cm8 takes the \
+             prefill attention of head dims 128 and 256 once its layout probe passes"
+        ),
+        Err(why) => {
+            tracing::warn!("[infr] attn_flash.cm8 has no effect: {why} — kernel set unchanged");
+            tuning_report.note("attn_flash.cm8", why);
         }
     }
     Ok((tuned, tuning_report, coopmat_f16))

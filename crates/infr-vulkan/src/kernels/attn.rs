@@ -128,6 +128,50 @@ pub fn attn_nc_fa_bidir_spv(hd: usize) -> Option<(&'static str, &'static [u32], 
     })
 }
 
+/// The 8x8x16 cooperative-matrix flash prefill (`attn_flash_cm8.comp`) for head dim `hd` with
+/// `gqa_heads` heads of one kv group a workgroup, as `(kernel_cache_name, spv, query rows a
+/// workgroup holds over all its heads)`; `None` for any head dim but 128 and 256, or a
+/// `gqa_heads` other than 1, 2 or 4.
+pub fn attn_flash_cm8_spv(
+    hd: usize,
+    gqa_heads: usize,
+) -> Option<(&'static str, &'static [u32], usize)> {
+    Some(match (hd, gqa_heads) {
+        (128, 1) => ("attn_flash_cm8_hd128", attn_flash_cm8_hd128_spv(), 64),
+        (128, 2) => ("attn_flash_cm8_hd128_g2", attn_flash_cm8_hd128_g2_spv(), 64),
+        (128, 4) => ("attn_flash_cm8_hd128_g4", attn_flash_cm8_hd128_g4_spv(), 64),
+        (256, 1) => ("attn_flash_cm8_hd256", attn_flash_cm8_hd256_spv(), 32),
+        (256, 2) => ("attn_flash_cm8_hd256_g2", attn_flash_cm8_hd256_g2_spv(), 32),
+        (256, 4) => ("attn_flash_cm8_hd256_g4", attn_flash_cm8_hd256_g4_spv(), 32),
+        _ => return None,
+    })
+}
+
+/// Shared memory, in bytes, of the `attn_flash_cm8` builds of head dim `hd`: the query tile (`Qs`),
+/// the f16 K/V block (`KVs`), the probabilities (`Ps`), the softmax partials (`redm`, `reds`) and
+/// the per-row state (`rowv`). `None` for a head dim [`attn_flash_cm8_spv`] has no build for, whose
+/// own test reads the sizes back out of the SPIR-V.
+pub const fn flash_cm8_shared_bytes(hd: usize) -> Option<u32> {
+    const UVEC4: usize = 4 * std::mem::size_of::<u32>(); // 8 f16 values
+    const F32: usize = std::mem::size_of::<f32>();
+    // Tile rows, keys a block, dims a staged chunk (the shader's `BM`, `BN` and `C`).
+    let (bm, bn, c) = match hd {
+        128 => (64, 32, 128),
+        256 => (32, 64, 64),
+        _ => return None,
+    };
+    // The shader derives its `PARTS` from the subgroups; its `parts_guard` holds the two equal.
+    let parts = bn / 8;
+    let tiles = (bm * hd / 8 + bn * c / 8 + bm * bn / 8) * UVEC4;
+    Some((tiles + (2 * bm * parts + bm) * F32) as u32)
+}
+
+/// Whether `attn_flash_cm8` has a build for head dim `hd` and a device with `max_shared` bytes of
+/// shared memory can run it. Where it cannot, `attn_nc_fa` takes the prefill.
+pub fn flash_cm8_admits(hd: usize, max_shared: u32) -> bool {
+    flash_cm8_shared_bytes(hd).is_some_and(|need| max_shared >= need)
+}
+
 /// Shared memory, in bytes, of the `attn_nc_fa` build with a `bm`-row tile and head-dim ceiling
 /// `hd_max`: the query tile (`Qs`: the whole tile where the shader defines `Q_ONCE`, else a chunk
 /// of it), the f16 K/V block (`KVs`), the score tile (`Ss`), the softmax partials (`redm`, `reds`)

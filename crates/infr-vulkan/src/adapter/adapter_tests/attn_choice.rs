@@ -1267,6 +1267,23 @@ fn flash_stage_modes_follow_tuning() {
     assert!(!flash_kv_bda(&on, FlashStage::Dequant(q4)));
 }
 
+/// `attn_flash_cm8` runs only at the head dims it is built for, and only where the device's shared
+/// memory holds the build: a byte less, or the 16 KiB Vulkan guarantees, leaves the prefill to
+/// `attn_nc_fa`.
+#[test]
+fn flash_cm8_needs_its_head_dim_and_its_shared_memory() {
+    for hd in [128, 256] {
+        let need = crate::kernels::flash_cm8_shared_bytes(hd).expect("a build");
+        assert!(crate::kernels::flash_cm8_admits(hd, need), "hd {hd}");
+        assert!(crate::kernels::flash_cm8_admits(hd, 64 * 1024), "hd {hd}");
+        assert!(!crate::kernels::flash_cm8_admits(hd, need - 1), "hd {hd}");
+        assert!(!crate::kernels::flash_cm8_admits(hd, 16 * 1024), "hd {hd}");
+    }
+    for hd in [64, 192, 512] {
+        assert!(!crate::kernels::flash_cm8_admits(hd, u32::MAX), "hd {hd}");
+    }
+}
+
 /// The adapter's shared-memory gate (`flash_shared_admits`) skips coopmat flash cleanly when
 /// even the smallest tile for the head dim does not fit: hd<=128 needs `BM=32`'s 31,104 B, while
 /// hd=256's `BM=16` accumulator-O build needs 9,408 B (inside every 32 KB device).

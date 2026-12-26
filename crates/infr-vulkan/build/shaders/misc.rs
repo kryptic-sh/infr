@@ -602,4 +602,7 @@ pub(super) const PROBES: &[Entry] = &[
     // readback picks the GEMM build, and the tier is REFUSED when it is a layout no build
     // reads (see caps/i8_layout.rs `check_i8_coopmat_layout`).
     ("coopmat_i8_layout", "coopmat_i8_layout", &[]),
+    // The same probe for the 8x8 f32 accumulator `attn_flash_cm8` reads element by element, which
+    // is refused where the layout is another (caps/f32_layout.rs `check_cm8_layout`).
+    ("coopmat_f32_layout_8x8", "coopmat_f32_layout_8x8", &[]),
 ];

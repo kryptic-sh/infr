@@ -1884,3 +1884,64 @@ fn coopmat_f4_selects_e2m1_operands_only() {
         None
     );
 }
+
+/// The 8x8 accumulator check takes the one layout `attn_flash_cm8.comp` reads, and names what is
+/// wrong with any other.
+#[test]
+fn the_cm8_layout_check_accepts_only_the_layout_the_kernel_reads() {
+    let good: Vec<i32> = [8, 8]
+        .into_iter()
+        .chain((0..8).flat_map(|lane| (0..8).map(move |e| 8 * e + lane + 1)))
+        .collect();
+    assert_eq!(good.len(), CM8_PROBE_WORDS);
+    assert_eq!(check_cm8_layout(&good), Ok(()));
+    let transposed: Vec<i32> = [8, 8].into_iter().chain(1..=64).collect();
+    let refused = |out: &[i32], says: &str| {
+        let why = check_cm8_layout(out).expect_err(says);
+        assert!(why.contains(says), "{why}");
+    };
+    refused(&transposed, "element 1 of lane 0");
+    refused(&good[..40], "40 words");
+    let mut wide = good.clone();
+    wide[1] = 16;
+    refused(&wide, "subgroup 16");
+    let mut unwritten = good;
+    unwritten[2 + 63] = 0;
+    refused(&unwritten, "element 7 of lane 7 read back as 0");
+    // The inputs give that product.
+    let (a, b) = cm8_probe_inputs();
+    let at = |m: &[u16], i: usize, k: usize| half::f16::from_bits(m[i * 16 + k]).to_f32();
+    for r in 0..8 {
+        for c in 0..8 {
+            let dot: f32 = (0..16).map(|k| at(&a, r, k) * at(&b, c, k)).sum();
+            assert_eq!(dot, (8 * r + c + 1) as f32);
+        }
+    }
+}
+
+/// `attn_flash.cm8` selects the 8x8x16 f16 tile on its own and does not turn `gemm.cm8` on.
+#[test]
+fn flash_cm8_selects_the_tile_and_nothing_else() {
+    let mut tuned = crate::tuning::Tuning {
+        flash_cm8: true,
+        ..Default::default()
+    };
+    let tile = |tuned: &crate::tuning::Tuning, pins_8| {
+        select_f16_coopmat_shape(
+            [COOPMAT_TILE_8],
+            tuned.gemm_cm8,
+            tuned.flash_cm8,
+            true,
+            pins_8,
+            true,
+        )
+    };
+    assert_eq!(tile(&tuned, true), Some(COOPMAT_TILE_8));
+    let picked = tile(&tuned, true);
+    assert_eq!(settle_cm8(&mut tuned.flash_cm8, picked, 8, true), Ok(true));
+    assert!(tuned.flash_cm8 && !tuned.gemm_cm8);
+    let none = tile(&tuned, false);
+    assert_eq!(none, None);
+    assert!(settle_cm8(&mut tuned.flash_cm8, none, 8, false).is_err());
+    assert!(!tuned.flash_cm8);
+}

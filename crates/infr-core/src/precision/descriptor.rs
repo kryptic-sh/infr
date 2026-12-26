@@ -154,6 +154,11 @@ pub enum Round {
     F16,
     /// Rounded to bfloat16.
     Bf16,
+    /// Scaled by 2^15, rounded to IEEE binary16 and scaled back: binary16's precision with its
+    /// range moved down, for a value of at most 1. Its smallest normal value is 2^-29, where
+    /// [`Self::F16`]'s is 2^-14; from about 2 on it holds only infinity (`attn_flash_cm8`'s
+    /// probabilities).
+    F16Exp15,
 }
 
 /// The elements one int8 activation scale covers.
@@ -362,6 +367,11 @@ pub enum Precision {
         /// probabilities (the flash kernels, `attn_flash_softmax.glsl`). `None` for a kernel
         /// whose softmax covers a row at once.
         kv_tile: Option<u32>,
+        /// Those blocks lie on multiples of `kv_tile` key positions, whatever the row's first
+        /// key, instead of starting at key 0 of a causal row. It is what lets a kernel declare
+        /// `kv_tile` on a sliding-window mask: without it the emulation refuses one, since it
+        /// would not know where the kernel's blocks begin. False without a `kv_tile`.
+        kv_tile_aligned: bool,
     },
 }
 

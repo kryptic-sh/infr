@@ -4,12 +4,12 @@
 use super::Backend;
 
 /// The 16x16x16 (M,N,K) cooperative-matrix tile: the shape the coopmat shaders are built for,
-/// except `native_gemm_warp`'s `_cm8` builds ([`COOPMAT_TILE_8`]) and `attn_flash_cm2`, which takes
-/// the flexible `VK_NV_cooperative_matrix2` shapes.
+/// except the `_cm8` builds ([`COOPMAT_TILE_8`]) and `attn_flash_cm2`, which takes the flexible
+/// `VK_NV_cooperative_matrix2` shapes.
 pub const COOPMAT_TILE_16: (u32, u32, u32) = (16, 16, 16);
 /// The 8x8x16 (M,N,K) tile Intel Arc (Mesa ANV, XMX) enumerates for f16, built for by
-/// `native_gemm_warp`'s `_cm8` variants only (opt-in via the Vulkan tuning parameter `gemm.cm8`;
-/// see the Vulkan backend's shape selection).
+/// `native_gemm_warp`'s `_cm8` variants and `attn_flash_cm8` only (opt-in via the Vulkan tuning
+/// parameters `gemm.cm8` and `attn_flash.cm8`; see the Vulkan backend's shape selection).
 pub const COOPMAT_TILE_8: (u32, u32, u32) = (8, 8, 16);
 
 /// How a backend takes an EXL3 weight: the dense weight the runner dequantizes it to at load, the
@@ -74,8 +74,8 @@ pub struct Capabilities {
     /// The (M,N,K) tile the cooperative-matrix unit accepts for f16 components (f16×f16→f16/f32),
     /// picked from the device's enumerated config list by preference order: [`COOPMAT_TILE_16`]
     /// first (the shape the coopmat shaders are built for), then [`COOPMAT_TILE_8`] (Intel Arc XMX
-    /// — only honored when the Vulkan tuning parameter `gemm.cm8` is on, since only the
-    /// `native_gemm_warp` `_cm8` builds exist at that shape). `None` = no usable f16 coopmat (route
+    /// — only honored when the Vulkan tuning parameter `gemm.cm8` or `attn_flash.cm8` is on, since
+    /// only their `_cm8` builds exist at that shape). `None` = no usable f16 coopmat (route
     /// to the non-coopmat tiers), and then every other `coopmat_*` tile is `None` too: the device
     /// feature is enabled only with a usable f16 tile. Call sites that need the 16x16x16 tile use
     /// the [`f16_coopmat`](Self::f16_coopmat) accessor.

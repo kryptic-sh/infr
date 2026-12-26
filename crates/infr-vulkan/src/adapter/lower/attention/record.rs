@@ -681,9 +681,10 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
         Ok(())
     }
 
-    /// The non-coopmat flash prefill.
+    /// The non-coopmat flash prefill, or its 8x8x16 cooperative-matrix twin where the device has
+    /// one ready and the head dim a build (`attn_flash.cm8`).
     fn nc_fa(&self, pool: &ScratchPool, keys: &PrepassKeys) -> Result<()> {
-        let Recording { rec, r, .. } = *self;
+        let Recording { be_, rec, r, .. } = *self;
         let AttnCall {
             q,
             k_cache,
@@ -748,6 +749,25 @@ impl<'a, R: Resolve<'a>> Recording<'a, '_, '_, R> {
             | AttnMask::BidirectionalAlibi { .. } => unreachable!("handled or refused above"),
         };
         let sk = self.a.sinks.map(r).transpose()?;
+        // `attn_flash_cm8` has no sink term: a layer with sinks keeps `attn_nc_fa`.
+        if sk.is_none() && be_.attn_cm8_takes(nh, nkv, hd) {
+            rec.attention_prefill_cm8(
+                r(*q)?,
+                kcb,
+                vcb,
+                r(*dst)?,
+                rows,
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                pos,
+                window,
+                *scale,
+                cap,
+            );
+            return Ok(());
+        }
         rec.attention_prefill_nc_fa_impl(
             r(*q)?,
             kcb,

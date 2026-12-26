@@ -886,6 +886,7 @@ pub const fn attn_f32(k: KvRead, v: KvRead) -> Precision {
         acc: Acc::F32,
         q_scaled: false,
         kv_tile: None,
+        kv_tile_aligned: false,
     }
 }
 
@@ -904,11 +905,45 @@ pub const fn attn_flash(k: KvRead, v: KvRead) -> Precision {
         acc: Acc::F32,
         q_scaled: false,
         kv_tile: Some(FLASH_KV_TILE as u32),
+        kv_tile_aligned: false,
     }
 }
 
 /// [`attn_flash`] over K and V as stored.
 pub const ATTN_FLASH: Precision = attn_flash(KvRead::Stored, KvRead::Stored);
+
+/// Keys per online-softmax block of `attn_flash_cm8` at head dims 128 and 256 (its `BN`).
+const FLASH_CM8_TILES: [u32; 2] = [32, 64];
+
+/// The flash prefill on 8x8x16 cooperative matrices: f32 scores, and probabilities scaled by 2^15
+/// around their f16 rounding, against the running max of blocks of `tile` keys that lie on
+/// multiples of `tile`, which is what lets it take sliding-window layers.
+const fn attn_flash_cm8_tile(tile: u32) -> Precision {
+    Precision::Attention {
+        q: Round::F16,
+        k: KvRead::Stored,
+        v: KvRead::Stored,
+        s: Round::None,
+        p: Round::F16Exp15,
+        acc: Acc::F32,
+        q_scaled: false,
+        kv_tile: Some(tile),
+        kv_tile_aligned: true,
+    }
+}
+
+/// [`attn_flash_cm8`]'s two declarations.
+pub const ATTN_FLASH_CM8_HD128: Precision = attn_flash_cm8_tile(FLASH_CM8_TILES[0]);
+pub const ATTN_FLASH_CM8_HD256: Precision = attn_flash_cm8_tile(FLASH_CM8_TILES[1]);
+
+/// What `attn_flash_cm8` computes in at head dim `hd`, 128 or 256.
+pub const fn attn_flash_cm8(hd: usize) -> Precision {
+    if hd == 128 {
+        ATTN_FLASH_CM8_HD128
+    } else {
+        ATTN_FLASH_CM8_HD256
+    }
+}
 
 /// The three-pass cooperative-matrix attention: Q scaled and rounded to f16 again by Q·Kᵀ, which
 /// stores f32 scores, and the softmax overwrites them with f16 probabilities. Every dispatch of
@@ -922,6 +957,7 @@ pub const ATTN_THREE_PASS: Precision = Precision::Attention {
     acc: Acc::F32,
     q_scaled: true,
     kv_tile: None,
+    kv_tile_aligned: false,
 };
 
 /// [`ATTN_THREE_PASS`] with the scores rounded to f16 as well: the `F16_SCORES` builds of the
@@ -935,6 +971,7 @@ pub const ATTN_THREE_PASS_S16: Precision = Precision::Attention {
     acc: Acc::F32,
     q_scaled: true,
     kv_tile: None,
+    kv_tile_aligned: false,
 };
 
 /// Attention over an f32 Q and exactly decoded K and V, all in f32: multi-head latent attention
@@ -948,6 +985,7 @@ pub const ATTN_F32_Q: Precision = Precision::Attention {
     acc: Acc::F32,
     q_scaled: false,
     kv_tile: None,
+    kv_tile_aligned: false,
 };
 
 /// How an attention kernel reads its K and V when `dt` names the quantized format it decodes

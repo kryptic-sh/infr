@@ -448,6 +448,8 @@ impl VulkanBackend {
                 i8cm_layout: OnceLock::new(),
                 coopvec_i8_i32: support.has_coopvec_i8_i32,
                 coopvec_f8_f32: support.has_coopvec_f8_f32,
+                cm8_layout_ok: OnceLock::new(),
+                cm8_refused: std::sync::Mutex::default(),
                 push_descriptor,
                 external_memory_fd,
                 has_dma_buf: has_ext_mem_dma_buf,

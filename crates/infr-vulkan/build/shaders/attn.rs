@@ -1033,6 +1033,30 @@ pub(super) const ATTN: &[Entry] = &[
     // Each subgroup owns 16 rows outright (attn_flash.sg_rows): bit-identical to the above.
     ("attn_flash_sg", "attn_flash_sg", &[]),
     ("attn_flash_sg", "attn_flash_sg_hd64", &["-DHD_TILE=64u"]),
+    // Prefill flash attention on 8x8x16 f16 cooperative matrices (Intel DG2 XMX,
+    // `attn_flash.cm8`), at exactly these head dims; `-DGQA_G` heads of one kv group a workgroup.
+    ("attn_flash_cm8", "attn_flash_cm8_hd128", &["-DHD_DIM=128"]),
+    (
+        "attn_flash_cm8",
+        "attn_flash_cm8_hd128_g2",
+        &["-DHD_DIM=128", "-DGQA_G=2u"],
+    ),
+    (
+        "attn_flash_cm8",
+        "attn_flash_cm8_hd128_g4",
+        &["-DHD_DIM=128", "-DGQA_G=4u"],
+    ),
+    ("attn_flash_cm8", "attn_flash_cm8_hd256", &["-DHD_DIM=256"]),
+    (
+        "attn_flash_cm8",
+        "attn_flash_cm8_hd256_g2",
+        &["-DHD_DIM=256", "-DGQA_G=2u"],
+    ),
+    (
+        "attn_flash_cm8",
+        "attn_flash_cm8_hd256_g4",
+        &["-DHD_DIM=256", "-DGQA_G=4u"],
+    ),
     // Fresh-accumulator twins (`-DFRESH_ACC`, `attn_flash.fresh_acc`) of the hd=128, hd=64, and
     // hd=256 builds the coopmat flash prefill takes over a bound or BDA f16 cache: each KV block's
     // P.V sums in a zeroed tile added into the running O in f32. The plain builds stay

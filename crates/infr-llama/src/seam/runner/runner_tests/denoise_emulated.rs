@@ -153,6 +153,7 @@ impl Recording {
                     acc: Acc::F32,
                     q_scaled: false,
                     kv_tile: None,
+                    kv_tile_aligned: false,
                 };
                 let parts: &[(Part, Option<Precision>)] = match (role, name) {
                     (_, "MoeFfn") => &[

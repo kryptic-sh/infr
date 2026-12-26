@@ -84,6 +84,11 @@ row_scale_f16
 cast_f32_to_f16
   1 call packHalf2x16
 
+coopmat_f32_layout_8x8
+  2 coopmat float
+  2 coopmat float16_t
+  2 type float16_t
+
 coopmat_i8_layout
   2 coopmat int
   2 coopmat int8_t

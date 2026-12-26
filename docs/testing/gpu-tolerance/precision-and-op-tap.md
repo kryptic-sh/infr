@@ -338,9 +338,11 @@ dequantize prepass would), whether it rounds its scores and probabilities to
 f16, whether it scales Q and rounds it to f16 again before the product
 (`q_scaled`: `attn_qk`, `attn_qk_warp`, whose stored score is then already
 scaled), and the keys per block of its online softmax (`kv_tile`:
-`FLASH_KV_TILE`, the width every flash kernel that includes
-`attn_flash_softmax.glsl` has, held by a shader scan; `None` for a softmax over
-a whole row). A dispatch that does no arithmetic but rounds what it writes
+`FLASH_KV_TILE`, the width every other flash kernel that includes
+`attn_flash_softmax.glsl` has, held by a shader scan; 32 or 64 in
+`attn_flash_cm8`, by head dim; `None` for a softmax over a whole row), and
+whether those blocks lie on a fixed grid of key positions (`kv_tile_aligned`,
+`attn_flash_cm8`). A dispatch that does no arithmetic but rounds what it writes
 declares that rounding instead (`Rounds`, through `Recorder::rounds` or
 `Recorder::rounds_tail`): an activation quantize with its quantizer, an FP8
 activation or weight repack, an f32 value stored as f16 (a cast, RoPE, an f16
@@ -1164,8 +1166,12 @@ bit. The other two shapes take rows of their own:
   of `kv_tile` keys from key 0 the running max, each probability rounded to f16
   against it into P·V, the row sum over the probabilities before they round, and
   the sum and the output rescaled by `exp(old max - new max)` when the max
-  moves; the output is divided by the sum at the end. Causal masks only: a block
-  width declared over a window or a bidirectional mask is refused.
+  moves; the output is divided by the sum at the end. `attn_flash_cm8` rounds
+  each probability scaled by 2^15 and scales it back (`Round::F16Exp15`), which
+  keeps f16's precision down to about 2^-29. A bidirectional mask is refused,
+  and so is a window, unless the blocks lie on a fixed grid of key positions
+  (`kv_tile_aligned`): then a windowed row's blocks follow from its first key,
+  and it is emulated.
 
 Sinks, a compressed segment and a key bias have no kernel that rounds scores or
 probabilities, so a table that does refuses them, and so it does K or V rounding

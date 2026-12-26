@@ -359,6 +359,7 @@ fn emulated_attention_on(
             acc: infr_core::precision::Acc::F32,
             q_scaled: false,
             kv_tile: None,
+            kv_tile_aligned: false,
         }
     });
     let without = emulated(model, &f32s, &g).unwrap_or_else(|e| panic!("{e:#}"));
@@ -584,6 +585,7 @@ fn hd256_flash_on_the_full_layers(model: &SeamModel, g: &ForcedLogits, report: &
                 acc: Acc::F32,
                 q_scaled: windowed,
                 kv_tile: (!windowed).then_some(64),
+                kv_tile_aligned: false,
             };
             for op in entries {
                 assert!(!op.math.is_empty(), "layer {layer} declared nothing");

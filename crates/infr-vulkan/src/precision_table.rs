@@ -23,9 +23,9 @@
 //! here catches a wrong unit on such a kernel; `every_rows_compute_unit_is_the_scans` does.
 
 use crate::precision::{
-    ATTN_F32, ATTN_F32_Q, ATTN_FLASH, ATTN_THREE_PASS, ATTN_THREE_PASS_S16, F32_LINEAR,
-    F32_WEIGHT_LINEAR, FP8, INT8_FUSED, Q8_OUTLIER, Q8_PLAIN, Q8_ROW, Q8_TWO_CODE, attn_f32,
-    attn_flash, int8,
+    ATTN_F32, ATTN_F32_Q, ATTN_FLASH, ATTN_FLASH_CM8_HD128, ATTN_FLASH_CM8_HD256, ATTN_THREE_PASS,
+    ATTN_THREE_PASS_S16, F32_LINEAR, F32_WEIGHT_LINEAR, FP8, INT8_FUSED, Q8_OUTLIER, Q8_PLAIN,
+    Q8_ROW, Q8_TWO_CODE, attn_f32, attn_flash, int8,
 };
 #[cfg(test)]
 use infr_core::emulate::order::ReduceOrder;

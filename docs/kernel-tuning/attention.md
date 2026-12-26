@@ -108,6 +108,27 @@ against warp builds within CPU bounds. Unvalidated on hardware (compile-checked
 and `spirv-val`-validated; `attention_prefill_flash_coopmat2_matches_cpu` is the
 parity test).
 
+### `attn_flash.cm8`
+
+- **Type / default:** `bool`, default `false` on every device.
+
+Runs the prefill attention of head dims 128 and 256 on 8x8x16 f16 cooperative
+matrices (`attn_flash_cm8`), written for the XMX of Intel's DG2 cards, which has
+that tile and no 16x16x16 one. It takes what `attn_nc_fa` would take, sliding
+windows and wrapped ring caches included, and shares its `attn_nc_fa.gqa_heads`,
+which changes no value. It needs a pinnable subgroup of 8, and a probe at
+startup checks how the driver lays an 8x8 accumulator out; where either is
+missing, where the shared memory is too small or the driver refuses the kernel's
+pipeline, at any other head dim, under a bidirectional mask, on a layer with
+attention sinks, and with `INFR_COOPMAT=0`, `attn_nc_fa` runs. With
+`attn_nc_fa.enabled=false` the parameter is accepted and never reached. Unlike
+`attn_nc_fa` it rounds probabilities to f16, scaled by 2^15 first so that a long
+tail of small ones is kept, which moves an output by at most about 5e-4 of the
+largest value; and a non-finite V masked for only part of a tile makes those
+rows NaN, as in the other coopmat flash kernels. Its loops fold on multiples of
+32 keys (64 at head dim 256). On an Arc A750 (Mesa 26.3.3, `INTEL_DEBUG=cs`,
+2026-12-25) all six builds compile without register spills.
+
 ### `attn_flash.gqa_fold`, `fold_max_splits`, `fold_kv_per_split`
 
 - **`attn_flash.gqa_fold`:** `bool`, default `false`; on for discrete AMD RDNA3

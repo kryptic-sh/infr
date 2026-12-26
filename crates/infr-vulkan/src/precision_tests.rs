@@ -1943,6 +1943,25 @@ fn every_flash_kernel_blocks_keys_by_the_declared_tile() {
         if name == "attn_flash_combine" {
             continue;
         }
+        // One build per head dim, each with a block of its own, which its declaration names.
+        if name == "attn_flash_cm8" {
+            let widths: Vec<usize> = src
+                .lines()
+                .filter_map(|l| declared_width(l, &["BN"]))
+                .map(|(_, width)| width)
+                .collect();
+            let declared = [128, 256].map(|hd| match attn_flash_cm8(hd) {
+                Precision::Attention {
+                    kv_tile: Some(tile),
+                    kv_tile_aligned: true,
+                    ..
+                } => tile as usize,
+                other => panic!("{other:?} declares no grid of keys"),
+            });
+            assert_eq!(widths, declared, "{name}'s BN at head dims 128 and 256");
+            flash.push(name);
+            continue;
+        }
         let (var, width) = declared_width(&src, &["BN", "BC"])
             .unwrap_or_else(|| panic!("{name} declares no block of keys"));
         assert_eq!(width, FLASH_KV_TILE, "{name}'s {var}");
@@ -1954,6 +1973,7 @@ fn every_flash_kernel_blocks_keys_by_the_declared_tile() {
         [
             "attn_flash",
             "attn_flash_cm2",
+            "attn_flash_cm8",
             "attn_flash_own",
             "attn_flash_partial",
             "attn_flash_reg",

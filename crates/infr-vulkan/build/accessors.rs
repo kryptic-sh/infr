@@ -348,6 +348,15 @@ const ACCESSORS: &[Accessor] = &[
     // dispatched once at init when an int8 coopmat tier could run, to find which layout this driver
     // gives a 16x16 SINT32 accumulator fragment, and so which int8 coopmat GEMM build it gets.
     profiled("coopmat_i8_layout"),
+    // The 8x8 f32 accumulator-layout probe, dispatched once at init where `attn_flash.cm8` engaged.
+    profiled("coopmat_f32_layout_8x8"),
+    // The 8x8x16 coopmat flash prefill, one build per head dim and heads a workgroup.
+    profiled("attn_flash_cm8_hd128"),
+    profiled("attn_flash_cm8_hd128_g2"),
+    profiled("attn_flash_cm8_hd128_g4"),
+    profiled("attn_flash_cm8_hd256"),
+    profiled("attn_flash_cm8_hd256_g2"),
+    profiled("attn_flash_cm8_hd256_g4"),
     // SPIR-V for per-token 8-bit absmax activation rounding (`act_quant.comp`, `Op::ActQuant`)
     // and its 1024-thread vec4 decode twin (`-DWIDE`).
     profiled("act_quant"),

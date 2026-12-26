@@ -266,6 +266,23 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "attn_flash",
+        name: "cm8",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the flash prefill of head dims 128 and 256 runs on 8x8x16 f16 cooperative matrices \
+              (attn_flash_cm8, Intel DG2's XMX at a pinned subgroup of 8) where attn_nc_fa would \
+              take it, windowed and ring layers included. Needs that tile, a pinnable subgroup of \
+              8, a verified accumulator layout and the attn_nc_fa tier (attn_nc_fa.enabled=false \
+              leaves it unreached); off or refused, attn_nc_fa runs. attn_nc_fa.gqa_heads sets its \
+              heads a workgroup",
+        rule: "false on every device (rows can turn it on where it is measured faster)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.flash_cm8),
+        set: |t, _, v| t.flash_cm8 = v.flag(),
+    },
+    Param {
+        family: "attn_flash",
         name: "stage",
         kind: Kind::Variant,
         ty: Ty::Bool,

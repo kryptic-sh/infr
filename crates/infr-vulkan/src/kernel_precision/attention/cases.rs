@@ -195,6 +195,13 @@ pub(super) const NC_FA_TUNE: &[(&str, &str)] = &[
     ("attn_nc_fa.pv_unroll8", "true"),
 ];
 
+/// The 8x8x16 cooperative-matrix flash tile with `$heads` query heads a workgroup.
+macro_rules! cm8_tune {
+    ($heads:literal) => {
+        &[("attn_flash.cm8", "true"), ("attn_nc_fa.gqa_heads", $heads)]
+    };
+}
+
 pub(super) const MLA_SG_TUNE: &[(&str, &str)] = &[("mla.sg_enabled", "true")];
 pub(super) const MLA_SCALAR_TUNE: &[(&str, &str)] = &[("mla.sg_enabled", "false")];
 
@@ -415,6 +422,57 @@ pub(super) fn cases() -> Vec<AttnCase> {
         AttnCase::mla_flash(16, DEEP, 20, flash_tune!("true", "4")),
         AttnCase::mla_flash(16, 512, 20, flash_tune!("true", "1")).on_ramp(),
         AttnCase::mla_flash(16, DEEP, 20, flash_tune!("true", "4")).on_ramp(),
+        // The flash tile on 8x8x16 cooperative matrices, where a device has them: both head dims,
+        // each with one, two and four query heads a workgroup, and each build on two KV heads, so
+        // that one which reads head 0 for every head shows.
+        a(
+            "attn_flash_cm8",
+            (64, SHALLOW, 8, 2, 128),
+            "attn_flash_cm8_hd128_g2",
+            cm8_tune!("2"),
+        ),
+        a(
+            "attn_flash_cm8",
+            (64, DEEP, 8, 2, 128),
+            "attn_flash_cm8_hd128_g2",
+            cm8_tune!("2"),
+        ),
+        a(
+            "attn_flash_cm8",
+            (64, 512, 8, 2, 128),
+            "attn_flash_cm8_hd128",
+            cm8_tune!("1"),
+        ),
+        a(
+            "attn_flash_cm8",
+            (64, 512, 8, 2, 128),
+            "attn_flash_cm8_hd128_g4",
+            cm8_tune!("4"),
+        ),
+        a(
+            "attn_flash_cm8",
+            (64, 512, 8, 2, 256),
+            "attn_flash_cm8_hd256_g2",
+            cm8_tune!("2"),
+        ),
+        a(
+            "attn_flash_cm8",
+            (64, DEEP, 8, 1, 256),
+            "attn_flash_cm8_hd256_g2",
+            cm8_tune!("2"),
+        ),
+        a(
+            "attn_flash_cm8",
+            (64, 512, 8, 2, 256),
+            "attn_flash_cm8_hd256",
+            cm8_tune!("1"),
+        ),
+        a(
+            "attn_flash_cm8",
+            (64, 512, 8, 2, 256),
+            "attn_flash_cm8_hd256_g4",
+            cm8_tune!("4"),
+        ),
         // The fma flash tile, cooperative matrices masked so every device takes it.
         a(
             "attn_nc_fa",

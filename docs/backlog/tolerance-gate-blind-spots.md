@@ -150,11 +150,10 @@ Other:
   the 240 MB ERNIE-4.5-0.3B and the synthetic MoE cases with the real MoE
   models. `test(moe)` alone would keep the real ones out and let the small ERNIE
   cases back in. Not changed: the filter is the record of what was run.
-- **Tests still to convert** (plan 23 S9's registry takes the rest):
-  `gpu_seam_matches_cpu_gemma3` goes once `gpu_seam_tolerance_gemma3` has passed
-  on the Windows box against the rows re-set under RADV; the models not cached
-  on the Linux machine. The doc's retired-tests tables ("The exact and cosine
-  GPU tests: what G4 did with each") list the rest.
+- **Tests still to convert** are in [plan 60](../plan/60-retire-exact-tests.md);
+  `gpu_seam_matches_cpu_gemma3` waits for the emulated gate, not for a Windows
+  run against the rows. The doc's retired-tests tables ("The exact and cosine
+  GPU tests: what G4 did with each") list what is gone and what is kept.
 - **Owed on the Windows box:** the `gpu_seam_tolerance_*` tests on both GPUs
   with the greedy check in them (RADV only so far), and the MoE gate: its row,
   the gate test, the own-routing check and the planted bugs are RADV only.

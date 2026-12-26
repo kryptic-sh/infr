@@ -124,7 +124,7 @@ fn a_call_is_not_held_without_bound() {
     // Whitespace is no name, before one or after it. What is held bounds what the next piece can
     // cost.
     for lead in ["", "f"] {
-        let mut stream = MarkedStream::new(Some(crate::ToolSchemas::default()));
+        let mut stream = MarkedStream::new(Some(crate::ToolSchemas::default()), 0);
         let mut shown = 0;
         let mut on_delta = |d| {
             if let Delta::Content(t) = d {

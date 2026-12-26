@@ -5,6 +5,7 @@
 //! here once and everywhere at once.
 
 mod mistral;
+mod reasoning_tokens;
 pub mod think_gate;
 
 use mistral::MarkedStream;
@@ -72,12 +73,17 @@ pub struct ChatStream {
     bare: BareJson,
     /// Token log probabilities waiting for the content delta that carries their text.
     logprobs: Vec<TokenSpan>,
+    /// The bytes of [`ChatStream::raw`] that went out as reasoning, for
+    /// [`ChatStream::reasoning_tokens`].
+    reasoned: Ranges,
     /// How the model writes its calls ([`ChatStream::new`]).
     format: crate::OutputFormat,
     /// Set from a Mistral-format reply's first control-token marker on ([`crate::markers`]): it
     /// reads the rest of the reply.
     marked: Option<MarkedStream>,
 }
+
+use reasoning_tokens::Ranges;
 
 /// The bytes of [`ChatStream::raw`] one group of sampled tokens produced, with their log
 /// probabilities.
@@ -92,6 +98,7 @@ struct TokenSpan {
 struct Sink<'a> {
     on_delta: &'a mut dyn FnMut(Delta),
     logprobs: &'a mut Vec<TokenSpan>,
+    reasoned: &'a mut Ranges,
 }
 
 /// Incremental scan for a bare-JSON tool call at the head of a content region: skips leading
@@ -282,6 +289,7 @@ impl ChatStream {
             cur_final: Cursor::default(),
             bare: BareJson::default(),
             logprobs: Vec::new(),
+            reasoned: Ranges::default(),
             format,
             marked: None,
         }
@@ -333,7 +341,7 @@ impl ChatStream {
             }
             self.emit(true, on_delta);
             self.logprobs.clear();
-            self.marked = Some(MarkedStream::new(self.tools.clone()));
+            self.marked = Some(MarkedStream::new(self.tools.clone(), self.raw.len()));
         }
         if let Some(marked) = &mut self.marked {
             marked.push(piece, logprobs, on_delta);
@@ -414,14 +422,17 @@ impl ChatStream {
 
     fn emit(&mut self, final_flush: bool, on_delta: &mut dyn FnMut(Delta)) {
         let mut logprobs = std::mem::take(&mut self.logprobs);
+        let mut reasoned = std::mem::take(&mut self.reasoned);
         self.emit_with(
             final_flush,
             &mut Sink {
                 on_delta,
                 logprobs: &mut logprobs,
+                reasoned: &mut reasoned,
             },
         );
         self.logprobs = logprobs;
+        self.reasoned = reasoned;
     }
 
     fn emit_with(&mut self, final_flush: bool, out: &mut Sink<'_>) {
@@ -583,8 +594,9 @@ fn settle_held(
     let last_text = spans.iter().rposition(|s| matches!(s, Span::Text(..)));
     for (i, span) in spans.into_iter().enumerate() {
         let (at, text) = match span {
-            Span::Reasoning(r) => {
+            Span::Reasoning(off, r) => {
                 if !r.is_empty() {
+                    out.reasoned.push(base + off, base + off + r.len());
                     (out.on_delta)(Delta::Reasoning(r.to_owned()));
                 }
                 continue;
@@ -712,7 +724,7 @@ fn note_shown(gap: &mut Option<String>, text: &str) {
 /// `<think>…</think>`.
 enum Span<'a> {
     Text(usize, &'a str),
-    Reasoning(&'a str),
+    Reasoning(usize, &'a str),
 }
 
 /// `text` split at its `<think>…</think>` spans (an unclosed one runs to the end), in order. A
@@ -748,10 +760,10 @@ fn reasoning_spans(text: &str, thinking: bool) -> Vec<Span<'_>> {
         out.push(Span::Text(at, &text[at..o]));
         let inner = o + TO.len();
         let Some(c) = text[inner..].find(TC) else {
-            out.push(Span::Reasoning(&text[inner..]));
+            out.push(Span::Reasoning(inner, &text[inner..]));
             return out;
         };
-        out.push(Span::Reasoning(&text[inner..inner + c]));
+        out.push(Span::Reasoning(inner, &text[inner..inner + c]));
         at = inner + c + TC.len();
     }
     out.push(Span::Text(at, &text[at..]));
@@ -827,7 +839,9 @@ fn channel_thought_head(raw: &str) -> Option<usize> {
 /// Emit, in order, the entries of every token group `in_content` picks — those whose text the
 /// content delta about to go out carries — and forget them. Called just before that delta.
 fn emit_logprobs(out: &mut Sink<'_>, in_content: impl Fn(&TokenSpan) -> bool) {
-    let Sink { on_delta, logprobs } = out;
+    let Sink {
+        on_delta, logprobs, ..
+    } = out;
     logprobs.retain_mut(|s| {
         if in_content(s) {
             for lp in s.lps.drain(..) {
@@ -882,6 +896,7 @@ fn emit_region(
         return;
     }
     if reasoning {
+        out.reasoned.push(abs, end);
         // A group wholly inside reasoning that has gone out can never be content: forget it now,
         // so a long reasoning span does not leave every content delta scanning its tokens.
         out.logprobs

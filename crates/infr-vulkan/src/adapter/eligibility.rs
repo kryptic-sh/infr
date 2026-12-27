@@ -10,12 +10,24 @@ use super::*;
 /// Rope) falls back to the static per-execute path.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn decode_eligible(be_: &VulkanBackend, graph: &Graph) -> bool {
-    decode_refusal(be_, graph).is_none()
+    be_.cfg().kernels.vulkan.replay && graph_decode_eligible(graph)
 }
 
-/// Why [`decode_eligible`] refuses a graph. Built on every ineligible compile (each prefill chunk,
-/// each per-token compile of a model that cannot replay), so it holds only `Copy` data; the text is
-/// formatted only for the error a replay-only graph gets (`Graph::replay_only`).
+/// Whether [`graph_decode_refusal`] is `None`. An attention of other than one row refuses the
+/// graph whatever else it holds, so it is looked for first: a prefill graph is compiled once per
+/// chunk, and the refusal plans the KV fusions before it reaches that attention.
+pub(super) fn graph_decode_eligible(graph: &Graph) -> bool {
+    let batched = graph
+        .ops
+        .iter()
+        .any(|op| matches!(op, Op::Attention { rows, .. } if *rows != 1));
+    !batched && graph_decode_refusal(graph).is_none()
+}
+
+/// Why [`decode_eligible`] refuses a graph. A compile builds one for each ineligible graph with no
+/// batched attention (each per-token compile of a model that cannot replay), so it holds only
+/// `Copy` data; the text is formatted only for the error a replay-only graph gets
+/// (`Graph::replay_only`).
 #[derive(Clone, Copy, Debug)]
 pub(super) enum DecodeRefusal {
     NoReplayKnob,

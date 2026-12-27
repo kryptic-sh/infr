@@ -683,3 +683,123 @@ fn a_windowed_replay_from_a_negative_position_is_refused() {
         },
     );
 }
+
+/// Compile asks [`graph_decode_eligible`], which refuses a batched attention before planning. It
+/// must answer as the full [`graph_decode_refusal`] does, for a replayable graph and for each
+/// reason to refuse one.
+#[test]
+fn the_early_refusal_answers_as_the_full_one() {
+    type Change = fn(&mut RopeAttention);
+    type Expected = fn(&Option<DecodeRefusal>) -> bool;
+
+    fn attention(r: &mut RopeAttention, change: impl FnOnce(&mut Op)) {
+        let op =
+            r.g.ops
+                .iter_mut()
+                .find(|op| matches!(op, Op::Attention { .. }));
+        change(op.expect("the fixture has an attention"));
+    }
+    fn batched(r: &mut RopeAttention) {
+        attention(r, |op| {
+            if let Op::Attention { rows, .. } = op {
+                *rows = 2;
+            }
+        });
+    }
+    fn lone_f16_kv_write(r: &mut RopeAttention) {
+        let src = r.g.internal(TensorDesc::new(vec![8], DType::F16));
+        r.g.ops.insert(
+            0,
+            Op::WriteKv {
+                src,
+                cache: r.kc,
+                rows: 1,
+                row_stride: 8,
+                src_off: 0,
+                src_stride: 8,
+                bias: None,
+                pos: 0,
+            },
+        );
+    }
+
+    let cases: [(&str, Change, Expected); 10] = [
+        ("replayable", |_| {}, |why| why.is_none()),
+        (
+            "opted out",
+            |r| r.g.no_decode_replay = true,
+            |why| matches!(why, Some(DecodeRefusal::GraphOptOut)),
+        ),
+        ("several rows", batched, |why| {
+            matches!(why, Some(DecodeRefusal::AttentionShape { rows: 2, .. }))
+        }),
+        (
+            "an odd head",
+            |r| {
+                attention(r, |op| {
+                    if let Op::Attention { head_dim, .. } = op {
+                        *head_dim = 6;
+                    }
+                });
+            },
+            |why| matches!(why, Some(DecodeRefusal::AttentionShape { head_dim: 6, .. })),
+        ),
+        ("a lone f16 KV write", lone_f16_kv_write, |why| {
+            matches!(why, Some(DecodeRefusal::StandaloneF16WriteKv { .. }))
+        }),
+        (
+            "a lone f16 KV write before several rows",
+            |r| {
+                lone_f16_kv_write(r);
+                batched(r);
+            },
+            |why| matches!(why, Some(DecodeRefusal::StandaloneF16WriteKv { .. })),
+        ),
+        (
+            "a temperature",
+            |r| {
+                r.g.push(Op::AttnTemp {
+                    x: r.dst,
+                    dst: r.dst,
+                    rows: 1,
+                    n: 4,
+                    pos: 0,
+                    floor_scale: 8,
+                    scale: 0.1,
+                    offset: 0,
+                });
+            },
+            |why| matches!(why, Some(DecodeRefusal::NoDynKernel { .. })),
+        ),
+        (
+            "two KV lengths",
+            |r| {
+                let mut second = r.g.ops.last().expect("the attention").clone();
+                if let Op::Attention { kv_len, .. } = &mut second {
+                    *kv_len += 1;
+                }
+                r.g.ops.push(second);
+            },
+            |why| matches!(why, Some(DecodeRefusal::MixedKvLen { .. })),
+        ),
+        (
+            "a mixed KV cache",
+            |r| r.g.tensors[r.kc.0 as usize].desc.dtype = DType::Q8_0,
+            |why| matches!(why, Some(DecodeRefusal::KvDtype { .. })),
+        ),
+        (
+            "no rope",
+            |r| {
+                r.g.ops.remove(0);
+            },
+            |why| matches!(why, Some(DecodeRefusal::NotADecode)),
+        ),
+    ];
+    for (name, change, expected) in cases {
+        let mut r = rope_attention(2, 1, 8, 4);
+        change(&mut r);
+        let why = graph_decode_refusal(&r.g);
+        assert!(expected(&why), "{name}: {why:?}");
+        assert_eq!(graph_decode_eligible(&r.g), why.is_none(), "{name}");
+    }
+}

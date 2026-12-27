@@ -6969,6 +6969,54 @@ decode and the greedy check do not run at depth.
 past its end beyond 16k keys: silent wrong output on RADV, a lost device on
 NVIDIA. afafc120 caps the decode chunk at `SC_MAX`.
 
+### Qwen3-0.6B at 32k on RDNA3 against the 16k rows (2026-12-27)
+
+RX 7900 XTX (`Vulkan0`), RADV Mesa 26.3.3, release build of `e1a9bd342`,
+`qwen3-0.6b` Q4_K_M, `measure_gpu_tolerance` at `INFR_TOL_DEPTH` 16384 and 32768
+with `INFR_TOL_REFCACHE=on`, one run per cell. The bounds are the 16k
+`DEEP_TABLE` rows. No emulated score.
+
+**Int8 (`gpu`), d32768.** Prefill KL max and mean (bounds 4.0e-2, 2.4e-3):
+
+| Chunk height and setting            | KL max  | mean KL | Ranked above (bound 1) | Attention kernel           |
+| ----------------------------------- | ------- | ------- | ---------------------- | -------------------------- |
+| ub 4                                | 2.71e-2 | 2.82e-3 | 2                      | `attn_flash_own_fold_bm16` |
+| ub 5                                | 2.20e-2 | 2.67e-3 | 2                      | `attn_flash_own_fold_bm16` |
+| ub 6                                | 1.70e-2 | 2.47e-3 | 2                      | `attn_flash_own_fold_bm16` |
+| ub 7                                | 2.28e-2 | 2.86e-3 | 1                      | `attn_flash_own_fold_bm16` |
+| default                             | 6.76e-5 | 1.15e-5 | 0                      | `attn_flash_sg`            |
+| ub 5, `mmv_mrow.prefill_int8=false` | 9.04e-5 | 9.30e-6 | 0                      | `attn_flash_own_fold_bm16` |
+
+- Besides these, decode at ub 5 ranks 3 above, and at ub 6 its logit deviation
+  is 2.907e-2 (2.9e-2). Every other check at these heights is inside.
+- Float activations in the multi-row Linears (`mmv_mrow.prefill_int8=false`) put
+  ub 5 inside every bound, so the excess comes through the int8 multi-row GEMV.
+- At ub 5, other attention routes (the few-rows row off, the fold off, forced
+  `attn_partial_mrows`) read a prefill mean KL of 2.27e-3 to 2.60e-3: none
+  removes the excess, and the few-rows row (2.67e-3) is no longer better than
+  the route without it (2.60e-3).
+- Guesses, not checked: this is the cost of int8 activations and not a broken
+  kernel, and the default chunk height is inside because its large chunks take
+  the float warp GEMMs.
+
+**Float (`gpu-float`), the flash fold with and without `attn_flash.fresh_acc`.**
+D is the shipped default. A is `fresh_acc` with `radv-rdna3-flash-gqa-fold` and
+`radv-rdna3-flash-few-rows` disabled, B is `fresh_acc` with both on. Worst KL
+max / mean KL over ub 2 to 8, 16 and the default (bounds 2.0e-4, 1.4e-5):
+
+| Arm | 32k prefill       | 32k decode        | 16k prefill       | 16k decode        |
+| --- | ----------------- | ----------------- | ----------------- | ----------------- |
+| D   | 4.83e-4 / 1.61e-5 | 1.54e-4 / 2.24e-5 | 1.18e-4 / 5.64e-6 | 1.29e-4 / 6.97e-6 |
+| A   | 4.83e-4 / 1.61e-5 | 1.13e-4 / 1.84e-5 | 1.33e-4 / 5.21e-6 | 5.94e-5 / 5.10e-6 |
+| B   | 4.83e-4 / 1.68e-5 | 1.53e-4 / 1.74e-5 | 9.95e-5 / 4.90e-6 | 5.78e-5 / 4.64e-6 |
+
+- At 16k every cell of every arm is inside every bound.
+- At 32k all three arms are over, with or without the fold or `fresh_acc`. B is
+  worse than A only in prefill mean KL.
+- The 32k prefill KL max comes from ub 2, where the three arms all run
+  `attn_partial_bda` (also cosine 0.999604, logit deviation 4.54e-3).
+- The shipped default at ub 8 reads 2.10e-4 KL max.
+
 ## The command: `infr tune check`
 
 `infr tune check <model>` runs the gate on one model from the shipped binary,

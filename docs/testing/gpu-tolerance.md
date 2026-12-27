@@ -8583,6 +8583,37 @@ any bound of the Int8 row, cosine and logit deviation included. Configuration
   bisect.
 - **What this does not show:** a small worsening, which 17 pairs would miss.
 
+#### The same scatter on the RX 7900 XTX
+
+Measured 2026-12-27 on the RX 7900 XTX (`Vulkan0`, RADV, Mesa 26.3.3), because
+the release gate at `dbc3dd9a1` left the Int8 row there on prompt 1's decode
+(`gpu` and `gpu-ub32`, mean KL 2.8604e-2 over 2.7e-2). The method and the 24
+files of "How far one ulp moves the 33-token prompt" (seeds 2 to 25),
+configuration `gpu`, prompt 1, on an older build (`609079840`) and a newer one
+(`dbc3dd9a1`):
+
+| Run                     | Phase   | Mean KL: min, median, max | Over 2.7e-2 | Worst KL: min, median, max | Over 0.52 | Outside  |
+| ----------------------- | ------- | ------------------------- | ----------- | -------------------------- | --------- | -------- |
+| `609079840`             | prefill | 1.82e-4, 2.85e-4, 4.36e-4 | 0           | 3.50e-3, 5.69e-3, 9.33e-3  | 0         | 0 of 24  |
+| `dbc3dd9a1`             | prefill | 1.71e-5, 2.08e-4, 3.63e-4 | 0           | 1.80e-4, 4.18e-3, 7.54e-3  | 0         | 0 of 24  |
+| `609079840`             | decode  | 1.49e-3, 5.95e-3, 6.00e-2 | 2           | 9.03e-3, 4.97e-2, 4.27e-1  | 0         | 2 of 24  |
+| `dbc3dd9a1`             | decode  | 2.14e-3, 4.69e-3, 2.83e-2 | 1           | 8.59e-3, 3.34e-2, 2.31e-1  | 0         | 1 of 24  |
+| the CPU's own int8 path | prefill | 1.18e-2, 1.25e-1, 1.43e-1 | 23          | 4.45e-2, 1.27, 1.55        | 23        | 23 of 24 |
+| the CPU's own int8 path | decode  | 6.38e-3, 5.63e-2, 7.49e-2 | 23          | 4.45e-2, 3.30e-1, 5.14e-1  | 0         | 23 of 24 |
+
+- **No worsening shows in the decode.** Paired by file, p = 0.86 (Wilcoxon
+  signed rank on the log of the mean KL, two-sided), and it is the higher one on
+  10 of 24 files. The unchanged file, not counted in the table, goes from 2.7e-3
+  to 2.86e-2; both builds leave the row on other files.
+- **The prefill moved, towards the reference:** the newer build is lower on 17
+  of 24 files (p = 0.004), and both are far inside the row.
+- **By the rule fixed before the runs this is "undecided", not "sensitivity"**,
+  which asked for p of 0.05 or more and files on both sides of the row in both
+  phases. The prefill meets neither. The decode, the phase that failed the gate,
+  meets both.
+- **What this does not show:** a small worsening, which 24 pairs would miss, and
+  anything about prompt 2.
+
 ### f16 subnormal activation scales
 
 `quant_q8` stores each block's scale `amax / 127` as f16, so a block whose

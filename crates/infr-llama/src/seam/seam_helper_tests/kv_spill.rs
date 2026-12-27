@@ -1266,6 +1266,18 @@ impl tracing::Subscriber for WarnCapture {
 }
 
 fn capture_warns<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
+    // Keep a second live `Dispatch` registered so `tracing-core`'s callsite registry never falls
+    // back to `Rebuilder::JustOne`: when at most one dispatcher is live, another `cargo test`
+    // thread that first reaches a `tracing::warn!` callsite without a subscriber queries only its
+    // own no-op default and caches `Interest::never()`, causing `with_default` on this thread to
+    // miss the event.
+    static KEEP: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
+        tracing::Dispatch::new(WarnCapture {
+            warns: std::sync::Arc::default(),
+        })
+    });
+    std::sync::LazyLock::force(&KEEP);
+
     let warns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let sub = WarnCapture {
         warns: std::sync::Arc::clone(&warns),

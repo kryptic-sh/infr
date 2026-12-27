@@ -10,12 +10,13 @@ ANV, while the evidence and the `docs/perf/devices/arc-a750-anv.md` table are
 from one card only, the Arc A750 (`0x56a1`). Another discrete Xe1 card, such as
 an A770, A580 or A380, has not run the accuracy gates or the timing cells.
 
-On the A750 itself, only `Q4_K_M` files were timed: prefill for Qwen3-0.6B,
-Qwen3-1.7B and gemma-3-1b-it, and `tg64` for those plus Qwen3-8B. The 18 formats
-not exercised (`Q2_K`, `Q3_K`, `Q5_K`, `Q4_0`, `Q4_1`, `Q5_1`, `IQ4_NL`,
-`IQ4_XS`, `IQ2_S`, `IQ3_S`, `MXFP4`, `NVFP4`, `Q2_0`, `PQ2_0`, `Q1_0`, `PQ1_0`,
-`TQ1_0`, `PTQ1_0`), other models, and the shapes under `Not run` in
-`docs/perf/devices/arc-a750-anv.md` stay untimed there.
+On the A750 itself, the timing covers `Q4_K_M` files (prefill for Qwen3-0.6B,
+Qwen3-1.7B and gemma-3-1b-it; `tg64` for those plus Qwen3-8B) and Qwen3-0.6B
+files for `Q4_0`, `IQ4_XS` and `Q8_0`. The 16 formats not exercised (`Q2_K`,
+`Q3_K`, `Q5_K`, `Q4_1`, `Q5_1`, `IQ4_NL`, `IQ2_S`, `IQ3_S`, `MXFP4`, `NVFP4`,
+`Q2_0`, `PQ2_0`, `Q1_0`, `PQ1_0`, `TQ1_0`, `PTQ1_0`), other models, and the
+shapes under `Not run` in `docs/perf/devices/arc-a750-anv.md` stay untimed
+there.
 
 On another discrete Xe1 card, with a release `gpu_tolerance` binary and `infr`
 binary from the commit:

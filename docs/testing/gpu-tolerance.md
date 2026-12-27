@@ -8567,8 +8567,8 @@ makes the norm scale's mean `precise` and so moves outputs in their last bits.
 | one code, `54af6ceae`          | prefill | 4.8e-3, 1.67e-2, 1.13e-1  | 10 of 24    | 1.6e-2, 0.22, 1.19         | 3         |
 | one code, before               | decode  | 4.0e-3, 1.52e-2, 7.5e-2   | 9 of 24     | 1.7e-2, 0.11, 0.56         | 1         |
 | one code, `54af6ceae`          | decode  | 4.4e-3, 1.24e-2, 8.0e-2   | 10 of 24    | 2.8e-2, 0.11, 0.48         | 0         |
-| emulated one code on the CPU   | prefill | 6.5e-3, 1.58e-2, 8.6e-2   | 5 of 14     | 2.6e-2, 0.24, 0.73         | 2         |
-| emulated one code on the CPU   | decode  | 3.1e-3, 1.29e-2, 6.6e-2   | 5 of 14     | 9.8e-3, 0.13, 0.515        | 0         |
+| emulated one code on the CPU   | prefill | 4.9e-3, 1.29e-2, 8.6e-2   | 7 of 24     | 1.6e-2, 0.21, 0.73         | 3         |
+| emulated one code on the CPU   | decode  | 3.1e-3, 1.19e-2, 9.0e-2   | 7 of 24     | 9.8e-3, 0.10, 0.515        | 0         |
 | the CPU's own int8 path        | prefill | 1.18e-2, 1.25e-1, 1.43e-1 | 23 of 24    | 4.5e-2, 1.27, 1.55         | 23        |
 | the CPU's own int8 path        | decode  | 6.4e-3, 5.6e-2, 7.5e-2    | 23 of 24    | 4.5e-2, 0.33, 0.51         | 0         |
 
@@ -8582,8 +8582,8 @@ makes the norm scale's mean `precise` and so moves outputs in their last bits.
   jump from one group to the other.
 - **With one code, nothing here points at a kernel.** The emulated reference
   computes one code exactly as the format defines it, and scatters over the same
-  range. It was run on seeds 2 to 15; on those the card leaves the prefill row
-  on 7, the emulation on 5 (paired p = 0.81; decode 7 and 5, p = 0.50).
+  range. On the same 24 files the card leaves the row on 10 in either phase, the
+  emulation on 7 (paired p = 0.51 in both).
 - **What this does not show:** pairs this few find a large shift, not a small
   one, and this is one prompt of one model on one driver.
 - **A single run of this prompt says nothing about a kernel** unless the change
@@ -8591,8 +8591,21 @@ makes the norm scale's mean `precise` and so moves outputs in their last bits.
 - **What is left with two codes on every format** is the decode GEMVs' own
   rounding: with `mmv_mw.decode_int8=false` as well, the unchanged file's decode
   mean is 2.3e-5. Its worst seed is 8% inside the row.
-- **Not explained:** why the partial arms' decode leaves the row more often than
-  the default's.
+- **With two codes on Q5_0 and Q8_0 only, the card's prefill is further out than
+  its own emulation**, which computes two codes as well (same 24 files, the
+  table below): the card's mean KL is the higher one on 21 files, by 3.3 times
+  in the geometric mean. That is more than the scatter. The cause is not known:
+  a kernel, or something the emulation leaves out. No shipped setting runs this
+  mix.
+- **That arm's decode is far out in the emulation too** (19 of 24), so most of
+  it comes from the mix of codes itself and not from a kernel.
+
+| Q5_0, Q8_0 on two codes | Phase   | Mean KL: min, median, max | Over 2.7e-2 | Worst KL: min, median, max | Over 0.52 | Paired p |
+| ----------------------- | ------- | ------------------------- | ----------- | -------------------------- | --------- | -------- |
+| the card                | prefill | 3.1e-3, 2.00e-2, 7.6e-2   | 9 of 24     | 2.2e-2, 0.21, 0.67         | 4         | 0.0004   |
+| emulated on the CPU     | prefill | 1.5e-3, 4.0e-3, 3.0e-2    | 1 of 24     | 5.4e-3, 0.046, 0.28        | 0         |          |
+| the card                | decode  | 6.1e-3, 1.04e-1, 2.02e-1  | 22 of 24    | 3.5e-2, 0.57, 1.47         | 14        | 0.074    |
+| emulated on the CPU     | decode  | 2.3e-3, 5.5e-2, 2.05e-1   | 19 of 24    | 1.6e-2, 0.34, 1.05         | 6         |          |
 
 #### The same scatter under AMD's Windows driver, prompt 2 included
 

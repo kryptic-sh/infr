@@ -16,6 +16,9 @@ pass, the last arm a **scratch build**:
 | candidate  | 6452.2 | 0.96       |
 | both fixes | 6476.4 | 0.96       |
 
+With the row limit of the fused norm as well, on a busier machine, the cell ran
+at 6467.8 t/s against v0.10.0's 6798.2 (0.951).
+
 From per-op profiles, of a forward of about 76 ms:
 
 - About 0.4 ms is `attn_flash_combine`, whose loop `9bb80f5ae` rewrote for

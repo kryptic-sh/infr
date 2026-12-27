@@ -27,3 +27,5 @@ their last review fixes (1-minute load 0.8 to 5.6):
   planning is the cost to remove, not the allocation.
 - Find the rest of the Qwen3-8B gap. Without the prefill Linear+Add fusion
   (`INFR_FUSE_ADD=0`) it was about 2% faster on a scratch build.
+- gemma-3-1b has a gap of its own at depth, not yet traced to the arena
+  ([`gemma3-deep-short-prefill-v010-gap`](gemma3-deep-short-prefill-v010-gap.md)).

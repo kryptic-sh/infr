@@ -581,9 +581,8 @@ fn plan_kv_write(
     let q8_block = crate::decode_spec::block_layout(DType::Q8_0).0 as u32;
     let full = matches!(mode, KvWriteMode::Full);
     for i in 0..graph.ops.len() {
-        if plan.skip.contains(&i) {
-            continue;
-        }
+        // No skip check: this pass runs first, on an empty plan, and the one absorbed op it
+        // can meet is the F16 `QkNorm` of a rope chain, which `plan_norm_write` refuses.
         match &graph.ops[i] {
             Op::QkNormRope {
                 dst: kxx,

@@ -148,14 +148,16 @@ pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         );
         return Ok(());
     }
-    let width_ok = if rows_n == 1 {
-        let single_pass_wg = dim_n <= 256
+    let width_fuses = be_.tuning().rmsnorm_q8_width_fuses(rows_n, dim_n);
+    let kernel_ok = if rows_n == 1 {
+        // At one row, only a build that quantizes the row without looping: the narrow
+        // one up to 256 elements, the wide one above that.
+        dim_n <= 256
             || (be_.tuning().rmsnorm_wide
                 && be_.admits(
                     crate::kernels::rmsnorm_wide_q8_spv(),
                     crate::spec::Shape::Pinned(32),
-                ));
-        dim_n <= be_.tuning().rmsnorm_fuse_q8_max_dim && single_pass_wg
+                ))
     } else {
         be_.admits(
             crate::kernels::rmsnorm_q8_spv(),
@@ -166,7 +168,8 @@ pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         && dim_n > 0
         && dim_n.is_multiple_of(32)
         && be_.tuning().rmsnorm_fuse_q8
-        && width_ok
+        && width_fuses
+        && kernel_ok
         && shard_ok
         && graph.desc(*x).dtype == infr_core::DType::F32
         && graph.desc(*dst).dtype == infr_core::DType::F32
@@ -253,9 +256,11 @@ pub(in crate::adapter) fn add_rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<(
         crate::kernels::add_rmsnorm_wide_q8_spv(),
         crate::spec::Shape::Pinned(32),
     );
-    let width_ok = if rows_n == 1 {
-        let single_pass_wg = (dim_n <= 256 && q8_ok) || (be_.tuning().rmsnorm_wide && wide_q8_ok);
-        dim_n <= be_.tuning().rmsnorm_fuse_q8_max_dim && single_pass_wg
+    let width_fuses = be_.tuning().rmsnorm_q8_width_fuses(rows_n, dim_n);
+    let kernel_ok = if rows_n == 1 {
+        // At one row, only a build that quantizes the row without looping: the narrow
+        // one up to 256 elements, the wide one above that.
+        (dim_n <= 256 && q8_ok) || (be_.tuning().rmsnorm_wide && wide_q8_ok)
     } else {
         q8_ok
     };
@@ -263,7 +268,8 @@ pub(in crate::adapter) fn add_rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<(
         && dim_n > 0
         && dim_n.is_multiple_of(32)
         && be_.tuning().rmsnorm_fuse_q8
-        && width_ok
+        && width_fuses
+        && kernel_ok
         && shard_ok
         && graph.desc(*a).dtype == infr_core::DType::F32
         && graph.desc(*b).dtype == infr_core::DType::F32
@@ -1496,7 +1502,7 @@ pub(in crate::adapter) fn gated_rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result
             .checked_mul(n_head_n)
             .is_some_and(|r| u32::try_from(r).is_ok())
         && be_.tuning().rmsnorm_fuse_q8
-        && (rows_n > 1 || head_dim_n <= be_.tuning().rmsnorm_fuse_q8_max_dim)
+        && be_.tuning().rmsnorm_q8_width_fuses(rows_n, head_dim_n)
         && be_.admits(
             crate::kernels::rmsnorm_gate_q8_spv(),
             crate::spec::Shape::Pinned(32),

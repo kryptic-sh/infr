@@ -175,6 +175,7 @@ fn defaults_are_the_pre_table_rules() {
                 && t.rmsnorm_wide_min_dim == 2048
                 && t.rmsnorm_fuse_q8
                 && t.rmsnorm_fuse_q8_max_dim == 1024
+                && t.rmsnorm_fuse_q8_wide_min_rows == 32
         );
     }
 }
@@ -232,4 +233,32 @@ fn split_policy_matches_the_pre_table_formulas() {
         ..t.flash
     };
     assert_eq!(fixed.count(1, 1), 3);
+}
+
+/// A norm quantizes in its own dispatch up to `rmsnorm.fuse_q8_max_dim` at any row count, and a
+/// wider row only from `rmsnorm.fuse_q8_wide_min_rows` rows on.
+#[test]
+fn a_wide_row_fuses_q8_only_from_the_row_limit() {
+    let t = crate::tuning::Tuning {
+        rmsnorm_fuse_q8_max_dim: 1024,
+        rmsnorm_fuse_q8_wide_min_rows: 32,
+        ..Default::default()
+    };
+    for (rows, dim, fuses) in [
+        (1, 1024, true),
+        (1, 1056, false),
+        (31, 2048, false),
+        (32, 2048, true),
+        (33, 2048, true),
+        (2, 992, true),
+        (2, 1024, true),
+        (2, 1056, false),
+        (32, 1024, true),
+    ] {
+        assert_eq!(
+            t.rmsnorm_q8_width_fuses(rows, dim),
+            fuses,
+            "rows {rows} dim {dim}"
+        );
+    }
 }

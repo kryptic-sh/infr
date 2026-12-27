@@ -504,6 +504,18 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   reclaimable room (`VramInfo::held`, the unified-memory spill and the
   `kv.overflow` placement), and an allocation the guard or the driver refuses
   destroys them before it is tried again.
+- `rmsnorm.fuse_q8` (bool, default `true`) quantizes an RMSNorm's output in the
+  norm's own dispatch when the next `Linear` takes int8 activations.
+  `rmsnorm.fuse_q8_max_dim` (default `1024`) is the widest row that does so,
+  except in a batch of at least `rmsnorm.fuse_q8_wide_min_rows` rows (default
+  `32`): the fused kernel quantizes a row in one workgroup, serially. On the RX
+  7900 XTX under RADV (`Vulkan0`), prefill with fusion on against
+  `rmsnorm.fuse_q8=false` ran at 0.93 to 0.99 of the speed for 2 to 16 rows and
+  0.995 to 1.01 for 32 and 64 (`pp2` to `pp64`, Qwen3-1.7B, Qwen3-8B and
+  gemma-3-1b `Q4_K_M`, rows 2048, 4096 and 1152 wide). At several rows the int8
+  blocks and scales are the same either way. At one row, 288 to 1024 wide, the
+  fused route takes the wide build and the separate one the narrow build, so `y`
+  can differ in its last bits ([backlog](backlog/rmsnorm-q8-wide-sum-order.md)).
 - `memory.act_arena` (bool) packs a static forward's used `Internal` activation
   tensors and op-internal `ScratchPool` scratch, including batched MoE routing
   and DeltaNet split-scan scratch, into one lifetime-planned arena buffer

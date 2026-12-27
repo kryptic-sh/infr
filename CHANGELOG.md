@@ -328,7 +328,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `quant_q8` pass is skipped. This covers decode and several of them in
   multi-row prefill; the wide RMSNorm and attention combine builds are
   decode-only. `rmsnorm.fuse_q8` (default `true`) switches the RMSNorm ones, and
-  `rmsnorm.fuse_q8_max_dim` (default `1024`) bounds their single-row form. The
+  `rmsnorm.fuse_q8_max_dim` (default `1024`) bounds their width in batches below
+  `rmsnorm.fuse_q8_wide_min_rows` rows (default `32`), one row included. The
   int8 blocks and scales are bit-identical to `quant_q8` of the fused output,
   which can differ in its last bits from the separate norm's where a wide Q8
   build replaces the narrow `rmsnorm`.

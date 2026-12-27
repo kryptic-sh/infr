@@ -76,6 +76,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the emulated gate (an opt-in YaRN rope).
 
 - **`infr_llama::Config` gains the field `gpt_oss`.**
+- **`infr_core::emulate::order::Order` gains `CoopmatXe1`**, the order in which
+  the matrix unit of an Intel Arc A750 adds on its 8x8x16 tile; an exhaustive
+  `match` on `Order` needs an arm for it. New beside it: `coopmat_xe1_step` and
+  `coopmat_xe1_dot`.
 
 ### Added
 

@@ -189,3 +189,149 @@ fn the_fresh_accumulator_run_follows_its_rule_on_hand_worked_steps() {
     assert_eq!(dot_in_order(order(Some(16)), &x, &w), 1.0);
     assert_eq!(dot_in_order(order(None), &x, &w), 1.0 - u);
 }
+
+/// The Xe1 matrix unit's accumulate on hand-worked steps, each value derived from the rule in
+/// [`coopmat_xe1_step`]'s doc. Each case says whether a plain f32 sum in K order lands elsewhere.
+#[test]
+fn the_xe1_coopmat_accumulate_follows_its_rule_on_hand_worked_steps() {
+    // `at` places the products `(x, w)` at those K offsets of two K = 16 steps.
+    let check = |acc: f32, at: &[(usize, f32, f32)], want: f32, plain_differs: bool| {
+        let (mut x, mut w) = ([0.0f32; 32], [0.0f32; 32]);
+        for &(k, a, b) in at {
+            (x[k], w[k]) = (a, b);
+        }
+        let got = coopmat_xe1_step(
+            coopmat_xe1_step(acc, &x[..16], &w[..16]),
+            &x[16..],
+            &w[16..],
+        );
+        assert_eq!(
+            got.to_bits(),
+            want.to_bits(),
+            "{acc} and {at:?}: {got} != {want}"
+        );
+        if acc == 0.0 {
+            assert_eq!(
+                coopmat_xe1_dot(&x, &w, 1).to_bits(),
+                want.to_bits(),
+                "{at:?}"
+            );
+        }
+        let plain = x.iter().zip(&w).fold(acc, |sum, (x, w)| sum + x * w);
+        assert_eq!(
+            plain.to_bits() != want.to_bits(),
+            plain_differs,
+            "{acc} and {at:?}: the plain f32 sum is {plain}, the unit's {want}"
+        );
+    };
+    let p = |e: i32| 2f32.powi(e);
+    let large = p(24);
+    // In the large term's own sum each 1 is a tie that rounds to even, away.
+    check(
+        0.0,
+        &[(0, p(12), p(12)), (4, 1.0, 1.0), (8, 1.0, 1.0)],
+        large,
+        false,
+    );
+    // In the other sum the two meet first: 2, which the last add keeps.
+    check(
+        0.0,
+        &[(0, p(12), p(12)), (2, 1.0, 1.0), (6, 1.0, 1.0)],
+        large + 2.0,
+        true,
+    );
+    // A step adds the running sum and both its products before it rounds: 1 + 2^24 + 1.
+    check(
+        0.0,
+        &[(0, 1.0, 1.0), (4, p(12), p(12)), (5, 1.0, 1.0)],
+        large + 2.0,
+        true,
+    );
+    // The next step goes on from the accumulator with its even pairs, and from zero with its odd.
+    check(
+        0.0,
+        &[(0, p(12), p(12)), (16, 1.0, 1.0), (20, 1.0, 1.0)],
+        large,
+        false,
+    );
+    check(
+        0.0,
+        &[(0, p(12), p(12)), (18, 1.0, 1.0), (22, 1.0, 1.0)],
+        large + 2.0,
+        true,
+    );
+    // At E = 0 the quantum is 2^-27. 2^-24 + 2^-28 floors to 2^-24, a tie that rounds to even, 1.
+    // (Kept whole: 1 + 2^-23, which the plain sum gives.)
+    check(1.0, &[(0, 17.0 * p(-14), p(-14))], 1.0, true);
+    // The floor goes down for negative terms: -(2^-24 - 2^-28) becomes -2^-24 and -2^-30 becomes
+    // -2^-27, past the tie. (Cut toward zero, or kept whole: -1.)
+    check(
+        -1.0,
+        &[(0, 15.0 * p(-14), -p(-14)), (1, p(-15), -p(-15))],
+        -(1.0 + p(-23)),
+        true,
+    );
+    // 1.5 · 1.5 has the exponent sum 0, though the product is over 2: the quantum is 2^-27, and
+    // 2^-23 + 2^-27 stays past the tie. (At 2^-26 it would be one, and round to 2.25.)
+    check(
+        0.0,
+        &[(0, 1.5, 1.5), (1, 17.0 * p(-14), p(-13))],
+        2.25 + p(-22),
+        false,
+    );
+    // The two sums join exactly: 1 and 2^-24 + 2^-28 are past the tie. (Floored to 2^-27 first, 1.)
+    check(
+        0.0,
+        &[(0, 1.0, 1.0), (2, 17.0 * p(-14), p(-14))],
+        1.0 + p(-23),
+        false,
+    );
+    // The accumulator is floored too, to the quantum of a larger product: 2^-24 + 2^-28 becomes
+    // 2^-24, a tie. (Kept whole: 1 + 2^-23.)
+    check(17.0 * p(-28), &[(0, 1.0, 1.0)], 1.0, true);
+    // An f16 subnormal counts at its own exponent, 2^-24, and a zero product at none, whatever its
+    // other factor: the small product beside them keeps its last bit, 2^-47. (The subnormal read at
+    // 2^-14 has a quantum of 2^-41, and the zeros at 2^-14 one of 2^-31 and 2^-26.)
+    let small = (1.0 + p(-9) + p(-10) + p(-19)) * p(-28);
+    let factors = (1, (1.0 + p(-10)) * p(-14), (1.0 + p(-9)) * p(-14));
+    check(0.0, &[(0, p(-24), 1.0), factors], p(-24) + small, false);
+    check(0.0, &[(0, 0.0, p(10)), factors], small, false);
+    check(0.0, &[(0, p(15), 0.0), factors], small, false);
+    // A K that is not a multiple of 16 is filled up with zeros: the 17th product is a step's first.
+    let (mut x, mut w) = ([0.0f32; 17], [1.0f32; 17]);
+    (x[0], w[0], x[2], x[16]) = (p(12), p(12), 1.0, 1.0);
+    assert_eq!(coopmat_xe1_dot(&x[..3], &w[..3], 1), large);
+    x[6] = 1.0;
+    // 2^24 + 2 after the first step; one more is a tie, which goes to 2^24 + 4.
+    assert_eq!(coopmat_xe1_dot(&x, &w, 1), large + 4.0);
+}
+
+/// The Xe1 model stops on a value the rule was not measured on, also where a zero partner takes
+/// the product out of the sum (an infinity times zero, a bf16 subnormal beside a zero), and as the
+/// accumulator with no product to add. The bad factor is in the last pair of the first sum, where
+/// no later step would trip over what it left.
+#[test]
+fn the_xe1_coopmat_accumulate_refuses_unmeasured_values_beside_zeros() {
+    let refuses = |acc: f32, x: [f32; 14], w: [f32; 14]| {
+        std::panic::catch_unwind(|| coopmat_xe1_step(acc, &x, &w)).is_err_and(|why| {
+            why.downcast_ref::<String>()
+                .is_some_and(|why| why.contains("not measured"))
+        })
+    };
+    let zeros = [0.0f32; 14];
+    let mut accepted = Vec::new();
+    for bad in [f32::INFINITY, f32::NAN, f32::MIN_POSITIVE / 2.0] {
+        let mut factor = zeros;
+        factor[12] = bad;
+        for (place, refused) in [
+            ("activation", refuses(1.0, factor, zeros)),
+            ("weight", refuses(1.0, zeros, factor)),
+            ("accumulator", refuses(bad, zeros, zeros)),
+        ] {
+            if !refused {
+                accepted.push((place, bad));
+            }
+        }
+    }
+    assert!(accepted.is_empty(), "not refused: {accepted:?}");
+}

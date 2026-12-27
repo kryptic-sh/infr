@@ -3839,6 +3839,64 @@ settings, its GPU test asserts only that it ran, and `attn_flash_few_rows_tests`
 already gates the twins' bias on synthetic inputs. The branch
 `rdna4-linux/fa-capture` keeps it.
 
+## The Xe1 cooperative-matrix accumulate
+
+The matrix unit of an Arc A750 (DG2, `IntelXe1`) under Mesa ANV 26.3.3 does not
+add as an f32 sum in K order does. One 8x8x16 multiply-add with an f32
+accumulator, `coopmat_xe1_step` in `infr_core::emulate::order`, is, for each
+output:
+
+- The 16 products are taken in pairs, K and K + 1. Two sums run beside each
+  other: pairs 0, 2, 4 and 6 go into the first, which starts at the accumulator,
+  and pairs 1, 3, 5 and 7 into the second, which starts at zero.
+- A step adds a running sum and one pair's two products and rounds once, to
+  nearest even. Before that, all three are floored toward negative infinity to a
+  multiple of `2^(E - 27)`, where `E` is the largest of the running sum's
+  exponent and each nonzero product's operand-exponent sum. A product of two or
+  more gets no higher `E`.
+- The second sum is added to the first in f32.
+
+The floor makes the error one-signed, so it grows with K faster than a
+sequential sum's: on f16 operands over four decades the RMS error of 8,192
+outputs is 1.03 times that of a sequential sum at K 512 and 2.58 times at 4,096.
+A case with a long sum would therefore fail `RMS_MULTIPLE` against a sequential
+floor though the unit is as it should be. No case in the tree runs an 8x8x16
+tile yet, so no floor uses this order: only the test named at the end does. The
+16x16x16 tiles were not measured and stay unmodelled on `IntelXe1`.
+
+The f16 and bf16 GEMMs named below are 8x8x16 builds of `native_gemm_warp_f16`
+that are not in the tree yet; the test at the end needs only what is.
+
+**What it was fitted on**: two probes with one term of 2^24 and small ones
+beside it, and 4,096 outputs of an f16 and a bf16 GEMM on seeded operands over
+four decades, K 16, 32, 64 and 512. At K 64, 5 bits in place of 4 below the last
+place of an f32 at `E` match 424 of the 512 f16 outputs and 462 of the 512 bf16
+ones, and a floor in the last add too matches 502 and 504.
+
+**What tested it, with the rule fixed before**: 22 sets of 1,024 outputs of the
+same two GEMMs, K 500 to 4,096, on another seed, over half a decade and seven,
+on sums that cancel, on sums that start large or small, with zeros of either
+sign and with f16 subnormals; all 22,528 are equal bit for bit. A sequential f32
+sum equals between 2 and 530 of 1,024 in 21 of the sets; the last one, bf16 over
+half a decade, does not tell the two apart. In the tree,
+`the_xe1_matrix_unit_adds_in_the_modelled_order` holds the rule to the card
+through a kernel it was not fitted on, the Q8_0 8x8x16 GEMM (`gemm.cm8`): twelve
+sets, 12,288 outputs, all equal, where a sequential f32 sum equals 3,934: 862 of
+the first nine sets', and every one of the last three's, whose sums are exact.
+
+**How a subnormal and a zero count toward `E`** shows only where no other term
+sets it, which none of the 22 sets was built for. The last three sets of the
+test in the tree are: beside a small running sum they put a subnormal or a zero
+whose partner is large. The card follows the rule there too. With the subnormal
+counted at f16's least normal exponent, as the RDNA3 and RDNA4 models count it,
+472 of the 1,024 outputs of the first of them differ; with zeros counted, read
+at an exponent of -15, 224 do. The other nine sets cannot see either.
+
+**Not covered**: other Xe1 devices, other drivers, the 16x16x16 tiles, and
+infinities, NaN and running sums or bf16 operands under f32's least normal
+value, on which the model panics. Attention tiles are unmodelled on this unit
+([backlog](../backlog/xe1-coopmat-accumulate.md)).
+
 ## The int8 minimum term's form on each driver
 
 Recorded when plan 23 S5e ran its int8 cases on RADV (2026-12-09) and on the

@@ -57,11 +57,15 @@ pub(super) struct Run {
     pub(super) grids: crate::recorder::TestGrids,
     /// Whether the device ran cooperative matrices for this run.
     pub(super) coopmat: bool,
+    /// The f16 tile the device was given is the 8x8x16 one (`gemm.cm8`), which `coopmat` leaves out.
+    pub(super) f16_cm8: bool,
     /// Whether the device has an accelerated packed int8 dot.
     pub(super) i8_dot: bool,
     /// Whether the run could dispatch the int8 cooperative-matrix K-quant GEMM: its tuning
     /// parameter on and the accumulator-layout probe recognising the device's layout.
     pub(super) i8cm_kq: bool,
+    /// The device's architecture bucket, by name.
+    pub(super) arch: &'static str,
     /// The device's coopmat unit, as far as a floor models it.
     pub(super) unit: CoopmatUnit,
     /// The split-K count the device takes for the case's shape (`split_k_splits`).
@@ -228,8 +232,10 @@ fn run_linear_on(
         tags: be.precision_log().tags(),
         grids,
         coopmat: be.caps().f16_coopmat(),
+        f16_cm8: be.caps().f16_coopmat_8x8(),
         i8_dot: be.caps().i8_dot,
         i8cm_kq: be.i8cm_kq_ready(),
+        arch: facts.arch,
         unit: CoopmatUnit::of(facts.arch),
         splits: be.split_k_splits(m, k, n),
         fma_wide_plan,

@@ -121,6 +121,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [`infr tune check` cannot pass on a latent-attention model](tune-check-latent-attention.md)
 - [Kernels that add across lanes at a width the driver picks](unpinned-subgroup-width.md)
 - [Three CPU-vs-Vulkan tests still pass or fail on a whole-vocab logit cosine](vocab-cosine-tests.md)
+- [Xe1's cooperative-matrix accumulate: what is unmodelled](xe1-coopmat-accumulate.md)
 - [On the Xe1 the 8-row Q4_K verify kernel is compiled at another subgroup width than decode](xe1-verify-subgroup-width.md)
 
 ## Vulkan kernels and performance

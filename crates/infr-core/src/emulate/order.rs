@@ -12,7 +12,7 @@ pub use attention::{AttnOrder, Combine, Norm, PvOrder, QkOrder, RowSum, qk_lanes
 mod coopmat;
 pub use coopmat::{
     SPLIT_K_TILE_BK, coopmat_fresh_acc_dot, coopmat_rdna3_dot, coopmat_rdna3_step,
-    coopmat_rdna4_dot,
+    coopmat_rdna4_dot, coopmat_xe1_dot, coopmat_xe1_step,
 };
 mod int8;
 pub use int8::{
@@ -93,6 +93,12 @@ pub enum Order {
     /// RDNA4's WMMA accumulate over f16 operands, [`coopmat_rdna4_dot`], split and cut into
     /// fresh-accumulator runs as [`Order::CoopmatRdna3`] is.
     CoopmatRdna4 {
+        splits: usize,
+        fresh_bk: Option<usize>,
+    },
+    /// The Xe1 matrix unit's accumulate over f16 or bf16 operands, [`coopmat_xe1_dot`], split and
+    /// cut into fresh-accumulator runs as [`Order::CoopmatRdna3`] is.
+    CoopmatXe1 {
         splits: usize,
         fresh_bk: Option<usize>,
     },
@@ -215,7 +221,8 @@ pub fn sum_in_order(order: Order, terms: &[f32]) -> f32 {
         | Order::SequentialFma { .. }
         | Order::BlockedFma { .. }
         | Order::CoopmatRdna3 { .. }
-        | Order::CoopmatRdna4 { .. } => {
+        | Order::CoopmatRdna4 { .. }
+        | Order::CoopmatXe1 { .. } => {
             panic!("this accumulate reads the operands, not the products: use dot_in_order")
         }
     }
@@ -298,6 +305,10 @@ pub fn dot_in_order(order: Order, x: &[f32], w: &[f32]) -> f32 {
         Order::CoopmatRdna4 { splits, fresh_bk } => match fresh_bk {
             None => coopmat_rdna4_dot(x, w, splits),
             Some(bk) => coopmat_fresh_acc_dot(coopmat_rdna4_dot, x, w, splits, bk),
+        },
+        Order::CoopmatXe1 { splits, fresh_bk } => match fresh_bk {
+            None => coopmat_xe1_dot(x, w, splits),
+            Some(bk) => coopmat_fresh_acc_dot(coopmat_xe1_dot, x, w, splits, bk),
         },
         other => {
             let terms: Vec<f32> = x.iter().zip(w).map(|(a, b)| a * b).collect();

@@ -430,15 +430,18 @@ provenance records each tool's actual KV formats (`kv_k` / `kv_v` for `infr`,
   `pp4k`, `pp2/4/8/16`, `tg<--gen>` and one `pg<P>,<G>` per `--turn`.
   `--turn 8192,512` adds the large turn, and `--ctx 16384,32768,65536` adds the
   64k cells.
-- The method: each cell runs infr, llama.cpp, llama.cpp, infr (ABBA), each run
-  with at least `-r` counted reps
-  ([the warm-up rule](#the-warm-up-before-a-figure)), and the figure is the mean
-  of the 2 rounds' means of counted reps, so that a round of many reps weighs no
-  more than one of few. A tool that fails on its second round keeps the first:
-  its figure is the mean of the rounds that ran, printed as
-  `<t/s> (partial: <cause>)`, with no ratio. The details table prints each
-  side's `min-max` over the counted reps, each run's first rep and the 1-minute
-  load at the cell's start (read from `/proc/loadavg`, so `n/a` off Linux).
+- The method: each cell runs infr, llama.cpp, llama.cpp, infr (ABBA), and at
+  depth on a Vulkan device llama.cpp, infr, infr, llama.cpp, since infr's reps
+  pause as long as llama.cpp's restore took
+  ([depth cells](#depth-cells-start-from-an-idle-card)). Each run has at least
+  `-r` counted reps ([the warm-up rule](#the-warm-up-before-a-figure)), and the
+  figure is the mean of the 2 rounds' means of counted reps, so that a round of
+  many reps weighs no more than one of few. A tool that fails on its second
+  round keeps the first: its figure is the mean of the rounds that ran, printed
+  as `<t/s> (partial: <cause>)`, with no ratio. The details table prints each
+  side's `min-max` over the counted reps, each run's first rep, the rep pause
+  (`infr rep pause ms` beside `llama.cpp restore ms`) and the 1-minute load at
+  the cell's start (read from `/proc/loadavg`, so `n/a` off Linux).
 - What it records: the infr build (`INFR_BUILD_SHA`, the short git sha, `-dirty`
   when the tree had changes, `unknown` outside a checkout), llama.cpp's
   `build_commit` and `build_number` (`llama-bench` does not report its build
@@ -498,14 +501,16 @@ both tools' reps by one rule (`crates/infr-cli/src/compare/reps.rs`):
 - A run whose first and second half of counted reps differ by more than
   `DRIFT_MAX` is marked. Runs with fewer than `DRIFT_MIN_REPS` counted reps are
   not checked, so no mark can also mean that.
-- At depth the first rep alone is left out, and `-r` reps are counted.
+- At depth the first rep alone is left out, `-r` reps are counted, and infr's
+  reps pause as long as llama-bench's restore
+  ([depth cells](#depth-cells-start-from-an-idle-card)).
 
 The first rep and the figure answer different questions: the first is a short
-request after a pause, the figure is a busy card. The details table of
-`--standard` and the other modes' tables show the first rep beside the figure,
-and `--json` holds every rep. Both tools still do their own warm-up before it.
-The MTP arms and the DiffusionGemma oracle run one process per rep and count
-every one; `infr bench` on its own is unchanged.
+request after a pause, the figure is taken after the warm-up. The details table
+of `--standard` and the other modes' tables show the first rep beside the
+figure, and `--json` holds every rep. Both tools still do their own warm-up
+before it. The MTP arms and the DiffusionGemma oracle run one process per rep
+and count every one; `infr bench` on its own is unchanged.
 
 **Figures recorded before this rule include every rep** from the first, so a
 short cell's recorded ratio can be far from what the same builds give now.
@@ -550,13 +555,13 @@ differs by far more between cells; from `digitaloten`'s rates on an Arc A750
 (issue #199) we work out about 0.4 s of work there, and `WARMUP_WORK_SECS` is
 set over that.
 
-### Depth cells start from a different state
+### Depth cells start from an idle card
 
 `llama-bench` with `-d` fills the depth once, saves the state, and restores it
-before every rep. In that restore the GPU has no work. `infr bench` truncates
-its cache, so its reps follow each other. On the RX 7900 XTX (same builds,
-Qwen3-0.6B, `pp4@d4096`), the graphics clock was sampled every 0.4 ms from
-`hwmon`'s `freq1_input` and split by the lines `llama-bench --progress` prints:
+before every rep, with no shader work meanwhile. `infr bench` truncates its
+cache, so on its own its reps follow each other. On the RX 7900 XTX (same
+builds, Qwen3-0.6B), the graphics clock was sampled every 0.4 ms from `hwmon`'s
+`freq1_input` and split by the lines `llama-bench --progress` prints:
 
 | Cell        | Gap between reps, ms | Rep, ms | Clock in reps, MHz (p10 / p50 / p90) |   t/s |
 | ----------- | -------------------: | ------: | ------------------------------------ | ----: |
@@ -565,18 +570,72 @@ Qwen3-0.6B, `pp4@d4096`), the graphics clock was sampled every 0.4 ms from
 | pp4@d4096   |                 21.6 |    3.99 | 10 / 41 / 1293                       |  1003 |
 | pp512@d4096 |                 21.5 |    56.9 | 1198 / 1551 / 2012                   |  9006 |
 
-infr's `pp4@d4096` reps read 2869 MHz at p50. At depth 0, another run read
-infr's `pp4` reps at 1313 / 1352 / 1379 MHz (p10 / p50 / p90) against
-llama.cpp's 2885 / 2916 / 2940. More reps do not help `llama-bench` here: its
-`pp4@d4096` is flat from rep 2 to rep 40, about 27 ms of wall time a rep for 4
-ms timed (infr: 3.5 ms a rep, Raphael: 65 ms for both). So `infr compare` leaves
-out one rep at depth and says under its tables that a ratio there may flatter
-infr.
+More reps do not help `llama-bench` here: its `pp4@d4096` is flat from rep 2 to
+rep 40, about 27 ms of wall time a rep for 4 ms timed (infr: 3.5 ms a rep,
+Raphael: 65 ms for both). The owner's choice is that both tools start cold:
 
-The sensor is coarse (the lowest readings are not believable as clocks of a
-working card), and that the low clock is what lowers the figure is not proven:
-that needs the clock pinned. No size is claimed. The follow-up is in the backlog
-([compare: the same state at depth](../backlog/compare-depth-state.md)).
+- `infr compare` runs llama.cpp first on a depth cell (on a Vulkan device), and
+  times its restore: from the end of a rep's timed work to the
+  `depth run … (cached)` line that `llama-bench` prints once it has restored.
+- Its infr children get that as `infr bench --rep-pause-ms`: a busy-wait before
+  each rep, after the cache is truncated back or refilled. `infr bench` on its
+  own does not pause.
+- The pause is in the details table and in `--json` (`rep_pause_ms`). Where it
+  could not be read, infr does not pause and the row says so.
+
+infr's thread spins in the pause (`std::hint::spin_loop`), because
+`llama-bench`'s host thread is busy for the whole of its restore where the
+card's memory is host-visible, as on the XTX: there `ggml_vk_buffer_write_2d` is
+a `memcpy`. A sleeping thread would add a cold host that `llama-bench` does not
+have. Where the memory is not host-visible, `llama-bench` submits a transfer and
+waits for it, so its thread is partly idle and the card works meanwhile.
+
+The choice was measured on the RX 7900 XTX (Qwen3 0.6B and 8B, Q4_K_M,
+`llama-bench` `89a6a470`, `d4096`, under `gatr perf`), on `fb8e2ac9c` with an
+uncommitted probe that switched what fills the pause, with the RADV driver of
+Mesa 26.3.3. The order was llama.cpp, sleep, busy-wait, upload, upload,
+busy-wait, sleep, llama.cpp; each figure is the mean of two runs, without each
+run's first rep. Ratios are infr over llama.cpp.
+
+| Cell           | llama.cpp t/s | sleep: t/s, ratio | busy-wait: t/s, ratio | upload: t/s, ratio | Pause, ms | 1-min load |
+| -------------- | ------------: | ----------------: | --------------------: | -----------------: | --------: | ---------: |
+| 0.6B pp4@d4k   |          1033 |        699, 0.677 |            769, 0.745 |         724, 0.701 |      21.3 |  0.49-0.76 |
+| 0.6B pp512@d4k |          9031 |      12740, 1.411 |          12616, 1.397 |       13573, 1.503 |      21.3 |  0.71-0.78 |
+| 8B pp4@d4k     |           283 |        231, 0.815 |            238, 0.840 |         234, 0.827 |      27.4 |  0.68-1.90 |
+| 8B pp512@d4k   |          2338 |       2691, 1.151 |           2728, 1.167 |        2762, 1.181 |      27.4 |  0.65-1.28 |
+
+The two runs of each arm, in t/s:
+
+| Cell           |  llama.cpp |        sleep |    busy-wait |       upload |
+| -------------- | ---------: | -----------: | -----------: | -----------: |
+| 0.6B pp4@d4k   | 1033, 1034 |     690, 709 |     767, 771 |     725, 724 |
+| 0.6B pp512@d4k | 8913, 9150 | 12807, 12673 | 12565, 12667 | 13525, 13620 |
+| 8B pp4@d4k     |   283, 282 |     231, 230 |     238, 238 |     234, 234 |
+| 8B pp512@d4k   | 2348, 2327 |   2701, 2681 |   2704, 2751 |   2760, 2763 |
+
+- Sleeping reads 9% lower for infr than the busy-wait on one cell, 0.6B pp4.
+- The upload arm wrote the KV's size to the card (470 MB and 604 MB, from the
+  models' shapes). That took 45 to 66 ms, so it is no equal pause. It is the arm
+  closest in kind to what `llama-bench` does, and on 0.6B pp512 it reads 7.6%
+  above the busy-wait although its gap is 2 to 3 times as long: infr's figure on
+  that cell may be too low.
+- The clock samples do not tell the modes apart: at pp4 all of them and
+  llama.cpp read 41 to 53 MHz at p50, and at 0.6B pp512 sleep and busy-wait both
+  read about 1220 MHz against llama.cpp's 1308 and 1331.
+- **The known difference that stays:** `llama-bench` copies its state back to
+  the card in the gap, and infr moves nothing.
+
+Without a pause, in another run at `a59837663` (1-minute load 2 to 12), these
+ratios were 1.17 and 1.21 (0.6B pp4), 2.15 and 2.14 (0.6B pp512), 1.29 (8B pp4)
+and 1.36 (8B pp512): a busy infr against an idle llama.cpp, as in every ratio at
+depth recorded before the pause. That the low clock is what lowers llama.cpp's
+figure is not proven: that needs the clock pinned. The sensor is coarse (the
+lowest readings are not believable as clocks of a working card). The other ways
+to bring both tools to one state are in the backlog
+([other ways to one state](../backlog/compare-depth-state.md)).
+
+At depth 0, another run read infr's `pp4` reps at 1313 / 1352 / 1379 MHz (p10 /
+p50 / p90) against llama.cpp's 2885 / 2916 / 2940.
 
 ## Paging and streaming
 

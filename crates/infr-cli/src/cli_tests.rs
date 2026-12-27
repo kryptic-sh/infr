@@ -209,6 +209,7 @@ fn bench_cmd() -> Cmd {
         ngl: 999,
         json: false,
         workload: None,
+        rep_pause_ms: 0.0,
         device: device_opts(None),
     }
 }

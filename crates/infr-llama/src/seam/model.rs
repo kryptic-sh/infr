@@ -73,6 +73,8 @@ pub struct BenchPlacement {
     /// Expert layers the model has (`0` for a dense model) — the denominator of
     /// `experts paged N/M`, from `crate::seam::moe_expert_layers`.
     pub expert_layers: usize,
+    /// The time each rep waited with no GPU work before it, zero unless one was asked for.
+    pub rep_pause: std::time::Duration,
 }
 
 /// A **GPU-free** model for the CPU reference backend. Holds only what the agnostic CPU compute

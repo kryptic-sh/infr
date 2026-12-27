@@ -9,13 +9,15 @@ mod cells;
 mod diffusion;
 mod mtp;
 mod reps;
+mod restore;
 mod standard;
 mod sweep;
 
 use cells::{Cell, fmt_ratio, fmt_ts, parse_turn};
 use diffusion::dg_compare_measure;
 use mtp::should_compare_mtp;
-use reps::{DEPTH_NOTE, Figure, Rep, Run, infr_reps, llama_reps, measure, rule_note};
+use reps::{Figure, Rep, Run, depth_note, infr_reps, llama_reps, measure, rep_secs, rule_note};
+use restore::{restore_ms, run_timing_stderr};
 pub use standard::{StandardOpts, cmd_compare_standard};
 pub use sweep::cmd_compare_sweep;
 
@@ -337,34 +339,109 @@ impl ModelBench {
         c
     }
 
+    /// Whether llama-bench's restore before each rep of `cell` is read and matched: a cell at
+    /// depth on a Vulkan device.
+    fn matches_restore(&self, cell: &Cell) -> bool {
+        cell.depth > 0 && reads_restore(&self.dev, self.ngl)
+    }
+
+    /// Both tools on `cell`, each once: llama.cpp first where its restore is matched, so that
+    /// infr's reps can pause as long, else infr first. With `retry`, a tool that fails is run
+    /// once more, the warning naming the cell by it.
+    fn measure_both(&self, cell: &Cell, retry: Option<&str>) -> (anyhow::Result<Run>, Option<Run>) {
+        // A cold card can flub the device start of the first process after an idle while.
+        const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
+        let llama = || {
+            let mut run = self.llama(cell);
+            if run.is_none()
+                && let Some(name) = retry
+            {
+                tracing::warn!("llama-bench failed ({name}), retrying once");
+                std::thread::sleep(RETRY_DELAY);
+                run = self.llama(cell);
+            }
+            run
+        };
+        let infr = |pause_ms| {
+            let mut run = self.infr(cell, pause_ms);
+            if let Err(e) = &run
+                && let Some(name) = retry
+            {
+                tracing::warn!("infr bench failed ({name}), retrying once: {e:#}");
+                std::thread::sleep(RETRY_DELAY);
+                run = self.infr(cell, pause_ms);
+            }
+            run
+        };
+        if self.matches_restore(cell) {
+            let llama = llama();
+            let infr = infr(llama.as_ref().and_then(Run::pause_ms));
+            (infr, llama)
+        } else {
+            let infr = infr(None);
+            (infr, llama())
+        }
+    }
+
+    /// The `infr bench` arguments of `cell`, its reps pausing `pause_ms` each.
+    fn infr_cell_args(&self, cell: &Cell, pause_ms: Option<f64>) -> Vec<String> {
+        let mut args = cell.infr_args();
+        if let Some(ms) = pause_ms {
+            args.extend(["--rep-pause-ms".to_string(), format!("{ms:.1}")]);
+        }
+        args
+    }
+
     /// Measure `cell` with `infr bench` (this binary): the counted reps of its row. Its own
     /// `avg_ts` counts every rep, so it is not read.
-    fn infr(&self, cell: &Cell) -> anyhow::Result<Run> {
-        let args = cell.infr_args();
+    fn infr(&self, cell: &Cell, pause_ms: Option<f64>) -> anyhow::Result<Run> {
+        let args = self.infr_cell_args(cell, pause_ms);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         measure("infr", cell, self.reps, |n| {
             let v = self.infr_json(n, &args)?;
             infr_reps(cell, &v[0], n).map_err(|e| anyhow::anyhow!("infr bench: {e}"))
         })
+        .map(|run| run.with_pause(pause_ms))
     }
 
     /// Measure `cell` with `llama-bench`, `None` (and why, in the log) where there is no figure.
     fn llama(&self, cell: &Cell) -> Option<Run> {
-        measure("llama-bench", cell, self.reps, |n| self.llama_once(cell, n))
-            .map_err(|e| tracing::warn!("{e:#}"))
-            .ok()
+        let mut pause_ms = None;
+        measure("llama-bench", cell, self.reps, |n| {
+            let (reps, restored) = self.llama_once(cell, n)?;
+            pause_ms = restored;
+            anyhow::Ok(reps)
+        })
+        .map(|run| run.with_pause(pause_ms))
+        .map_err(|e| tracing::warn!("{e:#}"))
+        .ok()
+    }
+
+    /// Run `llama-bench` once; where [`matches_restore`](Self::matches_restore), with
+    /// `--progress`, keeping when each of its lines came ([`restore_ms`]).
+    fn llama_output(
+        &self,
+        cell: &Cell,
+        mut cmd: std::process::Command,
+    ) -> std::io::Result<(std::process::Output, Vec<(std::time::Duration, String)>)> {
+        if !self.matches_restore(cell) {
+            return Ok((cmd.output()?, Vec::new()));
+        }
+        cmd.arg("--progress");
+        run_timing_stderr(&mut cmd)
     }
 
     /// One `llama-bench -o json` run of `n` reps, its row picked by (n_prompt, n_gen): -pg adds
     /// extra rows.
-    fn llama_once(&self, cell: &Cell, n: usize) -> anyhow::Result<Vec<Rep>> {
+    fn llama_once(&self, cell: &Cell, n: usize) -> anyhow::Result<(Vec<Rep>, Option<f64>)> {
         let (np, ng) = cell.prompt_gen();
         let args = cell.llama_args();
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let out = self
+        let cmd = self
             .llama_command(n, &args)
-            .with_context(|| format!("llama-bench flags (np={np} ng={ng})"))?
-            .output()
+            .with_context(|| format!("llama-bench flags (np={np} ng={ng})"))?;
+        let (out, lines) = self
+            .llama_output(cell, cmd)
             .with_context(|| format!("running `{}` (np={np} ng={ng})", self.llama_bench))?;
         let rows: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| {
             anyhow::anyhow!(
@@ -379,7 +456,10 @@ impl ModelBench {
         });
         let row =
             row.with_context(|| format!("llama-bench printed no row for np={np} ng={ng}: {rows}"))?;
-        llama_reps(row, n).map_err(|e| anyhow::anyhow!("llama-bench (np={np} ng={ng}): {e}"))
+        let reps = llama_reps(row, n)
+            .map_err(|e| anyhow::anyhow!("llama-bench (np={np} ng={ng}): {e}"))?;
+        let pause_ms = restore_ms(&lines, &rep_secs(&reps));
+        Ok((reps, pause_ms))
     }
 
     /// The `llama-bench -o json` child [`llama`](Self::llama) runs: this harness's model, device,
@@ -438,9 +518,23 @@ fn compare_row(label: &str, i: anyhow::Result<Figure>, l: Option<Figure>) -> Str
     format!("{label:<17} | {is:>10} | {ls:>10} | {ratio:>10} | {ifirst:>10} | {lfirst:>11}")
 }
 
-fn print_compare_row(label: String, i: anyhow::Result<Figure>, l: Option<Figure>) {
+fn print_compare_row(label: String, i: anyhow::Result<Figure>, l: Option<Figure>, note: &str) {
     // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
-    println!("{}", compare_row(&label, i, l));
+    println!("{}{note}", compare_row(&label, i, l));
+}
+
+/// Whether llama-bench's restore is read off its run and matched at depth, on this device.
+fn reads_restore(dev: &str, ngl: usize) -> bool {
+    ngl > 0 && dev.to_ascii_lowercase().starts_with("vulkan")
+}
+
+/// What a row says of its rep pause, where the cell's restore is matched.
+fn pause_note(matched: bool, pause_ms: Option<f64>) -> String {
+    match (matched, pause_ms) {
+        (false, _) => String::new(),
+        (true, Some(ms)) => format!("  rep pause {ms:.1} ms"),
+        (true, None) => "  rep pause not read".to_string(),
+    }
 }
 
 /// Compare infr vs llama.cpp on coding-agent-shaped workloads. Shells out to `infr bench` (this
@@ -486,9 +580,18 @@ pub fn cmd_compare(
         cfg.clone(),
         globals,
     )?;
-    let infr_b = |cell: Cell| mb.infr(&cell).map(|r| Figure::of(&[r]));
+    let infr_b = |cell: Cell| mb.infr(&cell, None).map(|r| Figure::of(&[r]));
     let llama_b = |cell: Cell| mb.llama(&cell).map(|r| Figure::of(&[r]));
-    let row = |cell: Cell| print_compare_row(cell.label(), infr_b(cell), llama_b(cell));
+    let row = |cell: Cell| {
+        let (infr, llama) = mb.measure_both(&cell, None);
+        let pause_ms = llama.as_ref().and_then(Run::pause_ms);
+        print_compare_row(
+            cell.label(),
+            infr.map(|r| Figure::of(&[r])),
+            llama.map(|r| Figure::of(&[r])),
+            &pause_note(mb.matches_restore(&cell), pause_ms),
+        );
+    };
 
     let model_name = Path::new(model)
         .file_name()
@@ -530,6 +633,7 @@ pub fn cmd_compare(
             "dg-step".to_string(),
             infr.map(|r| Figure::plain(r.parallel_ts)),
             llama.as_ref().map(|r| Figure::plain(r.step_ts)),
+            "",
         );
         let fmt_st = |ts: Option<f64>, st: Option<f64>| match (ts, st) {
             (Some(t), Some(s)) => format!("{t:.1} t/s @ {s:.0} steps"),
@@ -583,12 +687,13 @@ pub fn cmd_compare(
             _ => None,
         };
         // infr-vs-llama @ baseline
-        print_compare_row(Cell::tg(N, 0).label(), infr_base, llama_base);
+        print_compare_row(Cell::tg(N, 0).label(), infr_base, llama_base, "");
         // infr-vs-llama @ MTP
         print_compare_row(
             format!("mtp{N}"),
             infr_mtp.map(Figure::plain),
             llama_mtp.map(Figure::plain),
+            "",
         );
         let fmt_x = |v: Option<f64>| v.map_or_else(|| "-".into(), |v| format!("{v:.2}x"));
         // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
@@ -619,7 +724,7 @@ pub fn cmd_compare(
     }
     if ctx.iter().any(|&d| d > 0) {
         // print-ok: program OUTPUT — the line under the tables about their cells at depth.
-        println!("\n{DEPTH_NOTE}");
+        println!("\n{}", depth_note(reads_restore(dev, ngl)));
     }
     Ok(())
 }

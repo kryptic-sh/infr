@@ -474,6 +474,11 @@ pub enum Cmd {
         /// needs is refused, never repeated. Every result line names its workload.
         #[arg(long, value_name = "WORKLOAD")]
         workload: Option<String>,
+        /// Busy-wait this long before each rep, after the depth is truncated to or refilled, with
+        /// no GPU work meanwhile (Vulkan). `infr compare` passes llama-bench's restore time at depth,
+        /// so that both tools' reps start on a card equally idle.
+        #[arg(long, value_name = "MS", default_value_t = 0.0)]
+        rep_pause_ms: f64,
         /// Shared device/config flags: `--dev` (Vulkan/metal/cpu), `-u`/`--ubatch`, `-t`/`--threads`
         /// (`--ctx` is accepted too; it just sets INFR_CTX).
         #[command(flatten)]
@@ -492,18 +497,20 @@ pub enum Cmd {
         #[arg(long, conflicts_with = "standard")]
         sweep: bool,
         /// The benchmark standard (docs/plan/40-benchmark-standard.md) on EVERY model given: the
-        /// shallow, continuity, first-prompt and per-depth cells, with the depths from `--ctx`, the
-        /// reply from `--gen` and the turns from `--turn`. Each cell runs twice per tool in ABBA
-        /// order (infr, llama.cpp, llama.cpp, infr) at `-r` counted reps or more each (see `-r`),
-        /// and prints a `Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama` markdown
-        /// table. A cell whose depth + prompt + reply passes the model's trained context, or that
-        /// does not fit the device, is listed as `not run: context` or `not run: memory`, a tool
-        /// failure as `error: <last line>`, and a cell where one tool failed on its second round
-        /// keeps the first as `<t/s> (partial: <cause>)` with no ratio; none is dropped. A model
-        /// that does not resolve, is not supported (diffusion-gemma) or whose context cannot be
-        /// read is a row of its own (`error: …`, `not run: unsupported`, `not run: context unknown
-        /// (…)`). A long run: each cell is four bench processes, so pick `--ctx` depths and models
-        /// to fit the time.
+        /// shallow, continuity, first-prompt and per-depth cells, with the depths from `--ctx`,
+        /// the reply from `--gen` and the turns from `--turn`. Each cell runs twice per tool in
+        /// ABBA order (infr, llama.cpp, llama.cpp, infr; llama.cpp first at depth, where infr's
+        /// reps pause as long as llama-bench's restore) at `-r` counted reps or more each (see
+        /// `-r`), and prints a
+        /// `Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama` markdown table. A cell
+        /// whose depth + prompt + reply passes the model's trained context, or that does not fit
+        /// the device, is listed as `not run: context` or `not run: memory`, a tool failure as
+        /// `error: <last line>`, and a cell where one tool failed on its second round keeps the
+        /// first as `<t/s> (partial: <cause>)` with no ratio; none is dropped. A model that does
+        /// not resolve, is not supported (diffusion-gemma) or whose context cannot be read is a
+        /// row of its own (`error: …`, `not run: unsupported`, `not run: context unknown (…)`).
+        /// A long run: each cell is four bench processes, so pick `--ctx` depths and models to
+        /// fit the time.
         #[arg(long, conflicts_with = "sweep")]
         standard: bool,
         /// With `--standard`: print one JSON object on stdout instead of the table, with each

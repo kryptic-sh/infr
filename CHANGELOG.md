@@ -6,8 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Breaking
+
+- **`SeamModel::bench_vulkan` takes a `rep_pause`**, the time it busy-waits
+  before each rep, and `BenchPlacement` gains the field `rep_pause`.
+- **`infr compare --standard --json` gives each round a `rep_pause_ms`**, `null`
+  where infr's reps did not pause.
+
+### Added
+
+- **`infr bench --rep-pause-ms`** busy-waits before each rep with no GPU work
+  (Vulkan, off by default). The result line and `--json` show it where it was
+  set.
+
 ### Fixed
 
+- **`infr compare` starts both tools from an idle card at depth** on a Vulkan
+  device. `llama-bench` restores its state before each rep with no shader work,
+  so on a card that clocks down its reps started cold while infr's followed each
+  other. infr's reps now pause as long as that restore, and the tables say so or
+  say that it was not read. Ratios at depth recorded before compare a busy infr
+  with an idle llama.cpp.
 - **`infr serve` and `infr multi` close leftover connections when they stop.**
   Once no request is being prepared or generated, a connection with nothing left
   to write is closed after 3 seconds, and one whose reply its client is behind

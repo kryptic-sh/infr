@@ -244,6 +244,7 @@ fn a_failed_infr_cell_logs_what_it_said() {
             "pp512@d0".into(),
             Err(anyhow::anyhow!("the child ran out of memory")),
             Some(Figure::plain(1.0)),
+            "",
         )
     });
     assert!(log.contains("pp512@d0"), "{log}");
@@ -631,4 +632,12 @@ fn the_compare_and_sweep_rows_show_each_tool_s_first_rep() {
     );
     let row = sweep::sweep_row("m", "p", ["a", "b", "c", "d", "e"]);
     assert_eq!(cells(&row)[1..], ["a", "b", "c", "d", "e"]);
+}
+
+/// A row at depth says how long infr's reps paused, or that the restore could not be read.
+#[test]
+fn a_row_says_its_rep_pause() {
+    assert_eq!(pause_note(false, None), "");
+    assert_eq!(pause_note(true, Some(21.64)), "  rep pause 21.6 ms");
+    assert_eq!(pause_note(true, None), "  rep pause not read");
 }

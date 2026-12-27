@@ -31,17 +31,32 @@ pub const DRIFT_MARK: char = '\u{2020}';
 /// The mark beside a figure where a run counts fewer reps than it had to ([`Run::short`]).
 pub const SHORT_MARK: char = '\u{2021}';
 
-/// The line under a table that holds a cell at depth: what the two tools do not share there.
-pub const DEPTH_NOTE: &str = "At depth, llama-bench restores its saved state before each rep, \
-    with no GPU work meanwhile, so a card that clocks down starts llama.cpp's reps cold while \
-    infr's follow each other: a ratio at depth may flatter infr there.";
+/// The line under a table that holds a cell at depth, where the restore is read and matched.
+pub const DEPTH_NOTE: &str = "Cells at depth are measured from an idle card for both tools: \
+    llama-bench restores its saved state before each rep with no shader work, and infr's reps \
+    pause as long (the rep pause). Where that time was not read, infr's reps did not pause and a \
+    ratio may flatter infr.";
+
+/// That line where the restore is not read (no Vulkan device).
+pub const DEPTH_NOTE_UNMATCHED: &str = "Cells at depth: llama-bench restores its saved state \
+    before each rep with no shader work, and infr's reps did not pause (the restore is read on \
+    Vulkan only), so on a card that clocks down a ratio may flatter infr.";
+
+/// The line for cells at depth, `read` where llama-bench's restore is read and matched.
+pub fn depth_note(read: bool) -> &'static str {
+    if read {
+        DEPTH_NOTE
+    } else {
+        DEPTH_NOTE_UNMATCHED
+    }
+}
 
 /// The line that explains how the figures are taken and what the marks say.
 pub fn rule_note() -> String {
     format!(
         "A figure is the mean of the reps after a run's warm-up: its leading reps up to \
          {WARMUP_WORK_SECS} s of timed work, at depth its first rep. The first rep and the \
-         figure answer different questions (a short request after a pause, a busy card). \
+         figure answer different questions (the first request after a pause, and a later one). \
          {DRIFT_MARK}: the halves of a run's counted reps differ by more than {}%; no mark can also \
          mean not checked (fewer than {DRIFT_MIN_REPS} counted). {SHORT_MARK}: a run still counted \
          too few reps after its reruns (at most {MAX_MEASURE_RUNS} runs of up to {MAX_RUN_REPS} \
@@ -97,6 +112,11 @@ pub fn llama_reps(row: &Value, want: usize) -> Result<Vec<Rep>, String> {
         .collect())
 }
 
+/// The timed seconds of `reps`, in order.
+pub fn rep_secs(reps: &[Rep]) -> Vec<f64> {
+    reps.iter().map(|r| r.secs).collect()
+}
+
 /// One timed rep.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rep {
@@ -112,6 +132,9 @@ pub struct Run {
     warmup: usize,
     /// The counted reps the run had to have.
     wanted: usize,
+    /// At depth, the time with no work before each rep: llama-bench's restore as read off its
+    /// run, or the pause infr's was given.
+    pause_ms: Option<f64>,
 }
 
 impl Run {
@@ -123,7 +146,17 @@ impl Run {
             reps,
             warmup,
             wanted,
+            pause_ms: None,
         }
+    }
+
+    pub fn with_pause(mut self, pause_ms: Option<f64>) -> Self {
+        self.pause_ms = pause_ms;
+        self
+    }
+
+    pub fn pause_ms(&self) -> Option<f64> {
+        self.pause_ms
     }
 
     /// Every rep, each with whether it counts.

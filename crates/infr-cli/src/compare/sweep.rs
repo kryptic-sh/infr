@@ -101,27 +101,19 @@ pub fn cmd_compare_sweep(
             };
             // Cooldown between metric pairs (infr + llama.cpp) to reduce thermal coupling.
             std::thread::sleep(std::time::Duration::from_secs(10));
-            // A cold/low-power GPU can flub Vulkan device init on the first subprocess launch
-            // after a while-idle; one retry absorbs that without forcing a manual re-run of the
-            // whole sweep for one bad cell.
-            let mut iv = mb.infr(&cell);
-            if let Err(e) = &iv {
-                tracing::warn!("infr bench failed ({short} {metric_label}), retrying once: {e:#}");
-                std::thread::sleep(std::time::Duration::from_secs(3));
-                iv = mb.infr(&cell);
-            }
-            let mut lv = mb.llama(&cell);
-            if lv.is_none() {
-                tracing::warn!("llama-bench failed ({short} {metric_label}), retrying once");
-                std::thread::sleep(std::time::Duration::from_secs(3));
-                lv = mb.llama(&cell);
-            }
+            let name = format!("{short} {metric_label}");
+            let (iv, lv) = mb.measure_both(&cell, Some(&name));
+            let note = pause_note(
+                mb.matches_restore(&cell),
+                lv.as_ref().and_then(Run::pause_ms),
+            );
             print_sweep_cell(
                 short,
                 &metric_label,
                 iv.map(|r| Figure::of(&[r])),
                 lv.map(|r| Figure::of(&[r])),
-                &format!("infr bench failed ({short} {metric_label})"),
+                &format!("infr bench failed ({name})"),
+                &note,
                 &mut rows,
             );
         }
@@ -142,6 +134,7 @@ pub fn cmd_compare_sweep(
                 iv.map(Figure::plain),
                 lv.map(Figure::plain),
                 &format!("infr mtp bench failed ({short})"),
+                "",
                 &mut rows,
             );
         } else {
@@ -151,7 +144,7 @@ pub fn cmd_compare_sweep(
     }
     if depth > 0 {
         // print-ok: program OUTPUT — the line under the table about its cells at depth.
-        println!("\n{DEPTH_NOTE}");
+        println!("\n{}", depth_note(reads_restore(dev, ngl)));
     }
     // Worst-first: the top of this list is the next perf target. NaN-safe (`total_cmp`) so a single
     // malformed subprocess-JSON value (→ a NaN ratio) sorts to the end instead of panicking the
@@ -192,6 +185,7 @@ fn print_sweep_cell(
     iv: anyhow::Result<Figure>,
     lv: Option<Figure>,
     err_ctx: &str,
+    note: &str,
     rows: &mut Vec<(String, String, f64, f64)>,
 ) {
     if let Err(e) = &iv {
@@ -206,7 +200,7 @@ fn print_sweep_cell(
     let cells = figure_cells(&iv, lv.as_ref());
     // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
     println!(
-        "{}",
+        "{}{note}",
         sweep_row(short, metric_label, cells.each_ref().map(String::as_str))
     );
 }

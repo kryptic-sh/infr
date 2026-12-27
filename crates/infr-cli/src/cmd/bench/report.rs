@@ -98,8 +98,12 @@ pub(super) fn bench_json_line(
             };
             let kv_k = infr_core::decode_spec::block_spec(p.kv_k).name;
             let kv_v = infr_core::decode_spec::block_spec(p.kv_v).name;
+            let pause = match p.rep_pause.as_secs_f64() * 1e3 {
+                ms if ms > 0.0 => format!(", \"rep_pause_ms\": {ms:.1}"),
+                _ => String::new(),
+            };
             format!(
-                ", \"ubatch\": {}, \"ubatch_pinned\": {}, \"kv_k\": {}, \"kv_v\": {}, \"submit_cap\": {}{experts}",
+                ", \"ubatch\": {}, \"ubatch_pinned\": {}, \"kv_k\": {}, \"kv_v\": {}, \"submit_cap\": {}{experts}{pause}",
                 p.ubatch,
                 p.ubatch_pinned,
                 serde_json::Value::from(kv_k),
@@ -163,8 +167,12 @@ pub(super) fn placement_note(p: Option<&infr_llama::BenchPlacement>) -> String {
     } else {
         format!("{kv_k}/{kv_v}")
     };
+    let pause = match p.rep_pause.as_secs_f64() * 1e3 {
+        ms if ms > 0.0 => format!(", rep pause {ms:.1} ms"),
+        _ => String::new(),
+    };
     format!(
-        " [ubatch {}{}, kv {kv}, submit {}{experts}]",
+        " [ubatch {}{}, kv {kv}, submit {}{experts}{pause}]",
         p.ubatch,
         if p.ubatch_pinned { " pinned" } else { "" },
         if p.submit_cap == 0 {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::compare::reps::{DEPTH_NOTE, DEPTH_NOTE_UNMATCHED};
 
 /// A run that counts `rates`: one warm-up rep of 2 s, then they.
 fn run_of(rates: &[f64]) -> Run {
@@ -16,7 +17,7 @@ fn ran(rounds: &[&[f64]]) -> Side {
 #[test]
 fn a_cell_runs_infr_llama_llama_infr() {
     let mut order = Vec::new();
-    let (infr, llama) = run_cell(|tool| {
+    let (infr, llama) = run_cell(ABBA, |tool| {
         order.push(tool);
         Ok(run_of(&[order.len() as f64]))
     });
@@ -29,7 +30,7 @@ fn a_cell_runs_infr_llama_llama_infr() {
 #[test]
 fn a_failing_tool_is_recorded_and_the_other_still_runs() {
     let mut calls = Vec::new();
-    let (infr, llama) = run_cell(|tool| {
+    let (infr, llama) = run_cell(ABBA, |tool| {
         calls.push(tool);
         match tool {
             Tool::Infr => Err(Failure::Memory),
@@ -45,7 +46,7 @@ fn a_failing_tool_is_recorded_and_the_other_still_runs() {
 #[test]
 fn a_failure_in_the_second_round_keeps_the_first_and_says_so() {
     let mut infr_runs = 0;
-    let (infr, llama) = run_cell(|tool| match tool {
+    let (infr, llama) = run_cell(ABBA, |tool| match tool {
         Tool::Llama => Ok(run_of(&[50.0])),
         Tool::Infr => {
             infr_runs += 1;
@@ -66,6 +67,7 @@ fn a_failure_in_the_second_round_keeps_the_first_and_says_so() {
         quant: "q".into(),
         shape: "pp512@d0".into(),
         at_depth: false,
+        matched: false,
         load: None,
         infr,
         llama,
@@ -238,6 +240,7 @@ fn row(infr: Side, llama: Side) -> CellRow {
         quant: "Q4_K_M".into(),
         shape: "pp512@d0".into(),
         at_depth: false,
+        matched: false,
         load: Some(0.5),
         infr,
         llama,
@@ -258,7 +261,7 @@ fn a_table_row_has_the_plan_s_six_columns() {
     );
     assert_eq!(
         r.detail_row(),
-        "| Qwen3-0.6B | pp512@d0 | 2764-2764 | 2649-2649 | 1.0 | 1.0 | 0.50 |"
+        "| Qwen3-0.6B | pp512@d0 | 2764-2764 | 2649-2649 | 1.0 | 1.0 | - | - | 0.50 |"
     );
 }
 
@@ -442,7 +445,9 @@ mod stubs {
         let stub = Stub::printing(INFR_JSON);
         let mb = bench_harness(stub.exe.clone(), Vec::new());
         let mut prov = Provenance::default();
-        let reps = mb.standard_infr(&Cell::pp(512, 0), 3, &mut prov).unwrap();
+        let reps = mb
+            .standard_infr(&Cell::pp(512, 0), 3, None, &mut prov)
+            .unwrap();
         assert_eq!(rates(&reps), [1353.29, 1356.00, 1360.38]);
         let infr = prov.infr.unwrap();
         assert_eq!(infr["ubatch"], 512);
@@ -456,7 +461,7 @@ mod stubs {
         let stub = Stub::failing(&no_kv_fits_stderr());
         let mb = bench_harness(stub.exe.clone(), Vec::new());
         let err = mb
-            .standard_infr(&Cell::pp(4096, 16384), 3, &mut Provenance::default())
+            .standard_infr(&Cell::pp(4096, 16384), 3, None, &mut Provenance::default())
             .unwrap_err();
         assert_eq!(err, Failure::Memory);
     }
@@ -467,9 +472,10 @@ mod stubs {
         let mut mb = bench_harness("infr".into(), Vec::new());
         mb.llama_bench = stub.exe.to_string_lossy().into_owned();
         let mut prov = Provenance::default();
-        let reps = mb
+        let (reps, pause) = mb
             .standard_llama(&Cell::pg(2048, 256, 16384), 3, &mut prov)
             .unwrap();
+        assert_eq!(pause, None, "the stub printed no progress");
         assert_eq!(rates(&reps), [1251.58, 1220.87, 1215.68]);
         let llama = prov.llama.unwrap();
         assert_eq!(llama["build_commit"], "d8c5a344f");
@@ -523,7 +529,7 @@ printf "\"samples_ts\": [%s], \"samples_ns\": [%s]}]", list(128000, 256000), lis
         mb.llama_bench = llama.exe.to_string_lossy().into_owned();
         mb.reps = 3;
         let cell = Cell::pp(512, 0);
-        let i = mb.infr(&cell).unwrap();
+        let i = mb.infr(&cell, None).unwrap();
         let l = mb.llama(&cell).unwrap();
         assert_eq!(calls(&infr), "4\n1020\n");
         assert_eq!(calls(&llama), "4\n1020\n");
@@ -532,6 +538,99 @@ printf "\"samples_ts\": [%s], \"samples_ns\": [%s]}]", list(128000, 256000), lis
             assert_eq!(run.first().unwrap().ts, 128_000.0);
             assert!(!run.short());
         }
+    }
+
+    /// At depth llama.cpp runs first, and infr's child gets its restore as the rep pause.
+    #[test]
+    fn at_depth_infr_s_reps_pause_as_long_as_llama_s_restore() {
+        let infr = Stub::new(
+            r#"[ $# -eq 0 ] && exit 0
+echo "$*" >> "$(dirname "$0")/calls"
+echo '[{"reps_ts": [1000, 1000]}]'"#,
+        );
+        let llama = Stub::new(
+            r#"[ $# -eq 0 ] && exit 0
+echo "$*" >> "$(dirname "$0")/calls"
+for l in "depth run 1/2" "prompt run 1/2"; do echo "$l" >&2; done
+sleep 0.3
+for l in "depth run 2/2 (cached)" "prompt run 2/2"; do echo "$l" >&2; done
+echo '[{"n_prompt": 4, "n_gen": 0, "samples_ts": [1000, 1000], "samples_ns": [1, 1]}]'"#,
+        );
+        let mut mb = bench_harness(infr.exe.clone(), Vec::new());
+        mb.llama_bench = llama.exe.to_string_lossy().into_owned();
+        let cell = Cell::pp(4, 4096);
+        let mut pause_ms = None;
+        let mut prov = Provenance::default();
+        let mut run = |tool| standard_run(&mb, &cell, 1, tool, &mut pause_ms, &mut prov);
+        let (i, l) = run_cell(mb.round_order(&cell), &mut run);
+        let restored: f64 = l.pauses(true).split(", ").next().unwrap().parse().unwrap();
+        // Well under the stub's sleep: a loaded machine can read the lines before it late.
+        assert!((150.0..5000.0).contains(&restored), "{restored}");
+        // Both of infr's rounds follow llama.cpp's first one.
+        assert_eq!(i.pauses(true), format!("{restored:.1}, {restored:.1}"));
+        let json = i.to_json()["rounds"][0]["rep_pause_ms"].as_f64().unwrap();
+        assert!((json - restored).abs() < 0.1, "{json}");
+        let args = calls(&infr);
+        assert!(
+            args.contains(&format!("--rep-pause-ms {restored:.1}")),
+            "{args}"
+        );
+        assert!(calls(&llama).contains("--progress"));
+        // At depth 0 nothing is read and nothing pauses.
+        assert!(!mb.matches_restore(&Cell::pp(4, 0)));
+        assert_eq!(mb.round_order(&Cell::pp(4, 0))[0], Tool::Infr);
+        mb.ngl = 0;
+        assert!(!mb.matches_restore(&cell));
+        mb.ngl = 99;
+        for dev in ["metal", "cpu"] {
+            mb.dev = dev.into();
+            assert!(!mb.matches_restore(&cell), "{dev}");
+        }
+    }
+
+    /// The pair `infr compare` and `--sweep` measure: llama.cpp first at depth, its restore
+    /// handed to infr, and the old order without a pause at depth 0.
+    #[test]
+    fn both_tools_run_in_the_order_the_pause_needs() {
+        let log = std::env::temp_dir().join(format!("infr-compare-order-{}", std::process::id()));
+        let infr = Stub::new(&format!(
+            r#"[ $# -eq 0 ] && exit 0
+echo "infr $*" >> "{}"
+echo '[{{"reps_ts": [1, 1]}}]'"#,
+            log.display()
+        ));
+        let llama = Stub::new(&format!(
+            r#"[ $# -eq 0 ] && exit 0
+echo "llama $*" >> "{}"
+case "$*" in *"-d 4096"*) ns=1 ;; *) ns=2000000000 ;; esac
+for l in "depth run 1/2" "prompt run 1/2"; do echo "$l" >&2; done
+sleep 0.3
+for l in "depth run 2/2 (cached)" "prompt run 2/2"; do echo "$l" >&2; done
+echo "[{{\"n_prompt\": 4, \"n_gen\": 0, \"samples_ts\": [1, 1], \"samples_ns\": [$ns, $ns]}}]""#,
+            log.display()
+        ));
+        let mut mb = bench_harness(infr.exe.clone(), Vec::new());
+        mb.llama_bench = llama.exe.to_string_lossy().into_owned();
+        let measured = |cell| {
+            std::fs::remove_file(&log).ok();
+            let (infr, llama) = mb.measure_both(&cell, None);
+            let order = std::fs::read_to_string(&log).unwrap();
+            (infr.unwrap(), llama.unwrap(), order)
+        };
+        let (i, l, order) = measured(Cell::pp(4, 4096));
+        let ms = l.pause_ms().unwrap();
+        assert!(ms >= 150.0, "{ms}");
+        assert_eq!(i.pause_ms(), Some(ms));
+        assert!(order.starts_with("llama "), "{order}");
+        assert!(
+            order.contains(&format!("--rep-pause-ms {ms:.1}")),
+            "{order}"
+        );
+        let (i, l, order) = measured(Cell::pp(4, 0));
+        assert_eq!((i.pause_ms(), l.pause_ms()), (None, None));
+        assert!(order.starts_with("infr "), "{order}");
+        assert!(!order.contains("--rep-pause-ms"), "{order}");
+        std::fs::remove_file(&log).ok();
     }
 
     #[test]
@@ -544,7 +643,7 @@ printf "\"samples_ts\": [%s], \"samples_ns\": [%s]}]", list(128000, 256000), lis
         let mut mb = bench_harness(infr.exe.clone(), Vec::new());
         mb.llama_bench = llama.exe.to_string_lossy().into_owned();
         let cell = Cell::pp(512, 0);
-        let err = mb.infr(&cell).unwrap_err().to_string();
+        let err = mb.infr(&cell, None).unwrap_err().to_string();
         assert_eq!(err, "infr bench: 1 reps in reps_ts, expected 2");
         let log = crate::test_log::logged(|| assert!(mb.llama(&cell).is_none()));
         assert!(log.contains("1 reps in samples_ts, expected 2"), "{log}");
@@ -568,6 +667,32 @@ fn the_depth_note_goes_with_a_cell_at_depth() {
     let o = opts(&[], &[]);
     assert_eq!(standard_json(&o, &[run(false)])["depth_note"], Value::Null);
     assert_eq!(standard_json(&o, &[run(true)])["depth_note"], DEPTH_NOTE);
+    // Where no restore is read, the note says that infr did not pause.
+    let metal = StandardOpts {
+        dev: "metal",
+        ..opts(&[], &[])
+    };
+    assert_eq!(
+        standard_json(&metal, &[run(true)])["depth_note"],
+        DEPTH_NOTE_UNMATCHED
+    );
+}
+
+/// A restore that was to be matched and was not read says so in the details.
+#[test]
+fn an_unread_restore_is_said_in_the_details() {
+    let mut r = row(ran(&[&[1.0]]), ran(&[&[1.0]]));
+    assert!(
+        r.detail_row().contains("| - | - | 0.50 |"),
+        "{}",
+        r.detail_row()
+    );
+    r.matched = true;
+    assert!(
+        r.detail_row().contains("| not read | not read | 0.50 |"),
+        "{}",
+        r.detail_row()
+    );
 }
 
 /// Two rounds of unequal length weigh alike: the mean of their means, not of their reps.
@@ -602,7 +727,7 @@ fn each_tool_s_first_rep_is_in_its_own_column() {
     };
     assert_eq!(
         row(side(7.0), side(9.0)).detail_row(),
-        "| Qwen3-0.6B | pp512@d0 | 50.0-50.0 | 50.0-50.0 | 7.0 | 9.0 | 0.50 |"
+        "| Qwen3-0.6B | pp512@d0 | 50.0-50.0 | 50.0-50.0 | 7.0 | 9.0 | - | - | 0.50 |"
     );
 }
 
@@ -610,7 +735,24 @@ fn each_tool_s_first_rep_is_in_its_own_column() {
 fn a_row_knows_whether_its_cell_is_at_depth() {
     let run = ModelRun::failed("m".into(), "q".into(), None, "x".into());
     let none = || Side::NotRun("x".into());
-    let at = |cell| CellRow::new(&run, &cell, None, none(), none()).at_depth;
+    let at = |cell| CellRow::new(&run, &cell, false, None, none(), none()).at_depth;
     assert!(at(Cell::pp(4, 4096)));
     assert!(!at(Cell::pp(4096, 0)));
+}
+
+/// The header says that llama.cpp goes first at depth only where it does.
+#[test]
+fn the_header_gives_the_order_the_cells_run_in() {
+    let on = |dev, ngl| {
+        header(&StandardOpts {
+            dev,
+            ngl,
+            ..opts(&[], &[])
+        })
+    };
+    let first = "ABBA order (llama.cpp first at depth), llama-bench";
+    assert!(on("Vulkan0", 99).contains(first));
+    for other in [on("metal", 99), on("Vulkan0", 0)] {
+        assert!(other.contains("ABBA order, llama-bench"), "{other}");
+    }
 }

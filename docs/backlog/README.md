@@ -124,7 +124,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 ## Vulkan kernels and performance
 
 - [The activation arena is planned again on every forward](arena-plan-every-forward.md)
-- [`infr compare`: the tools do not start a rep in the same state](compare-depth-state.md)
+- [`infr compare`: other ways to one state at depth, and short prompts](compare-depth-state.md)
 - [The `llama-bench` workload decodes unchained on a GPU](bench-fed-decode-chain.md)
 - [Ternary-Bonsai-2-2B's attention is a third of its deep prefill on the RX 9060 XT](bonsai2-attention-at-depth.md)
 - [A lost GPU hangs the tensor-parallel all-reduce](bounded-all-reduce-wait.md)

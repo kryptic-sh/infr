@@ -306,9 +306,20 @@ fn dispatch(
             ngl,
             json,
             workload,
+            rep_pause_ms,
             ..
         } => cmd_bench(
-            &model, n_prompt, n_gen, depth, pg, reps, ngl, json, workload, cfg,
+            &model,
+            n_prompt,
+            n_gen,
+            depth,
+            pg,
+            reps,
+            ngl,
+            json,
+            workload,
+            rep_pause_ms,
+            cfg,
         ),
         Cmd::Compare {
             models,

@@ -63,6 +63,7 @@ fn bench_json_line_parses_and_leads_with_avg_ts() {
         submit_cap: 112,
         experts_paged: 48,
         expert_layers: 48,
+        rep_pause: std::time::Duration::ZERO,
     };
     for (name, line) in [
         ("bare", bench_json_line(&samples, "llama-bench", None, None)),
@@ -199,6 +200,7 @@ fn placement_note_distinguishes_unlimited_from_split() {
         submit_cap: 0,
         experts_paged: 0,
         expert_layers: 0,
+        rep_pause: std::time::Duration::ZERO,
     };
     let s = placement_note(Some(&base));
     assert_eq!(s, " [ubatch 1024, kv f16, submit unlimited]");
@@ -210,6 +212,7 @@ fn placement_note_distinguishes_unlimited_from_split() {
         submit_cap: 112,
         experts_paged: 48,
         expert_layers: 48,
+        rep_pause: std::time::Duration::ZERO,
     };
     assert_eq!(
         placement_note(Some(&split)),
@@ -254,7 +257,7 @@ fn placement_note_distinguishes_unlimited_from_split() {
 fn metal_is_refused_before_the_model_is_looked_for() {
     let mut cfg = Config::default();
     cfg.device.dev = Some("metal".into());
-    let err = cmd_bench("", 1, 0, 0, None, 1, 999, false, None, &Arc::new(cfg))
+    let err = cmd_bench("", 1, 0, 0, None, 1, 999, false, None, 0.0, &Arc::new(cfg))
         .expect_err("no Metal here");
     assert!(err.to_string().contains("only available on macOS"), "{err}");
 }
@@ -262,7 +265,56 @@ fn metal_is_refused_before_the_model_is_looked_for() {
 #[test]
 fn sizes_past_any_context_are_refused() {
     let cfg = Arc::new(Config::default());
-    let err = cmd_bench("", 1, 1, usize::MAX, None, 1, 0, false, None, &cfg)
+    let err = cmd_bench("", 1, 1, usize::MAX, None, 1, 0, false, None, 0.0, &cfg)
         .expect_err("the sizes overflow");
     assert!(err.to_string().contains("more tokens"), "{err}");
+}
+
+/// Only the Vulkan arm waits before a rep, so a pause anywhere else is refused, as a negative
+/// one is everywhere.
+#[test]
+fn a_rep_pause_is_refused_where_nothing_would_wait() {
+    let run = |ms: f64, ngl: usize| {
+        let cfg = Arc::new(Config::default());
+        cmd_bench("", 1, 0, 0, None, 1, ngl, false, None, ms, &cfg)
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(run(5.0, 0), "`--rep-pause-ms` is for the Vulkan backend");
+    assert_eq!(
+        run(-1.0, 0),
+        "`--rep-pause-ms` takes a time of zero or more milliseconds"
+    );
+}
+
+/// A figure taken with a pause before each rep says so, in both shapes of the result line.
+#[test]
+fn a_rep_pause_is_on_the_result_line_and_in_its_json() {
+    let place = infr_llama::BenchPlacement {
+        ubatch: 1024,
+        ubatch_pinned: false,
+        kv_k: infr_core::DType::F16,
+        kv_v: infr_core::DType::F16,
+        submit_cap: 0,
+        experts_paged: 0,
+        expert_layers: 0,
+        rep_pause: std::time::Duration::from_micros(21_500),
+    };
+    assert_eq!(
+        placement_note(Some(&place)),
+        " [ubatch 1024, kv f16, submit unlimited, rep pause 21.5 ms]"
+    );
+    let line = bench_json_line(&[1.0], "llama-bench", None, Some(&place));
+    let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(v[0]["rep_pause_ms"].as_f64(), Some(21.5));
+    let none = infr_llama::BenchPlacement {
+        rep_pause: std::time::Duration::ZERO,
+        ..place
+    };
+    let line = bench_json_line(&[1.0], "llama-bench", None, Some(&none));
+    assert!(!line.contains("rep_pause_ms"), "{line}");
+    assert_eq!(
+        rep_pause_from_ms(21.5).unwrap(),
+        std::time::Duration::from_micros(21_500)
+    );
 }

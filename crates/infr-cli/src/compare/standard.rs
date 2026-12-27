@@ -8,10 +8,11 @@ use super::cells::{
     split_model_name, standard_cells,
 };
 use super::reps::{
-    DEPTH_NOTE, DRIFT_MAX, Figure, MAX_RUN_REPS, Rep, Run, WARMUP_WORK_SECS, infr_reps, llama_reps,
-    measure, rule_note,
+    DRIFT_MAX, Figure, MAX_RUN_REPS, Rep, Run, WARMUP_WORK_SECS, depth_note, infr_reps, llama_reps,
+    measure, rep_secs, rule_note,
 };
-use super::{ModelBench, llama_kv_flags};
+use super::restore::restore_ms;
+use super::{ModelBench, llama_kv_flags, reads_restore};
 use infr_core::config::Config;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -107,7 +108,12 @@ fn run_json(run: &Run) -> Value {
         .reps()
         .map(|(r, counted)| json!({ "t_s": r.ts, "secs": r.secs, "counted": counted }))
         .collect();
-    json!({ "reps": reps, "drift": run.drifts(), "short": run.short() })
+    json!({
+        "reps": reps,
+        "drift": run.drifts(),
+        "short": run.short(),
+        "rep_pause_ms": run.pause_ms(),
+    })
 }
 
 impl Side {
@@ -161,6 +167,25 @@ impl Side {
         }
     }
 
+    /// The rep pause of each round: `-` where the tool did not run or the restore is not
+    /// `matched`, "not read" where it should have been.
+    fn pauses(&self, matched: bool) -> String {
+        let all: Vec<String> = self
+            .rounds()
+            .iter()
+            .filter(|_| matched)
+            .map(|r| {
+                r.pause_ms()
+                    .map_or_else(|| "not read".to_string(), |ms| format!("{ms:.1}"))
+            })
+            .collect();
+        if all.is_empty() {
+            "-".to_string()
+        } else {
+            all.join(", ")
+        }
+    }
+
     fn to_json(&self) -> Value {
         let (status, failure) = match self {
             Self::Ran(_) => ("ok", None),
@@ -199,12 +224,30 @@ impl Progress {
     }
 }
 
-/// Run one cell on both tools in [`ABBA`] order. `run` measures one tool once and returns that
+/// [`ABBA`] with llama.cpp first: at depth infr's reps pause as long as llama-bench's restore
+/// took, which its run shows.
+const BAAB: [Tool; 4] = [Tool::Llama, Tool::Infr, Tool::Infr, Tool::Llama];
+
+impl ModelBench {
+    /// The order of `cell`'s rounds: llama.cpp first where its restore is matched.
+    fn round_order(&self, cell: &Cell) -> [Tool; 4] {
+        if self.matches_restore(cell) {
+            BAAB
+        } else {
+            ABBA
+        }
+    }
+}
+
+/// Run one cell on both tools in the order `order`. `run` measures one tool once and returns that
 /// run. A tool that fails is not run again for this cell, and keeps the rounds it took;
 /// the other tool still runs.
-pub fn run_cell(mut run: impl FnMut(Tool) -> Result<Run, Failure>) -> (Side, Side) {
+pub fn run_cell(
+    order: [Tool; 4],
+    mut run: impl FnMut(Tool) -> Result<Run, Failure>,
+) -> (Side, Side) {
     let (mut infr, mut llama) = (Progress::default(), Progress::default());
-    for tool in ABBA {
+    for tool in order {
         let progress = match tool {
             Tool::Infr => &mut infr,
             Tool::Llama => &mut llama,
@@ -225,18 +268,28 @@ pub struct CellRow {
     quant: String,
     shape: String,
     at_depth: bool,
+    /// Whether llama-bench's restore was to be read and matched.
+    matched: bool,
     load: Option<f64>,
     infr: Side,
     llama: Side,
 }
 
 impl CellRow {
-    fn new(run: &ModelRun, cell: &Cell, load: Option<f64>, infr: Side, llama: Side) -> Self {
+    fn new(
+        run: &ModelRun,
+        cell: &Cell,
+        matched: bool,
+        load: Option<f64>,
+        infr: Side,
+        llama: Side,
+    ) -> Self {
         Self {
             model: run.name.clone(),
             quant: run.quant.clone(),
             shape: cell.label(),
             at_depth: cell.depth > 0,
+            matched,
             load,
             infr,
             llama,
@@ -268,13 +321,15 @@ impl CellRow {
 
     fn detail_row(&self) -> String {
         format!(
-            "| {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             self.model,
             self.shape,
             self.infr.spread(),
             self.llama.spread(),
             self.infr.first_reps(),
             self.llama.first_reps(),
+            self.infr.pauses(self.matched),
+            self.llama.pauses(self.matched),
             self.load
                 .map_or_else(|| "n/a".to_string(), |l| format!("{l:.2}"))
         )
@@ -294,8 +349,9 @@ impl CellRow {
 const TABLE_HEADER: &str = "| Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama |\n\
                             | --- | --- | --- | ---: | ---: | ---: |";
 const DETAIL_HEADER: &str = "| Model | Shape | infr reps (min-max) | llama.cpp reps (min-max) | \
-                             infr first rep | llama.cpp first rep | 1-min load |\n\
-                             | --- | --- | ---: | ---: | ---: | ---: | ---: |";
+                             infr first rep | llama.cpp first rep | infr rep pause ms | \
+                             llama.cpp restore ms | 1-min load |\n\
+                             | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |";
 
 /// What `infr bench` and `llama-bench` each said about the build and placement they ran.
 #[derive(Default)]
@@ -368,9 +424,10 @@ impl ModelBench {
         &self,
         cell: &Cell,
         n: usize,
+        pause_ms: Option<f64>,
         prov: &mut Provenance,
     ) -> Result<Vec<Rep>, Failure> {
-        let args = cell.infr_args();
+        let args = self.infr_cell_args(cell, pause_ms);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = self
             .bench_command(n, &args)
@@ -399,14 +456,14 @@ impl ModelBench {
         cell: &Cell,
         n: usize,
         prov: &mut Provenance,
-    ) -> Result<Vec<Rep>, Failure> {
+    ) -> Result<(Vec<Rep>, Option<f64>), Failure> {
         let args = cell.llama_args();
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let mut cmd = self
+        let cmd = self
             .llama_command(n, &args)
             .map_err(|e| Failure::Error(format!("{e:#}")))?;
-        let out = cmd
-            .output()
+        let (out, lines) = self
+            .llama_output(cell, cmd)
             .map_err(|e| Failure::Error(format!("running llama-bench: {e}")))?;
         let stderr = String::from_utf8_lossy(&out.stderr);
         let (reps, row) = parse_llama_output(cell, n, &out.stdout, &stderr)?;
@@ -422,7 +479,39 @@ impl ModelBench {
                 ],
             )
         });
-        Ok(reps)
+        let pause_ms = restore_ms(&lines, &rep_secs(&reps));
+        Ok((reps, pause_ms))
+    }
+}
+
+/// One tool's run of `cell` for [`run_cell`], `pause_ms` holding llama-bench's restore as its
+/// last run showed it.
+fn standard_run(
+    mb: &ModelBench,
+    cell: &Cell,
+    reps: usize,
+    tool: Tool,
+    pause_ms: &mut Option<f64>,
+    prov: &mut Provenance,
+) -> Result<Run, Failure> {
+    match tool {
+        Tool::Infr => {
+            let pause = *pause_ms;
+            measure("infr", cell, reps, |n| {
+                mb.standard_infr(cell, n, pause, prov)
+            })
+            .map(|run| run.with_pause(pause))
+        }
+        Tool::Llama => {
+            let mut restored = None;
+            let run = measure("llama-bench", cell, reps, |n| {
+                let (reps, ms) = mb.standard_llama(cell, n, prov)?;
+                restored = ms;
+                Ok(reps)
+            })?;
+            *pause_ms = restored;
+            Ok(run.with_pause(restored))
+        }
     }
 }
 
@@ -542,12 +631,12 @@ impl ModelRun {
     }
 }
 
-/// [`DEPTH_NOTE`] where `runs` hold a row at depth.
-fn depth_note(runs: &[ModelRun]) -> Option<&'static str> {
+/// The line for cells at depth where `runs` hold a row at depth.
+fn note_at_depth(runs: &[ModelRun], opts: &StandardOpts) -> Option<&'static str> {
     runs.iter()
         .flat_map(|r| &r.rows)
         .any(|r| r.at_depth)
-        .then_some(DEPTH_NOTE)
+        .then(|| depth_note(reads_restore(opts.dev, opts.ngl)))
 }
 
 /// The whole run as one JSON object: every model, including those that did not run.
@@ -560,7 +649,7 @@ fn standard_json(opts: &StandardOpts, runs: &[ModelRun]) -> Value {
         "max_run_reps": MAX_RUN_REPS,
         "drift_max": DRIFT_MAX,
         "rounds": ROUNDS,
-        "depth_note": depth_note(runs),
+        "depth_note": note_at_depth(runs, opts),
         "llama_bench": opts.llama_bench,
         "models": runs.iter().map(ModelRun::to_json).collect::<Vec<_>>(),
     })
@@ -617,22 +706,36 @@ fn run_model(
         let load = load_1min();
         let (infr, llama) = match refusal(cell, n_ctx_train) {
             Some(why) => (Side::NotRun(why.into()), Side::NotRun(why.into())),
-            None => run_cell(|tool| {
-                let name = match tool {
-                    Tool::Infr => "infr",
-                    Tool::Llama => "llama-bench",
-                };
-                measure(name, cell, opts.reps, |n| match tool {
-                    Tool::Infr => mb.standard_infr(cell, n, &mut run.prov),
-                    Tool::Llama => mb.standard_llama(cell, n, &mut run.prov),
+            None => {
+                let order = mb.round_order(cell);
+                let mut pause_ms = None;
+                run_cell(order, |tool| {
+                    standard_run(&mb, cell, opts.reps, tool, &mut pause_ms, &mut run.prov)
                 })
-            }),
+            }
         };
-        let row = CellRow::new(&run, cell, load, infr, llama);
+        let row = CellRow::new(&run, cell, mb.matches_restore(cell), load, infr, llama);
         emit(opts.json, &row.table_row());
         run.rows.push(row);
     }
     run
+}
+
+/// The lines above the table: what ran, in which order, and how the figures are taken.
+fn header(opts: &StandardOpts) -> String {
+    let at_depth = if reads_restore(opts.dev, opts.ngl) {
+        " (llama.cpp first at depth)"
+    } else {
+        ""
+    };
+    format!(
+        "infr {BUILD_SHA}, device {}, -r {} (counted reps at least), {ROUNDS} rounds per cell in \
+         ABBA order{at_depth}, llama-bench {}. llama-bench does not report its build type.\n{}\n",
+        opts.dev,
+        opts.reps,
+        opts.llama_bench,
+        rule_note()
+    )
 }
 
 /// `infr compare --standard <models...>`: the standard set on every model, both tools alternating
@@ -653,18 +756,7 @@ pub fn cmd_compare_standard(
     llama_kv_flags(cfg)?;
     let cells = standard_cells(opts.depths, opts.gen_tokens, &turns);
 
-    emit(
-        opts.json,
-        &format!(
-            "infr {BUILD_SHA}, device {}, -r {} (counted reps at least), {ROUNDS} rounds per \
-             cell in ABBA order, llama-bench {}. llama-bench does not report its build type.\n\
-             {}\n",
-            opts.dev,
-            opts.reps,
-            opts.llama_bench,
-            rule_note()
-        ),
-    );
+    emit(opts.json, &header(opts));
     emit(opts.json, TABLE_HEADER);
 
     let mut runs: Vec<ModelRun> = Vec::new();
@@ -680,7 +772,7 @@ pub fn cmd_compare_standard(
         // print-ok: program OUTPUT — `infr compare --standard --json`; users pipe it.
         println!("{}", standard_json(opts, &runs));
     } else {
-        if let Some(note) = depth_note(&runs) {
+        if let Some(note) = note_at_depth(&runs, opts) {
             emit(false, &format!("\n{note}"));
         }
         emit(

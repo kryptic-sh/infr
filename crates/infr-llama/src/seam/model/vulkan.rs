@@ -418,6 +418,10 @@ impl SeamModel {
     /// or timed, feeds what `workload` says. Returns the per-rep tokens/sec samples AND the
     /// [`BenchPlacement`] the run actually used, so the number can be attributed after the fact
     /// instead of being an unlabelled throughput figure.
+    ///
+    /// Each rep busy-waits `rep_pause` once its KV is at `depth`, so it starts after a time with
+    /// no GPU work.
+    #[expect(clippy::too_many_arguments, reason = "the shape of one bench")]
     pub fn bench_vulkan(
         &self,
         workload: &BenchWorkload,
@@ -426,6 +430,7 @@ impl SeamModel {
         depth: usize,
         pg: Option<(usize, usize)>,
         reps: usize,
+        rep_pause: std::time::Duration,
     ) -> Result<(Vec<f64>, BenchPlacement)> {
         let vk = infr_vulkan::VulkanBackend::new_with(self.ecfg.clone())
             .map_err(|e| anyhow!("vulkan init: {e}"))?;
@@ -519,23 +524,26 @@ impl SeamModel {
                     unprofiled(depth + 1, 0, state)?; // warm the cache to `depth` (untimed)
                 }
             }
-            if let Some((p, g)) = pg {
-                // coding-agent turn: prompt ingest + reply generation timed together.
-                let s = run(depth + p, g, state)?;
-                Ok((p + g) as f64 / (s.prompt_secs + s.decode_secs).max(1e-9))
-            } else if n_gen > 0 {
-                // decode at depth: 1-token suffix feeds the loop, the timed part is the decode.
-                let s = run(depth + 1, n_gen, state)?;
-                Ok(n_gen as f64 / s.decode_secs.max(1e-9))
-            } else {
-                // +1: the suffix's LAST token is the decode feed and is never processed at
-                // gen=0, and a suffix of <= 2 skips batched prefill entirely — so `depth + N`
-                // measured N-1 batched rows (and pp2 measured nothing, reporting the 1e-9
-                // floor). With +1, exactly N rows batch-prefill (positions depth..depth+N) and
-                // prompt_secs covers precisely them — llama-bench's -p N semantics.
-                let s = run(depth + n_prompt + 1, 0, state)?;
-                Ok(n_prompt as f64 / s.prompt_secs.max(1e-9))
-            }
+            // Idle, after the KV is back at `depth`: what `rep_pause` asks of a rep's start.
+            after_pause(rep_pause, || {
+                if let Some((p, g)) = pg {
+                    // coding-agent turn: prompt ingest + reply generation timed together.
+                    let s = run(depth + p, g, state)?;
+                    Ok((p + g) as f64 / (s.prompt_secs + s.decode_secs).max(1e-9))
+                } else if n_gen > 0 {
+                    // decode at depth: 1-token suffix feeds the loop, the timed part is the decode.
+                    let s = run(depth + 1, n_gen, state)?;
+                    Ok(n_gen as f64 / s.decode_secs.max(1e-9))
+                } else {
+                    // +1: the suffix's LAST token is the decode feed and is never processed at
+                    // gen=0, and a suffix of <= 2 skips batched prefill entirely — so `depth + N`
+                    // measured N-1 batched rows (and pp2 measured nothing, reporting the 1e-9
+                    // floor). With +1, exactly N rows batch-prefill (positions depth..depth+N) and
+                    // prompt_secs covers precisely them — llama-bench's -p N semantics.
+                    let s = run(depth + n_prompt + 1, 0, state)?;
+                    Ok(n_prompt as f64 / s.prompt_secs.max(1e-9))
+                }
+            })
         };
         // Untimed warmup: uploads the weights and compiles the pipelines a generic turn hits.
         unprofiled(8, 2, &mut state)?;
@@ -585,10 +593,11 @@ impl SeamModel {
         // a safe point promotes it, so a resumed paged run reports what it actually
         // still pages rather than "every expert layer pages".
         let experts_paged = vk.paged_moe_layers().len();
-        Ok((
-            samples,
-            self.build_bench_placement(state.as_ref(), vk.submit_cap_now(), experts_paged),
-        ))
+        let placement = BenchPlacement {
+            rep_pause,
+            ..self.build_bench_placement(state.as_ref(), vk.submit_cap_now(), experts_paged)
+        };
+        Ok((samples, placement))
     }
 
     /// Build a [`BenchPlacement`] from the live session's KV state (falling back to the resolved
@@ -610,6 +619,21 @@ impl SeamModel {
             submit_cap,
             experts_paged,
             expert_layers: crate::seam::moe_expert_layers(&self.gguf, &self.cfg),
+            rep_pause: std::time::Duration::ZERO,
         }
     }
 }
+
+/// Run `timed` once `pause` has passed with no GPU work and the thread busy, as llama-bench's is
+/// while it restores its cache.
+fn after_pause<T>(pause: std::time::Duration, timed: impl FnOnce() -> T) -> T {
+    let start = std::time::Instant::now();
+    while start.elapsed() < pause {
+        std::hint::spin_loop();
+    }
+    timed()
+}
+
+#[cfg(test)]
+#[path = "vulkan_tests.rs"]
+mod tests;

@@ -29,6 +29,12 @@ fn check_bench_sizes(
         .context("`-p`, `-n`, `-d` and `--pg` ask for more tokens than any context holds")
 }
 
+/// `--rep-pause-ms` as the time each rep waits.
+fn rep_pause_from_ms(ms: f64) -> anyhow::Result<std::time::Duration> {
+    std::time::Duration::try_from_secs_f64(ms / 1e3)
+        .context("`--rep-pause-ms` takes a time of zero or more milliseconds")
+}
+
 /// Benchmark prefill (pp) or decode (tg) tok/s with the same -p/-n/-d/-r interface as
 /// `llama-bench`, so `infr bench` and `llama-bench` are directly comparable: by default it feeds
 /// `llama-bench`'s workload (random ids everywhere, the decode included), which matters on a
@@ -48,8 +54,10 @@ pub fn cmd_bench(
     ngl: usize,
     json: bool,
     workload: Option<String>,
+    rep_pause_ms: f64,
     cfg: &Arc<Config>,
 ) -> anyhow::Result<()> {
+    let rep_pause = rep_pause_from_ms(rep_pause_ms)?;
     // `--dev`/`-u`/`-t` reached the engine before the model loads: `--dev` and `-u` through this
     // `cfg` (which `VulkanBackend::new_with` reads its device pick off), `-t` through rayon's
     // global thread pool. So `--dev metal`/`--dev cpu` route here exactly like a raw
@@ -83,6 +91,10 @@ pub fn cmd_bench(
     if cfg!(not(target_os = "macos")) && matches!(backend, Backend::Metal) {
         return Err(metal_unavailable());
     }
+    anyhow::ensure!(
+        rep_pause.is_zero() || matches!(backend, Backend::Vulkan(_)),
+        "`--rep-pause-ms` is for the Vulkan backend"
+    );
     let (gguf, tok) = resolve(model, cfg)?;
     // Stamped before the model loads and checked before any arm reports, so the timed window is
     // covered end to end. Each sub-bench arm below stamps its own for the same reason.
@@ -91,6 +103,10 @@ pub fn cmd_bench(
     // `infr bench` measures infr's OWN decode shape (block prefill + canvas denoise, see
     // `cmd_bench_diffusion_gemma`'s doc) instead of routing through the AR pp/tg arms below.
     if infr_llama::diffusion::is_diffusion_gemma(&gguf)? {
+        anyhow::ensure!(
+            rep_pause.is_zero(),
+            "`--rep-pause-ms` does not apply to diffusion-gemma"
+        );
         if let Some(w) = &workload {
             anyhow::bail!(
                 "diffusion-gemma bench feeds its own repeated sentence (its sampler needs real \
@@ -156,7 +172,8 @@ pub fn cmd_bench(
     // (`-u`/`device.ubatch`) rides the same config. Nothing to set here — straight to the seam.
     let model = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg.clone())?;
     let workload = workload_arg.load(&model)?;
-    let (samples, placement) = model.bench_vulkan(&workload, n_prompt, n_gen, depth, pg, reps)?;
+    let (samples, placement) =
+        model.bench_vulkan(&workload, n_prompt, n_gen, depth, pg, reps, rep_pause)?;
     let label = if let Some((p, g)) = pg {
         format!("pg{p}+{g}")
     } else if n_gen > 0 {

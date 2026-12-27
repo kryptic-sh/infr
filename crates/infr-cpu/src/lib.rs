@@ -221,6 +221,8 @@ pub struct CpuBackend {
     /// The phase [`Backend::op_phase`] last set, which the emulation's table is keyed by;
     /// prefill until the first call.
     phase: Mutex<infr_core::precision::Phase>,
+    /// [`Backend::asks_canvas_in_graph`]: [`Self::with_canvas_in_graph`].
+    canvas_in_graph: bool,
     /// The forwards an emulated reference has executed of each graph ([`precision::graph_id`])
     /// in each phase, which number its forwards as the GPU's precision log numbered the run's:
     /// the table can hold an op forward by forward.
@@ -306,6 +308,7 @@ impl CpuBackend {
             emulation_refusal: Mutex::default(),
             paged_weights: std::sync::atomic::AtomicBool::new(false),
             phase: Mutex::new(infr_core::precision::Phase::Prefill),
+            canvas_in_graph: false,
             emulated_forwards: Mutex::default(),
             #[cfg(test)]
             double_whole_bank_stride: std::sync::atomic::AtomicBool::new(false),
@@ -379,6 +382,14 @@ impl CpuBackend {
             gated_rmsnorm,
             ..Self::reference_with(cfg)
         }
+    }
+
+    /// Ask the runner for a canvas denoise step's norm and self-conditioning in this
+    /// backend's graph ([`Backend::asks_canvas_in_graph`]), as the run it is a reference of
+    /// did, instead of computing them on the host.
+    pub fn with_canvas_in_graph(mut self, in_graph: bool) -> Self {
+        self.canvas_in_graph = in_graph;
+        self
     }
 
     /// An error unless this emulated reference executed, of every graph the emulated GPU run
@@ -704,6 +715,10 @@ impl Backend for CpuBackend {
 
     fn sync(&self) -> Result<()> {
         Ok(())
+    }
+
+    fn asks_canvas_in_graph(&self) -> bool {
+        self.canvas_in_graph
     }
 
     /// Kept for the emulated reference, whose table is keyed by phase.

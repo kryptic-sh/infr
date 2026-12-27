@@ -164,18 +164,20 @@ pub struct SeamKv {
     pub(super) self_cond_w: Option<std::sync::Arc<SelfCondWeights>>,
     /// The in-graph SC soft-embedding weight (`token_embd` dequantized + transposed to f16
     /// `[n_embd, n_vocab]`, ~1.4 GB — see the reference's `dg_ensure_sc_embT` and `build_sc_embt`),
-    /// built lazily on the FIRST Vulkan/Metal denoise call with SC on. `None` for CPU (it never
-    /// sets it) and for every non-diffusion-gemma caller. `Arc` so `fork()` shares it with forked
+    /// built lazily on the first denoise call whose graph holds the SC (Vulkan, Metal, and a
+    /// CPU backend that asked for the canvas in its graph). `None` for a plain CPU run and for
+    /// every non-diffusion-gemma caller. `Arc` so `fork()` shares it with forked
     /// conversation slots for free — mirrors `self_cond_w`.
     pub(super) sc_embt: Option<std::sync::Arc<dyn Buffer>>,
-    /// Vulkan only (`docs/models/diffusion-gemma.md`): a ping-pong pair of persistent `[cc*vocab]`
+    /// Vulkan, and a CPU backend that asked for the canvas in its graph
+    /// (`docs/models/diffusion-gemma.md`): a ping-pong pair of persistent `[cc*vocab]`
     /// device buffers backing the denoise loop's canvas logits, so the previous step's raw output
     /// is already GPU-resident for this step's self-conditioning softmax input — no host
     /// download+reupload. Kept across `denoise_cache` rebuilds (block boundaries, the sc off→on
     /// plan-shape transition) and reallocated only when the canvas length changes
-    /// (`sc::ensure_sc_ping`). `None` until the first Vulkan denoise call; stays `None` forever on
-    /// Metal/CPU (they keep the original per-plan-owned
-    /// `DenoiseCache::logits_buf`/`sc_logits_buf`).
+    /// (`sc::ensure_sc_ping`). `None` until the first such denoise call; stays `None` forever on
+    /// Metal and a plain CPU run (they keep the per-plan-owned
+    /// `DenoiseCache::logits_buf`, and Metal its `sc_logits_buf`).
     pub(super) sc_ping: Option<[Box<dyn Buffer>; 2]>,
     /// Which `sc_ping` slot the NEXT denoise call's LM-head output lands in (flips every call —
     /// the OTHER slot holds the value to read as that call's self-conditioning input, already

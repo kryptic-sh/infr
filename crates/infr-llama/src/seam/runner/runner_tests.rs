@@ -24,6 +24,10 @@ mod decode;
 mod deltanet;
 #[path = "runner_tests/denoise.rs"]
 mod denoise;
+#[path = "runner_tests/denoise_emulated.rs"]
+mod denoise_emulated;
+#[path = "runner_tests/denoise_feed.rs"]
+mod denoise_feed;
 #[path = "runner_tests/device_memory.rs"]
 mod device_memory;
 #[path = "runner_tests/harness.rs"]

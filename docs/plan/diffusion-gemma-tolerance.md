@@ -17,9 +17,11 @@ tests compare the two, by cosine and top-5.
   decode, its batched kernels would read as a mix of data types there.
 - **Both sides get the same canvas ids at every step,** so a sampler's choice
   never parts them. The sampler has its own test, `eb_sample_parity`.
-- **From step 1 each side conditions on its own previous logits,** as production
-  does; this is what reads Vulkan's `sc_ping` pair. The error of step 1 then
-  holds step 0's, carried through the self-conditioning.
+- **Both sides read the same logits at every step,** the f32 reference's own, as
+  the gate forces its tokens (slice 3). Production conditions each step on the
+  previous one's, so from step 1 this still reads Vulkan's `sc_ping` pair, with
+  supplied logits written there; a step's error then holds none of the last
+  step's.
 - **Two configurations,** `gpu` and `gpu-float`: every one costs several
   emulated CPU runs of a 26B model.
 
@@ -27,10 +29,11 @@ tests compare the two, by cosine and top-5.
 
 1. **The runner:** `Phase::Denoise` for `denoise_forward`, and forced expert
    choices there (`RouteTap` with a `DenoiseReq`).
-2. **The emulated CPU reference of a canvas step.** Vulkan's graph holds the
-   canvas norm and the self-conditioning, the CPU computes both on the host
-   (`ScMode::Host`), so the graph ids differ. The emulated run builds the graph
-   that the GPU ran.
+2. **The emulated CPU reference of a canvas step** (written). The emulated run
+   builds the graph that the GPU ran (`GraphShape::canvas_in_graph`); the CPU
+   runs every op of it. A card test holds what each of the card's kernels wrote;
+   the values inside a fused kernel are not compared, and its model runs no
+   F16-operand or float-order kernel in a canvas step.
 3. **The case:** one without a table row, denoise steps in `forced_run` and in
    the reference cache's `Query`, and a planted fault that shifts
    `AttnMask::Canvas`, which only the canvas path uses. After the split of the
@@ -40,13 +43,23 @@ tests compare the two, by cosine and top-5.
    phase that mixes data types would pass the shadow gate unjudged, and
    `scripts/score-gate-log.py` refuses its `denoise:` line.
 
+   **Both sides read the same logits.** Every step of every side conditions on
+   the f32 reference's own logits, as the gate forces its tokens. With each on
+   its own, the emulated-to-f32 distance of the synthetic model (the worst
+   canvas row's KL) goes from 0.015 at the first step to 2.5, 4.9 and 6.3 at the
+   next three, so a bound of 2.5 times it would pass almost anything; with the
+   same logits it stays at 0.015, 0.012, 0.0092 and 0.0069. The 26B may differ
+   in size. It needs a way to write supplied logits into Vulkan's ping pair, and
+   a check of its own that a step on the card's kept logits equals, bit for bit,
+   a step supplied with those same logits.
+
 A forced step needs resident experts, since Vulkan's paged MoE path refuses a
 supplied selection, so the case must fit the card. The `Q4_K_M` GGUF is
 16,806,810,208 bytes and the RX 7900 XTX has 24 GB; whether every expert bank
 stays resident beside the KV cache and the activations is not checked.
 
-**Not known yet:** whether the CPU runs every op of the GPU's canvas graph, and
-what the reference costs in time and memory. Slice 2 finds out first.
+**Not known yet:** what the reference of the real model costs in time and
+memory.
 
 ## Done when
 

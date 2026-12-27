@@ -110,8 +110,51 @@ pub struct GraphShape {
     /// (`Capabilities::gated_rmsnorm` and `kernels.gated_rmsnorm` both on) rather than emitting
     /// `Op::QkNorm` then `Op::GatedAct`.
     pub gated_rmsnorm: bool,
+    /// Whether a block-diffusion canvas step held its norm and self-conditioning in the graph
+    /// (Vulkan and Metal), which the CPU computes on the host unless told otherwise
+    /// ([`infr_cpu::CpuBackend::with_canvas_in_graph`]).
+    pub canvas_in_graph: bool,
     /// The prefill chunk height; `None` leaves the backend's own.
     pub ubatch: Option<usize>,
+}
+
+impl GraphShape {
+    /// The shape of the graphs a run on `be` under `ec` builds.
+    pub(crate) fn of(be: &dyn Backend, ec: &EngineConfig) -> Self {
+        let caps = be.capabilities();
+        Self {
+            combined_gu: caps.combined_gu,
+            gated_rmsnorm: caps.gated_rmsnorm && ec.kernels.gated_rmsnorm,
+            canvas_in_graph: runner::canvas_in_graph(be),
+            ubatch: Some(ubatch_rows(ec)),
+        }
+    }
+
+    /// An emulated reference of a run of this shape, and the configuration to run it under (`ec`
+    /// at the run's prefill chunk height).
+    pub(crate) fn emulated_reference(
+        self,
+        ec: &std::sync::Arc<EngineConfig>,
+        emulation: std::sync::Arc<infr_cpu::emulation::Emulation>,
+    ) -> (std::sync::Arc<EngineConfig>, CpuBackend) {
+        let ec = match self.ubatch {
+            Some(rows) => {
+                let mut pinned = (**ec).clone();
+                pinned.device.ubatch = Some(rows);
+                pinned.device.ubatch_specified = true;
+                std::sync::Arc::new(pinned)
+            }
+            None => ec.clone(),
+        };
+        let be = CpuBackend::reference_emulating(
+            ec.clone(),
+            emulation,
+            self.combined_gu,
+            self.gated_rmsnorm,
+        )
+        .with_canvas_in_graph(self.canvas_in_graph);
+        (ec, be)
+    }
 }
 
 /// Drive `prompt` and then `n_steps` forced tokens through `be`, capturing the logits at every
@@ -305,17 +348,13 @@ pub fn forced_run(
         routing,
         chunk_starts,
         precision: None,
-        shape: GraphShape {
-            combined_gu: be.capabilities().combined_gu,
-            gated_rmsnorm: be.capabilities().gated_rmsnorm && ec.kernels.gated_rmsnorm,
-            ubatch: Some(ubatch_rows(ec)),
-        },
+        shape: GraphShape::of(be, ec),
     })
 }
 
 /// [`forced_run`] on a fresh CPU backend (`reference` picks `kernels.cpu.reference`). With
 /// `emulated`, the backend is an emulated reference ([`CpuBackend::reference_emulating`]) that
-/// reports the GPU run's `combined_gu` and `gated_rmsnorm` and runs at its prefill chunk height
+/// makes the GPU run's graph choices and runs at its prefill chunk height
 /// ([`GraphShape`]), so the runner builds that run's graphs. What holds it to them is the emulation
 /// itself: a graph whose id or ops the GPU run's report does not hold is refused when it executes.
 #[expect(
@@ -347,21 +386,7 @@ pub fn forced_run_cpu(
             &be, &bind, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, true, next,
         );
     };
-    let ec = match shape.ubatch {
-        Some(rows) => {
-            let mut pinned = (**ec).clone();
-            pinned.device.ubatch = Some(rows);
-            pinned.device.ubatch_specified = true;
-            std::sync::Arc::new(pinned)
-        }
-        None => ec.clone(),
-    };
-    let be = CpuBackend::reference_emulating(
-        ec.clone(),
-        emulation,
-        shape.combined_gu,
-        shape.gated_rmsnorm,
-    );
+    let (ec, be) = shape.emulated_reference(ec, emulation);
     let bind = cpu_upload_bind(&be);
     let run = forced_run(
         &be, &bind, g, cfg, &ec, token_embd, ple, prompt, n_steps, head, route, true, next,

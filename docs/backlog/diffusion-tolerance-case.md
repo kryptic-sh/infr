@@ -11,11 +11,18 @@ the code and not run:
   emulated reference's computed bounds (`GateMode::Emulated`) need none for
   their verdict, but the harness still takes each run's near ties from a row,
   and that mode is otherwise used only under YaRN.
-- **No emulated reference of a canvas step.** The Vulkan and Metal graph holds
-  the canvas norm and, from step 1, the self-conditioning block
-  (`emit_canvas_embed`); the CPU computes both on the host (`ScMode::Host`), so
-  `graph_id` differs and `Emulation::check_graph` refuses the run.
 - `forced_run` and the reference cache's `Query` know no denoise step.
+- **What the card test of the emulated canvas step leaves open**
+  (`an_emulated_canvas_step_writes_what_the_card_wrote_op_by_op`, run on the
+  Raphael and the RX 7900 XTX): F16-operand and float sum orders, which neither
+  card uses there; what fused kernels write between their ops; int8 kernels with
+  no declared order, none of which the run has; and most of a declared int8
+  order, since no Linear of the model is wider than three blocks: only a lane
+  count under four, or another tree over the lanes (a halving one in place of
+  the adjacent one), changes a bit. Nor is the emulation's own f16 rounding of
+  Q, K and V covered, which slice 3 of the plan relies on: the test allows half
+  an f16 step and then feeds the card's rounded value, so an emulation that
+  never rounds them passes.
 
 **To do:** the [plan](../plan/diffusion-gemma-tolerance.md), on the computed
 bounds and with a planted canvas-mask fault. The existing

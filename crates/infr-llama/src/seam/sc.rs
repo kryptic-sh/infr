@@ -17,10 +17,10 @@ pub(super) struct DenoiseCache {
     pub(super) cc: usize,
     pub(super) p: usize,
     /// Whether this plan bakes the in-graph SC subgraph (`gpu_sc: Some(true)` — see
-    /// `build_graph`'s doc). Always `false` on CPU (its graph never varies with SC). A DIFFERENT
-    /// graph shape from the no-SC plan (extra ops + an extra weight/input), so it's part of the
-    /// cache key: step 0 (no SC) and steps 1+ (SC on) hit two separate cached plans instead of one
-    /// runtime-gated plan — see docs/models/diffusion-gemma.md.
+    /// `build_graph`'s doc). Always `false` on a plain CPU run (its graph never varies with SC).
+    /// A DIFFERENT graph shape from the no-SC plan (extra ops + an extra weight/input), so it's
+    /// part of the cache key: step 0 (no SC) and steps 1+ (SC on) hit two separate cached plans
+    /// instead of one runtime-gated plan — see docs/models/diffusion-gemma.md.
     pub(super) sc: bool,
     /// What the plan reads back of the routers for a `RouteTap`, `None` for an untapped call: a
     /// part of the key, since it adds ops and inputs.
@@ -29,10 +29,11 @@ pub(super) struct DenoiseCache {
     pub(super) dh: DecodeHandles,
     pub(super) hidden_buf: Box<dyn Buffer>,
     pub(super) pos_buf: Box<dyn Buffer>,
-    /// `None` on Vulkan (docs/models/diffusion-gemma.md), which binds `dh.logits` to
-    /// `SeamKv::sc_ping` (a session-persistent ping-pong pair) instead of a buffer owned by this
-    /// per-plan cache — see the denoise call site. `Some` on Metal/CPU, which keep the original
-    /// per-plan-owned output buffer.
+    /// `None` on Vulkan and on a CPU backend that asked for the canvas in its graph
+    /// (docs/models/diffusion-gemma.md), which bind `dh.logits` to `SeamKv::sc_ping` (a
+    /// session-persistent ping-pong pair) instead of a buffer owned by this per-plan cache — see
+    /// the denoise call site. `Some` on Metal and a plain CPU run, which keep the per-plan-owned
+    /// output buffer.
     pub(super) logits_buf: Option<Box<dyn Buffer>>,
     /// Per-step host-premultiplied previous canvas logits `[cc, vocab]` — `Some` only on the
     /// Metal `sc` path (`plan_sc && !dyn_sc`). Vulkan's `dyn_sc` path reads `SeamKv::sc_ping`

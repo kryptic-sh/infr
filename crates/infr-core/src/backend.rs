@@ -171,6 +171,14 @@ pub trait Backend: Send + Sync {
     fn name(&self) -> &str;
     fn capabilities(&self) -> Capabilities;
 
+    /// Whether this backend asks the runner for a block-diffusion canvas step's norm and
+    /// self-conditioning in its graph, which its own kind would not get: an emulated CPU
+    /// reference of a run that had them there asks, so that the two run the same graph. Vulkan
+    /// and Metal answer `false`, since the runner builds them into their graphs unasked.
+    fn asks_canvas_in_graph(&self) -> bool {
+        false
+    }
+
     /// Whether this backend's batched and paged MoE expert GEMMs may run on the packed int8 dot —
     /// the Vulkan tuning parameter `moe.int8_experts`, which is on by default.
     ///

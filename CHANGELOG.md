@@ -21,6 +21,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   third line, `denoise: …`. `Phase::ALL`, `Phase::name` and
   `PrecisionReport::phase_mut` are public, and the `precision` object of
   `infr tune check --json` has a `denoise` member.
+- **`infr_llama::seam::GraphShape` gains `canvas_in_graph`:** whether the run's
+  DiffusionGemma canvas steps held their norm and self-conditioning in the graph
+  (Vulkan and Metal). A `GraphShape` literal needs the field (or
+  `..Default::default()`, which keeps the CPU's host path), and
+  `forced_logits_emulated` now builds the GPU run's canvas graph from it. An
+  emulated CPU backend built by hand takes the same choice with
+  `CpuBackend::with_canvas_in_graph`, which the runner reads through the new
+  `Backend::asks_canvas_in_graph` (default `false`).
 
 ### Added
 

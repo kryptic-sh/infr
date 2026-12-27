@@ -12,17 +12,17 @@ use infr_core::precision::Phase;
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TensorSpec};
 use std::sync::Mutex;
 
-const NE: usize = 64;
-const NFF: usize = 96;
+pub(super) const NE: usize = 64;
+pub(super) const NFF: usize = 96;
 /// Not `NE`, so the seed upload (a row of logits per canvas token) has a size of its own.
-const VOCAB: usize = 40;
-const CANVAS: usize = 8;
+pub(super) const VOCAB: usize = 40;
+pub(super) const CANVAS: usize = 8;
 /// The bytes of a canvas's logits, which the seed upload writes.
 const SEED_BYTES: usize = CANVAS * VOCAB * 4;
-const MAX_CTX: usize = 64;
+pub(super) const MAX_CTX: usize = 64;
 
 /// A two-layer diffusion-gemma with a shared-expert MoE.
-fn diffusion_gguf() -> SyntheticModel {
+pub(super) fn diffusion_gguf() -> SyntheticModel {
     let k = |key: &str| format!("diffusion-gemma.{key}");
     let u = |key: &str, v: usize| (k(key), Meta::U32(v as u32));
     let meta = vec![
@@ -252,7 +252,10 @@ impl<'m> Slot<'m> {
 
     /// One canvas step, self-conditioned where `sc`, with a routing tap.
     fn step(&mut self, sc: bool, route: Option<&mut RouteTap<'_>>) -> anyhow::Result<Vec<f32>> {
-        canvas_step(sc, route, |job| self.forward(&[], 0, job))
+        let previous = sc.then(previous_logits);
+        canvas_step(previous.as_deref(), TEMP_INV, route, |job| {
+            self.forward(&[], 0, job)
+        })
     }
 
     /// A tapped step forced along `forced`, and the routers' own selection over its canvas.
@@ -262,23 +265,33 @@ impl<'m> Slot<'m> {
     }
 }
 
-/// One canvas step through `forward`, self-conditioned where `sc`, and the canvas logits.
-fn canvas_step(
-    sc: bool,
+/// The self-conditioning temperature divisor of a step whose test does not vary it.
+const TEMP_INV: f32 = 1.5;
+
+/// Some logits of a step before this slot's first, which it can condition on.
+fn previous_logits() -> Vec<f32> {
+    (0..CANVAS * VOCAB)
+        .map(|i| (i * 7 % 23) as f32 * 0.5)
+        .collect()
+}
+
+/// One canvas step through `forward`, and the canvas logits. It is self-conditioned on
+/// `previous` where given; a backend that keeps the previous step's logits itself reads those,
+/// and `previous` only on its slot's first step.
+pub(super) fn canvas_step(
+    previous: Option<&[f32]>,
+    temp_inv: f32,
     route: Option<&mut RouteTap<'_>>,
     forward: impl FnOnce(ForwardJob<'_, '_>) -> anyhow::Result<()>,
 ) -> anyhow::Result<Vec<f32>> {
     let canvas: Vec<u32> = (0..CANVAS as u32).map(|i| i * 3 % VOCAB as u32).collect();
-    let previous: Vec<f32> = (0..CANVAS * VOCAB)
-        .map(|i| (i * 7 % 23) as f32 * 0.5)
-        .collect();
     let mut logits = Vec::new();
     let mut reduced = None;
     forward(ForwardJob {
         denoise_req: Some(DenoiseReq {
             canvas_tokens: &canvas,
-            sc_logits: sc.then_some(&previous[..]),
-            temp_inv: 1.5,
+            sc_logits: previous,
+            temp_inv,
             out_logits: &mut logits,
             u: None,
             sample_temp_inv: 1.0,
@@ -291,7 +304,7 @@ fn canvas_step(
 }
 
 /// `step` with a tap forced along `forced`: its logits and the routers' own selection.
-fn tapped_step(
+pub(super) fn tapped_step(
     cfg: &Config,
     forced: Option<&Routing>,
     step: impl FnOnce(&mut RouteTap<'_>) -> anyhow::Result<Vec<f32>>,
@@ -377,7 +390,7 @@ fn diffusion_router_norm_and_layer_scale_are_folded() {
 }
 
 /// `r` with every selection moved to the next expert, so no position runs what its router picked.
-fn shifted(r: &Routing) -> Routing {
+pub(super) fn shifted(r: &Routing) -> Routing {
     let mut out = r.clone();
     for id in &mut out.ids {
         *id = (*id + 1) % r.n_expert as u32;
@@ -471,8 +484,8 @@ fn a_routing_that_is_not_the_canvas_is_refused() {
 }
 
 /// One Vulkan slot with a prefilled prompt: [`Slot`]'s twin on the device.
-struct VulkanSlot<'m> {
-    vk: infr_vulkan::VulkanBackend,
+pub(super) struct VulkanSlot<'m> {
+    pub(super) vk: infr_vulkan::VulkanBackend,
     g: &'m Gguf,
     cfg: &'m Config,
     embd: std::sync::OnceLock<Vec<f32>>,
@@ -481,7 +494,7 @@ struct VulkanSlot<'m> {
 
 impl<'m> VulkanSlot<'m> {
     /// `None`, with the skip noted, where no Vulkan device opens.
-    fn new(g: &'m Gguf, cfg: &'m Config) -> Option<Self> {
+    pub(super) fn new(g: &'m Gguf, cfg: &'m Config) -> Option<Self> {
         let ec = std::sync::Arc::new(infr_testkit::env_device_config());
         let vk = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new_with(ec))?;
         vk.record_precision();
@@ -497,7 +510,12 @@ impl<'m> VulkanSlot<'m> {
         Some(slot)
     }
 
-    fn forward(&mut self, prompt: &[u32], max_new: usize, job: ForwardJob) -> anyhow::Result<()> {
+    pub(super) fn forward(
+        &mut self,
+        prompt: &[u32],
+        max_new: usize,
+        job: ForwardJob,
+    ) -> anyhow::Result<()> {
         let _scope = crate::seam::enter_model_scope(&self.vk, self.cfg);
         generate_dense_backend(
             &self.vk,
@@ -520,13 +538,13 @@ impl<'m> VulkanSlot<'m> {
     fn routed_step(&mut self, forced: Option<&Routing>) -> anyhow::Result<(Vec<f32>, Routing)> {
         let cfg = self.cfg;
         tapped_step(cfg, forced, |route| {
-            canvas_step(false, Some(route), |job| self.forward(&[], 0, job))
+            canvas_step(None, TEMP_INV, Some(route), |job| self.forward(&[], 0, job))
         })
     }
 }
 
 /// The largest difference of two logit rows' entries, over the reference's largest entry.
-fn worst_relative(reference: &[f32], got: &[f32]) -> f32 {
+pub(super) fn worst_relative(reference: &[f32], got: &[f32]) -> f32 {
     assert_eq!(reference.len(), got.len());
     let scale = reference.iter().fold(0f32, |m, x| m.max(x.abs()));
     reference

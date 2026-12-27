@@ -200,9 +200,9 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
             sc_embt.as_ref().expect("ensured present above").as_ref(),
         );
     }
-    // Vulkan: the ping slot THIS call writes into — the opposite of the one just bound above
-    // as SC input (when `plan_sc`), or simply the current write slot on a non-SC step. Metal/
-    // CPU keep the per-plan `logits_buf`.
+    // With the ping pair: the slot THIS call writes into — the opposite of the one just bound
+    // above as SC input (when `plan_sc`), or simply the current write slot on a non-SC step.
+    // Metal and a plain CPU run keep the per-plan `logits_buf`.
     let logits_out_buf: &dyn Buffer = if use_ping {
         sc_ping.as_ref().expect("allocated above")[*sc_ping_write].as_ref()
     } else {
@@ -297,12 +297,13 @@ impl Drop for DenoisePhase<'_> {
 /// self-conditions, which changes the graph only where the SC math runs in it.
 #[derive(Clone, Copy)]
 enum ScMode {
-    /// On the host (CPU): the graph never holds it.
+    /// On the host (a plain CPU run): the graph never holds it.
     Host,
     /// In the graph, from logits the host premultiplies by `temp_inv` and uploads (Metal).
     Uploaded { sc: bool },
     /// In the graph, from the session's ping-pong pair (`SeamKv::sc_ping`), which the LM head
-    /// writes into (Vulkan). The previous call's output is ALREADY resident in one of the pair
+    /// writes into (Vulkan, and an emulated CPU reference of a run that had it in its graph).
+    /// The previous call's output is ALREADY resident in one of the pair
     /// (it is the very buffer that call downloaded from), so this call's softmax reads it
     /// directly, scaled by a bound `temp_inv`, instead of the host premultiplying and
     /// reuploading the whole `[cc, vocab]` array (docs/models/diffusion-gemma.md, and
@@ -342,7 +343,18 @@ impl ScMode {
     }
 }
 
+/// Whether a canvas step on `be` runs its norm and self-conditioning in the graph
+/// ([`GraphShape::canvas_in_graph`](crate::seam::GraphShape::canvas_in_graph)).
+pub(in crate::seam) fn canvas_in_graph(be: &dyn Backend) -> bool {
+    sc_mode(be, false).in_graph()
+}
+
 fn sc_mode(be: &dyn Backend, sc: bool) -> ScMode {
+    // An emulated reference of a run that built them into its graph builds Vulkan's graph. Its
+    // ops are Metal's too: the two differ only in where the softmax's scale comes from.
+    if be.asks_canvas_in_graph() {
+        return ScMode::Ping { sc };
+    }
     match be.name() {
         // In-graph self-conditioning (see docs/models/diffusion-gemma.md and the reference's
         // `dg_canvas_embed`).
@@ -587,8 +599,8 @@ fn build_denoise_plan(
     let pos_buf = be
         .alloc(cc * 4, BufferUsage::Staging)
         .map_err(|e| anyhow!("{e}"))?;
-    // Vulkan: the output lives in the session-level `sc_ping` pair instead (see its doc)
-    // — no per-plan logits_buf to allocate. Metal/CPU keep the original per-plan buffer.
+    // With the ping pair the output lives in the session-level `sc_ping` instead (see its doc)
+    // — no per-plan logits_buf to allocate. Metal and a plain CPU run keep the per-plan buffer.
     let logits_buf = if use_ping {
         None
     } else {

@@ -1,0 +1,629 @@
+//! A canvas step on the CPU's emulated reference: the graph the GPU ran, held to the host path,
+//! to a report of that run and to the card itself.
+use super::denoise::{
+    CANVAS, MAX_CTX, NE, NFF, VOCAB, VulkanSlot, canvas_step, diffusion_gguf, tapped_step,
+    worst_relative,
+};
+use super::denoise_feed::{Feed, assert_every_op_tapped, declares_int8_order};
+use super::harness::open_synthetic;
+use super::{Config, EngineConfig, ForwardJob, Gguf, SeamKv, generate_dense_backend};
+use crate::seam::{GraphShape, Routing, TokenEmbd};
+use infr_core::DType;
+use infr_core::backend::{
+    Backend, Bindings, Buffer, BufferUsage, Capabilities, DeviceMemory, Plan,
+};
+use infr_core::graph::{Graph, Op};
+use infr_core::precision::{
+    Acc, Act, DispatchTag, GraphForwards, KvRead, Math, OpRole, Part, Phase, Precision,
+    PrecisionReport, Round, Weight, classify, graph_id,
+};
+use infr_cpu::CpuBackend;
+use infr_cpu::emulation::Emulation;
+use infr_cpu::op_probe;
+use infr_testkit::gguf::{Fill, SyntheticModel};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+const PROMPT: [u32; 5] = [3, 1, 4, 1, 5];
+
+/// Each canvas step's self-conditioning temperature divisor: another at every step, as under a
+/// sampler's schedule. Four steps: the fourth is the first to read a slot of the ping pair that
+/// has been written over, the first slot; the second is written over in that step.
+const TEMPS_INV: [f32; 4] = [1.5, 1.25, 0.8, 2.0];
+
+/// [`diffusion_gguf`] with quantized expert banks, which the runner takes through the batched
+/// prefill rather than token by token, so that a run has a prefill phase.
+fn batched_prefill_gguf() -> SyntheticModel {
+    let mut model = diffusion_gguf();
+    for tensor in &mut model.tensors {
+        if tensor.name.ends_with("_exps.weight") {
+            tensor.fill = Fill::Quant(DType::Q8_0);
+        }
+    }
+    model
+}
+
+/// [`batched_prefill_gguf`] with every Linear of a canvas step quantized, so that a card sums
+/// them in integers: the self-conditioning MLP, the gated FFN and the attention projections.
+fn quantized_canvas_gguf() -> SyntheticModel {
+    // By their whole names: the MLP's norm weight stays f32, as in a model file.
+    let canvas = [
+        "self_cond_gate.",
+        "self_cond_up.",
+        "self_cond_down.",
+        "ffn_gate.",
+        "ffn_up.",
+        "ffn_down.",
+        "attn_q.",
+        "attn_k.",
+        "attn_v.",
+        "attn_output.",
+    ];
+    let mut model = batched_prefill_gguf();
+    for tensor in &mut model.tensors {
+        if canvas.iter().any(|c| tensor.name.contains(c)) {
+            tensor.fill = Fill::Quant(DType::Q4_0);
+        }
+    }
+    model
+}
+
+/// The most that two f32 evaluations of `graph` may differ by, relative to the largest logit.
+/// A sum of `n` terms is off by at most `n·2⁻²⁴` of its terms' magnitudes, and the longest sum
+/// here has `NFF` terms; every op of the graph is allowed one such error, `ops·NFF·2⁻²⁴`, as if
+/// each arrived at the logits unamplified: an estimate from the graph's size, not a proof.
+fn rounding_bound(graph: &Graph) -> f32 {
+    (graph.ops.len() * NFF.max(NE)) as f32 * f32::EPSILON / 2.0
+}
+
+/// A CPU backend under a name, noting every graph it executes and the phase it ran in.
+struct Recording {
+    cpu: CpuBackend,
+    name: &'static str,
+    phase: Mutex<Phase>,
+    executed: Mutex<Vec<(Phase, Graph)>>,
+}
+
+struct Recorded {
+    graph: Graph,
+    inner: Box<dyn Plan>,
+}
+
+impl Plan for Recorded {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+impl Recording {
+    fn new(cpu: CpuBackend, name: &'static str) -> Self {
+        Self {
+            cpu,
+            name,
+            phase: Mutex::new(Phase::Prefill),
+            executed: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The graphs executed in `phase`, in order.
+    fn graphs(&self, phase: Phase) -> Vec<Graph> {
+        let executed = self.executed.lock().unwrap();
+        executed
+            .iter()
+            .filter(|(p, _)| *p == phase)
+            .map(|(_, g)| g.clone())
+            .collect()
+    }
+
+    /// A report of the run so far, as a backend computing everything in f32 would file it.
+    fn report(&self) -> PrecisionReport {
+        let mut forwards: BTreeMap<(Phase, u64), u32> = BTreeMap::new();
+        let mut tags = Vec::new();
+        for (phase, graph) in self.executed.lock().unwrap().iter() {
+            let id = graph_id(graph);
+            let run = forwards.entry((*phase, id)).or_insert(0);
+            for (index, op) in graph.ops.iter().enumerate() {
+                let Some((role, name, _)) = classify(graph, op) else {
+                    continue;
+                };
+                let linear = Precision::Linear {
+                    act: Act::F32,
+                    weight: Weight::F32,
+                    acc: Acc::F32,
+                };
+                let attention = Precision::Attention {
+                    q: Round::None,
+                    k: KvRead::Stored,
+                    v: KvRead::Stored,
+                    s: Round::None,
+                    p: Round::None,
+                    acc: Acc::F32,
+                    q_scaled: false,
+                    kv_tile: None,
+                };
+                let parts: &[(Part, Option<Precision>)] = match (role, name) {
+                    (_, "MoeFfn") => &[
+                        (Part::Router, Some(linear)),
+                        (Part::ExpertsGateUp, Some(linear)),
+                        (Part::ExpertsDown, Some(linear)),
+                    ],
+                    (OpRole::Linear | OpRole::Router, _) => &[(Part::Whole, Some(linear))],
+                    (OpRole::Attention, _) => &[(Part::Whole, Some(attention))],
+                    (OpRole::KvWrite, _) => &[(Part::Whole, None)],
+                };
+                for &(part, prec) in parts {
+                    let tag = DispatchTag {
+                        phase: *phase,
+                        role,
+                        op: name,
+                        graph: id,
+                        index: index as u32,
+                        part,
+                        prec,
+                        order: None,
+                        rounds: None,
+                        kv: None,
+                        kernel: "test",
+                        router_row: false,
+                    };
+                    tags.push((*run, tag));
+                }
+            }
+            *run += 1;
+        }
+        PrecisionReport::from_forward_tags(
+            tags.iter().map(|(f, t)| (*f, t)),
+            forwards.into_iter().map(|((phase, graph), run)| {
+                let f = GraphForwards {
+                    run,
+                    replayed: Vec::new(),
+                };
+                (phase, graph, f)
+            }),
+            [],
+            [],
+        )
+    }
+}
+
+impl Backend for Recording {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn capabilities(&self) -> Capabilities {
+        self.cpu.capabilities()
+    }
+    fn asks_canvas_in_graph(&self) -> bool {
+        self.cpu.asks_canvas_in_graph()
+    }
+    fn memory(&self) -> Option<&dyn DeviceMemory> {
+        None
+    }
+    fn alloc(&self, bytes: usize, usage: BufferUsage) -> infr_core::Result<Box<dyn Buffer>> {
+        self.cpu.alloc(bytes, usage)
+    }
+    fn upload(&self, dst: &dyn Buffer, src: &[u8]) -> infr_core::Result<()> {
+        self.cpu.upload(dst, src)
+    }
+    fn download(&self, src: &dyn Buffer, dst: &mut [u8]) -> infr_core::Result<()> {
+        self.cpu.download(src, dst)
+    }
+    fn compile(&self, graph: &Graph) -> infr_core::Result<Box<dyn Plan>> {
+        Ok(Box::new(Recorded {
+            graph: graph.clone(),
+            inner: self.cpu.compile(graph)?,
+        }))
+    }
+    fn execute(&self, plan: &dyn Plan, bindings: &Bindings) -> infr_core::Result<()> {
+        let plan = plan
+            .as_any()
+            .downcast_ref::<Recorded>()
+            .expect("a plan this backend compiled");
+        let phase = *self.phase.lock().unwrap();
+        self.executed
+            .lock()
+            .unwrap()
+            .push((phase, plan.graph.clone()));
+        self.cpu.execute(plan.inner.as_ref(), bindings)
+    }
+    fn op_phase(&self, phase: Phase) {
+        *self.phase.lock().unwrap() = phase;
+        self.cpu.op_phase(phase);
+    }
+    fn sync(&self) -> infr_core::Result<()> {
+        self.cpu.sync()
+    }
+}
+
+/// One slot on a [`Recording`] backend, and the logits of its last canvas step.
+struct Session<'m> {
+    be: Recording,
+    ec: Arc<EngineConfig>,
+    g: &'m Gguf,
+    cfg: &'m Config,
+    embd: std::sync::OnceLock<Vec<f32>>,
+    state: Option<SeamKv>,
+    previous: Option<Vec<f32>>,
+    steps: usize,
+}
+
+impl<'m> Session<'m> {
+    /// The slot, its prompt prefilled and its first token decoded.
+    fn new(
+        be: Recording,
+        ec: Arc<EngineConfig>,
+        g: &'m Gguf,
+        cfg: &'m Config,
+    ) -> anyhow::Result<Self> {
+        let mut s = Self {
+            be,
+            ec,
+            g,
+            cfg,
+            embd: std::sync::OnceLock::new(),
+            state: None,
+            previous: None,
+            steps: 0,
+        };
+        s.forward(&PROMPT, 1, ForwardJob::default())?;
+        Ok(s)
+    }
+
+    fn forward(&mut self, prompt: &[u32], max_new: usize, job: ForwardJob) -> anyhow::Result<()> {
+        generate_dense_backend(
+            &self.be,
+            &crate::seam::cpu_upload_bind(&self.be.cpu),
+            self.g,
+            self.cfg,
+            &self.ec,
+            TokenEmbd::new(&self.embd, self.g, self.cfg),
+            None,
+            prompt,
+            max_new,
+            |_| {},
+            &mut self.state,
+            MAX_CTX,
+            job,
+        )
+        .map(|_| ())
+    }
+
+    /// The next step of the block: the first without self-conditioning, each later one on the
+    /// one before, scaled by that step's entry of [`TEMPS_INV`] as a sampler's schedule scales
+    /// it. With `route` its experts are that selection.
+    fn step(&mut self, route: Option<&Routing>) -> anyhow::Result<Vec<f32>> {
+        let temp_inv = TEMPS_INV[self.steps];
+        self.steps += 1;
+        let previous = self.previous.take();
+        let cfg = self.cfg;
+        let logits = match route {
+            None => canvas_step(previous.as_deref(), temp_inv, None, |job| {
+                self.forward(&[], 0, job)
+            })?,
+            Some(route) => {
+                tapped_step(cfg, Some(route), |tap| {
+                    canvas_step(previous.as_deref(), temp_inv, Some(tap), |job| {
+                        self.forward(&[], 0, job)
+                    })
+                })?
+                .0
+            }
+        };
+        self.previous = Some(logits.clone());
+        Ok(logits)
+    }
+}
+
+fn has_softmax(graph: &Graph) -> bool {
+    graph.ops.iter().any(|op| matches!(op, Op::Softmax { .. }))
+}
+
+/// The in-graph canvas step answers as the host's does, at a first step and at
+/// self-conditioned ones, on the CPU's f32 reference.
+///
+/// Both sides are conditioned on the in-graph side's logits: the in-graph one reads the ones it
+/// kept, and the host is handed them, so that a step's difference does not carry the last one's.
+///
+/// The two evaluate one real expression in f32 and differ in the order of their sums and in
+/// which products are rounded together, which [`rounding_bound`] allows for.
+#[test]
+fn the_in_graph_canvas_step_matches_the_host_one() {
+    let (g, cfg) = open_synthetic("denoise-emulated-graph", &diffusion_gguf());
+    let ec = Arc::new(EngineConfig::default());
+    let session = |in_graph| {
+        let cpu = CpuBackend::reference_with(ec.clone()).with_canvas_in_graph(in_graph);
+        Session::new(Recording::new(cpu, "cpu"), ec.clone(), &g, &cfg).expect("prefill")
+    };
+    let (mut host, mut graph) = (session(false), session(true));
+    for step in 0..TEMPS_INV.len() {
+        let want = host.step(None).expect("host step");
+        // The in-graph step reads the logits it kept itself; hand it others, which it must not
+        // read.
+        if step > 0 {
+            graph.previous = Some(vec![0.0; CANVAS * VOCAB]);
+        }
+        let got = graph.step(None).expect("in-graph step");
+        host.previous = Some(got.clone());
+        let ran = graph.be.graphs(Phase::Denoise);
+        let ran = ran.last().expect("a canvas graph");
+        assert_eq!(has_softmax(ran), step > 0, "step {step}");
+        let bound = rounding_bound(ran);
+        let apart = worst_relative(&want, &got);
+        println!("step {step}: apart {apart:e}, bound {bound:e}");
+        assert!(apart <= bound, "step {step}: {apart:e} over {bound:e}");
+    }
+    assert!(!host.be.graphs(Phase::Denoise).iter().any(has_softmax));
+}
+
+/// What a run of the prefill, the first token and `steps` canvas steps on `be` filed.
+fn recorded(be: Recording, g: &Gguf, cfg: &Config, steps: usize) -> PrecisionReport {
+    let ec = Arc::new(EngineConfig::default());
+    let mut s = Session::new(be, ec, g, cfg).expect("prefill");
+    for _ in 0..steps {
+        s.step(None).expect("recorded step");
+    }
+    s.be.report()
+}
+
+/// An emulated reference of `report` at `shape`, run through `steps` canvas steps; the last
+/// one's logits are its `previous`.
+fn emulate<'m>(
+    report: &PrecisionReport,
+    shape: GraphShape,
+    g: &'m Gguf,
+    cfg: &'m Config,
+    steps: usize,
+) -> anyhow::Result<Session<'m>> {
+    let table = Arc::new(Emulation::from_report(report).expect("an emulable report"));
+    let (ec, cpu) = shape.emulated_reference(&Arc::new(EngineConfig::default()), table);
+    let mut s = Session::new(Recording::new(cpu, "cpu"), ec, g, cfg)?;
+    for _ in 0..steps {
+        s.step(None)?;
+    }
+    Ok(s)
+}
+
+/// A report of a run that built the canvas into its graph drives the emulated reference through
+/// the prefill, the first token and every canvas step, and refuses a run of another number of
+/// steps or a report of other graphs.
+#[test]
+fn an_emulated_canvas_run_takes_its_own_report_and_no_other() {
+    const STEPS: usize = 3;
+    let (g, cfg) = open_synthetic("denoise-emulated-report", &batched_prefill_gguf());
+    let vulkan_named = || Recording::new(CpuBackend::new(), "vulkan");
+    let shape = GraphShape::of(&vulkan_named(), &EngineConfig::default());
+    assert!(shape.canvas_in_graph);
+    let report = recorded(vulkan_named(), &g, &cfg, STEPS);
+    for phase in [Phase::Prefill, Phase::Decode, Phase::Denoise] {
+        assert!(!report.phase(phase).ops.is_empty(), "{phase:?}");
+    }
+
+    let run = emulate(&report, shape, &g, &cfg, STEPS).expect("the run it was made from");
+    run.be.cpu.emulated_forwards_check().expect("complete");
+    // A table of f32 throughout is the f32 reference, on the graphs that it emulates.
+    let ec = Arc::new(EngineConfig::default());
+    let cpu = CpuBackend::reference_with(ec.clone()).with_canvas_in_graph(true);
+    let mut plain = Session::new(Recording::new(cpu, "cpu"), ec, &g, &cfg).expect("prefill");
+    for _ in 0..STEPS {
+        plain.step(None).expect("f32 step");
+    }
+    let bits = |s: &Session| {
+        let logits = s.previous.as_ref().expect("a canvas step ran");
+        logits.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+    };
+    assert_eq!(bits(&run), bits(&plain), "the last step's logits");
+
+    let short = emulate(&report, shape, &g, &cfg, STEPS - 1).expect("fewer steps run");
+    let err = short.be.cpu.emulated_forwards_check().unwrap_err();
+    assert!(
+        err.contains("did not execute") && err.contains("Denoise"),
+        "{err}"
+    );
+
+    let err = emulate(&report, shape, &g, &cfg, STEPS + 1)
+        .err()
+        .expect("a step the report's run never ran");
+    let err = format!("{err:#}");
+    assert!(err.contains("which the GPU run ran"), "{err}");
+
+    let host = recorded(Recording::new(CpuBackend::new(), "cpu"), &g, &cfg, STEPS);
+    let err = emulate(&host, shape, &g, &cfg, STEPS)
+        .err()
+        .expect("a report of the host path's graphs");
+    let err = format!("{err:#}");
+    assert!(
+        err.contains("another graph") && err.contains("Denoise"),
+        "{err}"
+    );
+}
+
+/// The emulated reference of the card's own run, each op of it reading what the card's op read,
+/// writes what the card wrote, its cache rows and ids among them: ids bit for bit, so too the
+/// int8 Linears of a card that declares their order, and everything else within `n·2⁻²³` of the
+/// output's largest value, `n` being the op's longest sum and at least `BUILTIN_ULPS`. The run
+/// ahead of the canvas steps is held so too, its keys and values being what their attention
+/// reads.
+///
+/// End to end the two are not held to each other: a difference of one ulp can flip a coarser
+/// rounding, f16 or int8, which each later step then grows (`docs/models/diffusion-gemma.md`).
+/// Those distances are printed.
+///
+/// The claim is of the card it ran on, and of its integer sums. Not covered: F16-operand and
+/// float sum orders in a canvas step, which the cards this was run on use none of, and what
+/// fused kernels write between their ops. Nor the emulation's own f16 rounding of Q, K and V:
+/// the comparison allows half an f16 step and then feeds the card's rounded value, so an
+/// emulation that never rounds them passes too. Nor all of a declared order: no Linear here is
+/// wider than three int8 blocks, so each lane of a kernel holds one at most. The form of the
+/// term then changes no bit on this model, nor does a lane count of four or more; fewer lanes,
+/// and the tree that sums them, are checked on the three-block Linears.
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn an_emulated_canvas_step_writes_what_the_card_wrote_op_by_op() {
+    let (g, cfg) = open_synthetic("denoise-emulated-vulkan", &quantized_canvas_gguf());
+    let Some(mut probe_vk) = VulkanSlot::new(&g, &cfg) else {
+        return;
+    };
+    let ec = Arc::new(probe_vk.vk.cfg().clone());
+    let shape = GraphShape::of(&probe_vk.vk, &ec);
+    assert!(shape.canvas_in_graph);
+    let f32_cpu = CpuBackend::reference_with(ec.clone()).with_canvas_in_graph(true);
+    let mut plain =
+        Session::new(Recording::new(f32_cpu, "cpu"), ec.clone(), &g, &cfg).expect("prefill");
+
+    // Every side runs the experts the f32 reference picked, step by step.
+    let mut routes = Vec::new();
+    let mut f32s = Vec::new();
+    for &temp_inv in &TEMPS_INV {
+        let before = plain.previous.take();
+        let (logits, route) = tapped_step(&cfg, None, |tap| {
+            canvas_step(before.as_deref(), temp_inv, Some(tap), |job| {
+                plain.forward(&[], 0, job)
+            })
+        })
+        .expect("f32 step");
+        plain.previous = Some(logits.clone());
+        f32s.push(logits);
+        routes.push(route);
+    }
+    let card_steps = |vk: &mut VulkanSlot| -> Vec<Vec<f32>> {
+        let mut previous: Option<Vec<f32>> = None;
+        TEMPS_INV
+            .iter()
+            .zip(&routes)
+            .map(|(&temp_inv, route)| {
+                let (logits, _) = tapped_step(&cfg, Some(route), |tap| {
+                    canvas_step(previous.as_deref(), temp_inv, Some(tap), |job| {
+                        vk.forward(&[], 0, job)
+                    })
+                })
+                .expect("Vulkan step");
+                previous = Some(logits.clone());
+                logits
+            })
+            .collect()
+    };
+    let untapped = card_steps(&mut probe_vk);
+    infr_vulkan::op_tap::start(|_, _| true);
+    let mut vk = VulkanSlot::new(&g, &cfg).expect("the device opened before");
+    let card = card_steps(&mut vk);
+    let tapped = infr_vulkan::op_tap::take();
+    let bits =
+        |steps: &[Vec<f32>]| -> Vec<u32> { steps.iter().flatten().map(|x| x.to_bits()).collect() };
+    assert_eq!(
+        bits(&card),
+        bits(&untapped),
+        "the tap changed the card's logits"
+    );
+    assert!(tapped.untapped.is_empty(), "{:?}", tapped.untapped);
+
+    let report = vk.vk.precision();
+    assert!(report.denoise.untagged.is_empty(), "{report}");
+    // What is measured here is the card's integer sums; a card that runs these Linears in f32
+    // declares none.
+    if !report
+        .denoise
+        .linear
+        .iter()
+        .any(|m| matches!(m, Math::Int8(_)))
+    {
+        infr_testkit::note_skip(&format!("no int8 Linear in a canvas step:\n{report}"));
+        return;
+    }
+    let table = Arc::new(Emulation::from_report(&report).expect("an emulable report"));
+    let emulate = || {
+        let (ec, cpu) = shape.emulated_reference(&ec, table.clone());
+        Session::new(Recording::new(cpu, "cpu"), ec, &g, &cfg).expect("emulated prefill")
+    };
+
+    let forwards = Phase::ALL.map(|phase| match phase {
+        Phase::Denoise => TEMPS_INV.len(),
+        _ => 1,
+    });
+    assert_every_op_tapped(&tapped, &report, forwards);
+    let feed = Rc::new(RefCell::new(Feed::new(&tapped, &report)));
+    op_probe::start(feed.clone());
+    let mut fed = emulate();
+    for route in &routes {
+        fed.step(Some(route)).expect("fed step");
+    }
+    op_probe::stop();
+    fed.be
+        .cpu
+        .emulated_forwards_check()
+        .expect("every forward of the card's");
+
+    // The ops filed of a canvas step are those of the graphs that ran here that are matrix,
+    // attention or KV work: neither side files a softmax, a norm or an activation function.
+    let ran: BTreeSet<(u64, u32)> = fed
+        .be
+        .graphs(Phase::Denoise)
+        .iter()
+        .flat_map(|graph| {
+            let id = graph_id(graph);
+            graph
+                .ops
+                .iter()
+                .enumerate()
+                .filter(|&(_, op)| classify(graph, op).is_some())
+                .map(move |(i, _)| (id, i as u32))
+        })
+        .collect();
+    let filed: BTreeSet<(u64, u32)> = report.denoise.ops.keys().copied().collect();
+    assert_eq!(ran, filed);
+
+    // Every output the card wrote was compared, its cache writes among them.
+    let feed = feed.borrow();
+    assert_eq!(feed.left(), [], "captured and not compared");
+    let compared = feed.gaps.len();
+    println!(
+        "{report}\n{compared} outputs compared, written short {:?}",
+        feed.short
+    );
+    // A card that declares its int8 order is held to it; one that declares none, to the
+    // rounding of its sums.
+    let canvas = || feed.gaps.iter().filter(|g| g.written.0 == Phase::Denoise);
+    let exact = canvas().filter(|g| g.int8 && g.exact).count();
+    let bounded = canvas().filter(|g| g.int8 && !g.exact).count();
+    println!("int8 outputs of canvas steps: {exact} bit for bit, {bounded} within the bound");
+    if declares_int8_order(&report) {
+        assert!(exact > 0, "no int8 output held to its order:\n{report}");
+    } else {
+        assert!(bounded > 0, "no int8 output compared:\n{report}");
+    }
+    let mut worst: BTreeMap<(&str, bool), (f32, f32)> = BTreeMap::new();
+    for gap in &feed.gaps {
+        let w = worst.entry((gap.op, gap.exact)).or_insert((0.0, gap.bound));
+        if gap.apart >= w.0 {
+            *w = (gap.apart, gap.bound);
+        }
+    }
+    for ((op, exact), (apart, bound)) in &worst {
+        println!("{op} exact={exact}: worst {apart:e}, bound {bound:e}");
+    }
+
+    let mut unfed = emulate();
+    for (step, route) in routes.iter().enumerate() {
+        let got = unfed.step(Some(route)).expect("emulated step");
+        println!(
+            "step {step} end to end: emulated {:e}, f32 {:e}",
+            worst_relative(&card[step], &got),
+            worst_relative(&card[step], &f32s[step])
+        );
+    }
+
+    let over: Vec<String> = feed
+        .gaps
+        .iter()
+        .filter(|g| g.apart.is_nan() || g.apart > g.bound)
+        .map(|g| format!("{:?} {}: {:e} over {:e}", g.written, g.op, g.apart, g.bound))
+        .collect();
+    assert!(
+        over.is_empty(),
+        "{} of {} outputs:\n{}",
+        over.len(),
+        compared,
+        over.join("\n")
+    );
+}

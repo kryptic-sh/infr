@@ -713,10 +713,13 @@ counted as fixed, and for that the log of a declared run sets both offsets side
 by side: to the run computed in the order and to the f32 `Forward`. The run is
 built to the GPU run's graph shape (`ForcedLogits::shape`: `combined_gu`,
 whether the run fused qwen35's silu-gated RMSNorm into `Op::GatedRmsNorm`
-(`gated_rmsnorm`), and the prefill chunk height), since the report's ops are
-indexed in the GPU's graphs, and a graph, op or part of an op the report did not
-file is refused when it executes. A run whose ops declared two precisions in one
-forward, a dispatch that is inconsistent or untagged, and FP8 are refused whole.
+(`gated_rmsnorm`), whether a DiffusionGemma canvas step held its norm and
+self-conditioning in the graph (`canvas_in_graph`; the CPU otherwise computes
+them on the host, and the step's graph would have other ops), and the prefill
+chunk height), since the report's ops are indexed in the GPU's graphs, and a
+graph, op or part of an op the report did not file is refused when it executes.
+A run whose ops declared two precisions in one forward, a dispatch that is
+inconsistent or untagged, and FP8 are refused whole.
 
 **Forced routing: refused, and the refusal stands (2026-12-07).** The CPU
 computes a routed-expert FFN's router logits even when the selection is supplied

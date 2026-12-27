@@ -113,7 +113,7 @@ const ROOT_NAME: &str = "tolerance-reference";
 
 /// The first six bytes of every magic here; the seventh names the kind, the eighth its version.
 const FAMILY: &[u8; 6] = b"INFRTR";
-const ENTRY_MAGIC: [u8; 8] = *b"INFRTRE3";
+const ENTRY_MAGIC: [u8; 8] = *b"INFRTRE4";
 const MARKER_MAGIC: [u8; 8] = *b"INFRTRG1";
 const STAMP_MAGIC: [u8; 8] = *b"INFRTRS1";
 

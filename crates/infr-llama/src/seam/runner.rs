@@ -22,6 +22,7 @@ use crate::{Config, EngineConfig, GenStats, PerLayerEmbd};
 use anyhow::{Result as AResult, anyhow};
 use build::BuildCx;
 use decode::{Drive, drive};
+pub(super) use denoise::canvas_in_graph;
 use denoise::{DenoiseCtx, denoise_forward};
 pub(super) use handles::DecodeHandles;
 use handles::{LayerSlice, SessionBufs, bind_layer_io, upload_step_i32};

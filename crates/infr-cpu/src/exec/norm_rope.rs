@@ -528,9 +528,8 @@ impl CpuBackend {
             unreachable!("`exec_op` sends only `Op::Softmax` here")
         };
         let (rows, dim) = (rows as usize, dim as usize);
-        // Perf (DiffusionGemma denoise, Vulkan) — see `Op::Softmax::scale_buf`'s doc.
-        // CPU never builds a graph with this set (the CPU denoise path keeps its host
-        // self-conditioning), but implements it generically rather than panicking.
+        // See `Op::Softmax::scale_buf`'s doc. A CPU graph sets it only for an emulated
+        // reference's canvas denoise step, whose graph is the GPU's.
         let scale = match scale_buf {
             Some(sb) => vals[sb.0 as usize][0],
             None => scale,

@@ -166,3 +166,112 @@ ring are counted, not budgeted. `VkMemoryDedicatedRequirements` is not queried
 break the cross-target clippy; that build was not read, so the reason is
 unverified. Property tests use rngr, not proptest (owner, 2026-12-13). Near the
 budget a block is sized to the request (owner, 2026-12-13).
+
+## Reusing the fusion and arena plan: declined
+
+Every static forward plans its fusions, op scratch and activation arena again,
+and with `memory.act_arena` on that costs host time on a short prompt. Keeping a
+plan between forwards was considered and declined (2026-12-28).
+
+- A prefill graph bakes its KV length and position, so every turn of a real
+  session is a new graph. A cache keyed on everything the plans read would not
+  hit there, and a key that left something out would run a stale arena layout,
+  which corrupts memory silently.
+- A compiled graph does run again, as in a bench repeating a forward, and in
+  DiffusionGemma, whose `DenoiseCache` runs one multi-row graph on every denoise
+  step, planned again each time. A plan kept on `VkDecodePlan` would serve those
+  without a key over the graph. For DiffusionGemma it is not worth it: planning
+  is an **estimate** of under 1 ms a step (fusion planning, SSA split, scratch
+  collection and arena placement of Qwen3-1.7B in the last table below add up to
+  about 0.23 ms, and it has the smaller graph) against a canvas forward of about
+  210 ms (256 rows at 1228 t/s, the last recorded `dg-step`; its source is in
+  [`diffusion-gemma.md`](../models/diffusion-gemma.md)).
+
+The planning was made cheaper instead:
+
+- each fusion pass looks an op up in the skip set only if it is of the pass's
+  own kind;
+- compile refuses decode replay for a batched attention without planning;
+- the arena's live lower bound is worked out only when asked for.
+
+### What the changes saved
+
+The cards are an RX 7900 XTX and the Raphael integrated GPU, both under RADV,
+Mesa 26.3.3, Linux 7.3.10.
+
+Host `kcycles` per forward of `infr bench <model> -p 4 -n 0 -r 300` on the
+Raphael, from `perf record --call-graph fp` (release build with frame pointers),
+on `2f95b4384` and with the three changes added in that order. It is the second
+of two passes, at 1-minute load 4.7 to 11. The columns overlap: `planning` is
+every sample under fusion planning, the SSA split, scratch collection and the
+arena, so it holds the arena plan and every `plan_fusions` call, those that
+compile makes among them.
+
+| Qwen3-1.7B Q4_K_M | `plan_fusions` | compile | arena plan | planning |
+| ----------------- | -------------: | ------: | ---------: | -------: |
+| `2f95b4384`       |           1162 |     933 |        602 |     2518 |
+| skip lookups      |            270 |     272 |        464 |     1243 |
+| early refusal     |            203 |     188 |        489 |     1199 |
+| lower bound       |            179 |     217 |        353 |     1026 |
+
+| gemma-3-1b Q4_K_M | `plan_fusions` | compile | arena plan | planning |
+| ----------------- | -------------: | ------: | ---------: | -------: |
+| `2f95b4384`       |           1141 |     794 |        472 |     2170 |
+| skip lookups      |            267 |     278 |        373 |     1113 |
+| early refusal     |            194 |     218 |        413 |     1079 |
+| lower bound       |            210 |     209 |        324 |     1034 |
+
+The skip lookups do not touch the arena plan, yet its column moved by 23% and
+21% with them, so a difference under about 30% is not resolved. That covers the
+lower bound's own saving in the arena plan (28% and 22%): these figures do not
+show it. The drop in `plan_fusions` and compile is far above it.
+
+### Short forwards
+
+Before the changes, short prompts on the RX 7900 XTX stayed behind v0.10.0 after
+the byte-range barriers, the cached kernel admissions and the row limit of the
+fused norm. `infr bench unsloth/<model>-GGUF:Q4_K_M -p 4 -n 0` under
+`gatr perf`, t/s, the mean of a forward and a reversed pass, with the code of
+those three before their last review fixes (1-minute load 0.8 to 5.6):
+
+| Model      | v0.10.0 | with the three | of v0.10.0 |
+| ---------- | ------- | -------------- | ---------- |
+| Qwen3-1.7B | 1143.8  | 1067.4         | 0.933      |
+| Qwen3-8B   | 484.7   | 458.6          | 0.946      |
+
+For Qwen3-1.7B, `memory.act_arena=false` closed the gap on a scratch build with
+the first two (1146.1 t/s against v0.10.0's 1150.8).
+
+With the planning changes, against `2f95b4384` (`-p 4 -n 0 -r 300`, `gatr perf`,
+A B B A, median of the second half of the reps, 2026-12-28):
+
+| Model      | before (t/s) | after (t/s) | 1-minute load |
+| ---------- | -----------: | ----------: | ------------- |
+| gemma-3-1b |         1228 |        1504 | 0.1 to 0.96   |
+| Qwen3-0.6B |         1380 |        1778 | 0.1 to 0.96   |
+| Qwen3-1.7B |         1291 |        1312 | 0.8 to 0.94   |
+
+llama.cpp `89a6a470` ran Qwen3-0.6B at 2599 t/s. Qwen3-1.7B's reps were still
+getting faster at rep 300 and both builds ended at about 3.0 ms, so no gain is
+shown for it once the card is up to speed.
+
+Host CPU time left per `pp4` forward with the changes, microseconds, from
+`perf record -e task-clock --call-graph fp` on the same card (`-r 2000`; other
+jobs were running and the load was not recorded, so read the shares; samples
+whose stack was lost in the driver are not counted):
+
+| Part                      | Qwen3-0.6B | Qwen3-1.7B | gemma-3-1b |
+| ------------------------- | ---------: | ---------: | ---------: |
+| recording the ops         |        423 |        334 |        268 |
+| arena placement           |        119 |         88 |         53 |
+| `execute_static`, other   |        112 |         85 |         52 |
+| bench rep outside forward |        110 |         95 |         57 |
+| scratch collection        |        100 |         70 |         47 |
+| graph build               |         71 |         55 |         29 |
+| submit and fence wait     |         69 |         50 |         15 |
+| fusion planning           |         58 |         43 |         37 |
+| uploads and allocations   |         44 |         32 |         12 |
+| compile                   |         36 |         28 |         21 |
+| SSA split                 |         35 |         27 |         18 |
+| arena buffer and views    |         25 |         20 |         14 |
+| rope position readback    |         11 |         10 |          9 |

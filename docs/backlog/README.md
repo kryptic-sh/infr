@@ -124,7 +124,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## Vulkan kernels and performance
 
-- [The activation arena is planned again on every forward](arena-plan-every-forward.md)
+- [Short static forwards: what is left of the planning cost](arena-plan-every-forward.md)
 - [`infr compare`: other ways to one state at depth, and short prompts](compare-depth-state.md)
 - [The `llama-bench` workload decodes unchained on a GPU](bench-fed-decode-chain.md)
 - [Ternary-Bonsai-2-2B's attention is a third of its deep prefill on the RX 9060 XT](bonsai2-attention-at-depth.md)

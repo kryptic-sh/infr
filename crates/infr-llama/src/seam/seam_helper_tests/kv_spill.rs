@@ -2385,9 +2385,11 @@ fn chunk_rung_keeps_weights_resident_and_unpinned_without_spill() {
 /// Without `VK_EXT_memory_budget` (`vram.live == false`), post-load `alloc_room` still reports
 /// the whole heap without subtracting the uploaded weights. `decide_dense_residency` must keep
 /// the pre-load chunk pin and warning in that case so `reclamp_ctx_with_host` does not leave the
-/// session at 1024 rows against the unreduced heap.
+/// session at 1024 rows against the unreduced heap, and must keep `spill_armed` false even if the
+/// caller passes `device_spill_armed = true`.
 ///
-/// Goes red if `decide_dense_residency` skips `pin_ubatch(cand)` when `!vram.live`.
+/// Goes red if `decide_dense_residency` skips `pin_ubatch(cand)` when `!vram.live`, or drops
+/// `vram.live` from `spill_armed`.
 #[test]
 fn non_live_budget_pins_preload_chunk_when_post_load_room_keeps_whole_heap() {
     let case = ResidencyCase {
@@ -2395,7 +2397,8 @@ fn non_live_budget_pins_preload_chunk_when_post_load_room_keeps_whole_heap() {
         total_weights: 5_000 << 20,
         held_weights: 5_000 << 20,
         want: 8_192,
-        spill_armed: false,
+        // Pass true so `assert!(!spill_armed)` covers `&& vram.live` in `decide_dense_residency`.
+        spill_armed: true,
         ..ResidencyCase::qwen3_8b_8g()
     };
     let (k, v) = (case.kv_k, case.kv_v);

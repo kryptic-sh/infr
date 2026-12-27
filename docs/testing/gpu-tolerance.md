@@ -8806,7 +8806,9 @@ INFR_UPDATE_OFFSETS=1 INFR_TOL_REFCACHE=on gatr job -- \
   KV cache, each against the CPU reference with the same cache. It skips the
   `q8_0` line where the run kept an f16 cache, and a deep prompt the host has no
   memory for. For a routed-expert model `Op::MoeRoute` is also missing on Metal,
-  which refuses it by name today. What the gate needs is plan 39's S2.
+  which refuses it by name today. What the gate needs is plan 39's S2. One Mac's
+  `q8_0` figures are in
+  [Metal](../backends/metal.md#quantized-kv-caches-infr_kv_type_k--infr_kv_type_v).
 
   ```bash
   INFR_TOL_MODELS=qwen3-0.6b cargo nextest run -p infr-llama --release \

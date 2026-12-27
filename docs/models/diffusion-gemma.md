@@ -261,12 +261,9 @@ diffusiongemma-26B-A4B-it-Q4_K_M.gguf dg-e2e     |   14.0t/s@48st |   46.8t/s@23
 
 ## Metal implementation notes (Phase D)
 
-Written BLIND on a Linux box: `infr-metal` compiles here
-(`#![cfg(target_os = "macos")]` strips the whole crate off-macOS, so
-`cargo check`/`clippy` only syntax-check it), but `.metal` shaders only actually
-compile+run on a real Metal device, and macOS CI has no GPU-attached runner for
-this arch's model files. Same situation as the KV-quant Metal work, which
-shipped this way and landed CI-green.
+`infr-metal` is `#![cfg(target_os = "macos")]`, so on Linux
+`cargo clippy --target aarch64-apple-darwin` lints its Rust and nothing compiles
+the `.metal` shaders; that takes a Metal device (CI's macOS job, or a Mac).
 
 - **Canvas attention** (`AttnMask::Canvas`,
   `crates/infr-metal/shaders/attention.metal`): every one of Metal's existing

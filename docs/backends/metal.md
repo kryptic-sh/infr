@@ -174,8 +174,9 @@ O(kv_len) chain:
   risked a real dispatch colliding with a canvas one on the same value) that
   never serves a non-canvas caller: `p.pos` carries the fixed `hi = kv_len - 1`
   and `p.kv_len` carries `lo` directly. `exec/attention.rs` forces every
-  `Canvas` mask straight here, bypassing flash/split/vec routing. UNVERIFIED on
-  real hardware — written blind, like the KV-quant Metal work.
+  `Canvas` mask straight here, bypassing flash/split/vec routing. Its parity
+  tests compare it with the CPU reference in CI and on a Mac
+  ([Runs on Apple hardware](#runs-on-apple-hardware)).
 
 **Per-pipeline thread-cap gating**: `maxTotalThreadsPerThreadgroup` is
 per-PIPELINE (register pressure or a paravirtual device — GitHub's macOS CI —
@@ -218,11 +219,12 @@ they need a model with margin to spend). Write quantization is byte-identical
 between the CPU reference and every `writekv_*` kernel.
 
 **Metal's `q8_0` cache is no farther from the CPU reference than its own small
-arithmetic differences can explain**, checked to about a factor of 2; a smaller
-error of its own is not ruled out. Measured on one Mac (Apple M3 Pro, macOS
-26.7.1), two models and prompts of up to 2,065 tokens, and not gated: the
-tolerance table has no Metal rows. Mean KL in nats from the reference with the
-same cache, prefill / 32 decode steps, without the first two positions:
+arithmetic differences can explain**, to about a factor of 2; a smaller error of
+its own is not ruled out. Measured on one Apple M3 Pro (macOS 26.7.1) and not
+gated: the tolerance table has no Metal rows
+([Not measured](../testing/gpu-tolerance.md#not-measured)). Mean KL in nats from
+the reference with the same cache, prefill / 32 decode steps, without the first
+two positions:
 
 | Model (Q4_K_M) | Prompt tokens | Metal, f16 cache | Metal, `q8_0` cache | Reference, `q8_0`, nudged | What `q8_0` costs the reference |
 | -------------- | ------------- | ---------------- | ------------------- | ------------------------- | ------------------------------- |
@@ -235,63 +237,49 @@ same cache, prefill / 32 decode steps, without the first two positions:
 | Qwen3-0.6B     | 180           | 3.5e-6 / 2.3e-6  | 8.9e-4 / 8.8e-4     | 1.2e-3 / 8.1e-4           | 2.4e-2 / 5.6e-2                 |
 | Qwen3-0.6B     | 2,065         | 3.4e-6 / 9.3e-6  | 1.4e-3 / 2.2e-3     | 1.4e-3 / 2.5e-3           | 1.6e-2 / 1.8e-2                 |
 
-- **Nudged** is the reference against itself after the K and V values of every
-  layer, as they are written to the cache, are each multiplied by 1 plus a
-  pseudo-random factor between -a and +a; the mean of a run with a and one with
-  -a. The amount a, 2.1e-4 to 8.5e-4, is set per mean: with an f32 cache it
-  moves the reference as far as Metal's f32 run is from it. A second f32 run at
-  that amount landed at 0.54 to 2.15 times Metal's distance, hence the factor
-  of 2. It is an upper estimate, since Metal's f32 distance also holds its
-  arithmetic outside the cache.
-- **What `q8_0` costs** is the reference with a `q8_0` cache against itself with
-  an f16 one.
+- **Nudged** is the reference against itself with every layer's cached K and V
+  multiplied by 1 plus a pseudo-random factor in [-a, +a], the mean of runs with
+  a and -a. Per mean, a (2.1e-4 to 8.5e-4) moves the f32-cache reference as far
+  as Metal's f32 run is from it; a second f32 run landed at 0.54 to 2.15 times
+  that, hence the factor of 2. a is only an estimate: Metal's f32 distance also
+  holds arithmetic outside the cache, and lacks the half rounding of the `q8_0`
+  prefill attention at longer prompts (`attnflash2_q8kv_*`). Too small an a only
+  works against the conclusion.
+- **What `q8_0` costs** is the `q8_0` reference against the f16 one.
 
 The rule, set before the run, asked the nudged reference for at least half of
-Metal's `q8_0` mean KL. All 16 means reach it, with 0.66 to 2.24 of it (from
-unrounded means). It shows that an error of this size is enough, not that Metal
-has no other small error beside it. The odd ones:
+Metal's `q8_0` mean KL. All 16 means reach it, with 0.66 to 2.24 of it
+(unrounded), so an error of this size is enough to within the factor of 2 (8 of
+the 16 are below 1). All lines are inside the short `Float` and `KvQ8` rows but:
 
-- Llama-3.2-1B at 2,065 tokens is the one place where Metal is farther than what
-  `q8_0` costs, 1.07 times in prefill and 1.47 times in decode. Its decode share
-  is one of the two at 0.66. Its prefill has a lowest cosine of 0.9901, where
-  the table's `KvQ8` row for short prompts asks for 0.9915; the model has no row
-  for long ones.
-- Qwen3-0.6B at 12 tokens, prefill, is the other share of 0.66.
+- Llama-3.2-1B at 2,065 tokens, the one place where Metal is farther than what
+  `q8_0` costs: 1.07 times in prefill, 1.47 in decode; its decode share is 0.66,
+  as is that of Qwen3-0.6B's 12-token prefill. Its prefill's lowest cosine is
+  0.9901 against the short `KvQ8` row's 0.9915; it has no long one. The nudged
+  reference is about that far too, so an error as large as what `q8_0` costs
+  could hide there, but not on Qwen3-0.6B, where the distance is about a tenth
+  of the cost.
 - Qwen3-0.6B at 2,065 tokens, decode, exceeds the short `Float` row with an f16
-  cache and is inside the deep rows, which were set at 16,384 tokens.
+  cache and is inside the deep rows, set at 16,384 tokens.
 
-Every other line is inside the table's short `Float` and `KvQ8` rows.
+A near tie can go either way: on a chat dated 4 July 2026 (Llama-3.2-1B Q8_0)
+infr's CPU reference and Metal prefer a word by 0.141 nats with an f16 cache
+(llama.cpp's margin was 0.37); with `q8_0` it is 0.029 against Metal's -0.004.
 
-Read off the code, not measured: the amount is about the rounding of half
-precision (4.9e-4). A prompt's batched matmuls (`linear_*_cmm` and
-`linear_*_cmm_ks` in `moe.metal`) cast weights and activations to `half`, and
-their K and V fill the cache that decode reads; a single-row step multiplies in
-f32 (`linear.metal`). `q8_0` amplifies a small difference because a value near
-the edge of a step falls into the next one, 1/127 of its block's largest value
-away.
+Read off the code, not measured: a is about half precision's rounding (4.9e-4),
+which a prompt's `half` matmuls (`moe.metal`) put into the cache; `q8_0`
+amplifies it, as a value near a step's edge falls into the next step, 1/127 of
+its block's largest value away.
 
-The Metal columns are from `5ceabc13`, the same lines as pull request 196 on an
-older main. The rest is from `0416a161`, one commit on top of it (branch
-`measured/metal-kv-q8-probe`), and so are Metal's figures for the longest
-prompt. Both are on the contributor's fork, not in this repo.
-`INFR_TOL_DEPTH=2000` gives the longest prompt, of which the last 128 rows are
-scored; the first test then skips without about 8.5 GB of free memory on an 18
-GB Mac:
-
-```bash
-t() {
-  INFR_TOL_MODELS=qwen3-0.6b,llama32-1b cargo test -p infr-llama --locked \
-    --test gpu_tolerance -- --include-ignored --nocapture --exact "metal::$1"
-}
-t measure_metal_tolerance  # Metal's columns
-t calibrated_nudge         # at 0416a161: the nudged column
-t q8_cache_cost_and_nudge  # at 0416a161: what q8_0 costs
-t near_tie_of_4_july       # at 0416a161
-```
-
-A near tie can go either way. On one prompt (Llama-3.2-1B Q8_0, a chat dated 4
-July 2026) the reference prefers a word by 0.141 nats with an f16 cache, and so
-does Metal; with `q8_0` it is 0.029 against Metal's -0.004.
+Metal's columns are `measure_metal_tolerance`'s
+([command](../testing/gpu-tolerance.md#not-measured)) at `5ceabc13` (pull
+request 196 on an older main), with `INFR_TOL_MODELS=qwen3-0.6b,llama32-1b`;
+`INFR_TOL_DEPTH=2000` gives the longest prompt (last 128 rows scored), skipped
+without about 8.5 GB free on an 18 GB Mac. The other columns, Metal's
+longest-prompt figures and the near tie came from a throwaway probe at
+`0416a161` on the contributor's fork, not in this repository
+([pull request 198](https://github.com/kryptic-sh/infr/pull/198) names the fork,
+branch and sha).
 
 ## Decode latency: wide small-op kernels + the replay tape
 
@@ -597,8 +585,9 @@ The `attnvec` and `attnvec_dyn` kernels at head width 256 are not SHORT (cap
 
 ### Runs on Apple hardware
 
-What a run on a real Mac adds to CI, whose runner has a paravirtual GPU and no
-model files for the Metal tests:
+What a run on a real Mac adds to CI, whose runner has a paravirtual GPU and does
+not give its Metal tests their model files (the Qwen3-0.6B it fetches is read
+only by CPU steps):
 
 - **SHORT kernels.** An Apple M3 Pro reports 137 cap-checked kernels, none
   SHORT, so the tests launch all 20 that are SHORT on the runner. The parity

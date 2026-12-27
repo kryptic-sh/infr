@@ -240,6 +240,24 @@ fn the_xe1_coopmat_accumulate_follows_its_rule_on_hand_worked_steps() {
         large + 2.0,
         true,
     );
+    // The last pair of each sum, K 12 to 15: the one at K 14 joins the 1 at K 2.
+    check(
+        0.0,
+        &[(0, p(12), p(12)), (2, 1.0, 1.0), (14, 1.0, 1.0)],
+        large + 2.0,
+        true,
+    );
+    check(
+        0.0,
+        &[
+            (12, 1.0, 1.0),
+            (13, 2.0, 1.0),
+            (14, 4.0, 1.0),
+            (15, 8.0, 1.0),
+        ],
+        15.0,
+        false,
+    );
     // A step adds the running sum and both its products before it rounds: 1 + 2^24 + 1.
     check(
         0.0,
@@ -312,13 +330,13 @@ fn the_xe1_coopmat_accumulate_follows_its_rule_on_hand_worked_steps() {
 /// no later step would trip over what it left.
 #[test]
 fn the_xe1_coopmat_accumulate_refuses_unmeasured_values_beside_zeros() {
-    let refuses = |acc: f32, x: [f32; 14], w: [f32; 14]| {
+    let refuses = |acc: f32, x: [f32; 16], w: [f32; 16]| {
         std::panic::catch_unwind(|| coopmat_xe1_step(acc, &x, &w)).is_err_and(|why| {
             why.downcast_ref::<String>()
                 .is_some_and(|why| why.contains("not measured"))
         })
     };
-    let zeros = [0.0f32; 14];
+    let zeros = [0.0f32; 16];
     let mut accepted = Vec::new();
     for bad in [f32::INFINITY, f32::NAN, f32::MIN_POSITIVE / 2.0] {
         let mut factor = zeros;
@@ -331,6 +349,30 @@ fn the_xe1_coopmat_accumulate_refuses_unmeasured_values_beside_zeros() {
             if !refused {
                 accepted.push((place, bad));
             }
+        }
+    }
+    // bf16 factors at K 12 and 14, the last pair of each sum, that take a sum or the result out of
+    // f32's normal range. A sum too small beside a 1 leaves a normal result, so only the check of
+    // that sum refuses it; the last two results come of two normal sums.
+    let p = |e: i32| 2f32.powi(e);
+    let (none, one) = ((0.0, 0.0), (1.0, 1.0));
+    let (large, small) = ((p(100), p(100)), (p(-70), p(-70)));
+    for (place, first, second) in [
+        ("first sum too large", large, none),
+        ("first sum too small", small, one),
+        ("second sum too large", none, large),
+        ("second sum too small", one, small),
+        ("result too large", (3.0e38, 1.0), (3.0e38, 1.0)),
+        (
+            "result too small",
+            (1.5 * p(-63), p(-63)),
+            (-p(-63), p(-63)),
+        ),
+    ] {
+        let (mut x, mut w) = (zeros, zeros);
+        ((x[12], w[12]), (x[14], w[14])) = (first, second);
+        if !refuses(0.0, x, w) {
+            accepted.push((place, coopmat_xe1_step(0.0, &x, &w)));
         }
     }
     assert!(accepted.is_empty(), "not refused: {accepted:?}");

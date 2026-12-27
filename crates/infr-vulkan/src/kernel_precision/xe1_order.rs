@@ -9,23 +9,27 @@ const STEM: &str = "native_gemm_warp_q8_0_cm8";
 /// Rows, output columns and the rows whose every output is compared.
 const SHAPE: (usize, usize, usize) = (64, 128, 8);
 
-/// The elements and the bytes of a Q8_0 block: an f16 scale, then one code an element.
-const Q8_0_BLOCK: (usize, usize) = (32, 34);
+/// The elements of a Q8_0 block.
+const Q8_0_BLOCK_K: usize = 32;
+
+/// The bytes of a Q8_0 block: an f16 scale, then one code an element.
+const Q8_0_BLOCK_BYTES: usize = 2 + Q8_0_BLOCK_K;
 
 /// Activations rounded to f16 and the bytes of a Q8_0 weight, `m × k` and `n × k`, by the name of
-/// the set. Their magnitudes span four decades but for the sets that say otherwise.
-fn operands(name: &str, k: usize) -> (Vec<f32>, Vec<u8>) {
+/// the set. Their magnitudes span four decades but for the sets that say otherwise. `set` is its
+/// place among the sets, so that no two draw the same numbers.
+fn operands(set: usize, name: &str, k: usize) -> (Vec<f32>, Vec<u8>) {
     let (m, n, _) = SHAPE;
-    let mut rng = Lcg::new(0x0e1_0000 ^ (k * 31 + name.len()) as u64);
+    let mut rng = Lcg::new(0x0e1_0000 ^ (k * 31 + set) as u64);
     let decades = match name {
         "narrow" => 0.5,
         "wide" => 7.0,
         _ => X_DECADES,
     };
     let mut x: Vec<f32> = (0..m * k).map(|_| rng.value(false, decades)).collect();
-    let mut blocks: Vec<[u8; 34]> = (0..n * k / Q8_0_BLOCK.0)
+    let mut blocks: Vec<[u8; Q8_0_BLOCK_BYTES]> = (0..n * k / Q8_0_BLOCK_K)
         .map(|_| {
-            let mut block = [0u8; 34];
+            let mut block = [0u8; Q8_0_BLOCK_BYTES];
             // The codes reach 127, so the scale is centred on 1/64.
             let scale = f16::from_f32(rng.value(false, decades) / 64.0);
             block[..2].copy_from_slice(&scale.to_le_bytes());
@@ -42,8 +46,8 @@ fn operands(name: &str, k: usize) -> (Vec<f32>, Vec<u8>) {
             for row in x.chunks_mut(k) {
                 row.copy_within(..half, half);
             }
-            for row in blocks.chunks_mut(k / Q8_0_BLOCK.0) {
-                let (first, second) = row.split_at_mut(half / Q8_0_BLOCK.0);
+            for row in blocks.chunks_mut(k / Q8_0_BLOCK_K) {
+                let (first, second) = row.split_at_mut(half / Q8_0_BLOCK_K);
                 for (a, b) in first.iter().zip(second) {
                     *b = *a;
                     for (i, code) in b[2..].iter_mut().enumerate() {
@@ -67,7 +71,7 @@ fn operands(name: &str, k: usize) -> (Vec<f32>, Vec<u8>) {
         // alone: a subnormal or a zero beside a large partner. Counting the subnormal at f16's
         // least normal exponent, or the zero at all, would cut the low bits of the first sum.
         "subnormal factor" | "zero activation" | "zero weight" => {
-            let step = Q8_0_BLOCK.0;
+            let step = Q8_0_BLOCK_K;
             for (i, row) in x.chunks_mut(k).enumerate() {
                 row[1..].fill(0.0);
                 row[0] = (1.0 + (i * 2 + 1) as f32 / 1024.0) * 2f32.powi(-6);
@@ -125,8 +129,8 @@ fn the_xe1_matrix_unit_adds_in_the_modelled_order() {
         ("zero weight", 512),
     ];
     let (mut plain, mut compared) = (0, 0);
-    for (name, k) in sets {
-        let (x, w_bytes) = operands(name, k);
+    for (set, (name, k)) in sets.into_iter().enumerate() {
+        let (x, w_bytes) = operands(set, name, k);
         let op = LinearRun {
             dtype: DType::Q8_0,
             m,

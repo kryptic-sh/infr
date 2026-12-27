@@ -677,7 +677,7 @@ sum equals between 2 and 530 of 1,024 in 21 of the sets; the last one, bf16 over
 half a decade, does not tell the two apart. In the tree,
 `the_xe1_matrix_unit_adds_in_the_modelled_order` holds the rule to the card
 through a kernel it was not fitted on, the Q8_0 8x8x16 GEMM (`gemm.cm8`): twelve
-sets, 12,288 outputs, all equal, where a sequential f32 sum equals 3,934: 862 of
+sets, 12,288 outputs, all equal, where a sequential f32 sum equals 3,885: 813 of
 the first nine sets', and every one of the last three's, whose sums are exact.
 
 **How a subnormal and a zero count toward `E`** shows only where no other term
@@ -686,11 +686,14 @@ test in the tree are: beside a small running sum they put a subnormal or a zero
 whose partner is large. The card follows the rule there too. With the subnormal
 counted at f16's least normal exponent, as the RDNA3 and RDNA4 models count it,
 472 of the 1,024 outputs of the first of them differ; with zeros counted, read
-at an exponent of -15, 224 do. The other nine sets cannot see either.
+at an exponent of -15, 232, 264 and 992 of the three sets' outputs do. The other
+nine sets cannot see either.
 
 **Not covered**: other Xe1 devices, other drivers, the 16x16x16 tiles, and
-infinities, NaN and running sums or bf16 operands under f32's least normal
-value, on which the model panics. Attention tiles are unmodelled on this unit
+values that are infinite, NaN or nonzero under f32's least normal value. The
+model panics on such an operand (only bf16 has nonzero ones so small),
+accumulator, result, or sum of the two a step ends with; it does not check the
+sums between two pairs. Attention tiles are unmodelled on this unit
 ([backlog](../../backlog/xe1-coopmat-accumulate.md)).
 
 ## The int8 minimum term's form on each driver

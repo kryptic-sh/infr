@@ -22,6 +22,9 @@ differed from `rmsnorm` at dim 512, and at 1536 through a direct
 and 4096. With the `add_rmsnorm_parity` inputs, 512 and 1024 matched and 1536
 differed.
 
+It can move a deep verdict: Qwen3-0.6B int8 at 16k on the Raphael iGPU
+([`igpu-deep-int8-one-position`](igpu-deep-int8-one-position.md)).
+
 What it would take, neither free and neither measured for speed:
 
 - Gate the wide Q8 builds on `dim >= rmsnorm.wide_min_dim`, which gives up the

@@ -52,6 +52,25 @@ The mixed phases, with the Linear kernels of each data type the report named:
   per-forward emulation and has no mixed-phase entry. Its first-position
   `kl_max` is undecided under the strict limit
   ([figures](../testing/gpu-tolerance.md#the-stale-amd-windows-entries)).
+  Qwen3.5-0.8B (the build that landed as `11c083cd8`) `gpu` and `gpu-ub32`
+  prompts 1 and 2 prefill, logged `UNEXPECTED` with no entry, mix F32
+  `native_q8_0` with Int8/b32 `native_gemm_mmq_*` (also `native_gemm_dp4a_*` on
+  `gpu` prompt 2, `native_mmv_mrow_*` on `gpu-ub32` prompt 1).
+- **Bonsai prefill on both AMD Windows cards** (`b9a3bdf67`, 26.12.1), cells
+  logged `UNEXPECTED` for a mix:
+  - RX 9060 XT, Ternary-Bonsai-2-2B `PTQ1_0`: `gpu` 0, `gpu-ub32` 0 and 1
+    (`native_gemm_ptq1_0` F16-operand beside `native_mmv_mrow_ptq1_0_*`
+    Int8/b32), `gpu-float-ub32` 1 (`native_ptq1_0` F32 beside the F16-operand
+    GEMM).
+  - RX 9060 XT, Bonsai-1.7B `Q1_0`: `gpu` 0 and `gpu-ub32` 0 and 1
+    (`native_q1_0` F32 beside `native_mmv_mrow_q1_0_*` Int8/b32, and on
+    `gpu-ub32` 1 `native_gemm_q1_0` F16-operand too); `gpu-float` and
+    `gpu-float-ub32` on all three prompts (`native_q1_0` F32 beside
+    `native_gemm_q1_0` F16-operand).
+  - Raphael, `Q1_0`: `gpu` and `gpu-ub32` on all three prompts (`native_q1_0`
+    F32 beside `native_mmv_mrow_q1_0_*` or `native_gemm_mmq_*q1_0*` Int8/b32).
+    Lifting `mmv_mrow.max_out_f` does not remove it, and `infr bench` runs every
+    Linear on the row kernels, so which one takes it in the gate is not known.
 - **Qwen3-0.6B `gpu-ub32` prefill, both devices, and `gpu-float-ub32` prefill on
   the RX 7900 XTX**: the same f32 GEMVs (`native_q4k_rm2_reg`, `native_q6k`, and
   their `_res`/`_rm2` builds in the float run) beside the int8 or

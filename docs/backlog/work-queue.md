@@ -23,7 +23,7 @@ free machine takes its highest item.
 
 1. **Accuracy.**
    - [`mx550-bonsai2-decode-bound`](mx550-bonsai2-decode-bound.md) (closes with
-     plan 23's S9 switch of the MX550 and the RX 7900 XTX);
+     plan 23's S9 switch of the MX550, the RX 7900 XTX and the Raphael);
    - [`qwen3-deep-int8-kl-mean`](qwen3-deep-int8-kl-mean.md),
      [`qwen3-ub32-prefill-rdna3`](qwen3-ub32-prefill-rdna3.md);
    - [`mla-sg-batch-order`](mla-sg-batch-order.md) (RADV checks and timing of

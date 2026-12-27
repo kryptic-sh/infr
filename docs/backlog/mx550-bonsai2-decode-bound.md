@@ -1,4 +1,4 @@
-# Bonsai-2 Q2_0's `gpu-ub32` decode is past its old row on the MX550 and the RX 7900 XTX under RADV
+# Bonsai-2 Q2_0's `gpu-ub32` decode is past its old row on three cards
 
 2026-12-09.
 
@@ -27,5 +27,11 @@ with and without the rows, all printed figures equal: `kl_max` 6.3018e-4, mean
 between them, not isolated on this test. A new run on the MX550 and the RX 7900
 XTX may be worth it before the switch.
 
-**Left:** plan 23 S9, the switch of the MX550 and of the RX 7900 XTX. The test
-stays red until then.
+The `gpu-ub32` prompt 2 decode cell also fails on the Raphael iGPU under AMD's
+Windows driver (26.12.1, the build that landed as `1713e80d6`): KL `1.1644e-2`
+at pos 183 over `5.9e-3`, mean `4.6488e-4` over `3.4e-4`, top-k cosine 0.995990
+under 0.9964, with 22 of 22 top-1 agreeing. Against the emulated reference it
+passes (KL `5.8203e-3` of `1.0e-2`).
+
+**Left:** plan 23 S9, the switch of the MX550, the RX 7900 XTX and the Raphael.
+The test stays red until then.

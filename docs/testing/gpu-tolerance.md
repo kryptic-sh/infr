@@ -2755,8 +2755,8 @@ The gates have not been rerun with the entries gone.
   and scored now, with 181 prefill ops kept by forward. Its shadow still fails,
   on the prefill's mixed data types alone (F32 and `Int8/b32`), which the gate
   logs `UNEXPECTED`
-  ([`rdna-mixed-phase-switch`](../backlog/rdna-mixed-phase-switch.md)). Its
-  decode passes (kl_max `2.5124e-3` at pos 52, bound `1.2002e-2`).
+  ([`mixed-precision-phases`](../backlog/mixed-precision-phases.md)). Its decode
+  passes (kl_max `2.5124e-3` at pos 52, bound `1.2002e-2`).
 
 #### Entries that did not fire on `dbc3dd9a1` (2026-12-27)
 
@@ -5592,9 +5592,11 @@ row does not change that one.
 
 With the rows, `gpu_seam_tolerance_bonsai2_ptq1_0` and
 `gpu_seam_tolerance_bonsai_q1_0` pass on the RX 7900 XTX and the Ryzen 9950X3D's
-integrated GPU (RADV Mesa 26.3.3, `INFR_TOL_REFCACHE=on`, 2026-12-27). On the RX
-9060 XT under RADV the `Q1_0` gate is expected to stay red: `gpu-float`, prompt
-2, prefill measures KL 7.9793e-6 over the `Float` row's 7.1e-6
+integrated GPU (RADV Mesa 26.3.3, `INFR_TOL_REFCACHE=on`, 2026-12-27), and on
+the RX 9060 XT and the Ryzen 5 7600's iGPU under AMD's Windows driver 26.12.1
+(`b9a3bdf67`, 2026-12-28). On the RX 9060 XT under RADV the `Q1_0` gate is
+expected to stay red: `gpu-float`, prompt 2, prefill measures KL 7.9793e-6 over
+the `Float` row's 7.1e-6
 ([`rdna4-q1-float-row`](../backlog/rdna4-q1-float-row.md)).
 
 Four bugs were planted against the two rows on the Ryzen 9950X3D's integrated
@@ -5959,7 +5961,7 @@ On an integrated card with unified memory:
 - No 16x16x16 f16 cooperative-matrix tile:
   `the_emulated_flash_attention_of_a_gpu_run`,
   `the_emulated_three_pass_attention_of_a_gpu_run` and
-  `the_emulated_hd256_flash_attention_of_a_gpu_run`.
+  `the_emulated_hd256_flash_attention_of_a_gpu_run` (added since that run).
 - No int8 cooperative matrix: `kv::gpu_seam_int8_prefill_tracks_cpu`.
 - An optional model or dump not present:
   `load_checks::weight_commit_over_floor_by_model`, `streamed_tiers::`'s
@@ -5980,7 +5982,7 @@ On a 2 GB discrete card:
 - No 16x16x16 f16 cooperative-matrix tile:
   `the_emulated_flash_attention_of_a_gpu_run`,
   `the_emulated_three_pass_attention_of_a_gpu_run` and
-  `the_emulated_hd256_flash_attention_of_a_gpu_run`.
+  `the_emulated_hd256_flash_attention_of_a_gpu_run` (added since that run).
 - No int8 cooperative matrix: `kv::gpu_seam_int8_prefill_tracks_cpu`.
 - An optional model or dump not present: the `streamed_tiers::` tests and the
   `llama_dump::` test named above, and one leg of
@@ -6844,9 +6846,10 @@ that driver's `tanh`, which returns NaN for a large argument: a GELU gate of
 NaN into the K/V every later row reads. With `tanh`'s argument clamped
 (`safe_tanh.glsl`) gemma-3's deep test passes there (float runs at worst KL
 1.8e-5). Qwen3's failure did not reproduce on a later tree and has not been
-re-run since ([`deep-igpu-float-rerun`](../backlog/deep-igpu-float-rerun.md)).
-The short gate passed the same configurations: this is the kind of failure the
-deep case exists to catch.
+re-run since on the 9950X3D's iGPU
+([`deep-igpu-float-rerun`](../backlog/deep-igpu-float-rerun.md)). The short gate
+passed the same configurations: this is the kind of failure the deep case exists
+to catch.
 
 **The planted window.** `Planted::FullAttentionWindow` narrows every
 full-attention layer's causal mask to a window of `DEEP_DEPTH / 4` keys, as a
@@ -7299,6 +7302,65 @@ max / mean KL over ub 2 to 8, 16 and the default (bounds 2.0e-4, 1.4e-5):
 - The 32k prefill KL max comes from ub 2, where the three arms all run
   `attn_partial_bda` (also cosine 0.999604, logit deviation 4.54e-3).
 - The shipped default at ub 8 reads 2.10e-4 KL max.
+
+### Int8 at 16k on the Raphael under AMD's Windows driver
+
+Raphael iGPU, `gpu` (int8), 16,449 prompt tokens. A commit names a build by the
+commit it landed as. No emulated score.
+
+**Qwen3.5-0.8B**, `gpu_deep_tolerance_qwen35`, `driver_version=0x800161`. The
+bound on the prefill's top-k cosine is 0.991800:
+
+| Prefill, int8      | `70cb7b8e`        | `25e1b4a2e`       |
+| ------------------ | ----------------- | ----------------- |
+| worst top-k cosine | 0.990054 at 16376 | 0.997796 at 16328 |
+| mean KL            | 4.74e-4           | 5.00e-4           |
+| verdict            | fail              | pass              |
+
+The pass is not a fix: the mean is slightly worse and only the worst position
+moved.
+
+**Qwen3-0.6B**, `gpu_deep_tolerance_qwen3`, driver 26.12.1 (2026-12-28). Decode,
+32 rows of one prompt, KL against the same CPU reference; the bounds are 4.0e-2
+on the worst and 2.4e-3 on the mean. `INFR_TOL_ROWS=1` on
+`measure_gpu_tolerance` prints each row. The last two columns are the
+`11c083cd8` build with `rmsnorm.fuse_q8=false`, and with a prefill ubatch of 96
+(`INFR_TOL_UBATCH=96`):
+
+| Decode, int8, KL   | `70cb7b8e` | `11c083cd8` | `fuse_q8=false` | ubatch 96 |
+| ------------------ | ---------- | ----------- | --------------- | --------- |
+| worst              | 1.386e-2   | 4.401e-2    | 2.185e-2        | 3.411e-2  |
+| position 16468     | 8.740e-4   | 2.928e-3    | 7.734e-5        | 3.017e-2  |
+| mean               | 1.364e-3   | 2.307e-3    | 1.179e-3        | 2.654e-3  |
+| mean without 16461 | 9.605e-4   | 9.620e-4    | 5.121e-4        | 1.639e-3  |
+| median             | 1.355e-4   | 7.965e-5    | 7.827e-5        | 7.708e-5  |
+| verdict            | pass       | fail        | pass            | fail      |
+
+- The worst row is position 16461 in every run. The shipped build fails on it;
+  its mean is just under the bound. At ubatch 96 the worst is inside and the
+  mean is over, with a second high position, 16468. `fuse_q8=false` passes on
+  both.
+- The switch takes `rmsnorm_q8` and `rmsnorm_wide_q8` out of the run (checked in
+  the kernel list), and all 128 prefill rows print the same KL. The model's
+  one-row norms, 1024 wide, take `rmsnorm_wide_q8` with the fusion and the
+  narrow `rmsnorm` without, which add the squares in another order, while
+  prefill rows take the narrow build either way
+  ([`rmsnorm-q8-wide-sum-order`](../backlog/rmsnorm-q8-wide-sum-order.md)).
+- Against the shipped build, the KL is lower with the switch in 17 of the 32
+  rows, and at ubatch 96 in 15.
+- So the verdict is marginal on both figures under this driver. The fused norm's
+  sum order accounts for the failure at 16461 on this prompt, and the median
+  does not move between the three `11c083cd8` runs. The rest of the rise against
+  `70cb7b8e` with the fusion off (1.386e-2 to 2.185e-2) is unexplained. All of
+  it rests on one prompt.
+
+The same card under RADV (Mesa 26.3.3) at `1a45735d4` passed: int8 decode worst
+1.5851e-2 at 16476, `KvQ8` worst 4.2177e-2 at 16461.
+
+On the AMD Windows driver, `KvQ8`'s worst decode KL fell from `70cb7b8e` to
+`11c083cd8` (1.291e-1 to 8.232e-2) while its mean without 16461 rose (9.03e-4 to
+1.44e-3). A repeat gave the `70cb7b8e` worst, 1.291e-1, to every printed digit;
+the `11c083cd8` figures rest on one run. The float configurations pass.
 
 ## The command: `infr tune check`
 

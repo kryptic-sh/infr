@@ -1,25 +1,31 @@
-# The Raphael's int8 verdict at 16k hangs on one position
+# The Raphael's int8 deep verdicts sit on their bounds
 
 2026-12-26.
 
 **Tag:** vulkan · accuracy · igpu
 
-`gpu_deep_tolerance_qwen35`, config `gpu` (int8), on the Raphael iGPU under
-AMD's Windows driver (`driver_version=0x800161`), 16,449 tokens. The bound on
-the prefill's top-k cosine is 0.991800:
+On the Raphael iGPU under AMD's Windows driver, two deep `gpu` (int8) verdicts
+turn on int8 rounding. `gpu_deep_tolerance_qwen3` is red on decode under driver
+26.12.1, marginal on both its figures. `gpu_deep_tolerance_qwen35` passes, but
+has failed on its worst prefill cosine. The figures, what is known about the
+cause and what is not:
+[`gpu-tolerance.md`](../testing/gpu-tolerance.md#int8-at-16k-on-the-raphael-under-amds-windows-driver).
 
-| Prefill, int8      | `70cb7b8e`        | `25e1b4a2e`       |
-| ------------------ | ----------------- | ----------------- |
-| worst top-k cosine | 0.990054 at 16376 | 0.997796 at 16328 |
-| mean KL            | 4.74e-4           | 5.00e-4           |
-| verdict            | fail              | pass              |
+Open: why Qwen3's worst decode KL rose against `70cb7b8e` even with the fused
+norm off, and whether either verdict is within this card's normal range.
 
-The pass is not a fix: the mean is slightly worse and only the worst position
-moved. Any change that shifts int8 rounding can turn the verdict again. The
-bound stays as it is.
+The rows stay as they are (Qwen3's: 4.0e-2 worst, 2.4e-3 mean), with no
+known-defect entry and no other exemption, so the Qwen3 case stays red on this
+card and driver. Loosening it is the owner's decision.
 
-**What would settle it:** the spread over several deep prompts, first. It is a
-run, not new code, and shows whether 0.9918 is within this card's normal range.
-Scoring against the emulated GPU order at depth says more about the cause, but
-needs [`emulation-attention-gaps`](emulation-attention-gaps.md) and the int8
-order under this driver ([`int8-reading-amdwin`](int8-reading-amdwin.md)).
+**What is left** for Qwen3, once the int8 block-sum change
+([`gpu-large-activation-overflow`](gpu-large-activation-overflow.md)) has
+landed, and not before, since it moves these bits: one run at 16k, and one with
+the emulated reference on the deep case (`INFR_TOL_DEEP_EMULATE=1`), which says
+how far this prompt can move at all. The computed limits are one input for
+[plan 23](../plan/23-tolerance-by-data-type.md); they need
+[`emulation-attention-gaps`](emulation-attention-gaps.md) and the int8 order
+under this driver ([`int8-reading-amdwin`](int8-reading-amdwin.md)).
+
+For Qwen3.5, the spread over several deep prompts, which is a run, not new code,
+and shows whether 0.9918 is within this card's normal range.

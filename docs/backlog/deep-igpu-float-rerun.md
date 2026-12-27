@@ -1,4 +1,4 @@
-# Gemma-3's iGPU `tanh` NaN is fixed; Qwen3's iGPU confirmation run remains
+# Qwen3's deep float run on the 9950X3D's iGPU is not confirmed
 
 2026-12-01.
 
@@ -25,8 +25,10 @@ runs returned NaN or garbage logits from the first scored row.
   on `main` with and without the masked-V fix (KL 1.6e-4), at both submit
   budgets. Qwen3 uses SiLU, not GELU, so the `tanh` defect does not explain it;
   the old harness's whole-prompt logits read-back on the shared-memory iGPU is a
-  guess. `gpu_deep_tolerance_qwen3` has not been run on the iGPU on the current
-  tree.
+  guess. `gpu_deep_tolerance_qwen3` has not been run on the 9950X3D's iGPU on
+  the current tree. On a Ryzen 5 7600's iGPU under driver 26.12.1 its float
+  configurations pass at depth (the build that landed as `11c083cd8`), which is
+  another chip.
 - **Ruled out on the way:** a 12K–16K size or index limit (every index and
   buffer checked by arithmetic), `attn_nc_fa` itself (correct at every deep
   shape in isolation, gemma's sliding-window rings included), the submit work

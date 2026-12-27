@@ -1,34 +1,52 @@
-# The tolerance gates are owed on both AMD Windows cards
+# AMD Windows gates: open reds on the Raphael
 
 2026-12-26.
 
 **Tag:** vulkan · accuracy · amd
 
-On `25e1b4a2e` only `gpu_deep_tolerance_qwen35` has run on the RX 9060 XT and
-the Raphael iGPU under Windows; it passed on both. Every other
-`gpu_seam_tolerance_*` gate and the deep gates for gemma3 and qwen3 are owed on
-both cards, on the tree to be released. The machine has the small models again.
+AMD Windows driver 26.12.1. The builds, named by the commit each landed as (all
+but the last were built before a rebase): `1713e80d6` for ERNIE Q4, LFM3 Q4 and
+the Bonsai-2 `Q2_0` and `PQ2_0` gates, `11c083cd8` for the other seam gates and
+the deep ones, and `b9a3bdf67` for the four Bonsai `PTQ1_0` and `Q1_0` runs,
+which pass on both cards.
 
-- Run with `INFR_TEST_REQUIRE_MODELS=all`, short gates first. On an earlier tree
-  the set took about 5 hours on the RX 9060 XT; the Raphael needs about 6.
-- Collect every known defect a gate reports as stale; those go in one change
-  that only deletes them. Removed so far (`docs/testing/gpu-tolerance.md`, "The
-  stale AMD Windows entries"): the RX 9060 XT's on the seam gates of Qwen3-0.6B,
-  Gemma-3, LFM3 Q4 and ERNIE Q4, and the Raphael's on those of ERNIE Q4,
-  Qwen3-0.6B, Gemma-3 and LFM3 Q4. A rerun of those gates on `dbc3dd9a1` with
-  the entries removed confirms the removals, and Gemma-3's on the Raphael ran
-  once more with the short-prompt fixes, which also confirms
-  `gemma3-1b-gpu-ub32-prefill-top1-rdna2-win`. The RX 9060 XT's seam gates of
-  Qwen3.5-0.8B and Qwen3-1.7B passed on a build of `66c3a807c` from before its
-  rebase (the same `infr-vulkan` and `infr-core`).
-- Open: the Raphael's Gemma-3 gate is red on table rows of prompt 1 (`gpu` and
-  `gpu-ub32`) and prompt 2 (`gpu`).
-- Open: the same run logs `UNEXPECTED` on prompt 2's prefill of `gpu-float-ub32`
-  and `gpu-float-nocoopmat-ub32`, `kl_max` `1.2064e-4` at pos 115 over its row
-  limit `1.0666e-4` (shadow bound `6.3913e-5`); a run on a build of `2d58193c3`
-  had `7.5218e-5`. Not part of the test failure; cause not looked for yet. The
-  RX 9060 XT misses the same cell, `gpu-float-nocoopmat-ub32` prompt 2 prefill
-  (`1.2070e-4` at pos 115 on `dbc3dd9a1`), and has an entry for it,
+**The RX 9060 XT is done:** the deep gates of Qwen3.5, Qwen3 and Gemma-3 and the
+seam gates of Qwen3-1.7B, LFM3 F16 and ERNIE F16 pass there on the `11c083cd8`
+build (2026-12-28), and EXL3's was inside its rows, red only for a stale entry
+that is now removed.
+
+Every gate has run on the Raphael iGPU but
+`gpu_seam_tolerance_precision_router_is_not_mixed`, which stops at once without
+Qwen3-30B-A3B. Open:
+
+- `a_context_short_of_the_deep_floor_keeps_its_prefill_tail_on_f32_attention`
+  failed on both cards on the `1713e80d6` build: its completeness check refused
+  a report whose Linears are all over F32-stored weights. `41fa5a099` fixed the
+  check, which now counts those, and extended the test (with the f16 tile it
+  also runs padded and must see that kernel); it has not been rerun on either
+  card here.
+
+Open on the Raphael:
+
+- Gemma-3's seam gate is red on table rows of prompt 1 (`gpu` and `gpu-ub32`)
+  and prompt 2 (`gpu`).
+- Qwen3's deep gate is red on int8 decode
+  ([`igpu-deep-int8-one-position`](igpu-deep-int8-one-position.md)).
+- Bonsai-2 `Q2_0`'s seam gate is red on one cell
+  ([`mx550-bonsai2-decode-bound`](mx550-bonsai2-decode-bound.md)).
+- The Qwen3-1.7B and Qwen3.5 seam gates have not been rerun since their stale
+  entries were removed.
+- Gemma-3's gate logs `UNEXPECTED` on prompt 2's prefill of `gpu-float-ub32` and
+  `gpu-float-nocoopmat-ub32`, `kl_max` `1.2064e-4` at pos 115 over its row limit
+  `1.0666e-4` (shadow bound `6.3913e-5`); cause not looked for. The RX 9060 XT
+  has an entry for the second cell,
   `gemma3-1b-gpu-float-nocoopmat-ub32-prefill-kl-max-rdna4-win`. RADV's miss
   there is in [`float-prefill-tile-formats`](float-prefill-tile-formats.md).
-- The two big models have [an item of their own](amdwin-big-moe-gates.md).
+- Qwen3.5's gate logs `UNEXPECTED` on `gpu` prompt 1 decode, `kl_max`
+  `1.0987e-2` at pos 49 over its row limit `1.0000e-2`; cause not looked for.
+- Six runner tests (`cpu_backend`: one each of `dense_stream`, `llama4` and
+  `multi_gpu`, three of `qwen3moe`) and the router gate above are unchecked,
+  failing only for models this PC lacks: Qwen3-14B `Q8_0`, Llama-4-Scout and
+  Qwen3-30B-A3B.
+
+The two big models have [an item of their own](amdwin-big-moe-gates.md).

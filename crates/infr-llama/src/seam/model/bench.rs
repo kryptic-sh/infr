@@ -1,6 +1,31 @@
-//! What `infr bench` feeds a model: `llama-bench`'s random ids, or real text.
+//! What `infr bench` gives a model: the context it opens, and the tokens it feeds,
+//! `llama-bench`'s random ids or real text.
 
 use anyhow::{Result, anyhow};
+
+use super::SeamModel;
+
+/// The multiple `infr bench` rounds its Vulkan context up to. `llama-bench` measures in a context
+/// padded to it (`GGML_PAD` of `n_ctx` in `llama-context.cpp`), and the coopmat attention kernels
+/// read whole key tiles, the largest of which is this many rows: they are picked only where that
+/// read fits the cache, so an unpadded context runs a chunk that ends off the tile grid on the
+/// split-K kernels past 512 keys, and on the scalar `attn_kv` up to there.
+const BENCH_CTX_PAD: usize = 256;
+
+/// The context a bench cell of `want` tokens opens under a context limit of `limit`: `want`
+/// rounded up to [`BENCH_CTX_PAD`], no further than `limit`, and never below `want`.
+fn bench_ctx_rows(want: usize, limit: usize) -> usize {
+    want.next_multiple_of(BENCH_CTX_PAD).min(limit).max(want)
+}
+
+impl SeamModel {
+    /// The context `infr bench` opens on Vulkan for a cell that needs `want` tokens: `want`
+    /// padded for the attention kernels' tile reads, the padding going no further than `--ctx`,
+    /// or the trained context without one.
+    pub fn bench_ctx(&self, want: usize) -> usize {
+        bench_ctx_rows(want, crate::seam::one_shot_ctx(&self.cfg, &self.ecfg))
+    }
+}
 
 /// The text `infr bench --workload text` feeds when no file is named: the frozen deep-context
 /// prompt of the GPU tolerance gate (`docs/testing/gpu-tolerance.md`, "The prompt"), files of this
@@ -85,6 +110,7 @@ impl BenchWorkload {
 #[cfg(test)]
 mod tests {
     use super::BenchWorkload;
+    use super::bench_ctx_rows;
 
     /// `llama-bench`'s decode feeds the random stream's continuation past the prompt, whatever
     /// the prompt's length, so a decode's inputs are fixed before the model runs.
@@ -123,5 +149,30 @@ mod tests {
         );
         let err = w.prompt(41, 1000).unwrap_err().to_string();
         assert!(err.contains("is 40 tokens, fewer than the 41"), "{err}");
+    }
+
+    /// A context limit far past every cell below.
+    const TRAINED: usize = 40_960;
+
+    #[test]
+    fn the_bench_context_covers_the_tile_read_at_the_cell_s_end() {
+        // infr-vulkan's `NONFA_KV_TILE`, the longest tile of keys a kernel reads whole.
+        const NONFA_KV_TILE: usize = 256;
+        for end in [544usize, 992, 4128] {
+            // What `bench_vulkan` asks for: the cell's end and its headroom.
+            let rows = bench_ctx_rows(end + 16, TRAINED);
+            assert!(
+                rows >= end.next_multiple_of(NONFA_KV_TILE),
+                "a cell ending at {end} got {rows} rows"
+            );
+        }
+    }
+
+    #[test]
+    fn a_context_limit_stops_the_padding_and_never_cuts_the_cell() {
+        assert_eq!(bench_ctx_rows(560, TRAINED), 768);
+        assert_eq!(bench_ctx_rows(768, TRAINED), 768);
+        assert_eq!(bench_ctx_rows(560, 700), 700, "padded up to the limit only");
+        assert_eq!(bench_ctx_rows(560, 512), 560, "a cell past the limit stays");
     }
 }

@@ -437,13 +437,30 @@ impl SeamModel {
     ) -> Result<(Vec<f64>, BenchPlacement)> {
         let vk = infr_vulkan::VulkanBackend::new_with(self.ecfg.clone())
             .map_err(|e| anyhow!("vulkan init: {e}"))?;
+        self.bench_vulkan_on(&vk, workload, n_prompt, n_gen, depth, pg, reps, rep_pause)
+    }
+
+    /// [`bench_vulkan`](Self::bench_vulkan) on the caller's backend, so a test can read what the
+    /// run dispatched on it.
+    #[expect(clippy::too_many_arguments, reason = "the shape of one bench")]
+    fn bench_vulkan_on(
+        &self,
+        vk: &infr_vulkan::VulkanBackend,
+        workload: &BenchWorkload,
+        n_prompt: usize,
+        n_gen: usize,
+        depth: usize,
+        pg: Option<(usize, usize)>,
+        reps: usize,
+        rep_pause: std::time::Duration,
+    ) -> Result<(Vec<f64>, BenchPlacement)> {
         // One scope over every rep: they share one session, sized against these pins.
-        let _scope = crate::seam::enter_model_scope(&vk, &self.cfg);
+        let _scope = crate::seam::enter_model_scope(vk, &self.cfg);
         let (p_eff, g_eff) = pg.unwrap_or((n_prompt, n_gen));
         // +16: the untimed warmup runs an 8-prompt + 2-gen turn through the SAME session, so the
         // KV must fit it even when the measured shape is tiny (pp2 with +8 sized the cache to 10
         // and the warmup itself overflowed it).
-        let want = depth + p_eff.max(1) + g_eff + 16;
+        let want = self.bench_ctx(depth + p_eff.max(1) + g_eff + 16);
         // The depth warm's ids must be a prefix of the timed run's, so the session reuses the warm
         // KV and times only the suffix; every workload's prompts are prefixes of its longer ones.
         let vocab = self.cfg.vocab;
@@ -456,7 +473,7 @@ impl SeamModel {
             let prompt = workload.prompt(prompt_len.max(1), vocab)?;
             let req = workload.decode_req(prompt.len(), gen_tokens, vocab);
             let (_, stats) = crate::seam::generate_dense_vulkan_session(
-                &vk,
+                vk,
                 &self.gguf,
                 &self.cfg,
                 &self.ecfg,
@@ -512,7 +529,7 @@ impl SeamModel {
             // llama-bench's `-d` semantics.
             bench_depth.back_to_depth(
                 &self.cfg,
-                &mut &vk,
+                &mut &*vk,
                 |vk| *vk,
                 state,
                 |_, state| unprofiled(depth + 1, 0, state).map(drop),
@@ -563,7 +580,7 @@ impl SeamModel {
         // and the timed reps. If the device freed room since the load, promote a layer now (one per
         // safe point, two readings confirmed) so a timed rep is not the first to pay for it.
         if let Some(kv) = state.as_mut() {
-            crate::seam::promote_moe_expert_layer(&vk, &mut kv.moe_promotion, None);
+            crate::seam::promote_moe_expert_layer(vk, &mut kv.moe_promotion, None);
         }
         infr_prof_rt::gpu_reset();
         let mut samples = Vec::with_capacity(reps);

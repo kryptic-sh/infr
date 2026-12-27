@@ -21,6 +21,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`infr bench` on Vulkan rounds its context up to a multiple of 256**, as
+  `llama-bench`'s is, no further than `--ctx` or the trained context. Below
+  `attn_flash.min_kv_deep`, a cell ending off the attention kernels' key tiles
+  lost the coopmat kernel for its last chunk (split-K past 512 keys, the scalar
+  kernel up to there), and a short decode took another kernel than it does now,
+  so such figures recorded before do not compare with later ones. Contexts from
+  that floor up were padded already. `infr compare` measures through the same
+  bench.
 - **`infr bench -d` prefills the depth once per cell** for recurrent (Qwen3.5,
   Qwen3.6, LFM3), sliding-window (gemma 3 and 4) and DeepSeek V4 models too,
   instead of before every rep: it copies the state the reps overwrite after the

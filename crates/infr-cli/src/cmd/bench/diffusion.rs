@@ -126,6 +126,12 @@ pub fn dg_bench_run(
         1
     };
     let max_ctx = depth + p_eff + blocks_wanted * canvas_len + 64;
+    // Padded on Vulkan only: see `SeamModel::bench_ctx`.
+    let max_ctx = if cpu || metal {
+        max_ctx
+    } else {
+        model.bench_ctx(max_ctx)
+    };
 
     // Unlike the AR bench arms' random dummy ids (`SeamModel::bench_prompt`: an AR forward does
     // the same work whatever the logits say), DG's entropy-bound sampler converges (steps run,

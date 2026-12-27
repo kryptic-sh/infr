@@ -17,6 +17,38 @@ infr bench "$M" -p 0 -n 64 -d 2048      # decode at context depth 2048 (-d warms
 infr bench "$M" -p 0 -n 64 --workload text   # decode after real text, the model's own tokens
 ```
 
+## The context
+
+On Vulkan `infr bench` opens its context rounded up to a multiple of 256
+(`SeamModel::bench_ctx`), as `llama-bench`'s is: llama.cpp pads `n_ctx` to it.
+infr's coopmat attention kernels read whole tiles of keys, up to that many, and
+are picked only where the read fits the cache. So a context sized to the cell
+alone took them away from a chunk ending off the tile grid, which then ran on
+the split-K kernels past 512 keys and on the scalar `attn_kv` up to there, and
+the two tools did not measure the same thing. The padding stops at `--ctx`, or
+at the trained context without one, and never cuts a cell below what it needs.
+
+Decode changes too. The record-once replay takes its chunk count from the
+cache's row capacity, so where `attn_split.decode_min_chunk` is 64 a short
+decode at depth 0 (`tg32`) ran `attn_kv_dyn_bda` and now runs `attn_live` with
+`attn_decode_*`.
+
+Contexts from `attn_flash.min_kv_deep` up were padded already, so cells there
+compare with earlier ones, on the tile grid or off it. Below it, a recorded
+prefill cell that ends on a multiple of 256 (depth plus prompt) read within its
+cache already, so it stands. These take the same kernels as before, checked on
+Qwen3-0.6B, gemma-3-1b and Qwen3.5-0.8B (Q4_K_M) and LFM3-1.7B (F16), on an RX
+7900 XTX under RADV: `pp512`, `pp2048`, `tg64` and `tg128` at depth 0, and
+`pp4`, `pp512` and `tg64` at depth 4096.
+
+On a nearly full card the rounded size can spill the cache, shorten the prefill
+chunk or stream weights where the exact size just fitted.
+
+The CPU and Metal benches are not rounded: the CPU's attention has no such tile
+gate, and Metal rounds every cache's rows itself. Nor is the MTP arm:
+`MtpBudget::of` sizes it in the driver it shares with generation, so padding
+there would change a product route. A session's own context is not changed.
+
 ## The depth fill
 
 With `-d`, `infr bench` fills the depth once per cell, untimed, and brings the

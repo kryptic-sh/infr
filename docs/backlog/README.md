@@ -216,6 +216,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## AMD GPUs
 
+- [AMD's Windows compiler reorders sums that some bit-for-bit tests compare](amdwin-bit-for-bit-tests.md)
 - [NaN logits on the Ryzen 9 9950X3D's iGPU after the budget probe: never explained](amdwin-igpu-nan-budget.md)
 - [The AMD Windows mrows row fails rule (c) at depth 4096: drop it or narrow it](amdwin-mrows-row-depth4096.md)
 - [The float Q4_K decode GEMV is far below bandwidth under the AMD Windows driver](amdwin-q4k-gemv.md)

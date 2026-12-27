@@ -664,8 +664,9 @@ pub fn ubatch_rows_parallel(ec: &EngineConfig) -> usize {
 /// The placement decision the VRAM ladder pins for a session and then keeps STABLE for its whole
 /// lifetime (set before the first KV allocation, never changed after — warm calls and rebuilt
 /// graphs must agree with the buffers they were sized with): `ubatch`, the pinned prefill chunk
-/// (rows) when post-load [`reclamp_ctx_to_live_room`] (for resident dense loads) or a pre-load
-/// streaming/MoE placement lowers the chunk below `default_ubatch` so the session fits device
+/// (rows) when post-load [`reclamp_ctx_to_live_room`] (for resident dense loads on a driver with a
+/// live memory budget) or a pre-load placement (streamed, MoE, or resident dense without a live
+/// budget) lowers the chunk below `default_ubatch` so the session fits device
 /// memory (residency at a 512-row chunk decodes ~10x faster than streaming at the PCIe ceiling —
 /// see `vulkan_moe_binder`'s dense tier). Read by [`ubatch_rows`] when INFR_UBATCH is unset, so the
 /// prefill loop, the activation reserve, and the SWA ring sizing all agree on the same height. The
@@ -679,11 +680,12 @@ pub fn ubatch_rows_parallel(ec: &EngineConfig) -> usize {
 /// The pins live PER SESSION (owned by `DenseVulkanSession`, entered via [`PlacementScope`] around
 /// each placement + generate), not process-wide: a multi-model process (`infr multi` hosts N
 /// models, each its own session, and the server runs their generations CONCURRENTLY) must not let
-/// one model inherit another's chunk height, which may not fit its VRAM. Resident dense placement
-/// leaves `ubatch` unpinned so the runner's post-load re-clamp ([`reclamp_ctx_to_live_room`]) picks
-/// the tallest rung that fits the measured free room; for streamed and MoE loads that pinned a
-/// chunk pre-load against an estimate of the weight bytes, the re-clamp may still LOWER it against
-/// the real room. Either way it runs before the first KV allocation, so everything that reads the
+/// one model inherit another's chunk height, which may not fit its VRAM. On a driver with a live
+/// memory budget, resident dense placement leaves `ubatch` unpinned so the runner's post-load
+/// re-clamp ([`reclamp_ctx_to_live_room`]) picks the tallest rung that fits the measured free
+/// room; without a live budget, and for streamed and MoE loads that pinned a chunk pre-load
+/// against an estimate of the weight bytes, the re-clamp may still LOWER it against the real room.
+/// Either way it runs before the first KV allocation, so everything that reads the
 /// height — the prefill loop, the activation reserve, the SWA ring sizing — still sees one value
 /// for the session's whole life. `0` = unpinned (see [`repin_ubatch_lower`]).
 ///
@@ -960,8 +962,9 @@ pub(super) fn pin_ubatch(rows: usize) {
 }
 
 /// LOWER the pinned prefill chunk, overriding whatever an earlier sweep pinned — used by the
-/// runner's post-load re-clamp (which also makes the initial chunk pick for resident dense loads,
-/// whose pre-load residency check leaves the chunk unpinned) and by the dense streaming sweep. A
+/// runner's post-load re-clamp (which also makes the initial chunk pick for resident dense loads
+/// on a driver with a live memory budget, whose pre-load residency check leaves the chunk
+/// unpinned) and by the dense streaming sweep. A
 /// shorter chunk shrinks both the activation reserve and the SWA ring, so it buys context or
 /// streaming slots; by the post-load re-clamp the real weight bytes and free room are known.
 /// Refuses to RAISE a height (that could outgrow buffers a pre-load decision already sized, and

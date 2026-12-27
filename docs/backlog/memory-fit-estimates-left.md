@@ -67,9 +67,11 @@ at that point:
      needs the KV-type condition Vulkan's override uses (2026-12-26).
 2. **The resident-vs-stream decision (and streamed/MoE chunk pins) are still
    chosen pre-load, against the light weight estimate.** For dense models whose
-   weights stay resident, pre-load placement no longer pins the prefill chunk —
-   `reclamp_ctx_to_live_room` chooses the chunk height (and whether KV spills)
-   against measured free room once the weights are uploaded. Placement's
+   weights stay resident on a driver with a live memory budget, pre-load
+   placement no longer pins the prefill chunk — `reclamp_ctx_to_live_room`
+   chooses the chunk height (and whether KV spills) against measured free room
+   once the weights are uploaded (without a live budget, placement keeps the
+   pre-load pin). Placement's
    resident-vs-stream decision itself is still ~2% optimistic on weights (it
    self-corrects into a smaller window rather than a failure, so this is a
    context cost, not a correctness one). Whenever the reserve moves, re-check

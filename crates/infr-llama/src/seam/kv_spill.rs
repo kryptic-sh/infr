@@ -532,6 +532,31 @@ pub(super) fn reclamp_ctx_with_host(
         }))
     };
     let before_ubatch = ubatch_rows(ec);
+    let lower_ubatch = |chunk: usize, warn_fits_budget: Option<bool>| -> usize {
+        if chunk < before_ubatch {
+            repin_ubatch_lower(chunk);
+        }
+        let ubatch = ubatch_rows(ec);
+        if let Some(fits_budget) = warn_fits_budget
+            && let Some(msg) = lowered_chunk_warning(
+                cfg,
+                streamed,
+                before_ubatch,
+                ubatch,
+                want_ctx,
+                room,
+                fits_budget,
+            )
+        {
+            tracing::warn!(
+                requested_ctx = want_ctx,
+                ubatch,
+                previous_ubatch = before_ubatch,
+                "{msg}"
+            );
+        }
+        ubatch
+    };
     let ring = placement_ring(cfg, ec, k_fmt, v_fmt);
     let Some((chunk, fit)) = walk(k_fmt, v_fmt) else {
         // A pure recurrent-state arch has no per-token KV cache to size (`walk` returns `None`),
@@ -550,26 +575,7 @@ pub(super) fn reclamp_ctx_with_host(
                 false,
             ),
         };
-        if chunk < before_ubatch {
-            repin_ubatch_lower(chunk);
-        }
-        let ubatch = ubatch_rows(ec);
-        if let Some(msg) = lowered_chunk_warning(
-            cfg,
-            streamed,
-            before_ubatch,
-            ubatch,
-            want_ctx,
-            room,
-            fits_budget,
-        ) {
-            tracing::warn!(
-                requested_ctx = want_ctx,
-                ubatch,
-                previous_ubatch = before_ubatch,
-                "{msg}"
-            );
-        }
+        lower_ubatch(chunk, Some(fits_budget));
         return Ok(served(want_ctx, k_fmt, v_fmt));
     };
     let explicit = ec.device.ctx.is_some();
@@ -582,10 +588,10 @@ pub(super) fn reclamp_ctx_with_host(
         CtxRung::Spill(_) => spill_ubatch(ec),
         _ => chunk,
     };
-    if chunk < before_ubatch {
-        repin_ubatch_lower(chunk);
-    }
-    let ubatch = ubatch_rows(ec);
+    let warn_fits_budget =
+        matches!(decision, CtxRung::Serve(ctx) if ctx == want_ctx && fit >= want_ctx)
+            .then_some(true);
+    let ubatch = lower_ubatch(chunk, warn_fits_budget);
     tracing::debug!(
         room_bytes = room,
         post_kv_reserve_bytes = post_kv_reserve,
@@ -609,15 +615,6 @@ pub(super) fn reclamp_ctx_with_host(
                      guard will fail this session if it really does not fit; lower INFR_CTX/--ctx \
                      to pick a window that does.",
                     gib(room),
-                );
-            } else if let Some(msg) =
-                lowered_chunk_warning(cfg, streamed, before_ubatch, ubatch, want_ctx, room, true)
-            {
-                tracing::warn!(
-                    requested_ctx = want_ctx,
-                    ubatch,
-                    previous_ubatch = before_ubatch,
-                    "{msg}"
                 );
             }
             Ok(served(want_ctx, k_fmt, v_fmt))

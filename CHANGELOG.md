@@ -156,6 +156,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   template that only `reasoning_effort: "none"` switches off**, which kept
   reasoning into the constrained reply's prompt: they were told
   `enable_thinking` alone.
+- **A matched stop sequence stays one past the request deadline.** A reply that
+  a stop sequence ended while the deadline passed was reported as cut by the
+  length limit (`finish_reason: "length"`), on chat and text completions.
 
 ## [0.11.0] - 2026-12-28
 

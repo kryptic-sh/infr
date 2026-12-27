@@ -32,8 +32,9 @@ impl StreamJob {
     /// The finish reason to report for a generation that ended with `finish`. Claims
     /// `DEADLINE_FINISHED` if the watchdog has not already fired, so a late watchdog cannot
     /// relabel a finished reply as `Finish::Length`. When the watchdog already transitioned the
-    /// state to `DEADLINE_HIT`, the generator saw only an abort and reported `Stop`, so we relabel
-    /// it "length" — the budget ran out, the model did not finish.
+    /// state to `DEADLINE_HIT`, the generator saw only an abort and reported `Stop`, so
+    /// [`Finish::after_deadline`] relabels it "length" — the budget ran out, the model did not
+    /// finish.
     pub fn finish(&self, finish: Finish) -> Finish {
         match self.deadline_state.compare_exchange(
             DEADLINE_RUNNING,
@@ -41,8 +42,7 @@ impl StreamJob {
             Ordering::AcqRel,
             Ordering::Acquire,
         ) {
-            // A full context ended the reply by itself, whatever the timer did.
-            Err(DEADLINE_HIT) if finish != Finish::ContextFull => Finish::Length,
+            Err(DEADLINE_HIT) => finish.after_deadline(),
             Ok(_) | Err(_) => finish,
         }
     }

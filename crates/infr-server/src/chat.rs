@@ -200,8 +200,8 @@ pub async fn non_streaming(
     // client that gets `tool_calls` can act on it.
     let finish = if !tool_calls.is_empty() {
         Finish::ToolCalls
-    } else if deadline_hit && outcome.finish != Finish::ContextFull {
-        Finish::Length
+    } else if deadline_hit {
+        outcome.finish.after_deadline()
     } else {
         outcome.finish
     };

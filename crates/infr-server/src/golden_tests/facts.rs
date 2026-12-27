@@ -91,6 +91,32 @@ async fn a_deadline_leaves_a_full_context_reported() {
     }
 }
 
+/// A stop sequence that ended the reply is reported as one, though the deadline passed too.
+#[tokio::test]
+async fn a_deadline_leaves_a_matched_stop_sequence_reported() {
+    let mut cfg = Config::default();
+    cfg.serve.request_timeout_secs = 1;
+    let cfg = Arc::new(cfg);
+    for path in [CHAT, TEXT] {
+        for stream in [false, true] {
+            let script = Script {
+                end: Ok(Finish::StopSequence(0)),
+                until_cancelled: true,
+                ..Script::default()
+            };
+            let state = AppState::new(Arc::new(script), "m", 1, cfg.clone());
+            let extra = format!(r#"{},"stop":["END"]"#, stream_field(stream));
+            let request = post(path, body_for(path, &extra));
+            let reply = Reply::read(build_router(state), request).await;
+            assert!(
+                reply.0.contains(r#""finish_reason":"stop""#),
+                "{path}, stream {stream}: {}",
+                reply.0
+            );
+        }
+    }
+}
+
 /// A stop sequence is `stop` on the wire, with nothing added to today's replies.
 #[tokio::test]
 async fn a_matched_stop_sequence_adds_nothing_to_a_reply() {

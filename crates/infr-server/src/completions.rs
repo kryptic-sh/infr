@@ -365,8 +365,8 @@ async fn non_streaming(
         Err(failure) => return openai_response(&failure),
     };
     // A deadline hit is a truncation, as on the chat route: the generator saw only an abort.
-    let finish = if deadline_hit && outcome.finish != Finish::ContextFull {
-        Finish::Length
+    let finish = if deadline_hit {
+        outcome.finish.after_deadline()
     } else {
         outcome.finish
     };

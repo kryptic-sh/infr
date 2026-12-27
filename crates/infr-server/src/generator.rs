@@ -34,6 +34,16 @@ impl Finish {
             Self::ToolCalls => "tool_calls",
         }
     }
+
+    /// The reason to report when the request's deadline passed during the generation. A matched
+    /// stop sequence and a full context ended the reply by themselves and stay; anything else was
+    /// cut short, which a generator cannot tell from a stop of its own.
+    pub(crate) fn after_deadline(self) -> Self {
+        match self {
+            Self::StopSequence(_) | Self::ContextFull => self,
+            Self::Stop | Self::Length | Self::ToolCalls => Self::Length,
+        }
+    }
 }
 
 /// Generation backend the server drives — it never knows the model/GPU underneath. Implemented by

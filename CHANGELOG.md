@@ -12,6 +12,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   before each rep, and `BenchPlacement` gains the field `rep_pause`.
 - **`infr compare --standard --json` gives each round a `rep_pause_ms`**, `null`
   where infr's reps did not pause.
+- **`infr_core::graph::ArenaPlan::live_lower_bound` is a method**, not a field,
+  so that planning an arena on every static forward no longer works it out.
 
 ### Added
 

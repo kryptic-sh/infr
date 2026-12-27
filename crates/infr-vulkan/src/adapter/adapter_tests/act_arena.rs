@@ -2323,7 +2323,6 @@ fn unfuse_arena_aliasing_adds_drops_overlapping_and_zero_fill_folds() {
             alignment: STORAGE_OFFSET_ALIGN,
             slots: slots.to_vec(),
             scratch_slots: Vec::new(),
-            live_lower_bound: 192,
         };
         arena.slots.sort_by_key(|s| s.tid.0);
         let mut plan = plan_fusions(&g, &cfg);
@@ -2417,7 +2416,6 @@ fn unfuse_arena_aliasing_drops_indexer_mask_folds() {
             alignment: STORAGE_OFFSET_ALIGN,
             slots: slots.to_vec(),
             scratch_slots: Vec::new(),
-            live_lower_bound: 64,
         };
         arena.slots.sort_by_key(|s| s.tid.0);
         let mut plan = plan_fusions(&g, &cfg);
@@ -2467,7 +2465,6 @@ fn zero_fill_due_handles_empty_pending_and_multi_slot_first_op_order() {
         alignment: STORAGE_OFFSET_ALIGN,
         slots,
         scratch_slots: Vec::new(),
-        live_lower_bound: 16,
     };
     let slot = |tid: u32, first_op: usize, needs_zero_fill: bool| ArenaSlot {
         tid: TensorId(tid),
@@ -2576,7 +2573,6 @@ fn unfuse_arena_aliasing_drops_indexer_mask_over_live_scratch() {
                 slot(mask, 768, 1),
             ],
             scratch_slots: scratch,
-            live_lower_bound: 64,
         };
         arena.slots.sort_by_key(|s| s.tid.0);
         let mut plan = plan_fusions(&g, &cfg);

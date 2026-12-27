@@ -2,9 +2,9 @@
 //!
 //! Computes inclusive op-index lifetimes `[first_op, last_op]` for every used
 //! [`TensorKind::Internal`] tensor (plus optional op-scoped scratch buffers), detects any
-//! `Internal` tensor read before a clean full write as needing zero-fill, computes the
-//! simultaneously-live lower bound, and assigns aligned byte offsets in one contiguous arena via
-//! size-descending first-fit placement.
+//! `Internal` tensor read before a clean full write as needing zero-fill, and assigns aligned byte
+//! offsets in one contiguous arena via size-descending first-fit placement.
+//! [`ArenaPlan::live_lower_bound`] works out the simultaneously-live lower bound on request.
 
 use super::{Graph, Op, TensorKind};
 use crate::tensor::{TensorDesc, TensorId};
@@ -162,12 +162,18 @@ pub struct ArenaPlan {
     pub slots: Vec<ArenaSlot>,
     /// Placed slots for caller-supplied [`ExtraScratch`] entries, in input order.
     pub scratch_slots: Vec<ExtraScratchSlot>,
-    /// Peak sum of simultaneously live unaligned bytes at any op index (a lower bound on
-    /// [`Self::total_bytes`]).
-    pub live_lower_bound: usize,
 }
 
 impl ArenaPlan {
+    /// Peak sum of simultaneously live unaligned bytes at any op index (a lower bound on
+    /// [`Self::total_bytes`]). Worked out on each call: a forward plans its arena without it.
+    #[must_use]
+    pub fn live_lower_bound(&self) -> usize {
+        let slots = self.slots.iter().map(|s| (s.size, s.first_op, s.last_op));
+        let scratch = self.scratch_slots.iter();
+        live_lower_bound(slots.chain(scratch.map(|s| (s.size, s.first_op, s.last_op))))
+    }
+
     /// Look up the placed slot for `tid`, or `None` if `tid` is not a used `Internal` tensor.
     pub fn slot_of(&self, tid: TensorId) -> Option<&ArenaSlot> {
         self.slots
@@ -449,7 +455,6 @@ pub fn plan_arena_with_scratch(
         });
     }
 
-    let lower_bound = live_lower_bound(&intervals);
     let (total_bytes, offsets) = greedy_place(&intervals, align);
 
     let mut slots: Vec<ArenaSlot> = tensor_entries
@@ -487,7 +492,6 @@ pub fn plan_arena_with_scratch(
         alignment: align,
         slots,
         scratch_slots,
-        live_lower_bound: lower_bound,
     }
 }
 
@@ -632,15 +636,15 @@ struct Interval {
 }
 
 /// Peak sum of simultaneously live bytes across all op indices.
-fn live_lower_bound(intervals: &[Interval]) -> usize {
-    let mut events: Vec<(usize, i128)> = Vec::with_capacity(intervals.len() * 2);
-    for iv in intervals {
-        if iv.size == 0 {
+fn live_lower_bound(entries: impl Iterator<Item = (usize, usize, usize)>) -> usize {
+    let mut events: Vec<(usize, i128)> = Vec::new();
+    for (size, first_op, last_op) in entries {
+        if size == 0 {
             continue;
         }
-        let bytes = iv.size as i128;
-        events.push((iv.first_op, bytes));
-        if let Some(end_excl) = iv.last_op.checked_add(1) {
+        let bytes = size as i128;
+        events.push((first_op, bytes));
+        if let Some(end_excl) = last_op.checked_add(1) {
             events.push((end_excl, -bytes));
         }
     }
@@ -777,7 +781,7 @@ mod tests {
         let g = Graph::new();
         let plan = plan_arena(&g, 256, dense_size);
         assert_eq!(plan.total_bytes, 0);
-        assert_eq!(plan.live_lower_bound, 0);
+        assert_eq!(plan.live_lower_bound(), 0);
         assert_eq!(plan.alignment, 256);
         assert!(plan.slots.is_empty());
         assert!(plan.scratch_slots.is_empty());
@@ -877,7 +881,7 @@ mod tests {
 
         let plan = plan_arena(&g, 256, dense_size);
         assert_eq!(plan.verify_no_overlaps(), Ok(()));
-        assert_eq!(plan.live_lower_bound, 2048);
+        assert_eq!(plan.live_lower_bound(), 2048);
         assert_eq!(plan.total_bytes, 2048);
 
         let s0 = plan.slot_of(t0).expect("t0 placed");
@@ -920,7 +924,7 @@ mod tests {
 
         let plan = plan_arena(&g, 256, dense_size);
         assert_eq!(plan.verify_no_overlaps(), Ok(()));
-        assert_eq!(plan.live_lower_bound, 1024);
+        assert_eq!(plan.live_lower_bound(), 1024);
         assert_eq!(plan.total_bytes, 1024);
 
         let s0 = plan.slot_of(t0).expect("t0 placed");
@@ -1174,7 +1178,7 @@ mod tests {
             assert_eq!(plan.verify_no_overlaps(), Ok(()));
             assert_eq!(plan.alignment, align);
             assert_eq!(plan.total_bytes % align, 0);
-            assert_eq!(plan.live_lower_bound, 12 + 68);
+            assert_eq!(plan.live_lower_bound(), 12 + 68);
             for s in &plan.slots {
                 assert_eq!(s.offset % align, 0);
             }
@@ -1237,7 +1241,7 @@ mod tests {
         // Op 0 has t0 (512) + scratch 10 (512) + scratch 20 (512) = 1536 B peak.
         // Op 1 has t0 (512) + t1 (512) = 1024 B.
         // Op 2 has t1 (512) + scratch 30 (512) = 1024 B.
-        assert_eq!(plan.live_lower_bound, 1536);
+        assert_eq!(plan.live_lower_bound(), 1536);
         assert_eq!(plan.total_bytes, 1536);
 
         let sc10 = plan.scratch_slot_of(10).expect("scratch 10");
@@ -1332,9 +1336,9 @@ mod tests {
                 "trial {trial} (align {align}) failed overlap verification"
             );
             assert!(
-                plan.live_lower_bound <= plan.total_bytes,
+                plan.live_lower_bound() <= plan.total_bytes,
                 "trial {trial}: lower bound {} exceeded total_bytes {}",
-                plan.live_lower_bound,
+                plan.live_lower_bound(),
                 plan.total_bytes
             );
 
@@ -1537,7 +1541,7 @@ mod tests {
 
         // Without SSA split: x (2 KiB) + a (4 KiB) + b (8 KiB) are all live simultaneously = 14 KiB.
         let before = plan_arena(&g, 256, dense_size);
-        assert_eq!(before.live_lower_bound, 14 * 1024);
+        assert_eq!(before.live_lower_bound(), 14 * 1024);
         assert_eq!(before.total_bytes, 14 * 1024);
 
         // With SSA split: phase 1 (x + a = 6 KiB) and phase 2 (x + b = 10 KiB) do not overlap!
@@ -1545,7 +1549,7 @@ mod tests {
         assert!(matches!(split, Cow::Owned(_)));
         let after = plan_arena(&split, 256, dense_size);
         assert_eq!(after.verify_no_overlaps(), Ok(()));
-        assert_eq!(after.live_lower_bound, 10 * 1024);
+        assert_eq!(after.live_lower_bound(), 10 * 1024);
         assert_eq!(after.total_bytes, 10 * 1024);
         // Residual `x` stays a single TensorId across both layers.
         let sx = after.slot_of(x).expect("x placed");

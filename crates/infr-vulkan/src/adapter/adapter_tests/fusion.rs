@@ -23,7 +23,6 @@ fn arena_with(slots: Vec<ArenaSlot>) -> ArenaPlan {
         alignment: 16,
         slots,
         scratch_slots: Vec::new(),
-        live_lower_bound: 16,
     }
 }
 

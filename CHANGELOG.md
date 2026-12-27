@@ -9,10 +9,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Breaking
 
 - **`infr compare --standard --json` lists each round's reps as objects.** A
-  side's `rounds` entry is `{"reps": [{"t_s", "secs", "counted"}], "drift",
-  "short"}` instead of an array of rates, a side gains `drift` and `short`, and
-  the object gains `warmup_work_secs`, `max_run_reps`, `drift_max` and
-  `depth_note`.
+  side's `rounds` entry is
+  `{"reps": [{"t_s", "secs", "counted"}], "drift", "short"}` instead of an array
+  of rates, a side gains `drift` and `short`, and the object gains
+  `warmup_work_secs`, `max_run_reps`, `drift_max` and `depth_note`.
 - **`infr_server` reports how a reply ended in full.** `Finish` gains
   `StopSequence` (the index of the request's stop sequence that fired) and
   `ContextFull`; `ChatOutcome` gains `reasoning_tokens` and `first_token` (the
@@ -64,8 +64,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   as a third argument, so that the chat keeps a reply's reasoning out of its
   history. `output_format_of` reads it from the model's file; `Tagged` where
   there is no template.
-- **`Op::RmsNormAdd` gained `scale: f32`** (`dst = (dst + rmsnorm(x) *
-  weight) * scale`); `scale == 1.0` leaves the arithmetic unchanged.
+- **`Op::RmsNormAdd` gained `scale: f32`**
+  (`dst = (dst + rmsnorm(x) * weight) * scale`); `scale == 1.0` leaves the
+  arithmetic unchanged.
 - **`Op::MoeSharedExpertAdd::gate` is now `Option<TensorId>`**: `Some` is
   qwen35moe's sigmoid gate and `None` is Llama4's plain `moe + shexp` sum.
 - **`infr_server::ContextLengthExceeded` holds the counts, not a message.** Its
@@ -104,8 +105,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `infr_llama::tolerance::known_defects::RunEnv` and `DeviceScope::Targeted`
   each gain `integrated` and `device_id`. Code that builds these by field, or
   matches `Targeted` without `..`, needs the new fields.
-- **`/v1/chat/completions` refuses what it cannot give** instead of answering
-  as if it were not there: `functions`, `function_call` (other than `"none"`),
+- **`/v1/chat/completions` refuses what it cannot give** instead of answering as
+  if it were not there: `functions`, `function_call` (other than `"none"`),
   `modalities` with `"audio"`, `audio`, `web_search_options` and `moderation`
   answer `400` with `unsupported parameter` and the field's name, as do a
   message with role `function` or a `function_call`. A message role other than
@@ -154,9 +155,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`usage.completion_tokens_details.reasoning_tokens`** on
   `/v1/chat/completions` counts the reply's tokens inside its reasoning; it is
   left off a reply without reasoning. `infr_chat::ChatStream::reasoning_tokens`,
-  `infr_llama::sampling::RequestCtx::{with_reply_tokens, token_generated,
-  take_reply_tokens, first_token}` and `infr_server::StopMatcher::matched` are
-  what it and the other facts of a reply's end are read with.
+  `infr_llama::sampling::RequestCtx::{with_reply_tokens, token_generated, take_reply_tokens, first_token}`
+  and `infr_server::StopMatcher::matched` are what it and the other facts of a
+  reply's end are read with.
 - **Mistral Small 4 (`mistral4`) support:** the arch string joins the
   `deepseek2` family (MLA, YaRN, group-limited MoE and shared expert). As in
   llama.cpp it takes the generic YaRN factor rule and reads
@@ -193,22 +194,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `mla_kv_norm_rope_write`, `indexer_kv_write`, `rope_gain`, and
   `lightning_indexer_mask` collapse the MLA key-row, indexer key/query, and
   indexer top-k mask chains into single dispatches.
-- **Opt-in GPU-resident paged-MoE decode handoff
-  (`moe.paged_decode_handoff`, default `false`)**: a small-m paged layer
-  whose unrouted experts are not all resident records a GPU hit-check
-  (`moe_paged_hit`) over the router's routed ids against the layer's frozen
-  LUT tape window and gates its paged expert GEMVs through indirect
-  dispatch. A full hit skips the synchronous router-id readback; a miss
-  zeroes the GEMV workgroups, rolls the forward's written KV rows and
-  recurrent state back from a snapshot, and reruns the synchronous
+- **Opt-in GPU-resident paged-MoE decode handoff (`moe.paged_decode_handoff`,
+  default `false`)**: a small-m paged layer whose unrouted experts are not all
+  resident records a GPU hit-check (`moe_paged_hit`) over the router's routed
+  ids against the layer's frozen LUT tape window and gates its paged expert
+  GEMVs through indirect dispatch. A full hit skips the synchronous router-id
+  readback; a miss zeroes the GEMV workgroups, rolls the forward's written KV
+  rows and recurrent state back from a snapshot, and reruns the synchronous
   `execute_static` path. Scope: dense F16/F32/BF16 `WriteKv` caches plus
   recurrent state; a quantized KV cache declines the handoff.
-- **Vulkan KV-write fusions for Q8_0 K caches and V-norms**: `plan_kv_write`
-  now fuses `QkNormRope`/`Rope` into a planar Q8_0 K cache (with SWA ring
-  handling), fuses Gemma4's unit-weight V-norm `QkNorm → WriteKv` (folding a
-  dead `Copy` of the raw K projection), and collapses Llama4's
-  `Rope → QkNorm → WriteKv` chain into one kernel; fused writes stay
-  bit-identical to the unfused paths.
+- **Vulkan KV-write fusions for Q8_0 K caches and V-norms**: `plan_kv_write` now
+  fuses `QkNormRope`/`Rope` into a planar Q8_0 K cache (with SWA ring handling),
+  fuses Gemma4's unit-weight V-norm `QkNorm → WriteKv` (folding a dead `Copy` of
+  the raw K projection), and collapses Llama4's `Rope → QkNorm → WriteKv` chain
+  into one kernel; fused writes stay bit-identical to the unfused paths.
 - **Faster decode attention on discrete Intel Arc Xe1 (DG2) cards under Mesa
   ANV** (`attn_decode.short_pipeline`, `hd128` there by default): on an Arc
   A750, the only discrete card timed, Qwen3-0.6B, Qwen3-1.7B and Qwen3-8B Q4_K_M
@@ -216,10 +215,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   output unchanged bit for bit. It applies at head size 128 with two query heads
   a workgroup.
 - **Vulkan EXL3 multi-row GEMV (`exl3_mmv_mrow_w{1,2,4}` for `m = 2..=8`)**:
-  added `-DMROW` to `exl3_mmv.comp` so small multi-row EXL3 projections
-  (`2..=8` rows) decode each trellis tile once per `(kt, strip)` and multiply
-  all active rows in registers, skipping `exl3_dequant`, the `W_hat` scratch
-  buffer, and `float_linear` while matching per-row `exl3_mmv` bit for bit.
+  added `-DMROW` to `exl3_mmv.comp` so small multi-row EXL3 projections (`2..=8`
+  rows) decode each trellis tile once per `(kt, strip)` and multiply all active
+  rows in registers, skipping `exl3_dequant`, the `W_hat` scratch buffer, and
+  `float_linear` while matching per-row `exl3_mmv` bit for bit.
 - **16-wide AVX-512F F16 and BF16 CPU dots on x86_64.** On a CPU with AVX-512F,
   `Op::Linear` and MoE router and expert GEMMs over F16 and BF16 weights sum 16
   lanes wide over f32 activations, so their last bits differ from the narrower
@@ -229,9 +228,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   weight memory** instead of copying it (`VK_EXT_external_memory_host`). A
   weight the driver, its alignment or a memory limit refuses is copied to system
   memory. `infr_core::Backend::import_weight` is the new method.
-- **Strictly bit-identical CPU op fusion (`kernels.cpu.fuse` /
-  `INFR_CPU_FUSE`, default `true`)**: `CpuBackend::compile` now returns a
-  `CpuPlan` that plans per-tensor `Q8`/`Q8x32` activation caching, fused
+- **Strictly bit-identical CPU op fusion (`kernels.cpu.fuse` / `INFR_CPU_FUSE`,
+  default `true`)**: `CpuBackend::compile` now returns a `CpuPlan` that plans
+  per-tensor `Q8`/`Q8x32` activation caching, fused
   `RmsNorm`/`GatedAct`/`GatedActFused` quantization in L1, decode and prefill
   `Linear + Add`, `Add + RmsNorm`, `RmsNorm + Add`, and `MoeFfn + Add` while
   keeping the IR graph unchanged and automatically bypassing fusion under
@@ -265,19 +264,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   without such a BAR, goes through a staging buffer in system memory, as
   everything does under `staged`.
 - **`infr compare` forwards configured KV cache types (`-ctk` / `-ctv`)**:
-  `kv.type_k` / `kv.type_v` (e.g.
-  `--set kv.type_k=q8_0 --set kv.type_v=q8_0`) reach `llama-bench`,
-  `llama-cli` and `llama-diffusion-cli` as `-ctk` / `-ctv`, omitted for
-  unset/`f16`; formats llama.cpp cannot hold (`turbo*`) are refused. `infr`
-  can still fall back to `f16` (Metal mixed caches, MLA), and the `--standard`
-  provenance records each tool's actual KV formats.
-- **Vulkan int8 multi-row MoE id-GEMV (`native_mmv_id_multi`)**: added a
-  dp4a id-indexed expert GEMV for small-batch `Op::MoeFfn` (`rows > 1`, at or
-  below `moe.small_m`), quantizing the shared activation once across gate and
-  up. `native_mmv_id_multi.comp` builds for `Q4_K`, `Q5_K`, `Q6_K`, and
-  `Q8_0`; `Op::MoeFfn` currently wires `Q4_K` banks (`rows > 1`) when
-  `caps.i8_dot` and `moe.int8_experts` are on, while decode (`rows == 1`) and
-  the paged small-batch arm stay on the float id-GEMV.
+  `kv.type_k` / `kv.type_v` (e.g. `--set kv.type_k=q8_0 --set kv.type_v=q8_0`)
+  reach `llama-bench`, `llama-cli` and `llama-diffusion-cli` as `-ctk` / `-ctv`,
+  omitted for unset/`f16`; formats llama.cpp cannot hold (`turbo*`) are refused.
+  `infr` can still fall back to `f16` (Metal mixed caches, MLA), and the
+  `--standard` provenance records each tool's actual KV formats.
+- **Vulkan int8 multi-row MoE id-GEMV (`native_mmv_id_multi`)**: added a dp4a
+  id-indexed expert GEMV for small-batch `Op::MoeFfn` (`rows > 1`, at or below
+  `moe.small_m`), quantizing the shared activation once across gate and up.
+  `native_mmv_id_multi.comp` builds for `Q4_K`, `Q5_K`, `Q6_K`, and `Q8_0`;
+  `Op::MoeFfn` currently wires `Q4_K` banks (`rows > 1`) when `caps.i8_dot` and
+  `moe.int8_experts` are on, while decode (`rows == 1`) and the paged
+  small-batch arm stay on the float id-GEMV.
 - **Vulkan `Add + RmsNorm` and `MoeFfn + Add` op fusions**: `Op::Add` into
   `Op::RmsNorm` now runs one `add_rmsnorm` kernel (with `-DWIDE` and `-DQ8`
   builds), and a following residual `Op::Add` folds into `Op::MoeFfn`'s
@@ -287,17 +285,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   epilogues.
 - **Vulkan int8 prefill GEMMs for Bonsai 1-bit and ternary formats (`Q1_0`,
   `PQ1_0`, `TQ1_0`, `PTQ1_0`)**: added dp4a `mmq` dense tiles
-  (`native_gemm_mmq_*`), wide low-register tiles (`native_gemm_mmq_wide_*`),
-  and int8 cooperative-matrix K-quant prefill GEMMs (`native_gemm_i8cm_*`) for
-  these formats.
+  (`native_gemm_mmq_*`), wide low-register tiles (`native_gemm_mmq_wide_*`), and
+  int8 cooperative-matrix K-quant prefill GEMMs (`native_gemm_i8cm_*`) for these
+  formats.
 - **`GET /v1/models/{id}`** returns one model's card, or `404`
   `model_not_found`. An `org/repo:quant` id needs no escaping.
 - **Model cards carry `created`** (when the server started) **and
   `context_length`**, the tokens one request may use, prompt and reply together.
   `infr_server::ChatGenerator` gained `context_length`, `None` by default.
-- **A fixed clock for chat templates**: `infr_chat::{render_template_at,
-  render_chat_jinja_at, render_chat_user_at}` (and the `_with_at` forms) and
-  `infr_llama::SeamModel::render_chat_at` take the time `strftime_now` reads.
+- **A fixed clock for chat templates**:
+  `infr_chat::{render_template_at, render_chat_jinja_at, render_chat_user_at}`
+  (and the `_with_at` forms) and `infr_llama::SeamModel::render_chat_at` take
+  the time `strftime_now` reads.
 - **`infr_server::serve_listener`** serves on a `TcpListener` the caller has
   already bound.
 
@@ -318,15 +317,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `glslc` carries that back to the squares and the row sum, which a driver may
   no longer contract.
 - Fused-QKV prefill consumers (`QkNormRope`, `Rope`, `WriteKv`) read their
-  strided slices directly, and Qwen2/2.5 Q/K/V biases fold into the
-  Rope/WriteKv prologues on CPU and Vulkan.
+  strided slices directly, and Qwen2/2.5 Q/K/V biases fold into the Rope/WriteKv
+  prologues on CPU and Vulkan.
 - **The `KvQ8` tolerance row of `Ternary-Bonsai-2-2B-PQ2_0.gguf` takes a cosine
   of 0.9999**, the `Q2_0` file's, where it asked 0.99996: the RX 9060 XT under
   RADV measures 0.999948, inside every other bound of the row. `infr tune check`
   judges that file by it.
 - **`Ternary-Bonsai-2-2B-PTQ1_0.gguf` and `Bonsai-1.7B-Q1_0.gguf` have `Int8`
-  tolerance rows.** `infr tune check` and the tolerance gate held their int8 runs
-  to the `Float` row, which they could not meet; they now judge them by the
+  tolerance rows.** `infr tune check` and the tolerance gate held their int8
+  runs to the `Float` row, which they could not meet; they now judge them by the
   `Int8` one and add the `gpu-float` and `gpu-float-ub32` runs against the
   `Float` row.
 - **Vulkan producers quantize their own activations.** The kernels that feed an
@@ -359,11 +358,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`flash_fold_plan` steps `bm` down to fill compute units, the discrete AMD
   RDNA3 RADV class row `radv-rdna3-mrows-gqa4` (`integrated = false`) sets
   `attn_mrows.gqa_heads = 4`, and the RX 7900 XTX RADV device row
-  `radv-rx7900xtx-decode-gqa-ladder` sets `attn_split.decode_gqa_heads =
-  "auto"`**: folded flash attention now admits high-GQA / low-`nkv` shapes, the
-  rows-batched prefill shares K/V across 4 heads (bit-identical to 1), and
-  decode steps `1@0;2@1;4@4` against the 96 MiB last-level cache (bit-identical
-  across `1`, `2` and `4` as measured on that card under Mesa RADV).
+  `radv-rx7900xtx-decode-gqa-ladder` sets
+  `attn_split.decode_gqa_heads = "auto"`**: folded flash attention now admits
+  high-GQA / low-`nkv` shapes, the rows-batched prefill shares K/V across 4
+  heads (bit-identical to 1), and decode steps `1@0;2@1;4@4` against the 96 MiB
+  last-level cache (bit-identical across `1`, `2` and `4` as measured on that
+  card under Mesa RADV).
 - **Vulkan MoE `small_m` `native_gemv_id_multi_sg` serves `rows > 1`**: subgroup
   id-GEMV now takes multi-row MoE small-m dispatches with `Split::WideGrid` work
   splitting, with GPU parity coverage for `Q6_K`, `Q5_K` and `IQ3_S` at rows 1,
@@ -438,17 +438,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   least number counted, and short reps are counted at least 20 times. A figure
   is the mean of its runs' means, the details table of `--standard` and the
   other modes' tables show each tool's first rep beside it, and a run whose
-  halves differ is marked. The tables say that a
-  ratio at depth may flatter infr on a card that clocks down while
-  `llama-bench` restores its state. Ratios recorded before include the left-out
-  reps.
-- **GGUF files written by llama.cpp 1.2.0 and later now load.** They were refused
-  with `weight token_embd.weight has shape [2048, 102400, 1, 1], but this model's
-  metadata implies [2048, 1]`, or the same for `output.weight`. llama.cpp's C++
-  code, `llama-quantize` included, now writes all four dimensions of every
-  tensor, and infr took the last 1 for the vocabulary. The trailing 1s of a
-  four-dimension shape are now dropped as the file is read; a shorter shape is
-  kept as written.
+  halves differ is marked. The tables say that a ratio at depth may flatter infr
+  on a card that clocks down while `llama-bench` restores its state. Ratios
+  recorded before include the left-out reps.
+- **GGUF files written by llama.cpp 1.2.0 and later now load.** They were
+  refused with
+  `weight token_embd.weight has shape [2048, 102400, 1, 1], but this model's metadata implies [2048, 1]`,
+  or the same for `output.weight`. llama.cpp's C++ code, `llama-quantize`
+  included, now writes all four dimensions of every tensor, and infr took the
+  last 1 for the vocabulary. The trailing 1s of a four-dimension shape are now
+  dropped as the file is read; a shorter shape is kept as written.
 - **Latent attention's GPU work is split into several submits** (Vulkan:
   `deepseek2` and `deepseek32`). `mla.comp` carried no cost estimate, so a whole
   forward could go in one submit past the driver's 2 s limit: a 512-token prompt
@@ -473,11 +472,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`deepseek2` files with a fused `ffn_gate_up_exps` expert bank load.** The
   bank was looked for only as the split gate and up pair, so a file in the form
   llama.cpp's Mistral Small 4 converter writes failed.
-- **Longer prefill chunks on Vulkan devices without the 16x16x16 f16
-  cooperative matrix**: with the default f16 KV cache and `nc_fa` on, the
-  activation reserve no longer charges models for an attention score tile these
-  devices never allocate, so long-context models that were charged it keep a
-  taller prefill chunk.
+- **Longer prefill chunks on Vulkan devices without the 16x16x16 f16 cooperative
+  matrix**: with the default f16 KV cache and `nc_fa` on, the activation reserve
+  no longer charges models for an attention score tile these devices never
+  allocate, so long-context models that were charged it keep a taller prefill
+  chunk.
 - **Saving Metal pipeline caches from several backends at once (`infr-metal`)**:
   a program that embeds `infr-metal` and saves the pipeline caches of several
   Metal backends at the same time could crash or fail with "cannot pack". The
@@ -529,9 +528,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `tool_choice` naming a function literally called `"auto"`, `"none"`, or
   `"required"` now stays `ToolChoice::Function` and forces that tool instead of
   being misread as the policy.
-- **A reply that finishes before its request deadline stays finished** (`infr
-  serve`): a racing timeout can no longer relabel it `finish_reason: "length"`,
-  or warn `request deadline hit` for a streamed tool-call reply that was done.
+- **A reply that finishes before its request deadline stays finished**
+  (`infr serve`): a racing timeout can no longer relabel it
+  `finish_reason: "length"`, or warn `request deadline hit` for a streamed
+  tool-call reply that was done.
 - **XML tool-call framed values containing undeclared `<parameter=NAME>` tags**:
   when a tool declares parameters in `ToolSchemas`, a newline-framed value now
   keeps `\n</parameter>` followed by an undeclared `<parameter=NAME>` inside the

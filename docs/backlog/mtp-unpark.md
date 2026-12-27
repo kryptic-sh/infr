@@ -31,6 +31,11 @@ only `spec_accept`.
   The unforced result on RADV, where `mtp_spec_matches_target_only_greedy`
   passes on the RX 7900 XTX and fails on the Raphael iGPU, is in
   `docs/testing/gpu-tolerance.md`, "The GPU gate on RADV, 2026-11-23".
+- **Decode and verify on two builds:** `mmv_mrow.m1_decode` (on for discrete Xe1
+  under Mesa ANV) runs a one-row decode of Q4_K and Q6_K on a build of its own.
+  `mmv_row1_bit_identical` passes with it on an Arc A750, an RX 7900 XTX and a
+  Raphael iGPU; on any other card that turns it on, run that test with the
+  parameter on, or turn it off for MTP.
 - **Also before unparking:** the MoE verify tier mismatch under
   `mmv_mw.moe_float` (the "MTP verify on a MoE model" bullet of
   [`moe-switch-decisions-queued`](moe-switch-decisions-queued.md) says "resolve

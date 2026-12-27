@@ -854,6 +854,8 @@ fn mmv_q4k_meta_selects_the_packed_twin() {
     let mut packed_m16 = std::collections::BTreeSet::new();
     let mut packed_fuseq = std::collections::BTreeSet::new();
     for integrated in [false, true] {
+        // Resolved once: it reads a whole device fixture.
+        let o4_base = o4_of(integrated);
         for &dt in &POLICY_DTYPES {
             for m4 in [false, true] {
                 for res in [false, true] {
@@ -866,7 +868,7 @@ fn mmv_q4k_meta_selects_the_packed_twin() {
                             let pick = |meta| {
                                 let o4 = MmvO4 {
                                     q4k_packed_meta: meta,
-                                    ..o4_of(integrated)
+                                    ..o4_base
                                 };
                                 mmv_mrow_variant(&vk, dt, rows, in_f, res, o4)
                                     .map(|(n, _, outs)| (n, outs))
@@ -910,7 +912,7 @@ fn mmv_q4k_meta_selects_the_packed_twin() {
                         let pick_fq = |meta| {
                             let o4 = MmvO4 {
                                 q4k_packed_meta: meta,
-                                ..o4_of(integrated)
+                                ..o4_base
                             };
                             mmv_mrow_fuseq_variant(&vk, dt, in_f, res, o4)
                                 .map(|(n, _, outs)| (n, outs))
@@ -957,8 +959,11 @@ fn mmv_q4k_meta_selects_the_packed_twin() {
 fn mmv_m1_decode_selects_the_one_row_twin() {
     use crate::recorder::{MmvO4, mmv_mrow_variant};
     let mut one_row = std::collections::BTreeSet::new();
+    // Resolved once per device: each reads a whole device fixture.
+    let o4_bases = [false, true].map(o4_of);
     for knobs in 0..16u32 {
         let [integrated, mmv_m4, res, meta] = [1, 2, 4, 8].map(|bit| knobs & bit != 0);
+        let o4_base = o4_bases[usize::from(integrated)];
         let vk = infr_core::config::VulkanCfg {
             mmv_m4,
             ..Default::default()
@@ -972,7 +977,7 @@ fn mmv_m1_decode_selects_the_one_row_twin() {
                     let o4 = MmvO4 {
                         q4k_packed_meta: meta,
                         m1_decode,
-                        ..o4_of(integrated)
+                        ..o4_base
                     };
                     mmv_mrow_variant(&vk, dt, rows, in_f, res, o4).map(|(n, _, outs)| (n, outs))
                 };

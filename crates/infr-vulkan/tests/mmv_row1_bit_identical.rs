@@ -4,7 +4,9 @@
 //! when both streams are int8 (both-int8 is necessary but not sufficient for token-identity).
 //!
 //! The fix: [`infr_vulkan`]'s `Recorder::linear_mmv_mrow` is now the SAME shader dispatched at
-//! `rows=1` (decode) or `rows=2..16` (verify) — see `native_mmv_mrow.comp`'s header. A row's
+//! `rows=1` (decode) or `rows=2..16` (verify) — see `native_mmv_mrow.comp`'s header. With
+//! `mmv_mrow.m1_decode` on, decode of Q4_K and Q6_K runs a build of that shader compiled for one
+//! row, which the driver may contract otherwise: there this test compares two builds. A row's
 //! result depends only on its own `qa`/`dact`/`sact` slice, never on `rows`, so this test proves
 //! decode-shape (rows=1) and verify-shape (rows=3 for the `m4` tier, rows=8 for the 8-row tier)
 //! agree bit-for-bit, for every dtype on the int8-decode/mrow tier — the set

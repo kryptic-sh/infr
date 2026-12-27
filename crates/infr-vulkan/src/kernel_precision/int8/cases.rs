@@ -280,9 +280,8 @@ pub(super) fn cases_of(id: &'static str) -> Vec<Int8Case> {
                 }
             }
             // Each one-row build at the width that gives each lane one block, and at one where
-            // each lane loops.
-            // The four-output ones run twice more, at widths that take them only where
-            // `mmv_mrow.o4_all_widths` is on.
+            // each lane loops. The four-output ones run twice more, at widths that take them only
+            // where `mmv_mrow.o4_all_widths` is on.
             for builds in ONE_ROW_BUILDS {
                 let dtype = builds.dtype;
                 let [o4, o2] = builds.stems;

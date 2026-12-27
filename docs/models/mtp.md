@@ -237,8 +237,10 @@ are computed at **different sequence positions with different KV state**. The
 same noise plain decode absorbs harmlessly is enough to flip a close-margin
 greedy argmax between the two streams, so `mtp_spec_matches_target_only_greedy`
 fails. Notably this is **not** a bit-identity bug (`mmv_row1_bit_identical`
-passes — decode and verify share one kernel) and **not** an accuracy cliff (all
-13 `gpu_seam_matches_cpu_*` pass; output stays coherent).
+passes — decode and verify share one kernel, except Q4_K and Q6_K where
+`mmv_mrow.m1_decode` is on: decode's one row then takes a build of its own) and
+**not** an accuracy cliff (all 13 `gpu_seam_matches_cpu_*` pass; output stays
+coherent).
 
 That guarantee was holding the rest of the engine hostage: it blocked Q6_K's
 int8 decode tier (+10% decode, +34% prefill) on a speculative path that was

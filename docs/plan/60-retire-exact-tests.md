@@ -39,7 +39,8 @@ comparison) are listed under "Halves that wait" in B10.
 Read this before trusting `case: Some(…)` in `precision_table/table.rs`. These
 stems carry a case name, but the case never dispatches them (found by looking
 for each cased stem in the harness sources, then reading the case structs:
-`LinearRun` and `Int8Case` have no residual field):
+`LinearRun` has no residual field, and `Int8Case`'s, `res`, is set for the
+one-row `_m1` builds only):
 
 - `int8_mmv`: every `_res`, `_o4_res` and `_m16_res` build of Q4_0, Q4_K, Q6_K
   and Q8_0, the packed-metadata twins included;
@@ -112,9 +113,9 @@ section lists. The slice column points to "Slices" below. Paths are under
   (130, 512); `int8_i8cm` for Q4_0, Q8_0, Q4_K and Q6_K, `_m_res` at (64, 512)
   and (130, 512), `_l_res` at (130, 512) over two large-tile weight-row tiles.
   Residual terms join `Σ|t|` as one more addend.
-- **Harness:** A residual field on `Int8Case` (`int8/cases.rs`) and `LinearRun`
-  (`runner.rs`, `float_linear.rs`). The `_res` builds are reached with
-  `kernels.vulkan.fuse_add` on and the pins of `linear_test_cfg`
+- **Harness:** `Int8Case` (`int8/cases.rs`) has its residual field, `res`;
+  `LinearRun` (`runner.rs`, `float_linear.rs`) needs one. The `_res` builds are
+  reached with `kernels.vulkan.fuse_add` on and the pins of `linear_test_cfg`
   (`src/adapter/adapter_tests/host_parity.rs`), among them `mmv_mrow.min_m` 2
   and `mmv_mrow.max_m` 16; `MMV_TUNE` pins `min_m` to 3. `linear_test_cfg` also
   sets `coopmat = false`: the BF16 coopmat and `int8_i8cm` `_res` builds need it

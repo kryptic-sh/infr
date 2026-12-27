@@ -60,6 +60,8 @@ pub struct Admitted<P: Prompt> {
     pub prompt: P,
     /// `None` where nothing was prepared.
     pub ready: Option<P::Ready>,
+    /// The prompt's tokens as preparation counted them; `None` where it did not.
+    pub prompt_tokens: Option<u32>,
 }
 
 /// Admit the request `parsed`, the route's reading of its fields or the fault it found in them.
@@ -152,6 +154,7 @@ pub async fn admit<P: Prompt>(
             params,
             prompt,
             ready,
+            prompt_tokens,
         }),
         Err(e) => {
             ctx.count.failed();

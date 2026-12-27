@@ -65,8 +65,60 @@ async fn a_stop_sequence_leaves_the_reasoning_of_a_message_alone() {
     );
 }
 
+/// `content` with its tool calls' ids left out, which differ from one reply to the next.
+fn without_call_ids(mut content: serde_json::Value) -> serde_json::Value {
+    for block in content.as_array_mut().expect("blocks") {
+        block.as_object_mut().expect("a block").remove("id");
+    }
+    content
+}
+
+/// The `message_start` of a streamed reply, the content its events join into, without the calls'
+/// ids, and its `message_delta`. `out` is the reply's body as it left the server, chunk sizes and
+/// all: each event is in one chunk, so its `data` line is whole.
+fn joined(out: &str) -> (serde_json::Value, serde_json::Value, serde_json::Value) {
+    let events = out
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(|data| serde_json::from_str::<serde_json::Value>(data).expect("JSON data"));
+    let (mut content, mut input, mut start, mut end) = (Vec::new(), String::new(), None, None);
+    for event in events {
+        match event["type"].as_str().expect("a type") {
+            "message_start" => start = Some(event),
+            "content_block_start" => content.push(event["content_block"].clone()),
+            "content_block_delta" => {
+                let block = content.last_mut().expect("an open block");
+                let delta = &event["delta"];
+                if let Some(piece) = delta["partial_json"].as_str() {
+                    input.push_str(piece);
+                } else {
+                    for field in ["text", "thinking"] {
+                        if let Some(piece) = delta[field].as_str() {
+                            let so_far = block[field].as_str().expect("a string");
+                            block[field] = format!("{so_far}{piece}").into();
+                        }
+                    }
+                }
+            }
+            "content_block_stop" if !input.is_empty() => {
+                let block = content.last_mut().expect("an open block");
+                block["input"] = serde_json::from_str(&input).expect("whole JSON");
+                input.clear();
+            }
+            "message_delta" => end = Some(event),
+            "error" => panic!("{out}"),
+            _ => {}
+        }
+    }
+    (
+        start.expect("a message_start"),
+        without_call_ids(content.into()),
+        end.expect("a message_delta"),
+    )
+}
+
 /// The whole of both routes on a real model, Qwen3-0.6B on the CPU, greedy: a plain reply, a
-/// forced tool call, and a count that is the prompt the reply reports.
+/// forced tool call, each streamed too, and a count that is the prompt the reply reports.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "runs Qwen3-0.6B on the CPU: by hand, and the model must be cached"]
 async fn a_messages_request_is_answered_on_a_real_model() {
@@ -108,6 +160,32 @@ async fn a_messages_request_is_answered_on_a_real_model() {
         let input = usage["input_tokens"].as_u64().expect("a count")
             + usage["cache_read_input_tokens"].as_u64().expect("a count");
         assert_eq!(count["input_tokens"].as_u64(), Some(input), "{out}");
+        request["stream"] = true.into();
+        let (status, out) = http_post(port, "/v1/messages", &request.to_string()).await;
+        assert_eq!(status, 200, "{out}");
+        let (start, content, end) = joined(&out);
+        // Greedy, so the second reply is the first, with more of its prompt cached.
+        assert_eq!(content, without_call_ids(reply["content"].clone()), "{out}");
+        assert_eq!(end["delta"]["stop_reason"], reply["stop_reason"], "{out}");
+        let counted = end["usage"]["input_tokens"].as_u64().expect("a count")
+            + end["usage"]["cache_read_input_tokens"]
+                .as_u64()
+                .expect("a count");
+        assert_eq!(counted, input, "{out}");
+        // The start counts the whole prompt, which the end splits into what was cached or not.
+        let whole: u64 = [
+            "input_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+        ]
+        .map(|key| end["usage"][key].as_u64().expect("a count"))
+        .iter()
+        .sum();
+        assert_eq!(
+            start["message"]["usage"]["input_tokens"].as_u64(),
+            Some(whole),
+            "{out}"
+        );
         let block = &reply["content"][0];
         if calls {
             assert_eq!(reply["stop_reason"], "tool_use", "{out}");

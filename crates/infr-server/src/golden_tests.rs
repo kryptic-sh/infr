@@ -14,6 +14,7 @@ mod inputs;
 mod listing;
 mod logs;
 mod messages;
+mod messages_stream;
 mod script;
 mod timing;
 

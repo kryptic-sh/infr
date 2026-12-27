@@ -1,4 +1,5 @@
-//! The streamed generation: the job's end of the SSE channel, its hang-up watch and its close.
+//! The streamed generation: the job's end of the SSE channel, its wait for a slot, its hang-up
+//! watch and its close.
 
 use super::admission::{Slot, acquire_slot};
 use super::deadline::{DEADLINE_FINISHED, DEADLINE_HIT, DEADLINE_RUNNING, arm_deadline_at};
@@ -12,6 +13,8 @@ pub struct Wire {
     /// The frame after the last one, however the stream ended; `None` where the terminal frame
     /// is the last.
     pub(crate) end: Option<fn() -> Event>,
+    /// What fills a quiet stretch; `None` is an SSE comment line.
+    pub(crate) ping: Option<fn() -> Event>,
 }
 
 impl Wire {
@@ -19,11 +22,12 @@ impl Wire {
     pub const OPENAI: Self = Self {
         failed: openai_event,
         end: Some(|| Event::default().data("[DONE]")),
+        ping: None,
     };
 }
 
-/// One streamed generation's end of the SSE channel, handed by [`run_streamed`] to the route's job
-/// on its blocking thread.
+/// One streamed generation's end of the SSE channel, handed by [`run_streamed`] or
+/// [`run_streamed_early`] to the route's job on its blocking thread.
 pub struct StreamJob {
     pub(super) tx: tokio::sync::mpsc::UnboundedSender<Result<Event, Infallible>>,
     /// The request's abort latch, which the generator polls.
@@ -118,7 +122,46 @@ pub async fn run_streamed(
         settled: false,
     };
     start_job(entry, ctx, slot, done, job);
-    sse_response(rx, ctx)
+    sse_response(rx, ctx, wire)
+}
+
+/// [`run_streamed`] for a route that answers before it has a slot, so that a client that gives
+/// up on a silent request does not while this one is queued. The stream opens with `first`, and
+/// the wait happens behind it, so a failure there is an error frame and not an HTTP status.
+pub fn run_streamed_early(
+    entry: ModelEntry,
+    ctx: &ReqCtx,
+    wire: Wire,
+    first: Event,
+    job: impl FnOnce(StreamJob) + Send + 'static,
+) -> Response {
+    // Unbounded for the reason [`run_streamed`] gives.
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Event, Infallible>>();
+    // The receiver is here, so this cannot fail.
+    let _ = tx.send(Ok(first));
+    let mut done = DoneGuard {
+        tx,
+        count: ctx.count.clone(),
+        wire,
+        settled: false,
+    };
+    let response = sse_response(rx, ctx, wire);
+    let ctx = ctx.clone();
+    tokio::spawn(async move {
+        let client = done.tx.clone();
+        // A client that leaves drops the pending `acquire`, and its place in the queue with it.
+        let slot = tokio::select! {
+            biased;
+            () = client.closed() => None,
+            slot = acquire_slot(&entry, &ctx) => Some(slot),
+        };
+        match slot {
+            None => done.count.cancelled(),
+            Some(Err(failure)) => done.refuse(&failure),
+            Some(Ok(slot)) => start_job(&entry, &ctx, slot, done, job),
+        }
+    });
+    response
 }
 
 /// Run `job` on a blocking thread holding `slot`, writing into the stream `done` closes, under
@@ -185,6 +228,7 @@ fn start_job(
 fn sse_response(
     rx: tokio::sync::mpsc::UnboundedReceiver<Result<Event, Infallible>>,
     ctx: &ReqCtx,
+    wire: Wire,
 ) -> Response {
     // Bridge the mpsc receiver to an async Stream for axum's Sse.
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
@@ -193,7 +237,13 @@ fn sse_response(
 
     let sse = Sse::new(stream);
     match ctx.keep_alive {
-        Some(d) => sse.keep_alive(KeepAlive::new().interval(d)).into_response(),
+        Some(d) => {
+            let mut keep_alive = KeepAlive::new().interval(d);
+            if let Some(ping) = wire.ping {
+                keep_alive = keep_alive.event(ping());
+            }
+            sse.keep_alive(keep_alive).into_response()
+        }
         None => sse.into_response(),
     }
 }
@@ -234,6 +284,12 @@ impl DoneGuard {
     /// nothing but the wire's end frame.
     pub fn settled(&mut self) {
         self.settled = true;
+    }
+
+    /// End the stream of a request refused a slot, which is counted and logged already.
+    fn refuse(&mut self, failure: &Failure) {
+        self.settled = true;
+        let _ = self.tx.send(Ok((self.wire.failed)(failure)));
     }
 
     /// Report this request as failed, exactly once: terminal error frame, failure count, log

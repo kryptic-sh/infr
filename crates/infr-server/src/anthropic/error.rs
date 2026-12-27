@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use axum::{
     Json,
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Response, sse::Event},
 };
 
 use crate::{ContextLengthExceeded, Failure, FailureKind, error};
@@ -59,11 +59,22 @@ fn too_long(counts: &ContextLengthExceeded) -> String {
     }
 }
 
-/// The failure as this API's HTTP reply.
-pub fn response(failure: &Failure) -> Response {
-    let body = serde_json::json!({
+fn body(failure: &Failure) -> serde_json::Value {
+    serde_json::json!({
         "type": "error",
         "error": {"type": error_type(&failure.kind), "message": message(failure)},
-    });
-    (crate::openai_status(&failure.kind), Json(body)).into_response()
+    })
+}
+
+/// The failure as this API's HTTP reply.
+pub fn response(failure: &Failure) -> Response {
+    (crate::openai_status(&failure.kind), Json(body(failure))).into_response()
+}
+
+/// The failure as the `error` event that ends a stream.
+pub fn event(failure: &Failure) -> Event {
+    Event::default()
+        .event("error")
+        .json_data(body(failure))
+        .expect("strings always serialize")
 }

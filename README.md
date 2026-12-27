@@ -51,10 +51,10 @@ periods. Each such change is listed under `Breaking` in `CHANGELOG.md`.
   `Q1_0`/`Q2_0`/`PQ2_0`/`PTQ1_0`
   ([`docs/internals/model-formats.md`](docs/internals/model-formats.md),
   [`docs/models/bonsai.md`](docs/models/bonsai.md)).
-- **Server:** OpenAI-compatible HTTP with streaming, Anthropic's Messages API
-  (not streamed yet), a persistent KV prefix cache across requests, multi-slot
-  serving, tool calling, `logprobs`, structured output, reasoning on or off and
-  its effort per request, `/health`, `/metrics` and `/status`
+- **Server:** OpenAI-compatible HTTP and Anthropic's Messages API, both with
+  streaming, a persistent KV prefix cache across requests, multi-slot serving,
+  tool calling, `logprobs`, structured output, reasoning on or off and its
+  effort per request, `/health`, `/metrics` and `/status`
   ([`docs/server.md`](docs/server.md)).
 - **Paging and streaming:** MoE experts and dense layers page through VRAM, DRAM
   and disk LRU caches
@@ -103,7 +103,7 @@ curl -s localhost:8080/v1/chat/completions \
 `/v1/chat/completions` and `/v1/completions` with streaming, a persistent KV
 prefix cache (common-prefix diff), tool calling, `logprobs`, structured output,
 `reasoning_effort`, optional API keys, and `/v1/models`, `/health`, `/metrics`,
-`/status`. Anthropic-API clients have `/v1/messages`, not streamed yet, and
+`/status`. Anthropic-API clients have `/v1/messages`, streamed or not, and
 `/v1/messages/count_tokens` ([`docs/server.md`](docs/server.md)).
 
 Everything else is one typed value resolved from four layers, later wins:

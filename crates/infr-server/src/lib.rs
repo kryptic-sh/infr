@@ -13,7 +13,7 @@
 //!   GET  /status                -> JSON: per-model backend, device, ctx, slots, memory (auth)
 //!   POST /v1/chat/completions   -> chat.completion | SSE chat.completion.chunk stream   (auth)
 //!   POST /v1/completions        -> text_completion | SSE text_completion stream (raw prompt, no template) (auth)
-//!   POST /v1/messages           -> Anthropic `message`, not streamed (see `anthropic`)  (auth)
+//!   POST /v1/messages           -> Anthropic `message` | SSE message events (see `anthropic`)  (auth)
 //!   POST /v1/messages/count_tokens -> { input_tokens }, without generating             (auth)
 //!
 //! Process-level limits bound a request: `serve.max_reply_tokens` (tokens per reply — see
@@ -119,7 +119,8 @@ use request::{
     validate_tool_choice, validate_tools, whole_number, whole_or_absent,
 };
 use runner::{
-    ReqCtx, RequestCount, RequestDeadline, Wire, prepare_bounded, run_streamed, run_unary,
+    ReqCtx, RequestCount, RequestDeadline, StreamJob, Wire, prepare_bounded, run_streamed,
+    run_streamed_early, run_unary,
 };
 pub use state::AppState;
 use state::ModelEntry;

@@ -8,7 +8,7 @@ the status endpoints. The flags and the `[serve]` configuration keys are in
 ## Which endpoint?
 
 - **[`/v1/messages`](#messages-the-anthropic-api):** apps built on Anthropic's
-  SDKs. Not streamed yet.
+  SDKs.
 - **`/v1/chat/completions`:** most other tools (hrdr, opencode, frameworks), and
   infr's extra [sampling fields](#request-fields).
 - **[`/v1/completions`](#v1completions):** raw text and fill-in-the-middle.
@@ -730,7 +730,8 @@ as the chat route.
 answers with a `message`, and `POST /v1/messages/count_tokens` answers
 `{"input_tokens": N}` for the same request without generating. The models are
 the ones the server hosts, and `model` is read as on the chat route: unknown, it
-is the default model. Streaming is not served yet: `stream: true` answers `400`.
+is the default model. With `stream: true` the reply is
+[streamed](#streamed-messages).
 
 ```bash
 curl -s localhost:8080/v1/messages -H 'content-type: application/json' \
@@ -759,7 +760,7 @@ counted too, so that a client can shorten it. In the metrics a count is one
 | `output_config.effort`     | `low` to `max`, unless `thinking` switches reasoning off                         |
 | `output_config.format`     | `json_schema`, as the chat route's `response_format`                             |
 | `container`, `mcp_servers` | refused when they ask for something                                              |
-| `stream`                   | `true` is refused                                                                |
+| `stream`                   | `true` streams the reply ([below](#streamed-messages))                           |
 
 Every other field is ignored, `metadata`, `cache_control`, `service_tier`,
 `context_management`, `thinking.budget_tokens`, `thinking.display` and a tool's
@@ -831,6 +832,40 @@ Mistral's template takes no other shape.
 cache, `cache_read_input_tokens` those that were, and
 `cache_creation_input_tokens` is always `0`.
 `output_tokens_details.thinking_tokens` is there when the reply has reasoning.
+
+### Streamed messages
+
+With `stream: true` the reply is Anthropic's events, each an SSE `event:` named
+as the `type` in its data: `message_start`; then for each content block
+`content_block_start`, `content_block_delta` (`text_delta`, `thinking_delta` or
+`input_json_delta`) and `content_block_stop`; then `message_delta` and
+`message_stop`. No `[DONE]` follows. A `thinking` block ends with a
+`signature_delta`, empty like the signature, and a tool call's input arrives
+whole in one `input_json_delta`. Joined, the events are the message the request
+would get without `stream`.
+
+`usage.input_tokens` in `message_start` is the whole prompt's count, what the
+cache will turn out to hold of it included, or `0` from a backend that cannot
+count before it generates; its other counts are `0`. `message_delta` carries
+every count of the whole reply, and each replaces the one from the start.
+
+The stream opens as soon as the request is admitted, before it has a slot, so
+that a client does not give up on a queued request. A `ping` event is sent for
+every `serve.sse_keepalive_secs` of quiet: in the queue, during a long prefill,
+or in a pause of the reply. Set to `0`, none is sent. Pings keep a stream alive
+only up to the client's own limit: Claude Code ends a stream that brings nothing
+but pings after some minutes
+([Streaming idle watchdogs](https://code.claude.com/docs/en/network-config#streaming-idle-watchdogs)),
+and its `CLAUDE_STREAM_IDLE_TIMEOUT_MS` sets that timeout.
+
+What refuses a request before that is an HTTP error, as without `stream`: a bad
+field, a prompt that does not fit, the key, `Host` and body-limit checks, a
+preparation that fails, and a deadline passing while the request waits to be
+prepared. After it, a fault is an `error` event with the body below, which ends
+the stream: a deadline that passed during the preparation or passes while the
+request waits for a slot, a shutdown, a failure of the engine, or an overflow of
+the context found only while generating. A deadline passing during the
+generation is no fault: the reply ends with `max_tokens`.
 
 ### Errors
 

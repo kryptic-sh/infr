@@ -1,4 +1,4 @@
-//! `POST /v1/messages`, not streamed.
+//! `POST /v1/messages`: admission, and the reply that is not streamed.
 
 use axum::{
     Json,
@@ -7,7 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use super::{error, history, params, reply, request::MessagesRequest, tools};
+use super::{error, history, params, reply, request::MessagesRequest, stream, tools};
 use crate::{
     AppState, Failure, GenParams,
     admit::{Admitted, Asked, Endpoint, admit},
@@ -38,7 +38,7 @@ pub async fn messages_handler(
         stream: req.stream,
         stream_options: None,
     };
-    let admitted = match admit(&state, &headers, ENDPOINT, asked, parse(&req)).await {
+    let admitted = match admit(&state, &headers, ENDPOINT, asked, read(&req, true)).await {
         Ok(admitted) => admitted,
         Err(failure) => return error::response(&failure),
     };
@@ -48,7 +48,11 @@ pub async fn messages_handler(
         params,
         prompt,
         ready,
+        prompt_tokens,
     } = admitted;
+    if ctx.stream {
+        return stream::reply(entry, ready, prompt_tokens, prompt, params, ctx);
+    }
     let stop = params.stop.clone();
     match run_turn(&entry, ready, prompt, params, &ctx).await {
         Ok(turn) => Json(reply::message(ctx.cid, ctx.model_id, turn, &stop)).into_response(),
@@ -56,18 +60,8 @@ pub async fn messages_handler(
     }
 }
 
-/// The parameters and prompt of `req`, or the first fault in its fields.
-fn parse(req: &MessagesRequest) -> Result<(GenParams, ChatPrompt), Failure> {
-    if req.stream {
-        return Err(Failure::invalid_param(
-            "stream",
-            "stream: true is not supported by this server yet on /v1/messages".into(),
-        ));
-    }
-    read(req, true)
-}
-
-/// What both routes read of a request.
+/// What both routes read of a request: its parameters and prompt, or the first fault in its
+/// fields.
 pub(super) fn read(
     req: &MessagesRequest,
     replies: bool,

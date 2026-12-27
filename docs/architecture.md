@@ -41,7 +41,7 @@ milestone table is in `git log`:
 | Model        | DiffusionGemma                     | every arch string listed below, DiffusionGemma among them                                                                                                   |
 | GPU backend  | Vulkan on AMD (RADV)               | Vulkan (AMD/NVIDIA/Intel, incl. iGPU/UMA), native **Metal**, and a **CPU reference** — one `Backend` trait                                                  |
 | Decode       | diffusion (block denoise)          | autoregressive **and** block-diffusion; MTP speculative is built but **parked** ([`docs/models/mtp.md`](models/mtp.md))                                     |
-| API          | OpenAI-compatible HTTP (streaming) | same, plus Anthropic's Messages API (not streamed yet), a persistent KV prefix cache and multi-slot serve                                                   |
+| API          | OpenAI-compatible HTTP (streaming) | same, plus Anthropic's Messages API (streamed too), a persistent KV prefix cache and multi-slot serve                                                       |
 | Perf         | "correct and usable"               | benchmarked against llama.cpp per model × quant — [`perf/results.md`](perf/results.md)                                                                      |
 
 **Architectures accepted today** — what actually decides acceptance is the match

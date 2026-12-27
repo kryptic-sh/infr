@@ -17,7 +17,8 @@ pub(super) struct MessageReply {
     pub role: &'static str,
     pub model: String,
     pub content: Vec<Block>,
-    pub stop_reason: &'static str,
+    /// `None` in the message that opens a stream.
+    pub stop_reason: Option<&'static str>,
     pub stop_sequence: Option<String>,
     pub usage: Usage,
 }
@@ -40,7 +41,7 @@ pub(super) enum Block {
     },
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub(super) struct Usage {
     /// The prompt's tokens that were not read from the cache: the three input counts add up to
     /// the whole prompt.
@@ -59,7 +60,7 @@ pub(super) struct OutputDetails {
 }
 
 impl Usage {
-    fn from_outcome(outcome: &ChatOutcome) -> Self {
+    pub(super) fn from_outcome(outcome: &ChatOutcome) -> Self {
         Self {
             input_tokens: outcome.prompt_tokens.saturating_sub(outcome.cached_tokens),
             cache_creation_input_tokens: 0,
@@ -96,13 +97,7 @@ pub(super) fn message(id: String, model: String, turn: Turn, stop: &[String]) ->
             }
         })
         .collect();
-    let (stop_reason, stop_sequence) = match turn.finish {
-        Finish::Stop => ("end_turn", None),
-        Finish::StopSequence(i) => ("stop_sequence", stop.get(i).cloned()),
-        Finish::Length => ("max_tokens", None),
-        Finish::ContextFull => ("model_context_window_exceeded", None),
-        Finish::ToolCalls => ("tool_use", None),
-    };
+    let (stop_reason, stop_sequence) = stop_reason(turn.finish, stop);
     MessageReply {
         usage: Usage::from_outcome(&turn.outcome),
         id,
@@ -110,14 +105,26 @@ pub(super) fn message(id: String, model: String, turn: Turn, stop: &[String]) ->
         role: "assistant",
         model,
         content,
-        stop_reason,
+        stop_reason: Some(stop_reason),
         stop_sequence,
+    }
+}
+
+/// `stop_reason` and `stop_sequence` of a reply that ended with `finish`; `stop` is the request's
+/// stop sequences.
+pub(super) fn stop_reason(finish: Finish, stop: &[String]) -> (&'static str, Option<String>) {
+    match finish {
+        Finish::Stop => ("end_turn", None),
+        Finish::StopSequence(i) => ("stop_sequence", stop.get(i).cloned()),
+        Finish::Length => ("max_tokens", None),
+        Finish::ContextFull => ("model_context_window_exceeded", None),
+        Finish::ToolCalls => ("tool_use", None),
     }
 }
 
 /// A call's arguments as the object a `tool_use` block takes. Arguments that are not one are
 /// kept under `value`, as the chat crate keeps them.
-fn input_of(arguments: String) -> Value {
+pub(super) fn input_of(arguments: String) -> Value {
     match serde_json::from_str(&arguments) {
         Ok(input @ Value::Object(_)) => input,
         other => {

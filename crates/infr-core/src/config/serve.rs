@@ -66,8 +66,9 @@ cfg_struct! {
         /// checked.
         allowed_hosts: Option<Vec<String>> = None,
         /// `INFR_SERVE_SSE_KEEPALIVE_SECS`: how long a streamed reply may go quiet before the
-        /// server sends an SSE comment line, in seconds. `0` sends none; an interval past the
-        /// server's ceiling (`MAX_SSE_KEEPALIVE` in infr-server) is held to that ceiling.
+        /// server sends an SSE comment line, or on `/v1/messages` a `ping` event, in seconds. `0`
+        /// sends none; an interval past the server's ceiling (`MAX_SSE_KEEPALIVE` in infr-server)
+        /// is held to that ceiling.
         ///
         /// A long prefill or a grammar-forced tool call sends nothing until the first token, and a
         /// proxy with an idle timeout cuts a stream that has been silent too long. A comment line

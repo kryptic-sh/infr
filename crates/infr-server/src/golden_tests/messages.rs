@@ -661,10 +661,6 @@ async fn what_the_server_cannot_give_is_refused_by_name() {
     let tool = r#""tools":[{"name":"f","input_schema":{}}]"#;
     let fields: &[(&str, &str)] = &[
         (
-            r#","stream":true"#,
-            "stream: true is not supported by this server yet on /v1/messages",
-        ),
-        (
             r#","stop_sequences":"END""#,
             "stop_sequences: must be an array of strings",
         ),

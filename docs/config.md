@@ -703,7 +703,7 @@ is not here — it stays on the request. Four more keys shape the HTTP surface:
 | ---------------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | `prefix_cache_per_key` | `INFR_SERVE_PREFIX_CACHE_PER_KEY` | partition the KV prefix cache per API key (unset: on with more than one key, else off); `true` needs `api_keys`, or the server refuses to start |
 | `allowed_hosts`        | `INFR_SERVE_ALLOWED_HOSTS`        | host names a request's `Host` header may carry (comma-separated in the environment, a list in the file); `*` turns the check off                |
-| `sse_keepalive_secs`   | `INFR_SERVE_SSE_KEEPALIVE_SECS`   | how long a streamed reply may stay silent before the server sends an SSE comment line; `0` sends none                                           |
+| `sse_keepalive_secs`   | `INFR_SERVE_SSE_KEEPALIVE_SECS`   | how long a streamed reply may stay silent before the server sends an SSE comment line (on `/v1/messages`, a `ping` event); `0` sends none       |
 | `max_body_bytes`       | `INFR_SERVE_MAX_BODY_BYTES`       | the largest request body accepted; a larger one is a `413`                                                                                      |
 
 **`prefix_cache_per_key` keeps one client from probing another's prompts.** With

@@ -15,8 +15,8 @@ pub use deadline::RequestDeadline;
 #[cfg(test)]
 use deadline::{DEADLINE_FINISHED, DEADLINE_HIT, DEADLINE_RUNNING, arm_deadline};
 #[cfg(test)]
-use stream::{DoneGuard, StreamJob};
-pub use stream::{Wire, run_streamed};
+use stream::DoneGuard;
+pub use stream::{StreamJob, Wire, run_streamed, run_streamed_early};
 pub use unary::run_unary;
 
 /// Everything about one in-flight request that is not its messages: identity (the log's `req` and
@@ -35,7 +35,8 @@ pub struct ReqCtx {
     pub(super) model_id: String,
     pub(super) created: i64,
     pub(super) deadline: Option<RequestDeadline>,
-    /// How long a stream may go quiet before a keep-alive comment; `None` sends none.
+    /// How long a stream may go quiet before a keep-alive, a comment or the route's ping;
+    /// `None` sends none.
     pub(super) keep_alive: Option<Duration>,
     pub(super) stream: bool,
     /// `stream_options.include_usage`: end the stream with a `usage` chunk.

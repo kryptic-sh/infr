@@ -12,6 +12,11 @@ struct Route {
     body: fn(&str, &str) -> String,
     /// Whether it takes `stream: true`.
     streams: bool,
+    /// Whether its stream opens before the request has a slot, so that the wait for one ends in
+    /// an event and not in a status.
+    opens_early: bool,
+    /// What a stream holds once its reply is finished.
+    finished: &'static str,
     /// Its words for an over-long prompt and for a failure of the server's own.
     too_long: &'static str,
     internal: &'static str,
@@ -26,6 +31,8 @@ const ROUTES: &[Route] = &[
             format!(r#"{{"model":"{model}","messages":[{{"role":"user","content":"hi"}}]{extra}}}"#)
         },
         streams: true,
+        opens_early: false,
+        finished: r#""finish_reason":"stop""#,
         too_long: "context_length_exceeded",
         internal: "server_error",
         cut: r#""finish_reason":"length""#,
@@ -34,6 +41,8 @@ const ROUTES: &[Route] = &[
         path: TEXT,
         body: |model, extra| format!(r#"{{"model":"{model}","prompt":"Once"{extra}}}"#),
         streams: true,
+        opens_early: false,
+        finished: r#""finish_reason":"stop""#,
         too_long: "context_length_exceeded",
         internal: "server_error",
         cut: r#""finish_reason":"length""#,
@@ -45,7 +54,9 @@ const ROUTES: &[Route] = &[
                 r#"{{"model":"{model}","max_tokens":16,"messages":[{{"role":"user","content":"hi"}}]{extra}}}"#
             )
         },
-        streams: false,
+        streams: true,
+        opens_early: true,
+        finished: r#""type":"message_stop""#,
         too_long: "prompt is too long",
         internal: "api_error",
         cut: r#""stop_reason":"max_tokens""#,
@@ -345,11 +356,23 @@ async fn end(route: &Route, way: Way, stream: bool) -> (AppState, Router) {
         }
         Way::ShuttingDown => {
             state.models[0].slots.close();
-            assert_eq!(Reply::read(router.clone(), request).await.status(), 503);
+            let want = if stream && route.opens_early {
+                200
+            } else {
+                503
+            };
+            assert_eq!(Reply::read(router.clone(), request).await.status(), want);
         }
         Way::TimesOut(queue) => {
             let _held = queue.of(&state).acquire_owned().await.unwrap();
-            assert_eq!(Reply::read(router.clone(), request).await.status(), 504);
+            let opened = stream && route.opens_early && matches!(queue, Queue::Slot);
+            let reply = Reply::read(router.clone(), request).await;
+            assert_eq!(
+                reply.status(),
+                if opened { 200 } else { 504 },
+                "{}",
+                reply.0
+            );
         }
         Way::LeavesQueued(queue) => {
             let semaphore = queue.of(&state);
@@ -359,9 +382,18 @@ async fn end(route: &Route, way: Way, stream: bool) -> (AppState, Router) {
             let handles = Arc::strong_count(&semaphore) + 2;
             let client = tokio::spawn(router.clone().oneshot(request));
             until("never queued", || Arc::strong_count(&semaphore) == handles).await;
-            assert!(!client.is_finished(), "still waiting");
-            client.abort();
-            assert!(client.await.unwrap_err().is_cancelled());
+            if stream && route.opens_early && matches!(queue, Queue::Slot) {
+                // The reply has started: what the client leaves is its body.
+                drop(client.await.unwrap().unwrap());
+                until("never left", || {
+                    Arc::strong_count(&semaphore) == handles - 2
+                })
+                .await;
+            } else {
+                assert!(!client.is_finished(), "still waiting");
+                client.abort();
+                assert!(client.await.unwrap_err().is_cancelled());
+            }
             drop(held);
         }
         Way::LeavesPreparing => {
@@ -391,7 +423,7 @@ async fn end(route: &Route, way: Way, stream: bool) -> (AppState, Router) {
             let response = router.clone().oneshot(request).await.unwrap();
             let mut body = response.into_body();
             let mut text = String::new();
-            while !text.contains(r#""finish_reason":"stop""#) {
+            while !text.contains(route.finished) {
                 let frame = tokio::time::timeout(LEFT_MAX, body.frame()).await;
                 let data = frame.expect("no finish").unwrap().unwrap();
                 text.push_str(std::str::from_utf8(data.data_ref().unwrap()).unwrap());

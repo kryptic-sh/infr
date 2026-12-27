@@ -724,8 +724,9 @@ stats_interval_secs = 5
 # api_keys to start. An IPv6 address goes in brackets: ["[fd00::10]"].
 # allowed_hosts = ["llm.example.com"]
 
-# Seconds a streamed reply may stay silent before an SSE comment line is sent,
-# so an idle-timeout proxy does not cut a long prefill. 0 sends none.
+# Seconds a streamed reply may stay silent before an SSE comment line is sent
+# (a `ping` event on /v1/messages), so an idle-timeout proxy does not cut a long
+# prefill. 0 sends none.
 sse_keepalive_secs = 15
 
 # Largest request body accepted, in bytes; a larger one is a 413.

@@ -39,6 +39,7 @@ pub async fn chat_completions_handler(
                 tool_choice,
             },
         ready,
+        ..
     } = admitted;
 
     if ctx.stream {

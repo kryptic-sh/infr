@@ -8,7 +8,7 @@ use std::sync::{Mutex, mpsc};
 const DEADLINE_SECS: u64 = 2;
 
 /// A server with a short request deadline.
-fn hurried(script: Script) -> AppState {
+pub(super) fn hurried(script: Script) -> AppState {
     let mut cfg = Config::default();
     cfg.serve.request_timeout_secs = DEADLINE_SECS;
     AppState::new(Arc::new(script), "m", 1, Arc::new(cfg))

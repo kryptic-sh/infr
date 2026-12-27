@@ -58,6 +58,7 @@ mod admit;
 mod auth;
 mod chat;
 mod completions;
+mod drain;
 mod error;
 mod failure;
 mod generator;
@@ -249,7 +250,7 @@ async fn serve_state(state: AppState, addr: SocketAddr) -> anyhow::Result<()> {
 }
 
 /// Run the axum server over a fully-built [`AppState`] on an already-bound `listener`. The one
-/// place the listener, the graceful-shutdown latch, and `axum::serve` live.
+/// place the listener and the graceful-shutdown latch meet; [`drain::serve`] ends the server.
 async fn serve_state_listener(
     mut state: AppState,
     listener: tokio::net::TcpListener,
@@ -265,11 +266,10 @@ async fn serve_state_listener(
     // server ends, no task is left ticking.
     let reporter = stats_interval(&state.cfg)
         .map(|period| tokio::spawn(stats_reporter(state.clone(), period)));
+    let models = state.models.clone();
     let router = build_router(state);
     tracing::info!(%addr, %n_models, "infr-server listening");
-    let served = axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_latched())
-        .await;
+    let served = drain::serve(listener, router, models, shutdown_latched(), drain::LIMITS).await;
     if let Some(h) = reporter {
         h.abort();
     }
@@ -281,9 +281,10 @@ async fn serve_state_listener(
 /// [`infr_core::shutdown`]), which is `axum`'s cue to stop accepting connections and let the
 /// in-flight ones finish. The requests themselves see the SAME latch through the decode loop's
 /// abort poll, so each one stops issuing new GPU work at its next token/chunk boundary, drains what
-/// it already submitted, and returns what it had — then `serve` returns, the runtime drops, the
-/// engine drops, and the Vulkan device is destroyed properly. No `process::exit` anywhere on this
-/// path: exiting under a live submit is the bug this whole mechanism exists to prevent.
+/// it already submitted, and returns what it had — then, once the connections have closed or each
+/// has reached its limit ([`drain::LIMITS`]), `serve` returns, the runtime drops, the engine
+/// drops, and the Vulkan device is destroyed properly. No `process::exit` anywhere on this path:
+/// exiting under a live submit is the bug this whole mechanism exists to prevent.
 ///
 /// A POLL rather than `tokio::signal::ctrl_c`, on purpose: the CLI already owns SIGINT and
 /// SIGTERM via `sigaction`, and `tokio::signal` would install its OWN handler over the top of it —

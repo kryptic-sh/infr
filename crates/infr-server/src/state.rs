@@ -53,6 +53,12 @@ impl ModelEntry {
     pub(crate) fn busy(&self) -> usize {
         self.capacity - self.slots.available_permits().min(self.capacity)
     }
+
+    /// Whether a request is being prepared or generated on this model. A queued one waits for one
+    /// that is.
+    pub(crate) fn working(&self) -> bool {
+        self.busy() > 0 || self.prepares.available_permits() < self.capacity
+    }
 }
 
 /// Shared server state — a non-empty, ordered set of hosted `ModelEntry`s. A request is routed to

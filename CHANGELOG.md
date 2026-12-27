@@ -760,6 +760,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Long chats read a new message much faster on Metal**, with the default f16
+  KV cache. On an Apple M3 Pro, with 16,384 tokens of context, Qwen3-0.6B reads
+  4 new tokens about 2.5 times as fast and 512 about 1.5 times. Since 0.5.0 the
+  f16 prefill kernels for head widths 64, 128 and 256 masked unused cache rows
+  in every step of their innermost loop; now only where there can be any. The
+  output is the same, bit for bit.
 - **Vulkan `hd=64` GQA-grouped decode, folded flash prefill, and SWA ring
   `Op::Rope` replay** — added `-DGQA_GROUP` `attn_decode_hd64*` builds (full
   `_dyn`, `_sinks`, `_bda`, and `_dynac_ml` variants), GQA-folded `hd=64`

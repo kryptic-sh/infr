@@ -81,7 +81,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [llama.cpp rotates every quantized KV cache; infr rotates none on main](kv-hadamard-rotation.md)
 - [Should a quantized KV cache take the per-row `kl_max` floor?](kv8-order-floor.md)
 - [No tolerance test runs Llama-3.2-1B](llama32-tolerance-test.md)
-- [Remaining masked-V NaN exposures (partial-tile diagonals, Metal vector/decode, Mac occupancy)](masked-v-nan-left.md)
+- [Remaining masked-V NaN exposures (partial-tile diagonals, Metal vector/decode)](masked-v-nan-left.md)
 - [`MinSum` moves nothing on the plain quantizer](min-sum-axis.md)
 - [Gate configurations whose phases mix data types](mixed-precision-phases.md)
 - [Small errors the Q2_K/Q3_K host test misses](mmv-host-reference-gaps.md)

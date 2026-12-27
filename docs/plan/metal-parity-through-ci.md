@@ -246,10 +246,12 @@ makes a command buffer fail.
   [`masked-v-nan-left`](../backlog/masked-v-nan-left.md).
 - **Verified by:** a parity test with a non-finite V under a masked key, at head
   width 256 (within the shader's `MAX_HD`), one case per shape above, red first.
-  The occupancy cost of the guard waits for a Mac. The `attnvec_*` kernels at
-  head widths 64 and 128 are SHORT on the runner (need 1024), so a masked-V case
-  for them is untestable on CI and waits on the SHORT-kernel line under "Blocked
-  on a Mac".
+  The guard of the f16 cooperative flash kernels at head width 128 costs no
+  measurable occupancy on an M3 Pro (`docs/backends/metal.md`); that of the
+  other flash kernels and of the decode kernels waits for a Mac. The `attnvec_*`
+  kernels at head widths 64 and 128 are SHORT on the runner (need 1024), so a
+  masked-V case for them is untestable on CI and waits on the SHORT-kernel line
+  under "Blocked on a Mac".
 
 ### S7 — review leftovers
 
@@ -407,7 +409,7 @@ the dequant prepass stays off the tape),
 [`metal-shader-front-end-cost`](../backlog/metal-shader-front-end-cost.md), the
 Metal part of [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md), the
 measurements that flip an off-by-default switch, a forced GPU error for S4, the
-occupancy cost of S6, and Metal paging
+occupancy cost of S6's other guards, and Metal paging
 ([`tiered-paging-phase4-5`](../backlog/tiered-paging-phase4-5.md) phase 4, which
 also waits on `docs/internals/disk-streaming.md` §7).
 [`metal-replay-notice`](../backlog/metal-replay-notice.md) (replays are not

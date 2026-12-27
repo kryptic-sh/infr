@@ -159,7 +159,7 @@ Known issue:
 Mostly from digitaloten's pull requests (numbers below), Metal on an M3 Pro and
 Vulkan on an Arc A750 (Mesa ANV). Metal detail lives in
 [`backends/metal.md`](../backends/metal.md). "Elsewhere" is what the tree showed
-on 2026-12-26.
+on 2026-12-26, or on the date an entry gives.
 
 ### Routing and weight reads
 
@@ -205,6 +205,11 @@ on 2026-12-26.
   [AMD Windows](../backlog/amdwin-mrows-row-depth4096.md)). A 128-key flash tile
   was [declined](../perf/vulkan-long-context.md) at BM=64 (shared memory); BM 16
   or 32 was not tried.
+- **A guard in the innermost loop** (Metal's f16 flash prefill, 2026-12-27). The
+  mask that zeroes a dead key's V ran per 8-key piece of every KV block;
+  deciding once per block gave Qwen3-0.6B 2.5x at `pp4@d16k` and 1.55x at
+  `pp512@d16k` with the same output. Elsewhere: Vulkan's `attn_flash_partial`,
+  `_reg` and `_warp` decide once per block already.
 
 ### Kernel shape and compiler output
 

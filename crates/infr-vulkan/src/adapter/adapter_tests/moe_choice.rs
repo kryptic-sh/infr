@@ -1,0 +1,120 @@
+//! MoE route, fusion and dtype-table choices that need no device.
+
+use super::*;
+
+/// `small_m_int8_roles`: only `rows > 1` Q4_K roles run the int8 id-GEMV, while SiLU and GELU
+/// (split or fused) fuse activation Q8 into `down_q8`.
+#[test]
+fn small_m_int8_roles_are_q4k_only_above_one_row() {
+    use crate::adapter::lower::moe::small_m_int8_roles;
+    use infr_core::DType;
+    let on = nc_caps(true);
+    let off = nc_caps(false);
+    for (rows, fused, gdt, udt, ddt, experts) in [
+        (1, false, DType::Q4K, DType::Q4K, DType::Q4K, true),
+        (2, false, DType::Q4K, DType::Q4K, DType::Q4K, true),
+        (2, true, DType::Q4K, DType::Q4K, DType::Q4K, true),
+        (4, false, DType::Q8_0, DType::Q4K, DType::Q4K, true),
+        (4, false, DType::Q4K, DType::Q4K, DType::Q8_0, true),
+        (4, false, DType::Q4K, DType::Q4K, DType::Q4K, false),
+    ] {
+        let (gu, down) = small_m_int8_roles(rows, &on, experts, fused, gdt, udt, ddt);
+        assert_eq!(
+            gu,
+            rows > 1 && experts && (gdt == DType::Q4K || (!fused && udt == DType::Q4K)),
+            "gu rows={rows} fused={fused} gdt={gdt:?} udt={udt:?} experts={experts}"
+        );
+        assert_eq!(
+            down,
+            rows > 1 && experts && ddt == DType::Q4K,
+            "down rows={rows} ddt={ddt:?} experts={experts}"
+        );
+        assert_eq!(
+            small_m_int8_roles(rows, &off, experts, fused, gdt, udt, ddt),
+            (false, false),
+            "no int8 dot means no int8 small-m role"
+        );
+    }
+    for act in [Activation::Silu, Activation::Gelu] {
+        assert!(crate::adapter::lower::moe::fuses_act_q8(act, false, 8, 256));
+        assert!(crate::adapter::lower::moe::fuses_act_q8(act, false, 8, 256));
+    }
+}
+
+/// The batched MoE activation→Q8 fusion predicate: only the plain down quantizer (`down_hi`
+/// false) with a 32-aligned FFN width fuses, and only for activations that have a `-DQ8` build
+/// (SiLU or GELU, split or fused) — never Sigmoid, ReluSquared or an unaligned width.
+#[test]
+fn batched_moe_act_q8_fusion_requires_plain_down_and_a_q8_activation() {
+    use crate::adapter::lower::moe::fuses_act_q8;
+    // Split SiLU: fused only when plain down, 32-aligned nff, and `n_pairs * nff` fits u32.
+    assert!(fuses_act_q8(Activation::Silu, false, 16, 256));
+    assert!(!fuses_act_q8(Activation::Silu, true, 16, 256));
+    assert!(!fuses_act_q8(Activation::Silu, false, 16, 48));
+    assert!(!fuses_act_q8(Activation::Silu, false, 16, 0));
+    // Fused gate_up: SiLU and GELU both have fused `-DQ8` builds; GELU split has one too now.
+    assert!(fuses_act_q8(Activation::Silu, false, 16, 32));
+    assert!(fuses_act_q8(Activation::Gelu, false, 16, 32));
+    assert!(!fuses_act_q8(Activation::Gelu, true, 16, 32));
+    assert!(fuses_act_q8(Activation::Gelu, false, 16, 256));
+    assert!(!fuses_act_q8(Activation::Gelu, true, 16, 256));
+    // No `-DQ8` build for the other activations.
+    assert!(!fuses_act_q8(Activation::Sigmoid, false, 16, 256));
+    assert!(!fuses_act_q8(Activation::ReluSquared, false, 16, 256));
+    // `n_pairs * nff` overflowing `usize` or `u32` is rejected: the fused kernel's push
+    // constant is a u32.
+    assert!(!fuses_act_q8(Activation::Silu, false, usize::MAX, 32));
+    assert!(!fuses_act_q8(
+        Activation::Silu,
+        false,
+        (u32::MAX as usize / 32) + 1,
+        32
+    ));
+}
+
+/// The drift guard the SSOT lists promise (`infr_core::tensor::MOE_MMQ_DTYPES`'s doc): every
+/// dtype claimed by the batched-mmq family must ALSO have the small-m id-GEMV kernels its
+/// per-token/decode fallback needs (a format on the fast path but not the slow one would
+/// panic at decode time), the paged set must have its paged twins AND mirror the mmq set in
+/// full (the pager is the sole MoE offload mechanism — an mmq dtype missing a paged build
+/// would silently fall back to the far slower id-GEMV prefill segment when paged), and the
+/// subset/sact relations must hold. Pure name-table checks — the per-format GPU parity tests
+/// in `moe_batched`, and `moe_act_fusion`'s for the paged arm, exercise the actual
+/// `matmul_mmq_experts(_paged)` dispatch arms (whose `_ => unreachable!` is the runtime
+/// backstop for a listed-but-unwired format).
+#[test]
+fn moe_mmq_drift_test() {
+    use infr_core::tensor::{MOE_MMQ_DTYPES, MOE_MMQ_PAGED_DTYPES, MOE_MMQ_SACT_DTYPES};
+    for &dt in MOE_MMQ_DTYPES {
+        assert!(
+            crate::linear::native_id_kernel_name(dt).is_some(),
+            "{dt:?} is mmq-covered but has no small-m id-GEMV kernel (decode fallback)"
+        );
+        assert!(
+            crate::linear::native_idm_kernel_name(dt).is_some(),
+            "{dt:?} is mmq-covered but has no multi-slot idm-GEMV kernel (decode fallback)"
+        );
+        assert!(
+            infr_core::tensor::moe_paged_mmq_ok(dt),
+            "{dt:?} is mmq-covered but has no paged (_xpg) batched build — paged prefill \
+             would silently degrade to the id-GEMV segment"
+        );
+    }
+    for &dt in MOE_MMQ_PAGED_DTYPES {
+        assert!(
+            infr_core::tensor::moe_mmq_ok(dt),
+            "{dt:?} is paged-mmq but not in MOE_MMQ_DTYPES (subset violated)"
+        );
+        assert!(
+            crate::linear::native_id_paged_kernel_name(dt).is_some()
+                && crate::linear::native_idm_paged_kernel_name(dt).is_some(),
+            "{dt:?} is paged-mmq but lacks a paged id/idm-GEMV kernel (paged decode fallback)"
+        );
+    }
+    for &dt in MOE_MMQ_SACT_DTYPES {
+        assert!(
+            infr_core::tensor::moe_mmq_ok(dt),
+            "{dt:?} is sact-classified but not in MOE_MMQ_DTYPES (subset violated)"
+        );
+    }
+}

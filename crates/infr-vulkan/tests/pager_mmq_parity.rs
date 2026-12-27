@@ -539,7 +539,7 @@ fn paged_mmq_expert_gemm_matches_host_under_eviction() {
 /// Q3_K are both symmetric-or-self-summed and never bind `sact`) and IQ4_XS as the down GEMM
 /// (codebook + Q4_K-shaped superblock, symmetric). Q4_0/IQ4_NL are strictly simpler members of the
 /// same two families (symmetric, no superblock) so are not separately paged-parity-tested here;
-/// their batched-resident coverage lives in adapter/adapter_tests/moe.rs's
+/// their batched-resident coverage lives in adapter/adapter_tests/moe_batched.rs's
 /// `moe_ffn_batched_fused_*_down_matches_host`.
 #[test]
 #[ignore = "requires a Vulkan GPU"]

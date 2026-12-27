@@ -27,14 +27,24 @@ mod host_parity;
 mod kv_write_fusion;
 #[path = "adapter_tests/linear_route.rs"]
 mod linear_route;
-#[path = "adapter_tests/moe.rs"]
-mod moe;
+#[path = "adapter_tests/moe_act_fusion.rs"]
+mod moe_act_fusion;
+#[path = "adapter_tests/moe_batched.rs"]
+mod moe_batched;
+#[path = "adapter_tests/moe_choice.rs"]
+mod moe_choice;
 #[path = "adapter_tests/moe_paged_ab.rs"]
 mod moe_paged_ab;
 #[path = "adapter_tests/moe_paged_ep.rs"]
 mod moe_paged_ep;
 #[path = "adapter_tests/moe_paged_handoff.rs"]
 mod moe_paged_handoff;
+#[path = "adapter_tests/moe_precision.rs"]
+mod moe_precision;
+#[path = "adapter_tests/moe_small_m.rs"]
+mod moe_small_m;
+#[path = "adapter_tests/moe_switches.rs"]
+mod moe_switches;
 #[path = "adapter_tests/op_tap.rs"]
 mod op_tap;
 #[path = "adapter_tests/quant_blocks.rs"]

@@ -170,9 +170,9 @@ its end-to-end test. S2f follows S2d, and S2g comes last.
   `down_exps_b` on `Op::MoeFfn`, on the CPU. Every other backend refuses them at
   compile (`check_cpu_only_gated_fields`), and S2b and S2c lift that for what
   they build.
-- **Before S2b — split `adapter_tests/moe.rs`.** The Vulkan MoE tests are past
-  the test file limit: split them by feature area, as a move of its own, so that
-  S2b's tests have a module to go in.
+- **Before S2b — split `adapter_tests/moe.rs`** (done). The Vulkan MoE tests are
+  in the `adapter_tests/moe_*.rs` modules, one per feature area, so that S2b's
+  tests have a module to go in.
 - **S2b — Vulkan MoE.** The same on the resident and paged expert routes, the
   biases bound as resident weights (`[n_expert, n_ff]` or `[n_expert, ne]`, so a
   kernel that indexes experts by pool slot or by an expert-parallel band maps

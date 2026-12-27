@@ -630,7 +630,7 @@ fn four_dims_is_accepted() {
     push_u64(&mut b, 0); // kv_count
     push_gguf_str(&mut b, "tensor0");
     push_u32(&mut b, 4); // n_dims = GGML_MAX_DIMS
-    for d in [4u64, 1, 1, 1] {
+    for d in [4u64, 1, 1, 2] {
         push_u64(&mut b, d);
     }
     push_u32(&mut b, 0); // F32
@@ -638,10 +638,49 @@ fn four_dims_is_accepted() {
     while !b.len().is_multiple_of(32) {
         b.push(0);
     }
-    b.extend_from_slice(&[0u8; 16]);
+    b.extend_from_slice(&[0u8; 32]);
     let tmp = write_temp_gguf(&b);
     let gguf = Gguf::open(tmp.path()).expect("4-dim tensor must load");
-    assert_eq!(gguf.tensors()[0].shape, vec![4, 1, 1, 1]);
+    assert_eq!(gguf.tensors()[0].shape, vec![4, 1, 1, 2]);
+}
+
+/// The shape each of `shapes` loads as, in a file holding one F32 tensor of each.
+fn loaded_shapes(shapes: &[&[u64]]) -> Vec<Vec<usize>> {
+    let names: Vec<String> = (0..shapes.len()).map(|i| format!("t{i}")).collect();
+    let mut offset = 0;
+    let tensors: Vec<(&str, &[u64], u32, u64)> = names
+        .iter()
+        .zip(shapes)
+        .map(|(name, &shape)| {
+            let at = offset;
+            offset += (shape.iter().product::<u64>() * 4).next_multiple_of(32);
+            (name.as_str(), shape, GGML_F32, at)
+        })
+        .collect();
+    let tmp = write_temp_gguf(&build_with_tensors(&tensors, offset as usize));
+    let gguf = Gguf::open(tmp.path()).expect("open the fixture");
+    gguf.tensors().iter().map(|t| t.shape.clone()).collect()
+}
+
+#[test]
+fn a_shape_padded_to_four_dimensions_loads_without_the_padding() {
+    let got = loaded_shapes(&[
+        &[8, 16, 1, 1],
+        &[8, 1, 1, 1],
+        &[4, 3, 2, 1],
+        &[1, 1, 1, 1],
+        &[2, 1, 1, 2],
+    ]);
+    let want: [&[usize]; 5] = [&[8, 16], &[8], &[4, 3, 2], &[1], &[2, 1, 1, 2]];
+    assert_eq!(got, want);
+}
+
+/// A one-row matrix, a one-expert bank and a one-element tensor keep their written rank.
+#[test]
+fn a_trailing_one_in_a_shorter_shape_is_kept() {
+    let got = loaded_shapes(&[&[8, 1], &[8, 4, 1], &[1], &[1, 1, 1]]);
+    let want: [&[usize]; 4] = [&[8, 1], &[8, 4, 1], &[1], &[1, 1, 1]];
+    assert_eq!(got, want);
 }
 
 /// Two tensors sharing a name make `resolve`'s linear `find` silently serve the first and

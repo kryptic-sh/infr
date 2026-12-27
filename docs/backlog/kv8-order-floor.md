@@ -8,11 +8,13 @@ the float classes and `Int8` on a float KV cache
 take none: their codes flip on rounding boundaries, and no floor was measured on
 them. `FP8` has no emulation yet.
 
-To settle it, measure the spread of the emulated orders on the cells that fail
-today (the `qwen3-0.6b-kv-q8-float-decode-kl-rdna3` known defect) against what
-that entry needs, with a planted error still failing. If the spread is as wide
-as the failure it would excuse, it cannot tell a defect from noise, and the
-answer is no floor.
+No `KV8` cell has a known-defect entry: the last one,
+`qwen3-0.6b-kv-q8-float-decode-kl-rdna3`, stopped firing on the RX 7900 XTX and
+was removed (`docs/testing/gpu-tolerance.md`, "Entries that did not fire on
+`dbc3dd9a1`"). To settle it when a `KV8` cell fails again, measure the spread of
+the emulated orders on that cell against what it needs to pass, with a planted
+error still failing. If the spread is as wide as the failure it would excuse, it
+cannot tell a defect from noise, and the answer is no floor.
 
 A doubt to check with it: ERNIE-Q4's decode is recorded as mixed on the RX 9060
 XT under RADV, so the planted ERNIE test may have no pure Int8 phase there and

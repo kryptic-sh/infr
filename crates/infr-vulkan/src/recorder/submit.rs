@@ -6,22 +6,27 @@ use super::*;
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
-    /// Emit an UNCONDITIONAL full compute→compute memory barrier. The chained decode replays one
-    /// recording back-to-back in a single submission — commands from consecutive replays may
-    /// otherwise overlap (the hazard tracker only orders dispatches WITHIN a recording), so a
-    /// global barrier at the top of the recording fences iteration i's tail writes (sampled id,
-    /// params) from iteration i+1's head reads.
+    /// Emit an UNCONDITIONAL memory barrier from compute and transfer work to compute and
+    /// transfer work. The chained decode replays one recording back-to-back in a single
+    /// submission — commands from consecutive replays may otherwise overlap (the hazard tracker
+    /// only orders commands WITHIN a recording), so a global barrier at the top of the recording
+    /// fences iteration i's tail writes (sampled id, params) from iteration i+1's head reads.
     pub fn global_barrier(&self) {
         let mb = vk::MemoryBarrier::default()
             .src_access_mask(vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE)
-            .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE);
+            .dst_access_mask(
+                vk::AccessFlags::SHADER_READ
+                    | vk::AccessFlags::SHADER_WRITE
+                    | vk::AccessFlags::TRANSFER_READ
+                    | vk::AccessFlags::TRANSFER_WRITE,
+            );
         // SAFETY: `self.cmd` is this recorder's open command buffer on `self.be.shared.device`,
         // and `mb` is a local barrier struct valid for this call.
         unsafe {
             self.be.shared.device.cmd_pipeline_barrier(
                 self.cmd.get(),
                 vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
-                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
                 vk::DependencyFlags::empty(),
                 &[mb],
                 &[],

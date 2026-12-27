@@ -787,8 +787,7 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
     assert_eq!(rep_cm.stale_defects.len(), 1);
     assert_eq!(rep_cm.stale_defects[0].id, "coopmat-only-defect");
 
-    // Targeted RDNA3 / RADV entries are NOT stale on Intel Xe1, NVIDIA MX550, AMD Windows, or
-    // RDNA4.
+    // Targeted RADV entries are NOT stale on Intel Xe1, NVIDIA MX550, AMD Windows, or RDNA4.
     let xe1 = office_xe1_env();
     let win_rdna3 = RunEnv {
         has_f16_coopmat: true,
@@ -827,10 +826,7 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
     stale_xe1.sort_unstable();
     assert_eq!(
         stale_xe1,
-        [
-            "gemma3-1b-gpu-int8-decode-kl-mean-xe1",
-            "gemma3-1b-gpu-int8-decode-mixed-xe1",
-        ],
+        ["gemma3-1b-gpu-int8-decode-mixed-xe1"],
         "staleness on Intel Xe1 ANV must cover exactly its own entries, never the \
          RADV-scoped ones: {:?}",
         rep_xe1.stale_defects
@@ -847,17 +843,26 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
         "RADV-scoped Qwen3-1.7B Int8 entries must not be stale on AMD_PROPRIETARY RDNA3: {:?}",
         rep_win_rdna3.stale_defects
     );
-    let rep_rdna4 = evaluate_default_run(
-        "Qwen3-0.6B-Q4_K_M.gguf",
-        "gpu-kv-q8-float",
-        &rdna4,
-        &[(0, pass_clean)],
-        &[],
-    );
+    // The RDNA2 top-1 entry is stale on its own device, and only there.
+    let raphael = RunEnv {
+        has_f16_coopmat: false,
+        float_coopmat: true,
+        quant_coopmat: true,
+        coopmat_fresh_acc: false,
+        has_i8_dot: true,
+        arch: Some("AmdRdna2"),
+        driver: Some("MESA_RADV".into()),
+        integrated: Some(true),
+        device_id: None,
+    };
+    let rdna2_entry = "gemma3-1b-gpu-int8-prefill-top1-rdna2";
+    let stale_on = |env: &RunEnv| {
+        stale_after_a_clean_run("gemma-3-1b-it-Q4_K_M.gguf", "gpu", env).contains(&rdna2_entry)
+    };
+    assert!(stale_on(&raphael), "{rdna2_entry} on its own device");
     assert!(
-        rep_rdna4.stale_defects.is_empty(),
-        "RDNA3 WMMA KV8 defect must not be stale on RDNA4: {:?}",
-        rep_rdna4.stale_defects
+        !stale_on(&rdna4),
+        "{rdna2_entry} must not be stale on RDNA4"
     );
 
     // Metal (`precision: None` -> `check_known_defects = false`) skips Vulkan defect staleness.
@@ -923,6 +928,8 @@ fn office_mx550_env() -> RunEnv {
 /// (`docs/testing/gpu-tolerance.md`, "The per-row `kl_max` floor"): the floor passes it.
 /// The Xe1 prompt 1 decode `kl_max` cell was dropped too (`docs/testing/gpu-tolerance.md`,
 /// "The per-row `kl_max` floor"): it no longer fails.
+/// The Xe1 prompt 1 decode `kl_mean` cells and the MX550's prompt 0 decode `kl_max` and
+/// `gpu-ub32` prefill top-1 cells have no entry either: they do not fire on `dbc3dd9a1` (same doc).
 #[test]
 fn the_office_machine_cells_are_all_accounted_for() {
     let model = "gemma-3-1b-it-Q4_K_M.gguf";
@@ -957,32 +964,27 @@ fn the_office_machine_cells_are_all_accounted_for() {
             &xe1,
             &[
                 (0, vec![mixed_decode()]),
-                (
-                    1,
-                    vec![numeric("decode", "kl_mean", 9.6546e-3), mixed_decode()],
-                ),
+                (1, vec![mixed_decode()]),
                 (2, vec![mixed_decode()]),
             ],
         );
+        // The `gpu-ub32` prefill top-1 miss no longer fails, so it has no entry.
+        let mut prompt2 = vec![
+            numeric("first", "kl_mean", 6.2322e-1),
+            numeric("first", "top1", 1.586),
+            mixed_decode(),
+        ];
+        if config == "gpu" {
+            prompt2.push(numeric("prefill", "top1", 1.682));
+        }
         accounted(
             model,
             config,
             &mx550,
             &[
-                (
-                    0,
-                    vec![numeric("decode", "kl_max", 1.5125e-2), mixed_decode()],
-                ),
+                (0, vec![mixed_decode()]),
                 (1, vec![mixed_decode()]),
-                (
-                    2,
-                    vec![
-                        numeric("first", "kl_mean", 6.2322e-1),
-                        numeric("first", "top1", 1.586),
-                        numeric("prefill", "top1", 1.682),
-                        mixed_decode(),
-                    ],
-                ),
+                (2, prompt2),
             ],
         );
     }
@@ -1269,7 +1271,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
             );
         }
     }
-    assert_eq!(checked, 26, "every office-infr entry must be checked");
+    assert_eq!(checked, 21, "every office-infr entry must be checked");
 }
 
 /// Replays `verdicts` of one `(model, config)` run through the real table and asserts every

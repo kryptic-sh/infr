@@ -155,16 +155,14 @@ impl<'a> Recorder<'a> {
         let split = n - n_out;
         // Stack scratch (no per-dispatch `Vec`): reads get `args` appended (the indirect-command
         // read joins the hazard reads), writes are the trailing `n_out` bindings.
-        let mut all_reads: [vk::Buffer; MAX_DISPATCH_BINDINGS + 1] =
-            [vk::Buffer::null(); MAX_DISPATCH_BINDINGS + 1];
+        let mut all_reads = [hazard::Span::NULL; MAX_DISPATCH_BINDINGS + 1];
         for (i, b) in buffers[..split].iter().enumerate() {
-            all_reads[i] = b.buffer;
+            all_reads[i] = hazard::Span::bound(b);
         }
-        all_reads[split] = args;
-        let mut write_bufs: [vk::Buffer; MAX_DISPATCH_BINDINGS] =
-            [vk::Buffer::null(); MAX_DISPATCH_BINDINGS];
+        all_reads[split] = hazard::Span::whole(args);
+        let mut write_bufs = [hazard::Span::NULL; MAX_DISPATCH_BINDINGS];
         for (i, b) in buffers[split..].iter().enumerate() {
-            write_bufs[i] = b.buffer;
+            write_bufs[i] = hazard::Span::bound(b);
         }
         self.indirect_pending.set(true);
         self.sync(&all_reads[..split + 1], &write_bufs[..n_out], false);
@@ -229,16 +227,15 @@ impl<'a> Recorder<'a> {
         // Auto-label (INFR_PROF_OPS): see `dispatch_indirect` — kernel-name timestamp per dispatch.
         self.stamp(k.name, buffers, n_out);
         // The last `n_out` bound buffers are outputs; the rest are inputs. Inputs keep in-place
-        // buffers (e.g. rope x==y) so a RAW from a prior op is still seen. Handles are copied into
-        // one stack array (no per-dispatch `Vec`); reads/writes are then just subslices of it.
+        // buffers (e.g. rope x==y) so a RAW from a prior op is still seen. Their ranges are copied
+        // into one stack array (no per-dispatch `Vec`); reads/writes are then subslices of it.
         let n = buffers.len();
         let split = n - n_out;
-        let mut handles: [vk::Buffer; MAX_DISPATCH_BINDINGS] =
-            [vk::Buffer::null(); MAX_DISPATCH_BINDINGS];
+        let mut spans = [hazard::Span::NULL; MAX_DISPATCH_BINDINGS];
         for (i, b) in buffers.iter().enumerate() {
-            handles[i] = b.buffer;
+            spans[i] = hazard::Span::bound(b);
         }
-        self.sync(&handles[..split], &handles[split..n], false);
+        self.sync(&spans[..split], &spans[split..n], false);
         if let Err(e) = self.bind_descriptors(k, buffers) {
             self.skip_dispatch(e);
             return;

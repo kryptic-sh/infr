@@ -388,7 +388,8 @@ and these exist to force one off when bisecting a correctness or perf problem.
   widest SIMD tier the CPU backend's kernels and `infr_core::math`'s slice
   functions may run, `scalar`; `avx2`, `avx512` or `avx512vnni` on x86-64;
   `dotprod` on aarch64, instead of the widest the CPU has; every tier gives the
-  same bits, so it changes only speed. On a build without FMA (the released
+  same bits, except F16 and BF16 dots outside reference mode from `avx512` up,
+  which sum 16 lanes wide in another order. On a build without FMA (the released
   binaries), `avx2` and up also let the f32 dots run their FMA code where the
   CPU has FMA and F16C; `scalar` runs them through the C runtime's `fmaf`. A
   ceiling, not a demand: one above what the CPU has runs the CPU's widest, and

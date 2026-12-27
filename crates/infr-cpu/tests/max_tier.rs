@@ -5,7 +5,7 @@
 //! `kernels::tier_tests`, which records the tier each dispatcher ran.)
 //!
 //! Its own test binary, so no other test builds a backend while this one reads the active tier.
-//! (Only speed is at stake: every tier gives the same bits.)
+//! (This test reads only the tier, not what a graph computes at it.)
 
 use std::sync::Arc;
 

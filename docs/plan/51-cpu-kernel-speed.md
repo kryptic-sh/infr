@@ -22,7 +22,7 @@ or precision changes float rounding, and records before/after benchmarks in
 | Bonsai `Q2_0` unpack       | `q2_0_expand_codes` allocates 2 `Vec`s per weight row per call (0.36× decode)        | Done (`1705b41a9`); bit-identical                         | S1    |
 | `avxvnni` + Bonsai formats | No 256-bit `avxvnni` tier; `TQ2_0`/`TQ1_0`/`PTQ1_0`/`Q1_0`/`PQ1_0` have no SIMD tier | Done (`7092ebc89`); bit-identical                         | S2    |
 | `IQ4_XS` AVX-512 VNNI      | `kernels/iq4xs.rs` stops at AVX-512BW                                                | Done (`133fdf18f`); bit-identical                         | S3    |
-| AVX-512-FP16 & BF16 dots   | `f16`/`bf16` weights widen to `f32` today                                            | Done (`34f67f38a`); tolerance-gated (reference bit-exact) | S4    |
+| AVX-512-FP16 & BF16 dots   | `f16`/`bf16` weights widen to `f32` today                                            | Done (`34f67f38a`); tolerance-gated, `vdpbf16ps` removed  | S4    |
 | Wider CPU op fusion        | Only `GatedActFused` and `RmsNormAdd` fused; norm-into-linear / residual chains open | Done (`38ad3d184`); bit-identical; benched at `34f67f38a` | S5    |
 | aarch64 prefill + `Q4_K`   | Prefill gain only 1.9× vs 8.5× decode; `Q4_K` 2-/8-row tiles run row-by-row          | Profile aarch64 prefill first                             | S6    |
 | aarch64 NEON format wave   | Only `Q4_K`, `Q6_K`, `Q8_0` have `dotprod` kernels; quiet-Mac checks owed            | Follows S6; quiet Mac needed for host checks              | S7    |
@@ -81,23 +81,23 @@ Extend `IQ4_XS` past AVX-512BW with an AVX-512 VNNI dot-product tier.
 
 ### S4 — Native AVX-512-FP16 & BF16 dots (done `34f67f38a`)
 
-Add native AVX-512-BF16 (`vcvtne2ps2bf16` + `vdpbf16ps`) and 16-wide AVX-512F
-(`vcvtph2ps` / `vpmovzxwd` + `vfmadd231ps`) dot-product kernels for `f16` and
-`bf16` weights, gated off in `CpuBackend::reference()` so the reference oracle
-stays bit-exact with scalar.
+Add 16-wide AVX-512F (`vcvtph2ps` / `vpmovzxwd` + `vfmadd231ps`) dot-product
+kernels for `f16` and `bf16` weights, over f32 activations, gated off in
+`CpuBackend::reference()` so the reference oracle stays bit-exact with scalar. A
+native AVX-512-BF16 `vdpbf16ps` dot was built too and removed
+([`perf/cpu.md`](../perf/cpu.md)).
 
 - **Targets:**
   - `crates/infr-cpu/src/kernels/dots.rs` and `crates/infr-cpu/src/simd.rs`
   - `crates/infr-cpu/src/kernels/tier_tests.rs` and
     `crates/infr-cpu/src/kernels/kernel_tests/dots.rs`
 - **Verification:**
-  - Because native bf16 and 16-wide AVX-512F accumulation change summation
-    precision/order, verified against analytical f32/bf16 tolerance bounds
-    across all tail lengths while keeping `reference` mode bit-identical to
-    scalar.
+  - Because 16-wide AVX-512F accumulation changes the summation order, verified
+    against analytical f32 tolerance bounds across all tail lengths while
+    keeping `reference` mode bit-identical to scalar.
   - Prefill and decode ABBA benchmarks on Ryzen 9 9950X3D (`34f67f38a`) recorded
-    in `docs/perf/cpu.md` (`Qwen3-0.6B BF16` pp512 509.8 → 690.7 t/s, +35.5%;
-    `ERNIE-4.5-0.3B-PT F16` pp512 866.5 → 1,190.7 t/s, +37.4%).
+    in `docs/perf/cpu.md` (`ERNIE-4.5-0.3B-PT F16` pp512 866.5 → 1,190.7 t/s,
+    +37.4%). The BF16 accuracy and Ryzen 5 7600 speed are in the same page.
 
 ### S5 — Wider CPU op fusion (done `38ad3d184`)
 

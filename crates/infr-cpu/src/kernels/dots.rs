@@ -47,9 +47,9 @@ pub(crate) use fma_twin;
 /// Which compilation of the f32 dots a graph runs: resolved ONCE ([`Dots::resolve`], at the top
 /// of the interpreter or of a kernel task) and handed to every call in the op loops, so a
 /// per-key or per-row call is a branch on a register, not a feature test. On a build whose target
-/// has FMA it is empty and every method is the scalar function: no dispatch is compiled at all.
-/// Its one field is private and only [`Dots::resolve`] sets it, after checking the CPU, so a
-/// `Dots` that selects the FMA code proves the CPU can run it.
+/// has FMA every f32 method is the scalar function: no FMA dispatch is compiled. The fields are
+/// private and only [`Dots::resolve_with`] sets them, after checking the CPU, so a `Dots` that
+/// selects a SIMD compilation proves the CPU can run it.
 #[derive(Clone, Copy, Debug)]
 pub struct Dots {
     #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
@@ -58,10 +58,6 @@ pub struct Dots {
     /// differs from the 8-lane scalar reference order).
     #[cfg(target_arch = "x86_64")]
     avx512f: bool,
-    /// Native 32-wide AVX-512-BF16 (`vdpbf16ps`) dot (disabled in `reference` mode because it
-    /// narrows f32 activations to bf16, uses pair-wise FMA, and flushes subnormals to zero).
-    #[cfg(target_arch = "x86_64")]
-    avx512bf16: bool,
 }
 
 impl Dots {
@@ -82,8 +78,6 @@ impl Dots {
             fma: crate::simd::fma::<CAPPED>(),
             #[cfg(target_arch = "x86_64")]
             avx512f: !reference && crate::simd::avx512::<CAPPED>(),
-            #[cfg(target_arch = "x86_64")]
-            avx512bf16: !reference && crate::simd::avx512bf16::<CAPPED>(),
         }
     }
 
@@ -184,16 +178,11 @@ impl Dots {
         axpy_f16_scalar(o, v, s)
     }
 
-    /// `Σ bf16_weight·x` (bf16 = top 16 bits of f32). Uses native AVX-512-BF16 (`vdpbf16ps`) or
-    /// 16-wide AVX-512F when enabled and not in reference mode; in reference mode or below
-    /// AVX-512, uses [`Dots::dot`]'s 8-lane order bit-identically.
+    /// `Σ bf16_weight·x` (bf16 = top 16 bits of f32). Uses 16-wide AVX-512F when enabled and not
+    /// in reference mode; in reference mode or below AVX-512, uses [`Dots::dot`]'s 8-lane order
+    /// bit-identically.
     #[inline(always)]
     pub(crate) fn dot_bf16(self, w: &[u8], x: &[f32]) -> f32 {
-        #[cfg(target_arch = "x86_64")]
-        if self.avx512bf16 {
-            // SAFETY: `resolve_with` set `avx512bf16` only after `simd::avx512bf16` succeeded.
-            return unsafe { dot_bf16_avx512bf16(w, x) };
-        }
         #[cfg(target_arch = "x86_64")]
         if self.avx512f {
             // SAFETY: `resolve_with` set `avx512f` only after `simd::avx512` succeeded.
@@ -706,8 +695,7 @@ pub unsafe fn dot_f16_avx512f(w: &[u8], x: &[f32]) -> f32 {
 }
 
 /// 16-wide AVX-512F BF16 dot product (`vpmovzxwd` + `vpslld 16` + `vfmadd231ps`), 4× unrolled
-/// across 64 elements per iteration with a 16-wide remainder loop and scalar FMA tail. Used on
-/// AVX-512 CPUs that lack `avx512bf16`.
+/// across 64 elements per iteration with a 16-wide remainder loop and scalar FMA tail.
 ///
 /// # Safety
 /// The CPU must have AVX-512F ([`crate::simd::avx512`]).
@@ -760,97 +748,6 @@ pub unsafe fn dot_bf16_avx512f(w: &[u8], x: &[f32]) -> f32 {
     }
 
     while i + 16 <= n {
-        // SAFETY: `i + 16 <= n` and `w.len() >= 2 * n`.
-        unsafe {
-            let wv = _mm512_castsi512_ps(_mm512_slli_epi32::<16>(_mm512_cvtepu16_epi32(
-                _mm256_loadu_si256(wp.add(i * 2).cast()),
-            )));
-            let xv = _mm512_loadu_ps(xp.add(i));
-            acc0 = _mm512_fmadd_ps(wv, xv, acc0);
-        }
-        i += 16;
-    }
-
-    let sum01 = _mm512_add_ps(acc0, acc1);
-    let sum23 = _mm512_add_ps(acc2, acc3);
-    let mut sum = _mm512_reduce_add_ps(_mm512_add_ps(sum01, sum23));
-
-    for idx in i..n {
-        let wv = f32::from_bits((u16::from_le_bytes([w[idx * 2], w[idx * 2 + 1]]) as u32) << 16);
-        sum = wv.mul_add(x[idx], sum);
-    }
-    sum
-}
-
-/// Native 32-wide AVX-512-BF16 dot product (`vcvtne2ps2bf16` + `vdpbf16ps`), 4× unrolled across
-/// 128 elements per iteration with 32-wide and 16-wide remainders and a scalar FMA tail.
-///
-/// # Safety
-/// The CPU must have AVX-512F and AVX-512-BF16 ([`crate::simd::avx512bf16`]).
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f,avx512bf16")]
-pub unsafe fn dot_bf16_avx512bf16(w: &[u8], x: &[f32]) -> f32 {
-    use std::arch::x86_64::*;
-
-    let n = x.len();
-    assert!(
-        w.len() >= 2 * n,
-        "dot_bf16: {} weight bytes for {n} elements",
-        w.len()
-    );
-
-    let mut acc0 = _mm512_setzero_ps();
-    let mut acc1 = _mm512_setzero_ps();
-    let mut acc2 = _mm512_setzero_ps();
-    let mut acc3 = _mm512_setzero_ps();
-
-    let mut i = 0usize;
-    let wp = w.as_ptr();
-    let xp = x.as_ptr();
-
-    while i + 128 <= n {
-        // SAFETY: `i + 128 <= n` and `w.len() >= 2 * n`, so all 256 weight bytes and 128 f32
-        // activations are within bounds. `_mm512_cvtne2ps_pbh(hi, lo)` packs `lo` into lanes
-        // 0..16 and `hi` into lanes 16..32, matching the loaded bf16 weight layout.
-        unsafe {
-            let x0 =
-                _mm512_cvtne2ps_pbh(_mm512_loadu_ps(xp.add(i + 16)), _mm512_loadu_ps(xp.add(i)));
-            let x1 = _mm512_cvtne2ps_pbh(
-                _mm512_loadu_ps(xp.add(i + 48)),
-                _mm512_loadu_ps(xp.add(i + 32)),
-            );
-            let x2 = _mm512_cvtne2ps_pbh(
-                _mm512_loadu_ps(xp.add(i + 80)),
-                _mm512_loadu_ps(xp.add(i + 64)),
-            );
-            let x3 = _mm512_cvtne2ps_pbh(
-                _mm512_loadu_ps(xp.add(i + 112)),
-                _mm512_loadu_ps(xp.add(i + 96)),
-            );
-            let w0: __m512bh = std::mem::transmute(_mm512_loadu_si512(wp.add(i * 2).cast()));
-            let w1: __m512bh = std::mem::transmute(_mm512_loadu_si512(wp.add((i + 32) * 2).cast()));
-            let w2: __m512bh = std::mem::transmute(_mm512_loadu_si512(wp.add((i + 64) * 2).cast()));
-            let w3: __m512bh = std::mem::transmute(_mm512_loadu_si512(wp.add((i + 96) * 2).cast()));
-            acc0 = _mm512_dpbf16_ps(acc0, w0, x0);
-            acc1 = _mm512_dpbf16_ps(acc1, w1, x1);
-            acc2 = _mm512_dpbf16_ps(acc2, w2, x2);
-            acc3 = _mm512_dpbf16_ps(acc3, w3, x3);
-        }
-        i += 128;
-    }
-
-    while i + 32 <= n {
-        // SAFETY: `i + 32 <= n` and `w.len() >= 2 * n`.
-        unsafe {
-            let xv =
-                _mm512_cvtne2ps_pbh(_mm512_loadu_ps(xp.add(i + 16)), _mm512_loadu_ps(xp.add(i)));
-            let wv: __m512bh = std::mem::transmute(_mm512_loadu_si512(wp.add(i * 2).cast()));
-            acc0 = _mm512_dpbf16_ps(acc0, wv, xv);
-        }
-        i += 32;
-    }
-
-    if i + 16 <= n {
         // SAFETY: `i + 16 <= n` and `w.len() >= 2 * n`.
         unsafe {
             let wv = _mm512_castsi512_ps(_mm512_slli_epi32::<16>(_mm512_cvtepu16_epi32(

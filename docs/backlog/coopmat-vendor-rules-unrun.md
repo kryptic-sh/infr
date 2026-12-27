@@ -26,8 +26,8 @@ them.
 - That `probe_device_facts` fills `wavefronts_per_simd` / `warps_per_sm` / the
   packed-dot bits on the parts the measured fixtures do not cover: an NVIDIA
   Turing or newer (`warps_per_sm`), and an AMD proprietary RDNA4
-  (`rx9060xt-amdwin`'s `AmdRdna4` was recomputed from its dumped facts,
-  not dumped). A silently-zero field misfiles the device as `DeviceArch::Other`,
+  (`rx9060xt-amdwin`'s `AmdRdna4` was recomputed from its dumped facts, not
+  dumped). A silently-zero field misfiles the device as `DeviceArch::Other`,
   which on an AMD proprietary driver means coopmat REFUSED (fail-safe) but on
   Intel means the 16x16x16 tier refused too. The dumped `arch` values
   (`infr tune show --json` prints them from the live probe) already resolve for

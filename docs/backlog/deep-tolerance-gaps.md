@@ -72,4 +72,6 @@ are `tolerance::DEEP_TABLE`.
   static per-token decode (`deep_runs_for` leaves them out as running the same
   attention); the greedy check at depth (chained and replayed decode reading a
   deep cache), which the deep verdict reports as not exercised; 8K and 32K,
-  which `INFR_TOL_DEPTH` measures and no row holds.
+  which `INFR_TOL_DEPTH` measures and no row holds (Qwen3-0.6B at 32K on the RX
+  7900 XTX is over them:
+  [`qwen3-deep-int8-kl-mean`](qwen3-deep-int8-kl-mean.md)).

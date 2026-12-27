@@ -159,10 +159,12 @@ pub(super) fn collect_q8_producer(
                 dim_n,
                 *residual == *a || *residual == *b_in || *dst == *a || *dst == *b_in,
             );
-            let width_ok = if rows_n == 1 {
-                let single_pass_wg = (dim_n <= 256 && env.add_rmsnorm_q8_ok)
-                    || (env.tuning.rmsnorm_wide && env.add_rmsnorm_wide_q8_ok);
-                dim_n <= env.tuning.rmsnorm_fuse_q8_max_dim && single_pass_wg
+            let width_fuses = env.tuning.rmsnorm_q8_width_fuses(rows_n, dim_n);
+            let kernel_ok = if rows_n == 1 {
+                // At one row, only a build that quantizes the row without looping: the narrow
+                // one up to 256 elements, the wide one above that.
+                (dim_n <= 256 && env.add_rmsnorm_q8_ok)
+                    || (env.tuning.rmsnorm_wide && env.add_rmsnorm_wide_q8_ok)
             } else {
                 env.add_rmsnorm_q8_ok
             };
@@ -170,7 +172,8 @@ pub(super) fn collect_q8_producer(
                 && dim_n > 0
                 && dim_n.is_multiple_of(32)
                 && env.tuning.rmsnorm_fuse_q8
-                && width_ok
+                && width_fuses
+                && kernel_ok
                 && shard_ok
                 && graph.desc(*a).dtype == infr_core::DType::F32
                 && graph.desc(*b_in).dtype == infr_core::DType::F32
@@ -196,10 +199,11 @@ pub(super) fn collect_q8_producer(
         } => {
             let (rows_n, dim_n) = (*rows as usize, *dim as usize);
             let shard_ok = q8_shard_ok(rows_n, dim_n, *x == *dst);
-            let width_ok = if rows_n == 1 {
-                let single_pass_wg =
-                    dim_n <= 256 || (env.tuning.rmsnorm_wide && env.rmsnorm_wide_q8_ok);
-                dim_n <= env.tuning.rmsnorm_fuse_q8_max_dim && single_pass_wg
+            let width_fuses = env.tuning.rmsnorm_q8_width_fuses(rows_n, dim_n);
+            let kernel_ok = if rows_n == 1 {
+                // At one row, only a build that quantizes the row without looping: the narrow
+                // one up to 256 elements, the wide one above that.
+                dim_n <= 256 || (env.tuning.rmsnorm_wide && env.rmsnorm_wide_q8_ok)
             } else {
                 env.rmsnorm_q8_ok
             };
@@ -207,7 +211,8 @@ pub(super) fn collect_q8_producer(
                 && dim_n > 0
                 && dim_n.is_multiple_of(32)
                 && env.tuning.rmsnorm_fuse_q8
-                && width_ok
+                && width_fuses
+                && kernel_ok
                 && shard_ok
                 && graph.desc(*x).dtype == infr_core::DType::F32
                 && graph.desc(*dst).dtype == infr_core::DType::F32
@@ -245,7 +250,7 @@ pub(super) fn collect_q8_producer(
                     .checked_mul(n_head_n)
                     .is_some_and(|r| u32::try_from(r).is_ok())
                 && env.tuning.rmsnorm_fuse_q8
-                && (rows_n > 1 || head_dim_n <= env.tuning.rmsnorm_fuse_q8_max_dim)
+                && env.tuning.rmsnorm_q8_width_fuses(rows_n, head_dim_n)
                 && env.rmsnorm_gate_q8_ok
                 && graph.desc(*x).dtype == infr_core::DType::F32
                 && graph.desc(*gate).dtype == infr_core::DType::F32

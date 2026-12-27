@@ -11,19 +11,17 @@ prefill GEMM of that tier (`NcGemm::Mmq`) runs on two int8 codes per activation
 when the Vulkan tuning parameter `gemm.mmq_lo` is on. It is off by default on
 AMD: one code passed gemma-3's gate there at `infr tune check`'s prompts. The
 33-token prompt has since been shown to pass or fail by chance on one code (the
-same doc, "How far one ulp moves the 33-token prompt"). What is left:
+same doc, "How far one ulp moves the 33-token prompt"), and the owner decided to
+keep one code there. What is left:
 
-- **Decision for the owner: gemma-3's 33-token prompt on the Raphael.** On one
-  code 10 of 24 one-ulp variants of the file leave the Int8 row. Two codes on
-  every format hold all 24 and cost 37% to 43% of pp512 on every model measured;
-  two codes on some formats only do not hold it. The table is in the doc above.
-  Either the card keeps one code and the cell is documented as unstable, or a
-  tuning row turns two codes on for the card.
-- **The emulated series is incomplete** (RADV Raphael, 2026-12-27): one code ran
-  on 14 of the 24 seeds. With two codes on Q5_0 and Q8_0 only, the card's decode
-  is outside on 22 of 24; whether the emulation of that arm is too is not known:
-  it ran only on seeds picked as the card's worst. If the card is farther out
-  than its emulation over all seeds, a kernel is at fault, not the scatter.
+- **With two codes on Q5_0 and Q8_0 only, the card is further out than its
+  emulation** (RADV Raphael, 2026-12-27, 24 files): the prefill leaves the row
+  on 9 against 1, paired p = 0.0004 (the doc above, "How far one ulp moves the
+  33-token prompt"). With one code everywhere the two do not differ (10 against
+  7, p = 0.51). Either a kernel or the emulation is wrong in that mix. No
+  shipped setting runs it. One file with two codes on one format at a time did
+  not settle which format it is; next is the 24 files with Q5_0 alone, then Q8_0
+  alone.
 - **The dp4a K-quant tile off on the RX 7900 XTX without coopmat** (the AMD
   session, 2026-11-29, `a314dafc`, AMD Windows driver 2.0.353, `infr bench -r 3`
   pp512, 4 rounds flipped, load 0.1 to 9.7%): the figures are in

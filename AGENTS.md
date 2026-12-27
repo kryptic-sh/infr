@@ -863,6 +863,12 @@ session that learns another sends it to the orchestrator, which adds it here.
   global `const` in GLSL to plain literals: one set from `uintBitsToFloat(...)`
   built locally and failed there
   ([known issue](docs/known-issues.md#an-older-glslc-rejects-uintbitstofloat-in-a-global-const)).
+- A planted GPU mistake that removes barriers or lets a kernel read out of range
+  can hang the card, and the machine with it: `INFR_BARRIER=0` and a reviewer's
+  mutants reset an RX 7900 XTX until the PC had to be rebooted. Plant on the CPU
+  side where that shows the same thing. Otherwise use a card that drives no
+  screen, one plant at a time, and stop at the first device loss or ring
+  timeout.
 - Stopping a script can leave the build or the GPU run it started going, even
   after the `gatr` lock is free. Look for its child processes, and end them by
   PID, before starting the next job or switching the tree's commit.

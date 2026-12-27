@@ -28,10 +28,9 @@ impl<'a> Recorder<'a> {
             && self.be.tuning().rmsnorm_wide
             && dim >= self.be.tuning().rmsnorm_wide_min_dim
             && dim.is_multiple_of(4)
-            && self.be.kernel_limits().admits(
+            && self.be.admits(
                 crate::kernels::act_quant_wide_spv(),
                 crate::spec::Shape::Pinned(sg),
-                self.be.shared.wave64,
             );
         let k = if wide {
             self.be.kernel_sg(
@@ -109,10 +108,9 @@ impl<'a> Recorder<'a> {
             && self.be.tuning().rmsnorm_wide
             && dim >= self.be.tuning().rmsnorm_wide_min_dim
             && dim.is_multiple_of(4)
-            && self.be.kernel_limits().admits(
+            && self.be.admits(
                 crate::kernels::add_rmsnorm_wide_spv(),
                 crate::spec::Shape::Pinned(sg),
-                self.be.shared.wave64,
             );
         let k = if wide {
             self.be.kernel_sg(
@@ -185,10 +183,9 @@ impl<'a> Recorder<'a> {
             && dim > 256
             && dim.is_multiple_of(4)
             && (dim <= 1024 || non_aliased)
-            && self.be.kernel_limits().admits(
+            && self.be.admits(
                 crate::kernels::add_rmsnorm_wide_q8_spv(),
                 crate::spec::Shape::Pinned(sg),
-                self.be.shared.wave64,
             );
         let k = if wide {
             self.be.kernel_sg(
@@ -266,10 +263,9 @@ impl<'a> Recorder<'a> {
             && self.be.tuning().rmsnorm_wide
             && dim >= self.be.tuning().rmsnorm_wide_min_dim
             && dim.is_multiple_of(4)
-            && self.be.kernel_limits().admits(
+            && self.be.admits(
                 crate::kernels::rmsnorm_wide_spv(),
                 crate::spec::Shape::Pinned(sg),
-                self.be.shared.wave64,
             );
         let k = if wide {
             self.be.kernel_sg(
@@ -315,10 +311,9 @@ impl<'a> Recorder<'a> {
             && self.be.tuning().rmsnorm_wide
             && dim >= self.be.tuning().rmsnorm_wide_min_dim
             && dim.is_multiple_of(4)
-            && self.be.kernel_limits().admits(
+            && self.be.admits(
                 crate::kernels::rmsnorm_act_quant_wide_spv(),
                 crate::spec::Shape::Pinned(sg),
-                self.be.shared.wave64,
             );
         let k = if wide {
             self.be.kernel_sg(
@@ -386,10 +381,9 @@ impl<'a> Recorder<'a> {
             && dim > 256
             && dim.is_multiple_of(4)
             && (dim <= 1024 || !crate::buffer::buffers_overlap(x, y))
-            && self.be.kernel_limits().admits(
+            && self.be.admits(
                 crate::kernels::rmsnorm_wide_q8_spv(),
                 crate::spec::Shape::Pinned(sg),
-                self.be.shared.wave64,
             );
         let k = if wide {
             self.be.kernel_sg(

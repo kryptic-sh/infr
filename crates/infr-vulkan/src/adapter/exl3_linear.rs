@@ -575,7 +575,11 @@ pub(super) fn exl3_linear(
         pool,
         mmv_memo,
         be_.tuning().exl3_prefill_coopmat,
-    )
+    )?;
+    // A barrier recorded inside the GEMM forgets the read noted above: note it again, so that the
+    // next dequantizer still waits for this one.
+    rec.read_by_address(what);
+    Ok(())
 }
 
 #[cfg(test)]

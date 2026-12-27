@@ -15,6 +15,8 @@ mod attention_nc_fa;
 mod attention_nonfa;
 #[path = "recorder_tests/attention_split_kv.rs"]
 mod attention_split_kv;
+#[path = "recorder_tests/barriers.rs"]
+mod barriers;
 #[path = "recorder_tests/embed.rs"]
 mod embed;
 #[path = "recorder_tests/grids.rs"]

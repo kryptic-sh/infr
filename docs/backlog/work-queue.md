@@ -5,22 +5,20 @@
 Read this first when picking up the project. Replace it, do not append to it,
 whenever the queue changes.
 
-**Open batch** (since `17e7cf1b0`): every machine runs the full round on
-`dbc3dd9a1`; `main` has only gained docs, test comments and removed known-defect
-entries since. Open before v0.11.0 is one accuracy question, the owner's:
-
-- gemma-3-1b `Q4_K_M`, config `gpu`, on int8 prefill cards without a second int8
-  code: prompt 1 leaves the Int8 row on the Raphael (RADV and AMD's driver) and,
-  by 6% in its decode mean, on the RX 7900 XTX (RADV); prompt 2 leaves it on the
-  Raphael under AMD's driver. On the Raphael that is how far prompt 1 scatters:
-  under RADV 10 of 24 one-ulp perturbations of a norm weight leave the row (8
-  before `54af6ceae`, paired p = 0.60), under AMD's driver 9 of 17 (7 at
-  `70cb7b8ec`, p = 0.72). A second code (`gemm.mmq_lo`) on every format holds
-  all 24 and costs 37% to 43% of pp512
-  ([`gemma3-dp4a-int8-left`](gemma3-dp4a-int8-left.md)). Prompt 2 scatters the
-  same way under AMD's driver: 7 of 17 files leave the row on either build. On
-  the RX 7900 XTX one of 24 files leaves the row at `dbc3dd9a1`, two at
-  `609079840` (decode, paired p = 0.86).
+**Open batch** (since `17e7cf1b0`): every machine ran the full round on
+`dbc3dd9a1`. Since then the tree gained the fixes for the slower short prompts
+(byte-range barriers, cached kernel admissions, the row limit of the fused
+norm), which each machine checks with a short round, the fix for GGUF files of
+llama.cpp 1.2.0 and later, docs, and test-only tolerance changes (removed
+known-defect entries, and `Int8` rows for the Bonsai `PTQ1_0` and `Q1_0`
+models). v0.11.0 follows once those checks are through. gemma-3-1b's red cells
+on the Raphael and the RX 7900 XTX don't hold it: they are documented as
+unstable ([`gpu-tolerance.md`](../testing/gpu-tolerance.md), "How far one ulp
+moves the 33-token prompt"). The two Bonsai gates pass with their new rows on
+the RX 7900 XTX and mxaddict-pc's Raphael; the other cards still owe them
+([`run-decode-other-drivers`](run-decode-other-drivers.md)), and the RX 9060 XT
+under RADV is expected to stay red on `Q1_0`
+([`rdna4-q1-float-row`](rdna4-q1-float-row.md)).
 
 **Priority (owner, 2026-12-26).** Accuracy defects first, then the model
 families, in the order of "Post-perf model priority order" in
@@ -113,8 +111,8 @@ of coders is a start: each session adjusts it to what its machine carries.
   S9); [`experimental-int8-kq-warp`](experimental-int8-kq-warp.md);
   [`xe1-verify-subgroup-width`](xe1-verify-subgroup-width.md);
   [`int8-tests-other-cards`](int8-tests-other-cards.md).
-- **infr-windows-9060xt:** the Gemma 3 question above; plan 60's S7; plan 59
-  from slice 7 on; [`amdwin-gates-owed`](amdwin-gates-owed.md) and
+- **infr-windows-9060xt:** plan 60's S7; plan 59 from slice 7 on;
+  [`amdwin-gates-owed`](amdwin-gates-owed.md) and
   [`amdwin-big-moe-gates`](amdwin-big-moe-gates.md);
   [`amdwin-int8-decode-drift`](amdwin-int8-decode-drift.md);
   [`amdwin-rx9060xt-tuning-recheck`](amdwin-rx9060xt-tuning-recheck.md); the

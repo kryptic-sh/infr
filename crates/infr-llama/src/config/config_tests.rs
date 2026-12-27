@@ -94,6 +94,27 @@ fn dummy_embd() -> TensorSpec {
     TensorSpec::new("token_embd.weight", vec![8, 1], Fill::Exact(vec![0.0; 8]))
 }
 
+/// A file that pads every shape to four dimensions still gives the vocabulary from its rows.
+#[test]
+fn a_padded_token_embedding_gives_its_row_count_as_the_vocabulary() {
+    let mut model = arch_fixture(
+        "llama",
+        &[
+            ("block_count", 1),
+            ("embedding_length", 8),
+            ("attention.head_count", 2),
+            ("feed_forward_length", 16),
+        ],
+    );
+    model.tensors = vec![TensorSpec::new(
+        "token_embd.weight",
+        vec![8, 16, 1, 1],
+        Fill::Exact(vec![0.0; 128]),
+    )];
+    let cfg = config_from_fixture("padded-embd", &model).expect("parse");
+    assert_eq!(cfg.vocab, 16);
+}
+
 /// Write a fixture to a uniquely-named temp file, parse it, and clean up.
 fn config_from_fixture(name: &str, model: &SyntheticModel) -> Result<Config> {
     let tmp = TempGguf::write(name, model);

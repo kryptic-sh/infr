@@ -159,6 +159,7 @@ fn mmv_memo_chain_spans_producer_to_last_consumer_across_add_bias() {
         mmv_mw_min_elems: 0,
         rmsnorm_fuse_q8: true,
         rmsnorm_fuse_q8_max_dim: 4096,
+        rmsnorm_fuse_q8_wide_min_rows: crate::tuning::DEFAULT_RMSNORM_FUSE_Q8_WIDE_MIN_ROWS,
         ..Default::default()
     };
     let env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);
@@ -1786,6 +1787,7 @@ fn new_q8_producers_plan_their_linear_consumer_memo() {
         mmv_mw_min_elems: 0,
         rmsnorm_fuse_q8: true,
         rmsnorm_fuse_q8_max_dim: 4096,
+        rmsnorm_fuse_q8_wide_min_rows: crate::tuning::DEFAULT_RMSNORM_FUSE_Q8_WIDE_MIN_ROWS,
         ..Default::default()
     };
     let env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);
@@ -2819,6 +2821,7 @@ fn a_fused_linear_add_keeps_its_scratch_off_the_adds_output() {
             gemm_quant_coopmat: coopmat,
             rmsnorm_fuse_q8: true,
             rmsnorm_fuse_q8_max_dim: 4096,
+            rmsnorm_fuse_q8_wide_min_rows: crate::tuning::DEFAULT_RMSNORM_FUSE_Q8_WIDE_MIN_ROWS,
             ..Default::default()
         };
         let env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);
@@ -2863,5 +2866,160 @@ fn a_fused_linear_add_keeps_its_scratch_off_the_adds_output() {
             Ok(()),
             "rows {rows} coopmat {coopmat}"
         );
+    }
+}
+
+/// The planner holds a fused `Add` + `RmsNorm` to the same width limit as a lone norm: a row past
+/// `rmsnorm.fuse_q8_max_dim` is quantized from `rmsnorm.fuse_q8_wide_min_rows` rows on.
+#[test]
+fn a_wide_add_rms_norm_plans_q8_from_the_row_limit() {
+    const DIM: usize = 2048;
+    const OUT_F: usize = 256;
+
+    let tuning = crate::tuning::Tuning {
+        mmv_mw_decode_int8: [true; crate::tuning::MMV_MW_DTYPES.len()],
+        mmv_mw_min_elems: 0,
+        mmv_mrow_enabled: true,
+        mmv_mrow_prefill_int8: [true; crate::tuning::MMV_MW_DTYPES.len()],
+        mmv_mrow_min_m: 2,
+        mmv_mrow_narrow_max_m: 8,
+        mmv_mrow_max_m: 16,
+        mmv_mrow_max_out_f: 65536,
+        mmv_mrow_wide_out_f_max: 65536,
+        mmv_mrow_m16_wide_out_f_max: 65536,
+        rmsnorm_wide: true,
+        rmsnorm_fuse_q8: true,
+        rmsnorm_fuse_q8_max_dim: 1024,
+        rmsnorm_fuse_q8_wide_min_rows: 4,
+        ..Default::default()
+    };
+    let caps = nc_caps(true);
+    let cfg = crate::test_config();
+    let env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);
+    for (rows, planned) in [(2usize, false), (4, true)] {
+        let mut g = Graph::new();
+        let a = g.internal(TensorDesc::new(vec![rows, DIM], DType::F32));
+        let b = g.internal(TensorDesc::new(vec![rows, DIM], DType::F32));
+        let residual = g.internal(TensorDesc::new(vec![rows, DIM], DType::F32));
+        let dst = g.internal(TensorDesc::new(vec![rows, DIM], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![DIM], DType::F32));
+        let wq = g.weight(TensorDesc::new(vec![OUT_F, DIM], DType::Q4K));
+        let out = g.output(TensorDesc::new(vec![rows, OUT_F], DType::F32));
+        g.push(Op::Add {
+            a,
+            b,
+            dst: residual,
+            n: (rows * DIM) as u32,
+        });
+        g.push(Op::RmsNorm {
+            x: residual,
+            weight: w,
+            dst,
+            rows: rows as u32,
+            dim: DIM as u32,
+            eps: 1e-6,
+        });
+        g.push(Op::Linear {
+            x: dst,
+            weight: wq,
+            dst: out,
+            m: rows as u32,
+            in_f: DIM as u32,
+            out_f: OUT_F as u32,
+            w_off: 0,
+        });
+        let fused = HashMap::from([(0usize, 1usize)]);
+        let skip = std::collections::HashSet::from([1usize]);
+        let plan = arena_scratch::collect_extra_scratch_with(
+            env,
+            &g,
+            &exl3_linear::Exl3Folds::plan(
+                &g,
+                env.tuning.exl3_mmv_fuse_had,
+                env.vk.fuse_add,
+                &fused,
+            ),
+            &HashMap::new(),
+            &fused,
+            &HashMap::new(),
+            &skip,
+            false,
+            |_| false,
+            |_| false,
+        );
+        let at_add = plan
+            .planned
+            .keys()
+            .any(|&(op, tag, _)| op == 0 && tag.starts_with("mmv"));
+        assert_eq!(at_add, planned, "rows {rows}");
+    }
+}
+
+/// A norm row wider than `rmsnorm.fuse_q8_max_dim` is quantized in the norm's own dispatch from
+/// `rmsnorm.fuse_q8_wide_min_rows` rows on, and the planned arena holds its scratch either way.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_wide_multi_row_norm_fuses_q8_from_the_row_limit() {
+    let _reset = ResetArenaHooks;
+    const DIM: usize = 2048;
+    const OUT_F: usize = 256;
+
+    let mut cfg = crate::test_config();
+    cfg.kernels
+        .vulkan
+        .tune
+        .pin("rmsnorm.fuse_q8_wide_min_rows", "4");
+    let be_ = VulkanBackend::new_with(Arc::new(cfg)).expect("VulkanBackend");
+    let wq_bytes = quant_blocks::q4k(&patterned_pos(OUT_F * DIM, 41));
+
+    for (m, fused) in [(2usize, false), (4, true)] {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![m, DIM], DType::F32));
+        let w_norm = g.weight(TensorDesc::new(vec![DIM], DType::F32));
+        let w_q = g.weight(TensorDesc::new(vec![OUT_F, DIM], DType::Q4K));
+        let norm = g.internal(TensorDesc::new(vec![m, DIM], DType::F32));
+        let out = g.output(TensorDesc::new(vec![m, OUT_F], DType::F32));
+        g.push(Op::RmsNorm {
+            x,
+            weight: w_norm,
+            dst: norm,
+            rows: m as u32,
+            dim: DIM as u32,
+            eps: 1e-5,
+        });
+        g.push(Op::Linear {
+            x: norm,
+            weight: w_q,
+            dst: out,
+            m: m as u32,
+            in_f: DIM as u32,
+            out_f: OUT_F as u32,
+            w_off: 0,
+        });
+
+        let plan = be_.compile(&g).expect("compile");
+        let bx = upload_f32(&be_, &patterned(m * DIM, 51), BufferUsage::Activations);
+        let bwn = upload_f32(&be_, &patterned(DIM, 53), BufferUsage::Weights);
+        let bwq = upload_bytes(&be_, &wq_bytes, BufferUsage::Weights);
+        let bout = be_
+            .alloc(m * OUT_F * 4, BufferUsage::Activations)
+            .expect("alloc out");
+        let mut b = Bindings::new();
+        b.bind(x, bx.as_ref());
+        b.bind(w_norm, bwn.as_ref());
+        b.bind(w_q, bwq.as_ref());
+        b.bind(out, bout.as_ref());
+        TEST_ACT_ARENA_LAST_SCRATCH_STATS.with(|c| c.set(None));
+        let ((), grids) = crate::recorder::capture_test_grids(|| {
+            be_.execute(plan.as_ref(), &b).expect("execute");
+        });
+        let kernels: Vec<&str> = grids.iter().map(|&(name, _)| name).collect();
+        assert_eq!(kernels.contains(&"rmsnorm_q8"), fused, "m={m}: {kernels:?}");
+        assert_eq!(kernels.contains(&"quant_q8"), !fused, "m={m}: {kernels:?}");
+        let (hits, fallback) = TEST_ACT_ARENA_LAST_SCRATCH_STATS
+            .with(std::cell::Cell::get)
+            .expect("scratch stats recorded");
+        assert!(hits > 0, "m={m}: no scratch served from the arena");
+        assert_eq!(fallback, 0, "m={m}: the planner and the lowering disagree");
     }
 }

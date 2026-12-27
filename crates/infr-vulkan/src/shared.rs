@@ -82,6 +82,8 @@ pub struct VulkanShared {
     /// guarantees (see `ops::try_make_compute_kernel`, which refuses an oversize kernel by name
     /// instead of building a pipeline the spec forbids).
     pub(crate) kernel_limits: crate::caps::KernelLimits,
+    /// Which kernels have been asked against those limits, and the answers.
+    pub(crate) admissions: crate::admissions::Admissions,
     /// Declare round-to-nearest-even for 16-bit floats on every kernel that has an f16 type (see
     /// [`spirv::with_rte_f16`]). Set once, during construction and before any such kernel is built,
     /// and only where the driver was OBSERVED to round an f32→f16 conversion some other way — see

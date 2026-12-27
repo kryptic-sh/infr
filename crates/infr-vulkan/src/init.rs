@@ -438,6 +438,7 @@ impl VulkanBackend {
                 max_memory_allocations: u64::from(props.limits.max_memory_allocation_count),
                 non_coherent_atom_size: props.limits.non_coherent_atom_size.max(1),
                 raw_memory_allocations: AtomicU64::new(0),
+                admissions: Default::default(),
                 kernel_limits: crate::caps::KernelLimits::of(
                     &props.limits,
                     max_compute_workgroup_subgroups,

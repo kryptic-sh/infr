@@ -1,22 +1,43 @@
-# ERNIE-21B's shipped decode differs from its forced-float run on the XTX
+# ERNIE-21B does not repeat bit for bit on RDNA4 under AMD Windows
 
-2026-12-02.
+2026-12-02, cause found 2026-12-27.
 
-**Kind:** failing GPU test, pre-existing, not investigated.
-`gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only` fails on the RX
-7900 XTX (AMD Windows driver, `INFR_TOL_REFCACHE=on`) with "ernie-21b-moe:
-mmv_mw.moe_float (shipped on) changed the logits bits": the two runs build the
-same kernels, and their logits differ. On `main` at `93f4ce23` it failed 6 of 6
-runs; with plan 25 S1 applied it failed 2 of 3 and passed 1. Qwen3-0.6B passes
-its half of the test.
+**Kind:** defect, cause known, fix not written. Two identical runs of
+ERNIE-4.5-21B-A3B-PT (`Q4_K_M`) differ, so
+`gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only`, which compares
+two runs bit for bit, fails.
 
-- **Hypothesis, not shown:** run-to-run nondeterminism in that model's MoE
-  decode (the one S1 pass says the two runs can match).
-- **Alternatives:** a deterministic difference between the shipped and forced
-  configurations that the kernel-name comparison cannot see (a tuning parameter
-  or dispatch shape that changes no kernel name), which 6 of 6 failures on
-  `main` fit better; or state one run leaves for the next in the same process (a
-  cache, a pooled buffer's contents).
-- **Next step:** run the ERNIE decode twice with the same configuration and diff
-  the logits. Identical runs point at the configuration; differing ones at the
-  op that is not deterministic.
+**Cause**, on the RX 9060 XT (RDNA4), AMD Windows driver 26.12.1, at
+`2da866610`: a row's last bits depend on its slot in the tile.
+
+- `moe_bucket_scatter` gives a token its place in an expert's run in arrival
+  order (`atomicAdd`), so the place changes from run to run.
+- In the Q6_K outlier builds (`native_gemm_mmq_q6k_xp_hi`, `_xp32_hi`,
+  `_xp128_hi`, `_xp32w_hi`; `quant_q8.experts_hi`) the row at place % 4 == 3
+  sums differently from the other three, by at most 1.4e-7 of the largest
+  output, with or without an outlier in the row. Every dispatch repeats itself.
+- The other expert GEMM builds of the `moe_mmq` cases (Q4_0, Q8_0, Q4_K with and
+  without outliers, plain Q6_K) show no such difference. 13 of the model's 27
+  `ffn_down_exps` are Q6_K.
+
+**Shown by** three runs in one process, done twice, 36 prompt tokens and 31
+forced rows: as shipped, all 67 rows differ in every pair, KL between two runs
+2.6e-4 to 5.6e-4 on average and at most 1.5e-2, and the top token never moves.
+Bit-equal with buckets filled by rank, with a `precise` accumulator in the Q6_K
+outlier builds, with `quant_q8.experts_hi` off, and at one row per chunk.
+
+**Not checked:** the RX 7900 XTX under AMD Windows, where the test failed first
+(2026-12-02) and where the cause is likely but not shown to be the same. The
+integrated RDNA2 GPU shows no slot difference in the kernels; the model does not
+fit there. The test passes under RADV.
+
+**To do**, after v0.11.0, as a slice of its own:
+
+- Fix it with the `precise` accumulator or with rank-ordered buckets. Measure
+  both: ERNIE's pp512 on the RX 9060 XT. `quant_q8.experts_hi` off is no fix, it
+  gives up the accuracy the switch is for.
+- Show that the SPIR-V of every other build is unchanged, and that ERNIE's runs
+  are bit-equal.
+- Add a kernel test that puts the same row in every slot, for every expert GEMM
+  build: a row that depends on its place breaks repeatability wherever buckets
+  fill in arrival order.

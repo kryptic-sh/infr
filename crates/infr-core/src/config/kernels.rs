@@ -245,9 +245,10 @@ cfg_struct! {
         /// `avx512vnni` on x86-64; `dotprod` on aarch64: a [`crate::simd::SimdTier`] name; any
         /// other value is a config error) instead of the widest the CPU supports. A ceiling, not
         /// a demand: one above what the CPU has runs the CPU's widest, and so does another
-        /// architecture's tier. A debug switch: every tier gives the same bits, so this changes
-        /// only speed; it exists to run and test the narrow paths on a machine that has wider
-        /// ones. PROCESS-WIDE: every CPU backend
+        /// architecture's tier. A debug switch to run and test the narrow paths on a machine that
+        /// has wider ones. It changes speed, and the bits only of F16 and BF16 weights' dots
+        /// outside reference mode: those from `avx512` up are 16 lanes wide and sum in another
+        /// order than the narrower ones. PROCESS-WIDE: every CPU backend
         /// applies its value when it is built (unset = no ceiling), so the last backend built
         /// decides the tier for all of them.
         max_tier: Option<crate::simd::SimdTier> = None,

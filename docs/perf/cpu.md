@@ -10,21 +10,20 @@ Landed so far (bit-identical unless noted; precision-flip slices
 coherence-checked token-identical to the independent Vulkan int8 path before
 acceptance):
 
-| Slice                                       | Model / quant               | Decode                  | Prefill (pp512)              |
-| ------------------------------------------- | --------------------------- | ----------------------- | ---------------------------- |
-| conv1d parallel (`ac9c228`)                 | Qwen3.5-9B Q4_K_M           | —                       | flat (GEMM-bound)            |
-| mmap madvise (`5ed932a`)                    | Qwen3.5-9B Q4_K_M           | neutral                 | neutral                      |
-| DeltaNet head-parallel (`9595bf3`)          | Qwen3.5-9B Q4_K_M           | flat                    | 67→110 t/s (+63%)            |
-| native int8 **Q4_0** (`6e7decd`)            | Qwen3-0.6B Q4_0             | +142% (2.4×)            | +239% (3.4×)                 |
-| native int8 **IQ4_XS** (`304dd42`)          | Qwen3-0.6B IQ4_XS           | +156% (2.6×)            | +320% (4.2×)                 |
-| native int8 **Q2_K** (`1e90613`)            | Qwen3-0.6B Q2_K             | +29%                    | +71%                         |
-| native int8 **Q3_K** (`d559984`)            | Qwen3-0.6B Q3_K_M           | +185% (2.9×)            | +199% (3.0×)                 |
-| native int8 **Q4_1** (`f4738a1`)            | Qwen3-0.6B Q4_1             | +138% (2.4×)            | +243% (3.4×)                 |
-| native int8 **IQ4_NL** (`0ef8366`)          | Qwen3-0.6B IQ4_NL           | +47%                    | +253% (3.5×)                 |
-| AVX-512-BF16 dots (`34f67f38a`, tol.-gated) | Qwen3-0.6B BF16             | 46.0→46.4 t/s (+0.9%)   | 509.8→690.7 t/s (+35.5%)     |
-| 16-wide AVX-512F F16 (`34f67f38a`, tol.)    | ERNIE-4.5-0.3B-PT F16       | 81.2→82.9 t/s (+2.1%)   | 866.5→1,190.7 t/s (+37.4%)   |
-| CPU op fusion & Q8 cache (`38ad3d184`)      | Qwen3-0.6B Q4_K_M           | 117.4→123.7 t/s (+5.4%) | 1,962.4→2,223.0 t/s (+13.3%) |
-| CPU op fusion & Q8 cache (`38ad3d184`)      | ERNIE-4.5-21B-A3B-PT Q4_K_M | 24.0→23.7 t/s (−1.0%)   | 537.8→576.1 t/s (+7.1%)      |
+| Slice                                    | Model / quant               | Decode                  | Prefill (pp512)              |
+| ---------------------------------------- | --------------------------- | ----------------------- | ---------------------------- |
+| conv1d parallel (`ac9c228`)              | Qwen3.5-9B Q4_K_M           | —                       | flat (GEMM-bound)            |
+| mmap madvise (`5ed932a`)                 | Qwen3.5-9B Q4_K_M           | neutral                 | neutral                      |
+| DeltaNet head-parallel (`9595bf3`)       | Qwen3.5-9B Q4_K_M           | flat                    | 67→110 t/s (+63%)            |
+| native int8 **Q4_0** (`6e7decd`)         | Qwen3-0.6B Q4_0             | +142% (2.4×)            | +239% (3.4×)                 |
+| native int8 **IQ4_XS** (`304dd42`)       | Qwen3-0.6B IQ4_XS           | +156% (2.6×)            | +320% (4.2×)                 |
+| native int8 **Q2_K** (`1e90613`)         | Qwen3-0.6B Q2_K             | +29%                    | +71%                         |
+| native int8 **Q3_K** (`d559984`)         | Qwen3-0.6B Q3_K_M           | +185% (2.9×)            | +199% (3.0×)                 |
+| native int8 **Q4_1** (`f4738a1`)         | Qwen3-0.6B Q4_1             | +138% (2.4×)            | +243% (3.4×)                 |
+| native int8 **IQ4_NL** (`0ef8366`)       | Qwen3-0.6B IQ4_NL           | +47%                    | +253% (3.5×)                 |
+| 16-wide AVX-512F F16 (`34f67f38a`, tol.) | ERNIE-4.5-0.3B-PT F16       | 81.2→82.9 t/s (+2.1%)   | 866.5→1,190.7 t/s (+37.4%)   |
+| CPU op fusion & Q8 cache (`38ad3d184`)   | Qwen3-0.6B Q4_K_M           | 117.4→123.7 t/s (+5.4%) | 1,962.4→2,223.0 t/s (+13.3%) |
+| CPU op fusion & Q8 cache (`38ad3d184`)   | ERNIE-4.5-21B-A3B-PT Q4_K_M | 24.0→23.7 t/s (−1.0%)   | 537.8→576.1 t/s (+7.1%)      |
 
 ### Full CPU↔Vulkan native-quant parity (unit-test-verified — no models)
 
@@ -835,7 +834,7 @@ llama.cpp 284.56 / 284.13: 0.29x, a larger gap than decode's. pp512 at d0 is
 0.77x (797.85 / 797.84 against 1041.48 / 1028.03). Prefill at d16384 and d32768
 is not measured.
 
-## AVX-512 F16/BF16 dots and bit-identical op fusion, measured (2026-12-25)
+## AVX-512 F16 dots and bit-identical op fusion, measured (2026-12-25)
 
 Ryzen 9 9950X3D (Zen 5, `avx512bf16` + `avx512f` + `avx512vnni`), Linux
 `7.3.10-arch1-1`, release build at `34f67f38a` (with CPU op fusion and the Q8
@@ -844,19 +843,68 @@ activation cache from `38ad3d184`),
 and `-p 512 -n 128 -r 3` (`tg128`) in ABBA order (A = shipped path, B = toggled
 baseline).
 
-**AVX-512-BF16 and 16-wide AVX-512F F16 dots**
-(`--set kernels.cpu.reference=false` vs `true`; `reference=true` keeps the
-8-lane scalar-exact order):
+**16-wide AVX-512F F16 dots** (`--set kernels.cpu.reference=false` vs `true`;
+`reference=true` keeps the 8-lane scalar-exact order):
 
 | Model                                | Shape | `reference=true` | `reference=false` | Delta  | ABBA medians (A / B / B / A)      | Spread   |
 | ------------------------------------ | ----- | ---------------- | ----------------- | ------ | --------------------------------- | -------- |
-| `unsloth/Qwen3-0.6B-GGUF:BF16`       | pp512 | 509.8 t/s        | 690.7 t/s         | +35.5% | 694.2 / 509.7 / 509.8 / 687.1     | 0.4–1.5% |
-| `unsloth/Qwen3-0.6B-GGUF:BF16`       | tg128 | 46.0 t/s         | 46.4 t/s          | +0.9%  | 45.8 / 46.5 / 45.5 / 47.0         | —        |
 | `unsloth/ERNIE-4.5-0.3B-PT-GGUF:F16` | pp512 | 866.5 t/s        | 1,190.7 t/s       | +37.4% | 1,192.9 / 854.5 / 878.4 / 1,188.5 | 0.5–2.7% |
 | `unsloth/ERNIE-4.5-0.3B-PT-GGUF:F16` | tg128 | 81.2 t/s         | 82.9 t/s          | +2.1%  | 82.6 / 81.0 / 81.3 / 83.2         | —        |
 
-Both `pp512` runs gain strongly (+35.5% on BF16 via `vdpbf16ps`, +37.4% on F16
-via 16-wide `vcvtph2ps` + `vfmadd231ps`); `tg128` is DDR5 bandwidth-bound.
+The `pp512` run gains strongly (+37.4% on F16 via 16-wide `vcvtph2ps` +
+`vfmadd231ps`); `tg128` is DDR5 bandwidth-bound.
+
+**What BF16 weights run now.** The 16-wide AVX-512F dot over f32 activations,
+and the FMA or scalar dot below AVX-512. Its
+[speed on Zen 5 is unmeasured](../backlog/bf16-dot-zen5-speed.md).
+
+**Declined: a `vdpbf16ps` dot for BF16 weights.** It was built (`34f67f38a`) and
+removed, on two counts measured on a Ryzen 5 7600. Accuracy: it rounds the f32
+activations to bf16, which moves the results far further than another summation
+order does (first table below). Speed: it gained +2.2% on `pp512` over the
+AVX-512F dot and was level on `tg128` and `pp4` (second table), below the 10% it
+would take to keep it. The `pp512` gain is within the spread: the two
+`vdpbf16ps` passes are 7.8% apart and the two AVX-512F ones 4.9%, and pass by
+pass the gain is +3.6% and +0.8%.
+
+Each table below compares the two dots within one build, made before the
+removal. The tables come from two builds, but neither dot's code differs between
+them, and the AVX-512F dot is the one that landed. `vdpbf16ps` was compared with
+it on Zen 4 only.
+
+Accuracy against the CPU reference (`unsloth/Qwen3-0.6B-GGUF:BF16`, the
+tolerance gate's three prompts of 12, 34 and 180 tokens with 32 decode steps
+each; worst over all prompts and phases). Top-1 agrees with the reference at
+every scored position, near ties excluded, in all three. A row's logit deviation
+is the largest absolute difference between it and the reference row, each
+centred on its own mean, divided by the reference row's range (max − min):
+
+| Path                                | KL max    | Largest phase mean KL | Lowest top-k cosine | Largest logit deviation |
+| ----------------------------------- | --------- | --------------------- | ------------------- | ----------------------- |
+| `vdpbf16ps` (removed)               | 5.2318e-4 | 9.7404e-5             | 0.9994593           | 4.0140e-3               |
+| AVX-512F, f32 activations (default) | 1.3206e-6 | 1.6458e-7             | 0.9999982           | 1.9676e-4               |
+
+AVX2 (`kernels.cpu.max_tier=avx2`) is 0 on every metric: the reference's bits.
+
+Speed in t/s, both passes (Ryzen 5 7600, Windows 11, 6 threads, 2026-12-27,
+under `gatr perf`, order A B C L L C B A after a warm-up).
+`infr bench Qwen3-0.6B-BF16.gguf --dev cpu -t 6` with `-p 512 -n 0 -r 5`
+(`pp512`), `-p 0 -n 128 -r 2` (`tg128`) and `-p 4 -n 0 -r 5` (`pp4`). llama.cpp
+is upstream `b3dceab` (2026-12-07), its Vulkan build's `llama-bench` run with
+`-dev none -ngl 0 -t 6` and the same `-p`, `-n` and `-r`:
+
+| Path                                    | pp512           | tg128         | pp4             |
+| --------------------------------------- | --------------- | ------------- | --------------- |
+| `vdpbf16ps` (removed)                   | 270.76 / 251.14 | 43.83 / 43.78 | 201.90 / 201.03 |
+| AVX-512F (default)                      | 261.44 / 249.15 | 44.05 / 43.98 | 201.60 / 199.52 |
+| AVX2 (`max_tier=avx2`)                  | 138.95 / 138.46 | 44.02 / 43.89 | 132.41 / 131.30 |
+| llama.cpp                               | 311.96 / 260.89 | 45.30 / 45.26 | 164.48 / 167.49 |
+| infr/llama.cpp (AVX-512F row, of means) | 0.89            | 0.97          | 1.21            |
+
+llama.cpp's second `pp512` pass is 16% below the first, so that ratio is loose.
+Not run: `pp512@d16384` and `pp512@d32768`; they were skipped for a kernel that
+was being removed, and are listed in the
+[backlog item](../backlog/bf16-dot-zen5-speed.md).
 
 **Bit-identical CPU op fusion and Q8 activation cache**
 (`--set kernels.cpu.fuse=true` vs `false`):

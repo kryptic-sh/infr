@@ -504,17 +504,31 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   reclaimable room (`VramInfo::held`, the unified-memory spill and the
   `kv.overflow` placement), and an allocation the guard or the driver refuses
   destroys them before it is tried again.
+- `rmsnorm.fuse_q8` (bool, default `true`) quantizes an RMSNorm's output in the
+  norm's own dispatch when the next `Linear` takes int8 activations.
+  `rmsnorm.fuse_q8_max_dim` (default `1024`) is the widest row that does so,
+  except in a batch of at least `rmsnorm.fuse_q8_wide_min_rows` rows (default
+  `32`): the fused kernel quantizes a row in one workgroup, serially. On the RX
+  7900 XTX under RADV (`Vulkan0`), prefill with fusion on against
+  `rmsnorm.fuse_q8=false` ran at 0.93 to 0.99 of the speed for 2 to 16 rows and
+  0.995 to 1.01 for 32 and 64 (`pp2` to `pp64`, Qwen3-1.7B, Qwen3-8B and
+  gemma-3-1b `Q4_K_M`, rows 2048, 4096 and 1152 wide). At several rows the int8
+  blocks and scales are the same either way. At one row, 288 to 1024 wide, the
+  fused route takes the wide build and the separate one the narrow build, so `y`
+  can differ in its last bits ([backlog](backlog/rmsnorm-q8-wide-sum-order.md)).
 - `memory.act_arena` (bool) packs a static forward's used `Internal` activation
   tensors and op-internal `ScratchPool` scratch, including batched MoE routing
   and DeltaNet split-scan scratch, into one lifetime-planned arena buffer
   (`infr_core::graph::plan_arena_with_scratch`) instead of allocating one buffer
   per tensor, explicitly zeroing only tensors read before a clean full write and
   falling back to `Internal`-only or separate buffers when the planned arena
-  exceeds `maxStorageBufferRange`. Default: `true` on every device. Validated
-  bit-identical across Qwen3-8B, Qwen3-30B-A3B, gemma-3-12b, Qwen3.5-4B-MTP, and
-  LFM3-1.7B on the RX 7900 XTX (`Vulkan0`, RADV): `pp2048` is +0.1–0.2% faster,
-  `tg128` at `d0` and `d16384` is within 0.2%, and the activation reserve drops
-  by ~55% on Qwen3-8B and ~64% on Qwen3-30B-A3B.
+  exceeds `maxStorageBufferRange`. The recorder places barriers by the byte
+  range each command binds or copies (`Recorder::sync`), so views of the arena
+  that share no bytes do not wait for each other. Default: `true` on every
+  device. Validated bit-identical across Qwen3-8B, Qwen3-30B-A3B, gemma-3-12b,
+  Qwen3.5-4B-MTP, and LFM3-1.7B on the RX 7900 XTX (`Vulkan0`, RADV): `pp2048`
+  is +0.1–0.2% faster, `tg128` at `d0` and `d16384` is within 0.2%, and the
+  activation reserve drops by ~55% on Qwen3-8B and ~64% on Qwen3-30B-A3B.
 - `logits.decode_row` chooses where the LM head writes a session's decode logits
   row (`auto` or `direct`). `auto` (the default) writes a device-local buffer
   that the host reads through one copy per row it reads (recorded in-graph as an

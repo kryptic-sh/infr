@@ -2,9 +2,10 @@
 
 2026-11-17.
 
-- **`CpuBackend::execute` could always take the uncapped copy:** every tier
-  gives the same bits. Test: run it under `with_tier` on a one-thread pool and
-  assert the recorded tier.
+- **`CpuBackend::execute` could always take the uncapped copy:** outside the F16
+  and BF16 dots from AVX-512 up, every tier gives the same bits, so an
+  output-based test of anything else would not show it. Test: run it under
+  `with_tier` on a one-thread pool and assert the recorded tier.
 - **The uncapped copy could fall to scalar unseen:** `tier_tests` records no
   tier for it.
 - **`op_hashes.rs`, lightning indexer:** splits into the same tasks at every

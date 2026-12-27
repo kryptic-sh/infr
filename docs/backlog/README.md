@@ -69,8 +69,8 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [DiffusionGemma has no tolerance case, and the emulated gate would refuse one](diffusion-tolerance-case.md)
 - [What the emulated attention reference leaves](emulation-attention-gaps.md)
 - [Reproduce the GPU's reduction orders in the emulated reference](emulation-reduction-orders.md)
-- [ERNIE-21B's shipped decode differs from its forced-float run on the XTX](ernie-moe-float-bits.md)
-- [RDNA3's float flash prefill at 32k: the `fresh_acc` + fold spread is not run](flash-fold-fresh-acc-spread.md)
+- [ERNIE-21B does not repeat bit for bit on RDNA4 under AMD Windows](ernie-moe-float-bits.md)
+- [RDNA3's float flash prefill is over the 16k bounds at `d32768`](flash-fold-fresh-acc-spread.md)
 - [gemma-3's int8 rows on the non-coopmat dp4a tier: what the two-code fix leaves](gemma3-dp4a-int8-left.md)
 - [Three ops the GPU computes by another formula than the CPU reference](gpu-cpu-formula-splits.md)
 - [GPU kernels overflow f16 on large activations](gpu-large-activation-overflow.md)
@@ -96,13 +96,14 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Two bounds assume round-to-nearest](precision-bounds-rounding-mode.md)
 - [What the precision report's checks leave unchecked](precision-s2-gaps.md)
 - [Dispatches whose precision tag does not say what they compute](precision-tags-undeclared.md)
-- [Qwen3-0.6B's `gpu` Int8 prefill is over the deep `kl_mean` bound at `d32768` `ub5`](qwen3-deep-int8-kl-mean.md)
+- [Qwen3-0.6B at `d32768` on RDNA3 is over the deep bounds in int8](qwen3-deep-int8-kl-mean.md)
 - [Qwen3-0.6B Q2_K's exact-match test sits on near ties](qwen3-q2k-near-tie-prompt.md)
 - [Qwen3-0.6B's `gpu-float-ub32` prefill is 3% over its bound on the RX 7900 XTX](qwen3-ub32-prefill-rdna3.md)
 - [Int8 phases mix F32 and Int8 where `gemv.kq_warp` is on](qwen35-mixed-decode.md)
 - [Mixed prefill phases block switching the AMD RADV cards to the new gate](rdna-mixed-phase-switch.md)
 - [Where the fitted RDNA3 coopmat accumulate is untested](rdna3-coopmat-accumulate-untested.md)
 - [RDNA4's cooperative-matrix accumulate: what is unmodelled and the speed to win back](rdna4-coopmat-accumulate.md)
+- [Bonsai-1.7B `Q1_0` is over its `Float` row on the RX 9060 XT under RADV](rdna4-q1-float-row.md)
 - [The reference cache overflows its cap, and a bound edit empties it](reference-cache-cap.md)
 - [What the CPU-reference cache does not cover yet](reference-cache-uncovered.md)
 - [What the CPU reference still reads from infr-vulkan](reference-cache-vulkan-residue.md)
@@ -122,6 +123,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## Vulkan kernels and performance
 
+- [The activation arena is planned again on every forward](arena-plan-every-forward.md)
 - [The `llama-bench` workload decodes unchained on a GPU](bench-fed-decode-chain.md)
 - [Ternary-Bonsai-2-2B's attention is a third of its deep prefill on the RX 9060 XT](bonsai2-attention-at-depth.md)
 - [A lost GPU hangs the tensor-parallel all-reduce](bounded-all-reduce-wait.md)
@@ -149,6 +151,8 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Two attention-at-depth kernels never built](flash-prefill-kv-staging.md)
 - [What the score-scale input to the flash kernels left](flash-score-scale-left.md)
 - [The float prefill tile's five new formats: one gate miss and the order A/B](float-prefill-tile-formats.md)
+- [Measure `rmsnorm.fuse_q8_wide_min_rows` on the other cards](fuse-q8-wide-rows-other-cards.md)
+- [gemma-3-1b `pp4@d16384` is 15% behind v0.10.0 on the RX 7900 XTX](gemma3-deep-short-prefill-v010-gap.md)
 - [Shapes that need a new kernel build before they can be tuned](kernel-shapes-needing-builds.md)
 - [`gemm.kq_fma` stays off until it passes the float rows and the prefill is f32 throughout](kq-fma-gemm-default.md)
 - [What `gemm.kq_fma` costs a 12-token prefill is half recorded](kq-fma-short-prefill-cost.md)
@@ -177,6 +181,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Values can now be tuned per architecture; a per-kernel subgroup width only for converted kernels](per-architecture-tuning-left.md)
 - [Review findings on the PR 105 to 107 follow-ups, not yet fixed](pr-followup-review-findings.md)
 - [What the packed Q4_K header load left](q4k-packed-metadata-left.md)
+- [Qwen3-1.7B `pp512@d16384` is 4% behind v0.10.0 on the RX 7900 XTX](qwen3-deep-prefill-v010-gap.md)
 - [Qwen35 resume and the ring guard: what is left](qwen35-resume-ring-guard.md)
 - [Qwen3.6-35B prefill trails llama.cpp on the RX 7900 XTX](qwen36-deep-prefill-xtx.md)
 - [Two buffers of a `Recorder` call can be swapped unnoticed](recorder-arg-structs.md)
@@ -252,6 +257,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 - [aarch64: most weight formats have no NEON kernel](aarch64-cpu-kernels.md)
 - [The activation split's sparse dot is slow on the grid formats](activation-split-grid-formats.md)
+- [The BF16 dot's speed is unmeasured on Zen 5 and at depth](bf16-dot-zen5-speed.md)
 - [Speed up the CPU path for every Bonsai format](bonsai-cpu-speed.md)
 - [Suspicions from the 2026-11-12 CPU and seam reads](cpu-and-seam-suspicions.md)
 - [Smaller infr-core findings](cpu-arena-boundary.md)
@@ -346,6 +352,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## Loading, paging and memory
 
+- [BitNet's CPU test misses its bound on AVX-512](bitnet-cpu-reference-bound.md)
 - [A `bitnet-b1.58` `i2_s` model does not stream](bitnet-i2s-streaming.md)
 - [What moving the device class into the pins left](device-class-pins-left.md)
 - [Unattributed crossover figure in `docs/internals/disk-streaming.md` §1.3](disk-streaming-crossover.md)

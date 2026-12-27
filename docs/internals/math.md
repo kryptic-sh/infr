@@ -203,12 +203,15 @@ guarantee from this module to the whole CPU backend. What is proven, and how:
   `dot_bf16`, `axpy`, `mul_add_into`, `dequant_dot_rows`) have one source that
   fixes the order of every `mul_add` and of the lane sum; on a build without FMA
   they run an FMA compilation of it (below), held to the scalar bits the same
-  way and checked to be fused at every tier.
+  way and checked to be fused at every tier. The exception is `dot_f16` and
+  `dot_bf16` outside reference mode from the `avx512` tier up, which sum 16
+  lanes wide and are held to the f32 summation bound instead.
 - **Every op, tier and thread count.** `crates/infr-cpu/tests/op_hashes.rs`:
   every `Op` variant, one checked-in hash per case at every tier and at 1, 2, 3,
-  7, 33 and the machine's threads. The packed VNNI GEMMs and the MoE expert
-  tiles are covered there (they have no scalar form of their own to compare
-  with).
+  7, 33 and the machine's threads. The F16 and BF16 `Linear` and `MoeFfn` cases
+  run in reference mode, so this does not cover their production dots. The
+  packed VNNI GEMMs and the MoE expert tiles are covered there (they have no
+  scalar form of their own to compare with).
 - **Every prefill chunk height** for the dense families
   (`crates/infr-llama/tests/support/row_identity.rs`): the same ids and the same
   bits in everything the last position and the decode steps write, at heights
@@ -226,12 +229,12 @@ guarantee from this module to the whole CPU backend. What is proven, and how:
 - every quantized kernel family's dispatcher at every x86 tier, both of its
   compilations, against the scalar kernel bit for bit (`tier_tests`);
 - every `Op` variant at every tier and at 1, 2, 3, 7, 33 and 32 threads
-  (`op_hashes`), including every KV cache format the CPU backend implements
-  (F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL, Turbo2/3/4) written and
-  read back, and one shape past each pool size threshold (a decode `Op::Linear`
-  whose rows per task range over `DECODE_ROWS_MIN..=MAX`, a decode attention
-  over a deep f16 prefix read in place, a lightning indexer with several score
-  tasks);
+  (`op_hashes`, its F16 and BF16 `Linear` and `MoeFfn` cases in reference mode),
+  including every KV cache format the CPU backend implements (F32, F16, BF16,
+  Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL, Turbo2/3/4) written and read back, and
+  one shape past each pool size threshold (a decode `Op::Linear` whose rows per
+  task range over `DECODE_ROWS_MIN..=MAX`, a decode attention over a deep f16
+  prefix read in place, a lightning indexer with several score tasks);
 - prefill chunk heights 512, 7, 3 and 1 on six cached dense models, and in CI on
   the synthetic LFM3 with f32 weights and with Q4_K, Q5_0 and Q8_0 weights;
 - `f32::mul_add` correctly rounded on native and baseline builds
@@ -416,26 +419,30 @@ The f32 dots (`kernels::Dots`: `dot`, `dot_n`, `dot_mn`, `dot_f16`, `dot_bf16`,
 the value sums `axpy` and `mul_add_into`, and `dequant_dot_rows`, the
 f32-activation expert GEMM) are `mul_add` chains in one fixed order: 8 lanes,
 lane `i % 8` taking element `i`, the lanes folded by `iter().sum()`, an `n % 8`
-tail done serially. On a build whose target has FMA (`target-cpu=native` here,
-and aarch64) `mul_add` is the instruction. On a baseline x86-64 build (the
-released binaries and CI) it is a call to the C runtime's `fmaf` per element:
-exact, so the bits are the same, but attention's scores and value sums,
-reference mode, MLA's value sum and every f16/bf16/f32 weight ran several times
-slower than a native build on the same CPU.
+tail done serially. The exception is production (non-reference) `dot_f16` and
+`dot_bf16` at the `avx512` tiers, which are 16 lanes wide and sum in another
+order ([`perf/cpu.md`](../perf/cpu.md)). On a build whose target has FMA
+(`target-cpu=native` here, and aarch64) `mul_add` is the instruction. On a
+baseline x86-64 build (the released binaries and CI) it is a call to the C
+runtime's `fmaf` per element: exact, so the bits are the same, but attention's
+scores and value sums, reference mode, MLA's value sum and every f16/bf16/f32
+weight ran several times slower than a native build on the same CPU.
 
 **What changed.** Each dot's body is written out twice (`fma_twin!` in
 `kernels/dots.rs`): once as the scalar function, once inside
 `#[target_feature(enable = "avx2,fma,f16c")]`. Same operations in the same
 order, all fused, so the same bits. Which one runs is chosen once per graph, not
 per call: the interpreter resolves a `Dots` token at its start
-(`Dots::resolve::<CAPPED>()`, which reads one cached CPU flag and, under a
-`kernels.cpu.max_tier` ceiling, asks the ceiling) and every op's loops call its
-methods, a branch on a register. A kernel task that runs outside the interpreter
-(the MoE expert GEMM, the lightning indexer) resolves its own. Only `resolve`
-can make a `Dots` that selects the FMA code, after checking the CPU, so the
-`unsafe` call behind it cannot be reached on a CPU without AVX2, FMA and F16C. A
-build with FMA compiles no dispatch at all: `Dots` is empty there and every
-method is the scalar function.
+(`Dots::resolve_with::<CAPPED>(reference)`, which checks the CPU's FMA flag on a
+build without FMA and the AVX-512 tier on x86-64 outside reference mode and,
+under a `kernels.cpu.max_tier` ceiling, asks the ceiling) and every op's loops
+call its methods, a branch on a register. A kernel task that runs outside the
+interpreter (the MoE expert GEMM, the lightning indexer) resolves its own. A
+`Dots`' fields are private and only `resolve_with` (which `resolve` calls) sets
+them, after checking the CPU, so the `unsafe` calls behind them cannot be
+reached on a CPU without the features. A build with FMA compiles no FMA
+dispatch: every f32 method is the scalar function there. On x86-64 the AVX-512F
+field of the 16-wide f16 and bf16 dots is always there.
 
 The first version tested three CPU features inside every call, in attention's
 per-key and per-value loops and `Linear`'s per-row loop; the token removes that.
@@ -1627,24 +1634,24 @@ a slow library call on the baseline x86 builds CI and the release ship.
 - **L1 — identical across operating systems.** The math module, every call site
   migrated, a lint against the platform library. One re-bless of the CPU
   goldens.
-- **L2 — identical across SIMD tiers, CPUs and thread counts.** Holds by design;
-  needs proof: a forced-tier switch (`kernels.cpu.max_tier`), op-level hashes at
-  every tier the host supports and at several thread counts, a
-  tier-against-scalar kernel test for every family, and row-count identity for
-  the MoE layer and attention. Cheap unless a family fails, in which case its
-  kernel is made to match the scalar expression. The prefill `Op::Linear`'s
-  cache blocking is sized from each machine's caches and thread count
-  (`kernels.cpu.prefill_*`, `crates/infr-cpu/src/prefill.rs`), so two machines
-  run different schedules; their goldens agree only because every blocking gives
-  the same bits, which `infr-cpu`'s
-  `linear_prefill_is_bit_identical_under_every_blocking` holds on every route
-  the host has: the packed AVX-512 VNNI GEMM only where the CPU has it, and the
-  per-row routes everywhere (its `per_row_only` pin reaches them on a VNNI host
-  and changes nothing elsewhere). **[ran]** The CPU goldens under a forced
-  blocking (`INFR_CPU_PREFILL_ROWS=24`, `_TOKENS=5`, `_SPAN=13`), on a Ryzen 9
-  9950X3D under Windows at the commit "docs: measure the prefill span, note
-  invariance": `cpu_golden_qwen3` (Qwen3-0.6B), `cpu_golden_gemma3` (gemma-3-1b)
-  and `cpu_golden_qwen35` (Qwen3.5-0.8B), all Q4_K_M, and
+- **L2 — identical across SIMD tiers, CPUs and thread counts.** Holds by design,
+  outside the production F16 and BF16 dots from `avx512` up (above); needs
+  proof: a forced-tier switch (`kernels.cpu.max_tier`), op-level hashes at every
+  tier the host supports and at several thread counts, a tier-against-scalar
+  kernel test for every family, and row-count identity for the MoE layer and
+  attention. Cheap unless a family fails, in which case its kernel is made to
+  match the scalar expression. The prefill `Op::Linear`'s cache blocking is
+  sized from each machine's caches and thread count (`kernels.cpu.prefill_*`,
+  `crates/infr-cpu/src/prefill.rs`), so two machines run different schedules;
+  their goldens agree only because every blocking gives the same bits, which
+  `infr-cpu`'s `linear_prefill_is_bit_identical_under_every_blocking` holds on
+  every route the host has: the packed AVX-512 VNNI GEMM only where the CPU has
+  it, and the per-row routes everywhere (its `per_row_only` pin reaches them on
+  a VNNI host and changes nothing elsewhere). **[ran]** The CPU goldens under a
+  forced blocking (`INFR_CPU_PREFILL_ROWS=24`, `_TOKENS=5`, `_SPAN=13`), on a
+  Ryzen 9 9950X3D under Windows at the commit "docs: measure the prefill span,
+  note invariance": `cpu_golden_qwen3` (Qwen3-0.6B), `cpu_golden_gemma3`
+  (gemma-3-1b) and `cpu_golden_qwen35` (Qwen3.5-0.8B), all Q4_K_M, and
   `cpu_golden_qwen3_quants` (now `cpu_golden_qwen3_quant_*`; the Qwen3-0.6B
   quants in the cache), `4 passed; 0 failed; 1 ignored`.
 - **L3 — identical across architectures.** aarch64 runs the scalar kernels and

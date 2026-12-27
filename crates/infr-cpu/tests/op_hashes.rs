@@ -393,7 +393,7 @@ fn linear_cases() -> Vec<Case> {
             .filter(|d| !matches!(d, DType::Turbo2 | DType::Turbo3 | DType::Turbo4)),
     );
     for dt in dts {
-        // Production F16 and Bf16 dots use AVX-512F / AVX-512-BF16 reductions that intentionally
+        // Production F16 and Bf16 dots use AVX-512F reductions that intentionally
         // differ from 8-lane scalar; pin their op-hash cases in reference mode so cross-tier and
         // cross-OS bit-identity remains verified.
         for m in [1usize, 5, 19] {

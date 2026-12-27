@@ -182,9 +182,10 @@ blocks.
    0.99990 and 0.094 on Vulkan (RX 7900 XTX, fork Vulkan; 0.99971 and 0.071
    against the fork's CPU). A Float tolerance row
    (`Ternary-Bonsai-2-2B-PTQ1_0.gguf`, the `PQ2_0` row's values: the two files'
-   weights are the same, and so were both GPUs' worst values) and
-   `gpu_seam_tolerance_bonsai2_ptq1_0`, which passes on both GPUs, its greedy
-   check included (on the RX 7900 XTX once S2b's greedy-check fix landed).
+   weights are the same, and so were both GPUs' worst values; an `Int8` row
+   followed on 2026-12-27) and `gpu_seam_tolerance_bonsai2_ptq1_0`, which passes
+   on both GPUs, its greedy check included (on the RX 7900 XTX once S2b's
+   greedy-check fix landed).
 6. **S5 — `Q1_0` and `PQ1_0`. Done.** `DType::Q1_0` (ggml type id 41, one sign
    bit per weight on 128-element blocks, as upstream) and `DType::Pq1_0` (144,
    the same codec on 64-element blocks) share one code path with the block size
@@ -207,9 +208,10 @@ blocks.
    Vulkan (RX 7900 XTX, fork Vulkan); against the fork run with
    `--rope-scaling none`, 0.99989 and 0.180 on the CPU, 0.99987 and 0.112 on
    Vulkan. Same top-5 ids everywhere. Its Float tolerance row holds the GPU to
-   infr's own CPU (worst KL 3.543e-6, RX 7900 XTX), so it does not cover the
-   YaRN gap; the re-measure with YaRN applied was done 2026-12-07 and the row
-   stands (`docs/testing/gpu-tolerance.md`).
+   infr's own CPU (worst KL 3.543e-6, RX 7900 XTX; an `Int8` row followed on
+   2026-12-27), so it does not cover the YaRN gap; the re-measure with YaRN
+   applied was done 2026-12-07 and the row stands
+   (`docs/testing/gpu-tolerance.md`).
 
 ### The run decode of `Q1_0` and the ternary formats (2026-12-22)
 

@@ -34,8 +34,7 @@ pub(super) const PARAMS: &[Param] = &[
         kind: Kind::Variant,
         ty: Ty::Bool,
         axis: Axis::None,
-        doc: "fuse quant_q8 into decode RMSNorm (one row) when the next op consumes its int8 \
-              decode activations",
+        doc: "fuse quant_q8 into RMSNorm when the next op consumes its int8 activations",
         rule: "true",
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.rmsnorm_fuse_q8),
@@ -47,12 +46,25 @@ pub(super) const PARAMS: &[Param] = &[
         kind: Kind::Variant,
         ty: uint(0, USIZE),
         axis: Axis::None,
-        doc: "largest row width that fuses quant_q8 into decode RMSNorm; past 1024 a single \
-              workgroup loops exact_div serially and loses to parallel quant_q8",
+        doc: "largest row width that fuses quant_q8 into RMSNorm, below \
+              rmsnorm.fuse_q8_wide_min_rows rows; past 1024 a single workgroup loops exact_div \
+              serially and loses to parallel quant_q8",
         rule: "1024",
         default: |_, _| Value::Uint(1024),
         get: |t, _| Value::Uint(t.rmsnorm_fuse_q8_max_dim as u64),
         set: |t, _, v| t.rmsnorm_fuse_q8_max_dim = v.usize(),
+    },
+    Param {
+        family: "rmsnorm",
+        name: "fuse_q8_wide_min_rows",
+        kind: Kind::Variant,
+        ty: uint(2, USIZE),
+        axis: Axis::None,
+        doc: "fewest rows at which a row wider than rmsnorm.fuse_q8_max_dim still fuses quant_q8",
+        rule: "32",
+        default: |_, _| Value::Uint(crate::tuning::DEFAULT_RMSNORM_FUSE_Q8_WIDE_MIN_ROWS as u64),
+        get: |t, _| Value::Uint(t.rmsnorm_fuse_q8_wide_min_rows as u64),
+        set: |t, _, v| t.rmsnorm_fuse_q8_wide_min_rows = v.usize(),
     },
     Param {
         family: "quant_q8",

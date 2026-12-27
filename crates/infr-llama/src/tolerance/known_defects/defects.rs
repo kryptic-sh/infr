@@ -176,55 +176,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "gemma-3-1b prompt 2 plain 32-block Int8 prefill top-1 miss at pos 156 \
                (widest 1.682 nats over 1.50-nat margin) on RADV Raphael iGPU",
     },
-    KnownDefect {
-        id: "gemma3-1b-gpu-ub32-int8-prefill-top1-rdna2",
-        backlog: "shadow-gate-findings",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("AmdRdna2"),
-            driver: Some("MESA_RADV"),
-            integrated: None,
-            device_id: None,
-        },
-        matcher: DefectMatch::Numeric {
-            phase: "prefill",
-            metric: "top1",
-            max_measured: 1.80,
-        },
-        note: "gemma-3-1b prompt 2 plain 32-block Int8 ub32 prefill top-1 miss at pos 156 \
-               (widest 1.682 nats over 1.50-nat margin) on RADV Raphael iGPU",
-    },
-    // ── P2: Qwen3-0.6B KV8 decode kl_max slight miss on RDNA3 WMMA coopmat ────────────────────
-    KnownDefect {
-        id: "qwen3-0.6b-kv-q8-float-decode-kl-rdna3",
-        backlog: "shadow-gate-findings",
-        model: "Qwen3-0.6B-Q4_K_M.gguf",
-        config: "gpu-kv-q8-float",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(true),
-            i8_dot: None,
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("AmdRdna3"),
-            driver: Some("MESA_RADV"),
-            integrated: None,
-            device_id: None,
-        },
-        matcher: DefectMatch::Numeric {
-            phase: "decode",
-            metric: "kl_max",
-            max_measured: 7.0e-3,
-        },
-        note: "Qwen3-0.6B prompt 0 KV8 decode kl_max 6.0174e-3 vs 5.6855e-3 bound (+5.8%) \
-               from unmodelled RDNA3 WMMA f16 prefill accumulate noise flipping q8_0 KV codes",
-    },
     // ── P2: EXL3 native Hadamard graph mismatch vs CPU DenseF32 emulation ─────────────────────
     KnownDefect {
         id: "exl3-qwen3-gpu-graph-mismatch",
@@ -751,9 +702,9 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     // ── shadow-gate-findings P3: gemma3-1b Int8 decode mixes F32 + Int8 on Intel Xe1 (ANV) and
     //    NVIDIA MX550 with a signature unlike RADV's (office-infr, 2026-12-12; the run is in
     //    docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). The mix is the work of the
-    //    `gemv.kq_warp` rows, so each scope is its row's match: every integrated Xe1 under ANV
-    //    (the ceilings are the RPL-U iGPU's numbers), and the MX550 by its device id. A discrete
-    //    Arc, or another NVIDIA part of the bucket, runs neither row and does not mix.
+    //    `gemv.kq_warp` rows, so each scope is its row's match: every integrated Xe1 under ANV,
+    //    and the MX550 by its device id. A discrete Arc, or another NVIDIA part of the bucket,
+    //    runs neither row and does not mix.
     KnownDefect {
         id: "gemma3-1b-gpu-int8-decode-mixed-xe1",
         backlog: "shadow-gate-findings",
@@ -778,30 +729,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                Int8/b32 native_mmv_mrow_q5_0_o4_m4/q8_0_o4_m4 on all 3 prompts",
     },
     KnownDefect {
-        id: "gemma3-1b-gpu-int8-decode-kl-mean-xe1",
-        backlog: "shadow-gate-findings",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("IntelXe1"),
-            driver: Some("INTEL_OPEN_SOURCE_MESA"),
-            integrated: Some(true),
-            device_id: None,
-        },
-        matcher: DefectMatch::Numeric {
-            phase: "decode",
-            metric: "kl_mean",
-            max_measured: 1.02e-2,
-        },
-        note: "gemma-3-1b gpu prompt 1 decode kl_mean 9.6546e-3 over the 3.7666e-3 shadow bound on \
-               Intel Xe1 ANV",
-    },
-    KnownDefect {
         id: "gemma3-1b-gpu-ub32-int8-decode-mixed-xe1",
         backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
@@ -823,30 +750,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "gemma-3-1b gpu-ub32 decode on Intel Xe1 ANV mixes F32 native_gemv_kq_warp_q4k/q6k \
                with Int8/b32 native_mmv_mrow_q5_0_o4_m4/q8_0_o4_m4 on all 3 prompts",
-    },
-    KnownDefect {
-        id: "gemma3-1b-gpu-ub32-int8-decode-kl-mean-xe1",
-        backlog: "shadow-gate-findings",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("IntelXe1"),
-            driver: Some("INTEL_OPEN_SOURCE_MESA"),
-            integrated: Some(true),
-            device_id: None,
-        },
-        matcher: DefectMatch::Numeric {
-            phase: "decode",
-            metric: "kl_mean",
-            max_measured: 1.02e-2,
-        },
-        note: "gemma-3-1b gpu-ub32 prompt 1 decode kl_mean 9.6546e-3 over the 3.7666e-3 shadow \
-               bound on Intel Xe1 ANV",
     },
     // ── shadow-gate-findings P3: the same mixing on the NVIDIA MX550, whose first/prefill cells
     //    also miss (office-infr, 2026-12-12; docs/testing/gpu-tolerance.md, "Shadow sweeps by
@@ -873,30 +776,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "gemma-3-1b gpu decode on NVIDIA MX550 mixes F32 native_gemv_kq_warp_q4k/q6k with \
                Int8/b32 native_mmv_mrow_q5_0_o4_m4/q8_0_o4_m4 on all 3 prompts",
-    },
-    KnownDefect {
-        id: "gemma3-1b-gpu-int8-decode-kl-max-mx550",
-        backlog: "shadow-gate-findings",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-            integrated: None,
-            device_id: Some(MX550_ID),
-        },
-        matcher: DefectMatch::Numeric {
-            phase: "decode",
-            metric: "kl_max",
-            max_measured: 1.6e-2,
-        },
-        note: "gemma-3-1b gpu prompt 0 decode kl_max 1.5125e-2 over the 1.0e-2 shadow bound on \
-               NVIDIA MX550",
     },
     KnownDefect {
         id: "gemma3-1b-gpu-int8-first-kl-mean-mx550",
@@ -994,30 +873,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                with Int8/b32 native_mmv_mrow_q5_0_o4_m4/q8_0_o4_m4 on all 3 prompts",
     },
     KnownDefect {
-        id: "gemma3-1b-gpu-ub32-int8-decode-kl-max-mx550",
-        backlog: "shadow-gate-findings",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-            integrated: None,
-            device_id: Some(MX550_ID),
-        },
-        matcher: DefectMatch::Numeric {
-            phase: "decode",
-            metric: "kl_max",
-            max_measured: 1.6e-2,
-        },
-        note: "gemma-3-1b gpu-ub32 prompt 0 decode kl_max 1.5125e-2 over the 1.0e-2 shadow bound \
-               on NVIDIA MX550",
-    },
-    KnownDefect {
         id: "gemma3-1b-gpu-ub32-int8-first-kl-mean-mx550",
         backlog: "shadow-gate-findings",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
@@ -1064,30 +919,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "gemma-3-1b gpu-ub32 prompt 2 first top-1 miss at pos 0, widest 1.586 nats over the \
                1.50-nat near-tie margin, on NVIDIA MX550",
-    },
-    KnownDefect {
-        id: "gemma3-1b-gpu-ub32-int8-prefill-top1-mx550",
-        backlog: "shadow-gate-findings",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-            integrated: None,
-            device_id: Some(MX550_ID),
-        },
-        matcher: DefectMatch::Numeric {
-            phase: "prefill",
-            metric: "top1",
-            max_measured: 1.8,
-        },
-        note: "gemma-3-1b gpu-ub32 prompt 2 prefill top-1 miss at pos 156, widest 1.682 nats over \
-               the 1.50-nat near-tie margin, on NVIDIA MX550",
     },
     // ── qwen35-mixed-decode: Qwen3.5-0.8B decode on Intel Xe1 ANV and NVIDIA MX550.
     KnownDefect {

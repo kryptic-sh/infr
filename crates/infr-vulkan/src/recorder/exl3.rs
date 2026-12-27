@@ -242,9 +242,11 @@ impl Recorder<'_> {
     /// wrote, by device address. The f16 GEMM takes its weight as an address, so none of its
     /// bindings names the scratch and the hazard tracker would not order the GEMM after the
     /// dequantizer, nor the next dequantizer after the GEMM: this records the read, which barriers
-    /// after the write and makes the next write a write-after-read.
+    /// after the write and makes the next write a write-after-read. A caller that reads it over
+    /// several dispatches declares it again afterwards: a barrier between them forgets the first.
     pub fn read_by_address(&self, scratch: &dyn Buffer) {
-        self.sync(&[Self::vkb(scratch).buffer], &[], false);
+        let whole = hazard::Span::whole(Self::vk_handle(scratch));
+        self.sync(&[whole], &[], false);
     }
 
     /// The k ranges [`Self::exl3_mmv`] cuts an `in_f`-wide input into by default:

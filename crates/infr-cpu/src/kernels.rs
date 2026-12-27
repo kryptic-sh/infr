@@ -6,7 +6,8 @@
 //! and the gated-FFN activation.
 //!
 //! Every tier of a family computes the scalar kernel's value bit for bit (the rule is in
-//! `crate::simd`, and `kernels/tier_tests.rs` enforces it at every tier the host has). On aarch64
+//! `crate::simd`, and `kernels/tier_tests.rs` enforces it at every tier the host has); the one
+//! exception is `dots`' 16-wide AVX-512F f16/bf16 dots outside reference mode. On aarch64
 //! the `dotprod` tier's NEON kernels (`kernels/neon.rs`) cover Q4_K, Q6_K and Q8_0, one-row and
 //! batch; every other family runs its scalar kernel there.
 use crate::quant::{Q8, Q8x32};

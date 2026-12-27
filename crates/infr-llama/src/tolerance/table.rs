@@ -463,8 +463,8 @@ pub const TABLE: &[Entry] = &[
         t(1.2e-4, 7.5e-6, 0.9999, 3.1e-3, 1.00, 1),
         t(1.2e-4, 7.5e-6, 0.9999, 3.1e-3, 1.00, 1),
     ),
-    // The same model's `PTQ1_0` file, Float alone: no int8 tier took `PTQ1_0` when the row was set,
-    // and no Int8 row is measured since one does. Its weights are the `PQ2_0` file's: every
+    // The same model's `PTQ1_0` file. Its Float row was set when no int8 tier took `PTQ1_0` (the
+    // Int8 row below was measured since). Its weights are the `PQ2_0` file's: every
     // quantized tensor of the two files decodes (the fork's `to_float`) to the same f32 bits and
     // every f32 tensor is byte-identical (checked 2026-12-06), the checkpoint being ternary at
     // group 128, which both formats hold exactly. The float kernels accumulate the decoded values
@@ -477,8 +477,30 @@ pub const TABLE: &[Entry] = &[
         t(1.6e-5, 1.6e-6, 0.99998, 9.6e-4, 0.25, 1),
         t(1.6e-5, 1.6e-6, 0.99998, 9.6e-4, 0.25, 1),
     ),
-    // Prism ML's 1-bit Bonsai-1.7B (`qwen3`, `Q1_0`), Float alone: no Vulkan int8 tier took `Q1_0`
-    // when the row was set, and no Int8 row is measured since one does. The file declares YaRN rope
+    // Int8 row from `measure_gpu_tolerance` on the production code of `dbc3dd9a1`, `gpu` and
+    // `gpu-ub32`, on eight card and driver pairs: the RX 7900 XTX and the Ryzen 9950X3D's
+    // integrated GPU (RADV Mesa 26.3.3), the RX 9060 XT and a Raphael iGPU (RADV Mesa 26.3.1), the
+    // RX 9060 XT and a Ryzen 5 7600 iGPU (AMD Windows 26.12.1), the MX550 (NVIDIA 620.85.02) and
+    // Intel Xe1 (ANV 26.3.1). An Arc A750 (ANV 26.3.3) measured both files too, at a contributor's
+    // fork commit based on `2da866610` (pull request #202), all within the worst values here and in
+    // the `Q1_0` row. From position 2 on: KL 1.1644e-2, mean 4.6488e-4 and cosine 0.995990 (Ryzen 5
+    // 7600 iGPU under AMD Windows, prompt 2, the KL at `gpu-ub32` decode position 183), logit
+    // deviation 9.8812e-3 (MX550, `gpu-ub32`, prompt 2, prefill), one token at most ranked above
+    // the reference's choice, and the widest top-1 miss at a 0.072-nat margin (RX 9060 XT under
+    // RADV, `gpu-ub32`, prompt 2, decode), under the 1-nat floor. The first rows measure less (KL
+    // 3.5232e-4, mean 1.9635e-4, cosine 0.999696 and logit deviation 4.3728e-3, nothing ranked
+    // above the reference's choice and no top-1 miss) and take the steady bound. Position 183 of
+    // prompt 2 is the decode step at which the `Q2_0` file of the same model lands outside its own
+    // tighter row on some cards (docs/backlog/mx550-bonsai2-decode-bound.md); this row does not
+    // change that one. Each bound is the rule's product cut to two figures, toward the tight side.
+    row(
+        "Ternary-Bonsai-2-2B-PTQ1_0.gguf",
+        Int8,
+        t(2.3e-2, 9.2e-4, 0.992, 1.4e-2, 1.00, 3),
+        t(2.3e-2, 9.2e-4, 0.992, 1.4e-2, 1.00, 3),
+    ),
+    // Prism ML's 1-bit Bonsai-1.7B (`qwen3`, `Q1_0`). Its Float row was set when no Vulkan int8
+    // tier took `Q1_0` (the Int8 row below was measured since). The file declares YaRN rope
     // scaling, which infr applies (`Config::yarn_rope_divisors`, `Config::yarn_score_gain`). The
     // bounds below were measured BEFORE it was, with YaRN unapplied on both sides, infr's GPU
     // against infr's CPU, and a re-measure with it applied left them standing
@@ -493,6 +515,22 @@ pub const TABLE: &[Entry] = &[
         Float,
         t(7.1e-6, 5.6e-7, 0.99999, 6.9e-4, 0.25, 1),
         t(7.1e-6, 5.6e-7, 0.99999, 6.9e-4, 0.25, 1),
+    ),
+    // Int8 row from the same `measure_gpu_tolerance` runs as `PTQ1_0`'s, the Arc A750's (ANV
+    // 26.3.3) among them. From position 2 on: KL 2.6233e-3 (Ryzen 5 7600 iGPU under AMD Windows,
+    // `gpu`, prompt 2, prefill, position 30), mean 2.3107e-4 (the same iGPU, `gpu-ub32`, prompt 2,
+    // decode), cosine 0.997719 (the same iGPU, `gpu`, prompt 2, prefill), logit deviation 1.0146e-2
+    // (the 9950X3D's integrated GPU under RADV, `gpu-ub32`, prompt 2, prefill, position 157), one
+    // token at most ranked above the reference's choice, and the widest top-1 miss at a 0.057-nat
+    // margin (Ryzen 5 7600 iGPU under AMD Windows, `gpu-ub32`, prompt 2, prefill), under the 1-nat
+    // floor. The first rows measure less (KL 3.7220e-4, mean 2.1277e-4, cosine 0.999817 and logit
+    // deviation 4.5496e-3, nothing ranked above the reference's choice and no top-1 miss) and take
+    // the steady bound. Each bound is cut as `PTQ1_0`'s are.
+    row(
+        "Bonsai-1.7B-Q1_0.gguf",
+        Int8,
+        t(5.2e-3, 4.6e-4, 0.9955, 1.5e-2, 1.00, 3),
+        t(5.2e-3, 4.6e-4, 0.9955, 1.5e-2, 1.00, 3),
     ),
     row(
         "synthetic-f16",

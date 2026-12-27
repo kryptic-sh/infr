@@ -55,10 +55,8 @@ pub(super) struct ArenaScratchEnv<'a> {
 
 impl<'a> ArenaScratchEnv<'a> {
     pub(super) fn of(be_: &'a VulkanBackend) -> Self {
-        let limits = be_.kernel_limits();
-        let wave64 = be_.shared.wave64;
         let pinned32 = crate::spec::Shape::Pinned(32);
-        let max_x = limits.workgroup_count[0];
+        let max_x = be_.kernel_limits().workgroup_count[0];
         #[cfg(test)]
         let max_x = crate::TEST_PLAN_MAX_X
             .with(std::cell::Cell::get)
@@ -72,37 +70,17 @@ impl<'a> ArenaScratchEnv<'a> {
             max_x,
             i8_coopmat_ready: be_.i8_coopmat_ready(),
             i8cm_kq_ready: be_.i8cm_kq_ready(),
-            rmsnorm_q8_ok: limits.admits(crate::kernels::rmsnorm_q8_spv(), pinned32, wave64),
-            rmsnorm_wide_q8_ok: limits.admits(
-                crate::kernels::rmsnorm_wide_q8_spv(),
-                pinned32,
-                wave64,
-            ),
-            rmsnorm_gate_q8_ok: limits.admits(
-                crate::kernels::rmsnorm_gate_q8_spv(),
-                pinned32,
-                wave64,
-            ),
-            add_rmsnorm_q8_ok: limits.admits(
-                crate::kernels::add_rmsnorm_q8_spv(),
-                pinned32,
-                wave64,
-            ),
-            add_rmsnorm_wide_q8_ok: limits.admits(
-                crate::kernels::add_rmsnorm_wide_q8_spv(),
-                pinned32,
-                wave64,
-            ),
-            hadamard_q8_ok: limits.admits(crate::kernels::hadamard_q8_spv(), pinned32, wave64),
-            hadamard_narrow_q8_ok: limits.admits(
-                crate::kernels::hadamard_narrow_q8_spv(),
-                pinned32,
-                wave64,
-            ),
+            rmsnorm_q8_ok: be_.admits(crate::kernels::rmsnorm_q8_spv(), pinned32),
+            rmsnorm_wide_q8_ok: be_.admits(crate::kernels::rmsnorm_wide_q8_spv(), pinned32),
+            rmsnorm_gate_q8_ok: be_.admits(crate::kernels::rmsnorm_gate_q8_spv(), pinned32),
+            add_rmsnorm_q8_ok: be_.admits(crate::kernels::add_rmsnorm_q8_spv(), pinned32),
+            add_rmsnorm_wide_q8_ok: be_.admits(crate::kernels::add_rmsnorm_wide_q8_spv(), pinned32),
+            hadamard_q8_ok: be_.admits(crate::kernels::hadamard_q8_spv(), pinned32),
+            hadamard_narrow_q8_ok: be_.admits(crate::kernels::hadamard_narrow_q8_spv(), pinned32),
             hadamard_s512_q8_ok: be_.shared.subgroup_shuffle
-                && limits.admits(crate::kernels::hadamard_s512_q8_spv(), pinned32, wave64),
+                && be_.admits(crate::kernels::hadamard_s512_q8_spv(), pinned32),
             hadamard_s1024_q8_ok: be_.shared.subgroup_shuffle
-                && limits.admits(crate::kernels::hadamard_s1024_q8_spv(), pinned32, wave64),
+                && be_.admits(crate::kernels::hadamard_s1024_q8_spv(), pinned32),
         }
     }
 

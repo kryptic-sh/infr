@@ -1,18 +1,29 @@
-# Qwen3-0.6B's `gpu` Int8 prefill is over the deep `kl_mean` bound at `d32768` `ub5`
+# Qwen3-0.6B at `d32768` on RDNA3 is over the deep bounds in int8
 
-2026-12-25.
+2026-12-25, figures updated 2026-12-27.
 
-On the RX 7900 XTX under RADV (Mesa 26.3.3)
-(`45d356503 + radv-rdna3-flash-few-rows`), `qwen3-0.6b` (`gpu` Int8) prefill at
-`d32768` `ub5` exceeds the `2.4e-3` deep `kl_mean` bound on both the default
-route (`2.7163e-3`) and `radv-rdna3-flash-few-rows` (`2.5586e-3`, strictly
-better than the default and passing rule (c)).
+On the RX 7900 XTX under RADV, `gpu` (Int8) prefill at `d32768` is over the
+`2.4e-3` `kl_mean` bound at chunk heights 4 to 7 (2.47e-3 to 2.86e-3), with the
+rank bound of 1 broken at several of them. The default chunk height is inside,
+and so is ub 5 with `mmv_mrow.prefill_int8=false`. Figures:
+[`gpu-tolerance.md`](../testing/gpu-tolerance.md), "Qwen3-0.6B at 32k on RDNA3
+against the 16k rows".
 
-Evidence (`measure_gpu_tolerance`, `INFR_TOL_REFCACHE=on`): `d32768`
-`default_ub` is `1.5085e-5`, and `d16384` `ub4..=ub7` `kl_mean` stays
-`<= 8.1222e-4` (worst `8.1222e-4` on the row arm at `ub4`, `8.0010e-4` on
-default at `ub7`). The `d32768` `ub5` excess is already present on the default
-route, so the row narrows it but does not create it.
+**Open:**
 
-What it would take: find which kernel route or accumulation order at `d32768`
-`ub5` lifts `kl_mean` past `2.4e-3` on RADV RDNA3 and close the gap.
+- **The emulated score of these cells.** `measure_gpu_tolerance` does not
+  emulate, and the deep gate has no chunk-height setting, so it takes a test
+  change. It would say whether the int8 kernel computes what it should.
+- **Decision, also for the float cells**
+  ([`flash-fold-fresh-acc-spread`](flash-fold-fresh-acc-spread.md)): the
+  `DEEP_TABLE` rows were measured at 16k and nothing holds 32k.
+  - **Rows of 32k's own.** A missing row follows "How each value was set" (doc
+    comment of `TABLE`, `tolerance/table.rs`), from the worst legitimate value
+    over every device and configuration, so it needs 32k runs beyond this one
+    card and model. The rows would be looser than the 16k ones, an accuracy gap
+    at depth by `DEEP_TABLE`'s own rule, and the excess would still be listed in
+    [`deep-tolerance-gaps`](deep-tolerance-gaps.md).
+  - **A defect to fix.** 32k stays on the 16k rows. Int8 means finding what the
+    multi-row int8 GEMV loses at depth, or running prefill activations in float,
+    whose speed cost at depth is not measured here. Float means the
+    `attn_partial_bda` route at ub 2 first.

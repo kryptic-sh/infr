@@ -117,9 +117,7 @@ pub(in crate::adapter) fn hadamard(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
         && rows_n
             .checked_mul(n_n)
             .is_some_and(|t| u32::try_from(t).is_ok())
-        && be_
-            .kernel_limits()
-            .admits(q8_spv, crate::spec::Shape::Pinned(32), be_.shared.wave64)
+        && be_.admits(q8_spv, crate::spec::Shape::Pinned(32))
         && graph.desc(x).dtype == infr_core::DType::F32
         && graph.desc(dst).dtype == infr_core::DType::F32
         && let Some(consumer) =

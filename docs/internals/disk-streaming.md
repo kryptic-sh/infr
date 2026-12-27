@@ -1473,9 +1473,11 @@ barriers went to copies only. Synchronization validation was tried
 (`VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation` with
 `VK_LAYER_VALIDATE_SYNC=1`, SDK 1.4.357) and logged no hazard, but it logged
 none either with `INFR_NOBARRIER=1`, so it was not shown to be running and
-proves nothing; it also cannot see the arena's pointer reads at all. The same
-holds for the streamed decode replay (step 3 above): its ordering argument is
-written on `DensePagerSession::stage` and checked only by token identity, the
+proves nothing. In layer 1.4.370, shader accesses count only under
+`syncval_shader_accesses_heuristic`, which is off by default and which that run
+did not set. Validation also cannot see the arena's pointer reads at all. The
+same holds for the streamed decode replay (step 3 above): its ordering argument
+is written on `DensePagerSession::stage` and checked only by token identity, the
 streamed parity suites passing 5 times on `Vulkan0` and 3 on `Vulkan1` with no
 flake.
 

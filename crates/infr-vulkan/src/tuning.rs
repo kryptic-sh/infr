@@ -958,6 +958,7 @@ pub(crate) struct Tuning {
     pub rmsnorm_wide_min_dim: usize,
     pub rmsnorm_fuse_q8: bool,
     pub rmsnorm_fuse_q8_max_dim: usize,
+    pub rmsnorm_fuse_q8_wide_min_rows: usize,
     /// `quant_q8.experts_hi`: the routed experts' batched GEMMs on the outlier quantizer
     /// (`quant_q8.comp`'s `-DHI` build) where their weight format has a build that reads it.
     pub quant_q8_experts_hi: bool,
@@ -1038,7 +1039,17 @@ pub(crate) struct Tuning {
     pub submit_ubatch_rows: usize,
 }
 
+/// `rmsnorm.fuse_q8_wide_min_rows`'s default.
+pub(crate) const DEFAULT_RMSNORM_FUSE_Q8_WIDE_MIN_ROWS: usize = 32;
+
 impl Tuning {
+    /// Whether a norm of `rows` rows of `dim` elements is narrow enough, or has rows enough, to
+    /// quantize its output in the same dispatch (`rmsnorm.fuse_q8_max_dim`,
+    /// `rmsnorm.fuse_q8_wide_min_rows`).
+    pub fn rmsnorm_q8_width_fuses(&self, rows: usize, dim: usize) -> bool {
+        dim <= self.rmsnorm_fuse_q8_max_dim || rows >= self.rmsnorm_fuse_q8_wide_min_rows
+    }
+
     /// `mmv_mw.decode_int8` for `dt`: whether its one-row `Linear` takes the int8 decode GEMVs,
     /// and an MTP verify batch the int8 multi-row GEMV, so the two streams agree. `false` for a
     /// format the parameter has no qualifier for, which has no int8 decode arm.

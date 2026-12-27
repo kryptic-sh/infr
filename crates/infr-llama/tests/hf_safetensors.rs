@@ -930,17 +930,22 @@ fn an_exl3_weight_stored_at_the_wrong_width_is_refused() {
 }
 
 /// The bound on the GPU's logits against the CPU reference, relative to the largest reference
-/// logit. The weights are half-precision floats and the GPU runs f16 activations, so the two
-/// agree to rounding; a norm weight misread as twice as many f32s is wrong by far more (NaN, in
-/// the failure that motivated this).
-const GPU_LOGIT_REL_TOL: f32 = 1e-3;
+/// logit. Both sides run f32 activations over the exact bf16 weights (the GPU's Linears shift the
+/// bf16 bits into f32 and its norms read f32) and keep K and V in f16, so they differ by the order
+/// and precision of the f32 arithmetic. A K or V value near an f16 rounding tie could be stored
+/// one step apart on the two sides, but flipping those near a tie on the CPU does not move the
+/// logits of this test's prompt, so the bound has no room for a flip. A CPU that narrows its
+/// activations to bf16, or a misread norm weight, is outside it.
+const GPU_LOGIT_REL_TOL: f32 = 1e-5;
 
-/// A directory whose norm weights are F16 or BF16 runs on Vulkan as it does on the CPU. The GPU
-/// norm kernels read f32 weights, so the loader widens them; unwidened, the kernel reads each
-/// 2-byte weight pair as one float and runs off the buffer's end.
+/// A directory whose norm weights are F16 or BF16 runs on Vulkan as it does on the CPU reference,
+/// on the device `INFR_DEV` names. The GPU norm kernels read f32 weights, so the loader widens
+/// them; unwidened, the kernel reads each 2-byte weight pair as one float and runs off the
+/// buffer's end.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with INFR_DEV=Vulkan0 and --run-ignored all"]
 fn f16_and_bf16_norms_in_a_directory_run_on_vulkan_as_on_the_cpu() {
+    use infr_core::backend::Backend;
     for norm_dtype in ["F16", "BF16"] {
         let dir = synthetic_qwen2_dir(
             &format!("norm-gpu-{norm_dtype}"),
@@ -949,7 +954,14 @@ fn f16_and_bf16_norms_in_a_directory_run_on_vulkan_as_on_the_cpu() {
             norm_dtype,
             64,
         );
-        let model = load(&dir);
+        let mut cfg = infr_testkit::env_device_config();
+        // The CPU side is `CpuBackend::reference()`'s path.
+        cfg.kernels.cpu.reference = true;
+        let cfg = std::sync::Arc::new(cfg);
+        let probe = infr_vulkan::VulkanBackend::new_with(cfg.clone()).expect("vulkan init");
+        eprintln!("device: {}", probe.capabilities().name);
+        drop(probe);
+        let model = SeamModel::load_with(&dir, None, cfg).expect("load");
         let prompt = [0, 1, 2, 3, 4];
         let cpu = model.prefill_logits_cpu(&prompt).expect("cpu prefill");
         let gpu = model

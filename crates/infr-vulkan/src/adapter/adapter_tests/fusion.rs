@@ -307,6 +307,7 @@ fn add_rms_norm_q8_scratch_spans_the_fused_pair_and_its_linear_consumer() {
         mmv_mw_min_elems: 0,
         rmsnorm_fuse_q8: true,
         rmsnorm_fuse_q8_max_dim: 4096,
+        rmsnorm_fuse_q8_wide_min_rows: crate::tuning::DEFAULT_RMSNORM_FUSE_Q8_WIDE_MIN_ROWS,
         ..Default::default()
     };
     let env = scratch_env(&caps, &cfg.kernels.vulkan, &tuning);
@@ -383,6 +384,7 @@ fn q8_producer_aliasing_gate_applies_only_at_rows_one() {
         rmsnorm_wide: true,
         rmsnorm_fuse_q8: true,
         rmsnorm_fuse_q8_max_dim: 4096,
+        rmsnorm_fuse_q8_wide_min_rows: crate::tuning::DEFAULT_RMSNORM_FUSE_Q8_WIDE_MIN_ROWS,
         ..Default::default()
     };
     let caps = nc_caps(true);

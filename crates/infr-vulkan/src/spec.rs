@@ -45,7 +45,7 @@ impl std::ops::Deref for Constants {
 }
 
 /// What a pipeline is created with besides its module and layout.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Shape {
     /// A kernel without parameters, at the driver's subgroup width.
     Driver,

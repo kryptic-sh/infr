@@ -16,11 +16,11 @@ both cards, on the tree to be released. The machine has the small models again.
   stale AMD Windows entries"): the RX 9060 XT's on the seam gates of Qwen3-0.6B,
   Gemma-3, LFM3 Q4 and ERNIE Q4, and the Raphael's on those of ERNIE Q4,
   Qwen3-0.6B, Gemma-3 and LFM3 Q4. A rerun of those gates on `dbc3dd9a1` with
-  the entries removed confirms the removals, apart from
-  `gemma3-1b-gpu-ub32-prefill-top1-rdna2-win`, removed on that run's report and
-  not run since. The RX 9060 XT's seam gates of Qwen3.5-0.8B and Qwen3-1.7B
-  passed on a build of `66c3a807c` from before its rebase (the same
-  `infr-vulkan` and `infr-core`).
+  the entries removed confirms the removals, and Gemma-3's on the Raphael ran
+  once more with the short-prompt fixes, which also confirms
+  `gemma3-1b-gpu-ub32-prefill-top1-rdna2-win`. The RX 9060 XT's seam gates of
+  Qwen3.5-0.8B and Qwen3-1.7B passed on a build of `66c3a807c` from before its
+  rebase (the same `infr-vulkan` and `infr-core`).
 - Open: the Raphael's Gemma-3 gate is red on table rows of prompt 1 (`gpu` and
   `gpu-ub32`) and prompt 2 (`gpu`).
 - Open: the same run logs `UNEXPECTED` on prompt 2's prefill of `gpu-float-ub32`

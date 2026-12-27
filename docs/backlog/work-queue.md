@@ -5,21 +5,21 @@
 Read this first when picking up the project. Replace it, do not append to it,
 whenever the queue changes.
 
-**Open batch** (since `17e7cf1b0`): still open before v0.11.0 are two accuracy
-questions on the Raphael and the stale known-defect entries of the RX 9060 XT
-under Windows. Then one commit is the candidate, and every machine runs the full
-round on it. The two questions:
+**Open batch** (since `17e7cf1b0`): every machine runs the full round on
+`dbc3dd9a1`; `main` has only gained docs, test comments and removed known-defect
+entries since. Open before v0.11.0 is one accuracy question, the owner's:
 
-- gemma-3-1b `Q4_K_M`, config `gpu`, prompt 1: its prefill leaves the Int8 row
-  on the Raphael at `e1a9bd342`. Under RADV that is how far the prompt scatters:
-  of 24 one-ulp perturbations of a norm weight, 8 leave the row before
-  `54af6ceae` and 10 with it (paired by seed, p = 0.60). A second int8 code
-  (`gemm.mmq_lo`) on every format holds all 24 and costs 37% to 43% of pp512.
-  The owner decides ([`gemma3-dp4a-int8-left`](gemma3-dp4a-int8-left.md)); open
-  until then: the same under AMD's driver (infr-windows-9060xt).
-- LFM3 `Q4_K_M` under AMD Windows, prompts 1 and 2: at `2d58193c3` the emulated
-  gate refused the report. `97b199776`, which came later, fixes this symptom;
-  the rerun has to show it (infr-windows-9060xt).
+- gemma-3-1b `Q4_K_M`, config `gpu`, on int8 prefill cards without a second int8
+  code: prompt 1 leaves the Int8 row on the Raphael (RADV and AMD's driver) and,
+  by 6% in its decode mean, on the RX 7900 XTX (RADV); prompt 2 leaves it on the
+  Raphael under AMD's driver. On the Raphael that is how far prompt 1 scatters:
+  under RADV 10 of 24 one-ulp perturbations of a norm weight leave the row (8
+  before `54af6ceae`, paired p = 0.60), under AMD's driver 9 of 17 (7 at
+  `70cb7b8ec`, p = 0.72). A second code (`gemm.mmq_lo`) on every format holds
+  all 24 and costs 37% to 43% of pp512
+  ([`gemma3-dp4a-int8-left`](gemma3-dp4a-int8-left.md)). Not measured yet: the
+  same scatter for prompt 2 (infr-windows-9060xt) and on the RX 7900 XTX
+  (mxaddict-pc).
 
 **Priority (owner, 2026-12-26).** Accuracy defects first, then the model
 families, in the order of "Post-perf model priority order" in
@@ -112,8 +112,8 @@ of coders is a start: each session adjusts it to what its machine carries.
   S9); [`experimental-int8-kq-warp`](experimental-int8-kq-warp.md);
   [`xe1-verify-subgroup-width`](xe1-verify-subgroup-width.md);
   [`int8-tests-other-cards`](int8-tests-other-cards.md).
-- **infr-windows-9060xt:** the stale entries; the LFM3 question above; plan 60's
-  S7; plan 59 from slice 7 on; [`amdwin-gates-owed`](amdwin-gates-owed.md) and
+- **infr-windows-9060xt:** the Gemma 3 question above; plan 60's S7; plan 59
+  from slice 7 on; [`amdwin-gates-owed`](amdwin-gates-owed.md) and
   [`amdwin-big-moe-gates`](amdwin-big-moe-gates.md);
   [`amdwin-int8-decode-drift`](amdwin-int8-decode-drift.md);
   [`amdwin-rx9060xt-tuning-recheck`](amdwin-rx9060xt-tuning-recheck.md); the
@@ -125,7 +125,7 @@ of coders is a start: each session adjusts it to what its machine carries.
   fill); `windows-9060xt/refcache-floor-entries` (not on `main`; waits for S9);
   [`amdwin-sweep-owed`](amdwin-sweep-owed.md). The orchestrator owes the
   decision in [`amdwin-mrows-row-depth4096`](amdwin-mrows-row-depth4096.md).
-- **infr-linux-9060xt:** the Gemma 3 question above; the
+- **infr-linux-9060xt:** the
   [latent attention's prefill](../plan/latent-attention-prefill.md); the submit
   limit for the kernels in [`work-bound-gaps`](work-bound-gaps.md); byte ranges
   in the precision log; plan 60's S1, then S5; plan 52's S2 (`mistral3`); plan

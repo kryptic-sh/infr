@@ -8502,7 +8502,12 @@ arm:
 - **Commands:** `infr bench <model> -p 512 -n 0 -r 3` (`-r 1` for Qwen3-8B), the
   arms in the order of the table and then in reverse, under `gatr perf`, started
   at a 1-minute load under 1, at `54af6ceae`.
-- No row and no default was changed for this.
+- **Decision (owner, 2026-12-27): the cards keep one code, and these cells are
+  documented as unstable.** gemma-3-1b `Q4_K_M` in the `gpu` configurations can
+  leave the Int8 row by chance: prompts 1 and 2 on the Raphael, prompt 1's
+  decode on the RX 7900 XTX. The row is not widened, no tuning row is added, and
+  the cells get no known-defect entry, so a gate run can be red there. Such a
+  red is compared with the scatter below before it is taken for a regression.
 
 **The scatter itself.** The runs were made because the prefill on the unchanged
 file went from mean 2.67e-2, worst 0.217 to 7.37e-2, 0.617 at `54af6ceae`, which

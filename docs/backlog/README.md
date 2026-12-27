@@ -117,6 +117,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Confirm `ernie-21b-moe` tolerance gate on RX 9060 XT after VRAM settle](tolerance-gate-vram-settle.md)
 - [Kernels that add across lanes at a width the driver picks](unpinned-subgroup-width.md)
 - [Three CPU-vs-Vulkan tests still pass or fail on a whole-vocab logit cosine](vocab-cosine-tests.md)
+- [Xe1's cooperative-matrix accumulate: what is unmodelled](xe1-coopmat-accumulate.md)
 - [Discrete Xe1's default int8 prefill misses the deep tolerance bound](xe1-discrete-int8-prefill.md)
   (#191)
 - [On the Xe1 the 8-row Q4_K verify kernel is compiled at another subgroup width than decode](xe1-verify-subgroup-width.md)

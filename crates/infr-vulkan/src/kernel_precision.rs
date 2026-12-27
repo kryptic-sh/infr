@@ -31,7 +31,9 @@
 //! RX 7900 XTX, and RDNA4's ([`Order::CoopmatRdna4`], [`coopmat_rdna4_dot`]), fitted bit for bit
 //! on the RX 9060 XT, each of which rounds coarser than an f32 add. On any other coopmat device the
 //! floor is the sequential placeholder and each case's line says the unit is unmodelled there
-//! ([`CoopmatUnit`]); the same [`bound::RMS_MULTIPLE`] applies either way.
+//! ([`CoopmatUnit`]); the same [`bound::RMS_MULTIPLE`] applies either way. The accumulate of Xe1's
+//! 8x8x16 tile is known too ([`Order::CoopmatXe1`], held to the Arc A750 by [`xe1_order`]), but no
+//! case here runs that tile, so no floor uses it.
 //!
 //! **When a floor looks off** (a case's RMS far from its floor), run `measure_reduction_orders` on
 //! that device: it prints, per reduction order class, whether the GPU adds in the order the floor
@@ -83,7 +85,7 @@ use infr_core::backend::Backend;
 use infr_core::emulate;
 use infr_core::emulate::order::{
     Order, SPLIT_K_TILE_BK, coopmat_fresh_acc_dot, coopmat_rdna3_dot, coopmat_rdna4_dot,
-    dot_in_order, sum_in_order,
+    coopmat_xe1_dot, dot_in_order, sum_in_order,
 };
 use infr_core::graph::{Graph, Op};
 use infr_core::precision::{Act, DispatchTag, Phase, Precision, Round, Weight};
@@ -108,6 +110,7 @@ mod recurrent;
 mod reference;
 mod runner;
 mod sg_gemv;
+mod xe1_order;
 
 pub use elementwise::{DIV_ULPS, ROUNDED_ULPS, RSQRT_ULPS};
 use float_linear::{
@@ -1186,6 +1189,7 @@ fn every_expected_stem_has_a_reduction_order_and_the_orders_are_sums() {
                 for order in [
                     Order::CoopmatRdna3 { splits, fresh_bk },
                     Order::CoopmatRdna4 { splits, fresh_bk },
+                    Order::CoopmatXe1 { splits, fresh_bk },
                 ] {
                     assert_eq!(
                         dot_in_order(order, &naturals, &ones),
@@ -1235,26 +1239,27 @@ fn every_expected_stem_has_a_reduction_order_and_the_orders_are_sums() {
 /// The split-K form of a coopmat unit's dot product `dot` is each K range's accumulate from zero,
 /// the partials then added in f32 in order. Two splits of 128 are the two 64-long halves; two
 /// splits of 192 are 128 and 64, since a range is rounded up to the tile's K (`SPLIT_K_TILE_BK`),
-/// not 96 and 96.
+/// not 96 and 96. Every row of operands sums so, and some row tells the ranges apart: a unit can
+/// round one row's sums alike.
 fn assert_split_k_sums_its_ranges_partials_in_order(dot: fn(&[f32], &[f32], usize) -> f32) {
-    let inp = inputs(DType::F16, 1, 192, false);
+    const ROWS: usize = 8;
+    const K: usize = 192;
+    let inp = inputs(DType::F16, ROWS, K, false);
     let split_at = |x: &[f32], w: &[f32], at: usize| {
         (dot(&x[..at], &w[..at], 1) + dot(&x[at..], &w[at..], 1)).to_bits()
     };
-    let (x, w) = (&inp.x[..128], &inp.w[..128]);
-    assert_eq!(dot(x, w, 2).to_bits(), split_at(x, w, 64));
-    assert_ne!(
-        dot(x, w, 1).to_bits(),
-        split_at(x, w, 64),
-        "one range accumulates otherwise than two, on these inputs"
-    );
-    let (x, w) = (&inp.x[..192], &inp.w[..192]);
-    assert_eq!(dot(x, w, 2).to_bits(), split_at(x, w, 128));
-    assert_ne!(
-        split_at(x, w, 128),
-        split_at(x, w, 96),
-        "a split at 96 sums otherwise, on these inputs"
-    );
+    let w = &inp.w[..K];
+    let (mut one_range_differs, mut split_at_96_differs) = (0, 0);
+    for row in inp.x.chunks(K) {
+        let x: Vec<f32> = row.iter().map(|&v| emulate::round(Round::F16, v)).collect();
+        let (xs, ws) = (&x[..128], &w[..128]);
+        assert_eq!(dot(xs, ws, 2).to_bits(), split_at(xs, ws, 64));
+        one_range_differs += usize::from(dot(xs, ws, 1).to_bits() != split_at(xs, ws, 64));
+        assert_eq!(dot(&x, w, 2).to_bits(), split_at(&x, w, 128));
+        split_at_96_differs += usize::from(split_at(&x, w, 128) != split_at(&x, w, 96));
+    }
+    assert_ne!(one_range_differs, 0, "one range accumulates as two do");
+    assert_ne!(split_at_96_differs, 0, "a split at 96 sums as one at 128");
 }
 
 #[test]
@@ -1265,6 +1270,11 @@ fn the_rdna3_coopmat_split_k_sums_its_ranges_partials_in_order() {
 #[test]
 fn the_rdna4_coopmat_split_k_sums_its_ranges_partials_in_order() {
     assert_split_k_sums_its_ranges_partials_in_order(coopmat_rdna4_dot);
+}
+
+#[test]
+fn the_xe1_coopmat_split_k_sums_its_ranges_partials_in_order() {
+    assert_split_k_sums_its_ranges_partials_in_order(coopmat_xe1_dot);
 }
 
 /// The coopmat unit of each architecture bucket: `AmdRdna3` and `AmdRdna4` each have their own
@@ -1331,20 +1341,25 @@ fn the_fresh_accumulator_runs_are_the_built_kernels_bk() {
 }
 
 /// A fresh-accumulator dot product is each run's plain dot from zero, the runs added in f32 first
-/// to last within a split-K range and the ranges' sums added in order, on both units: checked
+/// to last within a split-K range and the ranges' sums added in order, on every unit: checked
 /// against that sum written out over slices, on inputs whose runs differ.
 #[test]
 fn the_fresh_accumulator_dot_sums_its_runs_in_order() {
     let k = 4 * SPLIT_K_TILE_BK;
     let mut rng = Lcg::new(0xfa);
-    let x: Vec<f32> = (0..k).map(|_| rng.value(false, 3.0)).collect();
-    let w: Vec<f32> = (0..k).map(|_| rng.value(false, 3.0)).collect();
+    let mut values = || -> Vec<f32> {
+        (0..k)
+            .map(|_| emulate::round(Round::F16, rng.value(false, 3.0)))
+            .collect()
+    };
+    let (x, w) = (values(), values());
     for (unit, dot) in [
         (
             "RDNA3",
             coopmat_rdna3_dot as fn(&[f32], &[f32], usize) -> f32,
         ),
         ("RDNA4", coopmat_rdna4_dot),
+        ("Xe1", coopmat_xe1_dot),
     ] {
         for (splits, bk) in [(1, 16), (1, 32), (2, 32), (4, 64)] {
             let range = k / splits;

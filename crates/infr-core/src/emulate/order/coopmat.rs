@@ -222,6 +222,93 @@ pub fn coopmat_rdna4_dot(x: &[f32], w: &[f32], splits: usize) -> f32 {
     })
 }
 
+/// The K one Xe1 matrix multiply-add takes: eight steps of a pair of products each.
+const COOPMAT_XE1_K: usize = 16;
+
+/// The bits the Xe1 matrix unit keeps below a step's alignment exponent `E`: every addend is
+/// floored to a multiple of `2^(E - COOPMAT_XE1_ALIGN_BITS)`, four places below the last of an f32
+/// at `E`.
+const COOPMAT_XE1_ALIGN_BITS: i32 = 27;
+
+/// One step of the Xe1 matrix unit's accumulate: the running sum `acc` and the products of two
+/// operand pairs `(x, w)` at consecutive K.
+///
+/// `E` is the largest of `acc`'s exponent and each nonzero product's operand-exponent sum, with no
+/// headroom for a product of two or more. The running sum and both products are floored toward
+/// negative infinity to a multiple of `2^(E - COOPMAT_XE1_ALIGN_BITS)`, and their exact sum is
+/// rounded once to f32, to nearest even. The three are multiples of that quantum under `2^(E + 2)`,
+/// so the sum has under 32 significant bits and is exact in f64.
+fn coopmat_xe1_pair(acc: f32, pair: [(f32, f32); 2]) -> f32 {
+    let products = pair.map(|(x, w)| f64::from(x) * f64::from(w));
+    let Some(e) = pair
+        .iter()
+        .filter(|&&(x, w)| x != 0.0 && w != 0.0)
+        .map(|&(x, w)| exponent_of(x) + exponent_of(w))
+        .chain((acc != 0.0).then(|| exponent_of(acc)))
+        .max()
+    else {
+        return acc;
+    };
+    let q = 2f64.powi(e - COOPMAT_XE1_ALIGN_BITS);
+    let sum: f64 = [f64::from(acc), products[0], products[1]]
+        .map(|v| floor_to_multiple(v, q))
+        .iter()
+        .sum();
+    sum as f32
+}
+
+/// One 8x8x16 multiply-add of the Xe1 (DG2) matrix unit for one output: the accumulator `acc` and
+/// `x · w` over at most `COOPMAT_XE1_K` operands, already rounded to f16 or bf16; missing ones
+/// are zero. The rule as fitted (docs/testing/gpu-tolerance.md, "The Xe1 cooperative-matrix
+/// accumulate", has what it was fitted on and what tested it):
+///
+/// - The products are taken in pairs, K and K + 1, one pair a step (`coopmat_xe1_pair`).
+/// - Two sums run beside each other: the even steps from `acc`, the odd ones from zero.
+/// - The two are then added in f32, to nearest even.
+///
+/// Every cut is a plain floor, so the error is one-signed (down).
+///
+/// # Panics
+///
+/// On an operand or an `acc` that is infinite, NaN or nonzero under f32's least normal value (a
+/// bf16 subnormal), also beside a zero, and where a step starts from a running sum that is: the
+/// rule was not measured there. Finite f16 operands and the sums of their products do not reach
+/// that.
+pub fn coopmat_xe1_step(acc: f32, x: &[f32], w: &[f32]) -> f32 {
+    assert_eq!(x.len(), w.len());
+    assert!(x.len() <= COOPMAT_XE1_K, "got a K of {}", x.len());
+    for v in x.iter().chain(w).chain([&acc]) {
+        assert!(
+            *v == 0.0 || v.is_normal(),
+            "the unit was not measured on {v}"
+        );
+    }
+    let at = |k: usize| {
+        (
+            x.get(k).copied().unwrap_or(0.0),
+            w.get(k).copied().unwrap_or(0.0),
+        )
+    };
+    let [even, odd] = [(acc, 0), (0.0, 2)].map(|(start, first)| {
+        (first..COOPMAT_XE1_K)
+            .step_by(4)
+            .fold(start, |sum, k| coopmat_xe1_pair(sum, [at(k), at(k + 1)]))
+    });
+    even + odd
+}
+
+/// The Xe1 matrix unit's dot product of `x` and `w` (equal lengths, operands already rounded to f16
+/// or bf16), the sum an 8x8x16 tile computes on that unit: [`coopmat_xe1_step`] over each
+/// `COOPMAT_XE1_K` from a zero accumulator, K cut as the split-K tile cuts it (`splits = 1` is a
+/// tile without split-K).
+pub fn coopmat_xe1_dot(x: &[f32], w: &[f32], splits: usize) -> f32 {
+    coopmat_split_k_sum(x, w, splits, |x, w| {
+        x.chunks(COOPMAT_XE1_K)
+            .zip(w.chunks(COOPMAT_XE1_K))
+            .fold(0.0f32, |acc, (x, w)| coopmat_xe1_step(acc, x, w))
+    })
+}
+
 /// A coopmat unit's dot product of `x` and `w` (equal lengths, a multiple of `SPLIT_K_TILE_BK` when
 /// `splits > 1`) cut into `splits` K ranges as the split-K tile cuts them (`kchunk` in
 /// `native_gemm_warp.comp`, each rounded up to `SPLIT_K_TILE_BK`): `partial` is the unit's
@@ -247,11 +334,12 @@ fn coopmat_split_k_sum(
 }
 
 /// The dot product of a fresh-accumulator coopmat tile (`gemm.coopmat_fresh_acc`): each of the
-/// `splits` K ranges, cut as `coopmat_split_k_sum` cuts them, is accumulated in runs of `bk` K
-/// (the tile's `BK`), every run from a zero accumulator by the unit's own accumulate (`unit_dot`:
-/// [`coopmat_rdna3_dot`] or [`coopmat_rdna4_dot`], one range), and the runs' results are added into
-/// the range's running sum in f32, to nearest even, first to last (`acc = acc + t` after each
-/// tile). The unit's bias therefore grows over `bk` K at a time, not over the range.
+/// `splits` K ranges, cut as `coopmat_split_k_sum` cuts them, is accumulated in runs of `bk` K (the
+/// tile's `BK`), every run from a zero accumulator by the unit's own accumulate (`unit_dot`:
+/// [`coopmat_rdna3_dot`], [`coopmat_rdna4_dot`] or [`coopmat_xe1_dot`], one range), and the runs'
+/// results are added into the range's running sum in f32, to nearest even, first to last
+/// (`acc = acc + t` after each tile). The unit's bias therefore grows over `bk` K at a time, not
+/// over the range.
 pub fn coopmat_fresh_acc_dot(
     unit_dot: fn(&[f32], &[f32], usize) -> f32,
     x: &[f32],

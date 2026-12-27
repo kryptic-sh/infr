@@ -490,7 +490,8 @@ fn gemm_cm8_defaults_off_takes_overrides_and_its_tile_reads_as_the_cm8_tier_only
 }
 
 /// Rows that match discrete Intel Xe1 under Mesa ANV require both the architecture and the
-/// driver: another driver or another Intel generation keeps the built-in defaults.
+/// driver: another driver (Intel's Windows driver) or another Intel generation keeps the built-in
+/// defaults, and an integrated part takes the integrated Xe1 rows instead.
 #[test]
 fn discrete_xe1_rows_need_intel_xe1_and_mesa_anv() {
     let base = fixture("intel-arc-a750-anv");
@@ -498,7 +499,7 @@ fn discrete_xe1_rows_need_intel_xe1_and_mesa_anv() {
         (
             "another driver",
             DeviceFacts {
-                driver: Some("AMD_PROPRIETARY".into()),
+                driver: Some("INTEL_PROPRIETARY_WINDOWS".into()),
                 ..base.clone()
             },
         ),
@@ -525,5 +526,45 @@ fn discrete_xe1_rows_need_intel_xe1_and_mesa_anv() {
         for &(q, dt) in super::MMQ_DTYPES {
             assert!(!r.tuning.gemm_mmq_lo(dt), "{what}: gemm.mmq_lo@{q}");
         }
+    }
+
+    let integrated = DeviceFacts {
+        integrated: true,
+        ..base.clone()
+    };
+    let r = resolve_with(&integrated, &Config::default(), table::builtin(), None).unwrap();
+    assert_eq!(
+        value_of(&r, "gemm.dp4a_kq"),
+        (
+            "false".into(),
+            "row intel-xe-lp-anv-integrated-no-dp4a-kq".into()
+        ),
+        "integrated"
+    );
+    assert_eq!(
+        value_of(&r, "gemm.mmq_wide"),
+        (
+            "128x64".into(),
+            "row intel-xe-lp-anv-integrated-gemm-mmq-wide".into()
+        ),
+        "integrated"
+    );
+    for &(q, dt) in super::MMQ_DTYPES {
+        let expected = if matches!(dt, infr_core::DType::Q2_0 | infr_core::DType::Pq2_0) {
+            (
+                "false".into(),
+                "row intel-xe-lp-anv-integrated-mmq-lo-q2-off".into(),
+            )
+        } else {
+            (
+                "true".into(),
+                "row intel-xe-lp-anv-integrated-mmq-lo".into(),
+            )
+        };
+        assert_eq!(
+            value_of(&r, &format!("gemm.mmq_lo@{q}")),
+            expected,
+            "integrated {q}"
+        );
     }
 }

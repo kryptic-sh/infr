@@ -64,7 +64,7 @@ fn compare_children_inherit_the_global_flags() {
         flags: PartialConfig::default(),
     };
     let mb = bench_harness("infr".into(), global_flag_args(&overrides));
-    let cmd = mb.bench_command(&["-p", "512"]);
+    let cmd = mb.bench_command(1, &["-p", "512"]);
     let args: Vec<String> = cmd
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
@@ -111,7 +111,7 @@ fn compare_children_get_a_per_model_prof_out_when_configured() {
     mb_a.cfg = Arc::clone(&cfg);
     mb_a.model = "org/repo:Q4_K_M".into();
     let args_a: Vec<String> = mb_a
-        .bench_command(&["-p", "512"])
+        .bench_command(1, &["-p", "512"])
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
@@ -145,7 +145,7 @@ fn compare_children_get_a_per_model_prof_out_when_configured() {
     mb_b.cfg = cfg;
     mb_b.model = "other/model:Q8_0".into();
     let args_b: Vec<String> = mb_b
-        .bench_command(&["-p", "512"])
+        .bench_command(1, &["-p", "512"])
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
@@ -165,7 +165,7 @@ fn compare_children_get_a_per_model_prof_out_when_configured() {
     mb_no_ext.cfg = Arc::new(no_ext_cfg);
     mb_no_ext.model = "org/repo:Q4_K_M".into();
     let args_no_ext: Vec<String> = mb_no_ext
-        .bench_command(&["-p", "512"])
+        .bench_command(1, &["-p", "512"])
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
@@ -185,7 +185,7 @@ fn compare_children_get_a_per_model_prof_out_when_configured() {
 fn compare_children_omit_prof_out_when_unconfigured() {
     let mb = bench_harness("infr".into(), Vec::new());
     let args: Vec<String> = mb
-        .bench_command(&["-p", "512"])
+        .bench_command(1, &["-p", "512"])
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
@@ -203,7 +203,7 @@ fn compare_children_omit_prof_out_when_unconfigured() {
 fn a_failed_bench_child_reports_its_stderr() {
     let exe = std::env::current_exe().expect("test binary path");
     let err = bench_harness(exe, Vec::new())
-        .infr_json(&[])
+        .infr_json(1, &[])
         .expect_err("the child exits non-zero")
         .to_string();
     assert!(err.contains("`infr bench` failed"), "{err}");
@@ -243,7 +243,7 @@ fn a_failed_infr_cell_logs_what_it_said() {
         print_compare_row(
             "pp512@d0".into(),
             Err(anyhow::anyhow!("the child ran out of memory")),
-            Some(1.0),
+            Some(Figure::plain(1.0)),
         )
     });
     assert!(log.contains("pp512@d0"), "{log}");
@@ -267,7 +267,7 @@ fn a_llama_tool_that_cannot_start_is_logged() {
     let dir = std::env::temp_dir().join(format!("infr-no-such-{}", std::process::id()));
     let mut mb = bench_harness("infr".into(), Vec::new());
     mb.llama_bench = dir.join("llama-bench").to_string_lossy().into_owned();
-    let log = logged(|| assert_eq!(mb.llama(512, 0, &[]), None));
+    let log = logged(|| assert_eq!(mb.llama(&Cell::pp(512, 0)), None));
     assert!(
         log.contains("llama-bench") && log.contains("np=512"),
         "{log}"
@@ -288,9 +288,9 @@ fn a_llama_bench_without_the_row_is_logged() {
     std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     let mut mb = bench_harness("infr".into(), Vec::new());
     mb.llama_bench = exe.to_string_lossy().into_owned();
-    let log = logged(|| assert_eq!(mb.llama(512, 0, &[]), None));
+    let log = logged(|| assert_eq!(mb.llama(&Cell::pp(512, 0)), None));
     std::fs::remove_dir_all(&dir).ok();
-    assert!(log.contains("no `avg_ts` row for np=512"), "{log}");
+    assert!(log.contains("no row for np=512"), "{log}");
 }
 
 /// `cmd_compare` and `cmd_compare_sweep` both gate the MTP arm on `mtp_enabled()`.
@@ -398,7 +398,7 @@ fn bench_harness_with_kv(
 }
 
 fn llama_argv(mb: &ModelBench, args: &[&str]) -> Vec<String> {
-    mb.llama_command(args)
+    mb.llama_command(1, args)
         .expect("llama-bench command")
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
@@ -483,7 +483,7 @@ fn compare_llama_command_refuses_infr_only_kv_types() {
             };
             let mb = bench_harness_with_kv(type_k, type_v);
             let err = mb
-                .llama_command(&["-p", "512"])
+                .llama_command(1, &["-p", "512"])
                 .expect_err("infr-only KV type has no llama-bench format");
             let msg = format!("{err:#}");
             assert!(msg.contains(key) && msg.contains(spelling), "{key}: {msg}");
@@ -608,4 +608,27 @@ fn compare_cli_arms_forward_configured_kv_types() {
             assert!(!args.iter().any(|a| a == "-ctk" || a == "-ctv"), "{args:?}");
         }
     }
+}
+
+/// Both tables of a plain `infr compare` show each tool's first rep beside its figure, each in
+/// its own column.
+#[test]
+fn the_compare_and_sweep_rows_show_each_tool_s_first_rep() {
+    let figure = |first: f64| {
+        let reps = [first, 50.0].map(|ts| reps::Rep { ts, secs: 2.0 }).to_vec();
+        Figure::of(&[Run::new(&Cell::pp(512, 0), reps, 1)])
+    };
+    let cells =
+        |row: &str| -> Vec<String> { row.split('|').map(|c| c.trim().to_string()).collect() };
+    let row = compare_row("pp512@d0", Ok(figure(7.0)), Some(figure(9.0)));
+    assert_eq!(
+        cells(&row),
+        ["pp512@d0", "50.0", "50.0", "1.000", "7.0", "9.0"]
+    );
+    assert_eq!(
+        figure_cells(&Ok(figure(7.0)), Some(&figure(9.0))),
+        ["50.0", "50.0", "1.000", "7.0", "9.0"]
+    );
+    let row = sweep::sweep_row("m", "p", ["a", "b", "c", "d", "e"]);
+    assert_eq!(cells(&row)[1..], ["a", "b", "c", "d", "e"]);
 }

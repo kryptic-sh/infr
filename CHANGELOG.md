@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr compare --standard --json` lists each round's reps as objects.** A
+  side's `rounds` entry is `{"reps": [{"t_s", "secs", "counted"}], "drift",
+  "short"}` instead of an array of rates, a side gains `drift` and `short`, and
+  the object gains `warmup_work_secs`, `max_run_reps`, `drift_max` and
+  `depth_note`.
 - **`infr_server` reports how a reply ended in full.** `Finish` gains
   `StopSequence` (the index of the request's stop sequence that fired) and
   `ContextFull`; `ChatOutcome` gains `reasoning_tokens` and `first_token` (the
@@ -426,6 +431,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr compare` no longer counts a tool's slow start.** `llama-bench`'s first
+  reps can be far slower than the rest, which made short cells' ratios too high
+  (#199). Both tools' reps are now treated by one rule: at depth 0 the leading
+  reps up to 1 s of timed work are left out, at depth the first, `-r` is the
+  least number counted, and short reps are counted at least 20 times. A figure
+  is the mean of its runs' means, the details table of `--standard` and the
+  other modes' tables show each tool's first rep beside it, and a run whose
+  halves differ is marked. The tables say that a
+  ratio at depth may flatter infr on a card that clocks down while
+  `llama-bench` restores its state. Ratios recorded before include the left-out
+  reps.
 - **GGUF files written by llama.cpp 1.2.0 and later now load.** They were refused
   with `weight token_embd.weight has shape [2048, 102400, 1, 1], but this model's
   metadata implies [2048, 1]`, or the same for `output.weight`. llama.cpp's C++

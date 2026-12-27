@@ -147,6 +147,11 @@ exact command, the arm order, the reps, the load range or `gatr perf` window
 explicitly not kept; the load range (min–max / start–end) is folded into the
 run's bullet.
 
+`infr compare`'s figures leave out each run's warm-up reps
+([the rule](benchmarking.md#the-warm-up-before-a-figure)). A figure recorded
+before the rule includes them, so do not read a short cell's change across it as
+a change in either tool.
+
 The required models and shapes come first, in the order of the canonical shapes
 in `docs/perf/benchmarking.md` (until moved into `docs/perf/benchmarking.md`,
 plan 40 holds them), and carry both ends of the context range (`@16k` and

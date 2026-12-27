@@ -7,6 +7,10 @@ use super::cells::{
     ABBA, Cell, Tool, fmt_ratio, fmt_ts, load_1min, model_dir_name, parse_turn, refusal,
     split_model_name, standard_cells,
 };
+use super::reps::{
+    DEPTH_NOTE, DRIFT_MAX, Figure, MAX_RUN_REPS, Rep, Run, WARMUP_WORK_SECS, infr_reps, llama_reps,
+    measure, rule_note,
+};
 use super::{ModelBench, llama_kv_flags};
 use infr_core::config::Config;
 use serde_json::{Value, json};
@@ -84,46 +88,57 @@ fn last_line(text: &str) -> String {
 /// One tool's result for one cell.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Side {
-    /// The reps of each round, in the order the rounds ran.
-    Ran(Vec<Vec<f64>>),
-    /// A round ran, then the tool failed on a later one: the reps that were taken, and the
+    /// The run of each round, in the order the rounds ran.
+    Ran(Vec<Run>),
+    /// A round ran, then the tool failed on a later one: the runs that were taken, and the
     /// [`Failure::cause`] of the rest.
-    Partial(Vec<Vec<f64>>, String),
+    Partial(Vec<Run>, String),
     NotRun(String),
 }
 
+/// `true` where a run's halves differ, `false` where every compared one agrees, `None` where no
+/// run had the reps to compare.
+fn drifts(runs: &[Run]) -> Option<bool> {
+    runs.iter().filter_map(Run::drifts).reduce(|a, b| a || b)
+}
+
+fn run_json(run: &Run) -> Value {
+    let reps: Vec<Value> = run
+        .reps()
+        .map(|(r, counted)| json!({ "t_s": r.ts, "secs": r.secs, "counted": counted }))
+        .collect();
+    json!({ "reps": reps, "drift": run.drifts(), "short": run.short() })
+}
+
 impl Side {
-    fn rounds(&self) -> &[Vec<f64>] {
+    fn rounds(&self) -> &[Run] {
         match self {
             Self::Ran(r) | Self::Partial(r, _) => r,
             Self::NotRun(_) => &[],
         }
     }
 
-    fn reps(&self) -> impl Iterator<Item = f64> + '_ {
-        self.rounds().iter().flatten().copied()
-    }
-
-    /// The mean of every rep of every round that ran.
+    /// The mean of the rounds' means ([`Figure::of`]).
     fn avg(&self) -> Option<f64> {
-        let (sum, n) = self.reps().fold((0.0, 0usize), |(s, n), v| (s + v, n + 1));
-        (n > 0).then_some(sum / n as f64)
+        Figure::of(self.rounds()).ts
     }
 
     /// What the t/s column shows.
     fn text(&self) -> String {
-        match (self, self.avg()) {
-            (Self::NotRun(why), _) => why.clone(),
-            (Self::Partial(_, why), Some(avg)) => format!("{} (partial: {why})", fmt_ts(avg)),
-            (_, Some(avg)) => fmt_ts(avg),
-            (_, None) => "-".to_string(),
+        match self {
+            Self::NotRun(why) => why.clone(),
+            Self::Partial(runs, why) => {
+                format!("{} (partial: {why})", Figure::of(runs).text())
+            }
+            Self::Ran(runs) => Figure::of(runs).text(),
         }
     }
 
-    /// `min-max` over every rep, the half of a result an average deletes.
+    /// `min-max` over every counted rep, the half of a result an average deletes.
     fn spread(&self) -> String {
-        let lo = self.reps().fold(f64::INFINITY, f64::min);
-        let hi = self.reps().fold(f64::NEG_INFINITY, f64::max);
+        let reps = || self.rounds().iter().flat_map(|r| r.counted()).map(|r| r.ts);
+        let lo = reps().fold(f64::INFINITY, f64::min);
+        let hi = reps().fold(f64::NEG_INFINITY, f64::max);
         if lo.is_finite() && hi.is_finite() {
             format!("{}-{}", fmt_ts(lo), fmt_ts(hi))
         } else {
@@ -131,21 +146,46 @@ impl Side {
         }
     }
 
-    fn to_json(&self) -> Value {
-        match self {
-            Self::Ran(rounds) => json!({ "status": "ok", "avg": self.avg(), "rounds": rounds }),
-            Self::Partial(rounds, why) => {
-                json!({ "status": "partial", "failure": why, "avg": self.avg(), "rounds": rounds })
-            }
-            Self::NotRun(why) => json!({ "status": why }),
+    /// The first rep of each round, `-` where the tool did not run.
+    fn first_reps(&self) -> String {
+        let all: Vec<String> = self
+            .rounds()
+            .iter()
+            .filter_map(Run::first)
+            .map(|r| fmt_ts(r.ts))
+            .collect();
+        if all.is_empty() {
+            "-".to_string()
+        } else {
+            all.join(", ")
         }
+    }
+
+    fn to_json(&self) -> Value {
+        let (status, failure) = match self {
+            Self::Ran(_) => ("ok", None),
+            Self::Partial(_, why) => ("partial", Some(why)),
+            Self::NotRun(why) => return json!({ "status": why }),
+        };
+        let runs = self.rounds();
+        let mut v = json!({
+            "status": status,
+            "avg": self.avg(),
+            "drift": drifts(runs),
+            "short": runs.iter().any(Run::short),
+            "rounds": runs.iter().map(run_json).collect::<Vec<_>>(),
+        });
+        if let Some(why) = failure {
+            v["failure"] = json!(why);
+        }
+        v
     }
 }
 
 /// What one tool has done so far in one cell.
 #[derive(Default)]
 struct Progress {
-    rounds: Vec<Vec<f64>>,
+    rounds: Vec<Run>,
     failed: Option<Failure>,
 }
 
@@ -160,9 +200,9 @@ impl Progress {
 }
 
 /// Run one cell on both tools in [`ABBA`] order. `run` measures one tool once and returns that
-/// run's reps. A tool that fails is not run again for this cell, and keeps the rounds it took;
+/// run. A tool that fails is not run again for this cell, and keeps the rounds it took;
 /// the other tool still runs.
-pub fn run_cell(mut run: impl FnMut(Tool) -> Result<Vec<f64>, Failure>) -> (Side, Side) {
+pub fn run_cell(mut run: impl FnMut(Tool) -> Result<Run, Failure>) -> (Side, Side) {
     let (mut infr, mut llama) = (Progress::default(), Progress::default());
     for tool in ABBA {
         let progress = match tool {
@@ -171,7 +211,7 @@ pub fn run_cell(mut run: impl FnMut(Tool) -> Result<Vec<f64>, Failure>) -> (Side
         };
         if progress.failed.is_none() {
             match run(tool) {
-                Ok(reps) => progress.rounds.push(reps),
+                Ok(r) => progress.rounds.push(r),
                 Err(f) => progress.failed = Some(f),
             }
         }
@@ -184,12 +224,25 @@ pub struct CellRow {
     model: String,
     quant: String,
     shape: String,
+    at_depth: bool,
     load: Option<f64>,
     infr: Side,
     llama: Side,
 }
 
 impl CellRow {
+    fn new(run: &ModelRun, cell: &Cell, load: Option<f64>, infr: Side, llama: Side) -> Self {
+        Self {
+            model: run.name.clone(),
+            quant: run.quant.clone(),
+            shape: cell.label(),
+            at_depth: cell.depth > 0,
+            load,
+            infr,
+            llama,
+        }
+    }
+
     /// infr over llama.cpp, when both tools ran every round and llama.cpp's figure is positive.
     fn ratio(&self) -> Option<f64> {
         match (&self.infr, &self.llama) {
@@ -215,11 +268,13 @@ impl CellRow {
 
     fn detail_row(&self) -> String {
         format!(
-            "| {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} |",
             self.model,
             self.shape,
             self.infr.spread(),
             self.llama.spread(),
+            self.infr.first_reps(),
+            self.llama.first_reps(),
             self.load
                 .map_or_else(|| "n/a".to_string(), |l| format!("{l:.2}"))
         )
@@ -239,19 +294,14 @@ impl CellRow {
 const TABLE_HEADER: &str = "| Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama |\n\
                             | --- | --- | --- | ---: | ---: | ---: |";
 const DETAIL_HEADER: &str = "| Model | Shape | infr reps (min-max) | llama.cpp reps (min-max) | \
-                             1-min load |\n| --- | --- | ---: | ---: | ---: |";
+                             infr first rep | llama.cpp first rep | 1-min load |\n\
+                             | --- | --- | ---: | ---: | ---: | ---: | ---: |";
 
 /// What `infr bench` and `llama-bench` each said about the build and placement they ran.
 #[derive(Default)]
 struct Provenance {
     infr: Option<Value>,
     llama: Option<Value>,
-}
-
-/// A JSON array of numbers, if it is a non-empty one.
-fn reps_of(v: &Value) -> Option<Vec<f64>> {
-    let reps: Vec<f64> = v.as_array()?.iter().filter_map(Value::as_f64).collect();
-    (!reps.is_empty()).then_some(reps)
 }
 
 /// The fields of `row` named by `keys`, null where absent.
@@ -268,32 +318,35 @@ fn pick(row: &Value, keys: &[(&str, &str)]) -> Value {
     )
 }
 
-/// A finished `infr bench --json` child: its reps and its row, or why there is no figure.
+/// A finished `infr bench --json` child of `cell` run with `-r n`: its reps and its row, or why
+/// there is no figure.
 /// `stderr` is the whole of it, not a tail: the phrase that says the KV did not fit can sit lines
 /// above the end.
 fn parse_infr_output(
+    cell: &Cell,
+    n: usize,
     success: bool,
     stdout: &[u8],
     stderr: &str,
-) -> Result<(Vec<f64>, Value), Failure> {
+) -> Result<(Vec<Rep>, Value), Failure> {
     if !success {
         return Err(classify_infr(stderr));
     }
     let v: Value = serde_json::from_slice(stdout)
         .map_err(|e| Failure::Error(format!("parsing infr bench output: {e}")))?;
     let row = v.get(0).cloned().unwrap_or(Value::Null);
-    let reps = reps_of(&row["reps_ts"])
-        .ok_or_else(|| Failure::Error("infr bench: missing reps_ts".to_string()))?;
+    let reps = infr_reps(cell, &row, n).map_err(|e| Failure::Error(format!("infr bench: {e}")))?;
     Ok((reps, row))
 }
 
-/// A finished `llama-bench -o json` child: the samples and the row of `cell`, or why there is no
-/// figure. `-pg` adds rows, so the row is picked by its `(n_prompt, n_gen)`.
+/// A finished `llama-bench -o json` child run with `-r n`: the samples and the row of `cell`, or
+/// why there is no figure. `-pg` adds rows, so the row is picked by its `(n_prompt, n_gen)`.
 fn parse_llama_output(
     cell: &Cell,
+    n: usize,
     stdout: &[u8],
     stderr: &str,
-) -> Result<(Vec<f64>, Value), Failure> {
+) -> Result<(Vec<Rep>, Value), Failure> {
     let rows: Value = serde_json::from_slice(stdout).map_err(|_| classify_llama(stderr))?;
     let (np, ng) = cell.prompt_gen();
     let row = rows
@@ -304,22 +357,27 @@ fn parse_llama_output(
             })
         })
         .ok_or_else(|| Failure::Error("llama-bench printed no row for the shape".to_string()))?;
-    let reps = reps_of(&row["samples_ts"])
-        .ok_or_else(|| Failure::Error("llama-bench: missing samples_ts".to_string()))?;
+    let reps = llama_reps(row, n).map_err(|e| Failure::Error(format!("llama-bench: {e}")))?;
     Ok((reps, row.clone()))
 }
 
 impl ModelBench {
-    /// One `infr bench` run of `cell`: its reps, and the placement it reports the first time.
-    fn standard_infr(&self, cell: &Cell, prov: &mut Provenance) -> Result<Vec<f64>, Failure> {
+    /// One `infr bench` run of `cell` with `-r n`: its reps, and the placement it reports the
+    /// first time.
+    fn standard_infr(
+        &self,
+        cell: &Cell,
+        n: usize,
+        prov: &mut Provenance,
+    ) -> Result<Vec<Rep>, Failure> {
         let args = cell.infr_args();
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = self
-            .bench_command(&args)
+            .bench_command(n, &args)
             .output()
             .map_err(|e| Failure::Error(format!("running infr bench: {e}")))?;
         let stderr = String::from_utf8_lossy(&out.stderr);
-        let (reps, row) = parse_infr_output(out.status.success(), &out.stdout, &stderr)?;
+        let (reps, row) = parse_infr_output(cell, n, out.status.success(), &out.stdout, &stderr)?;
         prov.infr.get_or_insert_with(|| {
             pick(
                 &row,
@@ -334,19 +392,24 @@ impl ModelBench {
         Ok(reps)
     }
 
-    /// One `llama-bench` run of `cell`: the samples of the matching row, and the build and
-    /// placement it reports the first time.
-    fn standard_llama(&self, cell: &Cell, prov: &mut Provenance) -> Result<Vec<f64>, Failure> {
+    /// One `llama-bench` run of `cell` with `-r n`: the samples of the matching row, and the
+    /// build and placement it reports the first time.
+    fn standard_llama(
+        &self,
+        cell: &Cell,
+        n: usize,
+        prov: &mut Provenance,
+    ) -> Result<Vec<Rep>, Failure> {
         let args = cell.llama_args();
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut cmd = self
-            .llama_command(&args)
+            .llama_command(n, &args)
             .map_err(|e| Failure::Error(format!("{e:#}")))?;
         let out = cmd
             .output()
             .map_err(|e| Failure::Error(format!("running llama-bench: {e}")))?;
         let stderr = String::from_utf8_lossy(&out.stderr);
-        let (reps, row) = parse_llama_output(cell, &out.stdout, &stderr)?;
+        let (reps, row) = parse_llama_output(cell, n, &out.stdout, &stderr)?;
         prov.llama.get_or_insert_with(|| {
             pick(
                 &row,
@@ -479,13 +542,25 @@ impl ModelRun {
     }
 }
 
+/// [`DEPTH_NOTE`] where `runs` hold a row at depth.
+fn depth_note(runs: &[ModelRun]) -> Option<&'static str> {
+    runs.iter()
+        .flat_map(|r| &r.rows)
+        .any(|r| r.at_depth)
+        .then_some(DEPTH_NOTE)
+}
+
 /// The whole run as one JSON object: every model, including those that did not run.
 fn standard_json(opts: &StandardOpts, runs: &[ModelRun]) -> Value {
     json!({
         "infr_sha": BUILD_SHA,
         "device": opts.dev,
         "reps": opts.reps,
+        "warmup_work_secs": WARMUP_WORK_SECS,
+        "max_run_reps": MAX_RUN_REPS,
+        "drift_max": DRIFT_MAX,
         "rounds": ROUNDS,
+        "depth_note": depth_note(runs),
         "llama_bench": opts.llama_bench,
         "models": runs.iter().map(ModelRun::to_json).collect::<Vec<_>>(),
     })
@@ -542,19 +617,18 @@ fn run_model(
         let load = load_1min();
         let (infr, llama) = match refusal(cell, n_ctx_train) {
             Some(why) => (Side::NotRun(why.into()), Side::NotRun(why.into())),
-            None => run_cell(|tool| match tool {
-                Tool::Infr => mb.standard_infr(cell, &mut run.prov),
-                Tool::Llama => mb.standard_llama(cell, &mut run.prov),
+            None => run_cell(|tool| {
+                let name = match tool {
+                    Tool::Infr => "infr",
+                    Tool::Llama => "llama-bench",
+                };
+                measure(name, cell, opts.reps, |n| match tool {
+                    Tool::Infr => mb.standard_infr(cell, n, &mut run.prov),
+                    Tool::Llama => mb.standard_llama(cell, n, &mut run.prov),
+                })
             }),
         };
-        let row = CellRow {
-            model: run.name.clone(),
-            quant: run.quant.clone(),
-            shape: cell.label(),
-            load,
-            infr,
-            llama,
-        };
+        let row = CellRow::new(&run, cell, load, infr, llama);
         emit(opts.json, &row.table_row());
         run.rows.push(row);
     }
@@ -582,9 +656,13 @@ pub fn cmd_compare_standard(
     emit(
         opts.json,
         &format!(
-            "infr {BUILD_SHA}, device {}, -r {} after each tool's warm-up, {ROUNDS} rounds per \
-             cell in ABBA order, llama-bench {}. llama-bench does not report its build type.\n",
-            opts.dev, opts.reps, opts.llama_bench
+            "infr {BUILD_SHA}, device {}, -r {} (counted reps at least), {ROUNDS} rounds per \
+             cell in ABBA order, llama-bench {}. llama-bench does not report its build type.\n\
+             {}\n",
+            opts.dev,
+            opts.reps,
+            opts.llama_bench,
+            rule_note()
         ),
     );
     emit(opts.json, TABLE_HEADER);
@@ -602,9 +680,12 @@ pub fn cmd_compare_standard(
         // print-ok: program OUTPUT — `infr compare --standard --json`; users pipe it.
         println!("{}", standard_json(opts, &runs));
     } else {
+        if let Some(note) = depth_note(&runs) {
+            emit(false, &format!("\n{note}"));
+        }
         emit(
             false,
-            "\nPer-rep spread and the load at each cell's start:\n",
+            "\nPer-rep spread, each run's first rep and the load at each cell's start:\n",
         );
         emit(false, DETAIL_HEADER);
         for row in runs.iter().flat_map(|r| &r.rows) {

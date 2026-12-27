@@ -37,7 +37,9 @@ impl ModelBench {
     /// MTP-capable models — `args` should include `-n <N>` matching the
     /// baseline `infr` call this is compared against (the sweep's/compare's tg128 shape).
     pub(super) fn infr_mtp(&self, args: &[&str]) -> anyhow::Result<f64> {
-        self.infr_json(args)?[0]["mtp_ts"]
+        // `mtp_ts` is the child's own mean over its MTP reps, each of which reloads the trunk and
+        // the head, so none is a warm-up to drop: the child gets `-r` as given.
+        self.infr_json(self.reps, args)?[0]["mtp_ts"]
             .as_f64()
             .context("infr bench: missing mtp_ts (model has no MTP head, or -n was 0)")
     }
@@ -87,8 +89,8 @@ impl ModelBench {
 
     /// Shell `llama-cli` directly with MTP spec decode on (`llama-bench` has no spec-decode mode at
     /// all) and parse the LAST `Generation: X t/s` line from its combined stdout+stderr (robust to
-    /// which stream a given llama.cpp build writes the perf summary to). `-r` reps average,
-    /// matching every other measurement this tool prints.
+    /// which stream a given llama.cpp build writes the perf summary to). The average of `-r`
+    /// processes, all counted: each is as cold as the others.
     pub(super) fn llama_cli_mtp(&self, n_gen: usize) -> Option<f64> {
         let cli = self.llama_cli_path();
         let n = n_gen.to_string();

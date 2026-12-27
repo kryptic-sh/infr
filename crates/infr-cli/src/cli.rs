@@ -492,25 +492,25 @@ pub enum Cmd {
         #[arg(long, conflicts_with = "standard")]
         sweep: bool,
         /// The benchmark standard (docs/plan/40-benchmark-standard.md) on EVERY model given: the
-        /// shallow, continuity, first-prompt and per-depth cells, with the depths from `--ctx`,
-        /// the reply from `--gen` and the turns from `--turn`. Each cell runs twice per tool in
-        /// ABBA order (infr, llama.cpp, llama.cpp, infr) at `-r` reps each, and prints a
-        /// `Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama` markdown table. A cell
-        /// whose depth + prompt + reply passes the model's trained context, or that does not fit
-        /// the device, is listed as `not run: context` or `not run: memory`, a tool failure as
-        /// `error: <last line>`, and a cell where one tool failed on its second round keeps the
-        /// first as `<t/s> (partial: <cause>)` with no ratio; none is dropped. A model that does
-        /// not resolve, is not supported (diffusion-gemma) or whose context cannot be read is a
-        /// row of its own (`error: …`, `not run: unsupported`, `not run: context unknown (…)`).
-        /// A long run: each cell is four bench processes, so pick `--ctx` depths and models to
-        /// fit the time.
+        /// shallow, continuity, first-prompt and per-depth cells, with the depths from `--ctx`, the
+        /// reply from `--gen` and the turns from `--turn`. Each cell runs twice per tool in ABBA
+        /// order (infr, llama.cpp, llama.cpp, infr) at `-r` counted reps or more each (see `-r`),
+        /// and prints a `Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama` markdown
+        /// table. A cell whose depth + prompt + reply passes the model's trained context, or that
+        /// does not fit the device, is listed as `not run: context` or `not run: memory`, a tool
+        /// failure as `error: <last line>`, and a cell where one tool failed on its second round
+        /// keeps the first as `<t/s> (partial: <cause>)` with no ratio; none is dropped. A model
+        /// that does not resolve, is not supported (diffusion-gemma) or whose context cannot be
+        /// read is a row of its own (`error: …`, `not run: unsupported`, `not run: context unknown
+        /// (…)`). A long run: each cell is four bench processes, so pick `--ctx` depths and models
+        /// to fit the time.
         #[arg(long, conflicts_with = "sweep")]
         standard: bool,
         /// With `--standard`: print one JSON object on stdout instead of the table, with each
-        /// round's reps (infr's as `infr bench --json` writes them, llama.cpp's at full
-        /// precision), the means computed from them unrounded, the load, both tools' build and
-        /// placement, and every model including those that did not run. The progress rows go to
-        /// stderr.
+        /// round's reps, their times and whether each counted (infr's rates as `infr bench --json`
+        /// writes them, llama.cpp's at full precision), the means computed from them unrounded, the
+        /// load, both tools' build and placement, and every model including those that did not run.
+        /// The progress rows go to stderr.
         #[arg(long, requires = "standard")]
         json: bool,
         /// Depth of the sweep's at-depth cells (`tg64@d<N>`, `pp4@d<N>`).
@@ -526,7 +526,10 @@ pub enum Cmd {
         /// CPU threads for the -ngl 0 path on both tools (matches llama-bench -t). 0 = all cores.
         #[arg(short = 't', long, default_value_t = 0)]
         threads: usize,
-        /// Repetitions per measurement (reported value is the average).
+        /// The least counted repetitions per measurement; the reported value is their average. At
+        /// depth 0 each tool's leading reps up to 1 s of timed work are left out, at depth the
+        /// first; a run of short reps counts at least 20, and is run again where needed
+        /// (docs/perf/benchmarking.md, "The warm-up before a figure").
         #[arg(short = 'r', long, default_value_t = 3)]
         reps: usize,
         /// Pin the ubatch (per-forward chunk) on both tools. 0 = each tool's own default.

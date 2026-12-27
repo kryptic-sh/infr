@@ -408,8 +408,9 @@ Cells print under canonical names: `pp<P>@d<D>`, `tg<G>@d<D>` and
 exactly divisible by 1024 (`pp4k@d16k`, `pp512@d0`), so 8000 stays `8000`. `tg`
 and `pg` token counts stay plain digits. Figures print to one decimal below 100
 `t/s` and as integers from 100; the ratio prints as `0.000`. `--json` carries
-each rep as its tool reports it (infr's at 2 decimals, llama.cpp's at full
-precision) and the means unrounded.
+every rep with its time and whether it counted (infr's rate at 2 decimals,
+llama.cpp's at full precision) and the means unrounded. Which reps count is
+[the warm-up rule](#the-warm-up-before-a-figure).
 
 `infr compare` forwards configured `kv.type_k` / `kv.type_v` formats (for
 example `--set kv.type_k=q8_0 --set kv.type_v=q8_0`) to `llama-bench`, and to
@@ -430,12 +431,14 @@ provenance records each tool's actual KV formats (`kv_k` / `kv_v` for `infr`,
   `--turn 8192,512` adds the large turn, and `--ctx 16384,32768,65536` adds the
   64k cells.
 - The method: each cell runs infr, llama.cpp, llama.cpp, infr (ABBA), each run
-  `-r` reps after the tool's own warm-up, and the figure is the mean of every
-  rep of the 2 rounds. A tool that fails on its second round keeps the first:
+  with at least `-r` counted reps
+  ([the warm-up rule](#the-warm-up-before-a-figure)), and the figure is the mean
+  of the 2 rounds' means of counted reps, so that a round of many reps weighs no
+  more than one of few. A tool that fails on its second round keeps the first:
   its figure is the mean of the rounds that ran, printed as
   `<t/s> (partial: <cause>)`, with no ratio. The details table prints each
-  side's `min-max` over those reps and the 1-minute load at the cell's start
-  (read from `/proc/loadavg`, so `n/a` off Linux).
+  side's `min-max` over the counted reps, each run's first rep and the 1-minute
+  load at the cell's start (read from `/proc/loadavg`, so `n/a` off Linux).
 - What it records: the infr build (`INFR_BUILD_SHA`, the short git sha, `-dirty`
   when the tree had changes, `unknown` outside a checkout), llama.cpp's
   `build_commit` and `build_number` (`llama-bench` does not report its build
@@ -477,6 +480,103 @@ folded into the row so the mismatch is visible). Details in
 Useful knobs: `--temp` / `--top-k` / `--top-p` (sampling; `--temp 0` → greedy),
 `--max-new`, `--ctx` — or the `sampling.*` / `device.*` config paths, or their
 `INFR_*` twins. See [`config.md`](../config.md).
+
+## The warm-up before a figure
+
+`infr compare`, in every mode that runs `llama-bench` and `infr bench`, treats
+both tools' reps by one rule (`crates/infr-cli/src/compare/reps.rs`):
+
+- At depth 0 a run's leading reps are left out until they add up to
+  `WARMUP_WORK_SECS` of timed work, always at least one.
+- `-r` is the least number of counted reps. A run of reps shorter than
+  `SHORT_REP_SECS` counts at least `SHORT_MIN_COUNTED`.
+- A run that leaves too few is run again with enough reps, planned from its
+  fastest rep (the last of at most `MAX_MEASURE_RUNS` runs with a much larger
+  margin), until one counts enough, and only the latest is used. No run does
+  more than `MAX_RUN_REPS` reps. A run that still counts too few is marked, and
+  each rerun says so on stderr.
+- A run whose first and second half of counted reps differ by more than
+  `DRIFT_MAX` is marked. Runs with fewer than `DRIFT_MIN_REPS` counted reps are
+  not checked, so no mark can also mean that.
+- At depth the first rep alone is left out, and `-r` reps are counted.
+
+The first rep and the figure answer different questions: the first is a short
+request after a pause, the figure is a busy card. The details table of
+`--standard` and the other modes' tables show the first rep beside the figure,
+and `--json` holds every rep. Both tools still do their own warm-up before it.
+The MTP arms and the DiffusionGemma oracle run one process per rep and count
+every one; `infr bench` on its own is unchanged.
+
+**Figures recorded before this rule include every rep** from the first, so a
+short cell's recorded ratio can be far from what the same builds give now.
+
+### Why 1 s: the slow start at depth 0
+
+`pp4`, `pp16` and `pp32` at `d0` with `-r 40`, two runs each, on 2026-12-28:
+infr at `2f95b438` (release, `--dev`), `llama-bench` `89a6a470`
+(`ref/llama.cpp`), Q4_K_M, Mesa RADV, run under `gatr perf` at a 1-minute load
+of 2.1 falling to 1.8.
+
+```bash
+llama-bench -m <gguf> -ngl 999 -dev VulkanN -fa auto -p P -n 0 -d 0 -r 40 -o json
+infr bench <gguf> --dev VulkanN -p P -n 0 -d 0 -r 40 --json
+```
+
+"Settles" is the first of three reps in a row at 95% or more of the median of
+reps 21 to 40; "work" is the timed time before it. Both runs are given. On the
+RX 7900 XTX:
+
+| Model | Shape | Tool      | First rep t/s | Settled t/s | Settles at rep | Work before, ms |
+| ----- | ----- | --------- | ------------: | ----------: | -------------: | --------------: |
+| 0.6B  | pp4   | llama.cpp |    1242, 1457 |  2255, 2366 |         20, 28 |          44, 56 |
+| 0.6B  | pp4   | infr      |    1365, 1404 |  1407, 1404 |           1, 1 |            0, 0 |
+| 0.6B  | pp16  | llama.cpp |    1989, 1998 |  4277, 4324 |         17, 19 |          79, 86 |
+| 0.6B  | pp16  | infr      |    3002, 3082 |  4325, 4339 |         20, 20 |          82, 84 |
+| 0.6B  | pp32  | llama.cpp |    3889, 3795 |  8022, 8053 |         18, 16 |          88, 79 |
+| 0.6B  | pp32  | infr      |    4569, 4285 |  6999, 7179 |         20, 27 |        107, 142 |
+| 1.7B  | pp4   | llama.cpp |      925, 923 |  1500, 1500 |         17, 17 |          53, 52 |
+| 1.7B  | pp4   | infr      |      923, 978 |  1048, 1071 |           6, 4 |          21, 12 |
+| 1.7B  | pp16  | llama.cpp |    1286, 1278 |  1948, 1953 |           7, 7 |          60, 61 |
+| 1.7B  | pp16  | infr      |    2392, 2382 |  3299, 3435 |         17, 22 |         92, 117 |
+| 1.7B  | pp32  | llama.cpp |    2537, 2537 |  3864, 3861 |           7, 7 |          61, 62 |
+| 1.7B  | pp32  | infr      |    3220, 3184 |  4579, 4579 |         15, 14 |        115, 106 |
+
+The Raphael iGPU showed no slow start in any of these cells, for either tool. On
+the XTX, llama.cpp settles after 7 to 28 reps and 44 to 88 ms of timed work;
+infr after 1 to 27 reps and 0 to 142 ms, its `pp4` rows settling at reps 1, 4
+and 6. Both ranges spread severalfold, so these figures do not settle whether a
+time or a count ends the slow start. The time was chosen because a rep's length
+differs by far more between cells; from `digitaloten`'s rates on an Arc A750
+(issue #199) we work out about 0.4 s of work there, and `WARMUP_WORK_SECS` is
+set over that.
+
+### Depth cells start from a different state
+
+`llama-bench` with `-d` fills the depth once, saves the state, and restores it
+before every rep. In that restore the GPU has no work. `infr bench` truncates
+its cache, so its reps follow each other. On the RX 7900 XTX (same builds,
+Qwen3-0.6B, `pp4@d4096`), the graphics clock was sampled every 0.4 ms from
+`hwmon`'s `freq1_input` and split by the lines `llama-bench --progress` prints:
+
+| Cell        | Gap between reps, ms | Rep, ms | Clock in reps, MHz (p10 / p50 / p90) |   t/s |
+| ----------- | -------------------: | ------: | ------------------------------------ | ----: |
+| pp4@d0      |                 0.00 |    1.56 | 2712 / 2894 / 2985                   |  2559 |
+| pp512@d0    |                 0.02 |    17.9 | 2639 / 2828 / 2867                   | 28540 |
+| pp4@d4096   |                 21.6 |    3.99 | 10 / 41 / 1293                       |  1003 |
+| pp512@d4096 |                 21.5 |    56.9 | 1198 / 1551 / 2012                   |  9006 |
+
+infr's `pp4@d4096` reps read 2869 MHz at p50. At depth 0, another run read
+infr's `pp4` reps at 1313 / 1352 / 1379 MHz (p10 / p50 / p90) against
+llama.cpp's 2885 / 2916 / 2940. More reps do not help `llama-bench` here: its
+`pp4@d4096` is flat from rep 2 to rep 40, about 27 ms of wall time a rep for 4
+ms timed (infr: 3.5 ms a rep, Raphael: 65 ms for both). So `infr compare` leaves
+out one rep at depth and says under its tables that a ratio there may flatter
+infr.
+
+The sensor is coarse (the lowest readings are not believable as clocks of a
+working card), and that the low clock is what lowers the figure is not proven:
+that needs the clock pinned. No size is claimed. The follow-up is in the backlog
+([compare: the same state at depth](../backlog/compare-depth-state.md)).
 
 ## Paging and streaming
 

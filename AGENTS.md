@@ -571,7 +571,9 @@ on every command. Run GPU commands one at a time.
   16384 prints as `16k`). `--sweep <models...>` prints the gap matrix over
   `pp512@d0`, `tg128@d0`, `tg64@d<--sweep-depth>` and `pp4@d<--sweep-depth>`.
   `--standard <models...>` runs plan 40's standard set (`docs/plan/40-*`): every
-  cell twice per tool in ABBA order, `-r` reps each, as a
+  cell twice per tool in ABBA order, at least `-r` counted reps each after a
+  warm-up left out of both tools' figures (`docs/perf/benchmarking.md`, "The
+  warm-up before a figure"), as a
   `Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama` markdown table
   (`--json` for one JSON object), with an unrunnable cell listed as
   `not run: context` or `not run: memory`. It shells out to `llama-bench` (on

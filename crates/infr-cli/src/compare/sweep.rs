@@ -35,15 +35,21 @@ pub fn cmd_compare_sweep(
     cfg: &Arc<Config>,
     globals: &[std::ffi::OsString],
 ) -> anyhow::Result<()> {
+    anyhow::ensure!(reps > 0, "-r needs at least one repetition");
     llama_kv_flags(cfg)?;
     const METRICS: [&str; 4] = ["pp512@d0", "tg128@d0", "tg64@d", "pp4@d"];
+    // print-ok: program OUTPUT — the line that explains the table's figures.
+    println!("\n{}", rule_note());
     // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
     println!(
-        "\n{:<22} {:<10} | {:>9} | {:>9} | {:>10}",
-        "model", "metric", "infr", "llama.cpp", "infr/llama"
+        "\n{:<22} {:<10} | {:>9} | {:>9} | {:>10} | {:>9} | {:>9}",
+        "model", "metric", "infr", "llama.cpp", "infr/llama", "infr 1st", "llama 1st"
     );
     // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
-    println!("{:-<23}{:-<11}+{:-<11}+{:-<11}+{:-<12}", "", "", "", "", "");
+    println!(
+        "{:-<23}{:-<11}+{:-<11}+{:-<11}+{:-<12}+{:-<11}+{:-<10}",
+        "", "", "", "", "", "", ""
+    );
     // (model, metric, infr, llama, ratio) for the ranked summary.
     let mut rows: Vec<(String, String, f64, f64)> = Vec::new();
     for model in models {
@@ -79,16 +85,15 @@ pub fn cmd_compare_sweep(
             print_dg_sweep_rows(&mb, short, &mut rows);
             continue;
         }
-        let ds = depth.to_string();
         // pp4@d: the tiny-suffix-turn shape (m=2..8 Linears at session depth) — the multi-row
         // GEMV / spec-verify path; invisible in pp512/tg but it IS multi-turn serve TTFT.
-        let runs: [(&str, Vec<&str>, (usize, usize)); 4] = [
-            (METRICS[0], vec!["-p", "512", "-n", "0"], (512, 0)),
-            (METRICS[1], vec!["-p", "0", "-n", "128"], (0, 128)),
-            (METRICS[2], vec!["-p", "0", "-n", "64", "-d", &ds], (0, 64)),
-            (METRICS[3], vec!["-p", "4", "-n", "0", "-d", &ds], (4, 0)),
+        let runs: [(&str, Cell); 4] = [
+            (METRICS[0], Cell::pp(512, 0)),
+            (METRICS[1], Cell::tg(128, 0)),
+            (METRICS[2], Cell::tg(64, depth)),
+            (METRICS[3], Cell::pp(4, depth)),
         ];
-        for (metric, args, (np, ng)) in runs {
+        for (metric, cell) in runs {
             let metric_label = if metric.ends_with("@d") {
                 format!("{metric}{}", fmt_k(depth)) // "tg64@d" -> "tg64@d4k"
             } else {
@@ -99,23 +104,23 @@ pub fn cmd_compare_sweep(
             // A cold/low-power GPU can flub Vulkan device init on the first subprocess launch
             // after a while-idle; one retry absorbs that without forcing a manual re-run of the
             // whole sweep for one bad cell.
-            let mut iv = mb.infr(&args);
+            let mut iv = mb.infr(&cell);
             if let Err(e) = &iv {
                 tracing::warn!("infr bench failed ({short} {metric_label}), retrying once: {e:#}");
                 std::thread::sleep(std::time::Duration::from_secs(3));
-                iv = mb.infr(&args);
+                iv = mb.infr(&cell);
             }
-            let mut lv = mb.llama(np, ng, &args);
+            let mut lv = mb.llama(&cell);
             if lv.is_none() {
                 tracing::warn!("llama-bench failed ({short} {metric_label}), retrying once");
                 std::thread::sleep(std::time::Duration::from_secs(3));
-                lv = mb.llama(np, ng, &args);
+                lv = mb.llama(&cell);
             }
             print_sweep_cell(
                 short,
                 &metric_label,
-                iv,
-                lv,
+                iv.map(|r| Figure::of(&[r])),
+                lv.map(|r| Figure::of(&[r])),
                 &format!("infr bench failed ({short} {metric_label})"),
                 &mut rows,
             );
@@ -134,18 +139,19 @@ pub fn cmd_compare_sweep(
             print_sweep_cell(
                 short,
                 &metric_label,
-                iv,
-                lv,
+                iv.map(Figure::plain),
+                lv.map(Figure::plain),
                 &format!("infr mtp bench failed ({short})"),
                 &mut rows,
             );
         } else {
             // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
-            println!(
-                "{short:<22} {metric_label:<10} | {:>9} | {:>9} | {:>10}",
-                "-", "-", "-"
-            );
+            println!("{}", sweep_row(short, &metric_label, ["-"; 5]));
         }
+    }
+    if depth > 0 {
+        // print-ok: program OUTPUT — the line under the table about its cells at depth.
+        println!("\n{DEPTH_NOTE}");
     }
     // Worst-first: the top of this list is the next perf target. NaN-safe (`total_cmp`) so a single
     // malformed subprocess-JSON value (→ a NaN ratio) sorts to the end instead of panicking the
@@ -183,28 +189,34 @@ pub fn cmd_compare_sweep(
 fn print_sweep_cell(
     short: &str,
     metric_label: &str,
-    iv: anyhow::Result<f64>,
-    lv: Option<f64>,
+    iv: anyhow::Result<Figure>,
+    lv: Option<Figure>,
     err_ctx: &str,
     rows: &mut Vec<(String, String, f64, f64)>,
 ) {
-    let is = iv.as_ref().map_or_else(
-        |e| {
-            tracing::warn!("{err_ctx}: {e:#}");
-            "ERR".into()
-        },
-        |&v| fmt_ts(v),
-    );
-    let ls = lv.map_or_else(|| "NA".into(), fmt_ts);
-    let ratio = match (iv.as_ref().ok(), lv) {
-        (Some(&i), Some(l)) if l > 0.0 => {
-            rows.push((short.to_string(), metric_label.to_string(), i, l));
-            fmt_ratio(i / l)
-        }
-        _ => "-".into(),
-    };
+    if let Err(e) = &iv {
+        tracing::warn!("{err_ctx}: {e:#}");
+    }
+    if let (Ok(i), Some(l)) = (&iv, &lv)
+        && let (Some(i), Some(l)) = (i.ts, l.ts)
+        && l > 0.0
+    {
+        rows.push((short.to_string(), metric_label.to_string(), i, l));
+    }
+    let cells = figure_cells(&iv, lv.as_ref());
     // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
-    println!("{short:<22} {metric_label:<10} | {is:>9} | {ls:>9} | {ratio:>10}");
+    println!(
+        "{}",
+        sweep_row(short, metric_label, cells.each_ref().map(String::as_str))
+    );
+}
+
+/// The sweep table's row of `cells`: infr, llama.cpp, their ratio and each tool's first rep.
+pub(super) fn sweep_row(short: &str, metric: &str, cells: [&str; 5]) -> String {
+    let [is, ls, ratio, ifirst, lfirst] = cells;
+    format!(
+        "{short:<22} {metric:<10} | {is:>9} | {ls:>9} | {ratio:>10} | {ifirst:>9} | {lfirst:>9}"
+    )
 }
 
 /// `cmd_compare_sweep`'s DG rows: `dg-step` (in-step-parallel ratio — the real gap metric, feeds
@@ -236,7 +248,10 @@ fn print_dg_sweep_rows(mb: &ModelBench, short: &str, rows: &mut Vec<(String, Str
         _ => "-".into(),
     };
     // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
-    println!("{short:<22} {step_label:<10} | {is:>9} | {ls:>9} | {ratio:>10}");
+    println!(
+        "{}",
+        sweep_row(short, &step_label, [&is, &ls, &ratio, "-", "-"])
+    );
 
     let e2e_label = "dg-e2e".to_string();
     match (&infr, &llama) {
@@ -246,9 +261,6 @@ fn print_dg_sweep_rows(mb: &ModelBench, short: &str, rows: &mut Vec<(String, Str
             i.gen_ts, i.steps, l.e2e_ts, l.steps
         ),
         // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
-        _ => println!(
-            "{short:<22} {e2e_label:<10} | {:>9} | {:>9} | {:>10}",
-            "-", "-", "-"
-        ),
+        _ => println!("{}", sweep_row(short, &e2e_label, ["-"; 5])),
     }
 }

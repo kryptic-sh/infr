@@ -77,7 +77,10 @@ Not covered, and why:
 
 ## Method
 
-- `-r 3` after each tool's warm-up rep.
+- At least `-r 3` counted reps after each tool's warm-up rep, and after the
+  leading reps
+  [the warm-up rule](../perf/benchmarking.md#the-warm-up-before-a-figure) leaves
+  out.
 - Two rounds per cell, ABBA.
 - One `gatr perf` window per device.
 - The 1-minute load is below 1 at each start, and recorded per cell.

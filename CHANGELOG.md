@@ -215,13 +215,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`2..=8` rows) decode each trellis tile once per `(kt, strip)` and multiply
   all active rows in registers, skipping `exl3_dequant`, the `W_hat` scratch
   buffer, and `float_linear` while matching per-row `exl3_mmv` bit for bit.
-- **Native x86_64 AVX-512-BF16 and 16-wide AVX-512F F16/BF16 CPU dot kernels**:
-  added `dot_bf16_avx512bf16` (`vcvtne2ps2bf16` + `vdpbf16ps`, 4× unrolled
-  32-wide), `dot_bf16_avx512f` (16-wide fallback for AVX-512 CPUs without
-  `avx512bf16`), and `dot_f16_avx512f` (`vcvtph2ps` + `vfmadd231ps`, 4×
-  unrolled 16-wide) in `infr-cpu`, gated by runtime `avx512bf16`/`avx512`
-  checks and `kernels.cpu.max_tier`, and disabled in `CpuBackend::reference()`
-  so reference mode remains bit-exact with scalar.
+- **16-wide AVX-512F F16 and BF16 CPU dots on x86_64.** On a CPU with AVX-512F,
+  `Op::Linear` and MoE router and expert GEMMs over F16 and BF16 weights sum 16
+  lanes wide over f32 activations, so their last bits differ from the narrower
+  tiers'; `CpuBackend::reference()` and `kernels.cpu.max_tier=avx2` keep the
+  8-lane order.
 - **Under `memory.placement=system`, Vulkan can use the mapped model file as
   weight memory** instead of copying it (`VK_EXT_external_memory_host`). A
   weight the driver, its alignment or a memory limit refuses is copied to system

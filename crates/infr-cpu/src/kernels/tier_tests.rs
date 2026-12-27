@@ -7,7 +7,8 @@
 //! same dispatcher at [`SimdTier::Scalar`]. Each run also asserts the tier the dispatcher
 //! actually took (the widest tier a check allowed), so a ceiling that did nothing, or a family
 //! that gained or lost a tier without this table noticing, fails here instead of passing as
-//! "identical".
+//! "identical". The one exception, the f16/bf16 dots outside reference mode, has its own test
+//! (`production_f16_and_bf16_dots_respect_tier_and_tolerance`).
 //!
 //! The inputs are integer-generated: LCG weight payloads with every code pattern, per-block
 //! scales of both signs, zero, negative zero, f16 subnormals and large ones, and activation rows
@@ -1149,8 +1150,8 @@ fn float_dots_are_fused_at_every_tier() {
 
 /// Production (non-reference) `dot_f16` and `dot_bf16` at every supported tier and tail length:
 /// below AVX-512 they stay bit-identical to scalar; at AVX-512+ they dispatch to the wide
-/// AVX-512F / AVX-512-BF16 kernels and stay within analytical f32 / bf16 error bounds, while
-/// `Dots::resolve_with(true)` stays bit-identical to scalar at every tier.
+/// AVX-512F kernels and stay within the f32 summation bound, while the reference `Dots` stays
+/// bit-identical to scalar at every tier.
 #[test]
 fn production_f16_and_bf16_dots_respect_tier_and_tolerance() {
     let host: Vec<SimdTier> = SimdTier::ALL
@@ -1198,9 +1199,7 @@ fn production_f16_and_bf16_dots_respect_tier_and_tolerance() {
         let scalar_f16 = dot_f16_scalar(&wf16, &x);
         let scalar_bf16 = dot_bf16_scalar(&wbf16, &x);
         let f32_eps = f32::EPSILON as f64;
-        // BF16 activation narrowing rounds to nearest even (≤ 2^-8 relative error per element),
-        // plus f32 accumulation rounding.
-        let bf16_bound = (1.0 / 256.0 + n as f64 * f32_eps) * bf16_mag + 1e-6;
+        let bf16_bound = (n as f64 * f32_eps * 2.0) * bf16_mag + 1e-6;
         let f16_bound = (n as f64 * f32_eps * 2.0) * f16_mag + 1e-6;
 
         for &t in &host {

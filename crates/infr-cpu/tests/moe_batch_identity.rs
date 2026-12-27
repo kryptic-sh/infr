@@ -324,7 +324,7 @@ fn prefill_moe_matches_one_row_moe_bitwise(name: &str) {
             }
         }
         // One row is on the int8 path exactly where the format has one, and on x86_64 AVX-512+
-        // production F16/Bf16 dots use wide AVX-512F / AVX-512-BF16 reductions rather than the
+        // production F16/Bf16 dots use 16-wide AVX-512F reductions rather than the
         // 8-lane reference order: production and reference differ there and match elsewhere.
         let same = alone[0] == alone[1];
         assert!(

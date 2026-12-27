@@ -257,6 +257,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 - [aarch64: most weight formats have no NEON kernel](aarch64-cpu-kernels.md)
 - [The activation split's sparse dot is slow on the grid formats](activation-split-grid-formats.md)
+- [The BF16 dot's speed is unmeasured on Zen 5 and at depth](bf16-dot-zen5-speed.md)
 - [Speed up the CPU path for every Bonsai format](bonsai-cpu-speed.md)
 - [Suspicions from the 2026-11-12 CPU and seam reads](cpu-and-seam-suspicions.md)
 - [Smaller infr-core findings](cpu-arena-boundary.md)

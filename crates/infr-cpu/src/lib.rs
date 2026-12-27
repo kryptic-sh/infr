@@ -279,8 +279,9 @@ impl CpuBackend {
     /// process-wide debug switch. Every construction applies it ([`infr_core::simd::set_max`];
     /// unset = no ceiling, the widest tier the CPU has; a ceiling above the CPU's widest runs the
     /// widest, and so does another architecture's tier, with a warning), so the backend built last
-    /// decides the SIMD tier of every kernel and math slice for every backend in the process. Only
-    /// speed is at stake: every tier gives the same bits.
+    /// decides the SIMD tier of every kernel and math slice for every backend in the process. It
+    /// changes speed, and the bits only of the F16 and BF16 weights' dots outside reference mode,
+    /// which from AVX-512 up sum in another order.
     pub fn new_with(cfg: Arc<Config>) -> Self {
         if let Some(t) = cfg.kernels.cpu.max_tier.filter(|t| !t.native()) {
             tracing::warn!(

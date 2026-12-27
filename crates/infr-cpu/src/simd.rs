@@ -26,7 +26,9 @@
 //! evaluates the same operations in the same order, using `mul_add` exactly where the scalar
 //! kernel does. A NEON kernel (and a future SVE or RISC-V V one) is one more tier behind one more
 //! check here and is held to the same rule by `kernels/tier_tests.rs`, which runs every family at
-//! every tier the host has against the scalar one.
+//! every tier the host has against the scalar one. The exception is the f16/bf16 dots outside
+//! reference mode, which from AVX-512 up sum 16 lanes wide, held to a summation bound instead
+//! (`kernels::Dots`).
 //!
 //! In test builds a thread can run at a tier of its own ([`with_tier`]), without touching the
 //! process-wide ceiling other tests run under ([`capped`] is then true on that thread), and each
@@ -136,14 +138,6 @@ pub fn vnni<const CAPPED: bool>() -> bool {
 pub fn avxvnni<const CAPPED: bool>() -> bool {
     let has = is_x86_feature_detected!("avx2") && is_x86_feature_detected!("avxvnni");
     has && (!CAPPED || at_least(SimdTier::Avx2))
-}
-
-/// May this call run AVX-512-BF16 (`vdpbf16ps` / `vcvtne2ps2bf16`) code? It sits in the `Avx512`
-/// tier and additionally requires runtime `avx512bf16` support.
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-pub fn avx512bf16<const CAPPED: bool>() -> bool {
-    avx512::<CAPPED>() && is_x86_feature_detected!("avx512bf16")
 }
 
 /// May this call run NEON code that uses the dot-product extension (`sdot`)? NEON itself is part
@@ -311,20 +305,6 @@ mod tests {
                 mask == 31,
                 "vnni mask {mask:#07b}"
             );
-        }
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    #[test]
-    fn avx512bf16_obeys_avx512_tier_ceiling() {
-        let has_hw = SimdTier::Avx512.supported() && is_x86_feature_detected!("avx512bf16");
-        assert_eq!(avx512bf16::<false>(), has_hw);
-        for t in SimdTier::ALL.into_iter().filter(|t| t.supported()) {
-            let (allowed, took) = with_tier(t, avx512bf16::<true>);
-            let want = has_hw && t >= SimdTier::Avx512;
-            assert_eq!(allowed, want, "{t:?}");
-            let want_took = (t >= SimdTier::Avx512).then_some(SimdTier::Avx512);
-            assert_eq!(took, want_took, "{t:?}");
         }
     }
 }

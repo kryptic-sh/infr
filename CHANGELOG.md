@@ -423,6 +423,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **GGUF files written by llama.cpp 1.2.0 and later now load.** They were refused
+  with `weight token_embd.weight has shape [2048, 102400, 1, 1], but this model's
+  metadata implies [2048, 1]`, or the same for `output.weight`. llama.cpp's C++
+  code, `llama-quantize` included, now writes all four dimensions of every
+  tensor, and infr took the last 1 for the vocabulary. The trailing 1s of a
+  four-dimension shape are now dropped as the file is read; a shorter shape is
+  kept as written.
 - **Latent attention's GPU work is split into several submits** (Vulkan:
   `deepseek2` and `deepseek32`). `mla.comp` carried no cost estimate, so a whole
   forward could go in one submit past the driver's 2 s limit: a 512-token prompt

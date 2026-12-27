@@ -308,15 +308,32 @@ fn read_tensor_entries(r: &mut Reader<'_>, tensor_count: u64) -> Result<Vec<RawT
     Ok(raw)
 }
 
+/// Drop the trailing 1s of an entry that declares all [`MAX_TENSOR_DIMS`] dimensions, keeping at
+/// least one. llama.cpp's gguf.cpp writes every dimension since 1.2.0, and wrote
+/// `ggml_n_dims` of them before; the Python converters (gguf-py) write the array's own rank. ggml
+/// reads all of these as the same tensor.
+///
+/// A shorter list is kept as written: a trailing 1 there can be a real dimension, such as the one
+/// expert of a bank, which consumers tell apart by rank. A padded one-expert bank `[n, m, 1, 1]`
+/// loads as `[n, m]`, which is how gguf.cpp before 1.2.0 stored it.
+fn drop_dim_padding(shape: &mut Vec<usize>) {
+    if shape.len() == MAX_TENSOR_DIMS {
+        while shape.len() > 1 && shape.last() == Some(&1) {
+            shape.pop();
+        }
+    }
+}
+
 /// Size one entry's tensor and check where it is placed.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn tensor_info(entry: RawTensor, alignment: usize) -> Result<TensorInfo> {
     let RawTensor {
         name,
-        shape,
+        mut shape,
         ggml_type,
         offset,
     } = entry;
+    drop_dim_padding(&mut shape);
     let dtype = ggml_type_to_dtype(&name, ggml_type)?;
     // GGUF places every tensor on an `alignment` boundary, and llama.cpp refuses a file
     // that does not. That is all this guarantees: `general.alignment` may be any power

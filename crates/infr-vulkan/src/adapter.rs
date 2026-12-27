@@ -421,22 +421,25 @@ fn alloc_scratch(be_: &VulkanBackend, graph: &Graph) -> Result<ScratchSet> {
     Ok(scratch)
 }
 
-/// Open `op`, the op at `op_idx`, in the precision log; a RoPE that writes the KV cache itself
-/// (`fused_kv_write`) is filed as the `WriteKv` it absorbed, which the graph still holds and an
-/// emulated reference must find: its dispatch rounds the cache's rows to f16 as that store would.
+/// Open the op at `op_idx` in the precision log; a producer that writes the KV cache itself (a
+/// fused RoPE, norm, MLA key row or indexer key row) is filed as the `WriteKv` it absorbed, which
+/// the graph still holds and an emulated reference must find: its dispatch rounds the cache's rows
+/// to f16 as that store would.
 fn precision_begin(
-    be_: &VulkanBackend,
+    log: &crate::precision::PrecisionLog,
     graph: &Graph,
     op_idx: usize,
-    op: &Op,
     fused_kv_write: &HashMap<usize, infr_core::fusion::KvWrite>,
+    fused_mla_kv: &HashMap<usize, infr_core::fusion::MlaKvNormRope>,
+    fused_indexer_kv: &HashMap<usize, infr_core::fusion::IndexerKvWrite>,
 ) {
-    if let Some(kv) = fused_kv_write.get(&op_idx) {
-        let writer = kv.write_op(op_idx);
-        be_.precision_begin(graph, writer, &graph.ops[writer]);
-    } else {
-        be_.precision_begin(graph, op_idx, op);
-    }
+    let filed = fused_kv_write
+        .get(&op_idx)
+        .map(|kv| kv.write_op(op_idx))
+        .or_else(|| fused_mla_kv.get(&op_idx).map(|kv| kv.write_op(op_idx)))
+        .or_else(|| fused_indexer_kv.get(&op_idx).map(|kv| kv.write_op(op_idx)))
+        .unwrap_or(op_idx);
+    log.begin_op(graph, filed, &graph.ops[filed]);
 }
 
 /// Key indexing one buffer in [`ScratchPool`]: either a pre-planned sub-view inside the forward's

@@ -2,8 +2,8 @@
 //! `synthetic_deepseek2/deepseek4.rs` (the loader, the refusals and the ratio-0 tier) and
 //! `synthetic_deepseek4_llama_cpp.rs` (the llama.cpp oracle over the same file).
 //!
-//! [`IndexerDims`] is here because [`dsv4_model`] reads it; `deepseek32`'s fixture in
-//! `synthetic_deepseek2/main.rs` uses it too.
+//! [`IndexerDims`] is re-exported here because [`dsv4_model`] reads it; it is defined beside
+//! `deepseek32`'s fixture, in [`mla_fixture`].
 
 /// The helpers the oracle tests share. They reach them through this fixture, not by a `#[path]` of
 /// their own: the test binaries and the lib's unit tests (`src/seam/dsv4_emit`) all include
@@ -11,20 +11,16 @@
 /// crate.
 #[path = "../support/llama_fixture.rs"]
 pub mod llama_fixture;
+/// The absorbed-MLA fixture, reached through this one for the same reason.
+#[allow(
+    dead_code,
+    reason = "a program that builds only V4 models reads only `IndexerDims` of it"
+)]
+#[path = "../support/mla_fixture.rs"]
+pub mod mla_fixture;
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TensorSpec};
 use llama_fixture::token_text;
-
-/// The `deepseek32` lightning indexer's hyperparameters — the only metadata V3.2 adds to
-/// `Ds2Dims` (synthetic_deepseek2/main.rs). See `docs/models/deepseek.md` § Stage 3.
-#[derive(Clone, Debug)]
-pub struct IndexerDims {
-    /// `attention.indexer.head_count` — the indexer's QUERY heads. One key head serves all of them.
-    pub n_head: usize,
-    /// `attention.indexer.key_length` — the per-head key/query width, and the width of `k_norm`.
-    pub head_size: usize,
-    /// `attention.indexer.top_k` — how many keys survive to the real attention.
-    pub top_k: usize,
-}
+pub use mla_fixture::IndexerDims;
 
 /// The `deepseek4` lightning indexer. V4's differs structurally from V3.2's — no `indexer.attn_k`,
 /// no `indexer.k_norm`, its keys come out of the compressor — but the three metadata keys are
@@ -257,7 +253,7 @@ fn dsv4_metadata(d: &Dsv4Dims) -> Vec<(String, Meta)> {
             format!("{arch}.swiglu_clamp_exp"),
             Meta::F32Arr(d.swiglu_clamp_exp.clone()),
         ),
-        // The minimum tokenizer `build_tokenizer` accepts (`mla_model` in synthetic_deepseek2/main.rs
+        // The minimum tokenizer `build_tokenizer` accepts (`mla_model` in support/mla_fixture.rs
         // explains why), spelled so llama.cpp reads a prompt back as chosen ids: see
         // [`token_text`]. No BOS, as on the real file, so a prompt is exactly its ids.
         (

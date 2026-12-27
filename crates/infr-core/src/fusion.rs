@@ -118,6 +118,20 @@ pub struct IndexerKvWrite {
     pub theta: f32,
 }
 
+impl MlaKvNormRope {
+    /// The absorbed `WriteKv` op index for the fold anchored at `anchor`.
+    pub fn write_op(&self, anchor: usize) -> usize {
+        anchor + 5
+    }
+}
+
+impl IndexerKvWrite {
+    /// The absorbed `WriteKv` op index for the fold anchored at `anchor`.
+    pub fn write_op(&self, anchor: usize) -> usize {
+        anchor + 2
+    }
+}
+
 /// Which peephole rewrites a backend wants planned, and the per-pattern predicates/hatches.
 /// A `None`/`false` field leaves that pattern un-planned (its ops stay split).
 pub struct FusionCfg<'a> {

@@ -182,6 +182,8 @@ pub struct VulkanShared {
     /// Record-once decode recordings made since this backend was built
     /// ([`VulkanBackend::decode_recordings`]).
     pub(crate) decode_recordings: AtomicU64,
+    /// [`VulkanBackend::decode_refusal`].
+    pub(crate) decode_refusal: Mutex<Option<&'static str>>,
     /// What each dispatch computed in, once a caller asks for it
     /// ([`VulkanBackend::record_precision`]).
     pub(crate) precision: precision::PrecisionLog,

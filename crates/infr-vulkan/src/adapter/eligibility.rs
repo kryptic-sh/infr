@@ -10,24 +10,44 @@ use super::*;
 /// Rope) falls back to the static per-execute path.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn decode_eligible(be_: &VulkanBackend, graph: &Graph) -> bool {
-    be_.cfg().kernels.vulkan.replay && graph_decode_eligible(graph)
+    let refusal = if be_.cfg().kernels.vulkan.replay {
+        compile_refusal(graph)
+    } else {
+        Some(DecodeRefusal::NoReplayKnob)
+    };
+    be_.note_decode_refusal(refusal.map(DecodeRefusal::name));
+    refusal.is_none()
 }
 
-/// Whether [`graph_decode_refusal`] is `None`. An attention of other than one row refuses the
-/// graph whatever else it holds, so it is looked for first: a prefill graph is compiled once per
-/// chunk, and the refusal plans the KV fusions before it reaches that attention.
+/// Whether [`compile_refusal`] is `None`.
+#[cfg(test)]
 pub(super) fn graph_decode_eligible(graph: &Graph) -> bool {
-    let batched = graph
-        .ops
-        .iter()
-        .any(|op| matches!(op, Op::Attention { rows, .. } if *rows != 1));
-    !batched && graph_decode_refusal(graph).is_none()
+    compile_refusal(graph).is_none()
 }
 
-/// Why [`decode_eligible`] refuses a graph. A compile builds one for each ineligible graph with no
-/// batched attention (each per-token compile of a model that cannot replay), so it holds only
-/// `Copy` data; the text is formatted only for the error a replay-only graph gets
-/// (`Graph::replay_only`).
+/// The refusal a compile notes for `graph` where the configuration replays: `None` exactly when
+/// [`graph_decode_refusal`] is. An attention of other than one row refuses the graph whatever else
+/// it holds, so it is looked for first: a prefill graph is compiled once per chunk, and the full
+/// refusal plans the KV fusions before its walk reaches that attention. Such a graph is noted as
+/// [`DecodeRefusal::AttentionShape`], unless [`unplanned_refusal`] names it.
+pub(super) fn compile_refusal(graph: &Graph) -> Option<DecodeRefusal> {
+    let batched = graph.ops.iter().enumerate().find_map(|(op, o)| match o {
+        Op::Attention { rows, head_dim, .. } if *rows != 1 => Some(DecodeRefusal::AttentionShape {
+            op,
+            rows: *rows,
+            head_dim: *head_dim,
+        }),
+        _ => None,
+    });
+    match batched {
+        Some(batched) => unplanned_refusal(graph).or(Some(batched)),
+        None => graph_decode_refusal(graph),
+    }
+}
+
+/// Why [`decode_eligible`] refuses a graph. A compile builds one for each ineligible graph (each
+/// prefill chunk, each per-token compile of a model that cannot replay), so it holds only `Copy`
+/// data; the text is formatted only for the error a replay-only graph gets (`Graph::replay_only`).
 #[derive(Clone, Copy, Debug)]
 pub(super) enum DecodeRefusal {
     NoReplayKnob,
@@ -61,6 +81,25 @@ pub(super) enum DecodeRefusal {
         op: usize,
     },
     NotADecode,
+}
+
+impl DecodeRefusal {
+    /// The reason without its op and shapes: the op kind that has no dyn kernel, else the
+    /// variant's name ([`VulkanBackend::decode_refusal`]).
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::NoReplayKnob => "NoReplayKnob",
+            Self::GraphOptOut => "GraphOptOut",
+            Self::StandaloneF16WriteKv { .. } => "StandaloneF16WriteKv",
+            Self::NoDynKernel { kind, .. } => kind,
+            Self::AttentionShape { .. } => "AttentionShape",
+            Self::AttentionSinksOrBias { .. } => "AttentionSinksOrBias",
+            Self::MixedKvLen { .. } => "MixedKvLen",
+            Self::KvDtype { .. } => "KvDtype",
+            Self::F32Rope { .. } => "F32Rope",
+            Self::NotADecode => "NotADecode",
+        }
+    }
 }
 
 impl std::fmt::Display for DecodeRefusal {
@@ -123,6 +162,9 @@ pub(super) fn decode_refusal(be_: &VulkanBackend, graph: &Graph) -> Option<Decod
 /// `replay = false`. `None` for a single-token decode the replay lowering serves, which
 /// `execute_static` then lowers the same way when it runs one.
 pub(super) fn graph_decode_refusal(graph: &Graph) -> Option<DecodeRefusal> {
+    if let Some(refusal) = unplanned_refusal(graph) {
+        return Some(refusal);
+    }
     let kv_fused = infr_core::fusion::plan_fusions(
         graph,
         &infr_core::fusion::FusionCfg {
@@ -152,19 +194,15 @@ pub(super) fn graph_decode_refusal_with_kv(
     graph: &Graph,
     kv_skip: &std::collections::HashSet<usize>,
 ) -> Option<DecodeRefusal> {
-    // Producer opt-out (see `Graph::no_decode_replay`): the replay tape's `_dyn` kernels are only
-    // reassociation-equivalent to the static recording, and some consumers (DiffusionGemma's
-    // entropy-bound denoise, which chaotically amplifies a 1-ULP KV delta on the prefill frontier
-    // row into different committed text) need the static path's exact arithmetic every execute.
-    if graph.no_decode_replay {
-        return Some(DecodeRefusal::GraphOptOut);
+    if let Some(refusal) = unplanned_refusal(graph) {
+        return Some(refusal);
     }
     let mut has_rope = false;
     let mut has_attn = false;
     // The KV-write fusions the adapter plans: a `WriteKv` whose op index the plan absorbs is
     // written by its producer's (or a fused chain's) kernel. It covers Rope/QkNormRope →
     // WriteKv, Llama4's Rope → QkNorm → WriteKv chain, QkNorm → WriteKv (V-side), and the
-    // `mla_kv` / `indexer_kv` folds; those graphs are still refused below by their `Op::Mla`,
+    // `mla_kv` / `indexer_kv` folds; those graphs are refused all the same, by their `Op::Mla`,
     // `Op::LightningIndexer` or f32 `Rope` ops.
     // Record-once replay drives ALL pos-dependent ops (QkNormRope/WriteKv/Attention) from ONE shared
     // `params` position (a single-token decode: every layer sits at the same absolute position). A
@@ -188,28 +226,6 @@ pub(super) fn graph_decode_refusal_with_kv(
                 if !kv_skip.contains(&i) {
                     return Some(DecodeRefusal::StandaloneF16WriteKv { op: i });
                 }
-            }
-            // MLA attention (DeepSeek V2/V3) uses its own non-standard kernel — not eligible for
-            // the split-K record-once replay pipeline. Nor is the V3.2 lightning indexer, which
-            // bakes its causal bound from the `pos` push constant at record time (there is no
-            // params-driven `_dyn` twin), so a replayed tape would select keys for the position it
-            // was recorded at.
-            Op::Mla { .. } => {
-                return Some(DecodeRefusal::NoDynKernel { op: i, kind: "Mla" });
-            }
-            Op::LightningIndexer { .. } => {
-                return Some(DecodeRefusal::NoDynKernel {
-                    op: i,
-                    kind: "LightningIndexer",
-                });
-            }
-            // The attention temperature's factor depends on the position baked into the op at
-            // record time; a replayed tape would scale every later token by the recorded one.
-            Op::AttnTemp { .. } => {
-                return Some(DecodeRefusal::NoDynKernel {
-                    op: i,
-                    kind: "AttnTemp",
-                });
             }
             // Any mask (SWA windows ride push constants + the window-aware prologue) and any
             // scale (gemma4 uses 1.0) — both are baked per-layer into the recorded dispatch.
@@ -313,4 +329,35 @@ pub(super) fn graph_decode_refusal_with_kv(
         (true, true) => None,
         _ => Some(DecodeRefusal::NotADecode),
     }
+}
+
+/// The refusals that need no fusion plan, ahead of every other reason: the graph's opt-out, then
+/// the first op that has no `_dyn` kernel at all.
+fn unplanned_refusal(graph: &Graph) -> Option<DecodeRefusal> {
+    // Producer opt-out (see `Graph::no_decode_replay`): the replay tape's `_dyn` kernels are only
+    // reassociation-equivalent to the static recording, and some consumers (DiffusionGemma's
+    // entropy-bound denoise, which chaotically amplifies a 1-ULP KV delta on the prefill frontier
+    // row into different committed text) need the static path's exact arithmetic every execute.
+    if graph.no_decode_replay {
+        return Some(DecodeRefusal::GraphOptOut);
+    }
+    // Ahead of every per-op reason: a missing kernel is what has to be built first, and an op
+    // refused for its shape or dtype can stand before it in the graph (latent attention's f32 key
+    // rope before `Op::Mla`).
+    graph.ops.iter().enumerate().find_map(|(op, o)| {
+        let kind = match o {
+            // MLA attention (DeepSeek V2/V3) uses its own non-standard kernel, not the split-K
+            // record-once replay pipeline.
+            Op::Mla { .. } => "Mla",
+            // The V3.2 lightning indexer bakes its causal bound from the `pos` push constant at
+            // record time, so a replayed tape would select keys for the position it was recorded
+            // at.
+            Op::LightningIndexer { .. } => "LightningIndexer",
+            // The attention temperature's factor depends on the position baked into the op at
+            // record time; a replayed tape would scale every later token by the recorded one.
+            Op::AttnTemp { .. } => "AttnTemp",
+            _ => return None,
+        };
+        Some(DecodeRefusal::NoDynKernel { op, kind })
+    })
 }

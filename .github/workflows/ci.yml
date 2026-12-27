@@ -119,13 +119,15 @@ jobs:
       # The planted-bug demonstration that needs no GPU or model: every bug of
       # `docs/testing/gpu-tolerance.md`'s Mutations section planted in the synthetic
       # models and scored on the CPU reference, so the gate is shown to fail
-      # in CI, and the pure comparison the shadow-gate demonstration judges
-      # its faults by, on synthetic rows. Linux only, like the feature's clippy run.
+      # in CI, the test of the exact record of a missed bug, and the pure
+      # comparison the shadow-gate demonstration judges its faults by, on
+      # synthetic rows. Linux only, like the feature's clippy run.
       - name: The planted-bug CPU demonstration
         if: ${{ !cancelled() && steps.checks.outputs.setup-ok == 'true' }}
         run:
           cargo nextest run -p infr-llama --locked --features mutations --test
           gpu_tolerance -E 'test(planted_bugs_fail_the_gate_on_the_cpu) |
+          test(=planted::an_exact_miss_fails_once_the_gate_catches_it) |
           test(/^planted::shadow::tests::/)'
 
   # Windows, in ONE job: clippy, the whole test suite and two CPU goldens (see

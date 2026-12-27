@@ -381,7 +381,14 @@ fn record_decode_replay(
             }
             // A recording that has failed is given up before the next op is lowered.
             rec.take_failure()?;
-            precision_begin(be_, graph, op_idx, op, &fused_kv_write);
+            precision_begin(
+                be_.precision_log(),
+                graph,
+                op_idx,
+                &fused_kv_write,
+                &fused_mla_kv,
+                &fused_indexer_kv,
+            );
             // Split BETWEEN ops, never inside one (a single op can lower to several dispatches sharing
             // transient scratch whose ordering is per-recorder): once the current segment reaches the
             // cap, close it and open a fresh persistent recorder. Its leading `seed_barrier` seeds the

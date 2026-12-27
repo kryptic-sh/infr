@@ -618,6 +618,10 @@ pub struct GreedyTail {
     /// The record-once decode recordings the generation made: one where the whole decode replayed
     /// a single recording, none where the backend does not replay the model.
     pub recordings: u64,
+    /// Why the backend would not replay the last graph the generation compiled, its last decode
+    /// step's where it compiles one per token
+    /// ([`infr_vulkan::VulkanBackend::decode_refusal`]); `None` where it would.
+    pub decode_refusal: Option<&'static str>,
     /// The expert layers the pager still served when the generation ended.
     pub paged_layers: usize,
     /// The generation ended itself on an end token ([`GenStats::natural_stop`]), which is then
@@ -699,6 +703,7 @@ pub fn greedy_tail_vulkan(
         None,
     )?;
     let recordings = vk.decode_recordings();
+    let decode_refusal = vk.decode_refusal();
     let submit_cap = vk.submit_cap_now();
     let paged_layers = vk.paged_moe_layers().len();
     let seq: Vec<u32> = prompt.iter().chain(&ids).copied().collect();
@@ -752,6 +757,7 @@ pub fn greedy_tail_vulkan(
         chain_allowed: stats.decode_chain_allowed,
         submit_cap,
         recordings,
+        decode_refusal,
         paged_layers,
         natural_stop: stats.natural_stop,
         row,

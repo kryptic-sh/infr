@@ -1,6 +1,7 @@
 //! The gate's two halves put together ([`check`], [`check_cached`]): the forced runs and the
 //! greedy check, and the [`Verdict`] they come to.
 
+use super::evaluate::refuse_left_out;
 use super::{Case, Comparison, Evaluation, Event, GateMode, Log, Reference, evaluate_with};
 use crate::seam::ForcedOn;
 use crate::tolerance::PathClass;
@@ -126,13 +127,15 @@ pub fn check_cached(
     log: Log,
 ) -> Result<Verdict> {
     let t0 = std::time::Instant::now();
-    let reference = Reference::with_cache(reference, cache)?;
     let gate_mode =
         if test.model.engine_config().rope.scaling == infr_core::config::RopeScaling::File {
             GateMode::TableWithShadow
         } else {
             GateMode::Emulated
         };
+    // Ahead of the reference, whose runs take far longer than the refusal.
+    refuse_left_out(gate_mode, key, reference)?;
+    let reference = Reference::with_cache(reference, cache)?;
     let cmp = Comparison {
         key,
         table,

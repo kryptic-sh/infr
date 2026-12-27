@@ -1601,7 +1601,7 @@ fn fused_lightning_indexer_mask_matches_indexer_plus_mask() {
     );
 }
 
-type GraphCase = (
+pub(super) type GraphCase = (
     Graph,
     Vec<(TensorId, Vec<u8>, BufferUsage)>,
     Vec<(TensorId, BufferUsage, usize)>,
@@ -1657,7 +1657,7 @@ fn run_graph_case(
         .collect()
 }
 
-fn mla_kv_case(unfused: bool) -> GraphCase {
+pub(super) fn mla_kv_case(unfused: bool) -> GraphCase {
     let (rows, kv_lora, qk_rope, key_len, cap_rows, theta, eps) =
         (2usize, 8usize, 4usize, 12usize, 8usize, 1e4f32, 1e-6f32);
     let mut g = Graph::new();
@@ -1796,7 +1796,7 @@ fn mla_kv_case(unfused: bool) -> GraphCase {
     )
 }
 
-fn indexer_kv_case(unfused: bool) -> GraphCase {
+pub(super) fn indexer_kv_case(unfused: bool) -> GraphCase {
     let (rows, hd, rd, cap_rows, theta, eps) = (2usize, 8usize, 4usize, 8usize, 1e4f32, 1e-6f32);
     let mut g = Graph::new();
     let src = g.input(TensorDesc::new(vec![rows * hd], DType::F32));

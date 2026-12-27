@@ -16,10 +16,9 @@ impl CpuBackend {
             op_idx,
             ..
         } = cx;
-        // The absorbed `WriteKv` sits five ops past the anchor `RmsNorm`.
         let kv_round = emu.map_or(
             infr_core::precision::Round::None,
-            |(e, phase, id, forward)| e.kv_source(phase, id, forward, (op_idx + 5) as u32),
+            |(e, phase, id, forward)| e.kv_source(phase, id, forward, plan.write_op(op_idx) as u32),
         );
         let weight = self.weight_reader(g, bindings);
         let (rows, key_len, kv_lora, qk_rope) = (
@@ -79,10 +78,9 @@ impl CpuBackend {
             op_idx,
             ..
         } = cx;
-        // The absorbed `WriteKv` sits two ops past the anchor `LayerNorm`.
         let kv_round = emu.map_or(
             infr_core::precision::Round::None,
-            |(e, phase, id, forward)| e.kv_source(phase, id, forward, (op_idx + 2) as u32),
+            |(e, phase, id, forward)| e.kv_source(phase, id, forward, plan.write_op(op_idx) as u32),
         );
         let weight = self.weight_reader(g, bindings);
         let (rows, hd, rd) = (

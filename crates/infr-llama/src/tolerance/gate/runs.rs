@@ -37,17 +37,15 @@ const NOCOOPMAT_RUNS: &[(&str, PathClass)] = &[
     ("gpu-float-nocoopmat-static", FloatNoCoopmat),
 ];
 
-/// A float-weight model: the production kernels at both prefill chunk heights, and the static
-/// per-token decode path.
+/// A model with no Int8 row (float weights, or a routed-expert model held to float rows alone):
+/// the production kernels at both prefill chunk heights, and the static per-token decode path. A
+/// model that takes no batched prefill has no chunk to cut, so its `ub32` run repeats its
+/// per-token one.
 const FLOAT_RUNS: &[(&str, PathClass)] = &[
     ("gpu", Float),
     ("gpu-ub32", Float),
     ("gpu-float-static", Float),
 ];
-
-/// A routed-expert model with float expert banks: the production kernels on the replayed
-/// per-token decode, and on the static one.
-const MOE_RUNS: &[(&str, PathClass)] = &[("gpu", Float), ("gpu-float-static", Float)];
 
 /// The runs the gate holds the model named `table` to, each a [`GPU_CONFIGS`] name with the
 /// class whose row it is scored against; `None` for a model with no row. Read off the rows the
@@ -56,18 +54,16 @@ const MOE_RUNS: &[(&str, PathClass)] = &[("gpu", Float), ("gpu-float-static", Fl
 ///
 /// - an Int8 row marks a quantized model: its shipped kernels are the int8-activation ones, held
 ///   to that row, and the same model with them off is held to its Float row;
-/// - otherwise the shipped kernels are float ones, held to the Float row, on the two decode
-///   paths only when the row is a routed-expert model's (which takes no batched prefill);
+/// - otherwise the shipped kernels are held to the Float row, at both prefill chunk heights and
+///   on the static decode path;
 /// - a FloatNoCoopmat row adds the runs with the cooperative-matrix tier off, and a KvQ8 row the
 ///   int8-free run on the q8 KV cache.
 ///
 /// [`GPU_CONFIGS`]: super::GPU_CONFIGS
 pub fn runs_for(table: &str) -> Option<Vec<(&'static str, PathClass)>> {
-    let float = lookup(table, Float)?;
+    lookup(table, Float)?;
     let mut runs = if lookup(table, Int8).is_some() {
         QUANT_RUNS.to_vec()
-    } else if float.route_near_tie.is_some() {
-        MOE_RUNS.to_vec()
     } else {
         FLOAT_RUNS.to_vec()
     };

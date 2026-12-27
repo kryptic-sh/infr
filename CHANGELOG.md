@@ -66,6 +66,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_server::GenParams` gains `stop_outside_reasoning`**, which matches the
   stop sequences only outside the reply's reasoning. The chat and completions
   routes leave it off.
+- **The tolerance gate accepts a model whose decode does not replay.**
+  `infr_llama::tolerance::gate::Case` gains `decode_refusal`, the reason the
+  backend is expected to refuse the replay for, and
+  `infr_llama::seam::GreedyTail` gains `decode_refusal`, the reason it gave.
+  `infr_vulkan::VulkanBackend::decode_refusal` reports it. `Case` also gains
+  `emulated_prompts` (`gate::EmulatedPrompts`), the prompts scored against the
+  emulated CPU reference too. A case that leaves prompts out is refused under
+  the emulated gate (an opt-in YaRN rope).
 
 - **`infr_llama::Config` gains the field `gpt_oss`.**
 

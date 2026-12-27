@@ -183,8 +183,9 @@ use PathClass::{Float, FloatNoCoopmat, Int8, KvQ8};
 /// and measure arithmetic alone. Its `route_near_tie` holds the routers themselves: 1.5 times the
 /// widest reference margin (`metrics::RouteFlip::margin`) at which a legitimate run's own router
 /// selected other experts. A model whose legitimate runs never select differently has no such
-/// margin to scale; how its near tie is set is not decided
-/// (docs/backlog/tolerance-gate-blind-spots.md).
+/// margin to scale: `synthetic-mla`'s near tie is the smallest that is still a set one, below every
+/// margin of its reference on the gate's prompts, so any selection that differs there fails it. No
+/// rule covers other such models (docs/backlog/tolerance-gate-blind-spots.md).
 ///
 /// **No ratchet.** A row may be loosened only by its owner, with the measurement that needs it
 /// (device, driver, configuration, the run's printed values) and with the planted bugs of
@@ -615,6 +616,84 @@ pub const TABLE: &[Entry] = &[
         t(4.7e-4, 3.1e-5, 0.9995, 4.4e-3, 0.25, 1),
         t(4.7e-4, 3.1e-5, 0.9995, 4.4e-3, 0.25, 1),
         3.3e-4,
+    ),
+    // GLM-4.7-Flash `Q2_K` (`unsloth`), a `deepseek2` file: latent attention (`Op::Mla`) and
+    // routed experts. 2026-12-28, Mesa RADV 26.3.1, native lanes, tuning rows on, each prompt at
+    // its own end; configurations `gpu`, `gpu-ub32`, `gpu-float`, `gpu-float-ub32`,
+    // `gpu-float-static`, `gpu-float-nocoopmat`, `gpu-float-nocoopmat-ub32` and
+    // `gpu-float-nocoopmat-static`. On the RX 9060 XT ALONE, so these rows rest on one card: the
+    // integrated GPU cannot hold the model (a 10.6 GiB file against the 10.5 GiB of device-local
+    // memory Raphael reports on a 32 GB host, before the widened matrices and the KV cache). The
+    // first draft came from the gate's three shared prompts (`gate::PROMPTS`, `main` at
+    // `2f95b4384`); prompt 3, the model's own, sets the Float row's KL and cosine, and is below
+    // the values listed in every other class and figure.
+    //
+    // Worst values, from position `FIRST_ROWS` on unless said:
+    // - Int8: KL 2.77e-3 (`gpu`, prompt 0, decode, position 16), mean 2.51e-4, cosine 0.998380,
+    //   deviation 1.61e-2, rank 1, a top-1 miss at 0.013 nats, a routing flip at a margin of
+    //   2.05e-2 (the Int8 row's routing near tie was set from these same runs).
+    // - Float: KL 1.38e-5 and cosine 0.999987 (prompt 3, prefill, position 21, in `gpu-float`,
+    //   `gpu-float-ub32` and `gpu-float-static` alike), mean 1.34e-6 (first rows 2.38e-6),
+    //   deviation 6.20e-4 (first rows 7.22e-4), no top-1 miss, a flip at 6.95e-4.
+    // - FloatNoCoopmat: KL 9.20e-7 (prompt 2, prefill, position 56), mean 1.24e-7, cosine
+    //   0.999999, deviation 3.14e-4, no miss, a flip at 2.07e-4.
+    //
+    // By prompt, the worst KL / the lowest cosine:
+    //
+    //   prompt | Int8               | Float              | FloatNoCoopmat
+    //   0      | 2.77e-3 / 0.998380 | 3.58e-6 / 0.999998 | 1.03e-7 / 1.000000
+    //   1      | 1.61e-4 / 0.999924 | 4.32e-6 / 0.999998 | 6.31e-7 / 1.000000
+    //   2      | 9.83e-4 / 0.999239 | 9.96e-6 / 0.999994 | 9.20e-7 / 0.999999
+    //   3      | 7.29e-4 / 0.999610 | 1.38e-5 / 0.999987 | 2.43e-7 / 1.000000
+    //
+    // Prompt 3's Float distance at position 21 is legitimate. The CPU reference emulated with
+    // f16 operands lies there, in its five summation orders, KL 2.9e-6, 1.0e-5, 1.3e-5, 2.0e-5
+    // and 2.0e-5 from the f32 one: the card's 1.38e-5 is inside that spread, and the reference's
+    // top-1 margin there is 0.56 nats. The runs with f32 operands stay within 2.4e-7 on that
+    // prompt. The q8 KV configurations do not apply: `deepseek2`'s KV is f16 only on Vulkan.
+    moe_row(
+        "GLM-4.7-Flash-Q2_K.gguf",
+        Int8,
+        t(5.5e-3, 5.0e-4, 0.9968, 2.4e-2, 1.00, 3),
+        t(5.5e-3, 5.0e-4, 0.9968, 2.4e-2, 1.00, 3),
+        3.0e-2,
+    ),
+    moe_row(
+        "GLM-4.7-Flash-Q2_K.gguf",
+        Float,
+        t(2.7e-5, 2.6e-6, 0.99997, 9.2e-4, 0.25, 1),
+        t(2.7e-5, 4.7e-6, 0.99999, 1.0e-3, 0.25, 1),
+        1.0e-3,
+    ),
+    moe_row(
+        "GLM-4.7-Flash-Q2_K.gguf",
+        FloatNoCoopmat,
+        t(1.8e-6, 2.4e-7, 0.999998, 4.7e-4, 0.25, 1),
+        t(1.8e-6, 2.4e-7, 0.999998, 4.7e-4, 0.25, 1),
+        3.1e-4,
+    ),
+    // The synthetic latent-attention model (`synthetic_mla` in `tests/support/latent.rs`).
+    // 2026-12-28, Mesa RADV 26.3.1, `main` at `2f95b4384`, the same prompt ends, lanes, tuning
+    // rows and configurations as GLM's, on the RX 9060 XT and the integrated GPU (Raphael,
+    // RDNA2). Worst values in both classes: KL 5.12e-7 (prompt 1, prefill, position 31), mean
+    // 6.08e-8, cosine 1.000000 as printed (so at most 5e-7 from 1), deviation 5.78e-4, no top-1
+    // miss and no routing flip. No legitimate run flipped, and the reference's narrowest margin
+    // on these prompts is 7.1e-4: the routing near tie is the smallest that is still a set one,
+    // and any value below that margin admits no flip here. The q8 KV configurations do not apply,
+    // as for GLM.
+    moe_row(
+        "synthetic-mla",
+        Float,
+        t(1.0e-6, 1.2e-7, 0.999999, 8.6e-4, 0.25, 1),
+        t(1.0e-6, 1.2e-7, 0.999999, 8.6e-4, 0.25, 1),
+        1.0e-7,
+    ),
+    moe_row(
+        "synthetic-mla",
+        FloatNoCoopmat,
+        t(1.0e-6, 1.2e-7, 0.999999, 8.6e-4, 0.25, 1),
+        t(1.0e-6, 1.2e-7, 0.999999, 8.6e-4, 0.25, 1),
+        1.0e-7,
     ),
 ];
 

@@ -127,6 +127,11 @@ pub struct Case {
     /// allows it. `false` for the synthetic models, whose token embedding is gathered on the
     /// host, so every step has host work between it and the next.
     pub chains: bool,
+    /// The reason the backend is expected to give for refusing to replay the model's decode
+    /// ([`GreedyTail::decode_refusal`](crate::seam::GreedyTail::decode_refusal)), for a model it
+    /// does not replay yet. The greedy check then expects no recording and no chain, and fails
+    /// once the decode replays, so that the expectation goes. `None`: the decode replays.
+    pub decode_refusal: Option<&'static str>,
     /// The prompt the greedy check also generates from: a chat-templated one
     /// ([`super::greedy::chat_prompt`]), for a model with a chat template. `None` for the
     /// synthetic models, whose vocabulary spells nothing.
@@ -139,6 +144,50 @@ pub struct Case {
     /// (`false` by default: each configuration's emulated runs cost as much as the deep reference
     /// itself). Ignored when `tail` is `None`.
     pub deep_emulate: bool,
+    /// Which prompts are also scored against the emulated CPU reference. Every prompt is scored
+    /// against the rows, and generated from by the greedy check, whichever this names.
+    pub emulated_prompts: EmulatedPrompts,
+}
+
+/// Which of a case's [`prompts`](Case::prompts) are scored against the emulated CPU reference.
+/// A prompt left out gets no shadow verdict, neither a pass nor a refusal, and the evaluation
+/// says so in its [`Evaluation::not_exercised`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EmulatedPrompts {
+    #[default]
+    All,
+    /// The prompts at these indices alone; `why` says why the others are left out and what
+    /// covers them, for the log. A list naming no prompt, or one the case does not have, is
+    /// refused by [`Reference::new`].
+    Only {
+        indices: &'static [usize],
+        why: &'static str,
+    },
+}
+
+impl EmulatedPrompts {
+    /// Why prompt `pi` is left out, or `None` where it is emulated.
+    pub fn left_out(&self, pi: usize) -> Option<&'static str> {
+        match *self {
+            Self::All => None,
+            Self::Only { indices, why } => (!indices.contains(&pi)).then_some(why),
+        }
+    }
+
+    /// Refuse a list that names no prompt, or one past a case's `prompts`.
+    fn check(&self, prompts: usize) -> Result<()> {
+        let Self::Only { indices, .. } = *self else {
+            return Ok(());
+        };
+        anyhow::ensure!(
+            !indices.is_empty(),
+            "the case names no prompt to emulate, so its emulated gate would hold nothing"
+        );
+        if let Some(pi) = indices.iter().find(|&&pi| pi >= prompts) {
+            anyhow::bail!("the case names prompt {pi} to emulate, and has {prompts} prompts");
+        }
+        Ok(())
+    }
 }
 
 impl Case {
@@ -152,8 +201,10 @@ impl Case {
             model,
             batched_prefill: true,
             chains: true,
+            decode_refusal: None,
             tail: None,
             deep_emulate: false,
+            emulated_prompts: EmulatedPrompts::All,
         })
     }
 

@@ -718,4 +718,4 @@ mod explicit_ctx_tests;
 
 #[cfg(test)]
 #[path = "model/bench_placement_tests.rs"]
-mod bench_placement_tests;
+pub(crate) mod bench_placement_tests;

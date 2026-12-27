@@ -175,7 +175,8 @@ fn capacity_verdict_refuses_a_context_short_of_the_run() {
 
 /// The lists themselves, name and class of every run, for every model the gate scores: the
 /// ones its tests were written against by hand before the lists were derived, and the
-/// models added since (Llama-3.2-1B, Qwen3-1.7B, Ternary-Bonsai-2-2B).
+/// models added since (Llama-3.2-1B, Qwen3-1.7B, Ternary-Bonsai-2-2B, GLM-4.7-Flash and the
+/// synthetic latent-attention model).
 #[test]
 fn run_lists_of_the_gated_models() {
     let quant = vec![
@@ -192,19 +193,22 @@ fn run_lists_of_the_gated_models() {
     ];
     let mut quant_kv = quant.clone();
     quant_kv.push(("gpu-kv-q8-float", KvQ8));
-    let mut gemma = quant.clone();
-    gemma.extend([
+    let nocoopmat = [
         ("gpu-float-nocoopmat", FloatNoCoopmat),
         ("gpu-float-nocoopmat-ub32", FloatNoCoopmat),
         ("gpu-float-nocoopmat-static", FloatNoCoopmat),
-    ]);
-    let moe = vec![("gpu", Float), ("gpu-float-static", Float)];
+    ];
+    // gemma-3 and GLM-4.7-Flash: a quantized model with a FloatNoCoopmat row.
+    let mut quant_nocoopmat = quant.clone();
+    quant_nocoopmat.extend(nocoopmat);
+    let mut float_nocoopmat = float.clone();
+    float_nocoopmat.extend(nocoopmat);
     let expected = [
         ("Qwen3-0.6B-Q4_K_M.gguf", &quant_kv),
         ("Qwen3-1.7B-Q4_K_M.gguf", &quant_kv),
         ("Llama-3.2-1B-Instruct-Q4_K_M.gguf", &quant_kv),
         ("Ternary-Bonsai-2-2B-Q2_0.gguf", &quant_kv),
-        ("gemma-3-1b-it-Q4_K_M.gguf", &gemma),
+        ("gemma-3-1b-it-Q4_K_M.gguf", &quant_nocoopmat),
         ("Qwen3.5-0.8B-Q4_K_M.gguf", &quant),
         ("LFM3-1.7B-Q4_K_M.gguf", &quant),
         ("ERNIE-4.5-0.3B-PT-Q4_K_M.gguf", &quant),
@@ -216,7 +220,9 @@ fn run_lists_of_the_gated_models() {
         ("Bonsai-1.7B-Q1_0.gguf", &quant),
         ("synthetic-f32", &float),
         ("synthetic-f16", &float),
-        ("synthetic-moe", &moe),
+        ("synthetic-moe", &float),
+        ("GLM-4.7-Flash-Q2_K.gguf", &quant_nocoopmat),
+        ("synthetic-mla", &float_nocoopmat),
     ];
     for (model, runs) in expected {
         assert_eq!(runs_for(model).as_ref(), Some(runs), "{model}");
@@ -570,4 +576,28 @@ fn overridden_settings_are_the_ones_the_edit_wrote_over() {
             "false".to_string()
         )]
     );
+}
+
+#[test]
+fn a_case_naming_a_prompt_it_does_not_have_is_refused() {
+    let gguf = crate::seam::model::bench_placement_tests::tiny_llama_gguf("emulated-prompts");
+    let mut case = Case {
+        model: crate::SeamModel::load_with(gguf.path(), None, Default::default()).expect("load"),
+        prompts: Vec::new(),
+        batched_prefill: true,
+        chains: true,
+        decode_refusal: None,
+        chat_prompt: None,
+        tail: None,
+        deep_emulate: false,
+        emulated_prompts: EmulatedPrompts::All,
+    };
+    for (indices, said) in [
+        (&[0][..], "names prompt 0 to emulate, and has 0 prompts"),
+        (&[][..], "names no prompt to emulate"),
+    ] {
+        case.emulated_prompts = EmulatedPrompts::Only { indices, why: "" };
+        let refused = Reference::new(&case).map(|_| ()).expect_err(said);
+        assert!(refused.to_string().contains(said), "{refused:#}");
+    }
 }

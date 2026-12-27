@@ -1040,7 +1040,14 @@ fn execute_static_inner(
         if fused_away == Some(op_idx) {
             continue;
         }
-        precision_begin(be_, graph, op_idx, op, &fused_kv_write);
+        precision_begin(
+            be_.precision_log(),
+            graph,
+            op_idx,
+            &fused_kv_write,
+            &fused_mla_kv,
+            &fused_indexer_kv,
+        );
         // ── shutdown (SIGINT/SIGTERM) ─────────────────────────────────────────────────────────
         // Polled HERE — at the op/submit boundary INSIDE the forward — and not merely between
         // tokens, because on the devices that split (§ the splitter above) a single forward is

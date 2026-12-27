@@ -144,17 +144,6 @@ impl VulkanBackend {
         self.shared.precision.report()
     }
 
-    /// Open `op`, the op at `index` of `graph`, in the precision log before it is lowered (a no-op
-    /// while it is off).
-    pub(crate) fn precision_begin(
-        &self,
-        graph: &infr_core::Graph,
-        index: usize,
-        op: &infr_core::Op,
-    ) {
-        self.shared.precision.begin_op(graph, index, op);
-    }
-
     /// Close the last op of a forward in the precision log.
     pub(crate) fn precision_end(&self) {
         self.shared.precision.end_op();
@@ -171,6 +160,25 @@ impl VulkanBackend {
     /// cannot tell it from the others, so this is how a test sees which one ran.
     pub fn decode_recordings(&self) -> u64 {
         self.shared.decode_recordings.load(Ordering::Relaxed)
+    }
+
+    /// Why this backend would not replay the last graph it compiled, by the refusal's name
+    /// (`Mla`, `F32Rope`, ..), or `None` when it would or none was compiled. A generation that
+    /// compiles a plan per token leaves its last decode step's reason here.
+    pub fn decode_refusal(&self) -> Option<&'static str> {
+        *self
+            .shared
+            .decode_refusal
+            .lock()
+            .expect("decode refusal poisoned")
+    }
+
+    pub(crate) fn note_decode_refusal(&self, refusal: Option<&'static str>) {
+        *self
+            .shared
+            .decode_refusal
+            .lock()
+            .expect("decode refusal poisoned") = refusal;
     }
 
     /// Test hook: move the dense streaming session's placement epoch

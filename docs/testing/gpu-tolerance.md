@@ -764,7 +764,8 @@ routed, using per-phase fixed near-tie margins derived from the run's
 headed `distance from the GPU, f32 reference against emulated reference:` with
 the KL divergence and the logit deviation, worst and mean, of each side by side,
 followed by the S7 shadow verdict block (`shadow: PASS`, `shadow: FAIL`, or
-`shadow: NOT_EMULATED`).
+`shadow: NOT_EMULATED`), or by `shadow: LEFT_OUT` for a prompt its case does not
+emulate.
 
 `python3 scripts/score-gate-log.py <log>` scores a saved log again by the rule
 for phases that mix data types (each metric held to the strictest bound among
@@ -4577,7 +4578,14 @@ left behind, which the chain itself never hands back.
   (`GreedyTail::natural_stop`) exactly when the last of them is an end token.
   One cut short and one that runs past its end token both fail.
 - **Each generation ran the path it stands for.** Each made exactly one decode
-  recording; the replayed one reports no token from a chained submit
+  recording, unless the case says the backend refuses to replay its model's
+  decode (`Case::decode_refusal`; the two latent-attention models, `Mla`: Vulkan
+  has no record-once kernel for `Op::Mla`). Such a generation must have made no
+  recording, and the backend must name that reason for the last graph it
+  compiled (`GreedyTail::decode_refusal`), which the check reports as not
+  exercised; another reason, or none, fails, and so does a recording, so that
+  the expectation goes when the model replays. Such a model must chain nothing.
+  The replayed one reports no token from a chained submit
   (`GenStats::n_chained`) and never reached a chain
   (`GenStats::decode_chain_allowed` unset); the chained one reports exactly the
   count its length and the chain imply, and a full-length one must hold both
@@ -4607,10 +4615,10 @@ left behind, which the chain itself never hands back.
   generation; any other reuse the step reports is still an error). That row
   reads nothing the generation left, so the check runs the same generation again
   with end tokens ignored (`sampling.ignore_eos`): it must make one decode
-  recording, take chained tokens, and sample the driver's tokens for its whole
-  length, and its tail row is held to the driver's row there bit for bit. On the
-  RX 7900 XTX, Ternary-Bonsai-2-2B's prompt 2 stops so in every configuration
-  and its prompt 1 with the KV cache in q8_0.
+  recording (or be refused as above), take chained tokens, and sample the
+  driver's tokens for its whole length, and its tail row is held to the driver's
+  row there bit for bit. On the RX 7900 XTX, Ternary-Bonsai-2-2B's prompt 2
+  stops so in every configuration and its prompt 1 with the KV cache in q8_0.
 - **The production tokens are the reference's outside near ties.** The CPU
   reference is forced along the tokens the GPU chose, with the configuration's
   KV format, so both see the same context at every step. Wherever the
@@ -4934,6 +4942,31 @@ in the same process, with nothing global (`crates/infr-llama/tests/planted/`).
   ([`moe-port-token-test`](../backlog/moe-port-token-test.md)'s case). On the
   synthetic MoE, (d) scales one layer's routed down bank (`ffn_down_exps`) and
   (e) swaps every layer's routed gate and up banks.
+- **Latent attention's bugs**, on `synthetic-mla`
+  (`latent_attention_planted_bugs_fail_the_gate_on_the_cpu`, CPU reference) and
+  in layer 23 of GLM-4.7-Flash `Q2_K`, against its Float row
+  (`latent_attention_planted_bugs_fail_glm47_flashs_float_row_on_the_cpu`, CPU
+  reference, ignored: it needs the model and, per bug, a copy of the file). The
+  GLM run scores the model's own prompt alone. The synthetic run scores the
+  medium prompt alone, because the CPU's `Op::Mla` costs rows times keys and
+  every one of these bugs shows at any length; the short prompt alone has too
+  few rows for the top-1 check. `gpu_seam_tolerance_synthetic_mla` keeps all
+  three prompts. Weight bugs in one layer's two `Q8_0` banks: (m) the absorb
+  matrix (`attn_k_b`) and (n) the project matrix (`attn_v_b`) with each head's
+  matrix read transposed (the values quantized again), (o) and (p) the same two
+  banks with the first two heads' matrices swapped, and (q) the values read from
+  shifted key columns: each row of `attn_v_b` rotated by one block, which reads
+  the value at column `c` from the key row's column `c` plus one block, the last
+  block wrapping to the first where a kernel would run into the rotary columns.
+  Bugs in less of a bank: (r) one head's absorb matrix wrong (the second head
+  given the first's), and (s) the key row's latent columns read one column
+  higher, each head's `attn_k_b` output rows rotated by one, the last wrapping
+  to the first; (t) one head's project matrix wrong, as (r); and, the one small
+  one, (u) one head's absorb matrix in one layer times 1.01, through its blocks'
+  scales. A value stride other than the key row's cannot be written into the
+  file or the graph, so it is not planted here. (b) reaches `Op::Mla` as a score
+  mask that hides each row's own key (`Op::TopkMask` over the other keys), since
+  the op's `pos` also ropes the query and cannot be moved.
 - **Bugs in how a decode recording is driven**, neither in a graph nor in a
   weight, for the greedy check ("The greedy check"); a forced run executes each
   recording once and cannot carry them. (j) Every execution of a recording after
@@ -4953,17 +4986,23 @@ the bug, the run must fail it with a failure that names a metric, a non-finite
 logit or the routing at a prompt. Where a miss is on record ((c), (d) and (d1)
 in Int8 and in gemma-3's Float smoke row, (d1) in every other row, (d) in the
 synthetic MoE's), the ratio is printed and nothing more is asserted, so a
-tighter table later cannot break the test. Each bug and run prints a `PLANTED`
-line with its verdict and its worst ratio over the steady phases (from position
-2 on).
+tighter table later cannot break the test. One miss is exact, (u) in GLM's Float
+row (that class alone): a run that catches it fails too, so that the record is
+removed once it is stale. Each bug and run prints a `PLANTED` line with its
+verdict and its worst ratio over the steady phases (from position 2 on).
 
-CI runs the CPU demonstration and clippy with the feature in the `linux` job
-(`.github/workflows/ci.yml`); the GPU ones need a GPU and run by hand.
+CI runs the CPU demonstration, the test of the exact record and clippy with the
+feature in the `linux` job (`.github/workflows/ci.yml`); the GPU ones need a GPU
+and run by hand.
 
 ```text
-# no GPU or model: every bug on the synthetic llama and the synthetic MoE, CPU reference
+# no GPU or model: every bug on the synthetic models (llama, MoE, latent attention), CPU reference
 cargo nextest run -p infr-llama --release --features mutations --test gpu_tolerance \
   --no-capture -E 'test(planted_bugs_fail_the_gate_on_the_cpu)'
+# latent attention's bugs on GLM-4.7-Flash, CPU reference
+cargo nextest run -p infr-llama --release --features mutations --test gpu_tolerance \
+  --run-ignored only --no-capture \
+  -E 'test(latent_attention_planted_bugs_fail_glm47_flashs_float_row_on_the_cpu)'
 # the GPU demonstrations, one GPU process at a time
 INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --features mutations \
   --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(gpu_planted)'
@@ -4974,13 +5013,15 @@ INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --features mutations 
 the Linux machine:
 
 - **Not planted:** a dropped bias (q/k/v bias, Qwen2.5), any bug with the q8 KV
-  cache, any bug in a real MoE model (the synthetic MoE takes the router bias
-  and two in its routed expert banks; its batched and int8 expert kernels never
-  run), and any model but Qwen3-0.6B, Llama-3.2-1B Q4_K_M, gemma-3-1b,
-  ERNIE-4.5-0.3B F16 and the synthetic ones (the shadow demonstrations add
-  ERNIE-4.5-0.3B Q4_K_M, for the verdict only). Bugs (a) and (b) opt their
-  graphs out of the replayed decode, so the replayed decode never runs with
-  either of them planted; every other bug reaches it.
+  cache, any routed-expert bug in a real MoE model (the synthetic MoE takes the
+  router bias and two in its routed expert banks; its batched and int8 expert
+  kernels never run), and any model but Qwen3-0.6B, Llama-3.2-1B Q4_K_M,
+  gemma-3-1b, ERNIE-4.5-0.3B F16, GLM-4.7-Flash (latent attention's bugs) and
+  the synthetic ones (latent attention's bugs run on the CPU reference alone;
+  the shadow demonstrations add ERNIE-4.5-0.3B Q4_K_M, for the verdict only).
+  Bugs (a) and (b) opt their graphs out of the replayed decode, so the replayed
+  decode never runs with either of them planted, and no latent-attention bug
+  reaches it, since no `Op::Mla` decode replays; every other bug reaches it.
 - **The (c) and (d) catches on the synthetic llama are thin** (1.19x and 1.43x,
   below): the first to turn into misses if the synthetic model or its row
   changes.
@@ -5084,6 +5125,52 @@ What gemma adds:
   recorded miss: nothing is asserted either way.
 - **(e) gives finite logits on both GPUs here**, where on Qwen3 the RX 7900 XTX
   gives NaN.
+
+**Latent attention's bugs** on `synthetic-mla`, measured 2026-12-28 on the CPU
+reference against its Float row, medium prompt, each as the worst steady KL and
+mean KL over the row's bounds (the clean control is at 0):
+
+| Bug                                      | KL over bound | Mean KL over bound |
+| ---------------------------------------- | ------------- | ------------------ |
+| (b) mask drops the last visible key      | 7.8e4         | 1.4e5              |
+| (m) absorb matrix transposed             | 1.4e6         | 5.8e6              |
+| (n) project matrix transposed            | 1.8e6         | 6.4e6              |
+| (o) two heads' absorb matrices swapped   | 3.5e5         | 9.4e5              |
+| (p) two heads' project matrices swapped  | 3.2e5         | 8.1e5              |
+| (q) values read from shifted key columns | 1.7e6         | 6.9e6              |
+| (r) one head's absorb matrix wrong       | 1.4e5         | 4.0e5              |
+| (s) latent keys read one column off      | 1.1e6         | 5.9e6              |
+| (t) one head's project matrix wrong      | 1.3e5         | 3.7e5              |
+| (u) one head's absorb matrix x1.01       | 2.5           | 1.3                |
+
+The same bugs in layer 23 of GLM-4.7-Flash `Q2_K`, measured 2026-12-28 on the
+CPU reference against its Float row, the model's own prompt (the clean control
+is at 0):
+
+| Bug                                      | KL over bound | Mean KL over bound |
+| ---------------------------------------- | ------------- | ------------------ |
+| (b) mask drops the last visible key      | 6.1e4         | 5.3e4              |
+| (m) absorb matrix transposed             | 7.6e2         | 8.6e2              |
+| (n) project matrix transposed            | 7.3e3         | 6.0e3              |
+| (o) two heads' absorb matrices swapped   | 2.7e2         | 1.9e2              |
+| (p) two heads' project matrices swapped  | 3.0e3         | 2.2e3              |
+| (q) values read from shifted key columns | 4.3e3         | 2.3e3              |
+| (r) one head's absorb matrix wrong       | 2.2e2         | 1.9e2              |
+| (s) latent keys read one column off      | 1.1e3         | 1.1e3              |
+| (t) one head's project matrix wrong      | 2.2e3         | 1.3e3              |
+| (u) one head's absorb matrix x1.01       | **0.067**     | **0.089**          |
+
+GLM's Float row cannot see a 1% error in one head of one layer: (u) moves KL by
+1.80e-6 at worst, where the card's legitimate worst in that class is 1.38e-5,
+and `latent_attention_planted_bugs_fail_the_gate_on_the_cpu` holds that bug
+instead, on `synthetic-mla`, at 2.5 times its bound. The row without coopmat
+(`FloatNoCoopmat`: KL 1.8e-6, mean 2.4e-7) is another matter. (u)'s figures,
+1.80e-6 and a mean of 2.32e-7, lie on its bounds (1.0003 and 0.97 times), which
+is too close to call a catch, although the card's own worst without coopmat on
+this prompt is 2.43e-7. That class was not run with the bug planted. Once the
+emulated reference decides in place of a fixed row
+([plan 23](../plan/23-tolerance-by-data-type.md), S9), such a small error may
+become visible in the Float row too.
 
 **The synthetic MoE**, against its own row (`synthetic-moe`, set the same day
 from forced-routing runs; "The table" has it), measured the same day on the same
@@ -5739,6 +5826,57 @@ Every test ends as a pass, a fail or a printed `skip:` line, never a hang:
   runs scored the prefill on each chunk's last row only, under a submit cap of
   4: a harness workaround, removed with no table row changed.
 
+Latent attention (`Op::Mla`) has two subjects: `glm47-flash-q2k` (GLM-4.7-Flash
+`Q2_K` of `unsloth`, a `deepseek2` file, in `gpu_seam_tolerance_glm47_flash`)
+and `synthetic-mla` (`tests/support/latent.rs`,
+`gpu_seam_tolerance_synthetic_mla`), a `deepseek2` with GLM's latent widths and
+`Q8_0` absorbed matrices, small in layers, embedding, experts and vocabulary,
+for cards that cannot hold GLM. Its second layer routes, as GLM's later layers
+do, because a `deepseek2` model takes the batched prefill only with a routed
+layer whose expert banks have the batched kernels. Their rows are in `TABLE`
+(2026-12-28, Mesa RADV; GLM's from the RX 9060 XT alone, since it does not fit
+the integrated GPU), with the figures they were set from. `synthetic-mla` has no
+Int8 row, so `runs_for` gives it the float runs, which score its prefill at both
+chunk heights. Every routed-expert model without an Int8 row takes those runs,
+`gpu-ub32` among them: `synthetic-moe`'s gate runs it, and so do
+`gpu_seam_tolerance_own_routing_is_the_selection_it_runs` and the paged-experts
+tests, which loop over its runs.
+
+A case names the prompts it is emulated on (`gate::Case::emulated_prompts`).
+`glm47-flash-q2k` has a fourth prompt of its own after the gate's three
+(`forced::extra_prompts_of`) and is emulated on that one alone, since its
+emulated CPU references are slow: emulating the gate's three would take an
+estimated 4 to 5 hours cold, at about 36 emulated references a prompt (measured
+2026-12-28 on a quiet machine: an emulated reference takes 37 to 42 s at 12
+tokens, a plain one 56.6 s at 34 tokens and 326 s at 180). Every prompt, the
+fourth included, is scored against the f32 rows and generated from by the greedy
+check. A prompt left out of the emulation has no shadow verdict: each run logs
+it as `shadow: LEFT_OUT`, and the verdict's `not_exercised` says why;
+`synthetic-mla` holds the emulated comparison of `Op::Mla` on every prompt.
+
+What decides the emulated prompt: the shadow top-1 check needs `MIN_TOP1_SCORED`
+positions past the emulated class's near tie in the prefill and in the decode,
+so the prompt has to leave well over that many in each, and to cost little. It
+is the opening of the twenty-third psalm, 46 tokens. Counted on 2026-12-28 from
+its **f32** CPU reference, the positions whose top-1 margin clears Int8's 1.5
+nats:
+
+| Phase   | Counted | Narrowest counted margin | Widest uncounted margin |
+| ------- | ------- | ------------------------ | ----------------------- |
+| Prefill | 37 / 43 | 1.657                    | 1.483                   |
+| Decode  | 29 / 32 | 1.696                    | 0.724                   |
+
+The 24th widest margin is 4.11 nats in the prefill and 3.01 in the decode, so 24
+positions of each stay counted unless a margin moves by more than 1.5. The gate
+counts on the emulated reference instead, and there the RX 9060 XT's Int8 runs
+came to the same 37 and 29 (2026-12-28). Cold, that run computed 37 emulated
+references of 106 to 124 s each and took 90 minutes, with other work on the CPU
+for a part of it.
+
+Under an opt-in YaRN rope such a case is refused ("Under YaRN"). The gate's
+watchdog (`forced::watchdog`) excuses CPU reference time as each reference run
+finishes.
+
 `INFR_TEST_REQUIRE_MODELS` says what a model-backed test does without its model
 (`crates/infr-testkit/src/require_models.rs`). Which kind a model is depends on
 the test that reads it, so one model can be optional in one test and required in
@@ -6013,33 +6151,34 @@ environment layer. That is how a device here stands in for one it is not:
 scores every model on the prefill tier, decode kernels and attention chunking an
 RX 580 gets by default. `measure_gpu_tolerance` (also ignored) prints the full
 comparison for the models named in `INFR_TOL_MODELS` (keys of `MODELS` in
-`tests/support/forced.rs`), with `INFR_TOL_ONLY` to pick configurations and
-`INFR_TOL_PROMPTS`, `INFR_TOL_SUBMIT`, `INFR_TOL_HEAD`, `INFR_TOL_UBATCH` and
-`INFR_TOL_REPLAY=0` as diagnosis knobs; it is what the table was set from. Two
-more knobs answer "is this row wrong, or only sensitive": `INFR_TOL_ROWS=1`
-prints every scored position's KL (and each top-1 that differs, with the
-reference's margin) and the kernels the run built, and `INFR_TOL_SPLIT=<tokens>`
-keeps the reference's sequence but ends the prompt after that many tokens, so
-the same positions are scored with the prefill-to-decode boundary elsewhere (no
-shorter than the prompt a forced run accepts: `seam::forced_run` refuses one too
-short for a batched prefill). On a routed-expert model each comparison against
-the reference also prints a `ROUTE` line: how many of the run's own selections
-differ from the reference's, the widest margin among them, and each one as
-`position/layer:margin`, which is what a row's routing near tie is set from.
-`INFR_TOL_DEPTH=<tokens>` measures the deep case at that depth instead of the
-three prompts in `measure_gpu_tolerance`, and overrides the depth of
-`gpu_deep_tolerance_*` (`forced::gate_deep`, which defaults to `DEEP_DEPTH`,
-16384), while `INFR_TOL_DEEP_EMULATE=1` opts `forced::gate_deep` into running
-the emulated CPU reference and S7/S9 shadow + order-floor verdict on deep cases
-("At depth" below). `INFR_TOL_OWN_ROUTING=1` leaves the Vulkan runs on their own
-routers' selections, the comparison as it was before the routing was forced: a
-distance that goes away without it was a routing difference, one that stays is
-arithmetic. One configuration is for diagnosis only (`DIAGNOSIS_CONFIGS`): no
-gate scores it, and `measure_gpu_tolerance` runs it only when `INFR_TOL_ONLY`
-names it. `gpu-no-dp4a-kq` is the shipped configuration without the dp4a K-quant
-prefill GEMM. Every diagnosis configuration splits the int8 kernels, so each
-turns int8 on (`forced::int8_on`: the `kernels.vulkan.i8_dot` mask set in code
-over any config layer that turns it off, and `gemm.mmq`, `mmv_mrow.enabled`,
+`tests/support/forced.rs`, or a synthetic model's), with `INFR_TOL_ONLY` to pick
+configurations and `INFR_TOL_PROMPTS`, `INFR_TOL_SUBMIT`, `INFR_TOL_HEAD`,
+`INFR_TOL_UBATCH` and `INFR_TOL_REPLAY=0` as diagnosis knobs; it is what the
+table was set from. Two more knobs answer "is this row wrong, or only
+sensitive": `INFR_TOL_ROWS=1` prints every scored position's KL (and each top-1
+that differs, with the reference's margin) and the kernels the run built, and
+`INFR_TOL_SPLIT=<tokens>` keeps the reference's sequence but ends the prompt
+after that many tokens, so the same positions are scored with the
+prefill-to-decode boundary elsewhere (no shorter than the prompt a forced run
+accepts: `seam::forced_run` refuses one too short for a batched prefill). On a
+routed-expert model each comparison against the reference also prints a `ROUTE`
+line: how many of the run's own selections differ from the reference's, the
+widest margin among them, and each one as `position/layer:margin`, which is what
+a row's routing near tie is set from. `INFR_TOL_DEPTH=<tokens>` measures the
+deep case at that depth instead of the three prompts in `measure_gpu_tolerance`,
+and overrides the depth of `gpu_deep_tolerance_*` (`forced::gate_deep`, which
+defaults to `DEEP_DEPTH`, 16384), while `INFR_TOL_DEEP_EMULATE=1` opts
+`forced::gate_deep` into running the emulated CPU reference and S7/S9 shadow +
+order-floor verdict on deep cases ("At depth" below). `INFR_TOL_OWN_ROUTING=1`
+leaves the Vulkan runs on their own routers' selections, the comparison as it
+was before the routing was forced: a distance that goes away without it was a
+routing difference, one that stays is arithmetic. One configuration is for
+diagnosis only (`DIAGNOSIS_CONFIGS`): no gate scores it, and
+`measure_gpu_tolerance` runs it only when `INFR_TOL_ONLY` names it.
+`gpu-no-dp4a-kq` is the shipped configuration without the dp4a K-quant prefill
+GEMM. Every diagnosis configuration splits the int8 kernels, so each turns int8
+on (`forced::int8_on`: the `kernels.vulkan.i8_dot` mask set in code over any
+config layer that turns it off, and `gemm.mmq`, `mmv_mrow.enabled`,
 `moe.int8_experts` and `mmv_decode.enabled` pinned on), though the route masks
 (`kernels.vulkan.mrow`, `.mmv`) still apply and a device's fp32 decode GEMV
 (`gemv.kq_fma`) still decides its decode route: where the environment or a
@@ -6587,6 +6726,10 @@ untagged precision report or a run with zero emulated prompts fails the verdict.
 Without the `INFR_ROPE_*` variables every run uses `GateMode::TableWithShadow`
 as normal. `measure_gpu_tolerance` gates nothing and keeps printing every
 configuration.
+
+A case that leaves prompts out of its emulation (`gate::Case::emulated_prompts`,
+as `glm47-flash-q2k`'s does) is refused here, before any reference is computed:
+the table rows do not bind, so those prompts would be held to nothing.
 
 Verified gated on `Vulkan0` (AMD Radeon RX 7900 XTX, RADV NAVI31, Mesa
 `26.3.1-arch1.3`, `INFR_TOL_REFCACHE=on`) with

@@ -14,7 +14,7 @@
 //! (`docs/testing/gpu-tolerance.md`, "The greedy check").
 
 use crate::Config;
-use infr_core::graph::{AttnMask, Graph};
+use infr_core::graph::{AttnMask, Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 
 /// A bug in the graph a model builds.
@@ -27,7 +27,8 @@ pub enum Planted {
     RopeQueryAhead,
     /// Each query row's own key, the last one it may see, is left out of its attention, in every
     /// graph that does not start at position 0: every decode step and every prefill chunk after
-    /// the first. The first chunk is untouched.
+    /// the first. The first chunk is untouched. A latent attention (`Op::Mla`) gets it as a
+    /// score mask that hides the key (`drop_last_mla_key`).
     MaskDropsLastKey,
     /// The RMSNorm epsilon of every norm the model's `rms_eps` reaches, times this factor.
     RmsEpsScaled(f32),
@@ -95,6 +96,54 @@ pub(crate) fn query_positions(
 pub(crate) fn attention_span(c: &Config, start_pos: usize, batch: usize) -> (u32, u32) {
     let drop = usize::from(c.planted == Some(Planted::MaskDropsLastKey) && start_pos > 0);
     ((start_pos - drop) as u32, (start_pos + batch - drop) as u32)
+}
+
+/// [`Planted::MaskDropsLastKey`] on the latent attentions of `g`, built from `start_pos`: past
+/// position 0, each `Op::Mla` gets a score mask that hides the row's own key. Its `pos` cannot be
+/// moved as [`attention_span`] moves `Op::Attention`'s, since it also ropes the query. The mask
+/// is `Op::TopkMask` over every other key, whose indices are read as bit patterns, so they are
+/// uploaded into an F32 input.
+pub(crate) fn drop_last_mla_key(
+    c: &Config,
+    g: &mut Graph,
+    start_pos: usize,
+    step_i32: &mut Vec<(TensorId, Vec<i32>)>,
+) {
+    if c.planted != Some(Planted::MaskDropsLastKey) || start_pos == 0 {
+        return;
+    }
+    for mut op in std::mem::take(&mut g.ops) {
+        if let Op::Mla {
+            rows,
+            kv_len,
+            pos,
+            ref mut key_bias,
+            ..
+        } = op
+        {
+            assert!(key_bias.is_none(), "an indexer's mask is already there");
+            let top_k = kv_len - 1;
+            let ids = (pos..pos + rows)
+                .flat_map(|own| (0..kv_len).filter(move |&k| k != own))
+                .map(|k| k as i32)
+                .collect();
+            let idx = g.input(TensorDesc::new(vec![(rows * top_k) as usize], DType::F32));
+            let dst = g.internal(TensorDesc::new(
+                vec![rows as usize, kv_len as usize],
+                DType::F32,
+            ));
+            step_i32.push((idx, ids));
+            g.ops.push(Op::TopkMask {
+                idx,
+                dst,
+                rows,
+                kv_len,
+                top_k,
+            });
+            *key_bias = Some(dst);
+        }
+        g.ops.push(op);
+    }
 }
 
 /// The mask an attention is built with: `mask`, or for [`Planted::FullAttentionWindow`] a

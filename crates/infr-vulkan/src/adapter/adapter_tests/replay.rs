@@ -700,9 +700,9 @@ fn a_windowed_replay_from_a_negative_position_is_refused() {
     );
 }
 
-/// Compile asks [`graph_decode_eligible`], which refuses a batched attention before planning. It
-/// must answer as the full [`graph_decode_refusal`] does, for a replayable graph and for each
-/// reason to refuse one.
+/// Compile asks [`compile_refusal`], which refuses a batched attention before planning. Its answer
+/// ([`graph_decode_eligible`]) must be that of the full [`graph_decode_refusal`], for a replayable
+/// graph and for each reason to refuse one.
 #[test]
 fn the_early_refusal_answers_as_the_full_one() {
     type Change = fn(&mut RopeAttention);
@@ -997,4 +997,77 @@ fn a_replayed_decode_routes_the_biased_experts_afresh() {
         );
     }
     assert_eq!(be_.decode_recordings(), 3, "a fresh plan records its own");
+}
+
+/// A latent-attention layer's decode as the runner orders it: the key row, its rope in place in
+/// f32, then `Op::Mla`, which has no dyn kernel.
+fn mla_graph() -> Graph {
+    let mut g = super::kv_write_fusion::mla_kv_case(false).0;
+    let mut t = || g.input(TensorDesc::new(vec![4], DType::F32));
+    let (q, k_cache, wk_b, wv_b, dst) = (t(), t(), t(), t(), t());
+    g.push(Op::Mla {
+        q,
+        k_cache,
+        wk_b,
+        wv_b,
+        dst,
+        rows: 1,
+        kv_len: 1,
+        n_head: 1,
+        q_head_dim: 4,
+        kv_lora_rank: 4,
+        qk_nope_dim: 2,
+        qk_rope_dim: 2,
+        v_head_dim: 4,
+        scale: 1.0,
+        mask: infr_core::AttnMask::Causal,
+        pos: 0,
+        theta: 1e4,
+        freq_factors: None,
+        key_bias: None,
+    });
+    g
+}
+
+/// The name a graph with a batched attention is noted under: the attention's shape, or the
+/// opt-out or missing kernel that stands ahead of it.
+#[test]
+fn a_batched_graph_is_noted_under_its_attention_or_what_stands_ahead() {
+    let noted = |g: &Graph| compile_refusal(g).map(DecodeRefusal::name);
+    let mut batched = rope_attention(2, 1, 8, 4).g;
+    for op in &mut batched.ops {
+        if let Op::Attention { rows, .. } = op {
+            *rows = 2;
+        }
+    }
+    assert_eq!(noted(&batched), Some("AttentionShape"));
+    let latent = mla_graph();
+    let mla = latent.ops.last().expect("the graph has an Op::Mla").clone();
+    batched.ops.push(mla);
+    assert_eq!(noted(&batched), Some("Mla"));
+    batched.no_decode_replay = true;
+    assert_eq!(noted(&batched), Some("GraphOptOut"));
+}
+
+/// The name a latent-attention graph is refused under is the one the tolerance gate's cases
+/// expect of their models: the op with no dyn kernel, not the f32 key rope that stands before it
+/// and is refused on its own.
+#[test]
+fn a_latent_attention_graph_is_refused_as_mla() {
+    let key_row = super::kv_write_fusion::mla_kv_case(false).0;
+    let name = |g: &Graph| graph_decode_refusal(g).map(DecodeRefusal::name);
+    assert_eq!(name(&key_row), Some("F32Rope"));
+    assert_eq!(name(&mla_graph()), Some("Mla"));
+}
+
+/// The backend keeps why it refused the last graph it compiled.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn the_backend_keeps_why_it_refused_the_last_graph() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    assert_eq!(be_.decode_refusal(), None);
+    be_.compile(&mla_graph()).expect("compile");
+    assert_eq!(be_.decode_refusal(), Some("Mla"));
 }

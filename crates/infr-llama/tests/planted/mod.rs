@@ -9,7 +9,8 @@
 //! logit rows, and on a routed-expert model the experts its own routers selected there: the bug
 //! reached decode); where the gate must catch the bug, the run must fail it, naming a metric;
 //! where the doc records that it misses, the measured distance is printed and nothing more is
-//! asserted, so a tighter table later cannot break the test.
+//! asserted, so a tighter table later cannot break the test. An exact miss
+//! (`Target::exact_misses`) is the exception: a run that catches it fails.
 //!
 //! The greedy check's demonstrations are in [`greedy`]: bugs in how a decode recording is
 //! driven, which no teacher-forced run can show and that check must, and what its token rule sees
@@ -45,6 +46,15 @@ enum Bug {
     ReplayFeedsStaleToken,
     ReplayRewritesLastRow,
     FullAttentionWindow,
+    AbsorbTransposed,
+    ProjectTransposed,
+    AbsorbHeadsSwapped,
+    ProjectHeadsSwapped,
+    ValueColumnsShifted,
+    OneHeadAbsorbWrong,
+    KeyColumnsShifted,
+    OneHeadProjectWrong,
+    OneHeadAbsorbScaled,
 }
 
 /// The window [`Bug::FullAttentionWindow`] narrows full attention to: a quarter of the deep case's
@@ -54,7 +64,8 @@ const DEEP_WINDOW: usize = gate::DEEP_DEPTH / 4;
 
 /// What [`Bug::RmsEpsScaled`] multiplies the RMSNorm epsilon by.
 const EPS_FACTOR: f32 = 10.0;
-/// What [`Bug::FfnDownScaled`] and [`Bug::FfnDownBlockScaled`] scale their weights by.
+/// What [`Bug::FfnDownScaled`], [`Bug::FfnDownBlockScaled`] and [`Bug::OneHeadAbsorbScaled`]
+/// scale their weights by.
 const BLOCK_SCALE: f32 = 1.01;
 
 impl Bug {
@@ -78,6 +89,15 @@ impl Bug {
                 "(k) a replayed decode leaves the last V row it wrote negated"
             }
             Self::FullAttentionWindow => "(l) full attention narrowed to a window",
+            Self::AbsorbTransposed => "(m) one layer's absorb matrix read transposed",
+            Self::ProjectTransposed => "(n) one layer's project matrix read transposed",
+            Self::AbsorbHeadsSwapped => "(o) two heads' absorb matrices swapped",
+            Self::ProjectHeadsSwapped => "(p) two heads' project matrices swapped",
+            Self::ValueColumnsShifted => "(q) the values read from shifted key columns",
+            Self::OneHeadAbsorbWrong => "(r) one head's absorb matrix wrong in one layer",
+            Self::KeyColumnsShifted => "(s) the latent keys read one column off",
+            Self::OneHeadProjectWrong => "(t) one head's project matrix wrong in one layer",
+            Self::OneHeadAbsorbScaled => "(u) one head's absorb matrix x1.01 in one layer",
         }
     }
 
@@ -98,10 +118,11 @@ impl Bug {
     }
 
     /// Whether the gate may miss this bug on `t` in `class`, on every device: the misses
-    /// `docs/testing/gpu-tolerance.md` records. Such a run is measured and printed, never required to
-    /// pass or to fail. A row that only catches gross bugs (every Int8 row, and the rows a
-    /// target lists in [`Target::smoke`]) may miss the fine ones; a fine row only the single
-    /// mis-scaled block.
+    /// `docs/testing/gpu-tolerance.md` records, but for the exact ones
+    /// ([`Target::exact_misses`], which [`Bug::fault`] reads first). Such a run is measured and
+    /// printed, never required to pass or to fail. A row that only catches gross bugs (every
+    /// Int8 row, and the rows a target lists in [`Target::smoke`]) may miss the fine ones; a
+    /// fine row only the single mis-scaled block and what [`Target::fine_misses`] lists.
     fn may_miss(self, t: &Target, class: PathClass) -> bool {
         if class == Int8 || t.smoke.contains(&class) {
             matches!(
@@ -112,11 +133,25 @@ impl Bug {
             self == Self::FfnDownBlockScaled || t.fine_misses.contains(&self)
         }
     }
+
+    /// What a run of this bug on `t` in `class` that the gate `caught`, or not, breaks of the
+    /// record, if anything.
+    fn fault(self, t: &Target, class: PathClass, caught: bool) -> Option<&'static str> {
+        if t.exact_misses.contains(&(self, class)) {
+            caught.then_some(
+                "failed the gate, though its miss is on record: remove the stale entry from \
+                 the target's exact_misses and from docs/testing/gpu-tolerance.md",
+            )
+        } else {
+            (!caught && !self.may_miss(t, class)).then_some("passed the gate")
+        }
+    }
 }
 
 /// A model to plant bugs in and where they go.
 struct Target {
-    /// A `forced::MODELS` key, or `synthetic-f32` / [`forced::SYNTHETIC_MOE`].
+    /// A `forced::MODELS` key, `synthetic-f32`, [`forced::SYNTHETIC_MOE`] or
+    /// [`forced::SYNTHETIC_MLA`].
     key: &'static str,
     /// The tolerance table's row the model is scored against.
     table: &'static str,
@@ -134,14 +169,24 @@ struct Target {
     synthetic: bool,
     /// `forced::Case::batched_prefill`: `false` for the one model here with no batched prefill.
     batched_prefill: bool,
+    /// The one prompt plant runs score, by its place among the case's, or `None` for all of
+    /// them. For a model the others make too slow: the cost of the CPU's `Op::Mla` grows with
+    /// rows times keys. Only for a model whose bugs all show at any length, so that one prompt is
+    /// enough, and one with rows enough for the top-1 check. The model's gate test keeps every
+    /// prompt.
+    prompt: Option<usize>,
     /// The classes, besides Int8, whose row for this model the table labels a smoke check.
     smoke: &'static [PathClass],
     /// The two FFN projections [`Bug::GateUpSwapped`] swaps in every layer, by their names in
     /// the block.
     gate_up: (&'static str, &'static str),
-    /// The bugs this model's fine rows are on record as missing, besides the single mis-scaled
-    /// block every row misses.
+    /// The bugs this model's fine rows are on record as missing on some device, besides the
+    /// single mis-scaled block every row misses: a run may catch one or not.
     fine_misses: &'static [Bug],
+    /// Each bug one of this model's rows is on record as missing, with that row's class: a run
+    /// of that class that catches it fails, its entry being stale. It says nothing of the
+    /// model's other rows.
+    exact_misses: &'static [(Bug, PathClass)],
 }
 
 const QWEN3: Target = Target {
@@ -153,9 +198,11 @@ const QWEN3: Target = Target {
     neox: true,
     synthetic: false,
     batched_prefill: true,
+    prompt: None,
     smoke: &[],
     gate_up: ("ffn_gate", "ffn_up"),
     fine_misses: &[],
+    exact_misses: &[],
 };
 
 /// Llama-3.2-1B-Instruct: NORM (interleaved) rope and no per-head q/k norm, and a Q4_K_M file
@@ -170,9 +217,11 @@ const LLAMA32: Target = Target {
     neox: false,
     synthetic: false,
     batched_prefill: true,
+    prompt: None,
     smoke: &[],
     gate_up: ("ffn_gate", "ffn_up"),
     fine_misses: &[],
+    exact_misses: &[],
 };
 
 /// gemma-3-1b: the fused per-head norm and rope of Qwen3 (so the same pairing), and a Q4_K_M file
@@ -192,9 +241,11 @@ const GEMMA3: Target = Target {
     neox: true,
     synthetic: false,
     batched_prefill: true,
+    prompt: None,
     smoke: &[Float],
     gate_up: ("ffn_gate", "ffn_up"),
     fine_misses: &[],
+    exact_misses: &[],
 };
 
 const ERNIE_F16: Target = Target {
@@ -206,9 +257,11 @@ const ERNIE_F16: Target = Target {
     neox: false,
     synthetic: false,
     batched_prefill: true,
+    prompt: None,
     smoke: &[],
     gate_up: ("ffn_gate", "ffn_up"),
     fine_misses: &[],
+    exact_misses: &[],
 };
 
 /// ERNIE-4.5-0.3B Q4_K_M, laid out as the F16 file is.
@@ -221,9 +274,11 @@ const ERNIE_Q4: Target = Target {
     neox: false,
     synthetic: false,
     batched_prefill: true,
+    prompt: None,
     smoke: &[],
     gate_up: ("ffn_gate", "ffn_up"),
     fine_misses: &[],
+    exact_misses: &[],
 };
 
 const SYNTHETIC: Target = Target {
@@ -235,9 +290,11 @@ const SYNTHETIC: Target = Target {
     neox: false,
     synthetic: true,
     batched_prefill: true,
+    prompt: None,
     smoke: &[],
     gate_up: ("ffn_gate", "ffn_up"),
     fine_misses: &[],
+    exact_misses: &[],
 };
 
 /// The synthetic routed-expert model, held to its own row: forced along the reference's expert
@@ -254,9 +311,54 @@ const MOE: Target = Target {
     neox: false,
     synthetic: true,
     batched_prefill: false,
+    prompt: None,
     smoke: &[],
     gate_up: ("ffn_gate_exps", "ffn_up_exps"),
     fine_misses: &[Bug::FfnDownScaled],
+    exact_misses: &[],
+};
+
+/// The synthetic latent-attention model, held to its own row. Its matrix bugs go into
+/// `ffn_layer`'s absorb (`attn_k_b`) and project (`attn_v_b`) banks.
+const MLA: Target = Target {
+    key: forced::SYNTHETIC_MLA,
+    table: forced::SYNTHETIC_MLA,
+    ffn_layer: 1,
+    ffn_last: "ffn_down",
+    resid_layer: 1,
+    neox: false,
+    synthetic: true,
+    batched_prefill: true,
+    // The medium one: the short one has too few rows for the top-1 check.
+    prompt: Some(1),
+    smoke: &[],
+    gate_up: ("ffn_gate", "ffn_up"),
+    fine_misses: &[],
+    exact_misses: &[],
+};
+
+/// GLM-4.7-Flash, held to its own Float row, on the prompt of its own: of the case's prompts that
+/// cost little, the one with the most positions for the top-1 check. The bugs go into a
+/// routed-expert layer halfway up.
+const GLM: Target = Target {
+    key: "glm47-flash-q2k",
+    table: "GLM-4.7-Flash-Q2_K.gguf",
+    ffn_layer: 23,
+    ffn_last: "ffn_down_exps",
+    resid_layer: 23,
+    neox: false,
+    synthetic: false,
+    batched_prefill: true,
+    prompt: Some(gate::PROMPTS.len()),
+    smoke: &[],
+    gate_up: ("ffn_gate_exps", "ffn_up_exps"),
+    fine_misses: &[],
+    // One head's absorb matrix a little off in one layer of this many moves the logits far
+    // less than a card with the cooperative matrix legitimately does on this prompt, so no
+    // bound of the Float row that the card passes can catch it. The row without coopmat is
+    // tighter and has no entry. `synthetic-mla`, small enough to show the bug, holds it
+    // (`latent_attention_planted_bugs_fail_the_gate_on_the_cpu`).
+    exact_misses: &[(Bug::OneHeadAbsorbScaled, Float)],
 };
 
 /// The synthetic models' files, written for the test that opens them.
@@ -266,13 +368,24 @@ fn synthetic_file(key: &str) -> TempGguf {
             TempGguf::write("planted-src", &forced::synthetic_llama(Fill::Rand(0.0)))
         }
         forced::SYNTHETIC_MOE => TempGguf::write("planted-src-moe", &forced::synthetic_moe()),
+        forced::SYNTHETIC_MLA => TempGguf::write("planted-src-mla", &forced::synthetic_mla()),
         _ => panic!("{key} is not synthetic"),
     }
 }
 
+/// `case` with the prompts `t`'s plant runs score.
+fn with_prompts_of(t: &Target, mut case: Case) -> Case {
+    if let Some(pi) = t.prompt {
+        case.prompts = vec![case.prompts.swap_remove(pi)];
+        // Its indices name places among all the prompts.
+        case.emulated_prompts = gate::EmulatedPrompts::All;
+    }
+    case
+}
+
 /// The clean model of `t`, or `None` (printed) when it is not downloaded.
 fn open_clean(t: &Target) -> Option<Case> {
-    if t.synthetic {
+    let case = if t.synthetic {
         Some(forced::open_file(
             synthetic_file(t.key),
             true,
@@ -280,7 +393,8 @@ fn open_clean(t: &Target) -> Option<Case> {
         ))
     } else {
         forced::open_or_skip(t.key)
-    }
+    };
+    case.map(|c| with_prompts_of(t, c))
 }
 
 /// A copy of `t`'s model with `bug` in it: written into a copy of the file, or planted in the
@@ -294,6 +408,8 @@ fn open_planted(t: &Target, bug: Bug) -> Case {
     let mut p = Patch::open(&src);
     let n_layer = p.arch_u64("block_count") as usize;
     let down = format!("blk.{}.ffn_down.weight", t.ffn_layer);
+    let absorb = format!("blk.{}.attn_k_b.weight", t.ffn_layer);
+    let project = format!("blk.{}.attn_v_b.weight", t.ffn_layer);
     match bug {
         Bug::FfnDownScaled => p.scale(
             &format!("blk.{}.{}.weight", t.ffn_layer, t.ffn_last),
@@ -332,6 +448,19 @@ fn open_planted(t: &Target, bug: Bug) -> Case {
             }
         }
         Bug::NibbleMap => p.swap_nibbles(&down),
+        Bug::AbsorbTransposed => p.transpose_heads(&absorb),
+        Bug::ProjectTransposed => p.transpose_heads(&project),
+        Bug::AbsorbHeadsSwapped => p.swap_first_heads(&absorb),
+        Bug::ProjectHeadsSwapped => p.swap_first_heads(&project),
+        // The values are the key row's first columns, so reading them shifted is a shift of the
+        // input columns of the matrix that reads them.
+        Bug::ValueColumnsShifted => p.rotate_input_blocks(&project),
+        Bug::OneHeadAbsorbWrong => p.copy_head(&absorb, 0, 1),
+        Bug::OneHeadProjectWrong => p.copy_head(&project, 0, 1),
+        Bug::OneHeadAbsorbScaled => p.scale_head(&absorb, 1, BLOCK_SCALE),
+        // A score against key column `c + 1` is one against column `c` with the absorbed query
+        // shifted the same way.
+        Bug::KeyColumnsShifted => p.rotate_output_rows(&absorb),
         Bug::RouterIgnoresBias => {
             for l in 0..n_layer {
                 p.zero(&format!("blk.{l}.exp_probs_b.bias"));
@@ -359,7 +488,11 @@ fn open_patched(t: &Target, tag: &str, p: Patch, synth: Option<TempGguf>) -> Cas
     let file = TempGguf::write_copy(dir, &format!("planted-{}-{tag}", t.key), &p.bytes);
     drop(p);
     drop(synth);
-    forced::open_file(file, t.synthetic, t.batched_prefill)
+    let mut case = forced::open_file(file, t.synthetic, t.batched_prefill);
+    if !t.synthetic {
+        forced::hold_to_gate(t.key, &mut case);
+    }
+    with_prompts_of(t, case)
 }
 
 /// One run of one prompt: the digests of what it computed before its first decode row and from
@@ -521,10 +654,10 @@ fn demonstrate(t: &Target, on: ForcedOn, runs: &[(&str, PathClass)], bugs: &[Bug
                     bug.label()
                 ));
             }
-            if caught.is_empty() && !bug.may_miss(t, class) {
+            if let Some(fault) = bug.fault(t, class, !caught.is_empty()) {
                 wrong.push(format!(
-                    "{} on {run} ({class:?}) passed the gate: KL {kl:.3}x and mean KL {mean:.3}x \
-                     its bound",
+                    "{} on {run} ({class:?}) {fault}: KL {kl:.3}x and mean KL {mean:.3}x its \
+                     bound",
                     bug.label()
                 ));
             }
@@ -557,6 +690,55 @@ const DENSE_BUGS: &[Bug] = &[
     Bug::AttnResidualDropped,
     Bug::RopePairing,
 ];
+
+/// What the synthetic latent-attention model takes: each of its two matrices read wrongly, and
+/// the attention core's mistakes.
+const MLA_BUGS: &[Bug] = &[
+    Bug::AbsorbTransposed,
+    Bug::ProjectTransposed,
+    Bug::AbsorbHeadsSwapped,
+    Bug::ProjectHeadsSwapped,
+    Bug::MaskDropsLastKey,
+    Bug::ValueColumnsShifted,
+    Bug::OneHeadAbsorbWrong,
+    Bug::KeyColumnsShifted,
+    Bug::OneHeadProjectWrong,
+    Bug::OneHeadAbsorbScaled,
+];
+
+/// The latent attention's bugs on the synthetic model, on the CPU reference, against its own
+/// row, on the medium prompt.
+#[test]
+fn latent_attention_planted_bugs_fail_the_gate_on_the_cpu() {
+    demonstrate(&MLA, ForcedOn::CpuReference, &[("gpu", Float)], MLA_BUGS);
+}
+
+/// An exact miss is held both ways and in its own class alone, and a bug with no record has to
+/// be caught.
+#[test]
+fn an_exact_miss_fails_once_the_gate_catches_it() {
+    let listed = Bug::OneHeadAbsorbScaled;
+    assert_eq!(listed.fault(&GLM, Float, false), None);
+    let stale = listed.fault(&GLM, Float, true).expect("a stale entry");
+    assert!(stale.contains("remove the stale entry"), "{stale}");
+    assert_eq!(
+        Bug::OneHeadAbsorbWrong.fault(&GLM, Float, false),
+        Some("passed the gate")
+    );
+    assert_eq!(
+        listed.fault(&GLM, FloatNoCoopmat, false),
+        Some("passed the gate")
+    );
+    assert_eq!(listed.fault(&GLM, FloatNoCoopmat, true), None);
+}
+
+/// The same bugs in one of GLM-4.7-Flash's layers, held to its Float row on the CPU reference.
+/// Each bug costs a copy of the model file and a CPU forward.
+#[test]
+#[ignore = "needs GLM-4.7-Flash Q2_K and disk room for a copy of it"]
+fn latent_attention_planted_bugs_fail_glm47_flashs_float_row_on_the_cpu() {
+    demonstrate(&GLM, ForcedOn::CpuReference, &[("gpu", Float)], MLA_BUGS);
+}
 
 /// The hooks are wired, on the CPU reference (no GPU or model needed): every planted bug changes
 /// the synthetic model's output, and the gate catches every one [`Bug::may_miss`] does not allow

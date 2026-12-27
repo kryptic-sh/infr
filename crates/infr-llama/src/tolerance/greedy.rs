@@ -3,14 +3,14 @@
 //!
 //! A teacher-forced run builds, records and executes a fresh decode plan for every step, so it
 //! never replays one recording at advancing positions and never chains several steps into one
-//! submit (`docs/testing/gpu-tolerance.md`). Here the same prompt is generated greedily on one device and
-//! configuration by the production call (chained where its backend allows), by the same call with
-//! the chain off (one replay of a single recording per token), and by the teacher-forced driver
-//! left to its own argmax. They must stop at the same step, choose the same tokens and leave the
-//! same KV behind, bit for bit: one more per-token step after each generation, which attends over
-//! every row it wrote, must give the same logits. That comparison is between runs of one device
-//! and needs no tolerance. The tokens are then held to the CPU reference fed the same tokens, by
-//! the table's top-1 rule ([`TokenScore`]).
+//! submit (`docs/testing/gpu-tolerance.md`). Here the same prompt is generated greedily on one
+//! device and configuration by the production call (chained where its backend allows), by the same
+//! call with the chain off (one replay of a single recording per token), and by the teacher-forced
+//! driver left to its own argmax. They must stop at the same step, choose the same tokens and leave
+//! the same KV behind, bit for bit: one more per-token step after each generation, which attends
+//! over every row it wrote, must give the same logits. That comparison is between runs of one
+//! device and needs no tolerance. The tokens are then held to the CPU reference fed the same
+//! tokens, by the table's top-1 rule ([`TokenScore`]).
 //!
 //! Like [`super::gate`], this is the one check the tests and `infr tune check` both run, and it
 //! prints nothing itself: measured values go to the caller's [`Log`], and what it could not
@@ -24,10 +24,15 @@ use anyhow::{Context, Result};
 use infr_core::precision::PrecisionReport;
 
 mod chain;
+mod replay;
+#[cfg(test)]
+#[path = "greedy/greedy_tests.rs"]
+mod tests;
 
 use chain::{
     ChainVerdict, boundary_resume_chain_verdict, chain_bound, chain_off_failures, chain_verdict,
 };
+use replay::{ReplayVerdict, replay_verdict};
 
 /// The configurations of a gate's runs the greedy check drives as well: one per set of decode
 /// kernels a recording can hold (the shipped ones, the int8-free ones, and the q8 KV cache's).
@@ -118,26 +123,27 @@ pub struct GreedyOutcome {
 ///   generation must have sampled exactly that many tokens and report a natural stop exactly when
 ///   the driver's last of them is an end token, so one cut short, and one that ran past its end
 ///   token, both fail.
-/// - Each generation ran the path it stands for: one decode recording; with the chain off no
-///   chained token and no chain reached; for a model [`Case::chains`] marks as chaining, where the
-///   production generation's own backend allowed a chain of two or more
-///   ([`GreedyTail::chain_allowed`]), exactly the tokens the length and the chain imply
-///   (`chained_of`), and a full-length generation must hold chained tokens and at least one that
-///   is not. Where that backend allowed less, no chain is compared, and the check says so in
-///   [`GreedyOutcome::not_exercised`].
+/// - Each generation ran the path it stands for: one decode recording (none, for a model whose
+///   replay the backend is expected to refuse, [`Case::decode_refusal`], with the backend naming
+///   that reason, and then no chain either); with the chain off no chained token and no chain
+///   reached; for a model [`Case::chains`] marks as chaining, where the production generation's
+///   own backend allowed a chain of two or more ([`GreedyTail::chain_allowed`]), exactly the
+///   tokens the length and the chain imply (`chained_of`), and a full-length generation must
+///   hold chained tokens and at least one that is not. Where that backend allowed less, no chain
+///   is compared, and the check says so in [`GreedyOutcome::not_exercised`].
 /// - Each generation's tokens are the driver's, and its tail row is the driver's row at that
 ///   position bit for bit. Where the step after it resumed a recurrent model from the prefill
 ///   boundary ([`GreedyTail::resumed_at_boundary`]), its row reads no state the generation left,
-///   so the same generation runs again with end tokens ignored; that run must make one decode
-///   recording, satisfy the same chain rule where it stands for the chained path (respecting
+///   so the same generation runs again with end tokens ignored; that run must record as above,
+///   satisfy the same chain rule where it stands for the chained path (respecting
 ///   `!Case::chains` and a backend that allows no chain), and sample the driver's tokens for the
 ///   whole length, and its tail row is held to the driver's row at the end.
 ///
 /// Over a configuration, the production tokens are then held to the CPU reference fed the same
 /// tokens, at the row's steady near-tie margin, with at least [`MIN_TOP1_SCORED`] steps above it.
 /// A routed-expert model's tokens are not: left to its own routers a run legitimately parts from
-/// the reference at a router near tie (`docs/testing/gpu-tolerance.md`), which the token rule cannot tell
-/// from a wrong token.
+/// the reference at a router near tie (`docs/testing/gpu-tolerance.md`), which the token rule
+/// cannot tell from a wrong token.
 ///
 /// The device and the chain length are those of the engine configuration `test`'s model was
 /// loaded with. An error is a run that could not be made, a run naming no configuration, or a
@@ -450,7 +456,7 @@ impl Checker<'_> {
         for f in chain_off_failures(replayed.chained, replayed.chain_allowed) {
             self.failures.push(format!("{at}: {f}"));
         }
-        match chain_verdict(chained, self.test.chains, GREEDY_STEPS, self.chain, want) {
+        match chain_verdict(chained, self.chains(), GREEDY_STEPS, self.chain, want) {
             ChainVerdict::Ok => {}
             ChainVerdict::NotExercised(why) => self.note_not_exercised(name, &why),
             ChainVerdict::Fail(fs) => self
@@ -459,7 +465,29 @@ impl Checker<'_> {
         }
     }
 
-    /// Record that a configuration allowed no chain, once for each configuration and reason.
+    /// Whether the model's decode chains: not one the backend is expected to refuse to replay.
+    fn chains(&self) -> bool {
+        self.test.chains && self.test.decode_refusal.is_none()
+    }
+
+    /// Hold the recordings `t` made to what the case says of its model; `made_by` names the
+    /// generation in a failure.
+    fn check_recordings(&mut self, name: &str, made_by: &str, t: &GreedyTail) -> bool {
+        match replay_verdict(t, self.test.decode_refusal) {
+            ReplayVerdict::Ok => true,
+            ReplayVerdict::NotExercised(why) => {
+                self.note_not_exercised(name, &why);
+                true
+            }
+            ReplayVerdict::Fail(why) => {
+                self.failures.push(format!("{made_by} {why}"));
+                false
+            }
+        }
+    }
+
+    /// Record that a configuration allowed no chain or no replay, once for each configuration and
+    /// reason.
     fn note_not_exercised(&mut self, name: &str, why: &str) {
         let key = self.key;
         let line = format!("{key} {name}: {why}");
@@ -488,13 +516,7 @@ impl Checker<'_> {
             ..
         } = path;
         let want = own.len();
-        if t.recordings != 1 {
-            self.failures.push(format!(
-                "{at}: the {what} generation made {} decode recordings, not one replayed \
-                 for every step",
-                t.recordings
-            ));
-        }
+        self.check_recordings(config.name, &format!("{at}: the {what} generation"), t);
         // A token that differs is reported as that, also where it moved the stop.
         let shared = t.ids.len().min(want);
         if let Some(s) = (0..shared).find(|&s| t.ids[s] != own[s]) {
@@ -559,8 +581,6 @@ impl Checker<'_> {
         what: &str,
         run_chain: Option<usize>,
     ) -> Result<Option<GreedyTail>> {
-        let at = &prompt.at;
-        let &TokenPath { own_full, .. } = path;
         let full = self.tail(
             config,
             prompt,
@@ -568,19 +588,33 @@ impl Checker<'_> {
             run_chain,
             true,
         )?;
+        Ok(self.judge_rerun(config, prompt, path, what, run_chain, full))
+    }
+
+    /// Judge `full`, a generation run again with end tokens ignored, and return it where its
+    /// tail row is still to be compared.
+    fn judge_rerun(
+        &mut self,
+        config: &mut ConfigRun,
+        prompt: &PromptRun,
+        path: &TokenPath,
+        what: &str,
+        run_chain: Option<usize>,
+        full: GreedyTail,
+    ) -> Option<GreedyTail> {
+        let at = &prompt.at;
+        let &TokenPath { own_full, .. } = path;
         config.precision.merge(&full.precision);
+        let replayed_as_expected = self.check_recordings(
+            config.name,
+            &format!("{at}: the {what} generation with end tokens ignored"),
+            &full,
+        );
         let mut run_failures = Vec::new();
-        if full.recordings != 1 {
-            run_failures.push(format!(
-                "{at}: the {what} generation with end tokens ignored made {} decode \
-                 recordings, not one replayed for every step",
-                full.recordings
-            ));
-        }
         match boundary_resume_chain_verdict(
             &full,
             run_chain,
-            self.test.chains,
+            self.chains(),
             GREEDY_STEPS,
             self.chain,
         ) {
@@ -593,9 +627,9 @@ impl Checker<'_> {
                 );
             }
         }
-        if !run_failures.is_empty() {
+        if !run_failures.is_empty() || !replayed_as_expected {
             self.failures.extend(run_failures);
-            return Ok(None);
+            return None;
         }
         if full.ids != own_full || full.resumed_at_boundary {
             self.failures.push(format!(
@@ -608,9 +642,9 @@ impl Checker<'_> {
                     ""
                 },
             ));
-            return Ok(None);
+            return None;
         }
-        Ok(Some(full))
+        Some(full)
     }
 
     /// Log what one prompt's two generations did.

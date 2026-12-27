@@ -177,17 +177,14 @@ Every slice reports `pp512` at depth 0, 16,384 and 32,768.
 
 `deepseek32` keeps S1's core until the flash kernel takes a key bias.
 
-**The gate.** The tolerance table has no `deepseek2` model today: the present
-kernel is held by its kernel case and by CPU comparisons of synthetic models.
-Before S1 it gets two:
+**The gate.** The tolerance table holds `Op::Mla` on two models
+([`gpu-tolerance.md`](../testing/gpu-tolerance.md#running-it)):
 
-- **GLM-4.7-Flash `Q2_K`** (11.3 GB). Its CPU references are slow, computed once
-  and cached. Its bound comes from the emulated gate, computed and not fitted.
-  Today's kernel is scored first, on the RX 9060 XT, so that S1 and S2 have a
-  figure to be compared with.
-- **A synthetic model** for cards under 12 GB, which never run GLM, and for CI's
-  CPU part. It needs GLM's widths (a key row of 576, values of 512), or it never
-  reaches S2's kernel; it saves in layers, experts and vocabulary instead.
+- `glm47-flash-q2k` for cards with the room, and `synthetic-mla` for every card,
+  whose planted mistakes CI runs on the CPU.
+- Their rows were set on 2026-12-28 from today's kernel by the table's rule,
+  GLM's from the RX 9060 XT alone. S1 and S2 are measured against them
+  unchanged.
 
 ## Done when
 

@@ -966,6 +966,196 @@ fn gate_deep_reads_infr_tol_deep_emulate_from_the_environment() {
     );
 }
 
+/// A case that stops emulating a prompt loses its shadow verdict, so the list is held here:
+/// every model of the gate but GLM-4.7-Flash is emulated on all its prompts, and GLM alone has
+/// a prompt beside the gate's, which is the one it emulates.
+#[test]
+fn only_glm_has_a_prompt_of_its_own_and_emulates_only_it() {
+    use infr_llama::tolerance::gate::{EmulatedPrompts, PROMPTS};
+
+    let synthetics = [
+        "synthetic-f32",
+        "synthetic-f16",
+        forced::SYNTHETIC_MOE,
+        forced::SYNTHETIC_MOE_MIXED,
+        forced::SYNTHETIC_MLA,
+    ];
+    let keys = forced::MODELS
+        .iter()
+        .map(|&(key, ..)| key)
+        .chain(forced::DIR_MODELS.iter().map(|m| m.key))
+        .chain(synthetics);
+    let mut restricted = Vec::new();
+    let mut extended = Vec::new();
+    for key in keys {
+        if let EmulatedPrompts::Only { indices, .. } = forced::emulated_prompts_of(key) {
+            restricted.push((key, indices));
+        }
+        if !forced::extra_prompts_of(key).is_empty() {
+            extended.push((key, forced::extra_prompts_of(key).len()));
+        }
+    }
+    assert_eq!(restricted, [("glm47-flash-q2k", &[PROMPTS.len()][..])]);
+    assert_eq!(extended, [("glm47-flash-q2k", 1)]);
+    // A case opened without its model is not one the lists above speak for.
+    for key in synthetics {
+        let case = forced::open_case(key).expect("synthetic model");
+        assert_eq!(case.emulated_prompts, EmulatedPrompts::All, "{key}");
+    }
+    // What the lists say is what a case of the model gets, shown on a model that is here.
+    let mut case = forced::open_case("synthetic-f32").expect("synthetic model");
+    let had = case.prompts.len();
+    assert_eq!(had, PROMPTS.len());
+    forced::hold_to_gate("glm47-flash-q2k", &mut case);
+    assert_eq!(case.prompts.len(), had + 1);
+    let left_out: Vec<bool> = (0..case.prompts.len())
+        .map(|pi| case.emulated_prompts.left_out(pi).is_some())
+        .collect();
+    assert_eq!(left_out, [true, true, true, false]);
+}
+
+/// The list's indices are into a case's own prompts, so a case whose prompts are replaced (a
+/// deep case) or cut down (a measurement of some of them) drops the list.
+#[test]
+fn a_case_with_other_prompts_drops_the_list_of_emulated_ones() {
+    use infr_llama::tolerance::gate::EmulatedPrompts;
+
+    let mut case = forced::open_case("synthetic-f32").expect("synthetic model");
+    case.emulated_prompts = EmulatedPrompts::Only {
+        indices: &[1],
+        why: "",
+    };
+    let measured = forced::measure_reference_case(&case, &[2]);
+    assert_eq!(measured.emulated_prompts, EmulatedPrompts::All);
+    forced::make_deep(&mut case, 1);
+    assert_eq!(case.emulated_prompts, EmulatedPrompts::All);
+}
+
+/// A prompt a case leaves out of its emulation is scored against the rows as before, has no
+/// shadow verdict, neither a pass nor a refusal, and is said to be left out.
+#[test]
+fn a_prompt_left_out_of_the_emulation_has_no_shadow_verdict() {
+    use infr_llama::tolerance::gate::{self, Comparison, EmulatedPrompts, GateMode};
+    use infr_llama::tolerance::shadow::ShadowRunStatus;
+
+    let mut clean = forced::open_case("synthetic-f32").expect("synthetic model");
+    clean.emulated_prompts = EmulatedPrompts::Only {
+        indices: &[1, 2],
+        why: "the reason given",
+    };
+    let reference = forced::reference(&clean);
+    let report = f32_report();
+    let cmp = Comparison {
+        key: "synthetic-f32",
+        table: "synthetic-f32",
+        reference: &reference,
+        test: &clean,
+        on: infr_llama::seam::ForcedOn::CpuReference,
+        emulated: true,
+        gate_mode: GateMode::TableWithShadow,
+    };
+    let mut log = String::new();
+    let eval = gate::evaluate_with_emulation(
+        &cmp,
+        &[("gpu", Float)],
+        |_, _, _, _| {},
+        |_, _, g| g.precision = Some(report.clone()),
+        |_| f32_emulation(),
+        &mut |ev| log.push_str(&ev.to_string()),
+    )
+    .expect("evaluation");
+    assert!(eval.failures.is_empty(), "{:?}", eval.failures);
+    let run = &eval.runs[0];
+    assert_eq!(run.prompts.iter().flatten().count(), clean.prompts.len());
+    assert_eq!(run.emulated.iter().map(|e| e.0).collect::<Vec<_>>(), [1, 2]);
+    let shadow = run.shadow.as_ref().expect("shadow outcome");
+    assert_eq!(
+        shadow.prompts.iter().map(|p| p.0).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(shadow.status, ShadowRunStatus::Pass, "{shadow:?}");
+    assert_eq!(log.matches("shadow: PASS").count(), 2, "{log}");
+    assert!(!log.contains("NOT_EMULATED"), "{log}");
+    let n = clean.prompts[0].len();
+    let line = format!("prompt 0 ({n} tokens), shadow: LEFT_OUT (the reason given)");
+    assert!(log.contains(&line), "{line}: {log}");
+    let noted = format!("synthetic-f32 prompt 0 ({n} tokens): not emulated");
+    assert!(
+        eval.not_exercised.iter().any(|l| l.starts_with(&noted)),
+        "{noted}: {:?}",
+        eval.not_exercised
+    );
+}
+
+/// Under the emulated gate a prompt left out would be held to nothing, so the case is refused:
+/// by the evaluation, and by the gate before it computes any reference.
+#[test]
+fn an_emulated_gate_refuses_a_case_that_leaves_prompts_out() {
+    use infr_llama::tolerance::gate::{self, Comparison, EmulatedPrompts, GateMode};
+
+    const SAID: &str = "synthetic-f32: the case emulates only prompts [1, 2] (the reason given), \
+                        and under the emulated gate";
+    let clean = forced::open_case("synthetic-f32").expect("synthetic model");
+    let only = |indices| EmulatedPrompts::Only {
+        indices,
+        why: "the reason given",
+    };
+    let mut restricted = forced::reference_case(&clean);
+    restricted.emulated_prompts = only(&[1, 2]);
+    let reference = gate::Reference::new(&restricted).expect("reference");
+    let cmp = Comparison {
+        key: "synthetic-f32",
+        table: "synthetic-f32",
+        reference: &reference,
+        test: &clean,
+        on: infr_llama::seam::ForcedOn::CpuReference,
+        emulated: true,
+        gate_mode: GateMode::Emulated,
+    };
+    let runs = [("gpu", Float)];
+    let refused = gate::evaluate_with_emulation(
+        &cmp,
+        &runs,
+        |_, _, _, _| panic!("no run is made of a refused case"),
+        |_, _, _| {},
+        |_| f32_emulation(),
+        &mut |_| {},
+    )
+    .map(|_| ())
+    .expect_err("an emulated gate took a case that leaves a prompt out");
+    assert!(refused.to_string().starts_with(SAID), "{refused:#}");
+
+    // The gate itself, its model under test loaded with YaRN: a qwen3, an arch that takes it,
+    // and the refusal reads nothing else of that model. The reference case also names a prompt
+    // it does not have, which its reference refuses, so only a refusal made ahead of the
+    // reference says what is asserted here.
+    let file = infr_testkit::gguf::TempGguf::write("yarn-refusal", &oracle::synthetic_qwen3());
+    let mut yarn = forced::reference_case(&clean);
+    let mut config = forced::env_cfg();
+    config.rope.scaling = infr_core::config::RopeScaling::Yarn;
+    config.rope.scale = Some(4.0);
+    config.rope.yarn_orig_ctx = Some(128);
+    yarn.model = infr_llama::SeamModel::load_with(file.path(), None, std::sync::Arc::new(config))
+        .expect("load under YaRN");
+    restricted.emulated_prompts = only(&[9]);
+    let refused = gate::check(
+        "synthetic-f32",
+        "synthetic-f32",
+        &restricted,
+        &yarn,
+        &runs,
+        &mut |_| {},
+    )
+    .map(|_| ())
+    .expect_err("the gate took a case that leaves prompts out under YaRN");
+    assert!(
+        refused
+            .to_string()
+            .starts_with("synthetic-f32: the case emulates only prompts [9]"),
+        "{refused:#}"
+    );
+}
+
 /// When a deep case opts into `deep_emulate`, `evaluate_with_emulation` runs the shadow verdict
 /// with known-defect checking kept off (`KNOWN_DEFECTS` stays scoped to short prompts), and
 /// under `GateMode::Emulated` still surfaces shadow bound/mixed failures instead of dropping them.
@@ -2013,7 +2203,8 @@ fn a_context_short_of_the_deep_floor_keeps_its_prefill_tail_on_f32_attention() {
 
 /// A measurement, not a gate: the precision report of every configuration the gate runs
 /// ([`infr_llama::tolerance::gate::runs_for`]) on the models named in `INFR_PRECISION_MODELS`
-/// (keys of [`forced::MODELS`]), over all three prompts, one block per configuration.
+/// (keys of [`forced::MODELS`]), over every prompt of the model's case, one block per
+/// configuration.
 #[test]
 #[ignore = "measurement: needs cached models and a Vulkan GPU"]
 fn measure_precision() {
@@ -2031,8 +2222,9 @@ fn measure_precision() {
         let table = forced::table_name(key);
         let runs = infr_llama::tolerance::gate::runs_for(table)
             .unwrap_or_else(|| panic!("{table} has no row"));
+        let prompts: Vec<usize> = (0..case.prompts.len()).collect();
         for (name, class) in runs {
-            let (r, ..) = precision_runs(&case, forced::gpu_config_edit(name), &[0, 1, 2]);
+            let (r, ..) = precision_runs(&case, forced::gpu_config_edit(name), &prompts);
             eprintln!("PRECISION {key} on {device}: {name} ({class:?})\n{r}");
         }
     }
@@ -2057,6 +2249,13 @@ fn gpu_seam_tolerance_synthetic_f16() {
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_tolerance_synthetic_moe() {
     forced::gate(forced::SYNTHETIC_MOE);
+}
+
+/// The synthetic latent-attention model, with GLM-4.7-Flash's widths, against its rows.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn gpu_seam_tolerance_synthetic_mla() {
+    forced::gate(forced::SYNTHETIC_MLA);
 }
 
 /// What a forced run reads back as a router's own selection is the selection its expert layer
@@ -2382,6 +2581,13 @@ fn gpu_seam_tolerance_ernie_q4() {
 #[ignore = "needs ERNIE-4.5-0.3B F16 and a Vulkan GPU"]
 fn gpu_seam_tolerance_ernie_f16() {
     forced::gate("ernie-0.3b-f16");
+}
+
+/// GLM-4.7-Flash, a `deepseek2` file: latent attention and routed experts.
+#[test]
+#[ignore = "needs GLM-4.7-Flash Q2_K and a Vulkan GPU"]
+fn gpu_seam_tolerance_glm47_flash() {
+    forced::gate("glm47-flash-q2k");
 }
 
 /// The EXL3 model, a model directory (`INFR_EXL3_DUMP_MODEL`, `forced::DIR_MODELS`),

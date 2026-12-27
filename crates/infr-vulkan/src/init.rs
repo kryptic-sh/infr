@@ -461,6 +461,7 @@ impl VulkanBackend {
                 act_peak: AtomicU64::new(0),
                 vram_checkpoints: VramCheckpoints::default(),
                 decode_recordings: AtomicU64::new(0),
+                decode_refusal: Mutex::new(None),
                 precision: precision::PrecisionLog::default(),
                 dense_epoch_move_in: AtomicU64::new(0),
                 i8cm_kq_counts: [const { AtomicU64::new(0) }; 3],

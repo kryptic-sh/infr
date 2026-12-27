@@ -640,7 +640,7 @@ on every command. Run GPU commands one at a time.
   `cargo build --workspace --locked`, `cargo nextest run --workspace --locked`,
   `cargo test --doc --workspace --locked`,
   `RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links -D rustdoc::private_intra_doc_links" cargo doc --workspace --no-deps --locked --keep-going`,
-  `cargo nextest run -p infr-llama --locked --features mutations --test gpu_tolerance -E 'test(planted_bugs_fail_the_gate_on_the_cpu) | test(/^planted::shadow::tests::/)'`,
+  `cargo nextest run -p infr-llama --locked --features mutations --test gpu_tolerance -E 'test(planted_bugs_fail_the_gate_on_the_cpu) | test(=planted::an_exact_miss_fails_once_the_gate_catches_it) | test(/^planted::shadow::tests::/)'`,
   `cargo audit` and `cargo machete`. The doc check fails on a public item's doc
   linking to a private one.
 - CI updates to the latest stable Rust (the `kryptic-sh/actions/rust-setup` step

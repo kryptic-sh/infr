@@ -18,6 +18,16 @@ use std::fmt::Write as _;
 /// and the device-memory rule that keeps it off a discrete one without the room for it.
 #[path = "hostroom.rs"]
 mod hostroom;
+/// The synthetic latent-attention model.
+#[path = "latent.rs"]
+mod latent;
+/// The absorbed-MLA fixture [`latent`] builds its model with.
+#[allow(
+    dead_code,
+    reason = "the gate builds one deepseek2 model, without the indexer"
+)]
+#[path = "mla_fixture.rs"]
+mod mla_fixture;
 /// The resident run's floor the gate's device-memory rule prices; shared with `cpu_backend/`,
 /// which uses more of it.
 #[expect(
@@ -31,6 +41,7 @@ mod placement_room;
 mod routed;
 use infr_llama::{EngineConfig, SeamModel};
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+pub use latent::{SYNTHETIC_MLA, synthetic_mla};
 pub use routed::{SYNTHETIC_MOE, route_line, self_check_on_a_synthetic_moe, synthetic_moe};
 
 /// [`SYNTHETIC_MOE`] with one expert bank of its second layer in `I2S`, which the load rewrites.
@@ -164,6 +175,11 @@ pub const MODELS: &[(&str, &str, &str)] = &[
         "unsloth/Qwen3-30B-A3B-GGUF",
         "Qwen3-30B-A3B-Q4_K_M.gguf",
     ),
+    (
+        "glm47-flash-q2k",
+        "unsloth/GLM-4.7-Flash-GGUF",
+        "GLM-4.7-Flash-Q2_K.gguf",
+    ),
 ];
 
 /// A model that is a Hugging Face directory rather than a GGUF in the HF cache, found through an
@@ -263,10 +279,12 @@ pub fn max_dev(a: &ForcedLogits, b: &ForcedLogits) -> f32 {
         .fold(0.0, infr_testkit::nan_max)
 }
 
-/// The [`Case`] for a [`MODELS`] key — [`gate::PROMPTS`] tokenized — or for `synthetic-f32` /
+/// The [`Case`] for a [`MODELS`] key — [`gate::PROMPTS`] tokenized, then the model's own
+/// ([`extra_prompts_of`]) — or for `synthetic-f32` /
 /// `synthetic-f16` ([`synthetic_llama`] with f32 or f16 projections), [`SYNTHETIC_MOE`]
-/// ([`synthetic_moe`]) or [`SYNTHETIC_MOE_MIXED`] ([`synthetic_moe_mixed`]), each prompted with
-/// ids at the same three lengths; `None` when a cached model is not downloaded.
+/// ([`synthetic_moe`]), [`SYNTHETIC_MOE_MIXED`] ([`synthetic_moe_mixed`]) or [`SYNTHETIC_MLA`]
+/// ([`synthetic_mla`]), each prompted with ids at the same three lengths; `None` when a cached
+/// model is not downloaded.
 pub fn open_case(key: &str) -> Option<Case> {
     open_case_scaled(key, None)
 }
@@ -321,14 +339,83 @@ pub fn open_case_scaled(key: &str, scaled: Option<(&str, f32)>) -> Option<Case> 
         let file = TempGguf::write(&format!("tolerance-{key}"), &synthetic_moe());
         return Some(open_file(file, true, false));
     }
+    if key == SYNTHETIC_MLA {
+        let file = TempGguf::write(&format!("tolerance-{key}"), &synthetic_mla());
+        let mut case = open_file(file, true, true);
+        hold_to_gate(key, &mut case);
+        return Some(case);
+    }
     let path = find_model(key)?;
     let bytes = std::fs::metadata(&path).map_or(0, |md| md.len());
     let model = load(&path);
+    let mut case = gate::Case::of_model(model).expect("the model's prompts");
+    hold_to_gate(key, &mut case);
     Some(Case {
-        case: gate::Case::of_model(model).expect("the model's prompts"),
+        case,
         bytes,
         _file: None,
     })
+}
+
+/// Make `case` the one the gate holds its model `key` to: its refusal to replay, its prompts
+/// beside [`gate::PROMPTS`] and the prompts it is emulated on.
+pub fn hold_to_gate(key: &str, case: &mut gate::Case) {
+    case.decode_refusal = decode_refusal_of(key);
+    for text in extra_prompts_of(key) {
+        let ids = case
+            .model
+            .encode(text)
+            .expect("encode the model's own prompt");
+        case.prompts.push(ids);
+    }
+    case.emulated_prompts = emulated_prompts_of(key);
+}
+
+/// The prompts the gate's model `key` has after [`gate::PROMPTS`], which its own rows, greedy
+/// check and cached references take in like the others.
+pub fn extra_prompts_of(key: &str) -> &'static [&'static str] {
+    match key {
+        "glm47-flash-q2k" => &[GLM_EMULATED_PROMPT],
+        _ => &[],
+    }
+}
+
+/// Where [`GLM_EMULATED_PROMPT`] stands among GLM-4.7-Flash's prompts.
+const GLM_EMULATED: &[usize] = &[gate::PROMPTS.len()];
+
+/// The prompt GLM-4.7-Flash is emulated on, and only it: the twenty-third psalm (King James
+/// version) as far as a place whose continuation is as well known.
+const GLM_EMULATED_PROMPT: &str = "The Lord is my shepherd; I shall not want. He maketh me to lie \
+     down in green pastures: he leadeth me beside the still waters. He restoreth my soul: he \
+     leadeth me in the paths of";
+
+/// [`gate::Case::decode_refusal`] of the gate's model `key`: Vulkan has no record-once kernel for
+/// `Op::Mla`, so no latent-attention model's decode replays.
+fn decode_refusal_of(key: &str) -> Option<&'static str> {
+    match key {
+        "glm47-flash-q2k" | SYNTHETIC_MLA => Some("Mla"),
+        _ => None,
+    }
+}
+
+/// [`gate::Case::emulated_prompts`] of the gate's model `key`. GLM-4.7-Flash's cold CPU
+/// references would take hours for every prompt, so it has a prompt of its own for the emulation
+/// ([`extra_prompts_of`]). What decides that prompt: it has to leave well over `MIN_TOP1_SCORED`
+/// positions, in the prefill and in the decode, whose reference margin clears the emulated class's
+/// near tie, and to cost little. It was picked by the f32 reference's counts
+/// (`docs/testing/gpu-tolerance.md`), and the gate counts on the emulated reference. A change that
+/// lowers either count there below `MIN_TOP1_SCORED` shows as the shadow gate's vacuity failure
+/// (an `UNEXPECTED` line in the log), and the prompt then needs choosing again.
+pub fn emulated_prompts_of(key: &str) -> gate::EmulatedPrompts {
+    match key {
+        "glm47-flash-q2k" => gate::EmulatedPrompts::Only {
+            indices: GLM_EMULATED,
+            why: "emulating every prompt of this model takes hours of CPU references, so it has \
+                  one of its own for that; `synthetic-mla` holds the emulated comparison of \
+                  `Op::Mla` on every prompt",
+        },
+        _ => gate::EmulatedPrompts::All,
+    }
 }
 
 /// The prompts of a synthetic model, one per role of [`gate::PROMPTS`] (short, medium, long
@@ -358,8 +445,10 @@ pub fn open_file(file: TempGguf, synthetic: bool, batched_prefill: bool) -> Case
             model,
             batched_prefill,
             chains: false,
+            decode_refusal: None,
             tail: None,
             deep_emulate: false,
+            emulated_prompts: gate::EmulatedPrompts::All,
         }
     } else {
         gate::Case {
@@ -381,6 +470,7 @@ pub fn table_name(key: &str) -> &'static str {
         "synthetic-f32" => "synthetic-f32",
         "synthetic-f16" => "synthetic-f16",
         SYNTHETIC_MOE => SYNTHETIC_MOE,
+        SYNTHETIC_MLA => SYNTHETIC_MLA,
         _ if dir_model(key).is_some() => dir_model(key).map_or("", |m| m.table),
         _ => {
             MODELS
@@ -713,6 +803,8 @@ pub fn selected_prompts(n_prompts: usize, prompts: Option<&[usize]>) -> Vec<usiz
 /// [`gate_deep`].
 pub fn measure_reference_case(case: &Case, selected: &[usize]) -> gate::Case {
     let mut ref_case = reference_case(case);
+    // The list's indices are into all the prompts, and a measurement reads no list.
+    ref_case.emulated_prompts = gate::EmulatedPrompts::All;
     ref_case.prompts = selected
         .iter()
         .map(|&pi| case.prompts[pi].clone())
@@ -1259,6 +1351,8 @@ pub fn open_deep_case(key: &str, depth: usize) -> Option<Case> {
 /// of [`gate::DEEP_TAIL`] rows, with no chat prompt.
 pub fn make_deep(case: &mut Case, depth: usize) {
     case.prompts = vec![deep_prompt(&case.model, depth)];
+    // A list of the short prompts says nothing of this one, which `deep_emulate` decides.
+    case.emulated_prompts = gate::EmulatedPrompts::All;
     case.chat_prompt = None;
     case.tail = Some(gate::DEEP_TAIL);
 }
@@ -1539,8 +1633,10 @@ pub fn reference_case(case: &Case) -> gate::Case {
         chat_prompt: case.chat_prompt.clone(),
         batched_prefill: case.batched_prefill,
         chains: case.chains,
+        decode_refusal: case.decode_refusal,
         tail: case.tail,
         deep_emulate: case.deep_emulate,
+        emulated_prompts: case.emulated_prompts,
     }
 }
 

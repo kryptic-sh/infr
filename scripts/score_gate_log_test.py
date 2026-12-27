@@ -161,6 +161,16 @@ CASES = {
         1,
         "1 prompts not emulated",
     ),
+    "a prompt its case leaves out": (
+        PURE + "    m gpu (Int8) prompt 1 (99 tokens), shadow: LEFT_OUT (why)\n",
+        0,
+        "m gpu prompt 1: left out of the emulation by its case, not scored",
+    ),
+    "only prompts left out": (
+        "    m gpu (Int8) prompt 1 (99 tokens), shadow: LEFT_OUT (why)\n",
+        2,
+        "log with no phase scored",
+    ),
     "output printed twice": (PURE + PURE, 0, "3 phases scored"),
     "two different runs of one name": (PURE + edit(PURE, "1.6663e-12", "1.7e-12"), 0, "6 phases"),
     "a skipped model": (PURE + "    skip: big needs memory\n", 0, "skipped: skip: big"),

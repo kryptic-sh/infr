@@ -128,6 +128,7 @@ impl<'a> Reference<'a> {
     }
 
     pub(super) fn with_cache(case: &'a Case, cache: Option<&'a RefCache>) -> Result<Self> {
+        case.emulated_prompts.check(case.prompts.len())?;
         let oracle = Oracle::new(&case.model, cache)?;
         let mut runs = Vec::with_capacity(case.prompts.len());
         let mut served = Vec::new();

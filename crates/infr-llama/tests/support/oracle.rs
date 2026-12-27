@@ -1295,7 +1295,7 @@ fn a_declared_order_moves_the_scored_reference_and_not_the_floor() {
 
 /// [`forced::synthetic_llama`] as a qwen3 (the arch that takes run-time YaRN): the keys under
 /// `qwen3.`, and the per-head q/k norms every qwen3 layer carries.
-fn synthetic_qwen3() -> infr_testkit::gguf::SyntheticModel {
+pub fn synthetic_qwen3() -> infr_testkit::gguf::SyntheticModel {
     use infr_testkit::gguf::{Fill, Meta, TensorSpec};
     let mut m = forced::synthetic_llama(Fill::Rand(0.0));
     for (k, v) in &mut m.meta {

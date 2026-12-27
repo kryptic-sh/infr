@@ -47,6 +47,8 @@ mod moe_small_m;
 mod moe_switches;
 #[path = "adapter_tests/op_tap.rs"]
 mod op_tap;
+#[path = "adapter_tests/precision_filing.rs"]
+mod precision_filing;
 #[path = "adapter_tests/quant_blocks.rs"]
 mod quant_blocks;
 #[path = "adapter_tests/refusals.rs"]

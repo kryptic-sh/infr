@@ -15,6 +15,9 @@ const Q4K_QS: usize = 16;
 /// Bytes per `Q6_K` block; its super-block scale `d` (f16) is the last two.
 const Q6K_BYTES: usize = 210;
 
+/// Bytes per `Q8_0` block: `d` (f16), then 32 `i8` values.
+const Q8_BYTES: usize = 34;
+
 /// A model file's bytes and its parsed header, edited tensor by tensor.
 pub struct Patch {
     pub gguf: Gguf,
@@ -146,6 +149,101 @@ impl Patch {
         let copy = self.bytes[ra.clone()].to_vec();
         self.bytes.copy_within(rb.clone(), ra.start);
         self.bytes[rb].copy_from_slice(&copy);
+    }
+
+    /// The `Q8_0` bank `name`, `[in, out, heads]`, with each head's matrix read transposed: the
+    /// stored values taken as `[out, in]`. The values are quantized again, block by block.
+    pub fn transpose_heads(&mut self, name: &str) {
+        let (dt, shape, range) = self.tensor(name);
+        assert_eq!(dt, DType::Q8_0, "{name}");
+        let (n_in, n_out) = (shape[0], shape[1]);
+        for head in self.bytes[range].chunks_exact_mut(infr_gguf::nbytes(dt, n_in * n_out)) {
+            let stored: Vec<f32> = head
+                .as_chunks::<Q8_BYTES>()
+                .0
+                .iter()
+                .flat_map(|blk| {
+                    let d = half::f16::from_le_bytes([blk[0], blk[1]]).to_f32();
+                    blk[2..].iter().map(move |&q| d * f32::from(q as i8))
+                })
+                .collect();
+            let read: Vec<f32> = (0..n_in * n_out)
+                .map(|k| stored[k / n_in + (k % n_in) * n_out])
+                .collect();
+            for (blk, v) in head
+                .as_chunks_mut::<Q8_BYTES>()
+                .0
+                .iter_mut()
+                .zip(read.as_chunks::<{ Q8_BYTES - 2 }>().0)
+            {
+                let d = half::f16::from_f32(v.iter().fold(0f32, |m, x| m.max(x.abs())) / 127.0);
+                blk[..2].copy_from_slice(&d.to_le_bytes());
+                let d = d.to_f32();
+                for (q, &x) in blk[2..].iter_mut().zip(v) {
+                    *q = if d == 0.0 {
+                        0
+                    } else {
+                        (x / d).round() as i8 as u8
+                    };
+                }
+            }
+        }
+    }
+
+    /// The matrices of the first two heads of the bank `name`, `[in, out, heads]`, trade places.
+    pub fn swap_first_heads(&mut self, name: &str) {
+        let (dt, shape, range) = self.tensor(name);
+        assert!(shape[2] >= 2, "{name} has one head");
+        let head = infr_gguf::nbytes(dt, shape[0] * shape[1]);
+        let (a, b) = self.bytes[range][..2 * head].split_at_mut(head);
+        a.swap_with_slice(b);
+    }
+
+    /// Head `to`'s matrix of the bank `name`, `[in, out, heads]`, replaced by head `from`'s.
+    pub fn copy_head(&mut self, name: &str, from: usize, to: usize) {
+        let (dt, shape, range) = self.tensor(name);
+        assert!(from.max(to) < shape[2], "{name} has {} heads", shape[2]);
+        let head = infr_gguf::nbytes(dt, shape[0] * shape[1]);
+        let src = range.start + from * head..range.start + (from + 1) * head;
+        self.bytes.copy_within(src, range.start + to * head);
+    }
+
+    /// Every value of head `head`'s matrix in the `Q8_0` bank `name`, `[in, out, heads]`, times
+    /// `factor`, through the blocks' scales, each rounded to f16.
+    pub fn scale_head(&mut self, name: &str, head: usize, factor: f32) {
+        let (dt, shape, range) = self.tensor(name);
+        assert_eq!(dt, DType::Q8_0, "{name}");
+        assert!(head < shape[2], "{name} has {} heads", shape[2]);
+        let len = infr_gguf::nbytes(dt, shape[0] * shape[1]);
+        for blk in self.bytes[range][head * len..(head + 1) * len]
+            .as_chunks_mut::<Q8_BYTES>()
+            .0
+        {
+            let d = half::f16::from_le_bytes([blk[0], blk[1]]).to_f32() * factor;
+            blk[..2].copy_from_slice(&half::f16::from_f32(d).to_le_bytes());
+        }
+    }
+
+    /// Each head's output rows of the bank `name`, `[in, out, heads]`, rotated by one towards
+    /// higher outputs: output `c` of its product then takes output `c - 1`'s value, the first
+    /// the last's. Moves bytes, so no value is rounded.
+    pub fn rotate_output_rows(&mut self, name: &str) {
+        let (dt, shape, range) = self.tensor(name);
+        let row = infr_gguf::nbytes(dt, shape[0]);
+        for head in self.bytes[range].chunks_exact_mut(row * shape[1]) {
+            head.rotate_right(row);
+        }
+    }
+
+    /// Each row of the `Q8_0` bank `name` rotated one block towards higher columns: a product
+    /// with it then reads the value at column `c` from the input's column `c` plus one block,
+    /// and the last block's values from the input's first. Moves bytes, so no value is rounded.
+    pub fn rotate_input_blocks(&mut self, name: &str) {
+        let (dt, shape, range) = self.tensor(name);
+        assert_eq!(dt, DType::Q8_0, "{name}");
+        for row in self.bytes[range].chunks_exact_mut(infr_gguf::nbytes(dt, shape[0])) {
+            row.rotate_right(Q8_BYTES);
+        }
     }
 
     /// Every value of tensor `name` zeroed (an f32 tensor).

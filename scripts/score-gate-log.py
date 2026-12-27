@@ -18,6 +18,9 @@ Exit status:
    though nothing in it fails here, or a phase or routing is undecided (the log does not hold
    what decides it). 2 wins over 1.
 
+A prompt its case leaves out of the emulation (`shadow: LEFT_OUT`) is listed and not scored: it
+is neither a pass nor a prompt that was not emulated.
+
 A run without a verdict whose test then passed was scored against its table only; it is listed,
 and is not missing evidence.
 
@@ -60,7 +63,7 @@ MATH_LINE = re.compile(r"^\s*(prefill|decode|denoise): (.*)$")
 MATH_FIELDS = re.compile(r"^(?P<head>[^;]*);.*?\blinear (?P<linear>[^;]*);.*\bKV (?P<kv>[^;]*)")
 HEADER = re.compile(
     r"^\s*(?P<label>(?P<model>\S+) (?P<config>\S+) \([^)]*\) prompt (?P<prompt>\d+)[^,]*), "
-    r"shadow: (?P<verdict>PASS|FAIL|NOT_EMULATED)\b"
+    r"shadow: (?P<verdict>PASS|FAIL|NOT_EMULATED|LEFT_OUT)\b"
 )
 PHASE_START = re.compile(r"^\s*(first|prefill|decode)\s+\[")
 PHASE = re.compile(
@@ -213,7 +216,7 @@ def parse(lines):
 
 def check_block(block):
     """Refuse a verdict whose block is not whole."""
-    if block["verdict"] == "NOT_EMULATED":
+    if block["verdict"] in ("NOT_EMULATED", "LEFT_OUT"):
         return
     if not block["math"]:
         raise Unparsed("no precision block")
@@ -344,6 +347,9 @@ def report(blocks, log, out):
                 seen[key] = True
                 accounted.add(block["segment"])
                 out.write(f"{name}: NOT_EMULATED\n")
+                continue
+            if block["verdict"] == "LEFT_OUT":
+                out.write(f"{name}: left out of the emulation by its case, not scored\n")
                 continue
             scored = [(row, score(block, row)) for row in block["phases"]]
             flips = score_routing(block)

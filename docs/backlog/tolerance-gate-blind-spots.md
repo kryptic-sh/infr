@@ -37,9 +37,10 @@ Routed-expert (MoE) models:
   simulated (`ActEmu::Candidate` reaches them since plan 23 S3b), then decide
   the CPU block size with its speed measured.
 - **The routing near tie has no rule for a model that never selects
-  differently:** 1.5 times zero is 0, and the first device that differs at a
-  real near tie fails. The top-1 near tie has a floor (0.25 nats, 1 nat); a
-  selection-score floor would have to be argued per model. Not decided.
+  differently.** `synthetic-mla`'s is decided: the smallest value that is still
+  a set one, below every margin of its reference. That fails the first device
+  that differs at a real near tie; a selection-score floor, like the top-1 near
+  tie's, would have to be argued per model. Not decided for others.
 - **A paged MoE model cannot be forced:** `execute_paged_moe` refuses
   `expert_ids`.
 - **`Op::MoeRoute` repeats the router dispatch choice** at four sites under

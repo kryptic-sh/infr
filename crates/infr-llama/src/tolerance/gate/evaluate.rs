@@ -2,7 +2,8 @@
 //! ([`evaluate_with`]), what was measured per run, and what failed.
 
 use super::{
-    Case, Event, GpuConfig, Log, Overridden, Reference, entry, forced_with, gpu_config, overridden,
+    Case, EmulatedPrompts, Event, GpuConfig, Log, Overridden, Reference, entry, forced_with,
+    gpu_config, overridden,
 };
 use crate::seam::{EmulationRefused, ForcedLogits, ForcedOn};
 use crate::tolerance::known_defects::RunEnv;
@@ -336,6 +337,7 @@ pub fn evaluate_with_emulation(
     mut table_builder: impl FnMut(&PrecisionReport) -> Result<Emulation, Refusal>,
     log: Log,
 ) -> Result<Evaluation> {
+    refuse_left_out(cmp.gate_mode, cmp.key, cmp.reference.case)?;
     let mut outcomes = start_outcomes(cmp, runs)?;
     let mut states: Vec<RunState> = runs.iter().map(|_| RunState::default()).collect();
     let mut evaluator = Evaluator {
@@ -396,6 +398,23 @@ pub fn evaluate_with_emulation(
         bound_failures,
         not_exercised,
     })
+}
+
+/// Refuse a case that leaves prompts out of its emulation where [`GateMode::Emulated`] gates:
+/// no table row binds there, so those prompts would be held to nothing.
+pub(super) fn refuse_left_out(gate_mode: GateMode, key: &str, case: &Case) -> Result<()> {
+    let EmulatedPrompts::Only { indices, why } = case.emulated_prompts else {
+        return Ok(());
+    };
+    let all = (0..case.prompts.len()).all(|pi| case.emulated_prompts.left_out(pi).is_none());
+    anyhow::ensure!(
+        gate_mode != GateMode::Emulated || all,
+        "{key}: the case emulates only prompts {indices:?} ({why}), and under the emulated gate \
+         (an opt-in YaRN rope) no table row binds, so its other prompts would be held to \
+         nothing. Run it without the INFR_ROPE_* variables, or set the case's emulated_prompts \
+         to EmulatedPrompts::All and allow for the time"
+    );
+    Ok(())
 }
 
 /// What one run of an evaluation keeps across the prompts, beside its [`RunOutcome`].
@@ -531,7 +550,10 @@ impl Evaluator<'_> {
         };
         (self.seen)(pi, name, &g, Some(&s));
         self.judge_phases(at, &s, entry);
-        if self.run_emulated() {
+        let left_out = reference.case.emulated_prompts.left_out(pi);
+        if let Some(why) = left_out.filter(|_| self.run_emulated()) {
+            self.note_left_out(at, why);
+        } else if self.run_emulated() {
             let (emulated, shadow_verdict) = reference.emulate_and_log(
                 &at.label,
                 r,
@@ -551,6 +573,24 @@ impl Evaluator<'_> {
         merge_steady(outcome, &s);
         outcome.prompts.push(Some(s));
         Ok(())
+    }
+
+    /// Say that a prompt the case leaves out of its emulation has no shadow verdict: in the log
+    /// for each run, and once among what was not exercised.
+    fn note_left_out(&mut self, at: &PromptRun, why: &str) {
+        (self.log)(Event::Values(&format!(
+            "{}, shadow: LEFT_OUT ({why})\n",
+            at.label
+        )));
+        let line = format!(
+            "{} prompt {} ({} tokens): not emulated, so no run has a shadow verdict for it: {why}",
+            self.cmp.key,
+            at.pi,
+            at.ids.len()
+        );
+        if !self.findings.not_exercised.contains(&line) {
+            self.findings.not_exercised.push(line);
+        }
     }
 
     /// Log what the run's dispatches computed in and merge it into the run's report.

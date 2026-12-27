@@ -71,7 +71,7 @@ fn tiny_llama_model() -> infr_testkit::gguf::SyntheticModel {
     SyntheticModel { meta, tensors }
 }
 
-fn tiny_llama_gguf(tag: &str) -> infr_testkit::gguf::TempGguf {
+pub fn tiny_llama_gguf(tag: &str) -> infr_testkit::gguf::TempGguf {
     infr_testkit::gguf::TempGguf::write(tag, &tiny_llama_model())
 }
 

@@ -139,6 +139,13 @@ O(kv_len) chain:
   softmax by query rows, all 32 lanes on float2 scores, M/S stats pinned in the
   owning simdgroup's registers; P·V by output columns with O fragments held in
   registers). Analytic causal/window masking, zero-padded partial query tiles.
+  The V of a key dead for the whole tile is zeroed, in the KV blocks at the
+  mask's edges only (`flash_pv`). A check per 8-key piece in every block took
+  35% of `pp512@d16k` and 59% of `pp4@d16k` on Qwen3-0.6B (M3 Pro, 2026-12-27).
+  The zeroing needs a 512 B scratch, so 8.5 KB of threadgroup memory a group
+  instead of 8 KB at hd 128, and 10.5 instead of 10 KB in the 4-row build.
+  Against a kernel with neither scratch nor mask that costs nothing measurable
+  there: `pp512@d16k` 696.4 against 698.1 t/s, `pp4@d16k` 95.8 against 95.7.
   Templated over compile-time head_dim (hd 64/128/256 instantiations — the
   fully-unrolled loops were worth +38% alone; hd=256 is gemma, whose absence was
   a 3× prefill crater); NSG=8 benched slower.

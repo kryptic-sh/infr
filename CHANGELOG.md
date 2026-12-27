@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Long chats read a new message much faster on Metal**, with the default f16
+  KV cache. On an Apple M3 Pro, with 16,384 tokens of context, Qwen3-0.6B reads
+  4 new tokens about 2.5 times as fast and 512 about 1.5 times. Since 0.5.0 the
+  f16 prefill kernels for head widths 64, 128 and 256 masked unused cache rows
+  in every step of their innermost loop; now only where there can be any. The
+  output is the same, bit for bit.
 - **The `tekken` and `pixtral` pre-tokenizers split as llama.cpp does**, not as
   the regex in Mistral's `tokenizer.json`: only ASCII letters have a case, so a
   run such as `ПриветМир` or `éAb` stays one pre-token. Ids are unchanged on the

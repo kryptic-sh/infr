@@ -1,4 +1,4 @@
-# Remaining masked-V NaN exposures (partial-tile diagonals, Metal vector/decode, Mac occupancy)
+# Remaining masked-V NaN exposures (partial-tile diagonals, Metal vector/decode)
 
 2026-11-30.
 
@@ -33,13 +33,19 @@ deep-prompt NaN, turned out not to be this: it is the AMD Windows driver's
   (`abs_max <= pos + rows - 1 <= kv_len - 1`), never an unwritten or padded one,
   so it cannot re-open the exposure this item reports — only a non-finite value
   in a row the model wrote. Closing it needs a per-row mask in the V fragment.
-- **Owed to a Mac measurement: the scratch costs 512 B of threadgroup memory.**
-  The hd128/256 coop prefill kernel goes from 8 KB to 8.5 KB, which may drop it
-  from four threadgroups per core to three — the kernel was chosen on occupancy
-  (the file's own note). Measure `infr bench` on a Mac; a 128 B per-threadgroup
-  scratch is the alternative if it costs.
-- **Untested instantiations of the changed body:** the hd64 and hd256 builds and
-  `attnflash2_q8kv_hd64` share it and no test runs those compile-time shapes.
+- **Not timed: the single-simdgroup kernel** (`attnflash_f16kv`, for head widths
+  without a cooperative build) still masks per fragment in its innermost loop.
+  The f16 cooperative kernels did too, and lost 16% to 59% of their speed at a
+  depth of 16,384 on an M3 Pro (three models); they now mask only the KV blocks
+  at an edge (`flash_pv`). Time it on a model with such a head width before
+  changing it.
+- **HYPOTHESIS, not shown: a missing barrier in `flash_v_frag`.** It writes its
+  scratch for the next piece with no barrier after the `simdgroup_load` of the
+  piece before; Vulkan's version has one there on purpose
+  (`attn_flash_vtile.glsl`). No test has shown a wrong value.
+- **What `served` shows in the Metal NaN test:** that a pipeline was built, not
+  that it was dispatched, and the routing builds candidates to ask for their
+  size. `assert_kernel_dispatched` would say which kernel ran.
 - **Left open, not changed: the Metal vector/decode family** (`attnvec_body` in
   `attention.metal`, `attnvec_q_body` in `kv_cache.metal`). Its 32-key block
   clamps to the newest key and masks in the softmax, so it reads the V of keys a

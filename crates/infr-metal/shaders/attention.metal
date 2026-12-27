@@ -454,6 +454,51 @@ static inline simdgroup_half8x8 flash_v_frag(device const half* p, ulong stride,
     return vf;
 }
 
+// `flash_v_frag` where the KV block touches an edge of what the tile may read (EDGE), else the load
+// alone: a branch per fragment in the innermost loop is too dear for the blocks that need no mask,
+// which are nearly all of them on a long cache.
+template<bool EDGE>
+static inline simdgroup_half8x8 flash_v_load(device const half* p, ulong stride, uint key0,
+                                             uint lo, uint hi, uint lane,
+                                             threadgroup half* scr) {
+    if (EDGE) return flash_v_frag(p, stride, key0, lo, hi, lane, scr);
+    simdgroup_half8x8 vf;
+    simdgroup_load(vf, p, stride);
+    return vf;
+}
+
+// The cooperative kernels' O += P*V over the `nblk` 8-key fragments of the KV block at `ic`:
+// paired fragments keep 2 P and 2 * NO V loads in flight.
+template<uint NO, uint NSG, bool EDGE>
+static inline void flash_pv(thread simdgroup_float8x8* o, threadgroup const float* ps, uint sh,
+                            device const half* pv, ulong stride, uint nblk, uint ic, uint lo,
+                            uint hi, uint lane, threadgroup half* scr) {
+    for (uint cc = 0; cc + 1u < nblk; cc += 2u) {
+        simdgroup_float8x8 vs[2];
+        simdgroup_load(vs[0], ps + 8u * cc, sh);
+        simdgroup_load(vs[1], ps + 8u * cc + 8u, sh);
+        for (uint ii = 0; ii < NO; ii++) {
+            device const half* col = pv + 8u * NSG * ii;
+            simdgroup_half8x8 mv[2];
+            mv[0] = flash_v_load<EDGE>(col, stride, ic + 8u * cc, lo, hi, lane, scr);
+            mv[1] = flash_v_load<EDGE>(col + 8u * stride, stride, ic + 8u * cc + 8u, lo, hi, lane,
+                                       scr);
+            simdgroup_multiply_accumulate(o[ii], vs[0], mv[0], o[ii]);
+            simdgroup_multiply_accumulate(o[ii], vs[1], mv[1], o[ii]);
+        }
+        pv += 16u * stride;
+    }
+    if (nblk & 1u) {
+        simdgroup_float8x8 vs;
+        simdgroup_load(vs, ps + 8u * (nblk - 1u), sh);
+        for (uint ii = 0; ii < NO; ii++) {
+            simdgroup_half8x8 mv = flash_v_load<EDGE>(pv + 8u * NSG * ii, stride,
+                                                      ic + 8u * (nblk - 1u), lo, hi, lane, scr);
+            simdgroup_multiply_accumulate(o[ii], vs, mv, o[ii]);
+        }
+    }
+}
+
 kernel void attnflash_f16kv(device const half*  q   [[buffer(0)]],
                             device const half*  k   [[buffer(1)]],
                             device const half*  v   [[buffer(2)]],
@@ -738,33 +783,16 @@ kernel void attnflash2_f16kv_t(device const half*  q   [[buffer(0)]],
             for (uint ii = 0; ii < no; ii++) simdgroup_load(lo[ii], sot + 8u * NSG * ii, hd);
             device const half* pv = v + ((ulong)ic * p.n_kv + kvh) * hd + 8u * sgitg;
             // only KV blocks up to the causal limit (P is zero past it, and skipping keeps
-            // reads within 7 rows); paired blocks keep 2 P and 2*no V loads in flight
+            // reads within 7 rows)
             uint nblk = min(C / 8u, (abs_max - ic) / 8u + 1u);
-            for (uint cc = 0; cc + 1u < nblk; cc += 2u) {
-                simdgroup_float8x8 vs[2];
-                simdgroup_load(vs[0], ss + 8u * cc, SH);
-                simdgroup_load(vs[1], ss + 8u * cc + 8u, SH);
-                for (uint ii = 0; ii < no; ii++) {
-                    simdgroup_half8x8 mv[2];
-                    mv[0] = flash_v_frag(pv + 8u * NSG * ii, kvstride, ic + 8u * cc, lo_min,
-                                         abs_max, tiisg, sv8 + sgitg * 64u);
-                    mv[1] = flash_v_frag(pv + 8u * NSG * ii + 8u * kvstride, kvstride,
-                                         ic + 8u * cc + 8u, lo_min, abs_max, tiisg,
-                                         sv8 + sgitg * 64u);
-                    simdgroup_multiply_accumulate(lo[ii], vs[0], mv[0], lo[ii]);
-                    simdgroup_multiply_accumulate(lo[ii], vs[1], mv[1], lo[ii]);
-                }
-                pv += 16u * kvstride;
-            }
-            if (nblk & 1u) {
-                simdgroup_float8x8 vs;
-                simdgroup_load(vs, ss + 8u * (nblk - 1u), SH);
-                for (uint ii = 0; ii < no; ii++) {
-                    simdgroup_half8x8 mv;
-                    mv = flash_v_frag(pv + 8u * NSG * ii, kvstride, ic + 8u * (nblk - 1u), lo_min,
-                                      abs_max, tiisg, sv8 + sgitg * 64u);
-                    simdgroup_multiply_accumulate(lo[ii], vs, mv, lo[ii]);
-                }
+            // No key of a block inside [lo_min, abs_max] is dead for the whole tile, so none of its
+            // V needs masking.
+            if (ic >= lo_min && ic + C - 1u <= abs_max) {
+                flash_pv<no, NSG, false>(lo, ss, SH, pv, kvstride, nblk, ic, lo_min, abs_max,
+                                         tiisg, sv8 + sgitg * 64u);
+            } else {
+                flash_pv<no, NSG, true>(lo, ss, SH, pv, kvstride, nblk, ic, lo_min, abs_max,
+                                        tiisg, sv8 + sgitg * 64u);
             }
             for (uint ii = 0; ii < no; ii++) simdgroup_store(lo[ii], sot + 8u * NSG * ii, hd);
         }

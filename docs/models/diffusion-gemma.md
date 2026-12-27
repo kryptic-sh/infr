@@ -99,6 +99,17 @@ the unified runner's phase 4.
   grows by C) and the loop advances. `-n` derives the block count:
   `blocks = ceil(n_predict / canvas_length)`.
 
+A canvas step is a phase of its own, `Phase::Denoise`, in the precision report
+and in the emulated reference's table: filed under the prefill or the per-token
+decode, its batched kernels would read as a phase that mixes data types.
+
+The canvas step also takes the routing tap of the tolerance comparison
+(`RouteTap`, on CPU and Vulkan): its positions are the canvas rows from 0, so
+one step's selections force the same step of another run, and a selection of
+another shape is refused. Vulkan takes a forced selection only with resident
+experts: its paged MoE path refuses one. Metal has no `Op::MoeRoute` and refuses
+a tapped step.
+
 ## FFN block wiring (exact, from `gemma4_build_ffn_moe`)
 
 The GELU of both FFNs was read from the fork's source. It has not been compared

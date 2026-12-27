@@ -95,7 +95,7 @@ fn every_declared_int8_linear_is_bit_equal_along_a_run(key: &str, config: &str, 
     let run = op_tap::Run::new(report);
     let rows = op_tap::compare(&tapped, &run, tapped_run.shape);
     op_tap::print(&rows, RANKED);
-    for phase in op_tap::PHASES {
+    for phase in op_tap::FORCED_PHASES {
         for &family in families {
             assert!(
                 rows.iter().any(|r| r.phase == phase && r.family == family),
@@ -118,7 +118,7 @@ fn every_declared_int8_linear_is_bit_equal_along_a_run(key: &str, config: &str, 
         other.is_empty(),
         "int8 Linears with no declared order: {other:?}"
     );
-    for phase in op_tap::PHASES {
+    for phase in op_tap::FORCED_PHASES {
         assert!(
             declared.iter().any(|(site, _)| site.0 == phase),
             "{phase:?} declared no int8 order: nothing to check"

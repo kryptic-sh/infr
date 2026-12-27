@@ -446,7 +446,8 @@ impl Probe for Capture {
 /// the same graphs with no activation quantization.
 pub fn with_float_linears(report: &PrecisionReport) -> PrecisionReport {
     let mut float = report.clone();
-    for phase in [&mut float.prefill, &mut float.decode] {
+    for p in Phase::ALL {
+        let phase = float.phase_mut(p);
         let entries = phase.ops.values_mut().chain(phase.forwards.values_mut());
         for entry in entries {
             let mut changed = Vec::new();

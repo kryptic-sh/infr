@@ -220,8 +220,9 @@ fn the_emulated_reference_of_a_gpu_run() {
 /// Every attention op's precision in `report`, `edit`ed.
 fn edit_attention(report: &PrecisionReport, edit: impl Fn(&mut Precision)) -> PrecisionReport {
     let mut out = report.clone();
-    for phase in [&mut out.prefill, &mut out.decode] {
-        for op in phase
+    for p in Phase::ALL {
+        for op in out
+            .phase_mut(p)
             .ops
             .values_mut()
             .filter(|o| o.role == OpRole::Attention)

@@ -1,8 +1,7 @@
 //! The routing half of the teacher-forced comparison (`crate::tolerance`,
 //! `docs/testing/gpu-tolerance.md`) for a routed-expert (MoE) model: what a run's routers selected
 //! ([`Routing`]), and what the runner adds to a graph to read a selection back and to run the
-//! experts on a supplied one ([`RouteTap`]). Nothing here is reached outside a forced run
-//! (`super::forced_run`).
+//! experts on a supplied one ([`RouteTap`]). Nothing here is reached by a call without a tap.
 use crate::Config;
 use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
@@ -143,6 +142,43 @@ pub struct RouteTap<'a> {
     pub(crate) taken: Vec<RouteTaken>,
 }
 
+impl RouteTap<'_> {
+    /// Refuse a forced selection that is not one of a `rows`-row canvas: a canvas step's
+    /// [`Routing`] holds that step alone, its positions the canvas rows from 0, for every
+    /// router-selected layer of `c`.
+    pub(super) fn check_canvas(&self, c: &Config, rows: usize) -> AResult<()> {
+        let Some(want) = self.forced else {
+            return Ok(());
+        };
+        let layers = router_selected_layers(c);
+        let Some(mc) = &c.moe else {
+            return Err(anyhow!(
+                "a routing was supplied for a model with no router-selected expert layer"
+            ));
+        };
+        let shape = (&want.layers, want.n_used, want.n_expert);
+        if shape != (&layers, mc.n_used, mc.n_expert) {
+            return Err(anyhow!(
+                "the forced routing is for layers {:?} with {} of {} experts, the model routes \
+                 layers {layers:?} with {} of {}",
+                want.layers,
+                want.n_used,
+                want.n_expert,
+                mc.n_used,
+                mc.n_expert
+            ));
+        }
+        let ids = rows * layers.len() * mc.n_used;
+        if want.ids.len() != ids {
+            return Err(anyhow!(
+                "the forced routing holds {} expert ids, a canvas of {rows} rows takes {ids}",
+                want.ids.len()
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// The router's own selection at one layer for `rows` consecutive positions from `pos`.
 pub struct RouteTaken {
     pub(crate) pos: usize,
@@ -156,7 +192,7 @@ pub struct RouteTaken {
 
 /// What a build adds for a [`RouteTap`]: the readback, and whether the layers run on a supplied
 /// selection.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct RouteAsk {
     pub(super) forced: bool,
     pub(super) scores: bool,

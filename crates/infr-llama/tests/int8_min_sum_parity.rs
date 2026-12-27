@@ -76,11 +76,7 @@ fn declared(report: &PrecisionReport, phase: Phase) -> (Precision, &'static str)
 /// `report` with its one Linear's min term taken from `min`.
 fn with_min(report: &PrecisionReport, phase: Phase, min: MinSum) -> PrecisionReport {
     let mut r = report.clone();
-    let ph = match phase {
-        Phase::Prefill => &mut r.prefill,
-        Phase::Decode => &mut r.decode,
-    };
-    for op in ph.ops.values_mut() {
+    for op in r.phase_mut(phase).ops.values_mut() {
         for (_, p, _) in &mut op.math {
             if let Precision::Linear { weight, .. } = p {
                 *weight = Weight::Int8Codes { min };

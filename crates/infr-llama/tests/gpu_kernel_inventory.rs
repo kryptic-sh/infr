@@ -193,6 +193,11 @@ fn check_recorded(what: &str, report: &PrecisionReport) {
 
 /// Every kernel `report` recorded: per phase, then those under no op.
 fn print_inventory(what: &str, cell_phase: &str, report: &PrecisionReport) {
+    let canvas = &report.denoise;
+    assert!(
+        canvas.dispatched.is_empty() && canvas.unclassified.is_empty(),
+        "{what}: the inventory lists no canvas denoise, and the run recorded one"
+    );
     for (phase, name) in [(Phase::Prefill, "prefill"), (Phase::Decode, "decode")] {
         let p = report.phase(phase);
         let cell = match (cell_phase, phase) {
@@ -202,6 +207,7 @@ fn print_inventory(what: &str, cell_phase: &str, report: &PrecisionReport) {
         let class = match phase {
             Phase::Prefill => ShadowClass::for_phase(report, OffsetPhase::First),
             Phase::Decode => ShadowClass::for_phase(report, OffsetPhase::Decode),
+            Phase::Denoise => unreachable!("the inventory lists no canvas denoise"),
         };
         println!("  {what}, {name}{cell}, class {class}:");
         print_phase(&p.dispatched, &p.unclassified);

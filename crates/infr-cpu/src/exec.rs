@@ -129,11 +129,10 @@ impl CpuBackend {
         // the table does not file is refused here, before anything runs.
         let emu = match &self.emulation {
             Some(e) => {
-                let phase = if self.decode_phase.load(std::sync::atomic::Ordering::Relaxed) {
-                    infr_core::precision::Phase::Decode
-                } else {
-                    infr_core::precision::Phase::Prefill
-                };
+                let phase = *self
+                    .phase
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let id = e
                     .check_graph(phase, g)
                     .map_err(|m| self.refuse(format!("cpu backend: {m}")))?;

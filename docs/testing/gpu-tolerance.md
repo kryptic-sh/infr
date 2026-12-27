@@ -273,10 +273,11 @@ an f16 store, a KV store or dequantize), any other as neutral
 (`Recorder::neutral`: a split-K reduce, a softmax combine, a router's top-k).
 The recorder's dispatch chokepoint files each dispatch under the open op and the
 phase the runner last marked (`Backend::op_phase`, which the dense runner calls
-before the batched prefill and before the per-token forwards; it is backend
-state, so a forward recorded on another path, an MTP verify say, is filed under
-the phase set last). A producer that writes the KV cache itself, absorbing the
-`WriteKv` after it (`Rope`/`QkNormRope → WriteKv`, `QkNorm → WriteKv`, or the
+before the batched prefill, before the per-token forwards, and around a
+DiffusionGemma canvas denoise step, `Phase::Denoise`; it is backend state, so a
+forward recorded on another path, an MTP verify say, is filed under the phase
+set last). A producer that writes the KV cache itself, absorbing the `WriteKv`
+after it (`Rope`/`QkNormRope → WriteKv`, `QkNorm → WriteKv`, or the
 `Rope → QkNorm → WriteKv` chain; `infr_core::fusion`'s `kv_write` peephole), is
 filed as that `WriteKv`, under its index: the graph still holds the store, and
 an emulated reference (below) has to find it. Every other op is not filed at
@@ -1523,9 +1524,11 @@ gate or a route), and an F32 weight computed in a narrower type (f16 operands).
 each run's report, and `RunOutcome::precision` and `GreedyRun::precision` the
 union over a configuration's prompts. The gate logs one block per run and prompt
 (`… precision:`); `infr tune check` prints `precision  prefill: …` and
-`precision  decode: …` under each configuration, with the Linear kernels of each
-data type under a mixed phase, and its `--json` has a `precision` object per
-configuration. A mixed phase reads, for instance:
+`precision  decode: …` under each configuration, and `precision  denoise: …`
+when a canvas step ran, with the Linear kernels of each data type under a mixed
+phase. Its `--json` has a `precision` object per configuration, with a member
+for every phase. `scripts/score-gate-log.py` refuses a `denoise:` line, which it
+cannot score. A mixed phase reads, for instance:
 
 ```text
 decode: Int8 MIXED; linear F32 Int8/b32; attention F32; KV F16

@@ -56,7 +56,7 @@ FLOAT_KV = {"F32", "F16", "Bf16", "none"}
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 PRECISION = re.compile(r"^\s*(?P<label>.+ prompt \d+.*), precision:$")
-MATH_LINE = re.compile(r"^\s*(prefill|decode): (.*)$")
+MATH_LINE = re.compile(r"^\s*(prefill|decode|denoise): (.*)$")
 MATH_FIELDS = re.compile(r"^(?P<head>[^;]*);.*?\blinear (?P<linear>[^;]*);.*\bKV (?P<kv>[^;]*)")
 HEADER = re.compile(
     r"^\s*(?P<label>(?P<model>\S+) (?P<config>\S+) \([^)]*\) prompt (?P<prompt>\d+)[^,]*), "
@@ -153,6 +153,8 @@ def parse(lines):
             elif ", shadow:" in line:
                 raise Unparsed("shadow header")
             elif label and (m := MATH_LINE.match(line)):
+                if m[1] == "denoise":
+                    raise Unparsed("a canvas phase, which this script does not score")
                 latest[label]["math"][m[1]] = math_line(m[2])
             elif block and (m := PHASE.match(line)):
                 row = {k: v if k in ("phase", "cls", "mixed", "floor") else number(v)

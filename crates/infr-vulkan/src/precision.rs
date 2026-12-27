@@ -197,7 +197,12 @@ impl PrecisionLog {
     /// File later dispatches under `phase`. A no-op while the log is off.
     pub(crate) fn set_phase(&self, phase: Phase) {
         if self.on() {
-            self.state().phase = Some(phase);
+            // A canvas step sets its phase from a `Drop`, which must not panic while a panic
+            // that poisoned the lock unwinds.
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .phase = Some(phase);
         }
     }
 

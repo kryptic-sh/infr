@@ -5,13 +5,31 @@
 use super::{DispatchTag, Inconsistent, PhaseMath};
 use crate::DType;
 
-/// The part of a run a forward belongs to: the batched prefill of the prompt, or the per-token
-/// forwards after it. A model whose prompt takes no batched prefill feeds it through per-token
-/// forwards, which are [`Phase::Decode`] here.
+/// The part of a run a forward belongs to: the batched prefill of the prompt, the per-token
+/// forwards after it, or a block-diffusion model's canvas denoise steps. A model whose prompt
+/// takes no batched prefill feeds it through per-token forwards, which are [`Phase::Decode`]
+/// here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Phase {
     Prefill,
     Decode,
+    /// A forward over a canvas (DiffusionGemma): its batched kernels are neither the prompt's
+    /// nor the per-token ones.
+    Denoise,
+}
+
+impl Phase {
+    /// Every phase, in the order a run first reaches them.
+    pub const ALL: [Self; 3] = [Self::Prefill, Self::Decode, Self::Denoise];
+
+    /// The name the precision report and `infr tune check --json` give the phase.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Prefill => "prefill",
+            Self::Decode => "decode",
+            Self::Denoise => "denoise",
+        }
+    }
 }
 
 /// The kind of graph op a dispatch was recorded for. Only these ops are tagged: the rest (norms,

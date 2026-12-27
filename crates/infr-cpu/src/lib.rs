@@ -218,9 +218,9 @@ pub struct CpuBackend {
     /// Whether any weight buffer this backend made is host-paged (set by [`Self::paged_weight`]
     /// and [`Self::paged_experts_weight`]); `pin_op_weights` skips its per-op scan while unset.
     paged_weights: std::sync::atomic::AtomicBool,
-    /// The phase [`Backend::op_phase`] last set, which the emulation's table is keyed by:
-    /// `false` prefill, `true` decode.
-    decode_phase: std::sync::atomic::AtomicBool,
+    /// The phase [`Backend::op_phase`] last set, which the emulation's table is keyed by;
+    /// prefill until the first call.
+    phase: Mutex<infr_core::precision::Phase>,
     /// The forwards an emulated reference has executed of each graph ([`precision::graph_id`])
     /// in each phase, which number its forwards as the GPU's precision log numbered the run's:
     /// the table can hold an op forward by forward.
@@ -305,7 +305,7 @@ impl CpuBackend {
             gated_rmsnorm: false,
             emulation_refusal: Mutex::default(),
             paged_weights: std::sync::atomic::AtomicBool::new(false),
-            decode_phase: std::sync::atomic::AtomicBool::new(false),
+            phase: Mutex::new(infr_core::precision::Phase::Prefill),
             emulated_forwards: Mutex::default(),
             #[cfg(test)]
             double_whole_bank_stride: std::sync::atomic::AtomicBool::new(false),
@@ -708,10 +708,10 @@ impl Backend for CpuBackend {
 
     /// Kept for the emulated reference, whose table is keyed by phase.
     fn op_phase(&self, phase: infr_core::precision::Phase) {
-        self.decode_phase.store(
-            phase == infr_core::precision::Phase::Decode,
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        *self
+            .phase
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = phase;
     }
 
     /// The arena the first paged buffer among `weights` reads from: a model's paged weights all

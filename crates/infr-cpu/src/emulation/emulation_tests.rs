@@ -1897,3 +1897,61 @@ fn data_type_profiles_are_canonical_distinct_and_keep_routers_f32() {
     let a = kv8.attention(Phase::Prefill, 0, 0, 0).unwrap();
     assert_eq!((a.q, a.k, a.v), (Round::F16, Round::F16, Round::F16));
 }
+
+/// The table and the backend both key a canvas step by its own phase: a graph filed there runs
+/// as filed, and is refused in either other phase.
+#[test]
+fn a_canvas_step_is_emulated_under_its_own_phase() {
+    use infr_core::backend::{Backend, Bindings, BufferUsage};
+    use infr_core::graph::Op;
+    use infr_core::tensor::TensorDesc;
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![1, 8], DType::F32));
+    let wi = g.weight(TensorDesc::new(vec![8, 8], DType::F32));
+    let yi = g.output(TensorDesc::new(vec![1, 8], DType::F32));
+    g.push(Op::Linear {
+        x: xi,
+        weight: wi,
+        dst: yi,
+        m: 1,
+        in_f: 8,
+        out_f: 8,
+        w_off: 0,
+    });
+    let t = DispatchTag {
+        graph: infr_core::precision::graph_id(&g),
+        index: 0,
+        ..tag(
+            Phase::Denoise,
+            OpRole::Linear,
+            "Linear",
+            0,
+            Part::Whole,
+            Some(linear(Act::F32, Weight::Widened)),
+            None,
+        )
+    };
+    let table = Emulation::from_report(&PrecisionReport::from_tags([&t], [], &[]))
+        .unwrap_or_else(|r| panic!("{r}"));
+    let be = crate::CpuBackend::reference_emulating(
+        std::sync::Arc::new(infr_core::config::Config::default()),
+        std::sync::Arc::new(table),
+        false,
+        false,
+    );
+    let buf = |n: usize| be.alloc(n * 4, BufferUsage::Activations).unwrap();
+    let (xb, wb, yb) = (buf(8), buf(64), buf(8));
+    let mut bind = Bindings::new();
+    bind.bind(xi, xb.as_ref());
+    bind.bind(wi, wb.as_ref());
+    bind.bind(yi, yb.as_ref());
+    let plan = be.compile(&g).unwrap();
+    for phase in [Phase::Prefill, Phase::Decode] {
+        be.op_phase(phase);
+        be.execute(plan.as_ref(), &bind)
+            .expect_err("filed under another phase");
+    }
+    be.op_phase(Phase::Denoise);
+    be.execute(plan.as_ref(), &bind)
+        .unwrap_or_else(|e| panic!("{e}"));
+}

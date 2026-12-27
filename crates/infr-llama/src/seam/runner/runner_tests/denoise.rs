@@ -1,11 +1,14 @@
-//! The canvas denoise's lazily allocated self-conditioning buffers when making them fails.
-use super::harness::open_synthetic;
+//! The canvas denoise: its lazily allocated self-conditioning buffers when making them fails,
+//! the phase it files under, and the routing tap over it.
+use super::harness::{bits, open_synthetic};
 use super::{Config, EngineConfig, ForwardJob, Gguf, SeamKv, generate_dense_backend};
-use crate::seam::{DenoiseReq, TokenEmbd};
+use crate::seam::routing::{RouteTap, assemble_routing, router_selected_layers};
+use crate::seam::{DenoiseReq, Routing, TokenEmbd};
 use infr_core::backend::{
     Backend, Bindings, Buffer, BufferUsage, Capabilities, DeviceMemory, Plan,
 };
 use infr_core::graph::Graph;
+use infr_core::precision::Phase;
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TensorSpec};
 use std::sync::Mutex;
 
@@ -129,6 +132,9 @@ struct FailingCpu {
     cpu: infr_cpu::CpuBackend,
     refuse: Mutex<Option<Refuse>>,
     graphs: Mutex<Vec<Graph>>,
+    /// The phase last set, and the one each execute ran in.
+    phase: Mutex<Option<Phase>>,
+    executed: Mutex<Vec<Option<Phase>>>,
 }
 
 impl FailingCpu {
@@ -172,7 +178,14 @@ impl Backend for FailingCpu {
         self.cpu.compile(graph)
     }
     fn execute(&self, plan: &dyn Plan, bindings: &Bindings) -> infr_core::Result<()> {
+        self.executed
+            .lock()
+            .unwrap()
+            .push(*self.phase.lock().unwrap());
         self.cpu.execute(plan, bindings)
+    }
+    fn op_phase(&self, phase: Phase) {
+        *self.phase.lock().unwrap() = Some(phase);
     }
     fn sync(&self) -> infr_core::Result<()> {
         self.cpu.sync()
@@ -195,6 +208,8 @@ impl<'m> Slot<'m> {
                 cpu: infr_cpu::CpuBackend::new(),
                 refuse: Mutex::new(None),
                 graphs: Mutex::new(Vec::new()),
+                phase: Mutex::new(None),
+                executed: Mutex::new(Vec::new()),
             },
             g,
             cfg,
@@ -227,30 +242,69 @@ impl<'m> Slot<'m> {
 
     /// A self-conditioned step, the first on this slot, so the ping pair is made and seeded.
     fn self_conditioned_step(&mut self) -> anyhow::Result<Vec<f32>> {
-        let canvas: Vec<u32> = (0..CANVAS as u32).map(|i| i * 3 % VOCAB as u32).collect();
-        let previous: Vec<f32> = (0..CANVAS * VOCAB)
-            .map(|i| (i * 7 % 23) as f32 * 0.5)
-            .collect();
-        let mut logits = Vec::new();
-        let mut reduced = None;
-        self.forward(
-            &[],
-            0,
-            ForwardJob {
-                denoise_req: Some(DenoiseReq {
-                    canvas_tokens: &canvas,
-                    sc_logits: Some(&previous),
-                    temp_inv: 1.5,
-                    out_logits: &mut logits,
-                    u: None,
-                    sample_temp_inv: 1.0,
-                    reduced: &mut reduced,
-                }),
-                ..Default::default()
-            },
-        )?;
-        Ok(logits)
+        self.step(true, None)
     }
+
+    /// A step without self-conditioning, which answers alike however many steps the slot ran.
+    fn plain_step(&mut self) -> anyhow::Result<Vec<f32>> {
+        self.step(false, None)
+    }
+
+    /// One canvas step, self-conditioned where `sc`, with a routing tap.
+    fn step(&mut self, sc: bool, route: Option<&mut RouteTap<'_>>) -> anyhow::Result<Vec<f32>> {
+        canvas_step(sc, route, |job| self.forward(&[], 0, job))
+    }
+
+    /// A tapped step forced along `forced`, and the routers' own selection over its canvas.
+    fn routed_step(&mut self, forced: Option<&Routing>) -> anyhow::Result<(Vec<f32>, Routing)> {
+        let cfg = self.cfg;
+        tapped_step(cfg, forced, |route| self.step(false, Some(route)))
+    }
+}
+
+/// One canvas step through `forward`, self-conditioned where `sc`, and the canvas logits.
+fn canvas_step(
+    sc: bool,
+    route: Option<&mut RouteTap<'_>>,
+    forward: impl FnOnce(ForwardJob<'_, '_>) -> anyhow::Result<()>,
+) -> anyhow::Result<Vec<f32>> {
+    let canvas: Vec<u32> = (0..CANVAS as u32).map(|i| i * 3 % VOCAB as u32).collect();
+    let previous: Vec<f32> = (0..CANVAS * VOCAB)
+        .map(|i| (i * 7 % 23) as f32 * 0.5)
+        .collect();
+    let mut logits = Vec::new();
+    let mut reduced = None;
+    forward(ForwardJob {
+        denoise_req: Some(DenoiseReq {
+            canvas_tokens: &canvas,
+            sc_logits: sc.then_some(&previous[..]),
+            temp_inv: 1.5,
+            out_logits: &mut logits,
+            u: None,
+            sample_temp_inv: 1.0,
+            reduced: &mut reduced,
+        }),
+        route,
+        ..Default::default()
+    })?;
+    Ok(logits)
+}
+
+/// `step` with a tap forced along `forced`: its logits and the routers' own selection.
+fn tapped_step(
+    cfg: &Config,
+    forced: Option<&Routing>,
+    step: impl FnOnce(&mut RouteTap<'_>) -> anyhow::Result<Vec<f32>>,
+) -> anyhow::Result<(Vec<f32>, Routing)> {
+    let mut tap = RouteTap {
+        forced,
+        scores: false,
+        taken: Vec::new(),
+    };
+    let logits = step(&mut tap)?;
+    let mc = cfg.moe.as_ref().expect("a routed model");
+    let own = assemble_routing(router_selected_layers(cfg), mc, &tap.taken, CANVAS, false)?;
+    Ok((logits, own))
 }
 
 /// A step whose `call` is refused fails, and the next one answers as on a slot that never saw
@@ -319,5 +373,212 @@ fn diffusion_router_norm_and_layer_scale_are_folded() {
     assert!(
         saw_scaled_rmsnorm_add,
         "gemma4 layer_output_scale must fold into an Op::RmsNormAdd"
+    );
+}
+
+/// `r` with every selection moved to the next expert, so no position runs what its router picked.
+fn shifted(r: &Routing) -> Routing {
+    let mut out = r.clone();
+    for id in &mut out.ids {
+        *id = (*id + 1) % r.n_expert as u32;
+    }
+    out
+}
+
+#[test]
+fn a_canvas_step_runs_in_its_own_phase_and_leaves_the_backend_decoding() {
+    let (g, cfg) = open_synthetic("denoise-phase", &diffusion_gguf());
+    let mut slot = Slot::new(&g, &cfg);
+    let prefilled = slot.be.executed.lock().unwrap().len();
+    slot.self_conditioned_step().expect("denoise step");
+    let executed = slot.be.executed.lock().unwrap()[prefilled..].to_vec();
+    assert_eq!(executed, [Some(Phase::Denoise)]);
+    assert_eq!(*slot.be.phase.lock().unwrap(), Some(Phase::Decode));
+}
+
+#[test]
+fn a_failed_canvas_step_leaves_the_backend_decoding() {
+    let (g, cfg) = open_synthetic("denoise-phase-error", &diffusion_gguf());
+    let mut slot = Slot::new(&g, &cfg);
+    *slot.be.refuse.lock().unwrap() = Some(Refuse::SeedUpload);
+    slot.self_conditioned_step().expect_err("the refused step");
+    assert_eq!(*slot.be.phase.lock().unwrap(), Some(Phase::Decode));
+}
+
+/// The routers' selection is read back per canvas row, and another run runs on the one it is
+/// given: its own reproduces its logits bit for bit, a shifted one does not, and the plan of an
+/// untapped step is not reused for a tapped one, nor the other way round.
+#[test]
+fn a_canvas_step_records_and_takes_a_routing() {
+    let (g, cfg) = open_synthetic("denoise-route", &diffusion_gguf());
+    let plain = Slot::new(&g, &cfg).plain_step().expect("untapped step");
+
+    let mut slot = Slot::new(&g, &cfg);
+    let first = slot.plain_step().expect("untapped step");
+    let (read_back, own) = slot.routed_step(None).expect("recording step");
+    assert_eq!(own.positions(), CANVAS);
+    assert_eq!(own.layers, [0, 1]);
+    assert_eq!(bits(&first), bits(&plain));
+    assert_eq!(
+        bits(&read_back),
+        bits(&plain),
+        "reading the selection back changes nothing"
+    );
+
+    let (same, _) = slot.routed_step(Some(&own)).expect("forced on its own");
+    assert_eq!(bits(&same), bits(&plain));
+    let other = shifted(&own);
+    let (moved, still_own) = slot.routed_step(Some(&other)).expect("forced elsewhere");
+    assert_ne!(
+        bits(&moved),
+        bits(&plain),
+        "the forced selection did not run"
+    );
+    // The first layer's router reads the same rows under either selection.
+    assert_eq!(still_own.ids_at(0, 0), own.ids_at(0, 0));
+    let after = slot.plain_step().expect("untapped step after");
+    assert_eq!(bits(&after), bits(&plain));
+}
+
+#[test]
+fn a_routing_that_is_not_the_canvas_is_refused() {
+    let (g, cfg) = open_synthetic("denoise-route-shape", &diffusion_gguf());
+    let mut slot = Slot::new(&g, &cfg);
+    let (_, own) = slot.routed_step(None).expect("recording step");
+    let k = own.layers.len() * own.n_used;
+    let mut short = own.clone();
+    short.ids.truncate((CANVAS - 1) * k);
+    let mut long = own.clone();
+    long.ids.extend_from_within(..k);
+    let mut one_layer = own.clone();
+    one_layer.layers.pop();
+    let mut wider = own.clone();
+    wider.n_expert += 1;
+    for (bad, says) in [
+        (&short, "a canvas of 8 rows takes"),
+        (&long, "a canvas of 8 rows takes"),
+        (&one_layer, "the forced routing is for layers"),
+        (&wider, "the forced routing is for layers"),
+    ] {
+        let executed = slot.be.executed.lock().unwrap().len();
+        let err = slot
+            .routed_step(Some(bad))
+            .expect_err("refused")
+            .to_string();
+        assert!(err.contains(says), "{err}");
+        assert_eq!(slot.be.executed.lock().unwrap().len(), executed, "it ran");
+    }
+}
+
+/// One Vulkan slot with a prefilled prompt: [`Slot`]'s twin on the device.
+struct VulkanSlot<'m> {
+    vk: infr_vulkan::VulkanBackend,
+    g: &'m Gguf,
+    cfg: &'m Config,
+    embd: std::sync::OnceLock<Vec<f32>>,
+    state: Option<SeamKv>,
+}
+
+impl<'m> VulkanSlot<'m> {
+    /// `None`, with the skip noted, where no Vulkan device opens.
+    fn new(g: &'m Gguf, cfg: &'m Config) -> Option<Self> {
+        let ec = std::sync::Arc::new(infr_testkit::env_device_config());
+        let vk = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new_with(ec))?;
+        vk.record_precision();
+        let mut slot = Self {
+            vk,
+            g,
+            cfg,
+            embd: std::sync::OnceLock::new(),
+            state: None,
+        };
+        slot.forward(&[3, 1, 4, 1, 5], 1, ForwardJob::default())
+            .expect("prompt prefill");
+        Some(slot)
+    }
+
+    fn forward(&mut self, prompt: &[u32], max_new: usize, job: ForwardJob) -> anyhow::Result<()> {
+        let _scope = crate::seam::enter_model_scope(&self.vk, self.cfg);
+        generate_dense_backend(
+            &self.vk,
+            &crate::seam::vulkan_upload_bind(&self.vk, self.g, self.cfg),
+            self.g,
+            self.cfg,
+            self.vk.cfg(),
+            TokenEmbd::new(&self.embd, self.g, self.cfg),
+            None,
+            prompt,
+            max_new,
+            |_| {},
+            &mut self.state,
+            MAX_CTX,
+            job,
+        )
+        .map(|_| ())
+    }
+
+    fn routed_step(&mut self, forced: Option<&Routing>) -> anyhow::Result<(Vec<f32>, Routing)> {
+        let cfg = self.cfg;
+        tapped_step(cfg, forced, |route| {
+            canvas_step(false, Some(route), |job| self.forward(&[], 0, job))
+        })
+    }
+}
+
+/// The largest difference of two logit rows' entries, over the reference's largest entry.
+fn worst_relative(reference: &[f32], got: &[f32]) -> f32 {
+    assert_eq!(reference.len(), got.len());
+    let scale = reference.iter().fold(0f32, |m, x| m.max(x.abs()));
+    reference
+        .iter()
+        .zip(got)
+        .fold(0f32, |m, (a, b)| m.max((a - b).abs()))
+        / scale
+}
+
+/// A selection recorded on one backend forces the other: under the CPU's, under Vulkan's and
+/// under a shifted one, the two sides on the same selection are far closer than two selections
+/// are. This says nothing of the card's accuracy, which is the tolerance gate's.
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn a_canvas_routing_crosses_from_the_cpu_to_vulkan_and_back() {
+    /// The two sides differ by rounding alone (an f16 Q holds 11 bits of each value), while
+    /// another selection runs other experts' weights, which moves a logit by about its own size.
+    const SAME_SELECTION_FACTOR: f32 = 100.0;
+    let (g, cfg) = open_synthetic("denoise-route-vulkan", &diffusion_gguf());
+    let Some(mut vk) = VulkanSlot::new(&g, &cfg) else {
+        return;
+    };
+    let mut cpu = Slot::new(&g, &cfg);
+    let (cpu_free, cpu_own) = cpu.routed_step(None).expect("CPU recording step");
+    let (vk_on_cpu, vk_own) = vk.routed_step(Some(&cpu_own)).expect("Vulkan on the CPU's");
+    let (cpu_on_vk, _) = cpu.routed_step(Some(&vk_own)).expect("CPU on Vulkan's");
+    let (vk_on_vk, _) = vk.routed_step(Some(&vk_own)).expect("Vulkan on its own");
+    let other = shifted(&cpu_own);
+    let (cpu_moved, _) = cpu.routed_step(Some(&other)).expect("CPU on a shifted one");
+    let (vk_moved, _) = vk
+        .routed_step(Some(&other))
+        .expect("Vulkan on a shifted one");
+    // `cpu_free` is the CPU on its own selection, bit for bit.
+    let apart = [
+        worst_relative(&cpu_free, &vk_on_cpu),
+        worst_relative(&cpu_on_vk, &vk_on_vk),
+        worst_relative(&cpu_moved, &vk_moved),
+    ];
+    let moved = worst_relative(&cpu_free, &cpu_moved);
+    println!("apart {apart:?}, a shifted selection moves {moved}");
+    assert!(
+        apart.iter().all(|&a| a * SAME_SELECTION_FACTOR < moved),
+        "{apart:?} against {moved}"
+    );
+
+    let report = vk.vk.precision();
+    assert!(!report.denoise.is_empty(), "{report}");
+    assert!(
+        report
+            .denoise
+            .ops
+            .keys()
+            .all(|k| !report.decode.ops.contains_key(k))
     );
 }

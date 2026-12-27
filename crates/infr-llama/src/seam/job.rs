@@ -63,8 +63,10 @@ pub struct ForwardJob<'a, 'r> {
     /// buffer or download.
     pub(crate) prefill_logits: Option<&'a mut PrefillTap>,
     /// Teacher-forced scoring of a routed-expert model: when `Some`, every graph the ordinary
-    /// prefill and the per-token decode build also reads back each router-selected layer's own
-    /// selection (`Op::MoeRoute`), and with [`RouteTap::forced`] runs those layers on the
-    /// supplied selection instead of their own. `None` adds no op, input, buffer or download.
+    /// prefill, the per-token decode and a canvas denoise build also reads back each
+    /// router-selected layer's own selection (`Op::MoeRoute`), and with [`RouteTap::forced`] runs
+    /// those layers on the supplied selection instead of their own. Positions are the sequence's,
+    /// but for a canvas denoise, whose positions are its canvas rows from 0 ([`DenoiseReq`]).
+    /// An MTP verify refuses it. `None` adds no op, input, buffer or download.
     pub(crate) route: Option<&'a mut RouteTap<'r>>,
 }

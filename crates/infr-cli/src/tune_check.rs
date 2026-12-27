@@ -4,7 +4,7 @@
 use super::{ensure_vulkan_backend, resolve, tune_backend};
 use anyhow::{Context, anyhow};
 use infr_core::config::Config;
-use infr_core::precision::{PhaseMath, PrecisionReport};
+use infr_core::precision::{Phase, PhaseMath, PrecisionReport};
 use infr_llama::tolerance::gate::{self, Event, FileIdentity, Overridden};
 use infr_llama::tolerance::{Check, Limit, PathClass};
 use std::path::{Path, PathBuf};
@@ -177,10 +177,12 @@ impl CheckReport {
                             "set": o.set,
                             "ran": o.ran,
                         })).collect::<Vec<_>>(),
-                        "precision": s.precision.as_ref().map(|om| serde_json::json!({
-                            "prefill": phase_json(&om.prefill),
-                            "decode": phase_json(&om.decode),
-                        })),
+                        "precision": s.precision.as_ref().map(|om| {
+                            Phase::ALL
+                                .into_iter()
+                                .map(|p| (p.name().to_owned(), phase_json(om.phase(p))))
+                                .collect::<serde_json::Map<_, _>>()
+                        }),
                         "checks": s.checks.iter().map(|(phase, c)| {
                             let (limit, bound) = match c.limit {
                                 Limit::AtMost(b) => ("at_most", b),

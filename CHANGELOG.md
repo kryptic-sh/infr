@@ -14,6 +14,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   where infr's reps did not pause.
 - **`infr_core::graph::ArenaPlan::live_lower_bound` is a method**, not a field,
   so that planning an arena on every static forward no longer works it out.
+- **`infr_core::precision::Phase` gains `Denoise` and `PrecisionReport` gains a
+  `denoise` field:** a DiffusionGemma canvas step's dispatches are reported
+  there, no longer under `decode`. A `match` on `Phase` needs a `Phase::Denoise`
+  arm and a `PrecisionReport` literal the new field; its `Display` can print a
+  third line, `denoise: …`. `Phase::ALL`, `Phase::name` and
+  `PrecisionReport::phase_mut` are public, and the `precision` object of
+  `infr tune check --json` has a `denoise` member.
 
 ### Added
 

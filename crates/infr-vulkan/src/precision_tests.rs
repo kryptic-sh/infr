@@ -1975,3 +1975,18 @@ fn the_attention_declarations_carry_their_kernels_q_scaling_and_block_width() {
     scaling.sort();
     assert_eq!(scaling, ["attn_qk", "attn_qk_warp"]);
 }
+
+/// The phase is set from a `Drop` (the runner's canvas step), which a panic inside the log
+/// unwinds through.
+#[test]
+fn the_phase_can_be_set_after_a_panic_inside_the_log() {
+    let log = PrecisionLog::default();
+    log.enable();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _held = log.state.lock().expect("not yet poisoned");
+        panic!("a broken invariant of the log");
+    }))
+    .expect_err("panicked");
+    log.set_phase(Phase::Decode);
+    assert!(log.state.is_poisoned());
+}

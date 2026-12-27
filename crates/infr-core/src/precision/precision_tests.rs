@@ -1008,3 +1008,41 @@ fn classify_marks_moe_route_as_router_and_linear_and_moe_ffn_as_linear() {
         Some((OpRole::Router, "MoeRoute", [None, None]))
     );
 }
+
+#[test]
+fn a_canvas_step_files_under_its_own_phase() {
+    let int8 = tag(Phase::Denoise, OpRole::Linear, Some(B32), "mmq");
+    let float = tag(Phase::Denoise, OpRole::Linear, Some(Math::F32), "fma");
+    let per_token = tag(Phase::Decode, OpRole::Linear, Some(Math::F32), "gemv");
+    let untagged = Untagged {
+        phase: Phase::Denoise,
+        role: OpRole::Attention,
+        op: "Attention",
+        kernel: Some("attn"),
+    };
+    let r = PrecisionReport::from_tags([&int8, &float, &per_token], [&untagged], &[]);
+    assert_eq!(r.denoise.linear, vec![Math::F32, B32], "{r}");
+    assert_eq!(r.decode.linear, vec![Math::F32], "{r}");
+    assert!(r.prefill.is_empty(), "{r}");
+    assert!(r.mixed(), "only the canvas steps mix");
+    assert_eq!(r.phase(Phase::Denoise), &r.denoise);
+    assert_eq!(
+        r.untagged().map(|u| u.0).collect::<Vec<_>>(),
+        [Phase::Denoise]
+    );
+    let line = r.to_string();
+    assert!(
+        line.contains("\ndenoise: ") && line.contains("\n  denoise linear kernels: "),
+        "{line}"
+    );
+
+    let without = PrecisionReport::from_tags([&per_token], [], &[]);
+    let line = without.to_string();
+    assert!(
+        !line.contains("denoise") && line.contains("\ndecode: "),
+        "{line}"
+    );
+    let mut merged = without;
+    merged.merge(&r);
+    assert_eq!(merged.denoise, r.denoise);
+}

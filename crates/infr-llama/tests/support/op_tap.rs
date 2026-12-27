@@ -22,8 +22,8 @@ pub type Site = (Phase, u64, u32);
 /// Ops, each with the number of the forward it ran in.
 pub type Sites = BTreeSet<(Site, u32)>;
 
-/// The phases, in the order they run.
-pub const PHASES: [Phase; 2] = [Phase::Prefill, Phase::Decode];
+/// The phases a forced run records, in the order they run.
+pub const FORCED_PHASES: [Phase; 2] = [Phase::Prefill, Phase::Decode];
 
 /// Whether `op` is a Linear over int8 activations.
 fn is_int8(op: &OpEntry) -> bool {
@@ -97,7 +97,7 @@ impl<'a> Run<'a> {
     /// each with its forward's number.
     pub fn int8_sites(&self) -> (Sites, Sites) {
         let (mut declared, mut undeclared) = (BTreeSet::new(), BTreeSet::new());
-        for phase in PHASES {
+        for phase in Phase::ALL {
             let p = self.report.phase(phase);
             for (&graph, f) in &p.graph_forwards {
                 for &(_, index) in p.ops.range((graph, 0)..=(graph, u32::MAX)).map(|(k, _)| k) {
@@ -133,7 +133,7 @@ pub fn assert_every_op_captured(tapped: &Tapped, report: &PrecisionReport) {
         ops.extend(&u.ops);
     }
     let mut ran = BTreeSet::new();
-    for phase in PHASES {
+    for phase in Phase::ALL {
         for (&graph, f) in &report.phase(phase).graph_forwards {
             for forward in 0..f.run {
                 let key = (phase, graph, forward);
@@ -669,10 +669,7 @@ fn unit_emulation(unit: &TappedUnit, graph: &Graph, run: &Run) -> Emulation {
     let whole = graph_id(&unit.graph);
     let id = graph_id(graph);
     let mut alone = PrecisionReport::default();
-    let to = match unit.phase {
-        Phase::Prefill => &mut alone.prefill,
-        Phase::Decode => &mut alone.decode,
-    };
+    let to = alone.phase_mut(unit.phase);
     for (k, &i) in unit.ops.iter().enumerate() {
         match run.entry(unit.phase, whole, i as u32, unit.forward) {
             Some(entry) => {
@@ -1004,8 +1001,11 @@ pub fn print(rows: &[Row], ranked: usize) {
     for r in rows.iter().filter(|r| r.forward == 0) {
         println!("{}", r.line);
     }
-    for phase in PHASES {
+    for phase in Phase::ALL {
         let mut of: Vec<&Row> = rows.iter().filter(|r| r.phase == phase).collect();
+        if of.is_empty() {
+            continue;
+        }
         let int8 = of.iter().filter(|r| !r.int8.is_empty()).count();
         let off = of
             .iter()

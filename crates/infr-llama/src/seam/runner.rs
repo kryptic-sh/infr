@@ -414,9 +414,9 @@ pub fn generate_dense_backend_bound(
         forced: t.forced.is_some(),
         scores: t.scores,
     });
-    if route_ask.is_some() && (verify.is_some() || denoise_req.is_some()) {
+    if route_ask.is_some() && verify.is_some() {
         return Err(anyhow!(
-            "the routing tap covers the ordinary prefill and the per-token decode only"
+            "the routing tap does not cover an MTP verify forward"
         ));
     }
     // Backend capabilities are a per-backend invariant; query ONCE (each call clones an owned
@@ -714,6 +714,7 @@ pub fn generate_dense_backend_bound(
             g,
             token_embd,
             req,
+            route,
             denoise_p,
             max_ctx,
             gemma,

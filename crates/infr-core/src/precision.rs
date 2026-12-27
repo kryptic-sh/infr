@@ -454,6 +454,8 @@ impl std::fmt::Display for PhaseMath {
 pub struct PrecisionReport {
     pub prefill: PhaseMath,
     pub decode: PhaseMath,
+    /// Empty but for a block-diffusion model's canvas denoise steps.
+    pub denoise: PhaseMath,
     /// The dispatches made outside every op of a phase, counted by site. With each phase's
     /// [`PhaseMath::dispatched`] and [`PhaseMath::unclassified`] they are every dispatch
     /// recorded.
@@ -485,11 +487,13 @@ impl PrecisionReport {
     ) -> Self {
         let mut r = Self::default();
         let (mut prefill, mut decode) = (BTreeMap::new(), BTreeMap::new());
+        let mut denoise = BTreeMap::new();
         for (forward, t) in tags {
             r.phase_mut(t.phase).add(t);
             let by_forward: &mut BTreeMap<(u64, u32, u32), OpEntry> = match t.phase {
                 Phase::Prefill => &mut prefill,
                 Phase::Decode => &mut decode,
+                Phase::Denoise => &mut denoise,
             };
             by_forward
                 .entry((t.graph, t.index, forward))
@@ -505,7 +509,11 @@ impl PrecisionReport {
         for &i in inconsistent {
             push_unique(&mut r.phase_mut(i.phase).inconsistent, i);
         }
-        for (p, mut by_forward) in [(&mut r.prefill, prefill), (&mut r.decode, decode)] {
+        for (p, mut by_forward) in [
+            (&mut r.prefill, prefill),
+            (&mut r.decode, decode),
+            (&mut r.denoise, denoise),
+        ] {
             for e in by_forward.values_mut() {
                 e.sort();
             }
@@ -539,13 +547,16 @@ impl PrecisionReport {
         match p {
             Phase::Prefill => &self.prefill,
             Phase::Decode => &self.decode,
+            Phase::Denoise => &self.denoise,
         }
     }
 
-    fn phase_mut(&mut self, p: Phase) -> &mut PhaseMath {
+    /// [`Self::phase`], to edit.
+    pub fn phase_mut(&mut self, p: Phase) -> &mut PhaseMath {
         match p {
             Phase::Prefill => &mut self.prefill,
             Phase::Decode => &mut self.decode,
+            Phase::Denoise => &mut self.denoise,
         }
     }
 
@@ -557,6 +568,7 @@ impl PrecisionReport {
     pub fn merge(&mut self, other: &Self) {
         self.prefill.merge(&other.prefill);
         self.decode.merge(&other.decode);
+        self.denoise.merge(&other.denoise);
         for (&site, &n) in &other.unplaced {
             self.add_unplaced(site, n);
         }
@@ -564,14 +576,14 @@ impl PrecisionReport {
 
     /// Any phase's Linears mixed classes.
     pub fn mixed(&self) -> bool {
-        self.prefill.mixed() || self.decode.mixed()
+        Phase::ALL.into_iter().any(|p| self.phase(p).mixed())
     }
 
-    /// Everything either phase could not place, as `(phase, role, op kind, kernel)`.
+    /// Everything any phase could not place, as `(phase, role, op kind, kernel)`.
     pub fn untagged(
         &self,
     ) -> impl Iterator<Item = (Phase, OpRole, &'static str, Option<&'static str>)> + '_ {
-        [Phase::Prefill, Phase::Decode].into_iter().flat_map(|p| {
+        Phase::ALL.into_iter().flat_map(|p| {
             self.phase(p)
                 .untagged
                 .iter()
@@ -579,18 +591,17 @@ impl PrecisionReport {
         })
     }
 
-    /// Every dispatch of either phase whose declared precision disagreed with its inputs.
+    /// Every dispatch of any phase whose declared precision disagreed with its inputs.
     pub fn inconsistent(&self) -> impl Iterator<Item = &Inconsistent> + '_ {
-        self.prefill
-            .inconsistent
-            .iter()
-            .chain(&self.decode.inconsistent)
+        Phase::ALL
+            .into_iter()
+            .flat_map(|p| &self.phase(p).inconsistent)
     }
 
-    /// Every op of either phase whose kernels declared conflicting precisions in one forward or
+    /// Every op of any phase whose kernels declared conflicting precisions in one forward or
     /// violated the router precision contract, as `(phase, graph, index, part)`.
     pub fn conflicts(&self) -> impl Iterator<Item = (Phase, u64, u32, Part)> + '_ {
-        [Phase::Prefill, Phase::Decode].into_iter().flat_map(|p| {
+        Phase::ALL.into_iter().flat_map(|p| {
             self.phase(p)
                 .conflicts
                 .iter()
@@ -600,13 +611,17 @@ impl PrecisionReport {
 }
 
 impl std::fmt::Display for PrecisionReport {
-    /// Two lines, `prefill: …` and `decode: …` ([`PhaseMath`]'s line), each followed for a mixed
-    /// phase by the Linear kernels of each data type.
+    /// Two lines, `prefill: …` and `decode: …` ([`PhaseMath`]'s line), and a third, `denoise: …`,
+    /// when that phase ran a tagged op. Each is followed for a mixed phase by the Linear kernels
+    /// of each data type.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for (i, (name, p)) in [("prefill", &self.prefill), ("decode", &self.decode)]
-            .into_iter()
-            .enumerate()
-        {
+        for (i, phase) in Phase::ALL.into_iter().enumerate() {
+            let p = self.phase(phase);
+            match phase {
+                Phase::Denoise if p.is_empty() => continue,
+                Phase::Prefill | Phase::Decode | Phase::Denoise => {}
+            }
+            let name = phase.name();
             if i > 0 {
                 writeln!(f)?;
             }

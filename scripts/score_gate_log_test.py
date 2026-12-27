@@ -311,6 +311,15 @@ class ScoreGateLog(unittest.TestCase):
                 self.assertEqual(done.returncode, status, done.stdout + done.stderr)
                 self.assertIn(said, done.stdout)
 
+    def test_a_canvas_phase_is_refused_not_ignored(self):
+        for line in ("denoise: Int8 MIXED; linear F32 Int8/b32; KV F16", "denoise: no tagged op"):
+            with self.subTest(line):
+                log, n = re.subn(r"(?m)^(\s*)decode: .*$", rf"\g<0>\n\g<1>{line}", PURE)
+                self.assertEqual(n, 1)
+                done = run(log)
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertIn("a canvas phase", done.stderr)
+
     def test_a_damaged_log_is_never_a_pass(self):
         for name, log in DAMAGED.items():
             with self.subTest(name):

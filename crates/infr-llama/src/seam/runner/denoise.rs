@@ -2,23 +2,29 @@
 use super::build::{BuildArgs, BuildCx, build_graph};
 use super::{SessionBufs, bind_layer_io, upload_step_i32, validate_token_ids};
 use crate::seam::TokenEmbd;
+use crate::seam::routing::{RouteBufs, RouteTap};
 use crate::seam::sc::{
     DenoiseCache, DenoiseReq, EbPlan, SelfCondWeights, build_sc_embt, diffusion_self_cond,
 };
 use crate::{Config, EngineConfig, GenStats};
 use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
+use infr_core::precision::Phase;
 use infr_gguf::Gguf;
 
 /// What one denoise call reads of the call and the slot, and the slot state it writes: the
 /// self-conditioning buffers and weights, the cached plan and the high-water mark.
-pub(super) struct DenoiseCtx<'a, 'r> {
+pub(super) struct DenoiseCtx<'a, 'r, 't> {
     pub(super) be: &'a dyn Backend,
     pub(super) c: &'a Config,
     pub(super) ec: &'a EngineConfig,
     pub(super) g: &'a Gguf,
     pub(super) token_embd: TokenEmbd<'a>,
     pub(super) req: DenoiseReq<'r>,
+    /// The routing tap: its positions are this call's canvas rows, from 0, so the selections of
+    /// one tap assemble into a [`Routing`](crate::seam::Routing) that forces the same step of
+    /// another run. A tap serves one call.
+    pub(super) route: Option<&'a mut RouteTap<'t>>,
     pub(super) denoise_p: usize,
     pub(super) max_ctx: usize,
     pub(super) gemma: bool,
@@ -36,7 +42,7 @@ pub(super) struct DenoiseCtx<'a, 'r> {
 }
 
 /// Run one canvas-denoise forward; it generates nothing (the result goes out through the request).
-pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_>) -> AResult<(Vec<u32>, GenStats)> {
+pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u32>, GenStats)> {
     if !cx.c.diffusion_gemma {
         return Err(anyhow!(
             "canvas denoise forward: diffusion-gemma models only"
@@ -57,6 +63,10 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_>) -> AResult<(Vec<u32>, 
             "denoise: prompt {p} + canvas {cc} exceeds the session KV capacity {max_ctx}"
         ));
     }
+    if let Some(tap) = &cx.route {
+        tap.check_canvas(cx.c, cc)?;
+    }
+    let _phase = DenoisePhase::enter(cx.be);
     let mode = sc_mode(cx.be, cx.req.sc_logits.is_some());
     let (plan_sc, use_ping, dyn_sc) = (mode.plan_sc(), mode.use_ping(), mode.dyn_sc());
     prepare_sc_ping(&mut cx, mode, cc)?;
@@ -71,12 +81,15 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_>) -> AResult<(Vec<u32>, 
     let dn_positions: Vec<i32> = (p as i32..(p + cc) as i32).collect();
 
     // Cache the compiled plan + its staging buffers across denoise() calls,
-    // keyed by (cc, p, sc) — see `DenoiseCache`'s doc. A hit skips `build_graph`+`compile`+N
+    // keyed by (cc, p, sc, route) — see `DenoiseCache`'s doc. A hit skips `build_graph`+`compile`+N
     // `alloc`s entirely; a miss (first call, a block boundary, a resized canvas, or an SC on/off
     // transition on the gpu_sc path) rebuilds once and the NEXT call on this key hits.
     let t_build0 = std::time::Instant::now();
+    let route_ask = cx.build.route_ask;
     let stale = match cx.denoise_cache {
-        Some(dcache) => dcache.cc != cc || dcache.p != p || dcache.sc != plan_sc,
+        Some(dcache) => {
+            (dcache.cc, dcache.p, dcache.sc, dcache.route) != (cc, p, plan_sc, route_ask)
+        }
         None => true,
     };
     if stale {
@@ -86,6 +99,7 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_>) -> AResult<(Vec<u32>, 
         be,
         c,
         req,
+        route,
         ne,
         bufs,
         written_end,
@@ -129,6 +143,18 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_>) -> AResult<(Vec<u32>, 
     db.bind(dcache.dh.hidden, dcache.hidden_buf.as_ref());
     db.bind(dcache.dh.positions, dcache.pos_buf.as_ref());
     bind_layer_io(&mut db, &dcache.dh, 0..c.n_layer, &bufs, &step_bufs[..]);
+    let route_bufs = match (route.as_deref(), &c.moe) {
+        (Some(tap), Some(mc)) if !dcache.dh.route.is_empty() => {
+            let layers = dcache.dh.route.iter().map(|r| r.layer).collect();
+            let bufs = RouteBufs::alloc(be, layers, cc, mc, tap)?;
+            bufs.upload(be, tap, 0)?;
+            Some(bufs)
+        }
+        _ => None,
+    };
+    if let Some(route_bufs) = &route_bufs {
+        route_bufs.bind(&mut db, &dcache.dh.route);
+    }
     if plan_sc {
         if dyn_sc {
             // Vulkan perf: the SC input is the OTHER ping slot (this call's write target is
@@ -195,6 +221,9 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_>) -> AResult<(Vec<u32>, 
     be.execute(dcache.plan.as_ref(), &db)
         .map_err(|e| anyhow!("{e}"))?;
     let exec_secs = t_exec0.elapsed().as_secs_f64();
+    if let (Some(route_bufs), Some(tap)) = (&route_bufs, route) {
+        route_bufs.download(be, tap, 0)?;
+    }
 
     let t_dl0 = std::time::Instant::now();
     // Reduce THIS step's freshly written
@@ -245,6 +274,23 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_>) -> AResult<(Vec<u32>, 
             decode_chain_allowed: None,
         },
     ))
+}
+
+/// Files the step's dispatches under [`Phase::Denoise`] while it lives, and leaves the backend in
+/// [`Phase::Decode`], where the prefill before a denoise left it, however the step ends.
+struct DenoisePhase<'a>(&'a dyn Backend);
+
+impl<'a> DenoisePhase<'a> {
+    fn enter(be: &'a dyn Backend) -> Self {
+        be.op_phase(Phase::Denoise);
+        Self(be)
+    }
+}
+
+impl Drop for DenoisePhase<'_> {
+    fn drop(&mut self) {
+        self.0.op_phase(Phase::Decode);
+    }
 }
 
 /// Where this call's self-conditioning runs and reads its input. `sc` is whether this step
@@ -316,7 +362,7 @@ fn sc_mode(be: &dyn Backend, sc: bool) -> ScMode {
 
 /// Make the ping pair and the `temp_inv` buffer ready for a `cc`-row canvas, where this call
 /// uses them.
-fn prepare_sc_ping(cx: &mut DenoiseCtx<'_, '_>, mode: ScMode, cc: usize) -> AResult<()> {
+fn prepare_sc_ping(cx: &mut DenoiseCtx<'_, '_, '_>, mode: ScMode, cc: usize) -> AResult<()> {
     let (plan_sc, use_ping) = (mode.plan_sc(), mode.use_ping());
     let DenoiseCtx { be, c, ref req, .. } = *cx;
     let (sc_ping, sc_ping_write) = (&mut *cx.sc_ping, &*cx.sc_ping_write);
@@ -381,7 +427,7 @@ struct CanvasInputs<'a> {
 }
 
 /// Embed the canvas, and prepare or (on the host path) apply the self-conditioning.
-fn canvas_inputs<'a>(cx: &mut DenoiseCtx<'a, '_>, mode: ScMode) -> AResult<CanvasInputs<'a>> {
+fn canvas_inputs<'a>(cx: &mut DenoiseCtx<'a, '_, '_>, mode: ScMode) -> AResult<CanvasInputs<'a>> {
     let (gpu_sc, dyn_sc) = (mode.in_graph(), mode.dyn_sc());
     let DenoiseCtx {
         c,
@@ -499,7 +545,11 @@ fn canvas_inputs<'a>(cx: &mut DenoiseCtx<'a, '_>, mode: ScMode) -> AResult<Canva
 
 /// Build and compile the denoise graph of a `cc`-row canvas at the call's prompt length, and
 /// allocate the buffers it keeps.
-fn build_denoise_plan(cx: &DenoiseCtx<'_, '_>, mode: ScMode, cc: usize) -> AResult<DenoiseCache> {
+fn build_denoise_plan(
+    cx: &DenoiseCtx<'_, '_, '_>,
+    mode: ScMode,
+    cc: usize,
+) -> AResult<DenoiseCache> {
     let (plan_sc, use_ping, dyn_sc) = (mode.plan_sc(), mode.use_ping(), mode.dyn_sc());
     let DenoiseCtx {
         be,
@@ -559,6 +609,7 @@ fn build_denoise_plan(cx: &DenoiseCtx<'_, '_>, mode: ScMode, cc: usize) -> AResu
         cc,
         p,
         sc: plan_sc,
+        route: build.route_ask,
         plan,
         dh,
         hidden_buf,

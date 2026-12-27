@@ -22,6 +22,9 @@ pub(super) struct DenoiseCache {
     /// cache key: step 0 (no SC) and steps 1+ (SC on) hit two separate cached plans instead of one
     /// runtime-gated plan — see docs/models/diffusion-gemma.md.
     pub(super) sc: bool,
+    /// What the plan reads back of the routers for a `RouteTap`, `None` for an untapped call: a
+    /// part of the key, since it adds ops and inputs.
+    pub(super) route: Option<super::routing::RouteAsk>,
     pub(super) plan: Box<dyn Plan>,
     pub(super) dh: DecodeHandles,
     pub(super) hidden_buf: Box<dyn Buffer>,

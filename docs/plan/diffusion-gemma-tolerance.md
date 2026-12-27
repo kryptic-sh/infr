@@ -26,7 +26,7 @@ tests compare the two, by cosine and top-5.
 ## Slices
 
 1. **The runner:** `Phase::Denoise` for `denoise_forward`, and forced expert
-   choices there (`RouteTap` with a `DenoiseReq` is refused today).
+   choices there (`RouteTap` with a `DenoiseReq`).
 2. **The emulated CPU reference of a canvas step.** Vulkan's graph holds the
    canvas norm and the self-conditioning, the CPU computes both on the host
    (`ScMode::Host`), so the graph ids differ. The emulated run builds the graph

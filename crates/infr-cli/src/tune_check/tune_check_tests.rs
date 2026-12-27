@@ -231,14 +231,14 @@ fn tune_check_refuses_uncached_quant_before_fetching() {
     assert!(e.to_string().contains("no row for"), "{e}");
 }
 
-/// A precision report whose decode Linears mixed int8 and f32.
+/// A precision report whose decode Linears mixed int8 and f32, with one f32 canvas Linear.
 fn mixed_decode() -> PrecisionReport {
     use infr_core::precision::{
         Acc, Act, DispatchTag, Int8Block, Int8Quant, Int8Variant, OpRole, Part, Phase, Precision,
         QRound, ScaleType, Weight,
     };
-    let tag = |index, act, kernel| DispatchTag {
-        phase: Phase::Decode,
+    let tag = |phase, index, act, kernel| DispatchTag {
+        phase,
         role: OpRole::Linear,
         op: "Linear",
         graph: 0,
@@ -266,8 +266,9 @@ fn mixed_decode() -> PrecisionReport {
     };
     PrecisionReport::from_tags(
         &[
-            tag(0, int8, "native_mmv_mrow_q5_0"),
-            tag(1, Act::F32, "native_gemv_kq_fma_q4k"),
+            tag(Phase::Decode, 0, int8, "native_mmv_mrow_q5_0"),
+            tag(Phase::Decode, 1, Act::F32, "native_gemv_kq_fma_q4k"),
+            tag(Phase::Denoise, 2, Act::F32, "native_gemm_fma"),
         ],
         &[],
         &[],
@@ -359,6 +360,9 @@ fn tune_check_report_says_pass_and_fail() {
     assert_eq!(om["decode"]["router"], serde_json::json!([]));
     assert_eq!(om["prefill"]["effective"], serde_json::Value::Null);
     assert_eq!(om["prefill"]["router"], serde_json::json!([]));
+    assert!(text.contains("  precision  denoise: F32;"), "{text}");
+    assert_eq!(om["denoise"]["effective"], "F32");
+    assert_eq!(om["denoise"]["linear"], serde_json::json!(["F32"]));
     assert_eq!(j["greedy"][0]["precision"], serde_json::Value::Null);
 
     // An exempt f32 router populates `router`, and a dense Linear over an F32-stored weight

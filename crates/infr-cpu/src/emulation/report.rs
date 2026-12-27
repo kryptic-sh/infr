@@ -23,7 +23,7 @@ impl Emulation {
             return Err(Refusal::Untagged(untagged));
         }
         let mut e = Self::default();
-        for phase in [Phase::Prefill, Phase::Decode] {
+        for phase in Phase::ALL {
             let p = report.phase(phase);
             for &(graph, index) in p.ops.keys() {
                 e.known.insert((phase, graph, index));

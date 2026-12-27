@@ -2564,6 +2564,15 @@ not as a pass. Under the AMD Windows driver the stale ERNIE Q4, Gemma-3, LFM3 Q4
 and Qwen3-0.6B entries are removed (below). Exl3 runs are owed
 ([`precision-s2-gaps`](../backlog/precision-s2-gaps.md)).
 
+**The exl3 entry on the RX 7900 XTX.** On 2026-12-27,
+`gpu_seam_tolerance_exl3_qwen3` on the RX 7900 XTX (Mesa RADV 26.3.3,
+`dbc3dd9a1`, `INFR_TOL_REFCACHE=on`, `turboderp/Qwen3-0.6B-exl3` branch
+`3.0bpw`) stayed inside its rows and reported only
+`exl3-qwen3-gpu-ub32-tail-conflict-rdna3-radv` stale, now removed: `gpu-ub32`
+prompt 1's prefill keeps 281 ops by forward. The Raphael iGPU (RADV) passed the
+same gate with nothing stale. The `exl3` graph-mismatch entries still match, so
+the cell is still not emulated, for that reason.
+
 #### The stale AMD Windows entries
 
 **The rerun.** Unless a sentence says otherwise, the figures below come from one

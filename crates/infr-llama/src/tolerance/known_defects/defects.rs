@@ -250,34 +250,9 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "Vulkan Exl3Weights::Native emits Op::Hadamard + packed trellis ops while \
                CpuBackend::reference_emulating builds Exl3Weights::DenseF32",
     },
-    // ── The tail conflict, one entry per coopmat device class but RDNA4 RADV, where it is ────
-    // stale. Each machine prunes its own class on its next exl3 gate run; see
+    // ── The tail conflict, one entry per coopmat device class but RDNA3 and RDNA4 RADV, ──────
+    // where it is stale. Each machine prunes its own class on its next exl3 gate run; see
     // docs/backlog/emulation-attention-gaps.md.
-    KnownDefect {
-        id: "exl3-qwen3-gpu-ub32-tail-conflict-rdna3-radv",
-        backlog: "emulation-attention-gaps",
-        model: "exl3-qwen3-0.6b-3.0bpw",
-        config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(true),
-            i8_dot: None,
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("AmdRdna3"),
-            driver: Some("MESA_RADV"),
-            integrated: None,
-            device_id: None,
-        },
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "prompt 1 hits 1 conflicted op on coopmat devices when the short \
-               tail chunk takes a different Linear kernel than the 32-row chunk. Covers RDNA3 \
-               under Mesa RADV; confirmed there. Prune this entry and its row in the \
-               exl3 tail-conflict scope test in known_defects/tests.rs when this class's \
-               exl3 gate run reports it stale",
-    },
     KnownDefect {
         id: "exl3-qwen3-gpu-ub32-tail-conflict-rdna3-amd-windows",
         backlog: "emulation-attention-gaps",

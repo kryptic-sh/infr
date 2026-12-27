@@ -120,12 +120,14 @@
 
 **The exl3 `gpu-ub32` tail conflict** has one
 `exl3-qwen3-gpu-ub32-tail-conflict-*` known-defect entry per f16 coopmat device
-class, none for RDNA4 RADV. When a class's `gpu_seam_tolerance_exl3_qwen3` run
-reports its entry stale (on the RX 7900 XTX this comes with plan 23's S9),
-delete the entry and its row in
-`the_exl3_tail_conflict_entries_cover_every_coopmat_class_but_rdna4_radv`
+class, none for RDNA3 or RDNA4 RADV. When a class's
+`gpu_seam_tolerance_exl3_qwen3` run reports its entry stale, delete the entry
+and its row in
+`the_exl3_tail_conflict_entries_cover_every_coopmat_class_but_rdna3_and_rdna4_radv`
 (`known_defects/tests.rs`). The `rdna4-amd-windows` entry is also replayed by
 `the_amd_windows_cells_are_all_accounted_for`, and a prune lowers the count in
-`the_amd_windows_entries_stay_scoped_to_their_devices`. Confirmed on RDNA3 RADV
-and RDNA4 AMD Windows; never seen on RDNA4 RADV; NVIDIA, AMDVLK and NVK are
-unconfirmed and stay until someone with that hardware runs exl3.
+`the_amd_windows_entries_stay_scoped_to_their_devices`. Confirmed on RDNA4 AMD
+Windows; never seen on RDNA4 RADV; gone on RDNA3 RADV
+([`gpu-tolerance.md`](../testing/gpu-tolerance.md), "The exl3 entry on the RX
+7900 XTX"); the RDNA3 AMD Windows, NVIDIA, AMDVLK and NVK ones are unconfirmed
+and stay until someone with that hardware runs exl3.

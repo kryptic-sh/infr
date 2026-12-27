@@ -1954,14 +1954,14 @@ fn the_qwen3_tail_conflict_entries_cover_their_classes() {
     }
 }
 
-/// The exl3 `gpu-ub32` tail conflict was never observed on RDNA4 RADV (its run there reported the
-/// entry stale), is confirmed on RDNA3 RADV and RDNA4 AMD Windows and is unconfirmed on the other
-/// coopmat device classes. Each of those keeps its own entry (to be pruned by the machine that
-/// finds it stale) and RDNA4 RADV has none: an entry there would be reported stale on every exl3
-/// gate run. Pruning an entry also removes its class's row from the list below; the last prune
-/// deletes this test.
+/// The exl3 `gpu-ub32` tail conflict was never observed on RDNA4 RADV and is gone on RDNA3 RADV
+/// (the runs there reported the entry stale). It is confirmed on RDNA4 AMD Windows and unconfirmed
+/// on the other coopmat device classes. Each of those keeps its own entry (to be pruned by the
+/// machine that finds it stale) and RDNA3 and RDNA4 RADV have none: an entry there would be
+/// reported stale on every exl3 gate run. Pruning an entry also removes its class's row from the
+/// list below; the last prune deletes this test.
 #[test]
-fn the_exl3_tail_conflict_entries_cover_every_coopmat_class_but_rdna4_radv() {
+fn the_exl3_tail_conflict_entries_cover_every_coopmat_class_but_rdna3_and_rdna4_radv() {
     let env = |coopmat, arch, driver: &str, coopmat_fresh_acc| RunEnv {
         has_f16_coopmat: coopmat,
         float_coopmat: true,
@@ -1980,15 +1980,16 @@ fn the_exl3_tail_conflict_entries_cover_every_coopmat_class_but_rdna4_radv() {
             .filter(|d| d.scope.matches(&run_env_for(d.config, env)))
             .count()
     };
-    for (label, fresh_acc) in [("shipped", true), ("fresh acc off", false)] {
-        assert_eq!(
-            applies(&env(true, "AmdRdna4", "MESA_RADV", fresh_acc)),
-            0,
-            "no entry may apply on RDNA4 RADV ({label})"
-        );
+    for arch in ["AmdRdna3", "AmdRdna4"] {
+        for (label, fresh_acc) in [("fresh acc on", true), ("fresh acc off", false)] {
+            assert_eq!(
+                applies(&env(true, arch, "MESA_RADV", fresh_acc)),
+                0,
+                "no entry may apply on {arch} RADV ({label})"
+            );
+        }
     }
     for (label, coopmat_env) in [
-        ("RDNA3 RADV", env(true, "AmdRdna3", "MESA_RADV", false)),
         (
             "RDNA3 AMD Windows",
             env(true, "AmdRdna3", "AMD_PROPRIETARY", false),

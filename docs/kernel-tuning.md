@@ -1822,15 +1822,17 @@ a build of the int8 GEMV compiled for one row (`native_mmv_mrow_*_m1`) instead
 of four, with either header read, either output layout and the fused residual.
 The lanes and the order of the sums are the same;
 `int8_mmv_matches_its_emulation` holds each one-row build to an f64 reference.
-Verify batches and prefill of two rows or more keep their builds, as do the
-other formats; `mmv_mw.fuse_quant` takes a one-row dispatch first, and
-`INFR_MMV_M4=0` turns the parameter off. Speculative decoding needs decode (one
-row) and verify (more rows) to give the same bits, and with the parameter on
-they come from different builds. On the one card tested (Arc A750, Mesa ANV
-26.3.3) the one-row builds gave the bits of the four-row ones; elsewhere that is
-unproven, since a driver may contract the two builds differently. There the
-four-row Q6_K build spills registers (11 spills and 16 fills in the two-output
-layout) and the one-row build does not.
+Dispatches of two rows or more, verify batches and prefill, keep their builds,
+as do the other formats; a prefill chunk of a single row, which
+`mmv_mrow.untiled_int8` can leave last, takes the one-row build too;
+`mmv_mw.fuse_quant` takes a one-row dispatch first, and `INFR_MMV_M4=0` turns
+the parameter off. Speculative decoding needs decode (one row) and verify (more
+rows) to give the same bits, and with the parameter on they come from different
+builds. On the cards tested (Arc A750 under Mesa ANV 26.3.3, RX 7900 XTX and
+Raphael iGPU under RADV) the one-row builds gave the bits of the four-row ones;
+elsewhere that is unproven, since a driver may contract the two builds
+differently. On the A750 the four-row Q6_K build spills registers (11 spills and
+16 fills in the two-output layout) and the one-row build does not.
 
 Measured on that card on 2026-12-27 at `a9ae8b88` (branch `measured/m1-decode`
 of the fork `digitaloten/infr`), an earlier version with the same one-row and

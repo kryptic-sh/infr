@@ -1,6 +1,8 @@
 //! The `Recorder`'s account of what it records: the dispatch count, the first and last kernel,
 //! the profiling labels and the timestamp stamped before each dispatch.
 
+use std::collections::HashSet;
+
 use super::*;
 
 /// Intern a profiling shape label, leaking each DISTINCT string at most ONCE and handing back the

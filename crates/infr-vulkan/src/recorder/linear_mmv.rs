@@ -93,8 +93,9 @@ impl<'a> Recorder<'a> {
     /// result is the one a call on just its rows gives.
     ///
     /// The chunks write disjoint row ranges of `y` and read disjoint ranges of `qa`, `dact` and
-    /// `sact`, so all but the first run with barriers suppressed ([`Self::suppress_sync`]); the
-    /// next unsuppressed dispatch fences the batch.
+    /// `sact`, so all but the first run as members of a disjoint batch ([`Self::suppress_sync`]):
+    /// a member gets a barrier only where it meets work older than the batch, never for another
+    /// member, and the next unsuppressed dispatch fences the batch.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what picks the kernel and the grid"

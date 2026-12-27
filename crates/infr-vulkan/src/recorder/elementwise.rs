@@ -348,7 +348,11 @@ impl<'a> Recorder<'a> {
         let dst_h = Self::vk_handle(dst);
         let src_sub = Self::vk_of(src).sub_offset;
         let dst_sub = Self::vk_of(dst).sub_offset;
-        self.sync(&[src_h], &[dst_h], true);
+        self.sync(
+            &[hazard::Span::transfer(Self::vk_of(src), src_offset, bytes)],
+            &[hazard::Span::transfer(Self::vk_of(dst), dst_offset, bytes)],
+            true,
+        );
         self.dirty_transfer.set(true);
         // SAFETY: `self.cmd` is this recorder's open command buffer on `device`; `bytes > 0` and
         // `check_copy_ranges` verified both ranges lie within their buffers (adding `sub_offset`
@@ -1174,7 +1178,11 @@ impl<'a> Recorder<'a> {
         // clobber whatever tensor sits at the arena's front — same rule as `fill_buf` in alloc.rs.
         let buf_h = Self::vk_handle(buf);
         let sub = Self::vk_of(buf).sub_offset;
-        self.sync(&[], &[buf_h], true);
+        self.sync(
+            &[],
+            &[hazard::Span::transfer(Self::vk_of(buf), 0, n * 4)],
+            true,
+        );
         self.dirty_transfer.set(true);
         // SAFETY: `self.cmd` is this recorder's open command buffer on this device; `n > 0`,
         // `check_extent` verified `n * 4 <= buf.size`, and `sub` and `n * 4` are 4-byte aligned.

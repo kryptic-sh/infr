@@ -7,7 +7,6 @@
 //! binds them. Reuses the cached kernels in `VulkanShared.kernels`.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 
 use ash::vk;
 
@@ -250,10 +249,8 @@ pub struct Recorder<'a> {
     /// fresh one on ERROR_OUT_OF_POOL_MEMORY. Empty on the push-descriptor path, which never
     /// allocates a set.
     pools: std::cell::RefCell<Vec<vk::DescriptorPool>>,
-    /// Buffers written since the last barrier (for read-after-write / write-after-write detection).
-    dirty_writes: RefCell<HashSet<vk::Buffer>>,
-    /// Buffers read since the last barrier (for write-after-read detection).
-    dirty_reads: RefCell<HashSet<vk::Buffer>>,
+    /// The ranges read and written since the last barrier, for hazard detection.
+    pending: RefCell<hazard::Pending>,
     /// Whether any un-barriered write was produced by a transfer (copy) rather than a shader.
     dirty_transfer: std::cell::Cell<bool>,
     barriers: RefCell<usize>,
@@ -305,7 +302,8 @@ pub struct Recorder<'a> {
     persistent: bool,
     /// Creation time — INFR_PROF prints the host record time vs the submit+GPU wait in `finish`.
     t0: std::time::Instant,
-    /// See [`Self::suppress_sync`]: while set, `sync` accumulates hazards without emitting.
+    /// See [`Self::suppress_sync`]: while set, `sync` holds a command only against what was
+    /// pending before the batch's first dispatch, never against the batch's own members.
     suppress: std::cell::Cell<bool>,
     /// Dispatches recorded into THIS command buffer so far (counted at the `stamp` chokepoint).
     /// The submit splitter reads it to decide when the segment has grown to the device's cap —

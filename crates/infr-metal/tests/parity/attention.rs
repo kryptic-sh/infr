@@ -884,7 +884,7 @@ fn attn_temp_matches_the_reference_factor() {
 }
 
 // ---- DiffusionGemma canvas denoise (docs/models/diffusion-gemma.md, `AttnMask::Canvas`) ----
-// Metal's blind implementation (attention_canvas*/attention_canvas32* in attention.metal, see
+// Metal's canvas kernels (attention_canvas*/attention_canvas32* in attention.metal, see
 // exec/attention.rs's `canvas_lo` routing) checked against the CPU reference — the SAME
 // numeric-parity contract every other attention tier in this suite gets. Unlike a bare "doesn't
 // return Unsupported" smoke test, this actually exercises the fixed-`[lo, kv_len)`-for-every-row

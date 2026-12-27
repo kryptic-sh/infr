@@ -20,6 +20,11 @@ pub enum AttnMask {
     Canvas { lo: usize },
 }
 
+/// The slope of [`Activation::SwigluOai`]'s sigmoid.
+pub const SWIGLU_OAI_ALPHA: f32 = 1.702;
+/// Where [`Activation::SwigluOai`] clamps: the gate from above, the up value on both sides.
+pub const SWIGLU_OAI_LIMIT: f32 = 7.0;
+
 /// Activation used by the gated FFN (`act(gate) * up`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activation {
@@ -31,6 +36,10 @@ pub enum Activation {
     Sigmoid,
     /// Gated squared ReLU: `max(gate, 0)² * up` (Microsoft's BitNet, `bitnet-b1.58`).
     ReluSquared,
+    /// OpenAI's SwiGLU (gpt-oss): `x / (1 + e^(-α·x)) * (y + 1)` with `x = min(gate, L)` and
+    /// `y = clamp(up, -L, L)`, α and L being [`SWIGLU_OAI_ALPHA`] and [`SWIGLU_OAI_LIMIT`]. The
+    /// clamps are part of the function, so it takes no `swiglu_clamp`. CPU only.
+    SwigluOai,
 }
 
 /// Largest per-layer SwiGLU clamp limit that still means "this layer does NOT clamp". llama.cpp
@@ -1283,6 +1292,21 @@ pub enum Op {
         /// `gate_exps` — never read).
         up_exps: TensorId,
         down_exps: TensorId,
+        /// Router bias `[n_expert]`, added to the router's logits BEFORE `gating`, so it moves
+        /// both the selection and the routing weights (llama.cpp's `ffn_gate_inp_b`). Unlike
+        /// `exp_probs_b`, which biases the selection only. `None` = no bias. CPU only, like the
+        /// other three biases below.
+        router_b: Option<TensorId>,
+        /// Per-expert bias `[n_expert, n_ff_exp]` added to each selected expert's gate
+        /// projection, before the activation. `None` = no bias.
+        gate_exps_b: Option<TensorId>,
+        /// Per-expert bias `[n_expert, n_ff_exp]` added to each selected expert's up projection,
+        /// before the activation. `None` = no bias.
+        up_exps_b: Option<TensorId>,
+        /// Per-expert bias `[n_expert, ne]` added to each selected expert's down projection,
+        /// before the routing weight. `None` = no bias. Not combined with `down_scale`, whose
+        /// order against it nothing defines.
+        down_exps_b: Option<TensorId>,
         /// Per-expert scale on the selected expert's DOWN-projection output BEFORE the weighted
         /// sum (diffusion-gemma `ffn_down_exps.scale[n_expert]`, one f32 per expert). `None` = no
         /// scale (qwen3moe).
@@ -1383,6 +1407,8 @@ pub enum Op {
         router: TensorId,
         /// The selection bias, as [`Op::MoeFfn`]'s `exp_probs_b`.
         exp_probs_b: Option<TensorId>,
+        /// The router logit bias, as [`Op::MoeFfn`]'s `router_b`.
+        router_b: Option<TensorId>,
         /// `[rows, n_used]` selected expert ids, best first, each a u32 bit pattern in an f32
         /// slot ([`Op::Argmax`]'s carrier, so an `Output` handle reads back as the ids' bytes).
         dst_ids: TensorId,
@@ -1887,6 +1913,10 @@ impl Op {
                 down_scale,
                 exp_probs_b,
                 expert_ids,
+                router_b,
+                gate_exps_b,
+                up_exps_b,
+                down_exps_b,
                 dst,
                 ..
             } => {
@@ -1905,12 +1935,19 @@ impl Op {
                 if let Some(t) = expert_ids {
                     on_read(t);
                 }
+                for t in [router_b, gate_exps_b, up_exps_b, down_exps_b]
+                    .into_iter()
+                    .flatten()
+                {
+                    on_read(t);
+                }
                 on_write(dst);
             }
             Self::MoeRoute {
                 router_x,
                 router,
                 exp_probs_b,
+                router_b,
                 dst_ids,
                 dst_scores,
                 ..
@@ -1918,6 +1955,9 @@ impl Op {
                 on_read(router_x);
                 on_read(router);
                 if let Some(t) = exp_probs_b {
+                    on_read(t);
+                }
+                if let Some(t) = router_b {
                     on_read(t);
                 }
                 on_write(dst_ids);
@@ -2343,6 +2383,10 @@ impl Op {
                 down_scale,
                 exp_probs_b,
                 expert_ids,
+                router_b,
+                gate_exps_b,
+                up_exps_b,
+                down_exps_b,
                 dst,
                 ..
             } => {
@@ -2355,12 +2399,17 @@ impl Op {
                 r_opt(down_scale);
                 r_opt(exp_probs_b);
                 r_opt(expert_ids);
+                r_opt(router_b);
+                r_opt(gate_exps_b);
+                r_opt(up_exps_b);
+                r_opt(down_exps_b);
                 w(dst);
             }
             Self::MoeRoute {
                 router_x,
                 router,
                 exp_probs_b,
+                router_b,
                 dst_ids,
                 dst_scores,
                 ..
@@ -2368,6 +2417,7 @@ impl Op {
                 r(router_x);
                 r(router);
                 r_opt(exp_probs_b);
+                r_opt(router_b);
                 w(dst_ids);
                 w_opt(dst_scores);
             }

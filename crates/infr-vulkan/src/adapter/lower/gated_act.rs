@@ -1,5 +1,6 @@
 //! `lower_op`'s arms for the gated FFN activations.
 
+use super::moe::SWIGLU_OAI_REFUSAL;
 use super::*;
 
 /// Gated FFN activation: `act(gate) * up[+up_off]`. up_off (E2B per-layer slice) only
@@ -154,6 +155,7 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
             }
             rec.relu2_mul(g_, u_, y, n);
         }
+        Activation::SwigluOai => return Err(be(SWIGLU_OAI_REFUSAL)),
         Activation::Gelu => {
             // `gelu_mul_off` is the strided form, which pushes the clamp words as zero —
             // no GELU caller clamps (V4 is SiLU), so this stays a refusal rather than a
@@ -287,6 +289,7 @@ pub(in crate::adapter) fn gated_act_fused(cx: LowerCtx<'_, '_>, op: &Op) -> Resu
         (Activation::Sigmoid, _) => {
             return Err(be("vulkan adapter: GatedActFused Sigmoid unsupported"));
         }
+        (Activation::SwigluOai, _) => return Err(be(SWIGLU_OAI_REFUSAL)),
         (Activation::ReluSquared, _) => {
             if swiglu_clamp.is_some() {
                 return Err(be(

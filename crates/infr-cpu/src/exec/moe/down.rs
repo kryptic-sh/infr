@@ -1,11 +1,16 @@
 //! The activation and down stages of `Op::MoeFfn`: each pair's gated activation, then the down
 //! GEMMs.
 
+use super::bias::ExpertBiases;
 use super::*;
 use crate::buffer::Bank;
 
 impl CpuBackend {
     /// Stage C of `Op::MoeFfn`: each pair's gated activation, quantized for the down bank.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the stage, its gate/up outputs and their offsets, the activation, its clamp, the input-side weighting and the biases"
+    )]
     pub(super) fn down_inputs(
         &self,
         st: &FfnStage<'_>,
@@ -14,6 +19,7 @@ impl CpuBackend {
         act: Activation,
         swiglu_clamp: Option<f32>,
         weight_before: bool,
+        biases: &ExpertBiases,
     ) -> Result<(ActsKind, PairActs)> {
         let &FfnStage {
             emu,
@@ -50,7 +56,8 @@ impl CpuBackend {
             let mut row = vec![0f32; nffx];
             if fused_gate_up {
                 let gu = &gu_all[gu_off[b]..gu_off[b] + 2 * nffx * count];
-                gated_act_row(
+                biases.gated_row(
+                    buckets[b].0,
                     act,
                     swiglu_clamp,
                     &mut row,
@@ -60,7 +67,8 @@ impl CpuBackend {
             } else {
                 let gt = &gu_all[gu_off[b]..gu_off[b] + nffx * count];
                 let ut = &up_all[gu_off[b]..gu_off[b] + nffx * count];
-                gated_act_row(
+                biases.gated_row(
+                    buckets[b].0,
                     act,
                     swiglu_clamp,
                     &mut row,

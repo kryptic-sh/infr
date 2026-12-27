@@ -29,6 +29,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   emulated CPU backend built by hand takes the same choice with
   `CpuBackend::with_canvas_in_graph`, which the runner reads through the new
   `Backend::asks_canvas_in_graph` (default `false`).
+- **`Activation` gains `SwigluOai`, and `Op::MoeFfn` and `Op::MoeRoute` gain
+  biases.** `Op::MoeFfn` has the new fields `router_b`, `gate_exps_b`,
+  `up_exps_b` and `down_exps_b`, and `Op::MoeRoute` has `router_b`: a caller
+  that builds either op sets them to `None`, and one that matches every field or
+  every `Activation` adds them. Only the CPU backend implements them: the Vulkan
+  and Metal backends refuse a graph that uses one when they compile it.
+  `infr_core::graph` gains `check_cpu_only_gated_fields`, `SWIGLU_OAI_ALPHA` and
+  `SWIGLU_OAI_LIMIT`.
 
 ### Added
 

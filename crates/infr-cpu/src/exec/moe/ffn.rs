@@ -1,5 +1,6 @@
 //! `Op::MoeFfn`: routing, then the gate/up, activation and down stages, accumulated by row.
 
+use super::bias::{ExpertBiases, add_router_bias};
 use super::logs::{log_expert_counts, log_stage_times};
 use super::route::{pair_experts, select_experts};
 use super::*;
@@ -113,6 +114,7 @@ struct StageInputs<'a> {
     swiglu_clamp: Option<f32>,
     weight_before: bool,
     down_scale: &'a Option<std::sync::Arc<Vec<f32>>>,
+    biases: &'a ExpertBiases,
 }
 
 /// Binds the op's buffers, refusing any two that would lock one owned buffer twice.
@@ -125,6 +127,10 @@ fn bind_ffn<'a>(g: &Graph, bindings: &'a Bindings<'a>, op: &Op) -> Result<FfnBuf
         down_scale,
         fused_gate_up,
         exp_probs_b,
+        router_b,
+        gate_exps_b,
+        up_exps_b,
+        down_exps_b,
         ..
     } = *op
     else {
@@ -134,9 +140,9 @@ fn bind_ffn<'a>(g: &Graph, bindings: &'a Bindings<'a>, op: &Op) -> Result<FfnBuf
     let gbuf = bound(g, bindings, gate_exps)?;
     let dbuf = bound(g, bindings, down_exps)?;
     // The op holds the router's lock and then every bank's together: the router may share an
-    // owned buffer with none of the others, and no two banks one with each other. `down_scale`
-    // and `exp_probs_b` are read under the router's lock alone, so they may share with each
-    // other or with a bank.
+    // owned buffer with none of the others, and no two banks one with each other. `down_scale`,
+    // `exp_probs_b` and the biases are read under the router's lock alone, so they may share
+    // with each other or with a bank.
     let ubuf_any = (!fused_gate_up)
         .then(|| bound(g, bindings, up_exps))
         .transpose()?;
@@ -150,6 +156,10 @@ fn bind_ffn<'a>(g: &Graph, bindings: &'a Bindings<'a>, op: &Op) -> Result<FfnBuf
             ("down_exps", Some(dbuf)),
             ("down_scale", opt(down_scale)),
             ("exp_probs_b", opt(exp_probs_b)),
+            ("router_b", opt(router_b)),
+            ("gate_exps_b", opt(gate_exps_b)),
+            ("up_exps_b", opt(up_exps_b)),
+            ("down_exps_b", opt(down_exps_b)),
         ],
     )
     .map_err(infr_core::error::Error::backend)?;
@@ -203,6 +213,10 @@ impl CpuBackend {
             n_expert_groups_used,
             expert_ids,
             swiglu_clamp,
+            down_scale,
+            gate_exps_b,
+            up_exps_b,
+            down_exps_b,
             ..
         } = *op
         else {
@@ -213,11 +227,28 @@ impl CpuBackend {
         // reference defines (llama4 has no clamp, V4 has no weight_before).
         ensure!(
             swiglu_clamp.is_none()
-                || (!matches!(act, Activation::Sigmoid | Activation::ReluSquared)
-                    && !weight_before),
+                || (!matches!(
+                    act,
+                    Activation::Sigmoid | Activation::ReluSquared | Activation::SwigluOai
+                ) && !weight_before),
             "cpu Op::MoeFfn: swiglu_clamp is defined for the gated SiLU/GELU forms \
                  with output-side weighting only (llama.cpp clamps in its LLM_FFN_SILU \
                  arm); got act={act:?} weight_before={weight_before}"
+        );
+        // `weight_before` scales the gate/up values ahead of the activation, which the clamps of
+        // SwigluOai and a bias added to them do not commute with.
+        ensure!(
+            !weight_before
+                || (act != Activation::SwigluOai
+                    && gate_exps_b.is_none()
+                    && up_exps_b.is_none()
+                    && down_exps_b.is_none()),
+            "cpu Op::MoeFfn: weight_before is not defined with Activation::SwigluOai or \
+                 expert biases; got act={act:?}"
+        );
+        ensure!(
+            down_scale.is_none() || down_exps_b.is_none(),
+            "cpu Op::MoeFfn: down_scale with down_exps_b has no defined order"
         );
         // Hash routing supplies the selection outright, so the two SELECTION-only
         // inputs have nothing left to act on — llama.cpp nulls `exp_probs_b` on a hash
@@ -322,6 +353,7 @@ impl CpuBackend {
             swiglu_clamp,
             weight_before,
             down_scale,
+            biases,
         } = inputs;
         // ── Stage A: gate/up activations, quantized ONCE per distinct row (a row goes to
         // several experts), then cloned per pair so each bucket owns a contiguous slice.
@@ -351,7 +383,8 @@ impl CpuBackend {
         // into the representation the DOWN bank's dtype wants.
         let t_c = std::time::Instant::now();
         let gu = (&gu_all[..], &up_all[..]);
-        let (d_kind, dacts) = self.down_inputs(st, gu, gu_off, act, swiglu_clamp, weight_before)?;
+        let (d_kind, dacts) =
+            self.down_inputs(st, gu, gu_off, act, swiglu_clamp, weight_before, biases)?;
         let t_act = t_c.elapsed();
 
         // ── Stage D: down GEMMs, each task's o-major block un-transposed straight
@@ -360,7 +393,9 @@ impl CpuBackend {
         // when it is scattered; a separate un-transpose pass over a whole-layer o-major buffer
         // would read a fresh line per element (stride `count`).
         let t_d = std::time::Instant::now();
-        let y_pairs = self.down_gemms::<CAPPED>(st, d_kind, &dacts, &banks.down, down_scale, rc);
+        let mut y_pairs =
+            self.down_gemms::<CAPPED>(st, d_kind, &dacts, &banks.down, down_scale, rc);
+        biases.add_down(self.pool(), st.pairs, &mut y_pairs, st.ne);
         let t_down = t_d.elapsed();
         if prof_ops {
             log_stage_times(&st.pairs.buckets, [t_gather, t_gate_up, t_act, t_down]);
@@ -416,6 +451,10 @@ impl CpuBackend {
             n_expert_groups_used: _,
             expert_ids,
             swiglu_clamp,
+            router_b,
+            gate_exps_b,
+            up_exps_b,
+            down_exps_b,
         } = *op
         else {
             unreachable!("`exec_op` sends only `Op::MoeFfn` here")
@@ -440,6 +479,13 @@ impl CpuBackend {
         #[cfg(target_arch = "x86_64")]
         let gst = cpu_buf(bufs.gate).len_bytes() / n_expert;
         let dscale = down_scale.map(weight).transpose()?; // per-expert scale [n_expert], if any
+        let router_bias = self.read_bias(weight, router_b, "router_b", n_expert)?;
+        let per_expert = |len: usize| n_expert.saturating_mul(len);
+        let biases = ExpertBiases {
+            gate: self.read_bias(weight, gate_exps_b, "gate_exps_b", per_expert(nffx))?,
+            up: self.read_bias(weight, up_exps_b, "up_exps_b", per_expert(nffx))?,
+            down: self.read_bias(weight, down_exps_b, "down_exps_b", per_expert(ne))?,
+        };
 
         // Quantized banks take int8 activations at EVERY row count, one row (decode)
         // included: each row is quantized on its own and the expert kernels give a
@@ -590,7 +636,7 @@ impl CpuBackend {
         };
         // ── Router: ONE batched matvec over every row (router_x is tiny, `[n_expert, ne]`), so
         // its weight is read once for all the rows rather than once a row.
-        let logits_all: Vec<f32> = moe::router_logits_cached::<CAPPED>(
+        let mut logits_all: Vec<f32> = moe::router_logits_cached::<CAPPED>(
             pool,
             &rbytes,
             rdt,
@@ -604,6 +650,7 @@ impl CpuBackend {
             int8_ok,
             self.packed_tile(),
         );
+        add_router_bias(&mut logits_all, router_bias.as_deref().map(Vec::as_slice));
         // Then each row's softmax and top-`n_used` selection, independent per row, so parallel over
         // rows is safe.
         //
@@ -695,6 +742,7 @@ impl CpuBackend {
             swiglu_clamp,
             weight_before,
             down_scale: &dscale,
+            biases: &biases,
         };
         let [gu_all, up_all, y_pairs] = self.ffn_stages::<CAPPED>(&st, inputs, prof_ops, rc)?;
 

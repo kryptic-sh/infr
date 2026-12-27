@@ -1,4 +1,4 @@
-use super::{AttnMask, Graph, HADAMARD_MAX_BLOCK, Op, TensorKind};
+use super::{Activation, AttnMask, Graph, HADAMARD_MAX_BLOCK, Op, TensorKind};
 use crate::tensor::{DType, TensorId};
 
 /// Refuse a graph whose norm op reads a weight that is not f32, naming the op, the tensor and its
@@ -72,6 +72,50 @@ pub fn check_freq_factors(g: &Graph) -> Result<(), String> {
                 op.kind(),
                 d.numel(),
                 d.dtype
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// What only the CPU backend computes of the gated ops: [`Activation::SwigluOai`] and the biases
+/// of [`Op::MoeFfn`] and [`Op::MoeRoute`] (`router_b`, `gate_exps_b`, `up_exps_b`,
+/// `down_exps_b`). A backend that does not implement them runs this when it compiles a graph, so
+/// that none of them is ignored. `Err` names the op and what it asks for.
+pub fn check_cpu_only_gated_fields(g: &Graph) -> Result<(), String> {
+    for (i, op) in g.ops.iter().enumerate() {
+        let oai = |act: Activation| (act == Activation::SwigluOai, "Activation::SwigluOai");
+        let first = |asked: &[(bool, &'static str)]| {
+            asked.iter().find(|(set, _)| *set).map(|&(_, what)| what)
+        };
+        let (name, what) = match *op {
+            Op::MoeFfn {
+                act,
+                router_b,
+                gate_exps_b,
+                up_exps_b,
+                down_exps_b,
+                ..
+            } => (
+                "MoeFfn",
+                first(&[
+                    oai(act),
+                    (router_b.is_some(), "router_b"),
+                    (gate_exps_b.is_some(), "gate_exps_b"),
+                    (up_exps_b.is_some(), "up_exps_b"),
+                    (down_exps_b.is_some(), "down_exps_b"),
+                ]),
+            ),
+            Op::MoeRoute { router_b, .. } => {
+                ("MoeRoute", first(&[(router_b.is_some(), "router_b")]))
+            }
+            Op::GatedAct { act, .. } => ("GatedAct", first(&[oai(act)])),
+            Op::GatedActFused { act, .. } => ("GatedActFused", first(&[oai(act)])),
+            _ => continue,
+        };
+        if let Some(what) = what {
+            return Err(format!(
+                "op {i} ({name}) uses {what}, which only the CPU backend implements"
             ));
         }
     }

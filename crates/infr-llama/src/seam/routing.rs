@@ -244,6 +244,7 @@ pub(super) fn emit_route(
         router_x,
         router,
         exp_probs_b,
+        router_b: None,
         dst_ids: own,
         dst_scores: scores,
         ne: ne as u32,

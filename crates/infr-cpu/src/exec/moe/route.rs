@@ -1,6 +1,7 @@
 //! Which experts each row takes and how the (row, expert) pairs group by expert, and
 //! `Op::MoeRoute`.
 
+use super::bias::add_router_bias;
 use super::*;
 use crate::pool::SpinPool;
 
@@ -216,6 +217,7 @@ impl CpuBackend {
             router_x,
             router,
             exp_probs_b,
+            router_b,
             dst_ids,
             dst_scores,
             ne,
@@ -331,10 +333,13 @@ impl CpuBackend {
         check_relock(
             "Op::MoeRoute",
             ("router", rbuf),
-            &[("exp_probs_b", exp_probs_b.and_then(|id| bindings.get(id)))],
+            &[
+                ("exp_probs_b", exp_probs_b.and_then(|id| bindings.get(id))),
+                ("router_b", router_b.and_then(|id| bindings.get(id))),
+            ],
         )
         .map_err(infr_core::error::Error::backend)?;
-        let logits_all = {
+        let mut logits_all = {
             let rbytes = cpu_buf(rbuf).read();
             moe::router_logits_cached::<CAPPED>(
                 self.pool(),
@@ -351,6 +356,8 @@ impl CpuBackend {
                 self.packed_tile(),
             )
         };
+        let router_bias = self.read_bias(weight, router_b, "router_b", n_expert)?;
+        add_router_bias(&mut logits_all, router_bias.as_deref().map(Vec::as_slice));
         let bias = exp_probs_b.map(weight).transpose()?;
         let mut ids = rc.zeroed(rows * n_used);
         let mut scores_all = dst_scores.map(|_| Vec::with_capacity(rows * n_expert));

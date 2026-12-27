@@ -150,6 +150,10 @@ impl Moe {
                 weight_before: false,
                 ep_band: None,
                 exp_probs_b: None,
+                router_b: None,
+                gate_exps_b: None,
+                up_exps_b: None,
+                down_exps_b: None,
                 n_expert_groups: 0,
                 n_expert_groups_used: 0,
                 swiglu_clamp: None,
@@ -902,5 +906,67 @@ fn a_download_of_a_paged_weight_that_is_not_resident_is_refused() {
             .download(buf.as_ref(), &mut [0; 4])
             .expect_err("nothing is resident");
         assert!(got.to_string().contains("not resident"), "{got}");
+    }
+}
+
+/// **The router and expert biases and SwigluOai give the same bits over banks paged per expert as
+/// over whole banks.** The biases are resident weights, indexed by the expert's id in the whole
+/// bank.
+#[test]
+fn paged_experts_with_biases_compute_what_whole_banks_compute() {
+    let (n_expert, n_used) = (32usize, 4usize);
+    for (dt, fused) in [
+        (DType::F32, false),
+        (DType::Q4K, true),
+        (DType::Q8_0, false),
+    ] {
+        let moe = Moe {
+            dt,
+            fused,
+            layers: 1,
+            ne: 512,
+            nff: 256,
+            n_expert,
+            n_used,
+            rows: 48,
+        };
+        let mut built = moe.build();
+        let be = CpuBackend::new();
+        let x = rng(2000, moe.rows * moe.ne);
+        let plain = built.run(&be, &refs(&built.whole(&be)), &x);
+        let mut bias = |len: usize, seed: u64| {
+            let id = built.g.weight(TensorDesc::new(vec![len], DType::F32));
+            built.routers.push((id, rng(seed, len)));
+            Some(id)
+        };
+        let new = [
+            bias(n_expert, 31),
+            bias(n_expert * moe.nff, 32),
+            bias(n_expert * moe.nff, 33),
+            bias(n_expert * moe.ne, 34),
+        ];
+        let Some(Op::MoeFfn {
+            act,
+            router_b,
+            gate_exps_b,
+            up_exps_b,
+            down_exps_b,
+            ..
+        }) = built.g.ops.first_mut()
+        else {
+            unreachable!("one MoeFfn layer")
+        };
+        *act = Activation::SwigluOai;
+        [*router_b, *gate_exps_b, *up_exps_b, *down_exps_b] = new;
+        let budget = (built.floor_bytes() as f64 * 1.4) as usize;
+        let want = built.run(&be, &refs(&built.whole(&be)), &x);
+        assert_ne!(
+            bits(&want),
+            bits(&plain),
+            "{dt:?}: the biases changed nothing"
+        );
+        let (_io, _store, paged) = built.paged(&be, n_expert, n_used, budget, Duration::ZERO);
+        let got = built.run(&be, &refs(&paged), &x);
+        assert_eq!(bits(&got), bits(&want), "{dt:?} fused {fused}");
     }
 }

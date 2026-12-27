@@ -15,6 +15,7 @@ fn act_fn(act: infr_core::graph::Activation, g: f32) -> f32 {
             let r = g.max(0.0);
             r * r
         }
+        Activation::SwigluOai => unreachable!("`compile` refuses Activation::SwigluOai"),
     }
 }
 
@@ -101,10 +102,15 @@ impl MetalBackend {
             n_expert_groups_used: _,
             expert_ids,
             swiglu_clamp,
+            router_b: _,
+            gate_exps_b: _,
+            up_exps_b: _,
+            down_exps_b: _,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::MoeFfn` here");
         };
+        // The biases are `None` here: `compile` refuses a graph that sets one.
         // Before anything is encoded: a routing neither path below implements is refused, never
         // routed wrongly. Sigmoid-gated models (llama4, a DeepSeek V3) and group-limited ones
         // run on the Vulkan or CPU backend. The `exp_probs_b` selection bias is added to the

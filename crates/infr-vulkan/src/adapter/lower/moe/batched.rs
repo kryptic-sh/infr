@@ -584,6 +584,7 @@ fn run_bucketed_experts(
                 ));
             }
             Activation::ReluSquared => return Err(be(super::MOE_RELU_SQUARED_REFUSAL)),
+            Activation::SwigluOai => return Err(be(super::SWIGLU_OAI_REFUSAL)),
         }
     }
     let dh = dha.map(|k| pool[&k].as_ref());

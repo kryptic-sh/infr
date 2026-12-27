@@ -361,6 +361,10 @@ fn moe_ffn(change: impl FnOnce(&mut Op)) -> (Graph, [TensorId; 4]) {
         weight_before: false,
         ep_band: None,
         exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
         n_expert_groups: 0,
         n_expert_groups_used: 0,
         expert_ids: None,
@@ -406,30 +410,65 @@ fn an_expert_ffn_bound_twice_to_one_buffer_is_refused() {
     }
 }
 
+/// One owned buffer bound to the router and to a bias is refused. `Op::MoeFfn` reads the biases
+/// under the router's lock, so there the second lock would hang, hence the watchdog;
+/// `Op::MoeRoute` holds one lock at a time and refuses the same binding.
 #[test]
 fn a_router_bound_twice_to_one_buffer_is_refused() {
-    let mut g = Graph::new();
-    let x = g.input(f32s(&[1, 4]));
-    let router = g.weight(f32s(&[1, 4]));
-    let bias = g.weight(f32s(&[4]));
-    let ids = g.output(i32s(&[1]));
-    g.push(Op::MoeRoute {
-        router_x: x,
-        router,
-        exp_probs_b: Some(bias),
-        dst_ids: ids,
-        dst_scores: None,
-        ne: 4,
-        n_expert: 1,
-        n_used: 1,
-        gating: MoeGating::Softmax,
-        n_expert_groups: 0,
-        n_expert_groups_used: 0,
-    });
-    says(
-        &refusal_with(&g, &|_| None, &[(bias, router)]),
-        "are bound to the same owned buffer",
-    );
+    crate::watchdog::within(|| {
+        let mut g = Graph::new();
+        let x = g.input(f32s(&[1, 4]));
+        let router = g.weight(f32s(&[1, 4]));
+        let bias = g.weight(f32s(&[4]));
+        let ids = g.output(i32s(&[1]));
+        g.push(Op::MoeRoute {
+            router_x: x,
+            router,
+            exp_probs_b: Some(bias),
+            router_b: None,
+            dst_ids: ids,
+            dst_scores: None,
+            ne: 4,
+            n_expert: 1,
+            n_used: 1,
+            gating: MoeGating::Softmax,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+        });
+        let refused = |g: &Graph, pair: (TensorId, TensorId)| {
+            says(
+                &refusal_with(g, &|_| None, &[pair]),
+                "are bound to the same owned buffer",
+            );
+        };
+        refused(&g, (bias, router));
+        let Op::MoeRoute {
+            exp_probs_b,
+            router_b,
+            ..
+        } = &mut g.ops[0]
+        else {
+            unreachable!("the graph's one op")
+        };
+        (*exp_probs_b, *router_b) = (None, Some(bias));
+        refused(&g, (bias, router));
+        for field in 0..4 {
+            let (mut g, [_, router, ..]) = moe_ffn(|_| {});
+            let bias = g.weight(f32s(&[4]));
+            let Op::MoeFfn {
+                router_b,
+                gate_exps_b,
+                up_exps_b,
+                down_exps_b,
+                ..
+            } = &mut g.ops[0]
+            else {
+                unreachable!("the graph's one op")
+            };
+            *[router_b, gate_exps_b, up_exps_b, down_exps_b][field] = Some(bias);
+            refused(&g, (bias, router));
+        }
+    })
 }
 
 /// One `Op::Mla` over one row, with a `key_bias` of `bias` elements.
@@ -751,6 +790,10 @@ fn an_unbound_expert_ffn_operand_is_refused() {
         weight_before: false,
         ep_band: None,
         exp_probs_b: Some(bias),
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
         n_expert_groups: 0,
         n_expert_groups_used: 0,
         expert_ids: None,
@@ -771,6 +814,7 @@ fn an_unbound_router_is_refused() {
         router_x: x,
         router,
         exp_probs_b: Some(bias),
+        router_b: None,
         dst_ids: ids,
         dst_scores: None,
         ne: 4,

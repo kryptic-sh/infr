@@ -156,8 +156,16 @@ pub fn plan_is_forward(plan: &dyn Plan) -> bool {
         .is_none_or(|p| is_forward(&p.graph))
 }
 
+/// Refuses a graph asking for what only the CPU backend computes. Every Vulkan backend, the
+/// multi-device ones included, runs it when it compiles a graph.
+pub fn check_cpu_only_fields(graph: &Graph) -> Result<()> {
+    infr_core::graph::check_cpu_only_gated_fields(graph)
+        .map_err(|e| be(format!("vulkan adapter: {e}")))
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn compile(be_: &VulkanBackend, graph: &Graph) -> Result<Box<dyn Plan>> {
+    check_cpu_only_fields(graph)?;
     infr_core::graph::check_norm_weights_f32(graph)
         .and_then(|()| infr_core::graph::check_freq_factors(graph))
         .map_err(|e| be(format!("vulkan adapter: {e}")))?;

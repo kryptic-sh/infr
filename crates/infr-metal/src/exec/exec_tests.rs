@@ -595,6 +595,10 @@ fn push_moe(g: &mut Graph, fused_gate_up: bool, down_scale: bool, own_router_x: 
         fused_gate_up,
         ep_band: None,
         exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
         n_expert_groups: 0,
         n_expert_groups_used: 0,
         expert_ids: None,
@@ -1256,4 +1260,31 @@ fn a_replay_past_the_kv_cache_is_refused() {
     be.execute_chain(plan.as_ref(), &bindings, 2)
         .expect("a chain to the last row")
         .expect("the plan chains");
+}
+
+/// `compile` refuses what only the CPU computes of the gated ops, naming it.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn a_cpu_only_gated_field_is_refused_at_compile() {
+    let be = MetalBackend::new().expect("Metal backend");
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![1, 4], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![1, 4], DType::F32));
+    g.push(Op::GatedAct {
+        gate: x,
+        up: x,
+        dst,
+        rows: 1,
+        nff: 4,
+        act: infr_core::graph::Activation::SwigluOai,
+        up_off: 0,
+        up_stride: 0,
+        gate_stride: 0,
+        gate_block_width: 0,
+        swiglu_clamp: None,
+    });
+    let Err(e) = be.compile(&g) else {
+        panic!("Metal compiled SwigluOai");
+    };
+    assert!(e.to_string().contains("Activation::SwigluOai"), "{e}");
 }

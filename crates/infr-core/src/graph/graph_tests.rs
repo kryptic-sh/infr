@@ -488,8 +488,17 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             n_expert_groups: _,
             n_expert_groups_used: _,
             expert_ids,
+            router_b,
+            gate_exps_b,
+            up_exps_b,
+            down_exps_b,
         } => {
             let mut v = vec![x, router_x, router, gate_exps, up_exps, down_exps, dst];
+            v.extend(
+                [router_b, gate_exps_b, up_exps_b, down_exps_b]
+                    .into_iter()
+                    .flatten(),
+            );
             v.extend(down_scale);
             v.extend(exp_probs_b);
             v.extend(expert_ids);
@@ -499,6 +508,7 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             router_x,
             router,
             exp_probs_b,
+            router_b,
             dst_ids,
             dst_scores,
             ne: _,
@@ -510,6 +520,7 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
         } => {
             let mut v = vec![router_x, router, dst_ids];
             v.extend(exp_probs_b);
+            v.extend(router_b);
             v.extend(dst_scores);
             v
         }
@@ -981,6 +992,10 @@ fn every_op() -> Vec<Op> {
             weight_before: false,
             ep_band: None,
             exp_probs_b: Some(t()),
+            router_b: Some(t()),
+            gate_exps_b: Some(t()),
+            up_exps_b: Some(t()),
+            down_exps_b: Some(t()),
             n_expert_groups: 0,
             n_expert_groups_used: 0,
             expert_ids: Some(t()),
@@ -989,6 +1004,7 @@ fn every_op() -> Vec<Op> {
             router_x: t(),
             router: t(),
             exp_probs_b: Some(t()),
+            router_b: Some(t()),
             dst_ids: t(),
             dst_scores: Some(t()),
             ne: 0,
@@ -1157,6 +1173,26 @@ fn io_names_every_tensor_an_op_holds() {
     }
 }
 
+/// `Op::remap_io` rewrites every handle an op holds, the optional ones included: the arena
+/// planner renames operands through it, and a field it skips keeps reading the old handle.
+#[test]
+fn remap_io_rewrites_every_tensor_an_op_holds() {
+    const MOVED: u32 = 1000;
+    let moved = |t: TensorId| TensorId(t.0 + MOVED);
+    for mut op in every_op() {
+        op.remap_io(moved, moved);
+        let kept: Vec<TensorId> = tensor_fields(&op)
+            .into_iter()
+            .filter(|id| id.0 < MOVED)
+            .collect();
+        assert!(
+            kept.is_empty(),
+            "Op::{}'s remap_io() leaves handles {kept:?}",
+            op.kind()
+        );
+    }
+}
+
 use crate::tensor::{DType, TensorDesc};
 
 /// `Op::io` reports the exact read/write handles — the contract the multi-device pipeline
@@ -1248,6 +1284,10 @@ fn op_io_moe_ffn_optional_reads() {
         weight_before: false,
         ep_band: None,
         exp_probs_b,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
         n_expert_groups: 0,
         n_expert_groups_used: 0,
         expert_ids,
@@ -1679,4 +1719,132 @@ fn bias_operands_are_io_reads_for_rope_and_write_kv() {
         (vec![id(5), id(6), id(7)], vec![id(6)]),
         "the optional bias is a read operand of WriteKv"
     );
+}
+
+/// Each thing only the CPU computes of the gated ops is refused by name, a graph without any is
+/// accepted, and every bias is in its op's reads.
+#[test]
+fn cpu_only_gated_fields_are_refused_by_name() {
+    let moe = |act, set: [bool; 5]| {
+        let mut g = Graph::new();
+        let t = |g: &mut Graph| g.weight(TensorDesc::new(vec![4], DType::F32));
+        let x = t(&mut g);
+        let b: Vec<Option<TensorId>> = set.iter().map(|&s| s.then(|| t(&mut g))).collect();
+        g.push(Op::MoeFfn {
+            x,
+            router_x: x,
+            router: x,
+            gate_exps: x,
+            up_exps: x,
+            down_exps: x,
+            down_scale: None,
+            fused_gate_up: false,
+            dst: x,
+            ne: 4,
+            n_expert: 1,
+            n_used: 1,
+            n_ff_exp: 4,
+            scale: 1.0,
+            act,
+            gating: MoeGating::Softmax,
+            norm_w: true,
+            weight_before: false,
+            ep_band: None,
+            exp_probs_b: b[4],
+            router_b: b[0],
+            gate_exps_b: b[1],
+            up_exps_b: b[2],
+            down_exps_b: b[3],
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+            swiglu_clamp: None,
+            expert_ids: None,
+        });
+        (g, b)
+    };
+    let off = [false; 5];
+    assert_eq!(
+        check_cpu_only_gated_fields(&moe(Activation::Silu, off).0),
+        Ok(())
+    );
+    // `exp_probs_b` is every backend's.
+    let epb = [false, false, false, false, true];
+    assert_eq!(
+        check_cpu_only_gated_fields(&moe(Activation::Silu, epb).0),
+        Ok(())
+    );
+    let refused = |g: &Graph, what: &str| {
+        let e = check_cpu_only_gated_fields(g).expect_err(what);
+        assert!(e.contains(what), "{e}");
+    };
+    refused(&moe(Activation::SwigluOai, off).0, "Activation::SwigluOai");
+    for (i, name) in ["router_b", "gate_exps_b", "up_exps_b", "down_exps_b"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut set = off;
+        set[i] = true;
+        let (g, b) = moe(Activation::Silu, set);
+        refused(&g, name);
+        let id = b[i].expect("set");
+        assert!(g.ops[0].io().0.contains(&id), "{name} is not read by io()");
+        let mut visited = false;
+        g.ops[0].visit_io(|t| visited |= t == id, |_| {});
+        assert!(visited, "{name} is not read by visit_io");
+    }
+    for fused in [false, true] {
+        let mut g = Graph::new();
+        let x = g.weight(TensorDesc::new(vec![4], DType::F32));
+        let (rows, nff, act, swiglu_clamp) = (1, 4, Activation::SwigluOai, None);
+        g.push(if fused {
+            Op::GatedActFused {
+                gu: x,
+                dst: x,
+                rows,
+                nff,
+                act,
+                swiglu_clamp,
+            }
+        } else {
+            Op::GatedAct {
+                gate: x,
+                up: x,
+                dst: x,
+                rows,
+                nff,
+                act,
+                up_off: 0,
+                up_stride: 0,
+                gate_stride: 0,
+                gate_block_width: 0,
+                swiglu_clamp,
+            }
+        });
+        refused(&g, "Activation::SwigluOai");
+    }
+    let mut g = Graph::new();
+    let x = g.weight(TensorDesc::new(vec![4], DType::F32));
+    let bias = g.weight(TensorDesc::new(vec![1], DType::F32));
+    g.push(Op::MoeRoute {
+        router_x: x,
+        router: x,
+        exp_probs_b: None,
+        router_b: Some(bias),
+        dst_ids: x,
+        dst_scores: None,
+        ne: 4,
+        n_expert: 1,
+        n_used: 1,
+        gating: MoeGating::Softmax,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+    });
+    refused(&g, "router_b");
+    assert!(
+        g.ops[0].io().0.contains(&bias),
+        "router_b is not read by io()"
+    );
+    let mut visited = false;
+    g.ops[0].visit_io(|t| visited |= t == bias, |_| {});
+    assert!(visited, "router_b is not read by visit_io");
 }

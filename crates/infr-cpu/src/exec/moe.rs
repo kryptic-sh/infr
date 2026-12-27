@@ -1,5 +1,6 @@
 //! The mixture-of-experts router, FFN and shared-expert add.
 
+mod bias;
 mod down;
 mod ffn;
 mod gate_up;

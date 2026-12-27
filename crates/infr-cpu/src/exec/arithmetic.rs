@@ -33,7 +33,11 @@ impl CpuBackend {
             unreachable!("`exec_op` sends only `Op::GatedAct` here")
         };
         ensure!(
-            swiglu_clamp.is_none() || !matches!(act, Activation::Sigmoid | Activation::ReluSquared),
+            swiglu_clamp.is_none()
+                || !matches!(
+                    act,
+                    Activation::Sigmoid | Activation::ReluSquared | Activation::SwigluOai
+                ),
             "cpu Op::GatedAct: swiglu_clamp is defined for the gated SiLU/GELU forms \
                  only (llama.cpp clamps in its LLM_FFN_SILU arm); got {act:?}"
         );
@@ -117,7 +121,11 @@ impl CpuBackend {
             unreachable!("`exec_op` sends only `Op::GatedActFused` here")
         };
         ensure!(
-            swiglu_clamp.is_none() || !matches!(act, Activation::Sigmoid | Activation::ReluSquared),
+            swiglu_clamp.is_none()
+                || !matches!(
+                    act,
+                    Activation::Sigmoid | Activation::ReluSquared | Activation::SwigluOai
+                ),
             "cpu Op::GatedActFused: swiglu_clamp is defined for the gated SiLU/GELU \
                  forms only (llama.cpp clamps in its LLM_FFN_SILU arm); got {act:?}"
         );

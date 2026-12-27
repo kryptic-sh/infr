@@ -281,6 +281,10 @@ fn emit_moe(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, route_h: &mut Vec<
         weight_before: mc.weight_before,
         ep_band: None, // set per-rank by ExpertParallelBackend's lowering
         exp_probs_b,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
         n_expert_groups: groups.0,
         n_expert_groups_used: groups.1,
         swiglu_clamp: clamp_exp,
@@ -567,6 +571,10 @@ fn emit_diffusion_moe(
         weight_before: mc.weight_before,
         ep_band: None, // diffusion-gemma is not an EP arch (Vulkan single-device)
         exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
         n_expert_groups: 0,
         n_expert_groups_used: 0,
         swiglu_clamp: None,

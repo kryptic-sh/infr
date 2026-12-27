@@ -529,6 +529,7 @@ impl Backend for ExpertParallelBackend {
     }
 
     fn compile(&self, graph: &Graph) -> Result<Box<dyn Plan>> {
+        crate::adapter::check_cpu_only_fields(graph)?;
         Ok(Box::new(EpPlan {
             graph: graph.clone(),
             prepared: Mutex::new(None),
@@ -647,6 +648,10 @@ mod tests {
             weight_before: false,
             ep_band: None,
             exp_probs_b: None,
+            router_b: None,
+            gate_exps_b: None,
+            up_exps_b: None,
+            down_exps_b: None,
             n_expert_groups: 0,
             n_expert_groups_used: 0,
             swiglu_clamp: None,
@@ -733,6 +738,10 @@ mod tests {
                 weight_before: false,
                 ep_band: None,
                 exp_probs_b: None,
+                router_b: None,
+                gate_exps_b: None,
+                up_exps_b: None,
+                down_exps_b: None,
                 n_expert_groups: 0,
                 n_expert_groups_used: 0,
                 swiglu_clamp: None,

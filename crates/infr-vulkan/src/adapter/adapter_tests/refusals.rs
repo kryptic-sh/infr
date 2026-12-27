@@ -1020,6 +1020,10 @@ fn squared_relu_moe_graph() -> (Graph, TensorId) {
         weight_before: false,
         ep_band: None,
         exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
         n_expert_groups: 0,
         n_expert_groups_used: 0,
         swiglu_clamp: None,
@@ -1145,4 +1149,65 @@ fn gated_squared_relu_with_a_clamp_is_refused() {
         run_zeroed(&be_, &g, &[]),
         "GatedActFused ReluSquared swiglu_clamp unsupported",
     );
+}
+
+/// A lone `Op::MoeRoute` with a router bias, which only the CPU backend computes.
+fn biased_route() -> Graph {
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![1, 4], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![2, 4], DType::F32));
+    let router_b = g.weight(TensorDesc::new(vec![2], DType::F32));
+    let dst_ids = g.output(TensorDesc::new(vec![1, 1], DType::F32));
+    g.push(Op::MoeRoute {
+        router_x: x,
+        router,
+        exp_probs_b: None,
+        router_b: Some(router_b),
+        dst_ids,
+        dst_scores: None,
+        ne: 4,
+        n_expert: 2,
+        n_used: 1,
+        gating: infr_core::graph::MoeGating::Softmax,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+    });
+    g
+}
+
+#[test]
+fn what_only_the_cpu_computes_is_refused_by_the_compile_check() {
+    let e = check_cpu_only_fields(&biased_route())
+        .expect_err("a router bias")
+        .to_string();
+    assert!(
+        e.contains("vulkan adapter:") && e.contains("router_b"),
+        "{e}"
+    );
+    check_cpu_only_fields(&Graph::new()).expect("a graph without any");
+}
+
+/// Each Vulkan backend's `compile` runs [`check_cpu_only_fields`], the multi-device ones over
+/// two handles to one device.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn every_backend_refuses_a_cpu_only_field_at_compile() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let two = || {
+        (0..2)
+            .map(|_| VulkanBackend::new().expect("a second handle"))
+            .collect::<Vec<_>>()
+    };
+    let ep = crate::ExpertParallelBackend::new(two(), 2, false).expect("ep");
+    let tp = crate::TensorParallelBackend::new(two(), 2, 2, 2, false).expect("tp");
+    let pipeline = crate::PipelineBackend::new(two(), vec![0, 1], false).expect("pipeline");
+    let backends: [&dyn Backend; 4] = [&be_, &ep, &tp, &pipeline];
+    for b in backends {
+        let Err(e) = b.compile(&biased_route()) else {
+            panic!("{} compiled a router bias", b.name());
+        };
+        assert!(e.to_string().contains("router_b"), "{}: {e}", b.name());
+    }
 }

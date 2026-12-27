@@ -129,12 +129,14 @@ layers (20b) or 36 (120b). The 120b has 128 experts
   required tensors. The router bias is added to the logits **before** top-k, so
   it moves both the selection and the weights (softmax over the selected biased
   logits). `Op::MoeFfn::exp_probs_b` biases the selection only and cannot carry
-  it. The gate, up and down biases are per expert, and `Op::MoeFfn` has no field
-  for them.
+  it, so `router_b` does. The gate, up and down biases are per expert
+  (`gate_exps_b`, `up_exps_b`, `down_exps_b`).
+- **Weights:** llama.cpp passes `norm_w = false` and softmax-weight gating,
+  which in `Op::MoeFfn` is `MoeGating::Softmax` with `norm_w = true`: the same
+  weights mathematically, rounded from the full-row softmax.
 - **Activation (`swiglu_oai`):** `x = min(gate, 7)`, `y = clamp(up, -7, 7)`,
-  output `x / (1 + exp(-1.702 x)) * (y + 1)`. None of infr's `Activation`
-  variants, with or without `swiglu_clamp`, computes this. Plan 52's
-  `minimax-m3` uses the same function.
+  output `x / (1 + exp(-1.702 x)) * (y + 1)` (`Activation::SwigluOai`). Plan
+  52's `minimax-m3` uses the same function.
 - **Attention sinks** (`attn_sinks`, one per head, every layer). `Op::Attention`
   has them, but the only caller (`deepseek4`) has one KV head and slides on
   every layer. gpt-oss has 8 KV heads and alternates. On Vulkan only the scalar
@@ -163,18 +165,21 @@ S2a comes first. S2b and S2c follow it and are independent of each other. S2d
 needs S2a, and S2b or S2c for its GPU runs. S2e is independent of the math until
 its end-to-end test. S2f follows S2d, and S2g comes last.
 
-- **S2a — op contract and CPU.** The `swiglu_oai` activation, a router logit
-  bias and per-expert gate, up and down biases on `Op::MoeFfn` (and
-  `Op::MoeRoute` for the router bias), with `Op::io()` and the CPU reference.
-  Tests: a host reference for the activation with gate and up past both clamps
-  on each side; distinct non-zero biases for every expert, chosen so that
-  dropping the router bias, or applying it to the selection only, changes the
-  top-k or the weights.
+- **S2a — op contract and CPU** (done). `Activation::SwigluOai`, `router_b` on
+  `Op::MoeFfn` and `Op::MoeRoute`, and `gate_exps_b`, `up_exps_b` and
+  `down_exps_b` on `Op::MoeFfn`, on the CPU. Every other backend refuses them at
+  compile (`check_cpu_only_gated_fields`), and S2b and S2c lift that for what
+  they build.
+- **Before S2b — split `adapter_tests/moe.rs`.** The Vulkan MoE tests are past
+  the test file limit: split them by feature area, as a move of its own, so that
+  S2b's tests have a module to go in.
 - **S2b — Vulkan MoE.** The same on the resident and paged expert routes, the
-  biases paged or bound with their experts; a route that lacks them refuses.
-  Tests: `seam_op_parity` against the CPU with S2a's inputs, on every expert
-  route the graph can take, with MXFP4 experts among the inputs, asserting the
-  dispatched kernel.
+  biases bound as resident weights (`[n_expert, n_ff]` or `[n_expert, ne]`, so a
+  kernel that indexes experts by pool slot or by an expert-parallel band maps
+  back to the global id, or pages the rows with their experts); a route that
+  lacks them refuses. Tests: `seam_op_parity` against the CPU with S2a's inputs,
+  on every expert route the graph can take, with MXFP4 experts among the inputs,
+  asserting the dispatched kernel.
 - **S2c — Metal MoE.** The same parity cases, MXFP4 experts included, run by
   CI's macOS job.
 - **S2d — config, weights, graph.** Register `gpt-oss`, parse the keys and
@@ -182,7 +187,10 @@ its end-to-end test. S2f follows S2d, and S2g comes last.
   recipe (dump the header) comes first here. Tests: a synthetic GGUF without the
   pattern and SWA rope base keys, compared with llama.cpp's logits past the
   sliding window, with non-zero biases and sinks and more than one KV head; a
-  missing bias tensor is refused.
+  missing bias tensor is refused. With forced `expert_ids`, the selected
+  probabilities can sum below the floor of the weights' divisor (`1e-20`), and
+  then `Softmax` with `norm_w` no longer equals a softmax over the selected
+  logits: keep that in mind when the graph sets the router bias.
 - **S2e — harmony parser and server.** Channel parsing to `content` and
   reasoning, tool calls in both header forms, the `thinking` field and
   `reasoning_effort` as a request field (`docs/server.md`). Tests: token-id

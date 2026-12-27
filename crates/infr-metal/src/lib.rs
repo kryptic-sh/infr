@@ -548,7 +548,8 @@ impl Backend for MetalBackend {
     }
 
     fn compile(&self, graph: &Graph) -> Result<Box<dyn Plan>> {
-        infr_core::graph::check_norm_weights_f32(graph)
+        infr_core::graph::check_cpu_only_gated_fields(graph)
+            .and_then(|()| infr_core::graph::check_norm_weights_f32(graph))
             .and_then(|()| infr_core::graph::check_freq_factors(graph))
             .map_err(|e| be(format!("metal backend: {e}")))?;
         // Invalidate any recorded decode-replay tape: it belongs to the PREVIOUSLY compiled

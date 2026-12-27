@@ -990,6 +990,7 @@ fn classify_marks_moe_route_as_router_and_linear_and_moe_ffn_as_linear() {
         router_x: x,
         router: w,
         exp_probs_b: None,
+        router_b: None,
         dst_ids: ids,
         dst_scores: None,
         ne: 64,

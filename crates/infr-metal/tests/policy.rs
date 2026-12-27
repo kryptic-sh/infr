@@ -235,6 +235,8 @@ fn every_activation_has_its_own_arm_in_the_gated_shader() {
         match act {
             Activation::Silu | Activation::Gelu | Activation::Sigmoid | Activation::ReluSquared => {
             }
+            // No arm in the shader: `compile` refuses it.
+            Activation::SwigluOai => {}
         }
     }
     let mut codes = std::collections::BTreeSet::new();

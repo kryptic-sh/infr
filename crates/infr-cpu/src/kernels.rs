@@ -14,7 +14,7 @@ use crate::quant::{Q8, Q8x32};
 #[cfg(target_arch = "x86_64")]
 use crate::quant::{hadd_i32_xmm, hadd_i32_ymm};
 use infr_core::decode_spec::{ScaleRole, block_layout, block_spec};
-use infr_core::graph::Activation;
+use infr_core::graph::{Activation, SWIGLU_OAI_ALPHA, SWIGLU_OAI_LIMIT};
 use infr_core::math;
 use infr_core::tensor::DType;
 use infr_gguf::dequant::{
@@ -372,8 +372,9 @@ pub fn vec_dot_q8_any<const CAPPED: bool>(
 
 /// The gated-FFN activation, applied in place to every gate value of `xs`: SiLU, GELU's tanh
 /// form (`gelu_pytorch_tanh`: `0.5 g (1 + tanh(√(2/π)·(g + 0.044715 g³)))`) or sigmoid, through
-/// `infr_core::math`'s slice functions, or the squared ReLU `max(g, 0)²`, whose IEEE operations
-/// give the same bits on every platform without one.
+/// `infr_core::math`'s slice functions, the squared ReLU `max(g, 0)²`, whose IEEE operations
+/// give the same bits on every platform without one, or the gate half of
+/// [`Activation::SwigluOai`], `x / (1 + e^(-α x))` with `x = min(g, L)`.
 pub fn act_slice(act: Activation, xs: &mut [f32]) {
     match act {
         Activation::Silu => math::silu_slice(xs),
@@ -385,13 +386,33 @@ pub fn act_slice(act: Activation, xs: &mut [f32]) {
                 *x = r * r;
             }
         }
+        Activation::SwigluOai => swiglu_oai_gate_slice(xs),
+    }
+}
+
+/// [`Activation::SwigluOai`]'s gate half, in place. A NaN stays one: the clamp is a comparison.
+fn swiglu_oai_gate_slice(xs: &mut [f32]) {
+    let mut e = [0f32; 64];
+    for chunk in xs.chunks_mut(e.len()) {
+        let e = &mut e[..chunk.len()];
+        for (x, e) in chunk.iter_mut().zip(e.iter_mut()) {
+            if *x > SWIGLU_OAI_LIMIT {
+                *x = SWIGLU_OAI_LIMIT;
+            }
+            *e = -SWIGLU_OAI_ALPHA * *x;
+        }
+        math::exp_slice(e);
+        for (x, &e) in chunk.iter_mut().zip(e.iter()) {
+            *x /= 1.0 + e;
+        }
     }
 }
 
 /// One gated-FFN output row, `out[i] = act(gate(i)) * up(i)`, with DeepSeek V4's optional
 /// per-layer SwiGLU clamp: `Some(limit)` gives `act(min(gate, limit)) * clamp(up, -limit, limit)`
 /// — `up` clamped symmetrically, the gate one-sided and BEFORE the activation (see
-/// `Op::GatedAct::swiglu_clamp`). The (clamped) gates go into `out`, [`act_slice`] runs over the
+/// `Op::GatedAct::swiglu_clamp`). [`Activation::SwigluOai`] multiplies by `clamp(up, -L, L) + 1`
+/// and takes no `clamp`. The (clamped) gates go into `out`, [`act_slice`] runs over the
 /// whole row, and each result is multiplied by its (clamped) up: per element the same binary32
 /// operations as the scalar expression, so the same bits.
 #[inline]
@@ -403,6 +424,15 @@ pub fn gated_act_row(
     up: impl Fn(usize) -> f32,
 ) {
     match clamp {
+        None if act == Activation::SwigluOai => {
+            for (i, o) in out.iter_mut().enumerate() {
+                *o = gate(i);
+            }
+            act_slice(act, out);
+            for (i, o) in out.iter_mut().enumerate() {
+                *o *= up(i).clamp(-SWIGLU_OAI_LIMIT, SWIGLU_OAI_LIMIT) + 1.0;
+            }
+        }
         None => {
             for (i, o) in out.iter_mut().enumerate() {
                 *o = gate(i);

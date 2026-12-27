@@ -63,6 +63,8 @@ pub(in crate::adapter) fn moe_route(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
         router_x,
         router,
         exp_probs_b,
+        // `None`: `compile` refuses a graph that sets it (`check_cpu_only_fields`).
+        router_b: _,
         dst_ids,
         dst_scores,
         ne,
@@ -179,6 +181,10 @@ struct MoeFfnCx<'a, 'c> {
 pub(in crate::adapter) const MOE_RELU_SQUARED_REFUSAL: &str =
     "vulkan adapter: MoeFfn does not implement Activation::ReluSquared";
 
+/// What the activation arms answer for [`Activation::SwigluOai`], which `compile` refuses first.
+pub(in crate::adapter) const SWIGLU_OAI_REFUSAL: &str =
+    "vulkan adapter: no kernel computes Activation::SwigluOai";
+
 /// Whether the batched MoE arms fuse the gated activation's output Q8 quantization into its own
 /// dispatch (`silu_mul_q8` / `silu_mul_fused_q8` / `gelu_mul_fused_q8` / `gelu_mul_q8`) instead
 /// of writing `ae` for a separate `quant_q8` pass. Requires the down-projection on the plain
@@ -253,6 +259,11 @@ pub(in crate::adapter) fn moe_ffn(
         n_expert_groups_used,
         swiglu_clamp,
         expert_ids,
+        // `None`: `compile` refuses a graph that sets one (`check_cpu_only_fields`).
+        router_b: _,
+        gate_exps_b: _,
+        up_exps_b: _,
+        down_exps_b: _,
     } = op
     else {
         unreachable!("`lower_op` sends only `Op::MoeFfn` here");

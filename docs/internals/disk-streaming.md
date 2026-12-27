@@ -802,17 +802,22 @@ with no panic at all: for bank 0, `len_bytes` relocks the `Mutex` whose guard
 `read()` holds, and a `std` mutex is not reentrant. Whether the original break
 was spelled that way is unknown. The graph-level form of the same deadlock — one
 owned buffer bound to two operands an op holds locked at once — is now refused
-by `refuse_relock` in `Op::MoeFfn` (router against every bank, `down_scale` and
-`exp_probs_b`; each bank against the others) and `Op::Mla` (`k_cache` against
-`wk_b`/`wv_b`), pinned by `moe_ffn_refuses_one_owned_buffer_bound_to_two_banks`
-and `mla_refuses_one_owned_buffer_bound_to_the_cache_and_a_weight` (both hang to
-the 60 s `within` limit with the check disabled). `Op::LightningIndexer` holds
-its k-cache lock for the op body but locks no other owned buffer (its `q` and
-`weights` come from the interpreter's f32 values), so it needs no guard. No
-other arm of `CpuBackend::execute` holds two owned locks at once (read
-2026-11-17: `Op::Attention` takes its K, V and compressed-cache guards one
-statement at a time; `Op::Linear` and the gathers hold one). A code path outside
-a graph that relocks, like the `len_bytes` break above, is not guarded.
+by `check_relock` in `Op::MoeFfn` (router against every bank, `down_scale`,
+`exp_probs_b` and the router and expert biases; each bank against the others)
+and `Op::Mla` (`k_cache` against `wk_b`/`wv_b`), pinned by
+`moe_ffn_refuses_one_owned_buffer_bound_to_two_banks`,
+`a_router_bound_twice_to_one_buffer_is_refused` (the router against the biases,
+on `Op::MoeFfn` and `Op::MoeRoute`) and
+`mla_refuses_one_owned_buffer_bound_to_the_cache_and_a_weight`. With the check
+disabled, the `Op::MoeFfn` and `Op::Mla` cases hang to the 60 s `within` limit;
+`Op::MoeRoute` refuses the same binding although it holds one lock at a time.
+`Op::LightningIndexer` holds its k-cache lock for the op body but locks no other
+owned buffer (its `q` and `weights` come from the interpreter's f32 values), so
+it needs no guard. No other arm of `CpuBackend::execute` holds two owned locks
+at once (read 2026-11-17: `Op::Attention` takes its K, V and compressed-cache
+guards one statement at a time; `Op::Linear` and the gathers hold one). A code
+path outside a graph that relocks, like the `len_bytes` break above, is not
+guarded.
 
 **Locks above the CPU backend after a panicking forward: settled for
 `infr serve`.** A panicking generation becomes a failed request

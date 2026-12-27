@@ -516,6 +516,7 @@ pub fn gated_act_code(act: infr_core::graph::Activation) -> u32 {
         Activation::Gelu => 1,
         Activation::Sigmoid => 2,
         Activation::ReluSquared => 3,
+        Activation::SwigluOai => unreachable!("`compile` refuses Activation::SwigluOai"),
     }
 }
 

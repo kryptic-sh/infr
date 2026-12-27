@@ -607,6 +607,7 @@ fn small_m_gate_up(
                     "vulkan adapter: fused_gate_up MoeFfn Sigmoid unsupported",
                 ));
             }
+            (Activation::SwigluOai, _) => return Err(be(super::SWIGLU_OAI_REFUSAL)),
             (Activation::ReluSquared, _) => {
                 return Err(be(super::MOE_RELU_SQUARED_REFUSAL));
             }
@@ -777,6 +778,7 @@ fn small_m_gate_up(
             (Activation::Sigmoid, Some(_)) => {
                 unreachable!("fuses_act_q8 excludes Sigmoid")
             }
+            (Activation::SwigluOai, _) => return Err(be(super::SWIGLU_OAI_REFUSAL)),
             (Activation::ReluSquared, _) => {
                 return Err(be(super::MOE_RELU_SQUARED_REFUSAL));
             }

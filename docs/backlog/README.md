@@ -69,7 +69,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [DiffusionGemma has no tolerance case, and the emulated gate would refuse one](diffusion-tolerance-case.md)
 - [What the emulated attention reference leaves](emulation-attention-gaps.md)
 - [Reproduce the GPU's reduction orders in the emulated reference](emulation-reduction-orders.md)
-- [ERNIE-21B's shipped decode differs from its forced-float run on the XTX](ernie-moe-float-bits.md)
+- [ERNIE-21B does not repeat bit for bit on RDNA4 under AMD Windows](ernie-moe-float-bits.md)
 - [RDNA3's float flash prefill at 32k: the `fresh_acc` + fold spread is not run](flash-fold-fresh-acc-spread.md)
 - [gemma-3's int8 rows on the non-coopmat dp4a tier: what the two-code fix leaves](gemma3-dp4a-int8-left.md)
 - [Three ops the GPU computes by another formula than the CPU reference](gpu-cpu-formula-splits.md)

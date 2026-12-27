@@ -554,8 +554,9 @@ pub(super) fn exl3_linear(
         return rec.exl3_mmv_mrow(weight, xb, None, part, y, m, in_f, out_f, bits, splits);
     }
     // The scratch is a device-address buffer (the f16 GEMM reads its weight by address), sized for
-    // the largest multi-row linear of the graph so every one of them shares it, and provisioned by
-    // `compile` (`VulkanBackend::provision_exl3_scratch` says what keeps its use exclusive).
+    // the largest linear of the graph that gets here so every one of them shares it, and
+    // provisioned by `compile` (`VulkanBackend::provision_exl3_scratch` says what keeps its use
+    // exclusive).
     let what = be_.exl3_scratch(what_scratch_bytes(graph).max(in_f * out_f * 2))?;
     let what = what.as_ref();
     let Some(addr) = what.device_addr() else {

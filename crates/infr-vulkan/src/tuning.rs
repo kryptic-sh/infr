@@ -965,9 +965,9 @@ pub(crate) struct Tuning {
     /// `exl3.native`: an EXL3 model runs on its packed trellis (`Exl3Weights::Native`) rather than
     /// on dense F16 weights dequantized at load (`Exl3Weights::DenseF16Unpadded`).
     pub exl3_native: bool,
-    /// `exl3.prefill_coopmat`: the native EXL3 multi-row linear's f16 GEMM may take the f16
-    /// cooperative-matrix tier (activations rounded to f16) on a device that has it; off takes
-    /// the f32-activation fma GEMM.
+    /// `exl3.prefill_coopmat`: the f16 GEMM of a native EXL3 linear past `EXL3_MROW_MAX` rows may
+    /// take the f16 cooperative-matrix tier (activations rounded to f16) on a device that has it;
+    /// off takes the f32-activation fma GEMM.
     pub exl3_prefill_coopmat: bool,
     /// `exl3_dequant.tiles`: 16x16 trellis tiles per workgroup of `exl3_dequant` (the
     /// `exl3_dequant_t{2,4,8}` builds).

@@ -226,10 +226,11 @@ about 1.4 GiB of the model above and do not fit a 2 GiB card with a context.
 Why some of these limits stand (2026-12-08):
 
 - **The dense head.** A trellis head would need a `W_hat` scratch as large as
-  the dense head at every multi-row dispatch. Chunking by output columns takes a
-  tile-range parameter for `exl3_dequant` and a matching `exl3_mmv` window,
-  which were not built (a trellis tile index is `kt * tn + nt`, so a column
-  chunk is strided across tiles), and no GEMM writes a dst column slice.
+  the dense head at every dispatch of more than `EXL3_MROW_MAX` rows. Chunking
+  by output columns takes a tile-range parameter for `exl3_dequant` and a
+  matching `exl3_mmv` window, which were not built (a trellis tile index is
+  `kt * tn + nt`, so a column chunk is strided across tiles), and no GEMM writes
+  a dst column slice.
 - **The scratch is provisioned at `compile`, not at load.** The runner compiles
   each prefill chunk's graph (`dispatch` in `seam/runner/prefill.rs`), so an
   allocation failure is an error before any recording, but after the model has

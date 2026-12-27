@@ -1,10 +1,10 @@
 //! The EXL3 trellis families of the per-kernel GPU harness. EXL3 multiplies in the
 //! rotated basis: `Hadamard(forward, suh)`, the `Linear` on the rotated weight `W_hat`, then
-//! `Hadamard(inverse, svh / 128)`. One row runs the trellis GEMV (`exl3_mmv_*`), more rows
-//! dequantize `W_hat` once (`exl3_dequant_*`) and take the f16-weight GEMM the weight would take as
-//! an F16 one (`native_gemm_fma_f16`, or with `exl3.prefill_coopmat` on the cooperative-matrix
-//! tile): that GEMM is the `float_gemm_fma` and `float_gemm_coopmat` case, so only its inputs
-//! are EXL3's.
+//! `Hadamard(inverse, svh / 128)`. One row runs the trellis GEMV (`exl3_mmv_*`), 2 to
+//! `EXL3_MROW_MAX` rows its multi-row build (`exl3_mmv_mrow_*`), and more rows dequantize `W_hat`
+//! once (`exl3_dequant_*`) and take the f16-weight GEMM the weight would take as an F16 one
+//! (`native_gemm_fma_f16`, or with `exl3.prefill_coopmat` on the cooperative-matrix tile): that
+//! GEMM is the `float_gemm_fma` and `float_gemm_coopmat` case, so only its inputs are EXL3's.
 //!
 //! **The dequant is exact.** Each element of `W_hat` is a 16-bit window of the tile's bit ring
 //! (integer shifts), hashed through the 3inst codebook (integer multiply, add, mask and xor), and

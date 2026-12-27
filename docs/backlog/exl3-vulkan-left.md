@@ -14,8 +14,12 @@ is left:
   a second load where it straddles two). The decode GEMV parameters
   `exl3_mmv.warps`, `exl3_mmv.split_k` and `exl3_dequant.tiles` are guesses,
   unmeasured.
-- **The `W_hat` scratch is allocated at the first multi-row compile**, not at
-  load, so a failure there comes after the model has loaded.
+- **The `W_hat` scratch is allocated at the first compile of a linear past
+  `EXL3_MROW_MAX` rows**, not at load, so a failure there comes after the model
+  has loaded.
+- **No accuracy check runs `exl3_mmv_mrow` on the real EXL3 model:** no prefill
+  chunk of the gate's prompts, at either chunk height, has 2 to `EXL3_MROW_MAX`
+  rows. It takes a gate prompt or chunk shape that does.
 - **Padded widths are refused on the GPU.** Whether to keep refusing them is the
   owner's call.
 - **MoE, MLA, DeltaNet and other architectures, and multi-device wrappers**, do

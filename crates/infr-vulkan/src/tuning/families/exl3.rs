@@ -25,10 +25,11 @@ pub(super) const PARAMS: &[Param] = &[
         kind: Kind::Host,
         ty: Ty::Bool,
         axis: Axis::None,
-        doc: "the native EXL3 multi-row linear's f16 GEMM on the f16 cooperative-matrix tier, \
-              where the device has one: faster, but it rounds the activations to f16 after the \
-              rotation, which spreads a first token's massive activation over every lane; off \
-              takes the fma GEMM on f32 activations (the rotated weight is f16 either way)",
+        doc: "the f16 GEMM of a native EXL3 linear past EXL3_MROW_MAX rows on the f16 \
+              cooperative-matrix tier, where the device has one: faster, but it rounds the \
+              activations to f16 after the rotation, which spreads a first token's massive \
+              activation over every lane; off takes the fma GEMM on f32 activations (the \
+              rotated weight is f16 either way)",
         rule: "false on every device: the coopmat GEMM puts a Qwen3 EXL3 first position past the \
                tolerance row on an RX 7900 XTX, and the fma GEMM holds it (accuracy first)",
         default: |_, _| Value::Bool(false),

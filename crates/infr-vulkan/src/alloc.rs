@@ -100,13 +100,14 @@ impl VulkanBackend {
     }
 
     /// Provision the `W_hat` scratch of the native EXL3 path to at least `bytes`: the one buffer
-    /// every multi-row trellis linear dequantizes into for the f16 GEMM, which reads it by device
-    /// address. `compile` calls this for every graph that has such a linear, so a failure to
-    /// allocate surfaces there, before any recording, and `execute` never allocates or grows it
-    /// ([`Self::exl3_scratch`] only looks it up). A graph that needs more than the buffer holds
-    /// replaces it after the device has finished with the old one. That is safe because no
-    /// recording can name the old buffer: a static execute records and submits inside one call, and
-    /// the record-once replay tapes are single-row decode graphs, which dequantize nothing.
+    /// every trellis linear past `EXL3_MROW_MAX` rows dequantizes into for the f16 GEMM, which
+    /// reads it by device address. `compile` calls this for every graph that has such a linear,
+    /// so a failure to allocate surfaces there, before any recording, and `execute` never
+    /// allocates or grows it ([`Self::exl3_scratch`] only looks it up). A graph that needs more
+    /// than the buffer holds replaces it after the device has finished with the old one. That is
+    /// safe because no recording can name the old buffer: a static execute records and submits
+    /// inside one call, and the record-once replay tapes are single-row decode graphs, which
+    /// dequantize nothing.
     ///
     /// Exclusive use: the scratch is one buffer per backend, so two executes running at once would
     /// dequantize into it over each other. They cannot: a backend is not driven from two threads at
@@ -151,7 +152,8 @@ impl VulkanBackend {
             .ok_or_else(|| {
                 be(format!(
                     "vulkan: the EXL3 W_hat scratch ({bytes} bytes needed) was not provisioned; \
-                     `compile` provisions it for every graph with a multi-row trellis linear"
+                     `compile` provisions it for every graph with a trellis linear past \
+                     EXL3_MROW_MAX rows"
                 ))
             })
     }

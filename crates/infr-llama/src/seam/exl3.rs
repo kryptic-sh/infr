@@ -610,15 +610,27 @@ mod tests {
     }
 
     /// On Vulkan the same graph over the packed trellis matches the host's `x · W` and takes the
-    /// kernels the plan names: the trellis GEMV for one row, the dequantizer and the f16 GEMM for
-    /// more. Which kernels were built is what shows the route, since the two routes agree on the
-    /// product within the GEMM's operand rounding.
+    /// kernels the plan names: the trellis GEMV for one row, the multi-row trellis GEMV up to
+    /// `EXL3_MROW_MAX` rows, the dequantizer and the f16 GEMM past it. Which kernels were built is
+    /// what shows the route, since the routes agree on the product within the GEMM's operand
+    /// rounding.
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn the_native_route_runs_the_kernels_its_row_count_names() {
         let lin = synthetic_linear(256, 384, 3);
         let [suh_b, svh_b] = lin.signs();
-        for (m, want_kernels, bound) in [(1, ["exl3_mmv"], 1e-5), (4, ["exl3_dequant"], 5e-3)] {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Route {
+            OneRow,
+            MultiRow,
+            Dequant,
+        }
+        let max_mrow = infr_vulkan::EXL3_MROW_MAX;
+        for (m, want, bound) in [
+            (1, Route::OneRow, 1e-5),
+            (max_mrow, Route::MultiRow, 1e-5),
+            (max_mrow + 1, Route::Dequant, 5e-3),
+        ] {
             let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new())
             else {
                 return;
@@ -640,12 +652,18 @@ mod tests {
             let built = vk.built_kernel_names();
             eprintln!("m={m} built {built:?}");
             let has = |stem: &str| built.iter().any(|k| k.starts_with(stem));
-            assert!(
-                want_kernels.iter().all(|k| has(k)),
-                "m={m} built {built:?}, wanted {want_kernels:?}"
-            );
-            let other = if m == 1 { "exl3_dequant" } else { "exl3_mmv" };
-            assert!(!has(other), "m={m} built {other} too: {built:?}");
+            let ran = [
+                (Route::OneRow, has("exl3_mmv_w") || has("exl3_mmv_had_w")),
+                (Route::MultiRow, has("exl3_mmv_mrow_w")),
+                (Route::Dequant, has("exl3_dequant")),
+            ];
+            for (route, ran) in ran {
+                assert_eq!(
+                    ran,
+                    route == want,
+                    "m={m} wanted {want:?}, {route:?}: {built:?}"
+                );
+            }
             let off = worst_of_rms(&got, &lin.reference(&x, m));
             assert!(
                 off < bound,

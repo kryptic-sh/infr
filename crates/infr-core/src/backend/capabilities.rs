@@ -29,8 +29,9 @@ pub enum Exl3Weights {
     /// The packed trellis stays packed (`DType::Exl3` on the device), and each linear is the graph
     /// `Hadamard` (forward, `suh`), `Linear` on the trellis in the rotated basis, `Hadamard`
     /// (inverse, `svh` over the Hadamard block width), the backend running the middle op by a
-    /// trellis GEMV for one row and by a dequantized `W_hat` for the f16 GEMM otherwise. Like
-    /// [`Self::DenseF16Unpadded`] it takes no padded width. The LM head stays dense F16.
+    /// trellis GEMV for one row or a short batch and by a dequantized `W_hat` for the f16 GEMM
+    /// otherwise. Like [`Self::DenseF16Unpadded`] it takes no padded width. The LM head stays
+    /// dense F16.
     Native,
 }
 

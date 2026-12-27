@@ -652,10 +652,11 @@ mod tests {
         rec.finish().unwrap();
     }
 
-    /// `compile` provisions the `W_hat` scratch of a graph with a multi-row trellis linear (so a
-    /// failure to allocate it surfaces there), grows it for a bigger graph, and leaves a
-    /// single-row graph, which dequantizes nothing, without one. `execute` only looks it up, so a
-    /// lookup before any compile is an error and not an allocation.
+    /// `compile` provisions the `W_hat` scratch of a graph with a trellis linear past
+    /// `EXL3_MROW_MAX` rows (so a failure to allocate it surfaces there), grows it for a bigger
+    /// graph, and leaves a graph whose linears are within that, which dequantizes nothing,
+    /// without one. `execute` only looks it up, so a lookup before any compile is an error and
+    /// not an allocation.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn compile_provisions_the_dequant_scratch_and_execute_never_allocates_it() {
@@ -700,20 +701,21 @@ mod tests {
         be.compile(&graph(1, 128)).unwrap();
         assert!(be.exl3_scratch(1).is_err(), "a single-row graph needs none");
 
-        be.compile(&graph(4, 128)).unwrap();
+        let max_mrow = EXL3_MROW_MAX as u32;
+        be.compile(&graph(max_mrow / 2, 128)).unwrap();
         assert!(
             be.exl3_scratch(1).is_err(),
             "rows within EXL3_MROW_MAX use exl3_mmv_mrow and need no W_hat scratch"
         );
 
-        be.compile(&graph(16, 128)).unwrap();
+        be.compile(&graph(2 * max_mrow, 128)).unwrap();
         assert!(be.exl3_scratch(128 * 128 * 2).is_ok());
         assert!(
             be.exl3_scratch(128 * 256 * 2).is_err(),
             "a lookup does not grow it"
         );
 
-        be.compile(&graph(16, 256)).unwrap();
+        be.compile(&graph(2 * max_mrow, 256)).unwrap();
         assert!(be.exl3_scratch(128 * 256 * 2).is_ok(), "compile grew it");
     }
 
@@ -789,7 +791,10 @@ mod tests {
     #[ignore = "requires a Vulkan GPU"]
     fn exl3_prefill_takes_the_fma_gemm_unless_coopmat_is_asked_for() {
         use infr_core::{DType, Graph, Op, TensorDesc};
-        let (m, in_f, out_f, bits) = (64u32, 128u32, 128u32, 3usize);
+        const ROWS: u32 = 64;
+        // Within the multi-row range the linear would take the trellis GEMV and no GEMM.
+        const _: () = assert!(ROWS as usize > EXL3_MROW_MAX);
+        let (m, in_f, out_f, bits) = (ROWS, 128u32, 128u32, 3usize);
         let graph = || {
             let f32d = |n: u32| TensorDesc::new(vec![n as usize], DType::F32);
             let mut g = Graph::new();
@@ -1776,9 +1781,10 @@ mod tests {
         }
     }
 
-    /// `exl3_mmv_mrow` (`-DMROW`, `m = 2..=8`) matches per-row `exl3_mmv` bit for bit across
-    /// `m = 2, 3, 4, 8`, `bits = 2, 3, 4`, `splits = 1` and `splits > 1`, and all workgroup
-    /// widths (`warps = 1, 2, 4`), including outputs that are not a multiple of `warps` strips.
+    /// `exl3_mmv_mrow` (`-DMROW`, `m = 2..=EXL3_MROW_MAX`) matches per-row `exl3_mmv` bit for bit
+    /// across row counts up to that maximum, `bits = 2, 3, 4`, `splits = 1` and `splits > 1`, and
+    /// all workgroup widths (`warps = 1, 2, 4`), including outputs that are not a multiple of
+    /// `warps` strips.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn exl3_mmv_mrow_matches_single_row_bit_for_bit() {
@@ -1796,7 +1802,7 @@ mod tests {
                 &be,
                 &random_trellis(&mut rng, (in_f / TILE) * (out_f / TILE), bits),
             );
-            for rows in [2usize, 3, 4, 8] {
+            for rows in [2, 3, EXL3_MROW_MAX / 2, EXL3_MROW_MAX] {
                 let x_vals: Vec<f32> = (0..rows * in_f).map(|_| rng.unit()).collect();
                 let x_all = up_f32(&be, &x_vals);
                 for warps in [1usize, 2, 4] {
@@ -1864,8 +1870,9 @@ mod tests {
         }
     }
 
-    /// Through the adapter, `m = 2..=8` EXL3 projections route to `exl3_mmv_mrow_w*` (skipping
-    /// `exl3_dequant` and `W_hat` scratch) and match per-row `m == 1` execution bit for bit.
+    /// Through the adapter, `m = 2..=EXL3_MROW_MAX` EXL3 projections route to
+    /// `exl3_mmv_mrow_w*` (skipping `exl3_dequant` and `W_hat` scratch) and match per-row
+    /// `m == 1` execution bit for bit.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn exl3_adapter_routes_mrow_and_matches_per_row_bit_for_bit() {
@@ -1923,7 +1930,8 @@ mod tests {
             (g, tx, tsi, tw, tso, ty)
         };
 
-        for rows in [2u32, 4, 8] {
+        let max_mrow = EXL3_MROW_MAX as u32;
+        for rows in [2, max_mrow / 2, max_mrow] {
             let x_vals: Vec<f32> = (0..rows * in_f).map(|_| rng.unit()).collect();
             let (g1, tx1, tsi1, tw1, tso1, ty1) = build(1);
             let mut want = Vec::with_capacity((rows * out_f) as usize);

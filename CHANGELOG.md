@@ -321,6 +321,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   of 0.9999**, the `Q2_0` file's, where it asked 0.99996: the RX 9060 XT under
   RADV measures 0.999948, inside every other bound of the row. `infr tune check`
   judges that file by it.
+- **`Ternary-Bonsai-2-2B-PTQ1_0.gguf` and `Bonsai-1.7B-Q1_0.gguf` have `Int8`
+  tolerance rows.** `infr tune check` and the tolerance gate held their int8 runs
+  to the `Float` row, which they could not meet; they now judge them by the
+  `Int8` one and add the `gpu-float` and `gpu-float-ub32` runs against the
+  `Float` row.
 - **Vulkan producers quantize their own activations.** The kernels that feed an
   int8 `Linear` (RMSNorm, alone or fused with `Add` or a gate, the gated
   activations, `head_gate`, the short convolution, Hadamard, attention combine

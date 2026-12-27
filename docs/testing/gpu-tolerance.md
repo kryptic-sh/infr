@@ -5436,7 +5436,7 @@ binding on a card once that card is switched to the emulated gate
 
 **Ternary-Bonsai-2-2B's `PTQ1_0` row was set 2026-12-06** (`models/bonsai.md`
 S4), Float alone (no Vulkan int8 tier took `PTQ1_0` then; one has since
-`beb3626cb`, and no `Int8` row is measured), from the same runs on the same
+`beb3626cb`, and the `Int8` row is below), from the same runs on the same
 devices. The checkpoint is ternary at group 128, so the `PTQ1_0` file holds the
 `PQ2_0` file's weights: compared on 2026-12-06, every quantized tensor of the
 two files decodes (the fork's `to_float`) to the same f32 bits and every f32
@@ -5449,11 +5449,11 @@ included (89 of 89 on the RX 7900 XTX after S2b's fix). No planted bug was run
 against this row.
 
 **Bonsai-1.7B's `Q1_0` row was set 2026-12-06** (`models/bonsai.md` S5), Float
-alone (no Vulkan int8 tier took `Q1_0` then; one has since `80cec1c59`, and no
-`Int8` row is measured), from the same kind of runs on the same devices. The
-model is `qwen3` with YaRN rope scaling in its file, which infr did not apply
-when the row was measured: the CPU reference and the GPU runs both left it out,
-so the row holds the GPU to infr's CPU and says nothing about the distance to
+alone (no Vulkan int8 tier took `Q1_0` then; one has since `80cec1c59`, and the
+`Int8` row is below), from the same kind of runs on the same devices. The model
+is `qwen3` with YaRN rope scaling in its file, which infr did not apply when the
+row was measured: the CPU reference and the GPU runs both left it out, so the
+row holds the GPU to infr's CPU and says nothing about the distance to
 llama.cpp. infr applies it now, on the CPU reference and the GPU alike, and the
 row stands unchanged with it. Re-measured 2026-12-07 (`measure_gpu_tolerance`
 with YaRN applied, release build of `7aa9925e`, reference cache refreshed for
@@ -5484,9 +5484,66 @@ YaRN applied, `gpu_seam_tolerance_bonsai_q1_0` passed on both GPUs, its greedy
 check included (101 of 101 tokens the reference's). No planted bug was run
 against this row.
 
-For every row but Qwen3-0.6B's, gemma-3's, the synthetic MoE's and
-Ternary-Bonsai-2-2B's (one planted bug, above), the gap is unmeasured: the
-tolerances are set from legitimate runs only.
+**The `PTQ1_0` and `Q1_0` `Int8` rows were set 2026-12-27.** Until then the
+files had a `Float` row alone, so `gpu` and `gpu-ub32`, which run int8 kernels,
+were held to it and both gates failed. With an `Int8` row each, the gate makes
+the five runs of a quantized model (`gpu`, `gpu-ub32`, `gpu-float`,
+`gpu-float-ub32`, `gpu-float-static`). The figures are from
+`measure_gpu_tolerance` on the production code of `dbc3dd9a1`, configurations
+`gpu` and `gpu-ub32`, on eight card and driver pairs: the RX 7900 XTX and the
+Ryzen 9950X3D's integrated GPU (RADV Mesa 26.3.3), the RX 9060 XT and a Raphael
+iGPU (RADV Mesa 26.3.1), the RX 9060 XT and a Ryzen 5 7600 iGPU (AMD Windows
+26.12.1), the MX550 (NVIDIA 620.85.02) and Intel Xe1 (ANV 26.3.1). Both rows
+also have the figures of an Arc A750 (ANV 26.3.3), measured at a contributor's
+fork commit based on `2da866610` (pull request #202), all within the worst
+values below. Worst values, first rows (measured less, so they take the steady
+bound) and then from position 2 on:
+
+| Row      | Rows  | KL max    | mean KL   | top-k cosine | logit deviation | rank | widest miss |
+| -------- | ----- | --------- | --------- | ------------ | --------------- | ---- | ----------- |
+| `PTQ1_0` | first | 3.5232e-4 | 1.9635e-4 | 0.999696     | 4.3728e-3       | 0    | none        |
+| `PTQ1_0` | rest  | 1.1644e-2 | 4.6488e-4 | 0.995990     | 9.8812e-3       | 1    | 0.072       |
+| `Q1_0`   | first | 3.7220e-4 | 2.1277e-4 | 0.999817     | 4.5496e-3       | 0    | none        |
+| `Q1_0`   | rest  | 2.6233e-3 | 2.3107e-4 | 0.997719     | 1.0146e-2       | 1    | 0.057       |
+
+The comments on the rows in `TABLE` name the card, configuration and position of
+each. Every steady bound is the rule's product cut to two figures (more for a
+cosine near 1) toward the tight side, so none is looser than the rule. The first
+rows take the steady bounds, looser than the rule applied to their own figures,
+because the table holds a row's first `kl_max` to at least its steady one
+(`well_formed`); the near tie is the 1-nat int8 floor. `PTQ1_0`'s worst steady
+KL is at position 183 of prompt 2, the decode step at which the `Q2_0` file of
+the same model lands outside its own tighter row on some cards
+([`mx550-bonsai2-decode-bound`](../backlog/mx550-bonsai2-decode-bound.md)); this
+row does not change that one.
+
+With the rows, `gpu_seam_tolerance_bonsai2_ptq1_0` and
+`gpu_seam_tolerance_bonsai_q1_0` pass on the RX 7900 XTX and the Ryzen 9950X3D's
+integrated GPU (RADV Mesa 26.3.3, `INFR_TOL_REFCACHE=on`, 2026-12-27). On the RX
+9060 XT under RADV the `Q1_0` gate is expected to stay red: `gpu-float`, prompt
+2, prefill measures KL 7.9793e-6 over the `Float` row's 7.1e-6
+([`rdna4-q1-float-row`](../backlog/rdna4-q1-float-row.md)).
+
+Four bugs were planted against the two rows on the Ryzen 9950X3D's integrated
+GPU (RADV, Mesa 26.3.3), configuration `gpu`, by a temporary test over the
+planted demonstrations' machinery ("Mutations") that is not committed. Cells are
+the worst steady KL over its bound, mean KL in brackets:
+
+| Bug                                        | `PTQ1_0`                     | `Q1_0`                                  |
+| ------------------------------------------ | ---------------------------- | --------------------------------------- |
+| clean control (passes)                     | 0.12 (0.20)                  | 0.21 (0.39)                             |
+| (b) mask drops the last visible key        | caught: 11 (35)              | caught: 2.5e3 (1.0e4)                   |
+| (c) RMSNorm epsilon x10                    | caught: 2.7e2 (1.2e3)        | caught on the cosine alone: 0.84 (0.53) |
+| (e) gate and up swapped                    | caught: 1.1e3 (8.8e3)        | caught: 5.6e3 (3.0e4)                   |
+| (f) one layer's attention residual dropped | caught (layer 5): 36 (1.3e2) | caught (layer 14): 40 (58)              |
+
+`Q1_0`'s (c) is the thin one: prompt 2's prefill cosine reads 0.995300 against
+the row's 0.9955. No weight-scale bug ((d), (d1)) was planted.
+
+For every row but Qwen3-0.6B's, gemma-3's, the synthetic MoE's,
+Ternary-Bonsai-2-2B's (one planted bug, above) and the two `Int8` rows just
+described, the gap is unmeasured: the tolerances are set from legitimate runs
+only.
 
 Recorded 2026-12-08, when `gpu_seam_tolerance_qwen3` missed its `gpu-float-ub32`
 prompt 2 prefill row (KL 8.7249e-5 at position 155 over 8.5e-5) on the RX 7900
@@ -8610,13 +8667,13 @@ makes the norm scale's mean `precise` and so moves outputs in their last bits.
 #### The same scatter under AMD's Windows driver, prompt 2 included
 
 Measured 2026-12-27 on the same integrated GPU model under AMD's Windows driver
-26.12.1 (Raphael, `Vulkan1`), gemma-3-1b `Q4_K_M`, because the release gate at
-`6301e30b5` left the Int8 row there on prompt 1 and on prompt 2. The same
-method, on 17 files: the original and 16 perturbed ones (Python's
-`random.Random(seed)`, seeds 2 to 17, so not the files above), each run on an
-older build (`70cb7b8ec`) and a newer one (`e1a9bd342`). "Outside" here is past
-any bound of the Int8 row, cosine and logit deviation included. Configuration
-`gpu`:
+26.12.1 (Raphael, `Vulkan1`), gemma-3-1b `Q4_K_M`, because the release gate on
+the production code of `dbc3dd9a1` left the Int8 row there on prompt 1 and on
+prompt 2. The same method, on 17 files: the original and 16 perturbed ones
+(Python's `random.Random(seed)`, seeds 2 to 17, so not the files above), each
+run on an older build (`70cb7b8ec`) and a newer one (`e1a9bd342`). "Outside"
+here is past any bound of the Int8 row, cosine and logit deviation included.
+Configuration `gpu`:
 
 | Prompt | Run                     | Phase   | Mean KL: min, median, max | Over 2.7e-2 | Worst KL: min, median, max | Over 0.52 | Outside  |
 | ------ | ----------------------- | ------- | ------------------------- | ----------- | -------------------------- | --------- | -------- |

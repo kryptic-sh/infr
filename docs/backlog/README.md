@@ -103,6 +103,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Mixed prefill phases block switching the AMD RADV cards to the new gate](rdna-mixed-phase-switch.md)
 - [Where the fitted RDNA3 coopmat accumulate is untested](rdna3-coopmat-accumulate-untested.md)
 - [RDNA4's cooperative-matrix accumulate: what is unmodelled and the speed to win back](rdna4-coopmat-accumulate.md)
+- [Bonsai-1.7B `Q1_0` is over its `Float` row on the RX 9060 XT under RADV](rdna4-q1-float-row.md)
 - [The reference cache overflows its cap, and a bound edit empties it](reference-cache-cap.md)
 - [What the CPU-reference cache does not cover yet](reference-cache-uncovered.md)
 - [What the CPU reference still reads from infr-vulkan](reference-cache-vulkan-residue.md)

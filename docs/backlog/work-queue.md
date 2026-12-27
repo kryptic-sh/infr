@@ -6,13 +6,16 @@ Read this first when picking up the project. Replace it, do not append to it,
 whenever the queue changes.
 
 **Open batch** (since `17e7cf1b0`): every machine runs the full round on
-`dbc3dd9a1`; `main` has only gained docs, test comments and removed known-defect
-entries since. v0.11.0 follows once the round is through. gemma-3-1b's red cells
-on the Raphael and the RX 7900 XTX don't hold it: they are documented as
-unstable ([`gpu-tolerance.md`](../testing/gpu-tolerance.md), "How far one ulp
-moves the 33-token prompt"). Open is the owner's yes to Int8 rows for the Bonsai
-`PTQ1_0` and `Q1_0` models, which have only a Float row although their int8
-kernels run by default, so both gates are red.
+`dbc3dd9a1`; `main` has only gained docs, test comments and test-only tolerance
+changes since (removed known-defect entries, and `Int8` rows for the Bonsai
+`PTQ1_0` and `Q1_0` models). v0.11.0 follows once the round is through.
+gemma-3-1b's red cells on the Raphael and the RX 7900 XTX don't hold it: they
+are documented as unstable ([`gpu-tolerance.md`](../testing/gpu-tolerance.md),
+"How far one ulp moves the 33-token prompt"). The two Bonsai gates pass with
+their new rows on the RX 7900 XTX and mxaddict-pc's Raphael; the other cards
+still owe them ([`run-decode-other-drivers`](run-decode-other-drivers.md)), and
+the RX 9060 XT under RADV is expected to stay red on `Q1_0`
+([`rdna4-q1-float-row`](rdna4-q1-float-row.md)).
 
 **Priority (owner, 2026-12-26).** Accuracy defects first, then the model
 families, in the order of "Post-perf model priority order" in

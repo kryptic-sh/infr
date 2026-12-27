@@ -2260,9 +2260,10 @@ fn gpu_seam_tolerance_bonsai2_ptq1_0() {
 }
 
 /// Bonsai-1.7B declares YaRN rope scaling (`qwen3`, factor 4), which infr applies on the GPU and
-/// on the CPU reference alike. Its row in `tolerance/table.rs` was measured before YaRN applied,
-/// so the first run of this gate on each device must be taken with `measure_gpu_tolerance` to
-/// re-measure it (and with the reference cache refreshed for this model).
+/// on the CPU reference alike. Its `Float` row in `tolerance/table.rs` was measured before YaRN
+/// applied, so the first run of this gate on each device must be taken with
+/// `measure_gpu_tolerance` to re-measure it (and with the reference cache refreshed for this
+/// model).
 #[test]
 #[ignore = "needs Bonsai-1.7B Q1_0 and a Vulkan GPU"]
 fn gpu_seam_tolerance_bonsai_q1_0() {

@@ -17,6 +17,12 @@ Until then `scripts/score-gate-log.py` scores a saved gate log by that rule
   Ternary-Bonsai-2-2B `PTQ1_0` (`gpu-ub32`), Qwen3-1.7B (`gpu-float-ub32`), LFM3
   and Qwen3.5-0.8B (every int8 and float configuration with coopmat, on every
   prompt).
+- **RX 7900 XTX, the Bonsai `Int8` rows' runs** (2026-12-27, Mesa 26.3.3),
+  prefill lines logged `UNEXPECTED` for a mix: Bonsai-1.7B `Q1_0` `gpu-float`
+  and `gpu-float-ub32` on all three prompts, and Ternary-Bonsai-2-2B `PTQ1_0`
+  `gpu` 0, `gpu-ub32` 0 and 1, and `gpu-float-ub32` 1. `Q1_0`'s int8
+  configurations log `F32` beside `Int8` there and on the Ryzen 9950X3D's
+  integrated GPU.
 - **RX 9060 XT** (2026-12-24, `70cb7b8e`, Mesa 26.3.1), cells logged
   `UNEXPECTED` for a mix, by prompt. Prefill:
   - ERNIE-0.3B Q4: `gpu` 0; `gpu-ub32` 0 and 1.

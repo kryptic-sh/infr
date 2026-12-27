@@ -35,6 +35,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   fill and restores it, on the CPU and Vulkan benches. On Vulkan a card without
   room for the copy, and paged or streamed weights, still refill, as the Metal
   bench does for the models it cannot truncate.
+- Planning a forward's fusions costs less host time: each pass looks the
+  absorbed ops up only for an op of its own kind.
 
 ### Fixed
 

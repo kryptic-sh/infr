@@ -348,12 +348,12 @@ fn plan_linear_add(
 /// this `Add` before its next rewrite, since the fused epilogue writes the final dst directly.
 fn plan_moe_add(graph: &Graph, liveness: &LivenessIndex, plan: &mut FusionPlan) {
     for (i, op) in graph.ops.iter().enumerate() {
-        if plan.skip.contains(&i) || plan.skip.contains(&(i + 1)) {
-            continue;
-        }
         let Op::MoeFfn { dst, .. } = op else {
             continue;
         };
+        if plan.skip.contains(&i) || plan.skip.contains(&(i + 1)) {
+            continue;
+        }
         if !matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal) {
             continue;
         }
@@ -395,9 +395,6 @@ fn plan_moe_add(graph: &Graph, liveness: &LivenessIndex, plan: &mut FusionPlan) 
 /// dst directly.
 fn plan_shared_expert_add(graph: &Graph, liveness: &LivenessIndex, plan: &mut FusionPlan) {
     for (i, op) in graph.ops.iter().enumerate() {
-        if plan.skip.contains(&i) || plan.skip.contains(&(i + 1)) {
-            continue;
-        }
         let Op::MoeSharedExpertAdd {
             moe,
             shexp,
@@ -409,6 +406,9 @@ fn plan_shared_expert_add(graph: &Graph, liveness: &LivenessIndex, plan: &mut Fu
         else {
             continue;
         };
+        if plan.skip.contains(&i) || plan.skip.contains(&(i + 1)) {
+            continue;
+        }
         if !matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal) {
             continue;
         }
@@ -461,9 +461,6 @@ fn plan_shared_expert_add(graph: &Graph, liveness: &LivenessIndex, plan: &mut Fu
 /// weight and both outputs are f32.
 fn plan_add_rms_norm(graph: &Graph, plan: &mut FusionPlan) {
     for (i, op) in graph.ops.iter().enumerate() {
-        if plan.skip.contains(&i) || plan.skip.contains(&(i + 1)) {
-            continue;
-        }
         let Op::Add {
             a,
             b,
@@ -473,6 +470,9 @@ fn plan_add_rms_norm(graph: &Graph, plan: &mut FusionPlan) {
         else {
             continue;
         };
+        if plan.skip.contains(&i) || plan.skip.contains(&(i + 1)) {
+            continue;
+        }
         let Some(Op::RmsNorm {
             x,
             weight,
@@ -509,9 +509,6 @@ fn plan_add_rms_norm(graph: &Graph, plan: &mut FusionPlan) {
 /// fuses; `x` may alias `dst` (the in-place sub-norm shape).
 fn plan_rmsnorm_act_quant(graph: &Graph, plan: &mut FusionPlan) {
     for (i, op) in graph.ops.iter().enumerate() {
-        if plan.skip.contains(&i) || plan.skip.contains(&(i + 1)) {
-            continue;
-        }
         let Op::RmsNorm {
             x,
             weight,
@@ -523,6 +520,9 @@ fn plan_rmsnorm_act_quant(graph: &Graph, plan: &mut FusionPlan) {
         else {
             continue;
         };
+        if plan.skip.contains(&i) || plan.skip.contains(&(i + 1)) {
+            continue;
+        }
         let Some(Op::ActQuant {
             x: aq_x,
             dst: aq_dst,
@@ -958,9 +958,6 @@ fn plan_mla_kv_norm_rope(graph: &Graph, liveness: &LivenessIndex, plan: &mut Fus
         if a + 5 >= len {
             break;
         }
-        if (a - 1..=a + 5).any(|j| plan.skip.contains(&j)) {
-            continue;
-        }
         let Op::RmsNorm {
             x: kv_cmpr,
             weight,
@@ -972,6 +969,9 @@ fn plan_mla_kv_norm_rope(graph: &Graph, liveness: &LivenessIndex, plan: &mut Fus
         else {
             continue;
         };
+        if (a - 1..=a + 5).any(|j| plan.skip.contains(&j)) {
+            continue;
+        }
         if kv_cmpr != rms_dst || *kv_lora == 0 || *rows == 0 {
             continue;
         }
@@ -1185,9 +1185,6 @@ fn plan_indexer_kv_write(graph: &Graph, liveness: &LivenessIndex, plan: &mut Fus
         if a + 2 >= len {
             break;
         }
-        if (a..=a + 2).any(|j| plan.skip.contains(&j)) {
-            continue;
-        }
         let Op::LayerNorm {
             x,
             weight,
@@ -1200,6 +1197,9 @@ fn plan_indexer_kv_write(graph: &Graph, liveness: &LivenessIndex, plan: &mut Fus
         else {
             continue;
         };
+        if (a..=a + 2).any(|j| plan.skip.contains(&j)) {
+            continue;
+        }
         if x != dst || *dim == 0 || *rows == 0 || *dim > INDEXER_KV_WRITE_MAX_HD {
             continue;
         }
@@ -1300,9 +1300,6 @@ fn plan_rope_gain(graph: &Graph, plan: &mut FusionPlan) {
         if a + 1 >= len {
             break;
         }
-        if plan.skip.contains(&a) || plan.skip.contains(&(a + 1)) {
-            continue;
-        }
         let Op::Rope {
             x,
             positions,
@@ -1322,6 +1319,9 @@ fn plan_rope_gain(graph: &Graph, plan: &mut FusionPlan) {
         else {
             continue;
         };
+        if plan.skip.contains(&a) || plan.skip.contains(&(a + 1)) {
+            continue;
+        }
         if x != dst || !*neox || *backward || *x_stride != 0 || *x_off != 0 || bias.is_some() {
             continue;
         }
@@ -1373,9 +1373,6 @@ fn plan_indexer_mask(graph: &Graph, plan: &mut FusionPlan) {
         if a + 1 >= len {
             break;
         }
-        if plan.skip.contains(&a) || plan.skip.contains(&(a + 1)) {
-            continue;
-        }
         let Op::LightningIndexer {
             q,
             k_cache,
@@ -1389,6 +1386,9 @@ fn plan_indexer_mask(graph: &Graph, plan: &mut FusionPlan) {
         else {
             continue;
         };
+        if plan.skip.contains(&a) || plan.skip.contains(&(a + 1)) {
+            continue;
+        }
         let Op::TopkMask {
             idx,
             dst: mask_dst,
@@ -1933,6 +1933,72 @@ mod tests {
             eps: 1e-6,
         });
         assert!(plan_add_rms(&g, true).add_rms_norm.is_empty());
+    }
+
+    /// The `Add` a matmul epilogue absorbed never dispatches, so a norm folded into it would
+    /// never run.
+    #[test]
+    fn an_add_absorbed_by_a_linear_does_not_take_the_following_norm() {
+        let mut g = linear_add_graph();
+        let out = TensorId(g.tensors.len() as u32 - 1);
+        let w = g.weight(TensorDesc::new(vec![4], DType::F32));
+        let y = g.internal(TensorDesc::new(vec![1, 4], DType::F32));
+        g.push(Op::RmsNorm {
+            x: out,
+            weight: w,
+            dst: y,
+            rows: 1,
+            dim: 4,
+            eps: 1e-6,
+        });
+        let all: &dyn Fn(DType) -> bool = &|_| true;
+        let p = plan_fusions(
+            &g,
+            &FusionCfg {
+                linear_add: Some(LinearAddCfg {
+                    weight_ok: all,
+                    enabled: true,
+                    allow_prefill: false,
+                }),
+                kv_write: None,
+                add_rms_norm: true,
+                moe_add: false,
+                shared_expert_add: false,
+                rmsnorm_act_quant: false,
+                mla_indexer: MlaIndexerFolds::default(),
+            },
+        );
+        assert_eq!(p.linear_add.keys().collect::<Vec<_>>(), [&0]);
+        assert_eq!(p.add_rms_norm, HashMap::new());
+        assert_eq!(p.skip, HashSet::from([1]));
+    }
+
+    /// The norm a fused `Add` absorbed never dispatches, so an activation quant folded into it
+    /// would never run.
+    #[test]
+    fn a_norm_absorbed_by_an_add_does_not_take_the_following_act_quant() {
+        let (mut g, _, _, _, _, y) = add_rms_norm_graph();
+        g.push(Op::ActQuant {
+            x: y,
+            dst: y,
+            rows: 2,
+            dim: 4,
+        });
+        let p = plan_fusions(
+            &g,
+            &FusionCfg {
+                linear_add: None,
+                kv_write: None,
+                add_rms_norm: true,
+                moe_add: false,
+                shared_expert_add: false,
+                rmsnorm_act_quant: true,
+                mla_indexer: MlaIndexerFolds::default(),
+            },
+        );
+        assert_eq!(p.add_rms_norm, HashMap::from([(0, 1)]));
+        assert_eq!(p.rmsnorm_act_quant, HashMap::new());
+        assert_eq!(p.skip, HashSet::from([1]));
     }
 
     fn rmsnorm_act_quant_graph(

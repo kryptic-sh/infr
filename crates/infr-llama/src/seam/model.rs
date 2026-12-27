@@ -85,9 +85,10 @@ pub struct BenchPlacement {
     /// Element dtype the session actually built for its V cache (`f16`, `q8_0`, `turbo3`, ...),
     /// independent of [`kv_k`](Self::kv_k).
     pub kv_v: DType,
-    /// The submit splitter's cap on dispatches per submit; `0` = unlimited (every healthy
-    /// discrete GPU), which does not stop an early submit of a forward. Anything else means the
-    /// submit splitter armed during this run.
+    /// The submit splitter's cap on dispatches per submit in the timed phase (decode's cap when
+    /// only decode was timed, else prefill's); `0` = unlimited (every healthy discrete GPU), which
+    /// does not stop an early submit of a forward. Anything else means the submit splitter armed
+    /// during this run, or started armed.
     pub submit_cap: usize,
     /// Expert layers this run pages through the VRAM pager; `0` = every expert layer resident.
     /// Read off the backend's live pager session, not from a fresh placement decision: a warm load

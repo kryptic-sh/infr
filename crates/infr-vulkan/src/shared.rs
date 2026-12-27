@@ -246,6 +246,12 @@ pub struct VulkanShared {
     /// every forward (`infr_core::submit_cap_from_measurement`), so the bound tracks whatever the
     /// device actually is rather than a table of magic numbers.
     pub(crate) submit_dispatch_cap: AtomicUsize,
+    /// Decode's own cap, where [`Self::separate_decode_cap`] gives it one: `0` until one decode
+    /// step passes the danger threshold (`VulkanBackend::observe_replay`).
+    pub(crate) decode_dispatch_cap: AtomicUsize,
+    /// Decode has a cap apart from prefill's (`pacing::separate_decode_cap`), so a slow prefill
+    /// leaves it whole. Fixed at start.
+    pub(crate) separate_decode_cap: bool,
     /// Cap is only a `slow_device` seed: decode ignores it until a measured forward tightens it.
     pub(crate) split_prefill_only: AtomicBool,
     /// An explicit `submit.initial_dispatches = 0` (`INFR_TUNE=submit.initial_dispatches=0`) was

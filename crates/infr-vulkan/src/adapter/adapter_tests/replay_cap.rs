@@ -184,7 +184,7 @@ fn decode_replay_resegments_after_observe_forward_ratchets_cap() {
         // A slow sample ratchets `decode_submit_cap` down to 32: `execute` drops the stale
         // recording directly and re-records under the tighter cap.
         at(2);
-        be_.observe_forward(5_859_375_000, 750);
+        be_.observe_forward(5_859_375_000, 750, crate::pacing::Phase::Decode);
         assert_eq!(be_.decode_submit_cap(), 32);
         be_.execute(plan.as_ref(), &bind).unwrap();
         assert_eq!(be_.decode_recordings(), 2);
@@ -195,7 +195,11 @@ fn decode_replay_resegments_after_observe_forward_ratchets_cap() {
         }
 
         // A slower sample ratchets `decode_submit_cap` down to 16 (MIN_SPLIT_DISPATCHES).
-        be_.observe_forward(30 * infr_core::SUBMIT_DANGER_NS, 750);
+        be_.observe_forward(
+            30 * infr_core::SUBMIT_DANGER_NS,
+            750,
+            crate::pacing::Phase::Decode,
+        );
         assert_eq!(be_.decode_submit_cap(), 16);
 
         // `execute_chain` sees the stale cap, declines without running, and drops the tape.

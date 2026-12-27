@@ -36,6 +36,7 @@ use ash::vk;
 use infr_core::error::{Result, backend as be};
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use crate::VulkanShared;
 
@@ -405,7 +406,8 @@ impl PoolBuffer {
     }
 
     /// One submit of the buffer `copies` times in one batch through the queue, marking it pending:
-    /// signalling its own fence when `fenced`. `what` names the work in an error.
+    /// signalling its own fence when `fenced`. `what` names the work in an error. Returns when it
+    /// was handed to the queue, the wait for the queue's lock over.
     ///
     /// # Safety
     ///
@@ -417,7 +419,7 @@ impl PoolBuffer {
         sync: Semaphores<'_>,
         fenced: bool,
         what: &dyn Fn() -> String,
-    ) -> Result<()> {
+    ) -> Result<Instant> {
         self.check_backend(shared);
         shared.live()?;
         shared.submit_queue.refuse_if_held()?;
@@ -467,8 +469,9 @@ impl PoolBuffer {
         if !waits.is_empty() || !signals.is_empty() {
             submit = submit.push_next(&mut timeline);
         }
-        let result = {
+        let (result, submitted) = {
             let queue = shared.submit_queue.lock();
+            let submitted = Instant::now();
             #[cfg(test)]
             let planted = TEST_SUBMITS_LEFT.with(|left| {
                 let fail = left.get() == Some(0);
@@ -477,14 +480,15 @@ impl PoolBuffer {
             });
             #[cfg(not(test))]
             let planted = false;
-            if planted {
+            let result = if planted {
                 Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)
             } else {
                 // SAFETY: the lock is the queue's external synchronisation; `cmds` is this buffer,
                 // ended and allowed to be submitted (`may_submit`); the fence is null or this
                 // buffer's own, just reset; what was recorded and the semaphores are the caller's.
                 unsafe { shared.device.queue_submit(*queue, &[submit], fence) }
-            }
+            };
+            (result, submitted)
         };
         // A lost device may hold what it reports as failed.
         if matches!(result, Ok(()) | Err(vk::Result::ERROR_DEVICE_LOST)) {
@@ -497,7 +501,9 @@ impl PoolBuffer {
                 self.unfenced.set(true);
             }
         }
-        result.map_err(|e| shared.submit_failed(e, &what()))
+        result
+            .map(|()| submitted)
+            .map_err(|e| shared.submit_failed(e, &what()))
     }
 
     /// Submit the ended buffer with `sync`, signalling its own fence. It is pending from here.
@@ -516,7 +522,7 @@ impl PoolBuffer {
         what: &dyn Fn() -> String,
     ) -> Result<()> {
         // SAFETY: the caller's.
-        unsafe { self.submit_copies(shared, 1, sync, true, what) }
+        unsafe { self.submit_copies(shared, 1, sync, true, what) }.map(|_| ())
     }
 
     /// Wait for the last submit: on its fence, or for the queue to go idle when it had none.
@@ -594,12 +600,12 @@ impl CmdLease {
     }
 
     /// [`Self::submit`] signalling no fence, for a segment a later submit's wait or [`wait_idle`]
-    /// covers.
+    /// covers. Returns when it was handed to the queue.
     ///
     /// # Safety
     ///
     /// As [`PoolBuffer::submit`].
-    pub(crate) unsafe fn submit_unfenced(&self, what: &dyn Fn() -> String) -> Result<()> {
+    pub(crate) unsafe fn submit_unfenced(&self, what: &dyn Fn() -> String) -> Result<Instant> {
         // SAFETY: the caller's.
         unsafe {
             self.buf
@@ -608,7 +614,7 @@ impl CmdLease {
     }
 
     /// Submit the ended buffer `copies` times in one batch, signalling its own fence, and wait for
-    /// it.
+    /// it. Returns when it was handed to the queue.
     ///
     /// # Safety
     ///
@@ -617,13 +623,14 @@ impl CmdLease {
         &self,
         copies: usize,
         what: &dyn Fn() -> String,
-    ) -> Result<()> {
+    ) -> Result<Instant> {
         // SAFETY: the caller's.
-        unsafe {
+        let submitted = unsafe {
             self.buf
-                .submit_copies(&self.shared, copies, Semaphores::default(), true, what)?;
-        }
-        self.buf.wait(&self.shared, what)
+                .submit_copies(&self.shared, copies, Semaphores::default(), true, what)?
+        };
+        self.buf.wait(&self.shared, what)?;
+        Ok(submitted)
     }
 
     /// [`PoolBuffer::wait`].

@@ -2,6 +2,7 @@
 //! them may be.
 
 use super::*;
+use std::time::Duration;
 
 /// One resubmittable command buffer of a [`RecordedCmd`] (from [`Recorder::end_segment`]). Owns
 /// its command buffer's lease + descriptor pools (whose sets bind the persistent decode buffers); a
@@ -88,20 +89,18 @@ impl RecordedCmd {
     /// recording only exists on a splitting device whose decode already EXCEEDS the cap, so this
     /// returns 1 there — `replay_n` never packs copies of a split decode.
     pub fn max_chain(&self) -> usize {
-        let cap = self
-            .shared
-            .submit_dispatch_cap
-            .load(std::sync::atomic::Ordering::Relaxed);
-        let prefill_only = self
-            .shared
-            .split_prefill_only
-            .load(std::sync::atomic::Ordering::Relaxed);
-        if cap == 0 || prefill_only || self.dispatches == 0 {
+        let cap = self.shared.chain_cap();
+        if cap == 0 || self.dispatches == 0 {
             return usize::MAX;
         }
         // Always at least one: a single decode step is indivisible, and it is short enough on
         // every device we have measured.
         (cap / self.dispatches).max(1)
+    }
+
+    /// Dispatches in one replay of the whole recording.
+    pub(crate) fn dispatches(&self) -> usize {
+        self.dispatches
     }
 
     /// Resubmit the recording `n` times back to back and wait once — the chained decode's n
@@ -110,19 +109,19 @@ impl RecordedCmd {
     /// consecutive iterations. Callers must clamp `n` to [`Self::max_chain`] — see
     /// `adapter::execute_chain`. A multi-segment (watchdog-split) recording only ever reaches here
     /// with `n == 1` (its `max_chain` is 1), and each iteration is a full `Self::replay`.
-    pub fn replay_n(&self, n: usize) -> Result<()> {
+    ///
+    /// Returns the host time from the submit to the end of its wait, all `n` copies together: a
+    /// recording is resubmitted as it is, so it holds no timestamps of its own.
+    pub fn replay_n(&self, n: usize) -> Result<Duration> {
         let [seg] = &self.segments[..] else {
             // Watchdog-split recording: replay the whole (already per-segment-split) decode n times.
-            for _ in 0..n {
-                self.replay()?;
-            }
-            return Ok(());
+            return (0..n).map(|_| self.replay()).sum();
         };
         // The wait fence rides on the replay's own submit: no extra submit per token.
         // SAFETY: the pipelines and descriptor pools are the backend's and this recording's; the
         // buffers bound are the caller's, and every replay is waited for before it returns, a
         // failed one included.
-        unsafe { seg.lease.submit_and_wait(n, &|| self.replay_desc(n)) }
+        unsafe { seg.lease.submit_and_wait(n, &|| self.replay_desc(n)) }.map(|t| t.elapsed())
     }
 
     /// Resubmit the recording and wait for completion. Each segment is a SEPARATE `vkQueueSubmit`,
@@ -138,17 +137,21 @@ impl RecordedCmd {
     /// the replay is over (the dense streaming replay, the adapter's `current_replay`) holds it
     /// that long on the error path too. On a lost device the wait returns at once with its own
     /// error, and every wait is bounded (`gpu_wait`), so the lock is never held forever.
-    pub fn replay(&self) -> Result<()> {
+    ///
+    /// Returns the host time from the first segment's submit to the end of the wait.
+    pub fn replay(&self) -> Result<Duration> {
         self.shared.live()?;
         let (last, head) = self
             .segments
             .split_last()
             .expect("a recording has at least one segment");
+        let mut first = None;
         for seg in head {
             // SAFETY: as in `replay_n`; this function waits for the queue if a later submit fails.
             let submitted = unsafe { seg.lease.submit_unfenced(&|| self.replay_desc(1)) };
-            if let Err(e) = submitted {
-                return Err(self.stopped(e));
+            match submitted {
+                Ok(at) => first = first.or(Some(at)),
+                Err(e) => return Err(self.stopped(e)),
             }
         }
         // The wait fence rides on the last segment's own submit: no extra submit per token. That
@@ -157,7 +160,7 @@ impl RecordedCmd {
         // one dropped with the recording waits for the queue to go idle first.
         // SAFETY: as in `replay_n`.
         let last = unsafe { last.lease.submit_and_wait(1, &|| self.replay_desc(1)) };
-        last.map_err(|e| {
+        last.map(|at| first.unwrap_or(at).elapsed()).map_err(|e| {
             // A poisoned backend leaks what is still running; a healthy one waits for it.
             if head.is_empty() || self.shared.poisoned() {
                 e
@@ -186,7 +189,7 @@ impl RecordedCmd {
     #[cfg(test)]
     pub(super) fn submit_without_waiting(&self) {
         // SAFETY: as in `replay_n`.
-        unsafe {
+        let _submitted = unsafe {
             self.segments[0]
                 .lease
                 .submit_unfenced(&|| self.replay_desc(1))

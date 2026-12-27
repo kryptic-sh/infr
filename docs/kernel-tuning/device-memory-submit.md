@@ -358,12 +358,14 @@ These parameters protect against driver watchdog resets (~2 s default on Windows
 
 Initial dispatch cap per submit before any forward has been measured; after each
 forward the splitter lowers the cap to keep submits at ~250 ms (never below 16)
-and never raises it. Setting `submit.initial_dispatches` explicitly (via a
-tuning row, tuning file, `[kernels.vulkan.tune]`, `INFR_TUNE`, or `--set`)
-overrides the starting cap (applying to decode as well on slow-class discrete
-devices), and an explicit `0` (distinguished from the derived discrete `0`
-default) is the kill switch that prevents measurement from arming the splitter
-and disables the work bound.
+and never raises it. Where the default is `0`, prefill and decode each have a
+cap of their own, so a slow prefill does not split the decode after it
+([`dispatch`](../internals/dispatch.md#the-dispatch-cap)). Setting
+`submit.initial_dispatches` explicitly (via a tuning row, tuning file,
+`[kernels.vulkan.tune]`, `INFR_TUNE`, or `--set`) overrides the starting cap
+(applying to decode as well on slow-class discrete devices), and an explicit `0`
+(distinguished from the derived discrete `0` default) is the kill switch that
+prevents measurement from arming the splitter and disables the work bound.
 
 ### `submit.early_dispatches`
 

@@ -4,6 +4,20 @@
 
 use super::*;
 
+impl DecodeReplay {
+    /// Replay the recording `n` times in one submit, or once in a submit a segment, and feed its
+    /// time to decode's cap.
+    pub(super) fn run(&self, be_: &VulkanBackend, n: usize) -> Result<()> {
+        let took = if n == 1 {
+            self.recorded.replay()?
+        } else {
+            self.recorded.replay_n(n)?
+        };
+        be_.observe_replay(took, n, self.recorded.dispatches());
+        Ok(())
+    }
+}
+
 /// The slot addresses a decode recording reads its streamed weights at
 /// ([`record_decode_replay`]'s `slots`), and the placement epoch they were taken at.
 struct StreamedSlots {

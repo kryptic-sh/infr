@@ -53,7 +53,6 @@ fn defaults_are_the_pre_table_rules() {
             (2048, f.integrated),
             "{id}"
         );
-        assert!(!t.mmv_m1_decode, "{id}");
         // The per-format int8 decode set defaults to all 12 formats (`DEFAULT_DECODE_INT8`),
         // except where `radv-rdna4-q4k-decode-float` turns Q4_K off on RDNA4 under RADV.
         assert_eq!(
@@ -120,6 +119,8 @@ fn defaults_are_the_pre_table_rules() {
             super::ShortPipeline::Off
         };
         assert_eq!(t.attn_decode_short_pipeline, short, "{id}");
+        // The same cards (`intel-xe1-discrete-one-row-decode`).
+        assert_eq!(t.mmv_m1_decode, xe1_anv_discrete, "{id}");
         assert_eq!(t.attn_mrows_mode, super::AttnMrowsMode::Auto, "{id}");
         assert_eq!(
             t.attn_mrows_gqa_heads,

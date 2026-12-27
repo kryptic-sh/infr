@@ -239,6 +239,9 @@ fn packed_metadata_matches_scalar_exact() {
         ] {
             let configure = |vk: &mut infr_core::config::VulkanCfg, packed: bool| {
                 vk.tune.pin("mmv_mrow.q4k_packed_meta", &packed.to_string());
+                // One row on the build several rows take, whatever a device's rows say: the one-row
+                // builds are `int8_mmv`'s and `mmv_row1_bit_identical`'s.
+                vk.tune.pin("mmv_mrow.m1_decode", "false");
                 vk.mmv_m4 = m4;
                 vk.mmv_o4 = o4;
                 if wide {

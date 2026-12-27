@@ -1815,10 +1815,12 @@ proving bit-identical wins across AMD RDNA2 iGPUs under AMD Windows and RADV,
 integrated Intel Xe1 under Mesa ANV, and NVIDIA MX550, while flat on discrete RX
 7900 XTX; [`perf/vulkan-q4k-packed-meta.md`](perf/vulkan-q4k-packed-meta.md)).
 
-`mmv_mrow.m1_decode` (default `false`) runs a one-row dispatch of a Q4_K or Q6_K
-weight, which decode is, on a build of the int8 GEMV compiled for one row
-(`native_mmv_mrow_*_m1`) instead of four, with either header read, either output
-layout and the fused residual. The lanes and the order of the sums are the same;
+`mmv_mrow.m1_decode` (default `false`; the row
+`intel-xe1-discrete-one-row-decode` turns it on for discrete Xe1 cards under
+Mesa ANV) runs a one-row dispatch of a Q4_K or Q6_K weight, which decode is, on
+a build of the int8 GEMV compiled for one row (`native_mmv_mrow_*_m1`) instead
+of four, with either header read, either output layout and the fused residual.
+The lanes and the order of the sums are the same;
 `int8_mmv_matches_its_emulation` holds each one-row build to an f64 reference.
 Verify batches and prefill of two rows or more keep their builds, as do the
 other formats; `mmv_mw.fuse_quant` takes a one-row dispatch first, and
@@ -1840,24 +1842,39 @@ four-row GEMV builds, against itself with the parameter off, with llama.cpp
 | Qwen3-0.6B    | `tg64`        | 243.44  | 254.81 | 174.98        | 1.05   | 1.46         |
 | Qwen3-0.6B    | `tg64@d4096`  | 157.85  | 165.02 | 128.88        | 1.05   | 1.28         |
 | Qwen3-0.6B    | `tg64@d16384` | 79.72   | 81.30  | 71.33         | 1.02   | 1.14         |
+| Qwen3-0.6B    | `tg64@d32768` | 44.87   | 45.37  | 45.15         | 1.01   | 1.00         |
 | Qwen3-1.7B    | `tg64`        | 132.36  | 140.97 | 145.21        | 1.07   | 0.97         |
 | Qwen3-1.7B    | `tg64@d4096`  | 103.59  | 109.33 | 112.22        | 1.06   | 0.97         |
 | Qwen3-1.7B    | `tg64@d16384` | 62.40   | 64.25  | 66.45         | 1.03   | 0.97         |
+| Qwen3-1.7B    | `tg64@d32768` | 39.18   | 39.84  | 42.92         | 1.02   | 0.93         |
 | gemma-3-1b-it | `tg64`        | 155.66  | 159.61 | 116.93        | 1.03   | 1.37         |
 | gemma-3-1b-it | `tg64@d4096`  | 130.94  | 133.85 | 114.13        | 1.02   | 1.17         |
 | gemma-3-1b-it | `tg64@d16384` | 111.92  | 114.04 | 107.74        | 1.02   | 1.06         |
+| gemma-3-1b-it | `tg64@d32768` | 105.53  | 107.37 | 97.15         | 1.02   | 1.11         |
 
 Each figure is the mean of two runs, in the order llama.cpp, off, on, on, off,
 llama.cpp after one discarded run of each infr arm. A run has five repetitions,
 the first of them dropped for both tools; the two runs of an arm agree within
-0.4%. The 1-minute load was 0.69 to 1.53. Gemma 3 gains least: its file also
-holds Q5_0 and Q8_0 weights, which keep the four-row builds. Not measured yet:
-depth 32768 and other cards. The commands:
+0.4%. llama.cpp's two runs at depth 32768 are 2.6% (Qwen3-0.6B) and 2.3%
+(Qwen3-1.7B) apart. The 1-minute load was 0.37 to 1.87. Gemma 3 gains little: of
+the 157 matrices a decode step multiplies, 52 are Q4_K or Q6_K (`attn_output`
+and `ffn_down`), the rest Q5_0 and Q8_0, which keep the four-row builds. In the
+two Qwen3 files all 169 are Q4_K or Q6_K, the output layer included. Not
+measured yet: files in other formats and other cards. The commands:
 
 ```
 INFR_DEV=Vulkan0 INFR_TUNE=mmv_mrow.m1_decode=<false|true> infr bench <model>-Q4_K_M.gguf --dev Vulkan0 -p 0 -n 64 -d <depth> -r 5 --json
 llama-bench -m <model>-Q4_K_M.gguf -dev Vulkan0 -ngl 999 -fa auto -p 0 -n 64 -d <depth> -r 5 -o json
 ```
+
+The row reaches only what decode multiplies by a Q4_K or Q6_K weight. A file in
+another format gains where it holds such weights (a `Q5_K_M` file has some in
+Q6_K) and pays nothing elsewhere: Q5_K, Q8_0 and the rest keep their builds, and
+so does prefill. On the A750, with the row's setting on:
+`gpu_seam_tolerance_ernie_q4`, `_qwen3`, `_qwen3_1_7b` and `_gemma3` and
+`gpu_deep_tolerance_qwen3` at 8,192 pass, and no figure of theirs moves.
+`gpu_deep_tolerance_gemma3` fails there with the parameter off and on, at the
+same figures (mean KL 8.3483e-3 over 6.6e-3).
 
 `mmv_mrow.untiled_int8` keeps an int8 prefill phase int8 on a `Linear` the tiled
 tier cannot take. A weight whose `out_f` is not a multiple of 64 (Qwen3.5's

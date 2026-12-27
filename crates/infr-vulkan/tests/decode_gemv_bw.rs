@@ -70,13 +70,15 @@ fn deviation(reference: &[f32], got: &[f32]) -> (f32, f32) {
 }
 
 /// The layout suffixes of the one-row int8 GEMV builds without a residual, every format's.
-const INT8_LAYOUTS: [&str; 4] = ["", "_m4", "_o4", "_o4_m4"];
+const INT8_LAYOUTS: [&str; 6] = ["", "_m1", "_m4", "_o4", "_o4_m1", "_o4_m4"];
 /// The suffixes of Q4_K's builds that load the block metadata at once
 /// (`mmv_mrow.q4k_packed_meta`).
-const INT8_Q4K_PACKED_LAYOUTS: [&str; 4] = [
+const INT8_Q4K_PACKED_LAYOUTS: [&str; 6] = [
     "_packed_meta",
+    "_m1_packed_meta",
     "_m4_packed_meta",
     "_o4_packed_meta",
+    "_o4_m1_packed_meta",
     "_o4_m4_packed_meta",
 ];
 
@@ -199,6 +201,9 @@ fn the_int8_column_takes_only_its_own_builds() {
     assert!(!runs(DType::Iq4Xs, "native_mmv_mrow_iq4xs_m4_res"));
     assert!(!runs(DType::Iq4Xs, "native_mmv_mrow_iq4xs_other"));
     assert!(runs(DType::Q4K, "native_mmv_mrow_q4k_m4"));
+    assert!(runs(DType::Q4K, "native_mmv_mrow_q4k_o4_m1_packed_meta"));
+    assert!(runs(DType::Q6K, "native_mmv_mrow_q6k_m1"));
+    assert!(!runs(DType::Q6K, "native_mmv_mrow_q6k_m1_res"));
     assert!(runs(DType::Q4K, "native_mmv_mrow_q4k_m4_packed_meta"));
     assert!(runs(DType::Q4K, "native_mmv_mrow_q4k_o4_packed_meta"));
     assert!(runs(DType::Q4K, "native_mmv_mrow_q4k_o4_m4_packed_meta"));

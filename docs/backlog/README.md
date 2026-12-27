@@ -248,7 +248,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [`VK_NV_cooperative_matrix2` is gated and has kernels; no device here reaches them](nvidia-coopmat2-unrun.md)
 - [Qwen3.5-0.8B prefill mixes F32 `native_q8_0` with int8 on the MX550](qwen35-mx550-mixed-prefill.md)
 - [Intel Xe1: register spills not yet audited](xe-anv-register-spills.md)
-- [Discrete Xe1 cards other than the A750 are untimed for the three discrete rows](xe1-discrete-rows-untimed.md)
+- [Discrete Xe1 cards other than the A750 are untimed for the four discrete rows](xe1-discrete-rows-untimed.md)
 - [On the Xe1 the four-output int8 GEMV is slower than the two-output one](xe1-mrow-two-outputs.md)
 - [The Intel ANV rows match every integrated Xe1 GPU](xe1-rows-match-all-xe1.md)
 

@@ -97,8 +97,10 @@ pub fn dense_resident_fits(
 }
 
 /// The TALLEST [`ubatch_candidates`] rung at which this dense session fits resident, or `None` when
-/// none of them does (the caller streams). The rung the placement sweep settles on — and the same
-/// walk [`kv_fit_ctx_for`] makes when it decides a context fits.
+/// none of them does (the caller streams). Used by the pre-load placement check (on a driver with a
+/// live memory budget, the final chunk height for a resident dense session is chosen by the
+/// post-load re-clamp; without one, placement pins the rung here) — and the same walk
+/// [`kv_fit_ctx_for`] makes when it decides a context fits.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is an independent term of the memory budget"

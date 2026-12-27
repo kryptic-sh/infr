@@ -57,6 +57,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   client can reach while still reading. On Windows that limit does not apply to
   a reply that isn't streamed: it is handed to the system at once, which
   delivers it after the server has closed the connection.
+- **Faster prompts on dense models that nearly fill VRAM and no false KV-spill
+  warnings.** When a dense model's weights stay resident on a driver with a live
+  memory budget (`VK_EXT_memory_budget`), the prefill chunk height is now chosen
+  from the free memory reported after the weights upload rather than pinned
+  before the load. On drivers whose pre-load budget is lower than post-load room
+  (such as Mesa ANV on i915), sessions whose whole KV cache fits in VRAM no
+  longer stay stuck at a 128-row chunk or warn about a spill that does not
+  happen. Because a taller chunk can arm the GPU submission splitter, which also
+  turns off chained decode, replies deep in a long context can be slower: about
+  2% on one model measured on one Intel Arc A750, and not measured on other
+  cards.
 
 ## [0.11.0] - 2026-12-28
 

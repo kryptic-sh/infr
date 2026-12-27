@@ -41,8 +41,8 @@ pub use vulkan::{DenseVulkanSession, VulkanSessionPins};
 ///
 /// **Why a throughput number is not interpretable without this.** Three of the inputs are decided
 /// at RUN time rather than by the shape being measured: the prefill chunk comes off the placement
-/// ladder (`crate::seam::ubatch_rows`, which the VRAM residency sweep may pin below the default),
-/// the submit cap is latched from a wall-clock sample of the first slow forward
+/// ladder (`crate::seam::ubatch_rows`, which placement or the post-load re-clamp may pin below
+/// the default), the submit cap is latched from a wall-clock sample of the first slow forward
 /// (`VulkanBackend::observe_forward`), and the expert placement is decided once from the first
 /// load's VRAM reading (a run that pages its experts is several times slower —
 /// `docs/internals/disk-streaming.md` §3.8).

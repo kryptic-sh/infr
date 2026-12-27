@@ -17,19 +17,19 @@ pub(super) struct DensePlacement {
 }
 
 /// What the streaming budget and the pager install price with, read once for both.
-struct Streaming {
-    vram: infr_vulkan::VramInfo,
-    kv_k: DType,
-    kv_v: DType,
+pub struct DenseStreamParams {
+    pub vram: infr_vulkan::VramInfo,
+    pub kv_k: DType,
+    pub kv_v: DType,
     /// The model's whole weight footprint.
-    total: u64,
-    stream_floor: u64,
-    max_slot: u64,
-    staging_vram_cap: u64,
-    staging_ring_doubled: bool,
-    resident_weights: u64,
-    staging: u64,
-    spill_armed: bool,
+    pub total: u64,
+    pub stream_floor: u64,
+    pub max_slot: u64,
+    pub staging_vram_cap: u64,
+    pub staging_ring_doubled: bool,
+    pub resident_weights: u64,
+    pub staging: u64,
+    pub spill_armed: bool,
 }
 
 /// Decide where a dense model's weights and cache go, and install the streaming session where
@@ -70,7 +70,7 @@ pub(super) fn place_dense(cx: &Place<'_>) -> AResult<DensePlacement> {
     // short. Shared so a budget and the fit hold back one set of bytes; the bare footprint was
     // short by the arena's block rounding (Qwen3-1.7B, RX 7900 XTX: about 52 MB).
     let (resident_weights, staging) = dense_stream_resident_held(vk, g, cfg, ec, &groups);
-    let s = Streaming {
+    let s = DenseStreamParams {
         vram,
         kv_k,
         kv_v,
@@ -93,7 +93,10 @@ pub(super) fn place_dense(cx: &Place<'_>) -> AResult<DensePlacement> {
 }
 
 /// Whether the dense weights stay resident, and whether the KV cache may spill to system RAM.
-/// Pins the prefill chunk the resident answer was priced at.
+/// On a driver with a live memory budget (`vram.live`), leaves the prefill chunk unpinned when
+/// the weights stay resident so the post-load re-clamp ([`reclamp_ctx_to_live_room`]) chooses it
+/// against the measured free room once the weights are uploaded; without a live budget, keeps the
+/// pre-load pin because post-load `alloc_room` still reports the whole heap.
 fn dense_residency(
     cx: &Place<'_>,
     vram: &infr_vulkan::VramInfo,
@@ -109,6 +112,54 @@ fn dense_residency(
         want_ctx,
         align,
     } = *cx;
+    decide_dense_residency(
+        cfg,
+        ec,
+        vram,
+        total,
+        want_ctx,
+        align,
+        kv_k,
+        kv_v,
+        infr_core::backend::DeviceMemory::kv_spill_armed(vk),
+        || resident_load_held(vk, g, cfg, ec),
+    )
+}
+
+/// Pure pre-load residency decision behind [`dense_residency`].
+///
+/// Decides whether the dense weights stay resident (rather than streaming) and whether
+/// `kv.overflow` is armed. When `vram.live` is true (`VK_EXT_memory_budget` present), does NOT
+/// pin the prefill chunk or emit a spill warning when the weights stay resident: on drivers whose
+/// pre-load `VK_EXT_memory_budget` is capped below the post-load room (such as Mesa ANV on i915
+/// without `CAP_PERFMON`, which caps initial `heapBudget` at 90% of heap size and raises it once
+/// weights upload), pinning a shorter chunk here traps the session at that chunk even when the
+/// measured post-load room fits the full chunk and whole cache in VRAM. Every resident dense
+/// session runs [`reclamp_ctx_to_live_room`] right after the weight upload and before any KV
+/// buffer or graph reads `ubatch_rows`, so that measured pass picks the tallest fitting chunk
+/// (including for pure recurrent-state models, against their activation reserve) or lowers to
+/// [`spill_ubatch`] and warns at `WARN` on a real spill.
+///
+/// When `!vram.live`, `VramInfo::alloc_room` does not subtract this backend's allocations after
+/// the weights upload (it keeps reporting the whole heap so the allocation guard can compare its
+/// own `device_used` tally against it), so the post-load pass cannot see the loaded weights and
+/// would leave the chunk at 1024 rows; keep the pre-load pin and warning in that case.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent term of the pre-load residency decision"
+)]
+pub fn decide_dense_residency(
+    cfg: &Config,
+    ec: &EngineConfig,
+    vram: &infr_vulkan::VramInfo,
+    total: u64,
+    want_ctx: usize,
+    align: KvAlign,
+    kv_k: DType,
+    kv_v: DType,
+    device_spill_armed: bool,
+    resident_held: impl FnOnce() -> (u64, u64),
+) -> (bool, bool) {
     let cache_override = ec.paging.cache;
     // Does weights + KV + the honest activation reserve fit at this (chunk, fmt)? Through the
     // SHARED predicate, so this decision and `kv_fit_ctx_for`'s price the same session against
@@ -131,16 +182,17 @@ fn dense_residency(
     // allocate: the user's own, else f16 (the precision is never lowered on its own).
     //
     // Residency sweep: when the FULL-chunk reserve is what tips a big model into streaming,
-    // try smaller prefill chunks — a smaller chunk shrinks BOTH the activation reserve
-    // (whole-chunk logits/gate_up scratch scale with rows) and the SWA ring rows
+    // check whether a smaller prefill chunk fits — a smaller chunk shrinks BOTH the activation
+    // reserve (whole-chunk logits/gate_up scratch scale with rows) and the SWA ring rows
     // (window + chunk). Resident-with-a-512-row-chunk decodes ~10x faster than streaming at
     // the PCIe ceiling (gemma-4-31B @ d4096: 27.6 vs 2.9 t/s), so trading prefill chunk
-    // height for residency is strictly the right call. Pinned per-session (`PlacementPins`)
-    // so the prefill loop and the runner's ring sizing use exactly the priced height; an
-    // explicit INFR_UBATCH disables the sweep (the user's height is authoritative). Runs
-    // BEFORE the spill rung below: a shorter prefill chunk costs only some prefill
-    // throughput, while a spilled cache costs PCIe reads at depth — prefer the cheaper
-    // concession.
+    // height for residency is strictly the right call. An explicit INFR_UBATCH disables the
+    // sweep (the user's height is authoritative). On a live budget (`vram.live`), do not pin
+    // `cand` yet: post-load `reclamp_ctx_to_live_room` will pick the tallest rung that fits the
+    // measured room. Without a live budget, pin `cand` here because post-load `alloc_room` still
+    // reports the whole heap without subtracting the uploaded weights. Runs BEFORE the spill rung
+    // below: a shorter prefill chunk costs only some prefill throughput, while a spilled cache
+    // costs PCIe reads at depth — prefer the cheaper concession.
     let mut resident = !forced_stream && fits(ubatch_rows(ec));
     // `dense_resident_rung` walks the shared ladder — the SAME walk `kv_fit_ctx_for` makes
     // to decide a context fits, so the rung it lands on here is the rung that math priced.
@@ -151,14 +203,24 @@ fn dense_residency(
         && cache_override.is_none()
         && let Some(cand) = dense_resident_rung(cfg, ec, total, vram, want_ctx, align, kv_k, kv_v)
     {
-        pin_ubatch(cand);
-        // Re-read through the pin (a racing earlier set wins — use whatever stuck).
-        if fits(ubatch_rows(ec)) {
-            tracing::warn!(
-                "dense placement: resident with a {}-row prefill chunk (the default \
+        if !vram.live {
+            pin_ubatch(cand);
+            // Re-read through the pin (a racing earlier set wins — use whatever stuck).
+            if fits(ubatch_rows(ec)) {
+                tracing::warn!(
+                    "dense placement: resident with a {}-row prefill chunk (the default \
                      1024-row chunk's activation reserve wouldn't fit); set INFR_UBATCH \
                      to override",
-                ubatch_rows(ec).min(want_ctx),
+                    ubatch_rows(ec).min(want_ctx),
+                );
+                resident = true;
+            }
+        } else {
+            tracing::debug!(
+                pre_load_chunk = cand.min(want_ctx),
+                "dense placement: keeping weights resident (pre-load estimate fits at a {}-row \
+                 prefill chunk); deferring chunk height to the post-load measured fit",
+                cand.min(want_ctx),
             );
             resident = true;
         }
@@ -166,53 +228,32 @@ fn dense_residency(
     // ── spill rung (`kv.overflow`): the session's cache format does not fit beside the weights at
     // any chunk height, but the weights fit without it, with the spill reserve (`kv_spill_reserve`:
     // the activation reserve, the driver's later allocations, the user's margin) left free at the
-    // spilled session's chunk (`spill_ubatch`). Keep them resident and let the cache take what
-    // device memory is left, the rest in system RAM (`kv_spill_split`): reading the spilled rows
-    // costs PCIe in proportion to the depth reached, where streaming re-reads every streamed weight
-    // each token. The weights are priced at the least the arena commits for them plus the pre-load
-    // tail/driver allowance and the upload staging past the reserve (`resident_load_held`), as the
-    // fit before the load prices them; because the real tails and driver memory vary by model and
-    // driver, a session this keeps resident can still be refused by the re-clamp's measured check.
-    let spill_armed =
-        infr_core::backend::DeviceMemory::kv_spill_armed(vk) && cache_override.is_none();
+    // spilled session's chunk (`spill_ubatch`). Keep them resident and let the post-load measured
+    // fit decide both the chunk height and whether any of the cache actually spills to system RAM
+    // (`reclamp_ctx_to_live_room`): reading spilled rows costs PCIe in proportion to the depth
+    // reached, where streaming re-reads every streamed weight each token. The weights are priced
+    // at the least the arena commits for them plus the pre-load tail/driver allowance and the
+    // upload staging past the reserve (`resident_load_held`), as the fit before the load prices
+    // them; because the real tails and driver memory vary by model and driver, a session this
+    // keeps resident can still be refused by the re-clamp's measured check. Only reachable with a
+    // live budget (`infr_vulkan::kv_spill_armed` requires `vram.live`).
+    let spill_armed = device_spill_armed && vram.live && cache_override.is_none();
     if !resident && !forced_stream && spill_armed {
-        let (held, staging) = resident_load_held(vk, g, cfg, ec);
+        let (held, staging) = resident_held();
         let room = vram
             .alloc_room()
             .saturating_sub(held.saturating_add(staging));
         let ubatch = spill_ubatch(ec);
         let reserve = kv_spill_reserve(cfg, ec, want_ctx, ubatch, false, vram.post_kv_reserve);
         if room >= reserve {
-            repin_ubatch_lower(ubatch);
-            let (k, v) = (kv_k, kv_v);
-            let ring = placement_ring(cfg, ec, k, v);
-            let split = kv_spill_split(
-                cfg,
-                want_ctx,
-                ring,
-                ubatch,
-                align,
-                k,
-                v,
-                1,
-                // The placement also counts what the backend gives back first
-                // (`VramInfo::held`, `DeviceMemory::reclaimable`).
-                room.saturating_add(vram.held),
-                reserve,
-                kv_spill_cap(ec),
-            );
-            let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
-            tracing::warn!(
+            tracing::debug!(
                 requested_ctx = want_ctx,
-                kv_vram_bytes = split.vram,
-                kv_host_bytes = split.host,
-                "dense placement: weights resident, KV cache spilled — no {k:?}/{v:?} cache of \
-                 {want_ctx} tokens fits beside the weights, so {:.2} GiB of it is placed in \
-                 VRAM and {:.2} GiB in system RAM, at a {ubatch}-row chunk. Decode reads the \
-                 host part of the cache over PCIe, which is slower; INFR_KV_OVERFLOW=0 \
-                 turns the spill off",
-                gib(split.vram),
-                gib(split.host),
+                pre_load_room_bytes = room,
+                spill_reserve_bytes = reserve,
+                spill_ubatch = ubatch,
+                "dense placement: keeping weights resident (pre-load estimate leaves room for \
+                 the spill reserve at a {ubatch}-row chunk); deferring chunk height and any KV \
+                 spill to the post-load measured fit",
             );
             resident = true;
         }
@@ -225,7 +266,7 @@ fn dense_residency(
 /// pinned prefill chunk where that holds more blocks.
 fn dense_stream_budget(
     cx: &Place<'_>,
-    s: &Streaming,
+    s: &DenseStreamParams,
     groups: &[DenseStreamGroup],
     resident: bool,
 ) -> (Option<u64>, bool) {
@@ -236,7 +277,20 @@ fn dense_stream_budget(
         align,
         ..
     } = *cx;
-    let Streaming {
+    decide_dense_stream_budget(cfg, ec, want_ctx, align, s, groups, resident)
+}
+
+/// Pure streaming budget decision behind [`dense_stream_budget`].
+pub fn decide_dense_stream_budget(
+    cfg: &Config,
+    ec: &EngineConfig,
+    want_ctx: usize,
+    align: KvAlign,
+    s: &DenseStreamParams,
+    groups: &[DenseStreamGroup],
+    resident: bool,
+) -> (Option<u64>, bool) {
+    let DenseStreamParams {
         vram,
         kv_k,
         kv_v,
@@ -278,8 +332,8 @@ fn dense_stream_budget(
             // if no chunk reaches that, take the floor — 128 rows, the maximum-budget
             // choice. An explicit INFR_UBATCH is authoritative and skips the sweep; the
             // INFR_CACHE tier above is untouched (its budget is the caller's, not derived
-            // from the reserve). Pinned via `PlacementPins` like the residency sweep, so the
-            // prefill loop, the runner's ring sizing, and this budget all agree.
+            // from the reserve). Pinned via `PlacementPins`, so the prefill loop, the
+            // runner's ring sizing, and this budget all agree.
             // The same terms as the streamed fit (`dense_stream_fit_ctx` beside
             // `dense_stream_load_held`), on the same ceiling (`VramInfo::alloc_room`): the
             // resident half at its arena floor, the upload staging past the reserve, the
@@ -372,7 +426,7 @@ fn dense_stream_budget(
 /// context it cannot hold.
 fn install_dense_pager(
     cx: &Place<'_>,
-    s: &Streaming,
+    s: &DenseStreamParams,
     groups: &[DenseStreamGroup],
     pools: &[(DType, usize, usize)],
     plan: &[(usize, u32)],
@@ -387,7 +441,7 @@ fn install_dense_pager(
         want_ctx,
         align,
     } = *cx;
-    let Streaming {
+    let DenseStreamParams {
         max_slot,
         staging_vram_cap,
         staging_ring_doubled,
@@ -505,7 +559,12 @@ fn install_dense_pager(
 }
 
 /// Why a context whose streaming arenas fall below their floor cannot be served.
-fn dense_stream_refusal(cx: &Place<'_>, s: &Streaming, budget: u64, alloc: u64) -> anyhow::Error {
+fn dense_stream_refusal(
+    cx: &Place<'_>,
+    s: &DenseStreamParams,
+    budget: u64,
+    alloc: u64,
+) -> anyhow::Error {
     let Place {
         cfg,
         ec,
@@ -513,7 +572,7 @@ fn dense_stream_refusal(cx: &Place<'_>, s: &Streaming, budget: u64, alloc: u64) 
         align,
         ..
     } = *cx;
-    let Streaming {
+    let DenseStreamParams {
         vram,
         kv_k,
         kv_v,

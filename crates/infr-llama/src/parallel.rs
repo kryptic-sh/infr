@@ -249,8 +249,8 @@ impl ParallelSeam {
                 .map_err(|e| anyhow!("vulkan init: {e}"))?,
         };
         // This engine's own placement pins, entered as the current scope for the whole
-        // placement phase (the clamp inside `vulkan_slot_ctx` + the `init_slots` warmup, which is
-        // where the binder pins the prefill chunk). See `PlacementPins`.
+        // placement phase (the clamp inside `vulkan_slot_ctx` + the `init_slots` warmup, where
+        // the binder and post-load re-clamp pin the prefill chunk). See `PlacementPins`.
         let pins = Arc::new(
             crate::seam::PlacementPins::for_caps(&infr_core::backend::Backend::capabilities(&vk))
                 .with_decode_logits_of(&vk)

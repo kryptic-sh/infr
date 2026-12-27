@@ -453,8 +453,11 @@ pub struct LiveCtx {
 /// rest. Returns the window and formats unchanged on a backend with no budget to report
 /// (`Backend::memory` → `None`: CPU, Metal today).
 ///
-/// May also LOWER the pinned prefill chunk ([`repin_ubatch_lower`]) when a shorter one serves more
-/// context — the same trade the pre-load sweep makes, retaken with the weight bytes known.
+/// Also picks the prefill chunk for resident dense loads on a live budget (whose pre-load
+/// placement leaves the chunk unpinned, including pure recurrent-state models; drivers without
+/// `VK_EXT_memory_budget` keep their pre-load pin) and may LOWER a previously pinned chunk
+/// ([`repin_ubatch_lower`]) when a shorter one serves the window or serves more context — with the
+/// weight bytes and post-load room known.
 pub fn reclamp_ctx_to_live_room(
     be: &dyn Backend,
     cfg: &Config,
@@ -495,12 +498,15 @@ pub(super) fn reclamp_ctx_with_host(
     let post_kv_reserve = memory.post_kv_reserve();
     let budget = room.saturating_sub(post_kv_reserve);
     let align = KvAlign::of(be);
-    // Walk the chunk ladder HERE too, and price each rung on its own: a shorter chunk shrinks both
-    // the activation reserve and the SWA ring, so it buys context, and the rung the pre-load sweep
-    // pinned was chosen against an estimate of the weight bytes. Pricing only the pinned rung
-    // leaves that context on the floor (measured on gemma-4-31B: 10 440 tokens at the pinned
-    // 256-row chunk against 15 440 at 128). Tallest-first, so a rung is only lowered when the
-    // taller one genuinely cannot serve the window.
+    // Walk the chunk ladder HERE against the measured room, pricing each rung on its own: a
+    // shorter chunk shrinks both the activation reserve and the SWA ring, so it buys context (or
+    // lets a resident dense session keep a taller chunk when the driver reports more room after
+    // weights upload). Resident dense loads on a live budget arrive unpinned (drivers without
+    // VK_EXT_memory_budget keep their pre-load pin because post-load alloc_room does not subtract
+    // uploaded weights); streamed and MoE loads arrive at whatever chunk their pre-load placement
+    // pinned and may still be lowered here when a shorter rung serves more context (measured on
+    // gemma-4-31B: 10 440 tokens at 256 rows against 15 440 at 128). Tallest-first, so a rung is
+    // only lowered when the taller one cannot serve the window.
     let cands = ubatch_candidates(ec);
     // MoE: the pager's arenas are already allocated by the binder at this point, so the live room
     // has them netted out; the dense reserve is what an MoE forward's activations need beside
@@ -525,7 +531,51 @@ pub(super) fn reclamp_ctx_with_host(
                 .expect("ubatch_candidates is never empty")
         }))
     };
+    let before_ubatch = ubatch_rows(ec);
+    let lower_ubatch = |chunk: usize, warn_fits_budget: Option<bool>| -> usize {
+        if chunk < before_ubatch {
+            repin_ubatch_lower(chunk);
+        }
+        let ubatch = ubatch_rows(ec);
+        if let Some(fits_budget) = warn_fits_budget
+            && let Some(msg) = lowered_chunk_warning(
+                cfg,
+                streamed,
+                before_ubatch,
+                ubatch,
+                want_ctx,
+                room,
+                fits_budget,
+            )
+        {
+            tracing::warn!(
+                requested_ctx = want_ctx,
+                ubatch,
+                previous_ubatch = before_ubatch,
+                "{msg}"
+            );
+        }
+        ubatch
+    };
+    let ring = placement_ring(cfg, ec, k_fmt, v_fmt);
     let Some((chunk, fit)) = walk(k_fmt, v_fmt) else {
+        // A pure recurrent-state arch has no per-token KV cache to size (`walk` returns `None`),
+        // but its activation reserve (plus any fixed recurrent-state buffers) still depends on the
+        // prefill chunk height. Pick the tallest rung whose reserve fits `budget`, applying the
+        // same post-load rule as every other resident dense load.
+        let need_at = |ub: usize| {
+            kv_bytes_estimate_fmt(cfg, want_ctx, ring, ub, align, k_fmt, v_fmt)
+                .saturating_add(dense_act_reserve_at(cfg, want_ctx, ub))
+                .saturating_add(forced_layer_major_bytes(cfg, ec, want_ctx, ub))
+        };
+        let (chunk, fits_budget) = match cands.iter().copied().find(|&ub| need_at(ub) <= budget) {
+            Some(ub) => (ub, true),
+            None => (
+                *cands.last().expect("ubatch_candidates is never empty"),
+                false,
+            ),
+        };
+        lower_ubatch(chunk, Some(fits_budget));
         return Ok(served(want_ctx, k_fmt, v_fmt));
     };
     let explicit = ec.device.ctx.is_some();
@@ -538,11 +588,10 @@ pub(super) fn reclamp_ctx_with_host(
         CtxRung::Spill(_) => spill_ubatch(ec),
         _ => chunk,
     };
-    if chunk < ubatch_rows(ec) {
-        repin_ubatch_lower(chunk);
-    }
-    let ubatch = ubatch_rows(ec);
-    let ring = placement_ring(cfg, ec, k_fmt, v_fmt);
+    let warn_fits_budget =
+        matches!(decision, CtxRung::Serve(ctx) if ctx == want_ctx && fit >= want_ctx)
+            .then_some(true);
+    let ubatch = lower_ubatch(chunk, warn_fits_budget);
     tracing::debug!(
         room_bytes = room,
         post_kv_reserve_bytes = post_kv_reserve,
@@ -634,6 +683,7 @@ pub(super) fn reclamp_ctx_with_host(
             tracing::warn!(
                 requested_ctx = want_ctx,
                 fits_ctx = fit,
+                ubatch,
                 kv_vram_bytes = split.vram,
                 kv_host_bytes = split.host,
                 kv_snapshot_bytes = (0..cfg.n_layer)
@@ -643,10 +693,10 @@ pub(super) fn reclamp_ctx_with_host(
                 "ctx overflow (measured): only {fit} tokens fit the {:.2} GiB the device reports \
                  free after the weights; keeping a {ctx}-token context with {:.2} GiB of its KV \
                  cache in VRAM and {:.2} GiB in system RAM, leaving {:.2} GiB free for the \
-                 activations and the driver's own later allocations (a recurrent-state snapshot \
-                 is priced last and placed when first taken, which can move it to system RAM). \
-                 Decode reads the host part of the cache over PCIe, which is slower; \
-                 INFR_KV_OVERFLOW=0 turns the spill off",
+                 activations (at a {ubatch}-row chunk) and the driver's own later allocations (a \
+                 recurrent-state snapshot is priced last and placed when first taken, which can \
+                 move it to system RAM). Decode reads the host part of the cache over PCIe, which \
+                 is slower; INFR_KV_OVERFLOW=0 turns the spill off",
                 gib(room),
                 gib(split.vram),
                 gib(split.host),
@@ -764,5 +814,38 @@ pub fn post_load_ctx(want: usize, explicit: bool, overflow: bool, fit: usize) ->
         CtxRung::Spill(floor)
     } else {
         CtxRung::Refuse
+    }
+}
+
+/// The warning emitted when [`reclamp_ctx_to_live_room`] lowers the prefill chunk for a resident
+/// dense session that still serves its requested context whole: `None` when the chunk was not
+/// lowered, or when the session is streamed or MoE (those paths were already silent here and may
+/// arrive with a pre-load pin rather than the default chunk).
+fn lowered_chunk_warning(
+    cfg: &Config,
+    streamed: bool,
+    before_ubatch: usize,
+    ubatch: usize,
+    want_ctx: usize,
+    room: u64,
+    fits_budget: bool,
+) -> Option<String> {
+    if streamed || cfg.moe.is_some() || ubatch >= before_ubatch {
+        return None;
+    }
+    let gib = room as f64 / (1u64 << 30) as f64;
+    let rows = ubatch.min(want_ctx);
+    if fits_budget {
+        Some(format!(
+            "dense placement (measured): resident with a {rows}-row prefill chunk (lowered from \
+             {before_ubatch} rows to fit the {gib:.2} GiB the device reports free after the \
+             weights); set INFR_UBATCH to override",
+        ))
+    } else {
+        Some(format!(
+            "dense placement (measured): resident with a {rows}-row prefill chunk (lowered from \
+             {before_ubatch} rows to the shortest chunk; even that exceeds the {gib:.2} GiB the \
+             device reports free after the weights); set INFR_UBATCH to override",
+        ))
     }
 }

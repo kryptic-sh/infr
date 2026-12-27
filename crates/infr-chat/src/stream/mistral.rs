@@ -92,6 +92,11 @@ pub(super) struct MarkedStream {
 }
 
 impl MarkedStream {
+    /// See [`super::ChatStream::in_reasoning`].
+    pub(super) fn in_reasoning(&self) -> bool {
+        matches!(self.state, State::Reasoning)
+    }
+
     /// A reader of the reply from its byte `at` on.
     pub(super) fn new(tools: Option<ToolSchemas>, at: usize) -> Self {
         Self {

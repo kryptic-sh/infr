@@ -29,6 +29,9 @@ pub struct GenParams {
     pub top_logprobs: usize,
     /// Already normalised: empty strings dropped (an empty stop would fire on the first token).
     pub stop: Vec<String>,
+    /// Match [`stop`](Self::stop) only outside the reply's reasoning, as Anthropic's API does;
+    /// off, one written while the model reasons ends the reply too.
+    pub stop_outside_reasoning: bool,
     /// `None` for free text. Not sampling, but the same "what this request asked for" the rest of
     /// this struct carries to the generator.
     pub response_format: Option<ResponseFormat>,
@@ -148,6 +151,8 @@ impl GenParams {
             logprobs,
             top_logprobs,
             stop,
+            // The Messages route's own, which sets it.
+            stop_outside_reasoning: false,
             response_format: ResponseFormat::from_request(req.response_format.as_ref())?,
             single_tool_call: parse_single_tool_call(req.parallel_tool_calls.as_ref())?,
             thinking: super::thinking::parse(

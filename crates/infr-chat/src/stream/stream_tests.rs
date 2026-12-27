@@ -50,6 +50,64 @@ fn run_thinking(
     (r, c, t)
 }
 
+/// The pieces after which the reply stands inside its reasoning, under each way it is marked.
+#[test]
+fn the_splitter_says_whether_a_reply_stands_in_its_reasoning() {
+    let tagged = crate::OutputFormat::Tagged;
+    let mistral = crate::OutputFormat::Mistral { call_id: false };
+    for (format, pieces, want) in [
+        (
+            tagged,
+            &["a", "<thi", "nk>", "b", "</thi", "nk>", "c"][..],
+            &[false, false, true, true, true, false, false][..],
+        ),
+        (
+            tagged,
+            &["<|channel>thought", "b", "<channel|>", "c"],
+            &[true, true, false, false],
+        ),
+        (
+            mistral,
+            &["a", "\u{FDD3}", "b", "\u{FDD4}", "c"],
+            &[false, true, true, false, false],
+        ),
+    ] {
+        let mut stream = ChatStream::new(None, true, format);
+        let stood: Vec<bool> = pieces
+            .iter()
+            .map(|piece| {
+                stream.push(piece, &mut |_| {});
+                stream.in_reasoning()
+            })
+            .collect();
+        assert_eq!(stood, want, "{pieces:?}");
+    }
+}
+
+/// How much of the text so far may still open a reasoning block: with thinking off, only what
+/// could open one at the reply's start.
+#[test]
+fn the_splitter_says_how_much_may_still_open_a_reasoning_block() {
+    for (thinking, pieces, want) in [
+        (true, &["\n", "<thi", "nk>", "b<th"][..], &[1, 5, 0, 0][..]),
+        (false, &["\n", "<thi", "nk>"], &[1, 5, 0]),
+        (true, &["a<thi", "s <", "think>"], &[4, 1, 0]),
+        (false, &["a<thi"], &[0]),
+        (true, &["<|chan", "nel>thought"], &[6, 0]),
+        (true, &["<|chan", "ge <t"], &[6, 2]),
+    ] {
+        let mut stream = ChatStream::new(None, thinking, crate::OutputFormat::Tagged);
+        let held: Vec<usize> = pieces
+            .iter()
+            .map(|piece| {
+                stream.push(piece, &mut |_| {});
+                stream.opening_len()
+            })
+            .collect();
+        assert_eq!(held, want, "{pieces:?} thinking: {thinking}");
+    }
+}
+
 #[test]
 fn logprobs_ride_the_token_aligned_content_chunks() {
     fn lp(c: char) -> crate::TokenLogprob {

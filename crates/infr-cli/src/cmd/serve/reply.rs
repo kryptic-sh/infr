@@ -1,5 +1,6 @@
 //! One served reply: preparation, constraints, streaming and its finish reason.
 
+use super::stops::ReplyStops;
 use super::*;
 
 /// Map the validated request params onto the seam's per-request sampling scope. An ABSENT request
@@ -686,15 +687,22 @@ pub(super) fn run_prepared(
             Ok(chat_outcome(finish, &stats, &req))
         }
         Plan::Free { tools, thinking } => {
-            let mut stream = infr_chat::ChatStream::new(tools, thinking, call_format)
-                .single_call(params.single_tool_call);
+            let splitter = |tools| {
+                infr_chat::ChatStream::new(tools, thinking, call_format)
+                    .single_call(params.single_tool_call)
+            };
+            let watch = params
+                .stop_outside_reasoning
+                .then(|| splitter(tools.clone()));
+            let mut stream = splitter(tools);
             // Stop sequences run on the RAW decoded text, BEFORE the reasoning/tool splitter — so
             // a stop string that spans two tokens still fires, and a partial stop prefix is held
             // back instead of being streamed out (see `StopMatcher`). A hit latches an abort on
             // THIS sequence's own `RequestCtx`, which its decode loop polls after the current
             // token. The matcher and the latch are both per-call locals, so N concurrent requests
-            // each stop on their OWN stop strings and nobody else's.
-            let mut stops = infr_server::LogprobStops::new(stop_sequences(params));
+            // each stop on their OWN stop strings and nobody else's. A request may ask that the
+            // reasoning be left out of the matching ([`ReplyStops`]).
+            let mut stops = ReplyStops::new(stop_sequences(params), watch);
             let mut tokens = TokenEnds::default();
             // What the reader was given that no token wrote, and the bytes it was given past that.
             let mut opened = 0;
@@ -707,6 +715,7 @@ pub(super) fn run_prepared(
                 if infr_chat::prompt_prefills_think(&prompt) {
                     opened = "<think>".len();
                     stream.push("<think>", &mut *od);
+                    stops.opened_by_the_prompt("<think>");
                 }
                 let mut send =
                     |out: Vec<infr_server::TokenText>, od: &mut dyn FnMut(infr_chat::Delta)| {

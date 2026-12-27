@@ -58,6 +58,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   carries the template's message as one line of up to 512 characters, a cut one
   ending in `…`, and leaves it out where it reads as an unsupported parameter,
   which a client takes as "drop the field".
+- **`infr_server::GenParams` gains `stop_outside_reasoning`**, which matches the
+  stop sequences only outside the reply's reasoning. The chat and completions
+  routes leave it off.
 
 ### Added
 

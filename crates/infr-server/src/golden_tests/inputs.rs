@@ -142,6 +142,7 @@ async fn every_sampling_field_reaches_the_generator() {
         logprobs: true,
         top_logprobs: 6,
         stop: vec!["END".into(), "STOP".into()],
+        stop_outside_reasoning: false,
         response_format,
         tenant: None,
         stream: false,

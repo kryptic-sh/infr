@@ -14,7 +14,13 @@ use call_limit::{CallLimit, partial_opener};
 use mistral::MarkedStream;
 pub use mistral::{parse_marked, parse_marked_first};
 
-use think_gate::{LEADING_WS, LeadingThink, ThinkGate, leading_think};
+use think_gate::{LEADING_WS, LeadingThink, THINK_OPEN, ThinkGate, leading_think};
+
+/// The most whitespace next to a reasoning block that stop sequences pass by: at a reply's start,
+/// where [`ChatStream::opening_len`] counts it as part of an opener still to come, and between a
+/// closer and the answer. A model writes a few line breaks in either place at most, so this leaves
+/// ample room, while a model stuck on them is soon stopped.
+pub const REASONING_WS_MAX_BYTES: usize = 64;
 
 /// Does this rendered prompt end with a `<think>` PREFILL (the template opened the reasoning
 /// block itself — Qwen3.5 style — so the model's output starts MID-reasoning with only
@@ -58,6 +64,9 @@ pub struct ChatStream {
     // been emitted.
     lead: Option<(usize, usize)>,
     sent_lead: usize,
+    /// The bytes of whitespace the reply starts with, as far as [`ChatStream::opening_len`] has
+    /// read them.
+    leading_ws: usize,
     // The whitespace the content emitted so far ends in (empty when it ends in a word), or `None`
     // before any content: what a removed call's leading gap is judged against.
     shown_gap: Option<String>,
@@ -297,6 +306,7 @@ impl ChatStream {
             reasoned: Ranges::default(),
             format,
             marked: None,
+            leading_ws: 0,
             calls: CallLimit::default(),
         }
     }
@@ -392,6 +402,55 @@ impl ChatStream {
 
     pub fn push(&mut self, piece: &str, on_delta: &mut dyn FnMut(Delta)) {
         self.push_with_logprobs(piece, Vec::new(), on_delta);
+    }
+
+    /// Whether the text pushed so far ends inside a reasoning block: one is open and its closer
+    /// has not arrived whole.
+    #[must_use]
+    pub fn in_reasoning(&self) -> bool {
+        if let Some(marked) = &self.marked {
+            return marked.in_reasoning();
+        }
+        if channel_thought_head(&self.raw).is_some() {
+            return self.cur_final.off.is_none();
+        }
+        self.think_gate.opened_at().is_some() && self.cur_think_close.off.is_none()
+    }
+
+    /// How many bytes at the end of the text pushed so far may yet turn out to open a reasoning
+    /// block: an opener that has not arrived whole and, where it would open the reply, the
+    /// whitespace before it, up to [`REASONING_WS_MAX_BYTES`] of it. Zero once a block has
+    /// opened.
+    #[must_use]
+    pub fn opening_len(&mut self) -> usize {
+        if self.marked.is_some()
+            || self.think_gate.opened_at().is_some()
+            || channel_thought_head(&self.raw).is_some()
+        {
+            return 0;
+        }
+        // Only what came since the last call is walked: the reply's leading whitespace once.
+        let rest = self.raw[self.leading_ws..].trim_start_matches(LEADING_WS);
+        self.leading_ws = self.raw.len() - rest.len();
+        if THINK_OPEN.starts_with(rest) {
+            return if self.leading_ws <= REASONING_WS_MAX_BYTES {
+                self.raw.len()
+            } else {
+                rest.len()
+            };
+        }
+        if CHANNEL_THOUGHT.iter().any(|m| m.starts_with(&self.raw)) {
+            return self.raw.len();
+        }
+        if !self.thinking {
+            return 0;
+        }
+        // With thinking on a block may open later in the reply.
+        let (raw, opener) = (self.raw.as_bytes(), THINK_OPEN.as_bytes());
+        (1..opener.len())
+            .rev()
+            .find(|&n| raw.ends_with(&opener[..n]))
+            .unwrap_or(0)
     }
 
     /// Flush the held-back tails (no marker can still be forming) and settle every stretch that

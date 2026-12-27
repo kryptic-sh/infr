@@ -32,7 +32,7 @@ pub use format::OutputFormat;
 pub use logprob::{TokenLogprob, TokenLogprobAlt};
 pub use markers::{Marker, MarkerIds, strip_markers};
 pub use reasoning::{split_channels, split_reasoning, split_think};
-pub use stream::{ChatStream, Delta, prompt_prefills_think};
+pub use stream::{ChatStream, Delta, REASONING_WS_MAX_BYTES, prompt_prefills_think};
 #[doc(hidden)]
 pub use template::render_probe;
 pub use template::{

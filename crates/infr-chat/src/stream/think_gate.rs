@@ -111,10 +111,14 @@ impl ThinkGate {
             if self.settled_none {
                 return None;
             }
-            match leading_think(raw) {
-                LeadingThink::At(at) => self.latched = Some(at),
+            match leading_think(&raw[self.from..]) {
+                LeadingThink::At(at) => self.latched = Some(self.from + at),
                 LeadingThink::No => self.settled_none = true,
-                LeadingThink::Pending => {}
+                // Whitespace already read is not read again.
+                LeadingThink::Pending => {
+                    let rest = raw[self.from..].trim_start_matches(LEADING_WS);
+                    self.from = raw.len() - rest.len();
+                }
             }
             return self.latched;
         }

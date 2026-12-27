@@ -2,6 +2,10 @@
 
 mod generator;
 mod reply;
+mod stops;
+#[cfg(test)]
+#[path = "serve/stops_tests.rs"]
+mod stops_tests;
 mod thinking;
 #[cfg(test)]
 #[path = "serve/thinking_tests.rs"]

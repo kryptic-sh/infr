@@ -7,7 +7,7 @@ use super::*;
 /// The device limits every kernel is checked against before its pipeline is built
 /// (`ops::try_make_compute_kernel`). Vulkan guarantees only a floor for each, so the number the
 /// device reports is the one that decides.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct KernelLimits {
     /// `maxPushConstantsSize`.
     pub(crate) push_constants: u32,

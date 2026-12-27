@@ -1453,14 +1453,13 @@ impl<'a> Recorder<'a> {
         // admit only the build that can actually serve it.
         let shuffle = be.shared.subgroup_shuffle;
         if shuffle && block == HADAMARD_S512_BLOCK {
-            let pinned = be.kernel_limits().admits(
+            let pinned = be.admits(
                 if q8 {
                     crate::kernels::hadamard_s512_q8_spv()
                 } else {
                     crate::kernels::hadamard_s512_spv()
                 },
                 crate::spec::Shape::Pinned(32),
-                be.shared.wave64,
             );
             if pinned {
                 return if q8 {
@@ -1481,14 +1480,13 @@ impl<'a> Recorder<'a> {
             }
         }
         if shuffle && block == HADAMARD_S1024_BLOCK {
-            let pinned = be.kernel_limits().admits(
+            let pinned = be.admits(
                 if q8 {
                     crate::kernels::hadamard_s1024_q8_spv()
                 } else {
                     crate::kernels::hadamard_s1024_spv()
                 },
                 crate::spec::Shape::Pinned(32),
-                be.shared.wave64,
             );
             if pinned {
                 return if q8 {

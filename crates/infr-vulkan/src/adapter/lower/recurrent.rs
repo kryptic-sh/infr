@@ -297,11 +297,7 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
             && rows_ == 1
             && kd_ == 128
             && vd_.is_multiple_of(crate::recorder::DN_DECODE_NCOL)
-            && be_.kernel_limits().admits(
-                decode_spv,
-                crate::spec::Shape::Pinned(32),
-                be_.shared.wave64,
-            );
+            && be_.admits(decode_spv, crate::spec::Shape::Pinned(32));
         if fast_decode {
             let dn = if *src_stride > 0 {
                 Recorder::deltanet_decode_strided

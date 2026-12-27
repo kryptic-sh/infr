@@ -151,17 +151,15 @@ pub(in crate::adapter) fn rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let width_ok = if rows_n == 1 {
         let single_pass_wg = dim_n <= 256
             || (be_.tuning().rmsnorm_wide
-                && be_.kernel_limits().admits(
+                && be_.admits(
                     crate::kernels::rmsnorm_wide_q8_spv(),
                     crate::spec::Shape::Pinned(32),
-                    be_.shared.wave64,
                 ));
         dim_n <= be_.tuning().rmsnorm_fuse_q8_max_dim && single_pass_wg
     } else {
-        be_.kernel_limits().admits(
+        be_.admits(
             crate::kernels::rmsnorm_q8_spv(),
             crate::spec::Shape::Pinned(32),
-            be_.shared.wave64,
         )
     };
     if rows_n > 0
@@ -247,15 +245,13 @@ pub(in crate::adapter) fn add_rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result<(
             || crate::buffer::buffers_overlap(r(*a)?, r(*dst)?)
             || crate::buffer::buffers_overlap(r(*b)?, r(*dst)?),
     );
-    let q8_ok = be_.kernel_limits().admits(
+    let q8_ok = be_.admits(
         crate::kernels::add_rmsnorm_q8_spv(),
         crate::spec::Shape::Pinned(32),
-        be_.shared.wave64,
     );
-    let wide_q8_ok = be_.kernel_limits().admits(
+    let wide_q8_ok = be_.admits(
         crate::kernels::add_rmsnorm_wide_q8_spv(),
         crate::spec::Shape::Pinned(32),
-        be_.shared.wave64,
     );
     let width_ok = if rows_n == 1 {
         let single_pass_wg = (dim_n <= 256 && q8_ok) || (be_.tuning().rmsnorm_wide && wide_q8_ok);
@@ -1501,10 +1497,9 @@ pub(in crate::adapter) fn gated_rmsnorm(cx: LowerCtx<'_, '_>, op: &Op) -> Result
             .is_some_and(|r| u32::try_from(r).is_ok())
         && be_.tuning().rmsnorm_fuse_q8
         && (rows_n > 1 || head_dim_n <= be_.tuning().rmsnorm_fuse_q8_max_dim)
-        && be_.kernel_limits().admits(
+        && be_.admits(
             crate::kernels::rmsnorm_gate_q8_spv(),
             crate::spec::Shape::Pinned(32),
-            be_.shared.wave64,
         )
         && graph.desc(*x).dtype == infr_core::DType::F32
         && graph.desc(*gate).dtype == infr_core::DType::F32

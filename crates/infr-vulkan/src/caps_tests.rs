@@ -1299,6 +1299,107 @@ fn a_kernel_choice_is_checked_at_the_width_the_build_pins() {
     assert!(limits.admits(crate::kernels::rmsnorm_spv(), Shape::Pinned(32), false));
 }
 
+/// [`Admissions`] answers as [`KernelLimits::admits`] does for every kernel a backend asks
+/// about, and reads each module once per limits, shape and wave64 path.
+#[test]
+fn a_cached_admission_is_the_uncached_one_and_is_worked_out_once() {
+    use crate::kernels as k;
+    let spvs = [
+        k::act_quant_wide_spv(),
+        k::add_rmsnorm_q8_spv(),
+        k::add_rmsnorm_wide_q8_spv(),
+        k::add_rmsnorm_wide_spv(),
+        k::deltanet_decode_spv(),
+        k::deltanet_decode_strided_spv(),
+        k::hadamard_narrow_q8_spv(),
+        k::hadamard_q8_spv(),
+        k::hadamard_s1024_q8_spv(),
+        k::hadamard_s1024_spv(),
+        k::hadamard_s512_q8_spv(),
+        k::hadamard_s512_spv(),
+        k::rmsnorm_act_quant_wide_spv(),
+        k::rmsnorm_gate_q8_spv(),
+        k::rmsnorm_q8_spv(),
+        k::rmsnorm_wide_q8_spv(),
+        k::rmsnorm_wide_spv(),
+    ];
+    let desktop = KernelLimits {
+        push_constants: 256,
+        workgroup_invocations: 1024,
+        workgroup_size: [1024, 1024, 1024],
+        workgroup_count: [65_535; 3],
+        workgroup_subgroups: 64,
+    };
+    let limits = [
+        desktop,
+        KernelLimits {
+            workgroup_invocations: 128,
+            workgroup_size: [128, 128, 64],
+            ..desktop
+        },
+        KernelLimits {
+            workgroup_subgroups: 16,
+            ..desktop
+        },
+    ];
+    let cache = crate::admissions::Admissions::default();
+    let mut questions = 0;
+    let mut answers = std::collections::HashSet::new();
+    for round in 0..2 {
+        for limits in limits {
+            for spv in spvs {
+                for wave64 in [false, true] {
+                    let shape = Shape::Pinned(32);
+                    let want = limits.admits(spv, shape, wave64);
+                    assert_eq!(cache.admits(limits, spv, shape, wave64), want);
+                    answers.insert(want);
+                    questions += usize::from(round == 0);
+                }
+            }
+        }
+        let worked_out = cache.worked_out.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(worked_out, questions, "round {round}");
+    }
+    assert_eq!(
+        answers.len(),
+        2,
+        "some kernel must be refused and some admitted"
+    );
+
+    // A module of nothing but `LocalSize x 1 1`, leaked so that it is `'static` like a kernel's.
+    let module = |x| -> &'static [u32] {
+        Box::leak(Box::new([
+            0x0723_0203,
+            0x0001_0600,
+            0,
+            2,
+            0,
+            (6 << 16) | 16,
+            1,
+            17,
+            x,
+            1,
+            1,
+        ]))
+    };
+    let (small, large) = (module(64), module(2048));
+    assert!(cache.admits(desktop, small, Shape::Pinned(32), false));
+    assert!(
+        !cache.admits(desktop, large, Shape::Pinned(32), false),
+        "another module of the same length has its own answer"
+    );
+    let few_subgroups = KernelLimits {
+        workgroup_subgroups: 16,
+        ..desktop
+    };
+    let wide = module(1024);
+    assert!(!cache.admits(few_subgroups, wide, Shape::Pinned(32), false));
+    assert!(
+        cache.admits(few_subgroups, wide, Shape::Pinned(64), false),
+        "another shape of the same module has its own answer"
+    );
+}
+
 #[test]
 fn push_constant_check_refuses_only_an_oversize_block() {
     // The Vulkan-guaranteed floor, which is what every kernel here was sized against.

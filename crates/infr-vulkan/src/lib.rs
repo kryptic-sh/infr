@@ -6,6 +6,7 @@
 //! `VK_KHR_shader_subgroup_extended_types`. See docs/architecture.md.
 
 mod adapter;
+mod admissions;
 mod alloc;
 mod attn_chunk;
 #[cfg(test)]
@@ -305,6 +306,16 @@ impl VulkanBackend {
             return l;
         }
         self.shared.kernel_limits
+    }
+
+    /// Whether the pipeline `shape` makes of `spv` fits this device
+    /// ([`caps::KernelLimits::admits`] at the backend's wave64 path), asked once per kernel and
+    /// shape.
+    pub(crate) fn admits(&self, spv: &'static [u32], shape: spec::Shape) -> bool {
+        let shared = &self.shared;
+        shared
+            .admissions
+            .admits(self.kernel_limits(), spv, shape, shared.wave64)
     }
 
     /// `maxComputeSharedMemorySize` for the active device — the per-workgroup shared-memory budget

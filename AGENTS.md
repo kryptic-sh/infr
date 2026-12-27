@@ -610,7 +610,8 @@ on every command. Run GPU commands one at a time.
   The numbers come from `-E 'test(=measure_gpu_tolerance)'` instead; without a
   filter the run takes every ignored test, `gpu_planted_*` included.
   `INFR_TOL_REFCACHE` picks the CPU-reference cache mode. See
-  `docs/testing/gpu-tolerance.md`.
+  `docs/testing/gpu-tolerance.md`, which also says how to run `infr-llama`'s
+  other ignored GPU tests once per release.
 - Wrap heavy runs in `gatr job` and timings in `gatr perf` (the global rules say
   how).
 

@@ -30,5 +30,6 @@ Two parts, and neither helps alone:
 The cost to measure: host rows are uploaded per token, and `gpu_ple` is what
 allows chained decode on E2B, so decode loses the chain. Check with E2B on the
 MX550 (it runs, and matches the CPU reference), and on a card with room (the
-table stays on the device and speed is unchanged). The E2B and E2B MTP tests of
-`infr-llama` that fail on the MX550 fail for this reason.
+table stays on the device and speed is unchanged).
+`gpu_seam_matches_cpu_gemma4_e2b` and `gpu_seam_streamed_e2b_stays_chunk_major`
+fail on the MX550 for this reason.

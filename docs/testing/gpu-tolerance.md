@@ -5803,6 +5803,146 @@ On the integrated GPU the gate of 2026-11-22 ran the same filter with
 own. `infr-vulkan`'s bench and probe binaries stay out on purpose: some of them
 have lost the device on the integrated GPU.
 
+**The other ignored GPU tests of `infr-llama`, once per release.** A gate run
+that selects tests by name misses some of them, and tests went stale unnoticed
+for days that way. Before a release, run `infr-llama`'s ignored tests that are
+neither tolerance gates nor `seam_op_parity` on one card; any machine can do it.
+Build first, then run each group as its own job, with `<group>` one of the
+filters below:
+
+```text
+gatr job --size large --what "build infr-llama tests" -- \
+  cargo nextest run -p infr-llama --release --locked --no-run
+
+INFR_TEST_REQUIRE_MODELS=1 INFR_DEV=Vulkan0 \
+  gatr job --size medium --gpu --what "infr-llama ignored, <name>" -- \
+  cargo nextest run -p infr-llama --release --locked --run-ignored only \
+  --test-threads 1 --no-fail-fast --success-output immediate -E '<group>'
+```
+
+`INFR_TEST_REQUIRE_MODELS=1` makes a missing required model fail its test with
+its name, where it would otherwise pass without running.
+
+```text
+files_and_parity   binary(hf_safetensors) | binary(quant_kv_parity)
+                   | binary(int8_min_sum_parity) | binary(mapped_release)
+synthetic          binary(/^synthetic_/)
+                   - test(/regenerate|write_oracle|generate_tolerance|bench/)
+lib                kind(lib) - test(/tokenizer_tests/)
+backend_stream_kv  (binary(cpu_backend) - test(/::cpu_|tokenizes_as/))
+                   & test(/^(dense_stream|kv)::/)
+backend_mtp        (binary(cpu_backend) - test(/::cpu_|tokenizes_as/))
+                   & test(/^mtp::/)
+backend_other      (binary(cpu_backend) - test(/::cpu_|tokenizes_as/))
+                   - test(/^(dense_stream|kv|mtp)::/)
+emulated           binary(gpu_emulated_reference) | binary(gpu_op_tap)
+                   | test(=a_context_short_of_the_deep_floor_keeps_its_prefill_tail_on_f32_attention)
+```
+
+Tests and time per group on 2026-12-28 at `2f95b4384`, on an Intel Xe1 iGPU
+(RPL-U, Mesa ANV 26.3.1) and an NVIDIA GeForce MX550 2 GB (driver 620.85.02).
+The times are short of a full run: models were missing, and 18 of
+`backend_other`'s tests, 3 of `files_and_parity`'s and 1 of
+`backend_stream_kv`'s failed at once for it.
+
+| Group               | Tests | Xe1     | MX550   |
+| ------------------- | ----- | ------- | ------- |
+| `files_and_parity`  | 9     | 3.8 s   | 9.8 s   |
+| `synthetic`         | 33    | 53.5 s  | 42.7 s  |
+| `lib`               | 52    | 155.8 s | 275.1 s |
+| `backend_stream_kv` | 13    | 245.0 s | 191.4 s |
+| `backend_mtp`       | 9     | 126.5 s | 22.9 s  |
+| `backend_other`     | 40    | 316.1 s | 186.8 s |
+| `emulated`          | 11    | 399.6 s | 395.7 s |
+
+Left out on purpose: the tolerance gates and `seam_op_parity`, the deep gates
+(`gpu_deep_tolerance_*`), the measuring tests and binaries, the
+`regenerate`/`write_oracle` generators, benches and most CPU-only tests. Some
+CPU-only tests still come in: `every_tensor_matches_the_converted_gguf`,
+`metadata_and_tokenizer_match_the_converted_gguf` and
+`cpu_logits_are_bit_identical_to_the_converted_gguf` in `files_and_parity`;
+`mtp_gguf_loads`, `qwen35_trunk_unaffected`, `h_tap_matches_lm_head`,
+`mtp_head_forward_finite` and `mtp_head_trunk_acceptance_rate` in `backend_mtp`;
+and the sizing report `activation_arena_estimate_report` in `lib`.
+
+Some of that run's failures are expected and are not missing models:
+
+- The six `gpu_op_tap` tests, on a card without a measured int8 order, and
+  `the_emulated_min_term_follows_the_gpu_kernels`, on a card whose decode runs
+  no int8 kernel (it takes `gemv.kq_warp` or `gemv.kq_fma`):
+  [`int8-tests-other-cards`](../backlog/int8-tests-other-cards.md).
+- `gpu_seam_matches_cpu_qwen3_q2k`, on both cards:
+  [`qwen3-q2k-near-tie-prompt`](../backlog/qwen3-q2k-near-tie-prompt.md).
+- `gpu_seam_matches_cpu_gemma4_e2b` and
+  `gpu_seam_streamed_e2b_stays_chunk_major`, on a 2 GB card:
+  [`per-layer-table-on-small-cards`](../backlog/per-layer-table-on-small-cards.md).
+- `mtp_spec_acceptance_stats` and `mtp_spec_matches_target_only_greedy`, on a 2
+  GB card: Qwen3.5-4B-MTP needs more device memory than it has. The second can
+  also fail on a larger card while MTP is parked:
+  [`mtp-unpark`](../backlog/mtp-unpark.md).
+
+**A pass can be a skip.** In that run these passed while printing that all or
+part of the test was skipped, so do not count them as coverage on that class of
+card. Search a log for `skip` and `NOT checked`.
+
+On an integrated card with unified memory:
+
+- Runs a decode chain of 1:
+  `decode::a_chain_cut_short_spends_only_the_draws_it_ran`, and `snapshot::`'s
+  `a_chained_generation_ended_by_an_end_token_resumes_at_the_boundary_vulkan`,
+  `lfm3_chain_stopped_early_resumes_past_the_window_vulkan`,
+  `lfm3_snapshot_behind_a_recycled_ring_is_not_resumed_vulkan`,
+  `qwen35_chain_stopped_early_is_not_reused_vulkan`,
+  `qwen35_failed_resume_is_not_reused_vulkan`,
+  `qwen35_identical_resend_resumes_from_the_boundary_vulkan` and
+  `qwen35_refused_snapshot_is_best_effort_vulkan`.
+- Nothing spills or is released on unified memory, or the budget cannot show it:
+  `gpu_seam_resident_upload_releases_mapped_pages`, `spill::`'s
+  `a_streamed_spill_is_priced_before_an_automatic_host_tier`,
+  `overflow_clamps_an_auto_sized_ctx`,
+  `overflow_spills_a_second_slot_past_the_reserve`,
+  `overflow_streams_weights_beside_a_wholly_spilled_cache` and
+  `spilled_kv_gives_the_logits_of_a_resident_one`, and `vram_fill_tests::`'s
+  `a_fitted_ctx_fills_to_its_length_without_a_guard_refusal` and
+  `a_spilled_ctx_fills_to_its_length_with_part_of_the_kv_on_host`.
+- No 16x16x16 f16 cooperative-matrix tile:
+  `the_emulated_flash_attention_of_a_gpu_run` and
+  `the_emulated_three_pass_attention_of_a_gpu_run`.
+- No int8 cooperative matrix: `kv::gpu_seam_int8_prefill_tracks_cpu`.
+- An optional model or dump not present:
+  `load_checks::weight_commit_over_floor_by_model`, `streamed_tiers::`'s
+  `a_paged_default_context_just_above_the_minimum_generates`,
+  `auto_ctx_prefills_full_chunks_on_a_large_model`,
+  `default_ctx_pages_a_model_past_the_limit_instead_of_refusing` and
+  `default_ctx_streams_a_dense_model_past_the_limit_instead_of_refusing`, and
+  `llama_dump::gpu_prefill_matches_llama_debug_dump` (`INFR_LLAMA_DUMP` and
+  `INFR_LLAMA_DUMP_MODEL` unset).
+
+On a 2 GB discrete card:
+
+- The model or the context is too large:
+  `load_checks::weight_commit_over_floor_by_model`,
+  `spill::spilled_kv_gives_the_logits_of_a_resident_one`,
+  `dense_stream::gpu_seam_dense_stream_holding_every_block_replays` and
+  `bitnet::gpu_seam_matches_cpu_bitnet`.
+- No 16x16x16 f16 cooperative-matrix tile:
+  `the_emulated_flash_attention_of_a_gpu_run` and
+  `the_emulated_three_pass_attention_of_a_gpu_run`.
+- No int8 cooperative matrix: `kv::gpu_seam_int8_prefill_tracks_cpu`.
+- An optional model or dump not present: the `streamed_tiers::` tests and the
+  `llama_dump::` test named above, and one leg of
+  `load_checks::weight_commit_over_floor_by_model`.
+
+On a card without the tile
+`a_context_short_of_the_deep_floor_keeps_its_prefill_tail_on_f32_attention` also
+says `NOT checked` of its control run.
+
+In the gate, `gpu_seam_tolerance_exl3_qwen3` passes while none of its prompts is
+emulated (`scripts/score-gate-log.py` counts them as "prompts not emulated"):
+the emulated CPU run builds the dense graph, not the trellis one the GPU ran
+(the `exl3-qwen3-*-graph-mismatch` known defects, one per configuration), so
+only the f32 reference's rows hold it.
+
 `INFR_FORCE_WAVE64=1` runs the wave64 path, `INFR_TUNE_ROWS=0` the generic
 tuning defaults, `INFR_TUNE=family.param=value` one tuning parameter forced,
 `INFR_TUNE_FILE` a tuning file's rows above the built-in table's,

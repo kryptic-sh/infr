@@ -13,9 +13,10 @@ round on it. The two questions:
 - gemma-3-1b `Q4_K_M`, config `gpu`, prompt 1: its prefill leaves the Int8 row
   on the Raphael at `e1a9bd342`. Under RADV that is how far the prompt scatters:
   of 24 one-ulp perturbations of a norm weight, 8 leave the row before
-  `54af6ceae` and 10 with it (paired by seed, p = 0.60). Open: the same under
-  AMD's driver, and what `gemm.mmq_lo` (a second int8 code) costs, which brings
-  the prompt far inside the row (infr-linux-9060xt, infr-windows-9060xt).
+  `54af6ceae` and 10 with it (paired by seed, p = 0.60). A second int8 code
+  (`gemm.mmq_lo`) on every format holds all 24 and costs 37% to 43% of pp512.
+  The owner decides ([`gemma3-dp4a-int8-left`](gemma3-dp4a-int8-left.md)); open
+  until then: the same under AMD's driver (infr-windows-9060xt).
 - LFM3 `Q4_K_M` under AMD Windows, prompts 1 and 2: at `2d58193c3` the emulated
   gate refused the report. `97b199776`, which came later, fixes this symptom;
   the rerun has to show it (infr-windows-9060xt).

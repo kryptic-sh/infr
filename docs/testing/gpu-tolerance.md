@@ -8464,6 +8464,83 @@ integrated GPU, the first build's codes, scales and sums were bitwise the same
 as the shipped quantizer's, plain and outlier builds. What else that build
 changed on gemma-3's activations was not found.
 
+### How far one ulp moves the 33-token prompt
+
+Measured 2026-12-27 on the Ryzen 5 7600's integrated GPU (`Vulkan1`, RADV, Mesa
+26.3.1), gemma-3-1b `Q4_K_M`, the `gpu` configuration, prompt 1, to tell a
+kernel's effect on this prompt from its scatter, and to weigh `gemm.mmq_lo` for
+this card.
+
+**Method.** 24 copies of the file, each with every one of the 1152 f32 of
+`blk.0.attn_norm.weight` moved by -1, 0 or +1 ulp at random
+(`numpy.random.default_rng(seed).integers(-1, 2, 1152)` added to the bit
+patterns, seeds 2 to 25). Each copy is scored against its own f32 CPU reference
+(`measure_gpu_tolerance`, `INFR_TOL_REFCACHE=off`), so a KL is the run's own
+error, not the perturbation's effect. "Outside" means past the Int8 row: mean KL
+over 2.7e-2 or worst KL over 0.52.
+
+**What to choose from.** Two codes can be switched on per weight format and per
+card (`gemm.mmq_lo@<format>` in a tuning row), not per model: a row for this
+card slows every model that has the format. gemma-3's int8 Linears are Q5_0,
+Q8_0, Q6_K and Q4_K; Qwen3's are Q4_K and Q6_K. pp512 in t/s, both runs of each
+arm:
+
+| Two codes on     | Outside, of 24 | Outside in prefill, decode | Worst mean KL, prefill, decode | Worst KL, prefill, decode | gemma-3-1b pp512      | Qwen3-1.7B pp512      | Qwen3-8B pp512      |
+| ---------------- | -------------- | -------------------------- | ------------------------------ | ------------------------- | --------------------- | --------------------- | ------------------- |
+| none (default)   | 10             | 10, 10                     | 1.13e-1, 8.0e-2                | 1.19, 0.48                | 478.45, 478.57        | 227.96, 230.56        | 47.83, 47.76        |
+| Q5_0, Q8_0       | 22             | 9, 22                      | 7.6e-2, 2.02e-1                | 0.67, 1.47                | 354.13, 354.04 (−26%) | 230.23, 230.72        | 47.76, 47.78        |
+| Q5_0, Q8_0, Q6_K | 16             | 1, 16                      | 5.5e-2, 1.55e-1                | 0.51, 0.71                | 324.09, 323.73 (−32%) | 206.37, 206.27 (−10%) | 42.67, 42.52 (−11%) |
+| every format     | 0              | 0, 0                       | 1.4e-4, 2.5e-2                 | 2.9e-3, 0.24              | 299.98, 299.66 (−37%) | 139.74, 139.42 (−39%) | 27.07, 27.07 (−43%) |
+
+- **Only every format at once holds the row**, and it costs over a third of the
+  prefill speed on every model here. The two partial arms cost speed and leave
+  the row more often than the default does, through their decode.
+- **Decode speed does not change with the parameter:** gemma-3-1b tg128 is 28.86
+  and 28.92 t/s with one code, 28.88 and 28.88 with two on every format. The
+  decode GEMVs (`native_mmv_mrow_*`) keep one code in every arm. tg128
+  (`-p 0 -n 128 -r 5`) was not run on the partial arms.
+- **Commands:** `infr bench <model> -p 512 -n 0 -r 3` (`-r 1` for Qwen3-8B), the
+  arms in the order of the table and then in reverse, under `gatr perf`, started
+  at a 1-minute load under 1, at `54af6ceae`.
+- No row and no default was changed for this.
+
+**The scatter itself.** The runs were made because the prefill on the unchanged
+file went from mean 2.67e-2, worst 0.217 to 7.37e-2, 0.617 at `54af6ceae`, which
+makes the norm scale's mean `precise` and so moves outputs in their last bits.
+
+| Run                            | Phase   | Mean KL: min, median, max | Over 2.7e-2 | Worst KL: min, median, max | Over 0.52 |
+| ------------------------------ | ------- | ------------------------- | ----------- | -------------------------- | --------- |
+| one code, before (`499496c66`) | prefill | 6.2e-3, 1.70e-2, 1.11e-1  | 8 of 24     | 2.3e-2, 0.18, 1.18         | 4         |
+| one code, `54af6ceae`          | prefill | 4.8e-3, 1.67e-2, 1.13e-1  | 10 of 24    | 1.6e-2, 0.22, 1.19         | 3         |
+| one code, before               | decode  | 4.0e-3, 1.52e-2, 7.5e-2   | 9 of 24     | 1.7e-2, 0.11, 0.56         | 1         |
+| one code, `54af6ceae`          | decode  | 4.4e-3, 1.24e-2, 8.0e-2   | 10 of 24    | 2.8e-2, 0.11, 0.48         | 0         |
+| emulated one code on the CPU   | prefill | 6.5e-3, 1.58e-2, 8.6e-2   | 5 of 14     | 2.6e-2, 0.24, 0.73         | 2         |
+| emulated one code on the CPU   | decode  | 3.1e-3, 1.29e-2, 6.6e-2   | 5 of 14     | 9.8e-3, 0.13, 0.515        | 0         |
+| the CPU's own int8 path        | prefill | 1.18e-2, 1.25e-1, 1.43e-1 | 23 of 24    | 4.5e-2, 1.27, 1.55         | 23        |
+| the CPU's own int8 path        | decode  | 6.4e-3, 5.6e-2, 7.5e-2    | 23 of 24    | 4.5e-2, 0.33, 0.51         | 0         |
+
+- **It is sensitivity, not an effect of that commit.** Paired by seed, prefill p
+  = 0.60 and decode p = 0.81 (Wilcoxon signed rank on the log of the mean KL,
+  two-sided; the test and its limits were fixed before the runs). On either
+  build 8 to 10 of 24 files that differ by an ulp in one norm leave the row; the
+  unchanged file is one draw, and any change to a last bit draws again.
+- **Read the counts, not the medians.** The values fall into two groups, near
+  1e-2 and near 7e-2, and the row's bound lies between them, so a median can
+  jump from one group to the other.
+- **With one code, nothing here points at a kernel.** The emulated reference
+  computes one code exactly as the format defines it, and scatters over the same
+  range. It was run on seeds 2 to 15; on those the card leaves the prefill row
+  on 7, the emulation on 5 (paired p = 0.81; decode 7 and 5, p = 0.50).
+- **What this does not show:** pairs this few find a large shift, not a small
+  one, and this is one prompt of one model on one driver.
+- **A single run of this prompt says nothing about a kernel** unless the change
+  is far larger than this spread, as two codes on every format are.
+- **What is left with two codes on every format** is the decode GEMVs' own
+  rounding: with `mmv_mw.decode_int8=false` as well, the unchanged file's decode
+  mean is 2.3e-5. Its worst seed is 8% inside the row.
+- **Not explained:** why the partial arms' decode leaves the row more often than
+  the default's.
+
 ### f16 subnormal activation scales
 
 `quant_q8` stores each block's scale `amax / 127` as f16, so a block whose
@@ -8661,7 +8738,9 @@ The cost is the second int8 dot in the prefill GEMMs; decode does not change,
 since its GEMVs keep one code. Against turning the int8 dot off, which is what
 the Intel class row did before it was swapped for this parameter, two codes keep
 most of the prefill speed. That is why the parameter is per device: on where one
-code fails the bounds, off where it passes.
+code fails the bounds, off where it passes. The same cost under RADV, and what
+switching it on for some formats only does, is in "How far one ulp moves the
+33-token prompt" above.
 
 That table is the build with `slo` in f16. Storing it in f32 was measured
 against it on pp512 (same command, two codes on, six rounds alternating the two

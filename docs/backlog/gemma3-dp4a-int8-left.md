@@ -8,10 +8,22 @@ Localized and fixed on the Windows machine (the Ryzen integrated GPU, and the RX
 7900 XTX with `INFR_NO_COOPMAT=1`, AMD proprietary driver 2.0.353):
 `docs/testing/gpu-tolerance.md`, "gemma-3 on the non-coopmat dp4a tier". The
 prefill GEMM of that tier (`NcGemm::Mmq`) runs on two int8 codes per activation
-when the Vulkan tuning parameter `gemm.mmq_lo` is on. It is off by default: both
-AMD devices pass gemma-3's gate on one code at `infr tune check`'s prompts, so
-they keep the speed. What is left:
+when the Vulkan tuning parameter `gemm.mmq_lo` is on. It is off by default on
+AMD: one code passed gemma-3's gate there at `infr tune check`'s prompts. The
+33-token prompt has since been shown to pass or fail by chance on one code (the
+same doc, "How far one ulp moves the 33-token prompt"). What is left:
 
+- **Decision for the owner: gemma-3's 33-token prompt on the Raphael.** On one
+  code 10 of 24 one-ulp variants of the file leave the Int8 row. Two codes on
+  every format hold all 24 and cost 37% to 43% of pp512 on every model measured;
+  two codes on some formats only do not hold it. The table is in the doc above.
+  Either the card keeps one code and the cell is documented as unstable, or a
+  tuning row turns two codes on for the card.
+- **The emulated series is incomplete** (RADV Raphael, 2026-12-27): one code ran
+  on 14 of the 24 seeds. With two codes on Q5_0 and Q8_0 only, the card's decode
+  is outside on 22 of 24; whether the emulation of that arm is too is not known:
+  it ran only on seeds picked as the card's worst. If the card is farther out
+  than its emulation over all seeds, a kernel is at fault, not the scatter.
 - **The dp4a K-quant tile off on the RX 7900 XTX without coopmat** (the AMD
   session, 2026-11-29, `a314dafc`, AMD Windows driver 2.0.353, `infr bench -r 3`
   pp512, 4 rounds flipped, load 0.1 to 9.7%): the figures are in
@@ -95,4 +107,4 @@ they keep the speed. What is left:
   give the block a finite scale (the NaN element's code is whatever the device's
   float-to-int conversion makes of it). An all-NaN block is covered by
   `two_code_quantizer_matches_the_plain_one_at_f16_range_edges`.
-- **Not run:** Intel ANV with the fix, RADV, GCN.
+- **Not run:** Intel ANV with the fix, GCN.

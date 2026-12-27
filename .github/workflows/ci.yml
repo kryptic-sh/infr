@@ -940,7 +940,7 @@ jobs:
         with:
           cache: false
           rustflags: -D warnings
-      - uses: kryptic-sh/actions/crates-publish@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
+      - uses: kryptic-sh/actions/crates-publish@f47631c2e0f019f28d65c517100402fb1df71e82 # v0.11.1
         with:
           token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
           # Explicit order: `infr-metal` carries a versioned `infr-cpu`

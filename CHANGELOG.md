@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-28
+
 ### Breaking
 
 - **`infr compare --standard --json` lists each round's reps as objects.** A
@@ -179,7 +181,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `[TOOL_CALLS]` and `[ARGS]`, the pieces of `ChatModel::generate` and
   `Chat::turn` hold the markers as the noncharacters of `infr_chat::Marker`.
   Those code points, U+FDD0 to U+FDD4, written as text are removed from every
-  model's reply and from `stop` strings.
+  model's reply and from `stop` strings. The `mistral3` architecture
+  (Ministral 3) does not load yet, so this applies to these templates on a
+  supported architecture.
 - **Fewer GPU dispatches per layer on DiffusionGemma, Gemma 4 and the
   shared-expert MoE models (`qwen35moe`, `llama4`)**: neighbouring norm, scale,
   gate, residual-add and routing steps now run in one kernel.
@@ -380,7 +384,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   temperature (always keeping the top token), enabling GPU sampling and chained
   decode for `min_p > 0` requests under both bounded `top_k` and full-vocabulary
   `top_k = 0` (even with `top_p = 1.0`, falling back to host only on candidate
-  overflow).
+  overflow). Full-vocabulary `top_k = 0` samples on the device on Vulkan and on
+  the CPU backend; Metal needs a bounded `top_k` and samples `top_k = 0` on the
+  host.
 - **Full-vocabulary GPU `top_p` sampling (`top_k = 0`) and host sampling
   allocation cleanup**: Vulkan `Op::Sample` (`sample_topk.comp`) now supports
   `top_k = 0` with `top_p < 1.0` on-device (including chained decode for
@@ -428,6 +434,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   flash prefill skips its combine pass, DeltaNet decode and Hadamard use less
   shared memory, and graph planning no longer grows with the square of the op
   count.
+- **Some short prompts, and two cells deep in a session, are slower than in
+  0.10.0**, as measured with `infr bench` on an RX 7900 XTX under RADV (Q4_K_M):
+  4-token prompts on Qwen3-1.7B by about 7% and on Qwen3-8B by about 5%, and at
+  16,384 tokens of depth gemma-3-1b's 4-token prompts by about 15% and
+  Qwen3-1.7B's 512-token prompts by about 5%.
 
 ### Fixed
 
@@ -435,9 +446,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reps can be far slower than the rest, which made short cells' ratios too high
   (#199). Both tools' reps are now treated by one rule: at depth 0 the leading
   reps up to 1 s of timed work are left out, at depth the first, `-r` is the
-  least number counted, and short reps are counted at least 20 times. A figure
-  is the mean of its runs' means, the details table of `--standard` and the
-  other modes' tables show each tool's first rep beside it, and a run whose
+  least number counted, and at depth 0 short reps are counted at least 20 times.
+  A figure is the mean of its runs' means, the details table of `--standard` and
+  the other modes' tables show each tool's first rep beside it, and a run whose
   halves differ is marked. The tables say that a ratio at depth may flatter infr
   on a card that clocks down while `llama-bench` restores its state. Ratios
   recorded before include the left-out reps.
@@ -9446,7 +9457,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   pointer dereference in the `fmt::Pointer` impl for `Atomic`/`Shared`). Reached
   through `rayon`, so it applies to every CPU-backend build.
 
-[Unreleased]: https://github.com/kryptic-sh/infr/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/infr/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/kryptic-sh/infr/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/kryptic-sh/infr/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/kryptic-sh/infr/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/kryptic-sh/infr/compare/v0.8.0...v0.9.0

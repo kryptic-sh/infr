@@ -16,13 +16,16 @@ that kept the emulated reference from following this model was fixed on
 2026-12-19 (same doc).
 
 On the Arc A750 (Mesa ANV 26.3.3, `gpu` config, the discrete gemm rows), the
-same gate failed the same cell (`gpu` prompt 2 Int8 decode) on `33035fed`:
-`kl_max` 1.1091e-2 over 5.9e-3, mean 4.0159e-4 over 3.4e-4, top-k cosine
-0.996275 under 0.9964; it passes on `2da866610`, with and
-without the rows, all printed figures equal: `kl_max` 6.3018e-4, mean
-9.9916e-5, cosine 0.999356 (closest figure 66.4%, KvQ8 decode).
-`54af6cea` lies between them, not isolated on this test. A new run on the
-MX550 and the RX 7900 XTX may be worth it before the switch.
+same gate's `gpu` prompt 2 Int8 decode cell (this item's cell is `gpu-ub32`)
+failed on `33035fed` (release `gpu_tolerance` binary of `0e2bf516`, a commit on
+the contributor's fork, not in this repo, based on `33035fed`): `kl_max`
+1.1091e-2 over 5.9e-3, mean 4.0159e-4 over 3.4e-4, top-k cosine 0.996275 under
+0.9964; it passes on `2da866610` (release `gpu_tolerance` binary of `16590e76d`,
+a commit on the contributor's fork, not in this repo, based on `2da866610`),
+with and without the rows, all printed figures equal: `kl_max` 6.3018e-4, mean
+9.9916e-5, cosine 0.999356 (closest figure 66.4%, KvQ8 decode). `54af6cea` lies
+between them, not isolated on this test. A new run on the MX550 and the RX 7900
+XTX may be worth it before the switch.
 
 **Left:** plan 23 S9, the switch of the MX550 and of the RX 7900 XTX. The test
 stays red until then.

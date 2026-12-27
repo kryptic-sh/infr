@@ -8541,6 +8541,48 @@ makes the norm scale's mean `precise` and so moves outputs in their last bits.
 - **Not explained:** why the partial arms' decode leaves the row more often than
   the default's.
 
+#### The same scatter under AMD's Windows driver, prompt 2 included
+
+Measured 2026-12-27 on the same integrated GPU model under AMD's Windows driver
+26.12.1 (Raphael, `Vulkan1`), gemma-3-1b `Q4_K_M`, because the release gate at
+`6301e30b5` left the Int8 row there on prompt 1 and on prompt 2. The same
+method, on 17 files: the original and 16 perturbed ones (Python's
+`random.Random(seed)`, seeds 2 to 17, so not the files above), each run on an
+older build (`70cb7b8ec`) and a newer one (`e1a9bd342`). "Outside" here is past
+any bound of the Int8 row, cosine and logit deviation included. Configuration
+`gpu`:
+
+| Prompt | Run                     | Phase   | Mean KL: min, median, max | Over 2.7e-2 | Worst KL: min, median, max | Over 0.52 | Outside  |
+| ------ | ----------------------- | ------- | ------------------------- | ----------- | -------------------------- | --------- | -------- |
+| 1      | `70cb7b8ec`             | prefill | 5.66e-3, 1.57e-2, 1.00e-1 | 7           | 1.40e-2, 1.43e-1, 9.96e-1  | 4         | 7 of 17  |
+| 1      | `e1a9bd342`             | prefill | 5.18e-3, 3.71e-2, 8.60e-2 | 9           | 1.59e-2, 2.31e-1, 7.11e-1  | 3         | 9 of 17  |
+| 1      | the CPU's own int8 path | prefill | 7.40e-2, 1.20e-1, 1.36e-1 | 17          | 5.46e-1, 1.28, 1.44        | 17        | 17 of 17 |
+| 1      | `70cb7b8ec`             | decode  | 4.54e-3, 1.38e-2, 7.43e-2 | 6           | 2.78e-2, 1.17e-1, 4.71e-1  | 0         | 6 of 17  |
+| 1      | `e1a9bd342`             | decode  | 4.42e-3, 3.69e-2, 8.24e-2 | 9           | 2.18e-2, 2.45e-1, 5.48e-1  | 3         | 9 of 17  |
+| 1      | the CPU's own int8 path | decode  | 4.81e-2, 5.47e-2, 1.23e-1 | 17          | 2.53e-1, 3.74e-1, 1.41     | 2         | 17 of 17 |
+| 2      | `70cb7b8ec`             | prefill | 4.89e-3, 1.34e-2, 7.91e-2 | 5           | 4.78e-2, 1.81e-1, 7.42e-1  | 5         | 7 of 17  |
+| 2      | `e1a9bd342`             | prefill | 5.60e-3, 1.58e-2, 7.57e-2 | 5           | 1.01e-1, 2.21e-1, 6.81e-1  | 5         | 7 of 17  |
+| 2      | the CPU's own int8 path | prefill | 9.94e-3, 1.78e-2, 7.74e-2 | 3           | 1.23e-1, 3.58e-1, 9.31e-1  | 7         | 8 of 17  |
+| 2      | `70cb7b8ec`             | decode  | 6.39e-4, 5.45e-3, 2.09e-2 | 0           | 4.56e-3, 1.48e-1, 5.66e-1  | 1         | 4 of 17  |
+| 2      | `e1a9bd342`             | decode  | 7.35e-4, 9.08e-3, 1.95e-2 | 0           | 6.08e-3, 2.34e-1, 4.84e-1  | 0         | 4 of 17  |
+| 2      | the CPU's own int8 path | decode  | 1.21e-3, 1.67e-3, 2.05e-2 | 0           | 1.09e-2, 2.39e-2, 3.78e-1  | 0         | 1 of 17  |
+
+- **No difference between the builds shows on either prompt.** Paired by file,
+  the newer build's mean KL is 1.15 times the older one's in prompt 1's prefill
+  (p = 0.72) and 1.26 times in its decode (p = 0.51), 1.02 (p = 0.94) and 0.95
+  (p = 0.91) on prompt 2 (geometric means; two-sided test of random swaps within
+  the pairs). The unchanged file is inside the row on the older build and
+  outside on the newer one, on both prompts: one draw each.
+- **Prompt 1 leaves the row on every file on the CPU's own int8 path**, further
+  out than the card's typical file. On prompt 2 that path is no worse than the
+  card.
+- **`gpu-float-ub32`, prompt 2, prefill worst KL (position 115 in the gate run):
+  the limit of 1.0666e-4 lies inside the scatter of both builds.** Over it are 3
+  of 17 files on the older build (largest 1.54e-4) and 4 of 17 on the newer one
+  (largest 1.65e-4), p = 0.76, so the gate's 1.2064e-4 there is no regression to
+  bisect.
+- **What this does not show:** a small worsening, which 17 pairs would miss.
+
 ### f16 subnormal activation scales
 
 `quant_q8` stores each block's scale `amax / 127` as f16, so a block whose

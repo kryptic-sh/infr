@@ -17,9 +17,9 @@ entries since. Open before v0.11.0 is one accuracy question, the owner's:
   before `54af6ceae`, paired p = 0.60), under AMD's driver 9 of 17 (7 at
   `70cb7b8ec`, p = 0.72). A second code (`gemm.mmq_lo`) on every format holds
   all 24 and costs 37% to 43% of pp512
-  ([`gemma3-dp4a-int8-left`](gemma3-dp4a-int8-left.md)). Not measured yet: the
-  same scatter for prompt 2 (infr-windows-9060xt) and on the RX 7900 XTX
-  (mxaddict-pc).
+  ([`gemma3-dp4a-int8-left`](gemma3-dp4a-int8-left.md)). Prompt 2 scatters the
+  same way under AMD's driver: 7 of 17 files leave the row on either build. Not
+  measured yet: the same scatter on the RX 7900 XTX (mxaddict-pc).
 
 **Priority (owner, 2026-12-26).** Accuracy defects first, then the model
 families, in the order of "Post-perf model priority order" in

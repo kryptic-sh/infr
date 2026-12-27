@@ -44,7 +44,10 @@ impl Default for Activity {
 impl Activity {
     /// The listener is open. The idle clock starts here, not while the model was loading.
     pub fn start_serving(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.busy == 0 {
             state.idle_since = Instant::now();
         }
@@ -53,14 +56,20 @@ impl Activity {
 
     #[cfg(test)]
     pub fn busy(&self) -> usize {
-        self.state.lock().unwrap().busy
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .busy
     }
 
     /// Take a lease, or `None` once [`Self::wait_idle`] has decided to stop. A request that arrives
     /// after that is a `503`: the process is about to exit and a socket supervisor will start a new
     /// one.
     pub fn enter(self: &Arc<Self>) -> Option<Guard> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.stopping {
             return None;
         }
@@ -77,7 +86,10 @@ impl Activity {
         loop {
             let changed = self.changed.notified();
             let deadline = {
-                let mut state = self.state.lock().unwrap();
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if state.busy == 0 && state.idle_since.elapsed() >= timeout {
                     state.stopping = true;
                     return;
@@ -112,7 +124,11 @@ struct Lease(Arc<Activity>);
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        let mut state = self.0.state.lock().unwrap();
+        let mut state = self
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.busy -= 1;
         if state.busy == 0 {
             state.idle_since = Instant::now();
@@ -245,7 +261,14 @@ mod tests {
         tokio::time::advance(Duration::from_secs(50)).await;
         assert_eq!(activity.busy(), 1);
         drop(second);
-        assert_eq!(activity.state.lock().unwrap().idle_since, Instant::now());
+        assert_eq!(
+            activity
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .idle_since,
+            Instant::now()
+        );
     }
 
     #[tokio::test]

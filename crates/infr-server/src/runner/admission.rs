@@ -11,6 +11,9 @@ pub async fn prepare_bounded<T: Send + 'static>(
     ctx: &ReqCtx,
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Failure> {
+    // Hold the idle lease across the blocking preparation (tokenization, template render) so a
+    // slow client prompt does not read as idle while that work runs.
+    let activity = ctx.activity.clone();
     // A client that hangs up while waiting here drops this future, and its place in the queue
     // with it; the permit is held for exactly the preparation. The guard is the wait's part of
     // the `queued` gauge and drops with it.
@@ -32,6 +35,7 @@ pub async fn prepare_bounded<T: Send + 'static>(
     };
     drop(queued);
     tokio::task::spawn_blocking(move || {
+        let _activity = activity;
         let _permit = permit;
         f()
     })

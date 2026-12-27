@@ -426,9 +426,16 @@ impl SeamModel {
             },
             |_| {},
         )?;
+        // The timed phase's cap, as in the single-device bench.
         let submit_cap = ranks
             .iter()
-            .map(|vk| vk.submit_cap_now())
+            .map(|vk| {
+                if pg.is_none() && n_gen > 0 {
+                    vk.decode_submit_cap_now()
+                } else {
+                    vk.submit_cap_now()
+                }
+            })
             .max()
             .unwrap_or(0);
         let placement = BenchPlacement {

@@ -142,6 +142,21 @@ integrated GPUs, 64 on slow discrete GPUs and 0 (unlimited) otherwise; it is
 ratcheted by `observe_forward` and `next_submit_cap`.
 `submit_cap_from_measurement` clamps to at least `MIN_SPLIT_DISPATCHES` (16).
 
+**Decode's own cap.** Where that start is the derived 0 (`separate_decode_cap`:
+a discrete device outside the slow class, nothing configured or tuned), decode
+has a second cap, also 0 at first. A forward tunes the cap of its own phase
+only, and decode is a graph whose every `Linear` takes one row, so a slow
+prefill leaves decode whole. An MTP verify batch, or any other forward of two
+rows or more, uses prefill's. Every other device has one cap for both, or the
+slow-class seed's exemption.
+
+Nearly all decode is replayed, and a recording holds no timestamps, so a replay
+is timed on the host, from its submit (the queue's lock taken) to the end of its
+wait (`observe_replay`), and judged per step. Another process on the card can
+lengthen that, and the cap never recovers, so once armed only a step that is
+itself past `SUBMIT_DANGER_NS` lowers it. When the cap falls, the recording is
+made again under it (`submit_cap_current`).
+
 ## Budgets
 
 The `submit.budget_ms` tuning parameter (250 ms on reset-prone devices, 500 ms
@@ -158,9 +173,10 @@ hard-coded 2 s, measured only on RADV (2.06 s) and AMD Windows TDR.
     this walk: the replay refuses `Op::Mla` (`DecodeRefusal::NoDynKernel`), so
     it is not chained either.
   - Replay (`record_decode_replay`): tracks the decode cap it was recorded under
-    and re-records when `observe_forward` ratchets it tighter; no work bound, no
-    timestamps, no ratchet feedback.
-  - Chained (`execute_chain`): `max_chain` reads the live cap.
+    and re-records when that cap falls; no work bound and no timestamps. Only a
+    cap of decode's own is fed by replays, timed on the host.
+  - Chained (`execute_chain`): `max_chain` reads the live cap, decode's where it
+    has its own.
 - **MTP verify:** tagged.
 - **Multi-GPU:** each rank's own splitter.
 - **TP copies, uploads, fills, KV copies:** no bound, judged low risk.

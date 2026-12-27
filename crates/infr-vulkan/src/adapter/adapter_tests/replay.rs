@@ -666,6 +666,100 @@ fn decode_over_a_short_cache(
     body(&be_, &g, &bindings, &at);
 }
 
+/// A decode recorded whole is recorded again in several segments once decode's own cap has fallen
+/// below it, only once, and decodes the same bits.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_decode_recorded_whole_is_cut_again_when_decode_arms() {
+    // The outputs of positions 0 to 2, decode's cap set to `armed` after the first, and whether
+    // this device gives decode a cap at all.
+    let decode = |armed: usize| {
+        let mut outs: Vec<Vec<u8>> = Vec::new();
+        let mut separate = false;
+        decode_over_a_short_cache(
+            AttnMask::Causal,
+            |_| (),
+            |be_, g, b, at| {
+                separate = be_.shared.separate_decode_cap;
+                let data = |n: usize| -> Vec<f32> {
+                    (0..n).map(|i| ((i * 7) % 13) as f32 * 0.1 - 0.6).collect()
+                };
+                let mut dst = None;
+                for op in &g.ops {
+                    match op {
+                        Op::QkNormRope { x, weight, .. } => {
+                            for (id, n) in [(*x, 256), (*weight, 128)] {
+                                let buf = b.get(id).expect("a bound input");
+                                be_.upload(buf, bytemuck::cast_slice(&data(n))).unwrap();
+                            }
+                        }
+                        Op::Attention {
+                            k_cache,
+                            v_cache,
+                            dst: d,
+                            ..
+                        } => {
+                            dst = Some(*d);
+                            for id in [*k_cache, *v_cache] {
+                                let half: Vec<u8> = data(SHORT_ROWS * 128)
+                                    .iter()
+                                    .flat_map(|&v| half::f16::from_f32(v).to_le_bytes())
+                                    .collect();
+                                be_.upload(b.get(id).expect("a bound cache"), &half)
+                                    .unwrap();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let plan = be_.compile(g).unwrap();
+                let segments = || {
+                    let vk_plan = plan.as_any().downcast_ref::<VkDecodePlan>().unwrap();
+                    let guard = vk_plan.replay.lock().unwrap();
+                    guard
+                        .as_ref()
+                        .expect("a recorded decode")
+                        .recorded
+                        .segment_count()
+                };
+                for pos in 0..SHORT_ROWS as i32 {
+                    at(pos);
+                    be_.execute(plan.as_ref(), b).unwrap();
+                    let mut out = vec![0u8; 256 * 4];
+                    let dst = b
+                        .get(dst.expect("an attention op"))
+                        .expect("a bound output");
+                    be_.download(dst, &mut out).unwrap();
+                    outs.push(out);
+                    let segments = segments();
+                    if pos == 0 {
+                        assert_eq!(segments, 1, "the first recording is whole");
+                        be_.shared
+                            .decode_dispatch_cap
+                            .store(armed, std::sync::atomic::Ordering::Relaxed);
+                    } else if separate {
+                        assert_eq!(
+                            segments > 1,
+                            armed > 0,
+                            "position {pos}: {segments} segments"
+                        );
+                        assert_eq!(be_.decode_recordings(), 1 + u64::from(armed > 0));
+                    }
+                }
+            },
+        );
+        (outs, separate)
+    };
+    let (whole, separate) = decode(0);
+    if !separate {
+        infr_testkit::note_skip(&"decode has no cap of its own here");
+        return;
+    }
+    assert_eq!(whole.len(), SHORT_ROWS);
+    assert_ne!(whole[0], whole[1], "the positions decode different outputs");
+    assert_eq!(decode(1).0, whole, "the split decode gives other bits");
+}
+
 /// The refusal `run` must give, naming `why`.
 fn refused<T: std::fmt::Debug>(run: Result<T>, why: &str) {
     let e = run.expect_err("the decode ran").to_string();

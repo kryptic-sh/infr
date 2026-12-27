@@ -261,7 +261,7 @@ fn execute_plan(be_: &VulkanBackend, plan: &VkDecodePlan, bindings: &Bindings) -
         let last = read_pos0(be_, replay.params.as_ref())?;
         check_replay_depth(held_in_params(last)? + 1, replay.depth)?;
     }
-    replay.recorded.replay()?;
+    replay.run(be_, 1)?;
     if let Some(t) = &replay.tap {
         t.collect(be_, Some(read_pos0(be_, replay.params.as_ref())?))?;
     }
@@ -390,7 +390,7 @@ pub fn execute_chain(
             "a chained replay overwrites every step's copies but the last",
         );
     }
-    replay.recorded.replay_n(n)?;
+    replay.run(be_, n)?;
     be_.precision_log()
         .forwards_ran(u32::try_from(n).expect("a chain's length fits a u32"));
     infr_core::prof::note_untimed_replay(&be_.cfg().prof, n as u64);
@@ -1048,13 +1048,10 @@ fn execute_static_inner(
     // discrete default) bounds the dispatches per command buffer; segments are submitted WITHOUT
     // waiting and run back-to-back on the queue, so the GPU sees the same uninterrupted stream of
     // work — only the watchdog's view changes, from one long job to several short ones.
-    let single_token = graph
-        .ops
-        .iter()
-        .all(|op| !matches!(op, Op::Linear { m, .. } if *m > 1));
+    let phase = crate::pacing::Phase::of(graph);
     // The splitter's second bound is the estimated GPU time recorded into the segment
     // (`crate::work`). Of a single-token forward's ops only latent attention carries an estimate.
-    let limits = forward_limits(be_, single_token);
+    let limits = forward_limits(be_, phase == crate::pacing::Phase::Decode);
     // The early cut (`EarlySubmit`) reuses the splitter's submit-and-continue
     // (`ForwardSegments::cut_if_due`), so its segments are pipelined, windowed and timed exactly
     // like the watchdog's, and `crate::segment_cut` checks the splitter's bounds first, so it only
@@ -1185,7 +1182,7 @@ fn execute_static_inner(
         t.collect(be_, live_pos)?;
     }
     if forward {
-        end_forward(be_, clock, last_serial, submitted_dispatches);
+        end_forward(be_, clock, last_serial, submitted_dispatches, phase);
     }
     Ok(())
 }
@@ -1611,6 +1608,7 @@ fn end_forward(
     clock: crate::ForwardClock,
     last_serial: u64,
     dispatches: usize,
+    phase: crate::pacing::Phase,
 ) {
     if be_.moe_paged() {
         // The session's lock is released at the end of this statement.
@@ -1631,7 +1629,7 @@ fn end_forward(
     // Feed this forward back into the splitter: `finish` waited the last segment and every segment
     // has been waited, so each one's GPU interval is in the clock's sum. See `ForwardClock` for
     // why that, and not this forward's wall time, is what the watchdog bound is judged by.
-    clock.observe(be_, dispatches);
+    clock.observe(be_, dispatches, phase);
 }
 
 /// The early submit of a static forward: a paged one's from `paging.early_submit_dispatches`, a

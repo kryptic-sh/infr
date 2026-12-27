@@ -16,7 +16,7 @@ use infr_core::graph::Graph;
 const ROOM: u64 = 1 << 40;
 
 /// A post-KV reserve no default holds, so a reading of it is told from the seam's own.
-const POST_KV: u64 = 123 << 20;
+pub(super) const POST_KV: u64 = 123 << 20;
 
 /// What the seam asks of [`DeviceCpu`] around its KV cache, in order.
 #[derive(Debug, PartialEq)]
@@ -27,28 +27,32 @@ enum KvEvent {
 
 /// The CPU backend reporting a room, with what each device-memory hook answers set by the test and
 /// what the seam tells it recorded.
-struct DeviceCpu {
-    cpu: infr_cpu::CpuBackend,
-    room: AtomicU64,
+pub(super) struct DeviceCpu {
+    pub(super) cpu: infr_cpu::CpuBackend,
+    pub(super) room: AtomicU64,
+    pub(super) reclaimable: AtomicU64,
     peak: u64,
     armed: bool,
     live: bool,
     act_arena: bool,
-    paged: Mutex<Vec<PagedMoeLayer>>,
+    pub(super) paged: Mutex<Vec<PagedMoeLayer>>,
+    pub(super) dense_paged: bool,
     kv_log: Mutex<Vec<KvEvent>>,
     promoted: Mutex<Vec<(usize, Vec<usize>)>>,
 }
 
 impl DeviceCpu {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             cpu: infr_cpu::CpuBackend::new(),
             room: AtomicU64::new(ROOM),
+            reclaimable: AtomicU64::new(0),
             peak: 0,
             armed: false,
             live: false,
             act_arena: false,
             paged: Mutex::new(Vec::new()),
+            dense_paged: false,
             kv_log: Mutex::new(Vec::new()),
             promoted: Mutex::new(Vec::new()),
         }
@@ -93,6 +97,9 @@ impl Backend for DeviceCpu {
     fn act_arena(&self) -> bool {
         self.act_arena
     }
+    fn dense_paged(&self) -> bool {
+        self.dense_paged
+    }
 }
 
 impl DeviceMemory for DeviceCpu {
@@ -100,7 +107,7 @@ impl DeviceMemory for DeviceCpu {
         self.room.load(Ordering::SeqCst)
     }
     fn reclaimable(&self) -> u64 {
-        0
+        self.reclaimable.load(Ordering::SeqCst)
     }
     fn release_reclaimable(&self) {}
     fn live_budget(&self) -> bool {

@@ -1,6 +1,7 @@
 //! Generations sharing one model: bound weights, the bench and concurrent runs.
 use super::EngineConfig;
-use super::harness::{Q35_NE, Q35_VOCAB, llama_gguf, q35_values};
+use super::harness::{Q35_NE, Q35_VOCAB, llama_gguf, q35_values, with_tokenizer};
+use crate::seam::bench_depth::BenchDepth;
 use infr_testkit::gguf::{Fill, Meta, TempGguf, TensorSpec};
 
 /// The vocabulary that makes [`llama_cpu_gguf`]'s `output.weight` exactly
@@ -25,17 +26,7 @@ fn llama_cpu_gguf(tag: &str, vocab: usize) -> TempGguf {
             *v = Meta::U32(vocab as u32 - 1);
         }
     }
-    m.meta.extend([
-        ("tokenizer.ggml.model".to_string(), Meta::Str("gpt2".into())),
-        (
-            "tokenizer.ggml.tokens".to_string(),
-            Meta::StrArr((0..vocab).map(|i| format!("t{i}")).collect()),
-        ),
-        (
-            "tokenizer.ggml.merges".to_string(),
-            Meta::StrArr(Vec::new()),
-        ),
-    ]);
+    with_tokenizer(&mut m, vocab);
     TempGguf::write(tag, &m)
 }
 
@@ -195,10 +186,18 @@ fn cpu_bench_truncate_to_depth_matches_reset_and_refill() {
 
     // Decode at depth (`tg`): check depth fill count, generated tokens, and bit-identical logits.
     let (tg_trunc, tg_trunc_fills) = model
-        .bench_cpu_reps_traced(&w, 0, 3, depth, None, reps, false)
+        .bench_cpu_reps_traced(
+            &w,
+            0,
+            3,
+            depth,
+            None,
+            reps,
+            BenchDepth::new(model.config(), depth, None),
+        )
         .unwrap();
     let (tg_refill, tg_refill_fills) = model
-        .bench_cpu_reps_traced(&w, 0, 3, depth, None, reps, true)
+        .bench_cpu_reps_traced(&w, 0, 3, depth, None, reps, BenchDepth::refill(depth))
         .unwrap();
     assert_eq!(tg_trunc_fills, 1, "truncate-to-depth must fill depth once");
     assert_eq!(
@@ -227,10 +226,26 @@ fn cpu_bench_truncate_to_depth_matches_reset_and_refill() {
 
     // Turn at depth (`pg`): same check across prefill + decode.
     let (pg_trunc, pg_trunc_fills) = model
-        .bench_cpu_reps_traced(&w, 0, 0, depth, Some((3, 2)), reps, false)
+        .bench_cpu_reps_traced(
+            &w,
+            0,
+            0,
+            depth,
+            Some((3, 2)),
+            reps,
+            BenchDepth::new(model.config(), depth, Some((3, 2))),
+        )
         .unwrap();
     let (pg_refill, pg_refill_fills) = model
-        .bench_cpu_reps_traced(&w, 0, 0, depth, Some((3, 2)), reps, true)
+        .bench_cpu_reps_traced(
+            &w,
+            0,
+            0,
+            depth,
+            Some((3, 2)),
+            reps,
+            BenchDepth::refill(depth),
+        )
         .unwrap();
     assert_eq!(pg_trunc_fills, 1);
     assert_eq!(pg_refill_fills, reps + 1);
@@ -249,10 +264,18 @@ fn cpu_bench_truncate_to_depth_matches_reset_and_refill() {
 
     // Prefill at depth (`pp`): depth filled once, every rep reuses `depth` rows.
     let (pp_trunc, pp_trunc_fills) = model
-        .bench_cpu_reps_traced(&w, 4, 0, depth, None, reps, false)
+        .bench_cpu_reps_traced(
+            &w,
+            4,
+            0,
+            depth,
+            None,
+            reps,
+            BenchDepth::new(model.config(), depth, None),
+        )
         .unwrap();
     let (pp_refill, pp_refill_fills) = model
-        .bench_cpu_reps_traced(&w, 4, 0, depth, None, reps, true)
+        .bench_cpu_reps_traced(&w, 4, 0, depth, None, reps, BenchDepth::refill(depth))
         .unwrap();
     assert_eq!(pp_trunc_fills, 1);
     assert_eq!(pp_refill_fills, reps + 1);

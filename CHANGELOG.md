@@ -19,6 +19,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (Vulkan, off by default). The result line and `--json` show it where it was
   set.
 
+### Changed
+
+- **`infr bench -d` prefills the depth once per cell for recurrent models**
+  (Qwen3.5, Qwen3.6, LFM3) instead of before every rep: it copies the state the
+  reps overwrite after the fill and restores it, on the CPU and Vulkan benches.
+  On Vulkan a card without room for the copy, and paged or streamed weights,
+  still refill, as the Metal bench does for these models.
+
 ### Fixed
 
 - **`infr compare` starts both tools from an idle card at depth** on a Vulkan

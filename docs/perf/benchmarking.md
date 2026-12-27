@@ -17,6 +17,27 @@ infr bench "$M" -p 0 -n 64 -d 2048      # decode at context depth 2048 (-d warms
 infr bench "$M" -p 0 -n 64 --workload text   # decode after real text, the model's own tokens
 ```
 
+## The depth fill
+
+With `-d`, `infr bench` fills the depth once per cell, untimed, and brings the
+session back to it before every rep, as `llama-bench` does by saving and loading
+its state:
+
+- **Append-only KV caches** drop the rows past the depth
+  (`Config::can_truncate_to_depth`).
+- **Recurrent models** (Qwen3.5, Qwen3.6, LFM3) keep a copy of each recurrent
+  layer's state on the device, and on LFM3 of each sliding-window ring that can
+  wrap, and copy it back. The copy holds the whole state buffers, so its size
+  does not grow with the depth.
+
+Every other model prefills the whole depth again before every rep (sliding
+windows without recurrent state, DeepSeek V4's compressed caches). So do the
+DiffusionGemma bench, the Metal bench for recurrent models too, `--pg 0,G`, and
+on Vulkan a session with paged or streamed weights (a copy would take room that
+placement uses) and a card with no room for the copy beside what the timed reps
+still allocate. The log says so at `info` for those last two, and for a copy
+that fails. A paged model on the CPU restores like any other.
+
 ## The model set
 
 Measure each change across a _set_, not one model: the decisions are
@@ -558,10 +579,10 @@ set over that.
 ### Depth cells start from an idle card
 
 `llama-bench` with `-d` fills the depth once, saves the state, and restores it
-before every rep, with no shader work meanwhile. `infr bench` truncates its
-cache, so on its own its reps follow each other. On the RX 7900 XTX (same
-builds, Qwen3-0.6B), the graphics clock was sampled every 0.4 ms from `hwmon`'s
-`freq1_input` and split by the lines `llama-bench --progress` prints:
+before every rep, with no shader work meanwhile. `infr bench` truncates or
+restores its cache, so on its own its reps follow each other. On the RX 7900 XTX
+(same builds, Qwen3-0.6B), the graphics clock was sampled every 0.4 ms from
+`hwmon`'s `freq1_input` and split by the lines `llama-bench --progress` prints:
 
 | Cell        | Gap between reps, ms | Rep, ms | Clock in reps, MHz (p10 / p50 / p90) |   t/s |
 | ----------- | -------------------: | ------: | ------------------------------------ | ----: |
@@ -578,8 +599,8 @@ Raphael: 65 ms for both). The owner's choice is that both tools start cold:
   times its restore: from the end of a rep's timed work to the
   `depth run … (cached)` line that `llama-bench` prints once it has restored.
 - Its infr children get that as `infr bench --rep-pause-ms`: a busy-wait before
-  each rep, after the cache is truncated back or refilled. `infr bench` on its
-  own does not pause.
+  each rep, after the cache is truncated back, restored or refilled.
+  `infr bench` on its own does not pause.
 - The pause is in the details table and in `--json` (`rep_pause_ms`). Where it
   could not be read, infr does not pause and the row says so.
 
@@ -623,7 +644,9 @@ The two runs of each arm, in t/s:
   llama.cpp read 41 to 53 MHz at p50, and at 0.6B pp512 sleep and busy-wait both
   read about 1220 MHz against llama.cpp's 1308 and 1331.
 - **The known difference that stays:** `llama-bench` copies its state back to
-  the card in the gap, and infr moves nothing.
+  the card in the gap, and infr moves nothing for a model that truncates, like
+  the Qwen3 ones measured here; a recurrent model copies its state on the device
+  just before the pause.
 
 Without a pause, in another run at `a59837663` (1-minute load 2 to 12), these
 ratios were 1.17 and 1.21 (0.6B pp4), 2.15 and 2.14 (0.6B pp512), 1.29 (8B pp4)

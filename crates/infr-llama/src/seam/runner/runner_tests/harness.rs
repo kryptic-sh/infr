@@ -74,6 +74,21 @@ pub(super) fn open_synthetic(tag: &str, model: &SyntheticModel) -> (Gguf, Config
     (g, cfg)
 }
 
+/// Give `model` a byte-level tokenizer of `vocab` tokens, so `SeamModel::load_with` takes it.
+pub(super) fn with_tokenizer(model: &mut SyntheticModel, vocab: usize) {
+    model.meta.extend([
+        ("tokenizer.ggml.model".to_string(), Meta::Str("gpt2".into())),
+        (
+            "tokenizer.ggml.tokens".to_string(),
+            Meta::StrArr((0..vocab).map(|i| format!("t{i}")).collect()),
+        ),
+        (
+            "tokenizer.ggml.merges".to_string(),
+            Meta::StrArr(Vec::new()),
+        ),
+    ]);
+}
+
 /// The synthetic qwen35 model: DeltaNet layers only, or with `attn` a second, full-attention
 /// layer and an f16 embedding — what Vulkan's record-once (chained) decode needs: an attention
 /// op, and an embedding its on-device gather reads.

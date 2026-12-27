@@ -474,9 +474,9 @@ pub enum Cmd {
         /// needs is refused, never repeated. Every result line names its workload.
         #[arg(long, value_name = "WORKLOAD")]
         workload: Option<String>,
-        /// Busy-wait this long before each rep, after the depth is truncated to or refilled, with
-        /// no GPU work meanwhile (Vulkan). `infr compare` passes llama-bench's restore time at depth,
-        /// so that both tools' reps start on a card equally idle.
+        /// Busy-wait this long before each rep, after the depth is truncated to, restored or
+        /// refilled, with no GPU work meanwhile (Vulkan). `infr compare` passes llama-bench's
+        /// restore time at depth, so that both tools' reps start on a card equally idle.
         #[arg(long, value_name = "MS", default_value_t = 0.0)]
         rep_pause_ms: f64,
         /// Shared device/config flags: `--dev` (Vulkan/metal/cpu), `-u`/`--ubatch`, `-t`/`--threads`

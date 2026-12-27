@@ -2,6 +2,7 @@
 
 use super::reply::ReplyStream;
 use super::*;
+use crate::seam::bench_depth::BenchDepth;
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl SeamModel {
@@ -81,10 +82,11 @@ impl SeamModel {
     /// Token-level bench on the CPU backend (no GPU), `llama-bench -ngl 0`-comparable: one
     /// discarded warm rep, then `reps` measured ones, each returning tokens/sec for ONE metric:
     /// `pg` = a whole (P prefill + G decode) turn, `n_gen > 0` = decode at `depth`, else prefill
-    /// of `n_prompt` at `depth`. When `depth > 0` and [`Config::can_truncate_to_depth`] holds,
-    /// the depth is filled once before the warm rep and the KV cache is truncated back to `depth`
-    /// between reps; otherwise the cache is reset and refilled to `depth` untimed per rep. Only
-    /// what follows `depth` is timed. Every step, warm or timed, feeds what `workload` says.
+    /// of `n_prompt` at `depth`. With `depth > 0` the depth is filled once before the warm rep and
+    /// the slot goes back to it between reps: by truncation where
+    /// [`Config::can_truncate_to_depth`] holds, and for a model with recurrent state by restoring
+    /// a copy of what a rep overwrites. Any other model resets and refills `depth` untimed per
+    /// rep. Only what follows `depth` is timed. Every step, warm or timed, feeds what `workload` says.
     pub fn bench_cpu(
         &self,
         workload: &BenchWorkload,
@@ -112,8 +114,9 @@ impl SeamModel {
         pg: Option<(usize, usize)>,
         reps: usize,
     ) -> Result<Vec<(f64, crate::GenStats)>> {
+        let bench_depth = BenchDepth::new(&self.cfg, depth, pg);
         let (samples, _) =
-            self.bench_cpu_reps_inner(workload, n_prompt, n_gen, depth, pg, reps, false)?;
+            self.bench_cpu_reps_inner(workload, n_prompt, n_gen, depth, pg, reps, bench_depth)?;
         Ok(samples
             .into_iter()
             .map(|(ts, stats, _, _)| (ts, stats))
@@ -121,15 +124,14 @@ impl SeamModel {
     }
 
     /// Test-only entrypoint returning per-rep `(t/s, GenStats, generated_ids, final_logits)` plus
-    /// the number of untimed depth fills executed, with `force_refill` to compare truncate-to-depth
-    /// against resetting and refilling `depth` on every rep.
+    /// the number of untimed depth fills executed, going back to the depth as `bench_depth` says.
     #[cfg(test)]
     #[expect(
         clippy::too_many_arguments,
         clippy::type_complexity,
         reason = "the arguments are the bench shape, and the per-rep tuple has no other user"
     )]
-    pub(crate) fn bench_cpu_reps_traced(
+    pub(in crate::seam) fn bench_cpu_reps_traced(
         &self,
         workload: &BenchWorkload,
         n_prompt: usize,
@@ -137,9 +139,9 @@ impl SeamModel {
         depth: usize,
         pg: Option<(usize, usize)>,
         reps: usize,
-        force_refill: bool,
+        bench_depth: BenchDepth,
     ) -> Result<(Vec<(f64, crate::GenStats, Vec<u32>, Vec<f32>)>, usize)> {
-        self.bench_cpu_reps_inner(workload, n_prompt, n_gen, depth, pg, reps, force_refill)
+        self.bench_cpu_reps_inner(workload, n_prompt, n_gen, depth, pg, reps, bench_depth)
     }
 
     #[expect(
@@ -155,7 +157,7 @@ impl SeamModel {
         depth: usize,
         pg: Option<(usize, usize)>,
         reps: usize,
-        force_refill: bool,
+        mut bench_depth: BenchDepth,
     ) -> Result<(Vec<(f64, crate::GenStats, Vec<u32>, Vec<f32>)>, usize)> {
         let (p_eff, g_eff) = pg.unwrap_or((n_prompt, n_gen));
         // The most any call below feeds: the timed prompt (the depth, the rows it measures and
@@ -163,17 +165,14 @@ impl SeamModel {
         // below what the warm feeds.
         let want = depth + p_eff.max(1) + g_eff + 16;
         let vocab = self.cfg.vocab;
-        let reuse_depth = !force_refill
-            && depth > 0
-            && self.cfg.can_truncate_to_depth()
-            && pg.is_none_or(|(p, _)| p > 0);
         self.with_cpu(|res| {
             // The depth warm's ids must be a prefix of the timed run's, so the KV the warm left is
             // reused and the timed call prefills only the suffix; every workload's prompts are
             // prefixes of its longer ones.
-            let mut run = |prompt_len: usize,
-                           gen_tokens: usize,
-                           state: &mut Option<crate::seam::SeamKv>|
+            let run = |res: &mut crate::seam::CpuResident,
+                       prompt_len: usize,
+                       gen_tokens: usize,
+                       state: &mut Option<crate::seam::SeamKv>|
              -> Result<(Vec<u32>, crate::GenStats, Vec<f32>)> {
                 let prompt = workload.prompt(prompt_len.max(1), vocab)?;
                 let req = workload.decode_req(prompt.len(), gen_tokens, vocab);
@@ -206,71 +205,59 @@ impl SeamModel {
             };
             let mut depth_fills = 0usize;
             let mut state: Option<crate::seam::SeamKv> = None;
-            if reuse_depth {
-                crate::with_profiling_suppressed(|| run(depth + 1, 0, &mut state))?;
-                depth_fills += 1;
-            }
             // ONE rep, exactly as measured, so the discarded warm rep and the measured ones run
             // byte-identical code: a warm rep that differs from a timed one is a second
             // measurement of something else. Its decode feeds the ids the timed reps feed, so a
             // MoE model routes through the experts the timed reps will touch, and every weight
             // they read is faulted in from the mapping.
-            let mut one_rep =
-                |state: &mut Option<crate::seam::SeamKv>|
-                 -> Result<(f64, crate::GenStats, Vec<u32>, Vec<f32>)> {
-                    if reuse_depth {
-                        if let Some(st) = state.as_mut().filter(|st| st.cached_len() >= depth) {
-                            st.truncate_to(depth);
-                        } else {
-                            if let Some(st) = state.as_mut() {
-                                st.reset();
-                            }
-                            crate::with_profiling_suppressed(|| run(depth + 1, 0, state))?;
-                            depth_fills += 1;
-                        }
-                    } else {
-                        if let Some(st) = state.as_mut() {
-                            st.reset();
-                        }
-                        if depth > 0 {
-                            // `depth + 1`, for the reason the timed prefill below adds one: at
-                            // `gen == 0` the decode loop breaks before feeding the frontier token,
-                            // so a warm of `n` tokens leaves only `n - 1` KV rows resident, and a
-                            // bare `depth` would leave the cache a row short for the timed call to
-                            // absorb.
-                            crate::with_profiling_suppressed(|| run(depth + 1, 0, state))?;
-                            depth_fills += 1;
-                        }
-                    }
-                    if let Some((p, g)) = pg {
-                        // A coding-agent turn: prompt ingest and reply generation timed together.
-                        let (gen_ids, s, logits) = run(depth + p, g, state)?;
-                        Ok((
-                            (p + g) as f64 / (s.prompt_secs + s.decode_secs).max(1e-9),
-                            s,
-                            gen_ids,
-                            logits,
-                        ))
-                    } else if n_gen > 0 {
-                        // Decode at depth: the 1-token suffix feeds the loop, and the decode is
-                        // the timed part.
-                        let (gen_ids, s, logits) = run(depth + 1, n_gen, state)?;
-                        Ok((n_gen as f64 / s.decode_secs.max(1e-9), s, gen_ids, logits))
-                    } else {
-                        // +1: the suffix's last token is the decode feed and is never processed
-                        // at `gen == 0`, so `depth + n` would time n - 1 rows.
-                        let (gen_ids, s, logits) = run(depth + n_prompt + 1, 0, state)?;
-                        Ok((
-                            n_prompt as f64 / s.prompt_secs.max(1e-9),
-                            s,
-                            gen_ids,
-                            logits,
-                        ))
-                    }
-                };
-            crate::with_profiling_suppressed(|| one_rep(&mut state))?;
+            let mut one_rep = |res: &mut crate::seam::CpuResident,
+                               bench_depth: &mut BenchDepth,
+                               state: &mut Option<crate::seam::SeamKv>|
+             -> Result<(f64, crate::GenStats, Vec<u32>, Vec<f32>)> {
+                // `depth + 1`, for the reason the timed prefill below adds one: at `gen == 0`
+                // the decode loop breaks before feeding the frontier token, so a warm of `n`
+                // tokens leaves only `n - 1` KV rows resident, and a bare `depth` would leave
+                // the cache a row short for the timed call to absorb.
+                bench_depth.back_to_depth(
+                    &self.cfg,
+                    res,
+                    |res| &res.be,
+                    state,
+                    |res, state| {
+                        crate::with_profiling_suppressed(|| run(res, depth + 1, 0, state))?;
+                        depth_fills += 1;
+                        Ok(())
+                    },
+                )?;
+                if let Some((p, g)) = pg {
+                    // A coding-agent turn: prompt ingest and reply generation timed together.
+                    let (gen_ids, s, logits) = run(res, depth + p, g, state)?;
+                    Ok((
+                        (p + g) as f64 / (s.prompt_secs + s.decode_secs).max(1e-9),
+                        s,
+                        gen_ids,
+                        logits,
+                    ))
+                } else if n_gen > 0 {
+                    // Decode at depth: the 1-token suffix feeds the loop, and the decode is
+                    // the timed part.
+                    let (gen_ids, s, logits) = run(res, depth + 1, n_gen, state)?;
+                    Ok((n_gen as f64 / s.decode_secs.max(1e-9), s, gen_ids, logits))
+                } else {
+                    // +1: the suffix's last token is the decode feed and is never processed
+                    // at `gen == 0`, so `depth + n` would time n - 1 rows.
+                    let (gen_ids, s, logits) = run(res, depth + n_prompt + 1, 0, state)?;
+                    Ok((
+                        n_prompt as f64 / s.prompt_secs.max(1e-9),
+                        s,
+                        gen_ids,
+                        logits,
+                    ))
+                }
+            };
+            crate::with_profiling_suppressed(|| one_rep(res, &mut bench_depth, &mut state))?;
             let samples = (0..reps)
-                .map(|_| one_rep(&mut state))
+                .map(|_| one_rep(res, &mut bench_depth, &mut state))
                 .collect::<Result<Vec<_>>>()?;
             Ok((samples, depth_fills))
         })

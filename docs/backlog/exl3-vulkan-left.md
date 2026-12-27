@@ -30,7 +30,6 @@ is left:
 - **Prefill cost of the fma GEMM on the RX 9060 XT** (the route
   `exl3.prefill_coopmat` off sends the native linear to) is not measured. The
   opt-in coopmat route waits on plan 23 S7's f16-operand tier against the
-  emulated reference. The RX 9060 XT under AMD Windows takes the fma route
-  pending a confirming run on windows-9060xt.
+  emulated reference.
 - **`infr bench -d 4096` on the MX550** is refused by the VRAM guard while
   `infr run` holds 0.92 GiB at a context of 1024; the gap is not investigated.

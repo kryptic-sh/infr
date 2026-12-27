@@ -201,9 +201,9 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "Vulkan Exl3Weights::Native emits Op::Hadamard + packed trellis ops while \
                CpuBackend::reference_emulating builds Exl3Weights::DenseF32",
     },
-    // ── The tail conflict, one entry per coopmat device class but RDNA3 and RDNA4 RADV, ──────
-    // where it is stale. Each machine prunes its own class on its next exl3 gate run; see
-    // docs/backlog/emulation-attention-gaps.md.
+    // ── The tail conflict, one entry per coopmat device class but RDNA3 RADV, RDNA4 RADV ────
+    // and RDNA4 under AMD's Windows driver, which have none. Each machine prunes its own class
+    // on its next exl3 gate run; see docs/backlog/emulation-attention-gaps.md.
     KnownDefect {
         id: "exl3-qwen3-gpu-ub32-tail-conflict-rdna3-amd-windows",
         backlog: "emulation-attention-gaps",
@@ -226,21 +226,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "prompt 1 hits 1 conflicted op on coopmat devices when the short \
                tail chunk takes a different Linear kernel than the 32-row chunk. Covers RDNA3 \
                under the AMD Windows driver; unconfirmed there. Prune this entry and its row in \
-               the exl3 tail-conflict scope test in known_defects/tests.rs when this class's \
-               exl3 gate run reports it stale",
-    },
-    KnownDefect {
-        id: "exl3-qwen3-gpu-ub32-tail-conflict-rdna4-amd-windows",
-        backlog: "emulation-attention-gaps",
-        model: "exl3-qwen3-0.6b-3.0bpw",
-        config: "gpu-ub32",
-        scope: RDNA4_QUANT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "prompt 1 hits 1 conflicted op on coopmat devices when the short \
-               tail chunk takes a different Linear kernel than the 32-row chunk. Covers RDNA4 \
-               under the AMD Windows driver; confirmed there. Prune this entry and its row in \
                the exl3 tail-conflict scope test in known_defects/tests.rs when this class's \
                exl3 gate run reports it stale",
     },
@@ -1788,13 +1773,11 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "Qwen3-1.7B gpu-ub32 prefill on AMD Windows RDNA4 (RX 9060 XT) mixes F16-operand \
                native_gemm_warp_* with Int8/b32 native_mmv_mrow_*_m16 (prompt 0)",
     },
-    // ── shadow-gate-findings: the same driver on the Ryzen 5 7600 iGPU (RDNA2), which the
+    // ── mixed-precision-phases: the same driver on the Ryzen 5 7600 iGPU (RDNA2), which the
     //    driver gives no cooperative matrices (`coopmat_trust`; the run is in
     //    docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). The scope is the `AmdRdna2`
     //    bucket, so every RDNA2 part under this driver (other Raphael iGPUs, discrete RX 6000
-    //    cards) is held to these entries, the numbers being the Ryzen 5 7600's.
-    //    `qwen3-1.7b-gpu-ub32-decode-kl-max-rdna2-win` sits within about 2% of its shadow bound
-    //    (1.01x) and could go stale on another part ─────────────────────────────────────────────
+    //    cards) is held to these entries, the runs being the Ryzen 5 7600's ─────────────────────
     KnownDefect {
         id: "lfm3-q4-gpu-prefill-mixed-f32-i8-rdna2-win",
         backlog: "mixed-precision-phases",
@@ -1823,31 +1806,5 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                mixes F32 native_mrow_q6k and native_q4k with Int8/b32 \
                native_gemm_mmq_*_streamed and native_mmv_mrow_* (prompt 1), and F32 native_q4k \
                with Int8/b32 native_gemm_mmq_*_streamed (prompt 2)",
-    },
-    KnownDefect {
-        id: "qwen3-1.7b-gpu-ub32-decode-kl-max-rdna2-win",
-        backlog: "shadow-gate-findings",
-        model: "Qwen3-1.7B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA2_QUANT,
-        matcher: DefectMatch::Numeric {
-            phase: "decode",
-            metric: "kl_max",
-            max_measured: 1.78e-2,
-        },
-        note: "Qwen3-1.7B gpu-ub32 prompt 2 decode kl_max 1.6712e-2 at pos 203 over the \
-               1.6536e-2 shadow bound, on AMD Windows RDNA2 (Ryzen 5 7600 iGPU)",
-    },
-    KnownDefect {
-        id: "qwen35-0.8b-gpu-ub32-tail-conflict-rdna2-win",
-        backlog: "emulation-attention-gaps",
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA2_QUANT,
-        matcher: DefectMatch::NotEmulated {
-            reason_contains: "conflicted op",
-        },
-        note: "Qwen3.5-0.8B gpu-ub32 prompt 1 (32+1 chunks) hits 12 conflicted ops on AMD \
-               Windows RDNA2 (Ryzen 5 7600 iGPU)",
     },
 ];

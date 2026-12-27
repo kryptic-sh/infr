@@ -1957,13 +1957,13 @@ fn the_qwen3_tail_conflict_entries_cover_their_classes() {
 }
 
 /// The exl3 `gpu-ub32` tail conflict was never observed on RDNA4 RADV and is gone on RDNA3 RADV
-/// (the runs there reported the entry stale). It is confirmed on RDNA4 AMD Windows and unconfirmed
-/// on the other coopmat device classes. Each of those keeps its own entry (to be pruned by the
-/// machine that finds it stale) and RDNA3 and RDNA4 RADV have none: an entry there would be
-/// reported stale on every exl3 gate run. Pruning an entry also removes its class's row from the
-/// list below; the last prune deletes this test.
+/// and on RDNA4 under AMD's Windows driver (the runs there reported the entry stale). It is
+/// unconfirmed on the other coopmat device classes. Each of those keeps its own entry (to be
+/// pruned by the machine that finds it stale) and the three above have none: an entry there
+/// would be reported stale on every exl3 gate run. Pruning an entry also removes its class's row
+/// from the list below; the last prune deletes this test.
 #[test]
-fn the_exl3_tail_conflict_entries_cover_every_coopmat_class_but_rdna3_and_rdna4_radv() {
+fn the_exl3_tail_conflict_entries_cover_each_coopmat_class_no_run_has_cleared() {
     let env = |coopmat, arch, driver: &str, coopmat_fresh_acc| RunEnv {
         has_f16_coopmat: coopmat,
         float_coopmat: true,
@@ -1991,14 +1991,15 @@ fn the_exl3_tail_conflict_entries_cover_every_coopmat_class_but_rdna3_and_rdna4_
             );
         }
     }
+    assert_eq!(
+        applies(&env(true, "AmdRdna4", "AMD_PROPRIETARY", false)),
+        0,
+        "no entry may apply on RDNA4 under AMD's Windows driver"
+    );
     for (label, coopmat_env) in [
         (
             "RDNA3 AMD Windows",
             env(true, "AmdRdna3", "AMD_PROPRIETARY", false),
-        ),
-        (
-            "RDNA4 AMD Windows",
-            env(true, "AmdRdna4", "AMD_PROPRIETARY", false),
         ),
         (
             "Turing proprietary",

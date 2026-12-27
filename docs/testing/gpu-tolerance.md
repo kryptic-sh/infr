@@ -1190,8 +1190,8 @@ re-judged:
   line. All three entries stay, since each still matches a real failure:
   `gemma3-1b-gpu-first-kl-max-rdna2-win`,
   `gemma3-1b-gpu-ub32-first-kl-max-rdna2-win`,
-  `qwen3-1.7b-gpu-ub32-decode-kl-max-rdna2-win`. The two Gemma-3 ones were later
-  reported stale and removed
+  `qwen3-1.7b-gpu-ub32-decode-kl-max-rdna2-win`. All three were later reported
+  stale and removed
   ([The stale AMD Windows entries](#the-stale-amd-windows-entries)).
 
 Each phase that takes the floor shows `floor=` at its worst row and
@@ -2586,7 +2586,7 @@ the small Q4_K Linears the int8 multi-row GEMV: at `70cb7b8e`, setting only
 while the previous `mmv_mrow.min_m` (3) and `mmv_mw.min_elems` (2097152) do not.
 It is recorded as the known defect `lfm3-q4-gpu-prefill-mixed-f16-int8-rdna4`,
 not as a pass. Under the AMD Windows driver the stale ERNIE Q4, Gemma-3, LFM3 Q4
-and Qwen3-0.6B entries are removed (below). Exl3 runs are owed
+and Qwen3-0.6B entries are removed (below). An exl3 run on RDNA4 RADV is owed
 ([`precision-s2-gaps`](../backlog/precision-s2-gaps.md)).
 
 **The exl3 entry on the RX 7900 XTX.** On 2026-12-27,
@@ -2597,6 +2597,12 @@ and Qwen3-0.6B entries are removed (below). Exl3 runs are owed
 prompt 1's prefill keeps 281 ops by forward. The Raphael iGPU (RADV) passed the
 same gate with nothing stale. The `exl3` graph-mismatch entries still match, so
 the cell is still not emulated, for that reason.
+
+**The exl3 entry on the RX 9060 XT under AMD Windows.** On 2026-12-28,
+`gpu_seam_tolerance_exl3_qwen3` on the RX 9060 XT (AMD Windows driver 26.12.1,
+the build that landed as `11c083cd8`, `INFR_TOL_REFCACHE=on`) stayed inside its
+rows and failed only on the stale
+`exl3-qwen3-gpu-ub32-tail-conflict-rdna4-amd-windows`, now removed.
 
 #### The stale AMD Windows entries
 
@@ -2731,6 +2737,26 @@ emulated now, with 130 prefill ops kept by forward.
 `lfm3-q4-gpu-prefill-mixed-f32-i8-rdna2-win` and its `gpu-ub32` twin stay:
 prompts 1 and 2 of both cells still run `Int8 MIXED; linear F32 Int8/b32` in
 prefill, and the gate matches both entries.
+
+**Raphael iGPU: Qwen3-1.7B and Qwen3.5 (2026-12-28).**
+`gpu_seam_tolerance_qwen3_1_7b` and `gpu_seam_tolerance_qwen35` on `Vulkan1`, a
+release build of the change that landed as `11c083cd8` (built before its rebase,
+four `infr-vulkan` files apart), AMD Windows driver 26.12.1,
+`INFR_TOL_REFCACHE=on`, `INFR_TEST_REQUIRE_MODELS=all`. Each run failed only
+through `forced::settle` naming one stale entry, and both entries are removed.
+The gates have not been rerun with the entries gone.
+
+- `qwen3-1.7b-gpu-ub32-decode-kl-max-rdna2-win` excused `gpu-ub32` prompt 2
+  decode kl_max `1.6712e-2` over its `1.6536e-2` bound. The prompt's shadow now
+  passes: against the emulated reference, decode kl_max is `5.7583e-3` at
+  pos 199. The commit that moved it was not isolated.
+- `qwen35-0.8b-gpu-ub32-tail-conflict-rdna2-win` excused a refusal: `gpu-ub32`
+  prompt 1 (34 tokens) was not emulated, with 12 conflicted ops. It is emulated
+  and scored now, with 181 prefill ops kept by forward. Its shadow still fails,
+  on the prefill's mixed data types alone (F32 and `Int8/b32`), which the gate
+  logs `UNEXPECTED`
+  ([`rdna-mixed-phase-switch`](../backlog/rdna-mixed-phase-switch.md)). Its
+  decode passes (kl_max `2.5124e-3` at pos 52, bound `1.2002e-2`).
 
 #### Entries that did not fire on `dbc3dd9a1` (2026-12-27)
 
@@ -2973,11 +2999,9 @@ other AMD Windows device, the other `i8_dot` class, a run with
 `gemm.float_coopmat` off, RADV (RDNA2, 3, 4), AMDVLK, RDNA3 under Windows, Xe1,
 the MX550 and a generic env. The scopes are the `AmdRdna4` and `AmdRdna2`
 buckets under this driver, so they hold every RDNA4 and RDNA2 part under it
-(other RDNA4 cards, discrete RX 6000, other Raphael iGPUs), not only these two;
-`qwen3-1.7b-gpu-ub32-decode-kl-max-rdna2-win` sits within about 2% of its shadow
-bound (1.01x) and could go stale on another part. Some entries of both buckets
-have since been removed as stale, with their replayed cells
-([above](#the-stale-amd-windows-entries)).
+(other RDNA4 cards, discrete RX 6000, other Raphael iGPUs), not only these two.
+Some entries of both buckets have since been removed as stale, with their
+replayed cells ([above](#the-stale-amd-windows-entries)).
 
 **Live re-run:** the AMD Windows entries ran live on a tree carrying the port's
 entries, including the two since-removed STALE ones, on top of the S9 order

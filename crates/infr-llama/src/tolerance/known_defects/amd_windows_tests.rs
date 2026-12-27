@@ -24,11 +24,9 @@ enum Atom {
 }
 
 /// The refusal `exl3-qwen3-0.6b-3.0bpw` printed on every `gpu-ub32` prompt on the RX 9060 XT under
-/// RADV (linux-9060xt-infr, `fa312854`, default tuning). The cell replays it as the
-/// AMD Windows device's refusal, assuming the graph hash is the same under that driver; the
-/// matcher only reads the "another graph" text.
+/// AMD's Windows driver (default tuning).
 const EXL3_NO_LINEAR: &str = "the table refuses the run: cpu backend: the emulated GPU run filed \
-     no Linear at Prefill op 2 of graph 0b78df01b4bd5d0e: the CPU built another graph than the \
+     no Linear at Prefill op 2 of graph 45778bcdfc322006: the CPU built another graph than the \
      GPU ran";
 
 struct Cell {
@@ -230,7 +228,7 @@ const RDNA4_CELLS: &[Cell] = &[
         config: "gpu-ub32",
         prompts: &[
             (0, &[Atom::Exl3GraphMismatch]),
-            (1, &[Atom::Conflicted(1)]),
+            (1, &[Atom::Exl3GraphMismatch]),
             (2, &[Atom::Exl3GraphMismatch]),
         ],
     },
@@ -246,8 +244,8 @@ const RDNA4_CELLS: &[Cell] = &[
     },
 ];
 
-/// The `ub32` prompt 1 refusals the RX 9060 XT reported and the per-forward emulation removed,
-/// as `(model, config, conflicted ops)`: each must match no entry.
+/// The `ub32` prompt 1 refusals the RX 9060 XT reported and a later gate run reported stale, as
+/// `(model, config, conflicted ops)`: each must match no entry.
 const RDNA4_REFUSED: &[(&str, &str, u32)] = &[
     ("ERNIE-4.5-0.3B-PT-Q4_K_M.gguf", "gpu-ub32", 109),
     ("LFM3-1.7B-Q4_K_M.gguf", "gpu-ub32", 119),
@@ -257,6 +255,7 @@ const RDNA4_REFUSED: &[(&str, &str, u32)] = &[
     ("Qwen3-1.7B-Q4_K_M.gguf", "gpu-float-ub32", 169),
     ("Qwen3.5-0.8B-Q4_K_M.gguf", "gpu-ub32", 127),
     ("Qwen3.5-0.8B-Q4_K_M.gguf", "gpu-float-ub32", 127),
+    ("exl3-qwen3-0.6b-3.0bpw", "gpu-ub32", 1),
 ];
 
 /// `Vulkan1`, Ryzen 5 7600 iGPU. The LFM3-Q4 `gpu-ub32` prompt 1 mix follows the run at
@@ -278,16 +277,6 @@ const RDNA2_CELLS: &[Cell] = &[
             (2, &[Atom::Mixed("prefill", F32_INT8)]),
         ],
     },
-    Cell {
-        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        prompts: &[(1, &[Atom::Conflicted(12)])],
-    },
-    Cell {
-        model: "Qwen3-1.7B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        prompts: &[(2, &[Atom::Numeric("decode", "kl_max", 1.6712e-2)])],
-    },
 ];
 
 /// The `ub32` prompt 1 refusals the Raphael iGPU reported and a later gate run reported stale, in
@@ -296,6 +285,7 @@ const RDNA2_REFUSED: &[(&str, &str, u32)] = &[
     ("ERNIE-4.5-0.3B-PT-Q4_K_M.gguf", "gpu-ub32", 1),
     ("LFM3-1.7B-Q4_K_M.gguf", "gpu-ub32", 12),
     ("Qwen3-0.6B-Q4_K_M.gguf", "gpu-ub32", 56),
+    ("Qwen3.5-0.8B-Q4_K_M.gguf", "gpu-ub32", 12),
 ];
 
 /// The cells the two GPUs reported that no earlier entry covered, replayed through the real
@@ -306,7 +296,7 @@ const RDNA2_REFUSED: &[(&str, &str, u32)] = &[
 /// graph-shape mismatch the emulated reference no longer makes (`GraphShape::gated_rmsnorm`).
 /// The refusals in [`RDNA4_REFUSED`] and [`RDNA2_REFUSED`] must match no entry. The matched entries
 /// must be exactly the AMD Windows ones plus the all-device `exl3-qwen3-gpu-ub32-graph-mismatch`,
-/// which the exl3 cell's other prompts reach.
+/// which the exl3 cell's prompts reach.
 #[test]
 fn the_amd_windows_cells_are_all_accounted_for() {
     let mut matched_ids = BTreeSet::new();
@@ -351,7 +341,7 @@ fn the_amd_windows_cells_are_all_accounted_for() {
         .filter(|d| amd_windows_arch(d).is_some())
         .map(|d| d.id)
         .collect();
-    // The `exl3-qwen3-0.6b-3.0bpw` cell's other prompts are its graph mismatch, an entry for every
+    // The `exl3-qwen3-0.6b-3.0bpw` cell's prompts are its graph mismatch, an entry for every
     // device: the one match besides the AMD Windows entries.
     let mut expected = amd_windows_ids;
     expected.insert("exl3-qwen3-gpu-ub32-graph-mismatch");
@@ -471,5 +461,5 @@ fn the_amd_windows_entries_stay_scoped_to_their_devices() {
             );
         }
     }
-    assert_eq!(checked, 25, "every AMD Windows entry must be checked");
+    assert_eq!(checked, 22, "every AMD Windows entry must be checked");
 }

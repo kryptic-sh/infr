@@ -18,14 +18,15 @@
   prunes the entries it reports stale. Gate runs on the RX 9060 XT, under Mesa
   RADV and under the AMD Windows driver (2026-12-24, `main` at `70cb7b8e`;
   Qwen3-0.6B's RADV ones earlier), have pruned that card's `rdna4` entries (the
-  exl3 ones apart) and, with them, the two Qwen3 `gpu-float-ub32` `-amd-windows`
-  entries. Those two named every AMD card with coopmat on that driver, though
-  only the RX 9060 XT was run. On the Raphael iGPU under that driver, ERNIE
-  Q4's, LFM3 Q4's and Qwen3-0.6B's `rdna2-win` ones are pruned (those cells are
-  emulated on `dbc3dd9a1`). The owed runs are in
-  [`precision-s2-gaps`](precision-s2-gaps.md) (its per-forward emulation
-  bullet), and the exl3 prune steps are below and the others' in the doc comment
-  of `the_qwen3_tail_conflict_entries_cover_their_classes`.
+  AMD Windows exl3 one on 2026-12-28) and, with them, the two Qwen3
+  `gpu-float-ub32` `-amd-windows` entries. Those two named every AMD card with
+  coopmat on that driver, though only the RX 9060 XT was run. On the Raphael
+  iGPU under that driver, the `rdna2-win` ones are all pruned: ERNIE Q4's, LFM3
+  Q4's and Qwen3-0.6B's (those cells are emulated on `dbc3dd9a1`) and Qwen3.5's
+  (2026-12-28). The owed runs are in [`precision-s2-gaps`](precision-s2-gaps.md)
+  (its per-forward emulation bullet), and the exl3 prune steps are below and the
+  others' in the doc comment of
+  `the_qwen3_tail_conflict_entries_cover_their_classes`.
 - **Attention gaps (S3c2).** `infr_cpu::attn_emu` emulates attention;
   `docs/testing/gpu-tolerance.md`, "The emulated reference", its "**Attention**
   (plan 23 S3c2, `infr_cpu::attn_emu`)" paragraph and "Attention over a whole
@@ -120,14 +121,12 @@
 
 **The exl3 `gpu-ub32` tail conflict** has one
 `exl3-qwen3-gpu-ub32-tail-conflict-*` known-defect entry per f16 coopmat device
-class, none for RDNA3 or RDNA4 RADV. When a class's
-`gpu_seam_tolerance_exl3_qwen3` run reports its entry stale, delete the entry
-and its row in
-`the_exl3_tail_conflict_entries_cover_every_coopmat_class_but_rdna3_and_rdna4_radv`
-(`known_defects/tests.rs`). The `rdna4-amd-windows` entry is also replayed by
-`the_amd_windows_cells_are_all_accounted_for`, and a prune lowers the count in
-`the_amd_windows_entries_stay_scoped_to_their_devices`. Confirmed on RDNA4 AMD
-Windows; never seen on RDNA4 RADV; gone on RDNA3 RADV
-([`gpu-tolerance.md`](../testing/gpu-tolerance.md), "The exl3 entry on the RX
-7900 XTX"); the RDNA3 AMD Windows, NVIDIA, AMDVLK and NVK ones are unconfirmed
-and stay until someone with that hardware runs exl3.
+class, none for RDNA3 RADV, RDNA4 RADV or RDNA4 under AMD's Windows driver. When
+a class's `gpu_seam_tolerance_exl3_qwen3` run reports its entry stale, delete
+the entry and its row in
+`the_exl3_tail_conflict_entries_cover_each_coopmat_class_no_run_has_cleared`
+(`known_defects/tests.rs`). Never seen on RDNA4 RADV; gone on RDNA3 RADV and on
+RDNA4 AMD Windows ([`gpu-tolerance.md`](../testing/gpu-tolerance.md), "The exl3
+entry on the RX 7900 XTX" and the RX 9060 XT note after it); the RDNA3 AMD
+Windows, NVIDIA, AMDVLK and NVK ones are unconfirmed and stay until someone with
+that hardware runs exl3.

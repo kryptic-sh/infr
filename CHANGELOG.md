@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`infr serve` and `infr multi` close leftover connections when they stop.**
+  Once no request is being prepared or generated, a connection with nothing left
+  to write is closed after 3 seconds, and one whose reply its client is behind
+  on after 30 seconds in which no byte of it is accepted, which a slow enough
+  client can reach while still reading.
+
 ## [0.11.0] - 2026-12-28
 
 ### Breaking

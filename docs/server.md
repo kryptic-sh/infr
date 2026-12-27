@@ -661,6 +661,26 @@ every request shares one cache. `serve.prefix_cache_per_key`
 across keys, for keys that trust each other, and `true` with no key is refused
 at startup. See [Configuration](config.md).
 
+## Stopping the server
+
+After SIGINT or SIGTERM, `infr serve` and `infr multi` accept no new connection.
+A reply being generated stops at its next token and is sent with what it has. A
+request still waiting for a slot, or still reading its prompt, is answered with
+an error.
+
+Once no request is being prepared or generated, each connection that is left has
+a limit, counted from the later of that moment and the last byte it accepted:
+
+- 3 seconds for one with nothing left to write, such as an idle connection or a
+  request still arriving. A request that arrives within them is answered;
+- 30 seconds for one whose reply its client is behind on. The reply is cut off
+  if no byte of it is accepted for that long. A full send buffer accepts nothing
+  until the client has read a good part of it, so a slow enough client can be
+  cut off while still reading.
+
+The connections are closed, and the process ends, once every one of them has
+reached its limit. A second signal ends the process at once.
+
 ## Server errors
 
 A failure of the server's own is a `500` `server_error` whose message is fixed

@@ -1,0 +1,32 @@
+# Discrete Xe1 cards other than the A750 are untimed for the three discrete rows
+
+2026-12-27.
+
+**Kind:** unverified tuning · **Waits for:** a run on another discrete Xe1 card
+
+`intel-xe1-discrete-no-dp4a-kq`, `intel-xe1-discrete-gemm-mmq-wide` and
+`intel-xe1-discrete-gemm-mmq-lo` match every discrete Intel Xe1 card under Mesa
+ANV, while the evidence and the `docs/perf/devices/arc-a750-anv.md` table are
+from one card only, the Arc A750 (`0x56a1`). Another discrete Xe1 card, such as
+an A770, A580 or A380, has not run the accuracy gates or the timing cells.
+
+On such a card, with a release `gpu_tolerance` binary and `infr` binary from
+the commit:
+
+- Accuracy, at default tuning, which selects the rows:
+  `INFR_DEV=Vulkan0 INFR_TOL_REFCACHE=on INFR_TEST_REQUIRE_MODELS=1 cargo nextest run -p infr-llama --release --locked --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(gpu_seam_tolerance)'`
+  and deep context, adding `INFR_TOL_DEPTH=8192`:
+  `INFR_DEV=Vulkan0 INFR_TOL_REFCACHE=on INFR_TEST_REQUIRE_MODELS=1 INFR_TOL_DEPTH=8192 cargo test --release -p infr-llama --locked --test gpu_tolerance -- --exact gpu_deep_tolerance_qwen3 --nocapture --ignored --test-threads 1`.
+  Do not set `INFR_TUNE=gemm.mmq_lo=true`: the unqualified setting also turns
+  on `gemm.mmq_lo@q2_0` and `@pq2_0`, which the row keeps off.
+- Speed:
+  `INFR_DEV=Vulkan0 infr bench unsloth/<model>-GGUF:Q4_K_M --dev Vulkan0 -p P -n 0 -d D -r R --json`
+  on Qwen3-0.6B, Qwen3-1.7B and gemma-3-1b-it for `P,D,R` = `512,0,9`,
+  `2048,0,6`, `512,16384,4`, `512,32768,3` with
+  `INFR_TUNE=gemm.dp4a_kq=true,gemm.mmq_wide=off,gemm.mmq_lo=false` (the
+  previous defaults) against default tuning, which selects the rows, and
+  `llama-bench -m <model>-Q4_K_M.gguf -dev Vulkan0 -ngl 999 -fa auto -p P -n 0 -d D -r R -o json`
+  before and after; decode `-p 0 -n 64 -d D -r R` at `D,R` = `0,6`, `4096,6`,
+  `16384,4`, `32768,4` at default tuning, with llama.cpp running `-p 0 -n 64`
+  beside. The full arms and order are in
+  `docs/perf/devices/arc-a750-anv.md`.

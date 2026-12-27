@@ -3102,13 +3102,23 @@ one code fails gemma-3's Int8 row there (`CHANGELOG.md`), and
 `intel-xe-lp-anv-integrated-mmq-lo-q2-off` turns `gemm.mmq_lo@q2_0` and
 `gemm.mmq_lo@pq2_0` back off (`+41.6%` to `+50.5%` on Bonsai `Q2_0`/`PQ2_0`
 `pp512`, with both `gpu_seam_tolerance_bonsai2` and
-`gpu_seam_tolerance_bonsai2_pq2_0` passing single-code). Unqualified
+`gpu_seam_tolerance_bonsai2_pq2_0` passing single-code); and on a discrete
+Intel Xe1 GPU under Mesa ANV, where `intel-xe1-discrete-gemm-mmq-lo` turns it on
+for the 16 formats other than `@q2_0` and `@pq2_0`, leaving those two off
+because both pass their gates on one code there and two codes cost speed. The
+row costs speed; its reason is accuracy: the deep Qwen3 test
+([`testing/gpu-tolerance.md`](testing/gpu-tolerance.md), "Two int8 codes per
+activation"). Unqualified
 `INFR_TUNE=gemm.mmq_lo=false` or `=true` sets all 18 formats; a qualified key
 such as `gemm.mmq_lo@q2_0=true` overrides one format. Cooperative-matrix
-devices, the decode GEMVs and the routed experts' GEMMs do not read it. The
-accuracy and the prefill cost measured are in
+devices, the decode GEMVs and the routed experts' GEMMs do not read it.
+`intel-xe1-discrete-gemm-mmq-lo` matches every discrete Xe1 card under Mesa ANV,
+like its sibling rows `intel-xe1-discrete-no-dp4a-kq` and
+`intel-xe1-discrete-gemm-mmq-wide`; among the discrete cards only the Arc A750
+was measured, and a figure from an A770, A580 or A380 is welcome. The accuracy
+and the prefill cost measured are in
 [`testing/gpu-tolerance.md`](testing/gpu-tolerance.md), "Two int8 codes per
-activation".
+activation", and the row `intel-xe1-discrete-gemm-mmq-lo` in `table.toml`.
 
 `gemm.dp4a_kq` and `gemm.dp4a_kq_min_rows` control the non-coopmat tier's Q4_K,
 Q5_K and Q6_K prefill GEMMs on the register-blocked int8-dot GEMM
@@ -3116,9 +3126,10 @@ Q5_K and Q6_K prefill GEMMs on the register-blocked int8-dot GEMM
 `m > gemm.dp4a_kq_min_rows` (`1..=4096`, default `64`); at or below that row
 floor, or with `gemm.dp4a_kq = false`, they take the per-dtype
 `native_gemm_mmq_*` tile instead, on one int8 code or on two (`gemm.mmq_lo`)
-alike. Default: `gemm.dp4a_kq = true` (except on integrated Intel Xe1 under Mesa
-ANV via `intel-xe-lp-anv-integrated-no-dp4a-kq` and on the NVIDIA MX550 via
-`nvidia-mx550-no-dp4a-kq`, where table rows turn it off) and
+alike. Default: `gemm.dp4a_kq = true` (except on Intel Xe1 under Mesa ANV via
+`intel-xe-lp-anv-integrated-no-dp4a-kq` and `intel-xe1-discrete-no-dp4a-kq`,
+and on the NVIDIA MX550 via `nvidia-mx550-no-dp4a-kq`, where table rows turn it
+off) and
 `gemm.dp4a_kq_min_rows = 64`. `INFR_TUNE=gemm.dp4a_kq=false` turns it off
 everywhere; it has no older spelling. The floor of 64 was measured on Qwen3
 only: pp64 139.3 t/s on the dp4a GEMM against 145.3 on the mmq tile, pp80 162.6
@@ -3415,18 +3426,23 @@ GEMMs (`native_gemm_mmq_*_xp*`):
 
 `gemm.mmq_wide` and `gemm.mmq_wide_min_m` select the wide, register-cached,
 bank-conflict-free non-coopmat dp4a prefill MMQ GEMM (`native_gemm_mmq_wide`:
-`Q4_K`, `Q6_K`, `Q5_0`, `Q8_0`, `Q2_0`, and `PQ2_0`, plain and `-DACT_LO`
-two-code alike) when `gemm.dp4a_kq` does not take the shape. `gemm.mmq_wide`
-accepts `off`, `128x64`, or `128x128` (default `off`; built-in rows set `128x64`
-on integrated Intel Xe1 under Mesa ANV via
-`intel-xe-lp-anv-integrated-gemm-mmq-wide`, on integrated AMD RDNA2 under
+`Q4_K`, `Q6_K`, `Q5_0`, `Q5_1`, `Q8_0`, `Q2_0`, `PQ2_0`, `Q1_0`, `PQ1_0`,
+`TQ1_0`, and `PTQ1_0`, plain and `-DACT_LO` two-code alike) when
+`gemm.dp4a_kq` does not take the shape. Those measured on the Arc A750 are
+`Q4_K`, `Q6_K`, `Q5_0`, and `Q8_0` (in the `Q4_K_M` models); the rest take the
+wide tile too and have no timing cell on discrete Intel Xe1: `Q5_1`, `Q2_0`,
+`PQ2_0`, `Q1_0`, `PQ1_0`, `TQ1_0`, and `PTQ1_0`. `gemm.mmq_wide` accepts
+`off`, `128x64`, or `128x128` (default `off`; built-in rows set `128x64` on
+Intel Xe1 under Mesa ANV via `intel-xe-lp-anv-integrated-gemm-mmq-wide` and
+`intel-xe1-discrete-gemm-mmq-wide`, on integrated AMD RDNA2 under
 `AMD_PROPRIETARY` via `amd-proprietary-rdna2-integrated-mmq-wide`, and on the
 NVIDIA MX550 via `nvidia-mx550-gemm-mmq-wide`). `gemm.mmq_wide_min_m`
 (`1..=max`, default `65`) is the fewest rows `m` that take the wide tile;
-smaller batches stay on the 64×64 `mmq` tile. Requires `in_f % 64 == 0`
-(`in_f % 128 == 0` for `PQ2_0`), `out_f % bn == 0`, block-aligned weight offsets
-(`256` for `Q4_K`/`Q6_K`, `128` for `PQ2_0`, `64` for `Q2_0`, `32` for
-`Q5_0`/`Q8_0`), and shared memory within the device's limit.
+smaller batches stay on the 64×64 `mmq` tile. Requires `in_f` a multiple of 64
+(`128` for `PQ2_0`/`Q1_0`/`PTQ1_0`, `256` for `TQ1_0`), `out_f % bn == 0`,
+block-aligned weight offsets (`256` for `Q4_K`/`Q6_K`/`TQ1_0`, `128` for
+`PQ2_0`/`Q1_0`/`PTQ1_0`, `64` for `Q2_0`/`PQ1_0`, `32` for
+`Q5_0`/`Q5_1`/`Q8_0`), and shared memory within the device's limit.
 
 Four parameters are not kernel choices; they decide a forward's default prefill
 chunk height and how a forward is cut into submits, so that no submit runs long

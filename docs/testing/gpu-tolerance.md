@@ -6594,6 +6594,10 @@ vocabulary). A run on the RX 7900 XTX takes under a minute; an int8-free run of
 Qwen3-0.6B on the integrated GPU about 12 minutes, so a deep test there runs for
 most of an hour, inside `DEEP_GATE_TIMEOUT`.
 
+**On the Arc A750** (Vulkan0, Mesa ANV 26.3.3): the discrete gemm rows make
+`gpu_deep_tolerance_qwen3` pass at 8,192 tokens; the two-code row's arms,
+figures and limits are under "Two int8 codes per activation" below.
+
 Recorded 2026-12-01, when the deep case first ran: the exact times and the
 conditions they were taken under:
 
@@ -8663,7 +8667,60 @@ Built from the simulation above, as the Vulkan tuning parameter
 turns it on for every format; the class row `intel-xe-lp-anv-integrated-mmq-lo`
 turns it on for integrated Intel Xe1 under Mesa ANV, where one code was measured
 outside the bounds for gemma-3, while `intel-xe-lp-anv-integrated-mmq-lo-q2-off`
-disables `@q2_0` and `@pq2_0` there). `quant_q8`'s `-DLO` build rounds a block's
+disables `@q2_0` and `@pq2_0` there). The discrete class row
+`intel-xe1-discrete-gemm-mmq-lo` turns it on for the 16 other formats on
+discrete Intel Xe1 under Mesa ANV, leaving `@q2_0` and `@pq2_0` off because
+both pass their gates on one code there and two codes cost speed.
+
+On the Arc A750 (Vulkan0, Mesa ANV 26.3.3), the row costs speed; its reason is
+accuracy: the deep Qwen3 test. At 8,192 tokens `gpu_deep_tolerance_qwen3` fails
+on Int8 prefill `logit_dev_max` with the previous defaults in both builds
+(216.1% of the 2.9000e-02 limit on `33035fed`, 145.6% on `2da866610`; `54af6cea`
+lies between them, the likely reason, not isolated; #191 and #194) and with one
+code (`INFR_TUNE=gemm.dp4a_kq=false,gemm.mmq_wide=128x64,gemm.mmq_lo=false`;
+3.2076e-02 = 110.6% on `2da866610`; the other limits pass and all 89 tokens
+above the 1.000-nat margin agree), while the rows pass at 4.2% on `33035fed`
+(1.2315e-03) and 6.3% on `2da866610` (1.8177e-03; closest figure 79.7%, Float
+prefill `logit_dev_max` 1.9923e-03 <= 2.5000e-03). This is one model at one
+depth, against a limit measured at 16,384 tokens. One code misses it by 10.6%
+on one build, and this figure moved by a third between two builds with the
+previous defaults, so one code may pass on another. Two codes stayed at 4.2%
+and 6.3%. The row costs 29% to 43% of prefill speed at d0 and 4% to 22% at
+depth.
+
+Gemma-3's 33-token prompt is the scatter above ("How far one ulp moves the
+33-token prompt"): `gpu_seam_tolerance_gemma3` with the previous defaults
+(`INFR_TUNE=gemm.dp4a_kq=true,gemm.mmq_wide=off,gemm.mmq_lo=false`; #194's
+`attn_decode.short_pipeline=hd128` row stays on) failed on `33035fed` (Int8
+prompt 1 prefill KL max 6.9442e-1, mean 7.6321e-2; decode mean 5.8608e-2) and
+passes on `2da866610` (prefill KL max 3.0103e-1, mean 1.6048e-2; decode mean
+2.2470e-02 = 83.2% of limit); `54af6cea` lies between them, the likely reason,
+not isolated. On this main all three arms pass: the rows (default tuning, which
+selects the row) at 43.0% closest (`FloatNoCoopmat` decode `logit_dev_max`
+5.1606e-03 <= 1.2000e-02); the previous defaults and the one-code arm
+(`INFR_TUNE=gemm.dp4a_kq=false,gemm.mmq_wide=128x64,gemm.mmq_lo=false`) at
+83.2% (`Int8` decode `kl_mean` 2.2470e-02 <= 2.7000e-02). On prompt 1 the
+prefill mean is about 1,800 times smaller with two codes (8.9262e-06 against
+1.6048e-02; rows prefill KL max 1.7802e-04, decode mean 5.0483e-03 = 18.7%).
+The 33-token prompt reaches neither the dp4a K-quant tile (past
+`gemm.dp4a_kq_min_rows` = 64 rows) nor the wide tile (`gemm.mmq_wide_min_m` =
+65), so both one-code arms run the same 64x64 one-code tile: prompt 1 compares
+one code with two and nothing else. The deep Qwen3 test is the one that
+separates all three arms.
+
+Both `gpu_seam_tolerance_bonsai2_pq2_0` and `gpu_seam_tolerance_bonsai2`
+(`Q2_0`) pass on the A750 on one code: PQ2_0 closest KvQ8 decode `logit_dev_max`
+1.7921e-03 <= 3.1000e-03 = 57.8% of limit; Q2_0 1.7921e-03 <= 2.7000e-03 =
+66.4%, and the control with the previous defaults gives the same 66.4%; the
+row leaves both formats on one code because both pass there and two codes cost
+speed, as on integrated Xe1. `mmq_lo` leaves `Q2_0` on one code, and the wide
+tile does take its prefill. Bonsai 2 `Q2_0` passes with and without the rows,
+all printed figures equal (the wide one-code tile gives the same result as the
+64x64 one here). On `33035fed` `Q2_0` failed its `gpu` prompt 2 Int8 decode row
+(`kl_max` 1.1091e-02 over 5.9e-3, mean 4.0159e-4 over 3.4e-4, top-k cosine
+0.996275 under 0.9964) and on `2da866610` it passes (`kl_max` 6.3018e-4, mean
+9.9916e-5, cosine 0.999356); `54af6cea` lies between them, not isolated
+(`backlog/mx550-bonsai2-decode-bound.md` has the same figures). `quant_q8`'s `-DLO` build rounds a block's
 scale `amax/127` up to a value f16 holds (`dact`; a subnormal one up to its own
 grid; past f16's largest finite value it keeps the plain build's rounding, so
 65504 below 65520 and inf from there), rounds the first code against it, adds a

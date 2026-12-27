@@ -43,6 +43,13 @@ same doc, "How far one ulp moves the 33-token prompt"). What is left:
   `infr tune check --dev <Intel iGPU> unsloth/ERNIE-4.5-21B-A3B-PT-GGUF:Q4_K_M`
   on an Intel Xe1 machine with enough memory, or on a smaller MoE once one is
   supported.
+- **Discrete Xe1 (Arc A750) turns `gemm.mmq_lo` on for 16 formats**
+  (`intel-xe1-discrete-gemm-mmq-lo`, 2026-12-26) and leaves Q2_0 and PQ2_0 on
+  one code because both pass their gates on one code there and two codes cost
+  speed. The row costs speed; its reason is accuracy: the deep Qwen3 test
+  (`docs/testing/gpu-tolerance.md`, "Two int8 codes per activation"). `Q2_0`
+  failed on `33035fed` and passes on `2da866610`, `54af6cea` between them, not
+  isolated (`docs/backlog/mx550-bonsai2-decode-bound.md` has the figures).
 - **The one-code investigation on the Raptor Lake-U iGPU, and llama.cpp's KLD
   there:** recorded in `docs/testing/gpu-tolerance.md`, "gemma-3 on the
   non-coopmat dp4a tier".

@@ -246,7 +246,10 @@ on 2026-12-26.
 - **Int8 prefill defaults can lose speed and accuracy** (issue #191, #194). On
   the A750 the default missed the deep int8 logit bound; three `gemm.*` settings
   passed it. Gate each card before trusting a default. Elsewhere: integrated Xe1
-  has rows; [discrete is open](../backlog/xe1-discrete-int8-prefill.md).
+  has rows, discrete Xe1 has `intel-xe1-discrete-no-dp4a-kq`,
+  `intel-xe1-discrete-gemm-mmq-wide` and `intel-xe1-discrete-gemm-mmq-lo`
+  (the Arc A750 was measured; [other discrete cards
+  are untimed](../backlog/xe1-discrete-rows-untimed.md)).
 - **Width the driver picks** (#184). An array of one slot per subgroup sized for
   16 lanes overflows at 8. Size by the smallest width or pin it. Elsewhere:
   fixed in the Vulkan `reg` GEMV; unpinned FP reductions are

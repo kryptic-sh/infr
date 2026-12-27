@@ -116,8 +116,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Confirm `ernie-21b-moe` tolerance gate on RX 9060 XT after VRAM settle](tolerance-gate-vram-settle.md)
 - [Kernels that add across lanes at a width the driver picks](unpinned-subgroup-width.md)
 - [Three CPU-vs-Vulkan tests still pass or fail on a whole-vocab logit cosine](vocab-cosine-tests.md)
-- [Discrete Xe1's default int8 prefill misses the deep tolerance bound](xe1-discrete-int8-prefill.md)
-  (#191)
 - [On the Xe1 the 8-row Q4_K verify kernel is compiled at another subgroup width than decode](xe1-verify-subgroup-width.md)
 
 ## Vulkan kernels and performance
@@ -245,6 +243,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [`VK_NV_cooperative_matrix2` is gated and has kernels; no device here reaches them](nvidia-coopmat2-unrun.md)
 - [Qwen3.5-0.8B prefill mixes F32 `native_q8_0` with int8 on the MX550](qwen35-mx550-mixed-prefill.md)
 - [Intel Xe1: register spills not yet audited](xe-anv-register-spills.md)
+- [Discrete Xe1 cards other than the A750 are untimed for the three discrete rows](xe1-discrete-rows-untimed.md)
 - [On the Xe1 the four-output int8 GEMV is slower than the two-output one](xe1-mrow-two-outputs.md)
 - [The Intel ANV rows match every integrated Xe1 GPU](xe1-rows-match-all-xe1.md)
 

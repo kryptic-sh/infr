@@ -1609,15 +1609,22 @@ fn gpu_seam_tolerance_nocoopmat_runs_build_no_coopmat_gemm() {
 
 /// One forced run of `case` per prompt in `prompts`, on its own argmax for [`PRECISION_STEPS`]
 /// decode steps, scoring the prefill rows the gate scores: the precision report merged over the
-/// prompts, and every kernel the runs built.
+/// prompts, every kernel the runs built, and whether the backend had the 16x16x16 f16
+/// cooperative-matrix tile
+/// ([`ForcedLogits::f16_coopmat`](infr_llama::seam::ForcedLogits::f16_coopmat)).
 fn precision_runs(
     case: &forced::Case,
     edit: impl Fn(&mut infr_llama::EngineConfig),
     prompts: &[usize],
-) -> (infr_core::precision::PrecisionReport, Vec<&'static str>) {
+) -> (
+    infr_core::precision::PrecisionReport,
+    Vec<&'static str>,
+    bool,
+) {
     use infr_llama::seam::ForcedOn;
     let mut report = infr_core::precision::PrecisionReport::default();
     let mut kernels = Vec::new();
+    let mut f16_coopmat = false;
     for &pi in prompts {
         let ids = &case.prompts[pi];
         let g = case
@@ -1632,6 +1639,7 @@ fn precision_runs(
                 |_, row| infr_llama::tolerance::gate::argmax(row),
             )
             .unwrap_or_else(|e| panic!("prompt {pi}: {e:#}"));
+        f16_coopmat = g.f16_coopmat;
         report.merge(
             g.precision
                 .as_ref()
@@ -1643,7 +1651,7 @@ fn precision_runs(
             }
         }
     }
-    (report, kernels)
+    (report, kernels, f16_coopmat)
 }
 
 /// Decode steps of each [`precision_runs`] run: the report is a set, which the first steps fill.
@@ -1665,7 +1673,9 @@ fn int8_math(phase: &infr_core::precision::PhaseMath) -> bool {
 /// Every dispatch of `report`'s Linear and attention ops was either tagged with a data type or
 /// marked as doing no arithmetic, every such op had a tagged dispatch, every tagged dispatch's
 /// declared precision agreed with what wrote its inputs, and both phases ran Linears and
-/// attention: a report with a phase missing says nothing of it.
+/// attention: a report with a phase missing says nothing of it. A phase's Linears are those of
+/// [`PhaseMath::linear`](infr_core::precision::PhaseMath::linear) or, over weights stored F32,
+/// of [`PhaseMath::f32_weight`](infr_core::precision::PhaseMath::f32_weight).
 fn assert_precision_complete(what: &str, report: &infr_core::precision::PrecisionReport) {
     let untagged: Vec<_> = report.untagged().collect();
     assert!(
@@ -1679,10 +1689,51 @@ fn assert_precision_complete(what: &str, report: &infr_core::precision::Precisio
     );
     for (phase, p) in [("prefill", &report.prefill), ("decode", &report.decode)] {
         assert!(
-            !p.linear.is_empty() && !p.attention.is_empty(),
+            !(p.linear.is_empty() && p.f32_weight.is_empty()) && !p.attention.is_empty(),
             "{what}: the {phase} phase reports no Linear or no attention: {p}"
         );
     }
+}
+
+/// A report whose two phases both filed `linear` and `f32_weight` Linears, and one attention.
+fn phase_report(
+    linear: &[infr_core::precision::Math],
+    f32_weight: &[&'static str],
+) -> infr_core::precision::PrecisionReport {
+    use infr_core::precision::{Math, PhaseMath, PrecisionReport};
+    let phase = PhaseMath {
+        linear: linear.to_vec(),
+        f32_weight: f32_weight.to_vec(),
+        attention: vec![Math::F32],
+        ..Default::default()
+    };
+    PrecisionReport {
+        prefill: phase.clone(),
+        decode: phase,
+        ..Default::default()
+    }
+}
+
+/// A phase whose Linears all read F32 weights files them apart, and is complete all the same.
+#[test]
+fn precision_complete_takes_linears_over_stored_or_f32_weights() {
+    use infr_core::precision::Math;
+    assert_precision_complete("stored", &phase_report(&[Math::F32], &[]));
+    assert_precision_complete("f32 weights", &phase_report(&[], &["native_gemm_fma"]));
+}
+
+#[test]
+#[should_panic(expected = "the prefill phase reports no Linear or no attention")]
+fn precision_complete_refuses_a_phase_with_no_linear() {
+    assert_precision_complete("no linear", &phase_report(&[], &[]));
+}
+
+#[test]
+#[should_panic(expected = "the decode phase reports no Linear or no attention")]
+fn precision_complete_refuses_a_phase_with_no_attention() {
+    let mut report = phase_report(&[], &["native_gemm_fma"]);
+    report.decode.attention.clear();
+    assert_precision_complete("no attention", &report);
 }
 
 /// The precision report says what a run computed in, and holds against the kernels it built: on
@@ -1701,8 +1752,8 @@ fn gpu_seam_tolerance_precision_float_runs_compute_in_no_int8() {
         return;
     };
     let int8_kernel = |k: &&str| INT8_KERNEL_MARKERS.iter().any(|m| k.contains(m));
-    let (shipped, shipped_k) = precision_runs(&case, forced::int8_on, PRECISION_PROMPTS);
-    let (float, float_k) = precision_runs(
+    let (shipped, shipped_k, _) = precision_runs(&case, forced::int8_on, PRECISION_PROMPTS);
+    let (float, float_k, _) = precision_runs(
         &case,
         |c| {
             forced::int8_on(c);
@@ -1765,8 +1816,8 @@ fn gpu_seam_tolerance_precision_nocoopmat_reports_no_f16_operand() {
     let edit = |name: &'static str| {
         move |c: &mut infr_llama::EngineConfig| forced::gpu_config_edit(name)(c)
     };
-    let (float, _) = precision_runs(&case, edit("gpu-float"), PRECISION_PROMPTS);
-    let (without, _) = precision_runs(&case, edit("gpu-float-nocoopmat"), PRECISION_PROMPTS);
+    let (float, ..) = precision_runs(&case, edit("gpu-float"), PRECISION_PROMPTS);
+    let (without, ..) = precision_runs(&case, edit("gpu-float-nocoopmat"), PRECISION_PROMPTS);
     eprintln!("{device}\nfloat:\n{float}\nwithout the tier:\n{without}");
     assert_precision_complete("float", &float);
     assert_precision_complete("without the tier", &without);
@@ -1809,7 +1860,7 @@ fn gpu_seam_tolerance_precision_reports_a_mixed_decode() {
     let Some(device) = forced::resident_device_for("gemma3-1b", case.bytes) else {
         return;
     };
-    let (r, _) = precision_runs(
+    let (r, ..) = precision_runs(
         &case,
         |c| {
             forced::int8_on(c);
@@ -1851,7 +1902,7 @@ fn gpu_seam_tolerance_precision_router_is_not_mixed() {
     let Some(device) = forced::resident_device_for("qwen3-30b-moe", case.bytes) else {
         return;
     };
-    let (r, _) = precision_runs(
+    let (r, ..) = precision_runs(
         &case,
         |c| {
             forced::int8_on(c);
@@ -1892,6 +1943,11 @@ fn gpu_seam_tolerance_precision_router_is_not_mixed() {
 /// fits the f16 three-pass coopmat tier and the synthetic f32 model's prefill reports f16
 /// operands in its attention, which its `synthetic-f32` row (scored against f32 attention) does
 /// not admit. Prompt 2 is 180 tokens, whose 256-row tile read needs more rows than its context.
+///
+/// The absence of an `attn_qk` kernel says something only where the device has the f16
+/// cooperative-matrix tile, so there the same prompt is run again with every context padded
+/// (`attn_flash.min_kv_deep` = 0), which must build one: without that the absence could not fail.
+/// A device without the tile checks the f32 attention alone and says so.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn a_context_short_of_the_deep_floor_keeps_its_prefill_tail_on_f32_attention() {
@@ -1903,7 +1959,8 @@ fn a_context_short_of_the_deep_floor_keeps_its_prefill_tail_on_f32_attention() {
         180,
         "the prompt the check reasons about"
     );
-    let (report, kernels) = precision_runs(&case, forced::gpu_config_edit("gpu"), &[2]);
+    let (report, kernels, f16_coopmat) =
+        precision_runs(&case, forced::gpu_config_edit("gpu"), &[2]);
     assert_precision_complete("synthetic-f32 prompt 2", &report);
     eprintln!("{report}");
     assert!(
@@ -1918,6 +1975,29 @@ fn a_context_short_of_the_deep_floor_keeps_its_prefill_tail_on_f32_attention() {
             .all(|m| m.class() == MathClass::F32),
         "the prefill's attention is not f32: {}",
         report.prefill
+    );
+    if !f16_coopmat {
+        eprintln!(
+            "checked: the prefill's attention is f32. NOT checked: that padding short contexts \
+             would bring the f16 coopmat attention back, since this device (or its configuration) \
+             has no 16x16x16 f16 cooperative-matrix tile, so no run of it can build an attn_qk \
+             kernel"
+        );
+        return;
+    }
+    let edit = forced::gpu_config_edit("gpu");
+    let (_, padded, _) = precision_runs(
+        &case,
+        |c| {
+            edit(c);
+            c.kernels.vulkan.tune.pin("attn_flash.min_kv_deep", "0");
+        },
+        &[2],
+    );
+    assert!(
+        padded.iter().any(|k| k.starts_with("attn_qk")),
+        "with every context padded the prefill built no f16 coopmat attention, so its absence \
+         above shows nothing: {padded:?}"
     );
 }
 
@@ -1942,7 +2022,7 @@ fn measure_precision() {
         let runs = infr_llama::tolerance::gate::runs_for(table)
             .unwrap_or_else(|| panic!("{table} has no row"));
         for (name, class) in runs {
-            let (r, _) = precision_runs(&case, forced::gpu_config_edit(name), &[0, 1, 2]);
+            let (r, ..) = precision_runs(&case, forced::gpu_config_edit(name), &[0, 1, 2]);
             eprintln!("PRECISION {key} on {device}: {name} ({class:?})\n{r}");
         }
     }

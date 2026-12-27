@@ -122,6 +122,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## Vulkan kernels and performance
 
+- [The activation arena is planned again on every forward](arena-plan-every-forward.md)
 - [The `llama-bench` workload decodes unchained on a GPU](bench-fed-decode-chain.md)
 - [Ternary-Bonsai-2-2B's attention is a third of its deep prefill on the RX 9060 XT](bonsai2-attention-at-depth.md)
 - [A lost GPU hangs the tensor-parallel all-reduce](bounded-all-reduce-wait.md)
@@ -170,6 +171,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [What keeps an MTP verify batch off the decode step's bits](mtp-verify-bit-identity.md)
 - [Multi-GPU modes infr does not have](multi-gpu-modes-missing.md)
 - [Multi-GPU wrappers and shader bodies, 2026-11-12: fixed, refused and left](multi-gpu-wrappers-left.md)
+- [Multi-row norms on wide models take the slow fused Q8 kernel](multi-row-fused-q8-wide.md)
 - [Audit existing capability usage and add next-gen NVIDIA/AMD probes & opt-in kernels](nextgen-vulkan-capabilities.md)
 - [NVFP4 still decodes per element](nvfp4-run-decode.md)
 - [The shader-core count exists on every vendor; of the occupancy constants, only the prefill GEMM split-K uses it](occupancy-constants-core-count.md)
@@ -177,6 +179,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Values can now be tuned per architecture; a per-kernel subgroup width only for converted kernels](per-architecture-tuning-left.md)
 - [Review findings on the PR 105 to 107 follow-ups, not yet fixed](pr-followup-review-findings.md)
 - [What the packed Q4_K header load left](q4k-packed-metadata-left.md)
+- [Qwen3-1.7B `pp512@d16384` is 4% behind v0.10.0 on the RX 7900 XTX](qwen3-deep-prefill-v010-gap.md)
 - [Qwen35 resume and the ring guard: what is left](qwen35-resume-ring-guard.md)
 - [Qwen3.6-35B prefill trails llama.cpp on the RX 7900 XTX](qwen36-deep-prefill-xtx.md)
 - [Two buffers of a `Recorder` call can be swapped unnoticed](recorder-arg-structs.md)

@@ -24,6 +24,11 @@ pub enum ActivatedListener {
     Unix(UnixListener),
 }
 
+/// Duplicate a file descriptor without taking ownership of the original.
+pub fn dup2(raw: std::os::unix::io::RawFd, target: std::os::unix::io::RawFd) -> libc::c_int {
+    unsafe { libc::dup2(raw, target) }
+}
+
 /// Duplicate systemd's sole inherited listener on Linux.
 ///
 /// # Errors

@@ -29,4 +29,3 @@ futures-util = "0.3"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 tempfile = "3"
-libc.workspace = true

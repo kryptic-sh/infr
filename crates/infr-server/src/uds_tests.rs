@@ -198,7 +198,7 @@ fn spawn_inheriting_tcp(
     // from, and clears cloexec so the following exec keeps it.
     unsafe {
         cmd.pre_exec(move || {
-            if libc::dup2(raw, 3) < 0 {
+            if infr_plat::socket::dup2(raw, 3) < 0 {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())

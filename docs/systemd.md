@@ -2,10 +2,11 @@
 
 On Linux, systemd can own infr's listening socket and start `infr serve` with
 that socket already open. The socket may be a TCP port or a filesystem
-Unix-domain socket. The first request waits while the model loads. With `serve.idle_exit_secs` at `0` (the default) the process stays up until it
-is stopped. Set `INFR_SERVE_IDLE_EXIT_SECS` to give the model back after that
-many quiet seconds; the next connection starts it again. A request that is
-still generating, including one whose client already hung up, keeps it up.
+Unix-domain socket. The first request waits while the model loads. With
+`serve.idle_exit_secs` at `0` (the default) the process stays up until it is
+stopped. Set `INFR_SERVE_IDLE_EXIT_SECS` to give the model back after that many
+quiet seconds; the next connection starts it again. A request that is still
+generating, including one whose client already hung up, keeps it up.
 
 Socket activation is Linux-only. On any other platform, a `LISTEN_PID` that
 names this process is an error. An unset or foreign `LISTEN_PID` means "no
@@ -51,9 +52,9 @@ the service and restarting the socket after `daemon-reload`.
 ## One socket per model (template units)
 
 When several models should start independently, use the template units
-`infr@.socket` and `infr@.service`. The instance name becomes part of the
-socket path and selects an environment file under `$XDG_CONFIG_HOME` (or
-`~/.config`), which survives a reboot. `$XDG_RUNTIME_DIR` does not.
+`infr@.socket` and `infr@.service`. The instance name becomes part of the socket
+path and selects an environment file under `$XDG_CONFIG_HOME` (or `~/.config`),
+which survives a reboot. `$XDG_RUNTIME_DIR` does not.
 
 ```bash
 mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/infr" ~/.config/systemd/user
@@ -64,9 +65,9 @@ systemctl --user enable --now infr@YOUR_NAME.socket
 curl --unix-socket "$XDG_RUNTIME_DIR/infr/YOUR_NAME.sock" http://localhost/health
 ```
 
-The socket is `%t/infr/%i.sock`, mode `0600`, owned by your user. `MODEL` is
-the variable the template's `ExecStart` expands. It is not an `INFR_` setting:
-infr never reads it. As above, enable the **socket**, not the service.
+The socket is `%t/infr/%i.sock`, mode `0600`, owned by your user. `MODEL` is the
+variable the template's `ExecStart` expands. It is not an `INFR_` setting: infr
+never reads it. As above, enable the **socket**, not the service.
 
 User units normally stop when the user manager exits. If the server must remain
 available while you are logged out, enable lingering for your user:
@@ -115,8 +116,9 @@ the socket unit.
 
 - Use `Accept=no`: infr serves every connection on one shared listener.
 - Pass exactly one listening stream socket: TCP on IPv4 or IPv6, or a filesystem
-  Unix-domain socket. Several listeners are rejected.
-- `NonBlocking=yes` belongs in the service. infr also sets nonblocking mode when
-  it imports the listener.
+  Unix-domain socket. Several listeners are rejected. `NonBlocking=yes` belongs
+  in the socket unit, so systemd passes a nonblocking listener; it is a
+  `[Socket]` directive (`systemd.socket(5)`), not a service key. infr also sets
+  nonblocking mode when it imports the listener.
 - Use `Restart=on-failure`, not `always`. A clean exit should stay stopped until
   another connection arrives.

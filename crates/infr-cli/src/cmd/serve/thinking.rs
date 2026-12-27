@@ -55,7 +55,7 @@ pub(super) fn resolve(
         ) => match support.refusal(effort) {
             Some(raised) => Err(ParamError {
                 param: field,
-                message: refused_level(effort, support, raised),
+                message: refused_level(field, effort, support, raised),
             }),
             None => Ok(Some(thinking)),
         },
@@ -74,9 +74,9 @@ pub(super) fn resolve(
     }
 }
 
-/// The refusal of `effort`: the levels the template takes, or what it said where they are not
-/// told apart.
-fn refused_level(effort: Effort, support: &ThinkingSupport, raised: &str) -> String {
+/// The refusal of the `effort` that `field` asked for: the levels the template takes, or what it
+/// said where they are not told apart.
+fn refused_level(field: &str, effort: Effort, support: &ThinkingSupport, raised: &str) -> String {
     let none = (support.can_switch_off() == Some(true)).then_some("none");
     let takes = match support.accepted_levels() {
         Some(levels) => {
@@ -93,16 +93,16 @@ fn refused_level(effort: Effort, support: &ThinkingSupport, raised: &str) -> Str
     };
     match takes {
         Some(takes) => format!(
-            "reasoning_effort \"{}\" is not a level this model takes; it takes {takes}",
+            "{field} \"{}\" is not a level this model takes; it takes {takes}",
             effort.as_str()
         ),
-        None => template_refused_level(effort, raised),
+        None => template_refused_level(field, effort, raised),
     }
 }
 
 /// The refusal of `effort` in the template's own words.
-pub(super) fn template_refused_level(effort: Effort, raised: &str) -> String {
-    let refused = format!("reasoning_effort \"{}\"", effort.as_str());
+pub(super) fn template_refused_level(field: &str, effort: Effort, raised: &str) -> String {
+    let refused = format!("{field} \"{}\"", effort.as_str());
     with_what_it_says(
         &format!("{refused}: the chat template refused the level"),
         raised,

@@ -464,7 +464,7 @@ fn level_or_messages_refused(
     match renderer.render_as(messages, tools, without) {
         Ok(_) => infr_server::ParamError {
             param: field,
-            message: thinking::template_refused_level(effort, message),
+            message: thinking::template_refused_level(field, effort, message),
         }
         .into(),
         Err(e) => template_refused(e),

@@ -2,7 +2,7 @@
 
 **Status:** approved by the owner 2026-12-26, decisions D1 to D4 included. The
 audit was made the same day against `8ba824481` and is folded in below. Slices 1
-to 7 are done; slice 8 is next. Its findings come from reading: confirm each
+to 8 are done; slice 9 is next. Its findings come from reading: confirm each
 with a failing test first.
 
 ## Goal
@@ -91,10 +91,8 @@ order; 6 and 7 can overlap 4 and 5; Responses needs 5 to 7 only.
    the first-token signal.
 7. **Engine (done):** thinking and effort per request, one call at most; the
    chat fields that use them.
-8. **Messages, not streamed,** `count_tokens`, and sign-in by `x-api-key`. A
-   route that admits a request and only counts its tokens must claim its
-   `RequestCount`, or it counts as cancelled. A deadline that fires as a stop
-   sequence ends the reply turns `Finish::StopSequence` into `Length`.
+8. **Messages, not streamed,** `count_tokens`, and sign-in by `x-api-key`
+   **(done)**.
 9. **Messages streamed,** with early headers and pings.
 10. **Claude Code:** folding, attribution, tool references, recorded requests,
     prefix-reuse tests, the guide.

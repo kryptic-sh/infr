@@ -98,6 +98,14 @@ impl Script {
         }
     }
 
+    /// A reply whose preparation counts a prompt of `tokens` tokens.
+    pub fn counting(tokens: u32) -> Self {
+        Self {
+            prompt: Some(tokens),
+            ..Self::default()
+        }
+    }
+
     fn record(&self, seen: Seen) {
         self.seen.lock().unwrap().push(seen);
     }

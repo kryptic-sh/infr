@@ -69,7 +69,7 @@ fn unreasoning_backend() -> ScriptBackend {
 }
 
 /// [`ScriptBackend`] behind the server's generator contract.
-struct Scripted(ScriptBackend);
+pub(super) struct Scripted(pub(super) ScriptBackend);
 
 impl ChatGenerator for Scripted {
     fn chat(

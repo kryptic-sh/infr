@@ -1,4 +1,5 @@
-//! Bearer authentication, and the tenant a presented key stands for.
+//! API key authentication, by `Authorization: Bearer` or `x-api-key`, and the tenant a presented
+//! key stands for.
 
 use axum::{
     extract::{Request, State},
@@ -9,7 +10,7 @@ use axum::{
 use infr_core::config::Config;
 use subtle::ConstantTimeEq;
 
-use crate::{AppState, Failure, FailureKind, openai_response};
+use crate::{AppState, Failure, FailureKind, error::response_for};
 
 /// [`auth_gate`] as a layer, for the route that takes a body. A handler's extractors all run
 /// before its first statement, so a check inside the handler comes AFTER the JSON body has been
@@ -18,16 +19,13 @@ use crate::{AppState, Failure, FailureKind, openai_response};
 /// headers alone.
 pub async fn require_auth(State(state): State<AppState>, req: Request, next: Next) -> Response {
     if let Some(denied) = auth_gate(&state.cfg, req.headers()) {
-        return openai_response(&denied);
+        return response_for(req.uri().path(), &denied);
     }
     next.run(req).await
 }
 
-/// Optional bearer-token gate. `keys` is the configured API keys (`INFR_API_KEYS`), empty when auth
-/// is DISABLED — in which case every request is allowed (default; preserves existing localhost
-/// usage). When keys ARE configured, the request must carry `Authorization: Bearer <key>` with a
-/// token that matches one of them; the answer is the matching key's position in `keys`, which is
-/// what names the key's tenant, or `None` for a refusal.
+/// The bearer token of `auth_header`, matched against the configured API keys (`INFR_API_KEYS`):
+/// the matching key's position in `keys`, which is what names the key's tenant, or `None`.
 ///
 /// The token comparison is CONSTANT TIME ([`subtle::ConstantTimeEq`]), not `==`. `str`/`[u8]`
 /// equality bails out at the first differing byte, so the time to answer a request grows with how
@@ -53,6 +51,11 @@ pub fn matching_key(keys: &[&str], auth_header: Option<&str>) -> Option<usize> {
         .and_then(|h| h.split_once(' '))
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
         .map(|(_, rest)| rest.trim())?;
+    key_position(keys, tok)
+}
+
+/// Where `tok` stands among `keys`, compared in constant time as [`matching_key`] describes.
+fn key_position(keys: &[&str], tok: &str) -> Option<usize> {
     keys.iter().enumerate().fold(None, |found, (i, key)| {
         let hit = bool::from(tok.as_bytes().ct_eq(key.as_bytes()));
         found.or_else(|| hit.then_some(i))
@@ -64,7 +67,20 @@ pub fn authorization(headers: &HeaderMap) -> Option<&str> {
     headers.get("authorization").and_then(|v| v.to_str().ok())
 }
 
-/// The optional bearer gate every PROTECTED route runs first: a [`Failure`] when the request must
+/// The key `headers` present, by `Authorization: Bearer` or by `x-api-key`, which Anthropic's
+/// clients send. Either one matching admits the request, under the same rules; both are compared
+/// whichever matched. Where both match, and different keys, the Bearer one names the tenant. Of a
+/// repeated `x-api-key` the first is read, and one that is not text is no key.
+pub fn presented_key(keys: &[&str], headers: &HeaderMap) -> Option<usize> {
+    let bearer = matching_key(keys, authorization(headers));
+    let api_key = headers
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|k| key_position(keys, k.trim()));
+    bearer.or(api_key)
+}
+
+/// The optional key gate every PROTECTED route runs first: a [`Failure`] when the request must
 /// be refused, `None` when it may proceed.
 ///
 /// Enforced ONLY when `serve.api_keys` (`INFR_API_KEYS`) configures a key; with none this returns
@@ -81,7 +97,7 @@ pub fn auth_gate(cfg: &Config, headers: &HeaderMap) -> Option<Failure> {
     if keys.is_empty() {
         return None;
     }
-    matching_key(&keys, authorization(headers))
+    presented_key(&keys, headers)
         .is_none()
         .then(|| FailureKind::Unauthorized.into())
 }
@@ -102,8 +118,7 @@ pub fn request_tenant(cfg: &Config, headers: &HeaderMap) -> Option<u32> {
     if !partitions_prefix_cache(cfg) {
         return None;
     }
-    matching_key(&configured_api_keys(cfg), authorization(headers))
-        .and_then(|i| u32::try_from(i).ok())
+    presented_key(&configured_api_keys(cfg), headers).and_then(|i| u32::try_from(i).ok())
 }
 
 /// Refuse to start with `serve.prefix_cache_per_key` on and no API key: the cache is partitioned

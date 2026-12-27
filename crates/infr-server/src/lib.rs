@@ -1,5 +1,5 @@
-//! OpenAI-compatible HTTP server (axum + SSE). Talks to `infr-chat` and `infr-core`'s config and
-//! shutdown — never the GPU.
+//! OpenAI- and Anthropic-compatible HTTP server (axum + SSE). Talks to `infr-chat` and
+//! `infr-core`'s config and shutdown — never the GPU.
 //!
 //! The wire mapping follows the OpenAI chat-completions shape: replies stream as
 //! `chat.completion.chunk` deltas, reasoning text goes in `reasoning_content`, apart from
@@ -13,6 +13,8 @@
 //!   GET  /status                -> JSON: per-model backend, device, ctx, slots, memory (auth)
 //!   POST /v1/chat/completions   -> chat.completion | SSE chat.completion.chunk stream   (auth)
 //!   POST /v1/completions        -> text_completion | SSE text_completion stream (raw prompt, no template) (auth)
+//!   POST /v1/messages           -> Anthropic `message`, not streamed (see `anthropic`)  (auth)
+//!   POST /v1/messages/count_tokens -> { input_tokens }, without generating             (auth)
 //!
 //! Process-level limits bound a request: `serve.max_reply_tokens` (tokens per reply — see
 //! `clamp_max_tokens`) and `serve.request_timeout_secs` (per-request wall-clock deadline, covering
@@ -55,6 +57,7 @@ use infr_core::config::{Config, TEMPERATURE_RANGE, TOP_P_RANGE};
 use serde::{Deserialize, Serialize};
 
 mod admit;
+mod anthropic;
 mod auth;
 mod chat;
 mod completions;
@@ -145,6 +148,16 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/chat/completions",
             post(chat_completions_handler)
+                .route_layer(middleware::from_fn_with_state(state.clone(), require_auth)),
+        )
+        .route(
+            anthropic::MESSAGES_PATH,
+            post(anthropic::messages_handler)
+                .route_layer(middleware::from_fn_with_state(state.clone(), require_auth)),
+        )
+        .route(
+            "/v1/messages/count_tokens",
+            post(anthropic::count_tokens_handler)
                 .route_layer(middleware::from_fn_with_state(state.clone(), require_auth)),
         )
         .route(

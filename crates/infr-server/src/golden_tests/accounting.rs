@@ -10,6 +10,13 @@ use tokio::sync::Semaphore;
 struct Route {
     path: &'static str,
     body: fn(&str, &str) -> String,
+    /// Whether it takes `stream: true`.
+    streams: bool,
+    /// Its words for an over-long prompt and for a failure of the server's own.
+    too_long: &'static str,
+    internal: &'static str,
+    /// What a reply cut by the deadline holds.
+    cut: &'static str,
 }
 
 const ROUTES: &[Route] = &[
@@ -18,10 +25,30 @@ const ROUTES: &[Route] = &[
         body: |model, extra| {
             format!(r#"{{"model":"{model}","messages":[{{"role":"user","content":"hi"}}]{extra}}}"#)
         },
+        streams: true,
+        too_long: "context_length_exceeded",
+        internal: "server_error",
+        cut: r#""finish_reason":"length""#,
     },
     Route {
         path: TEXT,
         body: |model, extra| format!(r#"{{"model":"{model}","prompt":"Once"{extra}}}"#),
+        streams: true,
+        too_long: "context_length_exceeded",
+        internal: "server_error",
+        cut: r#""finish_reason":"length""#,
+    },
+    Route {
+        path: "/v1/messages",
+        body: |model, extra| {
+            format!(
+                r#"{{"model":"{model}","max_tokens":16,"messages":[{{"role":"user","content":"hi"}}]{extra}}}"#
+            )
+        },
+        streams: false,
+        too_long: "prompt is too long",
+        internal: "api_error",
+        cut: r#""stop_reason":"max_tokens""#,
     },
 ];
 
@@ -300,16 +327,21 @@ async fn end(route: &Route, way: Way, stream: bool) -> (AppState, Router) {
     let request = post(route.path, (route.body)(model, &extra));
     match way {
         Way::Replied { says, .. } => {
+            let says = match says {
+                "context_length_exceeded" => route.too_long,
+                "server_error" => route.internal,
+                says => says,
+            };
             let reply = Reply::read(router.clone(), request).await.0;
             assert!(reply.contains(says), "{says:?} in {reply}");
         }
         Way::NoEngine => {
             let reply = Reply::read(router.clone(), request).await.0;
-            assert!(reply.contains("server_error"), "{reply}");
+            assert!(reply.contains(route.internal), "{reply}");
         }
         Way::CutByDeadline => {
             let reply = Reply::read(router.clone(), request).await.0;
-            assert!(reply.contains(r#""finish_reason":"length""#), "{reply}");
+            assert!(reply.contains(route.cut), "{reply}");
         }
         Way::ShuttingDown => {
             state.models[0].slots.close();
@@ -386,7 +418,9 @@ async fn every_ending_is_counted_on_every_route_streamed_or_not() {
                 name, way, counted, ..
             } = ending;
             [(false, counted[0]), (true, counted[1])]
-                .map(|(stream, want)| (name, way, route, stream, want))
+                .into_iter()
+                .filter(|&(stream, _)| route.streams || !stream)
+                .map(move |(stream, want)| (name, way, route, stream, want))
         })
     });
     let checks = cases.map(|(name, way, route, stream, want)| async move {
@@ -411,5 +445,8 @@ async fn every_ending_is_counted_on_every_route_streamed_or_not() {
 #[test]
 fn every_route_that_generates_has_a_row_here() {
     let rows = ROUTES.iter().map(|r| r.path).collect();
-    assert_eq!(post_routes(), rows);
+    let mut generating = post_routes();
+    // It only counts: `messages` tests its counting.
+    generating.remove("/v1/messages/count_tokens");
+    assert_eq!(generating, rows);
 }

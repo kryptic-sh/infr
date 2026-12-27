@@ -1,6 +1,9 @@
 //! `infr serve` and `infr multi`.
 
 mod generator;
+#[cfg(test)]
+#[path = "serve/messages_tests.rs"]
+mod messages_tests;
 mod reply;
 mod stops;
 #[cfg(test)]

@@ -107,6 +107,12 @@ impl ServeStats {
         self.lifetime.fold_completion(rec);
     }
 
+    /// Fold one request that was answered without generating.
+    pub(super) fn fold_answered(&self) {
+        self.interval_completed.fetch_add(1, Ordering::Relaxed);
+        self.lifetime.fold_answered();
+    }
+
     /// Fold one request that ended in an error. Its partial deltas are already counted; there is no
     /// [`ChatOutcome`] to reconcile against, so nothing is corrected.
     pub(super) fn fold_failure(&self) {

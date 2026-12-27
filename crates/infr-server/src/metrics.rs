@@ -132,6 +132,10 @@ impl Lifetime {
         self.request_duration.observe(rec.total);
     }
 
+    pub(crate) fn fold_answered(&self) {
+        self.ok.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub(crate) fn fold_failure(&self) {
         self.failed.fetch_add(1, Ordering::Relaxed);
     }

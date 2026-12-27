@@ -368,7 +368,7 @@ pub enum Cmd {
         #[command(flatten)]
         sampling: SamplingOpts,
     },
-    /// Start the OpenAI-compatible HTTP API (auto-pulls if missing).
+    /// Start the HTTP API, OpenAI's and Anthropic's Messages (auto-pulls if missing).
     Serve {
         model: String,
         #[arg(long, default_value = "127.0.0.1:8080")]
@@ -402,11 +402,11 @@ pub enum Cmd {
         /// unset); see the shared `DeviceOpts` flags below.
         #[command(flatten)]
         device: DeviceOpts,
-        /// Sampling flags are the SERVER DEFAULTS — a per-request OpenAI field still overrides them.
+        /// Sampling flags are the SERVER DEFAULTS — a per-request field still overrides them.
         #[command(flatten)]
         sampling: SamplingOpts,
     },
-    /// Host SEVERAL models at once, each pinned to a physical GPU, on ONE OpenAI-compatible server
+    /// Host SEVERAL models at once, each pinned to a physical GPU, on ONE HTTP server
     /// (routed by model name). Data-parallel multi-device serving: `infr multi qwen@Vulkan0
     /// gemma@Vulkan1` runs the two models concurrently on the two GPUs — a request naming a model is
     /// dispatched to the generator on that model's device. Each spec is `MODEL[@VulkanN]` (a `.gguf`

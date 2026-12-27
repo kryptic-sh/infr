@@ -13,6 +13,7 @@ mod facts;
 mod inputs;
 mod listing;
 mod logs;
+mod messages;
 mod script;
 mod timing;
 

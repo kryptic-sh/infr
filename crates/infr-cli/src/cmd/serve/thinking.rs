@@ -77,7 +77,10 @@ pub(super) fn resolve(
 /// The refusal of the `effort` that `field` asked for: the levels the template takes, or what it
 /// said where they are not told apart.
 fn refused_level(field: &str, effort: Effort, support: &ThinkingSupport, raised: &str) -> String {
-    let none = (support.can_switch_off() == Some(true)).then_some("none");
+    // `none` is a value of the chat route's field alone: the Messages API switches reasoning off
+    // by `thinking`, and refuses `none` as an effort.
+    let none =
+        (field == "reasoning_effort" && support.can_switch_off() == Some(true)).then_some("none");
     let takes = match support.accepted_levels() {
         Some(levels) => {
             let levels = levels.into_iter().map(Effort::as_str);

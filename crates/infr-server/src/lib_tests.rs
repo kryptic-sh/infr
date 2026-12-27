@@ -783,8 +783,8 @@ impl ChatGenerator for TenantRecorder {
     }
 }
 
-/// Each API key is its own tenant when the prefix cache is kept apart per key, on the chat and
-/// the completions route alike: the same key is the same tenant every time, two keys are two, and
+/// Each API key is its own tenant when the prefix cache is kept apart per key, on every
+/// generating route alike: the same key is the same tenant every time, two keys are two, and
 /// the tenant is a position, never the token. Unset, that is the case with more than one key; the
 /// setting decides either way when given.
 #[tokio::test]
@@ -794,26 +794,32 @@ async fn the_tenant_follows_the_key_only_when_the_cache_is_partitioned() {
             "/v1/chat/completions" => {
                 r#"{"model":"m","messages":[{"role":"user","content":"hi"}]}"#
             }
+            "/v1/messages" => {
+                r#"{"model":"m","max_tokens":4,"messages":[{"role":"user","content":"hi"}]}"#
+            }
             _ => r#"{"model":"m","prompt":"hi"}"#,
         };
-        Request::builder()
+        let request = Request::builder()
             .method("POST")
             .uri(uri)
-            .header("content-type", "application/json")
-            .header("authorization", format!("Bearer {key}"))
-            .body(Body::from(body))
-            .unwrap()
+            .header("content-type", "application/json");
+        // The Messages API's clients send the key in a header of its own.
+        let request = match uri {
+            "/v1/messages" => request.header("x-api-key", key),
+            _ => request.header("authorization", format!("Bearer {key}")),
+        };
+        request.body(Body::from(body)).unwrap()
     };
     let two = ["alpha", "beta"];
     // An empty entry is no key: this is one.
     let one = ["alpha", ""];
-    let apart = [Some(0), Some(1), Some(0), Some(1)];
+    let apart = [Some(0), Some(1), Some(0), Some(1), Some(0), Some(1)];
     for (keys, per_key, want) in [
         (two, None, apart),
         (two, Some(true), apart),
-        (two, Some(false), [None; 4]),
-        (one, None, [None; 4]),
-        (one, Some(true), [Some(0); 4]),
+        (two, Some(false), [None; 6]),
+        (one, None, [None; 6]),
+        (one, Some(true), [Some(0); 6]),
     ] {
         let rec = Arc::new(TenantRecorder(Default::default()));
         let mut cfg = Config::default();
@@ -825,6 +831,8 @@ async fn the_tenant_follows_the_key_only_when_the_cache_is_partitioned() {
             ("/v1/chat/completions", "beta"),
             ("/v1/completions", "alpha"),
             ("/v1/completions", "beta"),
+            ("/v1/messages", "alpha"),
+            ("/v1/messages", "beta"),
         ] {
             let key = if keys.contains(&key) { key } else { "alpha" };
             let resp = router.clone().oneshot(route(uri, key)).await.unwrap();
@@ -835,6 +843,53 @@ async fn the_tenant_follows_the_key_only_when_the_cache_is_partitioned() {
             want,
             "keys {keys:?}, serve.prefix_cache_per_key = {per_key:?}"
         );
+    }
+}
+
+/// Two headers, or one twice: the Bearer key names the tenant, the first `x-api-key` is the one
+/// read, and one that is not text is no key.
+#[tokio::test]
+async fn a_request_with_several_keys_has_one_tenant() {
+    type Headers<'a> = &'a [(&'a str, &'a [u8])];
+    let cases: &[(Headers, Option<u32>)] = &[
+        (
+            &[("authorization", b"Bearer alpha"), ("x-api-key", b"beta")],
+            Some(0),
+        ),
+        (
+            &[("x-api-key", b"alpha"), ("authorization", b"Bearer beta")],
+            Some(1),
+        ),
+        (&[("x-api-key", b"beta"), ("x-api-key", b"alpha")], Some(1)),
+        (&[("x-api-key", b"wrong"), ("x-api-key", b"alpha")], None),
+        (&[("x-api-key", b"alpha\xff")], None),
+        (
+            &[("x-api-key", b"\xff"), ("authorization", b"Bearer beta")],
+            Some(1),
+        ),
+    ];
+    for &(headers, tenant) in cases {
+        let rec = Arc::new(TenantRecorder(Default::default()));
+        let mut cfg = Config::default();
+        cfg.serve.api_keys = Some(vec!["alpha".into(), "beta".into()]);
+        let router = build_router(AppState::new(rec.clone(), "m", 1, Arc::new(cfg)));
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/v1/messages")
+            .header("content-type", "application/json");
+        for &(name, value) in headers {
+            let value = axum::http::HeaderValue::from_bytes(value).unwrap();
+            request = request.header(name, value);
+        }
+        let body = r#"{"model":"m","max_tokens":4,"messages":[{"role":"user","content":"hi"}]}"#;
+        let resp = router.oneshot(request.body(Body::from(body)).unwrap());
+        let status = resp.await.unwrap().status();
+        match tenant {
+            Some(_) => assert_eq!(status, StatusCode::OK, "{headers:?}"),
+            None => assert_eq!(status, StatusCode::UNAUTHORIZED, "{headers:?}"),
+        }
+        let reached: Vec<_> = tenant.map(Some).into_iter().collect();
+        assert_eq!(*rec.0.lock().unwrap(), reached, "{headers:?}");
     }
 }
 

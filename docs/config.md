@@ -685,11 +685,12 @@ And host-side stage timing was five knobs, one per pipeline (`INFR_PROF`,
 `INFR_PROF_DEC`, `INFR_PROF_PF`, `INFR_MTP_TIME`, `INFR_DIFFUSION_TIME`) — it is
 all `stages`. Old spellings were dropped cleanly and are simply no longer read.
 
-**`[serve]`** — `api_keys` (`INFR_API_KEYS`; the bearer tokens the API accepts,
-one per client — a comma-separated list in the environment and `--set`, a list
-in the file; unset, **empty** or only empty entries means no auth. Entries are
-trimmed and empty ones dropped, in the file, the environment and `--set` alike.
-It gates `/v1/chat/completions`, `/v1/completions`, `/v1/models`,
+**`[serve]`** — `api_keys` (`INFR_API_KEYS`; the keys the API accepts, as
+`Authorization: Bearer` or `x-api-key`, one per client — a comma-separated list
+in the environment and `--set`, a list in the file; unset, **empty** or only
+empty entries means no auth. Entries are trimmed and empty ones dropped, in the
+file, the environment and `--set` alike. It gates `/v1/chat/completions`,
+`/v1/completions`, `/v1/messages`, `/v1/messages/count_tokens`, `/v1/models`,
 `/v1/models/{id}`, `/metrics` and `/status`, never `/health`),
 `prefix_cache_per_key` (below), `max_reply_tokens`, `request_timeout_secs`
 (per-request wall-clock deadline in seconds; `0`, the default, means no deadline

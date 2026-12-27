@@ -1,5 +1,6 @@
 //! The OpenAI wording of a [`Failure`]: its status, envelope, `type`, `code` and message, as an
-//! HTTP reply or a stream's error frame. And [`ParamError`], a generator's refusal of a field.
+//! HTTP reply or a stream's error frame, and the choice between it and [`crate::anthropic`]'s by
+//! path. And [`ParamError`], a generator's refusal of a field.
 
 use std::borrow::Cow;
 
@@ -9,7 +10,7 @@ use axum::{
     response::{IntoResponse, Response, sse::Event},
 };
 
-use crate::{ContextLengthExceeded, Failure, FailureKind};
+use crate::{ContextLengthExceeded, Failure, FailureKind, anthropic};
 
 /// How the envelope classes a failure.
 enum Class {
@@ -58,8 +59,8 @@ pub fn openai_status(kind: &FailureKind) -> StatusCode {
     }
 }
 
-/// What the client is told.
-fn message(kind: &FailureKind) -> Cow<'_, str> {
+/// What the client is told, in the words both APIs share.
+pub fn message(kind: &FailureKind) -> Cow<'_, str> {
     match kind {
         FailureKind::InvalidParam(text)
         | FailureKind::InvalidBody(text)
@@ -107,6 +108,16 @@ fn body(failure: &Failure) -> serde_json::Value {
 /// The failure as an OpenAI client's HTTP reply.
 pub fn openai_response(failure: &Failure) -> Response {
     (openai_status(&failure.kind), Json(body(failure))).into_response()
+}
+
+/// The failure as the HTTP reply of the API that `path` belongs to, for a layer that answers
+/// before a route does.
+pub fn response_for(path: &str, failure: &Failure) -> Response {
+    if anthropic::serves(path) {
+        anthropic::error_response(failure)
+    } else {
+        openai_response(failure)
+    }
 }
 
 /// The failure as a terminal SSE error frame: `data: {"error":{...}}`. Distinguishable from a

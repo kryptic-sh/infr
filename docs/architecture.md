@@ -41,7 +41,7 @@ milestone table is in `git log`:
 | Model        | DiffusionGemma                     | every arch string listed below, DiffusionGemma among them                                                                                                   |
 | GPU backend  | Vulkan on AMD (RADV)               | Vulkan (AMD/NVIDIA/Intel, incl. iGPU/UMA), native **Metal**, and a **CPU reference** — one `Backend` trait                                                  |
 | Decode       | diffusion (block denoise)          | autoregressive **and** block-diffusion; MTP speculative is built but **parked** ([`docs/models/mtp.md`](models/mtp.md))                                     |
-| API          | OpenAI-compatible HTTP (streaming) | same, plus a persistent KV prefix cache and multi-slot serve                                                                                                |
+| API          | OpenAI-compatible HTTP (streaming) | same, plus Anthropic's Messages API (not streamed yet), a persistent KV prefix cache and multi-slot serve                                                   |
 | Perf         | "correct and usable"               | benchmarked against llama.cpp per model × quant — [`perf/results.md`](perf/results.md)                                                                      |
 
 **Architectures accepted today** — what actually decides acceptance is the match
@@ -144,7 +144,7 @@ infr/
 │   ├── infr-hub        # model resolve + download into the shared HuggingFace Hub cache
 │   ├── infr-llama      # Config, arch table, the unified seam runner, tokenizer, sampling, diffusion
 │   ├── infr-chat       # chat templating + the tool-call dialects
-│   ├── infr-server     # axum OpenAI-compatible HTTP + SSE
+│   ├── infr-server     # axum HTTP + SSE: the OpenAI and Anthropic APIs
 │   ├── infr-cli        # the `infr` binary (clap subcommands)
 │   ├── infr-prof       # per-op profiling front-end
 │   ├── infr-prof-rt    # profiling runtime hooks
@@ -178,7 +178,7 @@ outside users: then split that crate out into its own repository, as `heapr` and
 infr pull    <model-ref>        # download + cache (HF GGUF or safetensors repo, or a path)
 infr devices                    # list the Vulkan GPUs, marking the default
 infr run     <model-ref> [msg]  # interactive terminal chat (auto-pulls)
-infr serve   <model-ref>        # OpenAI-compatible HTTP API (streaming)
+infr serve   <model-ref>        # HTTP API: OpenAI's, and Anthropic's Messages
 infr multi   <spec>…            # data-parallel: MODEL[@VulkanN] per GPU, Vulkan only
 infr tune <show|list|check|audit>  # the Vulkan tuning table: what matched, every parameter,
                                 #   scoring a device against the CPU reference, auditing the rows

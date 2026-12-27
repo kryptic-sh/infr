@@ -15,7 +15,7 @@ use axum::{
 };
 use infr_core::config::Config;
 
-use crate::{AppState, FailureKind, configured_api_keys, openai_response};
+use crate::{AppState, FailureKind, configured_api_keys, error::response_for};
 
 /// The loopback names a keyless loopback server answers to, whatever loopback address it is bound
 /// to. IPv6 literals keep the brackets a `Host` header spells them with.
@@ -63,7 +63,8 @@ pub async fn host_gate(State(state): State<AppState>, req: Request, next: Next) 
             "refused a request for a host not in serve.allowed_hosts"
         );
     }
-    openai_response(&FailureKind::HostRefused(host.unwrap_or_default().into()).into())
+    let refused = FailureKind::HostRefused(host.unwrap_or_default().into()).into();
+    response_for(req.uri().path(), &refused)
 }
 
 /// The configured `serve.allowed_hosts`, `None` when unset — or set to nothing, an empty value

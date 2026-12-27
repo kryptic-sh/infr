@@ -91,8 +91,8 @@ pub fn check(req: &ChatRequest) -> Result<(), Unsupported> {
     Ok(())
 }
 
-/// A key the client named, bounded and on one line, for a refusal to repeat.
-fn short_name(key: &str) -> String {
+/// A name the client sent, bounded and on one line, for a refusal to repeat.
+pub fn short_name(key: &str) -> String {
     key.chars()
         .take(ECHOED_KEY_CAPACITY)
         .map(|c| if c.is_control() { ' ' } else { c })

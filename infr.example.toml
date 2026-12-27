@@ -690,8 +690,9 @@ metal_debug = false
 # ── serve ────────────────────────────────────────────────────────────────────
 
 [serve]
-# Bearer tokens for the HTTP API, one per client. Unset, empty, or only empty
-# entries means NO auth. Entries are trimmed and empty ones dropped.
+# Keys for the HTTP API, one per client, sent as `Authorization: Bearer` or
+# `x-api-key`. Unset, empty, or only empty entries means NO auth. Entries are
+# trimmed and empty ones dropped.
 # Default: unset = no auth.
 # api_keys = ["hunter2", "swordfish"]
 

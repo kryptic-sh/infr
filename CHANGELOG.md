@@ -80,6 +80,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   it: `infr_chat::thinking_support`, `Thinking`, `Effort`, and
   `infr_llama::chat::OaiRenderer`'s `thinking_support`, `may_reason` and
   `render_as`.
+- **`infr serve` speaks Anthropic's Messages API, not streamed:**
+  `POST /v1/messages` and `POST /v1/messages/count_tokens`, with tool use,
+  `thinking`, `output_config` and Anthropic's error shape on both. An image
+  becomes a note that the model cannot see it, and `stream: true` is refused.
+  Stop sequences are matched only outside reasoning, and a system message inside
+  `messages` takes `clear_at` and an effort of its own. The API key is also
+  taken from `x-api-key`, on every route that needs one
+  ([`docs/server.md`](docs/server.md#messages-the-anthropic-api)).
 
 ### Changed
 

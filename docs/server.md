@@ -1,8 +1,17 @@
 # The HTTP server
 
-Reference for `infr serve`, the OpenAI-compatible HTTP API: routes, request
-fields, `logprobs`, authentication and the status endpoints. The flags and the
-`[serve]` configuration keys are in [config.md](config.md).
+Reference for `infr serve`, its OpenAI-compatible HTTP API and the Anthropic
+Messages API beside it: routes, request fields, `logprobs`, authentication and
+the status endpoints. The flags and the `[serve]` configuration keys are in
+[config.md](config.md).
+
+## Which endpoint?
+
+- **[`/v1/messages`](#messages-the-anthropic-api):** apps built on Anthropic's
+  SDKs. Not streamed yet.
+- **`/v1/chat/completions`:** most other tools (hrdr, opencode, frameworks), and
+  infr's extra [sampling fields](#request-fields).
+- **[`/v1/completions`](#v1completions):** raw text and fill-in-the-middle.
 
 ## Quick start
 
@@ -715,6 +724,140 @@ served as described above. The route is always registered: no configuration key
 turns it off, and it sits behind the same API key, `Host` check and body limit
 as the chat route.
 
+## Messages (the Anthropic API)
+
+`POST /v1/messages` takes a request in the shape of Anthropic's Messages API and
+answers with a `message`, and `POST /v1/messages/count_tokens` answers
+`{"input_tokens": N}` for the same request without generating. The models are
+the ones the server hosts, and `model` is read as on the chat route: unknown, it
+is the default model. Streaming is not served yet: `stream: true` answers `400`.
+
+```bash
+curl -s localhost:8080/v1/messages -H 'content-type: application/json' \
+  -d '{"model":"qwen3","max_tokens":64,"messages":[{"role":"user","content":"Hi"}]}'
+```
+
+The count is what the reply's `usage.input_tokens`, `cache_read_input_tokens`
+and `cache_creation_input_tokens` add up to. A prompt over the context is
+counted too, so that a client can shorten it. In the metrics a count is one
+`result="ok"` request with no tokens or times.
+
+### Request
+
+| Field                      | What the server does with it                                                     |
+| -------------------------- | -------------------------------------------------------------------------------- |
+| `model`                    | picks a hosted model; unknown, `null` or absent is the default                   |
+| `messages`                 | rendered through the model's chat template (below)                               |
+| `system`                   | a string or `text` blocks, joined into one system message                        |
+| `max_tokens`               | required on `/v1/messages`, `0` or more; the count does not read it              |
+| `stop_sequences`           | as `stop`, but matched only outside reasoning (below)                            |
+| `temperature`              | `0` to `2`, as on the chat route                                                 |
+| `top_p`, `top_k`           | as on the chat route                                                             |
+| `tools`                    | client tools: `name`, `input_schema`, `description`                              |
+| `tool_choice`              | `auto`, `any`, `tool` or `none`, with `disable_parallel_tool_use`                |
+| `thinking`                 | `enabled` and `adaptive` switch reasoning on, `disabled` and `between_tools` off |
+| `output_config.effort`     | `low` to `max`, unless `thinking` switches reasoning off                         |
+| `output_config.format`     | `json_schema`, as the chat route's `response_format`                             |
+| `container`, `mcp_servers` | refused when they ask for something                                              |
+| `stream`                   | `true` is refused                                                                |
+
+Every other field is ignored, `metadata`, `cache_control`, `service_tier`,
+`context_management`, `thinking.budget_tokens`, `thinking.display` and a tool's
+`strict`, `defer_loading` and `eager_input_streaming` among them, as are the
+`anthropic-version` and `anthropic-beta` headers. A thinking budget is a target
+and not a limit: `max_tokens` is the limit. A tool with a `type` other than
+`custom` is one Anthropic defines or runs, and is refused. Reasoning follows the
+rules of [reasoning per request](#reasoning-per-request), its refusals naming
+`thinking` or `output_config.effort`.
+
+`stop_sequences` take at most four of at most 4096 bytes each, empty ones
+dropped. One the model writes while it reasons, in the markers around the
+reasoning included, does not end the reply, and nor does one in the whitespace
+at the reply's start before its reasoning, or between its reasoning and its
+answer, so that a blank line as a stop sequence ends the answer at its own first
+blank line. Either stretch of whitespace is passed by only up to
+`REASONING_WS_MAX_BYTES` (`infr-chat`). A longer one at the start is all taken
+for the answer, where a stop sequence ends the reply even if reasoning was to
+follow; after the reasoning, what is past that length is the answer's.
+
+Content blocks:
+
+- `text` in any turn; `thinking` in an assistant turn, which the template gets
+  as its earlier reasoning (the `signature` is not read, and `redacted_thinking`
+  is dropped).
+- `tool_use` in an assistant turn and `tool_result` in a user turn. A result
+  takes a string or `text` and `image` blocks. One with `is_error: true` or
+  `status: "failed"` is prefixed with `Error: `; `status: "completed"` changes
+  nothing, `running` and any other value answer `400`, and so does a `status`
+  sent together with `is_error`. Results come first in their turn, and text
+  after them is appended to the last one.
+- An `image` in a user turn or a tool result becomes a note that the model
+  cannot see it, so that a conversation holding one can go on.
+- Any other block, a `document`, `search_result` or `tool_reference` among them,
+  answers `400` naming where it is.
+
+Consecutive messages of one role are one turn, a new line between the text of
+one and the next. The last message, system ones aside, has to be the user's:
+this server does not continue a partial reply of the assistant's, and refuses a
+conversation of system messages alone.
+
+A message with `role: "system"` stays where it is, wherever that is, and one
+without text puts nothing in the prompt. It takes two fields of its own, which
+answer `400` on any other message:
+
+- `clear_at`: with `next_user_message`, the message is in the prompt only while
+  no user message follows it, one holding only tool results included. `never`
+  and `null` keep it, and any other value answers `400`.
+- `output_config.effort`: the effort from there on, over the request's own. It
+  starts at a user turn with new input (more than tool results): the one right
+  before the message, else the next one. It holds until a later one starts, and
+  like the request's own does nothing where `thinking` switches reasoning off.
+  Nothing else of `output_config` is taken there, and a turn-scoped message
+  takes none.
+
+### Reply
+
+`content` holds `thinking`, `text` and `tool_use` blocks in the order the model
+wrote them; reasoning comes back whether or not the request asked for it, so the
+first block need not be `text`. A `thinking` block's `signature` is empty. A
+tool call's `id` has nine letters and digits, with no `toolu_` prefix, since
+Mistral's template takes no other shape.
+
+`stop_reason` is `end_turn`, `max_tokens` (the budget, or the request deadline),
+`stop_sequence` (with the matched one in `stop_sequence`), `tool_use` or
+`model_context_window_exceeded`.
+
+`usage.input_tokens` counts the prompt's tokens that were not read from the
+cache, `cache_read_input_tokens` those that were, and
+`cache_creation_input_tokens` is always `0`.
+`output_tokens_details.thinking_tokens` is there when the reply has reasoning.
+
+### Errors
+
+Every failure on these two paths, the key, `Host` and body-limit ones included,
+has Anthropic's shape, without a `request_id`:
+
+```json
+{
+  "type": "error",
+  "error": { "type": "invalid_request_error", "message": "…" }
+}
+```
+
+| Status       | `error.type`            |
+| ------------ | ----------------------- |
+| `400`, `415` | `invalid_request_error` |
+| `401`        | `authentication_error`  |
+| `403`        | `permission_error`      |
+| `413`        | `request_too_large`     |
+| `500`        | `api_error`             |
+| `503`        | `overloaded_error`      |
+| `504`        | `timeout_error`         |
+
+A prompt that does not fit answers `400` with a message starting
+`prompt is too long:` and the two token counts. A wrong method is a bare `405`,
+as on every route.
+
 ## Authentication, `/health` and the prefix cache
 
 `infr serve` and `infr multi` listen on `127.0.0.1:8080` unless `--addr` says
@@ -725,11 +868,13 @@ clients put in `Host`, an IPv6 address in brackets (`[fd00::10]`), and `["*"]`
 accepts every one (see [Configuration](config.md)). The list checks the name a
 client sends; only an API key limits who may use the server.
 
-Set `serve.api_keys` (`INFR_API_KEYS`, comma-separated) to require
-`Authorization: Bearer <key>` with any one of the listed keys on every route but
-`/health`; unset or empty means no auth. `/health` has an empty body and needs
-no key: it answers `200`, or `503` once a Vulkan backend has been poisoned (a
-GPU wait timed out or the device was lost), which leaves every request on it
+Set `serve.api_keys` (`INFR_API_KEYS`, comma-separated) to require any one of
+the listed keys on every route but `/health`, sent as
+`Authorization: Bearer <key>` or as `x-api-key: <key>`; where a request carries
+both, either one signs in. Every route takes both, since Anthropic's clients
+list models too. Unset or empty means no auth. `/health` has an empty body and
+needs no key: it answers `200`, or `503` once a Vulkan backend has been poisoned
+(a GPU wait timed out or the device was lost), which leaves every request on it
 failing until the process restarts. One poisoned model fails the probe for the
 whole process, since a restart is the only remedy.
 
@@ -772,8 +917,9 @@ reached its limit. A second signal ends the process at once.
 
 ## Server errors
 
-A failure of the server's own is a `500` `server_error` whose message is fixed
-and ends in a request id:
+A failure of the server's own is a `500` `server_error` (`api_error` on the
+[Messages routes](#messages-the-anthropic-api)) whose message is fixed and ends
+in a request id:
 `internal server error; the server log has the detail under request id 17`. A
 stream that has started sends the same body as its error frame. The id is the
 `req` field of the request's log lines, which hold what went wrong. A request's

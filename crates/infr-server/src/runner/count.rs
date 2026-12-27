@@ -48,6 +48,14 @@ impl RequestCount {
         open
     }
 
+    /// Count a request answered without generating, unless the request is counted already: it
+    /// has no tokens or times to add.
+    pub fn answered(&self) {
+        if self.claim() {
+            self.stats.fold_answered();
+        }
+    }
+
     /// Count a failure, unless the request is counted already.
     pub fn failed(&self) -> bool {
         let open = self.claim();

@@ -31,7 +31,7 @@ pub use crate::error::ParamError;
 /// client sending `user` or `store` is not refused; llama.cpp's `grammar` is one. A declared
 /// field with an invalid value is a `400` ([`GenParams::from_request`]), and so is `n` above 1
 /// or a field asking for something the server does not do, such as `functions`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct ChatRequest {
     /// Absent, `null` or unknown is the default model.
     #[serde(default, deserialize_with = "null_is_default")]

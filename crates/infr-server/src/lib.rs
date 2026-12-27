@@ -75,6 +75,7 @@ mod state;
 mod stats;
 mod status;
 mod stop;
+mod turn;
 mod unsupported;
 
 pub use infr_chat::ToolChoice;

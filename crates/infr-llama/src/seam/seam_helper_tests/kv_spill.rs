@@ -2287,3 +2287,108 @@ fn chunk_rung_keeps_weights_resident_and_unpinned_without_spill() {
     );
     assert_eq!(super::ubatch_rows(&ec), 1024);
 }
+
+/// Without `VK_EXT_memory_budget` (`vram.live == false`), post-load `alloc_room` still reports
+/// the whole heap without subtracting the uploaded weights. `decide_dense_residency` must keep
+/// the pre-load chunk pin and warning in that case so `reclamp_ctx_with_host` does not leave the
+/// session at 1024 rows against the unreduced heap.
+///
+/// Goes red if `decide_dense_residency` skips `pin_ubatch(cand)` when `!vram.live`.
+#[test]
+fn non_live_budget_pins_preload_chunk_when_post_load_room_keeps_whole_heap() {
+    let cfg = qwen3_8b();
+    let align = super::KvAlign::NONE;
+    let (k, v) = (DType::F16, DType::F16);
+    let want = 8_192usize;
+    let ec = EngineConfig::default();
+
+    let total_weights: u64 = 5_000 << 20;
+    let ring = super::placement_ring(&cfg, &ec, k, v);
+    let need_256 = super::dense_resident_need(&cfg, total_weights, want, ring, 256, align, k, v);
+    let need_128 = super::dense_resident_need(&cfg, total_weights, want, ring, 128, align, k, v);
+    assert!(need_128 < need_256);
+
+    // Pre-load heap fits 128 rows (+ 1 MiB margin) and rejects 256, 512 and 1024.
+    let guard = card_8g(0).guard_headroom;
+    let whole_heap = need_128 + (1 << 20) + guard;
+    let preload_vram = infr_vulkan::VramInfo {
+        total: whole_heap,
+        available: whole_heap,
+        live: false,
+        uma: false,
+        limited_from: None,
+        ..Default::default()
+    };
+    assert!(
+        preload_vram.alloc_room() < need_256,
+        "pre-load room must reject 256 rows so the chunk rung lands on 128"
+    );
+    assert_eq!(
+        super::dense_resident_rung(&cfg, &ec, total_weights, &preload_vram, want, align, k, v),
+        Some(128),
+        "pre-load room must land on the 128-row chunk rung"
+    );
+
+    let pins = std::sync::Arc::new(PlacementPins::default());
+    let _scope = PlacementScope::enter(std::sync::Arc::clone(&pins));
+    let ((resident, spill_armed), preload_warns) = capture_warns(|| {
+        super::decide_dense_residency(
+            &cfg,
+            &ec,
+            &preload_vram,
+            total_weights,
+            want,
+            align,
+            k,
+            v,
+            false,
+            || (total_weights, 0),
+        )
+    });
+    assert!(resident, "128-row chunk rung must keep weights resident");
+    assert!(!spill_armed);
+    assert_eq!(
+        pins.ubatch.load(std::sync::atomic::Ordering::Relaxed),
+        128,
+        "non-live budget must pin the pre-load 128-row chunk"
+    );
+    assert_eq!(super::ubatch_rows(&ec), 128);
+    assert!(
+        preload_warns
+            .iter()
+            .any(|w| w.contains("dense placement: resident with a 128-row prefill chunk")),
+        "non-live budget must emit the pre-load lowered-chunk WARN: {preload_warns:?}"
+    );
+
+    // Post-load room on a driver without VK_EXT_memory_budget still reports the whole heap
+    // (weights are NOT subtracted), which would easily admit 1024 rows if pre-load left ubatch
+    // unpinned.
+    let post_whole_heap = preload_vram.alloc_room();
+    assert!(
+        post_whole_heap > post_load_room_for(&cfg, &ec, want, 1024, k, v),
+        "unreduced post-load room must look big enough for 1024 rows"
+    );
+    let be = RoomOnly::vulkan(post_whole_heap).armed(false);
+    let (live, post_warns) = capture_warns(|| {
+        super::reclamp_ctx_with_host(&be, &cfg, &ec, want, k, v, ROOMY_HOST).expect("reclamp")
+    });
+    assert_eq!(
+        live,
+        super::LiveCtx {
+            ctx: want,
+            k_fmt: k,
+            v_fmt: v,
+            spilled: false,
+        }
+    );
+    assert_eq!(
+        super::ubatch_rows(&ec),
+        128,
+        "reclamp must preserve the pre-load 128-row pin when post-load room does not subtract \
+         the weights"
+    );
+    assert!(
+        post_warns.is_empty(),
+        "reclamp must not emit a duplicate lowered-chunk WARN: {post_warns:?}"
+    );
+}

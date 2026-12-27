@@ -453,8 +453,9 @@ pub struct LiveCtx {
 /// rest. Returns the window and formats unchanged on a backend with no budget to report
 /// (`Backend::memory` → `None`: CPU, Metal today).
 ///
-/// Also picks the prefill chunk for resident dense loads (whose pre-load placement leaves the
-/// chunk unpinned, including pure recurrent-state models) and may LOWER a previously pinned chunk
+/// Also picks the prefill chunk for resident dense loads on a live budget (whose pre-load
+/// placement leaves the chunk unpinned, including pure recurrent-state models; drivers without
+/// `VK_EXT_memory_budget` keep their pre-load pin) and may LOWER a previously pinned chunk
 /// ([`repin_ubatch_lower`]) when a shorter one serves the window or serves more context — with the
 /// weight bytes and post-load room known.
 pub fn reclamp_ctx_to_live_room(
@@ -500,11 +501,12 @@ pub(super) fn reclamp_ctx_with_host(
     // Walk the chunk ladder HERE against the measured room, pricing each rung on its own: a
     // shorter chunk shrinks both the activation reserve and the SWA ring, so it buys context (or
     // lets a resident dense session keep a taller chunk when the driver reports more room after
-    // weights upload). Resident dense loads arrive unpinned; streamed and MoE loads arrive at
-    // whatever chunk their pre-load placement pinned and may still be lowered here when a shorter
-    // rung serves more context (measured on gemma-4-31B: 10 440 tokens at 256 rows against 15 440
-    // at 128). Tallest-first, so a rung is only lowered when the taller one cannot serve the
-    // window.
+    // weights upload). Resident dense loads on a live budget arrive unpinned (drivers without
+    // VK_EXT_memory_budget keep their pre-load pin because post-load alloc_room does not subtract
+    // uploaded weights); streamed and MoE loads arrive at whatever chunk their pre-load placement
+    // pinned and may still be lowered here when a shorter rung serves more context (measured on
+    // gemma-4-31B: 10 440 tokens at 256 rows against 15 440 at 128). Tallest-first, so a rung is
+    // only lowered when the taller one cannot serve the window.
     let cands = ubatch_candidates(ec);
     // MoE: the pager's arenas are already allocated by the binder at this point, so the live room
     // has them netted out; the dense reserve is what an MoE forward's activations need beside

@@ -14,6 +14,9 @@
 // first). With `-DUSE_RES` it adds the residual in the graph's `Op::Add` operand order:
 // `dst = (dst_is_a ? acc + res : res + acc)`.
 //
+// `-DDOWN_BIAS` (`moe_accumulate_bias[_res]`): each slot's down output gets its expert's row of
+// `down_b` (`[n_expert, ne]`, `ids[slot]` as `moe_topk` wrote it) added before the weighted sum.
+//
 // grid.y = `row` (MoE small-m fast path: `rows` independent tokens in one dispatch — `down`/`wts`/
 // `dst` become `[rows, n_used, ne]`/`[rows, n_used]`/`[rows, ne]`; `rows == 1` is the original
 // single-token call, row always 0).
@@ -28,7 +31,16 @@ layout(push_constant) uniform PC {
 } pc;
 layout(binding = 0) readonly buffer DB { float down[]; };
 layout(binding = 1) readonly buffer WB { float wts[]; };
+#ifdef DOWN_BIAS
+layout(binding = 2) readonly buffer IB { uint ids[]; };
+layout(binding = 3) readonly buffer BB { float down_b[]; };
 #ifdef USE_RES
+layout(binding = 4) readonly buffer RB { float res[]; };
+layout(binding = 5) buffer HB { float hidden[]; };
+#else
+layout(binding = 4) buffer HB { float hidden[]; };
+#endif
+#elif defined(USE_RES)
 layout(binding = 2) readonly buffer RB { float res[]; };
 layout(binding = 3) buffer HB { float hidden[]; };
 #else
@@ -50,7 +62,13 @@ void main() {
         for (uint slot = 0u; slot < pc.n_used; slot++) {
             float w = (pc.prescaled != 0u) ? 1.0 : wts[obase + slot];
             uint d = (obase + slot) * pc.ne + base;
+#ifdef DOWN_BIAS
+            uint b = ids[obase + slot] * pc.ne + base;
+            acc += w * (vec4(down[d], down[d + 1u], down[d + 2u], down[d + 3u])
+                + vec4(down_b[b], down_b[b + 1u], down_b[b + 2u], down_b[b + 3u]));
+#else
             acc += w * vec4(down[d], down[d + 1u], down[d + 2u], down[d + 3u]);
+#endif
         }
 #ifdef USE_RES
         hidden[hbase]      = epilogue(acc.x, res[hbase]);
@@ -68,7 +86,12 @@ void main() {
             float acc = 0.0;
             for (uint slot = 0u; slot < pc.n_used; slot++) {
                 float w = (pc.prescaled != 0u) ? 1.0 : wts[obase + slot];
+#ifdef DOWN_BIAS
+                acc += w * (down[(obase + slot) * pc.ne + base + k]
+                    + down_b[ids[obase + slot] * pc.ne + base + k]);
+#else
                 acc += w * down[(obase + slot) * pc.ne + base + k];
+#endif
             }
 #ifdef USE_RES
             hidden[hbase + k] = epilogue(acc, res[hbase + k]);

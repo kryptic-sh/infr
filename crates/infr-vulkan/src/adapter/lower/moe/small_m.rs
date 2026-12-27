@@ -2,6 +2,7 @@
 //! scratch handle they use.
 
 use super::*;
+use crate::recorder::{ActBias, DownBias, GateUp, Q8Out};
 
 /// Small-m MoE scratch handle: a pooled `(tag, bytes)` key (the default — rides the per-execute
 /// `pool`, so ALL MoE layers share one buffer per tag and the alloc happens at most once), or an
@@ -149,6 +150,8 @@ pub(super) fn small_m_ffn(
         gating_u32,
         bias_buf,
         has_bias,
+        router_b,
+        down_exps_b,
         hash_buf,
         hash,
         ..
@@ -283,7 +286,8 @@ pub(super) fn small_m_ffn(
     }
     rec.op_part(Part::ExpertsGateUp);
     // Top-`n_used` per token (gating-dependent weighting), weights pre-scaled by `scale`.
-    rec.moe_topk(
+    rec.moe_topk_biased(
+        router_b,
         logits.get(pool),
         ids.get(pool),
         wts.get(pool),
@@ -384,49 +388,69 @@ pub(super) fn small_m_ffn(
     // `moe_accumulate(_scaled)` writes every element of `dst` (overwriting the old zero-init
     // requirement; with a fused residual `Add` it writes `residual + acc` instead).
     let dstb = r(dst)?;
-    match (down_scale, residual) {
-        (Some(ds), Some((res, dst_is_a))) => rec.moe_accumulate_scaled_res(
+    if let Some(bias) = down_exps_b {
+        let residual = match residual {
+            Some((res, dst_is_a)) => Some((r(res)?, dst_is_a)),
+            None => None,
+        };
+        rec.moe_accumulate_bias(
             ybuf.get(pool),
             wts.get(pool),
-            ids.get(pool),
-            r(ds)?,
-            r(res)?,
+            DownBias {
+                bias,
+                ids: ids.get(pool),
+            },
+            residual,
             dstb,
             ne,
             n_used,
             rows,
-            dst_is_a,
-        ),
-        (Some(ds), None) => rec.moe_accumulate_scaled(
-            ybuf.get(pool),
-            wts.get(pool),
-            ids.get(pool),
-            r(ds)?,
-            dstb,
-            ne,
-            n_used,
-            rows,
-        ),
-        (None, Some((res, dst_is_a))) => rec.moe_accumulate_res(
-            ybuf.get(pool),
-            wts.get(pool),
-            r(res)?,
-            dstb,
-            ne,
-            n_used,
-            rows,
-            weight_before,
-            dst_is_a,
-        ),
-        (None, None) => rec.moe_accumulate(
-            ybuf.get(pool),
-            wts.get(pool),
-            dstb,
-            ne,
-            n_used,
-            rows,
-            weight_before,
-        ),
+        );
+    } else {
+        match (down_scale, residual) {
+            (Some(ds), Some((res, dst_is_a))) => rec.moe_accumulate_scaled_res(
+                ybuf.get(pool),
+                wts.get(pool),
+                ids.get(pool),
+                r(ds)?,
+                r(res)?,
+                dstb,
+                ne,
+                n_used,
+                rows,
+                dst_is_a,
+            ),
+            (Some(ds), None) => rec.moe_accumulate_scaled(
+                ybuf.get(pool),
+                wts.get(pool),
+                ids.get(pool),
+                r(ds)?,
+                dstb,
+                ne,
+                n_used,
+                rows,
+            ),
+            (None, Some((res, dst_is_a))) => rec.moe_accumulate_res(
+                ybuf.get(pool),
+                wts.get(pool),
+                r(res)?,
+                dstb,
+                ne,
+                n_used,
+                rows,
+                weight_before,
+                dst_is_a,
+            ),
+            (None, None) => rec.moe_accumulate(
+                ybuf.get(pool),
+                wts.get(pool),
+                dstb,
+                ne,
+                n_used,
+                rows,
+                weight_before,
+            ),
+        }
     }
     // Under the `no_pool` escape these are owned per-layer boxes — drain them into
     // `transient` so the recording outlives them; pooled buffers are no-ops here (owned by
@@ -483,6 +507,8 @@ fn small_m_gate_up(
         nff,
         rows,
         stride,
+        gate_exps_b,
+        up_exps_b,
         ..
     } = ffn;
     let r = |id: TensorId| resolve(scratch, bindings, aliases, id);
@@ -504,6 +530,22 @@ fn small_m_gate_up(
         down_q8.map(|(qa, da, sa)| (qa.get(pool), da.get(pool), sa.get(pool)))
     } else {
         None
+    };
+    // `Activation::SwigluOai`, over either gate/up layout: a row is a (token, slot) pair, so its
+    // expert is the router's id of that pair.
+    let swiglu_oai = |gate_up: GateUp<'_>| {
+        rec.swiglu_oai_mul(
+            gate_up,
+            ActBias {
+                gate: gate_exps_b,
+                up: up_exps_b,
+                row_expert: Some(ids.get(pool)),
+            },
+            abuf.get(pool),
+            down_q8.map(|(qa, dact, sact)| Q8Out { qa, dact, sact }),
+            n_slots,
+            nff,
+        )
     };
     if let Some(gubuf) = &gubuf {
         // Fused per-role expert GEMV: ONE dispatch over all rows' [ne, 2*nff] expert slices.
@@ -607,7 +649,7 @@ fn small_m_gate_up(
                     "vulkan adapter: fused_gate_up MoeFfn Sigmoid unsupported",
                 ));
             }
-            (Activation::SwigluOai, _) => return Err(be(super::SWIGLU_OAI_REFUSAL)),
+            (Activation::SwigluOai, _) => swiglu_oai(GateUp::Fused(gubuf.get(pool)))?,
             (Activation::ReluSquared, _) => {
                 return Err(be(super::MOE_RELU_SQUARED_REFUSAL));
             }
@@ -778,7 +820,9 @@ fn small_m_gate_up(
             (Activation::Sigmoid, Some(_)) => {
                 unreachable!("fuses_act_q8 excludes Sigmoid")
             }
-            (Activation::SwigluOai, _) => return Err(be(super::SWIGLU_OAI_REFUSAL)),
+            (Activation::SwigluOai, _) => {
+                swiglu_oai(GateUp::Split(gbuf.get(pool), ubuf.get(pool)))?
+            }
             (Activation::ReluSquared, _) => {
                 return Err(be(super::MOE_RELU_SQUARED_REFUSAL));
             }

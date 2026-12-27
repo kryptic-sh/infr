@@ -122,7 +122,7 @@ impl Bounded {
     }
 
     /// `clamp(x, lo, hi)`: exact, and it moves an error by no more than it was.
-    pub(super) fn clamp(self, lo: f32, hi: f32) -> Self {
+    pub(crate) fn clamp(self, lo: f32, hi: f32) -> Self {
         Self {
             v: self.v.clamp(f64::from(lo), f64::from(hi)),
             ..self
@@ -130,7 +130,7 @@ impl Bounded {
     }
 
     /// `min(x, c)`: exact, as [`Self::clamp`].
-    pub(super) fn min(self, c: f32) -> Self {
+    pub(crate) fn min(self, c: f32) -> Self {
         Self {
             v: self.v.min(f64::from(c)),
             ..self

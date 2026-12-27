@@ -33,10 +33,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   biases.** `Op::MoeFfn` has the new fields `router_b`, `gate_exps_b`,
   `up_exps_b` and `down_exps_b`, and `Op::MoeRoute` has `router_b`: a caller
   that builds either op sets them to `None`, and one that matches every field or
-  every `Activation` adds them. Only the CPU backend implements them: the Vulkan
-  and Metal backends refuse a graph that uses one when they compile it.
-  `infr_core::graph` gains `check_cpu_only_gated_fields`, `SWIGLU_OAI_ALPHA` and
-  `SWIGLU_OAI_LIMIT`.
+  every `Activation` adds them. The CPU backend computes them all. The Vulkan
+  backend computes them for experts that are resident on one device. It refuses
+  them when it compiles a graph for paged or expert-parallel experts, for the
+  expert-parallel, tensor-parallel and pipeline backends, and for
+  `Activation::SwigluOai` on a dense gated op. The Metal backend refuses them
+  all. `infr_core::graph` gains `GatedFields`,
+  `check_unimplemented_gated_fields`, `SWIGLU_OAI_ALPHA` and `SWIGLU_OAI_LIMIT`.
 
 ### Added
 

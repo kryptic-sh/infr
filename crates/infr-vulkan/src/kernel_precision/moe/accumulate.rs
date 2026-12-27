@@ -1,6 +1,7 @@
 //! The accumulate family: the sums over a token's experts and the weight scale.
 
 use super::*;
+use crate::recorder::DownBias;
 
 /// Which accumulate kernel a case runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,18 +20,27 @@ pub(super) enum Acc {
     ScatterRes { prescaled: bool, dst_is_a: bool },
     /// `moe_weight_scale`: one multiply per output.
     WeightScale,
+    /// `moe_accumulate_bias*`, or with `scatter` `moe_scatter_reduce_bias*`: each expert's down
+    /// output biased before it is weighted, `res` adding a residual.
+    Biased { scatter: bool, res: bool },
 }
 
 impl Acc {
     fn has_residual(self) -> bool {
         matches!(
             self,
-            Self::AccumulateRes { .. } | Self::ScaledRes { .. } | Self::ScatterRes { .. }
+            Self::AccumulateRes { .. }
+                | Self::ScaledRes { .. }
+                | Self::ScatterRes { .. }
+                | Self::Biased { res: true, .. }
         )
     }
 
     fn is_scatter(self) -> bool {
-        matches!(self, Self::Scatter { .. } | Self::ScatterRes { .. })
+        matches!(
+            self,
+            Self::Scatter { .. } | Self::ScatterRes { .. } | Self::Biased { scatter: true, .. }
+        )
     }
 }
 
@@ -70,6 +80,9 @@ pub(super) fn acc_run(be: &VulkanBackend, kind: Acc, drop_slot: bool) -> Result<
     for i in (1..slots).rev() {
         perm.swap(i, (rng.bits() % (i as u64 + 1)) as usize);
     }
+    let down_b: Vec<f32> = (0..ACC_EXPERTS * ne)
+        .map(|_| rng.value(false, 4.0))
+        .collect();
     let w_ref = w.clone();
     if drop_slot {
         for r in 0..rows {
@@ -114,8 +127,13 @@ pub(super) fn acc_run(be: &VulkanBackend, kind: Acc, drop_slot: bool) -> Result<
             let bi = up_u32(be, &ids);
             let bs = up_f32(be, &dscale, BufferUsage::Activations);
             let bp = up_u32(be, &perm);
+            let bb = up_f32(be, &down_b, BufferUsage::Activations);
             record(be, |rec| {
                 let r = br.as_deref();
+                let bias = DownBias {
+                    bias: bb.as_ref(),
+                    ids: bi.as_ref(),
+                };
                 match kind {
                     Acc::Accumulate { prescaled } => rec.moe_accumulate(
                         bd.as_ref(),
@@ -187,6 +205,27 @@ pub(super) fn acc_run(be: &VulkanBackend, kind: Acc, drop_slot: bool) -> Result<
                         prescaled,
                         dst_is_a,
                     ),
+                    Acc::Biased { scatter: false, .. } => rec.moe_accumulate_bias(
+                        bd.as_ref(),
+                        bw.as_ref(),
+                        bias,
+                        r.map(|r| (r, true)),
+                        bh.as_ref(),
+                        ne,
+                        k,
+                        rows,
+                    ),
+                    Acc::Biased { scatter: true, .. } => rec.moe_scatter_reduce_bias(
+                        bd.as_ref(),
+                        bw.as_ref(),
+                        bp.as_ref(),
+                        bias,
+                        r.map(|r| (r, true)),
+                        bh.as_ref(),
+                        rows,
+                        ne,
+                        k,
+                    ),
                     Acc::WeightScale => unreachable!(),
                 }
                 Ok(())
@@ -202,6 +241,9 @@ pub(super) fn acc_run(be: &VulkanBackend, kind: Acc, drop_slot: bool) -> Result<
                             (r * k + s, w_ref[r * k + s])
                         };
                         let d = down[p * ne + i];
+                        // The expert the biased kernels add the bias of: the slot's own, also
+                        // where the output is read through `inv_pos`.
+                        let b = down_b[ids[r * k + s] as usize * ne + i];
                         // The shader's `acc += a * d`: `a` the weight (1 where prescaled), or the
                         // weight times the expert's down scale, rounded first.
                         let (t, a) = match kind {
@@ -222,7 +264,17 @@ pub(super) fn acc_run(be: &VulkanBackend, kind: Acc, drop_slot: bool) -> Result<
                                     weight * ds,
                                 )
                             }
+                            Acc::Biased { .. } => (
+                                Bounded::exact(weight)
+                                    .mul(Bounded::exact(d).add(Bounded::exact(b))),
+                                weight,
+                            ),
                             _ => (Bounded::exact(weight).mul(Bounded::exact(d)), weight),
+                        };
+                        let d = if matches!(kind, Acc::Biased { .. }) {
+                            d + b
+                        } else {
+                            d
                         };
                         terms.push(t);
                         acc32 += a * d;
@@ -272,6 +324,7 @@ fn kind_seed(kind: Acc) -> u64 {
             dst_is_a,
         } => 30 + 2 * u64::from(prescaled) + u64::from(dst_is_a),
         Acc::WeightScale => 6,
+        Acc::Biased { scatter, res } => 40 + 2 * u64::from(scatter) + u64::from(res),
     }
 }
 
@@ -284,10 +337,16 @@ fn acc_stem(kind: Acc) -> &'static str {
         Acc::Scatter { .. } => "moe_scatter_reduce",
         Acc::ScatterRes { .. } => "moe_scatter_reduce_res",
         Acc::WeightScale => "moe_weight_scale",
+        Acc::Biased { scatter, res } => match (scatter, res) {
+            (false, false) => "moe_accumulate_bias",
+            (false, true) => "moe_accumulate_bias_res",
+            (true, false) => "moe_scatter_reduce_bias",
+            (true, true) => "moe_scatter_reduce_bias_res",
+        },
     }
 }
 
-pub(super) const ACCS: [Acc; 16] = [
+pub(super) const ACCS: [Acc; 20] = [
     Acc::Accumulate { prescaled: false },
     Acc::Accumulate { prescaled: true },
     Acc::AccumulateRes {
@@ -328,6 +387,22 @@ pub(super) const ACCS: [Acc; 16] = [
         dst_is_a: false,
     },
     Acc::WeightScale,
+    Acc::Biased {
+        scatter: false,
+        res: false,
+    },
+    Acc::Biased {
+        scatter: false,
+        res: true,
+    },
+    Acc::Biased {
+        scatter: true,
+        res: false,
+    },
+    Acc::Biased {
+        scatter: true,
+        res: true,
+    },
 ];
 
 pub(super) fn acc_case(kind: Acc) -> DirectCase {

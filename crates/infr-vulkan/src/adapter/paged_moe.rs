@@ -1,6 +1,8 @@
 //! The paged MoE lowering: one `Op::MoeFfn` whose expert banks the pager streams.
 
+use super::moe_fields::refuse_paged;
 use super::*;
+use infr_core::graph::GatedFields;
 
 /// Get-or-alloc a pooled buffer with an explicit `usage` (unlike [`pooled`], which is always
 /// `Activations`) — the paged MoE router-ids scratch needs `Staging` (host-visible, so the
@@ -122,6 +124,10 @@ pub(super) fn execute_paged_moe<'a>(
     else {
         unreachable!("execute_paged_moe only ever called for an Op::MoeFfn");
     };
+    // `compile` refuses these with a pager installed; one installed since is refused here.
+    if let Some(fields) = GatedFields::of(op) {
+        refuse_paged(fields)?;
+    }
     if *act == Activation::ReluSquared {
         return Err(be(lower::moe::MOE_RELU_SQUARED_REFUSAL));
     }

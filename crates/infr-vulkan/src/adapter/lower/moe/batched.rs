@@ -2,6 +2,7 @@
 //! GEMMs over them.
 
 use super::*;
+use crate::recorder::{ActBias, DownBias, GateUp, Q8Out};
 
 /// The batched arm of [`moe_ffn`]: route on the GPU into packed per-expert buckets, then one
 /// dispatch per stage of the int8 expert GEMMs.
@@ -49,17 +50,20 @@ pub(super) fn batched_ffn(
     let mmq_ok = infr_core::tensor::moe_mmq_ok;
     let down_ok = mmq_ok(ddt);
     let act_ok = if fused_gate_up {
-        matches!(act, Activation::Silu | Activation::Gelu)
+        matches!(
+            act,
+            Activation::Silu | Activation::Gelu | Activation::SwigluOai
+        )
     } else {
-        // qwen3moe/llama4 (the split-gate_up batched callers) ship SiLU only; a non-
-        // fused GELU batched kernel doesn't exist (no caller needs it today).
-        matches!(act, Activation::Silu)
+        // qwen3moe/llama4/gpt-oss (the split-gate_up batched callers) ship SiLU or SwigluOai; a
+        // non-fused GELU batched kernel doesn't exist (no caller needs it today).
+        matches!(act, Activation::Silu | Activation::SwigluOai)
     };
     if !(mmq_ok(gdt) && mmq_ok(udt) && down_ok && act_ok) {
         return Err(be(format!(
             "vulkan adapter: batched MoeFfn needs a dtype in \
                  infr_core::tensor::MOE_MMQ_DTYPES for gate/up/down \
-                 (+ SiLU, or GELU when fused_gate_up) \
+                 (+ SiLU or SwigluOai, or GELU when fused_gate_up) \
                  (got gate={gdt:?} up={udt:?} \
                  down={ddt:?} act={act:?} fused={fused_gate_up})"
         )));
@@ -103,6 +107,12 @@ pub(super) fn batched_ffn(
     let bucket_rows = pooled(pool, be_, "moe_bucket_rows", n_pairs * 4)?;
     let bucket_wts = pooled(pool, be_, "moe_bucket_wts", n_pairs * 4)?;
     let inv_pos = pooled(pool, be_, "moe_inv_pos", n_pairs * 4)?;
+    // Each packed row's expert, for the gate/up biases of the activation over the packed rows.
+    let bucket_ids = if ffn.gate_exps_b.is_some() || ffn.up_exps_b.is_some() {
+        Some(pooled(pool, be_, "moe_bucket_ids", n_pairs * 4)?)
+    } else {
+        None
+    };
 
     // Packed scratch, POOLED — one set serves every MoE layer in the graph. `gu_width`
     // is the fused gate|up GEMM's output width (2*nff) vs split's (nff); `ue` (the
@@ -149,6 +159,7 @@ pub(super) fn batched_ffn(
         bucket_rows: pool[&bucket_rows].as_ref(),
         bucket_wts: pool[&bucket_wts].as_ref(),
         inv_pos: pool[&inv_pos].as_ref(),
+        bucket_ids: bucket_ids.map(|k| pool[&k].as_ref()),
     };
     route_into_buckets(ffn, &buckets, rxb, n_pairs, rec)?;
 
@@ -185,6 +196,7 @@ struct Buckets<'s> {
     bucket_rows: &'s dyn Buffer,
     bucket_wts: &'s dyn Buffer,
     inv_pos: &'s dyn Buffer,
+    bucket_ids: Option<&'s dyn Buffer>,
 }
 
 /// Run the router over every row and sort the (token, expert) assignments into per-expert buckets,
@@ -217,6 +229,7 @@ fn route_into_buckets(
         gating_u32,
         bias_buf,
         has_bias,
+        router_b,
         hash_buf,
         hash,
         ..
@@ -232,6 +245,7 @@ fn route_into_buckets(
         bucket_rows,
         bucket_wts,
         inv_pos,
+        bucket_ids,
     } = buckets;
     // Router logits for all rows (on `router_x`, NOT `x`), then GPU routing.
     let rdt = graph.desc(router).dtype;
@@ -245,7 +259,8 @@ fn route_into_buckets(
         rec.linear(rw, rxb, logits, rows, ne, n_expert);
     }
     rec.op_part(Part::ExpertsGateUp);
-    rec.moe_topk(
+    rec.moe_topk_biased(
+        router_b,
         logits,
         ids,
         wts,
@@ -283,18 +298,33 @@ fn route_into_buckets(
         Some(ds) => Some(r(ds)?),
         None => None,
     };
-    rec.moe_bucket_scatter(
-        ids,
-        wts,
-        offsets,
-        fill,
-        bucket_rows,
-        bucket_wts,
-        inv_pos,
-        dsb,
-        n_pairs,
-        n_used,
-    );
+    match bucket_ids {
+        // `compile` refuses a down scale beside the expert biases, so there is none here.
+        Some(bucket_ids) => rec.moe_bucket_scatter_ids(
+            ids,
+            wts,
+            offsets,
+            fill,
+            bucket_rows,
+            bucket_wts,
+            inv_pos,
+            bucket_ids,
+            n_pairs,
+            n_used,
+        ),
+        None => rec.moe_bucket_scatter(
+            ids,
+            wts,
+            offsets,
+            fill,
+            bucket_rows,
+            bucket_wts,
+            inv_pos,
+            dsb,
+            n_pairs,
+            n_used,
+        ),
+    }
     Ok(())
 }
 
@@ -349,6 +379,9 @@ fn run_bucketed_experts(
         down_stride,
         n_expert_local,
         residual,
+        gate_exps_b,
+        up_exps_b,
+        down_exps_b,
         ..
     } = ffn;
     let r = |id: TensorId| resolve(scratch, bindings, aliases, id);
@@ -358,6 +391,8 @@ fn run_bucketed_experts(
         bucket_rows,
         bucket_wts,
         inv_pos,
+        ids,
+        bucket_ids,
         ..
     } = buckets;
     let &ExpertPass {
@@ -380,6 +415,26 @@ fn run_bucketed_experts(
     let (gw, dw) = (r(gate_exps)?, r(down_exps)?);
     // `ae` stays allocated as an unread sink: the `-DQ8` shaders unconditionally write `y[i] = v`.
     let fuse_act_q8 = super::fuses_act_q8(act, dha.is_some(), n_pairs, nff);
+    // `Activation::SwigluOai`, over either gate/up layout, adding the expert biases by each packed
+    // row's expert.
+    let swiglu_oai = |gate_up: GateUp<'_>| {
+        rec.swiglu_oai_mul(
+            gate_up,
+            ActBias {
+                gate: gate_exps_b,
+                up: up_exps_b,
+                row_expert: bucket_ids,
+            },
+            pool[&ae].as_ref(),
+            fuse_act_q8.then(|| Q8Out {
+                qa: pool[&dqa].as_ref(),
+                dact: pool[&dda].as_ref(),
+                sact: pool[&dsa].as_ref(),
+            }),
+            n_pairs,
+            nff,
+        )
+    };
     // Gather+quant all assignments into the packed layout in one pass.
     let qh = qha.map(|k| pool[&k].as_ref());
     rec.quant_q8_gather_with(
@@ -455,7 +510,9 @@ fn run_bucketed_experts(
             rec.moe_weight_scale(pool[&ge].as_ref(), bucket_wts, n_pairs, nff);
             rec.moe_weight_scale(pool[&ue].as_ref(), bucket_wts, n_pairs, nff);
         }
-        if fuse_act_q8 {
+        if act == Activation::SwigluOai {
+            swiglu_oai(GateUp::Split(pool[&ge].as_ref(), pool[&ue].as_ref()))?;
+        } else if fuse_act_q8 {
             match act {
                 Activation::Silu if weight_before => rec.silu_mul_q8_weight_before(
                     pool[&ge].as_ref(),
@@ -494,7 +551,7 @@ fn run_bucketed_experts(
                     pool[&dsa].as_ref(),
                     n_pairs * nff,
                 ),
-                _ => unreachable!("fuses_act_q8 excludes non-SiLU/GELU activations"),
+                _ => unreachable!("only SiLU and GELU fused Q8 builds are left"),
             }
         } else if weight_before && act == Activation::Silu {
             rec.silu_mul_weight_before(
@@ -584,7 +641,7 @@ fn run_bucketed_experts(
                 ));
             }
             Activation::ReluSquared => return Err(be(super::MOE_RELU_SQUARED_REFUSAL)),
-            Activation::SwigluOai => return Err(be(super::SWIGLU_OAI_REFUSAL)),
+            Activation::SwigluOai => swiglu_oai(GateUp::Fused(pool[&ge].as_ref()))?,
         }
     }
     let dh = dha.map(|k| pool[&k].as_ref());
@@ -624,12 +681,30 @@ fn run_bucketed_experts(
         n_expert_local,
         n_used,
     );
-    match residual {
+    let residual_in = match residual {
+        Some((res, dst_is_a)) => Some((r(res)?, dst_is_a)),
+        None => None,
+    };
+    if let Some(bias) = down_exps_b {
+        rec.moe_scatter_reduce_bias(
+            pool[&ye].as_ref(),
+            bucket_wts,
+            inv_pos,
+            DownBias { bias, ids },
+            residual_in,
+            yb,
+            rows,
+            ne,
+            n_used,
+        );
+        return Ok(());
+    }
+    match residual_in {
         Some((res, dst_is_a)) => rec.moe_scatter_reduce_res(
             pool[&ye].as_ref(),
             bucket_wts,
             inv_pos,
-            r(res)?,
+            res,
             yb,
             rows,
             ne,

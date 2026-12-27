@@ -190,12 +190,16 @@ const ACCESSORS: &[Accessor] = &[
     profiled("moe_accumulate"),
     // SPIR-V for the MoE weighted-accumulate with a residual epilogue (`-DUSE_RES`).
     profiled("moe_accumulate_res"),
+    profiled("moe_accumulate_bias"),
+    profiled("moe_accumulate_bias_res"),
     // SPIR-V for the MoE weighted-accumulate with a per-expert down-output scale (diffusion-gemma
     // `ffn_down_exps.scale`).
     profiled("moe_accumulate_scaled"),
     profiled("moe_accumulate_scaled_res"),
     // SPIR-V for the GPU MoE router top-k.
     profiled("moe_topk"),
+    // `moe_topk` with `Op::MoeFfn`'s router bias added to the logits (`-DROUTER_BIAS`).
+    profiled("moe_topk_router_bias"),
     // SPIR-V for the paged-MoE decode hit-check (routed-id LUT residency check + indirect GEMV
     // dispatch args + per-layer miss flag).
     profiled("moe_paged_hit"),
@@ -240,6 +244,8 @@ const ACCESSORS: &[Accessor] = &[
     profiled("moe_bucket_scatter"),
     // SPIR-V for `moe_bucket_scatter`'s per-expert-`dscale`-baking variant (diffusion-gemma).
     profiled("moe_bucket_scatter_scaled"),
+    // `moe_bucket_scatter` also writing each packed row's expert (`-DBUCKET_IDS`).
+    profiled("moe_bucket_scatter_ids"),
     // SPIR-V for the indexed axpy (`acc += wts[slot]*x`).
     profiled("add_scaled_id"),
     // SPIR-V for llama4's weight-before-FFN in-place per-row scale (`Op::MoeFfn`'s `weight_before`).
@@ -550,12 +556,20 @@ const ACCESSORS: &[Accessor] = &[
     profiled("native_gemm_mmq_q6k_xp32w_hi"),
     profiled("moe_scatter_reduce"),
     profiled("moe_scatter_reduce_res"),
+    profiled("moe_scatter_reduce_bias"),
+    profiled("moe_scatter_reduce_bias_res"),
     // SPIR-V for the row gather (`dst[j]=src[idx[j]]`).
     // SPIR-V for the weighted row scatter-add (`dst[idx[j]] += w[j]*y[j]`).
     // SPIR-V for the SwiGLU activation (`y=silu(gate)*up`) and its fused Q8 activation quantize
     // twin (`silu_mul.comp`'s -DQ8 build).
     profiled("silu_mul"),
     profiled("silu_mul_q8"),
+    // gpt-oss's `Activation::SwigluOai` with per-expert gate/up biases (`silu_mul.comp` and
+    // `silu_mul_fused.comp`'s -DSWIGLU_OAI builds).
+    profiled("swiglu_oai_mul"),
+    profiled("swiglu_oai_mul_q8"),
+    profiled("swiglu_oai_mul_fused"),
+    profiled("swiglu_oai_mul_fused_q8"),
     // SPIR-V for llama4's weight-before-FFN folded into the SiLU activation (`silu_mul.comp`'s
     // -DWEIGHT_BEFORE builds): the per-row routing weight multiplies gate/up before activation.
     profiled("silu_mul_weight_before"),

@@ -46,6 +46,8 @@ silu_mul_fused_weight_before
 silu_mul_weight_before
 softcap
 splitk_reduce
+swiglu_oai_mul
+swiglu_oai_mul_fused
 wave64_probe
 
 coopmat_i8_layout
@@ -143,6 +145,8 @@ silu_mul_fused_q8
 silu_mul_fused_q8_weight_before
 silu_mul_q8
 silu_mul_q8_weight_before
+swiglu_oai_mul_fused_q8
+swiglu_oai_mul_q8
   3 call exact_div
   1 const EXACT_DIV_CORRECTION_STEPS=16
   1 const EXACT_DIV_INF=0x7f800000u

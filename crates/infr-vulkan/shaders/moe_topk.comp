@@ -51,8 +51,17 @@ layout(push_constant) uniform PC {
 layout(binding = 0) readonly buffer LB { float logits[]; };
 layout(binding = 1) readonly buffer BB { float bias[]; }; // exp_probs_b, always bound
 layout(binding = 2) readonly buffer HB { uint hash_ids[]; }; // tid2eid gather, always bound
+#ifdef ROUTER_BIAS
+// `moe_topk_router_bias`: `router_b` (`[n_expert]`, `Op::MoeFfn`'s router bias) is added to every
+// logit before anything reads it, so it moves the selection and the weights alike, unlike `bias`
+// above, which moves the selection only.
+layout(binding = 3) readonly buffer RBB { float router_b[]; };
+layout(binding = 4) buffer IB { uint ids[]; };
+layout(binding = 5) writeonly buffer WB { float wts[]; };
+#else
 layout(binding = 3) buffer IB { uint ids[]; };
 layout(binding = 4) writeonly buffer WB { float wts[]; };
+#endif
 
 // Per-SUBGROUP candidates of one selection round (indexed by gl_SubgroupID; sized for the
 // smallest possible subgroup, one lane).
@@ -151,7 +160,11 @@ void main() {
 
     for (uint c = 0u; c < MAX_CHUNKS; c++) {
         uint e = t + c * 128u;
+#ifdef ROUTER_BIAS
+        if (e < pc.n_expert) { slog[e] = logits[lbase + e] + router_b[e]; }
+#else
         if (e < pc.n_expert) { slog[e] = logits[lbase + e]; }
+#endif
     }
     barrier(); // slog published
 

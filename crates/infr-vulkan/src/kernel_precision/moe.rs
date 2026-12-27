@@ -2,7 +2,8 @@
 //! (`moe_topk`), the weighted accumulate across experts (`moe_accumulate`, its per-expert-scaled
 //! twin, the batched arm's `moe_scatter_reduce` and llama4's `moe_weight_scale`), the int8
 //! activation quantizers, plain and outlier (`quant_q8`, `quant_q8_hi` and their gathering
-//! builds), and the batched arm's expert GEMMs (`native_gemm_mmq_*_xp*`, plain and outlier). Each
+//! builds), the biased builds of the router and the sums, `swiglu_oai_mul*`, and the batched arm's
+//! expert GEMMs (`native_gemm_mmq_*_xp*`, plain and outlier). Each
 //! case drives the recorder directly ([`super::direct`]), so a stage is judged on the inputs it
 //! reads, not through the whole `Op::MoeFfn`.
 //!
@@ -71,12 +72,18 @@ use infr_core::emulate::{self, BLOCK, Quantized};
 use infr_testkit::bound::{self, Score};
 
 /// The case ids of these families, as the table's rows name them.
-pub(super) const CASE_IDS: [&str; 3] = ["moe_router", "moe_accumulate", "moe_quant"];
+pub(super) const CASE_IDS: [&str; 4] = [
+    "moe_router",
+    "moe_accumulate",
+    "moe_quant",
+    "moe_swiglu_oai",
+];
 
 mod accumulate;
 mod bounded;
 mod quantizers;
 mod router;
+mod swiglu;
 
 use accumulate::{ACC_NE, ACC_ROWS, ACC_USED, ACCS, Acc, acc_case, acc_run};
 pub(super) use bounded::{
@@ -88,15 +95,19 @@ pub(super) use quantizers::{
 };
 use quantizers::{QUANT_K, QUANT_TOKENS, TIED_MAX, judge_quant, quant_case};
 use router::{
-    ROUTERS, Router, SIGMOID, boundary_ties, check_selection, judge_router, router_case,
-    router_inputs, run_topk, selection, weights,
+    ROUTERS, Router, SIGMOID, boundary_ties, check_selection, judge_router, router_b_case,
+    router_case, router_inputs, run_topk, selection, weights,
 };
+use swiglu::swiglu_cases;
 
 // ─── the families ─────────────────────────────────────────────────────────────────────────────
 
 fn cases() -> Vec<DirectCase> {
     let mut out: Vec<DirectCase> = ROUTERS.into_iter().map(router_case).collect();
+    out.push(router_b_case(ROUTERS[0]));
+    out.push(router_b_case(ROUTERS[2]));
     out.extend(ACCS.into_iter().map(acc_case));
+    out.extend(swiglu_cases());
     for gather in [false, true] {
         for hi in [false, true] {
             out.push(quant_case(gather, hi));
@@ -121,6 +132,12 @@ fn moe_accumulate_matches_its_emulation() {
 #[ignore = "requires a Vulkan GPU"]
 fn moe_quant_matches_its_emulation() {
     run_direct_family("moe_quant", cases());
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn moe_swiglu_oai_matches_its_emulation() {
+    run_direct_family("moe_swiglu_oai", cases());
 }
 
 /// MEASUREMENT: the accumulate kernels against their floors' order models, bit for bit

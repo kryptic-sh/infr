@@ -382,6 +382,107 @@ fn elementwise_ops_split_wide_grids() {
             Box::new(|r, b| r.moe_weight_scale(b[0], b[1], ROWS, W)),
         ),
         (
+            "swiglu_oai_mul",
+            vec![f(N), f(N), f(W), f(W), (ROWS * 4, Fill::Zero, Act), f(N)],
+            Box::new(|r, b| {
+                let bias = ActBias {
+                    gate: Some(b[2]),
+                    up: Some(b[3]),
+                    row_expert: Some(b[4]),
+                };
+                r.swiglu_oai_mul(GateUp::Split(b[0], b[1]), bias, b[5], None, ROWS, W)
+                    .unwrap()
+            }),
+        ),
+        (
+            "swiglu_oai_mul_fused",
+            vec![f(2 * N), f(W), f(W), (ROWS * 4, Fill::Zero, Act), f(N)],
+            Box::new(|r, b| {
+                let bias = ActBias {
+                    gate: Some(b[1]),
+                    up: Some(b[2]),
+                    row_expert: Some(b[3]),
+                };
+                r.swiglu_oai_mul(GateUp::Fused(b[0]), bias, b[4], None, ROWS, W)
+                    .unwrap()
+            }),
+        ),
+        (
+            "swiglu_oai_mul_q8",
+            vec![
+                f(NQWB),
+                f(NQWB),
+                f(WB_W),
+                f(WB_W),
+                (WB_ROWS * 4, Fill::Zero, Act),
+                f(NQWB),
+                f(NQWB),
+                f(NQWB),
+                f(NQWB),
+            ],
+            Box::new(|r, b| {
+                let bias = ActBias {
+                    gate: Some(b[2]),
+                    up: Some(b[3]),
+                    row_expert: Some(b[4]),
+                };
+                let q8 = Q8Out {
+                    qa: b[6],
+                    dact: b[7],
+                    sact: b[8],
+                };
+                let gate_up = GateUp::Split(b[0], b[1]);
+                r.swiglu_oai_mul(gate_up, bias, b[5], Some(q8), WB_ROWS, WB_W)
+                    .unwrap()
+            }),
+        ),
+        (
+            "swiglu_oai_mul_fused_q8",
+            vec![
+                f(2 * NQWB),
+                f(WB_W),
+                f(WB_W),
+                (WB_ROWS * 4, Fill::Zero, Act),
+                f(NQWB),
+                f(NQWB),
+                f(NQWB),
+                f(NQWB),
+            ],
+            Box::new(|r, b| {
+                let bias = ActBias {
+                    gate: Some(b[1]),
+                    up: Some(b[2]),
+                    row_expert: Some(b[3]),
+                };
+                let q8 = Q8Out {
+                    qa: b[5],
+                    dact: b[6],
+                    sact: b[7],
+                };
+                let gate_up = GateUp::Fused(b[0]);
+                r.swiglu_oai_mul(gate_up, bias, b[4], Some(q8), WB_ROWS, WB_W)
+                    .unwrap()
+            }),
+        ),
+        (
+            "moe_scatter_reduce_bias",
+            vec![
+                f(W),
+                f(1),
+                (ROWS * 2 * 4, Fill::Zero, Act),
+                f(W),
+                (ROWS * 2 * 4, Fill::Zero, Act),
+                f(N),
+            ],
+            Box::new(|r, b| {
+                let down = DownBias {
+                    bias: b[3],
+                    ids: b[4],
+                };
+                r.moe_scatter_reduce_bias(b[0], b[1], b[2], down, None, b[5], ROWS, W, 2)
+            }),
+        ),
+        (
             "moe_scatter_reduce",
             vec![f(W), f(1), (ROWS * 2 * 4, Fill::Zero, Act), f(N)],
             Box::new(|r, b| r.moe_scatter_reduce(b[0], b[1], b[2], b[3], ROWS, W, 2, false)),
@@ -574,6 +675,22 @@ fn elementwise_ops_split_wide_grids() {
             ],
             Box::new(|r, b| {
                 r.moe_bucket_scatter(b[0], b[1], b[2], b[3], b[4], b[5], b[6], Some(b[7]), N, 1)
+            }),
+        ),
+        (
+            "moe_bucket_scatter_ids",
+            vec![
+                (N * 4, Fill::Iota, Act),
+                f(N),
+                (N * 4, Fill::Iota, Act),
+                (N * 4, Fill::Zero, Act),
+                f(N),
+                f(N),
+                f(N),
+                f(N),
+            ],
+            Box::new(|r, b| {
+                r.moe_bucket_scatter_ids(b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], N, 1)
             }),
         ),
         (

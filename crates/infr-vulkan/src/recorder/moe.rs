@@ -43,6 +43,52 @@ impl<'a> Recorder<'a> {
         hash_ids: &dyn Buffer,
         hash: bool,
     ) -> Result<()> {
+        self.moe_topk_biased(
+            None,
+            logits,
+            ids,
+            wts,
+            bias,
+            n_tokens,
+            n_expert,
+            n_used,
+            scale,
+            gating,
+            norm_w,
+            has_bias,
+            n_expert_groups,
+            n_expert_groups_used,
+            hash_ids,
+            hash,
+        )
+    }
+
+    /// [`Self::moe_topk`] with `Op::MoeFfn`'s router bias `router_b` (`[n_expert]`), which is
+    /// added to every logit ahead of the gating (`moe_topk.comp`'s `-DROUTER_BIAS`), so it moves
+    /// the weights as well as the selection. `None` is the plain kernel.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what sizes the grid"
+    )]
+    pub fn moe_topk_biased(
+        &self,
+        router_b: Option<&dyn Buffer>,
+        logits: &dyn Buffer,
+        ids: &dyn Buffer,
+        wts: &dyn Buffer,
+        bias: &dyn Buffer,
+        n_tokens: usize,
+        n_expert: usize,
+        n_used: usize,
+        scale: f32,
+        gating: u32,
+        norm_w: bool,
+        has_bias: bool,
+        n_expert_groups: u32,
+        n_expert_groups_used: u32,
+        hash_ids: &dyn Buffer,
+        hash: bool,
+    ) -> Result<()> {
         if n_expert > MOE_TOPK_MAX_EXPERTS {
             return Err(be(format!(
                 "moe_topk: n_expert ({n_expert}) exceeds the GPU router's ceiling of \
@@ -73,9 +119,17 @@ impl<'a> Recorder<'a> {
                 )));
             }
         }
-        let k = self
-            .be
-            .kernel("moe_topk", crate::kernels::moe_topk_spv(), 5, 36);
+        let (name, spv) = match router_b {
+            None => ("moe_topk", crate::kernels::moe_topk_spv()),
+            Some(_) => (
+                "moe_topk_router_bias",
+                crate::kernels::moe_topk_router_bias_spv(),
+            ),
+        };
+        let mut bufs = vec![Self::vkb(logits), Self::vkb(bias), Self::vkb(hash_ids)];
+        bufs.extend(router_b.map(Self::vkb));
+        bufs.extend([Self::vkb(ids), Self::vkb(wts)]);
+        let k = self.be.kernel(name, spv, bufs.len(), 36);
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(n_expert as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(n_used as u32).to_ne_bytes());
@@ -87,19 +141,7 @@ impl<'a> Recorder<'a> {
         push[28..32].copy_from_slice(&n_expert_groups_used.to_ne_bytes());
         push[32..36].copy_from_slice(&(hash as u32).to_ne_bytes());
         self.neutral();
-        self.dispatch(
-            k,
-            &[
-                Self::vkb(logits),
-                Self::vkb(bias),
-                Self::vkb(hash_ids),
-                Self::vkb(ids),
-                Self::vkb(wts),
-            ],
-            2,
-            &push,
-            n_tokens as u32,
-        );
+        self.dispatch(k, &bufs, 2, &push, n_tokens as u32);
         Ok(())
     }
 

@@ -101,6 +101,35 @@ fn cases() -> Vec<Case> {
         case("silu_mul_q8_weight_before", 7, &[3], &[4, 5, 6], |r, b| {
             r.silu_mul_q8_weight_before(b[0], b[1], b[2], b[3], b[4], b[5], b[6], N, DIM, None)
         }),
+        case("swiglu_oai_mul_q8", 9, &[5], &[6, 7, 8], |r, b| {
+            let gate_up = GateUp::Split(b[0], b[1]);
+            let bias = ActBias {
+                gate: Some(b[2]),
+                up: Some(b[3]),
+                row_expert: Some(b[4]),
+            };
+            let q8 = Q8Out {
+                qa: b[6],
+                dact: b[7],
+                sact: b[8],
+            };
+            r.swiglu_oai_mul(gate_up, bias, b[5], Some(q8), 2, DIM)
+                .expect("record");
+        }),
+        case("swiglu_oai_mul_fused_q8", 8, &[4], &[5, 6, 7], |r, b| {
+            let bias = ActBias {
+                gate: Some(b[1]),
+                up: Some(b[2]),
+                row_expert: Some(b[3]),
+            };
+            let q8 = Q8Out {
+                qa: b[5],
+                dact: b[6],
+                sact: b[7],
+            };
+            r.swiglu_oai_mul(GateUp::Fused(b[0]), bias, b[4], Some(q8), 2, DIM)
+                .expect("record");
+        }),
         case("gelu_mul_q8", 6, &[2], &[3, 4, 5], |r, b| {
             r.gelu_mul_q8(b[0], b[1], 0, 0, N, 0, 0, 0, b[2], b[3], b[4], b[5], N)
         }),

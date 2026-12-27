@@ -1262,10 +1262,10 @@ fn a_replay_past_the_kv_cache_is_refused() {
         .expect("the plan chains");
 }
 
-/// `compile` refuses what only the CPU computes of the gated ops, naming it.
+/// `compile` refuses the gated-op fields Metal does not compute, naming them.
 #[test]
 #[ignore = "requires a Metal GPU"]
-fn a_cpu_only_gated_field_is_refused_at_compile() {
+fn a_gated_field_metal_lacks_is_refused_at_compile() {
     let be = MetalBackend::new().expect("Metal backend");
     let mut g = Graph::new();
     let x = g.input(TensorDesc::new(vec![1, 4], DType::F32));

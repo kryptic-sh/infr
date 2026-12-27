@@ -10,6 +10,9 @@
 // separate `moe_weight_scale` fallback for a non-Silu act) before the down GEMM, so `y_all` here
 // is already weighted — sum it unweighted (weight effectively 1) instead of multiplying by
 // `bucket_wts` again.
+// `-DDOWN_BIAS` (`moe_scatter_reduce_bias[_res]`): each assignment's down output gets its
+// expert's row of `down_b` (`[n_expert, ne]`, `ids[t, s]` as `moe_topk` wrote it) added before
+// the weighted sum.
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC {
@@ -24,7 +27,16 @@ layout(push_constant) uniform PC {
 layout(binding = 0) readonly buffer YB { float y_all[]; };   // [n_pairs, ne] packed expert outputs
 layout(binding = 1) readonly buffer WB { float bucket_wts[]; };
 layout(binding = 2) readonly buffer IB { uint inv_pos[]; };  // [rows, n_used] assignment → slot
+#ifdef DOWN_BIAS
+layout(binding = 3) readonly buffer EB { uint ids[]; };      // [rows, n_used] expert ids
+layout(binding = 4) readonly buffer BB { float down_b[]; };
 #ifdef USE_RES
+layout(binding = 5) readonly buffer RB { float res[]; };    // [rows, ne]
+layout(binding = 6) writeonly buffer DB { float dst[]; };    // [rows, ne]
+#else
+layout(binding = 5) writeonly buffer DB { float dst[]; };    // [rows, ne]
+#endif
+#elif defined(USE_RES)
 layout(binding = 3) readonly buffer RB { float res[]; };    // [rows, ne]
 layout(binding = 4) writeonly buffer DB { float dst[]; };    // [rows, ne]
 #else
@@ -43,7 +55,11 @@ void main() {
     for (uint s = 0u; s < pc.n_used; s++) {
         uint p = inv_pos[t * pc.n_used + s];
         float w = (pc.prescaled != 0u) ? 1.0 : bucket_wts[p];
+#ifdef DOWN_BIAS
+        acc += w * (y_all[p * pc.ne + c] + down_b[ids[t * pc.n_used + s] * pc.ne + c]);
+#else
         acc += w * y_all[p * pc.ne + c];
+#endif
     }
 #ifdef USE_RES
     float r = res[i];

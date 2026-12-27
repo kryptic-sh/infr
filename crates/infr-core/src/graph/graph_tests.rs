@@ -1721,10 +1721,10 @@ fn bias_operands_are_io_reads_for_rope_and_write_kv() {
     );
 }
 
-/// Each thing only the CPU computes of the gated ops is refused by name, a graph without any is
+/// Each gated-op field that a backend without it refuses is refused by name, a graph without any is
 /// accepted, and every bias is in its op's reads.
 #[test]
-fn cpu_only_gated_fields_are_refused_by_name() {
+fn gated_fields_are_refused_by_name() {
     let moe = |act, set: [bool; 5]| {
         let mut g = Graph::new();
         let t = |g: &mut Graph| g.weight(TensorDesc::new(vec![4], DType::F32));
@@ -1764,17 +1764,17 @@ fn cpu_only_gated_fields_are_refused_by_name() {
     };
     let off = [false; 5];
     assert_eq!(
-        check_cpu_only_gated_fields(&moe(Activation::Silu, off).0),
+        check_unimplemented_gated_fields(&moe(Activation::Silu, off).0),
         Ok(())
     );
     // `exp_probs_b` is every backend's.
     let epb = [false, false, false, false, true];
     assert_eq!(
-        check_cpu_only_gated_fields(&moe(Activation::Silu, epb).0),
+        check_unimplemented_gated_fields(&moe(Activation::Silu, epb).0),
         Ok(())
     );
     let refused = |g: &Graph, what: &str| {
-        let e = check_cpu_only_gated_fields(g).expect_err(what);
+        let e = check_unimplemented_gated_fields(g).expect_err(what);
         assert!(e.contains(what), "{e}");
     };
     refused(&moe(Activation::SwigluOai, off).0, "Activation::SwigluOai");

@@ -1047,18 +1047,10 @@ fn moe_ffn_with_squared_relu_is_refused() {
     );
 }
 
-/// The paged expert path, taken when the `gate_exps` buffer is registered with the pager, refuses
-/// squared ReLU the same way.
-#[test]
-#[ignore = "requires a Vulkan-capable GPU"]
-fn paged_moe_ffn_with_squared_relu_is_refused() {
-    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
-        return; // no GPU — self-skip
-    };
-    let (g, gate_exps) = squared_relu_moe_graph();
-    let bufs = zeroed(&be_, &g, &[]).unwrap();
-    let gate = &bufs.iter().find(|(id, _)| *id == gate_exps).unwrap().1;
-    let (n_expert, slot_bytes) = (g.desc(gate_exps).shape[0], 1024usize);
+/// Install a MoE pager on `be_` that holds `gate`, `n_expert` experts' gate bank, so that a
+/// `MoeFfn` reading it takes the paged route.
+fn page_gate(be_: &VulkanBackend, gate: &dyn Buffer, n_expert: usize) {
+    let slot_bytes = 1024usize;
     // One slot, where a token uses two experts: a refusal that came only after the experts were
     // staged would not be reached, the pager panicking first.
     be_.init_moe_pager(crate::pager::MoePagerLayout {
@@ -1074,7 +1066,7 @@ fn paged_moe_ffn_with_squared_relu_is_refused() {
     .unwrap();
     be_.register_paged_expert(
         crate::pager::Role::Gate,
-        crate::pager::buffer_identity(gate.as_ref()),
+        crate::pager::buffer_identity(gate),
         crate::pager::ExpertSource {
             bytes: crate::pager::ExpertBytes::Mmap(std::sync::Arc::new(vec![
                 0;
@@ -1086,6 +1078,20 @@ fn paged_moe_ffn_with_squared_relu_is_refused() {
         n_expert,
     )
     .unwrap();
+}
+
+/// The paged expert path, taken when the `gate_exps` buffer is registered with the pager, refuses
+/// squared ReLU the same way.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn paged_moe_ffn_with_squared_relu_is_refused() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let (g, gate_exps) = squared_relu_moe_graph();
+    let bufs = zeroed(&be_, &g, &[]).unwrap();
+    let gate = &bufs.iter().find(|(id, _)| *id == gate_exps).unwrap().1;
+    page_gate(&be_, gate.as_ref(), g.desc(gate_exps).shape[0]);
     // The resident path refuses with the same words: what makes this run take the paged one is the
     // pager holding the gate buffer.
     assert!(
@@ -1151,7 +1157,7 @@ fn gated_squared_relu_with_a_clamp_is_refused() {
     );
 }
 
-/// A lone `Op::MoeRoute` with a router bias, which only the CPU backend computes.
+/// A lone `Op::MoeRoute` with a router bias, which only one-device backends compute.
 fn biased_route() -> Graph {
     let mut g = Graph::new();
     let x = g.input(TensorDesc::new(vec![1, 4], DType::F32));
@@ -1176,25 +1182,26 @@ fn biased_route() -> Graph {
 }
 
 #[test]
-fn what_only_the_cpu_computes_is_refused_by_the_compile_check() {
-    let e = check_cpu_only_fields(&biased_route())
+fn the_multi_device_check_refuses_a_router_bias() {
+    let e = check_multi_device_fields(&biased_route())
         .expect_err("a router bias")
         .to_string();
     assert!(
-        e.contains("vulkan adapter:") && e.contains("router_b"),
+        e.contains("vulkan adapter: multi-device:") && e.contains("router_b"),
         "{e}"
     );
-    check_cpu_only_fields(&Graph::new()).expect("a graph without any");
+    check_multi_device_fields(&Graph::new()).expect("a graph without any");
 }
 
-/// Each Vulkan backend's `compile` runs [`check_cpu_only_fields`], the multi-device ones over
-/// two handles to one device.
+/// The multi-device backends, over two handles to one device, refuse a router bias at compile;
+/// the one-device backend takes it.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
-fn every_backend_refuses_a_cpu_only_field_at_compile() {
+fn each_multi_device_backend_refuses_a_router_bias_at_compile() {
     let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
         return; // no GPU — self-skip
     };
+    be_.compile(&biased_route()).expect("one device takes it");
     let two = || {
         (0..2)
             .map(|_| VulkanBackend::new().expect("a second handle"))
@@ -1203,11 +1210,197 @@ fn every_backend_refuses_a_cpu_only_field_at_compile() {
     let ep = crate::ExpertParallelBackend::new(two(), 2, false).expect("ep");
     let tp = crate::TensorParallelBackend::new(two(), 2, 2, 2, false).expect("tp");
     let pipeline = crate::PipelineBackend::new(two(), vec![0, 1], false).expect("pipeline");
-    let backends: [&dyn Backend; 4] = [&be_, &ep, &tp, &pipeline];
+    let backends: [&dyn Backend; 3] = [&ep, &tp, &pipeline];
     for b in backends {
         let Err(e) = b.compile(&biased_route()) else {
             panic!("{} compiled a router bias", b.name());
         };
-        assert!(e.to_string().contains("router_b"), "{}: {e}", b.name());
+        assert!(
+            e.to_string().contains("multi-device:") && e.to_string().contains("router_b"),
+            "{}: {e}",
+            b.name()
+        );
     }
+}
+
+/// What a [`oai_moe_graph`] sets beyond `Activation::SwigluOai` experts with every bias.
+#[derive(Clone, Copy)]
+struct OaiMoe {
+    act: Activation,
+    gate_b: bool,
+    down_b: bool,
+    weight_before: bool,
+    swiglu_clamp: Option<f32>,
+    down_scale: bool,
+    ep_band: bool,
+    /// The down bias's length and dtype, where they are not the right ones.
+    down_b_shape: Option<(usize, DType)>,
+}
+
+const OAI: OaiMoe = OaiMoe {
+    act: Activation::SwigluOai,
+    gate_b: true,
+    down_b: true,
+    weight_before: false,
+    swiglu_clamp: None,
+    down_scale: false,
+    ep_band: false,
+    down_b_shape: None,
+};
+
+fn oai_moe_graph(o: OaiMoe) -> (Graph, TensorId) {
+    let (ne, n_expert, nff) = (32usize, 4usize, 32usize);
+    let (mut g, gate_exps) = squared_relu_moe_graph();
+    let weight = |g: &mut Graph, n: usize, dt: DType| g.weight(TensorDesc::new(vec![n], dt));
+    let gate_b = o.gate_b.then(|| weight(&mut g, n_expert * nff, DType::F32));
+    let (len, dt) = o.down_b_shape.unwrap_or((n_expert * ne, DType::F32));
+    let down_b = o.down_b.then(|| weight(&mut g, len, dt));
+    let scale = o.down_scale.then(|| weight(&mut g, n_expert, DType::F32));
+    let Some(Op::MoeFfn {
+        act,
+        gate_exps_b,
+        down_exps_b,
+        weight_before,
+        swiglu_clamp,
+        down_scale,
+        ep_band,
+        ..
+    }) = g.ops.first_mut()
+    else {
+        unreachable!("the base graph is one MoeFfn");
+    };
+    *act = o.act;
+    *gate_exps_b = gate_b;
+    *down_exps_b = down_b;
+    *weight_before = o.weight_before;
+    *swiglu_clamp = o.swiglu_clamp;
+    *down_scale = scale;
+    *ep_band = o.ep_band.then_some((0, 2));
+    (g, gate_exps)
+}
+
+/// What resident experts on one device do not compute of the newer fields is refused by name at
+/// compile, and what they do compile is what the refusals leave.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn what_one_device_does_not_compute_is_refused_at_compile() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    be_.compile(&oai_moe_graph(OAI).0)
+        .expect("resident SwigluOai experts with biases compile");
+    let cases = [
+        (
+            OaiMoe {
+                act: Activation::Silu,
+                ..OAI
+            },
+            "gate/up expert biases",
+        ),
+        (
+            OaiMoe {
+                weight_before: true,
+                ..OAI
+            },
+            "weight_before",
+        ),
+        (
+            OaiMoe {
+                swiglu_clamp: Some(1.0),
+                ..OAI
+            },
+            "swiglu_clamp with Activation::SwigluOai",
+        ),
+        (
+            OaiMoe {
+                down_scale: true,
+                ..OAI
+            },
+            "down_scale with expert biases",
+        ),
+        (
+            OaiMoe {
+                ep_band: true,
+                ..OAI
+            },
+            "uses Activation::SwigluOai, which the expert-parallel route does not compute",
+        ),
+        (
+            OaiMoe {
+                down_b_shape: Some((64, DType::F32)),
+                ..OAI
+            },
+            "down_exps_b must hold 128 f32 values",
+        ),
+        (
+            OaiMoe {
+                down_b_shape: Some((128, DType::F16)),
+                ..OAI
+            },
+            "down_exps_b must hold 128 f32 values",
+        ),
+    ];
+    for (o, want) in cases {
+        refused(be_.compile(&oai_moe_graph(o).0).map(drop), want);
+    }
+    for fused in [false, true] {
+        let (rows, nff) = (2usize, 32usize);
+        let mut g = Graph::new();
+        let gu = g.input(TensorDesc::new(vec![rows, 2 * nff], DType::F32));
+        let up = g.input(TensorDesc::new(vec![rows, nff], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![rows, nff], DType::F32));
+        let (rows, nff, act) = (rows as u32, nff as u32, Activation::SwigluOai);
+        g.push(if fused {
+            Op::GatedActFused {
+                gu,
+                dst,
+                rows,
+                nff,
+                act,
+                swiglu_clamp: None,
+            }
+        } else {
+            Op::GatedAct {
+                gate: gu,
+                up,
+                dst,
+                rows,
+                nff,
+                act,
+                up_off: 0,
+                up_stride: 0,
+                gate_stride: 0,
+                gate_block_width: 0,
+                swiglu_clamp: None,
+            }
+        });
+        refused(be_.compile(&g).map(drop), "no dense Vulkan kernel computes");
+    }
+}
+
+/// With a MoE pager installed, the newer fields are refused at compile, and a plan compiled
+/// before it is refused when its experts turn out to be paged.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn paged_experts_refuse_the_newer_fields() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let (g, gate_exps) = oai_moe_graph(OAI);
+    let bufs = zeroed(&be_, &g, &[]).unwrap();
+    let plan = be_.compile(&g).expect("resident experts compile");
+    let gate = &bufs.iter().find(|(id, _)| *id == gate_exps).unwrap().1;
+    page_gate(&be_, gate.as_ref(), g.desc(gate_exps).shape[0]);
+    let mut b = Bindings::new();
+    for (id, buf) in &bufs {
+        b.bind(*id, buf.as_ref());
+    }
+    refused(
+        be_.execute(plan.as_ref(), &b),
+        "the paged-expert MoeFfn route does not compute Activation::SwigluOai",
+    );
+    refused(
+        be_.compile(&g).map(drop),
+        "uses Activation::SwigluOai, which the paged-expert route does not compute",
+    );
 }

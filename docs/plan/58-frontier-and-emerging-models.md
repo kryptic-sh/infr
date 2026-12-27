@@ -167,19 +167,30 @@ its end-to-end test. S2f follows S2d, and S2g comes last.
 
 - **S2a — op contract and CPU** (done). `Activation::SwigluOai`, `router_b` on
   `Op::MoeFfn` and `Op::MoeRoute`, and `gate_exps_b`, `up_exps_b` and
-  `down_exps_b` on `Op::MoeFfn`, on the CPU. Every other backend refuses them at
-  compile (`check_cpu_only_gated_fields`), and S2b and S2c lift that for what
-  they build.
+  `down_exps_b` on `Op::MoeFfn`, on the CPU. Every other backend refused them at
+  compile (`check_unimplemented_gated_fields`), and S2b and S2c lift that for
+  what they build.
 - **Before S2b — split `adapter_tests/moe.rs`** (done). The Vulkan MoE tests are
   in the `adapter_tests/moe_*.rs` modules, one per feature area, so that S2b's
   tests have a module to go in.
-- **S2b — Vulkan MoE.** The same on the resident and paged expert routes, the
-  biases bound as resident weights (`[n_expert, n_ff]` or `[n_expert, ne]`, so a
-  kernel that indexes experts by pool slot or by an expert-parallel band maps
-  back to the global id, or pages the rows with their experts); a route that
-  lacks them refuses. Tests: `seam_op_parity` against the CPU with S2a's inputs,
-  on every expert route the graph can take, with MXFP4 experts among the inputs,
-  asserting the dispatched kernel.
+- **S2b — Vulkan MoE.** The same on the expert routes, the biases bound as
+  resident weights (`[n_expert, n_ff]` or `[n_expert, ne]`, indexed by the
+  global expert id); a route that lacks them refuses. Done for experts resident
+  on one device: the batched and the small-batch routes, decode replay included
+  (the `swiglu_oai_mul*`, `moe_topk_router_bias`, `moe_accumulate_bias*`,
+  `moe_scatter_reduce_bias*` and `moe_bucket_scatter_ids` builds). Left:
+  - paged and streamed experts: the biases stay resident and are indexed by the
+    global id, so the paged routes need those builds, and the paged bucket path
+    needs each packed row's id as `moe_bucket_scatter_ids` writes it;
+  - expert-parallel: map a band's local ids back to global ones, or bind each
+    band's rows of the biases;
+  - tensor-parallel and pipeline: pass the fields through and test them.
+
+  Tests: `seam_op_parity` with S2a's kinds of input, on every expert route the
+  graph can take, with MXFP4 experts among the inputs, asserting the dispatched
+  kernel. The expert tests hold each output to an f64 reference and a bound
+  computed from the operands; the route test compares with the CPU.
+
 - **S2c — Metal MoE.** The same parity cases, MXFP4 experts included, run by
   CI's macOS job.
 - **S2d — config, weights, graph.** Register `gpt-oss`, parse the keys and

@@ -38,7 +38,8 @@ pub enum Activation {
     ReluSquared,
     /// OpenAI's SwiGLU (gpt-oss): `x / (1 + e^(-α·x)) * (y + 1)` with `x = min(gate, L)` and
     /// `y = clamp(up, -L, L)`, α and L being [`SWIGLU_OAI_ALPHA`] and [`SWIGLU_OAI_LIMIT`]. The
-    /// clamps are part of the function, so it takes no `swiglu_clamp`. CPU only.
+    /// clamps are part of the function, so it takes no `swiglu_clamp`. The CPU computes it for any
+    /// gated op, Vulkan for resident routed experts.
     SwigluOai,
 }
 
@@ -1294,8 +1295,9 @@ pub enum Op {
         down_exps: TensorId,
         /// Router bias `[n_expert]`, added to the router's logits BEFORE `gating`, so it moves
         /// both the selection and the routing weights (llama.cpp's `ffn_gate_inp_b`). Unlike
-        /// `exp_probs_b`, which biases the selection only. `None` = no bias. CPU only, like the
-        /// other three biases below.
+        /// `exp_probs_b`, which biases the selection only. `None` = no bias. The CPU computes it
+        /// and the other three biases below, Vulkan for resident experts (the gate and up
+        /// biases with [`Activation::SwigluOai`]).
         router_b: Option<TensorId>,
         /// Per-expert bias `[n_expert, n_ff_exp]` added to each selected expert's gate
         /// projection, before the activation. `None` = no bias.

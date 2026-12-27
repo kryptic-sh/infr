@@ -26,6 +26,8 @@ mod exec;
 mod exl3_linear;
 mod linear_route;
 mod lower;
+mod moe_fields;
+pub use moe_fields::check_multi_device_fields;
 mod paged_handoff;
 mod paged_moe;
 mod paged_stream;
@@ -156,16 +158,9 @@ pub fn plan_is_forward(plan: &dyn Plan) -> bool {
         .is_none_or(|p| is_forward(&p.graph))
 }
 
-/// Refuses a graph asking for what only the CPU backend computes. Every Vulkan backend, the
-/// multi-device ones included, runs it when it compiles a graph.
-pub fn check_cpu_only_fields(graph: &Graph) -> Result<()> {
-    infr_core::graph::check_cpu_only_gated_fields(graph)
-        .map_err(|e| be(format!("vulkan adapter: {e}")))
-}
-
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn compile(be_: &VulkanBackend, graph: &Graph) -> Result<Box<dyn Plan>> {
-    check_cpu_only_fields(graph)?;
+    moe_fields::check_moe_fields(be_, graph)?;
     infr_core::graph::check_norm_weights_f32(graph)
         .and_then(|()| infr_core::graph::check_freq_factors(graph))
         .map_err(|e| be(format!("vulkan adapter: {e}")))?;

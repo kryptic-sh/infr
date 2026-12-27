@@ -57,6 +57,8 @@ mod matmul_fma;
 mod matmul_mmq;
 mod mla_indexer;
 mod moe;
+mod moe_bias;
+pub use moe_bias::{ActBias, DownBias, GateUp, Q8Out};
 mod norm;
 mod op_tap;
 mod pending;

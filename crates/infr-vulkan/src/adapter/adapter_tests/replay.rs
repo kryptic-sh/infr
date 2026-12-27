@@ -803,3 +803,182 @@ fn the_early_refusal_answers_as_the_full_one() {
         assert_eq!(graph_decode_eligible(&r.g), why.is_none(), "{name}");
     }
 }
+
+/// One recording of a decode step with gpt-oss's routed experts, replayed over an input that
+/// routes to other experts: the selection, the biases and the expert GEMVs are read on the GPU at
+/// replay, so each step's output is a fresh recording's, bit for bit.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_replayed_decode_routes_the_biased_experts_afresh() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    const NE: usize = 64;
+    const NFF: usize = 64;
+    const N_EXPERT: usize = 6;
+    const N_USED: usize = 2;
+    // The KV rows: the replayed steps advance through them.
+    const ROWS: usize = 4;
+    let (nh, nkv, hd) = (2usize, 1usize, 128usize);
+    let RopeAttention {
+        mut g,
+        x,
+        qw,
+        pos,
+        kc,
+        vc,
+        dst,
+    } = rope_attention(nh, nkv, hd, ROWS);
+    let f32s = |n: usize, scale: f32, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| scale * (((i * 13 + salt) % 29) as f32 - 14.0))
+            .collect()
+    };
+    let router_w = f32s(N_EXPERT * NE, 0.02, 3);
+    let router_bias: Vec<f32> = (0..N_EXPERT).map(|e| 0.1 * e as f32 - 0.25).collect();
+    let inputs = [f32s(NE, 0.05, 1), f32s(NE, -0.05, 9)];
+    let selected = |x: &[f32]| {
+        let logits: Vec<f32> = router_w
+            .chunks(NE)
+            .zip(&router_bias)
+            .map(|(row, b)| row.iter().zip(x).map(|(w, x)| w * x).sum::<f32>() + b)
+            .collect();
+        let mut ids: Vec<usize> = (0..N_EXPERT).collect();
+        ids.sort_by(|&a, &b| logits[b].total_cmp(&logits[a]));
+        ids.truncate(N_USED);
+        ids
+    };
+    assert_ne!(
+        selected(&inputs[0]),
+        selected(&inputs[1]),
+        "the two steps must route to different experts"
+    );
+
+    let mx = g.input(TensorDesc::new(vec![1, NE], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![N_EXPERT, NE], DType::F32));
+    let bank = |g: &mut Graph, rows: usize, width: usize| {
+        g.weight(TensorDesc::new(vec![N_EXPERT, rows, width], DType::Mxfp4))
+    };
+    let gate_exps = bank(&mut g, NFF, NE);
+    let up_exps = bank(&mut g, NFF, NE);
+    let down_exps = bank(&mut g, NE, NFF);
+    let bias = |g: &mut Graph, n: usize| g.weight(TensorDesc::new(vec![n], DType::F32));
+    let router_b = bias(&mut g, N_EXPERT);
+    let gate_exps_b = bias(&mut g, N_EXPERT * NFF);
+    let up_exps_b = bias(&mut g, N_EXPERT * NFF);
+    let down_exps_b = bias(&mut g, N_EXPERT * NE);
+    let out = g.output(TensorDesc::new(vec![1, NE], DType::F32));
+    g.push(Op::MoeFfn {
+        x: mx,
+        router_x: mx,
+        router,
+        gate_exps,
+        up_exps,
+        down_exps,
+        down_scale: None,
+        fused_gate_up: false,
+        dst: out,
+        ne: NE as u32,
+        n_expert: N_EXPERT as u32,
+        n_used: N_USED as u32,
+        n_ff_exp: NFF as u32,
+        scale: 1.0,
+        act: Activation::SwigluOai,
+        gating: infr_core::graph::MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: Some(router_b),
+        gate_exps_b: Some(gate_exps_b),
+        up_exps_b: Some(up_exps_b),
+        down_exps_b: Some(down_exps_b),
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    });
+
+    let floats = |v: &[f32]| bytemuck::cast_slice::<f32, u8>(v).to_vec();
+    let bank_bytes = |seed| infr_testkit::synth_weight(DType::Mxfp4, N_EXPERT * NFF * NE, seed);
+    let f16s: Vec<u8> = (0..ROWS * nkv * hd)
+        .flat_map(|i| half::f16::from_f32((i % 7) as f32 * 0.1).to_le_bytes())
+        .collect();
+    let contents: Vec<(TensorId, Vec<u8>, BufferUsage)> = vec![
+        (x, floats(&f32s(nh * hd, 0.05, 4)), BufferUsage::Activations),
+        (qw, floats(&f32s(hd, 0.05, 5)), BufferUsage::Weights),
+        (pos, 0i32.to_le_bytes().to_vec(), BufferUsage::Staging),
+        (kc, f16s.clone(), BufferUsage::KvCache),
+        (vc, f16s, BufferUsage::KvCache),
+        (mx, floats(&inputs[0]), BufferUsage::Activations),
+        (router, floats(&router_w), BufferUsage::Weights),
+        (gate_exps, bank_bytes(1), BufferUsage::Weights),
+        (up_exps, bank_bytes(2), BufferUsage::Weights),
+        (down_exps, bank_bytes(3), BufferUsage::Weights),
+        (router_b, floats(&router_bias), BufferUsage::Weights),
+        (
+            gate_exps_b,
+            floats(&f32s(N_EXPERT * NFF, 0.3, 6)),
+            BufferUsage::Weights,
+        ),
+        (
+            up_exps_b,
+            floats(&f32s(N_EXPERT * NFF, 0.25, 7)),
+            BufferUsage::Weights,
+        ),
+        (
+            down_exps_b,
+            floats(&f32s(N_EXPERT * NE, 0.5, 8)),
+            BufferUsage::Weights,
+        ),
+    ];
+    let bufs: Vec<(TensorId, Box<dyn crate::Buffer>)> = contents
+        .iter()
+        .map(|(id, bytes, usage)| {
+            let b = be_.alloc(bytes.len(), *usage).unwrap();
+            be_.upload(b.as_ref(), bytes).unwrap();
+            (*id, b)
+        })
+        .collect();
+    let outputs: Vec<Box<dyn crate::Buffer>> = [nh * hd, NE]
+        .iter()
+        .map(|n| be_.alloc(n * 4, BufferUsage::Activations).unwrap())
+        .collect();
+    let mut b = Bindings::new();
+    for (id, buf) in &bufs {
+        b.bind(*id, buf.as_ref());
+    }
+    b.bind(dst, outputs[0].as_ref())
+        .bind(out, outputs[1].as_ref());
+    let mx_buf = &bufs.iter().find(|(id, _)| *id == mx).unwrap().1;
+    let step = |plan: &dyn infr_core::backend::Plan, input: &[f32]| {
+        be_.upload(mx_buf.as_ref(), &floats(input)).unwrap();
+        be_.execute(plan, &b).unwrap();
+        let mut got = vec![0u8; NE * 4];
+        be_.download(outputs[1].as_ref(), &mut got).unwrap();
+        got
+    };
+
+    let plan = be_.compile(&g).unwrap();
+    let vk_plan = plan.as_any().downcast_ref::<VkDecodePlan>().unwrap();
+    assert!(
+        vk_plan.eligible,
+        "the graph must take the record-once replay path"
+    );
+    let replayed = inputs.each_ref().map(|x| step(plan.as_ref(), x));
+    assert_eq!(
+        be_.decode_recordings(),
+        1,
+        "the second step did not replay the first one's recording"
+    );
+    assert_ne!(replayed[0], replayed[1], "the two steps read one output");
+    for (input, replayed) in inputs.iter().zip(&replayed) {
+        let fresh = be_.compile(&g).unwrap();
+        assert_eq!(
+            &step(fresh.as_ref(), input),
+            replayed,
+            "the replay disagrees with a fresh recording"
+        );
+    }
+    assert_eq!(be_.decode_recordings(), 3, "a fresh plan records its own");
+}

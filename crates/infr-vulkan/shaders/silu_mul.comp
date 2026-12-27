@@ -18,6 +18,17 @@
 // uniform per 32-lane virtual subgroup). Requires requiredSubgroupSize=32 (local_size_x=64 =
 // 2 wave32s = 1 wave64, compatible with `wave64.glsl`'s `VW_HALVES`). Mutually exclusive with
 // RELU2.
+// -DSWIGLU_OAI build (`swiglu_oai_mul`, `swiglu_oai_mul_q8`): gpt-oss's routed-expert
+// activation, `Activation::SwigluOai`: `x = min(gate, limit)`, `y = clamp(up, -limit, limit)`,
+// out `x / (1 + exp(-alpha * x)) * (y + 1)`, `limit` and `alpha` being push constants the host
+// fills from `SWIGLU_OAI_LIMIT` and `SWIGLU_OAI_ALPHA`. Each row of `row_width` elements belongs
+// to the expert `row_expert[row]`, whose rows of `gate_b` / `up_b` (`[n_expert, row_width]`) are
+// added to gate and up before the activation when `has_gate_b` / `has_up_b` are set (a
+// placeholder is bound otherwise). Flat reads only: the strided fields of the plain build are
+// not there.
+#if defined(SWIGLU_OAI) && (defined(GELU) || defined(RELU2) || defined(WEIGHT_BEFORE))
+#error "SWIGLU_OAI is its own activation and has no WEIGHT_BEFORE form"
+#endif
 // -DWEIGHT_BEFORE build (`silu_mul_weight_before`, `silu_mul_q8_weight_before`): folds llama4's
 // per-row routing weight into the activation — `weights[i / pc.row_width]` multiplies gate and up
 // BEFORE the clamp/activation, bit-identical to `moe_weight_scale` over the gate/up buffers
@@ -40,21 +51,36 @@
 #endif
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
+#ifdef SWIGLU_OAI
+layout(push_constant) uniform PC {
+    uint n; uint row_width; uint has_gate_b; uint has_up_b; float alpha; float limit;
+} pc;
+#else
 layout(push_constant) uniform PC {
     uint n; uint up_off; uint up_stride; uint row_width;
     uint gate_stride; uint gate_row_width; uint gate_block_width;
     uint do_clamp; float limit;
 } pc;
+#endif
 layout(binding = 0) readonly buffer GB { float gate[]; };
 layout(binding = 1) readonly buffer UB { float up[]; };
-#ifdef WEIGHT_BEFORE
+#ifdef SWIGLU_OAI
+layout(binding = 2) readonly buffer GBB { float gate_b[]; };
+layout(binding = 3) readonly buffer UBB { float up_b[]; };
+layout(binding = 4) readonly buffer IDB { uint row_expert[]; };
+layout(binding = 5) buffer YB { float y[]; };
+#elif defined(WEIGHT_BEFORE)
 layout(binding = 2) readonly buffer WB { float weights[]; };
 layout(binding = 3) buffer YB { float y[]; };
 #else
 layout(binding = 2) buffer YB { float y[]; };
 #endif
 #ifdef Q8
-#ifdef WEIGHT_BEFORE
+#ifdef SWIGLU_OAI
+layout(binding = 6) writeonly buffer QBuf { int8_t qa[]; };
+layout(binding = 7) writeonly buffer DBuf { float16_t dact[]; };
+layout(binding = 8) writeonly buffer SBuf { float16_t sact[]; };
+#elif defined(WEIGHT_BEFORE)
 layout(binding = 4) writeonly buffer QBuf { int8_t qa[]; };
 layout(binding = 5) writeonly buffer DBuf { float16_t dact[]; };
 layout(binding = 6) writeonly buffer SBuf { float16_t sact[]; };
@@ -74,6 +100,21 @@ void main() {
         + gl_LocalInvocationID.x;
     if (i >= pc.n) { return; }
 
+#ifdef SWIGLU_OAI
+    uint col = i % pc.row_width;
+    // `row_expert` is a placeholder where neither bias is set, so it is read only under one.
+    uint bias_at = 0u;
+    if ((pc.has_gate_b | pc.has_up_b) != 0u) {
+        bias_at = row_expert[i / pc.row_width] * pc.row_width + col;
+    }
+    float g = gate[i];
+    if (pc.has_gate_b != 0u) { g += gate_b[bias_at]; }
+    g = min(g, pc.limit);
+    float a = g / (1.0 + exp(-pc.alpha * g));
+    float u = up[i];
+    if (pc.has_up_b != 0u) { u += up_b[bias_at]; }
+    u = clamp(u, -pc.limit, pc.limit) + 1.0;
+#else
     float g;
     if (pc.gate_block_width > 0u) {
         uint nff = pc.row_width;
@@ -118,6 +159,7 @@ void main() {
     u *= w;
 #endif
     if (pc.do_clamp != 0u) { u = clamp(u, -pc.limit, pc.limit); }
+#endif
     float v = a * u;
     y[i] = v;
 #ifdef Q8

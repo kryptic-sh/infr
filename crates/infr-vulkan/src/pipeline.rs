@@ -694,7 +694,7 @@ impl Backend for PipelineBackend {
     }
 
     fn compile(&self, graph: &Graph) -> Result<Box<dyn Plan>> {
-        crate::adapter::check_cpu_only_fields(graph)?;
+        crate::adapter::check_multi_device_fields(graph)?;
         Ok(Box::new(PipelinePlan {
             graph: graph.clone(),
             prepared: Mutex::new(None),

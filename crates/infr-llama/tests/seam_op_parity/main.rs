@@ -350,5 +350,6 @@ mod linear;
 mod mla;
 mod moe;
 mod moe_large_acts;
+mod moe_swiglu_oai;
 mod norm_rope;
 mod recurrent;

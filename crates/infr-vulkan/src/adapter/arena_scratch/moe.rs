@@ -30,6 +30,8 @@ pub(super) fn collect_moe_ffn(
         n_ff_exp,
         act,
         ep_band,
+        gate_exps_b,
+        up_exps_b,
         ..
     } = op
     else {
@@ -121,6 +123,9 @@ pub(super) fn collect_moe_ffn(
         b.add_op_local(op_idx, "moe_bucket_rows", n_pairs * 4);
         b.add_op_local(op_idx, "moe_bucket_wts", n_pairs * 4);
         b.add_op_local(op_idx, "moe_inv_pos", n_pairs * 4);
+        if gate_exps_b.is_some() || up_exps_b.is_some() {
+            b.add_op_local(op_idx, "moe_bucket_ids", n_pairs * 4);
+        }
         b.add_op_local(op_idx, "moe_qa", npad * ne);
         b.add_op_local(op_idx, "moe_qda", npad * (ne / 32) * 2);
         b.add_op_local(op_idx, "moe_qsa", npad * (ne / 32) * 2);

@@ -536,6 +536,12 @@ pub(super) const MOE: &[Entry] = &[
     ),
     ("moe_accumulate", "moe_accumulate", &[]),
     ("moe_accumulate", "moe_accumulate_res", &["-DUSE_RES"]),
+    ("moe_accumulate", "moe_accumulate_bias", &["-DDOWN_BIAS"]),
+    (
+        "moe_accumulate",
+        "moe_accumulate_bias_res",
+        &["-DDOWN_BIAS", "-DUSE_RES"],
+    ),
     ("moe_accumulate_scaled", "moe_accumulate_scaled", &[]),
     (
         "moe_accumulate_scaled",
@@ -990,7 +996,18 @@ pub(super) const ROUTER: &[Entry] = &[
         "moe_scatter_reduce_res",
         &["-DUSE_RES"],
     ),
+    (
+        "moe_scatter_reduce",
+        "moe_scatter_reduce_bias",
+        &["-DDOWN_BIAS"],
+    ),
+    (
+        "moe_scatter_reduce",
+        "moe_scatter_reduce_bias_res",
+        &["-DDOWN_BIAS", "-DUSE_RES"],
+    ),
     ("moe_topk", "moe_topk", &[]),
+    ("moe_topk", "moe_topk_router_bias", &["-DROUTER_BIAS"]),
     // GPU-side residency hit-check for the opt-in paged-MoE decode handoff: reads the router's
     // routed ids and the layer's frozen LUT tape windows, writes the role GEMVs' indirect
     // dispatch args and the layer's miss flag.
@@ -1005,6 +1022,11 @@ pub(super) const BUCKET: &[Entry] = &[
         "moe_bucket_scatter",
         "moe_bucket_scatter_scaled",
         &["-DDSCALE"],
+    ),
+    (
+        "moe_bucket_scatter",
+        "moe_bucket_scatter_ids",
+        &["-DBUCKET_IDS"],
     ),
     ("add_scaled_id", "add_scaled_id", &[]),
     // llama4 weight-before-FFN: in-place per-row scale of gate/up outputs by the routing

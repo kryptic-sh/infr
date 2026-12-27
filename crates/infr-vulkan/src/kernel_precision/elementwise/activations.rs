@@ -168,7 +168,7 @@ pub(super) fn act_reference(
                 // `mul_sigmoid.comp`: `a / (1 + exp(-g))`, `a` the up operand.
                 Activation::Sigmoid => u.div(Bounded::exact(1.0).add(g.neg().exp())),
                 Activation::ReluSquared => relu_squared_mul(g, u),
-                Activation::SwigluOai => unreachable!("no Vulkan kernel computes SwigluOai"),
+                Activation::SwigluOai => unreachable!("no Vulkan dense kernel computes SwigluOai"),
             }
         })
         .collect()

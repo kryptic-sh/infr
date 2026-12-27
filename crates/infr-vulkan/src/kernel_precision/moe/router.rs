@@ -248,14 +248,38 @@ pub(super) fn run_topk(
     logits: &[f32],
     bias: &[f32],
 ) -> Result<(Vec<u32>, Vec<f32>), String> {
+    record_topk(be, c, gpu, logits, bias, None)
+}
+
+/// [`run_topk`] on `moe_topk_router_bias`.
+fn run_topk_biased(
+    be: &VulkanBackend,
+    c: &Router,
+    logits: &[f32],
+    bias: &[f32],
+    router_b: &[f32],
+) -> Result<(Vec<u32>, Vec<f32>), String> {
+    record_topk(be, c, c, logits, bias, Some(router_b))
+}
+
+fn record_topk(
+    be: &VulkanBackend,
+    c: &Router,
+    gpu: &Router,
+    logits: &[f32],
+    bias: &[f32],
+    router_b: Option<&[f32]>,
+) -> Result<(Vec<u32>, Vec<f32>), String> {
     let slots = c.tokens * c.n_used;
     let bl = up_f32(be, logits, BufferUsage::Activations);
     let bb = up_f32(be, bias, BufferUsage::Activations);
+    let br = router_b.map(|v| up_f32(be, v, BufferUsage::Activations));
     let hash = zeros(be, slots * 4);
     let ids = zeros(be, slots * 4);
     let wts = zeros(be, slots * 4);
     record(be, |rec| {
-        rec.moe_topk(
+        rec.moe_topk_biased(
+            br.as_deref(),
             bl.as_ref(),
             ids.as_ref(),
             wts.as_ref(),
@@ -339,6 +363,35 @@ pub(super) fn router_case(c: Router) -> DirectCase {
             }
             let j = judge_router(&c, &logits, &bias, &ids, &wts, &|l| selection(&c, l, &bias));
             Ok(j)
+        }),
+    }
+}
+
+/// `moe_topk_router_bias` over `c`: the bias is added to every logit, so the reference is `c`'s
+/// over the biased logits, each one correctly rounded f32 add as the shader's.
+pub(super) fn router_b_case(c: Router) -> DirectCase {
+    DirectCase {
+        family: "moe_router",
+        label: format!("{}, router bias", c.label),
+        stems: vec!["moe_topk_router_bias"],
+        judged: "moe_topk_router_bias",
+        tune: &[],
+        prec: None,
+        run: Box::new(move |be| {
+            let (logits, bias) = router_inputs(&c, 0xb1a5);
+            let mut rng = Lcg::new(0xb1a5 ^ 1);
+            let router_b: Vec<f32> = (0..c.n_expert)
+                .map(|_| uniform(&mut rng, -2.0, 2.0))
+                .collect();
+            let biased: Vec<f32> = logits
+                .iter()
+                .enumerate()
+                .map(|(i, &l)| l + router_b[i % c.n_expert])
+                .collect();
+            let (ids, wts) = run_topk_biased(be, &c, &logits, &bias, &router_b)?;
+            Ok(judge_router(&c, &biased, &bias, &ids, &wts, &|l| {
+                selection(&c, l, &bias)
+            }))
         }),
     }
 }

@@ -1612,6 +1612,32 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
+        stems: &[
+            Stem::Exact("swiglu_oai_mul"),
+            Stem::Exact("swiglu_oai_mul_fused"),
+        ],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: Some("moe_swiglu_oai"),
+        reason: None,
+    },
+    Row {
+        stems: &[
+            Stem::Exact("swiglu_oai_mul_fused_q8"),
+            Stem::Exact("swiglu_oai_mul_q8"),
+        ],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[Store::Int8, Store::F16],
+        router: false,
+        orders: &[],
+        case: Some("moe_swiglu_oai"),
+        reason: None,
+    },
+    Row {
         stems: &[Stem::Exact("softcap")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
@@ -1954,7 +1980,7 @@ pub static TABLE: &[Row] = &[
         ),
     },
     Row {
-        stems: &[Stem::Exact("moe_topk")],
+        stems: &[Stem::Exact("moe_topk"), Stem::Exact("moe_topk_router_bias")],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
@@ -1966,10 +1992,14 @@ pub static TABLE: &[Row] = &[
     Row {
         stems: &[
             Stem::Exact("moe_accumulate"),
+            Stem::Exact("moe_accumulate_bias"),
+            Stem::Exact("moe_accumulate_bias_res"),
             Stem::Exact("moe_accumulate_res"),
             Stem::Exact("moe_accumulate_scaled"),
             Stem::Exact("moe_accumulate_scaled_res"),
             Stem::Exact("moe_scatter_reduce"),
+            Stem::Exact("moe_scatter_reduce_bias"),
+            Stem::Exact("moe_scatter_reduce_bias_res"),
             Stem::Exact("moe_scatter_reduce_res"),
             Stem::Exact("moe_weight_scale"),
         ],

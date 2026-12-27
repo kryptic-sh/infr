@@ -225,7 +225,7 @@ pub async fn streaming(
 ) -> Response {
     // The job's own copy: it runs on the blocking thread, past this borrow of `ctx`.
     let own = ctx.clone();
-    run_streamed(&entry, &ctx, move |mut job| {
+    run_streamed(&entry, &ctx, Wire::OPENAI, move |mut job| {
         let ReqCtx {
             cid,
             model_id,

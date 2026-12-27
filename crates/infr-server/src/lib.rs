@@ -118,7 +118,9 @@ use request::{
     MAX_TOP_LOGPROBS, check_against_model, minus_one_is_unset, null_is_default, parse_tool_choice,
     validate_tool_choice, validate_tools, whole_number, whole_or_absent,
 };
-use runner::{ReqCtx, RequestCount, RequestDeadline, prepare_bounded, run_streamed, run_unary};
+use runner::{
+    ReqCtx, RequestCount, RequestDeadline, Wire, prepare_bounded, run_streamed, run_unary,
+};
 pub use state::AppState;
 use state::ModelEntry;
 use stats::{

@@ -1269,6 +1269,7 @@ async fn stream_job_finish_claims_completion_before_late_watchdog() {
         done: DoneGuard {
             tx,
             count: test_count(1, Arc::default()),
+            wire: Wire::OPENAI,
             settled: false,
         },
         engine: None,

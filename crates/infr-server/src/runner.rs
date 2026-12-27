@@ -14,9 +14,9 @@ pub use count::RequestCount;
 pub use deadline::RequestDeadline;
 #[cfg(test)]
 use deadline::{DEADLINE_FINISHED, DEADLINE_HIT, DEADLINE_RUNNING, arm_deadline};
-pub use stream::run_streamed;
 #[cfg(test)]
 use stream::{DoneGuard, StreamJob};
+pub use stream::{Wire, run_streamed};
 pub use unary::run_unary;
 
 /// Everything about one in-flight request that is not its messages: identity (the log's `req` and

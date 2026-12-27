@@ -1,8 +1,26 @@
 //! The streamed generation: the job's end of the SSE channel, its hang-up watch and its close.
 
-use super::admission::acquire_slot;
+use super::admission::{Slot, acquire_slot};
 use super::deadline::{DEADLINE_FINISHED, DEADLINE_HIT, DEADLINE_RUNNING, arm_deadline_at};
 use super::*;
+
+/// How a route words what the runner sends into its stream on its own.
+#[derive(Clone, Copy)]
+pub struct Wire {
+    /// The terminal frame of a failed generation.
+    pub(crate) failed: fn(&Failure) -> Event,
+    /// The frame after the last one, however the stream ended; `None` where the terminal frame
+    /// is the last.
+    pub(crate) end: Option<fn() -> Event>,
+}
+
+impl Wire {
+    /// OpenAI's: an error frame, and `[DONE]` after every stream.
+    pub const OPENAI: Self = Self {
+        failed: openai_event,
+        end: Some(|| Event::default().data("[DONE]")),
+    };
+}
 
 /// One streamed generation's end of the SSE channel, handed by [`run_streamed`] to the route's job
 /// on its blocking thread.
@@ -59,9 +77,9 @@ impl StreamJob {
 
     /// Report a failed generation as the stream's terminal frame. A mid-stream failure is NOT a
     /// clean `stop` — the error frame lets the client tell this apart from success (matching the
-    /// non-streaming 500). `[DONE]` still follows, via `DoneGuard`. A request's own fault carries
-    /// the same typed error the non-streaming path answers with a 400, so a client can tell it from
-    /// a crash; `input` is the field an over-long prompt's error names.
+    /// non-streaming 500). The wire's end frame still follows, via `DoneGuard`. A request's own
+    /// fault carries the same typed error the non-streaming path answers with a 400, so a client
+    /// can tell it from a crash; `input` is the field an over-long prompt's error names.
     pub fn fail(&mut self, e: &anyhow::Error, input: &'static str) {
         let failure = Failure::from_error(e, input, self.done.count.req);
         self.done.fail_with(&failure, e);
@@ -69,10 +87,12 @@ impl StreamJob {
 }
 
 /// The streaming generation both routes share: wait for a slot, then hand `job` a [`StreamJob`]
-/// on a blocking thread holding it, and answer with the SSE stream the job writes into.
+/// on a blocking thread holding it, and answer with the SSE stream the job writes into, worded as
+/// `wire` says.
 pub async fn run_streamed(
     entry: &ModelEntry,
     ctx: &ReqCtx,
+    wire: Wire,
     job: impl FnOnce(StreamJob) + Send + 'static,
 ) -> Response {
     // UNBOUNDED on purpose. The generator's `on_delta` callback is invoked from inside the decode
@@ -91,6 +111,26 @@ pub async fn run_streamed(
         Err(failure) => return openai_response(&failure),
     };
 
+    let done = DoneGuard {
+        tx,
+        count: ctx.count.clone(),
+        wire,
+        settled: false,
+    };
+    start_job(entry, ctx, slot, done, job);
+    sse_response(rx, ctx)
+}
+
+/// Run `job` on a blocking thread holding `slot`, writing into the stream `done` closes, under
+/// the request's deadline and its client's hang-up.
+fn start_job(
+    entry: &ModelEntry,
+    ctx: &ReqCtx,
+    slot: Slot,
+    done: DoneGuard,
+    job: impl FnOnce(StreamJob) + Send + 'static,
+) {
+    let tx = done.tx.clone();
     // Per-request abort latch: set when the client disconnects and polled by the generator's decode
     // loop so it stops promptly and frees the GPU slot instead of running to `max_tokens` into a
     // dead socket. A failed send ([`StreamJob::send`]) notices the hang-up only at the next delta;
@@ -110,7 +150,7 @@ pub async fn run_streamed(
         .map(|dl| arm_deadline_at(dl.at, dl.total, cancel.clone(), deadline_state.clone()));
 
     let engine = entry.engine.clone();
-    let (req_id, count) = (ctx.id, ctx.count.clone());
+    let req_id = ctx.id;
     let job = tokio::task::spawn_blocking(move || {
         // Held for exactly this generation; freed for the next queued request on return. The
         // `active` gauge is released by the same return (or unwind).
@@ -122,14 +162,9 @@ pub async fn run_streamed(
         // open.
         let _hangup_done = hangup_done;
         // The job owns the `DoneGuard`, which closes the stream exactly once however the job ends.
-        // It emits `[DONE]` always, and — unless `settled()` says a terminal frame already went
-        // out — reports the generation as a failure. Both matter on an unwinding panic, which
-        // skips the job's own error handling.
-        let done = DoneGuard {
-            tx: tx.clone(),
-            count,
-            settled: false,
-        };
+        // It emits the wire's end frame always, and — unless `settled()` says a terminal frame
+        // already went out — reports the generation as a failure. Both matter on an unwinding
+        // panic, which skips the job's own error handling.
         job(StreamJob {
             tx,
             cancel,
@@ -144,7 +179,13 @@ pub async fn run_streamed(
             tracing::error!(req = req_id, error = %e, "generation task failed");
         }
     });
+}
 
+/// The SSE reply reading what is sent into `rx`'s channel.
+fn sse_response(
+    rx: tokio::sync::mpsc::UnboundedReceiver<Result<Event, Infallible>>,
+    ctx: &ReqCtx,
+) -> Response {
     // Bridge the mpsc receiver to an async Stream for axum's Sse.
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
         rx.recv().await.map(|item| (item, rx))
@@ -162,15 +203,15 @@ pub async fn run_streamed(
 ///
 /// Its jobs:
 ///
-/// 1. `[DONE]` is ALWAYS the final frame. A strict SSE client blocks until it sees the sentinel, so
-///    a swallowed panic must never leave it unsent.
+/// 1. The wire's end frame, where it has one (`[DONE]`), is ALWAYS the final frame. A strict SSE
+///    client blocks until it sees the sentinel, so a swallowed panic must never leave it unsent.
 /// 2. A generation that never reached its terminal frame is reported AS A FAILURE — error frame,
 ///    failure count, and a log line carrying the `req` id — unless its client has left, which
 ///    makes it a cancellation.
 ///
 /// Nothing waits for the streaming path's `spawn_blocking` task before the stream ends, so a panic
 /// in `ChatGenerator::chat` unwinds past the `match res` and the `Err` arm never runs. Without the
-/// guard owning the failure path, the wire would show the role chunk and then `[DONE]` with no
+/// guard owning the failure path, the wire would show the opening chunk and then `[DONE]` with no
 /// error frame and no terminal `finish_reason`, indistinguishable from a short success, and the
 /// throughput line would count neither a failure nor a completion.
 ///
@@ -182,13 +223,15 @@ pub struct DoneGuard {
     pub(super) tx: tokio::sync::mpsc::UnboundedSender<Result<Event, Infallible>>,
     /// The request's count, and the id that joins a failure to its `request start` line.
     pub(super) count: Arc<RequestCount>,
+    /// How the failure and the end are worded.
+    pub(super) wire: Wire,
     /// Set by [`Self::settled`] once a terminal frame is out and the tallies are folded.
     pub(super) settled: bool,
 }
 
 impl DoneGuard {
     /// The generation reached a terminal frame and folded its own tallies — the guard should send
-    /// nothing but `[DONE]`.
+    /// nothing but the wire's end frame.
     pub fn settled(&mut self) {
         self.settled = true;
     }
@@ -219,7 +262,7 @@ impl DoneGuard {
         }
         // A failed send means the client left just now; the failure was found while it was
         // there, so the count and the log are NOT conditional on it.
-        let _ = self.tx.send(Ok(openai_event(failure)));
+        let _ = self.tx.send(Ok((self.wire.failed)(failure)));
         if self.count.failed() {
             failure.report(self.count.req, error);
         }
@@ -229,7 +272,9 @@ impl DoneGuard {
 impl Drop for DoneGuard {
     fn drop(&mut self) {
         self.fail("internal error: generation ended without a terminal frame");
-        let _ = self.tx.send(Ok(Event::default().data("[DONE]")));
+        if let Some(end) = self.wire.end {
+            let _ = self.tx.send(Ok(end()));
+        }
     }
 }
 

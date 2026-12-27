@@ -1145,7 +1145,9 @@ re-judged:
   naming them stale. On `gpu` and `gpu-ub32` alike, prompt 1, decode, Int8, no
   row is over its limit; the largest is kl_max `5.0563e-2` at pos 62, inside
   that row's floor `9.6837e-2`. kl_mean is `5.9520e-3`, still over its shadow
-  bound `3.7666e-3`, so the `kl-mean` and `mixed` entries stay. The run on main
+  bound `3.7666e-3`, so the `kl-mean` and `mixed` entries stayed (the `kl-mean`
+  ones until 2026-12-27,
+  [below](#entries-that-did-not-fire-on-dbc3dd9a1-2026-12-27)). The run on main
   `70cb7b8e` (2026-12-24, same card and driver) still had kl_max `3.6062e-2` at
   pos 53, over its row limit, and printed identical CPU reference offsets and
   floors, so the GPU's result moved between `70cb7b8e` and `c04bf9276`; the
@@ -1158,11 +1160,12 @@ re-judged:
   two stale entries: `gemma3-1b-gpu-int8-first-kl-max-mx550` and
   `gemma3-1b-gpu-ub32-int8-first-kl-max-mx550` (the floor passes those cells),
   which are pruned. `gemma3-1b-gpu-int8-decode-kl-max-mx550` and
-  `gemma3-1b-gpu-ub32-int8-decode-kl-max-mx550` stay (prompt 0, decode, kl_max
-  `1.5125e-2` at pos 11, over its row limit `1.2035e-2`). The confirming run on
-  the pruned tree (main `a991dc33` plus the prune) passed with no `STALE` line:
-  `Summary [650.656s] 1 test run: 1 passed (1 slow), 59 skipped`. Every MX550
-  entry is a `gemma3-1b` Int8 entry, so this re-judged all of them.
+  `gemma3-1b-gpu-ub32-int8-decode-kl-max-mx550` stayed (prompt 0, decode, kl_max
+  `1.5125e-2` at pos 11, over its row limit `1.2035e-2`) until 2026-12-27
+  ([below](#entries-that-did-not-fire-on-dbc3dd9a1-2026-12-27)). The confirming
+  run on the pruned tree (main `a991dc33` plus the prune) passed with no `STALE`
+  line: `Summary [650.656s] 1 test run: 1 passed (1 slow), 59 skipped`. Every
+  MX550 entry is a `gemma3-1b` Int8 entry, so this re-judged all of them.
 - AMD Windows RDNA4 (`RDNA4_QUANT`, `AMD_PROPRIETARY`), re-judged on
   windows-9060xt-infr (AMD Windows driver 26.11.2, RX 9060 XT, `Vulkan0`) with
   `gpu_seam_tolerance_ernie` on main `fde40810`, `INFR_TOL_REFCACHE=on`. It
@@ -2165,7 +2168,9 @@ plan 23 S8's known-defects list and follow-up kernel/emulation fixes):
      "The RDNA3 cooperative-matrix accumulate") is modelled per kernel, not
      whole-model) before quantizing K/V into `q8_0`; 1-ulp prefill perturbations
      flip `q8_0` KV codes that amplify at decode position 33. Tracked for S8 /
-     RDNA3 WMMA whole-model emulation evaluation.
+     RDNA3 WMMA whole-model emulation evaluation. The entry was removed on
+     2026-12-27, when the cell stopped failing
+     ([Entries that did not fire](#entries-that-did-not-fire-on-dbc3dd9a1-2026-12-27)).
 
 3. **P2 (emulation coverage gap, `NotEmulated`) — `exl3-qwen3-0.6b-3.0bpw` on
    BOTH `Vulkan0` and `Vulkan1` (`gpu`, `gpu-ub32`, `gpu-float-static`, all 3
@@ -2706,6 +2711,30 @@ emulated now, with 130 prefill ops kept by forward.
 `lfm3-q4-gpu-prefill-mixed-f32-i8-rdna2-win` and its `gpu-ub32` twin stay:
 prompts 1 and 2 of both cells still run `Int8 MIXED; linear F32 Int8/b32` in
 prefill, and the gate matches both entries.
+
+#### Entries that did not fire on `dbc3dd9a1` (2026-12-27)
+
+The gates on these cards named seven entries stale on `dbc3dd9a1`, and they are
+removed. Gemma-3's cells scatter under one-ulp changes of the file
+([how far one ulp moves the prompt](#how-far-one-ulp-moves-the-33-token-prompt)),
+so this says only that they do not fire on this tree, not that anything was
+fixed: the removed Gemma-3 cells may come back. The RDNA2 entry was named by the
+Raphael iGPUs of both Linux machines; each other entry rests on the gate of one
+card.
+
+- RX 7900 XTX (RADV, Mesa 26.3.3): `qwen3-0.6b-kv-q8-float-decode-kl-rdna3`.
+  Prompt 0 `KV8` decode kl_max is 2.6617e-3 against its 5.6855e-3 bound.
+- The Ryzen 9950X3D's integrated GPU (RADV, Mesa 26.3.3):
+  `gemma3-1b-gpu-ub32-int8-prefill-top1-rdna2`. The widest prefill top-1 miss on
+  prompt 2 is 0.465 nats, under the 1.50-nat near tie. Its `gpu` twin still
+  fires, at position 156, 1.682 nats.
+- Intel Xe1 (ANV, Mesa 26.3.1): `gemma3-1b-gpu-int8-decode-kl-mean-xe1` and its
+  `gpu-ub32` twin. Prompt 1 decode kl_mean is 2.4576e-3 and kl_max 1.1737e-2; 72
+  of 72 phases pass.
+- MX550 (NVIDIA 620.85.02): `gemma3-1b-gpu-int8-decode-kl-max-mx550` and its
+  `gpu-ub32` twin (prompt 0 decode kl_max 4.8085e-3 in both), and
+  `gemma3-1b-gpu-ub32-int8-prefill-top1-mx550` (the widest miss is 0.465 nats on
+  prompt 2). Its `gpu` twin still fires.
 
 ### linux-xtx: RX 7900 XTX and Raphael iGPU, ERNIE, LFM3 and Qwen3.5 (2026-12-13)
 

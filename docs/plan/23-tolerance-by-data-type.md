@@ -519,8 +519,9 @@ entry the floor passes goes stale and fails the gate. The Int8 `kl_max` entries
 on every machine have been re-judged against the floor
 (`docs/testing/gpu-tolerance.md`, "The precision report", records the Xe1, MX550
 and AMD Windows results under the per-row `kl_max` floor); the quantized-KV ones
-such as the RDNA3 `qwen3-0.6b-kv-q8-float-decode-kl-rdna3` are not (the Kv8
-class takes no floor). The RDNA4 coopmat accumulate bias on LFM3-F16 is the
+are not (the Kv8 class takes no floor), and the last, the RDNA3
+`qwen3-0.6b-kv-q8-float-decode-kl-rdna3`, was removed on 2026-12-27 when its
+cell stopped failing. The RDNA4 coopmat accumulate bias on LFM3-F16 is the
 real-data check of whether a GPU bias can hide under the floor. RADV now runs
 F16 prefill on the fma GEMM by default, so the check forced
 `gemm.float_coopmat=true` (the coopmat GEMMs confirmed dispatched) on the RX

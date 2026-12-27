@@ -17,19 +17,19 @@ pub(super) struct DensePlacement {
 }
 
 /// What the streaming budget and the pager install price with, read once for both.
-struct Streaming {
-    vram: infr_vulkan::VramInfo,
-    kv_k: DType,
-    kv_v: DType,
+pub struct DenseStreamParams {
+    pub vram: infr_vulkan::VramInfo,
+    pub kv_k: DType,
+    pub kv_v: DType,
     /// The model's whole weight footprint.
-    total: u64,
-    stream_floor: u64,
-    max_slot: u64,
-    staging_vram_cap: u64,
-    staging_ring_doubled: bool,
-    resident_weights: u64,
-    staging: u64,
-    spill_armed: bool,
+    pub total: u64,
+    pub stream_floor: u64,
+    pub max_slot: u64,
+    pub staging_vram_cap: u64,
+    pub staging_ring_doubled: bool,
+    pub resident_weights: u64,
+    pub staging: u64,
+    pub spill_armed: bool,
 }
 
 /// Decide where a dense model's weights and cache go, and install the streaming session where
@@ -70,7 +70,7 @@ pub(super) fn place_dense(cx: &Place<'_>) -> AResult<DensePlacement> {
     // short. Shared so a budget and the fit hold back one set of bytes; the bare footprint was
     // short by the arena's block rounding (Qwen3-1.7B, RX 7900 XTX: about 52 MB).
     let (resident_weights, staging) = dense_stream_resident_held(vk, g, cfg, ec, &groups);
-    let s = Streaming {
+    let s = DenseStreamParams {
         vram,
         kv_k,
         kv_v,
@@ -109,6 +109,37 @@ fn dense_residency(
         want_ctx,
         align,
     } = *cx;
+    decide_dense_residency(
+        cfg,
+        ec,
+        vram,
+        total,
+        want_ctx,
+        align,
+        kv_k,
+        kv_v,
+        infr_core::backend::DeviceMemory::kv_spill_armed(vk),
+        || resident_load_held(vk, g, cfg, ec),
+    )
+}
+
+/// Pure pre-load residency decision behind [`dense_residency`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent term of the pre-load residency decision"
+)]
+pub fn decide_dense_residency(
+    cfg: &Config,
+    ec: &EngineConfig,
+    vram: &infr_vulkan::VramInfo,
+    total: u64,
+    want_ctx: usize,
+    align: KvAlign,
+    kv_k: DType,
+    kv_v: DType,
+    device_spill_armed: bool,
+    resident_held: impl FnOnce() -> (u64, u64),
+) -> (bool, bool) {
     let cache_override = ec.paging.cache;
     // Does weights + KV + the honest activation reserve fit at this (chunk, fmt)? Through the
     // SHARED predicate, so this decision and `kv_fit_ctx_for`'s price the same session against
@@ -173,10 +204,9 @@ fn dense_residency(
     // tail/driver allowance and the upload staging past the reserve (`resident_load_held`), as the
     // fit before the load prices them; because the real tails and driver memory vary by model and
     // driver, a session this keeps resident can still be refused by the re-clamp's measured check.
-    let spill_armed =
-        infr_core::backend::DeviceMemory::kv_spill_armed(vk) && cache_override.is_none();
+    let spill_armed = device_spill_armed && cache_override.is_none();
     if !resident && !forced_stream && spill_armed {
-        let (held, staging) = resident_load_held(vk, g, cfg, ec);
+        let (held, staging) = resident_held();
         let room = vram
             .alloc_room()
             .saturating_sub(held.saturating_add(staging));
@@ -225,7 +255,7 @@ fn dense_residency(
 /// pinned prefill chunk where that holds more blocks.
 fn dense_stream_budget(
     cx: &Place<'_>,
-    s: &Streaming,
+    s: &DenseStreamParams,
     groups: &[DenseStreamGroup],
     resident: bool,
 ) -> (Option<u64>, bool) {
@@ -236,7 +266,20 @@ fn dense_stream_budget(
         align,
         ..
     } = *cx;
-    let Streaming {
+    decide_dense_stream_budget(cfg, ec, want_ctx, align, s, groups, resident)
+}
+
+/// Pure streaming budget decision behind [`dense_stream_budget`].
+pub fn decide_dense_stream_budget(
+    cfg: &Config,
+    ec: &EngineConfig,
+    want_ctx: usize,
+    align: KvAlign,
+    s: &DenseStreamParams,
+    groups: &[DenseStreamGroup],
+    resident: bool,
+) -> (Option<u64>, bool) {
+    let DenseStreamParams {
         vram,
         kv_k,
         kv_v,
@@ -372,7 +415,7 @@ fn dense_stream_budget(
 /// context it cannot hold.
 fn install_dense_pager(
     cx: &Place<'_>,
-    s: &Streaming,
+    s: &DenseStreamParams,
     groups: &[DenseStreamGroup],
     pools: &[(DType, usize, usize)],
     plan: &[(usize, u32)],
@@ -387,7 +430,7 @@ fn install_dense_pager(
         want_ctx,
         align,
     } = *cx;
-    let Streaming {
+    let DenseStreamParams {
         max_slot,
         staging_vram_cap,
         staging_ring_doubled,
@@ -505,7 +548,12 @@ fn install_dense_pager(
 }
 
 /// Why a context whose streaming arenas fall below their floor cannot be served.
-fn dense_stream_refusal(cx: &Place<'_>, s: &Streaming, budget: u64, alloc: u64) -> anyhow::Error {
+fn dense_stream_refusal(
+    cx: &Place<'_>,
+    s: &DenseStreamParams,
+    budget: u64,
+    alloc: u64,
+) -> anyhow::Error {
     let Place {
         cfg,
         ec,
@@ -513,7 +561,7 @@ fn dense_stream_refusal(cx: &Place<'_>, s: &Streaming, budget: u64, alloc: u64) 
         align,
         ..
     } = *cx;
-    let Streaming {
+    let DenseStreamParams {
         vram,
         kv_k,
         kv_v,

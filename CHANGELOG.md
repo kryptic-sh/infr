@@ -46,11 +46,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr bench --rep-pause-ms`** busy-waits before each rep with no GPU work
   (Vulkan, off by default). The result line and `--json` show it where it was
   set.
-- **Opt-in one-row int8 decode GEMV for Q4_K and Q6_K (`mmv_mrow.m1_decode`,
-  default `false`)**: decode takes a build of `native_mmv_mrow.comp` compiled
-  for one row (`native_mmv_mrow_*_m1`) instead of the four-row one. On the one
-  card tested (Arc A750, Mesa ANV) the output is the same and Qwen3-0.6B,
-  Qwen3-1.7B and gemma-3-1b decode 1.02 to 1.07 times as fast.
+- **One-row int8 decode GEMV for Q4_K and Q6_K weights (`mmv_mrow.m1_decode`;
+  default `false`, on for discrete Intel Arc Xe1 (DG2) cards under Mesa ANV)**:
+  decode takes a build of `native_mmv_mrow.comp` compiled for one row
+  (`native_mmv_mrow_*_m1`) instead of the four-row one. On an Arc A750, the only
+  card tested, the output is the same, and Qwen3-0.6B, Qwen3-1.7B and gemma-3-1b
+  `Q4_K_M` decode 1.01 to 1.07 times as fast. Weights in other formats keep
+  their kernels and their speed.
 
 ### Changed
 

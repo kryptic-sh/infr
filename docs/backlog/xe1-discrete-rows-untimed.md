@@ -1,4 +1,4 @@
-# Discrete Xe1 cards other than the A750 are untimed for the three discrete rows
+# Discrete Xe1 cards other than the A750 are untimed for the four discrete rows
 
 2026-12-27.
 
@@ -37,3 +37,14 @@ binary from the commit:
   before and after; decode `-p 0 -n 64 -d D -r R` at `D,R` = `0,6`, `4096,6`,
   `16384,4`, `32768,4` at default tuning, with llama.cpp running `-p 0 -n 64`
   beside. The full arms and order are in `docs/perf/devices/arc-a750-anv.md`.
+
+The decode row `intel-xe1-discrete-one-row-decode` (`mmv_mrow.m1_decode`)
+matches the same cards and has the same gap. On another card, besides the gates
+above:
+
+- One row and several rows must still give the same bits:
+  `INFR_DEV=Vulkan0 cargo test -p infr-vulkan --locked --test mmv_row1_bit_identical -- --ignored --nocapture`.
+- Speed: the decode cells above with `INFR_TUNE=mmv_mrow.m1_decode=false`
+  against default tuning.
+
+Untimed for that row on the A750 itself: files other than `Q4_K_M`.

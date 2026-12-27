@@ -173,14 +173,67 @@ fn mmv_mrow_thresholds_default_and_override() {
     }
 }
 
-/// `mmv_mrow.m1_decode` is off on every fixture and follows an override into what the recorder's
-/// selection reads.
+/// `mmv_mrow.m1_decode` is on for the discrete Xe1 parts under ANV, off on every other fixture, the
+/// integrated Xe1 included, and follows an override either way into what the recorder's selection
+/// reads.
 #[test]
-fn mmv_mrow_m1_decode_defaults_off_and_takes_an_override() {
+fn mmv_mrow_m1_decode_is_on_for_a_discrete_xe1_and_takes_an_override() {
     use crate::recorder::MmvO4;
+    const DISCRETE: [&str; 2] = ["intel-arc-a750-anv", "intel-arc-a770-anv"];
     for (id, _) in fixtures() {
-        assert!(!MmvO4::of(&fixture_tuning(&id)).m1_decode, "{id}");
-        let on = fixture_tuning_env(&id, &[("INFR_TUNE", "mmv_mrow.m1_decode=true")]);
-        assert!(MmvO4::of(&on).m1_decode, "{id}");
+        let want = DISCRETE.contains(&id.as_str());
+        assert_eq!(MmvO4::of(&fixture_tuning(&id)).m1_decode, want, "{id}");
+        for (value, want) in [("true", true), ("false", false)] {
+            let tune = format!("mmv_mrow.m1_decode={value}");
+            let set = fixture_tuning_env(&id, &[("INFR_TUNE", &tune)]);
+            assert_eq!(MmvO4::of(&set).m1_decode, want, "{id} {value}");
+        }
+    }
+}
+
+/// The discrete Xe1 row of `mmv_mrow.m1_decode` needs the architecture, Mesa's driver and a
+/// discrete part: Intel's own driver, another generation and an integrated Xe1 keep the default.
+#[test]
+fn mmv_mrow_m1_decode_row_needs_a_discrete_xe1_under_mesa_anv() {
+    let base = fixture("intel-arc-a750-anv");
+    let resolved = |facts: &DeviceFacts| {
+        let r = resolve_with(facts, &Config::default(), table::builtin(), None).unwrap();
+        value_of(&r, "mmv_mrow.m1_decode")
+    };
+    assert_eq!(
+        resolved(&base),
+        (
+            "true".into(),
+            "row intel-xe1-discrete-one-row-decode".into()
+        )
+    );
+    for (what, facts) in [
+        (
+            "Intel's Windows driver",
+            DeviceFacts {
+                driver: Some("INTEL_PROPRIETARY_WINDOWS".into()),
+                ..base.clone()
+            },
+        ),
+        (
+            "another generation",
+            DeviceFacts {
+                arch: "IntelXe2",
+                ..base.clone()
+            },
+        ),
+        (
+            "an integrated part",
+            DeviceFacts {
+                integrated: true,
+                ..base.clone()
+            },
+        ),
+    ] {
+        assert_eq!(
+            resolved(&facts),
+            ("false".into(), "default".into()),
+            "{what}"
+        );
     }
 }

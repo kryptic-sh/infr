@@ -172,7 +172,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [What keeps an MTP verify batch off the decode step's bits](mtp-verify-bit-identity.md)
 - [Multi-GPU modes infr does not have](multi-gpu-modes-missing.md)
 - [Multi-GPU wrappers and shader bodies, 2026-11-12: fixed, refused and left](multi-gpu-wrappers-left.md)
-- [Multi-row norms on wide models take the slow fused Q8 kernel](multi-row-fused-q8-wide.md)
 - [Audit existing capability usage and add next-gen NVIDIA/AMD probes & opt-in kernels](nextgen-vulkan-capabilities.md)
 - [NVFP4 still decodes per element](nvfp4-run-decode.md)
 - [The shader-core count exists on every vendor; of the occupancy constants, only the prefill GEMM split-K uses it](occupancy-constants-core-count.md)

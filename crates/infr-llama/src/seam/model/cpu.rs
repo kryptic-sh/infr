@@ -84,9 +84,9 @@ impl SeamModel {
     /// `pg` = a whole (P prefill + G decode) turn, `n_gen > 0` = decode at `depth`, else prefill
     /// of `n_prompt` at `depth`. With `depth > 0` the depth is filled once before the warm rep and
     /// the slot goes back to it between reps: by truncation where
-    /// [`Config::can_truncate_to_depth`] holds, and for a model with recurrent state by restoring
-    /// a copy of what a rep overwrites. Any other model resets and refills `depth` untimed per
-    /// rep. Only what follows `depth` is timed. Every step, warm or timed, feeds what `workload` says.
+    /// [`Config::can_truncate_to_depth`] holds, else by restoring a copy of what a rep
+    /// overwrites (DiffusionGemma resets and refills `depth` untimed per rep). Only what follows
+    /// `depth` is timed. Every step, warm or timed, feeds what `workload` says.
     pub fn bench_cpu(
         &self,
         workload: &BenchWorkload,

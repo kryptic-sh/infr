@@ -1,9 +1,9 @@
 //! The depth a bench fills once and goes back to before each rep.
 //!
-//! An append-only KV cache goes back by truncating the token list. Recurrent state and wrapped
-//! sliding-window rings cannot: a rep overwrites them, so they are copied once after the fill and
-//! copied back before each rep. Only `infr bench` calls this: generation and the server never
-//! restore a snapshot of it.
+//! An append-only KV cache goes back by truncating the token list. Recurrent state, wrapped
+//! sliding-window rings and DeepSeek V4's compressor rings cannot: a rep overwrites them, so they
+//! are copied once after the fill and copied back before each rep. Only `infr bench` calls this:
+//! generation and the server never restore a snapshot of it.
 
 use super::recurrent_ckpt::{MtpDeltaCkpt, invalidate_delta, restore_delta, snapshot_delta};
 use super::session_state::SeamKv;
@@ -29,18 +29,23 @@ enum Way {
     Restore(Box<DepthSnapshot>),
 }
 
-/// A copy of one ring layer's two cache buffers.
-struct Ring {
-    layer: usize,
-    k: Box<dyn Buffer>,
-    v: Box<dyn Buffer>,
+/// One ring buffer of a slot.
+#[derive(Clone, Copy)]
+enum RingBuffer {
+    /// A window layer's K cache.
+    K(usize),
+    /// Its V cache.
+    V(usize),
+    /// One of a DeepSeek V4 layer's compressor state rings. Its compressed block caches are not
+    /// rings: a rep writes only the blocks it completes, past the ones the depth holds.
+    Compressor { layer: usize, index: usize },
 }
 
 /// The state at the depth that a rep overwrites, and the slot's record of it.
 struct DepthSnapshot {
     recurrent: Option<MtpDeltaCkpt>,
-    /// Every ring that can wrap.
-    rings: Vec<Ring>,
+    /// Every ring a rep can overwrite, with its copy.
+    rings: Vec<(RingBuffer, Box<dyn Buffer>)>,
     cached: Vec<u32>,
     written_end: usize,
 }
@@ -60,17 +65,17 @@ fn resident_weights(be: &dyn Backend) -> bool {
 
 impl BenchDepth {
     /// A `pg` turn with no prompt tokens asks for the depth's own prompt again. A recurrent
-    /// state cannot continue from there, so no copy would serve it; the models that truncate
-    /// refill for it too.
+    /// state cannot continue from there, so no copy would serve it; the other models refill
+    /// for it too.
     pub(super) fn new(cfg: &Config, depth: usize, pg: Option<(usize, usize)>) -> Self {
         let way = if depth == 0 || pg.is_some_and(|(p, _)| p == 0) {
             Way::Refill
         } else if cfg.can_truncate_to_depth() {
             Way::Truncate
-        } else if cfg.has_recurrent_state() {
-            Way::Snapshot
-        } else {
+        } else if cfg.diffusion_gemma {
             Way::Refill
+        } else {
+            Way::Snapshot
         };
         Self {
             depth,
@@ -87,6 +92,12 @@ impl BenchDepth {
             way: Way::Refill,
             filled: false,
         }
+    }
+
+    /// Whether every rep prefills the depth again.
+    #[cfg(test)]
+    pub(super) fn refills(&self) -> bool {
+        matches!(self.way, Way::Refill)
     }
 
     /// Whether the reps restore a copy of the state.
@@ -170,36 +181,56 @@ fn copy_state(kv: &SeamKv, be: &dyn Backend, cfg: &Config) -> Way {
 }
 
 impl SeamKv {
-    /// The window layers whose ring holds fewer rows than the slot, so a rep can overwrite rows
-    /// the next one reads. A layer with a row per position keeps them: a rep writes past the
-    /// depth only.
-    fn wrapping_rings<'a>(
-        &'a self,
-        be: &'a dyn Backend,
-        cfg: &'a Config,
-    ) -> impl Iterator<Item = usize> + 'a {
-        (0..cfg.n_layer).filter(move |&l| {
-            cfg.is_swa_layer(l)
-                && cfg.has_own_kv(l)
-                && !cfg.is_recurrent_layer(l)
+    /// The rings a rep can overwrite ahead of the next one's reads: each window layer's K and V
+    /// where the ring holds fewer rows than the slot (a layer with a row per position keeps them,
+    /// since a rep writes past the depth only), and every V4 compressor ring.
+    fn overwritten_rings(&self, be: &dyn Backend, cfg: &Config) -> Vec<RingBuffer> {
+        let mut rings = Vec::new();
+        for layer in 0..cfg.n_layer {
+            let wraps = cfg.is_swa_layer(layer)
+                && cfg.has_own_kv(layer)
+                && !cfg.is_recurrent_layer(layer)
                 && crate::seam::kv_rows_at(
                     cfg,
-                    l,
+                    layer,
                     self.max_ctx,
                     self.kv_ring,
                     self.ubatch,
                     be.kv_row_align(),
-                ) < self.max_ctx
-        })
+                ) < self.max_ctx;
+            if wraps {
+                rings.extend([RingBuffer::K(layer), RingBuffer::V(layer)]);
+            }
+            let geometry = crate::seam::dsv4_comp_bufs(cfg, layer, self.max_ctx, self.k_fmt);
+            rings.extend(
+                geometry
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, b)| b.ring)
+                    .map(|(index, _)| RingBuffer::Compressor { layer, index }),
+            );
+        }
+        rings
+    }
+
+    fn ring_buffer(&self, at: RingBuffer) -> &dyn Buffer {
+        match at {
+            RingBuffer::K(layer) => self.kbufs[layer].as_ref(),
+            RingBuffer::V(layer) => self.vbufs[layer].as_ref(),
+            RingBuffer::Compressor { layer, index } => self.cbufs[layer][index].as_ref(),
+        }
     }
 
     /// Bytes the device commits for one copy of the state a rep overwrites: the recurrent state
-    /// and the wrapping rings, both whole. Neither grows with the depth.
+    /// and the rings, each buffer whole. None of them grows with the depth.
     fn depth_snapshot_bytes(&self, be: &dyn Backend, cfg: &Config) -> u64 {
-        let committed = |bytes: usize| be.kv_alloc_cost().committed(bytes as u64);
         let rings: u64 = self
-            .wrapping_rings(be, cfg)
-            .map(|l| committed(self.kbufs[l].len_bytes()) + committed(self.vbufs[l].len_bytes()))
+            .overwritten_rings(be, cfg)
+            .into_iter()
+            .map(|at| {
+                be.kv_alloc_cost()
+                    .committed(self.ring_buffer(at).len_bytes() as u64)
+            })
             .sum();
         rings + recurrent_bytes(be, cfg)
     }
@@ -233,22 +264,17 @@ impl SeamKv {
             &mut recurrent,
             self.cached.len(),
         )?;
-        let copy = |src: &dyn Buffer| -> AResult<Box<dyn Buffer>> {
-            let dst = be
-                .alloc(src.len_bytes(), BufferUsage::KvCache)
-                .map_err(|e| anyhow!("{e}"))?;
-            be.copy_buffer(src, dst.as_ref(), src.len_bytes())
-                .map_err(|e| anyhow!("{e}"))?;
-            Ok(dst)
-        };
         let rings = self
-            .wrapping_rings(be, cfg)
-            .map(|layer| {
-                Ok(Ring {
-                    layer,
-                    k: copy(self.kbufs[layer].as_ref())?,
-                    v: copy(self.vbufs[layer].as_ref())?,
-                })
+            .overwritten_rings(be, cfg)
+            .into_iter()
+            .map(|at| {
+                let src = self.ring_buffer(at);
+                let dst = be
+                    .alloc(src.len_bytes(), BufferUsage::KvCache)
+                    .map_err(|e| anyhow!("{e}"))?;
+                be.copy_buffer(src, dst.as_ref(), src.len_bytes())
+                    .map_err(|e| anyhow!("{e}"))?;
+                Ok((at, dst))
             })
             .collect::<AResult<_>>()?;
         Ok(DepthSnapshot {
@@ -265,20 +291,15 @@ impl SeamKv {
         self.written_end = 0;
         invalidate_delta(&mut self.mtp_delta_ckpt);
         let restored = restore_delta(be, &self.kbufs, &self.vbufs, &snapshot.recurrent)?;
-        if restored != Some(snapshot.cached.len()) {
+        let want = snapshot.recurrent.as_ref().map(|_| snapshot.cached.len());
+        if restored != want {
             return Err(anyhow!(
-                "the copy of the recurrent state holds {restored:?} tokens, not the depth's {}",
-                snapshot.cached.len()
+                "the copy of the recurrent state holds {restored:?} tokens, not the depth's {want:?}"
             ));
         }
-        for ring in &snapshot.rings {
-            for (src, dst) in [
-                (&ring.k, &self.kbufs[ring.layer]),
-                (&ring.v, &self.vbufs[ring.layer]),
-            ] {
-                be.copy_buffer(src.as_ref(), dst.as_ref(), src.len_bytes())
-                    .map_err(|e| anyhow!("{e}"))?;
-            }
+        for (at, src) in &snapshot.rings {
+            be.copy_buffer(src.as_ref(), self.ring_buffer(*at), src.len_bytes())
+                .map_err(|e| anyhow!("{e}"))?;
         }
         self.cached.clone_from(&snapshot.cached);
         self.written_end = snapshot.written_end;

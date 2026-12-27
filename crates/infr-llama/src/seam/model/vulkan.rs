@@ -413,10 +413,10 @@ impl SeamModel {
     /// Token-level bench on the Vulkan seam, llama-bench-comparable: ONE weight upload (a
     /// persistent session) + an untimed pipeline warmup, then per rep — rewind the KV to `depth`
     /// (with `depth > 0`, filling it once before the warm rep and going back to it between reps: by
-    /// truncation where [`Config::can_truncate_to_depth`] holds, and for a model with recurrent
-    /// state by restoring a copy of what a rep overwrites; a model with neither, a paged or
-    /// streamed one and a card without room for the copy reset and refill `depth` untimed per
-    /// rep), and time ONE metric: `pg` = a whole (P prefill + G decode)
+    /// truncation where [`Config::can_truncate_to_depth`] holds, else by restoring a copy of
+    /// what a rep overwrites; DiffusionGemma, a paged or streamed model and a card without room
+    /// for the copy reset and refill `depth` untimed per rep), and time ONE metric: `pg` = a
+    /// whole (P prefill + G decode)
     /// turn, `n_gen > 0` = decode at depth, else prefill of `n_prompt` at depth. Every step, warm
     /// or timed, feeds what `workload` says. Returns the per-rep tokens/sec samples AND the
     /// [`BenchPlacement`] the run actually used, so the number can be attributed after the fact

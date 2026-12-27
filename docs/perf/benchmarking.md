@@ -25,18 +25,19 @@ its state:
 
 - **Append-only KV caches** drop the rows past the depth
   (`Config::can_truncate_to_depth`).
-- **Recurrent models** (Qwen3.5, Qwen3.6, LFM3) keep a copy of each recurrent
-  layer's state on the device, and on LFM3 of each sliding-window ring that can
-  wrap, and copy it back. The copy holds the whole state buffers, so its size
-  does not grow with the depth.
+- **Every other model** keeps a copy on the device of what a rep overwrites, and
+  copies it back: each recurrent layer's state (Qwen3.5, Qwen3.6, LFM3), each
+  sliding-window ring that can wrap (gemma 3 and 4, LFM3), and DeepSeek V4's
+  compressor rings (its compressed layers run on the CPU backend only). The copy
+  holds those buffers whole, so its size does not grow with the depth.
 
-Every other model prefills the whole depth again before every rep (sliding
-windows without recurrent state, DeepSeek V4's compressed caches). So do the
-DiffusionGemma bench, the Metal bench for recurrent models too, `--pg 0,G`, and
-on Vulkan a session with paged or streamed weights (a copy would take room that
-placement uses) and a card with no room for the copy beside what the timed reps
-still allocate. The log says so at `info` for those last two, and for a copy
-that fails. A paged model on the CPU restores like any other.
+The Metal bench still prefills the whole depth before every rep for a model it
+cannot truncate (recurrent, sliding-window, compressed). So do the
+DiffusionGemma bench, `--pg 0,G`, and on Vulkan a session with paged or streamed
+weights (a copy would take room that placement uses) and a card with no room for
+the copy beside what the timed reps still allocate. The log says so at `info`
+for those last two, and for a copy that fails. A paged model on the CPU restores
+like any other.
 
 ## The model set
 
@@ -645,8 +646,8 @@ The two runs of each arm, in t/s:
   read about 1220 MHz against llama.cpp's 1308 and 1331.
 - **The known difference that stays:** `llama-bench` copies its state back to
   the card in the gap, and infr moves nothing for a model that truncates, like
-  the Qwen3 ones measured here; a recurrent model copies its state on the device
-  just before the pause.
+  the Qwen3 ones measured here; a recurrent or window model copies its state on
+  the device just before the pause.
 
 Without a pause, in another run at `a59837663` (1-minute load 2 to 12), these
 ratios were 1.17 and 1.21 (0.6B pp4), 2.15 and 2.14 (0.6B pp512), 1.29 (8B pp4)

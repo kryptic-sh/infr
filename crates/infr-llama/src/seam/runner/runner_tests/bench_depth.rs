@@ -1,16 +1,31 @@
 //! A bench rep after a restored depth computes what one after a refilled depth does.
 use super::device_memory::{DeviceCpu, POST_KV};
 use super::harness::{
-    LFM3_RING_CTX, Q35_VOCAB, Q35Run, bits, lfm3_gguf, llama_gguf, open_synthetic, qwen35_gguf,
-    with_tokenizer, with_vulkan_run,
+    LFM3_RING_CTX, Q35_VOCAB, Q35Run, bits, gemma3_gguf, lfm3_gguf, llama_gguf, open_synthetic,
+    qwen35_gguf, with_tokenizer, with_vulkan_run,
 };
 use super::{BindWeight, Config, EngineConfig, ForwardJob, Gguf, SeamKv, generate_dense_backend};
 use crate::BenchWorkload;
 use crate::seam::TokenEmbd;
 use crate::seam::bench_depth::BenchDepth;
+use crate::seam::dsv4_emit::dsv4_fixture::{dsv4_dims, dsv4_model};
 use infr_core::backend::{Backend, DeviceMemory as _, PagedMoeLayer};
-use infr_testkit::gguf::{SyntheticModel, TempGguf};
+use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
 use std::sync::atomic::Ordering;
+
+/// The V4 fixture's context: room for a depth past its HCA block and a rep past that.
+const DSV4_CTX: usize = 640;
+
+/// The synthetic DeepSeek V4: window layers, two CSA-compressed ones, an HCA one.
+fn v4_gguf() -> SyntheticModel {
+    let mut model = dsv4_model(&dsv4_dims());
+    for (k, v) in &mut model.meta {
+        if k == "deepseek4.context_length" {
+            *v = Meta::U32(DSV4_CTX as u32);
+        }
+    }
+    model
+}
 
 /// A prefill chunk short enough that a window layer's ring holds far fewer rows than the slot.
 const RING_UBATCH: usize = 16;
@@ -18,6 +33,12 @@ const RING_UBATCH: usize = 16;
 /// A depth whose last window rows lie across the end of a 64-row ring, so a copy that leaves
 /// any part of the ring out misses one of them.
 const RING_END_DEPTH: usize = 66;
+
+/// The same for gemma3's wider window.
+const GEMMA3_RING_END_DEPTH: usize = 68;
+
+/// The same for V4's 128-row rings, past its first HCA block.
+const DSV4_RING_END_DEPTH: usize = 160;
 
 fn ring_config() -> EngineConfig {
     let mut ec = EngineConfig::default();
@@ -27,7 +48,9 @@ fn ring_config() -> EngineConfig {
 }
 
 fn load(tag: &str, mut model: SyntheticModel) -> crate::SeamModel {
-    with_tokenizer(&mut model, Q35_VOCAB);
+    if !model.meta.iter().any(|(k, _)| k == "tokenizer.ggml.model") {
+        with_tokenizer(&mut model, Q35_VOCAB);
+    }
     let tmp = TempGguf::write(tag, &model);
     crate::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(ring_config()))
         .expect("synthetic model load")
@@ -122,6 +145,26 @@ fn back_to_depth(
             Ok(())
         },
     )
+}
+
+#[test]
+fn a_window_model_restores_its_wrapped_ring() {
+    every_cell_restores(&load("bench-depth-gemma3", gemma3_gguf()), 80, 70);
+}
+
+/// V4's raw window rings and compressor rings, past the first HCA block.
+#[test]
+fn a_compressed_model_restores_its_rings() {
+    every_cell_restores(&load("bench-depth-v4", v4_gguf()), 200, 70);
+}
+
+/// A DiffusionGemma config, which cannot truncate either, takes no copy.
+#[test]
+fn a_diffusion_config_refills() {
+    let (_, mut cfg) = open_synthetic("bench-depth-diffusion", &lfm3_gguf());
+    assert!(!BenchDepth::new(&cfg, 24, None).refills());
+    cfg.diffusion_gemma = true;
+    assert!(BenchDepth::new(&cfg, 24, None).refills());
 }
 
 #[test]
@@ -371,14 +414,46 @@ fn restores_on_cpu(tag: &str, model: &SyntheticModel, ctx: usize, depth: usize, 
     restores_what_a_fill_holds(&be, &cfg, &run, depth, rows);
 }
 
+// A `LlamaBench` cell above compares only the logits a whole rep ends on, an `own_tokens` cell
+// every decoded token too, though its prompt cell decodes none. A window layer's rows before the
+// depth may no longer reach any of them. The probes below read the first position past the depth.
+
 #[test]
-fn a_probe_after_a_restore_reads_what_a_fill_left() {
+fn a_probe_reads_the_recurrent_state_a_fill_left() {
     restores_on_cpu("bench-depth-probe-q35", &qwen35_gguf(true), 64, 16, 12);
+}
+
+#[test]
+fn a_probe_reads_the_state_and_ring_a_fill_left() {
+    let model = lfm3_gguf();
     restores_on_cpu(
         "bench-depth-probe-lfm3",
-        &lfm3_gguf(),
+        &model,
         LFM3_RING_CTX,
         RING_END_DEPTH,
+        70,
+    );
+}
+
+#[test]
+fn a_probe_reads_the_wrapped_ring_a_fill_left() {
+    restores_on_cpu(
+        "bench-depth-probe-gemma3",
+        &gemma3_gguf(),
+        256,
+        GEMMA3_RING_END_DEPTH,
+        70,
+    );
+}
+
+#[test]
+fn a_probe_reads_the_compressed_rings_a_fill_left() {
+    let model = v4_gguf();
+    restores_on_cpu(
+        "bench-depth-probe-v4",
+        &model,
+        DSV4_CTX,
+        DSV4_RING_END_DEPTH,
         70,
     );
 }
@@ -416,6 +491,18 @@ fn a_wrapped_ring_beside_recurrent_state_restores_on_vulkan() {
         &lfm3_gguf(),
         LFM3_RING_CTX,
         RING_END_DEPTH,
+        70,
+    );
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_wrapped_ring_restores_on_vulkan() {
+    restores_on_vulkan(
+        "bench-depth-gemma3-vk",
+        &gemma3_gguf(),
+        256,
+        GEMMA3_RING_END_DEPTH,
         70,
     );
 }

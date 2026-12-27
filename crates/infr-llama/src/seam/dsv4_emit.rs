@@ -713,7 +713,7 @@ impl Dsv4Tier {
 // which drive `SeamKv` through the crate-private runner.
 #[cfg(test)]
 #[path = "../../tests/dsv4_fixture/mod.rs"]
-mod dsv4_fixture;
+pub(super) mod dsv4_fixture;
 
 #[cfg(test)]
 #[path = "dsv4_emit/dsv4_emit_tests.rs"]

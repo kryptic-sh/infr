@@ -196,7 +196,9 @@ pub(super) const PARAMS: &[Param] = &[
               native_gemm_mmq_* tile, on one code or two (gemm.mmq_lo) alike",
         rule: "true: it ran those GEMMs faster than the mmq tile on the integrated RDNA2 GPU it \
                was measured on; table rows turn it off where it is not (integrated Intel Xe1 \
-               under Mesa ANV and the NVIDIA MX550)",
+               under Mesa ANV via intel-xe-lp-anv-integrated-no-dp4a-kq, discrete Intel Xe1 \
+               under Mesa ANV via intel-xe1-discrete-no-dp4a-kq, and the NVIDIA MX550 via \
+               nvidia-mx550-no-dp4a-kq)",
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.gemm_dp4a_kq),
         set: |t, _, v| t.gemm_dp4a_kq = v.flag(),
@@ -356,7 +358,11 @@ pub(super) const PARAMS: &[Param] = &[
                needs it, where one code was measured outside gemma-3's Int8 row \
                (intel-xe-lp-anv-integrated-mmq-lo turns it on for integrated Intel Xe1 under Mesa \
                ANV, and intel-xe-lp-anv-integrated-mmq-lo-q2-off disables @q2_0 and @pq2_0 there \
-               where single-code passes tolerance and is +42% to +51% faster on pp512)",
+               where single-code passes tolerance and is +42% to +51% faster on pp512; \
+               intel-xe1-discrete-gemm-mmq-lo turns it on for the 16 formats other than @q2_0 \
+               and @pq2_0 on discrete Intel Xe1 under Mesa ANV: the row costs speed; its reason \
+               is accuracy: the deep Qwen3 test, with @q2_0 and @pq2_0 off for speed because \
+               both pass their gates on one code there; see docs/testing/gpu-tolerance.md)",
         default: |_, _| Value::Bool(false),
         get: |t, q| Value::Bool(t.gemm_mmq_lo[q.expect("qualified")]),
         set: |t, q, v| t.gemm_mmq_lo[q.expect("qualified")] = v.flag(),
@@ -368,10 +374,11 @@ pub(super) const PARAMS: &[Param] = &[
         ty: Ty::Choice(crate::kernels::MmqWideTile::NAMES),
         axis: Axis::None,
         doc: "wide, low-register, barrier-amortized non-coopmat dp4a prefill MMQ GEMM tile \
-              (native_gemm_mmq_wide: Q4_K, Q6_K, Q5_0, Q5_1, Q8_0, Q2_0, PQ2_0, plain and \
-              two-code); off keeps the 64x64 mmq tile",
+              (native_gemm_mmq_wide: Q4_K, Q6_K, Q5_0, Q5_1, Q8_0, Q2_0, PQ2_0, Q1_0, PQ1_0, \
+              TQ1_0, PTQ1_0, plain and two-code); off keeps the 64x64 mmq tile",
         rule: "off (rows set 128x64 on integrated Intel Xe1 under Mesa ANV via \
-               intel-xe-lp-anv-integrated-gemm-mmq-wide, on integrated AMD RDNA2 under \
+               intel-xe-lp-anv-integrated-gemm-mmq-wide, on discrete Intel Xe1 under Mesa ANV \
+               via intel-xe1-discrete-gemm-mmq-wide, on integrated AMD RDNA2 under \
                AMD_PROPRIETARY via amd-proprietary-rdna2-integrated-mmq-wide, and on the NVIDIA \
                MX550 via nvidia-mx550-gemm-mmq-wide)",
         default: |_, _| Value::Text(crate::kernels::MmqWideTile::Off.name().to_string()),

@@ -180,6 +180,26 @@ matrix_units = false
 dot_accelerated = true
 
 [[device]]
+id = "intel-arc-a750-anv"
+measured = true
+tested = "contributor"
+source = "Vulkan0 on the Arc A750 box, Linux container (Intel Arc A750, DG2/Xe1), Mesa ANV 26.3.3, 2026-12-25, from `infr tune show --dev Vulkan0 --json`; cross-checked against `vulkaninfo` (device 0x56a1, driver 26.3.3, 48 KB shared memory, subgroup 8-32); the 28 Xe-cores come from the dump alone"
+name = "Intel(R) Arc(tm) A750 Graphics (DG2)"
+vendor_id = 0x8086
+device_id = 0x56a1
+driver = "INTEL_OPEN_SOURCE_MESA"
+driver_version = 0x6803003
+arch = "IntelXe1"
+integrated = false
+compute_units = 28
+subgroup_min = 8
+subgroup_max = 32
+wave64 = false
+max_shared_memory = 49152
+matrix_units = false
+dot_accelerated = true
+
+[[device]]
 id = "intel-rplu-igpu-anv"
 measured = true
 tested = "maintainer"

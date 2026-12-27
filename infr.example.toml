@@ -299,10 +299,12 @@ replay = true # false records no decode replay tape
 # requires caps.f8_coopmat && caps.coopmat2 && gemm_f8cm.enabled). Default: false.
 # "gemm_f8cm.coopmat2" = false
 # Wide, register-cached non-coopmat dp4a prefill MMQ GEMM tile
-# (native_gemm_mmq_wide: Q4_K, Q6_K, Q5_0, Q8_0, Q2_0, PQ2_0, plain and -DACT_LO):
+# (native_gemm_mmq_wide: Q4_K, Q6_K, Q5_0, Q5_1, Q8_0, Q2_0, PQ2_0, Q1_0, PQ1_0,
+# TQ1_0, PTQ1_0, plain and -DACT_LO):
 # off, 128x64, or 128x128. Default: off (128x64 on NVIDIA MX550 via
 # nvidia-mx550-gemm-mmq-wide, on integrated Intel Xe1 under Mesa ANV via
-# intel-xe-lp-anv-integrated-gemm-mmq-wide, and on integrated AMD RDNA2 under
+# intel-xe-lp-anv-integrated-gemm-mmq-wide, on discrete Intel Xe1 under Mesa ANV
+# via intel-xe1-discrete-gemm-mmq-wide, and on integrated AMD RDNA2 under
 # AMD_PROPRIETARY via amd-proprietary-rdna2-integrated-mmq-wide).
 # "gemm.mmq_wide" = "off"
 # Fewest rows m that take gemm.mmq_wide (smaller batches stay on 64x64 mmq).
@@ -477,7 +479,11 @@ replay = true # false records no decode replay tape
 # int8 codes per activation (`-DACT_LO`). Unqualified ("gemm.mmq_lo") sets all 18
 # MMQ_DTYPES formats. Default: false everywhere (integrated Intel Xe1 under Mesa
 # ANV sets true via intel-xe-lp-anv-integrated-mmq-lo and disables @q2_0/@pq2_0
-# via intel-xe-lp-anv-integrated-mmq-lo-q2-off).
+# via intel-xe-lp-anv-integrated-mmq-lo-q2-off; discrete Intel Xe1 under Mesa ANV
+# sets the 16 other formats true via intel-xe1-discrete-gemm-mmq-lo and leaves
+# @q2_0/@pq2_0 false because both pass their gates on one code there and two
+# codes cost speed: PQ2_0 passes (closest 57.8% of limit) and Q2_0 passes (66.4%),
+# with and without the rows, all printed figures equal).
 # "gemm.mmq_lo@q2_0" = false
 # fp32 quantized-weight prefill GEMM (gemm.kq_fma) grid fill, in workgroups per
 # compute unit: the wide BN=128 tile's floor and the split-K aim. Defaults: 1, 8.

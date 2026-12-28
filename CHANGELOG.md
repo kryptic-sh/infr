@@ -23,6 +23,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Qwen4 (`qwen4exp`, Qwen4-35B-A3B / Qwen3.8-Flash-Next) CPU & synthetic
+  support (up to 2,051 tokens)** — registered `qwen4exp` with merged/split
+  tensor loading (`attn_qkv_gate`, `ssm_beta_alpha`, `hc_*_down_inject`,
+  `ffn_gate_up_exps`), gated hyper-connections (`Op::HyperConnectPreGated`,
+  `Op::HyperConnectPostGated`, `Op::Silu`), sigmoid GDN output gate, gated full
+  attention, MoE + shared expert, and per-layer n-gram embeddings (PLE:
+  host-side quantized hash gather, `Op::PleGate`, and dilated depthwise causal
+  `ple_conv1d` with dedicated recurrent state). Synthetic CPU logits match
+  `llama.cpp` with and without PLE; QSA past 2,051 tokens, GPU backends, and
+  real-file checks remain open.
 - **Tencent Hunyuan (`hunyuan-dense` and `hunyuan-moe`) CPU & synthetic
   support** — registered `hunyuan-dense` and `hunyuan-moe` (Hunyuan-A13B) on the
   CPU with post-RoPE per-head Q/K RMSNorm, NEOX RoPE (including optional

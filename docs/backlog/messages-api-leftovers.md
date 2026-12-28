@@ -1,4 +1,4 @@
-# `/v1/messages`: what a client may meet that nobody has tried
+# `/v1/messages`: what a client may still meet
 
 2026-12-27.
 

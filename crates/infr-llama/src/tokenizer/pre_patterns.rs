@@ -78,3 +78,30 @@ pub(super) const TEKKEN_PRE_RE: &str = tekken_pre_re!(r"\p{N}");
 /// consumes a digit, so what is left inside a run is always a multiple of three.
 pub(super) const TEKKEN_NUM3_PRE_RE: &str =
     tekken_pre_re!(r"(?<!\p{N})\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))|\p{N}{1,3}");
+
+/// Kimi-K2 / Kimi-K2.5 pre-tokenizer regex (`tokenizer.ggml.pre` `kimi-k2` → llama.cpp's
+/// `KIMI_K2` pre-type, `unicode_regex_split_custom_kimi_k2` in `src/unicode.cpp`).
+///
+/// This mirrors `unicode.cpp`'s custom K2 splitter rather than `tokenization_kimi.py`: the
+/// C++ splitter keeps non-Han letter runs whole instead of splitting by case, leaves combining
+/// marks (`\p{M}`) outside letter runs (attaching one only as an optional leading non-letter),
+/// attaches contractions only to the end of a non-Han letter run, and matches Han codepoints
+/// through `unicode_cpt_is_han` (the 9 CJK Unified and Compatibility Ideographs blocks, excluding
+/// `〇` U+3007 and CJK radicals).
+macro_rules! kimi_k2_pre_re {
+    ($han:literal) => {
+        concat!(
+            "[",
+            $han,
+            "]+",
+            r"|[^\r\n\p{L}\p{N}]?[[\p{L}]&&[^",
+            $han,
+            r"]]+(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?",
+            r"|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+",
+        )
+    };
+}
+
+pub(super) const KIMI_K2_PRE_RE: &str = kimi_k2_pre_re!(
+    r"\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}\x{F900}-\x{FAFF}\x{20000}-\x{2A6DF}\x{2A700}-\x{2B73F}\x{2B740}-\x{2B81F}\x{2B820}-\x{2CEAF}\x{2CEB0}-\x{2EBEF}\x{2F800}-\x{2FA1F}"
+);

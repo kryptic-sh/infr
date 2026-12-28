@@ -343,4 +343,40 @@ mod eog_tests {
         let msg = eos_token_id(&bad_model).unwrap_err().to_string();
         assert!(msg.contains("tokenizer.ggml.model"), "{msg}");
     }
+
+    /// Kimi-K2 / Kimi-K2.5 vocabularies stop on `[EOS]`, `[EOT]`, and `<|im_end|>`, while
+    /// role/header markers (`<|im_system|>`, `<|im_user|>`, `<|im_assistant|>`, `<|im_middle|>`)
+    /// and `[PAD]` are not added by `add_chat_eos`. Matches `llama_vocab::impl::load` (`llama-vocab.cpp`).
+    #[test]
+    fn kimi_k2_eog_markers_stop_without_matching_turn_headers() {
+        let tok = vocab(&[
+            "a",
+            "[PAD]",
+            "[EOS]",
+            "[EOT]",
+            "<|im_end|>",
+            "<|im_system|>",
+            "<|im_user|>",
+            "<|im_assistant|>",
+            "<|im_middle|>",
+        ]);
+        let mut md = typed(9, &[1, 2, 3, 4, 5, 6, 7, 8]);
+        md.kv
+            .insert("tokenizer.ggml.eos_token_id".into(), MetaValue::U64(2));
+        md.kv.insert(
+            "tokenizer.ggml.pre".into(),
+            MetaValue::Str("kimi-k2".into()),
+        );
+
+        assert_eq!(sorted(eog_ids(&tok, &md, 9).unwrap()), [2, 3, 4]);
+
+        let mut cfg = crate::Config {
+            deepseek2: true,
+            vocab: 9,
+            eos_ids: vec![eos_token_id(&md).unwrap().unwrap()],
+            ..Default::default()
+        };
+        add_chat_eos(&mut cfg, &tok, &md).unwrap();
+        assert_eq!(sorted(cfg.eos_ids), [2, 3, 4]);
+    }
 }

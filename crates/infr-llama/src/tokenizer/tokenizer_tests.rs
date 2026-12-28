@@ -738,6 +738,12 @@ fn pre_types_split_and_merge_like_the_reference() {
         &["Hello", "World", " it", "'s"],
         &["3", "333", " x"],
     ];
+    // No case split, mark only as optional prefix, contraction suffix on the word, digits in 3s.
+    const KIMI_K2: Chunks = [
+        &["e", "\u{301}x"],
+        &["HelloWorld", " it's"],
+        &["333", "3", " x"],
+    ];
     // (names, probe chunks, ids of "2024", ids of "abc"), by what llama.cpp does with them.
     let expected: &[Row] = &[
         (
@@ -788,6 +794,7 @@ fn pre_types_split_and_merge_like_the_reference() {
         (&["qwen4"], QWEN35, &SINGLES, &IGNORED),
         (&["tekken", "pixtral"], TEKKEN, &SINGLES, &IGNORED),
         (&["tekken-num3"], TEKKEN_NUM3, &SINGLES, &IGNORED),
+        (&["kimi-k2"], KIMI_K2, &TRIPLES, &MERGED),
         (
             &["llama4", "gpt-4o", "kanana2", "talkie", "minimax-m2"],
             GPT4O,
@@ -1031,6 +1038,289 @@ fn tekken_patterns_split_the_same_for_the_grammar_engine() {
             let ids = tok.encode(text, false).expect("encode").get_ids().to_vec();
             assert_eq!(env.tokenize_bytes(text.as_bytes()), ids, "{pre}: {text:?}");
         }
+    }
+}
+
+/// Captures `WARN` events on the current thread to assert that `kimi-k2` emits no fallback
+/// warning while an unmapped `tokenizer.ggml.pre` still does.
+fn capture_warns<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
+    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+    impl tracing::Subscriber for Capture {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            *metadata.level() <= tracing::Level::WARN
+        }
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            if *event.metadata().level() != tracing::Level::WARN {
+                return;
+            }
+            struct MsgVisitor(String);
+            impl tracing::field::Visit for MsgVisitor {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    if field.name() == "message" {
+                        self.0 = format!("{value:?}");
+                    }
+                }
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    if field.name() == "message" {
+                        self.0 = value.to_owned();
+                    }
+                }
+            }
+            let mut visitor = MsgVisitor(String::new());
+            event.record(&mut visitor);
+            self.0.lock().expect("warn capture lock").push(visitor.0);
+        }
+        fn enter(&self, _span: &tracing::span::Id) {}
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    static KEEP: std::sync::LazyLock<tracing::Dispatch> =
+        std::sync::LazyLock::new(|| tracing::Dispatch::new(Capture(std::sync::Arc::default())));
+    std::sync::LazyLock::force(&KEEP);
+
+    let warns = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let out = tracing::subscriber::with_default(Capture(std::sync::Arc::clone(&warns)), f);
+    let captured = warns.lock().expect("warn capture lock").clone();
+    (out, captured)
+}
+
+/// `kimi-k2` builds with zero fallback warning (both with explicit merges and when
+/// `tokenizer.ggml.merges` is omitted, matching `llama_vocab::impl::load`) and splits ASCII, CJK,
+/// contractions, numbers, punctuation, whitespace, and chat markers exactly like llama.cpp's
+/// `unicode_regex_split_custom_kimi_k2` (`src/unicode.cpp`).
+#[test]
+fn kimi_k2_splits_as_llama_cpp_without_fallback_warning() {
+    let md_with_merges = vocab_md(
+        "gpt2",
+        &["a"],
+        vec![
+            ("tokenizer.ggml.merges", str_arr(&[])),
+            ("tokenizer.ggml.pre", MetaValue::Str("kimi-k2".into())),
+        ],
+    );
+    let md_without_merges = vocab_md(
+        "gpt2",
+        &["a"],
+        vec![("tokenizer.ggml.pre", MetaValue::Str("kimi-k2".into()))],
+    );
+    for md in [&md_with_merges, &md_without_merges] {
+        let (res, warns) = capture_warns(|| tokenizer_from_metadata(md));
+        res.expect("kimi-k2 tokenizer builds");
+        assert!(
+            warns.is_empty(),
+            "unexpected fallback warning for kimi-k2: {warns:?}"
+        );
+    }
+
+    // Control: another BPE pre-type without `tokenizer.ggml.merges` still errors, and an
+    // unmapped pre-type still emits the GPT-2 fallback warning.
+    let qwen_no_merges = vocab_md(
+        "gpt2",
+        &["a"],
+        vec![("tokenizer.ggml.pre", MetaValue::Str("qwen2".into()))],
+    );
+    assert!(
+        tokenizer_from_metadata(&qwen_no_merges)
+            .unwrap_err()
+            .to_string()
+            .contains("tokenizer.ggml.merges")
+    );
+    let unknown_pre = vocab_md(
+        "gpt2",
+        &["a"],
+        vec![
+            ("tokenizer.ggml.merges", str_arr(&[])),
+            ("tokenizer.ggml.pre", MetaValue::Str("no-such-pre".into())),
+        ],
+    );
+    let (res, warns) = capture_warns(|| tokenizer_from_metadata(&unknown_pre));
+    res.expect("unknown pre falls back");
+    assert!(
+        warns
+            .iter()
+            .any(|w| w.contains("no pre-tokenizer mapping here")),
+        "expected fallback warning: {warns:?}"
+    );
+
+    // Reference splits from `unicode_regex_split(s, {"\\p{Han}+"}, false)` in `src/unicode.cpp`.
+    let cases: &[(&str, &[&str])] = &[
+        ("Hello world", &["Hello", " world"]),
+        ("HelloWorld it's", &["HelloWorld", " it's"]),
+        (
+            "it's it'll I'M WE'RE don't 's 'RE",
+            &[
+                "it's", " it'll", " I'M", " WE'RE", " don't", " '", "s", " '", "RE",
+            ],
+        ),
+        (
+            " 's 1's \n's 中文's it'sre it's'",
+            &[
+                " '", "s", " ", "1", "'s", " \n", "'s", " ", "中文", "'s", " it's", "re", " it's",
+                "'",
+            ],
+        ),
+        ("e\u{301}x", &["e", "\u{301}x"]),
+        ("a\u{301}b e\u{301}", &["a", "\u{301}b", " e", "\u{301}"]),
+        ("3333 x", &["333", "3", " x"]),
+        (
+            "1234567 3.14159 + 2024-11-16",
+            &[
+                "123", "456", "7", " ", "3", ".", "141", "59", " +", " ", "202", "4", "-", "11",
+                "-", "16",
+            ],
+        ),
+        ("中文 汉字。", &["中文", " ", "汉字", "。"]),
+        (
+            "中文abc 中文 abc a中文 !中文  !中文",
+            &[
+                "中文", "abc", " ", "中文", " abc", " a", "中文", " !", "中文", " ", " !", "中文",
+            ],
+        ),
+        (
+            "日本語のテキスト ひらがな カタカナ 한국어",
+            &["日本語", "のテキスト", " ひらがな", " カタカナ", " 한국어"],
+        ),
+        (
+            "def f(x):\n    return x*2  # ok!!!\r\n",
+            &[
+                "def", " f", "(x", "):\n", "   ", " return", " x", "*", "2", " ", " #", " ok",
+                "!!!\r\n",
+            ],
+        ),
+        (
+            "  leading,   inner\truns\t\tand\n\n\nnewlines\n   \n \t\r\n\r\n/path//\n/ end   ",
+            &[
+                " ",
+                " leading",
+                ",",
+                "  ",
+                " inner",
+                "\truns",
+                "\t",
+                "\tand",
+                "\n\n\n",
+                "newlines",
+                "\n   \n \t\r\n\r\n",
+                "/path",
+                "//\n",
+                "/",
+                " end",
+                "   ",
+            ],
+        ),
+        (
+            "a \u{00A0}. b \u{2139}\u{213A}\u{213F}",
+            &[
+                "a",
+                " ",
+                "\u{00A0}",
+                ".",
+                " b",
+                " \u{2139}",
+                "\u{213A}\u{213F}",
+            ],
+        ),
+        (
+            "ok 👍🏽 family 👨\u{200d}👩\u{200d}👧!",
+            &["ok", " 👍🏽", " family", " 👨\u{200d}👩\u{200d}👧!"],
+        ),
+        (
+            "<|im_user|>user<|im_middle|>hi<|im_end|>",
+            &[
+                "<|", "im", "_user", "|>", "user", "<|", "im", "_middle", "|>", "hi", "<|", "im",
+                "_end", "|>",
+            ],
+        ),
+        (
+            "〇一二三 ⺁⻌ 𠀀𠀁",
+            &["〇", "一二三", " ⺁⻌", " ", "𠀀𠀁"],
+        ),
+    ];
+    for (text, want) in cases {
+        assert_eq!(bpe_pre_chunks("kimi-k2", text), *want, "kimi-k2: {text:?}");
+    }
+}
+
+/// The grammar engine reloads `kimi-k2` through `toktrie_hf_tokenizers` (`fancy-regex` instead of
+/// Oniguruma); both regex engines must compile `KIMI_K2_PRE_RE` and split identically across Han
+/// boundaries, contractions, 3-digit runs, and CamelCase words.
+#[test]
+fn kimi_k2_patterns_split_the_same_for_the_grammar_engine() {
+    let mut tokens: Vec<String> = tokenizers::pre_tokenizers::byte_level::ByteLevel::alphabet()
+        .into_iter()
+        .map(String::from)
+        .collect();
+    tokens.sort_unstable();
+    tokens.extend(
+        [
+            "23",
+            "234",
+            "oW",
+            "it",
+            "it'",
+            "it's",
+            "ä¸",
+            "ä¸\u{0143}",
+            "dä¸\u{0143}",
+        ]
+        .map(String::from),
+    );
+    let tokens: Vec<&str> = tokens.iter().map(String::as_str).collect();
+    let md = vocab_md(
+        "gpt2",
+        &tokens,
+        vec![
+            (
+                "tokenizer.ggml.merges",
+                str_arr(&[
+                    "2 3",
+                    "23 4",
+                    "o W",
+                    "i t",
+                    "it '",
+                    "it' s",
+                    "ä ¸",
+                    "ä¸ \u{0143}",
+                    "d ä¸\u{0143}",
+                ]),
+            ),
+            ("tokenizer.ggml.pre", MetaValue::Str("kimi-k2".into())),
+        ],
+    );
+    let tok = tokenizer_from_metadata(&md).expect("synthetic kimi-k2 vocab");
+    let env = crate::grammar::build_tok_env(&tok, tokens.len(), &[0]).expect("tok env");
+    let id_of = |t: &str| tokens.iter().position(|x| *x == t).expect("a token") as u32;
+    let ids = tok
+        .encode("HelloWorld it's d中", false)
+        .expect("encode")
+        .get_ids()
+        .to_vec();
+    assert!(ids.contains(&id_of("oW")), "{ids:?}");
+    assert!(ids.contains(&id_of("it's")), "{ids:?}");
+    assert!(ids.contains(&id_of("ä¸\u{0143}")), "{ids:?}");
+    assert!(!ids.contains(&id_of("dä¸\u{0143}")), "{ids:?}");
+    for text in [
+        "1234567",
+        "HelloWorld it's",
+        "中文abc 〇一二三 ⺁⻌ d中",
+        "e\u{301}x a.1234",
+        "def f(x):\n    return x*2\r\n",
+    ] {
+        let ids = tok.encode(text, false).expect("encode").get_ids().to_vec();
+        assert_eq!(
+            env.tokenize_bytes(text.as_bytes()),
+            ids,
+            "kimi-k2: {text:?}"
+        );
     }
 }
 

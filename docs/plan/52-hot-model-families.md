@@ -2,7 +2,8 @@
 
 **Status:** in progress (2026-12-29): S1 (`mistral4`) code written, checked on
 synthetic files only; S2 (`mistral3`) checked on the CPU, its GPU checks open;
-S3–S6 not started.
+S3 (`kimi-k2`) tokenizer and EOG done (synthetic + `llama.cpp` probe; real GGUF
+unchecked); S4–S6 not started.
 
 ## Goal
 
@@ -138,30 +139,38 @@ the standard `llama` transformer block plus:
   llama.cpp's on Ministral 3's vocabulary, not yet checked on a Mistral Small
   3.x one).
 
-### S3 — `kimi-k2` / `Kimi-K2.5` tokenizer and EOG
+### S3 — `kimi-k2` / `Kimi-K2.5` tokenizer and EOG — done 2026-12-29
 
 Kimi-K2 and Kimi-K2.5 use the `deepseek2` graph that infr already runs, so no
-new model builder is needed. What is missing is tokenizer and end-of-generation
-parity:
+new model builder is needed.
 
-- `crates/infr-llama/src/tokenizer.rs` does not yet have a `kimi-k2` row in
-  `BPE_PRE_TYPES` (tracked in
-  [`tokenizer-llama-cpp-differences.md`](../backlog/tokenizer-llama-cpp-differences.md)),
-  so files with `tokenizer.ggml.pre = "kimi-k2"` currently fall back to the
-  GPT-2 regex with a warning.
-- EOG markers in `crates/infr-llama/src/eog.rs` have not been checked against
-  Kimi vocabularies.
-
-- **Work:**
-  - Port `kimi-k2`'s pre-tokenizer regex from `ref/llama.cpp` into
-    `BPE_PRE_TYPES` with unit tests matching `llama.cpp` token IDs.
-  - Inspect a Kimi-K2 / Kimi-K2.5 GGUF header (or tokenizer JSON) to verify
-    `eos_token_id` and chat end-of-turn markers in `add_chat_eos`.
-  - Trim `kimi-k2` and the Kimi EOG note from
-    [`tokenizer-llama-cpp-differences.md`](../backlog/tokenizer-llama-cpp-differences.md)
-    when complete.
-- **Verification:** Tokenizer parity tests against `llama.cpp` on ASCII,
-  Unicode, code, and chat-template prompts; synthetic `deepseek2` EOG test.
+- **Landed:**
+  - `KIMI_K2_PRE_RE` in `crates/infr-llama/src/tokenizer/pre_patterns.rs` and
+    `("kimi-k2", PreSplit::One(KIMI_K2_PRE_RE), false)` in
+    `crates/infr-llama/src/tokenizer.rs` (`BPE_PRE_TYPES`). Mirrors
+    `unicode_regex_split_custom_kimi_k2` (`ref/llama.cpp/src/unicode.cpp`),
+    including Han-block exclusion (`unicode_cpt_is_han`), non-case-split non-Han
+    letter runs, leading non-letter/non-number prefixing, trailing contraction
+    suffixes, and 3-digit grouping; `tokenizer_from_metadata` also allows an
+    absent `tokenizer.ggml.merges` key for `kimi-k2`, matching
+    `llama-vocab.cpp`.
+  - EOG verification against `ref/llama.cpp/src/llama-vocab.cpp`,
+    `src/llama-chat.cpp` (`LLM_CHAT_TEMPLATE_KIMI_K2`),
+    `common/parsers/kimi-k2.cpp`, and `models/templates/Kimi-K2*.jinja`:
+    `EOG_TOKEN_TEXTS` in `crates/infr-llama/src/eog.rs` already covers
+    `<|im_end|>`, `[EOT]`, and `[EOS]`, while role/header markers
+    (`<|im_system|>`, `<|im_user|>`, `<|im_assistant|>`, `<|im_middle|>`) and
+    `[PAD]` are not EOG markers.
+  - Unit tests `kimi_k2_splits_as_llama_cpp_without_fallback_warning`,
+    `kimi_k2_patterns_split_the_same_for_the_grammar_engine` (verifying `onig`
+    and `fancy-regex` agree), the `pre_types_split_and_merge_like_the_reference`
+    row in `crates/infr-llama/src/tokenizer/tokenizer_tests.rs`, and
+    `kimi_k2_eog_markers_stop_without_matching_turn_headers` in
+    `crates/infr-llama/src/eog.rs`.
+  - Trimmed `kimi-k2` and the Kimi EOG note from
+    [`tokenizer-llama-cpp-differences.md`](../backlog/tokenizer-llama-cpp-differences.md).
+- **Still unchecked:** token IDs and metadata on a real Kimi-K2 / Kimi-K2.5 GGUF
+  (none in the local cache).
 
 ### S4 — `minimax-m2` (MiniMax M2)
 

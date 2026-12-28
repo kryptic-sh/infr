@@ -372,6 +372,7 @@ const BPE_PRE_TYPES: &[(&str, PreSplit, bool)] = &[
     ("tekken", PreSplit::One(TEKKEN_PRE_RE), true),
     ("pixtral", PreSplit::One(TEKKEN_PRE_RE), true),
     ("tekken-num3", PreSplit::One(TEKKEN_NUM3_PRE_RE), true),
+    ("kimi-k2", PreSplit::One(KIMI_K2_PRE_RE), false),
     // The pre-types llama.cpp splits with the GPT-2 regex itself (its `GPT2`, `MPT`, `OLMO`,
     // `JAIS`, `TRILLION` and `GRANITE_DOCLING` pre-types), which is what ByteLevel applies.
     ("gpt-2", PreSplit::Gpt2, false),
@@ -415,11 +416,14 @@ pub fn tokenizer_from_metadata(md: &Metadata) -> Result<Tokenizer> {
         .enumerate()
         .map(|(i, s)| (s.clone(), i as u32))
         .collect();
-    let merges = parse_merges(
-        crate::md_arr(md, "tokenizer.ggml.merges")?
-            .context("gguf missing tokenizer.ggml.merges")?,
-    )?;
     let pre = crate::md_str(md, "tokenizer.ggml.pre")?.unwrap_or("default");
+    // llama.cpp skips `load_bpe_ranks` when a `kimi-k2` GGUF omits `tokenizer.ggml.merges`
+    // (`llama_vocab::impl::load`); every other BPE vocabulary requires the merges array.
+    let merges = match crate::md_arr(md, "tokenizer.ggml.merges")? {
+        Some(arr) => parse_merges(arr)?,
+        None if pre == "kimi-k2" => Vec::new(),
+        None => bail!("gguf missing tokenizer.ggml.merges"),
+    };
     // llama.cpp refuses a pre-type it does not know, and splits its `default` with a regex list of
     // its own. Either way the GPT-2 regex is a guess that can give different ids from the
     // reference, so say so instead of tokenizing differently in silence.

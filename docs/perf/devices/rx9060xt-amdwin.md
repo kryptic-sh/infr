@@ -1,14 +1,14 @@
 # RX 9060 XT (RDNA4, 16 GB) — AMD Windows driver
 
-| Row                  | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GPU and architecture | AMD Radeon RX 9060 XT, RDNA4 (GFX1200), 32 CUs, device ID 0x7590; `infr` classifies it `AmdRdna4` (the float8 rule)                                                                                                                                                                                                                                                                                                                                                                            |
-| Device memory        | 15.92 GiB VRAM; Resizable BAR on (memory type 2 is `DEVICE_LOCAL \| HOST_VISIBLE \| HOST_COHERENT` on the 15.92 GiB heap); the heap size and memory-type flags read from full `vulkaninfo` output (`memoryHeaps` and `memoryTypes`) on 2026-12-07, and the 15.92 GiB also as the display driver registry key's `HardwareInformation.qwMemorySize` = 17095983104 (see the Driver row)                                                                                                           |
-| Host                 | AMD Ryzen 5 7600 6-Core Processor; DDR5, 2 x 16 GB (F5-5600J2834F16G) at a configured 5600 MT/s, dual channel (P0 CHANNEL A DIMM 1, P0 CHANNEL B DIMM 1), 32 GiB                                                                                                                                                                                                                                                                                                                               |
-| Driver               | AMD Software 26.11.2 (Vulkan driverVersion 2.0.416, driver package 32.0.32029.2010), read on this machine 2026-12-07: driverVersion and driverInfo "26.11.2 (LLPC)" with `vulkaninfo --summary` (Vulkan SDK 1.4.363.0); the driver package from the registry value `DriverVersion` under `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\<adapter>`, with `DriverDate` 11-18-2026. The 2026-11-28/29 figures below were measured on the same driverVersion |
-| OS                   | Windows 11 Home 10.0.26300 (the 26H2 feature update; the build read from the System event log, EventLog event 6009 at 10:46:55 +08:00, and the install time from event 19 "Installation Successful" at 2026-12-07 10:49:05 +08:00)                                                                                                                                                                                                                                                             |
-| Owner                | `windows-9060xt-infr`                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| Last full sweep      | 2026-12-14 at `633b548e` (release); llama.cpp `b3dceab` (MSVC 19.44, x64, Vulkan, shared library; build type not recorded); `Qwen3-8B` `Q6_K` from 2026-12-08 at `a26f2606`                                                                                                                                                                                                                                                                                                                    |
+| Row                  | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GPU and architecture | AMD Radeon RX 9060 XT, RDNA4 (GFX1200), 32 CUs, device ID 0x7590; `infr` classifies it `AmdRdna4` (the float8 rule)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Device memory        | 15.92 GiB VRAM; Resizable BAR on (memory type 2 is `DEVICE_LOCAL \| HOST_VISIBLE \| HOST_COHERENT` on the 15.92 GiB heap); the heap size and memory-type flags read from full `vulkaninfo` output (`memoryHeaps` and `memoryTypes`) on 2026-12-07, and the 15.92 GiB also as the display driver registry key's `HardwareInformation.qwMemorySize` = 17095983104 (see the Driver row)                                                                                                                                                                                                                                                    |
+| Host                 | AMD Ryzen 5 7600 6-Core Processor; DDR5, 2 x 16 GB (F5-5600J2834F16G) at a configured 5600 MT/s, dual channel (P0 CHANNEL A DIMM 1, P0 CHANNEL B DIMM 1), 32 GiB                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Driver               | AMD Software 26.11.2 (Vulkan driverVersion 2.0.416, driver package 32.0.32029.2010), read on this machine 2026-12-07: driverVersion and driverInfo "26.11.2 (LLPC)" with `vulkaninfo --summary` (Vulkan SDK 1.4.363.0); the driver package from the registry value `DriverVersion` under `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\<adapter>`, with `DriverDate` 11-18-2026. The 2026-11-28/29 figures below were measured on the same driverVersion. Runs 1 to 3 are on it; since 2026-12-23 the driver is 26.12.1 (Vulkan driverVersion 2.0.424, `vulkaninfo --summary`), which run 4 names |
+| OS                   | Windows 11 Home 10.0.26300 (the 26H2 feature update; the build read from the System event log, EventLog event 6009 at 10:46:55 +08:00, and the install time from event 19 "Installation Successful" at 2026-12-07 10:49:05 +08:00)                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Owner                | `windows-9060xt-infr`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Last full sweep      | 2026-12-14 at `633b548e` (release); llama.cpp `b3dceab` (MSVC 19.44, x64, Vulkan, shared library; build type not recorded); `Qwen3-8B` `Q6_K` from 2026-12-08 at `a26f2606`                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 ## Lagging (infr/llama < 1.0)
 
@@ -17,7 +17,7 @@
 | Qwen3-0.6B | Q4_K_M | pp512@d0        | 22,575   | 25,561        | 0.88       | 1   |
 | Qwen3-0.6B | Q4_K_M | tg128@d0        | 423      | 481           | 0.88       | 1   |
 | Qwen3-0.6B | Q4_K_M | pp2@d0          | 585      | 880           | 0.67       | 2   |
-| Qwen3-0.6B | Q4_K_M | pp4@d0          | 1,343    | 1,526         | 0.88       | 2   |
+| Qwen3-0.6B | Q4_K_M | pp4@d0          | 1,266    | 1,458         | 0.87       | 4   |
 | Qwen3-0.6B | Q4_K_M | pp8@d0          | 1,805    | 2,272         | 0.79       | 2   |
 | Qwen3-0.6B | Q4_K_M | pp16@d0         | 3,030    | 3,396         | 0.89       | 2   |
 | Qwen3-0.6B | Q4_K_M | tg64@d4k        | 264      | 270           | 0.98       | 1   |
@@ -107,7 +107,7 @@
 | Qwen3-1.7B | Q4_K_M | pp4@d0    | 813      | 741           | 1.10       | 2   |
 | Qwen3-1.7B | Q4_K_M | pp4@d4k   | 445      | 370           | 1.20       | 1   |
 | Qwen3-8B   | Q4_K_M | tg128@d0  | 62       | 62            | 1.00       | 1   |
-| Qwen3-8B   | Q4_K_M | pp4@d0    | 231      | 220           | 1.05       | 2   |
+| Qwen3-8B   | Q4_K_M | pp4@d0    | 238      | 235           | 1.01       | 4   |
 | Qwen3-8B   | Q4_K_M | pp8@d0    | 389      | 344           | 1.13       | 2   |
 | Qwen3-8B   | Q4_K_M | pp16@d0   | 576      | 517           | 1.12       | 2   |
 | Qwen3-8B   | Q6_K   | pp2@d0    | 93       | 92            | 1.01       | 3   |
@@ -175,3 +175,29 @@
     `ubatch: tool-default`); the shallow output prints none.
   - `Qwen3-30B-A3B` was left out: it needs 18.56 GB and `C:` had about 27 GB
     free (orchestrator-agreed).
+
+- **Run 4 — 2026-12-28, `pp4@d0` after the early submit of resident forwards**
+  (`submit.early_dispatches`, landed as `e63f0c427`), `Qwen3-0.6B` and
+  `Qwen3-8B`, both `Q4_K_M`. Both tools were measured, since the driver has
+  changed since run 2.
+  - infr: release at `544593e7f`.
+  - llama.cpp: `89a6a470`, Release, Vulkan.
+  - Driver: AMD Software 26.12.1, Vulkan driverVersion 2.0.424, `Vulkan0`.
+  - Commands: `INFR_DEV=Vulkan0 infr bench <model> -p 4 -n 0 -r <reps> --json`
+    and
+    `llama-bench -m <model> -dev Vulkan0 -ngl 99 -p 4 -n 0 -r <reps> -o json`,
+    200 reps for the 0.6B and 100 for the 8B.
+  - Arm order: one warm-up run of each tool left out, then A B B A twice. A
+    figure is the mean of the second half of a run's reps, then of the four
+    runs.
+  - Spread of the four runs: 0.6B 1,234 to 1,316 (infr) and 1,336 to 1,512
+    (llama.cpp); 8B 237.3 to 239.5 and 235.3 to 235.6.
+  - Load: under `gatr perf`; Windows has no load average, desktop load not
+    recorded.
+  - Ubatch: 1024 for infr, tool-default for llama.cpp.
+  - The 0.6B is below run 2's 1,343 t/s because of the driver, not of infr: run
+    2's build (`633b548e`) gives 985 t/s on 26.12.1, measured the same way
+    beside `544593e7f` at 1,234.
+  - Not run: `pp512@d16k` and `pp512@d32k`, which have no reference here yet and
+    which the slice left unchanged at `d16k`
+    ([measurements](../../internals/vulkan-memory.md#the-early-submit-of-a-resident-forward)).

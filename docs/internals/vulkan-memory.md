@@ -355,6 +355,23 @@ SmolLM3-3B):
 SmolLM3's decode is not replayed, so it takes the early submit. On the Raphael
 integrated GPU the parameter is neutral (`pp512` 640.90 off, 641.63 on).
 
+On the RX 9060 XT under AMD's Windows driver 26.12.1, `544593e7f`, `Q4_K_M`,
+2026-12-28: `infr bench <model> -p 4 -n 0` (`-p 0 -n 64`,
+`-p 512 -n 0 -d 16384`) `--json` with `INFR_TUNE=submit.early_dispatches=0` or
+`=64`, under `gatr perf`, one warm-up run left out, then A B B A twice. Each
+figure is the mean of the second half of a run's reps (of all three at depth),
+then of an arm's four runs, t/s:
+
+| Cell         | Model      | Reps |     Off |      On | On/off |
+| ------------ | ---------- | ---: | ------: | ------: | -----: |
+| `pp4@d0`     | Qwen3-0.6B |  200 | 1122.11 | 1228.17 |  1.095 |
+| `pp4@d0`     | Qwen3-8B   |  100 |  232.55 |  238.74 |  1.027 |
+| `tg64@d0`    | Qwen3-0.6B |   20 |  450.30 |  452.40 |  1.005 |
+| `tg64@d0`    | Qwen3-8B   |   10 |   62.06 |   62.08 |  1.000 |
+| `pp512@d16k` | Qwen3-8B   |    3 |  867.06 |  867.03 |  1.000 |
+
+At `pp4@d0` every run with it on was faster than every run with it off.
+
 One cut is taken, not the paged forwards' doubling cadence: on a prototype (not
 re-measured here) the cadence gave Qwen3-8B nothing, its third cut filling the
 two-segment window and blocking the host.

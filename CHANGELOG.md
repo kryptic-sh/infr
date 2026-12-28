@@ -23,6 +23,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **MiniMax M2 (`minimax-m2`) CPU & synthetic support** — registered
+  `minimax-m2` in `infr-llama`, added full-projection QK-norm (`Op::RmsNorm`
+  over flat Q/K before head reshape and partial NEOX RoPE via load-time
+  Q/K/norm row permutation), routed-only MoE with required `exp_probs_b.bias`
+  and `expert_gating_func` selection, EOG marker verification (`[e~[`), and
+  synthetic CPU logit parity against `llama.cpp` (`8.94e-7` max abs diff) and
+  an analytical reference (`2.15e-6`). GPU checks and real-file verification
+  remain open.
 - **`kimi-k2` pre-tokenizer (`Kimi-K2` / `Kimi-K2.5`)** mapped in
   `BPE_PRE_TYPES` (`KIMI_K2_PRE_RE`) without a GPT-2 fallback warning, matching
   llama.cpp's `unicode_regex_split_custom_kimi_k2` splits (including Han-block
@@ -76,6 +84,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Gemma 4 `<eos>` stop and special-token handling**: treat `<eos>` as an
+  end-of-generation and special control token on `gemma4` vocabularies even when
+  `tokenizer.ggml.token_type` types it `NORMAL` (as in `gemma-4-E2B-it` and
+  `gemma-4-12b-it` GGUFs while declaring `<turn|>` as `eos_token_id`), matching
+  `llama.cpp` so generation stops on `<eos>` instead of printing literal `<eos>`
+  text beside tool calls.
 - **A `response_format` reply with `parallel_tool_calls: false` (or
   `disable_parallel_tool_use`) stops at its first tool call.** The request
   grammar now admits at most one call across tagged and Mistral formats (harmony

@@ -3,10 +3,10 @@
 //! dot) runs on two int8 codes per activation when the parameter is on, both where a `-DACT_LO`
 //! GEMM reads both codes in one dispatch (Q8_0, Q5_K, Q4_0, IQ4_XS) and where the format's plain
 //! GEMM runs once per code and the second output is added scaled (`nc_prefill_gemm`'s two-pass arm:
-//! Q3_K, IQ4_NL). Each is held to the exact
-//! f64 dot of the f32 activations against the host dequant of the same weight bytes, at least
-//! `GAIN` times closer than the same Linear with the parameter off, so a route that ignores the
-//! parameter fails.
+//! Q3_K, IQ4_NL). Each is held to the exact f64 dot of the f32 activations against the host
+//! dequant of the same weight bytes, at least `GAIN` times closer than the same Linear with the
+//! parameter off, so a route that ignores the parameter fails. The kernels each run built tell
+//! the two routes apart.
 //!
 //! Run: `cargo test -p infr-vulkan --release --test two_code_linear -- --ignored --nocapture`
 use infr_core::backend::{Backend, Bindings, BufferUsage};
@@ -129,19 +129,19 @@ fn mmq_lo_runs_two_codes_through_the_adapter() {
             e1 / e2
         );
         assert!(
-            e2 * GAIN <= e1,
-            "{dt:?}: two codes {e2:e} not {GAIN}x closer to the exact dot than one ({e1:e})"
-        );
-        assert!(
             built.contains(&"quant_q8_lo"),
             "{dt:?}: the two-code quantizer did not run ({built:?})"
         );
+        let lo_gemm = built
+            .iter()
+            .any(|k| k.ends_with("_lo") && k.contains("gemm"));
         if fused {
+            assert!(lo_gemm, "{dt:?}: no two-code GEMM ran ({built:?})");
+        } else {
+            // `add_scaled` adds the second code's output to the first's.
             assert!(
-                built
-                    .iter()
-                    .any(|k| k.ends_with("_lo") && k.contains("gemm")),
-                "{dt:?}: no two-code GEMM ran ({built:?})"
+                built.contains(&"add_scaled") && !lo_gemm,
+                "{dt:?}: the two-pass arm did not run ({built:?})"
             );
         }
         if let Some(want) = want {
@@ -150,5 +150,9 @@ fn mmq_lo_runs_two_codes_through_the_adapter() {
                 "{dt:?}: `{want}` did not run ({built:?})"
             );
         }
+        assert!(
+            e2 * GAIN <= e1,
+            "{dt:?}: two codes {e2:e} not {GAIN}x closer to the exact dot than one ({e1:e})"
+        );
     }
 }

@@ -9465,8 +9465,10 @@ parameter on against off, for four formats with a `-DACT_LO` build (Q8_0, Q5_K,
 Q4_0, IQ4_XS) and two that take the two-pass arm (Q3_K, IQ4_NL). Two codes
 measure 309, 205 and 247 times closer to the exact dot than one for Q8_0, Q5_K
 and Q3_K on both AMD devices, and 233 (Q4_0), 151 (IQ4_XS) and 249 (IQ4_NL) on
-the A750; with the parameter ignored in the adapter it fails (Q8_0 at a gain of
-1).
+the A750, the same three gains as on the Raphael iGPU under RADV. The test also
+checks the route: the two-code quantizer for every format, and `add_scaled` and
+no two-code GEMM for Q3_K and IQ4_NL. With the parameter ignored in the adapter
+it stops at Q8_0 with "the two-code quantizer did not run".
 
 The tests need a device with a packed int8 dot, and skip where it is off.
 

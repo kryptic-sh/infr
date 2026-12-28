@@ -903,8 +903,7 @@ pub static TABLE: &[Row] = &[
         ),
     },
     // The plain `mmq` tiles of the formats whose case runs the one-code quantizer, which is the
-    // only quantizer they are dispatched on; `gemm.mmq_lo`'s two-pass arm no longer runs Q4_0's
-    // plain tile (it has a `-DACT_LO` build now).
+    // only quantizer they are dispatched on.
     Row {
         stems: &[
             Stem::Exact("native_gemm_mmq_q4_0"),

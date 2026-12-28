@@ -762,9 +762,10 @@ mod tests {
                     v
                 };
                 // The plain tile once per code, the two-pass arm's plain tile + `add_scaled`,
-                // or the `-DACT_LO` tile once (`second` all zero).
+                // or the `-DACT_LO` tile once. `joined`: the result already holds both codes, and
+                // `second` is all zero.
                 let two_pass = kind == "mmq two-pass";
-                let fused = kind.ends_with("fused") || two_pass;
+                let joined = kind.ends_with("fused") || two_pass;
                 let (first, second) = if two_pass {
                     let out = be.alloc(mt * N * 4, BufferUsage::Activations).unwrap();
                     let tmp = be.alloc(mt * N * 4, BufferUsage::Activations).unwrap();
@@ -804,7 +805,7 @@ mod tests {
                     be.download(out.as_ref(), bytemuck::cast_slice_mut(&mut v))
                         .unwrap();
                     (v, vec![0f32; mt * N])
-                } else if fused {
+                } else if joined {
                     let out = be.alloc(mt * N * 4, BufferUsage::Activations).unwrap();
                     let rec = be.recorder().unwrap();
                     let codes = [fx.qa.as_ref(), fx.dact.as_ref(), fx.sact.as_ref()];
@@ -851,7 +852,7 @@ mod tests {
                         let i = r * N + o;
                         let (w1, m1) = decomposition(&host, r, o, &w_host, &mins);
                         let (w2, m2) = decomposition(&lo_host, r, o, &w_host, &mins);
-                        let checks = if fused {
+                        let checks = if joined {
                             let (w, m) =
                                 decomposition_two(&host, &lo_host[0], r, o, &w_host, &mins);
                             vec![("both codes", first[i], w, m)]

@@ -1034,6 +1034,18 @@ claude
 - Tool search works: a deferred tool stays out of the prompt until Claude Code's
   search finds it, and finding it does not change what stood before.
 
+`python3 -I scripts/claude-code-check.py <model>` repeats the check on Linux,
+macOS or Windows: the installed `claude`, with none of your login or settings,
+fixes a planted bug through `infr serve` (`--help` lists the options, and
+`INFR_DEV` picks the device). It exits with 0 when it passed, 1 when it failed,
+saying whether the server, the client or the model did, and 77 when `claude` is
+not installed. CI does not run it.
+
+- Pull the model first: the limit on the server's start includes a download.
+- An organisation's managed Claude Code settings still apply.
+- A small model fails now and then: run it again before blaming anything.
+- A machine without a GPU can run into the client's time limit.
+
 ## Authentication, `/health` and the prefix cache
 
 `infr serve` and `infr multi` listen on `127.0.0.1:8080` unless `--addr` says

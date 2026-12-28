@@ -97,8 +97,8 @@ order; 6 and 7 can overlap 4 and 5; Responses needs 5 to 7 only.
 10. **Claude Code:** attribution, `document` and `search_result` blocks and
     folding later system messages, with reasoning a model cannot follow left
     out, deferred tools and tool references, and prefix-reuse tests **(done)**;
-    the guide is begun; recorded requests as test fixtures and the scripted
-    check of a real client are open.
+    the guide is begun, and `scripts/claude-code-check.py` checks a real client;
+    recorded requests as test fixtures are open.
 11. **`infr claude <model>`** (D3).
 12. **Responses, not streamed,** and both `input_tokens` routes.
 13. **Responses streamed,** Codex's recorded requests, the guide.

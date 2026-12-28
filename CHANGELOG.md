@@ -23,6 +23,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Tencent Hunyuan (`hunyuan-dense` and `hunyuan-moe`) CPU & synthetic
+  support** — registered `hunyuan-dense` and `hunyuan-moe` (Hunyuan-A13B) on the
+  CPU with post-RoPE per-head Q/K RMSNorm, NEOX RoPE (including optional
+  `rope.scaling.alpha` base scaling), and softmax top-k MoE summed with an
+  ungated shared SwiGLU FFN; synthetic CPU logits match `llama.cpp` to
+  `1.19e-6`–`2.26e-6` (GPU and real-file checks remain open).
 - **OpenAI-compatible embeddings endpoint (`POST /v1/embeddings`)** in
   `infr serve`
   ([`docs/server.md`](https://github.com/kryptic-sh/infr/blob/main/docs/server.md#v1embeddings)):

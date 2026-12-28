@@ -91,6 +91,7 @@ fn gpu_seam_lfm3_session_extends_past_the_window() {
         infr_core::backend::Backend::kv_row_align(&vk),
     )
     .expect("LFM3 has window layers");
+    drop(vk);
     assert!(
         ring_rows < CTX,
         "the window layers must ring at this context"
@@ -119,6 +120,10 @@ fn gpu_seam_lfm3_session_extends_past_the_window() {
          from the snapshot instead of extending",
         s2.n_cached
     );
+    // The fresh run takes device memory of its own, which a small card does not have beside the
+    // session's.
+    drop(sess);
+    settle_freed_vram(None);
     let fresh = model.generate_dense_vulkan(&p2, 8).expect("fresh turn 2");
     assert_eq!(
         t2.trim(),

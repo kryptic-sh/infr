@@ -58,6 +58,7 @@ impl RequestDeadline {
 /// own and remember to abort a handle across two exit paths; a value whose destructor IS the signal
 /// cannot be forgotten.)
 pub(super) fn arm_deadline_at(
+    req: u64,
     at: tokio::time::Instant,
     total: Duration,
     cancel: Arc<AtomicBool>,
@@ -77,7 +78,11 @@ pub(super) fn arm_deadline_at(
                     .is_ok()
                 {
                     cancel.store(true, Ordering::Relaxed);
-                    tracing::warn!(timeout_s = total.as_secs(), "request deadline hit — aborting generation");
+                    tracing::warn!(
+                        req,
+                        timeout_s = total.as_secs(),
+                        "request deadline hit — aborting generation"
+                    );
                 }
             }
             _ = done_rx => {}
@@ -92,5 +97,6 @@ pub(super) fn arm_deadline(
     cancel: Arc<AtomicBool>,
     state: Arc<AtomicU8>,
 ) -> tokio::sync::oneshot::Sender<()> {
-    arm_deadline_at(tokio::time::Instant::now() + d, d, cancel, state)
+    // The tests that arm one by itself have no request to name.
+    arm_deadline_at(0, tokio::time::Instant::now() + d, d, cancel, state)
 }

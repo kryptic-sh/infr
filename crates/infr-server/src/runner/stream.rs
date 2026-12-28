@@ -188,12 +188,18 @@ fn start_job(
     // is that switch; it is moved into the blocking closure below, so the watchdog dies with the
     // generation (normally or by panic) instead of accumulating one sleeper per request.
     let deadline_state = Arc::new(AtomicU8::new(DEADLINE_RUNNING));
-    let done_tx = ctx
-        .deadline
-        .map(|dl| arm_deadline_at(dl.at, dl.total, cancel.clone(), deadline_state.clone()));
+    let req_id = ctx.id;
+    let done_tx = ctx.deadline.map(|dl| {
+        arm_deadline_at(
+            req_id,
+            dl.at,
+            dl.total,
+            cancel.clone(),
+            deadline_state.clone(),
+        )
+    });
 
     let engine = entry.engine.clone();
-    let req_id = ctx.id;
     let job = tokio::task::spawn_blocking(move || {
         // Held for exactly this generation; freed for the next queued request on return. The
         // `active` gauge is released by the same return (or unwind).

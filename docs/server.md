@@ -345,6 +345,13 @@ memory (`total_bytes` and `available_bytes` for the budget in force, plus
 `device_total_bytes` and `limit_bytes` for `INFR_MAX_VRAM`, `null` when unset).
 Both sit behind the API key when one is set.
 
+A request is waiting (`infr_requests_waiting`, `/status`'s `requests.waiting`
+and the periodic stats line's `queued`) while it is queued to be prepared, which
+a `count_tokens` request can be too, or for a slot. It is not counted while it
+is being prepared, so it can leave the count and enter it again. The warnings
+and errors about the deadline, refusal or failure of a request that a generation
+or `count_tokens` route has taken carry its id as `req`.
+
 ## Sampling
 
 `--temp` / `--top-k` / `--top-p` set the SERVER defaults (`--temp 0` = greedy);

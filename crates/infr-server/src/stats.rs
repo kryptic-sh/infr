@@ -53,7 +53,7 @@ pub struct ServeStats {
     interval_cancelled: AtomicU64,
     /// Gauge: requests generating right now (holding a slot permit).
     pub(super) active: AtomicU64,
-    /// Gauge: requests admitted by the handler but still waiting for a slot permit.
+    /// Gauge: requests waiting to be prepared or for a slot permit.
     pub(super) queued: AtomicU64,
     /// Which interval is currently open. Incremented by every [`Self::drain`].
     ///
@@ -207,8 +207,9 @@ fn per_second(n: u64, d: Duration) -> f64 {
     if secs > 0.0 { n as f64 / secs } else { 0.0 }
 }
 
-/// RAII gauge for [`ServeStats::queued`]: a request waiting for a slot permit. Dropped the moment
-/// the permit is acquired (or the acquire ends on shutdown, deadline expiry, or disconnect).
+/// RAII gauge for [`ServeStats::queued`]: a request waiting for a preparation or a slot permit.
+/// Dropped the moment the permit is acquired (or the acquire ends on shutdown, deadline expiry, or
+/// disconnect).
 ///
 /// A guard rather than a matching `fetch_sub` because there are several ways out of the wait — got
 /// the permit, the semaphore closed, the request deadline expired, or the task was dropped — and a

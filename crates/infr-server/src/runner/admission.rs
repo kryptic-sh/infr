@@ -12,7 +12,9 @@ pub async fn prepare_bounded<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Failure> {
     // A client that hangs up while waiting here drops this future, and its place in the queue
-    // with it; the permit is held for exactly the preparation.
+    // with it; the permit is held for exactly the preparation. The guard is the wait's part of
+    // the `queued` gauge and drops with it.
+    let queued = QueuedGuard::new(ctx.count.stats.clone());
     let acquired = match ctx.deadline {
         None => entry.prepares.clone().acquire_owned().await,
         Some(dl) => {
@@ -26,9 +28,9 @@ pub async fn prepare_bounded<T: Send + 'static>(
         }
     };
     let Ok(permit) = acquired else {
-        ctx.count.failed();
-        return Err(FailureKind::ShuttingDown.into());
+        return Err(queue_closed(ctx));
     };
+    drop(queued);
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         f()
@@ -62,10 +64,17 @@ fn queue_timeout(ctx: &ReqCtx, dl: RequestDeadline, stage: &'static str) -> Fail
     FailureKind::Timeout(stage).into()
 }
 
+/// Record and answer a request whose queue was closed under it.
+fn queue_closed(ctx: &ReqCtx) -> Failure {
+    ctx.count.failed();
+    tracing::warn!(req = ctx.id, "rejected — server shutting down");
+    FailureKind::ShuttingDown.into()
+}
+
 /// Wait for a free slot ON THIS MODEL. With `--parallel N`, the (N+1)'th concurrent request to
 /// this model queues HERE — in the async runtime, holding no thread — and is admitted FIFO as soon
 /// as one of that model's generations finishes. A different model's slots are independent. The
-/// guard is what the periodic line's `queued` counts; it drops however the wait ends.
+/// guard is this wait's part of the `queued` gauge; it drops however the wait ends.
 pub(super) async fn acquire_slot(entry: &ModelEntry, ctx: &ReqCtx) -> Result<Slot, Failure> {
     let stats = &ctx.count.stats;
     let queued = QueuedGuard::new(stats.clone());
@@ -82,9 +91,7 @@ pub(super) async fn acquire_slot(entry: &ModelEntry, ctx: &ReqCtx) -> Result<Slo
         }
     };
     let Ok(permit) = acquired else {
-        ctx.count.failed();
-        tracing::warn!(req = ctx.id, "rejected — server shutting down");
-        return Err(FailureKind::ShuttingDown.into());
+        return Err(queue_closed(ctx));
     };
     drop(queued);
     Ok(Slot {

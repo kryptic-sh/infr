@@ -5,6 +5,7 @@ use crate::tests::{
     post_chat, router_for, sse_frames, test_count, test_ctx, user_msg,
 };
 use axum::{body::Body, http::Request};
+use futures_util::FutureExt as _;
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
@@ -278,8 +279,105 @@ async fn queued_request_times_out_while_waiting_to_prepare() {
     .expect("prepare wait must respect the deadline");
     let resp = openai_response(&res.unwrap_err());
     assert_eq!(resp.status(), StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(stats.queued.load(Ordering::Relaxed), 0);
     let win = stats.drain(Duration::from_secs(1));
     assert_eq!((win.completed, win.failed), (1, 1));
+}
+
+/// The `queued` gauge counts a request for as long as it waits to be prepared: not once it is
+/// being prepared.
+#[tokio::test]
+async fn a_request_waiting_to_be_prepared_is_counted_as_queued() {
+    let entry = deadline_entry(Arc::new(EchoGen("alpha")));
+    let held = entry.prepares.clone().acquire_owned().await.unwrap();
+    let stats: Arc<ServeStats> = Arc::default();
+    let ctx = ReqCtx {
+        count: test_count(0, stats.clone()),
+        ..test_ctx(None, false)
+    };
+    let seen = stats.clone();
+    let mut waiting = Box::pin(prepare_bounded(&entry, &ctx, move || {
+        seen.queued.load(Ordering::Relaxed)
+    }));
+    // One poll takes it as far as the wait.
+    assert!(waiting.as_mut().now_or_never().is_none());
+    assert_eq!(stats.queued.load(Ordering::Relaxed), 1);
+    drop(held);
+    assert_eq!(waiting.await.unwrap(), 0, "still counted while preparing");
+    assert_eq!(stats.queued.load(Ordering::Relaxed), 0);
+}
+
+/// A client that leaves a request waiting to be prepared takes it out of the `queued` gauge.
+#[tokio::test]
+async fn an_abandoned_wait_for_preparation_leaves_the_queued_gauge() {
+    let entry = deadline_entry(Arc::new(EchoGen("alpha")));
+    let _held = entry.prepares.clone().acquire_owned().await.unwrap();
+    let stats: Arc<ServeStats> = Arc::default();
+    let ctx = ReqCtx {
+        count: test_count(0, stats.clone()),
+        ..test_ctx(None, false)
+    };
+    let mut waiting = Box::pin(prepare_bounded(&entry, &ctx, || ()));
+    assert!(waiting.as_mut().now_or_never().is_none());
+    assert_eq!(stats.queued.load(Ordering::Relaxed), 1);
+    drop(waiting);
+    assert_eq!(stats.queued.load(Ordering::Relaxed), 0);
+}
+
+/// The lines logged for request `req` that hold `message`.
+fn lines_of_request(req: u64, message: &str) -> Vec<String> {
+    let req = format!(" req={req} ");
+    let mut lines = logged();
+    lines.retain(|l| l.contains(&req) && l.contains(message));
+    lines
+}
+
+/// A preparation queue closed under a request refuses it and says so, as a slot queue does.
+#[tokio::test]
+async fn a_closed_preparation_queue_is_warned_about_under_the_requests_id() {
+    capture_log();
+    let entry = deadline_entry(Arc::new(EchoGen("alpha")));
+    entry.prepares.close();
+    let stats: Arc<ServeStats> = Arc::default();
+    let ctx = ReqCtx {
+        count: test_count(0, stats.clone()),
+        ..test_ctx(None, false)
+    };
+    let failure = prepare_bounded(&entry, &ctx, || ()).await.unwrap_err();
+    assert_eq!(
+        openai_response(&failure).status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let lines = lines_of_request(ctx.id, "server shutting down");
+    let [line] = &lines[..] else {
+        panic!("one line: {lines:?}");
+    };
+    assert!(line.contains("level=WARN "), "{line}");
+    assert_eq!(stats.queued.load(Ordering::Relaxed), 0);
+}
+
+/// The warning of a streamed request's deadline can be joined to the request's other lines.
+#[tokio::test]
+async fn a_streamed_requests_deadline_warning_names_the_request() {
+    capture_log();
+    let ctx = test_ctx(Some(Duration::from_millis(150)), true);
+    let req = ctx.id;
+    let resp = streaming(
+        deadline_entry(Arc::new(LoopGen)),
+        None,
+        user_msg(),
+        None,
+        None,
+        GenParams::default(),
+        ctx,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    // The watchdog logs in the poll that stops the generator, so the line is there once the
+    // stream has ended.
+    resp.into_body().collect().await.unwrap();
+    let lines = lines_of_request(req, "aborting generation");
+    assert_eq!(lines.len(), 1, "{lines:?}");
 }
 
 /// Time spent queued for a slot counts against the generation deadline: holding the slot for

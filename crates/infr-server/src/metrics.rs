@@ -260,7 +260,7 @@ fn render(state: &AppState) -> String {
         &mut out,
         "infr_requests_waiting",
         "gauge",
-        "Requests queued for a free slot.",
+        "Requests waiting to be prepared or for a free slot.",
     );
     sample(&mut out, "infr_requests_waiting", &[], load(&stats.queued));
 

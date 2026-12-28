@@ -731,7 +731,7 @@ resident. The test derives its room from the spill rung's own pricing
 
 **Qwen3-30B-A3B offload on the 16 GB card, measured.** Moved here on 2026-12-15
 from the backlog (2026-12-14); its table is in `perf/devices/rx9060xt-radv.md`,
-Run 3, and from the same page's "2026-12-13: Qwen3-30B-A3B offload on the 16 GB
+Run 5, and from the same page's "2026-12-13: Qwen3-30B-A3B offload on the 16 GB
 card" section:
 
 The model (18.55 GB, `Q4_K_M`) does not fit the 16 GB card, so it is offloaded.

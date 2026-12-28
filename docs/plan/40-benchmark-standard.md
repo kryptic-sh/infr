@@ -152,9 +152,9 @@ as such, never dropped silently.
   in-process state cache applies (check the restore actually hits).
 - Expected: about 25 to 35 minutes per device, against about 1 hour today (both
   estimates). The only timed run on a page is the 9060 XT RADV page's `pp512`
-  d16k/d32k window (about 9 minutes, `docs/perf/devices/rx9060xt-radv.md`,
-  "Times are +08:00"); it covers two depths of one shape, so it backs neither
-  estimate directly.
+  d16k/d32k window (about 9 minutes, `docs/perf/devices/rx9060xt-radv.md` at
+  `56a4c56ba`, "Times are +08:00"); it covers two depths of one shape, so it
+  backs neither estimate directly.
 
 **S3, docs.** The standard itself, once S1 has updated the label and default
 references:

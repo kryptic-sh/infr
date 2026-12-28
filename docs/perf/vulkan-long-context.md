@@ -246,10 +246,10 @@ What the profiles say, step 2's inputs
 
 ## RX 9060 XT RADV: the 2026-12-13 sweep and the 2026-12-14 deep prefill, read
 
-Moved here on 2026-12-15 from `perf/devices/rx9060xt-radv.md`, where the figures
-stay (its summary table and `Runs` list). "The table" below is that page's
-summary table as it stood on 2026-12-14, whose last column was `diff`, the ratio
-less one; "the 2026-12-13 section" is its Run 1 and Run 3.
+Moved here on 2026-12-15 from `perf/devices/rx9060xt-radv.md`; the figures are
+in that page's summary table and `Runs` list at `56a4c56ba`. "The table" below
+is that page's summary table as it stood on 2026-12-14, whose last column was
+`diff`, the ratio less one; "the 2026-12-13 section" is its Run 1 and Run 3.
 
 **What the sweep says.**
 

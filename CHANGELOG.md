@@ -168,6 +168,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tiles and their fresh-accumulator twins (`gemm.coopmat_fresh_acc`), in place
   of the 64x64 `native_gemm_q2_0` / `native_gemm_pq2_0` tile. `infr tune show`
   and `tune list` print the two new lines, so the device's tuning hash changes.
+- **`infr compare --standard --json-out <FILE>`** keeps the `--json` object in a
+  file while the run goes on, replaced whole before the first cell and after
+  every cell, so that a run that is killed or crashes leaves what it measured.
+  The object, on stdout and in the file, gains a `complete` flag: `false` while
+  the run goes on, and where it was stopped, with the cells not measured listed
+  as `not run: not reached` or `not run: stopped`.
 
 ### Changed
 
@@ -318,6 +324,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`infr_requests_waiting`, `/status`'s `requests.waiting`, the stats line's
   `queued`), where only the wait for a slot counted. The deadline warning of a
   streamed request now carries its `req` id.
+- **Tool calls are read from a reply front to back.** Text quoted inside a
+  call's arguments is no longer read as a call where the format marks where the
+  argument ends, and calls written in different formats are returned in the
+  order they were written. A `<|"|>` string that is never closed ends the
+  reading of calls.
+- **`SIGINT` and `SIGTERM` stop `infr compare`.** It latched the signal and went
+  on: a child that the signal ended was reported as that cell's error, and the
+  next one started. Now no further process, retry or replacement run is started,
+  and `--standard` still prints the whole plan, a cell cut in the middle keeping
+  its whole rounds as `partial: stopped` with no ratio. The running child is not
+  signalled; where only `compare` is, it waits for that run to end.
+- **`GET /status` and `GET /metrics` report device memory for Metal and
+  DiffusionGemma models**, and a diffusion model's `ctx_per_slot` follows its
+  session when a longer turn reopens it, once that turn ends, rather than
+  staying at the size it first opened at.
+- **Vulkan refuses a graph whose bound buffers do not fit, before anything is
+  recorded:** a tensor nothing binds, a buffer another backend allocated, one
+  shorter than its tensor, and an op that writes a weight.
 
 ## [0.11.1] - 2026-12-28
 

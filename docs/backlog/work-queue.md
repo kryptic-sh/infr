@@ -21,15 +21,17 @@ one commit and every machine runs the full round on it once. No release from
   integrated Xe1 and the MX550), `qwen4exp`, and steps 1 and 5 of "Faster tests"
   in [`computed-limits`](../plan/computed-limits.md).
 - **infr-windows-9060xt:** offline since 2026-12-28; its branches are in
-  [`amdwin-parked-2026-12-28`](amdwin-parked-2026-12-28.md). Its part of the
-  full round comes when it is back.
+  [`amdwin-parked-2026-12-28`](amdwin-parked-2026-12-28.md). Only what needs
+  AMD's Windows driver waits for it (its queue below); the rest has moved.
 - **infr-linux-intel-xe1-mx550:** a subgroup width of its own for the 9- to
   16-row GEMV on the Xe1, which lost up to 24% of `pp16` in v0.11.0;
   `infr compare` saving each cell and stopping on a signal; the MX550's slow
   reps; the sweeps of both cards, one model at a time.
-- **mxaddict-pc:** landing; with its cards free, the RX 7900 XTX's 8B
-  `pp512@d32768` cell for the large-activations fix, the sweeps of the models
-  that changed and its part of the full round.
+- **mxaddict-pc:** landing; from the Windows PC, the split of the server's
+  `reply.rs`, `measure_reduction_orders` on request and the `Q2_0` warp tile
+  ([`q2-warp-prefill-gemm`](q2-warp-prefill-gemm.md)); with its cards free, the
+  RX 7900 XTX's 8B `pp512@d32768` cell for the large-activations fix, the sweeps
+  of the models that changed and its part of the full round.
 
 Known red, and not from this batch: gemma-3-1b on the Raphael and the RX 7900
 XTX, documented as unstable ([`gpu-tolerance.md`](../testing/gpu-tolerance.md),
@@ -59,7 +61,7 @@ free machine takes its highest item.
    Stage A: what is left of the logits on infr-linux-9060xt, the 18 GB `Q4_K_M`
    streamed on both 16 GB cards, as the test of a dense model that does not fit,
    and its resident benchmark on the RX 7900 XTX), then `mistral3` (plan 52's
-   S2, on infr-windows-9060xt), then `qwen4exp` (plan 33's Stage C, on
+   S2, on infr-linux-9060xt), then `qwen4exp` (plan 33's Stage C, on
    infr-linux-9060xt), then the rest of the plan README's order. The GPU fix for
    large activations
    ([`gpu-large-activation-overflow`](gpu-large-activation-overflow.md)) comes
@@ -92,7 +94,7 @@ free machine takes its highest item.
 
 **Beside the model work** (owner, 2026-12-26):
 [plan 59](../plan/59-serve-api.md), the OpenAI and Anthropic APIs in
-`infr serve`, on infr-windows-9060xt.
+`infr serve`, on mxaddict-pc.
 
 **Who takes what** (owner, 2026-12-27; the rules are in
 [`AGENTS.md`](../../AGENTS.md), "Agent Orchestration and Workload"). The number
@@ -102,7 +104,7 @@ of coders is a start: each session adjusts it to what its machine carries.
 | -------------------------- | ------------------------------ | --------------------------------- | ----------------------------------------------------------------------------------- | -------------------- |
 | mxaddict-pc                | Ryzen 9 9950X3D, 64 GB         | RX 7900 XTX (24 GB), Raphael      | landing and full gates, models over 16 GB, MoE, CPU kernels, workspace-wide changes | 3                    |
 | infr-linux-9060xt          | Ryzen 5 7600, 32 GB            | RX 9060 XT (16 GB), Raphael; RADV | Vulkan kernels and the runtime around them, models up to 16 GB                      | 2                    |
-| infr-windows-9060xt        | Ryzen 5 7600, 32 GB, low disk  | the same cards; AMD Windows       | Windows and its driver, the server API                                              | 2                    |
+| infr-windows-9060xt        | Ryzen 5 7600, 32 GB, low disk  | the same cards; AMD Windows       | What needs AMD's Windows driver                                                     | 2                    |
 | infr-linux-intel-xe1-mx550 | Core i7-1355U, 15 GB, a laptop | Xe1, MX550 (2 GB)                 | Intel and NVIDIA kernels, the accuracy switch of its cards, small models            | 1                    |
 
 **Queues, in order.**
@@ -133,19 +135,27 @@ of coders is a start: each session adjusts it to what its machine carries.
   S9); [`experimental-int8-kq-warp`](experimental-int8-kq-warp.md);
   [`xe1-verify-subgroup-width`](xe1-verify-subgroup-width.md);
   [`int8-tests-other-cards`](int8-tests-other-cards.md).
-- **infr-windows-9060xt:** plan 60's S7; the rest of plan 59;
+- **infr-windows-9060xt**, only what needs AMD's Windows driver: its part of the
+  full round and the runs in
+  [`amdwin-parked-2026-12-28`](amdwin-parked-2026-12-28.md);
   [`amdwin-gates-owed`](amdwin-gates-owed.md) and
   [`amdwin-big-moe-gates`](amdwin-big-moe-gates.md);
   [`amdwin-int8-decode-drift`](amdwin-int8-decode-drift.md);
-  [`amdwin-rx9060xt-tuning-recheck`](amdwin-rx9060xt-tuning-recheck.md); the
-  timing left in `mla-sg-batch-order`; `amdwin-deep-float-decode`;
-  [`bonsai-gpu-speed`](bonsai-gpu-speed.md) (re-measure PTQ1_0 and Q1_0 against
-  the fork, record the gaps on its device page, then warp builds);
+  [`amdwin-rx9060xt-tuning-recheck`](amdwin-rx9060xt-tuning-recheck.md);
+  `amdwin-deep-float-decode`; [`amdwin-sweep-owed`](amdwin-sweep-owed.md), the
+  Bonsai models against the fork among them;
   [`activation-retain-wddm`](activation-retain-wddm.md);
   [`wddm-video-memory-budget`](wddm-video-memory-budget.md) (the reservation
-  fill); `windows-9060xt/refcache-floor-entries` (not on `main`; waits for S9);
-  [`amdwin-sweep-owed`](amdwin-sweep-owed.md). The orchestrator owes the
-  decision in [`amdwin-mrows-row-depth4096`](amdwin-mrows-row-depth4096.md).
+  fill); the Windows timing of `mla-sg-batch-order` and plan 60's S7 runs. The
+  orchestrator owes the decision in
+  [`amdwin-mrows-row-depth4096`](amdwin-mrows-row-depth4096.md).
+- **Moved from infr-windows-9060xt** (2026-12-28), since another machine can do
+  it: to infr-linux-9060xt, `mistral3` and plan 60's S7 with its RADV runs; to
+  mxaddict-pc, the rest of plan 59 and the server's backlog items,
+  [`bonsai-gpu-speed`](bonsai-gpu-speed.md) on the RX 7900 XTX, step 4 of
+  "Faster tests", the largest `Linear` inputs per model for
+  [`coopmat-activation-scale`](../plan/coopmat-activation-scale.md), and
+  `windows-9060xt/refcache-floor-entries` (not on `main`; waits for S9).
 - **infr-linux-9060xt:** the
   [latent attention's prefill](../plan/latent-attention-prefill.md); the submit
   limit for the kernels in [`work-bound-gaps`](work-bound-gaps.md); byte ranges

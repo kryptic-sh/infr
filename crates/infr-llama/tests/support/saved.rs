@@ -37,13 +37,16 @@ mod identity;
 pub use identity::{Card, Identity, binary_hash, engine_line};
 
 const RECORD_MAGIC: [u8; 8] = *b"INFRTRN1";
-const MANIFEST_MAGIC: [u8; 8] = *b"INFRTRM1";
+const MANIFEST_MAGIC: [u8; 8] = *b"INFRTRM2";
 const FAILED_MAGIC: [u8; 8] = *b"INFRTRF1";
 
 /// What all saved runs together may hold. A save past it is refused; nothing is evicted.
 /// Writers running together each measure before they write, and so can pass it by about one
 /// record each.
 pub const MAX_BYTES: u64 = 24 << 30;
+/// What a manifest may hold: far past what the prompts and calls of a case come to, and a size
+/// that is safe to read whole. A longer file is refused unread.
+pub const MANIFEST_MAX_BYTES: u64 = 64 << 20;
 /// The directory of the cases' lock files, beside the runs: no run's name starts with `.`.
 const LOCKS: &str = ".locks";
 /// How long a record or a skip waits for the case's lock before it is refused: long enough for
@@ -89,7 +92,19 @@ enum Outcome {
 #[derive(Serialize, Deserialize)]
 struct Entry {
     call: String,
+    /// The file's length, held to before the file is read.
+    bytes: u64,
     sha256: String,
+}
+
+fn read_manifest(path: &Path) -> Result<Vec<u8>> {
+    let bytes = std::fs::metadata(path)?.len();
+    ensure!(
+        bytes <= MANIFEST_MAX_BYTES,
+        "{} holds {bytes} bytes, past the {MANIFEST_MAX_BYTES} a manifest may",
+        path.display()
+    );
+    Ok(std::fs::read(path)?)
 }
 
 fn record_file(place: usize) -> String {
@@ -292,10 +307,16 @@ impl Store {
         if held.dir.join(FAILED).is_file() {
             return None;
         }
-        let data = std::fs::read(held.dir.join(MANIFEST)).ok()?;
-        let card = unseal(&data, MANIFEST_MAGIC, b"")
+        let path = held.dir.join(MANIFEST);
+        if !path.is_file() {
+            return None;
+        }
+        let card = read_manifest(&path)
             .ok()
-            .and_then(|payload| serde_json::from_slice::<Manifest>(payload).ok())
+            .and_then(|data| {
+                let payload = unseal(&data, MANIFEST_MAGIC, b"").ok()?;
+                serde_json::from_slice::<Manifest>(payload).ok()
+            })
             .map_or_else(
                 || "a card its damaged manifest does not say".to_string(),
                 |manifest| manifest.card.name,
@@ -312,8 +333,12 @@ impl Store {
         let held = self.lock()?;
         held.refuse_links()?;
         let dir = held.dir.display();
-        let data = std::fs::read(held.dir.join(MANIFEST))
-            .with_context(|| format!("no saved run at {dir}: the `run` step has to make it"))?;
+        let path = held.dir.join(MANIFEST);
+        ensure!(
+            path.is_file(),
+            "no saved run at {dir}: the `run` step has to make it"
+        );
+        let data = read_manifest(&path)?;
         let payload = unseal(&data, MANIFEST_MAGIC, b"")
             .map_err(|e| anyhow!("the manifest of {dir} is damaged ({e:?})"))?;
         let manifest: Manifest = serde_json::from_slice(payload)
@@ -334,7 +359,17 @@ impl Store {
         let mut left: HashMap<_, VecDeque<_>> = HashMap::new();
         for (place, entry) in entries.into_iter().enumerate() {
             let file = held.dir.join(record_file(place));
-            ensure!(file.is_file(), "{} is missing", file.display());
+            let found = std::fs::metadata(&file)
+                .ok()
+                .filter(std::fs::Metadata::is_file)
+                .with_context(|| format!("{} is missing", file.display()))?;
+            ensure!(
+                found.len() == entry.bytes,
+                "{} holds {} bytes where the run saved {}",
+                file.display(),
+                found.len(),
+                entry.bytes
+            );
             left.entry(entry.call)
                 .or_default()
                 .push_back((place, entry.sha256));
@@ -396,6 +431,7 @@ impl Recorder<'_> {
         write_sealed(&file, &sealed).with_context(|| format!("write {}", file.display()))?;
         entries.push(Entry {
             call,
+            bytes: sealed.len() as u64,
             sha256: sha256(&sealed),
         });
         Ok(())

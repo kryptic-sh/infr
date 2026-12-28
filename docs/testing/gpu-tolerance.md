@@ -6231,9 +6231,9 @@ line: how many of the run's own selections differ from the reference's, the
 widest margin among them, and each one as `position/layer:margin`, which is what
 a row's routing near tie is set from. `INFR_TOL_DEPTH=<tokens>` measures the
 deep case at that depth instead of the three prompts in `measure_gpu_tolerance`,
-and overrides the depth of `gpu_deep_tolerance_*` (`forced::gate_deep`, which
+and overrides the depth of `gpu_deep_tolerance_*` (`steps::gate_deep`, which
 defaults to `DEEP_DEPTH`, 16384), while `INFR_TOL_DEEP_EMULATE=1` opts
-`forced::gate_deep` into running the emulated CPU reference and S7/S9 shadow +
+`steps::gate_deep` into running the emulated CPU reference and S7/S9 shadow +
 order-floor verdict on deep cases ("At depth" below). `INFR_TOL_OWN_ROUTING=1`
 leaves the Vulkan runs on their own routers' selections, the comparison as it
 was before the routing was forced: a distance that goes away without it was a
@@ -6530,11 +6530,11 @@ INFR_TOL_STEP=score gatr job --size large --what "tolerance score" -- $t
   one-step run, and `scripts/score-gate-log.py` reads its log.
 
 **The gate passed only if both `run` and `score` exit 0 under the same filter.**
-The other `gpu_seam_tolerance_*` checks, and the planted-defect tests, drive the
-device and judge as they go: `run` and the one-step run make them, and their
-result there is the only one they have. In `prepare` and `score` they print a
-`skip:` line and pass, and a test without that guard panics where it asks the
-harness (`tests/support/forced.rs`) for a device there.
+The other `gpu_seam_tolerance_*` checks, the planted-defect tests and the Metal
+tests drive the device and judge as they go: `run` and the one-step run make
+them, and their result there is the only one they have. In `prepare` and `score`
+they print a `skip:` line and pass, and a test without that guard panics where
+it asks the harness (`tests/support/forced.rs`) for a device there.
 
 For the saved cases, the gate's and the measurement's, `prepare` and `run` pass
 and fail nothing: nextest reports the test as passed, and its `NOT JUDGED` line,
@@ -6564,11 +6564,13 @@ refused by `run` before the device is used.
 Saved runs live in `tolerance-runs/<run>/<case>/` under infr's cache directory,
 beside the reference cache. Use a name per card. Together they hold at most
 `MAX_BYTES` (`crates/infr-llama/tests/support/saved.rs`); a `run` that would
-pass it fails and saves nothing of its case. A passing `score` removes the case.
-One that failed can be scored again, and one that failed or was never finished
-is kept for `FAILED_KEEP` and removed by the next `run` after that. A case not
-scored yet is never removed: `run` under the same name replaces it, saying so,
-and deleting its directory discards it.
+pass it fails and saves nothing of its case. `score` refuses, without reading
+it, a saved file of another length than the one saved, and a manifest past
+`MANIFEST_MAX_BYTES`. A passing `score` removes the case. One that failed can be
+scored again, and one that failed or was never finished is kept for
+`FAILED_KEEP` and removed by the next `run` after that. A case not scored yet is
+never removed: `run` under the same name replaces it, saying so, and deleting
+its directory discards it.
 
 What the split saves in card time, `gpu_seam_tolerance_qwen3` on the Raphael
 integrated GPU (RADV, Mesa 26.3.3), 2026-12-27. Each figure is a single run, on
@@ -6591,10 +6593,11 @@ case computes them while it holds the card.
 The CPU reference is the same for every GPU, configuration and tuning mode of
 one commit, so the gate keeps it on disk and computes it once per build rather
 than once per run. The cache is `infr_llama::tolerance::oracle`; the gate reads
-it through `gate::check_cached`, whose reference is built by
-`Reference::cached`. Only the `gpu_seam_tolerance_*` cases that call
-`forced::gate`, the `gpu_deep_tolerance_*` cases that call `forced::gate_deep`,
-and `measure_gpu_tolerance` (`forced::measure`) go through it.
+it through `gate::check_cached` in one step, whose reference is built by
+`Reference::cached`, and through the calls of each step when split ("In three
+steps"). Only the `gpu_seam_tolerance_*` cases that call `steps::gate`, the
+`gpu_deep_tolerance_*` cases that call `steps::gate_deep`, and
+`measure_gpu_tolerance` (`steps::measure`) go through it.
 
 `INFR_TOL_REFCACHE` picks what it does, read by the test support only (the
 library takes an opened cache and reads no environment):
@@ -7242,25 +7245,25 @@ instead (`a_deep_case_canaries_its_deep_entry_without_a_stored_prefix`).
 
 **Running or measuring at another depth.** `INFR_TOL_DEPTH=<tokens>` (a positive
 token count) overrides the deep prompt's depth in both `gpu_deep_tolerance_*`
-(`forced::gate_deep`, which defaults to `DEEP_DEPTH` = 16384 when unset) and
+(`steps::gate_deep`, which defaults to `DEEP_DEPTH` = 16384 when unset) and
 `measure_gpu_tolerance` (8192 and 32768 are the ones in use; 4096 is used on
 hosts whose memory cannot hold 16K; no rows hold any depth but 16384). In
-`forced::gate_deep` the override runs the deep gate (`gate::check_cached`,
-scored against `DEEP_TABLE`'s 16K rows, with the reference cache) at that depth
-— skipping emulated shadow runs by default and always skipping the greedy check
-as at 16K — printing a note that the rows were measured at 16384, without
-changing the default depth or any row. Set `INFR_TOL_DEEP_EMULATE=1` (a boolean
-variable: unset keeps the default, and a word it does not take fails before
-touching a model or GPU) to opt `forced::gate_deep` into running each
-configuration's emulated CPU reference and S7/S9 shadow + order-floor verdict on
-the deep tail and decode rows (cached through `INFR_TOL_REFCACHE` as on short
-prompts; `KNOWN_DEFECTS` matching and staleness stay off on deep cases, because
-its entries are calibrated and staleness-checked on the short-prompt suite).
-`measure_gpu_tolerance` (`forced::measure`) goes through the reference cache
+`steps::gate_deep` the override runs the deep gate (`gate::check_cached`, scored
+against `DEEP_TABLE`'s 16K rows, with the reference cache) at that depth —
+skipping emulated shadow runs by default and always skipping the greedy check as
+at 16K — printing a note that the rows were measured at 16384, without changing
+the default depth or any row. Set `INFR_TOL_DEEP_EMULATE=1` (a boolean variable:
+unset keeps the default, and a word it does not take fails before touching a
+model or GPU) to opt `steps::gate_deep` into running each configuration's
+emulated CPU reference and S7/S9 shadow + order-floor verdict on the deep tail
+and decode rows (cached through `INFR_TOL_REFCACHE` as on short prompts;
+`KNOWN_DEFECTS` matching and staleness stay off on deep cases, because its
+entries are calibrated and staleness-checked on the short-prompt suite).
+`measure_gpu_tolerance` (`steps::measure`) goes through the reference cache
 (`INFR_TOL_REFCACHE`) at every depth too: both its main CPU reference and each
 configuration's `reference_kv` CPU reference (`gpu-kv-*`) are served and stored
 through `Reference::cached` / `Reference::along_kv` under the same keys and
-canary as `forced::gate` and `forced::gate_deep`, and its `time` lines report
+canary as `steps::gate` and `steps::gate_deep`, and its `time` lines report
 per-config and per-prompt KV reference compute/read time alongside the three
 reference-summary lines (weights hashed, computed, and read from the cache).
 With `INFR_TOL_UBATCH` set, every configuration runs at that chunk height, its

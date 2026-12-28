@@ -2,6 +2,7 @@
 //! nothing here is held to a bound.
 
 use super::forced;
+use super::forced::step::left_to_the_run_step;
 use infr_llama::EngineConfig;
 use infr_llama::seam::{ForcedLogits, ForcedOn};
 use infr_llama::tolerance::gate::kv_types;
@@ -29,6 +30,9 @@ fn reads_a_q8_cache(run: &ForcedLogits) -> bool {
 #[test]
 #[ignore = "measurement: needs cached models and a Metal GPU"]
 fn measure_metal_tolerance() {
+    if left_to_the_run_step() {
+        return;
+    }
     let Ok(keys) = std::env::var("INFR_TOL_MODELS") else {
         eprintln!("skip: INFR_TOL_MODELS unset");
         return;
@@ -85,6 +89,9 @@ fn measure_metal_tolerance() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn a_scaled_weight_moves_metal_away_from_the_reference() {
+    if left_to_the_run_step() {
+        return;
+    }
     const TENSOR: &str = "blk.1.ffn_down.weight";
     let clean = forced::open_case("synthetic-f32").expect("synthetic model");
     let scaled =

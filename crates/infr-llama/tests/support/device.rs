@@ -12,7 +12,7 @@ use infr_llama::tolerance::gate::{
 use infr_llama::tolerance::greedy::GREEDY_STEPS;
 use std::cell::RefCell;
 
-/// What the stand-in gets wrong.
+/// How the stand-in departs from the reference.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Fault {
     None,
@@ -20,6 +20,11 @@ pub enum Fault {
     Forced,
     /// Every generation's first token is another one.
     Tail,
+    /// The chained generation of `gpu` answers as resumed from the prefill boundary, with a row
+    /// that reads none of its state; run again with end tokens ignored, it answers soundly.
+    Resumed,
+    /// [`Fault::Resumed`], and the run with end tokens ignored puts another token first.
+    ResumedWrongRerun,
 }
 
 pub struct StandIn<'a> {
@@ -98,8 +103,16 @@ impl Device for StandIn<'_> {
             .position(|&id| !call.ignore_eos && self.case.model.config().is_eos(id));
         let mut ids = own[..end.map_or(call.steps, |s| s + 1)].to_vec();
         let at = (run.prefill_rows + ids.len()) * run.vocab;
-        let row = run.logits[at..at + run.vocab].to_vec();
-        if self.fault == Fault::Tail {
+        let mut row = run.logits[at..at + run.vocab].to_vec();
+        let resumed = matches!(self.fault, Fault::Resumed | Fault::ResumedWrongRerun)
+            && call.config.name == RUNS[0]
+            && call.chain.is_none()
+            && !call.ignore_eos;
+        if resumed {
+            row.fill(0.0);
+        }
+        if self.fault == Fault::Tail || (self.fault == Fault::ResumedWrongRerun && call.ignore_eos)
+        {
             ids[0] = (ids[0] + 1) % run.vocab as u32;
         }
         Ok(GreedyTail {
@@ -112,7 +125,7 @@ impl Device for StandIn<'_> {
             paged_layers: 0,
             natural_stop: end.is_some(),
             row,
-            resumed_at_boundary: false,
+            resumed_at_boundary: resumed,
             precision: Default::default(),
         })
     }
@@ -203,4 +216,23 @@ fn the_gate_judges_what_its_device_answers() {
         bad_tokens.failures()
     );
     assert!(bad_tokens.forced.failures.is_empty());
+}
+
+/// A check runs a generation that resumed from the prefill boundary again with end tokens
+/// ignored, so a saved run has to hold that answer: the device half asks for it.
+#[test]
+fn a_resumed_generation_is_asked_for_again() {
+    let case = forced::open_case("synthetic-f32").expect("synthetic model");
+    let device = StandIn::new(&case, Fault::Resumed);
+    let reference = gate::Reference::new(&case).expect("reference");
+    let runs = RUNS.map(|c| (c, Float));
+    gate::ask_on(&device, "synthetic-f32", &reference, &case, &runs).expect("asked");
+    let again: Vec<String> = device
+        .asked
+        .into_inner()
+        .into_iter()
+        .filter(|what| what.ends_with("ignore_eos true"))
+        .collect();
+    let want = tail_line(RUNS[0], GREEDY_STEPS, None, true);
+    assert_eq!(again, vec![want; case.prompts.len()]);
 }

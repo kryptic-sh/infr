@@ -103,7 +103,7 @@ impl Identity {
     }
 
     /// The fields in which `other` differs, by name.
-    pub(super) fn differing(&self, other: &Self) -> Vec<&'static str> {
+    pub fn differing(&self, other: &Self) -> Vec<&'static str> {
         let Self {
             binary,
             model,

@@ -11,13 +11,15 @@ use infr_core::precision::{
     Acc, Act, DispatchSite, DispatchTag, GraphForwards, Inconsistent, KvRead, OpRole, Part, Phase,
     Precision, PrecisionReport, Round, Rounds, UnplacedSite, Untagged, Weight,
 };
+use infr_llama::SeamModel;
 use infr_llama::seam::{ForcedLogits, GraphShape, GreedyTail, PrefillHead, Routing};
-use infr_llama::tolerance::PathClass::Float;
+use infr_llama::tolerance::PathClass::{self, Float, Int8};
 use infr_llama::tolerance::gate::{
-    self, CtxCall, Device, DriverCall, Event, ForcedCall, TailCall, Verdict,
+    self, CtxCall, Device, DriverCall, EmulatedPrompts, Event, ForcedCall, TailCall, Verdict,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
@@ -103,6 +105,12 @@ fn a_saved_run_gives_the_verdict_the_device_gave() {
         ("saved-clean", Fault::None, None),
         ("saved-forced", Fault::Forced, Some("decode")),
         ("saved-tail", Fault::Tail, Some("chose token")),
+        ("saved-resumed", Fault::Resumed, None),
+        (
+            "saved-resumed-wrong",
+            Fault::ResumedWrongRerun,
+            Some("with end tokens ignored sampled"),
+        ),
     ] {
         let device = StandIn::new(&case, fault);
         let (one_step, one_step_values) = judge(&case, &device);
@@ -838,4 +846,122 @@ fn an_identity_names_the_model_and_its_settings_but_not_the_device() {
     let mut changed = (**loaded).clone();
     changed.spec.decode_chain += 1;
     assert_ne!(engine_line(&changed), engine_line(loaded));
+}
+
+/// Every setting a saved run is held to reaches its identity: two inputs that differ in one of
+/// them alone differ in that one by name.
+#[test]
+fn each_setting_of_a_case_shows_in_its_identity_by_name() {
+    const KEY: &str = "synthetic-f32";
+    let mut case = forced::open_case(KEY).expect("synthetic model");
+    let runs = [("gpu", Float)];
+    let of = |case: &gate::Case, binary: &str, runs: &[(&str, PathClass)], selections| {
+        Identity::of(binary, case, runs, selections).expect("identity")
+    };
+    let base = of(&case, "binary", &runs, BTreeMap::new());
+    let differs = |other: &Identity, name: &str| assert_eq!(base.differing(other), [name]);
+
+    differs(&of(&case, "another", &runs, BTreeMap::new()), "test binary");
+    let selections = BTreeMap::from([("INFR_TOL_ONLY".to_string(), "gpu".to_string())]);
+    differs(
+        &of(&case, "binary", &runs, selections),
+        "INFR_TOL_* selections",
+    );
+    for other in [("gpu-float", Float), ("gpu", Int8)] {
+        differs(
+            &of(&case, "binary", &[other], BTreeMap::new()),
+            "configurations",
+        );
+    }
+
+    // A setting added to a case does not compile here until it has its line below.
+    let gate::Case {
+        model: _,
+        prompts: _,
+        batched_prefill: _,
+        chains: _,
+        decode_refusal: _,
+        chat_prompt: _,
+        tail: _,
+        deep_emulate: _,
+        emulated_prompts: _,
+    } = &*case;
+    type Change = fn(&mut gate::Case);
+    let changes: [(&str, Change); 8] = [
+        ("prompts", |c| c.prompts[0][0] ^= 1),
+        ("batched prefill", |c| {
+            c.batched_prefill = !c.batched_prefill
+        }),
+        ("chained decode", |c| c.chains = !c.chains),
+        ("decode refusal", |c| c.decode_refusal = Some("Mla")),
+        ("prompts", |c| c.chat_prompt = Some(vec![1])),
+        ("tail", |c| c.tail = Some(1)),
+        ("deep emulation", |c| c.deep_emulate = !c.deep_emulate),
+        ("emulated prompts", |c| {
+            c.emulated_prompts = EmulatedPrompts::Only {
+                indices: &[0],
+                why: "a test",
+            }
+        }),
+    ];
+    for (name, change) in changes {
+        let mut other = forced::open_case(KEY).expect("synthetic model");
+        change(&mut other);
+        differs(&of(&other, "binary", &runs, BTreeMap::new()), name);
+    }
+
+    let mut scaled = forced::open_case_scaled(KEY, Some(("blk.1.ffn_down.weight", 1.02)))
+        .expect("synthetic model");
+    std::mem::swap(&mut case.model, &mut scaled.model);
+    differs(&of(&case, "binary", &runs, BTreeMap::new()), "model");
+    std::mem::swap(&mut case.model, &mut scaled.model);
+
+    let mut config = (**case.model.engine_config()).clone();
+    config.spec.decode_chain += 1;
+    let path = case.model.gguf().shard_handles()[0].path.to_path_buf();
+    case.model = SeamModel::load_with(&path, None, Arc::new(config)).expect("load again");
+    differs(
+        &of(&case, "binary", &runs, BTreeMap::new()),
+        "engine configuration",
+    );
+}
+
+#[test]
+fn a_saved_file_of_another_length_is_refused_before_it_is_read() {
+    let root = Root::new("saved-length");
+    let store = Store::new(&root.0, "run", "case").unwrap();
+    let record = store.dir().join("record-00000.tolrun");
+    for longer in [true, false] {
+        saved_ctx(&store, 100, &ctx_of_100());
+        let mut data = std::fs::read(&record).unwrap();
+        let saved = data.len();
+        if longer {
+            data.push(0);
+        } else {
+            data.pop();
+        }
+        std::fs::write(&record, &data).unwrap();
+        let e = refusal(&store, &identity(), None);
+        let want = format!("holds {} bytes where the run saved {saved}", data.len());
+        assert!(e.ends_with(&want), "{e}");
+    }
+}
+
+#[test]
+fn a_manifest_past_its_cap_is_refused_before_it_is_read() {
+    let root = Root::new("saved-manifest-cap");
+    let store = Store::new(&root.0, "run", "case").unwrap();
+    saved_ctx(&store, 100, &ctx_of_100());
+    std::fs::File::options()
+        .write(true)
+        .open(store.dir().join("manifest.tolrun"))
+        .unwrap()
+        .set_len(MANIFEST_MAX_BYTES + 1)
+        .unwrap();
+    let e = refusal(&store, &identity(), None);
+    let want = format!("past the {MANIFEST_MAX_BYTES} a manifest may");
+    assert!(e.contains(&want), "{e}");
+    let line = store.replaces(&store.lock().unwrap());
+    let line = line.expect("an unscored case");
+    assert!(line.contains("damaged manifest does not say"), "{line}");
 }

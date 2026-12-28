@@ -1,4 +1,4 @@
-// Virtual wave32 on wave64-only devices. The host pins every pipeline to subgroup 64 and sets W64;
+// Virtual wave32 on wave64-only devices. The host runs every pipeline at subgroup 64 and sets W64;
 // the macros below then give every kernel written for 32-lane subgroups the subgroup it expects:
 //
 // - A workgroup of at most 32 invocations is ONE 64-wide subgroup with only its own invocations

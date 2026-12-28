@@ -2,11 +2,12 @@
 
 2026-11-16.
 
-**Tag:** vulkan · amd · **Blocked on:** a GCN card (Polaris, Vega), issue #94
+**Tag:** vulkan · amd · **Blocked on:** a GCN card (Polaris, Vega, Renoir),
+issue #94; the reporter of issue #207 offers a re-test on a Renoir
 
 Wave64-only devices run the wave32 kernels through `shaders/wave64.glsl` (ported
 from the KessokuNet fork, commit `b108ff42f` by korewaChino, then reworked
-here): every pipeline pins subgroup 64 and sets the `W64` specialization
+here): every pipeline runs at subgroup 64 and sets the `W64` specialization
 constant. A workgroup of at most 32 invocations runs as one subgroup (id 0, lane
 = `gl_LocalInvocationIndex`, plain subgroup operations over exactly its own
 lanes); every larger one is 64-aligned in x, asks for full subgroups, and runs
@@ -14,6 +15,15 @@ each 64-lane subgroup as two 32-lane halves with cluster-32 operations.
 Cooperative matrix is off on that path (`caps::subgroup_mode`, the `!wave64`
 filter on `coopmat_f16`).
 
+- **Unpinned on RADV before GFX10 (issue #207, reported on a Renoir):** the
+  driver reports a range of [64, 64] (Mesa's `radv_physical_device.c`:
+  `minSubgroupSize` 32 from GFX10 on and 64 before, `maxSubgroupSize` 64),
+  `subgroupSizeControl` and `computeFullSubgroups`, and no stage in
+  `requiredSubgroupSizeStages` before GFX10. From v0.10.0 the backend refused
+  such a device. It is now accepted (`caps::subgroup_mode`) and no required size
+  is chained (`SubgroupPin::for_stage`); full subgroups are asked for as before.
+  That unpinned path has not run on hardware here, and RDNA cannot reproduce it:
+  `force_wave64` there still requires the size.
 - **Verified here (2026-11-16/17):** the same path on RDNA, forced with
   `kernels.vulkan.force_wave64` (`INFR_FORCE_WAVE64=1`), under AMD's Windows
   driver on the RX 7900 XTX and the RDNA2 iGPU: the GPU gate (op parity, the
@@ -28,7 +38,7 @@ filter on `coopmat_f16`).
   workgroups, the scan rewrite, full subgroups, coopmat off). GCN under AMD's
   Windows driver has not been run by anyone we know of.
 - **Still assumed, and checked at startup:** a workgroup of at most 32
-  invocations on a 64-pinned pipeline is ONE subgroup (wherever its lanes sit in
+  invocations on a pipeline run at 64 is ONE subgroup (wherever its lanes sit in
   the wave), and its inclusive scan runs in `gl_LocalInvocationIndex` order —
   the second only `deltanet_gates.comp` needs. `wave64_probe.comp` measures both
   on every device that takes the wave64 path (`caps::check_wave64_layout`), and

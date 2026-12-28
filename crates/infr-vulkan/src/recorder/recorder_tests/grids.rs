@@ -168,6 +168,56 @@ fn a_workgroup_past_the_device_limit_is_refused_by_name() {
     );
 }
 
+/// A pinned kernel built for a device that cannot require a size has none chained, and one built
+/// for this device has one exactly where its driver lists compute in
+/// `requiredSubgroupSizeStages`. `rmsnorm`'s width of 256 holds whole subgroups at any width, so
+/// building it unpinned is valid on a card with a range of them; it is never dispatched.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn no_size_is_required_of_a_device_that_cannot_require_one() {
+    let be = be_with(|_| {});
+    let width = if be.shared.wave64 { 64 } else { 32 };
+    let required = |limits| {
+        let k = crate::compute_kernel::try_make_compute_kernel(
+            &be.shared.device,
+            be.shared.pipeline_cache,
+            "rmsnorm",
+            crate::kernels::rmsnorm_spv(),
+            3,
+            12,
+            Some(32),
+            be.shared.push_descriptor.is_some(),
+            limits,
+            false,
+            be.shared.wave64,
+        )
+        .expect("rmsnorm must build");
+        let pin = k.pin.expect("a pinned kernel");
+        // SAFETY: built on this device just above, never bound or submitted, and dropped here.
+        unsafe { crate::compute_kernel::destroy_compute_kernel(&be.shared.device, &k) };
+        pin.required_size()
+    };
+
+    let mut control = vk::PhysicalDeviceSubgroupSizeControlProperties::default();
+    let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut control);
+    // SAFETY: the backend's physical device, on its instance; the chained struct is a local, and
+    // a device the backend opened has subgroup size control.
+    unsafe {
+        be.shared
+            .instance
+            .get_physical_device_properties2(be.shared.physical_device, &mut props)
+    };
+    let can = control
+        .required_subgroup_size_stages
+        .contains(vk::ShaderStageFlags::COMPUTE);
+    assert_eq!(required(be.shared.kernel_limits), can.then_some(width));
+    let cannot = crate::caps::KernelLimits {
+        unrequired_subgroup_size: Some(width),
+        ..be.shared.kernel_limits
+    };
+    assert_eq!(required(cannot), None);
+}
+
 /// Every flat elementwise dispatcher must go through `dispatch_wide`, and its shader must
 /// recover the flat index from the 2-D grid: a grid past `maxComputeWorkGroupCount[0]` is
 /// otherwise rejected or truncated by a driver that enforces the guaranteed minimum (ANV).

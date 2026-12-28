@@ -21,8 +21,8 @@ mode): a weight of 1.8e-35 comes back exactly, a weight of 5.5e-42 comes back as
 `0.0`. The fixed and the broken kernel return the same bytes there, so a test
 would be a green light wired to nothing; one was written, measured, and deleted
 rather than landed. lavapipe was tried as a denorm-preserving second
-implementation and the backend refuses it (it needs a pinnable subgroup size of
-32; lavapipe's range is [8, 8]).
+implementation and the backend refuses it (it needs a subgroup size of 32 or 64;
+lavapipe's range is [8, 8]).
 
 To close this, either run it under an implementation that preserves subnormals,
 or enable `VK_KHR_shader_float_controls`'s denorm-preserve on the pipeline and

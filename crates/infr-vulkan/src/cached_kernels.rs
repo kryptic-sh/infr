@@ -119,7 +119,7 @@ impl VulkanBackend {
             tracing::debug!(
                 target: "infr_vulkan::kernels",
                 "kernel built: {name} sg={} n_buf={n_buf} push={push_size} params={:?}",
-                k.pin.map_or_else(|| "-".to_string(), |p| p.size.to_string()),
+                k.pin.map_or_else(|| "-".to_string(), |p| p.width().to_string()),
                 shape.params(),
             );
             self.shared.persist_pipeline_cache(); // new pipeline -> debounced disk save

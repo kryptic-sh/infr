@@ -1209,6 +1209,45 @@ fn probe_inputs_multiply_to_the_expected_product() {
 // ── limits ──────────────────────────────────────────────────────────────────────────────────
 
 #[test]
+fn the_limits_hold_the_only_width_of_a_device_that_cannot_require_one() {
+    let of = |probe: &SubgroupProbe| {
+        KernelLimits::of(&vk::PhysicalDeviceLimits::default(), 64, probe).unrequired_subgroup_size
+    };
+    for w in [32, 64] {
+        let gcn = SubgroupProbe {
+            required_size_stages: vk::ShaderStageFlags::empty(),
+            ..sg(w, w)
+        };
+        assert_eq!(of(&gcn), Some(w));
+        assert_eq!(of(&sg(w, w)), None);
+    }
+    assert_eq!(of(&sg(32, 64)), None);
+}
+
+/// A kernel asking for a width a device cannot be told, and does not have, is refused by name,
+/// and [`KernelLimits::admits`] says so too.
+#[test]
+fn a_width_the_device_cannot_be_told_is_refused_by_name() {
+    let limits = KernelLimits {
+        push_constants: 128,
+        workgroup_invocations: 1024,
+        workgroup_size: [1024, 1024, 1024],
+        workgroup_count: [65_535; 3],
+        workgroup_subgroups: 64,
+        unrequired_subgroup_size: Some(32),
+    };
+    let spv = crate::kernels::rmsnorm_spv();
+    assert!(limits.admits(spv, Shape::Pinned(32), false));
+    assert!(!limits.admits(spv, Shape::Pinned(16), false));
+    let err = check_kernel_workgroup("rmsnorm", spv, Shape::Pinned(16), false, &limits)
+        .expect_err("a 16 on a 32-only device");
+    assert!(
+        err.contains("rmsnorm") && err.contains("only width is 32"),
+        "{err}"
+    );
+}
+
+#[test]
 fn a_grid_past_the_device_group_count_is_refused_in_each_dimension() {
     let limits = KernelLimits {
         push_constants: 128,
@@ -1216,6 +1255,7 @@ fn a_grid_past_the_device_group_count_is_refused_in_each_dimension() {
         workgroup_size: [128, 128, 64],
         workgroup_count: [8, 4, 2],
         workgroup_subgroups: 64,
+        unrequired_subgroup_size: None,
     };
     assert_eq!(limits.check_grid("k", [8, 4, 2]), Ok(()));
     for (d, grid) in [[9, 4, 2], [8, 5, 2], [8, 4, 3]].into_iter().enumerate() {
@@ -1237,6 +1277,7 @@ fn workgroup_size_is_checked_per_axis_and_in_total() {
         workgroup_size: [128, 128, 64],
         workgroup_count: [65_535; 3],
         workgroup_subgroups: 64,
+        unrequired_subgroup_size: None,
     };
     let desktop = KernelLimits {
         workgroup_invocations: 1024,
@@ -1270,6 +1311,7 @@ fn a_pinned_workgroup_is_checked_against_the_subgroup_count() {
         workgroup_size: [1024, 1024, 1024],
         workgroup_count: [65_535; 3],
         workgroup_subgroups: 64,
+        unrequired_subgroup_size: None,
     };
     let check = |x, pinned| check_workgroup_size("k", [x, 1, 1], pinned, &limits);
     assert_eq!(check(512, Some(8)), Ok(()));
@@ -1299,6 +1341,7 @@ fn a_kernel_choice_is_checked_at_the_width_the_build_pins() {
         workgroup_size: [1024, 1024, 1024],
         workgroup_count: [65_535; 3],
         workgroup_subgroups: 16,
+        unrequired_subgroup_size: None,
     };
     let spv = crate::kernels::rmsnorm_wide_spv();
     assert!(!limits.admits(spv, Shape::Pinned(32), false));
@@ -1336,6 +1379,7 @@ fn a_cached_admission_is_the_uncached_one_and_is_worked_out_once() {
         workgroup_size: [1024, 1024, 1024],
         workgroup_count: [65_535; 3],
         workgroup_subgroups: 64,
+        unrequired_subgroup_size: None,
     };
     let limits = [
         desktop,
@@ -1481,8 +1525,8 @@ fn subgroup_mode_takes_wave64_only_where_32_cannot_be_pinned() {
     }
 }
 
-/// A device whose compute stage is not among `requiredSubgroupSizeStages` cannot pin a width
-/// there, whatever its range: it is refused like a device without size control.
+/// A device with a range of widths whose compute stage is not among `requiredSubgroupSizeStages`
+/// cannot pin one of them there: it is refused like a device without size control.
 #[test]
 fn a_width_compute_cannot_require_cannot_be_pinned() {
     let p = SubgroupProbe {
@@ -1493,6 +1537,32 @@ fn a_width_compute_cannot_require_cannot_be_pinned() {
     assert!(err.contains("32 or 64"), "{err}");
     let err = subgroup_mode(&p, true).unwrap_err();
     assert!(err.contains("cannot pin a subgroup size of 64"), "{err}");
+}
+
+/// RADV before GFX10 (Polaris, Vega, Renoir): one width, 64, and no stage in
+/// `requiredSubgroupSizeStages`. There is nothing to pin, so the device is accepted, as is one
+/// whose only width is 32.
+#[test]
+fn a_devices_only_width_needs_no_pin() {
+    use SubgroupMode::*;
+    let fixed = |w| SubgroupProbe {
+        required_size_stages: vk::ShaderStageFlags::empty(),
+        ..sg(w, w)
+    };
+    assert!(!fixed(64).can_require_size());
+    for force in [false, true] {
+        assert_eq!(
+            subgroup_mode(&fixed(64), force),
+            Ok(Wave64 { forced: false }),
+            "force_wave64={force}"
+        );
+    }
+    assert_eq!(subgroup_mode(&fixed(32), false), Ok(Native));
+    let err = subgroup_mode(&fixed(32), true).unwrap_err();
+    assert!(err.contains("cannot pin a subgroup size of 64"), "{err}");
+    for w in [16, 128] {
+        assert!(subgroup_mode(&fixed(w), false).is_err(), "{w}");
+    }
 }
 
 #[test]

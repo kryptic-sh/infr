@@ -95,8 +95,8 @@ impl<'a> Recorder<'a> {
         let (name, spv) =
             crate::kernels::mla_kernel(sg, freq_factors.is_some(), key_bias.is_some());
         // The `-DMLA_SG` builds read `gl_SubgroupID` and index a `MLA_NSG`-wide shared array, both
-        // sized from the pinned width — so they go through `kernel_sg`, which sets
-        // `requiredSubgroupSize` AND `REQUIRE_FULL_SUBGROUPS`. The scalar builds need neither and
+        // sized from the pinned width — so they go through `kernel_sg`, which pins
+        // the width AND sets `REQUIRE_FULL_SUBGROUPS`. The scalar builds need neither and
         // keep the unpinned pipeline they have always had.
         let k = if sg {
             self.be

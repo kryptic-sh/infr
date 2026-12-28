@@ -24,7 +24,7 @@ pub(super) struct Features {
     pub(super) has_sync2: bool,
     pub(super) has_coop_ext_feat: bool,
     pub(super) sg_mode: crate::caps::SubgroupMode,
-    pub(super) sg_ops: vk::SubgroupFeatureFlags,
+    pub(super) sg_probe: crate::caps::SubgroupProbe,
     pub(super) wave64: bool,
 }
 
@@ -169,7 +169,7 @@ pub(super) fn probe_features(
     let has_sgsize = chain.subgroup_size_control && sgsize_feat.subgroup_size_control != 0;
     let has_full_sg = chain.subgroup_size_control && sgsize_feat.compute_full_subgroups != 0;
     // ── subgroup width ── set before the coopmat tiers are picked; wave64 turns them off.
-    let (sg_mode, sg_ops) = {
+    let (sg_mode, sg_probe) = {
         let mut sg_props = vk::PhysicalDeviceSubgroupProperties::default();
         let mut sgsize_props = vk::PhysicalDeviceSubgroupSizeControlProperties::default();
         let mut p2 = vk::PhysicalDeviceProperties2::default();
@@ -201,7 +201,7 @@ pub(super) fn probe_features(
         };
         let mode = crate::caps::subgroup_mode(&probe, vkcfg.force_wave64)
             .map_err(|e| be(format!("{e} — falling back to another backend")))?;
-        (mode, probe.operations)
+        (mode, probe)
     };
     let wave64 = matches!(sg_mode, crate::caps::SubgroupMode::Wave64 { .. });
     // i8 (int8) shader storage/math — the same `shaderFloat16Int8` feature struct carries it.
@@ -235,7 +235,7 @@ pub(super) fn probe_features(
         has_sync2,
         has_coop_ext_feat,
         sg_mode,
-        sg_ops,
+        sg_probe,
         wave64,
     };
     Ok((present, features))

@@ -2827,8 +2827,10 @@ any other device the width must be in the device's subgroup range. A width the
 device cannot pin is refused when the backend opens, naming `gemv_sg.width`; a
 built-in table row that asks for one is dropped with a warning. A device whose
 compute stage cannot require a subgroup size is refused as one without size
-control (`requiredSubgroupSizeStages` lists all 8 stages on the MX550 under
-NVIDIA 620.85.02, and COMPUTE, TASK and MESH on the Xe1 under Mesa 26.3.1).
+control, unless it has only one width, 32 or 64: it is accepted and no size is
+required there (`requiredSubgroupSizeStages` lists all 8 stages on the MX550
+under NVIDIA 620.85.02, and COMPUTE, TASK and MESH on the Xe1 under Mesa
+26.3.1).
 
 Each width splits the K sum over a different number of lanes, so widths are not
 bit-identical to each other. Each is held to its own order (`Order::LaneBlocks`,

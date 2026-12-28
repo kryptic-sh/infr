@@ -50,9 +50,10 @@ fn probe_buffer_type_bits(device: &ash::Device, usage: vk::BufferUsageFlags) -> 
 }
 
 /// Device features the kernels rely on with no fallback: `shaderInt8` for the int8 arithmetic in
-/// the quantized kernels, and `computeFullSubgroups` for the `REQUIRE_FULL_SUBGROUPS` flag every
-/// subgroup-pinned pipeline is created with (`ops::try_make_compute_kernel`). A device without one
-/// is refused here, naming the feature, rather than failing `create_device` or pipeline creation.
+/// the quantized kernels, and `computeFullSubgroups` for the `REQUIRE_FULL_SUBGROUPS` flag
+/// subgroup-pinned pipelines are created with (`ops::try_make_compute_kernel`). A device without
+/// one is refused here, naming the feature, rather than failing `create_device` or pipeline
+/// creation.
 pub fn check_required_features(shader_int8: bool, compute_full_subgroups: bool) -> Result<()> {
     for (have, name) in [
         (shader_int8, "shaderInt8"),
@@ -213,7 +214,7 @@ impl VulkanBackend {
             host_query_reset,
             has_int8,
             has_sync2,
-            sg_ops,
+            sg_probe,
             wave64,
             ..
         } = features;
@@ -240,7 +241,7 @@ impl VulkanBackend {
         settle_tier_params(
             &mut support.tuned,
             &mut support.tuning_report,
-            sg_ops,
+            sg_probe.operations,
             tiers.has_coopmat2,
             support.coopmat_f16,
             tiers.coopmat_f8,
@@ -434,10 +435,13 @@ impl VulkanBackend {
                 kernel_limits: crate::caps::KernelLimits::of(
                     &props.limits,
                     max_compute_workgroup_subgroups,
+                    &sg_probe,
                 ),
                 rte_f16: AtomicBool::new(false),
                 wave64,
-                subgroup_shuffle: sg_ops.contains(vk::SubgroupFeatureFlags::SHUFFLE),
+                subgroup_shuffle: sg_probe
+                    .operations
+                    .contains(vk::SubgroupFeatureFlags::SHUFFLE),
                 slow_device,
                 i8cm_layout: OnceLock::new(),
                 push_descriptor,

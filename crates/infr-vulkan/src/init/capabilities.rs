@@ -335,8 +335,8 @@ pub(super) fn capabilities(tiers: &Tiers, support: &DeviceSupport, has_int8: boo
     // value other than 16 or 32 was refused by the tuning resolver, which names the setting. A
     // 16 the device cannot pin (e.g. `INFR_TUNE=device.sg_pref=16` on RADV wave32:
     // subgroup_min == 32) already came back as 32, with a warning,
-    // so the report and its hash carry the width in use (`tuning::families::in_use`). 32 is
-    // always pinnable here (hard-required by the feature queries).
+    // so the report and its hash carry the width in use (`tuning::families::in_use`). 32
+    // always works here, natively or as the wave64 path's emulated width.
     let sg_pref = tuned.sg_pref;
 
     Capabilities {

@@ -22,15 +22,33 @@ pub struct SubgroupProbe {
     pub required_size_stages: vk::ShaderStageFlags,
 }
 
+impl SubgroupProbe {
+    /// Whether a compute pipeline may chain a required subgroup size (VUID-02755).
+    pub fn can_require_size(&self) -> bool {
+        self.size_control
+            && self
+                .required_size_stages
+                .contains(vk::ShaderStageFlags::COMPUTE)
+    }
+
+    /// The device's only width, where compute cannot require a size; `None` where it can.
+    /// [`subgroup_mode`] refuses a device that cannot and has a range of widths, so for one it
+    /// accepted `min` is that width.
+    pub fn unrequired_size(&self) -> Option<u32> {
+        (!self.can_require_size()).then_some(self.min)
+    }
+}
+
 /// How the kernels' 32-lane subgroup arithmetic is met on a device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubgroupMode {
     /// Kernels that ask for a pinned width get it (32, or 16 for the Intel builds), and
     /// `shaders/wave64.glsl`'s `W64` stays false.
     Native,
-    /// Every pipeline pins 64 and sets `W64`, so `wave64.glsl` gives each kernel 32-lane virtual
-    /// subgroups (see the header's own notes). `forced` = the device could pin 32, and `kernels.vulkan.force_wave64` (a
-    /// testing knob) asked for this path anyway.
+    /// Every pipeline runs at 64 (required of the driver, or the device's only width) and sets
+    /// `W64`, so `wave64.glsl` gives each kernel 32-lane virtual subgroups (see the header's own
+    /// notes). `forced` = the device could pin 32, and `kernels.vulkan.force_wave64` (a testing
+    /// knob) asked for this path anyway.
     Wave64 { forced: bool },
 }
 
@@ -55,32 +73,32 @@ pub fn flash_sg_supported(ops: vk::SubgroupFeatureFlags) -> bool {
 
 /// Decide the [`SubgroupMode`], or refuse the device with the reason.
 ///
-/// A device that can pin 32 runs natively; one that can pin only 64 (AMD GCN: Polaris, Vega) runs
-/// the wave64 emulation; anything else (no size control, or a range holding neither) is refused,
-/// as is a device whose compute stage lacks [`REQUIRED_SUBGROUP_OPS`]. `force_wave64` takes the
-/// wave64 path on a device that can pin both widths, and is an error on one that cannot pin 64.
+/// A width is usable if a compute pipeline can require it, or if it is the only one the device has
+/// (AMD GCN under RADV lists no stage in `requiredSubgroupSizeStages`, and has nothing to pin). A
+/// device that can use 32 runs natively; one that can use only 64 (AMD GCN: Polaris, Vega, Renoir)
+/// runs the wave64 emulation; anything else (no size control, neither width, or a range of widths
+/// that compute cannot require one of) is refused, as is a device whose compute stage lacks
+/// [`REQUIRED_SUBGROUP_OPS`]. `force_wave64` takes the wave64 path on a device that can use both
+/// widths, and is an error on one that cannot use 64.
 pub fn subgroup_mode(p: &SubgroupProbe, force_wave64: bool) -> Result<SubgroupMode, String> {
-    let pins_compute = p
-        .required_size_stages
-        .contains(vk::ShaderStageFlags::COMPUTE);
-    let can_pin = |w: u32| p.size_control && pins_compute && p.min <= w && w <= p.max;
-    let mode = if can_pin(64) && (force_wave64 || !can_pin(32)) {
-        SubgroupMode::Wave64 {
-            forced: can_pin(32),
-        }
+    let one_width = p.min == p.max;
+    let usable =
+        |w: u32| p.size_control && p.min <= w && w <= p.max && (one_width || p.can_require_size());
+    let mode = if usable(64) && (force_wave64 || !usable(32)) {
+        SubgroupMode::Wave64 { forced: usable(32) }
     } else if force_wave64 {
         return Err(format!(
             "kernels.vulkan.force_wave64 is set, but this device cannot pin a subgroup size of 64 \
              (range [{}, {}], subgroup_size_control={}, required sizes in {:?})",
             p.min, p.max, p.size_control, p.required_size_stages
         ));
-    } else if can_pin(32) {
+    } else if usable(32) {
         SubgroupMode::Native
     } else {
         return Err(format!(
-            "infr's Vulkan backend requires a pinnable subgroup size of 32 or 64; this device's \
-             subgroup range is [{}, {}], subgroup_size_control={} and required sizes are taken in \
-             {:?}",
+            "infr's Vulkan backend requires a subgroup size of 32 or 64 that it can pin or that is \
+             the device's only one; this device's subgroup range is [{}, {}], \
+             subgroup_size_control={} and required sizes are taken in {:?}",
             p.min, p.max, p.size_control, p.required_size_stages
         ));
     };

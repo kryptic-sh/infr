@@ -9,7 +9,7 @@ use infr_core::error::Result;
 use crate::VulkanBackend;
 use crate::be;
 use crate::spec::{Constants, KernelParams, Shape};
-use crate::subgroup::SubgroupPin;
+use crate::subgroup::StagePin;
 
 /// Cached, reusable compute objects for one kernel. All fields are Vulkan handles (Copy).
 #[derive(Clone, Copy)]
@@ -30,7 +30,7 @@ pub struct ComputeKernel {
     pub spv_hash: u64,
     /// The subgroup pin the pipeline was created with, so a `DISPATCH_BASE` twin
     /// ([`VulkanBackend::dispatch_base_pipeline`]) is created the same way.
-    pub pin: Option<SubgroupPin>,
+    pub pin: Option<StagePin>,
     /// With `name`, the kernel cache's key.
     pub params: Option<KernelParams>,
     /// What the pipeline was specialized with besides the pin: the twin takes it too.
@@ -143,8 +143,7 @@ pub fn try_make_compute_kernel(
     let constants = shape.constants(wave64, spv);
     crate::spec::check_constants_supplied(spv, &constants)
         .map_err(|e| be(format!("kernel {name:?}: {e}")))?;
-    let pin = shape.pin(wave64, spv);
-    crate::caps::check_kernel_workgroup(name, spv, shape, wave64, &limits).map_err(be)?;
+    let pin = crate::caps::check_kernel_workgroup(name, spv, shape, wave64, &limits).map_err(be)?;
     // `spv` itself stays the kernel's identity (`spv_hash` below): the patch is a function of the
     // module and the device, so the same `spv` always builds the same pipeline here.
     let rte_patched = rte_f16.then(|| crate::spirv::with_rte_f16(spv)).flatten();
@@ -298,7 +297,7 @@ pub fn create_pipeline(
     pcache: vk::PipelineCache,
     shader: vk::ShaderModule,
     layout: vk::PipelineLayout,
-    pin: Option<SubgroupPin>,
+    pin: Option<StagePin>,
     constants: &[(u32, u32)],
     flags: vk::PipelineCreateFlags,
 ) -> std::result::Result<vk::Pipeline, vk::Result> {
@@ -331,11 +330,7 @@ pub fn create_pipeline(
         stage = stage.specialization_info(&spec);
     }
     if let Some(pin) = pin {
-        req_sz = req_sz.required_subgroup_size(pin.size);
-        if pin.full {
-            stage = stage.flags(vk::PipelineShaderStageCreateFlags::REQUIRE_FULL_SUBGROUPS);
-        }
-        stage = stage.push_next(&mut req_sz);
+        stage = pin_stage(stage, pin, &mut req_sz);
     }
     // SAFETY: `shader` and `layout` are live objects of `device`: the callers pass the ones
     // `try_make_compute_kernel` has just made or those of a cached kernel, which only
@@ -353,6 +348,23 @@ pub fn create_pipeline(
     }
     .map(|p| p[0])
     .map_err(|(_, e)| e)
+}
+
+/// `stage` with `pin` on it: the full-subgroups flag, and `required` filled in and chained where
+/// the pin has a size to require.
+fn pin_stage<'a>(
+    mut stage: vk::PipelineShaderStageCreateInfo<'a>,
+    pin: StagePin,
+    required: &'a mut vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo<'_>,
+) -> vk::PipelineShaderStageCreateInfo<'a> {
+    if pin.full() {
+        stage = stage.flags(vk::PipelineShaderStageCreateFlags::REQUIRE_FULL_SUBGROUPS);
+    }
+    if let Some(size) = pin.required_size() {
+        required.required_subgroup_size = size;
+        stage = stage.push_next(required);
+    }
+    stage
 }
 
 /// Destroy `k`'s Vulkan objects.
@@ -374,6 +386,35 @@ pub unsafe fn destroy_compute_kernel(device: &ash::Device, k: &ComputeKernel) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stage_chains_a_size_only_for_a_pin_that_requires_one() {
+        use crate::subgroup::SubgroupPin;
+
+        for full in [false, true] {
+            let flags = if full {
+                vk::PipelineShaderStageCreateFlags::REQUIRE_FULL_SUBGROUPS
+            } else {
+                vk::PipelineShaderStageCreateFlags::empty()
+            };
+            // `None`: compute can require a size. `Some(64)`: the device's only width.
+            for unrequired in [None, Some(64)] {
+                let pin = SubgroupPin { size: 64, full }
+                    .for_stage(unrequired)
+                    .unwrap();
+                let mut required = vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default();
+                let at = std::ptr::from_ref(&required).cast::<std::ffi::c_void>();
+                let stage = pin_stage(Default::default(), pin, &mut required);
+                assert_eq!(stage.flags, flags);
+                if unrequired.is_some() {
+                    assert!(stage.p_next.is_null());
+                } else {
+                    assert_eq!(stage.p_next, at);
+                    assert_eq!(required.required_subgroup_size, 64);
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_call_that_is_not_the_kernels_is_refused() {

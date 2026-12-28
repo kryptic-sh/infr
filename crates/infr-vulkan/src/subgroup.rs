@@ -3,21 +3,72 @@
 /// `constant_id` of `W64` in `shaders/wave64.glsl`.
 pub const WAVE64_SPEC_ID: u32 = 1000;
 
-/// The subgroup width the wave64 path pins every pipeline to.
+/// The subgroup width the wave64 path runs every pipeline at.
 pub const WAVE64_WIDTH: u32 = 64;
 
-/// How a pipeline's subgroup is pinned: `requiredSubgroupSize`, and whether it is created with
-/// `REQUIRE_FULL_SUBGROUPS`.
+/// The subgroup width a pipeline is to run at, and whether it is created with
+/// `REQUIRE_FULL_SUBGROUPS`. [`Self::for_stage`] says how the device is told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SubgroupPin {
     pub size: u32,
     pub full: bool,
 }
 
+impl SubgroupPin {
+    /// This pin as a compute pipeline of the device takes it.
+    /// `unrequired` is [`crate::caps::SubgroupProbe::unrequired_size`]: with a width there,
+    /// nothing is chained and the pipeline runs at that width.
+    ///
+    /// # Errors
+    /// The pin asks for a width other than the only one of a device that cannot be told it.
+    pub fn for_stage(self, unrequired: Option<u32>) -> Result<StagePin, String> {
+        if let Some(only) = unrequired.filter(|&only| only != self.size) {
+            return Err(format!(
+                "asks for a subgroup of {}, but this device's only width is {only} and compute \
+                 cannot require another",
+                self.size
+            ));
+        }
+        Ok(StagePin {
+            width: self.size,
+            required: unrequired.is_none(),
+            full: self.full,
+        })
+    }
+}
+
+/// A [`SubgroupPin`] resolved against the device, which [`SubgroupPin::for_stage`] alone makes, so
+/// that no pipeline is created with a required size the device does not take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StagePin {
+    width: u32,
+    required: bool,
+    full: bool,
+}
+
+impl StagePin {
+    /// The width the pipeline runs at.
+    pub fn width(self) -> u32 {
+        self.width
+    }
+
+    /// The `requiredSubgroupSize` to chain, if any.
+    pub fn required_size(self) -> Option<u32> {
+        self.required.then_some(self.width)
+    }
+
+    /// Whether to set `REQUIRE_FULL_SUBGROUPS`. Without a required size its rule is that
+    /// `local_size_x` is a multiple of the device's subgroup size (VUID-02759), which is then
+    /// [`Self::width`].
+    pub fn full(self) -> bool {
+        self.full
+    }
+}
+
 /// The [`SubgroupPin`] for a kernel that asked for `required_sg`, or `None` to leave the width to
 /// the driver.
 ///
-/// On the wave64 path every pipeline pins [`WAVE64_WIDTH`], whatever it asked for, and asks for
+/// On the wave64 path every pipeline runs at [`WAVE64_WIDTH`], whatever it asked for, and asks for
 /// full subgroups wherever the spec allows it (a literal `local_size_x` that is a multiple of 64,
 /// VUID-02759): there every subgroup holds 64 invocations, which `wave64.glsl` splits into two
 /// 32-lane halves. A workgroup of at most 32 invocations cannot ask for it; `wave64.glsl` runs such
@@ -40,6 +91,29 @@ pub fn subgroup_pin(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_that_cannot_require_a_size_has_none_chained() {
+        for size in [32, 64] {
+            for full in [false, true] {
+                let pin = SubgroupPin { size, full };
+                let device = pin.for_stage(Some(size)).unwrap();
+                assert_eq!(device.required_size(), None);
+                assert_eq!((device.width(), device.full()), (size, full));
+                assert_eq!(pin.for_stage(None).unwrap().required_size(), Some(size));
+            }
+        }
+    }
+
+    #[test]
+    fn a_width_other_than_the_devices_only_one_is_refused() {
+        let pin = SubgroupPin {
+            size: 16,
+            full: true,
+        };
+        let err = pin.for_stage(Some(32)).unwrap_err();
+        assert!(err.contains("16") && err.contains("32"), "{err}");
+    }
 
     #[test]
     fn wave64_pins_every_pipeline_to_64_and_full_only_where_allowed() {

@@ -46,7 +46,7 @@ What Vulkan 1.3 devices report, from the reports on vulkan.gpuinfo.org read on
 |    64 |                            1221 |                           1933 |
 |   128 |                               3 |                            514 |
 
-Today `caps::subgroup_mode` refuses a device that can pin neither 32 nor 64, so
+Today `caps::subgroup_mode` refuses a device that can use neither 32 nor 64, so
 one whose largest width is 1, 4, 8 or 16 does not run at all. A device with 64
 and not 32 (GCN) runs everything through the `wave64.glsl` emulation.
 

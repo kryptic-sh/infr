@@ -199,7 +199,7 @@ pub(in crate::adapter) fn float_linear(
     }
 }
 
-/// Whether `caps` can pin a subgroup width of 32 (native) or 64 (wave64), which
+/// Whether `caps`' subgroup range holds a width of 32 (native) or 64 (wave64), which
 /// `native_gemv_bf16.comp` requires so its `MAX_SG = 8` shared-memory reduction (64 threads /
 /// min 8-wide subgroup) cannot overrun on a device that would otherwise pick 4 lanes.
 pub(in crate::adapter) fn f16_native_gemv_sg_ok(caps: &infr_core::backend::Capabilities) -> bool {

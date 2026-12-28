@@ -1,6 +1,7 @@
 //! The device limits a kernel's workgroup and push constants are held to.
 
 use super::*;
+use crate::subgroup::StagePin;
 
 // ── device limits ────────────────────────────────────────────────────────────────────────────────
 
@@ -25,16 +26,24 @@ pub struct KernelLimits {
     /// control is where nothing is pinned); no value can be true there, so nothing is checked
     /// against it.
     pub(crate) workgroup_subgroups: u32,
+    /// [`SubgroupProbe::unrequired_size`]: the device's only subgroup width where no required
+    /// size may be chained to a pipeline, `None` where one is.
+    pub(crate) unrequired_subgroup_size: Option<u32>,
 }
 
 impl KernelLimits {
-    pub(crate) fn of(limits: &ash::vk::PhysicalDeviceLimits, workgroup_subgroups: u32) -> Self {
+    pub(crate) fn of(
+        limits: &ash::vk::PhysicalDeviceLimits,
+        workgroup_subgroups: u32,
+        subgroups: &SubgroupProbe,
+    ) -> Self {
         Self {
             push_constants: limits.max_push_constants_size,
             workgroup_invocations: limits.max_compute_work_group_invocations,
             workgroup_size: limits.max_compute_work_group_size,
             workgroup_count: limits.max_compute_work_group_count,
             workgroup_subgroups,
+            unrequired_subgroup_size: subgroups.unrequired_size(),
         }
     }
 
@@ -61,21 +70,26 @@ impl KernelLimits {
 }
 
 /// [`check_workgroup_size`] over the workgroup `spv` runs as `shape` specializes it, at the width
-/// `shape` pins it to (on the wave64 path that is not the width asked for). A module with no
-/// readable local size passes (no shader here lacks one — `spirv::tests` asserts it — so this
-/// skips nothing real).
+/// `shape` pins it to (on the wave64 path that is not the width asked for). Returns the pin the
+/// pipeline is to be created with, and refuses one the device cannot take
+/// ([`crate::subgroup::SubgroupPin::for_stage`]). A module with no readable local size passes the
+/// size check (no shader here lacks one — `spirv::tests` asserts it — so this skips nothing real).
 pub fn check_kernel_workgroup(
     name: &str,
     spv: &[u32],
     shape: Shape,
     wave64: bool,
     limits: &KernelLimits,
-) -> Result<(), String> {
-    let pinned = shape.pin(wave64, spv).map(|p| p.size);
-    match crate::spirv::local_size_with(spv, &shape.constants(wave64, spv)) {
-        Some(local) => check_workgroup_size(name, local, pinned, limits),
-        None => Ok(()),
+) -> Result<Option<StagePin>, String> {
+    let pin = shape
+        .pin(wave64, spv)
+        .map(|p| p.for_stage(limits.unrequired_subgroup_size))
+        .transpose()
+        .map_err(|e| format!("kernel {name:?} {e}"))?;
+    if let Some(local) = crate::spirv::local_size_with(spv, &shape.constants(wave64, spv)) {
+        check_workgroup_size(name, local, pin.map(StagePin::width), limits)?;
     }
+    Ok(pin)
 }
 
 /// Refuse a kernel whose workgroup (its SPIR-V `LocalSize`) exceeds this device's

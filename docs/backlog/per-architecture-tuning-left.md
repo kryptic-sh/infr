@@ -30,7 +30,7 @@ representable for those values. Still absent:
   `gemm_warp.wide_min_grid`, `gemm_warp.bm32_max_m` / `bm16_max_m` (the dense
   small-tile bands), `gemm.dp4a_kq_min_rows` and `split_k.max_splits`.
 - **Wave64-only hardware runs through an emulation, not a per-op table**: a
-  device that cannot pin 32 but can pin 64 (AMD GCN) takes the wave64 path,
-  which is decided from the subgroup range (`caps::subgroup_mode`), not from the
-  bucket. See [`wave64-gcn-unverified`](wave64-gcn-unverified.md) for what is
-  and is not verified.
+  device that cannot run its pipelines at 32 but can at 64 (AMD GCN) takes the
+  wave64 path, which is decided from the subgroup range (`caps::subgroup_mode`),
+  not from the bucket. See [`wave64-gcn-unverified`](wave64-gcn-unverified.md)
+  for what is and is not verified.

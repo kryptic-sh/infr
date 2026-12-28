@@ -232,6 +232,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **AMD GCN cards (Polaris, Vega, Renoir) on RADV start on Vulkan again.** Since
+  0.10.0 they were refused at init ("requires a pinnable subgroup size of 32 or
+  64", range `[64, 64]`) and the command ended with `Error: vulkan init: …`: the
+  driver lists no stage in `requiredSubgroupSizeStages` for them, their one
+  width needing no pin. A device with a single width of 32 or 64 is now
+  accepted, and no required size is chained to its pipelines.
 - **`infr compare` starts both tools from an idle card at depth** on a Vulkan
   device. `llama-bench` restores its state before each rep with no shader work,
   so on a card that clocks down its reps started cold while infr's followed each

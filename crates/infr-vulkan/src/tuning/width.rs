@@ -66,7 +66,8 @@ pub(super) fn follow<'a>(
 }
 
 /// Whether the device `f` describes can run the value `v` of `p`: a width of a `params.glsl`
-/// kernel is pinned, so it must be one the device can pin. Every other parameter passes.
+/// kernel is pinned, so it must be in the device's subgroup range, or on the wave64 path the
+/// emulated or the whole width. Every other parameter passes.
 pub(super) fn check(p: &Param, f: &DeviceFacts, v: &Value) -> Result<(), String> {
     if width_of(p).is_none() {
         return Ok(());
@@ -86,7 +87,7 @@ pub(super) fn check(p: &Param, f: &DeviceFacts, v: &Value) -> Result<(), String>
         return Ok(());
     }
     Err(format!(
-        "asks for {width} lanes, but this device can pin only {} to {}",
+        "asks for {width} lanes, but this device's subgroups are {} to {} lanes",
         f.subgroup_min, f.subgroup_max
     ))
 }

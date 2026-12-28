@@ -74,7 +74,7 @@ pub struct DeviceFacts {
     pub integrated: bool,
     /// Shader cores (AMD CUs, NVIDIA SMs, Intel Xe-cores); 0 = unknown.
     pub compute_units: u32,
-    /// The pinnable subgroup range as the kernels see it (`[64, 64]` on the wave64 path).
+    /// The subgroup range as the kernels see it (`[64, 64]` on the wave64 path).
     pub subgroup_min: u32,
     pub subgroup_max: u32,
     /// The device runs the wave64 emulation (`shaders/wave64.glsl`).

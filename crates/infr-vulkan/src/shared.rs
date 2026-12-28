@@ -90,7 +90,7 @@ pub struct VulkanShared {
     /// [`VulkanBackend::arm_f16_rounding`].
     pub(crate) rte_f16: AtomicBool,
     /// The wave64 path ([`crate::caps::SubgroupMode::Wave64`]): a wave64-only device (GCN), or one
-    /// forced onto it by `kernels.vulkan.force_wave64`. Every pipeline pins subgroup 64 and sets
+    /// forced onto it by `kernels.vulkan.force_wave64`. Every pipeline runs at subgroup 64 and sets
     /// `shaders/wave64.glsl`'s `W64`, which gives the wave32 kernels 32-lane virtual subgroups.
     pub(crate) wave64: bool,
     /// The compute stage reports subgroup shuffle operations (`VK_SUBGROUP_FEATURE_SHUFFLE_BIT`),

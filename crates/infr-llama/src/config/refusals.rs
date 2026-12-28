@@ -77,6 +77,16 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
             add(&["attn_output", "output"]);
             add(&SHEXP_SCALES);
         }
+        // `llama_model_hy_v3::graph`: build_qkv, build_attn(wo_s), dense build_ffn,
+        // build_moe_ffn, shared-expert build_ffn, output_s.
+        arch::HY_V3 => {
+            add(&QKV_SCALES);
+            add(&["attn_output", "output"]);
+            add(&FFN_SCALES);
+            add(&EXPS_SCALES);
+            add(&["ffn_gate_up_exps"]);
+            add(&SHEXP_SCALES);
+        }
         // `llama_model_qwen3moe::graph`: build_qkv, build_attn(wo_s), build_moe_ffn(*_exps_s), output_s.
         arch::QWEN3_MOE => {
             add(&QKV_SCALES);
@@ -200,7 +210,7 @@ pub(super) fn refuse_unapplied_weight_scales(g: &Gguf, arch: &str, dual_moe: boo
 /// through `build_qkv` on the attention path infr runs for them: the loader takes
 /// `attn_q.bias` / `attn_k.bias` / `attn_v.bias` as optional, and `build_qkv` adds each one the
 /// file carries, whatever the arch. Qwen2/2.5 are the files that ship them.
-const QKV_BIAS_ARCHS: [&str; 16] = [
+const QKV_BIAS_ARCHS: [&str; 17] = [
     crate::arch::LLAMA,
     crate::arch::MISTRAL3,
     crate::arch::LLAMA4,
@@ -217,6 +227,7 @@ const QKV_BIAS_ARCHS: [&str; 16] = [
     crate::arch::SEED_OSS,
     crate::arch::HUNYUAN_DENSE,
     crate::arch::HUNYUAN_MOE,
+    crate::arch::HY_V3,
 ];
 
 pub(super) fn attn_output_biases(g: &Gguf, arch: &str, n_layer: usize) -> Result<bool> {

@@ -184,6 +184,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
                 _ => vec![ne, mc.n_ff_exp, mc.n_expert],
             }
         }
+        "exp_probs_b" if moe_layer && c.hy_v3 => vec![c.moe?.n_expert],
         "ffn_gate_inp.bias" if moe_layer && c.gpt_oss => vec![c.moe?.n_expert],
         "ffn_gate_exps.bias" | "ffn_up_exps.bias" if moe_layer && c.gpt_oss => {
             let mc = c.moe?;
@@ -611,6 +612,23 @@ mod tests {
         assert_eq!(
             expected_weight_shape(&cfg, "blk.0.ffn_gate_up_exps.weight"),
             None
+        );
+
+        let hy_cfg = Config {
+            hy_v3: true,
+            n_layer: 2,
+            n_layer_dense_lead: 1,
+            n_embd: 64,
+            n_ff: 96,
+            shexp_ff: 48,
+            moe: Some(moe(16, 4, 32)),
+            ..Config::default()
+        };
+        assert_checked(&hy_cfg, "blk.1.exp_probs_b", &[16]);
+        assert_eq!(
+            expected_weight_shape(&hy_cfg, "blk.0.exp_probs_b"),
+            None,
+            "dense leading block has no router bias"
         );
     }
 

@@ -340,16 +340,22 @@ impl ArchCtx<'_> {
         Ok((head_k_mla, v_head_dim))
     }
 
-    /// DeepSeek's group-limited routing keys, as `(n_expert_groups, n_expert_groups_used)`.
+    /// DeepSeek and `hy_v3` group-limited routing keys, as
+    /// `(n_expert_groups, n_expert_groups_used)`.
     pub(super) fn expert_groups(&self) -> Result<(u32, u32)> {
-        let Self { g, deepseek2, .. } = *self;
+        let Self {
+            g,
+            deepseek2,
+            hy_v3,
+            ..
+        } = *self;
         let mk = |k: &str| self.mk(k);
-        let n_expert_groups = if deepseek2 {
+        let n_expert_groups = if deepseek2 || hy_v3 {
             meta_u32(g, &mk("expert_group_count"))?.unwrap_or(0)
         } else {
             0
         };
-        let n_expert_groups_used = if deepseek2 {
+        let n_expert_groups_used = if deepseek2 || hy_v3 {
             meta_u32(g, &mk("expert_group_used_count"))?.unwrap_or(0)
         } else {
             0

@@ -668,11 +668,15 @@ fn upload_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         }
     }
     // Optional per layer where the reference loads it so (`Config::optional_router_bias`:
-    // deepseek2, ernie4_5-moe).
+    // deepseek2, ernie4_5-moe, hy_v3 — hy-v3.cpp uses bare `blk.{l}.exp_probs_b`).
     if c.optional_router_bias {
-        let ep_name = blk(l, "exp_probs_b.bias");
-        if up.cx.g.tensors().iter().any(|t| t.name == ep_name) {
-            up.wload(&[&ep_name])?;
+        let bare_name = blk(l, "exp_probs_b");
+        let bias_name = blk(l, "exp_probs_b.bias");
+        if c.hy_v3 && up.cx.g.tensors().iter().any(|t| t.name == bare_name) {
+            up.wload(&[&bare_name])?;
+            up.layer_has_epb[l] = true;
+        } else if up.cx.g.tensors().iter().any(|t| t.name == bias_name) {
+            up.wload(&[&bias_name])?;
             up.layer_has_epb[l] = true;
         }
     }

@@ -23,6 +23,9 @@ mod gemma;
 #[path = "config_tests/hunyuan.rs"]
 mod hunyuan;
 
+#[path = "config_tests/hy_v3.rs"]
+mod hy_v3;
+
 #[path = "config_tests/lfm3.rs"]
 mod lfm3;
 

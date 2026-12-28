@@ -204,6 +204,13 @@ pub const HUNYUAN_DENSE: &str = "hunyuan-dense";
 /// ungated always-active SwiGLU shared expert (`ffn_{gate,up,down}_shexp`).
 /// `llama.cpp: src/models/hunyuan-moe.cpp`.
 pub const HUNYUAN_MOE: &str = "hunyuan-moe";
+/// Tencent Hy3 / Hy-MT3 (`hy_v3`, e.g. 30B-A3B): GQA with per-head pre-RoPE Q/K RMSNorm and NEOX
+/// RoPE (`Op::QkNormRope`), optional leading dense SiLU FFN blocks, routed MoE with default-sigmoid
+/// gating + optional `exp_probs_b` selection bias + fused `ffn_gate_up_exps` (or split
+/// `ffn_gate_exps`/`ffn_up_exps`) + always-active ungated shared SiLU FFN summed in parallel,
+/// optional `output.weight` falling back to `token_embd.weight`, and inline NextN/MTP blocks
+/// skipped in the trunk pass. `llama.cpp: src/models/hy-v3.cpp`.
+pub const HY_V3: &str = "hy_v3";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -217,9 +224,8 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
     Some(match arch {
         LLAMA | LLAMA4 | QWEN2 | QWEN3 | QWEN3_MOE | BITNET | DEEPSEEK | DEEPSEEK2 | MISTRAL4
         | DEEPSEEK32 | DEEPSEEK4 | QWEN35 | QWEN35_MOE | QWEN4EXP | SMOLLM3 | ERNIE4_5
-        | ERNIE4_5_MOE | LFM3 | MISTRAL3 | MINIMAX_M2 | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE => {
-            Activation::Silu
-        }
+        | ERNIE4_5_MOE | LFM3 | MISTRAL3 | MINIMAX_M2 | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE
+        | HY_V3 => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS => Activation::SwigluOai,
         BITNET_B158 => Activation::ReluSquared,
@@ -254,6 +260,7 @@ pub const TRANSFORMER: &[&str] = &[
     SEED_OSS,
     HUNYUAN_DENSE,
     HUNYUAN_MOE,
+    HY_V3,
 ];
 
 /// The header of the model at `path`, for a peek that only asks what kind of model it is: `None`
@@ -367,6 +374,7 @@ pub const ALL: &[&str] = &[
     SEED_OSS,
     HUNYUAN_DENSE,
     HUNYUAN_MOE,
+    HY_V3,
 ];
 
 #[cfg(test)]

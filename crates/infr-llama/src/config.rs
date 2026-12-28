@@ -7,6 +7,7 @@ mod ernie;
 mod gemma;
 mod gpt_oss;
 mod hunyuan;
+mod hy_v3;
 mod lfm3;
 mod minimax_m2;
 mod mistral3;
@@ -253,6 +254,11 @@ pub struct Config {
     /// RoPE, and softmax-gated MoE summed with an ungated shared SwiGLU FFN. `false` for every
     /// other arch.
     pub hunyuan_moe: bool,
+    /// Tencent Hy3 / Hy-MT3 (`arch::HY_V3`): GQA with per-head pre-RoPE Q/K RMSNorm and NEOX RoPE,
+    /// optional leading dense FFN blocks, routed MoE with default-sigmoid gating and optional
+    /// `exp_probs_b` selection bias + ungated shared FFN, and skipped inline NextN blocks.
+    /// `false` for every other arch.
+    pub hy_v3: bool,
     /// LFM3: which layers are short-convolution layers (`attention.head_count_kv[il] == 0`, as
     /// `lfm3.cpp::load_arch_hparams` decides). Empty for every other arch.
     pub shortconv_layers: Vec<bool>,

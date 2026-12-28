@@ -4,9 +4,10 @@ use super::dimensions::{
     held_count, largest_tensor_dimension, model_number, positive_model_dimension,
 };
 use super::ernie::ernie4_5_moe_expert_ff;
+use super::hy_v3::hy_v3_expert_ff;
 use super::qwen4exp::qwen4exp_expert_ff;
 use super::{ArchCtx, Config, SMOLLM3_NO_ROPE_STEP};
-use crate::{md_arr, meta_f64, meta_u8, meta_u64};
+use crate::{md_arr, meta_bool, meta_f64, meta_u8, meta_u64};
 use anyhow::{Context, Result, bail};
 use infr_core::WeightSource;
 
@@ -70,6 +71,7 @@ impl ArchCtx<'_> {
             gpt_oss,
             minimax_m2,
             hunyuan_moe,
+            hy_v3,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -93,6 +95,7 @@ impl ArchCtx<'_> {
             || gpt_oss
             || minimax_m2
             || hunyuan_moe
+            || hy_v3
         {
             let exp_key = mk("expert_count");
             let n_expert = positive_model_dimension(
@@ -140,6 +143,14 @@ impl ArchCtx<'_> {
             }
             let n_ff_exp = if ernie4_5_moe || gpt_oss || minimax_m2 || hunyuan_moe {
                 ernie4_5_moe_expert_ff(g, &mk("expert_feed_forward_length"), n_layer)?
+            } else if hy_v3 {
+                hy_v3_expert_ff(
+                    g,
+                    &mk("expert_feed_forward_length"),
+                    n_layer_all,
+                    n_ff,
+                    n_used,
+                )?
             } else if qwen4exp {
                 qwen4exp_expert_ff(
                     g,
@@ -240,6 +251,20 @@ impl ArchCtx<'_> {
                     other => bail!("{key} = {other} is not supported (llama.cpp aborts on it)"),
                 };
                 (gating, true, false, 1.0)
+            } else if hy_v3 {
+                // `hy-v3.cpp` defaults `expert_gating_func` to SIGMOID (2) when NONE (0) or
+                // absent, reads optional `expert_weights_norm` (default false) and optional
+                // `expert_weights_scale` (0 = unscaled), and weights after FFN.
+                let key = mk("expert_gating_func");
+                let gf = meta_u8(g, &key)?.unwrap_or(0);
+                let gating = match gf {
+                    0 | 2 => infr_core::graph::MoeGating::Sigmoid,
+                    1 => infr_core::graph::MoeGating::Softmax,
+                    4 => infr_core::graph::MoeGating::SqrtSoftplus,
+                    other => bail!("{key} = {other} is not supported"),
+                };
+                let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false);
+                (gating, norm, false, routed_weights_scale()?)
             } else {
                 // qwen3moe, qwen35moe, gemma4 MoE, diffusion-gemma, gpt-oss (whose builder asks
                 // for a softmax over the selected biased logits, the same weights as a full-row

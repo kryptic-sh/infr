@@ -5,16 +5,20 @@ use crate::{GenStats, SeamModel};
 use anyhow::Result;
 
 /// CPU reference backend (`INFR_DEV=cpu`) for dense/MoE: the agnostic compute-graph forward, no
-/// GPU. Stateless full-prefill each turn (no cross-turn KV yet), but the shared `Chat` feeds the
-/// FULL rendered history in every turn, so multi-turn context works.
+/// GPU. It keeps its conversations' KV caches between turns, so each turn prefills only what
+/// follows the prefix a slot holds (CPU MTP prefills the whole prompt each turn).
 pub struct CpuDenseChat {
     model: SeamModel,
+    session: crate::seam::model::CpuSession,
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl CpuDenseChat {
     pub fn new(model: SeamModel) -> Self {
-        Self { model }
+        Self {
+            model,
+            session: Default::default(),
+        }
     }
 }
 
@@ -26,6 +30,10 @@ impl ChatModel for CpuDenseChat {
 
     fn supports_logprobs(&self) -> bool {
         true
+    }
+
+    fn reset_kv(&mut self) {
+        self.session.reset_cache();
     }
 
     /// As a session's: one row of the context is kept for the first reply token.
@@ -69,8 +77,14 @@ impl ChatModel for CpuDenseChat {
             )
             .map(|(stats, _)| stats);
         }
-        self.model
-            .generate_cpu(prompt, max_new, req, |p| on_piece(p))
+        self.model.generate_cpu_session(
+            &mut self.session,
+            prompt,
+            max_new,
+            None, // constraint
+            req,
+            |p| on_piece(p),
+        )
     }
 
     fn supports_constraint(&self) -> bool {
@@ -87,7 +101,13 @@ impl ChatModel for CpuDenseChat {
         req: Option<&crate::sampling::RequestCtx>,
         on_piece: &mut dyn FnMut(&str),
     ) -> Result<GenStats> {
-        self.model
-            .generate_cpu_constrained(prompt, max_new, Some(constraint), req, |p| on_piece(p))
+        self.model.generate_cpu_session(
+            &mut self.session,
+            prompt,
+            max_new,
+            Some(constraint),
+            req,
+            |p| on_piece(p),
+        )
     }
 }

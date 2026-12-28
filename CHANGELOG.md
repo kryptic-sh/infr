@@ -156,6 +156,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   take a later one wherever it stands, and requests with none, get the same
   prompt as before
   ([`docs/server.md`](docs/server.md#system-messages-inside-a-conversation)).
+- **The CPU backend keeps its conversations' KV caches** (`INFR_DEV=cpu`,
+  `infr run` and `infr serve` on a machine without a usable GPU): a turn reads
+  only what follows the prefix its slot holds, where it read the whole
+  conversation each time, and `cached_tokens` and `cache_read_input_tokens` say
+  how much was reused. It has up to `kv.slots` slots, apart per API key where
+  the GPU's are; each cache is sized to what its conversation has needed and
+  grows, and another slot or a growth only takes memory the host can spare.
 - **`infr bench` on Vulkan rounds its context up to a multiple of 256**, as
   `llama-bench`'s is, no further than `--ctx` or the trained context. Below
   `attn_flash.min_kv_deep`, a cell ending off the attention kernels' key tiles

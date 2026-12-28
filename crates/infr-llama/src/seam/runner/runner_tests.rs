@@ -18,6 +18,8 @@ mod bench_depth;
 mod bound;
 #[path = "runner_tests/context.rs"]
 mod context;
+#[path = "runner_tests/cpu_session.rs"]
+mod cpu_session;
 #[path = "runner_tests/decode.rs"]
 mod decode;
 #[path = "runner_tests/deltanet.rs"]

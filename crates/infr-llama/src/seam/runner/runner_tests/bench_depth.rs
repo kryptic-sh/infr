@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering;
 const DSV4_CTX: usize = 640;
 
 /// The synthetic DeepSeek V4: window layers, two CSA-compressed ones, an HCA one.
-fn v4_gguf() -> SyntheticModel {
+pub(super) fn v4_gguf() -> SyntheticModel {
     let mut model = dsv4_model(&dsv4_dims());
     for (k, v) in &mut model.meta {
         if k == "deepseek4.context_length" {

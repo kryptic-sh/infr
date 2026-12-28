@@ -562,6 +562,22 @@ impl PagedWeights {
             .collect()
     }
 
+    /// The arena bytes no read has written yet. An arena is a zeroed allocation, which takes
+    /// memory only as blocks are read into it, so the host still counts these as available.
+    pub fn unwritten_bytes(&self) -> usize {
+        self.pools
+            .iter()
+            .map(|p| {
+                let s = p.stats();
+                // A slot is written again only once every slot has been.
+                let filled = usize::try_from(s.reads - s.streamed)
+                    .unwrap_or(usize::MAX)
+                    .min(p.n_slots());
+                p.arena_bytes() - filled * p.slot_bytes()
+            })
+            .sum()
+    }
+
     /// Bytes committed to arenas — what the process actually holds.
     pub fn arena_bytes(&self) -> usize {
         self.pools.iter().map(|p| p.arena_bytes()).sum()

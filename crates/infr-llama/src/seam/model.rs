@@ -14,6 +14,7 @@ use tokenizers::Tokenizer;
 
 mod bench;
 mod cpu;
+mod cpu_session;
 mod ctx_fit;
 mod diffusion_gemma;
 mod forced;
@@ -24,6 +25,7 @@ mod reply;
 mod spec;
 mod vulkan;
 pub use bench::{BENCH_TEXT_BUILTIN, BenchWorkload};
+pub(crate) use cpu_session::CpuSession;
 #[cfg(test)]
 use ctx_fit::{PreloadHeld, PreloadRetake, explicit_ctx_rung};
 pub use diffusion_gemma::DiffusionGemmaSession;
@@ -131,7 +133,8 @@ struct CpuSlot {
     opened: usize,
 }
 
-/// The conversation SLOTS a persistent GPU seam session owns: up to `INFR_KV_SLOTS` (default 4)
+/// The conversation SLOTS a persistent GPU seam session, or the CPU chat ([`CpuSession`], whose
+/// slots differ in size), owns: up to `INFR_KV_SLOTS` (default 4)
 /// [`crate::seam::SeamKv`]s — each a KV cache + the token ids materialized in it, all
 /// sharing one weight upload (`Arc<SeamWeights>`). Per request the best-prefix slot is picked: a
 /// prompt that EXTENDS a slot's cache continues it (the classic next-turn suffix prefill); a
@@ -168,6 +171,48 @@ fn pick_continuation(
         .filter(|&(_, score, cached)| score > 0 && (score == cached || score == prompt_len))
         .max_by_key(|&(_, score, _)| score)
         .map(|(idx, _, _)| idx)
+}
+
+/// How a backend opens and sizes the slots [`SlotPool::pick_with`] hands out.
+trait SlotRoom {
+    /// A further slot beside `slots`, on the weights of `src`, one of them. An error recycles the
+    /// least recently used one.
+    fn open(
+        &mut self,
+        src: &crate::seam::SeamKv,
+        slots: &[Option<crate::seam::SeamKv>],
+        be: &dyn infr_core::backend::Backend,
+        cfg: &crate::Config,
+    ) -> Result<crate::seam::SeamKv>;
+
+    /// Make slot `i` of `slots` able to hold the request: called on the slot picked, once it is
+    /// the request's tenant's and before anything is seeded into it. It may empty other slots
+    /// (never move them).
+    fn fit(
+        &mut self,
+        _be: &dyn infr_core::backend::Backend,
+        _cfg: &crate::Config,
+        _slots: &mut [Option<crate::seam::SeamKv>],
+        _last_used: &[u64],
+        _i: usize,
+        _prompt: &[u32],
+    ) {
+    }
+}
+
+/// Slots of one size, the context the session was opened with: a GPU session's.
+struct SameSize;
+
+impl SlotRoom for SameSize {
+    fn open(
+        &mut self,
+        src: &crate::seam::SeamKv,
+        _slots: &[Option<crate::seam::SeamKv>],
+        be: &dyn infr_core::backend::Backend,
+        cfg: &crate::Config,
+    ) -> Result<crate::seam::SeamKv> {
+        src.fork(be, cfg)
+    }
 }
 
 /// A persistent seam session: the backend it owns, the conversation `SlotPool`, and the context
@@ -228,6 +273,18 @@ impl SlotPool {
         }
     }
 
+    /// Drop every slot that does not run on `bound`'s weights: all of them where none are bound.
+    fn retain_on(&mut self, bound: Option<&crate::seam::weights::BoundWeights>) {
+        for s in &mut self.slots {
+            if !s
+                .as_ref()
+                .is_some_and(|kv| bound.is_some_and(|b| kv.shares(b)))
+            {
+                *s = None;
+            }
+        }
+    }
+
     /// Forget every slot's materialized tokens (buffers and the weight upload stay) — discards a
     /// warmup generation so the first real prompt starts from clean slots.
     fn reset_cache(&mut self) {
@@ -267,6 +324,19 @@ impl SlotPool {
         ec: &crate::EngineConfig,
         prompt: &[u32],
         tenant: Option<u32>,
+    ) -> Result<usize> {
+        self.pick_with(be, cfg, ec, prompt, tenant, &mut SameSize)
+    }
+
+    /// [`Self::pick`] for a backend whose slots `room` opens and sizes.
+    fn pick_with(
+        &mut self,
+        be: &dyn infr_core::backend::Backend,
+        cfg: &crate::Config,
+        ec: &crate::EngineConfig,
+        prompt: &[u32],
+        tenant: Option<u32>,
+        room: &mut dyn SlotRoom,
     ) -> Result<usize> {
         // Seeding shorter prefixes than this isn't worth the copy submit.
         const MIN_SEED: usize = 16;
@@ -309,6 +379,7 @@ impl SlotPool {
         );
         if let Some(i) = cont {
             self.last_used[i] = self.tick;
+            room.fit(be, cfg, &mut self.slots, &self.last_used, i, prompt);
             return Ok(i);
         }
         // Different conversation: the best shared prefix (if any) seeds the slot we hand out.
@@ -337,7 +408,7 @@ impl SlotPool {
                 .flatten()
                 .next()
                 .expect("pick_slot: no initialized slot to fork from");
-            match src.fork(be, cfg) {
+            match room.open(src, &self.slots, be, cfg) {
                 Ok(fresh) => {
                     self.slots.push(Some(fresh));
                     self.last_used.push(self.tick);
@@ -370,6 +441,8 @@ impl SlotPool {
             }
             self.tenants[target] = tenant;
         }
+        self.last_used[target] = self.tick;
+        room.fit(be, cfg, &mut self.slots, &self.last_used, target, prompt);
         // Give the slot the shared prefix (system prompt etc.) via device-side KV copy —
         // only when it beats whatever prefix the slot already shares with the prompt.
         if best_s >= MIN_SEED
@@ -383,12 +456,11 @@ impl SlotPool {
                 let (left, right) = self.slots.split_at_mut(best_i);
                 (&right[0], &mut left[target])
             };
-            let src = src.as_ref().expect("scored slot is Some");
-            if let Some(dst) = dst.as_mut() {
+            // Either may be gone: `fit` empties slots when memory is short.
+            if let (Some(src), Some(dst)) = (src.as_ref(), dst.as_mut()) {
                 dst.seed_from(be, cfg, src, best_s)?;
             }
         }
-        self.last_used[target] = self.tick;
         Ok(target)
     }
 }
@@ -638,6 +710,12 @@ fn warn_ctx_cap(cfg: &Config, ecfg: &crate::EngineConfig) {
 pub(crate) fn session_ctx(cfg: &Config, want: usize) -> usize {
     cfg.faithful_ctx_limit()
         .map_or(want, |limit| want.min(limit))
+}
+
+/// The KV rows a generation of `budget` reply tokens ([`reply_budget`]) after a
+/// `prompt_len`-token prompt asks for: those and the one after, no more than the `ctx` window.
+pub(crate) fn reply_rows(prompt_len: usize, budget: usize, ctx: usize) -> usize {
+    prompt_len.saturating_add(budget).saturating_add(1).min(ctx)
 }
 
 /// Cap a reply of up to `max_new` tokens to the context a `prompt_len`-token prompt leaves in a

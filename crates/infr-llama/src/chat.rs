@@ -143,15 +143,15 @@ pub trait ChatModel {
     /// scratch. The serve-side forced-tool fallback uses this: after a constrained attempt has
     /// advanced the session past the primed `<tool_call>` opener, resetting before the unconstrained
     /// retry guarantees the retry can never inherit that divergent state (rather than relying on the
-    /// seam's common-prefix rewind to unwind it). Default: no-op — stateless backends (CPU/Metal
-    /// reference) re-prefill the full prompt every call and have nothing to reset.
+    /// seam's common-prefix rewind to unwind it). Default: no-op, for a backend that keeps
+    /// nothing between calls.
     fn reset_kv(&mut self) {}
 
     /// Run a tiny throwaway generation through the real forward so every lazily-built pipeline
     /// compiles NOW instead of on the first user request (a cold Vulkan seam pays seconds of
     /// pipeline builds otherwise). INFR_PROF_OPS is suppressed for the duration — recorders read it
     /// at construction, and warmup submits would pollute a later bench's per-op aggregate.
-    /// Default: no-op (stateless/CPU backends have nothing to warm).
+    /// Default: no-op (a backend with nothing to build ahead, as the CPU's).
     fn warmup(&mut self) -> Result<()> {
         Ok(())
     }
@@ -161,8 +161,8 @@ pub trait ChatModel {
     /// [`reset_kv`](Self::reset_kv) so the warmup tokens are dropped and the first REAL prompt
     /// prefills clean slots from row 0 instead of forking off a garbage prefix.
     ///
-    /// Deliberately NOT the [`warmup`](Self::warmup) default — that stays a no-op so the stateless
-    /// backends and the test mocks are unaffected. A session-backed backend opts in with
+    /// Deliberately NOT the [`warmup`](Self::warmup) default — that stays a no-op so the CPU
+    /// backend and the test mocks are unaffected. A session-backed backend opts in with
     /// `fn warmup(&mut self) -> Result<()> { self.warmup_session() }` (Vulkan wraps the call in
     /// `with_profiling_suppressed`; Metal deliberately does not — see that helper's doc).
     fn warmup_session(&mut self) -> Result<()> {

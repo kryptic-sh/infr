@@ -2,15 +2,22 @@
 use super::EngineConfig;
 use super::harness::{Q35_NE, Q35_VOCAB, llama_gguf, q35_values, with_tokenizer};
 use crate::seam::bench_depth::BenchDepth;
-use infr_testkit::gguf::{Fill, Meta, TempGguf, TensorSpec};
+use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 
 /// The vocabulary that makes [`llama_cpu_gguf`]'s `output.weight` exactly
 /// `infr_cpu::paged::MIN_PAGED_BYTES` of f32, so a `paging.dram` budget pages it.
-const PAGED_VOCAB: usize = infr_cpu::paged::MIN_PAGED_BYTES / 4 / Q35_NE;
+pub(super) const PAGED_VOCAB: usize = infr_cpu::paged::MIN_PAGED_BYTES / 4 / Q35_NE;
 
 /// [`llama_gguf`]'s `llama` with a `vocab`-token vocabulary (embedding, output and a byte-level
 /// tokenizer, so `SeamModel::load_with` takes it), written to a temp file.
-fn llama_cpu_gguf(tag: &str, vocab: usize) -> TempGguf {
+pub(super) fn llama_cpu_gguf(tag: &str, vocab: usize) -> TempGguf {
+    let mut m = llama_vocab_model(vocab);
+    with_tokenizer(&mut m, vocab);
+    TempGguf::write(tag, &m)
+}
+
+/// [`llama_gguf`]'s `llama` with a `vocab`-token embedding and output, and no tokenizer.
+pub(super) fn llama_vocab_model(vocab: usize) -> SyntheticModel {
     let mut m = llama_gguf("llama", None);
     for (i, t) in m.tensors.iter_mut().enumerate() {
         if t.name == "token_embd.weight" || t.name == "output.weight" {
@@ -26,11 +33,10 @@ fn llama_cpu_gguf(tag: &str, vocab: usize) -> TempGguf {
             *v = Meta::U32(vocab as u32 - 1);
         }
     }
-    with_tokenizer(&mut m, vocab);
-    TempGguf::write(tag, &m)
+    m
 }
 
-fn load_cpu(tmp: &TempGguf, edit: impl FnOnce(&mut EngineConfig)) -> crate::SeamModel {
+pub(super) fn load_cpu(tmp: &TempGguf, edit: impl FnOnce(&mut EngineConfig)) -> crate::SeamModel {
     let mut cfg = EngineConfig::default();
     edit(&mut cfg);
     crate::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg))

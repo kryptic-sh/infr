@@ -384,6 +384,24 @@ pub fn kv_init_allocs(
         .chain((0..cfg.n_layer).flat_map(move |l| dsv4_comp_allocs(cfg, l, want_ctx, k_fmt)))
 }
 
+/// The bytes a slot's cold init (or `SeamKv::fork_sized`) allocates at `ctx` tokens: the sum of
+/// [`kv_init_allocs`]. At the positions a slot has written in place of its context, the bytes it
+/// has written: a ring fills as far as its own length, and a recurrent state or compressor ring
+/// is written whole.
+pub fn kv_init_bytes(
+    cfg: &Config,
+    ctx: usize,
+    ring: bool,
+    ubatch: usize,
+    row_align: KvRowAlign,
+    k_fmt: DType,
+    v_fmt: DType,
+) -> u64 {
+    kv_init_allocs(cfg, ctx, ring, ubatch, row_align, k_fmt, v_fmt)
+        .map(|(k, v)| (k + v) as u64)
+        .sum()
+}
+
 /// Every `BufferUsage::KvCache` allocation one session slot can make, in the form
 /// [`kv_init_allocs`] gives: those, then the snapshot of each recurrent layer's state
 /// ([`kv_recurrent_alloc_bytes`]), which `snapshot_delta` allocates on first use.
@@ -428,6 +446,14 @@ pub fn kv_ring_wanted(cfg: &Config, ec: &EngineConfig) -> bool {
         && ec.kv.ring
         && fmt_ok(ec.kv.type_k_specified, ec.kv.type_k)
         && (kv_v_follows_k(cfg) || fmt_ok(ec.kv.type_v_specified, ec.kv.type_v))
+}
+
+/// Whether a session with these settings and formats rings its window layers' caches, on a
+/// backend that can (`Capabilities::kv_swa_ring`): [`kv_ring_wanted`], with f16 or q8 caches on
+/// both sides.
+pub fn kv_ring_for(cfg: &Config, ec: &EngineConfig, k_fmt: DType, v_fmt: DType) -> bool {
+    let fmt_ok = |dt| matches!(dt, DType::F16 | DType::Q8_0);
+    kv_ring_wanted(cfg, ec) && fmt_ok(k_fmt) && fmt_ok(v_fmt)
 }
 
 /// The smallest context a session is worth opening with. A window below this is useless for any

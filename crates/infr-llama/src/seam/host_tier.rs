@@ -159,9 +159,10 @@ fn cpu_pageable(g: &Gguf, cfg: &Config) -> Vec<infr_cpu::paged::Pageable> {
 /// Q4_K repack cache where the run can fill it ([`cpu_repack_reserve`]).
 ///
 /// The context is `device.ctx` when set, else the trained context capped at
-/// [`CPU_BUDGET_CTX`] — a CPU generation sizes its cache to its own prompt and output, which is
-/// unknown when the arena is sized once for every generation the model will serve. The cache is
-/// priced by [`cpu_kv_bytes`].
+/// [`CPU_BUDGET_CTX`]: a CPU cache is sized to the prompts and replies it serves, which are
+/// unknown when the arena is sized once for all of them. One cache is held back, priced by
+/// [`cpu_kv_bytes`]: a one-shot's, or a chat's first slot. A chat grows that slot or opens
+/// others only where the host still has room (`model::CpuSession`).
 fn cpu_committed_bytes(ec: &EngineConfig, g: &Gguf, cfg: &Config) -> u64 {
     let ctx = crate::chat::cfg_ctx(ec, cfg.n_ctx_train)
         .unwrap_or_else(|| cfg.n_ctx_train.min(CPU_BUDGET_CTX));

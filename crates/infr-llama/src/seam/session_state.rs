@@ -272,6 +272,23 @@ impl SeamKv {
         crate::seam::window_ring_rows(cfg, self.max_ctx, self.ubatch, be.kv_row_align())
     }
 
+    /// The bytes of this slot's KV cache that nothing has written. On the CPU they are zeroed
+    /// host memory not yet backed by a page, which the host still counts as available.
+    pub(crate) fn unwritten_bytes(&self, be: &dyn Backend, cfg: &Config) -> u64 {
+        let bytes = |ctx| {
+            crate::seam::kv_init_bytes(
+                cfg,
+                ctx,
+                self.kv_ring,
+                self.ubatch,
+                be.kv_row_align(),
+                self.k_fmt,
+                self.v_fmt,
+            )
+        };
+        bytes(self.max_ctx).saturating_sub(bytes(self.written_end.min(self.max_ctx)))
+    }
+
     /// Number of token ids materialized in this slot's KV cache.
     pub(crate) fn cached_len(&self) -> usize {
         self.cached.len()
@@ -359,6 +376,59 @@ impl SeamKv {
 
     /// Fork a fresh conversation slot: same (Arc-shared) weights, its own zero KV + IO buffers.
     pub(crate) fn fork(&self, be: &dyn Backend, cfg: &Config) -> AResult<Self> {
+        let fork = self.fork_sized(be, cfg, self.max_ctx)?;
+        // A fork is only usable if its buffers have the SAME geometry as the slot it forked from,
+        // and the source's own sizes are right here — so check them instead of trusting two call
+        // sites to derive the same width.
+        for l in 0..cfg.n_layer {
+            let comp = |bufs: &[Box<dyn Buffer>]| -> Vec<usize> {
+                bufs.iter().map(|b| b.len_bytes()).collect()
+            };
+            if comp(&fork.cbufs[l]) != comp(&self.cbufs[l]) {
+                return Err(anyhow!(
+                    "forked KV slot geometry differs from its source at layer {l}: compressed \
+                     buffers {:?} vs {:?}",
+                    comp(&fork.cbufs[l]),
+                    comp(&self.cbufs[l])
+                ));
+            }
+            for (side, forked, src) in [
+                ("k", fork.kbufs[l].len_bytes(), self.kbufs[l].len_bytes()),
+                ("v", fork.vbufs[l].len_bytes(), self.vbufs[l].len_bytes()),
+            ] {
+                if forked != src {
+                    return Err(anyhow!(
+                        "forked KV slot geometry differs from its source at layer {l} ({side}): \
+                         {forked} bytes vs {src} — the fork and the original allocation disagree \
+                         about this layer's cache row"
+                    ));
+                }
+            }
+        }
+        Ok(fork)
+    }
+
+    /// [`Self::fork`] with a KV cache for `max_ctx` tokens instead of this slot's own.
+    ///
+    /// # Errors
+    ///
+    /// On a context this model's RoPE cannot address (as a cold init refuses it), and on a failed
+    /// allocation.
+    pub(crate) fn fork_sized(
+        &self,
+        be: &dyn Backend,
+        cfg: &Config,
+        max_ctx: usize,
+    ) -> AResult<Self> {
+        super::runner::refuse_rope_past_angle_limit(
+            max_ctx,
+            self.stable
+                .rope_freqs
+                .iter()
+                .chain(&self.stable.yarn_ff)
+                .flatten()
+                .copied(),
+        )?;
         let e2b = self.ipl_buf.is_some();
         let npl = cfg.n_embd_per_layer.max(1);
         // Before the cache, so the KV placement under `kv.overflow` sees it: the spill reserve
@@ -374,7 +444,7 @@ impl SeamKv {
             let (k_bytes, v_bytes) = crate::seam::kv_layer_alloc_bytes(
                 cfg,
                 l,
-                self.max_ctx,
+                max_ctx,
                 self.kv_ring,
                 self.ubatch,
                 be.kv_row_align(),
@@ -390,35 +460,7 @@ impl SeamKv {
                     .map_err(|e| anyhow!("{e}"))?,
             );
         }
-        let cbufs = alloc_dsv4_comp_bufs(be, cfg, self.max_ctx, self.k_fmt)?;
-        // A fork is only usable if its buffers have the SAME geometry as the slot it forked from,
-        // and the source's own sizes are right here — so check them instead of trusting two call
-        // sites to derive the same width.
-        for l in 0..cfg.n_layer {
-            let comp = |bufs: &[Box<dyn Buffer>]| -> Vec<usize> {
-                bufs.iter().map(|b| b.len_bytes()).collect()
-            };
-            if comp(&cbufs[l]) != comp(&self.cbufs[l]) {
-                return Err(anyhow!(
-                    "forked KV slot geometry differs from its source at layer {l}: compressed \
-                     buffers {:?} vs {:?}",
-                    comp(&cbufs[l]),
-                    comp(&self.cbufs[l])
-                ));
-            }
-            for (side, forked, src) in [
-                ("k", kbufs[l].len_bytes(), self.kbufs[l].len_bytes()),
-                ("v", vbufs[l].len_bytes(), self.vbufs[l].len_bytes()),
-            ] {
-                if forked != src {
-                    return Err(anyhow!(
-                        "forked KV slot geometry differs from its source at layer {l} ({side}): \
-                         {forked} bytes vs {src} — the fork and the original allocation disagree \
-                         about this layer's cache row"
-                    ));
-                }
-            }
-        }
+        let cbufs = alloc_dsv4_comp_bufs(be, cfg, max_ctx, self.k_fmt)?;
         Ok(Self {
             weights: std::sync::Arc::clone(&self.weights),
             stable: std::sync::Arc::clone(&self.stable),
@@ -442,7 +484,7 @@ impl SeamKv {
                 None
             },
             logits,
-            max_ctx: self.max_ctx,
+            max_ctx,
             #[cfg(test)]
             kv_committed: None,
             #[cfg(test)]
@@ -487,6 +529,81 @@ impl SeamKv {
         })
     }
 
+    /// Give this slot a KV cache for `max_ctx` tokens (more than it has), keeping what it has
+    /// materialized: the new buffers are allocated first, then the old state is copied into them
+    /// and dropped, so an error leaves the slot as it was.
+    ///
+    /// Every kind of state carries over exactly. A per-token row keeps its place: a
+    /// sliding-window ring holds position `p` at row `p % rows` with `rows` the smaller of the
+    /// context and the ring's own length (`crate::seam::kv_rows_at`), so a ring that changes
+    /// length is one the old context cut short, which never wrapped. A recurrent state and a
+    /// DeepSeek V4 compressor ring are fixed-size, and a V4 compressed cache holds one row per
+    /// block from the start. The recurrent-state snapshot is not carried: only a chained decode
+    /// and MTP take one, and the CPU backend, which alone grows slots, does neither.
+    ///
+    /// # Errors
+    ///
+    /// On a backend other than the CPU one, whose cache layout need not be a byte prefix of a
+    /// larger one; on a context this model's RoPE cannot address; and on a failed allocation or
+    /// copy.
+    pub(crate) fn grow(&mut self, be: &dyn Backend, cfg: &Config, max_ctx: usize) -> AResult<()> {
+        if be.name() != "cpu" {
+            return Err(anyhow!("a KV slot grows only on the CPU backend"));
+        }
+        debug_assert!(max_ctx > self.max_ctx);
+        let mut grown = self.fork_sized(be, cfg, max_ctx)?;
+        // An empty slot has nothing to carry: its next turn starts from position 0.
+        if !self.cached.is_empty() {
+            let copy = |src: &dyn Buffer, dst: &dyn Buffer| {
+                be.copy_buffer(src, dst, src.len_bytes())
+                    .map_err(|e| anyhow!("{e}"))
+            };
+            for l in 0..cfg.n_layer {
+                let (k_row, v_row) = crate::seam::kv_row_elems(cfg, l);
+                if cfg.is_recurrent_layer(l) {
+                    copy(self.kbufs[l].as_ref(), grown.kbufs[l].as_ref())?;
+                    copy(self.vbufs[l].as_ref(), grown.vbufs[l].as_ref())?;
+                } else {
+                    let rows_of = |ctx| {
+                        crate::seam::kv_rows_at(
+                            cfg,
+                            l,
+                            ctx,
+                            self.kv_ring,
+                            self.ubatch,
+                            be.kv_row_align(),
+                        )
+                    };
+                    // Only the rows ever written: the rest of a new cache is already zero.
+                    let rows = self.written_end.min(rows_of(self.max_ctx));
+                    let cap = rows_of(max_ctx);
+                    for (src, dst, fmt, row) in [
+                        (&self.kbufs[l], &grown.kbufs[l], self.k_fmt, k_row),
+                        (&self.vbufs[l], &grown.vbufs[l], self.v_fmt, v_row),
+                    ] {
+                        if row > 0 {
+                            be.copy_kv_prefix(
+                                src.as_ref(),
+                                dst.as_ref(),
+                                fmt,
+                                rows * row,
+                                cap * row,
+                            )
+                            .map_err(|e| anyhow!("{e}"))?;
+                        }
+                    }
+                }
+                for (src, dst) in self.cbufs[l].iter().zip(&grown.cbufs[l]) {
+                    copy(src.as_ref(), dst.as_ref())?;
+                }
+            }
+            grown.cached = std::mem::take(&mut self.cached);
+            grown.written_end = self.written_end;
+        }
+        *self = grown;
+        Ok(())
+    }
+
     /// Seed this slot's KV cache with the first `p` rows of `src`'s (the shared conversation
     /// prefix — e.g. the system prompt) via a device-side buffer copy, so the new conversation
     /// skips re-prefilling it. `p` must be ≤ src's materialized length.
@@ -520,7 +637,9 @@ impl SeamKv {
         // reuse on long conversations is lost. (Seeding a wrapped source's window TAIL would be
         // exact too, but needs two-segment copies per side per layer + a tail-only `cached`
         // semantics — deferred until serve traffic shows it matters.)
-        if self
+        // The two slots may differ in context, and so in ring length: whether rows were recycled is
+        // the source's question.
+        if src
             .window_ring_rows(be, cfg)
             .is_some_and(|rows| src.written_end > rows)
         {

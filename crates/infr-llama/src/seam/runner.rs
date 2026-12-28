@@ -236,7 +236,7 @@ fn rope_ctx_limit(divisors: impl IntoIterator<Item = f32>) -> usize {
 /// binds: `rope_freqs.weight` and the YaRN ramp alike. Past it a binary32 position is no longer
 /// an exact integer, so the CPU reference's angle stops naming the position, and the Vulkan
 /// rotary shaders' `rope_sincos` (rope_angle.glsl) is outside its domain.
-fn refuse_rope_past_angle_limit(
+pub(super) fn refuse_rope_past_angle_limit(
     ctx: usize,
     divisors: impl IntoIterator<Item = f32>,
 ) -> AResult<()> {
@@ -507,10 +507,7 @@ pub fn generate_dense_backend_bound(
     // Everything downstream (alloc, graph decl, rewind guard, fork/seed) derives from this ONE
     // flag; the env set is stable for the process, so warm sessions always recompute the same
     // value their buffers were sized with.
-    let kv_ring = caps.kv_swa_ring
-        && crate::seam::kv_ring_wanted(c, ec)
-        && matches!(k_fmt, DType::F16 | DType::Q8_0)
-        && matches!(v_fmt, DType::F16 | DType::Q8_0);
+    let kv_ring = caps.kv_swa_ring && crate::seam::kv_ring_for(c, ec, k_fmt, v_fmt);
 
     refuse_dsv4_compressed_on_gpu(be, c)?;
 

@@ -97,9 +97,9 @@ pub use kv_size::window_ring_rows;
 pub(crate) use kv_size::{
     DSV4_TIER_BUFS, Dsv4CompBuf, KvAlign, MIN_SESSION_CTX, dsv4_comp_bufs, kv_bytes_estimate_fmt,
     kv_fit_ctx_for, kv_fit_ctx_in_budget, kv_fit_fmts, kv_floor_alloc_bytes, kv_init_allocs,
-    kv_ladder_fmts, kv_layer_alloc_bytes, kv_recurrent_alloc_bytes, kv_ring_wanted, kv_row_elems,
-    kv_rows_at, kv_session_fmts, kv_side_elems, kv_slot_allocs, kv_v_fmt, moe_kv_estimate,
-    paged_fit_ctx, refuse_unallocatable_kv,
+    kv_init_bytes, kv_ladder_fmts, kv_layer_alloc_bytes, kv_recurrent_alloc_bytes, kv_ring_for,
+    kv_ring_wanted, kv_row_elems, kv_rows_at, kv_session_fmts, kv_side_elems, kv_slot_allocs,
+    kv_v_fmt, moe_kv_estimate, paged_fit_ctx, refuse_unallocatable_kv,
 };
 #[cfg(test)]
 pub(crate) use kv_size::{
@@ -315,7 +315,7 @@ fn run_one_shot(
     let ctx = one_shot_ctx(cfg, ec);
     let budget = model::reply_budget(max_new, ctx, prompt_len);
     // No larger than this reply needs, and never past the context.
-    let want_ctx = prompt_len.saturating_add(budget).saturating_add(1).min(ctx);
+    let want_ctx = model::reply_rows(prompt_len, budget, ctx);
     let mut state = None;
     let (out, mut stats) = run(budget, want_ctx, &mut state)?;
     // A cold init may have allocated less than asked for.

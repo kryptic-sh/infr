@@ -727,12 +727,22 @@ several keys send is prefilled once per key) and slots that are still shared, so
 one key's traffic can evict another's cached prefix. The tenant is the key's
 position in `api_keys`; the key itself is never logged or reported. With the
 setting `true` and no key configured the server refuses to start, since there is
-nothing to partition by. It covers the Vulkan engine's slots and the Vulkan and
-Metal conversation slots. Diffusion-gemma (CPU, Vulkan and Metal) and Metal
-speculative decoding keep one cache for all keys and, partitioned, clear it when
-the key changes, so keys that take turns there lose the reuse. Other models on
-the CPU backend keep their weights between requests but no KV cache, so they
-have no prefix to share.
+nothing to partition by. It covers the Vulkan engine's slots and the Vulkan,
+Metal and CPU conversation slots. Diffusion-gemma (CPU, Vulkan and Metal) and
+Metal speculative decoding keep one cache for all keys and, partitioned, clear
+it when the key changes, so keys that take turns there lose the reuse. The CPU
+backend's conversation slots are up to `kv.slots`, as a GPU's, but each KV cache
+holds only what its conversation has needed, rounded up to a power of two where
+memory allows, and grows with it. A further slot is opened only while the host
+can spare its cache, leaving half of the free memory (at least 1 GiB) and
+counting what the other caches and the paged weight arena have allocated and not
+yet written as already used; otherwise the least recently used conversation
+gives way. A slot that must grow drops the others, oldest first, until the
+larger cache fits; where it never does, the slot is dropped too and allocated
+anew, and the whole prompt is read again. The first slot is always allocated, as
+a one-shot's cache would be. Where the platform cannot say how much memory is
+free, there is one slot, which grows to exactly what each request needs. CPU
+speculative decoding (MTP) keeps no KV cache between requests.
 
 **The `Host` check is DNS-rebinding protection.** A web page whose hostname
 re-resolves to `127.0.0.1` is same-origin with a local server and could drive

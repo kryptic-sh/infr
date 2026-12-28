@@ -1101,10 +1101,10 @@ claude
 - On a GPU, later turns mostly read only what is new, from the prefix cache. A
   new question can make the chat template drop earlier reasoning, which is then
   read again from there, and another request can take the slot.
-- Use a GPU. On the CPU the whole prompt is read again each turn, which took
-  minutes for that first request with a 0.6B model. Claude Code ends a stream
-  that brings only pings after some minutes; `CLAUDE_STREAM_IDLE_TIMEOUT_MS`
-  raises that.
+- Use a GPU. On the CPU later turns also read only what is new, but the first
+  request, and any turn that cannot reuse its slot, took minutes with a 0.6B
+  model. Claude Code ends a stream that brings only pings after some minutes;
+  `CLAUDE_STREAM_IDLE_TIMEOUT_MS` raises that.
 - The model has to be able to do the job. Qwen3-8B at `Q4_K_M`, on an RX 9060
   XT, read, found and fixed a small bug; Qwen3.5-0.8B is answered but is too
   small for it.

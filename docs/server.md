@@ -451,12 +451,15 @@ what was generated, and the reply ends where the generation did. That is when a
 call marked with Mistral's control tokens or a harmony call ends. Some replies
 are generated to their own end: a bare-JSON call, which is one only if no text
 follows it (where thinking is on, a `<think>` after it settles the call, and
-generation stops there); a call written after an opener that never closes; and a
-`response_format` reply, whose grammar may admit several calls.
+generation stops there); a call written after an opener that never closes, or
+after a block whose end cannot be told; and a `response_format` reply, whose
+grammar may admit several calls. A reply of `<tool_call>` or `<|tool_call>`
+blocks is looked at once, at the first block that holds a call: it runs on where
+that call is none in place, or where a `<tool_call>` up to there, one written in
+the call's own arguments included, has no `</tool_call>` after it.
 
 More can still be generated past the first complete call, in those replies or in
-the step that ended it. Where the dialects of such a reply mix, "first" takes
-Hermes calls before pipe calls (see
+the step that ended it. "First" is the first in the order written (see
 [Streamed tool calls](#streamed-tool-calls)). Later calls are dropped, while
 text the model wrote between or after them stays in `content`, as does a later
 block that closes but does not parse as a call, with its markup. A call started
@@ -784,9 +787,20 @@ is settled at `finish`. Decided on the way, and worth knowing:
   it too. In the stream, a call that opens a text span is judged against the
   content actually shown so far, and only the stretch's last text span loses a
   trailing gap, at the end of the reply.
-- **Mixed dialects fire Hermes calls first, then pipe calls**, not in the order
-  they appear in the text; every call in a stretch fires after the stretch's
-  text.
+- **`<tool_call>` and `<|tool_call>` blocks are read front to back**, and calls
+  fire in the order written; every call in a stretch fires after the stretch's
+  text. The opener that comes first owns its block, and no other is looked for
+  inside it. An opener that prose only names owns nothing: a `<|tool_call>` owns
+  a block where `call:`, `{` or `NAME{` follows it or a `<|"|>` comes ahead of
+  the next marker, and a `<tool_call>` where it has a `{` or `<function=` ahead
+  of the next marker, or opens with another tag or a name alone on its line. A
+  body in another syntax ends only where it is a name alone or a single tag. A
+  block that makes no call is text too, and where its own end cannot be told,
+  nothing after it is read for calls. A quote left open where a value starts, a
+  `'` quoting a key or a value of an object, or a `<|"|>` string that is never
+  closed, leaves the end of its block or object untold, so no call after it is
+  read, and a reply that opens with such an object is shown only when it ends.
+  The objects a reply opens with are not looked into.
 - **The cut detection is textual** (`cut_edges` compares the span with the
   parser's output from both ends). A removed call whose neighbouring text
   happens to repeat the characters it shares with the output can be misjudged;

@@ -295,7 +295,7 @@ impl MarkedStream {
                                     break;
                                 }
                             }
-                            None if b == b'{' => *scan = Some(ObjectScan::opened()),
+                            None if b == b'{' => *scan = Some(ObjectScan::opened_json()),
                             None if b.is_ascii_whitespace() => {}
                             None => {
                                 not_object = true;

@@ -104,6 +104,20 @@ fn a_malformed_or_cut_call_is_content() {
     assert_eq!(calls, ["g {}"]);
 }
 
+/// Marked arguments are JSON, so a `'` quotes nothing in them: an object that holds one closes,
+/// and is content then, not at the reply's end.
+#[test]
+fn a_single_quoted_object_is_content_as_soon_as_it_closes() {
+    let mut stream = mistral_stream(Some(crate::ToolSchemas::default()));
+    let mut content = String::new();
+    stream.push(&marked("<T>f<A>{'a': 1}"), &mut |d| {
+        if let Delta::Content(t) = d {
+            content.push_str(&t);
+        }
+    });
+    assert_eq!(content, "f{'a': 1}");
+}
+
 /// An over-long name or arguments are given up while the reply still runs, not held to its end.
 #[test]
 fn a_call_is_not_held_without_bound() {

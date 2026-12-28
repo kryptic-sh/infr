@@ -4,6 +4,7 @@
 //! exposed the same way on every surface; a new reasoning format (e.g. channel markers) lands
 //! here once and everywhere at once.
 
+mod bare_json;
 mod call_end;
 mod call_limit;
 mod harmony;
@@ -12,6 +13,8 @@ mod mistral;
 mod reasoning_tokens;
 pub mod think_gate;
 
+use crate::tools::ObjectScan;
+use bare_json::Following;
 use call_end::CallEnd;
 pub use call_limit::one_call_prefix;
 use call_limit::{CallLimit, partial_opener};
@@ -138,47 +141,7 @@ struct BareJson {
     scan: ObjectScan,
     /// Just past the first object's closing brace, once it has closed (a call or not).
     end: Option<usize>,
-}
-
-/// Brace tracking for one JSON object, outside strings, a byte at a time.
-#[derive(Default)]
-struct ObjectScan {
-    depth: usize,
-    in_str: bool,
-    esc: bool,
-}
-
-impl ObjectScan {
-    /// The state just after an object's opening `{`.
-    fn opened() -> Self {
-        Self {
-            depth: 1,
-            ..Self::default()
-        }
-    }
-
-    /// Take the next byte of the object; `true` when it is the brace that closes it.
-    fn feed(&mut self, b: u8) -> bool {
-        if self.in_str {
-            match b {
-                _ if self.esc => self.esc = false,
-                b'\\' => self.esc = true,
-                b'"' => self.in_str = false,
-                _ => {}
-            }
-            return false;
-        }
-        match b {
-            b'"' => self.in_str = true,
-            b'{' => self.depth += 1,
-            b'}' => {
-                self.depth -= 1;
-                return self.depth == 0;
-            }
-            _ => {}
-        }
-        false
-    }
+    following: Following,
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -207,11 +170,15 @@ impl BareJson {
         let bytes = raw.as_bytes();
         while self.scanned < bytes.len() {
             let i = self.scanned;
+            let Some(c) = raw[i..].chars().next() else {
+                break;
+            };
+            // A character's first byte says all a brace scan needs of it.
             let b = bytes[i];
-            self.scanned += 1;
+            self.scanned += c.len_utf8();
             match self.head {
+                BareHead::Pending if c.is_whitespace() => {}
                 BareHead::Pending => match b {
-                    b' ' | b'\n' | b'\t' | b'\r' => {}
                     b'{' => {
                         self.head = BareHead::Open(i);
                         self.scan = ObjectScan::opened();
@@ -532,7 +499,7 @@ impl ChatStream {
     /// stops non-Hermes calls from leaking as `Delta::Content` while also firing as `Delta::ToolCall`.
     ///
     /// When the region opens with `{` (after optional whitespace), openers inside that leading JSON
-    /// object are ignored — matching [`ThinkGate`], which gates the same leading object:
+    /// object, and inside objects that follow it, are ignored — [`ThinkGate`] gates the first:
     /// - while streaming, a still-open leading `{` (or a closed object that parses as a bare-JSON
     ///   call) is held from `{` until it settles;
     /// - once a leading object closes and is not a bare-JSON call (or on `final_flush`, is followed
@@ -550,7 +517,10 @@ impl ChatStream {
             }
             self.bare.end?;
         }
-        let from = self.bare.end.unwrap_or(cs);
+        let from = match self.bare.end {
+            Some(_) => self.bare.past_objects(&self.raw)?,
+            None => cs,
+        };
         let hermes = self.cur_tool.find_from(&self.raw, TL, from);
         let pipe = self.cur_pipe.find_from(&self.raw, PIPE, from);
         [hermes, pipe].into_iter().flatten().min()
@@ -614,6 +584,9 @@ impl ChatStream {
         let lead = think_open.map(|to| match self.lead {
             Some(lead) => lead,
             None => {
+                // An object the reply opens with may hold this `<think>`.
+                self.calls
+                    .note_held(crate::tools::reading_start(&self.raw[..to]).1);
                 self.sent_lead = std::mem::take(&mut self.sent_c);
                 // The streaming rule even on the final flush: a held opener is judged by
                 // `settle_held` on the lead-in alone, never with the `<think>` text after it.
@@ -725,10 +698,14 @@ struct Rules<'a> {
 /// Settle a stretch streaming held back from a tool-call opener, in textual order. A `<think>`
 /// span in it is reasoning, not content, and goes out as such where it sits, except one inside a
 /// call's arguments, which is the call's ([`reasoning_spans`]). Every call in the
-/// rest fires (after the stretch's text), and what is not a call is emitted as content verbatim:
+/// rest fires (after the stretch's text, in the order written), and what is not a call is emitted
+/// as content verbatim:
 /// prose around the calls, and any block that did not parse (see
 /// [`crate::parse_hermes_tool_calls`]) — nothing the model wrote is dropped, and a stretch with no
 /// call is emitted byte for byte.
+///
+/// Once a block holds the rest of a stretch of text, no later one is read for calls, what
+/// reasoning split off included.
 ///
 /// Where `limit` allows the reply one call, the calls after it are removed too. A call started
 /// after it and not finished ends the reply where it starts ([`CallLimit::sendable`]).
@@ -772,18 +749,22 @@ fn settle_held(
         // Each model replies in its own dialect, so the parser tries every one: hermes JSON,
         // qwen3.5/3.6 XML, gemma pipe-marker and llama3 bare JSON. It records where kept bytes
         // came from only when there are entries to place.
-        let (clean, calls) = if out.logprobs.is_empty() {
-            let (clean, calls) = crate::tools::parse_any_tool_calls_traced::<()>(text, tools);
+        let (clean, calls, held) = if limit.is_held() {
+            Default::default()
+        } else if out.logprobs.is_empty() {
+            let (clean, calls, held) = crate::tools::read_tool_calls::<()>(text, tools);
             (
                 crate::tools::Traced {
                     text: clean.text,
                     origin: crate::tools::Origins::new(),
                 },
                 calls,
+                held,
             )
         } else {
-            crate::tools::parse_any_tool_calls_traced::<crate::tools::Origins>(text, tools)
+            crate::tools::read_tool_calls::<crate::tools::Origins>(text, tools)
         };
+        limit.note_held(held);
         let content = if calls.is_empty() {
             // Emitted verbatim, so the entries of the tokens it holds ride it. Before a call
             // that cut the reply it ends the reply, and takes no gap with it.
@@ -960,7 +941,7 @@ enum Leading {
 }
 
 fn leading_object(text: &str) -> Leading {
-    let lo = text.len() - text.trim_start_matches(LEADING_WS).len();
+    let lo = text.len() - text.trim_start().len();
     if !text[lo..].starts_with('{') {
         return Leading::No;
     }
@@ -1091,3 +1072,7 @@ fn emit_region(
 #[cfg(test)]
 #[path = "stream/stream_tests.rs"]
 mod chat_stream_tests;
+
+#[cfg(test)]
+#[path = "stream/reading_order_tests.rs"]
+mod reading_order_tests;

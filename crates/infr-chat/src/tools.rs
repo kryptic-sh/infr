@@ -2,24 +2,28 @@
 
 mod blocks;
 mod hermes;
+mod object;
 mod pipe;
 mod trace;
 mod xml;
+
+use std::ops::ControlFlow;
 
 use serde_json::Value;
 
 use crate::tool_schemas::ToolSchemas;
 
-pub use blocks::CallBlocks;
+pub use blocks::{Body, CallBlocks, Found};
 pub use hermes::parse_hermes_tool_calls;
 pub use hermes::{HERMES_CLOSE, HERMES_OPEN};
+pub use object::{ObjectScan, is_separator, reading_start};
 pub use pipe::parse_tool_calls;
 pub use pipe::{PipeEnd, TC_CLOSE, TC_OPEN, pipe_block_end};
 pub use trace::{Origins, Traced};
 
-use hermes::parse_hermes_tool_calls_traced;
-use pipe::parse_tool_calls_traced;
-use trace::Trace;
+use hermes::parse_hermes_body;
+use pipe::parse_pipe_body;
+use trace::{Trace, remove_spans_traced};
 
 /// OpenAI `tool_choice`: a policy (`"auto"`, `"none"`, `"required"`) or a specific function
 /// chosen by name (`{"type":"function","function":{"name":..}}`). Kept as an enum rather than a
@@ -71,9 +75,13 @@ fn ensure_object(val: Value) -> Value {
 /// - Llama-3.x's bare-JSON form: the template instructs `{"name": .., "parameters": {..}}` as
 ///   the WHOLE response, no markers at all.
 ///
-/// The marked dialects are all parsed, the pipe form from what the Hermes pass left, so a
-/// reply mixing them fires every call (Hermes calls first) instead of showing the other dialect's
-/// markup. The bare-JSON form is tried only when neither found a call, and only counts when the
+/// The marked dialects are read in one pass, front to back, and calls come in the order written.
+/// The opener that comes first owns its block, and no other is looked for inside it. An opener
+/// that prose only names is text and owns nothing. A block that makes no call is text too, and
+/// where its own end cannot be told, nothing after it is read. The objects a text opens with are
+/// not looked into.
+///
+/// The bare-JSON form is tried only when no block wrote a call, and only counts when the
 /// entire (trimmed) body is a single such object, so ordinary prose mentioning JSON is never
 /// misparsed, and the object must name one of the declared `tools`: a JSON answer such as
 /// `{"name": "Alice"}` is an answer. Callers gate on tools-present as before.
@@ -87,15 +95,34 @@ pub fn parse_any_tool_calls_traced<O: Trace>(
     text: &str,
     tools: &ToolSchemas,
 ) -> (Traced<O>, Vec<ToolCall>) {
-    let identity = O::identity(text.len());
-    let (clean, mut calls) = parse_hermes_tool_calls_traced(text, &identity, tools);
-    let (clean, pipe) = parse_tool_calls_traced(&clean.text, &clean.origin);
-    calls.extend(pipe);
-    if !calls.is_empty() {
-        return (clean, calls);
+    let (clean, calls, _) = read_tool_calls(text, tools);
+    (clean, calls)
+}
+
+/// What the body of a block of either dialect writes.
+pub fn read_body(is_pipe: bool, body: &str, tools: &ToolSchemas) -> Body {
+    if is_pipe {
+        parse_pipe_body(body)
+    } else {
+        parse_hermes_body(body.trim(), tools).map_or(Body::Text, Body::Call)
     }
-    // The bare-JSON arm returns an EMPTY `clean` while the arms above preserve the
-    // surrounding prose through their own `clean`. That asymmetry is deliberate, not an
+}
+
+/// [`parse_any_tool_calls_traced`], and whether a block holds the rest of `text`, so that text
+/// following it is not to be read for calls.
+pub fn read_tool_calls<O: Trace>(
+    text: &str,
+    tools: &ToolSchemas,
+) -> (Traced<O>, Vec<ToolCall>, bool) {
+    let identity = O::identity(text.len());
+    let (clean, calls, held) = remove_calls_traced(text, &identity, |is_pipe, body| {
+        read_body(is_pipe, body, tools)
+    });
+    if !calls.is_empty() {
+        return (clean, calls, held);
+    }
+    // The bare-JSON arm returns an EMPTY `clean` while the arm above preserves the
+    // surrounding prose through its own `clean`. That asymmetry is deliberate, not an
     // oversight: the other dialects delimit the call with markers, so text outside the
     // markers is genuine assistant prose that must survive. Llama-3.x has no markers — its
     // template instructs the model to make the WHOLE response the JSON object, and
@@ -104,13 +131,38 @@ pub fn parse_any_tool_calls_traced<O: Trace>(
     // holds IS the call, and echoing it back as content would print the raw JSON to the
     // user on top of dispatching the call.
     if let Some(call) = parse_bare_json_call(text, tools) {
-        return (Traced::default(), vec![call]);
+        return (Traced::default(), vec![call], false);
     }
     let lo = text.len() - text.trim_start().len();
     let hi = lo + text.trim().len();
     let mut trimmed = Traced::default();
     trimmed.push_from(text, &identity, lo..hi);
-    (trimmed, Vec::new())
+    (trimmed, Vec::new(), held)
+}
+
+/// Take out of `text` the blocks `call_of` makes a call of, reading it as
+/// [`parse_any_tool_calls`] says ([`CallBlocks::read`]). The last value says whether a block
+/// holds the rest of `text`.
+fn remove_calls_traced<O: Trace>(
+    text: &str,
+    origin: &O,
+    call_of: impl FnMut(bool, &str) -> Body,
+) -> (Traced<O>, Vec<ToolCall>, bool) {
+    let mut calls = Vec::new();
+    let mut spans = Vec::new();
+    let (from, unclosed) = reading_start(text);
+    let (_, held) = CallBlocks::new(text).read(from, call_of, |at, found| {
+        if let Found::Call(call, end) = found {
+            calls.push(call);
+            spans.push((at, end));
+        }
+        ControlFlow::Continue(())
+    });
+    (
+        remove_spans_traced(text, origin, spans),
+        calls,
+        unclosed || held,
+    )
 }
 
 /// Llama-3.x dialect: the whole body is one JSON object `{"name": .., "parameters"|"arguments":

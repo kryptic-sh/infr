@@ -9,7 +9,7 @@ use crate::tools::{HERMES_CLOSE, HERMES_OPEN, PipeEnd, TC_CLOSE, TC_OPEN};
 
 pub(super) const THINK_OPEN: &str = "<think>";
 
-/// What a reply may begin with before its first real character.
+/// What may stand before a `<think>` that a reply opens with.
 pub const LEADING_WS: [char; 4] = [' ', '\n', '\t', '\r'];
 
 /// Whether `text` opens with `<think>` (after whitespace), as the one `<think>` a reply with

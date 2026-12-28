@@ -467,9 +467,8 @@ fn a_pipe_string_holding_a_closer_and_a_think_stays_in_the_call() {
 
 /// The accepted cost of waiting for a closer: a call cut off before it (by `max_tokens`) is no
 /// call, and the `<think>` in its arguments is judged as an unclosed block always was, on the
-/// final flush: it opens reasoning. A pipe block whose string never closes ends at its first
-/// plain closer, so a `<think>` after that one is reasoning too, and one before is not.
-/// So is the first object of a reply that never closes.
+/// final flush: it opens reasoning. A pipe block whose string never closes has no closer either,
+/// and neither has the first object of a reply that never closes.
 #[test]
 fn a_think_in_a_call_cut_off_before_its_closer_is_reasoning() {
     let cut = THINK_IN_HERMES_ARGS.trim_end_matches("</tool_call>");
@@ -552,7 +551,7 @@ fn reasoning_spans_skip_think_inside_tool_blocks() {
         spans("<tool_call>a<think>r</think>b"),
         [text("<tool_call>a"), reasoning("r"), text("b")]
     );
-    // A string-aware pipe block, and the unclosed-delimiter fallback.
+    // A string-aware pipe block, and one whose string never closes.
     let d = "<|\"|>";
     let held = format!("<|tool_call>call:f{{a:{d}<tool_call|>{d}}}<tool_call|>");
     assert_eq!(spans(&held), [text(&held)]);

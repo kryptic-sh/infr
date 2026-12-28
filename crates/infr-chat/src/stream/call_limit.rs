@@ -1,8 +1,9 @@
 //! How many tool calls one reply may make, and what goes with a call past that.
 
-use super::{Leading, leading_object};
+use std::ops::ControlFlow;
+
 use crate::ToolSchemas;
-use crate::tools::{CallBlocks, HERMES_OPEN, TC_OPEN, parse_any_tool_calls_traced};
+use crate::tools::{CallBlocks, Found, HERMES_OPEN, TC_OPEN, read_body, reading_start};
 
 /// The calls of one reply: all of them, or the first alone.
 #[derive(Clone, Copy, Debug, Default)]
@@ -14,6 +15,9 @@ pub(super) struct CallLimit {
     /// A call past the one it may make was started and not finished: the reply is that call's
     /// text from there on.
     cut: bool,
+    /// A block holds the rest of a stretch of the reply that was read: nothing after it is read
+    /// for calls.
+    held: bool,
 }
 
 impl CallLimit {
@@ -43,6 +47,16 @@ impl CallLimit {
         self.single && self.called
     }
 
+    /// See [`CallLimit::note_held`].
+    pub(super) fn is_held(self) -> bool {
+        self.held
+    }
+
+    /// Record whether a block holds the rest of a stretch of the reply that was read.
+    pub(super) fn note_held(&mut self, held: bool) {
+        self.held |= held;
+    }
+
     /// Whether nothing more of the reply is to be sent.
     pub(super) fn is_cut(self) -> bool {
         self.cut
@@ -53,31 +67,37 @@ impl CallLimit {
     /// a block is read against to tell a call from text. `ends_reply` says the reply ends with
     /// the stretch, so that the start of an opener at its end is such a call too.
     pub(super) fn sendable(&mut self, text: &str, tools: &ToolSchemas, ends_reply: bool) -> usize {
-        if !self.single {
+        // Where a block holds the rest nothing more is read as a call, so nothing is one too
+        // many.
+        if !self.single || self.held {
             return text.len();
         }
         let mut called = self.called;
-        // An object the text opens with and closes is read whole: an opener in one of its strings
-        // starts nothing.
-        let mut from = match leading_object(text) {
-            Leading::Closed(end) => end,
-            Leading::No | Leading::Unclosed(_) => 0,
-        };
-        let mut blocks = CallBlocks::new(text);
-        while let Some(block) = blocks.next(from) {
-            match block.end {
-                Some(end) => {
-                    let (_, calls) = parse_any_tool_calls_traced::<()>(&text[block.at..end], tools);
-                    called |= !calls.is_empty();
-                    from = end;
+        let (mut from, unclosed) = reading_start(text);
+        // An object left open after a call still ends the reply where it starts another.
+        if unclosed && called {
+            from = 0;
+        }
+        let mut cut_at = None;
+        let (from, _) = CallBlocks::new(text).read(
+            from,
+            |is_pipe, body| read_body(is_pipe, body, tools),
+            |at, found| {
+                match found {
+                    Found::Call(..) => called = true,
+                    Found::Open if called => {
+                        cut_at = Some(at);
+                        return ControlFlow::Break(());
+                    }
+                    // Before the first call, an opener with no closer is text that quotes one.
+                    Found::Open | Found::Closed => {}
                 }
-                None if called => {
-                    self.cut = true;
-                    return block.at;
-                }
-                // Before the first call, an opener with no closer is text that quotes one.
-                None => from = block.body,
-            }
+                ControlFlow::Continue(())
+            },
+        );
+        if let Some(at) = cut_at {
+            self.cut = true;
+            return at;
         }
         if called && ends_reply {
             let end = from + partial_opener(&text[from..]);

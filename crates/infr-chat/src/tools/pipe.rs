@@ -5,8 +5,7 @@
 
 use serde_json::Value;
 
-use super::trace::{Trace, Traced, remove_spans_traced};
-use super::{ToolCall, ensure_object};
+use super::{Body, ToolCall, ensure_object, remove_calls_traced};
 
 // Regex-free: scan for literal open/close delimiters.
 pub const TC_OPEN: &str = "<|tool_call>";
@@ -17,10 +16,7 @@ pub(super) const STR_DELIM: &str = "<|\"|>";
 
 /// Byte index of the `<tool_call|>` that closes the pipe-marker block whose body starts at
 /// `body_start`: the first one outside a [`STR_DELIM`]-quoted string, so a string may hold the
-/// closing marker. A delimiter that is never closed leaves no such marker; the block then ends
-/// at the first plain `<tool_call|>`, where [`parse_value`] refuses it, so one missing delimiter
-/// costs that block its call and not the calls after it. `None` when there is no
-/// `<tool_call|>` at all.
+/// closing marker. `None` when there is none, as after a delimiter that is never closed.
 pub fn pipe_block_end(text: &str, body_start: usize) -> Option<usize> {
     PipeEnd::new(body_start).advance(text, true)
 }
@@ -31,9 +27,6 @@ pub fn pipe_block_end(text: &str, body_start: usize) -> Option<usize> {
 pub struct PipeEnd {
     pos: usize,
     in_string: bool,
-    /// The first `<tool_call|>` seen, in a string or not: where the block ends when no string
-    /// ever closes.
-    plain: Option<usize>,
 }
 
 impl PipeEnd {
@@ -41,14 +34,13 @@ impl PipeEnd {
         Self {
             pos: body_start,
             in_string: false,
-            plain: None,
         }
     }
 
     /// Scan what has arrived since the last call and return the `<tool_call|>` that closes the
     /// block, if it is settled. While `complete` is false the scan stops short of the last
     /// closer's length, so a marker split across pushes is read whole; `complete` (the text
-    /// is all there will be) scans to the end and falls back to the first plain closer.
+    /// is all there will be) scans to the end.
     pub(crate) fn advance(&mut self, text: &str, complete: bool) -> Option<usize> {
         let bytes = text.as_bytes();
         // Every delimiter toggles, even inside a JSON-quoted key or value: llama.cpp's grammar
@@ -63,7 +55,6 @@ impl PipeEnd {
                 self.in_string = !self.in_string;
                 self.pos += STR_DELIM.len();
             } else if rest.starts_with(TC_CLOSE.as_bytes()) {
-                self.plain.get_or_insert(self.pos);
                 if !self.in_string {
                     return Some(self.pos);
                 }
@@ -72,7 +63,7 @@ impl PipeEnd {
                 self.pos += 1;
             }
         }
-        if complete { self.plain } else { None }
+        None
     }
 }
 
@@ -384,62 +375,92 @@ pub(super) fn parse_value(s: &[u8], mut i: usize, depth: usize) -> Option<(Value
 ///   gap survives (see [`parse_hermes_tool_calls`](super::parse_hermes_tool_calls)).
 /// - the parsed [`ToolCall`] list.
 ///
-/// A `<|"|>`-delimited string argument is taken raw (see `parse_value`), and a block whose
-/// string is never closed makes no call (it stays in `clean`).
+/// A block makes a call only where it writes a name and `{`, with or without `call:` ahead, the
+/// name holding no `<`, and no whitespace without the `call:`.
+///
+/// Blocks of both dialects are found front to back, as
+/// [`parse_any_tool_calls`](super::parse_any_tool_calls) says, so that a `<|tool_call>` inside a
+/// `<tool_call>` block is that block's text.
+///
+/// A `<|"|>`-delimited string argument is taken raw (see `parse_value`). A string that is never
+/// closed ends the reading of calls: its block and what follows stay in `clean`.
 pub fn parse_tool_calls(text: &str) -> (String, Vec<ToolCall>) {
-    let (clean, calls) = parse_tool_calls_traced(text, &());
+    let (clean, calls, _) = remove_calls_traced(text, &(), |is_pipe, body| {
+        if is_pipe {
+            parse_pipe_body(body)
+        } else {
+            Body::Text
+        }
+    });
     (clean.text, calls)
 }
 
-/// [`parse_tool_calls`], carrying `origin` (the trace of `text`) along to the clean text.
-pub(super) fn parse_tool_calls_traced<O: Trace>(
-    text: &str,
-    origin: &O,
-) -> (Traced<O>, Vec<ToolCall>) {
-    let mut calls = Vec::new();
-
-    // Work on the original text for finding blocks; collect spans to remove.
-    let mut search_from = 0usize;
-    let mut spans: Vec<(usize, usize)> = Vec::new();
-
-    while let Some(open_pos) = text[search_from..].find(TC_OPEN) {
-        let open_abs = search_from + open_pos;
-        let body_start = open_abs + TC_OPEN.len();
-        let Some(close_start) = pipe_block_end(text, body_start) else {
-            // Unterminated opener (the turn hit its budget mid-call): no call, so it stays.
-            break;
-        };
-        let body = &text[body_start..close_start];
-        let close_abs = close_start + TC_CLOSE.len();
-        search_from = close_abs;
-
-        // parse body: strip leading "call:"
-        let body = body.trim();
-        let body = body.strip_prefix("call:").unwrap_or(body);
-
-        let Some(brace) = body.find('{') else {
-            continue;
-        };
-        let name = body[..brace].trim().to_owned();
-        if name.is_empty() {
+/// Whether `body`, of a block that has closed, holds a JSON quote that nothing closes, so that
+/// the closer the block ends at may be inside it. A quote is a `"` or `'` where a key or a value
+/// can start; [`STR_DELIM`] strings are passed over. The whole body is looked through, as
+/// [`parse_value`] may stop before the quote.
+fn leaves_a_quote_open(body: &str) -> bool {
+    let s = body.as_bytes();
+    let (mut i, mut last) = (0, b'{');
+    while i < s.len() {
+        if s[i..].starts_with(STR_DELIM.as_bytes()) {
+            // One with no partner may stand in a quote that nothing closes.
+            let Some((_, end)) = read_delimited(s, i) else {
+                return true;
+            };
+            (i, last) = (end, b'"');
             continue;
         }
-        let argstr = &body[brace..];
-        // `None` ⇒ the arguments nested past `MAX_VALUE_DEPTH`. Drop the call entirely rather
-        // than reporting the truncated prefix as a successful `ToolCall`: the caller executes
-        // what it is handed, and a call whose arguments we refused to finish parsing is not
-        // one we can vouch for. The block stays in `clean` like any other that did not parse.
-        let Some((val, _)) = parse_value(argstr.as_bytes(), 0, 0) else {
-            continue;
-        };
-        let arguments = ensure_object(val);
-        calls.push(ToolCall {
-            name,
-            arguments,
-            id: None,
-        });
-        spans.push((open_abs, close_abs));
+        let b = s[i];
+        if matches!(b, b'"' | b'\'') && matches!(last, b'{' | b'[' | b',' | b':') {
+            i += 1;
+            loop {
+                match s.get(i) {
+                    None => return true,
+                    Some(b'\\') => i += 2,
+                    Some(&c) if c == b => break,
+                    Some(_) => i += 1,
+                }
+            }
+        }
+        if !b.is_ascii_whitespace() {
+            last = b;
+        }
+        i += 1;
     }
+    false
+}
 
-    (remove_spans_traced(text, origin, spans), calls)
+/// What the body of a block that starts a call writes.
+pub(super) fn parse_pipe_body(body: &str) -> Body {
+    // The reader calls this for a block its opener owns, which may still write no call: it needs a
+    // brace and a name before it.
+    let body = body.trim();
+    if leaves_a_quote_open(body) {
+        return Body::OpenString;
+    }
+    let body = body.strip_prefix("call:").unwrap_or(body);
+
+    let Some(brace) = body.find('{') else {
+        return Body::Text;
+    };
+    let name = body[..brace].trim().to_owned();
+    // A `<` is markup, not part of a name.
+    if name.is_empty() || name.contains('<') {
+        return Body::Text;
+    }
+    let argstr = &body[brace..];
+    // `None` ⇒ the arguments nested past `MAX_VALUE_DEPTH`. Drop the call entirely rather
+    // than reporting the truncated prefix as a successful `ToolCall`: the caller executes
+    // what it is handed, and a call whose arguments we refused to finish parsing is not
+    // one we can vouch for. The block stays in `clean` like any other that did not parse.
+    let Some((val, _)) = parse_value(argstr.as_bytes(), 0, 0) else {
+        return Body::Text;
+    };
+    let arguments = ensure_object(val);
+    Body::Call(ToolCall {
+        name,
+        arguments,
+        id: None,
+    })
 }

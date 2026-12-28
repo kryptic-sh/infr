@@ -832,19 +832,14 @@ fn tool_call_close_inside_a_gemma_string_does_not_end_the_call() {
 }
 
 #[test]
-fn an_unterminated_gemma_string_is_no_call_and_later_calls_fire() {
+fn an_unterminated_gemma_string_ends_the_reading_of_calls() {
     let d = STR_DELIM;
     let text = format!(
         "<|tool_call>call:a{{c:{d}oops}}<tool_call|> mid <|tool_call>call:b{{c:{d}ok{d}}}<tool_call|>"
     );
     let (clean, calls) = parse_tool_calls(&text);
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].name, "b");
-    assert_eq!(calls[0].arguments, json!({"c": "ok"}));
-    assert!(
-        clean.contains("call:a"),
-        "the broken block is shown: {clean:?}"
-    );
+    assert!(calls.is_empty(), "{calls:?}");
+    assert_eq!(clean, text);
 }
 
 #[test]
@@ -855,9 +850,9 @@ fn pipe_block_end_skips_markers_inside_strings() {
         pipe_block_end(&text, 1),
         Some(1 + 2 * d.len() + TC_CLOSE.len())
     );
-    // Never closed: the first plain marker.
+    // Never closed: no end.
     let open = format!("a{d}b<tool_call|>c");
-    assert_eq!(pipe_block_end(&open, 0), Some(1 + d.len() + 1));
+    assert_eq!(pipe_block_end(&open, 0), None);
     assert_eq!(pipe_block_end("no close", 0), None);
 }
 

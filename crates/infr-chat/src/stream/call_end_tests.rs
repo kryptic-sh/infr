@@ -206,3 +206,30 @@ fn a_reply_that_may_make_several_calls_is_never_complete() {
         assert!(!stream.call_complete(), "{format:?}");
     }
 }
+
+/// The call a block holds alone is none in a reply whose `<tool_call>` still waits for its closer.
+#[test]
+fn a_call_behind_an_opener_with_no_closer_does_not_complete_the_reply() {
+    let reply = concat!(
+        "The <|tool_call> tag. <tool_call>{\"name\":\"f\",\"arguments\":{}}\n",
+        "<|tool_call>call:g{n:1}<tool_call|></tool_call>"
+    );
+    assert_eq!(complete_at(reply, OutputFormat::Tagged), None);
+    assert!(calls(reply, OutputFormat::Tagged).is_empty());
+}
+
+/// However many blocks hold a call alone, the reply is settled for the first of them only.
+#[test]
+fn a_reply_is_settled_once() {
+    let unit = concat!(
+        "<tool_call> <|tool_call>call:w{a:[}]<|\"|></tool_call><|\"|>",
+        "<|tool_call>call:f{s:<|\"|><tool_call><|\"|>}<tool_call|>"
+    );
+    let reply = unit.repeat(400);
+    let mut stream = ChatStream::new(Some(tools()), true, OutputFormat::Tagged).single_call(true);
+    stream.push(&reply, &mut |_| {});
+    assert!(!stream.call_complete());
+    assert!(!stream.call_complete());
+    let settled = stream.call_end.settled;
+    assert!(settled <= reply.len(), "{settled} of {}", reply.len());
+}

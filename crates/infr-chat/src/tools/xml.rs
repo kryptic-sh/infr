@@ -6,8 +6,8 @@ use serde_json::Value;
 use super::ToolCall;
 use crate::tool_schemas::{ParamTypes, ToolSchemas};
 
-const PARAM_OPEN: &str = "<parameter=";
-const PARAM_CLOSE: &str = "</parameter>";
+pub(super) const PARAM_OPEN: &str = "<parameter=";
+pub(super) const PARAM_CLOSE: &str = "</parameter>";
 
 /// The XML-parameter dialect: `<function=NAME>`, zero or more
 /// `<parameter=KEY>\nVALUE\n</parameter>` blocks (values may span lines), then an optional

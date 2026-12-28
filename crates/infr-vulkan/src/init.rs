@@ -474,6 +474,7 @@ impl VulkanBackend {
                 decode_recordings: AtomicU64::new(0),
                 replay_rebound_logged: AtomicBool::new(false),
                 decode_refusal: Mutex::new(None),
+                chains_unpaced: AtomicU64::new(0),
                 precision: precision::PrecisionLog::default(),
                 dense_epoch_move_in: AtomicU64::new(0),
                 i8cm_kq_counts: [const { AtomicU64::new(0) }; 3],

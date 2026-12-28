@@ -88,12 +88,22 @@ pub(super) fn chain_verdict(
     }
     let mut failures = Vec::new();
     let step = chain.min(allowed);
+    // A declined chain's step runs alone, which would pass for the single step after the last
+    // chain in the count below. `greedy_tail_vulkan` returns a run on caches whose pace is known.
+    if t.chain_declined > 0 {
+        failures.push(format!(
+            "the backend declined {} chains of the production generation: at the pace of its KV \
+             cache no two steps fitted one submit (a step over 250 ms, or one slowed by other work)",
+            t.chain_declined
+        ));
+    }
     let implied = chained_of(asked, step, kept);
     if chained != implied {
         failures.push(format!(
             "the production generation took {chained} of its {sampled} tokens from chained \
              submits, where a chain of {step} over {asked} steps implies {implied} of {kept} \
-             (spec.decode_chain = {chain}; the run's backend allowed {})",
+             (spec.decode_chain = {chain}; the run's backend allowed {}; chains of uneven length, \
+             cut as the pace of the KV cache moved, miss this count too)",
             chain_bound(allowed)
         ));
     }
@@ -169,6 +179,7 @@ mod tests {
         GreedyTail {
             ids: vec![0; n],
             chained,
+            chain_declined: 0,
             chain_allowed: allowed,
             submit_cap: cap,
             recordings: 1,
@@ -267,6 +278,28 @@ mod tests {
             chain_verdict(&t, true, GREEDY_STEPS, CHAIN, 9),
             ChainVerdict::Ok
         );
+    }
+
+    #[test]
+    fn a_single_step_before_the_chains_is_no_hand_off_to_one() {
+        // One step alone, then four chains of 8: the count of 8, 8, 8, 8 and one alone.
+        let mut t = tail(GREEDY_STEPS, 32, Some(usize::MAX), 0);
+        t.chain_declined = 1;
+        let fs = failures(chain_verdict(&t, true, GREEDY_STEPS, CHAIN, GREEDY_STEPS));
+        assert_eq!(fs.len(), 1, "{fs:?}");
+        assert!(fs[0].contains("declined 1 chains"), "{fs:?}");
+    }
+
+    #[test]
+    fn a_chain_cut_short_is_judged_at_the_length_it_ran() {
+        // Eleven chains of 3 and one step alone; chains of 8 would leave two steps, a chain.
+        const STEPS: usize = GREEDY_STEPS + 1;
+        let judge = |allowed| {
+            let t = tail(STEPS, 33, Some(allowed), 0);
+            chain_verdict(&t, true, STEPS, CHAIN, STEPS)
+        };
+        assert_eq!(judge(3), ChainVerdict::Ok);
+        assert!(failures(judge(CHAIN))[0].contains("implies 34 of 34"));
     }
 
     #[test]

@@ -1,24 +1,16 @@
-# Chained decode has no time bound before the splitter arms
+# Chained decode has no time bound on a slow-class card before its cap tightens
 
-2026-12-08.
+2026-12-08, cut down 2026-12-28.
 
 **Tag:** vulkan · dispatch · **Kind:** risk · **Severity:** medium
 
-On a device with dispatch cap 0 (discrete), `max_decode_chain` returns
-`usize::MAX`, and the default chain of 8 steps goes into one `replay_n` submit.
-A step of about 150 ms (slow discrete card, big model, host-spilled KV) makes
-that 1.2 s or more. Once the cap arms (non-zero), `RecordedCmd::max_chain` in
-`recorder/recorded.rs` reads the live `submit_dispatch_cap` and gives
-`(cap / dispatches).max(1)`, and `execute_chain` re-checks it, so the chain
-collapses to one step. What stays unbounded is the chain while the cap is still
-0, before any forward has armed it.
+A discrete slow-class device starts with a dispatch cap that spares decode
+(`split_prefill_only`), so `max_decode_chain` answers `usize::MAX` there until a
+measured forward tightens the cap, and the default chain of 8 steps goes into
+one submit. A step of about 150 ms makes that 1.2 s or more. A device whose
+decode has a cap of its own cuts its chains by time (`pacing::chain_steps`);
+these cards could take the same rule.
 
-- **Evidence:** inferred. The main session spot-checked `max_decode_chain`
-  returning `usize::MAX` at cap 0, and confirmed on the tree that `max_chain`
-  reads the live cap; the 150 ms step is a hypothetical, not a measurement.
-- **Proposed test (not written):** a mock cap-0 backend with a measured step
-  time; `execute_chain` declines when n times the step exceeds the danger
-  threshold (`SUBMIT_DANGER_NS`). Expected to fail today.
-- **Origin:** found by the production dispatch review (2026-12-08, `main` at
-  `cbc06bf3`); the bench runner (`docs/internals/dispatch.md`) does not change
-  it.
+- **Evidence:** read, not run; the 150 ms step is a hypothetical.
+- **Needs:** a slow-class card to measure on, and the test
+  `a_chain_is_bounded_by_the_pace_of_its_own_cache` on it.

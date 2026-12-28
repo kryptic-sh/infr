@@ -227,7 +227,7 @@ pub(super) fn chain_step<F: FnMut(u32)>(
                 .map_err(|e| anyhow!("{e}"))?;
         }
         let (plan, b) = ro.as_ref().expect("can_chain implies record-once");
-        // Every one of the `n` steps runs on the device, whatever the host keeps.
+        // Every step of the chain runs on the device, whatever the host keeps.
         let written_before = *st.written_end;
         *st.written_end = (*st.written_end).max(pos + n);
         if let Some(ids) = be.execute_chain(plan.as_ref(), b, n)? {
@@ -236,6 +236,12 @@ pub(super) fn chain_step<F: FnMut(u32)>(
             drop(gp.take());
             let mut stop = false;
             let mut overflowed = false;
+            // An overflow truncates the ids after all the steps ran, so only without one do they
+            // say how many did.
+            if ids.len() < n && ids.last() != Some(&u32::MAX) {
+                st.chain_allowed = st.chain_allowed.map(|a| a.min(ids.len()));
+                *st.written_end = written_before.max(pos + ids.len());
+            }
             let mut fed = 0usize;
             for &id in &ids {
                 if gpu_sample && id == u32::MAX {

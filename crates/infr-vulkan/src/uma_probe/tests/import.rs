@@ -202,6 +202,7 @@ impl<'b, H: HostBytes> Asked<'b, H> {
             own_addr: Some(addr),
             act_bytes: 0,
             non_coherent: None,
+            pace: crate::pacing::PaceCell::default(),
         };
         Ok(HostImport {
             be,

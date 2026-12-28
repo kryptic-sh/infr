@@ -210,6 +210,8 @@ pub struct VulkanShared {
     pub(crate) replay_rebound_logged: AtomicBool,
     /// [`VulkanBackend::decode_refusal`].
     pub(crate) decode_refusal: Mutex<Option<&'static str>>,
+    /// Chains declined for want of a pace ([`VulkanBackend::chains_unpaced`]).
+    pub(crate) chains_unpaced: AtomicU64,
     /// What each dispatch computed in, once a caller asks for it
     /// ([`VulkanBackend::record_precision`]).
     pub(crate) precision: precision::PrecisionLog,

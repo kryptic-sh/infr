@@ -862,10 +862,11 @@ impl Backend for VulkanBackend {
     /// submits (`submit_dispatch_cap` — every integrated part measured so far) cannot also afford
     /// to pack several decode steps into one: a decode graph is hundreds of dispatches, i.e.
     /// already at or past that cap on its own, so the honest bound there is a chain of ONE. A
-    /// device that never splits (every discrete GPU) keeps the unbounded default, and the tuned
-    /// chained-decode fast path is untouched.
+    /// device that never splits (every healthy discrete GPU) answers no bound, and `execute_chain`
+    /// then cuts each chain to the time its cache's last step took (`pacing::chain_steps`), which
+    /// depends on the cache and the depth this is not told.
     fn max_decode_chain(&self) -> usize {
-        if self.shared.chain_cap() == 0 {
+        if self.decode_submit_cap() == 0 {
             usize::MAX
         } else {
             1

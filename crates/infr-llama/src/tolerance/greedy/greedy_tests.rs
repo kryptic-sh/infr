@@ -76,6 +76,7 @@ fn generation(recordings: u64, reason: Option<&'static str>) -> GreedyTail {
         chained: 0,
         chain_allowed: None,
         submit_cap: 0,
+        chain_declined: 0,
         recordings,
         decode_refusal: reason,
         paged_layers: 0,

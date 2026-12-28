@@ -118,6 +118,7 @@ impl Device for StandIn<'_> {
         Ok(GreedyTail {
             ids,
             chained: 0,
+            chain_declined: 0,
             chain_allowed: None,
             submit_cap: 0,
             recordings: 1,

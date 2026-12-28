@@ -467,6 +467,7 @@ impl VulkanBackend {
             own_addr: Some(addr),
             act_bytes: 0,
             non_coherent: None,
+            pace: crate::pacing::PaceCell::default(),
         };
         Ok(Some(Box::new(buf)))
     }
@@ -537,6 +538,7 @@ impl VulkanBackend {
             own_addr: Some(addr),
             act_bytes: 0,
             non_coherent: None,
+            pace: crate::pacing::PaceCell::default(),
         };
         let Ok(readback) = trial.alloc(probe_len, BufferUsage::Readback) else {
             return false;

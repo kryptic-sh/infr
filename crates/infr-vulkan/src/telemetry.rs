@@ -145,6 +145,7 @@ impl VulkanBackend {
             .clear();
         self.shared.precision.reset();
         self.shared.decode_recordings.store(0, Ordering::Relaxed);
+        self.shared.chains_unpaced.store(0, Ordering::Relaxed);
         *self
             .shared
             .decode_refusal
@@ -245,6 +246,13 @@ impl VulkanBackend {
             .decode_refusal
             .lock()
             .expect("decode refusal poisoned") = refusal;
+    }
+
+    /// How many chained decodes this backend declined because the KV cache's pace allowed no two
+    /// steps in one submit: a new cache, a jump in depth, or a slow step. Each cost one step run
+    /// alone.
+    pub fn chains_unpaced(&self) -> u64 {
+        self.shared.chains_unpaced.load(Ordering::Relaxed)
     }
 
     /// Test hook: move the dense streaming session's placement epoch

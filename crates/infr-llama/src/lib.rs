@@ -170,7 +170,8 @@ pub struct GenStats {
     pub n_chained: usize,
     /// The longest chain the backend allowed where the runner clamped one
     /// (`Backend::max_decode_chain`), the smallest it reported over the generation: the bound can
-    /// tighten while the generation runs, as the backend measures its forwards. `None` where the
+    /// tighten while the generation runs, as the backend measures its forwards. A chain that ran
+    /// shorter than asked counts as such a bound. `None` where the
     /// runner never reached a chain (the chain off, a step that needs host work, a path that does
     /// not chain).
     pub decode_chain_allowed: Option<usize>,

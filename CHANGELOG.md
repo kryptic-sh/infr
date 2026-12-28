@@ -153,13 +153,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   other. infr's reps now pause as long as that restore, and the tables say so or
   say that it was not read. Ratios at depth recorded before compare a busy infr
   with an idle llama.cpp.
-- **`infr serve` and `infr multi` close leftover connections when they stop.**
-  Once no request is being prepared or generated, a connection with nothing left
-  to write is closed after 3 seconds, and one whose reply its client is behind
-  on after 30 seconds in which no byte of it is accepted, which a slow enough
-  client can reach while still reading. On Windows that limit does not apply to
-  a reply that isn't streamed: it is handed to the system at once, which
-  delivers it after the server has closed the connection.
 - **Faster prompts on dense models that nearly fill VRAM and no false KV-spill
   warnings.** When a dense model's weights stay resident on a driver with a live
   memory budget (`VK_EXT_memory_budget`), the prefill chunk height is now chosen
@@ -174,11 +167,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr tune show` marks `memory.placement=system` a no-op on a single-heap
   integrated GPU**, as on a discrete one, and gives the reason. It printed plain
   `system` there, although the device uses `device_local`.
-- **A reply cut by the server's stop finishes as `length`** on
-  `/v1/chat/completions` and `/v1/completions`, streamed or not, instead of
-  `stop`, which told the client the model had ended it. A forced tool call cut
-  this way is answered with no call, not a `500`. On Vulkan, a stop that arrives
-  while a forward is being recorded still fails the request.
 - **A forced `tool_choice` and `response_format` switch reasoning off on a
   template that only `reasoning_effort: "none"` switches off**, which kept
   reasoning into the constrained reply's prompt: they were told
@@ -186,6 +174,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A matched stop sequence stays one past the request deadline.** A reply that
   a stop sequence ended while the deadline passed was reported as cut by the
   length limit (`finish_reason: "length"`), on chat and text completions.
+
+## [0.11.1] - 2026-12-28
+
+### Changed
+
+- **For library users: `infr_llama::diffusion::diffusion_generate` polls only
+  your `should_stop` when you pass one**, so it must answer yes once the process
+  is shutting down, as `infr_llama::sampling::abort_requested` (now public)
+  does. Without one the function still polls the shutdown itself. The new
+  `RequestCtx::cut_by_shutdown` says whether such a poll saw the shutdown. The
+  signature of `diffusion_generate` is unchanged.
+
+### Fixed
+
+- **`infr serve` and `infr multi` close leftover connections when they stop.**
+  Once no request is being prepared or generated, a connection with nothing left
+  to write is closed after 3 seconds, and one whose reply its client is behind
+  on after 30 seconds in which no byte of it is accepted, which a slow enough
+  client can reach while still reading. On Windows that limit does not apply to
+  a reply that isn't streamed: it is handed to the system at once, which
+  delivers it after the server has closed the connection.
+- **A reply cut by the server's stop finishes as `length`** on
+  `/v1/chat/completions` and `/v1/completions`, streamed or not, instead of
+  `stop`, which told the client the model had ended it. A forced tool call cut
+  this way is answered with no call, not a `500`. On Vulkan, a stop that arrives
+  while a forward is being recorded still fails the request.
 
 ## [0.11.0] - 2026-12-28
 
@@ -9638,7 +9652,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   pointer dereference in the `fmt::Pointer` impl for `Atomic`/`Shared`). Reached
   through `rayon`, so it applies to every CPU-backend build.
 
-[Unreleased]: https://github.com/kryptic-sh/infr/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/infr/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/kryptic-sh/infr/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/kryptic-sh/infr/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/kryptic-sh/infr/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/kryptic-sh/infr/compare/v0.9.0...v0.9.1

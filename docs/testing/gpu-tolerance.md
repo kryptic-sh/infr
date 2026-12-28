@@ -6514,6 +6514,16 @@ library takes an opened cache and reads no environment):
 | `off`     | No cache: the reference is computed, as before the cache existed.                                                                                                                                                                                                                                                                                                                        |
 | `clear`   | Remove everything the cache owns, then run as `off`.                                                                                                                                                                                                                                                                                                                                     |
 
+To check that two machines compute the same references,
+`python3 scripts/refcache-payload-hashes.py list --name NAME --out FILE` on each
+lists a generation's entries by a hash of their key without the `machine` line
+and a hash of their payload, and `compare --greedy A B` asks every one of the
+reference's own greedy runs, which no card has a part in, to be in both lists,
+and fails on any key with two payloads (`--help` says what the other entries are
+worth). Its test is
+`python3 -B -m unittest scripts/refcache_payload_hashes_test.py`, which CI does
+not run.
+
 It is off whenever `CI` is set. It lives under the user cache directory,
 `$XDG_CACHE_HOME/infr/tolerance-reference`
 (`~/.cache/infr/tolerance-reference`), not under `target/`, so it survives

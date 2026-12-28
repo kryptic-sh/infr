@@ -66,7 +66,9 @@ it. Each step gives the time before and after.
 3. **One machine computes a reference, the others copy it.** The CPU's output is
    meant to be bit-identical on every platform. First show that for these files:
    the same case computed on Linux and Windows and on AMD and Intel CPUs, every
-   entry compared. Then find a key that does not name the machine (today's
+   plain greedy entry in every list and equal; other entries add to it where
+   they match ([`share-cpu-references`](../backlog/share-cpu-references.md) has
+   the rest). Then find a key that does not name the machine (today's
    fingerprint holds the compiler's version and host), and a way to copy that
    rejects a damaged or foreign entry. The canary, which recomputes one served
    entry per case, stays.

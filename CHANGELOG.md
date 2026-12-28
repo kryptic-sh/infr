@@ -17,6 +17,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`mistral3`** (Ministral 3, Mistral Small 3.1/3.2, Devstral Small) loads:
+  YaRN with its log multiplier and every `rope.scaling` knob llama.cpp reads for
+  it, `rope_freqs.weight`, optional `attn_output.bias`, and the query
+  temperature past the original context (`attention.temperature_scale`). Checked
+  on the CPU against llama.cpp on synthetic files and on Ministral 3 3B Instruct
+  `Q4_K_M`, and the synthetic and real-file Vulkan seam tests pass on an RX 7900
+  XTX; the tolerance gate, GPU serve, `infr compare` and speed figures are still
+  open, and no Mistral Small or Devstral file has been run. llama.cpp's converter
+  writes the YaRN and temperature keys only where the checkpoint's config has
+  them, so a Mistral Small or Devstral file may be `mistral3` without them, or
+  `llama`. MoE, Voxtral realtime, MLP-bias and non-causal files
+  (`attention.causal = false`, Nemotron Embed) are refused, and so is a model
+  with an attention temperature under `INFR_TENSOR_PARALLEL`.
 - **`infr claude <model>`** starts `infr serve` on a free loopback port
   (`--port` names one) and opens Claude Code pointed at it. It serves two slots
   by default (`--slots`, or `--parallel`/`--np`/`-n`; `--slots 1` is honoured

@@ -18,6 +18,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   before each rep, and `BenchPlacement` gains the field `rep_pause`.
 - **`infr compare --standard --json` gives each round a `rep_pause_ms`**, `null`
   where infr's reps did not pause.
+- **`infr compare` prints no ratio for a cell with slow reps:** a counted rep of
+  either tool under half of that tool's fastest rep of the cell, counted or not.
+  Its figures carry a `§`, the `--standard` ratio column and the end of the
+  other modes' rows say `not comparable: slow reps` and name the tool, `--sweep`
+  leaves the cell out of its ranking, and no MTP speedup is taken of such a
+  figure. `--standard --json` gives such a cell a `null` ratio and gains
+  `slow_rep_share` at the top, `not_comparable` in every cell, `slow_reps` in
+  every side that ran and `fastest_t_s` in every round.
 - **`infr_core::graph::ArenaPlan::live_lower_bound` is a method**, not a field,
   so that planning an arena on every static forward no longer works it out.
 - **`infr_core::precision::Phase` gains `Denoise` and `PrecisionReport` gains a

@@ -506,7 +506,9 @@ pub enum Cmd {
         /// whose depth + prompt + reply passes the model's trained context, or that does not fit
         /// the device, is listed as `not run: context` or `not run: memory`, a tool failure as
         /// `error: <last line>`, and a cell where one tool failed on its second round keeps the
-        /// first as `<t/s> (partial: <cause>)` with no ratio; none is dropped. A model that does
+        /// first as `<t/s> (partial: <cause>)` with no ratio; none is dropped. A cell where a
+        /// counted rep of either tool fell under half of that tool's fastest rep is listed as
+        /// `not comparable: slow reps`, with no ratio. A model that does
         /// not resolve, is not supported (diffusion-gemma) or whose context cannot be read is a
         /// row of its own (`error: …`, `not run: unsupported`, `not run: context unknown (…)`).
         /// A long run: each cell is four bench processes, so pick `--ctx` depths and models to

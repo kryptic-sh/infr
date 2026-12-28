@@ -511,10 +511,11 @@ provenance records each tool's actual KV formats (`kv_k` / `kv_v` for `infr`,
   figure is the mean of the 2 rounds' means of counted reps, so that a round of
   many reps weighs no more than one of few. A tool that fails on its second
   round keeps the first: its figure is the mean of the rounds that ran, printed
-  as `<t/s> (partial: <cause>)`, with no ratio. The details table prints each
-  side's `min-max` over the counted reps, each run's first rep, the rep pause
-  (`infr rep pause ms` beside `llama.cpp restore ms`) and the 1-minute load at
-  the cell's start (read from `/proc/loadavg`, so `n/a` off Linux).
+  as `<t/s> (partial: <cause>)`, with no ratio; nor has a cell with slow reps
+  ([the warm-up rule](#the-warm-up-before-a-figure)). The details table prints
+  each side's `min-max` over the counted reps, each run's first rep, the rep
+  pause (`infr rep pause ms` beside `llama.cpp restore ms`) and the 1-minute
+  load at the cell's start (read from `/proc/loadavg`, so `n/a` off Linux).
 - What it records: the infr build (`INFR_BUILD_SHA`, the short git sha, `-dirty`
   when the tree had changes, `unknown` outside a checkout), llama.cpp's
   `build_commit` and `build_number` (`llama-bench` does not report its build
@@ -577,13 +578,31 @@ both tools' reps by one rule (`crates/infr-cli/src/compare/reps.rs`):
 - At depth the first rep alone is left out, `-r` reps are counted, and infr's
   reps pause as long as llama-bench's restore
   ([depth cells](#depth-cells-start-from-an-idle-card)).
+- A cell is not comparable when a counted rep of either tool is under
+  `SLOW_REP_SHARE` of that tool's fastest rep of the cell, at any depth. One
+  such rep is enough, however many are counted. The fastest is taken over all
+  its rounds and every rep, counted or not, those of runs replaced for too few
+  reps too, since all the counted ones can be slow beside a rep that was not; a
+  slow rep that is not counted marks nothing by itself. The figure keeps its
+  value with a `§`, the cell gets no ratio and names the tool (`--standard` in
+  the ratio column, the other modes at the end of the row), `--sweep` leaves it
+  out of its ranking, and the MTP speedup is not taken of such a base figure.
+  `--standard`'s details table gives that fastest rate beside the side's
+  `min-max`, and `--json` gives it per round (`fastest_t_s`), each side that ran
+  a `slow_reps` flag, each cell the sides in `not_comparable` and the object
+  `slow_rep_share`. The tool cannot know the cause; the
+  [MX550's slow mode](../known-issues.md#the-nvidia-mx550-drops-into-a-slow-mode-under-sustained-prefill)
+  looks like this. A rep at that share or above is not marked, so no mark does
+  not mean the reps agree, and a cell where every rep is slow is not caught,
+  since nothing in the cell shows it.
 
 The first rep and the figure answer different questions: the first is a short
 request after a pause, the figure is taken after the warm-up. The details table
 of `--standard` and the other modes' tables show the first rep beside the
 figure, and `--json` holds every rep. Both tools still do their own warm-up
 before it. The MTP arms and the DiffusionGemma oracle run one process per rep
-and count every one; `infr bench` on its own is unchanged.
+and count every one, so the slow-rep rule does not apply to them; `infr bench`
+on its own is unchanged.
 
 **Figures recorded before this rule include every rep** from the first, so a
 short cell's recorded ratio can be far from what the same builds give now.

@@ -242,3 +242,112 @@ fn the_last_run_is_planned_from_its_reps_time_and_marked_when_still_short() {
         "{log}"
     );
 }
+
+/// A run of `cell` of these rates, each rep timing 8192 tokens.
+fn rated(cell: Cell, rates: &[f64]) -> Run {
+    let reps = rates
+        .iter()
+        .map(|&ts| Rep {
+            ts,
+            secs: 8192.0 / ts,
+        })
+        .collect();
+    Run::new(&cell, reps, 3)
+}
+
+fn slow(cell: Cell, rounds: &[[f64; 4]]) -> bool {
+    let runs: Vec<Run> = rounds.iter().map(|r| rated(cell, r)).collect();
+    Figure::of(&runs).slow_reps()
+}
+
+#[test]
+fn a_counted_rep_far_under_a_left_out_one_is_slow() {
+    let round = |first| [first, 88.0, 101.0, 79.0];
+    assert!(slow(Cell::pp(8192, 0), &[round(914.0), round(906.0)]));
+}
+
+#[test]
+fn a_slow_rep_in_either_round_marks_the_cell() {
+    let cell = Cell::pp(4096, 0);
+    let steady = [1408.0, 1406.0, 1406.0, 1402.0];
+    let dropping = [1408.0, 1408.0, 1405.0, 85.0];
+    assert!(!slow(cell, &[steady, steady]));
+    assert!(slow(cell, &[steady, dropping]));
+    assert!(slow(cell, &[dropping, steady]));
+    assert!(slow(cell, &[[1377.0, 1375.0, 360.0, 676.0]]));
+}
+
+#[test]
+fn a_round_slow_throughout_is_judged_by_the_other_round_s_fastest_rep() {
+    let cell = Cell::pp(4096, 0);
+    assert!(slow(cell, &[[1000.0; 4], [400.0; 4]]));
+    assert!(!slow(cell, &[[400.0; 4]]));
+}
+
+#[test]
+fn a_slow_first_rep_that_is_left_out_marks_nothing() {
+    let round = [637.0, 870.0, 871.0, 872.0];
+    assert!(!slow(Cell::pp(8192, 0), &[round, round]));
+}
+
+#[test]
+fn a_rep_of_at_least_half_the_fastest_is_not_slow() {
+    let deep = Cell::tg(64, 16384);
+    assert!(!slow(deep, &[[79.7, 79.8, 53.4, 79.8]]));
+    assert!(!slow(deep, &[[100.0, 100.0, 50.0, 100.0]]));
+    assert!(slow(deep, &[[100.0, 100.0, 49.9, 100.0]]));
+    assert!(slow(deep, &[[100.0, 100.0, 40.0, 100.0]]));
+}
+
+#[test]
+fn slow_reps_on_either_side_leave_no_ratio_and_name_the_tool() {
+    let cell = Cell::pp(8192, 0);
+    let fig = |rates: &[f64]| Figure::of(&[rated(cell, rates)]);
+    let steady = fig(&[100.0, 100.0, 100.0, 100.0]);
+    let bad = fig(&[100.0, 100.0, 10.0, 100.0]);
+    assert!(bad.text().ends_with(SLOW_MARK), "{}", bad.text());
+    assert!(!steady.text().contains(SLOW_MARK), "{}", steady.text());
+
+    assert_eq!(ratio(Some(&steady), Some(&steady)), Some(1.0));
+    assert_eq!(slow_note(Some(&steady), Some(&steady)), None);
+    for (i, l, tools) in [
+        (Some(&bad), Some(&steady), "infr"),
+        (Some(&steady), Some(&bad), "llama.cpp"),
+        (Some(&bad), Some(&bad), "infr, llama.cpp"),
+        (None, Some(&bad), "llama.cpp"),
+    ] {
+        assert_eq!(ratio(i, l), None, "{tools}");
+        assert_eq!(
+            slow_note(i, l),
+            Some(format!("not comparable: slow reps ({tools})"))
+        );
+    }
+    assert!(rule_note().contains("not comparable"), "{}", rule_note());
+}
+
+/// [`measure`] a `pp512` cell at `-r 3` whose first run is all `first` t/s and every later one
+/// all `later`. A first run of under a second a rep leaves too few counted, so it is replaced.
+fn measured(first: f64, later: f64) -> Figure {
+    let mut runs = 0;
+    let run = measure("t", &Cell::pp(512, 0), 3, |n| {
+        runs += 1;
+        let ts = if runs == 1 { first } else { later };
+        Ok::<_, ()>(vec![
+            Rep {
+                ts,
+                secs: 512.0 / ts
+            };
+            n
+        ])
+    })
+    .unwrap();
+    assert!(runs > 1, "the first run was to be replaced");
+    Figure::of(&[run])
+}
+
+#[test]
+fn a_replaced_run_s_fast_reps_still_judge_the_rerun() {
+    assert!(measured(1400.0, 400.0).slow_reps());
+    assert!(!measured(1400.0, 1400.0).slow_reps());
+    assert!(!measured(600.0, 1400.0).slow_reps());
+}

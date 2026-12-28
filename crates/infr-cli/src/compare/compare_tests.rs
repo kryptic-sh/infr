@@ -641,3 +641,25 @@ fn a_row_says_its_rep_pause() {
     assert_eq!(pause_note(true, Some(21.64)), "  rep pause 21.6 ms");
     assert_eq!(pause_note(true, None), "  rep pause not read");
 }
+
+#[test]
+fn a_compare_or_sweep_cell_with_slow_reps_has_no_ratio_and_is_not_ranked() {
+    let figure = |rates: [f64; 3]| {
+        let reps = rates.map(|ts| Rep { ts, secs: 2.0 }).to_vec();
+        Figure::of(&[Run::new(&Cell::pp(512, 0), reps, 1)])
+    };
+    let steady = || figure([100.0, 100.0, 100.0]);
+    let bad = || figure([100.0, 100.0, 10.0]);
+    let row = compare_row("pp512@d0", Ok(steady()), Some(bad()));
+    assert!(
+        row.ends_with("not comparable: slow reps (llama.cpp)"),
+        "{row}"
+    );
+    assert_eq!(figure_cells(&Ok(steady()), Some(&bad()))[2], "-");
+
+    let mut ranked = Vec::new();
+    for (infr, llama) in [(bad(), steady()), (steady(), bad()), (steady(), steady())] {
+        sweep::print_sweep_cell("m", "p", Ok(infr), Some(llama), "", "", &mut ranked);
+    }
+    assert_eq!(ranked, [("m".to_string(), "p".to_string(), 100.0, 100.0)]);
+}

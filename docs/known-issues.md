@@ -410,7 +410,9 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
 - **Cause:** not pinned down; device or driver.
 - **Avoid it:** the submit splitter bounds it
   ([diagnosis](internals/dispatch.md#the-mx550s-slow-mode-under-sustained-prefill-2026-12-01-to-2026-12-28);
-  [next steps](backlog/mx550-slow-mode.md)).
+  [next steps](backlog/mx550-slow-mode.md)). `infr compare` marks a cell where a
+  counted rep fell under half of the fastest and gives it no ratio
+  ([the rule](perf/benchmarking.md#the-warm-up-before-a-figure)).
 - **Upstream:** not reported.
 - **Delete when:** unknown, retry at the next upgrade.
 

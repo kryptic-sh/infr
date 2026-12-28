@@ -175,11 +175,11 @@ pub fn cmd_compare_sweep(
 /// standard metrics, once for the `mtp128` column) and the two copies could drift a space
 /// apart without any test noticing; they are one copy now.
 ///
-/// Only rows where BOTH sides produced a positive number are pushed to `rows`: the summary ranks by
-/// `infr/llama`, and a missing side has no ratio to rank. `err_ctx` is the caller's stderr prefix
+/// Only cells with a [`ratio`] are pushed to `rows`: the summary ranks by `infr/llama`, so a
+/// missing side or slow reps keep a cell out of it. `err_ctx` is the caller's stderr prefix
 /// for a failed infr run (the standard cells name the metric, the MTP cell does not) — it is
 /// diagnostic text on stderr, deliberately NOT part of the archived table on stdout.
-fn print_sweep_cell(
+pub(super) fn print_sweep_cell(
     short: &str,
     metric_label: &str,
     iv: anyhow::Result<Figure>,
@@ -191,16 +191,17 @@ fn print_sweep_cell(
     if let Err(e) = &iv {
         tracing::warn!("{err_ctx}: {e:#}");
     }
-    if let (Ok(i), Some(l)) = (&iv, &lv)
+    if ratio(iv.as_ref().ok(), lv.as_ref()).is_some()
+        && let (Ok(i), Some(l)) = (&iv, &lv)
         && let (Some(i), Some(l)) = (i.ts, l.ts)
-        && l > 0.0
     {
         rows.push((short.to_string(), metric_label.to_string(), i, l));
     }
+    let why = slow_suffix(&iv, lv.as_ref());
     let cells = figure_cells(&iv, lv.as_ref());
     // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
     println!(
-        "{}{note}",
+        "{}{why}{note}",
         sweep_row(short, metric_label, cells.each_ref().map(String::as_str))
     );
 }

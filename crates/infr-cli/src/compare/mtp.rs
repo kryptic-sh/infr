@@ -130,9 +130,35 @@ impl ModelBench {
     }
 }
 
+/// A tool's own MTP speedup, `mtp` over its `base` figure: `None` without both rates, or where
+/// the base has slow reps, since its mean is then no rate to divide by.
+pub(super) fn mtp_speedup(base: Option<&Figure>, mtp: Option<f64>) -> Option<f64> {
+    let base = base.filter(|f| !f.slow_reps())?.ts.filter(|&b| b > 0.0)?;
+    Some(mtp? / base)
+}
+
 /// Whether `infr compare` / `infr compare --sweep` should run the MTP speculative-decode arm for a
 /// model: requires both that MTP is enabled (`infr_llama::mtp::mtp_enabled()`) and that the model
 /// carries an MTP (`nextn.*`) head.
 pub(super) fn should_compare_mtp(has_head: bool) -> bool {
     infr_llama::mtp::mtp_enabled() && has_head
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_base_figure_with_slow_reps_gives_no_mtp_speedup() {
+        let figure = |rates: [f64; 3]| {
+            let reps = rates.map(|ts| Rep { ts, secs: 2.0 }).to_vec();
+            Figure::of(&[Run::new(&Cell::tg(128, 0), reps, 1)])
+        };
+        let steady = figure([100.0, 100.0, 100.0]);
+        let slow = figure([100.0, 100.0, 10.0]);
+        assert_eq!(mtp_speedup(Some(&steady), Some(150.0)), Some(1.5));
+        assert_eq!(mtp_speedup(Some(&slow), Some(150.0)), None);
+        assert_eq!(mtp_speedup(Some(&steady), None), None);
+        assert_eq!(mtp_speedup(None, Some(150.0)), None);
+    }
 }

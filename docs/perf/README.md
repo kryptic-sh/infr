@@ -139,6 +139,15 @@ either table. Record unrun cells as a concise `Not run:` sub-bullet under the
 corresponding `Run` entry in `### Runs`, naming the model, shapes and reason
 (e.g. context window or VRAM limit).
 
+A cell that `infr compare` calls not comparable for slow reps
+([the rule](benchmarking.md#the-warm-up-before-a-figure)) has no ratio, so it
+goes in neither table: record it under its run as a `Not comparable:`
+sub-bullet, naming the model, the shape, and both tools' fastest and slowest
+rep. In the details table the slowest is the low end of a tool's `min-max`, and
+the fastest is the `(fastest …)` beside a marked side and the high end of the
+other's, whose `min-max` covers counted reps only; `--json` has every
+`fastest_t_s`.
+
 Under the two tables, `### Runs` is a concise **bullet-only** provenance list
 containing **only** the runs referenced by the two tables. A `Runs` entry gives
 the date, the `infr` sha, the compared engine's `build_commit` (and fork or

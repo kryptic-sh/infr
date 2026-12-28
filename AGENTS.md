@@ -577,9 +577,10 @@ on every command. Run GPU commands one at a time.
   as long as its restore took (`infr bench --rep-pause-ms`). It prints a
   `Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama` markdown table
   (`--json` for one JSON object), with an unrunnable cell listed as
-  `not run: context` or `not run: memory`. It shells out to `llama-bench` (on
-  `PATH`, or `--llama-bench <path>`; build it from `ref/llama.cpp` with Vulkan),
-  same device and `-ngl` for both. For Prism ML Bonsai models, always pass
+  `not run: context` or `not run: memory`, and one with slow reps as
+  `not comparable: slow reps`. It shells out to `llama-bench` (on `PATH`, or
+  `--llama-bench <path>`; build it from `ref/llama.cpp` with Vulkan), same
+  device and `-ngl` for both. For Prism ML Bonsai models, always pass
   `--llama-bench` pointing to a `llama-bench` built from the Bonsai fork
   (`ref/llama.cpp-bonsai`, https://github.com/PrismML-Eng/llama.cpp) rather than
   upstream `ref/llama.cpp`, because the fork carries better overall Bonsai

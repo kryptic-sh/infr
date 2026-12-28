@@ -756,3 +756,66 @@ fn the_header_gives_the_order_the_cells_run_in() {
         assert!(other.contains("ABBA order, llama-bench"), "{other}");
     }
 }
+
+#[test]
+fn a_cell_with_slow_reps_has_marked_figures_and_no_ratio() {
+    let steady = || ran(&[&[871.0, 871.0, 871.0]]);
+    let bad = || ran(&[&[88.0, 101.0, 9.0]]);
+    let r = row(steady(), bad());
+    assert_eq!(
+        r.table_row(),
+        "| Qwen3-0.6B | Q4_K_M | pp512@d0 | 871 | 66.0\u{a7} | not comparable: slow reps \
+         (llama.cpp) |"
+    );
+    let json = r.to_json();
+    assert_eq!(json["ratio"], Value::Null);
+    assert_eq!(json["not_comparable"], json!(["llama_cpp"]));
+    assert_eq!(json["llama_cpp"]["rounds"][0]["fastest_t_s"], 101.0);
+    assert!(
+        r.detail_row()
+            .contains("| 871-871 | 9.0-101 (fastest 101) |"),
+        "{}",
+        r.detail_row()
+    );
+    assert_eq!(json["llama_cpp"]["slow_reps"], true);
+    assert_eq!(json["infr"]["slow_reps"], false);
+    assert_eq!(json["llama_cpp"]["avg"], 66.0);
+    // The reps themselves are as they were.
+    assert_eq!(json["llama_cpp"]["rounds"][0]["reps"][3]["counted"], true);
+
+    let both = row(bad(), bad());
+    assert!(
+        both.table_row().ends_with("slow reps (infr, llama.cpp) |"),
+        "{}",
+        both.table_row()
+    );
+    assert_eq!(
+        both.to_json()["not_comparable"],
+        json!(["infr", "llama_cpp"])
+    );
+    assert_eq!(
+        row(steady(), steady()).to_json()["not_comparable"],
+        json!([])
+    );
+
+    let Side::Ran(rounds) = bad() else {
+        unreachable!()
+    };
+    let partial = row(Side::Partial(rounds, "memory".into()), steady());
+    assert_eq!(
+        partial.table_row(),
+        "| Qwen3-0.6B | Q4_K_M | pp512@d0 | 66.0\u{a7} (partial: memory) | 871 | not \
+         comparable: slow reps (infr) |"
+    );
+    let alone = row(bad(), Side::NotRun("not run: memory".into()));
+    assert_eq!(
+        alone.table_row(),
+        "| Qwen3-0.6B | Q4_K_M | pp512@d0 | 66.0\u{a7} | not run: memory | not comparable: slow \
+         reps (infr) |"
+    );
+    assert_eq!(alone.to_json()["ratio"], Value::Null);
+    assert_eq!(
+        standard_json(&opts(&[], &[]), &[])["slow_rep_share"],
+        SLOW_REP_SHARE
+    );
+}

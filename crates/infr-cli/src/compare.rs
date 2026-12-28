@@ -15,8 +15,11 @@ mod sweep;
 
 use cells::{Cell, fmt_ratio, fmt_ts, parse_turn};
 use diffusion::dg_compare_measure;
-use mtp::should_compare_mtp;
-use reps::{Figure, Rep, Run, depth_note, infr_reps, llama_reps, measure, rep_secs, rule_note};
+use mtp::{mtp_speedup, should_compare_mtp};
+use reps::{
+    Figure, Rep, Run, depth_note, infr_reps, llama_reps, measure, ratio, ratio_text, rep_secs,
+    rule_note, slow_note,
+};
 use restore::{restore_ms, run_timing_stderr};
 pub use standard::{StandardOpts, cmd_compare_standard};
 pub use sweep::cmd_compare_sweep;
@@ -498,10 +501,7 @@ impl ModelBench {
 fn figure_cells(i: &anyhow::Result<Figure>, l: Option<&Figure>) -> [String; 5] {
     let is = i.as_ref().map_or_else(|_| "ERR".into(), Figure::text);
     let ls = l.map_or_else(|| "NA".into(), Figure::text);
-    let ratio = match (i.as_ref().ok().and_then(|f| f.ts), l.and_then(|f| f.ts)) {
-        (Some(iv), Some(lv)) if lv > 0.0 => fmt_ratio(iv / lv),
-        _ => "-".into(),
-    };
+    let ratio = ratio_text(ratio(i.as_ref().ok(), l));
     let ifirst = i.as_ref().map_or_else(|_| "-".into(), Figure::first_text);
     let lfirst = l.map_or_else(|| "-".into(), Figure::first_text);
     [is, ls, ratio, ifirst, lfirst]
@@ -509,13 +509,20 @@ fn figure_cells(i: &anyhow::Result<Figure>, l: Option<&Figure>) -> [String; 5] {
 
 /// One row of [`cmd_compare`]'s tables: the figures, their ratio and each tool's first rep. A
 /// failed infr run is `ERR` in its cell, and what it said goes to the log: the cell has no room
-/// for it.
+/// for it. A row that is not comparable says why at its end ([`slow_suffix`]).
 fn compare_row(label: &str, i: anyhow::Result<Figure>, l: Option<Figure>) -> String {
     if let Err(e) = &i {
         tracing::warn!("infr bench failed ({label}): {e:#}");
     }
+    let why = slow_suffix(&i, l.as_ref());
     let [is, ls, ratio, ifirst, lfirst] = figure_cells(&i, l.as_ref());
-    format!("{label:<17} | {is:>10} | {ls:>10} | {ratio:>10} | {ifirst:>10} | {lfirst:>11}")
+    format!("{label:<17} | {is:>10} | {ls:>10} | {ratio:>10} | {ifirst:>10} | {lfirst:>11}{why}")
+}
+
+/// What follows a row of `infr compare` or `--sweep` that has no ratio for its slow reps, whose
+/// column has no room to say so.
+fn slow_suffix(i: &anyhow::Result<Figure>, l: Option<&Figure>) -> String {
+    slow_note(i.as_ref().ok(), l).map_or_else(String::new, |why| format!("  {why}"))
 }
 
 fn print_compare_row(label: String, i: anyhow::Result<Figure>, l: Option<Figure>, note: &str) {
@@ -675,17 +682,8 @@ pub fn cmd_compare(
         // Each tool's own speedup (mtp/base) — NOT an infr-vs-llama ratio, so computed here rather
         // than through `print_compare_row`'s ratio column (which is always infr/llama at one
         // shape).
-        let infr_speedup = match (
-            infr_base.as_ref().ok().and_then(|f| f.ts),
-            infr_mtp.as_ref(),
-        ) {
-            (Some(b), Ok(&m)) if b > 0.0 => Some(m / b),
-            _ => None,
-        };
-        let llama_speedup = match (llama_base.as_ref().and_then(|f| f.ts), llama_mtp) {
-            (Some(b), Some(m)) if b > 0.0 => Some(m / b),
-            _ => None,
-        };
+        let infr_speedup = mtp_speedup(infr_base.as_ref().ok(), infr_mtp.as_ref().ok().copied());
+        let llama_speedup = mtp_speedup(llama_base.as_ref(), llama_mtp);
         // infr-vs-llama @ baseline
         print_compare_row(Cell::tg(N, 0).label(), infr_base, llama_base, "");
         // infr-vs-llama @ MTP

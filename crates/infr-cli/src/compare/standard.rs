@@ -4,12 +4,13 @@
 //! (`docs/perf/README.md`), which is filled in when the output is pasted.
 
 use super::cells::{
-    ABBA, Cell, Tool, fmt_ratio, fmt_ts, load_1min, model_dir_name, parse_turn, refusal,
-    split_model_name, standard_cells,
+    ABBA, Cell, Tool, fmt_ts, load_1min, model_dir_name, parse_turn, refusal, split_model_name,
+    standard_cells,
 };
 use super::reps::{
-    DRIFT_MAX, Figure, MAX_RUN_REPS, Rep, Run, WARMUP_WORK_SECS, depth_note, infr_reps, llama_reps,
-    measure, rep_secs, rule_note,
+    DRIFT_MAX, Figure, MAX_RUN_REPS, Rep, Run, SLOW_REP_SHARE, WARMUP_WORK_SECS, depth_note,
+    fastest_rate, infr_reps, llama_reps, measure, ratio, ratio_text, rep_secs, rule_note,
+    slow_note,
 };
 use super::restore::restore_ms;
 use super::{ModelBench, llama_kv_flags, reads_restore};
@@ -113,6 +114,7 @@ fn run_json(run: &Run) -> Value {
         "drift": run.drifts(),
         "short": run.short(),
         "rep_pause_ms": run.pause_ms(),
+        "fastest_t_s": run.fastest_ts(),
     })
 }
 
@@ -124,9 +126,14 @@ impl Side {
         }
     }
 
-    /// The mean of the rounds' means ([`Figure::of`]).
+    /// The figure of the rounds that ran ([`Figure::of`]).
+    fn figure(&self) -> Figure {
+        Figure::of(self.rounds())
+    }
+
+    /// The mean of the rounds' means.
     fn avg(&self) -> Option<f64> {
-        Figure::of(self.rounds()).ts
+        self.figure().ts
     }
 
     /// What the t/s column shows.
@@ -140,16 +147,20 @@ impl Side {
         }
     }
 
-    /// `min-max` over every counted rep, the half of a result an average deletes.
+    /// `min-max` over every counted rep, the half of a result an average deletes. A side with
+    /// slow reps also gives the rate they were judged by, which may be none of those.
     fn spread(&self) -> String {
         let reps = || self.rounds().iter().flat_map(|r| r.counted()).map(|r| r.ts);
         let lo = reps().fold(f64::INFINITY, f64::min);
         let hi = reps().fold(f64::NEG_INFINITY, f64::max);
-        if lo.is_finite() && hi.is_finite() {
-            format!("{}-{}", fmt_ts(lo), fmt_ts(hi))
-        } else {
-            "-".to_string()
+        if !(lo.is_finite() && hi.is_finite()) {
+            return "-".to_string();
         }
+        let range = format!("{}-{}", fmt_ts(lo), fmt_ts(hi));
+        if !self.figure().slow_reps() {
+            return range;
+        }
+        format!("{range} (fastest {})", fmt_ts(fastest_rate(self.rounds())))
     }
 
     /// The first rep of each round, `-` where the tool did not run.
@@ -198,6 +209,7 @@ impl Side {
             "avg": self.avg(),
             "drift": drifts(runs),
             "short": runs.iter().any(Run::short),
+            "slow_reps": self.figure().slow_reps(),
             "rounds": runs.iter().map(run_json).collect::<Vec<_>>(),
         });
         if let Some(why) = failure {
@@ -296,13 +308,12 @@ impl CellRow {
         }
     }
 
-    /// infr over llama.cpp, when both tools ran every round and llama.cpp's figure is positive.
+    /// [`ratio`] of the two sides, when both tools ran every round.
     fn ratio(&self) -> Option<f64> {
         match (&self.infr, &self.llama) {
-            (Side::Ran(_), Side::Ran(_)) => match (self.infr.avg(), self.llama.avg()) {
-                (Some(i), Some(l)) if l > 0.0 => Some(i / l),
-                _ => None,
-            },
+            (Side::Ran(_), Side::Ran(_)) => {
+                ratio(Some(&self.infr.figure()), Some(&self.llama.figure()))
+            }
             _ => None,
         }
     }
@@ -315,7 +326,8 @@ impl CellRow {
             self.shape,
             self.infr.text(),
             self.llama.text(),
-            self.ratio().map_or_else(|| "-".to_string(), fmt_ratio)
+            slow_note(Some(&self.infr.figure()), Some(&self.llama.figure()))
+                .unwrap_or_else(|| ratio_text(self.ratio()))
         )
     }
 
@@ -336,12 +348,18 @@ impl CellRow {
     }
 
     fn to_json(&self) -> Value {
+        let slow: Vec<&str> = [("infr", &self.infr), ("llama_cpp", &self.llama)]
+            .into_iter()
+            .filter(|(_, side)| side.figure().slow_reps())
+            .map(|(key, _)| key)
+            .collect();
         json!({
             "shape": self.shape,
             "load_1min": self.load,
             "infr": self.infr.to_json(),
             "llama_cpp": self.llama.to_json(),
             "ratio": self.ratio(),
+            "not_comparable": slow,
         })
     }
 }
@@ -648,6 +666,7 @@ fn standard_json(opts: &StandardOpts, runs: &[ModelRun]) -> Value {
         "warmup_work_secs": WARMUP_WORK_SECS,
         "max_run_reps": MAX_RUN_REPS,
         "drift_max": DRIFT_MAX,
+        "slow_rep_share": SLOW_REP_SHARE,
         "rounds": ROUNDS,
         "depth_note": note_at_depth(runs, opts),
         "llama_bench": opts.llama_bench,

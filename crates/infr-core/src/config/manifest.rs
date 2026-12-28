@@ -487,39 +487,39 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
     ),
     (
         "INFR_TOL_MODELS",
-        "tolerance gate: the models `measure_gpu_tolerance` scores (infr-llama/tests/gpu_tolerance.rs).",
+        "tolerance gate: the models `measure_gpu_tolerance` and `measure_metal_tolerance` score (infr-llama/tests/gpu_tolerance.rs, infr-llama/tests/support/metal.rs).",
     ),
     (
         "INFR_TOL_ONLY",
-        "tolerance gate: restricts the measurement to the named configurations (infr-llama/tests/support/forced.rs).",
+        "tolerance gate: restricts the measurement to the named configurations (infr-llama/tests/support/measure.rs).",
     ),
     (
         "INFR_TOL_PROMPTS",
-        "tolerance gate: restricts the measurement to the listed prompts (infr-llama/tests/support/forced.rs).",
+        "tolerance gate: restricts the measurement to the listed prompts (infr-llama/tests/support/measure.rs).",
     ),
     (
         "INFR_TOL_SUBMIT",
-        "tolerance gate: the submit splitter's cap for the measured run (infr-llama/tests/support/forced.rs).",
+        "tolerance gate: the submit splitter's cap for the measured run (infr-llama/tests/support/measure.rs).",
     ),
     (
         "INFR_TOL_UBATCH",
-        "tolerance gate: the prefill chunk height of the measured run (infr-llama/tests/support/forced.rs).",
+        "tolerance gate: the prefill chunk height of the measured run (infr-llama/tests/support/measure.rs).",
     ),
     (
         "INFR_TOL_HEAD",
-        "tolerance gate: which prefill rows get the harness's head, `last` or `off` (infr-llama/tests/support/forced.rs).",
+        "tolerance gate: which prefill rows get the harness's head, `last` or `off` (infr-llama/tests/support/measure.rs).",
     ),
     (
         "INFR_TOL_REPLAY",
-        "tolerance gate: `0` runs the Vulkan decode on the per-token static path instead of a replay (infr-llama/tests/support/forced.rs).",
+        "tolerance gate: `0` runs the Vulkan decode on the per-token static path instead of a replay (infr-llama/tests/support/measure.rs).",
     ),
     (
         "INFR_TOL_ROWS",
-        "tolerance gate: prints per-row comparison lines (infr-llama/tests/support/forced.rs).",
+        "tolerance gate: prints per-row comparison lines (infr-llama/tests/support/measure.rs).",
     ),
     (
         "INFR_TOL_SPLIT",
-        "tolerance gate: ends the prompt after this many tokens, keeping the reference's sequence (infr-llama/tests/support/forced.rs).",
+        "tolerance gate: ends the prompt after this many tokens, keeping the reference's sequence (infr-llama/tests/support/measure.rs).",
     ),
     (
         "INFR_TOL_DEPTH",
@@ -531,7 +531,7 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
     ),
     (
         "INFR_TOL_OWN_ROUTING",
-        "tolerance gate: leaves the Vulkan run on its own MoE routers instead of the reference's (infr-llama/tests/support/forced.rs).",
+        "tolerance gate: leaves the Vulkan run on its own MoE routers instead of the reference's (infr-llama/tests/support/measure.rs).",
     ),
     (
         "INFR_TOL_REFCACHE",

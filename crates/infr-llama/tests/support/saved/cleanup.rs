@@ -101,7 +101,9 @@ fn own_files(dir: &Path) -> Result<Vec<PathBuf>> {
 pub(super) fn bytes_under(dir: &Path) -> Result<u64> {
     let mut bytes = 0;
     for entry in entries(dir)? {
-        let Some(meta) = unless_gone(|| entry.metadata())? else {
+        let Some(meta) = unless_gone(|| entry.metadata())
+            .with_context(|| format!("look at {}", entry.path().display()))?
+        else {
             continue;
         };
         bytes += if meta.is_dir() {

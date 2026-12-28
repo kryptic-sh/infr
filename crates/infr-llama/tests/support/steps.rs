@@ -42,7 +42,11 @@ pub fn gate_deep(key: &str) {
 pub fn measure(key: &str) {
     match split() {
         None => forced::measure(key),
-        Some(split) => measure_step(&split, key),
+        Some(split) => {
+            // Only `run` opens a device; the others price the host's memory without one.
+            let integrated = || split.step == Step::Run && forced::integrated_device();
+            measure_step(&split, key, &root(), || Measurement::open(key, integrated));
+        }
     }
 }
 
@@ -138,8 +142,7 @@ fn stored_cache() -> RefCache {
     RefCache::open(&root, Mode::Stored, |l| eprintln!("{l}")).unwrap_or_else(|e| panic!("{e:#}"))
 }
 
-/// The device `run` makes its runs on. Without one nothing is saved, and an older run of the
-/// name would be scored as this one.
+/// The device `run` makes its runs on. Without one the step has made none, and fails.
 fn device_to_run_on(checked: Option<forced::Checked>) -> forced::Checked {
     checked.expect("the `run` step makes the device's runs, and there is no Vulkan device")
 }
@@ -154,7 +157,7 @@ fn save(
     card: Card,
     ask: impl FnOnce(&gate::Reference<'_>, &dyn gate::Device) -> Option<String>,
 ) -> Option<String> {
-    // Before the saved case is touched: a missing reference leaves it as it was.
+    // Ahead of the recording, so that a missing reference saves nothing.
     let reference = gate::Reference::cached(reference, cache)
         .unwrap_or_else(|e| panic!("{e:#} (the `prepare` step stores the references)"));
     let recorder = store.record(device).unwrap_or_else(|e| panic!("{e:#}"));
@@ -193,7 +196,9 @@ fn nothing_to_score(store: &Store) {
 /// A gate case, shallow or deep.
 struct Subject<'a> {
     key: &'a str,
-    deep: Option<forced::DeepSettings>,
+    /// What reads a deep case's settings: a malformed one panics, so it is read only where the
+    /// step can end.
+    deep: Option<fn() -> forced::DeepSettings>,
     /// Where its saved runs live.
     root: PathBuf,
 }
@@ -210,7 +215,7 @@ impl<'a> Subject<'a> {
     fn deep(key: &'a str) -> Self {
         Self {
             key,
-            deep: Some(forced::deep_settings()),
+            deep: Some(forced::deep_settings),
             root: root(),
         }
     }
@@ -221,9 +226,13 @@ impl<'a> Subject<'a> {
         format!("{kind}-{}", self.key)
     }
 
+    fn settings(&self) -> Option<forced::DeepSettings> {
+        self.deep.map(|read| read())
+    }
+
     /// How the lines name it.
     fn shown(&self) -> String {
-        match &self.deep {
+        match self.settings() {
             Some(d) => format!("{} at depth {}", self.key, d.depth),
             None => self.key.to_string(),
         }
@@ -231,8 +240,8 @@ impl<'a> Subject<'a> {
 
     fn open(&self) -> Option<Case> {
         let mut case = forced::open_or_skip(self.key)?;
-        if let Some(d) = &self.deep {
-            forced::apply_deep(self.key, &mut case, d);
+        if let Some(d) = self.settings() {
+            forced::apply_deep(self.key, &mut case, &d);
         }
         Some(case)
     }
@@ -270,8 +279,8 @@ impl<'a> Subject<'a> {
                      (CI set, INFR_TOL_REFCACHE=off or clear, or it did not open)",
                 ),
             ),
-            Step::Run => self.run(split),
-            Step::Score => self.score(split, self.plan(), forced::ref_cache()),
+            Step::Run => self.run(split, || self.open()),
+            Step::Score => self.score(split, self.plan(), forced::ref_cache(), || self.open()),
         }
     }
 
@@ -299,7 +308,12 @@ impl<'a> Subject<'a> {
         not_judged(split, &shown, "prepared");
     }
 
-    fn run(&self, split: &Split) {
+    /// Save the device's runs of the case `open` gives.
+    fn run(&self, split: &Split, open: impl FnOnce() -> Option<Case>) {
+        // First, so that no end of this step, a skip or a panic, leaves an older case of the
+        // name for `score` to take as its result.
+        let store = store(&self.root, split, &self.case_name());
+        store.discard().unwrap_or_else(|e| panic!("{e:#}"));
         let shown = self.shown();
         let limit = if self.deep.is_some() {
             forced::DEEP_GATE_TIMEOUT
@@ -310,7 +324,7 @@ impl<'a> Subject<'a> {
         // Before anything else: a build may replace the file meanwhile.
         let binary = saved::binary_hash().unwrap_or_else(|e| panic!("{e:#}"));
         saved::sweep(&self.root, SystemTime::now()).unwrap_or_else(|e| panic!("{e:#}"));
-        let Some(case) = self.open() else {
+        let Some(case) = open() else {
             return not_judged(split, &shown, "skipped");
         };
         let key = self.key;
@@ -323,7 +337,6 @@ impl<'a> Subject<'a> {
             forced::check_room(case.bytes, case.bytes)
         };
         let checked = device_to_run_on(checked);
-        let store = store(&self.root, split, &self.case_name());
         if let Err(why) = &checked.room {
             eprintln!("skip: {key} {why}, on {}", checked.device);
             store
@@ -376,10 +389,11 @@ impl<'a> Subject<'a> {
         split: &Split,
         (table, plan): (&str, gate::RopeRuns<'_>),
         cache: Option<&RefCache>,
+        open: impl FnOnce() -> Option<Case>,
     ) {
         let binary = saved::binary_hash().unwrap_or_else(|e| panic!("{e:#}"));
         let store = store(&self.root, split, &self.case_name());
-        let Some(case) = self.open() else {
+        let Some(case) = open() else {
             return nothing_to_score(&store);
         };
         let identity = Identity::of(&binary, &case, &plan.runs, selections())
@@ -461,13 +475,15 @@ impl<'a> Subject<'a> {
 
 /// [`forced::measure`] in one step of a saved run. It gates nothing, so a case that is read
 /// whole is removed by `score`.
-fn measure_step(split: &Split, key: &str) {
-    let binary = saved::binary_hash().unwrap_or_else(|e| panic!("{e:#}"));
+fn measure_step(split: &Split, key: &str, root: &Path, open: impl FnOnce() -> Option<Measurement>) {
     let shown = format!("the {key} measurement");
-    let store = store(&root(), split, &format!("measure-{key}"));
-    // Only `run` opens a device; the others price the host's memory without one.
-    let integrated = || split.step == Step::Run && forced::integrated_device();
-    let Some(measurement) = Measurement::open(key, integrated) else {
+    let store = store(root, split, &format!("measure-{key}"));
+    if split.step == Step::Run {
+        // As a gate case's `run` does.
+        store.discard().unwrap_or_else(|e| panic!("{e:#}"));
+    }
+    let binary = saved::binary_hash().unwrap_or_else(|e| panic!("{e:#}"));
+    let Some(measurement) = open() else {
         return match split.step {
             Step::Score => nothing_to_score(&store),
             Step::Prepare | Step::Run => not_judged(split, &shown, "skipped"),
@@ -487,7 +503,7 @@ fn measure_step(split: &Split, key: &str) {
             not_judged(split, &shown, "prepared");
         }
         Step::Run => {
-            saved::sweep(&root(), SystemTime::now()).unwrap_or_else(|e| panic!("{e:#}"));
+            saved::sweep(root, SystemTime::now()).unwrap_or_else(|e| panic!("{e:#}"));
             let identity = identity();
             let case = &measurement.case;
             let checked = device_to_run_on(forced::check_room(case.bytes, case.bytes));
@@ -622,7 +638,7 @@ fn score(subject: &Subject, runs: &[(&str, PathClass)]) {
         runs: runs.to_vec(),
         skipped: Vec::new(),
     };
-    subject.score(&named(Step::Score), (KEY, plan), None);
+    subject.score(&named(Step::Score), (KEY, plan), None, || subject.open());
 }
 
 /// `score` judges what a run saved, on no device: a run within its rows passes and is removed,
@@ -752,6 +768,118 @@ fn a_held_case_that_cannot_be_opened_fails_the_score() {
         .unwrap();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| nothing_to_score(&store)))
         .expect_err("a held case passed unopened");
+}
+
+/// A shallow case older than the step under test, unscored.
+fn hold(store: &Store, case: &gate::Case) {
+    let identity = identity_of(case, &RUNS);
+    store
+        .skip(identity, stand_in_card(), "commit", "an older one")
+        .unwrap();
+}
+
+/// However a `run` step ends without saving a case, none of its name is left to be scored, and
+/// no case of another name or run is touched.
+#[test]
+fn a_run_step_leaves_no_older_case_of_its_name() {
+    let root = Root::new("steps-run-discards");
+    let split = named(Step::Run);
+    let other_run = Split {
+        step: Step::Run,
+        run: "another".to_string(),
+    };
+    let case = subject(&root).open().expect("synthetic model");
+    let shallow = subject(&root);
+    let deep = Subject {
+        deep: Some(|| forced::DeepSettings {
+            depth: 1,
+            emulate: false,
+        }),
+        ..subject(&root)
+    };
+    let unreadable = Subject {
+        deep: Some(|| panic!("a malformed setting")),
+        ..subject(&root)
+    };
+    let measured = format!("measure-{KEY}");
+    let skip = || None;
+    let required = || panic!("no model, and it is required");
+    // Each end of a step, the case it is of, and whether it fails the step.
+    let ends: [(&str, &str, bool, &dyn Fn()); 7] = [
+        ("gate skip", &shallow.case_name(), false, &|| {
+            shallow.run(&split, skip)
+        }),
+        ("gate failure", &shallow.case_name(), true, &|| {
+            shallow.run(&split, required)
+        }),
+        ("deep skip", &deep.case_name(), false, &|| {
+            deep.run(&split, skip)
+        }),
+        ("deep failure", &deep.case_name(), true, &|| {
+            deep.run(&split, required)
+        }),
+        ("deep settings", &unreadable.case_name(), true, &|| {
+            unreadable.run(&split, skip)
+        }),
+        ("measurement skip", &measured, false, &|| {
+            measure_step(&split, KEY, &root.0, || None)
+        }),
+        ("measurement failure", &measured, true, &|| {
+            measure_step(&split, KEY, &root.0, || panic!("required"))
+        }),
+    ];
+    for (end, name, fails, step) in ends {
+        let own = store(&root.0, &split, name);
+        let beside = store(&root.0, &split, "seam-other");
+        let elsewhere = store(&root.0, &other_run, name);
+        for held in [&own, &beside, &elsewhere] {
+            hold(held, &case);
+        }
+        // A failed scoring's case goes too: it could be scored again.
+        own.lock().unwrap().keep_failed().unwrap();
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(step));
+        assert_eq!(ended.is_err(), fails, "{end}");
+        assert!(!own.dir().exists(), "{end}: the older case is still there");
+        assert!(beside.dir().exists(), "{end}: another case was removed");
+        assert!(elsewhere.dir().exists(), "{end}: another run's was removed");
+    }
+}
+
+/// After a `run` step that skipped, `score` skips too while the model is missing, and fails once
+/// it is there: nothing was saved for it to judge.
+#[test]
+fn score_finds_nothing_after_a_run_step_that_skipped() {
+    let root = Root::new("steps-after-skip");
+    let subject = subject(&root);
+    let split = named(Step::Run);
+    let case = subject.open().expect("synthetic model");
+    let measured = format!("measure-{KEY}");
+    for name in [subject.case_name(), measured] {
+        hold(&store(&root.0, &split, &name), &case);
+    }
+    subject.run(&split, || None);
+    measure_step(&split, KEY, &root.0, || None);
+
+    let plan = gate::RopeRuns {
+        runs: RUNS.to_vec(),
+        skipped: Vec::new(),
+    };
+    subject.score(&named(Step::Score), (KEY, plan), None, || None);
+    measure_step(&named(Step::Score), KEY, &root.0, || None);
+
+    let gate = || score(&subject, &RUNS);
+    let measurement = || {
+        measure_step(&named(Step::Score), KEY, &root.0, || {
+            Measurement::open(KEY, || false)
+        })
+    };
+    let scores: [&dyn Fn(); 2] = [&gate, &measurement];
+    for scoring in scores {
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(scoring))
+            .expect_err("something was there to score");
+        let why = failed.downcast_ref::<String>().expect("a message");
+        assert!(why.contains("no saved run"), "{why}");
+    }
 }
 
 #[test]

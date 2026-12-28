@@ -97,14 +97,16 @@ struct Entry {
     sha256: String,
 }
 
-fn read_manifest(path: &Path) -> Result<Vec<u8>> {
-    let bytes = std::fs::metadata(path)?.len();
+fn read_manifest(path: &Path, cap: u64) -> Result<Vec<u8>> {
+    let bytes = std::fs::metadata(path)
+        .with_context(|| format!("look at {}", path.display()))?
+        .len();
     ensure!(
-        bytes <= MANIFEST_MAX_BYTES,
-        "{} holds {bytes} bytes, past the {MANIFEST_MAX_BYTES} a manifest may",
+        bytes <= cap,
+        "{} holds {bytes} bytes, past the {cap} a manifest may",
         path.display()
     );
-    Ok(std::fs::read(path)?)
+    std::fs::read(path).with_context(|| format!("read {}", path.display()))
 }
 
 fn record_file(place: usize) -> String {
@@ -118,6 +120,7 @@ pub struct Store {
     run: String,
     case: String,
     cap: u64,
+    manifest_cap: u64,
 }
 
 /// A case while this process holds it: every read, write and removal of it is made under one.
@@ -125,6 +128,7 @@ pub struct Store {
 /// refused, as another process's would.
 pub struct Held {
     dir: PathBuf,
+    manifest_cap: u64,
     _lock: FileLock,
 }
 
@@ -180,6 +184,13 @@ impl Held {
             outcome,
         };
         let sealed = seal(MANIFEST_MAGIC, b"", &serde_json::to_vec(&manifest)?)?;
+        ensure!(
+            sealed.len() as u64 <= self.manifest_cap,
+            "the manifest of {} would hold {} bytes, past the {} a manifest may",
+            self.dir.display(),
+            sealed.len(),
+            self.manifest_cap
+        );
         write_sealed(&self.dir.join(MANIFEST), &sealed)
             .with_context(|| format!("write the manifest of {}", self.dir.display()))
     }
@@ -197,12 +208,19 @@ impl Store {
             run: run.to_string(),
             case: case.to_string(),
             cap: MAX_BYTES,
+            manifest_cap: MANIFEST_MAX_BYTES,
         })
     }
 
     /// [`Self::new`]'s store under another size cap than [`MAX_BYTES`].
     pub fn capped(mut self, cap: u64) -> Self {
         self.cap = cap;
+        self
+    }
+
+    /// [`Self::new`]'s store under another manifest cap than [`MANIFEST_MAX_BYTES`].
+    pub fn manifest_capped(mut self, cap: u64) -> Self {
+        self.manifest_cap = cap;
         self
     }
 
@@ -226,6 +244,7 @@ impl Store {
     fn held(&self, lock: FileLock) -> Held {
         Held {
             dir: self.dir(),
+            manifest_cap: self.manifest_cap,
             _lock: lock,
         }
     }
@@ -287,6 +306,14 @@ impl Store {
         })
     }
 
+    /// Remove what is saved of the case, saying so where no `score` has judged it. `run` does
+    /// this before anything can end it: an older case left there would be scored as its result.
+    pub fn discard(&self) -> Result<()> {
+        let held = self.lock_for_run()?;
+        self.note_replaced(&held);
+        held.remove()
+    }
+
     /// Save that the run skipped the case, and why.
     pub fn skip(&self, identity: Identity, card: Card, commit: &str, why: &str) -> Result<()> {
         let held = self.lock_for_run()?;
@@ -311,7 +338,7 @@ impl Store {
         if !path.is_file() {
             return None;
         }
-        let card = read_manifest(&path)
+        let card = read_manifest(&path, self.manifest_cap)
             .ok()
             .and_then(|data| {
                 let payload = unseal(&data, MANIFEST_MAGIC, b"").ok()?;
@@ -338,7 +365,7 @@ impl Store {
             path.is_file(),
             "no saved run at {dir}: the `run` step has to make it"
         );
-        let data = read_manifest(&path)?;
+        let data = read_manifest(&path, self.manifest_cap)?;
         let payload = unseal(&data, MANIFEST_MAGIC, b"")
             .map_err(|e| anyhow!("the manifest of {dir} is damaged ({e:?})"))?;
         let manifest: Manifest = serde_json::from_slice(payload)
@@ -359,10 +386,13 @@ impl Store {
         let mut left: HashMap<_, VecDeque<_>> = HashMap::new();
         for (place, entry) in entries.into_iter().enumerate() {
             let file = held.dir.join(record_file(place));
-            let found = std::fs::metadata(&file)
-                .ok()
-                .filter(std::fs::Metadata::is_file)
-                .with_context(|| format!("{} is missing", file.display()))?;
+            let found = match std::fs::metadata(&file) {
+                Ok(found) if found.is_file() => found,
+                Err(e) if e.kind() != ErrorKind::NotFound => {
+                    return Err(e).with_context(|| format!("look at {}", file.display()));
+                }
+                _ => bail!("{} is missing", file.display()),
+            };
             ensure!(
                 found.len() == entry.bytes,
                 "{} holds {} bytes where the run saved {}",

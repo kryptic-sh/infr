@@ -6566,11 +6566,15 @@ beside the reference cache. Use a name per card. Together they hold at most
 `MAX_BYTES` (`crates/infr-llama/tests/support/saved.rs`); a `run` that would
 pass it fails and saves nothing of its case. `score` refuses, without reading
 it, a saved file of another length than the one saved, and a manifest past
-`MANIFEST_MAX_BYTES`. A passing `score` removes the case. One that failed can be
-scored again, and one that failed or was never finished is kept for
-`FAILED_KEEP` and removed by the next `run` after that. A case not scored yet is
-never removed: `run` under the same name replaces it, saying so, and deleting
-its directory discards it.
+`MANIFEST_MAX_BYTES`, which `run` does not write either. A passing `score`
+removes the case. One that failed can be scored again, and one that failed or
+was never finished is kept for `FAILED_KEEP` and removed by the next `run` after
+that. A `run` step first removes the case of its run and name, saying so where
+no `score` has judged it, and only then looks for the model and the card: a step
+that skips or fails leaves nothing of that name to score. A case such a step
+never reached keeps what it held: one a filter or `INFR_TOL_MODELS` leaves out,
+a test cancelled after another's failure, a measurement after one that panicked.
+Nothing else removes a case not scored yet but deleting its directory.
 
 **What the split saves is the time the card is held.** `run` computes no
 reference, so it takes as long as the device needs, whatever is cached; one step

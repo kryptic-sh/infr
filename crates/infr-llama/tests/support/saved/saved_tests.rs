@@ -17,6 +17,7 @@ use infr_llama::tolerance::PathClass::{self, Float, Int8};
 use infr_llama::tolerance::gate::{
     self, CtxCall, Device, DriverCall, EmulatedPrompts, Event, ForcedCall, TailCall, Verdict,
 };
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -964,4 +965,70 @@ fn a_manifest_past_its_cap_is_refused_before_it_is_read() {
     let line = store.replaces(&store.lock().unwrap());
     let line = line.expect("an unscored case");
     assert!(line.contains("damaged manifest does not say"), "{line}");
+}
+
+#[test]
+fn a_manifest_past_its_cap_is_not_written() {
+    let root = Root::new("saved-manifest-write-cap");
+    let store = Store::new(&root.0, "run", "case")
+        .unwrap()
+        .manifest_capped(100);
+    let e = failure(store.skip(identity(), card(), "commit", "no room"));
+    assert!(e.contains("past the 100 a manifest may"), "{e}");
+    assert!(!store.dir().join("manifest.tolrun").exists(), "written");
+}
+
+/// A device whose KV context grows with every question.
+struct Rising(Cell<usize>);
+
+impl Device for Rising {
+    fn granted_ctx(&self, _: &CtxCall) -> Result<usize> {
+        self.0.set(self.0.get() + 1);
+        Ok(self.0.get())
+    }
+
+    fn forced(&self, _: &ForcedCall) -> Result<ForcedLogits> {
+        anyhow::bail!("no runs")
+    }
+
+    fn driver(&self, _: &DriverCall) -> Result<ForcedLogits> {
+        anyhow::bail!("no runs")
+    }
+
+    fn tail(&self, _: &TailCall) -> Result<GreedyTail> {
+        anyhow::bail!("no runs")
+    }
+}
+
+/// A call made twice is answered as the device answered it: in that order.
+#[test]
+fn answers_to_one_call_come_back_in_the_order_given() {
+    let root = Root::new("saved-order");
+    let store = Store::new(&root.0, "run", "case").unwrap();
+    let call = ctx_of_100();
+    let device = Rising(Cell::new(100));
+    let recorder = store.record(&device).unwrap();
+    for _ in 0..2 {
+        recorder.granted_ctx(&call).unwrap();
+    }
+    recorder.finish(identity(), card(), "commit").unwrap();
+    let saved = ready(&store);
+    let answers = [0, 1].map(|_| saved.granted_ctx(&call).unwrap());
+    assert_eq!(answers, [101, 102]);
+}
+
+/// A record that is there and cannot be looked at is reported as that, and not as missing.
+#[cfg(unix)]
+#[test]
+fn a_record_that_cannot_be_looked_at_is_not_called_missing() {
+    let root = Root::new("saved-unlookable");
+    let store = Store::new(&root.0, "run", "case").unwrap();
+    saved_ctx(&store, 100, &ctx_of_100());
+    let record = store.dir().join("record-00000.tolrun");
+    std::fs::remove_file(&record).unwrap();
+    // A link to itself: looking through it fails, and not for want of a file.
+    std::os::unix::fs::symlink(&record, &record).unwrap();
+    let e = refusal(&store, &identity(), None);
+    let want = format!("look at {}", record.display());
+    assert!(e.contains(&want) && !e.contains("is missing"), "{e}");
 }

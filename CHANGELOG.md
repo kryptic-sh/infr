@@ -14,9 +14,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and removed from every other reply as U+FDD0 to U+FDD4 are).
 - **`infr_llama::tolerance::oracle::Mode` has a `Stored` variant**, for a
   reference cache that serves stored entries only, without the canary.
-  `infr_llama::tolerance::gate` also gains the `Device` trait, with `Live`,
-  `check_on`, which judges the runs a given device answers with, and `ask_on`,
-  which asks a device for those runs and judges none.
 - **`SeamModel::bench_vulkan` takes a `rep_pause`**, the time it busy-waits
   before each rep, and `BenchPlacement` gains the field `rep_pause`.
 - **`infr compare --standard --json` gives each round a `rep_pause_ms`**, `null`
@@ -91,6 +88,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **The tolerance gate can take its runs from any device:**
+  `infr_llama::tolerance::gate` gains the `Device` trait, the calls it answers
+  (`CtxCall`, `ForcedCall`, `DriverCall`, `TailCall`), `Live`, which answers
+  them as they are asked, `check_on`, which judges the runs a given device
+  answers with, and `ask_on`, which asks a device for those runs and judges
+  none.
 - **A precision report serializes.** `infr_core::precision::PrecisionReport` and
   the types in it implement `Serialize` and `Deserialize`, in a format that is
   not stable, and `infr_core::precision::intern` gives the names in it their

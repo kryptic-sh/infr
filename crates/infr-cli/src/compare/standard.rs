@@ -3,20 +3,24 @@
 //! as one JSON object. A device page's table adds a final `Run` column keyed to its `Runs` list
 //! (`docs/perf/README.md`), which is filled in when the output is pasted.
 
-use super::cells::{
-    ABBA, Cell, Tool, fmt_ts, load_1min, model_dir_name, parse_turn, refusal, split_model_name,
-    standard_cells,
-};
+use super::cells::{ABBA, Cell, Tool, fmt_ts, parse_turn, standard_cells};
 use super::reps::{
     DRIFT_MAX, Figure, MAX_RUN_REPS, Rep, Run, SLOW_REP_SHARE, WARMUP_WORK_SECS, depth_note,
     fastest_rate, infr_reps, llama_reps, measure, ratio, ratio_text, rep_secs, rule_note,
     slow_note,
 };
 use super::restore::restore_ms;
+use super::stop::{Stop, Stopped};
 use super::{ModelBench, llama_kv_flags, reads_restore};
 use infr_core::config::Config;
+use models::{open_model, run_models};
+use progress::{STOPPED, STOPPED_CAUSE};
 use serde_json::{Value, json};
+use std::path::Path;
 use std::sync::Arc;
+
+mod models;
+mod progress;
 
 /// The build `infr` was made from, set by `infr-cli/build.rs`.
 const BUILD_SHA: &str = env!("INFR_BUILD_SHA");
@@ -36,6 +40,14 @@ pub enum Failure {
     Memory,
     /// The tool failed another way; the last line it said.
     Error(String),
+    /// A stop was requested before the run, or ended it.
+    Stopped,
+}
+
+impl From<Stopped> for Failure {
+    fn from(_: Stopped) -> Self {
+        Self::Stopped
+    }
 }
 
 impl Failure {
@@ -44,6 +56,7 @@ impl Failure {
         match self {
             Self::Memory => "memory".to_string(),
             Self::Error(e) => format!("error: {}", sanitize(e)),
+            Self::Stopped => STOPPED_CAUSE.to_string(),
         }
     }
 
@@ -52,6 +65,7 @@ impl Failure {
         match self {
             Self::Memory => "not run: memory".to_string(),
             Self::Error(_) => self.cause(),
+            Self::Stopped => STOPPED.to_string(),
         }
     }
 }
@@ -515,17 +529,17 @@ fn standard_run(
     match tool {
         Tool::Infr => {
             let pause = *pause_ms;
-            measure("infr", cell, reps, |n| {
+            measure("infr", cell, reps, &mb.stop, |n| {
                 mb.standard_infr(cell, n, pause, prov)
             })
             .map(|run| run.with_pause(pause))
         }
         Tool::Llama => {
             let mut restored = None;
-            let run = measure("llama-bench", cell, reps, |n| {
+            let run = measure("llama-bench", cell, reps, &mb.stop, |n| {
                 let (reps, ms) = mb.standard_llama(cell, n, prov)?;
                 restored = ms;
-                Ok(reps)
+                Ok::<_, Failure>(reps)
             })?;
             *pause_ms = restored;
             Ok(run.with_pause(restored))
@@ -545,6 +559,8 @@ pub struct StandardOpts<'a> {
     pub ubatch: usize,
     pub llama_bench: &'a str,
     pub json: bool,
+    /// Where `--json-out` keeps the object while the run goes on.
+    pub json_out: Option<&'a Path>,
 }
 
 /// One result line: on stdout, or on the log when `--json` keeps stdout for the object.
@@ -670,74 +686,33 @@ fn standard_json(opts: &StandardOpts, runs: &[ModelRun]) -> Value {
         "rounds": ROUNDS,
         "depth_note": note_at_depth(runs, opts),
         "llama_bench": opts.llama_bench,
+        "complete": runs.iter().all(ModelRun::finished),
         "models": runs.iter().map(ModelRun::to_json).collect::<Vec<_>>(),
     })
 }
 
-/// Every cell of `cells` on one model. A failure of the model itself (it does not resolve, it is
-/// not supported, its context cannot be read) is returned as a [`ModelRun`] with a status, never
-/// as an error: the models before and after it still report.
-fn run_model(
-    model: &str,
-    opts: &StandardOpts,
-    cells: &[Cell],
-    cfg: &Arc<Config>,
-    globals: &[std::ffi::OsString],
-) -> ModelRun {
-    let mb = match ModelBench::new(
-        model,
-        opts.dev,
-        opts.ngl,
-        opts.threads,
-        opts.reps,
-        opts.ubatch,
-        opts.llama_bench,
-        cfg.clone(),
-        globals,
-    ) {
-        Ok(mb) => mb,
-        Err(e) => return ModelRun::unresolved(model, &e),
-    };
-    let file = model_dir_name(&mb.gguf_path)
-        .filter(|_| mb.gguf_path.is_dir())
-        .or_else(|| mb.gguf_path.file_name()?.to_str().map(str::to_string))
-        .unwrap_or_else(|| model.to_string());
-    let (name, quant) = split_model_name(&file);
-    if mb.is_dg {
-        return ModelRun::failed(name, quant, None, "not run: unsupported".to_string());
+/// What follows the table: the JSON object, or the notes, details and footers.
+fn report(opts: &StandardOpts, runs: &[ModelRun]) {
+    if opts.json {
+        // print-ok: program OUTPUT — `infr compare --standard --json`; users pipe it.
+        println!("{}", standard_json(opts, runs));
+        return;
     }
-    let n_ctx_train = match infr_llama::trained_context(&mb.gguf_path) {
-        Ok(n) => n,
-        Err(e) => {
-            let why = format!("not run: context unknown ({})", sanitize(&format!("{e:#}")));
-            return ModelRun::failed(name, quant, None, why);
-        }
-    };
-    let mut run = ModelRun {
-        name,
-        quant,
-        n_ctx_train: Some(n_ctx_train),
-        prov: Provenance::default(),
-        rows: Vec::new(),
-        status: None,
-    };
-    for cell in cells {
-        let load = load_1min();
-        let (infr, llama) = match refusal(cell, n_ctx_train) {
-            Some(why) => (Side::NotRun(why.into()), Side::NotRun(why.into())),
-            None => {
-                let order = mb.round_order(cell);
-                let mut pause_ms = None;
-                run_cell(order, |tool| {
-                    standard_run(&mb, cell, opts.reps, tool, &mut pause_ms, &mut run.prov)
-                })
-            }
-        };
-        let row = CellRow::new(&run, cell, mb.matches_restore(cell), load, infr, llama);
-        emit(opts.json, &row.table_row());
-        run.rows.push(row);
+    if let Some(note) = note_at_depth(runs, opts) {
+        emit(false, &format!("\n{note}"));
     }
-    run
+    emit(
+        false,
+        "\nPer-rep spread, each run's first rep and the load at each cell's start:\n",
+    );
+    emit(false, DETAIL_HEADER);
+    for row in runs.iter().flat_map(|r| &r.rows) {
+        emit(false, &row.detail_row());
+    }
+    emit(false, "\nBuild and placement:\n");
+    for line in runs.iter().map(ModelRun::footer) {
+        emit(false, &line);
+    }
 }
 
 /// The lines above the table: what ran, in which order, and how the figures are taken.
@@ -758,7 +733,8 @@ fn header(opts: &StandardOpts) -> String {
 }
 
 /// `infr compare --standard <models...>`: the standard set on every model, both tools alternating
-/// in ABBA order, one markdown row per cell as it finishes (or one JSON object at the end).
+/// in ABBA order, one markdown row per cell as it finishes (or one JSON object at the end). A
+/// signal ends it early ([`super::stop`]).
 pub fn cmd_compare_standard(
     models: &[String],
     opts: &StandardOpts,
@@ -774,42 +750,15 @@ pub fn cmd_compare_standard(
     anyhow::ensure!(opts.reps > 0, "-r needs at least one repetition");
     llama_kv_flags(cfg)?;
     let cells = standard_cells(opts.depths, opts.gen_tokens, &turns);
-
-    emit(opts.json, &header(opts));
-    emit(opts.json, TABLE_HEADER);
-
-    let mut runs: Vec<ModelRun> = Vec::new();
-    for model in models {
-        let run = run_model(model, opts, &cells, cfg, globals);
-        if let Some(row) = run.status_row() {
-            emit(opts.json, &row);
-        }
-        runs.push(run);
-    }
-
-    if opts.json {
-        // print-ok: program OUTPUT — `infr compare --standard --json`; users pipe it.
-        println!("{}", standard_json(opts, &runs));
-    } else {
-        if let Some(note) = note_at_depth(&runs, opts) {
-            emit(false, &format!("\n{note}"));
-        }
-        emit(
-            false,
-            "\nPer-rep spread, each run's first rep and the load at each cell's start:\n",
-        );
-        emit(false, DETAIL_HEADER);
-        for row in runs.iter().flat_map(|r| &r.rows) {
-            emit(false, &row.detail_row());
-        }
-        emit(false, "\nBuild and placement:\n");
-        for line in runs.iter().map(ModelRun::footer) {
-            emit(false, &line);
-        }
-    }
-    Ok(())
+    run_models(models, opts, &cells, &Stop::latch(), |model| {
+        open_model(model, opts, cfg, globals)
+    })
 }
 
 #[cfg(test)]
 #[path = "standard_tests.rs"]
-mod tests;
+pub(super) mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "standard_stop_tests.rs"]
+pub(super) mod stop_tests;

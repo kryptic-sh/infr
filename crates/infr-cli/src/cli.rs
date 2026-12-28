@@ -519,9 +519,24 @@ pub enum Cmd {
         /// round's reps, their times and whether each counted (infr's rates as `infr bench --json`
         /// writes them, llama.cpp's at full precision), the means computed from them unrounded, the
         /// load, both tools' build and placement, and every model including those that did not run.
-        /// The progress rows go to stderr.
+        /// The progress rows go to stderr. A run ended by `SIGINT` or `SIGTERM` starts no further
+        /// process and still prints all of it, what was not measured as `not run: stopped` (or
+        /// `partial: stopped`), with `complete` false.
         #[arg(long, requires = "standard")]
         json: bool,
+        /// With `--standard`: keep the `--json` object in FILE, replaced whole before the first
+        /// cell and after every cell, so that a run that is killed or crashes leaves what it
+        /// measured. Until the run ends `complete` is false and the cells not come to are
+        /// `not run: not reached`. A FILE that cannot be written fails before anything is
+        /// measured; a later write that fails is warned of, and fails the command where the
+        /// last one did.
+        #[arg(
+            long,
+            requires = "standard",
+            conflicts_with = "sweep",
+            value_name = "FILE"
+        )]
+        json_out: Option<PathBuf>,
         /// Depth of the sweep's at-depth cells (`tg64@d<N>`, `pp4@d<N>`).
         #[arg(long, default_value_t = 4096)]
         sweep_depth: usize,

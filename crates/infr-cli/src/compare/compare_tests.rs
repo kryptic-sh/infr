@@ -1,4 +1,5 @@
 use super::diffusion::parse_llama_diffusion_cli_output;
+use super::stop::Stopped;
 use super::sweep::{nan_safe_ratio_cmp, resolve_failed_row};
 use super::*;
 use crate::test_log::logged;
@@ -48,6 +49,7 @@ pub(super) fn bench_harness(
         ubatch: 0,
         cfg: Arc::new(Config::default()),
         globals,
+        stop: Stop::latch(),
     }
 }
 
@@ -509,6 +511,7 @@ fn compare_commands_refuse_infr_only_kv_types_before_resolving_a_model() {
         ubatch: 0,
         llama_bench: "llama-bench",
         json: true,
+        json_out: None,
     };
     for (dt, spelling) in [
         (infr_core::DType::Turbo2, "turbo2"),
@@ -659,7 +662,70 @@ fn a_compare_or_sweep_cell_with_slow_reps_has_no_ratio_and_is_not_ranked() {
 
     let mut ranked = Vec::new();
     for (infr, llama) in [(bad(), steady()), (steady(), bad()), (steady(), steady())] {
-        sweep::print_sweep_cell("m", "p", Ok(infr), Some(llama), "", "", &mut ranked);
+        sweep::print_sweep_cell(
+            "m",
+            "p",
+            Ok(infr),
+            Some(llama),
+            "",
+            "",
+            &mut ranked,
+            &mut |_| {},
+        );
     }
     assert_eq!(ranked, [("m".to_string(), "p".to_string(), 100.0, 100.0)]);
+}
+
+/// The diffusion run compare makes in its own process is not started once a stop is requested:
+/// its model, which is not there, is not opened.
+#[test]
+fn a_stop_starts_no_diffusion_run() {
+    let mut mb = bench_harness("infr".into(), Vec::new());
+    mb.stop = Stop::when(|| true);
+    let err = mb.dg_infr(1).err().expect("no run");
+    assert!(err.is::<Stopped>(), "{err:#}");
+}
+
+/// The MTP arm is parked (`mtp_enabled`), so no command reaches it: its guards are held here,
+/// on its functions. Unix only: the stubs are scripts.
+#[cfg(unix)]
+#[test]
+fn a_stop_starts_no_further_mtp_process_and_keeps_no_cut_one() {
+    use super::standard::tests::stubs::Stub;
+    /// A tool that notes its run beside itself and prints `line`.
+    fn tool(line: &str) -> Stub {
+        Stub::new(&format!(
+            "[ $# -eq 0 ] && exit 0\necho run >> \"$(dirname \"$0\")/runs\"\necho '{line}'"
+        ))
+    }
+    // A `llama-cli` beside the `llama-bench` the harness is given, and a stop that is
+    // requested once it has run, or from the start.
+    let harness = |cli: &Stub, stopped: bool| {
+        std::fs::rename(&cli.exe, cli.dir.join("llama-cli")).expect("name the stub");
+        let mut mb = bench_harness("infr".into(), Vec::new());
+        mb.llama_bench = cli.dir.join("llama-bench").to_string_lossy().into_owned();
+        let runs = cli.dir.join("runs");
+        mb.stop = Stop::when(move || stopped || runs.exists());
+        mb
+    };
+    let ran = |stub: &Stub| std::fs::read_to_string(stub.dir.join("runs")).unwrap_or_default();
+
+    // llama-cli reports the rate of the reply a signal cut.
+    let cli = tool("Generation: 5 t/s");
+    assert_eq!(harness(&cli, false).llama_cli_mtp(1), None);
+    assert_eq!(ran(&cli), "run\n");
+
+    let cli = tool("killed");
+    let said = logged(|| assert_eq!(harness(&cli, false).llama_cli_mtp(1), None));
+    assert!(!said.contains("parseable"), "{said}");
+
+    let cli = tool("Generation: 5 t/s");
+    assert_eq!(harness(&cli, true).llama_cli_mtp(1), None);
+    assert_eq!(ran(&cli), "", "no process once a stop is requested");
+
+    let infr = tool(r#"[{"mtp_ts": 5}]"#);
+    let mut mb = bench_harness(infr.exe.clone(), Vec::new());
+    mb.stop = Stop::when(|| true);
+    assert!(mb.infr_mtp(&[]).unwrap_err().is::<Stopped>());
+    assert_eq!(ran(&infr), "", "infr was not started");
 }

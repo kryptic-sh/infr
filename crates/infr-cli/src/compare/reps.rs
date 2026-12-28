@@ -3,6 +3,7 @@
 //! the reps' times alone.
 
 use super::cells::{Cell, fmt_ratio, fmt_ts};
+use super::stop::{Stop, Stopped};
 use serde_json::Value;
 
 /// The timed work a run does before its reps count. A tool starts slow after a pause (a card
@@ -283,14 +284,16 @@ fn rerun_reps(cell: &Cell, last: &[Rep], requested: usize, margin: f64) -> Optio
 
 /// Measure `tool` on `cell`: run it with [`first_run_reps`], and again with [`rerun_reps`]
 /// while that leaves too few, up to [`MAX_MEASURE_RUNS`] runs, keeping only the latest, with
-/// the fastest rate of all of them. `run` does a run of the given reps.
-pub fn measure<E>(
+/// the fastest rate of all of them. `run` does a run of the given reps. A `stop` starts no
+/// further run, and the runs taken so far are then no figure ([`Stop::run`]).
+pub fn measure<E: From<Stopped> + std::fmt::Debug>(
     tool: &str,
     cell: &Cell,
     requested: usize,
+    stop: &Stop,
     mut run: impl FnMut(usize) -> Result<Vec<Rep>, E>,
 ) -> Result<Run, E> {
-    let mut reps = run(first_run_reps(requested))?;
+    let mut reps = stop.run(|| run(first_run_reps(requested)))?;
     let mut fastest = fastest_ts(&reps);
     for i in 1..MAX_MEASURE_RUNS {
         let margin = if i + 1 == MAX_MEASURE_RUNS {
@@ -301,11 +304,13 @@ pub fn measure<E>(
         let Some(again) = rerun_reps(cell, &reps, requested, margin) else {
             break;
         };
-        tracing::info!(
-            "{tool} {}: too few reps counted, running again with {again}",
-            cell.label()
-        );
-        reps = run(again)?;
+        reps = stop.run(|| {
+            tracing::info!(
+                "{tool} {}: too few reps counted, running again with {again}",
+                cell.label()
+            );
+            run(again)
+        })?;
         fastest = fastest.max(fastest_ts(&reps));
     }
     let mut run = Run::new(cell, reps, requested);

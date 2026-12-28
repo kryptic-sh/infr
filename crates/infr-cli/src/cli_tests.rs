@@ -262,3 +262,17 @@ fn chat_template_file_flag_reaches_config_on_run_and_serve() {
         );
     }
 }
+
+#[test]
+fn json_out_is_refused_without_standard() {
+    let parse = |args: &[&str]| {
+        let argv = ["infr", "compare", "m", "--json-out", "out.json"];
+        Cli::try_parse_from(argv.iter().chain(args))
+    };
+    assert!(parse(&["--standard"]).is_ok());
+    assert!(parse(&["--standard", "--json"]).is_ok());
+    for args in [&[][..], &["--sweep"]] {
+        let err = parse(args).err().expect("refused").to_string();
+        assert!(err.contains("--json-out"), "{args:?}: {err}");
+    }
+}

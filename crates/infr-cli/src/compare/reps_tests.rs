@@ -1,6 +1,11 @@
 use super::*;
 use serde_json::json;
 
+/// No stop is requested.
+fn never() -> Stop {
+    Stop::when(|| false)
+}
+
 /// `n` reps at `ts` tokens per second, each `secs` long.
 fn reps(n: usize, ts: f64, secs: f64) -> Vec<Rep> {
     vec![Rep { ts, secs }; n]
@@ -160,9 +165,9 @@ fn a_run_without_the_reps_asked_for_is_no_result() {
 #[test]
 fn a_cell_runs_again_only_when_it_must_and_keeps_the_second_run() {
     let mut calls = Vec::new();
-    let run = measure("infr", &Cell::pp(4, 0), 1, |n| {
+    let run = measure("infr", &Cell::pp(4, 0), 1, &never(), |n| {
         calls.push(n);
-        Ok::<_, ()>(reps(n, calls.len() as f64, 0.002))
+        Ok::<_, Stopped>(reps(n, calls.len() as f64, 0.002))
     })
     .unwrap();
     assert_eq!(calls, [2, 1000 + 20]);
@@ -171,9 +176,9 @@ fn a_cell_runs_again_only_when_it_must_and_keeps_the_second_run() {
     assert_eq!(run.first().unwrap().ts, 2.0);
 
     let mut calls = Vec::new();
-    let run = measure("infr", &Cell::pp(8192, 0), 1, |n| {
+    let run = measure("infr", &Cell::pp(8192, 0), 1, &never(), |n| {
         calls.push(n);
-        Ok::<_, ()>(reps(n, 1.0, 2.0))
+        Ok::<_, Stopped>(reps(n, 1.0, 2.0))
     })
     .unwrap();
     assert_eq!(calls, [2], "-r 1 runs two and counts one");
@@ -198,9 +203,9 @@ fn a_cell_runs_until_it_counts_enough_reps() {
     let cell = Cell::pp(64, 0);
     let ramp = [838.0, 856.0, 882.0, 1029.0, 1108.0, 1455.0];
     let mut calls = Vec::new();
-    let run = measure("infr", &cell, 3, |n| {
+    let run = measure("infr", &cell, 3, &never(), |n| {
         calls.push(n);
-        Ok::<_, ()>(ramp_run(n, |i| ramp.get(i).copied().unwrap_or(1469.0)))
+        Ok::<_, Stopped>(ramp_run(n, |i| ramp.get(i).copied().unwrap_or(1469.0)))
     })
     .unwrap();
     assert_eq!(calls, [4, 36, 66]);
@@ -209,10 +214,10 @@ fn a_cell_runs_until_it_counts_enough_reps() {
 
     // Ten first reps three times slower: the second run counts nothing.
     let mut calls = Vec::new();
-    let run = measure("infr", &cell, 3, |n| {
+    let run = measure("infr", &cell, 3, &never(), |n| {
         calls.push(n);
         let slow = |i| if i < 10 { 64.0 / 0.006 } else { 64.0 / 0.002 };
-        Ok::<_, ()>(ramp_run(n, slow))
+        Ok::<_, Stopped>(ramp_run(n, slow))
     })
     .unwrap();
     assert_eq!(calls, [4, 354, 1020]);
@@ -225,10 +230,10 @@ fn the_last_run_is_planned_from_its_reps_time_and_marked_when_still_short() {
     let mut run = None;
     let log = crate::test_log::logged(|| {
         // Slow reps that are 2.5 times faster in every run, then far faster.
-        run = Some(measure("llama-bench", &Cell::pp(64, 0), 3, |n| {
+        run = Some(measure("llama-bench", &Cell::pp(64, 0), 3, &never(), |n| {
             calls.push(n);
             let secs = [0.4, 0.16, 0.064, 0.004][calls.len() - 1];
-            Ok::<_, ()>(vec![Rep { ts: 1.0, secs }; n])
+            Ok::<_, Stopped>(vec![Rep { ts: 1.0, secs }; n])
         }));
     });
     let run = run.unwrap().unwrap();
@@ -329,10 +334,10 @@ fn slow_reps_on_either_side_leave_no_ratio_and_name_the_tool() {
 /// all `later`. A first run of under a second a rep leaves too few counted, so it is replaced.
 fn measured(first: f64, later: f64) -> Figure {
     let mut runs = 0;
-    let run = measure("t", &Cell::pp(512, 0), 3, |n| {
+    let run = measure("t", &Cell::pp(512, 0), 3, &never(), |n| {
         runs += 1;
         let ts = if runs == 1 { first } else { later };
-        Ok::<_, ()>(vec![
+        Ok::<_, Stopped>(vec![
             Rep {
                 ts,
                 secs: 512.0 / ts
@@ -350,4 +355,26 @@ fn a_replaced_run_s_fast_reps_still_judge_the_rerun() {
     assert!(measured(1400.0, 400.0).slow_reps());
     assert!(!measured(1400.0, 1400.0).slow_reps());
     assert!(!measured(600.0, 1400.0).slow_reps());
+}
+
+/// A stop that comes during a run whose reps are too few starts no replacement, and the run that
+/// ended is no figure.
+#[test]
+fn a_stop_starts_no_replacement_run() {
+    let ran = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = ran.clone();
+    let stop = Stop::when(move || seen.get() >= 1);
+    let run = measure("infr", &Cell::pp(4, 0), 1, &stop, |n| {
+        ran.set(ran.get() + 1);
+        Ok::<_, Stopped>(reps(n, 1.0, 0.002))
+    });
+    assert_eq!(run, Err(Stopped));
+    assert_eq!(ran.get(), 1);
+    // Nor the first one, once it is requested.
+    let run = measure("infr", &Cell::pp(4, 0), 1, &stop, |n| {
+        ran.set(ran.get() + 1);
+        Ok::<_, Stopped>(reps(n, 1.0, 2.0))
+    });
+    assert_eq!(run, Err(Stopped));
+    assert_eq!(ran.get(), 1);
 }

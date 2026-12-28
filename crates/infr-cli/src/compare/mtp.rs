@@ -39,7 +39,7 @@ impl ModelBench {
     pub(super) fn infr_mtp(&self, args: &[&str]) -> anyhow::Result<f64> {
         // `mtp_ts` is the child's own mean over its MTP reps, each of which reloads the trunk and
         // the head, so none is a warm-up to drop: the child gets `-r` as given.
-        self.infr_json(self.reps, args)?[0]["mtp_ts"]
+        self.stop.run(|| self.infr_json(self.reps, args))?[0]["mtp_ts"]
             .as_f64()
             .context("infr bench: missing mtp_ts (model has no MTP head, or -n was 0)")
     }
@@ -96,6 +96,9 @@ impl ModelBench {
         let n = n_gen.to_string();
         let mut samples = Vec::with_capacity(self.reps.max(1));
         for _ in 0..self.reps.max(1) {
+            if self.stop.requested() {
+                return None;
+            }
             let mut cmd = match self.llama_cli_mtp_command(&cli, &n) {
                 Ok(cmd) => cmd,
                 Err(e) => {
@@ -110,6 +113,11 @@ impl ModelBench {
                     return None;
                 }
             };
+            // llama-cli ends its generation at the first signal and still prints the rate of
+            // the cut reply, so no run that ended with a stop requested counts.
+            if self.stop.requested() {
+                return None;
+            }
             let combined = format!(
                 "{}\n{}",
                 String::from_utf8_lossy(&out.stdout),

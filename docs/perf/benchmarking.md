@@ -532,6 +532,34 @@ provenance records each tool's actual KV formats (`kv_k` / `kv_v` for `infr`,
   `--json` object with `"cells": []`: `error: …` when it does not resolve,
   `not run: unsupported` for a diffusion-gemma model, and
   `not run: context unknown (…)` when its trained context cannot be read.
+- `--json-out <FILE>` keeps the `--json` object in FILE, with or without
+  `--json`. FILE is replaced whole (written beside it, then renamed) before the
+  first cell and after every cell, so a run that is killed or crashes leaves a
+  valid object with `complete` false and the cells not come to listed as
+  `not run: not reached`. It replaces what an earlier run left there, so give
+  each run its own. A FILE that cannot be written fails before anything is
+  measured; a later write that fails is warned of, and fails the command where
+  the last one did.
+
+### Stopping a run
+
+`SIGINT` or `SIGTERM` (Ctrl-C, `timeout`) stops `infr compare` in every mode: it
+starts no further process, retry or replacement run, and exits 130 or 143. It
+signals no child. Ctrl-C and `timeout` signal the whole process group
+themselves, and killing `llama-bench` in the middle of a submit can
+[wedge a GPU](../known-issues.md#a-process-that-dies-mid-submit-wedges-an-integrated-amd-gpu),
+so where only `compare` is signalled it waits for the child's run to end. A run
+that then ends whole is kept; one that fails is put down to the stop, its error
+in the log. An `infr bench` child that the signal reached too gives no figure,
+since it exits with the signal's status, and neither does the DiffusionGemma run
+that `compare` makes in its own process where the signal cut a rep. A second
+signal ends `compare` at once, with a warning on stderr and no result printed.
+
+A stopped `--standard` run still prints the whole plan, as the table or the
+object with `complete` false. A cell or model not measured says
+`not run: stopped`. A cell cut in the middle keeps the whole rounds of each side
+as `partial: stopped`, with no ratio. A round whose replacement run (for too few
+reps) was not started is not whole.
 
 ### Prism ML Bonsai
 

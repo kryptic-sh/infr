@@ -11,6 +11,7 @@ mod mtp;
 mod reps;
 mod restore;
 mod standard;
+mod stop;
 mod sweep;
 
 use cells::{Cell, fmt_ratio, fmt_ts, parse_turn};
@@ -22,6 +23,7 @@ use reps::{
 };
 use restore::{restore_ms, run_timing_stderr};
 pub use standard::{StandardOpts, cmd_compare_standard};
+use stop::Stop;
 pub use sweep::cmd_compare_sweep;
 
 /// The global `--config` / `--set` flags this invocation was given, spelled for a child `infr`.
@@ -166,6 +168,8 @@ struct ModelBench {
     /// This invocation's `--config` / `--set` flags ([`global_flag_args`]), handed to every
     /// `infr bench` child so it measures under the same configuration as the in-process arm.
     globals: Vec<std::ffi::OsString>,
+    /// Asked before every run this harness starts ([`stop`]).
+    stop: Stop,
 }
 
 impl ModelBench {
@@ -237,6 +241,7 @@ impl ModelBench {
             ubatch,
             cfg,
             globals: globals.to_vec(),
+            stop: Stop::latch(),
         })
     }
 
@@ -358,9 +363,10 @@ impl ModelBench {
             let mut run = self.llama(cell);
             if run.is_none()
                 && let Some(name) = retry
+                && !self.stop.requested()
             {
                 tracing::warn!("llama-bench failed ({name}), retrying once");
-                std::thread::sleep(RETRY_DELAY);
+                self.stop.sleep(RETRY_DELAY);
                 run = self.llama(cell);
             }
             run
@@ -369,9 +375,10 @@ impl ModelBench {
             let mut run = self.infr(cell, pause_ms);
             if let Err(e) = &run
                 && let Some(name) = retry
+                && !self.stop.requested()
             {
                 tracing::warn!("infr bench failed ({name}), retrying once: {e:#}");
-                std::thread::sleep(RETRY_DELAY);
+                self.stop.sleep(RETRY_DELAY);
                 run = self.infr(cell, pause_ms);
             }
             run
@@ -400,7 +407,7 @@ impl ModelBench {
     fn infr(&self, cell: &Cell, pause_ms: Option<f64>) -> anyhow::Result<Run> {
         let args = self.infr_cell_args(cell, pause_ms);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        measure("infr", cell, self.reps, |n| {
+        measure("infr", cell, self.reps, &self.stop, |n| {
             let v = self.infr_json(n, &args)?;
             infr_reps(cell, &v[0], n).map_err(|e| anyhow::anyhow!("infr bench: {e}"))
         })
@@ -410,7 +417,7 @@ impl ModelBench {
     /// Measure `cell` with `llama-bench`, `None` (and why, in the log) where there is no figure.
     fn llama(&self, cell: &Cell) -> Option<Run> {
         let mut pause_ms = None;
-        measure("llama-bench", cell, self.reps, |n| {
+        measure("llama-bench", cell, self.reps, &self.stop, |n| {
             let (reps, restored) = self.llama_once(cell, n)?;
             pause_ms = restored;
             anyhow::Ok(reps)
@@ -590,6 +597,9 @@ pub fn cmd_compare(
     let infr_b = |cell: Cell| mb.infr(&cell, None).map(|r| Figure::of(&[r]));
     let llama_b = |cell: Cell| mb.llama(&cell).map(|r| Figure::of(&[r]));
     let row = |cell: Cell| {
+        if mb.stop.requested() {
+            return;
+        }
         let (infr, llama) = mb.measure_both(&cell, None);
         let pause_ms = llama.as_ref().and_then(Run::pause_ms);
         print_compare_row(
@@ -615,6 +625,9 @@ pub fn cmd_compare(
     println!("{}", rule_note());
 
     let hdr = |title: &str| {
+        if mb.stop.requested() {
+            return;
+        }
         // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
         println!(
             "\n{title:<17} | {:>10} | {:>10} | {:>10} | {:>10} | {:>11}",
@@ -632,6 +645,10 @@ pub fn cmd_compare(
     // scenario below (CONTEXT LOAD / REPLY @depth / MTP / SHORT TURN / TURN all assume a
     // prefill-then-decode AR turn shape DG doesn't have) and returns after its own two rows.
     if mb.is_dg {
+        if mb.stop.requested() {
+            warn_stopped();
+            return Ok(());
+        }
         hdr("DIFFUSION-GEMMA DECODE"); // entropy-bound block-diffusion decode, fixed -n 256
         let (infr, llama) = dg_compare_measure(&mb);
         let infr_steps = infr.as_ref().ok().map(|r| r.steps);
@@ -655,6 +672,9 @@ pub fn cmd_compare(
                 llama.as_ref().map(|r| r.steps)
             ),
         );
+        if mb.stop.requested() {
+            warn_stopped();
+        }
         return Ok(());
     }
 
@@ -671,7 +691,7 @@ pub fn cmd_compare(
     // MTP DECODE: the self-speculative decode path against llama.cpp's. It prints infr/llama at
     // baseline tg and with MTP on, plus each tool's own mtp/base speedup, so a gap shows whether
     // infr's speculation or its baseline is the slower one.
-    if should_compare_mtp(mb.has_mtp_head()) {
+    if should_compare_mtp(mb.has_mtp_head()) && !mb.stop.requested() {
         hdr("MTP DECODE"); // self-speculative decode: baseline tg vs MTP-spec tg, both tools
         const N: usize = 128;
         let ns = N.to_string();
@@ -724,7 +744,15 @@ pub fn cmd_compare(
         // print-ok: program OUTPUT — the line under the tables about their cells at depth.
         println!("\n{}", depth_note(reads_restore(dev, ngl)));
     }
+    if mb.stop.requested() {
+        warn_stopped();
+    }
     Ok(())
+}
+
+/// What the modes without a list of their cells say on stderr when a stop cut them.
+fn warn_stopped() {
+    tracing::warn!("stopped: the cells not printed, and any marked ERR or NA, were not measured");
 }
 
 #[cfg(test)]

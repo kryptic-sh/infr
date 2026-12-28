@@ -294,6 +294,7 @@ fn opts<'a>(turns: &'a [String], depths: &'a [usize]) -> StandardOpts<'a> {
         ubatch: 0,
         llama_bench: "llama-bench",
         json: true,
+        json_out: None,
     }
 }
 
@@ -310,15 +311,19 @@ fn a_model_that_cannot_run_is_an_entry_not_a_missing_one() {
     let (turns, depths) = (vec!["2048,256".to_string()], vec![16384usize]);
     let o = opts(&turns, &depths);
     let cfg = Arc::new(Config::default());
-    let cells = standard_cells(&depths, 256, &[(2048, 256)]);
 
     // `ModelBench::new` fails only when a pull does; the status it makes is what is tested.
     let bad = ModelRun::unresolved(
         "org/rep|o:Q4",
         &anyhow::anyhow!("pull failed\nHTTP 404 | not found"),
     );
-    let unreadable = run_model(junk.to_str().unwrap(), &o, &cells, &cfg, &[]);
-    let gone = run_model(missing.to_str().unwrap(), &o, &cells, &cfg, &[]);
+    let open = |path: &std::path::Path| {
+        open_model(path.to_str().unwrap(), &o, &cfg, &[])
+            .err()
+            .expect("a model with no GGUF is not opened")
+    };
+    let unreadable = open(&junk);
+    let gone = open(&missing);
     std::fs::remove_dir_all(&dir).ok();
 
     let bad_status = bad
@@ -350,7 +355,7 @@ fn a_model_that_cannot_run_is_an_entry_not_a_missing_one() {
     }
     assert_eq!(unreadable.name, "junk");
 
-    let json = standard_json(&o, &[bad, unreadable, gone]);
+    let json = standard_json(&o, &[bad, *unreadable, *gone]);
     let models = json["models"].as_array().unwrap();
     assert_eq!(models.len(), 3, "every model is in the object");
     assert_eq!(models[0]["status"], bad_status.as_str());
@@ -388,20 +393,20 @@ fn a_model_that_did_run_has_status_ok_and_a_footer() {
 /// end. Unix only: a script is how a stub prints exact bytes without another binary, and the
 /// parsing they reach is covered on every platform by the tests above.
 #[cfg(unix)]
-mod stubs {
+pub(in crate::compare) mod stubs {
     use super::super::super::tests::bench_harness;
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
     /// A directory with one executable `name` that runs `body` under `sh`.
-    struct Stub {
-        dir: PathBuf,
-        exe: PathBuf,
+    pub(in crate::compare) struct Stub {
+        pub(in crate::compare) dir: PathBuf,
+        pub(in crate::compare) exe: PathBuf,
     }
 
     impl Stub {
-        fn new(body: &str) -> Self {
+        pub(in crate::compare) fn new(body: &str) -> Self {
             static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let dir = std::env::temp_dir()

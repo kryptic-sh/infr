@@ -578,16 +578,18 @@ on every command. Run GPU commands one at a time.
   `Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama` markdown table
   (`--json` for one JSON object), with an unrunnable cell listed as
   `not run: context` or `not run: memory`, and one with slow reps as
-  `not comparable: slow reps`. It shells out to `llama-bench` (on `PATH`, or
-  `--llama-bench <path>`; build it from `ref/llama.cpp` with Vulkan), same
-  device and `-ngl` for both. For Prism ML Bonsai models, always pass
-  `--llama-bench` pointing to a `llama-bench` built from the Bonsai fork
-  (`ref/llama.cpp-bonsai`, https://github.com/PrismML-Eng/llama.cpp) rather than
-  upstream `ref/llama.cpp`, because the fork carries better overall Bonsai
-  support, and record the fork and commit in the run's provenance. `--dev`
-  defaults to `Vulkan0` here, unlike `run` and `devices` (first discrete GPU).
-  `--turn P,G` is one shape per flag; repeat it for several (`--turn 8192,512`
-  adds the large turn). Record both tools' `t/s`.
+  `not comparable: slow reps`. `--json-out <FILE>` keeps that object on disk
+  after every cell, and a signal stops the run with the whole plan reported. It
+  shells out to `llama-bench` (on `PATH`, or `--llama-bench <path>`; build it
+  from `ref/llama.cpp` with Vulkan), same device and `-ngl` for both. For Prism
+  ML Bonsai models, always pass `--llama-bench` pointing to a `llama-bench`
+  built from the Bonsai fork (`ref/llama.cpp-bonsai`,
+  https://github.com/PrismML-Eng/llama.cpp) rather than upstream
+  `ref/llama.cpp`, because the fork carries better overall Bonsai support, and
+  record the fork and commit in the run's provenance. `--dev` defaults to
+  `Vulkan0` here, unlike `run` and `devices` (first discrete GPU). `--turn P,G`
+  is one shape per flag; repeat it for several (`--turn 8192,512` adds the large
+  turn). Record both tools' `t/s`.
 - Per-op profiler: `INFR_PROF_OPS=1` prints per-kernel device time at exit
   (`INFR_PROF_OP_SHAPES=1` itemizes by shape). Decode replays an untimed
   recording, so add `INFR_SEAM_REPLAY=0` for decode op times.

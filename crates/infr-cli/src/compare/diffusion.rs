@@ -12,24 +12,27 @@ impl ModelBench {
     ///
     /// The one model run `compare` does in its own process, so it arms the exit report here
     /// under `prof.ops`, which `main` leaves unarmed for `compare` (see [`runs_a_model`]).
-    fn dg_infr(&self, n_gen: usize) -> anyhow::Result<DgBenchResult> {
+    pub(super) fn dg_infr(&self, n_gen: usize) -> anyhow::Result<DgBenchResult> {
         if self.cfg.prof.ops {
             infr_prof_rt::arm_device_report();
         }
-        dg_bench_run(
-            &self.gguf_path,
-            self.tok_path.as_deref(),
-            1, // ignored — the shared natural prompt below defines the prefix
-            n_gen,
-            0,
-            self.reps,
-            // The SAME prompt the fork oracle decodes from (`Self::DG_PROMPT`) — entropy-bound
-            // step counts are content-sensitive, so e2e is only comparable on shared content.
-            Some(Self::DG_PROMPT),
-            self.ngl == 0,
-            false,
-            &self.cfg,
-        )
+        self.stop.run(|| {
+            dg_bench_run(
+                &self.gguf_path,
+                self.tok_path.as_deref(),
+                1, // ignored — the shared natural prompt below defines the prefix
+                n_gen,
+                0,
+                self.reps,
+                // The SAME prompt the fork oracle decodes from (`Self::DG_PROMPT`) —
+                // entropy-bound step counts are content-sensitive, so e2e is only comparable
+                // on shared content.
+                Some(Self::DG_PROMPT),
+                self.ngl == 0,
+                false,
+                &self.cfg,
+            )
+        })
     }
 
     /// Fixed prompt for [`llama_diffusion`](Self::llama_diffusion)'s oracle run — arbitrary but
@@ -158,6 +161,9 @@ impl ModelBench {
         }
         let n = n_gen.to_string();
         let run = |cli: &Path| -> Option<String> {
+            if self.stop.requested() {
+                return None;
+            }
             let mut c = match self.llama_diffusion_command(cli, cpu, &n) {
                 Ok(c) => c,
                 Err(e) => {
@@ -203,10 +209,13 @@ impl ModelBench {
                     steps_v.push(r.steps);
                 }
                 None => {
-                    tracing::warn!(
-                        "llama-diffusion-cli produced no parseable throughput line: {}",
-                        combined.trim()
-                    );
+                    // A child the signal ended prints none.
+                    if !self.stop.requested() {
+                        tracing::warn!(
+                            "llama-diffusion-cli produced no parseable throughput line: {}",
+                            combined.trim()
+                        );
+                    }
                     return None;
                 }
             }

@@ -322,7 +322,7 @@ fn hrdr_launch_writes_overlay_preserves_siblings_and_sets_env_and_args() {
 #[test]
 fn hrdr_source_config_dir_honours_absolute_xdg_and_falls_back_to_home() {
     let home = Path::new("/home/tester");
-    let abs = if cfg!(windows) { r"C:\xdg" } else { "/tmp/xdg" };
+    let abs = if cfg!(windows) { r"C:\xdg" } else { "/var/xdg" };
     assert_eq!(
         hrdr_source_config_dir(Some(std::ffi::OsStr::new(abs)), Some(home)),
         Some(Path::new(abs).join("hrdr"))

@@ -643,12 +643,19 @@ fn gpu_seam_dense_stream_prefill_layer_major_matches_chunk_major() {
     }
 }
 
-/// Under `memory.placement = system` on an integrated GPU (e.g. Raphael RADV), weights, KV cache,
-/// and activations live directly in GPU-accessible system memory, so MoE paging, dense layer
-/// streaming, and the host tier turn themselves off even when `paging.cache` and `paging.dram`
-/// are forced, and greedy output is bit-identical to `memory.placement = device_local` and CPU.
+/// Under `memory.placement = system` on an integrated GPU with a non-device-local system heap
+/// (e.g. Raphael RADV), weights, KV cache, and activations live directly in GPU-accessible system
+/// memory, so MoE paging, dense layer streaming, and the host tier turn themselves off even when
+/// `paging.cache` and `paging.dram` are forced, and greedy output is bit-identical to
+/// `memory.placement = device_local` and CPU.
+///
+/// Where the device does not resolve `system` (`VulkanBackend::system_placement`), streaming
+/// rightly runs under the forced `paging.cache`, so only `device_local` is compared with the CPU
+/// and the system arm is skipped.
 #[test]
-#[ignore = "requires a Vulkan integrated GPU: run with INFR_DEV=Vulkan1 --include-ignored"]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box; for the system arm, \
+            set INFR_DEV to an integrated GPU with a system heap (unset takes a discrete GPU where \
+            there is one, so name the integrated one there)"]
 fn system_placement_disables_paging_and_streaming_and_matches_cpu() {
     let path = need_model!(qwen3_17b(), "Qwen3-1.7B");
     let mut _tlk = test_serial_lock();
@@ -681,11 +688,29 @@ fn system_placement_disables_paging_and_streaming_and_matches_cpu() {
     // Explicit `system` placement with forced `paging.cache` and `paging.dram`: on a two-heap
     // integrated GPU where `system` engages, paging and dense streaming must stay disabled and
     // output must match both `device_local` and CPU.
-    let sys_model = model_cfg(&path, |c| {
+    let system = |c: &mut infr_llama::EngineConfig| {
         c.kernels.vulkan.tune.pin("memory.placement", "system");
         c.paging.cache = Some(infr_core::SizeSpec::Bytes(200 * 1024 * 1024));
         c.paging.dram = Some(infr_core::SizeSpec::Bytes(256 * 1024 * 1024));
-    });
+    };
+    // Asked of a backend opened on the system arm's own config, so this is the answer its runs get.
+    let mut probe_cfg = env_cfg();
+    system(&mut probe_cfg);
+    let probe =
+        infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(probe_cfg)).expect("vulkan init");
+    if !probe.system_placement() {
+        eprintln!(
+            "skip: {} does not resolve memory.placement=system (not an integrated GPU with a \
+             non-device-local system heap): device_local matched the CPU; paging and streaming \
+             being off under system, and the system outputs, were not checked (to run them, set \
+             INFR_DEV to such a GPU: unset takes a discrete GPU where there is one, so name the \
+             integrated one there)",
+            infr_core::backend::Backend::capabilities(&probe).name
+        );
+        return;
+    }
+    drop(probe);
+    let sys_model = model_cfg(&path, system);
     let mut session = sys_model.vulkan_session(1024).expect("system session");
     let mut sys_text = String::new();
     sys_model

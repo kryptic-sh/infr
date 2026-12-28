@@ -52,7 +52,7 @@ fn read(reply: &str, single: bool) -> (String, Calls) {
                 name,
                 serde_json::from_str(&arguments).expect("arguments are JSON"),
             )),
-            Delta::Reasoning(_) | Delta::Logprob(_) => {}
+            Delta::Reasoning(_) | Delta::CustomToolCall { .. } | Delta::Logprob(_) => {}
         };
         for piece in pieces {
             stream.push(piece, &mut on_delta);
@@ -340,7 +340,7 @@ fn log_probabilities_follow_the_text_around_calls_of_two_dialects() {
             Delta::Content(t) => content.push_str(&t),
             Delta::ToolCall { name, .. } => calls.push(name),
             Delta::Logprob(lp) => entries.push(lp.text),
-            Delta::Reasoning(_) => {}
+            Delta::Reasoning(_) | Delta::CustomToolCall { .. } => {}
         };
         for piece in ["A ", first.as_str(), " B ", second.as_str(), " C"] {
             let lp = crate::TokenLogprob {

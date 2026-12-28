@@ -53,6 +53,13 @@ pub(super) enum OutputItem {
         name: String,
         arguments: String,
     },
+    CustomToolCall {
+        id: String,
+        status: &'static str,
+        call_id: String,
+        name: String,
+        input: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -114,8 +121,25 @@ pub(super) fn finish_status(finish: Finish) -> (&'static str, Option<IncompleteD
     }
 }
 
+/// Extract the raw `input` string from a model-emitted JSON `arguments` object for a declared
+/// `custom` tool (`{"input": "..."}` or `{"value": "..."}`), falling back to `arguments` itself.
+pub(super) fn custom_input_from_arguments(arguments: &str) -> String {
+    if let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(arguments)
+        && map.len() == 1
+        && let Some(Value::String(s)) = map.remove("input").or_else(|| map.remove("value"))
+    {
+        return s;
+    }
+    arguments.to_owned()
+}
+
 /// Build a [`ResponseReply`] from a completed or truncated [`Turn`].
-pub(super) fn response(ctx: ReqCtx, turn: Turn, parallel_tool_calls: bool) -> ResponseReply {
+pub(super) fn response(
+    ctx: ReqCtx,
+    turn: Turn,
+    parallel_tool_calls: bool,
+    custom_tools: &[infr_chat::CustomTool],
+) -> ResponseReply {
     let (status, incomplete_details) = finish_status(turn.finish);
     let tail = ctx.cid.strip_prefix("resp_").unwrap_or(&ctx.cid);
     let mut call_idx = 0usize;
@@ -139,6 +163,17 @@ pub(super) fn response(ctx: ReqCtx, turn: Turn, parallel_tool_calls: bool) -> Re
                     annotations: Vec::new(),
                 }],
             },
+            Part::ToolCall { name, arguments } if custom_tools.iter().any(|t| t.name == name) => {
+                let item = OutputItem::CustomToolCall {
+                    id: format!("ctc_{tail}_{item_idx}"),
+                    status: "completed",
+                    call_id: tool_call_id(&ctx.cid, call_idx),
+                    name,
+                    input: custom_input_from_arguments(&arguments),
+                };
+                call_idx += 1;
+                item
+            }
             Part::ToolCall { name, arguments } => {
                 let item = OutputItem::FunctionCall {
                     id: format!("fc_{tail}_{item_idx}"),
@@ -146,6 +181,17 @@ pub(super) fn response(ctx: ReqCtx, turn: Turn, parallel_tool_calls: bool) -> Re
                     call_id: tool_call_id(&ctx.cid, call_idx),
                     name,
                     arguments,
+                };
+                call_idx += 1;
+                item
+            }
+            Part::CustomToolCall { name, input } => {
+                let item = OutputItem::CustomToolCall {
+                    id: format!("ctc_{tail}_{item_idx}"),
+                    status: "completed",
+                    call_id: tool_call_id(&ctx.cid, call_idx),
+                    name,
+                    input,
                 };
                 call_idx += 1;
                 item

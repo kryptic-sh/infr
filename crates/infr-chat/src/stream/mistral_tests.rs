@@ -29,7 +29,7 @@ fn read(pieces: &[&str], tools: bool) -> (String, String, Vec<String>) {
         Delta::Reasoning(t) => reasoning.push_str(&t),
         Delta::Content(t) => content.push_str(&t),
         Delta::ToolCall { name, arguments } => calls.push(format!("{name} {arguments}")),
-        Delta::Logprob(_) => {}
+        Delta::CustomToolCall { .. } | Delta::Logprob(_) => {}
     };
     for p in pieces {
         stream.push(&marked(p), &mut on_delta);

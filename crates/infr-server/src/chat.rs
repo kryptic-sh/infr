@@ -185,12 +185,16 @@ pub async fn non_streaming(
             Part::Text(t) => content.push_str(&t),
             Part::ToolCall { name, arguments } => {
                 let index = tool_calls.len();
-                tool_calls.push(OAIToolCall {
+                tool_calls.push(oai_tool_call(&ctx.cid, index, name, arguments));
+            }
+            Part::CustomToolCall { name, input } => {
+                let index = tool_calls.len();
+                tool_calls.push(oai_tool_call(
+                    &ctx.cid,
                     index,
-                    id: tool_call_id(&ctx.cid, index),
-                    kind: "function",
-                    function: OAIFunction { name, arguments },
-                });
+                    name,
+                    serde_json::json!({ "input": input }).to_string(),
+                ));
             }
         }
     }
@@ -324,12 +328,21 @@ pub async fn streaming(
                         }
                     }
                     Delta::ToolCall { name, arguments } => {
-                        let tc = OAIToolCall {
-                            index: tc_index,
-                            id: tool_call_id(cid, tc_index),
-                            kind: "function",
-                            function: OAIFunction { name, arguments },
-                        };
+                        let tc = oai_tool_call(cid, tc_index, name, arguments);
+                        tc_index += 1;
+                        saw_tool_call = true;
+                        DeltaPayload {
+                            tool_calls: Some(vec![tc]),
+                            ..Default::default()
+                        }
+                    }
+                    Delta::CustomToolCall { name, input } => {
+                        let tc = oai_tool_call(
+                            cid,
+                            tc_index,
+                            name,
+                            serde_json::json!({ "input": input }).to_string(),
+                        );
                         tc_index += 1;
                         saw_tool_call = true;
                         DeltaPayload {
@@ -389,6 +402,15 @@ pub async fn streaming(
         // nothing above settled the stream it first reports the request as failed.
     })
     .await
+}
+
+fn oai_tool_call(cid: &str, index: usize, name: String, arguments: String) -> OAIToolCall {
+    OAIToolCall {
+        index,
+        id: tool_call_id(cid, index),
+        kind: "function",
+        function: OAIFunction { name, arguments },
+    }
 }
 
 /// Serialize a delta payload into an SSE event carrying a `chat.completion.chunk`.

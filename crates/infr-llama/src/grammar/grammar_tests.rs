@@ -2316,3 +2316,97 @@ fn constraint_new_rejects_oversized_and_too_deep_json_schemas() {
         rejected.message
     );
 }
+
+/// [`ToolConstrainer::custom_constraint`] compiles and enforces `lark` (including an `apply_patch`
+/// grammar) and `regex` custom tool grammars, and refuses malformed or empty definitions with
+/// [`GrammarRejected`] blamed on `tools`.
+#[test]
+fn custom_tool_grammar_supports_lark_and_regex_and_rejects_malformed_definitions() {
+    use infr_chat::GrammarSyntax;
+
+    let tok = byte_tokenizer();
+    let vocab = tok.get_vocab_size(true);
+    let eos = tok.token_to_id("z").unwrap_or(0);
+    // Use an out-of-ASCII EOS by appending a control token? Wait: byte_tokenizer has 256 byte
+    // tokens (0..255). Token 0 is `\x00` (not in our grammars), so use 0 as EOS.
+    let tc = ToolConstrainer::default();
+    let greedy = crate::sampling::Sampler {
+        temp: 0.0,
+        top_k: 0,
+        top_p: 1.0,
+        min_p: 0.0,
+    };
+    let drive = |mut c: Constraint, preferred: &str| -> String {
+        let mut out = Vec::new();
+        let pref_ids = tok.encode(preferred, false).unwrap().get_ids().to_vec();
+        let mut pos = 0;
+        for _ in 0..256 {
+            let mut logits = vec![-100.0f32; vocab];
+            if let Some(&id) = pref_ids.get(pos) {
+                logits[id as usize] = 10.0;
+            } else {
+                logits[eos as usize] = 10.0;
+            }
+            let step = constrained_step(&mut c, &mut logits, &[eos], greedy, &mut 1, 1, None)
+                .expect("step");
+            if step.tokens.is_empty() {
+                assert_eq!(step.end, StepEnd::Complete);
+                break;
+            }
+            if !step.forced {
+                pos += step.tokens.len();
+            } else {
+                // Advance preferred cursor over forced bytes that match.
+                for &t in &step.tokens {
+                    if pref_ids.get(pos) == Some(&t) {
+                        pos += 1;
+                    }
+                }
+            }
+            out.extend_from_slice(&step.tokens);
+            if step.end == StepEnd::Complete {
+                break;
+            }
+        }
+        tok.decode(&out, false).unwrap()
+    };
+
+    let patch_lark = "\
+        start: begin hunk+ end\n\
+        begin: \"*** Begin Patch\\n\"\n\
+        end: \"*** End Patch\\n\"\n\
+        hunk: \"*** Add File: \" /[a-z.]+/ \"\\n\" \"+\" /[a-z]+/ \"\\n\"\n";
+    let c = tc
+        .custom_constraint(&tok, vocab, &[eos], GrammarSyntax::Lark, patch_lark)
+        .expect("apply_patch lark grammar");
+    let want_patch = "*** Begin Patch\n*** Add File: a.txt\n+hi\n*** End Patch\n";
+    assert_eq!(drive(c, want_patch), want_patch);
+
+    let c = tc
+        .custom_constraint(
+            &tok,
+            vocab,
+            &[eos],
+            GrammarSyntax::Regex,
+            "(red|green|blue)",
+        )
+        .expect("regex grammar");
+    assert_eq!(drive(c, "green"), "green");
+
+    for (syntax, bad) in [
+        (GrammarSyntax::Lark, ""),
+        (GrammarSyntax::Lark, "start: undefined_rule"),
+        (GrammarSyntax::Lark, "not valid ::: lark"),
+        (GrammarSyntax::Regex, ""),
+        (GrammarSyntax::Regex, "[unclosed"),
+        (GrammarSyntax::Regex, r"abc\"),
+    ] {
+        let Err(err) = tc.validate_custom_grammar(&tok, vocab, &[eos], syntax, bad) else {
+            panic!("{syntax:?} {bad:?} must be rejected");
+        };
+        let rejected = err
+            .downcast_ref::<GrammarRejected>()
+            .unwrap_or_else(|| panic!("expected GrammarRejected for {bad:?}, got {err:#}"));
+        assert!(rejected.in_tools, "{bad:?}: {rejected:?}");
+    }
+}

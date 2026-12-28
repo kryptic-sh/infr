@@ -60,8 +60,15 @@ pub async fn responses_handler(
     if ctx.stream {
         return stream::reply(entry, ready, prompt, params, ctx, parallel_tool_calls);
     }
+    let custom_tools = params.custom_tools.clone();
     match run_turn(&entry, ready, prompt, params, &ctx, INPUT_FIELD).await {
-        Ok(turn) => Json(reply::response(ctx, turn, parallel_tool_calls)).into_response(),
+        Ok(turn) => Json(reply::response(
+            ctx,
+            turn,
+            parallel_tool_calls,
+            &custom_tools,
+        ))
+        .into_response(),
         Err(failure) => openai_response(&map_failure(failure)),
     }
 }
@@ -70,8 +77,9 @@ pub(super) fn read(
     req: &ResponsesRequest,
     replies: bool,
 ) -> Result<(GenParams, ChatPrompt, Vec<String>), Failure> {
-    let params = params::parse(req, replies)?;
+    let mut params = params::parse(req, replies)?;
     let tools = tools::parse(req.tools.as_ref(), req.tool_choice.as_ref())?;
+    params.custom_tools = tools.custom_tools;
     let messages = history::history(req.instructions.as_ref(), req.input.as_ref())?;
     Ok((
         params,

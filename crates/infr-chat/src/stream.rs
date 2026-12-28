@@ -50,6 +50,12 @@ pub enum Delta {
         name: String,
         arguments: String,
     },
+    /// A forced custom tool call whose raw `input` string was generated directly under a custom
+    /// tool's text or grammar format rather than wrapped in JSON arguments.
+    CustomToolCall {
+        name: String,
+        input: String,
+    },
     /// One sampled token's log probability, emitted just before the [`Delta::Content`] that
     /// carries its token's text, so a streaming server can attach it to that chunk. Only answer
     /// tokens get one: a token whose text is reasoning, a `<think>` marker or a parsed tool call

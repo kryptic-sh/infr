@@ -350,7 +350,7 @@ pub fn parse_harmony(text: &str, tools: &ToolSchemas, single: bool) -> (String, 
             arguments: serde_json::from_str(&arguments).expect("serialized just above"),
             id: None,
         }),
-        Delta::Reasoning(_) | Delta::Logprob(_) => {}
+        Delta::Reasoning(_) | Delta::CustomToolCall { .. } | Delta::Logprob(_) => {}
     };
     stream.push(text, Vec::new(), &mut on_delta);
     stream.finish(&mut on_delta);

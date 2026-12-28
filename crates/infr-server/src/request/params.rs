@@ -59,6 +59,10 @@ pub struct GenParams {
     /// The Messages API's `thinking` asked for reasoning beside an effort, which alone
     /// [`thinking`](Self::thinking) names.
     pub thinking_beside_effort: bool,
+    /// Custom tools declared on `/v1/responses` (`type: "custom"`), carrying their names and
+    /// input format (`text` or `grammar`) so preparation can validate/enforce grammars and
+    /// response builders can emit `custom_tool_call` items. Empty on every other route.
+    pub custom_tools: Vec<infr_chat::CustomTool>,
     /// Which client's prefix cache this request may use: the index of the API key it presented,
     /// when the prefix cache is kept apart per key; otherwise `None`, the one cache every request
     /// shares. An index, never the key, so nothing that logs or reports it can leak the token.
@@ -175,6 +179,7 @@ impl GenParams {
             response_format: ResponseFormat::from_request(req.response_format.as_ref())?,
             single_tool_call: parse_single_tool_call(req.parallel_tool_calls.as_ref())?,
             unlisted_tools: Vec::new(),
+            custom_tools: Vec::new(),
             thinking: super::thinking::parse(
                 req.reasoning_effort.as_ref(),
                 req.chat_template_kwargs.as_ref(),

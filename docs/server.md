@@ -893,19 +893,31 @@ reply is [streamed](#streamed-responses).
 - **Inputs:** `instructions` becomes a leading `system` turn; `input` may be a
   string or an array of `message` (`system`, `developer`, `user`, `assistant`
   roles with string or `input_text`, `output_text`, `text`, and assistant
-  `refusal` parts), `function_call`, `function_call_output`, and `reasoning`
-  items. Image and file parts keep `400` naming `input`.
+  `refusal` parts), `function_call`, `function_call_output`, `custom_tool_call`,
+  `custom_tool_call_output`, and `reasoning` items. Image and file parts keep
+  `400` naming `input`.
 - **Reasoning replay:** assistant reasoning is returned in `reasoning` output
   items with `encrypted_content` (encoded, not secret, bounded in size) and
   decoded back into the assistant turn's reasoning when replayed. Foreign
   `encrypted_content` payloads are ignored; payloads over the size bound are
   refused.
-- **Tools and options:** `tools` accepts `"function"` tools and drops hosted
-  tools (such as `web_search`) with a warning unless `tool_choice` forces one
-  (`400` naming `tool_choice`). `parallel_tool_calls`, `max_output_tokens`,
-  `temperature`, `top_p`, `reasoning.effort`, `text.format` (`text`,
-  `json_object`, `json_schema`), and `stream` map to the same generation
-  controls as `/v1/chat/completions`.
+- **Tools and options:** `tools` accepts `"function"` tools and `"custom"` tools
+  (`format: {"type": "text"}` or
+  `{"type": "grammar", "syntax": "lark" | "regex", "definition": "..."}`), and
+  drops hosted tools (such as `web_search`) with a warning unless `tool_choice`
+  forces one (`400` naming `tool_choice`). Invalid `custom` tool formats or
+  malformed Lark/regex grammars are refused (`400` naming `tools`).
+  `tool_choice` supports `"auto"`, `"none"`, `"required"`,
+  `{"type": "function", "name": "..."}`, and
+  `{"type": "custom", "name": "..."}`. Forcing a custom grammar tool
+  (`{"type": "custom", "name": "..."}`, or `"required"` when it is the sole
+  tool) constrains raw `input` directly with the Lark or regex grammar; `"auto"`
+  leaves generation free while still validating grammars up front, and
+  `"required"` across multiple tools that include a custom grammar tool is
+  refused (`400` naming `tool_choice`). `parallel_tool_calls`,
+  `max_output_tokens`, `temperature`, `top_p`, `reasoning.effort`, `text.format`
+  (`text`, `json_object`, `json_schema`), and `stream` map to the same
+  generation controls as `/v1/chat/completions`.
 - **Reply shape:** returns `object: "response"` with `status` (`"completed"`, or
   `"incomplete"` with `incomplete_details: {"reason": "max_output_tokens"}` when
   truncated by budget, deadline, or context), `output` items, and `usage`
@@ -933,6 +945,9 @@ strictly monotonic `sequence_number` (`0`, `1`, `2`, …) and no trailing
 - Function calls emit `response.output_item.added`,
   `response.function_call_arguments.delta`,
   `response.function_call_arguments.done`, and `response.output_item.done`.
+- Custom tool calls emit `response.output_item.added`
+  (`type: "custom_tool_call"`), `response.custom_tool_call_input.delta`,
+  `response.custom_tool_call_input.done`, and `response.output_item.done`.
 - The stream ends with `response.completed` or `response.incomplete` carrying
   the complete `response` object (`output`, `usage`, `status`,
   `incomplete_details`, `store: false`), or `response.failed` when a slot wait
@@ -1322,8 +1337,9 @@ wire_api = "responses"
   output items so Codex's stateless `store = false` replay preserves thinking
   across tool-call turns.
 - Hosted tools Codex may include (such as `web_search`) are dropped with a
-  warning unless forced by `tool_choice`; custom grammar tools such as freeform
-  `apply_patch` are not supported yet.
+  warning unless forced by `tool_choice`; custom tools (`type: "custom"`),
+  including freeform `apply_patch` with `lark` or `regex` grammars, are
+  supported on `/v1/responses`.
 - On slow CPUs or long prefills, raise `stream_idle_timeout_ms` on the provider
   if `serve.sse_keepalive_secs` is disabled (`0`).
 

@@ -10,6 +10,7 @@ pub enum Part {
     Reasoning(String),
     Text(String),
     ToolCall { name: String, arguments: String },
+    CustomToolCall { name: String, input: String },
 }
 
 /// A whole reply.
@@ -68,6 +69,9 @@ pub async fn run_turn(
                     Delta::ToolCall { name, arguments } => {
                         parts.push(Part::ToolCall { name, arguments });
                     }
+                    Delta::CustomToolCall { name, input } => {
+                        parts.push(Part::CustomToolCall { name, input });
+                    }
                     Delta::Logprob(t) => logprobs.push(t),
                 }
             },
@@ -88,7 +92,10 @@ pub async fn run_turn(
     //
     // A tool call still wins, as it does for every other reason: the call was emitted whole, and a
     // client that gets it can act on it.
-    let finish = if parts.iter().any(|p| matches!(p, Part::ToolCall { .. })) {
+    let finish = if parts
+        .iter()
+        .any(|p| matches!(p, Part::ToolCall { .. } | Part::CustomToolCall { .. }))
+    {
         Finish::ToolCalls
     } else if deadline_hit {
         outcome.finish.after_deadline()

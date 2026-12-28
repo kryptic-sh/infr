@@ -28,7 +28,9 @@ mod shape;
 use llguidance::api::TopLevelGrammar;
 use llguidance::toktrie::{TokEnv, TokTrie, TokenId, TokenizerEnv};
 use llguidance::{Matcher, ParserFactory};
-pub use request::{ToolConstrainer, forced_tool_call_grammar, forces_tool_call};
+pub use request::{
+    ToolConstrainer, custom_tool_grammar, forced_tool_call_grammar, forces_tool_call,
+};
 use std::sync::Arc;
 use tokenizers::Tokenizer;
 use toktrie_hf_tokenizers::{ByteTokenizer, ByteTokenizerEnv};

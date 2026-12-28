@@ -65,7 +65,7 @@ fn read<'a>(pieces: impl IntoIterator<Item = &'a str>, tools: bool, single: bool
         Delta::Reasoning(t) => got.reasoning.push_str(&t),
         Delta::Content(t) => got.content.push_str(&t),
         Delta::ToolCall { name, arguments } => got.calls.push((name, arguments)),
-        Delta::Logprob(_) => {}
+        Delta::CustomToolCall { .. } | Delta::Logprob(_) => {}
     };
     for piece in pieces {
         stream.push(piece, &mut on_delta);

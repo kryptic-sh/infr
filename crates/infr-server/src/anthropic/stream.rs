@@ -177,24 +177,30 @@ impl<'a> Blocks<'a> {
             Delta::Reasoning(piece) => self.piece(Kind::Thinking, piece, send),
             Delta::Content(piece) => self.piece(Kind::Text, piece, send),
             Delta::ToolCall { name, arguments } => {
-                self.close(send);
-                let block = Block::ToolUse {
-                    id: tool_call_id(self.cid, self.calls),
-                    name,
-                    input: Value::Object(Map::new()),
-                };
-                self.calls += 1;
-                self.start(&block, send);
-                let input = input_of(arguments).to_string();
-                self.send_delta(
-                    json!({"type": "input_json_delta", "partial_json": input}),
-                    send,
-                );
-                self.stop(send);
+                self.emit_tool_use(name, input_of(arguments), send);
+            }
+            Delta::CustomToolCall { name, input } => {
+                self.emit_tool_use(name, serde_json::json!({ "input": input }), send);
             }
             // No request of this API asks for them.
             Delta::Logprob(_) => {}
         }
+    }
+
+    fn emit_tool_use(&mut self, name: String, input: Value, send: &mut dyn FnMut(Event)) {
+        self.close(send);
+        let block = Block::ToolUse {
+            id: tool_call_id(self.cid, self.calls),
+            name,
+            input: Value::Object(Map::new()),
+        };
+        self.calls += 1;
+        self.start(&block, send);
+        self.send_delta(
+            json!({"type": "input_json_delta", "partial_json": input.to_string()}),
+            send,
+        );
+        self.stop(send);
     }
 
     /// A piece of the block of `kind`. One without text makes no block, though one of the other

@@ -2769,3 +2769,217 @@ fn a_served_completion_tokenizes_its_prompt_once_and_passes_ids_to_the_model() {
     assert_eq!(text_calls.load(Ordering::Relaxed), 0);
     assert_eq!(*seen_ids.lock().unwrap(), vec![expected_ids]);
 }
+
+/// Forced `custom` tools with `lark` or `regex` grammars run through `Plan::ForcedCustom`
+/// with thinking off, no `<tool_call>` JSON primer, and full grammar enforcement; `format: text`
+/// runs without requiring a constraint backend; malformed grammars refuse with `tools` even on
+/// `"auto"`; mixed `function` + custom-grammar `tool_choice: "required"` refuses with
+/// `tool_choice`.
+#[test]
+fn forced_custom_tools_enforce_grammars_and_refuse_invalid_combinations() {
+    use infr_chat::{CustomTool, CustomToolFormat, GrammarSyntax, ToolChoice};
+
+    let patch_lark = "start: \"*** Begin Patch\\n\" /[a-z]+/ \"\\n*** End Patch\"";
+    let custom_tools = vec![CustomTool {
+        name: "apply_patch".into(),
+        format: CustomToolFormat::Grammar {
+            syntax: GrammarSyntax::Lark,
+            definition: patch_lark.into(),
+        },
+    }];
+    let tools = serde_json::json!([{
+        "type": "function",
+        "function": {
+            "name": "apply_patch",
+            "parameters": {
+                "type": "object",
+                "properties": {"input": {"type": "string"}},
+                "required": ["input"],
+                "additionalProperties": false,
+            }
+        }
+    }]);
+
+    let patch_text = "*** Begin Patch\nhello\n*** End Patch";
+    let be = ScriptBackend::new(true, &[patch_text]).constrained();
+    for choice in [
+        ToolChoice::Custom("apply_patch".into()),
+        ToolChoice::Required,
+    ] {
+        let params = infr_server::GenParams {
+            custom_tools: custom_tools.clone(),
+            ..Default::default()
+        };
+        let p = prepare(&be, &user_hi(), Some(&tools), Some(&choice), &params).expect("prepare");
+        assert!(matches!(p.plan, Plan::ForcedCustom { .. }), "{choice:?}");
+        assert!(
+            !p.prompt.contains("<tool_call>"),
+            "forced custom tool must not prime <tool_call>: {:?}",
+            p.prompt
+        );
+        let mut emitted = Vec::new();
+        let outcome = run_prepared(
+            &be,
+            p,
+            &params,
+            &Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            &mut |d| emitted.push(d),
+        )
+        .expect("run");
+        assert_eq!(outcome.finish, infr_server::Finish::ToolCalls);
+        assert_eq!(emitted.len(), 1);
+        match &emitted[0] {
+            infr_chat::Delta::CustomToolCall { name, input } => {
+                assert_eq!(name, "apply_patch");
+                assert_eq!(input, patch_text);
+            }
+            other => panic!("expected CustomToolCall, got {other:?}"),
+        }
+    }
+
+    // Regex grammar enforcement works too; a reply cut short before natural_stop yields Length
+    // with no call emitted.
+    let regex_params = infr_server::GenParams {
+        custom_tools: vec![CustomTool {
+            name: "apply_patch".into(),
+            format: CustomToolFormat::Grammar {
+                syntax: GrammarSyntax::Regex,
+                definition: "(red|green|blue)".into(),
+            },
+        }],
+        ..Default::default()
+    };
+    let rx_be = ScriptBackend::new(true, &["green"]).constrained();
+    let mut rx_emitted = Vec::new();
+    let rx_out = run_chat(
+        &rx_be,
+        &user_hi(),
+        Some(&tools),
+        Some(&ToolChoice::Custom("apply_patch".into())),
+        &regex_params,
+        &Default::default(),
+        &mut |d| rx_emitted.push(d),
+    )
+    .expect("regex run");
+    assert_eq!(rx_out.finish, infr_server::Finish::ToolCalls);
+    assert!(matches!(
+        &rx_emitted[..],
+        [infr_chat::Delta::CustomToolCall { name, input }] if name == "apply_patch" && input == "green"
+    ));
+
+    let mut cut_be = ScriptBackend::new(true, &["gr"]);
+    cut_be.natural_stop = false;
+    let cut_params = infr_server::GenParams {
+        max_tokens: Some(1),
+        ..regex_params.clone()
+    };
+    let mut cut_emitted = Vec::new();
+    let cut_out = run_chat(
+        &cut_be,
+        &user_hi(),
+        Some(&tools),
+        Some(&ToolChoice::Custom("apply_patch".into())),
+        &cut_params,
+        &Default::default(),
+        &mut |d| cut_emitted.push(d),
+    )
+    .expect("cut run");
+    assert_eq!(cut_out.finish, infr_server::Finish::Length);
+    assert!(cut_emitted.is_empty());
+
+    // `format: text` works even on a backend without grammar constraints.
+    let plain = ScriptBackend::new(false, &["plain patch text"]);
+    let text_params = infr_server::GenParams {
+        custom_tools: vec![CustomTool {
+            name: "apply_patch".into(),
+            format: CustomToolFormat::Text,
+        }],
+        ..Default::default()
+    };
+    let mut text_emitted = Vec::new();
+    let text_out = run_chat(
+        &plain,
+        &user_hi(),
+        Some(&tools),
+        Some(&ToolChoice::Custom("apply_patch".into())),
+        &text_params,
+        &Default::default(),
+        &mut |d| text_emitted.push(d),
+    )
+    .expect("text run");
+    assert_eq!(text_out.finish, infr_server::Finish::ToolCalls);
+    assert!(matches!(
+        &text_emitted[..],
+        [infr_chat::Delta::CustomToolCall { name, input }]
+            if name == "apply_patch" && input == "plain patch text"
+    ));
+
+    // Backend without grammar constraints refuses forced grammar custom tools naming tool_choice.
+    let err = prepare(
+        &plain,
+        &user_hi(),
+        Some(&tools),
+        Some(&ToolChoice::Custom("apply_patch".into())),
+        &regex_params,
+    )
+    .err()
+    .expect("unconstrained backend must refuse grammar");
+    assert_eq!(
+        err.downcast_ref::<infr_server::ParamError>().unwrap().param,
+        "tool_choice"
+    );
+
+    // Invalid Lark/regex grammar is refused naming `tools` even when tool_choice is `auto`.
+    let bad_params = infr_server::GenParams {
+        custom_tools: vec![CustomTool {
+            name: "apply_patch".into(),
+            format: CustomToolFormat::Grammar {
+                syntax: GrammarSyntax::Lark,
+                definition: "start: missing_rule".into(),
+            },
+        }],
+        ..Default::default()
+    };
+    let err = prepare(
+        &be,
+        &user_hi(),
+        Some(&tools),
+        Some(&ToolChoice::Auto),
+        &bad_params,
+    )
+    .err()
+    .expect("invalid lark grammar must be refused");
+    assert_eq!(
+        err.downcast_ref::<infr_server::ParamError>().unwrap().param,
+        "tools"
+    );
+
+    // Mixed `[function, custom(grammar)]`: `auto` passes, `required` refuses naming `tool_choice`.
+    let mixed_tools = serde_json::json!([
+        tools[0],
+        {"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object"}}},
+    ]);
+    assert!(
+        prepare(
+            &be,
+            &user_hi(),
+            Some(&mixed_tools),
+            Some(&ToolChoice::Auto),
+            &regex_params
+        )
+        .is_ok()
+    );
+    let err = prepare(
+        &be,
+        &user_hi(),
+        Some(&mixed_tools),
+        Some(&ToolChoice::Required),
+        &regex_params,
+    )
+    .err()
+    .expect("mixed required with custom grammar must be refused");
+    assert_eq!(
+        err.downcast_ref::<infr_server::ParamError>().unwrap().param,
+        "tool_choice"
+    );
+}

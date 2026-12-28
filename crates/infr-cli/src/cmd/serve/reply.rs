@@ -258,6 +258,18 @@ fn forced_call(
     }
 }
 
+/// Extract the raw string `input` from a `ToolCall`'s JSON arguments when a free/text-mode
+/// custom tool call came through a dialect parser (`{"input": "..."}` or `{"value": "..."}`).
+fn extract_custom_input_value(arguments: &serde_json::Value) -> String {
+    if let serde_json::Value::Object(map) = arguments
+        && map.len() == 1
+        && let Some(serde_json::Value::String(s)) = map.get("input").or_else(|| map.get("value"))
+    {
+        return s.clone();
+    }
+    serde_json::to_string(arguments).expect("serde_json::Value always serializes")
+}
+
 /// The `(name, arguments JSON)` of a grammar-forced tool call body, or `None` when the body is not
 /// a JSON object with a string `name` — a constrained decode cut short by `max_tokens` or an abort,
 /// which `run_prepared` answers as `length` rather than an error.
@@ -440,6 +452,60 @@ pub(super) fn run_prepared(
                 return Ok(chat_outcome(finish, &gstats, &req));
             };
             on_delta(infr_chat::Delta::ToolCall { name, arguments });
+            Ok(chat_outcome(infr_server::Finish::ToolCalls, &gstats, &req))
+        }
+        // Forced Responses API `custom` tool: raw `input` string generated directly (grammar-
+        // constrained when `format.type == "grammar"`, unconstrained when `format.type == "text"`).
+        Plan::ForcedCustom {
+            name,
+            mut constraint,
+        } => {
+            let mut body = String::new();
+            let gstats = generate_reply(
+                be,
+                &prompt,
+                max_new,
+                constraint.as_mut(),
+                &req,
+                &mut |p: &str| body.push_str(&reply_piece(call_format, p)),
+            )
+            .map_err(|e| {
+                refusal(&e, constraint.as_ref().map(|_| "tool_choice")).unwrap_or_else(|| {
+                    if e.is::<infr_core::RequestCancelled>()
+                        || infr_core::shutdown::is_shutdown_abort(&*e)
+                    {
+                        e
+                    } else {
+                        ForcedCallFailed(e).into()
+                    }
+                })
+            })?;
+            if gstats.grammar_stuck {
+                return Err(anyhow::anyhow!(
+                    "forced custom tool grammar allowed no token after {} generated",
+                    gstats.n_gen
+                ));
+            }
+            let finish = finish_reason(None, &gstats, max_new, &req);
+            if !gstats.natural_stop
+                && (matches!(
+                    finish,
+                    infr_server::Finish::ContextFull | infr_server::Finish::Length
+                ) || cancel.load(std::sync::atomic::Ordering::Relaxed))
+            {
+                return Ok(chat_outcome(finish, &gstats, &req));
+            }
+            let input = if constraint.is_some() {
+                body
+            } else {
+                let (_, calls) = call_format.parse_calls(&body, &declared);
+                if let Some(call) = calls.into_iter().find(|c| c.name == name) {
+                    extract_custom_input_value(&call.arguments)
+                } else {
+                    body
+                }
+            };
+            on_delta(infr_chat::Delta::CustomToolCall { name, input });
             Ok(chat_outcome(infr_server::Finish::ToolCalls, &gstats, &req))
         }
         // `response_format`: the constrained reply streams as content as it is decided, or —

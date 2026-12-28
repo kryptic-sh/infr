@@ -138,6 +138,19 @@ fn joined(events: &[(String, Value)]) -> Value {
                 assert_eq!(data["output_index"], *idx as u64);
                 assert_eq!(data["arguments"], item["arguments"]);
             }
+            "response.custom_tool_call_input.delta" => {
+                let (idx, item) = open_item.as_mut().expect("no open custom_tool_call");
+                assert_eq!(data["output_index"], *idx as u64);
+                assert_eq!(item["type"], "custom_tool_call");
+                let prev = item["input"].as_str().unwrap();
+                item["input"] = json!(format!("{prev}{}", data["delta"].as_str().unwrap()));
+            }
+            "response.custom_tool_call_input.done" => {
+                let (idx, item) = open_item.as_ref().expect("no open custom_tool_call");
+                assert_eq!(data["output_index"], *idx as u64);
+                assert_eq!(item["type"], "custom_tool_call");
+                assert_eq!(data["input"], item["input"]);
+            }
             "response.output_item.done" => {
                 let (idx, mut item) = open_item.take().expect("no open item");
                 assert_eq!(data["output_index"], idx as u64);
@@ -150,6 +163,7 @@ fn joined(events: &[(String, Value)]) -> Value {
                 } else {
                     assert_eq!(done_item["content"], item["content"]);
                     assert_eq!(done_item["arguments"], item["arguments"]);
+                    assert_eq!(done_item["input"], item["input"]);
                 }
                 output.push(done_item.clone());
             }
@@ -188,6 +202,12 @@ fn without_ids(mut resp: Value) -> Value {
                 item["call_id"] = json!(format!("CALL{call_idx}"));
                 call_idx += 1;
                 format!("fc_{tail}_{idx}")
+            }
+            "custom_tool_call" => {
+                assert_eq!(item["call_id"], tool_call_id(&id, call_idx));
+                item["call_id"] = json!(format!("CALL{call_idx}"));
+                call_idx += 1;
+                format!("ctc_{tail}_{idx}")
             }
             other => panic!("{other}"),
         };
@@ -641,6 +661,42 @@ async fn a_request_refused_a_slot_is_told_in_its_stream() {
     closed.models[0].slots.close();
     let evs = streamed(build_router(closed), "").await;
     failed(&evs, "server_error", "server shutting down");
+}
+
+#[tokio::test]
+async fn custom_tool_calls_stream_input_delta_and_done_and_join_into_unstreamed() {
+    const RAW_PATCH: &str = "*** Begin Patch\n*** Add File: hi.txt\n+hi\n*** End Patch";
+    let extra = r#","tools":[{"type":"custom","name":"apply_patch","format":{"type":"grammar","syntax":"lark","definition":"start: /[^z]+/"}}],"tool_choice":{"type":"custom","name":"apply_patch"}"#;
+    let mk_script = || Script {
+        steps: &[CustomCall("apply_patch", RAW_PATCH)],
+        ..Script::default()
+    };
+    let (whole, stream) = both(mk_script, extra).await;
+    assert_eq!(stream, whole);
+    assert_eq!(whole["output"][0]["type"], "custom_tool_call");
+    assert_eq!(whole["output"][0]["name"], "apply_patch");
+    assert_eq!(whole["output"][0]["input"], RAW_PATCH);
+
+    let evs = streamed(serving(mk_script()), extra).await;
+    let names: Vec<&str> = evs.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "response.created",
+            "response.in_progress",
+            "response.output_item.added",
+            "response.custom_tool_call_input.delta",
+            "response.custom_tool_call_input.done",
+            "response.output_item.done",
+            "response.completed",
+        ]
+    );
+    assert_eq!(evs[2].1["item"]["type"], "custom_tool_call");
+    assert_eq!(evs[2].1["item"]["input"], "");
+    assert_eq!(evs[3].1["delta"], RAW_PATCH);
+    assert_eq!(evs[4].1["input"], RAW_PATCH);
+    assert_eq!(evs[5].1["item"]["status"], "completed");
+    assert_eq!(evs[5].1["item"]["input"], RAW_PATCH);
 }
 
 #[tokio::test]

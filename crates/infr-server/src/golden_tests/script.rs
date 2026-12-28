@@ -13,6 +13,8 @@ pub enum Step {
     Say(&'static str),
     /// A tool call: its name and its arguments.
     Call(&'static str, &'static str),
+    /// A forced custom tool call: its name and its raw string input.
+    CustomCall(&'static str, &'static str),
     /// The log probability of the token `hi`, with one alternative.
     Logprob,
 }
@@ -268,6 +270,10 @@ impl ChatGenerator for Script {
                     name: (*name).into(),
                     arguments: (*arguments).into(),
                 },
+                Step::CustomCall(name, input) => Delta::CustomToolCall {
+                    name: (*name).into(),
+                    input: (*input).into(),
+                },
                 Step::Logprob => Delta::Logprob(hi_logprob(params.top_logprobs)),
             });
             self.pause_after(i);
@@ -294,7 +300,7 @@ impl ChatGenerator for Script {
             match step {
                 Step::Say(t) => on_text(t),
                 Step::Logprob => on_logprob(hi_logprob(params.top_logprobs)),
-                Step::Think(_) | Step::Call(..) => {}
+                Step::Think(_) | Step::Call(..) | Step::CustomCall(..) => {}
             }
             self.pause_after(i);
         }

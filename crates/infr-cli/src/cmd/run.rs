@@ -67,7 +67,9 @@ impl<W: std::io::Write> ThinkRender<W> {
                     t
                 }
             }
-            infr_chat::Delta::ToolCall { .. } | infr_chat::Delta::Logprob(_) => return,
+            infr_chat::Delta::ToolCall { .. }
+            | infr_chat::Delta::CustomToolCall { .. }
+            | infr_chat::Delta::Logprob(_) => return,
         };
         // Program output, as `print!` writes it, a failure included.
         write!(piped, "{text}").expect("failed printing to stdout");
@@ -136,7 +138,7 @@ impl<W: std::io::Write> ThinkRender<W> {
                 // and locks.
                 print!("{t}");
             }
-            infr_chat::Delta::ToolCall { .. } => {}
+            infr_chat::Delta::ToolCall { .. } | infr_chat::Delta::CustomToolCall { .. } => {}
             infr_chat::Delta::Logprob(_) => {}
         }
     }

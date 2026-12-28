@@ -4,7 +4,7 @@
 use super::harmony::HarmonyCalls;
 use super::{Constraint, ConstraintEnv, GrammarRejected, caps, shape};
 use anyhow::{Result, anyhow};
-use infr_chat::{Marker, MarkerIds, OutputFormat, ToolChoice};
+use infr_chat::{GrammarSyntax, Marker, MarkerIds, OutputFormat, ToolChoice};
 use llguidance::api::TopLevelGrammar;
 use serde_json::Value;
 use std::fmt::Write;
@@ -152,6 +152,36 @@ impl ToolConstrainer {
         })
     }
 
+    /// Build a [`Constraint`] for a Responses API `custom` tool's grammar (`lark` or `regex`).
+    /// Rejections blame `tools`.
+    pub fn custom_constraint(
+        &self,
+        tokenizer: &Tokenizer,
+        vocab: usize,
+        eos_ids: &[u32],
+        syntax: GrammarSyntax,
+        definition: &str,
+    ) -> Result<Constraint> {
+        let grammar = custom_tool_grammar(syntax, definition)?;
+        self.env(tokenizer, vocab, eos_ids)?
+            .constraint(grammar)
+            .map_err(blame_tools)
+    }
+
+    /// Validate that a Responses API `custom` tool's grammar compiles against this model's
+    /// tokenizer.
+    pub fn validate_custom_grammar(
+        &self,
+        tokenizer: &Tokenizer,
+        vocab: usize,
+        eos_ids: &[u32],
+        syntax: GrammarSyntax,
+        definition: &str,
+    ) -> Result<()> {
+        self.custom_constraint(tokenizer, vocab, eos_ids, syntax, definition)
+            .map(drop)
+    }
+
     /// The shared environment, built by the first request that needs one.
     fn env(&self, tokenizer: &Tokenizer, vocab: usize, eos_ids: &[u32]) -> Result<&ConstraintEnv> {
         self.env
@@ -163,23 +193,26 @@ impl ToolConstrainer {
     }
 }
 
-/// Whether a request's `tool_choice` forces a tool call over its `tools` — [`ToolChoice::Required`]
-/// or [`ToolChoice::Function`], with `tools` present — so its reply needs a grammar. The decision
-/// [`ToolConstrainer::constraint`] makes, without building anything.
+/// Whether a request's `tool_choice` forces a tool call over its `tools` — [`ToolChoice::Required`],
+/// [`ToolChoice::Function`], or [`ToolChoice::Custom`], with `tools` present — so its reply needs
+/// a constraint or forced path. The decision [`ToolConstrainer::constraint`] makes, without
+/// building anything.
 pub fn forces_tool_call(tools: Option<&Value>, tool_choice: Option<&ToolChoice>) -> bool {
     tools.is_some()
         && matches!(
             tool_choice,
-            Some(ToolChoice::Required | ToolChoice::Function(_))
+            Some(ToolChoice::Required | ToolChoice::Function(_) | ToolChoice::Custom(_))
         )
 }
 
 /// The `tools` a `tool_choice` forces a call to: all of them ([`ToolChoice::Required`]) or the
-/// named one ([`ToolChoice::Function`]); `None` for [`ToolChoice::Auto`]/[`ToolChoice::None`]/absent.
+/// named one ([`ToolChoice::Function`] / [`ToolChoice::Custom`]); `None` for
+/// [`ToolChoice::Auto`]/[`ToolChoice::None`]/absent.
 fn forced_tools(tools: Option<&Value>, tool_choice: Option<&ToolChoice>) -> Option<Value> {
     let tools = tools.filter(|_| forces_tool_call(tools, tool_choice))?;
-    let Some(ToolChoice::Function(name)) = tool_choice else {
-        return Some(tools.clone());
+    let name = match tool_choice {
+        Some(ToolChoice::Function(name) | ToolChoice::Custom(name)) => name.as_str(),
+        _ => return Some(tools.clone()),
     };
     let arr = tools.as_array().cloned().unwrap_or_default();
     Some(Value::Array(
@@ -188,10 +221,39 @@ fn forced_tools(tools: Option<&Value>, tool_choice: Option<&ToolChoice>) -> Opti
                 t.get("function")
                     .and_then(|f| f.get("name"))
                     .and_then(Value::as_str)
-                    == Some(name.as_str())
+                    == Some(name)
             })
             .collect(),
     ))
+}
+
+fn has_trailing_unescaped_backslash(pattern: &str) -> bool {
+    pattern.chars().rev().take_while(|&c| c == '\\').count() % 2 == 1
+}
+
+/// Build a [`TopLevelGrammar`] for a Responses API `custom` tool grammar (`lark` or `regex`).
+///
+/// # Errors
+///
+/// Empty definitions or invalid regex trailing escapes fail with [`GrammarRejected`] blamed on
+/// `tools`.
+pub fn custom_tool_grammar(syntax: GrammarSyntax, definition: &str) -> Result<TopLevelGrammar> {
+    if definition.is_empty() {
+        return Err(GrammarRejected::tools(
+            "a custom tool's grammar `definition` must be a non-empty string",
+        ));
+    }
+    match syntax {
+        GrammarSyntax::Lark => Ok(TopLevelGrammar::from_lark(definition.to_owned())),
+        GrammarSyntax::Regex => {
+            if has_trailing_unescaped_backslash(definition) {
+                return Err(GrammarRejected::tools(
+                    "invalid regex grammar: trailing unescaped backslash",
+                ));
+            }
+            Ok(TopLevelGrammar::from_regex(definition))
+        }
+    }
 }
 
 /// Mistral's calls as lark: the rule `call`, what follows a `[TOOL_CALLS]` token (`open`): a tool's

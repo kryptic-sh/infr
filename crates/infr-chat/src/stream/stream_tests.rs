@@ -44,7 +44,7 @@ fn run_thinking(
             Delta::Reasoning(x) => r.push_str(x),
             Delta::Content(x) => c.push_str(x),
             Delta::ToolCall { name, arguments } => t.push((name.clone(), arguments.clone())),
-            Delta::Logprob(_) => {}
+            Delta::CustomToolCall { .. } | Delta::Logprob(_) => {}
         }
     }
     (r, c, t)
@@ -356,7 +356,7 @@ fn output_does_not_depend_on_chunking() {
                 Delta::ToolCall { name, arguments } => {
                     write!(t, "{name}{arguments};").expect("writing to a String cannot fail")
                 }
-                Delta::Logprob(_) => {}
+                Delta::CustomToolCall { .. } | Delta::Logprob(_) => {}
             }
         }
         (r, c, t)

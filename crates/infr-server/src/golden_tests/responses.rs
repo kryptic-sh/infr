@@ -522,3 +522,219 @@ async fn generator_refusal_of_response_format_names_text_format() {
     assert_eq!(reply["error"]["param"], "text.format");
     assert_eq!(reply["error"]["message"], "schema too complex");
 }
+
+#[tokio::test]
+async fn custom_tools_and_custom_tool_choice_reach_the_generator_and_emit_custom_tool_call() {
+    use infr_chat::{CustomTool, CustomToolFormat, GrammarSyntax};
+
+    let lark = "start: \"*** Begin Patch\\n\" /[^*]+/ \"*** End Patch\"";
+    let req = json!({
+        "model": "m",
+        "input": "Add a file",
+        "tools": [
+            {
+                "type": "custom",
+                "name": "apply_patch",
+                "description": "Patch files",
+                "format": {"type": "grammar", "syntax": "lark", "definition": lark},
+            },
+            {
+                "type": "custom",
+                "name": "notes",
+                "format": {"type": "text"},
+            },
+            {
+                "type": "function",
+                "name": "weather",
+                "parameters": {"type": "object"},
+            }
+        ],
+        "tool_choice": {"type": "custom", "name": "apply_patch"},
+    });
+
+    const PATCH_TEXT: &str = "*** Begin Patch\n*** Add File: a.txt\n+hi\n*** End Patch";
+    let script = Script {
+        steps: &[CustomCall("apply_patch", PATCH_TEXT)],
+        prompt: Some(15),
+        ..Script::default()
+    };
+    let seen = script.seen.clone();
+    let (status, mut reply) = send(script, RESPONSES, req.to_string()).await;
+    assert_eq!(status, 200, "{reply}");
+    let id = reply["id"].take().as_str().unwrap().to_owned();
+    let tail = id.strip_prefix("resp_").unwrap();
+    assert_eq!(reply["status"], "completed");
+    assert_eq!(
+        reply["output"],
+        json!([{
+            "type": "custom_tool_call",
+            "id": format!("ctc_{tail}_0"),
+            "status": "completed",
+            "call_id": tool_call_id(&id, 0),
+            "name": "apply_patch",
+            "input": PATCH_TEXT,
+        }])
+    );
+
+    let recorded = std::mem::take(&mut *seen.lock().unwrap());
+    let chat_seen = recorded.iter().find(|s| s.call == "chat").expect("chat");
+    assert_eq!(
+        chat_seen.tool_choice,
+        Some(ToolChoice::Custom("apply_patch".into()))
+    );
+    assert_eq!(
+        chat_seen.params.custom_tools,
+        vec![
+            CustomTool {
+                name: "apply_patch".into(),
+                format: CustomToolFormat::Grammar {
+                    syntax: GrammarSyntax::Lark,
+                    definition: lark.into(),
+                },
+            },
+            CustomTool {
+                name: "notes".into(),
+                format: CustomToolFormat::Text,
+            },
+        ]
+    );
+    // Custom tools project to template-compatible function schemas with `input: string`.
+    let tools_val: Value = serde_json::from_str(&chat_seen.tools).unwrap();
+    assert_eq!(tools_val[0]["type"], "function");
+    assert_eq!(tools_val[0]["function"]["name"], "apply_patch");
+    assert_eq!(
+        tools_val[0]["function"]["parameters"]["properties"]["input"]["type"],
+        "string"
+    );
+
+    // Free/auto dialect calls (`Delta::ToolCall` wrapping `{"input": ...}`) also map to
+    // `custom_tool_call` when the tool name is declared as `custom`.
+    let free_script = Script {
+        steps: &[Call("notes", r#"{"input":"hello \"world\""}"#)],
+        ..Script::default()
+    };
+    let free_req = json!({
+        "model": "m",
+        "input": "Write a note",
+        "tools": [{"type": "custom", "name": "notes"}],
+        "tool_choice": "auto",
+    });
+    let (status, free_reply) = send(free_script, RESPONSES, free_req.to_string()).await;
+    assert_eq!(status, 200, "{free_reply}");
+    assert_eq!(free_reply["output"][0]["type"], "custom_tool_call");
+    assert_eq!(free_reply["output"][0]["name"], "notes");
+    assert_eq!(free_reply["output"][0]["input"], r#"hello "world""#);
+}
+
+#[tokio::test]
+async fn custom_tool_call_and_custom_tool_call_output_round_trip_through_history() {
+    let raw_patch = "*** Begin Patch\n+line with \"quotes\" and {braces}\n*** End Patch";
+    let responses = json!({
+        "model": "m",
+        "tools": [{"type": "custom", "name": "apply_patch"}],
+        "input": [
+            {"role": "user", "content": "Patch it"},
+            {
+                "type": "custom_tool_call",
+                "id": "ctc_1",
+                "call_id": "call_patch_1",
+                "name": "apply_patch",
+                "input": raw_patch,
+            },
+            {
+                "type": "custom_tool_call_output",
+                "call_id": "call_patch_1",
+                "output": [{"type": "input_text", "text": "Applied."}],
+            },
+        ],
+    });
+    let chat = json!({
+        "model": "m",
+        "tools": [{
+            "type": "function",
+            "function": {
+                "name": "apply_patch",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"input": {"type": "string"}},
+                    "required": ["input"],
+                    "additionalProperties": false,
+                },
+            },
+        }],
+        "messages": [
+            {"role": "user", "content": "Patch it"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "call_patch_1",
+                    "type": "function",
+                    "function": {
+                        "name": "apply_patch",
+                        "arguments": json!({"input": raw_patch}).to_string(),
+                    },
+                }],
+            },
+            {"role": "tool", "tool_call_id": "call_patch_1", "content": "Applied."},
+        ],
+    });
+    let ours = handed(RESPONSES, responses.to_string()).await;
+    let theirs = handed(CHAT, chat.to_string()).await;
+    assert_eq!(ours.messages, theirs.messages);
+    assert_eq!(ours.tools, theirs.tools);
+}
+
+#[tokio::test]
+async fn malformed_custom_tool_definitions_choices_and_inputs_are_refused() {
+    for bad_tools in [
+        json!([{"type": "custom", "name": ""}]),
+        json!([{"type": "custom", "name": "p", "description": 123}]),
+        json!([{"type": "custom", "name": "p", "format": "text"}]),
+        json!([{"type": "custom", "name": "p", "format": {"type": "yaml"}}]),
+        json!([{"type": "custom", "name": "p", "format": {"type": "grammar", "syntax": "ebnf", "definition": "a"}}]),
+        json!([{"type": "custom", "name": "p", "format": {"type": "grammar", "syntax": "lark"}}]),
+        json!([{"type": "custom", "name": "p", "format": {"type": "grammar", "syntax": "regex", "definition": ""}}]),
+        json!([{"type": "custom", "name": "dup"}, {"type": "function", "name": "dup"}]),
+        json!([{"type": "function", "name": "dup"}, {"type": "custom", "name": "dup"}]),
+    ] {
+        let req = json!({"model": "m", "input": "hi", "tools": bad_tools});
+        let (status, reply) = send(Script::default(), RESPONSES, req.to_string()).await;
+        assert_eq!(status, 400, "{req}: {reply}");
+        assert_eq!(reply["error"]["param"], "tools", "{reply}");
+    }
+
+    let tools = json!([
+        {"type": "custom", "name": "apply_patch"},
+        {"type": "function", "name": "weather", "parameters": {"type": "object"}},
+    ]);
+    for bad_choice in [
+        json!({"type": "custom"}),
+        json!({"type": "custom", "name": ""}),
+        json!({"type": "custom", "name": "missing"}),
+        json!({"type": "custom", "name": "weather"}),
+        json!({"type": "function", "name": "apply_patch"}),
+    ] {
+        let req = json!({
+            "model": "m",
+            "input": "hi",
+            "tools": tools,
+            "tool_choice": bad_choice,
+        });
+        let (status, reply) = send(Script::default(), RESPONSES, req.to_string()).await;
+        assert_eq!(status, 400, "{bad_choice}: {reply}");
+        assert_eq!(reply["error"]["param"], "tool_choice", "{reply}");
+    }
+
+    for bad_input in [
+        json!([{"type": "custom_tool_call", "name": "apply_patch", "input": "x"}]),
+        json!([{"type": "custom_tool_call", "call_id": "c1", "input": "x"}]),
+        json!([{"type": "custom_tool_call", "call_id": "c1", "name": "apply_patch", "input": {"k": 1}}]),
+        json!([{"type": "custom_tool_call_output", "output": "ok"}]),
+    ] {
+        let req = json!({"model": "m", "input": bad_input});
+        let (status, reply) = send(Script::default(), RESPONSES, req.to_string()).await;
+        assert_eq!(status, 400, "{bad_input}: {reply}");
+        assert_eq!(reply["error"]["param"], "input", "{reply}");
+    }
+}

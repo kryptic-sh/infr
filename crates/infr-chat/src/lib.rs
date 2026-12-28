@@ -55,7 +55,8 @@ pub use thinking::{
 };
 pub use tool_schemas::{ParamTypes, ToolSchemas};
 pub use tools::{
-    ToolCall, ToolChoice, parse_any_tool_calls, parse_hermes_tool_calls, parse_tool_calls,
+    CustomTool, CustomToolFormat, GrammarSyntax, ToolCall, ToolChoice, parse_any_tool_calls,
+    parse_hermes_tool_calls, parse_tool_calls,
 };
 
 /// One chat message (OpenAI-shaped; tool fields preserved for the agentic round-trip).

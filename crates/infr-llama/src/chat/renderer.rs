@@ -322,6 +322,44 @@ impl OaiRenderer {
         )
     }
 
+    /// Build the [`crate::grammar::Constraint`] for a Responses API `custom` tool's grammar.
+    ///
+    /// # Errors
+    ///
+    /// The grammar is malformed or rejected by the grammar engine (blamed on `tools`), or the
+    /// tokenizer environment cannot be built.
+    pub fn custom_tool_constraint(
+        &self,
+        syntax: infr_chat::GrammarSyntax,
+        definition: &str,
+    ) -> Result<crate::grammar::Constraint> {
+        let vocab = self.tokenizer.get_vocab_size(true);
+        self.tools
+            .custom_constraint(&self.tokenizer, vocab, &self.eos_ids, syntax, definition)
+    }
+
+    /// Validate that a Responses API `custom` tool's grammar compiles cleanly against this
+    /// model's tokenizer.
+    ///
+    /// # Errors
+    ///
+    /// The grammar is malformed or rejected by the grammar engine (blamed on `tools`), or the
+    /// tokenizer environment cannot be built.
+    pub fn validate_custom_grammar(
+        &self,
+        syntax: infr_chat::GrammarSyntax,
+        definition: &str,
+    ) -> Result<()> {
+        let vocab = self.tokenizer.get_vocab_size(true);
+        self.tools.validate_custom_grammar(
+            &self.tokenizer,
+            vocab,
+            &self.eos_ids,
+            syntax,
+            definition,
+        )
+    }
+
     /// How many tokens `prompt` is, tokenized exactly as the generation paths tokenize a rendered
     /// prompt (`SeamModel::encode`: special tokens parsed, nothing added).
     pub fn count_tokens(&self, prompt: &str) -> Result<usize> {

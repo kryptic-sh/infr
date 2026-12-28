@@ -87,7 +87,7 @@ fn read(
             Delta::Reasoning(t) => reasoning.push_str(&t),
             Delta::Content(t) => content.push_str(&t),
             Delta::ToolCall { name, arguments } => calls.push((name, arguments)),
-            Delta::Logprob(_) => {}
+            Delta::CustomToolCall { .. } | Delta::Logprob(_) => {}
         },
     )
     .expect("a reply");

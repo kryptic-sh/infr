@@ -4,6 +4,7 @@
 //! Every event carries a strictly monotonic `sequence_number`.
 
 use std::{
+    collections::HashSet,
     convert::Infallible,
     sync::{
         Arc, Mutex,
@@ -19,7 +20,10 @@ use tokio::sync::{mpsc::UnboundedSender, watch};
 
 use super::{
     INPUT_FIELD, reasoning,
-    reply::{OutputContent, OutputItem, ResponseReply, ResponseUsage, finish_status},
+    reply::{
+        OutputContent, OutputItem, ResponseReply, ResponseUsage, custom_input_from_arguments,
+        finish_status,
+    },
 };
 use crate::{
     Failure, FailureKind, Finish, GenParams, ModelEntry, PreparedRequest, ReqCtx, ReqTally,
@@ -267,7 +271,10 @@ fn run(
         job.done.fail("no engine loaded");
         return;
     };
-    let mut items = Items::new(&ctx.cid);
+    let mut items = Items::new(
+        &ctx.cid,
+        params.custom_tools.iter().map(|t| t.name.clone()).collect(),
+    );
     let mut tally = ReqTally::new();
     let res = generate(
         &*engine,
@@ -327,16 +334,18 @@ enum OpenItem {
 struct Items<'a> {
     cid: &'a str,
     tail: &'a str,
+    custom_tools: HashSet<String>,
     open: Option<OpenItem>,
     output: Vec<OutputItem>,
     calls: usize,
 }
 
 impl<'a> Items<'a> {
-    fn new(cid: &'a str) -> Self {
+    fn new(cid: &'a str, custom_tools: HashSet<String>) -> Self {
         Self {
             cid,
             tail: cid.strip_prefix("resp_").unwrap_or(cid),
+            custom_tools,
             open: None,
             output: Vec::new(),
             calls: 0,
@@ -347,7 +356,15 @@ impl<'a> Items<'a> {
         match delta {
             Delta::Reasoning(piece) => self.push_reasoning(piece, emit),
             Delta::Content(piece) => self.push_content(piece, emit),
-            Delta::ToolCall { name, arguments } => self.push_call(name, arguments, emit),
+            Delta::ToolCall { name, arguments } => {
+                if self.custom_tools.contains(&name) {
+                    let input = custom_input_from_arguments(&arguments);
+                    self.push_custom_call(name, input, emit);
+                } else {
+                    self.push_call(name, arguments, emit);
+                }
+            }
+            Delta::CustomToolCall { name, input } => self.push_custom_call(name, input, emit),
             Delta::Logprob(_) => {}
         }
     }
@@ -456,46 +473,88 @@ impl<'a> Items<'a> {
         arguments: String,
         emit: &mut dyn FnMut(&'static str, Value),
     ) {
+        self.emit_call(
+            "fc",
+            "response.function_call_arguments.delta",
+            "response.function_call_arguments.done",
+            "arguments",
+            arguments,
+            emit,
+            |id, status, call_id, payload| OutputItem::FunctionCall {
+                id: id.to_owned(),
+                status,
+                call_id,
+                name: name.clone(),
+                arguments: payload,
+            },
+        );
+    }
+
+    fn push_custom_call(
+        &mut self,
+        name: String,
+        input: String,
+        emit: &mut dyn FnMut(&'static str, Value),
+    ) {
+        self.emit_call(
+            "ctc",
+            "response.custom_tool_call_input.delta",
+            "response.custom_tool_call_input.done",
+            "input",
+            input,
+            emit,
+            |id, status, call_id, payload| OutputItem::CustomToolCall {
+                id: id.to_owned(),
+                status,
+                call_id,
+                name: name.clone(),
+                input: payload,
+            },
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal helper sharing the 4-event lifecycle for function and custom tool calls"
+    )]
+    fn emit_call(
+        &mut self,
+        id_prefix: &str,
+        delta_event: &'static str,
+        done_event: &'static str,
+        done_key: &'static str,
+        payload: String,
+        emit: &mut dyn FnMut(&'static str, Value),
+        build: impl Fn(&str, &'static str, String, String) -> OutputItem,
+    ) {
         self.close("completed", emit);
         let output_index = self.output.len();
-        let id = format!("fc_{}_{output_index}", self.tail);
+        let id = format!("{id_prefix}_{}_{output_index}", self.tail);
         let call_id = tool_call_id(self.cid, self.calls);
         self.calls += 1;
 
-        let added = OutputItem::FunctionCall {
-            id: id.clone(),
-            status: "in_progress",
-            call_id: call_id.clone(),
-            name: name.clone(),
-            arguments: String::new(),
-        };
+        let added = build(&id, "in_progress", call_id.clone(), String::new());
         emit(
             "response.output_item.added",
             json!({ "output_index": output_index, "item": added }),
         );
         emit(
-            "response.function_call_arguments.delta",
+            delta_event,
             json!({
                 "item_id": id,
                 "output_index": output_index,
-                "delta": arguments,
+                "delta": payload,
             }),
         );
         emit(
-            "response.function_call_arguments.done",
+            done_event,
             json!({
                 "item_id": id,
                 "output_index": output_index,
-                "arguments": arguments,
+                done_key: payload,
             }),
         );
-        let done = OutputItem::FunctionCall {
-            id,
-            status: "completed",
-            call_id,
-            name,
-            arguments,
-        };
+        let done = build(&id, "completed", call_id, payload);
         emit(
             "response.output_item.done",
             json!({ "output_index": output_index, "item": done }),

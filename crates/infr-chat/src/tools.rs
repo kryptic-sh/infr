@@ -25,10 +25,10 @@ use hermes::parse_hermes_body;
 use pipe::parse_pipe_body;
 use trace::{Trace, remove_spans_traced};
 
-/// OpenAI `tool_choice`: a policy (`"auto"`, `"none"`, `"required"`) or a specific function
-/// chosen by name (`{"type":"function","function":{"name":..}}`). Kept as an enum rather than a
-/// raw string so a function literally named `"auto"`, `"none"`, or `"required"` stays distinct
-/// from the policies.
+/// OpenAI `tool_choice`: a policy (`"auto"`, `"none"`, `"required"`), a specific function
+/// chosen by name (`{"type":"function","function":{"name":..}}`), or a specific custom tool
+/// chosen by name (`{"type":"custom","name":..}`). Kept as an enum rather than a raw string so
+/// a tool literally named `"auto"`, `"none"`, or `"required"` stays distinct from the policies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolChoice {
     /// Let the model decide whether to call a tool (`"auto"`).
@@ -39,6 +39,32 @@ pub enum ToolChoice {
     Required,
     /// Force the model to call the named function (`{"type":"function","function":{"name":..}}`).
     Function(String),
+    /// Force the model to call the named custom tool (`{"type":"custom","name":..}`).
+    Custom(String),
+}
+
+/// Grammar syntax accepted by an OpenAI Responses API `custom` tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrammarSyntax {
+    Lark,
+    Regex,
+}
+
+/// Input format declared on an OpenAI Responses API `custom` tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CustomToolFormat {
+    Text,
+    Grammar {
+        syntax: GrammarSyntax,
+        definition: String,
+    },
+}
+
+/// Metadata for an OpenAI Responses API `type: "custom"` tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomTool {
+    pub name: String,
+    pub format: CustomToolFormat,
 }
 
 /// One parsed tool invocation from the model's `<|tool_call>…<tool_call|>` block.

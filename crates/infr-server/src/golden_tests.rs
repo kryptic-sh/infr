@@ -23,7 +23,7 @@ mod timing;
 pub use script::Script;
 use script::{
     Seen, Step,
-    Step::{Call, Logprob, Say, Think},
+    Step::{Call, CustomCall, Logprob, Say, Think},
 };
 
 use super::*;

@@ -95,7 +95,7 @@ pub fn validate_tool_choice(
     let forced_name = match tool_choice {
         None | Some(ToolChoice::Auto | ToolChoice::None) => return Ok(()),
         Some(ToolChoice::Required) => None,
-        Some(ToolChoice::Function(name)) => Some(name.as_str()),
+        Some(ToolChoice::Function(name) | ToolChoice::Custom(name)) => Some(name.as_str()),
     };
     // `tools` may be absent, `null`, or an empty array — all "no tools offered".
     let names: Vec<&str> = tools

@@ -20,6 +20,13 @@ pub(super) enum Plan {
     /// A forced `tool_choice`: the prompt is primed with the format's call opener and the call body
     /// is grammar-constrained. Wins over `response_format` — the reply is a call, not content.
     ForcedTool(infr_llama::grammar::Constraint),
+    /// A forced Responses API `custom` tool (`tool_choice: {"type": "custom", "name": ..}` or
+    /// `"required"` with a single custom tool): raw `input` is generated directly (grammar-
+    /// constrained when `format.type == "grammar"`, unconstrained when `format.type == "text"`).
+    ForcedCustom {
+        name: String,
+        constraint: Option<infr_llama::grammar::Constraint>,
+    },
     /// `response_format`: the whole reply is grammar-constrained JSON — or tool calls, when `tools`
     /// are offered and callable (`calls`, their declared schemas), as OpenAI allows under
     /// `tool_choice: "auto"`.
@@ -142,8 +149,71 @@ pub(super) fn prepare(
     };
     // Each constraint is checked for first and compiled second: a backend that cannot apply one
     // is refused before any grammar is built for it.
-    if forced {
+    let forced_custom = forced_custom_tool(tools, tool_choice, &params.custom_tools)?;
+    let custom_needs_constraint = match forced_custom {
+        Some(c) => matches!(c.format, infr_chat::CustomToolFormat::Grammar { .. }),
+        None => forced,
+    };
+    if custom_needs_constraint {
         need_constraint("tool_choice")?;
+    }
+    if let Some(custom) = forced_custom {
+        // Validate any other custom tool grammars on the request too, then build this tool's.
+        let mut constraint = None;
+        for other in &params.custom_tools {
+            if let infr_chat::CustomToolFormat::Grammar { syntax, definition } = &other.format {
+                if other.name == custom.name {
+                    constraint = Some(
+                        be.renderer()
+                            .custom_tool_constraint(*syntax, definition)
+                            .map_err(|e| grammar_rejected(e, "tools"))?,
+                    );
+                } else {
+                    be.renderer()
+                        .validate_custom_grammar(*syntax, definition)
+                        .map_err(|e| grammar_rejected(e, "tools"))?;
+                }
+            }
+        }
+        if constraint.is_some() {
+            refuse_logprobs_with(params, "tool_choice")?;
+        }
+        let prompt = be
+            .renderer()
+            .render_no_think(messages, listed)
+            .map_err(template_refused)?;
+        return Ok(Prepared {
+            prompt: format!("{prompt}{}", call_format.answer_primer()),
+            plan: Plan::ForcedCustom {
+                name: custom.name.clone(),
+                constraint,
+            },
+            call_format,
+            declared: declared(),
+            ignored_fields,
+        });
+    }
+    for custom in &params.custom_tools {
+        if let infr_chat::CustomToolFormat::Grammar { syntax, definition } = &custom.format {
+            be.renderer()
+                .validate_custom_grammar(*syntax, definition)
+                .map_err(|e| grammar_rejected(e, "tools"))?;
+        }
+    }
+    if matches!(tool_choice, Some(infr_chat::ToolChoice::Required))
+        && params
+            .custom_tools
+            .iter()
+            .any(|t| matches!(t.format, infr_chat::CustomToolFormat::Grammar { .. }))
+    {
+        return Err(infr_server::ParamError {
+            param: "tool_choice",
+            message: "tool_choice: \"required\" cannot enforce a custom grammar tool alongside \
+                      other tools; use tool_choice: {\"type\": \"custom\", \"name\": \"...\"} or \
+                      \"auto\""
+                .into(),
+        }
+        .into());
     }
     if let Some(constraint) = be
         .renderer()
@@ -231,6 +301,39 @@ pub(super) fn prepare(
         declared: declared(),
         ignored_fields,
     })
+}
+
+/// When `tool_choice` forces a single Responses API `custom` tool (`ToolChoice::Custom(name)`
+/// or `ToolChoice::Required` over a single custom tool), returns that tool so [`prepare`] can run
+/// raw-input generation (with its grammar constraint if `format.type == "grammar"`).
+fn forced_custom_tool<'a>(
+    tools: Option<&serde_json::Value>,
+    tool_choice: Option<&infr_chat::ToolChoice>,
+    custom_tools: &'a [infr_chat::CustomTool],
+) -> Result<Option<&'a infr_chat::CustomTool>, infr_server::ParamError> {
+    match tool_choice {
+        Some(infr_chat::ToolChoice::Custom(name)) => {
+            let custom = custom_tools
+                .iter()
+                .find(|t| t.name == *name)
+                .ok_or_else(|| infr_server::ParamError {
+                    param: "tool_choice",
+                    message: format!("tool_choice {name:?} names no custom tool in `tools`"),
+                })?;
+            Ok(Some(custom))
+        }
+        Some(infr_chat::ToolChoice::Required) => {
+            let total = tools
+                .and_then(serde_json::Value::as_array)
+                .map_or(0, Vec::len);
+            if total == 1 && custom_tools.len() == 1 {
+                Ok(Some(&custom_tools[0]))
+            } else {
+                Ok(None)
+            }
+        }
+        _ => Ok(None),
+    }
 }
 
 /// A grammar-constrained reply is generated through the constrained decode, which has no logprob

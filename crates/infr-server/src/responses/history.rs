@@ -65,9 +65,9 @@ fn append_line(into: &mut String, piece: &str) {
 
 /// Convert `instructions` and `input` into the engine's [`ChatMessage`] sequence.
 ///
-/// Consecutive assistant items (`reasoning`, assistant `message`, `function_call`) are folded
-/// into a single assistant [`ChatMessage`] so chat templates render tool loops identically to
-/// `/v1/chat/completions`.
+/// Consecutive assistant items (`reasoning`, assistant `message`, `function_call`,
+/// `custom_tool_call`) are folded into a single assistant [`ChatMessage`] so chat templates
+/// render tool loops identically to `/v1/chat/completions`.
 ///
 /// # Errors
 ///
@@ -124,9 +124,10 @@ fn read_items(items: &[Value], out: &mut Vec<ChatMessage>) -> Result<(), ParamEr
         match kind {
             "message" => read_message_item(i, obj, &mut assistant, out)?,
             "function_call" => assistant.tool_calls.push(read_function_call(i, obj)?),
-            "function_call_output" => {
+            "custom_tool_call" => assistant.tool_calls.push(read_custom_tool_call(i, obj)?),
+            "function_call_output" | "custom_tool_call_output" => {
                 assistant.flush(out);
-                out.push(read_function_call_output(i, obj)?);
+                out.push(read_tool_output(i, obj)?);
             }
             "reasoning" => {
                 if let Some(text) = read_reasoning_item(i, obj)? {
@@ -247,10 +248,24 @@ fn read_function_call(i: usize, obj: &Map<String, Value>) -> Result<ToolCall, Pa
     })
 }
 
-fn read_function_call_output(
-    i: usize,
-    obj: &Map<String, Value>,
-) -> Result<ChatMessage, ParamError> {
+fn read_custom_tool_call(i: usize, obj: &Map<String, Value>) -> Result<ToolCall, ParamError> {
+    let call_id = non_empty_field(obj, "call_id", &format!("input[{i}].call_id"))?;
+    let name = non_empty_field(obj, "name", &format!("input[{i}].name"))?;
+    let input = match obj.get("input") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(_) => {
+            return Err(fault(format!("input[{i}].input: must be a string")));
+        }
+    };
+    Ok(ToolCall {
+        name,
+        arguments: Value::Object(Map::from_iter([("input".to_owned(), Value::String(input))])),
+        id: Some(call_id),
+    })
+}
+
+fn read_tool_output(i: usize, obj: &Map<String, Value>) -> Result<ChatMessage, ParamError> {
     let call_id = non_empty_field(obj, "call_id", &format!("input[{i}].call_id"))?;
     let content = match obj.get("output") {
         None | Some(Value::Null) => String::new(),

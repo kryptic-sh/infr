@@ -154,7 +154,7 @@ fn finished(mut stream: ChatStream, reply: &str, cut: bool) -> (String, String, 
         Delta::Content(t) => content.push_str(&t),
         Delta::Reasoning(t) => reasoning.push_str(&t),
         Delta::ToolCall { name, arguments } => calls.push(name + &arguments),
-        Delta::Logprob(_) => {}
+        Delta::CustomToolCall { .. } | Delta::Logprob(_) => {}
     };
     stream.push(reply, &mut on_delta);
     if cut {

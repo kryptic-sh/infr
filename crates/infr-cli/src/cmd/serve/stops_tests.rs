@@ -32,7 +32,7 @@ fn read(template: &str, pieces: &[&'static str], params: &GenParams, tools: bool
         &mut |delta| match delta {
             Delta::Reasoning(t) => reasoning.push_str(&t),
             Delta::Content(t) => text.push_str(&t),
-            Delta::ToolCall { .. } => calls += 1,
+            Delta::ToolCall { .. } | Delta::CustomToolCall { .. } => calls += 1,
             Delta::Logprob(_) => {}
         },
     )
@@ -124,7 +124,7 @@ fn cut(pieces: &[&str], stop: &str, outside: bool, thinking: bool, format: Outpu
     let mut take = |delta| match delta {
         Delta::Reasoning(t) => reasoning.push_str(&t),
         Delta::Content(t) => text.push_str(&t),
-        Delta::ToolCall { .. } | Delta::Logprob(_) => {}
+        Delta::ToolCall { .. } | Delta::CustomToolCall { .. } | Delta::Logprob(_) => {}
     };
     for piece in pieces {
         for run in stops.push(piece, Vec::new()) {

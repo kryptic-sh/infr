@@ -19,7 +19,7 @@ fn read(
         Delta::Content(t) => content.push_str(&t),
         Delta::Reasoning(t) => reasoning.push_str(&t),
         Delta::ToolCall { arguments, .. } => calls.push(arguments),
-        Delta::Logprob(_) => {}
+        Delta::CustomToolCall { .. } | Delta::Logprob(_) => {}
     };
     let chars: Vec<char> = reply.chars().collect();
     for piece in chars.chunks(pieces) {

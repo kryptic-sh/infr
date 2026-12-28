@@ -76,7 +76,7 @@ fn reply(tok: &Tokenizer, ids: &[u32]) -> (String, String, Vec<(String, String)>
         Delta::Reasoning(t) => reasoning.push_str(&t),
         Delta::Content(t) => content.push_str(&t),
         Delta::ToolCall { name, arguments } => calls.push((name, arguments)),
-        Delta::Logprob(_) => {}
+        Delta::CustomToolCall { .. } | Delta::Logprob(_) => {}
     };
     for p in pieces(tok, ids) {
         stream.push(&p, &mut on_delta);

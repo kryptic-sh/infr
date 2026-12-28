@@ -95,6 +95,15 @@ pub(super) fn message(id: String, model: String, turn: Turn, stop: &[String]) ->
                 calls += 1;
                 block
             }
+            Part::CustomToolCall { name, input } => {
+                let block = Block::ToolUse {
+                    id: tool_call_id(&id, calls),
+                    name,
+                    input: serde_json::json!({ "input": input }),
+                };
+                calls += 1;
+                block
+            }
         })
         .collect();
     let (stop_reason, stop_sequence) = stop_reason(turn.finish, stop);

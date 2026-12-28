@@ -16,9 +16,9 @@ differently.
   `mmv_row1_bit_identical` was extended across row counts and formats and passed
   on RX 7900 XTX (`Vulkan0`) and Raphael (`Vulkan1`).
 - **The pinned builds' order on AMD:**
-  `int8_mmv_reproduces_its_order_bit_for_bit` passed on the RX 7900 XTX and a
-  Raphael iGPU under RADV with the pin in (#204). Open: the RX 9060 XT and AMD's
-  Windows driver, where no run since the pin is recorded.
+  `int8_mmv_reproduces_its_order_bit_for_bit` passed on the RX 7900 XTX, the RX
+  9060 XT and a Raphael iGPU under RADV with the pin in. Open: AMD's Windows
+  driver, where no run since the pin is recorded.
 - **Still open (explicitly allowlisted, no bit-identity promise today):**
   - Decide whether paged expert builds (`native_gemv_id` and
     `native_gemv_id_multi` `_paged` twins) must match their resident builds bit

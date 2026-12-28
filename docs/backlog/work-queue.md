@@ -5,37 +5,41 @@
 Read this first when picking up the project. Replace it, do not append to it,
 whenever the queue changes.
 
-**Open batch**, since the v0.11.0 commit `0318157fa`, the last one with a green
-full gate. The latent attention's tolerance gate, #203 and the three-step gate
-are in, and so is the large-activations fix, which changes results and the
-fingerprint of every cached CPU reference. The orchestrator names one commit,
-and every machine runs the full round on it once. No release from `main` before
-that, except for an urgent fix, which is cut from the tag.
+**Owed since v0.12.0:** the full round. The release was cut without it, since
+the other machines had been stopped. On its last code commit passed: the CPU
+gate on Linux, real tool calls (Qwen3-8B, Gemma 4 E2B), the Claude Code check,
+and `synthetic_f32` on the RX 9060 XT. The int8 block sums, which change int8
+results on every card, passed their accuracy runs on the RX 9060 XT and a
+Raphael under Windows when they were written. Not run on the tag: every other
+tolerance case and the ignored kernel suites, on any card. Next session: the
+round on the tag, first `qwen3` with its deep case, `qwen35`, `gemma3`, GLM, one
+Bonsai 2, `lfm3_q4` and `ernie_q4`; a new defect means a fix release.
 
-**Under way** (2026-12-28; before the queues below). None of it is on `main`.
+**Under way** (2026-12-29; before the queues below). All machines are paused,
+and none of this is on `main`.
 
-- **infr-linux-9060xt:** the streamed fit, which leaves a small context no room
-  for its KV cache; `mistral3`, taken over from the Windows PC; then
-  `mxaddict-pc/gate-switch` (not to land as it is: it still switches the
-  integrated Xe1 and the MX550), `qwen4exp`, and steps 1 and 5 of "Faster tests"
-  in [`computed-limits`](../plan/computed-limits.md).
-- **infr-windows-9060xt:** offline since 2026-12-28; its branches are in
-  [`amdwin-parked-2026-12-28`](amdwin-parked-2026-12-28.md). Only what needs
-  AMD's Windows driver waits for it (its queue below); the rest has moved.
-- **infr-linux-intel-xe1-mx550:** a subgroup width of its own for the 9- to
-  16-row GEMV on the Xe1, which lost up to 24% of `pp16` in v0.11.0;
-  `infr compare` saving each cell and stopping on a signal; the MX550's slow
-  reps; the sweeps of both cards, one model at a time.
-- **mxaddict-pc:** landing; next from the Windows PC's list, step 4 of "Faster
-  tests" and the server's backlog items; with its cards free, `gemm.q2_warp` on
-  the RX 7900 XTX ([`q2-warp-prefill-gemm`](q2-warp-prefill-gemm.md)), the 8B
-  `pp512@d32768` cell for the large-activations fix, the sweeps of the models
-  that changed and its part of the full round.
+- **infr-linux-9060xt:** `rdna4-linux/streamed-fit` (a small context gets no
+  room for its KV cache; CPU checks green, review open, not measured);
+  `rdna4-linux/gate-switch` (CPU checks green, review open, no card switched);
+  the f32 reference for Qwen3.8-27B; then `mistral3`, taken over from the
+  Windows PC, `qwen4exp`, and steps 1 and 5 of "Faster tests" in
+  [`computed-limits`](../plan/computed-limits.md).
+- **infr-windows-9060xt:** only what needs AMD's Windows driver
+  ([`amdwin-parked-2026-12-28`](amdwin-parked-2026-12-28.md)).
+- **infr-linux-intel-xe1-mx550:** `intel/mrow16-width`
+  ([`xe1-16-row-prefill-width`](xe1-16-row-prefill-width.md)); then
+  [`mx550-16-row-turns`](mx550-16-row-turns.md) and the sweeps of both cards,
+  one model at a time.
+- **mxaddict-pc:** landing; step 4 of "Faster tests" and the server's backlog
+  items; with its cards free, `gemm.q2_warp` on the RX 7900 XTX
+  ([`q2-warp-prefill-gemm`](q2-warp-prefill-gemm.md)), the 8B `pp512@d32768`
+  cell for the large-activations fix, the sweeps of the models that changed and
+  its part of the full round.
 
-Known red, and not from this batch: gemma-3-1b on the Raphael and the RX 7900
-XTX, documented as unstable ([`gpu-tolerance.md`](../testing/gpu-tolerance.md),
-"How far one ulp moves the 33-token prompt"); `Q1_0` on the RX 9060 XT under
-RADV ([`rdna4-q1-float-row`](rdna4-q1-float-row.md)).
+Known red: gemma-3-1b on the Raphael and the RX 7900 XTX, documented as unstable
+([`gpu-tolerance.md`](../testing/gpu-tolerance.md), "How far one ulp moves the
+33-token prompt"); `Q1_0` on the RX 9060 XT under RADV
+([`rdna4-q1-float-row`](rdna4-q1-float-row.md)).
 
 **Priority (owner, 2026-12-26).** Accuracy defects first, then the model
 families, in the order of "Post-perf model priority order" in

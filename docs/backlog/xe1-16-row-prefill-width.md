@@ -30,9 +30,10 @@ rows 8 lanes is slower (Qwen3-0.6B `pp8@d0` 214.7 to 202.8), so only the 16-row
 builds are to change.
 
 **Fix:** a width of its own for the 16-row builds in ordinary prefill, set to 8
-for integrated Xe-LP. No code is written yet. The discrete Arc A750 (Mesa ANV
-26.3.3) shows no loss: `pp16@d0` v0.10.0 to `5aa099387` 1.013x, at load about 12
-with reps still climbing (figures on #199).
+for integrated Xe-LP. Parked on `intel/mrow16-width` (code, tests and docs; not
+reviewed, no GPU run). The discrete Arc A750 (Mesa ANV 26.3.3) shows no loss:
+`pp16@d0` v0.10.0 to `5aa099387` 1.013x, at load about 12 with reps still
+climbing (figures on #199).
 
 A kernel timing on 24 December, before the pin landed, had it make the 16-row
 build 20 to 29% slower on this card.

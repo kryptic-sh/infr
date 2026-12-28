@@ -352,6 +352,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Pin the chat-template clock for the gate's chat prompt and gemma-4-E2B](chat-template-clock.md)
 - [Chat templates: gaps against Python that could be closed](chat-template-python-gaps.md)
 - [DeepSeek: chat-template end tokens and two tokenizer names, unchecked](deepseek-tokenizer-checks.md)
+- [Gemma 4 E2B writes `<eos>` as text beside its tool calls](gemma4-eos-text-beside-calls.md)
 - [Harmony: what constrained and replayed replies leave out](gpt-oss-harmony-gaps.md)
 - [Run the Mistral tool-call round trip on a real model](mistral-tool-call-real-model.md)
 - [Sampling and constrained decoding: what a first full read found](sampling-constrained-read.md)

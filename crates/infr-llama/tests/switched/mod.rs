@@ -267,7 +267,8 @@ fn a_deep_run_past_its_row_but_within_the_emulated_bound_fails_only_an_unswitche
 }
 
 /// With no card switched the shadow gate only logs: a run its row passes keeps that verdict
-/// however far it is from its emulated reference, on the candidate cards too.
+/// however far it is from its emulated reference, on the candidate cards too. It takes the
+/// shipped list, so it goes red when a card is listed: that change alters the card's verdicts.
 #[test]
 fn with_no_card_switched_a_shadow_failure_changes_no_row_verdict() {
     use infr_core::precision::Round;
@@ -288,7 +289,7 @@ fn with_no_card_switched_a_shadow_failure_changes_no_row_verdict() {
             on: infr_llama::seam::ForcedOn::CpuReference,
             emulated,
             gate_mode: GateMode::TableWithShadow,
-            switched: &[],
+            switched: infr_llama::tolerance::switch_over::SWITCHED_DEVICES,
         };
         let forced = gate::evaluate_with_emulation(
             &cmp,

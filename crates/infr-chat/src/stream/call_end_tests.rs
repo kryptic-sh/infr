@@ -81,8 +81,10 @@ fn harmony(arguments: &str) -> String {
     )
 }
 
-/// Each dialect's call with the arguments it is written with here.
-fn dialects() -> [(OutputFormat, fn(&str) -> String, &'static str); 4] {
+/// A format, how a call of one of its dialects is written, and the arguments it is given here.
+type Dialect = (OutputFormat, fn(&str) -> String, &'static str);
+
+fn dialects() -> [Dialect; 4] {
     [
         (OutputFormat::Tagged, hermes, r#"{"n":1}"#),
         (OutputFormat::Tagged, pipe, "{n:1}"),

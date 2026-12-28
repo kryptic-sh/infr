@@ -18,6 +18,7 @@ use super::refusals::{
     refuse_unapplied_weight_scales,
 };
 use super::rope::{RopeScaling, rope_dimension_count};
+use super::seed_oss::seed_oss_checks;
 use super::{Config, LLAMA4_ATTN_CHUNK, MoeConfig, PoolingType};
 use crate::yarn::Yarn;
 use crate::{check_per_layer_len, meta_f64, meta_u64, meta_value_kind};
@@ -69,7 +70,8 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::SMOLLM3
         | crate::arch::ERNIE4_5
         | crate::arch::ERNIE4_5_MOE
-        | crate::arch::GPT_OSS => false,
+        | crate::arch::GPT_OSS
+        | crate::arch::SEED_OSS => false,
         crate::arch::QWEN3
         | crate::arch::QWEN3_MOE
         | crate::arch::GEMMA3
@@ -126,6 +128,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) lfm3: bool,
     pub(super) gpt_oss: bool,
     pub(super) minimax_m2: bool,
+    pub(super) seed_oss: bool,
     pub(super) mistral3: bool,
 }
 
@@ -198,6 +201,8 @@ impl<'a> ArchCtx<'a> {
         let mistral3 = arch == crate::arch::MISTRAL3;
         // MiniMax M2: GQA with full-projection QK-norm, partial NEOX RoPE, and routed-only MoE.
         let minimax_m2 = arch == crate::arch::MINIMAX_M2;
+        // ByteDance Seed-OSS: dense GQA with NEOX RoPE and `post_attention_norm` pre-FFN norm.
+        let seed_oss = arch == crate::arch::SEED_OSS;
         Ok(Self {
             g,
             arch,
@@ -218,6 +223,7 @@ impl<'a> ArchCtx<'a> {
             lfm3,
             gpt_oss,
             minimax_m2,
+            seed_oss,
             mistral3,
         })
     }
@@ -432,6 +438,7 @@ impl<'a> ArchCtx<'a> {
             lfm3,
             gpt_oss,
             minimax_m2,
+            seed_oss,
             qwen35,
             qwen4exp,
             mistral3,
@@ -439,9 +446,10 @@ impl<'a> ArchCtx<'a> {
         } = *self;
         let mk = |k: &str| self.mk(k);
         let rms_eps = meta_f64(g, &mk("attention.layer_norm_rms_epsilon"))?.map(|f| f as f32);
-        // `lfm3.cpp`, `openai-moe.cpp`, `mistral3.cpp`, `minimax-m2.cpp` and `qwen4exp.cpp` read
-        // the epsilon with a plain `get_key`: required there.
-        if (lfm3 || gpt_oss || mistral3 || minimax_m2 || qwen4exp) && rms_eps.is_none() {
+        // `lfm3.cpp`, `openai-moe.cpp`, `mistral3.cpp`, `minimax-m2.cpp`, `qwen4exp.cpp` and
+        // `seed-oss.cpp` read the epsilon with a plain `get_key`: required there.
+        if (lfm3 || gpt_oss || mistral3 || minimax_m2 || qwen4exp || seed_oss) && rms_eps.is_none()
+        {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
         }
         // qwen35's old seam (`Cfg::from_gguf`) defaults this to 1e-6, not the generic 1e-5.
@@ -736,10 +744,12 @@ impl Config {
         // bitnet, like qwen2, uses NEOX rope (llama.cpp maps LLM_ARCH_BITNET to LLAMA_ROPE_TYPE_NEOX)
         // and its GGUF keeps attn_q/attn_k in HF rotate-half order — permute the rows at load so the
         // no-qknorm interleaved `Op::Rope` reproduces NEOX (see the `permute_qk_neox` field doc).
-        // gpt-oss and minimax-m2 are NEOX too (`llama-model.cpp` maps both to LLAMA_ROPE_TYPE_NEOX).
+        // gpt-oss, minimax-m2 and seed_oss are NEOX too (`llama-model.cpp` maps all three to
+        // LLAMA_ROPE_TYPE_NEOX).
         let permute_qk_neox = arch == crate::arch::QWEN2
             || arch == crate::arch::GPT_OSS
             || arch == crate::arch::MINIMAX_M2
+            || arch == crate::arch::SEED_OSS
             || crate::arch::is_bitnet(&arch);
         // bitnet (BitNet b1.58) SubLN: two extra RMSNorms per layer — `attn_sub_norm` on the
         // concatenated-heads attention output BEFORE the o-projection, and `ffn_sub_norm` on the
@@ -763,6 +773,7 @@ impl Config {
             lfm3,
             gpt_oss,
             minimax_m2,
+            seed_oss,
             ..
         } = cx;
         let mk = |k: &str| format!("{arch}.{k}");
@@ -1060,6 +1071,7 @@ impl Config {
             lfm3,
             gpt_oss,
             minimax_m2,
+            seed_oss,
             shortconv_layers,
             shortconv_l_cache,
             swa_layers,
@@ -1141,6 +1153,9 @@ impl Config {
         }
         if qwen4exp {
             qwen4exp_checks(g, &cfg)?;
+        }
+        if seed_oss {
+            seed_oss_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

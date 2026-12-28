@@ -44,6 +44,9 @@ mod refusals;
 #[path = "config_tests/rope.rs"]
 mod rope;
 
+#[path = "config_tests/seed_oss.rs"]
+mod seed_oss;
+
 /// A dense four-key fixture of `arch` with `meta` added, parsed.
 fn rope_fixture(tag: &str, arch: &str, meta: Vec<(String, Meta)>) -> Result<Config> {
     let mut model = arch_fixture(

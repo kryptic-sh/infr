@@ -15,6 +15,7 @@ mod qwen35;
 mod qwen4exp;
 mod refusals;
 mod rope;
+mod seed_oss;
 
 pub use deepseek::mla_score_mscale;
 #[cfg(test)]
@@ -237,6 +238,9 @@ pub struct Config {
     /// MiniMax M2 (`arch::MINIMAX_M2`): GQA with full-projection QK-norm, partial NEOX RoPE, and
     /// a routed-only MoE FFN with required `exp_probs_b.bias`. `false` for every other arch.
     pub minimax_m2: bool,
+    /// ByteDance Seed-OSS (`arch::SEED_OSS`): dense GQA with NEOX RoPE, `post_attention_norm` as
+    /// the pre-FFN RMSNorm, SiLU FFN, and optional `output.weight`. `false` for every other arch.
+    pub seed_oss: bool,
     /// LFM3: which layers are short-convolution layers (`attention.head_count_kv[il] == 0`, as
     /// `lfm3.cpp::load_arch_hparams` decides). Empty for every other arch.
     pub shortconv_layers: Vec<bool>,

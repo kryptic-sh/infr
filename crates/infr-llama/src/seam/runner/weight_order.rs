@@ -483,10 +483,10 @@ fn upload_pre_ffn_norms(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     if c.qwen4exp {
         return upload_q4_hc(up, l, "hc_ffn");
     }
-    // qwen35 (on BOTH layer kinds) and gpt-oss name their post-mixer/pre-FFN norm
+    // qwen35 (on BOTH layer kinds), gpt-oss and seed_oss name their post-mixer/pre-FFN norm
     // `post_attention_norm.weight` (not `ffn_norm.weight`) — same role (`lw.ffn_norm`),
     // different tensor name.
-    let ffn_norm_name = if c.qwen35 || c.gpt_oss {
+    let ffn_norm_name = if c.qwen35 || c.gpt_oss || c.seed_oss {
         "post_attention_norm.weight"
     } else {
         "ffn_norm.weight"

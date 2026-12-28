@@ -184,6 +184,12 @@ pub const GPT_OSS: &str = "gpt-oss";
 /// `expert_gating_func`-selected gating with top-k weight renormalization, unscaled).
 /// `llama.cpp: src/models/minimax-m2.cpp`.
 pub const MINIMAX_M2: &str = "minimax-m2";
+/// ByteDance Seed-OSS (`seed_oss`, e.g. Seed-OSS-36B): a dense GQA transformer with NEOX RoPE
+/// (`Config::permute_qk_neox` on Q/K weights and optional biases), `attn_norm` pre-norm,
+/// `post_attention_norm` RMSNorm applied after the attention residual add as the pre-FFN norm,
+/// parallel SiLU SwiGLU FFN, and optional `output.weight` falling back to `token_embd.weight`.
+/// No Q/K-norm. `llama.cpp: src/models/seed-oss.cpp`.
+pub const SEED_OSS: &str = "seed_oss";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -197,7 +203,7 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
     Some(match arch {
         LLAMA | LLAMA4 | QWEN2 | QWEN3 | QWEN3_MOE | BITNET | DEEPSEEK | DEEPSEEK2 | MISTRAL4
         | DEEPSEEK32 | DEEPSEEK4 | QWEN35 | QWEN35_MOE | QWEN4EXP | SMOLLM3 | ERNIE4_5
-        | ERNIE4_5_MOE | LFM3 | MISTRAL3 | MINIMAX_M2 => Activation::Silu,
+        | ERNIE4_5_MOE | LFM3 | MISTRAL3 | MINIMAX_M2 | SEED_OSS => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS => Activation::SwigluOai,
         BITNET_B158 => Activation::ReluSquared,
@@ -229,6 +235,7 @@ pub const TRANSFORMER: &[&str] = &[
     LFM3,
     GPT_OSS,
     MINIMAX_M2,
+    SEED_OSS,
 ];
 
 /// The header of the model at `path`, for a peek that only asks what kind of model it is: `None`
@@ -339,6 +346,7 @@ pub const ALL: &[&str] = &[
     LFM3,
     GPT_OSS,
     MINIMAX_M2,
+    SEED_OSS,
 ];
 
 #[cfg(test)]

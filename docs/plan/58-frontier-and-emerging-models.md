@@ -1,6 +1,8 @@
 # 58 — Frontier and emerging model families
 
-**Status:** not started (2026-12-26); waits on the Plan 52 primitives whose
+**Status:** in progress (2026-12-29): S1 (`seed_oss`) CPU + synthetic parity
+done (GPU/real-file open); S2 (`gpt-oss`) runs with resident experts on one
+device (S2a, S2d, S2b in part); S4–S10 wait on the Plan 52 primitives whose
 architecture lands first ([Plan 52](52-hot-model-families.md): `glm-dsa`,
 `kimi-linear`, `kimi-k2` pre-tokenizer, `minimax-m3`) and on
 [Plan 09](09-deepseek-v4-compressed.md) for the DeepSeek V4 base.
@@ -72,28 +74,37 @@ architectures:
 
 ## Ordered slices
 
-### S1 — `seed_oss` (ByteDance Seed-OSS-36B)
+### S1 — `seed_oss` (ByteDance Seed-OSS-36B) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
 
 Smallest delta in this plan: a standard dense `llama`-style GQA transformer in
-upstream llama.cpp's `seed-oss.cpp` (140 lines).
+upstream llama.cpp's `seed-oss.cpp` (140 lines), mapped to
+`LLAMA_ROPE_TYPE_NEOX` in `src/llama-model.cpp` with `SeedOssModel(TextModel)`
+in `conversion/olmo.py` keeping HF Q/K order.
 
-- **GGUF keys:** only `{arch}.attention.layer_norm_rms_epsilon` beyond the
-  common hparams; `output.weight` is optional and falls back to
-  `token_embd.weight`.
-- **Delta over infr today:** `llama` skeleton with NORM/interleaved rope,
-  `attn_norm` pre-norm, residual, then `attn_post_norm` RMSNorm applied to the
-  residual before a SiLU SwiGLU FFN (no new activation, no MoE). Optional
-  `attn_q_norm` / `attn_k_norm` are not read by this builder. No new `Op`s —
-  reuse `Op::RmsNorm`, `Op::Rope`, `Op::Attention`, `Op::GatedAct`.
-- **Tokenizer:** check `tokenizer.ggml.pre` on a real GGUF header in step 0
-  (Seed-OSS uses a Llama-3-family BPE; verify it is `llama3`/`llama-bpe`, both
-  already in `BPE_PRE_TYPES`, rather than `seed-coder`, which is not).
-- **Work:** register `seed_oss` in `arch.rs` (`TRANSFORMER`, `ALL`,
-  `ffn_activation`) and `config/parse.rs`; add the post-attention-norm flag to
-  the transformer graph builder; verify the tied-embedding fallback and EOG
-  markers against upstream.
-- **Verification:** CPU logit parity vs upstream llama.cpp, CPU golden, GPU seam
-  parity, tokenizer parity, and `infr compare` on a local quant.
+- **GGUF keys:** `{arch}.attention.layer_norm_rms_epsilon` is required;
+  `output.weight` is optional and falls back to `token_embd.weight`;
+  `attn_q/k/v.bias` are optional (all-or-none). `attention.causal = false`,
+  `attention.value_length != head_dim`, `rope.dimension_count != head_dim`, and
+  `expert_count > 0` are refused.
+- **Landed (2026-12-29):**
+  - `SEED_OSS` registered in `crates/infr-llama/src/arch.rs` (`TRANSFORMER`,
+    `ALL`, `ffn_activation` → `Activation::Silu`).
+  - Parsed in `crates/infr-llama/src/config/{parse,refusals,seed_oss}.rs`
+    (`permute_qk_neox = true`, `qkv_projection_biases`, `applied_weight_scales`,
+    required RMS epsilon, and `seed-oss.cpp` hparam/assert checks).
+  - `crates/infr-llama/src/seam/runner/weight_order.rs` loads
+    `post_attention_norm.weight` into `lw.ffn_norm`, applying RMSNorm after the
+    attention residual add and before the SiLU SwiGLU FFN; EOG markers checked
+    against `llama-vocab.cpp` (standard `eos_token_id` + `special_eog_ids`).
+  - Unit tests in `crates/infr-llama/src/config/config_tests/seed_oss.rs` and
+    synthetic harness in `crates/infr-llama/tests/synthetic_seed_oss.rs`: CPU
+    logits match llama.cpp at prompt lengths 1 and 7, tied and untied
+    `output.weight` and optional Q/K/V biases match an analytical reference,
+    planted `post_attention_norm.weight` changes move logits, and chunked Q8_0
+    prefill matches token-by-token.
+- **Open:** real GGUF header/tokenizer check (`tokenizer.ggml.pre`), CPU golden,
+  GPU seam parity (`synthetic_seed_oss_vulkan_matches_cpu` and real-file seam),
+  and `infr compare` on a local quant.
 
 ### S2 — `gpt-oss` (OpenAI gpt-oss-20b / gpt-oss-120b)
 

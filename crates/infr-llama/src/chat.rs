@@ -29,6 +29,9 @@ pub use metal::{MetalSeamChat, SpecMetalChat};
 pub use renderer::{OaiRenderer, output_format_of};
 pub use vulkan::DenseSeamChat;
 
+/// Reads a Vulkan device's memory without borrowing the model that runs on it.
+pub type VramReader = std::sync::Arc<dyn Fn() -> infr_vulkan::VramInfo + Send + Sync>;
+
 // Chat-template rendering (`render_chat_jinja`, `render_chat_user`) lives in the shared `infr-chat`
 // crate. There is NO fabricated-ChatML fallback: infr supports only models that ship a
 // `tokenizer.chat_template`, so a missing/broken template is a hard error.
@@ -202,6 +205,12 @@ pub trait ChatModel {
     /// The context window this backend's session is sized to, in tokens, if known. `None`, the
     /// default, when no session is open yet or the backend does not expose a fixed window.
     fn ctx_len(&self) -> Option<usize> {
+        None
+    }
+
+    /// A [`VramReader`] of this backend's device, for serve to read while a generation runs.
+    /// `None`, the default, where the backend offers none.
+    fn vram_reader(&self) -> Option<VramReader> {
         None
     }
 

@@ -21,6 +21,8 @@ pub struct DiffusionGemmaChat<B> {
     /// Opens the backend's session at a KV size (the constructor picked the backend).
     open: fn(&SeamModel, usize) -> Result<DiffusionGemmaSession<B>>,
     sess: Option<DiffusionGemmaSession<B>>,
+    /// The session's [`ChatModel::vram_reader`], where its backend has one.
+    reader: fn(&DiffusionGemmaSession<B>) -> Option<super::VramReader>,
     max_ctx: usize,
     owner: super::CacheOwner,
 }
@@ -33,6 +35,10 @@ impl DiffusionGemmaChat<infr_vulkan::VulkanBackend> {
             model,
             open: SeamModel::diffusion_gemma_vulkan_session,
             sess: None,
+            reader: |sess| {
+                let probe = sess.vram_probe();
+                Some(std::sync::Arc::new(move || probe.read()))
+            },
             max_ctx: 0,
             owner: Default::default(),
         }
@@ -47,6 +53,7 @@ impl DiffusionGemmaChat<infr_cpu::CpuBackend> {
             model,
             open: |model, max_ctx| Ok(model.diffusion_gemma_cpu_session(max_ctx)),
             sess: None,
+            reader: |_| None,
             max_ctx: 0,
             owner: Default::default(),
         }
@@ -62,6 +69,7 @@ impl DiffusionGemmaChat<infr_metal::MetalBackend> {
             model,
             open: SeamModel::diffusion_gemma_metal_session,
             sess: None,
+            reader: |_| None,
             max_ctx: 0,
             owner: Default::default(),
         }
@@ -117,6 +125,10 @@ impl<B: Backend> ChatModel for DiffusionGemmaChat<B> {
 
     fn ctx_len(&self) -> Option<usize> {
         (self.max_ctx > 0).then_some(self.max_ctx)
+    }
+
+    fn vram_reader(&self) -> Option<super::VramReader> {
+        self.sess.as_ref().and_then(self.reader)
     }
 
     /// Drops the whole session — its cached prefix along with its buffers — because the DG
@@ -436,6 +448,19 @@ mod tests {
             let rows = chat.sess.as_ref().unwrap().cached_len();
             assert_eq!(rows, kept, "{tenant:?}");
         }
+    }
+
+    /// A Vulkan session, once open, gives serve a reader of its device's memory.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn an_open_vulkan_session_gives_a_vram_reader() {
+        let model = crate::diffusion::tests::dummy_seam_model("dg-vram");
+        let mut chat = DiffusionGemmaChat::new(model);
+        assert!(chat.vram_reader().is_none(), "no session yet");
+        let plan = chat.plan(0, 0).unwrap();
+        chat.ensure_sess(&plan).unwrap();
+        let read = chat.vram_reader().expect("an open session");
+        assert!(read().total > 0);
     }
 
     /// A turn's session is sized to the turn but never past the trained context, and its reply

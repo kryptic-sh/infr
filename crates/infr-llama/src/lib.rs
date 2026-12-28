@@ -63,6 +63,8 @@ pub use weights::{WeightFootprint, weight_footprint, weight_footprint_for};
 /// Re-exported here because the CLI reaches every GGUF concern through this crate rather than
 /// depending on `infr-gguf` directly, and a watch is opened beside each model load.
 pub use infr_gguf::watch::WeightWatch;
+#[cfg(target_os = "macos")]
+pub use infr_metal::working_set as metal_working_set;
 pub mod mtp;
 mod quant;
 mod tokenizer;

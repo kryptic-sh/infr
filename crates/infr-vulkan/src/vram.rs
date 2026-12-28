@@ -12,6 +12,27 @@ pub use checkpoint::*;
 pub use heaps::*;
 pub use reclaim::*;
 
+/// The budget reading behind [`VulkanBackend::vram`], for a reader that must not wait for whoever
+/// holds the backend. It holds copies of values that are fixed once the backend is built, and
+/// nothing of the backend or its device, so it reads the same after they are gone.
+///
+/// It cannot see the backend's pool, so its `held` is zero and its `available` leaves out the
+/// empty blocks that [`VulkanBackend::vram`] adds.
+#[derive(Clone)]
+pub struct VramProbe {
+    source: BudgetSource,
+    ceiling: Option<BudgetCeiling>,
+    max_vram: Option<SizeSpec>,
+}
+
+impl VramProbe {
+    /// The device's memory as it is now.
+    pub fn read(&self) -> VramInfo {
+        self.source
+            .snapshot(true, self.ceiling.as_ref(), self.max_vram)
+    }
+}
+
 /// Device memory snapshot from [`VulkanBackend::vram`]. `available` is live free bytes when
 /// `live` is true (VK_EXT_memory_budget present), otherwise it equals `total` (best-effort).
 ///
@@ -218,6 +239,15 @@ impl VulkanBackend {
         v.available = v.available.saturating_add(held).min(v.total);
         v.held = held;
         v
+    }
+
+    /// A [`VramProbe`] of this backend.
+    pub fn vram_probe(&self) -> VramProbe {
+        VramProbe {
+            source: BudgetSource::of(&self.shared),
+            ceiling: self.shared.budget_ceiling.get().cloned().flatten(),
+            max_vram: self.shared.max_vram,
+        }
     }
 
     /// [`vram`](Self::vram) as the driver reports it, without the ceiling this backend holds the

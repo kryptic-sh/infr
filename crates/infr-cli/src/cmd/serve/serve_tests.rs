@@ -1164,6 +1164,11 @@ impl infr_llama::chat::ChatModel for LateSession {
             n => Some(n),
         }
     }
+
+    /// One row more than the longest prompt, as a session's.
+    fn ctx_len(&self) -> Option<usize> {
+        self.max_prompt_tokens().map(|n| n + 1)
+    }
 }
 
 /// The serialised generator learns a session's size when a request is prepared, not only after
@@ -1179,16 +1184,18 @@ fn a_late_session_bounds_the_next_prepared_request() {
             .expect("renderer"),
         watch: infr_llama::WeightWatch::open_model(gguf.path()).expect("watch"),
         backend: "cpu",
-        device: None,
-        ctx_per_slot: None,
+        facts: Default::default(),
         vocab: 0,
         constrains: false,
         logprobs: false,
         max_prompt: 0.into(),
     };
+    let ctx = || infr_server::ChatGenerator::status(&generator).ctx_per_slot;
     assert_eq!(GenBackend::max_prompt_tokens(&generator), None);
+    assert_eq!(ctx(), None);
     limit.store(4095, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(GenBackend::max_prompt_tokens(&generator), Some(4095));
+    assert_eq!(ctx(), Some(4096));
     // The model card's `context_length` is this bound.
     assert_eq!(
         infr_server::ChatGenerator::context_length(&generator),
@@ -1199,6 +1206,8 @@ fn a_late_session_bounds_the_next_prepared_request() {
     limit.store(10, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(GenBackend::max_prompt_tokens(&generator), Some(4095));
     drop(held);
+    // The request prepared under the lock could not refresh the facts.
+    assert_eq!(ctx(), Some(4096));
 }
 
 /// A mock [`infr_llama::chat::ChatModel`] exposing static `device_name` and `ctx_len`.
@@ -1231,11 +1240,136 @@ impl infr_llama::chat::ChatModel for StatusChat {
     }
 }
 
-/// `SeamGenerator::status()` never locks `self.model`: holding the model's mutex on the same
-/// thread must not block it, and it reports the captured device, context window, and (on CPU)
-/// live host memory.
+/// A model whose session opens at its first generation and is reopened larger by the next.
+struct GrowingChat(Option<usize>);
+
+impl infr_llama::chat::ChatModel for GrowingChat {
+    fn render(&self, _messages: &[(&str, &str)]) -> anyhow::Result<String> {
+        Ok(String::new())
+    }
+
+    fn generate(
+        &mut self,
+        _prompt: &str,
+        _max_new: usize,
+        _req: Option<&infr_llama::sampling::RequestCtx>,
+        _on_piece: &mut dyn FnMut(&str),
+    ) -> anyhow::Result<infr_llama::GenStats> {
+        self.0 = Some(self.0.map_or(8192, |ctx| ctx * 2));
+        Ok(Default::default())
+    }
+
+    fn device_name(&self) -> Option<String> {
+        self.0.map(|_| "late device".into())
+    }
+
+    fn ctx_len(&self) -> Option<usize> {
+        self.0
+    }
+}
+
 #[test]
-fn seam_generator_status_is_lock_free_and_reports_cpu_memory() {
+fn the_status_follows_a_session_that_a_generation_opens_or_regrows() {
+    let gguf = chat_only_gguf();
+    let generator = SeamGenerator::from_parts(
+        Box::new(GrowingChat(None)),
+        infr_llama::chat::OaiRenderer::open(gguf.path(), Arc::new(Config::default()))
+            .expect("renderer"),
+        infr_llama::WeightWatch::open_model(gguf.path()).expect("watch"),
+        "vulkan",
+        0,
+    );
+    let status = infr_server::ChatGenerator::status(&generator);
+    assert_eq!((status.device, status.ctx_per_slot), (None, None));
+    let req = infr_llama::sampling::RequestCtx::new(Default::default());
+    for ctx in [8192, 16384] {
+        GenBackend::generate(&generator, "a", 1, None, &req, &mut |_| {}).expect("generates");
+        let status = infr_server::ChatGenerator::status(&generator);
+        assert_eq!(status.device.as_deref(), Some("late device"));
+        assert_eq!(status.ctx_per_slot, Some(ctx));
+    }
+}
+
+#[test]
+fn a_vulkan_model_with_no_memory_reader_reports_no_memory_rather_than_the_hosts() {
+    let gguf = chat_only_gguf();
+    let generator = SeamGenerator::from_parts(
+        Box::new(GrowingChat(Some(4096))),
+        infr_llama::chat::OaiRenderer::open(gguf.path(), Arc::new(Config::default()))
+            .expect("renderer"),
+        infr_llama::WeightWatch::open_model(gguf.path()).expect("watch"),
+        "vulkan",
+        0,
+    );
+    assert_eq!(infr_server::ChatGenerator::status(&generator).memory, None);
+}
+
+/// A model whose backend offers a memory reader.
+struct ReaderChat;
+
+impl infr_llama::chat::ChatModel for ReaderChat {
+    fn render(&self, _messages: &[(&str, &str)]) -> anyhow::Result<String> {
+        Ok(String::new())
+    }
+
+    fn generate(
+        &mut self,
+        _prompt: &str,
+        _max_new: usize,
+        _req: Option<&infr_llama::sampling::RequestCtx>,
+        _on_piece: &mut dyn FnMut(&str),
+    ) -> anyhow::Result<infr_llama::GenStats> {
+        Ok(Default::default())
+    }
+
+    fn vram_reader(&self) -> Option<infr_llama::chat::VramReader> {
+        Some(Arc::new(|| infr_vulkan::VramInfo {
+            total: 8 << 30,
+            available: 3 << 30,
+            live: true,
+            ..Default::default()
+        }))
+    }
+}
+
+#[test]
+fn a_vulkan_models_memory_reader_is_what_the_status_reports() {
+    let gguf = chat_only_gguf();
+    let generator = SeamGenerator::from_parts(
+        Box::new(ReaderChat),
+        infr_llama::chat::OaiRenderer::open(gguf.path(), Arc::new(Config::default()))
+            .expect("renderer"),
+        infr_llama::WeightWatch::open_model(gguf.path()).expect("watch"),
+        "vulkan",
+        0,
+    );
+    let memory = status_beside_a_generation(generator).memory;
+    let memory = memory.expect("the reader's figures");
+    assert_eq!(memory.total_bytes, 8 << 30);
+    assert_eq!(memory.available_bytes, 3 << 30);
+    assert!(memory.live);
+}
+
+/// `generator`'s status, asked while its model's lock is held, as by a generation. Another thread
+/// asks, so that a status which waits for the lock fails the test rather than hanging it.
+fn status_beside_a_generation(generator: SeamGenerator) -> infr_server::GeneratorStatus {
+    let generator = Arc::new(generator);
+    let asked = generator.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let held = generator.model.lock().unwrap();
+    std::thread::spawn(move || tx.send(infr_server::ChatGenerator::status(&*asked)));
+    let status = rx
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("status waited for the model's lock");
+    drop(held);
+    status
+}
+
+/// `SeamGenerator::status()` never locks `self.model`, and it reports the captured device,
+/// context window, and the memory of the host (CPU) or of the default device's working set
+/// (Metal, on macOS).
+#[test]
+fn seam_generator_status_is_lock_free_and_reports_its_memory() {
     let gguf = chat_only_gguf();
     let cfg = Arc::new(Config::default());
 
@@ -1249,9 +1383,7 @@ fn seam_generator_status_is_lock_free_and_reports_cpu_memory() {
         "cpu",
         0,
     );
-    let held = cpu_gen.model.lock().unwrap();
-    let status = infr_server::ChatGenerator::status(&cpu_gen);
-    drop(held);
+    let status = status_beside_a_generation(cpu_gen);
 
     assert_eq!(status.backend, "cpu");
     assert_eq!(status.device.as_deref(), Some("cpu"));
@@ -1276,13 +1408,20 @@ fn seam_generator_status_is_lock_free_and_reports_cpu_memory() {
         "metal",
         0,
     );
-    let held = metal_gen.model.lock().unwrap();
-    let status = infr_server::ChatGenerator::status(&metal_gen);
-    drop(held);
+    let status = status_beside_a_generation(metal_gen);
 
     assert_eq!(status.backend, "metal");
     assert_eq!(status.device.as_deref(), Some("Apple M3 Max"));
     assert_eq!(status.ctx_per_slot, Some(4096));
+    #[cfg(target_os = "macos")]
+    {
+        let set = infr_llama::metal_working_set();
+        assert_eq!(
+            status.memory.map(|m| m.total_bytes),
+            set.map(|s| s.budget_bytes)
+        );
+    }
+    #[cfg(not(target_os = "macos"))]
     assert_eq!(status.memory, None);
 }
 

@@ -22,11 +22,10 @@ pub(super) struct SeamGenerator {
     /// The backend label `/status` reports. Fixed at construction: reading anything off `model`
     /// would wait on its lock, which a generation holds for its whole run.
     pub(super) backend: &'static str,
-    /// [`infr_llama::chat::ChatModel::device_name`], read once at construction for the same
-    /// reason: `/status` and `/metrics` must never wait on the model's lock.
-    pub(super) device: Option<String>,
-    /// [`infr_llama::chat::ChatModel::ctx_len`], read once at construction for the same reason.
-    pub(super) ctx_per_slot: Option<usize>,
+    /// What `/status` and `/metrics` report of the model, copied out of it at construction,
+    /// after every generation and whenever a request is prepared while no generation holds it,
+    /// for the same reason. Its lock is never held across a generation.
+    pub(super) facts: std::sync::Mutex<Facts>,
     /// The model's logits row length (`Config::vocab`), read once at construction for the same
     /// reason: the server's `logit_bias` id check asks for it on the request path.
     pub(super) vocab: usize,
@@ -69,8 +68,7 @@ impl SeamGenerator {
     ) -> Self {
         Self {
             backend,
-            device: model.device_name(),
-            ctx_per_slot: model.ctx_len(),
+            facts: std::sync::Mutex::new(Facts::of(model.as_ref())),
             vocab,
             constrains: model.supports_constraint(),
             logprobs: model.supports_logprobs(),
@@ -78,6 +76,45 @@ impl SeamGenerator {
             model: std::sync::Mutex::new(model),
             renderer,
             watch,
+        }
+    }
+
+    /// Copy out of `model` what is read without its lock. A lazily opened session only has its
+    /// sizes and its device once open, and may be reopened larger.
+    fn note(&self, model: &dyn infr_llama::chat::ChatModel) {
+        self.max_prompt.store(
+            model.max_prompt_tokens().unwrap_or(0),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        let facts = Facts::of(model);
+        *self.facts() = facts;
+    }
+
+    fn facts(&self) -> std::sync::MutexGuard<'_, Facts> {
+        // Only ever assigned or cloned whole, so a poisoned one is as good as any.
+        self.facts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// A serialised model's part of [`infr_server::GeneratorStatus`].
+#[derive(Clone, Default)]
+pub(super) struct Facts {
+    /// [`infr_llama::chat::ChatModel::device_name`].
+    device: Option<String>,
+    /// [`infr_llama::chat::ChatModel::ctx_len`].
+    ctx_per_slot: Option<usize>,
+    /// [`infr_llama::chat::ChatModel::vram_reader`].
+    vram: Option<infr_llama::chat::VramReader>,
+}
+
+impl Facts {
+    fn of(model: &dyn infr_llama::chat::ChatModel) -> Self {
+        Self {
+            device: model.device_name(),
+            ctx_per_slot: model.ctx_len(),
+            vram: model.vram_reader(),
         }
     }
 }
@@ -198,10 +235,7 @@ impl GenBackend for SeamGenerator {
         // Refresh from the model when no generation holds it — never wait for one: a session
         // opened since the last read (by a warmup, or a generation that failed) is seen here.
         if let Ok(model) = self.model.try_lock() {
-            self.max_prompt.store(
-                model.max_prompt_tokens().unwrap_or(0),
-                std::sync::atomic::Ordering::Relaxed,
-            );
+            self.note(&**model);
         }
         match self.max_prompt.load(std::sync::atomic::Ordering::Relaxed) {
             0 => None,
@@ -222,10 +256,7 @@ impl GenBackend for SeamGenerator {
             Some(c) => model.generate_constrained(prompt, max_new, c, Some(req), on_piece),
             None => model.generate(prompt, max_new, Some(req), on_piece),
         };
-        self.max_prompt.store(
-            model.max_prompt_tokens().unwrap_or(0),
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        self.note(&**model);
         out
     }
 }
@@ -298,6 +329,45 @@ impl GenBackend for ParallelGenerator {
     }
 }
 
+/// A Vulkan memory snapshot as `/status` words it.
+fn vram_memory(vram: infr_vulkan::VramInfo) -> infr_server::DeviceMemory {
+    infr_server::DeviceMemory {
+        total_bytes: vram.total,
+        available_bytes: vram.available,
+        device_total_bytes: vram.device_total(),
+        limit_bytes: vram.configured_limit,
+        live: vram.live,
+        unified: vram.uma,
+    }
+}
+
+/// The default Metal device's working set, read without the model: the budget is the total in
+/// force, and what is available is the budget less this process's own allocations, since Metal
+/// does not say what other processes hold.
+#[cfg(target_os = "macos")]
+fn metal_memory() -> Option<infr_server::DeviceMemory> {
+    let set = infr_llama::metal_working_set()?;
+    Some(infr_server::DeviceMemory {
+        total_bytes: set.budget_bytes,
+        available_bytes: set.budget_bytes.saturating_sub(set.allocated_bytes),
+        // The device's own memory is the host's where it is shared; else only the budget is known.
+        device_total_bytes: set
+            .unified
+            .then(infr_plat::mem::total)
+            .flatten()
+            .unwrap_or(set.budget_bytes),
+        limit_bytes: None,
+        live: true,
+        unified: set.unified,
+    })
+}
+
+/// No Metal model is built off macOS.
+#[cfg(not(target_os = "macos"))]
+fn metal_memory() -> Option<infr_server::DeviceMemory> {
+    None
+}
+
 /// Host memory snapshot for a CPU-backed generator, read directly from the OS without touching
 /// the model's lock. Returns `None` on platforms where `infr_plat::mem` has no probe.
 fn cpu_memory() -> Option<infr_server::DeviceMemory> {
@@ -321,13 +391,19 @@ impl infr_server::ChatGenerator for SeamGenerator {
         self.backend == "vulkan" && infr_vulkan::any_backend_poisoned()
     }
 
-    /// Captured static metadata plus lock-free CPU host memory; never waits on `self.model`.
+    /// The copied [`Facts`] and a memory reading taken now; never waits on `self.model`.
     fn status(&self) -> infr_server::GeneratorStatus {
+        let facts = self.facts().clone();
         infr_server::GeneratorStatus {
             backend: self.backend,
-            device: self.device.clone(),
-            ctx_per_slot: self.ctx_per_slot,
-            memory: (self.backend == "cpu").then(cpu_memory).flatten(),
+            device: facts.device,
+            ctx_per_slot: facts.ctx_per_slot,
+            memory: match self.backend {
+                "cpu" => cpu_memory(),
+                "metal" => metal_memory(),
+                // Diffusion-gemma: every other Vulkan model is a `ParallelGenerator`'s.
+                _ => facts.vram.map(|read| vram_memory(read())),
+            },
         }
     }
 
@@ -414,19 +490,11 @@ impl infr_server::ChatGenerator for ParallelGenerator {
     }
 
     fn status(&self) -> infr_server::GeneratorStatus {
-        let vram = self.engine.vram();
         infr_server::GeneratorStatus {
             backend: "vulkan",
             device: Some(self.engine.device_name()),
             ctx_per_slot: Some(self.engine.max_ctx()),
-            memory: Some(infr_server::DeviceMemory {
-                total_bytes: vram.total,
-                available_bytes: vram.available,
-                device_total_bytes: vram.device_total(),
-                limit_bytes: vram.configured_limit,
-                live: vram.live,
-                unified: vram.uma,
-            }),
+            memory: Some(vram_memory(self.engine.vram())),
         }
     }
 

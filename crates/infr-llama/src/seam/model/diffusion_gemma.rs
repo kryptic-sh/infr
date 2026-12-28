@@ -173,6 +173,11 @@ impl DiffusionGemmaSession<infr_vulkan::VulkanBackend> {
     ) -> Self {
         Self::new(be, Box::new(VulkanBinding { pins }), max_ctx)
     }
+
+    /// A reader of this session's device memory that does not borrow the session.
+    pub(crate) fn vram_probe(&self) -> infr_vulkan::VramProbe {
+        self.be.vram_probe()
+    }
 }
 
 #[cfg(target_os = "macos")]

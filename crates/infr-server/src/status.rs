@@ -2,8 +2,9 @@
 //! context window, slots and device memory, plus the request gauges. It answers what an OpenAI
 //! client cannot ask: where is this model running, and how much room is left there.
 //!
-//! Every value is read when the request arrives. Fields a backend cannot report are `null`, never
-//! a zero that would read as a measurement.
+//! The request asks each generator for its figures as it arrives, and none waits for a
+//! generation: a serialised model's device and context are the copies taken between generations.
+//! Fields a backend cannot report are `null`, never a zero that would read as a measurement.
 
 use axum::{
     Json,
@@ -35,12 +36,15 @@ pub struct GeneratorStatus {
 pub struct DeviceMemory {
     /// Total bytes in the memory budget in force (the configured limit when `INFR_MAX_VRAM` /
     /// `kernels.vulkan.max_vram` lowers it below the device's real total, otherwise
-    /// `device_total_bytes`).
+    /// `device_total_bytes`). On Metal it is the recommended working set.
     pub total_bytes: u64,
     /// What this process could still allocate within the budget in force, by the driver's own
-    /// budget, which accounts for other processes' use.
+    /// budget or the host's free memory, which account for other processes' use. On Metal it is
+    /// the budget less this process's own allocations. For a diffusion model on Vulkan it leaves
+    /// out the empty blocks the backend's pool holds.
     pub available_bytes: u64,
-    /// The device's real total memory in bytes, before any `INFR_MAX_VRAM` cap.
+    /// The device's real total memory in bytes, before any `INFR_MAX_VRAM` cap. On a Metal device
+    /// with memory of its own, only the recommended working set is known.
     pub device_total_bytes: u64,
     /// The configured `INFR_MAX_VRAM` (`kernels.vulkan.max_vram`) resolved to bytes against
     /// `device_total_bytes`, or `None` (JSON `null`) when no limit is configured. Present even

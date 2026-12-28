@@ -320,7 +320,9 @@ generating. It leaves one `request cancelled` line, which carries the error
 where the generation failed after its client left (a non-streaming request logs
 that in a line of its own). It adds nothing to the token counters or the latency
 histograms, though the pieces already generated stay in the periodic stats
-line's `gen_tokens`; that line counts it in `completed` and in `cancelled`.
+line's `gen_tokens`; that line counts it in `completed` and in `cancelled`. A
+failed request's tokens are left out of the counters too: they take only the
+final counts a finished reply brings, so that a counter never has to step back.
 
 The time to first token runs from the start of generation, once a slot is held,
 to the first generated token, on both generation routes and whether or not the
@@ -344,6 +346,22 @@ as JSON — each model's backend, device, context per slot, slots and device
 memory (`total_bytes` and `available_bytes` for the budget in force, plus
 `device_total_bytes` and `limit_bytes` for `INFR_MAX_VRAM`, `null` when unset).
 Both sit behind the API key when one is set.
+
+Neither waits for a generation, and a value the server does not know is `null`
+in `/status` and has no sample in `/metrics`. On the CPU backend the memory is
+the host's. On Metal, `total_bytes` is the device's recommended working set and
+`available_bytes` is that less what this process has allocated, which leaves out
+other processes' use; `device_total_bytes` is the host's memory where the device
+shares it, and the working set otherwise. For a diffusion model on Vulkan,
+`available_bytes` leaves out the empty blocks the backend holds
+([Configuration](config.md)), so it is that much lower. The CPU, Metal and
+diffusion models are served one request at a time, and their device and context
+are read between generations:
+
+- A diffusion model's context is its open session's, which a longer turn reopens
+  larger. Until that turn ends, `ctx_per_slot` is the old figure.
+- With MTP on Metal, `device` and `ctx_per_slot` stay `null` until a request
+  takes the ordinary decode, which opens the session.
 
 A request is waiting (`infr_requests_waiting`, `/status`'s `requests.waiting`
 and the periodic stats line's `queued`) while it is queued to be prepared, which

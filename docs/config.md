@@ -536,10 +536,11 @@ On a device with `VK_EXT_memory_budget`, the pool's empty device-local blocks
 (`memory.retain_mib`, and each type's last block) count as reclaimable room:
 readings of the device's free memory (`VulkanBackend::vram`, so `infr serve`'s
 `/status` and `infr tune show`'s `memory:` line) add them and report them as
-`VramInfo::held`, while `VramInfo::alloc_room` leaves them out so a plan never
-budgets memory the guard refuses, and a reading trims nothing. An allocation the
-guard or the driver refuses destroys them before it is tried again. The block
-sizes and retention budget are the `memory.block_min_mib`,
+`VramInfo::held` (all but `/status` for a diffusion model, which is read without
+the backend and leaves them out), while `VramInfo::alloc_room` leaves them out
+so a plan never budgets memory the guard refuses, and a reading trims nothing.
+An allocation the guard or the driver refuses destroys them before it is tried
+again. The block sizes and retention budget are the `memory.block_min_mib`,
 `memory.block_max_mib` and `memory.retain_mib` tuning parameters, described in
 [kernel-tuning.md](kernel-tuning.md).
 

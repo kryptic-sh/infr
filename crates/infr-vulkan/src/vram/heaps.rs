@@ -42,30 +42,109 @@ pub fn process_heap_usage(s: &VulkanShared) -> Option<u64> {
 /// `(heapBudget, heapUsage)` for each heap, in heap order. The reading is empty on a device
 /// without the extension (`has_mem_budget`).
 pub fn memory_reading(s: &VulkanShared) -> (vk::PhysicalDeviceMemoryProperties, Vec<(u64, u64)>) {
-    let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
-    let mut props2 = vk::PhysicalDeviceMemoryProperties2::default();
-    if s.has_mem_budget {
-        props2 = props2.push_next(&mut budget);
+    BudgetSource::of(s).reading()
+}
+
+/// What a budget snapshot reads of a backend, apart from its ceiling and limit. All of it is
+/// fixed once the backend is built, and none of it belongs to the device the backend created, so
+/// a copy can be read without the backend and after it.
+#[derive(Clone, Copy)]
+pub struct BudgetSource {
+    /// The process's instance, which is never destroyed.
+    instance: &'static ash::Instance,
+    physical_device: vk::PhysicalDevice,
+    has_mem_budget: bool,
+    uma: bool,
+    guard_headroom_mib: u32,
+    post_kv_reserve_mib: u32,
+    weight_overhead_bp: u32,
+}
+
+impl BudgetSource {
+    pub fn of(s: &VulkanShared) -> Self {
+        Self {
+            instance: s.instance,
+            physical_device: s.physical_device,
+            has_mem_budget: s.has_mem_budget,
+            uma: s.caps.unified_memory,
+            guard_headroom_mib: s.tuning.guard_headroom_mib,
+            post_kv_reserve_mib: s.tuning.post_kv_reserve_mib,
+            weight_overhead_bp: s.tuning.weight_overhead_bp,
+        }
     }
-    // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
-    // destroyed. `budget` is chained only where VK_EXT_memory_budget is there, and outlives the
-    // call.
-    unsafe {
-        s.instance
-            .get_physical_device_memory_properties2(s.physical_device, &mut props2)
-    };
-    let mp = props2.memory_properties;
-    let reading = if s.has_mem_budget {
-        let heaps = reported_heaps(&mp).len();
-        budget.heap_budget[..heaps]
+
+    /// [`memory_reading`] of this device.
+    fn reading(&self) -> (vk::PhysicalDeviceMemoryProperties, Vec<(u64, u64)>) {
+        let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+        let mut props2 = vk::PhysicalDeviceMemoryProperties2::default();
+        if self.has_mem_budget {
+            props2 = props2.push_next(&mut budget);
+        }
+        // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+        // destroyed. `budget` is chained only where VK_EXT_memory_budget is there, and outlives
+        // the call.
+        unsafe {
+            self.instance
+                .get_physical_device_memory_properties2(self.physical_device, &mut props2)
+        };
+        let mp = props2.memory_properties;
+        let reading = if self.has_mem_budget {
+            let heaps = reported_heaps(&mp).len();
+            budget.heap_budget[..heaps]
+                .iter()
+                .copied()
+                .zip(budget.heap_usage[..heaps].iter().copied())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        (mp, reading)
+    }
+
+    /// The device as it reads now: what [`vram_info`] gives, from the ceiling and limit it is
+    /// handed.
+    pub fn snapshot(
+        &self,
+        apply_ceiling: bool,
+        ceiling: Option<&BudgetCeiling>,
+        max_vram: Option<SizeSpec>,
+    ) -> VramInfo {
+        let (mp, reading) = self.reading();
+        // The reserves the backend resolved from its tuning, carried on every snapshot it hands
+        // out (the pure `vram_info_from` has no tuning of its own, so it fills only the
+        // generics).
+        let (guard_headroom, post_kv_reserve) = (
+            u64::from(self.guard_headroom_mib) << 20,
+            u64::from(self.post_kv_reserve_mib) << 20,
+        );
+
+        // Discrete: device-local heaps only. UMA: every heap (they are one pool of DDR). The live
+        // VK_EXT_memory_budget figure is used on BOTH — it is what accounts for other processes,
+        // and on a shared-memory part that matters more, not less: a second infr holding 21 GiB
+        // of the same DDR is exactly the thing a UMA guard must see.
+        let heaps: Vec<HeapSnapshot> = reported_heaps(&mp)
             .iter()
-            .copied()
-            .zip(budget.heap_usage[..heaps].iter().copied())
-            .collect()
-    } else {
-        Vec::new()
-    };
-    (mp, reading)
+            .enumerate()
+            .map(|(i, heap)| HeapSnapshot {
+                size: heap.size,
+                device_local: heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL),
+                reading: reading.get(i).copied(),
+            })
+            .collect();
+        VramInfo {
+            guard_headroom,
+            post_kv_reserve,
+            weight_overhead_bp: self.weight_overhead_bp,
+            ..vram_info_from(
+                &heaps,
+                self.has_mem_budget,
+                self.uma,
+                apply_ceiling,
+                ceiling,
+                max_vram,
+            )
+        }
+    }
 }
 
 /// [`memory_reading`]'s budget reading alone.
@@ -240,42 +319,8 @@ pub(super) fn vram_info_with_limit(
     apply_ceiling: bool,
     max_vram: Option<SizeSpec>,
 ) -> VramInfo {
-    let (mp, reading) = memory_reading(s);
-    let uma = s.caps.unified_memory;
-    // The two reserves this backend resolved from its tuning, carried on every snapshot it hands
-    // out (the pure `vram_info_from` has no tuning of its own, so it fills only the generics).
-    let (guard_headroom, post_kv_reserve) = (
-        u64::from(s.tuning.guard_headroom_mib) << 20,
-        u64::from(s.tuning.post_kv_reserve_mib) << 20,
-    );
-
-    // Discrete: device-local heaps only. UMA: every heap (they are one pool of DDR). The live
-    // VK_EXT_memory_budget figure is used on BOTH — it is what accounts for other processes, and
-    // on a shared-memory part that matters more, not less: a second infr holding 21 GiB of the
-    // same DDR is exactly the thing a UMA guard must see.
-    let heaps: Vec<HeapSnapshot> = reported_heaps(&mp)
-        .iter()
-        .enumerate()
-        .map(|(i, heap)| HeapSnapshot {
-            size: heap.size,
-            device_local: heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL),
-            reading: reading.get(i).copied(),
-        })
-        .collect();
     let ceiling = s.budget_ceiling.get().and_then(Option::as_ref);
-    VramInfo {
-        guard_headroom,
-        post_kv_reserve,
-        weight_overhead_bp: s.tuning.weight_overhead_bp,
-        ..vram_info_from(
-            &heaps,
-            s.has_mem_budget,
-            uma,
-            apply_ceiling,
-            ceiling,
-            max_vram,
-        )
-    }
+    BudgetSource::of(s).snapshot(apply_ceiling, ceiling, max_vram)
 }
 
 /// The heaps the guard counts ([`vram_info`]'s choice: device-local on a discrete card, every

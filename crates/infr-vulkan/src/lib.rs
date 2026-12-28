@@ -114,7 +114,9 @@ pub use telemetry::{I8cmKqCounts, LinearTierCounts, PagedHandoffCounts, WeightPr
 pub use tp::{TensorParallelBackend, TpBuffer, TpRole};
 pub use tp_allreduce::{AllReduce, AllReduceMode};
 pub use tp_sem::{TpExportSemaphore, TpImportSemaphore};
-pub use vram::{VramInfo, heap_readings_of, prof_vram_checkpoint, prof_vram_session_init};
+pub use vram::{
+    VramInfo, VramProbe, heap_readings_of, prof_vram_checkpoint, prof_vram_session_init,
+};
 
 use alloc::*;
 use buffer::*;

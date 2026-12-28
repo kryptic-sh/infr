@@ -299,12 +299,14 @@ fn render(state: &AppState) -> String {
         ),
         (
             "infr_device_memory_total_bytes",
-            "Memory of the device serving each model; on an integrated GPU, the shared pool.",
+            "Memory of the device serving each model; on an integrated GPU, the shared pool; on \
+             Metal, the recommended working set.",
             |s| Some(s.memory?.total_bytes),
         ),
         (
             "infr_device_memory_available_bytes",
-            "Device memory this process could still allocate, by the driver's budget.",
+            "Device memory this process could still allocate: by the driver's budget, the host's \
+             free memory, or on Metal the working-set budget less this process's allocations.",
             |s| Some(s.memory?.available_bytes),
         ),
     ];

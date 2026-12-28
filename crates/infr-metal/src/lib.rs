@@ -52,6 +52,29 @@ pub use shaders::{PipelineCacheStats, msl_source};
 /// Terse local shorthand for the shared backend-error constructor.
 use infr_core::error::backend as be;
 
+/// The system's default Metal device as this process has it.
+#[derive(Debug, Clone, Copy)]
+pub struct WorkingSet {
+    /// `recommendedMaxWorkingSetSize`: what the device's allocations should stay within.
+    pub budget_bytes: u64,
+    /// `currentAllocatedSize`: what this process has allocated on the device.
+    pub allocated_bytes: u64,
+    /// The device shares system memory.
+    pub unified: bool,
+}
+
+/// Read the default device's [`WorkingSet`], without a backend and without its command queue.
+/// `None` with no Metal device, or one that names no budget.
+pub fn working_set() -> Option<WorkingSet> {
+    let device = Device::system_default()?;
+    let budget_bytes = device.recommended_max_working_set_size();
+    (budget_bytes > 0).then(|| WorkingSet {
+        budget_bytes,
+        allocated_bytes: device.current_allocated_size(),
+        unified: device.has_unified_memory(),
+    })
+}
+
 /// A device buffer. On Apple Silicon `StorageModeShared` memory is CPU-visible, so `upload`/
 /// `download` are plain `memcpy`s against `MtlBuffer::contents`.
 pub struct MetalBuffer {

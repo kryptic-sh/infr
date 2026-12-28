@@ -56,6 +56,58 @@ fn the_device_memory_hooks_answer_with_the_backends_own_figures() {
     );
 }
 
+/// A probe answers with the backend's own figures less the pool's empty blocks, under a
+/// `max_vram` limit too, and goes on answering once the backend is gone.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn the_vram_probe_answers_with_the_backends_figures_and_outlives_it() {
+    let mut cfg = infr_testkit::env_device_config();
+    // High enough that the desktop's own use leaves room, and still a limit that caps.
+    cfg.kernels.vulkan.max_vram = Some(SizeSpec::Percent(0.95));
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg))) else {
+        return;
+    };
+    // A dropped activation buffer leaves its block empty, which only the backend counts.
+    drop(
+        be.alloc(1 << 20, BufferUsage::Activations)
+            .expect("activations"),
+    );
+    let probe = be.vram_probe();
+    // A live budget moves under other processes, so take a reading that stood still.
+    let matches = (0..100).any(|_| {
+        let before = be.vram();
+        let read = probe.read();
+        let after = be.vram();
+        before.available == after.available
+            && read.held == 0
+            && before.available == read.available.saturating_add(before.held).min(before.total)
+    });
+    assert!(
+        matches,
+        "the probe never answered the backend's free memory"
+    );
+    let (snap, read) = (be.vram(), probe.read());
+    assert!(snap.limited_from.is_some(), "the limit did not cap");
+    assert_eq!(
+        (
+            read.total,
+            read.limited_from,
+            read.configured_limit,
+            read.uma,
+            read.live
+        ),
+        (
+            snap.total,
+            snap.limited_from,
+            snap.configured_limit,
+            snap.uma,
+            snap.live
+        )
+    );
+    drop(be);
+    assert_eq!(probe.read().total, snap.total);
+}
+
 /// The paged-MoE hooks: the list is the pager's live one, and a promotion through the hook drops
 /// its layer from it.
 #[test]

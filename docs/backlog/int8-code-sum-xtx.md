@@ -39,3 +39,11 @@ measured on.
   against its 1e-2 row (5.25e-3 before). The logit deviation from the f32
   reference is unchanged there and in the other int8 cells, and the `ernie_q4`
   run lost a like line (1.12e-2) it had before. The table gate passes.
+- **The int8 cooperative-matrix GEMM on this card under Windows.** AMD's Windows
+  driver takes `gemm_i8cm_kq` there by default, and no run has covered it since
+  the change. On the RX 9060 XT, where a row turns it off, the large-activation
+  and `kernel_precision::int8` tests pass with
+  `INFR_TUNE=gemm_i8cm_kq.enabled=true` (24 tests, `2a3a5a905`, driver 26.12.1;
+  the `native_gemm_i8cm_*_m_gfx12` builds ran, every output finite). Still to
+  do: `linear_large_activations_on_vulkan` and those tests on the RX 7900 XTX
+  under Windows, which takes the builds for the RDNA3 layout.

@@ -361,6 +361,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   storage reads and writes, where it named every kind of shader read before.
   Mesa ANV answered the wider barrier with a second stalling flush of the
   constant and texture caches. Devices below Vulkan 1.3 keep the old barrier.
+  On an Arc A750 (Mesa ANV 26.3.3), decode is 1.6% to 6.4% faster in the
+  nine cells measured, and prefill is level.
 - **Vulkan: decode covers the indirect-dispatch read once per set of arguments**
   instead of on every layer's attention pass.
 - **Discrete AMD RDNA3 under Mesa RADV lowers the flash-attention entry floors

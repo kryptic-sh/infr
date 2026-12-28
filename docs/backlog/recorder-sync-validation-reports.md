@@ -6,10 +6,11 @@
 
 The synchronization-validation run in `docs/perf/benchmarking.md` ("Validating
 Vulkan work") reports nothing about a read that is not ordered after its write
-on the model paths: zero messages in 12 runs on this change and on its parent,
-and a planted missing storage-read barrier reports
-`SYNC-HAZARD-READ-AFTER-WRITE` (MessageID `0xe4d96472`). The recorder tests
-under the layer are not silent. On both, over `recorder::` and
+on the model paths: zero messages in 12 runs across `52bd3d295` and its parent
+`64c810e43` (commits on the contributor's fork, not in this repo), on an Intel
+Arc A750 with Mesa ANV 26.3.3, and a planted missing storage-read barrier
+reports `SYNC-HAZARD-READ-AFTER-WRITE` (MessageID `0xe4d96472`). The recorder
+tests under the layer are not silent. On both, over `recorder::` and
 `moe_paged_handoff`, the tests report the same 336 messages in the same tests:
 330 write-after-write and 6 leaked objects
 (`VUID-vkDestroyDevice-device-05137`); no read-after-write or write-after-read.

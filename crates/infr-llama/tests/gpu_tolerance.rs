@@ -28,6 +28,14 @@ mod device;
 #[path = "switched/mod.rs"]
 mod switched;
 
+/// A test of this binary run in a child process.
+#[path = "support/child.rs"]
+mod child;
+
+/// A skipped case is named at the end of its test.
+#[path = "not_scored/mod.rs"]
+mod not_scored;
+
 /// The reference cache's tests on synthetic models (`infr_llama::tolerance::oracle`).
 #[path = "support/oracle.rs"]
 mod oracle;
@@ -1259,22 +1267,11 @@ fn gate_deep_reads_infr_tol_depth_from_the_environment() {
     const SELF: &str = "gate_deep_reads_infr_tol_depth_from_the_environment";
     const SENTINEL: &str = "bogus-depth-probe";
     if std::env::var("INFR_TOL_DEPTH").as_deref() == Ok(SENTINEL) {
-        forced::gate_deep("no-such-model");
+        forced::gate_deep("no-such-model", &mut forced::NotScored::default());
         return;
     }
-    let exe = std::env::current_exe().expect("test binary path");
-    let mut cmd = std::process::Command::new(exe);
-    cmd.args([SELF, "--exact", "--nocapture"])
-        .env("INFR_TOL_DEPTH", SENTINEL)
-        .stdin(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        /// `CREATE_NO_WINDOW` from Win32 process-creation flags so the child never flashes a
-        /// console window on Windows.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    let mut cmd = child::test_child(&[SELF, "--exact", "--nocapture"]);
+    cmd.env("INFR_TOL_DEPTH", SENTINEL);
     let out = cmd.output().expect("spawn child test");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -1328,21 +1325,12 @@ fn gate_deep_reads_infr_tol_deep_emulate_from_the_environment() {
     const SELF: &str = "gate_deep_reads_infr_tol_deep_emulate_from_the_environment";
     const SENTINEL: &str = "bogus-deep-emulate-probe";
     if std::env::var("INFR_TOL_DEEP_EMULATE").as_deref() == Ok(SENTINEL) {
-        forced::gate_deep("no-such-model");
+        forced::gate_deep("no-such-model", &mut forced::NotScored::default());
         return;
     }
-    let exe = std::env::current_exe().expect("test binary path");
-    let mut cmd = std::process::Command::new(exe);
-    cmd.args([SELF, "--exact", "--nocapture"])
-        .env_remove("INFR_TOL_DEPTH")
-        .env("INFR_TOL_DEEP_EMULATE", SENTINEL)
-        .stdin(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    let mut cmd = child::test_child(&[SELF, "--exact", "--nocapture"]);
+    cmd.env_remove("INFR_TOL_DEPTH")
+        .env("INFR_TOL_DEEP_EMULATE", SENTINEL);
     let out = cmd.output().expect("spawn child test");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -1883,12 +1871,13 @@ fn gpu_seam_tolerance_goes_red_on_a_scaled_weight() {
     if forced::step::left_to_the_run_step() {
         return;
     }
+    let mut unscored = forced::NotScored::default();
     let _guard = forced::watchdog("the red-path case", forced::GATE_TIMEOUT);
     let clean = forced::open_case("synthetic-f32").expect("synthetic model");
     let scaled = forced::open_case_scaled("synthetic-f32", Some((RED_TENSOR, RED_SCALE)))
         .expect("synthetic model");
     if forced::open_backend().is_none() {
-        eprintln!("skip: no Vulkan device");
+        unscored.skip("synthetic-f32", forced::Skip::no_device());
         return;
     }
     let on = infr_llama::seam::ForcedOn::Vulkan;
@@ -1914,10 +1903,11 @@ fn gpu_seam_tolerance_prefill_head_leaves_decode_unchanged() {
         return;
     }
     use infr_llama::seam::{ForcedOn, PrefillHead};
+    let mut unscored = forced::NotScored::default();
     let _guard = forced::watchdog("the prefill-head check", forced::GATE_TIMEOUT);
     let case = forced::open_case("synthetic-f32").expect("synthetic model");
     if forced::open_backend().is_none() {
-        eprintln!("skip: no Vulkan device");
+        unscored.skip("synthetic-f32", forced::Skip::no_device());
         return;
     }
     let ids = &case.prompts[2];
@@ -2001,12 +1991,13 @@ fn gpu_seam_tolerance_float_runs_build_no_int8_kernel() {
         return;
     }
     use infr_llama::seam::ForcedOn;
+    let mut unscored = forced::NotScored::default();
     let _guard = forced::watchdog("the int8-free check", forced::GATE_TIMEOUT);
-    let Some(case) = forced::open_or_skip("qwen3-0.6b") else {
+    let Some(case) = unscored.open("qwen3-0.6b") else {
         return;
     };
     if forced::open_backend().is_none() {
-        eprintln!("skip: no Vulkan device");
+        unscored.skip("qwen3-0.6b", forced::Skip::no_device());
         return;
     }
     let r = forced::forced_reference(&case.model, &case.prompts[1], 4);
@@ -2046,6 +2037,7 @@ fn gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only() {
         return;
     }
     use infr_llama::seam::{ForcedOn, PrefillHead};
+    let mut unscored = forced::NotScored::default();
     let _guard = forced::watchdog("the MoE decode switch check", forced::GATE_TIMEOUT);
     let edit = |name: &str| {
         forced::DIAGNOSIS_CONFIGS
@@ -2055,20 +2047,24 @@ fn gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only() {
             .edit
     };
     // Both models or neither: a run with one of them checks only half of the claim. A missing
-    // model fails the test under `INFR_TEST_REQUIRE_MODELS` (`forced::open_or_skip`).
-    let mut cases = Vec::new();
+    // model fails the test under `INFR_TEST_REQUIRE_MODELS` (`NotScored::open`).
     // The dense model first: its shipped run says whether this device has int8 decode GEMVs.
-    for (key, moe) in [("qwen3-0.6b", false), ("ernie-21b-moe", true)] {
-        let Some(case) = forced::open_or_skip(key) else {
-            eprintln!("SKIPPED, the whole test: {key} is needed for its half of the check");
-            return;
-        };
-        if forced::resident_device_for(key, case.bytes).is_none() {
-            eprintln!("SKIPPED, the whole test: {key} cannot run on this device");
-            return;
-        }
-        cases.push((key, moe, case));
-    }
+    let models = [("qwen3-0.6b", false), ("ernie-21b-moe", true)];
+    let keys = models.map(|(key, _)| key);
+    let loaded = unscored.all_cases(&keys, |unscored, key| {
+        let case = unscored.open(key)?;
+        unscored.resident_device(key, case.bytes)?;
+        Some(case)
+    });
+    let Some(loaded) = loaded else {
+        eprintln!("SKIPPED, the whole test: it needs both models on this device");
+        return;
+    };
+    let cases: Vec<_> = models
+        .into_iter()
+        .zip(loaded)
+        .map(|((key, moe), case)| (key, moe, case))
+        .collect();
     let int8_gemv = |kernels: &[&str]| {
         kernels
             .iter()
@@ -2171,11 +2167,12 @@ fn gpu_seam_tolerance_nocoopmat_runs_build_no_coopmat_gemm() {
         return;
     }
     use infr_llama::seam::ForcedOn;
+    let mut unscored = forced::NotScored::default();
     let _guard = forced::watchdog("the coopmat-free check", forced::GATE_TIMEOUT);
-    let Some(case) = forced::open_or_skip("gemma3-1b") else {
+    let Some(case) = unscored.open("gemma3-1b") else {
         return;
     };
-    if forced::resident_device_for("gemma3-1b", case.bytes).is_none() {
+    if unscored.resident_device("gemma3-1b", case.bytes).is_none() {
         return;
     }
     let r = forced::forced_reference(&case.model, &case.prompts[1], 4);
@@ -2350,11 +2347,12 @@ fn gpu_seam_tolerance_precision_float_runs_compute_in_no_int8() {
     if forced::step::left_to_the_run_step() {
         return;
     }
+    let mut unscored = forced::NotScored::default();
     let _guard = forced::watchdog("the precision float check", forced::GATE_TIMEOUT);
-    let Some(case) = forced::open_or_skip("qwen3-0.6b") else {
+    let Some(case) = unscored.open("qwen3-0.6b") else {
         return;
     };
-    let Some(device) = forced::resident_device_for("qwen3-0.6b", case.bytes) else {
+    let Some(device) = unscored.resident_device("qwen3-0.6b", case.bytes) else {
         return;
     };
     let int8_kernel = |k: &&str| INT8_KERNEL_MARKERS.iter().any(|m| k.contains(m));
@@ -2409,11 +2407,12 @@ fn gpu_seam_tolerance_precision_nocoopmat_reports_no_f16_operand() {
         return;
     }
     use infr_core::precision::{MathClass, PhaseMath};
+    let mut unscored = forced::NotScored::default();
     let _guard = forced::watchdog("the precision coopmat check", forced::GATE_TIMEOUT);
-    let Some(case) = forced::open_or_skip("gemma3-1b") else {
+    let Some(case) = unscored.open("gemma3-1b") else {
         return;
     };
-    let Some(device) = forced::resident_device_for("gemma3-1b", case.bytes) else {
+    let Some(device) = unscored.resident_device("gemma3-1b", case.bytes) else {
         return;
     };
     let f16 = |p: &PhaseMath| {
@@ -2464,11 +2463,12 @@ fn gpu_seam_tolerance_precision_reports_a_mixed_decode() {
         return;
     }
     use infr_core::precision::MathClass;
+    let mut unscored = forced::NotScored::default();
     let _guard = forced::watchdog("the precision mixed check", forced::GATE_TIMEOUT);
-    let Some(case) = forced::open_or_skip("gemma3-1b") else {
+    let Some(case) = unscored.open("gemma3-1b") else {
         return;
     };
-    let Some(device) = forced::resident_device_for("gemma3-1b", case.bytes) else {
+    let Some(device) = unscored.resident_device("gemma3-1b", case.bytes) else {
         return;
     };
     let (r, ..) = precision_runs(
@@ -2488,6 +2488,11 @@ fn gpu_seam_tolerance_precision_reports_a_mixed_decode() {
     );
     if !int8_math(&r.decode) {
         eprintln!("skip: this device's decode runs no int8 kernel, so nothing mixes with f32");
+        unscored.record(
+            "gemma3-1b",
+            Some(&device),
+            "this device's decode runs no int8 kernel",
+        );
         return;
     }
     let classes: Vec<MathClass> = r.decode.linear.iter().map(|m| m.class()).collect();
@@ -2514,11 +2519,12 @@ fn gpu_seam_tolerance_precision_router_is_not_mixed() {
         return;
     }
     use infr_core::precision::{Math, MathClass};
+    let mut unscored = forced::NotScored::default();
     let _guard = forced::watchdog("the precision router check", forced::GATE_TIMEOUT);
-    let Some(case) = forced::open_or_skip("qwen3-30b-moe") else {
+    let Some(case) = unscored.open("qwen3-30b-moe") else {
         return;
     };
-    let Some(device) = forced::resident_device_for("qwen3-30b-moe", case.bytes) else {
+    let Some(device) = unscored.resident_device("qwen3-30b-moe", case.bytes) else {
         return;
     };
     let (r, ..) = precision_runs(
@@ -2703,10 +2709,11 @@ fn gpu_seam_tolerance_own_routing_is_the_selection_it_runs() {
         return;
     }
     use infr_llama::seam::{ForcedOn, PrefillHead};
+    let mut unscored = forced::NotScored::default();
     let _guard = forced::watchdog("the own-routing check", forced::GATE_TIMEOUT);
     let case = forced::open_case(forced::SYNTHETIC_MOE).expect("synthetic model");
     if forced::open_backend().is_none() {
-        eprintln!("skip: no Vulkan device");
+        unscored.skip(forced::SYNTHETIC_MOE, forced::Skip::no_device());
         return;
     }
     let r = forced::forced_reference(&case.model, &case.prompts[2], forced::N_DECODE);
@@ -2782,10 +2789,11 @@ fn gpu_seam_tolerance_paged_experts_beside_a_rewritten_bank_are_the_resident_bit
 /// The model of `key` generates the same bits with its experts paged as resident, on every run of
 /// the synthetic MoE's rows.
 fn paged_experts_are_the_resident_bits(key: &str) {
+    let mut unscored = forced::NotScored::default();
     let _guard = forced::watchdog("the paged-experts check", forced::GATE_TIMEOUT);
     let case = forced::open_case(key).expect("synthetic model");
     if forced::open_backend().is_none() {
-        eprintln!("skip: no Vulkan device");
+        unscored.skip(key, forced::Skip::no_device());
         return;
     }
     let prompt = &case.prompts[2];
@@ -2829,6 +2837,11 @@ fn paged_experts_are_the_resident_bits(key: &str) {
             eprintln!(
                 "skip: {name}: the resident generation made no decode recording; this device \
                  pages the synthetic MoE without paging.cache"
+            );
+            unscored.record(
+                &format!("{key} run {name}"),
+                forced::device_name().as_deref(),
+                "the resident generation made no decode recording",
             );
             continue;
         }
@@ -2891,12 +2904,16 @@ fn gpu_seam_tolerance_static_decode_is_the_replayed_bits() {
         return;
     }
     use infr_llama::seam::{ForcedOn, PrefillHead};
+    let mut unscored = forced::NotScored::default();
     let _guard = forced::watchdog("the static-decode check", forced::GATE_TIMEOUT);
+    let keys = [forced::SYNTHETIC_MOE, "synthetic-f32"];
     if forced::open_backend().is_none() {
-        eprintln!("skip: no Vulkan device");
+        for key in keys {
+            unscored.skip(key, forced::Skip::no_device());
+        }
         return;
     }
-    for key in [forced::SYNTHETIC_MOE, "synthetic-f32"] {
+    for key in keys {
         let case = forced::open_case(key).expect("synthetic model");
         let r = forced::forced_reference(&case.model, &case.prompts[2], forced::N_DECODE);
         let run = |static_decode: bool| {

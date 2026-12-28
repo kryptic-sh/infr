@@ -2,10 +2,30 @@
 
 2026-11-30.
 
-**Kind:** coverage gap. On the MX550 the tests that need Qwen3-1.7B or LFM3-1.7B
-resident skip on `placement_room::resident_floor` (the weights, the upload
+**Kind:** coverage gap. The MX550 is a switched card: a case its gate skips
+leaves the test green and is named on a `NOT SCORED: ` line
+(`docs/testing/gpu-tolerance.md`, "Running it"). A full sweep of both switched
+cards is due, and prunes this list of the gate's cases not scored there:
+
+- `lfm3-q4`: fits, having opened and run; the run was stopped inside it, so no
+  verdict yet.
+- `lfm3-f16`: not reached. Expected to be skipped for lack of room, unconfirmed.
+- `exl3_qwen3`: passed its rows; the emulated verdict is owed, the emulation
+  having refused every prompt before its fix.
+- `ernie-21b-moe` (in the MoE decode switch check, which then scores
+  `qwen3-0.6b` neither) and `qwen3-30b-moe` (the precision router check): not
+  downloaded, and neither can fit on the 2 GB card.
+- Deep, as last recorded 2026-12-14: `gpu_deep_tolerance_qwen3` skipped
+  (`docs/testing/gpu-tolerance.md`, "At depth"). The other deep passes recorded
+  then were judged by the rows: neither switched card has a deep emulated sweep
+  ([`shadow-gate-switch-over`](shadow-gate-switch-over.md)).
+
+The list and figures that follow are of 2026-11-30, and the list needs a
+re-check, its Qwen3-1.7B tests included: the gate's `lfm3-q4` case has since
+opened and run there. On the MX550 the tests that need Qwen3-1.7B or LFM3-1.7B
+resident skipped on `placement_room::resident_floor` (the weights, the upload
 staging, `POST_KV_DEVICE_RESERVE` and `RESIDENT_LOAD_ALLOWANCE`, beside the
-run's own backend; both models need 1.64 GB there, against an `alloc_room` of
+run's own backend; both models needed 1.64 GB there, against an `alloc_room` of
 1.36 GB read on a probe backend beside `cpu_backend`'s reader and 1.55 GB on one
 opened alone; see the reconciliation below):
 `gpu_seam_dense_stream_matches_resident_and_cpu`,
@@ -13,8 +33,7 @@ opened alone; see the reconciliation below):
 `gpu_seam_dense_stream_prefill_matches_resident`,
 `gpu_seam_dense_stream_prefill_layer_major_matches_chunk_major`, the Qwen3-1.7B
 half of `gpu_seam_dense_stream_holding_every_block_replays`,
-`gpu_seam_lfm3_decode_replays_from_one_recording`, `gpu_seam_tolerance_lfm3_q4`,
-`gpu_seam_tolerance_lfm3_f16` and
+`gpu_seam_lfm3_decode_replays_from_one_recording` and
 `gpu_seam_resident_upload_releases_mapped_pages`. Their streamed legs are the
 case a small card exists for, and they skip with the resident leg they compare
 with. A streamed leg is held to the CPU reference instead

@@ -26,17 +26,18 @@ fixed or entered as known defects, and then its `SWITCHED_DEVICES` entry:
 - Every other card, Arc Alchemist and the other pre-Turing NVIDIA cards
   included, and every other architecture and driver: no sweep.
 
-On the two switched devices, `gpu_seam_tolerance_bonsai_q1_0`,
-`gpu_seam_tolerance_exl3_qwen3` and `gpu_seam_tolerance_lfm3` have not been
-audited at default tuning (their models were not cached), so their gate can fail
-there on a cell nobody entered. `gpu_seam_tolerance_exl3_qwen3` owes a run on
-both switched cards (Xe1, MX550), then on the RX 7900 XTX. On the switched cards
-a run with no prompt emulated and scored fails; on the XTX read the shadow
-verdicts, which are only logged there. The deep cases (`gpu_deep_tolerance_*`)
-have no shadow sweep on the switched cards, and check no known defects: a deep
-defect needs a depth-scoped entry, which the table cannot express yet. The
-`gpu_planted_*` and `gpu_seam_tolerance_goes_red_on_a_scaled_weight` tests are
-owed a run on both, to show the shadow gate catches what the rows did.
+On the two switched devices some cases still have no verdict at default tuning
+([`xe1-unscored-cases`](xe1-unscored-cases.md),
+[`small-card-test-coverage`](small-card-test-coverage.md)), so their gate can
+fail there on a cell nobody entered. Audit them and fix or enter what they
+report. `gpu_seam_tolerance_exl3_qwen3` owes a run on both switched cards (Xe1,
+MX550), then on the RX 7900 XTX. On the switched cards a run with no prompt
+emulated and scored fails; on the XTX read the shadow verdicts, which are only
+logged there. The deep cases (`gpu_deep_tolerance_*`) have no shadow sweep on
+the switched cards, and check no known defects: a deep defect needs a
+depth-scoped entry, which the table cannot express yet. The `gpu_planted_*` and
+`gpu_seam_tolerance_goes_red_on_a_scaled_weight` tests are owed a run on both,
+to show the shadow gate catches what the rows did.
 
 Before `TABLE` can be deleted, the greedy check's token rule needs a near-tie
 margin of its own: it binds on every device and still reads the row's.

@@ -6,7 +6,7 @@
 
 use super::device::{Fault, StandIn};
 use super::forced::step::{Split, Step, left_in, parse_split, refuse_a_device, split};
-use super::forced::{self, CacheChoice, Case, Measurement};
+use super::forced::{self, CacheChoice, Case, Measurement, NotScored};
 use super::oracle::Root;
 use super::saved::{self, Card, Held, Identity, Loaded, Saved, Store};
 use infr_llama::seam::ForcedOn;
@@ -24,17 +24,19 @@ const ROOT_NAME: &str = "tolerance-runs";
 
 /// [`forced::gate`], in the step the environment asks for.
 pub fn gate(key: &str) {
+    let mut unscored = NotScored::default();
     match split() {
-        None => forced::gate(key),
-        Some(split) => Subject::seam(key).take(&split),
+        None => forced::gate(key, &mut unscored),
+        Some(split) => Subject::seam(key).take(&split, &mut unscored),
     }
 }
 
 /// [`forced::gate_deep`], in the step the environment asks for.
 pub fn gate_deep(key: &str) {
+    let mut unscored = NotScored::default();
     match split() {
-        None => forced::gate_deep(key),
-        Some(split) => Subject::deep(key).take(&split),
+        None => forced::gate_deep(key, &mut unscored),
+        Some(split) => Subject::deep(key).take(&split, &mut unscored),
     }
 }
 
@@ -242,8 +244,8 @@ impl<'a> Subject<'a> {
         }
     }
 
-    fn open(&self) -> Option<Case> {
-        let mut case = forced::open_or_skip(self.key)?;
+    fn open(&self, unscored: &mut NotScored) -> Option<Case> {
+        let mut case = unscored.open(self.key)?;
         if let Some(d) = self.settings() {
             forced::apply_deep(self.key, &mut case, &d);
         }
@@ -275,7 +277,7 @@ impl<'a> Subject<'a> {
         .err()
     }
 
-    fn take(&self, split: &Split) {
+    fn take(&self, split: &Split, unscored: &mut NotScored) {
         match split.step {
             Step::Prepare => self.prepare(
                 split,
@@ -284,19 +286,33 @@ impl<'a> Subject<'a> {
                     "`prepare` stores the CPU references, and there is no reference cache here \
                      (CI set, INFR_TOL_REFCACHE=off or clear, or it did not open)",
                 ),
+                unscored,
             ),
-            Step::Run => self.run(split, || self.open()),
-            Step::Score => self.score(split, self.plan(), forced::ref_cache(), || self.open()),
+            Step::Run => self.run(split, unscored, |unscored| self.open(unscored)),
+            Step::Score => self.score(
+                split,
+                self.plan(),
+                forced::ref_cache(),
+                unscored,
+                |unscored| self.open(unscored),
+            ),
         }
     }
 
-    fn prepare(&self, split: &Split, plan: &gate::RopeRuns<'_>, cache: &RefCache) {
+    fn prepare(
+        &self,
+        split: &Split,
+        plan: &gate::RopeRuns<'_>,
+        cache: &RefCache,
+        unscored: &mut NotScored,
+    ) {
         let shown = self.shown();
-        let Some(case) = self.open() else {
+        let Some(case) = self.open(unscored) else {
             return not_judged(split, &shown, "skipped");
         };
         if let Some(why) = self.host_refusal(&case, false) {
             eprintln!("skip: {} {why}", self.key);
+            unscored.record(&shown, None, &why);
             return not_judged(split, &shown, "skipped");
         }
         let reference = forced::reference_case(&case);
@@ -315,7 +331,12 @@ impl<'a> Subject<'a> {
     }
 
     /// Save the device's runs of the case `open` gives.
-    fn run(&self, split: &Split, open: impl FnOnce() -> Option<Case>) {
+    fn run(
+        &self,
+        split: &Split,
+        unscored: &mut NotScored,
+        open: impl FnOnce(&mut NotScored) -> Option<Case>,
+    ) {
         // First, so that no end of this step, a skip or a panic, leaves an older case of the
         // name for `score` to take as its result; and held to the step's end, so that no other
         // run of the name saves one meanwhile.
@@ -331,7 +352,7 @@ impl<'a> Subject<'a> {
         // Ahead of the model's load and the runs: a build may replace the file meanwhile.
         let binary = saved::binary_hash().unwrap_or_else(|e| panic!("{e:#}"));
         saved::sweep(&self.root, SystemTime::now()).unwrap_or_else(|e| panic!("{e:#}"));
-        let Some(case) = open() else {
+        let Some(case) = open(unscored) else {
             return not_judged(split, &shown, "skipped");
         };
         let key = self.key;
@@ -346,12 +367,13 @@ impl<'a> Subject<'a> {
         let checked = device_to_run_on(checked);
         if let Err(why) = &checked.room {
             eprintln!("skip: {key} {why}, on {}", checked.device);
+            unscored.record(&shown, Some(&checked.device), why);
             store
                 .skip(held, identity, card(&checked), &commit(), why)
                 .unwrap_or_else(|e| panic!("{e:#}"));
             return not_judged(split, &shown, "skipped");
         }
-        forced::report_rope_plan(key, &plan);
+        unscored.dropped_runs(&shown, &plan);
         let t0 = Instant::now();
         let live = gate::Live {
             model: &case.model,
@@ -381,6 +403,7 @@ impl<'a> Subject<'a> {
         );
         if let Some(why) = skipped {
             eprintln!("skip: {key} {why}, on {}", checked.device);
+            unscored.record(&shown, Some(&checked.device), &why);
             return not_judged(split, &shown, "skipped");
         }
         eprintln!(
@@ -397,11 +420,12 @@ impl<'a> Subject<'a> {
         split: &Split,
         (table, plan): (&str, gate::RopeRuns<'_>),
         cache: Option<&RefCache>,
-        open: impl FnOnce() -> Option<Case>,
+        unscored: &mut NotScored,
+        open: impl FnOnce(&mut NotScored) -> Option<Case>,
     ) {
         let binary = saved::binary_hash().unwrap_or_else(|e| panic!("{e:#}"));
         let store = store(&self.root, split, &self.case_name());
-        let Some(case) = open() else {
+        let Some(case) = open(unscored) else {
             return nothing_to_score(&store);
         };
         let identity = Identity::of(&binary, &case, &plan.runs, selections())
@@ -414,10 +438,11 @@ impl<'a> Subject<'a> {
             // The run's decision, reported and not made again.
             Loaded::Skipped { card, why, held } => {
                 eprintln!("skip: {} {why}, on {}", self.key, on(&card));
+                unscored.record(&self.shown(), Some(&card.name), &why);
                 held.remove().unwrap_or_else(|e| panic!("{e:#}"));
                 None
             }
-            Loaded::Ready(saved) => self.judge(&case, table, &plan, cache, saved),
+            Loaded::Ready(saved) => self.judge(&case, table, &plan, cache, saved, unscored),
         };
         note_left(&store, &split.run);
         if let Some(why) = failed {
@@ -432,6 +457,7 @@ impl<'a> Subject<'a> {
         plan: &gate::RopeRuns,
         cache: Option<&RefCache>,
         saved: Saved,
+        unscored: &mut NotScored,
     ) -> Option<String> {
         let key = self.key;
         let shown = self.shown();
@@ -445,7 +471,7 @@ impl<'a> Subject<'a> {
                     .unwrap_or_else(|e| panic!("{key}: {e:#}"));
             }
         }
-        forced::report_rope_plan(key, plan);
+        unscored.dropped_runs(&shown, plan);
         let t0 = Instant::now();
         let reference = forced::reference_case(case);
         let verdict = gate::check_on(
@@ -643,11 +669,21 @@ fn cache_at(root: &Root, mode: Mode) -> RefCache {
 }
 
 fn score(subject: &Subject, runs: &[(&str, PathClass)]) {
+    score_naming(subject, runs, &mut NotScored::default());
+}
+
+fn score_naming(subject: &Subject, runs: &[(&str, PathClass)], unscored: &mut NotScored) {
     let plan = gate::RopeRuns {
         runs: runs.to_vec(),
         skipped: Vec::new(),
     };
-    subject.score(&named(Step::Score), (KEY, plan), None, || subject.open());
+    subject.score(
+        &named(Step::Score),
+        (KEY, plan),
+        None,
+        unscored,
+        |unscored| subject.open(unscored),
+    );
 }
 
 /// `score` judges what a run saved, on no device: a run within its rows passes and is removed,
@@ -656,7 +692,9 @@ fn score(subject: &Subject, runs: &[(&str, PathClass)]) {
 fn score_removes_a_sound_run_and_keeps_a_faulty_one() {
     let root = Root::new("steps-score");
     let subject = subject(&root);
-    let case = subject.open().expect("synthetic model");
+    let case = subject
+        .open(&mut NotScored::default())
+        .expect("synthetic model");
     let store = store(&subject.root, &named(Step::Score), &subject.case_name());
     let record = |fault| {
         let device = StandIn::new(&case, fault);
@@ -688,7 +726,9 @@ fn score_takes_the_run_steps_skip() {
     let root = Root::new("steps-skip");
     let cache = Root::new("steps-skip-cache");
     let subject = subject(&root);
-    let case = subject.open().expect("synthetic model");
+    let case = subject
+        .open(&mut NotScored::default())
+        .expect("synthetic model");
     let store = store(&subject.root, &named(Step::Run), &subject.case_name());
     let device = StandIn::new(&case, Fault::None);
     let skipped = save(
@@ -702,7 +742,15 @@ fn score_takes_the_run_steps_skip() {
     );
     assert_eq!(skipped.as_deref(), Some("no room"));
     assert_eq!(store.cases().unwrap(), ["seam-synthetic-f32"]);
-    score(&subject, &RUNS);
+    let lines = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = std::rc::Rc::clone(&lines);
+    let mut unscored = NotScored::to(move |line| sink.borrow_mut().push(line.to_string()));
+    score_naming(&subject, &RUNS, &mut unscored);
+    drop(unscored);
+    assert_eq!(
+        *lines.borrow(),
+        ["NOT SCORED: synthetic-f32 on a stand-in: no room"]
+    );
     assert_eq!(store.cases().unwrap(), Vec::<String>::new());
 }
 
@@ -718,9 +766,16 @@ fn prepare_stores_every_reference_no_device_run_decides() {
         runs: vec![("gpu", Float), ("gpu-kv-q8", Float)],
         skipped: Vec::new(),
     };
-    subject.prepare(&named(Step::Prepare), &plan, &cache_at(&cache, Mode::On));
+    subject.prepare(
+        &named(Step::Prepare),
+        &plan,
+        &cache_at(&cache, Mode::On),
+        &mut NotScored::default(),
+    );
 
-    let case = subject.open().expect("synthetic model");
+    let case = subject
+        .open(&mut NotScored::default())
+        .expect("synthetic model");
     let stored = cache_at(&cache, Mode::Stored);
     let store = store(&subject.root, &named(Step::Run), &subject.case_name());
     let device = StandIn::new(&case, Fault::None);
@@ -772,7 +827,9 @@ fn a_held_case_that_cannot_be_opened_fails_the_score() {
     let subject = subject(&root);
     let store = store(&subject.root, &named(Step::Score), &subject.case_name());
     nothing_to_score(&store);
-    let case = subject.open().expect("synthetic model");
+    let case = subject
+        .open(&mut NotScored::default())
+        .expect("synthetic model");
     let identity = identity_of(&case, &RUNS);
     store
         .skip(
@@ -811,7 +868,9 @@ fn a_run_step_leaves_no_older_case_of_its_name() {
         step: Step::Run,
         run: "another".to_string(),
     };
-    let case = subject(&root).open().expect("synthetic model");
+    let case = subject(&root)
+        .open(&mut NotScored::default())
+        .expect("synthetic model");
     let shallow = subject(&root);
     let deep = Subject {
         deep: Some(|| forced::DeepSettings {
@@ -825,24 +884,24 @@ fn a_run_step_leaves_no_older_case_of_its_name() {
         ..subject(&root)
     };
     let measured = format!("measure-{KEY}");
-    let skip = || None;
-    let required = || panic!("no model, and it is required");
+    let skip = |_: &mut NotScored| None;
+    let required = |_: &mut NotScored| panic!("no model, and it is required");
     // Each end of a step, the case it is of, and whether it fails the step.
     let ends: [(&str, &str, bool, &dyn Fn()); 7] = [
         ("gate skip", &shallow.case_name(), false, &|| {
-            shallow.run(&split, skip)
+            shallow.run(&split, &mut NotScored::default(), skip)
         }),
         ("gate failure", &shallow.case_name(), true, &|| {
-            shallow.run(&split, required)
+            shallow.run(&split, &mut NotScored::default(), required)
         }),
         ("deep skip", &deep.case_name(), false, &|| {
-            deep.run(&split, skip)
+            deep.run(&split, &mut NotScored::default(), skip)
         }),
         ("deep failure", &deep.case_name(), true, &|| {
-            deep.run(&split, required)
+            deep.run(&split, &mut NotScored::default(), required)
         }),
         ("deep settings", &unreadable.case_name(), true, &|| {
-            unreadable.run(&split, skip)
+            unreadable.run(&split, &mut NotScored::default(), skip)
         }),
         ("measurement skip", &measured, false, &|| {
             measure_step(&split, KEY, &root.0, || None)
@@ -875,19 +934,28 @@ fn score_finds_nothing_after_a_run_step_that_skipped() {
     let root = Root::new("steps-after-skip");
     let subject = subject(&root);
     let split = named(Step::Run);
-    let case = subject.open().expect("synthetic model");
+    let case = subject
+        .open(&mut NotScored::default())
+        .expect("synthetic model");
     let measured = format!("measure-{KEY}");
     for name in [subject.case_name(), measured] {
         hold(&store(&root.0, &split, &name), &case);
     }
-    subject.run(&split, || None);
+    subject.run(&split, &mut NotScored::default(), |_| None);
     measure_step(&split, KEY, &root.0, || None);
 
     let plan = gate::RopeRuns {
         runs: RUNS.to_vec(),
         skipped: Vec::new(),
     };
-    subject.score(&named(Step::Score), (KEY, plan), None, || None);
+    let mut unscored = NotScored::default();
+    subject.score(
+        &named(Step::Score),
+        (KEY, plan),
+        None,
+        &mut unscored,
+        |_| None,
+    );
     measure_step(&named(Step::Score), KEY, &root.0, || None);
 
     let gate = || score(&subject, &RUNS);
@@ -912,7 +980,9 @@ fn a_second_run_of_a_name_is_refused_while_the_first_lasts() {
     let root = Root::new("steps-run-second");
     let subject = subject(&root);
     let split = named(Step::Run);
-    let case = subject.open().expect("synthetic model");
+    let case = subject
+        .open(&mut NotScored::default())
+        .expect("synthetic model");
     // What a second run of the name gets while the first looks for its model.
     let second = |name: &str| {
         let store = store(&root.0, &split, name);
@@ -931,7 +1001,7 @@ fn a_second_run_of_a_name_is_refused_while_the_first_lasts() {
 
     let name = subject.case_name();
     let mut met = String::new();
-    subject.run(&split, || {
+    subject.run(&split, &mut NotScored::default(), |_| {
         met = second(&name);
         None
     });

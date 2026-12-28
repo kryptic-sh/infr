@@ -1,6 +1,6 @@
 //! Whether a model test may load its model on the device it picked without starving the host: the
-//! residency rule the tolerance gate (`forced::checked_device`, behind `resident_device_for` and
-//! `resident_device_beside_copy_for`) and `cpu_backend`'s resident-room tests check before
+//! residency rule the tolerance gate (`forced::placement`, behind `gate`, `resident_device_for`
+//! and `resident_device_beside_copy_for`) and `cpu_backend`'s resident-room tests check before
 //! loading, and the device-memory rule (`device_verdict`, on the room a run's own backend has,
 //! `opened_room`) that `cpu_backend`'s paged and resident tests, the tolerance gate on a discrete
 //! device and `mapped_release` check on top of it (`resident_device_verdict` for a resident run).

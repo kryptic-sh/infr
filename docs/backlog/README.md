@@ -469,3 +469,4 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Move the RDNA4 AMD Windows `tune show` snapshots to the device pages](tune-show-snapshots-move.md)
 - [VRAM tests on the Xe1 still read a system-wide budget as the process's own](unified-budget-drift-tests.md)
 - [What the Vulkan lowering fixes left untested](vulkan-lowering-test-gaps.md)
+- [Gate cases the integrated Xe1 (ANV) has not scored](xe1-unscored-cases.md)

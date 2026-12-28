@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 /// The residency rule that keeps a model off an integrated device without the host memory for it,
 /// and the device-memory rule that keeps it off a discrete one without the room for it.
 #[path = "hostroom.rs"]
-mod hostroom;
+pub mod hostroom;
 /// The synthetic latent-attention model.
 #[path = "latent.rs"]
 mod latent;
@@ -33,6 +33,9 @@ mod measure;
 )]
 #[path = "mla_fixture.rs"]
 mod mla_fixture;
+/// The record of the cases a test left unscored.
+#[path = "not_scored.rs"]
+mod not_scored;
 /// The resident run's floor the gate's device-memory rule prices; shared with `cpu_backend/`,
 /// which uses more of it.
 #[expect(
@@ -54,6 +57,7 @@ pub use measure::{
     Measurement, format_ref_time_lines, measure, measure_kv_reference, measure_reference_case,
     measured_configs, measured_prompts, reference_with_cache, selected_prompts,
 };
+pub use not_scored::{NotScored, Skip};
 pub use routed::{SYNTHETIC_MOE, route_line, self_check_on_a_synthetic_moe, synthetic_moe};
 
 /// [`SYNTHETIC_MOE`] with one expert bank of its second layer in `I2S`, which the load rewrites.
@@ -897,6 +901,11 @@ fn test_device() -> Option<(bool, String, infr_vulkan::VulkanBackend)> {
     ))
 }
 
+/// The name of the device the tests load on, if a Vulkan backend opens.
+pub fn device_name() -> Option<String> {
+    test_device().map(|(_, name, _)| name)
+}
+
 /// [`open_case`], or `None` with a printed `skip:` line when the model is not downloaded (a
 /// failure instead where `INFR_TEST_REQUIRE_MODELS` requires models).
 pub fn open_or_skip(key: &str) -> Option<Case> {
@@ -920,6 +929,71 @@ pub fn required_case(case: Option<Case>, key: &str) -> Option<Case> {
     case
 }
 
+/// Why a missing model's case cannot run.
+const NOT_DOWNLOADED: &str = "no model in the HF cache or in the directory its variable names";
+
+impl NotScored {
+    /// [`open_or_skip`], recording a model that is not downloaded.
+    pub fn open(&mut self, key: &str) -> Option<Case> {
+        let case = open_or_skip(key);
+        if case.is_none() {
+            self.record(key, None, NOT_DOWNLOADED);
+        }
+        case
+    }
+
+    /// The device of a placement, or `None` with the case `subject` logged and recorded as skipped.
+    pub fn placed(&mut self, subject: &str, placed: Result<String, Skip>) -> Option<String> {
+        placed.map_err(|skip| self.skip(subject, skip)).ok()
+    }
+
+    /// Every case of a check that needs all of `keys`, as `load` gives them; `None` when any
+    /// cannot run, with each recorded: `load` records the ones it refuses, and the rest are
+    /// recorded here, since the check never scores them either.
+    pub fn all_cases<T>(
+        &mut self,
+        keys: &[&str],
+        mut load: impl FnMut(&mut Self, &str) -> Option<T>,
+    ) -> Option<Vec<T>> {
+        let (mut loaded, mut missing) = (Vec::new(), Vec::new());
+        for &key in keys {
+            match load(self, key) {
+                Some(case) => loaded.push((key, case)),
+                None => missing.push(key),
+            }
+        }
+        if missing.is_empty() {
+            return Some(loaded.into_iter().map(|(_, case)| case).collect());
+        }
+        let why = format!("the check also needs {}", missing.join(" and "));
+        for (key, _) in &loaded {
+            eprintln!("skip: {key} {why}");
+            self.record(key, None, &why);
+        }
+        None
+    }
+
+    /// Log and record each run of the case `subject` that the environment's rope left out of
+    /// `plan` ([`gate::runs_under_rope`]). Nothing with the file's own rope. [`measure`] gates
+    /// nothing and keeps every run.
+    pub fn dropped_runs(&mut self, subject: &str, plan: &gate::RopeRuns) {
+        let why = concat!(
+            "under YaRN: its gain amplifies a quantized path's error past the rows, which are ",
+            "calibrated without it (docs/testing/gpu-tolerance.md, \"Under YaRN\")"
+        );
+        for run in &plan.skipped {
+            let run = format!("{subject} run {run}");
+            eprintln!("skip: {run} {why}");
+            self.record(&run, None, why);
+        }
+    }
+
+    /// [`resident_device_for`], recording a case it skips.
+    pub fn resident_device(&mut self, key: &str, bytes: u64) -> Option<String> {
+        self.placed(key, placement(bytes, bytes))
+    }
+}
+
 /// The device the `key` model's `bytes` of model files will run on, named, for a run that is
 /// resident, one backend at a time, as the gate's runs are; `None`, with a printed `skip:` line,
 /// without a Vulkan device, on an integrated device without the host memory for them, or on a
@@ -938,12 +1012,34 @@ pub fn resident_device_beside_copy_for(key: &str, bytes: u64) -> Option<String> 
 }
 
 /// The device a resident run of `device_bytes` of model files will run on, named, with
-/// `host_bytes` held in host memory beside it; `None`, with a printed `skip:` line, without a
-/// Vulkan device, without the host room for `host_bytes` (`hostroom::host_room`), or on a discrete
-/// device below the resident floor for `device_bytes` (`hostroom::resident_device_verdict`, read
-/// on the backend [`test_device`] opens).
+/// `host_bytes` held in host memory beside it; `None`, with a printed `skip:` line, where
+/// [`placement`] refuses it.
 fn checked_device(key: &str, host_bytes: u64, device_bytes: u64) -> Option<String> {
-    said(key, check_room(host_bytes, device_bytes)?)
+    placement(host_bytes, device_bytes)
+        .map_err(|skip| skip.log(key))
+        .ok()
+}
+
+/// The device [`checked_device`] names, or why the run cannot be made: without a Vulkan device,
+/// without the host room for `host_bytes` (`hostroom::host_room`), or on a discrete device below
+/// the resident floor for `device_bytes` (`hostroom::resident_device_verdict`, read on the backend
+/// [`test_device`] opens).
+fn placement(host_bytes: u64, device_bytes: u64) -> Result<String, Skip> {
+    let Some(checked) = check_room(host_bytes, device_bytes) else {
+        return Err(Skip::no_device());
+    };
+    placed_on(checked.device, checked.room)
+}
+
+/// `device`, or the skip a room `verdict` against it makes.
+pub fn placed_on(device: String, verdict: Result<(), String>) -> Result<String, Skip> {
+    match verdict {
+        Ok(()) => Ok(device),
+        Err(why) => Err(Skip {
+            device: Some(device),
+            why,
+        }),
+    }
 }
 
 /// The device a case would run on, and whether there is room for it there.
@@ -960,13 +1056,10 @@ pub struct Checked {
     pub room: Result<(), String>,
 }
 
-/// [`checked_device`]'s reading, with its refusal kept rather than printed: `None`, with a
-/// printed `skip:` line, only without a Vulkan device.
+/// [`placement`]'s reading, with the device's facts and its refusal kept beside each other:
+/// `None` without a Vulkan device.
 pub fn check_room(host_bytes: u64, device_bytes: u64) -> Option<Checked> {
-    let Some((integrated, device, vk)) = test_device() else {
-        eprintln!("skip: no Vulkan device");
-        return None;
-    };
+    let (integrated, device, vk) = test_device()?;
     let room = hostroom::host_room(integrated, host_bytes).and_then(|()| {
         if integrated {
             Ok(())
@@ -995,34 +1088,10 @@ pub fn check_room(host_bytes: u64, device_bytes: u64) -> Option<Checked> {
     })
 }
 
-/// `checked`'s device when it has the room, else `None` with the `skip:` line of the `key` model.
-fn said(key: &str, checked: Checked) -> Option<String> {
-    if let Err(why) = &checked.room {
-        eprintln!("skip: {key} {why}, on {}", checked.device);
-        return None;
-    }
-    Some(checked.device)
-}
-
 /// Whether the device the tests load on is integrated; `true`, the stricter for host memory,
 /// without one.
 pub fn integrated_device() -> bool {
     test_device().is_none_or(|(integrated, _, _)| integrated)
-}
-
-/// What the log says of a run list the environment's rope changed ([`gate::runs_under_rope`]):
-/// one line for each run left out. Silent with the file's own rope. [`measure`] gates nothing
-/// and keeps every run.
-pub fn report_rope_plan(key: &str, plan: &gate::RopeRuns) {
-    for run in &plan.skipped {
-        eprintln!(
-            "skip: {key} run {run} under YaRN: {}",
-            concat!(
-                "its gain amplifies a quantized path's error past the rows, which are ",
-                "calibrated without it (docs/testing/gpu-tolerance.md, \"Under YaRN\")"
-            )
-        );
-    }
 }
 
 /// What follows a check before its result: what it did not exercise, then its `time` line.
@@ -1084,31 +1153,52 @@ pub fn failure(subject: &str, verdict: &gate::Verdict) -> Option<String> {
 
 /// The gate ([`gate::check`], with the runs the table's rows give the `key` model,
 /// [`gate::runs_for`]): each run within the model's rows of the CPU reference on every prompt,
-/// then the greedy check. Skips, with a printed line, without the model (failing instead under
-/// `INFR_TEST_REQUIRE_MODELS`), without a Vulkan device, on an integrated device without the host
-/// memory for the model, and on a discrete one without the room for a resident run of it
-/// ([`resident_device_for`]). Fails a run that outlives [`GATE_TIMEOUT`]. Prints every measured
-/// value, so a new device's numbers can be read off the log.
+/// then the greedy check. Skips, with a printed line and a record in `unscored`, without the model
+/// (failing instead under `INFR_TEST_REQUIRE_MODELS`), without a Vulkan device, on an integrated
+/// device without the host memory for the model, and on a discrete one without the room for a
+/// resident run of it ([`resident_device_for`]). Fails a run that outlives [`GATE_TIMEOUT`].
+/// Prints every measured value, so a new device's numbers can be read off the log.
 ///
 /// Under an opt-in YaRN in the environment ([`env_rope`]) only the float runs are made and gated
 /// against the emulated CPU reference via the data-type bounds ([`gate::GateMode::Emulated`],
 /// [`gate::runs_under_rope`], `docs/testing/gpu-tolerance.md`, "Under YaRN").
-pub fn gate(key: &str) {
+pub fn gate(key: &str, unscored: &mut NotScored) {
+    gate_with(
+        key,
+        unscored,
+        |case| placement(case.bytes, case.bytes),
+        |unscored, case, device| score_case(key, unscored, case, device),
+    );
+}
+
+/// [`gate`] with its two device steps passed in: `place` names the device the case runs on or why
+/// it cannot, and `score` gates it there.
+pub fn gate_with(
+    key: &str,
+    unscored: &mut NotScored,
+    place: impl FnOnce(&Case) -> Result<String, Skip>,
+    score: impl FnOnce(&mut NotScored, &Case, &str),
+) {
     let _guard = watchdog(&format!("the {key} tolerance case"), GATE_TIMEOUT);
-    let Some(case) = open_or_skip(key) else {
+    let Some(case) = unscored.open(key) else {
         return;
     };
-    let Some(device) = resident_device_for(key, case.bytes) else {
+    let Some(device) = unscored.placed(key, place(&case)) else {
         return;
     };
-    let reference = reference_case(&case);
+    score(unscored, &case, &device);
+}
+
+/// [`gate`]'s comparisons of an opened `case` on `device`.
+fn score_case(key: &str, unscored: &mut NotScored, case: &Case, device: &str) {
+    let reference = reference_case(case);
     let cache = ref_cache();
     let t_case = std::time::Instant::now();
     let table = table_name(key);
     let runs = gate::runs_for(table).unwrap_or_else(|| panic!("no tolerance row for {table}"));
     let plan = gate::runs_under_rope(&runs, &env_rope());
-    report_rope_plan(key, &plan);
-    let verdict = gate::check_cached(key, table, &reference, &case, &plan.runs, cache, &mut |e| {
+    unscored.dropped_runs(key, &plan);
+    let verdict = gate::check_cached(key, table, &reference, case, &plan.runs, cache, &mut |e| {
         println!("{e}")
     })
     .unwrap_or_else(|e| panic!("{e:#}"));
@@ -1232,15 +1322,18 @@ pub fn deep_host_fits(key: &str, case: &Case, integrated: bool) -> bool {
     host.is_ok()
 }
 
-/// The device a deep case of the `key` model runs on, named; `None`, with a printed `skip:`
-/// line, without a Vulkan device, without the host memory for `refs` CPU references of `case` at
-/// depth beside the run ([`deep_host_verdict`] per reference), or without the device room for a
-/// resident run ([`resident_device_for`]). Checked before anything runs.
-pub fn deep_device_for(key: &str, case: &Case, refs: u64) -> Option<String> {
-    said(key, deep_room(case, refs)?)
+/// The device a deep case runs on, named, or why it cannot: without a Vulkan device, without the
+/// host memory for `refs` CPU references of `case` at depth beside the run ([`deep_host_verdict`]
+/// per reference), or without the device room for a resident run ([`placement`]). Checked before
+/// anything runs.
+pub fn deep_placement(case: &Case, refs: u64) -> Result<String, Skip> {
+    let Some(checked) = deep_room(case, refs) else {
+        return Err(Skip::no_device());
+    };
+    placed_on(checked.device, checked.room)
 }
 
-/// [`deep_device_for`]'s reading, with its refusal kept as [`check_room`] keeps it.
+/// [`deep_placement`]'s reading, with its refusal kept as [`check_room`] keeps it.
 pub fn deep_room(case: &Case, refs: u64) -> Option<Checked> {
     let mut checked = check_room(case.bytes, case.bytes)?;
     let integrated = integrated_device();
@@ -1344,23 +1437,65 @@ pub const DEEP_GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// KV context than the depth asks for (`gate::capacity_verdict`, each run's session sized on the
 /// device), checked before the reference is computed. Under an opt-in YaRN it runs and reports
 /// as [`gate`] does, and sizes only the runs it makes.
-pub fn gate_deep(key: &str) {
+pub fn gate_deep(key: &str, unscored: &mut NotScored) {
     let settings = deep_settings();
     let _guard = watchdog(&format!("the {key} deep tolerance case"), DEEP_GATE_TIMEOUT);
-    let Some(mut case) = open_or_skip(key) else {
+    let Some(mut case) = unscored.open(key) else {
         return;
     };
     apply_deep(key, &mut case, &settings);
     let depth = settings.depth;
-    let Some(device) = deep_device_for(key, &case, 1) else {
+    gate_deep_case(
+        key,
+        depth,
+        unscored,
+        &case,
+        |case| deep_placement(case, 1),
+        |case| deep_session(key, case),
+        |unscored, subject, case, device, session| {
+            unscored.dropped_runs(subject, &session.0);
+            score_deep(key, subject, depth, case, device, session);
+        },
+    );
+}
+
+/// [`gate_deep`] on its opened `case`, with its device steps passed in: `place` names the device
+/// or why the case cannot run, `session` gives what the runs need or why the device cannot hold
+/// the depth, and `score` gates the case. Either refusal is logged and recorded in `unscored`.
+pub fn gate_deep_case<S>(
+    key: &str,
+    depth: usize,
+    unscored: &mut NotScored,
+    case: &Case,
+    place: impl FnOnce(&Case) -> Result<String, Skip>,
+    session: impl FnOnce(&Case) -> Result<S, String>,
+    score: impl FnOnce(&mut NotScored, &str, &Case, &str, S),
+) {
+    let subject = format!("{key} at depth {depth}");
+    let Some(device) = unscored.placed(&subject, place(case)) else {
         return;
     };
+    match session(case) {
+        Ok(session) => score(unscored, &subject, case, &device, session),
+        Err(why) => {
+            let skip = Skip {
+                device: Some(device),
+                why,
+            };
+            unscored.skip(&subject, skip);
+        }
+    }
+}
+
+/// The deep runs of `case` and its CPU reference, or why the device grants one of the runs less
+/// KV context than the depth asks for.
+fn deep_session(key: &str, case: &Case) -> Result<(gate::RopeRuns<'static>, gate::Case), String> {
     let table = table_name(key);
     let runs = gate::deep_runs_for(table).unwrap_or_else(|| panic!("no deep row for {table}"));
     // Only the runs the rope keeps are sized and run, so a run that is never made cannot skip the
     // case for want of room.
     let plan = gate::runs_under_rope(&runs, &env_rope());
-    let reference = reference_case(&case);
+    let reference = reference_case(case);
     // Each run's context on this device, with the reference's model loaded as it will be during
     // the runs, but before the reference is computed: a card whose placement cannot hold the
     // depth would otherwise compute the reference and then overflow in the run.
@@ -1368,17 +1503,27 @@ pub fn gate_deep(key: &str) {
         model: &case.model,
         on: ForcedOn::Vulkan,
     };
-    if let Some(why) = short_context(&live, key, &context_calls(&case, &plan.runs)) {
-        eprintln!("skip: {key} {why}, on {device}");
-        return;
+    match short_context(&live, key, &context_calls(case, &plan.runs)) {
+        Some(why) => Err(why),
+        None => Ok((plan, reference)),
     }
-    report_rope_plan(key, &plan);
+}
+
+/// [`gate_deep`]'s comparisons of `case` on `device`, `subject` naming it in a failure.
+fn score_deep(
+    key: &str,
+    subject: &str,
+    depth: usize,
+    case: &Case,
+    device: &str,
+    (plan, reference): (gate::RopeRuns<'static>, gate::Case),
+) {
     let t_case = std::time::Instant::now();
     let verdict = gate::check_cached(
         key,
-        table,
+        table_name(key),
         &reference,
-        &case,
+        case,
         &plan.runs,
         ref_cache(),
         &mut |e| println!("{e}"),
@@ -1387,7 +1532,7 @@ pub fn gate_deep(key: &str) {
     let time = t_case.elapsed().as_secs_f64();
     let time = format!("time {key} deep (d{depth}): {time:.1}s on {device}");
     report_check(&verdict, &time);
-    settle(&format!("{key} at depth {depth}"), &verdict);
+    settle(subject, &verdict);
 }
 
 /// How the environment asks for a deep case.

@@ -894,8 +894,9 @@ fn gpu_deep_tolerance_planted_window_qwen3() {
         return;
     }
     let t = &QWEN3;
+    let mut unscored = forced::NotScored::default();
     let _guard = forced::watchdog("the deep planted window", forced::DEEP_GATE_TIMEOUT);
-    let Some(mut clean) = open_clean(t) else {
+    let Some(mut clean) = unscored.open(t.key) else {
         return;
     };
     let mut test = open_planted(t, Bug::FullAttentionWindow);
@@ -911,7 +912,13 @@ fn gpu_deep_tolerance_planted_window_qwen3() {
     for case in [&mut clean, &mut test] {
         forced::make_deep(case, gate::DEEP_DEPTH);
     }
-    let Some(device) = forced::deep_device_for(t.key, &clean, 2) else {
+    let subject = format!("{} at depth {}", t.key, gate::DEEP_DEPTH);
+    let Some(device) = unscored.placed(&subject, forced::deep_placement(&clean, 2)) else {
+        unscored.record(
+            t.key,
+            None,
+            "the short prompts are judged only beside the deep case",
+        );
         return;
     };
     let reference_case = forced::reference_case(&clean);

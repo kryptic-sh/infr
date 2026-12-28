@@ -157,15 +157,14 @@ Done (`f96a26e8`): `docs/backends/metal.md`, "Tests".
   no bound. The gate is left:
   - `check_cached` (`tolerance/gate/verdict.rs`) hard-codes `ForcedOn::Vulkan`
     today; it takes `on`. `tests/support/forced.rs` gets Metal's counterpart of
-    `resident_device_for`. The Vulkan-only parts each get a decision:
-    `check_cached`'s `greedy()` calls `SeamModel::greedy_tail_vulkan`, so Metal
-    gets a greedy-tail arm or the greedy rows are skipped as `not_exercised`
-    (the slice names which, and a skip is red on a filtered run);
-    `forced_ctx_vulkan`'s context probe and `checked_device` (host-room and
-    resident-VRAM checks on a Vulkan device) get a Metal counterpart reading the
-    runner's working-set figure (`docs/backends/metal.md`), or a `not_exercised`
-    skip; `settle` only formats a verdict and needs no change. Precision stays
-    `None` until S8.
+    `placement`. The Vulkan-only parts each get a decision: `check_cached`'s
+    `greedy()` calls `SeamModel::greedy_tail_vulkan`, so Metal gets a
+    greedy-tail arm or the greedy rows are skipped as `not_exercised` (the slice
+    names which, and a skip is red on a filtered run); `forced_ctx_vulkan`'s
+    context probe and `placement` (host-room and resident-VRAM checks on a
+    Vulkan device) get a Metal counterpart reading the runner's working-set
+    figure (`docs/backends/metal.md`), or a `not_exercised` skip; `settle` only
+    formats a verdict and needs no change. Precision stays `None` until S8.
   - Which bounds hold on Metal is the maintainer's decision: the table's rows
     come from other GPUs.
   - Run lists `metal` (the Float row) and `metal-kv-q8` (the KvQ8 row); no Int8

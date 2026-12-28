@@ -750,6 +750,29 @@ day, while two runs inside a session agreed within 0.5%. Where llama.cpp's
 restore takes about 100 ms, as for Qwen3-8B at d16384, the ratio itself is a mix
 of both levels: the sweep of that day read 0.78.
 
+### The restore pause on an Arc A750
+
+`digitaloten` measured `llama-bench` as it is (`5090ef2882aa`, restoring its
+state before every rep) against the same build with `ggml-org/llama.cpp#33254`,
+which reuses the state in place, and infr (`f627af3be`) with and without that
+pause: Arc A750, Mesa ANV 26.3.3, `Q4_K_M`, 2026-12-28, 11 to 81 reps, two runs
+an arm ([#199](https://github.com/kryptic-sh/infr/issues/199)). t/s:
+
+| Model      | Shape        | llama.cpp | with #33254 | infr | infr, paused | Pause, ms |
+| ---------- | ------------ | --------: | ----------: | ---: | -----------: | --------: |
+| Qwen3-0.6B | pp4@d4096    |       210 |         281 |  254 |          199 |      32.9 |
+| Qwen3-1.7B | pp4@d4096    |       174 |         243 |  210 |          180 |      33.4 |
+| Qwen3-0.6B | pp4@d16384   |       100 |         113 | 87.0 |         77.2 |     136.5 |
+| Qwen3-0.6B | pp16@d16384  |      66.2 |        66.5 | 98.6 |         98.3 |     133.6 |
+| Qwen3-0.6B | pp512@d16384 |       920 |         923 |  809 |          809 |     132.3 |
+| Qwen3-1.7B | pp512@d16384 |       818 |         825 |  681 |          684 |     133.4 |
+| Qwen3-0.6B | tg64@d16384  |      71.5 |        71.8 | 83.0 |         82.6 |     133.6 |
+
+There the pause distorts `pp4` alone: at d4096 the clock fell from 2400 MHz to
+between 1550 and 1900 in both tools, and the paused runs drifted by up to 37%.
+The longer cells moved by about 1%. So how far up the effect reaches depends on
+the card, and the cells of a short turn at depth are the ones to distrust first.
+
 ## Paging and streaming
 
 Paging and streaming (`INFR_CACHE`, `INFR_PAGER_STATS`, the size grammar): the

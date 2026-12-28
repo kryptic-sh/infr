@@ -1,8 +1,8 @@
 //! The request body of `POST /v1/responses` and `POST /v1/responses/input_tokens`.
-//! Unknown fields (`metadata`, `user`, `prompt_cache_key`, `service_tier`, `truncation`,
-//! `include`, etc.) are ignored, as on `/v1/chat/completions`. Declared fields with a shape of
-//! their own are kept as sent and validated by the module that owns them, so a bad one answers
-//! `400` naming the field.
+//! Unknown fields (`metadata`, `user`, `service_tier`, `truncation`, `include`, etc.) are
+//! ignored, as on `/v1/chat/completions`. `prompt_cache_key` is read as a soft session-affinity
+//! hint. Declared fields with a shape of their own are kept as sent and validated by the module
+//! that owns them, so a bad one answers `400` naming the field.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -43,6 +43,9 @@ pub struct ResponsesRequest {
     /// Accepted and always answered `false` (this server is stateless).
     #[serde(default)]
     pub store: Option<Value>,
+    /// OpenAI `prompt_cache_key`: soft session-affinity hint for multi-slot selection.
+    #[serde(default)]
+    pub prompt_cache_key: Option<Value>,
     // Declared to be refused by name under the stateless server rule.
     #[serde(default)]
     pub previous_response_id: Option<Value>,

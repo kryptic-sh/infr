@@ -434,11 +434,13 @@ an empty object does ask.
 Other fields the server does not read are ignored, and the reply is generated as
 if they were absent. Among them are OpenAI's hints, which do not change what a
 correct reply is: `store` (nothing is stored), `prediction`, `verbosity`,
-`service_tier`, `prompt_cache_key`, `prompt_cache_options`,
-`prompt_cache_retention`, `metadata`, `user`, `safety_identifier` and
-`stream_options.include_obfuscation`; `reasoning_content` is read on messages,
-and `cache_control` on messages and content parts is ignored. llama.cpp's
-`grammar` is not supported either.
+`service_tier`, `prompt_cache_options`, `prompt_cache_retention`, `metadata`,
+`user`, `safety_identifier` and `stream_options.include_obfuscation`;
+`prompt_cache_key` (and `x-session-id` / `session_id` HTTP headers) acts as a
+soft [session-affinity](#authentication-health-and-the-prefix-cache) hint for KV
+slot selection; `reasoning_content` is read on messages, and `cache_control` on
+messages and content parts is ignored. llama.cpp's `grammar` is not supported
+either.
 
 `parallel_tool_calls: false` limits a reply to one tool call; the Messages
 route's `disable_parallel_tool_use` is the same limit. Absent, `null` or `true`
@@ -917,7 +919,10 @@ reply is [streamed](#streamed-responses).
   refused (`400` naming `tool_choice`). `parallel_tool_calls`,
   `max_output_tokens`, `temperature`, `top_p`, `reasoning.effort`, `text.format`
   (`text`, `json_object`, `json_schema`), and `stream` map to the same
-  generation controls as `/v1/chat/completions`.
+  generation controls as `/v1/chat/completions`, and `prompt_cache_key` (or
+  `x-session-id` / `session_id` headers) acts as a soft
+  [session-affinity](#authentication-health-and-the-prefix-cache) hint for slot
+  selection.
 - **Reply shape:** returns `object: "response"` with `status` (`"completed"`, or
   `"incomplete"` with `incomplete_details: {"reason": "max_output_tokens"}` when
   truncated by budget, deadline, or context), `output` items, and `usage`
@@ -992,12 +997,14 @@ counted too, so that a client can shorten it. In the metrics a count is one
 | `container`, `mcp_servers` | refused when they ask for something                                              |
 | `stream`                   | `true` streams the reply ([below](#streamed-messages))                           |
 
-Every other field is ignored, `metadata`, `cache_control`, `service_tier`,
-`context_management`, `thinking.budget_tokens`, `thinking.display` and a tool's
-`strict` and `eager_input_streaming` among them, as are the `anthropic-version`
-and `anthropic-beta` headers. A thinking budget is a target and not a limit:
-`max_tokens` is the limit. A tool with a `type` other than `custom` is one
-Anthropic defines or runs, and is refused.
+`metadata.user_id` (and the `x-session-id` / `session_id` HTTP headers) acts as
+a soft [session-affinity](#authentication-health-and-the-prefix-cache) hint for
+KV slot selection; every other field is ignored, other `metadata` keys,
+`cache_control`, `service_tier`, `context_management`, `thinking.budget_tokens`,
+`thinking.display` and a tool's `strict` and `eager_input_streaming` among them,
+as are the `anthropic-version` and `anthropic-beta` headers. A thinking budget
+is a target and not a limit: `max_tokens` is the limit. A tool with a `type`
+other than `custom` is one Anthropic defines or runs, and is refused.
 
 A tool with `defer_loading: true` is left out of the tools the prompt declares,
 so that declaring one, or finding it later, leaves the prompt's start and the
@@ -1372,6 +1379,19 @@ every request shares one cache. `serve.prefix_cache_per_key`
 (`INFR_SERVE_PREFIX_CACHE_PER_KEY`) overrides this either way: `false` shares
 across keys, for keys that trust each other, and `true` with no key is refused
 at startup. See [Configuration](config.md).
+
+With `--parallel` slots, requests can also carry a soft session-affinity hint
+via `prompt_cache_key` (on `/v1/chat/completions` and `/v1/responses`),
+`metadata.user_id` (on `/v1/messages`), or the `x-session-id` / `session_id`
+HTTP headers (body fields take precedence over headers; empty strings are
+ignored). Unlike per-key tenant isolation, session affinity does not isolate
+prefix caches or reset KV state between sessions: every slot in the same tenant
+still shares prefix matching and cross-slot KV seeding. Instead, slot selection
+breaks longest-prefix ties in favor of a slot already carrying the same session,
+and when recycling a slot without a matching prefix prefers empty slots, then
+slots from the same session, then unowned slots, and finally the oldest owned
+slot, so unkeyed or side requests do not evict an active session's warm prefix
+slot when another slot is free.
 
 ## Stopping the server
 

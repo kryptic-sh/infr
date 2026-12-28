@@ -2,8 +2,8 @@
 
 **Status:** approved by the owner 2026-12-26, decisions D1 to D4 included. The
 audit was made the same day against `8ba824481` and is folded in below. Slices 1
-to 14 are done (Codex's recorded requests as test fixtures are open); slice 15
-is next. Its findings come from reading: confirm each with a failing test first.
+to 15 are done (Codex's recorded requests as test fixtures are open); slice 16
+is next.
 
 ## Goal
 
@@ -113,9 +113,13 @@ order; 6 and 7 can overlap 4 and 5; Responses needs 5 to 7 only.
     `custom_tool_call_output` history replay, and plain + streamed
     `custom_tool_call` output items (`response.custom_tool_call_input.delta` /
     `.done`).
-15. **Cache reuse:** measure where turn N+1 leaves turn N's tokens (tool
-    arguments written out again, trimmed whitespace), then fix; prefer a slot by
-    session.
+15. **Cache reuse (done):** fixed leading-whitespace emission before
+    `<tool_call>` blocks in `ChatStream` (so turn N+1's chat-template replay
+    matches turn N's token prefix across tool-call loops), verified JSON
+    argument key-order/spacing preservation across all three APIs, and added
+    session-affinity slot preference in `infr-llama` (`pick_continuation`
+    tie-breaking and `pick_recycle` warm-slot protection via `prompt_cache_key`,
+    `metadata.user_id`, and `x-session-id` / `session_id` headers).
 16. **Embeddings:** pooling in the model code, Qwen3-Embedding first, compared
     with llama.cpp's vectors on the same input.
 

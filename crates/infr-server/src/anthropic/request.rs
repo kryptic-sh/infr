@@ -37,6 +37,9 @@ pub struct MessagesRequest {
     pub thinking: Option<Value>,
     #[serde(default)]
     pub output_config: Option<Value>,
+    /// Anthropic `metadata` (`user_id` is read as a soft session-affinity hint).
+    #[serde(default)]
+    pub metadata: Option<Value>,
     // Declared only to be refused.
     #[serde(default)]
     pub container: Option<Value>,

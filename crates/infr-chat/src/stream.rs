@@ -606,15 +606,24 @@ impl ChatStream {
         });
         if let Some((stop, end)) = lead {
             let unsent = self.sent_lead < end;
-            let from = self.sent_lead;
-            emit_region(&self.raw, 0, stop, false, &mut self.sent_lead, false, out);
-            note_shown(&mut self.shown_gap, &self.raw[from..self.sent_lead]);
+            let leading_ws = self.sent_lead == 0
+                && stop < end
+                && stop > 0
+                && stop <= REASONING_WS_MAX_BYTES
+                && is_marked_opener(&self.raw[stop..])
+                && self.raw[0..stop].trim().is_empty();
+            if !leading_ws {
+                let from = self.sent_lead;
+                emit_region(&self.raw, 0, stop, false, &mut self.sent_lead, false, out);
+                note_shown(&mut self.shown_gap, &self.raw[from..self.sent_lead]);
+            }
             // The lead-in ends at `<think>`, so a stretch held at an opener in it is complete the
             // moment the opener arrives: settle it now, ahead of the reasoning that follows it.
             // Content follows after the reasoning, so its end is not the reply's.
             if let (true, Some(tools)) = (unsent && stop < end, &self.tools) {
+                let held_from = if leading_ws { 0 } else { stop };
                 settle_held(
-                    &self.raw[stop..end],
+                    &self.raw[held_from..end],
                     Rules {
                         tools,
                         thinking: self.thinking,
@@ -622,7 +631,7 @@ impl ChatStream {
                     &mut self.shown_gap,
                     false,
                     out,
-                    stop,
+                    held_from,
                     &mut self.calls,
                 );
                 self.sent_lead = end;
@@ -656,20 +665,43 @@ impl ChatStream {
 
     /// Stream the content region starting at `cs` up to its first tool-call opener. On the final
     /// flush the stretch from that opener on is settled ([`settle_held`]).
+    ///
+    /// Pure whitespace before a tool call when no content has been emitted yet is held back and
+    /// settled with the call: otherwise emitting `"\n\n"` between `</think>` and `<tool_call>`
+    /// leaves a spurious whitespace-only `content` that makes templates like Qwen3's insert an
+    /// extra newline on replay and lose the KV prefix cache from `<tool_call>` onwards.
     fn emit_content(&mut self, cs: usize, final_flush: bool, out: &mut Sink<'_>) {
         self.content_at = Some(cs);
         let tool_open = self.tool_open_at(cs, final_flush).filter(|&t| t >= cs);
+        if !final_flush && tool_open.is_none() && self.sent_c == 0 && self.tools.is_some() {
+            let rest = self.raw[cs..].trim_start();
+            let ws = self.raw[cs..].len() - rest.len();
+            if ws <= REASONING_WS_MAX_BYTES && could_be_marked_opener(rest) {
+                return;
+            }
+        }
+        let leading_ws_before_tool = self.sent_c == 0
+            && tool_open.is_some_and(|t| {
+                t > cs
+                    && t - cs <= REASONING_WS_MAX_BYTES
+                    && is_marked_opener(&self.raw[t..])
+                    && self.raw[cs..t].trim().is_empty()
+            });
         let (c_end, hold) = match tool_open {
+            Some(_) if leading_ws_before_tool => (cs, false),
             Some(t) => (t, false),
             None if final_flush && self.calls.is_spent() => (self.cut_off_call(cs), false),
             None => (self.raw.len(), !final_flush),
         };
-        let from = cs + self.sent_c;
-        emit_region(&self.raw, cs, c_end, hold, &mut self.sent_c, false, out);
-        note_shown(&mut self.shown_gap, &self.raw[from..cs + self.sent_c]);
+        if !leading_ws_before_tool {
+            let from = cs + self.sent_c;
+            emit_region(&self.raw, cs, c_end, hold, &mut self.sent_c, false, out);
+            note_shown(&mut self.shown_gap, &self.raw[from..cs + self.sent_c]);
+        }
         if let (true, Some(t), Some(tools)) = (final_flush, tool_open, &self.tools) {
+            let held_from = if leading_ws_before_tool { cs } else { t };
             settle_held(
-                &self.raw[t..],
+                &self.raw[held_from..],
                 Rules {
                     tools,
                     thinking: self.thinking,
@@ -677,7 +709,7 @@ impl ChatStream {
                 &mut self.shown_gap,
                 true,
                 out,
-                t,
+                held_from,
                 &mut self.calls,
             );
         }
@@ -692,6 +724,14 @@ impl ChatStream {
             _ => cs + partial_opener(&self.raw[cs..]),
         }
     }
+}
+
+fn is_marked_opener(s: &str) -> bool {
+    s.starts_with("<tool_call>") || s.starts_with("<|tool_call>")
+}
+
+fn could_be_marked_opener(s: &str) -> bool {
+    "<tool_call>".starts_with(s) || "<|tool_call>".starts_with(s)
 }
 
 /// What a held stretch is read by: the request's declared tools and whether thinking is on.

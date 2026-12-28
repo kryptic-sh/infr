@@ -169,6 +169,7 @@ impl CompletionRequest {
             audio: None,
             web_search_options: None,
             moderation: None,
+            prompt_cache_key: None,
         }
     }
 

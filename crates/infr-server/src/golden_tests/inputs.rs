@@ -149,6 +149,7 @@ async fn every_sampling_field_reaches_the_generator() {
         unlisted_tools: Vec::new(),
         custom_tools: Vec::new(),
         tenant: None,
+        session: None,
         stream: false,
     };
 
@@ -307,7 +308,7 @@ async fn hints_and_neutral_values_change_nothing() {
         r#""web_search_options":null"#,
         r#""moderation":null"#,
         r#""store":true,"metadata":{"a":"b"},"user":"u","service_tier":"auto""#,
-        r#""verbosity":"low","prompt_cache_key":"k""#,
+        r#""verbosity":"low""#,
     ] {
         let seen = handed(CHAT, chat_body(&format!(",{field}")), 100).await;
         assert_eq!(seen, plain, "{field}");
@@ -327,4 +328,92 @@ async fn every_role_the_server_takes_reaches_the_generator() {
         let want = format!("{:?}", [message(role, "hi")]);
         assert_eq!(seen.last().unwrap().messages, want);
     }
+}
+
+/// Session-affinity hints (`prompt_cache_key` on OpenAI routes, `metadata.user_id` on
+/// `/v1/messages`, and the `x-session-id` header fallback) reach `GenParams.session` as a
+/// deterministic hash, with body fields winning over headers and empty strings ignored.
+#[tokio::test]
+async fn session_hints_reach_the_generator_as_hashed_ids() {
+    async fn sent(path: &str, body: String, hdr: Option<&str>) -> Option<u64> {
+        let script = Script::default();
+        let seen = script.seen.clone();
+        let router = build_router(AppState::new(
+            Arc::new(script),
+            "m",
+            1,
+            Arc::new(Config::default()),
+        ));
+        let mut req = post(path, body);
+        if let Some(id) = hdr {
+            req.headers_mut()
+                .insert("x-session-id", id.parse().unwrap());
+        }
+        let reply = Reply::read(router, req).await;
+        assert_eq!(reply.status(), 200, "{}", reply.0);
+        seen.lock().unwrap().last().unwrap().params.session
+    }
+
+    let expected = crate::request::session_key_hash("sess-alpha");
+    assert!(expected.is_some());
+
+    // Chat completions: prompt_cache_key wins over x-session-id; empty falls back to header.
+    assert_eq!(
+        sent(
+            CHAT,
+            chat_body(r#","prompt_cache_key":"sess-alpha""#),
+            Some("other")
+        )
+        .await,
+        expected
+    );
+    assert_eq!(
+        sent(
+            CHAT,
+            chat_body(r#","prompt_cache_key":"""#),
+            Some("sess-alpha")
+        )
+        .await,
+        expected
+    );
+
+    // Responses: prompt_cache_key and x-session-id.
+    assert_eq!(
+        sent(
+            "/v1/responses",
+            r#"{"model":"m","input":"hi","prompt_cache_key":"sess-alpha"}"#.into(),
+            None
+        )
+        .await,
+        expected
+    );
+    assert_eq!(
+        sent(
+            "/v1/responses",
+            r#"{"model":"m","input":"hi"}"#.into(),
+            Some("sess-alpha")
+        )
+        .await,
+        expected
+    );
+
+    // Messages: metadata.user_id and x-session-id.
+    assert_eq!(
+        sent(
+            "/v1/messages",
+            r#"{"model":"m","max_tokens":16,"messages":[{"role":"user","content":"hi"}],"metadata":{"user_id":"sess-alpha"}}"#.into(),
+            None
+        )
+        .await,
+        expected
+    );
+    assert_eq!(
+        sent(
+            "/v1/messages",
+            r#"{"model":"m","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}"#.into(),
+            Some("sess-alpha")
+        )
+        .await,
+        expected
+    );
 }

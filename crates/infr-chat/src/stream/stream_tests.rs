@@ -1635,3 +1635,36 @@ fn reasoning_tokens_are_counted_in_every_format() {
         "mistral cut off, after content"
     );
 }
+
+/// Pure whitespace between `</think>` (or start of reply) and a parsed tool call must not emit a
+/// spurious `Delta::Content` (otherwise templates like Qwen3's treat `content` as non-empty and
+/// insert an extra newline on replay, breaking KV prefix reuse). When the block does NOT parse as
+/// a call, the whitespace stays intact verbatim.
+#[test]
+fn leading_whitespace_before_a_tool_call_emits_no_content_unless_unparseable() {
+    let call = r#"<tool_call>
+{"name": "get_weather", "arguments": {"city": "Paris"}}
+</tool_call>"#;
+    let long_ws = "   \n\t\n   \n    \n";
+    assert!(long_ws.len() > 12, "exercises holding past HOLD");
+
+    for reply in [
+        format!("<think>\nPlan.\n</think>\n\n{call}"),
+        format!("<think>\nPlan.\n</think>{long_ws}{call}"),
+        format!("\n\n{call}"),
+        format!("{long_ws}{call}"),
+        "\n\n<|tool_call>call:get_weather{city:<|\"|>Paris<|\"|>}<tool_call|>".to_string(),
+        "<think>\nPlan.\n</think>\n\n<|tool_call>call:get_weather{city:<|\"|>Paris<|\"|>}<tool_call|>".to_string(),
+    ] {
+        let (_r, c, t) = run_every_split(&reply, true, true);
+        assert_eq!(t.len(), 1, "{reply:?}: {t:?}");
+        assert_eq!(c, "", "spurious whitespace content emitted for {reply:?}");
+    }
+
+    // Unparseable block keeps its leading whitespace verbatim.
+    let bad = "<think>\nPlan.\n</think>\n\n<tool_call>not json</tool_call>";
+    let (r, c, t) = run_every_split(bad, true, true);
+    assert_eq!(r, "\nPlan.\n");
+    assert_eq!(c, "\n\n<tool_call>not json</tool_call>");
+    assert!(t.is_empty());
+}

@@ -14,7 +14,9 @@ pub use lenient::{minus_one_is_unset, null_is_default, whole_number, whole_or_ab
 pub use logit_bias::LogitBiasArg;
 #[cfg(test)]
 use params::STOP_SEQUENCE_MAX_BYTES;
-pub use params::{GenParams, MAX_TOP_LOGPROBS, check_against_model};
+pub use params::{
+    GenParams, MAX_TOP_LOGPROBS, check_against_model, session_hint_from_value, session_key_hash,
+};
 pub use response_format::ResponseFormat;
 pub use thinking::ThinkingAsk;
 pub use tools::{parse_tool_choice, validate_tool_choice, validate_tools};
@@ -114,6 +116,9 @@ pub struct ChatRequest {
     /// malformed one is a `400` naming the field rather than a body rejection.
     #[serde(default)]
     pub response_format: Option<serde_json::Value>,
+    /// OpenAI `prompt_cache_key`: soft session-affinity hint for multi-slot selection.
+    #[serde(default)]
+    pub prompt_cache_key: Option<serde_json::Value>,
     // The rest are declared only to be refused (see the `unsupported` module).
     #[serde(default)]
     pub functions: Option<serde_json::Value>,

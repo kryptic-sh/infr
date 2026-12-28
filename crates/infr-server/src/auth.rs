@@ -121,6 +121,17 @@ pub fn request_tenant(cfg: &Config, headers: &HeaderMap) -> Option<u32> {
     presented_key(&configured_api_keys(cfg), headers).and_then(|i| u32::try_from(i).ok())
 }
 
+/// Optional session-affinity hint from HTTP headers (`x-session-id` or `session_id`), hashed so
+/// raw header strings never cross into logs or engine state.
+pub fn request_session(headers: &HeaderMap) -> Option<u64> {
+    ["x-session-id", "session_id"].into_iter().find_map(|name| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .and_then(crate::request::session_key_hash)
+    })
+}
+
 /// Refuse to start with `serve.prefix_cache_per_key` on and no API key: the cache is partitioned
 /// per key, and with none every request would share one partition — the setting would look on and
 /// do nothing.

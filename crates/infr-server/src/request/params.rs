@@ -67,6 +67,10 @@ pub struct GenParams {
     /// when the prefix cache is kept apart per key; otherwise `None`, the one cache every request
     /// shares. An index, never the key, so nothing that logs or reports it can leak the token.
     pub tenant: Option<u32>,
+    /// Soft session-affinity hint (`prompt_cache_key`, `metadata.user_id`, or `x-session-id`),
+    /// hashed to a `u64` so multi-slot engines prefer keeping this session's warm slot intact
+    /// across unrelated side requests.
+    pub session: Option<u64>,
     /// The reply is streamed. A streamed reply drops an incomplete UTF-8 tail the model ends on,
     /// as llama.cpp's does; a non-streamed one returns it as U+FFFD.
     pub stream: bool,
@@ -186,6 +190,7 @@ impl GenParams {
             )?,
             // Not the request's to say: the handler sets it from the key the request presented.
             tenant: None,
+            session: session_hint_from_value(req.prompt_cache_key.as_ref()),
             stream: req.stream,
         })
     }
@@ -378,4 +383,24 @@ pub fn check_against_model(params: &GenParams, entry: &ModelEntry) -> Result<(),
         params.check_vocab(engine.vocab_size())?;
     }
     Ok(())
+}
+
+/// Deterministic 64-bit FNV-1a hash of a non-empty session hint string (`None` when empty).
+pub fn session_key_hash(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in trimmed.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    Some(hash)
+}
+
+/// Extract a hashed session affinity key from a JSON string value (`None` if absent or not a
+/// non-empty string).
+pub fn session_hint_from_value(v: Option<&Value>) -> Option<u64> {
+    v.and_then(Value::as_str).and_then(session_key_hash)
 }

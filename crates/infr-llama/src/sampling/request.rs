@@ -179,6 +179,11 @@ pub struct RequestCtx {
     /// Whose prefix cache this request may read, set by [`with_tenant`](Self::with_tenant). `None`
     /// is the one shared cache every request used before tenants existed.
     tenant: Option<u32>,
+    /// Soft session-affinity hint for slot selection (`prompt_cache_key`, `metadata.user_id`,
+    /// `x-session-id`), set by [`with_session`](Self::with_session). Unlike `tenant`, this never
+    /// isolates prefix reuse — it only breaks ties and preserves a session's warm slot against
+    /// unrelated side requests.
+    session: Option<u64>,
     /// Whether the decode emits the incomplete UTF-8 tail it still holds when it ends, set by
     /// [`with_tail_flush`](Self::with_tail_flush). `false` = it is dropped, as a streamed reply
     /// does.
@@ -209,6 +214,7 @@ impl RequestCtx {
             logprobs,
             decode_feed: None,
             tenant: None,
+            session: None,
             flush_tail: false,
             first_token: Default::default(),
             blocks: Default::default(),
@@ -231,6 +237,7 @@ impl RequestCtx {
             logprobs,
             decode_feed: None,
             tenant: None,
+            session: None,
             flush_tail: false,
             first_token: Default::default(),
             blocks: Default::default(),
@@ -257,6 +264,18 @@ impl RequestCtx {
     /// The tenant set by [`with_tenant`](Self::with_tenant).
     pub fn tenant(&self) -> Option<u32> {
         self.tenant
+    }
+
+    /// Set the soft session-affinity hint used by multi-slot selection to prefer this session's
+    /// warm slot and protect it from unrelated side requests.
+    pub fn with_session(mut self, session: Option<u64>) -> Self {
+        self.session = session;
+        self
+    }
+
+    /// The session affinity hint set by [`with_session`](Self::with_session).
+    pub fn session(&self) -> Option<u64> {
+        self.session
     }
 
     /// Have the decode emit, when it ends, the incomplete UTF-8 tail it holds back (as U+FFFD),
@@ -429,6 +448,7 @@ impl RequestCtx {
             logprobs: None,
             decode_feed: None,
             tenant: None,
+            session: None,
             flush_tail: false,
             first_token: Default::default(),
             blocks: Default::default(),

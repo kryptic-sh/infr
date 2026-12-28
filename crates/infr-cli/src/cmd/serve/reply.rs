@@ -122,6 +122,7 @@ fn run_completion_with(
     let req = be
         .request_ctx(request_sampling(params))
         .with_tenant(params.tenant)
+        .with_session(params.session)
         .with_tail_flush(!params.stream)
         .with_cancel(cancel.clone());
     let mut stops = infr_server::LogprobStops::new(stop_sequences(params));
@@ -381,6 +382,7 @@ pub(super) fn run_prepared(
     let mut req = be
         .request_ctx(request_sampling(params))
         .with_tenant(params.tenant)
+        .with_session(params.session)
         .with_tail_flush(!params.stream)
         .with_cancel(cancel.clone());
     // Only a free reply can reason, and its reasoning's tokens are counted.

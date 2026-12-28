@@ -2983,3 +2983,192 @@ fn forced_custom_tools_enforce_grammars_and_refuse_invalid_combinations() {
         "tool_choice"
     );
 }
+
+/// Multi-turn HTTP round-trip across `/v1/chat/completions`, `/v1/messages`, and `/v1/responses`:
+/// Turn 2's rendered prompt (tokenized via `OaiRenderer::encode_ids`) starts with the exact
+/// token IDs of Turn 1's rendered prompt plus Turn 1's generated tokens across reasoning and tool
+/// calls (no extra newline, no key reordering, no spurious whitespace block).
+#[tokio::test(flavor = "multi_thread")]
+async fn multi_turn_tool_loop_preserves_token_prefix_across_all_three_apis() {
+    let qwen3 = include_str!("../../../../infr-chat/tests/fixtures/qwen3_chat_template.jinja");
+    let gen1 = "<think>\nNeed weather.\n</think>\n\n<tool_call>\n{\"name\": \"weather\", \"arguments\": {\"city\": \"Paris\", \"unit\": \"celsius\"}}\n</tool_call>";
+
+    // Helper: run one HTTP POST against a Scripted generator and return
+    // `(status, json, captured_prompt, generator)`.
+    let run_post = |be: ScriptBackend, path: String, body: String| async move {
+        let generator = Arc::new(super::thinking_tests::Scripted(be));
+        let prompts = generator.0.prompts.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("free port");
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(infr_server::serve_listener(
+            generator.clone(),
+            "m".into(),
+            listener,
+            1,
+            Arc::new(Config::default()),
+        ));
+        let (status, raw) = http_post(port, &path, &body).await;
+        server.abort();
+        let json: serde_json::Value = serde_json::from_str(&raw).expect("JSON body");
+        let prompt = prompts.lock().unwrap().last().cloned().expect("prompt");
+        (status, json, prompt, generator)
+    };
+
+    // 1. /v1/chat/completions
+    {
+        let be1 = ScriptBackend::with_template(qwen3, true, &[gen1]);
+        let tools = serde_json::json!([{
+            "type": "function",
+            "function": {
+                "name": "weather",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}, "unit": {"type": "string"}}
+                }
+            }
+        }]);
+        let req1 = serde_json::json!({
+            "model": "m",
+            "tools": tools,
+            "messages": [{"role": "user", "content": "Weather?"}],
+        });
+        let (st1, res1, p1, g1) =
+            run_post(be1, "/v1/chat/completions".into(), req1.to_string()).await;
+        assert_eq!(st1, 200, "{res1}");
+        let msg = &res1["choices"][0]["message"];
+        assert!(
+            msg["content"].is_null(),
+            "spurious whitespace content: {msg}"
+        );
+
+        let be2 = ScriptBackend::with_template(qwen3, true, &["Sunny."]);
+        let req2 = serde_json::json!({
+            "model": "m",
+            "tools": tools,
+            "messages": [
+                {"role": "user", "content": "Weather?"},
+                msg,
+                {"role": "tool", "tool_call_id": msg["tool_calls"][0]["id"], "content": "20C"},
+            ],
+        });
+        let (st2, res2, p2, g2) =
+            run_post(be2, "/v1/chat/completions".into(), req2.to_string()).await;
+        assert_eq!(st2, 200, "{res2}");
+        let expected_text = format!("{p1}{gen1}");
+        assert!(
+            p2.starts_with(&expected_text),
+            "chat/completions Turn 2 prefix diverged:\nwant prefix: {expected_text:?}\ngot: {p2:?}"
+        );
+        let t1 = g1.0.renderer.encode_ids(&expected_text).unwrap();
+        let t2 = g2.0.renderer.encode_ids(&p2).unwrap();
+        assert!(
+            t2.starts_with(&t1),
+            "token prefix diverged on chat/completions"
+        );
+    }
+
+    // 2. /v1/messages
+    {
+        let be1 = ScriptBackend::with_template(qwen3, true, &[gen1]);
+        let tools = serde_json::json!([{
+            "name": "weather",
+            "input_schema": {
+                "type": "object",
+                "properties": {"city": {"type": "string"}, "unit": {"type": "string"}}
+            }
+        }]);
+        let req1 = serde_json::json!({
+            "model": "m",
+            "max_tokens": 64,
+            "tools": tools,
+            "messages": [{"role": "user", "content": "Weather?"}],
+        });
+        let (st1, res1, p1, g1) = run_post(be1, "/v1/messages".into(), req1.to_string()).await;
+        assert_eq!(st1, 200, "{res1}");
+        let content = res1["content"].as_array().unwrap();
+        assert_eq!(
+            content.len(),
+            2,
+            "expected [thinking, tool_use], got {content:?}"
+        );
+        let tool_id = content[1]["id"].as_str().unwrap();
+
+        let be2 = ScriptBackend::with_template(qwen3, true, &["Sunny."]);
+        let req2 = serde_json::json!({
+            "model": "m",
+            "max_tokens": 64,
+            "tools": tools,
+            "messages": [
+                {"role": "user", "content": "Weather?"},
+                {"role": "assistant", "content": content},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_id, "content": "20C"}]},
+            ],
+        });
+        let (st2, res2, p2, g2) = run_post(be2, "/v1/messages".into(), req2.to_string()).await;
+        assert_eq!(st2, 200, "{res2}");
+        let expected_text = format!("{p1}{gen1}");
+        assert!(
+            p2.starts_with(&expected_text),
+            "/v1/messages Turn 2 prefix diverged:\nwant prefix: {expected_text:?}\ngot: {p2:?}"
+        );
+        let t1 = g1.0.renderer.encode_ids(&expected_text).unwrap();
+        let t2 = g2.0.renderer.encode_ids(&p2).unwrap();
+        assert!(t2.starts_with(&t1), "token prefix diverged on /v1/messages");
+    }
+
+    // 3. /v1/responses
+    {
+        let be1 = ScriptBackend::with_template(qwen3, true, &[gen1]);
+        let tools = serde_json::json!([{
+            "type": "function",
+            "name": "weather",
+            "parameters": {
+                "type": "object",
+                "properties": {"city": {"type": "string"}, "unit": {"type": "string"}}
+            }
+        }]);
+        let req1 = serde_json::json!({
+            "model": "m",
+            "tools": tools,
+            "input": "Weather?",
+        });
+        let (st1, res1, p1, g1) = run_post(be1, "/v1/responses".into(), req1.to_string()).await;
+        assert_eq!(st1, 200, "{res1}");
+        let output = res1["output"].as_array().unwrap();
+        assert_eq!(
+            output.len(),
+            2,
+            "expected [reasoning, function_call], got {output:?}"
+        );
+        let call_id = output[1]["call_id"].as_str().unwrap();
+
+        let be2 = ScriptBackend::with_template(qwen3, true, &["Sunny."]);
+        let mut input2 = vec![serde_json::json!({"role": "user", "content": "Weather?"})];
+        input2.extend(output.iter().cloned());
+        input2.push(serde_json::json!({
+            "type": "function_call_output",
+            "call_id": call_id,
+            "output": "20C",
+        }));
+        let req2 = serde_json::json!({
+            "model": "m",
+            "tools": tools,
+            "input": input2,
+        });
+        let (st2, res2, p2, g2) = run_post(be2, "/v1/responses".into(), req2.to_string()).await;
+        assert_eq!(st2, 200, "{res2}");
+        let expected_text = format!("{p1}{gen1}");
+        assert!(
+            p2.starts_with(&expected_text),
+            "/v1/responses Turn 2 prefix diverged:\nwant prefix: {expected_text:?}\ngot: {p2:?}"
+        );
+        let t1 = g1.0.renderer.encode_ids(&expected_text).unwrap();
+        let t2 = g2.0.renderer.encode_ids(&p2).unwrap();
+        assert!(
+            t2.starts_with(&t1),
+            "token prefix diverged on /v1/responses"
+        );
+    }
+}

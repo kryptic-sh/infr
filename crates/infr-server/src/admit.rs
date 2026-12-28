@@ -143,6 +143,7 @@ pub async fn admit<P: Prompt>(
     // Cap an absurd explicit budget so one request can't pin a slot forever. Unset stays unset.
     params.max_tokens = clamp_max_tokens(params.max_tokens, max_reply_tokens(&state.cfg));
     params.tenant = request_tenant(&state.cfg, headers);
+    params.session = params.session.or_else(|| request_session(headers));
 
     // Route to the hosted model named in the request (exact id), else the default (first) entry.
     // The response `model` field echoes the entry ACTUALLY served, not the raw request string, so a

@@ -103,7 +103,8 @@ use admit::{Admitted, Asked, Counted, Endpoint, Prompt, admit};
 #[cfg(test)]
 use auth::matching_key;
 use auth::{
-    auth_gate, check_prefix_cache_partition, configured_api_keys, request_tenant, require_auth,
+    auth_gate, check_prefix_cache_partition, configured_api_keys, request_session, request_tenant,
+    require_auth,
 };
 use chat::{chat_completions_handler, chat_input_tokens_handler};
 use error::{openai_event, openai_response, openai_status};

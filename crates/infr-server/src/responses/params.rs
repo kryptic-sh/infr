@@ -64,6 +64,7 @@ pub(super) fn parse(req: &ResponsesRequest, replies: bool) -> Result<GenParams, 
     let mut params = GenParams::from_request(&shared)?;
     params.thinking = parse_reasoning(req.reasoning.as_ref())?;
     params.response_format = parse_text(req.text.as_ref())?;
+    params.session = crate::request::session_hint_from_value(req.prompt_cache_key.as_ref());
     Ok(params)
 }
 

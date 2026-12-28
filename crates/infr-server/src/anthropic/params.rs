@@ -128,6 +128,9 @@ pub(super) fn parse(
             .thinking
             .is_some_and(|ask| matches!(ask.thinking, Thinking::On { effort: Some(_) }));
     params.response_format = field("format").map(format).transpose()?;
+    params.session = crate::request::session_hint_from_value(
+        req.metadata.as_ref().and_then(|m| m.get("user_id")),
+    );
     Ok(params)
 }
 

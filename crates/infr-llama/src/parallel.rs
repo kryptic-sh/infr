@@ -50,22 +50,46 @@ const POOL_UNPOISONED: &str = "an earlier request panicked while it held the slo
 
 /// Pure continuation-slot selection (the "this conversation continuing" case of [`checkout`], and
 /// the twin of `seam::model::SlotPool::pick`'s first arm). Given `(slot_idx, prefix_score,
-/// cached_len)` for each candidate free slot and the `prompt_len`, pick the qualifying slot with
-/// the LONGEST reusable prefix — a slot qualifies when the prompt EXTENDS its cache (`score ==
-/// cached_len`) or EQUALS it (`score == prompt_len`), and its score is positive. Returns the
+/// cached_len, same_session)` for each candidate free slot and the `prompt_len`, pick the
+/// qualifying slot with the LONGEST reusable prefix — a slot qualifies when the prompt EXTENDS
+/// its cache (`score == cached_len`) or EQUALS it (`score == prompt_len`), and its score is
+/// positive — breaking ties in favor of the slot with matching session affinity. Returns the
 /// winning `slot_idx`, or `None` if no slot qualifies.
 ///
 /// Split out as a pure fn so this decision is unit-testable without a live Vulkan backend / KV
 /// slots (the lock-drop and device-side `seed_from` around it stay integration-only).
 fn pick_continuation(
-    candidates: impl IntoIterator<Item = (usize, usize, usize)>,
+    candidates: impl IntoIterator<Item = (usize, usize, usize, bool)>,
     prompt_len: usize,
 ) -> Option<usize> {
     candidates
         .into_iter()
-        .filter(|&(_, score, cached)| score > 0 && (score == cached || score == prompt_len))
-        .max_by_key(|&(_, score, _)| score)
-        .map(|(idx, _, _)| idx)
+        .filter(|&(_, score, cached, _)| score > 0 && (score == cached || score == prompt_len))
+        .max_by_key(|&(_, score, _, same_session)| (score, same_session))
+        .map(|(idx, _, _, _)| idx)
+}
+
+/// Pure fallback slot selection when no free slot is a continuation of `prompt`.
+///
+/// Given `(slot_idx, is_empty, slot_session, tick)` for each candidate free slot and the
+/// request's `session` affinity hint, pick the slot to recycle in priority order:
+/// 1. an already-empty slot (nothing cached to lose);
+/// 2. a slot belonging to the same `session` (so repeated side requests recycle their own slot);
+/// 3. an unowned (`None`) slot before evicting another named session's warm prefix slot;
+/// 4. least-recently-used (`tick`).
+fn pick_recycle(
+    candidates: impl IntoIterator<Item = (usize, bool, Option<u64>, u64)>,
+    session: Option<u64>,
+) -> Option<usize> {
+    candidates
+        .into_iter()
+        .min_by_key(|&(_, empty, slot_session, tick)| {
+            let not_empty = !empty;
+            let other_session = slot_session != session;
+            let owned_by_someone = slot_session.is_some();
+            (not_empty, other_session, owned_by_someone, tick)
+        })
+        .map(|(idx, _, _, _)| idx)
 }
 
 /// A slot's prefix score as the request of `tenant` may use it: the slot's cached tokens are
@@ -87,6 +111,8 @@ struct Slot {
     tick: u64,
     /// The tenant whose request last wrote this slot's cached tokens; see [`visible_score`].
     tenant: Option<u32>,
+    /// Soft session-affinity hint of the request that last wrote this slot.
+    session: Option<u64>,
 }
 
 /// The N-slot pool. Deliberately a plain `Mutex` + `Condvar` rather than the sequential
@@ -349,6 +375,7 @@ impl ParallelSeam {
                 busy: false,
                 tick: 0,
                 tenant: None,
+                session: None,
             });
         }
         if let Some(msg) = fork_spill_warning(
@@ -367,6 +394,7 @@ impl ParallelSeam {
                 busy: false,
                 tick: 0,
                 tenant: None,
+                session: None,
             },
         );
         self.pool.get_mut().expect("fresh pool").slots = slots;
@@ -462,6 +490,7 @@ impl ParallelSeam {
                 continue;
             }
             let tenant = req.tenant();
+            let session = req.session();
             let score = |s: &Slot| {
                 visible_score(
                     s.tenant,
@@ -470,25 +499,26 @@ impl ParallelSeam {
                 )
             };
             // 1. This conversation continuing: the free slot with the LONGEST reusable prefix among
-            //    those the prompt extends (or equals) — not merely the first such slot (which would
-            //    re-prefill more suffix). Pure decision, unit-tested via `pick_continuation`.
+            //    those the prompt extends (or equals), breaking ties by session affinity so a
+            //    session keeps its own slot instead of stealing another's shared-prefix slot.
             let cont = pick_continuation(
                 free.iter().map(|&i| {
                     let cached = p.slots[i].kv.as_ref().map_or(0, |k| k.cached_len());
-                    (i, score(&p.slots[i]), cached)
+                    (i, score(&p.slots[i]), cached, p.slots[i].session == session)
                 }),
                 prompt.len(),
             );
-            // 2. Otherwise the LRU free slot, preferring an already-empty one (nothing to lose).
+            // 2. Otherwise prefer empty -> own session -> unowned -> LRU free slot.
             let target = match cont {
                 Some(i) => i,
-                None => *free
-                    .iter()
-                    .min_by_key(|&&i| {
+                None => pick_recycle(
+                    free.iter().map(|&i| {
                         let empty = p.slots[i].kv.as_ref().is_none_or(|k| k.cached_len() == 0);
-                        (!empty, p.slots[i].tick)
-                    })
-                    .expect("an empty free list waits above"),
+                        (i, empty, p.slots[i].session, p.slots[i].tick)
+                    }),
+                    session,
+                )
+                .expect("an empty free list waits above"),
             };
             // Before anything is seeded into it or prefilled over it: a slot another tenant filled
             // gives up its tokens now, so no later step (a failed seed, the runner's own prefix
@@ -544,6 +574,7 @@ impl ParallelSeam {
             let tick = p.tick;
             p.slots[target].busy = true;
             p.slots[target].tick = tick;
+            p.slots[target].session = session;
             let kv = p.slots[target].kv.take();
             return Ok(SlotGuard {
                 engine: self,
@@ -644,7 +675,7 @@ fn fork_spill_warning(
 
 #[cfg(test)]
 mod tests {
-    use super::{Pool, Slot, fork_spill_warning, pick_continuation, seed_unlocked};
+    use super::{Pool, Slot, fork_spill_warning, pick_continuation, pick_recycle, seed_unlocked};
     use infr_core::budget::SpillCounts;
 
     /// A fork that placed buffers in host RAM is named, with the amount, the PCIe cost and the
@@ -698,6 +729,7 @@ mod tests {
             busy: false,
             tick: 0,
             tenant: None,
+            session: None,
         };
         let pool = Mutex::new(Pool {
             slots: vec![slot(), slot(), slot()],
@@ -729,26 +761,143 @@ mod tests {
         // cache: score == cached_len); slot 2 has the LONGER reusable prefix, so it must win even
         // though slot 0 appears first. Slot 1 is a different conversation (score below its cache).
         let candidates = [
-            (0usize, 20usize, 20usize), // extends: score 20 == cached 20
-            (1, 5, 40),                 // no: 5 != 40 and 5 != 100
-            (2, 60, 60),                // extends: score 60 == cached 60 (longest)
+            (0usize, 20usize, 20usize, false), // extends: score 20 == cached 20
+            (1, 5, 40, true),                  // no: 5 != 40 and 5 != 100
+            (2, 60, 60, false),                // extends: score 60 == cached 60 (longest)
         ];
         assert_eq!(pick_continuation(candidates, 100), Some(2));
     }
 
     #[test]
+    fn continuation_breaks_prefix_ties_by_session_affinity() {
+        // Both slots share the exact same 60-token prefix; slot 0 belongs to this session while
+        // slot 1 belongs to another, so slot 0 wins the tie instead of slot 1 (last max).
+        let candidates = [(0usize, 60usize, 60usize, true), (1, 60, 60, false)];
+        assert_eq!(pick_continuation(candidates, 100), Some(0));
+    }
+
+    #[test]
     fn continuation_accepts_exact_equal_prompt() {
         // score == prompt_len (the prompt EQUALS the cache) qualifies even when cached_len differs.
-        let candidates = [(7usize, 30usize, 50usize)];
+        let candidates = [(7usize, 30usize, 50usize, false)];
         assert_eq!(pick_continuation(candidates, 30), Some(7));
     }
 
     #[test]
     fn continuation_none_when_no_slot_qualifies() {
         // A partial-but-diverged prefix (score < cached_len and < prompt_len) does not continue.
-        let candidates = [(0usize, 10usize, 40usize), (1, 0, 0)];
+        let candidates = [(0usize, 10usize, 40usize, true), (1, 0, 0, false)];
         assert_eq!(pick_continuation(candidates, 100), None);
         // Empty candidate set.
         assert_eq!(pick_continuation(std::iter::empty(), 100), None);
+    }
+
+    #[test]
+    fn recycle_prefers_empty_then_own_session_then_unowned_then_lru() {
+        // Empty slot wins over everything else, even when another slot matches the session.
+        assert_eq!(
+            pick_recycle([(0, false, Some(1), 1), (1, true, None, 99)], Some(1)),
+            Some(1)
+        );
+        // When both slots are warm, own session wins even when the other session's slot is older.
+        assert_eq!(
+            pick_recycle([(0, false, Some(1), 2), (1, false, Some(2), 10)], Some(2)),
+            Some(1)
+        );
+        // An untagged request (`None`) prefers an unowned slot over evicting a named session.
+        assert_eq!(
+            pick_recycle([(0, false, Some(1), 2), (1, false, None, 10)], None),
+            Some(1)
+        );
+        // A new named session (`Some(3)`) also sacrifices an unowned slot before evicting `Some(1)`.
+        assert_eq!(
+            pick_recycle([(0, false, Some(1), 2), (1, false, None, 10)], Some(3)),
+            Some(1)
+        );
+        // Among slots of other named sessions, the oldest (`tick`) loses.
+        assert_eq!(
+            pick_recycle([(0, false, Some(1), 20), (1, false, Some(2), 10)], Some(3)),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn interleaved_side_requests_preserve_main_session_warm_slot() {
+        // Simulate a 2-slot pool serving a main session (S1) interleaved with background side
+        // requests (S2, or untagged None) that never continue their own previous prompts.
+        struct SimSlot {
+            prefix: Vec<u32>,
+            session: Option<u64>,
+            tick: u64,
+        }
+        let mut slots = [
+            SimSlot {
+                prefix: Vec::new(),
+                session: None,
+                tick: 0,
+            },
+            SimSlot {
+                prefix: Vec::new(),
+                session: None,
+                tick: 0,
+            },
+        ];
+        let mut tick = 0u64;
+        let run =
+            |slots: &mut [SimSlot; 2], tick: &mut u64, prompt: &[u32], session: Option<u64>| {
+                let cont = pick_continuation(
+                    slots.iter().enumerate().map(|(i, s)| {
+                        let score = s
+                            .prefix
+                            .iter()
+                            .zip(prompt.iter())
+                            .take_while(|(a, b)| a == b)
+                            .count();
+                        (i, score, s.prefix.len(), s.session == session)
+                    }),
+                    prompt.len(),
+                );
+                let idx = cont.unwrap_or_else(|| {
+                    pick_recycle(
+                        slots
+                            .iter()
+                            .enumerate()
+                            .map(|(i, s)| (i, s.prefix.is_empty(), s.session, s.tick)),
+                        session,
+                    )
+                    .unwrap()
+                });
+                *tick += 1;
+                let reused = cont.is_some();
+                slots[idx].prefix = prompt.to_vec();
+                slots[idx].session = session;
+                slots[idx].tick = *tick;
+                (idx, reused)
+            };
+
+        // Turn 1 of main session (S1): cold on slot 0.
+        assert_eq!(
+            run(&mut slots, &mut tick, &[1, 2, 3, 4], Some(1)),
+            (0, false)
+        );
+        // Side request 1 (untagged None, e.g. title generation): lands on empty slot 1.
+        assert_eq!(run(&mut slots, &mut tick, &[99, 100], None), (1, false));
+        // Side request 2 (untagged None, different prompt): recycles slot 1, leaving slot 0 warm!
+        assert_eq!(run(&mut slots, &mut tick, &[88, 89], None), (1, false));
+        // Turn 2 of main session (S1): continues warm slot 0!
+        assert_eq!(
+            run(&mut slots, &mut tick, &[1, 2, 3, 4, 5, 6], Some(1)),
+            (0, true)
+        );
+        // Side request 3 with its own session key (Some(2)) and then side request 4 (Some(2)):
+        // first recycles unowned slot 1, second recycles its own slot 1 even though S1 is older
+        // once S1 pauses.
+        assert_eq!(run(&mut slots, &mut tick, &[77, 78], Some(2)), (1, false));
+        assert_eq!(run(&mut slots, &mut tick, &[66, 67], Some(2)), (1, false));
+        // Turn 3 of main session (S1): STILL warm on slot 0!
+        assert_eq!(
+            run(&mut slots, &mut tick, &[1, 2, 3, 4, 5, 6, 7, 8], Some(1)),
+            (0, true)
+        );
     }
 }

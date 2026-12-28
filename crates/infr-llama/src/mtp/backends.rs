@@ -147,9 +147,6 @@ pub fn generate_mtp_spec_vulkan_timed_on(
     req: Option<&crate::sampling::RequestCtx>,
     on_piece: impl FnMut(&str),
 ) -> Result<(crate::GenStats, MtpTiming)> {
-    if crate::sampling::abort_requested(req) {
-        return Ok((crate::GenStats::default(), MtpTiming::default()));
-    }
     let prompt_tokens = model.encode(prompt)?;
     generate_mtp_spec_vulkan_timed_on_tokens(
         vk,
@@ -216,9 +213,6 @@ pub fn generate_mtp_spec_metal_timed(
     req: Option<&crate::sampling::RequestCtx>,
     on_piece: impl FnMut(&str),
 ) -> Result<(crate::GenStats, MtpTiming)> {
-    if crate::sampling::abort_requested(req) {
-        return Ok((crate::GenStats::default(), MtpTiming::default()));
-    }
     let prompt_tokens = model.encode(prompt)?;
     generate_mtp_spec_metal_timed_tokens(model, head, &prompt_tokens, max_new, req, on_piece)
 }
@@ -282,9 +276,6 @@ pub fn generate_mtp_spec_cpu_timed(
     req: Option<&crate::sampling::RequestCtx>,
     on_piece: impl FnMut(&str),
 ) -> Result<(crate::GenStats, MtpTiming)> {
-    if crate::sampling::abort_requested(req) {
-        return Ok((crate::GenStats::default(), MtpTiming::default()));
-    }
     let prompt_tokens = model.encode(prompt)?;
     generate_mtp_spec_cpu_timed_tokens(model, head, &prompt_tokens, max_new, req, on_piece)
 }

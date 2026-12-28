@@ -34,6 +34,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Z.ai GLM-5 / GLM-5.2 (`glm-dsa`) CPU & synthetic support** — registered
+  `glm-dsa` in `infr-llama` with absorbed MLA (mandatory `q_lora_rank`),
+  NORM-RoPE DeepSeek Sparse Attention (DSA) lightning indexer (`f_norm_eps =
+  0.0`, `attention.indexer.types` supporting both full-indexer every layer and
+  shared-indexer layers that reuse the preceding full layer's top-k mask),
+  leading dense SiLU blocks, default-sigmoid MoE with optional
+  `exp_probs_b.bias` and ungated shared expert, optional `output.weight`
+  fallback, and skipped trailing NextN blocks. Synthetic CPU logits for both
+  full and shared configs match `llama.cpp` within `1.49e-6` max abs diff (with
+  prompt length exceeding `indexer_top_k`); GPU and real-file checks remain
+  open.
 - **Qwen3-Next (`qwen3next`, Qwen3-Next-80B-A3B) CPU & synthetic support** —
   registered `qwen3next` with grouped-head DeltaNet (`Op::DeltaNet`
   `grouped_heads` broadcast `h / (n_vhead / n_khead)`), grouped `ssm_ba`

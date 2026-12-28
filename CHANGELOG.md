@@ -62,8 +62,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   stop sequences only outside the reply's reasoning. The chat and completions
   routes leave it off.
 
+- **`infr_llama::Config` gains the field `gpt_oss`.**
+
 ### Added
 
+- **OpenAI gpt-oss** (`gpt-oss`: gpt-oss-20b and 120b) loads and runs on the CPU
+  and on one Vulkan device with its experts resident: attention sinks,
+  alternating sliding-window layers, q/k/v and output biases and a biased routed
+  MoE. Paged or streamed experts, expert, tensor and pipeline parallelism, and
+  Metal refuse it. Replies are raw harmony text: no channel or tool-call parser
+  yet.
 - **`infr bench --rep-pause-ms`** busy-waits before each rep with no GPU work
   (Vulkan, off by default). The result line and `--json` show it where it was
   set.

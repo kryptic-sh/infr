@@ -155,6 +155,13 @@ pub const BITNET_B158: &str = "bitnet-b1.58";
 /// like qwen35's DeltaNet (`Config::is_recurrent_layer`). llama.cpp: `src/models/lfm3.cpp` and
 /// `lfm-base.cpp`; the non-causal "d1" variant is refused.
 pub const LFM3: &str = "lfm3";
+/// OpenAI gpt-oss (llama.cpp `src/models/openai-moe.cpp`): GQA attention with q/k/v and output
+/// biases, NEOX rope, a per-head attention sink on every layer, sliding-window and full layers
+/// alternating (by default every second layer is full), and a routed MoE on every layer whose
+/// router and experts carry biases, gated by a softmax over the selected biased logits, with the
+/// clamped SwiGLU of `Activation::SwigluOai`. The norm before the FFN is
+/// `post_attention_norm`.
+pub const GPT_OSS: &str = "gpt-oss";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -170,6 +177,7 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | DEEPSEEK32 | DEEPSEEK4 | QWEN35 | QWEN35_MOE | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE
         | LFM3 => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
+        GPT_OSS => Activation::SwigluOai,
         BITNET_B158 => Activation::ReluSquared,
         _ => return None,
     })
@@ -196,6 +204,7 @@ pub const TRANSFORMER: &[&str] = &[
     ERNIE4_5,
     ERNIE4_5_MOE,
     LFM3,
+    GPT_OSS,
 ];
 
 /// The header of the model at `path`, for a peek that only asks what kind of model it is: `None`
@@ -302,6 +311,7 @@ pub const ALL: &[&str] = &[
     ERNIE4_5,
     ERNIE4_5_MOE,
     LFM3,
+    GPT_OSS,
 ];
 
 #[cfg(test)]

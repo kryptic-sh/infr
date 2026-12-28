@@ -6,7 +6,7 @@
 //! binds weights to the wrong handles, silently.
 use crate::Config;
 use crate::seam::BindWeight;
-use crate::seam::weights::{FfnW, HcTriple, LayerW, MixerW, MoeSharedW};
+use crate::seam::weights::{FfnW, HcTriple, LayerW, MixerW, MoeBiasW, MoeSharedW};
 use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::graph::Graph;
@@ -450,9 +450,10 @@ fn upload_pre_ffn_norms(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     if c.sandwich_norm {
         up.wload_layer(l, "post_attention_norm.weight")?;
     }
-    // qwen35 names its post-mixer/pre-FFN norm `post_attention_norm.weight` on BOTH layer
-    // kinds (not `ffn_norm.weight`) — same role (`lw.ffn_norm`), different tensor name.
-    let ffn_norm_name = if c.qwen35 {
+    // qwen35 (on BOTH layer kinds) and gpt-oss name their post-mixer/pre-FFN norm
+    // `post_attention_norm.weight` (not `ffn_norm.weight`) — same role (`lw.ffn_norm`),
+    // different tensor name.
+    let ffn_norm_name = if c.qwen35 || c.gpt_oss {
         "post_attention_norm.weight"
     } else {
         "ffn_norm.weight"
@@ -562,6 +563,16 @@ fn upload_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         up.wload_layer(l, "ffn_up_exps.weight")?;
     }
     up.wload_layer(l, "ffn_down_exps.weight")?;
+    if c.gpt_oss {
+        for name in [
+            "ffn_gate_inp.bias",
+            "ffn_gate_exps.bias",
+            "ffn_up_exps.bias",
+            "ffn_down_exps.bias",
+        ] {
+            up.wload_layer(l, name)?;
+        }
+    }
     // Optional per layer where the reference loads it so (`Config::optional_router_bias`:
     // deepseek2, ernie4_5-moe).
     if c.optional_router_bias {
@@ -613,12 +624,21 @@ fn declare_moe(d: &mut Declarer<'_>, l: usize) -> FfnW {
     let fused_gate_up = c.is_fused_exps_layer(l);
     // A fused bank is one upload: `up_exps` is the SAME handle as `gate_exps`, never read.
     let up_exps = if fused_gate_up { gate_exps } else { d.wpush() };
+    let down_exps = d.wpush();
+    // The order `upload_moe` uploads them in: router, gate, up, down.
+    let bias = c.gpt_oss.then(|| MoeBiasW {
+        router: d.wpush(),
+        gate: d.wpush(),
+        up: d.wpush(),
+        down: d.wpush(),
+    });
     FfnW::Moe {
         router,
         gate_exps,
         up_exps,
         fused_gate_up,
-        down_exps: d.wpush(),
+        down_exps,
+        bias,
         // ONE slot, two possible tensors: on deepseek4 `upload_moe` uploads
         // `ffn_gate_tid2eid.weight` on a hash-routed layer and `exp_probs_b.bias` on every
         // other, exclusively — so exactly one handle is pushed here, in that slot.

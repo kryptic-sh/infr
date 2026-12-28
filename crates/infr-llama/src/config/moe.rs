@@ -63,6 +63,7 @@ impl ArchCtx<'_> {
             diffusion_gemma,
             gemma4_moe,
             qwen35_moe,
+            gpt_oss,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -82,6 +83,7 @@ impl ArchCtx<'_> {
             || deepseek2
             || deepseek4
             || ernie4_5_moe
+            || gpt_oss
         {
             let exp_key = mk("expert_count");
             let n_expert = positive_model_dimension(
@@ -127,7 +129,7 @@ impl ArchCtx<'_> {
                     mk("expert_group_count"),
                 );
             }
-            let n_ff_exp = if ernie4_5_moe {
+            let n_ff_exp = if ernie4_5_moe || gpt_oss {
                 ernie4_5_moe_expert_ff(g, &mk("expert_feed_forward_length"), n_layer)?
             } else {
                 let key = mk("expert_feed_forward_length");
@@ -208,7 +210,9 @@ impl ArchCtx<'_> {
                     routed_weights_scale()?,
                 )
             } else {
-                // qwen3moe, qwen35moe, gemma4 MoE, diffusion-gemma and ernie4_5-moe (whose builder
+                // qwen3moe, qwen35moe, gemma4 MoE, diffusion-gemma, gpt-oss (whose builder asks
+                // for a softmax over the selected biased logits, the same weights as a full-row
+                // softmax renormalized over the selection) and ernie4_5-moe (whose builder
                 // passes `hparams.expert_weights_scale`, a key its loader never reads, so it stays
                 // at 0 = unscaled).
                 (infr_core::graph::MoeGating::Softmax, true, false, 1.0)

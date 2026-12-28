@@ -70,7 +70,7 @@ pub(super) fn emit_attention(
         emit_kv_write(g, cx, scratch, layer, aw, lin);
     }
     let q_attn = emit_query_rope(g, cx, scratch, layer, aw);
-    emit_attend(g, cx, layer, q_attn);
+    emit_attend(g, cx, layer, aw.sinks, q_attn);
     emit_output(g, cx, scratch, layer, lw, aw, lin);
 }
 
@@ -549,7 +549,13 @@ fn emit_query_rope(
 
 /// The attention of the roped query over the layer's (or its source layer's) cache, into
 /// `attn`.
-fn emit_attend(g: &mut Graph, cx: &MixerCtx<'_>, layer: &AttnLayer, q_attn: TensorId) {
+fn emit_attend(
+    g: &mut Graph,
+    cx: &MixerCtx<'_>,
+    layer: &AttnLayer,
+    sinks: Option<TensorId>,
+    q_attn: TensorId,
+) {
     let MixerCtx {
         batch,
         start_pos,
@@ -584,7 +590,7 @@ fn emit_attend(g: &mut Graph, cx: &MixerCtx<'_>, layer: &AttnLayer, q_attn: Tens
         scale,
         mask,
         pos: attn_pos,
-        sinks: None,
+        sinks,
         key_bias: None,
         comp: None,
     });
@@ -682,4 +688,13 @@ fn emit_output(
         _ => attn,
     };
     lin(g, out_x, aw.wo, sub, batch, qrow, ne);
+    if let Some(bias) = aw.out_bias {
+        g.push(Op::AddBias {
+            x: sub,
+            bias,
+            dst: sub,
+            rows: batch as u32,
+            n: ne as u32,
+        });
+    }
 }

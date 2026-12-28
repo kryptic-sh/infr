@@ -66,7 +66,7 @@ use binders::metal_upload_bind;
 #[cfg(test)]
 use binders::{
     BDA_ELEMENT_UNIT_MAX, check_bda_dense_chunk_cap, check_bda_element_cap,
-    chunk_covered_dense_tensor, dense_shape_dims, run_dense_oneshot,
+    chunk_covered_dense_tensor, dense_multi_gpu_guard, dense_shape_dims, run_dense_oneshot,
 };
 use binders::{cpu_bind_with, cpu_upload_bind, warm_binder};
 pub use binders::{expert_parallel_devices, pipeline_devices, tensor_parallel_devices};

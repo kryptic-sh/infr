@@ -54,6 +54,9 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
             add(&QKV_SCALES);
             add(&["attn_output", "output"]);
         }
+        // `llama_model_openai_moe::graph`: build_qkv; its build_attn, build_moe_ffn and LM head
+        // are handed no scale.
+        arch::GPT_OSS => add(&QKV_SCALES),
         // `llama_model_qwen3::graph`: build_qkv, build_attn(wo_s), build_ffn(up/gate/down_s), output_s.
         arch::QWEN3 => {
             add(&QKV_SCALES);
@@ -158,7 +161,7 @@ pub(super) fn refuse_unapplied_weight_scales(g: &Gguf, arch: &str, dual_moe: boo
 /// through `build_qkv` on the attention path infr runs for them: the loader takes
 /// `attn_q.bias` / `attn_k.bias` / `attn_v.bias` as optional, and `build_qkv` adds each one the
 /// file carries, whatever the arch. Qwen2/2.5 are the files that ship them.
-const QKV_BIAS_ARCHS: [&str; 10] = [
+const QKV_BIAS_ARCHS: [&str; 11] = [
     crate::arch::LLAMA,
     crate::arch::LLAMA4,
     crate::arch::QWEN2,
@@ -169,6 +172,7 @@ const QKV_BIAS_ARCHS: [&str; 10] = [
     crate::arch::SMOLLM3,
     crate::arch::ERNIE4_5,
     crate::arch::ERNIE4_5_MOE,
+    crate::arch::GPT_OSS,
 ];
 
 /// Whether this file's attention layers carry q/k/v projection biases that infr must add
@@ -234,8 +238,8 @@ pub(super) struct RopeReads {
 /// - **A scaling type and factor** (`load_hparams`): an absent `rope.scaling.type` is `linear`;
 ///   an absent or zero factor (`rope.scaling.factor`, else the older `rope.scale_linear`) is no
 ///   scaling, as is a factor of 1 and the type `none`. Anything else scales. infr applies it on
-///   deepseek2 / mistral4 / deepseek32 and qwen2 / qwen3 / qwen3moe for `yarn` (the qwen archs through
-///   `Yarn::declared`, whose rope must cover the whole head) and on deepseek4 (whose branch above
+///   deepseek2 / mistral4 / deepseek32 and qwen2 / qwen3 / qwen3moe / gpt-oss for `yarn` (the
+///   last four through `Yarn::declared`, whose rope must cover the whole head) and on deepseek4 (whose branch above
 ///   checks the type itself) and for `linear` on gemma3 (`gemma3_linear_factor`: its global
 ///   layers), and nowhere else: `linear` on any other arch and `yarn` on any other arch are
 ///   refused.

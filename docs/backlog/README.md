@@ -173,6 +173,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Owner's decisions on the MoE switches and accuracy](moe-switch-decisions-queued.md)
 - [The MTP head copies the q+gate output apart](mtp-gate-copy.md)
 - [What keeps an MTP verify batch off the decode step's bits](mtp-verify-bit-identity.md)
+- [Paths that refuse gpt-oss](gpt-oss-refused-paths.md)
 - [Multi-GPU modes infr does not have](multi-gpu-modes-missing.md)
 - [Multi-GPU wrappers and shader bodies, 2026-11-12: fixed, refused and left](multi-gpu-wrappers-left.md)
 - [Audit existing capability usage and add next-gen NVIDIA/AMD probes & opt-in kernels](nextgen-vulkan-capabilities.md)
@@ -326,7 +327,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Mistral Small 4: real-file metadata, tokenizer and oracle checks](mistral4-real-file-check.md)
 - [Formats beyond GGUF: safetensors, FP8, MLX, EXL3 and more](model-formats-left.md)
 - [What it takes to turn MTP back on](mtp-unpark.md)
-- [Some rope paths accept a negative or non-finite factor](rope-factor-unchecked.md)
+- [Rope factors, rope bases and norm epsilons load unchecked](rope-factor-unchecked.md)
 - [What is left of applying every rope scaling our architectures' models declare](rope-scaling-left.md)
 - [Seam emitters against llama.cpp, 2026-11-12: fixed, capped, refused and left](seam-emitters-capped.md)
 

@@ -115,6 +115,18 @@ fn a_padded_token_embedding_gives_its_row_count_as_the_vocabulary() {
     assert_eq!(cfg.vocab, 16);
 }
 
+/// Only the archs whose builders window a layer read `attention.sliding_window`: the runner
+/// windows whatever [`Config::is_swa_layer`] says, whatever the arch.
+#[test]
+fn a_stray_window_key_windows_no_llama_or_qwen2_layer() {
+    for arch in ["llama", "qwen2"] {
+        let key = (format!("{arch}.attention.sliding_window"), Meta::U32(4));
+        let cfg = rope_fixture(&format!("{arch}-window"), arch, vec![key]).expect("parse");
+        assert_eq!(cfg.swa_window, 0, "{arch}");
+        assert!(!cfg.is_swa_layer(0), "{arch}");
+    }
+}
+
 /// Write a fixture to a uniquely-named temp file, parse it, and clean up.
 fn config_from_fixture(name: &str, model: &SyntheticModel) -> Result<Config> {
     let tmp = TempGguf::write(name, model);

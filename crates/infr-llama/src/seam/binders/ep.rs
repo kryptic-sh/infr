@@ -104,6 +104,12 @@ pub fn expert_parallel_guard(cfg: &Config) -> AResult<&crate::MoeConfig> {
              INFR_TENSOR_PARALLEL or INFR_PIPELINE)"
         ));
     };
+    if cfg.gpt_oss {
+        return Err(anyhow!(
+            "INFR_EXPERT_PARALLEL does not support gpt-oss: its router and expert biases are not \
+             split with the experts"
+        ));
+    }
     if cfg.qwen35 {
         return Err(anyhow!(
             "INFR_EXPERT_PARALLEL does not yet support qwen35 (DeltaNet recurrent-state replication \

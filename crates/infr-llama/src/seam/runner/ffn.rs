@@ -213,6 +213,7 @@ fn emit_moe(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, route_h: &mut Vec<
         exp_probs_b,
         tid2eid,
         shexp,
+        bias,
     } = lw.ffn
     else {
         unreachable!("the other FFNs have their own emit")
@@ -247,9 +248,19 @@ fn emit_moe(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, route_h: &mut Vec<
     // that is supplied leaves the bias and the groups nothing to rank, which is
     // also what the op requires then.
     let forced = match (route_ask, expert_ids) {
-        (Some(ask), None) => {
-            emit_route(g, ask, route_h, l, batch, ne, &mc, hn, router, exp_probs_b)
-        }
+        (Some(ask), None) => emit_route(
+            g,
+            ask,
+            route_h,
+            l,
+            batch,
+            ne,
+            &mc,
+            hn,
+            router,
+            exp_probs_b,
+            bias.map(|b| b.router),
+        ),
         _ => None,
     };
     let (expert_ids, exp_probs_b, groups) = match forced {
@@ -281,10 +292,12 @@ fn emit_moe(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, route_h: &mut Vec<
         weight_before: mc.weight_before,
         ep_band: None, // set per-rank by ExpertParallelBackend's lowering
         exp_probs_b,
-        router_b: None,
-        gate_exps_b: None,
-        up_exps_b: None,
-        down_exps_b: None,
+        // Unlike `exp_probs_b`, kept on a forced selection too: it moves the weights, not only
+        // the choice.
+        router_b: bias.map(|b| b.router),
+        gate_exps_b: bias.map(|b| b.gate),
+        up_exps_b: bias.map(|b| b.up),
+        down_exps_b: bias.map(|b| b.down),
         n_expert_groups: groups.0,
         n_expert_groups_used: groups.1,
         swiglu_clamp: clamp_exp,
@@ -548,8 +561,11 @@ fn emit_diffusion_moe(
     });
     // The router's own top-k, unless a teacher-forced run supplies the selection
     // (`RouteTap`).
-    let forced = route_ask
-        .and_then(|ask| emit_route(g, ask, route_h, l, batch, ne, &mc, router_tmp, router, None));
+    let forced = route_ask.and_then(|ask| {
+        emit_route(
+            g, ask, route_h, l, batch, ne, &mc, router_tmp, router, None, None,
+        )
+    });
     g.push(Op::MoeFfn {
         x: moe_in,
         router_x: router_tmp,

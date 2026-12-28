@@ -30,8 +30,8 @@ acceptance):
 CPU now has a native int8 kernel for **every format Vulkan has a native mmq
 kernel for**. The six below close the last of the gap; none has a small
 supported-arch GGUF for an end-to-end coherence check (`IQ2_S`/`IQ3_S` are
-big-model-only; `Q5_1`/`Q2_0` legacy; `MXFP4`=gpt-oss, whose architecture
-infr-llama doesn't implement; `NVFP4` bleeding-edge). Gate for these =
+big-model-only; `Q5_1`/`Q2_0` legacy; `MXFP4`=gpt-oss, supported since (see
+[gpt-oss.md](../models/gpt-oss.md)); `NVFP4` bleeding-edge). Gate for these =
 **bit-identical SIMD↔ scalar + tolerance-parity to the exact `dequant_block`
 (tight 1e-3 vs the quantized-activation dot)** — strong on the math, no
 coherence generation.

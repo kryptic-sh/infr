@@ -45,6 +45,8 @@ pub(super) enum FfnW {
         /// `c.deepseek4` block and `declare_moe`). `None` on every other arch and on a bias-routed
         /// V4 layer.
         tid2eid: Option<TensorId>,
+        /// gpt-oss's router and per-expert biases (`Config::gpt_oss`); `None` on every other arch.
+        bias: Option<MoeBiasW>,
     },
     /// diffusion-gemma's per-layer dual FFN: a dense GeGLU branch (the "shared expert") ∥ a
     /// 128-expert MoE branch (fused `gate_up_exps` + per-expert `down_exps` scale), summed and
@@ -82,6 +84,16 @@ pub(super) enum FfnW {
         /// `post_ffw_norm_2`: MoE branch output norm (before summing with the dense branch).
         m_post_norm: TensorId,
     },
+}
+
+/// gpt-oss's MoE biases, each a required tensor (`Op::MoeFfn`'s `router_b`, `gate_exps_b`,
+/// `up_exps_b` and `down_exps_b`).
+#[derive(Clone, Copy)]
+pub(super) struct MoeBiasW {
+    pub(super) router: TensorId,
+    pub(super) gate: TensorId,
+    pub(super) up: TensorId,
+    pub(super) down: TensorId,
 }
 
 /// qwen35moe (Qwen3.6 MoE) Qwen2-MoE-style shared-expert weights (see `FfnW::Moe`'s `shexp`
@@ -131,6 +143,11 @@ pub(super) struct AttnW {
     /// from the attention input and applied to that head's output before `wo` (`Op::HeadGate`).
     /// `None` on every other arch.
     pub(super) head_gate: Option<TensorId>,
+    /// gpt-oss's `attn_output.bias` `[n_embd]`, added after `wo`; `None` on every other arch.
+    pub(super) out_bias: Option<TensorId>,
+    /// gpt-oss's `attn_sinks.weight` `[n_head]` (`Op::Attention::sinks`); `None` on every other
+    /// arch.
+    pub(super) sinks: Option<TensorId>,
 }
 
 /// LFM's gated short-convolution mixer (`build_lfm_shortconv`): `in_proj` to B | C | X, the

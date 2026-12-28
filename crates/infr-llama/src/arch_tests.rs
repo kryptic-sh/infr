@@ -1,5 +1,5 @@
 use super::*;
-use Activation::{Gelu, ReluSquared, Silu};
+use Activation::{Gelu, ReluSquared, Silu, SwigluOai};
 use std::path::PathBuf;
 
 /// A file in the temp directory holding `bytes`, removed on drop.
@@ -90,6 +90,7 @@ fn every_architecture_states_its_ffn_activation() {
         (ERNIE4_5, Silu),
         (ERNIE4_5_MOE, Silu),
         (LFM3, Silu),
+        (GPT_OSS, SwigluOai),
     ];
     assert_eq!(stated.map(|(arch, _)| arch).as_slice(), ALL);
     for (arch, act) in stated {

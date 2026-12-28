@@ -315,7 +315,6 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         nh,
         ne,
         npl,
-        gemma,
         gemma4,
         act,
         fuse_qkv,

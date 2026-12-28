@@ -7,6 +7,7 @@ use super::dimensions::{
 };
 use super::ernie::ernie4_5_moe_tensors;
 use super::gemma::{gemma3_linear_factor, gemma4_kv_heads, periodic_swa_layer};
+use super::gpt_oss::{check_gpt_oss_expert_groups, check_gpt_oss_yarn_bases, gpt_oss_tensors};
 use super::lfm3::{lfm3_layer_kinds, lfm3_sandwich_norm};
 use super::qwen35::{check_recurrent_layers, qwen35_recurrent_block, qwen35_rope_sections};
 use super::refusals::{
@@ -62,7 +63,8 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::BITNET_B158
         | crate::arch::SMOLLM3
         | crate::arch::ERNIE4_5
-        | crate::arch::ERNIE4_5_MOE => false,
+        | crate::arch::ERNIE4_5_MOE
+        | crate::arch::GPT_OSS => false,
         crate::arch::QWEN3
         | crate::arch::QWEN3_MOE
         | crate::arch::GEMMA3
@@ -114,6 +116,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) qwen35_moe: bool,
     pub(super) qwen35: bool,
     pub(super) lfm3: bool,
+    pub(super) gpt_oss: bool,
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -177,6 +180,9 @@ impl<'a> ArchCtx<'a> {
         // LFM3 is its own skeleton (short-convolution layers between QK-normed, head-gated
         // attention layers); it gates only its own parses below and shares no other arch's flag.
         let lfm3 = arch == crate::arch::LFM3;
+        // gpt-oss is the llama attention block with sinks, windows and biases of its own, and a
+        // biased routed MoE (see `arch::GPT_OSS`).
+        let gpt_oss = arch == crate::arch::GPT_OSS;
         Ok(Self {
             g,
             arch,
@@ -194,6 +200,7 @@ impl<'a> ArchCtx<'a> {
             qwen35_moe,
             qwen35,
             lfm3,
+            gpt_oss,
         })
     }
 
@@ -394,15 +401,19 @@ impl<'a> ArchCtx<'a> {
         })
     }
 
-    /// The norm epsilon, [`Config::rms_eps`]: required on LFM3, defaulted elsewhere.
+    /// The norm epsilon, [`Config::rms_eps`]: required on LFM3 and gpt-oss, defaulted elsewhere.
     fn rms_eps(&self) -> Result<f32> {
         let Self {
-            g, lfm3, qwen35, ..
+            g,
+            lfm3,
+            gpt_oss,
+            qwen35,
+            ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         let rms_eps = meta_f64(g, &mk("attention.layer_norm_rms_epsilon"))?.map(|f| f as f32);
-        // `lfm3.cpp::load_arch_hparams` reads the epsilon with a plain `get_key`: required there.
-        if lfm3 && rms_eps.is_none() {
+        // `lfm3.cpp` and `openai-moe.cpp` read the epsilon with a plain `get_key`: required there.
+        if (lfm3 || gpt_oss) && rms_eps.is_none() {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
         }
         // qwen35's old seam (`Cfg::from_gguf`) defaults this to 1e-6, not the generic 1e-5.
@@ -416,13 +427,15 @@ impl<'a> ArchCtx<'a> {
             deepseek4,
             lfm3,
             gemma,
+            gpt_oss,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         // deepseek4 reads `attention.sliding_window` with a plain `get_key` — its raw attention is
         // sliding-window on EVERY layer, so the window is not optional decoration there.
-        // LFM3 reads it with a plain `get_key` too: every LFM3 mixes window and full layers.
-        let swa_window = if deepseek4 || lfm3 {
+        // LFM3 reads it with a plain `get_key` too: every LFM3 mixes window and full layers, and
+        // so does `openai-moe.cpp`.
+        let swa_window = if deepseek4 || lfm3 || gpt_oss {
             self.req_dim("attention.sliding_window")?
         } else if gemma {
             self.opt_number("attention.sliding_window")?
@@ -439,8 +452,12 @@ impl<'a> ArchCtx<'a> {
             meta_f64(g, &mk("rope.freq_base_swa"))?
                 .with_context(|| format!("{} missing", mk("rope.freq_base_swa")))?
                 as f32
-        } else if swa_window > 0 && !deepseek4 {
+        } else if swa_window > 0 && !deepseek4 && !gpt_oss {
             meta_f64(g, &mk("rope.freq_base_swa"))?.map_or(10000.0, |f| f as f32)
+        } else if gpt_oss {
+            // `openai-moe.cpp` starts the window layers' base at the model's own, which the
+            // key overrides; the converter writes no such key.
+            meta_f64(g, &mk("rope.freq_base_swa"))?.map_or(rope_theta, |f| f as f32)
         } else {
             rope_theta
         };
@@ -683,7 +700,10 @@ impl Config {
         // bitnet, like qwen2, uses NEOX rope (llama.cpp maps LLM_ARCH_BITNET to LLAMA_ROPE_TYPE_NEOX)
         // and its GGUF keeps attn_q/attn_k in HF rotate-half order — permute the rows at load so the
         // no-qknorm interleaved `Op::Rope` reproduces NEOX (see the `permute_qk_neox` field doc).
-        let permute_qk_neox = arch == crate::arch::QWEN2 || crate::arch::is_bitnet(&arch);
+        // gpt-oss is NEOX too (llama.cpp maps LLM_ARCH_OPENAI_MOE to LLAMA_ROPE_TYPE_NEOX).
+        let permute_qk_neox = arch == crate::arch::QWEN2
+            || arch == crate::arch::GPT_OSS
+            || crate::arch::is_bitnet(&arch);
         // bitnet (BitNet b1.58) SubLN: two extra RMSNorms per layer — `attn_sub_norm` on the
         // concatenated-heads attention output BEFORE the o-projection, and `ffn_sub_norm` on the
         // FFN intermediate BEFORE `ffn_down`. Gates both the extra weight loads and the graph ops.
@@ -703,6 +723,7 @@ impl Config {
             qwen35_moe,
             qwen35,
             lfm3,
+            gpt_oss,
             ..
         } = cx;
         let mk = |k: &str| format!("{arch}.{k}");
@@ -802,6 +823,10 @@ impl Config {
         let (swa_window, swa_pattern, swa_rope_theta) = cx.sliding_window(n_layer, rope_theta)?;
         let (n_kv, n_kv_swa, shortconv_layers) =
             cx.kv_layout(blocks, n_head, full_attn_interval, swa_window, swa_pattern)?;
+        if gpt_oss {
+            check_gpt_oss_expert_groups(g, &arch)?;
+            check_gpt_oss_yarn_bases(&arch, yarn_file.is_some(), rope_theta, swa_rope_theta)?;
+        }
         let rope_dim = cx.rope_dim(qk_rope_dim, head_dim)?;
         let (head_dim, rope_dim, head_dim_swa, rope_dim_swa) =
             cx.swa_head_dims(head_dim, rope_dim)?;
@@ -935,6 +960,7 @@ impl Config {
             rope_sections,
             attn_out_gate,
             lfm3,
+            gpt_oss,
             shortconv_layers,
             shortconv_l_cache,
             swa_layers,
@@ -1001,6 +1027,9 @@ impl Config {
             planted: None,
         };
         check_size_products(&arch, &cfg)?;
+        if gpt_oss {
+            gpt_oss_tensors(g, &cfg)?;
+        }
         if ernie4_5_moe {
             ernie4_5_moe_tensors(g, &cfg)?;
         }

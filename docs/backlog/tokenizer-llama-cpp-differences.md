@@ -23,7 +23,7 @@ Add one when a supported family uses it. Also open:
 
 - `gemma4`: llama.cpp splits at newline runs and has a whole-token case. infr
   has neither; the fixture matches without them.
-- The end-of-generation set was not checked against gpt-oss, Kimi or MiniMax
+- The end-of-generation set was not checked against Kimi or MiniMax
   vocabularies.
 
 - mmbert's `<mask>` strip rule: port it with the pre-type.

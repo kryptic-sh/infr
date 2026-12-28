@@ -5,6 +5,7 @@ mod deepseek;
 mod dimensions;
 mod ernie;
 mod gemma;
+mod gpt_oss;
 mod lfm3;
 mod moe;
 mod parse;
@@ -188,6 +189,9 @@ pub struct Config {
     /// (`attn_gate`), sandwich norms, and a per-layer sliding-window pattern
     /// ([`Config::swa_layers`]). `false` for every other arch.
     pub lfm3: bool,
+    /// gpt-oss (`arch::GPT_OSS`): every layer's attention carries an output bias and a per-head
+    /// sink, and every MoE bank and router a bias. `false` for every other arch.
+    pub gpt_oss: bool,
     /// LFM3: which layers are short-convolution layers (`attention.head_count_kv[il] == 0`, as
     /// `lfm3.cpp::load_arch_hparams` decides). Empty for every other arch.
     pub shortconv_layers: Vec<bool>,
@@ -491,8 +495,8 @@ impl Config {
     }
 
     /// Whether layer `il` uses sliding-window (vs full) attention. gemma interleaves SWA with full
-    /// attention on a fixed period, LFM3 names each layer in [`Config::swa_layers`]; every other
-    /// model is always full.
+    /// attention on a fixed period, as gpt-oss does, and LFM3 names each layer in
+    /// [`Config::swa_layers`]; every other model but deepseek4 (below) is always full.
     ///
     /// deepseek4 is neither: `deepseek4.cpp::load_arch_hparams` calls `set_swa_pattern(0)`, whose
     /// `n_pattern == 0 || …` arm marks EVERY layer sliding-window. `swa_pattern` cannot express

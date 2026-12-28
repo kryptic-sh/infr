@@ -71,6 +71,8 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
   batched and layer-major prefill.
 - [models/diffusion-gemma.md](models/diffusion-gemma.md): DiffusionGemma block
   text-diffusion on the unified seam.
+- [models/gpt-oss.md](models/gpt-oss.md): OpenAI gpt-oss-20b / 120b, what runs,
+  how it was compared with llama.cpp and what refuses.
 - [models/mtp.md](models/mtp.md): multi-token prediction speculative decoding
   for qwen35, built and then parked.
 - [models/bonsai.md](models/bonsai.md): Prism ML's Bonsai models, the fork's

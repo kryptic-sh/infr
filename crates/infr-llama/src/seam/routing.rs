@@ -235,6 +235,7 @@ pub(super) fn emit_route(
     router_x: TensorId,
     router: TensorId,
     exp_probs_b: Option<TensorId>,
+    router_b: Option<TensorId>,
 ) -> Option<TensorId> {
     let own = g.output(TensorDesc::new(vec![batch, mc.n_used], DType::F32));
     let scores = ask
@@ -244,7 +245,7 @@ pub(super) fn emit_route(
         router_x,
         router,
         exp_probs_b,
-        router_b: None,
+        router_b,
         dst_ids: own,
         dst_scores: scores,
         ne: ne as u32,

@@ -1,0 +1,72 @@
+# llama.cpp logits for the synthetic gpt-oss of synthetic_gpt_oss.rs at the last
+# position of its prompt, one per vocabulary id.
+# llama.cpp version: 1.2.0-dev (build 13368, commit 7b923e60af), on the CPU (`--device none`).
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+#   -p infr-llama --test synthetic_gpt_oss -- --ignored synthetic_gpt_oss_regenerate
+# which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits --logits-output-dir <dir> --cache-type-k f32 --cache-type-v f32 --flash-attn off --device none
+# infr CPU at generation: max |logit diff| 9.536743e-7
+# tokens: 3 11 5
+1.0489838e0
+-1.0593175e0
+-2.0810895e0
+-2.4971576e0
+-1.8048666e0
+1.4470787e0
+-3.281948e0
+-2.1340601e0
+-1.1360805e0
+5.407064e-1
+-1.7047654e0
+1.7744398e0
+-8.750757e-1
+7.0357245e-1
+-7.0691407e-3
+-6.564362e-1
+-6.4434946e-2
+-2.5399656e0
+4.136796e-1
+-1.5483203e0
+1.5496693e0
+5.9169257e-1
+-6.843266e-1
+1.9474453e-1
+9.3071604e-1
+-3.0940324e-1
+-1.1039256e0
+-3.045494e-1
+-3.1342173e0
+2.8044083e0
+6.791115e-2
+1.9582274e0
+-6.292321e-2
+9.903766e-1
+-1.328058e0
+2.245593e-2
+-1.8348211e-1
+1.0948303e0
+4.0452257e-1
+6.439777e-1
+-5.564425e-1
+-2.376752e0
+2.0354271e-1
+2.2687397e0
+-7.636446e-1
+-6.8909526e-1
+-4.780829e-3
+3.7554183e0
+-9.8596585e-1
+-3.7892044e-2
+-5.951245e-1
+-9.647903e-1
+3.2384877e0
+-1.4059622e0
+-3.5986668e-1
+1.0313356e-1
+1.9836583e0
+1.9300302e0
+-1.8984634e-1
+-2.4043155e-1
+9.695079e-1
+2.0761516e0
+1.2971364e0
+-1.170318e0

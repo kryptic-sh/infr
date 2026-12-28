@@ -102,12 +102,16 @@ layers (20b) or 36 (120b). The 120b has 128 experts
 (`tests/snapshots/gpt-oss-120b.schema`: 64 heads, 8 KV heads). Read from
 `src/models/openai-moe.cpp`, `conversion/gpt_oss.py`,
 `common/parsers/gpt-oss.cpp` and `models/templates/openai-gpt-oss-120b.jinja` at
-`89a6a470`; no real header has been dumped.
+`89a6a470`, and from the header of `ggml-org/gpt-oss-20b-GGUF`
+(`gpt-oss-20b-MXFP4.gguf`).
 
 - **GGUF keys:** `{arch}.attention.layer_norm_rms_epsilon`,
   `{arch}.expert_feed_forward_length` (the converter writes a scalar; the loader
   also takes an array), `{arch}.attention.sliding_window`, the expert count and
-  used count, and the usual rope, attention and context keys.
+  used count, and the usual rope, attention and context keys. The 20b's file has
+  `block_count` 24, `embedding_length` and `feed_forward_length` 2880, 64 heads
+  over 8 KV heads of 64, a window of 128, 4 of 32 experts of width 2880,
+  `rope.freq_base` 150000 and `yarn` with factor 32 over 4096 positions.
   `expert_gating_func` and `expert_weights_scale` are not read: the gating is
   hardcoded to softmax over the selected logits.
 - **Absent keys are normal.** The converter writes neither
@@ -124,13 +128,16 @@ layers (20b) or 36 (120b). The 120b has 128 experts
   path).
 - **Norms:** `post_attention_norm` is the norm before the FFN. There is no
   `ffn_norm`.
-- **Biases:** `attn_output.bias` and the router and expert biases
-  (`ffn_gate_inp`, `ffn_gate_exps`, `ffn_up_exps`, `ffn_down_exps`) are all
-  required tensors. The router bias is added to the logits **before** top-k, so
-  it moves both the selection and the weights (softmax over the selected biased
-  logits). `Op::MoeFfn::exp_probs_b` biases the selection only and cannot carry
-  it, so `router_b` does. The gate, up and down biases are per expert
-  (`gate_exps_b`, `up_exps_b`, `down_exps_b`).
+- **Rope:** the rows of the q and k projections, and of their biases, are
+  permuted at load (llama.cpp's NEOX rope).
+- **Biases:** `attn_q.bias`, `attn_k.bias` and `attn_v.bias` (F32 in the 20b's
+  file) are optional, as in llama.cpp. `attn_output.bias` and the router and
+  expert biases (`ffn_gate_inp`, `ffn_gate_exps`, `ffn_up_exps`,
+  `ffn_down_exps`) are required tensors. The router bias is added to the logits
+  **before** top-k, so it moves both the selection and the weights (softmax over
+  the selected biased logits). `Op::MoeFfn::exp_probs_b` biases the selection
+  only and cannot carry it, so `router_b` does. The gate, up and down biases are
+  per expert (`gate_exps_b`, `up_exps_b`, `down_exps_b`).
 - **Weights:** llama.cpp passes `norm_w = false` and softmax-weight gating,
   which in `Op::MoeFfn` is `MoeGating::Softmax` with `norm_w = true`: the same
   weights mathematically, rounded from the full-row softmax.
@@ -154,10 +161,10 @@ layers (20b) or 36 (120b). The 120b has 128 experts
   that is not harmony, and S2e replaces it.
 - **End of generation:** `<|return|>` and `<|call|>`, not `<|end|>`, which only
   closes a message. `eog.rs` already has this rule.
-- **Tokenizer:** `gpt2` model with a BPE pre-type; `gpt-4o` is expected (already
-  in `BPE_PRE_TYPES`), to be confirmed on the header. llama.cpp renders
-  `<|start|>`, `<|channel|>`, `<|message|>` and `<|constrain|>` rather than
-  hiding them as control tokens, since the parser needs them.
+- **Tokenizer:** `gpt2` model with the pre-type `gpt-4o`. The output head is not
+  tied to the embedding. llama.cpp renders `<|start|>`, `<|channel|>`,
+  `<|message|>` and `<|constrain|>` rather than hiding them as control tokens,
+  since the parser needs them.
 
 #### Slices
 
@@ -193,15 +200,13 @@ its end-to-end test. S2f follows S2d, and S2g comes last.
 
 - **S2c — Metal MoE.** The same parity cases, MXFP4 experts included, run by
   CI's macOS job.
-- **S2d — config, weights, graph.** Register `gpt-oss`, parse the keys and
-  defaults above, load the sinks and biases, emit the graph. Step 0 of the
-  recipe (dump the header) comes first here. Tests: a synthetic GGUF without the
-  pattern and SWA rope base keys, compared with llama.cpp's logits past the
-  sliding window, with non-zero biases and sinks and more than one KV head; a
-  missing bias tensor is refused. With forced `expert_ids`, the selected
-  probabilities can sum below the floor of the weights' divisor (`1e-20`), and
-  then `Softmax` with `norm_w` no longer equals a softmax over the selected
-  logits: keep that in mind when the graph sets the router bias.
+- **S2d — config, weights, graph** (done; what runs, what refuses and the
+  comparison with llama.cpp are in [gpt-oss.md](../models/gpt-oss.md)). Register
+  `gpt-oss`, parse the keys and defaults above, load the sinks and biases, emit
+  the graph. Step 0 of the recipe (dump the header) comes first here. Tests: a
+  synthetic GGUF without the pattern and SWA rope base keys, compared with
+  llama.cpp's logits past the sliding window, with non-zero biases and sinks and
+  more than one KV head; a missing bias tensor is refused.
 - **S2e — harmony parser and server.** Channel parsing to `content` and
   reasoning, tool calls in both header forms, the `thinking` field and
   `reasoning_effort` as a request field (`docs/server.md`). Tests: token-id

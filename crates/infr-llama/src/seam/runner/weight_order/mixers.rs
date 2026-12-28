@@ -59,6 +59,11 @@ pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> A
     if c.lfm3 && !is_sc {
         up.wload_layer(l, "attn_gate.weight")?;
     }
+    // gpt-oss: the output projection's bias and the attention sinks, on every layer.
+    if c.gpt_oss {
+        up.wload_layer(l, "attn_output.bias")?;
+        up.wload_layer(l, "attn_sinks.weight")?;
+    }
     Ok(())
 }
 
@@ -96,6 +101,11 @@ pub(super) fn declare_attn(d: &mut Declarer<'_>, l: usize) -> AttnW {
     let wo = d.wpush();
     // LFM3's `attn_gate`, loaded right after `attn_output`.
     let head_gate = c.lfm3.then(|| d.wpush());
+    let (out_bias, sinks) = if c.gpt_oss {
+        (Some(d.wpush()), Some(d.wpush()))
+    } else {
+        (None, None)
+    };
     AttnW {
         wq,
         wk,
@@ -107,6 +117,8 @@ pub(super) fn declare_attn(d: &mut Declarer<'_>, l: usize) -> AttnW {
         k_norm,
         wo,
         head_gate,
+        out_bias,
+        sinks,
     }
 }
 

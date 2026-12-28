@@ -11,7 +11,7 @@
 //! computes the logits for the prompt's last position, the rest the decode positions', so the
 //! final-position logits are among the compared tensors.
 //!
-//! Shared by `synthetic_lfm3.rs` and `cpu_backend/` through `#[path]`.
+//! Shared by `synthetic_gpt_oss.rs`, `synthetic_lfm3.rs` and `cpu_backend/` through `#[path]`.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -63,6 +63,10 @@ fn run(
 /// Generate `n_gen` tokens after `prompt` at each prefill chunk height of `ubatches` and assert
 /// every height gives the first one's ids and the bits of every tensor the last `n_gen` graphs
 /// wrote. `load` builds the model on a configuration (`base` with the height and the tap set).
+#[allow(
+    dead_code,
+    reason = "not every program that includes this file uses it"
+)]
 pub fn assert_row_count_identity(
     what: &str,
     load: &dyn Fn(Arc<infr_llama::EngineConfig>) -> infr_llama::SeamModel,
@@ -70,6 +74,47 @@ pub fn assert_row_count_identity(
     prompt: &[u32],
     n_gen: usize,
     ubatches: &[usize],
+) {
+    identity(what, load, base, prompt, n_gen, ubatches, false);
+}
+
+/// [`assert_row_count_identity`] for a sliding-window model whose chunk heights size its K/V
+/// rings differently. The tap hashes a KV buffer whole, so a `WriteKv` line whose buffer differs
+/// in size is not compared; there has to be one, and every other tensor, the logits among them,
+/// still has to give the same bits.
+#[allow(
+    dead_code,
+    reason = "not every program that includes this file uses it"
+)]
+pub fn assert_row_count_identity_across_rings(
+    what: &str,
+    load: &dyn Fn(Arc<infr_llama::EngineConfig>) -> infr_llama::SeamModel,
+    base: &infr_llama::EngineConfig,
+    prompt: &[u32],
+    n_gen: usize,
+    ubatches: &[usize],
+) {
+    identity(what, load, base, prompt, n_gen, ubatches, true);
+}
+
+/// Two tap lines of one `WriteKv` into buffers of different sizes.
+fn other_ring(a: &str, b: &str) -> bool {
+    let fields = |l: &str| {
+        let f: Vec<String> = l.split(' ').map(str::to_string).collect();
+        (f[..3].to_vec(), f[3].clone(), f.last().cloned())
+    };
+    let ((at, an, al), (bt, bn, bl)) = (fields(a), fields(b));
+    at == bt && an != bn && al == bl && al.as_deref() == Some("WriteKv")
+}
+
+fn identity(
+    what: &str,
+    load: &dyn Fn(Arc<infr_llama::EngineConfig>) -> infr_llama::SeamModel,
+    base: &infr_llama::EngineConfig,
+    prompt: &[u32],
+    n_gen: usize,
+    ubatches: &[usize],
+    across_rings: bool,
 ) {
     let tap = infr_testkit::unique_path(
         &std::env::temp_dir(),
@@ -99,6 +144,20 @@ pub fn assert_row_count_identity(
     let want = tail(first);
     let written: usize = want.iter().map(Vec::len).sum();
     assert!(written > n_gen, "{what}: the compared graphs wrote nothing");
+    // The first height has to have run several rows in a graph, or every height took the same
+    // one-row graphs and the comparison says nothing about chunks: it records fewer graphs than
+    // height 1 does.
+    let (_, one_row) = runs
+        .iter()
+        .find(|(u, _)| *u == 1)
+        .unwrap_or_else(|| panic!("{what}: no chunk height of 1 to compare with"));
+    assert!(
+        first.graphs.len() < one_row.graphs.len(),
+        "{what}: ubatch {u0} ran no chunk of several rows ({} graphs, {} at ubatch 1)",
+        first.graphs.len(),
+        one_row.graphs.len()
+    );
+    let mut resized = 0;
     for (u, r) in &runs[1..] {
         assert_eq!(
             r.ids, first.ids,
@@ -110,7 +169,17 @@ pub fn assert_row_count_identity(
             r.graphs.len()
         );
         for (g, (got, want)) in tail(r).iter().zip(&want).enumerate() {
-            let diff = got.iter().zip(want).position(|(a, b)| a != b);
+            if across_rings {
+                resized += got
+                    .iter()
+                    .zip(want)
+                    .filter(|(a, b)| other_ring(a, b))
+                    .count();
+            }
+            let diff = got
+                .iter()
+                .zip(want)
+                .position(|(a, b)| a != b && !(across_rings && other_ring(a, b)));
             assert!(
                 diff.is_none() && got.len() == want.len(),
                 "{what}: graph {g} of the last {n_gen} at ubatch {u} differs from ubatch {u0}: \
@@ -120,6 +189,10 @@ pub fn assert_row_count_identity(
             );
         }
     }
+    assert!(
+        !across_rings || resized > 0,
+        "{what}: every chunk height sized its K/V rings alike"
+    );
     println!(
         "{what}: ubatch {ubatches:?} give the same {n_gen} ids and the same bits in the {written} \
          tensors the last {n_gen} graphs wrote"

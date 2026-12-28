@@ -31,10 +31,11 @@ pub const YARN_EXT_FACTOR: f32 = 1.0;
 /// `Config::yarn_score_gain_for`): every layer ropes the whole head with one base, which is what
 /// lets the magnitude fold into the attention score. [`OPT_IN_ARCHS`] adds smollm3, whose NoPE
 /// layers rope nothing and so take no magnitude (the per-layer gain).
-const GENERIC_ARCHS: [&str; 3] = [
+const GENERIC_ARCHS: [&str; 4] = [
     crate::arch::QWEN2,
     crate::arch::QWEN3,
     crate::arch::QWEN3_MOE,
+    crate::arch::GPT_OSS,
 ];
 
 /// The archs that take run-time YaRN (`rope.scaling = yarn`): the generic ones, and smollm3, whose

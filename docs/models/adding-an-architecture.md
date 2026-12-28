@@ -217,6 +217,9 @@ and infr's own `deepseek2` path). It has not been run from a real file, and GPU
 runs of one may
 [overflow on large expert activations](../backlog/gpu-large-activation-overflow.md).
 
+**Supported since 2026-12-28:** [`gpt-oss`](gpt-oss.md) (gpt-oss-20b / 120b),
+experts resident on one device; plan 58 keeps what is left of it.
+
 **Planned in [plan 52](../plan/52-hot-model-families.md) (in progress):**
 `mistral3` (Mistral Small 3.1/3.2, Ministral 3, Devstral Small/2 — `llama` +
 YaRN + `Op::AttnTemp`), `kimi-k2` / Kimi-K2.5 (runs on `deepseek2`; needs
@@ -233,12 +236,11 @@ Hunyuan-MoE / Hunyuan-TurboS, Track 1), `hy_v4`, `hy_v4_flash` (Tencent Hy4 /
 Hy4-Flash / Hy4.1-Flash, Track 2) and `hunyuan_vl` (Track 3).
 
 **Planned in [Plan 58](../plan/58-frontier-and-emerging-models.md) (not
-started):** `seed_oss` (ByteDance Seed-OSS-36B), `gpt-oss` (OpenAI gpt-oss-20b /
-120b), `mimo2` (Xiaomi MiMo-V2-Flash), `step35` (StepFun Step-3.5-Flash),
-`qwen3next` (Qwen3-Next-80B-A3B), `nemotron_h` and `nemotron_h_moe` (NVIDIA
-Nemotron-H / Nemotron-3), `kimi-k3` and `kimi-k31` (Moonshot Kimi-K3 / K3.1
-Pro), `glm5-next` (Z.ai GLM-5.3-Flash / GLM-5.4) and `deepseek41` (DeepSeek-V4.1
-/ V4.1-Flash).
+started):** `seed_oss` (ByteDance Seed-OSS-36B), `mimo2` (Xiaomi MiMo-V2-Flash),
+`step35` (StepFun Step-3.5-Flash), `qwen3next` (Qwen3-Next-80B-A3B),
+`nemotron_h` and `nemotron_h_moe` (NVIDIA Nemotron-H / Nemotron-3), `kimi-k3`
+and `kimi-k31` (Moonshot Kimi-K3 / K3.1 Pro), `glm5-next` (Z.ai GLM-5.3-Flash /
+GLM-5.4) and `deepseek41` (DeepSeek-V4.1 / V4.1-Flash).
 
 **Still without a phase:** none — every family read so far is planned or
 declined above.

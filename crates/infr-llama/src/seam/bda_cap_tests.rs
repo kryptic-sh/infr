@@ -1,7 +1,7 @@
 use super::{
     BDA_ELEMENT_UNIT_MAX, Config, DType, check_bda_dense_chunk_cap, check_bda_element_cap,
-    chunk_covered_dense_tensor, dense_shape_dims, expert_parallel_guard, tp_bias_guard,
-    tp_weight_role,
+    chunk_covered_dense_tensor, dense_multi_gpu_guard, dense_shape_dims, expert_parallel_guard,
+    tp_bias_guard, tp_weight_role,
 };
 
 #[test]
@@ -215,6 +215,40 @@ fn tp_shards_projection_weights_and_refuses_qkv_biases() {
         ..cfg
     })
     .expect("a bias-free model is not refused");
+}
+
+/// gpt-oss's biases are not split with the experts or banded with the projections, so expert,
+/// tensor and pipeline parallelism each refuse it by name before any device is opened.
+#[test]
+fn multi_gpu_refuses_gpt_oss_by_name() {
+    let cfg = Config {
+        gpt_oss: true,
+        moe: Some(crate::MoeConfig {
+            n_expert: 4,
+            n_used: 1,
+            n_ff_exp: 16,
+            scale: 1.0,
+            gating: infr_core::graph::MoeGating::Softmax,
+            norm_w: true,
+            weight_before: false,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+        }),
+        ..Default::default()
+    };
+    let ep = expert_parallel_guard(&cfg)
+        .expect_err("expert parallelism must refuse gpt-oss")
+        .to_string();
+    assert!(ep.contains("does not support gpt-oss"), "{ep}");
+    for label in ["INFR_TENSOR_PARALLEL", "INFR_PIPELINE"] {
+        let err = dense_multi_gpu_guard(&cfg, label)
+            .expect_err("the dense multi-GPU paths must refuse gpt-oss")
+            .to_string();
+        assert!(
+            err.starts_with(&format!("{label} does not support gpt-oss")),
+            "{err}"
+        );
+    }
 }
 
 /// gemma4 MoE's dense branch is computed before the MoE op and summed after it, across the cut

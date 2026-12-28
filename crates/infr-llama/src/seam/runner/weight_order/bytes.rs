@@ -170,6 +170,7 @@ impl Uploader<'_> {
             && (name.ends_with("ssm_conv1d.weight")
                 || name.ends_with("shortconv.conv.weight")
                 || name.ends_with(".bias")
+                || name.ends_with("attn_sinks.weight")
                 || is_norm_weight(name));
         if f32_wide
             || c.deepseek2

@@ -7,7 +7,8 @@ use infr_core::WeightSource;
 use infr_core::loader::MetaValue;
 use infr_gguf::Gguf;
 
-/// ernie4_5-moe's routed-expert width from `key` (`expert_feed_forward_length`). The reference
+/// ernie4_5-moe's and gpt-oss's routed-expert width from `key`
+/// (`expert_feed_forward_length`). The reference
 /// reads it per layer (`get_key_or_arr` into `n_ff_exp_arr`, one entry per block) but sizes every
 /// layer's expert tensors from the FIRST entry alone (`hparams.n_ff_exp()`), ignoring the rest.
 /// infr's single `MoeConfig::n_ff_exp` takes a scalar or an array whose entries all agree, and

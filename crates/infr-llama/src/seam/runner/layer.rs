@@ -24,7 +24,6 @@ pub(super) struct LayerCtx<'a> {
     pub(super) nh: usize,
     pub(super) ne: usize,
     pub(super) npl: usize,
-    pub(super) gemma: bool,
     pub(super) gemma4: bool,
     pub(super) act: Activation,
     pub(super) fuse_qkv: bool,
@@ -333,7 +332,6 @@ fn layer_attention(lc: &LayerCtx<'_>, l: usize) -> (AttnLayer, AttnMask) {
     let LayerCtx {
         c,
         nh,
-        gemma,
         gemma4,
         start_pos,
         denoise,
@@ -348,7 +346,7 @@ fn layer_attention(lc: &LayerCtx<'_>, l: usize) -> (AttnLayer, AttnMask) {
     let qrow = nh * hd;
     let rope_dim = c.layer_rope_dim(l);
     // EVERY deepseek4 layer is sliding-window (`set_swa_pattern(0)`) — never `Causal`.
-    let swa = (gemma || c.deepseek4 || c.lfm3) && c.is_swa_layer(l);
+    let swa = c.is_swa_layer(l);
     // NoPE layers (llama4 iRoPE's global layers, smollm3's) skip rope entirely; llama4's
     // rope (local) layers apply a weightless per-head L2-norm to Q/K AFTER rope
     // (`Llama4TextL2Norm`). `l2norm` is the ones-vector handle on llama4 rope layers,

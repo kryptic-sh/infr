@@ -430,7 +430,7 @@ pub enum Op {
         /// Optional per-head ATTENTION SINK logits `[n_head]`, f32 — one extra logit per head that
         /// joins the softmax denominator and contributes NO value. DeepSeek V4's `attn_sinks`
         /// (`deepseek4.cpp` passes `layer.attn_sinks` into `build_attn` at all three of its
-        /// attention call sites); nothing else in this codebase has sinks.
+        /// attention call sites), and gpt-oss's (`openai-moe.cpp`), on every layer.
         ///
         /// The arithmetic is `ggml_compute_forward_soft_max_f32`'s `src2` handling, verbatim — it is
         /// two lines, and both matter:
@@ -456,8 +456,8 @@ pub enum Op {
         /// sink dominates suppresses every real key's weight toward 0, which is the "attend to
         /// nothing" escape valve.
         ///
-        /// `None` for every arch in this codebase today: each backend then runs its plain code,
-        /// which this field does not touch.
+        /// `None` on every other arch: each backend then runs its plain code, which this field
+        /// does not touch.
         sinks: Option<TensorId>,
         /// Optional additive per-(query row, key) score bias `[rows, kv_len]`, f32 — the same
         /// semantic as [`Op::Mla::key_bias`], carried onto ordinary attention: added to the scaled
@@ -473,8 +473,8 @@ pub enum Op {
         /// one kernel: `attn_kv.comp`'s `-DSINKS`/`-DBIAS` builds on Vulkan, the
         /// `ATTN_*_KERNEL` macro family on Metal, this one CPU arm.
         ///
-        /// `None` for every arch in this codebase today: each backend then runs its plain code,
-        /// which this field does not touch.
+        /// `None` on every other layer and arch: each backend then runs its plain code, which
+        /// this field does not touch.
         key_bias: Option<TensorId>,
         /// Optional compressed key segment (DeepSeek V4's CSA/HCA tiers, see [`CompSegment`]),
         /// attended after the raw keys in ONE softmax: the score max, the denominator and the

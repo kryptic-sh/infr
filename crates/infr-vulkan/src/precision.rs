@@ -613,7 +613,7 @@ pub struct Int8Reading {
 /// RADV's reading on RDNA2: every multiply-add of the accumulate fused.
 ///
 /// Measured on the Raphael iGPU, at the one subgroup width the driver picked, under the Mesa
-/// versions `docs/testing/gpu-tolerance.md` ("The precision report") records for each format. That
+/// versions `docs/testing/gpu-tolerance/precision-and-op-tap.md` ("The precision report") records for each format. That
 /// other RDNA2 parts, other Mesa versions and the other width compute the same is assumed, not
 /// measured; the test says otherwise where one does not.
 pub const RADV_RDNA2: Int8Reading = Int8Reading {
@@ -631,7 +631,7 @@ pub const RADV_RDNA2: Int8Reading = Int8Reading {
 /// RADV's reading on RDNA3: the forms and the tree of [`RADV_RDNA2`].
 ///
 /// Measured on the RX 7900 XTX, under one Mesa version and at the one subgroup width the driver
-/// picked (`docs/testing/gpu-tolerance.md`, "The precision report"). That other RDNA3 parts, other
+/// picked (`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The precision report"). That other RDNA3 parts, other
 /// Mesa versions and the other width compute the same is assumed, not measured; the test says
 /// otherwise where one does not.
 pub const RADV_RDNA3: Int8Reading = RADV_RDNA2;
@@ -639,7 +639,7 @@ pub const RADV_RDNA3: Int8Reading = RADV_RDNA2;
 /// RADV's reading on RDNA4: the forms and the tree of [`RADV_RDNA2`].
 ///
 /// Measured on the RX 9060 XT, under one Mesa version and at the one subgroup width the driver
-/// picked (`docs/testing/gpu-tolerance.md`, "The precision report"). That other RDNA4 parts, other
+/// picked (`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The precision report"). That other RDNA4 parts, other
 /// Mesa versions and the other width compute the same is assumed, not measured; the test says
 /// otherwise where one does not.
 pub const RADV_RDNA4: Int8Reading = RADV_RDNA2;

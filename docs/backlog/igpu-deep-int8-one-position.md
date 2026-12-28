@@ -9,7 +9,7 @@ turn on int8 rounding. `gpu_deep_tolerance_qwen3` is red on decode under driver
 26.12.1, marginal on both its figures. `gpu_deep_tolerance_qwen35` passes, but
 has failed on its worst prefill cosine. The figures, what is known about the
 cause and what is not:
-[`gpu-tolerance.md`](../testing/gpu-tolerance.md#int8-at-16k-on-the-raphael-under-amds-windows-driver).
+[`yarn-and-depth.md`](../testing/gpu-tolerance/yarn-and-depth.md#int8-at-16k-on-the-raphael-under-amds-windows-driver).
 
 Open: why Qwen3's worst decode KL rose against `70cb7b8e` even with the fused
 norm off, and whether either verdict is within this card's normal range.

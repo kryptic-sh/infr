@@ -2,7 +2,7 @@
 //! read and wrote (`infr_vulkan::op_tap`), the same op runs on the emulated CPU reference of that
 //! run on the GPU's own inputs, and on the plain f32 reference, and the three outputs are
 //! compared, so that no error carries from one op into the next. See
-//! `docs/testing/gpu-tolerance.md`, "The op tap".
+//! `docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The op tap".
 //!
 //! Run: `INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --test gpu_op_tap
 //! --run-ignored all --test-threads 1 --no-capture`

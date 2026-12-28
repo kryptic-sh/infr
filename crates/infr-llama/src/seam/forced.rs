@@ -91,7 +91,7 @@ pub struct ForcedLogits {
     /// scored no prefill row ([`PrefillHead::Off`]) or took no batched prefill.
     pub chunk_starts: Vec<usize>,
     /// Which data type each phase's Linear and attention dispatches computed in (Vulkan; `None`
-    /// on the CPU): `docs/testing/gpu-tolerance.md`, "The precision report".
+    /// on the CPU): `docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The precision report".
     pub precision: Option<infr_core::precision::PrecisionReport>,
     /// The choices that shaped the run's graphs, which an emulated CPU reference of it makes the
     /// same way ([`crate::SeamModel::forced_logits_emulated`]).
@@ -638,7 +638,7 @@ pub struct GreedyTail {
     /// declines the state the chain left for the snapshot the decode loop took at its start.
     pub resumed_at_boundary: bool,
     /// Which data type each phase of the generation and the step after it computed in:
-    /// `docs/testing/gpu-tolerance.md`, "The precision report".
+    /// `docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The precision report".
     pub precision: infr_core::precision::PrecisionReport,
 }
 

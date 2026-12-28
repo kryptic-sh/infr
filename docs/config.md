@@ -879,7 +879,8 @@ same model and every other gap is precision):
 | f16      | infr, `gpu-float`       | 3.2e-5 / 6.2e-5        | 3.9e-5 / 9.4e-6           |
 
 The tolerance harness gates YaRN's float runs against the emulated reference and
-skips the quantized ones (`docs/testing/gpu-tolerance.md`, "Under YaRN").
+skips the quantized ones (`docs/testing/gpu-tolerance/yarn-and-depth.md`, "Under
+YaRN").
 
 Refused when the model loads, each error naming the key:
 

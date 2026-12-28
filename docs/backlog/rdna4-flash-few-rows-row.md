@@ -19,8 +19,8 @@ not pass as a skipped case.
 **Why it is held:** it fails the owner's rule (c) at 16k with the plain
 accumulate: Qwen3-0.6B `gpu-float`, height 5, prefill KL 2.241e-4 against the
 bound 2.0e-4 and the default's worst of 1.19e-4. The figures, and the runs with
-`attn_flash.fresh_acc` on, are in `docs/testing/gpu-tolerance.md`, "The RDNA4
-RADV flash few-rows row".
+`attn_flash.fresh_acc` on, are in `docs/testing/gpu-tolerance/findings.md`, "The
+RDNA4 RADV flash few-rows row".
 
 **What is left:**
 

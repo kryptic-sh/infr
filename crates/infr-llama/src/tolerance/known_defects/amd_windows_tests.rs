@@ -1,5 +1,5 @@
 //! The AMD Windows proprietary driver's entries (shadow-gate-findings; the run is in
-//! docs/testing/gpu-tolerance.md, "Shadow sweeps by device", windows-9060xt-infr, 2026-12-12):
+//! docs/testing/gpu-tolerance/shadow-sweeps.md, "Shadow sweeps by device", windows-9060xt-infr, 2026-12-12):
 //! the cells its two GPUs reported, replayed through the real table, and the
 //! scoping of every entry to its own device.
 
@@ -96,9 +96,9 @@ fn amd_windows_device(arch: &'static str, has_f16_coopmat: bool) -> RunEnv {
 /// `Vulkan0`, RX 9060 XT. Two groups of `kl_max` atoms are not replayed because the per-row
 /// order floor clears them: the `gemma3-1b` `gpu-float-nocoopmat` and `-static` prompt 2 prefill
 /// cells (the float floor), and the ERNIE prompt 0 decode `kl_max` atom of `gpu` and `gpu-ub32`
-/// (the Int8 floor, `docs/testing/gpu-tolerance.md`, "The per-row `kl_max` floor"). Atoms whose
+/// (the Int8 floor, `docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The per-row `kl_max` floor"). Atoms whose
 /// entry was removed because a later gate run reported it stale are not replayed either
-/// (`docs/testing/gpu-tolerance.md`, "The stale AMD Windows entries"). The LFM3-Q4 `gpu-ub32`
+/// (`docs/testing/gpu-tolerance/shadow-sweeps.md`, "The stale AMD Windows entries"). The LFM3-Q4 `gpu-ub32`
 /// prompt 1 cell follows the gate runs since the sweep (last at `dbc3dd9a1`), where the three-way
 /// mix has moved from prompt 0.
 const RDNA4_CELLS: &[Cell] = &[

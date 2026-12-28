@@ -25,5 +25,5 @@ were not traced further:
   `seam/logits.rs` `write_direct`: chooses a copy path for the logits row, not a
   value. Not checked whether a CPU buffer reaches it.
 
-The reads traced and found not reached are in `docs/testing/gpu-tolerance.md`,
-"The reference cache".
+The reads traced and found not reached are in
+`docs/testing/gpu-tolerance/reference-cache.md`, "The reference cache".

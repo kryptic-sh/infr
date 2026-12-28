@@ -42,20 +42,21 @@ gap (ERNIE decode worst 1.46e-2, gemma3 first 1.48e-2): it comes from the ops
 outside the int8 Linears (attention, norms), whose last bits flip int8 codes
 downstream. **That conclusion is owed a re-check** now that both forms of the
 int8 block term are known: RADV contracts it on RDNA2, RDNA3 and RDNA4
-(`docs/testing/gpu-tolerance.md`, "The precision report"), the form the
-transcription used is not recorded, and an uncontracted one did not reproduce
-such a GPU.
+(`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The precision report"),
+the form the transcription used is not recorded, and an uncontracted one did not
+reproduce such a GPU.
 
 **With the int8 Linears computed in the GPU's order** (plan 41 S1; figures in
-`docs/testing/gpu-tolerance.md`, "What computing the int8 Linears in the GPU's
-order moved"; the figures above are from before it): the ERNIE cell passes on
-the XTX, and on Raphael only because its offset grew; the gemma3 cell fails
-farther out on all three cards, the RX 9060 XT included (its int8 Linears are
-bit-equal along the run on the XTX, `docs/testing/gpu-tolerance.md`, "The op
-tap"). Noise of the other ops' measured size, amplified by the int8 quantizer,
-reaches the same order of distance (the same doc, "Int8 amplification of small
-differences"); and `gemma3-1b` prompt 1 decode [Int8] kl_mean on the XTX is now
-over its bound (5.1350e-3 against 4.9787e-3).
+`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "What computing the int8
+Linears in the GPU's order moved"; the figures above are from before it): the
+ERNIE cell passes on the XTX, and on Raphael only because its offset grew; the
+gemma3 cell fails farther out on all three cards, the RX 9060 XT included (its
+int8 Linears are bit-equal along the run on the XTX,
+`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The op tap"). Noise of
+the other ops' measured size, amplified by the int8 quantizer, reaches the same
+order of distance (the same doc, "Int8 amplification of small differences"); and
+`gemma3-1b` prompt 1 decode [Int8] kl_mean on the XTX is now over its bound
+(5.1350e-3 against 4.9787e-3).
 
 **The fix (owner's call, 2026-12-20):** full GPU-order emulation, planned in
 `docs/plan/41-gpu-order-emulation.md`

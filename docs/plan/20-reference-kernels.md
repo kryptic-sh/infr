@@ -253,7 +253,7 @@ backend's real floor.
 | `raphael-igpu-amdwin` | Ryzen RDNA2 iGPU, AMD Windows                      | tolerance table, four table.toml rows                                                                                                  | maintainer, measured fixture                                |
 | `raphael-igpu-radv`   | the same iGPU, RADV                                | gemma-3 rows, the kq_fma figures, contributor row `radv-rdna2-integrated-*`                                                            | maintainer, contributor; measured fixture                   |
 | `rx9060xt-radv`       | RX 9060 XT (RDNA4), RADV                           | gfx12 layout readback, RADV `gpu_seam_tolerance` run ([`rdna4-unmeasured`](../backlog/rdna4-unmeasured.md))                            | maintainer, measured fixture                                |
-| `rx9060xt-amdwin`     | the same card, AMD Windows                         | tolerance gate run in `docs/testing/gpu-tolerance.md` ("windows-9060xt-infr: the 2026-11-28/29 bring-up gate runs")                    | maintainer, measured fixture                                |
+| `rx9060xt-amdwin`     | the same card, AMD Windows                         | tolerance gate run in `docs/testing/gpu-tolerance/shadow-sweeps.md` ("windows-9060xt-infr: the 2026-11-28/29 bring-up gate runs")      | maintainer, measured fixture                                |
 | `intel-rplu-igpu-anv` | RPL-U Xe-LP iGPU, ANV                              | plan 19, the `intel-xe-lp-anv-integrated-*` rows                                                                                       | maintainer, measured fixture                                |
 | `mx550-nvidia`        | MX550 (TU117, no tensor cores), NVIDIA proprietary | `gpu_seam_tolerance` and `infr tune check` runs on the laptop (2026-11-30), [`mx550-float-forward`](../backlog/mx550-float-forward.md) | maintainer, measured fixture                                |
 | `rx580-gcn-radv`      | RX 580, RADV                                       | contributor speed figures, no tolerance run                                                                                            | goes to the reference (decision 3)                          |
@@ -327,8 +327,8 @@ constants, `attn_nc_fa.pv_unroll8`, `attn_nc_fa.gqa_heads`).
 ## 4. Cost and risk
 
 **Expected speed**, from the "int8 off" columns of
-`docs/testing/gpu-tolerance.md`, "Two int8 codes per activation" (AMD Windows
-driver, coopmat masked or absent):
+`docs/internals/int8-activations.md`, "Two int8 codes per activation" (AMD
+Windows driver, coopmat masked or absent):
 
 | Device                   | Model             | pp512 today → int8 off | tg128 today → int8 off |
 | ------------------------ | ----------------- | ---------------------- | ---------------------- |

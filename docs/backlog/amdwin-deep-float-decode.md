@@ -4,8 +4,9 @@
 
 Qwen3-0.6B `gpu-float` at depth 16384 on the RX 9060 XT (AMD Windows 26.11.2),
 no tuning. Decode against the Float row of `DEEP_TABLE` (KL 2.0e-4, cosine
-0.9998), from the default arm of the spread in `docs/testing/gpu-tolerance.md`,
-"The AMD Windows mrows row, the spread":
+0.9998), from the default arm of the spread in
+`docs/testing/gpu-tolerance/yarn-and-depth.md`, "The AMD Windows mrows row, the
+spread":
 
 - over at height 2 (KL 2.0716e-4, cosine 0.999795) and height 4 (2.6575e-4,
   0.999735), both worst at position 16461;

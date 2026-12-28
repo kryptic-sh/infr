@@ -109,7 +109,8 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
 ## Testing
 
 - [testing/gpu-tolerance.md](testing/gpu-tolerance.md): how a GPU is held to the
-  CPU reference, with its metrics and per-model tolerances.
+  CPU reference, with its metrics, per-model tolerances, and focused sub-docs
+  under `testing/gpu-tolerance/`.
 - [testing/synthetic-models.md](testing/synthetic-models.md): the rules for fake
   in-repo GGUF fixtures that stand in for real models.
 - [testing/reference-implementations.md](testing/reference-implementations.md):
@@ -124,6 +125,9 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
   paging (VRAM, DRAM, disk) for models that do not fit.
 - [internals/cpu-activations.md](internals/cpu-activations.md): the CPU int8
   activation quantization and the first-token defect it fixed.
+- [internals/int8-activations.md](internals/int8-activations.md): the GPU int8
+  activation quantization (`quant_q8`, outlier split, two-code `-DLO`, and f16
+  subnormal scales).
 - [internals/math.md](internals/math.md): `infr_core::math`, the correctly
   rounded math functions that give the same bits on every platform.
 - [internals/dispatch.md](internals/dispatch.md): how the Vulkan backend cuts a

@@ -716,7 +716,7 @@ fn a_wrongly_modelled_order_disagrees_with_the_gpu() {
 /// disagree with a GPU whose coopmat unit is `unit` (`None` for an unmodelled unit), on
 /// [`exact_inputs`] at m = 64 and k = 512. Each is set under what that unit's rule measures against
 /// a plain sum on the host (`plain_f32_and_the_coopmat_accumulates_disagree_on_most_exact_inputs`);
-/// the measured shares of both are in docs/testing/gpu-tolerance.md, "The RDNA4 cooperative-matrix
+/// the measured shares of both are in docs/testing/gpu-tolerance/findings.md, "The RDNA4 cooperative-matrix
 /// accumulate" (RDNA3's unit is in "The RDNA3 cooperative-matrix accumulate" there).
 fn min_coopmat_rne_disagreement_percent(unit: CoopmatUnit) -> Option<usize> {
     match unit {

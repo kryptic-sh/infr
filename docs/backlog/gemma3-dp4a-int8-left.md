@@ -6,13 +6,13 @@
 
 Localized and fixed on the Windows machine (the Ryzen integrated GPU, and the RX
 7900 XTX with `INFR_NO_COOPMAT=1`, AMD proprietary driver 2.0.353):
-`docs/testing/gpu-tolerance.md`, "gemma-3 on the non-coopmat dp4a tier". The
-prefill GEMM of that tier (`NcGemm::Mmq`) runs on two int8 codes per activation
-when the Vulkan tuning parameter `gemm.mmq_lo` is on. It is off by default on
-AMD: one code passed gemma-3's gate there at `infr tune check`'s prompts. The
-33-token prompt has since been shown to pass or fail by chance on one code (the
-same doc, "How far one ulp moves the 33-token prompt"), and the owner decided to
-keep one code there. What is left:
+`docs/internals/int8-activations.md`, "gemma-3 on the non-coopmat dp4a tier".
+The prefill GEMM of that tier (`NcGemm::Mmq`) runs on two int8 codes per
+activation when the Vulkan tuning parameter `gemm.mmq_lo` is on. It is off by
+default on AMD: one code passed gemma-3's gate there at `infr tune check`'s
+prompts. The 33-token prompt has since been shown to pass or fail by chance on
+one code (the same doc, "How far one ulp moves the 33-token prompt"), and the
+owner decided to keep one code there. What is left:
 
 - **With two codes on Q5_0 and Q8_0 only, the card is further out than its
   emulation** (RADV Raphael, 2026-12-27, 24 files): the prefill leaves the row
@@ -50,7 +50,7 @@ keep one code there. What is left:
   `INFR_TUNE=gemm.mmq_lo@q4_0=false` (or `@iq4_xs=false`), and run
   `two_code_gemms_match_the_exact_dot` there.
 - **The one-code investigation on the Raptor Lake-U iGPU, and llama.cpp's KLD
-  there:** recorded in `docs/testing/gpu-tolerance.md`, "gemma-3 on the
+  there:** recorded in `docs/internals/int8-activations.md`, "gemma-3 on the
   non-coopmat dp4a tier".
 - **The RX 7900 XTX without coopmat fails gemma-3's Int8 row on one code at
   `measure_gpu_tolerance`'s 33-token prompt** (prefill mean 5.97e-2 over

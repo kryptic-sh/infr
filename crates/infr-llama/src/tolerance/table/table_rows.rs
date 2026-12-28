@@ -153,7 +153,7 @@ pub const TABLE: &[Entry] = &[
     // Every limit but the steady near tie was set on Windows, from a worst KL of 0.26 from
     // position 2 on and 0.87 in the first two (both on the integrated GPU, native lanes, config
     // `gpu`, prompt 2, positions 115 and 1), where the RX 7900 XTX measured 2.6e-2 and 0.33
-    // natively: ten times apart, explained 2026-11-27 (`docs/testing/gpu-tolerance.md`, "gemma-3 on
+    // natively: ten times apart, explained 2026-11-27 (`docs/internals/int8-activations.md`, "gemma-3 on
     // the non-coopmat dp4a tier"). Under RADV the integrated GPU, and the RX
     // 7900 XTX with wave64 forced, measure 0.310 from position 2 on (prompt 1, position 13) and
     // 0.81 in the first two: inside the bounds, with less than the rule's margin left
@@ -205,7 +205,7 @@ pub const TABLE: &[Entry] = &[
     // 2.675e-5, mean 2.48e-6, cosine 0.999983, logit deviation 1.615e-3, no top-1 miss and
     // nothing ranked above the reference's choice. The first rows measure less (KL 1.6e-6) and
     // take the steady bound. What `gpu_planted_llama32` catches against this row is recorded in
-    // docs/testing/gpu-tolerance.md, "Mutations".
+    // docs/testing/gpu-tolerance/mutations.md, "Mutations".
     row(
         "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
         Float,
@@ -618,7 +618,7 @@ pub const TABLE: &[Entry] = &[
     ),
 ];
 
-/// The rows of the deep-context case (`docs/testing/gpu-tolerance.md`, "At depth"): the same models
+/// The rows of the deep-context case (`docs/testing/gpu-tolerance/yarn-and-depth.md`, "At depth"): the same models
 /// and classes as [`TABLE`], scored on the last `gate::DEEP_TAIL` prefill rows and the decode
 /// rows of one prompt `gate::DEEP_DEPTH` tokens deep, where the attention reads a cache that
 /// long. Every position scored is far past [`FIRST_ROWS`], so each row's `first` bound is its

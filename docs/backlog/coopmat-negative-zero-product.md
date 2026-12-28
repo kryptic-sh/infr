@@ -3,10 +3,11 @@
 2026-12-13.
 
 The XTX's cooperative matrices move a sum with a negative activation times a
-zero weight one f32 step toward minus infinity (`docs/testing/gpu-tolerance.md`,
-"The RX 7900 XTX's negative-times-zero product on the AMD Windows driver").
-Under RADV the fitted accumulate explains it (`coopmat_rdna3_step`,
-`Order::CoopmatRdna3`), per kernel.
+zero weight one f32 step toward minus infinity
+(`docs/testing/gpu-tolerance/findings.md`, "The RX 7900 XTX's
+negative-times-zero product on the AMD Windows driver"). Under RADV the fitted
+accumulate explains it (`coopmat_rdna3_step`, `Order::CoopmatRdna3`), per
+kernel.
 
 Open:
 

@@ -2,8 +2,9 @@
 
 2026-12-12.
 
-The fitted rule and its evidence are in `docs/testing/gpu-tolerance.md`, "The
-RDNA4 cooperative-matrix accumulate"; it is modelled as `CoopmatUnit::Rdna4`.
+The fitted rule and its evidence are in
+`docs/testing/gpu-tolerance/findings.md`, "The RDNA4 cooperative-matrix
+accumulate"; it is modelled as `CoopmatUnit::Rdna4`.
 
 **Speed to win back.** The owner chose accuracy (2026-12-12): F16 and BF16 GEMMs
 take the fma path on RDNA4. On the RX 9060 XT under AMD Windows that costs

@@ -28,9 +28,10 @@
   others' in the doc comment of
   `the_qwen3_tail_conflict_entries_cover_their_classes`.
 - **Attention gaps (S3c2).** `infr_cpu::attn_emu` emulates attention;
-  `docs/testing/gpu-tolerance.md`, "The emulated reference", its "**Attention**
-  (plan 23 S3c2, `infr_cpu::attn_emu`)" paragraph and "Attention over a whole
-  model", say how and what the whole-model runs show. Left open:
+  `docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The emulated
+  reference", its "**Attention** (plan 23 S3c2, `infr_cpu::attn_emu`)" paragraph
+  and "Attention over a whole model", say how and what the whole-model runs
+  show. Left open:
   - **Refused at run time, not emulated, and not in that doc:** one cache
     serving as K and V that the table rounds two ways
     (`infr-cpu/src/exec/attention.rs`, "one cache serves as K and V"). No kernel
@@ -74,12 +75,12 @@
   to the f32 reference in this test, not to an emulation of production (the MoE
   banks take the quantizer through the same table; no MoE case runs).
 - **Forced routing: if a backend ever skips the router.** The refusal stands
-  (`docs/testing/gpu-tolerance.md`, "The precision report", "Forced routing:
-  refused"); if a backend ever skips the router on a forced selection, decide
-  then whether that router is f32 or the op has no router part. No real
-  routed-expert model has been emulated on a GPU run that the doc records (the
-  shadow sweeps ran `synthetic-moe`; the CI tests use the synthetic MoE through
-  uniform tables and a one-op graph).
+  (`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The precision report",
+  "Forced routing: refused"); if a backend ever skips the router on a forced
+  selection, decide then whether that router is f32 or the op has no router
+  part. No real routed-expert model has been emulated on a GPU run that the doc
+  records (the shadow sweeps ran `synthetic-moe`; the CI tests use the synthetic
+  MoE through uniform tables and a one-op graph).
 - **A candidate quantizer now reaches the experts.** `cpu_act_quant`'s simulated
   schemes (`ActEmu::Candidate`) round a routed-expert FFN's router and expert
   inputs too, which `linear_tap::simulate` never did, so its Qwen3-30B-A3B
@@ -108,7 +109,8 @@ a class's `gpu_seam_tolerance_exl3_qwen3` run reports its entry stale, delete
 the entry and its row in
 `the_exl3_tail_conflict_entries_cover_each_coopmat_class_no_run_has_cleared`
 (`known_defects/tests.rs`). Never seen on RDNA4 RADV; gone on RDNA3 RADV and on
-RDNA4 AMD Windows ([`gpu-tolerance.md`](../testing/gpu-tolerance.md), "The exl3
+RDNA4 AMD Windows
+([`shadow-sweeps.md`](../testing/gpu-tolerance/shadow-sweeps.md), "The exl3
 entry on the RX 7900 XTX" and the RX 9060 XT note after it); the RDNA3 AMD
 Windows, NVIDIA, AMDVLK and NVK ones are unconfirmed and stay until someone with
 that hardware runs exl3.

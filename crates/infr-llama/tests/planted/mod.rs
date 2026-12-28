@@ -1,4 +1,4 @@
-//! The mutation demonstrations (`docs/testing/gpu-tolerance.md`, "Mutations"; `--features mutations`):
+//! The mutation demonstrations (`docs/testing/gpu-tolerance/mutations.md`, "Mutations"; `--features mutations`):
 //! each bug planted in one loaded copy of a model, that copy driven on the backend under test and
 //! scored by the gate against the clean copy's CPU reference.
 //!
@@ -229,7 +229,7 @@ const LLAMA32: Target = Target {
 /// `Q4_K` one, which [`Bug::NibbleMap`] needs. Its sandwich norms renormalize each sublayer's
 /// output before the residual add, so a scale of the whole `ffn_down` never reaches the residual
 /// stream (planted there it moved the run's worst KL only 1.3 times off the clean run's,
-/// `docs/testing/gpu-tolerance.md`, "Mutations"); the post-FFN norm's gain is the weight whose scale
+/// `docs/testing/gpu-tolerance/mutations.md`, "Mutations"); the post-FFN norm's gain is the weight whose scale
 /// does. Its Float row is a smoke check of the
 /// cooperative-matrix f16 prefill path (`TABLE`), FloatNoCoopmat the fine one.
 const GEMMA3: Target = Target {
@@ -301,7 +301,7 @@ const SYNTHETIC: Target = Target {
 /// selections, with its own selections held to the row's routing near tie. Its weight bugs go
 /// into the routed expert banks. A 1% scale of one layer's whole down bank is on record as
 /// missed: the shared expert beside it is not scaled, and the run stays inside the row
-/// (`docs/testing/gpu-tolerance.md`, "Mutations").
+/// (`docs/testing/gpu-tolerance/mutations.md`, "Mutations").
 const MOE: Target = Target {
     key: forced::SYNTHETIC_MOE,
     table: forced::SYNTHETIC_MOE,
@@ -844,7 +844,7 @@ fn gpu_planted_router_bias() {
     demonstrate(&MOE, ForcedOn::Vulkan, &[("gpu", Float)], MOE_BUGS);
 }
 
-/// What the deep case is for (`docs/testing/gpu-tolerance.md`, "At depth"): Qwen3-0.6B with its full
+/// What the deep case is for (`docs/testing/gpu-tolerance/yarn-and-depth.md`, "At depth"): Qwen3-0.6B with its full
 /// attention narrowed to [`DEEP_WINDOW`] keys ([`Bug::FullAttentionWindow`]) passes the gate on
 /// its short prompts, which fit inside the window, and fails its deep rows, whose tail attends
 /// past it. The clean model passes both first, so the failure is the bug's.

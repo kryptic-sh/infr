@@ -9,7 +9,7 @@ gate still reports "mixed Linear data types", which fails once a card is in
 `SWITCHED_DEVICES`.
 
 Until then `scripts/score-gate-log.py` scores a saved gate log by that rule
-(`docs/testing/gpu-tolerance.md`, "In the gate").
+(`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "In the gate").
 
 - **RX 7900 XTX** (`d74f845f`, Mesa 26.3.2), prefill, F16-operand GEMMs beside
   F32 or Int8 tails: Qwen3-0.6B, ERNIE-0.3B Q4 and Ternary-Bonsai-2-2B `Q2_0`
@@ -35,7 +35,8 @@ Until then `scripts/score-gate-log.py` scores a saved gate log by that rule
 
   Decode: Qwen3.5-0.8B `gpu` and `gpu-ub32`, on every prompt. The cells that
   match a mixed-phase entry are not listed; the 2026-12-12 sweep's are in
-  `docs/testing/gpu-tolerance.md`, "Mixed phases, by model".
+  `docs/testing/gpu-tolerance/precision-and-op-tap.md`, "Mixed phases, by
+  model".
 
   LFM3 Q4 `gpu` 0 prefill was logged there too and now has the entry
   `lfm3-q4-gpu-prefill-mixed-f16-int8-rdna4`. It is outside the F16-operand

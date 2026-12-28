@@ -6,8 +6,9 @@ Owner request.
 
 The owner put this ahead of Bonsai and right after plan 23 (2026-12-06). The
 owner's rule and the refusals are in `docs/config.md` ("Rope scaling a model
-file declares"), the checks against llama.cpp in `docs/testing/gpu-tolerance.md`
-("Against llama.cpp: rope scaling a file declares").
+file declares"), the checks against llama.cpp in
+`docs/testing/gpu-tolerance/yarn-and-depth.md` ("Against llama.cpp: rope scaling
+a file declares").
 
 **Open: DeepSeek and the keys llama.cpp now reads for every arch.**
 `llama_model_base::load_hparams` at `89a6a470` (upstream #33032) reads

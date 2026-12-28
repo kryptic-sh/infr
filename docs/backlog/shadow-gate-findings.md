@@ -2,9 +2,9 @@
 
 2026-12-11.
 
-The findings are in `docs/testing/gpu-tolerance.md`, "Shadow sweeps by device".
-The `KNOWN_DEFECTS` entries that cite this item excuse them until they are fixed
-or go stale.
+The findings are in `docs/testing/gpu-tolerance/shadow-sweeps.md`, "Shadow
+sweeps by device". The `KNOWN_DEFECTS` entries that cite this item excuse them
+until they are fixed or go stale.
 
 Owed:
 

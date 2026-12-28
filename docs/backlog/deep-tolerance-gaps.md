@@ -3,8 +3,8 @@
 2026-12-01.
 
 **Kind:** accuracy gaps at depth, coverage gaps. The check is
-`gpu_deep_tolerance_*` (`docs/testing/gpu-tolerance.md`, "At depth"); its rows
-are `tolerance::DEEP_TABLE`.
+`gpu_deep_tolerance_*` (`docs/testing/gpu-tolerance/yarn-and-depth.md`, "At
+depth"); its rows are `tolerance::DEEP_TABLE`.
 
 - **Accuracy gaps at depth: every limit of a deep row looser than the same
   model's short row** (its steady bound), measured at `f67c4ced` plus the deep
@@ -55,7 +55,7 @@ are `tolerance::DEEP_TABLE`.
   change, so it needs its own accuracy argument), or computing the reference
   first and freeing it before the device run on the integrated GPU, so the two
   are not counted together. Not measured: the real peak against the estimate
-  (`docs/testing/gpu-tolerance.md`, "At depth").
+  (`docs/testing/gpu-tolerance/yarn-and-depth.md`, "At depth").
 - **Owed: the deep case at 16384 with `INFR_TOL_DEEP_EMULATE=1`.** The S9 floor,
   the Kahan removal (`6db877cb`), keeping the non-flash attention scores in f32
   (`bf49abc7`, 2026-12-17) and the chunked-prefill emulation (`1f858fd2`,

@@ -2,10 +2,10 @@
 
 2026-12-09.
 
-The fit and its figures are in `docs/testing/gpu-tolerance.md`, "The RDNA3
-cooperative-matrix accumulate". `CoopmatUnit::of` applies it to every `AmdRdna3`
-device, but it was fitted on the RX 7900 XTX under RADV (Mesa 26.3.1) only. Not
-tested:
+The fit and its figures are in `docs/testing/gpu-tolerance/findings.md`, "The
+RDNA3 cooperative-matrix accumulate". `CoopmatUnit::of` applies it to every
+`AmdRdna3` device, but it was fitted on the RX 7900 XTX under RADV (Mesa 26.3.1)
+only. Not tested:
 
 - **Drivers and devices:** AMD's proprietary driver, an RDNA3 iGPU. Whether the
   rule is the hardware's or comes from RADV's lowering is unknown.

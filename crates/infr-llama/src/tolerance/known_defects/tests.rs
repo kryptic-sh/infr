@@ -919,14 +919,14 @@ fn office_mx550_env() -> RunEnv {
     }
 }
 
-/// The cells the office machine's two GPUs actually reported (docs/testing/gpu-tolerance.md,
+/// The cells the office machine's two GPUs actually reported (docs/testing/gpu-tolerance/shadow-sweeps.md,
 /// "Shadow sweeps by device", office-infr, 2026-12-12), replayed through the real table.
 /// Every cell must match its entry: a ceiling below the measurement, a mistyped scope string
 /// or a missing entry fails here, where the table-with-shadow gate mode would only log an
 /// `UNEXPECTED:` line.
 /// The MX550 prompt 2 `first` `kl_max` cell was dropped after the Int8 floor re-judge
-/// (`docs/testing/gpu-tolerance.md`, "The per-row `kl_max` floor"): the floor passes it.
-/// The Xe1 prompt 1 decode `kl_max` cell was dropped too (`docs/testing/gpu-tolerance.md`,
+/// (`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The per-row `kl_max` floor"): the floor passes it.
+/// The Xe1 prompt 1 decode `kl_max` cell was dropped too (`docs/testing/gpu-tolerance/shadow-sweeps.md`,
 /// "The per-row `kl_max` floor"): it no longer fails.
 /// The Xe1 prompt 1 decode `kl_mean` cells and the MX550's prompt 0 decode `kl_max` and
 /// `gpu-ub32` prefill top-1 cells have no entry either: they do not fire on `dbc3dd9a1` (same doc).
@@ -1354,7 +1354,7 @@ pub(super) fn run_env_for(config: &str, device: &RunEnv) -> RunEnv {
 }
 
 /// Every non-PASS cell the RX 9060 XT (RDNA4, RADV, Mesa 26.3.1) reported in the shadow sweep of
-/// 2026-12-12 (docs/testing/gpu-tolerance.md, "Shadow sweeps by device", "linux-9060xt"), replayed
+/// 2026-12-12 (docs/testing/gpu-tolerance/shadow-sweeps.md, "Shadow sweeps by device", "linux-9060xt"), replayed
 /// through the real table, the cells existing entries cover included. Each `(model, config)` is one
 /// run: every cell must match an entry and every entry applicable to it must match a cell. Every
 /// entry that applies to the card must also have been hit, except those of a model the run skipped,

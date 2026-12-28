@@ -27,15 +27,15 @@ cases have these gaps:
   allowance per step, so a fault inside it passes: `exp` is allowed `3 + 2·|x|`
   ulp, so a SiLU off by a few ulp at a large gate is not seen.
 - Follow-up for S5f: the softmax's row-sum check (`row_sum_score`, in
-  `docs/testing/gpu-tolerance.md`, "Elementwise per-kernel cases (plan 23 S5g)")
-  cancels the `exp`; the attention kernels normalise the same way (the output is
-  `Σ P'·V / l'` with `l'` the GPU's own sum of its `P'`), so with a V column of
-  ones that column's outputs are `Σ P' / l'` and the `exp` cancels there too. It
-  cancels only where the kernel sums `l` from the same `P` it multiplies V by:
-  where P is rounded to f16 for the PV product and `l` is summed from the f32
-  values (or the other way round), the rounding of P stays in the column, so the
-  check would measure that rounding, not the reduction. Read each kernel's `l`
-  before adding it.
+  `docs/testing/gpu-tolerance/findings.md`, "Elementwise per-kernel cases (plan
+  23 S5g)") cancels the `exp`; the attention kernels normalise the same way (the
+  output is `Σ P'·V / l'` with `l'` the GPU's own sum of its `P'`), so with a V
+  column of ones that column's outputs are `Σ P' / l'` and the `exp` cancels
+  there too. It cancels only where the kernel sums `l` from the same `P` it
+  multiplies V by: where P is rounded to f16 for the PV product and `l` is
+  summed from the f32 values (or the other way round), the rounding of P stays
+  in the column, so the check would measure that rounding, not the reduction.
+  Read each kernel's `l` before adding it.
 - S5f's attention cases are exposed to the driver's `exp`: their floors are
   computed with the host's near-exact `exp`, and their outputs pass every score
   through the GPU's. Intel Xe1 (ANV) and NVIDIA MX550 have since passed all

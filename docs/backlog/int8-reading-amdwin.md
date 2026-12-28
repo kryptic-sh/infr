@@ -6,8 +6,9 @@
 what is open is extending it with the per-build and per-column work below.
 
 The int8 GEMVs were measured under AMD Windows 26.11.2 on the RX 9060 XT (RDNA4)
-and a Raphael iGPU (RDNA2); the figures are in `docs/testing/gpu-tolerance.md`,
-"Measured, not declared: AMD's Windows driver on RDNA2 and RDNA4". Open:
+and a Raphael iGPU (RDNA2); the figures are in
+`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "Measured, not declared:
+AMD's Windows driver on RDNA2 and RDNA4". Open:
 
 - Declare Raphael's readings: every build matched one candidate.
   `measures_subgroup_tree` admits RADV alone and `int8_reading` picks a reading

@@ -70,10 +70,10 @@ To fix:
    nothing tests the layer-span `part_of_routed` mark in the seam's graph
    builder.
 3. **To re-measure:** the cost of `quant_q8.experts_hi` (changelog and
-   `docs/testing/gpu-tolerance.md`, "Speed") was measured before PR #111, which
-   adds prefetch registers to the `_hi` builds. The changelog entry for PR #111
-   says "instead of byte by byte", which is true of the scales only; activations
-   and nibbles were word loads already.
+   `docs/internals/int8-activations.md`, "Speed") was measured before PR #111,
+   which adds prefetch registers to the `_hi` builds. The changelog entry for PR
+   #111 says "instead of byte by byte", which is true of the scales only;
+   activations and nibbles were word loads already.
 
 **Left from #112, #117, #118 and their follow-ups (read, nothing run on a
 GPU):**

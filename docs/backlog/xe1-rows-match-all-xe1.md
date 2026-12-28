@@ -30,5 +30,6 @@ iGPUs, take the same rows. The MX550 rows, by contrast, are pinned by
 - **What it would take:** pin the rows by `device_id` until other parts are
   measured, or give `intel_shader_core_count` iGPU ids and scale by EU count.
   The latter moves that function away from llama.cpp, which it copies word for
-  word today. The first Intel Xe1 gate runs (`docs/testing/gpu-tolerance.md`)
-  record the same Xe-LP-only evidence for one row, not for the others.
+  word today. The first Intel Xe1 gate runs
+  (`docs/testing/gpu-tolerance/shadow-sweeps.md`) record the same Xe-LP-only
+  evidence for one row, not for the others.

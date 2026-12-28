@@ -220,14 +220,14 @@ function, and these are the ones that load once and run many times:
 | The `gpu_seam_tolerance_*` tests                                                                                                | one per test                     | the forced runs of one model inside each                                        |
 | The CPU tests in CI (`forced_run_reproduces_the_cpu_reference_on_every_path`, `tolerance_gate_goes_red_on_a_scaled_weight_cpu`) | one per test                     | little in time (synthetic models); they are where the identity check runs in CI |
 
-**With the reference cache** (`docs/testing/gpu-tolerance.md`, "The reference
-cache"). On a warm cache `Reference::cached` serves the reference, and the CPU
-reference backend is built only for a miss and for the canary (the shortest
-prompt recomputed). Residency adds little there: the misses and the canary of
-one model share one `CpuReference` resident. The time it saves is on the Vulkan
-side, which the cache does not touch. `infr tune check` calls `gate::check`,
-which passes no reference cache, so its CPU reference is computed every time
-(the remaining callers in
+**With the reference cache** (`docs/testing/gpu-tolerance/reference-cache.md`,
+"The reference cache"). On a warm cache `Reference::cached` serves the
+reference, and the CPU reference backend is built only for a miss and for the
+canary (the shortest prompt recomputed). Residency adds little there: the misses
+and the canary of one model share one `CpuReference` resident. The time it saves
+is on the Vulkan side, which the cache does not touch. `infr tune check` calls
+`gate::check`, which passes no reference cache, so its CPU reference is computed
+every time (the remaining callers in
 [`reference-cache-uncovered`](../backlog/reference-cache-uncovered.md)).
 
 **The API, as the reference cache is shaped.** The library reads no environment
@@ -312,9 +312,9 @@ code:
   the default configuration a streamed model's logits are the resident ones bit
   for bit at the same prefill chunk (its step 4's
   `streamed_quant_takes_the_resident_kernels`; "weights streamed, KV resident"
-  row of the table in `docs/testing/gpu-tolerance.md`, "Placement and the
-  prefill chunk"). Streamed placement settles on a smaller chunk on its own, so
-  the chunk must be pinned to the resident one.
+  row of the table in `docs/testing/gpu-tolerance/findings.md`, "Placement and
+  the prefill chunk"). Streamed placement settles on a smaller chunk on its own,
+  so the chunk must be pinned to the resident one.
 - **A streamed model whose cache holds every block runs near resident speed.**
   `docs/internals/disk-streaming.md` §9, RX 7900 XTX, tg128: Qwen3-1.7B 469
   against 479 t/s, ERNIE-4.5-0.3B 444 against 450; prefill within noise; on the
@@ -398,12 +398,12 @@ handles each `Gguf` keeps open (one per shard, **guess**).
 
 What each transition costs, from the code:
 
-| Transition        | Re-done                                                                                                                                                                      | Measured?                                                                                                                                                                                                                                                                                                                                           |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Declared → Parked | `SeamModel::load_with` (parse, map, tokenizer), `OaiRenderer::open_with_tokenizer` (opens the GGUF and the tokenizer again)                                                  | not measured: time and host bytes per model                                                                                                                                                                                                                                                                                                         |
-| Parked → Resident | device creation, tuning resolve, the fit, weight upload (from the mapping, or through the host tier), pipeline creation (from the pipeline cache file when warm), slot forks | the startup log prints `warmup: pipelines compiled in` and `slots: … ready in`; `docs/testing/gpu-tolerance.md`, "The reference cache", records ERNIE-21B's first GPU run at 6.4 s against 1.1 s after; `pcache.rs` records about 5 s of cold pipeline creation for a DiffusionGemma forward. Split by part, warm and cold page cache: not measured |
-| Resident → Parked | queue idle, drop: frees weights, every slot's KV (the prefix cache is lost), the host tier, pipelines; saves the pipeline cache                                              | not measured: time to drop, and the room returned against the room taken                                                                                                                                                                                                                                                                            |
-| Demote / promote  | slots evicted or filled; no rebuild (slices D1 to D3)                                                                                                                        | decode at an evicting budget is the `docs/internals/disk-streaming.md` §9 figures above; the time to give back and refill a share: not measured                                                                                                                                                                                                     |
+| Transition        | Re-done                                                                                                                                                                      | Measured?                                                                                                                                                                                                                                                                                                                                                           |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Declared → Parked | `SeamModel::load_with` (parse, map, tokenizer), `OaiRenderer::open_with_tokenizer` (opens the GGUF and the tokenizer again)                                                  | not measured: time and host bytes per model                                                                                                                                                                                                                                                                                                                         |
+| Parked → Resident | device creation, tuning resolve, the fit, weight upload (from the mapping, or through the host tier), pipeline creation (from the pipeline cache file when warm), slot forks | the startup log prints `warmup: pipelines compiled in` and `slots: … ready in`; `docs/testing/gpu-tolerance/reference-cache.md`, "The reference cache", records ERNIE-21B's first GPU run at 6.4 s against 1.1 s after; `pcache.rs` records about 5 s of cold pipeline creation for a DiffusionGemma forward. Split by part, warm and cold page cache: not measured |
+| Resident → Parked | queue idle, drop: frees weights, every slot's KV (the prefix cache is lost), the host tier, pipelines; saves the pipeline cache                                              | not measured: time to drop, and the room returned against the room taken                                                                                                                                                                                                                                                                                            |
+| Demote / promote  | slots evicted or filled; no rebuild (slices D1 to D3)                                                                                                                        | decode at an evicting budget is the `docs/internals/disk-streaming.md` §9 figures above; the time to give back and refill a share: not measured                                                                                                                                                                                                                     |
 
 ## One memory budget across models
 
@@ -622,11 +622,11 @@ Under the accuracy rule, every slice shows its output unchanged:
   (`verify` mode). For serve, a model parked and loaded again answers a fixed
   prompt with the same logits row as one never parked, and a model demoted and
   promoted again the same as one never demoted. This holds only when the
-  placement is the same: `docs/testing/gpu-tolerance.md`, "Placement and the
-  prefill chunk", records that the prefill chunk alone changes greedy tokens. So
-  the first load's placement (context, chunk, KV formats) is recorded and kept
-  through demotion and reload, a reload that cannot reproduce it is refused
-  (decision 8), and the test asserts the placement first.
+  placement is the same: `docs/testing/gpu-tolerance/findings.md`, "Placement
+  and the prefill chunk", records that the prefill chunk alone changes greedy
+  tokens. So the first load's placement (context, chunk, KV formats) is recorded
+  and kept through demotion and reload, a reload that cannot reproduce it is
+  refused (decision 8), and the test asserts the placement first.
 - **Stale state** (the project has shipped bugs of this class: the recurrent
   state inherited after a reset or warmup, rings recycled before a rewind,
   forked rings sized from the wrong chunk, Q8_0 seeds without scales): the first

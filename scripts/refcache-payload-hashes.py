@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Compare the CPU references two machines stored in the tolerance gate's reference cache
-(docs/testing/gpu-tolerance.md, "The reference cache").
+(docs/testing/gpu-tolerance/reference-cache.md, "The reference cache").
 
     python3 scripts/refcache-payload-hashes.py list --name NAME [--out FILE]
         [--gen GENERATION] [--jobs N] [DIR]

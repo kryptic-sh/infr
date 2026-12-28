@@ -4,8 +4,9 @@
 
 The candidate for the RX 9060 XT under AMD Windows is `attn_mrows.min_rows = 3`
 with `attn_mrows.min_kv = 4096`. The owner's rule (c) judges it on a spread of
-chunk heights 2 to 7 and the default (`docs/testing/gpu-tolerance.md`, "Gating a
-route change at depth").
+chunk heights 2 to 7 and the default
+(`docs/testing/gpu-tolerance/yarn-and-depth.md`, "Gating a route change at
+depth").
 
 **It fails already.** The d4096 half of the spread is complete, and the row adds
 an exceedance the default does not have: Int8 (`gpu`) decode logit deviation is

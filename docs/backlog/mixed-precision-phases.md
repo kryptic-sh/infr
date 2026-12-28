@@ -2,8 +2,9 @@
 
 2026-12-01.
 
-Plan 23 S1's precision report (`docs/testing/gpu-tolerance.md`, "The precision
-report") over every configuration the gate runs (`gate::runs_for`), from
+Plan 23 S1's precision report
+(`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The precision report")
+over every configuration the gate runs (`gate::runs_for`), from
 `measure_precision` on all three gate prompts with four decode steps, short
 prompts only (no deep case was inventoried). Per plan 23 a phase whose Linears
 mix data types is a known defect: S5 lists these, S6 fails them. Report only:
@@ -11,7 +12,7 @@ nothing here changed a bound or a verdict.
 
 Measured on the Windows box, 2026-12-01: Vulkan0 RX 7900 XTX and Vulkan1 Raphael
 iGPU, both on the AMD Windows driver. The per-configuration table is in
-`docs/testing/gpu-tolerance.md`, "The precision report".
+`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The precision report".
 
 The mixed phases, with the Linear kernels of each data type the report named:
 
@@ -32,9 +33,10 @@ The mixed phases, with the Linear kernels of each data type the report named:
   ERNIE Q4, Gemma-3, LFM3 Q4 and Qwen3-0.6B, and LFM3 Q4's
   `gpu-prefill-mixed-f32-f16-i8` one, are removed, and on the Raphael iGPU ERNIE
   Q4's, Gemma-3's, Qwen3-0.6B's and LFM3 Q4's decode ones
-  (`docs/testing/gpu-tolerance.md`, "The stale AMD Windows entries"); which
-  commit cleared them was not isolated (`8bef1c62` is the first candidate). LFM3
-  Q4's two `rdna2-win` prefill ones stay: prompts 1 and 2 still mix.
+  (`docs/testing/gpu-tolerance/shadow-sweeps.md`, "The stale AMD Windows
+  entries"); which commit cleared them was not isolated (`8bef1c62` is the first
+  candidate). LFM3 Q4's two `rdna2-win` prefill ones stay: prompts 1 and 2 still
+  mix.
 - **Prefill mixes with no entry on the RX 9060 XT under AMD Windows** (driver
   26.12.1; Qwen3-0.6B, ERNIE Q4 and LFM3 Q4 on `dbc3dd9a1`, Qwen3.5-0.8B and
   Qwen3-1.7B on a build of `66c3a807c` from before its rebase), logged
@@ -51,7 +53,7 @@ The mixed phases, with the Linear kernels of each data type the report named:
   `native_gemm_mmq_*` and `native_mmv_mrow_*`. The cell was refused before the
   per-forward emulation and has no mixed-phase entry. Its first-position
   `kl_max` is undecided under the strict limit
-  ([figures](../testing/gpu-tolerance.md#the-stale-amd-windows-entries)).
+  ([figures](../testing/gpu-tolerance/shadow-sweeps.md#the-stale-amd-windows-entries)).
   Qwen3.5-0.8B (the build that landed as `11c083cd8`) `gpu` and `gpu-ub32`
   prompts 1 and 2 prefill, logged `UNEXPECTED` with no entry, mix F32
   `native_q8_0` with Int8/b32 `native_gemm_mmq_*` (also `native_gemm_dp4a_*` on
@@ -101,10 +103,10 @@ By code reading only, to confirm on that device (plan 23's expected list):
 default there: K-quant decode Linears on f32, the rest int8; the RX 580 class
 and any device the tuning table marks so), and possibly the RDNA4 Windows int8
 cooperative-matrix row. The RX 9060 XT RADV Q4_K float-decode row is measured:
-`docs/testing/gpu-tolerance.md`, "linux-9060xt: RX 9060 XT RADV (2026-12-12)",
-"Mixed phases, by model". Not inventoried: the deep (16K) cases, whose attention
-may take other kernels; routed-expert models (whose f32 router was exempted by
-declaration in plan 23 S5i on 2026-12-10; on RX 7900 XTX, Qwen3-30B-A3B Q4_K_M
-shipped prefill still mixes `F16-operand` dense projections with
-`Int8/b32-outlier` experts, while with `coopmat=false` prefill reports `Int8`
-unmixed with `router F32`).
+`docs/testing/gpu-tolerance/shadow-sweeps.md`, "linux-9060xt: RX 9060 XT RADV
+(2026-12-12)", "Mixed phases, by model". Not inventoried: the deep (16K) cases,
+whose attention may take other kernels; routed-expert models (whose f32 router
+was exempted by declaration in plan 23 S5i on 2026-12-10; on RX 7900 XTX,
+Qwen3-30B-A3B Q4_K_M shipped prefill still mixes `F16-operand` dense projections
+with `Int8/b32-outlier` experts, while with `coopmat=false` prefill reports
+`Int8` unmixed with `router F32`).

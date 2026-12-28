@@ -13,7 +13,8 @@ RDNA2, RDNA3 and RDNA4 excepted. Reproducing the GPU's orders would make the
 emulation's f16 roundings land with the GPU's.
 
 The evidence, the Xe1 float `ub32` prefill miss localised per op: recorded in
-`docs/testing/gpu-tolerance.md`, "The Xe1 float `ub32` miss, localised per op".
+`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The Xe1 float `ub32`
+miss, localised per op".
 
 Not checked: native `inversesqrt` in `qk_norm_rope` on its own; the split `ub32`
 attention path (`attn_kv_bda`, `attn_partial_bda`, `attn_combine`) with the f64

@@ -41,7 +41,7 @@ fn coopmat_alignment_exponent(pair: [(f16, f16); 2]) -> Option<i32> {
 }
 
 /// One step of RDNA3's WMMA accumulate: the accumulator `acc` and the products of the operand
-/// pairs `(x, w)` at K = 2i and 2i + 1. The rule as fitted (docs/testing/gpu-tolerance.md, "The
+/// pairs `(x, w)` at K = 2i and 2i + 1. The rule as fitted (docs/testing/gpu-tolerance/findings.md, "The
 /// RDNA3 cooperative-matrix accumulate", has what it was fitted on; it was not fitted on other
 /// tiles or on non-AMD devices):
 ///
@@ -138,7 +138,7 @@ fn floor_to_multiple(v: f64, q: f64) -> f64 {
 }
 
 /// One group of RDNA4's WMMA accumulate: the accumulator `acc` and the products of four operand
-/// pairs `(x, w)` at consecutive K. The rule as fitted (docs/testing/gpu-tolerance.md, "The RDNA4
+/// pairs `(x, w)` at consecutive K. The rule as fitted (docs/testing/gpu-tolerance/findings.md, "The RDNA4
 /// cooperative-matrix accumulate", has what it was fitted on; one probed output, far below `E`,
 /// does not follow it), with `h` = [`COOPMAT_PRODUCT_HEADROOM`] and `A` = [`COOPMAT_ALIGN_BITS`]:
 ///
@@ -259,7 +259,7 @@ fn coopmat_xe1_pair(acc: f32, pair: [(f32, f32); 2]) -> f32 {
 
 /// One 8x8x16 multiply-add of the Xe1 (DG2) matrix unit for one output: the accumulator `acc` and
 /// `x · w` over at most `COOPMAT_XE1_K` operands, already rounded to f16 or bf16; missing ones
-/// are zero. The rule as fitted (docs/testing/gpu-tolerance.md, "The Xe1 cooperative-matrix
+/// are zero. The rule as fitted (docs/testing/gpu-tolerance/findings.md, "The Xe1 cooperative-matrix
 /// accumulate", has what it was fitted on and what tested it):
 ///
 /// - The products are taken in pairs, K and K + 1, one pair a step (`coopmat_xe1_pair`).

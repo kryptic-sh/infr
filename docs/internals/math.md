@@ -843,9 +843,9 @@ so a device that does not fails with the differing block printed.
   `quant_f8_row`, `quant_turbo`, and `native_mmv_mrow`'s fused quantizer),
   because the GPU codes must equal the host emulation bit for bit on every
   driver, which the gate's emulated CPU reference relies on
-  (`docs/testing/gpu-tolerance.md`, "The emulated reference"). `roundEven` stays
-  native: it is exact by definition. The parity tests (`quant_kv_parity.rs`,
-  `quant_emulation_parity.rs`,
+  (`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The emulated
+  reference"). `roundEven` stays native: it is exact by definition. The parity
+  tests (`quant_kv_parity.rs`, `quant_emulation_parity.rs`,
   `quant_q8_matches_the_hosts_ties_to_even_exactly`) hold equality, with
   rounding ties of both kinds in the fixtures.
 - **The NVFP4 scale decode** builds its power of two with `ldexp`, exact for an

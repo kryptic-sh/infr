@@ -12,5 +12,5 @@ Needs a discrete Xe1 card; the only one we get figures from is a contributor's.
   tolerance test fails at position 8275 in the one-code Int8 configuration's
   decode, with the discrete rows and, further off, with the defaults before
   them. gemma-3-1b is documented as unstable in
-  [`gpu-tolerance.md`](../testing/gpu-tolerance.md); whether this is the same
-  effect was not checked.
+  [`int8-activations.md`](../internals/int8-activations.md); whether this is the
+  same effect was not checked.

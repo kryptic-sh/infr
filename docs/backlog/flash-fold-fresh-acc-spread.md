@@ -5,8 +5,8 @@
 **Tag:** vulkan · accuracy · tolerance
 
 The `fresh_acc` and fold spread on the RX 7900 XTX under RADV passes at 16k and
-not at 32k ([`gpu-tolerance.md`](../testing/gpu-tolerance.md), "Qwen3-0.6B at
-32k on RDNA3 against the 16k rows").
+not at 32k ([`yarn-and-depth.md`](../testing/gpu-tolerance/yarn-and-depth.md),
+"Qwen3-0.6B at 32k on RDNA3 against the 16k rows").
 
 **Open:**
 

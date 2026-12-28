@@ -57,8 +57,8 @@ them that state an order are held bit for bit by
   product reassociated inside an explicit `fma` (`fma(I·s, dA, ·)` for
   `fma(I·dA, s, ·)`), and product reassociation combined with a contraction. The
   forms that are enumerated, and what each device measured, are in
-  `docs/testing/gpu-tolerance.md`, "The int8 minimum term's form on each
-  driver".
+  `docs/testing/gpu-tolerance/findings.md`, "The int8 minimum term's form on
+  each driver".
 
 - The two-pass arm of `gemm.mmq_lo` (`native_gemm_mmq_q2_0` and the other
   formats without a `_lo` build, declaring `Q8_TWO_CODE`) has a tag test

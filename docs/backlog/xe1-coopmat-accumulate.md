@@ -2,8 +2,8 @@
 
 2026-12-27.
 
-The rule and its evidence are in `docs/testing/gpu-tolerance.md`, "The Xe1
-cooperative-matrix accumulate"; it is `Order::CoopmatXe1`. Open:
+The rule and its evidence are in `docs/testing/gpu-tolerance/findings.md`, "The
+Xe1 cooperative-matrix accumulate"; it is `Order::CoopmatXe1`. Open:
 
 - **No floor uses it.** `CoopmatUnit` has no Xe1 arm: the harness has no case on
   an 8x8x16 tile, the only one measured. The arm comes with the first such case.

@@ -266,7 +266,8 @@ makes a command buffer fail.
 - **Porting it** takes `Backend::op_phase` on the Metal backend, an op opened
   per graph op with its index where `exec.rs` walks the graph, and a `Precision`
   or `Rounds` mark where `exec.rs` and `exec/` pick each kernel, with the same
-  buffer check as Vulkan's (`docs/testing/gpu-tolerance.md`, "The precision
+  buffer check as Vulkan's
+  (`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The precision
   report"). Read from the shaders on 2026-12-06 and not run: the quantized
   `linear_*` GEMVs sum in f32 over exactly decoded weights; `HGEMM_KERNEL` takes
   f16 activations and f16-staged weights with f32 accumulation;

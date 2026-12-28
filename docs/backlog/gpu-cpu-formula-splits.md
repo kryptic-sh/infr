@@ -18,5 +18,6 @@ given slices. DeltaNet is out of scope there until an inventory names it, and
 F32-weight Linears are the ones to add.
 
 **Effect: not measured separately.** The op tap's worst blocks for these ops
-(DeltaNet and the activations) are in `docs/testing/gpu-tolerance.md`, "The op
-tap"; each such figure also holds the op's other differences.
+(DeltaNet and the activations) are in
+`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The op tap"; each such
+figure also holds the op's other differences.

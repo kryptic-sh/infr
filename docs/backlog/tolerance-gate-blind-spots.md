@@ -29,8 +29,8 @@ Routed-expert (MoE) models:
   (`nc_gemm_choice`'s `mmq` tile) and the dense decode GEMVs have no outlier
   handling; Windows has run none of it.
 - **The float alternatives' decode and prefill cost** was timed once, not in a
-  quiet window (`docs/testing/gpu-tolerance.md`, "Cost." in "MoE routing, int8
-  against float", with the A/B commands).
+  quiet window (`docs/testing/gpu-tolerance/findings.md`, "Cost." in "MoE
+  routing, int8 against float", with the A/B commands).
 - **The CPU production path is far from the reference on both MoE models**
   (forced: 1003 and 1135 selections differ). Next: rerun `cpu_act_quant`'s
   `per_position_against_the_reference` with the router and expert banks

@@ -108,15 +108,15 @@ shape a decision branches on, on every device it ships to.
   tokens, so **earlier MoE decode figures do not compare with `llama-bench`'s**,
   nor with later ones. Dense models compute the same either way.
 - **`text`** prefills, and fills the depth, from a built-in text (the GPU
-  tolerance gate's frozen deep-context prompt, `docs/testing/gpu-tolerance.md`:
-  infr's own docs and code, no repetition), and decodes the model's own greedy
-  tokens, as a real session does. **`text:FILE`** does the same from FILE. A
-  text that holds fewer tokens than the run feeds is refused, never repeated;
-  the built-in text is 52715 tokens in Qwen3's tokenizer, so prompt plus depth
-  stays below that there. Use it for realistic MoE numbers: random ids load the
-  experts unlike text does (on Qwen3-30B-A3B one expert per layer takes most of
-  a random prompt, `docs/perf/cpu.md`, "The bench prompt's routing, before and
-  after").
+  tolerance gate's frozen deep-context prompt,
+  `docs/testing/gpu-tolerance/yarn-and-depth.md`: infr's own docs and code, no
+  repetition), and decodes the model's own greedy tokens, as a real session
+  does. **`text:FILE`** does the same from FILE. A text that holds fewer tokens
+  than the run feeds is refused, never repeated; the built-in text is 52715
+  tokens in Qwen3's tokenizer, so prompt plus depth stays below that there. Use
+  it for realistic MoE numbers: random ids load the experts unlike text does (on
+  Qwen3-30B-A3B one expert per layer takes most of a random prompt,
+  `docs/perf/cpu.md`, "The bench prompt's routing, before and after").
 
 The ids are drawn as `llama-bench` draws them (uniform over the vocabulary, one
 id per step), not the same ids: infr's are a fixed-seed xorshift stream (the

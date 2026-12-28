@@ -6,8 +6,8 @@
 
 `mla_sg` now marks the two adds that take a batch of keys into its running sums
 `precise`. What made that necessary, and the figures before and after it, are in
-[`gpu-tolerance.md`](../testing/gpu-tolerance.md), "`mla_sg`'s running sums on
-AMD's Windows 26.12.1".
+[`findings.md`](../testing/gpu-tolerance/findings.md), "`mla_sg`'s running sums
+on AMD's Windows 26.12.1".
 
 **Owed for the fix:**
 

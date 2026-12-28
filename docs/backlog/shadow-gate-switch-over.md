@@ -24,9 +24,9 @@ already and is not read by `settle`), and carry them into the run outcome so
 `infr tune check` sees them too (`gate::evaluate_with` adds them to `failures`
 only under `GateMode::Emulated`); add a test that an `UNEXPECTED` verdict fails
 the test (and that a matched known defect does not); update plan 23 S9,
-`docs/testing/gpu-tolerance.md` (the `TableWithShadow` paragraph and the
-known-defects section) and the CHANGELOG. Do it once the blocker holds, or the
-first run on a machine goes red on cells nobody entered.
+`docs/testing/gpu-tolerance/precision-and-op-tap.md` (the `TableWithShadow`
+paragraph and the known-defects section) and the CHANGELOG. Do it once the
+blocker holds, or the first run on a machine goes red on cells nobody entered.
 
 Known limit to carry into it: the bound is `SHADOW_KL_MULTIPLE` x the emulated
 offset, so a bias smaller than the emulation's own offset at a prompt passes

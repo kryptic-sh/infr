@@ -380,7 +380,7 @@ pub(super) const PARAMS: &[Param] = &[
                intel-xe1-discrete-gemm-mmq-lo turns it on for the 16 formats other than @q2_0 \
                and @pq2_0 on discrete Intel Xe1 under Mesa ANV: the row costs speed; its reason \
                is accuracy: the deep Qwen3 test, with @q2_0 and @pq2_0 off for speed because \
-               both pass their gates on one code there; see docs/testing/gpu-tolerance.md)",
+               both pass their gates on one code there; see docs/internals/int8-activations.md)",
         default: |_, _| Value::Bool(false),
         get: |t, q| Value::Bool(t.gemm_mmq_lo[q.expect("qualified")]),
         set: |t, q, v| t.gemm_mmq_lo[q.expect("qualified")] = v.flag(),

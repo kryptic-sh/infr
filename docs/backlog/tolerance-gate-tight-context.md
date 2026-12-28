@@ -17,7 +17,8 @@ cache of the prompt plus 34 rows against a padded one: Qwen3-0.6B takes
 
 The emulation tests already pad for this: `pad_kv_rows` in
 `crates/infr-llama/tests/gpu_emulated_reference.rs`, and "Attention over a whole
-model" in [`docs/testing/gpu-tolerance.md`](../testing/gpu-tolerance.md).
+model" in
+[`precision-and-op-tap.md`](../testing/gpu-tolerance/precision-and-op-tap.md).
 `a_context_short_of_the_deep_floor_keeps_its_prefill_tail_on_f32_attention`
 relies on the refusal on purpose.
 

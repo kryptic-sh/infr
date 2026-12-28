@@ -73,7 +73,8 @@ first-position max KL drops from `2.1543e-5`/`2.9733e-4`/`4.1926e-5` to
 2026-12-25):** On the RX 7900 XTX (Mesa RADV 26.3.1, `3afff3b0`),
 `gemm.coopmat_fresh_acc=true` worsened `lfm3-f16` p0 first-position max KL by
 `+28%` (`1.2284e-4` -> `1.5718e-4`), confirming RDNA3's excess is not the RDNA4
-accumulate-bias bug ([`testing/gpu-tolerance.md`](../testing/gpu-tolerance.md),
+accumulate-bias bug
+([`testing/gpu-tolerance/findings.md`](../testing/gpu-tolerance/findings.md),
 "The RDNA3 cooperative-matrix accumulate"), whereas `gemm.float_coopmat=false`
 drops first-position max KL 321x (`3.8309e-7`, `cos_min=1.000000`), prefill max
 KL 33x (`3.4986e-7`), and decode max KL 9.5x (`3.0951e-7`). A 2026-12-25
@@ -173,8 +174,8 @@ spills). On RDNA4 under RADV (`radv-rdna4-coopmat-fresh-acc`), K-quant depth
 prefill (`pp512@d16384`/`d32768`) reads `+2.1%` to `+3.2%` with zero speed loss
 and clears the `qwen3-1.7b` and `lfm3-q4` prompt 0 accuracy excesses
 ([`perf/devices/rx9060xt-radv.md`](../perf/devices/rx9060xt-radv.md) and
-[`testing/gpu-tolerance.md`](../testing/gpu-tolerance.md)). One-row decode and
-small-`m` multi-row GEMVs are unaffected.
+[`testing/gpu-tolerance/findings.md`](../testing/gpu-tolerance/findings.md)).
+One-row decode and small-`m` multi-row GEMVs are unaffected.
 
 ### `gemm.q2_warp@<format>`
 
@@ -354,8 +355,8 @@ tier's `Q4_K` `Linear` keeps `native_warp_gemm`. `kernels.vulkan.mmq_fallback`
     off (`+41.6%` to `+50.5%` on Bonsai `Q2_0`/`PQ2_0` `pp512`).
   - Discrete Intel Xe1 under Mesa ANV: `intel-xe1-discrete-gemm-mmq-lo` turns on
     the 16 formats other than `@q2_0` and `@pq2_0` (for the deep Qwen3 tolerance
-    test, [`testing/gpu-tolerance.md`](../testing/gpu-tolerance.md), "Two int8
-    codes per activation").
+    test, [`internals/int8-activations.md`](../internals/int8-activations.md),
+    "Two int8 codes per activation").
 
 Decides whether the non-coopmat tier's int8 prefill GEMMs run on two int8 codes
 per activation (~16-bit activation precision at the cost of a second int8 dot).
@@ -461,8 +462,8 @@ its int8 multi-row GEMV must match decode.
 
 On RADV, summing 32-element runs in `q4k_t128` went from 128 to 192 VGPRs and
 3002 to 3065 instructions vs a single running sum (`60b4e837a`, 2026-12-22); see
-[`testing/gpu-tolerance.md`](../testing/gpu-tolerance.md) for the float and
-mixed-prefill tolerance findings.
+[`testing/gpu-tolerance/findings.md`](../testing/gpu-tolerance/findings.md) for
+the float and mixed-prefill tolerance findings.
 
 ### `gemm.kq_fma_split_k`
 

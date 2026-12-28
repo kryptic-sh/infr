@@ -686,7 +686,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     // ── shadow-gate-findings P3: gemma3-1b Int8 decode mixes F32 + Int8 on Intel Xe1 (ANV) and
     //    NVIDIA MX550 with a signature unlike RADV's (office-infr, 2026-12-12; the run is in
-    //    docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). The mix is the work of the
+    //    docs/testing/gpu-tolerance/shadow-sweeps.md, "Shadow sweeps by device"). The mix is the work of the
     //    `gemv.kq_warp` rows, so each scope is its row's match: every integrated Xe1 under ANV,
     //    and the MX550 by its device id. A discrete Arc, or another NVIDIA part of the bucket,
     //    runs neither row and does not mix.
@@ -737,7 +737,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                with Int8/b32 native_mmv_mrow_q5_0_o4_m4/q8_0_o4_m4 on all 3 prompts",
     },
     // ── shadow-gate-findings P3: the same mixing on the NVIDIA MX550, whose first/prefill cells
-    //    also miss (office-infr, 2026-12-12; docs/testing/gpu-tolerance.md, "Shadow sweeps by
+    //    also miss (office-infr, 2026-12-12; docs/testing/gpu-tolerance/shadow-sweeps.md, "Shadow sweeps by
     //    device") ─────────────────────────────────────────────────────────────────────────────
     KnownDefect {
         id: "gemma3-1b-gpu-int8-decode-mixed-mx550",
@@ -1222,7 +1222,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                run on the MX550 with mmv_mrow.max_out_f lifted)",
     },
     // ── shadow-gate-findings: the RX 9060 XT (RDNA4 RADV, Mesa 26.3.1) cells, linux-9060xt run of
-    //    2026-12-12 (docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). ERNIE, LFM3 and
+    //    2026-12-12 (docs/testing/gpu-tolerance/shadow-sweeps.md, "Shadow sweeps by device"). ERNIE, LFM3 and
     //    Qwen3.5 entries are scoped here. Those models also ran on the RX 7900 XTX and the
     //    Raphael iGPU on 2026-12-13 (same doc, "linux-xtx"); the scope has not been widened. The
     //    LFM3 Q4 `gpu` prompt 0 and `gpu-ub32` prefill notes follow the run of 2026-12-26 (same
@@ -1241,7 +1241,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                radv-rdna4-q4k-decode-float tuning row sets mmv_mw.decode_int8@q4_k=false) with \
                Int8/b32 Q6_K GEMVs (native_mmv_mrow_q6k_m4_res/o4_m4). Some Q6_K decode \
                (native_q6k) is F32. Scoped to RDNA4 RADV; this model's RX 7900 XTX and Raphael \
-               runs: docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               runs: docs/testing/gpu-tolerance/shadow-sweeps.md, \"linux-xtx\".",
     },
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-ub32-decode-mixed-rdna4",
@@ -1257,7 +1257,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                (the radv-rdna4-q4k-decode-float tuning row sets mmv_mw.decode_int8@q4_k=false) \
                with Int8/b32 Q6_K GEMVs (native_mmv_mrow_q6k_m4_res/o4_m4). Some Q6_K decode \
                (native_q6k) is F32. Scoped to RDNA4 RADV; this model's RX 7900 XTX and Raphael \
-               runs: docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               runs: docs/testing/gpu-tolerance/shadow-sweeps.md, \"linux-xtx\".",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-prefill-mixed-f16-int8-rdna4",
@@ -1275,7 +1275,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                3.586e-3 and mean 1.790e-3, inside the Int8 bound (1.224e-2 and 5.793e-3) and \
                outside the F16-operand floor (1.0e-4 and 2.0e-5, the floor and not a computed \
                bound). Scoped to RDNA4 RADV; this model's RX 7900 XTX and Raphael runs: \
-               docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               docs/testing/gpu-tolerance/shadow-sweeps.md, \"linux-xtx\".",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-prefill-mixed-rdna4",
@@ -1289,7 +1289,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "LFM3-1.7B Q4_K_M gpu prefill (prompts 1 and 2) on RDNA4 RADV mixes F32 native_q4k \
                with F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs. Scoped to RDNA4 RADV; \
-               this model's RX 7900 XTX and Raphael runs: docs/testing/gpu-tolerance.md, \
+               this model's RX 7900 XTX and Raphael runs: docs/testing/gpu-tolerance/shadow-sweeps.md, \
                \"linux-xtx\".",
     },
     KnownDefect {
@@ -1306,7 +1306,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                radv-rdna4-q4k-decode-float tuning row sets mmv_mw.decode_int8@q4_k=false) with \
                Int8/b32 Q6_K GEMVs (native_mmv_mrow_q6k_m4). Some Q6_K decode (native_q6k) is \
                F32. Scoped to RDNA4 RADV; this model's RX 7900 XTX and Raphael runs: \
-               docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               docs/testing/gpu-tolerance/shadow-sweeps.md, \"linux-xtx\".",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-ub32-prefill-mixed-3way-rdna4",
@@ -1322,7 +1322,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                native_mrow_q6k with F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs and \
                Int8/b32 native_mmv_mrow_q4k_m4_packed_meta and native_mmv_mrow_q6k_m4. Scoped to \
                RDNA4 RADV; this model's RX 7900 XTX and Raphael runs: \
-               docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               docs/testing/gpu-tolerance/shadow-sweeps.md, \"linux-xtx\".",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-ub32-prefill-mixed-rdna4",
@@ -1337,7 +1337,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "LFM3-1.7B Q4_K_M gpu-ub32 prompt 2 prefill on RDNA4 RADV mixes F32 native_q4k \
                with F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs. Scoped to RDNA4 RADV; \
                this model's RX 7900 XTX and Raphael runs: \
-               docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               docs/testing/gpu-tolerance/shadow-sweeps.md, \"linux-xtx\".",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-ub32-decode-mixed-rdna4",
@@ -1353,7 +1353,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                radv-rdna4-q4k-decode-float tuning row sets mmv_mw.decode_int8@q4_k=false) with \
                Int8/b32 Q6_K GEMVs (native_mmv_mrow_q6k_m4). Some Q6_K decode (native_q6k) is \
                F32. Scoped to RDNA4 RADV; this model's RX 7900 XTX and Raphael runs: \
-               docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               docs/testing/gpu-tolerance/shadow-sweeps.md, \"linux-xtx\".",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-first-kl-mean-rdna4-nofa",
@@ -1373,7 +1373,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                radv-rdna4-coopmat-fresh-acc tuning row overridden off \
                (gemm.coopmat_fresh_acc=false) and gemm.quant_coopmat on; under the row the cell \
                measures 3.1913e-6 and passes. Scoped to RDNA4 RADV; this model's RX 7900 XTX and \
-               Raphael runs: docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               Raphael runs: docs/testing/gpu-tolerance/shadow-sweeps.md, \"linux-xtx\".",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-prefill-mixed-rdna4",
@@ -1388,7 +1388,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "LFM3-1.7B Q4_K_M gpu-float prefill on RDNA4 RADV mixes F32 native_q4k with \
                F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs on all 3 prompts. Scoped to \
                RDNA4 RADV; this model's RX 7900 XTX and Raphael runs: \
-               docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               docs/testing/gpu-tolerance/shadow-sweeps.md, \"linux-xtx\".",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-ub32-first-kl-mean-rdna4-nofa",
@@ -1408,7 +1408,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                the radv-rdna4-coopmat-fresh-acc tuning row overridden off \
                (gemm.coopmat_fresh_acc=false) and gemm.quant_coopmat on; under the row the cell \
                measures 3.1913e-6 and passes. Scoped to RDNA4 RADV; this model's RX 7900 XTX and \
-               Raphael runs: docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               Raphael runs: docs/testing/gpu-tolerance/shadow-sweeps.md, \"linux-xtx\".",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-ub32-prefill-mixed-rdna4",
@@ -1423,7 +1423,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "LFM3-1.7B Q4_K_M gpu-float-ub32 prefill on RDNA4 RADV mixes F32 native_q4k with \
                F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs on all 3 prompts. Scoped to \
                RDNA4 RADV; this model's RX 7900 XTX and Raphael runs: \
-               docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               docs/testing/gpu-tolerance/shadow-sweeps.md, \"linux-xtx\".",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-static-first-kl-mean-rdna4-nofa",
@@ -1443,7 +1443,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                the radv-rdna4-coopmat-fresh-acc tuning row overridden off \
                (gemm.coopmat_fresh_acc=false) and gemm.quant_coopmat on; under the row the cell \
                measures 3.1913e-6 and passes. Scoped to RDNA4 RADV; this model's RX 7900 XTX and \
-               Raphael runs: docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               Raphael runs: docs/testing/gpu-tolerance/shadow-sweeps.md, \"linux-xtx\".",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-static-prefill-mixed-rdna4",
@@ -1458,7 +1458,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "LFM3-1.7B Q4_K_M gpu-float-static prefill on RDNA4 RADV mixes F32 native_q4k with \
                F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs on all 3 prompts. Scoped to \
                RDNA4 RADV; this model's RX 7900 XTX and Raphael runs: \
-               docs/testing/gpu-tolerance.md, \"linux-xtx\".",
+               docs/testing/gpu-tolerance/shadow-sweeps.md, \"linux-xtx\".",
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-decode-mixed-rdna4",
@@ -1490,7 +1490,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     // ── shadow-gate-findings: the AMD Windows proprietary driver (`AMD_PROPRIETARY`) on the
     //    RX 9060 XT (RDNA4), from the shadow sweep of windows-9060xt-infr, 2026-12-12
-    //    (docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). The scope follows the run's
+    //    (docs/testing/gpu-tolerance/shadow-sweeps.md, "Shadow sweeps by device"). The scope follows the run's
     //    capabilities per configuration: the float configs turn `kernels.vulkan.i8_dot` off, and
     //    the nocoopmat ones the coopmat tier as well. The `qwen35-0.8b` `ub32` conflicts are
     //    matched too, following the RX 9060 XT RADV entries above. The scope is the driver's
@@ -1775,7 +1775,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     // ── mixed-precision-phases: the same driver on the Ryzen 5 7600 iGPU (RDNA2), which the
     //    driver gives no cooperative matrices (`coopmat_trust`; the run is in
-    //    docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). The scope is the `AmdRdna2`
+    //    docs/testing/gpu-tolerance/shadow-sweeps.md, "Shadow sweeps by device"). The scope is the `AmdRdna2`
     //    bucket, so every RDNA2 part under this driver (other Raphael iGPUs, discrete RX 6000
     //    cards) is held to these entries, the runs being the Ryzen 5 7600's ─────────────────────
     KnownDefect {

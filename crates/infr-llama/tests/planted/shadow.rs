@@ -1,5 +1,5 @@
 //! The shadow gate's order floor on an Int8 run, against planted faults
-//! (`docs/testing/gpu-tolerance.md`, "The per-row `kl_max` floor").
+//! (`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The per-row `kl_max` floor").
 //!
 //! The floor raises each row's `kl_max` limit to the spread of the emulated reference's own
 //! summation orders, so a fault smaller than that spread at a row is not seen at that row. The

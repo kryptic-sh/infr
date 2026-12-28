@@ -1,6 +1,6 @@
 //! The precision report: the precision each GPU dispatch computed its matrix and attention
 //! arithmetic in, and what each dispatch that only rounds wrote, gathered per phase and per graph
-//! op of a run (`docs/testing/gpu-tolerance.md`, "The precision report").
+//! op of a run (`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The precision report").
 //!
 //! A backend tags a dispatch where it chooses the kernel, never from the kernel's name after the
 //! fact, with its [`Precision`] or its [`Rounds`], the op's index and its [`Part`], and keeps one

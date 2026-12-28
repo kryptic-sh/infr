@@ -29,7 +29,7 @@
 /// `kl_max` limit has to include that spread, as the float classes' does; a defect smaller than
 /// the spread at a row is not seen at that row. `Int8` with a quantized KV cache takes no floor,
 /// for the reason the quantized-KV class takes none: the KV codes flip on rounding boundaries.
-/// "The per-row `kl_max` floor" in `docs/testing/gpu-tolerance.md` says how the floor is taken.
+/// "The per-row `kl_max` floor" in `docs/testing/gpu-tolerance/precision-and-op-tap.md` says how the floor is taken.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SumOrder {
     /// What the emulating backend computes by default. For a quantized dtype, or a table that

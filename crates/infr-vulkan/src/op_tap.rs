@@ -1,7 +1,7 @@
 //! A test tap on the ops of a Vulkan forward: the bytes each tapped op's kernels read and the
 //! bytes they wrote, copied into host buffers by the forward's own command buffer, so that a test
 //! can run the same op elsewhere on the same inputs
-//! (`docs/testing/gpu-tolerance.md`, "The op tap"). Off unless a test starts it on the thread that
+//! (`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The op tap"). Off unless a test starts it on the thread that
 //! executes the graphs, as `infr_cpu::op_tap` is; no config, environment or command-line switch
 //! reaches it.
 //!

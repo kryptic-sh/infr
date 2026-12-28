@@ -1873,7 +1873,7 @@ fn gpu_seam_tolerance_nocoopmat_runs_build_no_coopmat_gemm() {
     }
 }
 
-// ─── the precision report (`docs/testing/gpu-tolerance.md`, "The precision report") ──────────────
+// ─── the precision report (`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The precision report") ──────────────
 
 /// One forced run of `case` per prompt in `prompts`, on its own argmax for [`PRECISION_STEPS`]
 /// decode steps, scoring the prefill rows the gate scores: the precision report merged over the
@@ -2698,7 +2698,7 @@ fn gpu_seam_tolerance_exl3_qwen3() {
     steps::gate("exl3-qwen3-0.6b-3.0bpw");
 }
 
-// ─── at depth (`docs/testing/gpu-tolerance.md`, "At depth") ─────────────────────────────
+// ─── at depth (`docs/testing/gpu-tolerance/yarn-and-depth.md`, "At depth") ─────────────────────────────
 // Opt-in, not in the GPU gate's filter: each runs a prefill `gate::DEEP_DEPTH` tokens deep by
 // default (or `INFR_TOL_DEPTH` when set) per configuration. A change to the attention kernels,
 // the KV formats or paths, or the chunked prefill runs them on the devices it reaches:

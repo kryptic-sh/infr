@@ -16,8 +16,8 @@ Int8 shadow cells fail on the RX 7900 XTX and the Raphael iGPU under RADV, and
 three lane layouts of `native_mmv_mrow` that the per-kernel harness proves
 equivalent move the row alone. The diagnosis, the figures and the two declined
 fixes (widening the floor with a GPU-side spread; keeping Int8 `kl_max` advisory
-after S9) are in `docs/testing/gpu-tolerance.md`, "Where the floor falls short:
-the int8 GEMV's own lane layouts", and in
+after S9) are in `docs/testing/gpu-tolerance/precision-and-op-tap.md`, "Where
+the floor falls short: the int8 GEMV's own lane layouts", and in
 [`int8-floor-lane-layouts`](../backlog/int8-floor-lane-layouts.md)'s diagnosis,
 which also records that transcribing only the GPU's Linear arithmetic did not
 close the gap, and concludes that the ops outside the int8 Linears flip int8
@@ -212,8 +212,9 @@ bound alone (D2). No slice before S4 changes a floor verdict.
 ## Slices, in build order
 
 Each slice is one coder–reviewer loop with its own verification, and lands with
-its docs (`docs/testing/gpu-tolerance.md`, "The emulated reference" and the
-floor section; `docs/internals/math.md` for S2a's measurements).
+its docs (`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The emulated
+reference" and the floor section; `docs/internals/math.md` for S2a's
+measurements).
 
 | Slice | What                                                                                                                             | Hardware for the evidence                                                    |
 | ----- | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
@@ -228,8 +229,9 @@ floor section; `docs/internals/math.md` for S2a's measurements).
 | S6    | Other device classes: the driver's part measured and filed per device, the per-kernel tests run there, the device's gate re-run  | RDNA4 on the 9060 XT machines (RADV and the AMD Windows driver); office-infr |
 
 **S0a to S0c** (the order models in `infr_core::emulate::order`, the descriptor
-in the report, the kernel inventory) are done: `docs/testing/gpu-tolerance.md`,
-"The precision report" and "The kernel inventory".
+in the report, the kernel inventory) are done:
+`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The precision report" and
+"The kernel inventory".
 
 What S0a leaves in `infr-vulkan`, and why:
 
@@ -247,8 +249,8 @@ What S0a leaves in `infr-vulkan`, and why:
   harness's inputs, stay with them.
 
 **S1.** The kernel side, the emulation's int8 arm and the op tap are in the tree
-(`docs/testing/gpu-tolerance.md`, "The precision report" and "The op tap"); the
-verification below is left.
+(`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The precision report"
+and "The op tap"); the verification below is left.
 
 The `native_mmv_mrow` builds over Q2_0, PQ2_0, Q4_0, Q5_0, Q8_0, Q4_K and Q6_K,
 the 16-row and residual ones included, state their orders, and their per-kernel
@@ -273,22 +275,24 @@ at `1013c600` (RADV, Mesa 26.3.1, 2026-12-23).
 
 The Q2_0 and PQ2_0 builds' form is measured under RADV on RDNA2, RDNA3 and RDNA4
 by the in-tree test, `RAN 52 of 52` on each at `45e1b02c`
-(`docs/testing/gpu-tolerance.md`, "The precision report"). The Ternary-Bonsai-2
-gates, whose Linears are now computed in that order where a device declares it,
-are owed. The op tap's Ternary-Bonsai-2 cells (`gpu_op_tap.rs`, Q2_0 and PQ2_0
-in `gpu`) ran on the RX 9060 XT with every int8 Linear bit-equal to the
-emulation (`docs/testing/gpu-tolerance.md`, "The op tap").
+(`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The precision report").
+The Ternary-Bonsai-2 gates, whose Linears are now computed in that order where a
+device declares it, are owed. The op tap's Ternary-Bonsai-2 cells
+(`gpu_op_tap.rs`, Q2_0 and PQ2_0 in `gpu`) ran on the RX 9060 XT with every int8
+Linear bit-equal to the emulation
+(`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The op tap").
 
 The cells, re-measured at the default layout, are in
-`docs/testing/gpu-tolerance.md`, "What computing the int8 Linears in the GPU's
-order moved": ERNIE's decode is closer on the XTX; on Raphael it passes only
-because the offset grew, so it is not fixed; gemma3's first row is farther on
-all three cards and still fails, though the op tap shows the emulated int8
-Linears equal the GPU's along its run on the XTX and the RX 9060 XT (the int8
-quantizer amplifies the other ops' differences enough to make a distance of that
-size, `docs/testing/gpu-tolerance.md`, "Int8 amplification of small
-differences"; that it does so on the GPU is not shown); and gemma3 prompt 1
-decode kl_mean on the XTX is newly over its bound (5.1350e-3 over 4.9787e-3).
+`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "What computing the int8
+Linears in the GPU's order moved": ERNIE's decode is closer on the XTX; on
+Raphael it passes only because the offset grew, so it is not fixed; gemma3's
+first row is farther on all three cards and still fails, though the op tap shows
+the emulated int8 Linears equal the GPU's along its run on the XTX and the RX
+9060 XT (the int8 quantizer amplifies the other ops' differences enough to make
+a distance of that size, `docs/testing/gpu-tolerance/precision-and-op-tap.md`,
+"Int8 amplification of small differences"; that it does so on the GPU is not
+shown); and gemma3 prompt 1 decode kl_mean on the XTX is newly over its bound
+(5.1350e-3 over 4.9787e-3).
 
 Verification still owed: the tap shows the int8 Linears bit-equal along the four
 cells' runs (shown for gemma3 and ERNIE prompt 0, `gpu` and `gpu-ub32`, on the
@@ -401,8 +405,8 @@ and the slice stops and reports which.
 
 **S5.** The float and K-quant decode GEMVs on the office devices: `native_gemv`
 (gemma3-1b's float prefill runs it there: the Xe1 `ub32` evidence in
-`docs/testing/gpu-tolerance.md`) and `native_gemv_kq_warp_*`, whose
-`subgroupAdd` order follows the subgroup size
+`docs/testing/gpu-tolerance/precision-and-op-tap.md`) and
+`native_gemv_kq_warp_*`, whose `subgroupAdd` order follows the subgroup size
 ([`emulation-reduction-orders`](../backlog/emulation-reduction-orders.md)),
 which the Xe1 and MX550 tuning rows turn on. The inventory is re-taken on those
 devices first.
@@ -428,7 +432,7 @@ S5 left on the Intel Xe1 under ANV and the NVIDIA MX550 (office-infr). Each
 machine runs its own slice. Under the AMD Windows driver every int8 GEMV build
 on the iGPU computes the source's expression, while on the RX 9060 XT the form
 depends on the build and, in some builds, on the output column
-([the measurement](../testing/gpu-tolerance.md#the-precision-report)).
+([the measurement](../testing/gpu-tolerance/precision-and-op-tap.md#the-precision-report)).
 
 ## What it unblocks
 
@@ -450,23 +454,25 @@ depends on the build and, in some builds, on the output column
 
 - **Cache cost.** Today a run with a floor-taking phase computes six emulated
   references per prompt where it computed one, and a full gate's entries already
-  do not fit the cache's size cap ("The reference cache" and the floor section's
-  "Cost" paragraph in `docs/testing/gpu-tolerance.md` have the figures: five of
-  the six orders, `Forward` 22.5 s among them, summing to 123.8 s on gemma3-1b
-  prompt 2, `Pairwise` not timed). A fully modelled phase needs one run (its
-  floor is dropped), so S4 lowers the cost where it applies; a phase short of
-  that costs what it does today. Until S4 drops a phase's floor, a run that
-  declares an order (int8 on RADV RDNA2, RDNA3 and RDNA4 today) costs one
-  emulated run more: the six of the floor, and the one computing in the order
-  that the GPU is scored against. Without a floor it costs two, that one and the
-  f32 `Forward` the log's second offset is taken from. Against that: each lane
-  layout is its own table and its own entries; the int8 arm's per-block
-  evaluation is slower than `Dots::dot` on batched prefill (one 2304x2304 Linear
-  at 64 rows, release build, median of 15, on a shared machine at a 1-minute
-  load of 27 to 47, `6250fd53` with the arm added, by a temporary test that is
-  not in the tree: Q4_K 18.6 ms against 10.2 ms, Q8_0 17 to 18 ms against 9.0
-  ms; at one row Q4_K took 0.4 to 0.6 ms against 1.2 ms); and every slice that
-  edits a crate in `REFERENCE_CRATES` misses every cached reference cold.
+  do not fit the cache's size cap ("The reference cache" in
+  `docs/testing/gpu-tolerance/reference-cache.md` and the floor section's "Cost"
+  paragraph in `docs/testing/gpu-tolerance/precision-and-op-tap.md` have the
+  figures: five of the six orders, `Forward` 22.5 s among them, summing to 123.8
+  s on gemma3-1b prompt 2, `Pairwise` not timed). A fully modelled phase needs
+  one run (its floor is dropped), so S4 lowers the cost where it applies; a
+  phase short of that costs what it does today. Until S4 drops a phase's floor,
+  a run that declares an order (int8 on RADV RDNA2, RDNA3 and RDNA4 today) costs
+  one emulated run more: the six of the floor, and the one computing in the
+  order that the GPU is scored against. Without a floor it costs two, that one
+  and the f32 `Forward` the log's second offset is taken from. Against that:
+  each lane layout is its own table and its own entries; the int8 arm's
+  per-block evaluation is slower than `Dots::dot` on batched prefill (one
+  2304x2304 Linear at 64 rows, release build, median of 15, on a shared machine
+  at a 1-minute load of 27 to 47, `6250fd53` with the arm added, by a temporary
+  test that is not in the tree: Q4_K 18.6 ms against 10.2 ms, Q8_0 17 to 18 ms
+  against 9.0 ms; at one row Q4_K took 0.4 to 0.6 ms against 1.2 ms); and every
+  slice that edits a crate in `REFERENCE_CRATES` misses every cached reference
+  cold.
 - **Combinatorial growth.** Models are per stem and per driver part; layouts add
   no models (each layout is other stems), only gate runs and cache entries.
   Driver parts are one per device class and driver we run. A driver update can

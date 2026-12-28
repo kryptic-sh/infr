@@ -673,7 +673,7 @@ pub const DIAGNOSIS_CONFIGS: &[GpuConfig] = &[
         reference_kv: None,
     },
     // Where the int8 error a routed-expert model's routers see comes from
-    // (`docs/testing/gpu-tolerance.md`, "MoE routing, int8 against float"). The router's own GEMV is
+    // (`docs/testing/gpu-tolerance/findings.md`, "MoE routing, int8 against float"). The router's own GEMV is
     // float in every configuration (no router dispatch of the Vulkan adapter reaches an int8
     // tier, whatever the router's dtype), so these split the int8 kernels upstream of it, at `SMALL_UBATCH` so every prefill chunk fits the small-batch MoE path. With
     // `moe.small_m` at the chunk height and `moe.int8_experts` off (so a `rows > 1` Q4_K
@@ -722,7 +722,7 @@ pub const DIAGNOSIS_CONFIGS: &[GpuConfig] = &[
         reference_kv: None,
     },
     // The routed experts' batched GEMMs back on the plain int8 quantizer (the tuning parameter
-    // `quant_q8.experts_hi` off, `docs/testing/gpu-tolerance.md`), everything else as shipped: at the
+    // `quant_q8.experts_hi` off, `docs/internals/int8-activations.md`), everything else as shipped: at the
     // shipped chunk height and at `SMALL_UBATCH`, beside `gpu` and `gpu-ub32`.
     GpuConfig {
         name: "gpu-no-experts-hi",
@@ -1026,7 +1026,7 @@ pub fn report_rope_plan(key: &str, plan: &gate::RopeRuns) {
             "{key} run {run} under YaRN: {}",
             concat!(
                 "its gain amplifies a quantized path's error past the rows, which are ",
-                "calibrated without it (docs/testing/gpu-tolerance.md, \"Under YaRN\")"
+                "calibrated without it (docs/testing/gpu-tolerance/yarn-and-depth.md, \"Under YaRN\")"
             )
         ));
     }
@@ -1095,7 +1095,7 @@ pub fn failure(subject: &str, verdict: &gate::Verdict) -> Option<String> {
 ///
 /// Under an opt-in YaRN in the environment ([`env_rope`]) only the float runs are made and gated
 /// against the emulated CPU reference via the data-type bounds ([`gate::GateMode::Emulated`],
-/// [`gate::runs_under_rope`], `docs/testing/gpu-tolerance.md`, "Under YaRN").
+/// [`gate::runs_under_rope`], `docs/testing/gpu-tolerance/yarn-and-depth.md`, "Under YaRN").
 pub fn gate(key: &str) {
     let _guard = watchdog(&format!("the {key} tolerance case"), GATE_TIMEOUT);
     let Some(case) = open_or_skip(key) else {
@@ -1317,7 +1317,7 @@ fn env_tol_deep_emulate_raw() -> Option<String> {
 /// the integrated GPU most of all, where a run is minutes long.
 pub const DEEP_GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90 * 60);
 
-/// The deep-context gate (`docs/testing/gpu-tolerance.md`, "At depth"): the `key` model's prompt
+/// The deep-context gate (`docs/testing/gpu-tolerance/yarn-and-depth.md`, "At depth"): the `key` model's prompt
 /// [`gate::DEEP_DEPTH`] tokens deep by default (or `INFR_TOL_DEPTH` when set, via
 /// [`gate_deep_depth`]), each run of [`gate::deep_runs_for`] held to the model's
 /// [`DEEP_TABLE`](infr_llama::tolerance::DEEP_TABLE) rows (which remain measured at
@@ -1541,7 +1541,7 @@ pub fn env_cache_choice() -> CacheChoice {
 /// The reference cache the gate reads, as [`cache_choice`] decides from the environment. Opened
 /// once per process, which is when its cleanup runs; its lines go to stderr. A cache that cannot
 /// be opened is reported in one line and the gate runs without it, unless
-/// [`refuse_without_cache`] says otherwise. See `docs/testing/gpu-tolerance.md`, "The reference cache".
+/// [`refuse_without_cache`] says otherwise. See `docs/testing/gpu-tolerance/reference-cache.md`, "The reference cache".
 pub fn ref_cache() -> Option<&'static RefCache> {
     static CACHE: std::sync::OnceLock<Option<RefCache>> = std::sync::OnceLock::new();
     CACHE

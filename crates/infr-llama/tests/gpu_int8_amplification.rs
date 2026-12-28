@@ -1,5 +1,5 @@
 //! Whether the int8 activation quantizer amplifies the small differences between a GPU run and
-//! its emulated reference (`docs/testing/gpu-tolerance.md`, "Int8 amplification of small
+//! its emulated reference (`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "Int8 amplification of small
 //! differences"). One half perturbs the emulated reference by noise of the size the op tap
 //! measured, with its int8 Linears and with float ones; the other compares the emulated prefill,
 //! on its own inputs, with the GPU's captures of the same ops.

@@ -17,5 +17,5 @@ over `2` (`docs/perf/devices/rx9060xt-radv.md`).
 - **Not run:** a deep tolerance run with the ladder. The evidence at depth is
   `attn_decode_builds_match_their_emulation`, which holds the `_g4` build at
   Qwen3-8B's d32768 shape to the CPU reference and passed on this card under
-  RADV on 2026-12-27 ([`gpu-tolerance.md`](../testing/gpu-tolerance.md), "What
-  holds the `attn_decode` builds").
+  RADV on 2026-12-27 ([`findings.md`](../testing/gpu-tolerance/findings.md),
+  "What holds the `attn_decode` builds").

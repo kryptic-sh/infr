@@ -3,7 +3,7 @@
 //! under no op, under each lane layout of the int8 GEMV. It lists the shadow verdicts and does
 //! not judge them: it fails when a run could not be made, scored or emulated, when a report lacks
 //! what the run must have recorded, and when the layouts did not dispatch different decode builds.
-//! `docs/testing/gpu-tolerance.md`, "The kernel inventory", says how to read and run it.
+//! `docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The kernel inventory", says how to read and run it.
 //!
 //! The runs are the gate's own ([`gate::evaluate_with`]), so the shadow verdicts and known-defect
 //! lines of the cells are printed too.

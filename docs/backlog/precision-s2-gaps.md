@@ -36,22 +36,23 @@
   actually bound, at run time, is plan 23 S5's job.
 - **The per-forward emulation has run on the RX 7900 XTX (Mesa RADV), and on the
   Raphael iGPU and the RX 9060 XT (Mesa RADV and the AMD Windows driver) only.**
-  How it works: `docs/testing/gpu-tolerance.md`, "The precision report". Gate
-  runs on the RX 9060 XT have pruned its `ub32` tail-conflict entries under Mesa
-  RADV (Qwen3-1.7B, ERNIE, LFM3 Q4_K_M, Qwen3.5 and Bonsai-2) and under the AMD
-  Windows driver (ERNIE, LFM3 Q4_K_M, Qwen3 and Qwen3.5), exl3 apart
-  (2026-12-24, `main` at `70cb7b8e`). On the Raphael iGPU under the AMD Windows
-  driver, the `rdna2-win` tail-conflict entries of ERNIE, LFM3 Q4 and Qwen3-0.6B
-  are pruned (`dbc3dd9a1`), and Qwen3.5's (2026-12-28). RDNA3 RADV's exl3 entry
-  is pruned too (`dbc3dd9a1`, RX 7900 XTX), and the RDNA4 AMD Windows one
-  (`11c083cd8`, RX 9060 XT). Owed on RDNA4 RADV: an `exl3` run as a check of the
-  emulation, with no RDNA4 RADV tail-conflict entry to prune. Owed on every
-  other device class with such entries: a gate run that scores the cells its
-  `*-gpu-ub32-tail-conflict*` and `*-gpu-float-ub32-tail-conflict*` entries
-  excuse (all `NotEmulated` "conflicted op") and prunes the entries it reports
-  stale, unless a count mismatch or a conflict within one forward shows up
-  instead. `gpu_emulated_reference` (Qwen3-0.6B) checks that the ub32 report has
-  no conflict and keeps prefill ops by forward, that its emulated run completes,
+  How it works: `docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The
+  precision report". Gate runs on the RX 9060 XT have pruned its `ub32`
+  tail-conflict entries under Mesa RADV (Qwen3-1.7B, ERNIE, LFM3 Q4_K_M, Qwen3.5
+  and Bonsai-2) and under the AMD Windows driver (ERNIE, LFM3 Q4_K_M, Qwen3 and
+  Qwen3.5), exl3 apart (2026-12-24, `main` at `70cb7b8e`). On the Raphael iGPU
+  under the AMD Windows driver, the `rdna2-win` tail-conflict entries of ERNIE,
+  LFM3 Q4 and Qwen3-0.6B are pruned (`dbc3dd9a1`), and Qwen3.5's (2026-12-28).
+  RDNA3 RADV's exl3 entry is pruned too (`dbc3dd9a1`, RX 7900 XTX), and the
+  RDNA4 AMD Windows one (`11c083cd8`, RX 9060 XT). Owed on RDNA4 RADV: an `exl3`
+  run as a check of the emulation, with no RDNA4 RADV tail-conflict entry to
+  prune. Owed on every other device class with such entries: a gate run that
+  scores the cells its `*-gpu-ub32-tail-conflict*` and
+  `*-gpu-float-ub32-tail-conflict*` entries excuse (all `NotEmulated`
+  "conflicted op") and prunes the entries it reports stale, unless a count
+  mismatch or a conflict within one forward shows up instead.
+  `gpu_emulated_reference` (Qwen3-0.6B) checks that the ub32 report has no
+  conflict and keeps prefill ops by forward, that its emulated run completes,
   and that flipping a Linear's activations in the last chunk's entry alone moves
   the emulated output. A decode op whose recordings differ (a replay re-recorded
   at another ladder band) is emulated in each replayed forward from the last

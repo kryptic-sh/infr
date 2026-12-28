@@ -79,7 +79,7 @@ pub struct GreedyRun {
     pub class: PathClass,
     pub tokens: Option<TokenScore>,
     /// What the production generations (chained and one replay per token) computed in, over
-    /// every prompt: `docs/testing/gpu-tolerance.md`, "The precision report".
+    /// every prompt: `docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The precision report".
     pub precision: PrecisionReport,
 }
 

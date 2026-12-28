@@ -4,7 +4,8 @@
 
 **The cap.** With the order floor the working set is at least 54.43 GB over two
 GPUs, against `Limits::DEFAULT.size_cap` of 16 GB, so a warm run gets no hit
-from an earlier one (`docs/testing/gpu-tolerance.md`, "The reference cache").
+from an earlier one (`docs/testing/gpu-tolerance/reference-cache.md`, "The
+reference cache").
 
 Direction (owner, 2026-12-13): store only what the checks read, kept exact;
 never evict the current generation mid-run; then size the cap from the measured

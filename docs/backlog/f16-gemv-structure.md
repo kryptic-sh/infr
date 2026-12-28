@@ -11,9 +11,9 @@ order-model note, the `m>16` crossover, and the attention follow-up below.
 
 - **Order model, low priority:** model RADV's order for the two-chunk multi-row
   step (k > 512), which `Order::Dot8Rows` does not match bit for bit
-  (`docs/testing/gpu-tolerance.md`, "F16 GEMV per-kernel cases"). First guess to
-  try, untested: one chain over both chunks in `DOT8_CHUNK_ORDER`'s element
-  order.
+  (`docs/testing/gpu-tolerance/findings.md`, "F16 GEMV per-kernel cases"). First
+  guess to try, untested: one chain over both chunks in `DOT8_CHUNK_ORDER`'s
+  element order.
 - **S3, large prefill:** win `pp512` back without the coopmat accuracy loss the
   RDNA3 row avoids: either a coopmat GEMM that keeps the activations' low bits
   (unproven guess at the cause, needs the tolerance harness first), or a better

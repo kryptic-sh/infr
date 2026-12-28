@@ -4,7 +4,7 @@
 
 The twins lower the kernel's bias in every captured layer. At model level no
 loss is resolved from the spread across split counts, and one is not excluded,
-least of all in decode at d16384 (`docs/testing/gpu-tolerance.md`,
+least of all in decode at d16384 (`docs/testing/gpu-tolerance/findings.md`,
 "`attn_flash.fresh_acc` at 16k on Qwen3-1.7B").
 
 Left, for an RDNA4 RADV row:

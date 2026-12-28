@@ -6,8 +6,8 @@ On the RX 7900 XTX under RADV, `gpu` (Int8) prefill at `d32768` is over the
 `2.4e-3` `kl_mean` bound at chunk heights 4 to 7 (2.47e-3 to 2.86e-3), with the
 rank bound of 1 broken at several of them. The default chunk height is inside,
 and so is ub 5 with `mmv_mrow.prefill_int8=false`. Figures:
-[`gpu-tolerance.md`](../testing/gpu-tolerance.md), "Qwen3-0.6B at 32k on RDNA3
-against the 16k rows".
+[`yarn-and-depth.md`](../testing/gpu-tolerance/yarn-and-depth.md), "Qwen3-0.6B
+at 32k on RDNA3 against the 16k rows".
 
 **Open:**
 

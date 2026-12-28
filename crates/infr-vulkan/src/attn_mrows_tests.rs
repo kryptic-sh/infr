@@ -5,7 +5,7 @@
 //! that depth (`rows * nkv >= attn_flash.min_head_rows` at `kv >= attn_flash.min_kv_deep`), so a
 //! lowered `min_rows` moves 3 to 7 rows there; 8 to 11 rows reach the tier only on shapes flash
 //! does not take, which the hd 64 shape stands for. The context is "The RDNA4 RADV mrows row, ub3
-//! to ub7" in `docs/testing/gpu-tolerance.md`.
+//! to ub7" in `docs/testing/gpu-tolerance/yarn-and-depth.md`.
 //!
 //! No other check reaches that corner. `attn_partial_mrows_bda_matches_bound` compares the pointer
 //! build with the bound build at 4 rows and 400 keys; the tolerance gate's prompts end below 8192

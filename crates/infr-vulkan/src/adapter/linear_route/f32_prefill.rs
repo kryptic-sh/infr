@@ -30,7 +30,7 @@ pub(in crate::adapter) fn moe_prefill_runs_int8(t: NcTier<'_>, rows: usize) -> b
 ///
 /// The fp32 K-quant tile is chosen only there. Mixing f32 prefill Linears with int8-activation ones
 /// in one phase measured further from the CPU reference than all-int8 (gemma-3-1b: prefill KL
-/// 0.7447 against the Int8 row's 0.52 bound — `docs/testing/gpu-tolerance.md`, "Mixing f32 and int8 prefill
+/// 0.7447 against the Int8 row's 0.52 bound — `docs/testing/gpu-tolerance/findings.md`, "Mixing f32 and int8 prefill
 /// Linears", which says the cause is not established beyond that model); plan 23 calls such a
 /// phase a defect, never a looser class. Decode rows (`m == 1`) are not part of the phase and do
 /// not count.

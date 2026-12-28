@@ -5,8 +5,8 @@
 Waiting on the owner.
 
 **Tag:** vulkan · precision · **Needs:** a decision on the default (the numbers
-for it are in `docs/testing/gpu-tolerance.md`, "What int8 prefill activations
-cost")
+for it are in `docs/internals/int8-activations.md`, "What int8 prefill
+activations cost")
 
 Open: the decision on the default above, whether the int8 cooperative-matrix
 K-quant prefill (`gemm_i8cm_kq.enabled`, off in the built-in defaults) stays on

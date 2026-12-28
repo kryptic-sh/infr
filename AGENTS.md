@@ -497,10 +497,10 @@ infr's own, beside the organisation's "Backlog and plans" rules:
 
 - The docs that own what a backlog entry must not hold: `docs/kernel-tuning.md`
   and `docs/kernel-tuning/` (what was measured per tuning parameter),
-  `docs/testing/gpu-tolerance.md` (accuracy bounds and their evidence), a card's
-  page under `docs/perf/devices/`, `docs/perf/` for method and results,
-  `docs/models/` per model family, `docs/internals/` for shared machinery.
-  `docs/README.md` indexes them all.
+  `docs/testing/gpu-tolerance.md` and `docs/testing/gpu-tolerance/` (accuracy
+  bounds and their evidence), a card's page under `docs/perf/devices/`,
+  `docs/perf/` for method and results, `docs/models/` per model family,
+  `docs/internals/` for shared machinery. `docs/README.md` indexes them all.
 - A declined idea goes to the owning doc's record of what was tried.
 - Prune without being asked.
 
@@ -650,11 +650,12 @@ on every command. Run GPU commands one at a time.
     and must be unchanged.
 - Keep the docs up to date: on `main` directly or through a pull request, check
   `README.md`, `docs/config.md`, `infr.example.toml`, `docs/kernel-tuning.md`,
-  `docs/server.md`, `docs/perf/`, `docs/testing/gpu-tolerance.md`, the plans
-  under `docs/plan/`, and code doc comments. A doc that no longer matches the
-  code is a defect, the same as a failing test; grep the docs for the names a
-  change touches before committing. The list in "Changelog text and docs, in the
-  same pull request" below applies to direct commits too.
+  `docs/server.md`, `docs/perf/`, `docs/testing/gpu-tolerance.md` (and
+  `docs/testing/gpu-tolerance/`), the plans under `docs/plan/`, and code doc
+  comments. A doc that no longer matches the code is a defect, the same as a
+  failing test; grep the docs for the names a change touches before committing.
+  The list in "Changelog text and docs, in the same pull request" below applies
+  to direct commits too.
 - The CPU part of the full gate ("How work is run" below says when it is due) is
   what CI's `linux` job runs: `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets --locked -- -D warnings` (plus the
@@ -1319,7 +1320,7 @@ missed in a pull request we then had to correct by hand:
   (`INFR_TOL_REFCACHE`: `on` by default, `off`, `verify`, `refresh`, `clear`;
   off when `CI` is set). Say which mode a reported run used; `verify` recomputes
   every reference and fails on a stored entry that differs. See
-  `docs/testing/gpu-tolerance.md`, "The reference cache".
+  `docs/testing/gpu-tolerance/reference-cache.md`, "The reference cache".
 - Model math is compared with a reference: llama.cpp's embeddings or logits on
   the same input. Output that reads well is not evidence.
 - A server feature has a test against a real small model, not only the stub

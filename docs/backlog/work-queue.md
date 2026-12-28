@@ -38,8 +38,8 @@ and none of this is on `main`.
   its part of the full round.
 
 Known red: gemma-3-1b on the Raphael and the RX 7900 XTX, documented as unstable
-([`gpu-tolerance.md`](../testing/gpu-tolerance.md), "How far one ulp moves the
-33-token prompt"); `Q1_0` on the RX 9060 XT under RADV
+([`int8-activations.md`](../internals/int8-activations.md), "How far one ulp
+moves the 33-token prompt"); `Q1_0` on the RX 9060 XT under RADV
 ([`rdna4-q1-float-row`](rdna4-q1-float-row.md)).
 
 **Priority (owner, 2026-12-26).** Accuracy defects first, then the model

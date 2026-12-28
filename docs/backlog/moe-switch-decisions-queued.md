@@ -3,8 +3,8 @@
 2026-11-26.
 
 **Kind:** decisions taken, with the work each one queues. The two default flips
-are built (both parameters on by default, `docs/testing/gpu-tolerance.md`, "On
-by default"); what is below is not.
+are built (both parameters on by default, `docs/internals/int8-activations.md`,
+"On by default"); what is below is not.
 
 - **Not run where the two defaults also switch on: Windows, NVIDIA, Intel.** Ask
   the Windows session for the parity tests (`moe_ffn_batched_experts_hi_switch`,
@@ -12,7 +12,7 @@ by default"); what is below is not.
   `gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only`) and the MoE
   models' `measure_gpu_tolerance` on both its GPUs; NVIDIA and Intel have no box
   here. The decode and prefill cost was not re-timed with the flip: the figures
-  are the earlier A/B's (`docs/testing/gpu-tolerance.md`, "Speed"), and the
+  are the earlier A/B's (`docs/internals/int8-activations.md`, "Speed"), and the
   pp512 figures predate the PR #111 staging rewrite (item 9 of
   [`pr-audit-findings`](pr-audit-findings.md)); a quiet-window A/B of the
   shipped build against both parameters off is owed.
@@ -44,9 +44,9 @@ by default"); what is below is not.
   (one-row quantized `Linear`s at int8-GEMV size) is reached by the gate. A row
   needs either a real MoE model in the gate (Int8 and Float rows for
   Qwen3-30B-A3B or ERNIE-4.5-21B-A3B, set from both GPUs' shipped figures in
-  `docs/testing/gpu-tolerance.md`, "On by default", and the gate's time: about
-  70 s forced per model on the RX 7900 XTX, 250 s on the integrated GPU), or a
-  synthetic MoE with Q4_K experts, a batched prefill and quantized dense
+  `docs/internals/int8-activations.md`, "On by default", and the gate's time:
+  about 70 s forced per model on the RX 7900 XTX, 250 s on the integrated GPU),
+  or a synthetic MoE with Q4_K experts, a batched prefill and quantized dense
   projections large enough for the int8 decode GEMVs, with a planted bug that
   shows each row can go red.
 - **ERNIE-21B's first rows on the integrated GPU are worse with the outlier
@@ -61,9 +61,10 @@ by default"); what is below is not.
   fast, not accepted. Leads so far, none measured for speed: finer activation
   blocks (8 elements simulated at about 40% fewer differing selections on the
   GPU; 32-element blocks cut the CPU's dense-Linear part 3 to 7 times), and
-  float activations with a faster kernel. `docs/testing/gpu-tolerance.md`, "MoE
-  routing, int8 against float", holds the study's detail.
+  float activations with a faster kernel.
+  `docs/testing/gpu-tolerance/findings.md`, "MoE routing, int8 against float",
+  holds the study's detail.
 - **A scoring of unforced runs that is not hostage to one tie.** Several prompts
   and chunk heights, reported as a distribution, before the next default is
   judged on it; why a one-run unforced comparison is weak evidence is in
-  `docs/testing/gpu-tolerance.md`, "On by default".
+  `docs/internals/int8-activations.md`, "On by default".

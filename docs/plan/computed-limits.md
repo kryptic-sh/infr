@@ -47,6 +47,37 @@ record and its inventory until the steps that use them are done.
 8. **Write it down:** one short rule in `AGENTS.md`, and
    `docs/testing/gpu-tolerance.md` cut down to how it works then.
 
+## Faster tests, part of this plan
+
+The owner's order (2026-12-28). No step weakens a check: what a slimmed test
+caught before, planted mistakes included, it still catches, and the change shows
+it. Each step gives the time before and after.
+
+1. **A limit is not in the reference cache's fingerprint**, right after step 1
+   and before the first card switches, since every switch edits limits: the rows
+   and bounds move to files that no reference depends on
+   ([`reference-cache-cap`](../backlog/reference-cache-cap.md)).
+2. **Measurements leave the GPU suite.** `measure_reduction_orders`,
+   `interconnect_probe`, `decode_gemv_bw` and the like report figures and judge
+   next to nothing; they run only when asked for by name. What one of them does
+   assert stays in a test. On an RX 7900 XTX (RADV, `f627af3be` with the int16
+   block sums) those three took 262 s of the 2,218 s that the 626 timed tests of
+   `infr-vulkan`'s ignored suite took.
+3. **One machine computes a reference, the others copy it.** The CPU's output is
+   meant to be bit-identical on every platform. First show that for these files:
+   the same case computed on Linux and Windows and on AMD and Intel CPUs, every
+   entry compared. Then find a key that does not name the machine (today's
+   fingerprint holds the compiler's version and host), and a way to copy that
+   rejects a damaged or foreign entry. The canary, which recomputes one served
+   entry per case, stays.
+4. **Slim down the slowest tests.** In that run 16 of the 626 took 55% of the
+   time, and two of `attn_flash_few_rows` 325 s alone. Fewer or smaller cases,
+   chosen by which planted mistakes each one catches.
+5. **Profile the emulated reference, then speed it up.** It is the largest part
+   of a cold gate: 510 s of 774 s for Qwen3-0.6B
+   (`docs/testing/gpu-tolerance.md`, "In three steps"). Nobody has profiled it
+   yet. Its bits must not change.
+
 ## Questions the steps have to answer
 
 - The float rows of `Q1_0`, where the emulated run and the row disagree.
@@ -62,6 +93,8 @@ record and its inventory until the steps that use them are done.
 - A new model gets its limits by being added to the test list, with no figure
   typed by hand.
 - Gemma 3 no longer passes or fails by chance, shown with the 24 changed files.
+- Editing a limit recomputes no reference, and a machine can take its references
+  from another one.
 
 ## Not in this plan
 

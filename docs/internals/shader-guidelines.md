@@ -50,6 +50,12 @@ found on Metal and Intel; check it for a kernel on any backend.
   avoids per-lane 64-bit VGPR carry-add pairs in the inner loop.
 - Keep descriptor bindings ordered consistently across shaders: read-only inputs
   first, outputs last.
+- Bind device memory through storage buffers or device addresses only: a kernel
+  may not declare a uniform buffer, image or sampler. The recorder's hazard
+  barrier names storage reads and writes alone (`recorder/hazard.rs`), so a read
+  through one of those would not be ordered after the write before it; the host
+  test `spirv::tests::every_built_shader_reads_memory_as_storage` scans every
+  built module and fails on one.
 
 ## 4. Dispatch and barrier amortization
 

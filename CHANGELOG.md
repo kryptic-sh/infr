@@ -84,6 +84,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   prompts run at 0.56 to 0.63 of the previous speed at short context and about
   0.95 at 16k, Q8_0 at 0.94 to 1.01, and Q4_K_M prompts of 32 or 64 tokens at
   about 0.83.
+- **Vulkan: compute barriers name storage accesses only.** On a Vulkan 1.3
+  device the barrier between dependent dispatches uses `synchronization2` and
+  orders storage reads and writes, where it named every kind of shader read
+  before. Mesa ANV answered the wider barrier with a second stalling flush of
+  the constant and texture caches. Devices below Vulkan 1.3 keep the old
+  barrier. On an Arc A750 (Mesa ANV 26.3.3), decode is 1.6% to 6.4% faster in
+  the nine cells measured, and prefill is level.
+- **Vulkan: decode covers the indirect-dispatch read once per set of arguments**
+  instead of on every layer's attention pass.
 
 ### Fixed
 

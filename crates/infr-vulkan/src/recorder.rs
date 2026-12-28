@@ -256,16 +256,19 @@ pub struct Recorder<'a> {
     /// Whether any un-barriered write was produced by a transfer (copy) rather than a shader.
     dirty_transfer: std::cell::Cell<bool>,
     barriers: RefCell<usize>,
-    /// Set while recording an indirect dispatch so `sync` widens the barrier to cover the
-    /// indirect-command read of GPU-written dispatch args.
-    indirect_pending: std::cell::Cell<bool>,
-    /// GPU-written dispatch args ([`Self::attn_live_prologue`]) that no barrier since has made
-    /// visible to the indirect-command read: the next barrier `sync` records covers it, whatever
-    /// that barrier is for, as it forgets the write the args came from.
+    /// The buffer an indirect dispatch being recorded takes its arguments from, so `sync` widens the
+    /// barrier to cover the indirect-command read when they were written since the last one.
+    indirect_args: std::cell::Cell<Option<vk::Buffer>>,
+    /// GPU-written dispatch args ([`Self::attn_live_prologue`], [`Self::moe_paged_hit`]) that no
+    /// barrier since has made visible to the indirect-command read: the next barrier `sync`
+    /// records covers it, whatever that barrier is for, as it forgets the write the args came from.
     args_unfenced: std::cell::Cell<bool>,
     /// Barriers recorded here that cover the indirect-command read.
     #[cfg(test)]
     indirect_barriers: std::cell::Cell<usize>,
+    /// The last hazard barrier's scope and whether it used the `synchronization2` form.
+    #[cfg(test)]
+    last_hazard: std::cell::Cell<Option<(hazard::HazardScope, bool)>>,
     /// Debug knobs, resolved ONCE at construction from the backend's `Config` — `debug.barrier`,
     /// `debug.full_barrier`, `prof.stages`. Per-dispatch paths read these fields, never a
     /// config tree walk and never the environment.

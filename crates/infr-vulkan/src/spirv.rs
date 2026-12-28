@@ -366,33 +366,115 @@ mod tests {
         assert_eq!(local_size(&cut), None, "the composite runs past the end");
     }
 
+    /// Every shader the build script was asked to write, as its path and words, read by
+    /// `BUILT_STEMS` rather than by listing `OUT_DIR`: the build script never clears that
+    /// directory, so a stale `.spv` of an earlier build stays there but harms nothing, and a
+    /// missing one fails with its name.
+    fn built_shader_modules() -> Vec<(std::path::PathBuf, Vec<u32>)> {
+        let stems = crate::precision_table::BUILT_STEMS;
+        assert!(!stems.is_empty(), "BUILT_STEMS is empty");
+        let out = std::path::Path::new(env!("OUT_DIR"));
+        stems
+            .iter()
+            .map(|stem| {
+                let path = out.join(format!("{stem}.spv"));
+                let bytes = std::fs::read(&path)
+                    .unwrap_or_else(|e| panic!("missing built shader {}: {e}", path.display()));
+                (path, crate::kernels::spv_words(&bytes))
+            })
+            .collect()
+    }
+
     /// Every shader this crate builds declares a workgroup size [`local_size`] reads, as a literal
     /// `LocalSize` or a `WorkgroupSize` constant, so the device-limit check in
     /// `ops::try_make_compute_kernel` sees every kernel rather than skipping the ones it cannot
     /// read.
     #[test]
     fn every_built_shader_declares_a_readable_local_size() {
-        let (mut n, mut widest) = (0, 0);
-        for entry in std::fs::read_dir(env!("OUT_DIR")).expect("OUT_DIR") {
-            let path = entry.expect("dir entry").path();
-            if path.extension().is_none_or(|e| e != "spv") {
-                continue;
-            }
-            let words = crate::kernels::spv_words(&std::fs::read(&path).expect("read spv"));
-            let local = local_size(&words)
+        let modules = built_shader_modules();
+        let mut widest = 0;
+        for (path, words) in &modules {
+            let local = local_size(words)
                 .unwrap_or_else(|| panic!("{} declares no readable LocalSize", path.display()));
             widest = widest.max(local.iter().product::<u32>());
-            n += 1;
         }
-        assert!(
-            n > 0,
-            "no .spv files in OUT_DIR — the check ran over nothing"
-        );
         assert_eq!(
             local_size(crate::kernels::rmsnorm_wide_spv()),
             Some([widest, 1, 1]),
             "rmsnorm's -DWIDE build is the widest workgroup here"
         );
+    }
+
+    /// The first storage class a variable of `spv` declares that is not on the list, or `None`. The
+    /// list holds what the hazard barrier covers (storage buffers, bound or by device address) and
+    /// what is no memory it has to order (an invocation's own, a workgroup's, push constants and
+    /// inputs). Uniform buffers, images and samplers are off it, and so is any class not thought of.
+    fn non_storage_class(spv: &[u32]) -> Option<u32> {
+        const OP_VARIABLE: u32 = 59;
+        const OP_UNTYPED_VARIABLE_KHR: u32 = 4418;
+        const INPUT: u32 = 1;
+        const WORKGROUP: u32 = 4;
+        const PRIVATE: u32 = 6;
+        const FUNCTION: u32 = 7;
+        const PUSH_CONSTANT: u32 = 9;
+        const STORAGE_BUFFER: u32 = 12;
+        const PHYSICAL_STORAGE_BUFFER: u32 = 5349;
+        const ALLOWED: [u32; 7] = [
+            INPUT,
+            WORKGROUP,
+            PRIVATE,
+            FUNCTION,
+            PUSH_CONSTANT,
+            STORAGE_BUFFER,
+            PHYSICAL_STORAGE_BUFFER,
+        ];
+        instructions(spv)
+            .expect("a SPIR-V module")
+            .map(|ins| ins.expect("a whole instruction"))
+            .filter(|ins| matches!(ins[0] & 0xffff, OP_VARIABLE | OP_UNTYPED_VARIABLE_KHR))
+            .map(|ins| ins[3])
+            .find(|class| !ALLOWED.contains(class))
+    }
+
+    /// Every shader this crate builds reads device memory through storage buffers and device addresses
+    /// alone, which is what lets the recorder's hazard barrier name storage accesses only
+    /// (`recorder/hazard.rs`): a uniform buffer or a sampled image would be read stale after it.
+    #[test]
+    fn every_built_shader_reads_memory_as_storage() {
+        let modules = built_shader_modules();
+        for (path, words) in &modules {
+            assert_eq!(
+                non_storage_class(words),
+                None,
+                "{} declares a variable of a storage class that the hazard barrier is not known \
+                 to cover",
+                path.display()
+            );
+        }
+
+        // A planted UniformConstant (0: images and samplers), Uniform (2: uniform buffers),
+        // AtomicCounter (10) and Image (11) are each found.
+        for class in [0, 2, 11, 10] {
+            let mut planted = module(0x0001_0600, 16);
+            planted.extend([inst_word(4, 59), 9, 10, class]);
+            assert_eq!(non_storage_class(&planted), Some(class));
+        }
+        // `OpUntypedVariableKHR` carries its storage class the same way.
+        for class in [0, 12] {
+            let mut untyped = module(0x0001_0600, 16);
+            untyped.extend([inst_word(4, 4418), 9, 10, class]);
+            assert_eq!(
+                non_storage_class(&untyped),
+                (class != 12).then_some(class),
+                "untyped class {class}"
+            );
+        }
+        // `StorageBuffer` and `PhysicalStorageBuffer`.
+        for class in [12, 5349] {
+            let mut storage = module(0x0001_0600, 16);
+            storage.extend([inst_word(4, 59), 9, 10, class]);
+            assert_eq!(non_storage_class(&storage), None, "class {class}");
+        }
     }
 
     #[test]

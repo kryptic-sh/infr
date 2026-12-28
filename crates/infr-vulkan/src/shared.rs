@@ -235,6 +235,9 @@ pub struct VulkanShared {
     /// `hostQueryReset` is enabled: query pools are reset from the host at creation, so a
     /// timestamp whose command buffer never ran reads as unavailable rather than undefined.
     pub(crate) host_query_reset: bool,
+    /// `synchronization2` is enabled (every Vulkan 1.3 device): the recorder's hazard barriers name
+    /// storage accesses alone (`recorder/hazard.rs`). Without it they name every shader read.
+    pub(crate) sync2: bool,
     /// Sum of every completed segment's GPU interval (ns), added by `Recorder::finish` and
     /// `PendingSegment::wait`. [`ForwardClock`] diffs it around a forward.
     pub(crate) segment_gpu_ns: AtomicU64,

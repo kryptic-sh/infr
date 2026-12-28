@@ -225,6 +225,72 @@ fn a_barrier_between_the_prologue_and_the_pass_covers_the_indirect_read() {
     rec.finish().unwrap();
 }
 
+/// `y *= 2` through an indirect dispatch whose arguments `args` holds.
+fn scale_indirect(rec: &Recorder, y: &dyn Buffer, args: &dyn Buffer) {
+    let k = rec.be.kernel("scale", crate::kernels::scale_spv(), 1, 8);
+    let mut push = [0u8; 8];
+    push[..4].copy_from_slice(&64u32.to_ne_bytes());
+    push[4..].copy_from_slice(&2.0f32.to_ne_bytes());
+    let args = Recorder::vk_of(args);
+    // SAFETY: the prologue wrote `[1, 1, 1, _]` at the start of `args` earlier in this
+    // recording, and the caller holds it until the recording has run.
+    unsafe {
+        rec.dispatch_indirect(
+            k,
+            &[Recorder::vkb(y)],
+            1,
+            &push,
+            args.buffer,
+            args.sub_offset as u64,
+        );
+    };
+}
+
+/// The one-chunk arguments of a one-group pass, and `y`, 64 ones.
+fn one_group_args(be: &VulkanBackend) -> [Box<dyn Buffer>; 3] {
+    let buf = |n: usize| be.alloc(n, BufferUsage::Activations).unwrap();
+    let all = [buf(8), buf(16), buf(64 * 4)];
+    be.upload(all[0].as_ref(), bytemuck::cast_slice(&[0u32, 1]))
+        .unwrap();
+    be.upload(all[2].as_ref(), bytemuck::cast_slice(&[1.0f32; 64]))
+        .unwrap();
+    all
+}
+
+fn expect_all(be: &VulkanBackend, y: &dyn Buffer, want: f32) {
+    let mut got = [0.0f32; 64];
+    be.download(y, bytemuck::cast_slice_mut(&mut got)).unwrap();
+    assert_eq!(got, [want; 64]);
+}
+
+/// One barrier covers the indirect read of one prologue's arguments, however many passes read them:
+/// the barriers between the passes order only their storage. New arguments get a covering one again.
+/// Recorded with the barrier of a device without `synchronization2` too.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn later_passes_over_the_same_arguments_add_no_indirect_barrier() {
+    let be = VulkanBackend::new().unwrap();
+    later_passes(&be);
+    let _no_sync2 = NoSync2::set();
+    later_passes(&be);
+}
+
+fn later_passes(be: &VulkanBackend) {
+    let [params, args, y] = one_group_args(be);
+    let rec = be.recorder().unwrap();
+    for prologue in 1..=2 {
+        rec.attn_live_prologue(params.as_ref(), args.as_ref(), 1, 64, 0);
+        for _ in 0..3 {
+            scale_indirect(&rec, y.as_ref(), args.as_ref());
+        }
+        assert_eq!(rec.indirect_barriers.get(), prologue);
+    }
+    // Between the prologue and its first pass, between two passes, and before the second prologue.
+    assert!(*rec.barriers.borrow() >= 6, "the passes were not ordered");
+    rec.finish().unwrap();
+    expect_all(be, y.as_ref(), 64.0);
+}
+
 /// Arguments that are a sub-range of an arena block are read where the prologue wrote them.
 #[test]
 #[ignore = "requires a Vulkan GPU"]

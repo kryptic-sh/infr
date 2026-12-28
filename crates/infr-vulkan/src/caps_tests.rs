@@ -96,12 +96,14 @@ fn chain_support_gates_each_struct_by_core_version_or_extension() {
     assert!(v12.float_controls);
     assert!(!v12.subgroup_size_control);
     assert!(!v12.integer_dot);
+    assert!(!v12.synchronization2);
     assert!(!v12.coopmat);
 
     // Vulkan 1.3 promotes subgroup size control and integer dot; coopmat still needs its ext.
     let v13 = ChainSupport::from_device(vk::API_VERSION_1_3, &none);
     assert!(v13.subgroup_size_control);
     assert!(v13.integer_dot);
+    assert!(v13.synchronization2);
     assert!(!v13.coopmat);
 
     // Pre-core extensions enable ONLY their matching struct.
@@ -115,6 +117,11 @@ fn chain_support_gates_each_struct_by_core_version_or_extension() {
     assert!(
         ChainSupport::from_device(vk::API_VERSION_1_2, &only(c"VK_EXT_subgroup_size_control"))
             .subgroup_size_control
+    );
+    assert!(
+        !ChainSupport::from_device(vk::API_VERSION_1_2, &only(c"VK_KHR_synchronization2"))
+            .synchronization2,
+        "the 1.3 entry point is not there"
     );
     assert!(
         ChainSupport::from_device(vk::API_VERSION_1_3, &only(c"VK_KHR_cooperative_matrix")).coopmat

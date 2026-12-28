@@ -121,7 +121,8 @@ impl<'a> Recorder<'a> {
     /// - `args` is what an [`Self::attn_live_prologue`] writes, made with this `params`, `chunk`
     ///   and `window`, and with `nh` divided by [`Self::attn_split_replay_gqa_heads`]'s answer for
     ///   this call as its `wg_per_chunk`. The first pass that reads it follows the prologue in the
-    ///   same recording; a later one may be in that recording or in one submitted after it.
+    ///   same recording: the barrier between the two is the one that covers the indirect read, for
+    ///   the later passes as well, which may be in that recording or in one submitted after it.
     /// - Every span the recording runs with (`kv_len`, or `min(kv_len, window)` with a window) is
     ///   at most `n_chunks * chunk` keys.
     /// - `kv_len` is at least one: pass 1 divides by the live chunk count.

@@ -248,6 +248,9 @@ impl<'a> Recorder<'a> {
             &push,
             1,
         );
+        // The next barrier `sync` records covers the indirect-command read, even one for another
+        // pass ahead of the id-GEMVs these arguments are for.
+        self.args_unfenced.set(true);
     }
 
     /// Expert-parallel (multi-GPU EP) band remap: after the replicated router `moe_topk`, rewrite

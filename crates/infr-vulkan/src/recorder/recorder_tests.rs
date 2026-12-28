@@ -4,6 +4,23 @@
 use super::*;
 use infr_core::{Backend, backend::BufferUsage};
 
+/// This thread records hazard barriers as on a device without `synchronization2` until the guard
+/// goes, a panicking test included.
+struct NoSync2;
+
+impl NoSync2 {
+    fn set() -> Self {
+        crate::TEST_NO_SYNC2.with(|t| t.set(true));
+        Self
+    }
+}
+
+impl Drop for NoSync2 {
+    fn drop(&mut self) {
+        crate::TEST_NO_SYNC2.with(|t| t.set(false));
+    }
+}
+
 // A file a `#[path]` loads looks for its modules beside itself, so each names its own.
 #[path = "recorder_tests/attention_flash.rs"]
 mod attention_flash;

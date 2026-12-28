@@ -130,10 +130,12 @@ impl<'a> Recorder<'a> {
             pending: RefCell::default(),
             dirty_transfer: std::cell::Cell::new(false),
             barriers: RefCell::new(0),
-            indirect_pending: std::cell::Cell::new(false),
+            indirect_args: std::cell::Cell::new(None),
             args_unfenced: std::cell::Cell::new(false),
             #[cfg(test)]
             indirect_barriers: std::cell::Cell::new(0),
+            #[cfg(test)]
+            last_hazard: std::cell::Cell::new(None),
             barrier: dbgcfg.barrier,
             full_barrier: dbgcfg.full_barrier,
             stages: profcfg.stages,

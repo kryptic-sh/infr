@@ -61,6 +61,7 @@ pub struct ChainSupport {
     pub timeline_semaphore: bool,
     pub host_query_reset: bool,
     pub integer_dot: bool,
+    pub synchronization2: bool,
     pub maintenance3: bool,
     pub float_controls: bool,
 }
@@ -114,6 +115,9 @@ impl ChainSupport {
                 api_version,
                 has_ext(c"VK_KHR_shader_integer_dot_product"),
             ),
+            // Core only: the barrier is recorded through the Vulkan 1.3 entry point, so the
+            // extension on an older device does not count.
+            synchronization2: api_version >= vk::API_VERSION_1_3,
             maintenance3: feature_exposed(
                 api_version,
                 vk::API_VERSION_1_1,

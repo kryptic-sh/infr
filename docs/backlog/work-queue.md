@@ -53,12 +53,12 @@ free machine takes its highest item.
    - unblocking these: plan 23's S9 (`intel/tolerance-stack`, not on `main`),
      then plan 41's S1 verification and S2a.
 2. **Models.** Qwen3.8-27B's check ([plan 33](../plan/33-qwen38-support.md),
-   Stage A: the logits on infr-linux-9060xt, with a quant that fits 16 GB, the
-   18 GB `Q4_K_M` streamed on both 16 GB cards, as the test of a dense model
-   that does not fit, and its resident benchmark on the RX 7900 XTX), then
-   `mistral3` (plan 52's S2, on infr-windows-9060xt), then `qwen4exp` (plan 33's
-   Stage C, on infr-linux-9060xt), then the rest of the plan README's order. The
-   GPU fix for large activations
+   Stage A: what is left of the logits on infr-linux-9060xt, the 18 GB `Q4_K_M`
+   streamed on both 16 GB cards, as the test of a dense model that does not fit,
+   and its resident benchmark on the RX 7900 XTX), then `mistral3` (plan 52's
+   S2, on infr-windows-9060xt), then `qwen4exp` (plan 33's Stage C, on
+   infr-linux-9060xt), then the rest of the plan README's order. The GPU fix for
+   large activations
    ([`gpu-large-activation-overflow`](gpu-large-activation-overflow.md)) comes
    first, as accuracy.
 3. **Speed gaps** (worst cells are in each `docs/perf/devices/` page's lagging

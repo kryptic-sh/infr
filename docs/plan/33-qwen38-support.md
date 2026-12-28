@@ -16,9 +16,9 @@ new family — and they are independent, so they are staged that way below.
 Qwen4-35B-A3B and Flash-Next differ in numbers only, so one port serves both.
 
 Neither Qwen publishes GGUFs itself; every conversion below is third-party but
-produced by llama.cpp's own `conversion/` package, so tensor names and metadata
-keys are identical across converters. Both the official-weight lineage and the
-unsloth lineage are therefore the same loading problem.
+produced by llama.cpp's own `conversion/` package. Its versions differ: newer
+ones [merge tensors](../models/qwen35.md#merged-tensors) that older ones keep
+split, so a loader has to take both spellings.
 
 ## The evidence base
 
@@ -129,8 +129,12 @@ tiers here. The 27B repo also ships `mtp-*`, `dflash-*` and `mmproj-*` files:
 those follow [`mtp-unpark`](../backlog/mtp-unpark.md), the DFlash entry and
 plan 29.
 
-**Stage A's check:** pull the Q4_K_M, compare logits with llama.cpp on CPU and
-Vulkan, add tolerance rows, and measure against llama.cpp at the usual depths.
+**Stage A's check:** done are the logits against llama.cpp on the CPU, and on
+Vulkan with a resident file, chat and a tool call
+([what was measured](../models/qwen35.md#qwen38-27b-against-llamacpp)). Left:
+Q4_K_M at every position against llama.cpp's own spread, the 2413-token row
+first, Vulkan logits of a streamed file, the self-skipping golden, tolerance
+rows, and the speed against llama.cpp at the usual depths.
 
 ### Two gaps that are real but out of scope for "it runs"
 

@@ -1,6 +1,6 @@
-# Qwen3.5 / Qwen3.6 (`qwen35`) support
+# Qwen3.5 / Qwen3.6 / Qwen3.8-27B (`qwen35`) support
 
-Both `unsloth/Qwen3.5-*` and `unsloth/Qwen3.6-*` GGUFs declare
+The `unsloth/Qwen3.5-*`, `unsloth/Qwen3.6-*` and Qwen3.8-27B GGUFs declare
 `general.architecture = qwen35`: a hybrid of **gated DeltaNet linear-attention**
 layers and **gated full-attention** layers, with SwiGLU (dense for ≤1B; MoE for
 larger) and sectioned RoPE. Our engine is a pure transformer, so this is a
@@ -129,6 +129,65 @@ bytes, the snapshot the estimate adds).
 - **The interleaved q+gate trap.** `attn_q` packs query and gate INTERLEAVED PER
   HEAD — `[h0 q | h0 gate | h1 q | h1 gate | …]` — not as two contiguous blocks.
   Splitting it as two blocks was the one real bug of the CPU reference bring-up.
+
+## Qwen3.8-27B against llama.cpp
+
+Checked 2026-12-28 on a Ryzen 5 7600 and an RX 9060 XT (RADV, Mesa 26.3.1)
+against llama.cpp `89a6a470`: unsloth's UD-Q3_K_XL, which keeps the split names
+and is resident on that card, on infr `ad41f807f`, and ggml-org's Q4_K_M, which
+holds the merged tensors, on `5aa099387` with the loader splitting them.
+
+Both sides ran the same token ids: `llama-debug --save-logits` wrote llama.cpp's
+last row and its ids, which the ignored tests
+`cpu_prefill_matches_llama_debug_dump` and
+`gpu_prefill_matches_llama_debug_dump`
+(`crates/infr-llama/tests/cpu_backend/llama_dump.rs`) read. For every position,
+llama.cpp's came from one `llama_decode` with all logits kept, and infr's from
+`SeamModel::forced_logits` with `PrefillHead::All`.
+
+The last prompt row against llama.cpp's CPU, as the cosine of the next-token
+probabilities. The five likeliest tokens are the same in every cell:
+
+| Prompt tokens | Q3 CPU  | Q3 RX 9060 XT | Q4 CPU  |
+| ------------- | ------- | ------------- | ------- |
+| 5             | 0.99993 | 0.99992       | 0.99997 |
+| 43            | 0.99117 | 0.99507       | 0.99856 |
+| 594           | 0.99961 | 0.99865       | 0.99956 |
+| 2413          | 1.00000 | 1.00000       | 0.99869 |
+
+The 43-token prompt ends in a flat row (entropy 3.60 nats, margin of the
+likeliest token 0.34). Every position of UD-Q3_K_XL shows no defect there: KL
+divergence from llama.cpp's CPU in nats, with llama.cpp's own Vulkan backend as
+the yardstick, and infr's CPU reference, which decodes the weights to f32:
+
+| Prompt tokens | Run              | KL mean | KL max  | Same top-1 |
+| ------------- | ---------------- | ------- | ------- | ---------- |
+| 5             | llama.cpp Vulkan | 0.00141 | 0.00182 | 5 / 5      |
+| 5             | infr RX 9060 XT  | 0.00153 | 0.00211 | 5 / 5      |
+| 5             | infr CPU         | 0.00166 | 0.00199 | 5 / 5      |
+| 5             | infr f32 CPU     | 0.00136 | 0.00159 | 5 / 5      |
+| 43            | llama.cpp Vulkan | 0.00326 | 0.02388 | 42 / 43    |
+| 43            | infr RX 9060 XT  | 0.00133 | 0.00673 | 42 / 43    |
+| 43            | infr CPU         | 0.00207 | 0.00971 | 42 / 43    |
+| 43            | infr f32 CPU     | 0.00131 | 0.00607 | 42 / 43    |
+| 594           | llama.cpp Vulkan | 0.00632 | 0.04700 | 560 / 594  |
+| 594           | infr RX 9060 XT  | 0.00402 | 0.04875 | 571 / 594  |
+| 594           | infr CPU         | 0.00506 | 0.06025 | 567 / 594  |
+
+infr is not inside the yardstick everywhere. On the RX 9060 XT and the CPU its
+mean and largest KL at 5 tokens and its largest at 594 are above llama.cpp's
+own, the last by 4% on the card and 28% on the CPU.
+
+UD-Q3_K_XL also answered a chat with thinking on and off, and a tool call and
+its follow-up through `infr serve`, stopping where it should.
+
+The 2413-token row of Q4_K_M is further off than that of UD-Q3_K_XL (largest
+logit difference on the CPU 1.25 against 0.63) and has not been held to the
+yardstick yet.
+
+Not checked: the f32 reference at 594 tokens, every position at 2413, a deeper
+prompt, any position but the last on Q4_K_M, and Q4_K_M's logits on a GPU, where
+16 GB of memory has to stream it.
 
 ## Fine-tunes
 

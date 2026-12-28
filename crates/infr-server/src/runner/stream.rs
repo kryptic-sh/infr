@@ -5,25 +5,71 @@ use super::admission::{Slot, acquire_slot};
 use super::deadline::{DEADLINE_FINISHED, DEADLINE_HIT, DEADLINE_RUNNING, arm_deadline_at};
 use super::*;
 
-/// How a route words what the runner sends into its stream on its own.
+/// What a terminal failure looks like on the stream.
+#[derive(Clone)]
+pub enum Failed {
+    Fn(fn(&Failure) -> Event),
+    Dyn(Arc<dyn Fn(&Failure) -> Event + Send + Sync>),
+}
+
+impl Failed {
+    fn build(&self, failure: &Failure) -> Event {
+        match self {
+            Self::Fn(f) => f(failure),
+            Self::Dyn(f) => f(failure),
+        }
+    }
+}
+
+/// What fills a quiet stretch of a stream.
 #[derive(Clone, Copy)]
+pub enum Ping {
+    /// An SSE comment line (`KeepAlive::default()`).
+    Comment,
+    /// A fixed SSE event (`KeepAlive::event(...)`).
+    Static(fn() -> Event),
+    /// Keep-alives are emitted by the route itself.
+    Caller,
+}
+
+/// How a route words what the runner sends into its stream on its own.
+#[derive(Clone)]
 pub struct Wire {
     /// The terminal frame of a failed generation.
-    pub(crate) failed: fn(&Failure) -> Event,
+    pub(crate) failed: Failed,
     /// The frame after the last one, however the stream ended; `None` where the terminal frame
     /// is the last.
     pub(crate) end: Option<fn() -> Event>,
-    /// What fills a quiet stretch; `None` is an SSE comment line.
-    pub(crate) ping: Option<fn() -> Event>,
+    /// What fills a quiet stretch.
+    pub(crate) ping: Ping,
 }
 
 impl Wire {
     /// OpenAI's: an error frame, and `[DONE]` after every stream.
     pub const OPENAI: Self = Self {
-        failed: openai_event,
+        failed: Failed::Fn(openai_event),
         end: Some(|| Event::default().data("[DONE]")),
-        ping: None,
+        ping: Ping::Comment,
     };
+
+    /// A stream whose terminal failure is a static function and whose keep-alive is `ping`, with
+    /// no `[DONE]`.
+    pub const fn with_ping(failed: fn(&Failure) -> Event, ping: fn() -> Event) -> Self {
+        Self {
+            failed: Failed::Fn(failed),
+            end: None,
+            ping: Ping::Static(ping),
+        }
+    }
+
+    /// A stream whose terminal failure and keep-alives are built per request, with no `[DONE]`.
+    pub fn caller_keepalive(failed: Arc<dyn Fn(&Failure) -> Event + Send + Sync>) -> Self {
+        Self {
+            failed: Failed::Dyn(failed),
+            end: None,
+            ping: Ping::Caller,
+        }
+    }
 }
 
 /// One streamed generation's end of the SSE channel, handed by [`run_streamed`] or
@@ -115,6 +161,7 @@ pub async fn run_streamed(
         Err(failure) => return openai_response(&failure),
     };
 
+    let response = sse_response(rx, ctx, &wire);
     let done = DoneGuard {
         tx,
         count: ctx.count.clone(),
@@ -122,7 +169,7 @@ pub async fn run_streamed(
         settled: false,
     };
     start_job(entry, ctx, slot, done, job);
-    sse_response(rx, ctx, wire)
+    response
 }
 
 /// [`run_streamed`] for a route that answers before it has a slot, so that a client that gives
@@ -139,13 +186,25 @@ pub fn run_streamed_early(
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Event, Infallible>>();
     // The receiver is here, so this cannot fail.
     let _ = tx.send(Ok(first));
+    run_streamed_early_channel(entry, ctx, wire, tx, rx, job)
+}
+
+/// [`run_streamed_early`] on a channel the caller already opened and seeded with initial events.
+pub fn run_streamed_early_channel(
+    entry: ModelEntry,
+    ctx: &ReqCtx,
+    wire: Wire,
+    tx: tokio::sync::mpsc::UnboundedSender<Result<Event, Infallible>>,
+    rx: tokio::sync::mpsc::UnboundedReceiver<Result<Event, Infallible>>,
+    job: impl FnOnce(StreamJob) + Send + 'static,
+) -> Response {
+    let response = sse_response(rx, ctx, &wire);
     let mut done = DoneGuard {
         tx,
         count: ctx.count.clone(),
         wire,
         settled: false,
     };
-    let response = sse_response(rx, ctx, wire);
     let ctx = ctx.clone();
     tokio::spawn(async move {
         let client = done.tx.clone();
@@ -234,7 +293,7 @@ fn start_job(
 fn sse_response(
     rx: tokio::sync::mpsc::UnboundedReceiver<Result<Event, Infallible>>,
     ctx: &ReqCtx,
-    wire: Wire,
+    wire: &Wire,
 ) -> Response {
     // Bridge the mpsc receiver to an async Stream for axum's Sse.
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
@@ -242,15 +301,12 @@ fn sse_response(
     });
 
     let sse = Sse::new(stream);
-    match ctx.keep_alive {
-        Some(d) => {
-            let mut keep_alive = KeepAlive::new().interval(d);
-            if let Some(ping) = wire.ping {
-                keep_alive = keep_alive.event(ping());
-            }
-            sse.keep_alive(keep_alive).into_response()
-        }
-        None => sse.into_response(),
+    match (ctx.keep_alive, wire.ping) {
+        (Some(d), Ping::Comment) => sse.keep_alive(KeepAlive::new().interval(d)).into_response(),
+        (Some(d), Ping::Static(ping)) => sse
+            .keep_alive(KeepAlive::new().interval(d).event(ping()))
+            .into_response(),
+        (None, _) | (Some(_), Ping::Caller) => sse.into_response(),
     }
 }
 
@@ -295,7 +351,7 @@ impl DoneGuard {
     /// End the stream of a request refused a slot, which is counted and logged already.
     fn refuse(&mut self, failure: &Failure) {
         self.settled = true;
-        let _ = self.tx.send(Ok((self.wire.failed)(failure)));
+        let _ = self.tx.send(Ok(self.wire.failed.build(failure)));
     }
 
     /// Report this request as failed, exactly once: terminal error frame, failure count, log
@@ -324,7 +380,7 @@ impl DoneGuard {
         }
         // A failed send means the client left just now; the failure was found while it was
         // there, so the count and the log are NOT conditional on it.
-        let _ = self.tx.send(Ok((self.wire.failed)(failure)));
+        let _ = self.tx.send(Ok(self.wire.failed.build(failure)));
         if self.count.failed() {
             failure.report(self.count.req, error);
         }

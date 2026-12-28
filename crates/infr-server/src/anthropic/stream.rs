@@ -20,11 +20,7 @@ use crate::{
 };
 
 /// The stream ends with `message_stop` or `error`, so nothing follows either.
-const WIRE: Wire = Wire {
-    failed: error::event,
-    end: None,
-    ping: Some(|| event("ping", json!({}))),
-};
+const WIRE: Wire = Wire::with_ping(error::event, || event("ping", json!({})));
 
 /// The event `kind`, whose data is `fields` under that `type`.
 fn event(kind: &'static str, fields: Value) -> Event {

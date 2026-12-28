@@ -10,7 +10,7 @@ use crate::{
     turn::{Part, Turn},
 };
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub(super) struct ResponseReply {
     pub id: String,
     pub object: &'static str,
@@ -22,22 +22,23 @@ pub(super) struct ResponseReply {
     pub output: Vec<OutputItem>,
     pub parallel_tool_calls: bool,
     pub store: bool,
-    pub usage: ResponseUsage,
+    pub usage: Option<ResponseUsage>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub(super) struct IncompleteDetails {
     pub reason: &'static str,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum OutputItem {
     Reasoning {
         id: String,
         status: &'static str,
         summary: Vec<Value>,
-        encrypted_content: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        encrypted_content: Option<String>,
     },
     Message {
         id: String,
@@ -54,7 +55,7 @@ pub(super) enum OutputItem {
     },
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum OutputContent {
     OutputText {
@@ -63,7 +64,7 @@ pub(super) enum OutputContent {
     },
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub(super) struct ResponseUsage {
     pub input_tokens: u32,
     pub input_tokens_details: InputTokensDetails,
@@ -72,18 +73,18 @@ pub(super) struct ResponseUsage {
     pub total_tokens: u32,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub(super) struct InputTokensDetails {
     pub cached_tokens: u32,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub(super) struct OutputTokensDetails {
     pub reasoning_tokens: u32,
 }
 
 impl ResponseUsage {
-    fn from_outcome(outcome: &ChatOutcome) -> Self {
+    pub(super) fn from_outcome(outcome: &ChatOutcome) -> Self {
         Self {
             input_tokens: outcome.prompt_tokens,
             input_tokens_details: InputTokensDetails {
@@ -100,9 +101,9 @@ impl ResponseUsage {
     }
 }
 
-/// Build a [`ResponseReply`] from a completed or truncated [`Turn`].
-pub(super) fn response(ctx: ReqCtx, turn: Turn, parallel_tool_calls: bool) -> ResponseReply {
-    let (status, incomplete_details) = match turn.finish {
+/// Map a [`Finish`] outcome to the Responses API `status` and `incomplete_details`.
+pub(super) fn finish_status(finish: Finish) -> (&'static str, Option<IncompleteDetails>) {
+    match finish {
         Finish::Length | Finish::ContextFull => (
             "incomplete",
             Some(IncompleteDetails {
@@ -110,7 +111,12 @@ pub(super) fn response(ctx: ReqCtx, turn: Turn, parallel_tool_calls: bool) -> Re
             }),
         ),
         Finish::Stop | Finish::StopSequence(_) | Finish::ToolCalls => ("completed", None),
-    };
+    }
+}
+
+/// Build a [`ResponseReply`] from a completed or truncated [`Turn`].
+pub(super) fn response(ctx: ReqCtx, turn: Turn, parallel_tool_calls: bool) -> ResponseReply {
+    let (status, incomplete_details) = finish_status(turn.finish);
     let tail = ctx.cid.strip_prefix("resp_").unwrap_or(&ctx.cid);
     let mut call_idx = 0usize;
     let output = turn
@@ -122,7 +128,7 @@ pub(super) fn response(ctx: ReqCtx, turn: Turn, parallel_tool_calls: bool) -> Re
                 id: format!("rs_{tail}_{item_idx}"),
                 status,
                 summary: Vec::new(),
-                encrypted_content: reasoning::encode(&text),
+                encrypted_content: Some(reasoning::encode(&text)),
             },
             Part::Text(text) => OutputItem::Message {
                 id: format!("msg_{tail}_{item_idx}"),
@@ -157,6 +163,6 @@ pub(super) fn response(ctx: ReqCtx, turn: Turn, parallel_tool_calls: bool) -> Re
         output,
         parallel_tool_calls,
         store: false,
-        usage: ResponseUsage::from_outcome(&turn.outcome),
+        usage: Some(ResponseUsage::from_outcome(&turn.outcome)),
     }
 }

@@ -878,11 +878,12 @@ longer than the model's context are counted as well, and a count records one
 
 ## Responses (the OpenAI Responses API)
 
-`POST /v1/responses` serves non-streamed OpenAI Responses requests, and
+`POST /v1/responses` serves plain and streamed OpenAI Responses requests, and
 `POST /v1/responses/input_tokens` returns
 `{"object": "response.input_tokens", "input_tokens": N}` for the same request
 shape without generating. `model` is read as on `/v1/chat/completions`: absent,
-`null`, or unknown falls back to the default model.
+`null`, or unknown falls back to the default model. With `stream: true` the
+reply is [streamed](#streamed-responses).
 
 - **Stateless:** `previous_response_id`, `conversation`, and `item_reference`
   input items are refused (`400`, naming the field). `store` is accepted and
@@ -900,15 +901,41 @@ shape without generating. `model` is read as on `/v1/chat/completions`: absent,
 - **Tools and options:** `tools` accepts `"function"` tools and drops hosted
   tools (such as `web_search`) with a warning unless `tool_choice` forces one
   (`400` naming `tool_choice`). `parallel_tool_calls`, `max_output_tokens`,
-  `temperature`, `top_p`, `reasoning.effort`, and `text.format` (`text`,
-  `json_object`, `json_schema`) map to the same generation controls as
-  `/v1/chat/completions`. `stream: true` is refused (`400` naming `stream`).
+  `temperature`, `top_p`, `reasoning.effort`, `text.format` (`text`,
+  `json_object`, `json_schema`), and `stream` map to the same generation
+  controls as `/v1/chat/completions`.
 - **Reply shape:** returns `object: "response"` with `status` (`"completed"`, or
   `"incomplete"` with `incomplete_details: {"reason": "max_output_tokens"}` when
   truncated by budget, deadline, or context), `output` items, and `usage`
   (`input_tokens`, `input_tokens_details.cached_tokens`, `output_tokens`,
   `output_tokens_details.reasoning_tokens`, `total_tokens`). Errors use the
   standard OpenAI error envelope.
+
+### Streamed responses
+
+With `stream: true` the reply is OpenAI Responses SSE events, each with a
+strictly monotonic `sequence_number` (`0`, `1`, `2`, …) and no trailing
+`[DONE]`:
+
+- `response.created` and `response.in_progress` open the stream immediately
+  after admission, before a slot is held. While queued or quiet during a long
+  prefill, `response.in_progress` repeats every `serve.sse_keepalive_secs` (set
+  to `0` to disable), so clients such as Codex see parsed keep-alive traffic.
+- Reasoning items emit `response.output_item.added`,
+  `response.reasoning_text.delta`, `response.reasoning_text.done`, and
+  `response.output_item.done` (with `encrypted_content` populated).
+- Assistant text items emit `response.output_item.added`,
+  `response.content_part.added`, `response.output_text.delta`,
+  `response.output_text.done`, `response.content_part.done`, and
+  `response.output_item.done`.
+- Function calls emit `response.output_item.added`,
+  `response.function_call_arguments.delta`,
+  `response.function_call_arguments.done`, and `response.output_item.done`.
+- The stream ends with `response.completed` or `response.incomplete` carrying
+  the complete `response` object (`output`, `usage`, `status`,
+  `incomplete_details`, `store: false`), or `response.failed` when a slot wait
+  or runtime generation fails after the stream has opened. Pre-stream admission
+  refusals return standard HTTP JSON error responses.
 
 ## Messages (the Anthropic API)
 
@@ -1256,6 +1283,35 @@ your trailing arguments after `--` already pass `--model`, and sets
 carries `limit.context` from the slot context (with a matching `limit.output`),
 and passes `-m infr/<model>` unless your trailing arguments after `--` already
 pass `-m` or `--model`.
+
+### Using Codex
+
+[Codex](https://github.com/openai/codex) speaks the
+[Responses API](#responses-the-openai-responses-api) (`wire_api = "responses"`).
+Start `infr serve <model> --ctx 32768` (pass `-n 2` or more when running
+background tasks alongside the main session so they do not evict the slot's
+prefix cache), and configure a local provider in `~/.codex/config.toml`:
+
+```toml
+model_provider = "infr"
+model = "<model>"
+
+[model_providers.infr]
+name = "infr"
+base_url = "http://127.0.0.1:8080/v1"
+wire_api = "responses"
+```
+
+- When `serve.api_keys` is set, add `env_key = "OPENAI_API_KEY"` under
+  `[model_providers.infr]` and export the key in your shell.
+- `infr` encodes assistant reasoning into `encrypted_content` on `reasoning`
+  output items so Codex's stateless `store = false` replay preserves thinking
+  across tool-call turns.
+- Hosted tools Codex may include (such as `web_search`) are dropped with a
+  warning unless forced by `tool_choice`; custom grammar tools such as freeform
+  `apply_patch` are not supported yet.
+- On slow CPUs or long prefills, raise `stream_idle_timeout_ms` on the provider
+  if `serve.sse_keepalive_secs` is disabled (`0`).
 
 ## Authentication, `/health` and the prefix cache
 

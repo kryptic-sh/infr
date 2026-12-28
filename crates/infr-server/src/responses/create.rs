@@ -1,4 +1,4 @@
-//! `POST /v1/responses`: admission and non-streamed generation.
+//! `POST /v1/responses`: admission and plain or streamed generation.
 
 use axum::{
     Json,
@@ -7,7 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use super::{INPUT_FIELD, history, params, reply, request::ResponsesRequest, tools};
+use super::{INPUT_FIELD, history, params, reply, request::ResponsesRequest, stream, tools};
 use crate::{
     AppState, Failure, GenParams,
     admit::{Admitted, Asked, Endpoint, admit},
@@ -36,7 +36,7 @@ pub async fn responses_handler(
     };
     let asked = Asked {
         model: &req.model,
-        stream: false,
+        stream: req.stream,
         stream_options: None,
     };
     let (parsed, dropped_hosted) = match read(&req, true) {
@@ -57,6 +57,9 @@ pub async fn responses_handler(
     } = admitted;
     warn_dropped_hosted(ctx.id, &ctx.model_id, &dropped_hosted);
     let parallel_tool_calls = !params.single_tool_call;
+    if ctx.stream {
+        return stream::reply(entry, ready, prompt, params, ctx, parallel_tool_calls);
+    }
     match run_turn(&entry, ready, prompt, params, &ctx, INPUT_FIELD).await {
         Ok(turn) => Json(reply::response(ctx, turn, parallel_tool_calls)).into_response(),
         Err(failure) => openai_response(&map_failure(failure)),

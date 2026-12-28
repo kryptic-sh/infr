@@ -9,6 +9,7 @@ mod params;
 mod reasoning;
 mod reply;
 mod request;
+mod stream;
 mod tools;
 
 pub use count::input_tokens_handler;

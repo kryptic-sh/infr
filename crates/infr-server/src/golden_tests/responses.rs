@@ -306,15 +306,6 @@ async fn previous_response_id_and_conversation_are_refused_by_name() {
 }
 
 #[tokio::test]
-async fn stream_true_is_refused_naming_stream() {
-    let req = json!({"model": "m", "input": "hi", "stream": true});
-    let (status, reply) = send(Script::default(), RESPONSES, req.to_string()).await;
-    assert_eq!(status, 400, "{reply}");
-    assert_eq!(reply["error"]["param"], "stream");
-    assert_eq!(reply["error"]["type"], "invalid_request_error");
-}
-
-#[tokio::test]
 async fn hosted_tools_are_dropped_with_a_warning_unless_forced() {
     capture_log();
     let req = json!({

@@ -2,8 +2,8 @@
 
 **Status:** approved by the owner 2026-12-26, decisions D1 to D4 included. The
 audit was made the same day against `8ba824481` and is folded in below. Slices 1
-to 12 are done; slice 13 is next. Its findings come from reading: confirm each
-with a failing test first.
+to 13 are done (Codex's recorded requests as test fixtures are open); slice 14
+is next. Its findings come from reading: confirm each with a failing test first.
 
 ## Goal
 
@@ -106,7 +106,8 @@ order; 6 and 7 can overlap 4 and 5; Responses needs 5 to 7 only.
     endpoint, key, model and slot context, and stops the server and exits with
     the child's status (`infr launch codex` follows slice 13).
 12. **Responses, not streamed,** and both `input_tokens` routes **(done)**.
-13. **Responses streamed,** Codex's recorded requests, the guide.
+13. **Responses streamed,** and the guide **(done)**; Codex's recorded requests
+    as test fixtures are open.
 14. **Custom tools with grammars.**
 15. **Cache reuse:** measure where turn N+1 leaves turn N's tokens (tool
     arguments written out again, trimmed whitespace), then fix; prefer a slot by

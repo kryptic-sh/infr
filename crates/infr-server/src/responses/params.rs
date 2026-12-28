@@ -17,12 +17,11 @@ fn fault(param: &'static str, message: String) -> ParamError {
     ParamError { param, message }
 }
 
-/// Validate `req` into [`GenParams`]. When `replies` is `true`, streaming is refused (not
-/// implemented yet) and `max_output_tokens` is read.
+/// Validate `req` into [`GenParams`]. When `replies` is `true`, `max_output_tokens` is read.
 ///
 /// # Errors
 ///
-/// Names the parameter at fault (`previous_response_id`, `conversation`, `stream`, `store`,
+/// Names the parameter at fault (`previous_response_id`, `conversation`, `store`,
 /// `max_output_tokens`, `temperature`, `top_p`, `top_k`, `parallel_tool_calls`, `reasoning`,
 /// `reasoning.effort`, `text`, `text.format`).
 pub(super) fn parse(req: &ResponsesRequest, replies: bool) -> Result<GenParams, ParamError> {
@@ -36,12 +35,6 @@ pub(super) fn parse(req: &ResponsesRequest, replies: bool) -> Result<GenParams, 
                 format!("unsupported parameter: {name} is not supported by this server"),
             ));
         }
-    }
-    if replies && req.stream {
-        return Err(fault(
-            "stream",
-            "unsupported parameter: stream is not supported by this server yet".into(),
-        ));
     }
     match req.store.as_ref() {
         None | Some(Value::Null | Value::Bool(_)) => {}

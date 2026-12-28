@@ -124,7 +124,7 @@ use request::{
 };
 use runner::{
     ReqCtx, RequestCount, RequestDeadline, StreamJob, Wire, prepare_bounded, run_streamed,
-    run_streamed_early, run_unary,
+    run_streamed_early, run_streamed_early_channel, run_unary,
 };
 pub use state::AppState;
 use state::ModelEntry;

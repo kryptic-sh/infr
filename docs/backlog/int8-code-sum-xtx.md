@@ -47,3 +47,14 @@ measured on.
   the `native_gemm_i8cm_*_m_gfx12` builds ran, every output finite). Still to
   do: `linear_large_activations_on_vulkan` and those tests on the RX 7900 XTX
   under Windows, which takes the builds for the RDNA3 layout.
+- **No loss on the RX 9060 XT** under AMD's Windows driver 26.12.1: `1213914b3`
+  against `2a3a5a905`, `Q4_K_M`, `infr bench` under `gatr perf`, arms
+  alternated. 0.6B `tg64` 453.59 to 454.30 t/s and 8B `tg64` 61.94 to 61.96
+  (four runs an arm, the later half of 20 and 10 reps); 8B `pp512@d16384` 865.39
+  to 866.08 and `pp512@d32768` 585.85 to 586.65 (two runs an arm, 3 reps).
+- **About 0.6% on the Raphael's prefill** (same driver and method, two runs an
+  arm): 0.6B `pp512` 567.58 to 564.16 t/s (10 reps), 0.6B `pp512@d4096` 182.12
+  to 181.07 (3 reps), 8B `pp512` 47.38 to 47.06 (3 reps; one run of the old
+  build, two of the new, then the PC was restarted). Its 0.6B `tg64` runs spread
+  from 44.7 to 63.1 t/s and say nothing. Still to do there: 0.6B and 8B `tg64`.
+  The 8B at depth was left out: about an hour per context fill.

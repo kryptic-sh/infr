@@ -40,6 +40,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 ## Work queue
 
 - [Priority order and per-machine queues](work-queue.md)
+- [Parked on the AMD Windows PC, 2026-12-28](amdwin-parked-2026-12-28.md)
 - [AMD Windows gates: open reds on the Raphael](amdwin-gates-owed.md)
 - [ERNIE-21B and Qwen3-30B are not gated on RDNA4 under AMD Windows](amdwin-big-moe-gates.md)
 - [Int8 decode moved away from the reference on the RX 9060 XT](amdwin-int8-decode-drift.md)

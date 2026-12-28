@@ -20,6 +20,7 @@ use backend::{Backend, dev_spec_of, metal_unavailable, parse_dev_spec, selected_
 use chat_model::build_chat_model;
 use cli::{Against, Cli, Cmd, TuneCmd, WorkloadArg};
 use cmd::bench::{DgBenchResult, MTP_SENTENCE, cmd_bench, dg_bench_run};
+use cmd::claude::cmd_claude;
 use cmd::devices::cmd_devices;
 use cmd::run::cmd_run;
 use cmd::serve::{cmd_multi, cmd_serve};
@@ -100,6 +101,12 @@ fn main() -> std::process::ExitCode {
     };
     use std::io::Write;
     std::io::stdout().flush().ok();
+    if let Some(exit) = e.downcast_ref::<cmd::claude::ClaudeExit>() {
+        // Claude Code's own exit status is the command's, and no error line is printed: it
+        // already said what it had to on its own streams. Everything infr owned — server, engine,
+        // device — was dropped before `run` returned.
+        std::process::exit(exit.0);
+    }
     if e.is::<tune_check::OutOfTolerance>() {
         // print-ok: the CLI's own exit notice, after the report it refers to is flushed.
         eprintln!("infr: {e}");
@@ -206,12 +213,6 @@ fn cli_flag_layer(cmd: &Cmd) -> anyhow::Result<PartialConfig> {
             sampling,
             chat_template_file,
             ..
-        }
-        | Cmd::Serve {
-            device,
-            sampling,
-            chat_template_file,
-            ..
         } => {
             device.overrides(&mut layer)?;
             sampling.overrides(&mut layer);
@@ -219,6 +220,7 @@ fn cli_flag_layer(cmd: &Cmd) -> anyhow::Result<PartialConfig> {
                 layer.chat.template_file = Some(Some(path.clone()));
             }
         }
+        Cmd::Serve { serve, .. } | Cmd::Claude { serve, .. } => serve.overrides(&mut layer)?,
         Cmd::Bench { device, .. } => {
             device.overrides(&mut layer)?;
             // Benchmarks decode a FIXED token count (llama-bench semantics): never stop at EOS — a
@@ -290,6 +292,22 @@ fn dispatch(
             parallel,
             ..
         } => cmd_serve(&model, &addr, parallel, cfg, specified),
+        Cmd::Claude {
+            model,
+            port,
+            parallel,
+            claude_bin,
+            claude_args,
+            ..
+        } => cmd_claude(
+            &model,
+            port,
+            parallel,
+            &claude_bin,
+            &claude_args,
+            cfg,
+            specified,
+        ),
         Cmd::Multi {
             models,
             addr,
@@ -498,7 +516,11 @@ fn wants_device_report(cfg: &Config, cmd: &Cmd) -> bool {
 /// the parent's `prof.out` without colliding with any child's per-model path.
 fn runs_a_model(cmd: &Cmd) -> bool {
     match cmd {
-        Cmd::Run { .. } | Cmd::Serve { .. } | Cmd::Multi { .. } | Cmd::Bench { .. } => true,
+        Cmd::Run { .. }
+        | Cmd::Serve { .. }
+        | Cmd::Claude { .. }
+        | Cmd::Multi { .. }
+        | Cmd::Bench { .. } => true,
         Cmd::Tune { action } => match action {
             TuneCmd::Check { .. } => true,
             TuneCmd::Show { .. } | TuneCmd::List { .. } | TuneCmd::Audit => false,

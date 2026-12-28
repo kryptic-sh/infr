@@ -1113,11 +1113,31 @@ as on every route.
 through the [Messages API](#messages-the-anthropic-api). Anthropic does not
 support running it on other models.
 
+`infr claude <model>` starts the server on a free loopback port and opens Claude
+Code already pointed at it:
+
 ```bash
-infr serve <model> --ctx 32768
+infr claude <model> --ctx 32768
 ```
 
-Then, in the shell that starts Claude Code:
+- It takes `infr serve`'s flags (`--ctx`, `--dev`, `--temp`, …) and passes
+  anything after `--` to `claude`; `--claude-bin <PATH>` (or `INFR_CLAUDE_BIN`)
+  picks the binary.
+- The port is ephemeral unless `--port` names one.
+- It serves two slots by default (`--slots N`; `--parallel`, `--np` and `-n` are
+  the same flag), so a side request does not evict the conversation's cache.
+  `--slots 1` is honoured and warns.
+- It sets `ANTHROPIC_BASE_URL` to the bound address, `ANTHROPIC_API_KEY` to the
+  first `serve.api_keys` entry (or a placeholder the server ignores when none is
+  set), `ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL` to the served
+  model, `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the context of one slot,
+  `CLAUDE_CODE_MAX_OUTPUT_TOKENS=4096` and
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
+- When `claude` exits the server stops, draining any request first, and the
+  command exits with `claude`'s status.
+
+To run the server yourself instead, start `infr serve <model> --ctx 32768` and,
+in the shell that starts Claude Code, set the same variables:
 
 ```bash
 export ANTHROPIC_BASE_URL=http://127.0.0.1:8080

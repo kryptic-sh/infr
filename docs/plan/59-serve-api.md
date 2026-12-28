@@ -2,7 +2,7 @@
 
 **Status:** approved by the owner 2026-12-26, decisions D1 to D4 included. The
 audit was made the same day against `8ba824481` and is folded in below. Slices 1
-to 9 are done; slice 10 is next. Its findings come from reading: confirm each
+to 11 are done; slice 12 is next. Its findings come from reading: confirm each
 with a failing test first.
 
 ## Goal
@@ -99,7 +99,10 @@ order; 6 and 7 can overlap 4 and 5; Responses needs 5 to 7 only.
     out, deferred tools and tool references, and prefix-reuse tests **(done)**;
     the guide is begun, and `scripts/claude-code-check.py` checks a real client;
     recorded requests as test fixtures are open.
-11. **`infr claude <model>`** (D3).
+11. **`infr claude <model>`** (D3) **(done)**: starts the server on a loopback
+    port (ephemeral unless `--port`), two slots by default (`--slots`), runs
+    `claude` with the server's endpoint, key, model and slot context, and stops
+    the server and exits with the child's status.
 12. **Responses, not streamed,** and both `input_tokens` routes.
 13. **Responses streamed,** Codex's recorded requests, the guide.
 14. **Custom tools with grammars.**

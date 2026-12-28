@@ -1046,9 +1046,11 @@ Two related notes. `INFR_DIFFUSION_VISUAL` is also not a `Config` field — sinc
 it only steers CLI presentation it became the plain flag
 `infr run --diffusion-visual`, whose clap `env =` fallback keeps the old
 spelling working: it takes `1` or `force`, not the boolean words, and refuses
-any other value. And `INFR_CPU` / `INFR_METAL` are **dead**: they were removed
-as backend selectors with no aliases. Use `--dev cpu` / `--dev metal`, or
-`INFR_DEV=cpu` / `INFR_DEV=metal`.
+any other value. `INFR_CLAUDE_BIN` is likewise CLI-only: the `env =` fallback of
+`infr claude --claude-bin`, the Claude Code binary the launcher runs. And
+`INFR_CPU` / `INFR_METAL` are **dead**: they were removed as backend selectors
+with no aliases. Use `--dev cpu` / `--dev metal`, or `INFR_DEV=cpu` /
+`INFR_DEV=metal`.
 
 ## Library callers
 

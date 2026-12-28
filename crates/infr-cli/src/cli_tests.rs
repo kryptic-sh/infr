@@ -276,3 +276,110 @@ fn json_out_is_refused_without_standard() {
         assert!(err.contains("--json-out"), "{args:?}: {err}");
     }
 }
+
+/// `infr claude <model>` parses like `serve`, with `--slots` (and `serve`'s `--parallel` / `--np` /
+/// `-n`), the loopback port, the binary override, and Claude Code's own arguments after `--`.
+#[test]
+fn claude_subcommand_parses_model_flags_and_trailing_args() {
+    let cli =
+        Cli::try_parse_from(["infr", "claude", "unsloth/Qwen3-8B-GGUF:Q4_K_M"]).expect("parses");
+    let Some(Cmd::Claude {
+        model,
+        port,
+        parallel,
+        claude_bin,
+        claude_args,
+        serve,
+    }) = cli.cmd
+    else {
+        panic!("the claude subcommand");
+    };
+    assert_eq!(model, "unsloth/Qwen3-8B-GGUF:Q4_K_M");
+    assert_eq!(port, None, "unset picks an ephemeral loopback port");
+    assert_eq!(parallel, None, "unset defaults to two slots");
+    assert_eq!(claude_bin, PathBuf::from("claude"));
+    assert!(claude_args.is_empty());
+    assert!(serve.chat_template_file.is_none());
+    assert!(serve.device.dev.is_none());
+
+    let cli = Cli::try_parse_from([
+        "infr",
+        "claude",
+        "m",
+        "--slots",
+        "1",
+        "--port",
+        "9000",
+        "--claude-bin",
+        "/opt/claude",
+        "--",
+        "--version",
+        "-p",
+        "hi",
+    ])
+    .expect("parses");
+    let Some(Cmd::Claude {
+        port,
+        parallel,
+        claude_bin,
+        claude_args,
+        ..
+    }) = cli.cmd
+    else {
+        panic!("the claude subcommand");
+    };
+    assert_eq!(parallel, Some(1));
+    assert_eq!(port, Some(9000));
+    assert_eq!(claude_bin, PathBuf::from("/opt/claude"));
+    assert_eq!(
+        claude_args,
+        [
+            std::ffi::OsString::from("--version"),
+            std::ffi::OsString::from("-p"),
+            std::ffi::OsString::from("hi"),
+        ]
+    );
+
+    for argv in [
+        ["infr", "claude", "m", "--slots", "3"],
+        ["infr", "claude", "m", "--parallel", "3"],
+        ["infr", "claude", "m", "--np", "3"],
+        ["infr", "claude", "m", "-n", "3"],
+    ] {
+        let cli = Cli::try_parse_from(argv).expect("slots parse");
+        let Some(Cmd::Claude { parallel, .. }) = cli.cmd else {
+            panic!("the claude subcommand");
+        };
+        assert_eq!(parallel, Some(3), "{argv:?}");
+    }
+}
+
+/// `claude`'s shared serve flags reach the config layer the same way `serve`'s do.
+#[test]
+fn claude_flags_reach_the_config_like_serve() {
+    let cli = Cli::try_parse_from([
+        "infr",
+        "claude",
+        "m",
+        "--dev",
+        "cpu",
+        "--ctx",
+        "32k",
+        "--temp",
+        "0.2",
+        "--chat-template-file",
+        "custom.jinja",
+    ])
+    .expect("parses");
+    let flags = cli_flag_layer(&cli.cmd.expect("subcommand")).expect("a clean layer");
+    assert!(flags.is_path_set("chat.template_file"));
+    assert!(flags.is_path_set("device.ctx"));
+    assert!(flags.is_path_set("sampling.temp"));
+    let cfg = resolve_cfg(&[("INFR_CTX", "16k"), ("INFR_TEMP", "0.9")], flags, &[]);
+    assert_eq!(cfg.device.ctx, Some(infr_core::SizeSpec::Bytes(32 * 1024)));
+    assert!((cfg.sampling.temp - 0.2).abs() < 1e-6);
+    assert_eq!(
+        cfg.chat.template_file.as_deref(),
+        Some(Path::new("custom.jinja"))
+    );
+}

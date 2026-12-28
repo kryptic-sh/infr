@@ -936,6 +936,49 @@ async fn serving_off_loopback_with_no_key_and_no_list_fails_before_binding() {
     assert!(e.contains("serve.allowed_hosts"), "{e}");
 }
 
+/// `serve_listener_with_shutdown` serves on its listener and ends when its stop future resolves,
+/// without the process's shutdown latch: a caller running another process beside the server
+/// stops it with that future the moment the child exits.
+#[tokio::test]
+async fn serve_listener_with_shutdown_stops_when_its_stop_future_resolves() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(serve_listener_with_shutdown(
+        Arc::new(EchoGen("probe")),
+        "probe-model".into(),
+        listener,
+        1,
+        Arc::new(Config::default()),
+        async move {
+            let _ = stop_rx.await;
+        },
+    ));
+
+    let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let req = format!("GET /health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    conn.write_all(req.as_bytes()).await.unwrap();
+    let mut raw = String::new();
+    conn.read_to_string(&mut raw).await.unwrap();
+    assert!(
+        raw.starts_with("HTTP/1.1 200"),
+        "the server was running before its stop: {raw}"
+    );
+
+    stop_tx.send(()).unwrap();
+    let served = tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("the server stopped once its stop future resolved")
+        .expect("the server task did not panic");
+    served.expect("a clean stop");
+    assert!(
+        tokio::net::TcpStream::connect(addr).await.is_err(),
+        "the stopped server no longer accepts connections"
+    );
+}
+
 /// `serve_listener` serves on an already-bound listener without rebinding, populates the bound
 /// address for the `Host` check, and enforces the same startup config checks as [`serve`].
 #[tokio::test]

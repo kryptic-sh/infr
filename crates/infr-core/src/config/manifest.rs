@@ -599,6 +599,11 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
          a plain clap flag whose `env =` fallback keeps the old spelling working. The literal that \
          remains in `cli/cli.rs` is that clap attribute, not a `std::env::var` read.",
     ),
+    (
+        "INFR_CLAUDE_BIN",
+        "CLI-only, NOT a Config field: the `--claude-bin` flag's clap `env =` fallback names the \
+         Claude Code binary `infr claude` runs (infr-cli/src/cli.rs).",
+    ),
 ];
 
 /// `INFR_*` spellings the tree may name that are NOT knobs at all. A name containing `_TEST_`

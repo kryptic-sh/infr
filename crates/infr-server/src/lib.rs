@@ -215,9 +215,40 @@ pub async fn serve_listener(
     n_parallel: usize,
     cfg: Arc<Config>,
 ) -> anyhow::Result<()> {
+    serve_listener_with_shutdown(
+        generator,
+        model_id,
+        listener,
+        n_parallel,
+        cfg,
+        std::future::pending(),
+    )
+    .await
+}
+
+/// Start the OpenAI-compatible server on an already-bound `listener` and end it when `stop`
+/// resolves or the process's shutdown latch is set (SIGINT/SIGTERM), whichever comes first.
+///
+/// This is [`serve_listener`] for a caller that runs another process beside the server and must
+/// stop serving — draining in-flight requests first — the moment that process exits, without
+/// latching the process-wide shutdown signal.
+///
+/// # Errors
+///
+/// What [`check_serve_config`] refuses, an unqueryable listener address, or a failure of the
+/// accept loop.
+pub async fn serve_listener_with_shutdown(
+    generator: Arc<dyn ChatGenerator>,
+    model_id: String,
+    listener: tokio::net::TcpListener,
+    n_parallel: usize,
+    cfg: Arc<Config>,
+    stop: impl std::future::Future<Output = ()> + Send + 'static,
+) -> anyhow::Result<()> {
     serve_state_listener(
         AppState::new(generator, model_id, n_parallel, cfg),
         listener,
+        stop,
     )
     .await
 }
@@ -263,14 +294,15 @@ pub fn check_serve_config(cfg: &Config, addr: SocketAddr) -> anyhow::Result<()> 
 async fn serve_state(state: AppState, addr: SocketAddr) -> anyhow::Result<()> {
     check_serve_config(&state.cfg, addr)?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    serve_state_listener(state, listener).await
+    serve_state_listener(state, listener, std::future::pending()).await
 }
 
 /// Run the axum server over a fully-built [`AppState`] on an already-bound `listener`. The one
-/// place the listener and the graceful-shutdown latch meet; [`drain::serve`] ends the server.
+/// place the listener and the graceful-shutdown latches meet; [`drain::serve`] ends the server.
 async fn serve_state_listener(
     mut state: AppState,
     listener: tokio::net::TcpListener,
+    stop: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
     let n_models = state.models.len();
     // The bound address, not the requested one: with port 0 only the listener knows the port a
@@ -286,7 +318,13 @@ async fn serve_state_listener(
     let models = state.models.clone();
     let router = build_router(state);
     tracing::info!(%addr, %n_models, "infr-server listening");
-    let served = drain::serve(listener, router, models, shutdown_latched(), drain::LIMITS).await;
+    let stop = async move {
+        tokio::select! {
+            () = stop => {}
+            () = shutdown_latched() => {}
+        }
+    };
+    let served = drain::serve(listener, router, models, stop, drain::LIMITS).await;
     if let Some(h) = reporter {
         h.abort();
     }

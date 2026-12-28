@@ -86,27 +86,34 @@ fn model_id_of(arg: &str, resolved: &std::path::Path) -> String {
         .to_string()
 }
 
-pub fn cmd_serve(
+/// A model loaded and warmed up, ready to be served on an HTTP listener: the engine and generator
+/// `infr serve` runs until the process stops, and `infr claude` runs until its Claude Code child
+/// exits.
+pub(super) struct ReadyServer {
+    pub(super) generator: std::sync::Arc<dyn infr_server::ChatGenerator>,
+    pub(super) model_id: String,
+    pub(super) n_slots: usize,
+    /// The Vulkan concurrent engine's per-slot context, which the `infr serve` banner names with
+    /// the slot count; `None` for the serialised backends (one slot, `agnostic seam`).
+    pub(super) concurrent_ctx: Option<usize>,
+}
+
+/// Resolve, load and warm up `model` for an HTTP server: the shared half of `infr serve` and
+/// `infr claude`. `parallel` is the caller's explicit slot count; unset means `default_slots`.
+pub(super) fn prepare_server(
     model: &str,
-    addr: &str,
     parallel: Option<usize>,
+    default_slots: usize,
     cfg: &Arc<Config>,
     specified: &PartialConfig,
-) -> anyhow::Result<()> {
-    // Fail fast on a missing/unreadable/malformed template file before downloading or loading weights.
-    if let Some(path) = cfg.chat.template_file.as_deref() {
-        infr_chat::load_template_file(path)?;
-    }
-    let sockaddr: std::net::SocketAddr = addr.parse().context("invalid --addr")?;
-    infr_server::check_serve_config(cfg, sockaddr)?;
+) -> anyhow::Result<ReadyServer> {
     let (gguf, tok) = resolve(model, cfg)?;
     let model_id = model_id_of(model, &gguf);
     start_template_worker();
-    // `--parallel` was EXPLICITLY set iff `Some`; the concurrent-path slot count defaults to 1, so
-    // an unflagged `infr serve` hands one request the whole context window rather than a quarter of
-    // it. Raising it is the user's call, and `--ctx` still pins the per-slot window either way.
+    // `--parallel` was EXPLICITLY set iff `Some`; the concurrent-path slot count defaults to
+    // `default_slots`.
     let parallel_explicit = parallel;
-    let parallel = parallel.unwrap_or(1).max(1);
+    let parallel = parallel.unwrap_or(default_slots).max(1);
 
     // `--ctx` is the PER-SLOT context. `DeviceOpts::overrides` already validated it into
     // `device.ctx` (shared size grammar `8192`/`256k`/`50%`); the ParallelSeam below takes it from
@@ -138,19 +145,12 @@ pub fn cmd_serve(
         let generator: std::sync::Arc<dyn infr_server::ChatGenerator> = std::sync::Arc::new(
             ParallelGenerator::new(&gguf, tok.as_deref(), engine, cfg.clone())?,
         );
-        let rt = tokio::runtime::Runtime::new()?;
-        // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
-        println!(
-            "infr serve: {model_id} on http://{sockaddr}  (OpenAI /v1, {n_slots} slot{} x {max_ctx} ctx)",
-            if n_slots == 1 { "" } else { "s" },
-        );
-        return rt.block_on(infr_server::serve(
+        return Ok(ReadyServer {
             generator,
             model_id,
-            sockaddr,
             n_slots,
-            cfg.clone(),
-        ));
+            concurrent_ctx: Some(max_ctx),
+        });
     }
 
     // ── the SERIALISED path: CPU / Metal / diffusion-gemma ────────────────────────────
@@ -189,17 +189,52 @@ pub fn cmd_serve(
         let generator: std::sync::Arc<dyn infr_server::ChatGenerator> = std::sync::Arc::new(
             SeamGenerator::new(&gguf, tok.as_deref(), m, backend, cfg.clone())?,
         );
-        let rt = tokio::runtime::Runtime::new()?;
-        // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
-        println!("infr serve: {model_id} on http://{sockaddr}  (OpenAI /v1, agnostic seam)");
-        rt.block_on(infr_server::serve(
+        Ok(ReadyServer {
             generator,
             model_id,
-            sockaddr,
-            1,
-            cfg.clone(),
-        ))
+            n_slots: 1,
+            concurrent_ctx: None,
+        })
     }
+}
+
+pub fn cmd_serve(
+    model: &str,
+    addr: &str,
+    parallel: Option<usize>,
+    cfg: &Arc<Config>,
+    specified: &PartialConfig,
+) -> anyhow::Result<()> {
+    // Fail fast on a missing/unreadable/malformed template file before downloading or loading weights.
+    if let Some(path) = cfg.chat.template_file.as_deref() {
+        infr_chat::load_template_file(path)?;
+    }
+    let sockaddr: std::net::SocketAddr = addr.parse().context("invalid --addr")?;
+    infr_server::check_serve_config(cfg, sockaddr)?;
+    let ready = prepare_server(model, parallel, 1, cfg, specified)?;
+    let rt = tokio::runtime::Runtime::new()?;
+    // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
+    let banner = match ready.concurrent_ctx {
+        Some(max_ctx) => format!(
+            "infr serve: {} on http://{sockaddr}  (OpenAI /v1, {} slot{} x {max_ctx} ctx)",
+            ready.model_id,
+            ready.n_slots,
+            if ready.n_slots == 1 { "" } else { "s" },
+        ),
+        None => format!(
+            "infr serve: {} on http://{sockaddr}  (OpenAI /v1, agnostic seam)",
+            ready.model_id,
+        ),
+    };
+    // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
+    println!("{banner}");
+    rt.block_on(infr_server::serve(
+        ready.generator,
+        ready.model_id,
+        sockaddr,
+        ready.n_slots,
+        cfg.clone(),
+    ))
 }
 
 /// Split a `MODEL[@VulkanN]` spec into (model_ref, Option<device_index>). The device suffix is the

@@ -226,6 +226,37 @@ impl SamplingOpts {
     }
 }
 
+/// The flags `infr serve` and `infr claude` share: a chat-template override, plus the device and
+/// sampling flags every served model resolves from the config.
+#[derive(clap::Args)]
+pub struct ServeOpts {
+    /// Path to a Jinja2 chat-template file overriding the model's embedded
+    /// `tokenizer.chat_template` (and allowing models without one). Config
+    /// `chat.template_file` / INFR_CHAT_TEMPLATE_FILE.
+    #[arg(long = "chat-template-file", value_name = "PATH")]
+    pub(super) chat_template_file: Option<PathBuf>,
+    /// Shared device flags; on `serve` and `claude` a `--ctx` token count is the PER-SLOT window
+    /// (divided from the VRAM fit when unset), and a percentage is a share of that fit divided
+    /// among the slots.
+    #[command(flatten)]
+    pub(super) device: DeviceOpts,
+    /// Sampling flags are the SERVER DEFAULTS — a per-request field still overrides them.
+    #[command(flatten)]
+    pub(super) sampling: SamplingOpts,
+}
+
+impl ServeOpts {
+    /// Fold the flags into the CLI config layer, as [`DeviceOpts`] and [`SamplingOpts`] do.
+    pub(super) fn overrides(&self, layer: &mut PartialConfig) -> anyhow::Result<()> {
+        self.device.overrides(layer)?;
+        self.sampling.overrides(layer);
+        if let Some(path) = &self.chat_template_file {
+            layer.chat.template_file = Some(Some(path.clone()));
+        }
+        Ok(())
+    }
+}
+
 /// What `infr tune check` scores a device against. One variant today: clap derives the flag's
 /// accepted values, its help and its usage error from this enum, so another reference is
 /// another variant here.
@@ -393,18 +424,43 @@ pub enum Cmd {
         /// multi-slot engine, ignored" note) from the default (silent).
         #[arg(long = "parallel", visible_alias = "np", short = 'n', value_name = "N")]
         parallel: Option<usize>,
-        /// Path to a Jinja2 chat-template file overriding the model's embedded
-        /// `tokenizer.chat_template` (and allowing models without one). Config
-        /// `chat.template_file` / INFR_CHAT_TEMPLATE_FILE.
-        #[arg(long = "chat-template-file", value_name = "PATH")]
-        chat_template_file: Option<PathBuf>,
-        /// `--ctx` here is the PER-SLOT window (divided from the VRAM fit by `--parallel` when
-        /// unset); see the shared `DeviceOpts` flags below.
         #[command(flatten)]
-        device: DeviceOpts,
-        /// Sampling flags are the SERVER DEFAULTS — a per-request field still overrides them.
+        serve: ServeOpts,
+    },
+    /// Start `infr serve` on a loopback port and open Claude Code pointed at it, already set up
+    /// for the served model; Claude Code's own arguments follow `--`.
+    Claude {
+        model: String,
+        /// Loopback port the embedded server binds (`127.0.0.1:<PORT>`). Unset or `0` picks a
+        /// free ephemeral port, so several `infr claude` sessions never collide.
+        #[arg(long, value_name = "PORT")]
+        port: Option<u16>,
+        /// Concurrent generation slots: `--parallel`, `--np` and `-n` are the same flag as
+        /// `infr serve`'s. Unset means TWO, so a side request takes a slot of its own instead of
+        /// evicting the conversation's cache; `--slots 1` is honoured and warns. A `--ctx` token
+        /// count is per slot, and the context per slot is passed to Claude Code as
+        /// `CLAUDE_CODE_MAX_CONTEXT_TOKENS`.
+        #[arg(
+            long = "slots",
+            visible_aliases = ["parallel", "np"],
+            short = 'n',
+            value_name = "N"
+        )]
+        parallel: Option<usize>,
+        /// Claude Code binary to run (`claude` on PATH by default); `INFR_CLAUDE_BIN` overrides
+        /// it.
+        #[arg(
+            long = "claude-bin",
+            value_name = "PATH",
+            env = "INFR_CLAUDE_BIN",
+            default_value = "claude"
+        )]
+        claude_bin: PathBuf,
         #[command(flatten)]
-        sampling: SamplingOpts,
+        serve: ServeOpts,
+        /// Arguments for Claude Code itself, after `--`.
+        #[arg(last = true, allow_hyphen_values = true, value_name = "CLAUDE_ARGS")]
+        claude_args: Vec<std::ffi::OsString>,
     },
     /// Host SEVERAL models at once, each pinned to a physical GPU, on ONE HTTP server
     /// (routed by model name). Data-parallel multi-device serving: `infr multi qwen@Vulkan0

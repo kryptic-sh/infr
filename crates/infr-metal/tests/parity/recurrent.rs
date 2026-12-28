@@ -107,6 +107,7 @@ fn deltanet_parity() {
         head_k: kd as u32,
         head_v: vd as u32,
         eps: 1e-6,
+        grouped_heads: false,
         src_stride: 0,
     });
     let bound = vec![
@@ -184,6 +185,7 @@ fn deltanet_multirow_case(rows: usize, kd: usize) {
         head_k: kd as u32,
         head_v: vd as u32,
         eps: 1e-6,
+        grouped_heads: false,
         src_stride: 0,
     });
     let bound = vec![

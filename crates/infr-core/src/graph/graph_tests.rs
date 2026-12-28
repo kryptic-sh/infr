@@ -595,6 +595,7 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             head_k: _,
             head_v: _,
             eps: _,
+            grouped_heads: _,
             src_stride: _,
         } => vec![q, k, v, b, a, a_coef, dt_bias, state, dst],
         Op::MoeSharedExpertAdd {
@@ -1118,6 +1119,7 @@ fn every_op() -> Vec<Op> {
             head_k: 0,
             head_v: 0,
             eps: 0.0,
+            grouped_heads: false,
             src_stride: 0,
         },
         Op::MoeSharedExpertAdd {

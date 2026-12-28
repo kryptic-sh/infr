@@ -64,7 +64,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         }
         return None;
     }
-    let delta = c.is_qwen35_delta_layer(l) || c.is_qwen4exp_delta_layer(l);
+    let delta = c.is_delta_layer(l);
     let shortconv = c.is_shortconv_layer(l);
     let mla = c.deepseek2 && !c.deepseek4;
     // The standard attention mixer (`MixerW::Attn`): every arch but DeltaNet, LFM's short
@@ -135,11 +135,20 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "attn_sub_norm.weight" if attn => vec![qrow],
         // LFM3's and step35's per-head output gate: one logit per head (`Op::HeadGate`).
         "attn_gate.weight" if attn && (c.lfm3 || c.step35) => vec![ne, nh],
-        // qwen35 gated-DeltaNet linear-attention mixer.
+        // qwen35 / qwen4exp / qwen3next gated-DeltaNet linear-attention mixer.
         "attn_qkv.weight" if delta => vec![ne, c.q35_conv_channels()],
         "attn_gate.weight" if delta => vec![ne, c.ssm_d_inner],
+        "ssm_in.weight" if delta && c.qwen3next => {
+            vec![
+                ne,
+                2 * c.q35_num_k_heads() * c.q35_head_k_dim() + 2 * c.ssm_d_inner,
+            ]
+        }
         "ssm_conv1d.weight" if delta => vec![c.ssm_d_conv, c.q35_conv_channels()],
-        "ssm_alpha.weight" | "ssm_beta.weight" if delta => vec![ne, c.q35_num_v_heads()],
+        "ssm_alpha.weight" | "ssm_beta.weight" if delta && !c.qwen3next => {
+            vec![ne, c.q35_num_v_heads()]
+        }
+        "ssm_ba.weight" if delta && c.qwen3next => vec![ne, 2 * c.q35_num_v_heads()],
         "ssm_a" | "ssm_dt.bias" if delta => vec![c.q35_num_v_heads()],
         "ssm_norm.weight" if delta => vec![c.q35_head_v_dim()],
         "ssm_out.weight" if delta => vec![c.ssm_d_inner, ne],

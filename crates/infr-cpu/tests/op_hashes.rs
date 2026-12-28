@@ -1565,6 +1565,7 @@ fn recurrent_cases() -> Vec<Case> {
         head_k: hk as u32,
         head_v: hv as u32,
         eps: 1e-6,
+        grouped_heads: false,
         src_stride: 0,
     }));
     v

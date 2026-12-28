@@ -181,17 +181,17 @@ fn causal_conv<R: ConvRows>(
 /// Parallel DeltaNet scan: ONE pool task per value head. The outer token scan is inherently
 /// sequential (state S carries across tokens), but heads are fully independent — head `h` touches
 /// only its own state slice `st[h*kd*vd..]`, writes only its own output columns, and otherwise
-/// READS shared inputs (`kh_idx = h % nk` is a read index) — so the whole per-head t-scan runs as
-/// one task. Returns `out` [rows, nv*vd]; mutates `st` [nv, kd, vd] in place. Per head the float
-/// ops (l2 norm, normalize, beta, softplus/decay, S*=decay, kv=kᵀS, delta, S+=k⊗delta, out=qᵀS) run
-/// in the order of a serial nest, and heads never interact, so cross-head order does not matter and
-/// `pool.for_chunks_mut` is pure scheduling.
+/// READS shared inputs (`kh_idx = h / (nv / nk)` when `grouped_heads`, else `h % nk`) — so the
+/// whole per-head t-scan runs as one task. Returns `out` [rows, nv*vd]; mutates `st` [nv, kd, vd]
+/// in place. Per head the float ops (l2 norm, normalize, beta, softplus/decay, S*=decay, kv=kᵀS,
+/// delta, S+=k⊗delta, out=qᵀS) run in the order of a serial nest, and heads never interact, so
+/// cross-head order does not matter and `pool.for_chunks_mut` is pure scheduling.
 ///
 /// Each task scans its head's state slice where it lies: a copy, gathered back afterwards, would
 /// move the whole state twice a call and dominate a one-row decode call.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the pool, the q, k, v, b and a rows, two coefficient vectors, the state, five shape counts and eps"
+    reason = "the pool, the q, k, v, b and a rows, two coefficient vectors, the state, shape counts, eps and head-broadcast mode"
 )]
 fn deltanet_scan(
     pool: &pool::SpinPool,
@@ -209,9 +209,11 @@ fn deltanet_scan(
     kd: usize,
     vd: usize,
     eps: f32,
+    grouped_heads: bool,
 ) -> Vec<f32> {
     let qscale = 1.0 / (kd as f32).sqrt();
     let l2 = |slice: &[f32]| -> f32 { (slice.iter().map(|x| x * x).sum::<f32>() + eps).sqrt() };
+    let group_size = nv / nk;
     // Per-head outputs, [nv, rows, vd]: each head's rows contiguous, so a task owns one run.
     let mut out_h = vec![0f32; nv * rr * vd];
     // One work item per value head: its state slice [kd, vd] and its output run [rows, vd],
@@ -222,8 +224,11 @@ fn deltanet_scan(
         .collect();
     pool.for_chunks_mut(&mut work, 1, 1, &|h, item| {
         let (sh, oh_all) = &mut item[0];
-        // GQA: q/k heads TILED to nv value heads → v-head h uses q/k head h % nk.
-        let kh_idx = h % nk;
+        let kh_idx = if grouped_heads {
+            h / group_size
+        } else {
+            h % nk
+        };
         // Sequential scan over the rows, carrying this head's state S across tokens.
         for t in 0..rr {
             let (qb, vb, bb) = (t * nk * kd, t * nv * vd, t * nv);
@@ -400,8 +405,8 @@ impl CpuBackend {
             head_k,
             head_v,
             eps,
+            grouped_heads,
             src_stride,
-            ..
         } = *op
         else {
             unreachable!("`exec_op` sends only `Op::DeltaNet` here")
@@ -412,6 +417,10 @@ impl CpuBackend {
             n_khead as usize,
             head_k as usize,
             head_v as usize,
+        );
+        ensure!(
+            nk > 0 && nv.is_multiple_of(nk),
+            "cpu Op::DeltaNet: n_vhead ({nv}) must be a positive multiple of n_khead ({nk})"
         );
         let qf_raw = vals[q.0 as usize].clone();
         let src_stride = src_stride as usize;
@@ -461,6 +470,7 @@ impl CpuBackend {
             kd,
             vd,
             eps,
+            grouped_heads,
         );
         rc.set(vals, dst.0 as usize, out);
         Ok(())

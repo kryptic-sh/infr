@@ -504,6 +504,10 @@ pub fn check_implemented_fields(op: &infr_core::graph::Op) -> Result<(), String>
         Op::DeltaNet { src_stride, .. } if src_stride != 0 => {
             "Metal DeltaNet: src_stride is not supported (the runner emits packed q/k/v buffers)"
         }
+        Op::DeltaNet {
+            grouped_heads: true,
+            ..
+        } => "Metal DeltaNet: grouped_heads is not supported",
         Op::Softmax {
             scale_buf: Some(_), ..
         } => "Metal Softmax: scale_buf is Vulkan-only, unimplemented here",

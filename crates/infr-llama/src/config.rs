@@ -15,6 +15,7 @@ mod mistral3;
 mod moe;
 mod parse;
 mod qwen35;
+mod qwen3next;
 mod qwen4exp;
 mod refusals;
 mod rope;
@@ -201,6 +202,11 @@ pub struct Config {
     /// field below plus the `MixerW::DeltaNet` mixer branch in `seam`'s layer loop — the same
     /// shared transformer skeleton every other architecture runs through.
     pub qwen35: bool,
+    /// qwen3next (Qwen3-Next-80B-A3B): `true` only for `arch == "qwen3next"`. Hybrid 3:1
+    /// grouped-head gated-DeltaNet (`ssm_ba`, `attn_qkv`+`attn_gate` or legacy `ssm_in`) and
+    /// Q-gated full attention with partial NEOX RoPE, `post_attention_norm`, routed + gated
+    /// shared MoE, and optional skipped inline NextN/MTP blocks.
+    pub qwen3next: bool,
     /// qwen4exp (Qwen4 / Qwen3.8-Flash-Next): `true` only for `arch == "qwen4exp"`. Hybrid 3:1
     /// gated-DeltaNet (sigmoid gate) and QSA full attention, hyper-connections, routed + shared
     /// MoE, and optional PLE n-gram hash embeddings ([`Config::qwen4_ple`]).
@@ -704,14 +710,26 @@ impl Config {
     }
 
     /// Whether layer `il` keeps a fixed-size recurrent state instead of a per-token KV cache: a
-    /// qwen35/qwen4exp gated-DeltaNet layer or an LFM3 short-convolution layer. That state lives
-    /// in the layer's two cache slots ([`Config::recurrent_state_elems`]), cannot be rewound to a
-    /// shorter prefix, and is what every session path that reuses or rewinds a cache must reset
-    /// instead.
+    /// qwen35/qwen3next/qwen4exp gated-DeltaNet layer or an LFM3 short-convolution layer. That
+    /// state lives in the layer's two cache slots ([`Config::recurrent_state_elems`]), cannot be
+    /// rewound to a shorter prefix, and is what every session path that reuses or rewinds a cache
+    /// must reset instead.
     pub fn is_recurrent_layer(&self, il: usize) -> bool {
+        self.is_delta_layer(il) || self.is_shortconv_layer(il)
+    }
+
+    /// Whether layer `il` is a gated-DeltaNet linear-attention layer on any hybrid arch
+    /// (`qwen35`/`qwen35moe`, `qwen4exp`, `qwen3next`).
+    pub(crate) fn is_delta_layer(&self, il: usize) -> bool {
         self.is_qwen35_delta_layer(il)
             || self.is_qwen4exp_delta_layer(il)
-            || self.is_shortconv_layer(il)
+            || self.is_qwen3next_delta_layer(il)
+    }
+
+    /// Whether this model uses gated-DeltaNet layers (`qwen35`/`qwen35moe`, `qwen4exp`,
+    /// `qwen3next`).
+    pub(crate) fn has_deltanet(&self) -> bool {
+        self.qwen35 || self.qwen4exp || self.qwen3next
     }
 
     /// Whether any layer keeps a recurrent state ([`Config::is_recurrent_layer`]).

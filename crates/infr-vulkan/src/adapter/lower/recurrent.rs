@@ -146,11 +146,17 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
         head_k,
         head_v,
         eps,
+        grouped_heads,
         src_stride,
     } = op
     else {
         unreachable!("`lower_op` sends only `Op::DeltaNet` here");
     };
+    if *grouped_heads {
+        return Err(be(
+            "vulkan adapter: Op::DeltaNet grouped_heads is not yet implemented",
+        ));
+    }
     // Prefill AND multi-row batches (rows ≥ 2): the chunkwise delta rule processes up to 32
     // tokens per state traversal (matmuls + a triangular solve) instead of the token-serial
     // recurrence — the difference between rows and ⌈rows/32⌉ sequential state sweeps. The

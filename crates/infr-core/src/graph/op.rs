@@ -1565,17 +1565,18 @@ pub enum Op {
         n_head: u32,
         head_dim: u32,
     },
-    /// Gated-DeltaNet linear-attention recurrence step (qwen35), one token. Per VALUE head:
+    /// Gated-DeltaNet linear-attention recurrence step, one token. Per VALUE head:
     /// L2-normalize `q`,`k`; scale `q` by `1/√head_k`; `beta = sigmoid(b)`, `decay =
     /// exp(a_coef·softplus(a + dt_bias))`; update the persistent state `S[head_k, head_v]`: `S *=
-    /// decay`, `delta = (v − Sᵀk)·beta`, `S += k⊗delta`; `dst = Sᵀq`. GQA linear attention: `n_vhead`
-    /// value heads share `n_khead` query/key heads in contiguous groups of `n_vhead/n_khead` — value
-    /// head `h` uses q/k head `h/(n_vhead/n_khead)`. `q`/`k` are `[n_khead·head_k]`, `v`/`dst` are
-    /// `[n_vhead·head_v]`, `b`/`a` are `[n_vhead]`, `a_coef`/`dt_bias` are weights `[n_vhead]`,
-    /// `state` is `[n_vhead·head_k·head_v]` (mutated in place). Processes `rows` tokens sequentially,
-    /// carrying `state` across rows (and leaving it updated after the last). `q`/`k` are
-    /// `[rows, n_khead·head_k]`, `v`/`dst` are `[rows, n_vhead·head_v]`, `b`/`a` are `[rows, n_vhead]`.
-    /// `rows=1` = one token.
+    /// decay`, `delta = (v − Sᵀk)·beta`, `S += k⊗delta`; `dst = Sᵀq`. GQA head broadcast over
+    /// `n_khead` query/key heads: when `grouped_heads` is `false` (qwen35/qwen4exp), value head
+    /// `h` uses q/k head `h % n_khead` (tiled); when `grouped_heads` is `true` (qwen3next), value
+    /// head `h` uses q/k head `h / (n_vhead / n_khead)` (contiguous groups). `q`/`k` are
+    /// `[n_khead·head_k]`, `v`/`dst` are `[n_vhead·head_v]`, `b`/`a` are `[n_vhead]`,
+    /// `a_coef`/`dt_bias` are weights `[n_vhead]`, `state` is `[n_vhead·head_k·head_v]` (mutated in
+    /// place). Processes `rows` tokens sequentially, carrying `state` across rows (and leaving it
+    /// updated after the last). `q`/`k` are `[rows, n_khead·head_k]`, `v`/`dst` are `[rows,
+    /// n_vhead·head_v]`, `b`/`a` are `[rows, n_vhead]`. `rows=1` = one token.
     DeltaNet {
         q: TensorId,
         k: TensorId,
@@ -1592,6 +1593,9 @@ pub enum Op {
         head_k: u32,
         head_v: u32,
         eps: f32,
+        /// `false` = tiled (`h % n_khead`, qwen35/qwen4exp); `true` = grouped
+        /// (`h / (n_vhead / n_khead)`, qwen3next).
+        grouped_heads: bool,
         /// When >0, q/k/v are slices of a single source buffer with per-row stride.
         /// q at offset 0, k at n_khead*head_k, v at 2*n_khead*head_k within each row.
         /// Eliminates 3 CopyStrided dispatches per DeltaNet layer (qwen35).

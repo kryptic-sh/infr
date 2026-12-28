@@ -16,6 +16,7 @@ use super::mimo2::{
 };
 use super::minimax_m2::{check_minimax_m2_expert_groups, minimax_m2_checks};
 use super::mistral3::check_mistral3;
+use super::qwen3next::qwen3next_checks;
 use super::qwen4exp::qwen4exp_checks;
 use super::qwen35::{check_recurrent_layers, qwen35_recurrent_block, qwen35_rope_sections};
 use super::refusals::{
@@ -98,12 +99,16 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         // the supported set can't drift from the match arms above. `QWEN35_MOE` (Qwen3.6 MoE)
         // shares the exact same attention/qk-norm shape as dense `QWEN35` — only its FFN differs
         // (see [`Config::moe`] and [`Config::shexp_ff`]).
-        crate::arch::QWEN35 | crate::arch::QWEN35_MOE | crate::arch::QWEN4EXP => true,
+        crate::arch::QWEN35
+        | crate::arch::QWEN35_MOE
+        | crate::arch::QWEN3NEXT
+        | crate::arch::QWEN4EXP => true,
         other => bail!(
-            "infr-llama supports architecture={} (plus {}|{}|{}), got {other:?}",
+            "infr-llama supports architecture={} (plus {}|{}|{}|{}), got {other:?}",
             crate::arch::TRANSFORMER.join("|"),
             crate::arch::QWEN35,
             crate::arch::QWEN35_MOE,
+            crate::arch::QWEN3NEXT,
             crate::arch::QWEN4EXP,
         ),
     })
@@ -137,6 +142,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) gemma4_moe: bool,
     pub(super) qwen35_moe: bool,
     pub(super) qwen35: bool,
+    pub(super) qwen3next: bool,
     pub(super) qwen4exp: bool,
     pub(super) lfm3: bool,
     pub(super) gpt_oss: bool,
@@ -208,6 +214,7 @@ impl<'a> ArchCtx<'a> {
         // shape (routed-expert bank + shared expert vs plain dense).
         let qwen35_moe = arch == crate::arch::QWEN35_MOE;
         let qwen35 = arch == crate::arch::QWEN35 || qwen35_moe;
+        let qwen3next = arch == crate::arch::QWEN3NEXT;
         let qwen4exp = arch == crate::arch::QWEN4EXP;
         // LFM3 is its own skeleton (short-convolution layers between QK-normed, head-gated
         // attention layers); it gates only its own parses below and shares no other arch's flag.
@@ -247,6 +254,7 @@ impl<'a> ArchCtx<'a> {
             gemma4_moe,
             qwen35_moe,
             qwen35,
+            qwen3next,
             qwen4exp,
             lfm3,
             gpt_oss,
@@ -334,6 +342,7 @@ impl<'a> ArchCtx<'a> {
         if n_layer_nextn > 0
             && arch != crate::arch::QWEN35
             && arch != crate::arch::QWEN35_MOE
+            && arch != crate::arch::QWEN3NEXT
             && arch != crate::arch::QWEN4EXP
             && arch != crate::arch::STEP35
             && !deepseek32
@@ -341,10 +350,11 @@ impl<'a> ArchCtx<'a> {
             && arch != crate::arch::MIMO2
         {
             bail!(
-                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{} (MTP/NextN); \
-                 got nextn_predict_layers={n_layer_nextn} on arch={arch:?}",
+                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{}|{} \
+                 (MTP/NextN); got nextn_predict_layers={n_layer_nextn} on arch={arch:?}",
                 crate::arch::QWEN35,
                 crate::arch::QWEN35_MOE,
+                crate::arch::QWEN3NEXT,
                 crate::arch::QWEN4EXP,
                 crate::arch::STEP35,
                 crate::arch::DEEPSEEK32,
@@ -355,14 +365,15 @@ impl<'a> ArchCtx<'a> {
         // The reference caps qwen35 and qwen4exp at a single MTP block
         // (`GGML_ASSERT(hparams.n_layer_nextn == 1)` in `graph_mtp`'s ctor) — mirrored here so
         // an unsupported wider value fails loudly instead of silently misreading the tensor layout.
-        // deepseek32, hy_v3, mimo2, and step35 never build an MTP graph in infr, so any count
-        // simply means that many trailing blocks are skipped (`n_layer_nextn < n_layer_all`,
-        // checked next).
+        // deepseek32, hy_v3, mimo2, step35, and qwen3next never build an MTP graph in infr, so any
+        // count simply means that many trailing blocks are skipped
+        // (`n_layer_nextn < n_layer_all`, checked next).
         if n_layer_nextn > 1
             && !deepseek32
             && !hy_v3
             && arch != crate::arch::MIMO2
             && arch != crate::arch::STEP35
+            && arch != crate::arch::QWEN3NEXT
         {
             bail!(
                 "{arch} MTP: nextn_predict_layers={n_layer_nextn} > 1 not supported (the \
@@ -388,6 +399,7 @@ impl<'a> ArchCtx<'a> {
         let Self {
             g,
             qwen35_moe,
+            qwen3next,
             qwen4exp,
             deepseek4,
             minimax_m2,
@@ -425,10 +437,10 @@ impl<'a> ArchCtx<'a> {
                 let ff = meta_u64(g, &ff_key)?.expect("key present");
                 vec![model_number(&ff_key, ff)?; blocks.trunk]
             }
-            None if qwen35_moe || qwen4exp => {
-                // qwen35moe / qwen4exp carry NO dense `feed_forward_length` — every layer is MoE +
-                // shared expert (`expert_shared_feed_forward_length`). `n_ff` sizes shared
-                // dense-FFN-shaped scratch at the shared-expert width when present.
+            None if qwen35_moe || qwen4exp || qwen3next => {
+                // qwen35moe / qwen4exp / qwen3next carry NO dense `feed_forward_length` — every
+                // layer is MoE + shared expert (`expert_shared_feed_forward_length`). `n_ff` sizes
+                // shared dense-FFN-shaped scratch at the shared-expert width when present.
                 vec![self.opt_number("expert_shared_feed_forward_length")?; blocks.trunk]
             }
             None if deepseek4 => {
@@ -498,6 +510,7 @@ impl<'a> ArchCtx<'a> {
             mimo2,
             step35,
             qwen35,
+            qwen3next,
             qwen4exp,
             mistral3,
             ..
@@ -505,8 +518,8 @@ impl<'a> ArchCtx<'a> {
         let mk = |k: &str| self.mk(k);
         let rms_eps = meta_f64(g, &mk("attention.layer_norm_rms_epsilon"))?.map(|f| f as f32);
         // `lfm3.cpp`, `openai-moe.cpp`, `mistral3.cpp`, `minimax-m2.cpp`, `hunyuan-vl.cpp`,
-        // `hunyuan-moe.cpp`, `qwen4exp.cpp`, `seed-oss.cpp`, `hy-v3.cpp`, `mimo2.cpp`, and
-        // `step35.cpp` read the epsilon with a plain `get_key`: required there.
+        // `hunyuan-moe.cpp`, `qwen4exp.cpp`, `qwen3next.cpp`, `seed-oss.cpp`, `hy-v3.cpp`,
+        // `mimo2.cpp`, and `step35.cpp` read the epsilon with a plain `get_key`: required there.
         if (lfm3
             || gpt_oss
             || mistral3
@@ -515,6 +528,7 @@ impl<'a> ArchCtx<'a> {
             || hunyuan_dense
             || hunyuan_moe
             || hy_v3
+            || qwen3next
             || qwen4exp
             || mimo2
             || step35)
@@ -588,6 +602,7 @@ impl<'a> ArchCtx<'a> {
             mimo2,
             gemma4,
             qwen35,
+            qwen3next,
             qwen4exp,
             ..
         } = *self;
@@ -629,10 +644,10 @@ impl<'a> ArchCtx<'a> {
                 g,
                 &kv_key,
                 blocks.total,
-                // A qwen35 / qwen4exp file's trailing NextN entries are not held to the trunk's
-                // count: what a converter writes there is not known from any real file.
+                // A qwen35 / qwen3next / qwen4exp file's trailing NextN entries are not held to the
+                // trunk's count: what a converter writes there is not known from any real file.
                 |il| {
-                    !(qwen35 || qwen4exp)
+                    !(qwen35 || qwen3next || qwen4exp)
                         || (il < blocks.trunk
                             && !qwen35_recurrent_block(il, blocks.trunk, full_attn_interval))
                 },
@@ -734,6 +749,7 @@ impl<'a> ArchCtx<'a> {
             g,
             arch,
             qwen35_moe,
+            qwen3next,
             qwen4exp,
             ernie4_5_moe,
             hunyuan_moe,
@@ -757,7 +773,7 @@ impl<'a> ArchCtx<'a> {
         // shared-expert tensors are present on MoE layers (`hy-v3.cpp::load_arch_tensors`).
         Ok(if qwen35_moe || ernie4_5_moe || step35 {
             self.opt_number("expert_shared_feed_forward_length")?
-        } else if qwen4exp || hunyuan_moe {
+        } else if qwen4exp || qwen3next || hunyuan_moe {
             match self.opt_number("expert_shared_feed_forward_length")? {
                 0 => n_ff,
                 w => w,
@@ -883,6 +899,7 @@ impl Config {
             gemma4_moe,
             qwen35_moe,
             qwen35,
+            qwen3next,
             qwen4exp,
             lfm3,
             gpt_oss,
@@ -942,9 +959,10 @@ impl Config {
         // A layout infr cannot place is refused here, before any per-layer key is read against
         // the periodic layout: a file whose `head_count_kv` zeros follow its own recurrent layers
         // would otherwise be refused for a zero on an "attention" layer, naming the wrong key.
-        if qwen35 || qwen4exp {
+        if qwen35 || qwen3next || qwen4exp {
             check_recurrent_layers(
                 g,
+                &arch,
                 &mk("attention.recurrent_layers"),
                 n_layer_all,
                 n_layer,
@@ -1127,7 +1145,7 @@ impl Config {
         } else {
             [0u32; 4]
         };
-        let attn_out_gate = qwen35 || qwen4exp;
+        let attn_out_gate = qwen35 || qwen3next || qwen4exp;
         let hadamard = crate::hadamard::PrismHadamard::from_gguf(
             g,
             &arch,
@@ -1160,9 +1178,9 @@ impl Config {
             0
         };
         let shexp_ff = cx.shared_expert_ff(moe, n_ff, n_layer, n_layer_dense_lead)?;
-        // llama4 shared expert is summed in PLAIN (no per-token gate); qwen35moe and qwen4exp gate
-        // by sigmoid. DeepSeek's shared expert is also plain-summed (no gate).
-        let shexp_gated = qwen35_moe || qwen4exp;
+        // llama4 shared expert is summed in PLAIN (no per-token gate); qwen35moe, qwen3next and
+        // qwen4exp gate by sigmoid. DeepSeek's shared expert is also plain-summed (no gate).
+        let shexp_gated = qwen35_moe || qwen3next || qwen4exp;
         let (moe_interleave_step, no_rope_step, kq_l2norm) = cx.interleave_step(moe)?;
         let (canvas_length, mask_token_id) = cx.diffusion_canvas()?;
         let (
@@ -1249,6 +1267,7 @@ impl Config {
             moe,
             n_ctx_train,
             qwen35,
+            qwen3next,
             qwen4exp,
             hc_low_rank,
             indexer_kpool,
@@ -1295,7 +1314,7 @@ impl Config {
             optional_router_bias: deepseek2 || ernie4_5_moe || hy_v3 || mimo2 || step35,
             deepseek2,
             deepseek2_arch: arch == crate::arch::DEEPSEEK2,
-            fused_exps_layers: if (deepseek2 && !deepseek32) || qwen4exp || hy_v3 {
+            fused_exps_layers: if (deepseek2 && !deepseek32) || qwen4exp || qwen3next || hy_v3 {
                 fused_exps_layers(g)
             } else {
                 std::collections::BTreeSet::new()
@@ -1358,6 +1377,9 @@ impl Config {
         }
         if qwen4exp {
             qwen4exp_checks(g, &cfg)?;
+        }
+        if qwen3next {
+            qwen3next_checks(g, &cfg)?;
         }
         if seed_oss {
             seed_oss_checks(g, &cfg)?;

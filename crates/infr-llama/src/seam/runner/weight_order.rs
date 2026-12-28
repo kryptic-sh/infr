@@ -5,10 +5,10 @@
 //! walk whose count differs from the upload's fails loudly, but a reordering with the same count
 //! binds weights to the wrong handles, silently.
 use crate::Config;
-use crate::seam::BindWeight;
 use crate::seam::weights::{
     FfnW, HcTriple, LayerW, MixerW, MoeBiasW, MoeSharedW, Qwen4HcMixW, Qwen4PleW,
 };
+use crate::seam::{BindWeight, WBytes};
 use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::graph::Graph;
@@ -205,6 +205,18 @@ impl<'a> Uploader<'a> {
     /// [`Self::wload`] for the one tensor `blk.{l}.{name}`.
     fn wload_layer(&mut self, l: usize, name: &str) -> AResult<()> {
         self.wload(&[&blk(l, name)])
+    }
+
+    /// Upload owned bytes (already transformed/split at load) under `name` with native dtype `dt`.
+    fn upload_owned(&mut self, name: &str, dt: DType, bytes: Vec<u8>, numel: usize) -> AResult<()> {
+        let (buf, eff_dt) = (self.cx.bind_weight)(name, WBytes::Owned(bytes), dt, numel)?;
+        let slot = self.wspecs.len();
+        self.wbufs.push(buf);
+        self.wspecs.push((eff_dt, numel));
+        if eff_dt == DType::Exl3 {
+            self.exl3_weights.push(slot);
+        }
+        Ok(())
     }
 
     /// Upload an f32 vector the loader made itself: it has no tensor in the file.
@@ -467,7 +479,7 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         upload_mla(up, l)?;
     } else if c.deepseek4 {
         upload_dsv4(up, l)?;
-    } else if c.is_qwen35_delta_layer(l) || c.is_qwen4exp_delta_layer(l) {
+    } else if c.is_delta_layer(l) {
         upload_delta_net(up, l)?;
     } else if c.is_shortconv_layer(l) {
         upload_short_conv(up, l)?;
@@ -494,7 +506,7 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
         (MixerW::Dsv4(mixer), Some(hc))
     } else if c.deepseek2 {
         (MixerW::Mla(declare_mla(d)), None)
-    } else if c.is_qwen35_delta_layer(l) || c.is_qwen4exp_delta_layer(l) {
+    } else if c.is_delta_layer(l) {
         (MixerW::DeltaNet(declare_delta_net(d)), None)
     } else if c.is_shortconv_layer(l) {
         (MixerW::ShortConv(declare_short_conv(d)), None)
@@ -547,10 +559,10 @@ fn upload_pre_ffn_norms(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     if c.qwen4exp {
         return upload_q4_hc(up, l, "hc_ffn");
     }
-    // qwen35 (on BOTH layer kinds), gpt-oss and seed_oss name their post-mixer/pre-FFN norm
-    // `post_attention_norm.weight` (not `ffn_norm.weight`) — same role (`lw.ffn_norm`),
+    // qwen35 / qwen3next (on BOTH layer kinds), gpt-oss and seed_oss name their post-mixer/pre-FFN
+    // norm `post_attention_norm.weight` (not `ffn_norm.weight`) — same role (`lw.ffn_norm`),
     // different tensor name.
-    let ffn_norm_name = if c.qwen35 || c.gpt_oss || c.seed_oss {
+    let ffn_norm_name = if c.qwen35 || c.qwen3next || c.gpt_oss || c.seed_oss {
         "post_attention_norm.weight"
     } else {
         "ffn_norm.weight"

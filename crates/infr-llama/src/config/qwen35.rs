@@ -27,6 +27,7 @@ pub(super) fn qwen35_recurrent_block(il: usize, n_layer: usize, full_attn_interv
 /// name.
 pub(super) fn check_recurrent_layers(
     g: &Gguf,
+    arch: &str,
     key: &str,
     n_layer_all: usize,
     n_layer: usize,
@@ -51,7 +52,7 @@ pub(super) fn check_recurrent_layers(
     let periodic = |i: usize| qwen35_recurrent_block(i, n_layer, full_attn_interval);
     if let Some(i) = (0..n_layer_all).find(|&i| declared[i] != periodic(i)) {
         bail!(
-            "{key} marks block {i} {} but infr places qwen35 layers by \
+            "{key} marks block {i} {} but infr places {arch} layers by \
              full_attention_interval = {full_attn_interval}, which makes it {}; only that \
              periodic layout is supported",
             if declared[i] {
@@ -144,18 +145,20 @@ pub(super) fn imrope_unrotated_pair(sections: [u32; 4], pairs: usize) -> Option<
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl ArchCtx<'_> {
-    /// `qwen35` / `qwen4exp`'s `full_attention_interval`; `0` on every other arch.
+    /// `qwen35` / `qwen4exp` / `qwen3next`'s `full_attention_interval`; `0` on every other arch.
     pub(super) fn full_attn_interval(&self) -> Result<usize> {
         let Self {
             g,
             qwen35,
             qwen4exp,
+            qwen3next,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        // Positive: `qwen35.cpp` and `qwen4exp.cpp` place layers by `(i + 1) % full_attn_interval`,
-        // which a zero turns into a division by zero there and into "every layer recurrent" here.
-        let full_attn_interval = if qwen35 || qwen4exp {
+        // Positive: `qwen35.cpp`, `qwen4exp.cpp` and `qwen3next.cpp` place layers by
+        // `(i + 1) % full_attn_interval`, which a zero turns into a division by zero there and
+        // into "every layer recurrent" here.
+        let full_attn_interval = if qwen35 || qwen4exp || qwen3next {
             let key = mk("full_attention_interval");
             match meta_u64(g, &key)? {
                 Some(value) => positive_model_dimension(&key, value)?,
@@ -167,44 +170,46 @@ impl ArchCtx<'_> {
         Ok(full_attn_interval)
     }
 
-    /// `qwen35` / `qwen4exp`'s `(ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank)`;
+    /// `qwen35` / `qwen4exp` / `qwen3next`'s
+    /// `(ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank)`;
     /// zero on every other arch.
     pub(super) fn ssm_dims(&self) -> Result<(usize, usize, usize, usize, usize)> {
         let Self {
             g,
             qwen35,
             qwen4exp,
+            qwen3next,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        // qwen35 / qwen4exp (gated-DeltaNet hybrid) extras. These metadata keys sit directly under
-        // `{arch}.*` (NOT `{arch}.attention.*`).
-        let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) = if qwen35 || qwen4exp
-        {
-            let req = |k: &str| -> Result<usize> {
-                let key = mk(k);
-                let value = meta_u64(g, &key)?.with_context(|| format!("{} {k}", self.arch))?;
-                if qwen4exp {
-                    positive_model_dimension(&key, value)
-                } else {
-                    model_number(&key, value)
-                }
+        // qwen35 / qwen4exp / qwen3next (gated-DeltaNet hybrid) extras. These metadata keys sit
+        // directly under `{arch}.*` (NOT `{arch}.attention.*`).
+        let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) =
+            if qwen35 || qwen4exp || qwen3next {
+                let req = |k: &str| -> Result<usize> {
+                    let key = mk(k);
+                    let value = meta_u64(g, &key)?.with_context(|| format!("{} {k}", self.arch))?;
+                    if qwen4exp || qwen3next {
+                        positive_model_dimension(&key, value)
+                    } else {
+                        model_number(&key, value)
+                    }
+                };
+                (
+                    // Positive: the conv state keeps `ssm_d_conv - 1` past steps.
+                    positive_model_dimension(
+                        &mk("ssm.conv_kernel"),
+                        meta_u64(g, &mk("ssm.conv_kernel"))?
+                            .with_context(|| format!("{} ssm.conv_kernel", self.arch))?,
+                    )?,
+                    req("ssm.state_size")?,
+                    req("ssm.inner_size")?,
+                    req("ssm.group_count")?,
+                    req("ssm.time_step_rank")?,
+                )
+            } else {
+                (0, 0, 0, 0, 0)
             };
-            (
-                // Positive: the conv state keeps `ssm_d_conv - 1` past steps.
-                positive_model_dimension(
-                    &mk("ssm.conv_kernel"),
-                    meta_u64(g, &mk("ssm.conv_kernel"))?
-                        .with_context(|| format!("{} ssm.conv_kernel", self.arch))?,
-                )?,
-                req("ssm.state_size")?,
-                req("ssm.inner_size")?,
-                req("ssm.group_count")?,
-                req("ssm.time_step_rank")?,
-            )
-        } else {
-            (0, 0, 0, 0, 0)
-        };
         // The conv channels, the recurrent state and the conv history
         // ([`Config::q35_conv_channels`], [`Config::recurrent_state_elems`]) are products of these.
         let channels = infr_gguf::qwen35_conv_channels(ssm_d_inner, ssm_n_group, ssm_d_state);

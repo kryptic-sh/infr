@@ -145,6 +145,16 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
                 add(&SHEXP_SCALES);
             }
         }
+        // `llama_model_qwen3next::graph`: DeltaNet (`attn_qkv`+`attn_gate` or legacy `ssm_in`,
+        // `ssm_ba`, `ssm_out`), gated attention (`attn_q`/`attn_k`/`attn_v`/`attn_output`),
+        // routed + gated shared experts, output_s.
+        arch::QWEN3NEXT => {
+            add(&["attn_qkv", "attn_gate", "ssm_in", "ssm_ba", "ssm_out"]);
+            add(&["attn_q", "attn_k", "attn_v", "attn_output", "output"]);
+            add(&EXPS_SCALES);
+            add(&["ffn_gate_up_exps", "ffn_gate_inp_shexp"]);
+            add(&SHEXP_SCALES);
+        }
         // `llama_model_qwen4exp::graph`: HC, PLE, QSA indexer, DeltaNet, gated attention, MoE +
         // shared expert, LM head (no `output_norm`).
         arch::QWEN4EXP => {
@@ -292,7 +302,10 @@ pub(super) fn qkv_projection_biases(g: &Gguf, arch: &str, n_layer: usize) -> Res
     if !QKV_BIAS_ARCHS.contains(&arch) {
         if matches!(
             arch,
-            crate::arch::QWEN35 | crate::arch::QWEN35_MOE | crate::arch::QWEN4EXP
+            crate::arch::QWEN35
+                | crate::arch::QWEN35_MOE
+                | crate::arch::QWEN3NEXT
+                | crate::arch::QWEN4EXP
         ) {
             bail!(
                 "{}: this {arch} model carries attention projection biases, which llama.cpp \

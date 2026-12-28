@@ -74,18 +74,23 @@ pub const GEMMA3: &str = "gemma3";
 /// in diffusion-gemma's dual FFN (`FfnW::DiffusionMoe`) via `Config::dual_moe`, autoregressive.
 pub const GEMMA4: &str = "gemma4";
 /// Qwen3.5/3.6 gated-DeltaNet hybrid (DENSE FFN) — runs through `Config::from_gguf`'s `qwen35`
-/// fields + `MixerW::DeltaNet`. NOT llama.cpp's `qwen3next`, a sibling arch whose DeltaNet V heads
-/// broadcast in a different pattern: Qwen3-Next blocks them (`[k0_v0, k0_v1, k1_v2, k1_v3]`) while
-/// Qwen3.5 interleaves (`[k0_v0, k1_v1, k0_v2, k1_v3]`, the `h % n_khead` tiling the
-/// `Op::DeltaNet` kernels implement). A `qwen3next` GGUF through this code would produce silently
-/// wrong output, so `Config::from_gguf`'s arch gate rejecting it is load-bearing, not cosmetic.
-/// `QWEN35_MOE` below is the routed-expert sibling.
+/// fields + `MixerW::DeltaNet`. Distinct from [`QWEN3NEXT`], whose DeltaNet V heads broadcast
+/// in contiguous groups (`h / (n_vhead / n_khead)`) rather than `qwen35`'s interleaved tiling
+/// (`h % n_khead`). `QWEN35_MOE` below is the routed-expert sibling.
 pub const QWEN35: &str = "qwen35";
 /// Qwen3.6 MoE (35B-A3B etc. — same gated-DeltaNet hybrid as `QWEN35`, but a routed-expert MoE
 /// FFN on EVERY layer, delta or full-attention, plus a Qwen2-MoE-style shared expert gated by a
 /// per-token sigmoid). Shares every `qwen35` field (`Config::from_gguf`'s `qwen35` gate,
 /// `MixerW::DeltaNet`); only the FFN differs (`FfnW::Moe`'s `shexp` branch — see `seam::weights`).
 pub const QWEN35_MOE: &str = "qwen35moe";
+/// Qwen3-Next (`qwen3next`, e.g. Qwen3-Next-80B-A3B): hybrid 3:1 gated-DeltaNet linear attention
+/// and Q-gated full attention (`attn_q` `[n_embd, 2*n_head*head_dim]`) with partial NEOX RoPE,
+/// `post_attention_norm` pre-FFN RMSNorm, softmax-gated MoE + sigmoid-gated shared expert on every
+/// trunk layer, optional `output.weight` fallback, and optional inline NextN/MTP blocks skipped
+/// in the trunk pass. Differs from [`QWEN35_MOE`] in its grouped DeltaNet key-head broadcast
+/// (`h / (n_vhead / n_khead)`), merged `ssm_ba` (and optional legacy `ssm_in`) projections, and
+/// partial NEOX RoPE without `rope.dimension_sections`. `llama.cpp: src/models/qwen3next.cpp`.
+pub const QWEN3NEXT: &str = "qwen3next";
 /// Qwen4 / Qwen3.8-Flash-Next (`qwen4exp`): hybrid 3:1 gated-DeltaNet linear attention (with
 /// sigmoid output gate) and QSA block-sparse full attention (lightning indexer over mean-pooled
 /// key blocks, interleaved Q+gate), low-rank hyper-connections replacing layer norms, routed MoE
@@ -239,9 +244,9 @@ pub fn is_bitnet(arch: &str) -> bool {
 pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
     Some(match arch {
         LLAMA | LLAMA4 | QWEN2 | QWEN3 | QWEN3_MOE | BITNET | DEEPSEEK | DEEPSEEK2 | MISTRAL4
-        | DEEPSEEK32 | DEEPSEEK4 | QWEN35 | QWEN35_MOE | QWEN4EXP | SMOLLM3 | ERNIE4_5
-        | ERNIE4_5_MOE | LFM3 | MISTRAL3 | MINIMAX_M2 | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE
-        | HY_V3 | MIMO2 | STEP35 => Activation::Silu,
+        | DEEPSEEK32 | DEEPSEEK4 | QWEN35 | QWEN35_MOE | QWEN3NEXT | QWEN4EXP | SMOLLM3
+        | ERNIE4_5 | ERNIE4_5_MOE | LFM3 | MISTRAL3 | MINIMAX_M2 | SEED_OSS | HUNYUAN_DENSE
+        | HUNYUAN_MOE | HY_V3 | MIMO2 | STEP35 => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS => Activation::SwigluOai,
         BITNET_B158 => Activation::ReluSquared,
@@ -382,6 +387,7 @@ pub const ALL: &[&str] = &[
     DEEPSEEK4,
     QWEN35,
     QWEN35_MOE,
+    QWEN3NEXT,
     QWEN4EXP,
     SMOLLM3,
     ERNIE4_5,

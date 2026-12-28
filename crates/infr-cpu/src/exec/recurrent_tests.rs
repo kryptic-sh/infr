@@ -164,14 +164,20 @@ fn deltanet_scan_ref(
     kd: usize,
     vd: usize,
     eps: f32,
+    grouped_heads: bool,
 ) -> Vec<f32> {
     let mut out = vec![0f32; rr * nv * vd];
     let qscale = 1.0 / (kd as f32).sqrt();
     let l2 = |slice: &[f32]| -> f32 { (slice.iter().map(|x| x * x).sum::<f32>() + eps).sqrt() };
+    let group_size = nv / nk;
     for t in 0..rr {
         let (qb, vb, bb) = (t * nk * kd, t * nv * vd, t * nv);
         for h in 0..nv {
-            let kh_idx = h % nk;
+            let kh_idx = if grouped_heads {
+                h / group_size
+            } else {
+                h % nk
+            };
             let mut qh = qf[qb + kh_idx * kd..qb + kh_idx * kd + kd].to_vec();
             let mut kh = kf[qb + kh_idx * kd..qb + kh_idx * kd + kd].to_vec();
             let vh = &vf[vb + h * vd..vb + h * vd + vd];
@@ -265,50 +271,117 @@ fn deltanet_scan_bit_identical_to_serial() {
         let dtb: Vec<f32> = (0..nv).map(|i| pat(7, i)).collect();
         let st0: Vec<f32> = (0..nv * kd * vd).map(|i| pat(8, i)).collect();
 
-        let mut st_ref = st0.clone();
-        let out_ref = deltanet_scan_ref(
-            &qf,
-            &kf,
-            &vf,
-            &bf,
-            &af,
-            &acoef,
-            &dtb,
-            &mut st_ref,
-            rr,
-            nv,
-            nk,
-            kd,
-            vd,
-            eps,
-        );
+        for grouped_heads in [false, true] {
+            let mut st_ref = st0.clone();
+            let out_ref = deltanet_scan_ref(
+                &qf,
+                &kf,
+                &vf,
+                &bf,
+                &af,
+                &acoef,
+                &dtb,
+                &mut st_ref,
+                rr,
+                nv,
+                nk,
+                kd,
+                vd,
+                eps,
+                grouped_heads,
+            );
 
-        let mut st_par = st0.clone();
-        let out_par = deltanet_scan(
-            pool,
-            &qf,
-            &kf,
-            &vf,
-            &bf,
-            &af,
-            &acoef,
-            &dtb,
-            &mut st_par,
-            rr,
-            nv,
-            nk,
-            kd,
-            vd,
-            eps,
-        );
+            let mut st_par = st0.clone();
+            let out_par = deltanet_scan(
+                pool,
+                &qf,
+                &kf,
+                &vf,
+                &bf,
+                &af,
+                &acoef,
+                &dtb,
+                &mut st_par,
+                rr,
+                nv,
+                nk,
+                kd,
+                vd,
+                eps,
+                grouped_heads,
+            );
 
-        assert_eq!(
-            out_par, out_ref,
-            "output mismatch at rr={rr} nv={nv} nk={nk} kd={kd} vd={vd}"
-        );
-        assert_eq!(
-            st_par, st_ref,
-            "state mismatch at rr={rr} nv={nv} nk={nk} kd={kd} vd={vd}"
-        );
+            assert_eq!(
+                out_par, out_ref,
+                "output mismatch at rr={rr} nv={nv} nk={nk} kd={kd} vd={vd} grouped={grouped_heads}"
+            );
+            assert_eq!(
+                st_par, st_ref,
+                "state mismatch at rr={rr} nv={nv} nk={nk} kd={kd} vd={vd} grouped={grouped_heads}"
+            );
+        }
     }
+}
+
+#[test]
+fn deltanet_grouped_heads_differs_from_tiled() {
+    let pat = |seed: usize, i: usize| -> f32 {
+        let h = (i
+            .wrapping_mul(2654435761)
+            .wrapping_add(seed.wrapping_mul(40503)))
+            & 0xffff;
+        (h as f32 / 32768.0) - 1.0
+    };
+    let be = CpuBackend::new();
+    let pool = be.pool();
+    let (rr, nv, nk, kd, vd) = (3usize, 4usize, 2usize, 8usize, 8usize);
+    let qf: Vec<f32> = (0..rr * nk * kd).map(|i| pat(1, i)).collect();
+    let kf: Vec<f32> = (0..rr * nk * kd).map(|i| pat(2, i)).collect();
+    let vf: Vec<f32> = (0..rr * nv * vd).map(|i| pat(3, i)).collect();
+    let bf: Vec<f32> = (0..rr * nv).map(|i| pat(4, i)).collect();
+    let af: Vec<f32> = (0..rr * nv).map(|i| pat(5, i)).collect();
+    let acoef: Vec<f32> = (0..nv).map(|i| -0.5 - 0.1 * i as f32).collect();
+    let dtb: Vec<f32> = (0..nv).map(|i| pat(7, i)).collect();
+    let mut st_tiled = vec![0f32; nv * kd * vd];
+    let mut st_grouped = vec![0f32; nv * kd * vd];
+    let out_tiled = deltanet_scan(
+        pool,
+        &qf,
+        &kf,
+        &vf,
+        &bf,
+        &af,
+        &acoef,
+        &dtb,
+        &mut st_tiled,
+        rr,
+        nv,
+        nk,
+        kd,
+        vd,
+        1e-6,
+        false,
+    );
+    let out_grouped = deltanet_scan(
+        pool,
+        &qf,
+        &kf,
+        &vf,
+        &bf,
+        &af,
+        &acoef,
+        &dtb,
+        &mut st_grouped,
+        rr,
+        nv,
+        nk,
+        kd,
+        vd,
+        1e-6,
+        true,
+    );
+    assert_ne!(
+        out_grouped, out_tiled,
+        "grouped head broadcast must differ from tiled when n_vhead > n_khead"
+    );
 }

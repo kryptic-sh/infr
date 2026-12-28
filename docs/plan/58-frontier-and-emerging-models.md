@@ -1,12 +1,12 @@
 # 58 — Frontier and emerging model families
 
-**Status:** in progress (2026-12-29): S1 (`seed_oss`), S4 (`mimo2`), and S5
-(`step35`) CPU + synthetic parity done (GPU/real-file open); S2 (`gpt-oss`) runs
-with resident experts on one device (S2a, S2d, S2b in part); S6–S10 wait on the
-Plan 52 primitives whose architecture lands first
-([Plan 52](52-hot-model-families.md): `glm-dsa`, `kimi-linear`, `kimi-k2`
-pre-tokenizer, `minimax-m3`) and on [Plan 09](09-deepseek-v4-compressed.md) for
-the DeepSeek V4 base.
+**Status:** in progress (2026-12-29): S1 (`seed_oss`), S4 (`mimo2`), S5
+(`step35`), and S6 (`qwen3next`) CPU + synthetic `llama.cpp` parity done
+(GPU/real-file open); S2 (`gpt-oss`) runs with resident experts on one device
+(S2a, S2d, S2b in part); S7–S10 wait on the Plan 52 primitives whose
+architecture lands first ([Plan 52](52-hot-model-families.md): `glm-dsa`,
+`kimi-linear`, `kimi-k2` pre-tokenizer, `minimax-m3`) and on
+[Plan 09](09-deepseek-v4-compressed.md) for the DeepSeek V4 base.
 
 ## Goal
 
@@ -321,43 +321,40 @@ clamps.
   (`SwigluClamp::PostAct` + partial RoPE + head gate on Vulkan and Metal), and
   `infr compare` on a local quant.
 
-### S6 — `qwen3next` (Qwen3-Next-80B-A3B)
+### S6 — `qwen3next` (Qwen3-Next-80B-A3B) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
 
-Upstream llama.cpp's `qwen3next.cpp` (792 lines). NOTE: `arch.rs`'s `QWEN35` doc
-already calls out that a `qwen3next` GGUF run through infr's qwen35 path
-produces silently wrong output, because the DeltaNet V-head broadcast layout
-differs (`qwen3next` blocks `[k0_v0, k0_v1, k1_v2, k1_v3]` while qwen35
-interleaves). The arch gate refusing it is load-bearing.
+Upstream llama.cpp's `qwen3next.cpp` (792 lines).
 
-- **GGUF keys:** `{arch}.expert_feed_forward_length` (array),
-  `{arch}.expert_shared_feed_forward_length`,
-  `{arch}.attention.layer_norm_rms_epsilon`, `{arch}.ssm.conv_kernel`,
-  `{arch}.ssm.inner_size`, `{arch}.ssm.state_size`, `{arch}.ssm.time_step_rank`,
-  `{arch}.ssm.group_count`, `{arch}.attention.recurrent_layers` (or
-  `{arch}.full_attention_interval`).
-- **Delta over infr today:**
-  - The gated-DeltaNet recurrent path exists (`Op::DeltaNet` for qwen35), but it
-    must implement qwen3next's repeat-interleave broadcast of K/Q heads to V
-    heads (a flag on `Op::DeltaNet` or the layout `qwen35` does not use).
-  - Full-attention layers project one `2 * head_dim` Q tensor and split it into
-    query and per-dim sigmoid output gate (`Qcur_full` → Q · sigmoid(gate));
-    this is an elementwise gate on the attention output, expressible with
-    `Op::Scale`/`Op::MulVec` or a new gate field on
-    `Op::Attention`/`Op::HeadGate` (verify against the op's layout).
-  - Routed softmax MoE with weights norm PLUS a gated shared expert
-    (`ffn_gate_inp_shexp` scalar sigmoid — infr's `Op::MoeSharedExpertAdd`
-    already implements this Qwen2-MoE-style gate).
-  - Post-attention RMSNorm applied before the FFN, with the FFN residual added
-    back to the pre-norm stream (same sandwich structure as Qwen35-MoE).
-- **Tokenizer:** likely `qwen2` pre-type (already in `BPE_PRE_TYPES`); verify
-  `tokenizer.ggml.pre` and EOG on the real header.
-- **Work:** register `qwen3next` with its own arch constant and graph mapping
-  (do not reuse qwen35's naming or gating gate); extend `Op::DeltaNet` for the
-  broadcast layout; wire the Q-gate and gated shared expert; check every refusal
-  message still rejects a `qwen3next` GGUF through the qwen35 gate.
-- **Verification:** synthetic and real-file CPU logit parity vs upstream
-  llama.cpp, CPU golden, GPU seam parity on a recurrent and a full-attention
-  layer, tokenizer parity, `infr compare`.
+- **GGUF keys:** `{arch}.expert_feed_forward_length` (scalar or array, falling
+  back to `n_ff / n_used`), `{arch}.expert_shared_feed_forward_length` (falling
+  back to `n_ff`), `{arch}.attention.layer_norm_rms_epsilon`,
+  `{arch}.ssm.conv_kernel`, `{arch}.ssm.inner_size`, `{arch}.ssm.state_size`,
+  `{arch}.ssm.time_step_rank`, `{arch}.ssm.group_count`,
+  `{arch}.attention.recurrent_layers` (or `{arch}.full_attention_interval`),
+  optional `{arch}.nextn_predict_layers`.
+- **Landed (CPU + synthetic `llama.cpp` parity):**
+  - `QWEN3NEXT` registered in `arch.rs` (`Activation::Silu`, sampling defaults)
+    and parsed/validated cleanly in `config/qwen3next.rs` without setting the
+    `qwen35` gate or requiring `rope.dimension_sections`.
+  - Extended `Op::DeltaNet` with `grouped_heads: bool`
+    (`h / (n_vhead / n_khead)` grouped broadcast for `qwen3next` vs
+    `h % n_khead` tiled for `qwen35` / `qwen4exp`) in `infr-cpu`; Vulkan and
+    Metal explicitly refuse `grouped_heads: true` (and
+    `refuse_unimplemented_arch_on` refuses non-CPU backends for `qwen3next`)
+    until GPU kernels land.
+  - `seam` weight loading handles `ssm_ba.weight` (`[beta_g | alpha_g]` grouped
+    de-interleave), `attn_qkv.weight` + `attn_gate.weight` as well as legacy
+    `ssm_in.weight` (`[q_g | k_g | v_g | z_g]` row split),
+    `post_attention_norm`, Q-gated full attention with partial NEOX RoPE,
+    softmax-gated MoE (split or fused `ffn_gate_up_exps`), sigmoid-gated shared
+    expert (`Op::MoeSharedExpertAdd`), tied `output.weight` fallback, and
+    skipped inline NextN/MTP blocks.
+  - Synthetic `llama.cpp` CPU logit parity (`max |diff| < 1e-4`), chunked ==
+    token-by-token `Q8_0` parity, modern vs legacy `ssm_in` + fused expert
+    parity, and planted ablations (`synthetic_qwen3next.rs`).
+- **Remaining open:** real-file check (`tokenizer.ggml.pre` + EOG verification,
+  `infr compare`), and GPU (`infr-vulkan` / `infr-metal`) `grouped_heads`
+  DeltaNet kernel support + seam parity on a recurrent and full-attention layer.
 
 ### S7 — `nemotron_h` and `nemotron_h_moe` (NVIDIA Nemotron-H / Nemotron-3)
 

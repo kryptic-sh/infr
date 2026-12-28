@@ -5,6 +5,7 @@ use crate::seam::weights::{
     MlaW, QsaIndexerW, ShortConvW,
 };
 use anyhow::Result as AResult;
+use infr_core::WeightSource;
 
 /// The q/k/v projections of the classic attention mixer.
 pub(super) fn upload_attn_projections(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
@@ -35,7 +36,7 @@ pub(super) fn upload_attn_projections(up: &mut Uploader<'_>, l: usize) -> AResul
 /// `qkv_bias` guard excludes no mixer and the `qk_norm` guard does not exclude V4.
 pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
-    let is_delta = c.is_qwen35_delta_layer(l) || c.is_qwen4exp_delta_layer(l);
+    let is_delta = c.is_delta_layer(l);
     let is_sc = c.is_shortconv_layer(l);
     let is_mla = c.deepseek2;
     let is_dsv4 = c.deepseek4;
@@ -334,22 +335,117 @@ fn declare_compressor(d: &mut Declarer<'_>) -> Dsv4CompressorW {
     }
 }
 
-/// qwen35 gated-DeltaNet mixer.
+/// qwen35 / qwen4exp / qwen3next gated-DeltaNet mixer.
+///
+/// On `qwen3next`, `ssm_ba.weight` packs `[beta_g | alpha_g]` grouped by k-head `g` (de-interleaved
+/// into `alpha` then `beta` to match [`declare_delta_net`]), and an older GGUF may carry `ssm_in`
+/// (`[q_g | k_g | v_g | z_g]` grouped by k-head) instead of separate `attn_qkv` + `attn_gate`.
 pub(super) fn upload_delta_net(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
-    for name in [
-        "attn_qkv.weight",
-        "attn_gate.weight",
-        "ssm_conv1d.weight",
-        "ssm_alpha.weight",
-        "ssm_beta.weight",
-        "ssm_a",
-        "ssm_dt.bias",
-        "ssm_norm.weight",
-        "ssm_out.weight",
-    ] {
+    let c = up.cx.c;
+    if c.qwen3next {
+        let qkv_name = blk(l, "attn_qkv.weight");
+        let has_split_qkv = up.cx.g.tensors().iter().any(|t| t.name == qkv_name);
+        if has_split_qkv {
+            up.wload_layer(l, "attn_qkv.weight")?;
+            up.wload_layer(l, "attn_gate.weight")?;
+        } else {
+            upload_qwen3next_ssm_in(up, l)?;
+        }
+        up.wload_layer(l, "ssm_conv1d.weight")?;
+        upload_qwen3next_ssm_ba(up, l)?;
+    } else {
+        up.wload_layer(l, "attn_qkv.weight")?;
+        up.wload_layer(l, "attn_gate.weight")?;
+        up.wload_layer(l, "ssm_conv1d.weight")?;
+        up.wload_layer(l, "ssm_alpha.weight")?;
+        up.wload_layer(l, "ssm_beta.weight")?;
+    }
+    for name in ["ssm_a", "ssm_dt.bias", "ssm_norm.weight", "ssm_out.weight"] {
         up.wload_layer(l, name)?;
     }
     Ok(())
+}
+
+fn read_qwen3next_split_source(
+    up: &mut Uploader<'_>,
+    l: usize,
+    role: &str,
+    total_rows: usize,
+) -> AResult<(String, infr_core::tensor::DType, Vec<u8>, usize)> {
+    use anyhow::ensure;
+    let c = up.cx.c;
+    let name = blk(l, role);
+    let (bytes, dt, _numel) = up.read(&[&name])?;
+    ensure!(
+        dt != infr_core::tensor::DType::Exl3,
+        "{name}: packed EXL3 trellis cannot be split by rows"
+    );
+    let raw = bytes.materialize();
+    let row_b = infr_gguf::nbytes(dt, c.n_embd);
+    ensure!(
+        raw.len() == total_rows * row_b,
+        "{name}: expected {} bytes ({total_rows} rows x {row_b} B), got {}",
+        total_rows * row_b,
+        raw.len()
+    );
+    Ok((name, dt, raw.into_owned(), row_b))
+}
+
+fn upload_qwen3next_ssm_in(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    let c = up.cx.c;
+    let (nk, nv, kd, vd) = (
+        c.q35_num_k_heads(),
+        c.q35_num_v_heads(),
+        c.q35_head_k_dim(),
+        c.q35_head_v_dim(),
+    );
+    let r = nv / nk;
+    let total_rows = 2 * nk * kd + 2 * nv * vd;
+    let (name, dt, raw, row_b) = read_qwen3next_split_source(up, l, "ssm_in.weight", total_rows)?;
+    let mut q_rows = Vec::with_capacity(nk * kd * row_b);
+    let mut k_rows = Vec::with_capacity(nk * kd * row_b);
+    let mut v_rows = Vec::with_capacity(nv * vd * row_b);
+    let mut z_rows = Vec::with_capacity(nv * vd * row_b);
+    let mut off = 0usize;
+    let vz = r * vd * row_b;
+    let qk = kd * row_b;
+    for _ in 0..nk {
+        q_rows.extend_from_slice(&raw[off..off + qk]);
+        off += qk;
+        k_rows.extend_from_slice(&raw[off..off + qk]);
+        off += qk;
+        v_rows.extend_from_slice(&raw[off..off + vz]);
+        off += vz;
+        z_rows.extend_from_slice(&raw[off..off + vz]);
+        off += vz;
+    }
+    let mut qkv_bytes = Vec::with_capacity(q_rows.len() + k_rows.len() + v_rows.len());
+    qkv_bytes.extend_from_slice(&q_rows);
+    qkv_bytes.extend_from_slice(&k_rows);
+    qkv_bytes.extend_from_slice(&v_rows);
+    up.upload_owned(&name, dt, qkv_bytes, c.q35_conv_channels() * c.n_embd)?;
+    up.upload_owned(&name, dt, z_rows, c.ssm_d_inner * c.n_embd)
+}
+
+fn upload_qwen3next_ssm_ba(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    let c = up.cx.c;
+    let (nk, nv) = (c.q35_num_k_heads(), c.q35_num_v_heads());
+    let r = nv / nk;
+    let total_rows = 2 * nv;
+    let (name, dt, raw, row_b) = read_qwen3next_split_source(up, l, "ssm_ba.weight", total_rows)?;
+    let mut alpha_bytes = Vec::with_capacity(nv * row_b);
+    let mut beta_bytes = Vec::with_capacity(nv * row_b);
+    let grp = r * row_b;
+    let mut off = 0usize;
+    for _ in 0..nk {
+        beta_bytes.extend_from_slice(&raw[off..off + grp]);
+        off += grp;
+        alpha_bytes.extend_from_slice(&raw[off..off + grp]);
+        off += grp;
+    }
+    // `declare_delta_net` pushes `alpha` before `beta`.
+    up.upload_owned(&name, dt, alpha_bytes, nv * c.n_embd)?;
+    up.upload_owned(&name, dt, beta_bytes, nv * c.n_embd)
 }
 
 pub(super) fn declare_delta_net(d: &mut Declarer<'_>) -> DeltaW {

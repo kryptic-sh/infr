@@ -274,6 +274,7 @@ fn deltanet_chunked_parity() {
         head_k: kd as u32,
         head_v: vd as u32,
         eps: 1e-6,
+        grouped_heads: false,
         src_stride: 0,
     });
     let (qi, ki, vi) = (
@@ -350,6 +351,7 @@ fn deltanet_strided_case(vk: &dyn Backend, cpu: &dyn Backend, rows: usize, kd: u
         head_k: kd as u32,
         head_v: vd as u32,
         eps: 1e-6,
+        grouped_heads: false,
         src_stride: stride as u32,
     });
     let ins = [
@@ -387,6 +389,7 @@ fn deltanet_strided_case(vk: &dyn Backend, cpu: &dyn Backend, rows: usize, kd: u
         head_k: kd as u32,
         head_v: vd as u32,
         eps: 1e-6,
+        grouped_heads: false,
         src_stride: 0,
     });
     let ins_p = [
@@ -460,6 +463,7 @@ fn deltanet_parity() {
         head_k: kd as u32,
         head_v: vd as u32,
         eps: 1e-6,
+        grouped_heads: false,
         src_stride: 0,
     });
     let (qi, ki, vi) = (

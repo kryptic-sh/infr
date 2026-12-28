@@ -6,6 +6,7 @@ use super::dimensions::{
 use super::ernie::ernie4_5_moe_expert_ff;
 use super::hy_v3::hy_v3_expert_ff;
 use super::mimo2::mimo2_expert_ff;
+use super::qwen3next::qwen3next_expert_ff;
 use super::qwen4exp::qwen4exp_expert_ff;
 use super::step35::{step35_expert_ff, step35_moe_gating};
 use super::{ArchCtx, Config, SMOLLM3_NO_ROPE_STEP};
@@ -69,6 +70,7 @@ impl ArchCtx<'_> {
             diffusion_gemma,
             gemma4_moe,
             qwen35_moe,
+            qwen3next,
             qwen4exp,
             gpt_oss,
             minimax_m2,
@@ -90,6 +92,7 @@ impl ArchCtx<'_> {
         let moe = if arch == crate::arch::QWEN3_MOE
             || diffusion_gemma
             || qwen35_moe
+            || qwen3next
             || qwen4exp
             || gemma4_moe
             || llama4
@@ -162,6 +165,13 @@ impl ArchCtx<'_> {
                 mimo2_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
             } else if step35 {
                 step35_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
+            } else if qwen3next {
+                qwen3next_expert_ff(
+                    g,
+                    &mk("expert_feed_forward_length"),
+                    n_layer_all,
+                    n_ff / n_used,
+                )?
             } else if qwen4exp {
                 qwen4exp_expert_ff(
                     g,

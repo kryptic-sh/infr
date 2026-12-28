@@ -48,6 +48,7 @@ fn deltanet_layer_wall() {
             head_k: kd as u32,
             head_v: vd as u32,
             eps: 1e-6,
+            grouped_heads: false,
             src_stride: 0,
         });
         let bound = vec![

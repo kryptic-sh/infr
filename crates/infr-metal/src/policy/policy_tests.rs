@@ -786,7 +786,7 @@ mod implemented_fields {
         }
     }
 
-    fn delta_net(src_stride: u32) -> Op {
+    fn delta_net(src_stride: u32, grouped_heads: bool) -> Op {
         Op::DeltaNet {
             q: T,
             k: T,
@@ -803,6 +803,7 @@ mod implemented_fields {
             head_k: 32,
             head_v: 32,
             eps: 1e-6,
+            grouped_heads,
             src_stride,
         }
     }
@@ -820,7 +821,7 @@ mod implemented_fields {
 
     #[test]
     fn packed_rows_and_a_constant_scale_are_accepted() {
-        for op in [qk_norm(0), rope(0), delta_net(0), softmax(None)] {
+        for op in [qk_norm(0), rope(0), delta_net(0, false), softmax(None)] {
             assert_eq!(check_implemented_fields(&op), Ok(()));
         }
     }
@@ -830,7 +831,8 @@ mod implemented_fields {
         for (op, name) in [
             (qk_norm(64), "x_stride"),
             (rope(64), "x_stride"),
-            (delta_net(64), "src_stride"),
+            (delta_net(64, false), "src_stride"),
+            (delta_net(0, true), "grouped_heads"),
             (softmax(Some(T)), "scale_buf"),
         ] {
             let why = check_implemented_fields(&op).unwrap_err();

@@ -172,7 +172,8 @@ pub(super) fn emit_deltanet(
         n_khead: q35_nk as u32,
         head_k: q35_kd as u32,
         head_v: q35_vd as u32,
-        eps: 1e-6,
+        eps: if c.qwen3next { eps } else { 1e-6 },
+        grouped_heads: c.qwen3next,
         src_stride: if delta_strided { q35_cc as u32 } else { 0 },
     });
     // Gated RMSNorm per v-head: rmsnorm(out, ssm_norm) then * act(z). qwen35 uses SiLU (which

@@ -44,6 +44,9 @@ mod moe;
 #[path = "config_tests/qwen35.rs"]
 mod qwen35;
 
+#[path = "config_tests/qwen3next.rs"]
+mod qwen3next;
+
 #[path = "config_tests/qwen4exp.rs"]
 mod qwen4exp;
 

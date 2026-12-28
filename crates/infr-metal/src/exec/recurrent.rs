@@ -235,6 +235,7 @@ impl MetalBackend {
             head_k,
             head_v,
             eps,
+            grouped_heads: _,
             src_stride: _,
         } = *op
         else {

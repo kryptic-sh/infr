@@ -32,10 +32,10 @@ fn a_bench_prefill_that_ends_off_the_tile_grid_takes_the_flash_kernel() {
         };
         let caps = infr_core::backend::Backend::capabilities(&vk);
         if !caps.f16_coopmat() {
-            eprintln!(
-                "skip: {} has no f16 cooperative matrix, so no flash kernel",
+            infr_testkit::note_skip(&format_args!(
+                "{} has no f16 cooperative matrix, so no flash kernel",
                 caps.name
-            );
+            ));
             return;
         }
         model

@@ -131,7 +131,7 @@ fn check(be: &VulkanBackend, rows: usize, nh: usize, hd: usize, in_place: bool) 
 #[ignore = "requires a Vulkan GPU"]
 fn head_gate_q8_matches_head_gate_and_quant_q8_bit_for_bit() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     for rows in [1usize, 2, 4, 8] {

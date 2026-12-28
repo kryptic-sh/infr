@@ -199,7 +199,7 @@ fn check_every_expert(
 #[ignore = "requires a Vulkan GPU"]
 fn fills_land_every_experts_own_bytes_from_every_tier() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let bank = synth_bank();
@@ -290,7 +290,7 @@ fn fills_land_every_experts_own_bytes_from_every_tier() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_pool_that_cannot_hold_every_expert_does_not_fill() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let bank = synth_bank();
@@ -320,7 +320,7 @@ fn a_pool_that_cannot_hold_every_expert_does_not_fill() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_failed_fill_read_turns_fills_off_without_failing_the_forward() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let bank = synth_bank();
@@ -441,7 +441,7 @@ impl AsRef<[u8]> for Gate {
 #[ignore = "requires a Vulkan GPU"]
 fn a_demand_miss_takes_back_queued_fills_and_rewinds_the_layer() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let bank = synth_bank();

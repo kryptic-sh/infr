@@ -280,9 +280,9 @@ fn coopvec_moe_cases_take_their_grids() {
 fn moe_f16_coopvec_gemv_matches_host() {
     let be = be_with(|v| v.tune.pin("moe.coopvec", "true"));
     if !(be.caps().f16 && be.caps().coopvec_f16_f32) {
-        eprintln!(
-            "skip: moe_f16_coopvec_gemv_matches_host needs VK_NV_cooperative_vector with an \
-             F16-input / F32-result entry"
+        infr_testkit::note_skip(
+            &"moe_f16_coopvec_gemv_matches_host needs VK_NV_cooperative_vector with an \
+             F16-input / F32-result entry",
         );
         return;
     }

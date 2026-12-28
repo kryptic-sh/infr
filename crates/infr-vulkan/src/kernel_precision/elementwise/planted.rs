@@ -59,7 +59,7 @@ const PLANTED_LAYER: NormCase = NormCase {
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_wrong_norm_epsilon_exceeds_the_bound() {
     let Some(be) = backend(&[]) else {
-        say!("SKIPPED the planted wrong norm epsilon: no Vulkan device");
+        infr_testkit::note_skip(&"the planted wrong norm epsilon: no Vulkan device");
         return;
     };
     let c = PLANTED_LAYER;
@@ -90,7 +90,7 @@ fn a_planted_wrong_norm_epsilon_exceeds_the_bound() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_dropped_rope_divisor_exceeds_the_bound() {
     let Some(be) = backend(&[]) else {
-        say!("SKIPPED the planted dropped rope divisor: no Vulkan device");
+        infr_testkit::note_skip(&"the planted dropped rope divisor: no Vulkan device");
         return;
     };
     let pos0 = rope_ranges()[1].1;
@@ -118,7 +118,7 @@ fn a_planted_dropped_rope_divisor_exceeds_the_bound() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_dropped_softmax_scale_exceeds_the_bound() {
     let Some(be) = backend(&[]) else {
-        say!("SKIPPED the planted dropped softmax scale: no Vulkan device");
+        infr_testkit::note_skip(&"the planted dropped softmax scale: no Vulkan device");
         return;
     };
     let (dim, scale) = (1000, 0.7f32);
@@ -149,7 +149,7 @@ fn a_planted_dropped_softmax_scale_exceeds_the_bound() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_wrong_softcap_and_activation_exceed_the_bound() {
     let Some(be) = backend(&[]) else {
-        say!("SKIPPED the planted wrong softcap and activation: no Vulkan device");
+        infr_testkit::note_skip(&"the planted wrong softcap and activation: no Vulkan device");
         return;
     };
     let x = logits(4096, 0xcab);
@@ -178,7 +178,7 @@ fn a_planted_wrong_softcap_and_activation_exceed_the_bound() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_silu_for_squared_relu_exceeds_the_bound() {
     let Some(be) = backend(&[]) else {
-        say!("SKIPPED the planted SiLU for squared ReLU: no Vulkan device");
+        infr_testkit::note_skip(&"the planted SiLU for squared ReLU: no Vulkan device");
         return;
     };
     let (gate, up) = act_inputs(0x2e1);
@@ -212,7 +212,7 @@ fn a_planted_silu_for_squared_relu_exceeds_the_bound() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_wrong_argmax_tie_rule_disagrees_with_the_gpu() {
     let Some(be) = backend(&[]) else {
-        say!("SKIPPED the planted wrong argmax tie rule: no Vulkan device");
+        infr_testkit::note_skip(&"the planted wrong argmax tie rule: no Vulkan device");
         return;
     };
     let (n, rows) = (151_936, 3);
@@ -329,7 +329,7 @@ const F16_SUM_LINE: &str =
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_f16_sum_of_squares_exceeds_the_bound() {
     let Some(be) = backend(&[]) else {
-        say!("SKIPPED the planted f16 sum of squares: no Vulkan device");
+        infr_testkit::note_skip(&"the planted f16 sum of squares: no Vulkan device");
         return;
     };
     let (kind, rows, dim) = NORM_SHAPES[1];
@@ -386,7 +386,7 @@ fn a_planted_f16_sum_of_squares_exceeds_the_bound() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_narrow_softmax_exceeds_the_bound() {
     let Some(be) = backend(&[]) else {
-        say!("SKIPPED the planted narrow softmax: no Vulkan device");
+        infr_testkit::note_skip(&"the planted narrow softmax: no Vulkan device");
         return;
     };
     let (rows, dim, scale, dynamic) = SOFTMAX_SHAPES[1];
@@ -516,7 +516,7 @@ fn a_nan_scale_is_not_within_the_bound() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_rsqrt_as_one_over_sqrt_is_measured() {
     let Some(be) = backend(&[]) else {
-        say!("SKIPPED the planted 1/sqrt: no Vulkan device");
+        infr_testkit::note_skip(&"the planted 1/sqrt: no Vulkan device");
         return;
     };
     let copy = edited("rmsnorm", &[(RSQRT_LINE, ONE_OVER_SQRT_LINE)]);

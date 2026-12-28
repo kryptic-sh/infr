@@ -817,7 +817,7 @@ mod tests {
         fill(&one).expect("a one-device world places a second KV set on its only device");
 
         if devs.len() < 2 {
-            eprintln!("skip: the multi-device leg needs >=2 Vulkan devices");
+            infr_testkit::note_skip(&"the multi-device leg needs >=2 Vulkan devices");
             return;
         }
         let two = PipelineBackend::new(

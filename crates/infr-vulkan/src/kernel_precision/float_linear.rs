@@ -288,7 +288,7 @@ pub(super) fn run_family(id: &str) {
         &infr_testkit::gen_f32(512, 1),
         &infr_testkit::f32_bytes(&infr_testkit::gen_f32(N * 512, 2)),
     ) else {
-        say!("SKIPPED {id}: no Vulkan device");
+        infr_testkit::note_skip(&format_args!("{id}: no Vulkan device"));
         return;
     };
     let coopmat = probe.coopmat;
@@ -340,10 +340,10 @@ pub(super) fn run_family(id: &str) {
         }
     }
     if ran == 0 {
-        say!(
-            "SKIPPED {id} on {}: the device routes none of its cases there (cooperative matrices: {coopmat})",
+        infr_testkit::note_skip(&format_args!(
+            "{id} on {}: the device routes none of its cases there (cooperative matrices: {coopmat})",
             probe.device
-        );
+        ));
         return;
     }
     say!(

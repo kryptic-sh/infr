@@ -52,9 +52,9 @@ fn eligible_configs(capacity: u32) -> Vec<(u32, &'static str)> {
         .filter(|&(cfg, name)| {
             let required = shared_bytes(cfg);
             if required > capacity {
-                println!(
-                    "skip {name}: shared memory required={required} capacity={capacity} bytes"
-                );
+                infr_testkit::note_skip(&format_args!(
+                    "{name}: shared memory required={required} capacity={capacity} bytes"
+                ));
                 false
             } else {
                 true

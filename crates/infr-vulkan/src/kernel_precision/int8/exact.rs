@@ -385,10 +385,10 @@ pub fn measure_int8_orders() {
             let (x, w_bytes, w) = exact_int8_inputs(&case);
             let Some(r) = run_linear(&case.linear(), &x, &w_bytes) else {
                 skipped += 1;
-                say!(
-                    "SKIPPED order {class} (`{}` k={k}): no Vulkan device",
+                infr_testkit::note_skip(&format_args!(
+                    "order {class} (`{}` k={k}): no Vulkan device",
                     case.stem
-                );
+                ));
                 continue;
             };
             let unreachable = unreachable_reason(case.family, &r).map(str::to_string);
@@ -396,7 +396,10 @@ pub fn measure_int8_orders() {
                 Ok((prec, _)) => prec,
                 Err(why) => {
                     skipped += 1;
-                    say!("SKIPPED order {class} (`{}` k={k}): {why}", case.stem);
+                    infr_testkit::note_skip(&format_args!(
+                        "order {class} (`{}` k={k}): {why}",
+                        case.stem
+                    ));
                     continue;
                 }
             };

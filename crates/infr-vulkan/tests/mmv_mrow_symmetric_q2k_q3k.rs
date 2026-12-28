@@ -23,7 +23,7 @@ use infr_vulkan::VulkanBackend;
 #[ignore = "requires a Vulkan GPU"]
 fn mrow_matches_mmv_mw_q2k_q3k() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let blk = |dt: DType| match dt {

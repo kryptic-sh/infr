@@ -173,10 +173,10 @@ mod tests {
             return;
         };
         if reader.capabilities().unified_memory {
-            eprintln!(
-                "skip: unified memory \u{2014} the fit takes the whole trained window, so the \
+            infr_testkit::note_skip(&format_args!(
+                "unified memory \u{2014} the fit takes the whole trained window, so the \
                  post-KV reserve this test guards is never at a boundary"
-            );
+            ));
             return;
         }
         let bonsai = crate::test_hub_gguf_optional(
@@ -216,9 +216,9 @@ mod tests {
             return;
         };
         if reader.capabilities().unified_memory {
-            eprintln!(
-                "skip: unified memory \u{2014} a spill frees nothing there, so it never arms"
-            );
+            infr_testkit::note_skip(&format_args!(
+                "unified memory \u{2014} a spill frees nothing there, so it never arms"
+            ));
             return;
         }
         let Some(path) = qwen3_06b() else {
@@ -237,7 +237,9 @@ mod tests {
                     "the KV spill is not armed at the default configuration on a discrete device \
                      with a live budget"
                 );
-                eprintln!("skip: no live memory budget on this driver, so the KV spill is off");
+                infr_testkit::note_skip(
+                    &"no live memory budget on this driver, so the KV spill is off",
+                );
                 return;
             }
             let _scope = crate::seam::enter_backend_scope(&vk);
@@ -246,7 +248,9 @@ mod tests {
         let want = (fit + fit / 2) / CTX_STEP * CTX_STEP;
         let trained = probe.cfg.n_ctx_train;
         if want <= fit || want > trained {
-            eprintln!("skip: f16 fits {fit}, so {want} is not a window past it within {trained}");
+            infr_testkit::note_skip(&format_args!(
+                "f16 fits {fit}, so {want} is not a window past it within {trained}"
+            ));
             return;
         }
         drop(probe);

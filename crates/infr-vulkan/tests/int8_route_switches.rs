@@ -143,10 +143,10 @@ fn run_all() -> Vec<&'static str> {
         return Vec::new();
     };
     if !be.capabilities().i8_dot {
-        eprintln!(
-            "skip: {} reports no hardware-accelerated packed int8 dot",
+        infr_testkit::note_skip(&format_args!(
+            "{} reports no hardware-accelerated packed int8 dot",
             be.capabilities().name
-        );
+        ));
         return Vec::new();
     }
     // The dense mmq tile (an m the non-coopmat tier covers, past the multi-row bands).

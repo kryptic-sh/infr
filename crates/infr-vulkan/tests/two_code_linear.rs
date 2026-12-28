@@ -97,11 +97,13 @@ fn worst_error(got: &[f32], x: &[f32], w: &[f32]) -> f64 {
 #[ignore = "requires a Vulkan GPU with int8 dot"]
 fn mmq_lo_runs_two_codes_through_the_adapter() {
     let Some(probe) = backend(true) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     if !probe.capabilities().i8_dot {
-        eprintln!("skip: no int8 dot here (or `kernels.vulkan.i8_dot` off), so no int8 GEMM runs");
+        infr_testkit::note_skip(
+            &"no int8 dot here (or `kernels.vulkan.i8_dot` off), so no int8 GEMM runs",
+        );
         return;
     }
     drop(probe);

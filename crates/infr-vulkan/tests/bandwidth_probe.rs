@@ -89,7 +89,7 @@ fn bandwidth_probe() {
         return;
     }
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let mmap = mmap_source(LAYER_BYTES);

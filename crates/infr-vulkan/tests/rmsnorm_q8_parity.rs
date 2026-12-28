@@ -174,7 +174,7 @@ fn rmsnorm_q8_matches_separate_rmsnorm_and_quant_q8_bit_for_bit() {
     cfg_narrow.kernels.vulkan.tune.pin("rmsnorm.wide", "false");
     let Some(be_narrow) = infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg_narrow)))
     else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     for rows in [1usize, 2, 4, 8, 16, 64] {
@@ -322,7 +322,7 @@ fn check_gate_shape(
 fn rmsnorm_gate_q8_matches_separate_rmsnorm_gate_and_quant_q8_bit_for_bit() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(Config::default())))
     else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     for rows in [1usize, 2, 4, 8, 16, 64] {
@@ -458,7 +458,7 @@ fn check_hadamard_shape(
 fn hadamard_q8_matches_separate_hadamard_and_quant_q8_bit_for_bit() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(Config::default())))
     else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // Narrow build (`hadamard_s128_q8`, including tail chunks < 128) + the shuffle builds
@@ -500,7 +500,7 @@ fn rmsnorm_q8_in_place_matches_out_of_place_bit_for_bit() {
     let mut cfg = Config::default();
     cfg.kernels.vulkan.tune.pin("rmsnorm.wide", "true");
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg))) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     for dim in [288usize, 512, 768, 1024] {
@@ -553,7 +553,9 @@ fn rmsnorm_q8_in_place_matches_out_of_place_bit_for_bit() {
         rec.finish().unwrap();
         let built = be.built_kernel_names();
         if !built.contains(&"rmsnorm_wide_q8") {
-            eprintln!("skip: device does not admit rmsnorm_wide_q8 (built: {built:?})");
+            infr_testkit::note_skip(&format_args!(
+                "device does not admit rmsnorm_wide_q8 (built: {built:?})"
+            ));
             return;
         }
         assert!(

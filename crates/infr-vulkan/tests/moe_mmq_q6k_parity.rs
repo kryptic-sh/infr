@@ -183,7 +183,7 @@ fn run(be: &VulkanBackend, label: &str, counts_host: &[u32], k: usize, n: usize)
 #[ignore = "requires a Vulkan GPU"]
 fn q6k_expert_gemm_matches_host_at_every_tile() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // avg rows/expert 40 (> the BM=32 cutoff) with k > 1024 → BM=64, BN=64.

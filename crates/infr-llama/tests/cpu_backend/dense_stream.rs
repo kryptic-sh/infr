@@ -68,7 +68,7 @@ fn gpu_seam_dense_stream_matches_resident_and_cpu() {
     const STREAM_CACHE: u64 = 200 * 1024 * 1024;
     // Both cadences below ask for the same arena, so one verdict covers the two legs.
     if let Err(why) = streamed_leg_room(&path, STREAM_CACHE) {
-        eprintln!("skip: Qwen3-1.7B, its streamed legs: {why}");
+        infr_testkit::note_skip(&format_args!("Qwen3-1.7B, its streamed legs: {why}"));
         return;
     }
     let resident_room = resident_leg_room(&path, "Qwen3-1.7B");
@@ -151,7 +151,7 @@ fn gpu_seam_dense_stream_host_tier_matches_resident() {
     let mut _tlk = test_serial_lock();
     const STREAM_CACHE: u64 = 200 * 1024 * 1024;
     if let Err(why) = streamed_leg_room(&path, STREAM_CACHE) {
-        eprintln!("skip: Qwen3-1.7B, its host-tier leg: {why}");
+        infr_testkit::note_skip(&format_args!("Qwen3-1.7B, its host-tier leg: {why}"));
         return;
     }
     let resident_room = resident_leg_room(&path, "Qwen3-1.7B");
@@ -317,7 +317,7 @@ fn gpu_seam_dense_stream_holding_every_block_replays() {
         // The cache that holds every block is the leg's own claim, so a device that cannot afford
         // its arena skips the model with the figure rather than being given a smaller one.
         if let Err(why) = streamed_leg_room(&path, cache) {
-            eprintln!("skip: {name}, its streamed legs: {why}");
+            infr_testkit::note_skip(&format_args!("{name}, its streamed legs: {why}"));
             short += 1;
             continue;
         }
@@ -330,10 +330,10 @@ fn gpu_seam_dense_stream_holding_every_block_replays() {
         let mut cpu_text = None;
         if let Err(_why) = &resident_room {
             if !cpu_oracle {
-                eprintln!(
-                    "skip: {name}: no all-resident run fits and the CPU reference is not a token \
+                infr_testkit::note_skip(&format_args!(
+                    "{name}: no all-resident run fits and the CPU reference is not a token \
                      oracle for its float weights"
-                );
+                ));
                 short += 1;
                 continue;
             }
@@ -487,7 +487,7 @@ fn gpu_seam_dense_stream_prefill_matches_resident() {
     // Below the model's ~1.4 GB of streamable projections → real eviction every pass.
     const STREAM_CACHE: u64 = 200 * 1024 * 1024;
     if let Err(why) = streamed_leg_room(&path, STREAM_CACHE) {
-        eprintln!("skip: Qwen3-1.7B, its streamed arm: {why}");
+        infr_testkit::note_skip(&format_args!("Qwen3-1.7B, its streamed arm: {why}"));
         return;
     }
     let resident_room = resident_leg_room(&path, "Qwen3-1.7B");
@@ -570,7 +570,7 @@ fn gpu_seam_dense_stream_prefill_layer_major_matches_chunk_major() {
     // Below the model's ~1.4 GB of streamable projections → real eviction every pass.
     const STREAM_CACHE: u64 = 200 * 1024 * 1024;
     if let Err(why) = streamed_leg_room(&path, STREAM_CACHE) {
-        eprintln!("skip: Qwen3-1.7B, its streamed arms: {why}");
+        infr_testkit::note_skip(&format_args!("Qwen3-1.7B, its streamed arms: {why}"));
         return;
     }
     let resident_room = resident_leg_room(&path, "Qwen3-1.7B");
@@ -699,14 +699,14 @@ fn system_placement_disables_paging_and_streaming_and_matches_cpu() {
     let probe =
         infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(probe_cfg)).expect("vulkan init");
     if !probe.system_placement() {
-        eprintln!(
-            "skip: {} does not resolve memory.placement=system (not an integrated GPU with a \
+        infr_testkit::note_skip(&format_args!(
+            "{} does not resolve memory.placement=system (not an integrated GPU with a \
              non-device-local system heap): device_local matched the CPU; paging and streaming \
              being off under system, and the system outputs, were not checked (to run them, set \
              INFR_DEV to such a GPU: unset takes a discrete GPU where there is one, so name the \
              integrated one there)",
             infr_core::backend::Backend::capabilities(&probe).name
-        );
+        ));
         return;
     }
     drop(probe);

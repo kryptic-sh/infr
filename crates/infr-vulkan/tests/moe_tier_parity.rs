@@ -344,7 +344,7 @@ fn run_leg(
 #[ignore = "requires a Vulkan GPU"]
 fn the_host_tier_is_consulted_only_on_a_vram_miss() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let bank = synth_bank(1);
@@ -475,7 +475,7 @@ fn the_host_tier_is_consulted_only_on_a_vram_miss() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_failed_read_leaves_nothing_resident() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let bank = synth_bank(1);
@@ -539,7 +539,7 @@ fn a_failed_read_leaves_nothing_resident() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_repeated_expert_is_staged_once() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let bank = synth_bank(1);
@@ -569,7 +569,7 @@ fn a_repeated_expert_is_staged_once() {
 #[ignore = "requires a Vulkan GPU"]
 fn an_out_of_range_expert_is_refused_before_any_state_changes() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let bank = synth_bank(2);
@@ -639,7 +639,7 @@ fn every_expert() -> Vec<u32> {
 #[ignore = "requires a Vulkan GPU"]
 fn resident_layers_keep_their_slots_against_misses_elsewhere() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let bank = synth_bank(3);
@@ -702,7 +702,7 @@ fn resident_layers_keep_their_slots_against_misses_elsewhere() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_layer_stops_being_resident_when_an_expert_leaves() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let bank = synth_bank(2);

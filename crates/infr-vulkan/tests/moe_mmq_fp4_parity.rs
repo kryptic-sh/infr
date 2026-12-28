@@ -304,7 +304,7 @@ fn run_config(
 #[ignore = "requires a Vulkan GPU"]
 fn mmq_fp4_expert_gemm_matches_host() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // NB: no i8_dot capability gate here — production callers check `caps().i8_dot` before

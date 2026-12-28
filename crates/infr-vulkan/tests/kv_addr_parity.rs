@@ -271,7 +271,7 @@ const SHAPES: [Shape; 4] = [
 #[ignore = "requires a Vulkan GPU"]
 fn attn_kv_bda_matches_bound_f16() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     for s in SHAPES {
@@ -289,7 +289,7 @@ fn attn_kv_bda_matches_bound_f16() {
 #[ignore = "requires a Vulkan GPU"]
 fn attn_kv_bda_matches_bound_q8() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // K-only, V-only, and both — each Q8 side reads its own k_addr/v_addr through kv_word().
@@ -315,7 +315,7 @@ fn attn_kv_bda_matches_bound_q8() {
 #[ignore = "requires a Vulkan GPU"]
 fn kv_isa_probe() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let s = Shape {
@@ -526,7 +526,7 @@ fn run_split(be: &VulkanBackend, c: &SplitCase, k_q8: bool, v_q8: bool) -> Legs 
 #[ignore = "requires a Vulkan GPU"]
 fn attn_partial_bda_matches_bound_f16() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let cases = [
@@ -578,7 +578,7 @@ fn attn_partial_bda_matches_bound_f16() {
 #[ignore = "requires a Vulkan GPU"]
 fn attn_partial_bda_matches_bound_q8() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // hd=128, full-context (cap_rows == kv_len ⇒ RROW identity); Q8 is decode-only (rows==1).
@@ -814,7 +814,7 @@ fn run_mainline(
 fn attn_partial_mainline_matches_prepass() {
     use infr_core::DType::*;
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     for (dt, block) in [(Q4_0, 18usize), (Q5_0, 22usize)] {
@@ -830,7 +830,7 @@ fn attn_partial_mainline_matches_prepass() {
 #[ignore = "requires a Vulkan GPU"]
 fn attn_partial_mrows_bda_matches_bound() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // rows>=2, hd<=128, chunk<=256, non-ring, f16 — the recorder's batched debug_assert.
@@ -860,7 +860,7 @@ fn attn_partial_mrows_bda_matches_bound() {
 #[ignore = "requires a Vulkan GPU"]
 fn attn_partial_isa_probe() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let c = SplitCase {
@@ -1034,7 +1034,7 @@ fn assert_offinv(name: &str, a: &[u8], b: &[u8]) {
 #[ignore = "requires a Vulkan GPU"]
 fn store_f16_bda_matches_bound() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     for n in [64usize, 256, 512] {
@@ -1054,7 +1054,7 @@ fn store_f16_bda_matches_bound() {
 #[ignore = "requires a Vulkan GPU"]
 fn store_q8_bda_matches_bound() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // f32 V source and f16 K source; planar Q8 dst = codes[cap] + scales[cap/32]·2, cap = n.
@@ -1085,7 +1085,7 @@ fn store_q8_bda_matches_bound() {
 #[ignore = "requires a Vulkan GPU"]
 fn quant_kv_bda_matches_bound() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     use infr_core::DType::*;
@@ -1115,7 +1115,7 @@ fn quant_kv_bda_matches_bound() {
 #[ignore = "requires a Vulkan GPU"]
 fn store_kv_dense_bda_matches_bound() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     use infr_core::DType::*;
@@ -1138,7 +1138,7 @@ fn store_kv_dense_bda_matches_bound() {
 #[ignore = "requires a Vulkan GPU"]
 fn dequant_q8_f16_bda_matches_bound() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     for n in [64usize, 256] {
@@ -1156,7 +1156,7 @@ fn dequant_q8_f16_bda_matches_bound() {
 #[ignore = "requires a Vulkan GPU"]
 fn dequant_kv_f16_bda_matches_bound() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     use infr_core::DType::*;
@@ -1184,7 +1184,7 @@ fn dequant_kv_f16_bda_matches_bound() {
 #[ignore = "requires a Vulkan GPU"]
 fn qk_norm_rope_bda_matches_bound() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (rows, nh, hd, rope_dim) = (3usize, 8usize, 64usize, 64usize);

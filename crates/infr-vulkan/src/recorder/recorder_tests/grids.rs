@@ -1164,7 +1164,9 @@ fn elementwise_ops_split_wide_grids() {
             ),
         ]);
     } else {
-        eprintln!("skip: splitk_reduce and attn_pv_reduce need the f16 cooperative matrix tier");
+        infr_testkit::note_skip(
+            &"splitk_reduce and attn_pv_reduce need the f16 cooperative matrix tier",
+        );
     }
     let run = |bufs: &[(usize, Fill, BufferUsage)], op: &Op, split: Option<u32>| {
         let live: Vec<_> = bufs
@@ -1296,7 +1298,7 @@ fn expert_grid_refusal_follows_the_device_limit() {
     use infr_core::DType;
     let be = be_with(|_| {});
     if !be.caps().i8_dot {
-        eprintln!("skip: the expert mmq GEMMs need packed int8 dot");
+        infr_testkit::note_skip(&"the expert mmq GEMMs need packed int8 dot");
         return;
     }
     // One expert, one used: every row is that expert's, so the 64-row tile is taken. Four
@@ -1369,7 +1371,9 @@ fn expert_grid_refusal_follows_the_device_limit() {
 fn push_descriptor_recorder_creates_no_pool() {
     let be = be_with(|_| {});
     if be.shared.push_descriptor.is_none() {
-        eprintln!("skip: push_descriptor_recorder_creates_no_pool needs VK_KHR_push_descriptor");
+        infr_testkit::note_skip(
+            &"push_descriptor_recorder_creates_no_pool needs VK_KHR_push_descriptor",
+        );
         return;
     }
     let y = be.alloc(64 * 4, BufferUsage::Activations).unwrap();
@@ -1631,18 +1635,18 @@ fn deltanet_strided_selects_the_strided_kernels() {
     let has_split = be.caps().f16_coopmat()
         && be.max_shared_memory_bytes() >= crate::DELTANET_SPLIT_SHARED_BYTES;
     if !has_split {
-        eprintln!(
-            "skip: the chunked-split arm needs the f16 cooperative matrix tier and {} bytes of \
+        infr_testkit::note_skip(&format_args!(
+            "the chunked-split arm needs the f16 cooperative matrix tier and {} bytes of \
              shared memory",
             crate::DELTANET_SPLIT_SHARED_BYTES
-        );
+        ));
     }
     let has_chunked = be.max_shared_memory_bytes() >= crate::DELTANET_CHUNKED_SHARED_BYTES;
     if !has_chunked {
-        eprintln!(
-            "skip: the chunked arm needs {} bytes of shared memory",
+        infr_testkit::note_skip(&format_args!(
+            "the chunked arm needs {} bytes of shared memory",
             crate::DELTANET_CHUNKED_SHARED_BYTES
-        );
+        ));
     }
     for strided in [false, true] {
         seq(strided);

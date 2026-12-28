@@ -274,7 +274,7 @@ fn a_nan_in_either_output_is_an_infinite_angle_error() {
 #[ignore = "requires a Vulkan GPU"]
 fn measure_rope_native_sincos() {
     let Some(be) = backend(&[]) else {
-        say!("SKIPPED the rope built-ins measurement: no Vulkan device");
+        infr_testkit::note_skip(&"the rope built-ins measurement: no Vulkan device");
         return;
     };
     let device = device_of(&be);

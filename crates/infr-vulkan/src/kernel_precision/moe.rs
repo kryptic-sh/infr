@@ -159,7 +159,7 @@ pub(super) fn measure_moe_orders() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_router_fault_exceeds_the_bound() {
     let Some(be) = super::elementwise::backend(&[]) else {
-        say!("SKIPPED the planted router faults: no Vulkan device");
+        infr_testkit::note_skip(&"the planted router faults: no Vulkan device");
         return;
     };
     let c = ROUTERS[3];
@@ -202,7 +202,7 @@ fn a_planted_router_fault_exceeds_the_bound() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_dropped_expert_slot_exceeds_the_bound() {
     let Some(be) = super::elementwise::backend(&[]) else {
-        say!("SKIPPED the planted dropped slot: no Vulkan device");
+        infr_testkit::note_skip(&"the planted dropped slot: no Vulkan device");
         return;
     };
     let r = acc_run(&be, Acc::Accumulate { prescaled: false }, true).unwrap();
@@ -222,7 +222,7 @@ fn a_planted_dropped_expert_slot_exceeds_the_bound() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_plain_quantizer_disagrees_with_the_outlier_build() {
     let Some(be) = super::elementwise::backend(&[]) else {
-        say!("SKIPPED the planted quantizer: no Vulkan device");
+        infr_testkit::note_skip(&"the planted quantizer: no Vulkan device");
         return;
     };
     let k = QUANT_K;
@@ -269,7 +269,7 @@ const F16_SCATTER_ACC_LINE: &str =
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_f16_expert_accumulate_exceeds_the_bound() {
     let Some(be) = super::elementwise::backend(&[]) else {
-        say!("SKIPPED the planted f16 accumulate: no Vulkan device");
+        infr_testkit::note_skip(&"the planted f16 accumulate: no Vulkan device");
         return;
     };
     let (rows, k, ne) = (ACC_ROWS, ACC_USED, ACC_NE);

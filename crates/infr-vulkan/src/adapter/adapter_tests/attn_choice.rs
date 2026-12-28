@@ -1055,7 +1055,9 @@ fn an_mtp_verify_graph_dispatches_the_per_row_split_k_kernel() {
         };
         if coopmat && !be.caps().f16_coopmat() {
             // The flag cannot add cooperative matrices: an ordinary prefill takes `attn_nc_fa`.
-            eprintln!("skip: the {arm} arm needs f16 cooperative matrices");
+            infr_testkit::note_skip(&format_args!(
+                "the {arm} arm needs f16 cooperative matrices"
+            ));
             continue;
         }
         let kernels = |mtp_verify: bool| -> Vec<&'static str> {
@@ -1505,10 +1507,10 @@ fn hd256_prefill_dispatches_flash_only_while_attn_flash_hd256_is_on() {
             return;
         }
         if !flash_shared_admits(hd, be.max_shared_memory_bytes()) {
-            eprintln!(
-                "skip: {NAME} needs the hd=256 flash tile's shared memory, the device has {} B",
+            infr_testkit::note_skip(&format_args!(
+                "{NAME} needs the hd=256 flash tile's shared memory, the device has {} B",
                 be.max_shared_memory_bytes()
-            );
+            ));
             return;
         }
         let mut g = Graph::new();

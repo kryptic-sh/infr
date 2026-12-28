@@ -268,7 +268,7 @@ fn cases() -> Vec<DirectCase> {
 fn sg_gemv_matches_its_emulation_at_every_width() {
     let cases = cases();
     if cases.is_empty() {
-        say!("SKIPPED sg_gemv: no Vulkan device");
+        infr_testkit::note_skip(&"sg_gemv: no Vulkan device");
         return;
     }
     run_direct_family("sg_gemv", cases);
@@ -286,7 +286,7 @@ pub(super) fn measure_sg_gemv_orders() {
 #[ignore = "requires a Vulkan GPU"]
 fn rows_and_the_emulation_leave_the_output_bits_alone() {
     if backend(&[]).is_none() {
-        say!("SKIPPED: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     }
     let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<_>>();
@@ -373,7 +373,7 @@ fn rows_and_the_emulation_leave_the_output_bits_alone() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_cut_dispatch_runs_the_specialization_it_was_cut_from() {
     if backend(&[]).is_none() {
-        say!("SKIPPED: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     }
     let mut ran = 0;

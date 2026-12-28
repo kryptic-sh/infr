@@ -304,7 +304,7 @@ fn check_variant(
 #[ignore = "requires a Vulkan GPU"]
 fn weight_before_silu_matches_moe_weight_scale_then_activation_bit_for_bit() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     for variant in [

@@ -86,7 +86,7 @@ fn resident_room(path: &std::path::Path) -> Result<(), String> {
 macro_rules! need_resident_room {
     ($path:expr, $what:expr) => {
         if let Err(why) = resident_room(&$path) {
-            eprintln!("skip: {} {why}", $what);
+            infr_testkit::note_skip(&format_args!("{} {why}", $what));
             return;
         }
     };
@@ -368,10 +368,10 @@ fn cache_legs_room(
             .zip(&verdicts)
             .filter_map(|((leg, _), v)| v.as_ref().err().map(|e| format!("{leg}: {e}")))
             .collect();
-        eprintln!(
-            "skip: {what}: no explicit cache leg fits ({})",
+        infr_testkit::note_skip(&format_args!(
+            "{what}: no explicit cache leg fits ({})",
             why.join("; ")
-        );
+        ));
         return None;
     }
     Some(verdicts)
@@ -382,7 +382,7 @@ fn cache_legs_room(
 macro_rules! need_vram_room {
     ($need:expr, $what:expr) => {
         if let Err(why) = vram_room($need) {
-            eprintln!("skip: {} {why}", $what);
+            infr_testkit::note_skip(&format_args!("{} {why}", $what));
             return;
         }
     };
@@ -412,7 +412,7 @@ fn resident_vram_room(path: &std::path::Path) -> Result<(), String> {
 macro_rules! need_resident_vram {
     ($path:expr, $what:expr) => {
         if let Err(why) = resident_vram_room(&$path) {
-            eprintln!("skip: {} {why}", $what);
+            infr_testkit::note_skip(&format_args!("{} {why}", $what));
             return;
         }
     };

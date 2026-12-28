@@ -304,7 +304,7 @@ fn codes(bytes: &[u8]) -> Vec<i8> {
 #[ignore = "requires a Vulkan GPU"]
 fn the_gpu_quantizers_match_their_emulation() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     eprintln!("device: {}", be.capabilities().name);

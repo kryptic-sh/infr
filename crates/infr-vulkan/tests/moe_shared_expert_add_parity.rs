@@ -111,7 +111,7 @@ fn run(be: &VulkanBackend, g: &Graph) -> Vec<u32> {
 fn moe_shared_expert_add_fusion_matches_unfused_path_bit_for_bit() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(Config::default())))
     else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     for rows in [1usize, 4] {

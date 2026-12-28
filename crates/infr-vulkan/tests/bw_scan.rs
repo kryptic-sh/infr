@@ -27,7 +27,7 @@ fn bw_scan() {
         return;
     }
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let mib = match std::env::var("INFR_BW_SCAN_MIB") {

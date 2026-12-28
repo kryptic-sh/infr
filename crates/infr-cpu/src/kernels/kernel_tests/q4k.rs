@@ -26,7 +26,7 @@ fn q4k_pack_gemm_bit_identical_to_scalar() {
             // The pack/GEMM pair runs only on the VNNI path; other CPUs take the per-row
             // kernels, which the route tests in exec/linear_tests.rs and moe/gemm_tests.rs check
             // on any host.
-            eprintln!("SKIP: this CPU lacks AVX-512BW + AVX-512 VNNI");
+            infr_testkit::note_skip(&"this CPU lacks AVX-512BW + AVX-512 VNNI");
             return;
         }
         let (in_f, out_f, m) = (512usize, 16usize, 2 * MAX_TILE_TOKENS + 1);

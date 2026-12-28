@@ -26,12 +26,12 @@ fn f16v(lo: u8, hi: u8) -> f32 {
 fn mmv_mrow_o4_tall_head_matches_host_reference() {
     let log = gpuav_support::enable("tall-head");
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // The int8 GEMV is built on packed int8 dot products (`dotPacked4x8EXT`).
     if !be.capabilities().i8_dot {
-        eprintln!("skip: the int8 mrow GEMV needs packed int8 dot");
+        infr_testkit::note_skip(&"the int8 mrow GEMV needs packed int8 dot");
         return;
     }
     // in_f < 2048 takes the -DOUTS4 build (4 outputs per workgroup), so this vocabulary-sized

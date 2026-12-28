@@ -137,14 +137,14 @@ fn the_xe1_matrix_unit_adds_in_the_modelled_order() {
             tune: &[("gemm.cm8", "true"), ("gemm.quant_coopmat", "true")],
         };
         let Some(r) = run_linear(&op, &x, &w_bytes) else {
-            say!("SKIPPED the Xe1 unit's order: no Vulkan device");
+            infr_testkit::note_skip(&"the Xe1 unit's order: no Vulkan device");
             return;
         };
         if r.arch != crate::tuning::arch_name(crate::caps::DeviceArch::IntelXe1) || !r.f16_cm8 {
-            say!(
-                "SKIPPED the Xe1 unit's order on {}: another unit, or no 8x8x16 tile",
+            infr_testkit::note_skip(&format_args!(
+                "the Xe1 unit's order on {}: another unit, or no 8x8x16 tile",
                 r.device
-            );
+            ));
             return;
         }
         check_dispatch(&r.tags, STEM).unwrap_or_else(|why| panic!("{name}: {why}"));

@@ -308,7 +308,7 @@ fn gemm_builds_of_the_benches_write_zeros_from_zero_inputs() {
             }
         }
     } else {
-        eprintln!("skip: the dense GEMM tiles need f16 cooperative matrix");
+        infr_testkit::note_skip(&"the dense GEMM tiles need f16 cooperative matrix");
     }
 
     if be.capabilities().i8_dot {
@@ -355,7 +355,7 @@ fn gemm_builds_of_the_benches_write_zeros_from_zero_inputs() {
             );
         });
     } else {
-        eprintln!("skip: the expert GEMMs need an int8 dot product");
+        infr_testkit::note_skip(&"the expert GEMMs need an int8 dot product");
     }
 }
 

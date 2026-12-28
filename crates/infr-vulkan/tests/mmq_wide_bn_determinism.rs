@@ -185,7 +185,7 @@ fn run_config(be: &VulkanBackend, dtype: DType, label: &str) {
 #[ignore = "requires a Vulkan GPU"]
 fn mmq_wide_bn_expert_gemm_deterministic() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     run_config(&be, DType::Q4K, "q4k xp32w");

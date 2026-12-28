@@ -326,7 +326,7 @@ pub mod tests {
         ]);
         let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
         if be.tuning().attn_mrows_subgroup != subgroup {
-            println!("skipped: this device cannot pin subgroup {subgroup}");
+            infr_testkit::note_skip(&format_args!("this device cannot pin subgroup {subgroup}"));
             return None;
         }
         Some(be)

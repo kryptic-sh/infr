@@ -48,7 +48,7 @@ fn router_exemption_in_int8_moe_phase() {
         return;
     };
     if !be_.caps().i8_dot {
-        eprintln!("skip: device lacks accelerated int8 dot (experts would not run int8)");
+        infr_testkit::note_skip(&"device lacks accelerated int8 dot (experts would not run int8)");
         return;
     }
     let (rows, ne, nff, n_expert, n_used) = (32usize, 256usize, 256usize, 4usize, 2usize);

@@ -492,10 +492,10 @@ mod tests {
         let lps = imp::logical_for_tests();
         std::thread::spawn(move || {
             let Some(p) = spread_placement(2) else {
-                eprintln!(
-                    "SKIP placement_applies_and_clears: no placement for two threads on this \
+                crate::test_support::note_skip(
+                    &"placement_applies_and_clears: no placement for two threads on this \
                      machine (fewer than two allowed cores, nothing to narrow, or default CPU \
-                     sets)"
+                     sets)",
                 );
                 return;
             };
@@ -550,9 +550,9 @@ mod tests {
             }
         }
         if smt.len() < 2 {
-            eprintln!(
-                "SKIP placement_stays_inside_a_restricted_affinity: fewer than two SMT cores \
-                 in group 0 inside this process's affinity"
+            crate::test_support::note_skip(
+                &"placement_stays_inside_a_restricted_affinity: fewer than two SMT cores \
+                 in group 0 inside this process's affinity",
             );
             return;
         }
@@ -572,9 +572,9 @@ mod tests {
                 .ok()
                 .expect("restrict the thread to cores inside the process's affinity");
             let Some(p) = spread_placement(2) else {
-                eprintln!(
-                    "SKIP placement_stays_inside_a_restricted_affinity: no placement (this \
-                     process has default CPU sets)"
+                crate::test_support::note_skip(
+                    &"placement_stays_inside_a_restricted_affinity: no placement (this \
+                     process has default CPU sets)",
                 );
                 return;
             };

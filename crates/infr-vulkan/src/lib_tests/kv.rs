@@ -338,10 +338,10 @@ fn kv_buffers_commit_no_more_than_their_price() {
     };
     let (cost, measured) = be.shared.kv_alloc_cost();
     if !measured {
-        eprintln!(
-            "skip: this device reports no usable heap usage, so the KV commitment is \
+        infr_testkit::note_skip(&format_args!(
+            "this device reports no usable heap usage, so the KV commitment is \
              unmeasured (priced by the guess {cost:?})"
-        );
+        ));
         return;
     }
     const N: u64 = 8;

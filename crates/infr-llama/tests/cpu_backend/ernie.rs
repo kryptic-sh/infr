@@ -245,7 +245,7 @@ fn gpu_seam_paged_ernie4_5_moe_matches_resident() {
 
     for ((what, cache, dram), room) in budgets.into_iter().zip(room) {
         if let Err(why) = room {
-            eprintln!("skip: the {what} leg, ERNIE-4.5-21B-A3B-PT {why}");
+            infr_testkit::note_skip(&format_args!("the {what} leg, ERNIE-4.5-21B-A3B-PT {why}"));
             continue;
         }
         // The run before this one (the resident copy, then the first budget) has dropped its
@@ -355,7 +355,9 @@ fn gpu_seam_paged_moe_fills_until_wholly_resident() {
     eprintln!("resident: {want:?} / {want_other:?}");
 
     if let Err(why) = &room[0] {
-        eprintln!("skip: the {AMPLE_LEG} leg, ERNIE-4.5-21B-A3B-PT {why}");
+        infr_testkit::note_skip(&format_args!(
+            "the {AMPLE_LEG} leg, ERNIE-4.5-21B-A3B-PT {why}"
+        ));
     } else {
         // The ample cache holds every expert, so beside a resident copy still counting it does not
         // fit a 16 GB card.
@@ -412,7 +414,7 @@ fn gpu_seam_paged_moe_fills_until_wholly_resident() {
     // later has to evict for.
     for ((what, cache, dram, rounds), room) in tight_budgets.into_iter().zip(&room[1..]) {
         if let Err(why) = room {
-            eprintln!("skip: the {what} leg, ERNIE-4.5-21B-A3B-PT {why}");
+            infr_testkit::note_skip(&format_args!("the {what} leg, ERNIE-4.5-21B-A3B-PT {why}"));
             continue;
         }
         settle_freed_vram(None);

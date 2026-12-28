@@ -165,11 +165,11 @@ fn run_int8_family(id: &'static str) {
         // The first case's run says whether the device reaches the family at all.
         if i == 0 {
             let Some(r) = &r else {
-                say!("SKIPPED {id}: no Vulkan device");
+                infr_testkit::note_skip(&format_args!("{id}: no Vulkan device"));
                 return;
             };
             if let Some(why) = unreachable_reason(id, r) {
-                say!("SKIPPED {id} on {}: {why}", r.device);
+                infr_testkit::note_skip(&format_args!("{id} on {}: {why}", r.device));
                 return;
             }
             device.clone_from(&r.device);
@@ -269,7 +269,7 @@ fn planted_fault(what: &str, alter: impl Fn(&[f32], &Quantized) -> Vec<f32>) -> 
         .collect();
     let r = run_linear(&PLANTED.linear(), &altered, &w_bytes)?;
     if let Some(why) = unreachable_reason(PLANTED.family, &r) {
-        say!("SKIPPED the planted {what} on {}: {why}", r.device);
+        infr_testkit::note_skip(&format_args!("the planted {what} on {}: {why}", r.device));
         return Some(());
     }
     let caught = score_run(&PLANTED, &r, &x, &w)
@@ -311,7 +311,7 @@ fn a_planted_wrong_activation_scale_exceeds_the_bound() {
         row
     });
     if ran.is_none() {
-        say!("SKIPPED the planted wrong activation scale: no Vulkan device");
+        infr_testkit::note_skip(&"the planted wrong activation scale: no Vulkan device");
     }
 }
 
@@ -327,7 +327,7 @@ fn a_planted_swapped_block_order_exceeds_the_bound() {
         row
     });
     if ran.is_none() {
-        say!("SKIPPED the planted swapped block order: no Vulkan device");
+        infr_testkit::note_skip(&"the planted swapped block order: no Vulkan device");
     }
 }
 
@@ -342,14 +342,14 @@ fn a_planted_shifted_residual_exceeds_the_bound() {
         let mut shifted = case.residual().expect("a residual case");
         shifted.rotate_left(1);
         let Some(r) = case.run(&x, &w_bytes, Some(&shifted)) else {
-            say!("SKIPPED the planted shifted residual: no Vulkan device");
+            infr_testkit::note_skip(&"the planted shifted residual: no Vulkan device");
             return;
         };
         if let Some(why) = unreachable_reason(case.family, &r) {
-            say!(
-                "SKIPPED the planted shifted residual on {}: {why}",
+            infr_testkit::note_skip(&format_args!(
+                "the planted shifted residual on {}: {why}",
                 r.device
-            );
+            ));
             return;
         }
         let caught = score_run(case, &r, &x, &w)
@@ -402,11 +402,11 @@ fn the_two_pass_mmq_declares_the_two_code_quantizer() {
     let (x, w_bytes, _) = case.inputs();
     // `run_linear` asserts the run left no inconsistent dispatch.
     let Some(r) = run_linear(&case.linear(), &x, &w_bytes) else {
-        say!("SKIPPED the two-pass mmq tag: no Vulkan device");
+        infr_testkit::note_skip(&"the two-pass mmq tag: no Vulkan device");
         return;
     };
     if let Some(why) = unreachable_reason(case.family, &r) {
-        say!("SKIPPED the two-pass mmq tag on {}: {why}", r.device);
+        infr_testkit::note_skip(&format_args!("the two-pass mmq tag on {}: {why}", r.device));
         return;
     }
     let (prec, _) = check_dispatch(&r.tags, case.stem)

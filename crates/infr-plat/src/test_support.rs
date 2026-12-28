@@ -4,6 +4,14 @@
 use std::io;
 use std::time::Duration;
 
+/// Write a test's `skip:` line past libtest's capture, as `infr_testkit::note_skip` does.
+/// `infr-plat` is a leaf below `infr-testkit`, so this crate cannot call it.
+#[cfg(test)]
+pub(crate) fn note_skip(why: &dyn std::fmt::Display) {
+    use std::io::Write as _;
+    writeln!(std::io::stderr(), "skip: {why}").expect("stderr");
+}
+
 /// How many times [`retry_denied`] calls its closure before it gives up.
 pub const DENIED_ATTEMPTS: u32 = 6;
 

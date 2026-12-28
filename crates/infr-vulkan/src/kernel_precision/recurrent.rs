@@ -621,7 +621,7 @@ pub(super) fn measure_recurrent_orders() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_reversed_conv_taps_exceed_the_bound() {
     let Some(be) = super::elementwise::backend(&[]) else {
-        say!("SKIPPED the planted reversed taps: no Vulkan device");
+        infr_testkit::note_skip(&"the planted reversed taps: no Vulkan device");
         return;
     };
     for c in [CONVS[1], CONVS[5]] {
@@ -652,7 +652,7 @@ fn a_planted_reversed_conv_taps_exceed_the_bound() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_dropped_deltanet_decay_exceeds_the_bound() {
     let Some(be) = super::elementwise::backend(&[]) else {
-        say!("SKIPPED the planted dropped decay: no Vulkan device");
+        infr_testkit::note_skip(&"the planted dropped decay: no Vulkan device");
         return;
     };
     let c = DELTAS[1];

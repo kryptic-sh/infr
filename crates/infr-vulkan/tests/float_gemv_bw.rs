@@ -619,10 +619,10 @@ fn bf16_gemv_bf16_dot_matches_reference() {
     };
     let caps = be.capabilities();
     if !(caps.f16 && caps.bf16 && caps.bf16_dot) {
-        eprintln!(
-            "skip: {} lacks f16({})/bf16({})/bf16_dot({})",
+        infr_testkit::note_skip(&format_args!(
+            "{} lacks f16({})/bf16({})/bf16_dot({})",
             caps.name, caps.f16, caps.bf16, caps.bf16_dot
-        );
+        ));
         return;
     }
     // `dot(bf16vec4, bf16vec4)` rounds activations to bf16 and computes each 4-element dot in
@@ -643,7 +643,7 @@ fn bf16_gemv_subgroup_rotate_matches_reference() {
     };
     let caps = be.capabilities();
     if !caps.subgroup_rotate {
-        eprintln!("skip: {} lacks subgroup_rotate", caps.name);
+        infr_testkit::note_skip(&format_args!("{} lacks subgroup_rotate", caps.name));
         return;
     }
     // Same f32 multiply-add as native_bf16; only the subgroup reduction tree changes.

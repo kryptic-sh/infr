@@ -448,7 +448,7 @@ fn run_elementwise_family(id: &str) {
                 "{id}: no device opened for `{}` after {ran} cases",
                 case.label
             );
-            say!("SKIPPED {id}: no Vulkan device");
+            infr_testkit::note_skip(&format_args!("{id}: no Vulkan device"));
             return;
         };
         ran += 1;

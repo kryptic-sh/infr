@@ -248,7 +248,6 @@ fn a_declined_chain_spends_no_draws() {
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn a_chain_cut_short_spends_only_the_draws_it_ran() {
-    use std::io::Write;
     use std::sync::atomic::Ordering::Relaxed;
     let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
         return;
@@ -256,10 +255,9 @@ fn a_chain_cut_short_spends_only_the_draws_it_ran() {
     let chain = infr_core::backend::Backend::max_decode_chain(&vk);
     if chain < 2 {
         let name = infr_core::backend::Backend::capabilities(&vk).name;
-        let _ = writeln!(
-            std::io::stderr().lock(),
-            "skip: {name} runs a decode chain of {chain}, so no chain runs on the device"
-        );
+        infr_testkit::note_skip(&format_args!(
+            "{name} runs a decode chain of {chain}, so no chain runs on the device"
+        ));
         return;
     }
     with_sampled_llama_vulkan(&vk, CHAIN_DRAW_SEED, |vk, decode| {

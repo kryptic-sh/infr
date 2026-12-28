@@ -111,7 +111,7 @@ fn rmsnorm_act_quant_matches_rmsnorm_then_act_quant_bit_for_bit() {
     cfg_narrow.kernels.vulkan.tune.pin("rmsnorm.wide", "false");
     let Some(be_narrow) = infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg_narrow)))
     else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     for rows in [1usize, 2, 4, 8, 64] {
@@ -172,7 +172,7 @@ fn rmsnorm_act_quant_matches_rmsnorm_then_act_quant_bit_for_bit() {
 fn rmsnorm_add_applies_non_unit_scale() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(Config::default())))
     else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let eps = 1e-6f32;

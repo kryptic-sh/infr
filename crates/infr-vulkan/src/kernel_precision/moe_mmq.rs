@@ -671,7 +671,7 @@ fn a_planted_dropped_outlier_remainder_exceeds_the_bound() {
         .find(|c| c.stem == "native_gemm_mmq_q4k_xp_hi")
         .unwrap();
     let Some(be) = super::elementwise::backend(c.tune) else {
-        say!("SKIPPED the planted dropped remainder: no Vulkan device");
+        infr_testkit::note_skip(&"the planted dropped remainder: no Vulkan device");
         return;
     };
     let r = mmq_run(&be, &c, OUTLIER, true).unwrap();
@@ -699,7 +699,7 @@ fn a_wrongly_expected_precision_is_refused() {
     let mut case = mmq_case(c);
     case.prec = Some(int8(Q8_PLAIN));
     let Some((result, _)) = super::direct::run_direct(&case) else {
-        say!("SKIPPED the wrongly expected precision: no Vulkan device");
+        infr_testkit::note_skip(&"the wrongly expected precision: no Vulkan device");
         return;
     };
     let err = result
@@ -769,7 +769,7 @@ fn measure_experts_hi() {
             for stem in [plain, hi] {
                 let c = mmq_cases().into_iter().find(|c| c.stem == stem).unwrap();
                 let Some(be) = super::elementwise::backend(c.tune) else {
-                    say!("SKIPPED experts_hi: no Vulkan device");
+                    infr_testkit::note_skip(&"experts_hi: no Vulkan device");
                     return;
                 };
                 let r = mmq_run(&be, &c, magnitude, false).unwrap();
@@ -828,11 +828,14 @@ fn measure_moe_float() {
                     tune: MMV_TUNE,
                 };
                 let Some(r) = run_linear(&op, &x, &tensor_bytes(&prefix, &rows)) else {
-                    say!("SKIPPED moe_float: no Vulkan device");
+                    infr_testkit::note_skip(&"moe_float: no Vulkan device");
                     return;
                 };
                 if !r.i8_dot {
-                    say!("SKIPPED moe_float on {}: no accelerated int8 dot", r.device);
+                    infr_testkit::note_skip(&format_args!(
+                        "moe_float on {}: no accelerated int8 dot",
+                        r.device
+                    ));
                     return;
                 }
                 let stem = mmv_stem(dtype, k, 1);

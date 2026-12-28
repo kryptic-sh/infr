@@ -97,7 +97,7 @@ fn a_staged_offset_that_wraps_is_refused() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_short_staging_buffer_is_not_copied_past() {
     if cfg!(debug_assertions) {
-        eprintln!("skip: needs a build without debug assertions");
+        infr_testkit::note_skip(&"needs a build without debug assertions");
         return;
     }
     let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {

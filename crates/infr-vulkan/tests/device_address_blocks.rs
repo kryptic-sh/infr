@@ -22,7 +22,7 @@ use infr_vulkan::VulkanBackend;
 fn every_pool_block_is_allocated_with_the_device_address_flag() {
     let log = gpuav_support::enable("device-address-blocks");
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (arena, addr) = be.alloc_arena_bda(1 << 20).expect("a device-address arena");
@@ -41,9 +41,9 @@ fn every_pool_block_is_allocated_with_the_device_address_flag() {
         "every_pool_block_is_allocated_with_the_device_address_flag",
         "that every block carries the device-address flag",
     ) {
-        eprintln!(
-            "SKIP: VK_LAYER_KHRONOS_validation is not installed, so nothing checked the \
-             device-address flag on the pool's blocks"
+        infr_testkit::note_skip(
+            &"VK_LAYER_KHRONOS_validation is not installed, so nothing checked the \
+             device-address flag on the pool's blocks",
         );
     }
 }

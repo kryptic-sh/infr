@@ -322,7 +322,9 @@ pub mod tests {
         for g in [2, 4] {
             if crate::kernels::attn_mrows_shared_bytes(g, sg) > max_shared {
                 assert!(!reached[g], "g{g} ran past {max_shared} shared bytes");
-                println!("g{g} skipped: it needs more than {max_shared} shared bytes");
+                infr_testkit::note_skip(&format_args!(
+                    "g{g}: it needs more than {max_shared} shared bytes"
+                ));
             } else {
                 assert!(reached[g], "no case reached the g{g} build");
             }

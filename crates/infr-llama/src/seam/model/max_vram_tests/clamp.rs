@@ -244,11 +244,11 @@ fn clamped_kv_commits_no_more_than_its_buffers_price() {
             }
         };
         let Some(committed) = run.committed else {
-            eprintln!(
-                "skip: {} MiB of room: no heap usage reported, so the KV commitment is \
+            infr_testkit::note_skip(&format_args!(
+                "{} MiB of room: no heap usage reported, so the KV commitment is \
                  unmeasured",
                 run.room_mib
-            );
+            ));
             continue;
         };
         let bound = run.priced + RESIDUAL_SLACK * run.buffers;

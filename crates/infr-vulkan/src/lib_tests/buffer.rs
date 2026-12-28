@@ -519,7 +519,7 @@ fn a_zero_sized_buffer_is_allocated_and_exported() {
     }
     let handle = P2pHandleType::OpaqueFd;
     if !be.p2p_supported(handle) {
-        eprintln!("skip: no VK_KHR_external_memory_fd on this device");
+        infr_testkit::note_skip(&"no VK_KHR_external_memory_fd on this device");
         return;
     }
     let export = be.p2p_export(0, handle).expect("a zero-sized export");
@@ -716,12 +716,12 @@ fn poisoned_backend_leaks_imported_host_mapping() {
         return;
     };
     if !be.system_placement() {
-        eprintln!("skip: device does not resolve memory.placement=system");
+        infr_testkit::note_skip(&"device does not resolve memory.placement=system");
         return;
     }
     let aligned = Arc::new(AlignedTestBuf::from_pattern(4096, 4096));
     let Some(buf) = be.import_weight(aligned.clone()).expect("import_weight") else {
-        eprintln!("skip: driver refused host-pointer import");
+        infr_testkit::note_skip(&"driver refused host-pointer import");
         return;
     };
     assert_eq!(Arc::strong_count(&aligned), 2);

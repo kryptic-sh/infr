@@ -65,7 +65,7 @@ fn a_paged_gemv_of_several_rows_matches_host_reference_under_eviction_churn() {
 
 fn churn(rows: usize) {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
 

@@ -46,7 +46,7 @@ fn linear_packed_matches_the_single_token_kernels_bitwise() {
             if !linear_packed_ok::<false>(dt, in_f, out_f, m) {
                 // Only AVX-512 VNNI hosts take this route; others run the per-row kernels,
                 // which `linear_prefill_matches_the_single_token_kernels_bitwise` covers.
-                eprintln!("SKIP linear_packed: this CPU lacks AVX-512BW + AVX-512 VNNI");
+                infr_testkit::note_skip(&"linear_packed: this CPU lacks AVX-512BW + AVX-512 VNNI");
                 return;
             }
             let nb = in_f / 256;

@@ -429,7 +429,7 @@ fn run_fma(be: &VulkanBackend, dt: DType, w_base: usize) -> Vec<f32> {
 #[ignore = "requires a Vulkan GPU"]
 fn nc_mmq_dense_gemm_parity_and_determinism() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // NB: no i8_dot gate — production callers check `caps().i8_dot`; this targets dp4a dev boxes.
@@ -442,7 +442,7 @@ fn nc_mmq_dense_gemm_parity_and_determinism() {
 #[ignore = "requires a Vulkan GPU"]
 fn nc_fma_gemm_parity_and_determinism() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     for dt in [DType::F16, DType::Bf16, DType::F32] {
@@ -462,7 +462,7 @@ fn nc_fma_gemm_parity_and_determinism() {
 #[ignore = "requires a Vulkan GPU"]
 fn nc_fma_wide_gemm_parity_and_determinism() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let max_shared = be.capabilities().max_shared_memory_bytes;
@@ -717,7 +717,7 @@ fn run_kq_fma(
 #[ignore = "requires a Vulkan GPU"]
 fn nc_kq_fma_gemm_parity_and_determinism() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     for dt in [DType::Q4_0, DType::Q4K, DType::Q6K] {
@@ -745,7 +745,7 @@ fn nc_kq_fma_gemm_parity_and_determinism() {
 #[ignore = "requires a Vulkan GPU"]
 fn nc_kq_fma_splitk_matches_the_direct_tile() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     for dt in [DType::Q4_0, DType::Q4K, DType::Q6K] {

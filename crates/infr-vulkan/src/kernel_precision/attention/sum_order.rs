@@ -58,11 +58,11 @@ fn mla_sg_adds_sv_and_l_in_one_order() {
     let case = case();
     let inp = CaseInputs::Mla(ratio_inputs(&case));
     let Some(r) = run_case(&case, &inp, scale_f32(case.hd)) else {
-        say!("SKIPPED mla_sg's sum order: no Vulkan device");
+        infr_testkit::note_skip(&"mla_sg's sum order: no Vulkan device");
         return;
     };
     if let Some(why) = unreachable_reason(&case, &r) {
-        say!("SKIPPED mla_sg's sum order on {}: {why}", r.device);
+        infr_testkit::note_skip(&format_args!("mla_sg's sum order on {}: {why}", r.device));
         return;
     }
     check_dispatch(&r.tags, case.stem).expect("the mla_sg dispatch");

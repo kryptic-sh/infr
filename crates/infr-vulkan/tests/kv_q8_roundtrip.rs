@@ -8,7 +8,7 @@ use infr_vulkan::VulkanBackend;
 #[ignore = "requires a Vulkan GPU"]
 fn planar_q8_store_dequant_roundtrip() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let n: usize = 256; // 8 blocks of 32 — the region we write + read back
@@ -57,7 +57,7 @@ fn planar_q8_store_dequant_roundtrip() {
 #[ignore = "requires a Vulkan GPU"]
 fn planar_q8_store_dyn_roundtrip() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let rs: usize = 64; // one KV row = 2 blocks
@@ -121,7 +121,7 @@ fn to_f16_bytes(v: &[f32]) -> Vec<u8> {
 #[ignore = "requires a Vulkan GPU"]
 fn planar_q8_attn_partial_matches_f16() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (nh, nkv, hd) = (4usize, 2usize, 128usize);
@@ -244,7 +244,7 @@ fn planar_q8_attn_partial_matches_f16() {
 #[ignore = "requires a Vulkan GPU"]
 fn planar_q8_attn_partial_mixed_kv() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (nh, nkv, hd) = (4usize, 2usize, 128usize);
@@ -340,7 +340,7 @@ fn planar_q8_attn_partial_mixed_kv() {
 #[ignore = "requires a Vulkan GPU"]
 fn planar_q8_dynac_matches_f16() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (nh, nkv, hd) = (4usize, 2usize, 128usize);
@@ -476,7 +476,7 @@ fn planar_q8_dynac_matches_f16() {
 #[ignore = "requires a Vulkan GPU"]
 fn planar_q8_store_replay_tape_matches_static() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let rs: usize = 64; // one KV row = 2 blocks

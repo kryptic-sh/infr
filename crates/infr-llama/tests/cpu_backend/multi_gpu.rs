@@ -34,10 +34,10 @@ fn two_models_two_devices_concurrent() {
         return;
     };
     if devices.len() < 2 {
-        eprintln!(
-            "skip: two_models_two_devices needs >=2 Vulkan devices (found {})",
+        infr_testkit::note_skip(&format_args!(
+            "two_models_two_devices needs >=2 Vulkan devices (found {})",
             devices.len()
-        );
+        ));
         return;
     }
     let _tlk = test_serial_lock();
@@ -174,10 +174,10 @@ fn pipeline_matches_single_device() {
         return;
     };
     if devs.len() < 2 {
-        eprintln!(
-            "skip: pipeline_matches_single_device needs >=2 Vulkan devices (found {})",
+        infr_testkit::note_skip(&format_args!(
+            "pipeline_matches_single_device needs >=2 Vulkan devices (found {})",
             devs.len()
-        );
+        ));
         return;
     }
     let _tlk = test_serial_lock();
@@ -257,10 +257,10 @@ fn tensor_parallel_matches_single_device() {
         return;
     };
     if devs.len() < 2 {
-        eprintln!(
-            "skip: tensor_parallel_matches_single_device needs >=2 Vulkan devices (found {})",
+        infr_testkit::note_skip(&format_args!(
+            "tensor_parallel_matches_single_device needs >=2 Vulkan devices (found {})",
             devs.len()
-        );
+        ));
         return;
     }
     let _tlk = test_serial_lock();
@@ -334,17 +334,19 @@ fn expert_parallel_matches_single_device() {
         return;
     };
     if devs.len() < 2 {
-        eprintln!(
-            "skip: expert_parallel_matches_single_device needs >=2 Vulkan devices (found {})",
+        infr_testkit::note_skip(&format_args!(
+            "expert_parallel_matches_single_device needs >=2 Vulkan devices (found {})",
             devs.len()
-        );
+        ));
         return;
     }
     // The single-rank reference holds the whole model on the first device, so each device the run
     // uses is priced at the whole model, not its share of the split.
     for dev in &devs[..2] {
         if let Err(why) = device_room(dev, &path) {
-            eprintln!("skip: expert_parallel_matches_single_device: Qwen3-30B-A3B {why}");
+            infr_testkit::note_skip(&format_args!(
+                "expert_parallel_matches_single_device: Qwen3-30B-A3B {why}"
+            ));
             return;
         }
     }

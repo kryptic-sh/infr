@@ -492,8 +492,8 @@ fn moe_ffn_small_m_q4k_int8_id_gemv_matches_host() {
                 return; // no GPU — self-skip
             };
             if !be_.caps().i8_dot {
-                eprintln!(
-                    "moe_ffn_small_m_q4k_int8_id_gemv_matches_host: no int8 dot here — skipped"
+                infr_testkit::note_skip(
+                    &"moe_ffn_small_m_q4k_int8_id_gemv_matches_host: no int8 dot here",
                 );
                 return;
             }

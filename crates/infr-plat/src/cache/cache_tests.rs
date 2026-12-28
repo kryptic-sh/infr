@@ -351,12 +351,12 @@ fn narrow_affinity_counts_only_the_workers() {
 fn this_host_reports_its_caches() {
     let c = Caches::detect();
     if cfg!(target_os = "linux") && c.source != Source::Os {
-        eprintln!(
-            "SKIP this_host_reports_its_caches: no cache information under \
+        crate::test_support::note_skip(&format_args!(
+            "this_host_reports_its_caches: no cache information under \
              /sys/devices/system/cpu (a container or VM that hides it); detection fell back \
              to {:?}",
             c.source
-        );
+        ));
         return;
     }
     // Printed on success too (`.config/nextest.toml`), so each CI host's report is logged.

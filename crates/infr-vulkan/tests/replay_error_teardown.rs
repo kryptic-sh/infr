@@ -13,7 +13,6 @@
 //! Run: cargo test -p infr-vulkan --test replay_error_teardown -- --ignored --nocapture
 mod gpuav_support;
 
-use std::io::Write;
 use std::sync::Arc;
 
 use infr_core::backend::{Backend, Bindings, BufferUsage};
@@ -30,7 +29,7 @@ fn failed_replay_recording_frees_its_segment() {
     // quietly route the execute through the static path instead.
     cfg.kernels.vulkan.replay = true;
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg))) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // The single-token decode shape the replay path takes (rope + one attention row, f16 KV).
@@ -134,9 +133,8 @@ fn failed_replay_recording_frees_its_segment() {
         "failed_replay_recording_frees_its_segment",
         "the segment teardown",
     ) {
-        let _ = writeln!(
-            std::io::stderr().lock(),
-            "skip: failed_replay_recording_frees_its_segment needs the Khronos validation layer"
+        infr_testkit::note_skip(
+            &"failed_replay_recording_frees_its_segment needs the Khronos validation layer",
         );
     }
 }

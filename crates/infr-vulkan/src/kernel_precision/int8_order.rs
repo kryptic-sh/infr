@@ -822,7 +822,7 @@ fn int8_mmv_reproduces_its_order_bit_for_bit() {
                 }
             }
             Ok(Err(why)) => {
-                say!("SKIPPED int8 order `{stem}`: {why}");
+                infr_testkit::note_skip(&format_args!("int8 order `{stem}`: {why}"));
                 skipped.insert(why);
             }
             Err(why) => failures.push(format!("`{stem}`: {why}")),
@@ -833,7 +833,7 @@ fn int8_mmv_reproduces_its_order_bit_for_bit() {
     if ran + read == 0 {
         let be = backend(&[]);
         match on_nothing_checked(be.as_ref().map(measurable)) {
-            Ok(why) => say!("SKIPPED the int8 GEMVs' orders: {why}"),
+            Ok(why) => infr_testkit::note_skip(&format_args!("the int8 GEMVs' orders: {why}")),
             Err(why) => panic!("{why}; the builds skipped for {skipped:?}"),
         }
     }
@@ -878,7 +878,7 @@ fn code_sum(codes: &[i8]) -> i32 {
 #[ignore = "requires a Vulkan GPU"]
 fn quant_q8_block_sums_are_the_code_sums() {
     let Some(be) = backend(&[]) else {
-        say!("SKIPPED quant_q8's block sums: no Vulkan device");
+        infr_testkit::note_skip(&"quant_q8's block sums: no Vulkan device");
         return;
     };
     let x = sum_blocks();
@@ -919,7 +919,7 @@ fn two_code() -> Int8Quant {
 #[ignore = "requires a Vulkan GPU"]
 fn quant_q8_lo_block_sums_equal_the_emulation() {
     let Some(be) = backend(&[]) else {
-        say!("SKIPPED quant_q8_lo's block sums: no Vulkan device");
+        infr_testkit::note_skip(&"quant_q8_lo's block sums: no Vulkan device");
         return;
     };
     let x = sum_blocks();

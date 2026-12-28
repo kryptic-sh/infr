@@ -293,7 +293,7 @@ impl<'a> Subject<'a> {
             return not_judged(split, &shown, "skipped");
         };
         if let Some(why) = self.host_refusal(&case) {
-            eprintln!("skip: {} {why}", self.key);
+            infr_testkit::note_skip(&format_args!("{} {why}", self.key));
             return not_judged(split, &shown, "skipped");
         }
         let reference = forced::reference_case(&case);
@@ -342,7 +342,7 @@ impl<'a> Subject<'a> {
         };
         let checked = device_to_run_on(checked);
         if let Err(why) = &checked.room {
-            eprintln!("skip: {key} {why}, on {}", checked.device);
+            infr_testkit::note_skip(&format_args!("{key} {why}, on {}", checked.device));
             store
                 .skip(held, identity, card(&checked), &commit(), why)
                 .unwrap_or_else(|e| panic!("{e:#}"));
@@ -377,7 +377,7 @@ impl<'a> Subject<'a> {
             },
         );
         if let Some(why) = skipped {
-            eprintln!("skip: {key} {why}, on {}", checked.device);
+            infr_testkit::note_skip(&format_args!("{key} {why}, on {}", checked.device));
             return not_judged(split, &shown, "skipped");
         }
         eprintln!(
@@ -410,7 +410,7 @@ impl<'a> Subject<'a> {
         {
             // The run's decision, reported and not made again.
             Loaded::Skipped { card, why, held } => {
-                eprintln!("skip: {} {why}, on {}", self.key, on(&card));
+                infr_testkit::note_skip(&format_args!("{} {why}, on {}", self.key, on(&card)));
                 held.remove().unwrap_or_else(|e| panic!("{e:#}"));
                 None
             }

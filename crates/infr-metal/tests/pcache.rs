@@ -293,7 +293,9 @@ fn pipelines_round_trip_through_the_persisted_binary_archive() {
     // reported as skipped in the log; what still holds is that an uncached backend never
     // claims a cache hit and computes the same answer every launch.
     let Some(blob) = cold.blob.clone() else {
-        eprintln!("skip: no pipeline archive on this device — archive round trip not tested");
+        infr_testkit::note_skip(
+            &"no pipeline archive on this device — archive round trip not tested",
+        );
         assert!(!cold.seeded, "an uncached run cannot be seeded");
         assert_eq!(cold.hits, 0, "an uncached run cannot hit");
         let (again_out, again) = run_once(Config::default());

@@ -188,7 +188,7 @@ fn run_case_with(
 #[ignore = "requires a Vulkan GPU"]
 fn dg_eb_sample_matches_host_reference() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // Small, non-power-of-two vocab (exercises the tail of both the strided and the 256-chunked

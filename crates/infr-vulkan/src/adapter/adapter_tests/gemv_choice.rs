@@ -1087,7 +1087,7 @@ fn an_untiled_q8_linear_dispatches_the_int8_gemv_in_chunks() {
             return;
         };
         if !be_.caps().i8_dot {
-            eprintln!("skip: device lacks accelerated int8 dot");
+            infr_testkit::note_skip(&"device lacks accelerated int8 dot");
             return;
         }
         let o4 = crate::recorder::MmvO4::of(be_.tuning());

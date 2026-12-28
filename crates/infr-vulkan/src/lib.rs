@@ -856,7 +856,9 @@ impl Backend for VulkanBackend {
 pub(crate) fn test_has_f16_coopmat(be: &VulkanBackend, test: &str) -> bool {
     let ok = be.caps().f16_coopmat();
     if !ok {
-        eprintln!("skip: {test} needs the 16x16x16 f16 cooperative matrix tier");
+        infr_testkit::note_skip(&format_args!(
+            "{test} needs the 16x16x16 f16 cooperative matrix tier"
+        ));
     }
     ok
 }

@@ -31,9 +31,9 @@ fn moe_ffn_batched_fused_act_q8_matches_outlier_reference_bit_for_bit() {
         return; // no GPU — self-skip
     };
     if !be_on.caps().i8_dot {
-        eprintln!(
-            "moe_ffn_batched_fused_act_q8_matches_outlier_reference_bit_for_bit: no int8 dot \
-             here — skipped"
+        infr_testkit::note_skip(
+            &"moe_ffn_batched_fused_act_q8_matches_outlier_reference_bit_for_bit: no int8 dot \
+             here",
         );
         return;
     }
@@ -210,7 +210,7 @@ fn paged_batched_ffn_fuses_act_q8() {
         return; // no GPU — self-skip
     };
     if !be_.caps().i8_dot {
-        eprintln!("paged_batched_ffn_fuses_act_q8: no int8 dot here — skipped");
+        infr_testkit::note_skip(&"paged_batched_ffn_fuses_act_q8: no int8 dot here");
         return;
     }
     let (ne, n_expert, n_used, nff, rows) = (256usize, 4usize, 2usize, 256usize, 16usize);

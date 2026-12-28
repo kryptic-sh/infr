@@ -169,7 +169,7 @@ impl Diff {
 #[ignore = "requires a Vulkan GPU and INFR_TEST_DEEPSEEK2 (DeepSeek-V2-Lite GGUF)"]
 fn q4k_weight_dequant_matches_host_on_deepseek_v2_lite() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let Some(gguf) = open_model() else {
@@ -220,7 +220,7 @@ fn probe_ids(vocab: usize, n: usize) -> Vec<i32> {
 #[ignore = "requires a Vulkan GPU and INFR_TEST_DEEPSEEK2 (DeepSeek-V2-Lite GGUF)"]
 fn embed_gather_matches_host_dequant_on_deepseek_v2_lite() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let Some(gguf) = open_model() else {
@@ -327,7 +327,7 @@ fn rmsnorm_f64(x: &[f32], w: &[f32], dim: usize, eps: f32) -> Vec<f32> {
 #[ignore = "requires a Vulkan GPU and INFR_TEST_DEEPSEEK2 (DeepSeek-V2-Lite GGUF)"]
 fn rmsnorm_matches_f64_reference_on_deepseek_v2_lite_layer0() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let Some(gguf) = open_model() else {
@@ -454,7 +454,7 @@ fn err_stats(got: &[f32], want: &[f32]) -> (f64, f64) {
 #[ignore = "requires a Vulkan GPU and INFR_TEST_DEEPSEEK2 (DeepSeek-V2-Lite GGUF)"]
 fn layer0_kv_a_mqa_error_is_the_int8_activation_prepass() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let Some(gguf) = open_model() else {

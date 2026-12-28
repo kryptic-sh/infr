@@ -370,7 +370,7 @@ fn mrows_masked_nonfinite_v(gqa_heads: usize, nh: usize, subgroup: u32) {
     });
     assert_eq!(be.tuning().attn_mrows_gqa_heads, gqa_heads);
     if be.tuning().attn_mrows_subgroup != subgroup {
-        println!("skipped: this device cannot pin subgroup {subgroup}");
+        infr_testkit::note_skip(&format_args!("this device cannot pin subgroup {subgroup}"));
         return;
     }
     // A device whose shared memory cannot hold the build runs the narrower one: say so.
@@ -378,7 +378,9 @@ fn mrows_masked_nonfinite_v(gqa_heads: usize, nh: usize, subgroup: u32) {
     let taken = crate::kernels::attn_mrows_gqa_heads(gqa_heads, nh, 2, max_shared, subgroup);
     if crate::kernels::attn_mrows_shared_bytes(gqa_heads, subgroup) > max_shared {
         assert!(taken < gqa_heads, "narrowing ignored {max_shared} bytes");
-        println!("skipped: gqa_heads {gqa_heads} needs more than {max_shared} shared bytes");
+        infr_testkit::note_skip(&format_args!(
+            "gqa_heads {gqa_heads} needs more than {max_shared} shared bytes"
+        ));
         return;
     }
     assert_eq!(taken, gqa_heads);

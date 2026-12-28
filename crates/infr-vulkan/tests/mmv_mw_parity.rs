@@ -968,7 +968,7 @@ fn mmv_mw_q2k_q3k_same_dispatch_deterministic() {
 #[ignore = "requires a Vulkan GPU"]
 fn mmv_mw_unsupported_dtype_returns_error() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (in_f, out_f) = (256usize, 8usize);

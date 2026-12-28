@@ -196,7 +196,7 @@ fn kq_fma_gemm_matches_its_emulation() {
         &infr_testkit::gen_f32(512, 1),
         &infr_testkit::f32_bytes(&infr_testkit::gen_f32(N * 512, 2)),
     ) else {
-        say!("SKIPPED {ID}: no Vulkan device");
+        infr_testkit::note_skip(&format_args!("{ID}: no Vulkan device"));
         return;
     };
     let mut ran = 0;
@@ -205,11 +205,11 @@ fn kq_fma_gemm_matches_its_emulation() {
     for case in kq_fma_cases() {
         let need_shared = crate::kernels::native_gemm_kq_fma_shared_bytes(case.bn);
         if need_shared > probe.max_shared {
-            say!(
-                "SKIPPED {ID} {}: needs {need_shared} B shared, device has {} B",
+            infr_testkit::note_skip(&format_args!(
+                "{ID} {}: needs {need_shared} B shared, device has {} B",
                 case.label(),
                 probe.max_shared
-            );
+            ));
             continue;
         }
         let expect = case.stem();
@@ -259,11 +259,10 @@ fn kq_fma_gemm_matches_its_emulation() {
         }
     }
     if ran == 0 {
-        say!(
-            "SKIPPED {ID} on {}: device shared memory ({} B) cannot hold any tile",
-            probe.device,
-            probe.max_shared
-        );
+        infr_testkit::note_skip(&format_args!(
+            "{ID} on {}: device shared memory ({} B) cannot hold any tile",
+            probe.device, probe.max_shared
+        ));
         return;
     }
     say!(
@@ -304,7 +303,7 @@ fn a_planted_dropped_kq_fma_k_slice_exceeds_the_bound() {
         tune: case.tune(),
     };
     let Some(r) = run_linear_with(&op, true, &dropped, &inp.w_bytes) else {
-        say!("SKIPPED the planted dropped kq_fma K slice: no Vulkan device");
+        infr_testkit::note_skip(&"the planted dropped kq_fma K slice: no Vulkan device");
         return;
     };
     let (bad_score, _) = score_kq_fma_run(&case, &r, &inp)
@@ -364,7 +363,7 @@ fn planted_baseline() -> Option<(Run, Inputs)> {
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_f16_store_exceeds_the_bound() {
     let Some((r, inp)) = planted_baseline() else {
-        say!("SKIPPED the planted f16 store: no Vulkan device");
+        infr_testkit::note_skip(&"the planted f16 store: no Vulkan device");
         return;
     };
     let stored: Vec<f32> = r
@@ -410,7 +409,7 @@ fn a_planted_dropped_k_slice_exceeds_the_bound() {
         row[k / 4..k / 2].fill(0.0);
     }
     let Some(r) = run(&PLANTED, &dropped, &inp.w_bytes) else {
-        say!("SKIPPED the planted dropped K slice: no Vulkan device");
+        infr_testkit::note_skip(&"the planted dropped K slice: no Vulkan device");
         return;
     };
     let err = judge(&PLANTED, &r, &r.got, &inp, "native_gemm_fma_f32")
@@ -624,11 +623,15 @@ fn measure_reduction_orders() {
             match order_disagreements(case, expect, &model) {
                 None => {
                     skipped += 1;
-                    say!("SKIPPED order {class} (`{expect}` k={k}): no Vulkan device");
+                    infr_testkit::note_skip(&format_args!(
+                        "order {class} (`{expect}` k={k}): no Vulkan device"
+                    ));
                 }
                 Some(Err(why)) => {
                     skipped += 1;
-                    say!("SKIPPED order {class} (`{expect}` k={k}): {why}");
+                    infr_testkit::note_skip(&format_args!(
+                        "order {class} (`{expect}` k={k}): {why}"
+                    ));
                 }
                 Some(Ok(Disagreement {
                     differ,
@@ -687,7 +690,7 @@ fn a_wrongly_modelled_order_disagrees_with_the_gpu() {
         "native_gemv_f16_anyk",
         &|_| Order::Sequential,
     ) else {
-        say!("SKIPPED the wrong order model: no Vulkan device");
+        infr_testkit::note_skip(&"the wrong order model: no Vulkan device");
         return;
     };
     let Disagreement {
@@ -695,10 +698,10 @@ fn a_wrongly_modelled_order_disagrees_with_the_gpu() {
     } = match measured {
         Ok(m) => m,
         Err(why) => {
-            say!(
-                "SKIPPED the wrong order model: this device does not run `native_gemv_f16_anyk` \
+            infr_testkit::note_skip(&format_args!(
+                "the wrong order model: this device does not run `native_gemv_f16_anyk` \
                 ({why})"
-            );
+            ));
             return;
         }
     };
@@ -735,23 +738,23 @@ fn a_planted_round_to_nearest_model_disagrees_with_a_modelled_coopmat_unit() {
     let case = Case::new(DType::F16, 64, 512);
     let stem = expected_stem(&case, true);
     let Some(measured) = order_disagreements(case, stem, &|_| Order::Sequential) else {
-        say!("SKIPPED the planted round-to-nearest model: no Vulkan device");
+        infr_testkit::note_skip(&"the planted round-to-nearest model: no Vulkan device");
         return;
     };
     let d = match measured {
         Ok(d) => d,
         Err(why) => {
-            say!(
-                "SKIPPED the planted round-to-nearest model: this device does not run `{stem}` ({why})"
-            );
+            infr_testkit::note_skip(&format_args!(
+                "the planted round-to-nearest model: this device does not run `{stem}` ({why})"
+            ));
             return;
         }
     };
     if d.unit == CoopmatUnit::Unmodelled {
-        say!(
-            "SKIPPED the planted round-to-nearest model on {}: its coopmat unit is unmodelled",
+        infr_testkit::note_skip(&format_args!(
+            "the planted round-to-nearest model on {}: its coopmat unit is unmodelled",
             d.device
-        );
+        ));
         return;
     }
     say!(

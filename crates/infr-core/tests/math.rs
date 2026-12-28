@@ -846,7 +846,10 @@ fn tiers_to_test() -> Vec<&'static math::SliceFns> {
                     !host.contains(&t),
                     "{t:?}: the CPU has it, the module refuses it"
                 );
-                println!("tier {}: SKIPPED, not supported by this CPU", t.name());
+                infr_testkit::note_skip(&format_args!(
+                    "tier {}: not supported by this CPU",
+                    t.name()
+                ));
             }
         }
     }

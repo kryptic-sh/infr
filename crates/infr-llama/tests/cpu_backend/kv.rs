@@ -536,8 +536,8 @@ fn gpu_seam_int8_prefill_tracks_cpu() {
     ))
     .is_some_and(|vk| vk.int8_coopmat_prefill());
     if !armed {
-        eprintln!(
-            "gpu_seam_int8_prefill_tracks_cpu: no int8 coopmat prefill GEMM on this device — skipped"
+        infr_testkit::note_skip(
+            &"gpu_seam_int8_prefill_tracks_cpu: no int8 coopmat prefill GEMM on this device",
         );
         return;
     }

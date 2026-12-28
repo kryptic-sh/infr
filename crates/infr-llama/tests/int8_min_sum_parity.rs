@@ -119,7 +119,7 @@ fn the_emulated_min_term_is_the_decoded_sum() {
     ]));
     let open = || VulkanBackend::new_with(cfg.clone());
     let Some(probe) = infr_testkit::gpu_or_skip(open()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     eprintln!("device: {}", probe.capabilities().name);

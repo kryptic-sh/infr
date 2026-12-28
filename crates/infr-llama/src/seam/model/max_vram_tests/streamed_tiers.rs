@@ -528,7 +528,7 @@ fn a_paged_default_context_just_above_the_minimum_generates() {
     );
     drop(scope);
     if let Err(why) = device_holds(reader, room) {
-        eprintln!("skip: {why}");
+        infr_testkit::note_skip(&why);
         return;
     }
     let run = || -> Result<(), String> {
@@ -611,7 +611,9 @@ fn auto_ctx_prefills_full_chunks_on_a_large_model() {
     if reader.capabilities().integrated {
         // Measured: about seven minutes on the 2-CU integrated GPU here, past what the gate
         // can spend; the blocks the guard charges are the same on every device.
-        eprintln!("skip: a 12B prefill sweep on an integrated GPU (run it on a discrete one)");
+        infr_testkit::note_skip(
+            &"a 12B prefill sweep on an integrated GPU (run it on a discrete one)",
+        );
         return;
     }
     let prompt = long_prompt(1600);

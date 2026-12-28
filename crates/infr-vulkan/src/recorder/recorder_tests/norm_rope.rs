@@ -13,10 +13,10 @@ use crate::precision_table::Store;
 fn force_wave64_takes_the_wave64_path() {
     let c = VulkanBackend::new().unwrap().capabilities();
     if !(c.subgroup_min <= 64 && 64 <= c.subgroup_max) {
-        eprintln!(
-            "skipped: subgroup range [{}, {}]",
+        infr_testkit::note_skip(&format_args!(
+            "subgroup range [{}, {}]",
             c.subgroup_min, c.subgroup_max
-        );
+        ));
         return;
     }
     let be = be_with(|v| v.force_wave64 = true);

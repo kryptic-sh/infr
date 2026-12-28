@@ -153,7 +153,7 @@ const MMV_ACC_LINES: [(&str, &str); 2] = [
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_f16_trellis_accumulate_exceeds_the_bound() {
     let Some(be) = super::elementwise::backend(&[]) else {
-        say!("SKIPPED the planted f16 trellis accumulate: no Vulkan device");
+        infr_testkit::note_skip(&"the planted f16 trellis accumulate: no Vulkan device");
         return;
     };
     for (rotated, stem, planted_name) in [
@@ -222,7 +222,7 @@ fn a_planted_f16_trellis_accumulate_exceeds_the_bound() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_wrong_rotation_direction_exceeds_the_bound() {
     let Some(be) = super::elementwise::backend(&[]) else {
-        say!("SKIPPED the planted rotation direction: no Vulkan device");
+        infr_testkit::note_skip(&"the planted rotation direction: no Vulkan device");
         return;
     };
     let h = Had {
@@ -248,7 +248,7 @@ fn a_planted_wrong_rotation_direction_exceeds_the_bound() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_wrong_trellis_width_disagrees_with_the_gpu() {
     let Some(be) = super::elementwise::backend(&[]) else {
-        say!("SKIPPED the planted trellis width: no Vulkan device");
+        infr_testkit::note_skip(&"the planted trellis width: no Vulkan device");
         return;
     };
     let t = trellis(DEQUANT_IN, DEQUANT_OUT, 4, 5);
@@ -416,14 +416,14 @@ fn prefill_legs(magnitude: f32, bits: usize, k: usize) -> bool {
             ..Case::new(DType::F16, PREFILL_ROWS, k)
         };
         let Some(r) = run(&case, &inp.x, &inp.w_bytes) else {
-            say!("SKIPPED exl3.prefill_coopmat: no Vulkan device");
+            infr_testkit::note_skip(&"exl3.prefill_coopmat: no Vulkan device");
             return false;
         };
         if !no_coopmat && !r.coopmat {
-            say!(
-                "SKIPPED exl3.prefill_coopmat's coopmat leg on {}: no cooperative matrices",
+            infr_testkit::note_skip(&format_args!(
+                "exl3.prefill_coopmat's coopmat leg on {}: no cooperative matrices",
                 r.device
-            );
+            ));
             continue;
         }
         let expect = expected_stem(&case, r.coopmat);

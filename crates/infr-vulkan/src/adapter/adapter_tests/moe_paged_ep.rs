@@ -493,7 +493,7 @@ fn ep_matches_single_device_synthetic() {
         return; // no Vulkan — self-skip
     };
     if devs.len() < 2 {
-        eprintln!("skip: ep_matches_single_device_synthetic needs >=2 Vulkan devices");
+        infr_testkit::note_skip(&"ep_matches_single_device_synthetic needs >=2 Vulkan devices");
         return;
     }
     let (d0, d1) = (devs[0].index, devs[1].index);

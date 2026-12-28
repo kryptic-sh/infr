@@ -116,9 +116,9 @@ pub fn left_to_the_run_step() -> bool {
 pub fn left_in(step: Option<Step>) -> bool {
     let left = opens_no_device(step);
     if left {
-        eprintln!(
-            "skip: this check judges as it drives the device, so it is made in one step or in \
-             the `run` step, whose own result decides it"
+        infr_testkit::note_skip(
+            &"this check judges as it drives the device, so it is made in one step or in \
+             the `run` step, whose own result decides it",
         );
     }
     left

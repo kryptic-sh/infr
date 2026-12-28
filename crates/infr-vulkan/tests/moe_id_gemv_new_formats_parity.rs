@@ -213,7 +213,7 @@ const AFFINE_DTYPES: &[DType] = &[
 #[ignore = "requires a Vulkan GPU"]
 fn new_dtype_id_gemv_matches_host() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // in_f = 256 satisfies every block size here (32/64/128/256/1); stride stays block-aligned.
@@ -310,7 +310,7 @@ fn new_dtype_id_gemv_matches_host() {
 #[ignore = "requires a Vulkan GPU"]
 fn new_dtype_id_gemv_paged_matches_host_under_eviction_churn() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (in_f, out_f, n_expert) = (256usize, 4usize, 4usize);
@@ -430,7 +430,7 @@ fn new_dtype_id_gemv_paged_matches_host_under_eviction_churn() {
 #[ignore = "requires a Vulkan GPU"]
 fn id_gemv_multi_rejects_sub_block_in_f() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // BF16 is one of the three dtypes for which a sub-32 bank is even representable — a blocked
@@ -529,7 +529,7 @@ fn id_gemv_multi_rejects_sub_block_in_f() {
 #[ignore = "requires a Vulkan GPU"]
 fn id_gemv_multi_sg_rows_match_host() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (in_f, n_expert, n_used) = (256usize, 4usize, 3usize);
@@ -617,11 +617,11 @@ fn id_gemv_multi_sg_rows_match_host() {
 #[ignore = "requires a Vulkan GPU"]
 fn id_mmv_multi_rows_match_host() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     if !be.capabilities().i8_dot {
-        eprintln!("skip: no int8 dot product on this device");
+        infr_testkit::note_skip(&"no int8 dot product on this device");
         return;
     }
     let (in_f, n_expert, n_used) = (256usize, 4usize, 3usize);

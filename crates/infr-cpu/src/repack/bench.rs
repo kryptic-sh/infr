@@ -148,7 +148,7 @@ fn has_vnni() -> bool {
 #[test]
 fn every_tile_width_gives_the_single_token_bits() {
     if !has_vnni() {
-        eprintln!("SKIP every_tile_width_gives_the_single_token_bits: no AVX-512 VNNI");
+        infr_testkit::note_skip(&"every_tile_width_gives_the_single_token_bits: no AVX-512 VNNI");
         return;
     }
     for q6 in [false, true] {
@@ -176,7 +176,7 @@ fn every_tile_width_gives_the_single_token_bits() {
 #[ignore = "a benchmark: run in release, by hand"]
 fn packed_gemm_time_by_reduction_length() {
     if !has_vnni() {
-        eprintln!("SKIP packed_gemm_time_by_reduction_length: no AVX-512 VNNI");
+        infr_testkit::note_skip(&"packed_gemm_time_by_reduction_length: no AVX-512 VNNI");
         return;
     }
     let cases: Vec<Case> = [false, true]

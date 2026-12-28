@@ -44,7 +44,7 @@ const VK_TOL: f32 = 2e-2;
 #[ignore = "requires a Vulkan-capable GPU"]
 fn vulkan_linear_all_weight_quants_m1_match_the_host_oracle() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // in_f=256 divides by every block size (32/64/128/256), so one shape covers every format.
@@ -59,7 +59,7 @@ fn vulkan_linear_all_weight_quants_m1_match_the_host_oracle() {
 #[ignore = "requires a Vulkan-capable GPU"]
 fn vulkan_linear_all_weight_quants_m4_match_the_host_oracle() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let cases = weight_quant_cases(4, 256, 32);
@@ -72,7 +72,7 @@ fn vulkan_linear_all_weight_quants_m4_match_the_host_oracle() {
 #[ignore = "requires a Vulkan-capable GPU"]
 fn vulkan_linear_dense_dtypes_match_the_host_oracle() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let cases = [

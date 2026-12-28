@@ -249,7 +249,9 @@ mod tests {
             assert_eq!(e.kind(), io::ErrorKind::Unsupported);
             let e = touched.expect_err("an unimplemented platform must not invent a count");
             assert_eq!(e.kind(), io::ErrorKind::Unsupported);
-            eprintln!("skip: mapped-page release is not implemented on this platform");
+            crate::test_support::note_skip(
+                &"mapped-page release is not implemented on this platform",
+            );
             return;
         }
 

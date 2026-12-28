@@ -296,7 +296,9 @@ fn overflow_clamps_an_auto_sized_ctx() {
                 )
             }),
             None => {
-                eprintln!("skip: where the clamped cache landed is not read off this budget");
+                infr_testkit::note_skip(
+                    &"where the clamped cache landed is not read off this budget",
+                );
                 Ok(())
             }
         }
@@ -761,7 +763,7 @@ fn spilled_kv_gives_the_logits_of_a_resident_one() {
         return;
     };
     if reader.capabilities().unified_memory {
-        eprintln!("skip: nothing spills on a unified-memory device");
+        infr_testkit::note_skip(&"nothing spills on a unified-memory device");
         return;
     }
     let trained = SeamModel::load_with(&path, None, limited_cfg(u64::MAX, None))
@@ -799,15 +801,15 @@ fn spilled_kv_gives_the_logits_of_a_resident_one() {
         probe.kv_fit_ctx(&vk).expect("an attention model")
     };
     if fits < trained {
-        eprintln!(
-            "skip: {} holds {fits} tokens of f16 cache beside the weights, short of the \
+        infr_testkit::note_skip(&format_args!(
+            "{} holds {fits} tokens of f16 cache beside the weights, short of the \
              trained {trained} the resident run keeps",
             reader.capabilities().name
-        );
+        ));
         return;
     }
     if let Err(why) = device_holds(reader, SPILL_ROOM) {
-        eprintln!("skip: {why}");
+        infr_testkit::note_skip(&why);
         return;
     }
     let (want_logits, want_ids, resident) =
@@ -1017,13 +1019,13 @@ fn overflow_spills_a_second_slot_past_the_reserve() {
         return;
     };
     if reader.capabilities().unified_memory {
-        eprintln!("skip: nothing spills on a unified-memory device");
+        infr_testkit::note_skip(&"nothing spills on a unified-memory device");
         return;
     }
     let want = 4096;
     let room = two_slot_spill_room(&path, reader, want);
     if let Err(why) = device_holds(reader, room) {
-        eprintln!("skip: {why}");
+        infr_testkit::note_skip(&why);
         return;
     }
     let run = || -> Result<(), String> {
@@ -1140,7 +1142,7 @@ fn overflow_streams_weights_beside_a_wholly_spilled_cache() {
         return;
     };
     if reader.capabilities().unified_memory {
-        eprintln!("skip: nothing spills on a unified-memory device");
+        infr_testkit::note_skip(&"nothing spills on a unified-memory device");
         return;
     }
     let want = SeamModel::load_with(&path, None, overflow_cfg(u64::MAX, None, None))
@@ -1154,7 +1156,7 @@ fn overflow_streams_weights_beside_a_wholly_spilled_cache() {
         room / MIB
     );
     if let Err(why) = device_holds(reader, room) {
-        eprintln!("skip: {why}");
+        infr_testkit::note_skip(&why);
         return;
     }
     let run = || -> Result<bool, String> {
@@ -1163,7 +1165,9 @@ fn overflow_streams_weights_beside_a_wholly_spilled_cache() {
             .expect("model load");
         let ran = match spilled_run(&model, |m| m.vulkan_session(want)) {
             Err(e) if e.contains("below the streaming floor") => {
-                eprintln!("skip: no streamed spill below the resident room here: {e}");
+                infr_testkit::note_skip(&format_args!(
+                    "no streamed spill below the resident room here: {e}"
+                ));
                 return Ok(false);
             }
             ran => ran?,
@@ -1233,7 +1237,9 @@ fn a_streamed_spill_is_priced_before_an_automatic_host_tier() {
         let out = match out {
             Ok(out) => out,
             Err(e) => {
-                eprintln!("skip: systemd-run did not start ({e}), so no host limit");
+                infr_testkit::note_skip(&format_args!(
+                    "systemd-run did not start ({e}), so no host limit"
+                ));
                 return;
             }
         };
@@ -1244,11 +1250,11 @@ fn a_streamed_spill_is_priced_before_an_automatic_host_tier() {
             !stdout.contains("running 0 tests"),
             "the child's filter {NAME} matched no test"
         );
-        if let Some(reason) = stderr
-            .lines()
-            .find_map(|l| l.strip_prefix(SPILL_BESIDE_TIER_SKIP))
-        {
-            eprintln!("skip: the child under {limit} skipped: {reason}");
+        if let Some(reason) = stderr.lines().find_map(|l| {
+            l.strip_prefix("skip: ")
+                .and_then(|l| l.strip_prefix(SPILL_BESIDE_TIER_SKIP))
+        }) {
+            infr_testkit::note_skip(&format_args!("the child under {limit} skipped: {reason}"));
             return;
         }
         if stdout.contains("running 1 test") {
@@ -1260,13 +1266,15 @@ fn a_streamed_spill_is_priced_before_an_automatic_host_tier() {
             );
             return;
         }
-        eprintln!(
-            "skip: systemd-run did not start the child under {limit}: {}",
+        infr_testkit::note_skip(&format_args!(
+            "systemd-run did not start the child under {limit}: {}",
             out.status
-        );
+        ));
         return;
     }
-    let skip = |reason: &str| eprintln!("{SPILL_BESIDE_TIER_SKIP}{reason}");
+    let skip = |reason: &str| {
+        infr_testkit::note_skip(&format_args!("{SPILL_BESIDE_TIER_SKIP}{reason}"));
+    };
     let Some(reader) = reader() else {
         skip("no Vulkan backend opened on the test environment's device");
         return;

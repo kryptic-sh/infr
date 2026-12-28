@@ -48,7 +48,9 @@ fn two_backends_coexist() {
         return;
     };
     let Some((d_idx, i_idx)) = dgpu_igpu(&devs) else {
-        eprintln!("skip: need both a discrete and an integrated GPU (have {devs:?})");
+        infr_testkit::note_skip(&format_args!(
+            "need both a discrete and an integrated GPU (have {devs:?})"
+        ));
         return;
     };
 
@@ -86,7 +88,7 @@ fn interconnect_probe() {
         return;
     };
     let Some((d_idx, i_idx)) = dgpu_igpu(&devs) else {
-        eprintln!("skip: need both a discrete and an integrated GPU");
+        infr_testkit::note_skip(&"need both a discrete and an integrated GPU");
         return;
     };
 
@@ -375,7 +377,7 @@ fn p2p_external_memory_probe() {
         return;
     };
     let Some((d_idx, i_idx)) = dgpu_igpu(&devs) else {
-        eprintln!("skip: need both a discrete and an integrated GPU");
+        infr_testkit::note_skip(&"need both a discrete and an integrated GPU");
         return;
     };
 

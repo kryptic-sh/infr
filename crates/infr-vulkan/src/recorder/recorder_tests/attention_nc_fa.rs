@@ -82,11 +82,11 @@ fn nc_fa_backend_rows(pv_unroll8: bool, gqa_heads: usize, rows: usize) -> Vulkan
 fn nc_fa_rows64_fits(be: &VulkanBackend) -> bool {
     let fits = be.max_shared_memory_bytes() >= crate::kernels::NC_FA_ROWS64_SHARED_BYTES;
     if !fits {
-        println!(
-            "SKIPPED: the device has {} B of shared memory, the 64-row attn_nc_fa builds need {} B",
+        infr_testkit::note_skip(&format_args!(
+            "the device has {} B of shared memory, the 64-row attn_nc_fa builds need {} B",
             be.max_shared_memory_bytes(),
             crate::kernels::NC_FA_ROWS64_SHARED_BYTES
-        );
+        ));
     }
     fits
 }

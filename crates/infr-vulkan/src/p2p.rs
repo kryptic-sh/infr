@@ -557,7 +557,7 @@ mod tests {
         };
         let handle = super::P2pHandleType::OpaqueFd;
         if !be.p2p_supported(handle) {
-            eprintln!("skip: no VK_KHR_external_memory_fd on this device");
+            infr_testkit::note_skip(&"no VK_KHR_external_memory_fd on this device");
             return;
         }
         let before = be.device_memory_allocations();

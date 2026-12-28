@@ -288,7 +288,7 @@ fn assert_offset_invariant(c: &OffsetCase) {
 #[ignore = "requires a Vulkan GPU"]
 fn mrow_offset_invariant() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (in_f, out_f) = (256usize, 8usize);
@@ -315,7 +315,7 @@ fn mrow_offset_invariant() {
 #[ignore = "requires a Vulkan GPU"]
 fn rm_offset_invariant() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (in_f, out_f) = (256usize, 8usize);
@@ -340,7 +340,7 @@ fn rm_offset_invariant() {
 #[ignore = "requires a Vulkan GPU"]
 fn sg_offset_invariant() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (in_f, out_f) = (256usize, 8usize);
@@ -364,7 +364,7 @@ fn sg_offset_invariant() {
 #[ignore = "requires a Vulkan GPU"]
 fn rm_v2_offset_invariant() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (in_f, out_f) = (256usize, 8usize);
@@ -402,7 +402,7 @@ fn rm_v2_offset_invariant() {
 #[ignore = "requires a Vulkan GPU"]
 fn w_base_composes_with_arena_offset() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let dtype = DType::Q4K;
@@ -621,7 +621,7 @@ fn run_mmv_case_offset_invariant(
 #[ignore = "requires a Vulkan GPU"]
 fn mmv_offset_invariant() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (in_f, out_f) = (256usize, 8usize);
@@ -658,7 +658,7 @@ fn mmv_offset_invariant() {
 #[ignore = "requires a Vulkan GPU"]
 fn mmv_mrow_offset_invariant() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // in_f=256 exercises the OUTS4 layout (in_f < 2048), in_f=2048 the base 2-output layout;
@@ -704,7 +704,7 @@ fn mmv_mrow_offset_invariant() {
 #[ignore = "requires a Vulkan GPU"]
 fn mmv_mw_matches_resident() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (in_f, out_f) = (256usize, 8usize);
@@ -769,7 +769,7 @@ fn mmv_mw_matches_resident() {
 #[ignore = "requires a Vulkan GPU"]
 fn mmq_dense_matches_resident() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // n%64, k%32 (and k%256 so every K-quant super-block is whole); m=8 pads the C tile to 64 rows.
@@ -876,7 +876,7 @@ fn synth_bank(dtype: DType, in_f: usize, out_f: usize, n_expert: usize) -> Bank 
 #[ignore = "requires a Vulkan GPU"]
 fn id_matches_resident() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (in_f, out_f, n_expert) = (256usize, 8usize, 4usize);
@@ -958,7 +958,7 @@ fn id_matches_resident() {
 #[ignore = "requires a Vulkan GPU"]
 fn idm_matches_resident() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (in_f, out_f, n_expert, n_used) = (256usize, 8usize, 4usize, 4usize);
@@ -1044,7 +1044,7 @@ fn idm_matches_resident() {
 #[ignore = "requires a Vulkan GPU"]
 fn mmv_id_q4k_matches_resident() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (in_f, out_f, n_expert, n_used) = (256usize, 8usize, 4usize, 4usize);
@@ -1129,7 +1129,7 @@ fn mmv_id_q4k_matches_resident() {
 #[ignore = "requires a Vulkan GPU"]
 fn float_linear_offset_invariant() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (in_f, out_f) = (256usize, 8usize);
@@ -1165,7 +1165,7 @@ fn float_linear_offset_invariant() {
 #[ignore = "requires a Vulkan GPU"]
 fn f16_noext_and_res_match_resident() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (in_f, out_f, rows) = (256usize, 8usize, 1usize);
@@ -1210,7 +1210,7 @@ fn f16_noext_and_res_match_resident() {
 #[ignore = "requires a Vulkan GPU"]
 fn fma_gemm_matches_resident() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // n%64, k%32; m=8 pads C to 64 rows (compare the real rows only, like the mmq test).
@@ -1254,7 +1254,7 @@ fn fma_gemm_matches_resident() {
 #[ignore = "requires a Vulkan GPU"]
 fn embed_gather_matches_resident() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (n_table_rows, ne, rows) = (16usize, 256usize, 4usize);
@@ -1369,7 +1369,7 @@ fn embed_gather_matches_resident() {
 #[ignore = "requires a Vulkan GPU"]
 fn embed_gather_zeroes_an_out_of_range_id() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (n_table_rows, ne) = (16usize, 256usize);
@@ -1428,7 +1428,7 @@ fn embed_gather_zeroes_an_out_of_range_id() {
 #[ignore = "requires a Vulkan GPU"]
 fn gather_i32_zeroes_an_out_of_range_id() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let ne = 2usize;
@@ -1497,7 +1497,7 @@ fn gather_i32_zeroes_an_out_of_range_id() {
 #[ignore = "requires a Vulkan GPU"]
 fn conv1d_silu_offset_invariant() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let dtype = DType::F32;
@@ -1646,7 +1646,7 @@ fn conv1d_silu_offset_invariant() {
 #[ignore = "requires a Vulkan GPU"]
 fn e2b_gate_offset_invariant() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let dtype = DType::F32;
@@ -1697,11 +1697,11 @@ fn e2b_gate_offset_invariant() {
 #[ignore = "requires a Vulkan GPU"]
 fn gemm_proj_matches_resident() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     if !be.capabilities().f16_coopmat() {
-        eprintln!("skip: no 16x16x16 f16 coopmat on this device");
+        infr_testkit::note_skip(&"no 16x16x16 f16 coopmat on this device");
         return;
     }
     // n%64==0, k%32==0; m=8 < 768 keeps BOTH legs on the non-warp native_gemm_f16 kernel
@@ -1777,11 +1777,11 @@ fn gemm_proj_matches_resident() {
 #[ignore = "requires a Vulkan GPU"]
 fn i8cm_matches_resident() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     if !be.capabilities().i8_coopmat() {
-        eprintln!("skip: no 16x16x16 i8 coopmat on this device");
+        infr_testkit::note_skip(&"no 16x16x16 i8 coopmat on this device");
         return;
     }
     // n%16, k%32 (see the shader header); m=8 keeps everything inside one BM=128 workgroup row-tile
@@ -1879,11 +1879,11 @@ fn i8cm_matches_resident() {
 #[ignore = "requires a Vulkan GPU"]
 fn repack_matches_resident() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     if !be.capabilities().f8_coopmat() {
-        eprintln!("skip: no f8 coopmat / float8 storage on this device");
+        infr_testkit::note_skip(&"no f8 coopmat / float8 storage on this device");
         return;
     }
     let (n, k) = (64usize, 256usize); // k%32==0 (one 32-elem Q8_0 block per repack thread)
@@ -1957,7 +1957,7 @@ fn synth_residual(n: usize) -> Vec<f32> {
 #[ignore = "requires a Vulkan GPU"]
 fn linear_add_native_matches_resident() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // out_f=2048, in_f%32==0: Q6_K lands on the SG route (`native_sg_choice`) and Q4_K on the
@@ -1992,7 +1992,7 @@ fn linear_add_native_matches_resident() {
 #[ignore = "requires a Vulkan GPU"]
 fn linear_add_mmv_matches_resident() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (in_f, out_f) = (256usize, 8usize);
@@ -2046,7 +2046,7 @@ fn linear_add_mmv_matches_resident() {
 #[ignore = "requires a Vulkan GPU"]
 fn linear_mmv_mrow_residual_matches_resident() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // One row, the decode shape. Residuals over more rows are compared in `mmv_q4k_meta.rs`.
@@ -2377,7 +2377,7 @@ fn check_resident_bda_embed_gather(be: &VulkanBackend) {
 #[ignore = "requires a Vulkan GPU"]
 fn resident_bda_linear_route_dispatches() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
 
@@ -2400,7 +2400,7 @@ fn resident_bda_linear_route_dispatches() {
 #[ignore = "requires a Vulkan GPU"]
 fn resident_bda_bound_subrange_bind() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
 
@@ -2488,7 +2488,7 @@ fn resident_bda_bound_subrange_bind() {
 #[ignore = "requires a Vulkan GPU"]
 fn resident_bda_id_route_dispatches() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
 
@@ -2672,7 +2672,7 @@ struct MmqVariant {
 #[ignore = "requires a Vulkan GPU"]
 fn resident_bda_mmq_experts_route_dispatches() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
 

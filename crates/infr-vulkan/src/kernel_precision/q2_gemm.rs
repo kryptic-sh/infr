@@ -166,9 +166,9 @@ fn q2_run(
     };
     let r = run_linear(&op, x, bytes);
     match &r {
-        None => say!("SKIPPED q2_gemm_coopmat: no Vulkan device"),
+        None => infr_testkit::note_skip(&"q2_gemm_coopmat: no Vulkan device"),
         Some(r) if !r.coopmat => {
-            say!("SKIPPED q2_gemm_coopmat on {}: no coopmat", r.device);
+            infr_testkit::note_skip(&format_args!("q2_gemm_coopmat on {}: no coopmat", r.device));
             return None;
         }
         Some(_) => {}

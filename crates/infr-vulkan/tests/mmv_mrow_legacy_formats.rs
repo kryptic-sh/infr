@@ -1377,7 +1377,7 @@ fn mmv_q2_warp_and_mrow_parity() {
         return;
     };
     if !be.capabilities().i8_dot {
-        println!("skipping mmv_q2_warp_and_mrow_parity: device lacks i8_dot");
+        infr_testkit::note_skip(&"mmv_q2_warp_and_mrow_parity: device lacks i8_dot");
         return;
     }
     for case in &Q2_WARP_CASES {

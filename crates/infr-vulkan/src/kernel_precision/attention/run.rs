@@ -442,12 +442,16 @@ pub(super) fn run_attention_family(id: &str) {
                 case.label(),
                 ran + skipped
             );
-            say!("SKIPPED {id}: no Vulkan device");
+            infr_testkit::note_skip(&format_args!("{id}: no Vulkan device"));
             return;
         };
         // A case whose kernel the device cannot take is skipped with why; the rest still run.
         if let Some(why) = unreachable_reason(&case, &r) {
-            say!("SKIPPED {id} {} on {}: {why}", case.label(), r.device);
+            infr_testkit::note_skip(&format_args!(
+                "{id} {} on {}: {why}",
+                case.label(),
+                r.device
+            ));
             skipped += 1;
             device = Some(r.device);
             continue;
@@ -481,7 +485,9 @@ pub(super) fn run_attention_family(id: &str) {
     }
     let device = device.as_deref().unwrap_or("no device");
     if ran == 0 && skipped > 0 {
-        say!("SKIPPED {id} on {device}: none of its {skipped} cases reaches its kernel there");
+        infr_testkit::note_skip(&format_args!(
+            "{id} on {device}: none of its {skipped} cases reaches its kernel there"
+        ));
     } else {
         say!(
             "RAN {id} on {device}: {ran} cases ({skipped} skipped), worst ratio to the bound \

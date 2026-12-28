@@ -29,8 +29,8 @@ pub fn slow_by(facts: &DeviceFacts) -> Option<SlowBy> {
     } else if facts.slow_class() || facts.integrated {
         Some(SlowBy::AsItIs)
     } else {
-        eprintln!(
-            "skip: {} cannot pin a subgroup size of 64 (range [{}, {}]), so wave64 cannot be \
+        infr_testkit::note_skip(&format_args!(
+            "{} cannot pin a subgroup size of 64 (range [{}, {}]), so wave64 cannot be \
              forced, and it is a discrete device outside the slow class (matrix units: {}, \
              accelerated int8 dot: {})",
             facts.name,
@@ -38,7 +38,7 @@ pub fn slow_by(facts: &DeviceFacts) -> Option<SlowBy> {
             facts.subgroup_max,
             facts.matrix_units,
             facts.dot_accelerated
-        );
+        ));
         None
     }
 }

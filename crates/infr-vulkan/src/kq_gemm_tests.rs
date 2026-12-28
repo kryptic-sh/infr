@@ -368,8 +368,8 @@ mod tests {
             return;
         };
         if !be.i8cm_kq_ready() {
-            eprintln!(
-                "i8cm_kq_matches_its_decomposition: int8 coopmat GEMM not armed here — skipped"
+            infr_testkit::note_skip(
+                &"i8cm_kq_matches_its_decomposition: int8 coopmat GEMM not armed here",
             );
             return;
         }
@@ -444,9 +444,9 @@ mod tests {
             return;
         };
         if !be.i8_coopmat_ready() {
-            eprintln!(
-                "i8cm_q8_0_matches_its_decomposition: int8 coopmat GEMM not armed here \
-                 (gemm.i8_coopmat_q8 and a recognised layout) — skipped"
+            infr_testkit::note_skip(
+                &"i8cm_q8_0_matches_its_decomposition: int8 coopmat GEMM not armed here \
+                 (gemm.i8_coopmat_q8 and a recognised layout)",
             );
             return;
         }
@@ -555,7 +555,7 @@ mod tests {
             return;
         };
         if !be.caps().i8_dot {
-            eprintln!("dp4a_kq_matches_its_decomposition: no int8 dot here — skipped");
+            infr_testkit::note_skip(&"dp4a_kq_matches_its_decomposition: no int8 dot here");
             return;
         }
         assert!(M > DP4A_KQ_TILE.tokens && !M.is_multiple_of(DP4A_KQ_TILE.tokens));
@@ -631,7 +631,7 @@ mod tests {
             return;
         };
         if !be.caps().i8_dot {
-            eprintln!("two_code_gemms_match_the_exact_dot: no int8 dot here — skipped");
+            infr_testkit::note_skip(&"two_code_gemms_match_the_exact_dot: no int8 dot here");
             return;
         }
         /// How close each GEMM must come to its own f64 decomposition, over the term sum.
@@ -921,8 +921,8 @@ mod tests {
             return;
         };
         if !be.caps().i8_dot {
-            eprintln!(
-                "two_code_quantizer_matches_the_plain_one_at_f16_range_edges: no int8 dot here — skipped"
+            infr_testkit::note_skip(
+                &"two_code_quantizer_matches_the_plain_one_at_f16_range_edges: no int8 dot here",
             );
             return;
         }
@@ -1185,7 +1185,7 @@ mod tests {
             return;
         };
         if !be.caps().i8_dot {
-            eprintln!("int8_kernels_keep_f16_subnormal_scales: no int8 dot here — skipped");
+            infr_testkit::note_skip(&"int8_kernels_keep_f16_subnormal_scales: no int8 dot here");
             return;
         }
         let x = small_x();
@@ -1625,7 +1625,7 @@ mod tests {
             return;
         };
         if !be.caps().i8_dot {
-            eprintln!("expert_gemm_hi_matches_its_decomposition: no int8 dot here — skipped");
+            infr_testkit::note_skip(&"expert_gemm_hi_matches_its_decomposition: no int8 dot here");
             return;
         }
         // (rows per expert, n, the tile `matmul_mmq_experts` picks for it at K_HI): an average
@@ -2134,9 +2134,9 @@ mod tests {
             return;
         };
         if !be.caps().i8_dot {
-            eprintln!(
-                "q5_0_and_q8_0_mmq_match_decomposition_across_k_tilings_and_alignments: \
-                 no int8 dot here — skipped"
+            infr_testkit::note_skip(
+                &"q5_0_and_q8_0_mmq_match_decomposition_across_k_tilings_and_alignments: \
+                 no int8 dot here",
             );
             return;
         }
@@ -2537,9 +2537,9 @@ mod tests {
             return;
         };
         if !be.caps().i8_dot {
-            eprintln!(
-                "mmq_wide_matches_mmq_and_decomposition_across_all_20_builds: \
-                 no int8 dot here — skipped"
+            infr_testkit::note_skip(
+                &"mmq_wide_matches_mmq_and_decomposition_across_all_20_builds: \
+                 no int8 dot here",
             );
             return;
         }

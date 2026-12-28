@@ -123,10 +123,10 @@ fn gpu_seam_paged_moe_matches_resident_and_cpu() {
             Some(ids)
         }
         Err(why) => {
-            eprintln!(
-                "skip: the all-resident leg (the paged run is compared with the CPU reference \
+            infr_testkit::note_skip(&format_args!(
+                "the all-resident leg (the paged run is compared with the CPU reference \
                  only, which can split from the GPU on a near tie), Qwen3-30B-A3B {why}"
-            );
+            ));
             None
         }
     };
@@ -211,12 +211,14 @@ fn gpu_moe_promotes_a_layer_after_the_ballast_frees() {
         .expect("ballast backend");
     let caps = ballast_be.capabilities();
     if caps.unified_memory {
-        eprintln!("skip: promotion has no separate VRAM on a unified-memory device");
+        infr_testkit::note_skip(&"promotion has no separate VRAM on a unified-memory device");
         return;
     }
     let reading = ballast_be.vram();
     if !reading.live {
-        eprintln!("skip: no live VRAM budget (VK_EXT_memory_budget absent), so no room to measure");
+        infr_testkit::note_skip(
+            &"no live VRAM budget (VK_EXT_memory_budget absent), so no room to measure",
+        );
         return;
     }
     let ballast_bytes = reading.alloc_room().saturating_sub(LEAVE);

@@ -551,7 +551,9 @@ fn decode_gemv_bw() {
         .as_deref()
         .filter(|d| !d.trim().is_empty() && infr_core::config::vulkan_dev_spec(Some(d)).is_none())
     {
-        eprintln!("skip: INFR_DEV={name:?} is not a Vulkan device; this bench measures one");
+        infr_testkit::note_skip(&format_args!(
+            "INFR_DEV={name:?} is not a Vulkan device; this bench measures one"
+        ));
         return;
     }
     let i8_dot = {

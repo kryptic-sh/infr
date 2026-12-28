@@ -296,10 +296,10 @@ fn each_hadamard_block_dispatches_the_build_picked_for_it() {
         for block in HADAMARD_TEST_BLOCKS {
             let shuffle = takes_shuffle_build(&be, block, q8);
             if !shuffle && [HADAMARD_S512_BLOCK, HADAMARD_S1024_BLOCK].contains(&block) {
-                eprintln!(
-                    "skip: no subgroup shuffle, or the workgroup is past the device's limits; \
+                infr_testkit::note_skip(&format_args!(
+                    "no subgroup shuffle, or the workgroup is past the device's limits; \
                      block {block} q8={q8} runs wide"
-                );
+                ));
             }
             let stem = match block {
                 128 => "hadamard_s128",
@@ -389,10 +389,10 @@ fn the_wide_hadamard_fallback_is_the_shuffle_build_bit_for_bit() {
     for q8 in [false, true] {
         for block in [HADAMARD_S512_BLOCK, HADAMARD_S1024_BLOCK] {
             if !takes_shuffle_build(&be, block, q8) {
-                eprintln!(
-                    "skip: no subgroup shuffle, or the workgroup is past the device's limits; \
+                infr_testkit::note_skip(&format_args!(
+                    "no subgroup shuffle, or the workgroup is past the device's limits; \
                      block {block} q8={q8} runs wide"
-                );
+                ));
                 continue;
             }
             for inverse in [false, true] {

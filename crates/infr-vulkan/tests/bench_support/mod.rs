@@ -42,7 +42,7 @@ fn initialize(optional: bool, f: impl FnOnce(&mut VulkanCfg)) -> Option<VulkanBa
     let be = match VulkanBackend::new_with(Arc::new(cfg)) {
         Ok(be) => be,
         Err(error) if optional && unavailable(&error, selected.is_some()) => {
-            eprintln!("skip: {error}");
+            infr_testkit::note_skip(&error);
             return None;
         }
         Err(error) => panic!("benchmark Vulkan device initialization: {error}"),

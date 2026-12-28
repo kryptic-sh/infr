@@ -35,7 +35,7 @@ fn moe_ffn_batched_experts_hi_switch() {
     };
     if !be_default.caps().i8_dot {
         // The batched expert GEMMs, plain and outlier builds alike, need an int8 dot.
-        eprintln!("moe_ffn_batched_experts_hi_switch: no int8 dot here — skipped");
+        infr_testkit::note_skip(&"moe_ffn_batched_experts_hi_switch: no int8 dot here");
         return;
     }
     let (ne, n_expert, n_used, nff, rows) = (256usize, 4usize, 2usize, 256usize, 16usize);
@@ -386,7 +386,7 @@ fn moe_decode_float_switch() {
         return; // no GPU — self-skip
     };
     if !probe.caps().i8_dot {
-        eprintln!("moe_decode_float_switch: no int8 dot here — skipped");
+        infr_testkit::note_skip(&"moe_decode_float_switch: no int8 dot here");
         return;
     }
     drop(probe);

@@ -187,7 +187,7 @@ fn sweep(
 #[ignore = "requires a Vulkan GPU"]
 fn the_host_tier_stages_the_same_bytes_the_mmap_source_does() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
 
@@ -423,7 +423,7 @@ fn the_host_tier_stages_the_same_bytes_the_mmap_source_does() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_host_block_missing_from_the_tier_below_is_refused_at_load() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (raw, stride) = block_and_stride();
@@ -494,7 +494,7 @@ impl BlockIo for FaultIo {
 #[ignore = "requires a Vulkan GPU"]
 fn a_failed_read_leaves_nothing_resident() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (raw, stride) = block_and_stride();

@@ -176,7 +176,7 @@ fn case(label: &str, masks: &[(&str, &str)], dt: DType, rows: usize, dim: usize)
         backend(&v)
     };
     let (Some(off), Some(tiny)) = (with(OFF), with(TINY)) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let want = run(&off, dt, rows, dim);
@@ -268,7 +268,7 @@ fn gpu_seam_work_split_kill_switch_keeps_one_submit() {
     };
     let (Some(off), Some(killed)) = (with(&[OFF]), with(&[TINY, ("INFR_SUBMIT_DISPATCHES", "0")]))
     else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let want = run(&off, DType::Q4K, 64, 2048);
@@ -305,7 +305,7 @@ fn gpu_seam_work_split_kill_switch_keeps_one_submit() {
 fn gpu_seam_work_split_slow_class_forward_under_the_default_budget() {
     const MASKS: [(&str, &str); 2] = [("INFR_COOPMAT", "0"), ("INFR_I8_DOT", "0")];
     let Some(facts) = backend(&MASKS).map(|be| be.tuning_report().device.clone()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let Some(by) = slow_class_support::slow_by(&facts) else {
@@ -326,7 +326,7 @@ fn gpu_seam_work_split_slow_class_forward_under_the_default_budget() {
     };
     let (Some(whole), Some(bounded)) = (with(&[("INFR_SUBMIT_DISPATCHES", "0")]), with(tuning))
     else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let widths = [2048, 22016, 2048, 22016, 2048];
@@ -372,7 +372,7 @@ fn gpu_seam_work_split_default_tier() {
 #[ignore = "requires a Vulkan GPU"]
 fn gpu_seam_work_split_moe_id_multi() {
     let (Some(off), Some(tiny)) = (backend(&[OFF]), backend(&[TINY])) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (rows, n_used, n_experts, in_f, out_f) = (4, 2, 4, 512, 512);
@@ -454,7 +454,7 @@ fn gpu_seam_work_split_moe_id_multi() {
 #[ignore = "requires a Vulkan GPU"]
 fn gpu_seam_work_split_moe_id_multi_sg() {
     let (Some(off), Some(tiny)) = (backend(&[OFF]), backend(&[TINY])) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (rows, n_used, n_experts, in_f, out_f) = (4, 2, 4, 256, 2048);
@@ -704,12 +704,14 @@ fn gpu_seam_work_split_mla_chain() {
         // `mla.comp`'s `MLA_SG_WIDTH`.
         (caps.subgroup_min..=caps.subgroup_max).contains(&32)
     }) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     for sg in [true, false] {
         if sg && !sg_width_open {
-            eprintln!("skip: the subgroup builds, this device cannot pin a subgroup size of 32");
+            infr_testkit::note_skip(
+                &"the subgroup builds, this device cannot pin a subgroup size of 32",
+            );
             continue;
         }
         let pin = format!("submit.budget_ms=0,mla.sg_enabled={sg}");
@@ -737,7 +739,7 @@ fn gpu_seam_work_split_mla_chain() {
                     backend(&[("INFR_TUNE", &pin)]),
                     backend(&[("INFR_TUNE", &cut)]),
                 ) else {
-                    eprintln!("skip: no Vulkan device");
+                    infr_testkit::note_skip(&"no Vulkan device");
                     return;
                 };
                 let want = run_mla(&off, chain);
@@ -768,7 +770,7 @@ const MLA_TARGET: std::time::Duration = std::time::Duration::from_secs(4);
 #[ignore = "requires a Vulkan GPU"]
 fn gpu_seam_work_split_mla_default_settings() {
     let Some(be) = backend(&[]) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let chain = |layers, rows| MlaChain {

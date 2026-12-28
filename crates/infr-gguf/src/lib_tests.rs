@@ -267,7 +267,7 @@ fn a_released_view_reads_back_the_same() {
             );
         }
         Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
-            eprintln!("skip: mapped-page release is not implemented on this platform");
+            infr_testkit::note_skip(&"mapped-page release is not implemented on this platform");
         }
         Err(e) => panic!("release failed: {e}"),
     }

@@ -895,7 +895,7 @@ fn runnable_builds() -> Vec<Build> {
     };
     let i8_dot = be.caps().i8_dot;
     if !i8_dot {
-        say!("SKIPPED the exp_ int8 builds: no accelerated int8 dot");
+        infr_testkit::note_skip(&"the exp_ int8 builds: no accelerated int8 dot");
     }
     builds()
         .into_iter()
@@ -911,7 +911,7 @@ fn kq_gemv_matches_its_emulation() {
         .map(|b| direct_case(b, b.shapes()))
         .collect();
     if cases.is_empty() {
-        say!("SKIPPED kq_gemv: no Vulkan device");
+        infr_testkit::note_skip(&"kq_gemv: no Vulkan device");
         return;
     }
     run_direct_family("kq_gemv", cases);
@@ -937,11 +937,15 @@ fn planted_fault(what: &str, stem: &str, altered: impl Fn(&KqCase) -> Operands) 
         .expect("a build of the planted stem");
     let case = build.at(build.shapes()[2]);
     let Some(be) = backend(build.tune) else {
-        say!("SKIPPED the planted {what} of `{stem}`: no Vulkan device");
+        infr_testkit::note_skip(&format_args!(
+            "the planted {what} of `{stem}`: no Vulkan device"
+        ));
         return;
     };
     if build.kernel == Kernel::WarpI8 && !be.caps().i8_dot {
-        say!("SKIPPED the planted {what} of `{stem}`: no accelerated int8 dot");
+        infr_testkit::note_skip(&format_args!(
+            "the planted {what} of `{stem}`: no accelerated int8 dot"
+        ));
         return;
     }
     let ops = case.operands();

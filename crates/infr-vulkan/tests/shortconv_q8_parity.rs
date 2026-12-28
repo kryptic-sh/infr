@@ -176,7 +176,7 @@ fn check(be: &VulkanBackend, rows: usize, cc: usize, kconv: usize) {
 #[ignore = "requires a Vulkan GPU"]
 fn shortconv_q8_matches_shortconv_and_quant_q8_bit_for_bit() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     for (cc, kconv) in [(64usize, 4usize), (256, 4), (320, 3)] {

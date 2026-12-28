@@ -1508,7 +1508,9 @@ fn int8_decode_knobs_never_request_a_missing_build() {
             return; // no GPU — self-skip
         };
         if !be_.caps().i8_dot {
-            eprintln!("skip {name}: the int8 decode tier needs packed int8 dot");
+            infr_testkit::note_skip(&format_args!(
+                "{name}: the int8 decode tier needs packed int8 dot"
+            ));
             continue;
         }
         let (blk_elems, blk_bytes) = infr_core::decode_spec::block_layout(dt);
@@ -1644,7 +1646,7 @@ fn fused_linear_add_matches_unfused_for_every_row_band() {
     let fused_be = VulkanBackend::new_with(Arc::new(linear_test_cfg(true))).ok();
     let plain_be = VulkanBackend::new_with(Arc::new(linear_test_cfg(false))).ok();
     let (Some(be_fused), Some(be_plain)) = (fused_be, plain_be) else {
-        eprintln!("skip: no Vulkan-capable GPU");
+        infr_testkit::note_skip(&"no Vulkan-capable GPU");
         return;
     };
     let (in_f, out_f) = (256usize, 64usize);
@@ -1754,7 +1756,7 @@ fn fused_linear_add_matches_unfused_over_a_streamed_weight() {
             run_streamed_linear_add(true, m, in_f, out_f, &x, &res, &wbytes),
             run_streamed_linear_add(false, m, in_f, out_f, &x, &res, &wbytes),
         ) else {
-            eprintln!("skip: no Vulkan-capable GPU");
+            infr_testkit::note_skip(&"no Vulkan-capable GPU");
             return;
         };
         assert!(

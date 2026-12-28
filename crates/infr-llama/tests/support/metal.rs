@@ -69,7 +69,9 @@ fn measure_metal_tolerance() {
                 );
                 let tag = format!("model={key} prompt={i} len={}", case.prompts[i].len());
                 if reference_kv.is_some() && !reads_a_q8_cache(&m) {
-                    eprintln!("skip: {tag} pair={name}: the run kept an f16 KV cache");
+                    infr_testkit::note_skip(&format_args!(
+                        "{tag} pair={name}: the run kept an f16 KV cache"
+                    ));
                     continue;
                 }
                 let (same_kv, ..) = forced::measure_kv_reference(&reference, r, reference_kv);

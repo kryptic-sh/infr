@@ -148,7 +148,7 @@ fn check_layout(be: &VulkanBackend, rows: usize, nff: usize, lay: &Layout, seed:
 #[ignore = "requires a Vulkan GPU"]
 fn gelu_mul_q8_matches_gelu_mul_off_and_quant_q8_bit_for_bit() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     for rows in [1usize, 2, 4, 8] {

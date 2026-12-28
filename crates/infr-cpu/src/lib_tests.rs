@@ -101,10 +101,10 @@ fn with_placed_pool(name: &str, body: impl FnOnce(&CpuBackend) + Send) {
         .install(|| {
             let be = CpuBackend::new();
             if be.pool().placement.is_none() {
-                eprintln!(
-                    "SKIP {name}: no placement for four threads here (fewer than four \
+                infr_testkit::note_skip(&format_args!(
+                    "{name}: no placement for four threads here (fewer than four \
                      allowed cores, nothing to narrow, or default CPU sets)"
-                );
+                ));
                 return;
             }
             body(&be);

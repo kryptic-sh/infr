@@ -361,7 +361,7 @@ fn the_inputs_of_every_measured_f16_gemv_order_make_most_sums_round() {
 pub(super) fn measure_f16_orders() {
     for width in WIDTHS {
         let Some(be) = backend(width.tune) else {
-            say!("SKIPPED order f16_gemv: no Vulkan device");
+            infr_testkit::note_skip(&"order f16_gemv: no Vulkan device");
             return;
         };
         let device = device_of(&be);

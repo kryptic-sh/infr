@@ -359,7 +359,7 @@ mod tests {
         let discrete = devs.iter().map(|d| d.index).find(|&i| !class(i));
         let integrated = devs.iter().map(|d| d.index).find(|&i| class(i));
         let (Some(d), Some(ig)) = (discrete, integrated) else {
-            eprintln!("skip: needs one discrete and one integrated Vulkan device");
+            infr_testkit::note_skip(&"needs one discrete and one integrated Vulkan device");
             return;
         };
         let world = || vec![open(d), open(ig)];

@@ -85,7 +85,7 @@ fn limited_with(room: u64, mut cfg: Config) -> Option<VulkanBackend> {
     let probe = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
     let v = probe.vram();
     if !v.live {
-        eprintln!("skip: no VK_EXT_memory_budget, so no block is charged whole");
+        infr_testkit::note_skip(&"no VK_EXT_memory_budget, so no block is charged whole");
         return None;
     }
     let used = infr_testkit::settle::settled("the device's memory in use", || {
@@ -868,7 +868,9 @@ fn a_mapped_placement_is_one_heap_block_until_it_drops() {
     let mut ran = 0;
     for (name, case) in cases {
         let Some((ty, make)) = case else {
-            eprintln!("skip: {name}: this device has no memory type for it");
+            infr_testkit::note_skip(&format_args!(
+                "{name}: this device has no memory type for it"
+            ));
             continue;
         };
         ran += 1;
@@ -1032,7 +1034,9 @@ fn a_refused_allocation_leaves_no_half_made_block() {
     ];
     for (name, size, dedicated, is_asked, replanned) in cases {
         let Some(size) = size else {
-            eprintln!("skip: {name}: no candidate size commits that on this heap now");
+            infr_testkit::note_skip(&format_args!(
+                "{name}: no candidate size commits that on this heap now"
+            ));
             continue;
         };
         let before = (books(), be.device_memory_allocations());
@@ -1250,7 +1254,7 @@ fn a_ring_slot_larger_than_the_bar_lands_in_host_ram() {
             .property_flags
             .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
     {
-        eprintln!("skip: no separate device-local host-visible type on this device");
+        infr_testkit::note_skip(&"no separate device-local host-visible type on this device");
         return;
     }
     props.memory_heaps[props.memory_types[bar].heap_index as usize].size = 64 * MIB;
@@ -1695,11 +1699,11 @@ impl<'a> Room<'a> {
                 )
             }
         };
-        eprintln!(
-            "skip: {step}: {why}, for {window:?}, readings before the filler {before:?}, \
+        infr_testkit::note_skip(&format_args!(
+            "{step}: {why}, for {window:?}, readings before the filler {before:?}, \
              (predicted leftover, room right after, room settled after) of each filler \
              {missed:?}"
-        );
+        ));
         None
     }
 
@@ -1734,13 +1738,13 @@ impl<'a> Room<'a> {
 
     /// Print that `step` is skipped, with the readings and the margin they overran.
     fn skipped(&self, step: &str) {
-        eprintln!(
-            "skip: {step}: the room left {:?} (a margin of {} B either side of its middle), \
+        infr_testkit::note_skip(&format_args!(
+            "{step}: the room left {:?} (a margin of {} B either side of its middle), \
              readings {:?}",
             self.window,
             (self.window.end - self.window.start) / 2,
             self.seen
-        );
+        ));
     }
 }
 
@@ -1803,7 +1807,9 @@ fn the_refusal_trims_the_kept_blocks() {
     // The kept blocks are what the step below trims, and a refusal that trims them cannot be
     // undone: a step above that lost them leaves the step below nothing to test.
     if !intact {
-        eprintln!("skip: the kept blocks were trimmed before the next step placed its room");
+        infr_testkit::note_skip(
+            &"the kept blocks were trimmed before the next step placed its room",
+        );
         return;
     }
     the_kept_blocks_are_trimmed_when_not_even_the_request_block_fits(&be, ty, size, own);
@@ -2000,7 +2006,9 @@ fn a_kv_buffer_takes_vram_kept_by_empty_blocks() {
         return;
     };
     if !be.spill_armed() {
-        eprintln!("skip: kv.overflow's placement is not armed on this device (unified memory)");
+        infr_testkit::note_skip(
+            &"kv.overflow's placement is not armed on this device (unified memory)",
+        );
         return;
     }
     // The placement's price of a KV buffer is probed once, with allocations of its own: done
@@ -2066,11 +2074,13 @@ fn a_uma_buffer_takes_device_local_room_kept_by_empty_blocks() {
         .primary_type
         .is_none()
     {
-        eprintln!("skip: not a unified-memory device with an overflow heap");
+        infr_testkit::note_skip(&"not a unified-memory device with an overflow heap");
         return;
     }
     if !be.shared.has_mem_budget {
-        eprintln!("skip: no VK_EXT_memory_budget, so empty blocks are not reclaimable room");
+        infr_testkit::note_skip(
+            &"no VK_EXT_memory_budget, so empty blocks are not reclaimable room",
+        );
         return;
     }
     let empty = keep_empty_blocks(&be);
@@ -2132,12 +2142,12 @@ fn a_uma_buffer_spills_to_host_when_device_local_room_is_below_margin() {
         .placement(crate::BufferClass::UmaSpill)
         .primary_type
     else {
-        eprintln!("skip: not a unified-memory device with an overflow heap");
+        infr_testkit::note_skip(&"not a unified-memory device with an overflow heap");
         return;
     };
     if !be.shared.has_mem_budget {
-        eprintln!(
-            "skip: no VK_EXT_memory_budget, so device-local room does not follow allocations"
+        infr_testkit::note_skip(
+            &"no VK_EXT_memory_budget, so device-local room does not follow allocations",
         );
         return;
     }
@@ -2151,17 +2161,17 @@ fn a_uma_buffer_spills_to_host_when_device_local_room_is_below_margin() {
     };
     let dl_room = room();
     let Some(filler_total) = dl_room.checked_sub(MARGIN + LEAVE).filter(|&f| f >= MIB) else {
-        eprintln!(
-            "skip: device-local room ({dl_room} B) is too small for the filler and spill margin"
-        );
+        infr_testkit::note_skip(&format_args!(
+            "device-local room ({dl_room} B) is too small for the filler and spill margin"
+        ));
         return;
     };
     let total_room = guard_room(&be);
     if total_room < filler_total + BUF_SIZE + LEAVE {
-        eprintln!(
-            "skip: total UMA room ({total_room} B) cannot hold the filler ({filler_total} B) \
+        infr_testkit::note_skip(&format_args!(
+            "total UMA room ({total_room} B) cannot hold the filler ({filler_total} B) \
              and spilled buffer ({BUF_SIZE} B)"
-        );
+        ));
         return;
     }
     let max_chunk = be

@@ -115,7 +115,7 @@ pub(super) fn reader_with_room(room: u64) -> Option<&'static infr_vulkan::Vulkan
     match device_holds(reader, room) {
         Ok(()) => Some(reader),
         Err(why) => {
-            eprintln!("skip: {why}");
+            infr_testkit::note_skip(&why);
             None
         }
     }

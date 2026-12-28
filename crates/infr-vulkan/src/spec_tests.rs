@@ -208,7 +208,9 @@ pub mod tests {
                     e.contains("lanes") || e.contains("cannot pin a subgroup size of 64"),
                     "width {width} force_wave64={force_wave64}: {e}"
                 );
-                println!("SKIPPED width {width} force_wave64={force_wave64}: {e}");
+                infr_testkit::note_skip(&format_args!(
+                    "width {width} force_wave64={force_wave64}: {e}"
+                ));
                 None
             }
         }

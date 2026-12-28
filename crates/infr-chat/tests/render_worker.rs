@@ -219,7 +219,7 @@ fn a_worker_is_given_nothing_it_does_not_need() {
             let limits = std::fs::read_to_string("/proc/self/limits").unwrap();
             let core = limits.lines().find(|l| l.starts_with("Max core file size"));
             assert_eq!(core.unwrap().split_whitespace().nth(5), Some("0"), "{e}");
-            eprintln!("SKIP: a core limit of 0 hides the worker's files and environment");
+            infr_testkit::note_skip(&"a core limit of 0 hides the worker's files and environment");
         }
         files => assert_no_other_file_or_variable(&worker, open_files(files.unwrap())),
     }

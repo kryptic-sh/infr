@@ -91,11 +91,11 @@ fn attention_prefill_flash_hd256_matches_cpu() {
         return;
     }
     if be.max_shared_memory_bytes() < crate::recorder::flash_hd256_tile_shared_bytes() {
-        eprintln!(
-            "skip: {NAME} needs {} B of shared memory, the device has {}",
+        infr_testkit::note_skip(&format_args!(
+            "{NAME} needs {} B of shared memory, the device has {}",
             crate::recorder::flash_hd256_tile_shared_bytes(),
             be.max_shared_memory_bytes()
-        );
+        ));
         return;
     }
     for &(q_len, kv_len, nh, nkv) in &[
@@ -234,8 +234,8 @@ fn attention_prefill_flash_coopmat2_matches_cpu() {
         return;
     }
     if !be.caps().coopmat2 {
-        eprintln!(
-            "skip: attention_prefill_flash_coopmat2_matches_cpu needs VK_NV_cooperative_matrix2"
+        infr_testkit::note_skip(
+            &"attention_prefill_flash_coopmat2_matches_cpu needs VK_NV_cooperative_matrix2",
         );
         return;
     }
@@ -1060,10 +1060,10 @@ fn attn_flash_warp_tiles_bitwise(name: &str, fresh_acc: bool) {
     }
     let need = 64 * crate::FLASH_SHARED_PER_ROW;
     if big.max_shared_memory_bytes() < need {
-        eprintln!(
-            "skip: {name} needs {need} B of shared memory for the 64-row tile, the device has {}",
+        infr_testkit::note_skip(&format_args!(
+            "{name} needs {need} B of shared memory for the 64-row tile, the device has {}",
             big.max_shared_memory_bytes()
-        );
+        ));
         return;
     }
     let own = be_with(|v| {
@@ -1198,7 +1198,9 @@ fn attn_flash_warp_tiles_bitwise(name: &str, fresh_acc: bool) {
                 }
                 bda_ran = true;
             }
-            _ => eprintln!("skip: {name} BDA leg, the KV buffers have no device address"),
+            _ => infr_testkit::note_skip(&format_args!(
+                "{name} BDA leg, the KV buffers have no device address"
+            )),
         }
         println!(
             "{name}: q={q_len} kv={kv_len} splits={splits} stale_kv={stale_kv} \

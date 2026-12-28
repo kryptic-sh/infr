@@ -185,7 +185,7 @@ fn assert_blocks_equal(got: &[u8], want: &[u8], read: &[f32], bb: usize, what: &
 #[ignore = "requires a Vulkan GPU"]
 fn the_gpu_kv_stores_match_the_host_quantizers() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     eprintln!("device: {}", be.capabilities().name);

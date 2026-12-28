@@ -1018,7 +1018,7 @@ mod tests {
     #[test]
     fn packed_group_bytes_matches_a_real_pack() {
         if !is_x86_feature_detected!("avx2") {
-            eprintln!("SKIP packed_group_bytes_matches_a_real_pack: no AVX2");
+            infr_testkit::note_skip(&"packed_group_bytes_matches_a_real_pack: no AVX2");
             return;
         }
         let nb = 3;

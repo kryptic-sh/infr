@@ -559,7 +559,7 @@ fn op_linear_dispatch_awkward_in_f_all_quants() {
 #[test]
 fn q4k_q6k_avx512bw_match_the_scalar_kernels_bitwise() {
     if !is_x86_feature_detected!("avx512bw") {
-        eprintln!("SKIP q4k_q6k_avx512bw_match_the_scalar_kernels_bitwise: no avx512bw");
+        infr_testkit::note_skip(&"q4k_q6k_avx512bw_match_the_scalar_kernels_bitwise: no avx512bw");
         return;
     }
     let mut ran = 0;

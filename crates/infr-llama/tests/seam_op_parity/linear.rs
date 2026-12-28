@@ -404,7 +404,7 @@ fn kquant_linear_within_int8_bound(
     tile: KqTile,
 ) {
     let Some(vk) = gpu() else {
-        eprintln!("kquant_linear_{dt:?}: no Vulkan device — skipped");
+        infr_testkit::note_skip(&format_args!("kquant_linear_{dt:?}: no Vulkan device"));
         return;
     };
     let bank = kq_bank(dt, w_off + out_f * in_f, 0x5eed ^ dt as u64);
@@ -595,11 +595,11 @@ fn kq_lin(
 #[ignore = "requires a Vulkan GPU"]
 fn kquant_quant_memo_matches_per_projection_quantization() {
     let Some(vk) = gpu() else {
-        eprintln!("kquant_quant_memo: no Vulkan device — skipped");
+        infr_testkit::note_skip(&"kquant_quant_memo: no Vulkan device");
         return;
     };
     if !vk.int8_coopmat_prefill() {
-        eprintln!("kquant_quant_memo: no int8 coopmat GEMM on this device — skipped");
+        infr_testkit::note_skip(&"kquant_quant_memo: no int8 coopmat GEMM on this device");
         return;
     }
     let dt = DType::Q4K;

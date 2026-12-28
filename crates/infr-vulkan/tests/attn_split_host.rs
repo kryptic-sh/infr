@@ -199,7 +199,7 @@ fn check(be: &VulkanBackend, kv_len: usize, chunk: usize) {
 #[ignore = "requires a Vulkan GPU"]
 fn split_attention_matches_the_host_at_every_chunk_count() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // Chunk counts on both sides of the combine's batches of 8, each with a ragged last chunk.

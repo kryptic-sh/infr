@@ -327,7 +327,7 @@ fn quant_act(x: &[f32]) -> Vec<f32> {
 #[ignore = "requires a Vulkan GPU"]
 fn paged_mmq_expert_gemm_matches_host_under_eviction() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // NB: no i8_dot capability gate here — the production caller (`execute_paged_moe`'s batched
@@ -545,7 +545,7 @@ fn paged_mmq_expert_gemm_matches_host_under_eviction() {
 #[ignore = "requires a Vulkan GPU"]
 fn paged_mmq_expert_gemm_new_formats_matches_host() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (k, n, n_expert) = (256usize, 64usize, 5usize);

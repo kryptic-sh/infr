@@ -222,14 +222,14 @@ mod tests {
         let handle = match ImportHandle::query(&be, host_alloc) {
             Ok(handle) => handle,
             Err(why) => {
-                eprintln!("skip: host allocations: {why}");
+                infr_testkit::note_skip(&format_args!("host allocations: {why}"));
                 return;
             }
         };
         let align = handle.align();
         let probe = AlignedBytes::zeroed(align, align);
         let Ok(asked) = ask(handle, &probe) else {
-            eprintln!("skip: no memory type takes a host allocation import");
+            infr_testkit::note_skip(&"no memory type takes a host allocation import");
             return;
         };
         let types = asked.types();
@@ -247,7 +247,7 @@ mod tests {
                 ask(handle, host).ok()?.import(ty).ok()
             });
         let Some(imported) = imported else {
-            eprintln!("skip: the driver refused every import");
+            infr_testkit::note_skip(&"the driver refused every import");
             return;
         };
         assert_eq!(

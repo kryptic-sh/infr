@@ -22,12 +22,14 @@ use infr_vulkan::VulkanBackend;
 fn mmq_gemm_reads_no_activation_rows_past_m() {
     let log = gpuav_support::enable("mmq-scratch");
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let caps = be.capabilities();
     if caps.f16_coopmat() || !caps.i8_dot {
-        eprintln!("skip: the dense mmq GEMM is reached only without f16 coopmat and with int8 dot");
+        infr_testkit::note_skip(
+            &"the dense mmq GEMM is reached only without f16 coopmat and with int8 dot",
+        );
         return;
     }
     // m past the GEMV tiers and not a multiple of the 64-row tile.

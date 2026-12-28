@@ -400,10 +400,10 @@ fn the_context_fit_reads_the_room_with_the_upload_staging_freed() {
         .staging_ring
         .expect("a single-device Vulkan session records its staging ring");
     if at_load_end == 0 {
-        eprintln!(
-            "skip: {} wrote the weights without the staging ring",
+        infr_testkit::note_skip(&format_args!(
+            "{} wrote the weights without the staging ring",
             sess.be.capabilities().name
-        );
+        ));
         return;
     }
     assert_eq!(
@@ -607,39 +607,41 @@ fn weight_commit_over_floor_by_model() {
         in_use();
         let free = reader.driver_vram().available;
         if file_bytes.saturating_add(256 * MIB) > free {
-            eprintln!(
-                "skip: {name} ({file_bytes} bytes) does not fit the {free} bytes the device has free"
-            );
+            infr_testkit::note_skip(&format_args!(
+                "{name} ({file_bytes} bytes) does not fit the {free} bytes the device has free"
+            ));
             continue;
         }
         let model = load(&path, u64::MAX, Some(MIN_SESSION_CTX));
         let mut sess = match model.vulkan_session_default() {
             Ok(sess) => sess,
             Err(e) => {
-                eprintln!("skip: {name}: the session did not open: {e}");
+                infr_testkit::note_skip(&format_args!("{name}: the session did not open: {e}"));
                 continue;
             }
         };
         if sess.ext.0.is_dense_stream_fit() {
-            eprintln!("skip: {name} loads streamed, not resident");
+            infr_testkit::note_skip(&format_args!("{name} loads streamed, not resident"));
             continue;
         }
         let heaps_before = sess.be.heap_readings();
         if let Err(e) =
             model.generate_vulkan_session(&mut sess, "The capital of France is", 1, None, |_| {})
         {
-            eprintln!("skip: {name}: the load failed: {e}");
+            infr_testkit::note_skip(&format_args!("{name}: the load failed: {e}"));
             continue;
         }
         // A paged fit uploads only the weights it keeps resident, so `resident_floor` (every
         // expert counted) is not its floor.
         if sess.be.moe_paged() || sess.be.dense_paged() {
-            eprintln!("skip: {name} loads paged, not resident");
+            infr_testkit::note_skip(&format_args!("{name} loads paged, not resident"));
             continue;
         }
         let (_, kv) = slot(&sess);
         let Some(mid) = kv.heaps_after_load.as_ref() else {
-            eprintln!("skip: {name}: the cold init recorded no heap readings");
+            infr_testkit::note_skip(&format_args!(
+                "{name}: the cold init recorded no heap readings"
+            ));
             continue;
         };
         let floor = resident_floor(&model, &sess.be);

@@ -376,7 +376,7 @@ fn check(c: &Case, tune: &[(&str, &str)]) -> &'static str {
 #[ignore = "requires a Vulkan GPU"]
 fn streamed_float_decode_matches_resident() {
     if infr_testkit::gpu_or_skip(VulkanBackend::new()).is_none() {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     }
     for c in [
@@ -414,7 +414,7 @@ fn streamed_float_decode_matches_resident() {
 #[ignore = "requires a Vulkan GPU"]
 fn streamed_float_prefill_matches_resident() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     prefill(be, &[]);
@@ -445,7 +445,7 @@ fn pinned_prefill(fresh_acc: bool) {
         ("gemm.coopmat_fresh_acc", pin.as_str()),
     ];
     let Some(be) = infr_testkit::gpu_or_skip(backend(&tune)) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     if !be.capabilities().f16_coopmat() {

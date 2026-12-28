@@ -857,7 +857,7 @@ mod tests {
         assert_eq!(gemms(&default), ["native_gemm_fma_f16"], "{default:?}");
         assert_eq!(gemms(&off), ["native_gemm_fma_f16"], "{off:?}");
         if !coopmat {
-            eprintln!("skip the `true` arm: this device has no f16 cooperative matrices");
+            infr_testkit::note_skip(&"the `true` arm: this device has no f16 cooperative matrices");
             return;
         }
         let (_, on) = run(Some("true"));

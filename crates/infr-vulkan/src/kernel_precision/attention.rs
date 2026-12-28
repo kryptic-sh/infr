@@ -274,7 +274,7 @@ fn a_planted_dropped_p_rounding_exceeds_the_bound() {
     let case = PLANTED_NC_FA;
     let inp = attn_inputs(&case, 0xd09);
     let Some(r) = run_attention(&case, &inp, scale_f32(case.hd)) else {
-        say!("SKIPPED the planted dropped P rounding: no Vulkan device");
+        infr_testkit::note_skip(&"the planted dropped P rounding: no Vulkan device");
         return;
     };
     let (own, _) = check_dispatch(&r.tags, case.stem).expect("the nc_fa dispatch");
@@ -352,14 +352,14 @@ fn a_planted_wrong_kv_tile_exceeds_the_bound() {
     );
     let inp = ramp_inputs(&case, 0x711e);
     let Some(r) = run_attention(&case, &inp, scale_f32(case.hd)) else {
-        say!("SKIPPED the planted wrong KV tile: no Vulkan device");
+        infr_testkit::note_skip(&"the planted wrong KV tile: no Vulkan device");
         return;
     };
     if !r.coopmat {
-        say!(
-            "SKIPPED the planted wrong KV tile on {}: no kernel there rounds P per block of keys",
+        infr_testkit::note_skip(&format_args!(
+            "the planted wrong KV tile on {}: no kernel there rounds P per block of keys",
             r.device
-        );
+        ));
         return;
     }
     let (prec, _) = check_dispatch(&r.tags, &r.stem).expect("the flash dispatch");
@@ -419,7 +419,7 @@ fn a_planted_missing_q_scale_exceeds_the_bound() {
     );
     let inp = attn_inputs(&case, 0x5ca1e);
     let Some(r) = run_attention(&case, &inp, 1.0) else {
-        say!("SKIPPED the planted missing Q scale: no Vulkan device");
+        infr_testkit::note_skip(&"the planted missing Q scale: no Vulkan device");
         return;
     };
     let (prec, _) = check_dispatch(&r.tags, case.stem).expect("the decode dispatch");
@@ -461,15 +461,15 @@ fn a_planted_missing_q_scale_on_the_hd256_flash_build_exceeds_the_bound() {
     );
     let inp = attn_inputs(&case, 0x5ca1e);
     let Some(r) = run_attention(&case, &inp, 1.0) else {
-        say!("SKIPPED the planted missing Q scale: no Vulkan device");
+        infr_testkit::note_skip(&"the planted missing Q scale: no Vulkan device");
         return;
     };
     if !r.coopmat {
-        say!(
-            "SKIPPED the planted missing Q scale on {}: no cooperative matrices for the flash \
+        infr_testkit::note_skip(&format_args!(
+            "the planted missing Q scale on {}: no cooperative matrices for the flash \
              build",
             r.device
-        );
+        ));
         return;
     }
     let (prec, _) = check_dispatch(&r.tags, &r.stem).expect("the flash dispatch");
@@ -523,18 +523,17 @@ fn a_planted_mrows_missing_q_scale_exceeds_the_bound() {
     for case in PLANTED_MROWS_CASES {
         let inp = attn_inputs(&case, 0x5ca1e);
         let Some(r) = run_attention(&case, &inp, 1.0) else {
-            say!(
-                "SKIPPED the planted mrows missing Q scale (`{}`): no Vulkan device",
+            infr_testkit::note_skip(&format_args!(
+                "the planted mrows missing Q scale (`{}`): no Vulkan device",
                 case.stem
-            );
+            ));
             return;
         };
         if let Some(why) = unreachable_reason(&case, &r) {
-            say!(
-                "SKIPPED the planted mrows missing Q scale (`{}`) on {}: {why}",
-                case.stem,
-                r.device
-            );
+            infr_testkit::note_skip(&format_args!(
+                "the planted mrows missing Q scale (`{}`) on {}: {why}",
+                case.stem, r.device
+            ));
             continue;
         }
         let (prec, _) = check_dispatch(&r.tags, case.stem).expect("the mrows dispatch");
@@ -575,18 +574,17 @@ fn a_planted_mrows_wrong_p_precision_exceeds_the_bound() {
     for case in PLANTED_MROWS_CASES {
         let inp = attn_inputs(&case, 0xd09);
         let Some(r) = run_attention(&case, &inp, scale_f32(case.hd)) else {
-            say!(
-                "SKIPPED the planted mrows wrong P precision (`{}`): no Vulkan device",
+            infr_testkit::note_skip(&format_args!(
+                "the planted mrows wrong P precision (`{}`): no Vulkan device",
                 case.stem
-            );
+            ));
             return;
         };
         if let Some(why) = unreachable_reason(&case, &r) {
-            say!(
-                "SKIPPED the planted mrows wrong P precision (`{}`) on {}: {why}",
-                case.stem,
-                r.device
-            );
+            infr_testkit::note_skip(&format_args!(
+                "the planted mrows wrong P precision (`{}`) on {}: {why}",
+                case.stem, r.device
+            ));
             continue;
         }
         let (own, _) = check_dispatch(&r.tags, case.stem).expect("the mrows dispatch");
@@ -792,10 +790,10 @@ pub(super) fn measure_attention_orders() {
         let inp = exact_inputs(case);
         let Some(r) = run_case(case, &inp, scale_f32(case.hd)) else {
             skipped += 1;
-            say!(
-                "SKIPPED attention order {class} (`{}`): no Vulkan device",
+            infr_testkit::note_skip(&format_args!(
+                "attention order {class} (`{}`): no Vulkan device",
                 case.stem
-            );
+            ));
             continue;
         };
         let prec = match check_dispatch(&r.tags, &r.stem) {
@@ -805,11 +803,10 @@ pub(super) fn measure_attention_orders() {
             Err(why) => match unreachable_reason(case, &r) {
                 Some(reason) => {
                     skipped += 1;
-                    say!(
-                        "SKIPPED attention order {class} (`{}`) on {}: {reason}",
-                        case.stem,
-                        r.device
-                    );
+                    infr_testkit::note_skip(&format_args!(
+                        "attention order {class} (`{}`) on {}: {reason}",
+                        case.stem, r.device
+                    ));
                     continue;
                 }
                 None => panic!("attention order {class} on {}: {why}", r.device),

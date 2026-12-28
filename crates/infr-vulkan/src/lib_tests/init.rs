@@ -155,7 +155,7 @@ fn config_push_desc_forces_the_pooled_fallback() {
     let available = dflt.shared.push_descriptor.is_some();
     drop(dflt);
     if !available {
-        eprintln!("skip: this device does not expose VK_KHR_push_descriptor");
+        infr_testkit::note_skip(&"this device does not expose VK_KHR_push_descriptor");
         return;
     }
     assert!(

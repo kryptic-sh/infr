@@ -34,18 +34,16 @@ fn with_chain_vulkan(
     check: impl FnOnce(&Config),
     body: impl FnOnce(&infr_vulkan::VulkanBackend, &Q35Run<'_>),
 ) {
-    use std::io::Write;
     let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
         return;
     };
     let name = infr_core::backend::Backend::capabilities(&vk).name;
     let chain = infr_core::backend::Backend::max_decode_chain(&vk);
     if chain < 2 {
-        let _ = writeln!(
-            std::io::stderr().lock(),
-            "skip: {name} runs a decode chain of {chain}, so no chain or prefill-boundary \
-             snapshot happens and the snapshot tests cannot exercise it"
-        );
+        infr_testkit::note_skip(&format_args!(
+            "{name} runs a decode chain of {chain}, so no chain or prefill-boundary snapshot \
+             happens and the snapshot tests cannot exercise it"
+        ));
         return;
     }
     with_vulkan_run(&vk, tag, model, ec, ctx, check, body);
@@ -184,17 +182,15 @@ fn only_a_chained_recurrent_stop_resumes_at_the_boundary() {
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn a_chained_generation_ended_by_an_end_token_resumes_at_the_boundary_vulkan() {
-    use std::io::Write;
     let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
         return;
     };
     let chain = infr_core::backend::Backend::max_decode_chain(&vk);
     drop(vk);
     if chain < 2 {
-        let _ = writeln!(
-            std::io::stderr().lock(),
-            "skip: a decode chain of {chain} runs no chain past an end token"
-        );
+        infr_testkit::note_skip(&format_args!(
+            "a decode chain of {chain} runs no chain past an end token"
+        ));
         return;
     }
     const N: usize = 12;

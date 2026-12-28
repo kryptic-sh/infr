@@ -333,7 +333,7 @@ fn nc_gemm_split_grid_matches_unsplit() {
     let mut ran = 0;
     for (name, offered, sizes, gemm) in &cases {
         if !offered {
-            eprintln!("skip: {name} needs packed int8 dot");
+            infr_testkit::note_skip(&format_args!("{name} needs packed int8 dot"));
             continue;
         }
         for m in MS {
@@ -961,7 +961,7 @@ fn gemm_warp_tile_choice_respects_tuning() {
 fn matmul_fma_wide_matches_fma_and_cpu() {
     use infr_core::DType;
     let Some(be) = infr_testkit::gpu_or_skip(crate::VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let max_shared = be.caps().max_shared_memory_bytes;
@@ -1166,7 +1166,7 @@ fn kq_fma_gemm_streamed_matches_resident_and_repeats() {
             let mpad = M.div_ceil(64) * 64;
             for bn in crate::kernels::KQ_FMA_BN {
                 if crate::kernels::native_gemm_kq_fma_shared_bytes(bn) > shared {
-                    eprintln!("skip {dt:?} t{bn}: shared memory too small");
+                    infr_testkit::note_skip(&format_args!("{dt:?} t{bn}: shared memory too small"));
                     continue;
                 }
                 for s in [1, splits] {

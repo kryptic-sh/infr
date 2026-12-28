@@ -360,7 +360,7 @@ fn q6k_fused_quantize_mrow_matches_quantize_then_mrow() {
             vk.tune.pin("mmv_mrow.o4_max_in_f", "0");
         });
         if !be.capabilities().i8_dot {
-            eprintln!("skip: the int8 mrow GEMV needs packed int8 dot");
+            infr_testkit::note_skip(&"the int8 mrow GEMV needs packed int8 dot");
             return;
         }
         let w = be.alloc(wsrc.len(), BufferUsage::Weights).unwrap();
@@ -432,7 +432,7 @@ fn backend_with_kq_fma(on: bool) -> Option<VulkanBackend> {
     let cfg = infr_testkit::gpu_env::env_config_with_tune(&[("gemv.kq_fma", value)]);
     let be = infr_testkit::gpu_or_skip(VulkanBackend::new_with(std::sync::Arc::new(cfg)));
     if be.is_none() {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
     }
     be
 }
@@ -500,7 +500,7 @@ fn linear_f32_v4_matches_host() {
 #[ignore = "requires a Vulkan GPU"]
 fn linear_f32_mo_covers_a_vocabulary_wide_output() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     const IN_F: usize = 8;

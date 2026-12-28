@@ -499,10 +499,10 @@ fn staged_flash_builds_fit(test: &str, builds: &str, shared: u32, left: &str) ->
     let fits = flash_tile_fits(shared, 32, true);
     if !fits {
         let need = flash_tile_shared_bytes(32, true);
-        eprintln!(
-            "skip: {test} needs {need} B of shared memory for the BM=32 tile of {builds}, the \
+        infr_testkit::note_skip(&format_args!(
+            "{test} needs {need} B of shared memory for the BM=32 tile of {builds}, the \
              device has {shared}; {left}"
-        );
+        ));
     }
     fits
 }

@@ -315,10 +315,10 @@ fn emulated_attention_on(
     // The kernels under test are cooperative-matrix SPIR-V, which a device without the f16 tile
     // never dispatches.
     if !g.f16_coopmat {
-        eprintln!(
-            "skip: {key} on {config}: the device has no f16 cooperative matrix (or the \
+        infr_testkit::note_skip(&format_args!(
+            "{key} on {config}: the device has no f16 cooperative matrix (or the \
              configuration turns it off), so no prefill takes the coopmat attention kernels"
-        );
+        ));
         return;
     }
     let report = g
@@ -654,11 +654,11 @@ fn the_decode_report_of_a_gpu_run_files_the_int8_gemv_orders() {
                 assert!(op.orders.is_empty(), "an unmeasured device filed {op:?}");
             }
         }
-        eprintln!(
-            "skip: no int8 sum order is declared for driver {:?}, arch {:?} ({int8}): checked that \
+        infr_testkit::note_skip(&format_args!(
+            "no int8 sum order is declared for driver {:?}, arch {:?} ({int8}): checked that \
              no op filed one; that each int8 GEMV files its order was NOT checked",
             g.device_driver, g.device_arch
-        );
+        ));
         return;
     }
     let decode = &report.decode;

@@ -536,7 +536,7 @@ fn multi_row_dequant_and_int8_gemvs_hold_past_the_group_limit() {
         vk.tune.pin("mmv_mrow.m1_decode", "false");
         let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
         if !be.capabilities().i8_dot {
-            eprintln!("skip: the int8 mrow GEMV needs packed int8 dot");
+            infr_testkit::note_skip(&"the int8 mrow GEMV needs packed int8 dot");
             return;
         }
         let w = upload(&be, &pad_to_u32_align(&bank), BufferUsage::Weights);
@@ -719,7 +719,7 @@ fn backend_with_kq_fma(on: bool) -> Option<VulkanBackend> {
     ]);
     let be = infr_testkit::gpu_or_skip(VulkanBackend::new_with(std::sync::Arc::new(cfg)));
     if be.is_none() {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
     }
     be
 }
@@ -972,7 +972,7 @@ fn kq_warp_gemv_and_mrow_parity() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new_with(std::sync::Arc::new(
         infr_testkit::gpu_env::env_config_with_tune(&[]),
     ))) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let shapes = [
@@ -1221,11 +1221,11 @@ fn kq_warp_i8_gemv_and_mrow_parity() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new_with(std::sync::Arc::new(
         infr_testkit::gpu_env::env_config_with_tune(&[]),
     ))) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     if !be.capabilities().i8_dot {
-        eprintln!("skip: device lacks an accelerated int8 dot");
+        infr_testkit::note_skip(&"device lacks an accelerated int8 dot");
         return;
     }
     const REL: f64 = 2e-5;
@@ -1393,7 +1393,7 @@ fn kq_warp_act_selects_the_kernel_family_through_the_adapter() {
             return;
         };
         if act == "exp_int8" && !be.capabilities().i8_dot {
-            eprintln!("skip int8: device lacks an accelerated int8 dot");
+            infr_testkit::note_skip(&"int8: device lacks an accelerated int8 dot");
             continue;
         }
         be.record_precision();

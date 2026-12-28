@@ -187,7 +187,7 @@ fn check_scatter(be: &VulkanBackend, prescaled: bool, dst_is_a: bool, ne: usize)
 fn moe_residual_epilogues_match_unfused_accumulate_add_bit_for_bit() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(Config::default())))
     else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     for ne in [510usize, 512] {

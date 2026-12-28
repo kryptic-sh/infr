@@ -158,7 +158,7 @@ pub(super) fn run_direct_family(id: &str, cases: Vec<DirectCase>) {
                 "{id}: no device opened for `{}` after {ran} cases",
                 case.label
             );
-            say!("SKIPPED {id}: no Vulkan device");
+            infr_testkit::note_skip(&format_args!("{id}: no Vulkan device"));
             return;
         };
         ran += 1;
@@ -207,8 +207,13 @@ pub(super) fn run_direct_family(id: &str, cases: Vec<DirectCase>) {
 pub(super) fn measure_direct_orders(what: &str, cases: Vec<DirectCase>) {
     for case in &cases {
         match run_direct(case) {
-            None => say!("SKIPPED order {what} `{}`: no Vulkan device", case.judged),
-            Some((Err(why), _)) => say!("SKIPPED order {what} `{}`: {why}", case.judged),
+            None => infr_testkit::note_skip(&format_args!(
+                "order {what} `{}`: no Vulkan device",
+                case.judged
+            )),
+            Some((Err(why), _)) => {
+                infr_testkit::note_skip(&format_args!("order {what} `{}`: {why}", case.judged))
+            }
             Some((Ok(j), dev)) => {
                 for (model, d, n) in j.order {
                     if d == 0 {

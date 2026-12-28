@@ -1550,7 +1550,7 @@ fn gpu_seam_tolerance_goes_red_on_a_scaled_weight() {
     let scaled = forced::open_case_scaled("synthetic-f32", Some((RED_TENSOR, RED_SCALE)))
         .expect("synthetic model");
     if forced::open_backend().is_none() {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     }
     let on = infr_llama::seam::ForcedOn::Vulkan;
@@ -1578,7 +1578,7 @@ fn gpu_seam_tolerance_prefill_head_leaves_decode_unchanged() {
     let _guard = forced::watchdog("the prefill-head check", forced::GATE_TIMEOUT);
     let case = forced::open_case("synthetic-f32").expect("synthetic model");
     if forced::open_backend().is_none() {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     }
     let ids = &case.prompts[2];
@@ -1667,7 +1667,7 @@ fn gpu_seam_tolerance_float_runs_build_no_int8_kernel() {
         return;
     };
     if forced::open_backend().is_none() {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     }
     let r = forced::forced_reference(&case.model, &case.prompts[1], 4);
@@ -2153,7 +2153,9 @@ fn gpu_seam_tolerance_precision_reports_a_mixed_decode() {
         r.decode
     );
     if !int8_math(&r.decode) {
-        eprintln!("skip: this device's decode runs no int8 kernel, so nothing mixes with f32");
+        infr_testkit::note_skip(
+            &"this device's decode runs no int8 kernel, so nothing mixes with f32",
+        );
         return;
     }
     let classes: Vec<MathClass> = r.decode.linear.iter().map(|m| m.class()).collect();
@@ -2372,7 +2374,7 @@ fn gpu_seam_tolerance_own_routing_is_the_selection_it_runs() {
     let _guard = forced::watchdog("the own-routing check", forced::GATE_TIMEOUT);
     let case = forced::open_case(forced::SYNTHETIC_MOE).expect("synthetic model");
     if forced::open_backend().is_none() {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     }
     let r = forced::forced_reference(&case.model, &case.prompts[2], forced::N_DECODE);
@@ -2451,7 +2453,7 @@ fn paged_experts_are_the_resident_bits(key: &str) {
     let _guard = forced::watchdog("the paged-experts check", forced::GATE_TIMEOUT);
     let case = forced::open_case(key).expect("synthetic model");
     if forced::open_backend().is_none() {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     }
     let prompt = &case.prompts[2];
@@ -2492,10 +2494,10 @@ fn paged_experts_are_the_resident_bits(key: &str) {
             // whose MoE expert budget leaves the experts no room), so there is no resident run
             // here to hold the paged one to. A resident decode that stopped replaying for another
             // reason fails the gate's greedy check, which counts recordings, on every other device.
-            eprintln!(
-                "skip: {name}: the resident generation made no decode recording; this device \
+            infr_testkit::note_skip(&format_args!(
+                "{name}: the resident generation made no decode recording; this device \
                  pages the synthetic MoE without paging.cache"
-            );
+            ));
             continue;
         }
         let paged = generate(true);
@@ -2559,7 +2561,7 @@ fn gpu_seam_tolerance_static_decode_is_the_replayed_bits() {
     use infr_llama::seam::{ForcedOn, PrefillHead};
     let _guard = forced::watchdog("the static-decode check", forced::GATE_TIMEOUT);
     if forced::open_backend().is_none() {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     }
     for key in [forced::SYNTHETIC_MOE, "synthetic-f32"] {

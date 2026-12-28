@@ -25,11 +25,11 @@ fn synth_bytes(n: usize, seed: usize) -> Vec<u8> {
 #[ignore = "requires a Vulkan GPU"]
 fn warp_ag_isa_probe() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     if !be.capabilities().f16_coopmat() {
-        eprintln!("skip: no 16x16x16 f16 coopmat on this device");
+        infr_testkit::note_skip(&"no 16x16x16 f16 coopmat on this device");
         return;
     }
     let dtype = DType::Q4K;

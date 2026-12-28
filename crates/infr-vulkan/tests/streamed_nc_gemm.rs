@@ -249,12 +249,12 @@ fn check(c: &Case) {
 #[ignore = "requires a Vulkan GPU without f16 cooperative matrix"]
 fn streamed_prefill_takes_the_non_coopmat_gemm() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let caps = be.capabilities();
     if caps.f16_coopmat() {
-        eprintln!("skip: the non-coopmat GEMM tier runs only without f16 coopmat");
+        infr_testkit::note_skip(&"the non-coopmat GEMM tier runs only without f16 coopmat");
         return;
     }
     let lo_q8_0 = two_codes(&be, "q8_0");
@@ -344,12 +344,12 @@ fn narrow_q4k_gemm(be: &VulkanBackend) -> &'static str {
 #[ignore = "requires a Vulkan GPU with f16 cooperative matrix and int8 dot"]
 fn streamed_narrow_q4k_takes_the_resident_gemm_on_coopmat() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let caps = be.capabilities();
     if !caps.f16_coopmat() || !caps.i8_dot {
-        eprintln!("skip: needs f16 coopmat and int8 dot");
+        infr_testkit::note_skip(&"needs f16 coopmat and int8 dot");
         return;
     }
     let tiled = narrow_q4k_gemm(&be);
@@ -372,7 +372,7 @@ fn streamed_narrow_q4k_takes_the_resident_gemm_on_coopmat() {
 #[ignore = "requires a Vulkan GPU: without f16 coopmat, or with f16 coopmat and int8 dot"]
 fn streamed_breaching_weight_keeps_the_gemv() {
     let Some(probe) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let caps = probe.capabilities();
@@ -403,7 +403,9 @@ fn streamed_breaching_weight_keeps_the_gemv() {
             gemv: "native_q4k",
         },
         (true, false) => {
-            eprintln!("skip: with coopmat and no int8 dot no streamed shape takes a non-warp GEMM");
+            infr_testkit::note_skip(
+                &"with coopmat and no int8 dot no streamed shape takes a non-warp GEMM",
+            );
             return;
         }
     };
@@ -685,7 +687,7 @@ fn route_check(be: VulkanBackend, c: &RouteCase, kernels: &[&str]) -> Counts {
 #[ignore = "requires a Vulkan GPU"]
 fn streamed_quant_takes_the_resident_kernels() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let caps = be.capabilities();
@@ -795,7 +797,7 @@ fn streamed_quant_takes_the_resident_kernels() {
 #[ignore = "requires a Vulkan GPU"]
 fn streamed_quant_takes_the_fp32_k_quant_gemvs() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let i8_dot = be.capabilities().i8_dot;
@@ -884,7 +886,7 @@ fn streamed_quant_takes_the_fp32_k_quant_gemvs() {
 #[ignore = "requires a Vulkan GPU"]
 fn breaching_weight_in_the_multi_row_band_takes_the_gemv() {
     if infr_testkit::gpu_or_skip(VulkanBackend::new()).is_none() {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     }
     let c = RouteCase {

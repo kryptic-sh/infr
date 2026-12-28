@@ -8,7 +8,7 @@ use infr_vulkan::VulkanBackend;
 #[ignore = "requires a Vulkan GPU"]
 fn add_bias_broadcast() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     // Non-power-of-two, n not a multiple of the 64-wide workgroup — exercises the % and the tail.

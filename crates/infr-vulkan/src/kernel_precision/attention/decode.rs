@@ -656,7 +656,7 @@ fn attn_decode_builds_match_their_emulation() {
                 Entry::Vacant(slot) => {
                     let Some(be) = decode_backend(run.setting) else {
                         assert!(opened == 0, "no device opened after {opened} backends");
-                        say!("SKIPPED the attn_decode builds: no Vulkan device");
+                        infr_testkit::note_skip(&"the attn_decode builds: no Vulkan device");
                         return;
                     };
                     device = device_of(&be);
@@ -705,7 +705,7 @@ fn a_planted_wrong_ring_row_exceeds_the_bound() {
         pipeline: Pipeline::Full,
     };
     let Some(be) = decode_backend(setting) else {
-        say!("SKIPPED the planted wrong ring row: no Vulkan device");
+        infr_testkit::note_skip(&"the planted wrong ring row: no Vulkan device");
         return;
     };
     let mut held = Vec::new();

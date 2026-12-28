@@ -392,7 +392,7 @@ fn gpu_synthetic_mistral4_quantized_fused_bank_prefills_batched() {
     };
     let gpu = run(ForcedOn::Vulkan);
     if !gpu.i8_dot {
-        eprintln!("skip: no packed int8 dot, so no batched expert GEMM");
+        infr_testkit::note_skip(&"no packed int8 dot, so no batched expert GEMM");
         return;
     }
     assert!(

@@ -94,7 +94,7 @@ fn kq_fma_grid_past_the_limit_takes_the_other_arms() {
     assert_eq!(planned, 7, "the plan reads the device's limit");
     drop(probe);
     let Some((bn, splits)) = kq_fma_plan(m, in_f, out_f, cu, shared, real_x, fill) else {
-        eprintln!("skip: this device cannot take the fp32 K-quant GEMM at all");
+        infr_testkit::note_skip(&"this device cannot take the fp32 K-quant GEMM at all");
         return;
     };
     let gx = crate::recorder::kq_fma_grid_x(m, out_f, bn, splits, u32::MAX).unwrap();
@@ -151,7 +151,7 @@ fn coopmat_switch_backend(
     );
     let be_ = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))?;
     if !be_.caps().f16_coopmat() {
-        eprintln!("skip: this device has no f16 cooperative matrix");
+        infr_testkit::note_skip(&"this device has no f16 cooperative matrix");
         return None;
     }
     Some(be_)
@@ -417,7 +417,7 @@ fn q2_gemm_dispatches(
     tune.pin("gemm_i8cm_kq.enabled", "false");
     let be_ = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))?;
     if !be_.caps().f16_coopmat() {
-        eprintln!("skip: this device has no f16 cooperative matrix");
+        infr_testkit::note_skip(&"this device has no f16 cooperative matrix");
         return None;
     }
     let qk = if dt == DType::Pq2_0 { 128 } else { 64 };
@@ -581,11 +581,13 @@ fn kq_fma_split_k_linear_matches_host() {
         KqFmaFill::of(be_.tuning(), infr_core::DType::Q4K),
     );
     let Some((_, splits)) = plan else {
-        eprintln!("skip: this device cannot take the fp32 K-quant GEMM at all");
+        infr_testkit::note_skip(&"this device cannot take the fp32 K-quant GEMM at all");
         return;
     };
     if splits == 1 {
-        eprintln!("skip: this device fills at one k slice, so the split-K route is not taken");
+        infr_testkit::note_skip(
+            &"this device fills at one k slice, so the split-K route is not taken",
+        );
         return;
     }
     let (x, wq, want) = q4k_linear_case(m, in_f, out_f);
@@ -637,11 +639,13 @@ fn kq_fma_split_k_off_runs_one_slice() {
         KqFmaFill::of(be_.tuning(), infr_core::DType::Q4K),
     );
     let Some((_, splits)) = plan else {
-        eprintln!("skip: this device cannot take the fp32 K-quant GEMM at all");
+        infr_testkit::note_skip(&"this device cannot take the fp32 K-quant GEMM at all");
         return;
     };
     if splits == 1 {
-        eprintln!("skip: this device fills at one k slice, so there is no split to turn off");
+        infr_testkit::note_skip(
+            &"this device fills at one k slice, so there is no split to turn off",
+        );
         return;
     }
     let (x, wq, want) = q4k_linear_case(m, in_f, out_f);
@@ -681,7 +685,9 @@ fn kq_fma_split_k_sum_past_the_limit_splits() {
         return; // no GPU — self-skip
     };
     if crate::kernels::native_gemm_kq_fma_shared_bytes(bn) > be_.caps().max_shared_memory_bytes {
-        eprintln!("skip: this device's shared memory cannot hold the t{bn} fp32 K-quant tile");
+        infr_testkit::note_skip(&format_args!(
+            "this device's shared memory cannot hold the t{bn} fp32 K-quant tile"
+        ));
         return;
     }
     let mpad = m.div_ceil(64) * 64;

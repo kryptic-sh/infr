@@ -95,10 +95,10 @@ fn gpu_seam_resident_upload_releases_mapped_pages() {
         panic!("no default Vulkan device");
     };
     if dev.integrated {
-        eprintln!(
-            "skip: Vulkan{} ({}) is unified memory; nothing is released there",
+        infr_testkit::note_skip(&format_args!(
+            "Vulkan{} ({}) is unified memory; nothing is released there",
             dev.index, dev.name
-        );
+        ));
         return;
     }
     // Reads the device's memory in use, so that each run opens once what the backend before it
@@ -116,10 +116,10 @@ fn gpu_seam_resident_upload_releases_mapped_pages() {
         |vk| hostroom::resident_device_verdict(vk, bytes),
     );
     if let Some(Err(why)) = verdict {
-        eprintln!(
-            "skip: Qwen3-1.7B {why}, on Vulkan{} ({})",
+        infr_testkit::note_skip(&format_args!(
+            "Qwen3-1.7B {why}, on Vulkan{} ({})",
             dev.index, dev.name
-        );
+        ));
         return;
     }
 

@@ -169,7 +169,7 @@ fn the_inputs_of_every_measured_row_sum_order_make_most_sums_round() {
 /// a match says something.
 pub fn measure_elementwise_orders() {
     let Some(be) = backend(&[]) else {
-        say!("SKIPPED the elementwise orders: no Vulkan device");
+        infr_testkit::note_skip(&"the elementwise orders: no Vulkan device");
         return;
     };
     let device = device_of(&be);

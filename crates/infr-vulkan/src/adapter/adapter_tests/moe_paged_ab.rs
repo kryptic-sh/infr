@@ -313,9 +313,9 @@ fn whole_layer_ab_prefill_matches_touch_all_across_mmap_and_host_modes() {
         return; // no GPU — self-skip
     };
     if !be_.caps().i8_dot {
-        eprintln!(
-            "whole_layer_ab_prefill_matches_touch_all_across_mmap_and_host_modes: no int8 dot \
-             here — skipped"
+        infr_testkit::note_skip(
+            &"whole_layer_ab_prefill_matches_touch_all_across_mmap_and_host_modes: no int8 dot \
+             here",
         );
         return;
     }
@@ -328,9 +328,9 @@ fn whole_layer_ab_prefill_matches_touch_all_across_mmap_and_host_modes() {
 
     let ab_mmap = run_leg(&be_, &model, plan.as_ref(), SourceMode::Mmap, true);
     if !ab_mmap.enabled {
-        eprintln!(
-            "whole_layer_ab_prefill_matches_touch_all_across_mmap_and_host_modes: no \
-             device-local host-visible staging ring here — skipped"
+        infr_testkit::note_skip(
+            &"whole_layer_ab_prefill_matches_touch_all_across_mmap_and_host_modes: no \
+             device-local host-visible staging ring here",
         );
         return;
     }
@@ -424,9 +424,9 @@ fn whole_layer_ab_small_m_prefill_matches_touch_all() {
 
     let ab = run_leg(&be_, &model, plan.as_ref(), SourceMode::Mmap, true);
     if !ab.enabled {
-        eprintln!(
-            "whole_layer_ab_small_m_prefill_matches_touch_all: no device-local host-visible \
-             staging ring here — skipped"
+        infr_testkit::note_skip(
+            &"whole_layer_ab_small_m_prefill_matches_touch_all: no device-local host-visible \
+             staging ring here",
         );
         return;
     }

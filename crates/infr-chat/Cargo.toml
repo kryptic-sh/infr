@@ -24,6 +24,7 @@ infr-plat.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
+infr-testkit.workspace = true
 rngr.workspace = true
 
 # These start themselves as a worker process before the test harness would run.

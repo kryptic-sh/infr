@@ -136,7 +136,7 @@ fn coopmat_fused_add_warptile_matches_unfused() {
     let Some(be_fused) =
         infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(config(true, &tune))))
     else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     if !be_fused.capabilities().f16_coopmat() || be_fused.capabilities().f16_coopmat_8x8() {
@@ -180,7 +180,7 @@ fn coopmat_fused_add_i8cm_kq_matches_unfused() {
     let Some(be_fused) =
         infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(config(true, &tune))))
     else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     if be_fused.capabilities().f16_coopmat_8x8() {
@@ -233,7 +233,7 @@ fn coopmat_fused_add_cm8_matches_unfused() {
     let Some(be_fused) =
         infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(config(true, &tune))))
     else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     if !be_fused.capabilities().f16_coopmat_8x8() {
@@ -283,7 +283,7 @@ fn coopmat_fused_add_in_place_residual_matches_unfused() {
     let Some(be_fused) =
         infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(config(true, &tune))))
     else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     if !be_fused.capabilities().f16_coopmat() {
@@ -384,7 +384,7 @@ fn coopmat_fused_add_partial_last_tile_m150_matches_unfused() {
         let Some(be_fused) =
             infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(config(true, &tune))))
         else {
-            eprintln!("skip: no Vulkan device");
+            infr_testkit::note_skip(&"no Vulkan device");
             return;
         };
         if !be_fused.capabilities().f16_coopmat() {
@@ -563,7 +563,7 @@ fn coopmat_fused_add_layers_share_one_padded_destination() {
     let Some(probe) =
         infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(config(true, &[]))))
     else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let caps = probe.capabilities();

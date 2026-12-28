@@ -60,7 +60,7 @@ fn host_silu(x: f32) -> f32 {
 #[ignore = "requires a Vulkan GPU"]
 fn multi_paged_gemv_chained_in_one_recorder_matches_host() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (in_f, out_f, n_expert) = (64usize, 4usize, 5usize);
@@ -188,7 +188,7 @@ fn multi_paged_gemv_chained_in_one_recorder_matches_host() {
 #[ignore = "requires a Vulkan GPU"]
 fn a_multi_paged_gemv_of_several_rows_matches_host() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
     let (in_f, out_f, n_expert, n_used) = (64usize, 4usize, 5usize, 3usize);

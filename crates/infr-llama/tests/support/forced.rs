@@ -981,7 +981,7 @@ pub struct Checked {
 /// printed `skip:` line, only without a Vulkan device.
 pub fn check_room(host_bytes: u64, device_bytes: u64) -> Option<Checked> {
     let Some((integrated, device, vk)) = test_device() else {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
         return None;
     };
     let room = hostroom::host_room(integrated, host_bytes).and_then(|()| {
@@ -1005,7 +1005,7 @@ pub fn check_room(host_bytes: u64, device_bytes: u64) -> Option<Checked> {
 /// `checked`'s device when it has the room, else `None` with the `skip:` line of the `key` model.
 fn said(key: &str, checked: Checked) -> Option<String> {
     if let Err(why) = &checked.room {
-        eprintln!("skip: {key} {why}, on {}", checked.device);
+        infr_testkit::note_skip(&format_args!("{key} {why}, on {}", checked.device));
         return None;
     }
     Some(checked.device)
@@ -1022,13 +1022,13 @@ pub fn integrated_device() -> bool {
 /// and keeps every run.
 pub fn report_rope_plan(key: &str, plan: &gate::RopeRuns) {
     for run in &plan.skipped {
-        eprintln!(
-            "skip: {key} run {run} under YaRN: {}",
+        infr_testkit::note_skip(&format_args!(
+            "{key} run {run} under YaRN: {}",
             concat!(
                 "its gain amplifies a quantized path's error past the rows, which are ",
                 "calibrated without it (docs/testing/gpu-tolerance.md, \"Under YaRN\")"
             )
-        );
+        ));
     }
 }
 
@@ -1216,7 +1216,7 @@ pub fn deep_host_fits(key: &str, case: &Case, integrated: bool) -> bool {
         infr_plat::mem::total(),
     );
     if let Err(why) = &host {
-        eprintln!("skip: {key} {why}");
+        infr_testkit::note_skip(&format_args!("{key} {why}"));
     }
     host.is_ok()
 }
@@ -1353,7 +1353,7 @@ pub fn gate_deep(key: &str) {
         on: ForcedOn::Vulkan,
     };
     if let Some(why) = short_context(&live, key, &context_calls(&case, &plan.runs)) {
-        eprintln!("skip: {key} {why}, on {device}");
+        infr_testkit::note_skip(&format_args!("{key} {why}, on {device}"));
         return;
     }
     report_rope_plan(key, &plan);

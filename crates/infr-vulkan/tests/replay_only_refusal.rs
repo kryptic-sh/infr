@@ -21,7 +21,7 @@ fn backend(static_decode: bool) -> Option<VulkanBackend> {
     cfg.kernels.vulkan.replay = !static_decode;
     let be = infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg)));
     if be.is_none() {
-        eprintln!("skip: no Vulkan device");
+        infr_testkit::note_skip(&"no Vulkan device");
     }
     be
 }

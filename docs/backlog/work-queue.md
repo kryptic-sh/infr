@@ -6,28 +6,27 @@ Read this first when picking up the project. Replace it, do not append to it,
 whenever the queue changes.
 
 **Open batch**, since the v0.11.0 commit `0318157fa`, the last one with a green
-full gate. The latent attention's tolerance gate and #203 are in. It closes with
-the three-step gate and the large-activations fix, which change results or the
-fingerprint of every cached CPU reference: once both are in, the orchestrator
-names one commit and every machine runs the full round on it once. No release
-from `main` before that, except for an urgent fix, which is cut from the tag.
+full gate. The latent attention's tolerance gate, #203 and the three-step gate
+are in. It closes with the large-activations fix, which changes results and the
+fingerprint of every cached CPU reference: once it is in, the orchestrator names
+one commit and every machine runs the full round on it once. No release from
+`main` before that, except for an urgent fix, which is cut from the tag.
 
-**Under way** (2026-12-28; before the queues below). Each branch is on the
-remote; none is on `main`.
+**Under way** (2026-12-28; before the queues below). None of it is on `main`.
 
-- **infr-linux-9060xt:** `mxaddict-pc/three-step-gate` (one review done, its
-  findings open), then `mxaddict-pc/gate-switch` (not to land as it is: it still
-  switches the integrated Xe1 and the MX550), Qwen3.8-27B's check beside them,
-  then steps 1 and 5 of "Faster tests" in
-  [`computed-limits`](../plan/computed-limits.md).
-- **infr-windows-9060xt:** prompt reuse on the CPU;
-  `mxaddict-pc/large-activations-v2` (not built since its last rebase), then
-  step 2 of "Faster tests", `mistral3`, and step 4.
-- **infr-linux-intel-xe1-mx550:** the sweeps of both cards, then the proof that
-  step 3 of "Faster tests" needs.
+- **infr-linux-9060xt:** the check of the one-width subgroup fix (#207) on the
+  Raphael; Qwen3.8-27B's merged tensors and its streaming on 16 GB; then
+  `mxaddict-pc/gate-switch` (not to land as it is: it still switches the
+  integrated Xe1 and the MX550), `qwen4exp`, and steps 1 and 5 of "Faster tests"
+  in [`computed-limits`](../plan/computed-limits.md).
+- **infr-windows-9060xt:** the speeds of `windows-9060xt/large-activations`,
+  whose accuracy tests are in; step 2 of "Faster tests"; `mistral3`; step 4.
+- **infr-linux-intel-xe1-mx550:** why Qwen3-0.6B's `pp16@d0` got slower on the
+  Xe1 since v0.10.0; `infr compare` saving each cell and stopping on a signal;
+  the MX550's slow reps; the sweeps of both cards, one model at a time.
 - **mxaddict-pc:** landing; with its cards free, the RX 7900 XTX's 8B
-  `pp512@d32768` cell for the large-activations fix, the sweeps of both cards
-  and its part of the full round.
+  `pp512@d32768` cell for the large-activations fix, the sweeps of the models
+  that changed and its part of the full round.
 
 Known red, and not from this batch: gemma-3-1b on the Raphael and the RX 7900
 XTX, documented as unstable ([`gpu-tolerance.md`](../testing/gpu-tolerance.md),

@@ -23,6 +23,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **OpenAI-compatible embeddings endpoint (`POST /v1/embeddings`)** in
+  `infr serve`
+  ([`docs/server.md`](https://github.com/kryptic-sh/infr/blob/main/docs/server.md#v1embeddings)):
+  supports string, string-array, token-ID-array, and batch token-ID inputs,
+  `"float"` and packed little-endian `"base64"` encodings, Matryoshka
+  `dimensions` truncation with L2 re-normalization, and per-model
+  `<arch>.pooling_type` (`mean`, `cls`, `last`, defaulting to `last` on causal
+  decoders) without evaluating the LM head.
+- **ByteDance Seed-OSS (`seed_oss`) CPU & synthetic support** — registered
+  `seed_oss` in `infr-llama` as a dense GQA transformer with NEOX RoPE (via
+  load-time Q/K row permutation), `post_attention_norm` RMSNorm as the pre-FFN
+  norm, SiLU SwiGLU FFN, optional Q/K/V biases, and optional `output.weight`
+  fallback to `token_embd.weight`. Synthetic CPU logits match `llama.cpp` at 1
+  and 7 tokens (`<= 9.54e-7` max abs diff); GPU and real-file checks remain
+  open.
 - **Session-affinity KV slot preference (`--parallel`)** — `infr serve` hashes
   `prompt_cache_key` (on `/v1/chat/completions` and `/v1/responses`),
   `metadata.user_id` (on `/v1/messages`), or `x-session-id` / `session_id` HTTP

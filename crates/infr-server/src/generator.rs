@@ -66,7 +66,8 @@ pub trait ChatGenerator: Send + Sync {
     ///
     /// * `tools` is the request's `tools` array as a borrowed [`serde_json::Value`] — passed by
     ///   reference so the generator parses the ONE it was already given instead of a
-    ///   `Value`→string→`Value` round-trip.
+    ///   `Value`→string→`Value` round-trip. These are the tools the reply may call; the prompt
+    ///   lists [`GenParams::prompt_tools`] of them.
     /// * `cancel` is a PER-REQUEST abort latch. The server sets it when the client hangs up
     ///   (streaming or not) or the request deadline fires; the generator must poll it in its
     ///   prefill AND decode loops and stop promptly so the GPU slot is freed rather than held to

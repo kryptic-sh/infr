@@ -756,7 +756,7 @@ counted too, so that a client can shorten it. In the metrics a count is one
 | `stop_sequences`           | as `stop`, but matched only outside reasoning (below)                            |
 | `temperature`              | `0` to `2`, as on the chat route                                                 |
 | `top_p`, `top_k`           | as on the chat route                                                             |
-| `tools`                    | client tools: `name`, `input_schema`, `description`                              |
+| `tools`                    | client tools: `name`, `input_schema`, `description`, `defer_loading` (below)     |
 | `tool_choice`              | `auto`, `any`, `tool` or `none`, with `disable_parallel_tool_use`                |
 | `thinking`                 | `enabled` and `adaptive` switch reasoning on, `disabled` and `between_tools` off |
 | `output_config.effort`     | `low` to `max`, unless `thinking` switches reasoning off; see below              |
@@ -766,10 +766,38 @@ counted too, so that a client can shorten it. In the metrics a count is one
 
 Every other field is ignored, `metadata`, `cache_control`, `service_tier`,
 `context_management`, `thinking.budget_tokens`, `thinking.display` and a tool's
-`strict`, `defer_loading` and `eager_input_streaming` among them, as are the
-`anthropic-version` and `anthropic-beta` headers. A thinking budget is a target
-and not a limit: `max_tokens` is the limit. A tool with a `type` other than
-`custom` is one Anthropic defines or runs, and is refused.
+`strict` and `eager_input_streaming` among them, as are the `anthropic-version`
+and `anthropic-beta` headers. A thinking budget is a target and not a limit:
+`max_tokens` is the limit. A tool with a `type` other than `custom` is one
+Anthropic defines or runs, and is refused.
+
+A tool with `defer_loading: true` is left out of the tools the prompt declares,
+so that declaring one, or finding it later, leaves the prompt's start and the
+prefix cache of it as they were. It is loaded by a `tool_reference` naming it in
+a `tool_result`, as a tool search of the client's answers. The first reference
+to a tool is read where it stands as its definition from `tools`, those that
+follow one another sharing one block:
+
+```
+<functions>
+<function>{"description":"…","name":"…","parameters":{…}}</function>
+</functions>
+```
+
+`</` in the JSON is written `<\/`, so that no string of a tool's closes these
+tags. A later reference to the same tool is read as a note that it is defined
+above. Notes follow the block of the references they stand with, never inside
+it.
+
+From then on the reply may call the tool: it counts for `auto` and `any`, a
+`tool` choice may name it, and its arguments are typed by its schema. Before
+that none of these offer it, and a `tool` choice naming it answers `400`. A
+reference to a tool that `tools` does not declare is read as a note that the
+tool is not available, where Anthropic answers `400`: a client resends the
+reference in every later turn, also after it has dropped the tool. At least one
+tool has to stay without `defer_loading`. The definition is text in a tool
+result, so a template shows it as it shows any result, not in its own form for
+tools. Anthropic's server-side tool search is not offered.
 
 Reasoning follows [reasoning per request](#reasoning-per-request), except that
 nothing the model cannot follow is refused: a client such as Claude Code sends
@@ -813,11 +841,12 @@ Content blocks:
   as its earlier reasoning (the `signature` is not read, and `redacted_thinking`
   is dropped).
 - `tool_use` in an assistant turn and `tool_result` in a user turn. A result
-  takes a string or `text`, `image`, `document` and `search_result` blocks. One
-  with `is_error: true` or `status: "failed"` is prefixed with `Error: `;
-  `status: "completed"` changes nothing, `running` and any other value answer
-  `400`, and so does a `status` sent together with `is_error`. Results come
-  first in their turn, and text after them is appended to the last one.
+  takes a string or `text`, `image`, `document`, `search_result` and
+  `tool_reference` blocks. One with `is_error: true` or `status: "failed"` is
+  prefixed with `Error: `; `status: "completed"` changes nothing, `running` and
+  any other value answer `400`, and so does a `status` sent together with
+  `is_error`. Results come first in their turn, and text after them is appended
+  to the last one.
 - An `image` in a user turn or a tool result becomes a note that the model
   cannot see it, so that a conversation holding one can go on.
 - A `document` or `search_result` in a user turn or a tool result is read as
@@ -828,8 +857,9 @@ Content blocks:
   note that this model cannot read it stands in place of its text. A search
   result gives its `title`, its `source` and the text of its `content`.
   `citations` are not read, and a reply cites nothing.
-- Any other block, a `tool_reference` among them, answers `400` naming where it
-  is.
+- A `tool_reference` in a tool result is read as the definition of the tool it
+  names, or as a note (above). It needs a non-empty `tool_name`.
+- Any other block answers `400` naming where it is.
 
 Consecutive messages of one role are one turn, a new line between the text of
 one and the next. The last message, system ones aside, has to be the user's:
@@ -968,6 +998,7 @@ export ANTHROPIC_API_KEY=unused            # the server's key, where it has one
 export ANTHROPIC_MODEL=<model>             # the served model
 export ANTHROPIC_DEFAULT_HAIKU_MODEL=<model>
 export CLAUDE_CODE_MAX_CONTEXT_TOKENS=32768 # the context of one slot
+export CLAUDE_CODE_MAX_OUTPUT_TOKENS=4096   # the room kept for a reply (below)
 claude
 ```
 
@@ -975,7 +1006,17 @@ claude
 - Claude Code assumes 1M tokens of context for a model it does not know, so tell
   it what a slot has.
 - Its first request is about 13,000 tokens of system prompt and tools, more with
-  MCP servers or a `CLAUDE.md`. Take 32,768 tokens per slot as the least.
+  MCP servers or a `CLAUDE.md`.
+- Claude Code summarises the conversation once a prompt reaches the context
+  minus its output limit (counted as 20,000 at most) minus about 3,000 tokens.
+  The default limit counts as the full 20,000, which at 32,768 leaves less than
+  the first request needs; 4,096 leaves about 12,000 tokens of work between
+  summaries.
+- The output limit is also the hard end of a reply, reasoning and a long file
+  write included, so 4,096 can cut one short. Where the model and the memory
+  allow it, raise `--ctx` and `CLAUDE_CODE_MAX_CONTEXT_TOKENS` together, to
+  65,536 or more: that leaves room to raise the output limit for cut replies,
+  and is the better answer to "Autocompact is thrashing" than lowering it.
 - A token count for `--ctx` is per slot; only the default and a percentage are
   divided between the `-n` slots. `-n 2` helps, at twice the cache memory (the
   slots share the weights): with one slot, a side request takes it and the
@@ -990,9 +1031,8 @@ claude
 - The model has to be able to do the job. Qwen3-8B at `Q4_K_M`, on an RX 9060
   XT, read, found and fixed a small bug; Qwen3.5-0.8B is answered but is too
   small for it.
-- Tool search does not work yet: `tool_reference` blocks are not supported, and
-  Claude Code then sends all its tools in full, about 20,600 tokens from there
-  on.
+- Tool search works: a deferred tool stays out of the prompt until Claude Code's
+  search finds it, and finding it does not change what stood before.
 
 ## Authentication, `/health` and the prefix cache
 

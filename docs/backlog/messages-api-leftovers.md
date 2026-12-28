@@ -6,10 +6,9 @@ Left by [plan 59](../plan/59-serve-api.md), slices 8 to 10. Claude Code 2.1.358
 and the official Python SDK (`anthropic` 2.25.0) have been run against the
 server.
 
-- **No tool search.** A `tool_reference` block, in a turn or in a `tool_result`,
-  answers `400` (`anthropic/history.rs`). Claude Code goes on without tool
-  search after that, with every tool declared in full. A client that resends
-  such a block would fail on every later turn.
+- **No tool changes in a system message.** A `tool_addition` or `tool_removal`
+  block answers `400` (`text_only` in `anthropic/history.rs`). No client run
+  against the server has sent one.
 - **Reasoning the reply's reader places only at the end** still ends the reply
   on a stop sequence written in it: a second block after a tool call
   ([second-think-block](second-think-block.md)), and any block, the first

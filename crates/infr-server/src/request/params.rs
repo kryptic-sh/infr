@@ -1,5 +1,9 @@
 //! The validated generation parameters of one request, and the checks on them.
 
+use std::borrow::Cow;
+
+use serde_json::Value;
+
 use super::logit_bias::parse_logit_bias;
 use super::*;
 
@@ -39,6 +43,10 @@ pub struct GenParams {
     /// sends the first complete call and drops any after it. Calls replayed in the history are
     /// not limited by it.
     pub single_tool_call: bool,
+    /// Where in the request's `tools` the ones stand that the reply may call and the prompt
+    /// must not list ([`prompt_tools`](Self::prompt_tools)): the conversation itself defines
+    /// them, as after a `tool_reference` of the Messages API. In ascending order.
+    pub unlisted_tools: Vec<usize>,
     /// What the request asks of the model's reasoning. `None` leaves `sampling.think` in
     /// charge.
     pub thinking: Option<ThinkingAsk>,
@@ -166,6 +174,7 @@ impl GenParams {
             thinking_beside_effort: false,
             response_format: ResponseFormat::from_request(req.response_format.as_ref())?,
             single_tool_call: parse_single_tool_call(req.parallel_tool_calls.as_ref())?,
+            unlisted_tools: Vec::new(),
             thinking: super::thinking::parse(
                 req.reasoning_effort.as_ref(),
                 req.chat_template_kwargs.as_ref(),
@@ -174,6 +183,23 @@ impl GenParams {
             tenant: None,
             stream: req.stream,
         })
+    }
+
+    /// The `tools` array the prompt lists: `tools`, the request's, without the
+    /// [`unlisted_tools`](Self::unlisted_tools).
+    pub fn prompt_tools<'a>(&self, tools: Option<&'a Value>) -> Option<Cow<'a, Value>> {
+        let tools = tools?;
+        let Some(all) = tools.as_array().filter(|_| !self.unlisted_tools.is_empty()) else {
+            return Some(Cow::Borrowed(tools));
+        };
+        let mut unlisted = self.unlisted_tools.iter().peekable();
+        let listed = all
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| unlisted.next_if(|&u| u == i).is_none())
+            .map(|(_, tool)| tool.clone())
+            .collect();
+        Some(Cow::Owned(Value::Array(listed)))
     }
 
     /// The `logit_bias` ids against the routed model's vocabulary: an id at or past `vocab` names

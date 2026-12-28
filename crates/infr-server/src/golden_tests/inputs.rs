@@ -146,6 +146,7 @@ async fn every_sampling_field_reaches_the_generator() {
         response_format,
         messages_api: false,
         thinking_beside_effort: false,
+        unlisted_tools: Vec::new(),
         tenant: None,
         stream: false,
     };

@@ -570,3 +570,145 @@ async fn a_messages_request_is_answered_on_a_real_model() {
     }
     server.abort();
 }
+
+/// A client tool that takes a string `id`.
+fn client_tool(name: &str) -> serde_json::Value {
+    serde_json::json!({"name": name, "description": "A tool.",
+        "input_schema": {"type": "object", "properties": {"id": {"type": "string"}}}})
+}
+
+fn deferred(mut tool: serde_json::Value) -> serde_json::Value {
+    tool["defer_loading"] = true.into();
+    tool
+}
+
+/// A conversation that searches for a tool, gets `open`, calls it and finds it again: the
+/// request of each of its turns. As Claude Code does it, `open` joins `tools` in the middle once
+/// it was found.
+fn tool_search_turns() -> [serde_json::Value; 4] {
+    use serde_json::json;
+    let unfound = json!([client_tool("find"), deferred(client_tool("never"))]);
+    let found = json!([
+        client_tool("find"),
+        deferred(client_tool("open")),
+        deferred(client_tool("never")),
+    ]);
+    let mut messages = vec![json!({"role": "user", "content": "Open 3."})];
+    let first = json!({"tools": unfound, "messages": messages});
+    messages.extend([
+        json!({"role": "assistant", "content": [
+            {"type": "tool_use", "id": "a", "name": "find", "input": {"id": "open"}},
+        ]}),
+        json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a",
+            "content": [{"type": "tool_reference", "tool_name": "open"}]}]}),
+    ]);
+    let second = json!({"tools": found, "messages": messages});
+    messages.extend([
+        json!({"role": "assistant", "content": [
+            {"type": "tool_use", "id": "b", "name": "open", "input": {"id": "3"}},
+        ]}),
+        json!({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "b", "content": "done"},
+        ]}),
+    ]);
+    let third = json!({"tools": found, "messages": messages});
+    messages.extend([
+        json!({"role": "assistant", "content": [
+            {"type": "tool_use", "id": "c", "name": "find", "input": {"id": "open"}},
+        ]}),
+        json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c",
+            "content": [{"type": "tool_reference", "tool_name": "open"}]}]}),
+    ]);
+    let fourth = json!({"tools": found, "messages": messages});
+    [first, second, third, fourth].map(|mut request| {
+        request["model"] = "m".into();
+        request["max_tokens"] = 64.into();
+        request
+    })
+}
+
+/// The reply of a server over `be` to the Messages request `request`, and the prompt `be` was
+/// given for it.
+async fn answered(
+    be: ScriptBackend,
+    request: &serde_json::Value,
+) -> (u16, serde_json::Value, String) {
+    let prompts = be.prompts.clone();
+    let (status, reply) = post(be, "/v1/messages", &request.to_string()).await;
+    let prompt = prompts.lock().unwrap().pop().unwrap_or_default();
+    (status, reply, prompt)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_search_leaves_the_prompt_before_it_as_it_was() {
+    for (name, template) in [("Qwen3.5", SYSTEM_FIRST), ("Qwen3", SYSTEM_ANYWHERE)] {
+        let mut histories = Vec::new();
+        let mut whole = Vec::new();
+        for request in tool_search_turns() {
+            let be = ScriptBackend::with_template(template, true, &["ok"]);
+            let (status, reply, prompt) = answered(be, &request).await;
+            assert_eq!(status, 200, "{name}: {reply}");
+            // Without the opening of the reply to come.
+            let (history, _) = prompt
+                .rsplit_once("<|im_start|>assistant")
+                .expect("an opening");
+            histories.push(history.to_owned());
+            whole.push(prompt);
+        }
+        assert!(whole[1].starts_with(&histories[0]), "{name}: {whole:?}");
+        assert!(whole[2].starts_with(&histories[1]), "{name}: {whole:?}");
+        assert!(whole[3].starts_with(&histories[2]), "{name}: {whole:?}");
+        // Defined where the search's result stands, and nowhere before it.
+        let definition = "<function>{\"description\":\"A tool.\",\"name\":\"open\"";
+        assert!(!histories[0].contains("\"open\""), "{name}: {whole:?}");
+        assert_eq!(whole[3].matches(definition).count(), 1, "{name}: {whole:?}");
+        let again = "[The tool \"open\" is defined above.]";
+        assert!(whole[3].contains(again), "{name}: {whole:?}");
+        assert!(!whole[3].contains("never"), "{name}: {whole:?}");
+    }
+}
+
+/// `id` is declared a string, so a reader that knows the schema keeps `3` one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_of_a_referenced_tool_is_read_by_its_schema() {
+    let call = "</think><tool_call>\n<function=open>\n<parameter=id>\n3\n</parameter>\n</function>\n\
+                </tool_call>";
+    let be = ScriptBackend::with_template(SYSTEM_FIRST, true, &[call]);
+    let (status, reply, _) = answered(be, &tool_search_turns()[1]).await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(reply["content"][0]["type"], "tool_use", "{reply}");
+    assert_eq!(reply["content"][0]["input"]["id"], "3", "{reply}");
+}
+
+/// A forced call is primed and constrained, over a prompt that lists what it did.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_referenced_tool_can_be_forced_without_being_listed() {
+    let call = r#"{"name": "open", "arguments": {"id": "3"}}"#;
+    let mut request = tool_search_turns()[1].clone();
+    request["tool_choice"] = serde_json::json!({"type": "tool", "name": "open"});
+    let be = ScriptBackend::with_template(SYSTEM_FIRST, true, &[call]);
+    let (status, reply, prompt) = answered(be, &request).await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(reply["content"][0]["name"], "open", "{reply}");
+    let (listed, _) = prompt.split_once("<|im_start|>user").expect("a turn");
+    assert!(listed.contains("\"find\""), "{prompt}");
+    assert!(!listed.contains("\"open\""), "{prompt}");
+}
+
+/// The grammar of `any` shows in what it refuses: a schema no grammar can hold, in a tool that
+/// is offered.
+#[tokio::test(flavor = "multi_thread")]
+async fn any_offers_a_deferred_tool_only_once_it_is_referenced() {
+    let mut unbounded = deferred(client_tool("open"));
+    unbounded["input_schema"]["properties"]["id"] =
+        serde_json::json!({"type": "integer", "maximum": 1e300});
+    let call = r#"{"name": "find", "arguments": {}}"#;
+    for (turn, status) in [(0, 200), (1, 400)] {
+        let mut request = tool_search_turns()[turn].clone();
+        request["tools"] = serde_json::json!([client_tool("find"), unbounded]);
+        request["tool_choice"] = serde_json::json!({"type": "any"});
+        let be = ScriptBackend::with_template(SYSTEM_FIRST, true, &[call]);
+        let (got, reply, _) = answered(be, &request).await;
+        assert_eq!(got, status, "{turn}: {reply}");
+    }
+}

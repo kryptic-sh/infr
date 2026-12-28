@@ -2,11 +2,15 @@
 //! message's text, its reasoning, its tool calls and the `tool` messages that answer them.
 
 mod documents;
+mod references;
+
+use std::collections::HashSet;
 
 use infr_chat::{ChatMessage, Effort, ToolCall};
 use serde_json::Value;
 
-use super::{params::effort_level, request::Message};
+use self::references::{Catalog, References};
+use super::{params::effort_level, request::Message, tools::Tools};
 use crate::{ParamError, unsupported::short_name};
 
 /// What the model reads in place of an image, which it cannot see. An error would block every
@@ -50,6 +54,8 @@ pub(super) struct History {
     pub messages: Vec<ChatMessage>,
     /// The effort a system message set for the reply, over the request's own.
     pub effort: Option<Effort>,
+    /// The tools a `tool_reference` loaded.
+    pub loaded: HashSet<String>,
 }
 
 /// The `output_config.effort` of the system messages, followed to the one in force: a level
@@ -144,12 +150,17 @@ fn system_turn(i: usize, message: &Message) -> Result<SystemTurn, ParamError> {
     })
 }
 
-/// The history of a request's `system` and `messages`.
+/// The history of a request's `system` and `messages`, whose tools are `tools`.
 ///
 /// # Errors
 ///
 /// Naming the field at fault, for content this server cannot put in the prompt.
-pub(super) fn history(system: Option<&Value>, messages: &[Message]) -> Result<History, ParamError> {
+pub(super) fn history(
+    system: Option<&Value>,
+    messages: &[Message],
+    tools: &Tools,
+) -> Result<History, ParamError> {
+    let mut catalog = Catalog::new(tools.tools.as_ref());
     let mut out = Vec::new();
     if let Some(system) = system.filter(|s| !s.is_null()) {
         let text = system_prompt(system).map_err(|message| ParamError {
@@ -211,7 +222,7 @@ pub(super) fn history(system: Option<&Value>, messages: &[Message]) -> Result<Hi
             close(open, blocks, &mut out)?;
         }
         let blocks = &mut turn.get_or_insert_with(|| (role, Vec::new())).1;
-        read_content(role, i, &message.content, blocks)?;
+        read_content(role, i, &message.content, &mut catalog, blocks)?;
     }
     // The template opens a new reply, so a partial one would not be continued.
     match messages.iter().rev().find(|m| m.role != "system") {
@@ -236,6 +247,7 @@ pub(super) fn history(system: Option<&Value>, messages: &[Message]) -> Result<Hi
     Ok(History {
         messages: out,
         effort: efforts.in_force,
+        loaded: catalog.loaded(),
     })
 }
 
@@ -337,6 +349,7 @@ fn read_content(
     role: Role,
     i: usize,
     content: &Value,
+    catalog: &mut Catalog<'_>,
     out: &mut Vec<(usize, Block)>,
 ) -> Result<(), ParamError> {
     let blocks = match content {
@@ -361,7 +374,7 @@ fn read_content(
         };
         let block = match (role, kind, read) {
             (_, _, Some(text)) => Block::Text(text),
-            (Role::User, "tool_result", None) => tool_result(block, &path)?,
+            (Role::User, "tool_result", None) => tool_result(block, &path, catalog)?,
             (Role::Assistant, "tool_use", None) => tool_use(block, &path)?,
             (Role::Assistant, "thinking", None) => {
                 Block::Thinking(string_at(block, "thinking", &path).map_err(fault)?)
@@ -479,16 +492,23 @@ fn failed(block: &Value, path: &str) -> Result<bool, ParamError> {
     }
 }
 
-fn tool_result(block: &Value, path: &str) -> Result<Block, ParamError> {
+fn tool_result(block: &Value, path: &str, catalog: &mut Catalog<'_>) -> Result<Block, ParamError> {
     let id = non_empty_at(block, "tool_use_id", path)?;
     let mut content = match block.get("content") {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(text)) => text.clone(),
         Some(Value::Array(blocks)) => {
             let mut text = String::new();
+            let mut references = References::default();
             for (k, inner) in blocks.iter().enumerate() {
                 let path = format!("{path}.content.{k}");
                 let kind = kind_of(inner, &path).map_err(fault)?;
+                if kind == "tool_reference" {
+                    let name = non_empty_at(inner, "tool_name", &path)?;
+                    references.add(&name, catalog);
+                    continue;
+                }
+                references.write_into(&mut text);
                 let Some(piece) = readable(kind, inner, &path).map_err(fault)? else {
                     return Err(fault(format!(
                         "{path}: a `{}` block is not supported in a tool result",
@@ -497,6 +517,7 @@ fn tool_result(block: &Value, path: &str) -> Result<Block, ParamError> {
                 };
                 text.push_str(&piece);
             }
+            references.write_into(&mut text);
             text
         }
         Some(_) => {

@@ -325,6 +325,9 @@ pub(super) fn prepare(
         .into())
     };
     let call_format = be.renderer().output_format();
+    // What the prompt lists. Every other use of `tools` is of all the reply may call.
+    let listed = params.prompt_tools(tools);
+    let listed = listed.as_deref();
     let declared = || {
         tools.map_or_else(
             infr_chat::ToolSchemas::default,
@@ -369,7 +372,7 @@ pub(super) fn prepare(
         refuse_logprobs_with(params, "tool_choice")?;
         let prompt = be
             .renderer()
-            .render_no_think(messages, tools)
+            .render_no_think(messages, listed)
             .map_err(template_refused)?;
         return Ok(Prepared {
             prompt: format!("{prompt}{}", call_format.call_primer()),
@@ -385,8 +388,8 @@ pub(super) fn prepare(
     let Some(format) = &params.response_format else {
         let renderer = be.renderer();
         let render = |thinking| match thinking {
-            Some(thinking) => renderer.render_as(messages, tools, thinking),
-            None => renderer.render(messages, tools),
+            Some(thinking) => renderer.render_as(messages, listed, thinking),
+            None => renderer.render(messages, listed),
         };
         let prompt = if params.messages_api {
             let thinks = infr_chat::thinking_enabled(renderer.engine_cfg());
@@ -407,7 +410,7 @@ pub(super) fn prepare(
         } else {
             render(thinking).map_err(|e| {
                 let ask = params.thinking;
-                level_or_messages_refused(renderer, messages, tools, ask, e)
+                level_or_messages_refused(renderer, messages, listed, ask, e)
             })?
         };
         let thinking = thinking.map_or_else(
@@ -434,7 +437,7 @@ pub(super) fn prepare(
     Ok(Prepared {
         prompt: be
             .renderer()
-            .render_no_think(messages, tools)
+            .render_no_think(messages, listed)
             .map_err(template_refused)?,
         plan: Plan::Json { constraint, calls },
         call_format,

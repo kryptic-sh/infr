@@ -66,9 +66,11 @@ pub(super) fn read(
     req: &MessagesRequest,
     replies: bool,
 ) -> Result<(GenParams, ChatPrompt), Failure> {
-    let tools = tools::parse(req.tools.as_ref(), req.tool_choice.as_ref())?;
-    let history = history::history(req.system.as_ref(), &req.messages)?;
-    let params = params::parse(req, &tools, history.effort, replies)?;
+    let mut tools = tools::parse(req.tools.as_ref(), req.tool_choice.as_ref())?;
+    let history = history::history(req.system.as_ref(), &req.messages, &tools)?;
+    let unlisted = tools.offer(&history.loaded)?;
+    let mut params = params::parse(req, &tools, history.effort, replies)?;
+    params.unlisted_tools = unlisted;
     Ok((
         params,
         ChatPrompt {

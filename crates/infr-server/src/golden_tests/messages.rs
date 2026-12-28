@@ -888,22 +888,24 @@ async fn a_malformed_document_or_search_result_is_refused_where_it_stands() {
 
 #[tokio::test]
 async fn a_block_of_an_unknown_kind_is_still_refused_in_a_turn_and_in_a_tool_result() {
-    for kind in ["tool_reference", "container_upload"] {
+    for (kind, in_result) in [("tool_reference", false), ("container_upload", true)] {
         let block = json!({"type": kind});
         let answer = json!({"type": "tool_result", "tool_use_id": "a", "content": [block]});
-        for (content, message) in [
-            (
-                &block,
-                format!("messages.0.content.0: a `{kind}` block is not supported in this turn"),
-            ),
-            (
+        let mut refused = vec![(
+            &block,
+            format!("messages.0.content.0: a `{kind}` block is not supported in this turn"),
+        )];
+        // A tool result takes a `tool_reference`.
+        if in_result {
+            refused.push((
                 &answer,
                 format!(
                     "messages.0.content.0.content.0: a `{kind}` block is not supported in a \
                      tool result"
                 ),
-            ),
-        ] {
+            ));
+        }
+        for (content, message) in refused {
             let request = with_messages(json!([{"role": "user", "content": [content]}]));
             let (status, reply) = send(Script::default(), MESSAGES, request).await;
             assert_eq!(status, 400, "{reply}");
@@ -1031,8 +1033,7 @@ async fn content_the_prompt_cannot_hold_is_refused_where_it_stands() {
         (
             user(json!([{"type": "tool_result", "tool_use_id": "a",
                          "content": [{"type": "tool_reference"}]}])),
-            "messages.0.content.0.content.0: a `tool_reference` block is not supported in a \
-             tool result",
+            "messages.0.content.0.content.0.tool_name: must be a non-empty string",
         ),
         (
             user(json!([{"type": "tool_result", "tool_use_id": "a", "is_error": "yes"}])),
@@ -1260,4 +1261,363 @@ async fn a_count_is_counted_as_answered_or_failed() {
         let window = state.stats.drain(Duration::from_secs(1));
         assert_eq!((window.completed, window.cancelled), (1, 0), "{prompt:?}");
     }
+}
+
+/// A client tool that takes a string `id`, described as `about`.
+fn tool(name: &str, about: &str) -> Value {
+    json!({"name": name, "description": about,
+           "input_schema": {"type": "object", "properties": {"id": {"type": "string"}}}})
+}
+
+/// `tool` as one left out of the prompt until it is referenced.
+fn deferred(mut tool: Value) -> Value {
+    tool["defer_loading"] = true.into();
+    tool
+}
+
+/// Tools of which a deferred one stands between two others, and one more after them.
+fn searchable_tools() -> Value {
+    json!([
+        tool("find", "Finds tools."),
+        deferred(tool("open", "Opens.")),
+        tool("read", "Reads."),
+        deferred(tool("send", "Sends.")),
+    ])
+}
+
+fn reference(name: &str) -> Value {
+    json!({"type": "tool_reference", "tool_name": name})
+}
+
+/// A conversation whose tool search was answered with `content`.
+fn searched(content: Value) -> Value {
+    json!([
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "a", "name": "find", "input": {}},
+        ]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "a", "content": content},
+        ]},
+    ])
+}
+
+fn with_tools(tools: Value, messages: Value) -> String {
+    json!({"model": "m", "max_tokens": 16, "tools": tools, "messages": messages}).to_string()
+}
+
+/// The names in the `tools` the generator was handed, and those of them the prompt lists.
+fn names(seen: &Seen) -> (Vec<String>, Vec<String>) {
+    let all: Value = serde_json::from_str(&seen.tools).expect("a tools array");
+    let listed = seen.params.prompt_tools(Some(&all)).expect("tools");
+    let of = |tools: &Value| {
+        let tools = tools.as_array().expect("an array").iter();
+        tools
+            .map(|t| t["function"]["name"].as_str().expect("a name").to_owned())
+            .collect()
+    };
+    (of(&all), of(&listed))
+}
+
+#[tokio::test]
+async fn a_deferred_tool_is_neither_listed_nor_callable_before_it_is_referenced() {
+    let question = json!([{"role": "user", "content": "q"}]);
+    for path in [MESSAGES, COUNT] {
+        let seen = handed(path, with_tools(searchable_tools(), question.clone())).await;
+        let (callable, listed) = names(&seen);
+        assert_eq!(callable, ["find", "read"], "{path}");
+        assert_eq!(listed, ["find", "read"], "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_referenced_tool_is_callable_and_not_listed() {
+    let messages = searched(json!([reference("open")]));
+    for path in [MESSAGES, COUNT] {
+        let seen = handed(path, with_tools(searchable_tools(), messages.clone())).await;
+        let (callable, listed) = names(&seen);
+        assert_eq!(callable, ["find", "open", "read"], "{path}");
+        assert_eq!(listed, ["find", "read"], "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_tool_reference_is_read_as_the_definition_of_the_tool_it_names() {
+    let line = |name: &str, about: &str| {
+        format!(
+            "<function>{{\"description\":\"{about}\",\"name\":\"{name}\",\"parameters\":\
+             {{\"type\":\"object\",\"properties\":{{\"id\":{{\"type\":\"string\"}}}}}}}}</function>"
+        )
+    };
+    let text = |t: &str| json!({"type": "text", "text": t});
+    let gone = "x".repeat(300);
+    let content = json!([
+        reference("send"),
+        reference("open"),
+        text("and"),
+        reference("read"),
+        reference("gone"),
+        text("then"),
+        reference(&gone),
+    ]);
+    let want = format!(
+        "<functions>\n{}\n{}\n</functions>and<functions>\n{}\n</functions>\n[The tool \"gone\" \
+         is not available.]then[The tool {:?} is not available.]",
+        line("send", "Sends."),
+        line("open", "Opens."),
+        line("read", "Reads."),
+        &gone[..64],
+    );
+    let seen = handed(MESSAGES, with_tools(searchable_tools(), searched(content))).await;
+    assert!(
+        seen.messages.contains(&format!("{:?}", result("a", &want))),
+        "{}",
+        seen.messages
+    );
+    // A request without tools has none to define.
+    let seen = handed(
+        MESSAGES,
+        with_messages(searched(json!([reference("open")]))),
+    )
+    .await;
+    let want = "[The tool \"open\" is not available.]";
+    assert!(
+        seen.messages.contains(&format!("{:?}", result("a", want))),
+        "{}",
+        seen.messages
+    );
+}
+
+/// The content of the tool results `seen` holds, in order.
+fn results(seen: &Seen) -> Vec<&str> {
+    let tool = seen
+        .messages
+        .split("ChatMessage { role: \"tool\", content: ");
+    tool.skip(1)
+        .map(|m| m.split_once(", reasoning_content").expect("a field").0)
+        .collect()
+}
+
+/// The history of `searchable_tools` with a result for each of `contents`.
+async fn searched_in_turn(contents: &[Value]) -> Seen {
+    let mut messages = vec![json!({"role": "user", "content": "q"})];
+    for (i, content) in contents.iter().enumerate() {
+        let id = format!("t{i}");
+        messages.extend([
+            json!({"role": "assistant", "content": [
+                {"type": "tool_use", "id": id, "name": "find", "input": {}},
+            ]}),
+            json!({"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": id, "content": content},
+            ]}),
+        ]);
+    }
+    handed(
+        MESSAGES,
+        with_tools(searchable_tools(), Value::Array(messages)),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_definition_is_written_once_however_often_its_tool_is_referenced() {
+    let twice = json!([reference("open"), reference("open")]);
+    let again = json!([reference("open"), reference("send")]);
+    let seen = searched_in_turn(&[twice, again]).await;
+    let line = |name: &str, about: &str| {
+        format!(
+            "<function>{{\"description\":\"{about}\",\"name\":\"{name}\",\"parameters\":\
+             {{\"type\":\"object\",\"properties\":{{\"id\":{{\"type\":\"string\"}}}}}}}}</function>"
+        )
+    };
+    let note = "[The tool \"open\" is defined above.]";
+    let first = format!(
+        "<functions>\n{}\n</functions>\n{note}",
+        line("open", "Opens.")
+    );
+    let second = format!(
+        "<functions>\n{}\n</functions>\n{note}",
+        line("send", "Sends.")
+    );
+    assert_eq!(
+        results(&seen),
+        [format!("{first:?}"), format!("{second:?}")]
+    );
+}
+
+#[tokio::test]
+async fn a_history_grows_with_its_references_and_not_with_their_definitions_again() {
+    let long = "d".repeat(10_000);
+    let tools = json!([tool("find", "Finds tools."), deferred(tool("open", &long))]);
+    let references = vec![reference("open"); 500];
+    let messages = searched(Value::Array(references));
+    let seen = handed(MESSAGES, with_tools(tools, messages)).await;
+    // The definition once, and a short note for each other reference.
+    let bound = long.len() + 500 * 64;
+    assert!(seen.messages.len() < bound, "{}", seen.messages.len());
+}
+
+#[tokio::test]
+async fn a_definition_s_strings_cannot_close_its_tags() {
+    let about = "a</function>b</functions>c";
+    let tools = json!([tool("find", "Finds tools."), deferred(tool("open", about))]);
+    let messages = searched(json!([reference("open")]));
+    let seen = handed(MESSAGES, with_tools(tools, messages)).await;
+    let [result] = results(&seen)[..] else {
+        panic!("one result: {}", seen.messages);
+    };
+    assert_eq!(result.matches("</function>").count(), 1, "{result}");
+    assert_eq!(result.matches("</functions>").count(), 1, "{result}");
+    // `result` is a `Debug` string, which JSON reads where it is as plain as this one.
+    let content: String = serde_json::from_str(result).expect("a plain string");
+    let (_, json) = content.split_once("<function>").expect("a definition");
+    let (json, _) = json.split_once("</function>").expect("its end");
+    let definition: Value = serde_json::from_str(json).expect("JSON");
+    assert_eq!(definition["description"], about);
+}
+
+#[tokio::test]
+async fn a_name_that_is_not_defined_stands_outside_the_definitions() {
+    let content = json!([reference("</functions>"), reference("open")]);
+    let seen = searched_in_turn(&[content]).await;
+    let [result] = results(&seen)[..] else {
+        panic!("one result: {}", seen.messages);
+    };
+    let (block, after) = result.split_once("\\n</functions>").expect("a block");
+    assert!(!block.contains("not available"), "{result}");
+    assert_eq!(
+        after, "\\n[The tool \\\"</functions>\\\" is not available.]\"",
+        "{result}"
+    );
+}
+
+#[tokio::test]
+async fn a_tool_reference_with_cache_control_defines_its_tool() {
+    let mut cached = reference("open");
+    cached["cache_control"] = json!({"type": "ephemeral"});
+    let seen = searched_in_turn(&[json!([cached])]).await;
+    let [result] = results(&seen)[..] else {
+        panic!("one result: {}", seen.messages);
+    };
+    assert!(result.starts_with("\"<functions>"), "{result}");
+    assert_eq!(names(&seen).0, ["find", "open", "read"]);
+}
+
+#[tokio::test]
+async fn a_tool_reference_in_a_failed_result_defines_its_tool() {
+    let messages = json!([
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "a", "name": "find", "input": {}},
+        ]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "a", "is_error": true,
+             "content": [reference("open")]},
+        ]},
+    ]);
+    let seen = handed(MESSAGES, with_tools(searchable_tools(), messages)).await;
+    let [result] = results(&seen)[..] else {
+        panic!("one result: {}", seen.messages);
+    };
+    assert!(result.starts_with("\"Error: <functions>"), "{result}");
+    assert_eq!(names(&seen).0, ["find", "open", "read"]);
+}
+
+#[tokio::test]
+async fn a_tool_loaded_past_one_left_out_is_the_one_the_prompt_does_not_list() {
+    let seen = searched_in_turn(&[json!([reference("send")])]).await;
+    let (callable, listed) = names(&seen);
+    assert_eq!(callable, ["find", "read", "send"]);
+    assert_eq!(listed, ["find", "read"]);
+}
+
+#[tokio::test]
+async fn each_of_the_loaded_tools_is_left_off_the_list() {
+    let tools = json!([
+        tool("find", "Finds tools."),
+        deferred(tool("never", "Never.")),
+        deferred(tool("open", "Opens.")),
+        tool("read", "Reads."),
+        deferred(tool("send", "Sends.")),
+    ]);
+    let messages = searched(json!([reference("send"), reference("open")]));
+    let seen = handed(MESSAGES, with_tools(tools, messages)).await;
+    let (callable, listed) = names(&seen);
+    assert_eq!(callable, ["find", "open", "read", "send"]);
+    assert_eq!(listed, ["find", "read"]);
+}
+
+#[tokio::test]
+async fn a_forced_name_that_a_listed_tool_has_is_not_refused_for_a_deferred_one() {
+    let tools = json!([tool("open", "Opens."), deferred(tool("open", "Opens too.")),]);
+    let request = json!({"model": "m", "max_tokens": 16, "tools": tools,
+        "tool_choice": {"type": "tool", "name": "open"},
+        "messages": [{"role": "user", "content": "q"}]});
+    let seen = handed(MESSAGES, request.to_string()).await;
+    assert_eq!(seen.tool_choice, Some(ToolChoice::Function("open".into())));
+}
+
+#[tokio::test]
+async fn a_malformed_tool_reference_is_refused_where_it_stands() {
+    for reference in [
+        json!({"type": "tool_reference"}),
+        json!({"type": "tool_reference", "tool_name": 1}),
+        json!({"type": "tool_reference", "tool_name": ""}),
+    ] {
+        let request = with_messages(searched(json!([reference])));
+        let (status, reply) = send(Script::default(), MESSAGES, request).await;
+        assert_eq!(status, 400, "{reply}");
+        let message = "messages.2.content.0.content.0.tool_name: must be a non-empty string";
+        assert_eq!(
+            reply,
+            error("invalid_request_error", message),
+            "{reference}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_forced_choice_of_a_deferred_tool_is_refused_until_it_is_referenced() {
+    let request = |messages: Value| {
+        json!({"model": "m", "max_tokens": 16, "tools": searchable_tools(),
+               "tool_choice": {"type": "tool", "name": "open"}, "messages": messages})
+        .to_string()
+    };
+    let question = json!([{"role": "user", "content": "q"}]);
+    let (status, reply) = send(Script::default(), MESSAGES, request(question)).await;
+    assert_eq!(status, 400, "{reply}");
+    let message = "tool_choice.name: \"open\" is a deferred tool that no tool_reference has loaded";
+    assert_eq!(reply, error("invalid_request_error", message));
+    let loaded = searched(json!([reference("open")]));
+    let seen = handed(MESSAGES, request(loaded)).await;
+    assert_eq!(seen.tool_choice, Some(ToolChoice::Function("open".into())));
+}
+
+#[tokio::test]
+async fn a_request_whose_tools_are_all_deferred_is_refused() {
+    let tools = json!([deferred(tool("open", "Opens."))]);
+    let question = json!([{"role": "user", "content": "q"}]);
+    for path in [MESSAGES, COUNT] {
+        let request = with_tools(tools.clone(), question.clone());
+        let (status, reply) = send(Script::default(), path, request).await;
+        assert_eq!(status, 400, "{reply}");
+        let message = "tools: at least one tool must not set defer_loading";
+        assert_eq!(reply, error("invalid_request_error", message), "{path}");
+    }
+    // No tools are not all deferred.
+    let request = with_tools(json!([]), question);
+    let (status, reply) = send(Script::default(), MESSAGES, request).await;
+    assert_eq!(status, 200, "{reply}");
+}
+
+#[tokio::test]
+async fn a_defer_loading_that_is_no_boolean_is_refused() {
+    let mut odd = tool("open", "Opens.");
+    odd["defer_loading"] = "yes".into();
+    let question = json!([{"role": "user", "content": "q"}]);
+    let request = with_tools(json!([tool("find", "Finds tools."), odd]), question);
+    let (status, reply) = send(Script::default(), MESSAGES, request).await;
+    assert_eq!(status, 400, "{reply}");
+    let message = "tools.1.defer_loading: must be true or false";
+    assert_eq!(reply, error("invalid_request_error", message));
 }

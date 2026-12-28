@@ -1,5 +1,9 @@
 //! `tools` and `tool_choice` as the chat route's: the same `tools` array, choice and one-call
-//! rule, so one grammar and one template render serve both APIs.
+//! rule, so one grammar and one template render serve both APIs. A tool with `defer_loading` is
+//! the exception: the prompt does not list it, and it can be called only once a `tool_reference`
+//! in the conversation has loaded it.
+
+use std::collections::HashSet;
 
 use serde_json::{Map, Value, json};
 
@@ -9,8 +13,11 @@ use crate::{
 };
 
 pub(super) struct Tools {
-    /// An OpenAI `tools` array.
+    /// An OpenAI `tools` array: every tool the request declares until [`Tools::offer`] leaves
+    /// out those that cannot be called.
     pub tools: Option<Value>,
+    /// Whether each of them sets `defer_loading`.
+    deferred: Vec<bool>,
     pub choice: Option<ToolChoice>,
     /// `disable_parallel_tool_use`.
     pub single_call: bool,
@@ -40,17 +47,25 @@ pub(super) fn parse(
     tools: Option<&Value>,
     tool_choice: Option<&Value>,
 ) -> Result<Tools, ParamError> {
+    let mut deferred = Vec::new();
     let tools = match tools {
         None | Some(Value::Null) => None,
-        Some(Value::Array(tools)) => Some(Value::Array(
-            tools
-                .iter()
-                .enumerate()
-                .map(|(i, tool)| function_tool(i, tool))
-                .collect::<Result<_, _>>()?,
-        )),
+        Some(Value::Array(tools)) => {
+            let mut functions = Vec::with_capacity(tools.len());
+            for (i, tool) in tools.iter().enumerate() {
+                functions.push(function_tool(i, tool)?);
+                deferred.push(defers(i, tool)?);
+            }
+            Some(Value::Array(functions))
+        }
         Some(_) => return Err(tools_fault("tools: must be an array".into())),
     };
+    // As Anthropic has it: the model needs a tool it can call to find the others with.
+    if !deferred.is_empty() && deferred.iter().all(|d| *d) {
+        return Err(tools_fault(
+            "tools: at least one tool must not set defer_loading".into(),
+        ));
+    }
     validate_tools(tools.as_ref())?;
     let (choice, single_call) = parse_choice(tool_choice)?;
     validate_tool_choice(choice.as_ref(), tools.as_ref()).map_err(|mut e| {
@@ -62,9 +77,65 @@ pub(super) fn parse(
     })?;
     Ok(Tools {
         tools,
+        deferred,
         choice,
         single_call,
     })
+}
+
+impl Tools {
+    /// Leave in `tools` what the reply may call: the tools the prompt lists, and the deferred
+    /// ones among `loaded`. Returns where the latter stand in what is left, as the prompt must
+    /// not list them: its start would change, and no cache of it would be of use.
+    ///
+    /// # Errors
+    ///
+    /// A `tool_choice` naming a deferred tool that is not loaded: the model has not been told
+    /// of it, so a call forced to it would have made-up arguments.
+    pub(super) fn offer(&mut self, loaded: &HashSet<String>) -> Result<Vec<usize>, ParamError> {
+        let mut unlisted = Vec::new();
+        let Some(Value::Array(tools)) = &mut self.tools else {
+            return Ok(unlisted);
+        };
+        let mut callable = Vec::with_capacity(tools.len());
+        for (tool, deferred) in std::mem::take(tools).into_iter().zip(&self.deferred) {
+            let name = tool["function"]["name"].as_str().unwrap_or_default();
+            if *deferred {
+                if !loaded.contains(name) {
+                    continue;
+                }
+                unlisted.push(callable.len());
+            }
+            callable.push(tool);
+        }
+        *tools = callable;
+        // The request declares the forced name, as was checked, so one that is not among these
+        // is deferred.
+        match &self.choice {
+            Some(ToolChoice::Function(forced))
+                if !tools
+                    .iter()
+                    .any(|t| t["function"]["name"] == forced.as_str()) =>
+            {
+                Err(choice_fault(format!(
+                    "tool_choice.name: {:?} is a deferred tool that no tool_reference has loaded",
+                    short_name(forced)
+                )))
+            }
+            _ => Ok(unlisted),
+        }
+    }
+}
+
+/// Whether tool `i` is left out of the prompt until a `tool_reference` loads it.
+fn defers(i: usize, tool: &Value) -> Result<bool, ParamError> {
+    match tool.get("defer_loading") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(deferred)) => Ok(*deferred),
+        Some(_) => Err(tools_fault(format!(
+            "tools.{i}.defer_loading: must be true or false"
+        ))),
+    }
 }
 
 /// A client tool as an OpenAI function tool. A tool with a `type` of its own is one the API

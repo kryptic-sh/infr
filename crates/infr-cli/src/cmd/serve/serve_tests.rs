@@ -465,7 +465,7 @@ pub(super) struct ScriptBackend {
     one_piece: bool,
     /// The error `generate` fails with.
     failure: Option<fn() -> anyhow::Error>,
-    pub(super) prompts: std::sync::Mutex<Vec<String>>,
+    pub(super) prompts: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl ScriptBackend {

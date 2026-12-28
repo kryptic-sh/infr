@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::Op::GatedAct`, `Op::GatedActFused`, and `Op::MoeFfn` replace
+  `Option<f32>` clamp fields with `Option<SwigluClamp>`** (`PreAct` vs
+  `PostAct`), so post-SiLU clamps (`step35`) are distinct from pre-SiLU clamps
+  (`deepseek4`); Vulkan and Metal refuse `PostAct` until GPU support lands.
 - **`infr_core::Op::TopkMask` gains `block_ratio: u32` and `pos: u32`** for
   block-sparse mask expansion; Vulkan and Metal refuse `block_ratio != 1` until
   GPU QSA support lands.
@@ -26,6 +30,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **StepFun Step-3.5-Flash (`step35`) CPU & synthetic support** — registered
+  `step35` in `infr-llama` with per-layer SWA/full attention, per-layer query
+  and KV head counts, per-layer partial NEOX RoPE (with `rope_freqs.weight` on
+  full layers), optional per-head Q/K RMSNorm, head-wise sigmoid attention
+  output gate (`attn_gate` via `Op::HeadGate`), post-SiLU SwiGLU clamps
+  (`SwigluClamp::PostAct` for `swiglu_clamp_exp`/`swiglu_clamp_shexp`), dense
+  lead + sigmoid MoE with optional `exp_probs_b.bias` and ungated shared
+  expert, and skipped inline NextN blocks; synthetic CPU logits match
+  `llama.cpp` within `1.2e-5` at 1 and 7 tokens, while GPU and real-file checks
+  remain open.
 - **Xiaomi MiMo-V2 (`mimo2`) CPU & synthetic support** — registered `mimo2` in
   `infr-llama` with alternating SWA/full GQA attention, per-layer KV head
   counts, dual SWA/full RoPE bases, partial NEOX RoPE (supporting both fused

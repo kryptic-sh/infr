@@ -909,7 +909,7 @@ variants ran on the XTX only.
 
 The experiment code is not in the tree.
 
-### The MX550's slow mode under sustained prefill (2026-12-01 to 2026-12-14)
+### The MX550's slow mode under sustained prefill (2026-12-01 to 2026-12-28)
 
 Known issue:
 [The NVIDIA MX550 drops into a slow mode under sustained prefill](../known-issues.md#the-nvidia-mx550-drops-into-a-slow-mode-under-sustained-prefill).
@@ -987,8 +987,7 @@ submits work to it when the model is resident.
   was slow in 14 of 16 processes, and from about 3,300 to 3,600 prompt tokens on
   at a pinned 128 rows; at 512 rows it never was. `llama-bench` at `-ub 128` hit
   it in 1 of 3. So it is the card or driver, and the re-clamp lowering the chunk
-  is what reaches it (`docs/perf/devices/mx550.md`, "Remaining gaps",
-  `load@4k`).
+  is what reaches it (`docs/perf/devices/mx550.md` at `357517f72`, `load@4k`).
 - **Not a VRAM overcommit (2026-12-07):** peak `nvidia-smi` `memory.used` was
   1,298 MiB for infr and 1,142 MiB for `llama-bench`, of 2,048.
 - **At the default chunk, one rep in three still meets it (2026-12-12, driver
@@ -998,7 +997,7 @@ submits work to it when the model is resident.
   388.78 t/s; the third is the slow mode, and the submit splitter armed in that
   process (533 dispatches, 1186 ms). Not seen again in the 2026-12-13
   re-measure: 8 of 8 default-chunk runs stayed out of it (`load@4k` is 1,237 vs
-  `llama.cpp`'s 1,479 t/s, -16%, `docs/perf/devices/mx550.md`).
+  `llama.cpp`'s 1,479 t/s, -16%, `docs/perf/devices/mx550.md` at `357517f72`).
 - **The collapse again at the default chunk (2026-12-14, driver 620.85.02, run
   B):**
   `infr bench unsloth/Qwen3-0.6B-GGUF:Q4_K_M --dev Vulkan1 -p 4096 -n 0 -r 3`
@@ -1019,6 +1018,17 @@ submits work to it when the model is resident.
   with the splitter having armed on a slow forward (the stderr that would show
   the splitter arming was not kept). One run on one machine, and a correlation,
   not a cause.
+
+- **In some cells it repeats (2026-12-28, driver 620.85.02,
+  `infr compare --standard` at `1a45735d4`, llama.cpp `89a6a470`):** there it
+  returned at the same rep and nearly the same speed in both rounds of a cell.
+  Counted reps in t/s, round 1 and round 2: Qwen3-0.6B `pp4k@d0`, infr 1375 /
+  360 / 676 and 1368 / 363 / 675; ERNIE-4.5-0.3B-PT F16 `pp4k@d0`, infr 1610 /
+  209 / 623 and 1605 / 209 / 623, llama.cpp 2047 / 100 / 338 and 2038 / 100
+  / 338. Not every time: llama.cpp's Qwen3-0.6B cell read 1406 / 1406 / 1402 and
+  then 1408 / 1405 / 85; infr's `gemma-3-1b-it` `pp8k@d0` read 482 / 1844 / 1159
+  and then 388 / 1816 / 1816, and its `pp512@d16k` had no slow rep in round 1
+  and one at 155 in round 2.
 
 - **`gemm.kq_fma_split_k`** was first written to avoid this. One slice stalls
   too, so it does not fix the slow mode. It landed anyway, default on

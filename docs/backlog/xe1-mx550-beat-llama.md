@@ -4,9 +4,10 @@
 
 **Kind:** Vulkan kernel + tuning optimization campaign for Intel Xe1 iGPU
 (`Vulkan0`, Mesa ANV 26.3.1) and NVIDIA GeForce MX550 (`Vulkan1`, driver
-620.85.02), closing every remaining loss cell vs `llama.cpp` (`d8c5a344f`)
-documented in `docs/perf/devices/{xe1-anv,mx550}.md`. The Raphael RADV
-`min_head_rows` figures and the S2a post-load fit measurements are in
+620.85.02), closing every remaining loss cell vs `llama.cpp`: the Lagging tables
+of `docs/perf/devices/{xe1-anv,mx550}.md`. The MX550's older figures, against
+`d8c5a344f`, are in `docs/perf/devices/mx550.md` at `357517f72`. The Raphael
+RADV `min_head_rows` figures and the S2a post-load fit measurements are in
 `docs/kernel-tuning.md` ("The MX550's reserves, measured" and the
 `attn_nc_fa.min_head_rows` paragraph).
 
@@ -21,13 +22,13 @@ documented in `docs/perf/devices/{xe1-anv,mx550}.md`. The Raphael RADV
 - **Only one-KV-head shapes were measured** (`gemma-3-1b-it`). Models with 2 KV
   heads cross the default floor `24` at 12 rows and 3-head ones at 8 rows; none
   was benchmarked.
-- **MX550 `load@4k` attention gap.** At the default chunk it is -16% against
-  `llama.cpp` (1,237 vs 1,479 t/s) and it is attention
-  (`docs/perf/devices/mx550.md`, "2026-12-13: `load@4k` at the default chunk").
-  The P·V reorder and the f16 K/V staging (`e3157fa9`) landed after that
-  profile: re-measure the gap and the `attn_nc_fa_hd128_g2` op profile, and
-  `gemma-3-1b-it` `load@8k` (-53% was taken on a 128-row chunk). Further
-  options, each needing tolerance rows first: a subgroup variant of
+- **MX550 `load@4k` (now `pp4k@d0`) attention gap.** Last compared at -16%
+  against `llama.cpp` (1,237 vs 1,479 t/s; `docs/perf/devices/mx550.md` at
+  `357517f72`, Run 4). The 2026-12-28 sweep's cell is in the slow mode, so not
+  compared: its fastest reps, infr / `llama.cpp`, read 1,377 / 1,408 (and
+  `gemma-3-1b-it` `pp8k@d0` 1,876 / 1,601), a hint only. Left: a comparable
+  `pp4k@d0` figure and, if the gap stays, the `attn_nc_fa_hd128_g2` op profile.
+  Further options, each needing tolerance rows first: a subgroup variant of
   `attn_nc_fa`, and f16 math.
 - **`attn_nc_fa.comp` levers `e3157fa9` did not ship** (the diagnosis is in
   `docs/kernel-tuning.md`, the `attn_nc_fa` paragraphs): `BN = 32` (about 22.4

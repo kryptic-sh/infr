@@ -2071,7 +2071,7 @@ The diagnosis of `attn_nc_fa.comp` as it stood before the f16 K/V/Q staging of
 
 - Status 2026-12-13: the `-59%` and this profile were the slow mode at a 128-row
   chunk. At the default chunk `load@4k` is -16% and attention is still the gap
-  (`perf/devices/mx550.md`).
+  (`perf/devices/mx550.md` at `357517f72`).
 - `INFR_PROF_OPS=1` on `MX550 Q06 load@4k` proved `attn_nc_fa_hd128_g2` takes
   **62.1% of total GPU time (4.29 s, 4.8 ms/dispatch)** — not submit-cap
   throttling.

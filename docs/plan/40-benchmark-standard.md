@@ -129,13 +129,11 @@ Examples: `load@16k` becomes `pp16k@d0`; `tg64@d4096` becomes `tg64@d4k`.
 not fit resident; 32k on the iGPUs when memory or the watchdog forbids it.
 
 The MX550 (`docs/perf/devices/mx550.md`) cannot run Qwen3 1.7B at any depth, and
-its 0.6B f16 KV is capped by a measured, tree-dependent clamp, with 16k running
-out of memory in both tools. The clamp (`mx550.md` says 8k clamps to 5,120
-tokens) also stops `pp8k@d0`, so every cell above it, `pp8k@d0` and the 16k and
-32k cells among them, has no llama.cpp comparison: they are recorded as "not
-run: memory" for both tools. An infr-only KV-spill figure is optional and
-labelled as such. An unrunnable cell is recorded as such, never dropped
-silently.
+its 0.6B f16 KV does not fit at 16k in either tool, so the 16k and 32k cells
+have no llama.cpp comparison. `pp8k@d0` does run for 0.6B in both tools
+(2026-12-28), in the card's slow mode, so it is not compared. An infr-only
+KV-spill figure is optional and labelled as such. An unrunnable cell is recorded
+as such, never dropped silently.
 
 ## Slices
 

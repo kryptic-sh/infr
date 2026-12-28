@@ -24,5 +24,9 @@ quickest repro.
   is not known; the RX 580 contributor's issue (#124) is the place to ask for an
   `infr bench -p 2048 -n 0 -r 6` with `gemm.kq_fma` on.
 
+- **Owed:** a rerun of `ERNIE-4.5-0.3B-PT F16` `pp512@d16k`, whose infr reps
+  fell into the slow mode in the 2026-12-28 sweep (`docs/perf/devices/mx550.md`,
+  Run 5).
+
 Known issue:
 [The NVIDIA MX550 drops into a slow mode under sustained prefill](../known-issues.md#the-nvidia-mx550-drops-into-a-slow-mode-under-sustained-prefill).

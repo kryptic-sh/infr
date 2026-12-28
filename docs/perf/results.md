@@ -39,7 +39,7 @@ tree has moved (AGENTS.md, "Performance claims").
 | Ryzen iGPU (Raphael, RDNA2) | Mesa RADV 26.3.1   | [`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md)     | no sweep                                                                                                                                                                                                                                                                                       |
 | Intel Xe1 (RPL-U iGPU)      | Mesa ANV 26.3.1    | [`devices/xe1-anv.md`](devices/xe1-anv.md)                                             | 2026-12-05                                                                                                                                                                                                                                                                                     |
 | Intel Arc A750 (DG2, 8 GB)  | Mesa ANV 26.3.3    | [`devices/arc-a750-anv.md`](devices/arc-a750-anv.md)                                   | 2026-12-26 (partial: prefill and `tg64`, three models, `tg64` also 8B)                                                                                                                                                                                                                         |
-| NVIDIA MX550 (TU117, 2 GB)  | NVIDIA 620.85.02   | [`devices/mx550.md`](devices/mx550.md)                                                 | 2026-12-05                                                                                                                                                                                                                                                                                     |
+| NVIDIA MX550 (TU117, 2 GB)  | NVIDIA 620.85.02   | [`devices/mx550.md`](devices/mx550.md)                                                 | 2026-12-28 (three models so far)                                                                                                                                                                                                                                                               |
 
 **Deep cells taken 2026-12-03 for all four models** (16384 and 32768). They
 exposed [`short-turns-at-depth`](../backlog/short-turns-at-depth.md) — a
@@ -229,36 +229,18 @@ vs 25.92 t/s, +2.2%). Remaining gaps are shallow `pp512` (-33% to -18% on
 on Qwen3/Bonsai (`attn_partial_mrows`, -49.1% to -24%) and residual `pp8@depth`
 (-31.5% to -12.9%).
 
-NVIDIA MX550 (2 GB) / NVIDIA 620.85.02 (the 2026-12-05 sweeps ran on 620.73.04),
-headline from its 2026-12-05 sweeps (`e723a3e3` base for `Qwen3-0.6B` to 4k and
-`gemma-3-1b-it` to 16k, with one Slice 12 `gemma-3` `pp8` cell and the
-`Ternary-Bonsai-1.7B` `Q2_0_g64` sweep to 2k updated at `706a435c`, four
-`gemma-3` `pp8`/`pp16` cells re-measured on 2026-12-07, llama.cpp `d8c5a344f`;
-`Qwen3-1.7B` and `Bonsai-4B` do not fit resident in 2.24 GiB VRAM): **24 wins, 1
-tie, 12 losses across all 37 Qwen3/Gemma3 rows**, with the gemma-3 16k device
-loss fixed (zero device lost). Both `pp512` (+4% / +8%) and all cold short turns
-(`pp2`–`pp16@d0` +3% to +73.1%, with `gemma-3` `pp8@d0` at 507.3 vs 293 t/s,
-+73.1%) beat `llama.cpp`, and `gemma-3-1b-it` wins every decode cell (+5% to +8%
-from shallow to 16k), ties/matches whole turns (`0%` / `-1%`), and leads
-`load@16k` (1,305 vs 151 t/s, +762%). On `Ternary-Bonsai-1.7B` `Q2_0_g64` (**6
-wins, 0 ties, 9 losses across 15 compared rows**, up from 2/0/13 at `dcf4d07a`;
-5W / 6L across the 11 re-measured `706a435c` compared rows), Slices 11–13 pushed
-prefill and cold `pp8`/`pp16` ahead of `llama.cpp` (`pp512` 1,323.5 vs 1,037.21
-t/s +27.6%, `pp128` 1,370.4 t/s, `load@2k` 1,041.7 vs 914 t/s +14.0%, `pp8@d0`
-380.5 vs 309 t/s +23.1%, `pp16@d0` 316.6 vs 308 t/s +2.8%), narrowed `pp8@2k` to
--4.1% (258.8 vs 270 t/s), and closed decode to near-parity (`tg128` 124.4 vs 127
-t/s -2.0%, `tg64@d2048` 93.9 vs 94.36 t/s -0.5%, `tg256@2k` 92.8 vs 95 t/s
--2.3%). Remaining gaps are `load@4k` (-16%, 1,237 vs 1,479 t/s at the default
-chunk, re-measured 2026-12-13, load 1.68 at the start; attention-bound;
-`docs/perf/devices/mx550.md`, "2026-12-13: `load@4k` at the default chunk"),
-`load@8k` (-53%, 768 vs 1,628 t/s, measured at the old 128-row chunk, re-measure
-owed), `Qwen3-0.6B` `tg128` (132 vs 155 t/s, -15%), deep short turns
-(`Qwen3-0.6B` `pp4@d4096` -6%, `pp4@4k` -3%, `pp8@4k` -15%, `pp16@4k` -32% (263
-vs 387 t/s) and its whole turn `pg512,256@4k` -11%; `gemma-3` `pp16@16k` 282.7
-vs 306 t/s, -7.6%, while its `pp8@8k` and `pp8@16k` are wins since Slice 14A,
-342.0 vs 259 t/s +32.0% and 283.8 vs 252 t/s +12.6%), and `Bonsai-1.7B` `pp16`
-where `m16_wide_out_f_max` stays at `8192` because raising it regressed
-`gemma-3` `pp16` (-16.8%).
+NVIDIA MX550 (2 GB) / NVIDIA 620.85.02, headline from the 2026-12-28 sweep at
+`1a45735d4` against llama.cpp `89a6a470` (`infr compare --standard`, ABBA,
+`-r 3`), three models so far: `gemma-3-1b-it` `Q4_K_M` is ahead on 13 of 14
+compared cells (`tg256@d16k` 0.994x); `Qwen3-0.6B` `Q4_K_M` on 8 of 14, lowest
+`pp16@d4k` at 0.692x; `ERNIE-4.5-0.3B-PT` `F16` on 3 of 15, lowest `pp16@d4k` at
+0.503x. `pp512@d0`, infr vs llama.cpp t/s: `Qwen3-0.6B` 2,901 vs 2,579 (1.125x),
+`gemma-3-1b-it` 2,108 vs 1,797 (1.173x), `ERNIE-4.5-0.3B-PT` 2,448 vs 3,452
+(0.709x). Cells in the card's
+[slow mode](../known-issues.md#the-nvidia-mx550-drops-into-a-slow-mode-under-sustained-prefill)
+are not compared; they are listed on the [device page](devices/mx550.md). The
+figures of the 2026-12-05 sweeps, `Ternary-Bonsai-1.7B` among them, are in
+`docs/perf/devices/mx550.md` and this file at `357517f72`.
 
 Two rules that outlived the snapshots they came from:
 

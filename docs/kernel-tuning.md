@@ -3211,24 +3211,27 @@ llama.cpp (order A B C C B A with llama.cpp before and after, after a discarded
 `INFR_TUNE=gemm.dp4a_kq=true,gemm.mmq_wide=off,gemm.mmq_lo=false`, B base
 default rows, C fused): Qwen3-0.6B `Q4_0` `pp512@d0` A 8,017.09, B 4,800.06, C
 6,430.49 and llama.cpp 9,055.74 t/s (C/B 1.340x, C/A 0.802x; llama.cpp's mean is
-about 2% low from dips inside its counted repetitions: attempt 1's after run
-measured 9,266 and #202's price run 9,273; infr runs flat), `pp2048@d0` A
-6,451.68, B 4,087.57, C 5,343.39, llama.cpp 6,772.93 (C/B 1.307x, C/A 0.828x),
-`pp512@d16384` A 820.41, B 792.60, C 812.58, llama.cpp 941.71 (1.025x, 0.991x),
-`pp512@d32768` A 390.32, B 367.95, C 375.97, llama.cpp 495.95 (1.022x, 0.963x).
-`IQ4_XS` `pp512@d0` A 7,638.65, B 4,549.22, C 6,061.00, llama.cpp 6,139.46 (C/B
-1.332x, C/A 0.794x), `pp2048@d0` A 6,192.62, B 3,913.86, C 5,091.47, llama.cpp
-5,011.33 (1.301x, 0.822x), `pp512@d16384` A 819.44, B 781.51, C 797.14,
-llama.cpp 889.91 (1.020x, 0.973x), `pp512@d32768` A 385.56, B 374.02, C 372.58,
-llama.cpp 481.35 (0.996x, 0.966x; level, two-pass rounds 376.6 and 371.4, fused
-372.6 and 372.5); llama.cpp's `pp512@d0` mean 6,139.46 is also about 2% low (its
-counted-run medians are 6,267 and 6,263, and 24 of 160 counted repetitions are
-more than 3% under them), so 0.987 is about 0.967 against the median. Q4_0's Run
-4 fused build is `4e794b7c2` (a commit on the contributor's fork, not in this
-repo); Run 5 and IQ4_XS used `ae6d2411d` (a commit on the contributor's fork,
-not in this repo); base `64c810e43`. The `Q8_0` and `Q4_K_M` figures are Run 3's
-(build `6d0264b2d`, order A D D A, with A = previous defaults and D = the rows):
-`Q8_0` (fused wide tile) 0.9372x, 1.0087x and 1.0039x D/A; `Q4_K_M` at
+about 2% low from dips inside its counted repetitions: its two counted-run
+medians are 9,260 and 9,249, and 24 of 160 counted repetitions are more than 3%
+under them, the lowest at 7,281; attempt 1's after run measured 9,266 and #202's
+price run 9,273; infr runs flat, so C's t/s and its table ratio stand),
+`pp2048@d0` A 6,451.68, B 4,087.57, C 5,343.39, llama.cpp 6,772.93 (C/B 1.307x,
+C/A 0.828x), `pp512@d16384` A 820.41, B 792.60, C 812.58, llama.cpp 941.71
+(1.025x, 0.991x), `pp512@d32768` A 390.32, B 367.95, C 375.97, llama.cpp 495.95
+(1.022x, 0.963x). `IQ4_XS` `pp512@d0` A 7,638.65, B 4,549.22, C 6,061.00,
+llama.cpp 6,139.46 (C/B 1.332x, C/A 0.794x), `pp2048@d0` A 6,192.62, B 3,913.86,
+C 5,091.47, llama.cpp 5,011.33 (1.301x, 0.822x), `pp512@d16384` A 819.44, B
+781.51, C 797.14, llama.cpp 889.91 (1.020x, 0.973x), `pp512@d32768` A 385.56, B
+374.02, C 372.58, llama.cpp 481.35 (0.996x, 0.966x; level, two-pass rounds 376.6
+and 371.4, fused 372.6 and 372.5); llama.cpp's `pp512@d0` mean 6,139.46 is also
+about 2% low (its counted-run medians are 6,267 and 6,263, and 24 of 160 counted
+repetitions are more than 3% under them), so 0.987 is about 0.967 against the
+median; the mean and the table ratio stand as logged. Q4_0's Run 4 fused build
+is `4e794b7c2` (a commit on the contributor's fork, not in this repo); Run 5 and
+IQ4_XS used `ae6d2411d` (a commit on the contributor's fork, not in this repo);
+base `64c810e43`. The `Q8_0` and `Q4_K_M` figures are Run 3's (build
+`6d0264b2d`, order A D D A, with A = previous defaults and D = the rows): `Q8_0`
+(fused wide tile) 0.9372x, 1.0087x and 1.0039x D/A; `Q4_K_M` at
 `pp32@d0`/`pp64@d0` 0.8313x/0.8434x on Qwen3-0.6B and 0.8368x/0.8370x on
 Qwen3-1.7B. The four `Q4_K_M` repeated cells count the last 20 of `-r 40`,
 leaving out llama.cpp's slow first repetitions; the `Q8_0` cells count every
@@ -3238,7 +3241,20 @@ counted), halves within 2%, load 0.92 to 2.79 over the counted attempts,
 2026-12-27 23:16:04 to 23:28:46 UTC. Run 5 ran `-r 41/21/9/9` (40, 20, 8 and 8
 counted), `IQ4_XS` `pp512@d0` repeated at `-r 81` (80 counted), halves within
 2%, load 0.77 to 2.43 over the counted attempts, 2026-12-28 00:51:08 to 01:19:51
-UTC. `INFR_TUNE=gemm.mmq_lo@q4_0=false` (or `gemm.mmq_lo@iq4_xs=false`) keeps
+UTC. infr's reps did not pause at depth in Run 4 or Run 5 (no `--rep-pause-ms`),
+so the depth cells' ratios to llama.cpp compare a warm infr with a cold
+llama.cpp; those ratios are in the table of
+[`perf/devices/arc-a750-anv.md`](perf/devices/arc-a750-anv.md). The Raphael iGPU
+under RADV was timed too (2026-12-28, Mesa RADV 26.3.3, build `c484bafc7`, the
+head of pull request 206 and a commit on the contributor's fork, not in this
+repo, against `main` at `357517f72`): Qwen3-0.6B
+`infr bench <model> -p 512 -n 0` with `INFR_TUNE=gemm.mmq_lo=true`, under
+`gatr perf`, order two passes, fused, fused, two passes, 5 reps, spread at most
+0.2%, with the 1-minute load decaying from 8.4 to 2.3, so the figures are rough.
+Two passes to fused: `Q4_0` 360.4 to 420.0 t/s, `IQ4_XS` 339.2 to 401.0 t/s. One
+code runs 632.5 and 602.7 t/s, and the Raphael runs one code by default, so the
+fused build is a gain there only with `gemm.mmq_lo` on, at about 0.66x of one
+code. `INFR_TUNE=gemm.mmq_lo@q4_0=false` (or `gemm.mmq_lo@iq4_xs=false`) keeps
 that format on one code; plain `gemm.mmq_lo=false` also takes Q4_K_M to one
 code, which failed the deep Qwen3 test. No tolerance gate runs a Q4_0 or IQ4_XS
 model in this repository.

@@ -121,6 +121,9 @@ analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
   - Ratios are quotients of the unrounded means of the kept repetitions; the
     table's t/s are rounded per the table layout (one decimal below 100, whole
     numbers at or above 100).
+  - infr's reps did not pause at depth, so the `pp512@d16k` and `pp512@d32k`
+    ratios compare a warm `infr` with a cold llama.cpp
+    ([depth cells](../benchmarking.md#depth-cells-start-from-an-idle-card)).
   - Not run: `Qwen3-8B` `Q4_K_M`, `Qwen3-30B-A3B` `Q4_K_M`, `ERNIE-4.5-0.3B-PT`
     `F16` and the `Ternary-Bonsai` models every required shape (time: the
     partial baseline covered three models); `Qwen3-0.6B`, `Qwen3-1.7B` and
@@ -156,6 +159,9 @@ analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
   - Ubatch: infr 1024 rows (Qwen3-8B d16384 at the 128-row chunk above);
     llama-bench its 512-row default. Ratios are quotients of the unrounded means
     of the kept repetitions; t/s are rounded per the table layout.
+  - infr's reps did not pause at depth, so the `tg64@d4k`, `tg64@d16k` and
+    `tg64@d32k` ratios compare a warm `infr` with a cold llama.cpp
+    ([depth cells](../benchmarking.md#depth-cells-start-from-an-idle-card)).
   - Not run: `tg64@d32768` for Qwen3-8B (memory); `tg64@d8k` (time) and
     `tg64@d64k` (context); head dim 256 on the short arm (it is slower and the
     row leaves it off).
@@ -193,6 +199,9 @@ analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
   - Ubatch: infr 1024 rows; llama-bench its 512-row default. Ratios are
     quotients of the unrounded means of the kept repetitions; t/s are rounded
     per the table layout.
+  - infr's reps did not pause at depth, so the `Q8_0` `pp512@d16k` ratio
+    compares a warm `infr` with a cold llama.cpp
+    ([depth cells](../benchmarking.md#depth-cells-start-from-an-idle-card)).
   - Not run: other models, and every shape not listed above for these files
     (time; 64k: context).
 
@@ -220,12 +229,11 @@ analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
     `driverVersion 0x6803003`), i915, kernel 7.0.14, `Vulkan0` (Arc A750).
   - Model: Qwen3-0.6B `Q4_0`, sha256
     `33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb`.
-  - Raw t/s, C and llama.cpp: `pp512@d0` 6,430.49 and 9,055.74; `pp2048@d0`
-    5,343.39 and 6,772.93; `pp512@d16k` 812.58 and 941.71. llama.cpp's
-    `pp512@d0` mean 9,055.74 is about 2% low: its two counted-run medians are
-    9,260 and 9,249, and 24 of 160 counted repetitions are more than 3% under
-    them (lowest 7,281); attempt 1's after run measured 9,266, and #202's price
-    run 9,273. infr's C runs are flat; C t/s and its table ratio stand.
+  - infr's reps did not pause at depth (no `--rep-pause-ms`), so the
+    `pp512@d16k` ratio compares a warm `infr` with a cold llama.cpp
+    ([depth cells](../benchmarking.md#depth-cells-start-from-an-idle-card)).
+  - The raw `t/s` of both tools, and why llama.cpp's `pp512@d0` mean is low, are
+    under `gemm.mmq_lo` in [`kernel-tuning.md`](../../kernel-tuning.md).
   - Commands:
     `INFR_DEV=Vulkan0 infr bench <file>.gguf --dev Vulkan0 -p P -n 0 -d D -r R --json`
     and
@@ -253,12 +261,12 @@ analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
     `33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb` and
     `Qwen3-0.6B-IQ4_XS.gguf` sha256
     `dacc1fe1dc6f4799f366ac3385299f71c7e02c58b8702448a174f14d91b1c64d`.
-  - Raw t/s, C and llama.cpp: `Q4_0` `pp512@d32k` 375.97 and 495.95; `IQ4_XS`
-    `pp512@d0` 6,061.00 and 6,139.46, `pp2048@d0` 5,091.47 and 5,011.33,
-    `pp512@d16k` 797.14 and 889.91, `pp512@d32k` 372.58 and 481.35. llama.cpp's
-    `IQ4_XS` `pp512@d0` mean 6,139.46 is also about 2% low: its two counted-run
-    medians are 6,267 and 6,263, and 24 of 160 counted repetitions are more than
-    3% under them; its 0.987 table ratio is about 0.967 against the median. The
-    mean and table ratio stand as logged.
+  - infr's reps did not pause at depth (no `--rep-pause-ms`), so the `Q4_0`
+    `pp512@d32k` and the `IQ4_XS` `pp512@d16k` and `pp512@d32k` ratios compare a
+    warm `infr` with a cold llama.cpp
+    ([depth cells](../benchmarking.md#depth-cells-start-from-an-idle-card)).
+  - The raw `t/s` of both tools, and why llama.cpp's `IQ4_XS` `pp512@d0` mean is
+    low, are under `gemm.mmq_lo` in
+    [`kernel-tuning.md`](../../kernel-tuning.md).
   - Commands, ubatch and ratio rounding as Run 4. Not run: every other model and
     shape (time).

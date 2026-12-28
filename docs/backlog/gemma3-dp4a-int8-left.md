@@ -41,6 +41,14 @@ keep one code there. What is left:
   `infr tune check --dev <Intel iGPU> unsloth/ERNIE-4.5-21B-A3B-PT-GGUF:Q4_K_M`
   on an Intel Xe1 machine with enough memory, or on a smaller MoE once one is
   supported.
+- **The fused `Q4_0` and `IQ4_XS` two-code builds are unmeasured on integrated
+  Xe1**, where `intel-xe-lp-anv-integrated-mmq-lo` turns them on by default
+  (`native_gemm_mmq_q4_0_lo`, `native_gemm_mmq_iq4_xs_lo`; the timings taken, on
+  the Arc A750 and the Raphael iGPU, are under `gemm.mmq_lo` in
+  `docs/kernel-tuning.md`). Time Qwen3-0.6B `Q4_0` and `IQ4_XS` at `pp512@d0`,
+  `pp2048@d0`, `pp512@d16k` and `pp512@d32k`, default tuning against
+  `INFR_TUNE=gemm.mmq_lo@q4_0=false` (or `@iq4_xs=false`), and run
+  `two_code_gemms_match_the_exact_dot` there.
 - **The one-code investigation on the Raptor Lake-U iGPU, and llama.cpp's KLD
   there:** recorded in `docs/testing/gpu-tolerance.md`, "gemma-3 on the
   non-coopmat dp4a tier".

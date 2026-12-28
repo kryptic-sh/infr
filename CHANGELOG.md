@@ -78,7 +78,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `emulated_prompts` (`gate::EmulatedPrompts`), the prompts scored against the
   emulated CPU reference too. A case that leaves prompts out is refused under
   the emulated gate (an opt-in YaRN rope).
-
 - **`infr_llama::Config` gains the field `gpt_oss`.**
 - **`infr_core::emulate::order::Order` gains `CoopmatXe1`**, the order in which
   the matrix unit of an Intel Arc A750 adds on its 8x8x16 tile; an exhaustive

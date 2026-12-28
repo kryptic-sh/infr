@@ -1469,6 +1469,9 @@ fn warp_gemm_matches_cpu() {
 #[test]
 #[ignore = "benchmark, requires GPU"]
 fn coopmat_gemm_bench() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let be = VulkanBackend::new().unwrap();
     if !crate::test_has_f16_coopmat(&be, "coopmat_gemm_bench") {
         return;

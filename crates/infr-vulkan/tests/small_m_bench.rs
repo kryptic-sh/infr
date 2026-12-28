@@ -3,7 +3,8 @@
 //! n/64 workgroups at a single M-tile (underfills a 48-WGP GPU); the alternative GEMV re-streams
 //! the weight per row. This bench bounds the multi-row-GEMV opportunity: ideal mrv ≈ the m=1 GEMV
 //! cost (weights streamed once, grid stays out_f-wide).
-//! Run: cargo test -p infr-vulkan --test small_m_bench -- --include-ignored --nocapture --test-threads=1
+//! Run: INFR_MEASURE=1 cargo test -p infr-vulkan --test small_m_bench -- --include-ignored
+//! --nocapture --test-threads=1
 mod bench_support;
 
 use infr_core::backend::{Backend, BufferUsage};
@@ -12,6 +13,9 @@ use infr_vulkan::VulkanBackend;
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn small_m_linear_bench() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let be = bench_support::backend();
     let caps = be.capabilities();
     let shapes = if caps.integrated {
@@ -311,6 +315,97 @@ fn mmv_mrow_matches_single_row_mmv() {
         }
     }
     eprintln!("mmv_mrow == m=1 mmv GEMV at reassociation tolerance (Q4K/Q6K, both layouts)");
+}
+
+/// The `Q6_K` builds that quantize inside the multi-row int8 GEMV (`linear_mmv_mrow_fuseq`), in
+/// both output layouts, must give what `quant_q8` and `linear_mmv_mrow` give.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn q6k_fused_quantize_mrow_matches_quantize_then_mrow() {
+    let (m, k, n) = (4usize, 2048usize, 66usize);
+    let nblk = k / 32;
+    let mut wsrc: Vec<u8> = (0..n * k / 256 * 210)
+        .map(|i| ((i as u32).wrapping_mul(2654435761) >> 24) as u8)
+        .collect();
+    // The super-block scale, pinned to 2^-8.
+    for blk in wsrc.as_chunks_mut::<210>().0 {
+        blk[208..210].copy_from_slice(&[0x00, 0x1C]);
+    }
+    let xs: Vec<f32> = (0..m * k)
+        .map(|i| ((i % 97) as f32 - 48.0) * 0.021)
+        .collect();
+    for (o4, kernel) in [
+        (false, "native_mmv_mrow_q6k_m4_fuseq"),
+        (true, "native_mmv_mrow_q6k_o4_m4_fuseq"),
+    ] {
+        let be = bench_support::backend_with(|vk| {
+            vk.mmv_o4 = o4;
+            vk.tune.pin("mmv_mrow.o4_all_widths", &o4.to_string());
+            vk.tune.pin("mmv_mrow.o4_max_in_f", "0");
+        });
+        if !be.capabilities().i8_dot {
+            eprintln!("skip: the int8 mrow GEMV needs packed int8 dot");
+            return;
+        }
+        let w = be.alloc(wsrc.len(), BufferUsage::Weights).unwrap();
+        be.upload(w.as_ref(), &wsrc).unwrap();
+        let x = be.alloc(m * k * 4, BufferUsage::Activations).unwrap();
+        be.upload(x.as_ref(), bytemuck::cast_slice(&xs)).unwrap();
+        let qa = be.alloc(m * k, BufferUsage::Activations).unwrap();
+        let dact = be.alloc(m * nblk * 2, BufferUsage::Activations).unwrap();
+        let sact = be.alloc(m * nblk * 2, BufferUsage::Activations).unwrap();
+        let run = |fused: bool| {
+            let y = be.alloc(m * n * 4, BufferUsage::Activations).unwrap();
+            be.upload(y.as_ref(), bytemuck::cast_slice(&vec![f32::NAN; m * n]))
+                .unwrap();
+            let dtype = infr_core::DType::Q6K;
+            let rec = be.recorder().unwrap();
+            if fused {
+                rec.linear_mmv_mrow_fuseq(
+                    dtype,
+                    w.as_ref(),
+                    0,
+                    x.as_ref(),
+                    None,
+                    y.as_ref(),
+                    m,
+                    k,
+                    n,
+                );
+            } else {
+                rec.quant_q8(x.as_ref(), qa.as_ref(), dact.as_ref(), sact.as_ref(), m, k);
+                rec.linear_mmv_mrow(
+                    dtype,
+                    w.as_ref(),
+                    0,
+                    qa.as_ref(),
+                    dact.as_ref(),
+                    sact.as_ref(),
+                    None,
+                    y.as_ref(),
+                    m,
+                    k,
+                    n,
+                );
+            }
+            rec.finish().unwrap();
+            let mut got = vec![0f32; m * n];
+            be.download(y.as_ref(), bytemuck::cast_slice_mut(&mut got))
+                .unwrap();
+            got
+        };
+        let (want, got) = (run(false), run(true));
+        let built = be.built_kernel_names();
+        assert!(built.contains(&kernel), "`{kernel}` did not run: {built:?}");
+        let scale = want.iter().fold(0f32, |a, v| a.max(v.abs()));
+        assert!(scale > 0.0, "{kernel}: the reference output is all zero");
+        for (i, (g, v)) in got.iter().zip(&want).enumerate() {
+            assert!(
+                (g - v).abs() <= 1e-3 * scale,
+                "{kernel}: at {i} fused {g} vs quantize then mrow {v}"
+            );
+        }
+    }
 }
 
 /// A backend on the test environment's device with the tuning parameter `gemv.kq_fma` forced:

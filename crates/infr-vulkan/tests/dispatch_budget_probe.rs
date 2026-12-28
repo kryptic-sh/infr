@@ -21,7 +21,7 @@
 //! an iteration of more dispatches than `submit.early_dispatches`: set that to `0` for one
 //! submit.
 //!
-//! Run: `INFR_DEV=Vulkan1 INFR_I8_DOT=0 INFR_SUBMIT_DISPATCHES=0
+//! Run: `INFR_MEASURE=1 INFR_DEV=Vulkan1 INFR_I8_DOT=0 INFR_SUBMIT_DISPATCHES=0
 //! INFR_TUNE=submit.budget_ms=0,submit.early_dispatches=0 INFR_PROBE_ROWS=640 cargo test
 //! -p infr-vulkan --release --test dispatch_budget_probe -- --ignored --nocapture`
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
@@ -44,6 +44,9 @@ fn knob(name: &str, value: Option<String>, default: usize) -> usize {
 #[test]
 #[ignore = "measurement probe: requires a Vulkan GPU and can trip the GPU watchdog"]
 fn probe_heavy_dispatch_duration() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let rows = knob("INFR_PROBE_ROWS", std::env::var("INFR_PROBE_ROWS").ok(), 64);
     let pieces = knob(
         "INFR_PROBE_PIECES",

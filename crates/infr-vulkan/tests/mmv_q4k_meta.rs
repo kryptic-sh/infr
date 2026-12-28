@@ -1,6 +1,7 @@
 //! Exact scalar/packed Q4_K and Q5_K metadata parity, including two-output, OUTS4 tails, all row
 //! caps (`_m4`, `_m16`), fused residuals, and `FUSE_QUANT` builds.
-//! Run headlessly with INFR_DEV=VulkanN; GPU workloads must run serially.
+//! Run headlessly with INFR_DEV=VulkanN; GPU workloads must run serially. The bandwidth bench
+//! times only under `INFR_MEASURE=1`.
 use infr_core::DType;
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_vulkan::{Recorder, VulkanBackend};
@@ -504,6 +505,9 @@ fn packed_metadata_fuseq_matches_scalar_exact() {
 #[test]
 #[ignore = "requires a Vulkan GPU (bounded serial perf micro-bench)"]
 fn packed_metadata_bw() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     use std::cell::Cell;
     let old = bench_support::backend_with(|vk| {
         vk.tune.pin("mmv_mrow.q4k_packed_meta", "false");

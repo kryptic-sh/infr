@@ -292,6 +292,9 @@ runs, as above.
 
 ## GPU micro-benches
 
+A test takes its timings only under `INFR_MEASURE=1`; without it, it says
+`not measured` and runs its checks alone, if it has any.
+
 GPU micro-benches (`crates/infr-vulkan/tests/`: `decode_gemv_bw`,
 `float_gemv_bw`, `kq_fma_gemv`, `logits_tail`) time their reps through
 [`infr_vulkan::bench::run`](../../crates/infr-vulkan/src/bench.rs), never

@@ -302,15 +302,16 @@ accident.
   any one op costs.
 - Micro-probes: `crates/infr-vulkan/tests/` (`gemm_bench`, `decode_gemv_bw`,
   `small_m_bench`, `bandwidth_probe`; a new one times its reps through
-  `infr_vulkan::bench::run`, see `benchmarking.md`, "GPU micro-benches"),
-  `crates/infr-metal/tests/` (`gemv_bw`, `dispatch_overhead`, `moe_bw`).
-  Chained-dispatch numbers there are thermally unstable across back-to-back
-  runs; trust e2e benches for accept / revert calls.
+  `infr_vulkan::bench::run`, see `benchmarking.md`, "GPU micro-benches"; the
+  Vulkan timings need `INFR_MEASURE=1`), `crates/infr-metal/tests/` (`gemv_bw`,
+  `dispatch_overhead`, `moe_bw`). Chained-dispatch numbers there are thermally
+  unstable across back-to-back runs; trust e2e benches for accept / revert
+  calls.
 - For a suspect GEMM shape, add it to the per-shape micro-bench
-  (`crates/infr-vulkan/tests/gemm_bench.rs`) and print µs + TFLOPS. Compare
-  against the kernel's known ceiling — a shape far below ceiling is a shape
-  problem (grid/occupancy), the ceiling itself being too low is a kernel
-  micro-arch problem.
+  (`crates/infr-vulkan/tests/gemm_bench.rs`, run with `INFR_MEASURE=1`) and
+  print µs + TFLOPS. Compare against the kernel's known ceiling — a shape far
+  below ceiling is a shape problem (grid/occupancy), the ceiling itself being
+  too low is a kernel micro-arch problem.
 
 ### Build-time auto-instrumentation (`--features profile`)
 

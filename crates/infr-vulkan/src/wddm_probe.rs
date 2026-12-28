@@ -47,10 +47,13 @@
 //! `INFR_WDDM_PROBE_STEP_MIB` a load step (`DEFAULT_STEP_MIB`), `INFR_WDDM_PROBE_HOLD_SECS` the
 //! steady interval in seconds (`DEFAULT_HOLD_SECS`; 0 skips it), `INFR_WDDM_PROBE_WAIT_SECS` the
 //! notification window in seconds (`DEFAULT_WAIT_SECS`; 0 skips it),
-//! `INFR_WDDM_PROBE_RESERVE_FILL` non-zero to reserve during step 6 (off when unset or 0). Run on
-//! the device `INFR_DEV` names:
+//! `INFR_WDDM_PROBE_RESERVE_FILL` non-zero to reserve during step 6 (off when unset or 0). Without
+//! `INFR_MEASURE=1` the test takes no timing and loads nothing: it checks that the device has the
+//! memory budget, matches its DXGI adapter, takes one snapshot, registers the notification and
+//! polls it once, sets a reservation of nothing, fills one small buffer (skipped where the heap
+//! has no room for it) and verifies one checksum read. Run on the device `INFR_DEV` names:
 //!
-//!   INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --lib wddm_probe -- --ignored --nocapture
+//!   INFR_MEASURE=1 INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --lib wddm_probe -- --ignored --nocapture
 // `lib.rs` declares this file under `#[cfg(all(test, windows))]`, so the bare-print guard
 // (`infr-core/tests/no_bare_print.rs`) reads its output as test output. The `tests` module
 // gives the test its `wddm_probe::tests::…` path.
@@ -87,6 +90,8 @@ mod tests {
     const WORK_OUT_BYTES: usize = WORK_GROUPS * 256 * 16;
     /// How many times each state's work is timed.
     const WORK_TIMES: usize = 3;
+    /// The one filler a run that measures nothing allocates.
+    const CHECK_FILLER_BYTES: u64 = 64 * MIB;
     /// What the over-budget step leaves of the heap, so the last allocation is not refused.
     const HEAP_MARGIN: u64 = 128 * MIB;
     /// The over-budget step's allocation size.
@@ -286,7 +291,11 @@ mod tests {
 
         /// Seconds for one timed read, and whether its checksum was right.
         fn run(&self, be: &VulkanBackend) -> (f64, bool) {
-            let passes = WORK_READ_BYTES / WORK_BYTES;
+            self.read(be, WORK_READ_BYTES / WORK_BYTES)
+        }
+
+        /// [`Self::run`] over `passes` passes of the buffer.
+        fn read(&self, be: &VulkanBackend, passes: usize) -> (f64, bool) {
             let t = Instant::now();
             let rec = be.recorder().unwrap();
             for _ in 0..passes {
@@ -956,6 +965,38 @@ mod tests {
         p.unregister(NOTIFY_STEPS.len());
     }
 
+    /// The parts of the probe that judge something, at a small size, which every run takes: a
+    /// snapshot, the notification's registration and one wait on it, a reservation of nothing,
+    /// one filled buffer and one verified checksum read.
+    fn check_probe(p: &mut Probe, be: &VulkanBackend, filler: &FillerHeap, work: &Work) {
+        p.snapshot("check");
+        p.event = Some(BudgetEvent::register(&p.adapter).unwrap_or_else(|e| panic!("{e}")));
+        p.adapter
+            .set_reservation(Segment::Local, 0)
+            .unwrap_or_else(|e| panic!("{e}"));
+        p.poll("check");
+        p.event = None;
+        // The measured steps count their own notifications.
+        p.fires = [0; NOTIFY_STEPS.len()];
+        // The fillers pass by the backend's allocation guard, so the room is checked here.
+        let (_, _, budget, usage) = heap_readings_from(&p.shared)[filler.index];
+        if usage + CHECK_FILLER_BYTES + HEAP_MARGIN <= budget.min(filler.size) {
+            let buffer = Filler::new(be, filler.ty, CHECK_FILLER_BYTES)
+                .unwrap_or_else(|e| panic!("check filler: {e}"));
+            drop(buffer);
+        } else {
+            p.log(format_args!(
+                "skip: no room for the check's filler ({} MiB used of a {} MiB budget)",
+                mib(usage),
+                mib(budget)
+            ));
+        }
+        assert!(
+            work.read(be, 1).1,
+            "the checksum read returned bytes other than those written"
+        );
+    }
+
     #[test]
     #[ignore = "requires a Vulkan GPU on Windows (WDDM budget probe)"]
     fn wddm_budget_probe() {
@@ -972,10 +1013,15 @@ mod tests {
              DXGI's budget and no heapUsage to guard the heap with",
             caps.name
         );
-
         // 1. Which DXGI adapter is this Vulkan device?
         let mut p = open_probe(start, &be, &caps);
         let filler = find_filler_heap(&p);
+        let work = Work::new(&be);
+        check_probe(&mut p, &be, &filler, &work);
+        if !infr_testkit::measure_requested() {
+            return;
+        }
+
         let Settings {
             hold,
             wait,
@@ -988,7 +1034,6 @@ mod tests {
             mib(load),
             mib(step)
         ));
-        let work = Work::new(&be);
         // Our own bytes in the filler heap, which the heap guard counts beside `heapUsage`: the
         // checksum buffers only where they sit in that heap.
         let split = work.heap_split(&be, &filler.mp, filler.index);

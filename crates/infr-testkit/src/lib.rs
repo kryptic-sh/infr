@@ -44,6 +44,7 @@ pub mod gguf;
 pub mod gpu_env;
 mod linear;
 pub mod llama_cpp;
+mod measure;
 mod near_tie;
 mod oracle;
 pub mod own_process;
@@ -61,6 +62,7 @@ pub use linear::{
     CaseReport, LinearCase, SweepReport, case_inputs, check_linear, run_linear, sweep_linear,
     sweep_linear_on, weight_quant_cases,
 };
+pub use measure::{measure_requested, measurement_only};
 pub use near_tie::{NearTie, near_tie_block, near_ties};
 pub use oracle::{dequant_oracle, ref_linear};
 pub use require_models::{RequireModels, optional_model, required_model, test_name};

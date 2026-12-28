@@ -651,7 +651,7 @@ an idle, a stepped load, reservations, a notification window and an over-budget
 step, and changes no runtime behaviour. It measures; nothing in `infr` reads it.
 
 - Command (under `gatr job`):
-  `INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --lib wddm_probe -- --ignored --nocapture`.
+  `INFR_MEASURE=1 INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --lib wddm_probe -- --ignored --nocapture`.
   Defaults: 60 s steady interval and notification window, a 5120 MiB load in 512
   MiB steps. One run, no repetition.
 - Device: Vulkan0, AMD Radeon RX 9060 XT, driver id `AMD_PROPRIETARY`, AMD
@@ -761,7 +761,7 @@ an idle, a stepped load, reservations, a notification window and an over-budget
 step, and changes no runtime behaviour. It measures; nothing in `infr` reads it.
 
 - Command (under `gatr job`):
-  `INFR_DEV=Vulkan1 cargo test -p infr-vulkan --release --lib wddm_probe -- --ignored --nocapture`.
+  `INFR_MEASURE=1 INFR_DEV=Vulkan1 cargo test -p infr-vulkan --release --lib wddm_probe -- --ignored --nocapture`.
   Defaults: 60 s steady interval and notification window; the load is 1024 MiB
   in 512 MiB steps (the integrated default). One run, no repetition.
 - Device: Vulkan1, AMD Radeon(TM) Graphics (integrated), driver id

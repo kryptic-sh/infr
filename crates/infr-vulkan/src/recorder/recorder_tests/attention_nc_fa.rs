@@ -986,6 +986,9 @@ fn nc_fa_bench_peak_estimate(be: &VulkanBackend) -> Option<f64> {
 #[test]
 #[ignore = "requires a Vulkan GPU; a microbenchmark"]
 fn attention_prefill_nc_fa_bench() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let cfg = infr_testkit::gpu_env::env_config_with_tune(&[("submit.budget_ms", "0")]);
     let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
     let peak = nc_fa_bench_peak_estimate(&be);

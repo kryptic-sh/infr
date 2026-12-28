@@ -720,7 +720,8 @@ The build, device, toolchain and load notes of this session stay on
 `perf/devices/rx9060xt-amdwin.md` ("2026-11-28/29 — bring-up at `d82a7611`").
 
 The list was agreed with `linux-9060xt-infr`, so RADV and AMD proprietary
-numbers line up on one card. Each test ran 3 times
+numbers line up on one card. A rerun needs `INFR_MEASURE=1`, or the tests of
+items 1 to 8 take no timings. Each test ran 3 times
 (`cargo test -p infr-vulkan --release --locked --test <t> -- <flags>`, with
 `INFR_DEV=Vulkan0`):
 
@@ -814,7 +815,8 @@ Copied from the bring-up record of the `windows-9060xt-infr` session. The RX
   build.
 - No oracle: no llama.cpp figure was taken.
 
-The list was agreed with `linux-9060xt-infr`. Each test ran 3 times
+The list was agreed with `linux-9060xt-infr`. A rerun needs `INFR_MEASURE=1`, or
+the tests of items 1 to 8 take no timings. Each test ran 3 times
 (`cargo test -p infr-vulkan --release --locked --test <t> -- <flags>`, with
 `INFR_DEV=Vulkan1`):
 

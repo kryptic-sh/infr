@@ -5946,12 +5946,14 @@ so the cause is not settled. The skip rule above (`UNIFIED_RESIDENT_FACTOR` and
 is the harness's own.
 
 These tests are one part of the **GPU gate**, the ignored GPU tests run on each
-device before a slice lands. Its filter was kept in the scripts of whoever ran
-it; it is written here so that a new GPU test is either selected by it or added
-to it. The work bound's tests are an example: `binary(work_split_parity)` is
-named, and the two ignored lib tests
-(`attention_prefill_nc_fa_cut_is_bit_identical` and
-`a_failed_one_shot_names_the_forward_segments_before_it`) come in through
+device before a slice lands. The filter below was kept in the scripts of whoever
+ran it. It is a selection of tests for one run, not the full gate: the full gate
+runs the whole ignored `infr-vulkan` suite beside it (`AGENTS.md`, "How work is
+run": "the ignored kernel tests on every card and the tolerance gate"), and what
+the filter does not select is named under it. The work bound's tests are an
+example of what it takes to be selected: `binary(work_split_parity)` is named,
+and the two ignored lib tests (`attention_prefill_nc_fa_cut_is_bit_identical`
+and `a_failed_one_shot_names_the_forward_segments_before_it`) come in through
 `kind(lib)` of `infr-vulkan`, which no `test(gpu_seam)`-style name filter
 selects.
 
@@ -5963,13 +5965,14 @@ INFR_DEV=Vulkan0 cargo nextest run --release --run-ignored all --test-threads 1 
     | binary(pager_mmq_parity) | binary(first_forward_split)
     | binary(work_split_parity) | binary(dense_float_stream_parity)
     | binary(attn_split_host)
-    | binary(kq_fma_gemv) | binary(nc_gemm_parity) | test(linear_f32)))
+    | binary(kq_fma_gemv) | binary(nc_gemm_parity) | binary(gemm_bench)
+    | binary(decode_gemv_bw) | binary(float_gemv_bw)
+    | binary(interconnect_probe) | test(linear_f32)))
   | test(gpu_seam) | test(gpu_synthetic) | test(gpu_prefill) | test(lfm3)
   | test(qwen35) | test(gemma) | test(paged) | test(deepseek) | test(dsv4)
   | test(mtp_head_cpu_vulkan_parity)
   | test(max_vram_tests))
-  & not test(qwen3_14b) & not binary(gemm_bench)
-  & not test(/_bw$/)
+  & not test(qwen3_14b)
   & not test(gpu_deep_tolerance)'
 ```
 
@@ -5977,18 +5980,62 @@ The last line keeps the deep-context tests out ("At depth" below): `test(gemma)`
 and `test(qwen35)` would select them, and each runs a prefill thousands of
 tokens deep per configuration.
 
+**Measurements run only when asked.** A test that only times and reports returns
+at once without `INFR_MEASURE=1`, and a test that also checks runs its checks
+and leaves out its timings. Either way it writes
+`not measured: <test> (set INFR_MEASURE=1)`. That line is no `skip:` line: it
+says that no number was taken, not that a check was lost. The gate leaves
+`INFR_MEASURE` unset. `crates/infr-core/tests/measurements_on_request.rs` lists
+every test that is gated so.
+
+What the filter does not select:
+
+- `gpu_deep_tolerance_*`: the depth runs, which run on their own ("At depth").
+- `qwen3_14b`: the Qwen3-14B Q8_0 streamed-against-resident test, for the size
+  of its model.
+- `bandwidth_probe`, `bw_scan`, `dispatch_budget_probe` and `logits_tail`:
+  nothing but a measurement is left in them.
+- Ignored tests of these `infr-vulkan` integration binaries, all of a binary's
+  or some: `add_bias`, `add_rmsnorm_parity`, `attn_combine_q8_parity`,
+  `attn_dsplit_probe`, `attn_ktile_probe`, `bonsai_prefill_int8_parity`,
+  `coopmat_fused_add_parity`, `decode_output_dump`, `device_address_blocks`,
+  `dg_eb_sample`, `gelu_mul_q8_parity`, `grid_mmq_parity`,
+  `hadamard_perm_parity`, `head_gate_q8_parity`, `i8cm_legacy_parity`,
+  `i8cm_q2_0_parity`, `int8_route_switches`, `kv_addr_parity`,
+  `kv_q8_roundtrip`, `many_backends`, `mmq_scratch_rows`,
+  `mmq_wide_bn_determinism`, `mmv_mrow_legacy_formats`,
+  `mmv_mrow_symmetric_q2k_q3k`, `mmv_mrow_tall_head`, `mmv_mw_parity`,
+  `mmv_q4k_meta`, `mmv_row1_bit_identical`, `moe_batched_ffn_widths`,
+  `moe_fill_parity`, `moe_id_gemv_new_formats_parity`, `moe_id_gemv_real_dims`,
+  `moe_mmq_fp4_parity`, `moe_mmq_q2_0_parity`, `moe_mmq_q6k_parity`,
+  `moe_res_epilogue_parity`, `moe_shared_expert_add_parity`, `moe_tier_parity`,
+  `mul_sigmoid_q8_parity`, `paged_early_submit`, `quant_emulation_parity`,
+  `replay_error_teardown`, `replay_only_refusal`, `rmsnorm_act_quant_parity`,
+  `rmsnorm_q8_parity`, `sample_topk`, `shortconv_q8_parity`,
+  `silu_mul_q8_parity`, `small_m_bench`, `streamed_nc_gemm`,
+  `strided_bias_parity`, `two_code_linear`, `warp_gemm_parity`,
+  `weight_addr_parity`, `weight_before_silu_parity` and `weight_dequant_parity`.
+  These run with the full gate's suite. `weight_addr_parity` has tests behind
+  the `parity` cargo feature, which only a run with
+  `--features infr-vulkan/parity` builds.
+- `infr-llama`'s ignored tests whose names match none of the filter: "The other
+  ignored GPU tests" below.
+
 The second line of `infr-vulkan` binaries came with the kernels of PRs 105 to
 107 (2026-11-22): the float decode GEMVs' streamed parity, decode split-K
 attention against a host reference (its builds are scored in `kind(lib)`), the
 fp32 K-quant GEMVs with the tuning parameter that selects them, and
-`small_m_bench`'s two f32 GEMV parity tests by name. The last line keeps the
-micro-benches that share those binaries out. The logits tail's binary
-(`logits_tail`) left the filter on 2026-12-09: its two checks moved to the
-per-kernel harness (the `softcap` and `argmax` families of `kernel_precision`,
-which `kind(lib)` selects), and what is left of it is its timing bench.
-`binary(nc_gemm_parity)` was added on 2026-11-27 for the prefill GEMM tiles'
-parity and determinism tests (the pre-plan-23 Kahan-enforcement tests
-`nc_kq_fma_gemm_is_as_accurate_as_the_gemv` and
+`small_m_bench`'s two f32 GEMV parity tests by name. `binary(gemm_bench)`,
+`binary(decode_gemv_bw)`, `binary(float_gemv_bw)` and
+`binary(interconnect_probe)` hold checks beside their timings: the dynamic
+split-K pass against the static one and the GEMM tile builds its benches time,
+run on zero inputs, the one-row GEMV columns, the float GEMV parity, and the
+cross-device bytes. The logits tail's binary (`logits_tail`) left the filter on
+2026-12-09: its two checks moved to the per-kernel harness (the `softcap` and
+`argmax` families of `kernel_precision`, which `kind(lib)` selects), and what is
+left of it is its timing bench. `binary(nc_gemm_parity)` was added on 2026-11-27
+for the prefill GEMM tiles' parity and determinism tests (the pre-plan-23
+Kahan-enforcement tests `nc_kq_fma_gemm_is_as_accurate_as_the_gemv` and
 `nc_kq_fma_splitk_is_as_accurate_as_the_gemv` were replaced in plan 23 S10 by
 `kernel_precision::kq_fma_gemm_matches_its_emulation`, which `kind(lib)`
 selects). A test that opens its backend through `infr_testkit::gpu_or_skip`
@@ -6002,8 +6049,8 @@ that run under `INFR_MAX_VRAM` (`infr-llama`'s `seam::model::max_vram_tests`;
 
 On the integrated GPU the gate of 2026-11-22 ran the same filter with
 `& not (test(moe) | test(ernie))` appended, and the ERNIE tolerance case on its
-own. `infr-vulkan`'s bench and probe binaries stay out on purpose: some of them
-have lost the device on the integrated GPU.
+own. Some of `infr-vulkan`'s timings have lost the device on the integrated GPU;
+none runs without `INFR_MEASURE=1`.
 
 **The other ignored GPU tests of `infr-llama`, once per release.** A gate run
 that selects tests by name misses some of them, and tests went stale unnoticed

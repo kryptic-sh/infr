@@ -1,5 +1,6 @@
 //! Decode (m=1) bandwidth of the float-weight GEMVs at Gemma 4 E4B's per-layer shapes.
-//! Run: cargo test -p infr-vulkan --release --test float_gemv_bw -- --ignored --nocapture
+//! The bandwidths are taken only under `INFR_MEASURE=1`; the parity tests run either way.
+//! Run: INFR_MEASURE=1 cargo test -p infr-vulkan --release --test float_gemv_bw -- --ignored --nocapture
 use infr_core::DType;
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_vulkan::{Recorder, VulkanBackend};
@@ -48,14 +49,21 @@ fn a_nan_output_is_the_worst_relative_error() {
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn float_gemv_bw() {
     let be = VulkanBackend::new().unwrap();
+    // The `linear_f32_mo` compare runs either way, on the first weight bank alone when not
+    // measuring. The BF16 shape is timed and nothing else.
+    let measure = infr_testkit::measure_requested();
+    let n_w = if measure { N_W } else { 1 };
     for (label, dt, in_f, out_f) in [
         ("inp_gate", DType::F32, 2560, 256),
         ("proj", DType::F32, 256, 2560),
         ("per_layer_model_proj", DType::Bf16, 2560, 10752),
     ] {
+        if dt != DType::F32 && !measure {
+            continue;
+        }
         let eb = if dt == DType::F32 { 4 } else { 2 };
         let wbytes = in_f * out_f * eb;
-        let ws: Vec<_> = (0..N_W)
+        let ws: Vec<_> = (0..n_w)
             .map(|i| {
                 let b = be.alloc(wbytes, BufferUsage::Weights).unwrap();
                 let bytes: Vec<u8> = (0..wbytes).map(|j| ((j * 7 + i) % 61) as u8).collect();
@@ -69,10 +77,12 @@ fn float_gemv_bw() {
         let y = be.alloc(out_f * 4, BufferUsage::Activations).unwrap();
         let mut line = format!("{label:22} {dt:?} {in_f}x{out_f} [{} KiB]:", wbytes >> 10);
         if dt == DType::F32 {
-            let g = bench(&be, wbytes, &ws, REPS, |rec, w| {
-                rec.linear_f32(w, x.as_ref(), y.as_ref(), 1, in_f, out_f)
-            });
-            let _ = write!(line, "  linear_f32 {g:5.0} GB/s |");
+            if measure {
+                let g = bench(&be, wbytes, &ws, REPS, |rec, w| {
+                    rec.linear_f32(w, x.as_ref(), y.as_ref(), 1, in_f, out_f)
+                });
+                let _ = write!(line, "  linear_f32 {g:5.0} GB/s |");
+            }
             let want = {
                 let rec = be.recorder().unwrap();
                 rec.linear_f32(ws[0].as_ref(), x.as_ref(), y.as_ref(), 1, in_f, out_f);
@@ -99,10 +109,12 @@ fn float_gemv_bw() {
                     .unwrap();
                 let maxrel = max_rel(&got, &want);
                 assert!(maxrel < 1e-3, "{label} tpo 2^{lg}: maxrel {maxrel}");
-                let g = bench(&be, wbytes, &ws, REPS, |rec, w| {
-                    rec.linear_f32_mo_at(addr(w), x.as_ref(), y.as_ref(), in_f, out_f, lg)
-                });
-                let _ = write!(line, "  mo{} {g:4.0}", 1 << lg);
+                if measure {
+                    let g = bench(&be, wbytes, &ws, REPS, |rec, w| {
+                        rec.linear_f32_mo_at(addr(w), x.as_ref(), y.as_ref(), in_f, out_f, lg)
+                    });
+                    let _ = write!(line, "  mo{} {g:4.0}", 1 << lg);
+                }
             }
         } else {
             let g = bench(&be, wbytes, &ws, REPS, |rec, w| {
@@ -114,7 +126,9 @@ fn float_gemv_bw() {
             });
             let _ = write!(line, "  linear_bf16 {g:5.0} GB/s");
         }
-        println!("{line}");
+        if measure {
+            println!("{line}");
+        }
     }
 }
 
@@ -197,6 +211,9 @@ fn float_gemv_decode_parity() {
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn bf16_gemv_qwen3_bw() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let be = VulkanBackend::new().unwrap();
     for (label, in_f, out_f) in [
         ("kv_proj", 2048, 1024),

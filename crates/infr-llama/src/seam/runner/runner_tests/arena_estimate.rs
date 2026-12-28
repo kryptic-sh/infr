@@ -2191,6 +2191,9 @@ fn no_tile_price_is_never_below_tile_price_for_head128_no_window() {
 #[test]
 #[ignore = "prints the activation arena sizing report across model families and depths"]
 fn activation_arena_estimate_report() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let specs = all_model_specs();
 
     println!(

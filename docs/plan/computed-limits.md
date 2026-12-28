@@ -57,12 +57,16 @@ it. Each step gives the time before and after.
    and before the first card switches, since every switch edits limits: the rows
    and bounds move to files that no reference depends on
    ([`reference-cache-cap`](../backlog/reference-cache-cap.md)).
-2. **Measurements leave the GPU suite.** `measure_reduction_orders`,
-   `interconnect_probe`, `decode_gemv_bw` and the like report figures and judge
-   next to nothing; they run only when asked for by name. What one of them does
-   assert stays in a test. On an RX 7900 XTX (RADV, `f627af3be` with the int16
-   block sums) those three took 262 s of the 2,218 s that the 626 timed tests of
-   `infr-vulkan`'s ignored suite took.
+2. **Measurements leave the GPU suite.** A test that only times and reports
+   returns at once without `INFR_MEASURE=1`, and one that also checks keeps its
+   checks and gates its timings (`interconnect_probe`, `decode_gemv_bw` and
+   others: `crates/infr-core/tests/measurements_on_request.rs` lists them).
+   Left: `measure_reduction_orders`, which still runs. It alone checks that its
+   cases' sums round, so that check moves to host tests, with a small attention
+   routing test, before it is gated. On an RX 7900 XTX (RADV, `f627af3be` with
+   the int16 block sums) it, `interconnect_probe` and `decode_gemv_bw` took 262
+   s of the 2,218 s that the 626 timed tests of `infr-vulkan`'s ignored suite
+   took.
 3. **One machine computes a reference, the others copy it.** The CPU's output is
    meant to be bit-identical on every platform. First show that for these files:
    the same case computed on Linux and Windows and on AMD and Intel CPUs, every

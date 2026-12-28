@@ -552,6 +552,9 @@ fn auto_ctx_before_the_load_is_the_ctx_after_it() {
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn weight_commit_over_floor_by_model() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let Some(reader) = reader() else {
         return;
     };

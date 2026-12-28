@@ -66,7 +66,7 @@ number), means of the two interleaved runs:
 Command:
 
 ```sh
-INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --test mmv_q4k_meta \
+INFR_MEASURE=1 INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --test mmv_q4k_meta \
   packed_metadata_bw -- --ignored --exact --nocapture
 ```
 

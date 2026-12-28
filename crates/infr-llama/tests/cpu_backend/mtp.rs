@@ -418,6 +418,9 @@ fn mtp_draft_chain_matches_per_step() {
 #[test]
 #[ignore = "needs Qwen3.5-4B-MTP in the HF cache"]
 fn mtp_head_trunk_acceptance_rate() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let path = need_model!(qwen35_4b_mtp(), "Qwen3.5-4B-MTP");
     let g = infr_gguf::Gguf::open(&path).expect("open gguf");
     let cfg = infr_llama::Config::from_gguf(&g).expect("Config::from_gguf");

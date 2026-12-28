@@ -10,8 +10,8 @@
 //! level; a smaller buffer still streams, but check the size printed beside a number before
 //! comparing it with those.
 //!
-//! Run: `INFR_BW_SCAN_MIB=2048 cargo test -p infr-vulkan --release --test bw_scan -- --ignored
-//! --nocapture`
+//! Run: `INFR_MEASURE=1 INFR_BW_SCAN_MIB=2048 cargo test -p infr-vulkan --release --test bw_scan --
+//! --ignored --nocapture`
 use infr_core::backend::{Backend, BufferUsage};
 use infr_vulkan::VulkanBackend;
 use std::time::Instant;
@@ -23,6 +23,9 @@ const DEFAULT_MIB: usize = 256;
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn bw_scan() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
         eprintln!("skip: no Vulkan device");
         return;

@@ -5,7 +5,8 @@
 //! The recorder-level tests call the kernels directly and run on every device. The adapter-level
 //! ones force `gemv.kq_fma` through the tuning override, since the parameter is off by default
 //! on a device with an accelerated int8 dot.
-//! Run: cargo test -p infr-vulkan --release --test kq_fma_gemv -- --ignored --nocapture
+//! The `_bw` tests time only under `INFR_MEASURE=1`.
+//! Run: INFR_MEASURE=1 cargo test -p infr-vulkan --release --test kq_fma_gemv -- --ignored --nocapture
 use infr_core::DType;
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_vulkan::VulkanBackend;
@@ -48,6 +49,11 @@ fn upload(be: &VulkanBackend, bytes: &[u8], usage: BufferUsage) -> Box<dyn Buffe
     be.upload(b.as_ref(), bytes).unwrap();
     b
 }
+
+/// The shape of the parity tests' wide case: at four columns a workgroup it needs more groups
+/// than one dimension of a dispatch holds.
+const WIDE_IN_F: usize = 256;
+const WIDE_OUT_F: usize = 262_144;
 
 #[test]
 #[ignore = "requires a Vulkan GPU"]
@@ -111,6 +117,44 @@ fn kq_fma_gemv_parity() {
             }
         }
     }
+
+    // A grid past the 1-D group limit, which the recorder splits in two dimensions.
+    let dt = DType::Q4K;
+    let bank = synth(dt, WIDE_IN_F * WIDE_OUT_F, 0x71de);
+    let wq = infr_gguf::dequant::dequant_block(dt, &bank).unwrap();
+    let w = upload(&be, &pad_to_u32_align(&bank), BufferUsage::Weights);
+    let mut rng = Rng(rngr::Lcg64::new(11));
+    let xv: Vec<f32> = (0..WIDE_IN_F).map(|_| rng.f32()).collect();
+    let x = upload(&be, bytemuck::cast_slice(&xv), BufferUsage::Activations);
+    let y = upload(
+        &be,
+        bytemuck::cast_slice(&vec![f32::NAN; WIDE_OUT_F]),
+        BufferUsage::Activations,
+    );
+    let rec = be.recorder().unwrap();
+    rec.linear_kq_fma_nr(
+        dt,
+        w.as_ref(),
+        0,
+        x.as_ref(),
+        None,
+        y.as_ref(),
+        WIDE_IN_F,
+        WIDE_OUT_F,
+        4,
+    );
+    rec.finish().unwrap();
+    let mut got = vec![0f32; WIDE_OUT_F];
+    be.download(y.as_ref(), bytemuck::cast_slice_mut(&mut got))
+        .unwrap();
+    for (o, (row, g)) in wq.as_chunks::<WIDE_IN_F>().0.iter().zip(&got).enumerate() {
+        let want = host_dot(row, &xv);
+        assert!(
+            (g - want).abs() <= 1e-4 + 1e-4 * want.abs(),
+            "{dt:?} {WIDE_IN_F}x{WIDE_OUT_F}: out {o} got {g} want {want}"
+        );
+    }
+    println!("{dt:?} {WIDE_IN_F}x{WIDE_OUT_F}: OK");
 }
 
 /// Dispatches one bench sample records: enough to average out launch jitter. The runner cuts them
@@ -148,6 +192,9 @@ fn time_gbps(
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn kq_fma_gemv_bw() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let be = VulkanBackend::new().unwrap();
     const N_W: usize = 4;
     for (label, dt, in_f, out_f) in [
@@ -321,11 +368,264 @@ fn kq_fma_mrow_parity() {
             }
         }
     }
+
+    // The two-dimensional grid of the m=1 test's wide case, in this shader: one row group.
+    const ROWS: usize = 4;
+    let dt = DType::Q4K;
+    let bank = synth(dt, WIDE_IN_F * WIDE_OUT_F, 0x72de);
+    let wq = infr_gguf::dequant::dequant_block(dt, &bank).unwrap();
+    let w = upload(&be, &pad_to_u32_align(&bank), BufferUsage::Weights);
+    let mut rng = Rng(rngr::Lcg64::new(13));
+    let xv: Vec<f32> = (0..ROWS * WIDE_IN_F).map(|_| rng.f32()).collect();
+    let x = upload(&be, bytemuck::cast_slice(&xv), BufferUsage::Activations);
+    let y = upload(
+        &be,
+        bytemuck::cast_slice(&vec![f32::NAN; ROWS * WIDE_OUT_F]),
+        BufferUsage::Activations,
+    );
+    let rec = be.recorder().unwrap();
+    rec.linear_kq_fma_mrow_nr(
+        dt,
+        w.as_ref(),
+        0,
+        x.as_ref(),
+        y.as_ref(),
+        ROWS,
+        WIDE_IN_F,
+        WIDE_OUT_F,
+        4,
+    );
+    rec.finish().unwrap();
+    let mut got = vec![0f32; ROWS * WIDE_OUT_F];
+    be.download(y.as_ref(), bytemuck::cast_slice_mut(&mut got))
+        .unwrap();
+    for (r, got_row) in got.as_chunks::<WIDE_OUT_F>().0.iter().enumerate() {
+        let xr = &xv[r * WIDE_IN_F..(r + 1) * WIDE_IN_F];
+        let rows = wq.as_chunks::<WIDE_IN_F>().0.iter();
+        for (o, (row, g)) in rows.zip(got_row).enumerate() {
+            let want = host_dot(row, xr);
+            assert!(
+                (g - want).abs() <= 1e-4 + 1e-4 * want.abs(),
+                "{dt:?} {WIDE_IN_F}x{WIDE_OUT_F} rows {ROWS}: ({r},{o}) got {g} want {want}"
+            );
+        }
+    }
+    println!("{dt:?} {WIDE_IN_F}x{WIDE_OUT_F} rows {ROWS}: OK");
+}
+
+/// Columns of the int8 activations that share one scale.
+const Q8_BLOCK: usize = 32;
+
+/// The bound on [`int8_gemv_error`]: what the kernel rounds in f32.
+const INT8_GEMV_MAX_ERROR: f64 = 2e-3;
+
+/// How far `got` is from the int8 GEMV of one row on the host: the worst difference over the RMS
+/// of the host's outputs. An activation is its code (`qa`) times the scale of its block (`dact`,
+/// f16 bytes); `wq` holds one dequantized weight row per output. A NaN output gives NaN, which no
+/// `<` bound passes.
+fn int8_gemv_error(wq: &[f32], qa: &[u8], dact: &[u8], got: &[f32]) -> f64 {
+    let acts: Vec<f64> = qa
+        .chunks(Q8_BLOCK)
+        .zip(dact.as_chunks::<2>().0)
+        .flat_map(|(codes, scale)| {
+            let scale = f64::from(half::f16::from_le_bytes(*scale).to_f32());
+            codes.iter().map(move |&c| f64::from(c as i8) * scale)
+        })
+        .collect();
+    let (mut worst, mut sumsq) = (0f64, 0f64);
+    for (row, &g) in wq.chunks(acts.len()).zip(got) {
+        let want: f64 = row.iter().zip(&acts).map(|(&w, &a)| f64::from(w) * a).sum();
+        worst = infr_testkit::nan_max64(worst, (f64::from(g) - want).abs());
+        sumsq += want * want;
+    }
+    worst / (sumsq / got.len() as f64).sqrt()
+}
+
+/// [`int8_gemv_error`] goes far past its bound when an output is computed from the weight row that
+/// a one-dimensional index would give: the grid holds 65535 groups of two outputs.
+#[test]
+fn the_int8_gemv_check_refuses_a_weight_row_taken_modulo_the_first_grid_dimension() {
+    const WRAP: usize = 2 * 65535;
+    let mut rng = Rng(rngr::Lcg64::new(13));
+    let wq: Vec<f32> = (0..WIDE_IN_F * WIDE_OUT_F).map(|_| rng.f32()).collect();
+    let qa: Vec<u8> = (0..WIDE_IN_F).map(|i| (i * 37) as u8).collect();
+    let scale = half::f16::from_f32(1.0 / 128.0).to_le_bytes();
+    let dact = scale.repeat(WIDE_IN_F / Q8_BLOCK);
+
+    let dot = |o: usize| {
+        let row = &wq[o * WIDE_IN_F..(o + 1) * WIDE_IN_F];
+        let acts = qa.iter().map(|&c| f32::from(c as i8) / 128.0);
+        row.iter().zip(acts).map(|(w, a)| w * a).sum::<f32>()
+    };
+    let right: Vec<f32> = (0..WIDE_OUT_F).map(dot).collect();
+    let wrapped: Vec<f32> = (0..WIDE_OUT_F).map(|o| dot(o % WRAP)).collect();
+
+    let ok = int8_gemv_error(&wq, &qa, &dact, &right);
+    let bad = int8_gemv_error(&wq, &qa, &dact, &wrapped);
+    println!("int8 GEMV check: right {ok:.3e}, weight row modulo {WRAP} {bad:.3e}");
+    assert!(ok < INT8_GEMV_MAX_ERROR, "the right outputs: {ok:.3e}");
+    assert!(
+        bad > 100.0 * INT8_GEMV_MAX_ERROR,
+        "the wrapped row: {bad:.3e}"
+    );
+}
+
+/// The f32 dequantizing multi-row GEMV and the int8 one, in both its layouts, at a width whose
+/// grid is split in two dimensions: each against the host, and each int8 row also against the same
+/// row dispatched alone.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn multi_row_dequant_and_int8_gemvs_hold_past_the_group_limit() {
+    const ROWS: usize = 4;
+    let dt = DType::Q4K;
+    let bank = synth(dt, WIDE_IN_F * WIDE_OUT_F, 0x72de);
+    let wq = infr_gguf::dequant::dequant_block(dt, &bank).unwrap();
+    let mut rng = Rng(rngr::Lcg64::new(13));
+    let xv: Vec<f32> = (0..ROWS * WIDE_IN_F).map(|_| rng.f32()).collect();
+
+    {
+        let be = VulkanBackend::new().unwrap();
+        let w = upload(&be, &pad_to_u32_align(&bank), BufferUsage::Weights);
+        let x = upload(&be, bytemuck::cast_slice(&xv), BufferUsage::Activations);
+        let y = upload(
+            &be,
+            bytemuck::cast_slice(&vec![f32::NAN; ROWS * WIDE_OUT_F]),
+            BufferUsage::Activations,
+        );
+        let rec = be.recorder().unwrap();
+        rec.linear_native_mrow(
+            dt,
+            w.as_ref(),
+            0,
+            x.as_ref(),
+            None,
+            y.as_ref(),
+            ROWS,
+            WIDE_IN_F,
+            WIDE_OUT_F,
+        );
+        rec.finish().unwrap();
+        let mut got = vec![0f32; ROWS * WIDE_OUT_F];
+        be.download(y.as_ref(), bytemuck::cast_slice_mut(&mut got))
+            .unwrap();
+        for (r, got_row) in got.as_chunks::<WIDE_OUT_F>().0.iter().enumerate() {
+            let xr = &xv[r * WIDE_IN_F..(r + 1) * WIDE_IN_F];
+            let rows = wq.as_chunks::<WIDE_IN_F>().0.iter();
+            for (o, (row, g)) in rows.zip(got_row).enumerate() {
+                let want = host_dot(row, xr);
+                assert!(
+                    (g - want).abs() <= 1e-4 + 1e-4 * want.abs(),
+                    "native mrow {WIDE_IN_F}x{WIDE_OUT_F}: ({r},{o}) got {g} want {want}"
+                );
+            }
+        }
+        println!("{dt:?} {WIDE_IN_F}x{WIDE_OUT_F} native mrow rows {ROWS}: OK");
+    }
+
+    // Each layout of the int8 GEMV has a `main()` and a two-dimensional index of its own.
+    for (o4, kernel) in [
+        (false, "native_mmv_mrow_q4k_m4"),
+        (true, "native_mmv_mrow_q4k_o4_m4"),
+    ] {
+        let mut cfg = infr_testkit::env_config();
+        let vk = &mut cfg.kernels.vulkan;
+        vk.mmv_o4 = o4;
+        vk.mmv_m4 = true;
+        vk.tune.pin("mmv_mrow.o4_all_widths", "true");
+        vk.tune.pin("mmv_mrow.q4k_packed_meta", "false");
+        vk.tune.pin("mmv_mrow.m1_decode", "false");
+        let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+        if !be.capabilities().i8_dot {
+            eprintln!("skip: the int8 mrow GEMV needs packed int8 dot");
+            return;
+        }
+        let w = upload(&be, &pad_to_u32_align(&bank), BufferUsage::Weights);
+        let int8 = |xv: &[f32], rows: usize| {
+            let x = upload(&be, bytemuck::cast_slice(xv), BufferUsage::Activations);
+            let qa = be
+                .alloc(rows * WIDE_IN_F, BufferUsage::Activations)
+                .unwrap();
+            let blocks = rows * WIDE_IN_F / Q8_BLOCK;
+            let dact = be.alloc(blocks * 2, BufferUsage::Activations).unwrap();
+            let sact = be.alloc(blocks * 2, BufferUsage::Activations).unwrap();
+            let y = upload(
+                &be,
+                bytemuck::cast_slice(&vec![f32::NAN; rows * WIDE_OUT_F]),
+                BufferUsage::Activations,
+            );
+            let rec = be.recorder().unwrap();
+            rec.quant_q8(
+                x.as_ref(),
+                qa.as_ref(),
+                dact.as_ref(),
+                sact.as_ref(),
+                rows,
+                WIDE_IN_F,
+            );
+            rec.linear_mmv_mrow(
+                dt,
+                w.as_ref(),
+                0,
+                qa.as_ref(),
+                dact.as_ref(),
+                sact.as_ref(),
+                None,
+                y.as_ref(),
+                rows,
+                WIDE_IN_F,
+                WIDE_OUT_F,
+            );
+            rec.finish().unwrap();
+            let mut out = vec![0f32; rows * WIDE_OUT_F];
+            be.download(y.as_ref(), bytemuck::cast_slice_mut(&mut out))
+                .unwrap();
+            let mut codes = vec![0u8; rows * WIDE_IN_F];
+            be.download(qa.as_ref(), &mut codes).unwrap();
+            let mut scales = vec![0u8; blocks * 2];
+            be.download(dact.as_ref(), &mut scales).unwrap();
+            (out, codes, scales)
+        };
+        let (several, codes, scales) = int8(&xv, ROWS);
+        let host_rows = several
+            .as_chunks::<WIDE_OUT_F>()
+            .0
+            .iter()
+            .zip(codes.as_chunks::<WIDE_IN_F>().0)
+            .zip(scales.chunks(WIDE_IN_F / Q8_BLOCK * 2));
+        for (r, ((got_row, qa), dact)) in host_rows.enumerate() {
+            let err = int8_gemv_error(&wq, qa, dact, got_row);
+            assert!(
+                err < INT8_GEMV_MAX_ERROR,
+                "{kernel} {WIDE_IN_F}x{WIDE_OUT_F}: row {r} is {err:.3e} from the host"
+            );
+        }
+        for (r, (got_row, xr)) in several
+            .as_chunks::<WIDE_OUT_F>()
+            .0
+            .iter()
+            .zip(xv.as_chunks::<WIDE_IN_F>().0)
+            .enumerate()
+        {
+            let one = int8(xr, 1).0;
+            for (o, (g, v)) in got_row.iter().zip(&one).enumerate() {
+                assert!(
+                    (g - v).abs() <= 1e-4 * v.abs().max(1.0),
+                    "{kernel} {WIDE_IN_F}x{WIDE_OUT_F}: ({r},{o}) got {g}, alone {v}"
+                );
+            }
+        }
+        let built = be.built_kernel_names();
+        assert!(built.contains(&kernel), "`{kernel}` did not run: {built:?}");
+        println!("{kernel} {WIDE_IN_F}x{WIDE_OUT_F} rows {ROWS}: OK");
+    }
 }
 
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn kq_fma_mrow_bw() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let be = VulkanBackend::new().unwrap();
     const N_W: usize = 4;
     // The most rows `linear_native_mrow` takes (the crate's `GEMV_MROW_ROWS`, which the recorder

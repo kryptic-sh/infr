@@ -279,11 +279,11 @@ found, and do not run. `gpu_seam_paged_moe_matches_resident_and_cpu` skips only
 its resident leg and still holds the paged run to the CPU reference. On a
 discrete GPU every one of them runs.
 
-On a small iGPU, do **not** enable the whole ignored suite. `bandwidth_probe`
-retains large allocations, `decode_gemv_bw` runs on an integrated device too
-(through the segmented bench runner) but takes minutes there on its
-cache-busting weight sets, and `interconnect_probe` uses POSIX-only
-cross-process sharing
+On a small iGPU, do **not** enable the whole ignored suite. Timings run only
+under `INFR_MEASURE=1`; with it, `bandwidth_probe` retains large allocations,
+and `decode_gemv_bw` runs on an integrated device too (through the segmented
+bench runner) but takes minutes there on its cache-busting weight sets.
+`interconnect_probe` uses POSIX-only cross-process sharing
 ([`vulkan-sharing-on-windows`](backlog/vulkan-sharing-on-windows.md)). Name the
 binaries to run instead.
 
@@ -327,6 +327,7 @@ should use no-window process creation and drain both output streams.
 
 ```powershell
 $env:INFR_DEV = "Vulkan1"
+$env:INFR_MEASURE = "1"
 cargo test --release --locked --offline -p infr-vulkan --test small_m_bench --test attn_dsplit_probe --test attn_ktile_probe --test gemm_bench --test moe_id_gemv_real_dims -- --include-ignored --nocapture --test-threads=1
 ```
 

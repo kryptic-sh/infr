@@ -550,6 +550,10 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
         "tolerance offset report generator: writes `crates/infr-llama/src/tolerance/offsets.toml` when set to `1` (infr-llama/tests/tolerance_offsets.rs).",
     ),
     (
+        "INFR_MEASURE",
+        "test/dev knob: makes the ignored tests take their timings, read by `infr-testkit`'s `measure_requested` (infr-testkit/src/measure.rs).",
+    ),
+    (
         "INFR_PROBE_ROWS",
         "test/dev knob: the ignored Vulkan dispatch-budget probe's rows in the heavy op (infr-vulkan/tests/dispatch_budget_probe.rs).",
     ),

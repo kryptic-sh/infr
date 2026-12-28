@@ -11,10 +11,10 @@
 //! [`dsv4_cpu_moe_prefill_bench`] runs one V4-Flash routed-expert layer over a prefill chunk
 //! against the same rows one at a time: what batched prefill saves where the real model spends
 //! most of its bytes; it allocates real-size banks, so it runs only with `INFR_DSV4_MOE_BENCH`
-//! set.
+//! set. The fixture bench runs only under `INFR_MEASURE=1`.
 //!
 //! ```text
-//! [INFR_DSV4_MOE_BENCH=1] cargo test -p infr-llama --release --test dsv4_cpu_bench -- --ignored \
+//! INFR_MEASURE=1 [INFR_DSV4_MOE_BENCH=1] cargo test -p infr-llama --release --test dsv4_cpu_bench -- --ignored \
 //!   --nocapture --test-threads=1
 //! ```
 //!
@@ -290,6 +290,9 @@ fn dsv4_cpu_op_bench() {
 #[test]
 #[ignore = "perf measurement; run in release with --nocapture on a quiet machine"]
 fn dsv4_cpu_fixture_bench() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let dims = dsv4_fixture::dsv4_dims();
     let tmp =
         infr_testkit::gguf::TempGguf::write("dsv4-cpu-bench", &dsv4_fixture::dsv4_model(&dims));

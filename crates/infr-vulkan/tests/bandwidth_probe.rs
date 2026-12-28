@@ -20,7 +20,7 @@
 //! either way the source is genuinely page-cache-backed, unpinned host memory, not a `Vec` the
 //! allocator may have already faulted and pinned via `mlock`-adjacent tricks.
 //!
-//! Run: `cargo test -p infr-vulkan --test bandwidth_probe -- --ignored --nocapture`
+//! Run: `INFR_MEASURE=1 cargo test -p infr-vulkan --test bandwidth_probe -- --ignored --nocapture`
 use infr_core::backend::{Backend, BufferUsage};
 use infr_vulkan::VulkanBackend;
 use memmap2::Mmap;
@@ -85,6 +85,9 @@ fn bench(iters: usize, bytes: usize, mut f: impl FnMut()) -> f64 {
 #[test]
 #[ignore = "requires a Vulkan GPU + local Scout GGUF (or scratch fallback); perf probe, not a correctness test"]
 fn bandwidth_probe() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
         eprintln!("skip: no Vulkan device");
         return;

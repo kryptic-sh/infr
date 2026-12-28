@@ -17,7 +17,7 @@
 //!    MHA/GQA cases before allocation; discrete devices retain the long-context cases.
 //!    Timings include record/submit/wait and stop when the bounded helper declines more work.
 //!
-//! Run: `cargo test --release -p infr-vulkan --test attn_ktile_probe -- --include-ignored --nocapture --test-threads=1`
+//! Run: `INFR_MEASURE=1 cargo test --release -p infr-vulkan --test attn_ktile_probe -- --include-ignored --nocapture --test-threads=1`
 //! (the cargo wrapper swallows test stdout — run `target/release/deps/attn_ktile_probe-*` directly).
 mod bench_support;
 
@@ -373,6 +373,9 @@ fn ktile_matches_split_reference() {
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench); run alone, nothing else on the GPU"]
 fn ktile_bench() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let be = bench_support::backend();
     let integrated = be.capabilities().integrated;
     let reps = if integrated { 3 } else { 200 };

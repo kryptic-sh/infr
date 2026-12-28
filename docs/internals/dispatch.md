@@ -386,12 +386,13 @@ is counted, at about 2 s, on both.)_
 ### 0d. Which work is reset: a submit, at about 2 s (2026-11-19 and 2026-11-22)
 
 Section 0c's open question, one dispatch or one submit, measured on `Vulkan1`.
-The probe is `crates/infr-vulkan/tests/dispatch_budget_probe.rs`: one Q4_K
-`Op::Linear` over SmolLM3-3B's fused gate/up shape (2048 x 22016) with the int8
-kernels off, which lowers to the per-row GEMV (`native_q4k`), about 3.0 ms per
-row, so the row count sets the duration; each iteration is one execute, ten per
-point unless a failure ends it (the backend is then poisoned). The registry
-still sets no `TdrDelay`, `TdrDdiDelay` or `TdrLevel` under
+The probe is `crates/infr-vulkan/tests/dispatch_budget_probe.rs`, which runs
+only under `INFR_MEASURE=1`: one Q4_K `Op::Linear` over SmolLM3-3B's fused
+gate/up shape (2048 x 22016) with the int8 kernels off, which lowers to the
+per-row GEMV (`native_q4k`), about 3.0 ms per row, so the row count sets the
+duration; each iteration is one execute, ten per point unless a failure ends it
+(the backend is then poisoned). The registry still sets no `TdrDelay`,
+`TdrDdiDelay` or `TdrLevel` under
 `HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers` (read 2026-11-19), so
 Windows' defaults apply (`TdrDelay` 2 s).
 

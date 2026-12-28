@@ -15,7 +15,10 @@
 //!      numbers say whether tensor/expert parallelism can pay for its cross-device traffic on THIS
 //!      box's interconnect, or whether the later slices should be correctness-only.
 //!
-//! Run: `cargo test -p infr-vulkan --test interconnect_probe -- --ignored --nocapture`
+//! `interconnect_probe` checks the crossed bytes in every run; its bandwidth and latency are taken
+//! only under `INFR_MEASURE=1`.
+//!
+//! Run: `INFR_MEASURE=1 cargo test -p infr-vulkan --test interconnect_probe -- --ignored --nocapture`
 use infr_core::backend::{Backend, BufferUsage};
 use infr_vulkan::{DeviceInfo, P2pHandleType, VulkanBackend};
 use std::time::Instant;
@@ -138,6 +141,18 @@ fn interconnect_probe() {
     igpu.upload(i_buf.as_ref(), &host).expect("host->i");
     igpu.sync().expect("sync");
 
+    // Verify the bytes actually crossed (correctness of the host-bounce path).
+    let mut check = vec![0u8; block];
+    igpu.download(i_buf.as_ref(), &mut check).expect("i->host");
+    assert_eq!(
+        &check[..4096],
+        &seed[..4096],
+        "cross-device bytes corrupted"
+    );
+    if !infr_testkit::measure_requested() {
+        return;
+    }
+
     // Phase A: dGPU → host
     let t = Instant::now();
     for _ in 0..iters {
@@ -162,15 +177,6 @@ fn interconnect_probe() {
     }
     igpu.sync().expect("sync");
     let combined = infr_testkit::bench::gbps(block * iters, t.elapsed());
-
-    // Verify the bytes actually crossed (correctness of the host-bounce path).
-    let mut check = vec![0u8; block];
-    igpu.download(i_buf.as_ref(), &mut check).expect("i->host");
-    assert_eq!(
-        &check[..4096],
-        &seed[..4096],
-        "cross-device bytes corrupted"
-    );
 
     eprintln!(
         "\n── host-mediated cross-device bandwidth ({} MiB blocks, {iters} iters) ──",

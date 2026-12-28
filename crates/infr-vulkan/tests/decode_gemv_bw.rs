@@ -24,8 +24,9 @@
 //!
 //! Runs on the device `INFR_DEV` names and prints it, an integrated GPU included (the reps go
 //! through `infr_vulkan::bench::run`, which cuts them into segments inside its watchdog); skips a
-//! non-Vulkan `INFR_DEV`. The bandwidth is the host window, per op. Run:
-//!   INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --test decode_gemv_bw -- --ignored --nocapture
+//! non-Vulkan `INFR_DEV`. The bandwidth is the host window, per op; every check runs without it,
+//! and it is taken only under `INFR_MEASURE=1`. Run:
+//!   INFR_MEASURE=1 INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --test decode_gemv_bw -- --ignored --nocapture
 use infr_core::DType;
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_testkit::nan_max;
@@ -284,8 +285,9 @@ fn synth_weights(dt: DType, wbytes: usize, n_w: usize) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Each column on one shape of [`SHAPES`]: its kernel and output checked, then its cold
-/// bandwidth printed.
+/// Each column on one shape of [`SHAPES`]: its kernel and output checked, then, under `measure`,
+/// its cold bandwidth printed. Without it only the first weight bank is made, the one the checks
+/// read.
 ///
 /// The `gemv*` tuning parameters are resolved at backend construction — the routing knobs are
 /// a VALUE, not process env — so each column is its own backend and they all stay live together
@@ -296,7 +298,7 @@ fn synth_weights(dt: DType, wbytes: usize, n_w: usize) -> Vec<Vec<u8>> {
 /// a shape's dtype has builds for: each holds that shape's cache-busting weight set (at least
 /// `WORKING_SET`), and holding them across every shape trips the VRAM guard on a 24 GiB part.
 /// Per-shape backends bound the peak to one shape's sets.
-fn bench_shape((label, in_f, out_f, dt): (&str, usize, usize, DType), i8_dot: bool) {
+fn bench_shape((label, in_f, out_f, dt): (&str, usize, usize, DType), i8_dot: bool, measure: bool) {
     let xmax = 12288;
     let xs: Vec<f32> = (0..xmax).map(|i| ((i % 61) as f32 - 30.0) * 0.01).collect();
 
@@ -330,7 +332,11 @@ fn bench_shape((label, in_f, out_f, dt): (&str, usize, usize, DType), i8_dot: bo
         })
         .collect();
     let wbytes = in_f * out_f / 256 * blk_bytes(dt);
-    let n_w = WORKING_SET.div_ceil(wbytes).clamp(3, 24);
+    let n_w = if measure {
+        WORKING_SET.div_ceil(wbytes).clamp(3, 24)
+    } else {
+        1
+    };
     // The same synthetic weight bytes, uploaded once per backend (a buffer belongs to the
     // device that allocated it) — so every column's compare is against the SAME weights, and
     // the working set per column is the same.
@@ -480,6 +486,9 @@ fn bench_shape((label, in_f, out_f, dt): (&str, usize, usize, DType), i8_dot: bo
         }
         maxrel[ci] = Some((mr, err));
     }
+    if !measure {
+        return;
+    }
 
     // Bandwidth (cold, rotated), in the host window (recording and submission included, as
     // the device pages were recorded with). The runner cuts the reps into segments by
@@ -556,7 +565,8 @@ fn decode_gemv_bw() {
         }
         caps.i8_dot
     };
+    let measure = infr_testkit::measure_requested();
     for shape in SHAPES {
-        bench_shape(shape, i8_dot);
+        bench_shape(shape, i8_dot, measure);
     }
 }

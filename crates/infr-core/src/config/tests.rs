@@ -887,6 +887,8 @@ fn scan_file_for_keys(path: &Path, out: &mut Vec<(String, std::path::PathBuf)>) 
 ///   read only by `infr-testkit`'s `require_models`, which also says which models are optional:
 ///   unset, a test whose model is missing skips; `1`, a missing required model fails; `all`, a
 ///   missing optional one fails too; any other value is refused.
+/// * `INFR_MEASURE` — whether the ignored tests take their timings, read only by `infr-testkit`'s
+///   `measure_requested`.
 /// * `INFR_DECODE_DUMP_DIR` / `INFR_DECODE_DUMP_GEMM` — the ignored decode output dump's
 ///   optional raw-output directory and GEMM switch (`infr-vulkan/tests/decode_output_dump.rs`).
 /// * `INFR_UMA_PROBE_MIB` / `INFR_UMA_PROBE_ROUNDS` / `INFR_UMA_PROBE_DIR` — the ignored UMA
@@ -915,6 +917,7 @@ fn no_infr_env_reads_outside_the_config_layer() {
         "INFR_EXL3_DUMP",
         "INFR_EXL3_DUMP_MODEL",
         "INFR_EXL3_TENSOR_DUMP",
+        "INFR_MEASURE",
         "INFR_DECODE_DUMP_DIR",
         "INFR_DECODE_DUMP_GEMM",
         "INFR_UMA_PROBE_MIB",

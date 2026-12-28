@@ -1,6 +1,6 @@
 //! Timing for the final-logit tail kernels (softcap, two-stage argmax). Their accuracy is the
 //! per-kernel harness's (`kernel_precision`'s `softcap` and `argmax` families).
-//! Run: cargo test -p infr-vulkan --release --test logits_tail -- --ignored --nocapture
+//! Run: INFR_MEASURE=1 cargo test -p infr-vulkan --release --test logits_tail -- --ignored --nocapture
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_vulkan::VulkanBackend;
 
@@ -20,6 +20,9 @@ fn upload(be: &VulkanBackend, v: &[f32]) -> Box<dyn Buffer> {
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn logits_tail_time() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let be = VulkanBackend::new().unwrap();
     let n: usize = std::env::var("INFR_LOGITS_TAIL_N")
         .ok()

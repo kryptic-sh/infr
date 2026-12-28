@@ -1,8 +1,13 @@
-//! Perf-only micro-benchmarks with zero-filled weights and activations; no parity claim.
+//! Perf micro-benchmarks with zero-filled weights and activations; no parity claim, but for the
+//! comparison `decode_attn_variants_bench` opens with.
 //! Integrated devices use reduced shapes before recording any work. Unsupported direct coopmat
 //! variants are reported, never replaced by a fallback under the same label. Timings include bounded
 //! record/submit/wait batches, and stopped samples do not produce throughput statistics.
-//! Run: cargo test -p infr-vulkan --test gemm_bench --release -- --include-ignored --nocapture --test-threads=1
+//! The timings need `INFR_MEASURE=1`. Without it each bench prints `not measured`, and only the
+//! host tests, `gemm_builds_of_the_benches_write_zeros_from_zero_inputs` and the checks of
+//! `decode_attn_variants_bench` run.
+//! Run: INFR_MEASURE=1 cargo test -p infr-vulkan --test gemm_bench --release -- --include-ignored
+//! --nocapture --test-threads=1
 
 mod bench_support;
 
@@ -134,9 +139,232 @@ fn routing_rejects_missing_pairs() {
     routing_offsets(&[31], 32, 32);
 }
 
+/// Records `op` over an output filled with NaN, then checks that it built `kernel` and wrote zero
+/// to each of the first `written` outputs, which is what zeroed weights and activations give.
+fn assert_dispatches(
+    be: &VulkanBackend,
+    kernel: &str,
+    outputs: usize,
+    written: usize,
+    op: impl Fn(&infr_vulkan::Recorder<'_>, &dyn Buffer),
+) {
+    let out = be.alloc(outputs * 4, BufferUsage::Activations).unwrap();
+    be.upload(out.as_ref(), bytemuck::cast_slice(&vec![f32::NAN; outputs]))
+        .unwrap();
+    let rec = be.recorder().unwrap();
+    op(&rec, out.as_ref());
+    rec.finish().unwrap();
+    let built = be.built_kernel_names();
+    assert!(built.contains(&kernel), "`{kernel}` did not run: {built:?}");
+    let mut got = vec![0f32; outputs];
+    be.download(out.as_ref(), bytemuck::cast_slice_mut(&mut got))
+        .unwrap();
+    assert!(
+        got[..written].iter().all(|&v| v == 0.0),
+        "`{kernel}` left an output unwritten or not zero"
+    );
+}
+
+fn zeroed(be: &VulkanBackend, bytes: usize, usage: BufferUsage) -> Box<dyn Buffer> {
+    let buf = be.alloc(bytes, usage).unwrap();
+    be.upload(buf.as_ref(), &vec![0u8; bytes]).unwrap();
+    buf
+}
+
+/// The GEMM tile builds the benches of this file can dispatch for their formats and shapes, and
+/// the one expert build of theirs that nothing else is known to run, one small dispatch each, so
+/// that each still runs when nothing is measured. The tiles run with `gemm.coopmat_fresh_acc` off
+/// and on. The benches' other expert builds are run by `expert_gemm_hi_matches_its_decomposition`,
+/// the Q5_0 grid check of `kq_gemm_tests.rs` and
+/// `moe_ffn_batched_split_q5k_down_matches_host`.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn gemm_builds_of_the_benches_write_zeros_from_zero_inputs() {
+    use infr_core::DType;
+    const K: usize = 512;
+    const N: usize = 128;
+    const SPLITS: usize = 2;
+    let pinned = |fresh: bool, wide: bool, warp: bool| {
+        be_with(move |v| {
+            v.gemm_warp = warp;
+            v.tune.pin("gemm.coopmat_fresh_acc", &fresh.to_string());
+            v.tune.pin("gemm_warp.bm32_max_m", "24");
+            v.tune.pin("gemm_warp.bm16_max_m", "16");
+            v.tune.pin("gemm_warp.wide_tile", &wide.to_string());
+            v.tune.pin("gemm_warp.wide_min_grid", "1");
+            v.tune.pin("moe_mmq.bm32_max_avg_rows", "24");
+        })
+    };
+    let be = pinned(false, false, true);
+
+    if be.capabilities().f16_coopmat() {
+        for fresh in [false, true] {
+            // The default tile config, the wide tile and no warp tiles.
+            let narrow = pinned(fresh, false, true);
+            let wide = pinned(fresh, true, true);
+            let plain = pinned(fresh, false, false);
+            // The warp tiles of the K-quants have a fresh-accumulator twin, which is what the
+            // switch dispatches.
+            let routed = |kernel: &str, dtype: DType| {
+                if fresh && kernel.contains("_warp_") && dtype != DType::Q8_0 {
+                    format!("{kernel}_fa")
+                } else {
+                    kernel.to_owned()
+                }
+            };
+
+            // f32 activations: (backend, kernel, weight dtype, output width)
+            for (be, kernel, dtype, n) in [
+                (&narrow, "native_gemm_warp_q4k_n128", DType::Q4K, N),
+                (&narrow, "native_gemm_warp_q8_0_n128", DType::Q8_0, N),
+                (&narrow, "native_gemm_warp_q4k", DType::Q4K, 256),
+                (&narrow, "native_gemm_warp_q8_0", DType::Q8_0, 256),
+                (&plain, "native_gemm_q4k", DType::Q4K, N),
+                (&plain, "native_gemm_q8_0", DType::Q8_0, N),
+            ] {
+                let (m, mpad) = (8, 64);
+                let a = zeroed(be, mpad * K * 4, BufferUsage::Activations);
+                let w = zeroed(be, bank_bytes(dtype, 1, K, n), BufferUsage::Weights);
+                assert_dispatches(be, &routed(kernel, dtype), mpad * n, m * n, |rec, c| {
+                    rec.matmul_native(dtype, a.as_ref(), w.as_ref(), c, m, K, n);
+                });
+            }
+
+            // f16 activations: (backend, kernel, weight dtype, rows, output width)
+            for (be, kernel, dtype, m, n) in [
+                (
+                    &narrow,
+                    "native_gemm_warp_q4k_n128_ag_bm16",
+                    DType::Q4K,
+                    8usize,
+                    N,
+                ),
+                (
+                    &narrow,
+                    "native_gemm_warp_q4k_n128_ag_bm32",
+                    DType::Q4K,
+                    20,
+                    N,
+                ),
+                (&narrow, "native_gemm_warp_q4k_n128_ag", DType::Q4K, 64, N),
+                (
+                    &narrow,
+                    "native_gemm_warp_q6k_n128_ag_bm16",
+                    DType::Q6K,
+                    8,
+                    N,
+                ),
+                (
+                    &narrow,
+                    "native_gemm_warp_q6k_n128_ag_bm32",
+                    DType::Q6K,
+                    20,
+                    N,
+                ),
+                (&narrow, "native_gemm_warp_q6k_n128_ag", DType::Q6K, 64, N),
+                (&wide, "native_gemm_warp_q4k_ag", DType::Q4K, 64, 256),
+            ] {
+                let mpad = m.next_multiple_of(64);
+                let a = zeroed(be, mpad * K * 2, BufferUsage::Activations);
+                let w = zeroed(be, bank_bytes(dtype, 1, K, n), BufferUsage::Weights);
+                let addr = w.device_addr().unwrap();
+                assert_dispatches(be, &routed(kernel, dtype), mpad * n, m * n, |rec, c| {
+                    rec.matmul_native_f16a(dtype, a.as_ref(), addr, 0, c, m, K, n);
+                });
+            }
+
+            for (kernel, dtype) in [
+                ("native_gemm_warp_q4k_sk_ag", DType::Q4K),
+                ("native_gemm_warp_q5k_sk_ag", DType::Q5K),
+                ("native_gemm_warp_q6k_sk_ag", DType::Q6K),
+                ("native_gemm_warp_q8_0_sk_ag", DType::Q8_0),
+            ] {
+                let (m, mpad) = (8, 64);
+                let a = zeroed(&narrow, mpad * K * 2, BufferUsage::Activations);
+                let w = zeroed(&narrow, bank_bytes(dtype, 1, K, N), BufferUsage::Weights);
+                let partials = zeroed(&narrow, SPLITS * mpad * N * 4, BufferUsage::Activations);
+                let addr = w.device_addr().unwrap();
+                assert_dispatches(
+                    &narrow,
+                    &routed(kernel, dtype),
+                    mpad * N,
+                    m * N,
+                    |rec, c| {
+                        rec.matmul_native_splitk(
+                            dtype,
+                            a.as_ref(),
+                            addr,
+                            0,
+                            partials.as_ref(),
+                            c,
+                            m,
+                            K,
+                            N,
+                            SPLITS,
+                            true,
+                        );
+                    },
+                );
+            }
+        }
+    } else {
+        eprintln!("skip: the dense GEMM tiles need f16 cooperative matrix");
+    }
+
+    if be.capabilities().i8_dot {
+        const EXPERTS: usize = 4;
+        const PER_EXPERT: usize = 8;
+        const PAIRS: usize = EXPERTS * PER_EXPERT;
+        const NE: usize = 64;
+        // Room past the pairs for the tile that reads past a segment's end.
+        const PADDED: usize = 128;
+        let counts_v = [PER_EXPERT as u32; EXPERTS];
+        let offsets_v = routing_offsets(&counts_v, PAIRS, PAIRS);
+        let input = |bytes: usize| zeroed(&be, bytes, BufferUsage::Activations);
+        let qa = input(PADDED * K);
+        let dact = input(PADDED * (K / 32) * 2);
+        let sact = input(PADDED * (K / 32) * 2);
+        let counts = input(EXPERTS * 4);
+        be.upload(counts.as_ref(), bytemuck::cast_slice(&counts_v))
+            .unwrap();
+        let offsets = input(EXPERTS * 4);
+        be.upload(offsets.as_ref(), bytemuck::cast_slice(&offsets_v))
+            .unwrap();
+        let dtype = DType::Q5K;
+        let w = zeroed(&be, bank_bytes(dtype, EXPERTS, K, NE), BufferUsage::Weights);
+        let kernel = "native_gemm_mmq_q5k_xp32";
+        assert_dispatches(&be, kernel, PADDED * NE, PAIRS * NE, |rec, c| {
+            // One active expert a token keeps the average under the small row tile's limit.
+            rec.matmul_mmq_experts(
+                dtype,
+                "only_dispatch",
+                qa.as_ref(),
+                dact.as_ref(),
+                Some(sact.as_ref()),
+                w.as_ref(),
+                0,
+                NE * K,
+                counts.as_ref(),
+                offsets.as_ref(),
+                c,
+                PAIRS,
+                K,
+                NE,
+                EXPERTS,
+                1,
+            );
+        });
+    } else {
+        eprintln!("skip: the expert GEMMs need an int8 dot product");
+    }
+}
+
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn q4k_gemm_variants_bench() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let reps = 20usize;
     // `mmq` = the dp4a int8 arm; `native` = `matmul_native`, whose tile pick reads
     // `kernels.vulkan.gemm_warp` off the backend it is recorded on.
@@ -211,6 +439,9 @@ fn q4k_gemm_variants_bench() {
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn qwen35_gemm_inventory_bench() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let Some(be) = bench_support::optional_backend() else {
         return;
     };
@@ -264,6 +495,9 @@ fn qwen35_gemm_inventory_bench() {
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn qwen3_gemm_inventory_bench() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     // (k, n, count/layer-set): q, k+v, o, gate+up (fused), down — 28 layers.
     let shapes = [
         (1024usize, 2048usize, 28usize), // q
@@ -321,6 +555,9 @@ fn qwen3_gemm_inventory_bench() {
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn qwen3_8b_gemm_shapes_bench() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let be = bench_support::backend();
     if !supported(be.capabilities().f16_coopmat(), "direct coopmat variants") {
         return;
@@ -386,10 +623,13 @@ fn qwen3_8b_gemm_shapes_bench() {
 /// underfilling a 48-WGP part (144 slots at occ 3) → ~36 TF vs ~48-50 for the well-filled shapes.
 /// Sweeps: wide ag (old default, via `gemm_warp.wide_tile`), n128 ag (new default), and split-K
 /// at splits 2/3/4 (2×/3×/4× workgroups + a reduce). Run:
-/// cargo test -p infr-vulkan --test gemm_bench wide_square -- --ignored --nocapture
+/// INFR_MEASURE=1 cargo test -p infr-vulkan --test gemm_bench wide_square -- --ignored --nocapture
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn wide_square_occupancy_sweep() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let dt = infr_core::DType::Q4K;
     let shapes = [
         (4096usize, 4096usize, "o"),
@@ -505,10 +745,13 @@ fn wide_square_occupancy_sweep() {
 /// that spans the small-model regime (shallow k 1024-1152, small n) and the 8B regime (deep k,
 /// large n). Finds whether the wide tile EVER beats n128 (→ a shape-gated selection), or n128 wins
 /// throughout (→ the flat flip is safe). Run:
-/// cargo test -p infr-vulkan --test gemm_bench crossover -- --ignored --nocapture
+/// INFR_MEASURE=1 cargo test -p infr-vulkan --test gemm_bench crossover -- --ignored --nocapture
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn wide_n128_crossover_sweep() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     // One backend per tile (`gemm_warp.wide_tile`) — the arms interleave, so they must be
     // two live devices rather than one device and an env flip between runs.
     let be = be_with(|_| {});
@@ -605,6 +848,9 @@ fn wide_n128_crossover_sweep() {
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn chained_op_bubble_bench() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let be = bench_support::backend();
     let (rows, cols) = profile(&be, (8usize, 256usize), (512, 1024));
     let n = rows * cols;
@@ -635,6 +881,9 @@ fn chained_op_bubble_bench() {
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn qwen35_dn_attn_bench() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let be = bench_support::backend();
     let rows = profile(&be, 8usize, 512);
     let (nv, nk, kd, vd) = profile(&be, (2usize, 2usize, 32usize, 32usize), (16, 16, 128, 128));
@@ -826,14 +1075,115 @@ fn qwen35_dn_attn_bench() {
     );
 }
 
+/// The params-driven `attn_kv_split_dyn` gives the output of the push-constant `attn_kv_split` on
+/// the same chunks, at the smallest shape of the bench below.
+fn assert_dyn_split_matches_static(be: &VulkanBackend) {
+    const NH: usize = 2;
+    const NKV: usize = 1;
+    const HD: usize = 64;
+    const KV_LEN: usize = 257;
+    const CHUNK: usize = 64;
+    const SCALE: f32 = 0.125;
+    let n_chunks = KV_LEN.div_ceil(CHUNK);
+    let input = |n: usize, salt: usize| {
+        let buf = be.alloc(n * 2, BufferUsage::Activations).unwrap();
+        let data = infr_testkit::f16_bytes(&infr_testkit::gen_f32(n, salt));
+        be.upload(buf.as_ref(), &data).unwrap();
+        buf
+    };
+    let q = input(NH * HD, 1);
+    let kc = input(KV_LEN * NKV * HD, 2);
+    let vc = input(KV_LEN * NKV * HD, 3);
+    let params = be.alloc(8, BufferUsage::Activations).unwrap();
+    be.upload(
+        params.as_ref(),
+        bytemuck::cast_slice(&[KV_LEN as u32 - 1, KV_LEN as u32]),
+    )
+    .unwrap();
+    let scratch = |n: usize| be.alloc(n * 4, BufferUsage::Activations).unwrap();
+    let run = |dynamic: bool| {
+        let o = scratch(NH * HD);
+        be.upload(o.as_ref(), bytemuck::cast_slice(&[f32::NAN; NH * HD]))
+            .unwrap();
+        let pm = scratch(NH * n_chunks);
+        let pl = scratch(NH * n_chunks);
+        let pacc = scratch(NH * n_chunks * HD);
+        let rec = be.recorder().unwrap();
+        if dynamic {
+            rec.attn_kv_split_dyn(
+                q.as_ref(),
+                kc.as_ref(),
+                vc.as_ref(),
+                o.as_ref(),
+                pm.as_ref(),
+                pl.as_ref(),
+                pacc.as_ref(),
+                params.as_ref(),
+                NH,
+                NKV,
+                HD,
+                CHUNK,
+                n_chunks,
+                SCALE,
+                0,
+            );
+        } else {
+            rec.attn_kv_split(
+                q.as_ref(),
+                kc.as_ref(),
+                vc.as_ref(),
+                o.as_ref(),
+                pm.as_ref(),
+                pl.as_ref(),
+                pacc.as_ref(),
+                1,
+                KV_LEN - 1,
+                KV_LEN,
+                NH,
+                NKV,
+                HD,
+                CHUNK,
+                n_chunks,
+                SCALE,
+                0,
+                None,
+                false,
+                false,
+                0,
+                false,
+            );
+        }
+        rec.finish().unwrap();
+        let mut out = vec![0f32; NH * HD];
+        be.download(o.as_ref(), bytemuck::cast_slice_mut(&mut out))
+            .unwrap();
+        out
+    };
+    let want = run(false);
+    let got = run(true);
+    assert!(want.iter().all(|v| v.is_finite()) && want.iter().any(|&v| v != 0.0));
+    let scale = want.iter().fold(0f32, |m, v| m.max(v.abs()));
+    for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+        assert!(
+            (g - w).abs() <= 1e-5 * scale,
+            "attn_kv_split_dyn: out {i} got {g}, attn_kv_split {w}"
+        );
+    }
+}
+
 /// Isolated decode-attention kernel A/B at deep context (qwen3-0.6b dims, kv=8000): the push-const
-/// split, the params-driven dyn split, and the self-chunking dynac variant.
+/// split, the params-driven dyn split, and the self-chunking dynac variant. The timings follow
+/// `assert_dyn_split_matches_static`, the only check of `attn_kv_split_dyn`'s output here.
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn decode_attn_variants_bench() {
     // The benchmark compares kernel variants, not the depth ladder: pin one head a workgroup, so
     // every variant runs the same heads a group.
     let be = bench_support::backend_with(|v| v.tune.pin("attn_split.decode_gqa_heads", "1"));
+    assert_dyn_split_matches_static(&be);
+    if !infr_testkit::measure_requested() {
+        return;
+    }
     let (nh, nkv, hd) = profile(&be, (2usize, 1usize, 64usize), (16, 8, 128));
     let kv_len = profile(&be, 257usize, 8000);
     let cap = kv_len + 65;
@@ -1033,6 +1383,9 @@ fn decode_attn_variants_bench() {
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn moe_expert_grid_bound_bench() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let be = bench_support::backend();
     if !supported(be.capabilities().i8_dot, "expert MMQ (i8_dot)") {
         return;
@@ -1196,6 +1549,9 @@ fn moe_expert_grid_bound_bench() {
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn moe_expert_row_tile_bench() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let be = bench_support::backend();
     if !supported(be.capabilities().i8_dot, "expert MMQ (i8_dot)") {
         return;
@@ -1303,6 +1659,9 @@ fn moe_expert_row_tile_bench() {
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn moe_expert_row_tile_bench_down() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let be = bench_support::backend();
     if !supported(be.capabilities().i8_dot, "expert MMQ (i8_dot)") {
         return;
@@ -1417,6 +1776,9 @@ fn moe_expert_row_tile_bench_down() {
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn dense_small_m_row_tile_bench() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let be32 = be_with(|_| {}); // small-tile default: BM=32 within the band
     if !supported(
         be32.capabilities().f16_coopmat(),
@@ -1561,6 +1923,9 @@ fn dense_small_m_row_tile_bench() {
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn bm16_crossover_bench() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     // One backend per tile tier: BM16 = the defaults, BM32 = `gemm_warp.bm16_max_m = 0`, BM64 =
     // `gemm_warp.bm32_max_m = 0`.
     let be16 = be_with(|_| {});
@@ -1663,6 +2028,9 @@ const COUNTS_36MOE: [u32; 256] = [0, 11, 0, 0, 0, 0, 46, 5, 2, 25, 0, 2, 6, 0, 0
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn moe_expert_row_tile_bench_real_skew() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let be = bench_support::backend();
     if !supported(be.capabilities().i8_dot, "expert MMQ (i8_dot)") {
         return;

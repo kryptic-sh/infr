@@ -779,14 +779,14 @@ at most priced; priced at most committed plus the ring's price and the allowance
 the fit used), printing the budget drift. The allowance is now
 `memory.weight_overhead_bp` (default 200, 2%); the MX550's value comes from the
 `weight_commit_over_floor_by_model` probe (committed over floor, in parts per
-ten thousand, per cached model), which ran on the MX550 (Vulkan1, driver
-620.85.02) three times, byte-identical: over the floor, Qwen3-0.6B +300,032
-bytes (7.58 bp), Qwen3-1.7B +600,064 (5.32), Qwen3.5-0.8B +1,126,400 (20.70),
-Ternary-Bonsai-1.7B +718,848 (14.67), Ternary-Bonsai-4B +1,947,136 (16.46),
-Ternary-Bonsai-2-2B +1,671,168 (30.63); `heapBudget` +983,040 every time.
-Bonsai-8B did not fit and no MoE was cached, so none was measured. The row
-`nvidia-mx550-weight-overhead` sets 31 (the largest, rounded up); every other
-device keeps 200.
+ten thousand, per cached model; it needs `INFR_MEASURE=1`), which ran on the
+MX550 (Vulkan1, driver 620.85.02) three times, byte-identical: over the floor,
+Qwen3-0.6B +300,032 bytes (7.58 bp), Qwen3-1.7B +600,064 (5.32), Qwen3.5-0.8B
++1,126,400 (20.70), Ternary-Bonsai-1.7B +718,848 (14.67), Ternary-Bonsai-4B
++1,947,136 (16.46), Ternary-Bonsai-2-2B +1,671,168 (30.63); `heapBudget`
++983,040 every time. Bonsai-8B did not fit and no MoE was cached, so none was
+measured. The row `nvidia-mx550-weight-overhead` sets 31 (the largest, rounded
+up); every other device keeps 200.
 
 **The 32 MiB row, shipped and removed 2026-12-13:** with the system ring and the
 31 row, the whole `vram_limit_tests` set, run serially on the MX550 (Vulkan1,

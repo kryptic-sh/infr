@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::Op::TopkMask` gains `block_ratio: u32` and `pos: u32`** for
+  block-sparse mask expansion; Vulkan and Metal refuse `block_ratio != 1` until
+  GPU QSA support lands.
 - **`infr_chat::fold_system_messages` takes a third argument**,
   `renders_tool_result`: whether the template renders a `tool` result message,
   so a folded system message is kept out of a result the template drops.
@@ -40,15 +43,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   7 tokens (`1.19e-6` at 1 token), while real-file, CPU golden, and GPU checks
   remain open.
 - **Qwen4 (`qwen4exp`, Qwen4-35B-A3B / Qwen3.8-Flash-Next) CPU & synthetic
-  support (up to 2,051 tokens)** — registered `qwen4exp` with merged/split
-  tensor loading (`attn_qkv_gate`, `ssm_beta_alpha`, `hc_*_down_inject`,
-  `ffn_gate_up_exps`), gated hyper-connections (`Op::HyperConnectPreGated`,
+  support** — registered `qwen4exp` with merged/split tensor loading
+  (`attn_qkv_gate`, `ssm_beta_alpha`, `hc_*_down_inject`, `ffn_gate_up_exps`),
+  gated hyper-connections (`Op::HyperConnectPreGated`,
   `Op::HyperConnectPostGated`, `Op::Silu`), sigmoid GDN output gate, gated full
-  attention, MoE + shared expert, and per-layer n-gram embeddings (PLE:
-  host-side quantized hash gather, `Op::PleGate`, and dilated depthwise causal
-  `ple_conv1d` with dedicated recurrent state). Synthetic CPU logits match
-  `llama.cpp` with and without PLE; QSA past 2,051 tokens, GPU backends, and
-  real-file checks remain open.
+  attention, MoE + shared expert, per-layer n-gram embeddings (PLE: host-side
+  quantized hash gather, `Op::PleGate`, and dilated depthwise causal
+  `ple_conv1d` with dedicated recurrent state), and QSA block-sparse lightning
+  indexer (per-layer pooled indexer cache + raw-key tail ring, mean pooling +
+  `index_k_norm` + RoPE, and `Op::TopkMask` block-to-token expansion, lifting
+  the 2,051-token CPU cap). Synthetic CPU logits match `llama.cpp` across base,
+  PLE, and QSA fixtures; GPU backends and real-file checks remain open.
 - **Tencent Hunyuan (`hunyuan-dense` and `hunyuan-moe`) CPU & synthetic
   support** — registered `hunyuan-dense` and `hunyuan-moe` (Hunyuan-A13B) on the
   CPU with post-RoPE per-head Q/K RMSNorm, NEOX RoPE (including optional

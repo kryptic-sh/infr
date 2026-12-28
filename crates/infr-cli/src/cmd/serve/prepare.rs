@@ -392,3 +392,28 @@ pub(super) fn prepare_for_server(
     )
     .ignoring(ignored_fields))
 }
+
+/// A raw completion prompt ready to generate: its token ids (BOS included), tokenized once in
+/// [`prepare_completion_for_server`] and passed straight to [`GenBackend::generate_ids`] so
+/// generation does not re-tokenize the text.
+pub(super) struct PreparedCompletion {
+    pub(super) tokens: Vec<u32>,
+}
+
+/// [`infr_server::ChatGenerator::prepare_completion`] for every serve backend: tokenize the raw
+/// prompt (with BOS when the GGUF asks for one) once, count its tokens against the backend's
+/// limit, and carry the token ids to
+/// [`infr_server::ChatGenerator::complete_prepared`](infr_server::ChatGenerator::complete_prepared).
+pub(super) fn prepare_completion_for_server(
+    be: &dyn GenBackend,
+    prompt: &str,
+) -> anyhow::Result<infr_server::PreparedRequest> {
+    let renderer = be.renderer();
+    let tokens = renderer.encode_ids(&renderer.with_bos(prompt))?;
+    let saturate = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    Ok(infr_server::PreparedRequest::new(
+        saturate(tokens.len()),
+        be.max_prompt_tokens().map(saturate),
+        PreparedCompletion { tokens },
+    ))
+}

@@ -175,7 +175,18 @@ impl<B: Backend> ChatModel for DiffusionGemmaChat<B> {
         req: Option<&crate::sampling::RequestCtx>,
         on_piece: &mut dyn FnMut(&str),
     ) -> Result<GenStats> {
-        self.generate_impl(prompt, max_new, req, on_piece, None)
+        let prompt_tokens = self.model.encode(prompt)?;
+        self.generate_impl(&prompt_tokens, max_new, req, on_piece, None)
+    }
+
+    fn generate_ids(
+        &mut self,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        req: Option<&crate::sampling::RequestCtx>,
+        on_piece: &mut dyn FnMut(&str),
+    ) -> Option<Result<GenStats>> {
+        Some(self.generate_impl(prompt_tokens, max_new, req, on_piece, None))
     }
 
     fn generate_with_step_hook(
@@ -186,13 +197,15 @@ impl<B: Backend> ChatModel for DiffusionGemmaChat<B> {
         on_piece: &mut dyn FnMut(&str),
         on_step: Option<&mut dyn FnMut(crate::diffusion::StepView)>,
     ) -> Result<GenStats> {
-        self.generate_impl(prompt, max_new, req, on_piece, on_step)
+        let prompt_tokens = self.model.encode(prompt)?;
+        self.generate_impl(&prompt_tokens, max_new, req, on_piece, on_step)
     }
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<B: Backend> DiffusionGemmaChat<B> {
-    /// Shared body of [`ChatModel::generate`]/[`ChatModel::generate_with_step_hook`]. `on_step` is
+    /// Shared body of [`ChatModel::generate`]/[`ChatModel::generate_ids`]/
+    /// [`ChatModel::generate_with_step_hook`]. `on_step` is
     /// only read inside [`crate::diffusion::diffusion_generate`]'s step loop, so `None` (the plain
     /// `generate` path) has no side effect.
     ///
@@ -203,7 +216,7 @@ impl<B: Backend> DiffusionGemmaChat<B> {
     /// over `result.tokens`.
     fn generate_impl(
         &mut self,
-        prompt: &str,
+        prompt_tokens: &[u32],
         max_new: usize,
         req: Option<&crate::sampling::RequestCtx>,
         on_piece: &mut dyn FnMut(&str),
@@ -223,12 +236,6 @@ impl<B: Backend> DiffusionGemmaChat<B> {
         {
             sess.reset_cache();
         }
-        let enc = self
-            .model
-            .tokenizer()
-            .encode(prompt, false)
-            .map_err(|e| anyhow::anyhow!("encode: {e}"))?;
-        let prompt_tokens: Vec<u32> = enc.get_ids().to_vec();
 
         let cfg = self.model.config();
         let canvas_len = cfg.canvas_length;
@@ -280,7 +287,7 @@ impl<B: Backend> DiffusionGemmaChat<B> {
         let result = crate::diffusion::diffusion_generate(
             self.sess.as_mut().expect("ensure_sess opened it"),
             &self.model,
-            &prompt_tokens,
+            prompt_tokens,
             canvas_len,
             vocab,
             &eos_ids,

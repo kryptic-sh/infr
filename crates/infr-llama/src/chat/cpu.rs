@@ -20,6 +20,40 @@ impl CpuDenseChat {
             session: Default::default(),
         }
     }
+
+    fn generate_tokens(
+        &mut self,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        req: Option<&crate::sampling::RequestCtx>,
+        on_piece: &mut dyn FnMut(&str),
+    ) -> Result<GenStats> {
+        // CPU MTP (INFR_MTP=1 on a head-bearing qwen35 GGUF): the exact-f32 reference for the
+        // draft-verify loop — its acceptance rate is the oracle a GPU backend's alpha is judged
+        // against (a backend whose head numerics drift from its trunk shows a lower alpha here).
+        // A fresh gate per reply: this backend resolves and loads the head every turn.
+        let mut mtp: crate::mtp::MtpGate = Default::default();
+        if !crate::sampling::adjusts_logits(req) && mtp.wants(&self.model)? {
+            let head = mtp.head().expect("the gate loaded it");
+            return crate::mtp::generate_mtp_spec_cpu_timed_tokens(
+                &self.model,
+                head,
+                prompt_tokens,
+                max_new,
+                req,
+                |p| on_piece(p),
+            )
+            .map(|(stats, _)| stats);
+        }
+        self.model.generate_cpu_session_tokens(
+            &mut self.session,
+            prompt_tokens,
+            max_new,
+            None, // constraint
+            req,
+            |p| on_piece(p),
+        )
+    }
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -60,31 +94,18 @@ impl ChatModel for CpuDenseChat {
         req: Option<&crate::sampling::RequestCtx>,
         on_piece: &mut dyn FnMut(&str),
     ) -> Result<GenStats> {
-        // CPU MTP (INFR_MTP=1 on a head-bearing qwen35 GGUF): the exact-f32 reference for the
-        // draft-verify loop — its acceptance rate is the oracle a GPU backend's alpha is judged
-        // against (a backend whose head numerics drift from its trunk shows a lower alpha here).
-        // A fresh gate per reply: this backend resolves and loads the head every turn.
-        let mut mtp: crate::mtp::MtpGate = Default::default();
-        if !crate::sampling::adjusts_logits(req) && mtp.wants(&self.model)? {
-            let head = mtp.head().expect("the gate loaded it");
-            return crate::mtp::generate_mtp_spec_cpu_timed(
-                &self.model,
-                head,
-                prompt,
-                max_new,
-                req,
-                |p| on_piece(p),
-            )
-            .map(|(stats, _)| stats);
-        }
-        self.model.generate_cpu_session(
-            &mut self.session,
-            prompt,
-            max_new,
-            None, // constraint
-            req,
-            |p| on_piece(p),
-        )
+        let prompt_tokens = self.model.encode(prompt)?;
+        self.generate_tokens(&prompt_tokens, max_new, req, on_piece)
+    }
+
+    fn generate_ids(
+        &mut self,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        req: Option<&crate::sampling::RequestCtx>,
+        on_piece: &mut dyn FnMut(&str),
+    ) -> Option<Result<GenStats>> {
+        Some(self.generate_tokens(prompt_tokens, max_new, req, on_piece))
     }
 
     fn supports_constraint(&self) -> bool {

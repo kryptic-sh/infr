@@ -21,7 +21,7 @@ const ENDPOINT: Endpoint = Endpoint {
 struct TextPrompt(String);
 
 impl Prompt for TextPrompt {
-    type Ready = ();
+    type Ready = PreparedRequest;
 
     fn size(&self) -> (usize, usize) {
         (1, self.0.len())
@@ -33,15 +33,13 @@ impl Prompt for TextPrompt {
         &self,
         engine: &dyn ChatGenerator,
         _params: &GenParams,
-    ) -> anyhow::Result<Option<Counted<()>>> {
-        Ok(engine
-            .prepare_completion(&self.0)?
-            .map(|(tokens, max)| Counted {
-                tokens,
-                max,
-                ignored_fields: Vec::new(),
-                ready: (),
-            }))
+    ) -> anyhow::Result<Option<Counted<PreparedRequest>>> {
+        Ok(engine.prepare_completion(&self.0)?.map(|p| Counted {
+            tokens: p.prompt_tokens,
+            max: p.context_length,
+            ignored_fields: p.ignored_fields.clone(),
+            ready: p,
+        }))
     }
 
     /// Nothing to continue from. Refused only when the count is known: without one, a model that
@@ -316,14 +314,15 @@ pub async fn completions_handler(
         ctx,
         params,
         prompt: TextPrompt(prompt),
+        ready,
         ..
     } = admitted;
 
     let echo = req.echo;
     if ctx.stream {
-        streaming(entry, prompt, echo, params, ctx).await
+        streaming(entry, ready, prompt, echo, params, ctx).await
     } else {
-        non_streaming(entry, prompt, echo, params, ctx).await
+        non_streaming(entry, ready, prompt, echo, params, ctx).await
     }
 }
 
@@ -337,6 +336,7 @@ fn parse(req: &CompletionRequest) -> Result<(GenParams, TextPrompt), Failure> {
 
 async fn non_streaming(
     entry: ModelEntry,
+    prepared: Option<PreparedRequest>,
     prompt: String,
     echo: bool,
     params: GenParams,
@@ -348,7 +348,9 @@ async fn non_streaming(
         let mut text = if echo { prompt.clone() } else { String::new() };
         let mut logprobs = Vec::new();
         let mut tally = ReqTally::new();
-        let outcome = engine.complete_with_logprobs(
+        let outcome = complete(
+            engine,
+            prepared,
             &prompt,
             &params,
             cancel,
@@ -397,6 +399,7 @@ async fn non_streaming(
 
 async fn streaming(
     entry: ModelEntry,
+    prepared: Option<PreparedRequest>,
     prompt: String,
     echo: bool,
     params: GenParams,
@@ -423,7 +426,9 @@ async fn streaming(
         }
         let mut tally = ReqTally::new();
         let pending_logprobs = std::cell::RefCell::new(Vec::new());
-        let res = engine.complete_with_logprobs(
+        let res = complete(
+            &*engine,
+            prepared,
             &prompt,
             &params,
             &job.cancel,

@@ -109,6 +109,19 @@ pub trait ChatModel {
         on_piece: &mut dyn FnMut(&str),
     ) -> Result<GenStats>;
 
+    /// Token-id counterpart of [`generate`](Self::generate): prefill `prompt_tokens` directly
+    /// without re-tokenizing text. Returns `None` when this implementation only takes text (test
+    /// mocks); every production backend returns `Some(...)`.
+    fn generate_ids(
+        &mut self,
+        _prompt_tokens: &[u32],
+        _max_new: usize,
+        _req: Option<&crate::sampling::RequestCtx>,
+        _on_piece: &mut dyn FnMut(&str),
+    ) -> Option<Result<GenStats>> {
+        None
+    }
+
     /// Like [`generate`](Self::generate), plus an optional per-denoise-step observable view for
     /// architectures with an internal multi-step decode inside ONE `generate` call (currently only
     /// diffusion-gemma's block-diffusion loop — [`crate::diffusion::StepView`], driving

@@ -370,7 +370,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Untested parts of the logprobs and completions routes](logprobs-routes-untested.md)
 - [`/v1/messages`: what a client may still meet](messages-api-leftovers.md)
 - [Findings the second pass over the 2026-11 pull requests left open](pr-audit-findings.md)
-- [`infr serve`: a completion's prompt is tokenized twice](serve-admission-leftovers.md)
 - [Streaming callbacks run while the slot holds the GPU](serve-callbacks-hold-gpu-turn.md)
 - [`infr serve`: what JSON mode, the Host check and prepare-once left](serve-json-mode-leftovers.md)
 - [What `/status` and `/metrics` do not report](serve-metrics-gaps.md)

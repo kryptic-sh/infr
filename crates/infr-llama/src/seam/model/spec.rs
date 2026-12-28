@@ -39,6 +39,37 @@ impl SeamModel {
         req: Option<&crate::sampling::RequestCtx>,
         on_piece: impl FnMut(&str),
     ) -> Result<crate::GenStats> {
+        let prompt_tokens = self.encode(prompt)?;
+        self.generate_metal_spec_tokens(
+            session,
+            draft,
+            draft_session,
+            &prompt_tokens,
+            max_new,
+            k,
+            req,
+            on_piece,
+        )
+    }
+
+    /// Token-id twin of [`generate_metal_spec`](Self::generate_metal_spec): prefill
+    /// `prompt_tokens` directly without re-tokenizing text.
+    #[cfg(target_os = "macos")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a separate input of the run"
+    )]
+    pub fn generate_metal_spec_tokens(
+        &self,
+        session: &mut DenseMetalSession,
+        draft: &Self,
+        draft_session: &mut DenseMetalSession,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        k: usize,
+        req: Option<&crate::sampling::RequestCtx>,
+        on_piece: impl FnMut(&str),
+    ) -> Result<crate::GenStats> {
         let sampler = crate::sampling::Sampler::from_cfg(&self.ecfg.sampling);
         if sampler.temp > 0.0 {
             return Err(anyhow!(
@@ -60,7 +91,7 @@ impl SeamModel {
             }
             bi as u32
         };
-        let mut committed: Vec<u32> = self.encode(prompt)?;
+        let mut committed: Vec<u32> = prompt_tokens.to_vec();
         let n_prompt = committed.len();
 
         // Conversation slots, like the plain session chat: pick the best-prefix slot in BOTH

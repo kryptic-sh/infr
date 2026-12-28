@@ -223,10 +223,31 @@ impl SeamModel {
         on_piece: impl FnMut(&str),
     ) -> Result<crate::GenStats> {
         let prompt_tokens = self.encode(prompt)?;
+        self.generate_cpu_session_tokens(
+            session,
+            &prompt_tokens,
+            max_new,
+            constraint,
+            req,
+            on_piece,
+        )
+    }
+
+    /// Token-id twin of [`generate_cpu_session`](Self::generate_cpu_session), streaming decoded
+    /// text through `on_piece`.
+    pub(crate) fn generate_cpu_session_tokens(
+        &self,
+        session: &mut CpuSession,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        constraint: Option<&mut crate::grammar::Constraint>,
+        req: Option<&crate::sampling::RequestCtx>,
+        on_piece: impl FnMut(&str),
+    ) -> Result<crate::GenStats> {
         let mut reply = ReplyStream::new(&self.tokenizer, req, on_piece);
         let (_generated, stats) = self.generate_cpu_session_ids(
             session,
-            &prompt_tokens,
+            prompt_tokens,
             max_new,
             constraint,
             req,

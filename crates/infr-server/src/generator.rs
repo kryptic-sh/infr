@@ -112,11 +112,13 @@ pub trait ChatGenerator: Send + Sync {
         .into())
     }
 
-    /// `prompt`'s token count and the model's usable prompt budget, counted before a slot is
-    /// taken so an over-long raw completion is refused instead of queued. `None` for a backend
-    /// that cannot count a raw prompt without generating it — its generator still reports the
-    /// overflow, and the server answers that as the same `400`.
-    fn prepare_completion(&self, _prompt: &str) -> anyhow::Result<Option<(u32, Option<u32>)>> {
+    /// Ready a raw completion `prompt` before it waits for a slot (tokenize it once, count its
+    /// tokens, and carry whatever state generation needs in [`PreparedRequest`]), so an over-long
+    /// or empty prompt is refused instead of queued and generation does not re-tokenize it.
+    /// `None`, the default, for a backend that cannot prepare a raw prompt without generating it —
+    /// its generator still reports an overflow or empty prompt, and the server answers that as the
+    /// same `400`.
+    fn prepare_completion(&self, _prompt: &str) -> anyhow::Result<Option<PreparedRequest>> {
         Ok(None)
     }
 
@@ -140,6 +142,23 @@ pub trait ChatGenerator: Send + Sync {
             .into());
         }
         self.complete(prompt, params, cancel, on_text)
+    }
+
+    /// Run a raw completion [`prepare_completion`](Self::prepare_completion) readied, with the
+    /// same `prompt` it was prepared from. A generator that implements `prepare_completion`
+    /// implements this too so it does not tokenize `prompt` a second time; the default ignores
+    /// `prepared` and calls [`complete_with_logprobs`](Self::complete_with_logprobs).
+    fn complete_prepared(
+        &self,
+        prepared: PreparedRequest,
+        prompt: &str,
+        params: &GenParams,
+        cancel: &Arc<AtomicBool>,
+        on_text: &mut dyn FnMut(&str),
+        on_logprob: &mut dyn FnMut(infr_chat::TokenLogprob),
+    ) -> anyhow::Result<ChatOutcome> {
+        drop(prepared);
+        self.complete_with_logprobs(prompt, params, cancel, on_text, on_logprob)
     }
 
     /// Where this generator runs and how much room it has, read fresh on each call, for
@@ -296,6 +315,23 @@ pub fn generate(
     match prepared {
         Some(p) => engine.chat_prepared(p, messages, tools, tool_choice, params, cancel, on_delta),
         None => engine.chat(messages, tools, tool_choice, params, cancel, on_delta),
+    }
+}
+
+/// One raw completion on `engine`: through [`ChatGenerator::complete_prepared`] when the request
+/// was prepared, else [`ChatGenerator::complete_with_logprobs`].
+pub fn complete(
+    engine: &dyn ChatGenerator,
+    prepared: Option<PreparedRequest>,
+    prompt: &str,
+    params: &GenParams,
+    cancel: &Arc<AtomicBool>,
+    on_text: &mut dyn FnMut(&str),
+    on_logprob: &mut dyn FnMut(infr_chat::TokenLogprob),
+) -> anyhow::Result<ChatOutcome> {
+    match prepared {
+        Some(p) => engine.complete_prepared(p, prompt, params, cancel, on_text, on_logprob),
+        None => engine.complete_with_logprobs(prompt, params, cancel, on_text, on_logprob),
     }
 }
 

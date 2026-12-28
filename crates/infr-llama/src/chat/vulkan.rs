@@ -99,6 +99,40 @@ impl DenseSeamChat {
         }
         Ok(())
     }
+
+    fn generate_tokens(
+        &mut self,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        req: Option<&crate::sampling::RequestCtx>,
+        on_piece: &mut dyn FnMut(&str),
+    ) -> Result<GenStats> {
+        let mtp_ok = !crate::sampling::adjusts_logits(req);
+        if mtp_ok && self.mtp.wants(&self.model)? {
+            self.ensure_mtp_backend()?;
+            let head = self.mtp.head().expect("the gate loaded it");
+            let vk = self.mtp_vk.as_ref().expect("ensure_mtp_backend set it");
+            return crate::mtp::generate_mtp_spec_vulkan_timed_on_tokens(
+                vk,
+                &self.model,
+                head,
+                prompt_tokens,
+                max_new,
+                req,
+                |p| on_piece(p),
+            )
+            .map(|(stats, _)| stats);
+        }
+        self.ensure_session()?;
+        self.model.generate_vulkan_session_tokens(
+            self.session.as_mut().expect("ensure_session opened it"),
+            prompt_tokens,
+            max_new,
+            None,
+            req,
+            |p| on_piece(p),
+        )
+    }
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -128,30 +162,18 @@ impl ChatModel for DenseSeamChat {
         req: Option<&crate::sampling::RequestCtx>,
         on_piece: &mut dyn FnMut(&str),
     ) -> Result<GenStats> {
-        let mtp_ok = !crate::sampling::adjusts_logits(req);
-        if mtp_ok && self.mtp.wants(&self.model)? {
-            self.ensure_mtp_backend()?;
-            let head = self.mtp.head().expect("the gate loaded it");
-            let vk = self.mtp_vk.as_ref().expect("ensure_mtp_backend set it");
-            return crate::mtp::generate_mtp_spec_vulkan_timed_on(
-                vk,
-                &self.model,
-                head,
-                prompt,
-                max_new,
-                req,
-                |p| on_piece(p),
-            )
-            .map(|(stats, _)| stats);
-        }
-        self.ensure_session()?;
-        self.model.generate_vulkan_session(
-            self.session.as_mut().expect("ensure_session opened it"),
-            prompt,
-            max_new,
-            req,
-            |p| on_piece(p),
-        )
+        let prompt_tokens = self.model.encode(prompt)?;
+        self.generate_tokens(&prompt_tokens, max_new, req, on_piece)
+    }
+
+    fn generate_ids(
+        &mut self,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        req: Option<&crate::sampling::RequestCtx>,
+        on_piece: &mut dyn FnMut(&str),
+    ) -> Option<Result<GenStats>> {
+        Some(self.generate_tokens(prompt_tokens, max_new, req, on_piece))
     }
 
     /// One row of the session is kept for the first reply token (see `reply_budget`).

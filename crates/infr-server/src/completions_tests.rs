@@ -37,8 +37,12 @@ impl ChatGenerator for RawGen {
     ) -> anyhow::Result<ChatOutcome> {
         anyhow::bail!("chat not used")
     }
-    fn prepare_completion(&self, prompt: &str) -> anyhow::Result<Option<(u32, Option<u32>)>> {
-        Ok(Some((prompt.len() as u32, Some(RAW_PROMPT_MAX_TOKENS))))
+    fn prepare_completion(&self, prompt: &str) -> anyhow::Result<Option<PreparedRequest>> {
+        Ok(Some(PreparedRequest::new(
+            prompt.len() as u32,
+            Some(RAW_PROMPT_MAX_TOKENS),
+            (),
+        )))
     }
     fn complete(
         &self,
@@ -809,4 +813,115 @@ async fn stream_options_without_stream_is_a_400_on_completions() {
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["error"]["type"], "invalid_request_error");
     assert_eq!(v["error"]["param"], "stream_options");
+}
+
+/// A completion's prompt is tokenized once during preparation and carried in [`PreparedRequest`]
+/// straight to [`ChatGenerator::complete_prepared`], without falling back to the text-taking
+/// `complete` / `complete_with_logprobs` paths.
+#[tokio::test]
+async fn a_prepared_completion_tokenizes_its_prompt_only_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct SingleTokenizeGen {
+        tokenizes: AtomicUsize,
+        text_completes: AtomicUsize,
+        seen_tokens: std::sync::Mutex<Vec<Vec<u32>>>,
+    }
+
+    impl ChatGenerator for SingleTokenizeGen {
+        fn status(&self) -> GeneratorStatus {
+            RawGen::default().status()
+        }
+        fn vocab_size(&self) -> usize {
+            1000
+        }
+        fn chat(
+            &self,
+            _: &[ChatMessage],
+            _: Option<&serde_json::Value>,
+            _: Option<&ToolChoice>,
+            _: &GenParams,
+            _: &Arc<AtomicBool>,
+            _: &mut dyn FnMut(Delta),
+        ) -> anyhow::Result<ChatOutcome> {
+            anyhow::bail!("chat not used")
+        }
+        fn prepare_completion(&self, prompt: &str) -> anyhow::Result<Option<PreparedRequest>> {
+            self.tokenizes.fetch_add(1, Ordering::Relaxed);
+            let tokens: Vec<u32> = prompt.bytes().map(u32::from).collect();
+            Ok(Some(PreparedRequest::new(
+                tokens.len() as u32,
+                Some(RAW_PROMPT_MAX_TOKENS),
+                tokens,
+            )))
+        }
+        fn complete(
+            &self,
+            _: &str,
+            _: &GenParams,
+            _: &Arc<AtomicBool>,
+            _: &mut dyn FnMut(&str),
+        ) -> anyhow::Result<ChatOutcome> {
+            self.text_completes.fetch_add(1, Ordering::Relaxed);
+            anyhow::bail!("complete must not be called when prepare_completion returned state")
+        }
+        fn complete_with_logprobs(
+            &self,
+            _: &str,
+            _: &GenParams,
+            _: &Arc<AtomicBool>,
+            _: &mut dyn FnMut(&str),
+            _: &mut dyn FnMut(infr_chat::TokenLogprob),
+        ) -> anyhow::Result<ChatOutcome> {
+            self.text_completes.fetch_add(1, Ordering::Relaxed);
+            anyhow::bail!(
+                "complete_with_logprobs must not be called when prepare_completion returned state"
+            )
+        }
+        fn complete_prepared(
+            &self,
+            prepared: PreparedRequest,
+            _prompt: &str,
+            _params: &GenParams,
+            _cancel: &Arc<AtomicBool>,
+            on_text: &mut dyn FnMut(&str),
+            _on_logprob: &mut dyn FnMut(infr_chat::TokenLogprob),
+        ) -> anyhow::Result<ChatOutcome> {
+            let tokens = prepared
+                .into_state::<Vec<u32>>()
+                .expect("PreparedRequest must carry the tokenized prompt");
+            let n = tokens.len() as u32;
+            self.seen_tokens.lock().unwrap().push(tokens);
+            on_text("ok");
+            Ok(ChatOutcome {
+                finish: Finish::Stop,
+                prompt_tokens: n,
+                completion_tokens: 1,
+                ..Default::default()
+            })
+        }
+    }
+
+    for stream in [false, true] {
+        let g = Arc::new(SingleTokenizeGen::default());
+        let body = format!(r#"{{"model":"m","prompt":"hi","stream":{stream}}}"#);
+        let (st, out) = post_to(router_for(g.clone()), &body).await;
+        assert_eq!(st, StatusCode::OK, "stream={stream}: {out}");
+        assert_eq!(
+            g.tokenizes.load(Ordering::Relaxed),
+            1,
+            "stream={stream} must tokenize once"
+        );
+        assert_eq!(
+            g.text_completes.load(Ordering::Relaxed),
+            0,
+            "stream={stream} must not re-enter text completion"
+        );
+        assert_eq!(
+            *g.seen_tokens.lock().unwrap(),
+            vec![vec![b'h' as u32, b'i' as u32]],
+            "stream={stream}"
+        );
+    }
 }

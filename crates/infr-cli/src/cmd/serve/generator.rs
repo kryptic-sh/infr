@@ -199,6 +199,21 @@ pub(super) trait GenBackend: Send + Sync {
         req: &infr_llama::sampling::RequestCtx,
         on_piece: &mut dyn FnMut(&str),
     ) -> anyhow::Result<infr_llama::GenStats>;
+
+    /// Token-id twin of [`generate`](Self::generate) for unconstrained raw completions prepared
+    /// in [`prepare_completion_for_server`]: prefills `prompt_tokens` directly without
+    /// re-tokenizing. Default decodes `prompt_tokens` and delegates to `generate` for test mocks;
+    /// every production backend overrides it.
+    fn generate_ids(
+        &self,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        req: &infr_llama::sampling::RequestCtx,
+        on_piece: &mut dyn FnMut(&str),
+    ) -> anyhow::Result<infr_llama::GenStats> {
+        let prompt = self.renderer().decode_ids(prompt_tokens)?;
+        self.generate(&prompt, max_new, None, req, on_piece)
+    }
 }
 
 impl GenBackend for SeamGenerator {
@@ -255,6 +270,25 @@ impl GenBackend for SeamGenerator {
         let out = match constraint {
             Some(c) => model.generate_constrained(prompt, max_new, c, Some(req), on_piece),
             None => model.generate(prompt, max_new, Some(req), on_piece),
+        };
+        self.note(&**model);
+        out
+    }
+
+    fn generate_ids(
+        &self,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        req: &infr_llama::sampling::RequestCtx,
+        on_piece: &mut dyn FnMut(&str),
+    ) -> anyhow::Result<infr_llama::GenStats> {
+        let mut model = lock_recovered(&self.model);
+        let out = match model.generate_ids(prompt_tokens, max_new, Some(req), on_piece) {
+            Some(res) => res,
+            None => {
+                let prompt = self.renderer.decode_ids(prompt_tokens)?;
+                model.generate(&prompt, max_new, Some(req), on_piece)
+            }
         };
         self.note(&**model);
         out
@@ -326,6 +360,17 @@ impl GenBackend for ParallelGenerator {
     ) -> anyhow::Result<infr_llama::GenStats> {
         self.engine
             .generate(prompt, max_new, constraint, req, |p| on_piece(p))
+    }
+
+    fn generate_ids(
+        &self,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        req: &infr_llama::sampling::RequestCtx,
+        on_piece: &mut dyn FnMut(&str),
+    ) -> anyhow::Result<infr_llama::GenStats> {
+        self.engine
+            .generate_ids(prompt_tokens, max_new, None, req, |p| on_piece(p))
     }
 }
 
@@ -478,8 +523,28 @@ impl infr_server::ChatGenerator for SeamGenerator {
         run_completion(self, prompt, params, cancel, on_text, Some(on_logprob))
     }
 
-    fn prepare_completion(&self, prompt: &str) -> anyhow::Result<Option<(u32, Option<u32>)>> {
-        Ok(Some(count_completion_tokens(self, prompt)?))
+    fn prepare_completion(
+        &self,
+        prompt: &str,
+    ) -> anyhow::Result<Option<infr_server::PreparedRequest>> {
+        prepare_completion_for_server(self, prompt).map(Some)
+    }
+
+    fn complete_prepared(
+        &self,
+        prepared: infr_server::PreparedRequest,
+        prompt: &str,
+        params: &infr_server::GenParams,
+        cancel: &Arc<std::sync::atomic::AtomicBool>,
+        on_text: &mut dyn FnMut(&str),
+        on_logprob: &mut dyn FnMut(infr_chat::TokenLogprob),
+    ) -> anyhow::Result<infr_server::ChatOutcome> {
+        match prepared.into_state::<PreparedCompletion>() {
+            Some(p) => {
+                run_completion_tokens(self, &p.tokens, params, cancel, on_text, Some(on_logprob))
+            }
+            None => run_completion(self, prompt, params, cancel, on_text, Some(on_logprob)),
+        }
     }
 }
 
@@ -569,7 +634,27 @@ impl infr_server::ChatGenerator for ParallelGenerator {
         run_completion(self, prompt, params, cancel, on_text, Some(on_logprob))
     }
 
-    fn prepare_completion(&self, prompt: &str) -> anyhow::Result<Option<(u32, Option<u32>)>> {
-        Ok(Some(count_completion_tokens(self, prompt)?))
+    fn prepare_completion(
+        &self,
+        prompt: &str,
+    ) -> anyhow::Result<Option<infr_server::PreparedRequest>> {
+        prepare_completion_for_server(self, prompt).map(Some)
+    }
+
+    fn complete_prepared(
+        &self,
+        prepared: infr_server::PreparedRequest,
+        prompt: &str,
+        params: &infr_server::GenParams,
+        cancel: &Arc<std::sync::atomic::AtomicBool>,
+        on_text: &mut dyn FnMut(&str),
+        on_logprob: &mut dyn FnMut(infr_chat::TokenLogprob),
+    ) -> anyhow::Result<infr_server::ChatOutcome> {
+        match prepared.into_state::<PreparedCompletion>() {
+            Some(p) => {
+                run_completion_tokens(self, &p.tokens, params, cancel, on_text, Some(on_logprob))
+            }
+            None => run_completion(self, prompt, params, cancel, on_text, Some(on_logprob)),
+        }
     }
 }

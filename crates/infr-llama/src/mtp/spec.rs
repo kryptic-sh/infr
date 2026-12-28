@@ -741,7 +741,7 @@ pub(super) fn generate_mtp_spec_core(
     model: &crate::SeamModel,
     head_sess: &mut MtpHeadSession,
     budget: MtpBudget,
-    prompt: &str,
+    prompt_tokens: &[u32],
     req: Option<&crate::sampling::RequestCtx>,
     mut on_piece: impl FnMut(&str),
 ) -> Result<(crate::GenStats, MtpTiming)> {
@@ -788,7 +788,6 @@ pub(super) fn generate_mtp_spec_core(
     let rng = crate::sampling::seed_rng(&ec.sampling);
     let stochastic = sampler.temp > 0.0;
 
-    let prompt_tokens = model.encode(prompt)?;
     anyhow::ensure!(!prompt_tokens.is_empty(), "generate_mtp_spec: empty prompt");
     let p = prompt_tokens.len();
 
@@ -816,7 +815,7 @@ pub(super) fn generate_mtp_spec_core(
     let mut trunk_state: Option<crate::seam::SeamKv> = None;
 
     // ── prime: one VERIFY over the whole prompt, then catch the head up over it ──────────────
-    let (prime_verify_secs, primed) = prime(&cx, head_sess, &prompt_tokens, &mut trunk_state)?;
+    let (prime_verify_secs, primed) = prime(&cx, head_sess, prompt_tokens, &mut trunk_state)?;
     let Some(Primed { pending_h, leading }) = primed else {
         return Ok((
             crate::GenStats {
@@ -831,7 +830,7 @@ pub(super) fn generate_mtp_spec_core(
         trunk_state,
         boundary: p,
         leading: Some(leading),
-        committed: prompt_tokens.clone(),
+        committed: prompt_tokens.to_vec(),
         id_last: prompt_tokens[p - 1],
         pending_h,
         n_past: p,

@@ -27,18 +27,6 @@ pub(super) fn request_sampling(
     }
 }
 
-/// The raw prompt as generation will see it (BOS included), in tokens, and the model's prompt
-/// budget — what lets the server refuse an over-long completion before it queues for a slot.
-pub(super) fn count_completion_tokens(
-    be: &dyn GenBackend,
-    prompt: &str,
-) -> anyhow::Result<(u32, Option<u32>)> {
-    let renderer = be.renderer();
-    let n = renderer.count_tokens(&renderer.with_bos(prompt))?;
-    let saturate = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    Ok((saturate(n), be.max_prompt_tokens().map(saturate)))
-}
-
 /// [`GenBackend::generate`], where a reply the server's stop cut before its first token is
 /// [`infr_core::Error::Aborted`], which the server answers `503`.
 fn generate_reply(
@@ -50,6 +38,14 @@ fn generate_reply(
     on_piece: &mut dyn FnMut(&str),
 ) -> anyhow::Result<infr_llama::GenStats> {
     let stats = be.generate(prompt, max_new, constraint, req, on_piece)?;
+    check_aborted(stats, max_new, req)
+}
+
+fn check_aborted(
+    stats: infr_llama::GenStats,
+    max_new: usize,
+    req: &infr_llama::sampling::RequestCtx,
+) -> anyhow::Result<infr_llama::GenStats> {
     if stats.n_gen == 0 && max_new > 0 && !stats.natural_stop && req.cut_by_shutdown() {
         return Err(infr_core::Error::Aborted.into());
     }
@@ -64,14 +60,62 @@ pub(super) fn run_completion(
     params: &infr_server::GenParams,
     cancel: &Arc<std::sync::atomic::AtomicBool>,
     on_text: &mut dyn FnMut(&str),
-    mut on_logprob: Option<&mut dyn FnMut(infr_chat::TokenLogprob)>,
+    on_logprob: Option<&mut dyn FnMut(infr_chat::TokenLogprob)>,
 ) -> anyhow::Result<infr_server::ChatOutcome> {
-    be.weights().check()?;
     let prompt = be.renderer().with_bos(prompt);
     // No text and no BOS is no tokens: the request's fault, not the engine failure it would be.
     if prompt.is_empty() {
         return Err(infr_server::ParamError::empty_prompt().into());
     }
+    run_completion_with(
+        be,
+        params,
+        cancel,
+        on_text,
+        on_logprob,
+        |max_new, req, on_piece| generate_reply(be, &prompt, max_new, None, req, on_piece),
+    )
+}
+
+/// Token-id twin of [`run_completion`], driven by [`ChatGenerator::complete_prepared`](infr_server::ChatGenerator::complete_prepared)
+/// with the tokens prepared in admission so the prompt is tokenized once.
+pub(super) fn run_completion_tokens(
+    be: &dyn GenBackend,
+    prompt_tokens: &[u32],
+    params: &infr_server::GenParams,
+    cancel: &Arc<std::sync::atomic::AtomicBool>,
+    on_text: &mut dyn FnMut(&str),
+    on_logprob: Option<&mut dyn FnMut(infr_chat::TokenLogprob)>,
+) -> anyhow::Result<infr_server::ChatOutcome> {
+    if prompt_tokens.is_empty() {
+        return Err(infr_server::ParamError::empty_prompt().into());
+    }
+    run_completion_with(
+        be,
+        params,
+        cancel,
+        on_text,
+        on_logprob,
+        |max_new, req, on_piece| {
+            let stats = be.generate_ids(prompt_tokens, max_new, req, on_piece)?;
+            check_aborted(stats, max_new, req)
+        },
+    )
+}
+
+fn run_completion_with(
+    be: &dyn GenBackend,
+    params: &infr_server::GenParams,
+    cancel: &Arc<std::sync::atomic::AtomicBool>,
+    on_text: &mut dyn FnMut(&str),
+    mut on_logprob: Option<&mut dyn FnMut(infr_chat::TokenLogprob)>,
+    run: impl FnOnce(
+        usize,
+        &infr_llama::sampling::RequestCtx,
+        &mut dyn FnMut(&str),
+    ) -> anyhow::Result<infr_llama::GenStats>,
+) -> anyhow::Result<infr_server::ChatOutcome> {
+    be.weights().check()?;
     let max_new = params
         .max_tokens
         .map_or_else(|| be.max_new_default(), |v| v as usize);
@@ -93,7 +137,7 @@ pub(super) fn run_completion(
             }
         }
     };
-    let stats = generate_reply(be, &prompt, max_new, None, &req, &mut |piece: &str| {
+    let stats = run(max_new, &req, &mut |piece: &str| {
         // A completion is raw text: no control token shows in it, a marker included.
         let piece = infr_chat::strip_markers(piece);
         send(stops.push(&piece, piece_logprobs(be, &req)));

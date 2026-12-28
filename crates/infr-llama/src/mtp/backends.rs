@@ -150,11 +150,38 @@ pub fn generate_mtp_spec_vulkan_timed_on(
     if crate::sampling::abort_requested(req) {
         return Ok((crate::GenStats::default(), MtpTiming::default()));
     }
+    let prompt_tokens = model.encode(prompt)?;
+    generate_mtp_spec_vulkan_timed_on_tokens(
+        vk,
+        model,
+        head,
+        &prompt_tokens,
+        max_new,
+        req,
+        on_piece,
+    )
+}
+
+/// Token-id twin of [`generate_mtp_spec_vulkan_timed_on`]: prefill `prompt_tokens` directly without
+/// re-tokenizing text.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn generate_mtp_spec_vulkan_timed_on_tokens(
+    vk: &infr_vulkan::VulkanBackend,
+    model: &crate::SeamModel,
+    head: &MtpHeadWeights,
+    prompt_tokens: &[u32],
+    max_new: usize,
+    req: Option<&crate::sampling::RequestCtx>,
+    on_piece: impl FnMut(&str),
+) -> Result<(crate::GenStats, MtpTiming)> {
+    if crate::sampling::abort_requested(req) {
+        return Ok((crate::GenStats::default(), MtpTiming::default()));
+    }
     // One placement scope over the trunk's whole draft-verify-catchup loop: every verify call
     // reuses the session the first one sized against these pins.
     let _scope = crate::seam::enter_backend_scope(vk);
     let cfg = model.config();
-    let budget = MtpBudget::of(model, model.encode(prompt)?.len(), max_new);
+    let budget = MtpBudget::of(model, prompt_tokens.len(), max_new);
     let bind = crate::seam::vulkan_upload_bind(vk, model.gguf(), cfg);
     let mut head_sess = MtpHeadSession::new_vulkan(
         vk,
@@ -171,7 +198,7 @@ pub fn generate_mtp_spec_vulkan_timed_on(
         model,
         &mut head_sess,
         budget,
-        prompt,
+        prompt_tokens,
         req,
         on_piece,
     )
@@ -192,8 +219,26 @@ pub fn generate_mtp_spec_metal_timed(
     if crate::sampling::abort_requested(req) {
         return Ok((crate::GenStats::default(), MtpTiming::default()));
     }
+    let prompt_tokens = model.encode(prompt)?;
+    generate_mtp_spec_metal_timed_tokens(model, head, &prompt_tokens, max_new, req, on_piece)
+}
+
+/// Token-id twin of [`generate_mtp_spec_metal_timed`].
+#[cfg(target_os = "macos")]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn generate_mtp_spec_metal_timed_tokens(
+    model: &crate::SeamModel,
+    head: &MtpHeadWeights,
+    prompt_tokens: &[u32],
+    max_new: usize,
+    req: Option<&crate::sampling::RequestCtx>,
+    on_piece: impl FnMut(&str),
+) -> Result<(crate::GenStats, MtpTiming)> {
+    if crate::sampling::abort_requested(req) {
+        return Ok((crate::GenStats::default(), MtpTiming::default()));
+    }
     let cfg = model.config();
-    let budget = MtpBudget::of(model, model.encode(prompt)?.len(), max_new);
+    let budget = MtpBudget::of(model, prompt_tokens.len(), max_new);
     let mtl = infr_metal::MetalBackend::new_with(model.cfg().clone())
         .map_err(|e| anyhow!("metal init: {e}"))?;
     let bind: &BindWeightFn = &|_name, tb, dt, _n| {
@@ -219,7 +264,7 @@ pub fn generate_mtp_spec_metal_timed(
         model,
         &mut head_sess,
         budget,
-        prompt,
+        prompt_tokens,
         req,
         on_piece,
     )
@@ -240,8 +285,25 @@ pub fn generate_mtp_spec_cpu_timed(
     if crate::sampling::abort_requested(req) {
         return Ok((crate::GenStats::default(), MtpTiming::default()));
     }
+    let prompt_tokens = model.encode(prompt)?;
+    generate_mtp_spec_cpu_timed_tokens(model, head, &prompt_tokens, max_new, req, on_piece)
+}
+
+/// Token-id twin of [`generate_mtp_spec_cpu_timed`].
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn generate_mtp_spec_cpu_timed_tokens(
+    model: &crate::SeamModel,
+    head: &MtpHeadWeights,
+    prompt_tokens: &[u32],
+    max_new: usize,
+    req: Option<&crate::sampling::RequestCtx>,
+    on_piece: impl FnMut(&str),
+) -> Result<(crate::GenStats, MtpTiming)> {
+    if crate::sampling::abort_requested(req) {
+        return Ok((crate::GenStats::default(), MtpTiming::default()));
+    }
     let cfg = model.config();
-    let budget = MtpBudget::of(model, model.encode(prompt)?.len(), max_new);
+    let budget = MtpBudget::of(model, prompt_tokens.len(), max_new);
     let cpu = infr_cpu::CpuBackend::new_with(model.engine_cfg().clone());
     let bind: &BindWeightFn = &|_name, tb, dt, _n| match tb {
         crate::seam::WBytes::Mmap(tb) => Ok((cpu.map_weight(tb), dt)),
@@ -269,7 +331,7 @@ pub fn generate_mtp_spec_cpu_timed(
         model,
         &mut head_sess,
         budget,
-        prompt,
+        prompt_tokens,
         req,
         on_piece,
     )
@@ -287,5 +349,20 @@ pub fn generate_mtp_spec_metal(
     on_piece: impl FnMut(&str),
 ) -> Result<crate::GenStats> {
     generate_mtp_spec_metal_timed(model, head, prompt, max_new, req, on_piece)
+        .map(|(stats, _)| stats)
+}
+
+/// Token-id twin of [`generate_mtp_spec_metal`].
+#[cfg(target_os = "macos")]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn generate_mtp_spec_metal_tokens(
+    model: &crate::SeamModel,
+    head: &MtpHeadWeights,
+    prompt_tokens: &[u32],
+    max_new: usize,
+    req: Option<&crate::sampling::RequestCtx>,
+    on_piece: impl FnMut(&str),
+) -> Result<crate::GenStats> {
+    generate_mtp_spec_metal_timed_tokens(model, head, prompt_tokens, max_new, req, on_piece)
         .map(|(stats, _)| stats)
 }

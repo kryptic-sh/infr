@@ -42,6 +42,39 @@ impl MetalSeamChat {
         }
         Ok(())
     }
+
+    fn generate_tokens(
+        &mut self,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        req: Option<&crate::sampling::RequestCtx>,
+        on_piece: &mut dyn FnMut(&str),
+    ) -> Result<GenStats> {
+        // MTP (INFR_MTP=1 on a qwen35 head-bearing GGUF): the draft-verify-catchup loop over the
+        // Metal trunk + head, instead of the plain session decode. The committed stream is the
+        // target's greedy stream (the same invariant Vulkan MTP holds), so the two are
+        // token-identical — pinned by the greedy-equivalence check in the CLI validation.
+        if !crate::sampling::adjusts_logits(req) && self.mtp.wants(&self.model)? {
+            let head = self.mtp.head().expect("the gate loaded it");
+            return crate::mtp::generate_mtp_spec_metal_tokens(
+                &self.model,
+                head,
+                prompt_tokens,
+                max_new,
+                req,
+                |p| on_piece(p),
+            );
+        }
+        self.ensure_session()?;
+        self.model.generate_metal_session_tokens(
+            self.session.as_mut().expect("ensure_session opened it"),
+            prompt_tokens,
+            max_new,
+            None,
+            req,
+            |p| on_piece(p),
+        )
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -74,29 +107,18 @@ impl ChatModel for MetalSeamChat {
         req: Option<&crate::sampling::RequestCtx>,
         on_piece: &mut dyn FnMut(&str),
     ) -> Result<GenStats> {
-        // MTP (INFR_MTP=1 on a qwen35 head-bearing GGUF): the draft-verify-catchup loop over the
-        // Metal trunk + head, instead of the plain session decode. The committed stream is the
-        // target's greedy stream (the same invariant Vulkan MTP holds), so the two are
-        // token-identical — pinned by the greedy-equivalence check in the CLI validation.
-        if !crate::sampling::adjusts_logits(req) && self.mtp.wants(&self.model)? {
-            let head = self.mtp.head().expect("the gate loaded it");
-            return crate::mtp::generate_mtp_spec_metal(
-                &self.model,
-                head,
-                prompt,
-                max_new,
-                req,
-                |p| on_piece(p),
-            );
-        }
-        self.ensure_session()?;
-        self.model.generate_metal_session(
-            self.session.as_mut().expect("ensure_session opened it"),
-            prompt,
-            max_new,
-            req,
-            |p| on_piece(p),
-        )
+        let prompt_tokens = self.model.encode(prompt)?;
+        self.generate_tokens(&prompt_tokens, max_new, req, on_piece)
+    }
+
+    fn generate_ids(
+        &mut self,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        req: Option<&crate::sampling::RequestCtx>,
+        on_piece: &mut dyn FnMut(&str),
+    ) -> Option<Result<GenStats>> {
+        Some(self.generate_tokens(prompt_tokens, max_new, req, on_piece))
     }
 
     /// One row of the session is kept for the first reply token (see `reply_budget`).
@@ -177,6 +199,53 @@ impl SpecMetalChat {
         }
         Ok(())
     }
+
+    fn generate_tokens(
+        &mut self,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        req: Option<&crate::sampling::RequestCtx>,
+        on_piece: &mut dyn FnMut(&str),
+    ) -> Result<GenStats> {
+        // `generate_metal_spec` decodes greedily on the process sampler (reading only the cancel
+        // latch and tail-flush flag from `req`), so a request's logit bias, min-p, logprobs or
+        // penalties would be ignored.
+        if let Some(r) = req {
+            r.sampling().refuse_seam_only_fields("Metal speculative")?;
+        }
+        // Its slots are picked without a tenant, so one pair of caches serves every request: a
+        // change of tenant starts from empty ones, and nothing of another's is reused.
+        if self
+            .owner
+            .hand_to(req.and_then(crate::sampling::RequestCtx::tenant))
+        {
+            super::reset_session(&mut self.target_session);
+            super::reset_session(&mut self.draft_session);
+        }
+        self.ensure_sessions()?;
+        // Split borrows: sessions come out of the options for the call.
+        let mut ts = self
+            .target_session
+            .take()
+            .expect("ensure_sessions opened it");
+        let mut ds = self
+            .draft_session
+            .take()
+            .expect("ensure_sessions opened it");
+        let r = self.target.generate_metal_spec_tokens(
+            &mut ts,
+            &self.draft,
+            &mut ds,
+            prompt_tokens,
+            max_new,
+            self.k,
+            req,
+            |p| on_piece(p),
+        );
+        self.target_session = Some(ts);
+        self.draft_session = Some(ds);
+        r
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -220,43 +289,17 @@ impl ChatModel for SpecMetalChat {
         req: Option<&crate::sampling::RequestCtx>,
         on_piece: &mut dyn FnMut(&str),
     ) -> Result<GenStats> {
-        // `generate_metal_spec` decodes greedily on the process sampler (reading only the cancel
-        // latch and tail-flush flag from `req`), so a request's logit bias, min-p, logprobs or
-        // penalties would be ignored.
-        if let Some(r) = req {
-            r.sampling().refuse_seam_only_fields("Metal speculative")?;
-        }
-        // Its slots are picked without a tenant, so one pair of caches serves every request: a
-        // change of tenant starts from empty ones, and nothing of another's is reused.
-        if self
-            .owner
-            .hand_to(req.and_then(crate::sampling::RequestCtx::tenant))
-        {
-            super::reset_session(&mut self.target_session);
-            super::reset_session(&mut self.draft_session);
-        }
-        self.ensure_sessions()?;
-        // Split borrows: sessions come out of the options for the call.
-        let mut ts = self
-            .target_session
-            .take()
-            .expect("ensure_sessions opened it");
-        let mut ds = self
-            .draft_session
-            .take()
-            .expect("ensure_sessions opened it");
-        let r = self.target.generate_metal_spec(
-            &mut ts,
-            &self.draft,
-            &mut ds,
-            prompt,
-            max_new,
-            self.k,
-            req,
-            |p| on_piece(p),
-        );
-        self.target_session = Some(ts);
-        self.draft_session = Some(ds);
-        r
+        let prompt_tokens = self.target.encode(prompt)?;
+        self.generate_tokens(&prompt_tokens, max_new, req, on_piece)
+    }
+
+    fn generate_ids(
+        &mut self,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        req: Option<&crate::sampling::RequestCtx>,
+        on_piece: &mut dyn FnMut(&str),
+    ) -> Option<Result<GenStats>> {
+        Some(self.generate_tokens(prompt_tokens, max_new, req, on_piece))
     }
 }

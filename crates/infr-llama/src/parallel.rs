@@ -566,10 +566,23 @@ impl ParallelSeam {
         max_new: usize,
         constraint: Option<&mut crate::grammar::Constraint>,
         req: &RequestCtx,
-        mut on_piece: impl FnMut(&str),
+        on_piece: impl FnMut(&str),
     ) -> Result<GenStats> {
         let prompt_tokens = self.model.encode(prompt)?;
-        let mut guard = self.checkout(&prompt_tokens, req)?;
+        self.generate_ids(&prompt_tokens, max_new, constraint, req, on_piece)
+    }
+
+    /// Token-id twin of [`generate`](Self::generate): prefill `prompt_tokens` directly without
+    /// re-tokenizing text.
+    pub fn generate_ids(
+        &self,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        constraint: Option<&mut crate::grammar::Constraint>,
+        req: &RequestCtx,
+        mut on_piece: impl FnMut(&str),
+    ) -> Result<GenStats> {
+        let mut guard = self.checkout(prompt_tokens, req)?;
         // Cap the reply to the context actually left in THIS slot (a per-slot ctx is smaller than
         // the model's trained window under `-np N`), mirroring the sequential session path: a
         // generation ceiling is a default, not a demand. An over-long PROMPT still errors cleanly
@@ -586,7 +599,7 @@ impl ParallelSeam {
             self.model.engine_cfg(),
             self.model.embd(),
             self.model.per_layer_embd(),
-            &prompt_tokens,
+            prompt_tokens,
             budget,
             |id| {
                 let tokenizer = self.model.tokenizer();

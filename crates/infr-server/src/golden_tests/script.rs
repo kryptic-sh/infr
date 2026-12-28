@@ -231,13 +231,15 @@ impl ChatGenerator for Script {
             .map(|n| PreparedRequest::new(n, Some(SCRIPT_CONTEXT), ()).ignoring(ignored)))
     }
 
-    fn prepare_completion(&self, prompt: &str) -> anyhow::Result<Option<(u32, Option<u32>)>> {
+    fn prepare_completion(&self, prompt: &str) -> anyhow::Result<Option<PreparedRequest>> {
         self.record(Seen {
             call: "prepare_completion",
             prompt: prompt.into(),
             ..Seen::default()
         });
-        Ok(self.prepared()?.map(|n| (n, Some(SCRIPT_CONTEXT))))
+        Ok(self
+            .prepared()?
+            .map(|n| PreparedRequest::new(n, Some(SCRIPT_CONTEXT), ())))
     }
 
     fn chat(

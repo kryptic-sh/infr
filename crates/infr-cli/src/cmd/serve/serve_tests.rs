@@ -2671,3 +2671,101 @@ fn a_reply_without_parallel_calls_stops_generating_at_its_first_call() {
         assert_eq!(outcome.finish, infr_server::Finish::Stop);
     }
 }
+
+/// A prepared completion through [`SeamGenerator`] tokenizes its prompt once during
+/// preparation and passes those token ids straight to [`infr_llama::chat::ChatModel::generate_ids`],
+/// never calling `generate(&str)`.
+#[test]
+fn a_served_completion_tokenizes_its_prompt_once_and_passes_ids_to_the_model() {
+    use infr_server::ChatGenerator;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct IdsOnlyChat {
+        text_calls: Arc<AtomicUsize>,
+        seen_ids: Arc<std::sync::Mutex<Vec<Vec<u32>>>>,
+    }
+
+    impl infr_llama::chat::ChatModel for IdsOnlyChat {
+        fn render(&self, _: &[(&str, &str)]) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+
+        fn generate(
+            &mut self,
+            _: &str,
+            _: usize,
+            _: Option<&infr_llama::sampling::RequestCtx>,
+            _: &mut dyn FnMut(&str),
+        ) -> anyhow::Result<infr_llama::GenStats> {
+            self.text_calls.fetch_add(1, Ordering::Relaxed);
+            anyhow::bail!("text generate must not be called for a prepared completion")
+        }
+
+        fn generate_ids(
+            &mut self,
+            prompt_tokens: &[u32],
+            _: usize,
+            req: Option<&infr_llama::sampling::RequestCtx>,
+            on_piece: &mut dyn FnMut(&str),
+        ) -> Option<anyhow::Result<infr_llama::GenStats>> {
+            self.seen_ids.lock().unwrap().push(prompt_tokens.to_vec());
+            if let Some(r) = req {
+                r.token_generated(2);
+            }
+            on_piece("ok");
+            Some(Ok(infr_llama::GenStats {
+                n_prompt: prompt_tokens.len(),
+                n_gen: 1,
+                natural_stop: true,
+                ..Default::default()
+            }))
+        }
+
+        fn max_prompt_tokens(&self) -> Option<usize> {
+            Some(1024)
+        }
+    }
+
+    let gguf = chat_only_gguf();
+    let cfg = Arc::new(Config::default());
+    let renderer = infr_llama::chat::OaiRenderer::open(gguf.path(), cfg.clone()).expect("renderer");
+    let expected_ids = renderer
+        .encode_ids(&renderer.with_bos("hi"))
+        .expect("encode");
+
+    let text_calls = Arc::new(AtomicUsize::new(0));
+    let seen_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let generator = SeamGenerator::from_parts(
+        Box::new(IdsOnlyChat {
+            text_calls: text_calls.clone(),
+            seen_ids: seen_ids.clone(),
+        }),
+        renderer,
+        infr_llama::WeightWatch::open_model(gguf.path()).expect("watch"),
+        "cpu",
+        1024,
+    );
+
+    let prepared = generator
+        .prepare_completion("hi")
+        .expect("prepare")
+        .expect("prepared request");
+    assert_eq!(prepared.prompt_tokens, expected_ids.len() as u32);
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut text = String::new();
+    let outcome = generator
+        .complete_prepared(
+            prepared,
+            "hi",
+            &params_with(None),
+            &cancel,
+            &mut |piece| text.push_str(piece),
+            &mut |_| {},
+        )
+        .expect("complete_prepared");
+    assert_eq!(text, "ok");
+    assert_eq!(outcome.prompt_tokens, expected_ids.len() as u32);
+    assert_eq!(text_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(*seen_ids.lock().unwrap(), vec![expected_ids]);
+}

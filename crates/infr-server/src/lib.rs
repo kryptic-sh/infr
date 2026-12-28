@@ -108,11 +108,11 @@ use auth::{
 use chat::{chat_completions_handler, chat_input_tokens_handler};
 use error::{openai_event, openai_response, openai_status};
 use failure::{Failure, FailureKind, Logged};
-use generator::generate;
 pub use generator::{
     ChatGenerator, ChatOutcome, ContextLengthExceeded, Finish, FirstToken, PreparedRequest,
     RequestedReply,
 };
+use generator::{complete, generate};
 #[cfg(test)]
 use limits::{DEFAULT_MAX_REPLY_TOKENS, MAX_SSE_KEEPALIVE};
 use limits::{clamp_max_tokens, max_body_bytes, max_reply_tokens, request_timeout, sse_keep_alive};

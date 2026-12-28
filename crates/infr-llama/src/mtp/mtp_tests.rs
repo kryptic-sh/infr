@@ -618,8 +618,8 @@ fn stopped_spec_run(
     on_first: impl Fn(),
 ) -> (anyhow::Result<crate::GenStats>, usize, RequestCtx) {
     let (_tmp, model, head) = load_tiny_mtp(tag, false);
-    let prompt_len = model.encode("ab").expect("encode").len();
-    let budget = MtpBudget::of(&model, prompt_len, SPEC_ASKED);
+    let prompt_tokens = model.encode("ab").expect("encode");
+    let budget = MtpBudget::of(&model, prompt_tokens.len(), SPEC_ASKED);
     let mut head_sess = MtpHeadSession::build(
         head_be,
         &*upload_to(head_be),
@@ -639,7 +639,7 @@ fn stopped_spec_run(
         &model,
         &mut head_sess,
         budget,
-        "ab",
+        &prompt_tokens,
         Some(&req),
         |_| {
             if pieces == 0 {

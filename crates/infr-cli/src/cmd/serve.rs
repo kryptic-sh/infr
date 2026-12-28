@@ -21,8 +21,8 @@ mod thinking_tests;
 
 use crate::*;
 use generator::{GenBackend, ParallelGenerator, SeamGenerator};
-use prepare::{Prepared, prepare_for_server};
-use reply::{count_completion_tokens, run_chat, run_completion, run_prepared};
+use prepare::{Prepared, PreparedCompletion, prepare_completion_for_server, prepare_for_server};
+use reply::{run_chat, run_completion, run_completion_tokens, run_prepared};
 
 /// Decode `org/repo` from a Hugging Face Hub cache snapshot directory
 /// (`.../models--<org>--<repo>/snapshots/<commit>`). Returns `None` for any other path.

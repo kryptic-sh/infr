@@ -972,9 +972,9 @@ impl ChatGenerator for SlowPrepare {
         Ok(None)
     }
 
-    fn prepare_completion(&self, prompt: &str) -> anyhow::Result<Option<(u32, Option<u32>)>> {
+    fn prepare_completion(&self, prompt: &str) -> anyhow::Result<Option<PreparedRequest>> {
         self.slow_prepare();
-        Ok(Some((prompt.len() as u32, None)))
+        Ok(Some(PreparedRequest::new(prompt.len() as u32, None, ())))
     }
 
     fn complete(
@@ -1129,7 +1129,7 @@ impl ChatGenerator for CausedGen {
         }
         Ok(None)
     }
-    fn prepare_completion(&self, _: &str) -> anyhow::Result<Option<(u32, Option<u32>)>> {
+    fn prepare_completion(&self, _: &str) -> anyhow::Result<Option<PreparedRequest>> {
         if self.at_prepare {
             return Err(self.error());
         }

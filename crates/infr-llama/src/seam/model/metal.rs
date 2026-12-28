@@ -59,12 +59,34 @@ impl SeamModel {
         on_piece: impl FnMut(&str),
     ) -> Result<crate::GenStats> {
         let prompt_tokens: Vec<u32> = self.encode(prompt)?;
+        self.generate_metal_session_tokens(
+            session,
+            &prompt_tokens,
+            max_new,
+            constraint,
+            req,
+            on_piece,
+        )
+    }
+
+    /// Token-id twin of [`generate_metal_session_constrained`](Self::generate_metal_session_constrained),
+    /// streaming decoded text through `on_piece`.
+    #[cfg(target_os = "macos")]
+    pub fn generate_metal_session_tokens(
+        &self,
+        session: &mut DenseMetalSession,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        constraint: Option<&mut crate::grammar::Constraint>,
+        req: Option<&crate::sampling::RequestCtx>,
+        on_piece: impl FnMut(&str),
+    ) -> Result<crate::GenStats> {
         let mut reply = ReplyStream::new(&self.tokenizer, req, on_piece);
         let slot = session.pool.pick(
             &session.be,
             &self.cfg,
             &session.cfg,
-            &prompt_tokens,
+            prompt_tokens,
             req.and_then(|r| r.tenant()),
         )?;
         let budget = reply_budget(max_new, session.max_ctx, prompt_tokens.len());
@@ -75,7 +97,7 @@ impl SeamModel {
             &session.cfg,
             self.embd(),
             self.per_layer_embd.as_ref(),
-            &prompt_tokens,
+            prompt_tokens,
             budget,
             |id| reply.push(id),
             &mut session.pool.slots[slot],

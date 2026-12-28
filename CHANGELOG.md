@@ -23,6 +23,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Tencent Hy3 / Hy-MT3 (`hy_v3`) CPU & synthetic support** — GQA attention
+  with pre-RoPE per-head Q/K RMSNorm (`Op::QkNormRope`) and NEOX RoPE, optional
+  leading dense SiLU FFN layers, routed MoE with default-sigmoid gating,
+  `exp_probs_b` selection bias, fused `ffn_gate_up_exps` or split expert banks,
+  optional ungated shared SiLU FFN, `output.weight` fallback, and skipped inline
+  NextN/MTP blocks; synthetic CPU logits match `llama.cpp` within `2.35e-6` at
+  7 tokens (`1.19e-6` at 1 token), while real-file, CPU golden, and GPU checks
+  remain open.
 - **Qwen4 (`qwen4exp`, Qwen4-35B-A3B / Qwen3.8-Flash-Next) CPU & synthetic
   support (up to 2,051 tokens)** — registered `qwen4exp` with merged/split
   tensor loading (`attn_qkv_gate`, `ssm_beta_alpha`, `hc_*_down_inject`,

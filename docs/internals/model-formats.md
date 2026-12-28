@@ -11,6 +11,10 @@ infr reads GGUF files and Hugging Face directories of safetensors, unquantised
 safetensors directory builds the same `Gguf` value a GGUF file does. A new
 format is two separate things.
 
+A GGUF's tensor list is not always its directory: a qwen35 file's merged
+DeltaNet weights are listed under their split names
+([`models/qwen35.md`](../models/qwen35.md#merged-tensors)).
+
 **Containers** (how tensors, metadata and the tokenizer are found):
 
 | Container                           | Where the model description is                                           | Read |

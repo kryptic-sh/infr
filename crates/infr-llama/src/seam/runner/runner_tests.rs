@@ -34,6 +34,8 @@ mod denoise_feed;
 mod device_memory;
 #[path = "runner_tests/harness.rs"]
 mod harness;
+#[path = "runner_tests/merged.rs"]
+mod merged;
 #[path = "runner_tests/rope.rs"]
 mod rope;
 #[path = "runner_tests/rules.rs"]

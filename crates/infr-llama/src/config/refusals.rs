@@ -102,6 +102,9 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
         // and the dense FFN (qwen35) or routed + shared experts (qwen35moe).
         arch::QWEN35 | arch::QWEN35_MOE => {
             add(&["attn_qkv", "attn_gate", "ssm_alpha", "ssm_beta", "ssm_out"]);
+            // The merged spellings, whose tensors load under the names above
+            // (`infr_gguf::Gguf::open`) while a scale of theirs keeps its own.
+            add(&["attn_qkv_gate", "ssm_beta_alpha"]);
             add(&["attn_q", "attn_k", "attn_v", "attn_output", "output"]);
             if arch == arch::QWEN35 {
                 add(&FFN_SCALES);

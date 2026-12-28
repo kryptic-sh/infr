@@ -1427,7 +1427,7 @@ fn build_split_shard(
 
 /// Write `shards` into a fresh temp dir under `gguf-split`'s `-NNNNN-of-MMMMM.gguf` naming.
 /// Returns the dir (which must outlive the paths) and the shard paths in order.
-fn write_shard_set(shards: &[Vec<u8>]) -> (tempfile::TempDir, Vec<std::path::PathBuf>) {
+pub fn write_shard_set(shards: &[Vec<u8>]) -> (tempfile::TempDir, Vec<std::path::PathBuf>) {
     let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
     let total = shards.len();
     let paths = shards

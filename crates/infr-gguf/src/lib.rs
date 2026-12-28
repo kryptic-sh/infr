@@ -17,6 +17,7 @@ mod file;
 mod hf;
 mod layout;
 mod mapping;
+mod merged;
 mod reader;
 pub use hf::Exl3Weight;
 pub use hf::layout as hf_layout;
@@ -28,6 +29,7 @@ pub mod watch;
 
 pub use error::{Error, Result};
 pub use layout::{block_layout, ggml_type_of, nbytes};
+pub use merged::qwen35_conv_channels;
 
 use file::map_file;
 use layout::{checked_numel, checked_tensor_nbytes};
@@ -167,6 +169,11 @@ impl Gguf {
     /// index must be exactly `split.tensors.count` entries with no name appearing twice. A missing
     /// shard fails naming the file.
     ///
+    /// # Merged weights
+    /// The DeltaNet weights a qwen35 or qwen35moe file holds merged (`attn_qkv_gate`,
+    /// `ssm_beta_alpha`) are listed and read under their split names, as ranges of the merged
+    /// tensor's bytes. The merged name itself is in no list.
+    ///
     /// # Hugging Face directories
     /// A DIRECTORY is read as a Hugging Face model checkout instead: `config.json`, the tokenizer
     /// files and `model.safetensors` (or a `model.safetensors.index.json` shard set). Its tensors
@@ -188,13 +195,14 @@ impl Gguf {
             return hf::open_dir(path);
         }
         let first = Self::map_and_parse(path)?;
-        match first.metadata.u64(KEY_SPLIT_COUNT) {
+        let model = match first.metadata.u64(KEY_SPLIT_COUNT) {
             // `gguf-split` writes `split.count` only when it actually splits, and a count of one
             // names this file and nothing else — so anything below two is the ordinary single-file
             // path, byte for byte what it was before shard sets existed.
             Some(count) if count > 1 => Self::open_split(first, count),
             _ => Self::assemble(vec![first], None),
-        }
+        }?;
+        model.split_merged()
     }
 
     /// Add tensors the loader built, each with the [`TensorInfo`] it is read under (its offset is

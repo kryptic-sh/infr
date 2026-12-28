@@ -180,6 +180,9 @@ pub enum Fill {
     /// test of what a quantized weight changes in the kernels that READ it (int8 activations, say),
     /// not of the dequantizers. [`TensorSpec::values`] is the host dequantization of those bytes.
     Quant(DType),
+    /// These bytes, in this dtype: for a tensor made of other tensors' encoded bytes
+    /// ([`SyntheticModel::merge_rows`]).
+    Encoded(DType, Vec<u8>),
 }
 
 /// One tensor of the synthetic model. `shape` is in GGUF/ggml order — `ne0` (the fastest,
@@ -223,7 +226,7 @@ impl TensorSpec {
                 assert_eq!(v.len(), self.numel(), "{}: ExactIds fill length", self.name);
                 v.iter().map(|&e| e as f32).collect()
             }
-            Fill::Quant(dt) => crate::dequant_oracle(*dt, &self.bytes()),
+            Fill::Quant(dt) | Fill::Encoded(dt, _) => crate::dequant_oracle(*dt, &self.bytes()),
         }
     }
 
@@ -232,10 +235,18 @@ impl TensorSpec {
     /// format's `GGML_TYPE_*` id (from `infr_gguf`'s `ggml_type_of`, the loader's own table) for
     /// [`Fill::Quant`], and `GGML_TYPE_F32` for every other.
     pub fn ggml_type(&self) -> u32 {
-        let dtype = match self.fill {
+        let dtype = self.dtype();
+        infr_gguf::ggml_type_of(dtype)
+            .unwrap_or_else(|| panic!("{}: {dtype:?} has no GGUF GGML_TYPE tag", self.name))
+    }
+
+    /// The dtype [`Self::ggml_type`] names.
+    fn dtype(&self) -> DType {
+        match self.fill {
             Fill::ExpertIds(_) | Fill::ExactIds(_) => DType::I32,
             Fill::ExactF16(_) => DType::F16,
             Fill::ExactBf16(_) => DType::Bf16,
+            Fill::Encoded(dt, _) => dt,
             Fill::Quant(dt) => match dt {
                 // non-GGUF / KV-only / scalar formats
                 DType::Exl3 => panic!(
@@ -253,14 +264,13 @@ impl TensorSpec {
                 _ => dt,
             },
             _ => DType::F32,
-        };
-        infr_gguf::ggml_type_of(dtype)
-            .unwrap_or_else(|| panic!("{}: {dtype:?} has no GGUF GGML_TYPE tag", self.name))
+        }
     }
 
     /// The length of [`Self::bytes`], without generating them.
     pub fn byte_len(&self) -> usize {
         match self.fill {
+            Fill::Encoded(_, ref bytes) => bytes.len(),
             Fill::ExactF16(_) | Fill::ExactBf16(_) => self.numel() * 2,
             Fill::Quant(dt) => {
                 let _ = self.ggml_type();
@@ -274,6 +284,9 @@ impl TensorSpec {
     /// separate so the differential tests can compare LOGICAL values across variants without
     /// caring which encoding each tensor landed in.
     pub fn bytes(&self) -> Vec<u8> {
+        if let Fill::Encoded(_, bytes) = &self.fill {
+            return bytes.clone();
+        }
         if let Fill::Quant(dt) = self.fill {
             let _ = self.ggml_type();
             if dt == DType::I2S {
@@ -328,6 +341,25 @@ pub struct SyntheticModel {
 }
 
 impl SyntheticModel {
+    /// Replace the two 2-D tensors `parts` with `merged`: their rows end to end in the order
+    /// given, in the place of the first, as llama.cpp's converter merges weights.
+    pub fn merge_rows(&mut self, merged: &str, parts: [&str; 2]) {
+        let at = parts.map(|name| {
+            self.tensors
+                .iter()
+                .position(|t| t.name == name)
+                .unwrap_or_else(|| panic!("no tensor {name}"))
+        });
+        let [a, b] = at.map(|i| &self.tensors[i]);
+        assert_eq!(a.ggml_type(), b.ggml_type(), "{merged}: parts of one type");
+        assert_eq!(a.shape[0], b.shape[0], "{merged}: parts of one row width");
+        let dtype = a.dtype();
+        let shape = vec![a.shape[0], a.shape[1] + b.shape[1]];
+        let bytes = [a.bytes(), b.bytes()].concat();
+        self.tensors[at[0]] = TensorSpec::new(merged, shape, Fill::Encoded(dtype, bytes));
+        self.tensors.remove(at[1]);
+    }
+
     /// Serialize to GGUF v3 bytes, each tensor in its [`TensorSpec::ggml_type`]. Nothing is
     /// quantized unless a tensor asks for it ([`Fill::Quant`]): a quantized fixture would test the
     /// dequantizers rather than whatever the model was built to test.

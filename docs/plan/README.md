@@ -19,8 +19,9 @@ GPU seam test.
 The owner-approved order (2026-12-26; Qwen moved up on 2026-12-28), now that the
 perf wave has landed:
 
-1. Qwen3.8-27B (`qwen35` — Plan 33 Stage A): expected to load as it is, so a
-   check against llama.cpp, tolerance rows and a benchmark
+1. Qwen3.8-27B (`qwen35` — Plan 33 Stage A): unsloth's file loaded as it was and
+   ggml-org's needed the loader to split merged tensors; then a check against
+   llama.cpp, tolerance rows and a benchmark
 2. Mistral 3 / Ministral 3 / Devstral (`mistral3` — Plan 52 S2); `mistral4` (S1)
    has landed, its check from a real file is in the backlog
 3. Qwen4-35B-A3B and Qwen3.8-Flash-Next (`qwen4exp` — Plan 33 Stage C)

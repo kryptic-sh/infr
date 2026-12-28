@@ -67,6 +67,29 @@ development model is `unsloth/Qwen3.5-0.8B-GGUF:Qwen3.5-0.8B-Q4_K_M.gguf`.)
    confirm whether attn_norm/ffn ordering uses pre+post norms — see graph
    build_layer)
 
+## Merged tensors
+
+Newer llama.cpp converters merge two pairs of a linear layer's weights, and
+ggml-org's Qwen3.8 GGUFs are written that way. Both `qwen35` and `qwen35moe`
+files load in either spelling:
+
+| Merged tensor    | Rows, in stored order    | Split names                  |
+| ---------------- | ------------------------ | ---------------------------- |
+| `attn_qkv_gate`  | conv_channels, d_inner   | `attn_qkv`, then `attn_gate` |
+| `ssm_beta_alpha` | num_v_heads, num_v_heads | `ssm_beta`, then `ssm_alpha` |
+
+The order is that of the converter's `_SHARED_INPUT_MERGES`
+(`conversion/qwen.py`) and of the slices `qwen35.cpp` takes of the product.
+`Gguf::open` lists each part under its split name, as a range of the merged
+tensor's bytes, so nothing is copied and the graph and the kernels are those of
+a split file.
+
+A file is refused when the merged tensor's rows are not the sum of the parts',
+when it also holds one of the parts (llama.cpp reads the merged one, then
+refuses the unused other), and when the merged tensor is `i2_s`, whose one scale
+at the end of the whole tensor no range of its rows includes. A `.scale` beside
+a merged tensor is refused as one beside a part is.
+
 ## Attention layer — per layer tensors
 
 - attn_norm[1024]; attn_q[1024,4096]=q(8×256)+gate(2048);

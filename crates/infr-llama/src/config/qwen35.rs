@@ -191,9 +191,7 @@ impl ArchCtx<'_> {
         };
         // The conv channels, the recurrent state and the conv history
         // ([`Config::q35_conv_channels`], [`Config::recurrent_state_elems`]) are products of these.
-        let channels = (2 * ssm_n_group)
-            .checked_mul(ssm_d_state)
-            .and_then(|size| size.checked_add(ssm_d_inner));
+        let channels = infr_gguf::qwen35_conv_channels(ssm_d_inner, ssm_n_group, ssm_d_state);
         if !size_fits(channels) {
             bail!(
                 "{} = {ssm_n_group}, {} = {ssm_d_state} and {} = {ssm_d_inner} make conv channels \
@@ -264,6 +262,7 @@ impl Config {
     }
 
     pub fn q35_conv_channels(&self) -> usize {
-        self.ssm_d_inner + 2 * self.ssm_n_group * self.ssm_d_state
+        infr_gguf::qwen35_conv_channels(self.ssm_d_inner, self.ssm_n_group, self.ssm_d_state)
+            .expect("`ArchCtx::ssm_dims` holds the conv channels to 32 bits")
     }
 }

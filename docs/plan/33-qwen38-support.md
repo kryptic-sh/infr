@@ -40,7 +40,9 @@ Everything in this document was read from the shipped artifacts, not inferred:
 
 ## Stage A — Qwen3.8-27B (`qwen35`), dense
 
-**Expected cost: a config check and a bench run. Possibly zero code.**
+**Cost so far:** unsloth's file, which keeps the split names, loaded as it was;
+ggml-org's needed the loader to split its
+[merged tensors](../models/qwen35.md#merged-tensors).
 
 This is the same dense gated-DeltaNet hybrid described in
 [`models/qwen35.md`](../models/qwen35.md), at 27 B instead of 0.8 B.
@@ -63,8 +65,10 @@ qwen35.rope.dimension_count  = 64        dimension_sections   = [11,11,10,0]
 qwen35.rope.freq_base        = 1e7       rms_eps              = 1e-6
 ```
 
-Normalising block indices, its **tensor-name set is identical** to the cached
-Qwen3.5-4B's, with exactly two differences:
+Normalising block indices, the **tensor-name set of a file that keeps the split
+names is identical** to the cached Qwen3.5-4B's, with exactly two differences
+(ggml-org's file instead holds
+[merged DeltaNet tensors](../models/qwen35.md#merged-tensors)):
 
 - the 4B has `blk.N.nextn.{eh_proj,enorm,hnorm,shared_head_norm}` — its MTP head
   is inline; the 27B ships MTP as a separate file (see below);
@@ -317,10 +321,11 @@ text inference does not need it; infr's MTP support follows
 [`mtp-unpark`](../backlog/mtp-unpark.md).
 
 **6. Merged-weight GGUF tensor variants.** Some converted files merge tensors
-that others keep split; the loader must accept either spelling (merged
-preferred, split fallback) for: `hc_{attn,ffn}_down_inject`, `attn_qkv_gate`,
-`ssm_beta_alpha`, and `ffn_gate_up_exps`. The first shard of ggml-org's files
-holds no tensors.
+that others keep split. The loader splits `attn_qkv_gate` and `ssm_beta_alpha`
+for [`qwen35` and `qwen35moe`](../models/qwen35.md#merged-tensors); it has to do
+so for `qwen4exp` too, and accept `hc_{attn,ffn}_down_inject` and
+`ffn_gate_up_exps` in either spelling. The first shard of ggml-org's files holds
+no tensors.
 
 ### What infr has, and what is missing
 
@@ -333,7 +338,7 @@ nor its GPU slice.
 | ------------------------------------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
 | DeltaNet and its conv                                   | `Op::DeltaNet`, `Op::Conv1dSilu`                                             | CPU, Vulkan, Metal                                                               |
 | Sigmoid output gate                                     | `GatedRmsNorm` hard-codes silu; `QkNorm` with `GatedAct` does it             | exists, needs emit code                                                          |
-| Merged tensors                                          | slice the rows at load                                                       | loader work                                                                      |
+| Merged tensors                                          | the loader splits rows for qwen35 and qwen35moe                              | `qwen4exp` and the HC and gate/up banks are open                                 |
 | Hyper-connections                                       | `HyperConnectPre` has one scalar per stream, `HyperConnectPost` needs `comb` | **do not fit**: an element-wise gate and an optional `comb`                      |
 | PLE rows                                                | `e2b_ipl_rows` and `PerLayerEmbd` index by token id                          | the hash lookup is missing                                                       |
 | PLE gate                                                | none                                                                         | **missing**, one new op                                                          |
@@ -393,19 +398,19 @@ Up to 2051 tokens (the budget and an unfinished block) QSA keeps every key, so
 plain causal attention is exact. Capping the context there lets paging land
 before QSA.
 
-| Slice | What                                                                                                          | Needs  | Closes with                                                                                                          |
-| ----- | ------------------------------------------------------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------- |
-| Q0    | A pinned llama.cpp reference at or after `74e7f4465`                                                          | –      | the sha recorded                                                                                                     |
-| Q1    | Config and loader: HC, PLE and QSA keys, merged and split names, MTP skipped, unknown layouts refused by name | Q0     | merged and split fixtures give equal weights; real headers parse                                                     |
-| Q2    | Synthetic files and their reference logits                                                                    | Q0     | a planted change moves the logits                                                                                    |
-| Q3    | CPU main layers: HC, sigmoid gates, gated attention, MoE; context capped at 2051                              | Q1, Q2 | logits at several lengths, on a file without PLE                                                                     |
-| Q4    | CPU PLE: hash, gate op, conv and its state                                                                    | Q3     | logits across an end-of-text token; chunked equals token by token; then the real `UD-IQ1_S`                          |
-| Q5    | Vulkan main layers and PLE                                                                                    | Q4     | within computed bounds of the CPU, planted mistakes fail                                                             |
-| Q6    | Paged experts: the fit without the PLE table, then paging                                                     | Q5     | synthetic under a small `INFR_CACHE` equals resident; real `IQ2_XXS` paged against resident; `Q4_K_M` paged on 16 GB |
-| Q7    | CPU QSA; lifts the cap there                                                                                  | Q3     | logits with blocks dropped; the same choice whole or chunked                                                         |
-| Q8    | Vulkan QSA; lifts the cap there                                                                               | Q5, Q7 | the fixture, then the real model past 2051 tokens                                                                    |
-| Q9    | Speed: gather the at most 2051 kept rows, decode replay, fused HC                                             | Q6, Q8 | `pp512` at 16k and 32k against llama.cpp, bounds held                                                                |
-| Q10   | Flash-Next                                                                                                    | Q6, Q8 | a 512-expert synthetic file, then `UD-IQ1_S` streamed                                                                |
+| Slice | What                                                                                                              | Needs  | Closes with                                                                                                          |
+| ----- | ----------------------------------------------------------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------- |
+| Q0    | A pinned llama.cpp reference at or after `74e7f4465`                                                              | –      | the sha recorded                                                                                                     |
+| Q1    | Config and loader: HC, PLE and QSA keys, the remaining merged names, MTP skipped, unknown layouts refused by name | Q0     | merged and split fixtures give equal weights; real headers parse                                                     |
+| Q2    | Synthetic files and their reference logits                                                                        | Q0     | a planted change moves the logits                                                                                    |
+| Q3    | CPU main layers: HC, sigmoid gates, gated attention, MoE; context capped at 2051                                  | Q1, Q2 | logits at several lengths, on a file without PLE                                                                     |
+| Q4    | CPU PLE: hash, gate op, conv and its state                                                                        | Q3     | logits across an end-of-text token; chunked equals token by token; then the real `UD-IQ1_S`                          |
+| Q5    | Vulkan main layers and PLE                                                                                        | Q4     | within computed bounds of the CPU, planted mistakes fail                                                             |
+| Q6    | Paged experts: the fit without the PLE table, then paging                                                         | Q5     | synthetic under a small `INFR_CACHE` equals resident; real `IQ2_XXS` paged against resident; `Q4_K_M` paged on 16 GB |
+| Q7    | CPU QSA; lifts the cap there                                                                                      | Q3     | logits with blocks dropped; the same choice whole or chunked                                                         |
+| Q8    | Vulkan QSA; lifts the cap there                                                                                   | Q5, Q7 | the fixture, then the real model past 2051 tokens                                                                    |
+| Q9    | Speed: gather the at most 2051 kept rows, decode replay, fused HC                                                 | Q6, Q8 | `pp512` at 16k and 32k against llama.cpp, bounds held                                                                |
+| Q10   | Flash-Next                                                                                                        | Q6, Q8 | a 512-expert synthetic file, then `UD-IQ1_S` streamed                                                                |
 
 Q1 and Q2 can run side by side, and so can Q7 beside Q4 to Q6.
 

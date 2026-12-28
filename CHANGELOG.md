@@ -257,6 +257,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   overflows: `Q4_K` among them, wherever the output count is a multiple of 128
   and the int8 cooperative-matrix GEMM is not taken (by default it is under
   AMD's Windows driver below RDNA4).
+- **`qwen35` and `qwen35moe` GGUFs with merged DeltaNet weights load**, such as
+  ggml-org's Qwen3.8-27B, which failed with
+  `tensor not found: blk.0.attn_qkv.weight`. `attn_qkv_gate` and
+  `ssm_beta_alpha` are read as `attn_qkv` and `attn_gate`, and `ssm_beta` and
+  `ssm_alpha`, without a copy; `Gguf::tensors` lists the split names. The new
+  `infr_gguf::qwen35_conv_channels` gives the rows of a DeltaNet `attn_qkv`.
 - **`infr compare` starts both tools from an idle card at depth** on a Vulkan
   device. `llama-bench` restores its state before each rep with no shader work,
   so on a card that clocks down its reps started cold while infr's followed each

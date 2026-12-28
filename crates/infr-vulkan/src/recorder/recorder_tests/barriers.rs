@@ -185,6 +185,27 @@ fn a_transfer_waits_for_what_a_shader_barrier_forgot() {
     assert!(!transfer(&mut p, a, span(1, 192, 64)));
 }
 
+/// The `synchronization2` setting the device requires: on for a Vulkan 1.3 device, where the
+/// feature is mandatory. A probe that missed it would otherwise let every comparison below pass
+/// while the recorder silently used the old barrier.
+fn device_sync2(be: &VulkanBackend) -> bool {
+    // SAFETY: `be` owns the instance and physical device for its whole lifetime.
+    let props = unsafe {
+        be.shared
+            .instance
+            .get_physical_device_properties(be.shared.physical_device)
+    };
+    if props.api_version >= vk::API_VERSION_1_3 {
+        assert!(
+            be.shared.sync2,
+            "synchronization2 must be enabled on a Vulkan {}.{} device",
+            vk::api_version_major(props.api_version),
+            vk::api_version_minor(props.api_version)
+        );
+    }
+    be.shared.sync2
+}
+
 /// Two sub-views of one allocation share its handle: independent dispatches on them record no
 /// barrier, a dependent one records one.
 #[test]
@@ -288,7 +309,7 @@ fn a_copy_as_the_source_records_src_transfer() {
     assert!(scope.src_transfer, "{scope:?}");
     assert!(!scope.dst_transfer, "{scope:?}");
     assert!(!scope.indirect, "{scope:?}");
-    assert_eq!(sync2, be.shared.sync2);
+    assert_eq!(sync2, device_sync2(&be));
     rec.finish().unwrap();
 }
 
@@ -305,7 +326,7 @@ fn a_copy_as_the_consumer_records_dst_transfer() {
     assert!(!scope.src_transfer, "{scope:?}");
     assert!(scope.dst_transfer, "{scope:?}");
     assert!(!scope.indirect, "{scope:?}");
-    assert_eq!(sync2, be.shared.sync2);
+    assert_eq!(sync2, device_sync2(&be));
     rec.finish().unwrap();
 }
 
@@ -327,7 +348,7 @@ fn an_indirect_pass_records_indirect() {
     assert!(scope.src_transfer, "{scope:?}");
     assert!(!scope.dst_transfer, "{scope:?}");
     assert!(scope.indirect, "{scope:?}");
-    assert_eq!(sync2, be.shared.sync2);
+    assert_eq!(sync2, device_sync2(&be));
     rec.finish().unwrap();
 }
 
@@ -340,7 +361,7 @@ fn both_barrier_forms_are_recorded() {
     rec.scale(a.as_ref(), 2.0, 16);
     rec.scale(a.as_ref(), 2.0, 16);
     let (_, sync2) = rec.last_hazard.get().expect("a hazard barrier");
-    assert_eq!(sync2, be.shared.sync2);
+    assert_eq!(sync2, device_sync2(&be));
     rec.finish().unwrap();
     let b = be.alloc(256, BufferUsage::Activations).unwrap();
     let no_sync2 = NoSync2::set();

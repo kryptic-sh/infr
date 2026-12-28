@@ -152,25 +152,26 @@ fn gen_stats(
 #[test]
 fn a_reply_cut_by_the_context_finishes_as_length() {
     use infr_server::Finish;
+    let req = infr_llama::sampling::RequestCtx::new(Default::default());
     assert_eq!(
-        finish_reason(None, &gen_stats(4000, 0, 95, true), 2048),
+        finish_reason(None, &gen_stats(4000, 0, 95, true), 2048, &req),
         Finish::ContextFull
     );
     assert_eq!(
-        finish_reason(None, &gen_stats(10, 0, 95, false), 2048),
+        finish_reason(None, &gen_stats(10, 0, 95, false), 2048, &req),
         Finish::Stop
     );
     assert_eq!(
-        finish_reason(None, &gen_stats(10, 0, 2048, false), 2048),
+        finish_reason(None, &gen_stats(10, 0, 2048, false), 2048, &req),
         Finish::Length
     );
     assert_eq!(
-        finish_reason(Some(1), &gen_stats(4000, 0, 95, true), 2048),
+        finish_reason(Some(1), &gen_stats(4000, 0, 95, true), 2048, &req),
         Finish::StopSequence(1)
     );
     // The budget ran out with the context's last row: the limit, not the context.
     assert_eq!(
-        finish_reason(None, &gen_stats(10, 0, 95, false), 95),
+        finish_reason(None, &gen_stats(10, 0, 95, false), 95, &req),
         Finish::Length
     );
     // EOS as the last allowed token: the model finished, it was not cut off.
@@ -178,7 +179,10 @@ fn a_reply_cut_by_the_context_finishes_as_length() {
         natural_stop: true,
         ..gen_stats(10, 0, 2048, false)
     };
-    assert_eq!(finish_reason(None, &eos_at_budget, 2048), Finish::Stop);
+    assert_eq!(
+        finish_reason(None, &eos_at_budget, 2048, &req),
+        Finish::Stop
+    );
 }
 
 /// `prompt_tokens` is the whole prompt — the prefilled suffix plus the cached prefix — and
@@ -2128,6 +2132,9 @@ fn an_unsupported_constraint_is_answered_without_the_errors_context() {
 
 #[path = "mistral_tests.rs"]
 mod mistral;
+
+#[path = "shutdown_tests.rs"]
+mod shutdown;
 
 /// One chat turn of `be`, and its deltas' reasoning text.
 fn turn(

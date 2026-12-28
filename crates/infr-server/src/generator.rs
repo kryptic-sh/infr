@@ -16,8 +16,8 @@ pub enum Finish {
     /// One of the request's stop sequences ended it: the one at this index of
     /// [`GenParams::stop`], from which the request's empty strings are already dropped.
     StopSequence(usize),
-    /// The `max_tokens` / `max_completion_tokens` budget was exhausted, or the request's
-    /// deadline passed.
+    /// The `max_tokens` / `max_completion_tokens` budget was exhausted, the request's
+    /// deadline passed, or the server was stopped while the reply was generated.
     Length,
     /// The context had no room for more, before the budget was used.
     ContextFull,

@@ -30,6 +30,8 @@ mod harness;
 mod rope;
 #[path = "runner_tests/rules.rs"]
 mod rules;
+#[path = "runner_tests/shutdown.rs"]
+mod shutdown;
 #[path = "runner_tests/snapshot.rs"]
 mod snapshot;
 #[path = "runner_tests/turns.rs"]

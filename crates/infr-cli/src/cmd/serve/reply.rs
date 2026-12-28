@@ -94,7 +94,7 @@ pub(super) fn run_completion(
     // versus `stop`, and `prompt_tokens` is the WHOLE prompt, cached part included.
     let stop = stop_index(params, stops.matched());
     Ok(chat_outcome(
-        finish_reason(stop, &stats, max_new),
+        finish_reason(stop, &stats, max_new, &req),
         &stats,
         &req,
     ))
@@ -533,10 +533,10 @@ pub(super) fn run_prepared(
         // llguidance machinery as `Plan::Json` — grammar::constrained_step runs inside the
         // seam decode), parsed from the primed `<tool_call>` opener on. A forced choice is a
         // contract: the reply carries the requested call or no call at all, never ordinary text
-        // in its place. A call cut off before it was complete (`max_tokens`, a full context, a
-        // deadline or a hang-up after prefill) is a `200` with `finish_reason: "length"` and no
-        // call, as for `Plan::Json`; a grammar that got stuck, or let EOS end the call early, is a
-        // server error.
+        // in its place. A call cut off before it was complete (`max_tokens`, a full context, or
+        // a deadline, a hang-up or the server's stop after prefill) is a `200` with
+        // `finish_reason: "length"` and no call, as for `Plan::Json`; a grammar that got stuck,
+        // or let EOS end the call early, is a server error.
         Plan::ForcedTool(mut constraint) => {
             let mut body = String::new();
             let gstats = be
@@ -566,11 +566,11 @@ pub(super) fn run_prepared(
                 ));
             }
             let Some((name, arguments)) = forced_call(call_format, &body, &declared) else {
-                // Cut short by the budget, a full context, a deadline or a hang-up: no call
-                // came out, and no partial text goes out in its place. Anything else is the
-                // grammar letting EOS through mid-call, which is the server's bug.
+                // Cut short by the budget, a full context, the server's stop, a deadline or a
+                // hang-up: no call came out, and no partial text goes out in its place. Anything
+                // else is the grammar letting EOS through mid-call, which is the server's bug.
                 use infr_server::Finish;
-                let finish = match finish_reason(None, &gstats, max_new) {
+                let finish = match finish_reason(None, &gstats, max_new, &req) {
                     ended @ (Finish::ContextFull | Finish::Length) => ended,
                     _ if cancel.load(std::sync::atomic::Ordering::Relaxed) => Finish::Length,
                     _ => {
@@ -622,7 +622,7 @@ pub(super) fn run_prepared(
             let finish = if reply.finish(on_delta) {
                 infr_server::Finish::ToolCalls
             } else {
-                finish_reason(stop_index(params, stops.matched()), &stats, max_new)
+                finish_reason(stop_index(params, stops.matched()), &stats, max_new, &req)
             };
             Ok(chat_outcome(finish, &stats, &req))
         }
@@ -683,7 +683,8 @@ pub(super) fn run_prepared(
                 tokens.cut(sent + matched.len());
             }
             let stop = stop_index(params, stops.matched());
-            let mut outcome = chat_outcome(finish_reason(stop, &stats, max_new), &stats, &req);
+            let finish = finish_reason(stop, &stats, max_new, &req);
+            let mut outcome = chat_outcome(finish, &stats, &req);
             outcome.reasoning_tokens = stream.reasoning_tokens(opened, &tokens.ends) as u32;
             Ok(outcome)
         }
@@ -794,17 +795,19 @@ impl ConstrainedReply {
 /// (`ctx_full`) is `ContextFull`, which a client is told is `length` too: reporting it as `stop`
 /// says a truncated answer is complete. A reply that ended on EOS is `Stop` even when the EOS was
 /// its last allowed token (`natural_stop`; backends that do not report it fall back to the
-/// count).
+/// count). One the server's own stop cut short, which `req`'s decode loop saw
+/// ([`cut_by_shutdown`](infr_llama::sampling::RequestCtx::cut_by_shutdown)), is `Length` too.
 pub(super) fn finish_reason(
     stop: Option<usize>,
     stats: &infr_llama::GenStats,
     max_new: usize,
+    req: &infr_llama::sampling::RequestCtx,
 ) -> infr_server::Finish {
     match stop {
         Some(i) => infr_server::Finish::StopSequence(i),
         None if stats.natural_stop => infr_server::Finish::Stop,
         None if stats.ctx_full => infr_server::Finish::ContextFull,
-        None if stats.n_gen >= max_new => infr_server::Finish::Length,
+        None if stats.n_gen >= max_new || req.cut_by_shutdown() => infr_server::Finish::Length,
         None => infr_server::Finish::Stop,
     }
 }

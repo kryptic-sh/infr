@@ -407,6 +407,10 @@ fn budget_take(cut: usize, so_far: usize, n_predict: usize) -> usize {
 /// Cut a denoised canvas at the first end-of-generation token, or (many checkpoints emit no stop
 /// token) at the onset of a repetition loop — a token recurring at stride 1-2 for >= 6 reps
 /// (`diffusion-cli.cpp:388-411`'s `trim_canvas`). A cut shorter than the canvas ends the turn.
+///
+/// The repetition cut counts as a natural end (`natural_stop`), not as a reply cut short: for a
+/// checkpoint that emits no stop token, the onset of the repetition is the ordinary end of its
+/// answer, and the rest of the canvas fills up with it.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn trim_canvas(canvas: &[u32], is_eog: impl Fn(u32) -> bool) -> usize {
     let n = canvas.len();
@@ -455,6 +459,10 @@ fn trim_canvas(canvas: &[u32], is_eog: impl Fn(u32) -> bool) -> usize {
 /// concatenation of everything `on_block` ever receives across one call, in order, is always
 /// exactly `response` (equivalently `result.tokens`) — purely an earlier, chunked view of the same
 /// bytes, never a different set of tokens.
+///
+/// `should_stop`, if set, is the only thing polled for stopping, at every block and denoise step,
+/// so it must answer yes once the process is shutting down, as
+/// [`abort_requested`](crate::sampling::abort_requested) does. `None` polls the shutdown alone.
 #[expect(
     clippy::too_many_arguments,
     clippy::type_complexity,
@@ -486,8 +494,10 @@ pub fn diffusion_generate(
     let mut decode_secs = 0f64; // every block's prefill + denoise AFTER the first prompt ingest
     let mut ctx_full = false;
     let mut natural_stop = false;
+    // One source per poll: a request's own poll notes on it that the shutdown cut its reply, which
+    // a second read of the latch beside it could end without.
     let aborted =
-        || infr_core::shutdown::shutdown_requested() || should_stop.is_some_and(|stop| stop());
+        || should_stop.map_or_else(infr_core::shutdown::shutdown_requested, |stop| stop());
 
     for b in 0..blocks_wanted {
         // Poll process shutdown (Ctrl-C / SIGTERM) and any per-request abort latch at every block

@@ -348,6 +348,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [`infr serve`: what JSON mode, the Host check and prepare-once left](serve-json-mode-leftovers.md)
 - [What `/status` and `/metrics` do not report](serve-metrics-gaps.md)
 - [`infr serve`: finish reasons and panic recovery](serve-reply-end-gaps.md)
+- [`infr serve`: a stop mid-forward fails the reply on Vulkan](serve-stop-mid-forward.md)
 - [Windows: small leftovers](windows-leftovers.md)
 - [Windows: checks nobody has made](windows-unverified.md)
 

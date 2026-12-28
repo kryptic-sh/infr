@@ -15,6 +15,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   client can reach while still reading. On Windows that limit does not apply to
   a reply that isn't streamed: it is handed to the system at once, which
   delivers it after the server has closed the connection.
+- **A reply cut by the server's stop finishes as `length`** on
+  `/v1/chat/completions` and `/v1/completions`, streamed or not, instead of
+  `stop`, which told the client the model had ended it. A forced tool call cut
+  this way is answered with no call, not a `500`. On Vulkan, a stop that arrives
+  while a forward is being recorded still fails the request.
 
 ## [0.11.0] - 2026-12-28
 

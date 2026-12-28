@@ -28,11 +28,10 @@ pub use tensor_bytes::TensorBytes;
 pub mod watch;
 
 pub use error::{Error, Result};
-pub use layout::{block_layout, ggml_type_of, nbytes};
+pub use layout::{block_layout, checked_numel, checked_tensor_nbytes, ggml_type_of, nbytes};
 pub use merged::qwen35_conv_channels;
 
 use file::map_file;
-use layout::{checked_numel, checked_tensor_nbytes};
 use split::KEY_SPLIT_COUNT;
 // The tests read these beside the items the loader itself uses.
 #[cfg(test)]

@@ -29,7 +29,7 @@
 //! Run: `cargo test -p infr-vulkan --release --test paged_early_submit -- --ignored --nocapture`
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
 use infr_core::config::Config;
-use infr_core::{DType, Graph, Op, TensorDesc};
+use infr_core::{Activation, DType, Graph, Op, TensorDesc};
 use infr_vulkan::pager::{
     DenseBytes, DensePagerLayout, DensePoolSpec, DenseSource, buffer_identity,
 };
@@ -149,28 +149,20 @@ fn resident_weights(be: &VulkanBackend, ws: &[Vec<u8>]) -> Vec<Box<dyn Buffer>> 
 
 /// One decode-shaped pass (m = 1) of the chain, the weights bound to `ws`.
 fn run(be: &VulkanBackend, ws: &[Box<dyn Buffer>], x: &[f32]) -> Vec<f32> {
-    try_run(be, ws, ws.len(), x).expect("execute")
+    try_run(be, ws, 0, false, x).expect("execute")
 }
 
-/// [`run`] of a chain of `layers` Linears, of which only those `ws` covers have a weight bound.
+/// The output of a chain of one Linear for each of `ws`, with `work_ops` Linears over
+/// [`WORK_ROWS`] rows recorded ahead of it; what those write is not read. `refused_tail` ends the
+/// graph with an op that lowering refuses, a clamped ReLU² gate over the chain's output.
 fn try_run(
     be: &VulkanBackend,
     ws: &[Box<dyn Buffer>],
-    layers: usize,
-    x: &[f32],
-) -> infr_core::Result<Vec<f32>> {
-    try_run_after(be, ws, layers, 0, x)
-}
-
-/// The chain's output, with `work_ops` Linears over [`WORK_ROWS`] rows recorded ahead of it; what
-/// those write is not read.
-fn try_run_after(
-    be: &VulkanBackend,
-    ws: &[Box<dyn Buffer>],
-    layers: usize,
     work_ops: usize,
+    refused_tail: bool,
     x: &[f32],
 ) -> infr_core::Result<Vec<f32>> {
+    let layers = ws.len();
     let mut g = Graph::new();
     let rows = g.input(TensorDesc::new(vec![WORK_ROWS, DIM], DType::F32));
     let xi = g.input(TensorDesc::new(vec![1, DIM], DType::F32));
@@ -222,6 +214,23 @@ fn try_run_after(
         });
         h = next;
     }
+    let gated = refused_tail.then(|| {
+        let gated = g.output(TensorDesc::new(vec![1, DIM], DType::F32));
+        g.push(Op::GatedAct {
+            gate: out,
+            up: out,
+            dst: gated,
+            rows: 1,
+            nff: DIM as u32,
+            act: Activation::ReluSquared,
+            up_off: 0,
+            up_stride: 0,
+            gate_stride: 0,
+            gate_block_width: 0,
+            swiglu_clamp: Some(1.0),
+        });
+        gated
+    });
     let plan = be.compile(&g).expect("compile");
     let xb = be.alloc(DIM * 4, BufferUsage::Activations).unwrap();
     be.upload(xb.as_ref(), bytemuck::cast_slice(x)).unwrap();
@@ -255,6 +264,10 @@ fn try_run_after(
         binds.bind(wi, w.as_ref());
     }
     binds.bind(out, yb.as_ref());
+    let gb = be.alloc(DIM * 4, BufferUsage::Activations).unwrap();
+    if let Some(gated) = gated {
+        binds.bind(gated, gb.as_ref());
+    }
     be.execute(plan.as_ref(), &binds)?;
     let mut y = vec![0f32; DIM];
     be.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut y))
@@ -406,7 +419,7 @@ fn no_early_submit_follows_a_work_cut() {
     let be = VulkanBackend::new_with(Arc::new(cfg)).expect("Vulkan device");
     let bound = resident_weights(&be, &ws);
     let before = be.segment_cuts();
-    let y = try_run_after(&be, &bound, WORK_CHAIN_LAYERS, WORK_OPS, &x).expect("execute");
+    let y = try_run(&be, &bound, WORK_OPS, false, &x).expect("execute");
     let cuts = cuts_since(&be, before);
     println!("after a work cut: {cuts:?}");
     assert!(cuts.work > 0, "the work bound never cut: {cuts:?}");
@@ -440,15 +453,17 @@ fn a_failure_after_the_early_submit_leaves_the_backend_healthy() {
     let be = resident_backend(EARLY, |_| {});
     let bound = resident_weights(&be, &ws);
     let before = be.segment_cuts();
-    // The last layer has no weight bound, so lowering it fails.
-    let err = try_run(&be, &bound[..LONG_LAYERS - 1], LONG_LAYERS, &x)
-        .expect_err("a forward with an unbound weight ran");
+    let err = try_run(&be, &bound, 0, true, &x).expect_err("a clamped ReluSquared gate ran");
     let cuts = cuts_since(&be, before);
     assert_eq!(
         cuts.early, 1,
         "failed before the early submit: {cuts:?}, {err}"
     );
-    assert!(err.to_string().contains("unbound"), "another error: {err}");
+    assert!(
+        err.to_string()
+            .contains("GatedAct ReluSquared swiglu_clamp unsupported"),
+        "another error: {err}"
+    );
 
     let before = be.segment_cuts();
     let y = run(&be, &bound, &x);

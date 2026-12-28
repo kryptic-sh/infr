@@ -1456,3 +1456,205 @@ fn paged_experts_refuse_the_newer_fields() {
         "uses Activation::SwigluOai, which the paged-expert route does not compute",
     );
 }
+
+/// [`rope_attention`]'s graph at two heads, the ids its tensors have (`x`, `qw`, `pos`, `kc`,
+/// `vc`, `dst`) and a buffer of each one's length.
+fn bound_rope_attention(
+    be_: &VulkanBackend,
+    replayed: bool,
+) -> (Graph, [TensorId; 6], Vec<Box<dyn Buffer>>) {
+    let mut case = super::replay::rope_attention(2, 1, 128, 4);
+    case.g.no_decode_replay = !replayed;
+    let ids = [case.x, case.qw, case.pos, case.kc, case.vc, case.dst];
+    let usage = [
+        BufferUsage::Activations,
+        BufferUsage::Weights,
+        BufferUsage::Staging,
+        BufferUsage::KvCache,
+        BufferUsage::KvCache,
+        BufferUsage::Activations,
+    ];
+    let bufs = ids
+        .into_iter()
+        .zip(usage)
+        .map(|(id, usage)| {
+            let d = case.g.desc(id);
+            let (elems, bytes) = infr_core::decode_spec::block_layout(d.dtype);
+            be_.alloc(d.numel() / elems * bytes, usage).unwrap()
+        })
+        .collect();
+    (case.g, ids, bufs)
+}
+
+fn bind_all<'a>(ids: &[TensorId], bufs: &[&'a dyn Buffer]) -> Bindings<'a> {
+    let mut b = Bindings::new();
+    for (&id, &buf) in ids.iter().zip(bufs) {
+        b.bind(id, buf);
+    }
+    b
+}
+
+/// A static forward, a replay's first execute and a chain each refuse a bound buffer shorter than
+/// its tensor, and no recording is made.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_bound_buffer_shorter_than_its_tensor_is_refused_before_recording() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    let short = be_.alloc(1020, BufferUsage::Activations).unwrap();
+    for replayed in [false, true] {
+        let (g, ids, bufs) = bound_rope_attention(&be_, replayed);
+        let mut refs: Vec<&dyn Buffer> = bufs.iter().map(|b| b.as_ref()).collect();
+        refs[0] = short.as_ref();
+        // Without `dst`, the last id: a refused forward then has nothing to run over `short` with.
+        let bind = bind_all(&ids[..5], &refs[..5]);
+        let plan = be_.compile(&g).unwrap();
+        let refused = |why: String| {
+            assert!(
+                why.ends_with("holds 1024 bytes, and its buffer 1020"),
+                "{why}"
+            );
+        };
+        let (res, grids) =
+            crate::recorder::capture_test_grids(|| be_.execute(plan.as_ref(), &bind));
+        refused(res.unwrap_err().to_string());
+        assert!(grids.is_empty(), "recorded before the refusal: {grids:?}");
+        // Before any forward has recorded: a chain over a recording declines a rebound buffer
+        // without reaching its own check.
+        if replayed {
+            let chain = be_.execute_chain(plan.as_ref(), &bind, 1);
+            refused(chain.unwrap_err().to_string());
+        }
+        // The same capture sees a forward that runs.
+        refs[0] = bufs[0].as_ref();
+        let fits = bind_all(&ids, &refs);
+        let (res, grids) =
+            crate::recorder::capture_test_grids(|| be_.execute(plan.as_ref(), &fits));
+        res.unwrap();
+        assert!(!grids.is_empty(), "the capture saw no dispatch");
+    }
+    // The replayed arm's one recording is the one its fitting forward made.
+    assert_eq!(be_.decode_recordings(), 1);
+}
+
+/// A recording is not replayed once a buffer it was made over is shorter: the same handle and
+/// offset with another length is another binding.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_recording_is_not_replayed_over_a_buffer_that_became_shorter() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    let (g, ids, bufs) = bound_rope_attention(&be_, true);
+    let mut x = be_
+        .make_buf(1024, crate::Location::GpuOnly, "bound x")
+        .unwrap();
+    let pos = bufs[2].as_ref();
+    be_.upload(pos, &0i32.to_le_bytes()).unwrap();
+    let plan = be_.compile(&g).unwrap();
+    let run = |x: &dyn Buffer| {
+        let mut refs: Vec<&dyn Buffer> = bufs.iter().map(|b| b.as_ref()).collect();
+        refs[0] = x;
+        be_.execute(plan.as_ref(), &bind_all(&ids, &refs))
+    };
+    run(&x).unwrap();
+    assert_eq!(be_.decode_recordings(), 1);
+    x.size = 1020;
+    let why = run(&x).unwrap_err().to_string();
+    assert!(
+        why.ends_with("holds 1024 bytes, and its buffer 1020"),
+        "{why}"
+    );
+    x.size = 1024;
+}
+
+/// A buffer another backend allocated is refused, on the same device too.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_buffer_of_another_vulkan_backend_is_refused() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    let other = VulkanBackend::new().unwrap();
+    let theirs = other.alloc(1024, BufferUsage::Activations).unwrap();
+    let (g, ids, bufs) = bound_rope_attention(&be_, false);
+    let mut refs: Vec<&dyn Buffer> = bufs.iter().map(|b| b.as_ref()).collect();
+    refs[0] = theirs.as_ref();
+    let plan = be_.compile(&g).unwrap();
+    let why = be_
+        // `dst` stays unbound here too, so nothing can run over the foreign buffer.
+        .execute(plan.as_ref(), &bind_all(&ids[..5], &refs[..5]))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        why.ends_with("is bound to another backend's buffer"),
+        "{why}"
+    );
+}
+
+/// With a dense pager installed, a short weight is refused where no op reads it from the pager:
+/// a `Linear`'s that the pager does not know, and one it streams, read by an op that takes its
+/// buffer.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_short_weight_is_refused_beside_an_installed_pager() {
+    use crate::pager::{DenseBytes, DensePagerLayout, DensePoolSpec, DenseSource};
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    let (g, ids, bufs) = bound_rope_attention(&be_, false);
+    let bytes = g.desc(ids[1]).numel() * 4;
+    let stride = crate::linear::dense_stream_slot_stride(DType::F32, bytes);
+    be_.init_dense_pager(DensePagerLayout {
+        pools: vec![DensePoolSpec {
+            dtype: DType::F32,
+            slot_bytes: stride,
+            n_slots: 1,
+            n_blocks: 1,
+            host: None,
+        }],
+        ring_bytes: 2 * stride,
+    })
+    .unwrap();
+    let streamed = be_.alloc(4, BufferUsage::Weights).unwrap();
+    let data: std::sync::Arc<dyn AsRef<[u8]> + Send + Sync> = std::sync::Arc::new(vec![0; bytes]);
+    be_.register_dense_stream(
+        0,
+        crate::pager::buffer_identity(streamed.as_ref()),
+        DenseSource {
+            bytes: DenseBytes::Mmap(vec![data]),
+            block_id: 0,
+        },
+    )
+    .unwrap();
+    let plan = be_.compile(&g).unwrap();
+    let mut refs: Vec<&dyn Buffer> = bufs.iter().map(|b| b.as_ref()).collect();
+    refs[1] = streamed.as_ref();
+    // Each arm leaves `dst` unbound, so nothing can run over the short weight.
+    let why = be_
+        .execute(plan.as_ref(), &bind_all(&ids[..5], &refs[..5]))
+        .unwrap_err()
+        .to_string();
+    assert!(why.ends_with("holds 512 bytes, and its buffer 4"), "{why}");
+
+    let mut linear = Graph::new();
+    let x = linear.input(TensorDesc::new(vec![32], DType::F32));
+    let weight = linear.weight(TensorDesc::new(vec![32 * 8], DType::F32));
+    let dst = linear.output(TensorDesc::new(vec![8], DType::F32));
+    linear.push(Op::Linear {
+        x,
+        weight,
+        dst,
+        m: 1,
+        in_f: 32,
+        out_f: 8,
+        w_off: 0,
+    });
+    let xb = be_.alloc(128, BufferUsage::Activations).unwrap();
+    let unknown = be_.alloc(4, BufferUsage::Weights).unwrap();
+    let plan = be_.compile(&linear).unwrap();
+    let bind = bind_all(&[x, weight], &[xb.as_ref(), unknown.as_ref()]);
+    let why = be_.execute(plan.as_ref(), &bind).unwrap_err().to_string();
+    assert!(why.ends_with("holds 1024 bytes, and its buffer 4"), "{why}");
+}

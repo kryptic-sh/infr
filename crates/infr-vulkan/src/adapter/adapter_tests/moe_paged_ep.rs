@@ -353,6 +353,13 @@ fn promoting_every_paged_layer_drops_the_pager_and_restores_decode_replay() {
             "the second layer left the pager before its promotion"
         );
     }
+    // A forward with one layer resident through its aliases and the other paged.
+    let (mixed0, mixed1) = run(pw);
+    let (e0, e1) = (max_err(&mixed0, &want0), max_err(&mixed1, &want1));
+    assert!(
+        e0 < 3e-3 && e1 < 3e-3,
+        "a partly promoted model does not compute the resident layers: {e0} / {e1}"
+    );
 
     // ── Promote the last layer: the session has nothing left to serve and drops ───────────
     be_.promote_moe_layer(&ids[3..]).unwrap();

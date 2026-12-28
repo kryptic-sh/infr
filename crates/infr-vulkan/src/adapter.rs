@@ -20,6 +20,7 @@ use std::sync::Mutex;
 use crate::recorder::RecordedCmd;
 
 mod arena_scratch;
+mod bindings;
 mod choose;
 mod eligibility;
 mod exec;
@@ -334,16 +335,18 @@ fn check_replay_depth(kv_len: usize, depth: usize) -> Result<()> {
 /// The identity of a bound buffer, as a recording sees it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BoundId {
-    /// A plain backend buffer: the `vk::Buffer` handle and the byte offset of the bound range.
-    Vk(ash::vk::Buffer, usize),
+    /// A plain backend buffer: the `vk::Buffer` handle, the byte offset of the bound range and
+    /// its length, so that a handle that comes back shorter is another buffer.
+    Vk(ash::vk::Buffer, usize, usize),
     /// Any other `Buffer` (a multi-GPU wrapper), by object address — no downcast error is built
-    /// per token. Address reuse after a free can hide a rebinding, never invent one.
+    /// per token. Address reuse after a free can hide a rebinding, never invent one. Only a
+    /// tensor no op touches can have one: a recording is refused any other.
     Other(usize),
 }
 
 fn bound_id(b: &dyn Buffer) -> BoundId {
     match b.as_any().downcast_ref::<crate::VkBuffer>() {
-        Some(v) => BoundId::Vk(v.buffer, v.sub_offset),
+        Some(v) => BoundId::Vk(v.buffer, v.sub_offset, v.size),
         None => BoundId::Other(b as *const dyn Buffer as *const () as usize),
     }
 }

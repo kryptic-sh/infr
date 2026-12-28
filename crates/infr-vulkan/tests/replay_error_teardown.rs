@@ -4,10 +4,11 @@
 //! is the Khronos layer reporting the leaked objects when the device is destroyed (see
 //! `gpuav_support`).
 //!
-//! The failure is an unbound KV cache: the rope op records first, then the attention op cannot
-//! resolve its key cache, so the recording holds live dispatches when it errors. Push descriptors
-//! are turned off: with them a recording allocates no descriptor pool, and a dropped command
-//! buffer goes with its command pool at device teardown, so the leak would have nothing to show.
+//! The failure is an op the lowering refuses, a clamped ReLU² gate after the attention. Every
+//! tensor is bound, so the recording starts and holds the rope and attention dispatches when it
+//! errors. Push descriptors are turned off: with them a recording allocates no descriptor pool,
+//! and a dropped command buffer goes with its command pool at device teardown, so the leak would
+//! have nothing to show.
 //!
 //! Run: cargo test -p infr-vulkan --test replay_error_teardown -- --ignored --nocapture
 mod gpuav_support;
@@ -16,7 +17,7 @@ use std::io::Write;
 use std::sync::Arc;
 
 use infr_core::backend::{Backend, Bindings, BufferUsage};
-use infr_core::{AttnMask, DType, Graph, Op, TensorDesc};
+use infr_core::{Activation, AttnMask, DType, Graph, Op, TensorDesc};
 use infr_vulkan::VulkanBackend;
 
 #[test]
@@ -43,6 +44,7 @@ fn failed_replay_recording_frees_its_segment() {
     let vc = g.input(TensorDesc::new(vec![nkv * hd], DType::F16));
     let qa = g.internal(f32d(nh * hd));
     let dst = g.output(f32d(nh * hd));
+    let gated = g.output(f32d(nh * hd));
     g.push(Op::QkNormRope {
         x,
         weight: qw,
@@ -76,6 +78,19 @@ fn failed_replay_recording_frees_its_segment() {
         key_bias: None,
         comp: None,
     });
+    g.push(Op::GatedAct {
+        gate: dst,
+        up: dst,
+        dst: gated,
+        rows: 1,
+        nff: (nh * hd) as u32,
+        act: Activation::ReluSquared,
+        up_off: 0,
+        up_stride: 0,
+        gate_stride: 0,
+        gate_block_width: 0,
+        swiglu_clamp: Some(1.0),
+    });
     {
         let buf = |bytes: usize, usage| be.alloc(bytes, usage).unwrap();
         let xb = buf(nh * hd * 4, BufferUsage::Activations);
@@ -83,18 +98,33 @@ fn failed_replay_recording_frees_its_segment() {
         let pb = buf(4, BufferUsage::Staging);
         be.upload(pb.as_ref(), bytemuck::cast_slice(&[0i32]))
             .unwrap();
+        let kb = buf(nkv * hd * 2, BufferUsage::KvCache);
         let vb = buf(nkv * hd * 2, BufferUsage::KvCache);
         let ob = buf(nh * hd * 4, BufferUsage::Activations);
+        let gb = buf(nh * hd * 4, BufferUsage::Activations);
         let mut bind = Bindings::new();
         bind.bind(x, xb.as_ref())
             .bind(qw, wb.as_ref())
             .bind(pos, pb.as_ref())
+            .bind(kc, kb.as_ref())
             .bind(vc, vb.as_ref())
-            .bind(dst, ob.as_ref());
+            .bind(dst, ob.as_ref())
+            .bind(gated, gb.as_ref());
         let plan = be.compile(&g).unwrap();
+        // The static path refuses the gate in the same words, and tears down its own recording.
+        assert!(
+            be.decode_replay_ready(plan.as_ref(), &bind),
+            "the graph must replay, or this run tests another teardown"
+        );
         let err = be
             .execute(plan.as_ref(), &bind)
-            .expect_err("an unbound key cache must fail the recording");
+            .expect_err("a clamped ReluSquared gate must fail the recording");
+        // Any earlier refusal would leave nothing recorded to tear down.
+        assert!(
+            err.to_string()
+                .contains("GatedAct ReluSquared swiglu_clamp unsupported"),
+            "failed for another reason: {err}"
+        );
         eprintln!("recording failed as intended: {err}");
     }
     drop(be);

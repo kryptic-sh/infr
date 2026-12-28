@@ -15,9 +15,7 @@ Confirmed by reading and left:
   recording now drops the tape and records again (`execute`) or declines
   (`execute_chain`). No path in the tree rebinds a replay-eligible plan, but a
   caller that alternated a binding would re-record every token with no log line;
-  a one-time debug message would make that visible. A non-`VkBuffer` wrapper
-  (multi-GPU) is identified by object address, so a freed address being reused
-  can hide a rebinding.
+  a one-time debug message would make that visible.
 - **The Q3_K decoders read one word past an odd last block** in source, into the
   unused `.w` lane. Not observable: a 610304-row tensor exactly filling its
   arena block ran under GPU-assisted validation with no report, the dead load

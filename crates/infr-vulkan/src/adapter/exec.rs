@@ -200,6 +200,10 @@ fn execute_plan(be_: &VulkanBackend, plan: &VkDecodePlan, bindings: &Bindings) -
     if stale_gqa {
         *guard = None;
     }
+    // A recording is about to be made: hold the buffers it would bake to their tensors.
+    if guard.is_none() {
+        bindings::check_bindings(be_, &plan.graph, bindings, aliases)?;
+    }
     // Held until the replay below has completed (see `current_replay`).
     let _placements = current_replay(be_, &plan.graph, bindings, &mut guard, aliases)?;
     let replay = guard.as_ref().expect("current_replay left a recording");
@@ -302,6 +306,9 @@ pub fn execute_chain(
         .is_some_and(|replay| crate::op_tap::stale(replay.tap.as_ref()))
     {
         *guard = None;
+    }
+    if guard.is_none() {
+        bindings::check_bindings(be_, &plan.graph, bindings, aliases)?;
     }
     // Held until the chain below has completed (see `current_replay`). A recording made here reads
     // its first position from the positions buffer, which the caller writes before every chain.
@@ -800,6 +807,13 @@ fn alloc_arena_scratch(
 /// synchronous path. Opt-in and off by default.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Result<()> {
+    // Before anything is allocated or recorded. The read lock is taken again below, once the
+    // scratch is allocated.
+    {
+        let aliases = be_.weight_aliases();
+        let aliases = (!aliases.is_empty()).then_some(&*aliases);
+        bindings::check_bindings(be_, graph, bindings, aliases)?;
+    }
     be_.note_static_execute();
     let Some(mut attempt) = prepare(be_, graph, bindings)? else {
         return execute_static_inner(be_, graph, bindings, None);

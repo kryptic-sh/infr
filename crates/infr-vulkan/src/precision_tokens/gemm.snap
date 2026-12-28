@@ -715,6 +715,7 @@ native_gemm_mmq_iq3_s_res
 native_gemm_mmq_iq4_nl
 native_gemm_mmq_iq4_nl_res
 native_gemm_mmq_iq4_xs
+native_gemm_mmq_iq4_xs_lo
 native_gemm_mmq_iq4_xs_res
 native_gemm_mmq_pq1_0
 native_gemm_mmq_pq1_0_res

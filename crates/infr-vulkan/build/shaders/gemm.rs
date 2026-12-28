@@ -1125,6 +1125,11 @@ pub(super) const MMQ_CODES: &[Entry] = &[
         &["-DACT_LO"],
     ),
     (
+        "native_gemm_mmq_iq4_xs",
+        "native_gemm_mmq_iq4_xs_lo",
+        &["-DACT_LO"],
+    ),
+    (
         "native_gemm_mmq_q4_1",
         "native_gemm_mmq_q4_1_lo",
         &["-DACT_LO"],

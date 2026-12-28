@@ -165,17 +165,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   timed, Qwen3-0.6B, Qwen3-1.7B and gemma-3-1b-it `Q4_K_M` prefill level to 1.99
   times faster (`pp512` at depths 0, 16384 and 32768 and `pp2048` at depth 0),
   and Qwen3-0.6B's int8 prompts pass the 8,192-token deep-context accuracy check
-  that the previous default failed. Other formats pay for it: Q4_0 (its two-pass
-  arm, before the fused build below) and IQ4_XS prompts run at 0.56 to 0.63 of
-  the previous speed at short context and about 0.95 at 16k, Q8_0 at 0.94 to
-  1.01, and Q4_K_M prompts of 32 or 64 tokens at about 0.83. Set
+  that the previous default failed. Other formats pay for it: Q4_0 and IQ4_XS
+  (their two-pass arms, before the fused builds below) prompts run at 0.56 to
+  0.63 of the previous speed at short context and about 0.95 at 16k, Q8_0 at
+  0.94 to 1.01, and Q4_K_M prompts of 32 or 64 tokens at about 0.83. Set
   `INFR_TUNE=gemm.mmq_lo@q4_0=false` (or `gemm.mmq_lo@iq4_xs=false`) to keep
   that format on one code.
-- **`gemm.mmq_lo` reads both activation codes in one `Q4_0` `mmq` GEMM on the
-  non-coopmat tier**: the dense 64x64 tile gains a `-DACT_LO` build
-  (`native_gemm_mmq_q4_0_lo`), where `Q4_0`'s two-code prefill ran its plain
-  GEMM once per code and added the second output scaled. The one-code path is
-  unchanged.
+- **`gemm.mmq_lo` reads both activation codes in one `mmq` GEMM for `Q4_0` and
+  `IQ4_XS` on the non-coopmat tier**: their dense 64x64 tiles gain `-DACT_LO`
+  builds (`native_gemm_mmq_q4_0_lo`, `native_gemm_mmq_iq4_xs_lo`), where their
+  two-code prefill ran the plain GEMM once per code and added the second output
+  scaled. The one-code path is unchanged.
 - **Vulkan: compute barriers name storage accesses only.** On a Vulkan 1.3
   device the barrier between dependent dispatches uses `synchronization2` and
   orders storage reads and writes, where it named every kind of shader read

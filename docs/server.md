@@ -665,12 +665,15 @@ at startup. See [Configuration](config.md).
 
 After SIGINT or SIGTERM, `infr serve` and `infr multi` accept no new connection.
 A reply being generated stops at its next token and is sent with what it has,
-with `finish_reason: "length"`, on both generation routes; one stopped before it
-had a token (a prompt fed token by token, a diffusion block, or an MTP prime on
-the CPU or Metal) is an empty reply that says the same. On Vulkan, a stop that
-arrives while a forward is being recorded fails the request instead: a `500`, or
-an error frame on a stream. A request still waiting for a slot, or still reading
-its prompt in chunks, is answered with an error.
+with `finish_reason: "length"`, on both generation routes.
+
+A request that has no token yet gets an empty reply that says the same, unless
+part of its prompt is still to be read in chunks: then it is answered with an
+error. That includes one waiting for a slot, which is not refused: it gets a
+slot as they free up and ends by the same rule.
+
+On Vulkan, a stop that arrives while a forward is being recorded fails the
+request instead: a `500`, or an error frame on a stream.
 
 Once no request is being prepared or generated, each connection that is left has
 a limit, counted from the later of that moment and the last byte it accepted:

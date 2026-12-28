@@ -1,7 +1,7 @@
 # Latent attention's prefill, tiled over rows and keys
 
-**Status:** accepted 2026-12-27, not started. S0 decides on the tile before any
-kernel is written. The first work on the RX 9060 XT after v0.11.0.
+**Status:** accepted 2026-12-27. S0 is done: the tile fits, and the matrices go
+first. The first work on the RX 9060 XT after v0.11.0.
 
 Latent attention (`Op::Mla`: `deepseek2`, `deepseek32`, `mistral4`, and
 GLM-4.7-Flash, which is a `deepseek2` file) is the largest gap to llama.cpp on
@@ -119,7 +119,7 @@ bytes a query row whatever the head width, 9.4 KB a tile. Missing:
 - register pressure: a subgroup would hold 36 query and 16 output fragments of
   16 by 16, against 16 and 8 at a head of 256. A `WARPS_N` of 4 halves the
   output part, not the query's; staging part of the query in shared memory is
-  the other way out. This is the largest risk of the plan.
+  the other way out. "What S0 found" has the answer: it fits.
 
 `attn_flash_combine` already loops over the head width.
 
@@ -128,28 +128,63 @@ to f32 at load, by name. For GLM that is 822 MiB in place of 218, and
 `tensor_resident_bytes` still prices the file size ("small tensors"). Reading
 them as `Q8_0`, as llama.cpp does, gives the memory back; f16 would be 411 MiB.
 
+## What S0 found
+
+RX 9060 XT, Mesa RADV 26.3.1, GLM-4.7-Flash `Q2_K`, 2026-12-28, device time of
+one forward in ms, `mla.comp` as at `0318157fa` (`INFR_PROF_OPS=1`,
+`INFR_SUBMIT_DISPATCHES=64`):
+
+| Rows, depth | `mla_sg` | experts | the rest |
+| ----------- | -------- | ------- | -------- |
+| 512, 0      | 7466     | 374     | 74       |
+| 1024, 0     | 11565    | 558     | 141      |
+| 2048, 0     | 21036    | 928     | 326      |
+| 512, 4096   | 10897    | 396     | 79       |
+
+**The matrices are the cost at depth 0, not the core.** `mla_sg` over 512 rows,
+one layer, scratch builds, two runs each:
+
+| Build                        | ms           |
+| ---------------------------- | ------------ |
+| whole                        | 155.8, 159.9 |
+| without the core loop        | 149.0, 153.6 |
+| without the two matrix loops | 7.2, 7.1     |
+
+So S1 is nearly the whole gain at depth 0, and S2 is the gain at depth.
+
+**The tile fits with a `WARPS_N` of 4.** The 576/512 build of `attn_flash_own`
+at `BM=16`, from RADV's shader statistics (not timed):
+
+| `WARPS_N`, query      | VGPRs | spilled VGPRs | shared memory | waves a SIMD |
+| --------------------- | ----- | ------------- | ------------- | ------------ |
+| 2, held in registers  | 256   | 60            | 10,240 B      | 5            |
+| 2, reloaded each time | 240   | 0             | 10,240 B      | 6            |
+| 4, held in registers  | 240   | 0             | 13,312 B      | 6            |
+| 4, reloaded each time | 192   | 0             | 13,312 B      | 8            |
+
+S2 times the last two against each other. Twice the rows a forward cost `mla_sg`
+1.55 and 1.82 times the time, so larger forwards pay a little even before the
+core is tiled.
+
 ## Slices
 
 Each lands behind `mla.route` (a new tuning parameter), off until its accuracy
 case and its timing are in; `mla.comp` stays as the reference and the fallback.
 Every slice reports `pp512` at depth 0, 16,384 and 32,768.
 
-- **S0. Profile, no kernel.** (1) Per-op device time with shapes, `pp512` at
-  depth 0 and 4096. (2) `mla_sg` alone, scratch builds: without the core loop,
-  and without the two matrix loops, to split its 159 ms. The FLOPs say 45% of
-  the work at depth 0 is in the matrices, not how much of the time is. (3) A
-  scratch build of the 576/512 tile: registers, spills and waves from RADV's
-  shader statistics, with `WARPS_N` 2 and 4. **If the tile spills, the design
-  changes here.** (4) One cell each at 1024 and 2048 rows a forward: once the
-  core is tiled, more rows a forward may pay for the experts too.
 - **S1. Three steps in place of one.** Lower `Op::Mla` as absorb (with the
   query's rope), core and project. Absorb and project become matrix multiplies
   of all rows a head; the core is `mla.comp` built to start from an absorbed
-  query. No change of `Op`, so CPU and Metal are untouched. If the multiplies
-  want the weights as `Q8_0` anyway, that part of S3 moves here, so that no f32
-  path is built only to be deleted; decided after S0, and written here.
-  _Accuracy:_ a case each for absorb and project against the emulated reference,
-  with a planted transposed matrix, the classic porting fault here.
+  query. No change of `Op`, so CPU and Metal are untouched. The multiplies read
+  the file's `Q8_0`, so that part of S3 moves here and no f32 path is built only
+  to be deleted. The kernel is a build of `native_gemm_warp` that takes the
+  heads as a third dimension of the grid, two dispatches a layer. Declined: one
+  dispatch a head and matrix on today's build, 40 a layer, each with an offset
+  into the input and the output that the kernel does not have. Matrices of
+  another type stay on `mla.comp`: DeepSeek-V2-Lite `Q4_K_M` has `Q5_0` and
+  `Q4_K`, a slice of its own. _Accuracy:_ a case each for absorb and project
+  against the emulated reference, with a planted transposed matrix, the classic
+  porting fault here.
 - **S2. The flash core (C).** The 576/512 build of `attn_flash_own`, split over
   the keys as today, with `attn_flash_combine`. Causal, no key bias, no wrapped
   ring; everything else stays on S1's core. _Accuracy:_ a new case in the
@@ -160,9 +195,10 @@ Every slice reports `pp512` at depth 0, 16,384 and 32,768.
   XT and the RX 7900 XTX under RADV, and the RX 9060 XT under AMD's Windows
   driver. The padding that limits the waves is a tuning parameter with a row per
   card.
-- **S3. The matrices as `Q8_0`**, unwidened, and the price of what stays widened
-  corrected. _Accuracy:_ the values are the file's either way; the case compares
-  the `Q8_0` product with the widened one within the computed bound.
+- **S3. What stays widened.** S1's multiplies read `Q8_0`, but `mla.comp` still
+  needs the f32 matrices wherever it runs: load the widened copy only for a
+  model or card that takes that route, and price it in `tensor_resident_bytes`.
+  _Accuracy:_ no value changes; a test holds the price to what is allocated.
 - **S4. Cards without matrix units (D):** the same tile over shared memory, from
   `attn_nc_fa`, which stops at a head of 512. Timed on the Ryzen 5 7600's
   Raphael first, with GLM if the host memory allows and as kernel timings if
@@ -170,7 +206,8 @@ Every slice reports `pp512` at depth 0, 16,384 and 32,768.
 - **S5. Decode.** One row, 20 heads: the GQA fold puts the 20 heads of a token
   in the tile's rows, so the cache is read about once, not 20 times. By its
   rule, llama.cpp does not fold here (20 heads against a tile of 16 rows), so
-  this may win outright. Also a replay for `Op::Mla`.
+  this may win outright. A replay for `Op::Mla` is a slice of its own after S1
+  and S2, begun with the host time that a decode step costs without one.
 - **S6. The experts,** as an item of its own
   ([`latent-attention-experts-prefill`](../backlog/latent-attention-experts-prefill.md)):
   370 ms of a 512-row forward against 269 ms for all of llama.cpp's.

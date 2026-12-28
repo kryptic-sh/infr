@@ -3201,20 +3201,22 @@ activation", and the row `intel-xe1-discrete-gemm-mmq-lo` in `table.toml`.
 Outside Q4_K_M, `gemm.dp4a_kq=false` acts only on Q4_K, Q5_K and Q6_K; the other
 formats were on the mmq tile already and mostly pay for the second code (Q8_0
 also takes the wide 128x64 two-code tile on the rows, so its figures are not the
-fused tile alone), and the nine without a `native_gemm_mmq_lo_spv` build
-(`Q2_K`, `Q3_K`, `Q4_0`, `IQ4_NL`, `IQ4_XS`, `IQ2_S`, `IQ3_S`, `MXFP4`, `NVFP4`)
-run the whole GEMM twice. Measured on the A750, previous defaults against the
-rows: Qwen3-0.6B `Q4_0` `pp512@d0` 0.5625x, `pp2048@d0` 0.6260x and
-`pp512@d16384` 0.9507x; `IQ4_XS` 0.5648x, 0.6205x and 0.9535x; `Q8_0` 0.9372x,
-1.0087x and 1.0039x; `Q4_K_M` at `pp32@d0`/`pp64@d0` 0.8313x/0.8434x on
-Qwen3-0.6B and 0.8368x/0.8370x on Qwen3-1.7B. The five repeated cells count the
-last 20 of `-r 40` (the four `Q4_K_M` cells) or the last 4 of `-r 8` (`Q4_0`
-`pp512@d16384`, second attempt), leaving out llama.cpp's slow first repetitions;
-the other cells count every repetition except the first.
-`INFR_TUNE=gemm.mmq_lo@q4_0=false` (or `gemm.mmq_lo@iq4_xs=false`) keeps that
-format on one code; plain `gemm.mmq_lo=false` also takes Q4_K_M to one code,
-which failed the deep Qwen3 test. No tolerance gate runs a Q4_0 or IQ4_XS model
-in this repository.
+fused tile alone), and the eight without a `native_gemm_mmq_lo_spv` build
+(`Q2_K`, `Q3_K`, `IQ4_NL`, `IQ4_XS`, `IQ2_S`, `IQ3_S`, `MXFP4`, `NVFP4`) run the
+whole GEMM twice; Q4_0 has a fused build now
+([`testing/gpu-tolerance.md`](testing/gpu-tolerance.md)). Measured on the A750,
+previous defaults against the rows (the `Q4_0` figures are the two-pass arm's;
+its fused build is timed separately): Qwen3-0.6B `Q4_0` `pp512@d0` 0.5625x,
+`pp2048@d0` 0.6260x and `pp512@d16384` 0.9507x; `IQ4_XS` 0.5648x, 0.6205x and
+0.9535x; `Q8_0` 0.9372x, 1.0087x and 1.0039x; `Q4_K_M` at `pp32@d0`/`pp64@d0`
+0.8313x/0.8434x on Qwen3-0.6B and 0.8368x/0.8370x on Qwen3-1.7B. The five
+repeated cells count the last 20 of `-r 40` (the four `Q4_K_M` cells) or the
+last 4 of `-r 8` (`Q4_0` `pp512@d16384`, second attempt), leaving out
+llama.cpp's slow first repetitions; the other cells count every repetition
+except the first. `INFR_TUNE=gemm.mmq_lo@q4_0=false` (or
+`gemm.mmq_lo@iq4_xs=false`) keeps that format on one code; plain
+`gemm.mmq_lo=false` also takes Q4_K_M to one code, which failed the deep Qwen3
+test. No tolerance gate runs a Q4_0 or IQ4_XS model in this repository.
 
 `gemm.dp4a_kq` and `gemm.dp4a_kq_min_rows` control the non-coopmat tier's Q4_K,
 Q5_K and Q6_K prefill GEMMs on the register-blocked int8-dot GEMM

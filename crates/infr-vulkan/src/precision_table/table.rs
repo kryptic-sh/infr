@@ -902,26 +902,13 @@ pub static TABLE: &[Row] = &[
             "no per-kernel case yet: Q5_K and the two-code (_lo) builds (docs/backlog/per-kernel-int8-cases.md)",
         ),
     },
-    // Every format with a dense `mmq` build and no two-code (`_lo`) one (Q4_0, Q2_K, Q3_K, the IQ
-    // formats, MXFP4, NVFP4, and Q2_0 off the wide tile) runs its plain GEMM once per code under
-    // `gemm.mmq_lo` (the adapter's two-pass arm), declaring the two-code quantizer it reads. Q4_0's
-    // row has a case, which holds the plain quantizer (docs/backlog/per-kernel-int8-cases.md); the
-    // other row below allows both.
+    // The plain `mmq` tiles of the formats whose case runs the one-code quantizer, which is the
+    // only quantizer they are dispatched on; `gemm.mmq_lo`'s two-pass arm no longer runs Q4_0's
+    // plain tile (it has a `-DACT_LO` build now).
     Row {
         stems: &[
             Stem::Exact("native_gemm_mmq_q4_0"),
             Stem::Exact("native_gemm_mmq_q4_0_res"),
-        ],
-        unit: Some(ComputeUnit::Dp4a),
-        allowed: &[int8(Q8_PLAIN), int8(Q8_TWO_CODE)],
-        narrow: &[],
-        router: false,
-        orders: &[],
-        case: Some("int8_mmq"),
-        reason: None,
-    },
-    Row {
-        stems: &[
             Stem::Exact("native_gemm_mmq_q4k_streamed"),
             Stem::Exact("native_gemm_mmq_q4k_res"),
             Stem::Exact("native_gemm_mmq_q6k_streamed"),
@@ -958,6 +945,7 @@ pub static TABLE: &[Row] = &[
             Stem::Prefix("native_gemm_mmq_q6k_xpg"),
             Stem::Prefix("native_gemm_mmq_q8_0_xpg"),
             Stem::Exact("native_gemm_mmq_q8_0_lo"),
+            Stem::Exact("native_gemm_mmq_q4_0_lo"),
             Stem::Prefix("native_gemm_mmq_wide"),
             Stem::Exact("native_gemm_mmq_q4k"),
             Stem::Exact("native_gemm_mmq_q6k"),
@@ -969,7 +957,7 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: None,
         reason: Some(
-            "no per-kernel case yet: the other formats, the paged expert (_xpg) builds and the two-code (_lo), wide and bound-weight builds (docs/backlog/per-kernel-int8-cases.md, docs/backlog/per-kernel-moe-recurrent-cases.md); the allowed set is the union over the family: the two-code (_lo) builds are not split out yet",
+            "no per-kernel case yet: the other formats, the paged expert (_xpg) builds and the two-code (_lo), wide and bound-weight builds (docs/backlog/per-kernel-int8-cases.md, docs/backlog/per-kernel-moe-recurrent-cases.md); the allowed set is the union over the family: the two-code (_lo) builds are not split out yet, and the int8_mmq case holds only the plain tiles",
         ),
     },
     Row {

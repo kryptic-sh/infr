@@ -727,6 +727,7 @@ native_gemm_mmq_q1_0_res
 native_gemm_mmq_q2_0
 native_gemm_mmq_q2_0_res
 native_gemm_mmq_q4_0
+native_gemm_mmq_q4_0_lo
 native_gemm_mmq_q4_0_res
 native_gemm_mmq_q6k
 native_gemm_mmq_q6k_lo

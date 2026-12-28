@@ -824,9 +824,9 @@ first block need not be `text`. A `thinking` block's `signature` is empty. A
 tool call's `id` has nine letters and digits, with no `toolu_` prefix, since
 Mistral's template takes no other shape.
 
-`stop_reason` is `end_turn`, `max_tokens` (the budget, or the request deadline),
-`stop_sequence` (with the matched one in `stop_sequence`), `tool_use` or
-`model_context_window_exceeded`.
+`stop_reason` is `end_turn`, `max_tokens` (the budget, the request deadline, or
+a [stop of the server](#stopping-the-server)), `stop_sequence` (with the matched
+one in `stop_sequence`), `tool_use` or `model_context_window_exceeded`.
 
 `usage.input_tokens` counts the prompt's tokens that were not read from the
 cache, `cache_read_input_tokens` those that were, and
@@ -863,9 +863,11 @@ field, a prompt that does not fit, the key, `Host` and body-limit checks, a
 preparation that fails, and a deadline passing while the request waits to be
 prepared. After it, a fault is an `error` event with the body below, which ends
 the stream: a deadline that passed during the preparation or passes while the
-request waits for a slot, a shutdown, a failure of the engine, or an overflow of
-the context found only while generating. A deadline passing during the
-generation is no fault: the reply ends with `max_tokens`.
+request waits for a slot, a failure of the engine, an overflow of the context
+found only while generating, or a [stop of the server](#stopping-the-server)
+that fails the request (part of the prompt still to be read in chunks, or a
+Vulkan forward being recorded). A deadline passing during the generation, and
+any other stop, is no fault: the reply ends with `max_tokens`.
 
 ### Errors
 
@@ -927,12 +929,16 @@ at startup. See [Configuration](config.md).
 
 After SIGINT or SIGTERM, `infr serve` and `infr multi` accept no new connection.
 A reply being generated stops at its next token and is sent with what it has,
-with `finish_reason: "length"`, on both generation routes; one stopped before it
-had a token (a prompt fed token by token, a diffusion block, or an MTP prime on
-the CPU or Metal) is an empty reply that says the same. On Vulkan, a stop that
-arrives while a forward is being recorded fails the request instead: a `500`, or
-an error frame on a stream. A request still waiting for a slot, or still reading
-its prompt in chunks, is answered with an error.
+with `finish_reason: "length"` (`stop_reason: "max_tokens"` on the
+[Messages route](#messages-the-anthropic-api)).
+
+A request that has no token yet gets an empty reply that says the same, unless
+part of its prompt is still to be read in chunks: then it is answered with an
+error. That includes one waiting for a slot, which is not refused: it gets a
+slot as they free up and ends by the same rule.
+
+On Vulkan, a stop that arrives while a forward is being recorded fails the
+request instead: a `500`, or an error frame on a stream.
 
 Once no request is being prepared or generated, each connection that is left has
 a limit, counted from the later of that moment and the last byte it accepted:

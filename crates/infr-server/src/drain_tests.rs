@@ -2,6 +2,7 @@ use std::{
     io::IoSlice,
     net::SocketAddr,
     pin::Pin,
+    sync::atomic::Ordering,
     task::{Context, Poll},
     thread,
 };
@@ -19,7 +20,10 @@ use tokio::{
 use super::*;
 use crate::{
     AppState, ChatGenerator, ChatMessage, ChatOutcome, Delta, GenParams, GeneratorStatus,
-    PreparedRequest, ToolChoice, build_router,
+    PreparedRequest, ServeStats, ToolChoice,
+    anthropic::MESSAGES_PATH,
+    build_router,
+    golden_tests::until,
     tests::{TEST_VOCAB, cpu_status},
 };
 
@@ -32,9 +36,13 @@ const STEP: Duration = Duration::from_millis(2500);
 /// The longest any wait of a test may take.
 const WAIT_MAX: Duration = Duration::from_secs(60);
 
-/// Takes `step` to prepare and `step` again to generate, silently, then replies `reply`.
+const CHAT_PATH: &str = "/v1/chat/completions";
+
+/// Takes `prepare_step` to prepare and `generate_step` to generate, silently, then replies
+/// `reply`.
 struct SlowGen {
-    step: Duration,
+    prepare_step: Duration,
+    generate_step: Duration,
     reply: String,
     /// Told once preparation has begun.
     entered: std::sync::Mutex<Option<oneshot::Sender<()>>>,
@@ -59,7 +67,7 @@ impl ChatGenerator for SlowGen {
         if let Some(entered) = self.entered.lock().unwrap().take() {
             let _ = entered.send(());
         }
-        thread::sleep(self.step);
+        thread::sleep(self.prepare_step);
         Ok(None)
     }
 
@@ -72,7 +80,7 @@ impl ChatGenerator for SlowGen {
         _cancel: &Arc<std::sync::atomic::AtomicBool>,
         on_delta: &mut dyn FnMut(Delta),
     ) -> anyhow::Result<ChatOutcome> {
-        thread::sleep(self.step);
+        thread::sleep(self.generate_step);
         on_delta(Delta::Content(self.reply.clone()));
         Ok(ChatOutcome::default())
     }
@@ -83,6 +91,8 @@ struct Served {
     addr: SocketAddr,
     stop: Option<oneshot::Sender<()>>,
     ended: JoinHandle<std::io::Result<()>>,
+    /// The served state's counters.
+    stats: Arc<ServeStats>,
 }
 
 impl Served {
@@ -111,6 +121,7 @@ impl Served {
             None => AppState::headless("m", cfg),
         };
         let models = state.models.clone();
+        let stats = state.stats.clone();
         let addr = listener.local_addr().unwrap();
         let (stop, stopped) = oneshot::channel::<()>();
         let stopped = async {
@@ -127,6 +138,7 @@ impl Served {
             addr,
             stop: Some(stop),
             ended,
+            stats,
         }
     }
 
@@ -238,9 +250,33 @@ async fn health(conn: &mut TcpStream) {
     let mut got = Vec::new();
     let mut buf = [0; 1024];
     while !got.windows(4).any(|w| w == b"\r\n\r\n") {
-        let n = conn.read(&mut buf).await.unwrap();
+        let n = tokio::time::timeout(WAIT_MAX, conn.read(&mut buf))
+            .await
+            .expect("no response to /health")
+            .unwrap();
         assert_ne!(n, 0, "closed before the response");
         got.extend_from_slice(&buf[..n]);
+    }
+}
+
+/// Append to `got` all that `conn` still receives.
+async fn read_to_close(conn: &mut TcpStream, got: &mut String) {
+    tokio::time::timeout(WAIT_MAX, conn.read_to_string(got))
+        .await
+        .expect("the reply did not end")
+        .unwrap();
+}
+
+/// Append what `conn` receives to `got` until it holds `needle`.
+async fn read_until(conn: &mut TcpStream, got: &mut String, needle: &str) {
+    let mut buf = [0; 1024];
+    while !got.contains(needle) {
+        let n = tokio::time::timeout(WAIT_MAX, conn.read(&mut buf))
+            .await
+            .unwrap_or_else(|_| panic!("no {needle} came: {got}"))
+            .unwrap();
+        assert_ne!(n, 0, "closed before {needle}: {got}");
+        got.push_str(std::str::from_utf8(&buf[..n]).unwrap());
     }
 }
 
@@ -277,57 +313,112 @@ async fn an_idle_connection_is_closed_without_waiting_out_the_grace() {
 
 /// Ask a [`SlowGen`] for a reply, stop the server during preparation, and return all of what
 /// the client then receives.
-async fn reply_across_a_stop(stream: bool) -> String {
+async fn reply_across_a_stop(path: &str, body: &str) -> String {
     let (entered, preparing) = oneshot::channel();
     let generator = SlowGen {
-        step: STEP,
+        prepare_step: STEP,
+        generate_step: STEP,
         reply: "the whole reply".into(),
         entered: Some(entered).into(),
     };
     let mut server = Served::start(Some(generator), GRACE).await;
     let mut conn = TcpStream::connect(server.addr).await.unwrap();
-    post_chat(&mut conn, stream).await;
-    preparing.await.unwrap();
+    post(&mut conn, path, body).await;
+    tokio::time::timeout(WAIT_MAX, preparing)
+        .await
+        .expect("preparation did not begin")
+        .unwrap();
     server.stop();
     let mut got = String::new();
-    tokio::time::timeout(WAIT_MAX, conn.read_to_string(&mut got))
-        .await
-        .expect("the reply did not end")
-        .unwrap();
+    read_to_close(&mut conn, &mut got).await;
     server.ended().await;
     got
 }
 
-async fn post_chat(conn: &mut TcpStream, stream: bool) {
-    conn.write_all(chat_request(stream).as_bytes())
+async fn post(conn: &mut TcpStream, path: &str, body: &str) {
+    conn.write_all(request(path, body).as_bytes())
         .await
         .unwrap();
 }
 
-/// A chat request that asks for the connection to be closed after its reply.
-fn chat_request(stream: bool) -> String {
-    let body = format!(
-        r#"{{"model":"m","messages":[{{"role":"user","content":"hi"}}],"stream":{stream}}}"#
-    );
+/// A `POST` that asks for the connection to be closed after its reply.
+fn request(path: &str, body: &str) -> String {
     format!(
-        "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     )
 }
 
+fn chat_body(stream: bool) -> String {
+    format!(r#"{{"model":"m","messages":[{{"role":"user","content":"hi"}}],"stream":{stream}}}"#)
+}
+
+fn messages_body(stream: bool) -> String {
+    format!(
+        r#"{{"model":"m","max_tokens":16,"messages":[{{"role":"user","content":"hi"}}],"stream":{stream}}}"#
+    )
+}
+
 #[tokio::test]
 async fn a_streamed_reply_longer_than_the_grace_completes_after_a_stop() {
-    let got = reply_across_a_stop(true).await;
+    let got = reply_across_a_stop(CHAT_PATH, &chat_body(true)).await;
     assert!(got.contains("the whole reply"), "{got}");
     assert!(got.contains("data: [DONE]"), "{got}");
 }
 
 #[tokio::test]
 async fn a_unary_reply_longer_than_the_grace_completes_after_a_stop() {
-    let got = reply_across_a_stop(false).await;
+    let got = reply_across_a_stop(CHAT_PATH, &chat_body(false)).await;
     assert!(got.starts_with("HTTP/1.1 200"), "{got}");
     assert!(got.contains("the whole reply"), "{got}");
+}
+
+#[tokio::test]
+async fn a_streamed_messages_reply_longer_than_the_grace_completes_after_a_stop() {
+    let got = reply_across_a_stop(MESSAGES_PATH, &messages_body(true)).await;
+    assert!(got.contains("the whole reply"), "{got}");
+    assert!(got.contains("event: message_stop"), "{got}");
+}
+
+#[tokio::test]
+async fn a_unary_messages_reply_longer_than_the_grace_completes_after_a_stop() {
+    let got = reply_across_a_stop(MESSAGES_PATH, &messages_body(false)).await;
+    assert!(got.starts_with("HTTP/1.1 200"), "{got}");
+    assert!(got.contains("the whole reply"), "{got}");
+}
+
+/// What the server itself does with a queued request: [`SlowGen`] does not read the shutdown
+/// latch, so a real one does not complete like this.
+#[tokio::test]
+async fn a_messages_stream_queued_for_the_slot_completes_after_a_stop() {
+    let generator = SlowGen {
+        prepare_step: Duration::ZERO,
+        generate_step: STEP,
+        reply: "the whole reply".into(),
+        entered: None.into(),
+    };
+    let mut server = Served::start(Some(generator), GRACE).await;
+    let mut replies = Vec::new();
+    // One slot: the second request is admitted while the first still generates in it.
+    for _ in 0..2 {
+        let mut conn = TcpStream::connect(server.addr).await.unwrap();
+        post(&mut conn, MESSAGES_PATH, &messages_body(true)).await;
+        let mut got = String::new();
+        read_until(&mut conn, &mut got, "event: message_start").await;
+        replies.push((conn, got));
+    }
+    until("the second stream never queued", || {
+        server.stats.queued.load(Ordering::Relaxed) == 1
+    })
+    .await;
+    server.stop();
+    for (conn, got) in &mut replies {
+        read_to_close(conn, got).await;
+        assert!(got.contains("the whole reply"), "{got}");
+        assert!(got.contains("event: message_stop"), "{got}");
+    }
+    server.ended().await;
 }
 
 /// The size of a reply far larger than the buffers between server and client.
@@ -340,14 +431,18 @@ where
     L: Listener<Addr = SocketAddr>,
 {
     let generator = SlowGen {
-        step: Duration::ZERO,
+        prepare_step: Duration::ZERO,
+        generate_step: Duration::ZERO,
         reply: "x".repeat(LARGE_BYTES),
         entered: None.into(),
     };
     let server = Served::on(listener, Some(generator), limits).await;
     let mut conn = TcpStream::connect(server.addr).await.unwrap();
-    post_chat(&mut conn, false).await;
-    let read = conn.read(&mut [0; 1024]).await.unwrap();
+    post(&mut conn, CHAT_PATH, &chat_body(false)).await;
+    let read = tokio::time::timeout(WAIT_MAX, conn.read(&mut [0; 1024]))
+        .await
+        .expect("the reply did not start")
+        .unwrap();
     (server, conn, read)
 }
 
@@ -540,13 +635,14 @@ async fn dropping_the_server_leaves_its_connections_alone() {
 #[tokio::test]
 async fn a_request_completed_within_the_grace_is_answered_whole() {
     let generator = SlowGen {
-        step: Duration::ZERO,
+        prepare_step: Duration::ZERO,
+        generate_step: Duration::ZERO,
         reply: "the whole reply".into(),
         entered: None.into(),
     };
     let mut server = Served::start(Some(generator), GRACE * 3).await;
     let mut conn = TcpStream::connect(server.addr).await.unwrap();
-    let request = chat_request(false);
+    let request = request(CHAT_PATH, &chat_body(false));
     let (start, rest) = request.split_at(20);
     conn.write_all(start.as_bytes()).await.unwrap();
     health(&mut TcpStream::connect(server.addr).await.unwrap()).await;
@@ -555,7 +651,7 @@ async fn a_request_completed_within_the_grace_is_answered_whole() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     conn.write_all(rest.as_bytes()).await.unwrap();
     let mut got = String::new();
-    conn.read_to_string(&mut got).await.unwrap();
+    read_to_close(&mut conn, &mut got).await;
     assert!(got.starts_with("HTTP/1.1 200"), "{got}");
     assert!(got.contains("the whole reply"), "{got}");
     server.ended().await;

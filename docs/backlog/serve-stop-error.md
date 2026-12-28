@@ -11,11 +11,12 @@
   server's own fault: a `500` `api_error`, or an `error` event when streamed.
   The message is only logged; the client is told of an internal error. Chat
   takes the same path.
-- **A request stopped while decoding seems to end as if complete:** the decode
-  loop breaks with the partial reply, and `finish_reason` (`serve/reply.rs`)
-  reads that as `Stop`, `end_turn` on the Messages routes.
+- **So does one stopped during a Vulkan prefill chunk:** `be.execute` returns
+  `Error::Aborted`, which `prefill.rs` turns into plain text (`anyhow!("{e}")`),
+  so its type is gone before the server sees it.
 
-To close it: decide what a cut-short request is told in each case, type the
-prefill's abort so that it can map to `ShuttingDown` (or drop `503` from the
-table), and test both by setting the latch. The latch is process-wide and never
-unsets (`infr_core::shutdown`), so such a test needs a process of its own.
+To close it: decide what a request stopped in its prefill is told. Either give
+both aborts, the bail between chunks and the chunk's own, a type that
+`Failure::from_error` maps to `ShuttingDown`, which makes the `503` real, or
+drop that row from the table. A test sets the shutdown latch in a process of its
+own (`infr_testkit::own_process`).

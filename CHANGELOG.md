@@ -81,6 +81,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `conversation`, and image inputs; both `input_tokens` routes return
   `{"object": "response.input_tokens", "input_tokens": N}` without generating.
   Includes a Codex setup guide in `docs/server.md`.
+- **`POST /v1/responses` custom tools with grammars:** `tools` now accepts
+  `{"type": "custom", "name", "description"?, "format"?}` (`format` defaulting
+  to `{"type": "text"}`, or `{"type": "grammar", "syntax": "lark" | "regex",
+  "definition": "..."}`), `tool_choice` supports `{"type": "custom", "name"}`
+  (enforcing Lark/regex grammars via `llguidance`, and validating malformed
+  grammars with `400` naming `tools`), `input` replays `custom_tool_call` and
+  `custom_tool_call_output`, and replies emit `custom_tool_call` items in both
+  JSON responses and SSE streams (`response.custom_tool_call_input.delta` and
+  `response.custom_tool_call_input.done`).
 
 ### Fixed
 

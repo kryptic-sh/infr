@@ -68,9 +68,6 @@ reply that calls tools opens each call with `[TOOL_CALLS]`. The history's
 `reasoning_content` becomes a `thinking` content block for a template that
 renders those.
 
-The `mistral3` architecture does not load yet, so this applies to these
-templates on a supported architecture.
-
 ### Harmony format
 
 A model is read as harmony's (gpt-oss) when its chat template writes

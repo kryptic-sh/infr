@@ -1,7 +1,7 @@
 use super::{
     BDA_ELEMENT_UNIT_MAX, Config, DType, check_bda_dense_chunk_cap, check_bda_element_cap,
     chunk_covered_dense_tensor, dense_multi_gpu_guard, dense_shape_dims, expert_parallel_guard,
-    tp_bias_guard, tp_weight_role,
+    tp_guard, tp_weight_role,
 };
 
 #[test]
@@ -204,17 +204,37 @@ fn tp_shards_projection_weights_and_refuses_qkv_biases() {
             "{bias} must be replicated"
         );
     }
-    let err = tp_bias_guard(&cfg).expect_err("q/k/v biases must be refused under TP");
+    let err = tp_guard(&cfg).expect_err("q/k/v biases must be refused under TP");
     assert!(
         err.to_string()
             .starts_with("INFR_TENSOR_PARALLEL does not support attention q/k/v projection biases"),
         "{err}"
     );
-    tp_bias_guard(&Config {
+    tp_guard(&Config {
         qkv_bias: false,
         ..cfg
     })
     .expect("a bias-free model is not refused");
+}
+
+/// A dense model with an attention temperature (Ministral 3) is refused under tensor parallelism
+/// before a device opens: the lowering would fail only once a position passes the floor scale.
+/// Pipeline mode passes the op through, so the shared dense guard lets it in.
+#[test]
+fn tensor_parallel_refuses_an_attention_temperature_by_name() {
+    let cfg = Config {
+        attn_temp_scale: 0.1,
+        attn_temp_floor_scale: 16_384,
+        ..Default::default()
+    };
+    dense_multi_gpu_guard(&cfg, "INFR_PIPELINE").expect("pipeline mode is not refused");
+    let err = tp_guard(&cfg)
+        .expect_err("a temperature must be refused under TP")
+        .to_string();
+    assert!(
+        err.starts_with("INFR_TENSOR_PARALLEL does not support an attention temperature"),
+        "{err}"
+    );
 }
 
 /// gpt-oss's biases are not split with the experts or banded with the projections, so expert,

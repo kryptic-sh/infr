@@ -1041,6 +1041,9 @@ struct ModelSpec {
     rope_freqs_len: Option<usize>,
     /// Whether the layers carry `attn_v`; without it V is a copy of K.
     has_wv: bool,
+    /// Whether one weight projects Q, K and V together, as the session does for a file whose
+    /// three share a quantized dtype.
+    fuse_qkv: bool,
 }
 
 fn weight_layout(spec: &ModelSpec, gpu_embed: bool) -> (usize, crate::seam::weights::WeightLayout) {
@@ -1058,8 +1061,12 @@ fn weight_layout(spec: &ModelSpec, gpu_embed: bool) -> (usize, crate::seam::weig
             // q (or q_a, its norm and q_b), kv_a, its norm, k_b, v_b, output
             count += if c.is_lite { 6 } else { 8 };
         } else {
-            // q, k, v (split; Q4_K_M mixes V dtype)
-            count += 2 + usize::from(spec.has_wv);
+            // q, k, v (split; Q4_K_M mixes V dtype), or the one weight of all three
+            count += if spec.fuse_qkv {
+                1
+            } else {
+                2 + usize::from(spec.has_wv)
+            };
             if c.qkv_bias {
                 count += 3;
             }
@@ -1215,7 +1222,7 @@ fn build_model_graph_for_span(
         has_wv: &has_wv,
         has_wk: &has_wk,
         has_k_norm: &has_k_norm,
-        fuse_qkv: false,
+        fuse_qkv: spec.fuse_qkv,
         fuse_gu: spec.fuse_gu,
         shexp_wgu: spec.shexp_wgu,
         gpu_embed,
@@ -1261,6 +1268,7 @@ fn qwen3_8b_spec() -> ModelSpec {
     let n_layer = 36;
     ModelSpec {
         name: "Qwen3-8B",
+        fuse_qkv: false,
         cfg: Config {
             n_layer,
             n_head: 32,
@@ -1295,6 +1303,7 @@ fn qwen3_30b_a3b_spec() -> ModelSpec {
     let n_layer = 48;
     ModelSpec {
         name: "Qwen3-30B-A3B",
+        fuse_qkv: false,
         cfg: Config {
             n_layer,
             n_head: 32,
@@ -1340,6 +1349,7 @@ fn gemma3_12b_spec() -> ModelSpec {
     let n_layer = 48;
     ModelSpec {
         name: "gemma-3-12b",
+        fuse_qkv: false,
         cfg: Config {
             n_layer,
             n_head: 16,
@@ -1378,6 +1388,7 @@ fn qwen35_4b_spec() -> ModelSpec {
     let n_layer = 32;
     ModelSpec {
         name: "Qwen3.5-4B",
+        fuse_qkv: false,
         cfg: Config {
             n_layer,
             n_head: 16,
@@ -1429,6 +1440,7 @@ fn lfm3_17b_spec() -> ModelSpec {
     ];
     ModelSpec {
         name: "LFM3-1.7B",
+        fuse_qkv: false,
         cfg: Config {
             n_layer,
             n_head: 16,
@@ -1472,6 +1484,7 @@ fn gemma3_1b_spec() -> ModelSpec {
     let n_layer = 26;
     ModelSpec {
         name: "gemma-3-1b",
+        fuse_qkv: false,
         cfg: Config {
             n_layer,
             n_head: 4,
@@ -1503,6 +1516,7 @@ fn diffusion_gemma_spec() -> ModelSpec {
     let n_layer = 30;
     ModelSpec {
         name: "DiffusionGemma",
+        fuse_qkv: false,
         cfg: Config {
             n_layer,
             n_head: 16,
@@ -1536,6 +1550,7 @@ fn gemma4_no_wv_spec() -> ModelSpec {
     let base = gemma3_12b_spec();
     ModelSpec {
         name: "gemma4-no-attn_v",
+        fuse_qkv: false,
         cfg: Config {
             gemma4: true,
             ..base.cfg
@@ -1550,6 +1565,7 @@ fn deepseek2_lite_spec() -> ModelSpec {
     let n_layer = 27;
     ModelSpec {
         name: "DeepSeek-V2-Lite",
+        fuse_qkv: false,
         cfg: Config {
             deepseek2: true,
             is_lite: true,
@@ -1595,6 +1611,100 @@ fn all_model_specs() -> Vec<ModelSpec> {
         qwen35_4b_spec(),
         lfm3_17b_spec(),
     ]
+}
+
+/// A backend that folds a projection bias into its rope (`Backend::rope_kv_bias`; the CPU does
+/// not) must not fold the query's on a batch with an attention temperature (`mistral3`): the
+/// temperature scales the biased query, so the bias is added first and the rope adds none. A batch
+/// wholly before the floor scale folds it as ever. With one weight projecting Q, K and V, such a
+/// batch also copies Q out on its own rather than reading it strided from the combined buffer.
+#[test]
+fn a_temperature_scales_the_query_after_its_bias() {
+    a_temperature_reads_its_own_query(false);
+    a_temperature_reads_its_own_query(true);
+}
+
+fn a_temperature_reads_its_own_query(fuse_qkv: bool) {
+    let base = qwen3_8b_spec();
+    let n_layer = 2;
+    let spec = ModelSpec {
+        fuse_qkv,
+        cfg: Config {
+            n_layer,
+            n_ff_layers: vec![base.cfg.n_ff; n_layer],
+            n_layer_kv_from_start: n_layer,
+            qk_norm: false,
+            qkv_bias: true,
+            attn_temp_scale: 0.5,
+            attn_temp_floor_scale: 64,
+            ..base.cfg
+        },
+        ..base
+    };
+    // A batch below the floor scale: no temperature, and some rope folds a bias.
+    let before = build_model_graph(&spec, 4, 0, 256);
+    assert!(
+        !before
+            .ops
+            .iter()
+            .any(|op| matches!(op, Op::AttnTemp { .. })),
+        "a temperature below the floor scale"
+    );
+    assert!(
+        before
+            .ops
+            .iter()
+            .any(|op| matches!(op, Op::Rope { bias: Some(_), .. })),
+        "no bias folds below the floor scale, so this test shows nothing"
+    );
+    assert_eq!(
+        before
+            .ops
+            .iter()
+            .filter(|op| matches!(op, Op::CopyStrided { .. }))
+            .count(),
+        0,
+        "fused {fuse_qkv}: a batch below the floor scale copied a strided QKV projection"
+    );
+    let past = build_model_graph(&spec, 4, 128, 256);
+    assert_eq!(
+        past.ops
+            .iter()
+            .filter(|op| matches!(op, Op::CopyStrided { .. }))
+            .count(),
+        usize::from(fuse_qkv) * n_layer,
+        "fused {fuse_qkv}: a temperature batch should copy only Q out of the fused QKV buffer"
+    );
+    let temps: Vec<(usize, TensorId)> = past
+        .ops
+        .iter()
+        .enumerate()
+        .filter_map(|(i, op)| match op {
+            Op::AttnTemp { x, .. } => Some((i, *x)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(temps.len(), n_layer, "one temperature per layer");
+    for (i, q) in temps {
+        let written = past.ops[..i].iter().any(
+            |op| matches!(op, Op::Linear { dst, .. } | Op::CopyStrided { dst, .. } if *dst == q),
+        );
+        assert!(
+            written,
+            "fused {fuse_qkv}: the temperature scales a query nothing wrote"
+        );
+        let biased = past.ops[..i]
+            .iter()
+            .rposition(|op| matches!(op, Op::AddBias { dst, .. } if *dst == q));
+        assert!(biased.is_some(), "no query bias ahead of the temperature");
+        let rope = past.ops[i..]
+            .iter()
+            .find(|op| matches!(op, Op::Rope { x, .. } if *x == q));
+        assert!(
+            matches!(rope, Some(Op::Rope { bias: None, .. })),
+            "the query rope adds a bias after the temperature: {rope:?}"
+        );
+    }
 }
 
 /// One expert's Q4_K_M weight bytes on Qwen3-30B-A3B (`Q4_K` gate + `Q4_K` up + `Q6_K` down).

@@ -1,7 +1,8 @@
 # 52 — Hot open-weight model families
 
-**Status:** in progress (2026-12-26): S1 (`mistral4`) code written, checked on
-synthetic files only; S2 is next in the model order, S3–S6 not started.
+**Status:** in progress (2026-12-29): S1 (`mistral4`) code written, checked on
+synthetic files only; S2 (`mistral3`) checked on the CPU, its GPU checks open;
+S3–S6 not started.
 
 ## Goal
 
@@ -66,14 +67,69 @@ its hparams loader, tensor loader, and graph builder unchanged.
 - **Still owed:** a real file's metadata, tokenizer, logits, GPU run and speed,
   tracked in [the backlog](../backlog/mistral4-real-file-check.md).
 
-### S2 — `mistral3` (Mistral Small 3.1/3.2, Ministral 3 3B/8B/14B, Devstral Small/2)
+### S2 — `mistral3` (Mistral Small 3.1/3.2, Ministral 3 3B/8B/14B, Devstral Small/2) — CPU part done, GPU part open
+
+**Done on the CPU:** the arch is registered and parsed (`config/mistral3.rs`
+holds its temperature and refusals) and checked against llama.cpp on synthetic
+files and on a real one, with its tokenizer ids and EOG token. Optional
+`attn_output.bias` is applied when every layer carries it; FFN biases and
+Voxtral realtime conditioning are refused. A tool call and its result round-trip
+through `infr serve` on Ministral 3 3B
+(`a_tool_call_round_trips_on_a_real_model`).
+
+**Done on Vulkan:** the synthetic `gpu_synthetic_mistral3_*` cases (llama.cpp
+logits, a chunk straddling the temperature's floor, decode steps, a rewound
+session and record-once refusal) and the real file's seam test
+(`gpu_seam_matches_cpu_mistral3`) pass on `Vulkan0`, an AMD Radeon RX 7900 XTX
+(RADV NAVI31).
+
+The real-file check: `unsloth/Ministral-3-3B-Instruct-2512-GGUF`, `Q4_K_M`,
+llama.cpp `89a6a470` on the CPU
+(`llama-debug -m <gguf> -f <prompt> --no-escape -c 20000 -b 20000 -ub 512 -ngl 0 --device none --save-logits`)
+against infr's `cpu_prefill_matches_llama_debug_dump` (the `cpu_backend` test,
+release build, `INFR_LLAMA_DUMP` and `INFR_LLAMA_DUMP_MODEL`), last-row logits
+on llama.cpp's own token ids:
+
+| Prompt tokens | max \|diff\| | top-1 | top-5 shared |
+| ------------- | ------------ | ----- | ------------ |
+| 6             | 0.306        | same  | 5/5          |
+| 579           | 0.405        | same  | 5/5          |
+| 17697         | 0.292        | same  | 5/5          |
+
+Two controls, llama.cpp against itself: with `--no-repack` its logits move by up
+to 0.346 at 579 tokens, the size of infr's differences; with
+`--override-kv mistral3.attention.temperature_scale=float:0` they move by up to
+0.549 at 17697 tokens, past the temperature's floor of 16384, and the top-1
+changes, while infr's top-5 values stay within 0.07 of the unchanged run.
+
+**Open:**
+
+- The GPU against the CPU: the tolerance gate's case, `infr serve` on a GPU and
+  `infr compare`, and the integrated GPU's run. The synthetic GPU tests
+  (`gpu_synthetic_mistral3_*`, in
+  `crates/infr-llama/tests/synthetic_deepseek2/mistral3_vulkan.rs`) and the real
+  file's seam test (`gpu_seam_matches_cpu_mistral3`) pass on the RX 7900 XTX.
+  Prefill chunks and decode steps across the floor run on an f32 and a Q8_0
+  file; the llama.cpp comparison and the rewound session on f32 files only; the
+  decode replay check on the Q8_0 file only.
+- No synthetic Q4_K case, though real Ministral 3 files are `Q4_K_M`: with the
+  testkit's Q4_K fill the temperature does not move the logits. The likely
+  cause, not checked, is that the fill's unsigned codes give every weight a
+  large positive mean, which leaves attention hardly any say; a case would need
+  a centred fill.
+- Decode replay: an attention temperature keeps decode off the record-once
+  replay ([backlog](../backlog/attention-temperature-mla-left.md)).
+- `tekken` ids and EOG on a Mistral Small 3.x vocabulary.
+- No Mistral Small 3.x or Devstral file has had its metadata keys and tensor set
+  checked, nor been run.
+- The CPU golden.
 
 Widely used local dense models (3B to 24B, all fitting comfortably on a 24 GB
 card). In `ref/llama.cpp` (`src/models/mistral3.cpp`, 275 lines), `mistral3` is
 the standard `llama` transformer block plus:
 
-- YaRN / LongRoPE scaling (`rope.scaling.yarn_log_multiplier`, optional
-  `rope_factors_long` / `rope_factors_short` / `rope_freqs`);
+- YaRN scaling (`rope.scaling.yarn_log_multiplier`, optional `rope_freqs`;
+  LongRoPE factors are refused);
 - `llama_4_scaling` floored-log query temperature scaling
   (`attention.temperature_scale`), which maps directly onto infr's existing
   `Op::AttnTemp`;
@@ -81,18 +137,6 @@ the standard `llama` transformer block plus:
   `tekken` to `TEKKEN_PRE_RE` with `ignore_merges = true`; its ids match
   llama.cpp's on Ministral 3's vocabulary, not yet checked on a Mistral Small
   3.x one).
-
-- **Work:**
-  - Dump Ministral 3 (3B or 8B) and Mistral Small 3.1/3.2 GGUFs to verify exact
-    metadata keys and tensor set.
-  - Register `mistral3` in `arch.rs` and `config/parse.rs`, enabling
-    `Op::AttnTemp` when `attention.temperature_scale != 0.0` (with floor scale
-    from `rope.scaling.original_context_length`) and YaRN scaling.
-  - Verify EOG handling against `llama.cpp`, and `tekken` ids on a Mistral Small
-    3.x vocabulary.
-- **Verification:** CPU logit parity vs `llama.cpp`, CPU golden, strict
-  token-identical GPU seam test, and `infr compare` on a local Ministral 3 or
-  Mistral Small 3.x quant.
 
 ### S3 — `kimi-k2` / `Kimi-K2.5` tokenizer and EOG
 

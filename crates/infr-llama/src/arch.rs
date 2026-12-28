@@ -17,6 +17,14 @@ use infr_core::graph::Activation;
 /// Llama family (Llama 3.x, Mistral dense, TinyLlama, R1-Distill-Llama). NORM (interleaved) rope
 /// from the converter's q/k permute; no qk-norm, no attention bias.
 pub const LLAMA: &str = "llama";
+/// Mistral 3 (`mistral3`: Mistral Small 3.1/3.2, Ministral 3, Devstral Small): the [`LLAMA`]
+/// block (RMS pre-norms, NORM rope over the whole head, parallel SiLU FFN, tied or separate
+/// output) with a head width that need not be `n_embd / n_head`, YaRN on the generic path with
+/// its log multiplier, optional `rope_freqs` divisors, and a query temperature past the original
+/// context (`attention.temperature_scale`, `Op::AttnTemp`). llama.cpp: `src/models/mistral3.cpp`.
+/// Its MoE and Voxtral-realtime branches are refused, as are the biases only they or no
+/// published file carry (`Config::from_gguf`).
+pub const MISTRAL3: &str = "mistral3";
 /// Llama 4 (Scout 17B-16E etc.): the llama skeleton (NORM/interleaved rope, no attention bias)
 /// plus a 16-expert top-1 SIGMOID-gated MoE FFN (weight-before-FFN, no top-k renorm) with a
 /// Qwen2-MoE-style DENSE shared expert summed IN (no per-token gate, unlike qwen35moe), and iRoPE:
@@ -175,7 +183,7 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
     Some(match arch {
         LLAMA | LLAMA4 | QWEN2 | QWEN3 | QWEN3_MOE | BITNET | DEEPSEEK | DEEPSEEK2 | MISTRAL4
         | DEEPSEEK32 | DEEPSEEK4 | QWEN35 | QWEN35_MOE | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE
-        | LFM3 => Activation::Silu,
+        | LFM3 | MISTRAL3 => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS => Activation::SwigluOai,
         BITNET_B158 => Activation::ReluSquared,
@@ -189,6 +197,7 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
 /// routed-MoE `qwen3moe` (same attention/KV machinery, an expert FFN swapped in).
 pub const TRANSFORMER: &[&str] = &[
     LLAMA,
+    MISTRAL3,
     LLAMA4,
     QWEN2,
     QWEN3,
@@ -291,6 +300,7 @@ fn declared_sampling(meta: &infr_core::loader::Metadata) -> DeclaredSampling {
 /// Every architecture infr runs, across both paths.
 pub const ALL: &[&str] = &[
     LLAMA,
+    MISTRAL3,
     LLAMA4,
     QWEN2,
     QWEN3,

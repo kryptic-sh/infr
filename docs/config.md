@@ -929,6 +929,7 @@ size of every family):
 | qwen35 / qwen35moe                                         | interleaved sections, no scaling                          | text correct  |
 | gpt-oss                                                    | `yarn` factor 32, original ctx 4096                       | applied       |
 | deepseek2 / 32 / 4, mistral4                               | `yarn` (V4 on compressed layers only)                     | applied       |
+| mistral3 (Ministral 3 3B)                                  | `yarn` factor 16, original ctx 16384, log multiplier 1    | applied       |
 | smollm3, ernie4_5, qwen2, official qwen3, bitnet, deepseek | none (bitnet: `linear` factor 1)                          | nothing to do |
 
 Refused at load (`refuse_unapplied_rope` in
@@ -939,15 +940,15 @@ naming the arch and the key, type or factor:
   absent `rope.scaling.type` reads as `linear`, as in llama.cpp, and `none` or
   an absent, zero or unit factor (`rope.scaling.factor`, else
   `rope.scale_linear`) scales nothing, so bitnet's `linear` 1 loads. `yarn` is
-  applied on qwen2 / qwen3 / qwen3moe / gpt-oss (`yarn::Yarn::declared`) and
-  refused on every other arch but deepseek2 / mistral4 / deepseek32 / deepseek4,
-  and on the archs of `Yarn::declared` so is a `yarn` whose
-  `rope.scaling.yarn_ext_factor` is 0 (plain `linear` to llama.cpp) or whose
-  rope is narrower than the head (the magnitude reaches the attention score,
-  exact only when the rope covers the head). deepseek2 / mistral4 / deepseek32
-  apply `yarn` only, so a `linear` factor there is refused too; it would need
-  the angle divisor and `deepseek2.cpp`'s score scale:
-  `attn_factor_org = attn_factor·(1 + 0.1·ln f)`,
+  applied on qwen2 / qwen3 / qwen3moe / gpt-oss / mistral3
+  (`yarn::Yarn::declared`) and refused on every other arch but deepseek2 /
+  mistral4 / deepseek32 / deepseek4, and on the archs of `Yarn::declared` but
+  mistral3 so is a `yarn` whose `rope.scaling.yarn_ext_factor` is 0 (plain
+  `linear` to llama.cpp), and on all of them one whose rope is narrower than the
+  head (the magnitude reaches the attention score, exact only when the rope
+  covers the head). deepseek2 / mistral4 / deepseek32 apply `yarn` only, so a
+  `linear` factor there is refused too; it would need the angle divisor and
+  `deepseek2.cpp`'s score scale: `attn_factor_org = attn_factor·(1 + 0.1·ln f)`,
   `mscale = attn_factor_org·(1 + 0.1·log_mul·ln f)` and
   `kq_scale = mscale² / √d`, where infr's non-YaRN `mla_scale` is
   `rope_attn_factor² / √d`. deepseek4 keeps its own check (none, linear and yarn
@@ -988,6 +989,15 @@ reads the file's `rope.scaling.yarn_beta_fast` / `yarn_beta_slow`,
 `yarn_ext_factor` and `yarn_attn_factor` as llama.cpp does: the last applies
 only when the extrapolation factor is 0. On the deepseek arch strings infr uses
 the fixed defaults ([rope scaling left](backlog/rope-scaling-left.md)).
+
+A `mistral3` file's `yarn` takes every key above and
+`rope.scaling.yarn_log_multiplier` as `mistral3.cpp` and llama.cpp's generic
+loader read them: a multiplier other than 0 divides the magnitude, and an
+extrapolation factor of 0 makes the scaling linear with `yarn_attn_factor` as
+the rope's factor. `rope_freqs.weight` is applied too, but not beside YaRN, and
+`yarn_ext_factor` above 0 or a `yarn_attn_factor` other than 1 without a `yarn`
+type is refused, as are a negative or NaN `yarn_beta_fast` / `yarn_beta_slow`
+and `attention.causal = false` (the Nemotron embedding models).
 
 The owner's rule (2026-12-06): refuse flat out any rope format infr does not
 apply, and support every format real models of the listed architectures use. For

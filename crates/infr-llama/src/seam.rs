@@ -71,7 +71,7 @@ use binders::{
 use binders::{cpu_bind_with, cpu_upload_bind, warm_binder};
 pub use binders::{expert_parallel_devices, pipeline_devices, tensor_parallel_devices};
 #[cfg(test)]
-pub(crate) use binders::{expert_parallel_guard, tp_bias_guard, tp_weight_role};
+pub(crate) use binders::{expert_parallel_guard, tp_guard, tp_weight_role};
 pub(crate) use binders::{
     generate_dense_vulkan_pipeline, generate_dense_vulkan_tp, generate_moe_vulkan_ep,
     vulkan_moe_binder, vulkan_upload_bind,

@@ -196,6 +196,8 @@ fn run_time_yarn_resolves_as_llama_cpp_resolves_a_user_set_one() {
             ext_factor: 1.0,
             beta_fast: 32.0,
             beta_slow: 1.0,
+            log_mul: 0.0,
+            attn_override: 1.0,
         };
         assert!(cfg.rope_scaling_yarn, "{arch}");
         assert_eq!(

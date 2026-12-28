@@ -102,10 +102,9 @@ fn a_completion_shows_no_marker() {
     assert_eq!(text, "get_weather{\"city\": \"Oslo\"}");
 }
 
-/// The real model calls a tool through the server: Ministral 3 3B on CPU, greedy. Ignored until
-/// the `mistral3` architecture loads.
+/// The real model calls a tool through the server: Ministral 3 3B on CPU, greedy.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs the mistral3 architecture and the Ministral 3 3B GGUF"]
+#[ignore = "needs unsloth/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M in the HF cache"]
 async fn a_tool_call_round_trips_on_a_real_model() {
     let Some(gguf) = cached_model(
         "unsloth/Ministral-3-3B-Instruct-2512-GGUF",

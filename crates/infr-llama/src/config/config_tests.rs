@@ -23,6 +23,9 @@ mod gemma;
 #[path = "config_tests/lfm3.rs"]
 mod lfm3;
 
+#[path = "config_tests/mistral3.rs"]
+mod mistral3;
+
 #[path = "config_tests/moe.rs"]
 mod moe;
 

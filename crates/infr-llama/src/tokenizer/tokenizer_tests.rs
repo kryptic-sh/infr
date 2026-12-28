@@ -1170,6 +1170,24 @@ fn ministral3_tokenizes_as_llama_cpp() {
     }
 }
 
+/// Ministral 3 ends a generation on `</s>` alone, as llama.cpp `89a6a470` lists its EOG tokens
+/// for this file (`llama-tokenize -lv 5`: `printing all EOG tokens: - 2 ('</s>')`).
+#[test]
+#[ignore = "needs unsloth/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M in the HF cache"]
+fn ministral3_ends_on_llama_cpps_eog_tokens() {
+    let Some(path) = crate::test_hub_gguf_optional(
+        "unsloth/Ministral-3-3B-Instruct-2512-GGUF",
+        "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf",
+    ) else {
+        return;
+    };
+    let g = Gguf::open(&path).expect("open the Ministral 3 GGUF");
+    let tok = build_tokenizer(&g).expect("Ministral 3 tokenizer");
+    let md = g.metadata();
+    assert_eq!(crate::eos_token_id(md).expect("eos"), Some(2));
+    assert_eq!(crate::eog_ids(&tok, md, 131_072).expect("eog"), [2]);
+}
+
 /// DeepSeek V4's vocabulary (`tokenizer.ggml.pre = "joyai-llm"`) tokenizes as llama.cpp does:
 /// the ids `llama-tokenize -f <file> --ids --no-bos --no-escape` (vocabulary only) printed for
 /// each string with llama.cpp `5676dfbe0`. Covers whitespace runs, tabs and newlines, CJK,

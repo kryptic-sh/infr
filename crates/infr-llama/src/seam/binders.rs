@@ -23,7 +23,7 @@ pub use pipeline::pipeline_devices;
 pub use tp::generate_dense_vulkan_tp;
 pub use tp::tensor_parallel_devices;
 #[cfg(test)]
-pub use tp::{tp_bias_guard, tp_weight_role};
+pub use tp::{tp_guard, tp_weight_role};
 
 /// The CPU seam weight binder, hoisted so the CPU runner and every CPU `verify_*` entry share one
 /// copy: map an mmap slice zero-copy; alloc+upload owned bytes (the combined gate+up concat — never

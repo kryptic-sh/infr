@@ -461,6 +461,8 @@ mod deepseek2;
 mod deepseek32;
 mod deepseek4;
 mod llama_cpp_oracle;
+mod mistral3;
+mod mistral3_vulkan;
 mod mistral4;
 mod mistral4_llama_cpp;
 mod mistral_large3;

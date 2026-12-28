@@ -143,7 +143,8 @@ pub(super) struct AttnW {
     /// from the attention input and applied to that head's output before `wo` (`Op::HeadGate`).
     /// `None` on every other arch.
     pub(super) head_gate: Option<TensorId>,
-    /// gpt-oss's `attn_output.bias` `[n_embd]`, added after `wo`; `None` on every other arch.
+    /// gpt-oss's or mistral3's `attn_output.bias` `[n_embd]`, added after `wo`; `None` on every
+    /// other arch or a file without one.
     pub(super) out_bias: Option<TensorId>,
     /// gpt-oss's `attn_sinks.weight` `[n_head]` (`Op::Attention::sinks`); `None` on every other
     /// arch.

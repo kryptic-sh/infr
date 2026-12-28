@@ -79,7 +79,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "attn_k.bias" | "attn_v.bias" if attn => vec![kvrow],
         "attn_q_norm.weight" | "attn_k_norm.weight" if attn => vec![hd],
         "attn_output.weight" if attn => vec![qrow, ne],
-        "attn_output.bias" if attn && c.gpt_oss => vec![ne],
+        "attn_output.bias" if attn && c.attn_output_bias => vec![ne],
         "attn_sinks.weight" if attn && c.gpt_oss => vec![c.n_head],
         "attn_sub_norm.weight" if attn => vec![qrow],
         // LFM3's per-head output gate: one logit per head (`Op::HeadGate`).

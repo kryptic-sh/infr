@@ -560,21 +560,9 @@ fn emit_mla_attention(
     // Mistral-Large-3's attention temperature (`Config::attn_temp_scale`). The
     // reference multiplies each row of the absorbed query `[q_nope·wk_b | rope(q_pe)]`
     // by its position's factor; absorption and rope are linear in the query, so
-    // scaling the query before the kernel does both gives the same scores. Every
-    // factor is exactly 1 until a row's position reaches the floor scale, so a batch
-    // wholly before it emits nothing and builds the graph it always did.
-    if c.attn_temp_scale != 0.0 && start_pos + batch > c.attn_temp_floor_scale as usize {
-        g.push(Op::AttnTemp {
-            x: mla_q,
-            dst: mla_q,
-            rows: batch as u32,
-            n: qrow,
-            pos: start_pos as u32,
-            floor_scale: c.attn_temp_floor_scale,
-            scale: c.attn_temp_scale,
-            // `deepseek2.cpp`'s `f_attn_temp_offset`.
-            offset: 0,
-        });
+    // scaling the query before the kernel does both gives the same scores.
+    if let Some(op) = super::attn_temp_op(c, mla_q, qrow, start_pos, batch) {
+        g.push(op);
     }
     g.push(Op::Mla {
         q: mla_q,

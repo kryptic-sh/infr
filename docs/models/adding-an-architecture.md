@@ -220,15 +220,21 @@ runs of one may
 **Supported since 2026-12-28:** [`gpt-oss`](gpt-oss.md) (gpt-oss-20b / 120b),
 experts resident on one device; plan 58 keeps what is left of it.
 
+**Supported since 2026-12-29:** `mistral3` (Ministral 3, Mistral Small 3.1/3.2,
+Devstral Small — `llama` + YaRN + `Op::AttnTemp`), on the CPU compared with
+llama.cpp's logits from synthetic files and Ministral 3 3B Instruct, with its
+synthetic and real-file Vulkan seam checks passing on an RX 7900 XTX; the
+tolerance gate, `infr serve` on a GPU and speed figures are open, and no Mistral
+Small or Devstral file has been run.
+
 **Planned in [plan 52](../plan/52-hot-model-families.md) (in progress):**
-`mistral3` (Mistral Small 3.1/3.2, Ministral 3, Devstral Small/2 — `llama` +
-YaRN + `Op::AttnTemp`), `kimi-k2` / Kimi-K2.5 (runs on `deepseek2`; needs
-`kimi-k2` pre-tokenizer regex and EOG verification), `minimax-m2` (GQA +
-full-projection QK-norm + partial RoPE + routed MoE), `glm-dsa` (GLM-5 / GLM-5.2
-— MLA + DSA lightning indexer + shared-expert MoE), `minimax-m3` (MiniMax Sparse
-Attention + per-head QK-norm + `swigluoai` + leading-dense and
-routed/shared-expert MoE), and `kimi-linear` (Kimi-Linear-48B-A3B — KDA
-linear-attention + MLA hybrid, stepping stone toward `kimi-k3` / `kimi-k31`).
+`kimi-k2` / Kimi-K2.5 (runs on `deepseek2`; needs `kimi-k2` pre-tokenizer regex
+and EOG verification), `minimax-m2` (GQA + full-projection QK-norm + partial
+RoPE + routed MoE), `glm-dsa` (GLM-5 / GLM-5.2 — MLA + DSA lightning indexer +
+shared-expert MoE), `minimax-m3` (MiniMax Sparse Attention + per-head QK-norm +
+`swigluoai` + leading-dense and routed/shared-expert MoE), and `kimi-linear`
+(Kimi-Linear-48B-A3B — KDA linear-attention + MLA hybrid, stepping stone toward
+`kimi-k3` / `kimi-k31`).
 
 **Planned in [Plan 57](../plan/57-tencent-hunyuan-and-hy4-flash.md) (not
 started):** `hunyuan-dense`, `hunyuan-moe`, `hy_v3` (Tencent Hunyuan-Dense /

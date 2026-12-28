@@ -70,6 +70,7 @@ fn a_header_peek_passes_over_a_file_infr_does_not_read() {
 fn every_architecture_states_its_ffn_activation() {
     let stated = [
         (LLAMA, Silu),
+        (MISTRAL3, Silu),
         (LLAMA4, Silu),
         (QWEN2, Silu),
         (QWEN3, Silu),

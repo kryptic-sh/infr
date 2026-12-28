@@ -610,14 +610,19 @@ impl ArchCtx<'_> {
         deepseek2 && !deepseek32 && g.tensors().iter().any(|t| t.name == "blk.0.attn_q.weight")
     }
 
-    /// `(attn_temp_scale, attn_temp_floor_scale)`: deepseek2's attention temperature.
-    pub(super) fn attn_temperature(&self) -> Result<(f32, u32)> {
+    /// `(attn_temp_scale, attn_temp_floor_scale)`: the attention temperature of a `deepseek2`
+    /// or `mistral3` file (`n_ctx_train` is the latter's fallback floor scale).
+    pub(super) fn attn_temperature(&self, n_ctx_train: usize) -> Result<(f32, u32)> {
         let Self {
             g,
             deepseek2,
             deepseek32,
+            mistral3,
             ..
         } = *self;
+        if mistral3 {
+            return self.mistral3_temperature(n_ctx_train);
+        }
         let mk = |k: &str| self.mk(k);
         // See `Config::attn_temp_scale`. deepseek32's builder reads neither temperature key, so
         // only the deepseek2 string is checked.

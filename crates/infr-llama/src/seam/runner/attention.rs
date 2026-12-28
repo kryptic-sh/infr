@@ -42,7 +42,18 @@ pub(super) type Lin<'a> =
 /// Whether the Q projection bias folds into the fused Rope prologue instead of a standalone
 /// `AddBias`.
 fn q_bias_folded(cx: &MixerCtx<'_>, layer: &AttnLayer, aw: &AttnW) -> bool {
-    cx.attn_bias_ok && aw.q_norm.is_none() && !layer.nope && layer.layer_ff.is_none()
+    cx.attn_bias_ok
+        && aw.q_norm.is_none()
+        && !layer.nope
+        && layer.layer_ff.is_none()
+        && query_temperature(cx, layer).is_none()
+}
+
+/// The attention temperature of this batch's query rows, `mistral3`'s. It scales the projected
+/// query before the rope, which the rope, being linear, carries through; the reference scales
+/// the roped query. A batch that has one reads Q on its own, after its bias.
+fn query_temperature(cx: &MixerCtx<'_>, layer: &AttnLayer) -> Option<Op> {
+    super::attn_temp_op(cx.c, cx.q, layer.qrow as u32, cx.start_pos, cx.batch)
 }
 
 /// Whether the K projection bias folds into the fused Rope/WriteKv prologue.
@@ -66,6 +77,9 @@ pub(super) fn emit_attention(
     lin: &Lin<'_>,
 ) {
     emit_projections(g, cx, scratch, layer, aw, lin);
+    if let Some(op) = query_temperature(cx, layer) {
+        g.push(op);
+    }
     if layer.own_kv {
         emit_kv_write(g, cx, scratch, layer, aw, lin);
     }
@@ -74,9 +88,11 @@ pub(super) fn emit_attention(
     emit_output(g, cx, scratch, layer, lw, aw, lin);
 }
 
-/// Whether the fused-QKV prefill buffer can feed all three consumers directly (strided Q/K/V reads,
-/// with bias folded into Rope/WriteKv when the file has q/k/v biases).
-fn qkv_direct(cx: &MixerCtx<'_>, scratch: &AttnScratch, layer: &AttnLayer, aw: &AttnW) -> bool {
+/// Whether the fused-QKV prefill buffer can feed the K/V consumers directly (strided reads, with
+/// biases folded into Rope/WriteKv when the file has q/k/v biases). Q reads directly too unless a
+/// batch has an attention temperature, which scales the projected query before rope: then Q is
+/// copied out alone, after its bias, while K and V stay strided.
+fn kv_direct(cx: &MixerCtx<'_>, scratch: &AttnScratch, layer: &AttnLayer, aw: &AttnW) -> bool {
     let AttnScratch { qkvbuf, v_ones, .. } = *scratch;
     let AttnLayer {
         nope,
@@ -98,6 +114,12 @@ fn qkv_direct(cx: &MixerCtx<'_>, scratch: &AttnScratch, layer: &AttnLayer, aw: &
                 && aw.q_norm.is_none()
                 && aw.k_norm.is_none()
                 && (aw.kb.is_none() || l2norm.is_none())))
+}
+
+/// Whether the query can be read strided from the fused-QKV buffer: [`kv_direct`], and no
+/// attention temperature in this batch (which needs the query dense).
+fn q_direct(cx: &MixerCtx<'_>, scratch: &AttnScratch, layer: &AttnLayer, aw: &AttnW) -> bool {
+    kv_direct(cx, scratch, layer, aw) && query_temperature(cx, layer).is_none()
 }
 
 /// The query projection, and with fused QKV the K and V projections too (into scratch), plus
@@ -127,7 +149,7 @@ fn emit_projections(
         ..
     } = *scratch;
     let AttnLayer { qrow, kvrow, .. } = *layer;
-    let direct = qkv_direct(cx, scratch, layer, aw);
+    let direct = kv_direct(cx, scratch, layer, aw);
     if let Some(qkv) = qkvbuf {
         let stride = (qrow + 2 * kvrow) as u32;
         g.push(Op::Linear {
@@ -156,6 +178,17 @@ fn emit_projections(
                     n,
                 });
             }
+        } else if query_temperature(cx, layer).is_some() {
+            g.push(Op::CopyStrided {
+                src: qkv,
+                src_off: 0,
+                src_stride: stride,
+                dst: q,
+                dst_off: 0,
+                dst_stride: qrow as u32,
+                rows: batch as u32,
+                n: qrow as u32,
+            });
         }
     } else if fuse_qkv {
         for (dst, off, n) in [
@@ -242,7 +275,7 @@ fn emit_kv_write(
         l2norm,
         ..
     } = *layer;
-    let direct = qkv_direct(cx, scratch, layer, aw);
+    let direct = kv_direct(cx, scratch, layer, aw);
     if !fuse_qkv {
         lin(
             g,
@@ -459,7 +492,7 @@ fn emit_query_rope(
         l2norm,
         ..
     } = *layer;
-    let direct = qkv_direct(cx, scratch, layer, aw);
+    let direct = q_direct(cx, scratch, layer, aw);
     let stride = (qrow + 2 * kvrow) as u32;
     let (q_src, q_off, q_stride, q_head) = if direct {
         (

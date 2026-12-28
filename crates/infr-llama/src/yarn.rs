@@ -31,11 +31,12 @@ pub const YARN_EXT_FACTOR: f32 = 1.0;
 /// `Config::yarn_score_gain_for`): every layer ropes the whole head with one base, which is what
 /// lets the magnitude fold into the attention score. [`OPT_IN_ARCHS`] adds smollm3, whose NoPE
 /// layers rope nothing and so take no magnitude (the per-layer gain).
-const GENERIC_ARCHS: [&str; 4] = [
+const GENERIC_ARCHS: [&str; 5] = [
     crate::arch::QWEN2,
     crate::arch::QWEN3,
     crate::arch::QWEN3_MOE,
     crate::arch::GPT_OSS,
+    crate::arch::MISTRAL3,
 ];
 
 /// The archs that take run-time YaRN (`rope.scaling = yarn`): the generic ones, and smollm3, whose
@@ -67,16 +68,23 @@ pub struct Yarn {
     pub beta_fast: f32,
     /// `rope.scaling.yarn_beta_slow`, else [`YARN_BETA_SLOW`].
     pub beta_slow: f32,
+    /// `rope.scaling.yarn_log_multiplier`, which only `mistral3` among these archs reads
+    /// (`mistral3.cpp`); 0 is llama.cpp's "not set".
+    pub log_mul: f32,
+    /// `rope.scaling.yarn_attn_factor` of a `mistral3` file, which llama.cpp takes as the rope's
+    /// attention factor when [`Yarn::ext_factor`] is 0; 1 on the other archs.
+    pub attn_override: f32,
 }
 
 impl Yarn {
     /// The YaRN a file of `arch` declares on the generic path, or `None` for an arch that does not
     /// apply it here, a type other than `"yarn"`, an `ext_factor` of 0 (which makes it plain
-    /// `linear` scaling, not applied), or a file whose factor and `attn_factor` are both 1 (the
-    /// rope is then plain).
+    /// `linear` scaling, applied to `mistral3` alone), or a file whose factor and `attn_factor`
+    /// are both 1 (the rope is then plain).
     ///
-    /// `rope.scaling.yarn_attn_factor` is not read: with a non-zero `ext_factor`,
-    /// `llama_model::get_yarn_attn_factor` returns its own value instead of that key's.
+    /// `rope.scaling.yarn_attn_factor` is read for `mistral3` alone, and counts only with an
+    /// `ext_factor` of 0: with a non-zero one, `llama_model::get_yarn_attn_factor` returns its
+    /// own value instead of that key's.
     pub(crate) fn declared(g: &Gguf, arch: &str, n_ctx_train: usize) -> Result<Option<Self>> {
         if !GENERIC_ARCHS.contains(&arch) {
             return Ok(None);
@@ -99,7 +107,10 @@ impl Yarn {
         .filter(|&f| f != 0.0)
         .unwrap_or(1.0) as f32;
         let yarn = Self::with_file_knobs(g, arch, factor, n_ctx_train)?;
-        if yarn.ext_factor == 0.0 || (factor == 1.0 && yarn.attn_factor == 1.0) {
+        let no_ramp = yarn.ext_factor == 0.0;
+        let plain =
+            factor == 1.0 && yarn.attn_factor == 1.0 && (!no_ramp || yarn.attn_override == 1.0);
+        if (no_ramp && arch != crate::arch::MISTRAL3) || plain {
             return Ok(None);
         }
         Ok(Some(yarn))
@@ -119,16 +130,26 @@ impl Yarn {
         let orig_ctx = meta_u64(g, &mk("rope.scaling.original_context_length"))?
             .filter(|&n| n != 0)
             .map_or(n_ctx_train, |n| n as usize);
-        let beta = |key: &str, default: f32| -> Result<f32> {
+        let knob = |key: &str, default: f32| -> Result<f32> {
             Ok(meta_f64(g, &mk(key))?.map_or(default, |b| b as f32))
+        };
+        let (log_mul, attn_override) = if arch == crate::arch::MISTRAL3 {
+            (
+                knob("rope.scaling.yarn_log_multiplier", 0.0)?,
+                knob("rope.scaling.yarn_attn_factor", 1.0)?,
+            )
+        } else {
+            (0.0, 1.0)
         };
         Ok(Self {
             factor,
             orig_ctx,
             attn_factor,
             ext_factor,
-            beta_fast: beta("rope.scaling.yarn_beta_fast", YARN_BETA_FAST)?,
-            beta_slow: beta("rope.scaling.yarn_beta_slow", YARN_BETA_SLOW)?,
+            beta_fast: knob("rope.scaling.yarn_beta_fast", YARN_BETA_FAST)?,
+            beta_slow: knob("rope.scaling.yarn_beta_slow", YARN_BETA_SLOW)?,
+            log_mul,
+            attn_override,
         })
     }
 
@@ -189,22 +210,35 @@ impl Yarn {
     /// computes it:
     ///
     /// - `llama_model::get_yarn_attn_factor` returns `get_mscale(factor, 1)` =
-    ///   `1 + 0.1·ln(factor)` (no `yarn_log_multiplier` on these archs);
-    /// - `llama-context.cpp` multiplies that by `1 / (1 + 0.1·ln(factor))`, cancelling the factor
-    ///   ggml adds back, and by `rope.scaling.attn_factor`;
+    ///   `1 + 0.1·ln(factor)`, divided by `get_mscale(factor, log_mul)` when the file carries a
+    ///   `yarn_log_multiplier` (`mistral3`), or [`Yarn::attn_override`] when `ext_factor` is 0;
+    /// - when `ext_factor != 0`, `llama-context.cpp` multiplies that by
+    ///   `1 / (1 + 0.1·ln(factor))`, cancelling the factor ggml adds back;
+    /// - either way it multiplies by `rope.scaling.attn_factor`;
     /// - `rope_yarn` multiplies in `1 + 0.1·ln(1 / freq_scale)` when `ext_factor != 0`.
     ///
-    /// So the result is `attn_factor · (1 + 0.1·ln(factor))` up to those roundings.
+    /// So without a log multiplier the result is `attn_factor · (1 + 0.1·ln(factor))` up to
+    /// those roundings.
     pub(crate) fn magnitude(&self) -> f32 {
+        if self.ext_factor == 0.0 {
+            return self.attn_override * self.attn_factor;
+        }
         let ln = infr_core::math::ln;
         let freq_scale = 1.0 / self.factor;
         let factor = 1.0 / freq_scale;
-        let get_mscale = if factor <= 1.0 {
-            1.0
-        } else {
-            0.1 * ln(factor) + 1.0
+        let get_mscale = |mscale: f32| {
+            if factor <= 1.0 {
+                1.0
+            } else {
+                0.1 * mscale * ln(factor) + 1.0
+            }
         };
-        let attn_factor = get_mscale * (1.0 / (1.0 + 0.1 * ln(factor))) * self.attn_factor;
+        let yarn = if self.log_mul == 0.0 {
+            get_mscale(1.0)
+        } else {
+            get_mscale(1.0) / get_mscale(self.log_mul)
+        };
+        let attn_factor = yarn * (1.0 / (1.0 + 0.1 * ln(factor))) * self.attn_factor;
         attn_factor * (1.0 + 0.1 * ln(1.0 / freq_scale))
     }
 
@@ -290,7 +324,35 @@ mod tests {
             ext_factor: 1.0,
             beta_fast: 32.0,
             beta_slow: 1.0,
+            log_mul: 0.0,
+            attn_override: 1.0,
         }
+    }
+
+    /// `mistral3`'s two ways off the plain magnitude, written out in f64: a log multiplier
+    /// divides `get_mscale(factor, 1)` by `get_mscale(factor, log_mul)`, so a multiplier of 1
+    /// leaves a magnitude of 1, and with no ramp the file's `yarn_attn_factor` is the factor.
+    #[test]
+    fn a_log_multiplier_and_a_missing_ramp_change_the_magnitude() {
+        for (log_mul, want) in [
+            (1.0, 1.0),
+            (0.5, (1.0 + 0.1 * 4f64.ln()) / (1.0 + 0.05 * 4f64.ln())),
+        ] {
+            let y = Yarn {
+                log_mul,
+                ..qwen3_style()
+            };
+            let m = y.magnitude() as f64;
+            assert!((m - want).abs() <= 1e-6, "log_mul {log_mul}: {m} vs {want}");
+        }
+        let y = Yarn {
+            ext_factor: 0.0,
+            attn_override: 1.5,
+            attn_factor: 2.0,
+            log_mul: 0.5,
+            ..qwen3_style()
+        };
+        assert_eq!(y.magnitude(), 3.0);
     }
 
     #[test]

@@ -190,7 +190,7 @@ impl ArchCtx<'_> {
                 beta_fast: y.beta_fast,
                 beta_slow: y.beta_slow,
                 ext_factor: y.ext_factor,
-                yarn_attn_factor: 1.0,
+                yarn_attn_factor: y.attn_override,
             }
         } else {
             RopeScaling {
@@ -240,14 +240,16 @@ impl Config {
             ext_factor: self.rope_yarn_ext_factor,
             beta_fast: self.rope_yarn_beta_fast,
             beta_slow: self.rope_yarn_beta_slow,
+            log_mul: self.rope_yarn_log_mul,
+            attn_override: self.rope_yarn_attn_factor,
         })
     }
 
-    /// The per-pair rope divisors (`rope_dim / 2` floats) of a qwen2, qwen3 or qwen3moe file that
-    /// declares YaRN, or of any model taking run-time YaRN (those three and smollm3), which the
-    /// runner binds as `Op::Rope::freq_factors` on every layer that ropes (smollm3's NoPE layers
-    /// emit no rope); `None` for every other model. The angle half of llama.cpp's `rope_yarn`; the
-    /// magnitude half is [`Config::yarn_score_gain_for`].
+    /// The per-pair rope divisors (`rope_dim / 2` floats) of a qwen2, qwen3, qwen3moe, gpt-oss or
+    /// mistral3 file that declares YaRN, or of any model taking run-time YaRN (qwen2, qwen3,
+    /// qwen3moe and smollm3), which the runner binds as `Op::Rope::freq_factors` on every layer
+    /// that ropes (smollm3's NoPE layers emit no rope); `None` for every other model. The angle
+    /// half of llama.cpp's `rope_yarn`; the magnitude half is [`Config::yarn_score_gain_for`].
     pub fn yarn_rope_divisors(&self) -> Option<Vec<f32>> {
         self.generic_yarn()
             .map(|y| y.divisors(self.rope_dim, self.rope_theta))

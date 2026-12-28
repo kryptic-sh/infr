@@ -826,6 +826,7 @@ mod llama4;
 mod llama_dump;
 #[cfg(target_os = "macos")]
 mod metal;
+mod mistral3;
 mod mtp;
 mod multi_gpu;
 mod paging_cpu;

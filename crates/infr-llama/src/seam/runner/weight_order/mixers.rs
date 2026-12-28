@@ -59,9 +59,12 @@ pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> A
     if c.lfm3 && !is_sc {
         up.wload_layer(l, "attn_gate.weight")?;
     }
-    // gpt-oss: the output projection's bias and the attention sinks, on every layer.
-    if c.gpt_oss {
+    // gpt-oss: the attention sinks on every layer (its output bias is loaded by the shared
+    // `attn_output_bias` path above).
+    if c.attn_output_bias {
         up.wload_layer(l, "attn_output.bias")?;
+    }
+    if c.gpt_oss {
         up.wload_layer(l, "attn_sinks.weight")?;
     }
     Ok(())
@@ -101,11 +104,10 @@ pub(super) fn declare_attn(d: &mut Declarer<'_>, l: usize) -> AttnW {
     let wo = d.wpush();
     // LFM3's `attn_gate`, loaded right after `attn_output`.
     let head_gate = c.lfm3.then(|| d.wpush());
-    let (out_bias, sinks) = if c.gpt_oss {
-        (Some(d.wpush()), Some(d.wpush()))
-    } else {
-        (None, None)
-    };
+    // The attention output bias (gpt-oss always, mistral3 when the file carries one), then
+    // gpt-oss's sinks, in upload order.
+    let out_bias = c.attn_output_bias.then(|| d.wpush());
+    let sinks = c.gpt_oss.then(|| d.wpush());
     AttnW {
         wq,
         wk,

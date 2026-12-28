@@ -382,8 +382,8 @@ fn layer_attention(lc: &LayerCtx<'_>, l: usize) -> (AttnLayer, AttnMask) {
         1.0 / (hd as f32).sqrt() * c.yarn_score_gain_for(l)
     };
     // gemma4 proportional-RoPE and LFM3's `rope_freqs` apply only on full-attention layers
-    // (both loaders create the tensor for the non-window layers alone); llama/llama4's
-    // factors on every layer that ropes (a NoPE layer emits no rope at all).
+    // (both loaders create the tensor for the non-window layers alone); llama's, llama4's and
+    // mistral3's factors on every layer that ropes (a NoPE layer emits no rope at all).
     // `rope_freqs` is `None` for every other arch (see `session_stable`).
     // gemma3's `linear` divisor is the same kind of per-layer input: global layers only.
     let layer_ff = if ((gemma4 || c.lfm3) && swa)

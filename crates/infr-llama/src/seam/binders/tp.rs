@@ -40,11 +40,22 @@ pub fn tp_weight_role(name: &str, cfg: &Config) -> Option<(infr_vulkan::TpRole, 
     }
 }
 
-/// Refuse a model with q/k/v projection biases under tensor parallelism. Each rank computes only
-/// its band of the column-sharded projection, and the TP lowering has no sharded `Op::AddBias`
-/// to add the matching band of a replicated bias (it refuses an elementwise op on a sharded
-/// tensor) — so say which model feature is missing rather than fail in the lowering.
-pub fn tp_bias_guard(cfg: &Config) -> AResult<()> {
+/// Refuse what the TP lowering has no route for, before any device opens, naming the model
+/// feature instead of failing in the lowering:
+///
+/// - q/k/v projection biases. Each rank computes only its band of the column-sharded projection,
+///   and there is no sharded `Op::AddBias` to add the matching band of a replicated bias (the
+///   lowering refuses an elementwise op on a sharded tensor).
+/// - An attention temperature. The lowering has no arm for `Op::AttnTemp`, which the graph holds
+///   only past the temperature's floor scale, so a run would otherwise fail partway.
+pub fn tp_guard(cfg: &Config) -> AResult<()> {
+    if cfg.attn_temp_scale != 0.0 {
+        return Err(anyhow!(
+            "INFR_TENSOR_PARALLEL does not support an attention temperature \
+             (attention.temperature_scale, e.g. Ministral 3): its lowering has no sharded \
+             attention temperature — run this model on one device"
+        ));
+    }
     if cfg.qkv_bias {
         return Err(anyhow!(
             "INFR_TENSOR_PARALLEL does not support attention q/k/v projection biases \
@@ -218,7 +229,7 @@ pub fn generate_dense_vulkan_tp(
     on_token: impl FnMut(u32),
 ) -> AResult<(Vec<u32>, GenStats)> {
     dense_multi_gpu_guard(cfg, "INFR_TENSOR_PARALLEL")?;
-    tp_bias_guard(cfg)?;
+    tp_guard(cfg)?;
     let backends = open_vulkan_devices(devices, ec)?;
     let names = backends
         .iter()

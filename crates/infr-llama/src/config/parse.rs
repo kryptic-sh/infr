@@ -9,9 +9,11 @@ use super::ernie::ernie4_5_moe_tensors;
 use super::gemma::{gemma3_linear_factor, gemma4_kv_heads, periodic_swa_layer};
 use super::gpt_oss::{check_gpt_oss_expert_groups, check_gpt_oss_yarn_bases, gpt_oss_tensors};
 use super::lfm3::{lfm3_layer_kinds, lfm3_sandwich_norm};
+use super::mistral3::check_mistral3;
 use super::qwen35::{check_recurrent_layers, qwen35_recurrent_block, qwen35_rope_sections};
 use super::refusals::{
-    RopeReads, qkv_projection_biases, refuse_unapplied_rope, refuse_unapplied_weight_scales,
+    RopeReads, attn_output_biases, qkv_projection_biases, refuse_unapplied_rope,
+    refuse_unapplied_weight_scales,
 };
 use super::rope::{RopeScaling, rope_dimension_count};
 use super::{Config, LLAMA4_ATTN_CHUNK, MoeConfig};
@@ -52,6 +54,7 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         // bitnet (BitNet b1.58) is the llama skeleton + SubLN (two extra RMSNorms, gated by
         // [`Config::sub_norm`]) — no learned q/k-norm, like llama/qwen2.
         crate::arch::LLAMA
+        | crate::arch::MISTRAL3
         | crate::arch::LLAMA4
         | crate::arch::QWEN2
         | crate::arch::DEEPSEEK
@@ -117,6 +120,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) qwen35: bool,
     pub(super) lfm3: bool,
     pub(super) gpt_oss: bool,
+    pub(super) mistral3: bool,
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -183,6 +187,8 @@ impl<'a> ArchCtx<'a> {
         // gpt-oss is the llama attention block with sinks, windows and biases of its own, and a
         // biased routed MoE (see `arch::GPT_OSS`).
         let gpt_oss = arch == crate::arch::GPT_OSS;
+        // Mistral 3 is the llama block with YaRN and a query temperature (see `arch::MISTRAL3`).
+        let mistral3 = arch == crate::arch::MISTRAL3;
         Ok(Self {
             g,
             arch,
@@ -201,6 +207,7 @@ impl<'a> ArchCtx<'a> {
             qwen35,
             lfm3,
             gpt_oss,
+            mistral3,
         })
     }
 
@@ -408,12 +415,14 @@ impl<'a> ArchCtx<'a> {
             lfm3,
             gpt_oss,
             qwen35,
+            mistral3,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         let rms_eps = meta_f64(g, &mk("attention.layer_norm_rms_epsilon"))?.map(|f| f as f32);
-        // `lfm3.cpp` and `openai-moe.cpp` read the epsilon with a plain `get_key`: required there.
-        if (lfm3 || gpt_oss) && rms_eps.is_none() {
+        // `lfm3.cpp`, `openai-moe.cpp` and `mistral3.cpp` read the epsilon with a plain
+        // `get_key`: required there.
+        if (lfm3 || gpt_oss || mistral3) && rms_eps.is_none() {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
         }
         // qwen35's old seam (`Cfg::from_gguf`) defaults this to 1e-6, not the generic 1e-5.
@@ -733,6 +742,9 @@ impl Config {
         // The model's trained context length (its default max context). Default 8192 if absent.
         let n_ctx_train = declared_context_length(g, &arch)?;
         let yarn_file = Yarn::declared(g, &arch, n_ctx_train)?;
+        // A generic-path file's log multiplier (`mistral3`'s); the MoE keys above read none
+        // there.
+        let rope_yarn_log_mul = yarn_file.map_or(rope_yarn_log_mul, |y| y.log_mul);
         let RopeScaling {
             yarn: rope_scaling_yarn,
             factor: rope_scaling_factor,
@@ -902,9 +914,10 @@ impl Config {
         ) = cx.diffusion_sampler()?;
         refuse_unapplied_weight_scales(g, &arch, gemma4_moe || diffusion_gemma)?;
         let qkv_bias = qkv_projection_biases(g, &arch, n_layer)?;
+        let attn_output_bias = attn_output_biases(g, &arch, n_layer)?;
         // See `Config::faithful_ctx_limit`.
         let ctx_limit = (llama4 && no_rope_step > 0).then_some(LLAMA4_ATTN_CHUNK - 1);
-        let (attn_temp_scale, attn_temp_floor_scale) = cx.attn_temperature()?;
+        let (attn_temp_scale, attn_temp_floor_scale) = cx.attn_temperature(n_ctx_train)?;
         let cfg = Self {
             n_layer,
             n_head,
@@ -926,8 +939,13 @@ impl Config {
                 .collect(),
             qk_norm,
             qkv_bias,
+            attn_output_bias,
             permute_qk_neox,
-            rope_freq_factors: arch == crate::arch::LLAMA || llama4 || gemma4 || lfm3,
+            rope_freq_factors: arch == crate::arch::LLAMA
+                || cx.mistral3
+                || llama4
+                || gemma4
+                || lfm3,
             gemma,
             gemma4,
             diffusion_gemma,
@@ -1032,6 +1050,9 @@ impl Config {
         }
         if ernie4_5_moe {
             ernie4_5_moe_tensors(g, &cfg)?;
+        }
+        if cx.mistral3 {
+            check_mistral3(g, &cfg)?;
         }
         Ok(cfg)
     }

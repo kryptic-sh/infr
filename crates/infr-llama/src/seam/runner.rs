@@ -850,6 +850,31 @@ fn empty_step_outcome(end: crate::grammar::StepEnd) -> (bool, bool) {
     }
 }
 
+/// The attention temperature (`Config::attn_temp_scale`) of a batch of `batch` rows from position
+/// `start_pos`, applied in place to the `n`-wide rows of `q`; `None` for a model without one and
+/// for a batch wholly before the floor scale, whose factors are all exactly 1.
+fn attn_temp_op(
+    c: &Config,
+    q: TensorId,
+    n: u32,
+    start_pos: usize,
+    batch: usize,
+) -> Option<infr_core::graph::Op> {
+    (c.attn_temp_scale != 0.0 && start_pos + batch > c.attn_temp_floor_scale as usize).then_some(
+        infr_core::graph::Op::AttnTemp {
+            x: q,
+            dst: q,
+            rows: batch as u32,
+            n,
+            pos: start_pos as u32,
+            floor_scale: c.attn_temp_floor_scale,
+            scale: c.attn_temp_scale,
+            // `deepseek2.cpp`'s and `mistral3.cpp`'s `f_attn_temp_offset`.
+            offset: 0,
+        },
+    )
+}
+
 /// Whether `c`'s record-once decode plan, built at position 0 with one row, holds every op its
 /// later steps run, so that a backend asked to replay it can judge them all. A model with an
 /// attention temperature (`Config::attn_temp_scale`) fails this: the runner emits `Op::AttnTemp`

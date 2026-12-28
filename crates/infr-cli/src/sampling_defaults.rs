@@ -25,6 +25,9 @@ fn arch_sampling(arch: &str) -> (f32, usize, f32) {
         // ERNIE 4.5 (Baidu): the checkpoint's generation_config.json sets temp 0.8 / top_p 0.8
         // and names no top_k; the 21B-A3B MoE GGUF declares the same in `general.sampling.*`.
         ERNIE4_5 | ERNIE4_5_MOE => (0.8, 0, 0.8),
+        // Mistral 3 (Ministral 3, Mistral Small 3.1/3.2, Devstral Small) publishes no sampling
+        // values in its generation_config; the family keeps the neutral default Mistral4 uses.
+        MISTRAL3 | MISTRAL4 => (0.6, 20, 0.95),
         // DeepSeek: neutral chat default. The family publishes no per-arch recommendation, so all
         // of its arch strings stay on the same neutral values rather than on invented ones; a file
         // that declares its own (`general.sampling.*`, or a `generation_config.json` sibling)

@@ -650,9 +650,10 @@ pub(super) fn session_stable(
     let dec_out_scale = load_layer_scale("layer_output_scale")?;
     // Per-pair rope frequency divisors (`rope_freqs.weight`) on the archs whose
     // reference applies them (`Config::rope_freq_factors`): gemma4's proportional RoPE on its
-    // full-attention layers, and llama/llama4's llama3 long-context factors on every rope layer;
-    // or the YaRN ramp of a qwen2 / qwen3 / qwen3moe file declaring it, or of any model taking
-    // run-time YaRN, smollm3 included (`Config::yarn_rope_divisors`), or gemma3's
+    // full-attention layers, and llama/llama4/mistral3's llama3 long-context factors on every
+    // rope layer; or the YaRN ramp of a qwen2 / qwen3 / qwen3moe / gpt-oss / mistral3 file
+    // declaring it, or of any model taking run-time YaRN, smollm3 included
+    // (`Config::yarn_rope_divisors`), or gemma3's
     // `linear` factor (`Config::linear_rope_divisors`).
     // Bound as a per-step f32 Input.
     let rope_freqs: Option<Vec<f32>> =

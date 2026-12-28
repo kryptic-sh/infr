@@ -7,6 +7,7 @@ mod ernie;
 mod gemma;
 mod gpt_oss;
 mod lfm3;
+mod mistral3;
 mod moe;
 mod parse;
 mod qwen35;
@@ -77,6 +78,10 @@ pub struct Config {
     /// for every arch whose reference builds through `build_qkv` — see `qkv_projection_biases`.
     /// Qwen2/2.5 are the files that ship them.
     pub qkv_bias: bool,
+    /// The file carries a learned bias on every layer's attention output projection (`wo`,
+    /// `blk.*.attn_output.bias`), which the seam adds after `wo` (`AttnW::out_bias`). Required on
+    /// gpt-oss and optional, all-or-none, on mistral3 (`attn_output_biases`); `false` otherwise.
+    pub attn_output_bias: bool,
     /// qwen2 needs the NEOX (rotate-half) RoPE but rides the no-qknorm path, whose `Op::Rope` is the
     /// INTERLEAVED (NORM) rotation — llama-arch GGUFs get that layout from the converter's q/k row
     /// permute, qwen2's GGUF stays in HF order. Rather than a NEOX kernel variant on every backend,
@@ -88,9 +93,9 @@ pub struct Config {
     /// Whether the arch divides its rope angles by `rope_freqs.weight` when the file carries one —
     /// the archs whose llama.cpp builder passes `get_rope_factors` into `ggml_rope_ext` AND whose
     /// loader creates the tensor: llama (Llama 3.1+, written for every `rope_type: llama3`
-    /// checkpoint), llama4 (rope layers only; NoPE layers do not rope), and gemma4 (full-attention
-    /// layers only). `deepseek` passes `get_rope_factors` too but never loads the tensor, so it
-    /// is not here.
+    /// checkpoint), mistral3, llama4 (rope layers only; NoPE layers do not rope), and gemma4
+    /// (full-attention layers only). `deepseek` passes `get_rope_factors` too but never loads the
+    /// tensor, so it is not here.
     pub rope_freq_factors: bool,
     /// gemma family: scale input embeddings by √n_embd and sandwich norms (post-attn / post-ffw
     /// RMSNorm before the residual add).
@@ -236,14 +241,16 @@ pub struct Config {
     pub no_rope_step: usize,
     /// See [`Config::faithful_ctx_limit`], which reads it.
     pub ctx_limit: Option<usize>,
-    /// llama.cpp's attention temperature on a `deepseek2` file (Mistral-Large-3):
-    /// `attention.temperature_scale`, the reference's `f_attn_temp_scale`. Every layer's query at
-    /// position `p` is multiplied by `ln(floor(p / attn_temp_floor_scale) + 1) * scale + 1`
-    /// (`llm_graph_input_attn_temp`, with `deepseek2.cpp`'s offset of 0), which the runner emits as
-    /// `Op::AttnTemp`. `0.0` is the reference's "off" and every other model's value.
+    /// llama.cpp's attention temperature on a `deepseek2` (Mistral-Large-3) or `mistral3`
+    /// (Ministral 3) file: `attention.temperature_scale`, the reference's `f_attn_temp_scale`.
+    /// Every layer's query at position `p` is multiplied by
+    /// `ln(floor(p / attn_temp_floor_scale) + 1) * scale + 1` (`llm_graph_input_attn_temp`, with
+    /// the offset of 0 both builders use), which the runner emits as `Op::AttnTemp`. `0.0` is the
+    /// reference's "off" and every other model's value.
     pub attn_temp_scale: f32,
-    /// `attention.temperature_length`, the reference's `n_attn_temp_floor_scale`: nonzero whenever
-    /// [`Config::attn_temp_scale`] is, `0` otherwise.
+    /// The reference's `n_attn_temp_floor_scale`: `attention.temperature_length` on `deepseek2`,
+    /// the original context on `mistral3` (`rope.scaling.original_context_length`, else the
+    /// context length). Nonzero whenever [`Config::attn_temp_scale`] is, `0` otherwise.
     pub attn_temp_floor_scale: u32,
     /// llama4 `Llama4TextL2Norm`: a WEIGHTLESS per-head RMS/L2-norm applied to Q and K AFTER rope,
     /// on the rope (non-NoPE) layers only. `use_kq_norm = n_expert != 128` in the reference (`true`
@@ -416,9 +423,12 @@ pub struct Config {
     pub n_expert_groups_used: usize,
     /// DeepSeek V2+ YaRN: the `rope.scaling.yarn_log_multiplier` divided by 0.1 on load (the
     /// converter writes `0.1 * mscale_all_dim`; the loader divides it back). `0.0` = no YaRN.
+    /// A `mistral3` file's is taken as written, and divides the YaRN magnitude
+    /// (`Yarn::magnitude`).
     pub rope_yarn_log_mul: f32,
     /// YaRN: `rope.scaling.type == "yarn"` (the GGUF declares it) on an arch that applies it —
-    /// DeepSeek V2+ and the generic archs of `Yarn::declared` (qwen2, qwen3, qwen3moe) — or the
+    /// DeepSeek V2+ and the generic archs of `Yarn::declared` (qwen2, qwen3, qwen3moe, gpt-oss,
+    /// mistral3) — or the
     /// run-time YaRN of `rope.scaling = yarn` ([`Config::from_gguf_with_rope`]), which also takes
     /// smollm3 and sets every YaRN field below as a declaring file would. Gates the
     /// per-dimension frequency ramp (`freq_scale` interpolation) applied to the rope divisors and
@@ -466,9 +476,9 @@ pub struct Config {
     /// whatever the file says. `0.0` on every other model, `deepseek4` among them, whose rope
     /// takes `YARN_EXT_FACTOR` itself.
     pub rope_yarn_ext_factor: f32,
-    /// `rope.scaling.yarn_attn_factor` of a `mistral4` file, which llama.cpp takes as the rope's
-    /// attention factor when [`Config::rope_yarn_ext_factor`] is 0 and computes its own over
-    /// otherwise; `1.0` (llama.cpp's default) on every other model.
+    /// `rope.scaling.yarn_attn_factor` of a `mistral4` or `mistral3` file, which llama.cpp takes
+    /// as the rope's attention factor when [`Config::rope_yarn_ext_factor`] is 0 and computes its
+    /// own over otherwise; `1.0` (llama.cpp's default) on every other model.
     pub rope_yarn_attn_factor: f32,
     /// gemma3's `linear` rope scaling: the factor (`rope.scaling.factor`) that divides every angle
     /// of the global (non-sliding-window) layers, which llama.cpp's

@@ -137,6 +137,8 @@ fn defaults_are_the_pre_table_rules() {
             xe1_anv_igpu || xe1_anv_discrete,
             "{id}"
         );
+        // The same cards (`intel-xe1-discrete-decode-combine-fast`).
+        assert_eq!(t.attn_combine_fast, xe1_anv_discrete, "{id}");
         // The discrete ones alone (`intel-xe1-discrete-one-row-decode` and
         // `intel-xe1-discrete-decode-g4-rowsplit`).
         assert_eq!(t.mmv_m1_decode, xe1_anv_discrete, "{id}");

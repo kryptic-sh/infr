@@ -431,7 +431,8 @@ Qwen3-0.6B `d4096`;
 
 ### `attn_split.combine_fast`
 
-- **Type / default:** `bool`, default `false`; no built-in row sets it.
+- **Type / default:** `bool`, default `false`; enabled on discrete Intel Xe1
+  under Mesa ANV (`intel-xe1-discrete-decode-combine-fast`).
 
 Gives the replayed split-K decode another second pass, `attn_combine_live_fast`
 and `attn_combine_live_fast_q8` (the `-DCOMBINE_FAST` builds of
@@ -446,6 +447,67 @@ not in the other, so the test (`attn_combine_live_builds_match_their_emulation`)
 holds both to a computed bound instead. Static decode and prefill keep their
 combine, and so does a layer with attention sinks, whose term the packed builds
 do not have.
+
+On an Arc A750 (Mesa 26.3.3, decode 2026-12-30, prefill 2026-12-28), `Q4_K_M`
+files, t/s before and after, default tuning in both, beside llama.cpp `5090ef2`.
+The decode cells compare `main` at `026213273` with `3c909d143`, the prefill
+cells `main` at `f627af3be` with `fb42c9fc`; both later builds are commits on
+the contributor's fork, not in this repo (branches `measured/combine-fast-5` and
+`measured/combine-fast-2` there):
+
+| Model         | Shape          | before | after  | llama.cpp | after/before | after/llama.cpp |
+| ------------- | -------------- | ------ | ------ | --------- | ------------ | --------------- |
+| Qwen3-0.6B    | `tg64@d4096`   | 173.09 | 180.67 | 128.66    | 1.044        | 1.404           |
+| gemma-3-1b-it | `tg64@d16384`  | 118.56 | 120.77 | 107.64    | 1.019        | 1.122           |
+| Qwen3-0.6B    | `pp512@d16384` | 808.63 | 806.31 | 916.41    | 0.997        | 0.880           |
+| Qwen3-0.6B    | `pp512@d32768` | 377.21 | 376.09 | 494.75    | 0.997        | 0.760           |
+
+At depth llama-bench restores its cache before every repetition and infr did not
+pause here (#199). On this card removing the restore raised llama.cpp's `pp512`
+and `tg64` at depth 16,384 by under 1%
+([the restore pause on an Arc A750](../perf/benchmarking.md#the-restore-pause-on-an-arc-a750));
+depth 4,096, depth 32,768 and gemma-3 were not measured that way, so don't read
+a lead at depth from these cells. Prefill does not run this combine.
+
+Earlier runs of the two decode cells, before `attn_combine.comp` was ported to
+native subgroup widths: `49270596e` against `5af77aff` (branch
+`measured/combine-fast-3`) gave 172.57 to 182.05 (1.055) and 119.28 to 122.00
+(1.023), `f627af3be` against `fb42c9fc` (the session of the prefill cells) 1.047
+and 1.027.
+
+Older cells, timed on the base `fc03887e` (before 0.11.0, so without the one-row
+GEMV and the storage-only barriers), 2026-12-27: release build of `700221e2`, a
+commit on the contributor's fork, not in this repo, parameter off and on. Its
+combine builds predate that port, and its int8 ones also lack the 16-bit
+activation sum of `ef535e877`:
+
+| Model         | Shape         | off    | on     | llama.cpp | on/off | on/llama.cpp |
+| ------------- | ------------- | ------ | ------ | --------- | ------ | ------------ |
+| Qwen3-0.6B    | `tg64`        | 242.74 | 244.06 | 174.12    | 1.005  | 1.40         |
+| Qwen3-0.6B    | `tg64@d4096`  | 157.31 | 166.36 | 128.46    | 1.058  | 1.30         |
+| Qwen3-0.6B    | `tg64@d16384` | 79.74  | 81.86  | 71.27     | 1.027  | 1.15         |
+| Qwen3-0.6B    | `tg64@d32768` | 44.83  | 46.47  | 43.96     | 1.037  | 1.06         |
+| Qwen3-1.7B    | `tg64`        | 132.31 | 133.59 | 145.08    | 1.010  | 0.92         |
+| Qwen3-1.7B    | `tg64@d4096`  | 103.71 | 107.09 | 112.34    | 1.033  | 0.95         |
+| Qwen3-1.7B    | `tg64@d16384` | 62.33  | 63.51  | 66.52     | 1.019  | 0.95         |
+| Qwen3-1.7B    | `tg64@d32768` | 39.14  | 40.28  | 43.44     | 1.029  | 0.93         |
+| gemma-3-1b-it | `tg64`        | 155.50 | 156.07 | 116.76    | 1.004  | 1.34         |
+| gemma-3-1b-it | `tg64@d4096`  | 130.87 | 136.48 | 114.15    | 1.043  | 1.20         |
+| gemma-3-1b-it | `tg64@d16384` | 111.88 | 116.00 | 107.54    | 1.037  | 1.08         |
+| gemma-3-1b-it | `tg64@d32768` | 105.56 | 110.08 | 96.90     | 1.043  | 1.14         |
+| Qwen3-8B      | `tg64@d4096`  | 37.06  | 37.55  | 41.09     | 1.013  | 0.91         |
+
+Each figure is the mean of two runs, in the order off, on, llama.cpp, llama.cpp,
+on, off after one discarded run of each. A run has six repetitions (four from
+depth 16384), the first of them dropped for both tools; the two runs of an arm
+agree within 3%. What the restore does to llama.cpp's figures at depth holds
+here too, and on Qwen3-0.6B at depth 32768 it also has slow repetitions (39.1
+and 40.7 beside 45.7 to 46.2). Not measured: other cards. Accuracy, on
+`5af77aff` with the parameter on and off: `gpu_seam_tolerance_qwen3` and
+`gpu_seam_tolerance_gemma3` pass (18 and 24 cases of 32 decoded tokens, each
+also within its emulated bound), and so does `gpu_deep_tolerance_qwen3` at 8,192
+tokens (4 cases, against the f32 reference only). Every printed figure is the
+same on and off.
 
 ### `attn_split.rows_x`
 

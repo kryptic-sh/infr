@@ -251,7 +251,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Do discrete Xe1's tuning rows mix int8 and f32 Linears on other models?](xe1-all-int8-or-float-lineup.md)
 - [`attn_flash_cm8` stops at head dim 256: Gemma-4's hd=512 attention is 13.6% of its A770 prefill](xe1-attn-hd512-cm8.md)
 - [`deltanet_seq` is 24% to 35% of Xe1 prefill on hybrid models](xe1-deltanet-prefill.md)
-- [Discrete Xe1 cards other than the A750 are untimed for the six discrete rows](xe1-discrete-rows-untimed.md)
+- [Discrete Xe1 cards other than the A750 are untimed for the seven discrete rows](xe1-discrete-rows-untimed.md)
 - [On the Xe1 the four-output int8 GEMV is slower than the two-output one](xe1-mrow-two-outputs.md)
 - [Q5_K's new `native_gemm_mmq_wide` tiles have no Arc A770 timing cell](xe1-q5k-mmq-wide.md)
 - [The Intel ANV rows match every integrated Xe1 GPU](xe1-rows-match-all-xe1.md)

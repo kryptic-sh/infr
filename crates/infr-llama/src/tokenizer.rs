@@ -91,6 +91,7 @@ fn register_token_types(md: &Metadata, toks: &[String], tok: &mut Tokenizer) -> 
     let Some(types) = crate::md_u64_arr(md, "tokenizer.ggml.token_type")? else {
         return Ok(());
     };
+    let gemma4 = crate::md_str(md, "tokenizer.ggml.model")? == Some("gemma4");
     let strip = SpecialStrip::of(md)?;
     let mut specials = Vec::new();
     let mut added = Vec::new();
@@ -106,6 +107,10 @@ fn register_token_types(md: &Metadata, toks: &[String], tok: &mut Tokenizer) -> 
         };
         match ty.as_u64() {
             Some(2 | 3) => specials.push(token(true)),
+            // Gemma 4 GGUFs (`gemma-4-E2B-it`, `gemma-4-12b-it`) type `<eos>` as NORMAL (1) instead
+            // of CONTROL (3); llama.cpp overrides it to CONTROL (`llama_vocab::impl::load`) so it
+            // encodes atomically and is skipped when decoding without specials.
+            Some(1) if gemma4 && s == "<eos>" => specials.push(token(true)),
             // Matched on the raw text, before any normalizer, as llama.cpp's
             // `tokenizer_st_partition` does: the SPM space-prefix normalizer must see the text
             // AFTER a user-defined token as its own stretch, not prefix the stretch around it.

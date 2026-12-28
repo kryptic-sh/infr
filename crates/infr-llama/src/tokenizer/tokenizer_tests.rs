@@ -1478,6 +1478,53 @@ fn ministral3_ends_on_llama_cpps_eog_tokens() {
     assert_eq!(crate::eog_ids(&tok, md, 131_072).expect("eog"), [2]);
 }
 
+/// Gemma 4 GGUFs (`gemma-4-E2B-it`, `gemma-4-12b-it`) type `<eos>` (id 1) as NORMAL (1) instead
+/// of CONTROL (3); `llama_vocab::impl::load` overrides it to CONTROL. Infr must treat it as
+/// special too, so it encodes atomically and is skipped when decoding without specials.
+#[test]
+fn gemma4_normal_typed_eos_is_treated_as_special() {
+    use crate::stream_decode::{Piece, StreamDecode};
+
+    let tokens = ["<unk>", "<eos>", "<bos>", "<", "eos", ">", "<turn|>"];
+    let md = vocab_md(
+        "gemma4",
+        &tokens,
+        vec![
+            ("tokenizer.ggml.merges", str_arr(&[])),
+            (
+                "tokenizer.ggml.token_type",
+                MetaValue::Arr([2, 1, 3, 1, 1, 1, 3].map(MetaValue::U64).to_vec()),
+            ),
+            ("tokenizer.ggml.eos_token_id", MetaValue::U64(6)),
+        ],
+    );
+    let tok = tokenizer_from_metadata(&md).expect("synthetic gemma4 tokenizer");
+    assert_eq!(tok.encode("<eos>", false).expect("encode").get_ids(), [1]);
+    assert_eq!(tok.decode(&[1], true).expect("decode"), "");
+    assert_eq!(tok.piece(1, tok.route()), Piece::Skipped);
+}
+
+/// Gemma 4 E2B stops on `{1 (<eos>), 50 (<|tool_response>), 106 (<turn|>)}`, matching
+/// `llama_vocab::impl::load`, and hides `<eos>` (typed NORMAL in the GGUF) from decoded text.
+#[test]
+#[ignore = "needs unsloth/gemma-4-E2B-it-GGUF:Q4_K_M in the HF cache"]
+fn gemma4_e2b_ends_on_llama_cpps_eog_tokens() {
+    let Some(path) =
+        crate::test_hub_gguf_optional("unsloth/gemma-4-E2B-it-GGUF", "gemma-4-E2B-it-Q4_K_M.gguf")
+    else {
+        return;
+    };
+    let g = Gguf::open(&path).expect("open the Gemma 4 E2B GGUF");
+    let tok = build_tokenizer(&g).expect("Gemma 4 E2B tokenizer");
+    let md = g.metadata();
+    assert_eq!(crate::eos_token_id(md).expect("eos"), Some(106));
+    let mut eog = crate::eog_ids(&tok, md, 262_144).expect("eog");
+    eog.sort_unstable();
+    assert_eq!(eog, [1, 50, 106]);
+    assert_eq!(tok.encode("<eos>", false).expect("encode").get_ids(), [1]);
+    assert_eq!(tok.decode(&[1], true).expect("decode"), "");
+}
+
 /// DeepSeek V4's vocabulary (`tokenizer.ggml.pre = "joyai-llm"`) tokenizes as llama.cpp does:
 /// the ids `llama-tokenize -f <file> --ids --no-bos --no-escape` (vocabulary only) printed for
 /// each string with llama.cpp `5676dfbe0`. Covers whitespace runs, tabs and newlines, CJK,

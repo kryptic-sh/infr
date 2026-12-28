@@ -93,6 +93,12 @@ pub fn add_chat_eos(
 /// `<|calls|>` (o200k_harmony, solar-open), and `</s>` is not a stop in one that stops on
 /// `<|tool_response>` (gemma4). Unlike llama.cpp they only ever drop a text-list match, never an id
 /// the GGUF declares in its `eos` / `eot` / `eom` keys.
+///
+/// One GGUF bug is corrected to match llama.cpp: Gemma 4 GGUFs (`gemma-4-E2B-it`, `gemma-4-12b-it`)
+/// leave `<eos>` typed NORMAL (1) in `tokenizer.ggml.token_type` while declaring `<turn|>` as
+/// `eos_token_id`; `llama_vocab::impl::load` still puts `<eos>` in `special_eog_ids` (and
+/// overrides it to CONTROL), so `<eos>` counts here on `gemma4` vocabularies regardless of its
+/// token type.
 pub fn eog_ids(tokenizer: &Tokenizer, md: &infr_core::Metadata, vocab: usize) -> Result<Vec<u32>> {
     let types = md_u64_arr(md, "tokenizer.ggml.token_type")?;
     let names = if types.is_some() {
@@ -107,14 +113,18 @@ pub fn eog_ids(tokenizer: &Tokenizer, md: &infr_core::Metadata, vocab: usize) ->
                 .is_some_and(|ty| ty == 3 || ty == 4)
         })
     };
+    let gemma4 = md_str(md, "tokenizer.ggml.model")? == Some("gemma4")
+        || (types.is_some()
+            && tokenizer
+                .token_to_id("<|tool_response>")
+                .is_some_and(is_control));
     let matched: Vec<(&str, u32)> = names
         .iter()
         .filter_map(|&name| Some((name, tokenizer.token_to_id(name)?)))
-        .filter(|&(_, id)| is_control(id))
+        .filter(|&(name, id)| is_control(id) || (gemma4 && name == "<eos>"))
         .collect();
     let has = |name: &str| matched.iter().any(|&(n, _)| n == name);
     let harmony = (has("<|call|>") || has("<|calls|>")) && (has("<|return|>") || has("<|flush|>"));
-    let gemma4 = has("<|tool_response>");
     let mut ids: Vec<u32> = matched
         .iter()
         .filter(|&&(name, _)| !(harmony && name == "<|end|>") && !(gemma4 && name == "</s>"))
@@ -378,5 +388,44 @@ mod eog_tests {
         };
         add_chat_eos(&mut cfg, &tok, &md).unwrap();
         assert_eq!(sorted(cfg.eos_ids), [2, 3, 4]);
+    }
+
+    /// Gemma 4 GGUFs (`gemma-4-E2B-it`, `gemma-4-12b-it`) declare `<turn|>` as `eos_token_id`
+    /// and leave `<eos>` (id 1) typed NORMAL (1) in `tokenizer.ggml.token_type`. Like
+    /// `llama_vocab::impl::load`, `eog_ids` and `add_chat_eos` still include `<eos>` while
+    /// leaving Gemma 4's normal `</s>` out of the stop set.
+    #[test]
+    fn gemma4_normal_typed_eos_is_still_an_eog_stop() {
+        let tok = vocab(&[
+            "<pad>",
+            "<eos>",
+            "<bos>",
+            "<|tool_response>",
+            "<turn|>",
+            "</s>",
+        ]);
+        let mut md = typed(6, &[0, 2, 4]);
+        // `<|tool_response>` is USER_DEFINED (4) in Gemma 4 GGUFs; `<eos>` (1) and `</s>` (5)
+        // are NORMAL (1).
+        if let Some(MetaValue::Arr(types)) = md.kv.get_mut("tokenizer.ggml.token_type") {
+            types[3] = MetaValue::U64(4);
+        }
+        md.kv.insert(
+            "tokenizer.ggml.model".into(),
+            MetaValue::Str("gemma4".into()),
+        );
+        md.kv
+            .insert("tokenizer.ggml.eos_token_id".into(), MetaValue::U64(4));
+
+        assert_eq!(sorted(eog_ids(&tok, &md, 6).unwrap()), [1, 3, 4]);
+
+        let mut cfg = crate::Config {
+            gemma4: true,
+            vocab: 6,
+            eos_ids: vec![eos_token_id(&md).unwrap().unwrap()],
+            ..Default::default()
+        };
+        add_chat_eos(&mut cfg, &tok, &md).unwrap();
+        assert_eq!(sorted(cfg.eos_ids), [1, 3, 4]);
     }
 }

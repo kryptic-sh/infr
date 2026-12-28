@@ -659,11 +659,13 @@ qwen35 51/51.
   Qwen's `</s>` (a NORMAL token in the qwen2 / qwen35 vocabs). `eog_ids` counts
   a text match only when `tokenizer.ggml.token_type` says CONTROL or
   USER_DEFINED, so a literal `</s>` in a reply still prints; ids the GGUF
-  declares as eos / eot / eom always count. With no token-type array the set is
-  `UNTYPED_EOG_TOKEN_TEXTS` (`<|im_end|>`, `<|endoftext|>`, `<|eot_id|>`).
-  llama.cpp's FIM pad / rep / sep ids are not in infr's set. For the same reason
-  infr does not strip whitespace around Phi-3's `</s>`, which llama.cpp does
-  because it forces that token to CONTROL.
+  declares as eos / eot / eom always count, and Gemma 4's `<eos>` (typed NORMAL
+  in `gemma-4-E2B-it` and `gemma-4-12b-it` GGUFs while `<turn|>` is
+  `eos_token_id`) is promoted to special/EOG as in `llama.cpp`. With no
+  token-type array the set is `UNTYPED_EOG_TOKEN_TEXTS` (`<|im_end|>`,
+  `<|endoftext|>`, `<|eot_id|>`). llama.cpp's FIM pad / rep / sep ids are not in
+  infr's set. For the same reason infr does not strip whitespace around Phi-3's
+  `</s>`, which llama.cpp does because it forces that token to CONTROL.
 - **The GPT-4o regex family keeps HF's exact case classes** (decided 2026-12-07:
   HF's tokenizer is what these models were trained with): llama.cpp's ASCII
   approximation does not split a lowercase letter followed by a non-ASCII

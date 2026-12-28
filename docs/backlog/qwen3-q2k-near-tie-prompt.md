@@ -7,11 +7,9 @@ Decided (owner, 2026-12-26): `gpu_seam_matches_cpu_qwen3_q2k` and
 reference. No `TABLE` rows are added, and both exact tests stay until then.
 
 Blocked on plan 23 S9: a switch per card or case that also gives a model without
-rows its runs, and the rule that a mixed phase passes inside the strictest bound
-among its types (approved;
-[`rdna-mixed-phase-switch`](rdna-mixed-phase-switch.md)). Then: a
-`gpu_seam_tolerance_*` case per file, run on every card, seen to fail on a
-planted mistake, and the two exact tests deleted in the same change.
+rows its runs. Then: a `gpu_seam_tolerance_*` case per file, run on every card,
+seen to fail on a planted mistake, and the two exact tests deleted in the same
+change.
 
 The Q2_K test fails on the Xe1 (Mesa 26.3.1) and on the MX550 (620.85.02) at
 `c04bf9276`, where the IQ4_XS twin passes on both. At `33035fedb` it also fails
@@ -28,7 +26,7 @@ Scored against the emulated reference by hand on the XTX (`33035fedb`, Mesa
 - `gpu-float`, `gpu-float-static` and `gpu-kv-q8-float` passed;
 - `gpu` and `gpu-ub32` mix F16-operand and int8 prefill Linears
   (`native_gemm_warp_q6k_*` beside `native_mmv_mrow_*`), and `gpu-float-ub32`
-  mixes F32 and F16-operand: each waits for the mixed-phase rule;
+  mixes F32 and F16-operand: these were not judged under the mixed-phase rule;
 - to look into as part of S9: Q2_K's int8 decode (`gpu` and `gpu-ub32`) is over
   its limit on prompt 0, `kl_max` 4.37e-2 at position 24 against 3.13e-2, cause
   unknown.

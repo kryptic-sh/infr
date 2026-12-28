@@ -97,10 +97,10 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   decode on these devices (evidence in each row in
   `crates/infr-vulkan/src/tuning/table.toml`), at the cost of F32 Linears beside
   the int8 ones in Qwen3.5's and gemma-3-1b's decode and the Qwen prefill tail,
-  which the known-defect entries of
-  [`qwen35-mixed-decode`](backlog/qwen35-mixed-decode.md) hold.
-  `gemv.kq_warp_act = exp_int8` (below) is the experimental int8 alternative,
-  off on every device.
+  so the shadow gate holds those phases to the strictest fixed limits of their
+  types ([`testing/gpu-tolerance.md`](testing/gpu-tolerance.md), "The shadow
+  whole-model gate"). `gemv.kq_warp_act = exp_int8` (below) is the experimental
+  int8 alternative, off on every device.
 - `gemv.kq_warp_rows` selects the number of output rows per workgroup for
   `native_gemv_kq_warp` and `native_gemv_kq_warp_mrow` (`2` or `4`). Default:
   `2`.

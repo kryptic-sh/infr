@@ -33,6 +33,10 @@ pub struct RouteScore {
     /// The reference margin (in selection score, see [`Routing::scores`]) at or below which a
     /// different selection is a near tie and not counted.
     pub near_tie: f64,
+    /// `(position, margin)` when the positions from `position` on are held to `margin` in place
+    /// of [`near_tie`](Self::near_tie), as the emulated gate holds a decode whose data types
+    /// call for another one than the prefill's.
+    pub later: Option<(usize, f64)>,
     /// (position, layer) pairs compared.
     pub calls: usize,
     /// Of `calls`, those where the reference's margin between its last selected and its first
@@ -50,11 +54,31 @@ impl RouteScore {
     pub fn new(near_tie: f64) -> Self {
         Self {
             near_tie,
+            later: None,
             calls: 0,
             scored: 0,
             flips: Vec::new(),
             misses: Vec::new(),
             narrowest: f64::INFINITY,
+        }
+    }
+
+    /// The near-tie margin `pos` is held to.
+    pub fn near_tie_at(&self, pos: usize) -> f64 {
+        match self.later {
+            Some((from, margin)) if pos >= from => margin,
+            _ => self.near_tie,
+        }
+    }
+
+    /// The margin, or both and the position they change at, as a log line names them.
+    pub fn margins(&self) -> String {
+        match self.later {
+            Some((from, margin)) => format!(
+                "{:.4e} before position {from}, {margin:.4e} from it",
+                self.near_tie
+            ),
+            None => format!("{:.4e}", self.near_tie),
         }
     }
 
@@ -115,7 +139,7 @@ impl RouteScore {
                 let boundary = last_selected - first_rejected;
                 self.calls += 1;
                 self.narrowest = self.narrowest.min(boundary);
-                if boundary > self.near_tie {
+                if boundary > self.near_tie_at(pos) {
                     self.scored += 1;
                 }
                 // Whether the two differ is a question about the ids alone: a score (negative
@@ -135,7 +159,7 @@ impl RouteScore {
                     margin: gap.max(0.0),
                 };
                 self.flips.push(flip);
-                if flip.margin > self.near_tie {
+                if flip.margin > self.near_tie_at(pos) {
                     self.misses.push(flip);
                 }
             }
@@ -145,7 +169,11 @@ impl RouteScore {
 
     /// Fold another run's score (scored at the same near tie) into this one.
     pub fn merge(&mut self, o: &Self) {
-        assert_eq!(self.near_tie, o.near_tie, "merging runs scored differently");
+        assert_eq!(
+            (self.near_tie, self.later),
+            (o.near_tie, o.later),
+            "merging runs scored differently"
+        );
         self.calls += o.calls;
         self.scored += o.scored;
         self.flips.extend_from_slice(&o.flips);
@@ -159,6 +187,13 @@ impl RouteScore {
         self.flips.iter().map(|f| f.margin).fold(0.0, f64::max)
     }
 
+    /// The largest margin among the flips that were counted (0 when none was): what a failure
+    /// measures. Under two margins a tolerated flip of the looser one can be wider than it, so
+    /// this is not [`widest_flip`](Self::widest_flip).
+    pub fn widest_miss(&self) -> f64 {
+        self.misses.iter().map(|f| f.margin).fold(0.0, f64::max)
+    }
+
     /// Every selection that differs at a margin above the near tie, described; empty when the
     /// run's routing passes.
     pub fn violations(&self) -> Vec<String> {
@@ -170,16 +205,24 @@ impl RouteScore {
             .iter()
             .map(|f| format!("{}/{} ({:.3e})", f.pos, f.layer, f.margin))
             .collect();
+        let over = match self.later {
+            Some(_) => format!("its position's near tie ({})", self.margins()),
+            None => format!("the {:.3e} near tie", self.near_tie),
+        };
         vec![format!(
             "the router selects other experts at position/layer (reference margin) {}, each over \
-             the {:.3e} near tie",
-            at.join(", "),
-            self.near_tie
+             {over}",
+            at.join(", ")
         )]
     }
 
-    /// One line for a test log.
+    /// One line for a test log, for a score with one margin.
+    ///
+    /// # Panics
+    ///
+    /// On a score with two margins, whose line would name only the first.
     pub fn report(&self) -> String {
+        assert!(self.later.is_none(), "the report names one routing margin");
         format!(
             "  routing        {} of {} selections differ ({} over the {:.3e} near tie, the widest \
              at {:.3e}); {} of the reference's clear it, its narrowest at {:.3e}\n",

@@ -32,8 +32,8 @@ impl Verdict {
 
     /// The part of [`Verdict::failures`] that is a comparison with a bound: a metric of a run past
     /// its row's limit (or past the emulated shadow bound where the shadow gate binds,
-    /// [`GateMode`], which on a switched device replaces the row's), a mixed phase where it
-    /// binds, an expert selection off the reference's, or a greedy token off the reference's.
+    /// [`GateMode`], which on a switched device replaces the row's), an expert selection
+    /// off the reference's, or a greedy token off the reference's.
     /// The greedy token rule binds on every device: it is a rule on chosen tokens with no
     /// counterpart in the shadow gate, and it takes its margin from the `TABLE` row.
     pub fn bound_failures(&self) -> Vec<String> {
@@ -66,7 +66,7 @@ impl Verdict {
     }
 
     /// Stale known-defect entries across every run of this verdict (entries applicable to `(model,
-    /// config, env)` whose run no longer mixed or no longer failed).
+    /// config, env)` whose run no longer failed).
     pub fn stale_known_defects(&self) -> Vec<String> {
         self.forced
             .runs

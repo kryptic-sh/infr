@@ -50,30 +50,50 @@ impl ShadowClass {
     /// across `report.prefill` and `report.decode` (and whether either phase used a quantized KV
     /// cache), because decode attends over the KV cache produced during prefill and inherits its
     /// upstream precision noise (for example, `F16-operand` coopmat prefill feeding `F32` decode).
-    /// Mixing is still checked strictly per phase ([`PhaseMath::mixed`]), never across phases.
+    ///
+    /// A phase that mixes ([`PhaseMath::mixed`], judged per phase, never across phases) takes
+    /// instead the finest class among its own Linears, which has the strictest fixed limits on
+    /// every metric: [`SHADOW_FLOORS`](super::SHADOW_FLOORS) never decreases from one class to a
+    /// coarser one (held by unit tests). A mixed decode therefore inherits no compute class from
+    /// the prefill.
+    ///
+    /// The class decides only the fixed limits of a mix: the floors, the top-1 margin and the
+    /// routing share. The computed part of a KL limit
+    /// ([`ShadowBound::from_offset`](super::ShadowBound::from_offset)) is
+    /// [`SHADOW_KL_MULTIPLE`](super::SHADOW_KL_MULTIPLE) times the offset of the run's own
+    /// emulation, mix and all, so where that exceeds the coarsest type's floor the limit is what
+    /// that type alone would get. The cost: a small error in the more precise half can hide
+    /// behind int8's rounding, and the per-kernel cases have to catch it.
     pub fn for_phase(report: &PrecisionReport, phase: OffsetPhase) -> Self {
         let (compute, kv_quant) = Self::compute_and_kv(report, phase);
         Self::from_math_and_kv(compute, kv_quant)
     }
 
-    /// The coarsest compute class `phase` ran in and whether it touched a quantized KV cache: what
+    /// The compute class `phase` is judged in and whether it touched a quantized KV cache: what
     /// [`for_phase`](Self::for_phase) classifies.
     fn compute_and_kv(report: &PrecisionReport, phase: OffsetPhase) -> (MathClass, bool) {
+        let own = own_math(report, phase);
+        let (_, run_kv_quant) = Self::run_compute_and_kv(report);
+        let kv_quant = match phase {
+            OffsetPhase::First | OffsetPhase::Prefill => phase_kv_quant(own),
+            OffsetPhase::Decode => run_kv_quant,
+        };
+        let compute = if own.mixed() {
+            own.linear.iter().map(|m| m.class()).min()
+        } else {
+            Some(Self::unmixed_compute(report, phase))
+        };
+        (compute.unwrap_or(MathClass::F32), kv_quant)
+    }
+
+    /// The compute class an unmixed `phase` is judged in: its own coarsest, and for a decode the
+    /// coarsest over the prefill's too.
+    fn unmixed_compute(report: &PrecisionReport, phase: OffsetPhase) -> MathClass {
         match phase {
-            OffsetPhase::First | OffsetPhase::Prefill => (
-                report.prefill.effective().unwrap_or(MathClass::F32),
-                phase_kv_quant(&report.prefill),
-            ),
-            OffsetPhase::Decode => {
-                let compute = match (report.prefill.effective(), report.decode.effective()) {
-                    (Some(p), Some(d)) => p.max(d),
-                    (Some(p), None) => p,
-                    (None, Some(d)) => d,
-                    (None, None) => MathClass::F32,
-                };
-                let kv_quant = phase_kv_quant(&report.prefill) || phase_kv_quant(&report.decode);
-                (compute, kv_quant)
+            OffsetPhase::First | OffsetPhase::Prefill => {
+                report.prefill.effective().unwrap_or(MathClass::F32)
             }
+            OffsetPhase::Decode => Self::run_compute_and_kv(report).0,
         }
     }
 
@@ -98,9 +118,15 @@ impl ShadowClass {
     }
 
     /// [`takes_order_floor`](Self::takes_order_floor) for `phase` of `report`.
+    ///
+    /// The floor raises a row's limit, so a mix must not win one: a phase that mixes takes it
+    /// exactly when it would unmixed, by the class it would be judged in then. No type of the mix
+    /// refuses it in that case, since each is that class or a finer one and every class finer
+    /// than one that takes the floor takes it too.
     pub fn phase_takes_order_floor(report: &PrecisionReport, phase: OffsetPhase) -> bool {
-        let (compute, kv_quant) = Self::compute_and_kv(report, phase);
-        Self::from_math_and_kv(compute, kv_quant).takes_order_floor(kv_quant)
+        let (_, kv_quant) = Self::compute_and_kv(report, phase);
+        Self::from_math_and_kv(Self::unmixed_compute(report, phase), kv_quant)
+            .takes_order_floor(kv_quant)
     }
 
     /// Whether any phase of `report` [takes the order floor](Self::phase_takes_order_floor): when
@@ -111,7 +137,7 @@ impl ShadowClass {
             .any(|&p| Self::phase_takes_order_floor(report, p))
     }
 
-    /// Combine a phase's coarsest [`MathClass`] with whether its KV cache is quantized.
+    /// Combine a [`MathClass`] of a phase with whether its KV cache is quantized.
     pub const fn from_math_and_kv(compute: MathClass, kv_quant: bool) -> Self {
         match (compute, kv_quant) {
             (MathClass::Fp8, _) => Self::Fp8,
@@ -128,19 +154,50 @@ impl ShadowClass {
         floor(Self::for_phase(report, phase), phase).near_tie
     }
 
-    /// Fixed MoE routing near-tie threshold (in multiples of `1 / n_experts`) for `report`.
-    pub fn route_near_tie_share(report: &PrecisionReport) -> f64 {
-        floor(
-            Self::for_phase(report, OffsetPhase::Decode),
+    /// Fixed MoE routing near-tie thresholds (in multiples of `1 / n_experts`) for the
+    /// positions of `report`'s prefill and of its decode.
+    ///
+    /// A phase that mixes takes the share of its class ([`for_phase`](Self::for_phase)), the
+    /// strictest among its own types. One that does not takes the share of the coarsest class
+    /// over prefill and decode together, quantized KV cache included, whatever the other does:
+    /// routing is one selection made on hidden states that both phases feed.
+    pub fn route_near_tie_shares(report: &PrecisionReport) -> (f64, f64) {
+        let (compute, kv_quant) = Self::run_compute_and_kv(report);
+        let run = floor(
+            Self::from_math_and_kv(compute, kv_quant),
             OffsetPhase::Decode,
-        )
-        .route_near_tie_share
+        );
+        let share = |phase| {
+            if own_math(report, phase).mixed() {
+                floor(Self::for_phase(report, phase), phase).route_near_tie_share
+            } else {
+                run.route_near_tie_share
+            }
+        };
+        (share(OffsetPhase::Prefill), share(OffsetPhase::Decode))
+    }
+
+    /// The coarsest compute class over prefill and decode, and whether either touched a
+    /// quantized KV cache.
+    fn run_compute_and_kv(report: &PrecisionReport) -> (MathClass, bool) {
+        let compute = report.prefill.effective().max(report.decode.effective());
+        let kv_quant = phase_kv_quant(&report.prefill) || phase_kv_quant(&report.decode);
+        (compute.unwrap_or(MathClass::F32), kv_quant)
     }
 }
 
 impl std::fmt::Display for ShadowClass {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.name())
+    }
+}
+
+/// The half of `report` that `phase`'s own dispatches are in: `first` is scored within the
+/// prefill.
+pub(super) fn own_math(report: &PrecisionReport, phase: OffsetPhase) -> &PhaseMath {
+    match phase {
+        OffsetPhase::First | OffsetPhase::Prefill => &report.prefill,
+        OffsetPhase::Decode => &report.decode,
     }
 }
 

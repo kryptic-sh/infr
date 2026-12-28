@@ -87,7 +87,7 @@ pub(super) fn row_note(switched: bool, over: &[String]) -> String {
 }
 
 /// Carry what the shadow gate made of the run `run` of a switched device into an evaluation's
-/// lists, each message once: bound, mixed-phase and routing failures into both, `NotEmulated`
+/// lists, each message once: bound and routing failures into both, `NotEmulated`
 /// prompts and vacuity failures into `failures` alone, since they compare nothing with a bound.
 /// With `known_checked` a failure that a known-defect entry accounts for is in neither, and a
 /// prompt left unemulated by one is `not_exercised`; without it every failure binds. A run with

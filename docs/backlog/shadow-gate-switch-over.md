@@ -14,9 +14,11 @@ such as `gemm.float_coopmat=true` on RADV, do not count), its `UNEXPECTED` cells
 fixed or entered as known defects, and then its `SWITCHED_DEVICES` entry:
 
 - RDNA2 and RDNA3 under RADV (Raphael, RX 7900 XTX): also waiting on
-  [`int8-floor-lane-layouts`](int8-floor-lane-layouts.md),
-  [`rdna-mixed-phase-switch`](rdna-mixed-phase-switch.md) and their unentered
-  cells ([`shadow-gate-findings`](shadow-gate-findings.md)).
+  [`int8-floor-lane-layouts`](int8-floor-lane-layouts.md) and their unentered
+  cells ([`shadow-gate-findings`](shadow-gate-findings.md)). Both need a rerun
+  now that a mixed phase is scored
+  ([the mixed-phase rule](../testing/gpu-tolerance.md)), with Gemma-3 and the
+  MoE models scored on the XTX.
 - RDNA4 under RADV (RX 9060 XT): the full rerun
   [`shadow-gate-findings`](shadow-gate-findings.md) owes.
 - AMD Windows (RX 9060 XT, Raphael, RX 7900 XTX): a sweep on the current tree;
@@ -31,12 +33,10 @@ there on a cell nobody entered. `gpu_seam_tolerance_exl3_qwen3` owes a run on
 both switched cards (Xe1, MX550), then on the RX 7900 XTX. On the switched cards
 a run with no prompt emulated and scored fails; on the XTX read the shadow
 verdicts, which are only logged there. The deep cases (`gpu_deep_tolerance_*`)
-have no shadow sweep there either, and check no known defects: a deep defect
-needs a depth-scoped entry, which the table cannot express yet, and the `gpu`
-mixed decode of gemma-3-1b and Qwen3.5-0.8B is expected to fail their deep tests
-if the same kernels run at depth. The `gpu_planted_*` and
-`gpu_seam_tolerance_goes_red_on_a_scaled_weight` tests are owed a run on both,
-to show the shadow gate catches what the rows did.
+have no shadow sweep on the switched cards, and check no known defects: a deep
+defect needs a depth-scoped entry, which the table cannot express yet. The
+`gpu_planted_*` and `gpu_seam_tolerance_goes_red_on_a_scaled_weight` tests are
+owed a run on both, to show the shadow gate catches what the rows did.
 
 Before `TABLE` can be deleted, the greedy check's token rule needs a near-tie
 margin of its own: it binds on every device and still reads the row's.

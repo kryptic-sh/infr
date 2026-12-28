@@ -4,28 +4,7 @@
 use super::{DefectMatch, KnownDefect};
 use crate::tolerance::gate::GPU_CONFIGS;
 use crate::tolerance::table::TABLE;
-use infr_core::precision::{Int8Act, Math, MathClass};
 use std::collections::BTreeSet;
-
-/// Canonical `Math` values in `PhaseMath::linear` coarseness order (`Ord`).
-const CANONICAL_MATH: [Math; 8] = [
-    Math::F32,
-    Math::F16Operand,
-    Math::Bf16Operand,
-    Math::Int8(Int8Act::Block32),
-    Math::Int8(Int8Act::Block32Outlier),
-    Math::Int8(Int8Act::Block32TwoCode),
-    Math::Int8(Int8Act::Row),
-    Math::Fp8,
-];
-
-fn parse_canonical_math(name: &str) -> Option<(usize, Math)> {
-    CANONICAL_MATH
-        .iter()
-        .enumerate()
-        .find(|(_, m)| m.to_string() == name)
-        .map(|(i, &m)| (i, m))
-}
 
 /// The names of the open items in `docs/backlog/README.md`: the file of each list line's link,
 /// without `.md`. An item is open while its line is there, so a mention in prose does not count.
@@ -41,9 +20,8 @@ pub fn open_backlog_ids(backlog_readme: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// Validate a known-defects table against `TABLE`, `GPU_CONFIGS`, `runs_for`, canonical math
-/// names, and the open items listed in `backlog_readme`. Returns a list of violations (empty when
-/// valid).
+/// Validate a known-defects table against `TABLE`, `GPU_CONFIGS`, `runs_for` and the open items
+/// listed in `backlog_readme`. Returns a list of violations (empty when valid).
 pub fn validate_table(table: &[KnownDefect], backlog_readme: &str) -> Vec<String> {
     let open_ids = open_backlog_ids(backlog_readme);
     let mut seen_ids = BTreeSet::new();
@@ -96,49 +74,6 @@ pub fn validate_table(table: &[KnownDefect], backlog_readme: &str) -> Vec<String
         }
 
         match d.matcher {
-            DefectMatch::MixedPhase { phase, linear_math } => {
-                if !matches!(phase, "prefill" | "decode") {
-                    errors.push(format!(
-                        "{}: MixedPhase phase {:?} must be \"prefill\" or \"decode\"",
-                        d.id, phase
-                    ));
-                }
-                if linear_math.len() < 2 {
-                    errors.push(format!(
-                        "{}: MixedPhase linear_math must have >= 2 entries, got {:?}",
-                        d.id, linear_math
-                    ));
-                }
-                let mut prev_rank: Option<usize> = None;
-                let mut classes: BTreeSet<MathClass> = BTreeSet::new();
-                for &name in linear_math {
-                    match parse_canonical_math(name) {
-                        Some((rank, m)) => {
-                            if let Some(prev) = prev_rank
-                                && rank <= prev
-                            {
-                                errors.push(format!(
-                                    "{}: MixedPhase linear_math {:?} is not strictly sorted \
-                                         in canonical Math coarseness order",
-                                    d.id, linear_math
-                                ));
-                            }
-                            prev_rank = Some(rank);
-                            classes.insert(m.class());
-                        }
-                        None => errors.push(format!(
-                            "{}: MixedPhase linear_math contains unknown Math name {:?}",
-                            d.id, name
-                        )),
-                    }
-                }
-                if classes.len() < 2 {
-                    errors.push(format!(
-                        "{}: MixedPhase linear_math {:?} must span >= 2 distinct MathClasses",
-                        d.id, linear_math
-                    ));
-                }
-            }
             DefectMatch::Numeric {
                 phase,
                 metric,

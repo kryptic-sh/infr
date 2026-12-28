@@ -12,8 +12,10 @@ there is a verdict: every configuration on the model's own prompt, six of the
 eight on prompt 0. The reasons are:
 
 - **Mixed `Linear` data types in the prefill** (`gpu`, `gpu-ub32`, `gpu-float`,
-  `gpu-float-ub32`, `gpu-float-static`; the `nocoopmat` ones pass): the finding
-  in [`rdna-mixed-phase-switch`](rdna-mixed-phase-switch.md), on one more model.
+  `gpu-float-ub32`, `gpu-float-static`; the `nocoopmat` ones pass): no longer a
+  failure by itself. Those cells are judged at the strictest fixed limits of
+  their types ([the mixed-phase rule](../testing/gpu-tolerance.md)) and have not
+  been scored by it.
 - **Routing, Int8 runs on prompt 0 only:** 11 of 1,327 selections differ over
   the emulated near tie of 7.8e-3, the widest at a reference margin of 1.87e-2,
   in layers 21 to 33. The Float runs have none, nor has any run on the model's

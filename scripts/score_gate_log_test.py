@@ -97,9 +97,27 @@ KV8_ROUTED = (
     .replace("widest=6.2000e-3", "widest=6.3000e-3")
 )
 
+# MIXED as the gate prints it now that it applies the rule: the finest class and its floors on
+# the mixed phases, the mix named after them, no failure for it.
+NOTE = "      prefill [F16-operand]: mixed Linear data types (F16-operand Int8/b32; kernels: k)\n"
+HELD = edit(edit(MIXED, "shadow: \x1b[31;1mFAIL\x1b[0m", "shadow: PASS"), "first    [Int8]", "first    [F16-operand]")
+HELD = edit(HELD, "prefill  [Int8]", "prefill  [F16-operand]")
+HELD = edit(HELD, "bound=1.0000e-2, floor=1.2750e-6", "bound=1.0000e-4, floor=1.2750e-6")
+HELD = edit(HELD, "bound=5.0000e-3) top1=0/0 (near=1.50", "bound=2.0000e-5) top1=0/0 (near=0.25")
+HELD = edit(HELD, "bound=1.0000e-2, floor=1.7875e-4", "bound=1.1394e-4, floor=1.7875e-4")
+HELD = edit(HELD, "bound=2.0000e-3) top1=8/8 (near=1.50", "bound=2.0000e-5) top1=8/8 (near=0.25")
+HELD = HELD[: HELD.index("      FAIL:")] + "\n"
+HELD = edit(HELD, "      decode   [", NOTE + "      decode   [")
+HELD_ROUTED = edit(HELD, "181 ops by forward", "181 ops by forward; router F32").rstrip("\n") + (
+    "\n      routing  flips=0 misses=0/79 (near=6.2500e-3 before position 33, "
+    "1.2500e-2 from it, widest=6.3000e-3)\n\n"
+)
+
 # name -> (log, exit status, what stdout says)
 CASES = {
     "pure and mixed phases inside their bounds": (PURE + MIXED, 0, "6 phases scored: 6 pass"),
+    "a mix the gate held to the rule itself": (HELD, 0, "3 phases scored: 3 pass"),
+    "a routed mix the gate judged per phase": (HELD_ROUTED, 0, "3 pass"),
     "a row inside the order floor": (FLOOR, 0, "1 pass only by the order floor"),
     "a row over the order floor": (
         edit(FLOOR, "floor=1.0666e-4)", "floor=6.9000e-5)"),
@@ -254,6 +272,7 @@ DAMAGED = {
     "a stale kl_max floor": edit(PURE, "bound=5.0000e-5", "bound=6.0000e-5"),
     "a stale kl_mean floor": edit(PURE, "bound=1.0000e-5", "bound=2.0000e-5"),
     "a stale near tie": edit(PURE, "near=0.25", "near=0.50"),
+    "a mix held to another class than the rule's": edit(HELD, "prefill [F16-operand]:", "prefill [F32]:"),
 }
 # The class a mixed phase is held to: (Linear types, prefill KV, decode KV, phase, class).
 CLASSES = (
@@ -296,7 +315,7 @@ class ScoreGateLog(unittest.TestCase):
                 row = dict(phase=phase, cls="Int8", mixed=True, floor=None, near=1.5)
                 row.update(dict.fromkeys(("off_max", "off_mean", "kl_max", "kl_mean"), 0.0))
                 row.update(dict.fromkeys(("bound_max", "bound_mean", "widest"), 0.0))
-                block_of_run = {"math": math_of_run, "fails": []}
+                block_of_run = {"math": math_of_run, "fails": [], "mixes": {}}
                 self.assertEqual(script["score"](block_of_run, row)[1], cls)
 
     def test_the_excerpt_fails_only_the_mixed_phases_over_the_finest_floor(self):

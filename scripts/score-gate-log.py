@@ -5,7 +5,9 @@
 
 A phase whose Linears mix data types is held to the strictest bound among their types: per
 metric, max(multiple x the emulated reference's offset, floor of the finest type). Every other
-phase keeps the class the log gives it. Known-defect entries are not applied, and run-level
+phase keeps the class the log gives it. The gate applies the same rule and names each mix after
+the phase lines: such a line's class is checked against this script's, and that run's routing,
+which the gate judged per phase, is read from its verdict. Known-defect entries are not applied, and run-level
 checks (top-1 vacuity) stay the harness's. A model the harness skipped is listed, and is outside
 the verdict.
 
@@ -73,7 +75,12 @@ PHASE = re.compile(
     r"\(offset=(?P<off_mean>[^\s,]+), bound=(?P<bound_mean>[^\s)]+)\) top1=\d+/\d+ "
     r"\(near=(?P<near>[^\s,]+), widest=(?P<widest>[^\s)]+)\) mixed=(?P<mixed>true|false)$"
 )
-ROUTING = re.compile(r"^\s*routing\s+flips=\d+ misses=\d+/\d+ \(near=([^\s,]+), widest=(\S+)\)$")
+# Two near ties where the prefill's and the decode's positions take different shares.
+ROUTING = re.compile(
+    r"^\s*routing\s+flips=\d+ misses=\d+/\d+ \(near=([^\s,]+)"
+    r"(?: before position \d+, [^\s,]+ from it)?, widest=(\S+)\)$"
+)
+MIX = re.compile(r"^\s*(prefill|decode) \[([\w-]+)\]: mixed Linear data types \(")
 FAIL = re.compile(
     r"^\s*FAIL: (?:(?P<routing>routing: )|(?P<phase>first|prefill|decode) \[[\w-]+\]: "
     r"(?P<kind>kl_max |kl_mean |\d+ top-1 |mixed Linear |invalid emulated offset ))"
@@ -151,7 +158,7 @@ def parse(lines):
                 if run:
                     run["verdict"] = True
                 block = dict(m.groupdict(), line=n, math=run and run["math"], phases=[])
-                block.update(fails=[], routing=None, text=[line], segment=segment)
+                block.update(fails=[], mixes={}, routing=None, text=[line], segment=segment)
                 blocks.append(block)
             elif ", shadow:" in line:
                 raise Unparsed("shadow header")
@@ -165,6 +172,9 @@ def parse(lines):
                 row["mixed"] = m["mixed"] == "true"
                 row["floor"] = None if m["floor"] == "n/a" else number(m["floor"])
                 block["phases"].append(row)
+                block["text"].append(line)
+            elif block and (m := MIX.match(line)):
+                block["mixes"][m[1]] = m[2]
                 block["text"].append(line)
             elif block and line.lstrip().startswith("routing "):
                 if not (m := ROUTING.match(line)):
@@ -265,6 +275,8 @@ def score(block, row):
     cls = mixed_class(block["math"], side) if mixed else row["cls"]
     if cls not in FLOORS:
         raise Unparsed(f"unknown class {cls!r}")
+    if side in block["mixes"] and block["mixes"][side] != cls:
+        raise Unparsed(f"{phase}: the gate held the mix to {block['mixes'][side]}, not {cls}")
     floor_max, floor_mean, near = FLOORS[cls][PHASES.index(phase)]
     bound_max = limit(row["off_max"], floor_max)
     bound_mean = limit(row["off_mean"], floor_mean)
@@ -314,7 +326,7 @@ def score_routing(block):
     if any(f["routing"] for f in block["fails"]):
         return "FAIL"
     mixed = [side for side, m in block["math"].items() if m and m[2]]
-    if not (mixed and block["routing"]):
+    if block["mixes"] or not (mixed and block["routing"]):
         return None
     near, widest = block["routing"]
     # The logged near tie is that of the run's coarsest class, which the decode line names. A

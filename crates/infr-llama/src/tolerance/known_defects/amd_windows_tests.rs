@@ -3,18 +3,13 @@
 //! the cells its two GPUs reported, replayed through the real table, and the
 //! scoping of every entry to its own device.
 
-use super::tests::{
-    F16_INT8, F32_F16, F32_F16_INT8, F32_INT8, accounted_verdicts, mixed_failure, numeric,
-    run_env_for,
-};
+use super::tests::{accounted_verdicts, numeric, run_env_for};
 use super::*;
 use crate::tolerance::shadow::ShadowVerdict;
-use infr_core::precision::Math;
 use std::collections::BTreeSet;
 
 /// One thing a prompt's shadow verdict reported.
 enum Atom {
-    Mixed(&'static str, &'static [Math]),
     Numeric(&'static str, &'static str, f64),
     /// A `NotEmulated` refusal for this many conflicted ops.
     Conflicted(u32),
@@ -39,7 +34,6 @@ fn verdict(atoms: &[Atom]) -> ShadowVerdict {
             structured_failures: atoms
                 .iter()
                 .map(|atom| match *atom {
-                    Atom::Mixed(phase, linear_math) => mixed_failure(phase, linear_math),
                     Atom::Numeric(phase, metric, measured) => numeric(phase, metric, measured),
                     Atom::Conflicted(_) => panic!("a refusal is the whole prompt"),
                 })
@@ -86,20 +80,9 @@ fn amd_windows_device(arch: &'static str, has_f16_coopmat: bool) -> RunEnv {
 /// cells (the float floor), and the ERNIE prompt 0 decode `kl_max` atom of `gpu` and `gpu-ub32`
 /// (the Int8 floor, `docs/testing/gpu-tolerance.md`, "The per-row `kl_max` floor"). Atoms whose
 /// entry was removed because a later gate run reported it stale are not replayed either
-/// (`docs/testing/gpu-tolerance.md`, "The stale AMD Windows entries"). The LFM3-Q4 `gpu-ub32`
-/// prompt 1 cell follows the gate runs since the sweep (last at `dbc3dd9a1`), where the three-way
-/// mix has moved from prompt 0.
+/// (`docs/testing/gpu-tolerance.md`, "The stale AMD Windows entries"). Cells that only mixed data
+/// types are no failures and are not replayed.
 const RDNA4_CELLS: &[Cell] = &[
-    Cell {
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu",
-        prompts: &[(0, &[Atom::Mixed("prefill", F16_INT8)])],
-    },
-    Cell {
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        prompts: &[(0, &[Atom::Mixed("prefill", F16_INT8)])],
-    },
     Cell {
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-float-nocoopmat-ub32",
@@ -107,119 +90,33 @@ const RDNA4_CELLS: &[Cell] = &[
     },
     Cell {
         model: "LFM3-1.7B-Q4_K_M.gguf",
-        config: "gpu",
-        prompts: &[
-            (1, &[Atom::Mixed("prefill", F32_F16)]),
-            (2, &[Atom::Mixed("prefill", F32_F16)]),
-        ],
-    },
-    Cell {
-        model: "LFM3-1.7B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        prompts: &[
-            (1, &[Atom::Mixed("prefill", F32_F16_INT8)]),
-            (2, &[Atom::Mixed("prefill", F32_F16)]),
-        ],
-    },
-    Cell {
-        model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float",
-        prompts: &[
-            (
-                0,
-                &[
-                    Atom::Numeric("first", "kl_mean", 3.3415e-5),
-                    Atom::Mixed("prefill", F32_F16),
-                ],
-            ),
-            (1, &[Atom::Mixed("prefill", F32_F16)]),
-            (2, &[Atom::Mixed("prefill", F32_F16)]),
-        ],
+        prompts: &[(0, &[Atom::Numeric("first", "kl_mean", 3.3415e-5)])],
     },
     Cell {
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
-        prompts: &[
-            (
-                0,
-                &[
-                    Atom::Numeric("first", "kl_mean", 3.3415e-5),
-                    Atom::Mixed("prefill", F32_F16),
-                ],
-            ),
-            (1, &[Atom::Mixed("prefill", F32_F16)]),
-            (2, &[Atom::Mixed("prefill", F32_F16)]),
-        ],
+        prompts: &[(0, &[Atom::Numeric("first", "kl_mean", 3.3415e-5)])],
     },
     Cell {
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-static",
-        prompts: &[
-            (
-                0,
-                &[
-                    Atom::Numeric("first", "kl_mean", 3.3415e-5),
-                    Atom::Mixed("prefill", F32_F16),
-                ],
-            ),
-            (1, &[Atom::Mixed("prefill", F32_F16)]),
-            (2, &[Atom::Mixed("prefill", F32_F16)]),
-        ],
+        prompts: &[(0, &[Atom::Numeric("first", "kl_mean", 3.3415e-5)])],
     },
     Cell {
         model: "LFM3-1.7B-F16.gguf",
         config: "gpu",
-        prompts: &[
-            (
-                0,
-                &[
-                    Atom::Numeric("first", "kl_mean", 2.6760e-5),
-                    Atom::Mixed("prefill", F32_F16),
-                ],
-            ),
-            (1, &[Atom::Mixed("prefill", F32_F16)]),
-            (2, &[Atom::Mixed("prefill", F32_F16)]),
-        ],
+        prompts: &[(0, &[Atom::Numeric("first", "kl_mean", 2.6760e-5)])],
     },
     Cell {
         model: "LFM3-1.7B-F16.gguf",
         config: "gpu-ub32",
-        prompts: &[
-            (
-                0,
-                &[
-                    Atom::Numeric("first", "kl_mean", 2.6760e-5),
-                    Atom::Mixed("prefill", F32_F16),
-                ],
-            ),
-            (1, &[Atom::Mixed("prefill", F32_F16)]),
-            (2, &[Atom::Mixed("prefill", F32_F16)]),
-        ],
+        prompts: &[(0, &[Atom::Numeric("first", "kl_mean", 2.6760e-5)])],
     },
     Cell {
         model: "LFM3-1.7B-F16.gguf",
         config: "gpu-float-static",
-        prompts: &[
-            (
-                0,
-                &[
-                    Atom::Numeric("first", "kl_mean", 2.6760e-5),
-                    Atom::Mixed("prefill", F32_F16),
-                ],
-            ),
-            (1, &[Atom::Mixed("prefill", F32_F16)]),
-            (2, &[Atom::Mixed("prefill", F32_F16)]),
-        ],
-    },
-    Cell {
-        model: "Qwen3-1.7B-Q4_K_M.gguf",
-        config: "gpu",
-        prompts: &[(0, &[Atom::Mixed("prefill", F16_INT8)])],
-    },
-    Cell {
-        model: "Qwen3-1.7B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        prompts: &[(0, &[Atom::Mixed("prefill", F16_INT8)])],
+        prompts: &[(0, &[Atom::Numeric("first", "kl_mean", 2.6760e-5)])],
     },
 ];
 
@@ -237,26 +134,8 @@ const RDNA4_REFUSED: &[(&str, &str, u32)] = &[
     ("exl3-qwen3-0.6b-3.0bpw", "gpu-ub32", 1),
 ];
 
-/// `Vulkan1`, Ryzen 5 7600 iGPU. The LFM3-Q4 `gpu-ub32` prompt 1 mix follows the run at
-/// `dbc3dd9a1`: the sweep's run refused that prompt instead of judging it.
-const RDNA2_CELLS: &[Cell] = &[
-    Cell {
-        model: "LFM3-1.7B-Q4_K_M.gguf",
-        config: "gpu",
-        prompts: &[
-            (1, &[Atom::Mixed("prefill", F32_INT8)]),
-            (2, &[Atom::Mixed("prefill", F32_INT8)]),
-        ],
-    },
-    Cell {
-        model: "LFM3-1.7B-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        prompts: &[
-            (1, &[Atom::Mixed("prefill", F32_INT8)]),
-            (2, &[Atom::Mixed("prefill", F32_INT8)]),
-        ],
-    },
-];
+/// `Vulkan1`, Ryzen 5 7600 iGPU.
+const RDNA2_CELLS: &[Cell] = &[];
 
 /// The `ub32` prompt 1 refusals the Raphael iGPU reported and a later gate run reported stale, in
 /// the form of [`RDNA4_REFUSED`].
@@ -270,8 +149,7 @@ const RDNA2_REFUSED: &[(&str, &str, u32)] = &[
 /// The cells the two GPUs reported that no earlier entry covered, replayed through the real
 /// table: a ceiling below the measurement, a mistyped scope string or a missing entry fails
 /// here, where the table-with-shadow gate mode would only log an `UNEXPECTED:` line. Left out
-/// are the cells the older entries already matched on these devices (Bonsai's prefill mixing and
-/// `synthetic-f16`'s `gpu-ub32` tail conflict), and the `qwen35-0.8b` and `exl3-qwen3-0.6b-3.0bpw`
+/// are the cells the older entries already matched on these devices (`synthetic-f16`'s `gpu-ub32` tail conflict), and the `qwen35-0.8b` and `exl3-qwen3-0.6b-3.0bpw`
 /// prompts refused on graph-shape mismatches the emulated reference no longer makes
 /// (`GraphShape`). The refusals in [`RDNA4_REFUSED`] and [`RDNA2_REFUSED`] must match no entry.
 /// The matched entries must be exactly the AMD Windows ones.
@@ -436,5 +314,5 @@ fn the_amd_windows_entries_stay_scoped_to_their_devices() {
             );
         }
     }
-    assert_eq!(checked, 22, "every AMD Windows entry must be checked");
+    assert_eq!(checked, 7, "every AMD Windows entry must be checked");
 }

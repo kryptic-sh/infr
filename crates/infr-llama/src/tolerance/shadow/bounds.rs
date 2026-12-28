@@ -106,7 +106,6 @@ pub struct ShadowBound {
     pub kl_max: f64,
     pub kl_mean: f64,
     pub near_tie: f64,
-    pub route_near_tie_share: f64,
     /// Measured `kl_max` of the emulated reference against the f32 reference (`0.0` if absent).
     pub offset_kl_max: f64,
     /// Measured `kl_mean` of the emulated reference against the f32 reference (`0.0` if absent).
@@ -140,7 +139,6 @@ impl ShadowBound {
             kl_max: scale_bound(offset_kl_max, fl.kl_max),
             kl_mean: scale_bound(offset_kl_mean, fl.kl_mean),
             near_tie: fl.near_tie,
-            route_near_tie_share: fl.route_near_tie_share,
             offset_kl_max,
             offset_kl_mean,
         }

@@ -3,8 +3,7 @@
 
 use super::evaluate::{classify_emulated_error, emulated_lines};
 use super::{
-    Case, DEEP_CANARY_TOKENS, EmulatedOutcome, Event, Log, N_DECODE, Scored, score_routing,
-    try_score_phases,
+    Case, DEEP_CANARY_TOKENS, EmulatedOutcome, Event, Log, N_DECODE, Scored, try_score_phases,
 };
 use crate::seam::{ForcedLogits, ForcedOn, PrefillHead, Routing};
 use crate::tolerance::emulated_runs;
@@ -255,9 +254,8 @@ impl<'a> Reference<'a> {
             ShadowClass::near_tie_for_phase(report, OffsetPhase::Prefill),
             ShadowClass::near_tie_for_phase(report, OffsetPhase::Decode),
         );
-        let route_share = ShadowClass::route_near_tie_share(report);
         match table(report) {
-            Ok(e) => self.emulated_scored(r, reference_run, g, e, kv, near, route_share),
+            Ok(e) => self.emulated_scored(r, reference_run, g, e, kv, near, report),
             Err(refusal) => Ok(EmulatedOutcome::NotEmulated(format!(
                 "the report is refused: {refusal}"
             ))),
@@ -336,8 +334,8 @@ impl<'a> Reference<'a> {
 
     /// [`emulated_outcome`](Self::emulated_outcome) for the table `emulation`, run at `g`'s graph
     /// shape through the oracle (so through the cache, keyed by the table). `near` is
-    /// `(near_first, near_prefill, near_decode)` and `route_share` is the MoE routing near-tie
-    /// multiple of `1 / n_experts`.
+    /// `(near_first, near_prefill, near_decode)`; `report` decides the MoE routing near ties
+    /// ([`shadow::route_score`]).
     ///
     /// `emulation` is run in every [`SumOrder`](infr_cpu::emulation::SumOrder) without its
     /// declared orders (each cached under its own key; `emulation`'s own sum order is replaced).
@@ -366,7 +364,7 @@ impl<'a> Reference<'a> {
         emulation: Emulation,
         kv: Option<(&str, &str)>,
         (near_first, near_prefill, near_decode): (f64, f64, f64),
-        route_share: f64,
+        report: &PrecisionReport,
     ) -> Result<EmulatedOutcome> {
         let steps = r.positions.len() - r.prefill_rows;
         let head = self.case.head(&r.seq[..r.seq.len() - steps]);
@@ -409,11 +407,13 @@ impl<'a> Reference<'a> {
             .transpose()
             .map_err(|e| anyhow!("the f32 emulated reference offset cannot be scored: {e}"))?;
         let routing = match (&run.routing, &g.routing) {
-            (Some(emu_r), Some(_)) => {
+            (Some(emu_r), Some(got)) => {
                 anyhow::ensure!(emu_r.n_expert > 0, "emulated routing reported 0 experts");
-                let near_route = route_share / emu_r.n_expert as f64;
-                score_routing(run, g, near_route)
-                    .map_err(|e| anyhow!("the emulated routing cannot be scored: {e}"))?
+                let mut s =
+                    shadow::route_score(report, emu_r.n_expert, &g.positions, g.prefill_rows);
+                s.add(emu_r, got)
+                    .map_err(|e| anyhow!("the emulated routing cannot be scored: {e}"))?;
+                Some(s)
             }
             (None, None) => None,
             (Some(_), None) => {

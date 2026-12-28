@@ -240,9 +240,11 @@ Under RADV (2026-12-23, `0a37b7bd` against `4a09ec01`) it was also the same for
 the RX 9060 XT (Mesa 26.3.1), and
 `run_decode_of_every_byte_matches_host_exactly` passes on all three. On the RX
 9060 XT every phase of the `Q1_0` and `PTQ1_0` tolerance gates is within its
-emulated bound, at the strictest type where a phase is mixed: worst `kl_max` 10%
-of the bound for `Q1_0` and 23% for `PTQ1_0`. The `PTQ1_0` run exits red on one
-stale known-defect entry, which predates the change
+emulated bound, a mixed phase held against its strictest type (the record does
+not say whether the figures that follow are of that type's floor or of a limit
+computed from an offset): worst `kl_max` 10% of the bound for `Q1_0` and 23% for
+`PTQ1_0`. The `PTQ1_0` run exits red on one stale known-defect entry, which
+predates the change
 ([`emulation-attention-gaps`](../backlog/emulation-attention-gaps.md)).
 
 Device time per dispatch before and after, `e179c15e` against that tree plus the

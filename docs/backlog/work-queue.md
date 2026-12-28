@@ -126,9 +126,7 @@ of coders is a start: each session adjusts it to what its machine carries.
   60's S3 (the missing shapes and the adapter's routes; its runs on other
   drivers go to the machines that have them), S4 and S8; S9 for its two GPUs;
   [`xe1-mx550-beat-llama`](xe1-mx550-beat-llama.md) (Slices 16 to 18);
-  [`qwen35-mixed-decode`](qwen35-mixed-decode.md) and
-  [`qwen35-mx550-mixed-prefill`](qwen35-mx550-mixed-prefill.md) (re-check after
-  S9); [`experimental-int8-kq-warp`](experimental-int8-kq-warp.md);
+  [`experimental-int8-kq-warp`](experimental-int8-kq-warp.md);
   [`xe1-verify-subgroup-width`](xe1-verify-subgroup-width.md);
   [`int8-tests-other-cards`](int8-tests-other-cards.md).
 - **infr-windows-9060xt:** plan 60's S7; the rest of plan 59;

@@ -8,8 +8,8 @@ use infr_core::precision::Math;
 use std::fmt::Write as _;
 
 /// Structured failure atom emitted by [`evaluate_prompt`](super::evaluate_prompt) so
-/// [`known_defects`](crate::tolerance::known_defects) matches exact mixing signatures and bounded
-/// numeric failures without parsing log strings.
+/// [`known_defects`](crate::tolerance::known_defects) matches bounded numeric failures without
+/// parsing log strings.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ShadowFailure {
     /// Emulated offset itself was non-finite or negative (never excused by a known defect).
@@ -26,21 +26,13 @@ pub enum ShadowFailure {
         measured: f64,
         message: String,
     },
-    /// A phase's non-exempt Linear dispatches mixed data types.
-    MixedPhase {
-        phase: &'static str,
-        linear_math: Vec<Math>,
-        message: String,
-    },
 }
 
 impl ShadowFailure {
     /// Human-readable description of this failure (matching [`ShadowVerdict::reasons`]).
     pub fn message(&self) -> &str {
         match self {
-            Self::InvalidOffset { message, .. }
-            | Self::Numeric { message, .. }
-            | Self::MixedPhase { message, .. } => message,
+            Self::InvalidOffset { message, .. } | Self::Numeric { message, .. } => message,
         }
     }
 }
@@ -63,6 +55,10 @@ pub struct ShadowPhaseResult {
     pub mixed: bool,
     /// Sorted canonical `PhaseMath::linear` data types recorded for this phase.
     pub linear_math: Vec<Math>,
+    /// The log line of a mix: its data types and kernels, and the class whose bounds held it.
+    /// Information, not a failure. `first` and `prefill` read one report, so the first of them
+    /// to be scored carries the prefill's.
+    pub mix: Option<String>,
     pub checks: Vec<Check>,
     pub failures: Vec<String>,
 }
@@ -70,12 +66,12 @@ pub struct ShadowPhaseResult {
 /// Shadow verdict for one prompt of one run.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ShadowVerdict {
-    /// Every evaluated phase, routing check (if MoE), and unmixed-phase check passed.
+    /// Every evaluated phase, and routing check (if MoE) passed.
     Pass {
         phases: Vec<ShadowPhaseResult>,
         routing: Option<RouteScore>,
     },
-    /// At least one shadow check failed (metric over bound, mixed phase, or routing flip).
+    /// At least one shadow check failed (metric over bound, or routing flip).
     Fail {
         phases: Vec<ShadowPhaseResult>,
         routing: Option<RouteScore>,
@@ -202,15 +198,18 @@ fn write_phase_lines(out: &mut String, phases: &[ShadowPhaseResult], routing: Op
             p.widest_miss,
             p.mixed,
         );
+        if let Some(mix) = &p.mix {
+            let _ = writeln!(out, "  {mix}");
+        }
     }
     if let Some(rs) = routing {
         let _ = writeln!(
             out,
-            "  routing  flips={} misses={}/{} (near={:.4e}, widest={:.4e})",
+            "  routing  flips={} misses={}/{} (near={}, widest={:.4e})",
             rs.flips.len(),
             rs.misses.len(),
             rs.scored,
-            rs.near_tie,
+            rs.margins(),
             rs.widest_flip(),
         );
     }

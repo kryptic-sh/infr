@@ -6,9 +6,10 @@
 
 On an RX 9060 XT (RADV, Mesa 26.3.1) the first tokens of gemma-3-1b `Q4_K_M` on
 the gate's 12-token prompt are 2.23e-2 (KL max) from the emulated int8
-reference, against a computed limit of 6.36e-3 (plan 23 S9, the strictest bound
-of a mixed phase). It is one of the two causes that keep the card off the new
-gate ([`rdna-mixed-phase-switch`](rdna-mixed-phase-switch.md)).
+reference, against a computed limit of 6.36e-3 (plan 23 S9; a mixed phase's
+limits are in [`gpu-tolerance.md`](../testing/gpu-tolerance.md)). It is one of
+the two causes that keep the card off the new gate
+([`shadow-gate-findings`](shadow-gate-findings.md)).
 
 The int8 multi-row GEMV (`native_mmv_mrow_*`, prefills of 2 to 16 rows) carries
 it. Its size floor `mmv_mrow.min_elems` is 0 by default, on every card. Distance

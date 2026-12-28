@@ -162,7 +162,7 @@ pub enum GateMode {
     TableWithShadow,
     /// Gate each run against its emulated CPU reference using the shadow gate's data-type bounds
     /// (used under opt-in YaRN, whose attention gain is not in `TABLE`). Non-YaRN `TABLE` row
-    /// bounds do not fail the verdict; shadow failures, mixed phases, vacuous emulated checks, and
+    /// bounds do not fail the verdict; shadow failures, vacuous emulated checks, and
     /// missing emulation when a precision report is present do. On a switched device
     /// ([`switch_over::SWITCHED_DEVICES`]) every prompt that is not emulated fails, with or
     /// without a report, unless a known-defect entry accounts for it and another prompt of the
@@ -291,7 +291,7 @@ pub struct Evaluation {
     pub failures: Vec<String>,
     /// The part of `failures` that is a model's row compared with a bound: a metric past its
     /// limit, or an expert selection off the reference's; and, where the shadow gate binds
-    /// ([`GateMode`]), a shadow bound, mixed-phase or routing failure, which on a switched
+    /// ([`GateMode`]), a shadow bound or routing failure, which on a switched
     /// device replaces the row's. Nothing else is in it.
     pub bound_failures: Vec<String>,
     /// What the evaluation could not exercise on this model or device, described: a pass says

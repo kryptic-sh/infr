@@ -4,8 +4,8 @@ use crate::tolerance::gate::{Scored, gpu_config};
 use crate::tolerance::metrics::{RowScore, RunScore};
 use crate::tolerance::shadow::{ShadowRunOutcome, evaluate_prompt};
 use infr_core::precision::{
-    Acc, Act, DispatchTag, Int8Act, Int8Block, Int8Quant, Int8Variant, Math, MinSum, OpRole, Part,
-    Phase, Precision, PrecisionReport, QRound, ScaleType, Weight,
+    Acc, Act, DispatchTag, Int8Block, Int8Quant, Int8Variant, MinSum, OpRole, Part, Phase,
+    Precision, PrecisionReport, QRound, ScaleType, Weight,
 };
 use std::collections::BTreeSet;
 
@@ -152,9 +152,10 @@ fn planted_closed_backlog_id_fails_table_validation() {
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Any,
-        matcher: DefectMatch::MixedPhase {
+        matcher: DefectMatch::Numeric {
             phase: "decode",
-            linear_math: &["F32", "Int8/b32"],
+            metric: "kl_max",
+            max_measured: 1.0e-2,
         },
         note: "test entry",
     };
@@ -176,8 +177,8 @@ fn planted_closed_backlog_id_fails_table_validation() {
         );
     }
 
-    // Bad model, bad config, unsorted/same-class math, non-positive numeric, and broken
-    // NotEmulated excuses are all rejected.
+    // Bad model, bad config, non-positive numeric, and broken NotEmulated excuses are all
+    // rejected.
     let bad_entries = [
         KnownDefect {
             id: "bad-model",
@@ -187,22 +188,6 @@ fn planted_closed_backlog_id_fails_table_validation() {
         KnownDefect {
             id: "bad-config",
             config: "gpu-nonexistent",
-            ..valid_entry
-        },
-        KnownDefect {
-            id: "unsorted-math",
-            matcher: DefectMatch::MixedPhase {
-                phase: "decode",
-                linear_math: &["Int8/b32", "F32"],
-            },
-            ..valid_entry
-        },
-        KnownDefect {
-            id: "same-class-math",
-            matcher: DefectMatch::MixedPhase {
-                phase: "decode",
-                linear_math: &["Int8/b32", "Int8/b32-outlier"],
-            },
             ..valid_entry
         },
         KnownDefect {
@@ -237,85 +222,6 @@ fn planted_closed_backlog_id_fails_table_validation() {
             bad.id
         );
     }
-}
-
-#[test]
-fn known_defect_matches_exact_mixing_signature_and_rejects_different_mix() {
-    let table = [KnownDefect {
-        id: "test-decode-mix",
-        backlog: "mixed-precision-phases",
-        model: "Qwen3-0.6B-Q4_K_M.gguf",
-        config: "gpu",
-        scope: DeviceScope::Any,
-        matcher: DefectMatch::MixedPhase {
-            phase: "decode",
-            linear_math: &["F32", "Int8/b32"],
-        },
-        note: "exact F32 + Int8/b32 decode mix",
-    }];
-
-    let int8_act = Act::Int8 {
-        quant: Q8_PLAIN,
-        fused: false,
-    };
-    let exact_mix_report = PrecisionReport::from_tags(
-        &[
-            linear_tag(Phase::Prefill, 0, int8_act, "native_gemm_mmq_q4k"),
-            linear_tag(Phase::Decode, 0, Act::F32, "native_q4k_rm2_reg"),
-            linear_tag(Phase::Decode, 1, int8_act, "native_mmv_mrow_q4k"),
-        ],
-        &[],
-        &[],
-    );
-    let scores = make_scored(1.50, 1.50, 1.50, 1e-4, 1e-4, 1e-4, None);
-    let verdict = evaluate_prompt(&exact_mix_report, &scores, &scores, None, None);
-    assert!(verdict.is_fail());
-
-    let rep = evaluate_run(
-        &table,
-        "Qwen3-0.6B-Q4_K_M.gguf",
-        "gpu",
-        &RunEnv::coopmat(),
-        &[(0, verdict)],
-        &[],
-    );
-    assert_eq!(rep.matched_known.len(), 1);
-    assert!(
-        rep.matched_known[0]
-            .summary()
-            .contains("known, mixed-precision-phases")
-    );
-    assert!(
-        rep.unexpected_failures.is_empty(),
-        "{:?}",
-        rep.unexpected_failures
-    );
-    assert!(rep.stale_defects.is_empty(), "{:?}", rep.stale_defects);
-
-    // A DIFFERENT mix (adding F16-operand into decode) must NOT match and must trigger both an
-    // unexpected failure AND staleness on the original entry.
-    let different_mix_report = PrecisionReport::from_tags(
-        &[
-            linear_tag(Phase::Prefill, 0, int8_act, "native_gemm_mmq_q4k"),
-            linear_tag(Phase::Decode, 0, Act::F32, "native_q4k_rm2_reg"),
-            linear_tag(Phase::Decode, 1, Act::F16, "native_gemm_warp_q4k"),
-            linear_tag(Phase::Decode, 2, int8_act, "native_mmv_mrow_q4k"),
-        ],
-        &[],
-        &[],
-    );
-    let verdict_diff = evaluate_prompt(&different_mix_report, &scores, &scores, None, None);
-    let rep_diff = evaluate_run(
-        &table,
-        "Qwen3-0.6B-Q4_K_M.gguf",
-        "gpu",
-        &RunEnv::coopmat(),
-        &[(0, verdict_diff)],
-        &[],
-    );
-    assert!(rep_diff.matched_known.is_empty());
-    assert_eq!(rep_diff.unexpected_failures.len(), 1);
-    assert_eq!(rep_diff.stale_defects.len(), 1);
 }
 
 /// With per-row limits the failing row with the largest ratio is not always the one with the
@@ -679,16 +585,17 @@ fn known_not_emulated_defect_matches_reason_and_rejects_other_refusals() {
 #[test]
 fn fixed_run_triggers_stale_known_defect_failure() {
     let table = [KnownDefect {
-        id: "test-fixed-mix",
-        backlog: "mixed-precision-phases",
+        id: "test-fixed-miss",
+        backlog: "shadow-gate-findings",
         model: "Bonsai-1.7B-Q1_0.gguf",
         config: "gpu",
         scope: DeviceScope::CoopmatOnly,
-        matcher: DefectMatch::MixedPhase {
+        matcher: DefectMatch::Numeric {
             phase: "prefill",
-            linear_math: &["F32", "F16-operand"],
+            metric: "kl_max",
+            max_measured: 1e-2,
         },
-        note: "previously mixed",
+        note: "previously over",
     }];
 
     let clean_report = PrecisionReport::from_tags(
@@ -714,11 +621,11 @@ fn fixed_run_triggers_stale_known_defect_failure() {
     assert!(rep.matched_known.is_empty());
     assert!(rep.unexpected_failures.is_empty());
     assert_eq!(rep.stale_defects.len(), 1);
-    assert_eq!(rep.stale_defects[0].id, "test-fixed-mix");
+    assert_eq!(rep.stale_defects[0].id, "test-fixed-miss");
     assert!(
         rep.stale_defects[0]
             .summary()
-            .contains("mixed-precision-phases")
+            .contains("shadow-gate-findings")
     );
 }
 
@@ -731,9 +638,10 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
             model: "Bonsai-1.7B-Q1_0.gguf",
             config: "gpu",
             scope: DeviceScope::CoopmatOnly,
-            matcher: DefectMatch::MixedPhase {
+            matcher: DefectMatch::Numeric {
                 phase: "prefill",
-                linear_math: &["F32", "F16-operand"],
+                metric: "kl_mean",
+                max_measured: 1e-2,
             },
             note: "coopmat only",
         },
@@ -819,16 +727,11 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
         &[(0, pass_clean.clone())],
         &[],
     );
-    // The Xe1 run passes, so exactly the entries scoped to it are applicable and stale; a
-    // RADV-scoped entry leaking in, or a `gpu`-config Xe1 entry going missing, both change
-    // this list.
-    let mut stale_xe1: Vec<&str> = rep_xe1.stale_defects.iter().map(|s| s.id).collect();
-    stale_xe1.sort_unstable();
-    assert_eq!(
-        stale_xe1,
-        ["gemma3-1b-gpu-int8-decode-mixed-xe1"],
-        "staleness on Intel Xe1 ANV must cover exactly its own entries, never the \
-         RADV-scoped ones: {:?}",
+    // The Xe1 run passes and no entry is scoped to it, so a RADV-scoped entry leaking in shows
+    // as a stale one.
+    assert!(
+        rep_xe1.stale_defects.is_empty(),
+        "staleness on Intel Xe1 ANV must never cover the RADV-scoped entries: {:?}",
         rep_xe1.stale_defects
     );
     let rep_win_rdna3 = evaluate_default_run(
@@ -940,8 +843,19 @@ fn office_mx550_env() -> RunEnv {
     }
 }
 
+/// A failed shadow verdict carrying `failures`.
+fn failing(failures: Vec<ShadowFailure>) -> ShadowVerdict {
+    ShadowVerdict::Fail {
+        phases: Vec::new(),
+        routing: None,
+        reasons: Vec::new(),
+        structured_failures: failures,
+    }
+}
+
 /// The cells the office machine's two GPUs actually reported (docs/testing/gpu-tolerance.md,
-/// "Shadow sweeps by device", office-infr, 2026-12-12), replayed through the real table.
+/// "Shadow sweeps by device", office-infr, 2026-12-12), replayed through the real table. The
+/// Xe1 has no cell left.
 /// Every cell must match its entry: a ceiling below the measurement, a mistyped scope string
 /// or a missing entry fails here, without a GPU run.
 /// The MX550 prompt 2 `first` `kl_max` cell was dropped after the Int8 floor re-judge
@@ -953,205 +867,23 @@ fn office_mx550_env() -> RunEnv {
 #[test]
 fn the_office_machine_cells_are_all_accounted_for() {
     let model = "gemma-3-1b-it-Q4_K_M.gguf";
-    let xe1 = office_xe1_env();
     let mx550 = office_mx550_env();
 
-    fn mixed_decode() -> ShadowFailure {
-        mixed_failure("decode", F32_INT8)
-    }
-    fn accounted(model: &str, config: &str, env: &RunEnv, prompts: &[(usize, Vec<ShadowFailure>)]) {
-        let verdicts: Vec<(usize, ShadowVerdict)> = prompts
-            .iter()
-            .map(|(pi, structured_failures)| {
-                (
-                    *pi,
-                    ShadowVerdict::Fail {
-                        phases: Vec::new(),
-                        routing: None,
-                        reasons: Vec::new(),
-                        structured_failures: structured_failures.clone(),
-                    },
-                )
-            })
-            .collect();
-        accounted_verdicts(model, config, env, &verdicts);
-    }
-
     for config in ["gpu", "gpu-ub32"] {
-        accounted(
-            model,
-            config,
-            &xe1,
-            &[
-                (0, vec![mixed_decode()]),
-                (1, vec![mixed_decode()]),
-                (2, vec![mixed_decode()]),
-            ],
-        );
         // The `gpu-ub32` prefill top-1 miss no longer fails, so it has no entry.
         let mut prompt2 = vec![
             numeric("first", "kl_mean", 6.2322e-1),
             numeric("first", "top1", 1.586),
-            mixed_decode(),
         ];
         if config == "gpu" {
             prompt2.push(numeric("prefill", "top1", 1.682));
         }
-        accounted(
-            model,
-            config,
-            &mx550,
-            &[
-                (0, vec![mixed_decode()]),
-                (1, vec![mixed_decode()]),
-                (2, prompt2),
-            ],
-        );
-    }
-}
-
-const B32: Math = Math::Int8(Int8Act::Block32);
-const TWO_CODE: Math = Math::Int8(Int8Act::Block32TwoCode);
-/// The math set Intel Xe1 reports for the `gpu-ub32` prompt 1 prefill of Qwen3.5 and ERNIE.
-const XE1_TAIL_WIDE: &[Math] = &[Math::F32, B32, TWO_CODE];
-
-/// A failed shadow verdict carrying `failures`.
-fn failing(failures: Vec<ShadowFailure>) -> ShadowVerdict {
-    ShadowVerdict::Fail {
-        phases: Vec::new(),
-        routing: None,
-        reasons: Vec::new(),
-        structured_failures: failures,
-    }
-}
-
-/// The Qwen3.5-0.8B mixed phases on the office machine's two GPUs, replayed through the real
-/// table: the `gemv.kq_warp` mixed decode on both, and on the MX550 the mixed prefill of prompts
-/// 1 and 2 too. Every `gpu` cell matches its entry and no applicable entry goes stale. The
-/// `gpu-ub32` cells are replayed by
-/// `the_ub32_tail_mixed_prefill_is_accounted_for_on_the_office_machine`.
-#[test]
-fn the_qwen35_mixed_phases_are_accounted_for_on_the_office_machine() {
-    let mixed = || failing(vec![mixed_failure("decode", F32_INT8)]);
-    let both = || {
-        failing(vec![
-            mixed_failure("prefill", F32_INT8),
-            mixed_failure("decode", F32_INT8),
-        ])
-    };
-    accounted_verdicts(
-        "Qwen3.5-0.8B-Q4_K_M.gguf",
-        "gpu",
-        &office_xe1_env(),
-        &[(0, mixed()), (1, mixed()), (2, mixed())],
-    );
-    accounted_verdicts(
-        "Qwen3.5-0.8B-Q4_K_M.gguf",
-        "gpu",
-        &office_mx550_env(),
-        &[(0, mixed()), (1, both()), (2, both())],
-    );
-}
-
-/// The `gpu-ub32` prompt 1 prefill mix on the office machine's two GPUs: the tail chunk's F32
-/// Linears beside the int8 kernels of the 32-row chunk. Each device's exact observed set
-/// matches its own entry. Without the prefill failure (the tail on the int8 route) that entry,
-/// and only it, goes stale; the other device's set and a foreign driver leave the prefill
-/// failure unexpected. Qwen3.5 also replays its decode mix on all three prompts.
-#[test]
-fn the_ub32_tail_mixed_prefill_is_accounted_for_on_the_office_machine() {
-    let xe1_q3: &[Math] = &[Math::F32, TWO_CODE];
-    let mx550: &[Math] = F32_INT8;
-    // (model, entry id prefix, Xe1 set, MX550 set)
-    let cells: [(&str, &str, &[Math], &[Math]); 4] = [
-        ("Qwen3-0.6B-Q4_K_M.gguf", "qwen3-0.6b", xe1_q3, mx550),
-        ("Qwen3-1.7B-Q4_K_M.gguf", "qwen3-1.7b", xe1_q3, mx550),
-        (
-            "Qwen3.5-0.8B-Q4_K_M.gguf",
-            "qwen35-0.8b",
-            XE1_TAIL_WIDE,
-            mx550,
-        ),
-        (
-            "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
-            "ernie-0.3b-q4",
-            XE1_TAIL_WIDE,
-            mx550,
-        ),
-    ];
-    // Prompt 1 as observed: the prefill mix of `prefill_math` (when the tail still mixes) and,
-    // for Qwen3.5, its decode mix too. Qwen3.5's decode entry also applies on prompts 0 and 2,
-    // so those are replayed or it reports stale.
-    let run = |model: &str, env: &RunEnv, prefill_math: Option<&[Math]>| {
-        let decode = || mixed_failure("decode", F32_INT8);
-        let mut prompt1: Vec<ShadowFailure> = prefill_math
-            .map(|math| mixed_failure("prefill", math))
-            .into_iter()
-            .collect();
-        let mut verdicts = Vec::new();
-        if model.starts_with("Qwen3.5") {
-            prompt1.push(decode());
-            verdicts.push((0, failing(vec![decode()])));
-            verdicts.push((2, failing(vec![decode()])));
-        }
-        // A prompt whose phases all pass is a `Pass`, as a live run reports it.
-        verdicts.push((
-            1,
-            if prompt1.is_empty() {
-                ShadowVerdict::Pass {
-                    phases: Vec::new(),
-                    routing: None,
-                }
-            } else {
-                failing(prompt1)
-            },
-        ));
-        evaluate_default_run(model, "gpu-ub32", env, &verdicts, &[])
-    };
-    let prefill_unexpected = |report: &KnownDefectReport| {
-        report
-            .unexpected_failures
-            .iter()
-            .any(|f| f.contains("prompt 1 shadow: prefill"))
-    };
-    for (model, prefix, xe1_math, mx550_math) in cells {
-        for (env, dev, math, other) in [
-            (office_xe1_env(), "xe1", xe1_math, mx550_math),
-            (office_mx550_env(), "mx550", mx550_math, xe1_math),
-        ] {
-            let ok = run(model, &env, Some(math));
-            assert!(ok.unexpected_failures.is_empty(), "{model} {dev}");
-            assert!(ok.stale_defects.is_empty(), "{model} {dev}");
-            // The tail on the int8 route: no prefill failure, so the device's own prefill
-            // entry is the one left stale.
-            let int8_tail = run(model, &env, None);
-            assert!(int8_tail.unexpected_failures.is_empty(), "{model} {dev}");
-            let stale: Vec<&str> = int8_tail.stale_defects.iter().map(|d| d.id).collect();
-            assert_eq!(
-                stale,
-                [format!("{prefix}-gpu-ub32-int8-prefill-mixed-{dev}")],
-                "{model} {dev}"
-            );
-            // The other device's set is not this device's observed one.
-            assert!(
-                prefill_unexpected(&run(model, &env, Some(other))),
-                "{model} {dev}"
-            );
-            // A foreign driver is out of scope.
-            let foreign = RunEnv {
-                driver: Some("MESA_RADV".into()),
-                ..env
-            };
-            assert!(
-                prefill_unexpected(&run(model, &foreign, Some(math))),
-                "{model} {dev}"
-            );
-        }
+        accounted_verdicts(model, config, &mx550, &[(2, failing(prompt2))]);
     }
 }
 
 /// The office-infr entries are keyed to their own hardware. Widening one scope — to `Any`,
-/// or by dropping `coopmat`/`arch`/`driver` — would excuse the same mixing on a device whose
+/// or by dropping `coopmat`/`arch`/`driver` — would excuse the same miss on a device whose
 /// cells the replay test does not replay, where the live gate only logs an unexpected line.
 /// Every new entry must apply to its own device and to none of the foreign ones.
 #[test]
@@ -1302,7 +1034,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
             );
         }
     }
-    assert_eq!(checked, 22, "every office-infr entry must be checked");
+    assert_eq!(checked, 5, "every office-infr entry must be checked");
 }
 
 /// Replays `verdicts` of one `(model, config)` run through the real table and asserts every
@@ -1335,20 +1067,6 @@ pub(super) fn numeric(phase: &'static str, metric: &'static str, measured: f64) 
         message: format!("{phase} {metric} {measured:e}"),
     }
 }
-
-pub(super) fn mixed_failure(phase: &'static str, linear_math: &[Math]) -> ShadowFailure {
-    ShadowFailure::MixedPhase {
-        phase,
-        linear_math: linear_math.to_vec(),
-        message: format!("{phase} mixes {linear_math:?}"),
-    }
-}
-
-pub(super) const F32_INT8: &[Math] = &[Math::F32, Math::Int8(Int8Act::Block32)];
-pub(super) const F32_F16: &[Math] = &[Math::F32, Math::F16Operand];
-pub(super) const F16_INT8: &[Math] = &[Math::F16Operand, Math::Int8(Int8Act::Block32)];
-pub(super) const F32_F16_INT8: &[Math] =
-    &[Math::F32, Math::F16Operand, Math::Int8(Int8Act::Block32)];
 
 /// The environment a live run of gate configuration `config` reports on a device with
 /// `device`'s capabilities: the configuration's own edit applied to a default engine
@@ -1384,32 +1102,15 @@ pub(super) fn run_env_for(config: &str, device: &RunEnv) -> RunEnv {
     }
 }
 
-/// Every non-PASS cell the RX 9060 XT (RDNA4, RADV, Mesa 26.3.1) reported in the shadow sweep of
-/// 2026-12-12 (docs/testing/gpu-tolerance.md, "Shadow sweeps by device", "linux-9060xt"), replayed
-/// through the real table, the cells existing entries cover included. Each `(model, config)` is one
-/// run: every cell must match an entry and every entry applicable to it must match a cell. Every
-/// entry that applies to the card must also have been hit, except those of a model the run skipped,
-/// or the replay is missing a run. The three Bonsai-2 2B GGUFs were not cached for that sweep;
-/// their cells come from the later run at `fa312854` (the same "linux-9060xt" subsection) and are
-/// replayed with the rest. The `ub32` prompt 1 "conflicted op" refusals that the sweep and that run
-/// reported are not among the replayed cells: the per-forward emulation removed them, and each must
-/// match no entry.
-///
-/// Some `lfm3-q4` cells depart from the sweep and follow the runs under the shipped tuning: `gpu`
-/// prompt 0 prefill mixes F16-operand and Int8/b32, `gpu-ub32` prompt 1 prefill mixes F32,
-/// F16-operand and Int8/b32, and `gpu-ub32` prompt 0 replays its decode only, since no entry
-/// matches its prefill.
-///
-/// The `lfm3-f16` and `synthetic-f16` cells are not replayed: on RDNA4 RADV the
-/// `radv-rdna4-float-coopmat-off` tuning row runs F16 prefill on the fma GEMM, which is F32 linear
-/// math and passes.
-///
-/// The `lfm3-q4` `gpu-float*` prompt 0 first `kl_mean` cell of that sweep is not replayed here: the
-/// `radv-rdna4-coopmat-fresh-acc` row takes it inside its shadow bound, so the run env carries
-/// `coopmat_fresh_acc` and the `-nofa` entries do not apply
-/// (`the_lfm3_q4_first_kl_mean_cells_follow_the_fresh_acc_setting` replays it with the row off).
+/// The shadow sweeps of the RX 9060 XT (RDNA4, RADV, Mesa 26.3.1) reported mixed data types,
+/// which are no failures, and `ub32` prompt 1 "conflicted op" refusals that the per-forward
+/// emulation removed (docs/testing/gpu-tolerance.md, "Shadow sweeps by device", "linux-9060xt").
+/// Each of those refusals must match no entry, and no entry applies to the shipped card: one that
+/// did would be reported stale on a clean run.
+/// (`the_lfm3_q4_first_kl_mean_cells_follow_the_fresh_acc_setting` covers the entries that apply
+/// with the `radv-rdna4-coopmat-fresh-acc` row off.)
 #[test]
-fn the_rx_9060_xt_cells_are_all_accounted_for() {
+fn no_entry_excuses_a_refusal_or_applies_to_the_shipped_rx_9060_xt() {
     let rdna4 = RunEnv {
         has_f16_coopmat: true,
         float_coopmat: false,
@@ -1421,9 +1122,7 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
         integrated: None,
         device_id: None,
     };
-    let bonsai = "Bonsai-1.7B-Q1_0.gguf";
     let ernie = "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf";
-    let gemma3 = "gemma-3-1b-it-Q4_K_M.gguf";
     let lfm3_q4 = "LFM3-1.7B-Q4_K_M.gguf";
     let qwen3_06 = "Qwen3-0.6B-Q4_K_M.gguf";
     let qwen3_17 = "Qwen3-1.7B-Q4_K_M.gguf";
@@ -1431,74 +1130,6 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
     let bonsai2_q2_0 = "Ternary-Bonsai-2-2B-Q2_0.gguf";
     let bonsai2_pq2_0 = "Ternary-Bonsai-2-2B-PQ2_0.gguf";
     let bonsai2_ptq1_0 = "Ternary-Bonsai-2-2B-PTQ1_0.gguf";
-    let dec = || vec![mixed_failure("decode", F32_INT8)];
-    let pre = |math| vec![mixed_failure("prefill", math)];
-    let pre_dec = |math| {
-        vec![
-            mixed_failure("prefill", math),
-            mixed_failure("decode", F32_INT8),
-        ]
-    };
-
-    type Run = (&'static str, &'static str, Vec<(usize, Vec<ShadowFailure>)>);
-    let mut runs: Vec<Run> = vec![
-        (ernie, "gpu", vec![(0, dec()), (1, dec()), (2, dec())]),
-        (ernie, "gpu-ub32", vec![(0, dec()), (2, dec())]),
-        (
-            lfm3_q4,
-            "gpu",
-            vec![
-                (0, pre_dec(F16_INT8)),
-                (1, pre_dec(F32_F16)),
-                (2, pre_dec(F32_F16)),
-            ],
-        ),
-        (
-            lfm3_q4,
-            "gpu-ub32",
-            vec![
-                (0, dec()),
-                (1, pre_dec(F32_F16_INT8)),
-                (2, pre_dec(F32_F16)),
-            ],
-        ),
-        (
-            qwen3_17,
-            "gpu",
-            vec![(0, pre_dec(F16_INT8)), (1, dec()), (2, dec())],
-        ),
-        (
-            qwen3_17,
-            "gpu-ub32",
-            vec![(0, pre_dec(F16_INT8)), (2, dec())],
-        ),
-        (qwen3_06, "gpu", vec![(0, dec()), (1, dec()), (2, dec())]),
-        (qwen3_06, "gpu-ub32", vec![(0, dec()), (2, dec())]),
-        (
-            gemma3,
-            "gpu",
-            vec![(0, pre_dec(F16_INT8)), (1, dec()), (2, dec())],
-        ),
-        (
-            gemma3,
-            "gpu-ub32",
-            vec![(0, pre_dec(F16_INT8)), (1, dec()), (2, dec())],
-        ),
-    ];
-    for config in ["gpu", "gpu-ub32", "gpu-float-static"] {
-        runs.push((
-            bonsai,
-            config,
-            vec![(0, pre(F32_F16)), (1, pre(F32_F16)), (2, pre(F32_F16))],
-        ));
-    }
-    for config in ["gpu-float", "gpu-float-ub32", "gpu-float-static"] {
-        runs.push((
-            lfm3_q4,
-            config,
-            vec![(0, pre(F32_F16)), (1, pre(F32_F16)), (2, pre(F32_F16))],
-        ));
-    }
     // No entry may excuse these refusals: one that comes back is a regression. The
     // `gpu_seam_tolerance` gate only logs an unexpected refusal under its default
     // `GateMode::TableWithShadow`; it does not fail on it.
@@ -1529,46 +1160,12 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
         );
     }
 
-    let mut hit_ids = BTreeSet::new();
-    for (model, config, prompts) in runs {
-        let env = &run_env_for(config, &rdna4);
-        let verdicts: Vec<(usize, ShadowVerdict)> = prompts
-            .into_iter()
-            .map(|(pi, structured_failures)| {
-                let verdict = ShadowVerdict::Fail {
-                    phases: Vec::new(),
-                    routing: None,
-                    reasons: Vec::new(),
-                    structured_failures,
-                };
-                (pi, verdict)
-            })
-            .collect();
-        let report = evaluate_default_run(model, config, env, &verdicts, &[]);
-        assert!(
-            report.unexpected_failures.is_empty(),
-            "{model} {config}: a cell matched no entry: {:?}",
-            report.unexpected_failures
-        );
-        assert!(
-            report.stale_defects.is_empty(),
-            "{model} {config}: an applicable entry never matched: {:?}",
-            report.stale_defects
-        );
-        hit_ids.extend(report.matched_known.iter().map(|m| m.id));
-    }
-    // Every entry that applies to the card must have been reached: a replay that skips a run
-    // passes the two checks above vacuously. The EXL3 model is not cached on this machine.
     for defect in KNOWN_DEFECTS {
-        if defect.scope.matches(&run_env_for(defect.config, &rdna4))
-            && defect.model != "exl3-qwen3-0.6b-3.0bpw"
-        {
-            assert!(
-                hit_ids.contains(defect.id),
-                "{} applies to the RX 9060 XT but no replayed cell matched it",
-                defect.id
-            );
-        }
+        assert!(
+            !defect.scope.matches(&run_env_for(defect.config, &rdna4)),
+            "{} applies to the shipped RX 9060 XT",
+            defect.id
+        );
     }
 }
 
@@ -1599,16 +1196,14 @@ fn the_lfm3_q4_first_kl_mean_cells_follow_the_fresh_acc_setting() {
         reasons: Vec::new(),
         structured_failures: failures,
     };
-    let pre = || verdict(vec![mixed_failure("prefill", F32_F16)]);
-    let pre_first = || {
-        verdict(vec![
-            numeric("first", "kl_mean", 2.8232e-5),
-            mixed_failure("prefill", F32_F16),
-        ])
+    let pass = || ShadowVerdict::Pass {
+        phases: Vec::new(),
+        routing: None,
     };
+    let pre_first = || verdict(vec![numeric("first", "kl_mean", 2.8232e-5)]);
     let mut nofa_ids = BTreeSet::new();
     for config in ["gpu-float", "gpu-float-ub32", "gpu-float-static"] {
-        let prompts = [(0, pre_first()), (1, pre()), (2, pre())];
+        let prompts = [(0, pre_first()), (1, pass()), (2, pass())];
         let env = run_env_for(config, &rdna4(false));
         let report = evaluate_default_run(model, config, &env, &prompts, &[]);
         assert!(
@@ -1644,7 +1239,7 @@ fn the_lfm3_q4_first_kl_mean_cells_follow_the_fresh_acc_setting() {
             "{config} with fresh_acc on: only the first kl_mean cell is unexpected: {:?}",
             report.unexpected_failures
         );
-        let clean = [(0, pre()), (1, pre()), (2, pre())];
+        let clean = [(0, pass()), (1, pass()), (2, pass())];
         let report = evaluate_default_run(model, config, &env, &clean, &[]);
         assert!(
             report.unexpected_failures.is_empty() && report.stale_defects.is_empty(),
@@ -1660,7 +1255,7 @@ fn the_lfm3_q4_first_kl_mean_cells_follow_the_fresh_acc_setting() {
     };
     for config in ["gpu-float", "gpu-float-ub32", "gpu-float-static"] {
         let env = run_env_for(config, &no_quant);
-        let clean = [(0, pre()), (1, pre()), (2, pre())];
+        let clean = [(0, pass()), (1, pass()), (2, pass())];
         let report = evaluate_default_run(model, config, &env, &clean, &[]);
         assert!(
             report.unexpected_failures.is_empty() && report.stale_defects.is_empty(),
@@ -1842,7 +1437,7 @@ fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
             );
         }
     }
-    assert_eq!(checked, 20, "every RX 9060 XT entry must be checked");
+    assert_eq!(checked, 3, "every RX 9060 XT entry must be checked");
 }
 
 /// The Qwen3 `ub32` tail-conflict entries are kept one per device class, and each class's machine
@@ -2135,19 +1730,12 @@ fn is_on(param: &str, device: &FixtureDevice) -> bool {
     resolved.value == "true"
 }
 
-/// The Xe1 and MX550 entries are caused by a `gemv.kq_warp` row, or were measured on that row's
-/// device only. Each applies to a device the table turns it on for and to no other: a wider scope
-/// goes stale on the rest of the architecture bucket, and fails the gate there. And each such
-/// device, or one that `gemv.kq_fma` puts on a float one-row GEMV, has an entry, though not every
-/// entry: one that gains a row brings entries of its own. The ERNIE entries are left out: their
-/// float Linear comes from the `mmv_mrow.max_out_f` ceiling, which every device has, not from
-/// these rows.
+/// The MX550 entries were measured with a `gemv.kq_warp` row on: each applies to a fixture device
+/// the table turns it on for and to no other one of its architecture bucket.
 #[test]
 fn the_kq_warp_entries_apply_exactly_where_a_row_turns_it_on() {
     let devices = fixture_devices();
-    let mut covered = std::collections::BTreeSet::new();
     let mut checked = 0;
-    let mut kept_out = 0;
     for defect in KNOWN_DEFECTS {
         let DeviceScope::Targeted {
             arch: Some(arch @ ("IntelXe1" | "NvidiaPreTuring")),
@@ -2156,9 +1744,6 @@ fn the_kq_warp_entries_apply_exactly_where_a_row_turns_it_on() {
         else {
             continue;
         };
-        if defect.backlog == "mrow-tail-mixed-phase" {
-            continue;
-        }
         checked += 1;
         let mut applies = 0;
         for device in devices.iter().filter(|d| d.env.arch == Some(arch)) {
@@ -2170,24 +1755,11 @@ fn the_kq_warp_entries_apply_exactly_where_a_row_turns_it_on() {
                     device.id
                 );
                 applies += 1;
-                covered.insert(device.id);
-            } else {
-                kept_out += 1;
             }
         }
         assert!(applies > 0, "{} applies to no fixture device", defect.id);
     }
     assert!(checked > 0, "no entry was checked");
-    assert!(kept_out > 0, "no entry leaves out a device of its bucket");
-    for device in devices.iter().filter(|d| d.env.arch.is_some()) {
-        for param in ["gemv.kq_warp", "gemv.kq_fma"] {
-            assert!(
-                !is_on(param, device) || covered.contains(device.id),
-                "{param} is on for {}, which has no known-defect entry",
-                device.id
-            );
-        }
-    }
 }
 
 /// The entries a clean run of `model` under `config` on `env` reports as stale.
@@ -2223,7 +1795,7 @@ fn another_pre_turing_nvidia_is_not_held_to_the_mx550_entries() {
     });
     let mut checked = 0;
     for defect in KNOWN_DEFECTS {
-        if !defect.id.ends_with("-mx550") || defect.backlog == "mrow-tail-mixed-phase" {
+        if !defect.id.ends_with("-mx550") {
             continue;
         }
         checked += 1;
@@ -2237,38 +1809,4 @@ fn another_pre_turing_nvidia_is_not_held_to_the_mx550_entries() {
         }
     }
     assert!(checked > 0, "no MX550 entry was checked");
-}
-
-/// The integrated Xe1's entries hold integrated parts alone, ERNIE's included: a discrete Arc
-/// (the A750, `0x56a1`), or an Xe1 whose backend does not say which it is, matches none of them,
-/// and a clean run there reports none of them stale.
-#[test]
-fn a_discrete_arc_is_not_held_to_the_integrated_xe1_entries() {
-    let xe1 = office_xe1_env();
-    let arc = RunEnv {
-        integrated: Some(false),
-        device_id: Some(0x56a1),
-        ..office_xe1_env()
-    };
-    let unsaid = RunEnv {
-        integrated: None,
-        ..office_xe1_env()
-    };
-    let mut checked = 0;
-    for defect in KNOWN_DEFECTS.iter().filter(|d| d.id.ends_with("-xe1")) {
-        checked += 1;
-        let stale = |env: &RunEnv| stale_after_a_clean_run(defect.model, defect.config, env);
-        assert!(defect.scope.matches(&xe1), "{} on its device", defect.id);
-        assert!(stale(&xe1).contains(&defect.id), "{}", defect.id);
-        for env in [&arc, &unsaid] {
-            let integrated = env.integrated;
-            assert!(
-                !defect.scope.matches(env),
-                "{} on {integrated:?}",
-                defect.id
-            );
-            assert!(!stale(env).contains(&defect.id), "{}", defect.id);
-        }
-    }
-    assert!(checked > 0, "no Xe1 entry was checked");
 }

@@ -22,7 +22,7 @@ were not settled on Vulkan. Found by reading; nothing was timed.
 - **A vocabulary-wide quantized `lm_head` at 2 to 4 rows** (speculative verify)
   takes the multi-row GEMV: `mmv_mrow.max_out_f` keeps it off int8, but the
   narrow band ignores the output ceiling, so the dequant GEMV runs. Metal gained
-  8% by sending it to GEMM. See also
-  [`mrow-tail-mixed-phase`](mrow-tail-mixed-phase.md).
+  8% by sending it to GEMM. ERNIE-0.3B's tied Q6_K head takes it, in F32, on a
+  3-row prefill tail (the Xe1 and the MX550).
 
 What it would take: the RX 7900 XTX and RX 9060 XT.

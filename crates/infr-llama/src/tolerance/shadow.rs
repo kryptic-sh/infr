@@ -28,14 +28,23 @@
 //! its natural rounding noise; under opt-in YaRN the offset automatically absorbs YaRN's
 //! attention gain.
 //!
-//! Metrics judged are those the offset budgets ([`super::offsets`]) hold, plus unmixed phases:
+//! Metrics judged are those the offset budgets ([`super::offsets`]) hold:
 //! - `kl_max` and `kl_mean` per phase (`first`, `prefill`, `decode`),
 //! - zero top-1 disagreements above a fixed per-class near-tie exemption (in nats), with
 //!   [`MIN_TOP1_SCORED`] anti-vacuity across the run's emulated prompts on `prefill` and `decode`,
 //! - on routed-expert (MoE) models, zero routing flips past a fixed multiple of the uniform
-//!   expert share (`1 / n_experts`), with [`MIN_TOP1_SCORED`] anti-vacuity, and
-//! - unmixed phases (`PhaseMath::mixed()` must be `false`, honoring the declared f32-router
-//!   exemption).
+//!   expert share (`1 / n_experts`), with [`MIN_TOP1_SCORED`] anti-vacuity.
+//!
+//! A phase whose Linears mix data types (`PhaseMath::mixed()`, honoring the declared f32-router
+//! exemption and the F32-stored-weight exemption) is scored like any other, and its fixed limits
+//! (KL floors, top-1 margin, routing share) are the strictest among the types those Linears
+//! computed in, each combined with the phase's KV cache as above ([`ShadowClass::for_phase`],
+//! which says where the computed part comes from); routers, F32-stored weights and attention are
+//! not among them. The mix is printed with its types and kernels, as information.
+//!
+//! Routing is judged per phase too: a position's near tie is its phase's share
+//! ([`ShadowClass::route_near_tie_shares`]), and only a phase that mixes moves off the share the
+//! coarsest class over the whole run has.
 
 use super::gate::Scored;
 use super::known_defects::{self, KNOWN_DEFECTS, KnownDefect, KnownDefectReport, RunEnv};
@@ -52,13 +61,43 @@ mod verdict;
 
 pub use bounds::{SHADOW_FLOORS, SHADOW_KL_MULTIPLE, ShadowBound, ShadowFloor, floor};
 pub use class::ShadowClass;
+use class::own_math;
 pub use verdict::{ShadowFailure, ShadowPhaseResult, ShadowVerdict};
+
+/// The empty [`RouteScore`] the emulated gate scores a run's routing into, at the shares
+/// [`ShadowClass::route_near_tie_shares`] gives `report` over `n_expert` experts. `positions` and
+/// `prefill_rows` are the run's: its decode starts where its logit rows do, at
+/// `positions[prefill_rows]`, the boundary the KL and top-1 phases are split at. A run with no
+/// prefill row fed its whole prompt through per-token forwards, which report as decode.
+pub fn route_score(
+    report: &PrecisionReport,
+    n_expert: usize,
+    positions: &[usize],
+    prefill_rows: usize,
+) -> RouteScore {
+    let (prefill, decode) = ShadowClass::route_near_tie_shares(report);
+    let (prefill, decode) = (prefill / n_expert as f64, decode / n_expert as f64);
+    let decode_from = match prefill_rows {
+        0 => Some(0),
+        n => positions.get(n).copied(),
+    };
+    match decode_from {
+        Some(0) => RouteScore::new(decode),
+        // No decode row, or one share for both phases: one margin, and no position to name.
+        None => RouteScore::new(prefill),
+        Some(_) if prefill == decode => RouteScore::new(prefill),
+        Some(from) => RouteScore {
+            later: Some((from, decode)),
+            ..RouteScore::new(prefill)
+        },
+    }
+}
 
 /// Evaluate one emulated prompt against the shadow gate.
 ///
 /// `gpu_vs_emu` must have been scored with the per-phase near-tie thresholds returned by
 /// [`ShadowClass::near_tie_for_phase`] for `report`, and `routing` (when present on MoE models)
-/// with `ShadowClass::route_near_tie_share(report) / n_experts`.
+/// into a [`route_score`] of `report`.
 ///
 /// `floor`, when given, is the per-row spread of the emulated reference's summation orders and
 /// product contractions ([`OrderFloor`]); it raises each row's `kl_max` limit to the floor there
@@ -80,7 +119,7 @@ pub fn evaluate_prompt(
     let mut phases = Vec::with_capacity(3);
     let mut reasons = Vec::new();
     let mut structured_failures = Vec::new();
-    let mut reported_prefill_mixed = false;
+    let mut reported_prefill_mix = false;
 
     for (phase, gpu_s, off_s) in [
         (OffsetPhase::First, &gpu_vs_emu.first, &ref_vs_emu.first),
@@ -101,10 +140,7 @@ pub fn evaluate_prompt(
             "shadow phase {phase} ({class}) scored at near_tie {} instead of {}",
             gpu_s.near_tie, bound.near_tie
         );
-        let phase_math = match phase {
-            OffsetPhase::First | OffsetPhase::Prefill => &report.prefill,
-            OffsetPhase::Decode => &report.decode,
-        };
+        let phase_math = own_math(report, phase);
         let mixed = phase_math.mixed();
 
         let finite_at_most = |metric: &'static str, measured: f64, limit: f64| Check {
@@ -204,42 +240,32 @@ pub fn evaluate_prompt(
                 message: msg,
             });
         }
-        if mixed {
-            // `first` and `prefill` both read `report.prefill`; report the prefill mixed failure
-            // once per prompt rather than duplicating it under both `first` and `prefill`.
-            let emit = match phase {
+        // `first` and `prefill` both read `report.prefill`: its mix is logged once per prompt.
+        let logs_mix = mixed
+            && match phase {
                 OffsetPhase::First | OffsetPhase::Prefill => {
-                    let first_time = !reported_prefill_mixed;
-                    reported_prefill_mixed = true;
-                    first_time
+                    !std::mem::replace(&mut reported_prefill_mix, true)
                 }
                 OffsetPhase::Decode => true,
             };
-            if emit {
-                let phase_label = match phase {
-                    OffsetPhase::First | OffsetPhase::Prefill => "prefill",
-                    OffsetPhase::Decode => "decode",
-                };
-                let dtypes: Vec<String> =
-                    phase_math.linear.iter().map(ToString::to_string).collect();
-                let kernels: Vec<String> = phase_math
-                    .linear_kernels()
-                    .into_iter()
-                    .map(|(m, k)| format!("{k}={m}"))
-                    .collect();
-                let msg = format!(
-                    "{phase_label} [{class}]: mixed Linear data types ({}; kernels: {})",
-                    dtypes.join(" "),
-                    kernels.join(", ")
-                );
-                phase_failures.push(msg.clone());
-                structured_failures.push(ShadowFailure::MixedPhase {
-                    phase: phase_label,
-                    linear_math: phase_math.linear.clone(),
-                    message: msg,
-                });
-            }
-        }
+        let mix = logs_mix.then(|| {
+            let phase_label = match phase {
+                OffsetPhase::First | OffsetPhase::Prefill => "prefill",
+                OffsetPhase::Decode => "decode",
+            };
+            let dtypes: Vec<String> = phase_math.linear.iter().map(ToString::to_string).collect();
+            let kernels: Vec<String> = phase_math
+                .linear_kernels()
+                .into_iter()
+                .map(|(m, k)| format!("{k}={m}"))
+                .collect();
+            format!(
+                "{phase_label} [{class}]: mixed Linear data types ({}; kernels: {}), held to \
+                 the {class} fixed limits",
+                dtypes.join(" "),
+                kernels.join(", ")
+            )
+        });
 
         reasons.extend(phase_failures.iter().cloned());
         phases.push(ShadowPhaseResult {
@@ -256,6 +282,7 @@ pub fn evaluate_prompt(
             widest_miss: gpu_s.widest_miss,
             mixed,
             linear_math: phase_math.linear.clone(),
+            mix,
             checks,
             failures: phase_failures,
         });
@@ -268,7 +295,7 @@ pub fn evaluate_prompt(
             structured_failures.push(ShadowFailure::Numeric {
                 phase: "routing",
                 metric: "route_flips",
-                measured: rs.widest_flip(),
+                measured: rs.widest_miss(),
                 message: msg,
             });
         }
@@ -338,7 +365,7 @@ pub struct ShadowRunOutcome {
     pub decode: ShadowPhaseTotals,
     /// Merged MoE routing counts across emulated prompts, when routing is present.
     pub routing: Option<ShadowRouteTotals>,
-    /// Per-prompt bound/mixed/routing failures (raw, before known-defect classification).
+    /// Per-prompt bound/routing failures (raw, before known-defect classification).
     pub bound_failures: Vec<String>,
     /// Run-level vacuity failures (`top1_scored < MIN_TOP1_SCORED`,
     /// `route_scored < MIN_TOP1_SCORED`).

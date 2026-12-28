@@ -23,7 +23,10 @@ Open:
   build's profile was level (550 ms against 556 ms over 8 tokens, one run each,
   commit `8de72ce62`, Mesa 26.3.1; the model was not noted), while timed
   replayed decode loses from 16k.
-- The four-head decode build still spills; holding half the keys was not enough.
+- The single-subgroup four-head decode build (`attn_decode_g4{,_dynac}`) still
+  spills; holding half the keys was not enough. The default on discrete Intel
+  Xe1 under Mesa ANV is now the two-phase row-split build
+  (`attn_decode_g4_rowsplit{,_dynac}`), which compiles with 0:0 spills:fills.
 - The 16-lane `attn_mrows` build still has 13 spills and 89 fills.
 - Discrete Xe1 has no `attn_mrows` settings: `attn_mrows.subgroup` stays 32.
 - No sweep of the other kernels that pin 32 lanes for spills and fills. This

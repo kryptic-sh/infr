@@ -397,8 +397,8 @@ times its value. Forcing `16` on RX 7900 XTX RADV (`Vulkan0`, 2026-11-23) passed
 
 ### `attn_split.decode_gqa_heads`
 
-- **Type / default:** `auto`, `1`, `2`, `4`, or a ladder (`1@0;2@1;4@4`; see
-  [`../kernel-tuning.md`](../kernel-tuning.md#ladder-values)). Default `"2"`
+- **Type / default:** `auto`, `1`, `2`, `4`, `8`, or a ladder (`1@0;2@1;4@4`;
+  see [`../kernel-tuning.md`](../kernel-tuning.md#ladder-values)). Default `"2"`
   (promoted cross-tier win across discrete AMD RDNA3, integrated AMD RDNA2,
   integrated Intel Xe1, and NVIDIA MX550). Built-in ladder rows: `auto`
   (`1@0;2@1;4@4`) on RX 7900 XTX RADV (`radv-rx7900xtx-decode-gqa-ladder`),
@@ -408,9 +408,17 @@ times its value. Forcing `16` on RX 7900 XTX RADV (`Vulkan0`, 2026-11-23) passed
   (`nvidia-mx550-decode-gqa-ladder`).
 
 Query heads of one KV group a decode split-K workgroup (`attn_decode`) takes at
-`hd=128` without a sliding window (`attn_decode_g2`, `attn_decode_g4`; layers
-where the step does not divide `nh / nkv` take the largest of `2` and `1` that
-does). `auto` evaluates `1@0;2@1;4@4` over
+`hd=64` (up to `8`) and `hd=128` (up to `4`) without a sliding window
+(`attn_decode_hd64_g2`/`_g4`/`_g8`, `attn_decode_g2`/`_g4`, or
+`attn_decode_g4_rowsplit` when `attn_decode.g4_rowsplit` is enabled at `hd=128`,
+which raises any grouped `>= 2` step to `4` on 4:1+ `hd=128` layers while
+leaving `hd=64` untouched, so forcing 2 heads on a 4:1+ `hd=128` layer requires
+`attn_decode.g4_rowsplit=false`; layers where the step does not divide
+`nh / nkv` take the largest built count that does). Without
+`attn_decode.g4_rowsplit`, each head's arithmetic is that of 1; the row-split
+4-head build sums its `P·V` pass in another order, and all builds are held to
+the CPU reference within their computed bound. `auto` evaluates `1@0;2@1;4@4`
+(`2@0;4@4` at `hd=64`) over
 `(kv_len * nkv * hd * element_size * 2) / device.llc_bytes` (settling
 `device.llc_bytes` before recording if needed;
 [`perf/vulkan-decode.md`](../perf/vulkan-decode.md)). Pays once K/V exceeds LLC
@@ -516,7 +524,9 @@ stays discrete-only.
 
 ### `attn_decode.g4_rowsplit`
 
-- **Type / default:** `bool`, default `false` on every device.
+- **Type / default:** `bool`, default `false`; `true` on discrete Intel Xe1
+  under Mesa ANV via `intel-xe1-discrete-decode-g4-rowsplit` (leaving
+  `attn_split.decode_gqa_heads` at its default `"2"`).
 
 At head dim 128 without a sliding window, raises any grouped
 `attn_split.decode_gqa_heads` step (`>= 2`) to 4 query heads per workgroup on
@@ -533,11 +543,69 @@ P·V phase across the 4 subgroups for L1D V reuse. Compiled by Mesa 26.3.3 ANV
 instructions, 147:568 spills:fills), whereas `attn_decode_g4_rowsplit` compiles
 to 1,043 instructions with 0:0 spills:fills (`attn_decode_g4_rowsplit_dynac`:
 1,072 instructions, 0:0 spills:fills). Shapes outside head dim 128 (including
-head dim 64), sliding-window layers, explicit 1-head steps, and 2:1 layers are
-unchanged; setting `attn_decode.g4_rowsplit=false` reverts cleanly to whatever
-`attn_split.decode_gqa_heads` selects. On a device that cannot pin subgroup size
+head dim 64), sliding-window layers, explicit 1-head steps, and 2-head GQA
+models (such as Qwen3-0.6B and Qwen3-1.7B, which stay on
+`attn_decode_g2_dynac_short`) are unchanged. Setting
+`attn_decode.g4_rowsplit=false` alone on discrete Xe1 reverts cleanly to the
+2-head short-pipeline build (`attn_decode.short_pipeline = "hd128"` with default
+`attn_split.decode_gqa_heads = "2"`). On a device that cannot pin subgroup size
 32 or that runs the wave64 path, the parameter resolves back to `false` with the
 reason in `infr tune show`.
+
+Decode on an Arc A750 under Mesa 26.3.3 ANV (`tg64`, 2026-12-28, under
+`gatr perf`; parent release build at `f627af3be` default tuning running
+`attn_decode_g2_dynac_short` against row-split release build at `811c221e7` with
+`attn_decode.g4_rowsplit=true,attn_split.decode_gqa_heads=4` running
+`attn_decode_g4_rowsplit_dynac`; order `llama.cpp`, before, after, after,
+before, `llama.cpp`; discarded warm-up at `d0`; `-r 6` at `d0`, `-r 5` at
+`d4096`, `-r 4` from `d16384`, first repetition dropped for both tools; all
+halves within 0.00% to 0.76%). `llama.cpp` is `5090ef2882aa` for Qwen3-8B and
+ERNIE-4.5-0.3B-PT, and `llama.cpp-bonsai` `30256a29ac56` for Ternary-Bonsai-8B:
+
+| Model                       | GQA | Depth | llama.cpp t/s | Before t/s | After t/s | after/before |
+| --------------------------- | --- | ----- | ------------- | ---------- | --------- | ------------ |
+| Qwen3-8B Q4_K_M             | 4   | 0     | 49.67         | 50.45      | 51.12     | 1.013        |
+| Qwen3-8B Q4_K_M             | 4   | 4096  | 41.04         | 39.06      | 41.57     | 1.064        |
+| Qwen3-8B Q4_K_M             | 4   | 16384 | 26.87         | 24.03      | 27.33     | 1.137        |
+| ERNIE-4.5-0.3B-PT Q4_K_M    | 8   | 0     | 243.74        | 433.82     | 445.53    | 1.027        |
+| ERNIE-4.5-0.3B-PT Q4_K_M    | 8   | 4096  | 190.18        | 272.78     | 288.48    | 1.058        |
+| ERNIE-4.5-0.3B-PT Q4_K_M    | 8   | 16384 | 113.49        | 128.36     | 139.50    | 1.087        |
+| ERNIE-4.5-0.3B-PT Q4_K_M\*  | 8   | 32768 | 74.85         | 73.96      | 97.77     | 1.322        |
+| Ternary-Bonsai-8B Q2_0_g64  | 4   | 0     | 80.79         | 70.22      | 72.04     | 1.026        |
+| Ternary-Bonsai-8B Q2_0_g64  | 4   | 4096  | 57.64         | 50.05      | 54.38     | 1.087        |
+| Ternary-Bonsai-8B Q2_0_g64  | 4   | 16384 | 32.70         | 27.79      | 32.21     | 1.159        |
+| Ternary-Bonsai-8B Q2_0_g64† | 4   | 32768 | 20.77         | 17.79      | 21.66     | 1.218        |
+
+\*Measured on `49270596e` default against `a7b684f38`
+(`measured/attn-g4-rowsplit-4`, no `INFR_TUNE`, same protocol); re-confirmed on
+`ac4acce21` default against `4529d60fa` (`measured/attn-g4-rowsplit-6`, no
+`INFR_TUNE`, `attn_decode.g4_rowsplit = true` alone: `Qwen3-8B` `d16384`
+`24.24 -> 27.54`, `1.136x`, halves `0.01%/0.01%`, `llama.cpp` `26.76`; `ERNIE`
+`d32768` `73.79 -> 97.44`, `1.320x`, halves `0.11%/0.02%`, `llama.cpp` `75.02`)
+and on `4f3889917` default against `48efb3414` (`measured/attn-g4-rowsplit-5`,
+no `INFR_TUNE`: `Qwen3-8B` `d16384` `24.14 -> 27.38`, `1.134x`, halves
+`0.01%/0.02%`; `ERNIE` `d32768` `74.12 -> 97.77`, `1.319x`, halves
+`0.12%/0.09%`). †Measured on `8ffc31cb8` default against `844822807`
+(`measured/attn-g4-rowsplit-3`, no `INFR_TUNE`, where `Qwen3-8B` `d16384` was
+`1.134x` and `ERNIE` `d32768` was `1.320x`; earlier on `5aa099387` against
+`8987eadd4`, `Qwen3-8B` `d0` was `1.015x`, `d16384` `1.136x`, and `ERNIE`
+`d32768` `1.315x`). ERNIE's jump from `+8.7%` at `d16384` to `+31.5%/+32.2%` at
+`d32768` is not profiled (`submit_cap` is 57 in both arms at 32k vs 0 at 16k).
+`tg64@d32768` was not run for `Qwen3-8B` (exceeds 8 GB VRAM). At depth
+llama-bench restores its cache before every repetition and infr did not pause
+here (#199). On this card removing the restore raised llama.cpp's `pp512` and
+`tg64` at depth 16,384 by under 1% (`docs/perf/benchmarking.md`); other depths
+and models were not measured that way.
+
+Prefill check (`Qwen3-1.7B` `Q4_K_M`, `pp512`, `-r 4`, drop-1, on `5aa099387`
+against `8987eadd4` with `llama.cpp` `5090ef2882aa` beside each cell; same #199
+note): `d16384` `679.71 -> 683.45 t/s` (`1.006x`, before halves `685.75/673.67`
+`1.78%`, after `685.65/681.26` `0.64%`, `llama.cpp` `805.07` including one slow
+rep `719.92`, `after/llama.cpp 0.849x`) and `d32768` `359.06 -> 358.15 t/s`
+(`0.997x`, before `360.21/357.91` `0.64%`, after `357.67/358.63` `0.27%`,
+`llama.cpp` `461.58`, `after/llama.cpp 0.776x`). Only the Arc A750 has been
+timed among discrete Xe1 cards
+([`xe1-discrete-rows-untimed`](../backlog/xe1-discrete-rows-untimed.md)).
 
 ## Multi-head latent attention (`mla.*`)
 

@@ -20,3 +20,12 @@ Owed:
   ([`rdna-mixed-phase-switch`](rdna-mixed-phase-switch.md)), and Gemma-3 `gpu`
   and `gpu-ub32` prompt 0 first-position `kl_max` and `kl_mean` over their
   bounds.
+- **Intel Arc A750 (Mesa 26.3.3 ANV) ERNIE-Q4 `gpu` prompt 1 decode under
+  `attn_decode.g4_rowsplit` (2026-12-28).** Enabling row-split 4-head decode on
+  discrete Xe1 moves `gpu` prompt 1 decode `[Int8]` `kl_max` from `6.6166e-3`
+  (pass) to `2.5306e-2` at position 60, over the advisory shadow bound
+  `2.2115e-2` (`kl_mean 2.0203e-3 -> 3.1677e-3 <= 3.7541e-3`, binding table rows
+  and `76/76` Int8 greedy pass; recorded in
+  `docs/testing/gpu-tolerance/shadow-sweeps.md`, "Intel Arc A750 ANV:
+  `attn_decode.g4_rowsplit` on ERNIE-Q4"). No `KNOWN_DEFECTS` entry yet; must be
+  settled before the shadow gate becomes binding.

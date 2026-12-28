@@ -1,6 +1,6 @@
-# Discrete Xe1 cards other than the A750 are untimed for the four discrete rows
+# Discrete Xe1 cards other than the A750 are untimed for the six discrete rows
 
-2026-12-27.
+2026-12-28.
 
 **Kind:** unverified tuning · **Waits for:** a run on another discrete Xe1 card
 
@@ -61,3 +61,20 @@ A770, and all of it on any other card:
 - Speed: Qwen3.5-0.8B at `P,D` = `33,0`, `512,0`, `2048,0`, `512,16384` and
   `512,32768` with `INFR_TUNE=mmv_mrow.untiled_int8=false` against default
   tuning.
+
+The decode row `intel-xe1-discrete-decode-g4-rowsplit`
+(`attn_decode.g4_rowsplit = true`, leaving `attn_split.decode_gqa_heads` at its
+default `"2"`) matches the same cards and has the same gap. On another card,
+besides the gates above:
+
+- Kernel precision (must report all 36 builds with no `SKIPPED` line):
+  `INFR_DEV=Vulkan0 cargo test -p infr-vulkan --lib --locked -- --ignored --nocapture attn_decode_builds_match_their_emulation`.
+- Accuracy: `gpu_seam_tolerance_ernie_q4` (gqa=8) at default tuning, plus an
+  `INFR_FULL_BARRIER=1` vs default greedy check
+  (`--max-new 160 --temp 0 --no-think --seed 1`) at `d0` and `>= 4,096` tokens
+  on `Qwen3-8B`.
+- Speed: `tg64` at `d0`, `d4096` and `d16384` on `Qwen3-8B-Q4_K_M`,
+  `ERNIE-4.5-0.3B-PT-Q4_K_M` and `Ternary-Bonsai-8B-Q2_0_g64`, comparing
+  `INFR_TUNE=attn_decode.g4_rowsplit=false` against default tuning
+  (`before, after, after, before`), confirming `attn_decode_g4_rowsplit_dynac`
+  via `RUST_LOG=infr_vulkan::kernels=debug`.

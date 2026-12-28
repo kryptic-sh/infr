@@ -18,7 +18,8 @@ The keys and tensors, and what is left to build, are in
 | Metal                                      | refuses when a graph compiles |
 
 With sinks, Vulkan attention takes the scalar `attn_kv` builds and decode is
-never replayed (S2f). Nothing parses the harmony format yet (S2e).
+never replayed (S2f). Replies and history are read and written in OpenAI's
+harmony format ([server.md](../server.md#harmony-format)).
 
 What llama.cpp defaults and the file does not say: the window pattern is 2
 (layers 0, 2, 4, ... slide), and the sliding layers use `rope.freq_base`. A file

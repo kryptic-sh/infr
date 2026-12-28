@@ -132,6 +132,11 @@ impl ToolSchemas {
         self.tools.contains_key(name)
     }
 
+    /// The bytes of the longest declared name.
+    pub fn name_max_bytes(&self) -> usize {
+        self.tools.keys().map(String::len).max().unwrap_or(0)
+    }
+
     /// Does a declared tool's name start with `prefix`?
     pub fn declares_prefix(&self, prefix: &str) -> bool {
         self.tools.keys().any(|name| name.starts_with(prefix))

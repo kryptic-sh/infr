@@ -14,5 +14,5 @@
   and the sinks through and test them.
 - **Metal** (`check_unimplemented_gated_fields`): plan 58's S2c.
 
-S2c, S2e (harmony), S2f (fast attention with sinks) and S2g (tolerance row,
-speed) are in [plan 58](../plan/58-frontier-and-emerging-models.md).
+S2c, S2f (fast attention with sinks) and S2g (tolerance row, speed) are in
+[plan 58](../plan/58-frontier-and-emerging-models.md).

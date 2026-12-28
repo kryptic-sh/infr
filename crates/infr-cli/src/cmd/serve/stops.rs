@@ -15,6 +15,9 @@ struct Reasoning {
     /// A splitter of the reply's own, ahead of the one that reads what the matcher releases: it
     /// is given every character, so it knows where the reasoning ends as the character arrives.
     splitter: infr_chat::ChatStream,
+    /// Stop sequences pass the reasoning by. Off, they pass by what is no text of the reply only
+    /// (a harmony message's header).
+    outside_only: bool,
     /// Set while the reasoning has closed and only whitespace has followed, to the bytes of it
     /// passed by: the separator a model writes there, which a stop sequence such as a blank line
     /// would otherwise end the reply at. No more than [`infr_chat::REASONING_WS_MAX_BYTES`] of it.
@@ -45,12 +48,16 @@ impl Reasoning {
         let mut known = 0;
         for (at, c) in piece.char_indices() {
             let end = start + at + c.len_utf8();
-            let before = self.splitter.in_reasoning();
+            let (before, texted) = (self.splitter.in_reasoning(), self.splitter.in_message());
             self.splitter.push(c.encode_utf8(&mut [0; 4]), &mut |_| {});
             let after = self.splitter.in_reasoning();
             // The markers' own characters are the reasoning's too, the ones held until now
             // included.
-            let (to, read) = if before || after {
+            let (to, read) = if !texted || !self.splitter.in_message() {
+                (end, false)
+            } else if !self.outside_only {
+                (end, true)
+            } else if before || after {
                 self.separating = (!after).then_some(0);
                 (end, false)
             } else if let Some(passed) = self.separating
@@ -104,12 +111,13 @@ impl Reasoning {
 
 impl ReplyStops {
     /// Cuts at any of `stops`. With `splitter`, one built like the reply's own, they are matched
-    /// only outside the reasoning.
+    /// only in the reply's text, outside its reasoning unless [`Self::read_reasoning`] is called.
     pub fn new(stops: Vec<String>, splitter: Option<infr_chat::ChatStream>) -> Self {
         let reasoning = splitter
             .filter(|_| !stops.is_empty())
             .map(|splitter| Reasoning {
                 splitter,
+                outside_only: true,
                 separating: None,
                 held: String::new(),
                 entries: VecDeque::new(),
@@ -117,6 +125,14 @@ impl ReplyStops {
         Self {
             stops: infr_server::LogprobStops::new(stops),
             reasoning,
+        }
+    }
+
+    /// Have stop sequences read the reasoning too, so that the splitter only keeps them off what
+    /// is no text of the reply.
+    pub fn read_reasoning(&mut self) {
+        if let Some(reasoning) = &mut self.reasoning {
+            reasoning.outside_only = false;
         }
     }
 

@@ -7,6 +7,8 @@
 /// Deliberately not `ChatStream`: its reasoning markers and bare-JSON call detection would misread
 /// a JSON answer that contains the text `<think>`, or happens to be shaped like a call.
 pub(super) struct ConstrainedReply {
+    /// Reads a harmony reply that may be calls, whose every message has a header.
+    harmony: Option<(infr_chat::ChatStream, bool)>,
     /// `None` until the reply's first non-blank text decides; then whether it is calls. Decided
     /// from the start when the grammar has no call branch.
     calls: Option<bool>,
@@ -26,7 +28,17 @@ impl ConstrainedReply {
         tools: Option<infr_chat::ToolSchemas>,
         format: infr_chat::OutputFormat,
     ) -> Self {
+        let harmony = tools
+            .clone()
+            .filter(|_| format == infr_chat::OutputFormat::Harmony);
         Self {
+            harmony: harmony.map(|tools| {
+                let mut stream = infr_chat::ChatStream::new(Some(tools.clone()), false, format)
+                    .header_names(&tools);
+                // A grammar writes a call's arguments whole: none written is a reply cut short.
+                stream.cut_short();
+                (stream, false)
+            }),
             format,
             calls: tools.is_none().then_some(false),
             held: String::new(),
@@ -42,6 +54,13 @@ impl ConstrainedReply {
 
     pub(super) fn push(&mut self, text: &str, on_delta: &mut dyn FnMut(infr_chat::Delta)) {
         if text.is_empty() {
+            return;
+        }
+        if let Some((stream, called)) = &mut self.harmony {
+            stream.push(text, &mut |d| {
+                *called |= matches!(d, infr_chat::Delta::ToolCall { .. });
+                on_delta(d);
+            });
             return;
         }
         if self.calls == Some(false) {
@@ -64,7 +83,14 @@ impl ConstrainedReply {
 
     /// Send what is held. Returns whether tool calls were sent. A call block that does not parse
     /// (cut off by `max_tokens`) is sent as content, as an unforced reply's would be.
-    pub(super) fn finish(self, on_delta: &mut dyn FnMut(infr_chat::Delta)) -> bool {
+    pub(super) fn finish(mut self, on_delta: &mut dyn FnMut(infr_chat::Delta)) -> bool {
+        if let Some((stream, called)) = &mut self.harmony {
+            stream.finish(&mut |d| {
+                *called |= matches!(d, infr_chat::Delta::ToolCall { .. });
+                on_delta(d);
+            });
+            return *called;
+        }
         if self.held.is_empty() {
             return false;
         }

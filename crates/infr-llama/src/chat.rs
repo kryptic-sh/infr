@@ -370,11 +370,11 @@ impl Chat {
             answer.push_str(p);
             on_piece(p);
         };
-        // Template-prefilled thinking (Qwen3.5-style: the PROMPT ends with the `<think>` opener,
-        // so the output starts mid-reasoning): inject a synthetic opener so the display styler
-        // and the history stripper see a well-formed block.
-        if infr_chat::prompt_prefills_think(&prompt) {
-            emit("<think>");
+        // What the PROMPT already opened of the reply (a `<think>`, Qwen3.5-style, so the output
+        // starts mid-reasoning): inject it so the display styler and the history stripper see a
+        // well-formed reply.
+        if let Some(prefill) = self.format.reply_prefill(&prompt) {
+            emit(&prefill);
         }
         // `req: None` — the interactive REPL is a sole sequence: sampling comes from the env/CLI
         // defaults, there is no stop-sequence latch, and there is no GPU to share.

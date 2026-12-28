@@ -19,6 +19,8 @@ pub mod diffusion;
 mod eog;
 mod gguf_meta;
 #[cfg(test)]
+mod harmony_stream_tests;
+#[cfg(test)]
 mod marker_tests;
 mod per_layer_embd;
 mod stream_decode;

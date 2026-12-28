@@ -149,16 +149,8 @@ layers (20b) or 36 (120b). The 120b has 128 experts
   every layer. gpt-oss has 8 KV heads and alternates. On Vulkan only the scalar
   `attn_kv` builds take sinks (f16 KV), on Metal only the sinks/bias kernels,
   and a sinks graph is never replayed on decode.
-- **Harmony format:** messages are
-  `<|start|>role<|channel|>name<|message|>…<|end|>` with the channels
-  `analysis`, `commentary` and `final`. A tool call names `to=functions.<name>`
-  in the role or the channel header, with an optional `<|constrain|>` type. The
-  template takes past reasoning in a message's `thinking` field (llama.cpp
-  copies a message's `reasoning_content` into it, and then drops `content` if
-  the message has tool calls), reads `reasoning_effort` (default `medium`), and
-  stamps the date with `strftime_now`. infr's `infr-chat` `reasoning.rs` and
-  `stream.rs` already match `<|channel|>thought` and call it the gpt-oss format;
-  that is not harmony, and S2e replaces it.
+- **Harmony format:** done in S2e, and described in
+  [server.md](../server.md#harmony-format).
 - **End of generation:** `<|return|>` and `<|call|>`, not `<|end|>`, which only
   closes a message. `eog.rs` already has this rule.
 - **Tokenizer:** `gpt2` model with the pre-type `gpt-4o`. The output head is not
@@ -169,8 +161,7 @@ layers (20b) or 36 (120b). The 120b has 128 experts
 #### Slices
 
 S2a comes first. S2b and S2c follow it and are independent of each other. S2d
-needs S2a, and S2b or S2c for its GPU runs. S2e is independent of the math until
-its end-to-end test. S2f follows S2d, and S2g comes last.
+needs S2a, and S2b or S2c for its GPU runs. S2f follows S2d, and S2g comes last.
 
 - **S2a — op contract and CPU** (done). `Activation::SwigluOai`, `router_b` on
   `Op::MoeFfn` and `Op::MoeRoute`, and `gate_exps_b`, `up_exps_b` and
@@ -207,12 +198,8 @@ its end-to-end test. S2f follows S2d, and S2g comes last.
   synthetic GGUF without the pattern and SWA rope base keys, compared with
   llama.cpp's logits past the sliding window, with non-zero biases and sinks and
   more than one KV head; a missing bias tensor is refused.
-- **S2e — harmony parser and server.** Channel parsing to `content` and
-  reasoning, tool calls in both header forms, the `thinking` field and
-  `reasoning_effort` as a request field (`docs/server.md`). Tests: token-id
-  stream tests through the real detokenizer, split at every token boundary; the
-  rendered prompt compared with llama.cpp's with a pinned clock for the
-  template's date; a turn ends at `<|return|>` and `<|call|>`, not at `<|end|>`.
+- **S2e — harmony parser and server** (done; see
+  [server.md](../server.md#harmony-format)).
 - **S2f — sinks in the fast attention kernels** (Vulkan and Metal tiers, and
   decode replay). Tests: several KV heads with a window shorter than the
   context, full and sliding layers, distinct sinks large enough to matter,

@@ -20,7 +20,7 @@ const SOME_LEVELS: &str = "{% if reasoning_effort is defined and reasoning_effor
     {{ messages[0].content }}";
 
 /// The answer of a server over `be` to `body` on `path`: the status and the JSON body.
-async fn post(be: ScriptBackend, path: &str, body: &str) -> (u16, serde_json::Value) {
+pub(super) async fn post(be: ScriptBackend, path: &str, body: &str) -> (u16, serde_json::Value) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("a free port");
@@ -446,7 +446,7 @@ fn without_call_ids(mut content: serde_json::Value) -> serde_json::Value {
 /// The `message_start` of a streamed reply, the content its events join into, without the calls'
 /// ids, and its `message_delta`. `out` is the reply's body as it left the server, chunk sizes and
 /// all: each event is in one chunk, so its `data` line is whole.
-fn joined(out: &str) -> (serde_json::Value, serde_json::Value, serde_json::Value) {
+pub(super) fn joined(out: &str) -> (serde_json::Value, serde_json::Value, serde_json::Value) {
     let events = out
         .lines()
         .filter_map(|line| line.strip_prefix("data: "))
@@ -585,7 +585,7 @@ fn deferred(mut tool: serde_json::Value) -> serde_json::Value {
 /// A conversation that searches for a tool, gets `open`, calls it and finds it again: the
 /// request of each of its turns. As Claude Code does it, `open` joins `tools` in the middle once
 /// it was found.
-fn tool_search_turns() -> [serde_json::Value; 4] {
+pub(super) fn tool_search_turns() -> [serde_json::Value; 4] {
     use serde_json::json;
     let unfound = json!([client_tool("find"), deferred(client_tool("never"))]);
     let found = json!([
@@ -629,7 +629,7 @@ fn tool_search_turns() -> [serde_json::Value; 4] {
 
 /// The reply of a server over `be` to the Messages request `request`, and the prompt `be` was
 /// given for it.
-async fn answered(
+pub(super) async fn answered(
     be: ScriptBackend,
     request: &serde_json::Value,
 ) -> (u16, serde_json::Value, String) {

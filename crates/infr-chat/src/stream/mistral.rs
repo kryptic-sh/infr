@@ -181,6 +181,14 @@ impl MarkedStream {
                 self.args_at = self.held.len();
                 self.state = State::Args { scan: None };
             }
+            // Harmony's markers say nothing here.
+            Marker::Start
+            | Marker::End
+            | Marker::Channel
+            | Marker::Message
+            | Marker::Constrain
+            | Marker::Return
+            | Marker::Call => {}
             // A marker out of place is dropped, as every control token is.
             Marker::CallId | Marker::Args => {
                 if matches!(self.state, State::Args { .. }) {

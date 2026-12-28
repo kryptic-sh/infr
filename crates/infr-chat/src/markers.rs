@@ -24,15 +24,36 @@ pub enum Marker {
     Think,
     /// `[/THINK]`: the reasoning is over.
     ThinkEnd,
+    /// Harmony's `<|start|>`: a message's header follows, its role first.
+    Start,
+    /// Harmony's `<|end|>`: a message is over, the reply is not.
+    End,
+    /// Harmony's `<|channel|>`: the message's channel follows.
+    Channel,
+    /// Harmony's `<|message|>`: the message's body follows.
+    Message,
+    /// Harmony's `<|constrain|>`: the body's content type follows.
+    Constrain,
+    /// Harmony's `<|return|>`: the reply is over.
+    Return,
+    /// Harmony's `<|call|>`: the reply is over, its last message a call to make.
+    Call,
 }
 
 impl Marker {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 12] = [
         Self::ToolCalls,
         Self::Args,
         Self::CallId,
         Self::Think,
         Self::ThinkEnd,
+        Self::Start,
+        Self::End,
+        Self::Channel,
+        Self::Message,
+        Self::Constrain,
+        Self::Return,
+        Self::Call,
     ];
 
     /// The token's spelling in the vocabulary.
@@ -43,6 +64,13 @@ impl Marker {
             Self::CallId => "[CALL_ID]",
             Self::Think => "[THINK]",
             Self::ThinkEnd => "[/THINK]",
+            Self::Start => "<|start|>",
+            Self::End => "<|end|>",
+            Self::Channel => "<|channel|>",
+            Self::Message => "<|message|>",
+            Self::Constrain => "<|constrain|>",
+            Self::Return => "<|return|>",
+            Self::Call => "<|call|>",
         }
     }
 
@@ -54,6 +82,13 @@ impl Marker {
             Self::CallId => "\u{FDD2}",
             Self::Think => "\u{FDD3}",
             Self::ThinkEnd => "\u{FDD4}",
+            Self::Start => "\u{FDD5}",
+            Self::End => "\u{FDD6}",
+            Self::Channel => "\u{FDD7}",
+            Self::Message => "\u{FDD8}",
+            Self::Constrain => "\u{FDD9}",
+            Self::Return => "\u{FDDA}",
+            Self::Call => "\u{FDDB}",
         }
     }
 
@@ -77,11 +112,16 @@ pub struct MarkerIds(Vec<(u32, Marker)>);
 
 impl MarkerIds {
     /// The markers `tokenizer` has, or `None` for a vocabulary whose markers are not kept: it must
-    /// have both `[TOOL_CALLS]` and `[ARGS]` as tokens.
+    /// have both `[TOOL_CALLS]` and `[ARGS]` as tokens, or all of harmony's `<|start|>`,
+    /// `<|channel|>` and `<|message|>`.
     pub fn of(tokenizer: &Tokenizer) -> Option<Self> {
         let id = |m: Marker| tokenizer.token_to_id(m.token_text());
-        id(Marker::ToolCalls)?;
-        id(Marker::Args)?;
+        let has_all = |markers: &[Marker]| markers.iter().all(|&m| id(m).is_some());
+        if !has_all(&[Marker::ToolCalls, Marker::Args])
+            && !has_all(&[Marker::Start, Marker::Channel, Marker::Message])
+        {
+            return None;
+        }
         Some(Self(
             Marker::ALL
                 .into_iter()

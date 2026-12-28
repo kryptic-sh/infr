@@ -1,4 +1,4 @@
-//! Splitting a reply into reasoning and answer: the channel markers, and `<think>`.
+//! Splitting a reply into reasoning and answer: Gemma 4's channel markers, and `<think>`.
 
 use serde_json::{Value, json};
 
@@ -44,8 +44,10 @@ pub fn split_channels(full: &str) -> (String, String) {
 const THINK_OPEN: &str = "<think>";
 const THINK_CLOSE: &str = "</think>";
 
-/// Format-aware reasoning split: channel-marker output (E2B/gpt-oss `<|channel>thought…<channel|>`)
-/// goes through [`split_channels`], everything else through [`split_think`]. Batch helper; live
+/// Format-aware reasoning split: Gemma 4's channel output (`<|channel>thought…<channel|>`, the
+/// DiffusionGemma and E2B templates') goes through [`split_channels`], everything else through
+/// [`split_think`]. Harmony, which also has channels, is another format ([`crate::OutputFormat`])
+/// that only [`crate::ChatStream`] reads. Batch helper; live
 /// streaming (`infr run` display, `infr serve` deltas) and REPL history use [`crate::ChatStream`].
 pub fn split_reasoning(text: &str, thinking: bool) -> (String, String) {
     if MARKERS.iter().any(|m| text.contains(m)) {

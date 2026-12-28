@@ -21,6 +21,7 @@
 use anyhow::{Result, anyhow};
 
 mod caps;
+mod harmony;
 mod request;
 mod shape;
 

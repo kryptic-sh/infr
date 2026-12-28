@@ -502,7 +502,7 @@ impl ScriptBackend {
     }
 
     /// The same backend, reporting its reply as cut off (`natural_stop: false`).
-    fn cut_off(mut self) -> Self {
+    pub(super) fn cut_off(mut self) -> Self {
         self.natural_stop = false;
         self
     }
@@ -1585,6 +1585,14 @@ pub(super) async fn serve_on_cpu(
     gguf: &Path,
     cfg: &Arc<Config>,
 ) -> (u16, tokio::task::JoinHandle<anyhow::Result<()>>) {
+    serve_model(gguf, cfg).await
+}
+
+/// [`serve_on_cpu`] on the backend `cfg` selects.
+pub(super) async fn serve_model(
+    gguf: &Path,
+    cfg: &Arc<Config>,
+) -> (u16, tokio::task::JoinHandle<anyhow::Result<()>>) {
     let served = build_chat_model(gguf, None, false, cfg).expect("load");
     let generator: Arc<dyn infr_server::ChatGenerator> =
         Arc::new(SeamGenerator::new(gguf, None, served, "cpu", cfg.clone()).expect("generator"));
@@ -2134,6 +2142,9 @@ fn an_unsupported_constraint_is_answered_without_the_errors_context() {
     assert!(text.contains("grammar-constrained generation"), "{text}");
     assert!(!text.contains("context for the log"), "{text}");
 }
+
+#[path = "harmony_tests.rs"]
+mod harmony;
 
 #[path = "mistral_tests.rs"]
 mod mistral;

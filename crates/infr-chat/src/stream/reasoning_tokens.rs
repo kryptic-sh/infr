@@ -45,9 +45,9 @@ impl ChatStream {
     pub fn reasoning_tokens(&self, skip: usize, token_ends: &[usize]) -> usize {
         let total = token_ends.last().map_or(0, |&end| end + skip);
         let marked = self.marked.as_ref();
-        let pushed = marked.map_or(self.raw.len(), |m| m.at);
+        let pushed = marked.map_or(self.raw.len(), super::Marked::at);
         let ends_reasoning = match marked {
-            Some(m) => m.ends_reasoning,
+            Some(m) => m.ends_reasoning(),
             // The reasoning's last byte is the reply's, or the reply ends on what opens it.
             None => {
                 self.reasoned.end() == Some(pushed)
@@ -70,7 +70,7 @@ impl ChatStream {
                     from => from.saturating_sub(1)..from,
                 };
                 self.reasoned.overlaps(&bytes)
-                    || marked.is_some_and(|m| m.reasoned.overlaps(&bytes))
+                    || marked.is_some_and(|m| m.reasoned().overlaps(&bytes))
             })
             .count()
     }

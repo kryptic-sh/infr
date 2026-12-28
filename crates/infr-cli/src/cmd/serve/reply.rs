@@ -186,7 +186,7 @@ impl TokenEnds {
 /// has none in its reply.
 fn reply_piece(format: infr_chat::OutputFormat, piece: &str) -> std::borrow::Cow<'_, str> {
     match format {
-        infr_chat::OutputFormat::Mistral { .. } => piece.into(),
+        infr_chat::OutputFormat::Mistral { .. } | infr_chat::OutputFormat::Harmony => piece.into(),
         infr_chat::OutputFormat::Tagged => infr_chat::strip_markers(piece),
     }
 }
@@ -200,7 +200,7 @@ fn forced_call(
 ) -> Option<(String, String)> {
     match format {
         infr_chat::OutputFormat::Tagged => forced_tool_call(body),
-        infr_chat::OutputFormat::Mistral { .. } => {
+        infr_chat::OutputFormat::Mistral { .. } | infr_chat::OutputFormat::Harmony => {
             let reply = format!("{}{body}", format.call_opener());
             let (_, calls) = format.parse_calls(&reply, declared);
             let call = calls.into_iter().next()?;
@@ -287,7 +287,8 @@ pub(super) struct Prepared {
     pub(super) plan: Plan,
     /// How the model writes its tool calls, for reading the reply.
     call_format: infr_chat::OutputFormat,
-    /// The request's declared tools, which a forced call's name is read against.
+    /// The request's declared tools, callable or not: a forced call's name is read against them,
+    /// and their names say how long a reply's call header may be.
     declared: infr_chat::ToolSchemas,
     /// The request fields left out of the prompt, which the model cannot follow.
     pub(super) ignored_fields: Vec<&'static str>,
@@ -425,24 +426,30 @@ pub(super) fn prepare(
                 thinking,
             },
             call_format,
-            declared: Default::default(),
+            declared: declared(),
             ignored_fields,
         });
     };
     need_constraint("response_format")?;
     refuse_logprobs_with(params, "response_format")?;
+    let callable = tools.filter(|_| calls.is_some());
     let constraint = be
         .renderer()
-        .response_constraint(&format.schema(), tools.filter(|_| calls.is_some()))
+        .response_constraint(&format.schema(), callable)
         .map_err(|e| grammar_rejected(e, "response_format"))?;
+    let mut prompt = be
+        .renderer()
+        .render_no_think(messages, listed)
+        .map_err(template_refused)?;
+    // A grammar for the answer alone does not write what comes before it.
+    if callable.is_none() {
+        prompt.push_str(call_format.answer_primer());
+    }
     Ok(Prepared {
-        prompt: be
-            .renderer()
-            .render_no_think(messages, listed)
-            .map_err(template_refused)?,
+        prompt,
         plan: Plan::Json { constraint, calls },
         call_format,
-        declared: Default::default(),
+        declared: declared(),
         ignored_fields,
     })
 }
@@ -746,7 +753,17 @@ pub(super) fn run_prepared(
             mut constraint,
             calls,
         } => {
-            let mut stops = infr_server::StopMatcher::new(stop_sequences(params));
+            // A harmony reply's headers are never matched: its reader tells them apart, from
+            // the header the prompt ends in on.
+            let harmony = call_format == infr_chat::OutputFormat::Harmony;
+            let watch = harmony.then(|| {
+                infr_chat::ChatStream::new(None, false, call_format).header_names(&declared)
+            });
+            let mut stops = ReplyStops::new(stop_sequences(params), watch);
+            stops.read_reasoning();
+            if let Some(prefill) = call_format.reply_prefill(&prompt) {
+                stops.opened_by_the_prompt(&prefill);
+            }
             let mut reply =
                 ConstrainedReply::new(calls, call_format).single_call(params.single_tool_call);
             let stats = be
@@ -756,10 +773,9 @@ pub(super) fn run_prepared(
                     Some(&mut constraint),
                     &req,
                     &mut |piece| {
-                        reply.push(
-                            &stops.push(&reply_piece(call_format, piece)),
-                            &mut *on_delta,
-                        );
+                        for run in stops.push(&reply_piece(call_format, piece), Vec::new()) {
+                            reply.push(&run.text, &mut *on_delta);
+                        }
                         if stops.hit() {
                             req.abort();
                         }
@@ -774,7 +790,9 @@ pub(super) fn run_prepared(
                     stats.n_gen
                 ));
             }
-            reply.push(&stops.flush(), &mut *on_delta);
+            for run in stops.flush() {
+                reply.push(&run.text, &mut *on_delta);
+            }
             let finish = if reply.finish(on_delta) {
                 infr_server::Finish::ToolCalls
             } else {
@@ -786,10 +804,11 @@ pub(super) fn run_prepared(
             let splitter = |tools| {
                 infr_chat::ChatStream::new(tools, thinking, call_format)
                     .single_call(params.single_tool_call)
+                    .header_names(&declared)
             };
-            let watch = params
-                .stop_outside_reasoning
-                .then(|| splitter(tools.clone()));
+            // A harmony reply's headers are never matched, so it needs the splitter too.
+            let harmony = call_format == infr_chat::OutputFormat::Harmony;
+            let watch = (params.stop_outside_reasoning || harmony).then(|| splitter(tools.clone()));
             let mut stream = splitter(tools);
             // Stop sequences run on the RAW decoded text, BEFORE the reasoning/tool splitter — so
             // a stop string that spans two tokens still fires, and a partial stop prefix is held
@@ -799,19 +818,22 @@ pub(super) fn run_prepared(
             // each stop on their OWN stop strings and nobody else's. A request may ask that the
             // reasoning be left out of the matching ([`ReplyStops`]).
             let mut stops = ReplyStops::new(stop_sequences(params), watch);
+            if !params.stop_outside_reasoning {
+                stops.read_reasoning();
+            }
             let mut tokens = TokenEnds::default();
             // What the reader was given that no token wrote, and the bytes it was given past that.
             let mut opened = 0;
             let mut sent = 0;
             let stats = {
                 let od = &mut *on_delta;
-                // Template-prefilled thinking (the PROMPT ends with the `<think>` opener): inject
-                // a synthetic opener so the splitter emits the head as Reasoning deltas,
-                // mirroring `Chat::turn` — run and serve expose thinking identically.
-                if infr_chat::prompt_prefills_think(&prompt) {
-                    opened = "<think>".len();
-                    stream.push("<think>", &mut *od);
-                    stops.opened_by_the_prompt("<think>");
+                // What the PROMPT already opened of the reply (a `<think>`): inject it so the
+                // splitter emits the head as Reasoning deltas, mirroring `Chat::turn` — run and
+                // serve expose thinking identically.
+                if let Some(prefill) = call_format.reply_prefill(&prompt) {
+                    opened = prefill.len();
+                    stream.push(&prefill, &mut *od);
+                    stops.opened_by_the_prompt(&prefill);
                 }
                 let mut send =
                     |out: Vec<infr_server::TokenText>, od: &mut dyn FnMut(infr_chat::Delta)| {
@@ -837,6 +859,10 @@ pub(super) fn run_prepared(
                 send(stops.flush(), &mut *od);
                 stats
             };
+            // Not the finish reason: a deadline or a hang-up that cut the reply reads as `Stop`.
+            if !stats.natural_stop {
+                stream.cut_short();
+            }
             stream.finish(on_delta);
             // The tokens after the last piece: they completed no text.
             tokens.note(req.take_reply_tokens(), 0);

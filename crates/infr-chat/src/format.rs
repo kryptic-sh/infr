@@ -2,6 +2,7 @@
 
 use tokenizers::Tokenizer;
 
+use crate::harmony::template_is_harmony;
 use crate::markers::{Marker, MarkerIds};
 use crate::{ToolCall, ToolSchemas};
 
@@ -17,6 +18,9 @@ pub enum OutputFormat {
         /// The template writes `[CALL_ID]id` between the name and `[ARGS]`.
         call_id: bool,
     },
+    /// OpenAI's harmony: every message of a reply opens with a header naming its channel, and a
+    /// call is a message to `functions.NAME`.
+    Harmony,
 }
 
 impl OutputFormat {
@@ -26,10 +30,19 @@ impl OutputFormat {
             return Self::Tagged;
         };
         match MarkerIds::of(tokenizer) {
-            Some(ids) if Self::template_is_mistral(template) => Self::Mistral {
-                call_id: template.contains(Marker::CallId.token_text())
-                    && ids.id(Marker::CallId).is_some(),
-            },
+            Some(ids)
+                if Self::template_is_mistral(template)
+                    && ids.id(Marker::ToolCalls).is_some()
+                    && ids.id(Marker::Args).is_some() =>
+            {
+                Self::Mistral {
+                    call_id: template.contains(Marker::CallId.token_text())
+                        && ids.id(Marker::CallId).is_some(),
+                }
+            }
+            Some(ids) if template_is_harmony(template) && ids.id(Marker::Message).is_some() => {
+                Self::Harmony
+            }
             _ => Self::Tagged,
         }
     }
@@ -42,11 +55,50 @@ impl OutputFormat {
             .all(|m| template.contains(m.token_text()))
     }
 
+    /// Whether `template` is one [`Self::detect`] may read as other than [`Self::Tagged`], which
+    /// needs no vocabulary, for a caller that would have to load one.
+    pub fn template_may_be_marked(template: &str) -> bool {
+        Self::template_is_mistral(template) || template_is_harmony(template)
+    }
+
     /// The prompt text that opens a call, for a reply that must be one.
     pub fn call_primer(self) -> &'static str {
         match self {
             Self::Tagged => "<tool_call>\n",
             Self::Mistral { .. } => Marker::ToolCalls.token_text(),
+            Self::Harmony => "<|channel|>commentary to=functions.",
+        }
+    }
+
+    /// The prompt text that opens the answer, for a reply that must be one and nothing before it.
+    pub fn answer_primer(self) -> &'static str {
+        match self {
+            Self::Tagged | Self::Mistral { .. } => "",
+            Self::Harmony => "<|channel|>final<|message|>",
+        }
+    }
+
+    /// What the reply's reader is to be given ahead of the reply to `prompt`: the part of the
+    /// reply's opening that `prompt` already holds. `None` where there is none. For
+    /// [`Self::Tagged`] that is the `<think>` a template opens; for harmony, the header the
+    /// prompt ends in.
+    pub fn reply_prefill(self, prompt: &str) -> Option<String> {
+        match self {
+            Self::Tagged | Self::Mistral { .. } => {
+                crate::prompt_prefills_think(prompt).then(|| "<think>".to_owned())
+            }
+            Self::Harmony => {
+                let start = Marker::Start.token_text();
+                let tail = &prompt[prompt.rfind(start)? + start.len()..];
+                let header = tail.strip_prefix("assistant")?;
+                (!header.is_empty()).then(|| {
+                    [Marker::Channel, Marker::Message, Marker::Constrain]
+                        .iter()
+                        .fold(header.to_owned(), |text, m| {
+                            text.replace(m.token_text(), m.as_str())
+                        })
+                })
+            }
         }
     }
 
@@ -55,6 +107,7 @@ impl OutputFormat {
         match self {
             Self::Tagged => "<tool_call>",
             Self::Mistral { .. } => Marker::ToolCalls.as_str(),
+            Self::Harmony => "\u{FDD7}commentary to=functions.",
         }
     }
 
@@ -64,6 +117,7 @@ impl OutputFormat {
         match self {
             Self::Tagged => crate::parse_hermes_tool_calls(text, tools),
             Self::Mistral { .. } => crate::stream::parse_marked(text, tools),
+            Self::Harmony => crate::stream::parse_harmony(text, tools, false),
         }
     }
 
@@ -79,6 +133,7 @@ impl OutputFormat {
                 (rest, calls)
             }
             Self::Mistral { .. } => crate::stream::parse_marked_first(text, tools),
+            Self::Harmony => crate::stream::parse_harmony(text, tools, true),
         }
     }
 }

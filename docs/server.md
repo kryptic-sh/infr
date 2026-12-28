@@ -69,6 +69,61 @@ renders those.
 The `mistral3` architecture does not load yet, so this applies to these
 templates on a supported architecture.
 
+### Harmony format
+
+A model is read as harmony's (gpt-oss) when its chat template writes
+`<|start|>`, `<|channel|>` and `<|message|>` and its vocabulary has them
+(`OutputFormat::Harmony`). A reply is messages of a header and a body,
+`<|start|>ROLE<|channel|>CHANNEL<|message|>BODY<|end|>`; it ends at `<|return|>`
+or `<|call|>`, never at `<|end|>`.
+
+| Message                                                     | Goes out as         |
+| ----------------------------------------------------------- | ------------------- |
+| channel `analysis`                                          | `reasoning_content` |
+| `final`, a `commentary` with no recipient, another, or none | content             |
+| `to=functions.NAME`, in the role or the channel header      | a tool call         |
+| a call that cannot be made (below), a role not `assistant`  | `reasoning_content` |
+| no marker in the whole reply                                | content             |
+| text ahead of the first marker that is no role or recipient | content             |
+| a header its message marker never closes                    | nothing (below)     |
+
+A header that never closes is dropped. One that runs past 256 bytes and the
+longest declared tool name together is content from there. A call with an empty
+body has the arguments `{}`, except where the reply was cut off (by
+`max_tokens`, a stop sequence, the context, the deadline or a hang-up) before
+any came.
+
+A call cannot be made when the request offers no tools (or `tool_choice` is
+`"none"`), the recipient is neither a function nor a declared tool (a built-in
+such as `python`), or the arguments are not one whole JSON object, as in a reply
+cut by `max_tokens`. No header or marker is part of anything sent: the markers
+are control tokens, decoded to U+FDD5 to U+FDDB as [Mistral's](#mistrals-format)
+are, and stop sequences read the messages' bodies only (the reasoning too on the
+chat route, not on `/v1/messages`), and not the text ahead of the first marker.
+`/v1/completions` is raw text with the markers left out, headers' words
+included. Piped `infr run` prints the reasoning, a blank line and the answer.
+
+The prompt is the template's, as llama.cpp renders it: an assistant message's
+`reasoning_content` is its `thinking` (and `content` is dropped from one that
+made calls), `reasoning_effort` defaults to `medium`, and a tool with no
+`description` gets an empty one. `low`, `medium` and `high` are the template's
+levels; `minimal`, `xhigh` and `max` are written into the prompt as sent.
+Reasoning cannot be switched off (`none` is a `400`). One difference from
+llama.cpp: gpt-oss's template renders a message's first call alone (a probe
+render tells), so a history message with several `tool_calls` becomes one
+message per call, each with its result. The template also leaves out a `system`
+message after the first: `/v1/messages` folds it into the turn beside it
+(below), and `/v1/chat/completions` sends the history as it is, so it is lost
+there. LLM-jp 4.1's dialect of harmony is not read as harmony.
+
+The model makes one call per reply (`<|call|>` ends it), so
+`parallel_tool_calls` changes nothing. A forced `tool_choice` primes
+`<|channel|>commentary to=functions.` and constrains the name, `json` and the
+arguments; a `response_format` primes `<|channel|>final<|message|>`, or with
+callable tools constrains a `final` message or one call. Both skip the
+`analysis` channel, as other formats skip reasoning there. A tool name that is
+empty or holds whitespace answers `400` naming `tools` where a grammar is built.
+
 ## Chat templates
 
 Recorded 2026-11-13 (the llama.cpp survey re-run 2026-11-14), when infr's
@@ -487,9 +542,10 @@ were inside the reply's reasoning, the markers that open and close it left out:
 `completion_tokens_details` is left off a reply without reasoning, and off every
 `/v1/completions` reply, which is raw text. The count covers reasoning marked by
 `<think>` (a block the template opened included, and one the limit cut off), by
-Mistral's `[THINK]` tokens and by channel markers. A stop sequence that fires
-inside the reasoning is cut off the reply, and its tokens count; so do those of
-one that is itself the closing marker (`</think>`).
+Mistral's `[THINK]` tokens, by Gemma 4's channel markers and by harmony's
+`analysis` channel. A stop sequence that fires inside the reasoning is cut off
+the reply, and its tokens count; so do those of one that is itself the closing
+marker (`</think>`).
 
 ## Control-token text in messages
 
@@ -588,12 +644,12 @@ A forced `tool_choice` is rendered with thinking off, whatever `sampling.think`,
 `--think` or the [request's fields](#reasoning-per-request) say, so no reasoning
 comes back with the call. A `response_format` reply is rendered the same way,
 because its grammar constrains the whole reply and does not model the reasoning
-markers. A forced prompt ends in the format's call opener (`<tool_call>`, or
-[Mistral's](#mistrals-format) `[TOOL_CALLS]`), which on a template that prefills
-`<think>` would sit inside an unclosed reasoning block. Declined: letting the
-model reason first and constraining only what follows, as llama.cpp's server
-does, because that needs a per-template reasoning parser this crate does not
-have.
+markers. A forced prompt ends in the format's call opener (`<tool_call>`,
+[Mistral's](#mistrals-format) `[TOOL_CALLS]`, or [harmony's](#harmony-format)
+call header), which on a template that prefills `<think>` would sit inside an
+unclosed reasoning block. Declined: letting the model reason first and
+constraining only what follows, as llama.cpp's server does, because that needs a
+per-template reasoning parser this crate does not have.
 
 A constrained reply whose grammar gets stuck, allowing no token while not
 accepting, is not a normal stop: a forced tool call and a `response_format`

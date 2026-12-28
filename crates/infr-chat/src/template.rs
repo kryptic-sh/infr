@@ -1087,7 +1087,7 @@ pub fn render_template_at(
 pub fn render_template_vars(
     template: &str,
     mut msgs: Vec<Value>,
-    tools: Value,
+    mut tools: Value,
     bos_token: &str,
     eos_token: &str,
     add_generation_prompt: bool,
@@ -1096,6 +1096,8 @@ pub fn render_template_vars(
 ) -> Result<String, RenderError> {
     map_developer_role(template, &mut msgs);
     crate::reasoning::replay_thinking_blocks(template, &mut msgs);
+    crate::harmony::adapt_messages(template, &mut msgs);
+    crate::harmony::adapt_tools(template, &mut tools);
     let job = RenderJob {
         template,
         msgs,

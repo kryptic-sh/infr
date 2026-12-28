@@ -1,6 +1,7 @@
 //! The grammar a request asks for: forced tool calls ([`ToolConstrainer`]) and
 //! `response_format` replies.
 
+use super::harmony::HarmonyCalls;
 use super::{Constraint, ConstraintEnv, GrammarRejected, caps, shape};
 use anyhow::{Result, anyhow};
 use infr_chat::{Marker, MarkerIds, OutputFormat, ToolChoice};
@@ -59,6 +60,10 @@ impl ToolConstrainer {
                 let calls = MistralCalls::new(&tools, tokenizer, call_id)?;
                 TopLevelGrammar::from_lark(format!("start: call\n{}", calls.rules))
             }
+            OutputFormat::Harmony => {
+                let calls = HarmonyCalls::new(&tools, tokenizer)?;
+                TopLevelGrammar::from_lark(format!("start: call\n{}", calls.rules))
+            }
         };
         self.env(tokenizer, vocab, eos_ids)?
             .constraint(grammar)
@@ -68,7 +73,8 @@ impl ToolConstrainer {
 
     /// The constraint for a `response_format` reply: a JSON value matching `schema`, or — when
     /// `tools` are offered and callable — one or more calls instead, in the model's format (Hermes
-    /// `<tool_call>` blocks, or Mistral's marked calls), each constrained like a forced call's. The
+    /// `<tool_call>` blocks, Mistral's marked calls, or one harmony call), each constrained like a
+    /// forced call's. The
     /// JSON is the whole reply, so the prompt must be rendered with thinking off. Shares the forced
     /// calls' environment, under the same once-per-model contract for `tokenizer`, `vocab` and
     /// `eos_ids`. A schema llguidance cannot compile fails with [`GrammarRejected`], blaming the
@@ -105,6 +111,23 @@ impl ToolConstrainer {
                 // Each call opens with its marker's token, the first included.
                 let grammar = TopLevelGrammar::from_lark(format!(
                     "start: reply | calls\nreply: %json {reply}\ncalls: ({open} call)+\n{rules}",
+                    reply = serde_json::to_string(&reply)?,
+                ));
+                let alone = format!("start: {open} call\n{rules}");
+                (grammar, TopLevelGrammar::from_lark(alone))
+            }
+            // One call at most: `<|call|>` ends the reply.
+            OutputFormat::Harmony => {
+                let HarmonyCalls {
+                    channel,
+                    message,
+                    rules,
+                } = HarmonyCalls::new(tools, tokenizer)?;
+                let open = format!("{channel} \"commentary to=functions.\"");
+                let grammar = TopLevelGrammar::from_lark(format!(
+                    "start: reply | calls\n\
+                     reply: {channel} \"final\" {message} %json {reply}\n\
+                     calls: {open} call\n{rules}",
                     reply = serde_json::to_string(&reply)?,
                 ));
                 let alone = format!("start: {open} call\n{rules}");
@@ -232,7 +255,7 @@ impl MistralCalls {
 /// parameters are any object, as llama.cpp's `common_chat_tool_parameters` has it. Giving an
 /// untyped schema the type goes further than llama.cpp, which passes it on as it is, and narrows
 /// what the client declared.
-fn object_schema(parameters: Option<&Value>) -> Result<Value> {
+pub(super) fn object_schema(parameters: Option<&Value>) -> Result<Value> {
     let mut schema = match parameters {
         None | Some(Value::Null | Value::Bool(true)) => serde_json::json!({}),
         Some(schema) => schema.clone(),
@@ -269,7 +292,7 @@ pub fn forced_tool_call_grammar(tools: &Value) -> Result<TopLevelGrammar> {
 /// The call-body schema over `tools` as llguidance compiles it — [`tool_call_schema`] with the
 /// JSON options — after the shape check has passed on exactly that JSON (a refusal blames the
 /// tools).
-fn call_schema(tools: &Value) -> Result<Value> {
+pub(super) fn call_schema(tools: &Value) -> Result<Value> {
     let call = with_json_options(&tool_call_schema(tools)?);
     shape::check_shape(&call).map_err(|r| GrammarRejected::tools(r.message))?;
     Ok(call)
@@ -330,7 +353,7 @@ const JSON_WHITESPACE: &str = r"[\x20\x0A\x0D\x09]{1,20}";
 /// reads it — exclusivity is a property a generating grammar cannot check, and llguidance refuses
 /// a `oneOf` whose branches it cannot prove disjoint. A schema that sets its own options
 /// (`x-guidance`) keeps them.
-fn with_json_options(schema: &Value) -> Value {
+pub(super) fn with_json_options(schema: &Value) -> Value {
     let mut schema = schema.clone();
     if let Some(obj) = schema.as_object_mut() {
         obj.entry("x-guidance").or_insert_with(

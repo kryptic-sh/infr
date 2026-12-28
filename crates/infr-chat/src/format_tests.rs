@@ -40,6 +40,16 @@ fn the_format_needs_the_template_and_the_vocabulary() {
     }
 }
 
+#[test]
+fn harmony_needs_the_template_and_the_vocabulary() {
+    let template = "<|start|> <|channel|> <|message|>";
+    let harmony = vocabulary(&["<|start|>", "<|channel|>", "<|message|>"]);
+    let other = vocabulary(&["[TOOL_CALLS]", "[ARGS]"]);
+    let detect = |tokenizer| OutputFormat::detect(Some(template), tokenizer);
+    assert_eq!(detect(&harmony), OutputFormat::Harmony);
+    assert_eq!(detect(&other), OutputFormat::Tagged);
+}
+
 /// `[CALL_ID]` is written only where the vocabulary has the token too.
 #[test]
 fn a_call_id_needs_the_token_as_well_as_the_template() {

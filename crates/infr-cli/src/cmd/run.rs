@@ -34,6 +34,13 @@ impl ThinkRender {
 impl<W: std::io::Write> ThinkRender<W> {
     fn feed(&mut self, delta: &str) {
         use std::io::Write;
+        if !self.tty && self.split.is_harmony() {
+            let (piped, in_think) = (&mut self.piped, &mut self.in_think);
+            self.split
+                .push(delta, &mut |d| Self::render_piped(d, piped, in_think));
+            let _ = self.piped.flush();
+            return;
+        }
         if !self.tty {
             // Program output, as `print!` writes it, a failure included.
             write!(self.piped, "{}", infr_chat::strip_markers(delta))
@@ -45,8 +52,33 @@ impl<W: std::io::Write> ThinkRender<W> {
         self.split.push(delta, &mut |d| Self::render(d, in_think));
         let _ = std::io::stdout().flush();
     }
+    /// A harmony reply to a pipe: its text without the headers, a blank line between the
+    /// reasoning and the answer.
+    fn render_piped(d: infr_chat::Delta, piped: &mut W, in_think: &mut bool) {
+        let text = match d {
+            infr_chat::Delta::Reasoning(t) => {
+                *in_think = true;
+                t
+            }
+            infr_chat::Delta::Content(t) => {
+                if std::mem::take(in_think) {
+                    format!("\n\n{t}")
+                } else {
+                    t
+                }
+            }
+            infr_chat::Delta::ToolCall { .. } | infr_chat::Delta::Logprob(_) => return,
+        };
+        // Program output, as `print!` writes it, a failure included.
+        write!(piped, "{text}").expect("failed printing to stdout");
+    }
     fn finish(&mut self) {
         use std::io::Write;
+        if !self.tty && self.split.is_harmony() {
+            let (piped, in_think) = (&mut self.piped, &mut self.in_think);
+            self.split
+                .finish(&mut |d| Self::render_piped(d, piped, in_think));
+        }
         if self.tty {
             let in_think = &mut self.in_think;
             self.split.finish(&mut |d| Self::render(d, in_think));

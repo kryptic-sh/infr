@@ -14,6 +14,7 @@
 
 mod format;
 mod generation;
+mod harmony;
 mod logprob;
 mod markers;
 mod probe;

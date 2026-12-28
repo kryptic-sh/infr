@@ -5,12 +5,17 @@
 //! here once and everywhere at once.
 
 mod call_limit;
+mod harmony;
+mod marked;
 mod mistral;
 mod reasoning_tokens;
 pub mod think_gate;
 
 pub use call_limit::one_call_prefix;
 use call_limit::{CallLimit, partial_opener};
+use harmony::HarmonyStream;
+pub use harmony::parse_harmony;
+use marked::Marked;
 use mistral::MarkedStream;
 pub use mistral::{parse_marked, parse_marked_first};
 
@@ -90,9 +95,9 @@ pub struct ChatStream {
     reasoned: Ranges,
     /// How the model writes its calls ([`ChatStream::new`]).
     format: crate::OutputFormat,
-    /// Set from a Mistral-format reply's first control-token marker on ([`crate::markers`]): it
-    /// reads the rest of the reply.
-    marked: Option<MarkedStream>,
+    /// The reader of a reply marked with control tokens ([`crate::markers`]): a harmony reply's
+    /// from the start, a Mistral-format one's from its first marker on.
+    marked: Option<Marked>,
     /// The calls the reply may still make ([`ChatStream::single_call`]).
     calls: CallLimit,
 }
@@ -287,6 +292,8 @@ impl ChatStream {
         thinking: bool,
         format: crate::OutputFormat,
     ) -> Self {
+        let marked = (format == crate::OutputFormat::Harmony)
+            .then(|| Marked::Harmony(HarmonyStream::new(tools.clone())));
         Self {
             raw: String::new(),
             sent_r: 0,
@@ -305,7 +312,7 @@ impl ChatStream {
             logprobs: Vec::new(),
             reasoned: Ranges::default(),
             format,
-            marked: None,
+            marked,
             leading_ws: 0,
             calls: CallLimit::default(),
         }
@@ -317,7 +324,29 @@ impl ChatStream {
     #[must_use]
     pub fn single_call(mut self, single: bool) -> Self {
         self.calls.single = single;
+        if let Some(Marked::Harmony(harmony)) = &mut self.marked {
+            harmony.calls.single = single;
+        }
         self
+    }
+
+    /// The tools the request declares, callable or not. Their names lengthen what a harmony
+    /// header may be, and nothing else: a call's header holds one, which is otherwise read as
+    /// text past a bound.
+    #[must_use]
+    pub fn header_names(mut self, declared: &crate::ToolSchemas) -> Self {
+        if let Some(Marked::Harmony(harmony)) = &mut self.marked {
+            harmony.header_names(declared);
+        }
+        self
+    }
+
+    /// Tells the reader that the reply it is about to [`finish`](Self::finish) was stopped
+    /// before the model ended it: a call whose arguments had not begun is then none.
+    pub fn cut_short(&mut self) {
+        if let Some(Marked::Harmony(harmony)) = &mut self.marked {
+            harmony.cut = true;
+        }
     }
 
     /// [`push`](Self::push) with the log probabilities of the tokens that produced `piece`. The
@@ -341,6 +370,11 @@ impl ChatStream {
             crate::OutputFormat::Mistral { .. } => {
                 if let Some((piece, logprobs)) = self.hand_over(piece, logprobs, on_delta) {
                     self.push_plain(piece, logprobs, on_delta);
+                }
+            }
+            crate::OutputFormat::Harmony => {
+                if let Some(marked) = &mut self.marked {
+                    marked.push(piece, logprobs, on_delta);
                 }
             }
         }
@@ -368,7 +402,7 @@ impl ChatStream {
             self.logprobs.clear();
             let mut marked = MarkedStream::new(self.tools.clone(), self.raw.len());
             marked.calls = self.calls;
-            self.marked = Some(marked);
+            self.marked = Some(Marked::Mistral(marked));
         }
         if let Some(marked) = &mut self.marked {
             marked.push(piece, logprobs, on_delta);
@@ -402,6 +436,23 @@ impl ChatStream {
 
     pub fn push(&mut self, piece: &str, on_delta: &mut dyn FnMut(Delta)) {
         self.push_with_logprobs(piece, Vec::new(), on_delta);
+    }
+
+    /// Whether the reply is read as harmony, so that its raw text is protocol and no text of it
+    /// can be shown as it is.
+    #[must_use]
+    pub fn is_harmony(&self) -> bool {
+        self.format == crate::OutputFormat::Harmony
+    }
+
+    /// Whether the text pushed so far ends inside text of the reply, not the header of a harmony
+    /// message: stop sequences read nothing else.
+    #[must_use]
+    pub fn in_message(&self) -> bool {
+        match &self.marked {
+            Some(Marked::Harmony(harmony)) => harmony.in_message(),
+            Some(Marked::Mistral(_)) | None => true,
+        }
     }
 
     /// Whether the text pushed so far ends inside a reasoning block: one is open and its closer
@@ -514,7 +565,7 @@ impl ChatStream {
     fn emit_with(&mut self, final_flush: bool, out: &mut Sink<'_>) {
         const TO: &str = "<think>";
         const TC: &str = "</think>";
-        // Channel-format head (E2B/gpt-oss: `<|channel>thought…<channel|>answer`): reasoning runs
+        // Gemma 4's channel-format head (`<|channel>thought…<channel|>answer`): reasoning runs
         // from after the thought marker to the final-answer marker, content after it. While the
         // head could still be a forming marker, hold everything back.
         const FINAL: &str = "<channel|>";
@@ -932,8 +983,9 @@ fn think_outside_calls(
     }
 }
 
-/// The heads that put a reply in the channel format (E2B/gpt-oss): reasoning after the thought
-/// marker, the answer after `<channel|>`.
+/// The heads that put a reply in Gemma 4's channel format (E2B, DiffusionGemma): reasoning after
+/// the thought marker, the answer after `<channel|>`. Harmony is another format
+/// ([`crate::OutputFormat::Harmony`]).
 const CHANNEL_THOUGHT: [&str; 2] = ["<|channel|>thought", "<|channel>thought"];
 
 /// The length of the channel-format head `raw` starts with, or `None` for any other reply. THE test

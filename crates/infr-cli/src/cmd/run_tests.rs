@@ -120,3 +120,18 @@ fn marked_reasoning_is_displayed_as_reasoning() {
     render.split.finish(&mut on_delta);
     assert_eq!((reasoning.as_str(), content.as_str()), ("why", "Paris"));
 }
+
+/// A piped harmony reply shows its reasoning and answer, and no header.
+#[test]
+fn piped_output_of_harmony_holds_no_header() {
+    let mut render = ThinkRender {
+        split: infr_chat::ChatStream::new(None, true, infr_chat::OutputFormat::Harmony),
+        in_think: false,
+        tty: false,
+        piped: Vec::new(),
+    };
+    render.feed("\u{FDD7}analysis\u{FDD8}why");
+    render.feed("\u{FDD6}\u{FDD5}assistant\u{FDD7}final\u{FDD8}Paris");
+    render.finish();
+    assert_eq!(render.piped, b"why\n\nParis");
+}

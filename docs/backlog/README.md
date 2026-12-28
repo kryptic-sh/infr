@@ -341,10 +341,12 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## Chat and tokenizer
 
+- [Fold a later system message on the chat route too](chat-route-later-system.md)
 - [Chat template and tokenizer: what the 2026-12-21 read left](chat-template-and-tokenizer-fixes.md)
 - [Pin the chat-template clock for the gate's chat prompt and gemma-4-E2B](chat-template-clock.md)
 - [Chat templates: gaps against Python that could be closed](chat-template-python-gaps.md)
 - [DeepSeek: chat-template end tokens and two tokenizer names, unchecked](deepseek-tokenizer-checks.md)
+- [Harmony: what constrained and replayed replies leave out](gpt-oss-harmony-gaps.md)
 - [Run the Mistral tool-call round trip on a real model](mistral-tool-call-real-model.md)
 - [Sampling and constrained decoding: what a first full read found](sampling-constrained-read.md)
 - [`%Z` in `strftime_now` was never run on a non-English Windows](strftime-zone-name-windows.md)

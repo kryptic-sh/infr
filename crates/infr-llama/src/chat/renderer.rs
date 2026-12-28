@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 
 /// How the model at `path` writes its tool calls, for a caller with no [`OaiRenderer`]. The
 /// vocabulary (the `tokenizer.json` at `tokenizer_path`, or the GGUF's) is only loaded when the
-/// template is one that writes Mistral's calls.
+/// template is one that writes Mistral's calls or harmony's messages.
 ///
 /// # Errors
 ///
@@ -27,7 +27,7 @@ pub fn output_format_of(
     let template = file
         .as_deref()
         .or_else(|| gguf.metadata().str("tokenizer.chat_template"));
-    if !template.is_some_and(infr_chat::OutputFormat::template_is_mistral) {
+    if !template.is_some_and(infr_chat::OutputFormat::template_may_be_marked) {
         return Ok(infr_chat::OutputFormat::Tagged);
     }
     let tokenizer = crate::tokenizer::load_tokenizer(&gguf, tokenizer_path)?;

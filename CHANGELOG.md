@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_chat::OutputFormat` gains `Harmony`** and **`infr_chat::Marker`**
+  harmony's `Start`, `End`, `Channel`, `Message`, `Constrain`, `Return` and
+  `Call` (decoded as U+FDD5 to U+FDDB where a vocabulary has harmony's markers,
+  and removed from every other reply as U+FDD0 to U+FDD4 are).
 - **`SeamModel::bench_vulkan` takes a `rep_pause`**, the time it busy-waits
   before each rep, and `BenchPlacement` gains the field `rep_pause`.
 - **`infr compare --standard --json` gives each round a `rep_pause_ms`**, `null`
@@ -87,8 +91,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and on one Vulkan device with its experts resident: attention sinks,
   alternating sliding-window layers, q/k/v and output biases and a biased routed
   MoE. Paged or streamed experts, expert, tensor and pipeline parallelism, and
-  Metal refuse it. Replies are raw harmony text: no channel or tool-call parser
-  yet.
+  Metal refuse it. Its replies are read as OpenAI's harmony format
+  (`docs/server.md`, "Harmony format"), in `infr run` and on both chat APIs: the
+  `analysis` channel is reasoning, `final` and a `commentary` preamble are
+  content, and a message `to=functions.NAME` is a tool call; no header or marker
+  reaches the client. History goes to the template as llama.cpp puts it, and a
+  forced `tool_choice` and `response_format` constrain the call or the `final`
+  message, without reasoning first.
 - **`infr bench --rep-pause-ms`** busy-waits before each rep with no GPU work
   (Vulkan, off by default). The result line and `--json` show it where it was
   set.

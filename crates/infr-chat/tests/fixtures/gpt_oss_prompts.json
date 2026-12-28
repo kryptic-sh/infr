@@ -1,0 +1,450 @@
+[
+  {
+    "name": "plain",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Hi there"
+      }
+    ],
+    "tools": null,
+    "effort": null,
+    "prompt": "<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: 2026-01-02\n\nReasoning: medium\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message.<|end|><|start|>user<|message|>Hi there<|end|><|start|>assistant"
+  },
+  {
+    "name": "system",
+    "messages": [
+      {
+        "role": "system",
+        "content": "Be brief."
+      },
+      {
+        "role": "user",
+        "content": "Hi there"
+      }
+    ],
+    "tools": null,
+    "effort": null,
+    "prompt": "<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: 2026-01-02\n\nReasoning: medium\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message.<|end|><|start|>developer<|message|># Instructions\n\nBe brief.\n\n<|end|><|start|>user<|message|>Hi there<|end|><|start|>assistant"
+  },
+  {
+    "name": "developer",
+    "messages": [
+      {
+        "role": "developer",
+        "content": "Be brief."
+      },
+      {
+        "role": "user",
+        "content": "Hi there"
+      }
+    ],
+    "tools": null,
+    "effort": null,
+    "prompt": "<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: 2026-01-02\n\nReasoning: medium\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message.<|end|><|start|>developer<|message|># Instructions\n\nBe brief.\n\n<|end|><|start|>user<|message|>Hi there<|end|><|start|>assistant"
+  },
+  {
+    "name": "multi_turn",
+    "messages": [
+      {
+        "role": "system",
+        "content": "Be brief."
+      },
+      {
+        "role": "user",
+        "content": "Hi there"
+      },
+      {
+        "role": "assistant",
+        "content": "Hello.",
+        "reasoning_content": "Greet."
+      },
+      {
+        "role": "user",
+        "content": "Weather in Oslo?"
+      }
+    ],
+    "tools": null,
+    "effort": null,
+    "prompt": "<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: 2026-01-02\n\nReasoning: medium\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message.<|end|><|start|>developer<|message|># Instructions\n\nBe brief.\n\n<|end|><|start|>user<|message|>Hi there<|end|><|start|>assistant<|channel|>final<|message|>Hello.<|end|><|start|>user<|message|>Weather in Oslo?<|end|><|start|>assistant"
+  },
+  {
+    "name": "tools",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Weather in Oslo?"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Current weather",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "zone": {
+                "type": "string",
+                "description": "Where",
+                "enum": [
+                  "a",
+                  "b"
+                ]
+              },
+              "city": {
+                "type": "string"
+              },
+              "days": {
+                "type": "integer",
+                "default": 3
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "ping"
+        }
+      }
+    ],
+    "effort": null,
+    "prompt": "<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: 2026-01-02\n\nReasoning: medium\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message.\nCalls to these tools must go to the commentary channel: 'functions'.<|end|><|start|>developer<|message|># Tools\n\n## functions\n\nnamespace functions {\n\n// Current weather\ntype get_weather = (_: {\n// Where\nzone?: \"a\" | \"b\",\ncity: string,\ndays?: number, // default: 3,\ntags?: string[],\n}) => any;\n\n// \ntype ping = () => any;\n\n} // namespace functions<|end|><|start|>user<|message|>Weather in Oslo?<|end|><|start|>assistant"
+  },
+  {
+    "name": "call_and_result",
+    "messages": [
+      {
+        "role": "system",
+        "content": "Be brief."
+      },
+      {
+        "role": "user",
+        "content": "Weather in Oslo?"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "Use the tool.",
+        "tool_calls": [
+          {
+            "id": "c1",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\": \"Oslo\", \"days\": 1}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "c1",
+        "content": "-7 C, \"snow\" é"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Current weather",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "zone": {
+                "type": "string",
+                "description": "Where",
+                "enum": [
+                  "a",
+                  "b"
+                ]
+              },
+              "city": {
+                "type": "string"
+              },
+              "days": {
+                "type": "integer",
+                "default": 3
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      }
+    ],
+    "effort": null,
+    "prompt": "<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: 2026-01-02\n\nReasoning: medium\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message.\nCalls to these tools must go to the commentary channel: 'functions'.<|end|><|start|>developer<|message|># Instructions\n\nBe brief.\n\n# Tools\n\n## functions\n\nnamespace functions {\n\n// Current weather\ntype get_weather = (_: {\n// Where\nzone?: \"a\" | \"b\",\ncity: string,\ndays?: number, // default: 3,\ntags?: string[],\n}) => any;\n\n} // namespace functions<|end|><|start|>user<|message|>Weather in Oslo?<|end|><|start|>assistant<|channel|>analysis<|message|>Use the tool.<|end|><|start|>assistant to=functions.get_weather<|channel|>commentary json<|message|>{\"city\": \"Oslo\", \"days\": 1}<|call|><|start|>functions.get_weather to=assistant<|channel|>commentary<|message|>\"-7 C, \\\"snow\\\" é\"<|end|><|start|>assistant"
+  },
+  {
+    "name": "call_without_reasoning",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Weather in Oslo?"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "c1",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\": \"Oslo\", \"days\": 1}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "c1",
+        "content": "-7 C, \"snow\" é"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Current weather",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "zone": {
+                "type": "string",
+                "description": "Where",
+                "enum": [
+                  "a",
+                  "b"
+                ]
+              },
+              "city": {
+                "type": "string"
+              },
+              "days": {
+                "type": "integer",
+                "default": 3
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      }
+    ],
+    "effort": null,
+    "prompt": "<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: 2026-01-02\n\nReasoning: medium\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message.\nCalls to these tools must go to the commentary channel: 'functions'.<|end|><|start|>developer<|message|># Tools\n\n## functions\n\nnamespace functions {\n\n// Current weather\ntype get_weather = (_: {\n// Where\nzone?: \"a\" | \"b\",\ncity: string,\ndays?: number, // default: 3,\ntags?: string[],\n}) => any;\n\n} // namespace functions<|end|><|start|>user<|message|>Weather in Oslo?<|end|><|start|>assistant to=functions.get_weather<|channel|>commentary json<|message|>{\"city\": \"Oslo\", \"days\": 1}<|call|><|start|>functions.get_weather to=assistant<|channel|>commentary<|message|>\"-7 C, \\\"snow\\\" é\"<|end|><|start|>assistant"
+  },
+  {
+    "name": "call_with_empty_reasoning",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Weather in Oslo?"
+      },
+      {
+        "role": "assistant",
+        "content": "Pre",
+        "reasoning_content": "",
+        "tool_calls": [
+          {
+            "id": "c1",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\": \"Oslo\", \"days\": 1}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "c1",
+        "content": "-7 C, \"snow\" é"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Current weather",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "zone": {
+                "type": "string",
+                "description": "Where",
+                "enum": [
+                  "a",
+                  "b"
+                ]
+              },
+              "city": {
+                "type": "string"
+              },
+              "days": {
+                "type": "integer",
+                "default": 3
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      }
+    ],
+    "effort": null,
+    "prompt": "<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: 2026-01-02\n\nReasoning: medium\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message.\nCalls to these tools must go to the commentary channel: 'functions'.<|end|><|start|>developer<|message|># Tools\n\n## functions\n\nnamespace functions {\n\n// Current weather\ntype get_weather = (_: {\n// Where\nzone?: \"a\" | \"b\",\ncity: string,\ndays?: number, // default: 3,\ntags?: string[],\n}) => any;\n\n} // namespace functions<|end|><|start|>user<|message|>Weather in Oslo?<|end|><|start|>assistant<|channel|>analysis<|message|>Pre<|end|><|start|>assistant to=functions.get_weather<|channel|>commentary json<|message|>{\"city\": \"Oslo\", \"days\": 1}<|call|><|start|>functions.get_weather to=assistant<|channel|>commentary<|message|>\"-7 C, \\\"snow\\\" é\"<|end|><|start|>assistant"
+  },
+  {
+    "name": "call_then_answer",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Weather in Oslo?"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "Use the tool.",
+        "tool_calls": [
+          {
+            "id": "c1",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\": \"Oslo\", \"days\": 1}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "c1",
+        "content": "-7 C, \"snow\" é"
+      },
+      {
+        "role": "assistant",
+        "content": "Snow, -7.",
+        "reasoning_content": "Report."
+      },
+      {
+        "role": "user",
+        "content": "Thanks"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Current weather",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "zone": {
+                "type": "string",
+                "description": "Where",
+                "enum": [
+                  "a",
+                  "b"
+                ]
+              },
+              "city": {
+                "type": "string"
+              },
+              "days": {
+                "type": "integer",
+                "default": 3
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      }
+    ],
+    "effort": null,
+    "prompt": "<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: 2026-01-02\n\nReasoning: medium\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message.\nCalls to these tools must go to the commentary channel: 'functions'.<|end|><|start|>developer<|message|># Tools\n\n## functions\n\nnamespace functions {\n\n// Current weather\ntype get_weather = (_: {\n// Where\nzone?: \"a\" | \"b\",\ncity: string,\ndays?: number, // default: 3,\ntags?: string[],\n}) => any;\n\n} // namespace functions<|end|><|start|>user<|message|>Weather in Oslo?<|end|><|start|>assistant to=functions.get_weather<|channel|>commentary json<|message|>{\"city\": \"Oslo\", \"days\": 1}<|call|><|start|>functions.get_weather to=assistant<|channel|>commentary<|message|>\"-7 C, \\\"snow\\\" é\"<|end|><|start|>assistant<|channel|>final<|message|>Snow, -7.<|end|><|start|>user<|message|>Thanks<|end|><|start|>assistant"
+  },
+  {
+    "name": "low",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Hi there"
+      }
+    ],
+    "tools": null,
+    "effort": "low",
+    "prompt": "<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: 2026-01-02\n\nReasoning: low\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message.<|end|><|start|>user<|message|>Hi there<|end|><|start|>assistant"
+  },
+  {
+    "name": "medium",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Hi there"
+      }
+    ],
+    "tools": null,
+    "effort": "medium",
+    "prompt": "<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: 2026-01-02\n\nReasoning: medium\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message.<|end|><|start|>user<|message|>Hi there<|end|><|start|>assistant"
+  },
+  {
+    "name": "high",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Hi there"
+      }
+    ],
+    "tools": null,
+    "effort": "high",
+    "prompt": "<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: 2026-01-02\n\nReasoning: high\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message.<|end|><|start|>user<|message|>Hi there<|end|><|start|>assistant"
+  }
+]

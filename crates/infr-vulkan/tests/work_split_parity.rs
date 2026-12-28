@@ -657,6 +657,7 @@ fn run_mla(be: &VulkanBackend, c: MlaChain) -> Run {
             theta: 10_000.0,
             freq_factors,
             key_bias,
+            sinks: None,
         });
         src = dst;
     }

@@ -9,6 +9,7 @@ mod glm_dsa;
 mod gpt_oss;
 mod hunyuan;
 mod hy_v3;
+mod hy_v4;
 mod lfm3;
 mod mimo2;
 mod minimax_m2;
@@ -271,6 +272,14 @@ pub struct Config {
     /// `exp_probs_b` selection bias + ungated shared FFN, and skipped inline NextN blocks.
     /// `false` for every other arch.
     pub hy_v3: bool,
+    /// Tencent Hy4 (`arch::HY_V4`): independent Hyper-Connections (`hc_mult`, `hc_eps`,
+    /// `hc_magnitude`), absorbed gated MLA with `attn_sinks` and `attn_gate`, NORM RoPE, optional
+    /// DSA lightning indexer (`indexer_types` full/shared), and dense lead + routed/shared MoE.
+    /// `false` for every other arch.
+    pub hy_v4: bool,
+    /// `hy_v4` (`{arch}.hyper_connection.magnitude`): post-mix gate multiplier for
+    /// `Op::HyperConnectMixIndep`. `0.0` for every other arch.
+    pub hc_magnitude: f32,
     /// Xiaomi MiMo-V2 (`arch::MIMO2`): alternating SWA/full GQA with partial NEOX RoPE, optional
     /// per-layer `attn_sinks`, `attention.value_scale`, optional fused `attn_qkv`, dense or
     /// sigmoid-routed MoE layers, and skipped trailing NextN blocks. `false` for every other arch.
@@ -405,7 +414,8 @@ pub struct Config {
     pub glm_dsa: bool,
     /// Per-trunk-layer DSA indexer flags (`{arch}.attention.indexer.types`): `true` = full
     /// lightning indexer (computes and caches keys and updates the top-k mask); `false` = shared
-    /// indexer layer reusing the previous full layer's selected mask. Empty outside `glm-dsa`.
+    /// indexer layer reusing the previous full layer's selected mask. Populated for `glm-dsa` and
+    /// for `hy_v4` when `indexer_top_k > 0`; empty elsewhere.
     pub indexer_types: Vec<bool>,
     /// DeepSeek V4: `true` only for `arch == "deepseek4"`, and it sets NEITHER [`Config::deepseek2`]
     /// nor [`Config::deepseek32`] — V4 is not MLA (no `kv_lora_rank`, no `wk_b`/`wv_b`), so every
@@ -765,10 +775,10 @@ impl Config {
             || (self.qwen4exp && self.indexer_kpool > 0)
     }
 
-    /// Whether this model carries a DeepSeek32-style MLA lightning indexer (`deepseek32` or
-    /// `glm-dsa`).
+    /// Whether this model carries a DeepSeek32-style MLA lightning indexer (`deepseek32`,
+    /// `glm-dsa`, or `hy_v4` with `indexer_top_k > 0`).
     pub fn has_indexer(&self) -> bool {
-        self.deepseek32 || self.glm_dsa
+        self.deepseek32 || self.glm_dsa || (self.hy_v4 && self.indexer_top_k > 0)
     }
 
     /// Whether trunk layer `il` runs its own full lightning indexer (`true`) vs reusing the
@@ -779,6 +789,9 @@ impl Config {
         }
         if self.glm_dsa {
             return self.indexer_types.get(il).copied().unwrap_or(true);
+        }
+        if self.hy_v4 {
+            return self.indexer_top_k > 0 && self.indexer_types.get(il).copied().unwrap_or(false);
         }
         false
     }
@@ -791,7 +804,8 @@ impl Config {
 
     /// Whether any trunk layer shares an earlier full layer's lightning-indexer mask.
     pub fn has_shared_indexer(&self) -> bool {
-        self.glm_dsa && (0..self.n_layer).any(|il| !self.is_indexer_full(il))
+        (self.glm_dsa || (self.hy_v4 && self.indexer_top_k > 0))
+            && (0..self.n_layer).any(|il| !self.is_indexer_full(il))
     }
 
     /// Whether a session of this model can safely rewind to an earlier depth `d` by truncating the

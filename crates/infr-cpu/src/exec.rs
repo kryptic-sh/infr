@@ -572,6 +572,8 @@ impl CpuBackend {
             Op::HyperConnectPost { .. } => self.op_hyper_connect_post(cx, op)?,
             Op::HyperConnectPreGated { .. } => self.op_hyper_connect_pre_gated(cx, op)?,
             Op::HyperConnectPostGated { .. } => self.op_hyper_connect_post_gated(cx, op)?,
+            Op::HyperConnectMixIndep { .. } => self.op_hyper_connect_mix_indep(cx, op)?,
+            Op::HyperConnectPostIndep { .. } => self.op_hyper_connect_post_indep(cx, op)?,
             Op::Silu { .. } => self.op_silu(cx, op)?,
             Op::PleGate { .. } => self.op_ple_gate(cx, op)?,
             Op::Conv1dSilu { .. } => self.op_conv1d_silu(cx, op)?,

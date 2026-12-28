@@ -961,6 +961,8 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::HyperConnectPost { .. } => lower::norm_rope::hyper_connect_post(cx, op),
         Op::HyperConnectPreGated { .. }
         | Op::HyperConnectPostGated { .. }
+        | Op::HyperConnectMixIndep { .. }
+        | Op::HyperConnectPostIndep { .. }
         | Op::Silu { .. }
         | Op::PleGate { .. } => Err(Error::Unsupported(format!(
             "vulkan backend: Op::{} is not yet implemented",

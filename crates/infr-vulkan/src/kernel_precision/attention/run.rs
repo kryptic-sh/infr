@@ -174,6 +174,7 @@ fn run_mla(case: &AttnCase, inp: &MlaInputs) -> Option<AttnRun> {
         theta: 10_000.0,
         freq_factors: None,
         key_bias: None,
+        sinks: None,
     });
     let got = infr_testkit::run_graph(
         &be,

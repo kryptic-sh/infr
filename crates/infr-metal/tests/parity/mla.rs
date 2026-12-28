@@ -40,6 +40,7 @@ fn mla_parity() {
         theta: 10000.0,
         freq_factors: None,
         key_bias: None,
+        sinks: None,
     });
     // Q: row-major [row, head, q_head_dim], values 1..=16.
     let qi: Vec<f32> = (1..=((rows * nh * q_head_dim) as i32))
@@ -121,6 +122,7 @@ fn mla_ff_parity() {
         theta: 10000.0,
         freq_factors: Some(ff),
         key_bias: None,
+        sinks: None,
     });
     // Q: row-major [row, head, q_head_dim], values 1..=16.
     let qi: Vec<f32> = (1..=((rows * nh * q_head_dim) as i32))
@@ -360,6 +362,7 @@ fn mla_mask_ring_parity() {
             theta,
             freq_factors: None,
             key_bias: None,
+            sinks: None,
         });
         let bound = vec![
             (q, f32_bytes(&qi)),

@@ -38,7 +38,7 @@ pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> A
     let c = up.cx.c;
     let is_delta = c.is_delta_layer(l);
     let is_sc = c.is_shortconv_layer(l);
-    let is_mla = c.deepseek2;
+    let is_mla = c.deepseek2 || c.hy_v4;
     let is_dsv4 = c.deepseek4;
     // Qwen2/2.5 q/k/v projection biases (small f32 [out_f] vectors). Loaded AFTER the q/k/v
     // weights so the upload order matches `declare_attn`.
@@ -146,9 +146,13 @@ pub(super) fn declare_attn(d: &mut Declarer<'_>, l: usize) -> AttnW {
     }
 }
 
-/// MLA: wq_a → q_a_norm → wq_b (or wq for lite), wkv_a_mqa, kv_a_norm, wk_b, wv_b, wo.
+/// MLA: attn_sinks (hy_v4), wq_a → q_a_norm → wq_b (or wq for lite), wkv_a_mqa, kv_a_norm,
+/// wk_b, wv_b, wo, attn_gate (hy_v4), and optional DSA lightning indexer.
 pub(super) fn upload_mla(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
+    if c.hy_v4 {
+        up.wload_layer(l, "attn_sinks.weight")?;
+    }
     if !c.is_lite {
         up.wload_layer(l, "attn_q_a.weight")?;
         up.wload_layer(l, "attn_q_a_norm.weight")?;
@@ -166,9 +170,12 @@ pub(super) fn upload_mla(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     up.wload_layer(l, "attn_k_b.weight")?;
     up.wload_layer(l, "attn_v_b.weight")?;
     up.wload_layer(l, "attn_output.weight")?;
+    if c.hy_v4 {
+        up.wload_layer(l, "attn_gate.weight")?;
+    }
     if c.has_full_indexer(l) {
-        // Lightning indexer (`deepseek32` on every layer; `glm-dsa` on full layers):
-        // `k_norm` is a mean-centred LayerNorm with both weight and bias.
+        // Lightning indexer (`deepseek32` on every layer; `glm-dsa` and DSA `hy_v4` on full
+        // layers): `k_norm` is a mean-centred LayerNorm with both weight and bias.
         up.wload_layer(l, "indexer.k_norm.weight")?;
         up.wload_layer(l, "indexer.k_norm.bias")?;
         up.wload_layer(l, "indexer.proj.weight")?;
@@ -180,6 +187,7 @@ pub(super) fn upload_mla(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
 
 pub(super) fn declare_mla(d: &mut Declarer<'_>, l: usize) -> MlaW {
     let c = d.cx.c;
+    let sinks = c.hy_v4.then(|| d.wpush());
     let (wq_a, q_a_norm) = if c.is_lite {
         (None, None)
     } else {
@@ -191,6 +199,7 @@ pub(super) fn declare_mla(d: &mut Declarer<'_>, l: usize) -> MlaW {
     let wk_b = d.wpush();
     let wv_b = d.wpush();
     let wo = d.wpush();
+    let wqkv_gate = c.hy_v4.then(|| d.wpush());
     // Lightning-indexer slots, in the SAME order as `upload_mla`.
     let indexer = c.has_full_indexer(l).then(|| IndexerW {
         k_norm: d.wpush(),
@@ -208,6 +217,8 @@ pub(super) fn declare_mla(d: &mut Declarer<'_>, l: usize) -> MlaW {
         wk_b,
         wv_b,
         wo,
+        sinks,
+        wqkv_gate,
         indexer,
     }
 }

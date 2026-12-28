@@ -93,7 +93,7 @@ pub(super) fn emit_hc_head(g: &mut Graph, cx: &TailCtx<'_>) {
             rows: batch as u32,
             hc: c.hc_mult as u32,
             eps: c.hc_eps,
-            n_iter: c.hc_sinkhorn_iters as u32,
+            n_iter: c.hc_sinkhorn_iters.max(1) as u32,
         });
         g.push(Op::HyperConnectPre {
             x: hcr[0],

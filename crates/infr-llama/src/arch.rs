@@ -216,6 +216,13 @@ pub const HUNYUAN_MOE: &str = "hunyuan-moe";
 /// optional `output.weight` falling back to `token_embd.weight`, and inline NextN/MTP blocks
 /// skipped in the trunk pass. `llama.cpp: src/models/hy-v3.cpp`.
 pub const HY_V3: &str = "hy_v3";
+/// Tencent Hy4 (`hy_v4`): independent Hyper-Connections (iHC: `hc_attn_*`/`hc_ffn_*` +
+/// `output_hc_*` without Sinkhorn comb), absorbed gated MLA with `attn_sinks` and `attn_gate`
+/// elementwise output gate, NORM RoPE, optional DSA lightning indexer (`full` vs `shared` layers
+/// reusing previous full layer's top-k with `k_norm` LayerNorm), leading dense SiLU FFN blocks,
+/// and routed MoE (optional `swiglu_clamp_exp` pre-SiLU clamp) summed with an ungated shared
+/// SwiGLU FFN. `llama.cpp: src/models/hy-v4.cpp`.
+pub const HY_V4: &str = "hy_v4";
 /// Xiaomi MiMo-V2 (`mimo2`, e.g. MiMo-V2-Flash / MiMo-V2.5): GQA with per-layer sliding-window
 /// pattern (`attention.sliding_window_pattern`) and SWA KV head count / RoPE base, partial NEOX
 /// RoPE (`Config::permute_qk_neox`), optional per-layer `attn_sinks.weight`, optional attention
@@ -245,7 +252,7 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         LLAMA | LLAMA4 | QWEN2 | QWEN3 | QWEN3_MOE | BITNET | DEEPSEEK | DEEPSEEK2 | MISTRAL4
         | DEEPSEEK32 | DEEPSEEK4 | QWEN35 | QWEN35_MOE | QWEN3NEXT | QWEN4EXP | SMOLLM3
         | ERNIE4_5 | ERNIE4_5_MOE | LFM3 | MISTRAL3 | MINIMAX_M2 | SEED_OSS | HUNYUAN_DENSE
-        | HUNYUAN_MOE | HY_V3 | MIMO2 | STEP35 | GLM_DSA => Activation::Silu,
+        | HUNYUAN_MOE | HY_V3 | HY_V4 | MIMO2 | STEP35 | GLM_DSA => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS => Activation::SwigluOai,
         BITNET_B158 => Activation::ReluSquared,
@@ -281,6 +288,7 @@ pub const TRANSFORMER: &[&str] = &[
     HUNYUAN_DENSE,
     HUNYUAN_MOE,
     HY_V3,
+    HY_V4,
     MIMO2,
     STEP35,
     GLM_DSA,
@@ -399,6 +407,7 @@ pub const ALL: &[&str] = &[
     HUNYUAN_DENSE,
     HUNYUAN_MOE,
     HY_V3,
+    HY_V4,
     MIMO2,
     STEP35,
     GLM_DSA,

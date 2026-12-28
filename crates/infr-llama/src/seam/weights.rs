@@ -211,10 +211,12 @@ pub(super) struct MlaW {
     pub(super) wv_b: TensorId,
     /// Output projection `[n_head * v_head_dim, n_embd]`.
     pub(super) wo: TensorId,
-    /// deepseek32's lightning indexer. `Some` exactly when `Config::deepseek32`; `None` for every
-    /// `deepseek2` model, which attends every causally-eligible key. The emit arm reads this
-    /// `Option` rather than the config flag, so a `deepseek32` model whose indexer weights were not
-    /// captured cannot fall through to the deepseek2 graph — it fails.
+    /// `hy_v4` `attn_sinks.weight` `[n_head]`, joining MLA softmax max and denominator.
+    pub(super) sinks: Option<TensorId>,
+    /// `hy_v4` `attn_gate.weight` `[n_embd, n_head * v_head_dim]`, elementwise sigmoid gate.
+    pub(super) wqkv_gate: Option<TensorId>,
+    /// deepseek32's / hy_v4 full layer's lightning indexer. `Some` when the layer owns an
+    /// indexer (`deepseek32` or `hy_v4` full indexer layers); `None` otherwise.
     pub(super) indexer: Option<IndexerW>,
 }
 
@@ -363,9 +365,9 @@ pub(super) enum MixerW {
 pub(super) struct LayerW {
     pub(super) attn_norm: Option<TensorId>, // the mixer INPUT norm (`None` on qwen4exp)
     pub(super) mixer: MixerW,
-    /// DeepSeek V4's two per-layer hyper-connection triples. `Some` exactly when the mixer is
-    /// [`MixerW::Dsv4`]; `None` for every other arch. They are NOT mixer weights — one of them
-    /// wraps the FFN sublayer — which is why they sit on `LayerW` beside the norms.
+    /// DeepSeek V4 / Hy4's two per-layer hyper-connection triples. `Some` for `MixerW::Dsv4` and
+    /// `hy_v4`; `None` for every other arch. They are NOT mixer weights — one of them wraps the
+    /// FFN sublayer — which is why they sit on `LayerW` beside the norms.
     pub(super) hc: Option<LayerHcW>,
     /// `qwen4exp`'s two per-layer hyper-connection mixers (`(attn, ffn)`). `Some` only on
     /// `qwen4exp`, replacing `attn_norm` and `ffn_norm`.

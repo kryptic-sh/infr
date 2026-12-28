@@ -47,6 +47,7 @@ fn mla_parity() {
         theta: 10000.0,
         freq_factors: None,
         key_bias: None,
+        sinks: None,
     });
 
     // Synthetic inputs — small tenths, so the scores stay within a few units of each other and
@@ -442,6 +443,7 @@ fn mla_mask_ring_parity() {
             theta,
             freq_factors: None,
             key_bias: None,
+            sinks: None,
         });
         let ins = [(q, &qi[..]), (k_cache, &cache[..])];
         let ws = [(wk_b, &wk[..]), (wv_b, &wv[..])];
@@ -522,6 +524,7 @@ fn mla_key_bias_removes_the_masked_keys() {
             theta,
             freq_factors: None,
             key_bias: kb,
+            sinks: None,
         });
         let flat: Vec<f32> = cache_keys.iter().flatten().copied().collect();
         let kf: Vec<u8> = flat

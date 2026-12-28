@@ -503,6 +503,7 @@ fn mla(bias: usize) -> (Graph, TensorId, TensorId) {
         theta: 1e4,
         freq_factors: None,
         key_bias: Some(key_bias),
+        sinks: None,
     });
     (g, k_cache, wk_b)
 }
@@ -516,6 +517,43 @@ fn an_mla_that_means_nothing_is_refused() {
         &g,
         &|id| (id == k_cache).then_some(Some(64)),
         &[(wk_b, k_cache)],
+    );
+    says(&got, "are bound to the same owned buffer");
+    // Short `sinks` is refused before any work, and `sinks` aliased to `k_cache` is refused.
+    let mut g = Graph::new();
+    let q = g.input(f32s(&[4]));
+    let k_cache = g.input(f32s(&[1, 4]));
+    let wk_b = g.weight(f32s(&[4, 4]));
+    let wv_b = g.weight(f32s(&[4, 4]));
+    let sinks = g.weight(f32s(&[1]));
+    let dst = g.output(f32s(&[4]));
+    g.push(Op::Mla {
+        q,
+        k_cache,
+        wk_b,
+        wv_b,
+        dst,
+        rows: 1,
+        kv_len: 1,
+        n_head: 2,
+        q_head_dim: 4,
+        kv_lora_rank: 2,
+        qk_nope_dim: 2,
+        qk_rope_dim: 2,
+        v_head_dim: 4,
+        scale: 1.0,
+        mask: AttnMask::Causal,
+        pos: 0,
+        theta: 1e4,
+        freq_factors: None,
+        key_bias: None,
+        sinks: Some(sinks),
+    });
+    says(&refusal(&g), "sinks length 1 < n_head 2");
+    let got = refusal_with(
+        &g,
+        &|id| (id == k_cache).then_some(Some(64)),
+        &[(sinks, k_cache)],
     );
     says(&got, "are bound to the same owned buffer");
 }
@@ -732,6 +770,7 @@ fn an_unbound_mla_cache_is_refused() {
         theta: 1e4,
         freq_factors: None,
         key_bias: None,
+        sinks: None,
     });
     refused_unbound(&g, k_cache);
 }
@@ -884,6 +923,41 @@ fn a_hyper_connection_with_short_operands_is_refused() {
         n_iter: 1,
     });
     says(&refusal(&g), "too small for rows 1, hc 2");
+
+    let mut g = Graph::new();
+    let mixes = g.input(f32s(&[1]));
+    let scale = g.weight(f32s(&[2]));
+    let base = g.weight(f32s(&[4]));
+    let pre = g.output(f32s(&[2]));
+    let post = g.output(f32s(&[2]));
+    g.push(Op::HyperConnectMixIndep {
+        mixes,
+        scale,
+        base,
+        pre,
+        post,
+        rows: 1,
+        hc: 2,
+        eps: 1e-6,
+        magnitude: 2.0,
+    });
+    says(&refusal(&g), "too small for rows 1, hc 2");
+
+    let mut g = Graph::new();
+    let x = g.input(f32s(&[1]));
+    let residual = g.input(f32s(&[8]));
+    let post = g.input(f32s(&[2]));
+    let dst = g.output(f32s(&[8]));
+    g.push(Op::HyperConnectPostIndep {
+        x,
+        residual,
+        post,
+        dst,
+        rows: 1,
+        hc: 2,
+        n_embd: 4,
+    });
+    says(&refusal(&g), "operand buffer too small for 1x2x4");
 }
 
 /// An output buffer of another size than the walk's values is refused before the walk, whether

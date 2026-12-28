@@ -34,6 +34,7 @@ fn mla_refuses_one_owned_buffer_bound_to_the_cache_and_a_weight() {
             theta: 1e4,
             freq_factors: None,
             key_bias: None,
+            sinks: None,
         });
         let be = CpuBackend::new();
         let alloc = |n: usize| be.alloc(n * 4, BufferUsage::Activations).unwrap();

@@ -574,6 +574,9 @@ pub enum Op {
         /// and on that path every backend takes its plain code, so this field cannot move V2-Lite's
         /// numerics.
         key_bias: Option<TensorId>,
+        /// Optional per-head attention sink logits `[n_head]` f32 (`hy_v4`'s `attn_sinks`): joins
+        /// the softmax max and denominator before multiplying by `wv_b`, never the numerator.
+        sinks: Option<TensorId>,
     },
     /// Expand `Op::LightningIndexer`'s `[rows, top_k]` i32 key (or block, when `block_ratio > 1`)
     /// indices into the additive `[rows, kv_len]` f32 score mask `Op::Mla::key_bias` (V3.2),
@@ -778,6 +781,41 @@ pub enum Op {
         x: TensorId,
         residual: TensorId,
         inject: TensorId,
+        dst: TensorId,
+        rows: u32,
+        hc: u32,
+        n_embd: u32,
+    },
+    /// Independent hyper-connection (iHC) mixing coefficients (`hy_v4`'s comb-free `build_hc_pre`):
+    ///
+    /// `mixes` is `[rows, 2*hc]` f32, `scale` is `[2]` f32, `base` is `[2*hc]` f32, and `pre` /
+    /// `post` are `[rows, hc]` f32:
+    /// - `pre[t, h]  = sigmoid(mixes[t, h] * scale[0] + base[h]) + eps`
+    /// - `post[t, h] = sigmoid(mixes[t, hc + h] * scale[1] + base[hc + h]) * magnitude + eps`
+    HyperConnectMixIndep {
+        mixes: TensorId,
+        scale: TensorId,
+        base: TensorId,
+        pre: TensorId,
+        post: TensorId,
+        rows: u32,
+        hc: u32,
+        eps: f32,
+        magnitude: f32,
+    },
+    /// Independent hyper-connection (iHC) stream re-expansion (`hy_v4`'s comb-free
+    /// `build_hc_post`):
+    ///
+    /// ```text
+    /// dst[t, d, i] = residual[t, d, i] + x[t, i] * post[t, d]
+    /// ```
+    ///
+    /// `x` is `[rows, n_embd]` f32, `residual` and `dst` are `[rows, hc, n_embd]` f32, and
+    /// `post` is `[rows, hc]` f32.
+    HyperConnectPostIndep {
+        x: TensorId,
+        residual: TensorId,
+        post: TensorId,
         dst: TensorId,
         rows: u32,
         hc: u32,
@@ -1645,6 +1683,8 @@ impl Op {
             Self::HyperConnectPost { .. } => "HyperConnectPost",
             Self::HyperConnectPreGated { .. } => "HyperConnectPreGated",
             Self::HyperConnectPostGated { .. } => "HyperConnectPostGated",
+            Self::HyperConnectMixIndep { .. } => "HyperConnectMixIndep",
+            Self::HyperConnectPostIndep { .. } => "HyperConnectPostIndep",
             Self::Silu { .. } => "Silu",
             Self::PleGate { .. } => "PleGate",
             Self::CompressPool { .. } => "CompressPool",
@@ -1822,6 +1862,7 @@ impl Op {
                 dst,
                 freq_factors,
                 key_bias,
+                sinks,
                 ..
             } => {
                 on_read(q);
@@ -1832,6 +1873,9 @@ impl Op {
                     on_read(t);
                 }
                 if let Some(t) = key_bias {
+                    on_read(t);
+                }
+                if let Some(t) = sinks {
                     on_read(t);
                 }
                 on_write(dst);
@@ -1905,6 +1949,32 @@ impl Op {
                 on_read(x);
                 on_read(residual);
                 on_read(inject);
+                on_write(dst);
+            }
+            Self::HyperConnectMixIndep {
+                mixes,
+                scale,
+                base,
+                pre,
+                post,
+                ..
+            } => {
+                on_read(mixes);
+                on_read(scale);
+                on_read(base);
+                on_write(pre);
+                on_write(post);
+            }
+            Self::HyperConnectPostIndep {
+                x,
+                residual,
+                post,
+                dst,
+                ..
+            } => {
+                on_read(x);
+                on_read(residual);
+                on_read(post);
                 on_write(dst);
             }
             Self::Silu { x, dst, .. } => {
@@ -2333,6 +2403,7 @@ impl Op {
                 dst,
                 freq_factors,
                 key_bias,
+                sinks,
                 ..
             } => {
                 r(q);
@@ -2341,6 +2412,7 @@ impl Op {
                 r(wv_b);
                 r_opt(freq_factors);
                 r_opt(key_bias);
+                r_opt(sinks);
                 w(dst);
             }
             Self::LightningIndexer {
@@ -2412,6 +2484,32 @@ impl Op {
                 r(x);
                 r(residual);
                 r(inject);
+                w(dst);
+            }
+            Self::HyperConnectMixIndep {
+                mixes,
+                scale,
+                base,
+                pre,
+                post,
+                ..
+            } => {
+                r(mixes);
+                r(scale);
+                r(base);
+                w(pre);
+                w(post);
+            }
+            Self::HyperConnectPostIndep {
+                x,
+                residual,
+                post,
+                dst,
+                ..
+            } => {
+                r(x);
+                r(residual);
+                r(post);
                 w(dst);
             }
             Self::Silu { x, dst, .. } => {

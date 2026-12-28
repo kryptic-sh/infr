@@ -1025,6 +1025,7 @@ fn mla_graph() -> Graph {
         theta: 1e4,
         freq_factors: None,
         key_bias: None,
+        sinks: None,
     });
     g
 }

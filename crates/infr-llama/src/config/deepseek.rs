@@ -125,16 +125,16 @@ impl ArchCtx<'_> {
             deepseek2,
             deepseek32,
             glm_dsa,
+            hy_v4,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        // DeepSeek2-specific metadata: MLA dims, MoE gating function, YaRN (everything EXCEPT
-        // "lite" detection, which needs n_layer — added after `n_layer` below).
+        // MLA metadata: shared across deepseek2/32/mistral4/glm-dsa and hy_v4.
         let (q_lora_rank, kv_lora_rank, key_length_mla, value_length_mla, qk_rope_dim) =
-            if deepseek2 {
-                let require_mla = deepseek32 || glm_dsa;
+            if deepseek2 || hy_v4 {
+                let require_mla = deepseek32 || glm_dsa || hy_v4;
                 if require_mla {
-                    // `deepseek32.cpp` and `glm-dsa.cpp` both require MLA
+                    // `deepseek32.cpp`, `glm-dsa.cpp`, and `hy-v4.cpp` all require MLA
                     // (`if (!hparams.is_mla()) throw "... architecture requires MLA"`), and
                     // `llama_hparams::is_mla()` is "both MLA head-length keys are non-zero".
                     for key in ["attention.key_length_mla", "attention.value_length_mla"] {
@@ -146,8 +146,8 @@ impl ArchCtx<'_> {
                         }
                     }
                 }
-                // `deepseek32.cpp` and `glm-dsa.cpp` read `q_lora_rank` unconditionally — neither
-                // arch has a "lite" variant carrying a direct `wq`.
+                // `deepseek32.cpp`, `glm-dsa.cpp`, and `hy-v4.cpp` read `q_lora_rank`
+                // unconditionally — none of them has a "lite" variant carrying a direct `wq`.
                 let qlr_key = mk("attention.q_lora_rank");
                 let qlr = if require_mla {
                     meta_u64(g, &qlr_key)?.with_context(|| qlr_key.clone())?
@@ -198,43 +198,45 @@ impl ArchCtx<'_> {
             deepseek32,
             deepseek4,
             glm_dsa,
+            hy_v4,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        let (expert_gating_func, expert_weights_norm, rope_yarn_log_mul) = if deepseek2 || deepseek4
-        {
-            // deepseek2 tolerates the key's absence (0), which the MoE mapping below fills in by
-            // `deepseek2.cpp`'s rule for files written before the key existed; `glm-dsa.cpp`
-            // defaults absent/0 to SIGMOID. `deepseek32.cpp` and `deepseek4.cpp` require the key.
-            let gf = if deepseek32 || deepseek4 {
-                let key = mk("expert_gating_func");
-                let gf = meta_u8(g, &key)?.with_context(|| format!("{key} missing"))?;
-                // An explicit 0 is "no gating function": the reference keeps it, and
-                // `build_moe_ffn` (`llama-graph.cpp`) aborts on it at the first MoE layer, so
-                // llama.cpp cannot run the file. (deepseek4 refuses every value but
-                // sqrt-softplus further down.)
-                if deepseek32 && gf == 0 {
-                    bail!("{key} = 0 names no gating function (llama.cpp aborts on it)");
+        let (expert_gating_func, expert_weights_norm, rope_yarn_log_mul) =
+            if deepseek2 || deepseek4 || hy_v4 {
+                // deepseek2 tolerates the key's absence (0), which the MoE mapping below fills in by
+                // `deepseek2.cpp`'s rule for files written before the key existed; `glm-dsa.cpp`
+                // defaults absent/0 to SIGMOID; `hy-v4.cpp` aborts on `NONE = 0` when MoE layers
+                // are present. `deepseek32.cpp` and `deepseek4.cpp` require the key.
+                let gf = if deepseek32 || deepseek4 {
+                    let key = mk("expert_gating_func");
+                    let gf = meta_u8(g, &key)?.with_context(|| format!("{key} missing"))?;
+                    // An explicit 0 is "no gating function": the reference keeps it, and
+                    // `build_moe_ffn` (`llama-graph.cpp`) aborts on it at the first MoE layer, so
+                    // llama.cpp cannot run the file. (deepseek4 refuses every value but
+                    // sqrt-softplus further down.)
+                    if deepseek32 && gf == 0 {
+                        bail!("{key} = 0 names no gating function (llama.cpp aborts on it)");
+                    }
+                    gf
+                } else {
+                    meta_u8(g, &mk("expert_gating_func"))?.unwrap_or(0)
+                };
+                let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false);
+                // `yarn_log_multiplier` is the input to deepseek2's MLA score mscale. Neither V4,
+                // `glm-dsa.cpp`, nor `hy-v4.cpp` reads it, so leave it at 0.0 for them.
+                let mut ylm = if deepseek2 && !glm_dsa {
+                    meta_f64(g, &mk("rope.scaling.yarn_log_multiplier"))?.unwrap_or(0.0) as f32
+                } else {
+                    0.0
+                };
+                if ylm != 0.0 {
+                    ylm /= 0.1_f32; // convert-script fix
                 }
-                gf
+                (gf, norm, ylm)
             } else {
-                meta_u8(g, &mk("expert_gating_func"))?.unwrap_or(0)
+                (0, false, 0.0)
             };
-            let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false);
-            // `yarn_log_multiplier` is the input to deepseek2's MLA score mscale. Neither V4 nor
-            // `glm-dsa.cpp` reads it, so leave it at 0.0 for both.
-            let mut ylm = if deepseek2 && !glm_dsa {
-                meta_f64(g, &mk("rope.scaling.yarn_log_multiplier"))?.unwrap_or(0.0) as f32
-            } else {
-                0.0
-            };
-            if ylm != 0.0 {
-                ylm /= 0.1_f32; // convert-script fix
-            }
-            (gf, norm, ylm)
-        } else {
-            (0, false, 0.0)
-        };
         Ok((expert_gating_func, expert_weights_norm, rope_yarn_log_mul))
     }
 
@@ -311,7 +313,7 @@ impl ArchCtx<'_> {
         value_length_mla: usize,
         qk_rope_dim: usize,
     ) -> Result<(usize, usize)> {
-        let deepseek2 = self.deepseek2;
+        let deepseek2 = self.deepseek2 || self.hy_v4;
         // MLA per-head dims, derived exactly as the reference does (`src/models/deepseek2.cpp`
         // and `llama_hparams::n_embd_head_v_mla`): the NOPE width is the full per-head key width
         // minus the rotary part, and the V width is the GGUF key verbatim.
@@ -323,12 +325,16 @@ impl ArchCtx<'_> {
                 .filter(|nope| *nope > 0)
             else {
                 bail!(
-                    "deepseek2 MLA: attention.key_length_mla ({key_length_mla}) must exceed \
-                     rope.dimension_count ({qk_rope_dim})"
+                    "{} MLA: attention.key_length_mla ({key_length_mla}) must exceed \
+                     rope.dimension_count ({qk_rope_dim})",
+                    self.arch
                 );
             };
             if value_length_mla == 0 {
-                bail!("deepseek2 MLA: attention.value_length_mla must be positive");
+                bail!(
+                    "{} MLA: attention.value_length_mla must be positive",
+                    self.arch
+                );
             }
             (qk_nope, value_length_mla)
         } else {
@@ -367,11 +373,12 @@ impl ArchCtx<'_> {
             deepseek32,
             deepseek4,
             glm_dsa,
+            hy_v4,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        // Lightning indexer (V3.2, V4, and GLM-DSA). All three keys are REQUIRED (`get_key` with
-        // required=true), and all three shape the per-layer indexer tensors.
+        // Lightning indexer (V3.2, V4, and GLM-DSA require all three keys; hy_v4 enables the
+        // indexer optionally when `attention.indexer.top_k > 0`).
         let (indexer_n_head, indexer_head_size, indexer_top_k) =
             if deepseek32 || deepseek4 || glm_dsa {
                 let ix = |k: &str| -> Result<usize> {
@@ -384,6 +391,17 @@ impl ArchCtx<'_> {
                     ix("attention.indexer.key_length")?,
                     ix("attention.indexer.top_k")?,
                 )
+            } else if hy_v4 {
+                let top_k = self.opt_number("attention.indexer.top_k")?;
+                if top_k > 0 {
+                    (
+                        self.opt_number("attention.indexer.head_count")?,
+                        self.opt_number("attention.indexer.key_length")?,
+                        top_k,
+                    )
+                } else {
+                    (0, 0, 0)
+                }
             } else {
                 (0, 0, 0)
             };
@@ -425,7 +443,12 @@ impl ArchCtx<'_> {
     }
 
     /// `{arch}.{k}` as one value per layer, or `None` when the file omits it.
-    fn clamp_arr(&self, k: &str, n_layer_all: usize, n_layer: usize) -> Result<Option<Vec<f32>>> {
+    pub(super) fn clamp_arr(
+        &self,
+        k: &str,
+        n_layer_all: usize,
+        n_layer: usize,
+    ) -> Result<Option<Vec<f32>>> {
         let g = self.g;
         let mk = |k: &str| self.mk(k);
         Ok(meta_f32_per_layer(g, &mk(k), n_layer_all)?.map(|mut v| {

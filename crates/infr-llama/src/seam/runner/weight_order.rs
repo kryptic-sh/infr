@@ -6,7 +6,7 @@
 //! binds weights to the wrong handles, silently.
 use crate::Config;
 use crate::seam::weights::{
-    FfnW, HcTriple, LayerW, MixerW, MoeBiasW, MoeSharedW, Qwen4HcMixW, Qwen4PleW,
+    FfnW, HcTriple, LayerHcW, LayerW, MixerW, MoeBiasW, MoeSharedW, Qwen4HcMixW, Qwen4PleW,
 };
 use crate::seam::{BindWeight, WBytes};
 use anyhow::{Result as AResult, anyhow};
@@ -475,8 +475,20 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     } else {
         up.wload_layer(l, "attn_norm.weight")?;
     }
-    if c.deepseek2 {
+    if c.deepseek2 || c.hy_v4 {
         upload_mla(up, l)?;
+        if c.hy_v4 {
+            for name in [
+                "hc_attn_fn.weight",
+                "hc_attn_base.weight",
+                "hc_attn_scale.weight",
+                "hc_ffn_fn.weight",
+                "hc_ffn_base.weight",
+                "hc_ffn_scale.weight",
+            ] {
+                up.wload_layer(l, name)?;
+            }
+        }
     } else if c.deepseek4 {
         upload_dsv4(up, l)?;
     } else if c.is_delta_layer(l) {
@@ -504,8 +516,13 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
     let (mixer, hc) = if c.deepseek4 {
         let (mixer, hc) = declare_dsv4(d, l);
         (MixerW::Dsv4(mixer), Some(hc))
-    } else if c.deepseek2 {
-        (MixerW::Mla(declare_mla(d, l)), None)
+    } else if c.deepseek2 || c.hy_v4 {
+        let mla = declare_mla(d, l);
+        let hc = c.hy_v4.then(|| LayerHcW {
+            attn: declare_hc_triple(d),
+            ffn: declare_hc_triple(d),
+        });
+        (MixerW::Mla(mla), hc)
     } else if c.is_delta_layer(l) {
         (MixerW::DeltaNet(declare_delta_net(d)), None)
     } else if c.is_shortconv_layer(l) {

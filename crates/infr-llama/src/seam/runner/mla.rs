@@ -50,9 +50,15 @@ struct MlaDims {
     v_hd: u32,
 }
 
-/// Emit a DeepSeek V2+ MLA layer's attention (`MixerW::Mla`), with deepseek32's lightning
-/// indexer, into `sub`.
-pub(super) fn emit_mla(g: &mut Graph, cx: &MixerCtx<'_>, scratch: &MlaScratch, mw: &MlaW) {
+/// Emit a DeepSeek V2+ MLA layer's attention (`MixerW::Mla`), with deepseek32's / hy_v4's
+/// lightning indexer, into `sub`.
+pub(super) fn emit_mla(
+    g: &mut Graph,
+    cx: &MixerCtx<'_>,
+    scratch: &MlaScratch,
+    mw: &MlaW,
+    last_key_mask: &mut Option<TensorId>,
+) {
     let c = cx.c;
     let MlaScratch {
         mla_q,
@@ -84,7 +90,7 @@ pub(super) fn emit_mla(g: &mut Graph, cx: &MixerCtx<'_>, scratch: &MlaScratch, m
     };
 
     emit_query_proj(g, cx, mw, &dims, mla_q);
-    let key_mask = emit_indexer(g, cx, scratch, mw, &dims);
+    let key_mask = emit_indexer(g, cx, scratch, mw, &dims, last_key_mask);
     let kv_row = KvRowScratch {
         mla_k16,
         kv_cmpr,
@@ -147,14 +153,73 @@ fn emit_query_proj(g: &mut Graph, cx: &MixerCtx<'_>, mw: &MlaW, dims: &MlaDims, 
     }
 }
 
-/// deepseek32's lightning indexer. Returns the score mask that hides every key outside its
-/// top-k, `None` for a model without an indexer.
+/// Gather the trailing `qk_rope` dimensions of each `head_dim`-wide head, apply NORM RoPE, and
+/// scatter them back in place (`hy_v4` indexer `[nope | rope]` layout).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "indexer trailing-tail RoPE helper across both Q and K"
+)]
+fn emit_tail_norm_rope(
+    g: &mut Graph,
+    x: TensorId,
+    qk_rope: u32,
+    head_dim: u32,
+    n_head: u32,
+    batch: usize,
+    positions: TensorId,
+    theta: f32,
+    yarn_ff: Option<TensorId>,
+) {
+    let total_heads = batch as u32 * n_head;
+    let rope_off = head_dim - qk_rope;
+    let scratch = g.internal(super::f32_2d(total_heads as usize, qk_rope as usize));
+    g.push(Op::CopyStrided {
+        src: x,
+        src_off: rope_off,
+        src_stride: head_dim,
+        dst: scratch,
+        dst_off: 0,
+        dst_stride: qk_rope,
+        rows: total_heads,
+        n: qk_rope,
+    });
+    g.push(Op::Rope {
+        x: scratch,
+        positions,
+        dst: scratch,
+        rows: batch as u32,
+        n_head,
+        head_dim: qk_rope,
+        rope_dim: qk_rope,
+        theta,
+        freq_factors: yarn_ff,
+        x_stride: 0,
+        neox: false,
+        backward: false,
+        x_off: 0,
+        bias: None,
+    });
+    g.push(Op::CopyStrided {
+        src: scratch,
+        src_off: 0,
+        src_stride: qk_rope,
+        dst: x,
+        dst_off: rope_off,
+        dst_stride: head_dim,
+        rows: total_heads,
+        n: qk_rope,
+    });
+}
+
+/// deepseek32's / hy_v4's lightning indexer. Returns the score mask that hides every key outside
+/// its top-k, `None` for a model without an indexer.
 fn emit_indexer(
     g: &mut Graph,
     cx: &MixerCtx<'_>,
     scratch: &MlaScratch,
     mw: &MlaW,
     dims: &MlaDims,
+    last_key_mask: &mut Option<TensorId>,
 ) -> Option<TensorId> {
     let MixerCtx {
         c,
@@ -192,10 +257,13 @@ fn emit_indexer(
     // instead of quietly running the deepseek2 graph over every key.
     match &mw.indexer {
         None => {
-            if c.glm_dsa && !c.is_indexer_full(l) {
-                return Some(
-                    ix_mask.expect("glm-dsa shared indexer layer without ix_mask scratch"),
-                );
+            if c.has_indexer() && !c.is_indexer_full(l) {
+                return Some(if c.hy_v4 {
+                    last_key_mask
+                        .expect("hy_v4 shared indexer layer must follow a full indexer layer")
+                } else {
+                    ix_mask.expect("glm-dsa shared indexer layer without ix_mask scratch")
+                });
             }
             assert!(
                 !c.has_indexer(),
@@ -257,24 +325,28 @@ fn emit_indexer(
                 dim: ix_hd,
                 eps: c.norm_eps,
             });
-            // `deepseek32` hardcodes NEOX pairing; `glm-dsa` overrides `get_rope_params_indexer`
-            // to NORM (interleaved pairs).
-            g.push(Op::Rope {
-                x: ix_k,
-                positions,
-                dst: ix_k,
-                rows: batch as u32,
-                n_head: 1,
-                head_dim: ix_hd,
-                rope_dim: qk_rope,
-                theta,
-                freq_factors: yarn_ff,
-                x_stride: 0,
-                neox,
-                backward: false,
-                x_off: 0,
-                bias: None,
-            });
+            if c.hy_v4 {
+                emit_tail_norm_rope(g, ix_k, qk_rope, ix_hd, 1, batch, positions, theta, yarn_ff);
+            } else {
+                // `deepseek32` hardcodes NEOX pairing; `glm-dsa` overrides `get_rope_params_indexer`
+                // to NORM (interleaved pairs).
+                g.push(Op::Rope {
+                    x: ix_k,
+                    positions,
+                    dst: ix_k,
+                    rows: batch as u32,
+                    n_head: 1,
+                    head_dim: ix_hd,
+                    rope_dim: qk_rope,
+                    theta,
+                    freq_factors: yarn_ff,
+                    x_stride: 0,
+                    neox,
+                    backward: false,
+                    x_off: 0,
+                    bias: None,
+                });
+            }
             // The indexer's own KV cache — a SECOND per-token cache alongside the
             // 576-wide MLA one, carried on the V side this arch leaves unused (see
             // `crate::seam::kv_row_elems`). Written before the scoring reads it.
@@ -299,22 +371,28 @@ fn emit_indexer(
                 out_f: ix_nh * ix_hd,
                 w_off: 0,
             });
-            g.push(Op::Rope {
-                x: ix_q,
-                positions,
-                dst: ix_q,
-                rows: batch as u32,
-                n_head: ix_nh,
-                head_dim: ix_hd,
-                rope_dim: qk_rope,
-                theta,
-                freq_factors: yarn_ff,
-                x_stride: 0,
-                neox,
-                backward: false,
-                x_off: 0,
-                bias: None,
-            });
+            if c.hy_v4 {
+                emit_tail_norm_rope(
+                    g, ix_q, qk_rope, ix_hd, ix_nh, batch, positions, theta, yarn_ff,
+                );
+            } else {
+                g.push(Op::Rope {
+                    x: ix_q,
+                    positions,
+                    dst: ix_q,
+                    rows: batch as u32,
+                    n_head: ix_nh,
+                    head_dim: ix_hd,
+                    rope_dim: qk_rope,
+                    theta,
+                    freq_factors: yarn_ff,
+                    x_stride: 0,
+                    neox,
+                    backward: false,
+                    x_off: 0,
+                    bias: None,
+                });
+            }
             // The YaRN magnitude the reference's rope puts on this query and on the
             // cached key, applied to the query alone (`mla_q_rope_gain`).
             if let Some(gain) = ix_q_gain {
@@ -366,6 +444,7 @@ fn emit_indexer(
                 block_ratio: 1,
                 pos: start_pos as u32,
             });
+            *last_key_mask = Some(ix_mask);
             Some(ix_mask)
         }
     }
@@ -532,6 +611,7 @@ fn emit_mla_attention(
         batch,
         start_pos,
         ne,
+        hn,
         sub,
         attn,
         yarn_ff,
@@ -591,7 +671,34 @@ fn emit_mla_attention(
         theta,
         freq_factors: yarn_ff,
         key_bias: key_mask,
+        sinks: mw.sinks,
     });
+    if let Some(wgate) = mw.wqkv_gate {
+        let gate_dim = (c.n_head as u32) * v_hd;
+        let gate_buf = g.internal(super::f32_2d(batch, gate_dim as usize));
+        g.push(Op::Linear {
+            x: hn,
+            weight: wgate,
+            dst: gate_buf,
+            m: batch as u32,
+            in_f: ne as u32,
+            out_f: gate_dim,
+            w_off: 0,
+        });
+        g.push(Op::GatedAct {
+            gate: gate_buf,
+            up: attn,
+            dst: attn,
+            rows: batch as u32,
+            nff: gate_dim,
+            act: infr_core::graph::Activation::Sigmoid,
+            up_off: 0,
+            up_stride: 0,
+            gate_stride: 0,
+            gate_block_width: 0,
+            swiglu_clamp: None,
+        });
+    }
     // wo projection into `sub`. The residual add is NOT emitted here: every mixer arm
     // leaves its sublayer output in `sub` and `emit_ffn_input` (in `layer`) closes the wrap
     // (`hidden += sub`, or the hyper-connection POST for V4). Pushing one here too

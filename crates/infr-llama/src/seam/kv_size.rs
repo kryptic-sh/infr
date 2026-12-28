@@ -61,7 +61,7 @@ pub fn kv_v_fmt(cfg: &Config, k_fmt: DType, v_fmt: DType) -> DType {
 /// owns are NOT modelled here: they are per-layer (a ratio-0 layer has none), one row per BLOCK
 /// rather than per token, and the rings are fixed-size. [`dsv4_comp_bufs`] owns their geometry.
 pub fn kv_row_elems(cfg: &Config, l: usize) -> (usize, usize) {
-    if cfg.deepseek2 {
+    if cfg.deepseek2 || cfg.hy_v4 {
         let v_row = if cfg.has_full_indexer(l) {
             cfg.indexer_head_size
         } else {
@@ -258,7 +258,7 @@ pub fn mla_kv_fmt(
     k_fmt: DType,
     v_fmt: DType,
 ) -> AResult<(DType, DType)> {
-    if !cfg.deepseek2 || backend == "cpu" {
+    if (!cfg.deepseek2 && !cfg.hy_v4) || backend == "cpu" {
         return Ok((k_fmt, v_fmt));
     }
     let named = |dt: Option<DType>| matches!(dt, Some(dt) if dt != DType::F16);

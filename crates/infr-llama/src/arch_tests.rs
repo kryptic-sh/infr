@@ -99,6 +99,7 @@ fn every_architecture_states_its_ffn_activation() {
         (HUNYUAN_DENSE, Silu),
         (HUNYUAN_MOE, Silu),
         (HY_V3, Silu),
+        (HY_V4, Silu),
         (MIMO2, Silu),
         (STEP35, Silu),
         (GLM_DSA, Silu),

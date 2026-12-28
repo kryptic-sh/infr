@@ -239,10 +239,12 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             theta: _,
             freq_factors,
             key_bias,
+            sinks,
         } => {
             let mut v = vec![q, k_cache, wk_b, wv_b, dst];
             v.extend(freq_factors);
             v.extend(key_bias);
+            v.extend(sinks);
             v
         }
         Op::TopkMask {
@@ -307,6 +309,26 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             hc: _,
             n_embd: _,
         } => vec![x, residual, inject, dst],
+        Op::HyperConnectMixIndep {
+            mixes,
+            scale,
+            base,
+            pre,
+            post,
+            rows: _,
+            hc: _,
+            eps: _,
+            magnitude: _,
+        } => vec![mixes, scale, base, pre, post],
+        Op::HyperConnectPostIndep {
+            x,
+            residual,
+            post,
+            dst,
+            rows: _,
+            hc: _,
+            n_embd: _,
+        } => vec![x, residual, post, dst],
         Op::Silu { x, dst, n: _ } => vec![x, dst],
         Op::PleGate {
             key,
@@ -776,6 +798,7 @@ fn every_op() -> Vec<Op> {
             theta: 0.0,
             freq_factors: Some(t()),
             key_bias: Some(t()),
+            sinks: Some(t()),
         },
         Op::TopkMask {
             idx: t(),
@@ -830,6 +853,26 @@ fn every_op() -> Vec<Op> {
             x: t(),
             residual: t(),
             inject: t(),
+            dst: t(),
+            rows: 0,
+            hc: 0,
+            n_embd: 0,
+        },
+        Op::HyperConnectMixIndep {
+            mixes: t(),
+            scale: t(),
+            base: t(),
+            pre: t(),
+            post: t(),
+            rows: 0,
+            hc: 0,
+            eps: 0.0,
+            magnitude: 0.0,
+        },
+        Op::HyperConnectPostIndep {
+            x: t(),
+            residual: t(),
+            post: t(),
             dst: t(),
             rows: 0,
             hc: 0,
@@ -1467,6 +1510,7 @@ fn op_io_optional_operands() {
         theta: 1e4,
         freq_factors: None,
         key_bias: kb,
+        sinks: None,
     };
     assert_eq!(
         mla(None).io(),
@@ -1726,6 +1770,7 @@ fn a_frequency_table_that_does_not_hold_its_layers_pairs_is_refused() {
                 theta: 10000.0,
                 freq_factors,
                 key_bias: None,
+                sinks: None,
             },
         });
         g

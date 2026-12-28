@@ -38,10 +38,16 @@ impl MetalBackend {
             theta,
             freq_factors,
             key_bias,
+            sinks,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::Mla` here");
         };
+        if sinks.is_some() {
+            return Err(Error::Unsupported(
+                "metal Op::Mla: attention sinks are not yet implemented".into(),
+            ));
+        }
         if let Some(b) = key_bias {
             infr_core::graph::check_score_bias(g, b, rows, kv_len, "Op::Mla key_bias")
                 .map_err(Error::Unsupported)?;

@@ -33,6 +33,7 @@ impl CpuBackend {
             theta,
             freq_factors,
             key_bias,
+            sinks,
         } = *op
         else {
             unreachable!("`exec_op` sends only `Op::Mla` here")
@@ -60,11 +61,15 @@ impl CpuBackend {
         let qs = &vals[q.0 as usize];
         // K cache: one key_len-wide row per token. V = first kv_lora columns of same row.
         let kbuf = bound(g, bindings, k_cache)?;
-        // `k_cache` stays locked while `weight` may read `wk_b` and `wv_b`.
+        // `k_cache` stays locked while `weight` may read `wk_b`, `wv_b`, and optional `sinks`.
         check_relock(
             "Op::Mla",
             ("k_cache", kbuf),
-            &[("wk_b", bindings.get(wk_b)), ("wv_b", bindings.get(wv_b))],
+            &[
+                ("wk_b", bindings.get(wk_b)),
+                ("wv_b", bindings.get(wv_b)),
+                ("sinks", sinks.and_then(|s| bindings.get(s))),
+            ],
         )
         .map_err(infr_core::error::Error::backend)?;
         let kguard = cpu_buf(kbuf).read();
@@ -74,6 +79,14 @@ impl CpuBackend {
         // Weights: wk_b [n_head, kv_lora, qk_nope], wv_b [n_head, kv_lora, v_head].
         let wk = weight(wk_b)?;
         let wv = weight(wv_b)?;
+        let sk = sinks.map(weight).transpose()?;
+        if let Some(ref sk) = sk {
+            ensure!(
+                sk.len() >= nh,
+                "cpu Op::Mla: sinks length {} < n_head {nh}",
+                sk.len()
+            );
+        }
         // Masking
         let (window, canvas_lo) = match mask {
             AttnMask::Causal => (0usize, None),
@@ -146,12 +159,19 @@ impl CpuBackend {
                     }
                     mx = mx.max(*scj);
                 }
+                let sink = sk.as_ref().map(|w| w[h]);
+                if let Some(sv) = sink {
+                    mx = mx.max(sv);
+                }
                 // Each score becomes its exponential once; the sum and the
                 // weights read the same values.
                 math::exp_sub_slice(&mut sc, mx);
                 let mut l = 0f32;
                 for &e in &sc {
                     l += e;
+                }
+                if let Some(sv) = sink {
+                    l += math::exp(sv - mx);
                 }
                 // Accumulate: V is first kv_lora columns of K. Each key's projected
                 // value row is gathered first, then added in by one `axpy`

@@ -2521,6 +2521,24 @@ fn shared_kv_layers_are_not_spannable() {
         !super::super::prefill::layer_stack_spannable(&glm_shared.cfg, false),
         "a glm-dsa model with shared indexer layers must not be spanned"
     );
+
+    let mut hy_v4_full = gemma3_12b_spec();
+    hy_v4_full.cfg.hy_v4 = true;
+    hy_v4_full.cfg.indexer_top_k = 4;
+    hy_v4_full.cfg.indexer_types = vec![true; hy_v4_full.cfg.n_layer];
+    assert!(super::super::prefill::layer_stack_spannable(
+        &hy_v4_full.cfg,
+        false
+    ));
+
+    let mut hy_v4_shared = gemma3_12b_spec();
+    hy_v4_shared.cfg.hy_v4 = true;
+    hy_v4_shared.cfg.indexer_top_k = 4;
+    hy_v4_shared.cfg.indexer_types = (0..hy_v4_shared.cfg.n_layer).map(|i| i == 0).collect();
+    assert!(
+        !super::super::prefill::layer_stack_spannable(&hy_v4_shared.cfg, false),
+        "a hy_v4 model with shared indexer layers must not be spanned"
+    );
 }
 
 /// A layer span starting past layer 0 on a shared-KV model is refused by `build_graph`'s
@@ -2531,5 +2549,17 @@ fn a_shared_kv_layer_span_past_layer_0_is_refused() {
     let mut shared = gemma3_12b_spec();
     shared.cfg.gemma4 = true;
     shared.cfg.n_layer_kv_from_start = 2;
+    let _ = build_model_graph_with(&shared, 2, 0, 4096, Some(2..3));
+}
+
+/// A layer span starting past layer 0 on a shared-indexer `hy_v4` model is refused by
+/// `build_graph`'s `layer_span` assertion before `emit_indexer` can reach `last_key_mask`.
+#[test]
+#[should_panic(expected = "cannot start a layer span past layer 0")]
+fn a_shared_indexer_layer_span_past_layer_0_is_refused_for_hy_v4() {
+    let mut shared = gemma3_12b_spec();
+    shared.cfg.hy_v4 = true;
+    shared.cfg.indexer_top_k = 4;
+    shared.cfg.indexer_types = (0..shared.cfg.n_layer).map(|i| i == 0).collect();
     let _ = build_model_graph_with(&shared, 2, 0, 4096, Some(2..3));
 }

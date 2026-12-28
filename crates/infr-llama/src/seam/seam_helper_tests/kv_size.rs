@@ -1425,3 +1425,22 @@ fn act_arena_admits_larger_32k_context_and_matches_exact_boundary() {
         );
     }
 }
+
+#[test]
+fn hy_v4_kv_row_elems_sizes_mla_plus_full_only_indexer_cache() {
+    let mut cfg = Config {
+        hy_v4: true,
+        n_layer: 3,
+        kv_lora_rank: 12,
+        qk_rope_dim: 6,
+        indexer_head_size: 10,
+        indexer_top_k: 4,
+        indexer_types: vec![true, false, true],
+        ..Default::default()
+    };
+    assert_eq!(super::kv_row_elems(&cfg, 0), (18, 10));
+    assert_eq!(super::kv_row_elems(&cfg, 1), (18, 0));
+    assert_eq!(super::kv_row_elems(&cfg, 2), (18, 10));
+    cfg.indexer_top_k = 0;
+    assert_eq!(super::kv_row_elems(&cfg, 0), (18, 0));
+}

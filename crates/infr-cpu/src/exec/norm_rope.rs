@@ -14,6 +14,27 @@ fn hyper_check_hc(hc: usize, what: &str) -> Result<()> {
     Ok(())
 }
 
+/// Shared `pre` stream-collapse coefficients for `Op::HyperConnectMix` and
+/// `Op::HyperConnectMixIndep`: `sigmoid(mix[t, h] * scale + base[h]) + eps`.
+fn compute_hc_pre(
+    mx: &[f32],
+    mix_dim: usize,
+    scale: f32,
+    bs: &[f32],
+    eps: f32,
+    rows: usize,
+    hc: usize,
+) -> Vec<f32> {
+    let mut pre_out = vec![0f32; rows * hc];
+    for (t, p) in pre_out.chunks_exact_mut(hc).enumerate() {
+        for (h, o) in p.iter_mut().enumerate() {
+            let z = mx[t * mix_dim + h] * scale + bs[h];
+            *o = math::sigmoid(z) + eps;
+        }
+    }
+    pre_out
+}
+
 /// One token's Sinkhorn normalisation for `Op::HyperConnectMix`: in place over the `hc*hc` logit
 /// matrix `m`, laid out `dst + hc*src` so `dst` is the fast axis (ggml's `[dst_hc, src_hc]`).
 ///
@@ -883,15 +904,7 @@ impl CpuBackend {
             bs.len(),
             rows * mix_dim,
         );
-        let mut pre_out = vec![0f32; rows * hc];
-        for (t, p) in pre_out.chunks_exact_mut(hc).enumerate() {
-            for (h, o) in p.iter_mut().enumerate() {
-                let z = mx[t * mix_dim + h] * sc[0] + bs[h];
-                // sigmoid, then + eps — the FOURTH eps site (`ggml_scale_bias(pre,
-                // 1.0f, eps)`), distinct from the three inside Sinkhorn.
-                *o = math::sigmoid(z) + eps;
-            }
-        }
+        let pre_out = compute_hc_pre(mx, mix_dim, sc[0], &bs, eps, rows, hc);
         // Every output is built before any is stored: `mx`/`sc`/`bs` borrow `vals`.
         let gate_out = gates.map(|infr_core::graph::HyperGates { post, comb }| {
             let mut post_out = vec![0f32; rows * hc];
@@ -1080,6 +1093,94 @@ impl CpuBackend {
             let w = math::sigmoid(inj[t * hc + d]) * 2.0;
             for i in 0..ne {
                 o[i] = rr[i] + xr[i] * w;
+            }
+        });
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
+
+    pub(super) fn op_hyper_connect_mix_indep(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx {
+            g,
+            bindings,
+            vals,
+            rc,
+            ..
+        } = cx;
+        let weight = self.weight_reader(g, bindings);
+        let Op::HyperConnectMixIndep {
+            mixes,
+            scale,
+            base,
+            pre,
+            post,
+            rows,
+            hc,
+            eps,
+            magnitude,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::HyperConnectMixIndep` here")
+        };
+        let (rows, hc) = (rows as usize, hc as usize);
+        hyper_check_hc(hc, "cpu Op::HyperConnectMixIndep")?;
+        let mx = &vals[mixes.0 as usize];
+        let sc = weight(scale)?;
+        let bs = weight(base)?;
+        let mix_dim = 2 * hc;
+        ensure!(
+            mx.len() >= rows * mix_dim && sc.len() >= 2 && bs.len() >= mix_dim,
+            "cpu Op::HyperConnectMixIndep: mixes {} / scale {} / base {} too small for rows \
+             {rows}, hc {hc} (needs {}, 2, {mix_dim})",
+            mx.len(),
+            sc.len(),
+            bs.len(),
+            rows * mix_dim,
+        );
+        let pre_out = compute_hc_pre(mx, mix_dim, sc[0], &bs, eps, rows, hc);
+        let mut post_out = vec![0f32; rows * hc];
+        for (t, p) in post_out.chunks_exact_mut(hc).enumerate() {
+            for (h, o) in p.iter_mut().enumerate() {
+                let z = mx[t * mix_dim + hc + h] * sc[1] + bs[hc + h];
+                *o = math::sigmoid(z) * magnitude + eps;
+            }
+        }
+        rc.set(vals, pre.0 as usize, pre_out);
+        rc.set(vals, post.0 as usize, post_out);
+        Ok(())
+    }
+
+    pub(super) fn op_hyper_connect_post_indep(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx { vals, rc, .. } = cx;
+        let Op::HyperConnectPostIndep {
+            x,
+            residual,
+            post,
+            dst,
+            rows,
+            hc,
+            n_embd,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::HyperConnectPostIndep` here")
+        };
+        let (rows, hc, ne) = (rows as usize, hc as usize, n_embd as usize);
+        hyper_check_hc(hc, "cpu Op::HyperConnectPostIndep")?;
+        let xs = &vals[x.0 as usize];
+        let rs = &vals[residual.0 as usize];
+        let ps = &vals[post.0 as usize];
+        ensure!(
+            xs.len() >= rows * ne && rs.len() >= rows * hc * ne && ps.len() >= rows * hc,
+            "cpu Op::HyperConnectPostIndep: operand buffer too small for {rows}x{hc}x{ne}"
+        );
+        let mut out = rc.for_overwrite(rows * hc * ne);
+        self.pool().for_chunks_mut(&mut out, ne, 4, &|c, o| {
+            let (t, d) = (c / hc, c % hc);
+            let xr = &xs[t * ne..][..ne];
+            let rr = &rs[c * ne..][..ne];
+            let g = ps[t * hc + d];
+            for i in 0..ne {
+                o[i] = rr[i] + xr[i] * g;
             }
         });
         rc.set(vals, dst.0 as usize, out);

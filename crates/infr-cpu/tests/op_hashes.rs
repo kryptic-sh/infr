@@ -975,6 +975,41 @@ fn attention_cases() -> Vec<Case> {
         theta: 10_000.0,
         freq_factors: None,
         key_bias: None,
+        sinks: None,
+    }));
+
+    let mut c = Case::new("Mla with sinks");
+    let q = c.input_f32(vec![rows, nh * qhd], 40);
+    let k = c.input(
+        vec![16 * (kvr + rope)],
+        DType::F16,
+        kv_bytes(DType::F16, 16, kvr + rope, kv_len, 41),
+    );
+    let wk = c.weight_f32(vec![nh, kvr, nope], 42);
+    let wv = c.weight_f32(vec![nh, kvr, vhd], 43);
+    let sinks = c.weight_f32(vec![nh], 143);
+    let dst = c.output(vec![rows, nh * vhd], DType::F32);
+    v.push(c.push(Op::Mla {
+        q,
+        k_cache: k,
+        wk_b: wk,
+        wv_b: wv,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        q_head_dim: qhd as u32,
+        kv_lora_rank: kvr as u32,
+        qk_nope_dim: nope as u32,
+        qk_rope_dim: rope as u32,
+        v_head_dim: vhd as u32,
+        scale: 0.25,
+        mask: AttnMask::Causal,
+        pos: (kv_len - rows) as u32,
+        theta: 10_000.0,
+        freq_factors: None,
+        key_bias: None,
+        sinks: Some(sinks),
     }));
 
     // The lightning indexer, then its top-k expanded into a mask.
@@ -1093,6 +1128,39 @@ fn hyper_cases() -> Vec<Case> {
         x,
         residual,
         inject,
+        dst,
+        rows: rows as u32,
+        hc: hc as u32,
+        n_embd: ne as u32,
+    }));
+
+    let mut c = Case::new("HyperConnectMixIndep");
+    let mixes = c.input_f32(vec![rows, 2 * hc], 160);
+    let scale = c.input_f32(vec![2], 161);
+    let base = c.input_f32(vec![2 * hc], 162);
+    let pre = c.output(vec![rows, hc], DType::F32);
+    let post = c.output(vec![rows, hc], DType::F32);
+    v.push(c.push(Op::HyperConnectMixIndep {
+        mixes,
+        scale,
+        base,
+        pre,
+        post,
+        rows: rows as u32,
+        hc: hc as u32,
+        eps: 1e-6,
+        magnitude: 2.5,
+    }));
+
+    let mut c = Case::new("HyperConnectPostIndep");
+    let x = c.input_f32(vec![rows, ne], 163);
+    let residual = c.input_f32(vec![rows, hc, ne], 164);
+    let post = c.input_f32(vec![rows, hc], 165);
+    let dst = c.output(vec![rows, hc, ne], DType::F32);
+    v.push(c.push(Op::HyperConnectPostIndep {
+        x,
+        residual,
+        post,
         dst,
         rows: rows as u32,
         hc: hc as u32,
@@ -1722,6 +1790,8 @@ fn op_name(op: &Op) -> &'static str {
         Op::HyperConnectPost { .. } => "HyperConnectPost",
         Op::HyperConnectPreGated { .. } => "HyperConnectPreGated",
         Op::HyperConnectPostGated { .. } => "HyperConnectPostGated",
+        Op::HyperConnectMixIndep { .. } => "HyperConnectMixIndep",
+        Op::HyperConnectPostIndep { .. } => "HyperConnectPostIndep",
         Op::Silu { .. } => "Silu",
         Op::PleGate { .. } => "PleGate",
         Op::CompressPool { .. } => "CompressPool",
@@ -1758,7 +1828,7 @@ fn op_name(op: &Op) -> &'static str {
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 50;
+const OP_VARIANTS: usize = 52;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -1896,6 +1966,7 @@ const EXPECTED: &[(&str, u64)] = &[
     ("WriteKv F16 width 61", 0xdc0f7d67cec92a2d),
     ("WriteKv Q4_0", 0x4f536590c43efedc),
     ("Mla", 0x555b78feb583f984),
+    ("Mla with sinks", 0x8a649d531d4d1565),
     ("LightningIndexer TopkMask", 0x0ec80ae09928fb74),
     ("KV F32 write and attend", 0x094d8912d2db3f8d),
     ("KV F16 write and attend", 0xea88366b6189a0a9),
@@ -1922,6 +1993,8 @@ const EXPECTED: &[(&str, u64)] = &[
     ("HyperConnectPost", 0x80b00d97e9ab8a99),
     ("HyperConnectPreGated", 0x4bd2eed2366360ba),
     ("HyperConnectPostGated", 0xc76345fe2fa03e04),
+    ("HyperConnectMixIndep", 0xa5ea265cee2743c9),
+    ("HyperConnectPostIndep", 0xd0b34d3e4532343f),
     ("Silu", 0x0316bcb0a8d52f1a),
     ("PleGate", 0xf9db39d1015d06fa),
     ("CompressPool", 0x02de0a1248a5cb3b),

@@ -22,7 +22,7 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 }
 
 /// Refuse an architecture on backends where it is not yet implemented (`qwen4exp`, `qwen3next`,
-/// and `step35` run on CPU only so far).
+/// `step35`, and `hy_v4` run on CPU only so far).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.qwen4exp && be_name != "cpu" {
         return Err(anyhow!(
@@ -37,6 +37,11 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.step35 && be_name != "cpu" {
         return Err(anyhow!(
             "arch=step35 on the {be_name} backend is not yet implemented (CPU only)"
+        ));
+    }
+    if c.hy_v4 && be_name != "cpu" {
+        return Err(anyhow!(
+            "arch=hy_v4 on the {be_name} backend is not yet implemented (CPU only)"
         ));
     }
     refuse_unimplemented_arch(c)

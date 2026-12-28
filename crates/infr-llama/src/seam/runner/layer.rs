@@ -90,7 +90,7 @@ fn hc_wrap_pre(g: &mut Graph, lc: &LayerCtx<'_>, t: &HcTriple, res: TensorId, ds
         hc_comb,
         ..
     } = lc.s.hc;
-    let ones = hc_ones.expect("deepseek4 build always declares hc_ones");
+    let ones = hc_ones.expect("HC build always declares hc_ones");
     g.push(Op::RmsNorm {
         x: res,
         weight: ones,
@@ -99,29 +99,52 @@ fn hc_wrap_pre(g: &mut Graph, lc: &LayerCtx<'_>, t: &HcTriple, res: TensorId, ds
         dim: hcw as u32,
         eps,
     });
-    g.push(Op::Linear {
-        x: hc_normed,
-        weight: t.w_fn,
-        dst: hc_mixes,
-        m: batch as u32,
-        in_f: hcw as u32,
-        out_f: ((2 + c.hc_mult) * c.hc_mult) as u32,
-        w_off: 0,
-    });
-    g.push(Op::HyperConnectMix {
-        mixes: hc_mixes,
-        scale: t.scale,
-        base: t.base,
-        pre: hc_pre,
-        gates: Some(HyperGates {
+    if c.hy_v4 {
+        g.push(Op::Linear {
+            x: hc_normed,
+            weight: t.w_fn,
+            dst: hc_mixes,
+            m: batch as u32,
+            in_f: hcw as u32,
+            out_f: (2 * c.hc_mult) as u32,
+            w_off: 0,
+        });
+        g.push(Op::HyperConnectMixIndep {
+            mixes: hc_mixes,
+            scale: t.scale,
+            base: t.base,
+            pre: hc_pre,
             post: hc_post,
-            comb: hc_comb,
-        }),
-        rows: batch as u32,
-        hc: c.hc_mult as u32,
-        eps: c.hc_eps,
-        n_iter: c.hc_sinkhorn_iters as u32,
-    });
+            rows: batch as u32,
+            hc: c.hc_mult as u32,
+            eps: c.hc_eps,
+            magnitude: c.hc_magnitude,
+        });
+    } else {
+        g.push(Op::Linear {
+            x: hc_normed,
+            weight: t.w_fn,
+            dst: hc_mixes,
+            m: batch as u32,
+            in_f: hcw as u32,
+            out_f: ((2 + c.hc_mult) * c.hc_mult) as u32,
+            w_off: 0,
+        });
+        g.push(Op::HyperConnectMix {
+            mixes: hc_mixes,
+            scale: t.scale,
+            base: t.base,
+            pre: hc_pre,
+            gates: Some(HyperGates {
+                post: hc_post,
+                comb: hc_comb,
+            }),
+            rows: batch as u32,
+            hc: c.hc_mult as u32,
+            eps: c.hc_eps,
+            n_iter: c.hc_sinkhorn_iters as u32,
+        });
+    }
     g.push(Op::HyperConnectPre {
         x: res,
         weights: hc_pre,
@@ -352,6 +375,7 @@ pub(super) fn emit_layer(
     lw: &LayerW,
     lin: &Lin<'_>,
     route_h: &mut Vec<RouteHandles>,
+    last_mla_key_mask: &mut Option<TensorId>,
 ) {
     let LayerCtx {
         c,
@@ -413,6 +437,14 @@ pub(super) fn emit_layer(
         (
             infr_core::graph::swiglu_clamp_post(c.swiglu_clamp_exp[l]),
             infr_core::graph::swiglu_clamp_post(c.swiglu_clamp_shexp[l]),
+        )
+    } else if c.hy_v4 {
+        (
+            c.swiglu_clamp_exp
+                .get(l)
+                .copied()
+                .and_then(infr_core::graph::swiglu_clamp),
+            None,
         )
     } else {
         (None, None)
@@ -487,7 +519,7 @@ pub(super) fn emit_layer(
         attn_strided_ok: lc.attn_strided_ok,
         attn_bias_ok: lc.attn_bias_ok,
     };
-    emit_mixer(g, lc, &cx, &layer, lw, lin);
+    emit_mixer(g, lc, &cx, &layer, lw, lin, last_mla_key_mask);
     emit_ffn_input(g, lc, l, lw);
     let ffn = FfnCtx {
         lw,
@@ -681,18 +713,30 @@ fn emit_ffn_input(
     // `hcr[1] -> hcr[0]` at the FFN tail (`emit_ffn_residual`), returning to `hcr[0]` at
     // each layer boundary. The FFN's own wrap then collapses the NEW stream into `hn`.
     if let Some(hcl) = &lw.hc {
-        g.push(Op::HyperConnectPost {
-            x: sub,
-            residual: hcr[0],
-            post: hc_post,
-            comb: hc_comb,
-            dst: hcr[1],
-            rows: batch as u32,
-            hc: c.hc_mult as u32,
-            n_embd: ne as u32,
-        });
+        if c.hy_v4 {
+            g.push(Op::HyperConnectPostIndep {
+                x: sub,
+                residual: hcr[0],
+                post: hc_post,
+                dst: hcr[1],
+                rows: batch as u32,
+                hc: c.hc_mult as u32,
+                n_embd: ne as u32,
+            });
+        } else {
+            g.push(Op::HyperConnectPost {
+                x: sub,
+                residual: hcr[0],
+                post: hc_post,
+                comb: hc_comb,
+                dst: hcr[1],
+                rows: batch as u32,
+                hc: c.hc_mult as u32,
+                n_embd: ne as u32,
+            });
+        }
         hc_wrap_pre(g, lc, &hcl.ffn, hcr[1], hn);
-        let fn_w = lw.ffn_norm.expect("deepseek4 layer always has ffn_norm");
+        let fn_w = lw.ffn_norm.expect("HC layer always has ffn_norm");
         g.push(Op::RmsNorm {
             x: hn,
             weight: fn_w,
@@ -794,16 +838,28 @@ fn emit_ffn_residual(g: &mut Graph, lc: &LayerCtx<'_>, lw: &LayerW, post_ffw_sca
     if lw.hc.is_some() {
         // Close the FFN wrap, ping-ponging back to `hcr[0]` — the stream the NEXT layer's
         // attention wrap (and, after the last layer, the model head) reads.
-        g.push(Op::HyperConnectPost {
-            x: sub,
-            residual: hcr[1],
-            post: hc_post,
-            comb: hc_comb,
-            dst: hcr[0],
-            rows: batch as u32,
-            hc: c.hc_mult as u32,
-            n_embd: ne as u32,
-        });
+        if c.hy_v4 {
+            g.push(Op::HyperConnectPostIndep {
+                x: sub,
+                residual: hcr[1],
+                post: hc_post,
+                dst: hcr[0],
+                rows: batch as u32,
+                hc: c.hc_mult as u32,
+                n_embd: ne as u32,
+            });
+        } else {
+            g.push(Op::HyperConnectPost {
+                x: sub,
+                residual: hcr[1],
+                post: hc_post,
+                comb: hc_comb,
+                dst: hcr[0],
+                rows: batch as u32,
+                hc: c.hc_mult as u32,
+                n_embd: ne as u32,
+            });
+        }
     } else if lw.q4_hc.is_some() {
         g.push(Op::HyperConnectPostGated {
             x: sub,
@@ -898,6 +954,7 @@ fn emit_mixer(
     layer: &AttnLayer,
     lw: &LayerW,
     lin: &Lin<'_>,
+    last_mla_key_mask: &mut Option<TensorId>,
 ) {
     let LayerCtx {
         ne,
@@ -947,7 +1004,7 @@ fn emit_mixer(
             mla_q_gain,
             ix_q_gain,
         };
-        emit_mla(g, cx, &scratch, mw);
+        emit_mla(g, cx, &scratch, mw, last_mla_key_mask);
     } else {
         let MixerW::Attn(aw) = &lw.mixer else {
             unreachable!("every other mixer is handled above")

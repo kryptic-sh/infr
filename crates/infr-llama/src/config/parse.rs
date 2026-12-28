@@ -7,10 +7,11 @@ use super::dimensions::{
 };
 use super::ernie::ernie4_5_moe_tensors;
 use super::gemma::{gemma3_linear_factor, gemma4_kv_heads, periodic_swa_layer};
-use super::glm_dsa::{glm_dsa_checks, glm_dsa_indexer_types};
+use super::glm_dsa::{glm_dsa_checks, glm_dsa_indexer_types, parse_indexer_types};
 use super::gpt_oss::{check_gpt_oss_expert_groups, check_gpt_oss_yarn_bases, gpt_oss_tensors};
 use super::hunyuan::{hunyuan_checks, hunyuan_dense_alpha_rope_theta};
 use super::hy_v3::{hy_v3_checks, hy_v3_dense_lead, hy_v3_shared_expert_ff};
+use super::hy_v4::{hy_v4_checks, hy_v4_hc_keys};
 use super::lfm3::{lfm3_layer_kinds, lfm3_sandwich_norm};
 use super::mimo2::{
     check_mimo2_moe_keys, mimo2_checks, mimo2_dense_layers, mimo2_kv_heads, mimo2_swa_pattern,
@@ -82,6 +83,7 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::ERNIE4_5_MOE
         | crate::arch::GPT_OSS
         | crate::arch::SEED_OSS
+        | crate::arch::HY_V4
         | crate::arch::MIMO2
         | crate::arch::GLM_DSA => false,
         crate::arch::QWEN3
@@ -154,6 +156,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) hunyuan_dense: bool,
     pub(super) hunyuan_moe: bool,
     pub(super) hy_v3: bool,
+    pub(super) hy_v4: bool,
     pub(super) mimo2: bool,
     pub(super) step35: bool,
     pub(super) mistral3: bool,
@@ -240,6 +243,8 @@ impl<'a> ArchCtx<'a> {
         // Tencent Hy3 / Hy-MT3: pre-RoPE Q/K RMSNorm + NEOX RoPE, leading dense + sigmoid MoE
         // with selection bias, ungated shared expert, and skipped inline NextN blocks.
         let hy_v3 = arch == crate::arch::HY_V3;
+        // Tencent Hy4: iHC, gated MLA with sinks, NORM RoPE, optional DSA indexer, dense lead + MoE.
+        let hy_v4 = arch == crate::arch::HY_V4;
         // Xiaomi MiMo-V2: alternating SWA/full GQA, partial NEOX RoPE, optional sinks, value scale,
         // dense/sigmoid-MoE layers, and skipped trailing NextN blocks.
         let mimo2 = arch == crate::arch::MIMO2;
@@ -270,6 +275,7 @@ impl<'a> ArchCtx<'a> {
             hunyuan_dense,
             hunyuan_moe,
             hy_v3,
+            hy_v4,
             mimo2,
             step35,
             mistral3,
@@ -413,6 +419,7 @@ impl<'a> ArchCtx<'a> {
             glm_dsa,
             minimax_m2,
             hy_v3,
+            hy_v4,
             step35,
             ..
         } = *self;
@@ -475,10 +482,10 @@ impl<'a> ArchCtx<'a> {
                 let n_ff_exp = self.opt_number("expert_feed_forward_length")?;
                 vec![self.shared_experts_width(n_ff_exp)?; blocks.trunk]
             }
-            None if hy_v3 || (step35 && moe_layers.iter().all(|&m| m)) => {
+            None if hy_v3 || hy_v4 || (step35 && moe_layers.iter().all(|&m| m)) => {
                 // When every trunk layer is MoE, `feed_forward_length` is optional; if a dense
-                // layer exists, `hy_v3_checks` / `step35_checks` requires a positive
-                // `feed_forward_length`.
+                // layer exists, `hy_v3_checks` / `hy_v4_checks` / `step35_checks` requires a
+                // positive `feed_forward_length`.
                 vec![self.opt_number("expert_shared_feed_forward_length")?; blocks.trunk]
             }
             None => {
@@ -487,12 +494,17 @@ impl<'a> ArchCtx<'a> {
         })
     }
 
-    /// The head dimension of the full-attention layers: the MLA key width on deepseek2,
+    /// The head dimension of the full-attention layers: the MLA key width on deepseek2/hy_v4,
     /// otherwise `attention.key_length` or `n_embd / n_head`.
     fn head_dim(&self, key_length_mla: usize, n_embd: usize, n_head: usize) -> Result<usize> {
-        let Self { g, deepseek2, .. } = *self;
+        let Self {
+            g,
+            deepseek2,
+            hy_v4,
+            ..
+        } = *self;
         let mk = |k: &str| self.mk(k);
-        Ok(if deepseek2 {
+        Ok(if deepseek2 || hy_v4 {
             key_length_mla
         } else {
             let key = mk("attention.key_length");
@@ -522,6 +534,7 @@ impl<'a> ArchCtx<'a> {
             hunyuan_dense,
             hunyuan_moe,
             hy_v3,
+            hy_v4,
             mimo2,
             step35,
             glm_dsa,
@@ -535,8 +548,8 @@ impl<'a> ArchCtx<'a> {
         let rms_eps = meta_f64(g, &mk("attention.layer_norm_rms_epsilon"))?.map(|f| f as f32);
         // `lfm3.cpp`, `openai-moe.cpp`, `mistral3.cpp`, `minimax-m2.cpp`, `hunyuan-vl.cpp`,
         // `hunyuan-moe.cpp`, `qwen4exp.cpp`, `qwen3next.cpp`, `seed-oss.cpp`, `hy-v3.cpp`,
-        // `mimo2.cpp`, `step35.cpp`, and `glm-dsa.cpp` read the epsilon with a plain `get_key`:
-        // required there.
+        // `hy-v4.cpp`, `mimo2.cpp`, `step35.cpp`, and `glm-dsa.cpp` read the epsilon with a plain
+        // `get_key`: required there.
         if (lfm3
             || gpt_oss
             || mistral3
@@ -545,6 +558,7 @@ impl<'a> ArchCtx<'a> {
             || hunyuan_dense
             || hunyuan_moe
             || hy_v3
+            || hy_v4
             || qwen3next
             || qwen4exp
             || mimo2
@@ -616,6 +630,7 @@ impl<'a> ArchCtx<'a> {
         let Self {
             g,
             deepseek2,
+            hy_v4,
             lfm3,
             mimo2,
             gemma4,
@@ -627,8 +642,8 @@ impl<'a> ArchCtx<'a> {
         let mk = |k: &str| self.mk(k);
         let kv_key = mk("attention.head_count_kv");
         let head_key = mk("attention.head_count");
-        Ok(if deepseek2 {
-            // DeepSeek2 MLA: one key head shared by all query heads.
+        Ok(if deepseek2 || hy_v4 {
+            // MLA: one key head shared by all query heads.
             (1, 1, Vec::new())
         } else if lfm3 {
             // LFM3's `attention.head_count_kv` is a per-layer array whose zeros are the
@@ -676,12 +691,17 @@ impl<'a> ArchCtx<'a> {
         })
     }
 
-    /// [`Config::rope_dim`] of the full-attention layers: `qk_rope_dim` on deepseek2, otherwise
-    /// `rope.dimension_count` held to `head_dim`.
+    /// [`Config::rope_dim`] of the full-attention layers: `qk_rope_dim` on deepseek2/hy_v4,
+    /// otherwise `rope.dimension_count` held to `head_dim`.
     fn rope_dim(&self, qk_rope_dim: usize, head_dim: usize) -> Result<usize> {
-        let Self { g, deepseek2, .. } = *self;
+        let Self {
+            g,
+            deepseek2,
+            hy_v4,
+            ..
+        } = *self;
         let mk = |k: &str| self.mk(k);
-        Ok(if deepseek2 {
+        Ok(if deepseek2 || hy_v4 {
             qk_rope_dim
         } else {
             let key = mk("rope.dimension_count");
@@ -728,7 +748,7 @@ impl<'a> ArchCtx<'a> {
         let head_key = mk("attention.head_count");
         // The attention's rows are `heads x head dimension` wide, and the graph's ops carry those
         // widths as `u32`; the KV rows are no wider, since a KV head count divides the head count.
-        let key_length = if self.deepseek2 {
+        let key_length = if self.deepseek2 || self.hy_v4 {
             "attention.key_length_mla"
         } else {
             "attention.key_length"
@@ -777,6 +797,7 @@ impl<'a> ArchCtx<'a> {
             deepseek2,
             deepseek4,
             hy_v3,
+            hy_v4,
             ..
         } = *self;
         // qwen35moe, ernie4_5-moe and step35 read `expert_shared_feed_forward_length` (optional,
@@ -806,7 +827,7 @@ impl<'a> ArchCtx<'a> {
             )?
         } else if llama4 {
             moe.map_or(0, |m| m.n_ff_exp)
-        } else if deepseek || deepseek2 || deepseek4 {
+        } else if deepseek || deepseek2 || deepseek4 || hy_v4 {
             self.shared_experts_width(moe.map_or(0, |m| m.n_ff_exp))?
         } else {
             0
@@ -927,6 +948,7 @@ impl Config {
             hunyuan_dense,
             hunyuan_moe,
             hy_v3,
+            hy_v4,
             mimo2,
             step35,
             ..
@@ -964,9 +986,9 @@ impl Config {
             cx.mla_head_dims(key_length_mla, value_length_mla, qk_rope_dim)?;
         let (n_expert_groups, n_expert_groups_used) = cx.expert_groups()?;
         let (indexer_n_head, indexer_head_size, indexer_top_k) = cx.indexer_keys()?;
-        // The indexer's `k_norm` is a real (mean-centred) LayerNorm and `deepseek32.cpp` hardcodes
-        // `hparams.f_norm_eps = 1e-6` for it — a SEPARATE epsilon from `f_norm_rms_eps` (`rms_eps`
-        // below), which stays whatever the GGUF declares. `glm-dsa.cpp` leaves `f_norm_eps = 0.0`.
+        // The indexer's `k_norm` is a real (mean-centred) LayerNorm: `deepseek32.cpp` hardcodes
+        // `f_norm_eps = 1e-6`, `glm-dsa.cpp` leaves `f_norm_eps = 0.0`, and `hy-v4.cpp` updates it
+        // below to `f_norm_rms_eps` (`rms_eps`).
         let norm_eps = if deepseek32 { 1e-6 } else { 0.0 };
         let blocks = cx.block_counts()?;
         let BlockCounts {
@@ -976,6 +998,8 @@ impl Config {
         } = blocks;
         let indexer_types = if glm_dsa {
             glm_dsa_indexer_types(g, &arch, n_layer, n_ctx_train)?
+        } else if hy_v4 && indexer_top_k > 0 {
+            parse_indexer_types(g, &mk("attention.indexer.types"), n_layer, |_| false)?
         } else {
             Vec::new()
         };
@@ -1000,10 +1024,29 @@ impl Config {
             cx.v4_counts()?;
         let (compress_rope_theta, hc_eps) = cx.v4_floats()?;
         let compress_ratios = cx.compress_ratios(n_layer)?;
-        let (swiglu_clamp_exp, swiglu_clamp_shexp) = cx.swiglu_clamps(n_layer_all, n_layer)?;
+        let (swiglu_clamp_exp, swiglu_clamp_shexp) = if hy_v4 {
+            let exp = cx
+                .clamp_arr("swiglu_clamp_exp", n_layer_all, n_layer)?
+                .unwrap_or_default();
+            (exp, Vec::new())
+        } else {
+            cx.swiglu_clamps(n_layer_all, n_layer)?
+        };
         cx.check_v4_keys(expert_gating_func)?;
+        let (hy_hc_mult, hy_hc_eps, hc_magnitude) = if hy_v4 {
+            hy_v4_hc_keys(g, &arch)?
+        } else {
+            (0, 0.0, 0.0)
+        };
         let (q4_hc_mult, hc_low_rank) = cx.qwen4exp_hc_keys()?;
-        let hc_mult = if qwen4exp { q4_hc_mult } else { hc_mult };
+        let hc_mult = if qwen4exp {
+            q4_hc_mult
+        } else if hy_v4 {
+            hy_hc_mult
+        } else {
+            hc_mult
+        };
+        let hc_eps = if hy_v4 { hy_hc_eps } else { hc_eps };
         let (q4_ix_n_head, q4_ix_head_size, q4_ix_top_k, q4_compress_ratios, indexer_kpool) =
             cx.qwen4exp_indexer_keys(n_layer_all, n_layer)?;
         let (indexer_n_head, indexer_head_size, indexer_top_k, compress_ratios) = if qwen4exp {
@@ -1084,6 +1127,11 @@ impl Config {
             rope_theta
         };
         let rms_eps = cx.rms_eps()?;
+        let norm_eps = if hy_v4 && indexer_top_k > 0 {
+            rms_eps
+        } else {
+            norm_eps
+        };
         let (swa_window, swa_pattern, swa_rope_theta) = cx.sliding_window(n_layer, rope_theta)?;
         let mimo2_swa = if mimo2 {
             mimo2_swa_pattern(
@@ -1194,7 +1242,7 @@ impl Config {
         // DeepSeek: first N layers are dense FFN, the rest are MoE.
         // ernie4_5-moe reads the same key, optional (`ernie4-5.cpp::load_arch_hparams`).
         // hy_v3 reads optional `leading_dense_block_count` or infers it from absent routers.
-        let n_layer_dense_lead = if deepseek || deepseek2 || ernie4_5_moe {
+        let n_layer_dense_lead = if deepseek || deepseek2 || ernie4_5_moe || hy_v4 {
             meta_u64(g, &mk("leading_dense_block_count"))?.unwrap_or(0) as usize
         } else if hy_v3 {
             hy_v3_dense_lead(g, &arch, n_layer)?
@@ -1312,6 +1360,8 @@ impl Config {
             hunyuan_dense,
             hunyuan_moe,
             hy_v3,
+            hy_v4,
+            hc_magnitude,
             mimo2,
             attn_value_scale,
             mimo2_dense_layers,
@@ -1335,7 +1385,7 @@ impl Config {
             ffn_act: Some(ffn_act),
             deepseek,
             n_layer_dense_lead,
-            optional_router_bias: deepseek2 || ernie4_5_moe || hy_v3 || mimo2 || step35,
+            optional_router_bias: deepseek2 || ernie4_5_moe || hy_v3 || hy_v4 || mimo2 || step35,
             deepseek2,
             deepseek2_arch: arch == crate::arch::DEEPSEEK2,
             fused_exps_layers: if (deepseek2 && !deepseek32 && !glm_dsa)
@@ -1416,6 +1466,9 @@ impl Config {
         }
         if hy_v3 {
             hy_v3_checks(g, &cfg)?;
+        }
+        if hy_v4 {
+            hy_v4_checks(g, &cfg)?;
         }
         if mimo2 {
             mimo2_checks(g, &cfg)?;

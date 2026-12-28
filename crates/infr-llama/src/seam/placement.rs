@@ -238,7 +238,7 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
         } else {
             0
         })
-        .saturating_add(if cfg.deepseek2 {
+        .saturating_add(if cfg.deepseek2 || cfg.hy_v4 {
             let mla_q = n_head.saturating_mul((cfg.head_k_mla + cfg.qk_rope_dim) as u64);
             let mla_kv = (cfg.kv_lora_rank + cfg.qk_rope_dim) as u64;
             4u64.saturating_mul(mla_q.saturating_add(2u64.saturating_mul(mla_kv)))

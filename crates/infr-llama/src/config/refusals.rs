@@ -95,6 +95,27 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
             add(&FFN_SCALES);
             add(&SHEXP_SCALES);
         }
+        // `llama_model_hy_v4::graph`: iHC mixers, MLA projections + gate + wo, indexer q/k/proj,
+        // dense build_ffn, shared-expert build_ffn, and output_s (build_moe_ffn takes no
+        // `*_exps_s`).
+        arch::HY_V4 => {
+            add(&[
+                "hc_attn_fn",
+                "hc_ffn_fn",
+                "attn_q_a",
+                "attn_q_b",
+                "attn_kv_a_mqa",
+                "attn_k_b",
+                "attn_gate",
+                "attn_output",
+                "output",
+                "indexer.attn_q_b",
+                "indexer.attn_k",
+                "indexer.proj",
+            ]);
+            add(&FFN_SCALES);
+            add(&SHEXP_SCALES);
+        }
         // `llama_model_qwen3moe::graph`: build_qkv, build_attn(wo_s), build_moe_ffn(*_exps_s), output_s.
         arch::QWEN3_MOE => {
             add(&QKV_SCALES);

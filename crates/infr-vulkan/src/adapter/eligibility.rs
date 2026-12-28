@@ -358,6 +358,8 @@ fn unplanned_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             Op::AttnTemp { .. } => "AttnTemp",
             Op::HyperConnectPreGated { .. } => "HyperConnectPreGated",
             Op::HyperConnectPostGated { .. } => "HyperConnectPostGated",
+            Op::HyperConnectMixIndep { .. } => "HyperConnectMixIndep",
+            Op::HyperConnectPostIndep { .. } => "HyperConnectPostIndep",
             Op::Silu { .. } => "Silu",
             Op::PleGate { .. } => "PleGate",
             _ => return None,

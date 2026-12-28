@@ -40,10 +40,16 @@ pub(in crate::adapter) fn mla(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         theta,
         freq_factors,
         key_bias,
+        sinks,
     } = op
     else {
         unreachable!("`lower_op` sends only `Op::Mla` here");
     };
+    if sinks.is_some() {
+        return Err(be(
+            "vulkan Op::Mla: attention sinks are not yet implemented",
+        ));
+    }
     if let Some(b) = key_bias {
         infr_core::graph::check_score_bias(graph, *b, *rows, *kv_len, "Op::Mla key_bias")
             .map_err(be)?;

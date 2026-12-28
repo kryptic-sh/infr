@@ -606,6 +606,7 @@ mod static_walk {
                 theta: 1e4,
                 freq_factors: None,
                 key_bias: None,
+                sinks: None,
             })
         });
         assert!(static_walk_live_positions(&g).is_err());

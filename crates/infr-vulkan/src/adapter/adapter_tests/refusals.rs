@@ -47,6 +47,7 @@ fn mla_oversized_dims_are_refused() {
             theta: 10000.0,
             freq_factors: None,
             key_bias: None,
+            sinks: None,
         });
         // Zeroed buffers of the exact shapes — the boundary case really dispatches over them.
         let qb = be_.alloc(rows * n_head * q_head_dim * 4, BufferUsage::Activations)?;
@@ -555,7 +556,7 @@ fn op_limits_are_refused_by_name() {
     refused(write_q8(q8_block + q8_block / 2), "multiple of the");
 
     // Mla: the latent cache must be f16, and both kv_lora_rank and qk_rope_dim must be even.
-    let mla = |cache_dt: DType, kv_lora: usize, rope: usize| {
+    let mla = |cache_dt: DType, kv_lora: usize, rope: usize, with_sinks: bool| {
         let (rows, n_head, nope, vd) = (1usize, 1, 2usize, 2);
         let key_len = kv_lora + rope;
         let mut g = Graph::new();
@@ -563,6 +564,7 @@ fn op_limits_are_refused_by_name() {
         let k_cache = g.input(TensorDesc::new(vec![rows, key_len], cache_dt));
         let wk_b = g.weight(f32d(vec![n_head, kv_lora, nope]));
         let wv_b = g.weight(f32d(vec![n_head, kv_lora, vd]));
+        let sinks = with_sinks.then(|| g.weight(f32d(vec![n_head])));
         let dst = g.output(f32d(vec![rows, n_head, vd]));
         g.push(Op::Mla {
             q,
@@ -584,13 +586,18 @@ fn op_limits_are_refused_by_name() {
             theta: 10000.0,
             freq_factors: None,
             key_bias: None,
+            sinks,
         });
         run_zeroed(&be_, &g, &[])
     };
-    mla(DType::F16, 8, 4).expect("an f16 latent cache with even dims must run");
-    refused(mla(DType::F32, 8, 4), "latent cache must be F16");
-    refused(mla(DType::F16, 7, 4), "must both be even");
-    refused(mla(DType::F16, 8, 3), "must both be even");
+    mla(DType::F16, 8, 4, false).expect("an f16 latent cache with even dims must run");
+    refused(mla(DType::F32, 8, 4, false), "latent cache must be F16");
+    refused(mla(DType::F16, 7, 4, false), "must both be even");
+    refused(mla(DType::F16, 8, 3, false), "must both be even");
+    refused(
+        mla(DType::F16, 8, 4, true),
+        "attention sinks are not yet implemented",
+    );
 
     // Attention: head width, on the plain static route and on the sinks route.
     let attention = |hd: usize, sinks: bool| {

@@ -29,6 +29,9 @@ mod hunyuan;
 #[path = "config_tests/hy_v3.rs"]
 mod hy_v3;
 
+#[path = "config_tests/hy_v4.rs"]
+mod hy_v4;
+
 #[path = "config_tests/lfm3.rs"]
 mod lfm3;
 

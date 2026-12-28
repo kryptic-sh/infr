@@ -372,8 +372,17 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         ix_q_gain,
         hadamard: &hadamard,
     };
+    let mut last_mla_key_mask = None;
     for (l, lw) in (l_first..l_end).zip(&lw) {
-        emit_layer(&mut g, &lc, l, lw, &lin, &mut route_h);
+        emit_layer(
+            &mut g,
+            &lc,
+            l,
+            lw,
+            &lin,
+            &mut route_h,
+            &mut last_mla_key_mask,
+        );
     }
     let tail = TailCtx {
         c,
@@ -473,22 +482,28 @@ fn layer_span(bx: &BuildCx<'_>, args: &BuildArgs) -> LayerSpan {
     );
     // A span past layer 0 needs a stack that can be entered at any layer
     // (`prefill::layer_stack_spannable`): gemma4-E2B's layer loop reads `per_layer_inp`, which
-    // the PROLOGUE computes as a whole `[batch, n_layer*npl]` tensor, and a gemma4 shared-KV
-    // layer past `n_layer_kv_from_start` reads an earlier layer's cache, which a span starting
-    // past layer 0 does not declare or bind. Layer-major prefill never asks for either; reject
-    // it here rather than emit a graph with an unbound or missing handle.
+    // the PROLOGUE computes as a whole `[batch, n_layer*npl]` tensor, a gemma4 shared-KV layer
+    // past `n_layer_kv_from_start` reads an earlier layer's cache, and a shared-indexer layer
+    // (`hy_v4`) reuses an earlier full indexer layer's top-k mask, none of which a span
+    // starting past layer 0 builds or binds. Layer-major prefill never asks for any of those;
+    // reject them here rather than emit a graph with an unbound handle or missing key mask.
     assert!(
         l_first == 0 || super::prefill::layer_stack_spannable(c, e2b),
         "cannot start a layer span past layer 0: this layer stack is not spannable \
-         (gemma4-E2B per-layer inputs are prologue-built; shared-KV layers read an earlier \
-         layer's cache)"
+         (gemma4-E2B per-layer inputs are prologue-built; shared-KV and shared-indexer layers \
+         read an earlier layer's state)"
+    );
+    assert!(
+        !c.has_indexer() || c.is_indexer_full(l_first),
+        "cannot start a layer span at layer {l_first}: it is a shared indexer layer without a \
+         preceding full indexer layer in the span"
     );
     // DeepSeek V4's residual is the widened `[batch, hc_mult, n_embd]` stream, which only the
     // model head collapses back to `[batch, n_embd]`; `hidden` is just the embedding it is
     // widened from. A PARTIAL layer span therefore carries the wide stream itself, in a
     // caller-owned Input (`DecodeHandles::hc_resid`): the span that starts the stack widens
     // `hidden` into it, every span advances it in place, and no partial span runs the head.
-    let hc_carry = (c.deepseek4 || c.qwen4exp) && (l_first, l_end) != (0, c.n_layer);
+    let hc_carry = (c.deepseek4 || c.qwen4exp || c.hy_v4) && (l_first, l_end) != (0, c.n_layer);
     LayerSpan {
         l_first,
         l_end,

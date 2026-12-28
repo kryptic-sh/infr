@@ -253,7 +253,7 @@ impl Uploader<'_> {
                 || name.ends_with("attn_sinks.weight")
                 || is_norm_weight(name));
         if f32_wide
-            || c.deepseek2
+            || (c.deepseek2 || c.hy_v4)
                 && (name.ends_with("attn_k_b.weight") || name.ends_with("attn_v_b.weight"))
         {
             let tb = g.tensor_bytes_arc(name).map_err(|e| anyhow!("{e}"))?;

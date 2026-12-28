@@ -6,6 +6,7 @@ use super::dimensions::{
 use super::ernie::ernie4_5_moe_expert_ff;
 use super::glm_dsa::glm_dsa_expert_ff;
 use super::hy_v3::hy_v3_expert_ff;
+use super::hy_v4::hy_v4_expert_ff;
 use super::mimo2::mimo2_expert_ff;
 use super::qwen3next::qwen3next_expert_ff;
 use super::qwen4exp::qwen4exp_expert_ff;
@@ -78,12 +79,14 @@ impl ArchCtx<'_> {
             minimax_m2,
             hunyuan_moe,
             hy_v3,
+            hy_v4,
             mimo2,
             step35,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         let mimo2_has_moe = mimo2 && meta_u64(g, &mk("expert_count"))?.is_some_and(|n| n > 0);
+        let hy_v4_has_moe = hy_v4 && meta_u64(g, &mk("expert_count"))?.is_some_and(|n| n > 0);
         // diffusion-gemma's MoE shape (128 experts / 8 used, softmax gating, no extra routed-weight
         // scale) is parsed identically to qwen3moe's — only the FFN it feeds differs (dual FFN:
         // dense ∥ MoE, summed, vs qwen3moe's MoE-only), which is a `seam` graph-build detail.
@@ -106,6 +109,7 @@ impl ArchCtx<'_> {
             || minimax_m2
             || hunyuan_moe
             || hy_v3
+            || hy_v4_has_moe
             || mimo2_has_moe
             || step35
         {
@@ -163,6 +167,8 @@ impl ArchCtx<'_> {
                     n_ff,
                     n_used,
                 )?
+            } else if hy_v4 {
+                hy_v4_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
             } else if mimo2 {
                 mimo2_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
             } else if step35 {
@@ -290,6 +296,19 @@ impl ArchCtx<'_> {
                 };
                 let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false);
                 (gating, norm, false, routed_weights_scale()?)
+            } else if hy_v4 {
+                // `hy-v4.cpp` reads optional `expert_gating_func` (aborts on `NONE = 0` when MoE
+                // layers run), `expert_weights_norm` (default false), and `expert_weights_scale`
+                // (0 = unscaled = 1.0).
+                let key = mk("expert_gating_func");
+                let gating = match expert_gating_func {
+                    1 => infr_core::graph::MoeGating::Softmax,
+                    2 => infr_core::graph::MoeGating::Sigmoid,
+                    4 => infr_core::graph::MoeGating::SqrtSoftplus,
+                    0 => bail!("{key} = 0 (missing or NONE): llama.cpp aborts on MoE layers"),
+                    other => bail!("{key} = {other} is not supported"),
+                };
+                (gating, expert_weights_norm, false, routed_weights_scale()?)
             } else if mimo2 {
                 // `mimo2.cpp::build_arch_graph` passes `LLM_FFN_SILU`, `norm_w = true`,
                 // `hparams.expert_weights_scale` (unwritten, so 0 = unscaled = 1.0), and

@@ -55,6 +55,7 @@ pub(super) fn replays(
         // missing this term ran the pos-0 tape statically: every token wrote its K to row 0 and
         // attention saw a one-row cache.
         && !c.deepseek2
+        && !c.hy_v4
         // DeepSeek V4: `Op::Attention { sinks }`, `Op::HyperConnectMix`/`Pre`/`Post`,
         // `Op::Rope { backward }` and `Op::QkNorm { weight: None }` have no dyn twin. The same
         // trap as deepseek2 once hid behind a `sliding_window = 1` test model, where attending

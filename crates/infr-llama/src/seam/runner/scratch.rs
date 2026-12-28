@@ -120,12 +120,12 @@ pub(super) fn declare_scratch(
     } else {
         None
     };
-    let mla_kv_cmpr = if c.deepseek2 {
+    let mla_kv_cmpr = if c.deepseek2 || c.hy_v4 {
         Some(g.internal(f32_2d(batch, c.kv_lora_rank)))
     } else {
         None
     };
-    let mla_rope = if c.deepseek2 {
+    let mla_rope = if c.deepseek2 || c.hy_v4 {
         Some(g.internal(f32_2d(batch, c.qk_rope_dim)))
     } else {
         None

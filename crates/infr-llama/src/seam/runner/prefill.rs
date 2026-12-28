@@ -441,7 +441,7 @@ fn upload_chunk(
         None
     };
     // Every span of a split V4 stack reads and advances it; the first fills it.
-    let wide = if (c.deepseek4 || c.qwen4exp) && layer_major {
+    let wide = if (c.deepseek4 || c.qwen4exp || c.hy_v4) && layer_major {
         Some(
             be.alloc(pf_m * c.hc_mult * ne * 4, BufferUsage::Activations)
                 .map_err(|e| anyhow!("{e}"))?,

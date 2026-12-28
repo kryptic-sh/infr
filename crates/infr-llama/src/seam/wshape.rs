@@ -22,11 +22,13 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
     match name {
         "token_embd.weight" | "output.weight" => return Some(vec![ne, c.vocab]),
         "output_norm.weight" => return Some(vec![ne]),
-        // V4's hyper-connection head, collapsing the `hc_mult` residual streams before
+        // V4 / Hy4 hyper-connection head, collapsing the `hc_mult` residual streams before
         // `output_norm`.
-        "output_hc_fn.weight" if c.deepseek4 => return Some(vec![c.hc_mult * ne, c.hc_mult]),
-        "output_hc_base.weight" if c.deepseek4 => return Some(vec![c.hc_mult]),
-        "output_hc_scale.weight" if c.deepseek4 => return Some(vec![1]),
+        "output_hc_fn.weight" if c.deepseek4 || c.hy_v4 => {
+            return Some(vec![c.hc_mult * ne, c.hc_mult]);
+        }
+        "output_hc_base.weight" if c.deepseek4 || c.hy_v4 => return Some(vec![c.hc_mult]),
+        "output_hc_scale.weight" if c.deepseek4 || c.hy_v4 => return Some(vec![1]),
         // qwen4exp hyper-connection output head (no `output_norm.weight`).
         "output_hc_norm.weight" if c.qwen4exp => return Some(vec![ne, c.hc_mult]),
         "output_hc_down.weight" if c.qwen4exp => return Some(vec![c.hc_mult * ne, c.hc_low_rank]),
@@ -66,10 +68,10 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
     }
     let delta = c.is_delta_layer(l);
     let shortconv = c.is_shortconv_layer(l);
-    let mla = c.deepseek2 && !c.deepseek4;
+    let mla = (c.deepseek2 || c.hy_v4) && !c.deepseek4;
     // The standard attention mixer (`MixerW::Attn`): every arch but DeltaNet, LFM's short
-    // convolution, MLA and V4.
-    let attn = !delta && !shortconv && !c.deepseek2 && !c.deepseek4;
+    // convolution, MLA, Hy4, and V4.
+    let attn = !delta && !shortconv && !c.deepseek2 && !c.deepseek4 && !c.hy_v4;
     let ple_layer = c.is_qwen4exp_ple_layer(l);
     let (hd, nkv, nh, nff) = (
         c.layer_head_dim(l),
@@ -131,7 +133,13 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "attn_k_norm.weight" if attn => vec![if c.full_proj_qk_norm { kvrow } else { hd }],
         "attn_output.weight" if attn => vec![qrow, ne],
         "attn_output.bias" if attn && c.attn_output_bias => vec![ne],
-        "attn_sinks.weight" if attn && (c.gpt_oss || c.mimo2) => vec![c.n_head],
+        "attn_sinks.weight" if (attn && (c.gpt_oss || c.mimo2)) || c.hy_v4 => vec![c.n_head],
+        "attn_gate.weight" if c.hy_v4 => vec![ne, c.n_head * c.v_head_dim],
+        "hc_attn_fn.weight" | "hc_ffn_fn.weight" if c.hy_v4 => {
+            vec![c.hc_mult * ne, 2 * c.hc_mult]
+        }
+        "hc_attn_base.weight" | "hc_ffn_base.weight" if c.hy_v4 => vec![2 * c.hc_mult],
+        "hc_attn_scale.weight" | "hc_ffn_scale.weight" if c.hy_v4 => vec![2],
         "attn_sub_norm.weight" if attn => vec![qrow],
         // LFM3's and step35's per-head output gate: one logit per head (`Op::HeadGate`).
         "attn_gate.weight" if attn && (c.lfm3 || c.step35) => vec![ne, nh],
@@ -231,12 +239,12 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "attn_k_b.weight" if mla => vec![c.head_k_mla, c.kv_lora_rank, c.n_head],
         "attn_v_b.weight" if mla => vec![c.kv_lora_rank, c.v_head_dim, c.n_head],
         "attn_output.weight" if mla => vec![c.n_head * c.v_head_dim, ne],
-        "indexer.k_norm.weight" | "indexer.k_norm.bias" if mla && c.has_indexer() => {
+        "indexer.k_norm.weight" | "indexer.k_norm.bias" if mla && c.has_full_indexer(l) => {
             vec![c.indexer_head_size]
         }
-        "indexer.proj.weight" if mla && c.has_indexer() => vec![ne, c.indexer_n_head],
-        "indexer.attn_k.weight" if mla && c.has_indexer() => vec![ne, c.indexer_head_size],
-        "indexer.attn_q_b.weight" if mla && c.has_indexer() => {
+        "indexer.proj.weight" if mla && c.has_full_indexer(l) => vec![ne, c.indexer_n_head],
+        "indexer.attn_k.weight" if mla && c.has_full_indexer(l) => vec![ne, c.indexer_head_size],
+        "indexer.attn_q_b.weight" if mla && c.has_full_indexer(l) => {
             vec![c.q_lora_rank, c.indexer_n_head * c.indexer_head_size]
         }
         _ if c.deepseek4 => return dsv4_weight_shape(c, l, role),
@@ -870,5 +878,52 @@ mod tests {
             None,
             "skipped NextN blocks must not be rejected by trunk shape rules"
         );
+    }
+
+    #[test]
+    fn hy_v4_shapes_are_checked() {
+        let cfg = Config {
+            hy_v4: true,
+            n_layer: 2,
+            n_layer_dense_lead: 1,
+            n_embd: 32,
+            n_head: 2,
+            n_kv: 1,
+            n_ff: 48,
+            q_lora_rank: 16,
+            kv_lora_rank: 12,
+            head_k_mla: 8,
+            v_head_dim: 10,
+            qk_rope_dim: 6,
+            hc_mult: 2,
+            indexer_n_head: 2,
+            indexer_head_size: 10,
+            indexer_top_k: 4,
+            indexer_types: vec![true, false],
+            shexp_ff: 40,
+            moe: Some(moe(4, 2, 20)),
+            vocab: 64,
+            ..Config::default()
+        };
+        assert_checked(&cfg, "output_hc_fn.weight", &[2 * 32, 2]);
+        assert_checked(&cfg, "output_hc_base.weight", &[2]);
+        assert_checked(&cfg, "output_hc_scale.weight", &[1]);
+        assert_checked(&cfg, "blk.0.attn_sinks.weight", &[2]);
+        assert_checked(&cfg, "blk.0.attn_gate.weight", &[32, 2 * 10]);
+        assert_checked(&cfg, "blk.0.hc_attn_fn.weight", &[2 * 32, 4]);
+        assert_checked(&cfg, "blk.0.hc_attn_base.weight", &[4]);
+        assert_checked(&cfg, "blk.0.hc_attn_scale.weight", &[2]);
+        assert_checked(&cfg, "blk.0.indexer.attn_q_b.weight", &[16, 2 * 10]);
+        assert_checked(&cfg, "blk.0.indexer.attn_k.weight", &[32, 10]);
+        assert_checked(&cfg, "blk.0.indexer.k_norm.weight", &[10]);
+        assert_checked(&cfg, "blk.0.indexer.k_norm.bias", &[10]);
+        assert_checked(&cfg, "blk.0.indexer.proj.weight", &[32, 2]);
+        // Layer 1 is a shared indexer layer: no indexer shapes apply there.
+        assert_eq!(
+            expected_weight_shape(&cfg, "blk.1.indexer.proj.weight"),
+            None
+        );
+        assert_checked(&cfg, "blk.1.ffn_gate_exps.weight", &[32, 20, 4]);
+        assert_checked(&cfg, "blk.1.ffn_gate_shexp.weight", &[32, 40]);
     }
 }

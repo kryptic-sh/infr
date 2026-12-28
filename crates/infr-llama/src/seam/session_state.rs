@@ -47,6 +47,8 @@ pub struct SessionStable {
     pub(super) fuse_qkv: bool,
     /// Whether the MoE expert banks all have a dp4a-mmq kernel (batched-prefill eligibility).
     pub(super) moe_batched_ok: bool,
+    /// `qwen4exp` host-gathered PLE n-gram hash table metadata (`None` when PLE is absent).
+    pub(super) q4_ple: Option<crate::Qwen4PleMeta>,
 }
 
 /// Persistent per-session seam state: the uploaded weights, the KV cache (sized to `max_ctx`
@@ -73,6 +75,10 @@ pub struct SeamKv {
     pub(super) hidden_buf: Box<dyn Buffer>,
     pub(super) pos_buf: Box<dyn Buffer>,
     pub(super) ipl_buf: Option<Box<dyn Buffer>>,
+    /// `qwen4exp` host-gathered PLE embedding row staging buffer (`[n_embd]` f32).
+    pub(super) q4_ple_buf: Option<Box<dyn Buffer>>,
+    /// `qwen4exp` PLE dilated depthwise causal conv1d recurrent state (`[(conv_kernel - 1) * ngram_size, hc_mult * n_embd]` f32).
+    pub(super) q4_ple_state: Option<Box<dyn Buffer>>,
     /// The decode step's logits row: what the LM head writes and how the host reads it.
     pub(super) logits: super::logits::HostLogits,
     /// The context this slot's KV cache was ACTUALLY allocated for. Usually the `want_ctx` the
@@ -345,6 +351,7 @@ impl SeamKv {
             cfg,
             &self.kbufs,
             &self.vbufs,
+            self.q4_ple_state.as_deref(),
             &mut self.mtp_delta_ckpt,
             self.cached.len(),
         )
@@ -363,7 +370,13 @@ impl SeamKv {
         self.cached.truncate(p);
         let kept = std::mem::take(&mut self.cached);
         self.written_end = 0;
-        if let Err(e) = restore_delta(be, &self.kbufs, &self.vbufs, &self.mtp_delta_ckpt) {
+        if let Err(e) = restore_delta(
+            be,
+            &self.kbufs,
+            &self.vbufs,
+            self.q4_ple_state.as_deref(),
+            &self.mtp_delta_ckpt,
+        ) {
             invalidate_delta(&mut self.mtp_delta_ckpt);
             return Err(e);
         }
@@ -404,6 +417,13 @@ impl SeamKv {
                     ));
                 }
             }
+        }
+        if fork.q4_ple_state.as_ref().map(|b| b.len_bytes())
+            != self.q4_ple_state.as_ref().map(|b| b.len_bytes())
+        {
+            return Err(anyhow!(
+                "forked KV slot PLE state geometry differs from its source"
+            ));
         }
         Ok(fork)
     }
@@ -461,6 +481,21 @@ impl SeamKv {
             );
         }
         let cbufs = alloc_dsv4_comp_bufs(be, cfg, max_ctx, self.k_fmt)?;
+        let q4_ple_buf = if cfg.qwen4_ple.is_some() {
+            Some(
+                be.alloc(cfg.n_embd * 4, BufferUsage::Staging)
+                    .map_err(|e| anyhow!("{e}"))?,
+            )
+        } else {
+            None
+        };
+        let q4_ple_state = match crate::seam::q4_ple_state_bytes(cfg) {
+            Some(bytes) => Some(
+                be.alloc(bytes, BufferUsage::KvCache)
+                    .map_err(|e| anyhow!("{e}"))?,
+            ),
+            None => None,
+        };
         Ok(Self {
             weights: std::sync::Arc::clone(&self.weights),
             stable: std::sync::Arc::clone(&self.stable),
@@ -483,6 +518,8 @@ impl SeamKv {
             } else {
                 None
             },
+            q4_ple_buf,
+            q4_ple_state,
             logits,
             max_ctx,
             #[cfg(test)]
@@ -596,6 +633,9 @@ impl SeamKv {
                 for (src, dst) in self.cbufs[l].iter().zip(&grown.cbufs[l]) {
                     copy(src.as_ref(), dst.as_ref())?;
                 }
+            }
+            if let (Some(src), Some(dst)) = (&self.q4_ple_state, &grown.q4_ple_state) {
+                copy(src.as_ref(), dst.as_ref())?;
             }
             grown.cached = std::mem::take(&mut self.cached);
             grown.written_end = self.written_end;

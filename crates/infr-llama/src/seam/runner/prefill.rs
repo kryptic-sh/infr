@@ -4,7 +4,7 @@ use super::build::{BuildArgs, BuildCx, build_graph};
 use super::embed::EmbedAccum;
 use super::{DecodeHandles, PrefillTap, SessionBufs, bind_layer_io, upload_step_i32};
 use crate::seam::routing::RouteBufs;
-use crate::seam::{TokenEmbd, e2b_ipl_rows};
+use crate::seam::{TokenEmbd, e2b_ipl_rows, qwen4_ple_rows};
 use crate::{Config, EngineConfig, PerLayerEmbd};
 use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities};
@@ -324,6 +324,8 @@ struct PfChunk {
     pos: Box<dyn Buffer>,
     /// gemma4-E2B per-layer token rows.
     ipl: Option<Box<dyn Buffer>>,
+    /// `qwen4exp` host-gathered PLE embedding rows.
+    q4_ple: Option<Box<dyn Buffer>>,
     /// DeepSeek V4 split into layer spans: the `[m, hc_mult * n_embd]` widened residual
     /// stream the spans hand each other (`DecodeHandles::hc_resid`).
     wide: Option<Box<dyn Buffer>>,
@@ -347,6 +349,7 @@ fn upload_chunk(
         hash_ids,
         ne,
         embed_scale,
+        build,
         ..
     } = *cx;
     let Range {
@@ -424,6 +427,17 @@ fn upload_chunk(
     } else {
         None
     };
+    let q4_ple = if let (Some(ple), Some(meta)) = (&c.qwen4_ple, build.q4_ple) {
+        let rows = qwen4_ple_rows(g, ple, meta, prompt, cstart..cend)?;
+        let b = be
+            .alloc(rows.len() * 4, BufferUsage::Staging)
+            .map_err(|e| anyhow!("{e}"))?;
+        be.upload(b.as_ref(), bytemuck::cast_slice(&rows))
+            .map_err(|e| anyhow!("{e}"))?;
+        Some(b)
+    } else {
+        None
+    };
     // Every span of a split V4 stack reads and advances it; the first fills it.
     let wide = if (c.deepseek4 || c.qwen4exp) && layer_major {
         Some(
@@ -440,6 +454,7 @@ fn upload_chunk(
         resid,
         pos,
         ipl,
+        q4_ple,
         wide,
     })
 }
@@ -460,6 +475,9 @@ impl PfChunk {
         pf_b.bind(pf_h.positions, self.pos.as_ref());
         if let (Some(pid), Some(ib)) = (pf_h.pl_tok_in, &self.ipl) {
             pf_b.bind(pid, ib.as_ref());
+        }
+        if let (Some(pid), Some(pb)) = (pf_h.q4_ple_in, &self.q4_ple) {
+            pf_b.bind(pid, pb.as_ref());
         }
         if let Some(hr) = pf_h.hc_resid {
             let wide = self

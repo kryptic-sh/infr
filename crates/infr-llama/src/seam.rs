@@ -99,7 +99,8 @@ pub(crate) use kv_size::{
     kv_fit_ctx_for, kv_fit_ctx_in_budget, kv_fit_fmts, kv_floor_alloc_bytes, kv_init_allocs,
     kv_init_bytes, kv_ladder_fmts, kv_layer_alloc_bytes, kv_recurrent_alloc_bytes, kv_ring_for,
     kv_ring_wanted, kv_row_elems, kv_rows_at, kv_session_fmts, kv_side_elems, kv_slot_allocs,
-    kv_v_fmt, moe_kv_estimate, paged_fit_ctx, refuse_unallocatable_kv,
+    kv_v_fmt, moe_kv_estimate, paged_fit_ctx, q4_ple_state_bytes, q4_ple_state_elems,
+    refuse_unallocatable_kv,
 };
 #[cfg(test)]
 pub(crate) use kv_size::{
@@ -966,6 +967,97 @@ fn e2b_ipl_rows(g: &Gguf, ple: &PerLayerEmbd, tokens: &[u32]) -> AResult<Vec<f32
             }
             Ok(())
         })?;
+    Ok(out)
+}
+
+/// `qwen4exp`: hash the n-gram token windows for `tokens[range]` on the host and lazily gather +
+/// dequantize the selected rows from the mmap'd `per_layer_token_embd.weight` (applying optional
+/// `per_layer_token_embd.scale`). `tokens` must cover `0..range.end` so each position sees up to
+/// `ngram_size - 1` predecessors; any `eos_token_id` predecessor (or sequence start) resets the
+/// window at and before it, while an EOS at the token itself leaves its predecessors intact.
+/// Returns `[range.len(), head_count * head_dim]` f32 row-major.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn qwen4_ple_rows(
+    g: &Gguf,
+    ple: &crate::config::Qwen4PleConfig,
+    meta: crate::Qwen4PleMeta,
+    tokens: &[u32],
+    range: std::ops::Range<usize>,
+) -> AResult<Vec<f32>> {
+    use rayon::prelude::*;
+    if range.end > tokens.len() {
+        return Err(anyhow!(
+            "qwen4_ple_rows: range {:?} exceeds token buffer length {}",
+            range,
+            tokens.len()
+        ));
+    }
+    let n_tokens = range.len();
+    let n_gram = ple.ngram_size;
+    let n_heads = ple.head_count;
+    let per_gram = ple.heads_per_ngram;
+    let hd = ple.head_dim;
+    let eos = ple.eos_token_id as u64;
+    let row_elems = n_heads * hd;
+    let te_bytes = g
+        .tensor_bytes("per_layer_token_embd.weight")
+        .map_err(|e| anyhow!("{e}"))?;
+    let mut out = vec![0f32; n_tokens * row_elems];
+    let gather_one = |pos: usize, dst: &mut [f32]| -> AResult<()> {
+        let mut ctx = [0u64; crate::config::MAX_PLE_NGRAM];
+        ctx[0] = tokens[pos] as u64;
+        let mut cut = false;
+        for (s, slot) in ctx.iter_mut().enumerate().take(n_gram).skip(1) {
+            if cut || pos < s {
+                cut = true;
+                *slot = eos;
+            } else {
+                let t = tokens[pos - s] as u64;
+                if t == eos {
+                    cut = true;
+                }
+                *slot = if cut { eos } else { t };
+            }
+        }
+        for n in 2..=n_gram {
+            let mut mixed = ctx[0].wrapping_mul(ple.layer_multipliers[0]);
+            for j in 1..n {
+                mixed ^= ctx[j].wrapping_mul(ple.layer_multipliers[j]);
+            }
+            let base = (n - 2) * per_gram;
+            for g_i in 0..per_gram {
+                let h_i = base + g_i;
+                let row_idx = (mixed % ple.head_vocab_sizes[h_i] as u64
+                    + ple.head_offsets[h_i] as u64) as usize;
+                let r0 = row_idx * meta.row_bytes;
+                let raw = te_bytes.get(r0..r0 + meta.row_bytes).ok_or_else(|| {
+                    anyhow!(
+                        "PLE row {row_idx} (head {h_i}) is past per_layer_token_embd.weight's rows"
+                    )
+                })?;
+                let vals = dequant_block(meta.dtype, raw).map_err(|e| anyhow!("{e}"))?;
+                let dst_h = &mut dst[h_i * hd..(h_i + 1) * hd];
+                match meta.scale {
+                    Some(s) => {
+                        for (d, &v) in dst_h.iter_mut().zip(&vals[..hd]) {
+                            *d = v * s;
+                        }
+                    }
+                    None => dst_h.copy_from_slice(&vals[..hd]),
+                }
+            }
+        }
+        Ok(())
+    };
+    if n_tokens <= 1 {
+        if let Some(pos) = range.into_iter().next() {
+            gather_one(pos, &mut out)?;
+        }
+    } else {
+        out.par_chunks_mut(row_elems)
+            .zip((range.start..range.end).into_par_iter())
+            .try_for_each(|(dst, pos)| gather_one(pos, dst))?;
+    }
     Ok(out)
 }
 

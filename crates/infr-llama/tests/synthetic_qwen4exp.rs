@@ -1,8 +1,10 @@
-//! Synthetic-GGUF harness for `qwen4exp` main layers (without PLE, context capped at 2051):
+//! Synthetic-GGUF harness for `qwen4exp` main layers and PLE (context capped at 2051):
 //! 3:1 gated-DeltaNet / QSA full-attention hybrid, 4-stream elementwise hyper-connections
-//! (`hc_{attn,ffn}_{norm,down,up,inject}` and `output_hc_{norm,down,up}`), sigmoid GDN output
-//! gate, interleaved gated full attention with partial IMRoPE, routed MoE + sigmoid-gated shared
-//! expert, untied output, merged and split tensor spellings, and quantized expert banks.
+//! (`hc_{attn,ffn}_{norm,down,up,inject}` and `output_hc_{norm,down,up}`), per-layer n-gram hash
+//! embeddings (PLE with optional `.scale`, EOS window reset, signed-sqrt sigmoid gate, dilated
+//! depthwise causal conv1d + recurrent state), sigmoid GDN output gate, interleaved gated full
+//! attention with partial IMRoPE, routed MoE + sigmoid-gated shared expert, untied output, merged
+//! and split tensor spellings, and quantized expert banks.
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_qwen4exp --locked
@@ -53,6 +55,27 @@ const PROMPT: &[u32] = &[3, 11, 5, 40, 27, 8, 61, 14, 33, 20, 1, 49, 17, 55, 9, 
 const PROMPT_LENS: &[usize] = &[1, 7, 16];
 const ORACLE_FIXTURE: &str = "tests/fixtures/synthetic_qwen4exp_llama_cpp.txt";
 const ORACLE_MAX_ABS: f32 = 1.0e-4;
+
+const PLE_LAYER: usize = 1;
+const PLE_NGRAM: usize = 3;
+const PLE_HEADS_PER_NGRAM: usize = 1;
+const PLE_HEADS: usize = (PLE_NGRAM - 1) * PLE_HEADS_PER_NGRAM; // 2
+const PLE_DIM: usize = 32; // PLE_HEADS * PLE_DIM = 64 = NE, block-aligned for IQ4_NL
+const PLE_CONV_K: usize = 4;
+const PLE_EOS_TOKEN_ID: u32 = 2;
+const PLE_MULTIPLIERS: [u64; PLE_NGRAM] = [
+    0x9E37_79B9_7F4A_7C15,
+    0xBF58_476D_1CE4_E5B9,
+    0x94D0_49BB_1331_11EB,
+];
+const PLE_OFFSETS: [u64; PLE_HEADS] = [3, 20];
+const PLE_VOCABS: [u64; PLE_HEADS] = [13, 17];
+const PLE_ROWS: usize = 41;
+const PLE_SCALE: f32 = 1.75;
+// Prompt crossing two `PLE_EOS_TOKEN_ID` (2) boundaries and exceeding conv history (K-1)*dil = 9.
+const PLE_PROMPT: &[u32] = &[3, 11, 5, 40, 2, 27, 8, 61, 14, 2, 33, 20, 1, 49, 17, 55];
+const PLE_PROMPT_LENS: &[usize] = &[1, 5, 6, 12, 16];
+const PLE_ORACLE_FIXTURE: &str = "tests/fixtures/synthetic_qwen4exp_ple_llama_cpp.txt";
 
 fn mk(k: &str) -> String {
     format!("{ARCH}.{k}")
@@ -307,6 +330,150 @@ fn qwen4exp_model(dt_rank: usize, expert_dtype: DType, merged: bool) -> Syntheti
                 ],
             );
 
+            let gate_name = format!("blk.{l}.ffn_gate_exps.weight");
+            let up_name = format!("blk.{l}.ffn_up_exps.weight");
+            let gate = model
+                .tensors
+                .iter()
+                .find(|t| t.name == gate_name)
+                .expect("gate_exps")
+                .clone();
+            let up = model
+                .tensors
+                .iter()
+                .find(|t| t.name == up_name)
+                .expect("up_exps")
+                .clone();
+            let n_expert = gate.shape[2];
+            let gate_bytes = gate.bytes();
+            let up_bytes = up.bytes();
+            let g_exp = gate_bytes.len() / n_expert;
+            let u_exp = up_bytes.len() / n_expert;
+            let mut fused_bytes = Vec::with_capacity(gate_bytes.len() + up_bytes.len());
+            for e in 0..n_expert {
+                fused_bytes.extend_from_slice(&gate_bytes[e * g_exp..(e + 1) * g_exp]);
+                fused_bytes.extend_from_slice(&up_bytes[e * u_exp..(e + 1) * u_exp]);
+            }
+            model
+                .tensors
+                .retain(|t| t.name != gate_name && t.name != up_name);
+            model.tensors.push(TensorSpec::new(
+                format!("blk.{l}.ffn_gate_up_exps.weight"),
+                vec![gate.shape[0], gate.shape[1] + up.shape[1], n_expert],
+                Fill::Encoded(expert_dtype, fused_bytes),
+            ));
+        }
+    }
+    model
+}
+
+fn qwen4exp_ple_model(
+    dt_rank: usize,
+    expert_dtype: DType,
+    ple_dtype: DType,
+    ple_scale: Option<f32>,
+    merged: bool,
+) -> SyntheticModel {
+    let mut model = qwen4exp_model(dt_rank, expert_dtype, false);
+    model.meta.extend([
+        (mk("ple.layers"), Meta::U32Arr(vec![PLE_LAYER as u32])),
+        (mk("ple.ngram_size"), Meta::U32(PLE_NGRAM as u32)),
+        (
+            mk("ple.heads_per_ngram"),
+            Meta::U32(PLE_HEADS_PER_NGRAM as u32),
+        ),
+        (mk("ple.conv_kernel"), Meta::U32(PLE_CONV_K as u32)),
+        (
+            mk("embedding_length_per_layer_input"),
+            Meta::U32(PLE_DIM as u32),
+        ),
+        (mk("ple.eos_token_id"), Meta::U32(PLE_EOS_TOKEN_ID)),
+        (
+            mk("ple.layer_multipliers"),
+            Meta::U64Arr(PLE_MULTIPLIERS.to_vec()),
+        ),
+        (mk("ple.head_offsets"), Meta::U64Arr(PLE_OFFSETS.to_vec())),
+        (
+            mk("ple.head_vocab_sizes"),
+            Meta::U64Arr(PLE_VOCABS.to_vec()),
+        ),
+    ]);
+    let ple_fill = if ple_dtype == DType::F32 {
+        Fill::Rand(0.35)
+    } else {
+        Fill::Quant(ple_dtype)
+    };
+    model.tensors.push(TensorSpec::new(
+        "per_layer_token_embd.weight",
+        vec![PLE_DIM, PLE_ROWS],
+        ple_fill,
+    ));
+    if let Some(scale) = ple_scale {
+        model.tensors.push(TensorSpec::new(
+            "per_layer_token_embd.scale",
+            vec![1],
+            Fill::Exact(vec![scale]),
+        ));
+    }
+    let p = |n: &str| format!("blk.{PLE_LAYER}.{n}");
+    for (name, shape, fill) in [
+        ("ple_key.weight", vec![NE, HC_MULT * NE], Fill::Rand(0.28)),
+        ("ple_value.weight", vec![NE, NE], Fill::Rand(0.32)),
+        (
+            "ple_norm_key.weight",
+            vec![NE, HC_MULT],
+            Fill::Exact(varied_gain(NE * HC_MULT, 11)),
+        ),
+        (
+            "ple_norm_query.weight",
+            vec![NE, HC_MULT],
+            Fill::Exact(varied_gain(NE * HC_MULT, 17)),
+        ),
+        (
+            "ple_norm_conv.weight",
+            vec![NE, HC_MULT],
+            Fill::Exact(varied_gain(NE * HC_MULT, 23)),
+        ),
+        (
+            "ple_conv1d.weight",
+            vec![PLE_CONV_K, HC_MULT * NE],
+            Fill::Rand(0.25),
+        ),
+    ] {
+        model.tensors.push(TensorSpec::new(p(name), shape, fill));
+    }
+    if merged {
+        for l in 0..N_LAYER {
+            if !(l + 1).is_multiple_of(INTERVAL) {
+                model.merge_rows(
+                    &format!("blk.{l}.attn_qkv_gate.weight"),
+                    [
+                        &format!("blk.{l}.attn_qkv.weight"),
+                        &format!("blk.{l}.attn_gate.weight"),
+                    ],
+                );
+                model.merge_rows(
+                    &format!("blk.{l}.ssm_beta_alpha.weight"),
+                    [
+                        &format!("blk.{l}.ssm_beta.weight"),
+                        &format!("blk.{l}.ssm_alpha.weight"),
+                    ],
+                );
+            }
+            model.merge_rows(
+                &format!("blk.{l}.hc_attn_down_inject.weight"),
+                [
+                    &format!("blk.{l}.hc_attn_down.weight"),
+                    &format!("blk.{l}.hc_attn_inject.weight"),
+                ],
+            );
+            model.merge_rows(
+                &format!("blk.{l}.hc_ffn_down_inject.weight"),
+                [
+                    &format!("blk.{l}.hc_ffn_down.weight"),
+                    &format!("blk.{l}.hc_ffn_inject.weight"),
+                ],
+            );
             let gate_name = format!("blk.{l}.ffn_gate_exps.weight");
             let up_name = format!("blk.{l}.ffn_up_exps.weight");
             let gate = model
@@ -661,6 +828,206 @@ fn synthetic_qwen4exp_regenerate_llama_cpp_fixture() {
         }
     }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(ORACLE_FIXTURE);
+    if let Some(written) = write_or_compare_fixture(&path, &text) {
+        println!("wrote {}", written.display());
+    }
+    println!("{version}");
+}
+
+#[test]
+fn synthetic_qwen4exp_ple_cpu_matches_llama_cpp_across_eos_and_lengths() {
+    let sections = read_oracle_sections(PLE_ORACLE_FIXTURE);
+    assert_eq!(sections.len(), PLE_PROMPT_LENS.len());
+    let tmp = TempGguf::write(
+        "q4e-ple-oracle",
+        &qwen4exp_ple_model(DT_RANK_3X, DType::F32, DType::F32, Some(PLE_SCALE), false),
+    );
+    let loaded = load(&tmp, "f32").expect("synthetic qwen4exp PLE load");
+    for (&len, (tokens, want)) in PLE_PROMPT_LENS.iter().zip(&sections) {
+        assert_eq!(
+            tokens.as_slice(),
+            &PLE_PROMPT[..len],
+            "PLE fixture prompt mismatch"
+        );
+        assert_eq!(want.len(), VOCAB, "PLE fixture vocab mismatch");
+        let got = loaded.prefill_logits_cpu(tokens).expect("cpu prefill");
+        let err = max_abs_diff(want, &got);
+        println!("synthetic qwen4exp PLE len={len} cpu-vs-llama.cpp max |logit diff| {err:e}");
+        assert!(
+            err < ORACLE_MAX_ABS,
+            "infr CPU PLE misses llama.cpp by {err} at len={len}"
+        );
+    }
+}
+
+#[test]
+fn synthetic_qwen4exp_ple_merged_and_split_give_identical_cpu_logits() {
+    let split = cpu_logits(
+        "q4e-ple-split",
+        &qwen4exp_ple_model(DT_RANK_3X, DType::Q8_0, DType::Iq4Nl, None, false),
+        PLE_PROMPT,
+    );
+    let merged = cpu_logits(
+        "q4e-ple-merged",
+        &qwen4exp_ple_model(DT_RANK_3X, DType::Q8_0, DType::Iq4Nl, None, true),
+        PLE_PROMPT,
+    );
+    let err = max_abs_diff(&split, &merged);
+    assert!(
+        err == 0.0,
+        "merged and split qwen4exp PLE models differ by {err}"
+    );
+}
+
+#[test]
+fn synthetic_qwen4exp_ple_cpu_rows_give_the_same_bits_in_any_chunks() {
+    let tmp = TempGguf::write(
+        "q4e-ple-rows",
+        &qwen4exp_ple_model(DT_RANK_2X, DType::Q8_0, DType::Iq4Nl, Some(PLE_SCALE), true),
+    );
+    let load_fn = |cfg| {
+        infr_llama::SeamModel::load_with(tmp.path(), None, cfg).expect("synthetic qwen4exp load")
+    };
+    let prompt: Vec<u32> = (0..24)
+        .map(|i| {
+            if i == 7 || i == 15 {
+                PLE_EOS_TOKEN_ID
+            } else {
+                ((i * 11 + 5) % (VOCAB - 3) + 3) as u32
+            }
+        })
+        .collect();
+    row_identity::assert_row_count_identity(
+        "synthetic qwen4exp PLE",
+        &load_fn,
+        &infr_llama::EngineConfig::default(),
+        &prompt,
+        4,
+        &[12, 7, 3, 1],
+    );
+}
+
+#[test]
+fn synthetic_qwen4exp_ple_planted_changes_move_logits() {
+    let base = cpu_logits(
+        "q4e-ple-planted-base",
+        &qwen4exp_ple_model(DT_RANK_3X, DType::F32, DType::F32, Some(PLE_SCALE), false),
+        PLE_PROMPT,
+    );
+
+    for (label, name) in [
+        ("per_layer_token_embd", "per_layer_token_embd.weight"),
+        ("per_layer_token_embd.scale", "per_layer_token_embd.scale"),
+        ("ple_key", "blk.1.ple_key.weight"),
+        ("ple_value", "blk.1.ple_value.weight"),
+        ("ple_norm_key", "blk.1.ple_norm_key.weight"),
+        ("ple_norm_query", "blk.1.ple_norm_query.weight"),
+        ("ple_norm_conv", "blk.1.ple_norm_conv.weight"),
+        ("ple_conv1d", "blk.1.ple_conv1d.weight"),
+    ] {
+        let mut altered =
+            qwen4exp_ple_model(DT_RANK_3X, DType::F32, DType::F32, Some(PLE_SCALE), false);
+        let t = altered
+            .tensors
+            .iter_mut()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        let bytes = t.bytes();
+        let vals: Vec<f32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| -f32::from_le_bytes(c))
+            .collect();
+        t.fill = Fill::Exact(vals);
+        let got = cpu_logits("q4e-ple-planted", &altered, PLE_PROMPT);
+        let moved = max_abs_diff(&base, &got);
+        println!("synthetic qwen4exp PLE planted {label}: max |Δ| {moved:e}");
+        assert!(
+            moved > 1.0e-2,
+            "planted change to {label} moved logits by only {moved}"
+        );
+    }
+
+    // Changing `ple.eos_token_id` so the prompt's internal EOS tokens stop resetting the
+    // n-gram window moves the logits cleanly.
+    let mut no_eos_reset =
+        qwen4exp_ple_model(DT_RANK_3X, DType::F32, DType::F32, Some(PLE_SCALE), false);
+    no_eos_reset
+        .meta
+        .retain(|(k, _)| k != &mk("ple.eos_token_id"));
+    no_eos_reset
+        .meta
+        .push((mk("ple.eos_token_id"), Meta::U32(63)));
+    let moved_eos = max_abs_diff(
+        &base,
+        &cpu_logits("q4e-ple-planted-eos", &no_eos_reset, PLE_PROMPT),
+    );
+    println!("synthetic qwen4exp PLE planted eos_token_id: max |Δ| {moved_eos:e}");
+    assert!(
+        moved_eos > 1.0e-2,
+        "planted change to ple.eos_token_id moved logits by only {moved_eos}"
+    );
+}
+
+#[test]
+#[ignore = "recomputes the llama.cpp PLE fixture: needs INFR_LLAMA_DEBUG (a llama-debug binary)"]
+fn synthetic_qwen4exp_ple_regenerate_llama_cpp_fixture() {
+    let Ok(exe) = std::env::var("INFR_LLAMA_DEBUG") else {
+        infr_testkit::note_skip(&"INFR_LLAMA_DEBUG not set");
+        return;
+    };
+    let tmp = TempGguf::write(
+        "q4e-ple-oracle",
+        &qwen4exp_ple_model(DT_RANK_3X, DType::F32, DType::F32, Some(PLE_SCALE), false),
+    );
+    let version = llama_cpp_version(&exe);
+    let str_args = [
+        "--cache-type-k",
+        "f32",
+        "--cache-type-v",
+        "f32",
+        "--flash-attn",
+        "off",
+        "--device",
+        "none",
+    ];
+    let args = str_args.map(std::ffi::OsStr::new);
+    let mut text = format!(
+        "# llama.cpp logits for the synthetic qwen4exp WITH PLE of synthetic_qwen4exp.rs at\n\
+         # prompt lengths {:?} (prefixes of PLE_PROMPT, crossing ple_eos_token_id={PLE_EOS_TOKEN_ID}),\n\
+         # one per vocabulary id.\n\
+         # llama.cpp {version}\n\
+         # Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+         -p infr-llama --test synthetic_qwen4exp -- --ignored \
+         synthetic_qwen4exp_ple_regenerate_llama_cpp_fixture\n\
+         # which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
+         --logits-output-dir <dir> {}\n",
+        PLE_PROMPT_LENS,
+        str_args.join(" "),
+    );
+    for &len in PLE_PROMPT_LENS {
+        let prompt_slice = &PLE_PROMPT[..len];
+        let prompt_str: String = prompt_slice.iter().map(|&id| token_text(id)).collect();
+        let (tokens, logits) = llama_debug_logits(&exe, tmp.path(), &prompt_str, &args);
+        assert_eq!(
+            tokens.as_slice(),
+            prompt_slice,
+            "llama.cpp tokenized PLE prompt len={len} differently"
+        );
+        assert_eq!(logits.len(), VOCAB, "llama.cpp returned another vocabulary");
+        assert!(
+            logits.iter().all(|v| v.is_finite()),
+            "non-finite llama.cpp logits at len={len}"
+        );
+        let ids: Vec<String> = tokens.iter().map(u32::to_string).collect();
+        let _ = writeln!(text, "# len: {len}");
+        let _ = writeln!(text, "# tokens: {}", ids.join(" "));
+        for v in &logits {
+            let _ = writeln!(text, "{v}");
+        }
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(PLE_ORACLE_FIXTURE);
     if let Some(written) = write_or_compare_fixture(&path, &text) {
         println!("wrote {}", written.display());
     }

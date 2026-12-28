@@ -959,12 +959,13 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::HyperConnectMix { .. } => lower::norm_rope::hyper_connect_mix(cx, op),
         Op::HyperConnectPre { .. } => lower::norm_rope::hyper_connect_pre(cx, op),
         Op::HyperConnectPost { .. } => lower::norm_rope::hyper_connect_post(cx, op),
-        Op::HyperConnectPreGated { .. } | Op::HyperConnectPostGated { .. } | Op::Silu { .. } => {
-            Err(Error::Unsupported(format!(
-                "vulkan backend: Op::{} is not yet implemented",
-                op.kind()
-            )))
-        }
+        Op::HyperConnectPreGated { .. }
+        | Op::HyperConnectPostGated { .. }
+        | Op::Silu { .. }
+        | Op::PleGate { .. } => Err(Error::Unsupported(format!(
+            "vulkan backend: Op::{} is not yet implemented",
+            op.kind()
+        ))),
         Op::Conv1dSilu { .. } => lower::recurrent::conv1d_silu(cx, op),
         Op::ShortConv { .. } => lower::recurrent::short_conv(cx, op),
         Op::DeltaNet { .. } => lower::recurrent::deltanet(cx, op),

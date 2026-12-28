@@ -81,6 +81,7 @@ fn a_slot_reset_zeroes_its_state_under_the_step_gate() {
         kbufs: &kbufs,
         vbufs: &vbufs,
         cbufs: &[Vec::new()],
+        q4_ple_state: &None,
         cached: &mut cached,
         written_end: &mut written_end,
         mtp_delta_ckpt: &mut ckpt,

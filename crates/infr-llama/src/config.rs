@@ -26,7 +26,7 @@ use infr_core::graph::Activation;
 pub use moe::MoeConfig;
 use parse::ArchCtx;
 pub use parse::trained_context;
-pub use qwen4exp::Qwen4PleConfig;
+pub use qwen4exp::{MAX_PLE_NGRAM, Qwen4PleConfig};
 #[cfg(test)]
 pub use qwen35::qwen35_text_sections;
 

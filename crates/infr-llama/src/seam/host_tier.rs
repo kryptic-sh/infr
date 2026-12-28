@@ -139,6 +139,7 @@ fn cpu_pageable(g: &Gguf, cfg: &Config) -> Vec<infr_cpu::paged::Pageable> {
     use infr_cpu::paged::{Pageable, Reads};
     g.tensors()
         .iter()
+        .filter(|t| !(cfg.qwen4_ple.is_some() && t.name == "per_layer_token_embd.weight"))
         .map(|t| Pageable {
             nbytes: t.nbytes,
             reads: match &cfg.moe {

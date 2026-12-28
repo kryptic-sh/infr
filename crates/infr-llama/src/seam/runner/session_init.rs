@@ -110,6 +110,7 @@ pub(super) fn init_session(
         kbufs,
         vbufs,
         cbufs,
+        q4_ple_state,
         #[cfg(test)]
         kv_committed,
         #[cfg(test)]
@@ -180,6 +181,14 @@ pub(super) fn init_session(
     } else {
         None
     };
+    let q4_ple_buf = if c.qwen4_ple.is_some() {
+        Some(
+            be.alloc(ne * 4, BufferUsage::Staging)
+                .map_err(|e| anyhow!("{e}"))?,
+        )
+    } else {
+        None
+    };
     // Its device buffer, where it has one, is priced in the activation reserve
     // (`dense_act_reserve_at`'s `logits_row_bytes` term).
     let logits = crate::seam::logits::HostLogits::session_row(be, c.vocab * 4)?;
@@ -202,6 +211,8 @@ pub(super) fn init_session(
         hidden_buf,
         pos_buf,
         ipl_buf,
+        q4_ple_buf,
+        q4_ple_state,
         logits,
         max_ctx: want_ctx,
         #[cfg(test)]
@@ -365,6 +376,7 @@ struct KvAlloc {
     kbufs: Vec<Box<dyn Buffer>>,
     vbufs: Vec<Box<dyn Buffer>>,
     cbufs: Vec<Vec<Box<dyn Buffer>>>,
+    q4_ple_state: Option<Box<dyn Buffer>>,
     #[cfg(test)]
     kv_committed: Option<u64>,
     #[cfg(test)]
@@ -514,6 +526,13 @@ fn alloc_kv(
         );
     }
     let cbufs = crate::seam::weights::alloc_dsv4_comp_bufs(be, c, want_ctx, k_fmt)?;
+    let q4_ple_state = match crate::seam::q4_ple_state_bytes(c) {
+        Some(bytes) => Some(
+            be.alloc(bytes, BufferUsage::KvCache)
+                .map_err(|e| anyhow!("{e}"))?,
+        ),
+        None => None,
+    };
     drop(restore);
     // The heap readings behind the KV allocation, beside `heaps_before_kv`: the process's
     // own usage, which another process on the device cannot move.
@@ -568,6 +587,7 @@ fn alloc_kv(
         kbufs,
         vbufs,
         cbufs,
+        q4_ple_state,
         #[cfg(test)]
         kv_committed,
         #[cfg(test)]
@@ -776,6 +796,7 @@ pub(super) fn session_stable(
                 })
             }
     };
+    let q4_ple = crate::build_qwen4_ple_meta(g, c)?;
     Ok(SessionStable {
         has_wv,
         has_wk,
@@ -788,5 +809,6 @@ pub(super) fn session_stable(
         shexp_wgu,
         fuse_qkv,
         moe_batched_ok,
+        q4_ple,
     })
 }

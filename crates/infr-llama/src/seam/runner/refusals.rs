@@ -3,12 +3,19 @@ use crate::Config;
 use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::Backend;
 
-/// Refuse an architecture or configuration whose graph execution is not yet implemented
-/// (`qwen4exp` with PLE).
+/// Refuse a configuration whose graph dimensions cannot execute cleanly (`qwen4exp` PLE width
+/// mismatch).
 pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
-    if c.qwen4exp && c.qwen4_ple.is_some() {
+    if let Some(ple) = c.qwen4_ple.as_ref()
+        && c.qwen4exp
+        && ple.head_count * ple.head_dim != c.n_embd
+    {
         return Err(anyhow!(
-            "arch=qwen4exp with PLE (per-layer n-gram hash embeddings) is not yet implemented"
+            "arch=qwen4exp PLE width ({} * {} = {}) does not match embedding_length ({})",
+            ple.head_count,
+            ple.head_dim,
+            ple.head_count * ple.head_dim,
+            c.n_embd
         ));
     }
     Ok(())
@@ -17,13 +24,12 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 /// Refuse an architecture on backends where it is not yet implemented (`qwen4exp` runs on CPU
 /// only so far).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
-    refuse_unimplemented_arch(c)?;
     if c.qwen4exp && be_name != "cpu" {
         return Err(anyhow!(
             "arch=qwen4exp on the {be_name} backend is not yet implemented (CPU only)"
         ));
     }
-    Ok(())
+    refuse_unimplemented_arch(c)
 }
 
 /// Refuse a `qwen4exp` context exceeding 2051 tokens until sparse QSA selection is wired.

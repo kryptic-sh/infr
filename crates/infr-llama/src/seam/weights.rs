@@ -324,6 +324,19 @@ pub(super) struct Qwen4HcMixW {
     pub(super) inject: Option<TensorId>,
 }
 
+/// `qwen4exp` per-layer n-gram hash embedding module weights (on its single PLE layer).
+#[derive(Clone, Copy)]
+pub(super) struct Qwen4PleW {
+    pub(super) key: TensorId,
+    pub(super) value: TensorId,
+    pub(super) norm_key: TensorId,
+    pub(super) norm_query: TensorId,
+    pub(super) norm_conv: TensorId,
+    /// Zero-tap-expanded depthwise causal conv1d kernel `[hc*ne, (conv_kernel - 1)*ngram + 1]`
+    /// f32 (from `blk.{l}.ple_conv1d.weight`).
+    pub(super) conv1d: TensorId,
+}
+
 /// The layer's token mixer: classic attention, qwen35 gated-DeltaNet, LFM short convolution,
 /// DeepSeek MLA, or DeepSeek V4.
 pub(super) enum MixerW {
@@ -346,6 +359,8 @@ pub(super) struct LayerW {
     /// `qwen4exp`'s two per-layer hyper-connection mixers (`(attn, ffn)`). `Some` only on
     /// `qwen4exp`, replacing `attn_norm` and `ffn_norm`.
     pub(super) q4_hc: Option<(Qwen4HcMixW, Qwen4HcMixW)>,
+    /// `qwen4exp` per-layer n-gram hash embedding module weights (on the configured PLE layer).
+    pub(super) q4_ple: Option<Qwen4PleW>,
     /// bitnet (BitNet b1.58) SubLN: RMSNorm on the concatenated-heads attention output BEFORE the
     /// o-projection (`AttnW::wo`). `Some` only when `Config::sub_norm` (bitnet); `None` elsewhere.
     pub(super) attn_sub_norm: Option<TensorId>,

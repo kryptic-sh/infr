@@ -6,7 +6,9 @@
 //! binds weights to the wrong handles, silently.
 use crate::Config;
 use crate::seam::BindWeight;
-use crate::seam::weights::{FfnW, HcTriple, LayerW, MixerW, MoeBiasW, MoeSharedW, Qwen4HcMixW};
+use crate::seam::weights::{
+    FfnW, HcTriple, LayerW, MixerW, MoeBiasW, MoeSharedW, Qwen4HcMixW, Qwen4PleW,
+};
 use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::graph::Graph;
@@ -394,8 +396,60 @@ fn declare_q4_hc(d: &mut Declarer<'_>, with_inject: bool) -> Qwen4HcMixW {
     }
 }
 
+fn upload_q4_ple(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    let c = up.cx.c;
+    let Some(ple) = c.qwen4_ple.as_ref().filter(|p| p.layer == l) else {
+        return Ok(());
+    };
+    up.wload_layer(l, "ple_key.weight")?;
+    up.wload_layer(l, "ple_value.weight")?;
+    up.wload_layer(l, "ple_norm_key.weight")?;
+    up.wload_layer(l, "ple_norm_query.weight")?;
+    up.wload_layer(l, "ple_norm_conv.weight")?;
+    // Expand the dilated conv1d kernel [conv_kernel, hc*ne] -> [eff_k, hc*ne] with zeros at
+    // non-dilated taps so `Op::Conv1dSilu` runs the exact dilated causal conv1d.
+    let conv_name = blk(l, "ple_conv1d.weight");
+    let info = up.info(&conv_name)?;
+    let tb = up
+        .cx
+        .g
+        .tensor_bytes_arc(&conv_name)
+        .map_err(|e| anyhow!("{e}"))?;
+    let orig = crate::dequant_block(info.dtype, &tb).map_err(|e| anyhow!("{e}"))?;
+    let hc_dim = c.hc_mult * c.n_embd;
+    let k = ple.conv_kernel;
+    let dil = ple.ngram_size;
+    let eff_k = (k - 1) * dil + 1;
+    if orig.len() != hc_dim * k {
+        return Err(anyhow!(
+            "{conv_name}: expected {} elements ({hc_dim} x {k}), got {}",
+            hc_dim * k,
+            orig.len()
+        ));
+    }
+    let mut expanded = vec![0.0f32; hc_dim * eff_k];
+    for ch in 0..hc_dim {
+        for j in 0..k {
+            expanded[ch * eff_k + j * dil] = orig[ch * k + j];
+        }
+    }
+    up.vector(&expanded)
+}
+
+fn declare_q4_ple(d: &mut Declarer<'_>, l: usize) -> Option<Qwen4PleW> {
+    d.cx.c.is_qwen4exp_ple_layer(l).then(|| Qwen4PleW {
+        key: d.wpush(),
+        value: d.wpush(),
+        norm_key: d.wpush(),
+        norm_query: d.wpush(),
+        norm_conv: d.wpush(),
+        conv1d: d.wpush(),
+    })
+}
+
 fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
+    upload_q4_ple(up, l)?;
     if c.qwen4exp {
         upload_q4_hc(up, l, "hc_attn")?;
     } else {
@@ -421,6 +475,7 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
 
 fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
     let c = d.cx.c;
+    let q4_ple = declare_q4_ple(d, l);
     let (attn_norm, q4_attn_hc) = if c.qwen4exp {
         (None, Some(declare_q4_hc(d, true)))
     } else {
@@ -453,6 +508,7 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
         mixer,
         hc,
         q4_hc,
+        q4_ple,
         attn_sub_norm,
         post_attn,
         ffn_norm,

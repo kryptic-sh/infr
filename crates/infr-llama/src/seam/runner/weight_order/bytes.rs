@@ -25,7 +25,7 @@ impl Uploader<'_> {
 
     /// Found AND the shape the graph will index it as: a mismatch is refused here, naming both
     /// shapes, rather than read out of bounds by the first forward pass.
-    fn info(&self, name: &str) -> AResult<TensorInfo> {
+    pub(super) fn info(&self, name: &str) -> AResult<TensorInfo> {
         let LoadCtx { g, c, .. } = *self.cx;
         let mut t = g
             .tensors()

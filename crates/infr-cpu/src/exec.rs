@@ -573,6 +573,7 @@ impl CpuBackend {
             Op::HyperConnectPreGated { .. } => self.op_hyper_connect_pre_gated(cx, op)?,
             Op::HyperConnectPostGated { .. } => self.op_hyper_connect_post_gated(cx, op)?,
             Op::Silu { .. } => self.op_silu(cx, op)?,
+            Op::PleGate { .. } => self.op_ple_gate(cx, op)?,
             Op::Conv1dSilu { .. } => self.op_conv1d_silu(cx, op)?,
             Op::ShortConv { .. } => self.op_short_conv(cx, op)?,
             Op::DeltaNet { .. } => self.op_delta_net(cx, op)?,

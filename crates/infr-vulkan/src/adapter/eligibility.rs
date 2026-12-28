@@ -359,6 +359,7 @@ fn unplanned_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             Op::HyperConnectPreGated { .. } => "HyperConnectPreGated",
             Op::HyperConnectPostGated { .. } => "HyperConnectPostGated",
             Op::Silu { .. } => "Silu",
+            Op::PleGate { .. } => "PleGate",
             _ => return None,
         };
         Some(DecodeRefusal::NoDynKernel { op, kind })

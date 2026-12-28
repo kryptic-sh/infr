@@ -89,6 +89,7 @@ pub(super) struct BuildCx<'a> {
     pub(super) route_ask: Option<RouteAsk>,
     pub(super) sampler: crate::sampling::Sampler,
     pub(super) gpu_penalties: Option<DevicePenalties>,
+    pub(super) q4_ple: Option<crate::Qwen4PleMeta>,
 }
 
 /// Build a forward graph for `batch` tokens starting at absolute position `start_pos`.
@@ -184,6 +185,8 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         yarn_ff,
         pl_gathered,
         pl_tok_in,
+        q4_ple_in,
+        q4_ple_state,
         sc_logits_in,
         temp_inv_id,
     } = declare_inputs(&mut g, bx, &args, l_first..l_end);
@@ -342,6 +345,8 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         dsv4_tiers: &dsv4_tiers,
         q_positions,
         per_layer_inp,
+        q4_ple_in,
+        q4_ple_state,
         v_ones,
         qk_ones,
         hc_ones,
@@ -389,6 +394,8 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
             rope_freqs,
             yarn_ff,
             pl_tok_in: if pl_gathered { None } else { pl_tok_in },
+            q4_ple_in,
+            q4_ple_state,
             sc_logits: sc_logits_in,
             sc_embt: self_cond.embt,
             temp_inv: temp_inv_id,
@@ -502,6 +509,8 @@ struct GraphInputs {
     yarn_ff: Option<TensorId>,
     pl_gathered: bool,
     pl_tok_in: Option<TensorId>,
+    q4_ple_in: Option<TensorId>,
+    q4_ple_state: Option<TensorId>,
     sc_logits_in: Option<TensorId>,
     temp_inv_id: Option<TensorId>,
 }
@@ -538,7 +547,7 @@ fn declare_inputs(
     // therefore declared for either reason; only `use_ids` also makes `hidden` an Internal.
     // On a host-embedded span (`use_ids == false`) the chunked prefill binds these ids from a
     // buffer of their own (`PfChunk::ids`), since its `input` then holds the f32 rows.
-    let hash_gather = c.deepseek4 && layers.into_iter().any(|l| c.is_hash_moe_layer(l));
+    let hash_gather = c.deepseek4 && layers.clone().into_iter().any(|l| c.is_hash_moe_layer(l));
     // GPU embed gather: `hidden` becomes an Internal computed by the Op::EmbedGather pushed
     // just before the first layer op (after the table weight handle is declared) — unless a
     // layer span asked for it in a caller-owned buffer, where the gather writes the Input.
@@ -571,6 +580,15 @@ fn declare_inputs(
     } else {
         None
     };
+    let has_q4_ple = c
+        .qwen4_ple
+        .as_ref()
+        .is_some_and(|p| (layers.start..layers.end).contains(&p.layer));
+    let q4_ple_in = has_q4_ple.then(|| g.input(f32d(batch * ne)));
+    let q4_ple_state = has_q4_ple
+        .then(|| crate::seam::q4_ple_state_elems(c))
+        .flatten()
+        .map(|elems| g.input(f32d(elems)));
     // The previous step's canvas logits `[batch, vocab]`. Without `dyn_sc_scale` the HOST
     // premultiplies them by temp_inv before upload (keeps `Op::Softmax`'s `scale` a constant 1.0
     // across steps whose temp_inv legitimately changes, so this same plan replays — see the
@@ -597,6 +615,8 @@ fn declare_inputs(
         yarn_ff,
         pl_gathered,
         pl_tok_in,
+        q4_ple_in,
+        q4_ple_state,
         sc_logits_in,
         temp_inv_id,
     }

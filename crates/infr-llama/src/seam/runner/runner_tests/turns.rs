@@ -404,3 +404,264 @@ fn ring_after_an_aborted_prefill_matches_a_fresh_slot() {
         "the turn after a cancelled prefill read ring rows that prefill had recycled"
     );
 }
+
+/// `qwen4exp` with PLE must reuse both DeltaNet and PLE conv state when a prompt extends an
+/// earlier turn, and zero-reset both on `SeamKv::reset()` or a divergent prompt (including after
+/// growing the slot).
+#[test]
+fn qwen4exp_ple_session_continues_and_resets_conv_state() {
+    use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TensorSpec};
+
+    const ARCH: &str = crate::arch::QWEN4EXP;
+    const NE: usize = 32;
+    const VOCAB: usize = 32;
+    const HC: usize = 4;
+    const HC_LR: usize = 8;
+    const N_HEAD: usize = 4;
+    const N_KV: usize = 2;
+    const HD: usize = 16;
+    const D_STATE: usize = 8;
+    const N_GROUP: usize = 2;
+    const DT_RANK: usize = 4;
+    const D_INNER: usize = 32;
+    const CC: usize = D_INNER + 2 * N_GROUP * D_STATE;
+    const N_EXP: usize = 4;
+    const N_FF: usize = 16;
+    let mk = |k: &str| format!("{ARCH}.{k}");
+
+    let meta = vec![
+        ("general.architecture".into(), Meta::Str(ARCH.into())),
+        (mk("block_count"), Meta::U32(4)),
+        (mk("context_length"), Meta::U32(128)),
+        (mk("embedding_length"), Meta::U32(NE as u32)),
+        (mk("attention.head_count"), Meta::U32(N_HEAD as u32)),
+        (mk("attention.head_count_kv"), Meta::U32(N_KV as u32)),
+        (mk("attention.key_length"), Meta::U32(HD as u32)),
+        (mk("attention.value_length"), Meta::U32(HD as u32)),
+        (mk("attention.layer_norm_rms_epsilon"), Meta::F32(1e-6)),
+        (mk("rope.dimension_count"), Meta::U32(8)),
+        (mk("rope.freq_base"), Meta::F32(1e7)),
+        (
+            mk("rope.dimension_sections"),
+            Meta::U32Arr(vec![2, 1, 1, 0]),
+        ),
+        (mk("full_attention_interval"), Meta::U32(4)),
+        (mk("ssm.conv_kernel"), Meta::U32(4)),
+        (mk("ssm.state_size"), Meta::U32(D_STATE as u32)),
+        (mk("ssm.inner_size"), Meta::U32(D_INNER as u32)),
+        (mk("ssm.group_count"), Meta::U32(N_GROUP as u32)),
+        (mk("ssm.time_step_rank"), Meta::U32(DT_RANK as u32)),
+        (mk("expert_count"), Meta::U32(N_EXP as u32)),
+        (mk("expert_used_count"), Meta::U32(2)),
+        (mk("expert_feed_forward_length"), Meta::U32(N_FF as u32)),
+        (
+            mk("expert_shared_feed_forward_length"),
+            Meta::U32(N_FF as u32),
+        ),
+        (mk("hyper_connection.count"), Meta::U32(HC as u32)),
+        (mk("hyper_connection.low_rank"), Meta::U32(HC_LR as u32)),
+        (mk("attention.indexer.head_count"), Meta::U32(2)),
+        (mk("attention.indexer.key_length"), Meta::U32(16)),
+        (mk("attention.indexer.top_k"), Meta::U32(32)),
+        (
+            mk("attention.compress_ratios"),
+            Meta::I32Arr(vec![0, 0, 0, 4]),
+        ),
+        (mk("ple.layers"), Meta::U32Arr(vec![1])),
+        (mk("ple.ngram_size"), Meta::U32(3)),
+        (mk("ple.heads_per_ngram"), Meta::U32(1)),
+        (mk("ple.conv_kernel"), Meta::U32(4)),
+        (mk("embedding_length_per_layer_input"), Meta::U32(16)),
+        (mk("ple.eos_token_id"), Meta::U32(2)),
+        (
+            mk("ple.layer_multipliers"),
+            Meta::U64Arr(vec![
+                0x9E37_79B9_7F4A_7C15,
+                0xBF58_476D_1CE4_E5B9,
+                0x94D0_49BB_1331_11EB,
+            ]),
+        ),
+        (mk("ple.head_offsets"), Meta::U64Arr(vec![0, 11])),
+        (mk("ple.head_vocab_sizes"), Meta::U64Arr(vec![11, 13])),
+    ];
+    let mut tensors = vec![
+        TensorSpec::new("token_embd.weight", vec![NE, VOCAB], Fill::Rand(0.3)),
+        TensorSpec::new("output.weight", vec![NE, VOCAB], Fill::Rand(0.3)),
+        TensorSpec::new("output_hc_norm.weight", vec![NE, HC], Fill::Gain),
+        TensorSpec::new(
+            "output_hc_down.weight",
+            vec![HC * NE, HC_LR],
+            Fill::Rand(0.2),
+        ),
+        TensorSpec::new("output_hc_up.weight", vec![HC_LR, HC * NE], Fill::Rand(0.2)),
+        TensorSpec::new("per_layer_token_embd.weight", vec![16, 29], Fill::Rand(0.3)),
+        TensorSpec::new(
+            "per_layer_token_embd.scale",
+            vec![1],
+            Fill::Exact(vec![1.25]),
+        ),
+    ];
+    for l in 0..4usize {
+        let p = |n: &str| format!("blk.{l}.{n}");
+        for side in ["hc_attn", "hc_ffn"] {
+            tensors.push(TensorSpec::new(
+                p(&format!("{side}_norm.weight")),
+                vec![NE, HC],
+                Fill::Gain,
+            ));
+            tensors.push(TensorSpec::new(
+                p(&format!("{side}_down.weight")),
+                vec![HC * NE, HC_LR],
+                Fill::Rand(0.2),
+            ));
+            tensors.push(TensorSpec::new(
+                p(&format!("{side}_up.weight")),
+                vec![HC_LR, HC * NE],
+                Fill::Rand(0.2),
+            ));
+            tensors.push(TensorSpec::new(
+                p(&format!("{side}_inject.weight")),
+                vec![HC * NE, HC],
+                Fill::Rand(0.2),
+            ));
+        }
+        if l == 3 {
+            for (n, s, f) in [
+                ("attn_q.weight", vec![NE, 2 * N_HEAD * HD], Fill::Rand(0.3)),
+                ("attn_k.weight", vec![NE, N_KV * HD], Fill::Rand(0.3)),
+                ("attn_v.weight", vec![NE, N_KV * HD], Fill::Rand(0.3)),
+                (
+                    "attn_output.weight",
+                    vec![N_HEAD * HD, NE],
+                    Fill::Rand(0.25),
+                ),
+                ("attn_q_norm.weight", vec![HD], Fill::Gain),
+                ("attn_k_norm.weight", vec![HD], Fill::Gain),
+                ("indexer.q_proj.weight", vec![NE, 32], Fill::Rand(0.2)),
+                ("indexer.k_proj.weight", vec![NE, 16], Fill::Rand(0.2)),
+                ("indexer.q_norm.weight", vec![16], Fill::Gain),
+                ("indexer.k_norm.weight", vec![16], Fill::Gain),
+            ] {
+                tensors.push(TensorSpec::new(p(n), s, f));
+            }
+        } else {
+            for (n, s, f) in [
+                ("attn_qkv.weight", vec![NE, CC], Fill::Rand(0.25)),
+                ("attn_gate.weight", vec![NE, D_INNER], Fill::Rand(0.25)),
+                ("ssm_conv1d.weight", vec![4, CC], Fill::Rand(0.2)),
+                ("ssm_dt.bias", vec![DT_RANK], Fill::Rand(0.1)),
+                ("ssm_a", vec![DT_RANK], Fill::Exact(vec![-1.0; DT_RANK])),
+                ("ssm_beta.weight", vec![NE, DT_RANK], Fill::Rand(0.2)),
+                ("ssm_alpha.weight", vec![NE, DT_RANK], Fill::Rand(0.2)),
+                ("ssm_norm.weight", vec![D_STATE], Fill::Gain),
+                ("ssm_out.weight", vec![D_INNER, NE], Fill::Rand(0.25)),
+            ] {
+                tensors.push(TensorSpec::new(p(n), s, f));
+            }
+        }
+        if l == 1 {
+            for (n, s, f) in [
+                ("ple_key.weight", vec![NE, HC * NE], Fill::Rand(0.25)),
+                ("ple_value.weight", vec![NE, NE], Fill::Rand(0.25)),
+                ("ple_norm_key.weight", vec![NE, HC], Fill::Gain),
+                ("ple_norm_query.weight", vec![NE, HC], Fill::Gain),
+                ("ple_norm_conv.weight", vec![NE, HC], Fill::Gain),
+                ("ple_conv1d.weight", vec![4, HC * NE], Fill::Rand(0.25)),
+            ] {
+                tensors.push(TensorSpec::new(p(n), s, f));
+            }
+        }
+        for (n, s, f) in [
+            ("ffn_gate_inp.weight", vec![NE, N_EXP], Fill::Rand(0.3)),
+            (
+                "ffn_gate_exps.weight",
+                vec![NE, N_FF, N_EXP],
+                Fill::Rand(0.25),
+            ),
+            (
+                "ffn_up_exps.weight",
+                vec![NE, N_FF, N_EXP],
+                Fill::Rand(0.25),
+            ),
+            (
+                "ffn_down_exps.weight",
+                vec![N_FF, NE, N_EXP],
+                Fill::Rand(0.25),
+            ),
+            ("ffn_gate_inp_shexp.weight", vec![NE], Fill::Rand(0.3)),
+            ("ffn_gate_shexp.weight", vec![NE, N_FF], Fill::Rand(0.25)),
+            ("ffn_up_shexp.weight", vec![NE, N_FF], Fill::Rand(0.25)),
+            ("ffn_down_shexp.weight", vec![N_FF, NE], Fill::Rand(0.25)),
+        ] {
+            tensors.push(TensorSpec::new(p(n), s, f));
+        }
+    }
+
+    let (g, cfg) = open_synthetic("q4e-ple-turns", &SyntheticModel { meta, tensors });
+    let embd = std::sync::OnceLock::new();
+    let be = infr_cpu::CpuBackend::new();
+    let ec = EngineConfig::default();
+    let run = |prompt: &[u32], state: &mut Option<SeamKv>| -> Vec<f32> {
+        let mut out = Vec::new();
+        super::generate_dense_backend(
+            &be,
+            &crate::seam::cpu_upload_bind(&be),
+            &g,
+            &cfg,
+            &ec,
+            TokenEmbd::new(&embd, &g, &cfg),
+            None,
+            prompt,
+            1,
+            |_| {},
+            state,
+            64,
+            super::ForwardJob {
+                logits_out: Some(&mut out),
+                ..Default::default()
+            },
+        )
+        .expect("qwen4exp PLE turn");
+        out
+    };
+
+    // Prompt crosses EOS (2) and exceeds conv history (K-1)*dil = 9.
+    let p_prefix = [3u32, 11, 5, 2, 27, 8, 14, 2, 19, 7];
+    let p_full = [3u32, 11, 5, 2, 27, 8, 14, 2, 19, 7, 25, 4, 16, 9, 30];
+    let p_other = [29u32, 18, 6, 12, 24, 1, 15, 22, 10, 28, 13, 21];
+
+    let fresh_full = run(&p_full, &mut None);
+
+    // 1. Continuation across turns (prefix -> full) equals fresh single-shot.
+    let mut slot = None;
+    let _ = run(&p_prefix, &mut slot);
+    let continued = run(&p_full, &mut slot);
+    assert_eq!(continued, fresh_full, "PLE continuation drifted from fresh");
+
+    // 2. Divergent prompt after `p_other` resets both DeltaNet and PLE conv states.
+    let fresh_other = run(&p_other, &mut None);
+    let after_diverge = run(&p_other, &mut slot);
+    assert_eq!(
+        after_diverge, fresh_other,
+        "divergent prompt must reset PLE state"
+    );
+
+    // 3. Explicit `SeamKv::reset()` resets both DeltaNet and PLE conv states.
+    slot.as_mut().expect("slot").reset();
+    let after_reset = run(&p_full, &mut slot);
+    assert_eq!(after_reset, fresh_full, "reset() must clear PLE conv state");
+
+    // 4. `SeamKv::grow()` preserves PLE conv state across a continuation.
+    let mut small = None;
+    let _ = run(&p_prefix, &mut small);
+    small
+        .as_mut()
+        .expect("slot")
+        .grow(&be, &cfg, 128)
+        .expect("grow");
+    let after_grow = run(&p_full, &mut small);
+    assert_eq!(
+        after_grow, fresh_full,
+        "grow() must preserve PLE conv state"
+    );
+}

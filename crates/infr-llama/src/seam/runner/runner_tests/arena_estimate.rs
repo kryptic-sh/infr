@@ -1216,6 +1216,7 @@ fn build_model_graph_for_span(
         rf_buf: &rf_buf,
         yff_buf: &yff_buf,
         gpu_ple: false,
+        q4_ple: None,
         wspecs: &wspecs,
         layout: &layout,
         layer_has_epb: &layer_has_epb,

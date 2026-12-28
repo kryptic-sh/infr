@@ -103,7 +103,12 @@ pub(super) fn snapshot_at_boundary(
         bufs,
         ..
     } = *cx;
-    let SessionBufs { kbufs, vbufs, .. } = bufs;
+    let SessionBufs {
+        kbufs,
+        vbufs,
+        q4_ple_state,
+        ..
+    } = bufs;
     // A recurrent model (qwen35, LFM3): a chain runs every one of its steps on the device, so a
     // turn that stops partway leaves the recurrent state past what `cached` will record. Snapshot
     // it here, at the prefill boundary, where it has consumed exactly `decode_start` tokens, so the
@@ -122,9 +127,15 @@ pub(super) fn snapshot_at_boundary(
         && be.max_decode_chain() >= 2
     {
         let _gp = req.and_then(|r| r.gate_pass());
-        if let Err(e) =
-            crate::seam::weights::snapshot_delta(be, c, kbufs, vbufs, mtp_delta_ckpt, decode_start)
-        {
+        if let Err(e) = crate::seam::weights::snapshot_delta(
+            be,
+            c,
+            kbufs,
+            vbufs,
+            q4_ple_state.as_deref(),
+            mtp_delta_ckpt,
+            decode_start,
+        ) {
             crate::seam::weights::invalidate_delta(mtp_delta_ckpt);
             *delta_snapshot_refused = true;
             tracing::warn!(

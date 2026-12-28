@@ -584,6 +584,8 @@ pub fn generate_dense_backend_bound(
         hidden_buf,
         pos_buf,
         ipl_buf,
+        q4_ple_buf,
+        q4_ple_state,
         logits: host_logits,
         max_ctx,
         #[cfg(test)]
@@ -645,6 +647,8 @@ pub fn generate_dense_backend_bound(
         hidden_buf: hidden_buf.as_ref(),
         pos_buf: pos_buf.as_ref(),
         ipl_buf,
+        q4_ple_buf,
+        q4_ple_state,
         host_logits,
     };
     let max_new = reply_room(
@@ -683,6 +687,7 @@ pub fn generate_dense_backend_bound(
         kbufs: bufs.kbufs,
         vbufs: bufs.vbufs,
         cbufs: bufs.cbufs,
+        q4_ple_state: bufs.q4_ple_state,
         cached: &mut *cached,
         written_end: &mut *written_end,
         mtp_delta_ckpt: &mut *mtp_delta_ckpt,
@@ -743,6 +748,7 @@ pub fn generate_dense_backend_bound(
         route_ask,
         sampler,
         gpu_penalties,
+        q4_ple: stable.q4_ple,
     };
 
     // ── DiffusionGemma canvas denoise (see `DenoiseReq`'s doc) ───────────────────────────────

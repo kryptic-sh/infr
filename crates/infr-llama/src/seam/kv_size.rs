@@ -382,6 +382,7 @@ pub fn kv_init_allocs(
     (0..cfg.n_layer)
         .map(move |l| kv_layer_alloc_bytes(cfg, l, want_ctx, ring, ubatch, row_align, k_fmt, v_fmt))
         .chain((0..cfg.n_layer).flat_map(move |l| dsv4_comp_allocs(cfg, l, want_ctx, k_fmt)))
+        .chain(q4_ple_state_bytes(cfg).map(|b| (b, 0)))
 }
 
 /// The bytes a slot's cold init (or `SeamKv::fork_sized`) allocates at `ctx` tokens: the sum of
@@ -416,6 +417,7 @@ pub fn kv_slot_allocs(
 ) -> impl Iterator<Item = (usize, usize)> + '_ {
     kv_init_allocs(cfg, want_ctx, ring, ubatch, row_align, k_fmt, v_fmt)
         .chain((0..cfg.n_layer).filter_map(|l| kv_recurrent_alloc_bytes(cfg, l)))
+        .chain(q4_ple_state_bytes(cfg).map(|b| (b, 0)))
 }
 
 /// Config/env-level gate for SWA ring KV sizing, shared by the runner's allocation and the
@@ -697,6 +699,19 @@ pub fn moe_kv_estimate(
 ) -> u64 {
     let (k, v) = kv_fit_fmts(cfg, ec);
     kv_bytes_estimate_fmt(cfg, want_ctx, ring, ubatch, align, k, v)
+}
+
+/// f32 element count of `qwen4exp`'s PLE dilated depthwise causal conv1d recurrent state
+/// (`[(conv_kernel - 1) * ngram_size, hc_mult * n_embd]`), or `None` when PLE is absent.
+pub fn q4_ple_state_elems(cfg: &Config) -> Option<usize> {
+    let ple = cfg.qwen4_ple.as_ref()?;
+    let hist = ple.conv_kernel.saturating_sub(1) * ple.ngram_size;
+    Some(hist * cfg.hc_mult * cfg.n_embd)
+}
+
+/// Byte size of [`q4_ple_state_elems`] (`BufferUsage::KvCache`, f32).
+pub fn q4_ple_state_bytes(cfg: &Config) -> Option<usize> {
+    q4_ple_state_elems(cfg).map(|elems| elems * std::mem::size_of::<f32>())
 }
 
 /// Bytes a recurrent layer's two state buffers allocate (`Config::recurrent_state_elems`, f32

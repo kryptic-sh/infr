@@ -1032,19 +1032,23 @@ fn qwen4exp_seam_model_checks_ple_shape_and_runner_refuses_execution() {
         "unexpected error: {err}"
     );
 
-    // Valid model opens cleanly via `SeamModel::load_with`, while CPU/Vulkan/EP runners refuse
-    // cleanly with "not yet implemented".
+    // Mismatched PLE width (4 * 16 = 64 != NE = 32) is refused cleanly before execution, while
+    // Vulkan and EP still refuse with "not yet implemented".
     let mut ok_model = qwen4exp_full_shape_merged(DType::Q8_0);
     with_qwen4_tokenizer(&mut ok_model, 48);
     let ok_tmp = TempGguf::write("q4-seam-ok", &ok_model);
-    let seam = crate::SeamModel::load_with(ok_tmp.path(), None, ecfg).expect("SeamModel opens");
+    let seam =
+        crate::SeamModel::load_with(ok_tmp.path(), None, ecfg.clone()).expect("SeamModel opens");
     assert!(seam.config().qwen4exp);
 
-    let cpu_err = seam
+    let width_err = seam
         .generate_cpu("t0", 1, None, |_| {})
         .unwrap_err()
         .to_string();
-    assert!(cpu_err.contains("not yet implemented"), "{cpu_err}");
+    assert!(
+        width_err.contains("does not match embedding_length"),
+        "{width_err}"
+    );
 
     let vk_err = seam
         .vulkan_session(32)
@@ -1057,4 +1061,28 @@ fn qwen4exp_seam_model_checks_ple_shape_and_runner_refuses_execution() {
         .unwrap_err()
         .to_string();
     assert!(ep_err.contains("not yet implemented"), "{ep_err}");
+
+    // Matching PLE width (4 * 8 = 32 == NE) executes cleanly on CPU.
+    let mut run_model = qwen4exp_full_shape_merged(DType::Q8_0);
+    with_qwen4_tokenizer(&mut run_model, 48);
+    replace_meta(
+        &mut run_model,
+        &mk("embedding_length_per_layer_input"),
+        Some(Meta::U32(8)),
+    );
+    if let Some(ple) = run_model
+        .tensors
+        .iter_mut()
+        .find(|t| t.name == "per_layer_token_embd.weight")
+    {
+        ple.shape = vec![8, 35];
+        ple.fill = Fill::Rand(0.2);
+    }
+    let run_tmp = TempGguf::write("q4-seam-cpu-run", &run_model);
+    let run_seam =
+        crate::SeamModel::load_with(run_tmp.path(), None, ecfg).expect("SeamModel opens");
+    let generated = run_seam
+        .generate_cpu_ids(&[0, 1, 2, 3], 1, |_| {})
+        .expect("CPU PLE runs when PLE width matches n_embd");
+    assert_eq!(generated.len(), 1);
 }

@@ -418,7 +418,7 @@ before QSA.
 
 Q1 and Q2 can run side by side, and so can Q7 beside Q4 to Q6.
 
-**Stage C progress (Q0–Q3):**
+**Stage C progress (Q0–Q4):**
 
 - **Q0:** Reference logits generated against `llama-debug`
   `1.2.0-dev (build 13368, commit 7b923e60af)`, past `74e7f4465`.
@@ -435,8 +435,18 @@ Q1 and Q2 can run side by side, and so can Q7 beside Q4 to Q6.
   `Op::HyperConnectPostGated`, `Op::Silu`, sigmoid GDN output gate, gated
   attention, MoE + shared expert, and `output_hc` head) landed with non-CPU
   backends, PLE models, and context requests above 2051 refused; CPU logits
-  match `llama.cpp` within `7.2e-6` across `[1, 7, 16]`. Q4 (PLE), Q5 (Vulkan),
-  Q7 (QSA), and later slices remain open.
+  match `llama.cpp` within `7.2e-6` across `[1, 7, 16]`.
+- **Q4:** CPU PLE (`Op::PleGate`, host-side n-gram hash + lazy quantized row
+  gather with optional `.scale` and `ple_eos_token_id` window reset, dilated
+  depthwise causal conv1d via zero-tap-expanded `Op::Conv1dSilu` with its own
+  recurrent state buffer) landed with CPU PLE refusal lifted (non-CPU backends
+  and `ctx > 2051` still refused). Synthetic PLE logits match `llama.cpp`
+  (`crates/infr-llama/tests/fixtures/synthetic_qwen4exp_ple_llama_cpp.txt`)
+  within `1.8e-6` across `[1, 5, 6, 12, 16]` crossing `ple_eos_token_id`,
+  chunked prefill matches token-by-token decode bit-for-bit, session
+  continuation/reset/`grow()` hold, and planted changes on the PLE table,
+  `.scale`, projections, norms, conv, and `ple_eos_token_id` move logits. Real
+  `UD-IQ1_S` verification, Q5 (Vulkan), Q7 (QSA), and later slices remain open.
 
 **The synthetic files hold** at least 8 layers in the 3:1 pattern with PLE on
 the second, 4 streams, value heads at 2x and 3x of the key heads, 2 KV heads, a

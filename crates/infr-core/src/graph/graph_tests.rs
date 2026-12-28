@@ -306,6 +306,15 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             n_embd: _,
         } => vec![x, residual, inject, dst],
         Op::Silu { x, dst, n: _ } => vec![x, dst],
+        Op::PleGate {
+            key,
+            query,
+            value,
+            dst,
+            rows: _,
+            hc: _,
+            n_embd: _,
+        } => vec![key, query, value, dst],
         Op::CompressPool {
             values,
             scores,
@@ -825,6 +834,15 @@ fn every_op() -> Vec<Op> {
             x: t(),
             dst: t(),
             n: 0,
+        },
+        Op::PleGate {
+            key: t(),
+            query: t(),
+            value: t(),
+            dst: t(),
+            rows: 0,
+            hc: 0,
+            n_embd: 0,
         },
         Op::CompressPool {
             values: t(),

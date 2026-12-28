@@ -1085,6 +1085,65 @@ impl CpuBackend {
         rc.set(vals, dst.0 as usize, out);
         Ok(())
     }
+
+    pub(super) fn op_ple_gate(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx { vals, rc, .. } = cx;
+        let Op::PleGate {
+            key,
+            query,
+            value,
+            dst,
+            rows,
+            hc,
+            n_embd,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::PleGate` here")
+        };
+        let (rows, hc, ne) = (rows as usize, hc as usize, n_embd as usize);
+        ensure!(
+            hc >= 1 && ne >= 1,
+            "cpu Op::PleGate: hc ({hc}) and n_embd ({ne}) must be >= 1"
+        );
+        let ks = &vals[key.0 as usize];
+        let qs = &vals[query.0 as usize];
+        let vs = &vals[value.0 as usize];
+        let need_kq = rows * hc * ne;
+        let need_v = rows * ne;
+        ensure!(
+            ks.len() >= need_kq && qs.len() >= need_kq && vs.len() >= need_v,
+            "cpu Op::PleGate: operand buffer too small for {rows}x{hc}x{ne}"
+        );
+        let inv_sqrt = 1.0f32 / (ne as f32).sqrt();
+        let mut out = rc.for_overwrite(need_kq);
+        self.pool().for_chunks_mut(&mut out, hc * ne, 1, &|t, o| {
+            let vrow = &vs[t * ne..(t + 1) * ne];
+            for h in 0..hc {
+                let off = (t * hc + h) * ne;
+                let krow = &ks[off..off + ne];
+                let qrow = &qs[off..off + ne];
+                let mut dot = 0.0f32;
+                for i in 0..ne {
+                    dot += krow[i] * qrow[i];
+                }
+                let s = dot * inv_sqrt;
+                let sgn = if s > 0.0 {
+                    1.0f32
+                } else if s < 0.0 {
+                    -1.0f32
+                } else {
+                    0.0f32
+                };
+                let gate = math::sigmoid(sgn * s.abs().max(1.0e-6).sqrt());
+                let dst_h = &mut o[h * ne..(h + 1) * ne];
+                for i in 0..ne {
+                    dst_h[i] = vrow[i] * gate;
+                }
+            }
+        });
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

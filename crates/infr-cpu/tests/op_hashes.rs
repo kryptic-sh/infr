@@ -1106,6 +1106,24 @@ fn hyper_cases() -> Vec<Case> {
         n: (rows * ne) as u32,
     }));
 
+    let mut c = Case::new("PleGate");
+    let mut k_vals = vals(156, rows * hc * ne);
+    // Zero one stream so s == 0 is exercised alongside positive and negative dot products.
+    k_vals[ne..2 * ne].fill(0.0);
+    let key = c.input(vec![rows, hc, ne], DType::F32, f32_bytes(&k_vals));
+    let query = c.input_f32(vec![rows, hc, ne], 157);
+    let value = c.input_f32(vec![rows, ne], 158);
+    let dst = c.output(vec![rows, hc, ne], DType::F32);
+    v.push(c.push(Op::PleGate {
+        key,
+        query,
+        value,
+        dst,
+        rows: rows as u32,
+        hc: hc as u32,
+        n_embd: ne as u32,
+    }));
+
     let (blocks, window, ne) = (3usize, 4usize, 8usize);
     let mut c = Case::new("CompressPool");
     let values = c.input_f32(vec![blocks, window, ne], 59);
@@ -1702,6 +1720,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::HyperConnectPreGated { .. } => "HyperConnectPreGated",
         Op::HyperConnectPostGated { .. } => "HyperConnectPostGated",
         Op::Silu { .. } => "Silu",
+        Op::PleGate { .. } => "PleGate",
         Op::CompressPool { .. } => "CompressPool",
         Op::LightningIndexer { .. } => "LightningIndexer",
         Op::GatedAct { .. } => "GatedAct",
@@ -1736,7 +1755,7 @@ fn op_name(op: &Op) -> &'static str {
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 49;
+const OP_VARIANTS: usize = 50;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -1901,6 +1920,7 @@ const EXPECTED: &[(&str, u64)] = &[
     ("HyperConnectPreGated", 0x4bd2eed2366360ba),
     ("HyperConnectPostGated", 0xc76345fe2fa03e04),
     ("Silu", 0x0316bcb0a8d52f1a),
+    ("PleGate", 0xf9db39d1015d06fa),
     ("CompressPool", 0x02de0a1248a5cb3b),
     ("GatherRows", 0xd292f25f2bdda8ee),
     ("GatedAct Silu clamp None", 0x67bb2a472166fa61),

@@ -22,6 +22,7 @@ pub(super) struct SlotStartCtx<'a, 'r> {
     pub(super) kbufs: &'a [Box<dyn Buffer>],
     pub(super) vbufs: &'a [Box<dyn Buffer>],
     pub(super) cbufs: &'a [Vec<Box<dyn Buffer>>],
+    pub(super) q4_ple_state: &'a Option<Box<dyn Buffer>>,
     pub(super) cached: &'a mut Vec<u32>,
     pub(super) written_end: &'a mut usize,
     pub(super) mtp_delta_ckpt: &'a mut Option<MtpDeltaCkpt>,
@@ -42,6 +43,7 @@ pub(super) fn settle_start(cx: SlotStartCtx<'_, '_>) -> AResult<usize> {
         kbufs,
         vbufs,
         cbufs,
+        q4_ple_state,
         cached,
         written_end,
         mtp_delta_ckpt,
@@ -75,7 +77,13 @@ pub(super) fn settle_start(cx: SlotStartCtx<'_, '_>) -> AResult<usize> {
             cached.truncate(p);
             let kept = std::mem::take(cached);
             *written_end = 0;
-            if let Err(e) = crate::seam::weights::restore_delta(be, kbufs, vbufs, mtp_delta_ckpt) {
+            if let Err(e) = crate::seam::weights::restore_delta(
+                be,
+                kbufs,
+                vbufs,
+                q4_ple_state.as_deref(),
+                mtp_delta_ckpt,
+            ) {
                 crate::seam::weights::invalidate_delta(mtp_delta_ckpt);
                 return Err(e);
             }
@@ -94,7 +102,17 @@ pub(super) fn settle_start(cx: SlotStartCtx<'_, '_>) -> AResult<usize> {
             cached.clear();
             *written_end = 0;
             crate::seam::weights::invalidate_delta(mtp_delta_ckpt);
-            zero_unrewindable_state(be, c, req, max_ctx, k_fmt, kbufs, vbufs, cbufs)?;
+            zero_unrewindable_state(
+                be,
+                c,
+                req,
+                max_ctx,
+                k_fmt,
+                kbufs,
+                vbufs,
+                cbufs,
+                q4_ple_state.as_deref(),
+            )?;
             0
         }
     };
@@ -115,7 +133,17 @@ pub(super) fn settle_start(cx: SlotStartCtx<'_, '_>) -> AResult<usize> {
             cached.clear();
             *written_end = 0;
             crate::seam::weights::invalidate_delta(mtp_delta_ckpt);
-            zero_unrewindable_state(be, c, req, max_ctx, k_fmt, kbufs, vbufs, cbufs)?;
+            zero_unrewindable_state(
+                be,
+                c,
+                req,
+                max_ctx,
+                k_fmt,
+                kbufs,
+                vbufs,
+                cbufs,
+                q4_ple_state.as_deref(),
+            )?;
         }
         0
     };
@@ -171,8 +199,13 @@ fn zero_unrewindable_state(
     kbufs: &[Box<dyn Buffer>],
     vbufs: &[Box<dyn Buffer>],
     cbufs: &[Vec<Box<dyn Buffer>>],
+    q4_ple_state: Option<&dyn Buffer>,
 ) -> AResult<()> {
     let _gp = req.and_then(|r| r.gate_pass());
+    if let (Some(buf), Some(elems)) = (q4_ple_state, crate::seam::q4_ple_state_elems(c)) {
+        be.upload(buf, bytemuck::cast_slice(&vec![0f32; elems]))
+            .map_err(|e| anyhow!("{e}"))?;
+    }
     for l in 0..c.n_layer {
         let geometry = crate::seam::dsv4_comp_bufs(c, l, max_ctx, k_fmt);
         for (b, buf) in geometry.iter().zip(&cbufs[l]).filter(|(b, _)| b.ring) {

@@ -248,6 +248,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::HyperConnectPreGated { .. } => "HyperConnectPreGated",
         Op::HyperConnectPostGated { .. } => "HyperConnectPostGated",
         Op::Silu { .. } => "Silu",
+        Op::PleGate { .. } => "PleGate",
         Op::CompressPool { .. } => "CompressPool",
         Op::GatedAct { .. } => "GatedAct",
         Op::GatedActFused { .. } => "GatedActFused",
@@ -601,7 +602,8 @@ impl MetalBackend {
             Op::HyperConnectPost { .. } => self.hyper_connect_post(cx, op),
             Op::HyperConnectPreGated { .. }
             | Op::HyperConnectPostGated { .. }
-            | Op::Silu { .. } => Err(Error::Unsupported(format!(
+            | Op::Silu { .. }
+            | Op::PleGate { .. } => Err(Error::Unsupported(format!(
                 "Metal Op::{} is not yet implemented",
                 op.kind()
             ))),

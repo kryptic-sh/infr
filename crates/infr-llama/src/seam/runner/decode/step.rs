@@ -5,8 +5,8 @@ use super::super::{
 };
 use super::replay::{Replay, bind_step_input};
 use super::{DecodeCx, DecodeState};
-use crate::seam::e2b_ipl_rows;
 use crate::seam::routing::RouteTap;
+use crate::seam::{e2b_ipl_rows, qwen4_ple_rows};
 use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Bindings, Buffer, BufferUsage};
 
@@ -62,6 +62,7 @@ pub(super) fn run_step(
         hidden_buf,
         pos_buf,
         ipl_buf,
+        q4_ple_buf,
         host_logits,
         ..
     } = bufs;
@@ -102,6 +103,11 @@ pub(super) fn run_step(
     if let (Some(ple), Some(ipl_buf)) = (ple, &ipl_buf) {
         let ipl = e2b_ipl_rows(g, ple, &[tok as u32])?;
         be.upload(ipl_buf.as_ref(), bytemuck::cast_slice(&ipl))
+            .map_err(|e| anyhow!("{e}"))?;
+    }
+    if let (Some(ple), Some(meta), Some(ple_buf)) = (&c.qwen4_ple, build.q4_ple, q4_ple_buf) {
+        let row = qwen4_ple_rows(g, ple, meta, &st.cur, pos..pos + 1)?;
+        be.upload(ple_buf.as_ref(), bytemuck::cast_slice(&row))
             .map_err(|e| anyhow!("{e}"))?;
     }
 
@@ -187,6 +193,9 @@ pub(super) fn run_step(
         b.bind(h.positions, pos_buf);
         if let (Some(pid), Some(ib)) = (h.pl_tok_in, &ipl_buf) {
             b.bind(pid, ib.as_ref());
+        }
+        if let (Some(pid), Some(pb)) = (h.q4_ple_in, q4_ple_buf) {
+            b.bind(pid, pb.as_ref());
         }
         if let Some(bufs) = &dec_route {
             bufs.bind(&mut b, &h.route);

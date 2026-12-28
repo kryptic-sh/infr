@@ -261,6 +261,7 @@ impl SeamKv {
             cfg,
             &self.kbufs,
             &self.vbufs,
+            self.q4_ple_state.as_deref(),
             &mut recurrent,
             self.cached.len(),
         )?;
@@ -290,7 +291,13 @@ impl SeamKv {
         self.cached.clear();
         self.written_end = 0;
         invalidate_delta(&mut self.mtp_delta_ckpt);
-        let restored = restore_delta(be, &self.kbufs, &self.vbufs, &snapshot.recurrent)?;
+        let restored = restore_delta(
+            be,
+            &self.kbufs,
+            &self.vbufs,
+            self.q4_ple_state.as_deref(),
+            &snapshot.recurrent,
+        )?;
         let want = snapshot.recurrent.as_ref().map(|_| snapshot.cached.len());
         if restored != want {
             return Err(anyhow!(

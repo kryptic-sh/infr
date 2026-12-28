@@ -19,26 +19,79 @@ pub struct PerLayerEmbd {
     pub(crate) tok_embd_row_bytes: usize,        // bytes per token row (npl*n_layer elements)
 }
 
+/// Host-gather metadata for `qwen4exp`'s lazy per-layer n-gram hash table
+/// (`per_layer_token_embd.weight` + optional F32 `[1]` `per_layer_token_embd.scale`).
+#[derive(Clone, Copy, Debug)]
+pub struct Qwen4PleMeta {
+    pub(crate) dtype: infr_core::DType,
+    pub(crate) row_bytes: usize,
+    pub(crate) scale: Option<f32>,
+}
+
+/// Validate `qwen4exp`'s `per_layer_token_embd.weight` and optional `.scale` and return their
+/// host-gather metadata (`None` when `cfg.qwen4_ple` is `None`).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn build_qwen4_ple_meta(g: &Gguf, cfg: &Config) -> Result<Option<Qwen4PleMeta>> {
+    let Some(ple) = cfg.qwen4_ple.as_ref() else {
+        return Ok(None);
+    };
+    let te = g
+        .tensors()
+        .iter()
+        .find(|t| t.name == "per_layer_token_embd.weight")
+        .ok_or_else(|| anyhow!("per_layer_token_embd.weight not found"))?;
+    crate::seam::wshape::check_weight_shape(cfg, "per_layer_token_embd.weight", &te.shape)?;
+    let &[te_width, te_rows] = te.shape.as_slice() else {
+        anyhow::bail!(
+            "per_layer_token_embd.weight must be 2-D [head_dim, rows], got {:?}",
+            te.shape
+        );
+    };
+    if te_rows == 0 {
+        anyhow::bail!("per_layer_token_embd.weight has no rows");
+    }
+    let (qpb, _bpb) = infr_core::decode_spec::block_layout(te.dtype);
+    if qpb > 1 && !te_width.is_multiple_of(qpb) {
+        anyhow::bail!(
+            "per_layer_token_embd.weight width {te_width} is not a multiple of {:?}'s {qpb}-elem \
+             block",
+            te.dtype
+        );
+    }
+    let row_bytes = te.nbytes / te_rows;
+    if row_bytes * te_rows != te.nbytes {
+        anyhow::bail!(
+            "per_layer_token_embd.weight byte length {} is not a multiple of {te_rows} rows",
+            te.nbytes
+        );
+    }
+    let scale = if let Some(scale_t) = g
+        .tensors()
+        .iter()
+        .find(|t| t.name == "per_layer_token_embd.scale")
+    {
+        crate::seam::wshape::check_weight_shape(cfg, "per_layer_token_embd.scale", &scale_t.shape)?;
+        let (vals, _) = crate::load_tensor_dequant(g, "per_layer_token_embd.scale")?;
+        let s = vals
+            .first()
+            .copied()
+            .ok_or_else(|| anyhow!("per_layer_token_embd.scale is empty"))?;
+        Some(s)
+    } else {
+        None
+    };
+    let _ = ple;
+    Ok(Some(Qwen4PleMeta {
+        dtype: te.dtype,
+        row_bytes,
+        scale,
+    }))
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn build_per_layer_embd(g: &Gguf, cfg: &Config) -> Result<Option<PerLayerEmbd>> {
     if cfg.qwen4_ple.is_some() {
-        let te = g
-            .tensors()
-            .iter()
-            .find(|t| t.name == "per_layer_token_embd.weight")
-            .ok_or_else(|| anyhow!("per_layer_token_embd.weight not found"))?;
-        crate::seam::wshape::check_weight_shape(cfg, "per_layer_token_embd.weight", &te.shape)?;
-        if let Some(scale) = g
-            .tensors()
-            .iter()
-            .find(|t| t.name == "per_layer_token_embd.scale")
-        {
-            crate::seam::wshape::check_weight_shape(
-                cfg,
-                "per_layer_token_embd.scale",
-                &scale.shape,
-            )?;
-        }
+        let _ = build_qwen4_ple_meta(g, cfg)?;
         return Ok(None);
     }
     if cfg.n_embd_per_layer == 0 {

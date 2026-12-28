@@ -739,6 +739,26 @@ pub enum Op {
     /// Elementwise SiLU activation: `dst[i] = x[i] / (1 + exp(-x[i]))` over `n` f32 elements.
     /// In place when `dst == x`.
     Silu { x: TensorId, dst: TensorId, n: u32 },
+    /// `qwen4exp` per-layer n-gram hash embedding gate (`qwen4exp.cpp`'s `build_ple`):
+    ///
+    /// ```text
+    /// s            = (1 / sqrt(n_embd)) * Σ_{i=0..n_embd-1} key[t, h, i] * query[t, h, i]
+    /// gate         = sigmoid(sgn(s) * sqrt(max(|s|, 1e-6)))
+    /// dst[t, h, i] = value[t, i] * gate
+    /// ```
+    ///
+    /// where `sgn(0) = 0`, `sgn(x > 0) = 1`, `sgn(x < 0) = -1` (matching `ggml_sgn`). `key` and
+    /// `query` are `[rows, hc, n_embd]` f32, `value` is `[rows, n_embd]` f32, and `dst` is
+    /// `[rows, hc, n_embd]` f32.
+    PleGate {
+        key: TensorId,
+        query: TensorId,
+        value: TensorId,
+        dst: TensorId,
+        rows: u32,
+        hc: u32,
+        n_embd: u32,
+    },
     /// DeepSeek V4 compressor **pooling** — the shared core of both compressor variants
     /// (`deepseek4.cpp`'s `build_hca_compressed_kv_from_state` and
     /// `build_overlap_compressed_kv_from_state`). Each block collapses a `window` of cached KV rows
@@ -1582,6 +1602,7 @@ impl Op {
             Self::HyperConnectPreGated { .. } => "HyperConnectPreGated",
             Self::HyperConnectPostGated { .. } => "HyperConnectPostGated",
             Self::Silu { .. } => "Silu",
+            Self::PleGate { .. } => "PleGate",
             Self::CompressPool { .. } => "CompressPool",
             Self::GatedAct { .. } => "GatedAct",
             Self::GatedActFused { .. } => "GatedActFused",
@@ -1844,6 +1865,18 @@ impl Op {
             }
             Self::Silu { x, dst, .. } => {
                 on_read(x);
+                on_write(dst);
+            }
+            Self::PleGate {
+                key,
+                query,
+                value,
+                dst,
+                ..
+            } => {
+                on_read(key);
+                on_read(query);
+                on_read(value);
                 on_write(dst);
             }
             Self::CompressPool {
@@ -2339,6 +2372,18 @@ impl Op {
             }
             Self::Silu { x, dst, .. } => {
                 r(x);
+                w(dst);
+            }
+            Self::PleGate {
+                key,
+                query,
+                value,
+                dst,
+                ..
+            } => {
+                r(key);
+                r(query);
+                r(value);
                 w(dst);
             }
             Self::CompressPool {

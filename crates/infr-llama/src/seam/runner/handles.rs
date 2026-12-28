@@ -51,6 +51,8 @@ pub(super) struct SessionBufs<'a> {
     pub(super) hidden_buf: &'a dyn Buffer,
     pub(super) pos_buf: &'a dyn Buffer,
     pub(super) ipl_buf: &'a Option<Box<dyn Buffer>>,
+    pub(super) q4_ple_buf: &'a Option<Box<dyn Buffer>>,
+    pub(super) q4_ple_state: &'a Option<Box<dyn Buffer>>,
     pub(super) host_logits: &'a crate::seam::logits::HostLogits,
 }
 
@@ -76,8 +78,12 @@ pub(super) fn bind_layer_io<'a>(
         wbufs,
         rf_buf,
         yff_buf,
+        q4_ple_state,
         ..
     } = *bufs;
+    if let (Some(pid), Some(pb)) = (h.q4_ple_state, q4_ple_state) {
+        b.bind(pid, pb.as_ref());
+    }
     if let (Some(rid), Some((rb, _))) = (h.rope_freqs, rf_buf) {
         b.bind(rid, rb.as_ref());
     }
@@ -120,6 +126,8 @@ pub struct DecodeHandles {
     // the driver binds `ipl_buf` to; the GPU prologue turns this into the layer loop's actual
     // per-layer input vector (see `per_layer_inp` in `emit_prologue`).
     pub(super) pl_tok_in: Option<TensorId>,
+    pub(super) q4_ple_in: Option<TensorId>,
+    pub(super) q4_ple_state: Option<TensorId>,
     // Perf: DiffusionGemma in-graph self-conditioning inputs/weight — `Some` only when
     // `build_graph` was called with `gpu_sc: Some(true)` (see `build_graph`'s doc). `sc_logits` is
     // the per-step Input (host-premultiplied previous canvas logits); `sc_embt` is the one-time

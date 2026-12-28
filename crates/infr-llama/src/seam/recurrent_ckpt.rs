@@ -11,6 +11,7 @@ use infr_core::backend::{Backend, Buffer, BufferUsage};
 pub(super) struct MtpDeltaCkpt {
     kbufs: Vec<Box<dyn Buffer>>,
     vbufs: Vec<Box<dyn Buffer>>,
+    ple_state: Option<Box<dyn Buffer>>,
     /// The layer indices (into `SeamKv::kbufs`/`vbufs`) that are recurrent.
     layers: Vec<usize>,
     cached_len: usize,
@@ -19,15 +20,16 @@ pub(super) struct MtpDeltaCkpt {
     valid: bool,
 }
 
-/// Snapshot the recurrent state in `kbufs`/`vbufs` into `ckpt` (allocated on first use, through
-/// the same `KvCache` allocation as the state itself), recording that it has consumed
-/// `cached_len` tokens: one `Backend::copy_buffer` per state buffer. A no-op on a model with no
-/// recurrent layers.
+/// Snapshot the recurrent state in `kbufs`/`vbufs` (plus any `q4_ple_state`) into `ckpt`
+/// (allocated on first use, through the same `KvCache` allocation as the state itself), recording
+/// that it has consumed `cached_len` tokens: one `Backend::copy_buffer` per state buffer. A no-op
+/// on a model with no recurrent layers.
 pub(super) fn snapshot_delta(
     be: &dyn Backend,
     cfg: &Config,
     kbufs: &[Box<dyn Buffer>],
     vbufs: &[Box<dyn Buffer>],
+    ple_state: Option<&dyn Buffer>,
     ckpt: &mut Option<MtpDeltaCkpt>,
     cached_len: usize,
 ) -> AResult<()> {
@@ -36,7 +38,8 @@ pub(super) fn snapshot_delta(
         let sizes: Vec<(usize, (usize, usize))> = (0..cfg.n_layer)
             .filter_map(|l| Some((l, crate::seam::kv_recurrent_alloc_bytes(cfg, l)?)))
             .collect();
-        if sizes.is_empty() {
+        let ple_bytes = crate::seam::q4_ple_state_bytes(cfg);
+        if sizes.is_empty() && ple_bytes.is_none() {
             return Ok(());
         }
         let mut layers = Vec::with_capacity(sizes.len());
@@ -53,9 +56,17 @@ pub(super) fn snapshot_delta(
                     .map_err(|e| anyhow!("{e}"))?,
             );
         }
+        let ck_ple = match ple_bytes {
+            Some(bytes) => Some(
+                be.alloc(bytes, BufferUsage::KvCache)
+                    .map_err(|e| anyhow!("{e}"))?,
+            ),
+            None => None,
+        };
         *ckpt = Some(MtpDeltaCkpt {
             kbufs: ck_k,
             vbufs: ck_v,
+            ple_state: ck_ple,
             layers,
             cached_len: 0,
             valid: false,
@@ -79,17 +90,22 @@ pub(super) fn snapshot_delta(
         )
         .map_err(|e| anyhow!("{e}"))?;
     }
+    if let (Some(src), Some(dst)) = (ple_state, ck.ple_state.as_ref()) {
+        be.copy_buffer(src, dst.as_ref(), src.len_bytes())
+            .map_err(|e| anyhow!("{e}"))?;
+    }
     ck.cached_len = cached_len;
     ck.valid = true;
     Ok(())
 }
 
-/// Copy a valid `ckpt` back over the live DeltaNet state and return the token count it consumed,
-/// or `None` (nothing copied) when there is no valid snapshot.
+/// Copy a valid `ckpt` back over the live DeltaNet (and optional PLE conv) state and return the
+/// token count it consumed, or `None` (nothing copied) when there is no valid snapshot.
 pub(super) fn restore_delta(
     be: &dyn Backend,
     kbufs: &[Box<dyn Buffer>],
     vbufs: &[Box<dyn Buffer>],
+    ple_state: Option<&dyn Buffer>,
     ckpt: &Option<MtpDeltaCkpt>,
 ) -> AResult<Option<usize>> {
     let Some(ck) = ckpt.as_ref().filter(|ck| ck.valid) else {
@@ -108,6 +124,10 @@ pub(super) fn restore_delta(
             ck.vbufs[i].len_bytes(),
         )
         .map_err(|e| anyhow!("{e}"))?;
+    }
+    if let (Some(src), Some(dst)) = (ck.ple_state.as_ref(), ple_state) {
+        be.copy_buffer(src.as_ref(), dst, src.len_bytes())
+            .map_err(|e| anyhow!("{e}"))?;
     }
     Ok(Some(ck.cached_len))
 }

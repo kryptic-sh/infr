@@ -12,7 +12,7 @@ use crate::Config;
 use crate::hadamard::{HadamardOps, Site};
 use crate::seam::dsv4_emit::Dsv4Tiers;
 use crate::seam::routing::{RouteAsk, RouteHandles};
-use crate::seam::weights::{HcTriple, LayerW, MixerW, Qwen4HcMixW};
+use crate::seam::weights::{HcTriple, LayerW, MixerW, Qwen4HcMixW, Qwen4PleW};
 use infr_core::graph::{Activation, AttnMask, Graph, HyperGates, Op};
 use infr_core::tensor::TensorId;
 
@@ -50,6 +50,8 @@ pub(super) struct LayerCtx<'a> {
     pub(super) dsv4_tiers: &'a Option<Dsv4Tiers>,
     pub(super) q_positions: TensorId,
     pub(super) per_layer_inp: Option<TensorId>,
+    pub(super) q4_ple_in: Option<TensorId>,
+    pub(super) q4_ple_state: Option<TensorId>,
     pub(super) v_ones: Option<TensorId>,
     pub(super) qk_ones: Option<TensorId>,
     pub(super) hc_ones: Option<TensorId>,
@@ -223,6 +225,124 @@ pub(super) fn emit_q4_hc_mix(
     }
 }
 
+/// `qwen4exp` per-layer n-gram hash embedding module: key/value projections of the host-gathered
+/// hash rows, per-stream RMSNorm + signed-sqrt sigmoid gate + broadcast multiply, per-stream
+/// RMSNorm + dilated depthwise causal conv1d + SiLU, and residual `hidden + gated + conv_out`.
+fn emit_q4_ple(g: &mut Graph, lc: &LayerCtx<'_>, pw: Qwen4PleW, lin: &Lin<'_>) {
+    let LayerCtx {
+        c,
+        batch,
+        ne,
+        eps,
+        hc_ones,
+        q4_ple_in,
+        q4_ple_state,
+        ..
+    } = *lc;
+    let ple = c
+        .qwen4_ple
+        .as_ref()
+        .expect("emit_q4_ple requires Config::qwen4_ple");
+    let emb = q4_ple_in.expect("qwen4exp PLE layer always declares q4_ple_in");
+    let state = q4_ple_state.expect("qwen4exp PLE layer always declares q4_ple_state");
+    let ones = hc_ones.expect("qwen4exp build always declares hc_ones");
+    let hc = c.hc_mult;
+    let hcw = hc * ne;
+    let hcr0 = lc.s.hc.hcr[0];
+    let eff_k = (ple.conv_kernel - 1) * ple.ngram_size + 1;
+
+    let ple_k = g.internal(super::f32_2d(batch, hcw));
+    let ple_v = g.internal(super::f32_2d(batch, ne));
+    lin(g, emb, pw.key, ple_k, batch, ne, hcw);
+    lin(g, emb, pw.value, ple_v, batch, ne, ne);
+
+    let ple_kn = g.internal(super::f32_2d(batch, hcw));
+    g.push(Op::RmsNorm {
+        x: ple_k,
+        weight: ones,
+        dst: ple_kn,
+        rows: (batch * hc) as u32,
+        dim: ne as u32,
+        eps,
+    });
+    g.push(Op::MulVec {
+        x: ple_kn,
+        vec: pw.norm_key,
+        dst: ple_kn,
+        rows: batch as u32,
+        n: hcw as u32,
+    });
+
+    let ple_qn = g.internal(super::f32_2d(batch, hcw));
+    g.push(Op::RmsNorm {
+        x: hcr0,
+        weight: ones,
+        dst: ple_qn,
+        rows: (batch * hc) as u32,
+        dim: ne as u32,
+        eps,
+    });
+    g.push(Op::MulVec {
+        x: ple_qn,
+        vec: pw.norm_query,
+        dst: ple_qn,
+        rows: batch as u32,
+        n: hcw as u32,
+    });
+
+    let ple_gated = g.internal(super::f32_2d(batch, hcw));
+    g.push(Op::PleGate {
+        key: ple_kn,
+        query: ple_qn,
+        value: ple_v,
+        dst: ple_gated,
+        rows: batch as u32,
+        hc: hc as u32,
+        n_embd: ne as u32,
+    });
+
+    let ple_normed = g.internal(super::f32_2d(batch, hcw));
+    g.push(Op::RmsNorm {
+        x: ple_gated,
+        weight: ones,
+        dst: ple_normed,
+        rows: (batch * hc) as u32,
+        dim: ne as u32,
+        eps,
+    });
+    g.push(Op::MulVec {
+        x: ple_normed,
+        vec: pw.norm_conv,
+        dst: ple_normed,
+        rows: batch as u32,
+        n: hcw as u32,
+    });
+
+    let ple_conv_out = g.internal(super::f32_2d(batch, hcw));
+    g.push(Op::Conv1dSilu {
+        x: ple_normed,
+        weight: pw.conv1d,
+        state,
+        dst: ple_conv_out,
+        rows: batch as u32,
+        channels: hcw as u32,
+        kernel: eff_k as u32,
+    });
+
+    g.push(Op::Add {
+        a: ple_gated,
+        b: ple_conv_out,
+        dst: ple_gated,
+        n: (batch * hcw) as u32,
+    });
+    g.push(Op::Add {
+        a: hcr0,
+        b: ple_gated,
+        dst: hcr0,
+        n: (batch * hcw) as u32,
+    });
+}
+
 /// Emit layer `l`.
 pub(super) fn emit_layer(
     g: &mut Graph,
@@ -273,6 +393,9 @@ pub(super) fn emit_layer(
         ..
     } = *lc.s;
     let nff_l = c.layer_n_ff(l);
+    if let Some(pw) = lw.q4_ple {
+        emit_q4_ple(g, lc, pw, lin);
+    }
     let theta = c.layer_rope_theta(l); // gemma dual-rope (SWA 1e4 / full 1e6); uniform else
     let (layer, mask) = layer_attention(lc, l);
     // DeepSeek V4's per-layer SwiGLU clamps: `swiglu_clamp_exp[il]` on the ROUTED experts

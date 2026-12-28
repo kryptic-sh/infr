@@ -329,6 +329,73 @@ fn with_no_card_switched_a_shadow_failure_changes_no_row_verdict() {
     }
 }
 
+/// On a switched card no row binds, so a run the shadow gate would hold only a part of is an
+/// error: a case that leaves a prompt out of its emulation, and a run that took canvas denoise
+/// steps, which the gate scores none of. A card that is not switched takes both, its rows holding
+/// what the shadow gate does not.
+#[test]
+fn a_switched_card_refuses_a_run_the_shadow_gate_would_hold_only_a_part_of() {
+    use infr_core::precision::{Act, Phase, PrecisionReport};
+    use infr_cpu::emulation::ActEmu;
+    use infr_llama::tolerance::gate::{self, Comparison, EmulatedPrompts, GateMode};
+
+    const TABLE: &str = "synthetic-f32";
+    let whole = forced::open_case(TABLE).expect("synthetic model");
+    let mut partly = forced::open_case(TABLE).expect("synthetic model");
+    partly.emulated_prompts = EmulatedPrompts::Only {
+        indices: &[1, 2],
+        why: "the reason given",
+    };
+    // A list that leaves nothing out is no restriction.
+    let mut listed = forced::open_case(TABLE).expect("synthetic model");
+    listed.emulated_prompts = EmulatedPrompts::Only {
+        indices: &[0, 1, 2],
+        why: "the reason given",
+    };
+    let denoise = PrecisionReport::from_tags(
+        &[linear_tag(Phase::Denoise, 0, Act::F32, "native_gemm_fma")],
+        &[],
+        &[],
+    );
+    // The evaluation reads the list off the reference's case.
+    let run = |test: &forced::Case, report: &PrecisionReport, card| {
+        let reference = forced::reference(test);
+        let cmp = Comparison {
+            key: TABLE,
+            table: TABLE,
+            reference: &reference,
+            test,
+            on: infr_llama::seam::ForcedOn::CpuReference,
+            emulated: true,
+            gate_mode: GateMode::TableWithShadow,
+            switched: infr_llama::tolerance::switch_over::CANDIDATE_DEVICES,
+        };
+        gate::evaluate_with_emulation(
+            &cmp,
+            &[("gpu", Float)],
+            |_, _, _, _| {},
+            |_, _, g| {
+                on_card(g, card);
+                g.precision = Some(report.clone());
+            },
+            |_| Ok(uniform_emulation(ActEmu::None)),
+            &mut |_| {},
+        )
+        .map(|_| ())
+        .map_err(|e| format!("{e:#}"))
+    };
+    let f32_run = f32_report();
+    for (test, report, said) in [
+        (&partly, &f32_run, "the case emulates only prompts [1, 2]"),
+        (&whole, &denoise, "the run took canvas denoise steps"),
+    ] {
+        let refused = run(test, report, XE1_CARD).expect_err(said);
+        assert!(refused.contains(said), "{said}: {refused}");
+        assert_eq!(run(test, report, RDNA3_CARD), Ok(()), "{said}");
+    }
+    assert_eq!(run(&listed, &f32_run, XE1_CARD), Ok(()));
+}
+
 #[test]
 fn a_run_with_no_precision_report_fails_a_switched_card() {
     use infr_llama::tolerance::gate::GateMode;

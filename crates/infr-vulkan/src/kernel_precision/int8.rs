@@ -377,20 +377,20 @@ const MMQ_TWO_PASS_TUNE: &[(&str, &str)] = &[
 
 /// The two-pass arm of `gemm.mmq_lo` (the plain `mmq` GEMM run on each code of `quant_q8_lo`'s
 /// output, the second pass added scaled) declares the two-code quantizer it reads, so the precision
-/// report finds the dispatch consistent with its inputs. Q4_0 has no `-DACT_LO` build, so it takes
-/// the arm.
+/// report finds the dispatch consistent with its inputs. Q2_0 has no dense `-DACT_LO` build and
+/// takes the arm with the wide tile off; the weight helper and decoder have Q2_0.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn the_two_pass_mmq_declares_the_two_code_quantizer() {
     let case = Int8Case {
         family: "int8_mmq",
-        dtype: DType::Q4_0,
+        dtype: DType::Q2_0,
         m: 64,
         k: 512,
         n: N,
         no_coopmat: true,
         tune: MMQ_TWO_PASS_TUNE,
-        stem: "native_gemm_mmq_q4_0",
+        stem: "native_gemm_mmq_q2_0",
         res: false,
     };
     assert!(

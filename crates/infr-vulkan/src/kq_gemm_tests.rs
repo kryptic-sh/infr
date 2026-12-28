@@ -616,7 +616,9 @@ mod tests {
     /// its min term taken on the block sum of the reconstructed elements; and every way the tier
     /// runs a format is held to the exact f64 dot of the f32 activations at least `LO_GAIN` times
     /// closer than the one-code GEMM over the whole output, for the dense `mmq` tile of each
-    /// format gemma-3 and Qwen3 Q4_K_M files carry and the dp4a K-quant GEMM.
+    /// format gemma-3 and Qwen3 Q4_K_M files carry and the dp4a K-quant GEMM. `DEC_TOL` and
+    /// `LO_GAIN` are fixed regression limits at this fixture's K = 512, not computed bounds;
+    /// do not reuse them at a larger K without checking.
     #[test]
     #[ignore = "requires a Vulkan GPU with int8 dot"]
     fn two_code_gemms_match_the_exact_dot() {
@@ -728,14 +730,18 @@ mod tests {
         ] {
             let (wbuf, w_host, mins) = fx.weights_with(dt, true);
             let w_addr = wbuf.device_addr().expect("weights carry a device address");
+            let mut two_pass_worst: Option<(f64, f64)> = None;
+            let mut fused_worst: Option<(f64, f64)> = None;
             // Every way the tier runs the format: the plain tile once per code ("mmq", "dp4a"),
-            // and the `-DACT_LO` builds that read both codes ("... fused").
+            // the adapter's two-pass arm ("mmq two-pass": plain tile on each code, then
+            // `add_scaled`), and the `-DACT_LO` builds that read both codes ("... fused").
             // A format whose GEMM reads the block sum runs only fused: the plain GEMM cannot read
             // the second code's sum on the first code's scale.
             let kinds: &[&str] = match dt {
                 DType::Q4K | DType::Q5K => &["mmq fused", "dp4a fused"],
                 DType::Q6K => &["mmq", "dp4a", "mmq fused", "dp4a fused"],
                 DType::Q5_0 | DType::Q8_0 => &["mmq", "mmq fused"],
+                DType::Q4_0 => &["mmq", "mmq two-pass", "mmq fused"],
                 DType::Q4_1 | DType::Q5_1 => &["mmq fused"],
                 _ => &["mmq"],
             };
@@ -754,9 +760,50 @@ mod tests {
                         .unwrap();
                     v
                 };
-                // The plain tile once per code, or the `-DACT_LO` tile once (`second` all zero).
-                let fused = kind.ends_with("fused");
-                let (first, second) = if fused {
+                // The plain tile once per code, the two-pass arm's plain tile + `add_scaled`,
+                // or the `-DACT_LO` tile once (`second` all zero).
+                let two_pass = kind == "mmq two-pass";
+                let fused = kind.ends_with("fused") || two_pass;
+                let (first, second) = if two_pass {
+                    let out = be.alloc(mt * N * 4, BufferUsage::Activations).unwrap();
+                    let tmp = be.alloc(mt * N * 4, BufferUsage::Activations).unwrap();
+                    let rec = be.recorder().unwrap();
+                    rec.matmul_mmq_at(
+                        dt,
+                        fx.qa.as_ref(),
+                        fx.dact.as_ref(),
+                        fx.sact.as_ref(),
+                        w_addr,
+                        W_BASE,
+                        out.as_ref(),
+                        M,
+                        K,
+                        N,
+                    );
+                    rec.matmul_mmq_at(
+                        dt,
+                        lo.qa.as_ref(),
+                        fx.dact.as_ref(),
+                        slo.as_ref(),
+                        w_addr,
+                        W_BASE,
+                        tmp.as_ref(),
+                        M,
+                        K,
+                        N,
+                    );
+                    rec.add_scaled(
+                        tmp.as_ref(),
+                        out.as_ref(),
+                        1.0 / crate::recorder::QUANT_Q8_LO_DIV,
+                        M * N,
+                    );
+                    rec.finish().unwrap();
+                    let mut v = vec![0f32; mt * N];
+                    be.download(out.as_ref(), bytemuck::cast_slice_mut(&mut v))
+                        .unwrap();
+                    (v, vec![0f32; mt * N])
+                } else if fused {
                     let out = be.alloc(mt * N * 4, BufferUsage::Activations).unwrap();
                     let rec = be.recorder().unwrap();
                     let codes = [fx.qa.as_ref(), fx.dact.as_ref(), fx.sact.as_ref()];
@@ -833,11 +880,31 @@ mod tests {
                     "{dt:?} {kind}: worst error / |term| sum against the exact dot: one code {err_one:e}, two codes {err_two:e}, gain {:.0}; decomposition {worst_dec:e}",
                     err_one / err_two
                 );
+                if kind == "mmq two-pass" {
+                    two_pass_worst = Some((err_two, worst_dec));
+                }
+                if kind == "mmq fused" {
+                    fused_worst = Some((err_two, worst_dec));
+                }
                 if two_codes_miss(err_one, err_two) {
                     misses.push(format!(
                         "{dt:?} {kind}: two codes {err_two:e} not {LO_GAIN}x closer than one ({err_one:e})"
                     ));
                 }
+            }
+            if let (Some((two_pass, two_pass_dec)), Some((fused, fused_dec))) =
+                (two_pass_worst, fused_worst)
+            {
+                let ratio = fused / two_pass;
+                let dec_ratio = fused_dec / two_pass_dec;
+                let worse = if fused > two_pass {
+                    format!(", fused worse by {:.1}%", (ratio - 1.0) * 100.0)
+                } else {
+                    String::new()
+                };
+                eprintln!(
+                    "{dt:?} fused against two-pass on the same input: worst error / |term| sum fused {fused:e}, two-pass {two_pass:e}, ratio {ratio:.3}{worse}; decomposition fused {fused_dec:e}, two-pass {two_pass_dec:e}, ratio {dec_ratio:.3}"
+                );
             }
         }
         assert!(misses.is_empty(), "{}", misses.join("\n"));

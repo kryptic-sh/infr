@@ -1,8 +1,9 @@
 //! The tuning parameter `gemm.mmq_lo` through the adapter: a prefill `Op::Linear` on the
 //! non-coopmat tier (`kernels.vulkan.coopmat` off, so it runs on any device with a packed int8
 //! dot) runs on two int8 codes per activation when the parameter is on, both where a `-DACT_LO`
-//! GEMM reads both codes in one dispatch and where the format's plain GEMM runs once per code and
-//! the second output is added scaled (`nc_prefill_gemm`'s two-pass arm). Each is held to the exact
+//! GEMM reads both codes in one dispatch (Q8_0, Q5_K, Q4_0) and where the format's plain GEMM runs
+//! once per code and the second output is added scaled (`nc_prefill_gemm`'s two-pass arm: Q3_K,
+//! IQ4_XS). Each is held to the exact
 //! f64 dot of the f32 activations against the host dequant of the same weight bytes, at least
 //! `GAIN` times closer than the same Linear with the parameter off, so a route that ignores the
 //! parameter fails.
@@ -105,13 +106,15 @@ fn mmq_lo_runs_two_codes_through_the_adapter() {
     }
     drop(probe);
     let x = activations();
-    // Q8_0 and Q5_K read both codes in one dispatch (`-DACT_LO`); Q3_K and IQ4_XS have no such
-    // build and take the two-pass arm.
-    for (dt, fused) in [
-        (DType::Q8_0, true),
-        (DType::Q5K, true),
-        (DType::Q3K, false),
-        (DType::Iq4Xs, false),
+    // Q8_0, Q5_K and Q4_0 read both codes in one dispatch (`-DACT_LO`); Q3_K and IQ4_XS have no
+    // such build and take the two-pass arm. Q4_0's fused kernel is exact-named because it has no
+    // wide tile to intercept it; Q8_0 may take the wide two-code tile.
+    for (dt, fused, want) in [
+        (DType::Q8_0, true, None),
+        (DType::Q5K, true, None),
+        (DType::Q4_0, true, Some("native_gemm_mmq_q4_0_lo")),
+        (DType::Q3K, false, None),
+        (DType::Iq4Xs, false, None),
     ] {
         let wb = infr_testkit::synth_weight(dt, OUT_F * IN_F, 7);
         let w = infr_testkit::dequant_oracle(dt, &wb);
@@ -137,6 +140,12 @@ fn mmq_lo_runs_two_codes_through_the_adapter() {
                     .iter()
                     .any(|k| k.ends_with("_lo") && k.contains("gemm")),
                 "{dt:?}: no two-code GEMM ran ({built:?})"
+            );
+        }
+        if let Some(want) = want {
+            assert!(
+                built.contains(&want),
+                "{dt:?}: `{want}` did not run ({built:?})"
             );
         }
     }

@@ -31,6 +31,9 @@ const uint SP = WPB + 1u;
 #if defined(USE_RES) && (defined(PAGED) || defined(EXPERT_GRID) || defined(ACT_LO) || defined(ACT_HI))
 #error "USE_RES is built for the dense single-code mmq GEMM only"
 #endif
+#if defined(ACT_LO) && (defined(EXPERT_GRID) || defined(PAGED) || defined(ACT_HI))
+#error "ACT_LO is built for the dense GEMM only"
+#endif
 layout(local_size_x = THREADS, local_size_y = 1, local_size_z = 1) in;
 #ifdef PAGED
 // -DPAGED appends the arena's 64-bit base address (lo/hi) + per-slot byte stride — see
@@ -73,6 +76,10 @@ layout(binding = 3) readonly buffer CNT { uint counts[]; };
 layout(binding = 4) readonly buffer OFF { uint offsets[]; };
 layout(binding = 5) writeonly buffer CB { float c[]; };         // [n_pairs, n] packed
 #else
+#ifdef ACT_LO
+layout(binding = 3) readonly buffer QL { uint qlo[]; };          // [m, k/4] second codes
+layout(binding = 4) writeonly buffer CB { float c[]; };         // [m, n]
+#else
 #ifdef USE_RES
 layout(binding = 3) readonly buffer RES { float res[]; };         // [m, n]
 layout(binding = 4) writeonly buffer CB { float c[]; };         // [m, n]
@@ -80,8 +87,16 @@ layout(binding = 4) writeonly buffer CB { float c[]; };         // [m, n]
 layout(binding = 3) writeonly buffer CB { float c[]; };         // [m, n]
 #endif
 #endif
+#endif
 
+// -DACT_LO (the non-coopmat tier's two-code activations, tuning parameter `gemm.mmq_lo`): a second
+// int8 code per activation in steps of dact / QUANT_Q8_LO_DIV, dotted against the same staged
+// weight tile, so the weight is read once for both codes. Q4_0 has no block-sum or min term.
 shared uint As[BM * SP];
+#ifdef ACT_LO
+#include "quant_lo.glsl"
+shared uint As2[BM * SP];
+#endif
 shared uint Bs[BN * SP];
 shared float Bdl[BN];
 
@@ -151,6 +166,9 @@ void main() {
             uint r = idx / WPB;
             uint p = idx % WPB;
             As[r * SP + p] = qa[(wgRow + r) * kw + blk * WPB + p];
+#ifdef ACT_LO
+            As2[r * SP + p] = qlo[(wgRow + r) * kw + blk * WPB + p];
+#endif
         }
         // stage per-col scale (one f16 d per 32-element block) and weights (WPB packed int8 words,
         // centered by -8 into signed int8 via SWAR). Q4_0 is 18 bytes/block (2-byte aligned): read
@@ -192,6 +210,11 @@ void main() {
         int qsum[TM][TN];
         [[unroll]] for (uint i = 0u; i < TM; i++)
             [[unroll]] for (uint j = 0u; j < TN; j++) qsum[i][j] = 0;
+#ifdef ACT_LO
+        int qsum2[TM][TN];
+        [[unroll]] for (uint i = 0u; i < TM; i++)
+            [[unroll]] for (uint j = 0u; j < TN; j++) qsum2[i][j] = 0;
+#endif
         [[unroll]] for (uint p = 0u; p < WPB; p++) {
             int av[TM];
             int bv[TN];
@@ -200,6 +223,12 @@ void main() {
             [[unroll]] for (uint i = 0u; i < TM; i++)
                 [[unroll]] for (uint j = 0u; j < TN; j++)
                     qsum[i][j] += dotPacked4x8EXT(av[i], bv[j]);
+#ifdef ACT_LO
+            [[unroll]] for (uint i = 0u; i < TM; i++) av[i] = int(As2[(tr * TM + i) * SP + p]);
+            [[unroll]] for (uint i = 0u; i < TM; i++)
+                [[unroll]] for (uint j = 0u; j < TN; j++)
+                    qsum2[i][j] += dotPacked4x8EXT(av[i], bv[j]);
+#endif
         }
 
         float dval[TM];
@@ -208,7 +237,12 @@ void main() {
         [[unroll]] for (uint j = 0u; j < TN; j++) {
             float dl = Bdl[tc * TN + j];
             [[unroll]] for (uint i = 0u; i < TM; i++) {
+#ifdef ACT_LO
+                // Join the two codes before the running sum: one rounding a block.
+                acc[i][j] += dval[i] * dl * (float(qsum[i][j]) + float(qsum2[i][j]) * (1.0 / QUANT_Q8_LO_DIV));
+#else
                 acc[i][j] += dval[i] * dl * float(qsum[i][j]);
+#endif
             }
         }
         // Placed AFTER the shared-scale reads above (Bdl/Bmm), not after the qsum loop: every

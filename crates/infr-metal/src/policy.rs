@@ -524,21 +524,28 @@ pub fn gated_act_code(act: infr_core::graph::Activation) -> u32 {
     }
 }
 
-/// Refuses a SwiGLU clamp on an activation that defines none, as the CPU backend does. `op` names
-/// the op in the message.
+/// Refuses a SwiGLU clamp on an activation that defines none, as the CPU backend does, and
+/// refuses post-activation clamps that Metal kernels do not yet compute. `op` names the op in the
+/// message.
 pub fn check_gated_clamp(
     op: &str,
     act: infr_core::graph::Activation,
-    swiglu_clamp: Option<f32>,
-) -> Result<(), String> {
-    use infr_core::graph::Activation;
+    swiglu_clamp: Option<infr_core::graph::SwigluClamp>,
+) -> Result<Option<f32>, String> {
+    use infr_core::graph::{Activation, SwigluClamp};
     if swiglu_clamp.is_some() && matches!(act, Activation::Sigmoid | Activation::ReluSquared) {
         return Err(format!(
             "metal Op::{op}: swiglu_clamp is defined for the gated SiLU/GELU forms only \
              (llama.cpp clamps in its LLM_FFN_SILU arm); got {act:?}"
         ));
     }
-    Ok(())
+    match swiglu_clamp {
+        None => Ok(None),
+        Some(SwigluClamp::PreAct(l)) => Ok(Some(l)),
+        Some(SwigluClamp::PostAct(_)) => Err(format!(
+            "metal Op::{op}: post-activation swiglu_clamp is not yet implemented"
+        )),
+    }
 }
 
 /// The identity of one `MetalBackend`, which every buffer it allocates carries. A backend answers

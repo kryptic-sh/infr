@@ -7,6 +7,7 @@ use super::ernie::ernie4_5_moe_expert_ff;
 use super::hy_v3::hy_v3_expert_ff;
 use super::mimo2::mimo2_expert_ff;
 use super::qwen4exp::qwen4exp_expert_ff;
+use super::step35::{step35_expert_ff, step35_moe_gating};
 use super::{ArchCtx, Config, SMOLLM3_NO_ROPE_STEP};
 use crate::{md_arr, meta_bool, meta_f64, meta_u8, meta_u64};
 use anyhow::{Context, Result, bail};
@@ -74,6 +75,7 @@ impl ArchCtx<'_> {
             hunyuan_moe,
             hy_v3,
             mimo2,
+            step35,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -100,6 +102,7 @@ impl ArchCtx<'_> {
             || hunyuan_moe
             || hy_v3
             || mimo2_has_moe
+            || step35
         {
             let exp_key = mk("expert_count");
             let n_expert = positive_model_dimension(
@@ -157,6 +160,8 @@ impl ArchCtx<'_> {
                 )?
             } else if mimo2 {
                 mimo2_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
+            } else if step35 {
+                step35_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
             } else if qwen4exp {
                 qwen4exp_expert_ff(
                     g,
@@ -276,6 +281,9 @@ impl ArchCtx<'_> {
                 // `hparams.expert_weights_scale` (unwritten, so 0 = unscaled = 1.0), and
                 // `LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID`.
                 (infr_core::graph::MoeGating::Sigmoid, true, false, 1.0)
+            } else if step35 {
+                let (gating, norm_w, scale) = step35_moe_gating(g, arch)?;
+                (gating, norm_w, false, scale)
             } else {
                 // qwen3moe, qwen35moe, gemma4 MoE, diffusion-gemma, gpt-oss (whose builder asks
                 // for a softmax over the selected biased logits, the same weights as a full-row
@@ -382,6 +390,9 @@ impl Config {
             return self.moe.is_some()
                 && il < self.n_layer
                 && !self.mimo2_dense_layers.get(il).copied().unwrap_or(false);
+        }
+        if self.step35 {
+            return self.moe.is_some() && self.moe_layers.get(il).copied().unwrap_or(false);
         }
         self.moe.is_some()
             && il >= self.n_layer_dense_lead

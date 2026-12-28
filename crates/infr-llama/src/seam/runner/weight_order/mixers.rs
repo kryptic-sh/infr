@@ -47,7 +47,9 @@ pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> A
         up.wload_layer(l, "attn_v.bias")?;
     }
     if c.qk_norm && !is_delta && !is_sc && !is_mla {
-        up.wload_layer(l, "attn_q_norm.weight")?;
+        if up.cx.has_q_norm[l] {
+            up.wload_layer(l, "attn_q_norm.weight")?;
+        }
         if up.cx.has_k_norm[l] {
             up.wload_layer(l, "attn_k_norm.weight")?;
         }
@@ -67,8 +69,8 @@ pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> A
             up.wload_layer(l, name)?;
         }
     }
-    // LFM3's per-head output gate on every attention layer.
-    if c.lfm3 && !is_sc {
+    // LFM3's and step35's per-head output gate (`attn_gate.weight`).
+    if up.cx.has_attn_gate[l] {
         up.wload_layer(l, "attn_gate.weight")?;
     }
     // gpt-oss: the attention sinks on every layer (its output bias is loaded by the shared
@@ -107,9 +109,9 @@ pub(super) fn declare_attn(d: &mut Declarer<'_>, l: usize) -> AttnW {
         (None, None, None)
     };
     let (q_norm, k_norm) = if c.qk_norm {
-        let q_norm = d.wpush();
+        let q_norm = cx.has_q_norm[l].then(|| d.wpush());
         let k_norm = cx.has_k_norm[l].then(|| d.wpush());
-        (Some(q_norm), k_norm)
+        (q_norm, k_norm)
     } else {
         (None, None)
     };
@@ -120,8 +122,8 @@ pub(super) fn declare_attn(d: &mut Declarer<'_>, l: usize) -> AttnW {
         q_norm: d.wpush(),
         k_norm: d.wpush(),
     });
-    // LFM3's `attn_gate`, loaded right after `attn_output`.
-    let head_gate = c.lfm3.then(|| d.wpush());
+    // LFM3's / step35's `attn_gate`, loaded right after `attn_output`.
+    let head_gate = cx.has_attn_gate[l].then(|| d.wpush());
     // The attention output bias (gpt-oss always, mistral3 when the file carries one), then
     // gpt-oss's sinks, in upload order.
     let out_bias = c.attn_output_bias.then(|| d.wpush());

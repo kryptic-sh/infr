@@ -139,9 +139,9 @@ pub(super) struct AttnW {
     pub(super) q_norm: Option<TensorId>,
     pub(super) k_norm: Option<TensorId>,
     pub(super) wo: TensorId,
-    /// LFM3's `attn_gate.weight` `[n_embd, n_head]`: one sigmoid gate logit per head, projected
-    /// from the attention input and applied to that head's output before `wo` (`Op::HeadGate`).
-    /// `None` on every other arch.
+    /// LFM3's / step35's `attn_gate.weight` `[n_embd, n_head]`: one sigmoid gate logit per head,
+    /// projected from the attention input and applied to that head's output before `wo`
+    /// (`Op::HeadGate`). `None` on other archs (or a step35 layer without `attn_gate`).
     pub(super) head_gate: Option<TensorId>,
     /// gpt-oss's or mistral3's `attn_output.bias` `[n_embd]`, added after `wo`; `None` on every
     /// other arch or a file without one.

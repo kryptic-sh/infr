@@ -50,14 +50,52 @@ pub enum Activation {
 /// `clamp(x, -0.0, 0.0)` on a layer whose configured limit is `0.0` would do.
 pub const SWIGLU_CLAMP_MIN: f32 = 1e-6;
 
-/// Resolve a per-layer clamp limit (DeepSeek V4's `swiglu_clamp_exp[il]` / `swiglu_clamp_shexp[il]`)
-/// into the `swiglu_clamp` field [`Op::GatedAct`], [`Op::GatedActFused`] and [`Op::MoeFfn`] carry.
+/// How a gated FFN op clamps its gate and up projections: `up` is always clamped symmetrically
+/// to `[-limit, limit]`, and the gate is upper-bounded by `limit` either BEFORE or AFTER the
+/// activation (`ggml_swiglu_clamp` vs `llama-graph.cpp`'s `LLM_FFN_SILU` clamp fallback).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SwigluClamp {
+    /// Clamp `gate` to `<= limit` before the activation:
+    /// `act(min(gate, limit)) * clamp(up, -limit, limit)` (DeepSeek V4's `ggml_swiglu_clamp`).
+    PreAct(f32),
+    /// Clamp `act(gate)` to `<= limit` after the activation:
+    /// `min(act(gate), limit) * clamp(up, -limit, limit)` (`step35`'s `LLM_FFN_SILU` clamp).
+    PostAct(f32),
+}
+
+impl SwigluClamp {
+    /// The clamp bound `limit`.
+    pub const fn limit(self) -> f32 {
+        match self {
+            Self::PreAct(l) | Self::PostAct(l) => l,
+        }
+    }
+
+    /// The bound when clamping happens before the activation; `None` for [`Self::PostAct`].
+    pub const fn pre_act(self) -> Option<f32> {
+        match self {
+            Self::PreAct(l) => Some(l),
+            Self::PostAct(_) => None,
+        }
+    }
+}
+
+/// Resolve a per-layer pre-activation clamp limit (DeepSeek V4's `swiglu_clamp_exp[il]` /
+/// `swiglu_clamp_shexp[il]`) into the `swiglu_clamp` field [`Op::GatedAct`],
+/// [`Op::GatedActFused`] and [`Op::MoeFfn`] carry.
 ///
 /// This is the ONE place llama.cpp's `limit > 1e-6` gate lives: a caller hands over the raw
 /// per-layer array entry and gets `None` for the layers that do not clamp, so no backend has to
-/// re-derive the threshold and no caller can pass `Some(0.0)` by reading the array directly.
-pub fn swiglu_clamp(limit: f32) -> Option<f32> {
-    (limit > SWIGLU_CLAMP_MIN).then_some(limit)
+/// re-derive the threshold and no caller can pass `Some(PreAct(0.0))` by reading the array
+/// directly.
+pub fn swiglu_clamp(limit: f32) -> Option<SwigluClamp> {
+    (limit > SWIGLU_CLAMP_MIN).then_some(SwigluClamp::PreAct(limit))
+}
+
+/// Resolve a per-layer post-activation clamp limit (`step35`'s `swiglu_clamp_exp[il]` /
+/// `swiglu_clamp_shexp[il]`) into [`SwigluClamp::PostAct`], gated by `limit > 1e-6`.
+pub fn swiglu_clamp_post(limit: f32) -> Option<SwigluClamp> {
+    (limit > SWIGLU_CLAMP_MIN).then_some(SwigluClamp::PostAct(limit))
 }
 
 /// Router gating function for a routed-expert FFN ([`Op::MoeFfn`]) — how the per-expert logits
@@ -946,26 +984,21 @@ pub enum Op {
         up_stride: u32,
         gate_stride: u32,
         gate_block_width: u32,
-        /// DeepSeek V4's per-layer SwiGLU clamp — `swiglu_clamp_shexp[il]` on this (dense /
-        /// shared-expert) path, resolved through [`swiglu_clamp`] so `None` is the disabled state.
+        /// Per-layer SwiGLU clamp — `swiglu_clamp_shexp[il]` on this (dense / shared-expert) path,
+        /// resolved through [`swiglu_clamp`] or [`swiglu_clamp_post`] so `None` is the disabled
+        /// state.
         ///
-        /// `Some(limit)` replaces `act(gate) * up` with
-        /// **`act(min(gate, limit)) * clamp(up, -limit, limit)`**: `up` is clamped SYMMETRICALLY,
-        /// the gate ONE-SIDED (upper bound only, `ggml_clamp(gate, -INFINITY, limit)`), and the
-        /// gate clamp happens **BEFORE** the activation. Every other arch llama.cpp clamps
-        /// (gpt-oss) clamps the gate AFTER its SiLU; V4 is the exception, and `deepseek4.cpp` is
-        /// the only reason this field exists, so the post-activation order is not representable
-        /// here — the moment an arch needing it lands, that is when the mode flag earns its place.
-        /// Read off `llm_graph_context::build_ffn`'s `LLM_FFN_SILU` arm
-        /// (`arch == LLM_ARCH_DEEPSEEK4` branch) in llama.cpp's `src/llama-graph.cpp`.
+        /// [`SwigluClamp::PreAct`] replaces `act(gate) * up` with
+        /// **`act(min(gate, limit)) * clamp(up, -limit, limit)`** (DeepSeek V4's
+        /// `ggml_swiglu_clamp`). [`SwigluClamp::PostAct`] replaces it with
+        /// **`min(act(gate), limit) * clamp(up, -limit, limit)`** (`step35` / `llama-graph.cpp`'s
+        /// `LLM_FFN_SILU` fallback).
         ///
-        /// The orders are NOT interchangeable: SiLU is non-monotone below zero and is not the
-        /// identity, so a gate above the limit and a gate below zero both move. Only
-        /// [`Activation::Silu`] and [`Activation::Gelu`] carry it (the two the reference's gated
-        /// arms use); a clamped [`Activation::Sigmoid`] or [`Activation::ReluSquared`] has no
-        /// caller, and every backend refuses both.
-        /// `None` for every existing arch, so no current model's numerics move.
-        swiglu_clamp: Option<f32>,
+        /// Only [`Activation::Silu`] and [`Activation::Gelu`] carry it (the two the reference's
+        /// gated arms use); a clamped [`Activation::Sigmoid`] or [`Activation::ReluSquared`] has no
+        /// caller, and every backend refuses both. `None` for every non-clamping arch, so no
+        /// current model's numerics move.
+        swiglu_clamp: Option<SwigluClamp>,
     },
     /// Gated FFN activation over a COMBINED `gu` buffer `[rows, 2*nff]` (gate half first, up half
     /// second per row): `dst[r,i] = act(gu[r,i]) * gu[r, nff+i]`. Produced when the runner
@@ -979,7 +1012,7 @@ pub enum Op {
         act: Activation,
         /// Per-layer SwiGLU clamp, same arithmetic and same constraints as
         /// [`Op::GatedAct::swiglu_clamp`] — see there.
-        swiglu_clamp: Option<f32>,
+        swiglu_clamp: Option<SwigluClamp>,
     },
     /// `dst[i] = a[i] + b[i]` (residual add). In place when `dst == a`.
     Add {
@@ -1392,13 +1425,11 @@ pub enum Op {
         n_ff_exp: u32,
         scale: f32,
         act: Activation,
-        /// DeepSeek V4's per-layer SwiGLU clamp for the ROUTED experts — `swiglu_clamp_exp[il]`,
-        /// resolved through [`swiglu_clamp`]. Identical arithmetic to
-        /// [`Op::GatedAct::swiglu_clamp`] (see there for the pre-activation / one-sided-gate
-        /// details), applied per selected expert to that expert's own gate/up projections, i.e.
-        /// between the gate/up GEMMs and the down GEMM. llama.cpp reads it from a different
-        /// hparam array than the shared expert's, so the two clamps can differ within a layer.
-        swiglu_clamp: Option<f32>,
+        /// Per-layer SwiGLU clamp for the ROUTED experts — `swiglu_clamp_exp[il]`, resolved
+        /// through [`swiglu_clamp`] or [`swiglu_clamp_post`]. Identical arithmetic to
+        /// [`Op::GatedAct::swiglu_clamp`], applied per selected expert between the gate/up GEMMs
+        /// and the down GEMM.
+        swiglu_clamp: Option<SwigluClamp>,
         /// Router gating (softmax over experts vs per-expert sigmoid). `Softmax` for
         /// qwen3moe/qwen35moe/diffusion-gemma; `Sigmoid` for llama4.
         gating: MoeGating,

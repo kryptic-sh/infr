@@ -111,7 +111,7 @@ struct StageInputs<'a> {
     gate_key: (u64, usize),
     gu_off: &'a [usize],
     act: Activation,
-    swiglu_clamp: Option<f32>,
+    swiglu_clamp: Option<infr_core::graph::SwigluClamp>,
     weight_before: bool,
     down_scale: &'a Option<std::sync::Arc<Vec<f32>>>,
     biases: &'a ExpertBiases,

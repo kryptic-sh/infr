@@ -687,15 +687,15 @@ fn emit_output(
         attn,
         hadamard,
         hfold,
-        lfm_scratch,
+        head_gate,
         ..
     } = *cx;
     let AttnScratch { qg, .. } = *scratch;
     let AttnLayer { qrow, hd, .. } = *layer;
-    // LFM3: one sigmoid gate per head, projected from the attention input and applied
+    // LFM3 / step35: one sigmoid gate per head, projected from the attention input and applied
     // to that head's output before the o-projection.
     if let Some(hg) = aw.head_gate {
-        let (_, _, gate) = lfm_scratch.expect("an LFM3 attention layer declares its scratch");
+        let gate = head_gate.expect("an attn_gate layer declares head_gate scratch");
         g.push(Op::Linear {
             x: hn,
             weight: hg,

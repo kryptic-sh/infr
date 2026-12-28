@@ -157,7 +157,11 @@ fn swiglu_clamp_gated_act_parity() {
 
     for limit in [0.5f32, 1.0, 3.0] {
         let clamp = infr_core::graph::swiglu_clamp(limit);
-        assert_eq!(clamp, Some(limit), "limit {limit} must clamp");
+        assert_eq!(
+            clamp,
+            Some(infr_core::graph::SwigluClamp::PreAct(limit)),
+            "limit {limit} must clamp"
+        );
         let want: Vec<f64> = (0..rows * nff)
             .map(|i| swiglu_clamp_ref(gi[i] as f64, ui[i] as f64, Some(limit as f64)))
             .collect();
@@ -292,13 +296,16 @@ fn swiglu_clamp_disabled_is_bit_identical() {
             "limit {off} must read as DISABLED (llama.cpp gates on `limit > 1e-6`)"
         );
     }
-    assert_eq!(infr_core::graph::swiglu_clamp(1.1e-6), Some(1.1e-6));
+    assert_eq!(
+        infr_core::graph::swiglu_clamp(1.1e-6),
+        Some(infr_core::graph::SwigluClamp::PreAct(1.1e-6))
+    );
 
     let cpu = infr_cpu::CpuBackend::new();
     let (rows, nff) = (4usize, CLAMP_GATES.len());
     let gi: Vec<f32> = (0..rows * nff).map(|i| CLAMP_GATES[i % nff]).collect();
     let ui: Vec<f32> = (0..rows * nff).map(|i| CLAMP_UPS[i % nff]).collect();
-    let build = |clamp: Option<f32>| {
+    let build = |clamp: Option<infr_core::graph::SwigluClamp>| {
         let mut g = Graph::new();
         let gate = g.input(f32d(rows * nff));
         let up = g.input(f32d(rows * nff));
@@ -318,7 +325,7 @@ fn swiglu_clamp_disabled_is_bit_identical() {
         });
         (g, gate, up, dst)
     };
-    let go = |be: &dyn Backend, clamp: Option<f32>| -> Vec<f32> {
+    let go = |be: &dyn Backend, clamp: Option<infr_core::graph::SwigluClamp>| -> Vec<f32> {
         let (g, gate, up, dst) = build(clamp);
         run(
             be,

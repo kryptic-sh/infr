@@ -118,7 +118,7 @@ use crate::ops::ROPE_SINCOS_ABS;
 use crate::precision_table::{Row, TABLE, row_of};
 use half::{bf16, f16};
 use infr_core::emulate::order::adjacent_tree;
-use infr_core::graph::{Activation, Graph, Op};
+use infr_core::graph::{Activation, Graph, Op, SwigluClamp};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 use infr_testkit::bound::{self, Score};
 use std::collections::BTreeSet;

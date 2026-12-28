@@ -530,21 +530,23 @@ impl ArchCtx<'_> {
         Ok(compress_ratios)
     }
 
-    /// deepseek4's `(swiglu_clamp_exp, swiglu_clamp_shexp)`; empty on every other arch.
+    /// deepseek4's and step35's `(swiglu_clamp_exp, swiglu_clamp_shexp)`; empty on every other
+    /// arch.
     pub(super) fn swiglu_clamps(
         &self,
         n_layer_all: usize,
         n_layer: usize,
     ) -> Result<(Vec<f32>, Vec<f32>)> {
         let deepseek4 = self.deepseek4;
+        let step35 = self.step35;
         let mk = |k: &str| self.mk(k);
         let clamp_arr = |k: &str| self.clamp_arr(k, n_layer_all, n_layer);
         // `get_key_or_arr(.., n_layer_all)` in the reference: ONE scalar broadcast to every layer, or a
         // per-layer array. `swiglu_clamp_shexp` is the same key with `required = 0` and falls back
-        // to the routed clamp when absent, which is what a GGUF declaring only `_exp` means.
+        // to the routed clamp when absent on `deepseek4`, or defaults to `0.0` on `step35`
+        // (matching `llama-model.cpp` where both arrays are zero-filled before `load_arch_hparams`).
         // The reference sizes it by `n_layer_all` (`block_count`), so that is the length checked;
-        // only the first `n_layer` entries are layers infr runs (the truncate matters once deepseek4
-        // NextN is supported; it is refused today, so `n_layer == n_layer_all` here).
+        // only the first `n_layer` entries are layers infr runs.
         let (swiglu_clamp_exp, swiglu_clamp_shexp) = if deepseek4 {
             let key = mk("swiglu_clamp_exp");
             let exp = clamp_arr("swiglu_clamp_exp")?.with_context(|| format!("{key} missing"))?;
@@ -552,6 +554,10 @@ impl ArchCtx<'_> {
                 Some(v) => v,
                 None => exp.clone(),
             };
+            (exp, shexp)
+        } else if step35 {
+            let exp = clamp_arr("swiglu_clamp_exp")?.unwrap_or_else(|| vec![0.0; n_layer]);
+            let shexp = clamp_arr("swiglu_clamp_shexp")?.unwrap_or_else(|| vec![0.0; n_layer]);
             (exp, shexp)
         } else {
             (Vec::new(), Vec::new())

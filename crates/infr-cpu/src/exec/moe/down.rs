@@ -17,7 +17,7 @@ impl CpuBackend {
         gu: (&[f32], &[f32]),
         gu_off: &[usize],
         act: Activation,
-        swiglu_clamp: Option<f32>,
+        swiglu_clamp: Option<infr_core::graph::SwigluClamp>,
         weight_before: bool,
         biases: &ExpertBiases,
     ) -> Result<(ActsKind, PairActs)> {

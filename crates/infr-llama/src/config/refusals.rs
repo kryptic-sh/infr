@@ -87,6 +87,14 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
             add(&["ffn_gate_up_exps"]);
             add(&SHEXP_SCALES);
         }
+        // `llama_model_step35::graph`: build_qkv, build_lora_mm(wo), build_lora_mm(wqkv_gate),
+        // build_ffn (dense + shared expert), output_s; its build_moe_ffn overload takes no `*_exps_s`.
+        arch::STEP35 => {
+            add(&QKV_SCALES);
+            add(&["attn_gate", "attn_output", "output"]);
+            add(&FFN_SCALES);
+            add(&SHEXP_SCALES);
+        }
         // `llama_model_qwen3moe::graph`: build_qkv, build_attn(wo_s), build_moe_ffn(*_exps_s), output_s.
         arch::QWEN3_MOE => {
             add(&QKV_SCALES);
@@ -210,7 +218,7 @@ pub(super) fn refuse_unapplied_weight_scales(g: &Gguf, arch: &str, dual_moe: boo
 /// through `build_qkv` on the attention path infr runs for them: the loader takes
 /// `attn_q.bias` / `attn_k.bias` / `attn_v.bias` as optional, and `build_qkv` adds each one the
 /// file carries, whatever the arch. Qwen2/2.5 are the files that ship them.
-const QKV_BIAS_ARCHS: [&str; 18] = [
+const QKV_BIAS_ARCHS: [&str; 19] = [
     crate::arch::LLAMA,
     crate::arch::MISTRAL3,
     crate::arch::LLAMA4,
@@ -229,6 +237,7 @@ const QKV_BIAS_ARCHS: [&str; 18] = [
     crate::arch::HUNYUAN_MOE,
     crate::arch::HY_V3,
     crate::arch::MIMO2,
+    crate::arch::STEP35,
 ];
 
 pub(super) fn attn_output_biases(g: &Gguf, arch: &str, n_layer: usize) -> Result<bool> {
@@ -310,6 +319,7 @@ pub(super) struct RopeReads {
     pub(super) deepseek2: bool,
     pub(super) deepseek4: bool,
     pub(super) gemma4: bool,
+    pub(super) step35: bool,
     pub(super) qwen35: bool,
     /// The file declares YaRN on an arch that applies it on the generic path (`Yarn::declared`).
     pub(super) yarn: bool,
@@ -367,6 +377,7 @@ pub(super) fn refuse_unapplied_rope(
         deepseek2,
         deepseek4,
         gemma4,
+        step35,
         qwen35,
         yarn,
         linear,
@@ -453,10 +464,12 @@ pub(super) fn refuse_unapplied_rope(
         );
     }
     let swa_key = mk("rope.dimension_count_swa");
-    if let Some(v) = meta_u64(g, &swa_key)?.filter(|&v| !gemma4 && v != rope_dim as u64) {
+    if let Some(v) = meta_u64(g, &swa_key)?.filter(|&v| !gemma4 && !step35 && v != rope_dim as u64)
+    {
         bail!(
             "{swa_key} = {v} differs from the rope dimension {rope_dim}: llama.cpp ropes the \
-             sliding-window layers over it, and infr reads it only for gemma4 (docs/config.md)"
+             sliding-window layers over it, and infr reads it only for gemma4 and step35 \
+             (docs/config.md)"
         );
     }
     let reference_reads_swa_base = matches!(
@@ -466,6 +479,7 @@ pub(super) fn refuse_unapplied_rope(
             | crate::arch::LFM3
             | crate::arch::LLAMA4
             | crate::arch::MIMO2
+            | crate::arch::STEP35
     );
     let base_key = mk("rope.freq_base_swa");
     if let Some(v) = meta_f64(g, &base_key)?

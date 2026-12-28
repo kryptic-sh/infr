@@ -576,7 +576,7 @@ fn moe_hash_routing_parity() {
     let idwire: Vec<f32> = ids.iter().map(|&e| f32::from_bits(e as u32)).collect();
     let limit = 0.5f32;
 
-    let build = |hash: bool, clamp: Option<f32>| {
+    let build = |hash: bool, clamp: Option<infr_core::graph::SwigluClamp>| {
         let mut g = Graph::new();
         let x = g.input(f32d(rows * ne));
         let router_x = g.input(f32d(rows * ne));
@@ -641,23 +641,24 @@ fn moe_hash_routing_parity() {
         .collect();
     let di = synth(n_expert * ne * n_ff_exp, 14);
 
-    let go = |be: &dyn Backend, hash: bool, clamp: Option<f32>| -> Vec<f32> {
-        let (g, x, rx, eids, router, ge, ue, de, dst) = build(hash, clamp);
-        run(
-            be,
-            &g,
-            &[(x, &xi[..]), (rx, &xi[..]), (eids, &idwire[..])],
-            &[
-                (router, &ri[..]),
-                (ge, &gi[..]),
-                (ue, &ui[..]),
-                (de, &di[..]),
-            ],
-            dst,
-            rows * ne,
-        )
-    };
-    let reference = |hash: bool, clamp: Option<f32>| -> Vec<f64> {
+    let go =
+        |be: &dyn Backend, hash: bool, clamp: Option<infr_core::graph::SwigluClamp>| -> Vec<f32> {
+            let (g, x, rx, eids, router, ge, ue, de, dst) = build(hash, clamp);
+            run(
+                be,
+                &g,
+                &[(x, &xi[..]), (rx, &xi[..]), (eids, &idwire[..])],
+                &[
+                    (router, &ri[..]),
+                    (ge, &gi[..]),
+                    (ue, &ui[..]),
+                    (de, &di[..]),
+                ],
+                dst,
+                rows * ne,
+            )
+        };
+    let reference = |hash: bool, clamp: Option<infr_core::graph::SwigluClamp>| -> Vec<f64> {
         moe_v4_ref(
             &xi,
             &ri,
@@ -670,7 +671,7 @@ fn moe_hash_routing_parity() {
             n_ff_exp,
             1.0,
             hash.then_some(&ids[..]),
-            clamp.map(|l| l as f64),
+            clamp.map(|c| c.limit() as f64),
         )
     };
 

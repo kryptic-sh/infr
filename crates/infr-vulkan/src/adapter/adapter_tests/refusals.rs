@@ -1186,7 +1186,7 @@ fn gated_squared_relu_with_a_clamp_is_refused() {
         up_stride: 0,
         gate_stride: 0,
         gate_block_width: 0,
-        swiglu_clamp: Some(1.0),
+        swiglu_clamp: Some(infr_core::graph::SwigluClamp::PreAct(1.0)),
     });
     refused(
         run_zeroed(&be_, &g, &[]),
@@ -1201,7 +1201,7 @@ fn gated_squared_relu_with_a_clamp_is_refused() {
         rows: rows as u32,
         nff: nff as u32,
         act: Activation::ReluSquared,
-        swiglu_clamp: Some(1.0),
+        swiglu_clamp: Some(infr_core::graph::SwigluClamp::PreAct(1.0)),
     });
     refused(
         run_zeroed(&be_, &g, &[]),
@@ -1282,7 +1282,7 @@ struct OaiMoe {
     gate_b: bool,
     down_b: bool,
     weight_before: bool,
-    swiglu_clamp: Option<f32>,
+    swiglu_clamp: Option<infr_core::graph::SwigluClamp>,
     down_scale: bool,
     ep_band: bool,
     /// The down bias's length and dtype, where they are not the right ones.
@@ -1358,7 +1358,7 @@ fn what_one_device_does_not_compute_is_refused_at_compile() {
         ),
         (
             OaiMoe {
-                swiglu_clamp: Some(1.0),
+                swiglu_clamp: Some(infr_core::graph::SwigluClamp::PreAct(1.0)),
                 ..OAI
             },
             "swiglu_clamp with Activation::SwigluOai",

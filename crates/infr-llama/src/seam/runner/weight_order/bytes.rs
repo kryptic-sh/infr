@@ -41,44 +41,59 @@ impl Uploader<'_> {
         Ok(t)
     }
 
-    /// The head count of a q/k tensor whose rows the load permutes, or `None` (no permute).
+    /// The `(heads, head_dim, rope_dim)` of a q/k tensor whose rows the load permutes, or `None`
+    /// (no permute).
     ///
-    /// NEOX→NORM row permute (qwen2, `Config::permute_qk_neox`): qwen2's GGUF keeps attn_q/attn_k
-    /// in the HF rotate-half order (the converter only permutes llama-arch), but the no-qknorm
-    /// path's `Op::Rope` is the INTERLEAVED rotation. Reordering each head's rows at load —
-    /// new[2p] = old[p], new[2p+1] = old[p + rd/2], dims past rope_dim pass through — makes NORM
-    /// rope over the permuted projections equal NEOX over the originals (llama.cpp's convert-time
-    /// permute), with no kernel variant on any backend. Row reorder is quant-block-safe (blocks
-    /// run along the input dim, whole rows move).
-    fn qk_perm_heads(&self, name: &str) -> Option<usize> {
+    /// NEOX→NORM row permute (qwen2, `Config::permute_qk_neox`, and `step35` layers without
+    /// Q/K-norm): qwen2's GGUF keeps attn_q/attn_k in the HF rotate-half order (the converter only
+    /// permutes llama-arch), and `Op::Rope` runs the INTERLEAVED rotation. Reordering each head's
+    /// rows at load — new[2p] = old[p], new[2p+1] = old[p + rd/2], dims past rope_dim pass through
+    /// — makes NORM rope over the permuted projections equal NEOX over the originals. Row reorder
+    /// is quant-block-safe (blocks run along the input dim, whole rows move). On `step35`,
+    /// layers WITH `attn_q_norm`/`attn_k_norm` take `Op::QkNormRope` (which already runs NEOX
+    /// directly) so only un-normed projections permute.
+    fn qk_perm_spec(&self, name: &str) -> Option<(usize, usize, usize)> {
         let c = self.cx.c;
+        if c.step35 {
+            let (l, role) = name.strip_prefix("blk.")?.split_once('.')?;
+            let l: usize = l.parse().ok()?;
+            if matches!(role, "attn_q.weight" | "attn_q.bias") && !self.cx.has_q_norm[l] {
+                return Some((c.layer_n_head(l), c.layer_head_dim(l), c.layer_rope_dim(l)));
+            }
+            if matches!(role, "attn_k.weight" | "attn_k.bias") && !self.cx.has_k_norm[l] {
+                return Some((c.layer_n_kv(l), c.layer_head_dim(l), c.layer_rope_dim(l)));
+            }
+            return None;
+        }
         if !c.permute_qk_neox {
             return None;
         }
-        if name.ends_with("attn_q.weight")
+        let heads = if name.ends_with("attn_q.weight")
             || name.ends_with("attn_q.bias")
             || (c.full_proj_qk_norm && name.ends_with("attn_q_norm.weight"))
         {
-            Some(c.n_head)
+            c.n_head
         } else if name.ends_with("attn_k.weight")
             || name.ends_with("attn_k.bias")
             || (c.full_proj_qk_norm && name.ends_with("attn_k_norm.weight"))
         {
-            Some(layer_index(name).map_or(c.n_kv, |l| c.layer_n_kv(l)))
+            layer_index(name).map_or(c.n_kv, |l| c.layer_n_kv(l))
         } else if c.post_rope_qk_norm
             && (name.ends_with("attn_q_norm.weight") || name.ends_with("attn_k_norm.weight"))
         {
-            Some(1)
+            1
         } else {
-            None
-        }
+            return None;
+        };
+        Some((heads, c.head_dim, c.rope_dim))
     }
 
     fn needs_qk_permute(&self, name: &str) -> bool {
         let c = self.cx.c;
-        c.permute_qk_neox
-            && (self.qk_perm_heads(name).is_some()
-                || (layer_index(name).is_some() && name.ends_with(".attn_qkv.weight")))
+        self.qk_perm_spec(name).is_some()
+            || (c.permute_qk_neox
+                && layer_index(name).is_some()
+                && name.ends_with(".attn_qkv.weight"))
     }
 
     fn permute_weight_bytes(&self, name: &str, src: &[u8], dt: DType) -> AResult<Vec<u8>> {
@@ -120,14 +135,19 @@ impl Uploader<'_> {
             out.extend_from_slice(&src[q_bytes + kv_bytes..]);
             return Ok(out);
         }
-        let heads = self
-            .qk_perm_heads(name)
+        let spec = self
+            .qk_perm_spec(name)
             .expect("needs_qk_permute guarantees q/k or qkv");
-        self.permute_rows(src, heads, row_b)
+        self.permute_rows(src, spec, row_b)
     }
 
-    fn permute_rows(&self, src: &[u8], heads: usize, row_b: usize) -> AResult<Vec<u8>> {
-        permute_neox_rows(src, heads, self.cx.c.head_dim, self.cx.c.rope_dim, row_b)
+    fn permute_rows(
+        &self,
+        src: &[u8],
+        spec: (usize, usize, usize),
+        row_b: usize,
+    ) -> AResult<Vec<u8>> {
+        permute_neox_rows(src, spec.0, spec.1, spec.2, row_b)
     }
 
     /// Bytes-per-row for the permute: a weight row is `n_embd` elements of the tensor's dtype

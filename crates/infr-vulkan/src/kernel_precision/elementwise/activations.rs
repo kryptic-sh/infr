@@ -141,7 +141,7 @@ pub(super) fn run_act(be: &VulkanBackend, kind: ActKind, gate: &[f32], up: &[f32
                 up_stride: 0,
                 gate_stride: 0,
                 gate_block_width: 0,
-                swiglu_clamp: kind.clamp(),
+                swiglu_clamp: kind.clamp().map(SwigluClamp::PreAct),
             });
             run(be, &g, &[(gt, bytes(gate)), (ut, bytes(up))], dst, n)
         }

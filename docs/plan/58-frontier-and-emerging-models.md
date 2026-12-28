@@ -1,11 +1,12 @@
 # 58 — Frontier and emerging model families
 
-**Status:** in progress (2026-12-29): S1 (`seed_oss`) and S4 (`mimo2`) CPU +
-synthetic parity done (GPU/real-file open); S2 (`gpt-oss`) runs with resident
-experts on one device (S2a, S2d, S2b in part); S5–S10 wait on the Plan 52
-primitives whose architecture lands first ([Plan 52](52-hot-model-families.md):
-`glm-dsa`, `kimi-linear`, `kimi-k2` pre-tokenizer, `minimax-m3`) and on
-[Plan 09](09-deepseek-v4-compressed.md) for the DeepSeek V4 base.
+**Status:** in progress (2026-12-29): S1 (`seed_oss`), S4 (`mimo2`), and S5
+(`step35`) CPU + synthetic parity done (GPU/real-file open); S2 (`gpt-oss`) runs
+with resident experts on one device (S2a, S2d, S2b in part); S6–S10 wait on the
+Plan 52 primitives whose architecture lands first
+([Plan 52](52-hot-model-families.md): `glm-dsa`, `kimi-linear`, `kimi-k2`
+pre-tokenizer, `minimax-m3`) and on [Plan 09](09-deepseek-v4-compressed.md) for
+the DeepSeek V4 base.
 
 ## Goal
 
@@ -58,8 +59,10 @@ architectures:
   config. S2 also needs them in the fast kernels (S2f), which `deepseek4` never
   did.
 - **SwiGLU clamps** already exist on `Op::GatedAct`, `Op::GatedActFused` and
-  `Op::MoeFfn` (`swiglu_clamp`), proven by `deepseek4`; S5, S9 and S10 set the
-  clamp vectors from their GGUF keys.
+  `Op::MoeFfn` (`SwigluClamp::PreAct` for DeepSeek V4; `SwigluClamp::PostAct`
+  added in S5 for `step35` matching llama.cpp's post-SiLU clamp in
+  `build_ffn`/`build_moe_ffn`); S9 and S10 select whichever clamp variant their
+  builders use.
 - **Hyper-connections** exist (`Op::HyperConnectMix`, `Op::HyperConnectPre`,
   `Op::HyperConnectPost`) from `deepseek4`; S9 and S10 reuse them (the backlog
   item `dsv4-hyperconnect-ops` covers their generalisation).
@@ -273,38 +276,50 @@ SWA/full attention, optional fused QKV, and an MTP head.
   (`synthetic_mimo2_vulkan_matches_cpu` and real-file seam), and `infr compare`
   on a local quant.
 
-### S5 — `step35` (StepFun Step-3.5-Flash)
+### S5 — `step35` (StepFun Step-3.5-Flash) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
 
 Upstream llama.cpp's `step35.cpp` (532 lines): 45-layer MoE with SWA/full
 interleaving, per-layer partial RoPE, head-wise attention gates and SwiGLU
 clamps.
 
-- **GGUF keys:** `{arch}.attention.layer_norm_rms_epsilon`,
-  `{arch}.expert_feed_forward_length` (array),
+- **GGUF keys:** `{arch}.attention.layer_norm_rms_epsilon` (required),
+  `{arch}.attention.head_count` / `attention.head_count_kv` (per-layer arrays
+  with `attention.sliding_window` and
+  `{arch}.attention.sliding_window_pattern`), `{arch}.rope.dimension_count`
+  (halved on full layers; `{arch}.rope.dimension_count_swa` else
+  `rope.dimension_count` unhalved on SWA layers), `{arch}.rope.freq_base_swa`,
+  `{arch}.expert_feed_forward_length`,
   `{arch}.expert_shared_feed_forward_length`, `{arch}.expert_gating_func`
-  (defaults to sigmoid), `{arch}.expert_weights_scale`,
-  `{arch}.expert_weights_norm`, `{arch}.attention.sliding_window`,
-  `{arch}.rope.freq_base_swa`, `{arch}.attention.sliding_window_pattern`,
-  `{arch}.swiglu_clamp_exp`, `{arch}.swiglu_clamp_shexp`.
-- **Delta over infr today:**
-  - Per-layer partial RoPE: the builder halves `n_rot_full` and reads optional
-    per-layer LongRoPE `rope_factors_long`/`rope_factors_short` or `rope_freqs`
-    tensors; verify against infr's `yarn.rs` and per-layer rope support.
-  - Optional Q/K per-head RMSNorm (`attn_q_norm`, `attn_k_norm`).
-  - Head-wise output gate (`attn_gate`, g_proj `[n_embd, n_head]`): the
-    attention output is multiplied per head by `sigmoid(g_proj(x))`, which is
-    infr's existing `Op::HeadGate`.
-  - Routed MoE with sigmoid gating, weights norm/scale, selection bias
-    (`ffn_exp_probs_b`) and an always-summed shared expert.
-  - Per-layer SwiGLU clamp vectors (`swiglu_clamp_exp`/`swiglu_clamp_shexp`,
-    wildcard per layer) pass straight into `Op::MoeFfn`/`Op::GatedAct`.
-- **Tokenizer:** verify `tokenizer.ggml.pre` on the real Step-3.5-Flash header;
-  if upstream uses a custom pre-type not in `BPE_PRE_TYPES`, add the row and
-  tokenizer parity tests.
-- **Work:** register `step35`, parse partial RoPE/clamp/SWA keys, support the
-  gated attention output and dense-lead/shared-expert MoE; ignore NextN blocks.
-- **Verification:** CPU logit parity vs upstream llama.cpp, CPU golden, GPU seam
-  parity (partial RoPE + head gate + clamped SwiGLU), tokenizer parity.
+  (defaults to sigmoid when absent/0), `{arch}.expert_weights_scale`,
+  `{arch}.expert_weights_norm`, `{arch}.swiglu_clamp_exp`,
+  `{arch}.swiglu_clamp_shexp`, and optional `{arch}.nextn_predict_layers`.
+- **Landed (2026-12-29):**
+  - `STEP35` registered in `crates/infr-llama/src/arch.rs` (`TRANSFORMER`,
+    `ALL`, `ffn_activation` → `Activation::Silu`).
+  - Parsed and validated in
+    `crates/infr-llama/src/config/{parse,moe,refusals,step35}.rs`: per-layer SWA
+    pattern, full/SWA query and KV head counts, halved full-layer `rope_dim` vs
+    unhalved SWA `rope_dim`, `rope_freqs.weight` applied on full layers only,
+    dense vs MoE layer detection from `ffn_gate_inp` tensor presence,
+    sigmoid-default MoE with optional `exp_probs_b.bias` and ungated shared
+    expert, optional `swiglu_clamp_exp`/`swiglu_clamp_shexp`, and inline NextN
+    blocks skipped at inference.
+  - Wired into `crates/infr-llama/src/seam/` on CPU: per-layer `n_head`,
+    per-layer NEOX-to-NORM Q/K row permutation only for layers lacking
+    `attn_q_norm` / `attn_k_norm`, head-wise sigmoid `attn_gate.weight`
+    (`Op::HeadGate`), `SwigluClamp::PostAct` in `infr-core`/`infr-cpu` (refused
+    cleanly on Vulkan and Metal for now), plain-summed shared expert, and CPU
+    prefill/decode parity. Non-CPU backends refuse `step35` at model load.
+  - Unit tests in `crates/infr-llama/src/config/config_tests/step35.rs` and
+    synthetic harness in `crates/infr-llama/tests/synthetic_step35.rs`: CPU
+    logits match llama.cpp within `1.2e-5` (`< 1e-4`) at prompt lengths 1 and 7,
+    ablations (`attn_gate`, SwiGLU clamps, shared expert, `exp_probs_b.bias`)
+    move logits, chunked Q8_0 prefill matches token-by-token bit-for-bit, and
+    no-QK-norm variants load on CPU while GPU loads are refused.
+- **Open:** real GGUF header/tokenizer check (`tokenizer.ggml.pre` — add to
+  `BPE_PRE_TYPES` if upstream uses a custom one), CPU golden, GPU seam parity
+  (`SwigluClamp::PostAct` + partial RoPE + head gate on Vulkan and Metal), and
+  `infr compare` on a local quant.
 
 ### S6 — `qwen3next` (Qwen3-Next-80B-A3B)
 

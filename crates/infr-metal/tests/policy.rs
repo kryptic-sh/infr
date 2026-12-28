@@ -252,20 +252,27 @@ fn every_activation_has_its_own_arm_in_the_gated_shader() {
 
 #[test]
 fn a_clamp_is_refused_on_a_sigmoid_or_squared_relu_gate_only() {
-    use infr_core::graph::Activation;
+    use infr_core::graph::{Activation, SwigluClamp};
     for act in [Activation::Sigmoid, Activation::ReluSquared] {
-        let why = policy::check_gated_clamp("GatedAct", act, Some(1.0)).unwrap_err();
+        let why =
+            policy::check_gated_clamp("GatedAct", act, Some(SwigluClamp::PreAct(1.0))).unwrap_err();
         assert!(
             why.contains("metal Op::GatedAct: swiglu_clamp is defined for"),
             "{why}"
         );
         assert!(why.contains(&format!("got {act:?}")), "{why}");
-        assert_eq!(policy::check_gated_clamp("GatedAct", act, None), Ok(()));
+        assert_eq!(policy::check_gated_clamp("GatedAct", act, None), Ok(None));
     }
     for act in [Activation::Silu, Activation::Gelu] {
         assert_eq!(
-            policy::check_gated_clamp("GatedAct", act, Some(1.0)),
-            Ok(())
+            policy::check_gated_clamp("GatedAct", act, Some(SwigluClamp::PreAct(1.0))),
+            Ok(Some(1.0))
+        );
+        let why = policy::check_gated_clamp("GatedAct", act, Some(SwigluClamp::PostAct(1.0)))
+            .unwrap_err();
+        assert!(
+            why.contains("metal Op::GatedAct: post-activation swiglu_clamp"),
+            "{why}"
         );
     }
 }

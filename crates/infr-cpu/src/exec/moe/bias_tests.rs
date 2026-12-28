@@ -402,7 +402,7 @@ fn what_the_biases_do_not_define_is_refused() {
             let Op::MoeFfn { swiglu_clamp, .. } = op else {
                 unreachable!()
             };
-            *swiglu_clamp = Some(4.0);
+            *swiglu_clamp = Some(infr_core::graph::SwigluClamp::PreAct(4.0));
         },
         "swiglu_clamp is defined",
     );
@@ -508,7 +508,7 @@ fn dense_gated_ops_compute_swiglu_oai_and_take_no_clamp() {
     let (gate, up) = (vec![-2.0f32, 0.5, 9.0, 3.0], vec![1.0f32, -9.0, 2.0, 8.0]);
     let gu: Vec<f32> = gate.iter().chain(&up).copied().collect();
     for fused in [false, true] {
-        for swiglu_clamp in [None, Some(4.0)] {
+        for swiglu_clamp in [None, Some(infr_core::graph::SwigluClamp::PreAct(4.0))] {
             let mut g = Graph::new();
             let n = gate.len();
             let gi = g.input(TensorDesc::new(vec![1, n], DType::F32));

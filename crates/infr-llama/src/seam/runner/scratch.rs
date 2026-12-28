@@ -61,6 +61,7 @@ pub(super) struct Scratch {
     pub(super) qg: TensorId,
     pub(super) dn: DeltaScratch,
     pub(super) lfm_scratch: Option<(TensorId, TensorId, TensorId)>,
+    pub(super) head_gate: Option<TensorId>,
 }
 
 /// Declare them; the order fixes their tensor ids.
@@ -197,6 +198,9 @@ pub(super) fn declare_scratch(
             g.internal(f32_2d(batch, nh)),
         )
     });
+    let head_gate = lfm_scratch
+        .map(|(_, _, gate)| gate)
+        .or_else(|| c.step35.then(|| g.internal(f32_2d(batch, c.max_n_head()))));
 
     Scratch {
         hn,
@@ -230,6 +234,7 @@ pub(super) fn declare_scratch(
         qg,
         dn,
         lfm_scratch,
+        head_gate,
     }
 }
 

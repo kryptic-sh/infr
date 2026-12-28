@@ -27,10 +27,11 @@ pub(super) struct ModelDims {
 
 pub(super) fn model_dims(c: &Config) -> ModelDims {
     let (ne, nh) = (c.n_embd, c.n_head);
-    // gemma4: per-layer SWA/full dims differ; size shared scratch + KV by the max over layers.
+    // gemma4 / step35: per-layer SWA/full dims differ; size shared scratch + KV by the max over
+    // layers.
     let max_hd = c.max_head_dim();
     let max_kvrow = c.max_n_kv() * max_hd;
-    let max_qrow = nh * max_hd;
+    let max_qrow = c.max_n_head() * max_hd;
     // DeepSeek2 MLA: per-layer dims are uniform (no SWA/full variation), but the max calc is for
     // uniform models anyway.
     let mla_key_len = if c.deepseek2 {

@@ -5,7 +5,7 @@ use super::attention::Lin;
 use crate::hadamard::Site;
 use crate::seam::routing::{RouteAsk, RouteHandles, emit_route};
 use crate::seam::weights::{FfnW, LayerW, MoeSharedW};
-use infr_core::graph::{Activation, Graph, Op};
+use infr_core::graph::{Activation, Graph, Op, SwigluClamp};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 
 /// What one layer's FFN reads beyond [`MixerCtx`]: its weights and widths, the scratch tensors
@@ -27,8 +27,8 @@ pub(super) struct FfnCtx<'a> {
     pub(super) shexp_gate: TensorId,
     pub(super) tok_ids: Option<TensorId>,
     pub(super) route_ask: Option<RouteAsk>,
-    pub(super) clamp_exp: Option<f32>,
-    pub(super) clamp_shexp: Option<f32>,
+    pub(super) clamp_exp: Option<SwigluClamp>,
+    pub(super) clamp_shexp: Option<SwigluClamp>,
 }
 
 /// Emit a layer's FFN from the normed `hn` into `sub`.
@@ -79,6 +79,7 @@ fn emit_dense(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, ffn_x: TensorId,
         gbuf,
         ubuf,
         actbuf,
+        clamp_shexp,
         ..
     } = *f;
     let down_x = |g: &mut Graph| match hadamard {
@@ -102,7 +103,7 @@ fn emit_dense(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, ffn_x: TensorId,
                 rows: batch as u32,
                 nff: nff_l as u32,
                 act,
-                swiglu_clamp: None,
+                swiglu_clamp: clamp_shexp,
             });
             // bitnet SubLN: RMSNorm the FFN intermediate (`actbuf`, width `nff_l`) BEFORE
             // the down projection — matches llama.cpp `build_bitnet`'s `ffn_sub_norm`.
@@ -149,7 +150,7 @@ fn emit_dense(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, ffn_x: TensorId,
                 up_stride: 0,
                 gate_stride: 0,
                 gate_block_width: 0,
-                swiglu_clamp: None,
+                swiglu_clamp: clamp_shexp,
             });
             // bitnet SubLN: RMSNorm the FFN intermediate BEFORE the down projection (see the
             // `FfnW::DenseFused` arm above; same `ffn_sub_norm` from llama.cpp `build_bitnet`).

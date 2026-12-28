@@ -1182,9 +1182,11 @@ fn build_model_graph_for_span(
     let layer_has_epb = vec![false; n];
     let has_wv = vec![spec.has_wv; n];
     let has_wk = vec![true; n];
+    let has_q_norm = vec![spec.cfg.qk_norm; n];
     let has_k_norm = vec![true; n];
     let has_sinks = vec![spec.cfg.gpt_oss; n];
     let has_disk_wqkv = vec![false; n];
+    let has_attn_gate = vec![spec.cfg.lfm3; n];
     let out_scale = vec![None; n];
     let dec_out_scale = vec![None; n];
     let rf_buf: Option<(Box<dyn Buffer>, usize)> = spec.rope_freqs_len.map(|len| {
@@ -1224,9 +1226,11 @@ fn build_model_graph_for_span(
         layer_has_epb: &layer_has_epb,
         has_wv: &has_wv,
         has_wk: &has_wk,
+        has_q_norm: &has_q_norm,
         has_k_norm: &has_k_norm,
         has_sinks: &has_sinks,
         has_disk_wqkv: &has_disk_wqkv,
+        has_attn_gate: &has_attn_gate,
         fuse_qkv: spec.fuse_qkv,
         fuse_gu: spec.fuse_gu,
         shexp_wgu: spec.shexp_wgu,

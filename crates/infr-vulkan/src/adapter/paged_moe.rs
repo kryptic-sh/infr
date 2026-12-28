@@ -174,6 +174,7 @@ pub(super) fn execute_paged_moe<'a>(
             "vulkan adapter: paged MoeFfn does not implement hash routing (expert_ids)",
         ));
     }
+    let swiglu_clamp = moe_fields::pre_act_clamp(*swiglu_clamp, "paged MoeFfn")?;
     if swiglu_clamp.is_some() && (matches!(act, Activation::Sigmoid) || *weight_before) {
         return Err(be(
             "vulkan adapter: paged MoeFfn swiglu_clamp needs a gated SiLU/GELU with \
@@ -255,7 +256,7 @@ pub(super) fn execute_paged_moe<'a>(
         fused_gate_up: *fused_gate_up,
         weight_before: *weight_before,
         act: *act,
-        swiglu_clamp: *swiglu_clamp,
+        swiglu_clamp,
         gdt,
         udt,
         ddt,

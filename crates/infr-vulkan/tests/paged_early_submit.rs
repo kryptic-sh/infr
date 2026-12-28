@@ -227,7 +227,7 @@ fn try_run(
             up_stride: 0,
             gate_stride: 0,
             gate_block_width: 0,
-            swiglu_clamp: Some(1.0),
+            swiglu_clamp: Some(infr_core::graph::SwigluClamp::PreAct(1.0)),
         });
         gated
     });

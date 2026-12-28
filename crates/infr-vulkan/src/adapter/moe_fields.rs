@@ -3,16 +3,46 @@
 
 use infr_core::DType;
 use infr_core::error::Result;
-use infr_core::graph::{Activation, GatedFields, Graph, Op};
+use infr_core::graph::{Activation, GatedFields, Graph, Op, SwigluClamp};
 use infr_core::tensor::TensorId;
 
 use crate::{VulkanBackend, be};
+
+/// Extract the pre-activation clamp bound for Vulkan kernels, refusing post-activation clamps.
+pub(super) fn pre_act_clamp(clamp: Option<SwigluClamp>, what: &str) -> Result<Option<f32>> {
+    match clamp {
+        None => Ok(None),
+        Some(SwigluClamp::PreAct(l)) => Ok(Some(l)),
+        Some(SwigluClamp::PostAct(_)) => Err(be(format!(
+            "vulkan adapter: {what} post-activation swiglu_clamp is not yet implemented"
+        ))),
+    }
+}
 
 /// Refuses every one of the fields, for the expert-parallel, tensor-parallel and pipeline
 /// backends, none of whose routes computes them.
 pub fn check_multi_device_fields(graph: &Graph) -> Result<()> {
     infr_core::graph::check_unimplemented_gated_fields(graph)
-        .map_err(|e| be(format!("vulkan adapter: multi-device: {e}")))
+        .map_err(|e| be(format!("vulkan adapter: multi-device: {e}")))?;
+    for (i, op) in graph.ops.iter().enumerate() {
+        let (Op::GatedAct {
+            swiglu_clamp: clamp,
+            ..
+        }
+        | Op::GatedActFused {
+            swiglu_clamp: clamp,
+            ..
+        }
+        | Op::MoeFfn {
+            swiglu_clamp: clamp,
+            ..
+        }) = *op
+        else {
+            continue;
+        };
+        pre_act_clamp(clamp, &format!("multi-device op {i} ({})", op.kind()))?;
+    }
+    Ok(())
 }
 
 /// Refuses any of `fields` on the paged-expert route, whose kernels read none of them.
@@ -53,12 +83,18 @@ pub(super) fn check_moe_fields(be_: &VulkanBackend, graph: &Graph) -> Result<()>
     for (i, op) in graph.ops.iter().enumerate() {
         let at = |why: String| be(format!("vulkan adapter: op {i} ({}) {why}", op.kind()));
         match *op {
-            Op::GatedAct { act, .. } | Op::GatedActFused { act, .. }
-                if act == Activation::SwigluOai =>
-            {
-                return Err(at(
-                    "uses Activation::SwigluOai, which no dense Vulkan kernel computes".into(),
-                ));
+            Op::GatedAct {
+                act, swiglu_clamp, ..
+            }
+            | Op::GatedActFused {
+                act, swiglu_clamp, ..
+            } => {
+                pre_act_clamp(swiglu_clamp, &format!("op {i} ({})", op.kind()))?;
+                if act == Activation::SwigluOai {
+                    return Err(at(
+                        "uses Activation::SwigluOai, which no dense Vulkan kernel computes".into(),
+                    ));
+                }
             }
             Op::MoeRoute {
                 router_b, n_expert, ..
@@ -78,6 +114,7 @@ pub(super) fn check_moe_fields(be_: &VulkanBackend, graph: &Graph) -> Result<()>
                 n_ff_exp,
                 ..
             } => {
+                pre_act_clamp(swiglu_clamp, &format!("op {i} ({})", op.kind()))?;
                 let Some(fields) = GatedFields::of(op) else {
                     continue;
                 };

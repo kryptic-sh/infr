@@ -1207,7 +1207,7 @@ fn elementwise_cases() -> Vec<Case> {
             up_stride: 0,
             gate_stride: 0,
             gate_block_width: 0,
-            swiglu_clamp: clamp,
+            swiglu_clamp: clamp.map(infr_core::graph::SwigluClamp::PreAct),
         }));
         let mut c = Case::new(format!("GatedActFused {act:?} clamp {clamp:?}"));
         let gu = c.input_f32(vec![rows, 2 * n], 72);
@@ -1218,7 +1218,7 @@ fn elementwise_cases() -> Vec<Case> {
             rows: rows as u32,
             nff: n as u32,
             act,
-            swiglu_clamp: clamp,
+            swiglu_clamp: clamp.map(infr_core::graph::SwigluClamp::PreAct),
         }));
     }
     let mut c = Case::new("Add AddBias Scale MulVec Softcap");

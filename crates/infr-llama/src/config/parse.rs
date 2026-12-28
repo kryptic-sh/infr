@@ -24,6 +24,9 @@ use super::refusals::{
 };
 use super::rope::{RopeScaling, rope_dimension_count};
 use super::seed_oss::seed_oss_checks;
+use super::step35::{
+    step35_checks, step35_head_counts, step35_kv_heads, step35_moe_layers, step35_swa_pattern,
+};
 use super::{Config, LLAMA4_ATTN_CHUNK, MoeConfig, PoolingType};
 use crate::yarn::Yarn;
 use crate::{check_per_layer_len, meta_f64, meta_u64, meta_value_kind};
@@ -87,7 +90,8 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::MINIMAX_M2
         | crate::arch::HUNYUAN_DENSE
         | crate::arch::HUNYUAN_MOE
-        | crate::arch::HY_V3 => true,
+        | crate::arch::HY_V3
+        | crate::arch::STEP35 => true,
         // qwen35's full-attention layers are qk-normed like qwen3/gemma (see `docs/models/qwen35.md`).
         // Kept as its own match arm (rather than folded into `arch::TRANSFORMER` above) because
         // `qwen35` gates a handful of qwen35-only fields; the error message renders both lists so
@@ -142,6 +146,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) hunyuan_moe: bool,
     pub(super) hy_v3: bool,
     pub(super) mimo2: bool,
+    pub(super) step35: bool,
     pub(super) mistral3: bool,
 }
 
@@ -225,6 +230,7 @@ impl<'a> ArchCtx<'a> {
         // Xiaomi MiMo-V2: alternating SWA/full GQA, partial NEOX RoPE, optional sinks, value scale,
         // dense/sigmoid-MoE layers, and skipped trailing NextN blocks.
         let mimo2 = arch == crate::arch::MIMO2;
+        let step35 = arch == crate::arch::STEP35;
         Ok(Self {
             g,
             arch,
@@ -250,6 +256,7 @@ impl<'a> ArchCtx<'a> {
             hunyuan_moe,
             hy_v3,
             mimo2,
+            step35,
             mistral3,
         })
     }
@@ -328,16 +335,18 @@ impl<'a> ArchCtx<'a> {
             && arch != crate::arch::QWEN35
             && arch != crate::arch::QWEN35_MOE
             && arch != crate::arch::QWEN4EXP
+            && arch != crate::arch::STEP35
             && !deepseek32
             && !hy_v3
             && arch != crate::arch::MIMO2
         {
             bail!(
-                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{} (MTP/NextN); \
+                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{} (MTP/NextN); \
                  got nextn_predict_layers={n_layer_nextn} on arch={arch:?}",
                 crate::arch::QWEN35,
                 crate::arch::QWEN35_MOE,
                 crate::arch::QWEN4EXP,
+                crate::arch::STEP35,
                 crate::arch::DEEPSEEK32,
                 crate::arch::HY_V3,
                 crate::arch::MIMO2,
@@ -346,9 +355,15 @@ impl<'a> ArchCtx<'a> {
         // The reference caps qwen35 and qwen4exp at a single MTP block
         // (`GGML_ASSERT(hparams.n_layer_nextn == 1)` in `graph_mtp`'s ctor) — mirrored here so
         // an unsupported wider value fails loudly instead of silently misreading the tensor layout.
-        // deepseek32, hy_v3, and mimo2 never build an MTP graph in infr, so any count simply
-        // means that many trailing blocks are skipped (`n_layer_nextn < n_layer_all`, checked next).
-        if n_layer_nextn > 1 && !deepseek32 && !hy_v3 && arch != crate::arch::MIMO2 {
+        // deepseek32, hy_v3, mimo2, and step35 never build an MTP graph in infr, so any count
+        // simply means that many trailing blocks are skipped (`n_layer_nextn < n_layer_all`,
+        // checked next).
+        if n_layer_nextn > 1
+            && !deepseek32
+            && !hy_v3
+            && arch != crate::arch::MIMO2
+            && arch != crate::arch::STEP35
+        {
             bail!(
                 "{arch} MTP: nextn_predict_layers={n_layer_nextn} > 1 not supported (the \
                  reference implementation caps at a single MTP block — see docs/models/mtp.md)",
@@ -369,7 +384,7 @@ impl<'a> ArchCtx<'a> {
     /// The FFN inner widths from `{arch}.feed_forward_length`. An array gives one width per
     /// block, NextN blocks included. A scalar, or the scratch width of an arch whose files have
     /// no dense FFN, is one value repeated over the trunk.
-    fn ff_widths(&self, blocks: BlockCounts) -> Result<Vec<usize>> {
+    fn ff_widths(&self, blocks: BlockCounts, moe_layers: &[bool]) -> Result<Vec<usize>> {
         let Self {
             g,
             qwen35_moe,
@@ -377,6 +392,7 @@ impl<'a> ArchCtx<'a> {
             deepseek4,
             minimax_m2,
             hy_v3,
+            step35,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -432,9 +448,10 @@ impl<'a> ArchCtx<'a> {
                 // refused in `mimo2_checks`).
                 vec![0; blocks.trunk]
             }
-            None if hy_v3 => {
+            None if hy_v3 || (step35 && moe_layers.iter().all(|&m| m)) => {
                 // When every trunk layer is MoE, `feed_forward_length` is optional; if a dense
-                // layer exists, `hy_v3_checks` requires a positive `feed_forward_length`.
+                // layer exists, `hy_v3_checks` / `step35_checks` requires a positive
+                // `feed_forward_length`.
                 vec![self.opt_number("expert_shared_feed_forward_length")?; blocks.trunk]
             }
             None => {
@@ -479,6 +496,7 @@ impl<'a> ArchCtx<'a> {
             hunyuan_moe,
             hy_v3,
             mimo2,
+            step35,
             qwen35,
             qwen4exp,
             mistral3,
@@ -487,8 +505,8 @@ impl<'a> ArchCtx<'a> {
         let mk = |k: &str| self.mk(k);
         let rms_eps = meta_f64(g, &mk("attention.layer_norm_rms_epsilon"))?.map(|f| f as f32);
         // `lfm3.cpp`, `openai-moe.cpp`, `mistral3.cpp`, `minimax-m2.cpp`, `hunyuan-vl.cpp`,
-        // `hunyuan-moe.cpp`, `qwen4exp.cpp`, `seed-oss.cpp`, `hy-v3.cpp`, and `mimo2.cpp` read the
-        // epsilon with a plain `get_key`: required there.
+        // `hunyuan-moe.cpp`, `qwen4exp.cpp`, `seed-oss.cpp`, `hy-v3.cpp`, `mimo2.cpp`, and
+        // `step35.cpp` read the epsilon with a plain `get_key`: required there.
         if (lfm3
             || gpt_oss
             || mistral3
@@ -498,7 +516,8 @@ impl<'a> ArchCtx<'a> {
             || hunyuan_moe
             || hy_v3
             || qwen4exp
-            || mimo2)
+            || mimo2
+            || step35)
             && rms_eps.is_none()
         {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
@@ -516,13 +535,14 @@ impl<'a> ArchCtx<'a> {
             mimo2,
             gemma,
             gpt_oss,
+            step35,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         // deepseek4 reads `attention.sliding_window` with a plain `get_key` — its raw attention is
         // sliding-window on EVERY layer, so the window is not optional decoration there.
-        // LFM3, `openai-moe.cpp` and `mimo2.cpp` read it with a plain `get_key` too.
-        let swa_window = if deepseek4 || lfm3 || gpt_oss || mimo2 {
+        // LFM3, `openai-moe.cpp`, `mimo2.cpp`, and `step35.cpp` read it with a plain `get_key` too.
+        let swa_window = if deepseek4 || lfm3 || gpt_oss || mimo2 || step35 {
             self.req_dim("attention.sliding_window")?
         } else if gemma {
             self.opt_number("attention.sliding_window")?
@@ -664,7 +684,13 @@ impl<'a> ArchCtx<'a> {
     }
 
     /// Refuse a head dimension whose query row, `n_head` wide of it, does not fit 32 bits.
-    fn check_head_rows(&self, n_head: usize, head_dim: usize, head_dim_swa: usize) -> Result<()> {
+    fn check_head_rows(
+        &self,
+        n_head: usize,
+        n_head_swa: usize,
+        head_dim: usize,
+        head_dim_swa: usize,
+    ) -> Result<()> {
         let mk = |k: &str| self.mk(k);
         let head_key = mk("attention.head_count");
         // The attention's rows are `heads x head dimension` wide, and the graph's ops carry those
@@ -674,13 +700,13 @@ impl<'a> ArchCtx<'a> {
         } else {
             "attention.key_length"
         };
-        for (key, dim) in [
-            (mk(key_length), head_dim),
-            (mk("attention.key_length_swa"), head_dim_swa),
+        for (key, nh, dim) in [
+            (mk(key_length), n_head, head_dim),
+            (mk("attention.key_length_swa"), n_head_swa, head_dim_swa),
         ] {
-            if !size_fits(n_head.checked_mul(dim)) {
+            if !size_fits(nh.checked_mul(dim)) {
                 bail!(
-                    "{head_key} = {n_head} heads of head dimension {dim} ({key}) make a row \
+                    "{head_key} = {nh} heads of head dimension {dim} ({key}) make a row \
                      that does not fit 32 bits"
                 );
             }
@@ -711,6 +737,7 @@ impl<'a> ArchCtx<'a> {
             qwen4exp,
             ernie4_5_moe,
             hunyuan_moe,
+            step35,
             llama4,
             deepseek,
             deepseek2,
@@ -718,18 +745,17 @@ impl<'a> ArchCtx<'a> {
             hy_v3,
             ..
         } = *self;
-        // qwen35moe reads `expert_shared_feed_forward_length`; llama4 has
-        // NO such key — its shared expert is the SAME width as a routed expert
+        // qwen35moe, ernie4_5-moe and step35 read `expert_shared_feed_forward_length` (optional,
+        // 0 = no shared expert) and sum the branch in with no gate (except qwen35moe which gates).
+        // llama4 has NO such key — its shared expert is the SAME width as a routed expert
         // (`models/llama4.cpp`: `n_ff_shexp = n_ff_exp`). DeepSeek's shared expert is
         // `n_ff_exp * n_expert_shared` wide (llama.cpp fuses `n_expert_shared` experts into one
         // wider branch — see docs/models/deepseek.md § Stage 1). `0` = no shared expert.
-        // ernie4_5-moe reads `expert_shared_feed_forward_length` as qwen35moe does (optional, 0 = no
-        // shared expert) and sums the branch in with no gate.
         // qwen4exp and hunyuan-moe read `expert_shared_feed_forward_length`, falling back to `n_ff`
         // when 0.
         // hy_v3 reads optional `expert_shared_feed_forward_length`, falling back to `n_ff_exp` when
         // shared-expert tensors are present on MoE layers (`hy-v3.cpp::load_arch_tensors`).
-        Ok(if qwen35_moe || ernie4_5_moe {
+        Ok(if qwen35_moe || ernie4_5_moe || step35 {
             self.opt_number("expert_shared_feed_forward_length")?
         } else if qwen4exp || hunyuan_moe {
             match self.opt_number("expert_shared_feed_forward_length")? {
@@ -866,6 +892,7 @@ impl Config {
             hunyuan_moe,
             hy_v3,
             mimo2,
+            step35,
             ..
         } = cx;
         let mk = |k: &str| format!("{arch}.{k}");
@@ -967,11 +994,36 @@ impl Config {
             &mk("embedding_length"),
             meta_u64(g, &mk("embedding_length"))?.context("embedding_length")?,
         )?;
-        let n_head = positive_model_dimension(
-            &mk("attention.head_count"),
-            meta_u64(g, &mk("attention.head_count"))?.context("head_count")?,
-        )?;
-        let n_ff_layers = cx.ff_widths(blocks)?;
+        let step35_swa_layers = if step35 {
+            step35_swa_pattern(
+                g,
+                &mk("attention.sliding_window_pattern"),
+                n_layer_all,
+                n_layer,
+            )?
+        } else {
+            Vec::new()
+        };
+        let moe_layers = if step35 {
+            step35_moe_layers(g, n_layer)
+        } else {
+            Vec::new()
+        };
+        let (n_head, n_head_swa, head_count_0) = if step35 {
+            step35_head_counts(
+                g,
+                &mk("attention.head_count"),
+                n_layer_all,
+                &step35_swa_layers,
+            )?
+        } else {
+            let nh = positive_model_dimension(
+                &mk("attention.head_count"),
+                meta_u64(g, &mk("attention.head_count"))?.context("head_count")?,
+            )?;
+            (nh, nh, nh)
+        };
+        let n_ff_layers = cx.ff_widths(blocks, &moe_layers)?;
         let n_ff = n_ff_layers.iter().copied().max().unwrap_or(0);
         let moe = cx.moe(
             blocks,
@@ -981,7 +1033,7 @@ impl Config {
             expert_gating_func,
             expert_weights_norm,
         )?;
-        let head_dim = cx.head_dim(key_length_mla, n_embd, n_head)?;
+        let head_dim = cx.head_dim(key_length_mla, n_embd, head_count_0)?;
         let rope_theta = meta_f64(g, &mk("rope.freq_base"))?
             .map_or(if qwen35 || qwen4exp { 1e7 } else { 10000.0 }, |f| f as f32);
         let rope_theta = if hunyuan_dense {
@@ -1001,14 +1053,27 @@ impl Config {
         } else {
             Vec::new()
         };
-        let (n_kv, n_kv_swa, shortconv_layers) = cx.kv_layout(
-            blocks,
-            n_head,
-            full_attn_interval,
-            swa_window,
-            swa_pattern,
-            &mimo2_swa,
-        )?;
+        let (n_kv, n_kv_swa, shortconv_layers) = if step35 {
+            let (full, swa) = step35_kv_heads(
+                g,
+                &mk("attention.head_count_kv"),
+                n_layer_all,
+                &step35_swa_layers,
+                &mk("attention.head_count"),
+                n_head,
+                n_head_swa,
+            )?;
+            (full, swa, Vec::new())
+        } else {
+            cx.kv_layout(
+                blocks,
+                n_head,
+                full_attn_interval,
+                swa_window,
+                swa_pattern,
+                &mimo2_swa,
+            )?
+        };
         if gpt_oss {
             check_gpt_oss_expert_groups(g, &arch)?;
             check_gpt_oss_yarn_bases(&arch, yarn_file.is_some(), rope_theta, swa_rope_theta)?;
@@ -1041,6 +1106,7 @@ impl Config {
                 deepseek2,
                 deepseek4,
                 gemma4,
+                step35,
                 qwen35: qwen35 || qwen4exp,
                 yarn: yarn_file.is_some(),
                 linear: rope_linear_factor != 1.0,
@@ -1051,7 +1117,7 @@ impl Config {
             rope_theta,
         )?;
         cx.check_indexer_width(indexer_head_size, rope_dim, &compress_ratios)?;
-        cx.check_head_rows(n_head, head_dim, head_dim_swa)?;
+        cx.check_head_rows(n_head, n_head_swa, head_dim, head_dim_swa)?;
         let (final_softcap, n_embd_per_layer, n_layer_kv_from_start) = cx.gemma4_keys(n_layer)?;
         let eos = crate::eos_token_id(g.metadata())?;
         let vocab = token_embd_vocab(g)?;
@@ -1071,6 +1137,8 @@ impl Config {
         )?;
         let (swa_layers, shortconv_l_cache) = if mimo2 {
             (mimo2_swa, 0)
+        } else if step35 {
+            (step35_swa_layers, 0)
         } else {
             cx.lfm3_extras(n_layer, &shortconv_layers)?
         };
@@ -1130,6 +1198,7 @@ impl Config {
         let cfg = Self {
             n_layer,
             n_head,
+            n_head_swa,
             n_kv,
             n_embd,
             n_ff,
@@ -1156,7 +1225,8 @@ impl Config {
                 || cx.mistral3
                 || llama4
                 || gemma4
-                || lfm3,
+                || lfm3
+                || step35,
             gemma,
             gemma4,
             diffusion_gemma,
@@ -1202,6 +1272,8 @@ impl Config {
             mimo2,
             attn_value_scale,
             mimo2_dense_layers,
+            step35,
+            moe_layers,
             shortconv_layers,
             shortconv_l_cache,
             swa_layers,
@@ -1220,7 +1292,7 @@ impl Config {
             ffn_act: Some(ffn_act),
             deepseek,
             n_layer_dense_lead,
-            optional_router_bias: deepseek2 || ernie4_5_moe || hy_v3 || mimo2,
+            optional_router_bias: deepseek2 || ernie4_5_moe || hy_v3 || mimo2 || step35,
             deepseek2,
             deepseek2_arch: arch == crate::arch::DEEPSEEK2,
             fused_exps_layers: if (deepseek2 && !deepseek32) || qwen4exp || hy_v3 {
@@ -1295,6 +1367,9 @@ impl Config {
         }
         if mimo2 {
             mimo2_checks(g, &cfg)?;
+        }
+        if step35 {
+            step35_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

@@ -159,6 +159,7 @@ pub fn fuse_qkv_decision(combined_gu: bool, g: &Gguf, c: &Config, ec: &EngineCon
                 })
                 && c.layer_head_dim(l) == c.head_dim
                 && c.layer_n_kv(l) == c.n_kv
+                && c.layer_n_head(l) == c.n_head
                 && c.has_own_kv(l)
         })
 }
@@ -497,9 +498,11 @@ pub fn generate_dense_backend_bound(
     // original names; `rope_freqs` is read directly as `stable.rope_freqs`, in `session_init`).
     let has_wv = &stable.has_wv;
     let has_wk = &stable.has_wk;
+    let has_q_norm = &stable.has_q_norm;
     let has_k_norm = &stable.has_k_norm;
     let has_sinks = &stable.has_sinks;
     let has_disk_wqkv = &stable.has_disk_wqkv;
+    let has_attn_gate = &stable.has_attn_gate;
     let out_scale = &stable.out_scale;
     let dec_out_scale = &stable.dec_out_scale;
     let fuse_gu = stable.fuse_gu;
@@ -735,9 +738,11 @@ pub fn generate_dense_backend_bound(
         layer_has_epb,
         has_wv,
         has_wk,
+        has_q_norm,
         has_k_norm,
         has_sinks,
         has_disk_wqkv,
+        has_attn_gate,
         fuse_qkv,
         fuse_gu,
         shexp_wgu,
@@ -892,6 +897,7 @@ struct MixerCtx<'a> {
     hfold: &'a dyn Fn(Site) -> bool,
     lfm_scratch: Option<(TensorId, TensorId, TensorId)>,
     qsa_tier: Option<&'a qsa::QsaTier>,
+    head_gate: Option<TensorId>,
     pub(super) attn_strided_ok: bool,
     pub(super) attn_bias_ok: bool,
 }

@@ -21,7 +21,6 @@ use infr_core::tensor::TensorId;
 #[derive(Clone, Copy)]
 pub(super) struct LayerCtx<'a> {
     pub(super) c: &'a Config,
-    pub(super) nh: usize,
     pub(super) ne: usize,
     pub(super) npl: usize,
     pub(super) gemma4: bool,
@@ -356,7 +355,6 @@ pub(super) fn emit_layer(
 ) {
     let LayerCtx {
         c,
-        nh,
         ne,
         act,
         out_scale,
@@ -393,23 +391,28 @@ pub(super) fn emit_layer(
         moe_out,
         shexp_gate,
         lfm_scratch,
+        head_gate,
         ..
     } = *lc.s;
+    let nh = c.layer_n_head(l);
     let nff_l = c.layer_n_ff(l);
     if let Some(pw) = lw.q4_ple {
         emit_q4_ple(g, lc, pw, lin);
     }
     let theta = c.layer_rope_theta(l); // gemma dual-rope (SWA 1e4 / full 1e6); uniform else
     let (layer, mask) = layer_attention(lc, l);
-    // DeepSeek V4's per-layer SwiGLU clamps: `swiglu_clamp_exp[il]` on the ROUTED experts
-    // and `swiglu_clamp_shexp[il]` on the shared one — two different hparam arrays, so the
-    // two can differ within a layer. `infr_core::graph::swiglu_clamp` owns the
-    // `limit > 1e-6` disabled gate; passing a non-clamping layer's raw 0.0 through as
-    // `Some(0.0)` would clamp that whole FFN to zero. `None` for every other arch.
+    // DeepSeek V4's and step35's per-layer SwiGLU clamps: `swiglu_clamp_exp[il]` on the ROUTED
+    // experts and `swiglu_clamp_shexp[il]` on the shared/dense one. V4 clamps pre-SiLU
+    // (`swiglu_clamp`) while step35 clamps post-SiLU (`swiglu_clamp_post`).
     let (clamp_exp, clamp_shexp) = if c.deepseek4 {
         (
             infr_core::graph::swiglu_clamp(c.swiglu_clamp_exp[l]),
             infr_core::graph::swiglu_clamp(c.swiglu_clamp_shexp[l]),
+        )
+    } else if c.step35 {
+        (
+            infr_core::graph::swiglu_clamp_post(c.swiglu_clamp_exp[l]),
+            infr_core::graph::swiglu_clamp_post(c.swiglu_clamp_shexp[l]),
         )
     } else {
         (None, None)
@@ -480,6 +483,7 @@ pub(super) fn emit_layer(
         hfold: &hfold,
         lfm_scratch,
         qsa_tier: lc.qsa_tier,
+        head_gate,
         attn_strided_ok: lc.attn_strided_ok,
         attn_bias_ok: lc.attn_bias_ok,
     };
@@ -561,7 +565,6 @@ fn per_layer_mix_active(lc: &LayerCtx<'_>, lw: &LayerW) -> bool {
 fn layer_attention(lc: &LayerCtx<'_>, l: usize) -> (AttnLayer, AttnMask) {
     let LayerCtx {
         c,
-        nh,
         gemma4,
         start_pos,
         denoise,
@@ -569,7 +572,8 @@ fn layer_attention(lc: &LayerCtx<'_>, l: usize) -> (AttnLayer, AttnMask) {
         qk_ones,
         ..
     } = *lc;
-    // Per-layer dims (gemma4 SWA vs full; uniform for every other model).
+    // Per-layer dims (gemma4 SWA vs full; step35 per-layer head counts and partial RoPE).
+    let nh = c.layer_n_head(l);
     let hd = c.layer_head_dim(l);
     let nkv = c.layer_n_kv(l);
     let kvrow = nkv * hd;
@@ -611,12 +615,12 @@ fn layer_attention(lc: &LayerCtx<'_>, l: usize) -> (AttnLayer, AttnMask) {
     } else {
         1.0 / (hd as f32).sqrt() * c.yarn_score_gain_for(l)
     };
-    // gemma4 proportional-RoPE and LFM3's `rope_freqs` apply only on full-attention layers
-    // (both loaders create the tensor for the non-window layers alone); llama's, llama4's and
-    // mistral3's factors on every layer that ropes (a NoPE layer emits no rope at all).
-    // `rope_freqs` is `None` for every other arch (see `session_stable`).
+    // gemma4 proportional-RoPE, LFM3's `rope_freqs` and step35's `rope_freqs` apply only on
+    // full-attention layers (each loader sets `factors = nullptr` on SWA layers); llama's,
+    // llama4's and mistral3's factors apply on every layer that ropes (a NoPE layer emits no rope
+    // at all). `rope_freqs` is `None` for every other arch (see `session_stable`).
     // gemma3's `linear` divisor is the same kind of per-layer input: global layers only.
-    let layer_ff = if ((gemma4 || c.lfm3) && swa)
+    let layer_ff = if ((gemma4 || c.lfm3 || c.step35) && swa)
         || (c.linear_rope_divisors().is_some() && !c.layer_linear_rope(l))
     {
         None

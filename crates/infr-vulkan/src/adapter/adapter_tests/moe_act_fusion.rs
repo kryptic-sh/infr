@@ -77,7 +77,7 @@ fn moe_ffn_batched_fused_act_q8_matches_outlier_reference_bit_for_bit() {
         q4k(&down),
     );
     let x: Vec<f32> = (0..rows * ne).map(|i| f(i, 0.11) * 0.1 + 0.05).collect();
-    let clamp = Some(1.5f32);
+    let clamp = Some(infr_core::graph::SwigluClamp::PreAct(1.5f32));
 
     let run =
         |be_: &VulkanBackend, fused: bool, act: Activation| -> (Vec<u32>, Vec<&'static str>) {

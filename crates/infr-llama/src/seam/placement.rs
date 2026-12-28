@@ -201,7 +201,7 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
     }
 
     let max_hd = cfg.max_head_dim() as u64;
-    let n_head = cfg.n_head as u64;
+    let n_head = cfg.max_n_head() as u64;
     let n_embd = cfg.n_embd as u64;
     let max_qrow = n_head.saturating_mul(max_hd);
     // Cross-layer live stream: `hidden` (`4*n_embd` per row, either an `Input` outside the arena
@@ -231,8 +231,9 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
         } else {
             0
         })
-        // LFM3 keeps `hn` live across `Op::Attention` for the post-attention `head_gate`.
-        .saturating_add(if cfg.lfm3 {
+        // LFM3 and step35 keep `hn` live across `Op::Attention` for the post-attention
+        // `head_gate`.
+        .saturating_add(if cfg.lfm3 || cfg.step35 {
             4u64.saturating_mul(n_embd)
         } else {
             0

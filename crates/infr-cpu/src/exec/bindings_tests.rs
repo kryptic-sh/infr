@@ -190,7 +190,7 @@ fn a_clamp_on_a_sigmoid_or_squared_relu_gate_is_refused() {
                 rows: 1,
                 nff: 2,
                 act,
-                swiglu_clamp: Some(1.0),
+                swiglu_clamp: Some(infr_core::graph::SwigluClamp::PreAct(1.0)),
             }
         } else {
             Op::GatedAct {
@@ -204,7 +204,7 @@ fn a_clamp_on_a_sigmoid_or_squared_relu_gate_is_refused() {
                 up_stride: 4,
                 gate_stride: 4,
                 gate_block_width: 4,
-                swiglu_clamp: Some(1.0),
+                swiglu_clamp: Some(infr_core::graph::SwigluClamp::PreAct(1.0)),
             }
         });
         let got = refusal(&g);
@@ -385,7 +385,8 @@ fn an_expert_ffn_that_means_nothing_is_refused() {
             ..
         } = op
         {
-            (*swiglu_clamp, *weight_before) = (Some(1.0), true);
+            (*swiglu_clamp, *weight_before) =
+                (Some(infr_core::graph::SwigluClamp::PreAct(1.0)), true);
         }
     });
     says(&refusal(&g), "output-side weighting only");

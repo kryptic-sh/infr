@@ -37,7 +37,7 @@ impl ExpertBiases {
         &self,
         expert: usize,
         act: Activation,
-        clamp: Option<f32>,
+        clamp: Option<infr_core::graph::SwigluClamp>,
         out: &mut [f32],
         gate: impl Fn(usize) -> f32,
         up: impl Fn(usize) -> f32,

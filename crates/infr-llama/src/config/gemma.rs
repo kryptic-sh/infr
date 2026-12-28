@@ -5,7 +5,7 @@ use super::dimensions::{
     KvHeadsKey, kv_heads_dimension, loop_count, model_number, positive_model_dimension,
     read_kv_heads_key,
 };
-use super::rope::rope_dimension_count;
+use super::rope::{even_rope_dimension, rope_dimension_count};
 use crate::{check_per_layer_len, meta_f64, meta_u32, meta_u64, meta_value_kind};
 use anyhow::{Context, Result, bail};
 use infr_core::WeightSource;
@@ -129,7 +129,9 @@ impl ArchCtx<'_> {
         head_dim: usize,
         rope_dim: usize,
     ) -> Result<(usize, usize, usize, usize)> {
-        let Self { g, gemma4, .. } = *self;
+        let Self {
+            g, gemma4, step35, ..
+        } = *self;
         let mk = |k: &str| self.mk(k);
         let (head_dim, rope_dim, head_dim_swa, rope_dim_swa) = if gemma4 {
             let hd_full = head_dim;
@@ -143,6 +145,24 @@ impl ArchCtx<'_> {
             let rd_swa = rope_dimension_count(
                 &rd_swa_key,
                 meta_u64(g, &rd_swa_key)?.unwrap_or(hd_swa as u64),
+                hd_swa,
+            )?;
+            (hd_full, rd_full, hd_swa, rd_swa)
+        } else if step35 {
+            // `step35.cpp::load_arch_hparams`: full_attention layers use half of
+            // `rope.dimension_count`, while SWA layers keep `rope.dimension_count_swa`
+            // (defaulting to the unhalved `rope.dimension_count`).
+            let hd_full = head_dim;
+            let swa_key = mk("attention.key_length_swa");
+            let hd_swa = match meta_u64(g, &swa_key)? {
+                Some(value) => positive_model_dimension(&swa_key, value)?,
+                None => hd_full,
+            };
+            let rd_full = even_rope_dimension(&mk("rope.dimension_count"), (rope_dim / 2) as u64)?;
+            let rd_swa_key = mk("rope.dimension_count_swa");
+            let rd_swa = rope_dimension_count(
+                &rd_swa_key,
+                meta_u64(g, &rd_swa_key)?.unwrap_or(rope_dim as u64),
                 hd_swa,
             )?;
             (hd_full, rd_full, hd_swa, rd_swa)
@@ -226,6 +246,7 @@ impl ArchCtx<'_> {
             lfm3,
             mimo2,
             gpt_oss,
+            step35,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -235,8 +256,9 @@ impl ArchCtx<'_> {
         // has no full layers (`set_swa_pattern(0)`). `Config::is_swa_layer` special-cases the arch
         // instead — reading `attention.sliding_window_pattern` here would invent a period the file
         // does not declare and make five layers in six look full.
-        // LFM3 and mimo2 name each layer instead (`swa_layers` below), so they have no period either.
-        let swa_pattern = if swa_window == 0 || deepseek4 || lfm3 || mimo2 {
+        // LFM3, mimo2, and step35 name each layer instead (`swa_layers` below), so they have no
+        // period either.
+        let swa_pattern = if swa_window == 0 || deepseek4 || lfm3 || mimo2 || step35 {
             0
         } else if let Some(arr) = g
             .metadata()

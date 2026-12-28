@@ -1,0 +1,75 @@
+# llama.cpp logits for the synthetic step35 of synthetic_step35.rs at the last
+# position of its prompt, one per vocabulary id.
+# llama.cpp version: 1.2.0-dev (build 13368, commit 7b923e60af), on the CPU (`--device none`).
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+#   -p infr-llama --test synthetic_step35 -- --ignored \
+#   synthetic_step35_regenerate_llama_cpp_fixtures
+# which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
+#   --logits-output-dir <dir> --cache-type-k f32 --cache-type-v f32 --flash-attn off \
+#   --device none
+# infr CPU at generation: max |logit diff| 1.1920929e-5
+# tokens: 3 11 5 40 27 8 61
+1.4838514e0
+1.2355132e0
+-2.427144e0
+1.4158392e0
+3.0359228e0
+3.0809896e0
+4.1393914e0
+-2.8368747e0
+-2.8175716e0
+-3.028539e0
+4.356507e0
+1.4205692e0
+2.0090425e-1
+-3.541211e0
+1.0322472e0
+1.0447142e0
+4.170578e0
+-2.5595374e0
+7.321688e-1
+-2.1385663e0
+-1.6530862e0
+4.7705755e0
+2.46264e0
+3.914463e0
+2.625689e0
+-2.169741e0
+5.217886e-2
+-2.3936632e0
+1.1631525e0
+-1.8161851e-1
+2.4256748e-1
+2.3083706e0
+2.1200397e0
+-4.487652e0
+3.1086621e0
+-1.0476172e0
+2.5342064e0
+-2.599382e0
+-4.3332605e0
+-1.107477e0
+1.8389425e0
+5.016495e-1
+-1.661756e-1
+1.1372261e0
+5.669131e-1
+-1.4897134e0
+6.2361264e-1
+-1.789659e0
+-1.4379054e-1
+-7.1895485e0
+-7.521121e-1
+3.3139758e0
+-2.0403876e0
+-1.6035624e0
+4.4764266e0
+-2.7322955e0
+2.6954699e0
+1.8938245e0
+1.1811347e0
+-2.0028963e0
+2.5413017e0
+1.2400889e0
+-2.7112508e0
+-2.554639e0

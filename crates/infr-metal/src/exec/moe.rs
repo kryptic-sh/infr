@@ -117,7 +117,8 @@ impl MetalBackend {
         // softmax probabilities on both paths (ERNIE 4.5 MoE's router).
         policy::check_moe_routing(op).map_err(Error::Unsupported)?;
         // Both paths compute every activation, but clamp only the forms that define a clamp.
-        policy::check_gated_clamp("MoeFfn", act, swiglu_clamp).map_err(Error::Unsupported)?;
+        let swiglu_clamp =
+            policy::check_gated_clamp("MoeFfn", act, swiglu_clamp).map_err(Error::Unsupported)?;
         let (ne, n_expert, n_used, nffx) = (
             ne as usize,
             n_expert as usize,

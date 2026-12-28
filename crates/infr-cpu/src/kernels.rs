@@ -418,11 +418,12 @@ fn swiglu_oai_gate_slice(xs: &mut [f32]) {
 #[inline]
 pub fn gated_act_row(
     act: Activation,
-    clamp: Option<f32>,
+    clamp: Option<infr_core::graph::SwigluClamp>,
     out: &mut [f32],
     gate: impl Fn(usize) -> f32,
     up: impl Fn(usize) -> f32,
 ) {
+    use infr_core::graph::SwigluClamp;
     match clamp {
         None if act == Activation::SwigluOai => {
             for (i, o) in out.iter_mut().enumerate() {
@@ -442,13 +443,22 @@ pub fn gated_act_row(
                 *o *= up(i);
             }
         }
-        Some(l) => {
+        Some(SwigluClamp::PreAct(l)) => {
             for (i, o) in out.iter_mut().enumerate() {
                 *o = gate(i).min(l);
             }
             act_slice(act, out);
             for (i, o) in out.iter_mut().enumerate() {
                 *o *= up(i).clamp(-l, l);
+            }
+        }
+        Some(SwigluClamp::PostAct(l)) => {
+            for (i, o) in out.iter_mut().enumerate() {
+                *o = gate(i);
+            }
+            act_slice(act, out);
+            for (i, o) in out.iter_mut().enumerate() {
+                *o = o.min(l) * up(i).clamp(-l, l);
             }
         }
     }

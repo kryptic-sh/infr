@@ -19,6 +19,7 @@ mod qwen4exp;
 mod refusals;
 mod rope;
 mod seed_oss;
+mod step35;
 
 pub use deepseek::mla_score_mscale;
 #[cfg(test)]
@@ -67,6 +68,9 @@ pub enum PoolingType {
 pub struct Config {
     pub n_layer: usize,
     pub n_head: usize,
+    /// Query head count for SWA (local) layers when it differs from full (global) layers
+    /// (`step35`). Equal to `n_head` for uniform-head-count models.
+    pub n_head_swa: usize,
     pub n_kv: usize,
     pub n_embd: usize,
     /// Dense FFN inner width. For models with a uniform FFN this is the width every layer uses; for
@@ -270,6 +274,14 @@ pub struct Config {
     /// `mimo2`: per-layer flag indicating whether trunk layer `il` uses a dense FFN (when
     /// `ffn_gate_inp.weight` is absent) instead of the routed MoE FFN. Empty for every other arch.
     pub mimo2_dense_layers: Vec<bool>,
+    /// StepFun Step-3.5-Flash (`arch::STEP35`): SWA pattern, per-layer query/KV head counts,
+    /// per-layer partial NEOX RoPE, head-wise attention gate, post-SiLU SwiGLU clamps, leading
+    /// dense layers, and sigmoid-default MoE with plain-summed shared expert. `false` for every
+    /// other arch.
+    pub step35: bool,
+    /// `step35` per-layer MoE flags (`blk.{l}.ffn_gate_inp.weight` present). Empty for every
+    /// other arch.
+    pub moe_layers: Vec<bool>,
     /// LFM3: which layers are short-convolution layers (`attention.head_count_kv[il] == 0`, as
     /// `lfm3.cpp::load_arch_hparams` decides). Empty for every other arch.
     pub shortconv_layers: Vec<bool>,
@@ -647,13 +659,25 @@ impl Config {
         }
     }
 
-    /// The largest per-layer head_dim / n_kv across all layers — used to size shared activation and
-    /// KV scratch that's reused across layers of differing width (gemma4).
+    /// Query head count for layer `il` (`step35` SWA vs full; uniform elsewhere).
+    pub fn layer_n_head(&self, il: usize) -> usize {
+        if self.is_swa_layer(il) && self.n_head_swa > 0 {
+            self.n_head_swa
+        } else {
+            self.n_head
+        }
+    }
+
+    /// The largest per-layer head_dim / n_kv / n_head across all layers — used to size shared
+    /// activation and KV scratch that's reused across layers of differing width (gemma4 / step35).
     pub fn max_head_dim(&self) -> usize {
         self.head_dim.max(self.head_dim_swa)
     }
     pub fn max_n_kv(&self) -> usize {
         self.n_kv.max(self.n_kv_swa)
+    }
+    pub fn max_n_head(&self) -> usize {
+        self.n_head.max(self.n_head_swa)
     }
 
     /// Whether layer `il` SKIPS rope (a NoPE layer: llama4 iRoPE's global-attention layers, or

@@ -282,9 +282,11 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
     } = *cx;
     let has_wv = &stable.has_wv;
     let has_wk = &stable.has_wk;
+    let has_q_norm = &stable.has_q_norm;
     let has_k_norm = &stable.has_k_norm;
     let has_sinks = &stable.has_sinks;
     let has_disk_wqkv = &stable.has_disk_wqkv;
+    let has_attn_gate = &stable.has_attn_gate;
     let fuse_gu = stable.fuse_gu;
     let shexp_wgu = stable.shexp_wgu;
     let fuse_qkv = stable.fuse_qkv;
@@ -311,9 +313,11 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
             c,
             has_wv,
             has_wk,
+            has_q_norm,
             has_k_norm,
             has_sinks,
             has_disk_wqkv,
+            has_attn_gate,
             fuse_qkv,
             fuse_gu,
             shexp_wgu,
@@ -639,8 +643,40 @@ pub(super) fn session_stable(
     let has_wk: Vec<bool> = (0..c.n_layer)
         .map(|l| loads_kv_tensor(l, "attn_k.weight"))
         .collect();
+    let has_q_norm: Vec<bool> = (0..c.n_layer)
+        .map(|l| {
+            if c.step35 {
+                g.tensors()
+                    .iter()
+                    .any(|t| t.name == format!("blk.{l}.attn_q_norm.weight"))
+            } else {
+                c.qk_norm
+            }
+        })
+        .collect();
     let has_k_norm: Vec<bool> = (0..c.n_layer)
-        .map(|l| loads_kv_tensor(l, "attn_k_norm.weight"))
+        .map(|l| {
+            if c.step35 {
+                g.tensors()
+                    .iter()
+                    .any(|t| t.name == format!("blk.{l}.attn_k_norm.weight"))
+            } else {
+                loads_kv_tensor(l, "attn_k_norm.weight")
+            }
+        })
+        .collect();
+    let has_attn_gate: Vec<bool> = (0..c.n_layer)
+        .map(|l| {
+            if c.lfm3 {
+                !c.is_shortconv_layer(l)
+            } else if c.step35 {
+                g.tensors()
+                    .iter()
+                    .any(|t| t.name == format!("blk.{l}.attn_gate.weight"))
+            } else {
+                false
+            }
+        })
         .collect();
     let has_sinks: Vec<bool> = (0..c.n_layer)
         .map(|l| {
@@ -705,6 +741,8 @@ pub(super) fn session_stable(
             // others. `rope_dim` is never more than the head dimension.
             let (sized_by, dim) = if c.gemma4 || c.lfm3 {
                 ("attention head dimension", c.head_dim)
+            } else if c.step35 {
+                ("max layer rope dimension", c.rope_dim.max(c.rope_dim_swa))
             } else {
                 ("rope.dimension_count", c.rope_dim)
             };
@@ -820,9 +858,11 @@ pub(super) fn session_stable(
     Ok(SessionStable {
         has_wv,
         has_wk,
+        has_q_norm,
         has_k_norm,
         has_sinks,
         has_disk_wqkv,
+        has_attn_gate,
         out_scale,
         dec_out_scale,
         rope_freqs,

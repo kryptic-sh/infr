@@ -71,8 +71,13 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
     // convolution, MLA and V4.
     let attn = !delta && !shortconv && !c.deepseek2 && !c.deepseek4;
     let ple_layer = c.is_qwen4exp_ple_layer(l);
-    let (hd, nkv, nff) = (c.layer_head_dim(l), c.layer_n_kv(l), c.layer_n_ff(l));
-    let (qrow, kvrow) = (c.n_head * hd, nkv * hd);
+    let (hd, nkv, nh, nff) = (
+        c.layer_head_dim(l),
+        c.layer_n_kv(l),
+        c.layer_n_head(l),
+        c.layer_n_ff(l),
+    );
+    let (qrow, kvrow) = (nh * hd, nkv * hd);
     let dual_moe = c.dual_moe();
     let moe_layer = !dual_moe && c.moe.is_some() && c.is_moe_layer(l);
     let dense_ffn = !moe_layer;
@@ -128,8 +133,8 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "attn_output.bias" if attn && c.attn_output_bias => vec![ne],
         "attn_sinks.weight" if attn && (c.gpt_oss || c.mimo2) => vec![c.n_head],
         "attn_sub_norm.weight" if attn => vec![qrow],
-        // LFM3's per-head output gate: one logit per head (`Op::HeadGate`).
-        "attn_gate.weight" if attn && c.lfm3 => vec![ne, c.n_head],
+        // LFM3's and step35's per-head output gate: one logit per head (`Op::HeadGate`).
+        "attn_gate.weight" if attn && (c.lfm3 || c.step35) => vec![ne, nh],
         // qwen35 gated-DeltaNet linear-attention mixer.
         "attn_qkv.weight" if delta => vec![ne, c.q35_conv_channels()],
         "attn_gate.weight" if delta => vec![ne, c.ssm_d_inner],

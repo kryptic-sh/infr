@@ -220,7 +220,8 @@ impl MetalBackend {
         else {
             unreachable!("`run_op` sends only `Op::GatedAct` here");
         };
-        policy::check_gated_clamp("GatedAct", act, swiglu_clamp).map_err(Error::Unsupported)?;
+        let swiglu_clamp =
+            policy::check_gated_clamp("GatedAct", act, swiglu_clamp).map_err(Error::Unsupported)?;
         let (rows, nff) = (rows as usize, nff as usize);
         let bg = self.ensure_device(r, gate)?;
         let bu = self.ensure_device(r, up)?;
@@ -263,7 +264,7 @@ impl MetalBackend {
         else {
             unreachable!("`run_op` sends only `Op::GatedActFused` here");
         };
-        policy::check_gated_clamp("GatedActFused", act, swiglu_clamp)
+        let swiglu_clamp = policy::check_gated_clamp("GatedActFused", act, swiglu_clamp)
             .map_err(Error::Unsupported)?;
         let (rows, nff) = (rows as usize, nff as usize);
         let bg = self.ensure_device(r, gu)?;

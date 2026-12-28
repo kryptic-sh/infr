@@ -79,7 +79,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   default `false`, on for discrete Intel Arc Xe1 (DG2) cards under Mesa ANV)**:
   decode takes a build of `native_mmv_mrow.comp` compiled for one row
   (`native_mmv_mrow_*_m1`) instead of the four-row one. On an Arc A750, the only
-  card tested, the output is the same, and Qwen3-0.6B, Qwen3-1.7B and gemma-3-1b
+  card timed, the output is the same, and Qwen3-0.6B, Qwen3-1.7B and gemma-3-1b
   `Q4_K_M` decode 1.01 to 1.07 times as fast. Weights in other formats keep
   their kernels and their speed.
 - **Reasoning on or off, and how hard, per chat request**: `reasoning_effort`
@@ -127,7 +127,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   that the previous default failed. Other formats pay for it: Q4_0 and IQ4_XS
   prompts run at 0.56 to 0.63 of the previous speed at short context and about
   0.95 at 16k, Q8_0 at 0.94 to 1.01, and Q4_K_M prompts of 32 or 64 tokens at
-  about 0.83.
+  about 0.83. Set `INFR_TUNE=gemm.mmq_lo@q4_0=false` (or
+  `gemm.mmq_lo@iq4_xs=false`) to keep that format on one code.
 - **Vulkan: compute barriers name storage accesses only.** On a Vulkan 1.3
   device the barrier between dependent dispatches uses `synchronization2` and
   orders storage reads and writes, where it named every kind of shader read

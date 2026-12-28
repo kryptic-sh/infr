@@ -17,11 +17,12 @@ remote; none is on `main`.
 
 - **infr-linux-9060xt:** `mxaddict-pc/three-step-gate` (one review done, its
   findings open), then `mxaddict-pc/gate-switch` (not to land as it is: it still
-  switches the integrated Xe1 and the MX550), then steps 1 and 5 of "Faster
-  tests" in [`computed-limits`](../plan/computed-limits.md).
+  switches the integrated Xe1 and the MX550), Qwen3.8-27B's check beside them,
+  then steps 1 and 5 of "Faster tests" in
+  [`computed-limits`](../plan/computed-limits.md).
 - **infr-windows-9060xt:** prompt reuse on the CPU;
   `mxaddict-pc/large-activations-v2` (not built since its last rebase), then
-  steps 2 and 4 of "Faster tests".
+  step 2 of "Faster tests", `mistral3`, and step 4.
 - **infr-linux-intel-xe1-mx550:** the sweeps of both cards, then the proof that
   step 3 of "Faster tests" needs.
 - **mxaddict-pc:** landing; with its cards free, the RX 7900 XTX's 8B
@@ -52,9 +53,15 @@ free machine takes its highest item.
      [`flash-fold-fresh-acc-spread`](flash-fold-fresh-acc-spread.md);
    - unblocking these: plan 23's S9 (`intel/tolerance-stack`, not on `main`),
      then plan 41's S1 verification and S2a.
-2. **Models.** `gpt-oss` (plan 58), under way; the GPU fix for large activations
-   ([`gpu-large-activation-overflow`](gpu-large-activation-overflow.md)), then
-   plan 52's S2 and the rest of the plan README's order.
+2. **Models.** Qwen3.8-27B's check ([plan 33](../plan/33-qwen38-support.md),
+   Stage A: the logits on infr-linux-9060xt, with a quant that fits 16 GB, the
+   18 GB `Q4_K_M` streamed on both 16 GB cards, as the test of a dense model
+   that does not fit, and its resident benchmark on the RX 7900 XTX), then
+   `mistral3` (plan 52's S2, on infr-windows-9060xt), then `qwen4exp` (plan 33's
+   Stage C, on infr-linux-9060xt), then the rest of the plan README's order. The
+   GPU fix for large activations
+   ([`gpu-large-activation-overflow`](gpu-large-activation-overflow.md)) comes
+   first, as accuracy.
 3. **Speed gaps** (worst cells are in each `docs/perf/devices/` page's lagging
    table): Qwen3.6-35B-A3B prefill (short turns, 8k to 32k, and at depth) on the
    XTX ([`qwen36-deep-prefill-xtx`](qwen36-deep-prefill-xtx.md)); ERNIE F16 on
@@ -140,8 +147,7 @@ of coders is a start: each session adjusts it to what its machine carries.
 - **infr-linux-9060xt:** the
   [latent attention's prefill](../plan/latent-attention-prefill.md); the submit
   limit for the kernels in [`work-bound-gaps`](work-bound-gaps.md); byte ranges
-  in the precision log; plan 60's S1, then S5; plan 52's S2 (`mistral3`); plan
-  41's S1 verification;
+  in the precision log; plan 60's S1, then S5; plan 41's S1 verification;
   [`float-prefill-tile-formats`](float-prefill-tile-formats.md) (landed as
   `60b4e837a`; the miss and the order A/B are left);
   [`rdna4-route-tests-rerun`](rdna4-route-tests-rerun.md);

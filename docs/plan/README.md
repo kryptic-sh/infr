@@ -16,26 +16,31 @@ GPU seam test.
 
 ### Post-perf model priority order
 
-The owner-approved order (2026-12-26), now that the perf wave has landed:
+The owner-approved order (2026-12-26; Qwen moved up on 2026-12-28), now that the
+perf wave has landed:
 
-1. Mistral Small 4 & Mistral 3 / Ministral 3 / Devstral (`mistral4`, `mistral3`
-   — Plan 52 S1–S2)
-2. OpenAI gpt-oss-20b / gpt-oss-120b (`gpt-oss` — Plan 58)
-3. Qwen3.8 / Qwen4 (`qwen35`, `qwen35moe`, `qwen4exp` — Plan 33)
-4. DeepSeek-V4.1 / V4.1-Flash (+ remaining `deepseek4` — Plan 58 / Plan 09)
-5. Tencent Hunyuan-Dense, Hunyuan-MoE & `hy_v3` (`hunyuan-dense`, `hunyuan-moe`,
+1. Qwen3.8-27B (`qwen35` — Plan 33 Stage A): expected to load as it is, so a
+   check against llama.cpp, tolerance rows and a benchmark
+2. Mistral 3 / Ministral 3 / Devstral (`mistral3` — Plan 52 S2); `mistral4` (S1)
+   has landed, its check from a real file is in the backlog
+3. Qwen4-35B-A3B and Qwen3.8-Flash-Next (`qwen4exp` — Plan 33 Stage C)
+4. The rest of OpenAI gpt-oss: experts split between card and host, and the 120b
+   (`gpt-oss` — Plan 58 S2); gpt-oss-20b's tolerance case counts as accuracy
+   work and does not wait for this place
+5. DeepSeek-V4.1 / V4.1-Flash (+ remaining `deepseek4` — Plan 58 / Plan 09)
+6. Tencent Hunyuan-Dense, Hunyuan-MoE & `hy_v3` (`hunyuan-dense`, `hunyuan-moe`,
    `hy_v3` — Plan 57 Track 1)
-6. Tencent Hy4 / Hy4-Flash / Hy4.1-Flash (+ `hunyuan_vl` — Plan 57 Track 2–3)
-7. Kimi-K2/K2.5 tokenizer & MiniMax M2 (`deepseek2` `kimi-k2`, `minimax-m2` —
+7. Tencent Hy4 / Hy4-Flash / Hy4.1-Flash (+ `hunyuan_vl` — Plan 57 Track 2–3)
+8. Kimi-K2/K2.5 tokenizer & MiniMax M2 (`deepseek2` `kimi-k2`, `minimax-m2` —
    Plan 52 S3–S4)
-8. Z.ai GLM-5 / GLM-5.2 / GLM-5.3-Flash / GLM-5.4 & Mistral Large 4 (`glm-dsa`,
+9. Z.ai GLM-5 / GLM-5.2 / GLM-5.3-Flash / GLM-5.4 & Mistral Large 4 (`glm-dsa`,
    `glm5-next`, `mistral-large4` — Plan 52 S5, Plan 58, Plan 07)
-9. Kimi-Linear-48B-A3B -> Kimi K3 / K3.1 Pro (`kimi-linear`, `kimi-k3`,
-   `kimi-k31` — Plan 52 S6b, Plan 58)
-10. MiniMax M3 (`minimax-m3` — Plan 52 S6a)
-11. Step-3.5-Flash, Xiaomi MiMo-V2-Flash, ByteDance Seed-OSS-36B,
+10. Kimi-Linear-48B-A3B -> Kimi K3 / K3.1 Pro (`kimi-linear`, `kimi-k3`,
+    `kimi-k31` — Plan 52 S6b, Plan 58)
+11. MiniMax M3 (`minimax-m3` — Plan 52 S6a)
+12. Step-3.5-Flash, Xiaomi MiMo-V2-Flash, ByteDance Seed-OSS-36B,
     Qwen3-Next-80B-A3B (`step35`, `mimo2`, `seed_oss`, `qwen3next` — Plan 58)
-12. NVIDIA Nemotron-H / Nemotron-3 (`nemotron_h`, `nemotron_h_moe` — Plan 58)
+13. NVIDIA Nemotron-H / Nemotron-3 (`nemotron_h`, `nemotron_h_moe` — Plan 58)
 
 | Phase | What                                                                                                                                                                                                                 | Status                                                                                                                                                                                      |
 | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -1,4 +1,4 @@
-# Discrete Xe1 cards other than the A750 are untimed for the four discrete rows
+# Discrete Xe1 cards other than the A750 are untimed for the five discrete rows
 
 2026-12-27.
 
@@ -48,3 +48,12 @@ above:
   against default tuning.
 
 Untimed for that row on the A750 itself: files other than `Q4_K_M`.
+
+The decode row `intel-xe1-discrete-decode-combine-fast`
+(`attn_split.combine_fast`) matches the same cards and has the same gap. On
+another card, besides the gates above:
+
+- The combine must stay within its bound:
+  `INFR_DEV=Vulkan0 cargo test -p infr-vulkan --lib --release --locked -- --ignored --nocapture --test-threads 1 attn_combine_live_builds_match_their_emulation`.
+- Speed: the decode cells above with `INFR_TUNE=attn_split.combine_fast=false`
+  against default tuning.

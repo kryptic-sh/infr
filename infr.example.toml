@@ -439,7 +439,8 @@ replay = true # false records no decode replay tape
 # "attn_decode.short_pipeline" = "off"
 # The replayed split-K decode combines its partials in one pass over a third of the
 # shared memory, from scratch buffers packed to the most chunks a token can count
-# (bit-identical on the Arc A750 under ANV, Mesa 26.3.3). Default: false.
+# (bit-identical on the Arc A750 under ANV, Mesa 26.3.3). Default: false, except on
+# discrete Intel Xe1 under Mesa ANV.
 # "attn_split.combine_fast" = false
 # Small-m (rows > 1) static split-K pass 1 uses the row-major grid
 # (rows * group, n_chunks, nkv) (-DROWS_X builds of attn_partial.comp,

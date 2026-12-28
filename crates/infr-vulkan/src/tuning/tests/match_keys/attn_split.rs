@@ -168,6 +168,47 @@ fn the_decode_short_pipeline_is_on_for_a_discrete_xe1_at_head_dim_128_alone() {
     }
 }
 
+/// `attn_split.combine_fast` is on for a discrete Xe1 under Mesa ANV and off on every other fixture,
+/// and `INFR_TUNE` moves it either way.
+#[test]
+fn the_packed_combine_is_on_for_a_discrete_xe1_and_takes_an_override() {
+    for (id, f) in fixtures() {
+        let want = f.arch == "IntelXe1"
+            && f.driver.as_deref() == Some("INTEL_OPEN_SOURCE_MESA")
+            && !f.integrated;
+        let r = resolve_fixture(&id, &Config::default());
+        assert_eq!(r.tuning.attn_combine_fast, want, "{id}");
+        for on in [true, false] {
+            let tune = format!("attn_split.combine_fast={on}");
+            let r = resolve_fixture(&id, &env_cfg(&[("INFR_TUNE", &tune)]));
+            assert_eq!(r.tuning.attn_combine_fast, on, "{id}");
+        }
+    }
+}
+
+/// The row of `attn_split.combine_fast` needs the architecture, Mesa's driver and a discrete part:
+/// change one of them and the default holds.
+#[test]
+fn the_packed_combine_row_needs_a_discrete_xe1_under_mesa_anv() {
+    const KEY: &str = "attn_split.combine_fast";
+    let base = fixture("intel-arc-a750-anv");
+    let resolved = |facts: &DeviceFacts| {
+        let r = resolve_with(facts, &Config::default(), table::builtin(), None).unwrap();
+        value_of(&r, KEY)
+    };
+    let row = "row intel-xe1-discrete-decode-combine-fast";
+    assert_eq!(resolved(&base), ("true".into(), row.into()));
+    let mut windows = base.clone();
+    windows.driver = Some("INTEL_PROPRIETARY_WINDOWS".into());
+    let mut xe2 = base.clone();
+    xe2.arch = "IntelXe2";
+    let mut integrated = base;
+    integrated.integrated = true;
+    for facts in [windows, xe2, integrated] {
+        assert_eq!(resolved(&facts), ("false".into(), "default".into()));
+    }
+}
+
 /// Each value of `short_pipeline` reaches the head dims it names and no other, 512 included.
 #[test]
 fn short_pipeline_covers_the_head_dims_it_names() {

@@ -1,6 +1,6 @@
 device = "Intel(R) Arc(tm) A750 Graphics (DG2) (IntelXe1, INTEL_OPEN_SOURCE_MESA)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=false device_id=0x56a1 cu=28 subgroup=8-32 driver_version=0x6803003"
-hash = "d9bfcb01"
+hash = "8151b2a5"
 rows = [
   "intel-xe1-discrete-no-dp4a-kq [class row, contributor] sets gemm.dp4a_kq",
   "intel-xe1-discrete-gemm-mmq-wide [class row, contributor] sets gemm.mmq_wide",
@@ -12,6 +12,7 @@ rows = [
   "intel-xe1-discrete-attn-flash-cm8 [class row, contributor] sets attn_flash.cm8",
   "intel-xe1-discrete-mrow-untiled-int8 [class row, contributor] sets mmv_mrow.untiled_int8",
   "intel-xe1-discrete-decode-g4-rowsplit [class row, contributor] sets attn_decode.g4_rowsplit",
+  "intel-xe1-discrete-decode-combine-fast [class row, contributor] sets attn_split.combine_fast",
 ]
 
 [params]
@@ -166,7 +167,7 @@ rows = [
 "attn_split.decode_gqa_heads" = { value = "2", source = "default" }
 "attn_split.rows_x" = { value = "false", source = "default" }
 "attn_split.hd_spec" = { value = "true", source = "default" }
-"attn_split.combine_fast" = { value = "false", source = "default" }
+"attn_split.combine_fast" = { value = "true", source = "row intel-xe1-discrete-decode-combine-fast" }
 "attn_split.max_chunk" = { value = "1024", source = "fixed" }
 "attn_decode.enabled" = { value = "true", source = "default" }
 "attn_decode.short_pipeline" = { value = "hd128", source = "row intel-xe1-discrete-decode-short-pipeline" }

@@ -31,7 +31,12 @@ void main() {
         + gl_LocalInvocationID.x;
     if (p >= pc.n_pairs) { return; }
     uint e = tok_ids[p];
-    uint pos = offsets[e] + atomicAdd(fill[e], 1u);
+    // PROBE, never landed: the slot is the assignment's rank, not its arrival.
+    uint rank = 0u;
+    for (uint q = 0u; q < p; q++) { if (tok_ids[q] == e) { rank++; } }
+    atomicAdd(fill[e], 1u);
+    uint pos = offsets[e] + rank;
+
     bucket_rows[pos] = p / pc.n_used; // token row
     float w = tok_wts[p];
 #ifdef DSCALE

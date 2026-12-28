@@ -6,18 +6,50 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-29
+
 ### Breaking
 
-- **`infr_chat::OutputFormat` gains `Harmony`** and **`infr_chat::Marker`**
-  harmony's `Start`, `End`, `Channel`, `Message`, `Constrain`, `Return` and
-  `Call` (decoded as U+FDD5 to U+FDDB where a vocabulary has harmony's markers,
-  and removed from every other reply as U+FDD0 to U+FDD4 are).
-- **`infr_llama::tolerance::oracle::Mode` has a `Stored` variant**, for a
-  reference cache that serves stored entries only, without the canary.
-- **`SeamModel::bench_vulkan` takes a `rep_pause`**, the time it busy-waits
-  before each rep, and `BenchPlacement` gains the field `rep_pause`.
-- **`infr compare --standard --json` gives each round a `rep_pause_ms`**, `null`
-  where infr's reps did not pause.
+- **`infr serve` honours `parallel_tool_calls: false`**, which it ignored: the
+  reply carries the first tool call only, generation stops once that call is
+  complete (a bare-JSON call and a `response_format` reply run to their own
+  end), and a value that is not a bool is a `400`. `infr_server`'s `ChatRequest`
+  gains `parallel_tool_calls` and `GenParams` gains `single_tool_call`.
+- **Reasoning on or off, and how hard, per chat request:** `infr serve` acts on
+  `reasoning_effort` and `chat_template_kwargs.enable_thinking` of a
+  `/v1/chat/completions` request, which it ignored: they override
+  `sampling.think`, a bad value or a level the model cannot take is a `400`, and
+  any other key of `chat_template_kwargs` that asks for something is refused by
+  name
+  ([`docs/server.md`](https://github.com/kryptic-sh/infr/blob/v0.12.0/docs/server.md#reasoning-per-request)).
+  `infr_server`'s `ChatRequest` gains `reasoning_effort` and
+  `chat_template_kwargs`, and `GenParams` gains `thinking` (`ThinkingAsk`).
+  `infr_chat::render_chat_oai_thinking_with` takes `ThinkingVars` in place of
+  the `enable_thinking` bool, so that a render can name a `reasoning_effort`
+  too. What a chat template does with them is learnt by rendering it:
+  `infr_chat::thinking_support`, `Thinking`, `Effort`, and
+  `infr_llama::chat::OaiRenderer`'s `thinking_support`, `may_reason` and
+  `render_as`.
+- **`/v1/chat/completions` folds a later `system` or `developer` message** into
+  the turn beside it where the chat template does not render one wherever it
+  stands, as `/v1/messages` does. Such a request answered `400` with a template
+  that raises on one (Qwen3.5), and lost the message without a word with one
+  that drops it. Requests that worked give another prompt with a template that
+  moves one to the front (DeepSeek R1 and V3.1) or takes one at some places only
+  (`[user, system]` on gemma-3): each template gets one verdict, so that a
+  conversation's prompt only grows. One such request is now refused:
+  `[user, call, tool, system, user]` on Mistral-Small-3.2, which counted the
+  system message as the assistant's turn, fails as the same chat without it does
+  ("conversation roles must alternate"). With any of these templates, system
+  messages that open the conversation are joined into one with a blank line,
+  also where the template joined them itself (Hy3, without one). Templates that
+  take a later one wherever it stands, and requests with none, get the same
+  prompt as before
+  ([`docs/server.md`](https://github.com/kryptic-sh/infr/blob/v0.12.0/docs/server.md#system-messages-inside-a-conversation)).
+- **A chat template's refusal is repeated in part.** The `400` naming `messages`
+  carries the template's message as one line of up to 512 characters, a cut one
+  ending in `…`, and leaves it out where it reads as an unsupported parameter,
+  which a client takes as "drop the field".
 - **`infr compare` prints no ratio for a cell with slow reps:** a counted rep of
   either tool under half of that tool's fastest rep of the cell, counted or not.
   Its figures carry a `§`, the `--standard` ratio column and the end of the
@@ -26,6 +58,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   figure. `--standard --json` gives such a cell a `null` ratio and gains
   `slow_rep_share` at the top, `not_comparable` in every cell, `slow_reps` in
   every side that ran and `fastest_t_s` in every round.
+- **`infr_chat::OutputFormat` gains `Harmony`** and **`infr_chat::Marker`**
+  harmony's `Start`, `End`, `Channel`, `Message`, `Constrain`, `Return` and
+  `Call` (decoded as U+FDD5 to U+FDDB where a vocabulary has harmony's markers,
+  and removed from every other reply as U+FDD0 to U+FDD4 are).
+- **`infr_llama::tolerance::oracle::Mode` has a `Stored` variant**, for a
+  reference cache that serves stored entries only, without the canary.
+- **`SeamModel::bench_vulkan` takes a `rep_pause`**, the time it busy-waits
+  before each rep, and `BenchPlacement` gains the field `rep_pause`.
 - **`infr_core::graph::ArenaPlan::live_lower_bound` is a method**, not a field,
   so that planning an arena on every static forward no longer works it out.
 - **`infr_core::precision::Phase` gains `Denoise` and `PrecisionReport` gains a
@@ -54,41 +94,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Activation::SwigluOai` on a dense gated op. The Metal backend refuses them
   all. `infr_core::graph` gains `GatedFields`,
   `check_unimplemented_gated_fields`, `SWIGLU_OAI_ALPHA` and `SWIGLU_OAI_LIMIT`.
-- **`infr serve` honours `parallel_tool_calls: false`**, which it ignored: the
-  reply carries the first tool call only, generation stops once that call is
-  complete (a bare-JSON call and a `response_format` reply run to their own
-  end), and a value that is not a bool is a `400`. `infr_server`'s `ChatRequest`
-  gains `parallel_tool_calls` and `GenParams` gains `single_tool_call`.
-- **`infr_chat::render_chat_oai_thinking_with` takes `ThinkingVars`** in place
-  of the `enable_thinking` bool, so that a render can name a `reasoning_effort`
-  too.
-- **`infr serve` acts on `reasoning_effort` and
-  `chat_template_kwargs.enable_thinking`** of a chat request, which it ignored:
-  they override `sampling.think`, a bad value or a level the model cannot take
-  is a `400`, and any other key of `chat_template_kwargs` that asks for
-  something is refused by name. `infr_server`'s `ChatRequest` gains
-  `reasoning_effort` and `chat_template_kwargs`, and `GenParams` gains
-  `thinking` (`ThinkingAsk`).
-- **A chat template's refusal is repeated in part.** The `400` naming `messages`
-  carries the template's message as one line of up to 512 characters, a cut one
-  ending in `…`, and leaves it out where it reads as an unsupported parameter,
-  which a client takes as "drop the field".
 - **`infr_server::GenParams` gains `messages_api`, `thinking_beside_effort` and
   `unlisted_tools`**, set on the Messages route: the generator then leaves out
   reasoning the model cannot follow (`PreparedRequest::ignoring`) instead of
   refusing it, and lists `GenParams::prompt_tools` of the request's tools in the
-  prompt.
-- **`infr_server::GenParams` gains `stop_outside_reasoning`**, which matches the
-  stop sequences only outside the reply's reasoning. The chat and completions
-  routes leave it off.
+  prompt. It also gains `stop_outside_reasoning`, set on that route too, which
+  matches the stop sequences only outside the reply's reasoning; the chat and
+  completions routes leave it off.
 - **The tolerance gate accepts a model whose decode does not replay.**
   `infr_llama::tolerance::gate::Case` gains `decode_refusal`, the reason the
   backend is expected to refuse the replay for, and
   `infr_llama::seam::GreedyTail` gains `decode_refusal`, the reason it gave.
   `infr_vulkan::VulkanBackend::decode_refusal` reports it. `Case` also gains
   `emulated_prompts` (`gate::EmulatedPrompts`), the prompts scored against the
-  emulated CPU reference too. A case that leaves prompts out is refused under
-  the emulated gate (an opt-in YaRN rope).
+  emulated CPU reference too. Under an opt-in YaRN rope only the emulated gate
+  applies, so a case that leaves prompts out of it is refused there.
 - **`infr_llama::Config` gains the field `gpt_oss`.**
 - **`infr_core::emulate::order::Order` gains `CoopmatXe1`**, the order in which
   the matrix unit of an Intel Arc A750 adds on its 8x8x16 tile; an exhaustive
@@ -106,6 +126,59 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **OpenAI gpt-oss** (`gpt-oss`: gpt-oss-20b and 120b) loads and runs on the CPU
+  and on one Vulkan device with its experts resident: attention sinks,
+  alternating sliding-window layers, q/k/v and output biases and a biased routed
+  MoE. Paged or streamed experts, expert, tensor and pipeline parallelism, and
+  Metal refuse it. Its replies are read as OpenAI's harmony format
+  (`docs/server.md`, "Harmony format"), in `infr run` and on both chat APIs: the
+  `analysis` channel is reasoning, `final` and a `commentary` preamble are
+  content, and a message `to=functions.NAME` is a tool call; no header or marker
+  reaches the client. History goes to the template as llama.cpp puts it, and a
+  forced `tool_choice` and `response_format` constrain the call or the `final`
+  message, without reasoning first.
+- **`infr serve` speaks Anthropic's Messages API:** `POST /v1/messages`, plain
+  or with `stream: true` in Anthropic's events, and
+  `POST /v1/messages/count_tokens`, with tool use, `thinking`, `output_config`
+  and Anthropic's error shape. Claude Code can work on a model `infr serve`
+  hosts
+  ([Using Claude Code](https://github.com/kryptic-sh/infr/blob/v0.12.0/docs/server.md#using-claude-code)).
+  A stream opens before the request has a slot and is pinged while it is quiet.
+  An image becomes a note that the model cannot see it. A `document` or
+  `search_result` block is read as its text, and a document that holds none,
+  such as a PDF, becomes a note too. Claude Code's attribution line is left out
+  of `system`. Stop sequences are matched only outside reasoning, and a system
+  message inside `messages` takes `clear_at` and an effort of its own. Where the
+  chat template takes a system message only at the start, a later one is folded
+  into the turn beside it between `<system>` tags. A `thinking` or
+  `output_config.effort` the model cannot follow is left out and logged once,
+  not refused. Tool search works: a tool with `defer_loading` stays out of the
+  prompt, and a `tool_reference` in a tool result is read as the named tool's
+  definition and makes it callable, so the prompt's start stays the same. The
+  API key is also taken from `x-api-key`, on every route that needs one
+  ([`docs/server.md`](https://github.com/kryptic-sh/infr/blob/v0.12.0/docs/server.md#messages-the-anthropic-api)).
+- **`infr compare --standard --json-out <FILE>`** keeps the `--json` object in a
+  file while the run goes on, replaced whole before the first cell and after
+  every cell, so that a run that is killed or crashes leaves what it measured.
+  The object, on stdout and in the file, gains a `complete` flag: `false` while
+  the run goes on, and where it was stopped, with the cells not measured listed
+  as `not run: not reached` or `not run: stopped`.
+- **`infr bench --rep-pause-ms`** busy-waits before each rep with no GPU work
+  (Vulkan, off by default). The result line and `--json` show it where it was
+  set.
+- **One-row int8 decode GEMV for Q4_K and Q6_K weights (`mmv_mrow.m1_decode`;
+  default `false`, on for discrete Intel Arc Xe1 (DG2) cards under Mesa ANV)**:
+  decode takes a build of `native_mmv_mrow.comp` compiled for one row
+  (`native_mmv_mrow_*_m1`) instead of the four-row one. On an Arc A750, the only
+  card timed, the output is the same, and Qwen3-0.6B, Qwen3-1.7B and gemma-3-1b
+  `Q4_K_M` decode 1.01 to 1.07 times as fast. Weights in other formats keep
+  their kernels and their speed.
+- **Warp-tile cooperative-matrix prefill GEMMs for `Q2_0` and `PQ2_0`**, behind
+  the Vulkan tuning parameter `gemm.q2_warp@<format>` (`q2_0`, `pq2_0`; default
+  `false`, no row sets it): the `native_gemm_warp` narrow, split-K and wide
+  tiles and their fresh-accumulator twins (`gemm.coopmat_fresh_acc`), in place
+  of the 64x64 `native_gemm_q2_0` / `native_gemm_pq2_0` tile. `infr tune show`
+  and `tune list` print the two new lines, so the device's tuning hash changes.
 - **The tolerance gate can take its runs from any device:**
   `infr_llama::tolerance::gate` gains the `Device` trait, the calls it answers
   (`CtxCall`, `ForcedCall`, `DriverCall`, `TailCall`), `Live`, which answers
@@ -118,62 +191,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `'static` form. `infr_llama::tolerance::oracle` exports `encode_run`,
   `decode_run` and `weights_lines`, and `infr_vulkan` exports
   `resolve_infr_dev_index`.
-- **OpenAI gpt-oss** (`gpt-oss`: gpt-oss-20b and 120b) loads and runs on the CPU
-  and on one Vulkan device with its experts resident: attention sinks,
-  alternating sliding-window layers, q/k/v and output biases and a biased routed
-  MoE. Paged or streamed experts, expert, tensor and pipeline parallelism, and
-  Metal refuse it. Its replies are read as OpenAI's harmony format
-  (`docs/server.md`, "Harmony format"), in `infr run` and on both chat APIs: the
-  `analysis` channel is reasoning, `final` and a `commentary` preamble are
-  content, and a message `to=functions.NAME` is a tool call; no header or marker
-  reaches the client. History goes to the template as llama.cpp puts it, and a
-  forced `tool_choice` and `response_format` constrain the call or the `final`
-  message, without reasoning first.
-- **`infr bench --rep-pause-ms`** busy-waits before each rep with no GPU work
-  (Vulkan, off by default). The result line and `--json` show it where it was
-  set.
-- **One-row int8 decode GEMV for Q4_K and Q6_K weights (`mmv_mrow.m1_decode`;
-  default `false`, on for discrete Intel Arc Xe1 (DG2) cards under Mesa ANV)**:
-  decode takes a build of `native_mmv_mrow.comp` compiled for one row
-  (`native_mmv_mrow_*_m1`) instead of the four-row one. On an Arc A750, the only
-  card timed, the output is the same, and Qwen3-0.6B, Qwen3-1.7B and gemma-3-1b
-  `Q4_K_M` decode 1.01 to 1.07 times as fast. Weights in other formats keep
-  their kernels and their speed.
-- **Reasoning on or off, and how hard, per chat request**: `reasoning_effort`
-  and `chat_template_kwargs.enable_thinking` on `/v1/chat/completions`
-  (`docs/server.md`). What a chat template does with them is learnt by rendering
-  it: `infr_chat::thinking_support`, `Thinking`, `Effort`, and
-  `infr_llama::chat::OaiRenderer`'s `thinking_support`, `may_reason` and
-  `render_as`.
-- **`infr serve` speaks Anthropic's Messages API:** `POST /v1/messages`, plain
-  or with `stream: true` in Anthropic's events, and
-  `POST /v1/messages/count_tokens`, with tool use, `thinking`, `output_config`
-  and Anthropic's error shape. A stream opens before the request has a slot and
-  is pinged while it is quiet. An image becomes a note that the model cannot see
-  it. A `document` or `search_result` block is read as its text, and a document
-  that holds none, such as a PDF, becomes a note too. Claude Code's attribution
-  line is left out of `system`. Stop sequences are matched only outside
-  reasoning, and a system message inside `messages` takes `clear_at` and an
-  effort of its own. Where the chat template takes a system message only at the
-  start, a later one is folded into the turn beside it between `<system>` tags.
-  A `thinking` or `output_config.effort` the model cannot follow is left out and
-  logged once, not refused. Tool search works: a tool with `defer_loading` stays
-  out of the prompt, and a `tool_reference` in a tool result is read as the
-  named tool's definition and makes it callable, so the prompt's start stays the
-  same. The API key is also taken from `x-api-key`, on every route that needs
-  one ([`docs/server.md`](docs/server.md#messages-the-anthropic-api)).
-- **Warp-tile cooperative-matrix prefill GEMMs for `Q2_0` and `PQ2_0`**, behind
-  the Vulkan tuning parameter `gemm.q2_warp@<format>` (`q2_0`, `pq2_0`; default
-  `false`, no row sets it): the `native_gemm_warp` narrow, split-K and wide
-  tiles and their fresh-accumulator twins (`gemm.coopmat_fresh_acc`), in place
-  of the 64x64 `native_gemm_q2_0` / `native_gemm_pq2_0` tile. `infr tune show`
-  and `tune list` print the two new lines, so the device's tuning hash changes.
-- **`infr compare --standard --json-out <FILE>`** keeps the `--json` object in a
-  file while the run goes on, replaced whole before the first cell and after
-  every cell, so that a run that is killed or crashes leaves what it measured.
-  The object, on stdout and in the file, gains a `complete` flag: `false` while
-  the run goes on, and where it was stopped, with the cells not measured listed
-  as `not run: not reached` or `not run: stopped`.
 
 ### Changed
 
@@ -184,22 +201,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   7900 XTX under RADV; output is unchanged. Paged forwards keep
   `paging.early_submit_dispatches`, and `device.submit_dispatches = 0` alone no
   longer means one submit per forward.
-- **`/v1/chat/completions` folds a later `system` or `developer` message** into
-  the turn beside it where the chat template does not render one wherever it
-  stands, as `/v1/messages` does. Such a request answered `400` with a template
-  that raises on one (Qwen3.5), and lost the message without a word with one
-  that drops it. Requests that worked give another prompt with a template that
-  moves one to the front (DeepSeek R1 and V3.1) or takes one at some places only
-  (`[user, system]` on gemma-3): each template gets one verdict, so that a
-  conversation's prompt only grows. One such request is now refused:
-  `[user, call, tool, system, user]` on Mistral-Small-3.2, which counted the
-  system message as the assistant's turn, fails as the same chat without it does
-  ("conversation roles must alternate"). With any of these templates, system
-  messages that open the conversation are joined into one with a blank line,
-  also where the template joined them itself (Hy3, without one). Templates that
-  take a later one wherever it stands, and requests with none, get the same
-  prompt as before
-  ([`docs/server.md`](docs/server.md#system-messages-inside-a-conversation)).
 - **The CPU backend keeps its conversations' KV caches** (`INFR_DEV=cpu`,
   `infr run` and `infr serve` on a machine without a usable GPU): a turn reads
   only what follows the prefix its slot holds, where it read the whole
@@ -221,10 +222,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   fill and restores it, on the CPU and Vulkan benches. On Vulkan a card without
   room for the copy, and paged or streamed weights, still refill, as the Metal
   bench does for the models it cannot truncate.
-- Planning a forward's fusions costs less host time: each pass looks the
-  absorbed ops up only for an op of its own kind.
-- A prefill chunk's compile refuses decode replay at its attention rows, without
-  planning the KV fusions first.
+- **Planning a forward costs less host time:** each fusion pass looks the
+  absorbed ops up only for an op of its own kind, and a prefill chunk's compile
+  refuses decode replay at its attention rows without planning the KV fusions
+  first.
 - **Faster Q4_K_M prompts on discrete Intel Arc Xe1 (DG2) cards under Mesa ANV**
   (`gemm.dp4a_kq=false`, `gemm.mmq_wide=128x64`, `gemm.mmq_lo=true` on the 16
   formats other than `q2_0` and `pq2_0`): on an Arc A750, the only discrete card
@@ -247,10 +248,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   orders storage reads and writes, where it named every kind of shader read
   before. Mesa ANV answered the wider barrier with a second stalling flush of
   the constant and texture caches. Devices below Vulkan 1.3 keep the old
-  barrier. On an Arc A750 (Mesa ANV 26.3.3), decode is 1.6% to 6.4% faster in
-  the nine cells measured, and prefill is level.
-- **Vulkan: decode covers the indirect-dispatch read once per set of arguments**
-  instead of on every layer's attention pass.
+  barrier. Decode also covers the indirect-dispatch read once per set of
+  arguments instead of on every layer's attention pass. On an Arc A750 (Mesa ANV
+  26.3.3), decode is 1.6% to 6.4% faster in the nine cells measured, and prefill
+  is level.
 - **For library users: a generation the process's shutdown ends with an error
   returns `infr_core::Error::Aborted`**, not plain text: one stopped during its
   prompt's prefill, or inside a forward before its first token.
@@ -285,12 +286,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `ssm_beta_alpha` are read as `attn_qkv` and `attn_gate`, and `ssm_beta` and
   `ssm_alpha`, without a copy; `Gguf::tensors` lists the split names. The new
   `infr_gguf::qwen35_conv_channels` gives the rows of a DeltaNet `attn_qkv`.
-- **`infr compare` starts both tools from an idle card at depth** on a Vulkan
-  device. `llama-bench` restores its state before each rep with no shader work,
-  so on a card that clocks down its reps started cold while infr's followed each
-  other. infr's reps now pause as long as that restore, and the tables say so or
-  say that it was not read. Ratios at depth recorded before compare a busy infr
-  with an idle llama.cpp.
+- **Tool calls are read from a reply front to back.** Text quoted inside a
+  call's arguments is no longer read as a call where the format marks where the
+  argument ends, and calls written in different formats are returned in the
+  order they were written. A `<|"|>` string that is never closed ends the
+  reading of calls.
 - **Faster prompts on dense models that nearly fill VRAM and no false KV-spill
   warnings.** When a dense model's weights stay resident on a driver with a live
   memory budget (`VK_EXT_memory_budget`), the prefill chunk height is now chosen
@@ -302,9 +302,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   turns off chained decode, replies deep in a long context can be slower: about
   2% on one model measured on one Intel Arc A750, and not measured on other
   cards.
-- **`infr tune show` marks `memory.placement=system` a no-op on a single-heap
-  integrated GPU**, as on a discrete one, and gives the reason. It printed plain
-  `system` there, although the device uses `device_local`.
 - **A forced `tool_choice` and `response_format` switch reasoning off on a
   template that only `reasoning_effort: "none"` switches off**, which kept
   reasoning into the constrained reply's prompt: they were told
@@ -312,33 +309,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A matched stop sequence stays one past the request deadline.** A reply that
   a stop sequence ended while the deadline passed was reported as cut by the
   length limit (`finish_reason: "length"`), on chat and text completions.
-- A stop of `infr serve` or `infr multi` no longer fails a reply that has tokens
-  when it arrives inside a Vulkan forward, diffusion-gemma included: the reply
-  is sent with what it has, with `finish_reason: "length"`. A request the stop
-  ends before its first token is answered `503` (`overloaded_error` on the
-  Messages routes), or an error frame on a started stream, instead of a `500` or
-  an empty `length` reply.
-- An interrupted `infr bench` or `infr compare` no longer reports a rate for
-  work the stop cut short.
-- `infr serve` counts a request waiting to be prepared as waiting
+- **A stop of `infr serve` or `infr multi` no longer fails a reply that has
+  tokens** when it arrives inside a Vulkan forward, diffusion-gemma included:
+  the reply is sent with what it has, with `finish_reason: "length"`. A request
+  the stop ends before its first token is answered `503` (`overloaded_error` on
+  the Messages routes), or an error frame on a started stream, instead of a
+  `500` or an empty `length` reply.
+- **`infr serve` counts a request waiting to be prepared as waiting**
   (`infr_requests_waiting`, `/status`'s `requests.waiting`, the stats line's
   `queued`), where only the wait for a slot counted. The deadline warning of a
   streamed request now carries its `req` id.
-- **Tool calls are read from a reply front to back.** Text quoted inside a
-  call's arguments is no longer read as a call where the format marks where the
-  argument ends, and calls written in different formats are returned in the
-  order they were written. A `<|"|>` string that is never closed ends the
-  reading of calls.
+- **`GET /status` and `GET /metrics` report device memory for Metal and
+  DiffusionGemma models**, and a diffusion model's `ctx_per_slot` follows its
+  session when a longer turn reopens it, once that turn ends, rather than
+  staying at the size it first opened at.
+- **`infr compare` starts both tools from an idle card at depth** on a Vulkan
+  device. `llama-bench` restores its state before each rep with no shader work,
+  so on a card that clocks down its reps started cold while infr's followed each
+  other. infr's reps now pause as long as that restore, and the tables say so or
+  say that it was not read. `--standard --json` gives each round a
+  `rep_pause_ms`, `null` where infr's reps did not pause. Ratios at depth
+  recorded before compare a busy infr with an idle llama.cpp.
 - **`SIGINT` and `SIGTERM` stop `infr compare`.** It latched the signal and went
   on: a child that the signal ended was reported as that cell's error, and the
   next one started. Now no further process, retry or replacement run is started,
   and `--standard` still prints the whole plan, a cell cut in the middle keeping
   its whole rounds as `partial: stopped` with no ratio. The running child is not
   signalled; where only `compare` is, it waits for that run to end.
-- **`GET /status` and `GET /metrics` report device memory for Metal and
-  DiffusionGemma models**, and a diffusion model's `ctx_per_slot` follows its
-  session when a longer turn reopens it, once that turn ends, rather than
-  staying at the size it first opened at.
+- **An interrupted `infr bench` or `infr compare` no longer reports a rate** for
+  work the stop cut short.
+- **`infr tune show` marks `memory.placement=system` a no-op on a single-heap
+  integrated GPU**, as on a discrete one, and gives the reason. It printed plain
+  `system` there, although the device uses `device_local`.
 - **Vulkan refuses a graph whose bound buffers do not fit, before anything is
   recorded:** a tensor nothing binds, a buffer another backend allocated, one
   shorter than its tensor, and an op that writes a weight.
@@ -9820,7 +9822,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   pointer dereference in the `fmt::Pointer` impl for `Atomic`/`Shared`). Reached
   through `rayon`, so it applies to every CPU-backend build.
 
-[Unreleased]: https://github.com/kryptic-sh/infr/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/kryptic-sh/infr/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/kryptic-sh/infr/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/kryptic-sh/infr/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/kryptic-sh/infr/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/kryptic-sh/infr/compare/v0.9.1...v0.10.0

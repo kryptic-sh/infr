@@ -8,6 +8,7 @@ mod generator;
 #[cfg(test)]
 #[path = "serve/messages_tests.rs"]
 mod messages_tests;
+mod prepare;
 mod reply;
 mod stops;
 #[cfg(test)]
@@ -20,9 +21,8 @@ mod thinking_tests;
 
 use crate::*;
 use generator::{GenBackend, ParallelGenerator, SeamGenerator};
-use reply::{
-    Prepared, count_completion_tokens, prepare_for_server, run_chat, run_completion, run_prepared,
-};
+use prepare::{Prepared, prepare_for_server};
+use reply::{count_completion_tokens, run_chat, run_completion, run_prepared};
 
 /// Decode `org/repo` from a Hugging Face Hub cache snapshot directory
 /// (`.../models--<org>--<repo>/snapshots/<commit>`). Returns `None` for any other path.

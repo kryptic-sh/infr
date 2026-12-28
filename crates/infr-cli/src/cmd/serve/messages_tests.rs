@@ -5,7 +5,7 @@ use std::sync::Arc;
 use infr_chat::{Effort, Thinking};
 use infr_server::{GenParams, ThinkingAsk};
 
-use super::reply::{prepare, render_without_what_fails};
+use super::prepare::{prepare, render_without_what_fails};
 use super::tests::{
     ScriptBackend, cached_qwen3_0_6b, http_post, serve_on_cpu, user_hi, weather_tools,
 };

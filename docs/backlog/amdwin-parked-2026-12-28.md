@@ -17,9 +17,6 @@ The PC went offline with this work open. Every branch is pushed.
   and 17,697 tokens; `infr serve` with tool calls on a card; decode speed;
   rebase onto `main` and the light gate, which has not run on either commit.
   infr-linux-9060xt takes this over; the Windows driver's runs stay here.
-- **`windows-9060xt/serve-reply-split`** (`b138aaaf2`): the split of the
-  server's `reply.rs`, a move. Left: one ambiguous doc link (`prepare`, a
-  function and a module), the doc check, a review, a rebase.
 - Not started: the largest `Linear` inputs per model for
   [the activation scale plan](../plan/coopmat-activation-scale.md), the slowest
   GPU tests ([computed limits](../plan/computed-limits.md), "Faster tests"), and

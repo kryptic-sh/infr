@@ -4,7 +4,7 @@ use infr_chat::{Effort, Thinking, ToolCall};
 use infr_server::{GenParams, ThinkingAsk};
 
 use super::messages_tests::{SYSTEM_FIRST, chat_message, post};
-use super::reply::prepare;
+use super::prepare::prepare;
 use super::tests::{ScriptBackend, weather_tools};
 
 /// Renders no system or `developer` message but the first message, and says nothing of the ones

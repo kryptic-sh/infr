@@ -6,7 +6,8 @@ use std::sync::{Arc, atomic::AtomicBool};
 use infr_chat::{Delta, Effort, Thinking};
 use infr_server::{ChatGenerator, GenParams, ThinkingAsk};
 
-use super::reply::{prepare, prepare_for_server, run_chat};
+use super::prepare::{prepare, prepare_for_server};
+use super::reply::run_chat;
 use super::tests::{
     ScriptBackend, cached_qwen3_0_6b, http_post, serve_on_cpu, user_hi, weather_tools,
 };

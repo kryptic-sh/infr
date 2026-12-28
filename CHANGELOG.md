@@ -11,6 +11,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_chat::fold_system_messages` takes a third argument**,
   `renders_tool_result`: whether the template renders a `tool` result message,
   so a folded system message is kept out of a result the template drops.
+- **`ToolConstrainer::response_constraint` and `OaiRenderer::response_constraint`
+  take `single_tool_call`**, a `bool` limiting the grammar's tool-call branch to
+  at most one call (`OaiRenderer::encode_ids` is added as well).
 
 ### Added
 
@@ -43,6 +46,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A `response_format` reply with `parallel_tool_calls: false` (or
+  `disable_parallel_tool_use`) stops at its first tool call.** The request
+  grammar now admits at most one call across tagged and Mistral formats (harmony
+  already admitted one at most), so generation ends at the first call instead of
+  generating dropped calls counted in `usage`.
 - **A folded system message or a tool result is no longer lost with two
   templates.** The chat route probes whether the template renders a `tool`
   result (`infr_chat::renders_tool_result`, `OaiRenderer::renders_tool_result`)

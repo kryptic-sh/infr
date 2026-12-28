@@ -104,6 +104,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   turns off chained decode, replies deep in a long context can be slower: about
   2% on one model measured on one Intel Arc A750, and not measured on other
   cards.
+- **`infr tune show` marks `memory.placement=system` a no-op on a single-heap
+  integrated GPU**, as on a discrete one, and gives the reason. It printed plain
+  `system` there, although the device uses `device_local`.
 
 ## [0.11.0] - 2026-12-28
 

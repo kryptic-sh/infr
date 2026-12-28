@@ -296,6 +296,24 @@ impl VulkanBackend {
         MAX_STORAGE_BUFFER_RANGE
             .fetch_min(props.limits.max_storage_buffer_range, Ordering::Relaxed);
 
+        // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
+        // destroyed.
+        let mem_props = unsafe { instance.get_physical_device_memory_properties(physical_device) };
+        let storage_type_bits = probe_buffer_type_bits(&device, BUFFER_USAGE)?;
+        let bda_type_bits = probe_buffer_type_bits(
+            &device,
+            BUFFER_USAGE | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+        )?;
+        let memory_plan = memory_plan::MemoryPlan::resolve(
+            &mem_props,
+            caps.unified_memory,
+            storage_type_bits,
+            bda_type_bits,
+            tuned.upload.into(),
+            tuned.placement.into(),
+        );
+        let placement_noop = memory_plan.note_placement_noop(&mut tuning_report);
+
         let SubmitBudget {
             submit_split_disabled,
             slow_device,
@@ -330,38 +348,11 @@ impl VulkanBackend {
             has_ext_sem,
         );
 
-        // SAFETY: `physical_device` was enumerated from `instance`, the process's, which is never
-        // destroyed.
-        let mem_props = unsafe { instance.get_physical_device_memory_properties(physical_device) };
-        let storage_type_bits = probe_buffer_type_bits(&device, BUFFER_USAGE)?;
-        let bda_type_bits = probe_buffer_type_bits(
-            &device,
-            BUFFER_USAGE | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
-        )?;
-        let memory_plan = memory_plan::MemoryPlan::resolve(
-            &mem_props,
-            caps.unified_memory,
-            storage_type_bits,
-            bda_type_bits,
-            tuned.upload.into(),
-            tuned.placement.into(),
-        );
-        if tuned.placement == tuning::MemoryPlacement::System
-            && memory_plan.placement_mode() != memory_plan::PlacementMode::System
-        {
-            if !caps.unified_memory {
-                tracing::info!(
-                    "[infr] vulkan: memory.placement=system is a no-op on discrete GPU ({}); \
-                     using device_local",
-                    caps.name,
-                );
-            } else {
-                tracing::info!(
-                    "[infr] vulkan: memory.placement=system is a no-op on {} (no non-device-local \
-                     system memory type); using device_local",
-                    caps.name,
-                );
-            }
+        if let Some(why) = placement_noop {
+            tracing::info!(
+                "[infr] vulkan: memory.placement=system is a no-op on {}: {why}",
+                caps.name,
+            );
         }
         if cfg.prof.vram {
             tracing::info!("{}", memory_plan.dump(&caps.name));

@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ash::vk;
 use heapr_vulkan::{Location, memory_type_for};
 
+use crate::tuning::TuningReport;
 use crate::{
     fmt_bytes, heap_counted, host_mappable, reported_heaps, reported_types, system_ring_type,
 };
@@ -738,6 +739,23 @@ impl MemoryPlan {
     /// Resolved buffer placement mode (`device_local` or `system`).
     pub const fn placement_mode(&self) -> PlacementMode {
         self.placement_mode
+    }
+
+    /// Where `system` placement was asked for and did not resolve, marks `memory.placement` in
+    /// `report` as a no-op and returns the reason, for the log line that says the same.
+    pub(crate) fn note_placement_noop(&self, report: &mut TuningReport) -> Option<&'static str> {
+        if self.placement_setting != PlacementSetting::System
+            || self.placement_mode == PlacementMode::System
+        {
+            return None;
+        }
+        let why = if self.unified_memory {
+            "no non-device-local system memory type, uses device_local"
+        } else {
+            "discrete GPU uses device_local"
+        };
+        report.note("memory.placement", &format!("no-op: {why}"));
+        Some(why)
     }
 
     /// Static metadata for every reported Vulkan memory heap, indexed by heap index.
@@ -1766,6 +1784,72 @@ mod tests {
         assert_eq!(raphael.counted_used(), 0);
     }
 
+    /// What the plan resolved from `placement` (`memory.placement`) on `props` leaves in a tuning
+    /// report: the reason it returns, and the parameter's source text.
+    fn placement_note(
+        props: &vk::PhysicalDeviceMemoryProperties,
+        unified_memory: bool,
+        placement: &str,
+    ) -> (Option<&'static str>, String) {
+        let mut cfg = infr_core::config::Config::default();
+        cfg.kernels.vulkan.tune.pin("memory.placement", placement);
+        let facts = crate::tuning::tests::fixture("unknown");
+        let resolved = crate::tuning::resolve::resolve_with_file(&facts, &cfg, None).unwrap();
+        let mut report = resolved.report;
+        let plan = MemoryPlan::resolve(
+            props,
+            unified_memory,
+            0b111111,
+            0b111111,
+            UploadSetting::Auto,
+            resolved.tuning.placement.into(),
+        );
+        let why = plan.note_placement_noop(&mut report);
+        let param = report.params.iter().find(|p| p.key == "memory.placement");
+        (
+            why,
+            param
+                .expect("memory.placement is a parameter")
+                .source
+                .clone(),
+        )
+    }
+
+    #[test]
+    fn a_system_placement_that_does_not_resolve_is_noted_with_its_reason() {
+        let one_heap = props_one_heap_per_type(&[(DL | HV | HC | CA, true)]);
+        let (why, source) = placement_note(&one_heap, true, "system");
+        let why = why.expect("a one-heap integrated GPU is a no-op");
+        assert_eq!(
+            why,
+            "no non-device-local system memory type, uses device_local"
+        );
+        assert!(source.ends_with(&format!("; no-op: {why}")), "{source}");
+
+        let (why, source) = placement_note(&props_rebar_realistic(), false, "system");
+        let why = why.expect("a discrete GPU is a no-op");
+        assert_eq!(why, "discrete GPU uses device_local");
+        assert!(source.ends_with(&format!("; no-op: {why}")), "{source}");
+    }
+
+    #[test]
+    fn a_system_placement_that_takes_effect_or_was_not_asked_for_is_not_noted() {
+        let (why, source) = placement_note(&props_radv_raphael(), true, "system");
+        assert_eq!(why, None);
+        assert!(!source.contains("no-op"), "{source}");
+
+        let one_heap = props_one_heap_per_type(&[(DL | HV | HC | CA, true)]);
+        for (props, unified_memory) in [
+            (one_heap, true),
+            (props_radv_raphael(), true),
+            (props_rebar_realistic(), false),
+        ] {
+            let (why, source) = placement_note(&props, unified_memory, "device_local");
+            assert_eq!(why, None);
+            assert!(!source.contains("no-op"), "{source}");
+        }
+    }
+
     #[test]
     fn placement_mode_resolves_system_on_two_heap_uma_and_falls_back_on_single_heap_and_discrete() {
         // RADV Raphael two-heap UMA: System puts Weights/KvCache/Activations/PagerArena in type 2
@@ -2032,6 +2116,18 @@ mod tests {
                 }
                 _ => {}
             }
+            // The setting is read from the plan, so that a tuning row that selects `system` is
+            // covered too.
+            let noop = plan.placement_setting() == PlacementSetting::System
+                && plan.placement_mode() != PlacementMode::System;
+            let source = &be
+                .tuning_report()
+                .params
+                .iter()
+                .find(|p| p.key == "memory.placement")
+                .expect("memory.placement is a parameter")
+                .source;
+            assert_eq!(source.contains("no-op: "), noop, "{source}");
 
             for h in 0..plan.heaps().len() {
                 assert_eq!(plan.heap_used(h), 0, "heap {h} should start at 0");

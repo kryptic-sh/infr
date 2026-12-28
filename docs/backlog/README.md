@@ -366,7 +366,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 ## Server and CLI
 
 - [Cancelling a DiffusionGemma request has never been tried on a live server](diffusion-cancel-live-server.md)
-- [Two templates still lose text around a system message](folded-system-message-gaps.md)
 - [CLI, hub, chat templates and platform crate, 2026-11-12: fixed and left](hub-and-chat-leftovers.md)
 - [Untested parts of the logprobs and completions routes](logprobs-routes-untested.md)
 - [`/v1/messages`: what a client may still meet](messages-api-leftovers.md)

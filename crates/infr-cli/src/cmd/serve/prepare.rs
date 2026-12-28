@@ -102,16 +102,28 @@ pub(super) fn prepare(
         .iter()
         .skip(1)
         .any(|m| infr_chat::is_system_role(&m.role))
-        && be.renderer().takes_later_system() == Some(false)
     {
-        // Text after tool results is one turn with them on the Messages API alone.
-        let after_tool = if params.messages_api {
-            infr_chat::UserTurnAfterToolNote::JoinsToolResult
+        if be.renderer().takes_later_system() == Some(false) {
+            // Text after tool results is one turn with them on the Messages API alone.
+            let after_tool = if params.messages_api {
+                infr_chat::UserTurnAfterToolNote::JoinsToolResult
+            } else {
+                infr_chat::UserTurnAfterToolNote::StaysApart
+            };
+            // A template that renders no tool result would lose a note folded into one.
+            let renders_tool_result = be.renderer().renders_tool_result() != Some(false);
+            folded = infr_chat::fold_system_messages(messages, after_tool, renders_tool_result);
+            &folded[..]
+        } else if be.renderer().renders_tool_result() == Some(true)
+            && be.renderer().renders_tool_result_across_system() == Some(false)
+        {
+            // The template takes later system messages where they stand, yet drops a tool
+            // result that one parts from its call: fold only the systems inside that exchange.
+            folded = infr_chat::fold_system_messages_in_tool_exchanges(messages);
+            &folded[..]
         } else {
-            infr_chat::UserTurnAfterToolNote::StaysApart
-        };
-        folded = infr_chat::fold_system_messages(messages, after_tool);
-        &folded[..]
+            messages
+        }
     } else {
         messages
     };

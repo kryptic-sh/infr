@@ -203,6 +203,19 @@ impl OaiRenderer {
         infr_chat::takes_later_system(self.template()?)
     }
 
+    /// Whether the chat template renders a `tool` result message, `None` where it is not known
+    /// (see [`infr_chat::renders_tool_result`]).
+    pub fn renders_tool_result(&self) -> Option<bool> {
+        infr_chat::renders_tool_result(self.template()?)
+    }
+
+    /// Whether the chat template renders a `tool` result message when a system message stands
+    /// between the call and the result, `None` where it is not known
+    /// (see [`infr_chat::renders_tool_result_across_system`]).
+    pub fn renders_tool_result_across_system(&self) -> Option<bool> {
+        infr_chat::renders_tool_result_across_system(self.template()?)
+    }
+
     /// Whether the model may reason, by its template and vocabulary
     /// (see [`infr_chat::may_reason`]).
     pub fn may_reason(&self) -> bool {

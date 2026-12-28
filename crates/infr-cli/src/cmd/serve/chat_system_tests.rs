@@ -162,6 +162,109 @@ fn a_user_turn_after_a_noted_tool_result_stays_the_users_on_chat_alone() {
     }
 }
 
+/// A template that ignores `tool` messages, as rwkv-world's does: a system message is rendered
+/// at the front, `user` and non-empty `assistant` turns in place.
+const IGNORES_TOOL_RESULTS: &str = "{% for m in messages %}{% if m.role == 'system' %}\
+    System:{{ m.content }}\n{% endif %}{% endfor %}\
+    {% for m in messages %}{% if m.role == 'user' %}\
+    User:{{ m.content }}\n{% endif %}\
+    {% if m.role == 'assistant' and m.content %}\
+    Assistant:{{ m.content }}\n{% endif %}{% endfor %}";
+
+/// A later system message is not lost in a tool result the template does not render.
+#[test]
+fn a_noted_tool_result_keeps_its_note_when_the_template_ignores_tool_results() {
+    let be = ScriptBackend::with_template(IGNORES_TOOL_RESULTS, true, &["ok"]);
+    let tools = weather_tools();
+    let note = "<system>\na note\n</system>";
+    let prepared = |messages: &[infr_chat::ChatMessage]| {
+        prepare(&be, messages, Some(&tools), None, &GenParams::default())
+            .expect("prepared")
+            .prompt
+    };
+    // No turn follows the noted result: the note is a user turn of its own.
+    let messages = [
+        chat_message("user", "What is the weather?"),
+        calling("Look."),
+        result("call", "sun"),
+        chat_message("system", "a note"),
+        result("call", "rain"),
+    ];
+    let prompt = prepared(&messages);
+    assert_eq!(prompt.matches(note).count(), 1, "{prompt}");
+    assert!(prompt.contains(&format!("User:{note}")), "{prompt}");
+    // A user turn follows: the note goes in front of it.
+    let messages = [
+        chat_message("user", "What is the weather?"),
+        calling("Look."),
+        result("call", "sun"),
+        chat_message("system", "a note"),
+        chat_message("user", "And tomorrow?"),
+    ];
+    let prompt = prepared(&messages);
+    assert_eq!(prompt.matches(note).count(), 1, "{prompt}");
+    assert!(
+        prompt.contains(&format!("User:{note}\n\nAnd tomorrow?")),
+        "{prompt}"
+    );
+}
+
+/// A template that renders later system messages where they stand, yet like gemma-4's only
+/// renders a tool result directly after its call (or after another result of the same call).
+const TOOL_RESULT_ONLY_AFTER_CALL: &str = "\
+    {% set ns = namespace(ok=false) %}{% for m in messages %}\
+    {% if m.role == 'assistant' %}\
+    {% if m.tool_calls %}{% set ns.ok = true %}{% else %}{% set ns.ok = false %}{% endif %}\
+    {% if m.content %}A:{{ m.content }}\n{% endif %}\
+    {% elif m.role == 'tool' %}\
+    {% if ns.ok %}T:{{ m.content }}\n{% endif %}\
+    {% elif m.role == 'system' %}\
+    {% set ns.ok = false %}S:{{ m.content }}\n\
+    {% else %}\
+    {% set ns.ok = false %}U:{{ m.content }}\n{% endif %}{% endfor %}";
+
+/// A system message between a call and its result is folded into the result, while other later
+/// system messages stay where the template renders them.
+#[test]
+fn a_system_message_between_a_call_and_its_result_keeps_both_and_other_notes_in_place() {
+    let be = ScriptBackend::with_template(TOOL_RESULT_ONLY_AFTER_CALL, true, &["ok"]);
+    let tools = weather_tools();
+    let render = |messages: &[infr_chat::ChatMessage]| {
+        prepare(&be, messages, Some(&tools), None, &GenParams::default())
+            .expect("prepared")
+            .prompt
+    };
+    let messages = [
+        chat_message("user", "What is the weather?"),
+        calling("Look."),
+        chat_message("system", "between"),
+        result("call", "sun"),
+        chat_message("user", "And tomorrow?"),
+        chat_message("system", "later"),
+        chat_message("user", "Tomorrow too?"),
+    ];
+    let prompt = render(&messages);
+    assert!(
+        prompt.contains("T:<system>\nbetween\n</system>\n\nsun\n"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("S:later\n"), "{prompt}");
+    assert!(!prompt.contains("<system>\nlater\n</system>"), "{prompt}");
+    assert_eq!(prompt.matches("<system>").count(), 1, "{prompt}");
+    let messages = [
+        chat_message("user", "What is the weather?"),
+        calling("Look."),
+        result("call", "sun"),
+        chat_message("system", "between"),
+        result("call", "rain"),
+    ];
+    let prompt = render(&messages);
+    assert!(
+        prompt.contains("T:sun\n\n<system>\nbetween\n</system>\nT:rain\n"),
+        "{prompt}"
+    );
+}
+
 /// Each turn's prompt starts the next one's, so what a slot holds of it stays good.
 #[test]
 fn a_prompt_with_a_user_turn_after_a_noted_tool_result_starts_the_next_turn_s() {

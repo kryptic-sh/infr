@@ -61,6 +61,48 @@ fn a_template_that_insists_on_an_assistant_s_reasoning_gets_a_verdict() {
 }
 
 #[test]
+fn a_template_that_renders_no_tool_result_does_not_show_it() {
+    let hides =
+        "{% for m in messages %}{% if m.role != 'tool' %}{{ m.content }}{% endif %}{% endfor %}";
+    assert_eq!(renders_tool_result(hides), Some(false));
+    for template in [EVERY_MESSAGE, QWEN3, QWEN35] {
+        assert_eq!(renders_tool_result(template), Some(true), "{template:.60}");
+    }
+    for template in ["{{ raise_exception('no') }}", "{% if %}"] {
+        assert_eq!(renders_tool_result(template), None, "{template}");
+    }
+}
+
+/// A template that drops a tool result after a system message, as gemma-4's scan does: only
+/// tool results directly after their call, or after another tool result of the same call, render.
+const DROPS_A_PARTED_TOOL_RESULT: &str = "{% set ns = namespace(ok=false) %}\
+    {% for m in messages %}\
+    {% if m.role == 'assistant' %}\
+    {% if m.tool_calls %}{% set ns.ok = true %}{% else %}{% set ns.ok = false %}{% endif %}\
+    {{ m.content }}\
+    {% elif m.role == 'tool' %}\
+    {% if ns.ok %}{{ m.content }}{% endif %}\
+    {% else %}\
+    {% set ns.ok = false %}{{ m.content }}{% endif %}{% endfor %}";
+
+#[test]
+fn a_template_that_drops_a_tool_result_after_a_system_message_does_not_render_it_across_one() {
+    assert_eq!(renders_tool_result(DROPS_A_PARTED_TOOL_RESULT), Some(true));
+    assert_eq!(
+        renders_tool_result_across_system(DROPS_A_PARTED_TOOL_RESULT),
+        Some(false)
+    );
+    for template in [EVERY_MESSAGE, QWEN3] {
+        assert_eq!(
+            renders_tool_result_across_system(template),
+            Some(true),
+            "{template:.60}"
+        );
+    }
+    assert_eq!(renders_tool_result_across_system(QWEN35), None);
+}
+
+#[test]
 fn a_template_that_fails_on_every_conversation_is_not_known() {
     for template in [
         "{{ raise_exception('no') }}",
@@ -120,7 +162,7 @@ fn texts(messages: &[ChatMessage]) -> Vec<(&str, &str)> {
 
 /// The fold as the chat route asks for it.
 fn folded_on_chat(messages: &[ChatMessage]) -> Vec<ChatMessage> {
-    fold_system_messages(messages, UserTurnAfterToolNote::StaysApart)
+    fold_system_messages(messages, UserTurnAfterToolNote::StaysApart, true)
 }
 
 #[test]
@@ -236,12 +278,12 @@ fn a_user_turn_after_a_noted_tool_result_joins_it_only_where_asked() {
         message("system", "s"),
         message("user", "u2"),
     ];
-    let folded = fold_system_messages(&messages, UserTurnAfterToolNote::StaysApart);
+    let folded = fold_system_messages(&messages, UserTurnAfterToolNote::StaysApart, true);
     assert_eq!(
         texts(&folded)[2..],
         [("tool", "sun\n\n<system>\ns\n</system>"), ("user", "u2")]
     );
-    let folded = fold_system_messages(&messages, UserTurnAfterToolNote::JoinsToolResult);
+    let folded = fold_system_messages(&messages, UserTurnAfterToolNote::JoinsToolResult, true);
     assert_eq!(
         texts(&folded)[2..],
         [("tool", "sun\n\n<system>\ns\n</system>\n\nu2")]
@@ -263,6 +305,104 @@ fn user_turns_that_directly_follow_a_joined_one_join_too() {
     );
 }
 
+/// Where the template renders no tool result, a note waits for a user turn rather than going
+/// into the result, or becomes one where none follows.
+#[test]
+fn a_note_after_a_hidden_tool_result_waits_for_a_user_turn_or_becomes_one() {
+    let system = |content: &str| format!("<system>\n{content}\n</system>");
+    for after_tool in [
+        UserTurnAfterToolNote::StaysApart,
+        UserTurnAfterToolNote::JoinsToolResult,
+    ] {
+        let messages = [
+            message("user", "u1"),
+            calling("r", "Pula"),
+            message("tool", "sun"),
+            message("system", "s"),
+            message("tool", "rain"),
+        ];
+        assert_eq!(
+            texts(&fold_system_messages(&messages, after_tool, false)),
+            [
+                ("user", "u1"),
+                ("assistant", ""),
+                ("tool", "sun"),
+                ("tool", "rain"),
+                ("user", system("s").as_str()),
+            ],
+            "{after_tool:?}"
+        );
+        let messages = [
+            message("user", "u1"),
+            calling("r", "Pula"),
+            message("tool", "sun"),
+            message("system", "s"),
+            message("user", "u2"),
+        ];
+        assert_eq!(
+            texts(&fold_system_messages(&messages, after_tool, false))[2..],
+            [
+                ("tool", "sun"),
+                ("user", format!("{}\n\nu2", system("s")).as_str()),
+            ],
+            "{after_tool:?}"
+        );
+        let messages = [
+            message("user", "u1"),
+            calling("r", "Pula"),
+            message("system", "s"),
+            message("tool", "sun"),
+            message("user", "u2"),
+        ];
+        assert_eq!(
+            texts(&fold_system_messages(&messages, after_tool, false))[2..],
+            [
+                ("tool", "sun"),
+                ("user", format!("{}\n\nu2", system("s")).as_str()),
+            ],
+            "{after_tool:?}"
+        );
+    }
+}
+
+/// Only the system message that parts a tool result from its call is folded; the other later
+/// system messages stay where the template renders them.
+#[test]
+fn a_system_message_in_a_tool_exchange_is_folded_into_the_result_beside_it() {
+    let messages = [
+        message("user", "u1"),
+        calling("r", "Pula"),
+        message("system", "before result"),
+        message("tool", "sun"),
+        message("system", "between results"),
+        message("tool", "rain"),
+        message("system", "after results"),
+        message("user", "u2"),
+        message("system", "after user"),
+        message("user", "u3"),
+    ];
+    let folded = fold_system_messages_in_tool_exchanges(&messages);
+    assert_eq!(
+        texts(&folded),
+        [
+            ("user", "u1"),
+            ("assistant", ""),
+            (
+                "tool",
+                "<system>\nbefore result\n</system>\n\nsun\n\n<system>\n\
+                 between results\n</system>"
+            ),
+            ("tool", "rain"),
+            ("system", "after results"),
+            ("user", "u2"),
+            ("system", "after user"),
+            ("user", "u3"),
+        ]
+    );
+    assert!(folded[1].tool_calls.is_some());
+    assert_eq!(folded[1].reasoning_content.as_deref(), Some("r"));
+}
+
 /// The note parts the first result from the second, not from the user turn.
 #[test]
 fn a_user_turn_after_a_second_tool_result_is_not_joined_to_it() {
@@ -279,7 +419,7 @@ fn a_user_turn_after_a_second_tool_result_is_not_joined_to_it() {
         UserTurnAfterToolNote::JoinsToolResult,
     ] {
         assert_eq!(
-            texts(&fold_system_messages(&messages, after_tool))[2..],
+            texts(&fold_system_messages(&messages, after_tool, true))[2..],
             [
                 ("tool", "sun\n\n<system>\ns\n</system>"),
                 ("tool", "rain"),

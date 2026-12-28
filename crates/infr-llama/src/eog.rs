@@ -462,4 +462,77 @@ mod eog_tests {
         add_chat_eos(&mut cfg, &tok, &md).unwrap();
         assert_eq!(cfg.eos_ids, [1]);
     }
+
+    /// Hunyuan-MoE (`<|eos|>` as `eos_token_id`) and Hunyuan-Dense (`<｜hy_place▁holder▁no▁2｜>` as
+    /// `eos_token_id` + `eot_token_id`) stop on their declared EOG markers without adding turn
+    /// wrappers (`<|extra_0|>`, `<|extra_4|>`, `<|startoftext|>`, `<｜hy_User｜>`,
+    /// `<｜hy_Assistant｜>`, `<｜hy_place▁holder▁no▁3｜>`), matching `llama-vocab.cpp`.
+    #[test]
+    fn hunyuan_eog_markers_follow_declared_eos_and_eot_without_matching_turn_tags() {
+        // Hunyuan-MoE: `<|eos|>` declared as `eos_token_id`.
+        let tok_moe = vocab(&[
+            "a",
+            "<|startoftext|>",
+            "<|eos|>",
+            "<|extra_0|>",
+            "<|extra_4|>",
+        ]);
+        let mut md_moe = typed(5, &[1, 2, 3, 4]);
+        md_moe
+            .kv
+            .insert("tokenizer.ggml.eos_token_id".into(), MetaValue::U64(2));
+        md_moe.kv.insert(
+            "tokenizer.ggml.pre".into(),
+            MetaValue::Str("hunyuan".into()),
+        );
+        assert!(eog_ids(&tok_moe, &md_moe, 5).unwrap().is_empty());
+        let mut cfg_moe = crate::Config {
+            hunyuan_moe: true,
+            vocab: 5,
+            eos: eos_token_id(&md_moe).unwrap(),
+            eos_ids: vec![eos_token_id(&md_moe).unwrap().unwrap()],
+            ..Default::default()
+        };
+        add_chat_eos(&mut cfg_moe, &tok_moe, &md_moe).unwrap();
+        assert_eq!(cfg_moe.eos_ids, [2]);
+        assert!(cfg_moe.is_eos(2) && !cfg_moe.is_eos(3) && !cfg_moe.is_eos(4));
+
+        // Hunyuan-Dense: `eod_token_id` + `eot_token_id` declared in metadata.
+        let tok_dense = vocab(&[
+            "a",
+            "<｜hy_User｜>",
+            "<｜hy_Assistant｜>",
+            "<｜hy_place▁holder▁no▁2｜>",
+            "<｜hy_place▁holder▁no▁3｜>",
+            "<｜hy_eot｜>",
+        ]);
+        let mut md_dense = typed(6, &[1, 2, 3, 4, 5]);
+        md_dense
+            .kv
+            .insert("tokenizer.ggml.eos_token_id".into(), MetaValue::U64(3));
+        md_dense
+            .kv
+            .insert("tokenizer.ggml.eot_token_id".into(), MetaValue::U64(5));
+        md_dense.kv.insert(
+            "tokenizer.ggml.pre".into(),
+            MetaValue::Str("hunyuan-dense".into()),
+        );
+        assert_eq!(eog_ids(&tok_dense, &md_dense, 6).unwrap(), [5]);
+        let mut cfg_dense = crate::Config {
+            hunyuan_dense: true,
+            vocab: 6,
+            eos: eos_token_id(&md_dense).unwrap(),
+            eos_ids: vec![eos_token_id(&md_dense).unwrap().unwrap()],
+            ..Default::default()
+        };
+        add_chat_eos(&mut cfg_dense, &tok_dense, &md_dense).unwrap();
+        assert_eq!(sorted(cfg_dense.eos_ids.clone()), [3, 5]);
+        assert!(
+            cfg_dense.is_eos(3)
+                && cfg_dense.is_eos(5)
+                && !cfg_dense.is_eos(1)
+                && !cfg_dense.is_eos(2)
+                && !cfg_dense.is_eos(4)
+        );
+    }
 }

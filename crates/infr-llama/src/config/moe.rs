@@ -69,6 +69,7 @@ impl ArchCtx<'_> {
             qwen4exp,
             gpt_oss,
             minimax_m2,
+            hunyuan_moe,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -91,6 +92,7 @@ impl ArchCtx<'_> {
             || ernie4_5_moe
             || gpt_oss
             || minimax_m2
+            || hunyuan_moe
         {
             let exp_key = mk("expert_count");
             let n_expert = positive_model_dimension(
@@ -136,7 +138,7 @@ impl ArchCtx<'_> {
                     mk("expert_group_count"),
                 );
             }
-            let n_ff_exp = if ernie4_5_moe || gpt_oss || minimax_m2 {
+            let n_ff_exp = if ernie4_5_moe || gpt_oss || minimax_m2 || hunyuan_moe {
                 ernie4_5_moe_expert_ff(g, &mk("expert_feed_forward_length"), n_layer)?
             } else if qwen4exp {
                 qwen4exp_expert_ff(

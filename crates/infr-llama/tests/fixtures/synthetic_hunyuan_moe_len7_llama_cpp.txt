@@ -1,0 +1,70 @@
+# llama.cpp logits for the synthetic hunyuan-moe of synthetic_hunyuan.rs at the last
+# position of a 7-token prompt, one per vocabulary id.
+# llama.cpp version: 1.2.0-dev (build 13368, commit 7b923e60af)
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test -p infr-llama --test synthetic_hunyuan -- --ignored synthetic_hunyuan_regenerate_llama_cpp_fixtures
+# which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits --logits-output-dir <dir> --cache-type-k f32 --cache-type-v f32 --flash-attn off --device none
+# tokens: 3 11 5 40 27 8 61
+-2.426
+0.79370064
+0.5256593
+0.30071282
+2.0024495
+0.5615843
+-1.6953281
+0.2968555
+-1.8268213
+0.73427725
+-1.120552
+-0.25311923
+2.454732
+-0.22816068
+-2.3420057
+0.59023803
+-1.7008189
+0.64225286
+-1.5553586
+-0.02275294
+0.17419213
+1.4806933
+-0.5942341
+1.1922853
+0.32935846
+-0.11321491
+0.41627753
+-1.6928549
+1.1705513
+-0.3865723
+-1.0506575
+-0.007256925
+0.45415208
+0.12981543
+-0.35543168
+-2.6405516
+-2.2728662
+0.45679927
+-1.266063
+-0.8964374
+1.1172533
+1.2051473
+0.699604
+0.8672235
+1.1551917
+0.7580071
+0.0888426
+-1.7080133
+-0.91734624
+-0.62920415
+-2.0339904
+-0.006903231
+3.0705583
+0.9685338
+-1.6924589
+1.8411081
+2.376446
+0.087363884
+-2.7793875
+-0.912995
+-0.8003248
+-0.8151674
+-3.4753058
+-0.9665841

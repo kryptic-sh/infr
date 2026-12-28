@@ -187,6 +187,14 @@ plus a MoE FFN.
   prompt, CPU golden (capture, read the text, then lock), strict token-identical
   GPU seam test for `hunyuan-dense` and loose top-k/cosine seam test for
   `hunyuan-moe` on Vulkan, and Metal CI parity.
+- **Status (2026-12-28):** CPU implementation and synthetic `llama.cpp` parity
+  done for `hunyuan-dense` and `hunyuan-moe` (config/tensor validation in
+  `crates/infr-llama/src/config/hunyuan.rs`, post-RoPE per-head Q/K RMSNorm and
+  ungated shared FFN parallel sum in `seam/runner/`, EOG marker checks in
+  `eog.rs`, and `synthetic_hunyuan.rs` passing at prompt lengths 1 and 7 with
+  post-RoPE QK-norm and shared-expert ablations and chunked/token-by-token bit
+  identity); real-GGUF dumps/goldens and Vulkan/Metal GPU seam checks remain
+  open.
 
 ### S2 — `hy_v3` (Hy3 / Hy-MT3 30B-A3B cohort)
 

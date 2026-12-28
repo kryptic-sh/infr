@@ -385,7 +385,7 @@ fn emit_kv_write(
     let k_x_stride = if direct { stride } else { 0 };
     let k_x_head = if direct { hd as u32 } else { 0 };
     let k_write = match aw.k_norm {
-        Some(kn) if !cx.c.full_proj_qk_norm => {
+        Some(kn) if !cx.c.full_proj_qk_norm && !cx.c.post_rope_qk_norm => {
             g.push(Op::QkNormRope {
                 x: k_src,
                 weight: kn,
@@ -435,10 +435,10 @@ fn emit_kv_write(
                 neox: false,
                 backward: false,
             });
-            if let Some(ones) = l2norm {
+            if let Some(norm_w) = l2norm.or_else(|| aw.k_norm.filter(|_| cx.c.post_rope_qk_norm)) {
                 g.push(Op::QkNorm {
                     x: k16,
-                    weight: Some(ones),
+                    weight: Some(norm_w),
                     dst: k16,
                     rows: batch as u32,
                     n_head: nkv as u32,
@@ -532,7 +532,7 @@ fn emit_query_rope(
         (q, 0, 0, 0)
     };
     match aw.q_norm {
-        Some(qn) if !c.full_proj_qk_norm => {
+        Some(qn) if !c.full_proj_qk_norm && !c.post_rope_qk_norm => {
             g.push(Op::QkNormRope {
                 x: q_src,
                 weight: qn,
@@ -588,10 +588,10 @@ fn emit_query_rope(
                 neox: false,
                 backward: false,
             });
-            if let Some(ones) = l2norm {
+            if let Some(norm_w) = l2norm.or_else(|| aw.q_norm.filter(|_| c.post_rope_qk_norm)) {
                 g.push(Op::QkNorm {
                     x: q16,
-                    weight: Some(ones),
+                    weight: Some(norm_w),
                     dst: q16,
                     rows: batch as u32,
                     n_head: nh as u32,

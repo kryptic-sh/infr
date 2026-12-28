@@ -190,6 +190,20 @@ pub const MINIMAX_M2: &str = "minimax-m2";
 /// parallel SiLU SwiGLU FFN, and optional `output.weight` falling back to `token_embd.weight`.
 /// No Q/K-norm. `llama.cpp: src/models/seed-oss.cpp`.
 pub const SEED_OSS: &str = "seed_oss";
+/// Tencent Hunyuan Dense (`hunyuan-dense`: 0.5B/1.8B/4B/7B, Hy-MT1.5/2/3-7B): GQA with full-head
+/// NEOX RoPE (`head_dim == rope_dim`, handled via `Config::permute_qk_neox`), **post-RoPE**
+/// per-head Q/K RMSNorm (`attn_q_norm` and `attn_k_norm` `[head_dim]` applied AFTER RoPE),
+/// SwiGLU dense FFN, optional `output.weight` (tied to `token_embd.weight` when absent), and
+/// optional `rope.scaling.alpha` NTK-aware base scaling (`rope_theta * alpha^(dim / (dim - 2))`).
+/// `llama.cpp: src/models/hunyuan-dense.cpp` + `hunyuan-vl.cpp`. The MoE sibling is
+/// [`HUNYUAN_MOE`].
+pub const HUNYUAN_DENSE: &str = "hunyuan-dense";
+/// Tencent Hunyuan MoE (`hunyuan-moe`: Hunyuan-A13B): the [`HUNYUAN_DENSE`] attention block
+/// (GQA, full-head NEOX RoPE, **post-RoPE** per-head Q/K RMSNorm) with a softmax-gated top-k
+/// renormalized MoE FFN (`ffn_gate_inp`, `ffn_{gate,up,down}_exps`) summed in parallel with an
+/// ungated always-active SwiGLU shared expert (`ffn_{gate,up,down}_shexp`).
+/// `llama.cpp: src/models/hunyuan-moe.cpp`.
+pub const HUNYUAN_MOE: &str = "hunyuan-moe";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -203,7 +217,9 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
     Some(match arch {
         LLAMA | LLAMA4 | QWEN2 | QWEN3 | QWEN3_MOE | BITNET | DEEPSEEK | DEEPSEEK2 | MISTRAL4
         | DEEPSEEK32 | DEEPSEEK4 | QWEN35 | QWEN35_MOE | QWEN4EXP | SMOLLM3 | ERNIE4_5
-        | ERNIE4_5_MOE | LFM3 | MISTRAL3 | MINIMAX_M2 | SEED_OSS => Activation::Silu,
+        | ERNIE4_5_MOE | LFM3 | MISTRAL3 | MINIMAX_M2 | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE => {
+            Activation::Silu
+        }
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS => Activation::SwigluOai,
         BITNET_B158 => Activation::ReluSquared,
@@ -236,6 +252,8 @@ pub const TRANSFORMER: &[&str] = &[
     GPT_OSS,
     MINIMAX_M2,
     SEED_OSS,
+    HUNYUAN_DENSE,
+    HUNYUAN_MOE,
 ];
 
 /// The header of the model at `path`, for a peek that only asks what kind of model it is: `None`
@@ -347,6 +365,8 @@ pub const ALL: &[&str] = &[
     GPT_OSS,
     MINIMAX_M2,
     SEED_OSS,
+    HUNYUAN_DENSE,
+    HUNYUAN_MOE,
 ];
 
 #[cfg(test)]

@@ -89,12 +89,13 @@ pub(super) fn declare_scratch(
     } = *cx;
     // scratch (sized to the per-layer max × batch; ops reallocate dst, so these are upper bounds)
     let hn = g.internal(f32_2d(batch, ne));
+    let ffn_w = nff.max(c.shexp_ff);
     // Native EXL3: the activation before and after each trellis `Linear`, in the rotated
     // basis, as wide as the widest input and output of the projections that use them.
     let exl3_rot = (!exl3_signs.is_empty()).then(|| Rotations {
         signs: exl3_signs,
-        x_rot: g.internal(f32_2d(batch, ne.max(nff).max(max_qrow))),
-        y_rot: g.internal(f32_2d(batch, ne.max(nff).max(max_qrow).max(max_kvrow))),
+        x_rot: g.internal(f32_2d(batch, ne.max(ffn_w).max(max_qrow))),
+        y_rot: g.internal(f32_2d(batch, ne.max(ffn_w).max(max_qrow).max(max_kvrow))),
     });
     let q = g.internal(f32_2d(batch, max_qrow));
     let k = g.internal(f32_2d(batch, max_kvrow));
@@ -143,21 +144,21 @@ pub(super) fn declare_scratch(
     // [batch, 2*shexp_ff] gate|up into `gbuf`, so `gbuf` must be at least that wide even when the
     // dense FFN is split (qwen35moe's `n_ff` equals `shexp_ff`).
     let gu_w = if fuse_gu {
-        2 * nff.max(if shexp_wgu { c.shexp_ff } else { 0 })
+        2 * ffn_w
     } else if shexp_wgu {
-        nff.max(2 * c.shexp_ff)
+        ffn_w.max(2 * c.shexp_ff)
     } else {
-        nff
+        ffn_w
     };
     let (gbuf, ubuf, gubuf) = if fuse_gu {
         let gu = g.internal(f32_2d(batch, gu_w.max(1)));
         (gu, gu, gu)
     } else {
         let gb = g.internal(f32_2d(batch, gu_w.max(1)));
-        let ub = g.internal(f32_2d(batch, nff.max(1)));
+        let ub = g.internal(f32_2d(batch, ffn_w.max(1)));
         (gb, ub, gb)
     };
-    let actbuf = g.internal(f32_2d(batch, nff.max(1)));
+    let actbuf = g.internal(f32_2d(batch, ffn_w.max(1)));
     let sub = g.internal(f32_2d(batch, ne));
     // E2B per-layer embed scratch: gate `[npl]` and projected `[ne]`.
     let plg = g.internal(f32_2d(batch, npl.max(1)));

@@ -95,6 +95,8 @@ fn every_architecture_states_its_ffn_activation() {
         (GPT_OSS, SwigluOai),
         (MINIMAX_M2, Silu),
         (SEED_OSS, Silu),
+        (HUNYUAN_DENSE, Silu),
+        (HUNYUAN_MOE, Silu),
     ];
     assert_eq!(stated.map(|(arch, _)| arch).as_slice(), ALL);
     for (arch, act) in stated {

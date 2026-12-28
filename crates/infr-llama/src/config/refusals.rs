@@ -62,12 +62,20 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
         // `llama_model_mistral3::graph`: build_qkv; its build_attn, build_ffn, build_moe_ffn and
         // LM head are handed no scale.
         arch::MISTRAL3 => add(&QKV_SCALES),
-        // `llama_model_qwen3::graph` and `llama_model_seed_oss::graph`: build_qkv,
-        // build_attn(wo_s), build_ffn(up/gate/down_s), output_s.
-        arch::QWEN3 | arch::SEED_OSS => {
+        // `llama_model_qwen3::graph`, `llama_model_seed_oss::graph`, and
+        // `llama_model_hunyuan_vl::graph` (used by `hunyuan-dense`):
+        // build_qkv, build_attn(wo_s), build_ffn(up/gate/down_s), output_s.
+        arch::QWEN3 | arch::SEED_OSS | arch::HUNYUAN_DENSE => {
             add(&QKV_SCALES);
             add(&["attn_output", "output"]);
             add(&FFN_SCALES);
+        }
+        // `llama_model_hunyuan_moe::graph`: build_qkv, build_attn(wo_s), build_ffn(*_shexp_s),
+        // output_s; its build_moe_ffn overload takes no `*_exps_s`.
+        arch::HUNYUAN_MOE => {
+            add(&QKV_SCALES);
+            add(&["attn_output", "output"]);
+            add(&SHEXP_SCALES);
         }
         // `llama_model_qwen3moe::graph`: build_qkv, build_attn(wo_s), build_moe_ffn(*_exps_s), output_s.
         arch::QWEN3_MOE => {
@@ -192,7 +200,7 @@ pub(super) fn refuse_unapplied_weight_scales(g: &Gguf, arch: &str, dual_moe: boo
 /// through `build_qkv` on the attention path infr runs for them: the loader takes
 /// `attn_q.bias` / `attn_k.bias` / `attn_v.bias` as optional, and `build_qkv` adds each one the
 /// file carries, whatever the arch. Qwen2/2.5 are the files that ship them.
-const QKV_BIAS_ARCHS: [&str; 14] = [
+const QKV_BIAS_ARCHS: [&str; 16] = [
     crate::arch::LLAMA,
     crate::arch::MISTRAL3,
     crate::arch::LLAMA4,
@@ -207,6 +215,8 @@ const QKV_BIAS_ARCHS: [&str; 14] = [
     crate::arch::GPT_OSS,
     crate::arch::MINIMAX_M2,
     crate::arch::SEED_OSS,
+    crate::arch::HUNYUAN_DENSE,
+    crate::arch::HUNYUAN_MOE,
 ];
 
 pub(super) fn attn_output_biases(g: &Gguf, arch: &str, n_layer: usize) -> Result<bool> {

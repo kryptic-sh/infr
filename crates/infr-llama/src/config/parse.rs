@@ -8,6 +8,7 @@ use super::dimensions::{
 use super::ernie::ernie4_5_moe_tensors;
 use super::gemma::{gemma3_linear_factor, gemma4_kv_heads, periodic_swa_layer};
 use super::gpt_oss::{check_gpt_oss_expert_groups, check_gpt_oss_yarn_bases, gpt_oss_tensors};
+use super::hunyuan::{hunyuan_checks, hunyuan_dense_alpha_rope_theta};
 use super::lfm3::{lfm3_layer_kinds, lfm3_sandwich_norm};
 use super::minimax_m2::{check_minimax_m2_expert_groups, minimax_m2_checks};
 use super::mistral3::check_mistral3;
@@ -78,7 +79,9 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::GEMMA4
         | crate::arch::DIFFUSION_GEMMA
         | crate::arch::LFM3
-        | crate::arch::MINIMAX_M2 => true,
+        | crate::arch::MINIMAX_M2
+        | crate::arch::HUNYUAN_DENSE
+        | crate::arch::HUNYUAN_MOE => true,
         // qwen35's full-attention layers are qk-normed like qwen3/gemma (see `docs/models/qwen35.md`).
         // Kept as its own match arm (rather than folded into `arch::TRANSFORMER` above) because
         // `qwen35` gates a handful of qwen35-only fields; the error message renders both lists so
@@ -129,6 +132,8 @@ pub(super) struct ArchCtx<'a> {
     pub(super) gpt_oss: bool,
     pub(super) minimax_m2: bool,
     pub(super) seed_oss: bool,
+    pub(super) hunyuan_dense: bool,
+    pub(super) hunyuan_moe: bool,
     pub(super) mistral3: bool,
 }
 
@@ -203,6 +208,9 @@ impl<'a> ArchCtx<'a> {
         let minimax_m2 = arch == crate::arch::MINIMAX_M2;
         // ByteDance Seed-OSS: dense GQA with NEOX RoPE and `post_attention_norm` pre-FFN norm.
         let seed_oss = arch == crate::arch::SEED_OSS;
+        // Hunyuan Dense & Hunyuan MoE: GQA with post-RoPE per-head QK-norm, full-head NEOX RoPE.
+        let hunyuan_dense = arch == crate::arch::HUNYUAN_DENSE;
+        let hunyuan_moe = arch == crate::arch::HUNYUAN_MOE;
         Ok(Self {
             g,
             arch,
@@ -224,6 +232,8 @@ impl<'a> ArchCtx<'a> {
             gpt_oss,
             minimax_m2,
             seed_oss,
+            hunyuan_dense,
+            hunyuan_moe,
             mistral3,
         })
     }
@@ -439,6 +449,8 @@ impl<'a> ArchCtx<'a> {
             gpt_oss,
             minimax_m2,
             seed_oss,
+            hunyuan_dense,
+            hunyuan_moe,
             qwen35,
             qwen4exp,
             mistral3,
@@ -446,9 +458,18 @@ impl<'a> ArchCtx<'a> {
         } = *self;
         let mk = |k: &str| self.mk(k);
         let rms_eps = meta_f64(g, &mk("attention.layer_norm_rms_epsilon"))?.map(|f| f as f32);
-        // `lfm3.cpp`, `openai-moe.cpp`, `mistral3.cpp`, `minimax-m2.cpp`, `qwen4exp.cpp` and
-        // `seed-oss.cpp` read the epsilon with a plain `get_key`: required there.
-        if (lfm3 || gpt_oss || mistral3 || minimax_m2 || qwen4exp || seed_oss) && rms_eps.is_none()
+        // `lfm3.cpp`, `openai-moe.cpp`, `mistral3.cpp`, `minimax-m2.cpp`, `hunyuan-vl.cpp`,
+        // `hunyuan-moe.cpp`, `qwen4exp.cpp` and `seed-oss.cpp` read the epsilon with a plain
+        // `get_key`: required there.
+        if (lfm3
+            || gpt_oss
+            || mistral3
+            || minimax_m2
+            || seed_oss
+            || hunyuan_dense
+            || hunyuan_moe
+            || qwen4exp)
+            && rms_eps.is_none()
         {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
         }
@@ -638,6 +659,7 @@ impl<'a> ArchCtx<'a> {
             qwen35_moe,
             qwen4exp,
             ernie4_5_moe,
+            hunyuan_moe,
             llama4,
             deepseek,
             deepseek2,
@@ -651,10 +673,11 @@ impl<'a> ArchCtx<'a> {
         // wider branch — see docs/models/deepseek.md § Stage 1). `0` = no shared expert.
         // ernie4_5-moe reads `expert_shared_feed_forward_length` as qwen35moe does (optional, 0 = no
         // shared expert) and sums the branch in with no gate.
-        // qwen4exp reads `expert_shared_feed_forward_length`, falling back to `n_ff` when 0.
+        // qwen4exp and hunyuan-moe read `expert_shared_feed_forward_length`, falling back to `n_ff`
+        // when 0.
         Ok(if qwen35_moe || ernie4_5_moe {
             self.opt_number("expert_shared_feed_forward_length")?
-        } else if qwen4exp {
+        } else if qwen4exp || hunyuan_moe {
             match self.opt_number("expert_shared_feed_forward_length")? {
                 0 => n_ff,
                 w => w,
@@ -744,12 +767,14 @@ impl Config {
         // bitnet, like qwen2, uses NEOX rope (llama.cpp maps LLM_ARCH_BITNET to LLAMA_ROPE_TYPE_NEOX)
         // and its GGUF keeps attn_q/attn_k in HF rotate-half order — permute the rows at load so the
         // no-qknorm interleaved `Op::Rope` reproduces NEOX (see the `permute_qk_neox` field doc).
-        // gpt-oss, minimax-m2 and seed_oss are NEOX too (`llama-model.cpp` maps all three to
-        // LLAMA_ROPE_TYPE_NEOX).
+        // gpt-oss, minimax-m2, seed_oss, hunyuan-dense, and hunyuan-moe are NEOX too
+        // (`llama-model.cpp` maps all of them to LLAMA_ROPE_TYPE_NEOX).
         let permute_qk_neox = arch == crate::arch::QWEN2
             || arch == crate::arch::GPT_OSS
             || arch == crate::arch::MINIMAX_M2
             || arch == crate::arch::SEED_OSS
+            || arch == crate::arch::HUNYUAN_DENSE
+            || arch == crate::arch::HUNYUAN_MOE
             || crate::arch::is_bitnet(&arch);
         // bitnet (BitNet b1.58) SubLN: two extra RMSNorms per layer — `attn_sub_norm` on the
         // concatenated-heads attention output BEFORE the o-projection, and `ffn_sub_norm` on the
@@ -774,6 +799,8 @@ impl Config {
             gpt_oss,
             minimax_m2,
             seed_oss,
+            hunyuan_dense,
+            hunyuan_moe,
             ..
         } = cx;
         let mk = |k: &str| format!("{arch}.{k}");
@@ -892,6 +919,11 @@ impl Config {
         let head_dim = cx.head_dim(key_length_mla, n_embd, n_head)?;
         let rope_theta = meta_f64(g, &mk("rope.freq_base"))?
             .map_or(if qwen35 || qwen4exp { 1e7 } else { 10000.0 }, |f| f as f32);
+        let rope_theta = if hunyuan_dense {
+            hunyuan_dense_alpha_rope_theta(g, &arch, rope_theta, head_dim)?
+        } else {
+            rope_theta
+        };
         let rms_eps = cx.rms_eps()?;
         let (swa_window, swa_pattern, swa_rope_theta) = cx.sliding_window(n_layer, rope_theta)?;
         let (n_kv, n_kv_swa, shortconv_layers) =
@@ -1025,6 +1057,7 @@ impl Config {
                 .collect(),
             qk_norm,
             full_proj_qk_norm: minimax_m2,
+            post_rope_qk_norm: hunyuan_dense || hunyuan_moe,
             qkv_bias,
             attn_output_bias,
             permute_qk_neox,
@@ -1072,6 +1105,8 @@ impl Config {
             gpt_oss,
             minimax_m2,
             seed_oss,
+            hunyuan_dense,
+            hunyuan_moe,
             shortconv_layers,
             shortconv_l_cache,
             swa_layers,
@@ -1147,6 +1182,9 @@ impl Config {
         }
         if minimax_m2 {
             minimax_m2_checks(g, &cfg)?;
+        }
+        if hunyuan_dense || hunyuan_moe {
+            hunyuan_checks(g, &cfg)?;
         }
         if cx.mistral3 {
             check_mistral3(g, &cfg)?;

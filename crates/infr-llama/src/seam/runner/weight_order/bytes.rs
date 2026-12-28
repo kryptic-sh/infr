@@ -65,6 +65,10 @@ impl Uploader<'_> {
             || (c.full_proj_qk_norm && name.ends_with("attn_k_norm.weight"))
         {
             Some(c.n_kv)
+        } else if c.post_rope_qk_norm
+            && (name.ends_with("attn_q_norm.weight") || name.ends_with("attn_k_norm.weight"))
+        {
+            Some(1)
         } else {
             None
         }

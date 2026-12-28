@@ -6,6 +6,7 @@ mod dimensions;
 mod ernie;
 mod gemma;
 mod gpt_oss;
+mod hunyuan;
 mod lfm3;
 mod minimax_m2;
 mod mistral3;
@@ -98,6 +99,10 @@ pub struct Config {
     /// `attn_k_norm` (`[n_kv * head_dim]`) normalize the flat Q and K projections via `Op::RmsNorm`
     /// BEFORE reshaping to heads and applying `Op::Rope`, instead of per-head `Op::QkNormRope`.
     pub full_proj_qk_norm: bool,
+    /// Post-RoPE per-head Q/K RMSNorm (`hunyuan-dense`, `hunyuan-moe`): `attn_q_norm` and
+    /// `attn_k_norm` (`[head_dim]`) normalize Q and K AFTER `Op::Rope` via `Op::QkNorm`, instead
+    /// of before RoPE (`Op::QkNormRope`).
+    pub post_rope_qk_norm: bool,
     /// The file carries a learned bias on every layer's q/k/v projections (`Wx + b`), which the
     /// seam adds; o-proj and FFN stay bias-free. Decided by the tensors, as llama.cpp decides it,
     /// for every arch whose reference builds through `build_qkv` — see `qkv_projection_biases`.
@@ -241,6 +246,13 @@ pub struct Config {
     /// ByteDance Seed-OSS (`arch::SEED_OSS`): dense GQA with NEOX RoPE, `post_attention_norm` as
     /// the pre-FFN RMSNorm, SiLU FFN, and optional `output.weight`. `false` for every other arch.
     pub seed_oss: bool,
+    /// Hunyuan Dense (`arch::HUNYUAN_DENSE`): GQA with post-RoPE per-head QK-norm, full-head
+    /// NEOX RoPE, and SwiGLU dense FFN. `false` for every other arch.
+    pub hunyuan_dense: bool,
+    /// Hunyuan MoE (`arch::HUNYUAN_MOE`): GQA with post-RoPE per-head QK-norm, full-head NEOX
+    /// RoPE, and softmax-gated MoE summed with an ungated shared SwiGLU FFN. `false` for every
+    /// other arch.
+    pub hunyuan_moe: bool,
     /// LFM3: which layers are short-convolution layers (`attention.head_count_kv[il] == 0`, as
     /// `lfm3.cpp::load_arch_hparams` decides). Empty for every other arch.
     pub shortconv_layers: Vec<bool>,

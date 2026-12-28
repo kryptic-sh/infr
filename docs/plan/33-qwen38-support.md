@@ -4,18 +4,16 @@
 models under them land on **three different `general.architecture` strings**,
 two of which infr already runs:
 
-| Model                     | HF `architectures`                 | GGUF arch   | Params  | infr today                                                                                                        |
-| ------------------------- | ---------------------------------- | ----------- | ------- | ----------------------------------------------------------------------------------------------------------------- |
-| `Qwen/Qwen3.8-27B`        | `Qwen3_5ForConditionalGeneration`  | `qwen35`    | 27.3 B  | **arch already supported**                                                                                        |
-| `Qwen/Qwen3.8-2.4T-A95B`  | `Qwen3_5MoeForCausalLM`            | `qwen35moe` | 2.446 T | arch supported, one GPU bug                                                                                       |
-| `Qwen/Qwen3.8-Flash-Next` | `Qwen4ExpForConditionalGeneration` | `qwen4exp`  | 176.9 B | **net-new architecture**                                                                                          |
-| `Qwen/Qwen4-35B-A3B`      | _to verify from official config_   | _to verify_ | 35 B    | **follow-on `qwen4exp`-lineage target**; verify HF arch and GGUF metadata from its official config/artifact first |
+| Model                     | HF `architectures`                 | GGUF arch   | Params                         | infr today                                                         |
+| ------------------------- | ---------------------------------- | ----------- | ------------------------------ | ------------------------------------------------------------------ |
+| `Qwen/Qwen3.8-27B`        | `Qwen3_5ForConditionalGeneration`  | `qwen35`    | 27.3 B                         | **arch already supported**                                         |
+| `Qwen/Qwen3.8-2.4T-A95B`  | `Qwen3_5MoeForCausalLM`            | `qwen35moe` | 2.446 T                        | arch supported, one GPU bug                                        |
+| `Qwen/Qwen3.8-Flash-Next` | `Qwen4ExpForConditionalGeneration` | `qwen4exp`  | 176.9 B                        | **net-new architecture**                                           |
+| `Qwen/Qwen4-35B-A3B`      | `Qwen4MoeForConditionalGeneration` | `qwen4exp`  | 35 B, plus a 20 B n-gram table | **same net-new architecture, a subset of Flash-Next; comes first** |
 
 So this is not one port. It is one config check, one shader fix, and one large
 new family — and they are independent, so they are staged that way below.
-`Qwen4-35B-A3B` (and any future `qwen4*` releases) is a follow-on `qwen4exp`
-lineage target whose exact HF architecture string and GGUF metadata will be
-verified directly from its official config/GGUF artifact once available.
+Qwen4-35B-A3B and Flash-Next differ in numbers only, so one port serves both.
 
 Neither Qwen publishes GGUFs itself; every conversion below is third-party but
 produced by llama.cpp's own `conversion/` package, so tensor names and metadata
@@ -184,24 +182,32 @@ model that has never been loaded.
 
 ---
 
-## Stage C — `qwen4exp`: Qwen3.8-Flash-Next and follow-on targets
+## Stage C — `qwen4exp`: Qwen4-35B-A3B, then Qwen3.8-Flash-Next
 
 **A genuinely new architecture — and the one that overlaps the DeepSeek V4 work
 already in flight.**
 
-`Qwen/Qwen3.8-Flash-Next` lands on `qwen4exp`. `Qwen4-35B-A3B` (and any future
-`qwen4*` releases) is a follow-on `qwen4exp`-lineage target whose exact HF
-architecture string and GGUF metadata will be verified directly from its
-official config/GGUF artifact once available; do not assume its layer count or
-tensor set until then. Note that `LLM_TYPE_A3B` in `qwen4exp.cpp` is the
-48-layer Flash-Next display type, not a 35B designator.
+Both `Qwen/Qwen4-35B-A3B` and `Qwen/Qwen3.8-Flash-Next` are `qwen4exp`. In
+transformers, Qwen4's text model is an empty subclass of Flash-Next's
+(`Qwen4MoeTextModel(Qwen4ExpTextModel)`, `e5f7ee364`), and llama.cpp has no file
+of its own for it. **Qwen4-35B-A3B comes first:** it is the smaller one, and the
+owner wants it for slower cards (2026-12-28).
 
-Described upstream as "A Preview of the Qwen4 Architecture". It landed in
-llama.cpp on **2026-08-27** (`6c84c7d`), with one follow-up (`6fe7498`, graph
-splits) — the reference is days old and has an open "qwen4exp: follow up fixes"
-issue plus several correctness reports. **The specification is still moving.**
-Re-read it before implementing, and prefer the HuggingFace
-`modular_qwen4_exp.py` where the two disagree.
+Upstream (read 2026-12-28 at llama.cpp `6a1e889f`): the arch came with
+`6c84c7d5d` (2026-08-27, #27742), the 35B with `74e7f4465` (2026-12-03, #33626).
+**A reference build has to be at or after `74e7f4465`**: `89a6a470` is a day
+older and lacks the tokenizer pre-type `qwen4`, the chat template and the 35B
+type; its main-layer maths is the same. The code still moves. Prefer the
+HuggingFace `modular_qwen4_exp.py` where the two disagree.
+
+### Shape — `Qwen4-35B-A3B`
+
+40 layers, hidden 2048, 16 heads / 2 KV, head_dim 256, vocab 248320, ctx
+1048576, three `linear_attention` layers then one `full_attention`. 256 experts,
+8 active, width 512, and a shared expert of the same width. `hc_count` 4,
+`hc_lowrank` 256, 32 value heads over 16 key heads in the DeltaNet, PLE on the
+second layer. The indexer has 4 heads of 128, blocks of 4 tokens and a budget of
+2048 tokens, as Flash-Next's. Apache-2.0.
 
 ### Shape — `Qwen3.8-Flash-Next` (~177 B)
 
@@ -241,8 +247,8 @@ per_layer_token_embd.weight   IQ4_NL   [160, 320001536]
 ```
 
 320 million rows. At IQ4_NL's 18 bytes per 32 weights that is 51,200,245,760
-weights → **≈28.8 GB in the smallest published quant**, roughly 40% of the 72.5
-GB file.
+weights → **≈28.8 GB in the smallest published quant**, roughly 40% of the file
+as it was then (66.4 GB in December 2026).
 
 It works by hashing the last _n_ token ids (`ngram_size = 3`, so n ∈ {2,3}) with
 64-bit multipliers, taking `mixed % head_vocab_sizes[h] + head_offsets[h]` for
@@ -274,8 +280,8 @@ Two consequences worth planning around:
   computation, not per layer, so the cost is small; the _plumbing_ is the work.
 - The 28.8 GB table is a pure gather of 16 rows × 160 values per token. It never
   needs to be resident. This is the natural first candidate for host residency
-  or mmap, and it is what makes a 72.5 GB model plausibly runnable on a 25.75 GB
-  card at all.
+  or mmap, and it is what makes a model of that size plausibly runnable on a
+  25.75 GB card at all.
 
 **3. QSA — block-sparse attention via a lightning indexer.** On full-attention
 layers only. Indexer keys are mean-pooled into blocks of `compress_ratio`
@@ -313,43 +319,103 @@ text inference does not need it; infr's MTP support follows
 **6. Merged-weight GGUF tensor variants.** Some converted files merge tensors
 that others keep split; the loader must accept either spelling (merged
 preferred, split fallback) for: `hc_{attn,ffn}_down_inject`, `attn_qkv_gate`,
-`ssm_beta_alpha_cat`, and `ffn_gate_up_exps`.
+`ssm_beta_alpha`, and `ffn_gate_up_exps`. The first shard of ggml-org's files
+holds no tensors.
 
-### The overlap with DeepSeek V4 — the reason to sequence C after V4
+### What infr has, and what is missing
 
-The shipped GGUF carries:
+Read in the code on 2026-12-28, not run. The V4 pieces this arch reuses are done
+on the CPU ([plan 09](09-deepseek-v4-compressed.md), S7), so Stage C waits for
+nothing: QSA attends over the raw K/V and needs neither V4's compressed segment
+nor its GPU slice.
 
-```
-qwen4exp.attention.compress_ratios = [0, 0, 0, 4, 0, 0, 0, 4, ...]   (48 entries)
-```
+| Feature                                                 | infr                                                                         | State                                                                            |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| DeltaNet and its conv                                   | `Op::DeltaNet`, `Op::Conv1dSilu`                                             | CPU, Vulkan, Metal                                                               |
+| Sigmoid output gate                                     | `GatedRmsNorm` hard-codes silu; `QkNorm` with `GatedAct` does it             | exists, needs emit code                                                          |
+| Merged tensors                                          | slice the rows at load                                                       | loader work                                                                      |
+| Hyper-connections                                       | `HyperConnectPre` has one scalar per stream, `HyperConnectPost` needs `comb` | **do not fit**: an element-wise gate and an optional `comb`                      |
+| PLE rows                                                | `e2b_ipl_rows` and `PerLayerEmbd` index by token id                          | the hash lookup is missing                                                       |
+| PLE gate                                                | none                                                                         | **missing**, one new op                                                          |
+| PLE conv (kernel 4, dilation 3)                         | `Conv1dSilu`, kernel 10 with zeroed taps                                     | CPU, Vulkan; equivalence inferred                                                |
+| QSA block pooling                                       | `CompressPool` with zero scores, `GatherRows`                                | CPU, Vulkan                                                                      |
+| QSA scores                                              | `LightningIndexer`, `block_ratio` 4, weights of one                          | CPU, Vulkan, Metal                                                               |
+| Chosen blocks to a token mask, with the unfinished tail | `TopkMask` has one key per index                                             | **missing**, a small extension; Vulkan's fused indexer-and-mask route follows it |
+| Attention under that mask                               | `Op::Attention::key_bias`                                                    | CPU, Vulkan, Metal; on Vulkan an f16 KV and the scalar kernel only               |
+| Routed MoE, shared expert                               | `MoeFfn`, `MoeSharedExpertAdd`                                               | CPU, Vulkan; Metal refuses the shared expert                                     |
+| Tokenizer pre-type `qwen4`                              | `BPE_PRE_TYPES`                                                              | exists                                                                           |
+| Decode replay                                           | `adapter/eligibility.rs`                                                     | refuses the indexer and `key_bias`                                               |
 
-and llama.cpp reads it into **`hparams.dsv4_compress_ratios`** — literally the
-DeepSeek-V4 field in `qwen4exp.cpp` — alongside `dsv4_hc_mult` for the HC count.
-The per-layer compressed-KV state machine, the lightning indexer and the
-hyper-connection scaffolding infr is **already building for DeepSeek V4**
-(`Op::CompressPool`, `Op::LightningIndexer`, `seam/dsv4_plan.rs`) are the same
-machinery this arch needs.
+llama.cpp's V4 hyper-connections are a full-rank Sinkhorn-normalised variant
+with other tensors: same name, different maths.
 
-They are not identical, and the difference matters: **DeepSeek V4's indexer
-selects individual tokens; qwen4exp's QSA selects whole mean-pooled blocks.**
-The plumbing is shared, the selection kernel is not. Likewise llama.cpp's V4 HC
-is a full-rank Sinkhorn-normalised variant with a different tensor set, while
-qwen4exp's is the low-rank form above — same name, different math, do not reuse
-one for the other.
+**Expert paging takes the banks as they are** (`moe_role_of`, `paged_bank`,
+`execute_paged_moe`). What gets in the way is around it: `weight_upload_units`,
+read by `moe_resident_load_held`, counts the PLE table as resident and would
+refuse the model (the defect of
+[`per-layer-table-on-small-cards`](../backlog/per-layer-table-on-small-cards.md));
+`n_embd_per_layer > 0` switches on gemma's E2B paths, so PLE needs a field of
+its own; `ArchCtx::moe` does not know the arch.
 
-Still, doing Stage C **after** the V4 compressed-KV slice lands turns a large
-part of it into reuse. Doing it before means building that machinery twice.
+### Which cards can run Qwen4-35B-A3B
 
-### Feasibility here
+Computed from the headers of unsloth's GGUFs, in GB; "resident" is everything
+but the experts, the PLE table and MTP. The table itself stays on the host: 11.5
+GB as IQ4_NL.
 
-`unsloth/Qwen3.8-Flash-Next-GGUF` smallest quant is **UD-IQ1_S at 72.5 GB across
-3 shards** (BF16 is 354.0 GB across 8). That fits local disk with room to spare
-but not the 25.75 GB card, so Flash-Next needs the expert pager plus host
-residency for the PLE table from the outset — and it is, with Stage B, the first
-run of `moe_topk` at 512 experts
-([`moe-above-256-experts`](../backlog/moe-above-256-experts.md)). Build each op
-against the CPU reference on synthetic shapes first, and treat the full
-Flash-Next streaming run as the last step rather than the development loop.
+| Quant      | Resident | Experts | Card total |
+| ---------- | -------: | ------: | ---------: |
+| UD-IQ1_S   |     1.86 |    7.30 |        9.2 |
+| UD-IQ2_XXS |     2.07 |    9.36 |       11.4 |
+| UD-Q2_K_XL |     2.39 |   13.77 |       16.2 |
+| UD-Q4_K_M  |     2.91 |   20.15 |       23.1 |
+| Q8_0       |     3.08 |   34.23 |       37.3 |
+
+The KV adds 20,480 bytes a token at f16 (0.67 GB at 32k), the recurrent state
+about 66 MB. From that, not yet run:
+
+- **24 GB:** `Q4_K_M` resident with 32k of context.
+- **16 GB:** `IQ2_XXS` resident; `Q4_K_M` with about 12 of its 20 GB of experts
+  on the card. The best target for paging.
+- **Raphael, 32 GB of host memory:** `IQ1_S` resident, slowly; the table and the
+  page cache share that memory.
+- **MX550, 2 GB:** not the real model, whose resident part alone fills the card.
+  It can prove the synthetic files.
+
+Flash-Next's smallest quant is 66.4 GB (37.6 and a table of 28.8), so its
+experts stream on every card we have, and it is, with Stage B, the first run of
+`moe_topk` at 512 experts
+([`moe-above-256-experts`](../backlog/moe-above-256-experts.md)).
+
+### Slices
+
+Up to 2051 tokens (the budget and an unfinished block) QSA keeps every key, so
+plain causal attention is exact. Capping the context there lets paging land
+before QSA.
+
+| Slice | What                                                                                                          | Needs  | Closes with                                                                                                          |
+| ----- | ------------------------------------------------------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------- |
+| Q0    | A pinned llama.cpp reference at or after `74e7f4465`                                                          | –      | the sha recorded                                                                                                     |
+| Q1    | Config and loader: HC, PLE and QSA keys, merged and split names, MTP skipped, unknown layouts refused by name | Q0     | merged and split fixtures give equal weights; real headers parse                                                     |
+| Q2    | Synthetic files and their reference logits                                                                    | Q0     | a planted change moves the logits                                                                                    |
+| Q3    | CPU main layers: HC, sigmoid gates, gated attention, MoE; context capped at 2051                              | Q1, Q2 | logits at several lengths, on a file without PLE                                                                     |
+| Q4    | CPU PLE: hash, gate op, conv and its state                                                                    | Q3     | logits across an end-of-text token; chunked equals token by token; then the real `UD-IQ1_S`                          |
+| Q5    | Vulkan main layers and PLE                                                                                    | Q4     | within computed bounds of the CPU, planted mistakes fail                                                             |
+| Q6    | Paged experts: the fit without the PLE table, then paging                                                     | Q5     | synthetic under a small `INFR_CACHE` equals resident; real `IQ2_XXS` paged against resident; `Q4_K_M` paged on 16 GB |
+| Q7    | CPU QSA; lifts the cap there                                                                                  | Q3     | logits with blocks dropped; the same choice whole or chunked                                                         |
+| Q8    | Vulkan QSA; lifts the cap there                                                                               | Q5, Q7 | the fixture, then the real model past 2051 tokens                                                                    |
+| Q9    | Speed: gather the at most 2051 kept rows, decode replay, fused HC                                             | Q6, Q8 | `pp512` at 16k and 32k against llama.cpp, bounds held                                                                |
+| Q10   | Flash-Next                                                                                                    | Q6, Q8 | a 512-expert synthetic file, then `UD-IQ1_S` streamed                                                                |
+
+Q1 and Q2 can run side by side, and so can Q7 beside Q4 to Q6.
+
+**The synthetic files hold** at least 8 layers in the 3:1 pattern with PLE on
+the second, 4 streams, value heads at 2x and 3x of the key heads, 2 KV heads, a
+head dim above the rotary width, a QSA budget of 16 to 32 tokens so that blocks
+drop within a hundred, weights whose scores do not tie at zero, a tiny PLE table
+with real 64-bit multipliers and prime sizes, an end-of-text token inside the
+prompt, merged and split tensors, an MTP block to skip, quantized expert banks
+and an untied output. Prompts cross block and chunk edges.
 
 ---
 
@@ -361,8 +427,7 @@ Flash-Next streaming run as the last step rather than the development loop.
    `moe_topk.comp` 512-expert fix it once waited on has landed
    ([`moe-above-256-experts`](../backlog/moe-above-256-experts.md) holds what is
    still unverified).
-3. **Stage C** — after the DeepSeek V4 compressed-KV slice, to reuse rather than
-   duplicate the indexer and compress-ratio machinery.
+3. **Stage C** — Qwen4-35B-A3B first, by the slices above; Flash-Next last.
 
 ## Open questions
 
@@ -375,16 +440,19 @@ Flash-Next streaming run as the last step rather than the development loop.
   `llm_arch_supports_rs_rollback`, unlike `qwen35`/`qwen35moe`, so `n_rs_seq` is
   silently clamped to 0 there. Whether infr's own DeltaNet state snapshotting
   has an equivalent limitation for this arch is unexamined.
-- **The `engram` directory.** `unsloth/Qwen3.8-Flash-Next-GGUF` also holds an
-  `engram` directory (BF16, IQ4_NL, Q5_1 and Q8_0 files named `*.gguf_file`,
-  208.62 GiB together, read on Hugging Face 2026-12-06) whose role is unknown.
-  Find out whether the model needs it before planning Stage C.
+- **The `engram` files** in unsloth's repos are most likely the PLE table alone:
+  their sizes match the PLE shards exactly. Nothing else needs them.
+- **Ties in QSA's scores.** How often they occur on the real model, and whether
+  the engines break them alike, is unknown.
+- **One 128-wide `IQ4_NL` row** of the PLE table: not checked that infr decodes
+  it right.
 
 ## References
 
-- llama.cpp `89a6a470`: `src/models/qwen4exp.cpp`, `src/models/qwen35.cpp`,
-  `src/llama-arch.cpp`, `conversion/qwen4exp.py`, `conversion/qwen.py`,
-  `gguf-py/gguf/constants.py`. MIT.
+- llama.cpp `89a6a470` (Stage C: at or after `74e7f4465`):
+  `src/models/qwen4exp.cpp`, `src/models/qwen35.cpp`, `src/llama-arch.cpp`,
+  `conversion/qwen4exp.py`, `conversion/qwen.py`, `gguf-py/gguf/constants.py`.
+  MIT.
 - transformers `main`: `models/qwen3_5/modeling_qwen3_5.py`,
   `models/qwen4_exp/modular_qwen4_exp.py`. Apache-2.0 — **read for math,
   reimplement**; do not copy code into this MIT tree.

@@ -676,7 +676,10 @@ a limit, counted from the later of that moment and the last byte it accepted:
 - 30 seconds for one whose reply its client is behind on. The reply is cut off
   if no byte of it is accepted for that long. A full send buffer accepts nothing
   until the client has read a good part of it, so a slow enough client can be
-  cut off while still reading.
+  cut off while still reading. On Windows a reply that isn't streamed is handed
+  to the system at once, so this limit doesn't apply to it there: the server
+  doesn't wait for the client, and the system still delivers the reply after the
+  server has closed the connection.
 
 The connections are closed, and the process ends, once every one of them has
 reached its limit. A second signal ends the process at once.

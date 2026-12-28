@@ -29,6 +29,10 @@ pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 /// is behind on: it is closed once no byte of it has been accepted for this long. A full send
 /// buffer accepts nothing until the client has taken a good part of it, so a client can be reading
 /// all along and still reach this.
+///
+/// Windows takes a write of any size whole while its send buffer has room, so a reply written at
+/// once counts as written: the server does not wait for its client, and the system still
+/// delivers it after the server has closed the connection.
 pub const SHUTDOWN_STALL: Duration = Duration::from_secs(30);
 
 /// How long a stopped server waits for its connections.

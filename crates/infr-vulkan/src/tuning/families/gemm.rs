@@ -314,10 +314,11 @@ pub(super) const PARAMS: &[Param] = &[
         ty: Ty::Bool,
         axis: Axis::None,
         doc: "the fresh-accumulator twins (`_fa`) of the cooperative-matrix f16 prefill GEMMs \
-              float and K-quant weights take (native_gemm_f16, native_gemm_warp_f16, \
-              native_gemm_warp_f16_sk, native_gemm_warp_bf16* and the Q2_K to Q6_K \
-              native_gemm_warp_* tiles): each BK k-tile accumulates into zeroed accumulators that \
-              are then added into the running ones in f32, so the matrix unit's accumulate runs \
+              float, K-quant, Q2_0 and PQ2_0 weights take (native_gemm_f16, \
+              native_gemm_warp_f16, native_gemm_warp_f16_sk, native_gemm_warp_bf16*, the Q2_K to \
+              Q6_K native_gemm_warp_* tiles and, under gemm.q2_warp, the Q2_0 and PQ2_0 ones): \
+              each BK k-tile accumulates into zeroed accumulators that are then added into the \
+              running ones in f32, so the matrix unit's accumulate runs \
               over BK elements of K at a time and not over the whole K range. It bounds the \
               one-signed bias RDNA4's WMMA accumulate grows with that run length, at the cost of a \
               second accumulator set and one f32 add per fragment per tile. Other formats keep \
@@ -326,6 +327,23 @@ pub(super) const PARAMS: &[Param] = &[
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.gemm_coopmat_fresh_acc),
         set: |t, _, v| t.gemm_coopmat_fresh_acc = v.flag(),
+    },
+    Param {
+        family: "gemm",
+        name: "q2_warp",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::Q2Dtype,
+        doc: "per weight format (@q2_0, @pq2_0), the warp-tile cooperative-matrix prefill GEMMs \
+              (native_gemm_warp_q2_0_* / native_gemm_warp_pq2_0_*: A_GLOBAL, narrow and split-K); \
+              off keeps the 64x64 native_gemm_q2_0 / native_gemm_pq2_0 tile. It does nothing for \
+              the shapes the int8 coopmat tier takes where that is on (gemm_i8cm_kq.enabled), \
+              and by default prefill chunks of 2 to 16 rows take the int8 multi-row GEMV \
+              (mmv_mrow.max_m), so the GEMM starts at 17 rows",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, q| Value::Bool(t.gemm_q2_warp[q.expect("qualified")]),
+        set: |t, q, v| t.gemm_q2_warp[q.expect("qualified")] = v.flag(),
     },
     Param {
         family: "gemm",

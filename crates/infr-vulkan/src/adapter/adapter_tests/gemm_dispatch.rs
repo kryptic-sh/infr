@@ -1,5 +1,6 @@
 //! The fp32 K-quant tile and the cooperative-matrix switches, run through the adapter.
 
+use super::act_arena::cpu_q8_env;
 use super::quant_blocks::{deq_q4k, q4k};
 use super::*;
 
@@ -390,6 +391,169 @@ fn every_fresh_acc_twin_builds() {
         "every_fresh_acc_twin_builds: {} pipelines created",
         crate::kernels::FRESH_ACC_STEMS.len()
     );
+}
+
+/// The prefill GEMM kernels one `[64, in_f]` by `[256, in_f]` Linear of `dt` (`Q2_0` or `PQ2_0`)
+/// weights dispatches with `gemm.q2_warp` and `gemm.coopmat_fresh_acc` pinned as given; `None`
+/// where no coopmat device is available.
+fn q2_gemm_dispatches(
+    dt: DType,
+    in_f: usize,
+    q2_warp: bool,
+    fresh_acc: bool,
+) -> Option<Vec<&'static str>> {
+    let (m, out_f) = (64usize, 256usize);
+    let mut cfg = crate::test_config();
+    let tune = &mut cfg.kernels.vulkan.tune;
+    tune.pin("gemm.q2_warp", if q2_warp { "true" } else { "false" });
+    tune.pin(
+        "gemm.coopmat_fresh_acc",
+        if fresh_acc { "true" } else { "false" },
+    );
+    tune.pin("gemm.quant_coopmat", "true");
+    tune.pin("gemm_warp.wide_tile", "false");
+    tune.pin("split_k.max_splits", "8");
+    // Where a table row turns the int8 coopmat tier on, it takes this shape first.
+    tune.pin("gemm_i8cm_kq.enabled", "false");
+    let be_ = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))?;
+    if !be_.caps().f16_coopmat() {
+        eprintln!("skip: this device has no f16 cooperative matrix");
+        return None;
+    }
+    let qk = if dt == DType::Pq2_0 { 128 } else { 64 };
+    // One f16 scale, then 2-bit codes: which kernel runs is read, not what it computes.
+    let mut wb = Vec::new();
+    for block in 0..out_f * in_f / qk {
+        wb.extend_from_slice(&half::f16::from_f32(0.01).to_le_bytes());
+        wb.extend((0..qk / 4).map(|i| ((i * 37 + block * 11) % 256) as u8));
+    }
+    let x: Vec<f32> = (0..m * in_f)
+        .map(|i| ((i % 89) as f32 - 44.0) * 0.013)
+        .collect();
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let wi = g.weight(TensorDesc::new(vec![out_f, in_f], dt));
+    let yi = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x: xi,
+        weight: wi,
+        dst: yi,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    let (_, grids) = crate::recorder::capture_test_grids(|| {
+        infr_testkit::run_graph(
+            &be_,
+            &g,
+            &[(xi, infr_testkit::f32_bytes(&x)), (wi, wb)],
+            yi,
+            m * out_f,
+        )
+    });
+    Some(
+        grids
+            .iter()
+            .map(|&(k, _)| k)
+            .filter(|k| k.starts_with("native_gemm"))
+            .collect(),
+    )
+}
+
+/// `gemm.q2_warp` reaches the dispatch: with it off a `Q2_0` and a `PQ2_0` prefill Linear
+/// dispatch their 64x64 `native_gemm_*` tile, with or without the fresh accumulators, which that
+/// tile has no twin for; with it on they dispatch the warp tile, the split-K one where `in_f` is
+/// deep enough, in its `_fa` twin under `gemm.coopmat_fresh_acc`.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU with f16 cooperative matrix"]
+fn q2_warp_switch_flips_the_dispatched_q2_gemm() {
+    for (dt, fmt) in [(DType::Q2_0, "q2_0"), (DType::Pq2_0, "pq2_0")] {
+        for (in_f, tile) in [(256, "n128_ag"), (4096, "sk_ag")] {
+            for fresh_acc in [false, true] {
+                let Some(off) = q2_gemm_dispatches(dt, in_f, false, fresh_acc) else {
+                    return;
+                };
+                assert_eq!(
+                    off,
+                    [format!("native_gemm_{fmt}")],
+                    "{dt:?} {in_f} {fresh_acc}"
+                );
+                let on = q2_gemm_dispatches(dt, in_f, true, fresh_acc).expect("same device");
+                let twin = if fresh_acc { "_fa" } else { "" };
+                assert_eq!(
+                    on,
+                    [format!("native_gemm_warp_{fmt}_{tile}{twin}")],
+                    "{dt:?} {in_f} {fresh_acc}"
+                );
+            }
+        }
+    }
+}
+
+/// The planner mirrors the `Q2_0` / `PQ2_0` warp route: with `gemm.q2_warp` off a prefill
+/// `Linear` of those weights books neither the f16 copy of A nor split-K partials; with it on it
+/// books `lin_a16`, and `splitk_part` where K is deep enough to split.
+#[test]
+fn the_q2_warp_scratch_is_planned_only_where_the_warp_tiles_run() {
+    const M: usize = 64;
+    const OUT_F: usize = 256;
+    let mut caps = nc_caps(true);
+    caps.coopmat_f16 = Some((16, 16, 16));
+    let cfg = crate::test_config();
+
+    for dt in [DType::Q2_0, DType::Pq2_0] {
+        for (in_f, splits) in [(256, false), (4096, true)] {
+            let mut g = Graph::new();
+            let x = g.input(TensorDesc::new(vec![M, in_f], DType::F32));
+            let weight = g.weight(TensorDesc::new(vec![OUT_F, in_f], dt));
+            let dst = g.output(TensorDesc::new(vec![M, OUT_F], DType::F32));
+            g.push(Op::Linear {
+                x,
+                weight,
+                dst,
+                m: M as u32,
+                in_f: in_f as u32,
+                out_f: OUT_F as u32,
+                w_off: 0,
+            });
+            for on in [false, true] {
+                let tuning = crate::tuning::Tuning {
+                    gemm_quant_coopmat: true,
+                    gemm_q2_warp: [on; crate::tuning::Q2_DTYPES.len()],
+                    split_k_fixed_grid: 128,
+                    split_k_min_k: 1024,
+                    split_k_max_splits: 8,
+                    ..Default::default()
+                };
+                let env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);
+                let plan = arena_scratch::collect_extra_scratch_with(
+                    env,
+                    &g,
+                    &exl3_linear::Exl3Folds::plan(
+                        &g,
+                        env.tuning.exl3_mmv_fuse_had,
+                        env.vk.fuse_add,
+                        &HashMap::new(),
+                    ),
+                    &HashMap::new(),
+                    &HashMap::new(),
+                    &HashMap::new(),
+                    &std::collections::HashSet::new(),
+                    false,
+                    |_| false,
+                    |_| false,
+                );
+                let planned = |tag| plan.planned.keys().any(|k| k.0 == 0 && k.1 == tag);
+                assert_eq!(planned("lin_a16"), on, "{dt:?} in_f {in_f} on {on}");
+                assert_eq!(
+                    planned("splitk_part"),
+                    on && splits,
+                    "{dt:?} in_f {in_f} on {on}"
+                );
+            }
+        }
+    }
 }
 
 /// The fp32 K-quant tile's bound against the host, as a fraction of the output RMS.

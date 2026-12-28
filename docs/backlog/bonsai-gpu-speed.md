@@ -24,15 +24,16 @@ through the other sessions.
     ([what infr gained](../perf/devices/rx9060xt-amdwin.md)).
   - **Prefill, `Q2_0` / `PQ2_0`:** 0.37 to 0.64 from pp512 up. The plain
     `native_gemm_*` tile is 79% (2-2B) to 89% (1.7B) of pp512's device time;
-    `native_gemm_warp.comp` has no Bonsai build on `main`; a `Q2_0` one is
-    parked ([`q2-warp-prefill-gemm`](q2-warp-prefill-gemm.md)). At d16k it is
-    only 55% on 2-2B, so the warp tile alone cannot close that cell.
+    `native_gemm_warp.comp` has `Q2_0` / `PQ2_0` builds behind `gemm.q2_warp`,
+    off by default ([`q2-warp-prefill-gemm`](q2-warp-prefill-gemm.md)). At d16k
+    it is only 55% on 2-2B, so the warp tile alone cannot close that cell.
   - **`Q1_0`, everything:** pp512 616 / 9479 (0.065), pp2 13.0 / 520 (0.025),
     tg128 114 / 340 (0.334) on 1.7B, all measured before the run decode
     (`dqblk`). With it, `pp512@d16k` is 0.693 of the fork
     ([A/B](../perf/devices/rx9060xt-amdwin.md)).
-  - **Order, after the re-measure:** warp builds for `Q2_0` / `PQ2_0`, then for
-    `PTQ1_0`, then `Q1_0` / `PQ1_0`.
+  - **Order, after the re-measure:** measure the `Q2_0` / `PQ2_0` warp builds
+    and give them a row ([`q2-warp-prefill-gemm`](q2-warp-prefill-gemm.md)),
+    then warp builds for `PTQ1_0`, then `Q1_0` / `PQ1_0`.
 - **Gaps on the RX 7900 XTX (RADV)**, in the lagging table of
   `docs/perf/devices/rx7900xtx-radv.md`:
   - **Prefill of `Q2_0`, `PQ2_0` and `Q2_0_g64` at d0:** 0.46 to 0.50 on pp512

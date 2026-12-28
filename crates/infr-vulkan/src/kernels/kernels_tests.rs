@@ -50,14 +50,14 @@ fn the_fresh_acc_stem_list_is_every_built_twin() {
     }
 }
 
-/// `gemm.coopmat_fresh_acc` routes each dense warp tile of an F16, BF16 or K-quant weight to
-/// its built `_fa` twin and every other format's tile to itself, and off routes every tile to
-/// itself.
+/// `gemm.coopmat_fresh_acc` routes each dense warp tile of an F16, BF16, K-quant, Q2_0 or PQ2_0
+/// weight to its built `_fa` twin and every other format's tile to itself, and off routes every
+/// tile to itself.
 #[test]
-fn fresh_acc_routes_the_float_and_k_quant_warp_tiles_to_their_twins() {
+fn fresh_acc_routes_the_warp_tiles_to_their_twins() {
     use infr_core::DType::*;
     let mut twinned = 0;
-    for dtype in [F16, Bf16, Q2K, Q3K, Q4K, Q5K, Q6K] {
+    for dtype in [F16, Bf16, Q2K, Q3K, Q4K, Q5K, Q6K, Q2_0, Pq2_0] {
         for name in warp_tile_names(dtype) {
             assert_eq!(native_gemm_routed_name(name, false), name);
             let twin = native_gemm_routed_name(name, true);
@@ -78,10 +78,29 @@ fn fresh_acc_routes_the_float_and_k_quant_warp_tiles_to_their_twins() {
         }
     }
     // The 64x64 tile of a format has no twin either.
+    for dtype in [Q2_0, Pq2_0] {
+        let plain = crate::linear::native_gemm_kernel_name(dtype);
+        assert_eq!(native_gemm_routed_name(plain, true), plain, "{dtype:?}");
+    }
     assert_eq!(
         native_gemm_routed_name(crate::linear::native_gemm_kernel_name(Q4K), true),
         crate::linear::native_gemm_kernel_name(Q4K)
     );
+}
+
+/// With `gemm.q2_warp` off, `Q2_0` and `PQ2_0` take no warp tile; on for one format, that one
+/// alone does. Every other format takes them either way.
+#[test]
+fn the_q2_warp_tiles_are_gated_per_format() {
+    use infr_core::DType::{Pq2_0, Q2_0, Q4K};
+    let off = crate::tuning::Tuning::default();
+    let on_q2_0 = crate::tuning::Tuning {
+        gemm_q2_warp: [true, false],
+        ..Default::default()
+    };
+    let taken = |t: &crate::tuning::Tuning| [Q2_0, Pq2_0, Q4K].map(|d| native_gemm_warp_on(t, d));
+    assert_eq!(taken(&off), [false, false, true]);
+    assert_eq!(taken(&on_q2_0), [true, false, true]);
 }
 
 /// `attn_nc_fa.gqa_heads` narrows to a head count dividing the heads per kv head, so a GQA

@@ -46,7 +46,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Int8 decode moved away from the reference on the RX 9060 XT](amdwin-int8-decode-drift.md)
 - [Bonsai-2 Q2_0's `gpu-ub32` decode is past its old row on three cards](mx550-bonsai2-decode-bound.md)
 - [Optimize the Vulkan and Metal kernels for every Bonsai format](bonsai-gpu-speed.md)
-- [A warp prefill GEMM for `Q2_0` is parked](q2-warp-prefill-gemm.md)
+- [The warp prefill GEMM for `Q2_0` is off on every device](q2-warp-prefill-gemm.md)
 - [F16 weights above 16 rows run fallback kernels](f16-gemv-structure.md)
 - [Beat llama.cpp across remaining Xe1 & MX550 shapes](xe1-mx550-beat-llama.md)
 - [Running sums and promised orders a driver may still regroup](mla-sg-batch-order.md)

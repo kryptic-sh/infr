@@ -37,11 +37,11 @@ impl CoopmatUnit {
 
 /// The order of the kernel `stem`, from its shader, on a device with the coopmat unit `unit`;
 /// `splits` is the split-K count the device takes for the case (`split_k_splits` for
-/// `native_gemm_warp_f16_sk`, or [`KqFmaCase::splits`] for `native_gemm_kq_fma_*`), read only by
-/// the split-K tiles. A stem with no entry panics, so a case for a new kernel cannot run with a
-/// guessed class. `native_f16` and `native_mrow_f16` take `Order::Dot8` here for `float_linear`'s
-/// zero-offset, single-chunk (`k = 512` at `m = 4`) cases; [`f16_gemv`] picks its own order per
-/// `w_off`, `in_f`, `_rm*`, and `_res` case.
+/// `native_gemm_warp_f16_sk` and `native_gemm_warp_{q2_0,pq2_0}_sk_ag`, or [`KqFmaCase::splits`]
+/// for `native_gemm_kq_fma_*`), read only by the split-K tiles. A stem with no entry panics, so a
+/// case for a new kernel cannot run with a guessed class. `native_f16` and `native_mrow_f16` take
+/// `Order::Dot8` here for `float_linear`'s zero-offset, single-chunk (`k = 512` at `m = 4`) cases;
+/// [`f16_gemv`] picks its own order per `w_off`, `in_f`, `_rm*`, and `_res` case.
 pub(super) fn order_of(stem: &str, unit: CoopmatUnit, splits: usize) -> Order {
     let lane_tree = |lanes, vec, split2| Order::LaneTree { lanes, vec, split2 };
     // A fresh-accumulator twin is its plain tile with each k-tile accumulated from zero
@@ -61,6 +61,12 @@ pub(super) fn order_of(stem: &str, unit: CoopmatUnit, splits: usize) -> Order {
         s if s.starts_with("native_gemm_fma_wide_") => Order::SequentialFma { splits },
         s if s.starts_with("native_gemm_kq_fma_") => Order::BlockedFma { splits },
         "native_gemm_f16" | "native_gemm_warp_bf16_n128" => coopmat(1),
+        "native_gemm_q2_0" | "native_gemm_pq2_0" => coopmat(1),
+        s if s.starts_with("native_gemm_warp_q2_0_")
+            || s.starts_with("native_gemm_warp_pq2_0_") =>
+        {
+            coopmat(if s.contains("_sk") { splits } else { 1 })
+        }
         "native_gemm_warp_f16_sk" => coopmat(splits),
         "native_gemv_f16_anyk" => lane_tree(64, 1, false),
         "native_gemv_f32_v4" | "native_gemv_f32_mrow4_v4" | "native_gemv_f32_mrow8_v4" => {
@@ -87,6 +93,12 @@ pub(super) const FRESH_ACC_BK: &[(&str, usize)] = &[
     ("native_gemm_f16", 32),
     ("native_gemm_warp_bf16_n128", 64),
     ("native_gemm_warp_f16_sk", SPLIT_K_TILE_BK),
+    ("native_gemm_warp_q2_0_ag", 32),
+    ("native_gemm_warp_q2_0_n128_ag", 64),
+    ("native_gemm_warp_q2_0_sk_ag", SPLIT_K_TILE_BK),
+    ("native_gemm_warp_pq2_0_ag", 32),
+    ("native_gemm_warp_pq2_0_n128_ag", 64),
+    ("native_gemm_warp_pq2_0_sk_ag", SPLIT_K_TILE_BK),
 ];
 
 /// The K of one fresh-accumulator run of the plain tile `stem`; a tile with no entry panics, so a

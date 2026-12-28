@@ -28,7 +28,8 @@
 - GEMM builds no case reaches: the F16-operand coopmat pair
   (`native_gemm_warp_f16`, `native_gemm_warp_f16_fa`), the dense quantized and
   bf16 builds of `native_gemm_*`, `native_gemm_warp_bf16cm`, the warp quantized
-  and bf16 builds. `precision_table/table.rs` lists the stems.
+  and bf16 builds; the `Q2_0` and `PQ2_0` ones, dense and warp, have cases
+  (`kernel_precision::q2_gemm`). `precision_table/table.rs` lists the stems.
 - A case checks that exactly one dispatch carrying math has the expected stem,
   but not that the output buffer it reads came from that dispatch; a
   `prec: None` dispatch (a split-K reduce) is not tied to the output.

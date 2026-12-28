@@ -430,6 +430,7 @@ fn collect_coopmat_gemm(
         && k64
         && crate::kernels::native_gemm_warp_n128_direct_kernel_name(dt).is_some();
     let use_ag = !use_direct
+        && crate::kernels::native_gemm_warp_on(env.tuning, dt)
         && out_f.is_multiple_of(128)
         && k64
         && crate::kernels::native_gemm_warp_ag_kernel_name(dt).is_some()
@@ -439,7 +440,12 @@ fn collect_coopmat_gemm(
         b.add_op_local(op_idx, "lin_a16", mpad * in_f * 2);
     }
     let splits = split_k_plan_for(env.tuning, env.caps.compute_units, m, in_f, out_f);
-    if splits > 1 && k64 && crate::kernels::native_gemm_warp_sk_kernel_name(dt).is_some() {
+    let split_tile = if use_ag {
+        crate::kernels::native_gemm_warp_sk_ag_kernel_name(dt)
+    } else {
+        crate::kernels::native_gemm_warp_sk_kernel_name(dt)
+    };
+    if splits > 1 && k64 && split_tile.is_some() {
         b.add_op_local(op_idx, "splitk_part", splits * mpad * out_f * 4);
     }
 }

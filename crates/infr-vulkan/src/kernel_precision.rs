@@ -14,7 +14,7 @@
 //! [`KqFmaCase::stem`] for the fp32 K-quant prefill GEMM cases); the case fails if the run
 //! dispatched another kernel, if any tag the run recorded fails [`check_tag`], or if the run left
 //! an op untagged or inconsistent. The expected stem's row names the case id (`float_gemv`,
-//! `float_gemm_fma`, `float_gemm_coopmat`, `kq_fma_gemm`) that holds it, and
+//! `float_gemm_fma`, `float_gemm_coopmat`, `kq_fma_gemm`, `q2_gemm_coopmat`) that holds it, and
 //! [`the_table_and_the_harness_name_the_same_cases`] keeps the two lists equal.
 //!
 //! **The bound** is [`infr_testkit::bound`]: `2·γ(k)·Σ|t_i|` per output, plus one ulp of the
@@ -43,6 +43,9 @@
 //! **Planted faults** keep the checker honest ([`a_planted_f16_store_exceeds_the_bound`],
 //! [`a_planted_dropped_k_slice_exceeds_the_bound`],
 //! [`a_planted_dropped_kq_fma_k_slice_exceeds_the_bound`]); none edits a shader.
+//!
+//! **The Q2_0 and PQ2_0 coopmat GEMMs** (the 64x64 tile and `gemm.q2_warp`'s warp tiles) are
+//! [`q2_gemm`]'s, with the same bound and floor.
 //!
 //! **The int8 kernels** (the dp4a GEMVs, the dense `mmq` GEMM, the dp4a K-quant GEMM and the
 //! int8 cooperative-matrix GEMM) are the families of [`int8`], which share this module's runner,
@@ -108,6 +111,7 @@ mod kq_gemv;
 mod moe;
 mod moe_mmq;
 mod operands;
+mod q2_gemm;
 mod recurrent;
 mod reference;
 mod runner;
@@ -134,11 +138,12 @@ use runner::{
 const N: usize = 128;
 
 /// The case ids the table's rows may name for the kernels this harness runs.
-const CASE_IDS: [&str; 4] = [
+const CASE_IDS: [&str; 5] = [
     "float_gemv",
     "float_gemm_fma",
     "float_gemm_coopmat",
     "kq_fma_gemm",
+    "q2_gemm_coopmat",
 ];
 
 /// [`FRESH_ACC`] is [`NO_KQ_FMA`] and the two pins the fresh-accumulator cases add, so the
@@ -1401,8 +1406,8 @@ fn a_fresh_accumulator_twin_takes_its_plain_tiles_order_in_runs_of_its_bk() {
     for &(stem, bk) in FRESH_ACC_BK {
         let twin = format!("{stem}{FRESH_ACC_SUFFIX}");
         for device_splits in [1, 8] {
-            // Only the split-K tile reads the device's split count.
-            let splits = if stem.ends_with("_sk") {
+            // Only the split-K tiles read the device's split count.
+            let splits = if stem.contains("_sk") {
                 device_splits
             } else {
                 1

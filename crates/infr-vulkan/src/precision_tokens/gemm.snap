@@ -1211,6 +1211,8 @@ native_gemm_warp_iq4nl_ag
 native_gemm_warp_iq4nl_ag_res
 native_gemm_warp_iq4xs_ag
 native_gemm_warp_iq4xs_ag_res
+native_gemm_warp_pq2_0_ag
+native_gemm_warp_q2_0_ag
 native_gemm_warp_q2k_ag
 native_gemm_warp_q2k_ag_res
 native_gemm_warp_q3k_ag
@@ -1241,6 +1243,10 @@ native_gemm_warp_iq4nl_sk_ag
 native_gemm_warp_iq4xs_n128_ag
 native_gemm_warp_iq4xs_n128_ag_res
 native_gemm_warp_iq4xs_sk_ag
+native_gemm_warp_pq2_0_n128_ag
+native_gemm_warp_pq2_0_sk_ag
+native_gemm_warp_q2_0_n128_ag
+native_gemm_warp_q2_0_sk_ag
 native_gemm_warp_q2k_n128_ag
 native_gemm_warp_q2k_n128_ag_res
 native_gemm_warp_q2k_sk_ag
@@ -1274,6 +1280,8 @@ native_gemm_warp_q8_0_sk_ag
   1 ctor float16_t
   2 type float16_t
 
+native_gemm_warp_pq2_0_ag_fa
+native_gemm_warp_q2_0_ag_fa
 native_gemm_warp_q2k_ag_fa
 native_gemm_warp_q2k_ag_fa_res
 native_gemm_warp_q3k_ag_fa
@@ -1294,6 +1302,10 @@ native_gemm_warp_q6k_ag_fa_res
   1 ctor float16_t
   2 type float16_t
 
+native_gemm_warp_pq2_0_n128_ag_fa
+native_gemm_warp_pq2_0_sk_ag_fa
+native_gemm_warp_q2_0_n128_ag_fa
+native_gemm_warp_q2_0_sk_ag_fa
 native_gemm_warp_q2k_n128_ag_fa
 native_gemm_warp_q2k_n128_ag_fa_res
 native_gemm_warp_q2k_sk_ag_fa

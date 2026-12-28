@@ -61,7 +61,7 @@ impl Buffer for DummyBuf {
     }
 }
 
-fn cpu_q8_env<'a>(
+pub(super) fn cpu_q8_env<'a>(
     caps: &'a infr_core::backend::Capabilities,
     vk: &'a infr_core::config::VulkanCfg,
     tuning: &'a crate::tuning::Tuning,

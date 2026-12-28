@@ -97,12 +97,12 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
                     .collect();
                 out.extend(twins);
             }
-            // Fresh-accumulator twin of the coopmat f16 GEMMs float and K-quant weights take
-            // (`-DFRESH_ACC`, suffix `_fa`, picked by `gemm.coopmat_fresh_acc` through
-            // `native_gemm_fresh_acc_name` / the f16 projection `_fa` getters): each BK k-tile
-            // accumulates from zero and is added into the running accumulators in f32. The default
-            // builds stay byte-identical. `_cm8` and `_bf16cm` (resident-only, opt-in tiles) get
-            // none.
+            // Fresh-accumulator twin of the coopmat f16 GEMMs float, K-quant, Q2_0 and PQ2_0
+            // weights take (`-DFRESH_ACC`, suffix `_fa`, picked by `gemm.coopmat_fresh_acc`
+            // through `native_gemm_fresh_acc_name` / the f16 projection `_fa` getters): each BK
+            // k-tile accumulates from zero and is added into the running accumulators in f32. The
+            // default builds stay byte-identical. `_cm8` and `_bf16cm` (resident-only, opt-in
+            // tiles) get none.
             const FRESH_ACC_FORMATS: &[&str] = &[
                 "-DFMT_F16",
                 "-DFMT_BF16",
@@ -111,6 +111,8 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
                 "-DFMT_Q4K",
                 "-DFMT_Q5K",
                 "-DFMT_Q6K",
+                // PQ2_0 builds name it too, with `-DQ2_0_QK=128u`.
+                "-DFMT_Q2_0",
             ];
             let fresh_acc = match src_stem {
                 "native_gemm_f16" | "native_gemm_warp_f16" => true,
@@ -129,7 +131,8 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
             // that has none yet: both the base tile and its `_fa` twin (when present) get a `_res`
             // sibling, and `_cm8`/`_bf16cm` builds keep their resident-only handling. The fused
             // Linear+Add prefill route selects it through `native_gemm_routed_name` + `_res`.
-            if src_stem == "native_gemm_warp" {
+            // Q2_0 and PQ2_0 get none: that route never fuses their Linear.
+            if src_stem == "native_gemm_warp" && !f.iter().any(|d| d == "-DFMT_Q2_0") {
                 let twins: Vec<_> = out
                     .iter()
                     .filter_map(|(family, (src, dst, defines))| {

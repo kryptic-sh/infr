@@ -2,7 +2,7 @@
 //! the helpers the descriptor lists use.
 
 use crate::tuning::ladder::Schedule;
-use crate::tuning::{DeviceFacts, MMQ_DTYPES, MMV_MW_DTYPES, Tuning};
+use crate::tuning::{DeviceFacts, MMQ_DTYPES, MMV_MW_DTYPES, Q2_DTYPES, Tuning};
 
 /// How a parameter acts on the kernels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,6 +221,8 @@ pub enum Axis {
     Dtype,
     /// One value per quant format of [`MMQ_DTYPES`] (`gemm.mmq_lo@q2_0`).
     MmqDtype,
+    /// One value per quant format of [`Q2_DTYPES`] (`gemm.q2_warp@q2_0`).
+    Q2Dtype,
 }
 
 impl Axis {
@@ -230,13 +232,14 @@ impl Axis {
             Self::None => Vec::new(),
             Self::Dtype => MMV_MW_DTYPES.iter().map(|&(n, _)| n).collect(),
             Self::MmqDtype => MMQ_DTYPES.iter().map(|&(n, _)| n).collect(),
+            Self::Q2Dtype => Q2_DTYPES.iter().map(|&(n, _)| n).collect(),
         }
     }
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::None => "-",
-            Self::Dtype | Self::MmqDtype => "dtype",
+            Self::Dtype | Self::MmqDtype | Self::Q2Dtype => "dtype",
         }
     }
 }

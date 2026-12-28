@@ -481,10 +481,8 @@ pub static TABLE: &[Row] = &[
     Row {
         stems: &[
             Stem::Prefix("native_gemm_pq1_"),
-            Stem::Prefix("native_gemm_pq2_"),
             Stem::Prefix("native_gemm_ptq1_"),
             Stem::Prefix("native_gemm_q1_"),
-            Stem::Prefix("native_gemm_q2_"),
             Stem::Prefix("native_gemm_q4_"),
             Stem::Prefix("native_gemm_q5_"),
             Stem::Prefix("native_gemm_q8_"),
@@ -515,6 +513,21 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: None,
         reason: Some("no per-kernel case yet (docs/backlog/per-kernel-gemv-gemm-cases.md)"),
+    },
+    Row {
+        stems: &[
+            Stem::Exact("native_gemm_q2_0"),
+            Stem::Exact("native_gemm_pq2_0"),
+            Stem::Prefix("native_gemm_warp_q2_0_"),
+            Stem::Prefix("native_gemm_warp_pq2_0_"),
+        ],
+        unit: Some(ComputeUnit::Coopmat),
+        allowed: F16_STAGED,
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: Some("q2_gemm_coopmat"),
+        reason: None,
     },
     Row {
         stems: &[Stem::Prefix("native_gemm_warp_bf16cm")],

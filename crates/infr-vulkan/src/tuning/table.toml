@@ -48,7 +48,7 @@ by = "infr maintainers"
 device = "AMD Radeon RX 9060 XT (GFX1200)"
 driver = "AMD Windows driver 26.11.2 (AMD_PROPRIETARY)"
 date = "2026-12-23"
-command = "commit 75d7209b with a prototype of the q2 warp change (not landed, docs/backlog/q2-warp-prefill-gemm.md): infr bench prism-ml/Ternary-Bonsai-8B-gguf:Q2_0_g64 -p 512 -n 0 -r 6 --dev Vulkan0, first rep dropped, arms by --set of gemm.q2_warp, gemm.coopmat_fresh_acc and gemm_i8cm_kq.enabled alternated (plain, warp, fresh, this GEMM and back), under gatr perf; KL against the CPU reference with measure_gpu_tolerance on a 1089-token prompt"
+command = "commit 75d7209b with a prototype of gemm.q2_warp (docs/kernel-tuning.md): infr bench prism-ml/Ternary-Bonsai-8B-gguf:Q2_0_g64 -p 512 -n 0 -r 6 --dev Vulkan0, first rep dropped, arms by --set of gemm.q2_warp, gemm.coopmat_fresh_acc and gemm_i8cm_kq.enabled alternated (plain, warp, fresh, this GEMM and back), under gatr perf; KL against the CPU reference with measure_gpu_tolerance on a 1089-token prompt"
 evidence = "Q2_0 only, other formats unmeasured: Ternary-Bonsai-8B Q2_0_g64 pp512@d0 942 (64x64 tile), 2507 (this GEMM), 2576 (f16 warp) t/s; prefill KL max 3.70e-5 -> 1.54e-2 with this GEMM; figures in docs/kernel-tuning.md, gemm_i8cm_kq.enabled"
 
 [[row]]

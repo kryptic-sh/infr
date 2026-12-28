@@ -1,10 +1,10 @@
 # 58 — Frontier and emerging model families
 
-**Status:** in progress (2026-12-29): S1 (`seed_oss`) CPU + synthetic parity
-done (GPU/real-file open); S2 (`gpt-oss`) runs with resident experts on one
-device (S2a, S2d, S2b in part); S4–S10 wait on the Plan 52 primitives whose
-architecture lands first ([Plan 52](52-hot-model-families.md): `glm-dsa`,
-`kimi-linear`, `kimi-k2` pre-tokenizer, `minimax-m3`) and on
+**Status:** in progress (2026-12-29): S1 (`seed_oss`) and S4 (`mimo2`) CPU +
+synthetic parity done (GPU/real-file open); S2 (`gpt-oss`) runs with resident
+experts on one device (S2a, S2d, S2b in part); S5–S10 wait on the Plan 52
+primitives whose architecture lands first ([Plan 52](52-hot-model-families.md):
+`glm-dsa`, `kimi-linear`, `kimi-k2` pre-tokenizer, `minimax-m3`) and on
 [Plan 09](09-deepseek-v4-compressed.md) for the DeepSeek V4 base.
 
 ## Goal
@@ -230,33 +230,48 @@ router bias and plain summed shared expert that GLM-4.5 uses are carried by the
 `glm5-next` slice (S9) as the shared post-norm MoE skeleton; no `glm4moe` arch
 is registered. Do not start S3 without an owner decision reversing the decline.
 
-### S4 — `mimo2` (Xiaomi MiMo-V2-Flash)
+### S4 — `mimo2` (Xiaomi MiMo-V2-Flash) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
 
 Upstream llama.cpp's `mimo2.cpp` (375 lines): a 48-layer MoE with alternating
 SWA/full attention, optional fused QKV, and an MTP head.
 
 - **GGUF keys:** `{arch}.attention.layer_norm_rms_epsilon`,
-  `{arch}.expert_feed_forward_length` (array),
-  `{arch}.attention.sliding_window`, `{arch}.rope.freq_base_swa`,
-  `{arch}.attention.sliding_window_pattern`, `{arch}.attention.value_scale`,
-  plus standard rope/attention keys.
-- **Delta over infr today:** per-layer SWA bool array
-  (`attention.sliding_window_pattern`, already expressible through
-  `Config::swa_layers` for LFM3), dual rope bases for SWA and full layers,
-  optional `attn_sinks`, and an attention-output value scale
-  (`f_attn_value_scale`, applied as a plain scale on the attention output;
-  `Op::Scale` exists). Routed MoE is sigmoid-gated with weights norm plus an
-  optional selection bias; dense layers and an appended NextN block are loaded
-  and the MTP graph is parked. Check which `Op`s need a shared `HeadGate`-style
-  path (none new expected beyond the existing `Op::Scale` and `Op::MoeFfn`).
-- **Tokenizer:** verify `tokenizer.ggml.pre` on the real header (MiMo-V2-Flash
-  is expected to map to an existing regex such as `qwen2` or `llama4`; add a row
-  if upstream has a custom one). Verify EOG.
-- **Work:** register `mimo2`, parse the SWA pattern/value scale/sinks keys,
-  support the fused `wqkv` tensor layout alongside split Q/K/V, wire the graph
-  including the SWA/full hybrid cache, ignore NextN tensors.
-- **Verification:** CPU logit parity vs upstream llama.cpp, CPU golden, GPU seam
-  parity on both an SWA and an attention layer, tokenizer parity.
+  `{arch}.expert_feed_forward_length` (scalar or array),
+  `{arch}.attention.head_count_kv` (scalar or array for SWA/full KV heads),
+  `{arch}.attention.sliding_window`, `{arch}.rope.freq_base_swa` (optional,
+  defaults to `10000.0`), `{arch}.attention.sliding_window_pattern` (bool or
+  u32/i32 array), `{arch}.attention.value_scale` (optional), plus standard
+  rope/attention keys (partial NEOX RoPE supported). Heterogeneous
+  `attention.value_length`, `attention.key_length_swa`,
+  `attention.value_length_swa`, and `rope.dimension_count_swa` are refused.
+- **Landed (2026-12-29):**
+  - `MIMO2` registered in `crates/infr-llama/src/arch.rs` (`TRANSFORMER`, `ALL`,
+    `ffn_activation` → `Activation::Silu`).
+  - Parsed in `crates/infr-llama/src/config/{mimo2,parse,moe,refusals,gemma}.rs`
+    (per-layer `swa_layers` and KV head counts, `swa_rope_theta`, partial NEOX
+    RoPE via `permute_qk_neox = true`, `attn_value_scale`, dense-vs-MoE
+    per-layer detection via `ffn_gate_inp.weight`, sigmoid-routed MoE with
+    renormalized weights and optional `exp_probs_b.bias`, `nextn_predict_layers`
+    block skipping, and tensor-role/refusal checks).
+  - `crates/infr-llama/src/seam/wshape.rs`, `session_state.rs`, and
+    `seam/runner/` support per-layer fused `attn_qkv.weight` (permuting Q by
+    `n_head` and K by `layer_n_kv(l)` while keeping V intact) alongside split
+    `attn_q/k/v.weight`, optional per-layer `attn_sinks.weight`, and `Op::Scale`
+    for `attn_value_scale`.
+  - Unit tests in `crates/infr-llama/src/config/config_tests/mimo2.rs` and
+    `seam/wshape.rs`; synthetic harness in
+    `crates/infr-llama/tests/synthetic_mimo2.rs`: CPU logits match llama.cpp
+    (`max |logit diff| 9.536743e-7` at 1 token and `1.5497208e-6` at 11 tokens)
+    across mixed SWA/full KV heads, dual RoPE bases, partial NEOX RoPE, fused
+    and split QKV, optional `attn_sinks`, dense+MoE layers, and optional
+    `exp_probs_b.bias`; analytical forward matches with NextN blocks skipped;
+    ablations prove SWA, `attn_sinks`, `exp_probs_b.bias`, `value_scale`, and
+    `rope.freq_base_swa` move logits; Q8_0 chunked prefill `[5, 3, 2, 1]`
+    matches token-by-token.
+- **Open:** real GGUF header/tokenizer check (`tokenizer.ggml.pre`, EOG), CPU
+  golden, GPU seam parity on SWA and full layers
+  (`synthetic_mimo2_vulkan_matches_cpu` and real-file seam), and `infr compare`
+  on a local quant.
 
 ### S5 — `step35` (StepFun Step-3.5-Flash)
 

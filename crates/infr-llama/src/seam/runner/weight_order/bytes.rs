@@ -64,7 +64,7 @@ impl Uploader<'_> {
             || name.ends_with("attn_k.bias")
             || (c.full_proj_qk_norm && name.ends_with("attn_k_norm.weight"))
         {
-            Some(c.n_kv)
+            Some(layer_index(name).map_or(c.n_kv, |l| c.layer_n_kv(l)))
         } else if c.post_rope_qk_norm
             && (name.ends_with("attn_q_norm.weight") || name.ends_with("attn_k_norm.weight"))
         {
@@ -72,6 +72,58 @@ impl Uploader<'_> {
         } else {
             None
         }
+    }
+
+    fn needs_qk_permute(&self, name: &str) -> bool {
+        let c = self.cx.c;
+        c.permute_qk_neox
+            && (self.qk_perm_heads(name).is_some()
+                || (layer_index(name).is_some() && name.ends_with(".attn_qkv.weight")))
+    }
+
+    fn permute_weight_bytes(&self, name: &str, src: &[u8], dt: DType) -> AResult<Vec<u8>> {
+        let row_b = self.row_bytes(name, dt);
+        if name.ends_with(".attn_qkv.weight")
+            && let Some(l) = layer_index(name)
+        {
+            let c = self.cx.c;
+            let nkv = c.layer_n_kv(l);
+            let hd = c.layer_head_dim(l);
+            let rd = c.layer_rope_dim(l);
+            let q_bytes = c
+                .n_head
+                .checked_mul(hd)
+                .and_then(|rows| rows.checked_mul(row_b))
+                .ok_or_else(|| anyhow!("NEOX QKV row permute: byte size overflow"))?;
+            let kv_bytes = nkv
+                .checked_mul(hd)
+                .and_then(|rows| rows.checked_mul(row_b))
+                .ok_or_else(|| anyhow!("NEOX QKV row permute: byte size overflow"))?;
+            let expected = kv_bytes
+                .checked_mul(2)
+                .and_then(|kv2| q_bytes.checked_add(kv2))
+                .ok_or_else(|| anyhow!("NEOX QKV row permute: byte size overflow"))?;
+            if src.len() != expected {
+                return Err(anyhow!(
+                    "NEOX QKV row permute ({name}): source buffer is {} bytes, expected {expected}",
+                    src.len()
+                ));
+            }
+            let mut out = permute_neox_rows(&src[..q_bytes], c.n_head, hd, rd, row_b)?;
+            out.extend_from_slice(&permute_neox_rows(
+                &src[q_bytes..q_bytes + kv_bytes],
+                nkv,
+                hd,
+                rd,
+                row_b,
+            )?);
+            out.extend_from_slice(&src[q_bytes + kv_bytes..]);
+            return Ok(out);
+        }
+        let heads = self
+            .qk_perm_heads(name)
+            .expect("needs_qk_permute guarantees q/k or qkv");
+        self.permute_rows(src, heads, row_b)
     }
 
     fn permute_rows(&self, src: &[u8], heads: usize, row_b: usize) -> AResult<Vec<u8>> {
@@ -95,7 +147,7 @@ impl Uploader<'_> {
         let [name] = names else {
             return Err(anyhow!("native EXL3 weights are not fused: {names:?}"));
         };
-        if self.qk_perm_heads(name).is_some() {
+        if self.needs_qk_permute(name) {
             return Err(anyhow!(
                 "{name}: this model permutes q and k rows at load, which a packed EXL3 \
                  trellis cannot take; set `exl3.native` to false to run its dense F16 \
@@ -147,13 +199,10 @@ impl Uploader<'_> {
                     .flat_map(|&x| infr_gguf::dequant::f32_to_f16_sat(x).to_le_bytes())
                     .collect()
             };
-            match self.qk_perm_heads(name) {
-                Some(heads) => cat.extend_from_slice(&self.permute_rows(
-                    &f16,
-                    heads,
-                    self.row_bytes(name, dense_dt),
-                )?),
-                None => cat.extend_from_slice(&f16),
+            if self.needs_qk_permute(name) {
+                cat.extend_from_slice(&self.permute_weight_bytes(name, &f16, dense_dt)?);
+            } else {
+                cat.extend_from_slice(&f16);
             }
         }
         Ok((WBytes::Owned(cat), dense_dt, numel))
@@ -190,26 +239,23 @@ impl Uploader<'_> {
             let tb = g.tensor_bytes_arc(name).map_err(|e| anyhow!("{e}"))?;
             let numel = i.shape.iter().product();
             let bytes = widen_to_f32_bytes(i.dtype, &tb)?;
-            let bytes = match self.qk_perm_heads(name) {
-                Some(heads) => {
-                    self.permute_rows(&bytes, heads, self.row_bytes(name, DType::F32))?
-                }
-                None => bytes,
+            let bytes = if self.needs_qk_permute(name) {
+                self.permute_weight_bytes(name, &bytes, DType::F32)?
+            } else {
+                bytes
             };
             Ok((WBytes::Owned(bytes), DType::F32, numel))
         } else {
             let tb = g.tensor_bytes_arc(name).map_err(|e| anyhow!("{e}"))?;
             let numel = i.shape.iter().product();
-            Ok(match self.qk_perm_heads(name) {
-                Some(heads) => {
-                    let rb = self.row_bytes(name, i.dtype);
-                    (
-                        WBytes::Owned(self.permute_rows(&tb, heads, rb)?),
-                        i.dtype,
-                        numel,
-                    )
-                }
-                None => (WBytes::Mmap(tb), i.dtype, numel),
+            Ok(if self.needs_qk_permute(name) {
+                (
+                    WBytes::Owned(self.permute_weight_bytes(name, &tb, i.dtype)?),
+                    i.dtype,
+                    numel,
+                )
+            } else {
+                (WBytes::Mmap(tb), i.dtype, numel)
             })
         }
     }
@@ -260,24 +306,26 @@ impl Uploader<'_> {
             }
             numel += i.shape.iter().product::<usize>();
             parts.push(g.tensor_bytes_arc(name).map_err(|e| anyhow!("{e}"))?);
-            permuted |= self.qk_perm_heads(name).is_some();
+            permuted |= self.needs_qk_permute(name);
         }
         if !permuted {
             return Ok((WBytes::Concat(parts), dt, numel));
         }
         let mut cat = Vec::new();
         for (name, tb) in names.iter().zip(&parts) {
-            match self.qk_perm_heads(name) {
-                Some(heads) => cat.extend_from_slice(&self.permute_rows(
-                    tb,
-                    heads,
-                    self.row_bytes(name, dt),
-                )?),
-                None => cat.extend_from_slice(tb),
+            if self.needs_qk_permute(name) {
+                cat.extend_from_slice(&self.permute_weight_bytes(name, tb, dt)?);
+            } else {
+                cat.extend_from_slice(tb);
             }
         }
         Ok((WBytes::Owned(cat), dt, numel))
     }
+}
+
+/// Extract the block index from `blk.{l}.<rest>`.
+fn layer_index(name: &str) -> Option<usize> {
+    name.strip_prefix("blk.")?.split_once('.')?.0.parse().ok()
 }
 
 /// The tensor name stems (after any `blk.N.` prefix, before `.weight`) of every norm weight the

@@ -11,6 +11,9 @@ use super::gpt_oss::{check_gpt_oss_expert_groups, check_gpt_oss_yarn_bases, gpt_
 use super::hunyuan::{hunyuan_checks, hunyuan_dense_alpha_rope_theta};
 use super::hy_v3::{hy_v3_checks, hy_v3_dense_lead, hy_v3_shared_expert_ff};
 use super::lfm3::{lfm3_layer_kinds, lfm3_sandwich_norm};
+use super::mimo2::{
+    check_mimo2_moe_keys, mimo2_checks, mimo2_dense_layers, mimo2_kv_heads, mimo2_swa_pattern,
+};
 use super::minimax_m2::{check_minimax_m2_expert_groups, minimax_m2_checks};
 use super::mistral3::check_mistral3;
 use super::qwen4exp::qwen4exp_checks;
@@ -73,7 +76,8 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::ERNIE4_5
         | crate::arch::ERNIE4_5_MOE
         | crate::arch::GPT_OSS
-        | crate::arch::SEED_OSS => false,
+        | crate::arch::SEED_OSS
+        | crate::arch::MIMO2 => false,
         crate::arch::QWEN3
         | crate::arch::QWEN3_MOE
         | crate::arch::GEMMA3
@@ -137,6 +141,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) hunyuan_dense: bool,
     pub(super) hunyuan_moe: bool,
     pub(super) hy_v3: bool,
+    pub(super) mimo2: bool,
     pub(super) mistral3: bool,
 }
 
@@ -217,6 +222,9 @@ impl<'a> ArchCtx<'a> {
         // Tencent Hy3 / Hy-MT3: pre-RoPE Q/K RMSNorm + NEOX RoPE, leading dense + sigmoid MoE
         // with selection bias, ungated shared expert, and skipped inline NextN blocks.
         let hy_v3 = arch == crate::arch::HY_V3;
+        // Xiaomi MiMo-V2: alternating SWA/full GQA, partial NEOX RoPE, optional sinks, value scale,
+        // dense/sigmoid-MoE layers, and skipped trailing NextN blocks.
+        let mimo2 = arch == crate::arch::MIMO2;
         Ok(Self {
             g,
             arch,
@@ -241,6 +249,7 @@ impl<'a> ArchCtx<'a> {
             hunyuan_dense,
             hunyuan_moe,
             hy_v3,
+            mimo2,
             mistral3,
         })
     }
@@ -321,23 +330,25 @@ impl<'a> ArchCtx<'a> {
             && arch != crate::arch::QWEN4EXP
             && !deepseek32
             && !hy_v3
+            && arch != crate::arch::MIMO2
         {
             bail!(
-                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{} (MTP/NextN); \
+                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{} (MTP/NextN); \
                  got nextn_predict_layers={n_layer_nextn} on arch={arch:?}",
                 crate::arch::QWEN35,
                 crate::arch::QWEN35_MOE,
                 crate::arch::QWEN4EXP,
                 crate::arch::DEEPSEEK32,
                 crate::arch::HY_V3,
+                crate::arch::MIMO2,
             );
         }
         // The reference caps qwen35 and qwen4exp at a single MTP block
         // (`GGML_ASSERT(hparams.n_layer_nextn == 1)` in `graph_mtp`'s ctor) — mirrored here so
         // an unsupported wider value fails loudly instead of silently misreading the tensor layout.
-        // deepseek32 and hy_v3 never build an MTP graph in infr, so any count simply means
-        // that many trailing blocks are skipped (`n_layer_nextn < n_layer_all`, checked next).
-        if n_layer_nextn > 1 && !deepseek32 && !hy_v3 {
+        // deepseek32, hy_v3, and mimo2 never build an MTP graph in infr, so any count simply
+        // means that many trailing blocks are skipped (`n_layer_nextn < n_layer_all`, checked next).
+        if n_layer_nextn > 1 && !deepseek32 && !hy_v3 && arch != crate::arch::MIMO2 {
             bail!(
                 "{arch} MTP: nextn_predict_layers={n_layer_nextn} > 1 not supported (the \
                  reference implementation caps at a single MTP block — see docs/models/mtp.md)",
@@ -415,10 +426,10 @@ impl<'a> ArchCtx<'a> {
                 let n_ff_exp = self.opt_number("expert_feed_forward_length")?;
                 vec![self.shared_experts_width(n_ff_exp)?; blocks.trunk]
             }
-            None if minimax_m2 => {
-                // `minimax-m2.cpp` never reads `feed_forward_length` (every layer is routed MoE
-                // with no shared expert); the converter writes it when `intermediate_size` is
-                // present, and a file that omits it needs no dense FFN scratch.
+            None if minimax_m2 || self.mimo2 => {
+                // `minimax-m2.cpp` never reads `feed_forward_length`, and an all-MoE `mimo2` file
+                // needs no dense FFN scratch (a `mimo2` file with any dense layer that omits it is
+                // refused in `mimo2_checks`).
                 vec![0; blocks.trunk]
             }
             None if hy_v3 => {
@@ -467,6 +478,7 @@ impl<'a> ArchCtx<'a> {
             hunyuan_dense,
             hunyuan_moe,
             hy_v3,
+            mimo2,
             qwen35,
             qwen4exp,
             mistral3,
@@ -475,8 +487,8 @@ impl<'a> ArchCtx<'a> {
         let mk = |k: &str| self.mk(k);
         let rms_eps = meta_f64(g, &mk("attention.layer_norm_rms_epsilon"))?.map(|f| f as f32);
         // `lfm3.cpp`, `openai-moe.cpp`, `mistral3.cpp`, `minimax-m2.cpp`, `hunyuan-vl.cpp`,
-        // `hunyuan-moe.cpp`, `qwen4exp.cpp`, `seed-oss.cpp` and `hy-v3.cpp` read the epsilon with
-        // a plain `get_key`: required there.
+        // `hunyuan-moe.cpp`, `qwen4exp.cpp`, `seed-oss.cpp`, `hy-v3.cpp`, and `mimo2.cpp` read the
+        // epsilon with a plain `get_key`: required there.
         if (lfm3
             || gpt_oss
             || mistral3
@@ -485,7 +497,8 @@ impl<'a> ArchCtx<'a> {
             || hunyuan_dense
             || hunyuan_moe
             || hy_v3
-            || qwen4exp)
+            || qwen4exp
+            || mimo2)
             && rms_eps.is_none()
         {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
@@ -500,6 +513,7 @@ impl<'a> ArchCtx<'a> {
             g,
             deepseek4,
             lfm3,
+            mimo2,
             gemma,
             gpt_oss,
             ..
@@ -507,9 +521,8 @@ impl<'a> ArchCtx<'a> {
         let mk = |k: &str| self.mk(k);
         // deepseek4 reads `attention.sliding_window` with a plain `get_key` — its raw attention is
         // sliding-window on EVERY layer, so the window is not optional decoration there.
-        // LFM3 reads it with a plain `get_key` too: every LFM3 mixes window and full layers, and
-        // so does `openai-moe.cpp`.
-        let swa_window = if deepseek4 || lfm3 || gpt_oss {
+        // LFM3, `openai-moe.cpp` and `mimo2.cpp` read it with a plain `get_key` too.
+        let swa_window = if deepseek4 || lfm3 || gpt_oss || mimo2 {
             self.req_dim("attention.sliding_window")?
         } else if gemma {
             self.opt_number("attention.sliding_window")?
@@ -546,11 +559,13 @@ impl<'a> ArchCtx<'a> {
         full_attn_interval: usize,
         swa_window: usize,
         swa_pattern: usize,
+        mimo2_swa: &[bool],
     ) -> Result<(usize, usize, Vec<bool>)> {
         let Self {
             g,
             deepseek2,
             lfm3,
+            mimo2,
             gemma4,
             qwen35,
             qwen4exp,
@@ -568,6 +583,17 @@ impl<'a> ArchCtx<'a> {
             // attention layers' shared count is the model's `n_kv`.
             let (n_kv, shortconv) = lfm3_layer_kinds(g, &kv_key, blocks.trunk, &head_key, n_head)?;
             (n_kv, n_kv, shortconv)
+        } else if mimo2 {
+            let (full, swa) = mimo2_kv_heads(
+                g,
+                &kv_key,
+                blocks.total,
+                blocks.trunk,
+                mimo2_swa,
+                &head_key,
+                n_head,
+            )?;
+            (full, swa, Vec::new())
         } else if gemma4 {
             let (full, swa) = gemma4_kv_heads(
                 g,
@@ -811,6 +837,7 @@ impl Config {
             || arch == crate::arch::SEED_OSS
             || arch == crate::arch::HUNYUAN_DENSE
             || arch == crate::arch::HUNYUAN_MOE
+            || arch == crate::arch::MIMO2
             || crate::arch::is_bitnet(&arch);
         // bitnet (BitNet b1.58) SubLN: two extra RMSNorms per layer — `attn_sub_norm` on the
         // concatenated-heads attention output BEFORE the o-projection, and `ffn_sub_norm` on the
@@ -838,6 +865,7 @@ impl Config {
             hunyuan_dense,
             hunyuan_moe,
             hy_v3,
+            mimo2,
             ..
         } = cx;
         let mk = |k: &str| format!("{arch}.{k}");
@@ -963,14 +991,33 @@ impl Config {
         };
         let rms_eps = cx.rms_eps()?;
         let (swa_window, swa_pattern, swa_rope_theta) = cx.sliding_window(n_layer, rope_theta)?;
-        let (n_kv, n_kv_swa, shortconv_layers) =
-            cx.kv_layout(blocks, n_head, full_attn_interval, swa_window, swa_pattern)?;
+        let mimo2_swa = if mimo2 {
+            mimo2_swa_pattern(
+                g,
+                &mk("attention.sliding_window_pattern"),
+                n_layer_all,
+                n_layer,
+            )?
+        } else {
+            Vec::new()
+        };
+        let (n_kv, n_kv_swa, shortconv_layers) = cx.kv_layout(
+            blocks,
+            n_head,
+            full_attn_interval,
+            swa_window,
+            swa_pattern,
+            &mimo2_swa,
+        )?;
         if gpt_oss {
             check_gpt_oss_expert_groups(g, &arch)?;
             check_gpt_oss_yarn_bases(&arch, yarn_file.is_some(), rope_theta, swa_rope_theta)?;
         }
         if minimax_m2 {
             check_minimax_m2_expert_groups(g, &arch)?;
+        }
+        if mimo2 {
+            check_mimo2_moe_keys(g, &arch)?;
         }
         let rope_dim = cx.rope_dim(qk_rope_dim, head_dim)?;
         let (head_dim, rope_dim, head_dim_swa, rope_dim_swa) =
@@ -1022,7 +1069,17 @@ impl Config {
             n_embd,
             (ssm_d_inner, ssm_dt_rank, ssm_n_group),
         )?;
-        let (swa_layers, shortconv_l_cache) = cx.lfm3_extras(n_layer, &shortconv_layers)?;
+        let (swa_layers, shortconv_l_cache) = if mimo2 {
+            (mimo2_swa, 0)
+        } else {
+            cx.lfm3_extras(n_layer, &shortconv_layers)?
+        };
+        let attn_value_scale = cx.mimo2_value_scale()?;
+        let mimo2_dense_layers = if mimo2 {
+            mimo2_dense_layers(g, n_layer)
+        } else {
+            Vec::new()
+        };
         let sandwich_norm = gemma || (lfm3 && lfm3_sandwich_norm(g, n_layer)?);
         // DeepSeek: first N layers are dense FFN, the rest are MoE.
         // ernie4_5-moe reads the same key, optional (`ernie4-5.cpp::load_arch_hparams`).
@@ -1148,6 +1205,9 @@ impl Config {
             hunyuan_dense,
             hunyuan_moe,
             hy_v3,
+            mimo2,
+            attn_value_scale,
+            mimo2_dense_layers,
             shortconv_layers,
             shortconv_l_cache,
             swa_layers,
@@ -1166,7 +1226,7 @@ impl Config {
             ffn_act: Some(ffn_act),
             deepseek,
             n_layer_dense_lead,
-            optional_router_bias: deepseek2 || ernie4_5_moe || hy_v3,
+            optional_router_bias: deepseek2 || ernie4_5_moe || hy_v3 || mimo2,
             deepseek2,
             deepseek2_arch: arch == crate::arch::DEEPSEEK2,
             fused_exps_layers: if (deepseek2 && !deepseek32) || qwen4exp || hy_v3 {
@@ -1238,6 +1298,9 @@ impl Config {
         }
         if hy_v3 {
             hy_v3_checks(g, &cfg)?;
+        }
+        if mimo2 {
+            mimo2_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

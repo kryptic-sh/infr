@@ -116,6 +116,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         }
         // qwen35 packs a per-head sigmoid output gate beside each query head (`attn_out_gate`).
         "attn_q.weight" if attn => vec![ne, qrow * if c.attn_out_gate { 2 } else { 1 }],
+        "attn_qkv.weight" if attn => vec![ne, qrow + 2 * kvrow],
         // Covers a KV-sharing layer's `attn_k`/`attn_v` too when the file ships them
         // (`gemma4.cpp` checks present shared-layer tensors against the same dimensions).
         "attn_k.weight" | "attn_v.weight" if attn => vec![ne, kvrow],
@@ -125,7 +126,7 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "attn_k_norm.weight" if attn => vec![if c.full_proj_qk_norm { kvrow } else { hd }],
         "attn_output.weight" if attn => vec![qrow, ne],
         "attn_output.bias" if attn && c.attn_output_bias => vec![ne],
-        "attn_sinks.weight" if attn && c.gpt_oss => vec![c.n_head],
+        "attn_sinks.weight" if attn && (c.gpt_oss || c.mimo2) => vec![c.n_head],
         "attn_sub_norm.weight" if attn => vec![qrow],
         // LFM3's per-head output gate: one logit per head (`Op::HeadGate`).
         "attn_gate.weight" if attn && c.lfm3 => vec![ne, c.n_head],
@@ -821,6 +822,39 @@ mod tests {
         assert_eq!(
             expected_weight_shape(&cfg, "blk.0.indexer.q_proj.weight"),
             None
+        );
+    }
+
+    #[test]
+    fn mimo2_shapes_are_checked() {
+        let cfg = Config {
+            mimo2: true,
+            n_layer: 2,
+            n_layer_nextn: 1,
+            n_embd: 32,
+            n_head: 4,
+            n_kv: 1,
+            n_kv_swa: 2,
+            head_dim: 16,
+            head_dim_swa: 16,
+            n_ff: 64,
+            swa_window: 4,
+            swa_layers: vec![true, false],
+            mimo2_dense_layers: vec![true, false],
+            moe: Some(moe(6, 2, 24)),
+            vocab: 64,
+            ..Config::default()
+        };
+        assert_checked(&cfg, "blk.0.attn_qkv.weight", &[32, (4 + 2 * 2) * 16]);
+        assert_checked(&cfg, "blk.1.attn_qkv.weight", &[32, (4 + 2) * 16]);
+        assert_checked(&cfg, "blk.0.attn_sinks.weight", &[4]);
+        assert_checked(&cfg, "blk.0.ffn_gate.weight", &[32, 64]);
+        assert_checked(&cfg, "blk.1.ffn_gate_exps.weight", &[32, 24, 6]);
+        assert_checked(&cfg, "blk.1.exp_probs_b.bias", &[6]);
+        assert_eq!(
+            expected_weight_shape(&cfg, "blk.2.attn_qkv.weight"),
+            None,
+            "skipped NextN blocks must not be rejected by trunk shape rules"
         );
     }
 }

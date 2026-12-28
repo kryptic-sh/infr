@@ -24,6 +24,10 @@ pub struct SessionStable {
     /// graph never reads them.
     pub(super) has_wk: Vec<bool>,
     pub(super) has_k_norm: Vec<bool>,
+    /// Per-layer presence of optional/required `attn_sinks.weight` (`gpt-oss`, `mimo2`).
+    pub(super) has_sinks: Vec<bool>,
+    /// Per-layer presence of an on-disk fused `attn_qkv.weight` projection (`mimo2`).
+    pub(super) has_disk_wqkv: Vec<bool>,
     /// gemma4 per-layer output scalar (`layer_output_scale` / `enc_layer_output_scale`), dequanted.
     pub(super) out_scale: Vec<Option<f32>>,
     /// diffusion-gemma DECODER per-layer output scalar (`layer_output_scale`), dequanted.

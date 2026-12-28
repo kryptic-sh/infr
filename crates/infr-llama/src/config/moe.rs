@@ -5,6 +5,7 @@ use super::dimensions::{
 };
 use super::ernie::ernie4_5_moe_expert_ff;
 use super::hy_v3::hy_v3_expert_ff;
+use super::mimo2::mimo2_expert_ff;
 use super::qwen4exp::qwen4exp_expert_ff;
 use super::{ArchCtx, Config, SMOLLM3_NO_ROPE_STEP};
 use crate::{md_arr, meta_bool, meta_f64, meta_u8, meta_u64};
@@ -72,9 +73,11 @@ impl ArchCtx<'_> {
             minimax_m2,
             hunyuan_moe,
             hy_v3,
+            mimo2,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
+        let mimo2_has_moe = mimo2 && meta_u64(g, &mk("expert_count"))?.is_some_and(|n| n > 0);
         // diffusion-gemma's MoE shape (128 experts / 8 used, softmax gating, no extra routed-weight
         // scale) is parsed identically to qwen3moe's — only the FFN it feeds differs (dual FFN:
         // dense ∥ MoE, summed, vs qwen3moe's MoE-only), which is a `seam` graph-build detail.
@@ -96,6 +99,7 @@ impl ArchCtx<'_> {
             || minimax_m2
             || hunyuan_moe
             || hy_v3
+            || mimo2_has_moe
         {
             let exp_key = mk("expert_count");
             let n_expert = positive_model_dimension(
@@ -151,6 +155,8 @@ impl ArchCtx<'_> {
                     n_ff,
                     n_used,
                 )?
+            } else if mimo2 {
+                mimo2_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
             } else if qwen4exp {
                 qwen4exp_expert_ff(
                     g,
@@ -265,6 +271,11 @@ impl ArchCtx<'_> {
                 };
                 let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false);
                 (gating, norm, false, routed_weights_scale()?)
+            } else if mimo2 {
+                // `mimo2.cpp::build_arch_graph` passes `LLM_FFN_SILU`, `norm_w = true`,
+                // `hparams.expert_weights_scale` (unwritten, so 0 = unscaled = 1.0), and
+                // `LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID`.
+                (infr_core::graph::MoeGating::Sigmoid, true, false, 1.0)
             } else {
                 // qwen3moe, qwen35moe, gemma4 MoE, diffusion-gemma, gpt-oss (whose builder asks
                 // for a softmax over the selected biased logits, the same weights as a full-row
@@ -367,6 +378,11 @@ impl Config {
     /// llama4 a step, and every other MoE arch (V4 included) neither, which makes every layer MoE.
     /// `false` for dense models (`self.moe` is `None`).
     pub fn is_moe_layer(&self, il: usize) -> bool {
+        if self.mimo2 {
+            return self.moe.is_some()
+                && il < self.n_layer
+                && !self.mimo2_dense_layers.get(il).copied().unwrap_or(false);
+        }
         self.moe.is_some()
             && il >= self.n_layer_dense_lead
             && (self.moe_interleave_step == 0 || (il + 1).is_multiple_of(self.moe_interleave_step))

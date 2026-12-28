@@ -9,6 +9,7 @@ mod gpt_oss;
 mod hunyuan;
 mod hy_v3;
 mod lfm3;
+mod mimo2;
 mod minimax_m2;
 mod mistral3;
 mod moe;
@@ -259,6 +260,16 @@ pub struct Config {
     /// `exp_probs_b` selection bias + ungated shared FFN, and skipped inline NextN blocks.
     /// `false` for every other arch.
     pub hy_v3: bool,
+    /// Xiaomi MiMo-V2 (`arch::MIMO2`): alternating SWA/full GQA with partial NEOX RoPE, optional
+    /// per-layer `attn_sinks`, `attention.value_scale`, optional fused `attn_qkv`, dense or
+    /// sigmoid-routed MoE layers, and skipped trailing NextN blocks. `false` for every other arch.
+    pub mimo2: bool,
+    /// `mimo2`: attention output scale (`attention.value_scale` when present and neither 0 nor 1;
+    /// `0.0` = disabled).
+    pub attn_value_scale: f32,
+    /// `mimo2`: per-layer flag indicating whether trunk layer `il` uses a dense FFN (when
+    /// `ffn_gate_inp.weight` is absent) instead of the routed MoE FFN. Empty for every other arch.
+    pub mimo2_dense_layers: Vec<bool>,
     /// LFM3: which layers are short-convolution layers (`attention.head_count_kv[il] == 0`, as
     /// `lfm3.cpp::load_arch_hparams` decides). Empty for every other arch.
     pub shortconv_layers: Vec<bool>,

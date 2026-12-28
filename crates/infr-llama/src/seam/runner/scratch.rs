@@ -83,6 +83,7 @@ pub(super) fn declare_scratch(
         mla_qrow,
         mla_key_len,
         fuse_qkv,
+        has_disk_wqkv,
         fuse_gu,
         shexp_wgu,
         ..
@@ -133,7 +134,7 @@ pub(super) fn declare_scratch(
     let ix = declare_indexer(g, c, batch, start_pos);
     // Fused-QKV prefill staging: the wide GEMM writes [batch, qrow+2·kvrow] here, then three
     // CopyStrided ops split it into q/k/v. Decode (batch==1) skips it (offset GEMVs).
-    let qkvbuf = if fuse_qkv && batch > 1 {
+    let qkvbuf = if (fuse_qkv || has_disk_wqkv.iter().any(|&x| x)) && batch > 1 {
         Some(g.internal(f32_2d(batch, max_qrow + 2 * max_kvrow)))
     } else {
         None

@@ -29,6 +29,9 @@ mod hy_v3;
 #[path = "config_tests/lfm3.rs"]
 mod lfm3;
 
+#[path = "config_tests/mimo2.rs"]
+mod mimo2;
+
 #[path = "config_tests/minimax_m2.rs"]
 mod minimax_m2;
 

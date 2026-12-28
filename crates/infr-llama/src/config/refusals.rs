@@ -32,9 +32,9 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
     let mut v: Vec<&'static str> = Vec::new();
     let mut add = |names: &[&'static str]| v.extend_from_slice(names);
     match arch {
-        // `llama_model_llama::graph`: build_qkv, build_attn(wo_s), build_ffn(up/gate/down_s),
-        // build_moe_ffn(*_exps_s), output_s.
-        arch::LLAMA => {
+        // `llama_model_llama::graph`, `llama_model_mimo2::graph`: build_qkv, build_attn(wo_s),
+        // build_ffn(up/gate/down_s), build_moe_ffn(*_exps_s), output_s.
+        arch::LLAMA | arch::MIMO2 => {
             add(&QKV_SCALES);
             add(&["attn_output", "output"]);
             add(&FFN_SCALES);
@@ -210,7 +210,7 @@ pub(super) fn refuse_unapplied_weight_scales(g: &Gguf, arch: &str, dual_moe: boo
 /// through `build_qkv` on the attention path infr runs for them: the loader takes
 /// `attn_q.bias` / `attn_k.bias` / `attn_v.bias` as optional, and `build_qkv` adds each one the
 /// file carries, whatever the arch. Qwen2/2.5 are the files that ship them.
-const QKV_BIAS_ARCHS: [&str; 17] = [
+const QKV_BIAS_ARCHS: [&str; 18] = [
     crate::arch::LLAMA,
     crate::arch::MISTRAL3,
     crate::arch::LLAMA4,
@@ -228,6 +228,7 @@ const QKV_BIAS_ARCHS: [&str; 17] = [
     crate::arch::HUNYUAN_DENSE,
     crate::arch::HUNYUAN_MOE,
     crate::arch::HY_V3,
+    crate::arch::MIMO2,
 ];
 
 pub(super) fn attn_output_biases(g: &Gguf, arch: &str, n_layer: usize) -> Result<bool> {
@@ -460,7 +461,11 @@ pub(super) fn refuse_unapplied_rope(
     }
     let reference_reads_swa_base = matches!(
         arch,
-        crate::arch::GEMMA3 | crate::arch::GEMMA4 | crate::arch::LFM3 | crate::arch::LLAMA4
+        crate::arch::GEMMA3
+            | crate::arch::GEMMA4
+            | crate::arch::LFM3
+            | crate::arch::LLAMA4
+            | crate::arch::MIMO2
     );
     let base_key = mk("rope.freq_base_swa");
     if let Some(v) = meta_f64(g, &base_key)?

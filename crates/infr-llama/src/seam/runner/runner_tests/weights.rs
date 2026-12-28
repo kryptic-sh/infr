@@ -1438,6 +1438,8 @@ fn declare_no_layers(uploaded: usize) {
         has_wv: &[],
         has_wk: &[],
         has_k_norm: &[],
+        has_sinks: &[],
+        has_disk_wqkv: &[],
         fuse_qkv: false,
         fuse_gu: false,
         shexp_wgu: false,

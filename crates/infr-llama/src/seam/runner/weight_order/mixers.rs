@@ -9,7 +9,9 @@ use anyhow::Result as AResult;
 /// The q/k/v projections of the classic attention mixer.
 pub(super) fn upload_attn_projections(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let cx = up.cx;
-    if cx.fuse_qkv {
+    if cx.has_disk_wqkv[l] {
+        up.wload_layer(l, "attn_qkv.weight")?;
+    } else if cx.fuse_qkv {
         up.wload(&[
             &blk(l, "attn_q.weight"),
             &blk(l, "attn_k.weight"),
@@ -64,7 +66,7 @@ pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> A
     if c.attn_output_bias {
         up.wload_layer(l, "attn_output.bias")?;
     }
-    if c.gpt_oss {
+    if up.cx.has_sinks[l] {
         up.wload_layer(l, "attn_sinks.weight")?;
     }
     Ok(())
@@ -77,7 +79,7 @@ pub(super) fn declare_attn(d: &mut Declarer<'_>, l: usize) -> AttnW {
     let c = cx.c;
     // Fused QKV: ONE concatenated weight handle serves q/k/v (the builder bakes each
     // projection's `w_off` slice); split form declares three.
-    let (wq, wk, wv) = if cx.fuse_qkv {
+    let (wq, wk, wv) = if cx.has_disk_wqkv[l] || cx.fuse_qkv {
         let wqkv = d.wpush();
         (wqkv, Some(wqkv), Some(wqkv))
     } else {
@@ -107,7 +109,7 @@ pub(super) fn declare_attn(d: &mut Declarer<'_>, l: usize) -> AttnW {
     // The attention output bias (gpt-oss always, mistral3 when the file carries one), then
     // gpt-oss's sinks, in upload order.
     let out_bias = c.attn_output_bias.then(|| d.wpush());
-    let sinks = c.gpt_oss.then(|| d.wpush());
+    let sinks = cx.has_sinks[l].then(|| d.wpush());
     AttnW {
         wq,
         wk,

@@ -224,6 +224,7 @@ impl ArchCtx<'_> {
             g,
             deepseek4,
             lfm3,
+            mimo2,
             gpt_oss,
             ..
         } = *self;
@@ -234,8 +235,8 @@ impl ArchCtx<'_> {
         // has no full layers (`set_swa_pattern(0)`). `Config::is_swa_layer` special-cases the arch
         // instead — reading `attention.sliding_window_pattern` here would invent a period the file
         // does not declare and make five layers in six look full.
-        // LFM3 names each layer instead (`swa_layers` below), so it has no period either.
-        let swa_pattern = if swa_window == 0 || deepseek4 || lfm3 {
+        // LFM3 and mimo2 name each layer instead (`swa_layers` below), so they have no period either.
+        let swa_pattern = if swa_window == 0 || deepseek4 || lfm3 || mimo2 {
             0
         } else if let Some(arr) = g
             .metadata()

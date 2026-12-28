@@ -283,6 +283,8 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
     let has_wv = &stable.has_wv;
     let has_wk = &stable.has_wk;
     let has_k_norm = &stable.has_k_norm;
+    let has_sinks = &stable.has_sinks;
+    let has_disk_wqkv = &stable.has_disk_wqkv;
     let fuse_gu = stable.fuse_gu;
     let shexp_wgu = stable.shexp_wgu;
     let fuse_qkv = stable.fuse_qkv;
@@ -310,6 +312,8 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
             has_wv,
             has_wk,
             has_k_norm,
+            has_sinks,
+            has_disk_wqkv,
             fuse_qkv,
             fuse_gu,
             shexp_wgu,
@@ -638,6 +642,22 @@ pub(super) fn session_stable(
     let has_k_norm: Vec<bool> = (0..c.n_layer)
         .map(|l| loads_kv_tensor(l, "attn_k_norm.weight"))
         .collect();
+    let has_sinks: Vec<bool> = (0..c.n_layer)
+        .map(|l| {
+            c.gpt_oss
+                || (c.mimo2
+                    && g.tensors()
+                        .iter()
+                        .any(|t| t.name == format!("blk.{l}.attn_sinks.weight")))
+        })
+        .collect();
+    let has_disk_wqkv: Vec<bool> = (0..c.n_layer)
+        .map(|l| {
+            g.tensors()
+                .iter()
+                .any(|t| t.name == format!("blk.{l}.attn_qkv.weight"))
+        })
+        .collect();
     // gemma4 per-layer output scale (`layer_output_scale.weight`, a single scalar multiplying the
     // layer output before the next layer). Read host-side; applied as an `Op::Scale`. diffusion-
     // gemma ships TWO per-layer scalars (encoder for the prompt, decoder for the canvas); the
@@ -801,6 +821,8 @@ pub(super) fn session_stable(
         has_wv,
         has_wk,
         has_k_norm,
+        has_sinks,
+        has_disk_wqkv,
         out_scale,
         dec_out_scale,
         rope_freqs,

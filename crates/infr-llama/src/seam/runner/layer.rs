@@ -27,6 +27,7 @@ pub(super) struct LayerCtx<'a> {
     pub(super) gemma4: bool,
     pub(super) act: Activation,
     pub(super) fuse_qkv: bool,
+    pub(super) has_disk_wqkv: &'a [bool],
     pub(super) delta_strided_ok: bool,
     pub(super) attn_strided_ok: bool,
     pub(super) attn_bias_ok: bool,
@@ -893,6 +894,7 @@ fn emit_mixer(
     let LayerCtx {
         ne,
         fuse_qkv,
+        has_disk_wqkv,
         delta_strided_ok,
         fuse_gated_rmsnorm,
         batch,
@@ -950,7 +952,7 @@ fn emit_mixer(
             k16,
             v_ones,
             q_positions,
-            fuse_qkv,
+            fuse_qkv: fuse_qkv || has_disk_wqkv[cx.l],
         };
         emit_attention(g, cx, &scratch, layer, lw, aw, lin);
     } // else (MixerW::Attn) — matches the `if let MixerW::DeltaNet` above

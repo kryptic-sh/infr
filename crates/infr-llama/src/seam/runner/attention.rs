@@ -93,7 +93,12 @@ pub(super) fn emit_attention(
 /// batch has an attention temperature, which scales the projected query before rope: then Q is
 /// copied out alone, after its bias, while K and V stay strided.
 fn kv_direct(cx: &MixerCtx<'_>, scratch: &AttnScratch, layer: &AttnLayer, aw: &AttnW) -> bool {
-    let AttnScratch { qkvbuf, v_ones, .. } = *scratch;
+    let AttnScratch {
+        qkvbuf,
+        v_ones,
+        fuse_qkv,
+        ..
+    } = *scratch;
     let AttnLayer {
         nope,
         own_kv,
@@ -102,7 +107,8 @@ fn kv_direct(cx: &MixerCtx<'_>, scratch: &AttnScratch, layer: &AttnLayer, aw: &A
         ..
     } = *layer;
     let has_bias = aw.qb.is_some() || aw.kb.is_some() || aw.vb.is_some();
-    qkvbuf.is_some()
+    fuse_qkv
+        && qkvbuf.is_some()
         && cx.attn_strided_ok
         && own_kv
         && !cx.c.attn_out_gate
@@ -151,7 +157,7 @@ fn emit_projections(
     } = *scratch;
     let AttnLayer { qrow, kvrow, .. } = *layer;
     let direct = kv_direct(cx, scratch, layer, aw);
-    if let Some(qkv) = qkvbuf {
+    if fuse_qkv && let Some(qkv) = qkvbuf {
         let stride = (qrow + 2 * kvrow) as u32;
         g.push(Op::Linear {
             x: mix_x,
@@ -753,6 +759,14 @@ fn emit_output(
             dst: sub,
             rows: batch as u32,
             n: ne as u32,
+        });
+    }
+    if c.attn_value_scale != 0.0 {
+        g.push(Op::Scale {
+            x: sub,
+            dst: sub,
+            s: c.attn_value_scale,
+            n: (batch * ne) as u32,
         });
     }
 }

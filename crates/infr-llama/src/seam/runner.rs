@@ -498,6 +498,8 @@ pub fn generate_dense_backend_bound(
     let has_wv = &stable.has_wv;
     let has_wk = &stable.has_wk;
     let has_k_norm = &stable.has_k_norm;
+    let has_sinks = &stable.has_sinks;
+    let has_disk_wqkv = &stable.has_disk_wqkv;
     let out_scale = &stable.out_scale;
     let dec_out_scale = &stable.dec_out_scale;
     let fuse_gu = stable.fuse_gu;
@@ -734,6 +736,8 @@ pub fn generate_dense_backend_bound(
         has_wv,
         has_wk,
         has_k_norm,
+        has_sinks,
+        has_disk_wqkv,
         fuse_qkv,
         fuse_gu,
         shexp_wgu,

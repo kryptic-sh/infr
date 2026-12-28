@@ -1183,6 +1183,8 @@ fn build_model_graph_for_span(
     let has_wv = vec![spec.has_wv; n];
     let has_wk = vec![true; n];
     let has_k_norm = vec![true; n];
+    let has_sinks = vec![spec.cfg.gpt_oss; n];
+    let has_disk_wqkv = vec![false; n];
     let out_scale = vec![None; n];
     let dec_out_scale = vec![None; n];
     let rf_buf: Option<(Box<dyn Buffer>, usize)> = spec.rope_freqs_len.map(|len| {
@@ -1223,6 +1225,8 @@ fn build_model_graph_for_span(
         has_wv: &has_wv,
         has_wk: &has_wk,
         has_k_norm: &has_k_norm,
+        has_sinks: &has_sinks,
+        has_disk_wqkv: &has_disk_wqkv,
         fuse_qkv: spec.fuse_qkv,
         fuse_gu: spec.fuse_gu,
         shexp_wgu: spec.shexp_wgu,

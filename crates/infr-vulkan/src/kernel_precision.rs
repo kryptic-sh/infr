@@ -36,9 +36,10 @@
 //! case here runs that tile, so no floor uses it.
 //!
 //! **When a floor looks off** (a case's RMS far from its floor), run `measure_reduction_orders` on
-//! that device: it prints, per reduction order class, whether the GPU adds in the order the floor
-//! models, bit for bit. It is a measurement and gates nothing (some orders are a compiler's
-//! choice, and a correct driver may differ); a class that differs says which `Order` to add or fix.
+//! that device under `INFR_MEASURE=1`: it prints, per reduction order class, whether the GPU adds
+//! in the order the floor models, bit for bit. It is a measurement and gates nothing (some orders
+//! are a compiler's choice, and a correct driver may differ); a class that differs says which
+//! `Order` to add or fix.
 //!
 //! **Planted faults** keep the checker honest ([`a_planted_f16_store_exceeds_the_bound`],
 //! [`a_planted_dropped_k_slice_exceeds_the_bound`],
@@ -114,6 +115,7 @@ mod operands;
 mod q2_gemm;
 mod recurrent;
 mod reference;
+mod rounding;
 mod runner;
 mod sg_gemv;
 mod xe1_order;
@@ -129,6 +131,7 @@ use kq_fma::{KqFmaCase, kq_fma_cases, kq_fma_inputs, score_kq_fma_run};
 use operands::{Inputs, Lcg, W_DECADES, X_DECADES, add_outlier, inputs, pack_weight, zero_block};
 pub use reference::store_ulp;
 use reference::{operand_roundings, reference, reference_n, slack};
+use rounding::{SAMPLED_ROWS, assert_most_round, exact_and_host, measured_stem, rounded_of};
 use runner::{
     LinearRun, Run, assert_built_stems_are_cased, check_dispatch, linear_run_config, run,
     run_linear, run_linear_add, run_linear_with,
@@ -471,21 +474,16 @@ fn order_disagreements(
     if let Err(why) = check_dispatch(&r.tags, expect) {
         return Some(Err(why));
     }
-    let model = model(&r);
-    let k = case.k;
-    let (mut differ, mut rounded) = (0, 0);
-    for row in 0..case.m {
-        for o in 0..N {
-            let (x, w) = (&inp.x[row * k..(row + 1) * k], &inp.w[o * k..(o + 1) * k]);
-            let exact: f64 = x.iter().zip(w).map(|(&a, &b)| f64::from(a * b)).sum();
-            let host = dot_in_order(model, x, w);
-            rounded += usize::from(f64::from(host) != exact);
-            differ += usize::from(host.to_bits() != r.got[row * N + o].to_bits());
-        }
-    }
+    let sums: Vec<(f64, f32)> = exact_and_host(&inp, case.m, case.k, model(&r)).collect();
+    assert_eq!(r.got.len(), sums.len());
+    let differ = sums
+        .iter()
+        .zip(&r.got)
+        .filter(|((_, host), got)| host.to_bits() != got.to_bits())
+        .count();
     Some(Ok(Disagreement {
         differ,
-        rounded,
+        rounded: rounded_of(sums),
         n: case.m * N,
         device: r.device,
         unit: r.unit,
@@ -569,16 +567,16 @@ fn order_classes() -> [(&'static str, &'static str, Case, &'static [usize]); 11]
     ]
 }
 
-/// MEASUREMENT, not a gate: for each reduction order class, whether the GPU's output equals the
-/// host sum in the class's modelled order bit for bit, on this device, at k = 512 and
-/// `LONG_K`. It is a measurement because some of these orders are a compiler's choice (the
-/// `Dot8` chunk and lane orders are RADV's, see
+/// MEASUREMENT, not a gate, run only under `INFR_MEASURE=1`: for each reduction order class,
+/// whether the GPU's output equals the host sum in the class's modelled order bit for bit, on
+/// this device, at k = 512 and `LONG_K`. It is a measurement because some of these orders are a
+/// compiler's choice (the `Dot8` chunk and lane orders are RADV's, see
 /// `infr_core::emulate::order::DOT8_CHUNK_ORDER`); a correct driver may add in another order,
 /// and a test that failed there would be failing hardware that is right. The
 /// floors only need the order's class right statistically (`RMS_MULTIPLE` absorbs the rest).
 ///
 /// When a case's RMS looks off against its floor, run this on that device
-/// (`INFR_DEV=<dev> cargo nextest run -p infr-vulkan --lib --run-ignored all -E
+/// (`INFR_MEASURE=1 INFR_DEV=<dev> cargo nextest run -p infr-vulkan --lib --run-ignored all -E
 /// 'test(measure_reduction_orders)' --no-capture`): a class printed as differing says that
 /// device's kernel adds in another order than the floor models, and the floor of that class is
 /// the thing to fix (a new `Order`), not the bound.
@@ -601,20 +599,18 @@ fn order_classes() -> [(&'static str, &'static str, Case, &'static [usize]); 11]
 /// [`recurrent::measure_recurrent_orders`]).
 ///
 /// What it asserts: the inputs made most sums round (so a match says something), and every class
-/// either ran or was printed as skipped with why.
+/// either ran or was printed as skipped with why. Host tests hold the same of the inputs in every
+/// run, on a few rows of each case.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn measure_reduction_orders() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
     let classes = order_classes();
     let (mut ran, mut skipped) = (0, 0);
     for (class, plain, case, ks) in classes {
-        // The twin of a coopmat GEMM where the case, or the environment, turns
-        // `gemm.coopmat_fresh_acc` on.
-        let expect = if case.fresh_acc() {
-            fresh_acc_twin(plain)
-        } else {
-            plain
-        };
+        let expect = measured_stem(&case, plain);
         for &k in ks {
             let case = Case { k, ..case };
             // The unit only steers the coopmat stems; an unmodelled one is measured as RDNA3's.
@@ -650,10 +646,7 @@ fn measure_reduction_orders() {
                     say!(
                         "order {class} (`{expect}` k={k}) on {device}: {verdict}; {rounded} of {n} sums round"
                     );
-                    assert!(
-                        rounded > n / 2,
-                        "`{expect}` k={k}: only {rounded} of {n} sums round, so the inputs say nothing of order"
-                    );
+                    assert_most_round(rounded, n, &format!("`{expect}` k={k}"));
                 }
             }
         }

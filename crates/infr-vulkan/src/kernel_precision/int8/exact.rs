@@ -333,6 +333,27 @@ pub(super) fn written_form_differs(
     Ok(Some(differ))
 }
 
+/// Every output of `case` on the activations `x` and weight rows `w` under the descriptor `prec`,
+/// in output order: its exact sum, and the host sum in the order the case's kernel is modelled in.
+pub(super) fn order_sums(
+    case: &Int8Case,
+    prec: &Precision,
+    x: &[f32],
+    w: &[WBlock],
+) -> Result<Vec<(f64, f32)>, String> {
+    let (rows, min) = quantize_rows(prec, x, case.k)?;
+    let order = int8_order_of(case.stem);
+    let mut sums = Vec::with_capacity(case.m * case.n);
+    for q in &rows {
+        for wr in w.chunks(case.k / BLOCK) {
+            let terms = block_terms(q, wr, has_min(case.dtype).then_some(min))?;
+            let (exact, _) = exact_and_mag(&terms, halves(case.dtype));
+            sums.push((exact, int8_dot_in_order(order, &terms)));
+        }
+    }
+    Ok(sums)
+}
+
 /// Whether the output `got`, of exact sum `exact`, is further from it than `widest`'s output is
 /// from its own (`widest` is `(exact, model, output)`). A NaN output is further than any other,
 /// and stays so.
@@ -379,24 +400,19 @@ pub fn measure_int8_orders() {
                     continue;
                 }
             };
-            let (rows, min) = quantize_rows(&prec, &x, k).unwrap();
             let order = int8_order_of(case.stem);
             let written =
                 written_form_differs(&case, &prec, &x, &w).unwrap_or_else(|e| panic!("{e}"));
-            let (mut differ, mut rounded, mut widest) = (0, 0, (0f64, 0f32, 0f32));
-            for (row, q) in rows.iter().enumerate() {
-                for (o, wr) in w.chunks(k / BLOCK).enumerate() {
-                    let terms = block_terms(q, wr, has_min(case.dtype).then_some(min)).unwrap();
-                    let (exact, _) = exact_and_mag(&terms, halves(case.dtype));
-                    let host = int8_dot_in_order(order, &terms);
-                    let got = r.got[row * case.n + o];
-                    rounded += usize::from(f64::from(host) != exact);
-                    differ += usize::from(host.to_bits() != got.to_bits());
-                    if further_from_exact(got, exact, widest) {
-                        widest = (exact, host, got);
-                    }
+            let sums = order_sums(&case, &prec, &x, &w).unwrap();
+            assert_eq!(r.got.len(), sums.len());
+            let (mut differ, mut widest) = (0, (0f64, 0f32, 0f32));
+            for (&(exact, host), &got) in sums.iter().zip(&r.got) {
+                differ += usize::from(host.to_bits() != got.to_bits());
+                if further_from_exact(got, exact, widest) {
+                    widest = (exact, host, got);
                 }
             }
+            let rounded = rounded_of(sums);
             ran += 1;
             let n = case.m * case.n;
             let forms = evaluate(&prec, order, case.dtype, &x, &w, (case.m, k, case.n)).unwrap();
@@ -420,11 +436,7 @@ pub fn measure_int8_orders() {
                 case.stem,
                 r.device
             );
-            assert!(
-                rounded > n / 2,
-                "`{}` k={k}: only {rounded} of {n} sums round, so the inputs say nothing of order",
-                case.stem
-            );
+            assert_most_round(rounded, n, &format!("`{}` k={k}", case.stem));
         }
     }
     let measured: usize = classes.iter().map(|c| c.2.len()).sum();

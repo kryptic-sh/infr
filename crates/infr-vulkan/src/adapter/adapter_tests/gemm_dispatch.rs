@@ -300,8 +300,8 @@ fn quant_coopmat_switch_flips_the_quant_gemm() {
 /// Linears build a cooperative-matrix GEMM with no `_fa` twin among them; with it on they build
 /// coopmat GEMMs that are all `_fa` twins of those, and every other kernel they build is the
 /// same. Reads which kernels were built, not the output values
-/// (`float_gemm_coopmat_matches_its_emulation` and `measure_reduction_orders` read those, with
-/// the parameter pinned).
+/// (`float_gemm_coopmat_matches_its_emulation` reads those, with the parameter pinned, and
+/// `measure_reduction_orders` reports them under `INFR_MEASURE=1`).
 #[test]
 #[ignore = "requires a Vulkan-capable GPU with f16 cooperative matrix"]
 fn coopmat_fresh_acc_switch_flips_the_coopmat_gemm_to_its_twin() {

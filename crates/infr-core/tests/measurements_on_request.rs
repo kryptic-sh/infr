@@ -49,6 +49,10 @@ const WHOLE: &[Listed] = &[
         "coopmat_gemm_bench",
     ),
     (
+        "infr-vulkan/src/kernel_precision.rs",
+        "measure_reduction_orders",
+    ),
+    (
         "infr-vulkan/src/recorder/recorder_tests/attention_nc_fa.rs",
         "attention_prefill_nc_fa_bench",
     ),
@@ -184,11 +188,6 @@ const KEPT: &[(&str, &str, &str)] = &[
         "infr-vulkan/src/adapter/adapter_tests/refusals.rs",
         "a_bench_run_stops_at_the_first_kernel_that_does_not_build",
         "a refusal check",
-    ),
-    (
-        "infr-vulkan/src/kernel_precision.rs",
-        "measure_reduction_orders",
-        "its cases are checked to round, which no other test does",
     ),
     (
         "infr-vulkan/src/kernel_precision/elementwise/rope.rs",

@@ -10,6 +10,7 @@ use super::planted::run_norm_spv;
 use super::planted::run_softmax_spv;
 use super::softmax::SOFTMAX_THREADS;
 use super::*;
+use crate::kernel_precision::{assert_most_round, rounded_of};
 
 // ─── the reduction orders, measured ───────────────────────────────────────────────────────────
 
@@ -44,17 +45,114 @@ fn order_inputs(rows: usize, dim: usize) -> Vec<f32> {
     x
 }
 
-/// One row-sum class [`measure_elementwise_orders`] measures: its name, the edited kernel's name
-/// and SPIR-V, its threads per row, the norm's forms whose sums of squares it compares (the
+/// One row-sum class [`measure_elementwise_orders`] measures: its name, the edited kernel's name,
+/// its threads per row, the norm's forms whose sums of squares it compares (the
 /// adopted one first, [`norm_forms`]) or `None` where the terms are the elements, and the widths
 /// it runs at.
-struct OrderClass<'a> {
+struct OrderClass {
     class: &'static str,
     pub(super) name: &'static str,
-    spv: &'a [u32],
     threads: usize,
     pub(super) squares: Option<&'static [(&'static str, NormForm)]>,
     dims: &'static [usize],
+}
+
+/// The norm's, the wide norm's and the softmax's classes, in that order.
+fn order_sum_classes() -> [OrderClass; 3] {
+    let class = |class, name, threads, squares, dims| OrderClass {
+        class,
+        name,
+        threads,
+        squares,
+        dims,
+    };
+    [
+        class(
+            "norm",
+            "rmsnorm_order",
+            256,
+            Some(norm_forms(NormKind::Rms)),
+            &[300, 4096],
+        ),
+        class(
+            "norm, wide",
+            "rmsnorm_wide_order",
+            1024,
+            Some(norm_forms(NormKind::RmsWide)),
+            &[4096],
+        ),
+        class(
+            "softmax",
+            "softmax_order",
+            SOFTMAX_THREADS,
+            None,
+            &[1000, 32_768],
+        ),
+    ]
+}
+
+/// The host's sum of every row of `x`, of `dim` values, in a workgroup of `threads` threads: in
+/// each of the norm's `squares` forms, or of the values themselves where there are none. The
+/// adopted form is first.
+fn host_row_sums(
+    x: &[f32],
+    dim: usize,
+    threads: usize,
+    squares: Option<&[(&'static str, NormForm)]>,
+) -> Floors {
+    match squares {
+        Some(forms) => forms
+            .iter()
+            .map(|&(form, f)| {
+                let host = x
+                    .chunks(dim)
+                    .map(|row| square_sum(row, threads, f.squares))
+                    .collect();
+                (form, host)
+            })
+            .collect(),
+        None => vec![(
+            WRITTEN,
+            x.chunks(dim)
+                .map(|row| workgroup_sum(row, threads))
+                .collect(),
+        )],
+    }
+}
+
+/// How many rows of `x` the adopted form of `floors` rounded the sum of: of their squares where
+/// the class has `squares` forms, else of their values.
+fn rounded_rows(
+    x: &[f32],
+    dim: usize,
+    squares: Option<&[(&'static str, NormForm)]>,
+    floors: &Floors,
+) -> usize {
+    rounded_of(x.chunks(dim).zip(&floors[0].1).map(|(row, &host)| {
+        let exact: f64 = row
+            .iter()
+            .map(|&t| f64::from(if squares.is_some() { t * t } else { t }))
+            .sum();
+        (exact, host)
+    }))
+}
+
+/// The inputs of every class and width of the measurement make most of its row sums round in the
+/// adopted order.
+#[test]
+fn the_inputs_of_every_measured_row_sum_order_make_most_sums_round() {
+    for c in order_sum_classes() {
+        for &dim in c.dims {
+            let x = order_inputs(ORDER_ROWS, dim);
+            let floors = host_row_sums(&x, dim, c.threads, c.squares);
+            assert_eq!(floors[0].1.len(), ORDER_ROWS);
+            assert_most_round(
+                rounded_rows(&x, dim, c.squares, &floors),
+                ORDER_ROWS,
+                &format!("{} (`{}` dim={dim})", c.class, c.name),
+            );
+        }
+    }
 }
 
 /// MEASUREMENT, not a gate (called by `measure_reduction_orders`): whether the norms' and the
@@ -86,48 +184,18 @@ pub fn measure_elementwise_orders() {
             (SOFTMAX_OUT_LINE, "y[base + i] = inv;"),
         ],
     );
-    let class = |class, name, spv, threads, squares, dims| OrderClass {
-        class,
-        name,
+    for (
+        OrderClass {
+            class,
+            name,
+            threads,
+            squares,
+            dims,
+        },
         spv,
-        threads,
-        squares,
-        dims,
-    };
-    let classes = [
-        class(
-            "norm",
-            "rmsnorm_order",
-            &norm,
-            256,
-            Some(norm_forms(NormKind::Rms)),
-            &[300, 4096],
-        ),
-        class(
-            "norm, wide",
-            "rmsnorm_wide_order",
-            &wide,
-            1024,
-            Some(norm_forms(NormKind::RmsWide)),
-            &[4096],
-        ),
-        class(
-            "softmax",
-            "softmax_order",
-            &softmax,
-            SOFTMAX_THREADS,
-            None,
-            &[1000, 32_768],
-        ),
-    ];
-    for OrderClass {
-        class,
-        name,
-        spv,
-        threads,
-        squares,
-        dims,
-    } in classes
+    ) in order_sum_classes()
+        .into_iter()
+        .zip([&norm, &wide, &softmax])
     {
         for &dim in dims {
             let x = order_inputs(ORDER_ROWS, dim);
@@ -136,36 +204,8 @@ pub fn measure_elementwise_orders() {
                 None => run_softmax_spv(&be, name, spv, &x, dim, 1.0),
             };
             let sums: Vec<f32> = got.chunks(dim).map(|out| out[0]).collect();
-            // Each form's row sums, the adopted one first.
-            let floors: Floors = match squares {
-                Some(forms) => forms
-                    .iter()
-                    .map(|&(form, f)| {
-                        let host = x
-                            .chunks(dim)
-                            .map(|row| square_sum(row, threads, f.squares))
-                            .collect();
-                        (form, host)
-                    })
-                    .collect(),
-                None => vec![(
-                    WRITTEN,
-                    x.chunks(dim)
-                        .map(|row| workgroup_sum(row, threads))
-                        .collect(),
-                )],
-            };
-            let rounded = x
-                .chunks(dim)
-                .zip(&floors[0].1)
-                .filter(|&(row, &host)| {
-                    let exact: f64 = row
-                        .iter()
-                        .map(|&t| f64::from(if squares.is_some() { t * t } else { t }))
-                        .sum();
-                    f64::from(host) != exact
-                })
-                .count();
+            let floors = host_row_sums(&x, dim, threads, squares);
+            let rounded = rounded_rows(&x, dim, squares, &floors);
             let figures = order_figures(&sums, &floors);
             let differ = figures[0].1;
             let verdict = if differ == 0 {
@@ -182,11 +222,7 @@ pub fn measure_elementwise_orders() {
                 "order {class} (`{name}` dim={dim}) on {device}: {verdict}{forms_note}; {rounded} \
                  of {ORDER_ROWS} sums round"
             );
-            assert!(
-                rounded > ORDER_ROWS / 2,
-                "`{name}` dim={dim}: only {rounded} of {ORDER_ROWS} sums round, so the inputs say \
-                 nothing of order"
-            );
+            assert_most_round(rounded, ORDER_ROWS, &format!("`{name}` dim={dim}"));
         }
     }
 }

@@ -20,7 +20,10 @@
 
 use super::direct::{DirectCase, Judged, down_f32, record, run_direct_family, up, up_f32};
 use super::elementwise::{backend, device_of};
-use super::{Lcg, W_DECADES, X_DECADES, exact_inputs, pack_weight, reference_n};
+use super::{
+    Lcg, SAMPLED_ROWS, W_DECADES, X_DECADES, assert_most_round, exact_and_host, exact_inputs,
+    pack_weight, reference_n, rounded_of,
+};
 use crate::VulkanBackend;
 use crate::precision::F32_LINEAR;
 use crate::recorder::{GEMV_MROW_ROWS, capture_test_grids, note_test_grid};
@@ -323,10 +326,38 @@ fn cases() -> Vec<DirectCase> {
         .collect()
 }
 
-/// MEASUREMENT, for `measure_reduction_orders`: every width's one-row and multi-row loop over an
-/// even and an odd weight offset at two row lengths, on [`exact_inputs`], compared bit for bit
-/// with the host sum in each of the shader's order classes. It asserts that the inputs made most
-/// sums round in the class the case is held to, not that the class matches.
+/// `(in_f, w_off, mrow, m)` of every shape [`measure_f16_orders`] runs: the one-row and the
+/// multi-row loop over an even and an odd weight offset at two row lengths.
+fn measured_shapes() -> impl Iterator<Item = (usize, usize, bool, usize)> {
+    [512, super::LONG_K].into_iter().flat_map(|k| {
+        [0, 1].into_iter().flat_map(move |w_off| {
+            [(false, 1), (true, 8)]
+                .into_iter()
+                .map(move |(mrow, m)| (k, w_off, mrow, m))
+        })
+    })
+}
+
+/// The inputs of every shape the F16 builds' orders are measured on make most sums of its first
+/// [`SAMPLED_ROWS`] rows round in the order its loop is held to.
+#[test]
+fn the_inputs_of_every_measured_f16_gemv_order_make_most_sums_round() {
+    for (k, w_off, mrow, m) in measured_shapes() {
+        let inp = exact_inputs(DType::F16, m, k);
+        let order = f16_order(mrow, w_off, k);
+        let rows = m.min(SAMPLED_ROWS);
+        assert_most_round(
+            rounded_of(exact_and_host(&inp, rows, k, order)),
+            rows * super::N,
+            &format!("m={m} k={k} w_off={w_off} mrow={mrow}, {order:?}"),
+        );
+    }
+}
+
+/// MEASUREMENT, for `measure_reduction_orders`: every width's loops over [`measured_shapes`], on
+/// [`exact_inputs`], compared bit for bit with the host sum in each of the shader's order classes.
+/// It asserts that the inputs made most sums round in the class the case is held to, not that the
+/// class matches.
 pub(super) fn measure_f16_orders() {
     for width in WIDTHS {
         let Some(be) = backend(width.tune) else {
@@ -334,48 +365,38 @@ pub(super) fn measure_f16_orders() {
             return;
         };
         let device = device_of(&be);
-        for k in [512, super::LONG_K] {
-            for w_off in [0, 1] {
-                for (mrow, m) in [(false, 1), (true, 8)] {
-                    let shape = if mrow {
-                        multi_row(m, k, super::N, w_off)
-                    } else {
-                        one_row(false, m, k, super::N, w_off)
-                    };
-                    let stem = shape.stem(&width);
-                    let inp = exact_inputs(DType::F16, m, k);
-                    let mut bytes = infr_testkit::f16_bytes(&vec![0.0; w_off]);
-                    bytes.extend_from_slice(&inp.w_bytes);
-                    let (ran, grids) =
-                        capture_test_grids(|| run_case(&be, shape, &inp.x, &bytes, &[]));
-                    let (got, _) = ran.unwrap_or_else(|why| panic!("{stem}: {why}"));
-                    let kernels: Vec<&str> = grids.iter().map(|g| g.0).collect();
-                    assert_eq!(kernels, [stem]);
-                    let held = f16_order(mrow, w_off, k);
-                    for order in [Order::Dot8, Order::Dot8Rows, Order::Dot8Odd] {
-                        let (mut differ, mut rounded) = (0, 0);
-                        for (i, &g) in got.iter().enumerate() {
-                            let (r, o) = (i / super::N, i % super::N);
-                            let (x, w) = (&inp.x[r * k..(r + 1) * k], &inp.w[o * k..(o + 1) * k]);
-                            let exact: f64 = x.iter().zip(w).map(|(&a, &b)| f64::from(a * b)).sum();
-                            let host = dot_in_order(order, x, w);
-                            rounded += usize::from(f64::from(host) != exact);
-                            differ += usize::from(host.to_bits() != g.to_bits());
-                        }
-                        let n = got.len();
-                        say!(
-                            "order f16_gemv `{stem}` m={m} k={k} w_off={w_off} on {device}, \
-                             {order:?}{}: {differ} of {n} outputs differ; {rounded} of {n} sums \
-                             round",
-                            if order == held { " (held to)" } else { "" }
-                        );
-                        if order == held {
-                            assert!(
-                                rounded > n / 2,
-                                "`{stem}` k={k} w_off={w_off}: only {rounded} of {n} sums round"
-                            );
-                        }
-                    }
+        for (k, w_off, mrow, m) in measured_shapes() {
+            let shape = if mrow {
+                multi_row(m, k, super::N, w_off)
+            } else {
+                one_row(false, m, k, super::N, w_off)
+            };
+            let stem = shape.stem(&width);
+            let inp = exact_inputs(DType::F16, m, k);
+            let mut bytes = infr_testkit::f16_bytes(&vec![0.0; w_off]);
+            bytes.extend_from_slice(&inp.w_bytes);
+            let (ran, grids) = capture_test_grids(|| run_case(&be, shape, &inp.x, &bytes, &[]));
+            let (got, _) = ran.unwrap_or_else(|why| panic!("{stem}: {why}"));
+            let kernels: Vec<&str> = grids.iter().map(|g| g.0).collect();
+            assert_eq!(kernels, [stem]);
+            let held = f16_order(mrow, w_off, k);
+            for order in [Order::Dot8, Order::Dot8Rows, Order::Dot8Odd] {
+                let sums: Vec<(f64, f32)> = exact_and_host(&inp, m, k, order).collect();
+                assert_eq!(got.len(), sums.len());
+                let differ = sums
+                    .iter()
+                    .zip(&got)
+                    .filter(|((_, host), g)| host.to_bits() != g.to_bits())
+                    .count();
+                let rounded = rounded_of(sums);
+                let n = got.len();
+                say!(
+                    "order f16_gemv `{stem}` m={m} k={k} w_off={w_off} on {device}, \
+                     {order:?}{}: {differ} of {n} outputs differ; {rounded} of {n} sums round",
+                    if order == held { " (held to)" } else { "" }
+                );
+                if order == held {
+                    assert_most_round(rounded, n, &format!("`{stem}` k={k} w_off={w_off}"));
                 }
             }
         }

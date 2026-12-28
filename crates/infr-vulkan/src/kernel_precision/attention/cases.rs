@@ -14,7 +14,7 @@ pub(super) enum Kind {
 }
 
 /// One attention op to run.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct AttnCase {
     pub(super) family: &'static str,
     pub(super) kind: Kind,

@@ -3568,6 +3568,9 @@ hold the 64-row tile (32768 B here), release build:
 
 `INFR_DEV=Vulkan0 cargo nextest run --release --locked -p infr-vulkan --lib --run-ignored only --test-threads 1 --no-capture -E 'test(=kernel_precision::attention::a_planted_wrong_kv_tile_exceeds_the_bound) | test(=kernel_precision::attention::attn_flash_matches_its_emulation) | test(=kernel_precision::measure_reduction_orders)'`
 
+Repeating it now takes `INFR_MEASURE=1`, without which
+`measure_reduction_orders` does nothing.
+
 - `attn_flash_matches_its_emulation`: all 7 cases PASS on `attn_flash_own_bm32`
   and `attn_flash_warp_bm32`, the worst at 0.3224 of its bound, floored as
   sequential.

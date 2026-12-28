@@ -6,10 +6,6 @@
 
 The PC went offline with this work open. Every branch is pushed.
 
-- **`windows-9060xt/reduction-orders-on-request`**: `measure_reduction_orders`
-  gated behind `INFR_MEASURE`, as the other measurements are. In work: a `wip`
-  commit no check has run on. Left: the inventory of what only that test checks
-  or dispatches, clippy and tests, a review, the new GPU tests on both cards.
 - **`windows-9060xt/mistral3`** (`71c011da2`): two commits, the architecture and
   its GPU tests, both reviewed without findings. Nothing has run on a GPU yet.
   Left: `gpu_synthetic_mistral3_*` on both cards;

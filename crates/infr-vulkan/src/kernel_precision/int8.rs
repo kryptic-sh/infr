@@ -69,8 +69,8 @@
 
 use super::moe::{FUSED, Floors, WRITTEN, conforming_floors, forms_note, order_figures};
 use super::{
-    LONG_K, Lcg, LinearRun, N, Run, X_DECADES, assert_built_stems_are_cased, check_dispatch,
-    run_linear, run_linear_add,
+    LONG_K, Lcg, LinearRun, N, Run, SAMPLED_ROWS, X_DECADES, assert_built_stems_are_cased,
+    assert_most_round, check_dispatch, rounded_of, run_linear, run_linear_add,
 };
 use crate::precision::Q8_PLAIN;
 use crate::precision_table::{TABLE, row_of};
@@ -108,7 +108,9 @@ use cases::{
 };
 pub(super) use cases::{MMV_N, MMV_TUNE, mmv_stem};
 pub(super) use exact::measure_int8_orders;
-use exact::{encode_exact, exact_int8_inputs, int8_order_classes, written_form_differs};
+use exact::{
+    encode_exact, exact_int8_inputs, int8_order_classes, order_sums, written_form_differs,
+};
 pub(super) use forms::{candidates, int8_order_of};
 use reference::{Evaluated, leaves, quantize_rows};
 pub(super) use reference::{activations, bound_k};
@@ -453,6 +455,63 @@ fn every_q4k_order_width_tells_the_two_associations_apart() {
         "classes with a minimum term whose associations went unchecked: {}",
         unchecked.join(", ")
     );
+}
+
+/// Fails unless the inputs of every class of `family` in the int8 measurement make most sums of the
+/// first [`SAMPLED_ROWS`] rows round, at every width, in the order the class is modelled in.
+fn assert_int8_inputs_round(family: &str) {
+    let prec = crate::precision::int8(Q8_PLAIN);
+    let mut checked = 0;
+    for (class, case, ks) in int8_order_classes() {
+        if case.family != family {
+            continue;
+        }
+        for &k in ks {
+            let case = Int8Case { k, ..case };
+            let (x, _, w) = exact_int8_inputs(&case);
+            let rows = case.m.min(SAMPLED_ROWS);
+            let sums = order_sums(&case, &prec, &x[..rows * k], &w)
+                .unwrap_or_else(|e| panic!("{class}: {e}"));
+            assert_eq!(sums.len(), rows * case.n, "{class} k={k}");
+            assert_most_round(
+                rounded_of(sums),
+                rows * case.n,
+                &format!("{class} (`{}` k={k})", case.stem),
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "no class of `{family}` was checked");
+}
+
+/// The int8 families the tests below check the measurement's inputs of.
+const ORDER_FAMILIES: [&str; 4] = ["int8_mmv", "int8_mmq", "int8_dp4a", "int8_i8cm"];
+
+#[test]
+fn every_int8_order_class_is_of_a_checked_family() {
+    for (class, case, _) in int8_order_classes() {
+        assert!(ORDER_FAMILIES.contains(&case.family), "{class}");
+    }
+}
+
+#[test]
+fn the_inputs_of_every_measured_int8_gemv_order_make_most_sums_round() {
+    assert_int8_inputs_round("int8_mmv");
+}
+
+#[test]
+fn the_inputs_of_every_measured_int8_mmq_order_make_most_sums_round() {
+    assert_int8_inputs_round("int8_mmq");
+}
+
+#[test]
+fn the_inputs_of_every_measured_int8_dp4a_order_make_most_sums_round() {
+    assert_int8_inputs_round("int8_dp4a");
+}
+
+#[test]
+fn the_inputs_of_every_measured_int8_coopmat_order_make_most_sums_round() {
+    assert_int8_inputs_round("int8_i8cm");
 }
 
 /// The int8 families whose shaders write a block's minimum term as an fma of its own after the

@@ -262,12 +262,26 @@ pub(super) fn attention_floor(
     unit: CoopmatUnit,
     scale: f32,
 ) -> Vec<f32> {
+    let rows: Vec<usize> = (0..case.rows).collect();
+    attention_floor_rows(case, inp, r, order, unit, scale, &rows)
+}
+
+/// [`attention_floor`] of the query rows `rows` alone, in their order.
+pub(super) fn attention_floor_rows(
+    case: &AttnCase,
+    inp: &AttnInputs,
+    r: &Roundings,
+    order: &AttnOrder,
+    unit: CoopmatUnit,
+    scale: f32,
+    rows: &[usize],
+) -> Vec<f32> {
     let hd = case.hd;
     let q: Vec<f32> = inp.q.iter().map(|&x| emulate::round(r.q, x)).collect();
     let k: Vec<f32> = inp.k.iter().map(|&x| emulate::round(r.k, x)).collect();
     let v: Vec<f32> = inp.v.iter().map(|&x| emulate::round(r.v, x)).collect();
-    let mut out = Vec::with_capacity(case.rows * case.nh * hd);
-    for row in 0..case.rows {
+    let mut out = Vec::with_capacity(rows.len() * case.nh * hd);
+    for &row in rows {
         let n = case.pos() + row + 1;
         for h in 0..case.nh {
             let kvh = h / (case.nh / case.nkv);
@@ -287,13 +301,18 @@ pub(super) fn attention_floor(
 /// order, each score a lane sum (`mla_sg`: 32 lanes of strided f16 pairs, a subgroup add, then the
 /// 4 subgroups in order; `mla`: 128 lanes and a halving tree), the softmax of [`floor_row`], and
 /// the projection `Σ_i (sv_i · inv) · wv_b` in order.
-pub(super) fn mla_floor(case: &AttnCase, inp: &MlaInputs, order: &AttnOrder) -> Vec<f32> {
+pub(super) fn mla_floor(
+    case: &AttnCase,
+    inp: &MlaInputs,
+    order: &AttnOrder,
+    rows: &[usize],
+) -> Vec<f32> {
     let key_len = MLA_LORA + MLA_ROPE;
     let qd = MLA_NOPE + MLA_ROPE;
     let scale = mla_scale() as f32;
     let sg = case.stem == "mla_sg";
-    let mut out = Vec::with_capacity(case.rows * case.nh * MLA_VHD);
-    for row in 0..case.rows {
+    let mut out = Vec::with_capacity(rows.len() * case.nh * MLA_VHD);
+    for &row in rows {
         let n = case.pos() + row + 1;
         for h in 0..case.nh {
             let qn = &inp.q[(row * case.nh + h) * qd..][..MLA_NOPE];

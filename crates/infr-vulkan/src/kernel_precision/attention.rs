@@ -100,7 +100,7 @@
 //! [`a_planted_mrows_wrong_p_precision_exceeds_the_bound`]) run real kernels and score them
 //! against a reference the fault would have to match; none edits a shader.
 
-use super::{CoopmatUnit, Lcg, check_dispatch};
+use super::{CoopmatUnit, Lcg, assert_most_round, check_dispatch, rounded_of};
 use crate::VulkanBackend;
 use crate::precision_table::{TABLE, row_of};
 use crate::recorder::flash_routed_build;
@@ -121,6 +121,7 @@ mod cases;
 mod decode;
 mod floor;
 mod inputs;
+mod order_checks;
 mod reference;
 mod run;
 mod sum_order;
@@ -129,15 +130,16 @@ use cases::{
     AttnCase, DECODE_TUNE, Kind, MLA_SCALAR_TUNE, MLA_SG_TUNE, MROWS_SG16_TUNE, MROWS_SG32_TUNE,
     NC_FA_TUNE, cases, family_of, flash_tune,
 };
-use floor::{attention_floor, attn_order_of, mla_floor, qk_f32, scale_f32};
+use floor::{attention_floor, attention_floor_rows, attn_order_of, mla_floor, qk_f32, scale_f32};
 use inputs::{AttnInputs, MlaInputs, attn_inputs, f32_inputs, mla_inputs, ramp_inputs};
+use order_checks::compared_outputs;
 use reference::{
-    Roundings, RowRef, RowSpec, attention_reference, mla_reference, mla_scale, narrow_step,
-    reference_row, roundings,
+    Roundings, RowRef, RowSpec, attention_reference, attention_reference_rows, mla_reference,
+    mla_scale, narrow_step, reference_row, roundings,
 };
 pub use run::check_online_attention;
 use run::{
-    AttnRun, CaseInputs, case_inputs, expected_stem, reference_and_floor, run_attention,
+    AttnRun, CaseInputs, Ran, case_inputs, expected_stem, reference_and_floor, run_attention,
     run_attention_family, run_case, unreachable_reason,
 };
 
@@ -781,7 +783,8 @@ fn attn_order_classes() -> Vec<(&'static str, AttnCase)> {
 /// bit for bit, on [`exact_inputs`], over the rows that attend a power of two keys (whose
 /// normalisation is exact). A measurement, called from `measure_reduction_orders`: some of these
 /// orders are a compiler's choice. Asserts that the inputs made most of the compared sums round,
-/// and that every class ran or was printed as skipped.
+/// which [`order_checks`] holds on the host in every run, and that every class ran or was printed
+/// as skipped.
 pub(super) fn measure_attention_orders() {
     let classes = attn_order_classes();
     let (mut ran, mut skipped) = (0, 0);
@@ -814,24 +817,15 @@ pub(super) fn measure_attention_orders() {
         };
         let scale = scale_f32(case.hd);
         let (reference, floor, _) =
-            reference_and_floor(case, &inp, &r, &prec, scale, f64::from(scale))
+            reference_and_floor(case, &inp, r.ran(), &prec, scale, f64::from(scale))
                 .unwrap_or_else(|why| panic!("{class}: {why}"));
-        let width = if matches!(case.kind, Kind::Mla { .. }) {
-            MLA_VHD
-        } else {
-            case.hd
-        };
-        let (mut n, mut differ, mut rounding) = (0usize, 0usize, 0usize);
-        for row in 0..case.rows {
-            if !(case.pos() + row + 1).is_power_of_two() {
-                continue;
-            }
-            for i in row * case.nh * width..(row + 1) * case.nh * width {
-                n += 1;
-                differ += usize::from(floor[i].to_bits() != r.got[i].to_bits());
-                rounding += usize::from(f64::from(floor[i]) != reference.want[i]);
-            }
-        }
+        let compared = compared_outputs(case);
+        let n = compared.len();
+        let differ = compared
+            .iter()
+            .filter(|&&i| floor[i].to_bits() != r.got[i].to_bits())
+            .count();
+        let rounding = rounded_of(compared.iter().map(|&i| (reference.want[i], floor[i])));
         ran += 1;
         let verdict = if differ == 0 {
             "matches bit for bit".to_string()
@@ -844,10 +838,7 @@ pub(super) fn measure_attention_orders() {
             case.label(),
             r.device
         );
-        assert!(
-            rounding * 2 > n,
-            "{class}: only {rounding} of {n} sums round, so the inputs say nothing of order"
-        );
+        assert_most_round(rounding, n, class);
     }
     assert_eq!(
         ran + skipped,
@@ -1074,20 +1065,15 @@ fn the_host_shapes_pass_the_bound() {
             &[CoopmatUnit::Unmodelled]
         };
         for &unit in units {
-            let run = AttnRun {
-                got: Vec::new(),
-                stem: case.stem.to_string(),
-                tags: Vec::new(),
-                coopmat: true,
-                mla_sg: true,
-                mrows_sg: 16,
-                unit,
+            let ran = Ran {
+                stem: case.stem,
                 chunk: crate::attn_chunk::static_chunk(case.kv, 64),
-                device: String::new(),
+                unit,
+                rows: None,
             };
             let scale = scale_f32(case.hd);
             let (reference, floor, _) =
-                reference_and_floor(&case, &inp, &run, &prec, scale, f64::from(scale)).unwrap();
+                reference_and_floor(&case, &inp, ran, &prec, scale, f64::from(scale)).unwrap();
             let s = reference.score(&floor);
             assert!(
                 s.worst_ratio <= 1.0,

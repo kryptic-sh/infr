@@ -279,27 +279,52 @@ pub(super) fn run_case(case: &AttnCase, inp: &CaseInputs, scale: f32) -> Option<
     }
 }
 
-/// The reference and the floor of `case` on `inp`, for a run that dispatched `prec`, with the op
-/// given `scale` and the reference taking `ref_scale` (the two differ only in a planted fault).
+/// What the shape of a case's reference and floor takes from the device that ran it.
+#[derive(Clone, Copy)]
+pub(super) struct Ran<'a> {
+    pub(super) stem: &'a str,
+    pub(super) chunk: usize,
+    pub(super) unit: CoopmatUnit,
+    /// The query rows the reference and the floor cover, or every row.
+    pub(super) rows: Option<&'a [usize]>,
+}
+
+impl AttnRun {
+    pub(super) fn ran(&self) -> Ran<'_> {
+        Ran {
+            stem: &self.stem,
+            chunk: self.chunk,
+            unit: self.unit,
+            rows: None,
+        }
+    }
+}
+
+/// The reference and the floor of `case` on `inp`, for a run `ran` that dispatched `prec`, with
+/// the op given `scale` and the reference taking `ref_scale` (the two differ only in a planted
+/// fault).
 pub(super) fn reference_and_floor(
     case: &AttnCase,
     inp: &CaseInputs,
-    run: &AttnRun,
+    ran: Ran<'_>,
     prec: &Precision,
     scale: f32,
     ref_scale: f64,
 ) -> Result<(RowRef, Vec<f32>, AttnOrder), String> {
-    let order = attn_order_of(&run.stem, case, Some(run.chunk));
+    let order = attn_order_of(ran.stem, case, Some(ran.chunk));
+    let rows: Vec<usize> = ran
+        .rows
+        .map_or_else(|| (0..case.rows).collect(), <[usize]>::to_vec);
     match inp {
         CaseInputs::Attention(a) => {
             let r = roundings(prec)?;
-            let reference = attention_reference(case, a, prec, &order, ref_scale)?;
-            let floor = attention_floor(case, a, &r, &order, run.unit, scale);
+            let reference = attention_reference_rows(case, a, prec, &order, ref_scale, &rows)?;
+            let floor = attention_floor_rows(case, a, &r, &order, ran.unit, scale, &rows);
             Ok((reference, floor, order))
         }
         CaseInputs::Mla(m) => Ok((
-            mla_reference(case, m, prec, &order)?,
-            mla_floor(case, m, &order),
+            mla_reference(case, m, prec, &order, &rows)?,
+            mla_floor(case, m, &order, &rows),
             order,
         )),
     }
@@ -316,7 +341,7 @@ fn score_run(
     let (prec, _) = check_dispatch(&run.tags, &run.stem)?;
     let scale = scale_f32(case.hd);
     let (reference, floor, _) =
-        reference_and_floor(case, inp, run, &prec, scale, f64::from(scale))?;
+        reference_and_floor(case, inp, run.ran(), &prec, scale, f64::from(scale))?;
     let floor = reference.score(&floor).rms_ratio;
     Ok(reference.score(got).with_floor(floor))
 }

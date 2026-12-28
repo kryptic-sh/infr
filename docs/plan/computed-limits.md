@@ -61,12 +61,12 @@ it. Each step gives the time before and after.
    returns at once without `INFR_MEASURE=1`, and one that also checks keeps its
    checks and gates its timings (`interconnect_probe`, `decode_gemv_bw` and
    others: `crates/infr-core/tests/measurements_on_request.rs` lists them).
-   Left: `measure_reduction_orders`, which still runs. It alone checks that its
-   cases' sums round, so that check moves to host tests, with a small attention
-   routing test, before it is gated. On an RX 7900 XTX (RADV, `f627af3be` with
-   the int16 block sums) it, `interconnect_probe` and `decode_gemv_bw` took 262
-   s of the 2,218 s that the 626 timed tests of `infr-vulkan`'s ignored suite
-   took.
+   Nothing is left to gate: the check `measure_reduction_orders` made of its
+   inputs, that most sums round, runs in host tests on a few rows of each case,
+   and its attention classes are cases the attention families run. On an RX 7900
+   XTX (RADV, `f627af3be` with the int16 block sums) `measure_reduction_orders`,
+   `interconnect_probe` and `decode_gemv_bw` took 262 s of the 2,218 s that the
+   626 timed tests of `infr-vulkan`'s ignored suite took.
 3. **One machine computes a reference, the others copy it.** The CPU's output is
    meant to be bit-identical on every platform. First show that for these files:
    the same case computed on Linux and Windows and on AMD and Intel CPUs, every

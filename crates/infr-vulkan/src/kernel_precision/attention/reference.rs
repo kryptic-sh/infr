@@ -238,6 +238,19 @@ pub(super) fn attention_reference(
     order: &AttnOrder,
     scale: f64,
 ) -> Result<RowRef, String> {
+    let rows: Vec<usize> = (0..case.rows).collect();
+    attention_reference_rows(case, inp, prec, order, scale, &rows)
+}
+
+/// [`attention_reference`] of the query rows `rows` alone, in their order.
+pub(super) fn attention_reference_rows(
+    case: &AttnCase,
+    inp: &AttnInputs,
+    prec: &Precision,
+    order: &AttnOrder,
+    scale: f64,
+    rows: &[usize],
+) -> Result<RowRef, String> {
     let r = roundings(prec)?;
     let (q, k, v) = (
         rounded(r.q, &inp.q),
@@ -246,7 +259,7 @@ pub(super) fn attention_reference(
     );
     let hd = case.hd;
     let mut out = RowRef::default();
-    for row in 0..case.rows {
+    for &row in rows {
         let n = case.pos() + row + 1;
         for h in 0..case.nh {
             let kvh = h / (case.nh / case.nkv);
@@ -269,6 +282,7 @@ pub(super) fn mla_reference(
     inp: &MlaInputs,
     prec: &Precision,
     order: &AttnOrder,
+    rows: &[usize],
 ) -> Result<RowRef, String> {
     let r = roundings(prec)?;
     let key_len = MLA_LORA + MLA_ROPE;
@@ -279,7 +293,7 @@ pub(super) fn mla_reference(
     let gamma_absorb = bound::BOUND_FACTOR * bound::gamma(MLA_NOPE);
     let gamma_proj = bound::BOUND_FACTOR * bound::gamma(MLA_LORA + 2);
     let mut out = RowRef::default();
-    for row in 0..case.rows {
+    for &row in rows {
         let n = case.pos() + row + 1;
         let keys: Vec<&[f64]> = (0..n).map(|j| &cache[j * key_len..][..key_len]).collect();
         let vals: Vec<&[f64]> = (0..n).map(|j| &cache[j * key_len..][..MLA_LORA]).collect();

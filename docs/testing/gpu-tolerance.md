@@ -8983,8 +8983,8 @@ part reaches several thousand, where f16 steps by up to 4, so the min term was
 off by up to about `2·dact/254·|min|` per block.) The non-coopmat tier's
 `NcGemm::Mmq` arm (`nc_prefill_gemm`) then runs a `-DACT_LO` build of its GEMM,
 which stages the second code beside the first and dots both against each staged
-weight tile: the Q4_K, Q5_K, Q6_K, Q4_1, Q5_1, Q5_0, Q8_0 and Q4_0 `mmq` tiles,
-and the dp4a K-quant GEMM (Q4_K, Q5_K, Q6_K) where its shared memory
+weight tile: the Q4_K, Q5_K, Q6_K, Q4_1, Q5_1, Q5_0, Q8_0, Q4_0 and IQ4_XS `mmq`
+tiles, and the dp4a K-quant GEMM (Q4_K, Q5_K, Q6_K) where its shared memory
 (`dp4a_kq_lo_shared_bytes`) fits the device. The formats without a `-DACT_LO`
 build, all without a block-sum term, run their plain GEMM once per code and add
 the second output scaled by `1/QUANT_Q8_LO_DIV`. Cooperative-matrix devices, the
@@ -9086,30 +9086,46 @@ on the block sum of the reconstructed codes rather than on the stored sums
 activations at least 100 times closer than one code over the whole output.
 `DEC_TOL` (1e-6) and `LO_GAIN` (100) are fixed regression limits at this
 fixture's K = 512, not computed bounds. Measured gain, the same on both AMD
-devices to a unit: Q4_K 161, Q5_K 145, Q6_K 285, Q5_0 219, Q8_0 235, Q4_0 196,
-Q4_1 346, Q5_1 263 (the same for each path of a format on AMD); Q4_0's fused leg
-measured 196 on the A750 only. On the Arc A750 the Q4_0 fused leg measures
-5.0217e-5 against the exact dot to the two-pass arm's 5.0222e-5 (ratio 1.000,
-fused not worse), and 8.86e-8 against the f64 decomposition to 7.58e-8 (ratio
-1.168, 16.8% worse, both inside 1e-6). Red runs, each a scratch build of the
-shader: `slo` stored as f16 fails the Q4_K fused tile's decomposition (1.05e-6
-of the term sum over 1e-6). The test also holds the stored sums directly, block
-by block: `sact + slo·dact/254` against the f64 sum of the reconstructed codes
-within 1e-7 of the block's absolute sum (`dact·q` sums exactly in f32, so only
-`slo`'s own f32 rounding is left). The f32 build measures 5.9e-10 at worst;
-`slo` stored as f16 misses at the first block it reaches, 1.2e-6. On the first
-build (f16 `slo`, the decomposition read from the stored sums): the block-sum
-remainder left out of `slo` gave a gain of 28 on Q4_K and failed the six
-min-carrying paths; the scale rounded to the nearest instead of up (the second
-code then saturates where a subnormal scale rounds down) failed all fifteen
-paths (Q4_K gain 23, Q6_K 38); a second code left zero failed all fifteen (gain
-1); the fused Q4_K tile without the second code's min term missed its
-decomposition (7.4195 against 7.4112). For Q4_0's fused tile four scratch builds
-fail the decomposition assertion on the figure at row 0 col 0 (got against
-0.029803754): the second code left out (0.029142743), the second code dotted
-from `As` in place of `As2` (0.02925747), `qsum2` not cleared per block
-(0.030860761), and `1/254` left out (0.19704022). No tolerance gate runs a Q4_0
-model; the exact-dot kernel tests carry Q4_0's accuracy evidence.
+devices to a unit: Q4_K 161, Q5_K 145, Q6_K 285, Q5_0 219, Q8_0 235, Q4_0 196
+(plain and two-pass), Q4_1 346, Q5_1 263 (the same for each path of a format on
+AMD); on the A750 only, Q4_0's fused leg 196 and IQ4_XS's legs 279 each. On the
+Arc A750 the Q4_0 fused leg measures 5.0217e-5 against the exact dot to the
+two-pass arm's 5.0222e-5 (ratio 1.000, fused not worse), and 8.86e-8 against the
+f64 decomposition to 7.58e-8 (ratio 1.168, 16.8% worse, both inside 1e-6); the
+IQ4_XS fused leg measures 5.6182e-5 to the two-pass arm's 5.6182e-5 (ratio
+1.000) and 1.02e-7 to 1.12e-7 on the decomposition (ratio 0.912, fused better),
+both inside 1e-6. Red runs, each a scratch build of the shader: `slo` stored as
+f16 fails the Q4_K fused tile's decomposition (1.05e-6 of the term sum over
+1e-6). The test also holds the stored sums directly, block by block:
+`sact + slo·dact/254` against the f64 sum of the reconstructed codes within 1e-7
+of the block's absolute sum (`dact·q` sums exactly in f32, so only `slo`'s own
+f32 rounding is left). The f32 build measures 5.9e-10 at worst; `slo` stored as
+f16 misses at the first block it reaches, 1.2e-6. On the first build (f16 `slo`,
+the decomposition read from the stored sums): the block-sum remainder left out
+of `slo` gave a gain of 28 on Q4_K and failed the six min-carrying paths; the
+scale rounded to the nearest instead of up (the second code then saturates where
+a subnormal scale rounds down) failed all fifteen paths (Q4_K gain 23, Q6_K 38);
+a second code left zero failed all fifteen (gain 1); the fused Q4_K tile without
+the second code's min term missed its decomposition (7.4195 against 7.4112). For
+Q4_0's fused tile four scratch builds fail the decomposition assertion on the
+figure at row 0 col 0 (got against 0.029803754): the second code left out
+(0.029142743), the second code dotted from `As` in place of `As2` (0.02925747),
+`qsum2` not cleared per block (0.030860761), and `1/254` left out (0.19704022).
+For IQ4_XS's fused tile, four scratch builds fail the same decomposition
+assertion on the figure at row 0 col 0 (got against 1.587922884, term sum
+37.224392): the second code left out (1.806822), the second code dotted from
+`As` in place of `As2` (1.8139353), `qsum2` not cleared per block (1.3991374),
+and `1/254` left out (-53.79355); taking the second code's term on the next
+sub-block's scale fails there too (2.1414144). No tolerance gate runs a Q4_0 or
+IQ4_XS model; the exact-dot kernel tests carry their accuracy evidence.
+`gpu_seam_matches_cpu_qwen3_iq4xs` passes on the A750 and its prompt builds
+`native_gemm_mmq_iq4_xs_lo`, so that seam check covers this build. A 256-token
+greedy smoke of Q4_0 and IQ4_XS on Qwen3-0.6B at 22 and 3,949 tokens gives the
+same text with `INFR_FULL_BARRIER=1` and without; against two passes, three of
+the four texts part after 11 to 45 tokens, at near ties, because the last prompt
+token and the reply tokens decode on one int8 code. With that last token decoded
+in float, the two routes agree within 0.009 nat on the top five tokens, and both
+are within 0.014 of an all-float run (one code 0.14 to 0.32).
 
 `two_code_quantizer_matches_the_plain_one_at_f16_range_edges` holds the `-DLO`
 quantizer to the plain one where rounding the scale up cannot hold: a block with
@@ -9135,11 +9151,12 @@ it stored 65504 but took the remainder against 65510, 4.6e-6 of the outlier off.
 
 `two_code_linear.rs` drives the parameter through the adapter
 (`nc_prefill_gemm`): a prefill `Op::Linear` on the non-coopmat tier, the
-parameter on against off, for three formats with a `-DACT_LO` build (Q8_0, Q5_K,
-Q4_0) and two that take the two-pass arm (Q3_K, IQ4_XS). Two codes measure 309,
-205, 247 and 151 times closer to the exact dot than one, on both AMD devices,
-and 233 on Q4_0 on the A750 only; with the parameter ignored in the adapter it
-fails (Q8_0 at a gain of 1).
+parameter on against off, for four formats with a `-DACT_LO` build (Q8_0, Q5_K,
+Q4_0, IQ4_XS) and two that take the two-pass arm (Q3_K, IQ4_NL). Two codes
+measure 309, 205 and 247 times closer to the exact dot than one for Q8_0, Q5_K
+and Q3_K on both AMD devices, and 233 (Q4_0), 151 (IQ4_XS) and 249 (IQ4_NL) on
+the A750; with the parameter ignored in the adapter it fails (Q8_0 at a gain of
+1).
 
 The tests need a device with a packed int8 dot, and skip where it is off.
 

@@ -106,8 +106,9 @@ impl<'a> Recorder<'a> {
 
     /// [`Self::matmul_mmq_at`] on the two-code activations (`quant_q8_lo`): one dispatch of the
     /// dtype's `-DACT_LO` tile (`crate::kernels::native_gemm_mmq_lo_spv`), which dots both codes
-    /// against each staged weight tile and adds the second code's term after the first's. `lo` is
-    /// `[qa, dact, sact, qlo, slo]`.
+    /// against each staged weight tile. Whether the second code's term is added after the
+    /// first's or both codes are joined before the running sum depends on the format (`Q4_0` and
+    /// `IQ4_XS` join them before the running sum). `lo` is `[qa, dact, sact, qlo, slo]`.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what picks the kernel"

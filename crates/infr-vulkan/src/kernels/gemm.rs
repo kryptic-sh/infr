@@ -987,8 +987,8 @@ pub fn native_gemm_routed_name(name: &str, fresh_acc: bool) -> &str {
 
 /// The dense mmq tile that reads both codes of the two-code activations in one pass (`-DACT_LO`,
 /// weight by 64-bit address), for the dtypes that have one: every format whose GEMM reads the
-/// block sum (`infr_core::tensor::MOE_MMQ_SACT_DTYPES`), Q5_0, Q8_0 and Q4_0. The other
-/// symmetric formats run their plain tile once per code.
+/// block sum (`infr_core::tensor::MOE_MMQ_SACT_DTYPES`), Q5_0, Q8_0, Q4_0 and IQ4_XS. The
+/// other symmetric formats run their plain tile once per code.
 pub fn native_gemm_mmq_lo_spv(dtype: infr_core::DType) -> Option<(&'static str, &'static [u32])> {
     macro_rules! spv {
         ($name:literal) => {{
@@ -1003,6 +1003,7 @@ pub fn native_gemm_mmq_lo_spv(dtype: infr_core::DType) -> Option<(&'static str, 
         infr_core::DType::Q5_0 => spv!("native_gemm_mmq_q5_0_lo"),
         infr_core::DType::Q8_0 => spv!("native_gemm_mmq_q8_0_lo"),
         infr_core::DType::Q4_0 => spv!("native_gemm_mmq_q4_0_lo"),
+        infr_core::DType::Iq4Xs => spv!("native_gemm_mmq_iq4_xs_lo"),
         infr_core::DType::Q4_1 => spv!("native_gemm_mmq_q4_1_lo"),
         infr_core::DType::Q5_1 => spv!("native_gemm_mmq_q5_1_lo"),
         infr_core::DType::Q5K => spv!("native_gemm_mmq_q5k_lo"),

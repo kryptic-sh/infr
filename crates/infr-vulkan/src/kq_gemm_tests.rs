@@ -725,6 +725,7 @@ mod tests {
             DType::Q5_0,
             DType::Q8_0,
             DType::Q4_0,
+            DType::Iq4Xs,
             DType::Q4_1,
             DType::Q5_1,
         ] {
@@ -741,7 +742,7 @@ mod tests {
                 DType::Q4K | DType::Q5K => &["mmq fused", "dp4a fused"],
                 DType::Q6K => &["mmq", "dp4a", "mmq fused", "dp4a fused"],
                 DType::Q5_0 | DType::Q8_0 => &["mmq", "mmq fused"],
-                DType::Q4_0 => &["mmq", "mmq two-pass", "mmq fused"],
+                DType::Q4_0 | DType::Iq4Xs => &["mmq", "mmq two-pass", "mmq fused"],
                 DType::Q4_1 | DType::Q5_1 => &["mmq fused"],
                 _ => &["mmq"],
             };

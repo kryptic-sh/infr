@@ -468,7 +468,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [The row-major split-K builds are not tested above head size 128, nor without the head-size specialization](rows-x-head-size-untested.md)
 - [Compile only the shaders whose inputs changed](shader-incremental-build.md)
 - [What the GPU tests skip on a 2 GB card](small-card-test-coverage.md)
-- [Split act_arena.rs into feature modules](split-act-arena.md)
 - [Split gpu-tolerance.md into several docs](split-gpu-tolerance-doc.md)
 - [Split kernel-tuning.md into a hub and one doc per area](split-kernel-tuning-doc.md)
 - [Architectures without a synthetic fixture, and the harness work they wait on](synthetic-fixtures-left.md)

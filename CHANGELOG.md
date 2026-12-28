@@ -159,6 +159,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   named tool's definition and makes it callable, so the prompt's start stays the
   same. The API key is also taken from `x-api-key`, on every route that needs
   one ([`docs/server.md`](docs/server.md#messages-the-anthropic-api)).
+- **Warp-tile cooperative-matrix prefill GEMMs for `Q2_0` and `PQ2_0`**, behind
+  the Vulkan tuning parameter `gemm.q2_warp@<format>` (`q2_0`, `pq2_0`; default
+  `false`, no row sets it): the `native_gemm_warp` narrow, split-K and wide
+  tiles and their fresh-accumulator twins (`gemm.coopmat_fresh_acc`), in place
+  of the 64x64 `native_gemm_q2_0` / `native_gemm_pq2_0` tile. `infr tune show`
+  and `tune list` print the two new lines, so the device's tuning hash changes.
 
 ### Changed
 
@@ -236,6 +242,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the nine cells measured, and prefill is level.
 - **Vulkan: decode covers the indirect-dispatch read once per set of arguments**
   instead of on every layer's attention pass.
+- **For library users: a generation the process's shutdown ends with an error
+  returns `infr_core::Error::Aborted`**, not plain text: one stopped during its
+  prompt's prefill, or inside a forward before its first token.
+  `infr_core::shutdown::is_shutdown_abort` tells such an error from a failure,
+  and `infr_core::shutdown::ensure_not_requested` returns it once a shutdown is
+  requested. `SeamModel::bench_vulkan`, `bench_cpu` and `bench_metal` now return
+  it for a run the shutdown reached.
 
 ### Fixed
 
@@ -290,6 +303,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A matched stop sequence stays one past the request deadline.** A reply that
   a stop sequence ended while the deadline passed was reported as cut by the
   length limit (`finish_reason: "length"`), on chat and text completions.
+- A stop of `infr serve` or `infr multi` no longer fails a reply that has tokens
+  when it arrives inside a Vulkan forward, diffusion-gemma included: the reply
+  is sent with what it has, with `finish_reason: "length"`. A request the stop
+  ends before its first token is answered `503` (`overloaded_error` on the
+  Messages routes), or an error frame on a started stream, instead of a `500` or
+  an empty `length` reply.
+- An interrupted `infr bench` or `infr compare` no longer reports a rate for
+  work the stop cut short.
 
 ## [0.11.1] - 2026-12-28
 

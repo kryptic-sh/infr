@@ -55,9 +55,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   all. `infr_core::graph` gains `GatedFields`,
   `check_unimplemented_gated_fields`, `SWIGLU_OAI_ALPHA` and `SWIGLU_OAI_LIMIT`.
 - **`infr serve` honours `parallel_tool_calls: false`**, which it ignored: the
-  reply carries the first tool call only, and a value that is not a bool is a
-  `400`. `infr_server`'s `ChatRequest` gains `parallel_tool_calls` and
-  `GenParams` gains `single_tool_call`.
+  reply carries the first tool call only, generation stops once that call is
+  complete (a bare-JSON call and a `response_format` reply run to their own
+  end), and a value that is not a bool is a `400`. `infr_server`'s `ChatRequest`
+  gains `parallel_tool_calls` and `GenParams` gains `single_tool_call`.
 - **`infr_chat::render_chat_oai_thinking_with` takes `ThinkingVars`** in place
   of the `enable_thinking` bool, so that a render can name a `reasoning_effort`
   too.
@@ -100,6 +101,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   meaning: `sact` is what a kernel reads for a block, the integer code sum times
   the f16 scale (`fuse_quant` keeps its f32 sum), and `slo` is the second codes'
   sum alone, no longer with what `sact` left of the block.
+- **`infr_hub::Store::snapshot_file` is no longer public.** Look a file up with
+  `Store::resolve_repo`.
 
 ### Added
 
@@ -311,6 +314,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   an empty `length` reply.
 - An interrupted `infr bench` or `infr compare` no longer reports a rate for
   work the stop cut short.
+- `infr serve` counts a request waiting to be prepared as waiting
+  (`infr_requests_waiting`, `/status`'s `requests.waiting`, the stats line's
+  `queued`), where only the wait for a slot counted. The deadline warning of a
+  streamed request now carries its `req` id.
 
 ## [0.11.1] - 2026-12-28
 

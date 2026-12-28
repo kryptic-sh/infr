@@ -277,88 +277,106 @@ fn json_out_is_refused_without_standard() {
     }
 }
 
-/// `infr claude <model>` parses like `serve`, with `--slots` (and `serve`'s `--parallel` / `--np` /
-/// `-n`), the loopback port, the binary override, and Claude Code's own arguments after `--`.
+/// `infr launch <harness> <model>` parses all three harnesses like `serve`, with `--slots` (and
+/// `serve`'s `--parallel` / `--np` / `-n`), the loopback port, `--bin`, and the harness's own
+/// arguments after `--`. Legacy `infr claude` is no longer accepted.
 #[test]
-fn claude_subcommand_parses_model_flags_and_trailing_args() {
-    let cli =
-        Cli::try_parse_from(["infr", "claude", "unsloth/Qwen3-8B-GGUF:Q4_K_M"]).expect("parses");
-    let Some(Cmd::Claude {
-        model,
-        port,
-        parallel,
-        claude_bin,
-        claude_args,
-        serve,
-    }) = cli.cmd
-    else {
-        panic!("the claude subcommand");
-    };
-    assert_eq!(model, "unsloth/Qwen3-8B-GGUF:Q4_K_M");
-    assert_eq!(port, None, "unset picks an ephemeral loopback port");
-    assert_eq!(parallel, None, "unset defaults to two slots");
-    assert_eq!(claude_bin, PathBuf::from("claude"));
-    assert!(claude_args.is_empty());
-    assert!(serve.chat_template_file.is_none());
-    assert!(serve.device.dev.is_none());
+fn launch_subcommand_parses_harnesses_flags_and_trailing_args() {
+    for (arg, expected) in [
+        ("claude", LaunchHarness::Claude),
+        ("hrdr", LaunchHarness::Hrdr),
+        ("opencode", LaunchHarness::Opencode),
+    ] {
+        let cli = Cli::try_parse_from(["infr", "launch", arg, "unsloth/Qwen3-8B-GGUF:Q4_K_M"])
+            .expect("parses");
+        let Some(Cmd::Launch {
+            harness,
+            model,
+            port,
+            parallel,
+            bin,
+            harness_args,
+            serve,
+        }) = cli.cmd
+        else {
+            panic!("the launch subcommand");
+        };
+        assert_eq!(harness, expected);
+        assert_eq!(model, "unsloth/Qwen3-8B-GGUF:Q4_K_M");
+        assert_eq!(port, None, "unset picks an ephemeral loopback port");
+        assert_eq!(parallel, None, "unset defaults to two slots");
+        assert_eq!(bin, None, "unset uses harness default binary");
+        assert!(harness_args.is_empty());
+        assert!(serve.chat_template_file.is_none());
+        assert!(serve.device.dev.is_none());
+    }
+
+    assert!(
+        Cli::try_parse_from(["infr", "claude", "m"]).is_err(),
+        "no legacy `infr claude` alias"
+    );
 
     let cli = Cli::try_parse_from([
         "infr",
-        "claude",
+        "launch",
+        "hrdr",
         "m",
         "--slots",
         "1",
         "--port",
         "9000",
-        "--claude-bin",
-        "/opt/claude",
+        "--bin",
+        "/opt/hrdr",
         "--",
-        "--version",
-        "-p",
+        "--trust",
+        "run",
         "hi",
     ])
     .expect("parses");
-    let Some(Cmd::Claude {
+    let Some(Cmd::Launch {
+        harness,
         port,
         parallel,
-        claude_bin,
-        claude_args,
+        bin,
+        harness_args,
         ..
     }) = cli.cmd
     else {
-        panic!("the claude subcommand");
+        panic!("the launch subcommand");
     };
+    assert_eq!(harness, LaunchHarness::Hrdr);
     assert_eq!(parallel, Some(1));
     assert_eq!(port, Some(9000));
-    assert_eq!(claude_bin, PathBuf::from("/opt/claude"));
+    assert_eq!(bin, Some(PathBuf::from("/opt/hrdr")));
     assert_eq!(
-        claude_args,
+        harness_args,
         [
-            std::ffi::OsString::from("--version"),
-            std::ffi::OsString::from("-p"),
+            std::ffi::OsString::from("--trust"),
+            std::ffi::OsString::from("run"),
             std::ffi::OsString::from("hi"),
         ]
     );
 
     for argv in [
-        ["infr", "claude", "m", "--slots", "3"],
-        ["infr", "claude", "m", "--parallel", "3"],
-        ["infr", "claude", "m", "--np", "3"],
-        ["infr", "claude", "m", "-n", "3"],
+        ["infr", "launch", "opencode", "m", "--slots", "3"],
+        ["infr", "launch", "opencode", "m", "--parallel", "3"],
+        ["infr", "launch", "opencode", "m", "--np", "3"],
+        ["infr", "launch", "opencode", "m", "-n", "3"],
     ] {
         let cli = Cli::try_parse_from(argv).expect("slots parse");
-        let Some(Cmd::Claude { parallel, .. }) = cli.cmd else {
-            panic!("the claude subcommand");
+        let Some(Cmd::Launch { parallel, .. }) = cli.cmd else {
+            panic!("the launch subcommand");
         };
         assert_eq!(parallel, Some(3), "{argv:?}");
     }
 }
 
-/// `claude`'s shared serve flags reach the config layer the same way `serve`'s do.
+/// `launch`'s shared serve flags reach the config layer the same way `serve`'s do.
 #[test]
-fn claude_flags_reach_the_config_like_serve() {
+fn launch_flags_reach_the_config_like_serve() {
     let cli = Cli::try_parse_from([
         "infr",
+        "launch",
         "claude",
         "m",
         "--dev",

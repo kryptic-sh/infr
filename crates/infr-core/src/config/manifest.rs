@@ -600,9 +600,9 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
          remains in `cli/cli.rs` is that clap attribute, not a `std::env::var` read.",
     ),
     (
-        "INFR_CLAUDE_BIN",
-        "CLI-only, NOT a Config field: the `--claude-bin` flag's clap `env =` fallback names the \
-         Claude Code binary `infr claude` runs (infr-cli/src/cli.rs).",
+        "INFR_LAUNCH_BIN",
+        "CLI-only, NOT a Config field: the `infr launch --bin` flag's clap `env =` fallback \
+         names the harness binary `infr launch` runs (infr-cli/src/cli.rs).",
     ),
 ];
 

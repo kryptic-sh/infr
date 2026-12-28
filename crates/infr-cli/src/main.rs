@@ -20,8 +20,8 @@ use backend::{Backend, dev_spec_of, metal_unavailable, parse_dev_spec, selected_
 use chat_model::build_chat_model;
 use cli::{Against, Cli, Cmd, TuneCmd, WorkloadArg};
 use cmd::bench::{DgBenchResult, MTP_SENTENCE, cmd_bench, dg_bench_run};
-use cmd::claude::cmd_claude;
 use cmd::devices::cmd_devices;
+use cmd::launch::{LaunchExit, cmd_launch};
 use cmd::run::cmd_run;
 use cmd::serve::{cmd_multi, cmd_serve};
 use cmd::tune::{cmd_tune, ensure_vulkan_backend, tune_backend};
@@ -101,11 +101,11 @@ fn main() -> std::process::ExitCode {
     };
     use std::io::Write;
     std::io::stdout().flush().ok();
-    if let Some(exit) = e.downcast_ref::<cmd::claude::ClaudeExit>() {
-        // Claude Code's own exit status is the command's, and no error line is printed: it
-        // already said what it had to on its own streams. Everything infr owned — server, engine,
-        // device — was dropped before `run` returned.
-        std::process::exit(exit.0);
+    if let Some(exit) = e.downcast_ref::<LaunchExit>() {
+        // The launched harness's own exit status is the command's, and no error line is printed:
+        // it already said what it had to on its own streams. Everything infr owned — server,
+        // engine, device — was dropped before `run` returned.
+        std::process::exit(exit.code);
     }
     if e.is::<tune_check::OutOfTolerance>() {
         // print-ok: the CLI's own exit notice, after the report it refers to is flushed.
@@ -220,7 +220,7 @@ fn cli_flag_layer(cmd: &Cmd) -> anyhow::Result<PartialConfig> {
                 layer.chat.template_file = Some(Some(path.clone()));
             }
         }
-        Cmd::Serve { serve, .. } | Cmd::Claude { serve, .. } => serve.overrides(&mut layer)?,
+        Cmd::Serve { serve, .. } | Cmd::Launch { serve, .. } => serve.overrides(&mut layer)?,
         Cmd::Bench { device, .. } => {
             device.overrides(&mut layer)?;
             // Benchmarks decode a FIXED token count (llama-bench semantics): never stop at EOS — a
@@ -292,19 +292,21 @@ fn dispatch(
             parallel,
             ..
         } => cmd_serve(&model, &addr, parallel, cfg, specified),
-        Cmd::Claude {
+        Cmd::Launch {
+            harness,
             model,
             port,
             parallel,
-            claude_bin,
-            claude_args,
+            bin,
+            harness_args,
             ..
-        } => cmd_claude(
+        } => cmd_launch(
+            harness,
             &model,
             port,
             parallel,
-            &claude_bin,
-            &claude_args,
+            bin.as_deref(),
+            &harness_args,
             cfg,
             specified,
         ),
@@ -518,7 +520,7 @@ fn runs_a_model(cmd: &Cmd) -> bool {
     match cmd {
         Cmd::Run { .. }
         | Cmd::Serve { .. }
-        | Cmd::Claude { .. }
+        | Cmd::Launch { .. }
         | Cmd::Multi { .. }
         | Cmd::Bench { .. } => true,
         Cmd::Tune { action } => match action {

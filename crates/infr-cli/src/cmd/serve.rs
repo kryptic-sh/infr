@@ -87,7 +87,7 @@ fn model_id_of(arg: &str, resolved: &std::path::Path) -> String {
 }
 
 /// A model loaded and warmed up, ready to be served on an HTTP listener: the engine and generator
-/// `infr serve` runs until the process stops, and `infr claude` runs until its Claude Code child
+/// `infr serve` runs until the process stops, and `infr launch` runs until its harness child
 /// exits.
 pub(super) struct ReadyServer {
     pub(super) generator: std::sync::Arc<dyn infr_server::ChatGenerator>,
@@ -99,7 +99,7 @@ pub(super) struct ReadyServer {
 }
 
 /// Resolve, load and warm up `model` for an HTTP server: the shared half of `infr serve` and
-/// `infr claude`. `parallel` is the caller's explicit slot count; unset means `default_slots`.
+/// `infr launch`. `parallel` is the caller's explicit slot count; unset means `default_slots`.
 pub(super) fn prepare_server(
     model: &str,
     parallel: Option<usize>,

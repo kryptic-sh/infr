@@ -37,8 +37,9 @@ in August 2026. Images and audio wait for models that take them
 - **D2: an image from an Anthropic client becomes a note** that the model cannot
   see it. The client resends the whole conversation each turn, so an error would
   block every later turn. The OpenAI routes keep their `400`.
-- **D3: `infr claude <model>`** starts the server and opens Claude Code already
-  set up for it (slice 11).
+- **D3: `infr launch <claude|hrdr|opencode> <model>`** starts the server and
+  opens Claude Code, hrdr, or opencode already set up for it (slice 11;
+  `infr launch codex` follows slice 13 once streamed Responses land).
 - **D4: it runs beside the model work**, since it touches other files.
   Embeddings come last.
 
@@ -99,10 +100,11 @@ order; 6 and 7 can overlap 4 and 5; Responses needs 5 to 7 only.
     out, deferred tools and tool references, and prefix-reuse tests **(done)**;
     the guide is begun, and `scripts/claude-code-check.py` checks a real client;
     recorded requests as test fixtures are open.
-11. **`infr claude <model>`** (D3) **(done)**: starts the server on a loopback
-    port (ephemeral unless `--port`), two slots by default (`--slots`), runs
-    `claude` with the server's endpoint, key, model and slot context, and stops
-    the server and exits with the child's status.
+11. **`infr launch <claude|hrdr|opencode> <model>`** (D3) **(done)**: starts the
+    server on a loopback port (ephemeral unless `--port`), two slots by default
+    (`--slots`), configures `claude`, `hrdr`, or `opencode` with the server's
+    endpoint, key, model and slot context, and stops the server and exits with
+    the child's status (`infr launch codex` follows slice 13).
 12. **Responses, not streamed,** and both `input_tokens` routes **(done)**.
 13. **Responses streamed,** Codex's recorded requests, the guide.
 14. **Custom tools with grammars.**

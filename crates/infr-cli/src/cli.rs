@@ -226,7 +226,7 @@ impl SamplingOpts {
     }
 }
 
-/// The flags `infr serve` and `infr claude` share: a chat-template override, plus the device and
+/// The flags `infr serve` and `infr launch` share: a chat-template override, plus the device and
 /// sampling flags every served model resolves from the config.
 #[derive(clap::Args)]
 pub struct ServeOpts {
@@ -235,7 +235,7 @@ pub struct ServeOpts {
     /// `chat.template_file` / INFR_CHAT_TEMPLATE_FILE.
     #[arg(long = "chat-template-file", value_name = "PATH")]
     pub(super) chat_template_file: Option<PathBuf>,
-    /// Shared device flags; on `serve` and `claude` a `--ctx` token count is the PER-SLOT window
+    /// Shared device flags; on `serve` and `launch` a `--ctx` token count is the PER-SLOT window
     /// (divided from the VRAM fit when unset), and a percentage is a share of that fit divided
     /// among the slots.
     #[command(flatten)]
@@ -254,6 +254,39 @@ impl ServeOpts {
             layer.chat.template_file = Some(Some(path.clone()));
         }
         Ok(())
+    }
+}
+
+/// Coding harnesses `infr launch` can run against an embedded `infr serve` instance.
+///
+/// `codex` joins once streamed Responses (`POST /v1/responses`) land.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum LaunchHarness {
+    /// Claude Code (`claude`), via Anthropic's `/v1/messages` endpoint.
+    Claude,
+    /// herder (`hrdr`), via OpenAI's `/v1/chat/completions` endpoint.
+    Hrdr,
+    /// OpenCode (`opencode`), via OpenAI's `/v1/chat/completions` endpoint.
+    Opencode,
+}
+
+impl LaunchHarness {
+    /// Default executable name searched on `PATH` when `--bin` / `INFR_LAUNCH_BIN` is unset.
+    pub const fn default_bin(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Hrdr => "hrdr",
+            Self::Opencode => "opencode",
+        }
+    }
+
+    /// Human-readable harness name for diagnostics and exit errors.
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Hrdr => "hrdr",
+            Self::Opencode => "opencode",
+        }
     }
 }
 
@@ -427,19 +460,21 @@ pub enum Cmd {
         #[command(flatten)]
         serve: ServeOpts,
     },
-    /// Start `infr serve` on a loopback port and open Claude Code pointed at it, already set up
-    /// for the served model; Claude Code's own arguments follow `--`.
-    Claude {
+    /// Start `infr serve` on a loopback port and open a coding harness pointed at it, already set
+    /// up for the served model; the harness's own arguments follow `--`.
+    Launch {
+        /// Coding harness to launch (`claude`, `hrdr`, or `opencode`).
+        #[arg(value_enum)]
+        harness: LaunchHarness,
         model: String,
         /// Loopback port the embedded server binds (`127.0.0.1:<PORT>`). Unset or `0` picks a
-        /// free ephemeral port, so several `infr claude` sessions never collide.
+        /// free ephemeral port, so several `infr launch` sessions never collide.
         #[arg(long, value_name = "PORT")]
         port: Option<u16>,
         /// Concurrent generation slots: `--parallel`, `--np` and `-n` are the same flag as
-        /// `infr serve`'s. Unset means TWO, so a side request takes a slot of its own instead of
-        /// evicting the conversation's cache; `--slots 1` is honoured and warns. A `--ctx` token
-        /// count is per slot, and the context per slot is passed to Claude Code as
-        /// `CLAUDE_CODE_MAX_CONTEXT_TOKENS`.
+        /// `infr serve`'s. Unset means TWO, so a side request or subagent takes a slot of its own
+        /// instead of evicting the conversation's prefix cache; `--slots 1` is honoured and warns.
+        /// A `--ctx` token count is per slot, and the context per slot is passed to the harness.
         #[arg(
             long = "slots",
             visible_aliases = ["parallel", "np"],
@@ -447,20 +482,15 @@ pub enum Cmd {
             value_name = "N"
         )]
         parallel: Option<usize>,
-        /// Claude Code binary to run (`claude` on PATH by default); `INFR_CLAUDE_BIN` overrides
-        /// it.
-        #[arg(
-            long = "claude-bin",
-            value_name = "PATH",
-            env = "INFR_CLAUDE_BIN",
-            default_value = "claude"
-        )]
-        claude_bin: PathBuf,
+        /// Harness binary to run (`claude`, `hrdr`, or `opencode` on PATH by default);
+        /// `INFR_LAUNCH_BIN` overrides it.
+        #[arg(long = "bin", value_name = "PATH", env = "INFR_LAUNCH_BIN")]
+        bin: Option<PathBuf>,
         #[command(flatten)]
         serve: ServeOpts,
-        /// Arguments for Claude Code itself, after `--`.
-        #[arg(last = true, allow_hyphen_values = true, value_name = "CLAUDE_ARGS")]
-        claude_args: Vec<std::ffi::OsString>,
+        /// Arguments for the harness itself, after `--`.
+        #[arg(last = true, allow_hyphen_values = true, value_name = "HARNESS_ARGS")]
+        harness_args: Vec<std::ffi::OsString>,
     },
     /// Host SEVERAL models at once, each pinned to a physical GPU, on ONE HTTP server
     /// (routed by model name). Data-parallel multi-device serving: `infr multi qwen@Vulkan0

@@ -1147,34 +1147,40 @@ A prompt that does not fit answers `400` with a message starting
 `prompt is too long:` and the two token counts. A wrong method is a bare `405`,
 as on every route.
 
-## Using Claude Code
+## Launching a coding harness
+
+`infr launch <claude|hrdr|opencode> <model>` starts the server on a free
+loopback port and opens a coding harness already pointed at it:
+
+```bash
+infr launch claude <model> --ctx 32768
+infr launch hrdr <model> --ctx 32768
+infr launch opencode <model> --ctx 32768
+```
+
+- It takes `infr serve`'s flags (`--ctx`, `--dev`, `--temp`, …) and passes
+  anything after `--` to the harness; `--bin <PATH>` (or `INFR_LAUNCH_BIN`)
+  picks the executable (`claude`, `hrdr`, or `opencode` on `PATH` by default).
+- The port is ephemeral unless `--port` names one.
+- It serves two slots by default (`--slots N`; `--parallel`, `--np` and `-n` are
+  the same flag), so a side request or delegated subagent does not evict the
+  conversation's cache. `--slots 1` is honoured and warns.
+- When the child process exits the server stops, draining any request first, and
+  the command exits with the child's status.
+
+### Using Claude Code
 
 [Claude Code](https://code.claude.com) can work on a model `infr serve` hosts,
 through the [Messages API](#messages-the-anthropic-api). Anthropic does not
 support running it on other models.
 
-`infr claude <model>` starts the server on a free loopback port and opens Claude
-Code already pointed at it:
-
-```bash
-infr claude <model> --ctx 32768
-```
-
-- It takes `infr serve`'s flags (`--ctx`, `--dev`, `--temp`, …) and passes
-  anything after `--` to `claude`; `--claude-bin <PATH>` (or `INFR_CLAUDE_BIN`)
-  picks the binary.
-- The port is ephemeral unless `--port` names one.
-- It serves two slots by default (`--slots N`; `--parallel`, `--np` and `-n` are
-  the same flag), so a side request does not evict the conversation's cache.
-  `--slots 1` is honoured and warns.
-- It sets `ANTHROPIC_BASE_URL` to the bound address, `ANTHROPIC_API_KEY` to the
-  first `serve.api_keys` entry (or a placeholder the server ignores when none is
-  set), `ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL` to the served
-  model, `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the context of one slot,
-  `CLAUDE_CODE_MAX_OUTPUT_TOKENS=4096` and
-  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
-- When `claude` exits the server stops, draining any request first, and the
-  command exits with `claude`'s status.
+`infr launch claude <model>` sets `ANTHROPIC_BASE_URL` to the bound address,
+`ANTHROPIC_API_KEY` to the first `serve.api_keys` entry (or a placeholder the
+server ignores when none is set), `ANTHROPIC_MODEL` and
+`ANTHROPIC_DEFAULT_HAIKU_MODEL` to the served model,
+`CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the context of one slot,
+`CLAUDE_CODE_MAX_OUTPUT_TOKENS=4096` and
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
 
 To run the server yourself instead, start `infr serve <model> --ctx 32768` and,
 in the shell that starts Claude Code, set the same variables:
@@ -1232,6 +1238,24 @@ not installed. CI does not run it.
 - An organisation's managed Claude Code settings still apply.
 - A small model fails now and then: run it again before blaming anything.
 - A machine without a GPU can run into the client's time limit.
+
+### Using hrdr
+
+`infr launch hrdr <model>` points `hrdr` at `http://127.0.0.1:<port>/v1` through
+a temporary `XDG_CONFIG_HOME` overlay carrying `[providers.local]` (preserving
+your existing `config.toml` settings and sibling files such as `auth.json` and
+themes, because `hrdr` resolves endpoints strictly from `[providers.<name>]`).
+It sets `HRDR_MODEL=local://<model>`, passes `--model local://<model>` unless
+your trailing arguments after `--` already pass `--model`, and sets
+`HRDR_API_KEY` when `serve.api_keys` is configured.
+
+### Using opencode
+
+`infr launch opencode <model>` sets `OPENCODE_CONFIG_CONTENT` with an `infr`
+`@ai-sdk/openai-compatible` provider pointed at `http://127.0.0.1:<port>/v1`,
+carries `limit.context` from the slot context (with a matching `limit.output`),
+and passes `-m infr/<model>` unless your trailing arguments after `--` already
+pass `-m` or `--model`.
 
 ## Authentication, `/health` and the prefix cache
 

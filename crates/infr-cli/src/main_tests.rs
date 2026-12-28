@@ -16,7 +16,9 @@ fn only_commands_that_run_a_model_arm_the_device_report() {
     for argv in [
         &["run", "m.gguf"][..],
         &["serve", "m.gguf"],
-        &["claude", "m.gguf"],
+        &["launch", "claude", "m.gguf"],
+        &["launch", "hrdr", "m.gguf"],
+        &["launch", "opencode", "m.gguf"],
         &["multi", "a.gguf", "b.gguf"],
         &["bench", "m.gguf"],
         &["tune", "check", "m.gguf"],

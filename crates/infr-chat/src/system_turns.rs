@@ -1,5 +1,6 @@
 //! System messages inside a conversation: whether a chat template takes one where it stands, and
-//! the fold into the turn beside it where it does not.
+//! the fold into the turn beside it where it does not. A `developer` message is one too: it is
+//! handled as a system message.
 //!
 //! Which a template does is learnt by rendering it, never from the model's name, as
 //! [`thinking_support`](crate::thinking_support) learns its variables.
@@ -44,6 +45,10 @@ static CACHE: LazyLock<Cache> = LazyLock::new(Cache::default);
 ///
 /// `None` when the probe did not finish: the template does not render the probe's conversation
 /// without the system messages either, or a render got no answer in time.
+///
+/// Only `system` is asked about. A template with `<|channel|>` markers gets `developer` as it
+/// is (see [`render_template`](crate::render_template)), so one that takes a later `system`
+/// message and drops a later `developer` one is taken to take both.
 pub fn takes_later_system(template: &str) -> Option<bool> {
     takes_in(&CACHE, template, Instant::now(), |systems, deadline| {
         let vars = ThinkingVars::flag(true);
@@ -93,16 +98,49 @@ fn all_in_place(prompt: &str) -> bool {
     places.is_some_and(|places| places.is_sorted())
 }
 
+/// Whether a message of `role` gives the model instructions, as a system message does: `system`,
+/// or OpenAI's `developer`.
+pub fn is_system_role(role: &str) -> bool {
+    matches!(role, SYSTEM | "developer")
+}
+
+/// Where a user turn goes that only system messages part from a tool result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserTurnAfterToolNote {
+    /// It is appended to the result, after the note. For a request of an API that makes a tool
+    /// result and the text after it one user turn, as Anthropic's Messages API does: kept
+    /// apart they would be two user turns in a row, which a template that counts roles raises
+    /// on.
+    JoinsToolResult,
+    /// It stays a turn of its own, and the note stays with the result: in the result, the
+    /// user's words would read as the tool's output.
+    StaysApart,
+}
+
 /// `messages` for a template that takes a system message only at the start: each later one is
 /// folded, between `<system>` tags, into the turn beside it, so that what was rendered of the
 /// turns before stays as it was.
 ///
-/// The system messages that open the conversation become one. One after a user turn or a tool
-/// result is appended to it, and a user turn that only system messages parted from it joins it.
-/// One after an assistant turn goes in front of the user turn or tool result that follows, and
-/// is a user turn of its own where another assistant turn follows.
-pub fn fold_system_messages(messages: &[ChatMessage]) -> Vec<ChatMessage> {
-    let opening = messages.iter().take_while(|m| m.role == SYSTEM).count();
+/// The system messages ([`is_system_role`]) that open the conversation become one, of the
+/// first one's role. A later one without text is left out. One after a user turn or a tool
+/// result is appended to it. One after an assistant turn goes in front of the user turn or
+/// tool result that follows, and is a user turn of its own where another assistant turn
+/// follows or the conversation ends. A user turn that only system messages part from a user
+/// turn joins it, and so do the user turns that directly follow a joined one; `after_tool` says
+/// whether one they part from a tool result joins that too.
+pub fn fold_system_messages(
+    messages: &[ChatMessage],
+    after_tool: UserTurnAfterToolNote,
+) -> Vec<ChatMessage> {
+    // Whether a user turn that system messages part from a turn of `role` is appended to it.
+    let takes_user = |role: &str| match after_tool {
+        UserTurnAfterToolNote::JoinsToolResult => is_input(role),
+        UserTurnAfterToolNote::StaysApart => role == "user",
+    };
+    let opening = messages
+        .iter()
+        .take_while(|m| is_system_role(&m.role))
+        .count();
     let (opening, rest) = messages.split_at(opening);
     let mut out: Vec<ChatMessage> = Vec::with_capacity(messages.len());
     for message in opening {
@@ -117,7 +155,10 @@ pub fn fold_system_messages(messages: &[ChatMessage]) -> Vec<ChatMessage> {
     let mut parted = false;
     for message in rest {
         let takes_input = out.last().is_some_and(|m| is_input(&m.role));
-        if message.role == SYSTEM {
+        if is_system_role(&message.role) {
+            if message.content.is_empty() {
+                continue;
+            }
             let block = format!("{FOLD_OPEN}{}{FOLD_CLOSE}", message.content);
             match out.last_mut() {
                 Some(last) if takes_input => {
@@ -128,7 +169,10 @@ pub fn fold_system_messages(messages: &[ChatMessage]) -> Vec<ChatMessage> {
             }
             continue;
         }
-        if let Some(last) = out.last_mut().filter(|_| parted && message.role == "user") {
+        if let Some(last) = out
+            .last_mut()
+            .filter(|last| parted && message.role == "user" && takes_user(&last.role))
+        {
             append(&mut last.content, &message.content);
             continue;
         }

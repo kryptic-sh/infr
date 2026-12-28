@@ -38,7 +38,7 @@ pub(super) async fn post(be: ScriptBackend, path: &str, body: &str) -> (u16, ser
 }
 
 /// Qwen3.5's template, which takes a system message only at the start.
-const SYSTEM_FIRST: &str =
+pub(super) const SYSTEM_FIRST: &str =
     include_str!("../../../../infr-chat/tests/fixtures/qwen35_chat_template.jinja");
 
 /// Qwen3's template, which takes one anywhere.
@@ -49,7 +49,7 @@ const SYSTEM_ANYWHERE: &str =
 const LATER_SYSTEM: &str = r#""messages":[{"role":"user","content":"hi"},
     {"role":"system","content":"a note"}]"#;
 
-fn chat_message(role: &str, content: &str) -> infr_chat::ChatMessage {
+pub(super) fn chat_message(role: &str, content: &str) -> infr_chat::ChatMessage {
     infr_chat::ChatMessage {
         role: role.into(),
         content: content.into(),
@@ -77,7 +77,7 @@ fn messages_params() -> GenParams {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_later_system_message_is_answered_on_messages_and_refused_on_chat() {
+async fn a_later_system_message_is_answered_on_both_routes() {
     let be = || ScriptBackend::with_template(SYSTEM_FIRST, true, &["ok"]);
     let body = format!(r#"{{"model":"m","max_tokens":4,{LATER_SYSTEM}}}"#);
     let (status, reply) = post(be(), "/v1/messages", &body).await;
@@ -87,32 +87,33 @@ async fn a_later_system_message_is_answered_on_messages_and_refused_on_chat() {
     assert!(count["input_tokens"].as_u64() > Some(0), "{count}");
     let body = format!(r#"{{"model":"m",{LATER_SYSTEM}}}"#);
     let (status, reply) = post(be(), "/v1/chat/completions", &body).await;
-    assert_eq!(status, 400, "{reply}");
-    assert_eq!(
-        reply["error"]["message"],
-        "the chat template refused the messages: System message must be at the beginning."
-    );
+    assert_eq!(status, 200, "{reply}");
 }
 
 /// A free reply, a forced call and a response format each render the history themselves.
 #[test]
-fn every_render_of_a_messages_request_folds_a_later_system_message() {
+fn every_render_of_a_request_folds_a_later_system_message() {
     let be = ScriptBackend::with_template(SYSTEM_FIRST, true, &["ok"]);
-    let messages = [chat_message("user", "hi"), chat_message("system", "a note")];
     let folded = "<|im_start|>user\nhi\n\n<system>\na note\n</system><|im_end|>\n";
     let tools = weather_tools();
     let format = infr_server::ResponseFormat::JsonSchema(serde_json::json!({"type": "object"}));
     let required = infr_chat::ToolChoice::Required;
-    for (tool_choice, response_format) in
-        [(None, None), (Some(&required), None), (None, Some(format))]
-    {
-        let params = GenParams {
-            response_format,
-            ..messages_params()
-        };
-        let prepared = prepare(&be, &messages, Some(&tools), tool_choice, &params)
-            .unwrap_or_else(|e| panic!("{tool_choice:?}: {e}"));
-        assert!(prepared.prompt.contains(folded), "{}", prepared.prompt);
+    for (messages_api, role) in [(true, "system"), (false, "system"), (false, "developer")] {
+        let messages = [chat_message("user", "hi"), chat_message(role, "a note")];
+        for (tool_choice, response_format) in [
+            (None, None),
+            (Some(&required), None),
+            (None, Some(format.clone())),
+        ] {
+            let params = GenParams {
+                response_format,
+                messages_api,
+                ..Default::default()
+            };
+            let prepared = prepare(&be, &messages, Some(&tools), tool_choice, &params)
+                .unwrap_or_else(|e| panic!("{messages_api} {role} {tool_choice:?}: {e}"));
+            assert!(prepared.prompt.contains(folded), "{}", prepared.prompt);
+        }
     }
 }
 
@@ -120,9 +121,13 @@ fn every_render_of_a_messages_request_folds_a_later_system_message() {
 fn a_template_that_takes_a_later_system_message_gets_it_where_it_stands() {
     let be = ScriptBackend::with_template(SYSTEM_ANYWHERE, true, &["ok"]);
     let messages = [chat_message("user", "hi"), chat_message("system", "a note")];
-    let prepared = prepare(&be, &messages, None, None, &messages_params()).expect("prepared");
     let in_place = "<|im_start|>user\nhi<|im_end|>\n<|im_start|>system\na note<|im_end|>\n";
-    assert!(prepared.prompt.starts_with(in_place), "{}", prepared.prompt);
+    for params in [messages_params(), GenParams::default()] {
+        let prepared = prepare(&be, &messages, None, None, &params).expect("prepared");
+        assert!(prepared.prompt.starts_with(in_place), "{}", prepared.prompt);
+        let as_sent = be.renderer.render(&messages, None).expect("renders");
+        assert_eq!(prepared.prompt, as_sent, "{}", params.messages_api);
+    }
 }
 
 /// Each way a model cannot follow what is asked of its reasoning: the field is left out on the
@@ -373,8 +378,10 @@ fn a_template_whose_probe_is_not_known_gets_the_messages_as_sent() {
     assert_eq!(infr_chat::takes_later_system(template), None);
     let be = ScriptBackend::with_template(template, true, &["ok"]);
     let messages = [chat_message("user", "hi"), chat_message("system", "a note")];
-    let prepared = prepare(&be, &messages, None, None, &messages_params()).expect("prepared");
-    assert_eq!(prepared.prompt, "<user>hi<system>a note");
+    for params in [messages_params(), GenParams::default()] {
+        let prepared = prepare(&be, &messages, None, None, &params).expect("prepared");
+        assert_eq!(prepared.prompt, "<user>hi<system>a note");
+    }
 }
 
 /// What a client that sends both with every request meets on a model that does not reason. The

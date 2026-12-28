@@ -63,10 +63,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ending in `…`, and leaves it out where it reads as an unsupported parameter,
   which a client takes as "drop the field".
 - **`infr_server::GenParams` gains `messages_api`, `thinking_beside_effort` and
-  `unlisted_tools`**, set on the Messages route: the generator then folds a
-  later system message where the chat template takes none, leaves out reasoning
-  the model cannot follow (`PreparedRequest::ignoring`) instead of refusing it,
-  and lists `GenParams::prompt_tools` of the request's tools in the prompt.
+  `unlisted_tools`**, set on the Messages route: the generator then leaves out
+  reasoning the model cannot follow (`PreparedRequest::ignoring`) instead of
+  refusing it, and lists `GenParams::prompt_tools` of the request's tools in the
+  prompt.
 - **`infr_server::GenParams` gains `stop_outside_reasoning`**, which matches the
   stop sequences only outside the reply's reasoning. The chat and completions
   routes leave it off.
@@ -140,6 +140,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   7900 XTX under RADV; output is unchanged. Paged forwards keep
   `paging.early_submit_dispatches`, and `device.submit_dispatches = 0` alone no
   longer means one submit per forward.
+- **`/v1/chat/completions` folds a later `system` or `developer` message** into
+  the turn beside it where the chat template does not render one wherever it
+  stands, as `/v1/messages` does. Such a request answered `400` with a template
+  that raises on one (Qwen3.5), and lost the message without a word with one
+  that drops it. Requests that worked give another prompt with a template that
+  moves one to the front (DeepSeek R1 and V3.1) or takes one at some places only
+  (`[user, system]` on gemma-3): each template gets one verdict, so that a
+  conversation's prompt only grows. One such request is now refused:
+  `[user, call, tool, system, user]` on Mistral-Small-3.2, which counted the
+  system message as the assistant's turn, fails as the same chat without it does
+  ("conversation roles must alternate"). With any of these templates, system
+  messages that open the conversation are joined into one with a blank line,
+  also where the template joined them itself (Hy3, without one). Templates that
+  take a later one wherever it stands, and requests with none, get the same
+  prompt as before
+  ([`docs/server.md`](docs/server.md#system-messages-inside-a-conversation)).
 - **`infr bench` on Vulkan rounds its context up to a multiple of 256**, as
   `llama-bench`'s is, no further than `--ctx` or the trained context. Below
   `attn_flash.min_kv_deep`, a cell ending off the attention kernels' key tiles

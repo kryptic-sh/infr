@@ -341,7 +341,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## Chat and tokenizer
 
-- [Fold a later system message on the chat route too](chat-route-later-system.md)
 - [Chat template and tokenizer: what the 2026-12-21 read left](chat-template-and-tokenizer-fixes.md)
 - [Pin the chat-template clock for the gate's chat prompt and gemma-4-E2B](chat-template-clock.md)
 - [Chat templates: gaps against Python that could be closed](chat-template-python-gaps.md)

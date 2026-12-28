@@ -337,13 +337,22 @@ pub(super) fn prepare(
         )
     };
     let forced = infr_llama::grammar::forces_tool_call(tools, tool_choice);
-    // Folded here, once, so that every render below is of the same history.
+    // Folded here, once, so that every render below is of the same history. A render's split of a
+    // message's calls (harmony's) comes after: it stops collecting results at a system message.
     let folded;
-    let messages = if params.messages_api
-        && messages.iter().skip(1).any(|m| m.role == "system")
+    let messages = if messages
+        .iter()
+        .skip(1)
+        .any(|m| infr_chat::is_system_role(&m.role))
         && be.renderer().takes_later_system() == Some(false)
     {
-        folded = infr_chat::fold_system_messages(messages);
+        // Text after tool results is one turn with them on the Messages API alone.
+        let after_tool = if params.messages_api {
+            infr_chat::UserTurnAfterToolNote::JoinsToolResult
+        } else {
+            infr_chat::UserTurnAfterToolNote::StaysApart
+        };
+        folded = infr_chat::fold_system_messages(messages, after_tool);
         &folded[..]
     } else {
         messages

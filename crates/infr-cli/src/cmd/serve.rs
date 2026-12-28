@@ -1,5 +1,8 @@
 //! `infr serve` and `infr multi`.
 
+#[cfg(test)]
+#[path = "serve/chat_system_tests.rs"]
+mod chat_system_tests;
 mod constrained;
 mod generator;
 #[cfg(test)]

@@ -361,10 +361,10 @@ fn a_long_named_call_is_a_header_with_no_tool_callable() {
     }
 }
 
-/// The template leaves a later system message out, so the Messages route folds it into the turn
-/// beside it.
+/// The template leaves a later system message out, so both routes fold it into the turn beside
+/// it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_later_system_message_reaches_the_prompt_on_the_messages_route() {
+async fn a_later_system_message_reaches_the_prompt_on_both_routes() {
     let body = r#"{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"hi"},
         {"role":"system","content":"LATER-NOTE"}]}"#;
     let sent = async |path| {
@@ -374,13 +374,13 @@ async fn a_later_system_message_reaches_the_prompt_on_the_messages_route() {
         assert_eq!(status, 200, "{reply}");
         prompts.lock().unwrap().last().expect("a prompt").clone()
     };
-    let folded = sent("/v1/messages").await;
-    assert!(
-        folded.contains("<|start|>user<|message|>hi\n\n<system>\nLATER-NOTE\n</system><|end|>"),
-        "{folded}"
-    );
-    let chat = sent("/v1/chat/completions").await;
-    assert!(!chat.contains("LATER-NOTE"), "{chat}");
+    for path in ["/v1/messages", "/v1/chat/completions"] {
+        let folded = sent(path).await;
+        assert!(
+            folded.contains("<|start|>user<|message|>hi\n\n<system>\nLATER-NOTE\n</system><|end|>"),
+            "{path}: {folded}"
+        );
+    }
 }
 
 /// The same holds for a `response_format` reply, whose header the prompt or the grammar wrote.

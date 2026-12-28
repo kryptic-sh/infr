@@ -51,10 +51,10 @@ pub struct GenParams {
     /// charge.
     pub thinking: Option<ThinkingAsk>,
     /// The request is the Messages API's, whose clients send the same fields whatever the model:
-    /// a system message inside the conversation is folded into the turn beside it where the
-    /// chat template takes none there, and reasoning asked for that the model cannot give is
-    /// left out ([`PreparedRequest::ignoring`](crate::PreparedRequest::ignoring)) rather than
-    /// refused.
+    /// reasoning asked for that the model cannot give is left out
+    /// ([`PreparedRequest::ignoring`](crate::PreparedRequest::ignoring)) rather than refused.
+    /// That API also makes a tool result and the text after it one turn, so where system
+    /// messages are folded, a user turn they part from a result still joins it.
     pub messages_api: bool,
     /// The Messages API's `thinking` asked for reasoning beside an effort, which alone
     /// [`thinking`](Self::thinking) names.

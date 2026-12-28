@@ -112,9 +112,9 @@ Reasoning cannot be switched off (`none` is a `400`). One difference from
 llama.cpp: gpt-oss's template renders a message's first call alone (a probe
 render tells), so a history message with several `tool_calls` becomes one
 message per call, each with its result. The template also leaves out a `system`
-message after the first: `/v1/messages` folds it into the turn beside it
-(below), and `/v1/chat/completions` sends the history as it is, so it is lost
-there. LLM-jp 4.1's dialect of harmony is not read as harmony.
+message after the first, so both chat APIs fold it into the turn beside it
+([System messages inside a conversation](#system-messages-inside-a-conversation)).
+LLM-jp 4.1's dialect of harmony is not read as harmony.
 
 The model makes one call per reply (`<|call|>` ends it), so
 `parallel_tool_calls` changes nothing. A forced `tool_choice` primes
@@ -369,17 +369,19 @@ disable), while `presence_penalty` and `frequency_penalty` follow OpenAI
 DiffusionGemma apply none of `logit_bias`, `min_p`, `logprobs` and the
 penalties, so a request with one active answers `400` naming it. `n` above 1 is
 not supported and answers `400`. So does a conversation the model's chat
-template refuses with `raise_exception` (roles that do not alternate, a system
-message it forbids): it answers `400` naming `messages`, with the start of the
-template's message ([reasoning per request](#reasoning-per-request) says what of
-it is repeated). A message with `role: "developer"` is mapped to `"system"`
-before rendering unless the model's chat template uses `<|channel|>` markers, so
-templates that only render `system`, `user`, `assistant` and `tool` do not
-silently drop developer instructions. A message `content` is a string, an array
-of `text` parts (an assistant turn's `refusal` part too) or `null`; an
-`image_url`, `input_audio` or `file` part, any other part type, and a `content`
-that is a number, a boolean or an object answer `400` naming `messages` and
-saying the input is not supported yet.
+template refuses with `raise_exception` (roles that do not alternate, a leading
+system message it forbids): it answers `400` naming `messages`, with the start
+of the template's message ([reasoning per request](#reasoning-per-request) says
+what of it is repeated). A message with `role: "developer"` is mapped to
+`"system"` before rendering unless the model's chat template uses `<|channel|>`
+markers, so templates that only render `system`, `user`, `assistant` and `tool`
+do not silently drop developer instructions. A `system` or `developer` message
+after the conversation's start is described under
+[System messages inside a conversation](#system-messages-inside-a-conversation).
+A message `content` is a string, an array of `text` parts (an assistant turn's
+`refusal` part too) or `null`; an `image_url`, `input_audio` or `file` part, any
+other part type, and a `content` that is a number, a boolean or an object answer
+`400` naming `messages` and saying the input is not supported yet.
 
 `model` picks a hosted model by its exact id; absent, `null` or unknown, it is
 the default (first) model, and the reply's `model` names the one that answered.
@@ -437,6 +439,41 @@ are ignored.
 (`sampling.max_new`), not llama.cpp's "until the context is full": an unbounded
 reply is what the default budget exists to prevent (see the `max_tokens` field's
 doc comment in `crates/infr-server/src/request.rs`).
+
+### System messages inside a conversation
+
+On `/v1/chat/completions` and on [`/v1/messages`](#messages-the-anthropic-api) a
+system message stays where it is, wherever that is, on a model whose chat
+template renders one there. A `developer` message of the chat route counts as a
+system message here.
+
+Some templates take a system message only at the start (Qwen3.5 raises on a
+later one). Which a template does is learnt once, by rendering it, never from
+the model's name; one that raises on a later one, drops it or moves it, at any
+of the places probed, does not take it. There each later system message is
+folded into the turn beside it, as `<system>`, a new line, its text, a new line
+and `</system>`, a blank line parting it from the turn's own text:
+
+- after a user turn, it is appended to it, and after tool results to the last of
+  them. A user turn that only system messages part from a user turn joins it,
+  and so do the user turns that directly follow a joined one. One they part from
+  a tool result stays a turn of its own on the chat route, so that the user's
+  words are not read as the tool's output, and on `/v1/messages` is appended to
+  the result, as that API makes the two one turn;
+- after an assistant turn, it goes in front of the user turn or tool result that
+  follows, in the order written; where no user turn or tool result follows
+  before the next assistant turn or the end, it is a user turn of its own.
+
+One without text puts nothing in the prompt there. The `<system>` tags are plain
+text and nothing is escaped, so a message or a tool result can hold the same
+tags. A folded message is never moved to the front, where a change would cost
+the whole prompt cache. System messages that open the conversation are joined
+into one with a blank line, which keeps the first one's role. A probe that gets
+no answer leaves the messages as sent.
+
+The probe asks about `system` only. A template with `<|channel|>` markers gets
+`developer` as it is, so one that takes a later `system` message and drops a
+later `developer` one is taken to take both.
 
 ### Reasoning per request
 
@@ -922,27 +959,11 @@ one and the next. The last message, system ones aside, has to be the user's:
 this server does not continue a partial reply of the assistant's, and refuses a
 conversation of system messages alone.
 
-A message with `role: "system"` stays where it is, wherever that is, on a model
-whose chat template renders one there, and one without text puts nothing in the
-prompt. Some templates take a system message only at the start (Qwen3.5 raises
-on a later one). Which a template does is learnt once, by rendering it, never
-from the model's name; one that raises on a later one, drops it or moves it does
-not take it. There each later system message is folded into the turn beside it,
-as `<system>`, a new line, its text, a new line and `</system>`, a blank line
-parting it from the turn's own text:
-
-- after a user turn, it is appended to it, and after tool results to the last of
-  them; a user turn that only system messages part from it joins it;
-- after an assistant turn, it goes in front of the user turn or tool result that
-  follows, in the order written; where another assistant turn follows, it is a
-  user turn of its own between the two.
-
-The `<system>` tags are plain text and nothing is escaped, so a message or a
-tool result can hold the same tags. A folded message is never moved to the
-front, where a change would cost the whole prompt cache. System messages that
-open the conversation, `system` first, are joined into one with a blank line.
-The chat route sends its messages as they are, so such a template refuses them
-there. A probe that gets no answer leaves the messages as sent.
+A message with `role: "system"` stays where it is or is folded into the turn
+beside it, as
+[System messages inside a conversation](#system-messages-inside-a-conversation)
+says; one without text puts nothing in the prompt, and the request's `system` is
+the first of the opening ones.
 
 A system message takes two fields of its own, which answer `400` on any other
 message:

@@ -118,9 +118,14 @@ fn texts(messages: &[ChatMessage]) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// The fold as the chat route asks for it.
+fn folded_on_chat(messages: &[ChatMessage]) -> Vec<ChatMessage> {
+    fold_system_messages(messages, UserTurnAfterToolNote::StaysApart)
+}
+
 #[test]
 fn a_system_message_is_folded_into_the_turn_beside_it_in_the_order_written() {
-    let folded = fold_system_messages(&[
+    let folded = folded_on_chat(&[
         message("system", "lead"),
         message("system", "lead too"),
         message("user", "u1"),
@@ -161,7 +166,7 @@ fn a_system_message_is_folded_into_the_turn_beside_it_in_the_order_written() {
 
 #[test]
 fn a_system_message_between_two_assistant_turns_is_a_user_turn_of_its_own() {
-    let folded = fold_system_messages(&[
+    let folded = folded_on_chat(&[
         message("user", "q"),
         message("assistant", "a1"),
         message("system", "s"),
@@ -182,11 +187,107 @@ fn a_system_message_between_two_assistant_turns_is_a_user_turn_of_its_own() {
 
 #[test]
 fn a_system_message_with_no_turn_to_join_is_kept() {
-    let folded = fold_system_messages(&[message("assistant", "a"), message("system", "s")]);
+    let folded = folded_on_chat(&[message("assistant", "a"), message("system", "s")]);
     assert_eq!(
         texts(&folded),
         [("assistant", "a"), ("user", "<system>\ns\n</system>")]
     );
+}
+
+#[test]
+fn a_developer_message_is_folded_as_a_system_message_is() {
+    let folded = folded_on_chat(&[
+        message("developer", "lead"),
+        message("system", "lead too"),
+        message("user", "u1"),
+        message("developer", "after user"),
+        message("assistant", "a"),
+        message("developer", "after assistant"),
+        message("user", "u2"),
+    ]);
+    assert_eq!(
+        texts(&folded),
+        [
+            ("developer", "lead\n\nlead too"),
+            ("user", "u1\n\n<system>\nafter user\n</system>"),
+            ("assistant", "a"),
+            ("user", "<system>\nafter assistant\n</system>\n\nu2"),
+        ]
+    );
+}
+
+#[test]
+fn a_later_system_message_without_text_puts_nothing_in_the_prompt() {
+    let folded = folded_on_chat(&[
+        message("user", "u1"),
+        message("system", ""),
+        message("assistant", "a"),
+        message("developer", ""),
+    ]);
+    assert_eq!(texts(&folded), [("user", "u1"), ("assistant", "a")]);
+}
+
+#[test]
+fn a_user_turn_after_a_noted_tool_result_joins_it_only_where_asked() {
+    let messages = [
+        message("user", "u1"),
+        calling("r", "Pula"),
+        message("tool", "sun"),
+        message("system", "s"),
+        message("user", "u2"),
+    ];
+    let folded = fold_system_messages(&messages, UserTurnAfterToolNote::StaysApart);
+    assert_eq!(
+        texts(&folded)[2..],
+        [("tool", "sun\n\n<system>\ns\n</system>"), ("user", "u2")]
+    );
+    let folded = fold_system_messages(&messages, UserTurnAfterToolNote::JoinsToolResult);
+    assert_eq!(
+        texts(&folded)[2..],
+        [("tool", "sun\n\n<system>\ns\n</system>\n\nu2")]
+    );
+}
+
+/// Apart, a template that insists on alternating roles would refuse them.
+#[test]
+fn user_turns_that_directly_follow_a_joined_one_join_too() {
+    let folded = folded_on_chat(&[
+        message("user", "u1"),
+        message("system", "s"),
+        message("user", "u2"),
+        message("user", "u3"),
+    ]);
+    assert_eq!(
+        texts(&folded),
+        [("user", "u1\n\n<system>\ns\n</system>\n\nu2\n\nu3")]
+    );
+}
+
+/// The note parts the first result from the second, not from the user turn.
+#[test]
+fn a_user_turn_after_a_second_tool_result_is_not_joined_to_it() {
+    let messages = [
+        message("user", "u1"),
+        calling("r", "Pula"),
+        message("tool", "sun"),
+        message("system", "s"),
+        message("tool", "rain"),
+        message("user", "u2"),
+    ];
+    for after_tool in [
+        UserTurnAfterToolNote::StaysApart,
+        UserTurnAfterToolNote::JoinsToolResult,
+    ] {
+        assert_eq!(
+            texts(&fold_system_messages(&messages, after_tool))[2..],
+            [
+                ("tool", "sun\n\n<system>\ns\n</system>"),
+                ("tool", "rain"),
+                ("user", "u2")
+            ],
+            "{after_tool:?}"
+        );
+    }
 }
 
 /// A conversation as a client resends it, turn by turn: a tool loop, a system message at each
@@ -237,7 +338,7 @@ fn a_prompt_with_a_system_message_between_assistant_turns_only_grows() {
     third.extend([calling("Once more.", "Split"), message("tool", "sun")]);
     for template in [QWEN3, QWEN35] {
         let [first, second, third] =
-            [&first, &second, &third].map(|m| history(template, &fold_system_messages(m)));
+            [&first, &second, &third].map(|m| history(template, &folded_on_chat(m)));
         assert!(second.starts_with(&first), "{first:?} {second:?}");
         assert!(third.starts_with(&second), "{second:?} {third:?}");
         let at = |text: &str| third.find(text).expect(text);
@@ -270,7 +371,7 @@ fn a_tool_loop_s_prompt_only_grows_with_the_system_messages_it_is_sent() {
         ("Qwen3 as sent", QWEN3, false),
     ] {
         let render = |messages: &[ChatMessage]| match fold {
-            true => history(template, &fold_system_messages(messages)),
+            true => history(template, &folded_on_chat(messages)),
             false => history(template, messages),
         };
         let [first, second, third] = [&first, &second, &third].map(|m| render(m));
@@ -293,7 +394,7 @@ fn a_new_question_keeps_the_prompt_up_to_where_the_template_itself_changes_it() 
         ("Qwen3 as sent", QWEN3, false),
     ] {
         let render = |messages: &[ChatMessage]| match fold {
-            true => history(template, &fold_system_messages(messages)),
+            true => history(template, &folded_on_chat(messages)),
             false => history(template, messages),
         };
         assert!(render(&fourth).starts_with(&render(&first)), "{name}");

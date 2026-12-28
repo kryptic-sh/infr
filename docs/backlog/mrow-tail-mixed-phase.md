@@ -13,11 +13,12 @@ and passed with 0 UNEXPECTED. The ceiling is deliberate (it keeps vocab-sized
 heads off the int8 multi-row GEMV), not a device row, so every device in the
 bucket mixes. The MX550 entry holds its whole bucket. The Xe1 entry holds
 integrated parts only: its set also names two-code int8, which comes from
-`gemm.mmq_lo`, and a row turns that on for an integrated Xe1 only. Not run on
-the MX550 with the ceiling lifted. The
-`ernie-0.3b-q4-gpu-ub32-int8-prefill-mixed-xe1` and `-mx550` entries in
-`crates/infr-llama/src/tolerance/known_defects/defects.rs` hold the cells until
-this is decided.
+`gemm.mmq_lo`; rows turn that on for integrated Xe1
+(`intel-xe-lp-anv-integrated-mmq-lo`) and for the 16 formats on discrete Xe1
+(`intel-xe1-discrete-gemm-mmq-lo`). Not run on the MX550 with the ceiling
+lifted. The `ernie-0.3b-q4-gpu-ub32-int8-prefill-mixed-xe1` and `-mx550` entries
+in `crates/infr-llama/src/tolerance/known_defects/defects.rs` hold the cells
+until this is decided.
 
 **Also under AMD's Windows driver** (26.12.1, gate runs on `dbc3dd9a1`,
 2026-12-27): the same cell's prefill runs F32 `native_mrow_q6k` beside int8 on
@@ -28,8 +29,14 @@ cards, held by `lfm3-q4-gpu-ub32-prefill-mixed-f32-i8-rdna2-win` and
 not the Linear or why it takes f32; neither card was run with the ceiling
 lifted.
 
-**Not run:** a discrete Arc. The ceiling is the same there, so its tail mixes
-too, but it has no entry: the first run on one records its own set.
+**Run on a discrete Arc:** the ceiling is the same there, and with
+`intel-xe1-discrete-gemm-mmq-lo` active the ERNIE `gpu-ub32` prompt 1 prefill
+reported mixed Linear data types on the A750 as an advisory UNEXPECTED shadow
+verdict while its binding Int8 row passed (PASS, closest Int8 decode
+logit_dev_max 3.5154e-02 <= 5.7000e-02 = 61.7% of limit; the advisory line names
+ernie-0.3b-q4 gpu-ub32 prompt 1 prefill Int8 mixed Linear data types, F32
+Int8/b32 Int8/b32-two-code); the known-defect entry covers integrated parts
+only.
 
 **Decision it waits on:**
 

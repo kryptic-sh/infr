@@ -6826,6 +6826,10 @@ vocabulary). A run on the RX 7900 XTX takes under a minute; an int8-free run of
 Qwen3-0.6B on the integrated GPU about 12 minutes, so a deep test there runs for
 most of an hour, inside `DEEP_GATE_TIMEOUT`.
 
+**On the Arc A750** (Vulkan0, Mesa ANV 26.3.3): the discrete gemm rows make
+`gpu_deep_tolerance_qwen3` pass at 8,192 tokens; the two-code row's arms,
+figures and limits are under "Two int8 codes per activation" below.
+
 Recorded 2026-12-01, when the deep case first ran: the exact times and the
 conditions they were taken under:
 
@@ -8961,25 +8965,109 @@ Built from the simulation above, as the Vulkan tuning parameter
 turns it on for every format; the class row `intel-xe-lp-anv-integrated-mmq-lo`
 turns it on for integrated Intel Xe1 under Mesa ANV, where one code was measured
 outside the bounds for gemma-3, while `intel-xe-lp-anv-integrated-mmq-lo-q2-off`
-disables `@q2_0` and `@pq2_0` there). `quant_q8`'s `-DLO` build rounds a block's
-scale `amax/127` up to a value f16 holds (`dact`; a subnormal one up to its own
-grid; past f16's largest finite value it keeps the plain build's rounding, so
-65504 below 65520 and inf from there), rounds the first code against it, adds a
-second int8 code per element for the remainder on a fixed step of
-`dact / QUANT_Q8_LO_DIV` (never stored, so no f16 subnormal coarsens it), and
-writes as `slo`, in f32, what `sact`'s own f16 rounding and the second code
-leave of the block's sum, in units of that step, so a format whose weights carry
-a min (Q4_K, Q5_K, Q4_1, Q5_1) gets its min term to f32 rounding too. (The first
-build stored `slo` as f16; its integer part reaches several thousand, where f16
-steps by up to 4, so the min term was off by up to about `2·dact/254·|min|` per
-block.) The non-coopmat tier's `NcGemm::Mmq` arm (`nc_prefill_gemm`) then runs a
-`-DACT_LO` build of its GEMM, which stages the second code beside the first and
-dots both against each staged weight tile: the Q4_K, Q5_K, Q6_K, Q4_1, Q5_1,
-Q5_0 and Q8_0 `mmq` tiles, and the dp4a K-quant GEMM (Q4_K, Q5_K, Q6_K) where
-its shared memory (`dp4a_kq_lo_shared_bytes`) fits the device. The other
-formats, all without a block-sum term, run their plain GEMM once per code and
-add the second output scaled by `1/QUANT_Q8_LO_DIV`. Cooperative-matrix devices,
-the CPU, the decode GEMVs and the routed experts' GEMMs are untouched.
+disables `@q2_0` and `@pq2_0` there). The discrete class row
+`intel-xe1-discrete-gemm-mmq-lo` turns it on for the 16 other formats on
+discrete Intel Xe1 under Mesa ANV, leaving `@q2_0` and `@pq2_0` off because both
+pass their gates on one code there and two codes cost speed.
+
+On the Arc A750 (Vulkan0, Mesa ANV 26.3.3), the row costs speed; its reason is
+accuracy: the deep Qwen3 test. At 8,192 tokens `gpu_deep_tolerance_qwen3` fails
+on Int8 prefill `logit_dev_max` with the previous defaults in both builds:
+216.1% of the 2.9000e-02 limit on `33035fed` (release `gpu_tolerance` binary of
+`0e2bf516`, a commit on the contributor's fork, not in this repo, based on
+`33035fed`), 145.6% on `2da866610` (release `gpu_tolerance` binary of
+`16590e76d`, a commit on the contributor's fork, not in this repo, based on
+`2da866610`); `54af6cea` lies between them, the likely reason, not isolated;
+#191 and #194. With one code
+(`INFR_TUNE=gemm.dp4a_kq=false,gemm.mmq_wide=128x64,gemm.mmq_lo=false`) the
+figure is 3.2076e-02 = 110.6% on `2da866610` (the `16590e76d` binary); the other
+limits pass and all 89 tokens above the 1.000-nat margin agree. The rows pass at
+4.2% on `33035fed` (the `0e2bf516` binary; 1.2315e-03) and 6.3% on `2da866610`
+(the `16590e76d` binary; 1.8177e-03; closest figure 79.7%, Float prefill
+`logit_dev_max` 1.9923e-03 <= 2.5000e-03). This is one model at one depth,
+against a limit measured at 16,384 tokens. One code misses it by 10.6% on one
+build, and this figure moved by a third between two builds with the previous
+defaults, so one code may pass on another. Two codes stayed at 4.2% and 6.3%.
+The row costs 29% to 43% of prefill speed at d0 and 4% to 22% at depth.
+
+Gemma-3's 33-token prompt is the scatter above ("How far one ulp moves the
+33-token prompt"): `gpu_seam_tolerance_gemma3` with the previous defaults
+(`INFR_TUNE=gemm.dp4a_kq=true,gemm.mmq_wide=off,gemm.mmq_lo=false`; #194's
+`attn_decode.short_pipeline=hd128` row stays on) failed on `33035fed` (the
+`0e2bf516` binary; Int8 prompt 1 prefill KL max 6.9442e-1, mean 7.6321e-2;
+decode mean 5.8608e-2) and passes on `2da866610` (the `16590e76d` binary;
+prefill KL max 3.0103e-1, mean 1.6048e-2; decode mean 2.2470e-02 = 83.2% of
+limit); `54af6cea` lies between them, the likely reason, not isolated. On
+`2da866610` (the `16590e76d` binary), all three arms pass: the rows (default
+tuning, which selects the row) at 43.0% closest (`FloatNoCoopmat` decode
+`logit_dev_max` 5.1606e-03 <= 1.2000e-02); the previous defaults and the
+one-code arm
+(`INFR_TUNE=gemm.dp4a_kq=false,gemm.mmq_wide=128x64,gemm.mmq_lo=false`) at 83.2%
+(`Int8` decode `kl_mean` 2.2470e-02 <= 2.7000e-02). On prompt 1 the prefill mean
+is about 1,800 times smaller with two codes (8.9262e-06 against 1.6048e-02; rows
+prefill KL max 1.7802e-04, decode mean 5.0483e-03 = 18.7%). The 33-token prompt
+reaches neither the dp4a K-quant tile (past `gemm.dp4a_kq_min_rows` = 64 rows)
+nor the wide tile (`gemm.mmq_wide_min_m` = 65), so both one-code arms run the
+same 64x64 one-code tile: prompt 1 compares one code with two and nothing else.
+The deep Qwen3 test is the one that separates all three arms.
+
+Both `gpu_seam_tolerance_bonsai2_pq2_0` and `gpu_seam_tolerance_bonsai2`
+(`Q2_0`) pass on the A750 on one code (the `16590e76d` binary): PQ2_0 closest
+KvQ8 decode `logit_dev_max` 1.7921e-03 <= 3.1000e-03 = 57.8% of limit; Q2_0
+1.7921e-03 <= 2.7000e-03 = 66.4%, and the control with the previous defaults
+gives the same 66.4%; the row leaves both formats on one code because both pass
+there and two codes cost speed, as on integrated Xe1. `mmq_lo` leaves `Q2_0` on
+one code, and the wide tile does take its prefill. Bonsai 2 `Q2_0` passes with
+and without the rows, all printed figures equal (the wide one-code tile gives
+the same result as the 64x64 one here). On `33035fed` (the `0e2bf516` binary)
+`Q2_0` failed its `gpu` prompt 2 Int8 decode row (`kl_max` 1.1091e-02 over
+5.9e-3, mean 4.0159e-4 over 3.4e-4, top-k cosine 0.996275 under 0.9964) and on
+`2da866610` (the `16590e76d` binary) it passes (`kl_max` 6.3018e-4, mean
+9.9916e-5, cosine 0.999356); `54af6cea` lies between them, not isolated
+(`backlog/mx550-bonsai2-decode-bound.md` has the same figures).
+
+The later gates on the same `16590e76d` binary pass with the rows:
+`gpu_seam_tolerance_qwen35`, closest `Int8` decode `logit_dev_max` 1.6701e-02 <=
+2.7000e-02 = 61.9% (`gpu-ub32` prompt 2; four `UNEXPECTED` shadow lines for
+mixed prefill); `gpu_seam_tolerance_lfm3_q4`, closest `Int8` prefill
+`logit_dev_max` 3.0629e-02 <= 6.5000e-02 = 47.1% (four `UNEXPECTED` shadow lines
+for mixed prefill); and `gpu_deep_tolerance_qwen35` at 8,192 tokens, closest
+`Int8` decode `logit_dev_max` 1.0027e-02 <= 2.4000e-02 = 41.8%. On this card
+those shadow lines are only logged. `gpu_deep_tolerance_gemma3` at 8,192 tokens
+fails in all three arms, least with the rows (Int8 prompt 0, 8,257 tokens):
+
+| Arm               | Prefill KL max | Prefill KL mean | Decode KL max | Decode KL mean |
+| ----------------- | -------------- | --------------- | ------------- | -------------- |
+| the rows          | 1.6779e-05     | 8.3612e-07      | 2.4625e-01    | 8.3483e-03     |
+| previous defaults | 4.1428e-02     | 2.1416e-03      | 4.0204e-01    | 1.3941e-02     |
+| one code          | 2.9393e-02     | 1.8260e-03      | 6.7084e-01    | 2.3018e-02     |
+
+The decode limits are 2.0000e-01 max and 6.6000e-03 mean; nearly all of the
+decode miss is at position 8275, and the one-code arm also misses
+`logit_dev_max` there (1.0062e-01 over 9.3000e-02). The deep row's limits were
+set at 16,384 tokens. This card has not run it there.
+`gpu_seam_tolerance_bonsai2_ptq1_0` and `gpu_seam_tolerance_bonsai_q1_0` fail
+with and without the rows on a Float-only row (the A750 runs Int8); the
+maintainer landed Int8 rows for both in `b000d2eaf`, after this run.
+`quant_q8`'s `-DLO` build rounds a block's scale `amax/127` up to a value f16
+holds (`dact`; a subnormal one up to its own grid; past f16's largest finite
+value it keeps the plain build's rounding, so 65504 below 65520 and inf from
+there), rounds the first code against it, adds a second int8 code per element
+for the remainder on a fixed step of `dact / QUANT_Q8_LO_DIV` (never stored, so
+no f16 subnormal coarsens it), and writes as `slo`, in f32, what `sact`'s own
+f16 rounding and the second code leave of the block's sum, in units of that
+step, so a format whose weights carry a min (Q4_K, Q5_K, Q4_1, Q5_1) gets its
+min term to f32 rounding too. (The first build stored `slo` as f16; its integer
+part reaches several thousand, where f16 steps by up to 4, so the min term was
+off by up to about `2·dact/254·|min|` per block.) The non-coopmat tier's
+`NcGemm::Mmq` arm (`nc_prefill_gemm`) then runs a `-DACT_LO` build of its GEMM,
+which stages the second code beside the first and dots both against each staged
+weight tile: the Q4_K, Q5_K, Q6_K, Q4_1, Q5_1, Q5_0 and Q8_0 `mmq` tiles, and
+the dp4a K-quant GEMM (Q4_K, Q5_K, Q6_K) where its shared memory
+(`dp4a_kq_lo_shared_bytes`) fits the device. The other formats, all without a
+block-sum term, run their plain GEMM once per code and add the second output
+scaled by `1/QUANT_Q8_LO_DIV`. Cooperative-matrix devices, the CPU, the decode
+GEMVs and the routed experts' GEMMs are untouched.
 
 **Op level** (`two_code_gemms_match_the_exact_dot`, `kq_gemm_tests.rs`): on rows
 of four kinds (gemma-3-like outliers over five decades; all-positive rows with

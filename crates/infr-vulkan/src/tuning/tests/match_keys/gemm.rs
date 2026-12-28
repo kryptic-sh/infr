@@ -21,17 +21,23 @@ fn the_kq_fma_gemm_is_off_unless_set() {
     }
 }
 
-/// `gemm.dp4a_kq` is on on every fixture but the ones its table rows name, and `INFR_TUNE`
-/// turns it off. The user's setting wins over a table row either way, from `--set`, a config
-/// file's `[kernels.vulkan.tune]` table or `INFR_TUNE`: `true` turns back on what a row turned
+/// `gemm.dp4a_kq` is on on every fixture but the ones its table rows name: integrated Intel Xe1,
+/// discrete Intel Xe1 under Mesa ANV, and the MX550. `INFR_TUNE` turns it off. The user's setting
+/// wins over a table row either way, from `--set`, a config file's
+/// `[kernels.vulkan.tune]` table or `INFR_TUNE`: `true` turns back on what a row turned
 /// off, `false` turns off what the default left on.
 #[test]
 fn dp4a_kq_gemm_is_on_unless_turned_off() {
     const IGPU: &str = "intel-rplu-igpu-anv";
     const MX550: &str = "mx550-nvidia";
+    const DISCRETE: [&str; 2] = ["intel-arc-a750-anv", "intel-arc-a770-anv"];
     for (id, f) in fixtures() {
         let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
-        assert_eq!(r.tuning.gemm_dp4a_kq, id != IGPU && id != MX550, "{id}");
+        assert_eq!(
+            r.tuning.gemm_dp4a_kq,
+            id != IGPU && id != MX550 && !DISCRETE.contains(&id.as_str()),
+            "{id}"
+        );
         let cfg = env_cfg(&[("INFR_TUNE", "gemm.dp4a_kq=false")]);
         let r = resolve_with(&f, &cfg, table::builtin(), None).unwrap();
         assert!(
@@ -50,13 +56,23 @@ fn dp4a_kq_gemm_is_on_unless_turned_off() {
         value_of(&resolve_fixture(MX550, &Config::default()), "gemm.dp4a_kq"),
         ("false".into(), "device row nvidia-mx550-no-dp4a-kq".into())
     );
-    // The discrete Xe1 part under the same driver and other NVIDIA cards keep it.
-    assert!(fixture_tuning("intel-arc-a770-anv").gemm_dp4a_kq);
+    // The discrete Xe1 parts under the same driver get the discrete row; other NVIDIA cards keep
+    // it.
+    for id in DISCRETE {
+        assert_eq!(
+            value_of(&resolve_fixture(id, &Config::default()), "gemm.dp4a_kq"),
+            ("false".into(), "row intel-xe1-discrete-no-dp4a-kq".into()),
+            "{id}"
+        );
+    }
     assert!(fixture_tuning("nvidia-rtx2080ti").gemm_dp4a_kq);
     let mut no_rows = Config::default();
     no_rows.kernels.vulkan.tuning.rows = false;
     assert!(resolve_fixture(IGPU, &no_rows).tuning.gemm_dp4a_kq);
     assert!(resolve_fixture(MX550, &no_rows).tuning.gemm_dp4a_kq);
+    for id in DISCRETE {
+        assert!(resolve_fixture(id, &no_rows).tuning.gemm_dp4a_kq, "{id}");
+    }
     let facts = fixture(IGPU);
     let off_row = rows(
         r#"
@@ -175,22 +191,27 @@ fn mmq_dtypes_matches_moe_mmq_dtypes_set() {
     );
 }
 
-/// `gemm.mmq_lo` is qualified by [`super::MMQ_DTYPES`] and is on only on the class its table row
-/// names, integrated Xe1 (Xe-LP and Xe-LPG) under ANV — where one int8 code per activation failed
-/// gemma-3's tolerance rows — except `@q2_0` and `@pq2_0`, which
-/// `intel-xe-lp-anv-integrated-mmq-lo-q2-off` turns back off. Every other fixture keeps one code
-/// for all 18 formats, the RX 7900 XTX included: it fails gemma-3 on one code only with its
-/// cooperative matrices turned off (docs/backlog/gemma3-dp4a-int8-left.md). `rows = false` and
-/// `INFR_TUNE` (qualified or unqualified) override it cleanly.
+/// `gemm.mmq_lo` is qualified by [`super::MMQ_DTYPES`] and is on only on the classes its table
+/// rows name, integrated Xe1 (Xe-LP and Xe-LPG) under ANV — where one int8 code per activation
+/// failed gemma-3's tolerance rows — except `@q2_0` and `@pq2_0`, which
+/// `intel-xe-lp-anv-integrated-mmq-lo-q2-off` turns back off; and the discrete Xe1 parts under
+/// the same driver via `intel-xe1-discrete-gemm-mmq-lo`, which turns on the other 16 formats and
+/// leaves `@q2_0` and `@pq2_0` off because both pass their gates on one code there and two codes
+/// cost speed. Every other fixture keeps one code for all 18 formats, the RX 7900 XTX included:
+/// it fails gemma-3 on one code only with its cooperative matrices turned off
+/// (docs/backlog/gemma3-dp4a-int8-left.md). `rows = false` and `INFR_TUNE` (qualified or
+/// unqualified) override it cleanly.
 #[test]
 fn mmq_lo_is_on_only_on_the_class_its_row_names() {
     use infr_core::DType;
 
     const IGPU: &str = "intel-rplu-igpu-anv";
+    const DISCRETE: [&str; 2] = ["intel-arc-a750-anv", "intel-arc-a770-anv"];
     for (id, f) in fixtures() {
         let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
         for &(q, dt) in super::MMQ_DTYPES {
-            let want = id == IGPU && !matches!(dt, DType::Q2_0 | DType::Pq2_0);
+            let want = (id == IGPU || DISCRETE.contains(&id.as_str()))
+                && !matches!(dt, DType::Q2_0 | DType::Pq2_0);
             assert_eq!(r.tuning.gemm_mmq_lo(dt), want, "{id} {q}");
         }
         // A format outside MMQ_DTYPES always returns false.
@@ -217,30 +238,43 @@ fn mmq_lo_is_on_only_on_the_class_its_row_names() {
         );
     }
 
-    // The discrete Xe1 part under the same driver keeps one code for every format: the rows name
-    // `integrated`.
-    let a770 = fixture_tuning("intel-arc-a770-anv");
-    for &(_, dt) in super::MMQ_DTYPES {
-        assert!(!a770.gemm_mmq_lo(dt), "a770 {dt:?}");
+    // The discrete Xe1 parts get two codes on the 16 formats from the discrete row; its
+    // explicit `@q2_0`/`@pq2_0` false keeps those two Bonsai formats off because both pass
+    // their gates on one code here and two codes cost speed.
+    for id in DISCRETE {
+        let arc = resolve_fixture(id, &Config::default());
+        for &(q, dt) in super::MMQ_DTYPES {
+            let want = !matches!(dt, DType::Q2_0 | DType::Pq2_0);
+            let src = "row intel-xe1-discrete-gemm-mmq-lo";
+            assert_eq!(
+                value_of(&arc, &format!("gemm.mmq_lo@{q}")),
+                (want.to_string(), src.into()),
+                "{id} {q}"
+            );
+        }
     }
 
-    // `rows = false` drops both rows.
+    // `rows = false` drops the rows on both Xe1 classes.
     let mut cfg = Config::default();
     cfg.kernels.vulkan.tuning.rows = false;
-    let no_rows = resolve_fixture(IGPU, &cfg);
-    for &(_, dt) in super::MMQ_DTYPES {
-        assert!(!no_rows.tuning.gemm_mmq_lo(dt), "no_rows {dt:?}");
+    for id in [IGPU, DISCRETE[0], DISCRETE[1]] {
+        let no_rows = resolve_fixture(id, &cfg);
+        for &(_, dt) in super::MMQ_DTYPES {
+            assert!(!no_rows.tuning.gemm_mmq_lo(dt), "{id} no_rows {dt:?}");
+        }
     }
 
     // Unqualified `gemm.mmq_lo=false` disables all 18 formats on Xe1.
-    let all_off = resolve_fixture(IGPU, &env_cfg(&[("INFR_TUNE", "gemm.mmq_lo=false")]));
-    for &(_, dt) in super::MMQ_DTYPES {
-        assert!(!all_off.tuning.gemm_mmq_lo(dt), "all_off {dt:?}");
+    for id in [IGPU, DISCRETE[0]] {
+        let all_off = resolve_fixture(id, &env_cfg(&[("INFR_TUNE", "gemm.mmq_lo=false")]));
+        for &(_, dt) in super::MMQ_DTYPES {
+            assert!(!all_off.tuning.gemm_mmq_lo(dt), "{id} all_off {dt:?}");
+        }
     }
 
-    // Unqualified `gemm.mmq_lo=true` enables all 18 formats (including q2_0/pq2_0 on Xe1 and all
-    // formats on a discrete card).
-    for id in [IGPU, "intel-arc-a770-anv"] {
+    // Unqualified `gemm.mmq_lo=true` enables all 18 formats (including q2_0/pq2_0 on Xe1 and on a
+    // discrete card).
+    for id in [IGPU, DISCRETE[0], DISCRETE[1]] {
         let all_on = resolve_fixture(id, &env_cfg(&[("INFR_TUNE", "gemm.mmq_lo=true")]));
         for &(_, dt) in super::MMQ_DTYPES {
             assert!(all_on.tuning.gemm_mmq_lo(dt), "{id} all_on {dt:?}");
@@ -332,8 +366,9 @@ fn the_removed_device_i8_dot_name_is_not_read() {
 }
 
 /// `gemm.mmq_wide` defaults to `off` (`gemm.mmq_wide_min_m` = `65`) everywhere except on
-/// integrated Intel Xe1 under Mesa ANV (`intel-xe-lp-anv-integrated-gemm-mmq-wide`) and the
-/// NVIDIA MX550 (`nvidia-mx550-gemm-mmq-wide`), where verified rows set `128x64`. Both honor
+/// Intel Xe1 under Mesa ANV (`intel-xe-lp-anv-integrated-gemm-mmq-wide` and
+/// `intel-xe1-discrete-gemm-mmq-wide`) and the NVIDIA MX550
+/// (`nvidia-mx550-gemm-mmq-wide`), where verified rows set `128x64`. Both honor
 /// `rows = false` and `INFR_TUNE` overrides across all valid values (`off`, `128x64`, `128x128`)
 /// and reject invalid spellings or zero `min_m`.
 #[test]
@@ -342,25 +377,30 @@ fn mmq_wide_defaults_overrides_and_validation() {
     const IGPU: &str = "intel-rplu-igpu-anv";
     const MX550: &str = "mx550-nvidia";
     const RAPHAEL_WIN: &str = "raphael-igpu-amdwin";
+    const DISCRETE: [&str; 2] = ["intel-arc-a750-anv", "intel-arc-a770-anv"];
     for (id, f) in fixtures() {
         let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
-        let (want_tile, want_val, want_src) = match id.as_str() {
-            IGPU => (
-                Tile128x64,
-                "128x64",
-                "row intel-xe-lp-anv-integrated-gemm-mmq-wide",
-            ),
-            MX550 => (
-                Tile128x64,
-                "128x64",
-                "device row nvidia-mx550-gemm-mmq-wide",
-            ),
-            RAPHAEL_WIN => (
-                Tile128x64,
-                "128x64",
-                "row amd-proprietary-rdna2-integrated-mmq-wide",
-            ),
-            _ => (Off, "off", "default"),
+        let (want_tile, want_val, want_src) = if DISCRETE.contains(&id.as_str()) {
+            (Tile128x64, "128x64", "row intel-xe1-discrete-gemm-mmq-wide")
+        } else {
+            match id.as_str() {
+                IGPU => (
+                    Tile128x64,
+                    "128x64",
+                    "row intel-xe-lp-anv-integrated-gemm-mmq-wide",
+                ),
+                MX550 => (
+                    Tile128x64,
+                    "128x64",
+                    "device row nvidia-mx550-gemm-mmq-wide",
+                ),
+                RAPHAEL_WIN => (
+                    Tile128x64,
+                    "128x64",
+                    "row amd-proprietary-rdna2-integrated-mmq-wide",
+                ),
+                _ => (Off, "off", "default"),
+            }
         };
         assert_eq!(r.tuning.gemm_mmq_wide, want_tile, "{id}");
         assert_eq!(r.tuning.gemm_mmq_wide_min_m, 65, "{id}");
@@ -375,8 +415,7 @@ fn mmq_wide_defaults_overrides_and_validation() {
             "{id}"
         );
     }
-    // Untested discrete Intel/NVIDIA parts keep `off`.
-    assert_eq!(fixture_tuning("intel-arc-a770-anv").gemm_mmq_wide, Off);
+    // Untested NVIDIA parts keep `off`.
     assert_eq!(fixture_tuning("nvidia-rtx2080ti").gemm_mmq_wide, Off);
     let mut no_rows = Config::default();
     no_rows.kernels.vulkan.tuning.rows = false;
@@ -386,6 +425,9 @@ fn mmq_wide_defaults_overrides_and_validation() {
         resolve_fixture(RAPHAEL_WIN, &no_rows).tuning.gemm_mmq_wide,
         Off
     );
+    for id in DISCRETE {
+        assert_eq!(resolve_fixture(id, &no_rows).tuning.gemm_mmq_wide, Off);
+    }
     assert_eq!(
         resolve_fixture(MX550, &env_cfg(&[("INFR_TUNE", "gemm.mmq_wide=off")]))
             .tuning
@@ -445,4 +487,84 @@ fn gemm_cm8_defaults_off_takes_overrides_and_its_tile_reads_as_the_cm8_tier_only
     assert!(cm8.f16_coopmat_8x8() && !cm8.f16_coopmat());
     let full = with_tile(COOPMAT_TILE_16);
     assert!(full.f16_coopmat() && !full.f16_coopmat_8x8());
+}
+
+/// Rows that match discrete Intel Xe1 under Mesa ANV require both the architecture and the
+/// driver: another driver (Intel's Windows driver) or another Intel generation keeps the built-in
+/// defaults, and an integrated part takes the integrated Xe1 rows instead.
+#[test]
+fn discrete_xe1_rows_need_intel_xe1_and_mesa_anv() {
+    let base = fixture("intel-arc-a750-anv");
+    let variants = [
+        (
+            "another driver",
+            DeviceFacts {
+                driver: Some("INTEL_PROPRIETARY_WINDOWS".into()),
+                ..base.clone()
+            },
+        ),
+        (
+            "another generation",
+            DeviceFacts {
+                arch: "IntelXe2",
+                ..base.clone()
+            },
+        ),
+    ];
+    for (what, facts) in variants {
+        let r = resolve_with(&facts, &Config::default(), table::builtin(), None).unwrap();
+        assert_eq!(
+            value_of(&r, "gemm.dp4a_kq"),
+            ("true".into(), "default".into()),
+            "{what}"
+        );
+        assert_eq!(
+            value_of(&r, "gemm.mmq_wide"),
+            ("off".into(), "default".into()),
+            "{what}"
+        );
+        for &(q, dt) in super::MMQ_DTYPES {
+            assert!(!r.tuning.gemm_mmq_lo(dt), "{what}: gemm.mmq_lo@{q}");
+        }
+    }
+
+    let integrated = DeviceFacts {
+        integrated: true,
+        ..base.clone()
+    };
+    let r = resolve_with(&integrated, &Config::default(), table::builtin(), None).unwrap();
+    assert_eq!(
+        value_of(&r, "gemm.dp4a_kq"),
+        (
+            "false".into(),
+            "row intel-xe-lp-anv-integrated-no-dp4a-kq".into()
+        ),
+        "integrated"
+    );
+    assert_eq!(
+        value_of(&r, "gemm.mmq_wide"),
+        (
+            "128x64".into(),
+            "row intel-xe-lp-anv-integrated-gemm-mmq-wide".into()
+        ),
+        "integrated"
+    );
+    for &(q, dt) in super::MMQ_DTYPES {
+        let expected = if matches!(dt, infr_core::DType::Q2_0 | infr_core::DType::Pq2_0) {
+            (
+                "false".into(),
+                "row intel-xe-lp-anv-integrated-mmq-lo-q2-off".into(),
+            )
+        } else {
+            (
+                "true".into(),
+                "row intel-xe-lp-anv-integrated-mmq-lo".into(),
+            )
+        };
+        assert_eq!(
+            value_of(&r, &format!("gemm.mmq_lo@{q}")),
+            expected,
+            "integrated {q}"
+        );
+    }
 }

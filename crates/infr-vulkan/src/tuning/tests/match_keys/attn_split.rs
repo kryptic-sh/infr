@@ -136,28 +136,36 @@ fn attn_split_rows_x_defaults_false_and_parses() {
     assert!(e.contains("attn_split.rows_x"), "{e}");
 }
 
-/// `attn_decode.short_pipeline` is on for a discrete Xe1 under ANV, at head dim 128 alone, where it
-/// was measured faster, and off on every other device, the integrated Xe1 included. `INFR_TUNE`
-/// moves it either way, and a value it does not know is refused.
+/// `attn_decode.short_pipeline` is on for the discrete Xe1 parts under ANV, at head dim 128
+/// alone, where it was measured faster, and off on every other device, the integrated Xe1
+/// included. `INFR_TUNE` moves it either way, and a value it does not know is refused.
 #[test]
 fn the_decode_short_pipeline_is_on_for_a_discrete_xe1_at_head_dim_128_alone() {
     use super::ShortPipeline as Short;
-    const ARC: &str = "intel-arc-a770-anv";
+    const DISCRETE: [&str; 2] = ["intel-arc-a750-anv", "intel-arc-a770-anv"];
     const KEY: &str = "attn_decode.short_pipeline";
     for (id, _) in fixtures() {
         let r = resolve_fixture(&id, &Config::default());
-        let want = if id == ARC { Short::Hd128 } else { Short::Off };
+        let want = if DISCRETE.contains(&id.as_str()) {
+            Short::Hd128
+        } else {
+            Short::Off
+        };
         assert_eq!(r.tuning.attn_decode_short_pipeline, want, "{id}");
     }
     let set = |id: &str, v: &str| {
         let cfg = env_cfg(&[("INFR_TUNE", &format!("{KEY}={v}"))]);
         resolve_fixture(id, &cfg).tuning.attn_decode_short_pipeline
     };
-    assert_eq!(set(ARC, "off"), Short::Off);
+    for id in DISCRETE {
+        assert_eq!(set(id, "off"), Short::Off, "{id}");
+    }
     assert_eq!(set("intel-rplu-igpu-anv", "all"), Short::All);
     let cfg = env_cfg(&[("INFR_TUNE", "attn_decode.short_pipeline=true")]);
-    let e = resolve_with(&fixture(ARC), &cfg, &[], None).unwrap_err();
-    assert!(e.contains(KEY), "{e}");
+    for id in DISCRETE {
+        let e = resolve_with(&fixture(id), &cfg, &[], None).unwrap_err();
+        assert!(e.contains(KEY), "{id}: {e}");
+    }
 }
 
 /// Each value of `short_pipeline` reaches the head dims it names and no other, 512 included.

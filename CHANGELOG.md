@@ -67,6 +67,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   absorbed ops up only for an op of its own kind.
 - A prefill chunk's compile refuses decode replay at its attention rows, without
   planning the KV fusions first.
+- **Faster Q4_K_M prompts on discrete Intel Arc Xe1 (DG2) cards under Mesa ANV**
+  (`gemm.dp4a_kq=false`, `gemm.mmq_wide=128x64`, `gemm.mmq_lo=true` on the 16
+  formats other than `q2_0` and `pq2_0`): on an Arc A750, the only discrete card
+  timed, Qwen3-0.6B, Qwen3-1.7B and gemma-3-1b-it `Q4_K_M` prefill level to 1.99
+  times faster (`pp512` at depths 0, 16384 and 32768 and `pp2048` at depth 0),
+  and Qwen3-0.6B's int8 prompts pass the 8,192-token deep-context accuracy check
+  that the previous default failed. Other formats pay for it: Q4_0 and IQ4_XS
+  prompts run at 0.56 to 0.63 of the previous speed at short context and about
+  0.95 at 16k, Q8_0 at 0.94 to 1.01, and Q4_K_M prompts of 32 or 64 tokens at
+  about 0.83.
 
 ### Fixed
 

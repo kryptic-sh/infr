@@ -1100,9 +1100,11 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     },
     // ── mrow-tail-mixed-phase: ERNIE-0.3B gpu-ub32 prompt 1 prefill tail (3 rows), Xe1 ANV.
     //    The F32 LM head comes from the shared `mmv_mrow.max_out_f` ceiling, so a discrete Arc
-    //    mixes as well, but the two-code part of this set comes from `gemm.mmq_lo`, which a row
-    //    turns on for integrated Xe1 only. The entry is held to the parts it was measured on; a
-    //    discrete Arc has no entry yet, as it has not been run.
+    //    mixes as well, but the two-code part of this set comes from `gemm.mmq_lo`, which rows
+    //    turn on for integrated Xe1 (`intel-xe-lp-anv-integrated-mmq-lo`) and for the 16 formats
+    //    on discrete Xe1 (`intel-xe1-discrete-gemm-mmq-lo`). The entry is held to the parts it
+    //    was measured on; the A750 reported the mixed line as an advisory UNEXPECTED shadow
+    //    verdict while its binding Int8 row passed, and has no entry yet.
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-ub32-int8-prefill-mixed-xe1",
         backlog: "mrow-tail-mixed-phase",

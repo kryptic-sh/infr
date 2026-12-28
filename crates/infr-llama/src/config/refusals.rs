@@ -121,9 +121,10 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
         // `llama_model_deepseek2::graph`: build_attn(wo_s) and output_s only — the MLA projections
         // and both FFN shapes take no scale. `mistral4` reuses that graph unchanged.
         arch::DEEPSEEK2 | arch::MISTRAL4 => add(&["attn_output", "output"]),
-        // `llama_model_deepseek32::graph`: build_attn(wo_s), the dense build_ffn, build_moe_ffn
-        // (*_exps_s), the shared expert's build_ffn(*_shexp_s), output_s.
-        arch::DEEPSEEK32 => {
+        // `llama_model_deepseek32::graph` / `llama_model_glm_dsa::graph`: build_attn(wo_s), the
+        // dense build_ffn, build_moe_ffn(*_exps_s), the shared expert's build_ffn(*_shexp_s),
+        // output_s.
+        arch::DEEPSEEK32 | arch::GLM_DSA => {
             add(&["attn_output", "output"]);
             add(&FFN_SCALES);
             add(&EXPS_SCALES);

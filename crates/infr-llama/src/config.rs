@@ -5,6 +5,7 @@ mod deepseek;
 mod dimensions;
 mod ernie;
 mod gemma;
+mod glm_dsa;
 mod gpt_oss;
 mod hunyuan;
 mod hy_v3;
@@ -397,6 +398,15 @@ pub struct Config {
     /// `deepseek2` tolerates their absence (`attention.q_lora_rank`, `expert_gating_func`) plus its
     /// refusal of a non-MLA file. See docs/models/deepseek.md § Stage 3.
     pub deepseek32: bool,
+    /// Z.ai GLM-5 / GLM-5.2 (`arch == "glm-dsa"`): also sets [`Config::deepseek2`] for the shared
+    /// absorbed MLA + MoE machinery, and uses the DSA lightning indexer with NORM RoPE
+    /// (`neox = false`), `f_norm_eps = 0.0`, default-sigmoid MoE gating, and per-layer
+    /// `attention.indexer.types` ([`Config::indexer_types`]).
+    pub glm_dsa: bool,
+    /// Per-trunk-layer DSA indexer flags (`{arch}.attention.indexer.types`): `true` = full
+    /// lightning indexer (computes and caches keys and updates the top-k mask); `false` = shared
+    /// indexer layer reusing the previous full layer's selected mask. Empty outside `glm-dsa`.
+    pub indexer_types: Vec<bool>,
     /// DeepSeek V4: `true` only for `arch == "deepseek4"`, and it sets NEITHER [`Config::deepseek2`]
     /// nor [`Config::deepseek32`] — V4 is not MLA (no `kv_lora_rank`, no `wk_b`/`wv_b`), so every
     /// gate those two drive is wrong for it. What V4 shares with the family is the MoE block, the
@@ -753,6 +763,35 @@ impl Config {
         self.has_recurrent_state()
             || (self.deepseek4 && (0..self.n_layer).any(|il| self.layer_compress_ratio(il) != 0))
             || (self.qwen4exp && self.indexer_kpool > 0)
+    }
+
+    /// Whether this model carries a DeepSeek32-style MLA lightning indexer (`deepseek32` or
+    /// `glm-dsa`).
+    pub fn has_indexer(&self) -> bool {
+        self.deepseek32 || self.glm_dsa
+    }
+
+    /// Whether trunk layer `il` runs its own full lightning indexer (`true`) vs reusing the
+    /// preceding full layer's top-k selection (`false`). Always `true` on `deepseek32`.
+    pub fn is_indexer_full(&self, il: usize) -> bool {
+        if self.deepseek32 {
+            return true;
+        }
+        if self.glm_dsa {
+            return self.indexer_types.get(il).copied().unwrap_or(true);
+        }
+        false
+    }
+
+    /// Whether trunk layer `il` owns and executes a full lightning indexer (including its own
+    /// indexer KV cache on the V side).
+    pub fn has_full_indexer(&self, il: usize) -> bool {
+        self.has_indexer() && self.is_indexer_full(il)
+    }
+
+    /// Whether any trunk layer shares an earlier full layer's lightning-indexer mask.
+    pub fn has_shared_indexer(&self) -> bool {
+        self.glm_dsa && (0..self.n_layer).any(|il| !self.is_indexer_full(il))
     }
 
     /// Whether a session of this model can safely rewind to an earlier depth `d` by truncating the

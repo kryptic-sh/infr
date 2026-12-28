@@ -4,6 +4,7 @@ use super::dimensions::{
     held_count, largest_tensor_dimension, model_number, positive_model_dimension,
 };
 use super::ernie::ernie4_5_moe_expert_ff;
+use super::glm_dsa::glm_dsa_expert_ff;
 use super::hy_v3::hy_v3_expert_ff;
 use super::mimo2::mimo2_expert_ff;
 use super::qwen3next::qwen3next_expert_ff;
@@ -65,6 +66,7 @@ impl ArchCtx<'_> {
             deepseek2,
             deepseek32,
             deepseek4,
+            glm_dsa,
             llama4,
             ernie4_5_moe,
             diffusion_gemma,
@@ -172,6 +174,8 @@ impl ArchCtx<'_> {
                     n_layer_all,
                     n_ff / n_used,
                 )?
+            } else if glm_dsa {
+                glm_dsa_expert_ff(g, &mk("expert_feed_forward_length"), n_layer_all)?
             } else if qwen4exp {
                 qwen4exp_expert_ff(
                     g,
@@ -225,12 +229,12 @@ impl ArchCtx<'_> {
                             && n_vocab == Some(GLM47_LITE_N_VOCAB))
                     };
                 let gating = match expert_gating_func {
-                    // 0 = the key is absent. `deepseek2.cpp::load_arch_hparams` fills it in for
-                    // the GGUFs written before `expert_gating_func` existed: sigmoid for GLM 4.7
-                    // Lite's shape, softmax (the old V2/V2.5 files) otherwise. `deepseek32` and
-                    // `deepseek4` require the key, so their 0 is never filled in this way.
+                    // 0 = the key is absent (or explicitly NONE = 0 on deepseek2 / glm-dsa).
+                    // `glm-dsa.cpp` defaults NONE/absent to SIGMOID; `deepseek2.cpp` fills in
+                    // sigmoid for GLM 4.7 Lite's shape and softmax otherwise. `deepseek32` and
+                    // `deepseek4` require a non-zero key.
                     0 => {
-                        if deepseek2 && !deepseek32 && glm47_lite()? {
+                        if glm_dsa || (deepseek2 && !deepseek32 && glm47_lite()?) {
                             infr_core::graph::MoeGating::Sigmoid
                         } else {
                             infr_core::graph::MoeGating::Softmax

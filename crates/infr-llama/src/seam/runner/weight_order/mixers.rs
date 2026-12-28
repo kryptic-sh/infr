@@ -166,13 +166,9 @@ pub(super) fn upload_mla(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     up.wload_layer(l, "attn_k_b.weight")?;
     up.wload_layer(l, "attn_v_b.weight")?;
     up.wload_layer(l, "attn_output.weight")?;
-    if c.deepseek32 {
-        // DeepSeek V3.2 lightning indexer (docs/models/deepseek.md § Stage 3), on EVERY
-        // layer — `deepseek32.cpp::load_arch_tensors` creates these five outside the
-        // dense-lead/MoE branch, so a dense-lead layer carries them too. `k_norm` is a
-        // mean-centred LayerNorm, hence a bias tensor alongside the weight under the
-        // one GGUF name (the shape of `docs/models/deepseek.md`
-        // § "Questions that were open", item 8, and the reason both are listed).
+    if c.has_full_indexer(l) {
+        // Lightning indexer (`deepseek32` on every layer; `glm-dsa` on full layers):
+        // `k_norm` is a mean-centred LayerNorm with both weight and bias.
         up.wload_layer(l, "indexer.k_norm.weight")?;
         up.wload_layer(l, "indexer.k_norm.bias")?;
         up.wload_layer(l, "indexer.proj.weight")?;
@@ -182,7 +178,7 @@ pub(super) fn upload_mla(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     Ok(())
 }
 
-pub(super) fn declare_mla(d: &mut Declarer<'_>) -> MlaW {
+pub(super) fn declare_mla(d: &mut Declarer<'_>, l: usize) -> MlaW {
     let c = d.cx.c;
     let (wq_a, q_a_norm) = if c.is_lite {
         (None, None)
@@ -195,8 +191,8 @@ pub(super) fn declare_mla(d: &mut Declarer<'_>) -> MlaW {
     let wk_b = d.wpush();
     let wv_b = d.wpush();
     let wo = d.wpush();
-    // DeepSeek V3.2's lightning-indexer slots, in the SAME order as `upload_mla`.
-    let indexer = c.deepseek32.then(|| IndexerW {
+    // Lightning-indexer slots, in the SAME order as `upload_mla`.
+    let indexer = c.has_full_indexer(l).then(|| IndexerW {
         k_norm: d.wpush(),
         k_norm_b: d.wpush(),
         proj: d.wpush(),

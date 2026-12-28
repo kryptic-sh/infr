@@ -320,7 +320,8 @@ fn declare_dsv4(g: &mut Graph, c: &Config, batch: usize, nh: usize) -> Dsv4Scrat
     }
 }
 
-/// deepseek32 lightning-indexer scratch, declared only for deepseek32.
+/// Lightning-indexer scratch, declared for architectures that run an MLA lightning indexer
+/// (`deepseek32`, `glm-dsa`).
 fn declare_indexer(g: &mut Graph, c: &Config, batch: usize, start_pos: usize) -> IndexerScratch {
     // All f32: the k row is LayerNormed (so it never leaves f16 range) but staying f32 also
     // keeps the `Rope → WriteKv` peephole off it — that fusion only fires on an f16 rope dst,
@@ -333,7 +334,7 @@ fn declare_indexer(g: &mut Graph, c: &Config, batch: usize, start_pos: usize) ->
     // `ix_topk`/`ix_mask` are sized by the SELECTION, so they scale with the context, not with
     // the model: `batch * kv_len` f32 is the mask's whole cost (see `Op::TopkMask`).
     let ix_top_k = c.indexer_top_k.min(start_pos + batch);
-    if !c.deepseek32 {
+    if !c.has_indexer() {
         return IndexerScratch {
             ix_top_k,
             ix_q: None,

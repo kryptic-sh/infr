@@ -48,7 +48,7 @@ pub(super) struct PrefillCtx<'a, 'r> {
 /// shared-KV layer past `n_layer_kv_from_start` reads an earlier layer's cache, which a span
 /// that starts past layer 0 does not declare or bind).
 pub(super) fn layer_stack_spannable(c: &Config, e2b: bool) -> bool {
-    !e2b && c.n_layer_kv_from_start == c.n_layer
+    !e2b && c.n_layer_kv_from_start == c.n_layer && !c.has_shared_indexer()
 }
 
 /// Prefill the un-cached suffix, all but its last token, in chunks, and return the position the

@@ -7,6 +7,7 @@ use super::dimensions::{
 };
 use super::ernie::ernie4_5_moe_tensors;
 use super::gemma::{gemma3_linear_factor, gemma4_kv_heads, periodic_swa_layer};
+use super::glm_dsa::{glm_dsa_checks, glm_dsa_indexer_types};
 use super::gpt_oss::{check_gpt_oss_expert_groups, check_gpt_oss_yarn_bases, gpt_oss_tensors};
 use super::hunyuan::{hunyuan_checks, hunyuan_dense_alpha_rope_theta};
 use super::hy_v3::{hy_v3_checks, hy_v3_dense_lead, hy_v3_shared_expert_ff};
@@ -81,7 +82,8 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::ERNIE4_5_MOE
         | crate::arch::GPT_OSS
         | crate::arch::SEED_OSS
-        | crate::arch::MIMO2 => false,
+        | crate::arch::MIMO2
+        | crate::arch::GLM_DSA => false,
         crate::arch::QWEN3
         | crate::arch::QWEN3_MOE
         | crate::arch::GEMMA3
@@ -133,6 +135,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) deepseek32: bool,
     pub(super) deepseek2: bool,
     pub(super) deepseek4: bool,
+    pub(super) glm_dsa: bool,
     pub(super) llama4: bool,
     pub(super) smollm3: bool,
     pub(super) ernie4_5_moe: bool,
@@ -174,8 +177,11 @@ impl<'a> ArchCtx<'a> {
         // alone gates the parts that genuinely differ (mandatory MLA / q_lora_rank /
         // expert_gating_func, the indexer).
         let deepseek32 = arch == crate::arch::DEEPSEEK32;
-        let deepseek2 =
-            arch == crate::arch::DEEPSEEK2 || arch == crate::arch::MISTRAL4 || deepseek32;
+        let glm_dsa = arch == crate::arch::GLM_DSA;
+        let deepseek2 = arch == crate::arch::DEEPSEEK2
+            || arch == crate::arch::MISTRAL4
+            || deepseek32
+            || glm_dsa;
         // DeepSeek V4 does NOT widen `deepseek2`, and that is the whole point: V4 is not MLA. It
         // has no `kv_lora_rank`, no `wk_b`/`wv_b` and no compressed-KV row, so every `deepseek2`
         // gate — the MLA mixer, `kv_row_elems`' 576-wide row, the f16-only cache, the group-limited
@@ -245,6 +251,7 @@ impl<'a> ArchCtx<'a> {
             deepseek32,
             deepseek2,
             deepseek4,
+            glm_dsa,
             llama4,
             smollm3,
             ernie4_5_moe,
@@ -311,6 +318,7 @@ impl<'a> ArchCtx<'a> {
             g,
             arch,
             deepseek32,
+            glm_dsa,
             hy_v3,
             ..
         } = *self;
@@ -346,11 +354,12 @@ impl<'a> ArchCtx<'a> {
             && arch != crate::arch::QWEN4EXP
             && arch != crate::arch::STEP35
             && !deepseek32
+            && !glm_dsa
             && !hy_v3
             && arch != crate::arch::MIMO2
         {
             bail!(
-                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{}|{} \
+                "{arch}.nextn_predict_layers is only supported on arch={}|{}|{}|{}|{}|{}|{}|{}|{} \
                  (MTP/NextN); got nextn_predict_layers={n_layer_nextn} on arch={arch:?}",
                 crate::arch::QWEN35,
                 crate::arch::QWEN35_MOE,
@@ -358,18 +367,17 @@ impl<'a> ArchCtx<'a> {
                 crate::arch::QWEN4EXP,
                 crate::arch::STEP35,
                 crate::arch::DEEPSEEK32,
+                crate::arch::GLM_DSA,
                 crate::arch::HY_V3,
                 crate::arch::MIMO2,
             );
         }
-        // The reference caps qwen35 and qwen4exp at a single MTP block
-        // (`GGML_ASSERT(hparams.n_layer_nextn == 1)` in `graph_mtp`'s ctor) — mirrored here so
-        // an unsupported wider value fails loudly instead of silently misreading the tensor layout.
-        // deepseek32, hy_v3, mimo2, step35, and qwen3next never build an MTP graph in infr, so any
-        // count simply means that many trailing blocks are skipped
-        // (`n_layer_nextn < n_layer_all`, checked next).
+        // The reference caps qwen35, qwen4exp, and glm-dsa MTP graphs at a single MTP block, while
+        // infr skips trailing NextN blocks cleanly across deepseek32, glm-dsa, hy_v3, mimo2,
+        // step35, and qwen3next.
         if n_layer_nextn > 1
             && !deepseek32
+            && !glm_dsa
             && !hy_v3
             && arch != crate::arch::MIMO2
             && arch != crate::arch::STEP35
@@ -402,6 +410,7 @@ impl<'a> ArchCtx<'a> {
             qwen3next,
             qwen4exp,
             deepseek4,
+            glm_dsa,
             minimax_m2,
             hy_v3,
             step35,
@@ -460,6 +469,12 @@ impl<'a> ArchCtx<'a> {
                 // refused in `mimo2_checks`).
                 vec![0; blocks.trunk]
             }
+            None if glm_dsa => {
+                // `glm-dsa.cpp` reads `feed_forward_length` optionally; when every trunk layer is
+                // MoE it is unused, and `glm_dsa_checks` refuses 0 on any leading dense layer.
+                let n_ff_exp = self.opt_number("expert_feed_forward_length")?;
+                vec![self.shared_experts_width(n_ff_exp)?; blocks.trunk]
+            }
             None if hy_v3 || (step35 && moe_layers.iter().all(|&m| m)) => {
                 // When every trunk layer is MoE, `feed_forward_length` is optional; if a dense
                 // layer exists, `hy_v3_checks` / `step35_checks` requires a positive
@@ -509,6 +524,7 @@ impl<'a> ArchCtx<'a> {
             hy_v3,
             mimo2,
             step35,
+            glm_dsa,
             qwen35,
             qwen3next,
             qwen4exp,
@@ -519,7 +535,8 @@ impl<'a> ArchCtx<'a> {
         let rms_eps = meta_f64(g, &mk("attention.layer_norm_rms_epsilon"))?.map(|f| f as f32);
         // `lfm3.cpp`, `openai-moe.cpp`, `mistral3.cpp`, `minimax-m2.cpp`, `hunyuan-vl.cpp`,
         // `hunyuan-moe.cpp`, `qwen4exp.cpp`, `qwen3next.cpp`, `seed-oss.cpp`, `hy-v3.cpp`,
-        // `mimo2.cpp`, and `step35.cpp` read the epsilon with a plain `get_key`: required there.
+        // `mimo2.cpp`, `step35.cpp`, and `glm-dsa.cpp` read the epsilon with a plain `get_key`:
+        // required there.
         if (lfm3
             || gpt_oss
             || mistral3
@@ -531,7 +548,8 @@ impl<'a> ArchCtx<'a> {
             || qwen3next
             || qwen4exp
             || mimo2
-            || step35)
+            || step35
+            || glm_dsa)
             && rms_eps.is_none()
         {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
@@ -891,6 +909,7 @@ impl Config {
             deepseek32,
             deepseek2,
             deepseek4,
+            glm_dsa,
             llama4,
             ernie4_5_moe,
             diffusion_gemma,
@@ -947,7 +966,7 @@ impl Config {
         let (indexer_n_head, indexer_head_size, indexer_top_k) = cx.indexer_keys()?;
         // The indexer's `k_norm` is a real (mean-centred) LayerNorm and `deepseek32.cpp` hardcodes
         // `hparams.f_norm_eps = 1e-6` for it — a SEPARATE epsilon from `f_norm_rms_eps` (`rms_eps`
-        // below), which stays whatever the GGUF declares.
+        // below), which stays whatever the GGUF declares. `glm-dsa.cpp` leaves `f_norm_eps = 0.0`.
         let norm_eps = if deepseek32 { 1e-6 } else { 0.0 };
         let blocks = cx.block_counts()?;
         let BlockCounts {
@@ -955,6 +974,11 @@ impl Config {
             trunk: n_layer,
             nextn: n_layer_nextn,
         } = blocks;
+        let indexer_types = if glm_dsa {
+            glm_dsa_indexer_types(g, &arch, n_layer, n_ctx_train)?
+        } else {
+            Vec::new()
+        };
         let full_attn_interval = cx.full_attn_interval()?;
         // A layout infr cannot place is refused here, before any per-layer key is read against
         // the periodic layout: a file whose `head_count_kv` zeros follow its own recurrent layers
@@ -1314,12 +1338,18 @@ impl Config {
             optional_router_bias: deepseek2 || ernie4_5_moe || hy_v3 || mimo2 || step35,
             deepseek2,
             deepseek2_arch: arch == crate::arch::DEEPSEEK2,
-            fused_exps_layers: if (deepseek2 && !deepseek32) || qwen4exp || qwen3next || hy_v3 {
+            fused_exps_layers: if (deepseek2 && !deepseek32 && !glm_dsa)
+                || qwen4exp
+                || qwen3next
+                || hy_v3
+            {
                 fused_exps_layers(g)
             } else {
                 std::collections::BTreeSet::new()
             },
             deepseek32,
+            glm_dsa,
+            indexer_types,
             deepseek4,
             compress_ratios,
             swiglu_clamp_exp,
@@ -1392,6 +1422,9 @@ impl Config {
         }
         if step35 {
             step35_checks(g, &cfg)?;
+        }
+        if glm_dsa {
+            glm_dsa_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

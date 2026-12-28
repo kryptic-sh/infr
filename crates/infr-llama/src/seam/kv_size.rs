@@ -62,7 +62,12 @@ pub fn kv_v_fmt(cfg: &Config, k_fmt: DType, v_fmt: DType) -> DType {
 /// rather than per token, and the rings are fixed-size. [`dsv4_comp_bufs`] owns their geometry.
 pub fn kv_row_elems(cfg: &Config, l: usize) -> (usize, usize) {
     if cfg.deepseek2 {
-        return (cfg.kv_lora_rank + cfg.qk_rope_dim, cfg.indexer_head_size);
+        let v_row = if cfg.has_full_indexer(l) {
+            cfg.indexer_head_size
+        } else {
+            0
+        };
+        return (cfg.kv_lora_rank + cfg.qk_rope_dim, v_row);
     }
     if cfg.is_recurrent_layer(l) {
         return (0, 0);
@@ -782,8 +787,8 @@ pub fn kv_layer_alloc_bytes(
     // `want_ctx` here; this is what keeps that true if the ring gate ever widens, checked where the
     // buffer is actually sized.
     assert!(
-        !cfg.deepseek32 || rows >= want_ctx,
-        "deepseek32 layer {l}: the lightning indexer's KV cache was sized at {rows} rows for a \
+        !cfg.has_full_indexer(l) || rows >= want_ctx,
+        "layer {l}: the lightning indexer's KV cache was sized at {rows} rows for a \
          {want_ctx}-token context — it must not ring, because the indexer's causal-only mask keeps \
          position 0 eligible for every query"
     );

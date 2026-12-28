@@ -505,7 +505,7 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
         let (mixer, hc) = declare_dsv4(d, l);
         (MixerW::Dsv4(mixer), Some(hc))
     } else if c.deepseek2 {
-        (MixerW::Mla(declare_mla(d)), None)
+        (MixerW::Mla(declare_mla(d, l)), None)
     } else if c.is_delta_layer(l) {
         (MixerW::DeltaNet(declare_delta_net(d)), None)
     } else if c.is_shortconv_layer(l) {

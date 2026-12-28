@@ -209,7 +209,7 @@ NEOX RoPE (`rope.dimension_count < head_dim`), and a routed-only MoE FFN
   (`synthetic_minimax_m2_vulkan_matches_cpu` and real-file seam),
   `INFR_PROF_OPS=1` dispatch check, and `infr compare` spot-check.
 
-### S5 — `glm-dsa` (GLM-5 / GLM-5.2)
+### S5 — `glm-dsa` (GLM-5 / GLM-5.2) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
 
 MLA + DeepSeek Sparse Attention (DSA) lightning indexer + shared-expert MoE
 (`ref/llama.cpp/src/models/glm-dsa.cpp`, 710 lines). Shares core machinery with
@@ -218,17 +218,34 @@ infr's existing `deepseek32` and with [Plan 07](07-mistral-large4.md)
 layers in GLM-5.2, whereas GLM-5 / GLM-5.1 use full indexers on every layer) and
 optional MTP tensors (ignored while MTP is parked).
 
-- **Work:**
-  - Read `src/models/glm-dsa.cpp` in full and diff against `deepseek32.cpp` and
-    Plan 07's shared-indexer design so `attention.indexer.types` is implemented
-    once for both families.
-  - Register `glm-dsa`, parse its MLA/indexer/MoE metadata, upload weights, and
-    wire the graph.
-  - Test via synthetic `deepseek2`/`deepseek32`-style harness first (full models
-    are too large for a single consumer GPU), then verify against a reference
-    logits dump or disk-streamed CPU run.
-- **Verification:** Synthetic CPU logit parity vs `llama.cpp`, synthetic GPU
-  seam parity (CPU vs Vulkan), and Metal CI build/parity.
+- **Landed:**
+  - `GLM_DSA` registered in `crates/infr-llama/src/arch.rs` (`TRANSFORMER`,
+    `ALL`, `ffn_activation` -> `Silu`) and wired through `config/parse.rs`,
+    `config/deepseek.rs`, `config/moe.rs`, `config/refusals.rs`, and
+    `config/glm_dsa.rs` (reusable `parse_indexer_types`, GLM-5 vs GLM-5.2
+    defaults, mandatory MLA + `q_lora_rank`, `f_norm_eps = 0.0`, default-sigmoid
+    MoE gating, `yarn_log_multiplier` left unread,
+    `indexer_head_size >= rope_dim`, and trailing NextN block skipping).
+  - Wired into `seam/kv_size.rs` (`v_row` only on full indexer layers),
+    `seam/wshape.rs`, `seam/runner/scratch.rs`,
+    `seam/runner/weight_order/{mod,mixers,model_wide}.rs`,
+    `seam/runner/prefill.rs` (`!c.has_shared_indexer()` in
+    `layer_stack_spannable`), and `seam/runner/mla.rs` (`Op::Rope` with
+    `neox: false` for `glm-dsa` indexers and `ix_mask` reuse on shared indexer
+    layers).
+  - Config parse & refusal unit tests in
+    `crates/infr-llama/src/config/config_tests/glm_dsa.rs` and synthetic harness
+    in `crates/infr-llama/tests/synthetic_glm_dsa.rs`: CPU logits match
+    `llama.cpp` `89a6a470` across both full-indexer (GLM-5) and shared-indexer
+    (GLM-5.2) configs with prompt length > `indexer_top_k`
+    (`tests/fixtures/synthetic_glm_dsa_{full,shared}{,_short}_llama_cpp.txt`,
+    max |diff| `<= 1.49e-6`), analytical f32 forward (`<= 1.55e-6`), chunked
+    prefill row identity, NextN skipping, and planted indexer/shared-expert
+    ablations.
+- **Still open:** real GLM-5 / GLM-5.2 GGUF metadata/logits verification (none
+  in local cache), CPU golden, Vulkan GPU seam parity
+  (`glm_dsa_vulkan_matches_cpu` and real-file seam), `INFR_PROF_OPS=1` dispatch
+  check, Metal CI build/parity, and `infr compare` spot-check.
 
 ### S6 — `minimax-m3` (MiniMax M3) and `kimi-linear` (Kimi-Linear-48B-A3B)
 

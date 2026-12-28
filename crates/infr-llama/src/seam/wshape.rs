@@ -231,12 +231,12 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "attn_k_b.weight" if mla => vec![c.head_k_mla, c.kv_lora_rank, c.n_head],
         "attn_v_b.weight" if mla => vec![c.kv_lora_rank, c.v_head_dim, c.n_head],
         "attn_output.weight" if mla => vec![c.n_head * c.v_head_dim, ne],
-        "indexer.k_norm.weight" | "indexer.k_norm.bias" if mla && c.deepseek32 => {
+        "indexer.k_norm.weight" | "indexer.k_norm.bias" if mla && c.has_indexer() => {
             vec![c.indexer_head_size]
         }
-        "indexer.proj.weight" if mla && c.deepseek32 => vec![ne, c.indexer_n_head],
-        "indexer.attn_k.weight" if mla && c.deepseek32 => vec![ne, c.indexer_head_size],
-        "indexer.attn_q_b.weight" if mla && c.deepseek32 => {
+        "indexer.proj.weight" if mla && c.has_indexer() => vec![ne, c.indexer_n_head],
+        "indexer.attn_k.weight" if mla && c.has_indexer() => vec![ne, c.indexer_head_size],
+        "indexer.attn_q_b.weight" if mla && c.has_indexer() => {
             vec![c.q_lora_rank, c.indexer_n_head * c.indexer_head_size]
         }
         _ if c.deepseek4 => return dsv4_weight_shape(c, l, role),

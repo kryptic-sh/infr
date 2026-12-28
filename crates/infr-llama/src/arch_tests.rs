@@ -101,6 +101,7 @@ fn every_architecture_states_its_ffn_activation() {
         (HY_V3, Silu),
         (MIMO2, Silu),
         (STEP35, Silu),
+        (GLM_DSA, Silu),
     ];
     assert_eq!(stated.map(|(arch, _)| arch).as_slice(), ALL);
     for (arch, act) in stated {

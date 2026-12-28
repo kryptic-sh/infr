@@ -192,42 +192,48 @@ fn emit_indexer(
     // instead of quietly running the deepseek2 graph over every key.
     match &mw.indexer {
         None => {
+            if c.glm_dsa && !c.is_indexer_full(l) {
+                return Some(
+                    ix_mask.expect("glm-dsa shared indexer layer without ix_mask scratch"),
+                );
+            }
             assert!(
-                !c.deepseek32,
-                "deepseek32 model reached the MLA emit with no lightning-indexer \
+                !c.has_indexer(),
+                "full indexer layer reached the MLA emit with no lightning-indexer \
                  weights captured — running the deepseek2 graph here would attend \
-                 every key instead of the indexer's top-k. See docs/models/deepseek.md § \
-                 Stage 3."
+                 every key instead of the indexer's top-k"
             );
             None
         }
         Some(ix) => {
-            let ix_q = ix_q.expect("deepseek32 model without ix_q scratch");
-            let ix_k = ix_k.expect("deepseek32 model without ix_k scratch");
-            let ix_w = ix_w.expect("deepseek32 model without ix_w scratch");
-            let ix_topk = ix_topk.expect("deepseek32 model without ix_topk scratch");
-            let ix_mask = ix_mask.expect("deepseek32 model without ix_mask scratch");
+            let ix_q = ix_q.expect("indexer model without ix_q scratch");
+            let ix_k = ix_k.expect("indexer model without ix_k scratch");
+            let ix_w = ix_w.expect("indexer model without ix_w scratch");
+            let ix_topk = ix_topk.expect("indexer model without ix_topk scratch");
+            let ix_mask = ix_mask.expect("indexer model without ix_mask scratch");
             let ix_nh = c.indexer_n_head as u32;
             let ix_hd = c.indexer_head_size as u32;
             let kv_len = (start_pos + batch) as u32;
+            let neox = !c.glm_dsa;
             // The indexer head is `[rope | nope]` — rope FIRST, the OPPOSITE of the
-            // MLA head's `[nope | rope]`. That is why both ropes below are a plain
-            // `Op::Rope` over the head's leading `qk_rope` dims with no offset and no
-            // split: the op rotates `[0, rope_dim)` of each `head_dim`-wide head and
-            // passes the tail through. llama.cpp writes the nope view's offset as
-            // `row_size(nope)` where the layout means `row_size(rope)`; the two
-            // coincide only because V3.2 has nope == rope == 64. This port takes the
-            // layout ("rope occupies the head's first `n_rot` dims") and so does not
-            // depend on that coincidence — `synthetic_deepseek32_indexer_head_is_rope_
-            // then_nope` runs it at nope != rope, where the two readings differ.
-            // `Config::from_gguf` refuses such a width: this guards a `Config` built in code.
-            assert!(
-                c.indexer_head_size > c.qk_rope_dim,
-                "deepseek32 indexer head_size {} must exceed the rope width {} — the \
-                 head is [rope | nope] and there has to be a nope part",
-                c.indexer_head_size,
-                c.qk_rope_dim
-            );
+            // MLA head's `[nope | rope]`. `deepseek32` requires a non-empty nope tail while
+            // `glm-dsa` allows `indexer_head_size == qk_rope_dim`.
+            if c.glm_dsa {
+                assert!(
+                    c.indexer_head_size >= c.qk_rope_dim,
+                    "glm-dsa indexer head_size {} must be at least the rope width {}",
+                    c.indexer_head_size,
+                    c.qk_rope_dim
+                );
+            } else {
+                assert!(
+                    c.indexer_head_size > c.qk_rope_dim,
+                    "deepseek32 indexer head_size {} must exceed the rope width {} — the \
+                     head is [rope | nope] and there has to be a nope part",
+                    c.indexer_head_size,
+                    c.qk_rope_dim
+                );
+            }
             // indexer_k = LayerNorm(indexer_attn_k · x), rope'd, then cached. ONE key
             // row per token, shared by every indexer query head (MQA).
             g.push(Op::Linear {
@@ -251,9 +257,8 @@ fn emit_indexer(
                 dim: ix_hd,
                 eps: c.norm_eps,
             });
-            // NEOX, hardcoded in `deepseek32.cpp` (`LLAMA_ROPE_TYPE_NEOX`), while the
-            // MLA rope (k_pe in `emit_kv_row`, q_pe in the kernel) stays NORM. Same width,
-            // same frequencies, same YaRN divisors — different element pairing.
+            // `deepseek32` hardcodes NEOX pairing; `glm-dsa` overrides `get_rope_params_indexer`
+            // to NORM (interleaved pairs).
             g.push(Op::Rope {
                 x: ix_k,
                 positions,
@@ -265,7 +270,7 @@ fn emit_indexer(
                 theta,
                 freq_factors: yarn_ff,
                 x_stride: 0,
-                neox: true,
+                neox,
                 backward: false,
                 x_off: 0,
                 bias: None,
@@ -305,7 +310,7 @@ fn emit_indexer(
                 theta,
                 freq_factors: yarn_ff,
                 x_stride: 0,
-                neox: true,
+                neox,
                 backward: false,
                 x_off: 0,
                 bias: None,

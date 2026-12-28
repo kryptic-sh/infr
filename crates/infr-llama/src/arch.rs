@@ -223,15 +223,14 @@ pub const HY_V3: &str = "hy_v3";
 /// sigmoid-routed MoE FFNs (with weight renormalization and optional `exp_probs_b.bias`), and
 /// skipped trailing NextN/MTP blocks. `llama.cpp: src/models/mimo2.cpp`.
 pub const MIMO2: &str = "mimo2";
-/// StepFun Step-3.5-Flash (`step35`): hybrid sliding-window / full-attention transformer with
-/// per-layer query/KV head counts, per-layer partial NEOX RoPE (full layers use half of
-/// `rope.dimension_count`, SWA layers use `rope.dimension_count_swa` / `rope.dimension_count` and
-/// `rope.freq_base_swa` with no `rope_freqs` divisors), optional Q/K RMSNorm, head-wise sigmoid
-/// attention output gate (`attn_gate.weight`), leading dense layers, sigmoid-default MoE with
-/// optional `exp_probs_b.bias`, an always-summed shared expert (`ffn_{gate,up,down}_shexp`),
-/// per-layer post-SiLU SwiGLU clamps (`swiglu_clamp_exp`, `swiglu_clamp_shexp`), and trailing
-/// NextN blocks skipped at inference. `llama.cpp: src/models/step35.cpp`.
 pub const STEP35: &str = "step35";
+/// Z.ai GLM-5 / GLM-5.2 (`glm-dsa`): DeepSeek2-style absorbed MLA with mandatory `q_lora_rank`,
+/// NORM-paired DeepSeek Sparse Attention (DSA) lightning indexer (`attention.indexer.*`) with
+/// per-layer `attention.indexer.types` (`full` layers compute and cache indexer K and top-k masks;
+/// `shared` layers reuse the preceding full layer's selected mask), leading dense SiLU blocks,
+/// default-sigmoid routed MoE + ungated shared expert (`ffn_*_shexp`), optional `output.weight`
+/// fallback, and skipped trailing NextN/MTP blocks. `llama.cpp: src/models/glm-dsa.cpp`.
+pub const GLM_DSA: &str = "glm-dsa";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -246,7 +245,7 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         LLAMA | LLAMA4 | QWEN2 | QWEN3 | QWEN3_MOE | BITNET | DEEPSEEK | DEEPSEEK2 | MISTRAL4
         | DEEPSEEK32 | DEEPSEEK4 | QWEN35 | QWEN35_MOE | QWEN3NEXT | QWEN4EXP | SMOLLM3
         | ERNIE4_5 | ERNIE4_5_MOE | LFM3 | MISTRAL3 | MINIMAX_M2 | SEED_OSS | HUNYUAN_DENSE
-        | HUNYUAN_MOE | HY_V3 | MIMO2 | STEP35 => Activation::Silu,
+        | HUNYUAN_MOE | HY_V3 | MIMO2 | STEP35 | GLM_DSA => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS => Activation::SwigluOai,
         BITNET_B158 => Activation::ReluSquared,
@@ -284,6 +283,7 @@ pub const TRANSFORMER: &[&str] = &[
     HY_V3,
     MIMO2,
     STEP35,
+    GLM_DSA,
 ];
 
 /// The header of the model at `path`, for a peek that only asks what kind of model it is: `None`
@@ -401,6 +401,7 @@ pub const ALL: &[&str] = &[
     HY_V3,
     MIMO2,
     STEP35,
+    GLM_DSA,
 ];
 
 #[cfg(test)]

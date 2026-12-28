@@ -1,0 +1,75 @@
+# llama.cpp logits for the synthetic glm-dsa (shared) of synthetic_glm_dsa.rs
+# at the last position of its prompt, one per vocabulary id.
+# llama.cpp version: 1.1.0-dev (build 3138, commit 89a6a470), on the CPU (`--device none`).
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+#   -p infr-llama --test synthetic_glm_dsa -- --ignored \
+#   glm_dsa_regenerate_llama_cpp_fixtures
+# which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
+#   --logits-output-dir <dir> --cache-type-k f32 --cache-type-v f32 --flash-attn off \
+#   --device none
+# infr CPU at generation: max |logit diff| 1.0728836e-6
+# tokens: 3 11 5 40 27 8 61
+-4.214437e-1
+7.199091e-1
+2.4341433e-1
+7.1080023e-1
+-1.132153e0
+-6.335424e-1
+-9.171732e-1
+3.956436e-1
+-1.3151195e0
+-1.0521713e0
+-1.1233684e0
+4.567068e-1
+-2.7584675e-1
+1.1195062e0
+-3.4812012e-1
+7.2804946e-1
+5.211561e-1
+1.03587e0
+-8.5337806e-1
+-5.386518e-2
+-1.1417562e-1
+9.399416e-1
+-1.17986195e-1
+-1.3014237e0
+8.0766803e-1
+6.654514e-1
+6.6122845e-2
+-1.1304446e0
+-5.9337556e-1
+7.642584e-1
+-1.4282165e0
+-6.370037e-1
+1.8609769e0
+9.0348893e-1
+-1.1250524e-1
+2.3335573e-1
+-4.3979168e-1
+4.925416e-1
+-9.5991474e-1
+-1.7237241e0
+-2.8063655e-1
+9.3528473e-1
+-9.2330694e-1
+-6.993695e-1
+1.2771058e0
+-8.0311865e-1
+7.414764e-1
+-8.4234136e-1
+-4.8669946e-1
+-2.6692677e0
+-7.8376746e-1
+-2.9199943e-3
+-9.850358e-1
+-1.3941026e-1
+-3.5671532e-1
+2.347867e-1
+9.9276507e-1
+-4.77686e-1
+4.2140818e-1
+-5.1396e-1
+-1.4236912e0
+1.0175093e0
+-1.4991148e0
+-1.3756678e-1

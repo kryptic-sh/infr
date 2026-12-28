@@ -238,7 +238,7 @@ pub(super) fn declare_rope_gain(d: &mut Declarer<'_>) -> (Option<TensorId>, Opti
         return (None, None);
     }
     let mla = d.wpush();
-    (Some(mla), c.deepseek32.then(|| d.wpush()))
+    (Some(mla), c.has_indexer().then(|| d.wpush()))
 }
 
 /// Prism `prism.hadamard`: one scaled sign vector per transformed input width
@@ -324,7 +324,7 @@ fn mla_q_rope_gain_rows(c: &Config, gain: f32) -> Vec<Vec<f32>> {
         v
     };
     let mut rows = vec![row(c.head_k_mla, 1.0, c.qk_rope_dim, gain)];
-    if c.deepseek32 {
+    if c.has_indexer() {
         // `Config::from_gguf` refuses a head no wider than the rope; the subtraction stays total
         // for a `Config` built in code.
         rows.push(row(

@@ -2505,6 +2505,22 @@ fn shared_kv_layers_are_not_spannable() {
         !super::super::prefill::layer_stack_spannable(&shared.cfg, false),
         "a gemma4 model with shared KV layers must not be spanned"
     );
+
+    let mut glm_full = gemma3_12b_spec();
+    glm_full.cfg.glm_dsa = true;
+    glm_full.cfg.indexer_types = vec![true; glm_full.cfg.n_layer];
+    assert!(super::super::prefill::layer_stack_spannable(
+        &glm_full.cfg,
+        false
+    ));
+
+    let mut glm_shared = gemma3_12b_spec();
+    glm_shared.cfg.glm_dsa = true;
+    glm_shared.cfg.indexer_types = (0..glm_shared.cfg.n_layer).map(|i| i == 0).collect();
+    assert!(
+        !super::super::prefill::layer_stack_spannable(&glm_shared.cfg, false),
+        "a glm-dsa model with shared indexer layers must not be spanned"
+    );
 }
 
 /// A layer span starting past layer 0 on a shared-KV model is refused by `build_graph`'s

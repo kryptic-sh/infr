@@ -20,6 +20,9 @@ mod ernie;
 #[path = "config_tests/gemma.rs"]
 mod gemma;
 
+#[path = "config_tests/glm_dsa.rs"]
+mod glm_dsa;
+
 #[path = "config_tests/hunyuan.rs"]
 mod hunyuan;
 

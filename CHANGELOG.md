@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-28
+
+### Changed
+
+- **For library users: `infr_llama::diffusion::diffusion_generate` polls only
+  your `should_stop` when you pass one**, so it must answer yes once the process
+  is shutting down, as `infr_llama::sampling::abort_requested` (now public)
+  does. Without one the function still polls the shutdown itself. The new
+  `RequestCtx::cut_by_shutdown` says whether such a poll saw the shutdown. The
+  signature of `diffusion_generate` is unchanged.
+
 ### Fixed
 
 - **`infr serve` and `infr multi` close leftover connections when they stop.**
@@ -9472,7 +9483,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   pointer dereference in the `fmt::Pointer` impl for `Atomic`/`Shared`). Reached
   through `rayon`, so it applies to every CPU-backend build.
 
-[Unreleased]: https://github.com/kryptic-sh/infr/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/infr/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/kryptic-sh/infr/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/kryptic-sh/infr/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/kryptic-sh/infr/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/kryptic-sh/infr/compare/v0.9.0...v0.9.1

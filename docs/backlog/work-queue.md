@@ -7,16 +7,15 @@ whenever the queue changes.
 
 **Open batch**, since the v0.11.0 commit `0318157fa`, the last one with a green
 full gate. The latent attention's tolerance gate, #203 and the three-step gate
-are in. It closes with the large-activations fix, which changes results and the
-fingerprint of every cached CPU reference: once it is in, the orchestrator names
-one commit and every machine runs the full round on it once. No release from
-`main` before that, except for an urgent fix, which is cut from the tag.
+are in, and so is the large-activations fix, which changes results and the
+fingerprint of every cached CPU reference. The orchestrator names one commit,
+and every machine runs the full round on it once. No release from `main` before
+that, except for an urgent fix, which is cut from the tag.
 
 **Under way** (2026-12-28; before the queues below). None of it is on `main`.
 
-- **infr-linux-9060xt:** the check of the one-width subgroup fix (#207) on the
-  Raphael; the streamed fit, which leaves a small context no room for its KV
-  cache; `mistral3`, taken over from the Windows PC; then
+- **infr-linux-9060xt:** the streamed fit, which leaves a small context no room
+  for its KV cache; `mistral3`, taken over from the Windows PC; then
   `mxaddict-pc/gate-switch` (not to land as it is: it still switches the
   integrated Xe1 and the MX550), `qwen4exp`, and steps 1 and 5 of "Faster tests"
   in [`computed-limits`](../plan/computed-limits.md).

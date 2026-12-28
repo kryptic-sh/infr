@@ -1,9 +1,9 @@
-# The wave64 path has never run on GCN hardware here
+# The wave64 path is untested on GCN hardware here
 
 2026-11-16.
 
 **Tag:** vulkan · amd · **Blocked on:** a GCN card (Polaris, Vega, Renoir),
-issue #94; the reporter of issue #207 offers a re-test on a Renoir
+issue #94; the reporter of issue #207 has a Renoir and runs tests on it
 
 Wave64-only devices run the wave32 kernels through `shaders/wave64.glsl` (ported
 from the KessokuNet fork, commit `b108ff42f` by korewaChino, then reworked
@@ -22,8 +22,17 @@ filter on `coopmat_f16`).
   `requiredSubgroupSizeStages` before GFX10. From v0.10.0 the backend refused
   such a device. It is now accepted (`caps::subgroup_mode`) and no required size
   is chained (`SubgroupPin::for_stage`); full subgroups are asked for as before.
-  That unpinned path has not run on hardware here, and RDNA cannot reproduce it:
-  `force_wave64` there still requires the size.
+  RDNA cannot reproduce that unpinned path: `force_wave64` there still requires
+  the size.
+- **Run on a Renoir by the reporter of #207** (2026-12-28, Ryzen 5 5600G, Vega
+  7, RADV, Mesa 25.0.7, the fix as it landed): accepted, `subgroup:64-64`, no
+  packed int8 dot; gemma-3-1b `Q4_K_M` and gemma-4-26B-A4B UD-Q4_K_XL read
+  right. `infr bench`, t/s: gemma-4-E4B `Q4_K_M` pp512 9.8, tg128 12.9; the
+  26B-A4B pp512 12.0, tg128 9.4 (experts paged, ubatch 64). No llama.cpp figure,
+  and no accuracy test: the tolerance gate has not run on GCN.
+- **Open: E4B's prefill is slower than its decode there** (9.8 against 12.9
+  t/s), cause unknown. Asked for on the issue: a per-op profile of the pp512 run
+  and llama.cpp's figures.
 - **Verified here (2026-11-16/17):** the same path on RDNA, forced with
   `kernels.vulkan.force_wave64` (`INFR_FORCE_WAVE64=1`), under AMD's Windows
   driver on the RX 7900 XTX and the RDNA2 iGPU: the GPU gate (op parity, the
@@ -73,4 +82,4 @@ filter on `coopmat_f16`).
 - **Possible later optimization:** a 32-wide workgroup on this path leaves half
   of each wave idle. The dense subgroup GEMV (`native_gemv_sg`) runs 64 lanes
   natively there; the fork's other wave64-native kernels (`a1f58563b` and
-  follow-ups) are plan 10's S6 onwards. Speed on GCN is not measured.
+  follow-ups) are plan 10's S6 onwards.

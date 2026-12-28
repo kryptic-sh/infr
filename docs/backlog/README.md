@@ -244,7 +244,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [An RDNA4 RADV row for `attn_mrows.min_rows = 3` waits on its tolerance spread](rdna4-mrows-min-rows-row.md)
 - [Four routing tests to rerun on the RX 9060 XT under RADV](rdna4-route-tests-rerun.md)
 - [What nobody has measured on RDNA4](rdna4-unmeasured.md)
-- [The wave64 path has never run on GCN hardware here](wave64-gcn-unverified.md)
+- [The wave64 path is untested on GCN hardware here](wave64-gcn-unverified.md)
 
 ## Intel and NVIDIA GPUs
 

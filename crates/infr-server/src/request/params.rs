@@ -40,8 +40,8 @@ pub struct GenParams {
     /// this struct carries to the generator.
     pub response_format: Option<ResponseFormat>,
     /// The reply may make one tool call at most (`parallel_tool_calls: false`): the generator
-    /// sends the first complete call and drops any after it. Calls replayed in the history are
-    /// not limited by it.
+    /// sends the first complete call and drops any after it, and stops generating there where it
+    /// can tell that the call has ended. Calls replayed in the history are not limited by it.
     pub single_tool_call: bool,
     /// Where in the request's `tools` the ones stand that the reply may call and the prompt
     /// must not list ([`prompt_tools`](Self::prompt_tools)): the conversation itself defines

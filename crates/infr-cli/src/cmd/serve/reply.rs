@@ -487,21 +487,23 @@ pub(super) fn run_prepared(
                     stream.push(&prefill, &mut *od);
                     stops.opened_by_the_prompt(&prefill);
                 }
+                // Returns whether the reply has written the one call it may make.
                 let mut send =
                     |out: Vec<infr_server::TokenText>, od: &mut dyn FnMut(infr_chat::Delta)| {
                         for run in out {
                             sent += run.text.len();
                             stream.push_with_logprobs(&run.text, run.logprobs, od);
                         }
+                        stream.call_complete()
                     };
                 let stats = generate_reply(be, &prompt, max_new, None, &req, &mut |piece: &str| {
                     let piece = reply_piece(call_format, piece);
                     tokens.note(req.take_reply_tokens(), piece.len());
-                    send(stops.push(&piece, piece_logprobs(be, &req)), &mut *od);
-                    // A stop sequence hit aborts THIS sequence's decode at its next poll,
-                    // freeing the GPU slot promptly (the server's `cancel` already reaches it
-                    // through `req`).
-                    if stops.hit() {
+                    let called = send(stops.push(&piece, piece_logprobs(be, &req)), &mut *od);
+                    // A stop sequence hit, or the end of the only call the reply may make,
+                    // aborts THIS sequence's decode at its next poll, freeing the GPU slot
+                    // promptly (the server's `cancel` already reaches it through `req`).
+                    if called || stops.hit() {
                         req.abort();
                     }
                 })

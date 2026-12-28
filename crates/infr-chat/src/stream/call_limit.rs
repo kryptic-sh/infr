@@ -25,6 +25,11 @@ impl CallLimit {
         }
     }
 
+    /// Whether the reply has made a call.
+    pub(super) fn made(self) -> bool {
+        self.called
+    }
+
     /// Whether the next complete call goes out; it counts from here on.
     pub(super) fn admit(&mut self) -> bool {
         let admitted = !(self.single && self.called);

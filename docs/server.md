@@ -416,21 +416,33 @@ correct reply is: `store` (nothing is stored), `prediction`, `verbosity`,
 and `cache_control` on messages and content parts is ignored. llama.cpp's
 `grammar` is not supported either.
 
-`parallel_tool_calls: false` limits a reply to one tool call. Absent, `null` or
-`true` a reply may carry several, and a value that is not a bool answers `400`.
-The first complete call is sent; where the dialects mix, "first" takes Hermes
-calls before pipe calls (see [Streamed tool calls](#streamed-tool-calls)). Later
-ones are dropped, while text the model wrote between or after them stays in
-`content`, as does a later block that closes but does not parse as a call, with
-its markup. A call started after the first and not finished ends the reply where
-it starts: nothing from there on is sent, what reads as reasoning included. So
-does a `{` left open at the start of the text after `</think>`, once a call was
-made. A Mistral reply marked with control tokens differs: a marker that
-interrupts a later call drops that call and the reply is read on from a marker
-that starts something (`[THINK]`, `[TOOL_CALLS]`). Prose that quotes a bare
-`<tool_call>` or `<|tool_call>` after the first call reads as such a call.
-Generation is not stopped at the first call, so `usage` counts the dropped
-calls' tokens. The calls replayed in `messages` are not limited.
+`parallel_tool_calls: false` limits a reply to one tool call; the Messages
+route's `disable_parallel_tool_use` is the same limit. Absent, `null` or `true`
+a reply may carry several, and a value that is not a bool answers `400`.
+
+Generation stops once the first call is written whole, so `usage` counts only
+what was generated, and the reply ends where the generation did. That is when a
+`<tool_call>` or `<|tool_call>` block closes and parses as a call, or when a
+call marked with Mistral's control tokens or a harmony call ends. Some replies
+are generated to their own end: a bare-JSON call, which is one only if no text
+follows it (where thinking is on, a `<think>` after it settles the call, and
+generation stops there); a call written after an opener that never closes; and a
+`response_format` reply, whose grammar may admit several calls.
+
+More can still be generated past the first complete call, in those replies or in
+the step that ended it. Where the dialects of such a reply mix, "first" takes
+Hermes calls before pipe calls (see
+[Streamed tool calls](#streamed-tool-calls)). Later calls are dropped, while
+text the model wrote between or after them stays in `content`, as does a later
+block that closes but does not parse as a call, with its markup. A call started
+after the first and not finished ends the reply where it starts: nothing from
+there on is sent, what reads as reasoning included. So does a `{` left open at
+the start of the text after `</think>`, once a call was made. A Mistral reply
+marked with control tokens differs: a marker that interrupts a later call drops
+that call and the reply is read on from a marker that starts something
+(`[THINK]`, `[TOOL_CALLS]`). Prose that quotes a bare `<tool_call>` or
+`<|tool_call>` after the first call reads as such a call. The calls replayed in
+`messages` are not limited.
 
 On `/v1/completions` the chat-only fields above are not part of the request and
 are ignored.

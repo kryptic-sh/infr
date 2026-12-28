@@ -153,12 +153,12 @@ impl std::error::Error for UnsupportedSampling {}
 /// "inherit the process default".
 ///
 /// Shared across threads by `&`: `abort` is an atomic and `gate` is an `Arc`, so the server's
-/// `on_piece` callback can latch a stop-sequence hit on the same `&RequestCtx` the decode loop is
-/// reading.
+/// `on_piece` callback can latch an abort on the same `&RequestCtx` the decode loop is reading.
 pub struct RequestCtx {
     pub(super) sampling: RequestSampling,
-    /// Latched by [`abort`](Self::abort) from inside a streaming callback (the server's
-    /// stop-sequence matcher); polled once per decoded token by the decode loop.
+    /// Latched by [`abort`](Self::abort) from inside a streaming callback (the server's, on a stop
+    /// sequence or the end of the only tool call); polled once per decoded token by the decode
+    /// loop.
     abort: std::sync::atomic::AtomicBool,
     /// A latch set from OUTSIDE the generation — the server's per-request cancel, which its
     /// deadline and its client-disconnect check set. Read on every poll, so it stops a prefill
@@ -363,10 +363,11 @@ impl RequestCtx {
         })
     }
 
-    /// Ask the running decode loop to stop after the current token — the stop-sequence hit. Called
-    /// from inside the `on_piece` callback (which returns `()` and so has no other way to say
-    /// "done"). `Relaxed` is enough: the decode loop polls the SAME atomic and the callback runs
-    /// inline on the decode thread; there is no other data to publish.
+    /// Ask the running decode loop to stop after the current token: a stop-sequence hit, or the
+    /// end of the only tool call the reply may make. Called from inside the `on_piece` callback
+    /// (which returns `()` and so has no other way to say "done"). `Relaxed` is enough: the
+    /// decode loop polls the SAME atomic and the callback runs inline on the decode thread; there
+    /// is no other data to publish.
     pub fn abort(&self) {
         self.abort.store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -446,8 +447,9 @@ impl RequestCtx {
 ///    properly. ORing it in HERE is what makes every pre-existing poll site (the chained-decode
 ///    loop, the per-token loop, the grammar-constrained loop, the prefill chunk loop) honour
 ///    Ctrl-C for free, on Vulkan, Metal and CPU alike, with no new plumbing;
-/// 2. this ONE sequence's abort latch ([`RequestCtx::abort`]) — the `serve` stop-sequence hit,
-///    which must stop request A without touching request B.
+/// 2. this ONE sequence's abort latch ([`RequestCtx::abort`]) — `serve`'s own stop (a stop
+///    sequence, or the end of the only tool call), which must stop request A without touching
+///    request B.
 ///
 /// A yes from the first is kept on `req` ([`RequestCtx::cut_by_shutdown`]): every caller stops on
 /// a yes, so it is how `serve` tells a reply the shutdown cut from one that had ended.

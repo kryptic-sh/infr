@@ -2420,3 +2420,59 @@ fn a_json_reply_without_parallel_calls_gets_one_call() {
         assert_eq!(out.completion_tokens, 2, "the dropped call's tokens count");
     }
 }
+
+/// With `parallel_tool_calls: false` the generation ends with the first call, streamed or not.
+#[test]
+fn a_reply_without_parallel_calls_stops_generating_at_its_first_call() {
+    let be = TokenScript::new(
+        &[
+            (
+                1,
+                b"",
+                "<tool_call>{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Oslo\"}}",
+            ),
+            (2, b"", "</tool_call>"),
+            (3, b"", " and"),
+            (
+                4,
+                b"",
+                "<tool_call>{\"name\":\"get_weather\",\"arguments\":{}}</tool_call>",
+            ),
+        ],
+        &[],
+    );
+    for (single, stream, tokens, calls) in [
+        (true, false, 2, 1),
+        (true, true, 2, 1),
+        (false, false, 4, 2),
+        (false, true, 4, 2),
+    ] {
+        let params = infr_server::GenParams {
+            single_tool_call: single,
+            stream,
+            ..Default::default()
+        };
+        let mut sent = 0;
+        let outcome = run_chat(
+            &be,
+            &user_hi(),
+            Some(&weather_tools()),
+            None,
+            &params,
+            &Default::default(),
+            &mut |delta| {
+                if let infr_chat::Delta::ToolCall { .. } = delta {
+                    sent += 1;
+                }
+            },
+        )
+        .expect("reply");
+        assert_eq!(
+            (outcome.completion_tokens, sent),
+            (tokens, calls),
+            "single {single}, stream {stream}"
+        );
+        // Neither a stop sequence nor a length limit.
+        assert_eq!(outcome.finish, infr_server::Finish::Stop);
+    }
+}

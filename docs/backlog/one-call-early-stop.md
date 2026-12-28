@@ -1,21 +1,15 @@
-# Stop the decode at the first call when a reply may make one
+# Stop a `response_format` reply at its first call
 
-2026-12-27
+2026-12-28
 
-With `parallel_tool_calls: false` the calls after the first are dropped from the
-reply (`CallLimit` in `infr-chat`), but the model goes on generating them: the
-client waits for tokens it never sees, and `usage` counts them.
+A free reply with `parallel_tool_calls: false` stops at its first call. A
+`response_format` reply that takes the tool-call branch does not: the grammar
+(`infr-llama`'s `grammar/request.rs`) admits one or more `<tool_call>` blocks
+whatever the request says, so later calls are generated, dropped by
+`ConstrainedReply` and counted in `usage`
+(`a_json_reply_without_parallel_calls_gets_one_call` pins the count).
 
-Stopping needs the splitter to say, while the reply streams, that a call has
-closed and parses. `ChatStream` holds everything from a call's opener until the
-reply ends and settles it then, so it needs a detector for each dialect: the
-closer of a `<tool_call>` or `<|tool_call>` block that is not inside a string
-argument, the closing brace of a bare-JSON call that nothing follows, and the
-end of a Mistral call, which `MarkedStream` already knows. The generator would
-then abort as it does for a stop sequence, keeping
-`finish_reason: "tool_calls"`. A detector that fires too early cuts a good call,
-so each dialect wants a test fed one byte at a time, with the closer inside an
-argument.
-
-It also ends any text the model would have written after the call, which the
-reply keeps today.
+Limiting the grammar to one call when the request asks for one would end such a
+reply without an abort. It needs the limit passed to where the grammar is built
+(`serve/prepare.rs`), and the same for each output format's call branch that
+admits several.

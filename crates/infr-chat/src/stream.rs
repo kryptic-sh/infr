@@ -4,6 +4,7 @@
 //! exposed the same way on every surface; a new reasoning format (e.g. channel markers) lands
 //! here once and everywhere at once.
 
+mod call_end;
 mod call_limit;
 mod harmony;
 mod marked;
@@ -11,6 +12,7 @@ mod mistral;
 mod reasoning_tokens;
 pub mod think_gate;
 
+use call_end::CallEnd;
 pub use call_limit::one_call_prefix;
 use call_limit::{CallLimit, partial_opener};
 use harmony::HarmonyStream;
@@ -100,6 +102,11 @@ pub struct ChatStream {
     marked: Option<Marked>,
     /// The calls the reply may still make ([`ChatStream::single_call`]).
     calls: CallLimit,
+    /// Where the content region the last [`ChatStream::emit`] read starts, `None` while there
+    /// is none.
+    content_at: Option<usize>,
+    /// The search for the end of the one call ([`ChatStream::call_complete`]).
+    call_end: CallEnd,
 }
 
 use reasoning_tokens::Ranges;
@@ -315,6 +322,8 @@ impl ChatStream {
             marked,
             leading_ws: 0,
             calls: CallLimit::default(),
+            content_at: None,
+            call_end: CallEnd::default(),
         }
     }
 
@@ -569,6 +578,7 @@ impl ChatStream {
         // from after the thought marker to the final-answer marker, content after it. While the
         // head could still be a forming marker, hold everything back.
         const FINAL: &str = "<channel|>";
+        self.content_at = None;
         if let Some(hm) = channel_thought_head(&self.raw) {
             let (r_end, hold, c_start) = match self.cur_final.find(&self.raw, FINAL) {
                 Some(f) => (f, false, Some(f + FINAL.len())),
@@ -668,6 +678,7 @@ impl ChatStream {
     /// Stream the content region starting at `cs` up to its first tool-call opener. On the final
     /// flush the stretch from that opener on is settled ([`settle_held`]).
     fn emit_content(&mut self, cs: usize, final_flush: bool, out: &mut Sink<'_>) {
+        self.content_at = Some(cs);
         let tool_open = self.tool_open_at(cs, final_flush).filter(|&t| t >= cs);
         let (c_end, hold) = match tool_open {
             Some(t) => (t, false),

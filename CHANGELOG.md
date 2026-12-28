@@ -58,6 +58,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   carries the template's message as one line of up to 512 characters, a cut one
   ending in `…`, and leaves it out where it reads as an unsupported parameter,
   which a client takes as "drop the field".
+- **`infr_server::GenParams` gains `messages_api` and
+  `thinking_beside_effort`**, set on the Messages route: the generator then
+  folds a later system message where the chat template takes none, and leaves
+  out reasoning the model cannot follow (`PreparedRequest::ignoring`) instead of
+  refusing it.
 - **`infr_server::GenParams` gains `stop_outside_reasoning`**, which matches the
   stop sequences only outside the reply's reasoning. The chat and completions
   routes leave it off.
@@ -97,8 +102,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   that holds none, such as a PDF, becomes a note too. Claude Code's attribution
   line is left out of `system`. Stop sequences are matched only outside
   reasoning, and a system message inside `messages` takes `clear_at` and an
-  effort of its own. The API key is also taken from `x-api-key`, on every route
-  that needs one
+  effort of its own. Where the chat template takes a system message only at the
+  start, a later one is folded into the turn beside it between `<system>` tags.
+  A `thinking` or `output_config.effort` the model cannot follow is left out and
+  logged once, not refused. The API key is also taken from `x-api-key`, on every
+  route that needs one
   ([`docs/server.md`](docs/server.md#messages-the-anthropic-api)).
 
 ### Changed

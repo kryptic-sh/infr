@@ -105,7 +105,8 @@ curl -s localhost:8080/v1/chat/completions \
 prefix cache (common-prefix diff), tool calling, `logprobs`, structured output,
 `reasoning_effort`, optional API keys, and `/v1/models`, `/health`, `/metrics`,
 `/status`. Anthropic-API clients have `/v1/messages`, streamed or not, and
-`/v1/messages/count_tokens` ([`docs/server.md`](docs/server.md)).
+`/v1/messages/count_tokens` ([`docs/server.md`](docs/server.md)), Claude Code
+among them ([Using Claude Code](docs/server.md#using-claude-code)).
 
 Everything else is one typed value resolved from four layers, later wins:
 `defaults < TOML < INFR_* env < CLI flags / --set`. The config file is the first

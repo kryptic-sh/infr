@@ -86,6 +86,7 @@ impl Prompt for ChatPrompt {
         Ok(prepared.map(|p| Counted {
             tokens: p.prompt_tokens,
             max: p.context_length,
+            ignored_fields: p.ignored_fields.clone(),
             ready: p,
         }))
     }

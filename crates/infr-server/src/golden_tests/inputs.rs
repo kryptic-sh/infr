@@ -144,6 +144,8 @@ async fn every_sampling_field_reaches_the_generator() {
         stop: vec!["END".into(), "STOP".into()],
         stop_outside_reasoning: false,
         response_format,
+        messages_api: false,
+        thinking_beside_effort: false,
         tenant: None,
         stream: false,
     };

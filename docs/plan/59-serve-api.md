@@ -94,9 +94,10 @@ order; 6 and 7 can overlap 4 and 5; Responses needs 5 to 7 only.
 8. **Messages, not streamed,** `count_tokens`, and sign-in by `x-api-key`
    **(done)**.
 9. **Messages streamed,** with early headers and pings **(done)**.
-10. **Claude Code:** attribution, `document` and `search_result` blocks
-    **(done)**; folding, tool references, recorded requests, prefix-reuse tests
-    and the guide are open.
+10. **Claude Code:** attribution, `document` and `search_result` blocks and
+    folding later system messages, with reasoning a model cannot follow left out
+    **(done)**; the guide is begun; tool references, recorded requests and
+    prefix-reuse tests are open.
 11. **`infr claude <model>`** (D3).
 12. **Responses, not streamed,** and both `input_tokens` routes.
 13. **Responses streamed,** Codex's recorded requests, the guide.

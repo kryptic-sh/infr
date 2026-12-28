@@ -49,6 +49,8 @@ pub struct Counted<T> {
     pub tokens: u32,
     /// The longest prompt the model accepts, where it is known.
     pub max: Option<u32>,
+    /// The request fields preparation left out, which the model cannot follow.
+    pub ignored_fields: Vec<&'static str>,
     pub ready: T,
 }
 
@@ -117,8 +119,16 @@ pub async fn admit<P: Prompt>(
         .as_ref()
         .ok()
         .and_then(|c| c.as_ref().map(|c| c.tokens));
+    if let Ok(Some(counted)) = &counted {
+        for field in &counted.ignored_fields {
+            entry.warn_ignored(field);
+        }
+    }
     let checked = counted.and_then(|counted| {
-        let Some(Counted { tokens, max, ready }) = counted else {
+        let Some(Counted {
+            tokens, max, ready, ..
+        }) = counted
+        else {
             return Ok(None);
         };
         if let Some(fault) = prompt.count_fault(tokens) {

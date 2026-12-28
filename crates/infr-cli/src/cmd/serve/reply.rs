@@ -288,6 +288,8 @@ pub(super) struct Prepared {
     call_format: infr_chat::OutputFormat,
     /// The request's declared tools, which a forced call's name is read against.
     declared: infr_chat::ToolSchemas,
+    /// The request fields left out of the prompt, which the model cannot follow.
+    pub(super) ignored_fields: Vec<&'static str>,
 }
 
 /// Render the request's prompt and build the constraint it needs.
@@ -330,14 +332,29 @@ pub(super) fn prepare(
         )
     };
     let forced = infr_llama::grammar::forces_tool_call(tools, tool_choice);
+    // Folded here, once, so that every render below is of the same history.
+    let folded;
+    let messages = if params.messages_api
+        && messages.iter().skip(1).any(|m| m.role == "system")
+        && be.renderer().takes_later_system() == Some(false)
+    {
+        folded = infr_chat::fold_system_messages(messages);
+        &folded[..]
+    } else {
+        messages
+    };
     // What the request asks of the reasoning is checked whatever the reply is held to, though
     // only a free reply reasons.
-    let thinking = match params.thinking {
+    let thinking::Resolved {
+        mut thinking,
+        mut ignored_fields,
+    } = match params.thinking {
         Some(ask) => {
             let free = !forced && params.response_format.is_none();
-            thinking::resolve(be.renderer(), ask, free)?
+            let beside = params.thinking_beside_effort;
+            thinking::resolve(be.renderer(), ask, free, params.messages_api, beside)?
         }
-        None => None,
+        None => thinking::Resolved::default(),
     };
     // Each constraint is checked for first and compiled second: a backend that cannot apply one
     // is refused before any grammar is built for it.
@@ -359,6 +376,7 @@ pub(super) fn prepare(
             plan: Plan::ForcedTool(constraint),
             call_format,
             declared: declared(),
+            ignored_fields,
         });
     }
     let calls = tools
@@ -366,11 +384,32 @@ pub(super) fn prepare(
         .map(infr_chat::ToolSchemas::from_tools);
     let Some(format) = &params.response_format else {
         let renderer = be.renderer();
-        let prompt = match thinking {
+        let render = |thinking| match thinking {
             Some(thinking) => renderer.render_as(messages, tools, thinking),
             None => renderer.render(messages, tools),
-        }
-        .map_err(|e| level_or_messages_refused(renderer, messages, tools, params.thinking, e))?;
+        };
+        let prompt = if params.messages_api {
+            let thinks = infr_chat::thinking_enabled(renderer.engine_cfg());
+            let support = || renderer.thinking_support();
+            let (prompt, kept) = render_without_what_fails(render, thinking, thinks, support)?;
+            if let Some(ask) = params.thinking.filter(|_| kept != thinking) {
+                // Without a level left, `thinking` is left out with the effort.
+                let beside = kept.is_none() && params.thinking_beside_effort;
+                let other = beside.then_some(thinking::THINKING_FIELD);
+                for field in std::iter::once(ask.field).chain(other) {
+                    if !ignored_fields.contains(&field) {
+                        ignored_fields.push(field);
+                    }
+                }
+            }
+            thinking = kept;
+            prompt
+        } else {
+            render(thinking).map_err(|e| {
+                let ask = params.thinking;
+                level_or_messages_refused(renderer, messages, tools, ask, e)
+            })?
+        };
         let thinking = thinking.map_or_else(
             || infr_chat::thinking_enabled(renderer.engine_cfg()),
             |t| t != infr_chat::Thinking::Off,
@@ -383,6 +422,7 @@ pub(super) fn prepare(
             },
             call_format,
             declared: Default::default(),
+            ignored_fields,
         });
     };
     need_constraint("response_format")?;
@@ -399,6 +439,7 @@ pub(super) fn prepare(
         plan: Plan::Json { constraint, calls },
         call_format,
         declared: Default::default(),
+        ignored_fields,
     })
 }
 
@@ -472,6 +513,54 @@ fn level_or_messages_refused(
     }
 }
 
+/// Whether `e` is an error of the template's own, which the same render would meet again.
+fn is_template_error(e: &anyhow::Error) -> bool {
+    matches!(
+        e.downcast_ref::<infr_chat::TemplateError>(),
+        Some(infr_chat::TemplateError::Render(e)) if !e.is_transient()
+    )
+}
+
+/// The Messages route's render of a free reply's prompt, with `thinking` asked of `render`.
+/// Where the template fails on that and renders the same messages without it, they are rendered
+/// so: the level alone left out first, then all that was asked. Returns the prompt and what it
+/// still asks.
+///
+/// `thinks` is what a render that asks nothing tells the template (`sampling.think`), and
+/// `support` is what the template does with the variables: together they say when such a render
+/// would repeat one that failed.
+///
+/// # Errors
+///
+/// As [`template_refused`] words the last failure. A render that got no answer is the last one.
+pub(super) fn render_without_what_fails(
+    mut render: impl FnMut(Option<infr_chat::Thinking>) -> anyhow::Result<String>,
+    thinking: Option<infr_chat::Thinking>,
+    thinks: bool,
+    support: impl FnOnce() -> Option<std::sync::Arc<infr_chat::ThinkingSupport>>,
+) -> anyhow::Result<(String, Option<infr_chat::Thinking>)> {
+    let mut e = match render(thinking) {
+        Ok(prompt) => return Ok((prompt, thinking)),
+        Err(e) => e,
+    };
+    let Some(mut tried) = thinking.filter(|_| is_template_error(&e)) else {
+        return Err(template_refused(e));
+    };
+    if matches!(tried, infr_chat::Thinking::On { effort: Some(_) }) {
+        tried = infr_chat::Thinking::On { effort: None };
+        match render(Some(tried)) {
+            Ok(prompt) => return Ok((prompt, Some(tried))),
+            Err(bare) => e = bare,
+        }
+    }
+    let plain = infr_chat::ThinkingVars::flag(thinks);
+    if !is_template_error(&e) || tried.vars(support().as_deref()) == plain {
+        return Err(template_refused(e));
+    }
+    let prompt = render(None).map_err(template_refused)?;
+    Ok((prompt, None))
+}
+
 /// A grammar the engine refused, as the [`infr_server::ParamError`] naming the request field at
 /// fault — `tools` when a tool's schema is, else `param`; any other error as is.
 fn grammar_rejected(e: anyhow::Error, param: &'static str) -> anyhow::Error {
@@ -505,11 +594,13 @@ pub(super) fn prepare_for_server(
     let prepared = prepare(be, messages, tools, tool_choice, params)?;
     let n = be.renderer().count_tokens(&prepared.prompt)?;
     let saturate = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let ignored_fields = prepared.ignored_fields.clone();
     Ok(infr_server::PreparedRequest::new(
         saturate(n),
         be.max_prompt_tokens().map(saturate),
         prepared,
-    ))
+    )
+    .ignoring(ignored_fields))
 }
 
 /// The OpenAI chat body for a caller that did not prepare the request: [`prepare`] it, then
@@ -559,6 +650,7 @@ pub(super) fn run_prepared(
         plan,
         call_format,
         declared,
+        ignored_fields: _,
     } = prepared;
     // The request's `max_tokens`/`max_completion_tokens` wins; `sampling.max_new` is the
     // server-side default for requests that don't set one (see `GenBackend::max_new_default`).

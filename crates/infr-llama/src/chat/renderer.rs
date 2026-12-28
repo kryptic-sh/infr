@@ -197,6 +197,12 @@ impl OaiRenderer {
         infr_chat::thinking_support(self.template()?)
     }
 
+    /// Whether the chat template renders a system message that follows other turns where it
+    /// stands, `None` where it is not known (see [`infr_chat::takes_later_system`]).
+    pub fn takes_later_system(&self) -> Option<bool> {
+        infr_chat::takes_later_system(self.template()?)
+    }
+
     /// Whether the model may reason, by its template and vocabulary
     /// (see [`infr_chat::may_reason`]).
     pub fn may_reason(&self) -> bool {

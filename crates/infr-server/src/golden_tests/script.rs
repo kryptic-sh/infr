@@ -50,6 +50,8 @@ pub struct Script {
     pub(super) hold_preparing: Option<(Sender<()>, Mutex<Receiver<()>>)>,
     /// Preparation panics with this message.
     pub(super) panics_preparing: Option<&'static str>,
+    /// Preparation leaves out the field that asked for reasoning.
+    pub(super) ignores_thinking: bool,
     /// Preparation refuses `response_format` with this message.
     pub(super) refuses: Option<&'static str>,
     /// Every call, in order.
@@ -78,6 +80,7 @@ impl Default for Script {
             unready: None,
             hold_preparing: None,
             panics_preparing: None,
+            ignores_thinking: false,
             refuses: None,
             seen: Arc::default(),
             hold: None,
@@ -217,9 +220,15 @@ impl ChatGenerator for Script {
             prompt: String::new(),
             params: params.clone(),
         });
+        let ignored: Vec<&str> = params
+            .thinking
+            .filter(|_| self.ignores_thinking)
+            .map(|ask| ask.field)
+            .into_iter()
+            .collect();
         Ok(self
             .prepared()?
-            .map(|n| PreparedRequest::new(n, Some(SCRIPT_CONTEXT), ())))
+            .map(|n| PreparedRequest::new(n, Some(SCRIPT_CONTEXT), ()).ignoring(ignored)))
     }
 
     fn prepare_completion(&self, prompt: &str) -> anyhow::Result<Option<(u32, Option<u32>)>> {

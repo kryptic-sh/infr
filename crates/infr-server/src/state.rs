@@ -1,6 +1,11 @@
 //! The hosted models and the state every handler shares.
 
-use std::{net::SocketAddr, sync::Arc, time::Instant};
+use std::{
+    collections::HashSet,
+    net::SocketAddr,
+    sync::{Arc, Mutex, PoisonError},
+    time::Instant,
+};
 
 use infr_core::config::Config;
 use tokio::sync::Semaphore;
@@ -34,6 +39,8 @@ pub struct ModelEntry {
     /// competing with generation. The model can generate no more than `capacity` requests at
     /// once, so preparing more than that at once only prepares work that must wait anyway.
     pub(crate) prepares: Arc<Semaphore>,
+    /// The request fields this model has been said to ignore.
+    ignored_fields: Arc<Mutex<HashSet<&'static str>>>,
 }
 
 impl ModelEntry {
@@ -45,6 +52,27 @@ impl ModelEntry {
             slots: Arc::new(Semaphore::new(capacity)),
             capacity,
             prepares: Arc::new(Semaphore::new(capacity)),
+            ignored_fields: Arc::default(),
+        }
+    }
+
+    /// Log that a request's value of `field` was left out, the first time for this model: a
+    /// client that sends it sends it with every request.
+    pub(crate) fn warn_ignored(&self, field: &'static str) {
+        // The set stays whole whatever panicked while it was locked.
+        // Not held while the line is written.
+        let first = self
+            .ignored_fields
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(field);
+        if first {
+            tracing::warn!(
+                model = &*self.id,
+                field,
+                "left out a request's value that the model cannot follow; not logged again for \
+                 this model and field",
+            );
         }
     }
 

@@ -16,11 +16,13 @@ mod format;
 mod generation;
 mod logprob;
 mod markers;
+mod probe;
 mod pyformat;
 mod pystr;
 mod pyvalue;
 mod reasoning;
 mod stream;
+mod system_turns;
 mod template;
 mod thinking;
 mod tojson;
@@ -33,6 +35,7 @@ pub use logprob::{TokenLogprob, TokenLogprobAlt};
 pub use markers::{Marker, MarkerIds, strip_markers};
 pub use reasoning::{split_channels, split_reasoning, split_think};
 pub use stream::{ChatStream, Delta, REASONING_WS_MAX_BYTES, prompt_prefills_think};
+pub use system_turns::{fold_system_messages, takes_later_system};
 #[doc(hidden)]
 pub use template::render_probe;
 pub use template::{

@@ -231,6 +231,8 @@ pub struct PreparedRequest {
     /// The longest prompt the model accepts — what OpenAI's error calls the model's "maximum
     /// context length". `None` when the generator has no fixed limit or does not know it yet.
     pub context_length: Option<u32>,
+    /// The request fields preparation left out, which the server logs.
+    pub(crate) ignored_fields: Vec<&'static str>,
     state: Box<dyn std::any::Any + Send>,
 }
 
@@ -244,8 +246,18 @@ impl PreparedRequest {
         Self {
             prompt_tokens,
             context_length,
+            ignored_fields: Vec::new(),
             state: Box::new(state),
         }
+    }
+
+    /// The same request, prepared without the request's values of `fields`, which the model
+    /// cannot follow (see [`GenParams::messages_api`]). The server logs that once for each model
+    /// and field.
+    #[must_use]
+    pub fn ignoring(mut self, fields: Vec<&'static str>) -> Self {
+        self.ignored_fields = fields;
+        self
     }
 
     /// The state [`Self::new`] was given, or `None` when it is not a `T` — a request prepared by

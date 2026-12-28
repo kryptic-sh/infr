@@ -39,6 +39,7 @@ impl Prompt for TextPrompt {
             .map(|(tokens, max)| Counted {
                 tokens,
                 max,
+                ignored_fields: Vec::new(),
                 ready: (),
             }))
     }

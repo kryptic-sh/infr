@@ -42,6 +42,15 @@ pub struct GenParams {
     /// What the request asks of the model's reasoning. `None` leaves `sampling.think` in
     /// charge.
     pub thinking: Option<ThinkingAsk>,
+    /// The request is the Messages API's, whose clients send the same fields whatever the model:
+    /// a system message inside the conversation is folded into the turn beside it where the
+    /// chat template takes none there, and reasoning asked for that the model cannot give is
+    /// left out ([`PreparedRequest::ignoring`](crate::PreparedRequest::ignoring)) rather than
+    /// refused.
+    pub messages_api: bool,
+    /// The Messages API's `thinking` asked for reasoning beside an effort, which alone
+    /// [`thinking`](Self::thinking) names.
+    pub thinking_beside_effort: bool,
     /// Which client's prefix cache this request may use: the index of the API key it presented,
     /// when the prefix cache is kept apart per key; otherwise `None`, the one cache every request
     /// shares. An index, never the key, so nothing that logs or reports it can leak the token.
@@ -151,8 +160,10 @@ impl GenParams {
             logprobs,
             top_logprobs,
             stop,
-            // The Messages route's own, which sets it.
+            // The Messages route's own, which sets them.
             stop_outside_reasoning: false,
+            messages_api: false,
+            thinking_beside_effort: false,
             response_format: ResponseFormat::from_request(req.response_format.as_ref())?,
             single_tool_call: parse_single_tool_call(req.parallel_tool_calls.as_ref())?,
             thinking: super::thinking::parse(

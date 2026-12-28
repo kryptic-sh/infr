@@ -46,7 +46,7 @@ fn backend(template: &str) -> ScriptBackend {
 }
 
 /// A backend over a model with no reasoning marker anywhere.
-fn unreasoning_backend() -> ScriptBackend {
+pub(super) fn unreasoning_backend() -> ScriptBackend {
     use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
     let model = SyntheticModel {
         meta: vec![

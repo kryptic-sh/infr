@@ -10,16 +10,12 @@
 //! told it: where it raises on `none` and has no switch in the flag, whether it can be switched
 //! off is not known.
 
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, LazyLock};
+use std::time::Instant;
 
 use crate::RenderError;
+use crate::probe::{self, ProbeError};
 use crate::template::render_probe;
-
-/// The most templates whose support is kept. A process hosts a few models, so a full cache is
-/// emptied rather than ordered.
-const THINKING_SUPPORT_CAPACITY: usize = 64;
 
 /// How much of a message a template raised is kept and repeated, in characters.
 pub const TEMPLATE_MESSAGE_CAPACITY: usize = 512;
@@ -34,13 +30,6 @@ pub fn bounded_message(message: &str) -> String {
     }
     kept
 }
-
-/// How long all the renders of one probe may take together. A real template takes milliseconds
-/// for each; this is far short of what one render of a long conversation may take.
-const PROBE_TIME_MAX: Duration = Duration::from_secs(10);
-
-/// How long after a probe that got no answer the next one is tried.
-const PROBE_RETRY_DELAY: Duration = Duration::from_secs(60);
 
 /// The effort that is no [`Effort`]: the one some templates switch reasoning off with.
 const NO_EFFORT: &str = "none";
@@ -201,17 +190,7 @@ pub fn may_reason(template: Option<&str>, probed: bool, vocabulary_opens: bool) 
         })
 }
 
-/// What is kept of one template's probe.
-#[derive(Clone)]
-enum Probed {
-    Known(Arc<ThinkingSupport>),
-    /// The template's own error ends every probe of it.
-    Unknowable,
-    /// A probe got no answer; none is tried before this.
-    NotBefore(Instant),
-}
-
-type Cache = Mutex<HashMap<String, Probed>>;
+type Cache = probe::Cache<Arc<ThinkingSupport>>;
 
 static CACHE: LazyLock<Cache> = LazyLock::new(Cache::default);
 
@@ -226,68 +205,17 @@ pub fn thinking_support(template: &str) -> Option<Arc<ThinkingSupport>> {
     })
 }
 
-fn lock(cache: &Cache) -> MutexGuard<'_, HashMap<String, Probed>> {
-    cache
-        .lock()
-        .expect("nothing panics while this lock is held: it only reads and edits the map")
-}
-
 /// [`thinking_support`] over `cache` at the instant `now`, rendering with `render`, which is told
-/// when the probe's time is up. No lock is held while it renders, so two requests may probe one
-/// template at once.
+/// when the probe's time is up (see [`probe::cached`]).
 fn support_in(
     cache: &Cache,
     template: &str,
     now: Instant,
-    mut render: impl FnMut(ThinkingVars, Instant) -> Result<String, RenderError>,
+    render: impl FnMut(ThinkingVars, Instant) -> Result<String, RenderError>,
 ) -> Option<Arc<ThinkingSupport>> {
-    match lock(cache).get(template) {
-        Some(Probed::Known(support)) => return Some(support.clone()),
-        Some(Probed::Unknowable) => return None,
-        Some(Probed::NotBefore(at)) if now < *at => return None,
-        Some(Probed::NotBefore(_)) | None => {}
-    }
-    let deadline = now + PROBE_TIME_MAX;
-    let probed = probe(|vars| {
-        // A render is not stopped half way here, only the next one not started.
-        if Instant::now() >= deadline || infr_core::shutdown::shutdown_requested() {
-            return Err(ProbeError::NoAnswer);
-        }
-        render(vars, deadline).map_err(ProbeError::from)
-    });
-    let (kept, support) = match probed {
-        Ok(support) => {
-            let support = Arc::new(support);
-            (Probed::Known(support.clone()), Some(support))
-        }
-        Err(ProbeError::NoAnswer) => (Probed::NotBefore(now + PROBE_RETRY_DELAY), None),
-        Err(ProbeError::Raised(_) | ProbeError::Failed) => (Probed::Unknowable, None),
-    };
-    let mut cache = lock(cache);
-    if cache.len() >= THINKING_SUPPORT_CAPACITY {
-        cache.clear();
-    }
-    cache.insert(template.to_owned(), kept);
-    support
-}
-
-/// Why a render of the probe gave no prompt.
-enum ProbeError {
-    /// The template's `raise_exception`, with its message.
-    Raised(String),
-    /// Another error of the template's own.
-    Failed,
-    NoAnswer,
-}
-
-impl From<RenderError> for ProbeError {
-    fn from(e: RenderError) -> Self {
-        match e.raised() {
-            Some(message) => Self::Raised(message.to_owned()),
-            None if e.transient => Self::NoAnswer,
-            None => Self::Failed,
-        }
-    }
+    probe::cached(cache, template, now, render, |render| {
+        probe(render).map(Arc::new)
+    })
 }
 
 /// The prompt with reasoning off and `effort`, `None` where the template raises on it.

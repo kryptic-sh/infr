@@ -569,6 +569,7 @@ async fn the_sampling_fields_reach_the_generator() {
             stop: vec!["END".into()],
             stop_outside_reasoning: true,
             single_tool_call: true,
+            messages_api: true,
             ..GenParams::default()
         }
     );

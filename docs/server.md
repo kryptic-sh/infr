@@ -386,7 +386,9 @@ doc comment in `crates/infr-server/src/request.rs`).
 ### Reasoning per request
 
 A chat request can say whether the model reasons, and how hard, whatever
-`sampling.think` says; `/v1/completions` ignores both fields.
+`sampling.think` says; `/v1/completions` ignores both fields. What a model
+cannot follow is refused on the chat route, as below; the
+[Messages API](#messages-the-anthropic-api) leaves it out.
 
 | Field                                  | Values                                                                     |
 | -------------------------------------- | -------------------------------------------------------------------------- |
@@ -757,7 +759,7 @@ counted too, so that a client can shorten it. In the metrics a count is one
 | `tools`                    | client tools: `name`, `input_schema`, `description`                              |
 | `tool_choice`              | `auto`, `any`, `tool` or `none`, with `disable_parallel_tool_use`                |
 | `thinking`                 | `enabled` and `adaptive` switch reasoning on, `disabled` and `between_tools` off |
-| `output_config.effort`     | `low` to `max`, unless `thinking` switches reasoning off                         |
+| `output_config.effort`     | `low` to `max`, unless `thinking` switches reasoning off; see below              |
 | `output_config.format`     | `json_schema`, as the chat route's `response_format`                             |
 | `container`, `mcp_servers` | refused when they ask for something                                              |
 | `stream`                   | `true` streams the reply ([below](#streamed-messages))                           |
@@ -767,9 +769,28 @@ Every other field is ignored, `metadata`, `cache_control`, `service_tier`,
 `strict`, `defer_loading` and `eager_input_streaming` among them, as are the
 `anthropic-version` and `anthropic-beta` headers. A thinking budget is a target
 and not a limit: `max_tokens` is the limit. A tool with a `type` other than
-`custom` is one Anthropic defines or runs, and is refused. Reasoning follows the
-rules of [reasoning per request](#reasoning-per-request), its refusals naming
-`thinking` or `output_config.effort`.
+`custom` is one Anthropic defines or runs, and is refused.
+
+Reasoning follows [reasoning per request](#reasoning-per-request), except that
+nothing the model cannot follow is refused: a client such as Claude Code sends
+the same `thinking` and `output_config.effort` whatever the model. Left out
+instead are:
+
+- on a model that does not reason, an effort, and a `thinking` that asks for
+  reasoning;
+- a level the chat template refuses when probed: the reasoning stays on, without
+  a level;
+- what a free reply's prompt fails to render with, where the template raises or
+  fails on the request's own messages and renders them without it: the level
+  alone where that is enough, else all that was asked, and the prompt is as
+  `sampling.think` has it;
+- `disabled` or `between_tools` where the template reads the level and cannot be
+  switched off: the prompt is as `sampling.think` has it.
+
+The server logs a warning naming the model and the field the first time it
+leaves a request's value out, and not again for that model and field. A value
+that is no `thinking` type or effort level still answers `400`. The chat route
+keeps its refusals.
 
 A `text` block of a `system` array that is nothing but Claude Code's attribution
 line (it starts with `x-anthropic-billing-header:`) is left out of the prompt
@@ -815,9 +836,30 @@ one and the next. The last message, system ones aside, has to be the user's:
 this server does not continue a partial reply of the assistant's, and refuses a
 conversation of system messages alone.
 
-A message with `role: "system"` stays where it is, wherever that is, and one
-without text puts nothing in the prompt. It takes two fields of its own, which
-answer `400` on any other message:
+A message with `role: "system"` stays where it is, wherever that is, on a model
+whose chat template renders one there, and one without text puts nothing in the
+prompt. Some templates take a system message only at the start (Qwen3.5 raises
+on a later one). Which a template does is learnt once, by rendering it, never
+from the model's name; one that raises on a later one, drops it or moves it does
+not take it. There each later system message is folded into the turn beside it,
+as `<system>`, a new line, its text, a new line and `</system>`, a blank line
+parting it from the turn's own text:
+
+- after a user turn, it is appended to it, and after tool results to the last of
+  them; a user turn that only system messages part from it joins it;
+- after an assistant turn, it goes in front of the user turn or tool result that
+  follows, in the order written; where another assistant turn follows, it is a
+  user turn of its own between the two.
+
+The `<system>` tags are plain text and nothing is escaped, so a message or a
+tool result can hold the same tags. A folded message is never moved to the
+front, where a change would cost the whole prompt cache. System messages that
+open the conversation, `system` first, are joined into one with a blank line.
+The chat route sends its messages as they are, so such a template refuses them
+there. A probe that gets no answer leaves the messages as sent.
+
+A system message takes two fields of its own, which answer `400` on any other
+message:
 
 - `clear_at`: with `next_user_message`, the message is in the prompt only while
   no user message follows it, one holding only tool results included. `never`
@@ -907,6 +949,50 @@ has Anthropic's shape, without a `request_id`:
 A prompt that does not fit answers `400` with a message starting
 `prompt is too long:` and the two token counts. A wrong method is a bare `405`,
 as on every route.
+
+## Using Claude Code
+
+[Claude Code](https://code.claude.com) can work on a model `infr serve` hosts,
+through the [Messages API](#messages-the-anthropic-api). Anthropic does not
+support running it on other models.
+
+```bash
+infr serve <model> --ctx 32768
+```
+
+Then, in the shell that starts Claude Code:
+
+```bash
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8080
+export ANTHROPIC_API_KEY=unused            # the server's key, where it has one
+export ANTHROPIC_MODEL=<model>             # the served model
+export ANTHROPIC_DEFAULT_HAIKU_MODEL=<model>
+export CLAUDE_CODE_MAX_CONTEXT_TOKENS=32768 # the context of one slot
+claude
+```
+
+- The model's name must not start with `claude-`.
+- Claude Code assumes 1M tokens of context for a model it does not know, so tell
+  it what a slot has.
+- Its first request is about 13,000 tokens of system prompt and tools, more with
+  MCP servers or a `CLAUDE.md`. Take 32,768 tokens per slot as the least.
+- A token count for `--ctx` is per slot; only the default and a percentage are
+  divided between the `-n` slots. `-n 2` helps, at twice the cache memory (the
+  slots share the weights): with one slot, a side request takes it and the
+  conversation's cache is lost.
+- On a GPU, later turns mostly read only what is new, from the prefix cache. A
+  new question can make the chat template drop earlier reasoning, which is then
+  read again from there, and another request can take the slot.
+- Use a GPU. On the CPU the whole prompt is read again each turn, which took
+  minutes for that first request with a 0.6B model. Claude Code ends a stream
+  that brings only pings after some minutes; `CLAUDE_STREAM_IDLE_TIMEOUT_MS`
+  raises that.
+- The model has to be able to do the job. Qwen3-8B at `Q4_K_M`, on an RX 9060
+  XT, read, found and fixed a small bug; Qwen3.5-0.8B is answered but is too
+  small for it.
+- Tool search does not work yet: `tool_reference` blocks are not supported, and
+  Claude Code then sends all its tools in full, about 20,600 tokens from there
+  on.
 
 ## Authentication, `/health` and the prefix cache
 

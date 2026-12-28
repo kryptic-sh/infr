@@ -110,6 +110,62 @@ async fn a_request_logs_its_arrival_and_its_end() {
     }
 }
 
+/// A client sends the same fields with every request, so what a model cannot follow is said the
+/// first time only, for each model and field, by the count as by a reply.
+#[tokio::test]
+async fn an_ignored_field_is_logged_once_for_each_model_and_field() {
+    capture_log();
+    let script = || Script {
+        prompt: Some(11),
+        ignores_thinking: true,
+        ..Script::default()
+    };
+    let config = Arc::new(Config::default());
+    let models = ["log-ignored-a", "log-ignored-b"];
+    let state = AppState::multi(
+        models
+            .map(|model| (model.to_owned(), Arc::new(script()) as _, 1))
+            .into(),
+        config,
+    );
+    let router = build_router(state);
+    let fields = [
+        r#""thinking":{"type":"disabled"}"#,
+        r#""output_config":{"effort":"high"}"#,
+    ];
+    for model in models {
+        for field in fields {
+            let body = format!(
+                r#"{{"model":"{model}","max_tokens":9,{field},"messages":[{{"role":"user","content":"SECRET"}}]}}"#
+            );
+            for path in ["/v1/messages/count_tokens", "/v1/messages", "/v1/messages"] {
+                let reply = Reply::read(router.clone(), post(path, body.clone())).await;
+                assert_eq!(reply.status(), 200, "{}", reply.0);
+            }
+        }
+    }
+    let lines = logged();
+    for model in models {
+        let said: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.contains("left out a request's value"))
+            .filter(|l| l.contains(&format!("model={model:?} ")))
+            .collect();
+        let [first, second] = said[..] else {
+            panic!("one line for each field: {said:?}");
+        };
+        assert!(first.contains(r#"field="thinking" "#), "{first}");
+        assert!(
+            second.contains(r#"field="output_config.effort" "#),
+            "{second}"
+        );
+        for line in said {
+            assert!(line.contains("level=WARN "), "{line}");
+            assert!(!line.contains("SECRET") && !line.contains("high"), "{line}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_generator_that_cannot_count_logs_no_prompt_tokens() {
     let body = r#"{"model":"log-uncounted","prompt":"Once"}"#;

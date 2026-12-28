@@ -4,6 +4,7 @@ use std::time::SystemTime;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::probe::{PROBE_CACHE_CAPACITY, PROBE_RETRY_DELAY, PROBE_TIME_MAX, lock};
 use crate::template::render_template_vars;
 
 const QWEN3: &str = include_str!("../tests/fixtures/qwen3_chat_template.jinja");
@@ -285,11 +286,11 @@ fn a_template_that_refuses_the_probe_is_not_known() {
 #[test]
 fn the_cache_is_bounded() {
     let cache = Cache::default();
-    for i in 0..=THINKING_SUPPORT_CAPACITY {
+    for i in 0..=PROBE_CACHE_CAPACITY {
         support_in(&cache, &i.to_string(), Instant::now(), |_, _| {
             Ok(String::new())
         });
-        assert!(lock(&cache).len() <= THINKING_SUPPORT_CAPACITY);
+        assert!(lock(&cache).len() <= PROBE_CACHE_CAPACITY);
     }
 }
 

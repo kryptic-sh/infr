@@ -468,6 +468,22 @@ impl RenderError {
     pub fn raised(&self) -> Option<&str> {
         self.raised.as_deref()
     }
+
+    /// A render that got no answer, for the tests of what a caller does with one.
+    #[doc(hidden)]
+    pub fn no_answer() -> Self {
+        Self {
+            message: "the render got no answer".into(),
+            raised: None,
+            transient: true,
+        }
+    }
+
+    /// Whether the render got no answer (out of time, a worker lost or not started), which
+    /// says nothing lasting about the template; `false` for an error of the template's own.
+    pub fn is_transient(&self) -> bool {
+        self.transient
+    }
 }
 
 impl std::fmt::Display for RenderError {
@@ -875,7 +891,7 @@ pub fn render_chat_oai_thinking_with(
 
 /// Build the template's per-message dict, preserving the reasoning and tool round-trip fields the
 /// HF chat templates read (`reasoning_content`, `tool_calls`, `tool_call_id`, `name`).
-fn message_to_json(m: &ChatMessage) -> Value {
+pub fn message_to_json(m: &ChatMessage) -> Value {
     let mut obj = serde_json::Map::new();
     obj.insert("role".into(), m.role.clone().into());
     obj.insert("content".into(), m.content.clone().into());
@@ -1097,18 +1113,29 @@ pub fn render_template_vars(
     }
 }
 
-/// One render of the thinking probe's conversation, a single user turn. The clock stands at a
-/// fixed instant, so that a template that writes the time renders alike each time. Where renders
-/// go to a worker, it is answered by `deadline` or not at all. Exported for the test of that
-/// deadline.
+/// One render of the thinking probe's conversation, a single user turn, made as
+/// `render_probe_of` makes every probe's. Exported for the test of that render's deadline.
 pub fn render_probe(
     template: &str,
     thinking: ThinkingVars,
     deadline: Instant,
 ) -> Result<String, RenderError> {
+    let msgs = vec![serde_json::json!({"role": "user", "content": "hi"})];
+    render_probe_of(template, msgs, thinking, deadline)
+}
+
+/// One render of a probe's conversation `msgs`. The clock stands at a fixed instant, so that a
+/// template that writes the time renders alike each time. Where renders go to a worker, it is
+/// answered by `deadline` or not at all.
+pub fn render_probe_of(
+    template: &str,
+    msgs: Vec<Value>,
+    thinking: ThinkingVars,
+    deadline: Instant,
+) -> Result<String, RenderError> {
     let job = RenderJob {
         template,
-        msgs: vec![serde_json::json!({"role": "user", "content": "hi"})],
+        msgs,
         tools: Value::Null,
         bos_token: "",
         eos_token: "",

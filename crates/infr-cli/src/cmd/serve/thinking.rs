@@ -19,30 +19,74 @@ pub(super) const CLIENT_DROP_PHRASES: [&str; 4] = [
     "unknown parameter",
 ];
 
-/// The reasoning to render `ask` with, `None` to leave the prompt as `sampling.think` has it.
-/// `free` says that the reply is not held to a grammar, which alone switches reasoning off
-/// whatever the template can be told.
+/// The request field that asks for reasoning on or off, beside a level.
+pub(super) const THINKING_FIELD: &str = "thinking";
+
+/// What is made of a request's [`ThinkingAsk`].
+#[derive(Default)]
+pub(super) struct Resolved {
+    /// The reasoning to render with, `None` to leave the prompt as `sampling.think` has it.
+    pub(super) thinking: Option<Thinking>,
+    /// The fields that asked for what the model cannot give and was left out.
+    pub(super) ignored_fields: Vec<&'static str>,
+}
+
+impl Resolved {
+    fn render(thinking: Thinking) -> Self {
+        Self {
+            thinking: Some(thinking),
+            ignored_fields: Vec::new(),
+        }
+    }
+}
+
+/// The reasoning to render `ask` with. `free` says that the reply is not held to a grammar,
+/// which alone switches reasoning off whatever the template can be told. `ignore` leaves out
+/// what the model cannot follow instead of refusing it: a level the template refuses leaves the
+/// reasoning on without one. `beside` says that `thinking` asked for reasoning beside the level.
 ///
 /// # Errors
 ///
-/// The model does not reason and is asked for a level, its template refuses the level, or the
-/// template reads the level and shows that it cannot be told not to reason.
+/// Without `ignore`: the model does not reason and is asked for a level, its template refuses
+/// the level, or the template reads the level and shows that it cannot be told not to reason.
 pub(super) fn resolve(
     renderer: &OaiRenderer,
     ask: ThinkingAsk,
     free: bool,
-) -> Result<Option<Thinking>, ParamError> {
+    ignore: bool,
+    beside: bool,
+) -> Result<Resolved, ParamError> {
     let ThinkingAsk { thinking, field } = ask;
+    let cannot = |instead: Option<Thinking>, message: String| {
+        if ignore {
+            return Ok(Resolved {
+                thinking: instead,
+                ignored_fields: vec![field],
+            });
+        }
+        Err(ParamError {
+            param: field,
+            message,
+        })
+    };
     if !renderer.may_reason() {
+        // Whatever asks for reasoning is left out, with a level or without.
+        if ignore && matches!(thinking, Thinking::On { .. }) {
+            let other = beside.then_some(THINKING_FIELD);
+            return Ok(Resolved {
+                thinking: None,
+                ignored_fields: std::iter::once(field).chain(other).collect(),
+            });
+        }
         return match thinking {
-            Thinking::On { effort: Some(_) } => Err(ParamError {
-                param: field,
-                message: format!(
+            Thinking::On { effort: Some(_) } => cannot(
+                None,
+                format!(
                     "unsupported parameter: {field} is not supported by this model, which does \
                      not reason"
                 ),
-            }),
-            _ => Ok(None),
+            ),
+            _ => Ok(Resolved::default()),
         };
     }
     let support = renderer.thinking_support();
@@ -53,11 +97,11 @@ pub(super) fn resolve(
             },
             Some(support),
         ) => match support.refusal(effort) {
-            Some(raised) => Err(ParamError {
-                param: field,
-                message: refused_level(field, effort, support, raised),
-            }),
-            None => Ok(Some(thinking)),
+            Some(raised) => cannot(
+                Some(Thinking::On { effort: None }),
+                refused_level(field, effort, support, raised),
+            ),
+            None => Ok(Resolved::render(thinking)),
         },
         // A client sends `none` by default, so no switch is not enough to refuse it: a prompt
         // that ends inside a reasoning block has it closed, and a template that reads neither
@@ -65,22 +109,20 @@ pub(super) fn resolve(
         (Thinking::Off, Some(support))
             if free && support.reads_effort() && support.can_switch_off() == Some(false) =>
         {
-            Err(ParamError {
-                param: field,
-                message: format!("{field}: this model's chat template cannot switch reasoning off"),
-            })
+            cannot(
+                None,
+                format!("{field}: this model's chat template cannot switch reasoning off"),
+            )
         }
-        _ => Ok(Some(thinking)),
+        _ => Ok(Resolved::render(thinking)),
     }
 }
 
 /// The refusal of the `effort` that `field` asked for: the levels the template takes, or what it
 /// said where they are not told apart.
 fn refused_level(field: &str, effort: Effort, support: &ThinkingSupport, raised: &str) -> String {
-    // `none` is a value of the chat route's field alone: the Messages API switches reasoning off
-    // by `thinking`, and refuses `none` as an effort.
-    let none =
-        (field == "reasoning_effort" && support.can_switch_off() == Some(true)).then_some("none");
+    // Only the chat route refuses a level, and `none` is a value of its field.
+    let none = (support.can_switch_off() == Some(true)).then_some("none");
     let takes = match support.accepted_levels() {
         Some(levels) => {
             let levels = levels.into_iter().map(Effort::as_str);

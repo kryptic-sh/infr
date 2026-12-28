@@ -100,6 +100,7 @@ pub(super) fn parse(
         _ => e,
     })?;
     params.single_tool_call = tools.single_call;
+    params.messages_api = true;
     // As Anthropic matches them: a sequence the model writes while it reasons ends nothing.
     params.stop_outside_reasoning = true;
     let output_config = match &req.output_config {
@@ -121,6 +122,11 @@ pub(super) fn parse(
         .map(|v| effort_level(v, EFFORT_FIELD).map_err(|m| fault("output_config", m)))
         .transpose()?;
     params.thinking = thinking(req.thinking.as_ref(), message_effort.or(request_effort))?;
+    // With an effort asked for, a `thinking` that was sent switches reasoning on too.
+    params.thinking_beside_effort = req.thinking.as_ref().is_some_and(|t| !t.is_null())
+        && params
+            .thinking
+            .is_some_and(|ask| matches!(ask.thinking, Thinking::On { effort: Some(_) }));
     params.response_format = field("format").map(format).transpose()?;
     Ok(params)
 }

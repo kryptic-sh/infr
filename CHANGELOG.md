@@ -125,9 +125,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   times faster (`pp512` at depths 0, 16384 and 32768 and `pp2048` at depth 0),
   and Qwen3-0.6B's int8 prompts pass the 8,192-token deep-context accuracy check
   that the previous default failed. Other formats pay for it: Q4_0 and IQ4_XS
-  (their two-pass arms, before the fused builds below) prompts run at 0.56 to
-  0.63 of the previous speed at short context and about 0.95 at 16k, Q8_0 at
-  0.94 to 1.01, and Q4_K_M prompts of 32 or 64 tokens at about 0.83. Set
+  prompts run at 0.79 to 0.80 of the previous speed at `pp512@d0`, 0.82 to 0.83
+  at `pp2048@d0`, and 0.96 to 0.99 at 16k to 32k depth; Q8_0 at 0.94 to 1.01,
+  and Q4_K_M prompts of 32 or 64 tokens at about 0.83. Set
   `INFR_TUNE=gemm.mmq_lo@q4_0=false` (or `gemm.mmq_lo@iq4_xs=false`) to keep
   that format on one code.
 - **`gemm.mmq_lo` reads both activation codes in one `mmq` GEMM for `Q4_0` and

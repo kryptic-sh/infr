@@ -118,7 +118,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [No tolerance-gate run reaches the split-K flash prefill](split-k-flash-tolerance.md)
 - [The tolerance gate's tight cache can drop the coopmat kernels](tolerance-gate-tight-context.md)
 - [Confirm `ernie-21b-moe` tolerance gate on RX 9060 XT after VRAM settle](tolerance-gate-vram-settle.md)
-- [The tolerance harness drops most `INFR_*` settings without a word](tolerance-harness-ignores-env.md)
 - [`infr tune check` cannot pass on a latent-attention model](tune-check-latent-attention.md)
 - [Kernels that add across lanes at a width the driver picks](unpinned-subgroup-width.md)
 - [Three CPU-vs-Vulkan tests still pass or fail on a whole-vocab logit cosine](vocab-cosine-tests.md)

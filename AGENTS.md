@@ -851,8 +851,9 @@ session that learns another sends it to the orchestrator, which adds it here.
   message.
 - A switch that the program under test does not read changes nothing, without a
   word. The tolerance harness takes the device and the GPU knobs from the
-  environment and no other `INFR_*` variable, so an A/B by such a variable gave
-  the same figures twice. Compare the kernel lists of the two arms first.
+  environment and no other `INFR_*` setting, so an A/B by such a setting gave
+  the same figures twice. It now names the settings it leaves out; still compare
+  the kernel lists of the two arms first.
 - Bit-identical output on one driver says nothing about another.
 - A GPU failure that does not follow the code can be persisted driver state: try
   a run without the pipeline cache (`docs/config.md`), and keep a copy of the

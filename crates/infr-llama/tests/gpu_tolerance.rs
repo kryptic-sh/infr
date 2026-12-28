@@ -980,6 +980,54 @@ fn gate_deep_reads_infr_tol_deep_emulate_from_the_environment() {
     );
 }
 
+/// The harness's config names, once, each setting of the environment it does not take, without
+/// its value, and none that it does.
+#[test]
+fn the_harness_names_the_settings_it_leaves_out() {
+    const SELF: &str = "the_harness_names_the_settings_it_leaves_out";
+    const CHILD: &str = "left-out-settings-child";
+    if std::env::var("INFR_TEST_OWN_PROCESS_CHILD").as_deref() == Ok(CHILD) {
+        forced::env_cfg();
+        forced::env_cfg();
+        return;
+    }
+    let exe = std::env::current_exe().expect("test binary path");
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args([SELF, "--exact", "--nocapture"])
+        .env("INFR_TEST_OWN_PROCESS_CHILD", CHILD)
+        .env("INFR_FUSE_ADD", "0")
+        .env("INFR_API_KEYS", "a-secret-value")
+        .env("INFR_DEV", "Vulkan0")
+        .env("INFR_ROPE_SCALING", "file")
+        .stdin(std::process::Stdio::null());
+    let out = infr_testkit::console::no_console_window(&mut cmd)
+        .output()
+        .expect("spawn child test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{stderr}"
+    );
+    let lines: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.starts_with("harness: set but not in"))
+        .collect();
+    let [line] = lines[..] else {
+        panic!("expected the line once:\n{stderr}");
+    };
+    assert!(line.contains("INFR_FUSE_ADD"), "{line}");
+    assert!(line.contains("INFR_API_KEYS"), "{line}");
+    for unnamed in [
+        "INFR_DEV",
+        "INFR_ROPE_SCALING",
+        "INFR_TEST_OWN_PROCESS_CHILD",
+        "a-secret-value",
+    ] {
+        assert!(!line.contains(unnamed), "{line}");
+    }
+}
+
 /// A case that stops emulating a prompt loses its shadow verdict, so the list is held here:
 /// every model of the gate but GLM-4.7-Flash is emulated on all its prompts, and GLM alone has
 /// a prompt beside the gate's, which is the one it emulates.

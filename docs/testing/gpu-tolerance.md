@@ -6253,6 +6253,11 @@ Float ones with the whole cooperative-matrix tier off) were diagnosis too until
 2026-11-23; they are gated now, for gemma-3, and a default measurement runs them
 for every model.
 
+Beside the knobs above and the `rope.*` settings, no `INFR_*` setting reaches
+the config the harness builds. The first time it builds one, it names on stderr
+those set in the environment that it left out (`harness: set but not in …`, the
+names only).
+
 **A tuning value left in the environment changes a gate verdict.** `INFR_TUNE`,
 `INFR_TUNE_FILE`, `INFR_TUNE_DISABLE`, `INFR_TUNE_ROWS=0` and
 `INFR_FORCE_WAVE64` reach these tests on purpose, so a stray one is not ignored:

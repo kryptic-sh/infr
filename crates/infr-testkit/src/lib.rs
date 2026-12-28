@@ -54,8 +54,8 @@ mod temp_path;
 
 pub use attn_temp::{AttnTempCase, attn_temp_cases, check_attn_temp};
 pub use gpu_env::{
-    env_config, env_device_config, gpu_devices_or_skip_noted, gpu_or_skip, gpu_or_skip_noted,
-    honour_env, note_skip,
+    env_config, env_device_config, env_settings_left_out, gpu_devices_or_skip_noted, gpu_or_skip,
+    gpu_or_skip_noted, honour_env, note_skip,
 };
 pub use linear::{
     CaseReport, LinearCase, SweepReport, case_inputs, check_linear, run_linear, sweep_linear,

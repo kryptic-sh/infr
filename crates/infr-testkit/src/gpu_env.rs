@@ -12,9 +12,11 @@
 //! It also hosts [`env_config`], the config the environment alone loads, which GPU and CPU tests
 //! alike take their `INFR_*` knobs from, so each holds the value the CLI resolves.
 
+use std::ffi::OsString;
 use std::fmt::Display;
 use std::io::Write;
 
+use infr_core::config::manifest::KEYS;
 use infr_core::config::{Config, ConfigLayer, PartialConfig};
 
 /// The config the test environment alone loads: the shipped defaults under the environment
@@ -58,6 +60,23 @@ pub fn env_device_config() -> Config {
     env_device_config_in(&ConfigLayer::env().expect("test environment config"))
 }
 
+/// The `INFR_*` config settings among the variables named in `set` whose config path neither
+/// [`env_device_config`] takes nor `also_taken` answers for. Variables that are not config
+/// settings (test and probe knobs) are never listed.
+pub fn env_settings_left_out(
+    set: impl Iterator<Item = OsString>,
+    also_taken: impl Fn(&str) -> bool,
+) -> Vec<&'static str> {
+    let set: Vec<OsString> = set.collect();
+    KEYS.iter()
+        .filter(|key| set.iter().any(|name| name == key.env))
+        .filter(|key| {
+            key.path != DEVICE_PATH && !GPU_KNOBS.contains(&key.path) && !also_taken(key.path)
+        })
+        .map(|key| key.env)
+        .collect()
+}
+
 /// [`env_device_config`] over an environment layer the caller parsed.
 fn env_device_config_in(layer: &PartialConfig) -> Config {
     let mut cfg = Config::default();
@@ -67,6 +86,22 @@ fn env_device_config_in(layer: &PartialConfig) -> Config {
     carry_gpu_knobs(layer, &mut cfg);
     cfg
 }
+
+/// The setting [`env_device_config`] takes beside [`GPU_KNOBS`].
+const DEVICE_PATH: &str = "device.dev";
+
+/// The config paths [`carry_gpu_knobs`] takes from an environment layer. It reads a copy of the
+/// layer that holds only these, so a knob it applies and this list lacks does nothing.
+const GPU_KNOBS: &[&str] = &[
+    "kernels.vulkan.force_wave64",
+    "kernels.vulkan.coopmat",
+    "kernels.vulkan.f16",
+    "kernels.vulkan.i8_dot",
+    "kernels.vulkan.tune",
+    "kernels.vulkan.tuning.rows",
+    "kernels.vulkan.tuning.file",
+    "kernels.vulkan.tuning.disable",
+];
 
 /// The tuning-resolution settings [`carry_gpu_knobs`] carries as a layer over the helper's config:
 /// the built-in rows switch (`INFR_TUNE_ROWS`), the tuning file (`INFR_TUNE_FILE`) and the
@@ -79,7 +114,11 @@ const TUNING_LAYERED: &[&str] = &[
 
 /// [`honour_env`] over an environment layer the caller parsed.
 fn carry_gpu_knobs(layer: &PartialConfig, cfg: &mut Config) {
-    let env = Config::load_from_layers(std::slice::from_ref(layer));
+    let mut taken = PartialConfig::default();
+    for &path in GPU_KNOBS {
+        layer.copy_path_to(path, &mut taken);
+    }
+    let env = Config::load_from_layers(std::slice::from_ref(&taken));
     cfg.kernels.vulkan.force_wave64 |= env.kernels.vulkan.force_wave64;
     cfg.kernels.vulkan.coopmat &= env.kernels.vulkan.coopmat;
     cfg.kernels.vulkan.f16 &= env.kernels.vulkan.f16;
@@ -89,7 +128,7 @@ fn carry_gpu_knobs(layer: &PartialConfig, cfg: &mut Config) {
     // and leaves it alone when unset.
     let mut layered = PartialConfig::default();
     for &path in TUNING_LAYERED {
-        layer.copy_path_to(path, &mut layered);
+        taken.copy_path_to(path, &mut layered);
     }
     layered.apply(cfg);
     // The tuning settings, each stamped with the environment's level.
@@ -204,6 +243,7 @@ pub fn env_config_with_tune(settings: &[(&str, &str)]) -> Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use infr_core::config::manifest::{Grammar, NOT_KNOBS, NOT_MIGRATED};
     use infr_core::config::{TuneEntry, TuneLevel};
 
     /// The environment layer of `vars`, parsed as the process environment is.
@@ -368,6 +408,77 @@ mod tests {
             let mut cfg = Config::default();
             carry_gpu_knobs(&env_layer(&[]), &mut cfg);
             assert!(*field(&mut cfg), "{env}");
+        }
+    }
+
+    /// The settings left out of the variables `names`, with nothing else taken.
+    fn left_out(names: &[&str]) -> Vec<&'static str> {
+        env_settings_left_out(names.iter().map(OsString::from), |_| false)
+    }
+
+    /// A setting the helper config does not take is listed, whatever its value would be; the
+    /// device and the GPU knobs are not, nor is a variable that is no config setting.
+    #[test]
+    fn a_setting_the_config_does_not_take_is_listed() {
+        assert_eq!(
+            left_out(&["INFR_SEAM_REPLAY", "INFR_DEV", "HOME", "INFR_FUSE_ADD"]),
+            ["INFR_SEAM_REPLAY", "INFR_FUSE_ADD"]
+        );
+        assert!(left_out(&["INFR_DEV", "INFR_COOPMAT", "INFR_TUNE"]).is_empty());
+        let not_settings: Vec<&str> = NOT_MIGRATED
+            .iter()
+            .map(|(name, _)| *name)
+            .chain(NOT_KNOBS.iter().copied())
+            .collect();
+        assert!(left_out(&not_settings).is_empty());
+        assert!(left_out(&[]).is_empty());
+        let rope = env_settings_left_out(
+            ["INFR_ROPE_SCALE", "INFR_FUSE_ADD"]
+                .into_iter()
+                .map(OsString::from),
+            |path| path.starts_with("rope."),
+        );
+        assert_eq!(rope, ["INFR_FUSE_ADD"], "what the caller takes itself");
+    }
+
+    /// What is listed and what [`env_device_config`] applies agree for every setting: one that
+    /// is not listed changes the config, one that is listed leaves it alone. A listed switch is
+    /// tried both ways, so that one of the two differs from its default; any other listed
+    /// setting is tried at its sample, which is checked to differ from the default.
+    #[test]
+    fn every_setting_is_either_taken_or_listed() {
+        // A value that moves the setting off its default, for each one that is taken.
+        let moved = |path: &str| match path {
+            "device.dev" => "Vulkan7",
+            "kernels.vulkan.force_wave64" => "1",
+            "kernels.vulkan.coopmat" | "kernels.vulkan.f16" | "kernels.vulkan.i8_dot" => "0",
+            "kernels.vulkan.tune" => "gemv_sg.rows=4",
+            "kernels.vulkan.tuning.rows" => "0",
+            "kernels.vulkan.tuning.file" => "env-tune.toml",
+            "kernels.vulkan.tuning.disable" => "row-a",
+            other => panic!("{other} is taken: give it a value here"),
+        };
+        for path in GPU_KNOBS {
+            assert!(KEYS.iter().any(|key| key.path == *path), "{path}");
+        }
+        let base = env_device_config_in(&env_layer(&[]));
+        for key in KEYS {
+            let listed = !left_out(&[key.env]).is_empty();
+            let switch = key.grammar == Grammar::Switch;
+            let values = match (listed, switch) {
+                (false, _) => vec![moved(key.path)],
+                (true, true) => vec!["0", "1"],
+                (true, false) => vec![key.sample],
+            };
+            for value in values {
+                let layer = env_layer(&[(key.env, value)]);
+                let changed = env_device_config_in(&layer) != base;
+                assert_eq!(changed, !listed, "{}={value}", key.env);
+                if listed && !switch {
+                    let resolved = Config::load_from_layers(std::slice::from_ref(&layer));
+                    assert_ne!(resolved, Config::default(), "{}={value}", key.env);
+                }
+            }
         }
     }
 }

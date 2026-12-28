@@ -515,10 +515,32 @@ pub fn env_rope() -> infr_core::config::RopeCfg {
 /// settings ([`env_rope`]): the model under test runs the rope the reference runs, which
 /// `infr_testkit::env_device_config` does not carry (it is model math, not GPU configuration).
 pub fn env_cfg() -> EngineConfig {
+    note_settings_left_out();
     EngineConfig {
         rope: env_rope(),
         ..infr_testkit::env_device_config()
     }
+}
+
+/// Name, once a process, the settings in the environment that [`env_cfg`] does not take: an A/B
+/// by one of them would otherwise read as if it made no difference. Names only, since a value can
+/// be a secret. Written past libtest's capture, as [`infr_testkit::note_skip`] is.
+fn note_settings_left_out() {
+    static NOTED: std::sync::Once = std::sync::Once::new();
+    NOTED.call_once(|| {
+        let set = std::env::vars_os().map(|(name, _)| name);
+        // `env_rope` takes the `rope` section.
+        let left_out = infr_testkit::env_settings_left_out(set, |path| path.starts_with("rope."));
+        if !left_out.is_empty() {
+            use std::io::Write as _;
+            writeln!(
+                std::io::stderr(),
+                "harness: set but not in the tolerance harness's config: {}",
+                left_out.join(", ")
+            )
+            .expect("stderr");
+        }
+    });
 }
 
 pub fn load(path: &std::path::Path) -> SeamModel {

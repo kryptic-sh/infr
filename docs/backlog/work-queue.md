@@ -27,11 +27,11 @@ one commit and every machine runs the full round on it once. No release from
   16-row GEMV on the Xe1, which lost up to 24% of `pp16` in v0.11.0;
   `infr compare` saving each cell and stopping on a signal; the MX550's slow
   reps; the sweeps of both cards, one model at a time.
-- **mxaddict-pc:** landing; from the Windows PC, the split of the server's
-  `reply.rs`, `measure_reduction_orders` on request and the `Q2_0` warp tile
-  ([`q2-warp-prefill-gemm`](q2-warp-prefill-gemm.md)); with its cards free, the
-  RX 7900 XTX's 8B `pp512@d32768` cell for the large-activations fix, the sweeps
-  of the models that changed and its part of the full round.
+- **mxaddict-pc:** landing; next from the Windows PC's list, step 4 of "Faster
+  tests" and the server's backlog items; with its cards free, `gemm.q2_warp` on
+  the RX 7900 XTX ([`q2-warp-prefill-gemm`](q2-warp-prefill-gemm.md)), the 8B
+  `pp512@d32768` cell for the large-activations fix, the sweeps of the models
+  that changed and its part of the full round.
 
 Known red, and not from this batch: gemma-3-1b on the Raphael and the RX 7900
 XTX, documented as unstable ([`gpu-tolerance.md`](../testing/gpu-tolerance.md),
@@ -89,8 +89,6 @@ free machine takes its highest item.
    5. register spills on Xe1
       ([`xe-anv-register-spills`](xe-anv-register-spills.md));
    6. a wide `lm_head` at 2 to 4 rows (`vulkan-float-prefill-gaps`).
-
-**When a coder is free:** [`q2-warp-prefill-gemm`](q2-warp-prefill-gemm.md).
 
 **Beside the model work** (owner, 2026-12-26):
 [plan 59](../plan/59-serve-api.md), the OpenAI and Anthropic APIs in

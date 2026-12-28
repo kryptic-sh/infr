@@ -712,6 +712,44 @@ to bring both tools to one state are in the backlog
 At depth 0, another run read infr's `pp4` reps at 1313 / 1352 / 1379 MHz (p10 /
 p50 / p90) against llama.cpp's 2885 / 2916 / 2940.
 
+### What a pause does to the RX 9060 XT's clock
+
+On the RX 9060 XT under RADV the graphics clock has two levels after a pause,
+and a pause near 100 ms can end in either. Measured 2026-12-28: Qwen3-8B
+`Q4_K_M` `pp512@d16384`, infr at `56a4c56ba`, `llama-bench` at `89a6a470`, both
+with throwaway time marks and `llama-bench` patched to rewind its cache and
+busy-wait, so that both had the same pause. Eight reps a run, order A, B, B, A
+over the pauses, under `gatr perf`, 1-minute load 0.3 to 1.4. The clocks are
+`amdgpu`'s `gpu_metrics`, read every 1 ms; runs without the reader gave the same
+times.
+
+| Pause, ms | infr, ms per rep  | llama.cpp, ms per rep | infr/llama (t/s) |
+| --------: | ----------------- | --------------------- | ---------------: |
+|         0 | 376.6             | 331.5                 |            0.880 |
+|        10 | 376.3             | 330.3                 |            0.878 |
+|       100 | rises, 444 to 490 | falls, 473 to 331     |     0.68 settled |
+|      1000 | 493.2             | 472.5                 |            0.958 |
+
+- After a pause the graphics clock stays near 1790 MHz; warm it runs near 2640.
+  The memory clock is back within about 60 ms. The card draws 98 W at the low
+  level, against a cap of 160 W, so neither power nor heat holds it there.
+- infr's three segments slow down alike (27, 202 and 146 ms to 36, 264 and 188),
+  and the time outside the GPU is 1 to 3 ms a rep: the loss is not in the first
+  submit, the upload or a waiting thread.
+- The cost is once per pause, not per token: `pp2048@d16384` after 1000 ms goes
+  from 1537 to 1668 ms in infr and from 1350 to 1489 in llama.cpp. The clock
+  leaves the low level after about 495 ms of work in infr and 320 to 500 in
+  llama.cpp.
+- Why llama.cpp climbs at 100 ms and infr does not is unknown. More submits do
+  not change it (`device.submit_dispatches` at 16 and 64), and both tools
+  compute on the compute queue.
+
+**Compare a paused depth cell within one session, or by its ratio.** The same
+infr code gave 1099, 1004 and 1055 t/s on this cell in three sessions of one
+day, while two runs inside a session agreed within 0.5%. Where llama.cpp's
+restore takes about 100 ms, as for Qwen3-8B at d16384, the ratio itself is a mix
+of both levels: the sweep of that day read 0.78.
+
 ## Paging and streaming
 
 Paging and streaming (`INFR_CACHE`, `INFR_PAGER_STATS`, the size grammar): the

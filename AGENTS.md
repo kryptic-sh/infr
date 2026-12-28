@@ -1351,7 +1351,9 @@ missed in a pull request we then had to correct by hand:
     between Lagging and Winning when it crosses 1.0. How the `Run` column names
     both runs: `docs/perf/README.md`, "After a slice".
   - A cell that got more than about 3% slower, and more than its reps spread, is
-    diagnosed, not just recorded.
+    diagnosed, not just recorded. A paused depth cell is compared within one
+    session, or by its ratio (`docs/perf/benchmarking.md`, "What a pause does to
+    the RX 9060 XT's clock").
   - Another machine that measures the slice records its own cards. A slice that
     cannot change speed (docs, tests) records nothing.
 - **Re-run the full hardware sweep periodically (every 3–5 stacked perf

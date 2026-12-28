@@ -1,18 +1,12 @@
-# Int8 tests that expect a measured AMD card or a variable
+# Int8 tests that expect an int8 decode kernel or a variable
 
 2026-12-24.
 
 **Tag:** tests · vulkan · int8
 
-On the Xe1 (ANV) and the MX550 eight ignored `infr-llama` tests fail because of
+On the Xe1 (ANV) and the MX550 two ignored `infr-llama` tests fail because of
 what they expect of the device, not because of an output:
 
-- **Six `every_int8_linear_with_a_declared_order_*` (`gpu_op_tap.rs`)** end in
-  "int8 Linears with no declared order". Orders are declared only where
-  `int8_reading` has a measurement: RDNA2, RDNA3 and RDNA4 under RADV. Fix: skip
-  with a printed line on a device without one. `int8_reading` is private to
-  `infr-vulkan`, so this needs a public way to ask; skipping whenever nothing
-  was declared would also hide a lost declaration on RADV.
 - **`list_the_kernels_of_the_binding_cells` and
   `the_emulated_min_term_follows_the_gpu_kernels`** find no int8 kernel in
   decode: `gemv.kq_warp` and `gemv.kq_fma` are on there, and the route asks both

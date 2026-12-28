@@ -851,8 +851,9 @@ fn gpu_runs_an_exl3_directory_as_its_dense_twin() {
 /// the native kernels ran is asserted, because the dense route also lands inside the row.
 ///
 /// The prefill kernel depends on its row count (one row fewer than the prompt's tokens), so two
-/// prompts are run: one whose prefill takes the multi-row trellis GEMV and one long enough that
-/// it dequantizes for the GEMM. The forced decode steps take the one-row trellis GEMV in both.
+/// prompts are run: one whose prefill takes the multi-row trellis GEMV, and one that dequantizes
+/// and has more than `GEMV_MROW_M16_ROWS` rows, so that `W_hat`'s product is the fma GEMM. The
+/// forced decode steps take the one-row trellis GEMV in both.
 #[test]
 #[ignore = "needs a Vulkan GPU"]
 fn gpu_native_exl3_directory_agrees_with_the_cpu_reference() {
@@ -861,10 +862,11 @@ fn gpu_native_exl3_directory_agrees_with_the_cpu_reference() {
     use infr_llama::tolerance::{PathClass, lookup};
     let row = lookup("exl3-qwen3-0.6b-3.0bpw", PathClass::Float).expect("the EXL3 Float row");
     let max_mrow = infr_vulkan::EXL3_MROW_MAX;
+    let max_gemv = infr_vulkan::GEMV_MROW_M16_ROWS;
     let short: Vec<u32> = (0..5).collect();
-    let long: Vec<u32> = (0..max_mrow as u32 + 2).collect();
+    let long: Vec<u32> = (0..max_gemv as u32 + 2).collect();
     assert!((2..=max_mrow).contains(&(short.len() - 1)));
-    assert!(long.len() - 1 > max_mrow);
+    assert!(long.len() - 1 > max_mrow.max(max_gemv));
     let (exl3, twin) = exl3_dirs("gpu-native", "F16", 128, 128, 128, 128);
     let cpu = load(&exl3);
     let mut cfg = infr_testkit::env_device_config();
@@ -902,6 +904,13 @@ fn gpu_native_exl3_directory_agrees_with_the_cpu_reference() {
             (rows <= max_mrow, rows > max_mrow),
             "{rows} rows: (multi-row GEMV, dequantizer) built: {kernels:?}"
         );
+        // By exact name: the dense head may take another GEMM.
+        if rows > max_gemv {
+            assert!(
+                kernels.contains(&"native_gemm_fma_f16"),
+                "{rows} rows: no fma GEMM for the product of W_hat: {kernels:?}"
+            );
+        }
         let scored = try_score(&reference, &run, row.steady.near_tie, row.first.near_tie)
             .expect("score native against the reference");
         for (phase, score) in scored.phases() {

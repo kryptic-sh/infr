@@ -203,8 +203,10 @@ about 1.4 GiB of the model above and do not fit a 2 GiB card with a context.
   GEMV (folding the rotations in when `exl3_mmv.fuse_had` is enabled). Two to
   `EXL3_MROW_MAX` rows take the multi-row trellis GEMV (`exl3_mmv_mrow`). Larger
   batches `exl3_dequant` into a scratch of exact fp16 `W_hat` (provisioned by
-  `compile`, freed with the backend) and then run the f16 GEMM. The trellis is
-  read by device address, so `maxStorageBufferRange` does not limit it.
+  `compile`, freed with the backend) and then take the route of an f16 `Linear`:
+  the multi-row f16 GEMV up to `GEMV_MROW_M16_ROWS` rows, the f16 GEMM beyond.
+  The trellis is read by device address, so `maxStorageBufferRange` does not
+  limit it.
 - **The prefill GEMM is the fma one.** A cooperative-matrix GEMM rounds the
   activations to f16, which fails the row at prefill position 0 on the RX 7900
   XTX (the first token's massive activation, spread by the `suh` rotation: KL

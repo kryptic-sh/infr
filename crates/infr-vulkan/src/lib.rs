@@ -105,7 +105,7 @@ pub use pacing::SegmentCuts;
 pub use pipeline::{PipelineBackend, PipelineBuffer};
 pub use recorder::{
     DELTANET_CHUNKED_SHARED_BYTES, DELTANET_SPLIT_SHARED_BYTES, EXL3_MROW_MAX, FlashStage,
-    RecordedCmd, Recorder, check_bda_chunk_cap,
+    GEMV_MROW_M16_ROWS, RecordedCmd, Recorder, check_bda_chunk_cap, flash_hd256_tile_shared_bytes,
 };
 pub use staging::{
     WeightLoadCost, staging_ring_bytes, staging_ring_charge_from, staging_ring_price_from,
@@ -385,6 +385,12 @@ impl VulkanBackend {
     /// memory types, fallback types, mapping, upload mode, and special types.
     pub fn memory_plan_dump(&self) -> String {
         self.shared.memory_plan.dump(&self.shared.caps.name)
+    }
+
+    /// Whether the int8 GEMVs declare the order they sum in on this device: whether the driver's
+    /// part of it is measured there. Where it is not, a precision report files no order.
+    pub fn declares_int8_order(&self) -> bool {
+        precision::int8_reading(&self.shared.tuning_report.device).is_some()
     }
 
     /// Borrowed engine configuration — every knob this backend (and the seam code holding it)

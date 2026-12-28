@@ -548,21 +548,24 @@ pub const TABLE: &[Entry] = &[
     // `9c0159c6...`), a directory model (`forced::DIR_MODELS`) scored against the CPU reference
     // in its f32-weight mode (`Exl3Weights::DenseF32`). One row holds both Vulkan routes, since
     // the table keys rows by model and class: the native path (the packed trellis, `exl3_mmv`
-    // for one row, `exl3_mmv_mrow` for 2 to `EXL3_MROW_MAX` rows, `exl3_dequant` and the f16
-    // GEMM past that; what the gate runs) and the dense fallback (`exl3.native` off, the F16
-    // weights of the host dequant; not a gate run). The gate's prompts reach the one-row GEMV
-    // and the dequantizer only: no prefill chunk of theirs has 2 to `EXL3_MROW_MAX` rows.
-    // `gpu_native_exl3_directory_agrees_with_the_cpu_reference` holds the multi-row route to
-    // this row, on a synthetic model. From `measure_gpu_tolerance` on 2026-12-08, Linux
-    // 7.3.7-arch1-1, native lanes, tuning rows on, at the prompts' own ends, the eight
-    // configurations of `GPU_CONFIGS` with the f16 KV cache scored against the reference: native
-    // on `Vulkan0` (Intel Raptor Lake-U, Xe-LP, Mesa ANV) and on `Vulkan1` (NVIDIA MX550,
-    // proprietary driver), dense on `Vulkan0` alone (the MX550 cannot hold the dense weights).
-    // Worst legitimate values from position 2 on, by route and device:
+    // for one row, `exl3_mmv_mrow` for 2 to `EXL3_MROW_MAX` rows, past that `exl3_dequant` and
+    // the f16 product of `W_hat`, which is the multi-row f16 GEMV up to `GEMV_MROW_M16_ROWS`
+    // rows and the GEMM beyond; what the gate runs) and the dense fallback (`exl3.native` off,
+    // the F16 weights of the host dequant; not a gate run). The gate's prompts reach the
+    // one-row GEMV and the dequantizer only: no prefill chunk of theirs has 2 to
+    // `EXL3_MROW_MAX` rows. `gpu_native_exl3_directory_agrees_with_the_cpu_reference` holds the
+    // multi-row route to this row, on a synthetic model. From `measure_gpu_tolerance` on
+    // 2026-12-08, Linux 7.3.7-arch1-1, native lanes, tuning rows on, at the prompts' own ends,
+    // the eight configurations of `GPU_CONFIGS` with the f16 KV cache scored against the
+    // reference: native on `Vulkan0` (Intel Raptor Lake-U, Xe-LP, Mesa ANV) and on `Vulkan1`
+    // (NVIDIA MX550, proprietary driver), dense on `Vulkan0` alone (the MX550 cannot hold the
+    // dense weights). Worst legitimate values from position 2 on, by route and device:
     //   native Xe1:   KL 1.1737e-5, mean 1.0895e-6, cosine 0.999987, deviation 9.7415e-4, rank 0.
     //   native MX550: KL 1.2979e-5, mean 1.2865e-6, cosine 0.999994, deviation 9.4513e-4, rank 0.
     //   dense Xe1:    KL 2.6057e-5, mean 2.6603e-6, cosine 0.999988, deviation 1.0089e-3, rank 1,
     //                 top-1 misses only at a margin of 0.001 nats.
+    // The native figures predate the multi-row trellis GEMV and the f16 multi-row GEMV: every
+    // multi-row chunk of those runs took `exl3_dequant` and the GEMM.
     // The dense route sets every worst value but the cosine's (the native Xe1's, 0.999987), so the
     // row is the dense route's, at the rule's factors, to 5.3e-5, 5.4e-6, 0.99997, 1.6e-3, near
     // tie 0.25 and rank 3: about twice the KL the native path needs, which is the dense weight's

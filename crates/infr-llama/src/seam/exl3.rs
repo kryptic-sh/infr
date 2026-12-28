@@ -611,9 +611,21 @@ mod tests {
 
     /// On Vulkan the same graph over the packed trellis matches the host's `x · W` and takes the
     /// kernels the plan names: the trellis GEMV for one row, the multi-row trellis GEMV up to
-    /// `EXL3_MROW_MAX` rows, the dequantizer and the f16 GEMM past it. Which kernels were built is
-    /// what shows the route, since the routes agree on the product within the GEMM's operand
-    /// rounding.
+    /// `EXL3_MROW_MAX` rows, past that the dequantizer and an f16 product of its `W_hat` (the
+    /// multi-row f16 GEMV up to `GEMV_MROW_M16_ROWS` rows, the fma GEMM beyond). Which kernels
+    /// were built is what shows the route, since the routes agree on the product.
+    ///
+    /// One bound holds every route, row by row, the two past `EXL3_MROW_MAX` rows too. Each sums
+    /// the same `in_f` products per output in f32, of f32 activations and exact f16 weights
+    /// widened to f32, and rounds no operand. They differ in the order of the sum, and in whether
+    /// a product is rounded before it is added: the trellis GEMVs write `fma`, while the
+    /// multi-row f16 GEMV (`native_gemv_bf16.comp`) and the fma GEMM (`native_gemm_fma.comp`)
+    /// multiply and then add, which a driver may or may not contract. Nothing is `precise`. With
+    /// rounding errors of either sign, the error of an `n`-term f32 sum is about
+    /// `u · sqrt(n / 2)` of the output's RMS (`u = 2^-24`), a few times that for the worst output
+    /// of a row; the bound leaves room for that, for the rounded products, for the rotations'
+    /// butterfly stages and for the host's own sums. It is an estimate of that kind, not the
+    /// worst case of every error falling one way.
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn the_native_route_runs_the_kernels_its_row_count_names() {
@@ -626,10 +638,12 @@ mod tests {
             Dequant,
         }
         let max_mrow = infr_vulkan::EXL3_MROW_MAX;
-        for (m, want, bound) in [
-            (1, Route::OneRow, 1e-5),
-            (max_mrow, Route::MultiRow, 1e-5),
-            (max_mrow + 1, Route::Dequant, 5e-3),
+        let max_gemv = infr_vulkan::GEMV_MROW_M16_ROWS;
+        for (m, want) in [
+            (1, Route::OneRow),
+            (max_mrow, Route::MultiRow),
+            (max_mrow + 1, Route::Dequant),
+            (max_gemv + 1, Route::Dequant),
         ] {
             let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new())
             else {
@@ -664,10 +678,33 @@ mod tests {
                     "m={m} wanted {want:?}, {route:?}: {built:?}"
                 );
             }
-            let off = worst_of_rms(&got, &lin.reference(&x, m));
+            if want == Route::Dequant {
+                let caps = infr_core::Backend::capabilities(&vk);
+                // The multi-row f16 GEMV pins a subgroup width of 32 or 64; a device that can
+                // pin neither takes the fma GEMM for those rows too.
+                let pins =
+                    |w| caps.subgroup_min > 0 && caps.subgroup_min <= w && w <= caps.subgroup_max;
+                let product = if m <= max_gemv && (pins(32) || pins(64)) {
+                    "native_mrow_f16_m16"
+                } else {
+                    "native_gemm_fma_f16"
+                };
+                let products: Vec<_> = built.iter().filter(|k| k.starts_with("native_")).collect();
+                assert_eq!(
+                    products,
+                    [&product],
+                    "m={m}: the product of W_hat, {built:?}"
+                );
+            }
+            let off = got
+                .chunks(lin.out_f)
+                .zip(lin.reference(&x, m).chunks(lin.out_f))
+                .map(|(g, w)| worst_of_rms(g, w))
+                .fold(0.0, infr_testkit::nan_max64);
+            eprintln!("m={m}: {off:.2e} of a row's output RMS off the host");
             assert!(
-                off < bound,
-                "m={m}: {off:.2e} of the output RMS off the host"
+                off < 1e-5,
+                "m={m}: {off:.2e} of a row's output RMS off the host"
             );
         }
     }

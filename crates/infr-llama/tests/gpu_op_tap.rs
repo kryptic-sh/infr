@@ -20,7 +20,7 @@ mod op_tap;
 
 use infr_core::graph::{Graph, Op};
 use infr_core::precision::Phase;
-use infr_core::{DType, TensorDesc};
+use infr_core::{Backend as _, DType, TensorDesc};
 use infr_llama::seam::{ForcedLogits, ForcedOn, PrefillHead};
 use infr_llama::tolerance::gate;
 use infr_vulkan::op_tap::{Tapped, TappedUnit};
@@ -38,6 +38,20 @@ fn every_declared_int8_linear_is_bit_equal_along_a_run(key: &str, config: &str, 
         return;
     };
     let model = &case.model;
+    // Asked of a backend on the run's own configuration, before the long run. A device that
+    // declares orders and lost one in a report still fails below.
+    let mut run_config = (**model.engine_config()).clone();
+    forced::gpu_config_edit(config)(&mut run_config);
+    let vk = infr_vulkan::VulkanBackend::new_with(Arc::new(run_config)).expect("vulkan");
+    if !vk.declares_int8_order() {
+        infr_testkit::note_skip(&format_args!(
+            "{key} on {config}: no int8 sum order is declared for {}, so there is nothing to \
+             compare",
+            vk.capabilities().name
+        ));
+        return;
+    }
+    drop(vk);
     let prompt = &case.prompts[0];
     // The CPU reference's tokens, forced on the GPU as the gate forces them.
     let reference = gate::forced_reference(model, prompt, forced::N_DECODE).expect("cpu run");

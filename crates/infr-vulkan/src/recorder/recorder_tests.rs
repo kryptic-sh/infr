@@ -489,3 +489,20 @@ fn nc_fa_inputs((q_len, kv_len, nh, nkv, hd, ..): NcFaShape) -> (Vec<f32>, Vec<f
         r16(&synth(kv_len * nkv * hd, 3)),
     )
 }
+
+/// Whether the `-DSTAGE` / `-DDEQUANT` flash builds fit `shared` bytes of shared memory. Each of
+/// them needs the staged tile, the smallest one being `BM=32`; where it does not fit, prints a
+/// skip line naming `test`'s `builds` and `left`, what of the test still runs. Unfit
+/// `attn_flash.stage` would otherwise fall back to the unstaged build, and unfit
+/// `attn_flash.dequant` is refused by the recorder.
+fn staged_flash_builds_fit(test: &str, builds: &str, shared: u32, left: &str) -> bool {
+    let fits = flash_tile_fits(shared, 32, true);
+    if !fits {
+        let need = flash_tile_shared_bytes(32, true);
+        eprintln!(
+            "skip: {test} needs {need} B of shared memory for the BM=32 tile of {builds}, the \
+             device has {shared}; {left}"
+        );
+    }
+    fits
+}

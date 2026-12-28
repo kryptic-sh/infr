@@ -1870,6 +1870,11 @@ fn gpu_seam_tolerance_precision_reports_a_mixed_decode() {
     );
     eprintln!("{device}, gemv.kq_fma forced on:\n{r}");
     assert_precision_complete("gemv.kq_fma", &r);
+    assert!(
+        !r.decode.linear.is_empty(),
+        "no quantized Linear: {}",
+        r.decode
+    );
     if !int8_math(&r.decode) {
         eprintln!("skip: this device's decode runs no int8 kernel, so nothing mixes with f32");
         return;
@@ -1919,6 +1924,11 @@ fn gpu_seam_tolerance_precision_router_is_not_mixed() {
     );
     assert_eq!(r.prefill.router, vec![Math::F32], "{}", r.prefill);
     assert_eq!(r.decode.router, vec![Math::F32], "{}", r.decode);
+    assert!(
+        !r.prefill.linear.is_empty(),
+        "no quantized Linear: {}",
+        r.prefill
+    );
     if int8_math(&r.prefill) {
         assert!(
             r.prefill

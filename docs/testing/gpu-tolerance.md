@@ -1485,8 +1485,18 @@ gemma-3's to 6.212e-3 (+12%). The rest move the float rms by under 10% either
 way, four of them closer: Qwen3's Q left unrounded (3.195e-3, -4.8%), gemma-3's
 Q left unrounded (5.516e-3, -0.6%), gemma-3's re-rounding of the scaled Q
 undeclared (5.512e-3, -0.7%) and, the most, gemma-3's f16 probabilities left
-unrounded (5.081e-3, -8.5%). Each flip moves the output (the test holds that).
-Per op is what resolves attention's rounding, which is plan 23 S5's tool.
+unrounded (5.081e-3, -8.5%). The test holds that each flip moves the output,
+except the scaled Q's where the model's score scale is a power of two (gemma-3's
+1/16): an f16 Q scales exactly there unless the product is an f16 subnormal, so
+the test holds instead that the flip moves the output with Q undeclared. Per op
+is what resolves attention's rounding, which is plan 23 S5's tool.
+
+gemma-3's head dim is 256, so its full-attention layers can take the
+head-dim-256 flash build, and the three-pass test pins `attn_flash.hd256` off to
+cover the three-pass kernels on every layer.
+`the_emulated_hd256_flash_attention_of_a_gpu_run` covers the other route: the
+full-attention layers' flash kernel, beside the sliding-window layers'
+three-pass ones (the flash kernels mask causally only).
 
 **Per phase** (`PhaseMath`): the data types of the Linears, the kernels of the
 Linears over F32-stored weights (`f32_weight`), the data types of the exempt
@@ -1649,7 +1659,11 @@ each marked by their own bytes.
 One ignored test per cell runs prompt 0 along the CPU reference's tokens, as the
 gate does, the prefill and every decode step: gemma3-1b and `ernie-0.3b-q4`,
 each in the `gpu` and `gpu-ub32` configurations, and Ternary-Bonsai-2 2B as
-`bonsai2-2b` (Q2_0) and `bonsai2-2b-pq2_0` in `gpu`. Each asserts that:
+`bonsai2-2b` (Q2_0) and `bonsai2-2b-pq2_0` in `gpu`. Where
+`VulkanBackend::declares_int8_order` is false they skip before the run: int8 sum
+orders are measured under RADV only, so on another driver (AMD's on Windows,
+with the RX 9060 XT and the Raphael iGPU, is one) they check nothing. Each
+asserts that:
 
 - the tapped run's tokens, logits bit for bit, precision report and built
   kernels are the untapped run's;
@@ -5873,8 +5887,7 @@ and the sizing report `activation_arena_estimate_report` in `lib`.
 
 Some of that run's failures are expected and are not missing models:
 
-- The six `gpu_op_tap` tests, on a card without a measured int8 order, and
-  `the_emulated_min_term_follows_the_gpu_kernels`, on a card whose decode runs
+- `the_emulated_min_term_follows_the_gpu_kernels`, on a card whose decode runs
   no int8 kernel (it takes `gemv.kq_warp` or `gemv.kq_fma`):
   [`int8-tests-other-cards`](../backlog/int8-tests-other-cards.md).
 - `gpu_seam_matches_cpu_qwen3_q2k`, on both cards:
@@ -5890,6 +5903,14 @@ Some of that run's failures are expected and are not missing models:
 **A pass can be a skip.** In that run these passed while printing that all or
 part of the test was skipped, so do not count them as coverage on that class of
 card. Search a log for `skip` and `NOT checked`.
+
+On a card without a measured int8 sum order (any but RDNA2, RDNA3 and RDNA4
+under RADV), whatever its memory, these skip since that run, in which the six
+failed and the last printed nothing:
+
+- The six `gpu_op_tap` tests skip before their run.
+- `the_decode_report_of_a_gpu_run_files_the_int8_gemv_orders` checks only that
+  no op filed an order.
 
 On an integrated card with unified memory:
 
@@ -5912,8 +5933,9 @@ On an integrated card with unified memory:
   `a_fitted_ctx_fills_to_its_length_without_a_guard_refusal` and
   `a_spilled_ctx_fills_to_its_length_with_part_of_the_kv_on_host`.
 - No 16x16x16 f16 cooperative-matrix tile:
-  `the_emulated_flash_attention_of_a_gpu_run` and
-  `the_emulated_three_pass_attention_of_a_gpu_run`.
+  `the_emulated_flash_attention_of_a_gpu_run`,
+  `the_emulated_three_pass_attention_of_a_gpu_run` and
+  `the_emulated_hd256_flash_attention_of_a_gpu_run`.
 - No int8 cooperative matrix: `kv::gpu_seam_int8_prefill_tracks_cpu`.
 - An optional model or dump not present:
   `load_checks::weight_commit_over_floor_by_model`, `streamed_tiers::`'s
@@ -5932,8 +5954,9 @@ On a 2 GB discrete card:
   `dense_stream::gpu_seam_dense_stream_holding_every_block_replays` and
   `bitnet::gpu_seam_matches_cpu_bitnet`.
 - No 16x16x16 f16 cooperative-matrix tile:
-  `the_emulated_flash_attention_of_a_gpu_run` and
-  `the_emulated_three_pass_attention_of_a_gpu_run`.
+  `the_emulated_flash_attention_of_a_gpu_run`,
+  `the_emulated_three_pass_attention_of_a_gpu_run` and
+  `the_emulated_hd256_flash_attention_of_a_gpu_run`.
 - No int8 cooperative matrix: `kv::gpu_seam_int8_prefill_tracks_cpu`.
 - An optional model or dump not present: the `streamed_tiers::` tests and the
   `llama_dump::` test named above, and one leg of

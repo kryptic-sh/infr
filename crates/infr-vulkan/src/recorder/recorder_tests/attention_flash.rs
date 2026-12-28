@@ -740,6 +740,8 @@ fn attention_prefill_flash_takes_any_score_scale() {
     let shapes: &[(usize, usize, usize, usize, bool)] =
         &[(192, 2000, 16, 8, false), (16, 8704, 16, 8, true)];
     let mut ran = 0;
+    // Asked of the first backend and kept, so the skip line prints once.
+    let mut stage_fits = None;
     for &(name, pins) in routes {
         for &(q_len, kv_len, nh, nkv, fold) in shapes {
             let be = be_with(|v| {
@@ -785,7 +787,18 @@ fn attention_prefill_flash_takes_any_score_scale() {
                 (FlashStage::Off, addr),
                 (FlashStage::Stage, None),
             ];
+            let stage_fits = *stage_fits.get_or_insert_with(|| {
+                staged_flash_builds_fit(
+                    NAME,
+                    "attn_flash.stage",
+                    be.max_shared_memory_bytes(),
+                    "the unstaged cases still run",
+                )
+            });
             for &(stage, kv_addr) in stages {
+                if matches!(stage, FlashStage::Stage) && !stage_fits {
+                    continue;
+                }
                 let run = |scale: f32| -> Vec<f32> {
                     let (bytes, _) = run_flash_parts_scaled(
                         &be,
@@ -1459,6 +1472,14 @@ fn attn_flash_stage_dequant_parity() {
     if !crate::test_has_f16_coopmat(&be, "attn_flash_stage_dequant_parity") {
         return;
     }
+    if !staged_flash_builds_fit(
+        "attn_flash_stage_dequant_parity",
+        "attn_flash.stage and attn_flash.dequant",
+        be.max_shared_memory_bytes(),
+        "nothing left to run",
+    ) {
+        return;
+    }
     let make_vals = |n: usize, salt: usize| -> Vec<f32> {
         (0..n)
             .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
@@ -1621,6 +1642,14 @@ fn attn_flash_warp_dequant_parity() {
     // cannot collide with `attn_flash_stage_dequant_parity` running in parallel.
     let be = be_with(|v| v.tune.pin("attn_flash.splits", "2"));
     if !crate::test_has_f16_coopmat(&be, "attn_flash_warp_dequant_parity") {
+        return;
+    }
+    if !staged_flash_builds_fit(
+        "attn_flash_warp_dequant_parity",
+        "warp attn_flash.dequant",
+        be.max_shared_memory_bytes(),
+        "nothing left to run",
+    ) {
         return;
     }
     let make_vals = |n: usize, salt: usize| -> Vec<f32> {
@@ -3079,10 +3108,14 @@ fn single_split_flash_skips_combine_and_matches_cpu() {
         ),
     ];
 
+    let stage_fits = staged_flash_builds_fit(
+        NAME,
+        "attn_flash.stage",
+        probe.max_shared_memory_bytes(),
+        "the unstaged cases still run",
+    );
     for &(label, stage, pins) in cases {
-        if matches!(stage, FlashStage::Stage)
-            && probe.max_shared_memory_bytes() < flash_tile_shared_bytes(32, true)
-        {
+        if matches!(stage, FlashStage::Stage) && !stage_fits {
             continue;
         }
         for &(splits, expect_combine) in &[("1", false), ("2", true)] {

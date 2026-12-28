@@ -2,7 +2,8 @@
 //! `Linear`, `Hadamard(inverse, svh / HADAMARD_BLOCK)`, so `x` is already rotated and `dst` stays
 //! in the rotated basis. One row runs the trellis GEMV, `2..=EXL3_MROW_MAX` rows run the multi-row
 //! trellis GEMV (`exl3_mmv_mrow`), and larger batches dequantize the trellis once into a scratch
-//! `W_hat` and take the f16 GEMM the weight would take as an F16 one.
+//! `W_hat` and take the route of an f16 `Linear`: the multi-row f16 GEMV up to
+//! `GEMV_MROW_M16_ROWS` rows, the f16 GEMM beyond.
 
 use super::*;
 

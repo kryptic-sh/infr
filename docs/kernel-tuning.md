@@ -3260,7 +3260,8 @@ weight for the f16 GEMM, and `exl3_mmv`, the decode GEMV over the trellis; plan
 31 S7d) take four parameters, and `exl3.native` chooses whether a model uses
 them. The native path (plan 31 S7d-3) runs `exl3_mmv` for one row,
 `exl3_mmv_mrow` (its multi-row build) for 2 to `EXL3_MROW_MAX` rows, and
-`exl3_dequant` plus the f16 GEMM for more; `exl3_dequant.tiles`,
+`exl3_dequant` for more, followed by the multi-row f16 GEMV up to
+`GEMV_MROW_M16_ROWS` rows and the f16 GEMM beyond; `exl3_dequant.tiles`,
 `exl3_mmv.warps` and `exl3_mmv.split_k` are unmeasured and no row sets them,
 while `exl3_mmv.fuse_had` is measured on four devices and enabled by a built-in
 row where it wins:

@@ -6,10 +6,27 @@ Read this first when picking up the project. Replace it, do not append to it,
 whenever the queue changes.
 
 **Open batch**, since the v0.11.0 commit `0318157fa`, the last one with a green
-full gate. It closes with the latent attention's tolerance gate and #203, which
-change the fingerprint of every cached CPU reference: they land together, and
-then every machine runs the full round once. No release from `main` before that,
-except for an urgent fix, which is cut from the tag.
+full gate. The latent attention's tolerance gate and #203 are in. It closes with
+the three-step gate and the large-activations fix, which change results or the
+fingerprint of every cached CPU reference: once both are in, the orchestrator
+names one commit and every machine runs the full round on it once. No release
+from `main` before that, except for an urgent fix, which is cut from the tag.
+
+**Under way** (2026-12-28; before the queues below). Each branch is on the
+remote; none is on `main`.
+
+- **infr-linux-9060xt:** `mxaddict-pc/three-step-gate` (one review done, its
+  findings open), then `mxaddict-pc/gate-switch` (not to land as it is: it still
+  switches the integrated Xe1 and the MX550), then steps 1 and 5 of "Faster
+  tests" in [`computed-limits`](../plan/computed-limits.md).
+- **infr-windows-9060xt:** prompt reuse on the CPU;
+  `mxaddict-pc/large-activations-v2` (not built since its last rebase), then
+  steps 2 and 4 of "Faster tests".
+- **infr-linux-intel-xe1-mx550:** the sweeps of both cards, then the proof that
+  step 3 of "Faster tests" needs.
+- **mxaddict-pc:** landing; with its cards free, the RX 7900 XTX's 8B
+  `pp512@d32768` cell for the large-activations fix, the sweeps of both cards
+  and its part of the full round.
 
 Known red, and not from this batch: gemma-3-1b on the Raphael and the RX 7900
 XTX, documented as unstable ([`gpu-tolerance.md`](../testing/gpu-tolerance.md),
@@ -66,7 +83,7 @@ free machine takes its highest item.
 
 **Beside the model work** (owner, 2026-12-26):
 [plan 59](../plan/59-serve-api.md), the OpenAI and Anthropic APIs in
-`infr serve`, on infr-windows-9060xt from slice 10 on.
+`infr serve`, on infr-windows-9060xt.
 
 **Who takes what** (owner, 2026-12-27; the rules are in
 [`AGENTS.md`](../../AGENTS.md), "Agent Orchestration and Workload"). The number
@@ -107,7 +124,7 @@ of coders is a start: each session adjusts it to what its machine carries.
   S9); [`experimental-int8-kq-warp`](experimental-int8-kq-warp.md);
   [`xe1-verify-subgroup-width`](xe1-verify-subgroup-width.md);
   [`int8-tests-other-cards`](int8-tests-other-cards.md).
-- **infr-windows-9060xt:** plan 60's S7; plan 59 from slice 10 on;
+- **infr-windows-9060xt:** plan 60's S7; the rest of plan 59;
   [`amdwin-gates-owed`](amdwin-gates-owed.md) and
   [`amdwin-big-moe-gates`](amdwin-big-moe-gates.md);
   [`amdwin-int8-decode-drift`](amdwin-int8-decode-drift.md);

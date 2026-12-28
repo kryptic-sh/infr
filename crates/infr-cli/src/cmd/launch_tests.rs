@@ -37,7 +37,115 @@ fn claude_env_points_claude_code_at_the_embedded_server() {
     assert_eq!(get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"), Some("1"));
 }
 
-/// A configured key is passed on, so a keyed server accepts Claude Code; an empty one is no key.
+#[test]
+fn codex_env_passes_configured_key_or_placeholder() {
+    let get = |api_key: Option<&str>| {
+        codex_env(api_key)
+            .into_iter()
+            .find(|(name, _)| *name == "OPENAI_API_KEY")
+            .and_then(|(_, value)| value.into_string().ok())
+            .expect("OPENAI_API_KEY is always set")
+    };
+    assert_eq!(get(Some("hunter2")), "hunter2");
+    assert_eq!(get(Some("")), PLACEHOLDER_API_KEY);
+    assert_eq!(get(None), PLACEHOLDER_API_KEY);
+}
+
+#[test]
+fn codex_args_configure_responses_provider_and_context_without_clobbering_model() {
+    let addr: SocketAddr = "127.0.0.1:43117".parse().expect("loopback addr");
+    assert_eq!(
+        codex_args(
+            "unsloth/Qwen3-8B-GGUF:Q4_K_M",
+            addr,
+            Some(32768),
+            &[OsString::from("exec"), OsString::from("hi")],
+        ),
+        [
+            "-c",
+            "model_provider=\"infr\"",
+            "-c",
+            "model_providers.infr.name=\"infr\"",
+            "-c",
+            "model_providers.infr.base_url=\"http://127.0.0.1:43117/v1\"",
+            "-c",
+            "model_providers.infr.wire_api=\"responses\"",
+            "-c",
+            "model_providers.infr.env_key=\"OPENAI_API_KEY\"",
+            "-c",
+            "model=\"unsloth/Qwen3-8B-GGUF:Q4_K_M\"",
+            "-c",
+            "model_context_window=32768",
+            "exec",
+            "hi",
+        ]
+        .map(OsString::from)
+    );
+
+    // Without a reported slot context, `model_context_window` is omitted rather than invented.
+    let no_ctx = codex_args("m", addr, None, &[]);
+    assert!(
+        !no_ctx
+            .iter()
+            .filter_map(|a| a.to_str())
+            .any(|a| a.starts_with("model_context_window=")),
+        "{no_ctx:?}"
+    );
+
+    // Caller `-m` / `--model` in trailing args is preserved and skips `-c model=...`.
+    for override_args in [
+        vec![OsString::from("-m"), OsString::from("other")],
+        vec![OsString::from("--model=other")],
+        vec![
+            OsString::from("exec"),
+            OsString::from("--model"),
+            OsString::from("other"),
+        ],
+    ] {
+        let built = codex_args("served", addr, Some(8192), &override_args);
+        assert!(
+            !built
+                .iter()
+                .filter_map(|a| a.to_str())
+                .any(|a| a.starts_with("model=")),
+            "{built:?}"
+        );
+        assert!(built.ends_with(&override_args), "{built:?}");
+    }
+}
+
+#[test]
+fn codex_launch_builds_command_without_temp_overlay() {
+    let addr: SocketAddr = "127.0.0.1:43117".parse().expect("loopback addr");
+    let mut cfg = Config::default();
+    cfg.serve.api_keys = Some(vec!["hunter2".to_string()]);
+    let spec = prepare_harness_launch(
+        LaunchHarness::Codex,
+        "Qwen3-8B-Q4_K_M",
+        addr,
+        &cfg,
+        Some(16384),
+        &[OsString::from("--full-auto")],
+    )
+    .expect("prepares codex launch");
+    assert!(spec._temp_dir.is_none());
+    let command = launch_command(
+        Path::new(LaunchHarness::Codex.default_bin()),
+        &spec.args,
+        &spec.env,
+    );
+    assert_eq!(command.get_program(), "codex");
+    let got_args: Vec<&std::ffi::OsStr> = command.get_args().collect();
+    assert!(got_args.contains(&std::ffi::OsStr::new("model=\"Qwen3-8B-Q4_K_M\"")));
+    assert!(got_args.contains(&std::ffi::OsStr::new("model_context_window=16384")));
+    assert_eq!(got_args.last(), Some(&std::ffi::OsStr::new("--full-auto")));
+    let got_env: HashMap<&str, &str> = command
+        .get_envs()
+        .filter_map(|(name, value)| Some((name.to_str()?, value?.to_str()?)))
+        .collect();
+    assert_eq!(got_env.get("OPENAI_API_KEY"), Some(&"hunter2"));
+}
+
 #[test]
 fn a_configured_server_key_is_passed_to_claude_code() {
     let addr: SocketAddr = "127.0.0.1:43117".parse().expect("loopback addr");
@@ -294,30 +402,30 @@ fn a_childs_exit_status_maps_to_its_exit_code() {
 /// The child's exit code comes back only after the server has been told to stop and has ended.
 #[test]
 fn the_childs_exit_code_is_propagated_after_the_server_stops() {
-    let rt = tokio::runtime::Runtime::new().expect("a runtime");
-    let stopped = Arc::new(AtomicBool::new(false));
-    let flag = stopped.clone();
-    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-    let server = rt.spawn(async move {
-        let _ = stop_rx.await;
-        flag.store(true, Ordering::SeqCst);
-        Ok::<(), anyhow::Error>(())
-    });
-    let mut command = exiting_command(7);
-    let status = run_with_server(
-        &mut command,
+    for harness in [
+        LaunchHarness::Claude,
+        LaunchHarness::Codex,
         LaunchHarness::Hrdr,
-        Path::new("sh"),
-        stop_tx,
-        server,
-        &rt,
-    )
-    .expect("the child ran and the server stopped");
-    assert_eq!(exit_code(status), 7);
-    assert!(
-        stopped.load(Ordering::SeqCst),
-        "the server was asked to stop when the child exited"
-    );
+        LaunchHarness::Opencode,
+    ] {
+        let rt = tokio::runtime::Runtime::new().expect("a runtime");
+        let stopped = Arc::new(AtomicBool::new(false));
+        let flag = stopped.clone();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = rt.spawn(async move {
+            let _ = stop_rx.await;
+            flag.store(true, Ordering::SeqCst);
+            Ok::<(), anyhow::Error>(())
+        });
+        let mut command = exiting_command(7);
+        let status = run_with_server(&mut command, harness, Path::new("sh"), stop_tx, server, &rt)
+            .expect("the child ran and the server stopped");
+        assert_eq!(exit_code(status), 7, "{harness:?}");
+        assert!(
+            stopped.load(Ordering::SeqCst),
+            "the server was asked to stop when the child exited ({harness:?})"
+        );
+    }
 }
 
 /// A missing harness binary is named with its fix, and the server still stops cleanly.
@@ -325,6 +433,7 @@ fn the_childs_exit_code_is_propagated_after_the_server_stops() {
 fn a_missing_harness_binary_stops_the_server_and_names_the_fix() {
     for harness in [
         LaunchHarness::Claude,
+        LaunchHarness::Codex,
         LaunchHarness::Hrdr,
         LaunchHarness::Opencode,
     ] {

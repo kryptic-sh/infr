@@ -222,6 +222,59 @@ fn opencode_args(model_id: &str, harness_args: &[OsString]) -> Vec<OsString> {
     args
 }
 
+/// Format a `key=value` TOML override for `codex -c`, quoting `value` as a TOML string so model
+/// names containing `:`, `/`, or whitespace are never misparsed.
+fn codex_string_override(key: &str, value: &str) -> OsString {
+    OsString::from(format!("{key}={}", toml::Value::String(value.to_string())))
+}
+
+/// Environment variables for `codex`: `OPENAI_API_KEY` set to the first configured `serve.api_keys`
+/// entry, or a placeholder the unauthenticated embedded server ignores.
+fn codex_env(api_key: Option<&str>) -> Vec<(&'static str, OsString)> {
+    let api_key = api_key
+        .filter(|key| !key.is_empty())
+        .unwrap_or(PLACEHOLDER_API_KEY);
+    vec![("OPENAI_API_KEY", OsString::from(api_key))]
+}
+
+/// Arguments for `codex`, prepending `-c` config overrides pointing the `infr` provider at the
+/// embedded `/v1` Responses endpoint without mutating `~/.codex/config.toml`. Skips `-c model=…`
+/// when the caller already passed `-m` or `--model` after `--`.
+fn codex_args(
+    model_id: &str,
+    addr: SocketAddr,
+    ctx_per_slot: Option<usize>,
+    harness_args: &[OsString],
+) -> Vec<OsString> {
+    let mut args = Vec::with_capacity(harness_args.len() + 14);
+    let mut push_cfg = |kv: OsString| {
+        args.push(OsString::from("-c"));
+        args.push(kv);
+    };
+    push_cfg(codex_string_override("model_provider", "infr"));
+    push_cfg(codex_string_override("model_providers.infr.name", "infr"));
+    push_cfg(codex_string_override(
+        "model_providers.infr.base_url",
+        &format!("http://{addr}/v1"),
+    ));
+    push_cfg(codex_string_override(
+        "model_providers.infr.wire_api",
+        "responses",
+    ));
+    push_cfg(codex_string_override(
+        "model_providers.infr.env_key",
+        "OPENAI_API_KEY",
+    ));
+    if !has_cli_flag(harness_args, &["-m", "--model"]) {
+        push_cfg(codex_string_override("model", model_id));
+    }
+    if let Some(ctx) = ctx_per_slot {
+        push_cfg(OsString::from(format!("model_context_window={ctx}")));
+    }
+    args.extend(harness_args.iter().cloned());
+    args
+}
+
 /// Resolve the caller's existing `hrdr` configuration directory (`$XDG_CONFIG_HOME/hrdr`, or
 /// `~/.config/hrdr` when unset or relative).
 fn hrdr_source_config_dir(xdg_config_home: Option<&OsStr>, home: Option<&Path>) -> Option<PathBuf> {
@@ -380,6 +433,11 @@ fn prepare_harness_launch(
         LaunchHarness::Claude => Ok(LaunchSpec {
             args: harness_args.to_vec(),
             env: claude_env(model_id, addr, api_key, ctx_per_slot),
+            _temp_dir: None,
+        }),
+        LaunchHarness::Codex => Ok(LaunchSpec {
+            args: codex_args(model_id, addr, ctx_per_slot, harness_args),
+            env: codex_env(api_key),
             _temp_dir: None,
         }),
         LaunchHarness::Hrdr => {

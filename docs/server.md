@@ -1176,18 +1176,20 @@ as on every route.
 
 ## Launching a coding harness
 
-`infr launch <claude|hrdr|opencode> <model>` starts the server on a free
+`infr launch <claude|codex|hrdr|opencode> <model>` starts the server on a free
 loopback port and opens a coding harness already pointed at it:
 
 ```bash
 infr launch claude <model> --ctx 32768
+infr launch codex <model> --ctx 32768
 infr launch hrdr <model> --ctx 32768
 infr launch opencode <model> --ctx 32768
 ```
 
 - It takes `infr serve`'s flags (`--ctx`, `--dev`, `--temp`, …) and passes
   anything after `--` to the harness; `--bin <PATH>` (or `INFR_LAUNCH_BIN`)
-  picks the executable (`claude`, `hrdr`, or `opencode` on `PATH` by default).
+  picks the executable (`claude`, `codex`, `hrdr`, or `opencode` on `PATH` by
+  default).
 - The port is ephemeral unless `--port` names one.
 - It serves two slots by default (`--slots N`; `--parallel`, `--np` and `-n` are
   the same flag), so a side request or delegated subagent does not evict the
@@ -1288,9 +1290,19 @@ pass `-m` or `--model`.
 
 [Codex](https://github.com/openai/codex) speaks the
 [Responses API](#responses-the-openai-responses-api) (`wire_api = "responses"`).
-Start `infr serve <model> --ctx 32768` (pass `-n 2` or more when running
-background tasks alongside the main session so they do not evict the slot's
-prefix cache), and configure a local provider in `~/.codex/config.toml`:
+
+`infr launch codex <model>` passes `-c` overrides to Codex without mutating
+`~/.codex/config.toml`: it defines the `infr` provider pointed at
+`http://127.0.0.1:<port>/v1` (`wire_api = "responses"`,
+`env_key = "OPENAI_API_KEY"`), sets `model` to the served model (unless your
+trailing arguments after `--` already pass `-m` or `--model`), sets
+`model_context_window` to the slot context, and exports `OPENAI_API_KEY` from
+the first `serve.api_keys` entry (or `"unused"` when unset).
+
+To run the server yourself instead, start `infr serve <model> --ctx 32768` (pass
+`-n 2` or more when running background tasks alongside the main session so they
+do not evict the slot's prefix cache), and configure a local provider in
+`~/.codex/config.toml`:
 
 ```toml
 model_provider = "infr"

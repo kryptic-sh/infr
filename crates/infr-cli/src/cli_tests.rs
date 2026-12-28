@@ -277,13 +277,14 @@ fn json_out_is_refused_without_standard() {
     }
 }
 
-/// `infr launch <harness> <model>` parses all three harnesses like `serve`, with `--slots` (and
+/// `infr launch <harness> <model>` parses all four harnesses like `serve`, with `--slots` (and
 /// `serve`'s `--parallel` / `--np` / `-n`), the loopback port, `--bin`, and the harness's own
 /// arguments after `--`. Legacy `infr claude` is no longer accepted.
 #[test]
 fn launch_subcommand_parses_harnesses_flags_and_trailing_args() {
     for (arg, expected) in [
         ("claude", LaunchHarness::Claude),
+        ("codex", LaunchHarness::Codex),
         ("hrdr", LaunchHarness::Hrdr),
         ("opencode", LaunchHarness::Opencode),
     ] {
@@ -369,35 +370,61 @@ fn launch_subcommand_parses_harnesses_flags_and_trailing_args() {
         };
         assert_eq!(parallel, Some(3), "{argv:?}");
     }
+    let cli = Cli::try_parse_from([
+        "infr", "launch", "codex", "m", "--slots", "2", "--", "-m", "override", "exec", "hi",
+    ])
+    .expect("codex launch parses");
+    let Some(Cmd::Launch {
+        harness,
+        parallel,
+        harness_args,
+        ..
+    }) = cli.cmd
+    else {
+        panic!("the launch subcommand");
+    };
+    assert_eq!(harness, LaunchHarness::Codex);
+    assert_eq!(parallel, Some(2));
+    assert_eq!(
+        harness_args,
+        [
+            std::ffi::OsString::from("-m"),
+            std::ffi::OsString::from("override"),
+            std::ffi::OsString::from("exec"),
+            std::ffi::OsString::from("hi"),
+        ]
+    );
 }
 
 /// `launch`'s shared serve flags reach the config layer the same way `serve`'s do.
 #[test]
 fn launch_flags_reach_the_config_like_serve() {
-    let cli = Cli::try_parse_from([
-        "infr",
-        "launch",
-        "claude",
-        "m",
-        "--dev",
-        "cpu",
-        "--ctx",
-        "32k",
-        "--temp",
-        "0.2",
-        "--chat-template-file",
-        "custom.jinja",
-    ])
-    .expect("parses");
-    let flags = cli_flag_layer(&cli.cmd.expect("subcommand")).expect("a clean layer");
-    assert!(flags.is_path_set("chat.template_file"));
-    assert!(flags.is_path_set("device.ctx"));
-    assert!(flags.is_path_set("sampling.temp"));
-    let cfg = resolve_cfg(&[("INFR_CTX", "16k"), ("INFR_TEMP", "0.9")], flags, &[]);
-    assert_eq!(cfg.device.ctx, Some(infr_core::SizeSpec::Bytes(32 * 1024)));
-    assert!((cfg.sampling.temp - 0.2).abs() < 1e-6);
-    assert_eq!(
-        cfg.chat.template_file.as_deref(),
-        Some(Path::new("custom.jinja"))
-    );
+    for harness in ["claude", "codex"] {
+        let cli = Cli::try_parse_from([
+            "infr",
+            "launch",
+            harness,
+            "m",
+            "--dev",
+            "cpu",
+            "--ctx",
+            "32k",
+            "--temp",
+            "0.2",
+            "--chat-template-file",
+            "custom.jinja",
+        ])
+        .expect("parses");
+        let flags = cli_flag_layer(&cli.cmd.expect("subcommand")).expect("a clean layer");
+        assert!(flags.is_path_set("chat.template_file"));
+        assert!(flags.is_path_set("device.ctx"));
+        assert!(flags.is_path_set("sampling.temp"));
+        let cfg = resolve_cfg(&[("INFR_CTX", "16k"), ("INFR_TEMP", "0.9")], flags, &[]);
+        assert_eq!(cfg.device.ctx, Some(infr_core::SizeSpec::Bytes(32 * 1024)));
+        assert!((cfg.sampling.temp - 0.2).abs() < 1e-6);
+        assert_eq!(
+            cfg.chat.template_file.as_deref(),
+            Some(Path::new("custom.jinja"))
+        );
+    }
 }

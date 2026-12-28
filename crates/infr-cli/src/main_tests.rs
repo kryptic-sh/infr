@@ -17,6 +17,7 @@ fn only_commands_that_run_a_model_arm_the_device_report() {
         &["run", "m.gguf"][..],
         &["serve", "m.gguf"],
         &["launch", "claude", "m.gguf"],
+        &["launch", "codex", "m.gguf"],
         &["launch", "hrdr", "m.gguf"],
         &["launch", "opencode", "m.gguf"],
         &["multi", "a.gguf", "b.gguf"],

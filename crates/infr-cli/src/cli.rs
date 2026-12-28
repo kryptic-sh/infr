@@ -258,12 +258,12 @@ impl ServeOpts {
 }
 
 /// Coding harnesses `infr launch` can run against an embedded `infr serve` instance.
-///
-/// `codex` joins once streamed Responses (`POST /v1/responses`) land.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum LaunchHarness {
     /// Claude Code (`claude`), via Anthropic's `/v1/messages` endpoint.
     Claude,
+    /// OpenAI Codex (`codex`), via OpenAI's `/v1/responses` endpoint.
+    Codex,
     /// herder (`hrdr`), via OpenAI's `/v1/chat/completions` endpoint.
     Hrdr,
     /// OpenCode (`opencode`), via OpenAI's `/v1/chat/completions` endpoint.
@@ -275,6 +275,7 @@ impl LaunchHarness {
     pub const fn default_bin(self) -> &'static str {
         match self {
             Self::Claude => "claude",
+            Self::Codex => "codex",
             Self::Hrdr => "hrdr",
             Self::Opencode => "opencode",
         }
@@ -284,6 +285,7 @@ impl LaunchHarness {
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
             Self::Hrdr => "hrdr",
             Self::Opencode => "opencode",
         }
@@ -463,7 +465,7 @@ pub enum Cmd {
     /// Start `infr serve` on a loopback port and open a coding harness pointed at it, already set
     /// up for the served model; the harness's own arguments follow `--`.
     Launch {
-        /// Coding harness to launch (`claude`, `hrdr`, or `opencode`).
+        /// Coding harness to launch (`claude`, `codex`, `hrdr`, or `opencode`).
         #[arg(value_enum)]
         harness: LaunchHarness,
         model: String,
@@ -482,7 +484,7 @@ pub enum Cmd {
             value_name = "N"
         )]
         parallel: Option<usize>,
-        /// Harness binary to run (`claude`, `hrdr`, or `opencode` on PATH by default);
+        /// Harness binary to run (`claude`, `codex`, `hrdr`, or `opencode` on PATH by default);
         /// `INFR_LAUNCH_BIN` overrides it.
         #[arg(long = "bin", value_name = "PATH", env = "INFR_LAUNCH_BIN")]
         bin: Option<PathBuf>,

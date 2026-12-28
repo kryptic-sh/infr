@@ -100,19 +100,21 @@ infr serve unsloth/Qwen3-14B-GGUF:Q4_K_M          # default: 127.0.0.1:8080
 curl -s localhost:8080/v1/chat/completions \
   -d '{"model":"qwen3","messages":[{"role":"user","content":"Hi"}],"stream":true}'
 infr launch claude unsloth/Qwen3-14B-GGUF:Q4_K_M  # Claude Code on an ephemeral port, 2 slots
+infr launch codex unsloth/Qwen3-14B-GGUF:Q4_K_M   # Codex on an ephemeral port, 2 slots
 infr launch hrdr unsloth/Qwen3-14B-GGUF:Q4_K_M    # hrdr on an ephemeral port, 2 slots
 infr launch opencode unsloth/Qwen3-14B-GGUF:Q4_K_M # opencode on an ephemeral port, 2 slots
 ```
 
-`infr serve` is a drop-in backend for OpenAI-API clients (hrdr, opencode, ...):
-`/v1/chat/completions` and `/v1/completions` with streaming, a persistent KV
-prefix cache (common-prefix diff), tool calling, `logprobs`, structured output,
-`reasoning_effort`, optional API keys, and `/v1/models`, `/health`, `/metrics`,
-`/status`. Anthropic-API clients have `/v1/messages`, streamed or not, and
-`/v1/messages/count_tokens` ([`docs/server.md`](docs/server.md)), Claude Code
-among them ([Using Claude Code](docs/server.md#using-claude-code));
-`infr launch <claude|hrdr|opencode> <model>` starts the server and opens the
-chosen harness already pointed at it.
+`infr serve` is a drop-in backend for OpenAI-API clients (Codex, hrdr, opencode,
+...): `/v1/responses`, `/v1/chat/completions` and `/v1/completions` with
+streaming, a persistent KV prefix cache (common-prefix diff), tool calling,
+`logprobs`, structured output, `reasoning_effort`, optional API keys, and
+`/v1/models`, `/health`, `/metrics`, `/status`. Anthropic-API clients have
+`/v1/messages`, streamed or not, and `/v1/messages/count_tokens`
+([`docs/server.md`](docs/server.md)), Claude Code among them
+([Using Claude Code](docs/server.md#using-claude-code));
+`infr launch <claude|codex|hrdr|opencode> <model>` starts the server and opens
+the chosen harness already pointed at it.
 
 Everything else is one typed value resolved from four layers, later wins:
 `defaults < TOML < INFR_* env < CLI flags / --set`. The config file is the first

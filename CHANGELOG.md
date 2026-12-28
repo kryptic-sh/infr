@@ -6,6 +6,43 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Breaking
+
+- **`infr_chat::fold_system_messages` takes a third argument**,
+  `renders_tool_result`: whether the template renders a `tool` result message,
+  so a folded system message is kept out of a result the template drops.
+
+### Added
+
+- **`infr claude <model>`** starts `infr serve` on a free loopback port
+  (`--port` names one) and opens Claude Code pointed at it. It serves two slots
+  by default (`--slots`, or `--parallel`/`--np`/`-n`; `--slots 1` is honoured
+  with a warning), sets `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY`,
+  `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`,
+  `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the context of one slot,
+  `CLAUDE_CODE_MAX_OUTPUT_TOKENS=4096` and
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, passes anything after `--` to
+  `claude`, and stops the server and exits with `claude`'s status when it exits.
+  `--claude-bin <PATH>` (or `INFR_CLAUDE_BIN`) selects the binary
+  ([`docs/server.md`](https://github.com/kryptic-sh/infr/blob/main/docs/server.md#using-claude-code)).
+- **`infr_server::serve_listener_with_shutdown`** serves on an already-bound
+  listener until a caller-supplied future resolves or the process shutdown latch
+  is set, draining in-flight requests first.
+
+### Fixed
+
+- **A folded system message or a tool result is no longer lost with two
+  templates.** The chat route probes whether the template renders a `tool`
+  result (`infr_chat::renders_tool_result`, `OaiRenderer::renders_tool_result`)
+  and, where it does not (rwkv-world), waits for the following user turn or a
+  user turn of its own instead of folding the note into the dropped result. It
+  also probes whether a system message between a call and its result loses the
+  result (`infr_chat::renders_tool_result_across_system`,
+  `OaiRenderer::renders_tool_result_across_system`) and, where it does
+  (gemma-4), folds only the system messages inside that tool exchange
+  (`infr_chat::fold_system_messages_in_tool_exchanges`), leaving other later
+  system messages rendered in place.
+
 ## [0.12.0] - 2026-12-29
 
 ### Breaking

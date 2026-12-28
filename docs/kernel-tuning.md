@@ -3211,6 +3211,10 @@ Qwen3-0.6B and 0.8368x/0.8370x on Qwen3-1.7B. The five repeated cells count the
 last 20 of `-r 40` (the four `Q4_K_M` cells) or the last 4 of `-r 8` (`Q4_0`
 `pp512@d16384`, second attempt), leaving out llama.cpp's slow first repetitions;
 the other cells count every repetition except the first.
+`INFR_TUNE=gemm.mmq_lo@q4_0=false` (or `gemm.mmq_lo@iq4_xs=false`) keeps that
+format on one code; plain `gemm.mmq_lo=false` also takes Q4_K_M to one code,
+which failed the deep Qwen3 test. No tolerance gate runs a Q4_0 or IQ4_XS model
+in this repository.
 
 `gemm.dp4a_kq` and `gemm.dp4a_kq_min_rows` control the non-coopmat tier's Q4_K,
 Q5_K and Q6_K prefill GEMMs on the register-blocked int8-dot GEMM

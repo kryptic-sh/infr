@@ -362,10 +362,10 @@ doc comment in `crates/infr-server/src/request.rs`).
 ## How a reply ended
 
 `finish_reason` is `stop`, `length` or `tool_calls`. A `length` reply used up
-its budget (`max_tokens`, or the request deadline) or filled the context. When
-the context was full before the budget was used, the choice also carries
-`"context_full": true`, on a whole reply and on the finishing chunk of a stream,
-on both generation routes:
+its budget (`max_tokens`, or the request deadline), filled the context, or was
+cut by a [stop of the server](#stopping-the-server). When the context was full
+before the budget was used, the choice also carries `"context_full": true`, on a
+whole reply and on the finishing chunk of a stream, on both generation routes:
 
 ```json
 {
@@ -664,9 +664,13 @@ at startup. See [Configuration](config.md).
 ## Stopping the server
 
 After SIGINT or SIGTERM, `infr serve` and `infr multi` accept no new connection.
-A reply being generated stops at its next token and is sent with what it has. A
-request still waiting for a slot, or still reading its prompt, is answered with
-an error.
+A reply being generated stops at its next token and is sent with what it has,
+with `finish_reason: "length"`, on both generation routes; one stopped before it
+had a token (a prompt fed token by token, a diffusion block, or an MTP prime on
+the CPU or Metal) is an empty reply that says the same. On Vulkan, a stop that
+arrives while a forward is being recorded fails the request instead: a `500`, or
+an error frame on a stream. A request still waiting for a slot, or still reading
+its prompt in chunks, is answered with an error.
 
 Once no request is being prepared or generated, each connection that is left has
 a limit, counted from the later of that moment and the last byte it accepted:

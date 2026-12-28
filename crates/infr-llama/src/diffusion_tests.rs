@@ -467,6 +467,42 @@ fn diffusion_generate_honors_cancellation_between_blocks_and_mid_block_steps() {
     assert!(!res.stats.natural_stop);
 }
 
+/// The request's own poll is what sees the server's stop, so that the request is marked as cut by
+/// it and `serve` answers `length`.
+#[test]
+fn a_block_reply_stopped_by_the_shutdown_marks_its_request() {
+    infr_testkit::own_process::in_a_process_of_its_own(
+        module_path!(),
+        "a_block_reply_stopped_by_the_shutdown_marks_its_request",
+        || {
+            let model = dummy_seam_model("dg-shutdown");
+            let mut sess = MockDiffusionSession::new(vec![vec![1, 2, 3, 4], vec![5, 6, 7, 8]]);
+            let req = crate::sampling::RequestCtx::new(Default::default());
+            let mut on_block = |_: &[u32]| {
+                infr_core::shutdown::request_shutdown(15);
+            };
+            let res = super::diffusion_generate(
+                &mut sess,
+                &model,
+                &[1, 2],
+                4,
+                16,
+                &[0],
+                &fast_eb(8, 1),
+                8,
+                42,
+                64,
+                None,
+                Some(&mut on_block),
+                Some(&|| crate::sampling::abort_requested(Some(&req))),
+            )
+            .expect("a stopped generation returns what it had");
+            assert_eq!(res.tokens, vec![1, 2, 3, 4], "the stop ended no block");
+            assert!(req.cut_by_shutdown());
+        },
+    );
+}
+
 #[test]
 fn diffusion_generate_classifies_natural_stop_and_ctx_full_accurately() {
     let model = dummy_seam_model("dg-natural-stop");

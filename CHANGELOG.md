@@ -107,6 +107,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr tune show` marks `memory.placement=system` a no-op on a single-heap
   integrated GPU**, as on a discrete one, and gives the reason. It printed plain
   `system` there, although the device uses `device_local`.
+- **A reply cut by the server's stop finishes as `length`** on
+  `/v1/chat/completions` and `/v1/completions`, streamed or not, instead of
+  `stop`, which told the client the model had ended it. A forced tool call cut
+  this way is answered with no call, not a `500`. On Vulkan, a stop that arrives
+  while a forward is being recorded still fails the request.
 
 ## [0.11.0] - 2026-12-28
 

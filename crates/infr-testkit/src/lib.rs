@@ -46,6 +46,7 @@ mod linear;
 pub mod llama_cpp;
 mod near_tie;
 mod oracle;
+pub mod own_process;
 pub mod require_models;
 pub mod settle;
 mod synth;

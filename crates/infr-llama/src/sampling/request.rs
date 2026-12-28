@@ -164,6 +164,9 @@ pub struct RequestCtx {
     /// deadline and its client-disconnect check set. Read on every poll, so it stops a prefill
     /// that has not produced a piece yet, which no `on_piece` callback can.
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Latched by [`abort_requested`] when the process-wide shutdown is what it answered yes to
+    /// ([`cut_by_shutdown`](Self::cut_by_shutdown)).
+    shutdown_cut: std::sync::atomic::AtomicBool,
     /// This sequence's turn-taking baton on the GPU (`None` = sole user, e.g. `infr run`).
     gate: Option<std::sync::Arc<StepGate>>,
     /// Per-token log probabilities this request asked for, waiting for the text callback to take
@@ -201,6 +204,7 @@ impl RequestCtx {
             sampling,
             abort: std::sync::atomic::AtomicBool::new(false),
             cancel: None,
+            shutdown_cut: Default::default(),
             gate: None,
             logprobs,
             decode_feed: None,
@@ -222,6 +226,7 @@ impl RequestCtx {
             sampling,
             abort: std::sync::atomic::AtomicBool::new(false),
             cancel: None,
+            shutdown_cut: Default::default(),
             gate: Some(gate),
             logprobs,
             decode_feed: None,
@@ -366,6 +371,13 @@ impl RequestCtx {
         self.abort.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Whether a poll of this generation ([`abort_requested`]) saw the process shutting down, and
+    /// so told it to stop there. False for one that ended before any poll saw it, however soon
+    /// after the latch was set.
+    pub fn cut_by_shutdown(&self) -> bool {
+        self.shutdown_cut.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Polled by the decode loop once per token and the prefill loop once per chunk (relaxed atomic
     /// loads — no allocation, no lock).
     pub fn aborted(&self) -> bool {
@@ -411,6 +423,7 @@ impl RequestCtx {
             sampling: RequestSampling::default(),
             abort: std::sync::atomic::AtomicBool::new(self.aborted()),
             cancel: self.cancel.clone(),
+            shutdown_cut: Default::default(),
             gate: None,
             logprobs: None,
             decode_feed: None,
@@ -436,10 +449,20 @@ impl RequestCtx {
 /// 2. this ONE sequence's abort latch ([`RequestCtx::abort`]) — the `serve` stop-sequence hit,
 ///    which must stop request A without touching request B.
 ///
+/// A yes from the first is kept on `req` ([`RequestCtx::cut_by_shutdown`]): every caller stops on
+/// a yes, so it is how `serve` tells a reply the shutdown cut from one that had ended.
+///
 /// Cost is one relaxed atomic load (plus, for `serve`, a second) per token — nothing against a
 /// multi-millisecond forward.
 pub fn abort_requested(req: Option<&RequestCtx>) -> bool {
-    infr_core::shutdown::shutdown_requested() || req.is_some_and(RequestCtx::aborted)
+    if infr_core::shutdown::shutdown_requested() {
+        if let Some(req) = req {
+            req.shutdown_cut
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        return true;
+    }
+    req.is_some_and(RequestCtx::aborted)
 }
 
 /// Does this request need the decode loop's ordinary per-token sampling path rather than the MTP

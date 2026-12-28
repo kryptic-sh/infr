@@ -749,7 +749,7 @@ counted too, so that a client can shorten it. In the metrics a count is one
 | -------------------------- | -------------------------------------------------------------------------------- |
 | `model`                    | picks a hosted model; unknown, `null` or absent is the default                   |
 | `messages`                 | rendered through the model's chat template (below)                               |
-| `system`                   | a string or `text` blocks, joined into one system message                        |
+| `system`                   | a string or `text` blocks, joined into one system message (below)                |
 | `max_tokens`               | required on `/v1/messages`, `0` or more; the count does not read it              |
 | `stop_sequences`           | as `stop`, but matched only outside reasoning (below)                            |
 | `temperature`              | `0` to `2`, as on the chat route                                                 |
@@ -771,6 +771,11 @@ and not a limit: `max_tokens` is the limit. A tool with a `type` other than
 rules of [reasoning per request](#reasoning-per-request), its refusals naming
 `thinking` or `output_config.effort`.
 
+A `text` block of a `system` array that is nothing but Claude Code's attribution
+line (it starts with `x-anthropic-billing-header:`) is left out of the prompt
+and the count: it differs between conversations and would stand first, so no
+conversation could reuse another's cache. A `system` string is taken as written.
+
 `stop_sequences` take at most four of at most 4096 bytes each, empty ones
 dropped. One the model writes while it reasons, in the markers around the
 reasoning included, does not end the reply, and nor does one in the whitespace
@@ -787,15 +792,23 @@ Content blocks:
   as its earlier reasoning (the `signature` is not read, and `redacted_thinking`
   is dropped).
 - `tool_use` in an assistant turn and `tool_result` in a user turn. A result
-  takes a string or `text` and `image` blocks. One with `is_error: true` or
-  `status: "failed"` is prefixed with `Error: `; `status: "completed"` changes
-  nothing, `running` and any other value answer `400`, and so does a `status`
-  sent together with `is_error`. Results come first in their turn, and text
-  after them is appended to the last one.
+  takes a string or `text`, `image`, `document` and `search_result` blocks. One
+  with `is_error: true` or `status: "failed"` is prefixed with `Error: `;
+  `status: "completed"` changes nothing, `running` and any other value answer
+  `400`, and so does a `status` sent together with `is_error`. Results come
+  first in their turn, and text after them is appended to the last one.
 - An `image` in a user turn or a tool result becomes a note that the model
   cannot see it, so that a conversation holding one can go on.
-- Any other block, a `document`, `search_result` or `tool_reference` among them,
-  answers `400` naming where it is.
+- A `document` or `search_result` in a user turn or a tool result is read as
+  text, between `<document>` or `<search_result>` tags. A document gives its
+  `title` and `context`, where it has them, and the text of a `text` or
+  `content` source, an image in the latter becoming the note above. One with any
+  other source (a PDF, a URL, a file) keeps its `title` and `context`, and a
+  note that this model cannot read it stands in place of its text. A search
+  result gives its `title`, its `source` and the text of its `content`.
+  `citations` are not read, and a reply cites nothing.
+- Any other block, a `tool_reference` among them, answers `400` naming where it
+  is.
 
 Consecutive messages of one role are one turn, a new line between the text of
 one and the next. The last message, system ones aside, has to be the user's:

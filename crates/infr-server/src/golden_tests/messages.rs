@@ -749,6 +749,241 @@ async fn what_the_server_cannot_give_is_refused_by_name() {
     );
 }
 
+const DOCUMENT_NOTE: &str = "[A document was here, which this model cannot read.]";
+
+/// Each block in a user turn and inside a tool result, with the text the model reads there.
+#[tokio::test]
+async fn a_document_or_search_result_is_read_as_text_in_a_turn_and_in_a_tool_result() {
+    let image = "[An image was here, which this model cannot see.]";
+    let text = |t: &str| json!({"type": "text", "text": t});
+    let picture = json!({"type": "image", "source": {"type": "url", "url": "http://x"}});
+    let document = |source: Value| json!({"type": "document", "source": source});
+    let unread = format!("<document>\n{DOCUMENT_NOTE}\n</document>");
+    for (block, want) in [
+        (
+            document(json!({"type": "text", "media_type": "text/plain", "data": "plain words"})),
+            "<document>\nplain words\n</document>".to_owned(),
+        ),
+        (
+            json!({"type": "document", "title": "Notes", "context": "From a test",
+                   "source": {"type": "text", "media_type": "text/plain", "data": "body"}}),
+            "<document>\ntitle: Notes\ncontext: From a test\nbody\n</document>".to_owned(),
+        ),
+        (
+            json!({"type": "document", "title": null, "context": null,
+                   "source": {"type": "content", "content": "as a string"}}),
+            "<document>\nas a string\n</document>".to_owned(),
+        ),
+        (
+            document(json!({"type": "content", "content": [text("a "), picture, text(" b")]})),
+            format!("<document>\na {image} b\n</document>"),
+        ),
+        (
+            document(
+                json!({"type": "base64", "media_type": "application/pdf", "data": "JVBERg=="}),
+            ),
+            unread.clone(),
+        ),
+        (
+            document(json!({"type": "url", "url": "http://x/a.pdf"})),
+            unread.clone(),
+        ),
+        (
+            json!({"type": "document", "title": "Report",
+                   "source": {"type": "file", "file_id": "file_x"}}),
+            format!("<document>\ntitle: Report\n{DOCUMENT_NOTE}\n</document>"),
+        ),
+        (
+            json!({"type": "search_result", "source": "http://x/page", "title": "A page",
+                   "content": [text("first "), text("second")]}),
+            "<search_result>\ntitle: A page\nsource: http://x/page\nfirst second\n</search_result>"
+                .to_owned(),
+        ),
+    ] {
+        let turn = json!([{"role": "user", "content": [text("See: "), block, text(" Done.")]}]);
+        let seen = handed(MESSAGES, with_messages(turn.clone())).await;
+        let read = format!("See: {want} Done.");
+        assert_eq!(
+            seen.messages,
+            format!("{:?}", [message("user", &read)]),
+            "{turn}"
+        );
+
+        let answer = json!({"type": "tool_result", "tool_use_id": "a",
+                            "content": [text("See: "), block, text(" Done.")]});
+        let turn = json!([{"role": "user", "content": [answer]}]);
+        let seen = handed(MESSAGES, with_messages(turn.clone())).await;
+        assert_eq!(
+            seen.messages,
+            format!("{:?}", [result("a", &read)]),
+            "{turn}"
+        );
+    }
+}
+
+/// The fault of each block is named under where it stands, in a turn and in a tool result.
+#[tokio::test]
+async fn a_malformed_document_or_search_result_is_refused_where_it_stands() {
+    let document = |source: Value| json!({"type": "document", "source": source});
+    let found = |content: Value| json!({"type": "search_result", "source": "s", "title": "t", "content": content});
+    for (block, fault) in [
+        (json!({"type": "document"}), ".source: must be an object"),
+        (document(json!("text")), ".source: must be an object"),
+        (document(json!({})), ".source.type: must be a string"),
+        (
+            document(json!({"type": "text"})),
+            ".source.data: must be a string",
+        ),
+        (
+            json!({"type": "document", "title": 1, "source": {"type": "url"}}),
+            ".title: must be a string",
+        ),
+        (
+            json!({"type": "document", "context": [], "source": {"type": "url"}}),
+            ".context: must be a string",
+        ),
+        (
+            document(json!({"type": "content"})),
+            ".source.content: must be a string or an array of content blocks",
+        ),
+        (
+            document(json!({"type": "content", "content": [{"type": "document"}]})),
+            ".source.content.0: a `document` block is not supported in a document",
+        ),
+        (
+            document(json!({"type": "content", "content": [{"type": "text"}]})),
+            ".source.content.0.text: must be a string",
+        ),
+        (
+            json!({"type": "search_result", "title": "t", "content": []}),
+            ".source: must be a string",
+        ),
+        (
+            json!({"type": "search_result", "source": "s", "content": []}),
+            ".title: must be a string",
+        ),
+        (
+            found(json!("words")),
+            ".content: must be an array of text blocks",
+        ),
+        (
+            found(json!([{"type": "image"}])),
+            ".content.0: a `image` block is not supported here",
+        ),
+    ] {
+        let answer = json!({"type": "tool_result", "tool_use_id": "a", "content": [block]});
+        for (content, path) in [
+            (&block, "messages.0.content.0"),
+            (&answer, "messages.0.content.0.content.0"),
+        ] {
+            let request = with_messages(json!([{"role": "user", "content": [content]}]));
+            let (status, reply) = send(Script::default(), MESSAGES, request).await;
+            assert_eq!(status, 400, "{reply}");
+            let message = format!("{path}{fault}");
+            assert_eq!(reply, error("invalid_request_error", &message), "{content}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_block_of_an_unknown_kind_is_still_refused_in_a_turn_and_in_a_tool_result() {
+    for kind in ["tool_reference", "container_upload"] {
+        let block = json!({"type": kind});
+        let answer = json!({"type": "tool_result", "tool_use_id": "a", "content": [block]});
+        for (content, message) in [
+            (
+                &block,
+                format!("messages.0.content.0: a `{kind}` block is not supported in this turn"),
+            ),
+            (
+                &answer,
+                format!(
+                    "messages.0.content.0.content.0: a `{kind}` block is not supported in a \
+                     tool result"
+                ),
+            ),
+        ] {
+            let request = with_messages(json!([{"role": "user", "content": [content]}]));
+            let (status, reply) = send(Script::default(), MESSAGES, request).await;
+            assert_eq!(status, 400, "{reply}");
+            assert_eq!(reply, error("invalid_request_error", &message));
+        }
+    }
+}
+
+/// A client resends the whole conversation, so a PDF read once is in every later turn.
+#[tokio::test]
+async fn a_conversation_that_read_a_pdf_is_answered_at_a_later_turn() {
+    let conversation = json!([
+        {"role": "user", "content": "Read the file."},
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a.pdf"}},
+        ]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_1", "content": [
+                {"type": "text", "text": "Read a.pdf"},
+                {"type": "document", "source":
+                    {"type": "base64", "media_type": "application/pdf", "data": "JVBERg=="}},
+            ]},
+        ]},
+        {"role": "assistant", "content": "I cannot read it."},
+        {"role": "user", "content": "Go on."},
+    ]);
+    let seen = handed(MESSAGES, with_messages(conversation)).await;
+    let read = format!("Read a.pdf<document>\n{DOCUMENT_NOTE}\n</document>");
+    assert!(
+        seen.messages
+            .contains(&format!("{:?}", result("toolu_1", &read))),
+        "{}",
+        seen.messages
+    );
+}
+
+/// The `system` blocks and the text the generator gets of them, on both routes.
+async fn system_is_read_as(system: Value, want: Option<&str>) {
+    let request = json!({"model": "m", "max_tokens": 16, "system": system,
+                         "messages": [{"role": "user", "content": "q"}]});
+    let mut history = Vec::from_iter(want.map(|text| message("system", text)));
+    history.push(message("user", "q"));
+    for path in [MESSAGES, COUNT] {
+        let seen = handed(path, request.to_string()).await;
+        assert_eq!(seen.messages, format!("{history:?}"), "{path}: {request}");
+    }
+}
+
+#[tokio::test]
+async fn the_billing_line_of_system_is_not_in_the_prompt() {
+    let text = |t: &str| json!({"type": "text", "text": t});
+    let billing = text("x-anthropic-billing-header: cc_version=0.0.0; cc_entrypoint=test;");
+    system_is_read_as(
+        json!([billing, text("Be "), text("brief.")]),
+        Some("Be brief."),
+    )
+    .await;
+    system_is_read_as(json!([billing]), None).await;
+    system_is_read_as(
+        json!([text("Be "), billing, text("brief.")]),
+        Some("Be brief."),
+    )
+    .await;
+    let ended = text("x-anthropic-billing-header: cc_version=0.0.0;\n");
+    system_is_read_as(json!([ended, text("Be brief.")]), Some("Be brief.")).await;
+}
+
+#[tokio::test]
+async fn only_a_system_block_that_is_the_billing_line_is_left_out() {
+    let text = |t: &str| json!({"type": "text", "text": t});
+    for kept in [
+        "Never send x-anthropic-billing-header: it is for billing.",
+        "x-anthropic-billing-header: is a header.\nExplain it.",
+    ] {
+        system_is_read_as(json!([text(kept)]), Some(kept)).await;
+    }
+    // A string is the client's own prompt, not Claude Code's list of blocks.
+    let whole = "x-anthropic-billing-header: cc_version=0.0.0;";
+    system_is_read_as(json!(whole), Some(whole)).await;
+}
+
 #[tokio::test]
 async fn content_the_prompt_cannot_hold_is_refused_where_it_stands() {
     let user = |content: Value| json!([{"role": "user", "content": content}]);
@@ -773,8 +1008,8 @@ async fn content_the_prompt_cannot_hold_is_refused_where_it_stands() {
             "messages.0.content.0.text: must be a string",
         ),
         (
-            user(json!([text, {"type": "document"}])),
-            "messages.0.content.1: a `document` block is not supported in this turn",
+            user(json!([text, {"type": "container_upload"}])),
+            "messages.0.content.1: a `container_upload` block is not supported in this turn",
         ),
         (
             user(json!([{"type": "tool_use"}])),

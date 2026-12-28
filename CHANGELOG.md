@@ -93,9 +93,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `POST /v1/messages/count_tokens`, with tool use, `thinking`, `output_config`
   and Anthropic's error shape. A stream opens before the request has a slot and
   is pinged while it is quiet. An image becomes a note that the model cannot see
-  it. Stop sequences are matched only outside reasoning, and a system message
-  inside `messages` takes `clear_at` and an effort of its own. The API key is
-  also taken from `x-api-key`, on every route that needs one
+  it. A `document` or `search_result` block is read as its text, and a document
+  that holds none, such as a PDF, becomes a note too. Claude Code's attribution
+  line is left out of `system`. Stop sequences are matched only outside
+  reasoning, and a system message inside `messages` takes `clear_at` and an
+  effort of its own. The API key is also taken from `x-api-key`, on every route
+  that needs one
   ([`docs/server.md`](docs/server.md#messages-the-anthropic-api)).
 
 ### Changed

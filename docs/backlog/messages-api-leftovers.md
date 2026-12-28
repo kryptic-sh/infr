@@ -6,12 +6,10 @@ Left by [plan 59](../plan/59-serve-api.md), slices 8 and 9. None was tried with
 Claude Code or an Anthropic SDK; slice 10 records their requests, which decides
 each.
 
-- **Blocks that stop a conversation for good.** A `document`, `search_result` or
-  `tool_reference` block, in a turn or in a `tool_result`, answers `400`
-  (`anthropic/history.rs`). A client resends the whole conversation with each
-  request, so every later turn fails too. Decision D2 of the plan turns an image
-  into a note for that reason. To decide: a note for these as well, as for
-  images, or the text inside where there is some.
+- **A block that stops a conversation for good.** A `tool_reference` block, in a
+  turn or in a `tool_result`, answers `400` (`anthropic/history.rs`). A client
+  resends the whole conversation with each request, so every later turn fails
+  too.
 - **Reasoning the reply's reader places only at the end** still ends the reply
   on a stop sequence written in it: a second block after a tool call
   ([second-think-block](second-think-block.md)), and any block, the first

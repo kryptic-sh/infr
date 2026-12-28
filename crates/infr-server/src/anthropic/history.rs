@@ -1,6 +1,8 @@
 //! `system` and `messages` as the history the chat template renders: content blocks become a
 //! message's text, its reasoning, its tool calls and the `tool` messages that answer them.
 
+mod documents;
+
 use infr_chat::{ChatMessage, Effort, ToolCall};
 use serde_json::Value;
 
@@ -17,6 +19,9 @@ const ERROR_PREFIX: &str = "Error: ";
 
 /// Between a tool result and the text sent beside it.
 const BESIDE_SEPARATOR: &str = "\n\n";
+
+/// How the `system` block starts in which Claude Code names itself for billing.
+const ATTRIBUTION_PREFIX: &str = "x-anthropic-billing-header:";
 
 /// Who wrote a turn, which decides the blocks it may hold.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -147,7 +152,7 @@ fn system_turn(i: usize, message: &Message) -> Result<SystemTurn, ParamError> {
 pub(super) fn history(system: Option<&Value>, messages: &[Message]) -> Result<History, ParamError> {
     let mut out = Vec::new();
     if let Some(system) = system.filter(|s| !s.is_null()) {
-        let text = text_only(system, "system").map_err(|message| ParamError {
+        let text = system_prompt(system).map_err(|message| ParamError {
             param: "system",
             message,
         })?;
@@ -247,6 +252,25 @@ fn join(into: &mut String, from: &mut Option<usize>, i: usize, piece: &str) {
     *from = Some(i);
 }
 
+/// The text of the request's `system`, without the attribution block: it differs between
+/// conversations and stands first in the prompt, so no conversation could reuse another's cache.
+fn system_prompt(system: &Value) -> Result<String, String> {
+    let text = text_only(system, "system")?;
+    let Value::Array(blocks) = system else {
+        return Ok(text);
+    };
+    Ok(blocks
+        .iter()
+        .filter_map(|b| b.get("text").and_then(Value::as_str))
+        .filter(|text| !is_attribution(text))
+        .collect())
+}
+
+/// Whether a block of `system` is the attribution line and nothing else.
+fn is_attribution(text: &str) -> bool {
+    text.starts_with(ATTRIBUTION_PREFIX) && !text.trim_end().contains('\n')
+}
+
 fn message_of(role: &str, content: String) -> ChatMessage {
     ChatMessage {
         role: role.into(),
@@ -330,17 +354,21 @@ fn read_content(
     for (j, block) in blocks.iter().enumerate() {
         let path = format!("messages.{i}.content.{j}");
         let kind = kind_of(block, &path).map_err(fault)?;
-        let block = match (role, kind) {
-            (_, "text") => Block::Text(string_at(block, "text", &path).map_err(fault)?),
-            (Role::User, "image") => Block::Text(IMAGE_NOTE.into()),
-            (Role::User, "tool_result") => tool_result(block, &path)?,
-            (Role::Assistant, "tool_use") => tool_use(block, &path)?,
-            (Role::Assistant, "thinking") => {
+        // An assistant turn takes `text` only of what a user turn can be read from.
+        let read = match (role, kind) {
+            (Role::User, _) | (_, "text") => readable(kind, block, &path).map_err(fault)?,
+            _ => None,
+        };
+        let block = match (role, kind, read) {
+            (_, _, Some(text)) => Block::Text(text),
+            (Role::User, "tool_result", None) => tool_result(block, &path)?,
+            (Role::Assistant, "tool_use", None) => tool_use(block, &path)?,
+            (Role::Assistant, "thinking", None) => {
                 Block::Thinking(string_at(block, "thinking", &path).map_err(fault)?)
             }
             // Another server's encrypted reasoning, which only it can read.
-            (Role::Assistant, "redacted_thinking") => continue,
-            (_, other) => {
+            (Role::Assistant, "redacted_thinking", None) => continue,
+            (_, other, None) => {
                 return Err(fault(format!(
                     "{path}: a `{}` block is not supported in this turn",
                     short_name(other)
@@ -350,6 +378,18 @@ fn read_content(
         out.push((i, block));
     }
     Ok(())
+}
+
+/// The text of a block that a user turn and a tool result both take, `None` for any other kind.
+fn readable(kind: &str, block: &Value, path: &str) -> Result<Option<String>, String> {
+    let text = match kind {
+        "text" => string_at(block, "text", path)?,
+        "image" => IMAGE_NOTE.into(),
+        "document" => documents::document(block, path)?,
+        "search_result" => documents::search_result(block, path)?,
+        _ => return Ok(None),
+    };
+    Ok(Some(text))
 }
 
 fn kind_of<'a>(block: &'a Value, path: &str) -> Result<&'a str, String> {
@@ -448,16 +488,14 @@ fn tool_result(block: &Value, path: &str) -> Result<Block, ParamError> {
             let mut text = String::new();
             for (k, inner) in blocks.iter().enumerate() {
                 let path = format!("{path}.content.{k}");
-                match kind_of(inner, &path).map_err(fault)? {
-                    "text" => text.push_str(&string_at(inner, "text", &path).map_err(fault)?),
-                    "image" => text.push_str(IMAGE_NOTE),
-                    other => {
-                        return Err(fault(format!(
-                            "{path}: a `{}` block is not supported in a tool result",
-                            short_name(other)
-                        )));
-                    }
-                }
+                let kind = kind_of(inner, &path).map_err(fault)?;
+                let Some(piece) = readable(kind, inner, &path).map_err(fault)? else {
+                    return Err(fault(format!(
+                        "{path}: a `{}` block is not supported in a tool result",
+                        short_name(kind)
+                    )));
+                };
+                text.push_str(&piece);
             }
             text
         }

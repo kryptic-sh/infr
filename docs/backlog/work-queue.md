@@ -18,11 +18,12 @@ Bonsai 2, `lfm3_q4` and `ernie_q4`; a new defect means a fix release.
 **Under way** (2026-12-29; before the queues below). All machines are paused,
 and none of this is on `main`.
 
-- **infr-linux-9060xt:** `rdna4-linux/streamed-fit` (a small context gets no
-  room for its KV cache; CPU checks green, review open, not measured);
-  `rdna4-linux/gate-switch` (CPU checks green, review open, no card switched);
-  the f32 reference for Qwen3.8-27B; then `mistral3`, taken over from the
-  Windows PC, `qwen4exp`, and steps 1 and 5 of "Faster tests" in
+- **infr-linux-9060xt:** first `gemm.kq_fma` for GCN cards
+  ([`gcn-kq-fma-default`](gcn-kq-fma-default.md)); `rdna4-linux/streamed-fit` (a
+  small context gets no room for its KV cache; CPU checks green, review open,
+  not measured); `rdna4-linux/gate-switch` (CPU checks green, review open, no
+  card switched); the f32 reference for Qwen3.8-27B; then `mistral3`, taken over
+  from the Windows PC, `qwen4exp`, and steps 1 and 5 of "Faster tests" in
   [`computed-limits`](../plan/computed-limits.md).
 - **infr-windows-9060xt:** only what needs AMD's Windows driver
   ([`amdwin-parked-2026-12-28`](amdwin-parked-2026-12-28.md)).

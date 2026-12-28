@@ -30,9 +30,8 @@ filter on `coopmat_f16`).
   right. `infr bench`, t/s: gemma-4-E4B `Q4_K_M` pp512 9.8, tg128 12.9; the
   26B-A4B pp512 12.0, tg128 9.4 (experts paged, ubatch 64). No llama.cpp figure,
   and no accuracy test: the tolerance gate has not run on GCN.
-- **Open: E4B's prefill is slower than its decode there** (9.8 against 12.9
-  t/s), cause unknown. Asked for on the issue: a per-op profile of the pp512 run
-  and llama.cpp's figures.
+- **E4B's slow prefill there** has its cause and its fix in
+  [`gcn-kq-fma-default`](gcn-kq-fma-default.md).
 - **Verified here (2026-11-16/17):** the same path on RDNA, forced with
   `kernels.vulkan.force_wave64` (`INFR_FORCE_WAVE64=1`), under AMD's Windows
   driver on the RX 7900 XTX and the RDNA2 iGPU: the GPU gate (op parity, the

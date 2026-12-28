@@ -230,6 +230,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [The float Q4_K decode GEMV is far below bandwidth under the AMD Windows driver](amdwin-q4k-gemv.md)
 - [Owed on AMD Windows: a sweep per model and two profiles](amdwin-sweep-owed.md)
 - [`attn_flash.fresh_acc` has no speed measurement, so no row turns it on](flash-fresh-acc-speed.md)
+- [Turn `gemm.kq_fma` on for GCN cards](gcn-kq-fma-default.md) (#207)
 - [The RX 9060 XT's decode ladder on other RDNA4 cards, and a `1` step](gqa-decode-ladder-rdna4.md)
 - [The GQA-folded flash tile: the RDNA4 A/B, and shapes under 64 `rows * nkv`](gqa-fold-rdna4.md)
 - [The int8 coopmat GEMM has one switch for every format](i8cm-kq-per-format.md)
@@ -272,6 +273,8 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Discrete Xe1 cards other than the A750 are untimed for the four discrete rows](xe1-discrete-rows-untimed.md)
 - [On the Xe1 the four-output int8 GEMV is slower than the two-output one](xe1-mrow-two-outputs.md)
 - [The Intel ANV rows match every integrated Xe1 GPU](xe1-rows-match-all-xe1.md)
+- [Discrete Xe1: two int8 codes cost a third of the prefill speed](xe1-two-code-prefill-cost.md)
+  (#208)
 
 ## CPU
 

@@ -1,0 +1,69 @@
+# Every GPU accuracy test on computed limits
+
+**Status:** started 2026-12-28, with step 1.
+
+**Goal:** no limit set by hand is left. The CPU repeats the card's own rounding
+and the limit is computed from that, so that a new model, format or card does
+not bring the limit question back.
+
+This plan orders the open parts of [plan 23](23-tolerance-by-data-type.md) (S9
+and S10) and of [plan 60](60-retire-exact-tests.md), which stay as its design
+record and its inventory until the steps that use them are done.
+
+## Steps
+
+1. **Land what is finished:** the gate in three steps (CPU reference, device
+   run, scoring), so that a card does not wait for the CPU; the switch per card
+   with the rule for phases that mix data types; the 4096-wide norm's order and
+   limit. No card is switched by this step.
+2. **Explain the known gaps before switching.** Each gets a fix in the emulation
+   or the kernel, never a wider limit:
+   - Bonsai's short prompt, and GLM-4.7-Flash's routing misses
+     ([`glm47-shadow-findings`](../backlog/glm47-shadow-findings.md));
+   - the deep Qwen3 position that the fused norm's order of summation explains
+     only in part;
+   - **Gemma 3's shaky cases, a task of their own:** run the 24 slightly changed
+     files against the computed limits on the Raphael and the RX 7900 XTX. If
+     they still pass or fail by chance, judge the case over several such files,
+     so that no single unlucky run decides.
+3. **Switch card by card**, each on its own machine: Intel Xe1 and MX550 first,
+   then RX 7900 XTX, RX 9060 XT and Raphael under Linux, then the AMD cards
+   under Windows. A switched card ignores the old rows
+   ([`shadow-gate-switch-over`](../backlog/shadow-gate-switch-over.md)). A card
+   that misses a computed limit for a known cause is switched, and that one case
+   is listed as a known defect.
+4. **Move the deep tests** (16k and more) to computed limits.
+5. **Cover what has no such test:** DiffusionGemma beyond its first case,
+   gpt-oss, the large MoE models (before each release rather than per slice,
+   since their references need 39 to 50 GB of free memory), and streamed or
+   split models.
+6. **Replace the bit-for-bit tests** as plan 60 lists them: write the missing
+   case, show it red on a planted mistake, delete the old test. Copied bytes and
+   integer maths stay exact.
+7. **Delete the old table**, its measuring rule and the exceptions nobody needs.
+   A test then fails when a limit set by hand comes back, or when a listed model
+   has no computed one. With the rows gone, no limit is in the reference cache's
+   fingerprint ([`reference-cache-cap`](../backlog/reference-cache-cap.md)).
+8. **Write it down:** one short rule in `AGENTS.md`, and
+   `docs/testing/gpu-tolerance.md` cut down to how it works then.
+
+## Questions the steps have to answer
+
+- The float rows of `Q1_0`, where the emulated run and the row disagree.
+- `exl3_qwen3` scores no phase today, and no gate runs `exl3_mmv_mrow` on the
+  real model.
+- gemma-3-1b never reaches the coopmat attention at short prompts
+  (`forced_want_ctx`).
+
+## Done when
+
+- Every card we own passes on computed limits or has a listed, explained defect,
+  and the planted mistakes are still caught.
+- A new model gets its limits by being added to the test list, with no figure
+  typed by hand.
+- Gemma 3 no longer passes or fails by chance, shown with the 24 changed files.
+
+## Not in this plan
+
+- Metal: nobody runs the emulated gate on a Mac yet, so it keeps its tests.
+- Cards nobody here owns get the same computed limits, unconfirmed.

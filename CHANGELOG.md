@@ -28,6 +28,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_server::serve_listener_with_shutdown`** serves on an already-bound
   listener until a caller-supplied future resolves or the process shutdown latch
   is set, draining in-flight requests first.
+- **OpenAI Responses API (`POST /v1/responses`, non-streamed) and token-counting
+  routes (`POST /v1/responses/input_tokens`,
+  `POST /v1/chat/completions/input_tokens`)** in `infr serve`
+  ([`docs/server.md`](https://github.com/kryptic-sh/infr/blob/main/docs/server.md#responses-the-openai-responses-api)):
+  stateless Responses replies with `instructions`, `message` /
+  `function_call` / `function_call_output` / `reasoning` items, Codex
+  `encrypted_content` replay, `tools` / `tool_choice` (hosted tools dropped
+  with a warning unless forced), `parallel_tool_calls`, `max_output_tokens`,
+  `temperature`, `top_p`, `reasoning.effort`, `text.format`, `store: false`,
+  and `400` refusals for `previous_response_id`, `conversation`, `stream: true`,
+  and image inputs; both `input_tokens` routes return
+  `{"object": "response.input_tokens", "input_tokens": N}` without generating.
 
 ### Fixed
 

@@ -30,17 +30,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `llama`. MoE, Voxtral realtime, MLP-bias and non-causal files
   (`attention.causal = false`, Nemotron Embed) are refused, and so is a model
   with an attention temperature under `INFR_TENSOR_PARALLEL`.
-- **`infr claude <model>`** starts `infr serve` on a free loopback port
-  (`--port` names one) and opens Claude Code pointed at it. It serves two slots
-  by default (`--slots`, or `--parallel`/`--np`/`-n`; `--slots 1` is honoured
-  with a warning), sets `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY`,
-  `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`,
-  `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the context of one slot,
-  `CLAUDE_CODE_MAX_OUTPUT_TOKENS=4096` and
-  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, passes anything after `--` to
-  `claude`, and stops the server and exits with `claude`'s status when it exits.
-  `--claude-bin <PATH>` (or `INFR_CLAUDE_BIN`) selects the binary
-  ([`docs/server.md`](https://github.com/kryptic-sh/infr/blob/main/docs/server.md#using-claude-code)).
+- **`infr launch <claude|hrdr|opencode> <model>`** starts `infr serve` on a free
+  loopback port (`--port` names one) and opens the chosen coding harness
+  pointed at it. It serves two slots by default (`--slots`, or
+  `--parallel`/`--np`/`-n`; `--slots 1` is honoured with a warning), configures
+  the harness for the bound endpoint, API key, served model and slot context
+  (Claude Code's `ANTHROPIC_*` / `CLAUDE_CODE_*` environment, `hrdr`'s
+  `[providers.local]` overlay and `HRDR_MODEL`, or `opencode`'s
+  `OPENCODE_CONFIG_CONTENT` and `-m infr/<model>`), passes anything after `--`
+  to the harness, and stops the server and exits with the child's status when it
+  exits. `--bin <PATH>` (or `INFR_LAUNCH_BIN`) selects the binary
+  ([`docs/server.md`](https://github.com/kryptic-sh/infr/blob/main/docs/server.md#launching-a-coding-harness)).
 - **`infr_server::serve_listener_with_shutdown`** serves on an already-bound
   listener until a caller-supplied future resolves or the process shutdown latch
   is set, draining in-flight requests first.

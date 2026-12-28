@@ -632,13 +632,27 @@ on every command. Run GPU commands one at a time.
   plans).
 - Pull the latest changes before continuing each slice of work, preserving local
   changes when integrating upstream work.
+- **Only the orchestrator edits `CHANGELOG.md`, on `main`, as a change lands**
+  (owner, 2026-12-28). Entries written on branches conflicted at every rebase,
+  and some slid into a released section without a conflict. This replaces the
+  organisation's rule of an entry in the same change.
+  - A branch or pull request never touches the file. Its author writes the
+    finished entry, with its section (`Added`, `Fixed`, `Breaking`, …), in the
+    pull request's description or in the message that hands the branch over, or
+    says there that it needs none. An entry on `main` that the change makes
+    wrong is named with its new text.
+  - The orchestrator puts the entries under `[Unreleased]` in a commit of its
+    own (`docs(changelog): …`), the last one of the same push, so that `main` is
+    never without them. No text, no landing: it asks for it.
+  - Before the push, the released sections are compared with the last tag's file
+    and must be unchanged.
 - Keep the docs up to date: on `main` directly or through a pull request, check
   `README.md`, `docs/config.md`, `infr.example.toml`, `docs/kernel-tuning.md`,
   `docs/server.md`, `docs/perf/`, `docs/testing/gpu-tolerance.md`, the plans
   under `docs/plan/`, and code doc comments. A doc that no longer matches the
   code is a defect, the same as a failing test; grep the docs for the names a
-  change touches before committing. The list in "Changelog and docs, in the same
-  pull request" below applies to direct commits too.
+  change touches before committing. The list in "Changelog text and docs, in the
+  same pull request" below applies to direct commits too.
 - The CPU part of the full gate ("How work is run" below says when it is due) is
   what CI's `linux` job runs: `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets --locked -- -D warnings` (plus the
@@ -1092,8 +1106,8 @@ session that learns another sends it to the orchestrator, which adds it here.
 - No backward compatibility before 1.0, for a removal as much as a rename. A
   change may rename or remove a config key, `INFR_*` variable, CLI flag, tuning
   parameter, public API or file format outright: no alias, deprecated path or
-  fallback. Remove it, update every caller, test and doc that used it, and list
-  the change under `Breaking` in `CHANGELOG.md`.
+  fallback. Remove it, update every caller, test and doc that used it, and give
+  it a `Breaking` entry for the changelog.
 
 ## Naming
 
@@ -1255,8 +1269,10 @@ missed in a pull request we then had to correct by hand:
 - New model work goes through the seam, so it runs on CPU, Vulkan and Metal and
   has a CPU reference. A separate forward pass beside the backends is not taken.
 
-**Changelog and docs, in the same pull request**
+**Changelog text and docs, in the same pull request**
 
+- Don't edit `CHANGELOG.md`: put the entry in the description, under "Changelog
+  entry", and we add it when the change lands ("Branch and delivery").
 - infr counts a new enum variant, a new public struct field and a changed
   signature as a changed public API, so each is a `Breaking` entry.
 - A new config key updates `docs/config.md` and `infr.example.toml`; a new

@@ -10,6 +10,12 @@ list the ignored tests you ran and the device. For a performance change give
 the device, driver, command, number of runs (builds alternated) and what you
 could not measure. -->
 
+## Changelog entry
+
+<!-- What a user should know, with its section (Added, Changed, Fixed, Removed,
+Breaking), or "none" and why. Please don't edit CHANGELOG.md: we add this text
+when the change lands, so that pull requests don't conflict there. -->
+
 ## Checklist
 
 The reasons are in `AGENTS.md`, "Organisation rules" and "Before opening a pull
@@ -22,8 +28,8 @@ after it: an unticked box means work still owed.
 - [ ] It follows the repository's structure, design, naming and coding standards
 - [ ] Commit subjects are Conventional Commits of at most 72 characters, with
       bodies wrapped at 72 columns
-- [ ] `CHANGELOG.md` has an entry under `[Unreleased]`; a changed public API is
-      under `Breaking`
+- [ ] The changelog entry is written above, not in `CHANGELOG.md`; a changed
+      public API is under `Breaking`
 - [ ] Docs follow the change: `docs/config.md` and `infr.example.toml` for a
       config key, `docs/server.md` for a server route or request field, the
       tuning docs (`docs/kernel-tuning.md`) for a tuning parameter
@@ -42,7 +48,7 @@ after it: an unticked box means work still owed.
 - [ ] A server feature is tested against a real small model
 - [ ] Every site with the same defect is fixed, and shared code is reused
       instead of copied
-- [ ] Comments say why; measurements are here and in the changelog, not in code
+- [ ] Comments say why; measurements are here, not in code
 - [ ] No new dependency without an agreed issue, and it is an optional feature
 - [ ] New model work goes through the seam (CPU, Vulkan and Metal)
 - [ ] `cargo fmt --all -- --check`,

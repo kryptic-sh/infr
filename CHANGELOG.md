@@ -23,6 +23,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Xiaomi MiMo-V2 (`mimo2`) CPU & synthetic support** — registered `mimo2` in
+  `infr-llama` with alternating SWA/full GQA attention, per-layer KV head
+  counts, dual SWA/full RoPE bases, partial NEOX RoPE (supporting both fused
+  `attn_qkv.weight` and split `attn_q/k/v.weight` per layer), optional
+  per-layer `attn_sinks.weight`, `attention.value_scale`, dense and
+  sigmoid-routed MoE (`exp_probs_b.bias`), and skipped inline NextN blocks.
+  Synthetic CPU logits match `llama.cpp` at 1 and 11 tokens (`<= 1.55e-6` max
+  abs diff); GPU and real-file checks remain open.
 - **Tencent Hy3 / Hy-MT3 (`hy_v3`) CPU & synthetic support** — GQA attention
   with pre-RoPE per-head Q/K RMSNorm (`Op::QkNormRope`) and NEOX RoPE, optional
   leading dense SiLU FFN layers, routed MoE with default-sigmoid gating,

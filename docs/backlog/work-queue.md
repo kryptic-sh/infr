@@ -15,15 +15,18 @@ one commit and every machine runs the full round on it once. No release from
 **Under way** (2026-12-28; before the queues below). None of it is on `main`.
 
 - **infr-linux-9060xt:** the check of the one-width subgroup fix (#207) on the
-  Raphael; Qwen3.8-27B's merged tensors and its streaming on 16 GB; then
+  Raphael; the streamed fit, which leaves a small context no room for its KV
+  cache; `mistral3`, taken over from the Windows PC; then
   `mxaddict-pc/gate-switch` (not to land as it is: it still switches the
   integrated Xe1 and the MX550), `qwen4exp`, and steps 1 and 5 of "Faster tests"
   in [`computed-limits`](../plan/computed-limits.md).
-- **infr-windows-9060xt:** the speeds of `windows-9060xt/large-activations`,
-  whose accuracy tests are in; step 2 of "Faster tests"; `mistral3`; step 4.
-- **infr-linux-intel-xe1-mx550:** why Qwen3-0.6B's `pp16@d0` got slower on the
-  Xe1 since v0.10.0; `infr compare` saving each cell and stopping on a signal;
-  the MX550's slow reps; the sweeps of both cards, one model at a time.
+- **infr-windows-9060xt:** offline since 2026-12-28; its branches are in
+  [`amdwin-parked-2026-12-28`](amdwin-parked-2026-12-28.md). Its part of the
+  full round comes when it is back.
+- **infr-linux-intel-xe1-mx550:** a subgroup width of its own for the 9- to
+  16-row GEMV on the Xe1, which lost up to 24% of `pp16` in v0.11.0;
+  `infr compare` saving each cell and stopping on a signal; the MX550's slow
+  reps; the sweeps of both cards, one model at a time.
 - **mxaddict-pc:** landing; with its cards free, the RX 7900 XTX's 8B
   `pp512@d32768` cell for the large-activations fix, the sweeps of the models
   that changed and its part of the full round.

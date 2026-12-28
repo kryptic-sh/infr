@@ -21,7 +21,8 @@ the parameter on and off.
 
 **If a format has to differ:** make the parameter per format
 (`gemm_i8cm_kq.enabled@<format>`, the unqualified name setting all), so that the
-row can leave `Q2_0` off. No branch holds this; write it on the current tree.
+row can leave `Q2_0` off. `windows-9060xt/i8cm-per-format` holds a parked start
+from 2026-12-26 on an old tree; write it on the current one.
 
 **A test to add with it:** `i8cm_kq_matches_its_decomposition` runs one small
 shape. Run `Q2_0` and `PQ2_0` `Linear`s through the adapter at an 8B model's

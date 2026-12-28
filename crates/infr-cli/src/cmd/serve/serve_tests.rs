@@ -1,7 +1,8 @@
+use super::constrained::ConstrainedReply;
 use super::generator::lock_recovered;
 use super::reply::{
-    ConstrainedReply, Plan, chat_outcome, context_length_exceeded, finish_reason, forced_tool_call,
-    prepare, request_sampling, tool_parsing_allowed, unsupported_constraint, unsupported_sampling,
+    Plan, chat_outcome, context_length_exceeded, finish_reason, forced_tool_call, prepare,
+    request_sampling, tool_parsing_allowed, unsupported_constraint, unsupported_sampling,
 };
 use super::*;
 use crate::tests::{ScratchDir, resolve_cfg};

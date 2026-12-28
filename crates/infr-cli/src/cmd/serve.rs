@@ -1,5 +1,6 @@
 //! `infr serve` and `infr multi`.
 
+mod constrained;
 mod generator;
 #[cfg(test)]
 #[path = "serve/messages_tests.rs"]

@@ -1,5 +1,6 @@
 //! One served reply: preparation, constraints, streaming and its finish reason.
 
+use super::constrained::ConstrainedReply;
 use super::stops::ReplyStops;
 use super::*;
 
@@ -866,100 +867,6 @@ pub(super) fn unsupported_constraint(
         }
         .into(),
     )
-}
-
-/// Routes a `response_format` reply: content as it arrives, or — when the grammar let the model
-/// call tools and it did — calls, parsed once the reply ends. The grammar admits exactly those two
-/// shapes, so the first non-blank text decides which one this is.
-///
-/// Deliberately not `ChatStream`: its reasoning markers and bare-JSON call detection would misread
-/// a JSON answer that contains the text `<think>`, or happens to be shaped like a call.
-pub(super) struct ConstrainedReply {
-    /// `None` until the reply's first non-blank text decides; then whether it is calls. Decided
-    /// from the start when the grammar has no call branch.
-    calls: Option<bool>,
-    /// Text not yet sent: everything so far while undecided, the whole reply for calls.
-    held: String,
-    /// The declared tools the call block is parsed against (empty when the grammar has no call
-    /// branch, and then never consulted).
-    tools: infr_chat::ToolSchemas,
-    /// How the model writes the calls.
-    format: infr_chat::OutputFormat,
-    /// Send one call at most.
-    single_call: bool,
-}
-
-impl ConstrainedReply {
-    pub(super) fn new(
-        tools: Option<infr_chat::ToolSchemas>,
-        format: infr_chat::OutputFormat,
-    ) -> Self {
-        Self {
-            format,
-            calls: tools.is_none().then_some(false),
-            held: String::new(),
-            tools: tools.unwrap_or_default(),
-            single_call: false,
-        }
-    }
-
-    pub(super) fn single_call(mut self, single: bool) -> Self {
-        self.single_call = single;
-        self
-    }
-
-    pub(super) fn push(&mut self, text: &str, on_delta: &mut dyn FnMut(infr_chat::Delta)) {
-        if text.is_empty() {
-            return;
-        }
-        if self.calls == Some(false) {
-            on_delta(infr_chat::Delta::Content(text.to_string()));
-            return;
-        }
-        self.held.push_str(text);
-        if self.calls.is_some() {
-            return;
-        }
-        let head = self.held.trim_start();
-        let open = self.format.call_opener();
-        if head.starts_with(open) {
-            self.calls = Some(true);
-        } else if !open.starts_with(head) {
-            self.calls = Some(false);
-            on_delta(infr_chat::Delta::Content(std::mem::take(&mut self.held)));
-        }
-    }
-
-    /// Send what is held. Returns whether tool calls were sent. A call block that does not parse
-    /// (cut off by `max_tokens`) is sent as content, as an unforced reply's would be.
-    pub(super) fn finish(self, on_delta: &mut dyn FnMut(infr_chat::Delta)) -> bool {
-        if self.held.is_empty() {
-            return false;
-        }
-        if self.calls == Some(true) {
-            let (rest, calls) = if self.single_call {
-                self.format.parse_first_call(&self.held, &self.tools)
-            } else {
-                self.format.parse_calls(&self.held, &self.tools)
-            };
-            if !calls.is_empty() {
-                if !rest.trim().is_empty() {
-                    on_delta(infr_chat::Delta::Content(rest));
-                }
-                for call in calls {
-                    on_delta(infr_chat::Delta::ToolCall {
-                        name: call.name,
-                        arguments: serde_json::to_string(&call.arguments)
-                            .expect("serde_json::Value always serializes"),
-                    });
-                }
-                return true;
-            }
-        }
-        let held = infr_chat::strip_markers(&self.held).into_owned();
-        on_delta(infr_chat::Delta::Content(held));
-        false
-    }
 }
 
 /// Why an unforced reply ended. `stop` is the request's stop sequence that fired, by its index. A

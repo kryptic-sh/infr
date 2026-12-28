@@ -505,9 +505,9 @@ fn generate_tolerance_offsets() {
         std::env::var_os("INFR_UPDATE_OFFSETS"),
     ) != Some(true)
     {
-        eprintln!(
-            "skip: set INFR_UPDATE_OFFSETS=1 to regenerate \
-             crates/infr-llama/src/tolerance/offsets.toml"
+        infr_testkit::note_skip(
+            &"set INFR_UPDATE_OFFSETS=1 to regenerate \
+             crates/infr-llama/src/tolerance/offsets.toml",
         );
         return;
     }

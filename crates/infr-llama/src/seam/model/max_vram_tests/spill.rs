@@ -28,7 +28,6 @@ use std::sync::Arc;
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn an_explicit_ctx_f16_cannot_hold_is_spilled_in_f16_never_served_in_q8() {
     let Some(path) = qwen3_06b() else {
-        eprintln!("skip: Qwen3-0.6B is not in the HF cache");
         return;
     };
     let Some(reader) = reader_with_room(SPILL_ROOM) else {
@@ -108,7 +107,6 @@ fn an_explicit_ctx_f16_cannot_hold_is_spilled_in_f16_never_served_in_q8() {
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn explicit_ctx_short_of_the_room_after_the_weights_is_refused() {
     let Some(path) = qwen3_06b() else {
-        eprintln!("skip: Qwen3-0.6B is not in the HF cache");
         return;
     };
     let Some(reader) = reader_with_room(SPILL_ROOM) else {
@@ -240,7 +238,6 @@ fn explicit_ctx_short_of_the_room_after_the_weights_is_refused() {
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn overflow_clamps_an_auto_sized_ctx() {
     let Some(path) = qwen3_06b() else {
-        eprintln!("skip: Qwen3-0.6B is not in the HF cache");
         return;
     };
     let Some(reader) = reader_with_room(SPILL_ROOM) else {
@@ -492,7 +489,6 @@ fn spilled_run(
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn overflow_spills_an_explicit_ctx_that_does_not_fit() {
     let Some(path) = qwen3_06b() else {
-        eprintln!("skip: Qwen3-0.6B is not in the HF cache");
         return;
     };
     let Some(reader) = reader_with_room(SPILL_ROOM) else {
@@ -584,7 +580,6 @@ fn half_minimum_room(
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn overflow_spills_the_minimum_when_nothing_fits() {
     let Some(path) = qwen3_06b() else {
-        eprintln!("skip: Qwen3-0.6B is not in the HF cache");
         return;
     };
     let Some(reader) = reader() else {
@@ -760,7 +755,6 @@ fn spill_logits(
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn spilled_kv_gives_the_logits_of_a_resident_one() {
     let Some(path) = qwen3_06b() else {
-        eprintln!("skip: Qwen3-0.6B is not in the HF cache");
         return;
     };
     let Some(reader) = reader() else {
@@ -882,7 +876,6 @@ fn spilled_kv_gives_the_logits_of_a_resident_one() {
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn overflow_refuses_what_cannot_stream_before_the_load() {
     let Some(path) = qwen3_06b() else {
-        eprintln!("skip: Qwen3-0.6B is not in the HF cache");
         return;
     };
     let Some(reader) = reader() else {
@@ -1018,7 +1011,6 @@ fn two_slot_spill_room(
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn overflow_spills_a_second_slot_past_the_reserve() {
     let Some(path) = qwen3_06b() else {
-        eprintln!("skip: Qwen3-0.6B is not in the HF cache");
         return;
     };
     let Some(reader) = reader() else {
@@ -1142,7 +1134,6 @@ fn spill_resident_room(
 fn overflow_streams_weights_beside_a_wholly_spilled_cache() {
     let Some(path) = crate::test_hub_gguf("unsloth/Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q4_K_M.gguf")
     else {
-        eprintln!("skip: Qwen3-1.7B is not in the HF cache");
         return;
     };
     let Some(reader) = reader() else {
@@ -1225,7 +1216,6 @@ fn a_streamed_spill_is_priced_before_an_automatic_host_tier() {
                         a_streamed_spill_is_priced_before_an_automatic_host_tier";
     let Some(path) = crate::test_hub_gguf("unsloth/Qwen3-1.7B-GGUF", "Qwen3-1.7B-Q4_K_M.gguf")
     else {
-        eprintln!("skip: Qwen3-1.7B is not in the HF cache");
         return;
     };
     // Set in the child process this test runs itself in, under a host memory limit.

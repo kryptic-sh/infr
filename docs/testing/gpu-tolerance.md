@@ -5911,6 +5911,11 @@ passes under `1` because it runs only tests whose required models it downloads.
 - `all`: a missing optional model fails too.
 - Any other value, `0` and the empty string among them, is refused.
 
+What is not a missing model is no skip, and fails whatever the variable says
+(`infr_hub::test_support::cached_file`): an invalid repo id or file name, no
+cache directory, and, for a file that is not found, a directory of the cache
+that cannot be listed or a snapshot or entry that does not resolve.
+
 A skip for an optional model prints
 `skip: <test>: optional model <repo>/<file> is missing`. Some tests that did not
 run at all print `skip: NOT RUN <test>: <reason>`, so search a log for `skip`,
@@ -5919,11 +5924,10 @@ not for `NOT RUN`. nextest hides a passing test's output, so a run needs
 
 Some tests take their model from a variable that has no default, and skip
 without it whatever `INFR_TEST_REQUIRE_MODELS` says: the llama.cpp dump
-comparisons (`INFR_LLAMA_DUMP_MODEL`, `cpu_backend/llama_dump.rs`),
-`int8_prefill_accuracy_against_the_cpu_reference` (`INFR_ACC_MODEL`) and
-`infr-gguf`'s `real_model_if_path_set` (`INFR_TEST_GGUF`), which prints no line.
-The EXL3 tests of `infr-gguf`, and the DeepSeek V1 and V2-Lite tests
-(`INFR_TEST_DEEPSEEK`, `INFR_TEST_DEEPSEEK2`;
+comparisons (`INFR_LLAMA_DUMP_MODEL`, `cpu_backend/llama_dump.rs`) and
+`int8_prefill_accuracy_against_the_cpu_reference` (`INFR_ACC_MODEL`).
+`infr-gguf`'s `real_model_if_path_set` (`INFR_TEST_GGUF`), its EXL3 tests, and
+the DeepSeek V1 and V2-Lite tests (`INFR_TEST_DEEPSEEK`, `INFR_TEST_DEEPSEEK2`;
 [`deepseek-test-files`](../backlog/deepseek-test-files.md)), also take theirs
 from a variable without a default, but do fail under `1`.
 
@@ -5986,7 +5990,10 @@ tokens deep per configuration.
 **Measurements run only when asked.** A test that only times and reports returns
 at once without `INFR_MEASURE=1`, and a test that also checks runs its checks
 and leaves out its timings. Either way it writes
-`not measured: <test> (set INFR_MEASURE=1)`. That line is no `skip:` line: it
+`not measured: <test> (set INFR_MEASURE=1)`. A measurement of the models a
+variable names (`measure_gpu_tolerance`, `measure_metal_tolerance`,
+`measure_precision`) writes `not measured: <test> (set INFR_TOL_MODELS)` or
+`(set INFR_PRECISION_MODELS)` when it is unset. That line is no `skip:` line: it
 says that no number was taken, not that a check was lost. The gate leaves
 `INFR_MEASURE` unset. `crates/infr-core/tests/measurements_on_request.rs` lists
 every test that is gated so.

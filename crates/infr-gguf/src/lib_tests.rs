@@ -1963,9 +1963,14 @@ fn a_gguf_string_with_oversized_length_errors_cleanly() {
 
 #[test]
 fn real_model_if_path_set() {
-    let path = match std::env::var("INFR_TEST_GGUF") {
-        Ok(p) => std::path::PathBuf::from(p),
-        Err(_) => return, // skip when env var is not set
+    let required = infr_testkit::RequireModels::from_env().fails_missing_required();
+    let Some(path) = std::env::var_os("INFR_TEST_GGUF").map(std::path::PathBuf::from) else {
+        assert!(
+            !required,
+            "INFR_TEST_GGUF is unset, and INFR_TEST_REQUIRE_MODELS requires it"
+        );
+        infr_testkit::note_skip(&"INFR_TEST_GGUF is unset, so no real GGUF was opened");
+        return;
     };
     let gguf = Gguf::open(&path).expect("open real GGUF");
     assert!(

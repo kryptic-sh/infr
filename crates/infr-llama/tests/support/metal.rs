@@ -33,8 +33,8 @@ fn measure_metal_tolerance() {
     if left_to_the_run_step() {
         return;
     }
-    let Ok(keys) = std::env::var("INFR_TOL_MODELS") else {
-        eprintln!("skip: INFR_TOL_MODELS unset");
+    let named = std::env::var_os("INFR_TOL_MODELS");
+    let Some(keys) = infr_testkit::named_for_measurement("INFR_TOL_MODELS", named) else {
         return;
     };
     let depth = forced::parse_tol_depth(forced::env_tol_depth_raw().as_deref())

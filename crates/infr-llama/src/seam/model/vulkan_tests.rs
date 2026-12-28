@@ -17,7 +17,6 @@ fn a_rep_s_timed_work_starts_once_the_pause_has_passed() {
 #[ignore = "requires a Vulkan GPU: INFR_DEV names the device; Qwen3-0.6B in the HF cache"]
 fn a_bench_prefill_that_ends_off_the_tile_grid_takes_the_flash_kernel() {
     let Some(path) = crate::test_qwen3_06b() else {
-        eprintln!("skip: Qwen3-0.6B is not in the HF cache");
         return;
     };
     const PROMPT: usize = 512;

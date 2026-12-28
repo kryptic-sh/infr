@@ -198,7 +198,7 @@ fn synthetic_gemma3_linear_cpu_matches_llama_cpp() {
 #[ignore = "recomputes the llama.cpp fixture: needs INFR_LLAMA_DEBUG (a llama-debug binary)"]
 fn synthetic_gemma3_linear_regenerate_llama_cpp_fixture() {
     let Ok(exe) = std::env::var("INFR_LLAMA_DEBUG") else {
-        eprintln!("skip: INFR_LLAMA_DEBUG not set");
+        infr_testkit::note_skip(&"INFR_LLAMA_DEBUG not set");
         return;
     };
     let tmp = TempGguf::write("gemma3-linear-oracle", &fixture_model());

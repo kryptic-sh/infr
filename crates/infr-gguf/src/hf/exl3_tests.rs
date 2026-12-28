@@ -565,9 +565,8 @@ fn the_real_qwen3_exl3_model_reads_as_197_linears() {
             "INFR_EXL3_DUMP_MODEL does not name the Qwen3-0.6B EXL3 3.0bpw directory, and \
              INFR_TEST_REQUIRE_MODELS requires it"
         );
-        // print-ok: the skip line of a model-backed test.
-        eprintln!(
-            "skip: INFR_EXL3_DUMP_MODEL is unset or not a directory (the Qwen3-0.6B EXL3 3.0bpw directory)"
+        infr_testkit::note_skip(
+            &"INFR_EXL3_DUMP_MODEL is unset or not a directory (the Qwen3-0.6B EXL3 3.0bpw directory)",
         );
         return;
     };

@@ -516,7 +516,7 @@ fn synthetic_lfm3_cpu_matches_llama_cpp() {
 #[ignore = "recomputes the llama.cpp fixture: needs INFR_LLAMA_DEBUG (a llama-debug binary)"]
 fn synthetic_lfm3_regenerate_llama_cpp_fixture() {
     let Ok(exe) = std::env::var("INFR_LLAMA_DEBUG") else {
-        eprintln!("skip: INFR_LLAMA_DEBUG not set");
+        infr_testkit::note_skip(&"INFR_LLAMA_DEBUG not set");
         return;
     };
     let tmp = TempGguf::write("lfm3-oracle", &lfm3_model());

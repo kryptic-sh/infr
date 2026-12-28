@@ -1186,7 +1186,6 @@ fn deepseek_v4_tokenizes_as_llama_cpp() {
         "ggml-org/DeepSeek-V4-Flash-0731-GGUF",
         "DeepSeek-V4-Flash-0731-Q2_K_S-00001-of-00002.gguf",
     ) else {
-        eprintln!("skip: DeepSeek-V4-Flash-0731 Q2_K_S not in the HF cache");
         return;
     };
     let g = Gguf::open(&path).expect("open the V4 GGUF");
@@ -1270,14 +1269,13 @@ fn deepseek_v4_tokenizes_as_llama_cpp() {
 #[test]
 fn embedded_tokenizer_matches_sidecar() {
     let Some(gguf) = crate::test_qwen3_06b() else {
-        eprintln!("skip: Qwen3-0.6B not in the HF cache");
         return;
     };
     // The sidecar tokenizer.json must sit beside the GGUF (HF cache blobs are content-addressed
     // with no sidecar, so this runs only where a snapshot ships tokenizer.json).
     let side = gguf.with_file_name("tokenizer.json");
     if !side.exists() {
-        eprintln!("skip: no tokenizer.json sidecar beside the GGUF");
+        infr_testkit::note_skip(&"no tokenizer.json sidecar beside the GGUF");
         return;
     }
     let g = Gguf::open(&gguf).unwrap();
@@ -1350,7 +1348,6 @@ fn sample_logits_greedy_and_in_set() {
 #[test]
 fn library_literal_mode_does_not_match_special_token_text() {
     let Some(gguf) = crate::test_qwen3_06b() else {
-        eprintln!("skip: Qwen3-0.6B not in the HF cache");
         return;
     };
     let g = Gguf::open(&gguf).unwrap();

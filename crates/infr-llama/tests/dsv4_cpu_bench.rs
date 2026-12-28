@@ -390,7 +390,9 @@ fn dsv4_cpu_moe_prefill_bench() {
         std::env::var_os("INFR_DSV4_MOE_BENCH"),
     ) != Some(true)
     {
-        eprintln!("INFR_DSV4_MOE_BENCH is not set: skipping the expert-layer bench");
+        infr_testkit::note_skip(
+            &"INFR_DSV4_MOE_BENCH is not set, so the expert-layer bench did not run",
+        );
         return;
     }
     let be = infr_cpu::CpuBackend::new();

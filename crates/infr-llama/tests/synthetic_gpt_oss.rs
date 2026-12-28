@@ -450,7 +450,7 @@ fn synthetic_gpt_oss_vulkan_refuses_paged_experts() {
 #[ignore = "recomputes the llama.cpp fixtures: needs INFR_LLAMA_DEBUG (a llama-debug binary)"]
 fn synthetic_gpt_oss_regenerate_llama_cpp_fixtures() {
     let Ok(exe) = std::env::var("INFR_LLAMA_DEBUG") else {
-        eprintln!("skip: INFR_LLAMA_DEBUG not set");
+        infr_testkit::note_skip(&"INFR_LLAMA_DEBUG not set");
         return;
     };
     let model = gpt_oss_model();

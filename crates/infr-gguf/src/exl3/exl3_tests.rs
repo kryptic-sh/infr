@@ -516,10 +516,9 @@ fn oracle() -> Option<(PathBuf, PathBuf)> {
                 "INFR_EXL3_TENSOR_DUMP and INFR_EXL3_DUMP_MODEL do not both name a directory, \
                  and INFR_TEST_REQUIRE_MODELS requires them"
             );
-            // print-ok: the skip line of a model-backed test.
-            eprintln!(
-                "skip: INFR_EXL3_TENSOR_DUMP (the output of scripts/exl3_dump_tensors.py) and \
-                 INFR_EXL3_DUMP_MODEL (the Qwen3-0.6B EXL3 3.0bpw directory) must both be set"
+            infr_testkit::note_skip(
+                &"INFR_EXL3_TENSOR_DUMP (the output of scripts/exl3_dump_tensors.py) and \
+                 INFR_EXL3_DUMP_MODEL (the Qwen3-0.6B EXL3 3.0bpw directory) must both be set",
             );
             None
         }

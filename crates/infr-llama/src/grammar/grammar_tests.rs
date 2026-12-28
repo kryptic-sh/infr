@@ -401,7 +401,6 @@ fn constrained_run(
 #[test]
 fn constrained_step_is_greedy_at_temp_zero() {
     let Some((tok, cfg, tools)) = forced_weather_call() else {
-        eprintln!("skip: Qwen3-0.6B not cached");
         return;
     };
     let greedy = crate::sampling::Sampler {
@@ -425,7 +424,6 @@ fn constrained_step_is_greedy_at_temp_zero() {
 #[test]
 fn constrained_step_samples_at_temp_and_stays_in_grammar() {
     let Some((tok, cfg, tools)) = forced_weather_call() else {
-        eprintln!("skip: Qwen3-0.6B not cached");
         return;
     };
     // temp>0, seeded: reproducible, AND every emitted token is grammar-legal (a masked token
@@ -466,7 +464,6 @@ fn constrained_step_samples_at_temp_and_stays_in_grammar() {
 #[test]
 fn a_forced_run_is_cut_to_the_budget() {
     let Some(path) = qwen3_06b() else {
-        eprintln!("skip: Qwen3-0.6B not cached");
         return;
     };
     let g = infr_gguf::Gguf::open(&path).expect("open gguf");
@@ -612,7 +609,6 @@ fn a_constrained_step_tells_stuck_from_a_legal_end_and_a_spent_budget() {
 #[test]
 fn forced_grammar_constrains_first_token() {
     let Some(path) = qwen3_06b() else {
-        eprintln!("skip: Qwen3-0.6B not cached");
         return;
     };
     let g = infr_gguf::Gguf::open(&path).expect("open gguf");
@@ -1423,7 +1419,6 @@ fn qwen3_tokenizer() -> Option<(Tokenizer, usize, u32)> {
 #[test]
 fn qwen_markers_and_end_states() {
     let Some((tok, vocab, eos)) = qwen3_tokenizer() else {
-        eprintln!("skip: Qwen3-0.6B not cached");
         return;
     };
     let tools = weather_tools();
@@ -1445,7 +1440,6 @@ fn qwen_markers_and_end_states() {
 /// mask AND accepted — so a run of digits is the model's choice, which the cap bounds.
 fn qwen_mask_after_a_digit(schema: Value, comma: bool) {
     let Some((tok, vocab, eos)) = qwen3_tokenizer() else {
-        eprintln!("skip: Qwen3-0.6B not cached");
         return;
     };
     let id = |s: &str| {
@@ -1604,7 +1598,6 @@ fn real_reply_is_grammar_valid_and_complete_when_it_stops(name: &str) {
     let tools = offer.then_some(&tools);
     let Some((out, stats, tok, vocab, eos)) = qwen3_json_reply(user, &schema, tools, max_new)
     else {
-        eprintln!("skip: Qwen3-0.6B not cached");
         return;
     };
     let verdict = judge(&tok, vocab, eos, &schema, tools, &out);

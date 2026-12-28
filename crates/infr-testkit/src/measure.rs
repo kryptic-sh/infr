@@ -4,9 +4,12 @@
 //!
 //! The line a test writes when it was not asked to measure starts `not measured:`. It is not a
 //! `skip:` line: no check was lost. `infr-core`'s `measurements_on_request` test lists every
-//! caller of the two functions here.
+//! caller of [`measure_requested`] and [`measurement_only`].
+//!
+//! A measurement of the models a variable names is asked for by setting that variable instead
+//! ([`named_for_measurement`]).
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
 
 use crate::require_models::test_name;
@@ -49,6 +52,29 @@ pub fn measurement_only() -> bool {
     !measure_requested()
 }
 
+/// The value of `variable`, or the `not measured:` line of `test` when it is unset.
+fn named(test: &str, variable: &str, value: Option<OsString>) -> Result<String, String> {
+    let Some(value) = value else {
+        return Err(format!("not measured: {test} (set {variable})"));
+    };
+    Ok(value
+        .into_string()
+        .unwrap_or_else(|v| panic!("{variable}: not Unicode: {v:?}")))
+}
+
+/// For a test that only measures what `variable` names: `value`, the variable's, or `None` with
+/// the `not measured:` line written. The caller reads the variable with its name spelled out, so
+/// the config layer's env-read guard sees it. Call it on the test's own thread ([`test_name`]).
+///
+/// # Panics
+///
+/// On a value that is not Unicode.
+pub fn named_for_measurement(variable: &str, value: Option<OsString>) -> Option<String> {
+    named(&test_name(), variable, value)
+        .map_err(|line| writeln!(std::io::stderr(), "{line}").expect("stderr"))
+        .ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,5 +97,17 @@ mod tests {
         let line = not_measured("a::b");
         assert_eq!(line, "not measured: a::b (set INFR_MEASURE=1)");
         assert!(!line.to_lowercase().contains("skip"));
+    }
+
+    #[test]
+    fn a_measurement_of_no_named_model_says_which_variable_names_them() {
+        assert_eq!(
+            named("a::b", "INFR_TOL_MODELS", None),
+            Err("not measured: a::b (set INFR_TOL_MODELS)".to_string())
+        );
+        assert_eq!(
+            named("a::b", "INFR_TOL_MODELS", Some("m,n".into())),
+            Ok("m,n".to_string())
+        );
     }
 }

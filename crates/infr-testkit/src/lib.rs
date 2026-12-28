@@ -62,7 +62,7 @@ pub use linear::{
     CaseReport, LinearCase, SweepReport, case_inputs, check_linear, run_linear, sweep_linear,
     sweep_linear_on, weight_quant_cases,
 };
-pub use measure::{measure_requested, measurement_only};
+pub use measure::{measure_requested, measurement_only, named_for_measurement};
 pub use near_tie::{NearTie, near_tie_block, near_ties};
 pub use oracle::{dequant_oracle, ref_linear};
 pub use require_models::{RequireModels, optional_model, required_model, test_name};

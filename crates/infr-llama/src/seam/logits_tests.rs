@@ -589,10 +589,7 @@ mod tests {
     /// Qwen3-0.6B under the test environment's device configuration, or `None` (said so) without
     /// it.
     fn model() -> Option<SeamModel> {
-        let Some(path) = crate::test_qwen3_06b() else {
-            eprintln!("skip: Qwen3-0.6B not in the HF cache");
-            return None;
-        };
+        let path = crate::test_qwen3_06b()?;
         let cfg = Arc::new(infr_testkit::env_device_config());
         Some(SeamModel::load_with(&path, None, cfg).expect("model load"))
     }
@@ -893,7 +890,6 @@ mod tests {
     fn the_decode_row_tuning_picks_the_placement_with_identical_rows() {
         use infr_core::backend::{Backend, BufferUsage};
         let Some(path) = crate::test_qwen3_06b() else {
-            eprintln!("skip: Qwen3-0.6B not in the HF cache");
             return;
         };
         let be = infr_vulkan::VulkanBackend::new_with(Arc::new(infr_testkit::env_device_config()))

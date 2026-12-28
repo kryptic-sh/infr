@@ -993,7 +993,7 @@ fn indexer_robustness(
 #[ignore = "recomputes the llama.cpp fixtures: needs INFR_LLAMA_DEBUG (a llama-debug binary)"]
 fn synthetic_dsv4_regenerate_llama_cpp_fixtures() {
     let Ok(exe) = std::env::var("INFR_LLAMA_DEBUG") else {
-        eprintln!("skip: INFR_LLAMA_DEBUG not set");
+        infr_testkit::note_skip(&"INFR_LLAMA_DEBUG not set");
         return;
     };
     let version = llama_cpp_version(&exe);
@@ -1543,7 +1543,7 @@ fn sums_by_position(log: &str, n_positions: usize) -> Vec<Vec<String>> {
 #[ignore = "writes the oracle GGUFs: needs INFR_DSV4_GGUF_DIR (a directory)"]
 fn synthetic_dsv4_write_oracle_ggufs() {
     let Ok(dir) = std::env::var("INFR_DSV4_GGUF_DIR") else {
-        eprintln!("skip: INFR_DSV4_GGUF_DIR not set");
+        infr_testkit::note_skip(&"INFR_DSV4_GGUF_DIR not set");
         return;
     };
     let dir = std::path::Path::new(&dir);

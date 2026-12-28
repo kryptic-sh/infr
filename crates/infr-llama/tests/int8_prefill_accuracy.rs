@@ -252,7 +252,7 @@ fn int8_prefill_accuracy_against_the_cpu_reference() {
         std::env::var("INFR_ACC_MODEL"),
         std::env::var("INFR_ACC_LLAMA"),
     ) else {
-        eprintln!("int8_prefill_accuracy: INFR_ACC_MODEL / INFR_ACC_LLAMA unset — skipped");
+        infr_testkit::note_skip(&"int8_prefill_accuracy: INFR_ACC_MODEL / INFR_ACC_LLAMA unset");
         return;
     };
     let gguf = Path::new(&gguf);

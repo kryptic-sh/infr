@@ -163,7 +163,8 @@ impl Store {
     /// quant matching or loose substring lookup, unlike [`Self::resolve_repo`]. For callers that
     /// need one specific file or nothing, such as a model-gated test whose golden belongs to that
     /// file.
-    pub fn snapshot_file(&self, repo: &str, file: &str) -> Option<PathBuf> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn snapshot_file(&self, repo: &str, file: &str) -> Option<PathBuf> {
         self.ordered_snapshots(repo)
             .into_iter()
             .map(|snap| snap.join(file))

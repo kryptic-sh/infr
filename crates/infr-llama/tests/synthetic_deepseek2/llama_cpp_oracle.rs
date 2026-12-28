@@ -160,7 +160,7 @@ impl Oracle {
             llama_cpp_version, llama_debug_logits, run_headless, write_or_compare_fixture,
         };
         let Ok(exe) = std::env::var("INFR_LLAMA_DEBUG") else {
-            eprintln!("skip: INFR_LLAMA_DEBUG not set");
+            infr_testkit::note_skip(&"INFR_LLAMA_DEBUG not set");
             return;
         };
         let tmp = TempGguf::write(tag, model);

@@ -385,7 +385,6 @@ fn heap_deltas_count_the_heaps_the_guard_counts() {
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn the_context_fit_reads_the_room_with_the_upload_staging_freed() {
     let Some(path) = qwen3_06b() else {
-        eprintln!("skip: Qwen3-0.6B is not in the HF cache");
         return;
     };
     if reader().is_none() {
@@ -467,7 +466,6 @@ fn auto_ctx_before_the_load_is_the_ctx_after_it() {
         ),
     ] {
         let Some(path) = path else {
-            eprintln!("skip: {name} is not in the HF cache");
             continue;
         };
         // One room's run judged: the row it prints and what it failed.
@@ -679,7 +677,6 @@ fn arena_commits_its_floor_for_a_model() {
     use infr_core::backend::BufferUsage;
     for (name, path) in [("Qwen3-0.6B", qwen3_06b()), ("Qwen3.5-0.8B", qwen35_08b())] {
         let Some(path) = path else {
-            eprintln!("skip: {name} is not in the HF cache");
             continue;
         };
         let Some(vk) =

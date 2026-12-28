@@ -177,7 +177,6 @@ fn clamped_sweeps() -> Option<Vec<Result<ClampedRun, RunErr>>> {
         ("Qwen3.5-0.8B", qwen35_08b(), 1350, 3200, 0x5135),
     ] {
         let Some(path) = path else {
-            eprintln!("skip: {name} is not in the HF cache");
             continue;
         };
         let (lo, tightest) = usable_room(&path, start, hi);

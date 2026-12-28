@@ -20,17 +20,10 @@ fn hub_cache_file(repo: &str, file: &str) -> Option<std::path::PathBuf> {
 
 /// [`hub_cache_file`] for a required model: `None` means the test skips, but where
 /// `INFR_TEST_REQUIRE_MODELS` requires models (the CI golden jobs set it) a missing file panics
-/// instead, naming it — so a wrong cache path or a failed download cannot report green. The caller
-/// prints its own skip line.
+/// instead, naming it — so a wrong cache path or a failed download cannot report green. The skip
+/// line is printed here, so the callers print none of their own.
 pub fn test_hub_gguf(repo: &str, file: &str) -> Option<std::path::PathBuf> {
-    let policy = infr_testkit::RequireModels::from_env();
-    let found = hub_cache_file(repo, file);
-    if found.is_none()
-        && let Err(why) = policy.without_required(&format!("{repo}/{file}"))
-    {
-        panic!("{why}");
-    }
-    found
+    infr_testkit::required_model(hub_cache_file(repo, file), &format!("{repo}/{file}"))
 }
 
 /// [`hub_cache_file`] for a model deliberately OUTSIDE the CI golden set — one too big for the job

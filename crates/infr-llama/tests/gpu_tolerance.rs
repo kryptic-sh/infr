@@ -1417,8 +1417,8 @@ fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
 #[test]
 #[ignore = "measurement: needs cached models and a Vulkan GPU"]
 fn measure_gpu_tolerance() {
-    let Ok(keys) = std::env::var("INFR_TOL_MODELS") else {
-        eprintln!("skip: INFR_TOL_MODELS unset");
+    let named = std::env::var_os("INFR_TOL_MODELS");
+    let Some(keys) = infr_testkit::named_for_measurement("INFR_TOL_MODELS", named) else {
         return;
     };
     for key in keys.split(',') {
@@ -1721,11 +1721,15 @@ fn gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only() {
     // The dense model first: its shipped run says whether this device has int8 decode GEMVs.
     for (key, moe) in [("qwen3-0.6b", false), ("ernie-21b-moe", true)] {
         let Some(case) = forced::open_or_skip(key) else {
-            eprintln!("SKIPPED, the whole test: {key} is needed for its half of the check");
+            infr_testkit::note_skip(&format_args!(
+                "the whole test: {key} is needed for its half of the check"
+            ));
             return;
         };
         if forced::resident_device_for(key, case.bytes).is_none() {
-            eprintln!("SKIPPED, the whole test: {key} cannot run on this device");
+            infr_testkit::note_skip(&format_args!(
+                "the whole test: {key} cannot run on this device"
+            ));
             return;
         }
         cases.push((key, moe, case));
@@ -2300,8 +2304,8 @@ fn measure_precision() {
     if forced::step::left_to_the_run_step() {
         return;
     }
-    let Ok(keys) = std::env::var("INFR_PRECISION_MODELS") else {
-        eprintln!("skip: INFR_PRECISION_MODELS unset");
+    let named = std::env::var_os("INFR_PRECISION_MODELS");
+    let Some(keys) = infr_testkit::named_for_measurement("INFR_PRECISION_MODELS", named) else {
         return;
     };
     for key in keys.split(',') {

@@ -624,7 +624,7 @@ fn position_0_matches_the_reference() {
         ran += 1;
     }
     if ran == 0 {
-        eprintln!("skip: none of the models is cached; nothing was checked");
+        infr_testkit::note_skip(&"none of the models is cached; nothing was checked");
     }
 }
 
@@ -725,10 +725,10 @@ fn exl3_last_row_matches_exllamav3() {
             "INFR_EXL3_DUMP and INFR_EXL3_DUMP_MODEL must name the ExLlamaV3 logits dump and the \
              EXL3 model directory, and INFR_TEST_REQUIRE_MODELS requires them"
         );
-        eprintln!(
-            "skip: INFR_EXL3_DUMP (<stem>.bin, with <stem>-tokens.bin beside it) or \
+        infr_testkit::note_skip(
+            &"INFR_EXL3_DUMP (<stem>.bin, with <stem>-tokens.bin beside it) or \
              INFR_EXL3_DUMP_MODEL (turboderp/Qwen3-0.6B-exl3 at 3.0bpw) is unset; \
-             scripts/exl3_dump_logits.py writes the dump on a CUDA or Linux ROCm host"
+             scripts/exl3_dump_logits.py writes the dump on a CUDA or Linux ROCm host",
         );
         return;
     };

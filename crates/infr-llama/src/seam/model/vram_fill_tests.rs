@@ -184,9 +184,6 @@ mod tests {
             "Ternary-Bonsai-1.7B-Q2_0_g64.gguf",
         );
         let qwen3 = qwen3_06b();
-        if qwen3.is_none() {
-            eprintln!("skip: Qwen3-0.6B is not in the HF cache");
-        }
         if qwen3.is_none() && bonsai.is_none() {
             infr_testkit::note_skip(&format_args!(
                 "NOT RUN {}: neither of its models is cached",
@@ -225,7 +222,6 @@ mod tests {
             return;
         }
         let Some(path) = qwen3_06b() else {
-            eprintln!("skip: Qwen3-0.6B is not in the HF cache");
             return;
         };
         // The default configuration: nothing sets `kv.overflow`.

@@ -136,7 +136,7 @@ fn prefill_matches_llama_debug_dump(vulkan: bool) -> Option<LlamaDumpScore> {
         std::env::var("INFR_LLAMA_DUMP"),
         std::env::var("INFR_LLAMA_DUMP_MODEL"),
     ) else {
-        eprintln!("skip: INFR_LLAMA_DUMP / INFR_LLAMA_DUMP_MODEL not set");
+        infr_testkit::note_skip(&"INFR_LLAMA_DUMP / INFR_LLAMA_DUMP_MODEL not set");
         return None;
     };
     let mut _tlk = test_serial_lock();

@@ -26,7 +26,15 @@ generation. Left:
 
 - `table.rs` is in the hash, so editing a bound opens a cold generation.
   `FIRST_ROWS` and `MIN_TOP1_SCORED` are why: files that build queries import
-  them. Moved to a file of their own, the rows could be excluded.
+  them. Moved to a file of their own, the rows could be excluded. A limit never
+  enters a reference: `TABLE` and `DEEP_TABLE` are read to judge a run
+  (`gate/evaluate.rs`, `greedy.rs`), to choose the configurations and check the
+  file (`gate/runs.rs`, `infr tune check`) and to validate the known defects.
+  But an edited limit alone leaves the next run cold, and a cold gate of
+  GLM-4.7-Flash computes about 5,041 s of CPU references (2026-12-28, Ryzen 5
+  7600). For the work on computed limits: with the emulated reference deciding,
+  fewer rows are edited, but each edit still costs this until the rows leave the
+  hash.
 - `shadow.rs` and `shadow/` may be able to leave it too: they pick which orders
   are computed (`ShadowClass::report_takes_order_floor`), and each order is in
   its entry's key. Someone has to read it end to end first. `metrics.rs` and

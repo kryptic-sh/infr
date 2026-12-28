@@ -23,6 +23,7 @@
 // unfused through the adapter, because the shards' pass 2 writes cannot be ordered against
 // another shard's pass 1 reads by a workgroup barrier. Host gates `dim % 32 == 0`; requires
 // requiredSubgroupSize=32.
+#extension GL_EXT_shader_16bit_storage : require
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_KHR_memory_scope_semantics : require
@@ -57,7 +58,7 @@ layout(binding = 3) buffer RB { float res[]; };
 layout(binding = 4) buffer YB { float y[]; };
 layout(binding = 5) writeonly buffer QBuf { int8_t qa[]; };
 layout(binding = 6) writeonly buffer DBuf { float16_t dact[]; };
-layout(binding = 7) writeonly buffer SBuf { float16_t sact[]; };
+layout(binding = 7) writeonly buffer SBuf { int16_t sact[]; };
 #elif defined(WIDE)
 layout(binding = 0) readonly buffer AB { vec4 a4[]; };
 layout(binding = 1) readonly buffer BB { vec4 b4[]; };
@@ -175,10 +176,10 @@ void main() {
         float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
         int q = clamp(int(roundEven(v * inv)), -127, 127);
         qa[base + i] = int8_t(q);
-        float s = subgroupAdd(d * float(q));
+        int s = subgroupAdd(q);
         if (gl_SubgroupInvocationID == 0u) {
             dact[r * nblk + blk] = float16_t(d);
-            sact[r * nblk + blk] = float16_t(s);
+            sact[r * nblk + blk] = int16_t(s);
         }
     }
 #else
@@ -192,11 +193,11 @@ void main() {
         float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
         int q = clamp(int(roundEven(v * inv)), -127, 127);
         qa[base + i] = int8_t(q);
-        float s = subgroupAdd(d * float(q));
+        int s = subgroupAdd(q);
         if (gl_SubgroupInvocationID == 0u) {
             uint blk = i >> 5u;
             dact[r * nblk + blk] = float16_t(d);
-            sact[r * nblk + blk] = float16_t(s);
+            sact[r * nblk + blk] = int16_t(s);
         }
     }
 #endif

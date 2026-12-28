@@ -41,6 +41,7 @@
 #if defined(RELU2)
 #error "Q8 is mutually exclusive with RELU2"
 #endif
+#extension GL_EXT_shader_16bit_storage : require
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
@@ -79,15 +80,15 @@ layout(binding = 2) buffer YB { float y[]; };
 #ifdef SWIGLU_OAI
 layout(binding = 6) writeonly buffer QBuf { int8_t qa[]; };
 layout(binding = 7) writeonly buffer DBuf { float16_t dact[]; };
-layout(binding = 8) writeonly buffer SBuf { float16_t sact[]; };
+layout(binding = 8) writeonly buffer SBuf { int16_t sact[]; };
 #elif defined(WEIGHT_BEFORE)
 layout(binding = 4) writeonly buffer QBuf { int8_t qa[]; };
 layout(binding = 5) writeonly buffer DBuf { float16_t dact[]; };
-layout(binding = 6) writeonly buffer SBuf { float16_t sact[]; };
+layout(binding = 6) writeonly buffer SBuf { int16_t sact[]; };
 #else
 layout(binding = 3) writeonly buffer QBuf { int8_t qa[]; };
 layout(binding = 4) writeonly buffer DBuf { float16_t dact[]; };
-layout(binding = 5) writeonly buffer SBuf { float16_t sact[]; };
+layout(binding = 5) writeonly buffer SBuf { int16_t sact[]; };
 #endif
 #endif
 
@@ -168,11 +169,11 @@ void main() {
     float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
     int q = clamp(int(roundEven(v * inv)), -127, 127);
     qa[i] = int8_t(q);
-    float s = subgroupAdd(d * float(q));
+    int s = subgroupAdd(q);
     if (gl_SubgroupInvocationID == 0u) {
         uint flat_blk = i >> 5u;
         dact[flat_blk] = float16_t(d);
-        sact[flat_blk] = float16_t(s);
+        sact[flat_blk] = int16_t(s);
     }
 #endif
 }

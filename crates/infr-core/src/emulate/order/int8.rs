@@ -17,8 +17,7 @@ pub struct BlockTerm {
 
 /// The terms of one output: activation row `q` against the weight row `w`, the minimum taken
 /// against the stored block sum as `min` says, or, for a format with no minimum (`None`), not
-/// taken at all: those kernels have no minimum term, so a stored sum past f16's range (an
-/// infinity) never reaches them.
+/// taken at all: those kernels have no minimum term.
 pub fn block_terms(
     q: &Quantized,
     w: &[WBlock],
@@ -260,30 +259,6 @@ pub struct Int8Order {
     pub term: Term,
 }
 
-/// The order a quantizer's subgroup add sums a block's products in, where its scale is an f32
-/// and the sum therefore rounds ([`crate::emulate::quantize_summing`]).
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    PartialEq,
-    Eq,
-    Hash,
-    PartialOrd,
-    Ord,
-    serde::Serialize,
-    serde::Deserialize,
-)]
-pub enum BlockSum {
-    /// Element order: the host's sum, standing for a driver nothing is measured on.
-    #[default]
-    Elements,
-    /// The tree of RADV's `subgroupAdd` over one lane per element ([`adjacent_tree`]):
-    /// `quant_q8` pins 32 lanes to a 32-element block.
-    SubgroupTree,
-}
-
 /// The order one dispatch's kernel sums in, as the backend declares it beside the precision
 /// ([`crate::precision::DispatchTag::order`]): the kernel's own part, fixed by its source, and
 /// the driver's, measured per device generation; a backend declares nothing where it has not
@@ -299,9 +274,6 @@ pub enum ReduceOrder {
         /// How the driver computes that term: which multiply-adds it contracts, and how it
         /// associates them.
         form: Form,
-        /// The order the driver's quantizer sums a block's stored sum in, which the kernel
-        /// reads as the factor of a weight's minimum.
-        block_sum: BlockSum,
     },
 }
 

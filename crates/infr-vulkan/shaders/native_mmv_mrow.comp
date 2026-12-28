@@ -39,6 +39,7 @@
 // hoisted out of the per-row loop the same way Q4_K/Q6_K already are here. FMT_Q5K mirrors
 // FMT_Q4K's word-parallel wdec exactly (same 6-bit packed scale/min layout, same f0/f1 accumulation
 // shape), plus a second aligned-u32 load for the 5th-bit `qh` plane — see the wdec doc below.
+#extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_integer_dot_product : require
@@ -67,7 +68,7 @@ layout(binding = 0) readonly buffer ABuf { float a[]; }; // [m, k]
 #else
 layout(binding = 1) readonly buffer QA { uvec4 qa4[]; };        // int8 activations [m, in_f/16]
 layout(binding = 2) readonly buffer DA { float16_t dact[]; };   // per-block scale [m, nblk]
-layout(binding = 3) readonly buffer SA { float16_t sact[]; };   // per-block Σ dequant a [m, nblk]
+layout(binding = 3) readonly buffer SA { int16_t sact[]; };   // per-block Σq [m, nblk]
 #endif
 #ifdef USE_RES
 #ifdef FUSE_QUANT
@@ -183,7 +184,7 @@ void wb_k4_packed_meta(uint bd, uint sub, out float f0, out float f1) {
 #define ARM_SINGLE_DP
 // Unpack the 32-elem sub-block at element `gelem` into 8 packed-int8 words + its two scale
 // factors: f0 = d·sc (dot term), f1 = dmin·m (min term). Row r then contributes
-// f0·dact[r]·dp4a(qp, qa[r]) − f1·sact[r] — the same math as native_mmv.comp's mmv_dpsub.
+// f0·dact[r]·dp4a(qp, qa[r]) − f1·dact[r]·sact[r] — the same math as native_mmv.comp's mmv_dpsub.
 void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 256u) * 144u; // super-block byte base
     uint sub = (gelem / 32u) & 7u;   // sub-block 0..7
@@ -378,7 +379,7 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 // IQ4_XS: [f16 d][u16 scales_h][u8 scales_l[4]][u8 qs[128]] = 136 bytes, 256 elements, 8 sub-blocks.
 // Non-linear codebook (KV_IQ4NL, signed int8): gather codebook[code] -> int8, then row r dp4a's it
 // against qa[r]. One 6-bit scale dl per 32-elem sub-block (symmetric — no min term), so f0 = dl and
-// f1 = 0 and the Q4_K-style single-dp accumulation (`f0·dact·dp − f1·sact`) degenerates correctly.
+// f1 = 0 and the Q4_K-style single-dp accumulation (`f0·dact·dp − f1·dact·sact`) degenerates correctly.
 // Element order matches the activation aw[8]: qp[0..3] = KV of low nibbles (elems 0..15),
 // qp[4..7] = KV of high nibbles (elems 16..31). Same dl*KV product as the scalar dqblk decode.
 // 136 % 4 == 0 -> `bd` is always 4-byte aligned, so the entire 8-byte header
@@ -438,7 +439,7 @@ uint qh_spread(uint qh, uint base) {
 // Q8_0: [f16 d][i8 qs[32]] = 34 bytes, 32 elements. w = d·q8 with `q8` stored as a raw
 // two's-complement byte — the stored byte IS the dp4a operand, so there is NO unpack at all (no
 // nibble mask, no rebias, no codebook): 8 word loads and done. Symmetric, so no min term (f1 = 0)
-// and the shared f0·dact·dp − f1·sact arm degenerates to f0·dact·dp.
+// and the shared f0·dact·dp − f1·sa arm degenerates to f0·dact·dp.
 // 34 % 4 == 2 → every odd block's `bd` is 2 mod 4; the qs words go through `wb_ru32u` (see its
 // doc).
 void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
@@ -502,8 +503,8 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 #define ARM_SINGLE_DP
 // Q4_1: [f16 d][f16 m][u8 qs[16]] = 20 bytes, 32 elements. w = q·d + m — the code stays UNSIGNED
 // (0..15, a valid positive int8 operand, no centering) and the additive min folds out of the dot
-// exactly like Q4_K's dmin·mn: Σ(q·d + m)·a = d·Σq·a + m·Σa, and Σa is `sact`. The shared arm
-// computes f0·dact·dp − f1·sact, so f1 = −m gives + m·Σa — IEEE-exact (negation and (−m)·sa are
+// exactly like Q4_K's dmin·mn: Σ(q·d + m)·a = d·Σq·a + m·Σa, and Σa is `dact·sact`. The shared arm
+// computes f0·dact·dp − f1·sa, so f1 = −m gives + m·Σa — IEEE-exact (negation and (−m)·sa are
 // both exact), no separate accumulation branch needed.
 // 20 % 4 == 0 → blocks ARE word-aligned (unlike Q4_0's 18); plain `nw[]` loads, and qs at bd+4 is
 // word-aligned too.
@@ -526,7 +527,7 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 // Q5_1: [f16 d][f16 m][u8 qh[4]][u8 qs[16]] = 24 bytes, 32 elements. Q5_0's 5-bit code (same qh bit
 // layout, just 2 bytes later) with Q4_1's additive min instead of a zero-point: w = q5·d + m, q5 ∈
 // 0..31 stored raw (no centering — the top code 31 still fits a positive int8), min folded via
-// f1 = −m against `sact` exactly as in FMT_Q4_1 above.
+// f1 = −m against `sa` exactly as in FMT_Q4_1 above.
 // 24 % 4 == 0 → word-aligned blocks; qh at bd+4 and qs at bd+8 are both word-aligned, plain `nw[]`.
 void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 32u) * 24u;
@@ -752,8 +753,8 @@ void wdec2k(uint gelem, out uint qp[8], out float dl0, out float ml0, out float 
 #ifdef FUSE_QUANT
 // Inline per-32-block symmetric int8 activation quantization: read 32 f32 elements, compute amax,
 // quantize to int8, output packed words aw[8] and per-block da/sa. The quantization matches
-// quant_q8.comp (amax/127 scale, round-to-nearest, clamp [−127,127], sa = Σ(d·q)), but da/sa stay
-// f32 here where quant_q8 stores them as f16, and sa sums serially rather than by subgroupAdd —
+// quant_q8.comp (amax/127 scale, round-to-nearest, clamp [−127,127]), but da and sa = Σ(da·q)
+// stay f32 here where quant_q8 stores an f16 scale and the integer Σq, and sa sums serially —
 // so the fused path is close to, not bit-identical with, the separate quant_q8 + mmv route.
 // Shared by OUTS4 and non-OUTS4.
 void fuse_quant(uint row, uint s, out int aw[8], out float da, out float sa) {
@@ -834,7 +835,7 @@ void main() {
 #else
                 float da = float(dact[r * nsub + s]);
 #ifndef ARM_NO_MIN
-                float sa = float(sact[r * nsub + s]);
+                float sa = da * float(int(sact[r * nsub + s]));
 #endif
                 uint qb = r * in_fq + s * 2u;
                 uvec4 a0 = qa4[qb];
@@ -966,7 +967,7 @@ void main() {
 #else
                 float da = float(dact[r * nsub + s]);
 #ifndef ARM_NO_MIN
-                float sa = float(sact[r * nsub + s]);
+                float sa = da * float(int(sact[r * nsub + s]));
 #endif
                 uint qb = r * in_fq + s * 2u;
                 uvec4 av0 = qa4[qb];

@@ -8,9 +8,9 @@ use super::{ActEmu, Emulation, LinearEmu, SumOrder};
 use crate::pool::SpinPool;
 use infr_core::DType;
 use infr_core::emulate::order::{
-    BlockSum, Form, Lanes, ReduceOrder, block_terms_into, decode, int8_dot_in_form,
+    Form, Lanes, ReduceOrder, block_terms_into, decode, int8_dot_in_form,
 };
-use infr_core::emulate::{BLOCK, Quantized, quantize_summing};
+use infr_core::emulate::{BLOCK, Quantized, quantize};
 use infr_core::precision::{
     Int8Block, Int8Quant, Int8Variant, MinSum, OpEntry, OpRole, Part, Phase, ScaleType,
 };
@@ -37,7 +37,6 @@ fn two_scales(form: Form) -> bool {
 pub struct Int8Arm {
     lanes: Lanes,
     form: Form,
-    block_sum: BlockSum,
     quant: Int8Quant,
     min: MinSum,
 }
@@ -46,11 +45,7 @@ impl Int8Arm {
     /// The arm of a Linear emulated as `linear` whose kernels declared `order`, or why they do not
     /// go together: the modelled kernels read the plain quantizer's f16 scales and sums.
     pub(super) fn new(order: ReduceOrder, linear: LinearEmu) -> Result<Self, String> {
-        let ReduceOrder::Int8Lanes {
-            order,
-            form,
-            block_sum,
-        } = order;
+        let ReduceOrder::Int8Lanes { order, form } = order;
         let ActEmu::Int8(quant) = linear.act else {
             return Err(format!(
                 "an int8 order declared beside activations {:?}",
@@ -65,7 +60,6 @@ impl Int8Arm {
         Ok(Self {
             lanes: order.lanes,
             form,
-            block_sum,
             quant,
             min: linear.min,
         })
@@ -116,8 +110,7 @@ impl Int8Arm {
         }
         let rows: Vec<Quantized> = pool
             .collect(m, &|r| {
-                quantize_summing(self.quant, &x[r * in_f..(r + 1) * in_f], self.block_sum)
-                    .map_err(|e| e.to_string())
+                quantize(self.quant, &x[r * in_f..(r + 1) * in_f]).map_err(|e| e.to_string())
             })
             .into_iter()
             .collect::<Result<_, _>>()?;

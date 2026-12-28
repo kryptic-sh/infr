@@ -3,7 +3,7 @@
 // Q2_0, PQ2_0, Q1_0, PQ1_0, TQ1_0, PTQ1_0, IQ4_NL, IQ4_XS and the legacy 32-element formats
 // (Q8_0, Q4_0, Q4_1, Q5_0, Q5_1):
 // C[m,n] = A[m,k]·Wᵀ with A pre-quantized by `quant_q8` (int8 `qa`, per-32-block f16 scale
-// `dact` and Σd·q `sact`) and W read raw by its 64-bit device address. A port of llama.cpp's
+// `dact` and Σq `sact`) and W read raw by its 64-bit device address. A port of llama.cpp's
 // `mul_mmq_cm1.comp` (the `matmul_q4_k_q8_1` family its Vulkan backend runs on RDNA3), with the
 // roles transposed to infr's row-major output: the activation tile is the coopmat A operand
 // (rows = tokens) and the weight tile is the B operand (columns = output features), so the 16
@@ -77,7 +77,7 @@ layout(push_constant) uniform PC {
 } pc;
 layout(binding = 0) readonly buffer QA { uvec4 qa4[]; };       // [m, k] int8, 16 per uvec4
 layout(binding = 1) readonly buffer DA { float16_t dact[]; };  // [m, k/32]
-layout(binding = 2) readonly buffer SA { float16_t sact[]; };  // [m, k/32]
+layout(binding = 2) readonly buffer SA { int16_t sact[]; };  // [m, k/32]
 #ifdef USE_RES
 layout(binding = 3) readonly buffer RES { float res[]; };      // [m, n] fused residual
 layout(binding = 4) writeonly buffer CB { float c[]; };        // [m, n]

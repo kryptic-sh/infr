@@ -289,7 +289,7 @@ fn a_reader_accepts_only_the_rounding_it_declares() {
 /// of one op are a conflict, in different parts they are not; a merge keeps each run's.
 #[test]
 fn ops_are_kept_by_index_and_conflicts_by_part() {
-    use crate::emulate::order::{BlockSum, Int8Order, Lanes, Term};
+    use crate::emulate::order::{Int8Order, Lanes, Term};
     let t = |index, part, prec, rounds, kernel| DispatchTag {
         phase: Phase::Prefill,
         role: OpRole::Linear,
@@ -355,7 +355,6 @@ fn ops_are_kept_by_index_and_conflicts_by_part() {
             term: Term::ScaledThenMinusMin,
         },
         form: Term::ScaledThenMinusMin.form(),
-        block_sum: BlockSum::Elements,
     };
     let run = |n, kernel| {
         let tag = DispatchTag {

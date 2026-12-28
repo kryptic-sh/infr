@@ -118,13 +118,12 @@ const ALL: Fields = Fields {
     residual: false,
 };
 
-/// A bank's dense values, and per element the magnitude of its terms and of its Q4_K minimum
-/// term (`value = d·sc·code + dmin·m`; MXFP4 has no minimum).
+/// A bank's dense values, and per element the magnitude of its terms, a Q4_K minimum's included
+/// (`value = d·sc·code + dmin·m`; MXFP4 has no minimum).
 struct Bank {
     bytes: Vec<u8>,
     w: Vec<f64>,
     mag: Vec<f64>,
-    min: Vec<f64>,
 }
 
 /// The Q4_K block scale and minimum. Larger ones, as the synthetic payload's defaults are, grow
@@ -145,7 +144,7 @@ fn bank(dt: DType, n: usize, seed: u32) -> Bank {
         .iter()
         .map(|&v| v as f64)
         .collect();
-    let (mag, min) = if dt == DType::Q4K {
+    let mag = if dt == DType::Q4K {
         let f = dequant_factored(dt, &bytes).expect("factored");
         (0..n)
             .map(|i| {
@@ -153,13 +152,13 @@ fn bank(dt: DType, n: usize, seed: u32) -> Bank {
                 let (d, dmin) = (f.dd[2 * blk].to_f64(), f.dd[2 * blk + 1].to_f64());
                 let (sc, m) = (f.scm[i / 16 * 2], f.scm[i / 16 * 2 + 1]);
                 let min = (dmin * f64::from(m)).abs();
-                ((d * f64::from(sc)).abs() * f64::from(f.codes[i]) + min, min)
+                (d * f64::from(sc)).abs() * f64::from(f.codes[i]) + min
             })
-            .unzip()
+            .collect()
     } else {
-        (w.iter().map(|v| v.abs()).collect(), vec![0.0; n])
+        w.iter().map(|v| v.abs()).collect()
     };
-    Bank { bytes, w, mag, min }
+    Bank { bytes, w, mag }
 }
 
 struct Fixture {
@@ -283,9 +282,7 @@ impl Fixture {
                             let at = (weights_of * NFF + j) * NE;
                             let v: f64 = (0..NE).map(|k| bank.w[at + k] * x[k]).sum();
                             let mag: f64 = (0..NE).map(|k| bank.mag[at + k] * x[k].abs()).sum();
-                            // The min-carrying kernels read the block sums rounded to f16.
-                            let min: f64 = (0..NE).map(|k| bank.min[at + k] * x[k].abs()).sum();
-                            (v, gamma(NE + 2) * mag + min / 1024.0)
+                            (v, gamma(NE + 2) * mag)
                         };
                         let bias = |v: &[f32], on: bool, off: Mistake| {
                             if on && m != off {
@@ -341,9 +338,6 @@ impl Fixture {
                         let w = self.down.mag[at + j];
                         mag += w * a.abs();
                         slack += w * err;
-                        if down_q8.is_some() {
-                            slack += self.down.min[at + j] * a.abs() / 1024.0;
-                        }
                     }
                     let db = if f.down_b && m != Mistake::NoDownBias {
                         f64::from(self.down_b[b * NE + o])

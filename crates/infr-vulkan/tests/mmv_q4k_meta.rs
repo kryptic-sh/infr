@@ -59,17 +59,13 @@ impl Inputs {
         let dact: Vec<half::f16> = (0..rows * in_f / 32)
             .map(|i| half::f16::from_f32(0.003 + (i % 11) as f32 * 0.001))
             .collect();
-        let sact: Vec<half::f16> = qa
+        let sact: Vec<i16> = qa
             .as_chunks::<32>()
             .0
             .iter()
-            .zip(&dact)
-            .map(|(q, d)| {
-                half::f16::from_f32(q.iter().map(|&v| v as f32).sum::<f32>() * d.to_f32())
-            })
+            .map(|q| q.iter().map(|&v| i16::from(v)).sum())
             .collect();
         let dact: Vec<u16> = dact.iter().map(|v| v.to_bits()).collect();
-        let sact: Vec<u16> = sact.iter().map(|v| v.to_bits()).collect();
         let residual: Vec<f32> = (0..rows * out_f)
             .map(|i| (i % 23) as f32 * 0.025 - 0.25)
             .collect();

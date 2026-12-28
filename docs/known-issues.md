@@ -309,10 +309,10 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
   codes differ.
 - **Cause:** NIR folds `f2f32(f2f16(x))` unless the conversions are exact, and
   GLSL cannot mark them so.
-- **Avoid it:** round on the bits (`f16_round`), or stage as `uint16_t`.
-  `mlround` in `attn_partial.comp` still relies on the round trip: one NIR dump
-  of an inline Q4_0 build on ANV shows it folded, and the effect on results is
-  inferred ([what is left](backlog/anv-f16-round-trip-fold.md)).
+- **Avoid it:** round on the bits, or stage as `uint16_t`. `mlround` in
+  `attn_partial.comp` still relies on the round trip: one NIR dump of an inline
+  Q4_0 build on ANV shows it folded, and the effect on results is inferred
+  ([what is left](backlog/anv-f16-round-trip-fold.md)).
 - **Upstream:** not reported.
 - **Delete when:** unknown, retry at the next upgrade.
 

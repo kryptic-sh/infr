@@ -161,8 +161,8 @@ pub enum Round {
     Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
 pub enum Int8Block {
-    /// 32 consecutive elements of a row, each block with its scale and the f16 sum of its
-    /// dequantized elements.
+    /// 32 consecutive elements of a row, each block with its scale and the integer sum of its
+    /// codes.
     B32,
     /// A whole row, one scale and no sum.
     Row,
@@ -185,7 +185,8 @@ pub enum Int8Variant {
     TwoCode,
 }
 
-/// The type an activation scale (and a block's sum) is stored in.
+/// The type an activation scale is stored in; a block's sum is stored as the integer sum of its
+/// codes.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
@@ -289,8 +290,11 @@ impl Weight {
 /// Where an int8 kernel takes the activation sum a weight's minimum multiplies. A weight
 /// decoded as `(d·sc)·code + min` adds `min·Σx` per block of its minimum; a kernel either reads
 /// that `Σx` as its quantizer stored it or takes it from the activations' codes, which is the sum
-/// of the activations as decoded. A declaration of the kernel, whatever format it runs on: only a
-/// format with a minimum per 32-element block (Q4_K, Q5_K, Q4_1, Q5_1) has a term it changes.
+/// of the activations as decoded. A declaration of the kernel, whatever format it runs on; only a
+/// format with a minimum per 32-element block (Q4_K, Q5_K, Q4_1, Q5_1) has the term. The stored
+/// sum is the sum of the codes the quantizer wrote, so for a plain block it is the decoded sum
+/// exactly, and the two declarations change no output (`int8_min_sum_parity`); beside an
+/// outlier's remainder or the second codes' sum they can differ by f32 rounding.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]

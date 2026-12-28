@@ -61,13 +61,14 @@ pub fn moe_mmq_ok(dt: DType) -> bool {
     MOE_MMQ_DTYPES.contains(&dt)
 }
 
-/// Subset of [`MOE_MMQ_DTYPES`] that is min-carrying AND needs the activation's `sact` (Σx)
-/// term to reconstruct the min: Q4_K/Q5_K (K-quant 6-bit min), Q5_1/Q4_1 (legacy min, PLUS
-/// convention). Q2_K is ALSO min-carrying but is deliberately excluded — its 16-elem sub-block is
-/// HALF the activation's 32-elem `sact` granularity, so it self-computes its own narrower Σx
-/// in-shader instead (see `native_gemm_mmq_q2_k.comp`'s doc); Q3_K/Q6_K/Q8_0/Q5_0/Q4_0/IQ4_NL/
-/// IQ4_XS/IQ2_S/IQ3_S/MXFP4/NVFP4 are symmetric (no min term at all — the fp4 formats share
-/// IQ4_NL's signed-codebook treatment, the grid formats' sign-flipped codes are already signed).
+/// Subset of [`MOE_MMQ_DTYPES`] that is min-carrying AND needs the activation's `sact` (each
+/// block's code sum, which times `dact` is Σx) to reconstruct the min: Q4_K/Q5_K (K-quant 6-bit
+/// min), Q5_1/Q4_1 (legacy min, PLUS convention). Q2_K is ALSO min-carrying but is deliberately
+/// excluded — its 16-elem sub-block is HALF the activation's 32-elem `sact` granularity, so it
+/// self-computes its own narrower Σx in-shader instead (see `native_gemm_mmq_q2_k.comp`'s doc);
+/// Q3_K/Q6_K/Q8_0/Q5_0/Q4_0/IQ4_NL/IQ4_XS/IQ2_S/IQ3_S/MXFP4/NVFP4 are symmetric (no min term at
+/// all — the fp4 formats share IQ4_NL's signed-codebook treatment, the grid formats'
+/// sign-flipped codes are already signed).
 pub const MOE_MMQ_SACT_DTYPES: &[DType] = &[DType::Q4K, DType::Q5K, DType::Q5_1, DType::Q4_1];
 
 /// True for [`MOE_MMQ_DTYPES`] members whose mmq kernel reads the activation's `sact` buffer.

@@ -239,7 +239,7 @@ fn nc_gemm_split_grid_matches_unsplit() {
     // (name, the device can run it, bytes of each buffer at m rows — the output last, call)
     let mut cases: Vec<(String, bool, Sizes, Gemm)> = Vec::new();
     let i8 = be.caps().i8_dot;
-    // qa (int8 rows), dact, sact (f16 per 32-block), weight, c: the activation rows and the
+    // qa (int8 rows), dact, sact (i16 per 32-block), weight, c: the activation rows and the
     // output padded to whole 64-row tiles, as the mmq callers allocate them.
     let mmq_bufs = |dt: DType| -> Sizes {
         let (be_, bb) = infr_core::decode_spec::block_layout(dt);

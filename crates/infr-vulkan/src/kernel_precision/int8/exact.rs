@@ -91,11 +91,10 @@ pub(super) fn encode_exact(
 /// weight code of 0, which keeps it a fixed point of the quantizer. [`EXACT_BIG_BLOCKS`] take the
 /// activation scale [`EXACT_BIG_SCALE`], the opposite code at element 1 against the weight's
 /// largest code, and zeros elsewhere: two large terms of opposite sign, and a block sum of zero.
-/// Every other block has scale 1 and small codes, so its stored sum is a small integer an f16
-/// holds. Weight scales are 1, but for Q4_K's large blocks ([`EXACT_Q4K_BIG_SCALE`]); Q4_K's
-/// minimums are 1 to 3, so its minimum terms are small integers too. Returns the activations, the
-/// weight tensor's bytes (the case's `w_off` of zero codes first) and the case's weight rows
-/// decoded.
+/// Every other block has scale 1 and small codes, so its dequantized sum is a small integer. Weight
+/// scales are 1, but for Q4_K's large blocks ([`EXACT_Q4K_BIG_SCALE`]); Q4_K's minimums are 1 to 3,
+/// so its minimum terms are small integers too. Returns the activations, the weight tensor's bytes
+/// (the case's `w_off` of zero codes first) and the case's weight rows decoded.
 pub(super) fn exact_int8_inputs(case: &Int8Case) -> (Vec<f32>, Vec<u8>, Vec<WBlock>) {
     let (m, k, n) = (case.m, case.k, case.n);
     let nb = k / BLOCK;

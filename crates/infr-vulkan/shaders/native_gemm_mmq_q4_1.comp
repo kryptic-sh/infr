@@ -2,11 +2,12 @@
 // Tiled dp4a (mmq) GEMM for stacked Q4_1 experts: C[m,n] = A[m,k]·W[ids]ᵀ via hardware int8
 // dot-product. Q4_1 is min-carrying (like Q5_1, unlike Q4_0/Q5_0's symmetric centering): w =
 // d·q4 + m, q4 ∈ 0..15 stored directly (no centering — the min term folds the offset in), so this
-// binds `sact` (the activation's per-block Σx, from `quant_q8`) exactly like Q5_1's `Bmm`/`sval`
+// binds `sact` (the activation's per-block Σq, from `quant_q8`) exactly like Q5_1's `Bmm`/`sval`
 // path. BLK=32 matches the activation's quant block exactly (one dact/sact pair per block, one
 // weight scale/min per block) — no highbit field (unlike Q5_1, there is no 5th quant bit). Mirrors
 // native_gemm_mmq_q5_1 with the qh/highbit machinery removed and the block shrunk by the 4 qh
 // bytes (20 vs 24 bytes/block). Requires n%64, k%32.
+#extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -52,7 +53,7 @@ layout(push_constant) uniform PC { uint m; uint n; uint k; uint w_base; } pc;
 #endif
 layout(binding = 0) readonly buffer QA { uint qa[]; };          // [m, k/4] packed int8 activations
 layout(binding = 1) readonly buffer DA { float16_t dact[]; };   // [m, k/32]
-layout(binding = 2) readonly buffer SA { float16_t sact[]; };   // [m, k/32] — Q4_1's min-term Σx
+layout(binding = 2) readonly buffer SA { int16_t sact[]; };   // [m, k/32] — per-block Σq
 #if !defined(PAGED) && !defined(STREAMED)
 layout(binding = 3) readonly buffer WB { uint nw[]; };          // stacked Q4_1 weight bytes
 #endif
@@ -224,7 +225,7 @@ void main() {
         float sval[TM];
         [[unroll]] for (uint i = 0u; i < TM; i++) {
             dval[i] = float(dact[(wgRow + tr * TM + i) * nblk + blk]);
-            sval[i] = float(sact[(wgRow + tr * TM + i) * nblk + blk]);
+            sval[i] = dval[i] * float(int(sact[(wgRow + tr * TM + i) * nblk + blk]));
         }
         [[unroll]] for (uint j = 0u; j < TN; j++) {
             float dl = Bdl[tc * TN + j];

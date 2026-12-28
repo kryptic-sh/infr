@@ -55,7 +55,8 @@ native_gemm_dp4a_q4k_lo
   1 const SB_WORDS=36u
   1 const TT=8u
   1 const TW=8u
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_dp4a_q5k
 native_gemm_dp4a_q5k_lo
@@ -67,7 +68,8 @@ native_gemm_dp4a_q5k_lo
   1 const SB_WORDS=44u
   1 const TT=8u
   1 const TW=8u
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_dp4a_q6k
 native_gemm_dp4a_q6k_lo
@@ -79,7 +81,8 @@ native_gemm_dp4a_q6k_lo
   1 const SB_BYTES=210u
   1 const TT=8u
   1 const TW=8u
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_f16_fa
   1 call unpackHalf2x16
@@ -220,7 +223,8 @@ native_gemm_i8cm_iq4_nl_l_res_gfx12
   1 const KSCALES=1u
   2 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_iq4_nl_m
 native_gemm_i8cm_iq4_nl_m_gfx12
@@ -235,7 +239,8 @@ native_gemm_i8cm_iq4_nl_m_res_gfx12
   1 const KSCALES=1u
   2 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_iq4_xs_l
 native_gemm_i8cm_iq4_xs_l_gfx12
@@ -250,7 +255,8 @@ native_gemm_i8cm_iq4_xs_l_res_gfx12
   1 const KSCALES=1u
   2 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_iq4_xs_m
 native_gemm_i8cm_iq4_xs_m_gfx12
@@ -265,7 +271,8 @@ native_gemm_i8cm_iq4_xs_m_res_gfx12
   1 const KSCALES=1u
   2 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_pq1_0_l
 native_gemm_i8cm_pq1_0_l_gfx12
@@ -299,7 +306,8 @@ native_gemm_i8cm_tq1_0_l_res_gfx12
   1 const KSCALES=1u
   2 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_pq1_0_m
 native_gemm_i8cm_pq1_0_m_gfx12
@@ -333,7 +341,8 @@ native_gemm_i8cm_tq1_0_m_res_gfx12
   1 const KSCALES=1u
   2 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_q2k_l
 native_gemm_i8cm_q2k_l_gfx12
@@ -348,7 +357,8 @@ native_gemm_i8cm_q2k_l_res_gfx12
   1 const Q2K_WORDS=21u
   4 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_q2k_m
 native_gemm_i8cm_q2k_m_gfx12
@@ -363,7 +373,8 @@ native_gemm_i8cm_q2k_m_res_gfx12
   1 const Q2K_WORDS=21u
   4 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_q3k_l
 native_gemm_i8cm_q3k_l_gfx12
@@ -378,7 +389,8 @@ native_gemm_i8cm_q3k_l_res_gfx12
   1 const Q3K_BYTES=110u
   4 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_q3k_m
 native_gemm_i8cm_q3k_m_gfx12
@@ -393,7 +405,8 @@ native_gemm_i8cm_q3k_m_res_gfx12
   1 const Q3K_BYTES=110u
   4 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_q4_0_l
 native_gemm_i8cm_q4_0_l_gfx12
@@ -408,7 +421,8 @@ native_gemm_i8cm_q4_0_l_res_gfx12
   1 const Q4_0_BYTES=18u
   2 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_q4_0_m
 native_gemm_i8cm_q4_0_m_gfx12
@@ -423,7 +437,8 @@ native_gemm_i8cm_q4_0_m_res_gfx12
   1 const Q4_0_BYTES=18u
   2 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_q4_1_l
 native_gemm_i8cm_q4_1_l_gfx12
@@ -438,7 +453,8 @@ native_gemm_i8cm_q4_1_l_res_gfx12
   1 const Q4_1_WORDS=5u
   2 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_q4_1_m
 native_gemm_i8cm_q4_1_m_gfx12
@@ -453,7 +469,8 @@ native_gemm_i8cm_q4_1_m_res_gfx12
   1 const Q4_1_WORDS=5u
   2 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_q4k_l
 native_gemm_i8cm_q4k_l_gfx12
@@ -468,7 +485,8 @@ native_gemm_i8cm_q4k_l_res_gfx12
   1 const SB_WORDS=36u
   2 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_q4k_m
 native_gemm_i8cm_q4k_m_gfx12
@@ -483,7 +501,8 @@ native_gemm_i8cm_q4k_m_res_gfx12
   1 const SB_WORDS=36u
   2 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_q5_0_l
 native_gemm_i8cm_q5_0_l_gfx12
@@ -498,7 +517,8 @@ native_gemm_i8cm_q5_0_l_res_gfx12
   1 const Q5_0_BYTES=22u
   2 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_q5_0_m
 native_gemm_i8cm_q5_0_m_gfx12
@@ -513,7 +533,8 @@ native_gemm_i8cm_q5_0_m_res_gfx12
   1 const Q5_0_BYTES=22u
   2 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_q5_1_l
 native_gemm_i8cm_q5_1_l_gfx12
@@ -528,7 +549,8 @@ native_gemm_i8cm_q5_1_l_res_gfx12
   1 const Q5_1_WORDS=6u
   2 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_q5_1_m
 native_gemm_i8cm_q5_1_m_gfx12
@@ -543,7 +565,8 @@ native_gemm_i8cm_q5_1_m_res_gfx12
   1 const Q5_1_WORDS=6u
   2 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_q5k_l
 native_gemm_i8cm_q5k_l_gfx12
@@ -558,7 +581,8 @@ native_gemm_i8cm_q5k_l_res_gfx12
   1 const SB_WORDS=44u
   2 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_q5k_m
 native_gemm_i8cm_q5k_m_gfx12
@@ -573,7 +597,8 @@ native_gemm_i8cm_q5k_m_res_gfx12
   1 const SB_WORDS=44u
   2 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_q6k_l
 native_gemm_i8cm_q6k_l_gfx12
@@ -588,7 +613,8 @@ native_gemm_i8cm_q6k_l_res_gfx12
   1 const SB_BYTES=210u
   4 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_q6k_m
 native_gemm_i8cm_q6k_m_gfx12
@@ -603,7 +629,8 @@ native_gemm_i8cm_q6k_m_res_gfx12
   1 const SB_BYTES=210u
   4 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_q8_0
 native_gemm_i8cm_q8_0_gfx12
@@ -635,7 +662,8 @@ native_gemm_i8cm_q8_0_l_res_gfx12
   1 const Q8_0_BYTES=34u
   2 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_i8cm_q8_0_m
 native_gemm_i8cm_q8_0_m_gfx12
@@ -650,7 +678,8 @@ native_gemm_i8cm_q8_0_m_res_gfx12
   1 const Q8_0_BYTES=34u
   2 coopmat int
   2 coopmat int8_t
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_kq_fma_iq4_nl_t128
 native_gemm_kq_fma_iq4_nl_t64
@@ -788,7 +817,8 @@ native_gemm_mmq_q5k_res
   1 const BN=64u
   1 const TM=4u
   1 const TN=4u
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_mmq_q4k_xp128_hi
   1 call unpackHalf2x16
@@ -797,7 +827,8 @@ native_gemm_mmq_q4k_xp128_hi
   1 const BN=128u
   1 const TM=4u
   1 const TN=4u
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_mmq_q4k_xp32_hi
   1 call unpackHalf2x16
@@ -806,7 +837,8 @@ native_gemm_mmq_q4k_xp32_hi
   1 const BN=64u
   1 const TM=4u
   1 const TN=4u
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_mmq_q4k_xp32w_hi
   1 call unpackHalf2x16
@@ -815,7 +847,8 @@ native_gemm_mmq_q4k_xp32w_hi
   1 const BN=128u
   1 const TM=4u
   1 const TN=4u
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_mmq_q5_0
 native_gemm_mmq_q5_0_lo
@@ -922,7 +955,8 @@ native_gemm_mmq_wide_q4k_128x128_lo
   1 const THREADS=256u
   1 const TN=4u
   1 const TN_CHUNK=2u
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_mmq_wide_q4k_128x64
 native_gemm_mmq_wide_q4k_128x64_lo
@@ -933,7 +967,8 @@ native_gemm_mmq_wide_q4k_128x64_lo
   1 const THREADS=256u
   1 const TN=4u
   1 const TN_CHUNK=4u
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_mmq_wide_q5_1_128x128
 native_gemm_mmq_wide_q5_1_128x128_lo
@@ -944,7 +979,8 @@ native_gemm_mmq_wide_q5_1_128x128_lo
   1 const THREADS=256u
   1 const TN=4u
   1 const TN_CHUNK=2u
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_mmq_wide_q5_1_128x64
 native_gemm_mmq_wide_q5_1_128x64_lo
@@ -955,7 +991,8 @@ native_gemm_mmq_wide_q5_1_128x64_lo
   1 const THREADS=256u
   1 const TN=4u
   1 const TN_CHUNK=4u
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_warp_ab_f16
   1 const CMS_M=32u
@@ -1527,10 +1564,12 @@ quant_q8_gather
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
-  2 ctor float16_t
+  1 ctor float16_t
+  1 ctor int16_t
   1 ctor int8_t
   5 qual precise
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
   1 type int8_t
 
 quant_q8_gather_hi
@@ -1540,22 +1579,26 @@ quant_q8_hi
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
-  2 ctor float16_t
+  1 ctor float16_t
+  1 ctor int16_t
   1 ctor int8_t
   6 qual precise
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
   1 type int8_t
 
 quant_q8_lo
-  5 call exact_div
+  4 call exact_div
   1 const EXACT_DIV_CORRECTION_STEPS=16
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
-  2 ctor float16_t
+  1 ctor float16_t
+  1 ctor int16_t
   2 ctor int8_t
   6 qual precise
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
   2 type int8_t
 
 quant_q8_row

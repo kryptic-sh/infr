@@ -6,7 +6,10 @@
 // on how many blocks share a workgroup. Outputs:
 //   qa[m,k]    int8   — q = round(a / d), d = amax/127  (K contiguous → read as packed u32 by mmq)
 //   d_act      f16    — per-block scale, [m, nblk]
-//   s_act      f16    — per-block Σ(d·q) = Σ(dequant a), [m, nblk]  (folds the weight-min term)
+//   s_act      int16  — per-block Σq, [m, nblk]: a consumer's `dact·s_act` is Σ(dequant a), exact
+//                       in f32 (an f16 scale times at most 32·127), and folds the weight-min term.
+//                       The sum is kept as codes because Σ(d·q) itself overflows f16 long before
+//                       any element does.
 // Fixed BLK=32 (the u4 weight block) = one subgroup; dispatched at a required subgroup size of 32.
 // MIRRORS `QUANT_Q8_BLOCKS_PER_WG` in recorder.rs (`quant_q8_blocks_per_wg_matches_shader`).
 //
@@ -24,7 +27,7 @@
 // scale is rounded up to a value f16 holds exactly (`f16_read_ceil`: 65504 for one between
 // 65504 and 65520, where f16 rounds down), so |dact| is that scale under any f16 rounding and
 // the remainder is taken against what consumers read. A block that does not split
-// writes the same qa/dact/sact bits as the plain build. `sact` stays Σ(d·q) and leaves the
+// writes the same qa/dact/sact bits as the plain build. `sact` stays Σq and leaves the
 // remainder out. MIRRORS `QUANT_Q8_HI_RATIO` in recorder.rs (`quant_q8_hi_ratio_matches_shader`).
 //
 // -DLO (the non-coopmat tier's two-code activations, the tuning parameter `gemm.mmq_lo`): the
@@ -34,21 +37,17 @@
 // and a second int8 code per element carries what it leaves on a fixed step of
 // dread/QUANT_Q8_LO_DIV:
 //   qlo[m,k]    int8 — round(r · QUANT_Q8_LO_DIV / dread), r = v − q·dread, |r| <= dread/2
-//   slo[m,nblk] f32  — (Σ(q·dread + qlo·dread/QUANT_Q8_LO_DIV) − sact) / (dread/QUANT_Q8_LO_DIV):
-//                      what sact's own f16 rounding and the second code leave of the block's
-//                      sum, in units of the second step. Its integer part reaches several
-//                      thousand, past where f16 holds every integer, so it is stored as f32.
+//   slo[m,nblk] f32  — Σqlo, the second codes' sum in units of the second step (an integer)
 // so `dread·(q + qlo/QUANT_Q8_LO_DIV)` is the element to within dread / (2·QUANT_Q8_LO_DIV) at
 // every block size (the second step is never stored, so no f16 subnormal coarsens it), and
-// `sact + slo·dread/QUANT_Q8_LO_DIV` is the sum of those reconstructed elements to f32 rounding.
-// A block sum past f16's range stores as inf in `sact`, as in the plain build, and `slo` then
-// leaves out the f16 remainder, so the sum still reads inf.
+// `dread·sact + slo·dread/QUANT_Q8_LO_DIV` is the sum of those reconstructed elements.
 // A consumer reads the second code and `slo` with `dact` as their scale and scales their term by
 // 1/QUANT_Q8_LO_DIV. MIRRORS `QUANT_Q8_LO_DIV` in recorder.rs (`quant_q8_lo_div_matches_shader`).
 // Not built with GATHER or HI.
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_16bit_storage : require
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #include "wave64.glsl"
@@ -78,7 +77,7 @@ layout(binding = 1) readonly buffer RB { uint bucket_rows[]; };
 layout(binding = 0) readonly buffer ABuf { float a[]; };       // [m, k]
 layout(binding = QB) writeonly buffer QBuf { int8_t qa[]; };    // [m, k]
 layout(binding = DBI) writeonly buffer DBuf { float16_t dact[]; }; // [m, nblk]
-layout(binding = SBI) writeonly buffer SBuf { float16_t sact[]; }; // [m, nblk]
+layout(binding = SBI) writeonly buffer SBuf { int16_t sact[]; }; // [m, nblk]
 #if defined(LO) && (defined(GATHER) || defined(HI))
 #error "LO is built alone"
 #endif
@@ -112,26 +111,6 @@ float f16_read_ceil(float x) {
     return (x > 65504.0 && x < 65520.0) ? 65504.0 : f16_ceil(x);
 }
 #endif
-#ifdef LO
-
-// `x` rounded to the nearest value f16 holds, ties to even, as an f32: ±inf from 65520 in
-// magnitude, where f16 rounds to inf, and NaN unchanged. Taken on the bits rather than as
-// `float(float16_t(x))`: a driver may fold that round trip back to `x` (Mesa's inexact
-// algebraic rules do), which would lose exactly the rounding the remainder is taken against.
-// Known issue: docs/known-issues.md, "Mesa folds an f16 round trip back to f32".
-float f16_round(float x) {
-    float a = abs(x);
-    if (a < 6.103515625e-05) {
-        return roundEven(x * 16777216.0) / 16777216.0;
-    }
-    if (a < 65520.0) {
-        uint u = floatBitsToUint(x);
-        return uintBitsToFloat((u + 0xFFFu + ((u >> 13) & 1u)) & ~0x1FFFu);
-    }
-    return (a >= 65520.0) ? uintBitsToFloat((floatBitsToUint(x) & 0x80000000u) | 0x7F800000u) : x;
-}
-#endif
-
 void main() {
     uint nblk = pc.k / pc.blk;
     // Flat (row, block) index: the flat workgroup index across `Recorder::dispatch_wide`'s 2-D
@@ -178,14 +157,7 @@ void main() {
     int q = int(roundEven(v * inv));
     q = clamp(q, -127, 127);
     qa[idx] = int8_t(q);
-#ifdef LO
-    float s = subgroupAdd(dread * float(q));
-    // `s` rounded to f16 once: a value f16 holds, so the `sact` store below is exact and `sact`
-    // is the very value `slo`'s remainder is taken against.
-    float sh = f16_round(s);
-#else
-    float s = subgroupAdd(d * float(q));
-#endif
+    int s = subgroupAdd(q);
 #ifdef HI
     // The outlier's own lane holds its remainder, so it writes it without a reduction.
     if (split && t == top) {
@@ -199,11 +171,7 @@ void main() {
 #else
         dact[row * nblk + blk] = float16_t(d);
 #endif
-#ifdef LO
-        sact[row * nblk + blk] = float16_t(sh);
-#else
-        sact[row * nblk + blk] = float16_t(s);
-#endif
+        sact[row * nblk + blk] = int16_t(s);
     }
 #ifdef LO
     precise float r = v - float(q) * dread;
@@ -211,11 +179,7 @@ void main() {
     qlo[idx] = int8_t(ql);
     float sl = subgroupAdd(float(ql));
     if (t == 0u) {
-        // A sum past f16's range stores as inf in `sact`, as the plain build stores it; its
-        // remainder is then left out, so the block's sum reads inf, not inf - inf.
-        float fix = (dread > 0.0 && !isinf(sh))
-            ? exact_div(QUANT_Q8_LO_DIV * (s - sh), dread) : 0.0;
-        slo[row * nblk + blk] = sl + fix;
+        slo[row * nblk + blk] = sl;
     }
 #endif
 }

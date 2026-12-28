@@ -17,6 +17,7 @@
 // -DSG=16|32 (default 32) selects the pinned subgroup width (one subgroup per workgroup; SG=16 is
 // the Intel build, SG=32 runs natively on wave32 and via virtual wave32 in `wave64.glsl` on
 // wave64 hardware).
+#extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_integer_dot_product : require
@@ -45,7 +46,7 @@ layout(push_constant) uniform PC {
 // `y_buf` stays last for `dispatch_wide` hazard tracking.
 layout(binding = 1) readonly buffer QA { uvec4 qa4[]; };       // int8 act [x_rows, in_f/16]
 layout(binding = 2) readonly buffer DA { float16_t dact[]; };  // per-block scale [x_rows, nsub]
-layout(binding = 3) readonly buffer SA { float16_t sact[]; };  // per-block sum [x_rows, nsub]
+layout(binding = 3) readonly buffer SA { int16_t sact[]; };  // per-block Σq [x_rows, nsub]
 layout(binding = 4) readonly buffer IDB { uint ids[]; };       // expert ids [rows * n_used]
 layout(binding = 5) buffer YB { float y_buf[]; };              // output [rows * n_used, out_f]
 
@@ -213,7 +214,7 @@ void main() {
     for (uint s = lane; s < nsub; s += uint(SG)) {
         float da = float(dact[ds_row_base + s]);
 #ifndef ARM_NO_MIN
-        float sa = float(sact[ds_row_base + s]);
+        float sa = da * float(int(sact[ds_row_base + s]));
 #endif
         uint qb = q_row_base + s * 2u;
         uvec4 a0 = qa4[qb];

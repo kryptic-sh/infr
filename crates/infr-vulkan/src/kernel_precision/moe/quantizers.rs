@@ -54,12 +54,12 @@ pub fn outlier_rows(rows: usize, k: usize, seed: u64, magnitude: f32) -> Vec<f32
     x
 }
 
-/// What a quantizer run stored, per row: the codes, the f16 scale bits, the f16 sums and the
+/// What a quantizer run stored, per row: the codes, the f16 scale bits, the code sums and the
 /// remainders (`[rem, lane]` per block).
 pub struct Stored {
     pub(crate) codes: Vec<i8>,
     pub(crate) dact: Vec<u16>,
-    pub(crate) sact: Vec<u16>,
+    pub(crate) sact: Vec<i16>,
     pub(crate) hres: Vec<[f32; 2]>,
 }
 
@@ -80,7 +80,7 @@ pub fn stored(
             .map(|b| b as i8)
             .collect(),
         dact: h16(bufs[1].as_ref()),
-        sact: h16(bufs[2].as_ref()),
+        sact: bytemuck::cast_slice(&down(be, bufs[2].as_ref(), n * nblk * 2)).to_vec(),
         hres: if hi {
             down_f32(be, bufs[3].as_ref(), n * nblk * 2)
                 .chunks(2)
@@ -123,18 +123,18 @@ pub fn block_scale(v: &[f32], hi: bool) -> f32 {
 }
 
 /// A quantizer run's stored outputs against the emulation of each row `rows[s]`: the codes, the
-/// scales (with the split mark) and the remainders bit for bit, the sums to their bound.
+/// scales (with the split mark), the code sums and the remainders bit for bit.
 pub(super) fn judge_quant(rows: &[&[f32]], got: &Stored, k: usize, hi: bool) -> Judged {
     let nblk = k / BLOCK;
     let quant = if hi { Q8_OUTLIER } else { Q8_PLAIN };
-    let (mut want, mut mag, mut sums) = (Vec::new(), Vec::new(), Vec::new());
     let (mut mismatch, mut splits) = (Vec::new(), 0);
     for (s, row) in rows.iter().enumerate() {
         let q = emulate::quantize(quant, row).expect("an emulated quantizer");
         for b in 0..nblk {
             let at = s * nblk + b;
             let codes = &got.codes[s * k + b * BLOCK..s * k + (b + 1) * BLOCK];
-            if codes != &q.codes[b * BLOCK..(b + 1) * BLOCK] {
+            let want = &q.codes[b * BLOCK..(b + 1) * BLOCK];
+            if codes != want {
                 mismatch.push(format!("row {s} block {b}: codes"));
             }
             if got.dact[at] != f16::from_f32(q.dact[b]).to_bits() {
@@ -142,6 +142,13 @@ pub(super) fn judge_quant(rows: &[&[f32]], got: &Stored, k: usize, hi: bool) -> 
                     "row {s} block {b}: scale {:#06x}, emulated {:#06x}",
                     got.dact[at],
                     f16::from_f32(q.dact[b]).to_bits()
+                ));
+            }
+            let sum: i32 = want.iter().map(|&c| i32::from(c)).sum();
+            if i32::from(got.sact[at]) != sum {
+                mismatch.push(format!(
+                    "row {s} block {b}: code sum {}, emulated {sum}",
+                    got.sact[at]
                 ));
             }
             if let Some(Some((rem, lane))) = q.hres.get(b) {
@@ -153,35 +160,20 @@ pub(super) fn judge_quant(rows: &[&[f32]], got: &Stored, k: usize, hi: bool) -> 
                     ));
                 }
             }
-            let v = &row[b * BLOCK..(b + 1) * BLOCK];
-            let d = block_scale(v, hi);
-            let terms: Vec<Bounded> = codes
-                .iter()
-                .map(|&c| Bounded::exact(d).mul(Bounded::exact(f32::from(c))))
-                .collect();
-            want.push(Bounded::sum(terms.iter().copied()));
-            mag.push(terms.iter().map(|t| t.v.abs()).sum());
-            sums.push(f16::from_bits(got.sact[at]).to_f32());
         }
     }
     Judged {
-        score: Some(bounded_score(
-            &sums,
-            &want,
-            &mag,
-            &|v| store_ulp(Store::F16, v),
-            None,
-        )),
+        score: None,
         rms: false,
         fail: (!mismatch.is_empty()).then(|| {
             format!(
-                "{} of the codes, scales and remainders differ from the emulation: {}",
+                "{} of the codes, scales, sums and remainders differ from the emulation: {}",
                 mismatch.len(),
                 mismatch[..mismatch.len().min(4)].join("; ")
             )
         }),
         note: format!(
-            "codes, scales and {splits} remainders bit for bit over {} blocks; sact to its bound",
+            "codes, scales, sums and {splits} remainders bit for bit over {} blocks",
             rows.len() * nblk
         ),
         order: Vec::new(),

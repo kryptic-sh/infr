@@ -130,10 +130,10 @@ found where today's rows are weak:
   gemma-3's rows are smoke checks, and planted bugs (c), (d) and (d1) are
   recorded misses.
 - **Data-type changes are unnamed.** The GPU int8 quantizer stores its block
-  scale and sum in f16 (`quant_q8.comp`), attention reads an f16 Q, coopmat
-  attention stores its probabilities in f16, and KvQ8 quantizes the f16 RoPE
-  output on the GPU but f32 on the CPU; each moves a measurement inside "Float"
-  or "Int8" with nothing naming why.
+  scale in f16 (`quant_q8.comp`; its block sum too at that review, an integer
+  now), attention reads an f16 Q, coopmat attention stores its probabilities in
+  f16, and KvQ8 quantizes the f16 RoPE output on the GPU but f32 on the CPU;
+  each moves a measurement inside "Float" or "Int8" with nothing naming why.
 - **The existing simulation is too coarse:** `linear_tap::ActSim` uses an f32
   scale, is per dtype rather than per op, is a thread-local, and runs only for
   quantized-weight Linears.
@@ -160,7 +160,7 @@ found where today's rows are weak:
    39 S8).
 2. **The CPU reference emulates it per op**, keyed by graph and op index from
    the GPU run's report. The int8 emulation is the GPU quantizer with a
-   correctly rounded division and ties to even (f16 `dact`/`sact`,
+   correctly rounded division and ties to even (f16 `dact`, integer `sact`,
    `f16_read_ceil`, the HI/LO variants). Every divide that sets a scale or a
    reciprocal in the shaders is `exact_div` (`docs/internals/math.md`, "On the
    GPU"), correctly rounded like the emulation's, so the GPU's scales and codes
@@ -184,13 +184,13 @@ found where today's rows are weak:
    so the machinery is proven there first, in CI, without a GPU.
 
 **What it cannot capture:** summation order (inside a GEMM or GEMV and its
-split-K partition, the open Bonsai first-row question; the subgroup sums behind
-a quantizer's `sact` and a softmax's row sum), shared-memory reductions, fma
-contraction, driver transcendentals and divisions, f16 overflow and flushed
-subnormals in coopmat GEMMs, the order of a flash kernel's online-softmax
-rescale, fused ops that do not declare their intermediate precision
-(`QkNormRope`'s inside), and the RX 7900 XTX's cooperative-matrix GEMMs pulling
-a negative activation times a zero weight one f32 step toward −∞
+split-K partition, the open Bonsai first-row question; the subgroup sum behind a
+softmax's row sum), shared-memory reductions, fma contraction, driver
+transcendentals and divisions, f16 overflow and flushed subnormals in coopmat
+GEMMs, the order of a flash kernel's online-softmax rescale, fused ops that do
+not declare their intermediate precision (`QkNormRope`'s inside), and the RX
+7900 XTX's cooperative-matrix GEMMs pulling a negative activation times a zero
+weight one f32 step toward −∞
 ([`coopmat-negative-zero-product`](../backlog/coopmat-negative-zero-product.md)):
 an emulation that rounds the operands exactly still differs from that path by
 this bias. S5d2 fitted and models the accumulate per kernel

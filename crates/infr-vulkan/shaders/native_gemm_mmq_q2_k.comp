@@ -3,23 +3,23 @@
 // C[m,n] = A[m,k]·W[ids]ᵀ via hardware int8 dot-product. Q2_K is min-carrying: y = d·(sc&0xF)·q2
 // − dmin·(sc>>4) (the MINUS convention, like Q4_K/Q5_K). UNLIKE Q4_K/Q5_K/Q5_1 the scale/min
 // granularity is 16 elements — HALF the activation's 32-element quant block (`quant_q8`'s
-// `sact` is a Σx over the FULL 32-block, shared by both 16-halves) — so the shared `sact` buffer
-// CANNOT supply the min term here: subtracting `mm·sact_32` would fold in the WRONG half's
-// contribution (the bug this shader hit and fixed: mm is a per-16 value but sact is a per-32
-// value, and there is no way to recover the per-16 Σx from the per-32 sum alone). Instead this
-// kernel self-computes Σx over exactly the 16 elements it needs, directly from the ALREADY-
-// STAGED packed int8 activation codes in `As[]` (the same values the dp4a dot below reads) —
-// no extra buffer, no extra global read, just 16 sign-extending adds per row per sub-block. This
-// is why Q2_K binds NO `sact` at all (`gate_needs_sact`/`down_needs_sact` in `run_bucketed_experts`
-// deliberately exclude it) despite being min-carrying — a case with no precedent in
-// Q4_K/Q5_K/Q5_1 (whose sub-block width always matches the activation's 32-block exactly). Scale
-// granularity otherwise mirrors native_gemm_mmq_q6k's BLK=16 sub-block loop (blk32 = sub>>1
-// indexes dact only). Block (84 bytes): [uint8 scales[16]][uint8 qs[64]][half d][half dmin]. qs
-// bit-packing: for sub-block index si (0..15) and local position l (0..15), the 2-bit code lives
-// at byte = qs_base + 32*(si/8) + 16*(si%2) + l, shift = 2*((si%8)>>1) — ground-truthed against
-// infr-gguf's dequant/affine.rs Q2_K CPU reference (and llama.cpp's dequantize_row_q2_K); verified
-// bit-exact against the CPU reference decoder via a single-expert isolation test. Requires n%64,
-// k%16.
+// `sact` is the code sum over the FULL 32-block, shared by both 16-halves) — so the shared `sact`
+// buffer CANNOT supply the min term here: subtracting `mm·dact·sact` would fold in the WRONG
+// half's contribution (the bug this shader hit and fixed: mm is a per-16 value but sact is a
+// per-32 value, and there is no way to recover the per-16 Σx from the per-32 sum alone).
+// Instead this kernel self-computes Σx over exactly the 16 elements it needs, directly from the
+// ALREADY-STAGED packed int8 activation codes in `As[]` (the same values the dp4a dot below
+// reads) — no extra buffer, no extra global read, just 16 sign-extending adds per row per
+// sub-block. This is why Q2_K binds NO `sact` at all (`gate_needs_sact`/`down_needs_sact` in
+// `run_bucketed_experts` deliberately exclude it) despite being min-carrying — a case with no
+// precedent in Q4_K/Q5_K/Q5_1 (whose sub-block width always matches the activation's 32-block
+// exactly). Scale granularity otherwise mirrors native_gemm_mmq_q6k's BLK=16 sub-block loop
+// (blk32 = sub>>1 indexes dact only). Block (84 bytes):
+// [uint8 scales[16]][uint8 qs[64]][half d][half dmin]. qs bit-packing: for sub-block index si
+// (0..15) and local position l (0..15), the 2-bit code lives at byte =
+// qs_base + 32*(si/8) + 16*(si%2) + l, shift = 2*((si%8)>>1) — ground-truthed against infr-gguf's
+// dequant/affine.rs Q2_K CPU reference (and llama.cpp's dequantize_row_q2_K); verified bit-exact
+// against the CPU reference decoder via a single-expert isolation test. Requires n%64, k%16.
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require

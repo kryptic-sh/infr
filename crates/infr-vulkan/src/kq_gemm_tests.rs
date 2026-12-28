@@ -13,11 +13,12 @@
 //!
 //! The reference is the kernels' own decomposition evaluated in f64 on the host, from the GPU's
 //! downloaded int8 activation codes and their f16 scales: per 32-element block,
-//! `dA · Σ qa·(w − min) + sA · min`, with `w` from the production host dequant and `min` the same
-//! dequant of the block with its quant bits zeroed. The only freedom left is f32 association, so
-//! the tolerance is a small multiple of f32 epsilon over the absolute term sum; a wrong nibble,
-//! scale, sign or row lands at the size of the terms themselves. What int8 activations cost
-//! against f32 is bounded separately, in `seam_op_parity`'s `kquant_linear_*` tests.
+//! `dA · Σ qa·(w − min) + sA · min` (`sA` the scale times the stored code sum), with `w` from the
+//! production host dequant and `min` the same dequant of the block with its quant bits zeroed. The
+//! only freedom left is f32 association, so the tolerance is a small multiple of f32 epsilon over
+//! the absolute term sum; a wrong nibble, scale, sign or row lands at the size of the terms
+//! themselves. What int8 activations cost against f32 is bounded separately, in `seam_op_parity`'s
+//! `kquant_linear_*` tests.
 //!
 //! On activations made only of small blocks, whose f16 scales are subnormal, the same
 //! decomposition also holds the dense `mmq` GEMM and the `mmv_mw` decode GEMV, and `quant_q8`'s
@@ -117,7 +118,7 @@ mod tests {
             DType::Q4K => 16..144,
             DType::Q5K => 16..176,
             // Q6_K, Q3_K and IQ4_XS are symmetric; Q2_K's per-16-element mins multiply the exact
-            // int8 half-sums computed from `qa` rather than f16 `sact`, so its decomposition equals
+            // int8 half-sums computed from `qa` rather than `sact`, so its decomposition equals
             // `dA · Σ qa·w` directly.
             DType::Q6K | DType::Q3K | DType::Q2K | DType::Iq4Xs => {
                 return vec![0.0; bank.len() / bpb * 8];
@@ -137,6 +138,10 @@ mod tests {
         }
         let w = infr_gguf::dequant::dequant_block(dt, &zeroed).unwrap();
         w.chunks(32).map(|c| c[0]).collect()
+    }
+
+    fn i16_at(bytes: &[u8], i: usize) -> f64 {
+        f64::from(i16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]]))
     }
 
     fn f16_at(bytes: &[u8], i: usize) -> f64 {
@@ -284,7 +289,7 @@ mod tests {
     const DP4A_KQ_HELD_BY_KERNEL_PRECISION: [DType; 2] = [DType::Q4K, DType::Q6K];
 
     impl Fixture {
-        /// The GPU's int8 codes, f16 scales and f16 sums, downloaded.
+        /// The GPU's int8 codes, f16 scales and code sums, downloaded.
         fn host(&self) -> [Vec<u8>; 3] {
             [&self.qa, &self.dact, &self.sact].map(|b| download_bytes(&self.be, b.as_ref()))
         }
@@ -304,7 +309,7 @@ mod tests {
         let (mut want, mut mag) = (0f64, 0f64);
         for b in 0..nblk {
             let da = f16_at(da_h, r * nblk + b);
-            let sa = f16_at(sa_h, r * nblk + b);
+            let sa = da * i16_at(sa_h, r * nblk + b);
             let min = mins[o * nblk + b] as f64;
             let mut dot = 0f64;
             for i in b * 32..(b + 1) * 32 {
@@ -323,7 +328,7 @@ mod tests {
     /// first code as [`Fixture::host`] returns it, `qlo` the second), in f64: per block
     /// `dA · Σ (q + qlo/D)·(w − min) + S · min`, where `S = dA · Σ (q + qlo/D)` is the block sum
     /// of the reconstructed elements, summed here rather than read back from `sact` and `slo`, so
-    /// the precision those are stored at is checked too; and the absolute term sum.
+    /// those are not taken on trust; and the absolute term sum.
     fn decomposition_two(
         host: &[Vec<u8>; 3],
         qlo: &[u8],
@@ -654,40 +659,24 @@ mod tests {
         rec.finish().unwrap();
         let host = fx.host();
         let [qlo, _, _, _] = lo.host(be);
-        // The stored sums, directly: `sact + slo·dact/D` against the f64 sum of the reconstructed
-        // codes, block by block. `subgroupAdd(dact·q)` is exact in f32 (an f16 scale times a 7-bit
-        // code, 32 of them, fits f32's mantissa), so what is left is `slo`'s own f32 rounding and
-        // that of its correction term, each under 2^-24 (6e-8) of the block's absolute sum.
+        // The stored sums, directly: each is the integer sum of its block's codes, exactly.
         {
-            const SUM_TOL: f64 = 1e-7;
             let slo_h = download_bytes(be, slo.as_ref());
-            let step = 1.0 / crate::recorder::QUANT_Q8_LO_DIV as f64;
-            let mut worst = 0f64;
+            let sum = |codes: &[u8], at: usize| -> i32 {
+                codes[at..at + 32].iter().map(|&c| i32::from(c as i8)).sum()
+            };
             for r in 0..M {
                 for b in 0..nblk {
-                    let i = r * nblk + b;
-                    let da = f16_at(&host[1], i);
-                    let (mut sum, mut abs) = (0f64, 0f64);
-                    for k in b * 32..(b + 1) * 32 {
-                        let q =
-                            host[0][r * K + k] as i8 as f64 + qlo[r * K + k] as i8 as f64 * step;
-                        sum += da * q;
-                        abs += (da * q).abs();
-                    }
-                    if abs == 0.0 {
-                        continue;
-                    }
+                    let (i, at) = (r * nblk + b, r * K + b * 32);
                     let sl = f32::from_le_bytes(slo_h[4 * i..4 * i + 4].try_into().unwrap());
-                    let got = f16_at(&host[2], i) + sl as f64 * da * step;
-                    let err = (got - sum).abs() / abs;
-                    worst = worst.max(err);
-                    assert!(
-                        err <= SUM_TOL,
-                        "row {r} block {b}: stored sum {got} against {sum} (absolute sum {abs})"
+                    assert_eq!(
+                        i16_at(&host[2], i),
+                        f64::from(sum(&host[0], at)),
+                        "row {r} block {b}: sact"
                     );
+                    assert_eq!(sl, sum(&qlo, at) as f32, "row {r} block {b}: slo");
                 }
             }
-            eprintln!("two-code block sums: worst error / absolute sum = {worst:e}");
         }
         // The second pass reads the second code with the first code's scale; its term counts
         // 1/QUANT_Q8_LO_DIV of what the decomposition gives. Only the formats without a block-sum
@@ -919,11 +908,15 @@ mod tests {
     /// each output is then finite exactly where the one-code output is, and the largest finite
     /// block's row comes at least 10 times closer to the exact dot than one code, which holds
     /// only when its first code is taken against the scale the GEMM reads. A block whose sum is
-    /// past f16's range reads, through the Q4_1 GEMM (which adds the block sum times the weight
-    /// min), the same inf or NaN in each output as with one code.
+    /// past f16's range reads finite and close to the exact dot through the Q4_1 GEMM (which adds
+    /// the block sum times the weight min), with one code and with two.
     #[test]
     #[ignore = "requires a Vulkan GPU with int8 dot"]
     fn two_code_quantizer_matches_the_plain_one_at_f16_range_edges() {
+        /// What int8 activations (one code or two) may cost row 4 against the exact dot, relative
+        /// to its term sum: the block that decides it is constant, so its codes are all 127 and
+        /// one code's error is its f16 scale's, at most 2^-11.
+        const ROW4_TOL: f64 = 1e-3;
         let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
             return;
         };
@@ -1070,26 +1063,25 @@ mod tests {
         // Two codes carry what the first leaves fully only when the first is taken against the
         // scale the GEMM reads (65504); against amax / 127 itself they come about 4 times closer
         // than one code, not 10.
-        let worst = |got: &[f32]| {
+        let worst = |got: &[f32], r: usize, w_host: &[f32]| {
             worst_of((0..N).map(|o| {
                 let (mut exact, mut mag) = (0f64, 0f64);
                 for k in 0..K {
-                    let t = x[k] as f64 * w_host[o * K + k] as f64;
+                    let t = x[r * K + k] as f64 * w_host[o * K + k] as f64;
                     exact += t;
                     mag += t.abs();
                 }
                 (got[o] as f64 - exact).abs() / mag
             }))
         };
-        let (e1, e2) = (worst(&one[..N]), worst(&two[..N]));
+        let (e1, e2) = (worst(&one[..N], 0, &w_host), worst(&two[..N], 0, &w_host));
         eprintln!("row 0: worst error / term sum, one code {e1:e}, two codes {e2:e}");
         assert!(
             e2 * 10.0 <= e1,
             "row 0: two codes {e2:e} not 10x closer to the exact dot than one ({e1:e})"
         );
-        // Row 4 through a format with a min term: the block sum is inf in `sact` both ways, and
-        // two codes must not turn its `inf · min` into inf - inf.
-        let (wbuf, _, _) = fx.weights_with(DType::Q4_1, true);
+        // Row 4 through a format with a min term, whose block sum f16 would not hold.
+        let (wbuf, w_host, _) = fx.weights_with(DType::Q4_1, true);
         let w_addr = wbuf.device_addr().expect("weights carry a device address");
         let one = be.alloc(rows * N * 4, BufferUsage::Activations).unwrap();
         let two = be.alloc(rows * N * 4, BufferUsage::Activations).unwrap();
@@ -1124,19 +1116,11 @@ mod tests {
         );
         rec.finish().unwrap();
         let (one, two) = (read(one.as_ref()), read(two.as_ref()));
-        let mut infs = 0;
-        for o in 0..N {
-            let (a, b) = (one[4 * N + o] as f64, two[4 * N + o] as f64);
-            infs += a.is_infinite() as usize;
-            assert_eq!(
-                class(b),
-                class(a),
-                "row 4 col {o}: one code {a}, two codes {b}"
-            );
-        }
+        let [e1, e2] = [&one, &two].map(|got| worst(&got[4 * N..5 * N], 4, &w_host));
+        eprintln!("row 4: worst error / term sum, one code {e1:e}, two codes {e2:e}");
         assert!(
-            infs > 0,
-            "row 4: no output reads inf, so the edge was not reached"
+            e1 <= ROW4_TOL && e2 * 10.0 <= e1,
+            "row 4: one code {e1:e}, two codes {e2:e}, not within {ROW4_TOL:e} and 10x closer"
         );
     }
 
@@ -1448,7 +1432,7 @@ mod tests {
     /// A remainder and lane no real block carries ([`Quantized::new`]).
     const HRES_STALE: [f32; 2] = [1000.0, 5.0];
 
-    /// One quantization's outputs: codes, f16 scales, f16 sums, and (the `-DHI` builds) the
+    /// One quantization's outputs: codes, f16 scales, code sums, and (the `-DHI` builds) the
     /// carried remainders.
     struct Quantized {
         qa: Box<dyn Buffer>,
@@ -1771,7 +1755,8 @@ mod tests {
                     for b in 0..nblk {
                         let i = r * nblk + b;
                         // A split block's scale carries the mark in its sign bit.
-                        let (d, s) = (f16_at(&da_h, i).abs(), f16_at(&sa_h, i));
+                        let d = f16_at(&da_h, i).abs();
+                        let s = d * i16_at(&sa_h, i);
                         let min = mins[e][o * nblk + b] as f64;
                         let mut dot = 0f64;
                         for l in b * 32..(b + 1) * 32 {
@@ -2663,7 +2648,7 @@ mod tests {
                             let (mut want_l, mut mag_l) = (0f64, 0f64);
                             for b in 0..nblk {
                                 let da_p = f16_at(&dact_h, r * nblk + b);
-                                let sa_p = f16_at(&sact_h, r * nblk + b);
+                                let sa_p = da_p * i16_at(&sact_h, r * nblk + b);
                                 let da_l = f16_at(&dact_lo_h, r * nblk + b);
                                 let min = mins[o * nblk + b] as f64;
                                 let (mut dot_p, mut dot_l, mut sum_l) = (0f64, 0f64, 0f64);

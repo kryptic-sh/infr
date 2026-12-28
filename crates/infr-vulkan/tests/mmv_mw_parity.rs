@@ -830,11 +830,13 @@ fn mmv_mw_q5k_match_host_reference() {
                 .iter()
                 .map(|c| f16v(c[0], c[1]))
                 .collect();
+            // `sact` holds each block's int8 code sum; its activation sum is that times `dact`.
             let sact_h: Vec<f32> = read_bytes(sact.as_ref(), nblk * 2)
                 .as_chunks::<2>()
                 .0
                 .iter()
-                .map(|c| f16v(c[0], c[1]))
+                .zip(&dact_h)
+                .map(|(c, &d)| d * f32::from(i16::from_le_bytes(*c)))
                 .collect();
             let got: Vec<f32> =
                 bytemuck::cast_slice::<u8, f32>(&read_bytes(y.as_ref(), out_f * 4)).to_vec();

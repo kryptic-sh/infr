@@ -1,6 +1,7 @@
 #version 460
 // Flash-decode combine: one workgroup per (head, hd-tile). Merges n_chunks partial softmax results
 // (per-chunk max pm, sum pl, weighted-V pacc) via the online-softmax rule. o = [nh, hd].
+#extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_GOOGLE_include_directive : require
 #ifdef Q8
@@ -27,14 +28,14 @@ layout(binding = 4) buffer OB { float o[]; };               // [nh, hd]
 #ifdef Q8
 layout(binding = 5) writeonly buffer QBuf { int8_t qa[]; };
 layout(binding = 6) writeonly buffer DBuf { float16_t dact[]; };
-layout(binding = 7) writeonly buffer SBuf { float16_t sact[]; };
+layout(binding = 7) writeonly buffer SBuf { int16_t sact[]; };
 #endif
 #else
 layout(binding = 3) buffer OB { float o[]; };               // [nh, hd]
 #ifdef Q8
 layout(binding = 4) writeonly buffer QBuf { int8_t qa[]; };
 layout(binding = 5) writeonly buffer DBuf { float16_t dact[]; };
-layout(binding = 6) writeonly buffer SBuf { float16_t sact[]; };
+layout(binding = 6) writeonly buffer SBuf { int16_t sact[]; };
 #endif
 #endif
 
@@ -100,11 +101,11 @@ void main() {
         float qinv = (amax > 0.0) ? exact_div(1.0, qd) : 0.0;
         int q = clamp(int(roundEven(v * qinv)), -127, 127);
         qa[idx] = int8_t(q);
-        float s = subgroupAdd(qd * float(q));
+        int s = subgroupAdd(q);
         if (gl_SubgroupInvocationID == 0u) {
             uint flat_blk = idx >> 5u;
             dact[flat_blk] = float16_t(qd);
-            sact[flat_blk] = float16_t(s);
+            sact[flat_blk] = int16_t(s);
         }
 #else
         o[h * hd + d] = acc * inv;

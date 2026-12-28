@@ -40,10 +40,10 @@
 //!
 //! **The quantizers** are spec-exact: the scale and reciprocal are `exact_div`, the codes
 //! `roundEven` of a correctly rounded product, the outlier's remainder a `precise` product and
-//! difference, and the maxima exact. So their codes, scales (with the outlier build's split
-//! mark) and remainders are held to [`emulate::quantize`] bit for bit; that is not a model of an
-//! order but the spec's correctly rounded operations. The stored block sum `sact` is a subgroup
-//! sum of 32 products rounded to f16, held to its bound plus one f16 ulp. The inputs carry blocks
+//! difference, the maxima exact, and the stored block sum `sact` an integer sum of the codes. So
+//! their codes, scales (with the outlier build's split mark), sums and remainders are held to
+//! [`emulate::quantize`] bit for bit; that is not a model of an order but the spec's correctly
+//! rounded and exact operations. The inputs carry blocks
 //! shaped like a first token's ([`outlier_rows`]): one activation of [`OUTLIER`] among values under
 //! [`ORDINARY_MAX`] (a split), one ten times the rest (no split), an outlier alone in an otherwise
 //! zero block (a zero scale and a negative-zero mark), two equal maxima and an all-zero block.
@@ -57,15 +57,14 @@
 //! plant, `moe_scatter_reduce` accumulating in f16 (an edited copy,
 //! [`a_planted_f16_expert_accumulate_exceeds_the_bound`]).
 
+use super::Lcg;
 use super::direct::{
     DirectCase, Judged, down, down_f32, down_u32, measure_direct_orders, record, run_direct_family,
     up_f32, up_u32, zeros,
 };
 use super::elementwise::{Bounded, ulp32, uniform};
-use super::{Lcg, store_ulp};
 use crate::VulkanBackend;
 use crate::precision::{Q8_OUTLIER, Q8_PLAIN};
-use crate::precision_table::Store;
 use half::f16;
 use infr_core::backend::{Buffer, BufferUsage};
 use infr_core::emulate::{self, BLOCK, Quantized};

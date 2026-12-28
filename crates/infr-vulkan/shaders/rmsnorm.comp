@@ -67,6 +67,7 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_16bit_storage : require
 #endif
 #ifdef ACT_QUANT
 #if defined(GATE) || defined(ADD) || defined(F16IO) || defined(NO_WEIGHT) || defined(KV_WRITE) || defined(Q8)
@@ -117,7 +118,7 @@ layout(binding = 1) readonly buffer WB { float w[]; };
 layout(binding = 2) buffer YB { float y[]; };
 layout(binding = 3) writeonly buffer QBuf { int8_t qa[]; };
 layout(binding = 4) writeonly buffer DBuf { float16_t dact[]; };
-layout(binding = 5) writeonly buffer SBuf { float16_t sact[]; };
+layout(binding = 5) writeonly buffer SBuf { int16_t sact[]; };
 #else
 // Same three bindings as the base build, viewed as vec4 (host guarantees dim%4==0 and the row
 // base r*dim is therefore 16 B-aligned).
@@ -142,7 +143,7 @@ layout(binding = 3) buffer YB { float y[]; };
 #ifdef Q8
 layout(binding = 4) writeonly buffer QBuf { int8_t qa[]; };
 layout(binding = 5) writeonly buffer DBuf { float16_t dact[]; };
-layout(binding = 6) writeonly buffer SBuf { float16_t sact[]; };
+layout(binding = 6) writeonly buffer SBuf { int16_t sact[]; };
 #endif
 #elif defined(ADD)
 layout(binding = 2) buffer DB { float dst[]; };
@@ -152,7 +153,7 @@ layout(binding = 2) buffer YB { float16_t y[]; };
 layout(binding = 2) buffer YB { float y[]; };
 layout(binding = 3) writeonly buffer QBuf { int8_t qa[]; };
 layout(binding = 4) writeonly buffer DBuf { float16_t dact[]; };
-layout(binding = 5) writeonly buffer SBuf { float16_t sact[]; };
+layout(binding = 5) writeonly buffer SBuf { int16_t sact[]; };
 #elif defined(KV_WRITE)
 // The norm+KV-write build writes the cache by device address (`d_lo/d_hi`); in record-once decode
 // mode the params buffer follows the two read bindings and the cache stays bound inert after it
@@ -317,10 +318,10 @@ void main() {
         float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
         int q = clamp(int(roundEven(v * inv)), -127, 127);
         qa[base + i] = int8_t(q);
-        float s = subgroupAdd(d * float(q));
+        int s = subgroupAdd(q);
         if (gl_SubgroupInvocationID == 0u) {
             dact[r * nblk + blk] = float16_t(d);
-            sact[r * nblk + blk] = float16_t(s);
+            sact[r * nblk + blk] = int16_t(s);
         }
     }
 #else
@@ -340,11 +341,11 @@ void main() {
         float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
         int q = clamp(int(roundEven(v * inv)), -127, 127);
         qa[base + i] = int8_t(q);
-        float s = subgroupAdd(d * float(q));
+        int s = subgroupAdd(q);
         if (gl_SubgroupInvocationID == 0u) {
             uint blk = i >> 5u;
             dact[r * nblk + blk] = float16_t(d);
-            sact[r * nblk + blk] = float16_t(s);
+            sact[r * nblk + blk] = int16_t(s);
         }
     }
 #endif

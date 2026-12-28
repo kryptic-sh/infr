@@ -2,10 +2,9 @@ use super::super::{Emulation, LinearEmu, SumOrder};
 use infr_core::DType;
 use infr_core::backend::{Backend, Bindings, BufferUsage};
 use infr_core::emulate::order::{
-    BlockSum, Form, HalfFused, Int8Order, Lanes, ReduceOrder, Term, block_terms, decode,
-    int8_dot_in_form,
+    Form, HalfFused, Int8Order, Lanes, ReduceOrder, Term, block_terms, decode, int8_dot_in_form,
 };
-use infr_core::emulate::{BLOCK, quantize_summing};
+use infr_core::emulate::{BLOCK, quantize};
 use infr_core::graph::{Graph, Op};
 use infr_core::precision::{
     Acc, Act, DispatchTag, GraphForwards, Int8Block, Int8Quant, Int8Variant, MinSum, OpRole, Part,
@@ -43,14 +42,13 @@ fn formats() -> [(DType, usize, Term, Form); 7] {
     ]
 }
 
-fn order(lanes: usize, term: Term, form: Form, block_sum: BlockSum) -> ReduceOrder {
+fn order(lanes: usize, term: Term, form: Form) -> ReduceOrder {
     ReduceOrder::Int8Lanes {
         order: Int8Order {
             lanes: Lanes::Strided(lanes),
             term,
         },
         form,
-        block_sum,
     }
 }
 
@@ -191,17 +189,13 @@ fn run_one(dt: DType, x: &[f32], w: &[u8], order: Option<ReduceOrder>) -> Vec<u3
 
 /// The evaluator applied to the quantizer's codes and the decoded weight, as bits.
 fn evaluated(dt: DType, x: &[f32], w: &[u8], declared: ReduceOrder) -> Vec<u32> {
-    let ReduceOrder::Int8Lanes {
-        order,
-        form,
-        block_sum,
-    } = declared;
+    let ReduceOrder::Int8Lanes { order, form } = declared;
     let in_f = x.len() / M;
     let weights = decode(dt, w);
     let min = (dt == DType::Q4K).then_some(MinSum::Stored);
     x.chunks(in_f)
         .flat_map(|row| {
-            let q = quantize_summing(PLAIN, row, block_sum).unwrap();
+            let q = quantize(PLAIN, row).unwrap();
             weights
                 .chunks(in_f / BLOCK)
                 .map(|wr| {
@@ -218,7 +212,7 @@ fn a_declared_int8_order_is_computed_bit_for_bit_in_every_format_and_lane_count(
     for (dt, in_f, term, form) in formats() {
         let (x, w) = (activations(in_f), weight(dt, in_f));
         for lanes in [16, 64] {
-            let declared = order(lanes, term, form, BlockSum::SubgroupTree);
+            let declared = order(lanes, term, form);
             let got = run_one(dt, &x, &w, Some(declared));
             assert_eq!(got, evaluated(dt, &x, &w, declared), "{dt:?} {lanes} lanes");
             assert_ne!(
@@ -236,7 +230,7 @@ fn a_declared_int8_order_is_computed_bit_for_bit_in_every_format_and_lane_count(
 fn a_linear_the_order_does_not_cover_keeps_the_f32_dot() {
     for (dt, in_f, term, form) in formats() {
         let (x, w) = (activations(in_f), weight(dt, in_f));
-        let [two, four] = [64, 16].map(|lanes| order(lanes, term, form, BlockSum::SubgroupTree));
+        let [two, four] = [64, 16].map(|lanes| order(lanes, term, form));
         let plain = run_one(dt, &x, &w, None);
         for kernels in [
             [("a", Some(two)), ("b", None)],
@@ -269,7 +263,7 @@ fn a_linear_the_order_does_not_cover_keeps_the_f32_dot() {
 fn each_forward_is_computed_as_its_own_kernels_declared() {
     let (dt, in_f, term, form) = formats()[3];
     let (x, w) = (activations(in_f), weight(dt, in_f));
-    let declared = order(64, term, form, BlockSum::SubgroupTree);
+    let declared = order(64, term, form);
     let ordered = run_one(dt, &x, &w, Some(declared));
     let plain = run_one(dt, &x, &w, None);
     assert_ne!(ordered, plain);
@@ -310,7 +304,7 @@ fn a_form_that_does_not_fit_the_weight_format_is_refused() {
         (DType::Q8_0, formats[2].1, halves_term, halves),
     ] {
         let (x, w) = (activations(in_f), weight(dt, in_f));
-        let declared = order(64, term, form, BlockSum::SubgroupTree);
+        let declared = order(64, term, form);
         let err = run_forwards(
             Default::default(),
             dt,
@@ -328,56 +322,12 @@ fn a_form_that_does_not_fit_the_weight_format_is_refused() {
     }
 }
 
-/// Blocks whose stored f16 sum differs between element order and the subgroup tree.
-fn telling_activations(in_f: usize) -> Vec<f32> {
-    let mut state = 0x5ac7_u32;
-    let mut next = || {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        state as f32 / u32::MAX as f32 - 0.5
-    };
-    let mut telling: Vec<f32> = Vec::new();
-    for _ in 0..1_000_000 {
-        let blk: [f32; BLOCK] = std::array::from_fn(|_| next());
-        let sum = |order| quantize_summing(PLAIN, &blk, order).unwrap().sact;
-        if sum(BlockSum::Elements) != sum(BlockSum::SubgroupTree) {
-            telling.extend_from_slice(&blk);
-            if telling.len() == 8 * BLOCK {
-                return telling.iter().copied().cycle().take(M * in_f).collect();
-            }
-        }
-    }
-    panic!(
-        "only {} blocks tell the orders apart",
-        telling.len() / BLOCK
-    );
-}
-
-#[test]
-fn the_block_sums_take_the_tree_only_where_it_is_declared() {
-    let (dt, in_f, term, form) = formats()[3];
-    assert_eq!(dt, DType::Q4K);
-    let (x, w) = (telling_activations(in_f), weight(dt, in_f));
-    let [elements, tree] = [BlockSum::Elements, BlockSum::SubgroupTree].map(|sum| {
-        let declared = order(64, term, form, sum);
-        let got = run_one(dt, &x, &w, Some(declared));
-        assert_eq!(got, evaluated(dt, &x, &w, declared), "{sum:?}");
-        got
-    });
-    assert_ne!(
-        elements, tree,
-        "a weight minimum reads the sum, so the orders differ"
-    );
-}
-
 /// The cache key tells apart a table that computes in an order from one that only files it, and
-/// two block sums.
+/// two lane counts.
 #[test]
 fn a_computed_order_keys_the_cache_apart() {
     let (_, _, term, form) = formats()[3];
-    let [tree, elements] =
-        [BlockSum::SubgroupTree, BlockSum::Elements].map(|sum| order(64, term, form, sum));
+    let [wide, narrow] = [64, 16].map(|lanes| order(lanes, term, form));
     let table = |kernels: &[(&'static str, Option<ReduceOrder>)]| {
         let tags: Vec<DispatchTag> = kernels
             .iter()
@@ -387,19 +337,19 @@ fn a_computed_order_keys_the_cache_apart() {
             .unwrap_or_else(|r| panic!("{r}"))
     };
     let print = |kernels: &[_]| table(kernels).fingerprint();
-    let computed = print(&[("a", Some(tree))]);
-    let filed = print(&[("a", Some(tree)), ("b", None)]);
+    let computed = print(&[("a", Some(wide))]);
+    let filed = print(&[("a", Some(wide)), ("b", None)]);
     assert!(computed.contains(" computed"), "{computed}");
     assert!(!filed.contains(" computed"), "{filed}");
     assert_ne!(computed, filed);
-    assert_ne!(computed, print(&[("a", Some(elements))]));
+    assert_ne!(computed, print(&[("a", Some(narrow))]));
     // Stripped of what it computes, a table keys as one that only files the order.
-    let stripped = table(&[("a", Some(tree))]).without_declared_orders();
-    assert!(table(&[("a", Some(tree))]).computes_declared_orders());
+    let stripped = table(&[("a", Some(wide))]).without_declared_orders();
+    assert!(table(&[("a", Some(wide))]).computes_declared_orders());
     assert!(!stripped.computes_declared_orders());
     assert!(!stripped.fingerprint().contains(" computed"));
     let uniform = || Emulation::uniform(LinearEmu::F32, Round::None);
-    let ordered = uniform().with_uniform_order(tree);
+    let ordered = uniform().with_uniform_order(wide);
     assert_ne!(ordered.fingerprint(), uniform().fingerprint());
     assert_eq!(
         ordered.without_declared_orders().fingerprint(),
@@ -423,11 +373,7 @@ fn the_profile_times_every_linear_route() {
         let found = labels.iter().any(|l| l.starts_with("Linear m=3 "));
         (!found).then(|| route.to_string())
     };
-    let filed = [(
-        0,
-        "native_gemm_int8",
-        Some(order(8, term, form, BlockSum::SubgroupTree)),
-    )];
+    let filed = [(0, "native_gemm_int8", Some(order(8, term, form)))];
     let by_backend = |be: crate::CpuBackend| {
         let mut g = Graph::new();
         let xi = g.input(TensorDesc::new(vec![M, in_f], DType::F32));

@@ -1,34 +1,40 @@
-# GPU kernels overflow f16 on large activations
+# Large activations still overflow on Metal and in coopmat GEMMs
 
 2026-12-26.
 
-**Tag:** accuracy · **Blocked on:** nothing
+**Tag:** accuracy · **Blocked on:** nothing for the GEMM; a Mac for Metal
 
-A defect of the Vulkan and Metal kernels, not of one model. `quant_q8.comp` and
-the fused `-DQ8` producers store a 32-element block's `sum(d*q)` in f16, which
-is inf from about 65520: a same-sign block averaging about 2048, or one lone
-value of that size. Readers compute `- mm*sact`, so inf or NaN spreads.
+The Vulkan int8 quantizers store a block's sum as an integer (the fix, tests
+`linear_large_activations_on_vulkan` and `moe_large_activations_on_vulkan` in
+`seam_op_parity`). Left:
 
-The paths below come from reading the shaders; no GPU run has shown the
-overflow.
-
-- **Affected:** batched resident experts (`Q4_K` dense blocks; `Q5_K`, `Q4_1`,
-  `Q5_1` dense and lone), paged batched experts (all four; `paged_moe.rs` uses
-  the plain quantizer, never the outlier build), `native_mmv_id_multi` (`Q4_K`
-  only), and dense int8 GEMV/GEMM for formats with a block minimum.
-- **Safe from the block sum:** one-row resident expert decode, `Q8_0`, `Q6_K`
-  and `Q4_0`. Not safe otherwise: `Q6_K` experts still take Metal's grouped
-  `half` GEMM, and dense prefill can take the f16 cast below.
-- **Separate:** `native_gemm_warp` casts prefill activations to f16, and Metal's
-  grouped expert GEMM (`Q4_K` and `Q6_K`) to `half`.
-
-Preferred fix: store the integer code sum as `int16_t` (same buffer size; f16 is
-exact only to 2048) and have the reader compute `dact*(dl*dp - mm*sum)`, with
-care for the `-DHI` sign bit and `-DLO`'s `slo`. It moves output bits, so the
-tolerance rows rerun.
-
-Tests to start from: `moe_large_activations_on_the_cpu` (`seam_op_parity`) holds
-the CPU path; its Vulkan and Metal twins come with the fix.
+- **Metal** stores each block's `sum(d*q)` in half, inf from about 65520, and
+  readers subtract `mm` times it, so inf or NaN spreads (read from the shaders;
+  no run shows it). Its grouped expert GEMM (`Q4_K` and `Q6_K`) also casts
+  activations to `half`. A Vulkan-style integer sum and twins of the two tests
+  are the way.
+- **The cooperative-matrix GEMMs** (`native_gemm`, `native_gemm_warp`, Vulkan
+  prefill) read their activations as f16, so an element past 65504 reads inf and
+  the outputs NaN. The cast is made by a `store_f16` pass into the scratch
+  `lin_a16`, which the GEMM then reads, where the output count is a multiple of
+  128 (`native_warp_gemm`'s `A_GLOBAL` route); the builds that take f32
+  activations (the `native_gemm` tile, the direct ones) cast in their own
+  staging. `Q4_K`, the most used quant, is one of them: it takes `mmq_q4k_gemm`
+  only where the output count is not a multiple of 128, and a real projection's
+  is, so the XTX's default prefill under RADV runs `native_gemm_warp_q4k` and
+  still overflows. Under AMD's Windows driver below RDNA4 the default is the
+  int8 cooperative-matrix GEMM (`gemm_i8cm_kq`), where the shape fits its tile;
+  it reads the integer sum and does not cast.
+  `linear_large_activations_on_vulkan` (1e5 every 32nd element) asserts that the
+  cells which dispatched an f16 GEMM come out non-finite; where none of the int8
+  GEMMs is taken those are, at 64 and 512 rows, `Q5_K`, `Q4_1`, `Q5_1` and
+  `Q8_0` at 64 and 128 outputs and `Q4_K` at 128. `Q4_0` through
+  `native_gemm_warp` read all NaN too; rows of 3000 stay finite, and `F16` and
+  `BF16` take float FMA kernels. The `_f16` builds cast too (read from the
+  source). A clamp in `store_f16` for that pass, and on the cast in the staging
+  of the f32 builds, would be cheap but hands on a wrong value; a right answer
+  needs scaled operands (from `store_f16` and the staging) or f32 ones, which is
+  a new kernel build to verify and time. Metal's float casts were not run.
 
 **Not known:** whether any real model reaches it. llama.cpp's commit `0a8b29a6`
 reports activations of about 1e5 at a Mistral Small 4 expert down projection.

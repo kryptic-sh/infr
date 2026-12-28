@@ -2,9 +2,10 @@
 // Multi-slot id-indexed Q4_K mmq GEMV (decode): y = x·W[ids[slot]]ᵀ using hardware int8 dp4a instead
 // of dequant-to-f16. The activation x is pre-quantized to int8 per 32-block (qa/dact/sact from
 // quant_q8); the Q4_K weight stays packed and is read per 32-sub-block (4-bit quants + the 6-bit
-// sub-scale/min). Per sub-block: dp4a Σ(q4·qa) then y += dl·dact·Σ - mm·sact (dl=d·sc, mm=dmin·m).
+// sub-scale/min). Per sub-block: dp4a Σ(q4·qa) then y += dl·dact·Σ - mm·dact·sact (dl=d·sc, mm=dmin·m).
 // One workgroup per (slot,output): slot = unit/out_f picks expert ids[slot]; 64 threads cooperate
 // over K. x is shared across slots (gate/up read the one ffn-normed row). Q4_K-only (down is Q6_K).
+#extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -19,7 +20,7 @@ layout(push_constant) uniform PC {
 } pc;
 layout(binding = 1) readonly buffer QA { uint qa[]; };          // int8 activation, packed 4/u32 [nblk*8]
 layout(binding = 2) readonly buffer DA { float16_t dact[]; };   // per-block scale [nblk]
-layout(binding = 3) readonly buffer SA { float16_t sact[]; };   // per-block Σ dequant a [nblk]
+layout(binding = 3) readonly buffer SA { int16_t sact[]; };   // per-block Σq [nblk]
 layout(binding = 4) readonly buffer IDB { uint ids[]; };
 layout(binding = 5) buffer YB { float y_buf[]; };
 
@@ -74,7 +75,8 @@ void main() {
             }
             dp += dotPacked4x8EXT(int(qp), int(qa[s * 8u + j]));
         }
-        acc += dl * float(dact[s]) * float(dp) - mm * float(sact[s]);
+        float da = float(dact[s]);
+        acc += dl * da * float(dp) - mm * (da * float(int(sact[s])));
     }
     red[t] = acc;
     barrier();

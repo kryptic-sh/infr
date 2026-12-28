@@ -49,7 +49,9 @@ const uint B_PER = (BW * BK_STEP * 4u) / THREADS;               // 8-value quart
 const uint BS_PER = (BW * BK_STEP + THREADS - 1u) / THREADS;    // weight scales
 
 uvec4 pre_a[A_PER];
-vec2 pre_as[AS_PER];
+float pre_as[AS_PER];
+// `sact` as loaded: converting it in `prefetch` would wait there on every load still in flight.
+int pre_sact[AS_PER];
 #ifdef ACT_LO
 uvec4 pre_a2[A_PER];
 #if defined(FMT_Q4K) || defined(FMT_Q5K) || defined(FMT_Q4_1) || defined(FMT_Q5_1)
@@ -237,7 +239,8 @@ void prefetch(uint t0, uint o0, uint kb, uint tid) {
         uint row = t0 + r;
         bool live = idx < BT * BK_STEP && row < pc.m;
         uint at = row * nblk + kb + ks;
-        pre_as[i] = live ? vec2(float(dact[at]), float(sact[at])) : vec2(0.0);
+        pre_as[i] = live ? float(dact[at]) : 0.0;
+        pre_sact[i] = live ? int(sact[at]) : 0;
 #ifdef ACT_LO
 #if defined(FMT_Q4K) || defined(FMT_Q5K) || defined(FMT_Q4_1) || defined(FMT_Q5_1)
         pre_as2[i] = live ? slo[at] : 0.0;
@@ -384,9 +387,9 @@ void store_to_shared(uint o0, uint kb, uint tid) {
         if (idx < BT * BK_STEP) {
             uint r = idx / BK_STEP;
             uint ks = idx % BK_STEP;
-            Ad[ks * BT + r] = pre_as[i].x;
+            Ad[ks * BT + r] = pre_as[i];
 #if defined(FMT_Q4K) || defined(FMT_Q5K) || defined(FMT_Q4_1) || defined(FMT_Q5_1)
-            Asum[ks * BT + r] = pre_as[i].y;
+            Asum[ks * BT + r] = pre_as[i] * float(pre_sact[i]);
 #endif
 #if defined(ACT_LO) && (defined(FMT_Q4K) || defined(FMT_Q5K) || defined(FMT_Q4_1) || defined(FMT_Q5_1))
             Asum2[ks * BT + r] = pre_as2[i];

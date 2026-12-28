@@ -2,8 +2,8 @@
 //! int8 order, and the block sums of `quant_q8` and `quant_q8_lo`.
 //!
 //! **The GEMVs.** Each build runs on what the real `quant_q8` makes of activations that are not
-//! its fixed points, so the block terms and their sums round; a format with no block minimum runs
-//! a second set too, with an outlier in each row ([`input_sets`]). The host value is computed from
+//! its fixed points, so the block terms and their sums round, and on a second set with an outlier
+//! in each row ([`INPUT_SETS`]). The host value is computed from
 //! the codes, scales and sums read back from that run, so the quantizer's own order is not judged
 //! here, in the lanes and the form the dispatch filed ([`int8_dot_in_form`]). Every output must
 //! equal it bit for bit, and on each input set by itself every other candidate must differ from
@@ -12,26 +12,21 @@
 //! lane count and tree, and the filed order over a weight with one code shifted in its bytes. A
 //! candidate that matches as well as the filed order means the inputs do not tell the two apart.
 //!
-//! **The quantizers.** `quant_q8` scales by an f32 `amax / 127`, so its products round and its
-//! subgroup add's order shows in the f16 `sact`: the test holds it to the emulation's quantizer
-//! summing in the tree a subgroup add combines in ([`adjacent_tree`]), not in the element order
-//! [`emulate::quantize`] sums in, on blocks where the two store different f16 values, and, on a
-//! device with a reading ([`int8_reading`]), in the order that reading declares. `quant_q8_lo`
-//! scales by an f16 (but for a block whose scale is past f16's range, which `f16_read_ceil`
-//! leaves unrounded), which makes every product and partial sum exact, so its `sact` and `slo`
-//! are one value in every order and are held to the emulation.
+//! **The quantizers.** `quant_q8` and `quant_q8_lo` store a block's sum as the integer sum of its
+//! codes, one value in every order, so the tests hold `sact` and `slo` to the codes and the
+//! emulation's quantizer exactly, on any device.
 //!
-//! The tree of a subgroup add is the driver's, so what depends on it runs only on a device whose
-//! tree is measured ([`measures_subgroup_tree`]). The form of a block's term is the driver's too:
-//! on such a device with no reading of it ([`int8_reading`]) the GEMV test declares nothing,
-//! scores the source's form and prints the candidates that match, without counting the build as
-//! run. Where the GEMV test or the `quant_q8` test neither checks nor reads anything,
-//! [`on_nothing_checked`] says whether that is a skip or a failure.
+//! The tree of a subgroup add is the driver's, so the GEMV test runs only on a device whose tree
+//! is measured ([`measures_subgroup_tree`]). The form of a block's term is the driver's too: on
+//! such a device with no reading of it ([`int8_reading`]) it declares nothing, scores the
+//! source's form and prints the candidates that match, without counting the build as run. Where it
+//! neither checks nor reads anything, [`on_nothing_checked`] says whether that is a skip or a
+//! failure.
 
 use super::direct::{down, down_f32, open_op, record, up, up_f32, zeros};
 use super::elementwise::{backend, device_of, edited};
 use super::int8::{candidates, exact_and_mag, halves, has_min, tensor_bytes, weight_bytes};
-use super::moe::{Stored, block_scale, quant_bufs, stored};
+use super::moe::{Stored, quant_bufs, stored};
 use super::{Lcg, X_DECADES};
 use crate::VulkanBackend;
 use crate::precision::{
@@ -44,8 +39,8 @@ use ash::vk;
 use half::f16;
 use infr_core::backend::BufferUsage;
 use infr_core::emulate::order::{
-    BlockSum, BlockTerm, Form, Int8Order, Lanes, ReduceOrder, WBlock, adjacent_tree, block_terms,
-    decode, halving_tree, int8_dot_in_form,
+    BlockTerm, Form, Int8Order, Lanes, ReduceOrder, WBlock, adjacent_tree, block_terms, decode,
+    halving_tree, int8_dot_in_form,
 };
 use infr_core::emulate::{self, BLOCK, Quantized};
 use infr_core::precision::{Int8Quant, Int8Variant, MinSum, Precision, Weight};
@@ -154,16 +149,8 @@ struct Operands {
 /// How many times the largest other magnitude of its block an outlier is.
 const OUTLIER: f32 = 4000.0;
 
-/// The input sets of `dtype`'s cases, by whether each activation row holds an outlier. A format
-/// with a block minimum takes none: an outlier block's stored sum can be past f16's range, an
-/// infinity, which the minimum term would read.
-fn input_sets(dtype: DType) -> &'static [bool] {
-    if has_min(dtype) {
-        &[false]
-    } else {
-        &[false, true]
-    }
-}
+/// The input sets of the cases, by whether each activation row holds an outlier.
+const INPUT_SETS: [bool; 2] = [false, true];
 
 /// Whether `dtype`'s weights are in the 2-bit codec of `Q2_0`.
 fn two_bit(dtype: DType) -> bool {
@@ -405,7 +392,6 @@ fn shift_code(
         codes: q.codes[first * BLOCK..][..n * BLOCK].to_vec(),
         dact: q.dact[first..][..n].to_vec(),
         sact: q.sact[first..][..n].to_vec(),
-        sum: Vec::new(),
         hres: Vec::new(),
         qlo: Vec::new(),
         slo: Vec::new(),
@@ -519,19 +505,29 @@ impl Tally {
     }
 }
 
-/// A quantizer run's rows as a kernel reads them: codes, f16 scales and f16 block sums.
+/// A quantizer run's rows as a kernel reads them: codes, f16 scales and the block sums, each the
+/// stored code sum on the block's scale.
 fn as_read(s: &Stored, rows: usize, k: usize) -> Vec<Quantized> {
     let nblk = k / BLOCK;
-    let wide = |v: &[u16]| v.iter().map(|&b| f16::from_bits(b).to_f32()).collect();
     (0..rows)
-        .map(|r| Quantized {
-            codes: s.codes[r * k..(r + 1) * k].to_vec(),
-            dact: wide(&s.dact[r * nblk..(r + 1) * nblk]),
-            sact: wide(&s.sact[r * nblk..(r + 1) * nblk]),
-            sum: Vec::new(),
-            hres: Vec::new(),
-            qlo: Vec::new(),
-            slo: Vec::new(),
+        .map(|r| {
+            let dact: Vec<f32> = s.dact[r * nblk..(r + 1) * nblk]
+                .iter()
+                .map(|&b| f16::from_bits(b).to_f32())
+                .collect();
+            let sact = dact
+                .iter()
+                .zip(&s.sact[r * nblk..(r + 1) * nblk])
+                .map(|(&d, &sum)| d.abs() * f32::from(sum))
+                .collect();
+            Quantized {
+                codes: s.codes[r * k..(r + 1) * k].to_vec(),
+                dact,
+                sact,
+                hres: Vec::new(),
+                qlo: Vec::new(),
+                slo: Vec::new(),
+            }
         })
         .collect()
 }
@@ -558,7 +554,7 @@ fn unpinned_width(be: &VulkanBackend) -> u32 {
 
 /// What one build's cases showed.
 struct Ran {
-    /// One per input set ([`input_sets`]), by its name.
+    /// One per input set ([`INPUT_SETS`]), by its name.
     tallies: Vec<(&'static str, Tally)>,
     /// Whether the dispatches declared an order, which the tallies then hold them to.
     declared: bool,
@@ -599,7 +595,7 @@ fn run_build(stem: &'static str, b: &Build) -> Result<Result<Ran, String>, Strin
     }
     let declared = int8_reading(facts).is_some();
     let mut tallies = Vec::new();
-    for &outlier in input_sets(b.dtype) {
+    for outlier in INPUT_SETS {
         let mut tally = Tally::default();
         for (k, rows) in shapes(b) {
             let op = operands(b.dtype, rows, k, outlier);
@@ -680,15 +676,6 @@ fn run_build(stem: &'static str, b: &Build) -> Result<Result<Ran, String>, Strin
     }))
 }
 
-/// A test of this module that can check or read nothing on a device.
-#[derive(Clone, Copy, Debug)]
-enum OrderTest {
-    /// The GEMVs' orders: their builds take the packed int8 dot.
-    Gemvs,
-    /// `quant_q8`'s block sums: the int8 dot and int8 cooperative-matrix kernels read them.
-    QuantQ8,
-}
-
 /// What [`on_nothing_checked`] reads of a device.
 #[derive(Clone, Copy, Debug)]
 struct Measurable<'a> {
@@ -700,8 +687,6 @@ struct Measurable<'a> {
     wave64: bool,
     /// The accelerated packed int8 dot.
     int8_dot: bool,
-    /// The int8 cooperative matrix.
-    int8_coopmat: bool,
 }
 
 /// [`Measurable`] of the device `be` runs on.
@@ -712,25 +697,17 @@ fn measurable(be: &VulkanBackend) -> Measurable<'_> {
         driver: facts.driver.as_deref(),
         wave64: facts.wave64,
         int8_dot: be.caps().i8_dot,
-        int8_coopmat: be.caps().i8_coopmat(),
     }
 }
 
-/// What `test` comes to when it neither checked nor read anything on `device` (`None`: no Vulkan
-/// device): `Ok` with why it is skipped, or `Err` with why it fails, so that a run that measured
-/// nothing where there was something to measure does not read as a pass.
-fn on_nothing_checked(
-    test: OrderTest,
-    device: Option<Measurable>,
-) -> Result<&'static str, &'static str> {
+/// What the GEMVs' test comes to when it neither checked nor read anything on `device` (`None`: no
+/// Vulkan device): `Ok` with why it is skipped, or `Err` with why it fails, so that a run that
+/// measured nothing where there was something to measure does not read as a pass.
+fn on_nothing_checked(device: Option<Measurable>) -> Result<&'static str, &'static str> {
     let Some(device) = device else {
         return Ok("no Vulkan device");
     };
-    let consumed = match test {
-        OrderTest::Gemvs => device.int8_dot,
-        OrderTest::QuantQ8 => device.int8_dot || device.int8_coopmat,
-    };
-    if !consumed {
+    if !device.int8_dot {
         return Ok("nothing on the device consumes the output");
     }
     if device.wave64 {
@@ -753,21 +730,13 @@ fn on_nothing_checked(
 #[test]
 fn nothing_checked_fails_only_where_there_was_something_to_measure() {
     use crate::tuning::tests::fixture;
-    use OrderTest::{Gemvs, QuantQ8};
-    let of = |facts: &DeviceFacts, int8_coopmat: bool| {
-        let facts = facts.clone();
-        move |test| {
-            on_nothing_checked(
-                test,
-                Some(Measurable {
-                    arch: facts.arch,
-                    driver: facts.driver.as_deref(),
-                    wave64: facts.wave64,
-                    int8_dot: facts.dot_accelerated,
-                    int8_coopmat,
-                }),
-            )
-        }
+    let of = |facts: &DeviceFacts| {
+        on_nothing_checked(Some(Measurable {
+            arch: facts.arch,
+            driver: facts.driver.as_deref(),
+            wave64: facts.wave64,
+            int8_dot: facts.dot_accelerated,
+        }))
     };
     let skipped = |got: Result<&str, &str>, why: &str| {
         assert!(got.is_ok_and(|s| s.contains(why)), "{why}: {got:?}");
@@ -776,37 +745,33 @@ fn nothing_checked_fails_only_where_there_was_something_to_measure() {
         assert!(got.is_err_and(|s| s.contains(why)), "{why}: {got:?}");
     };
     let xtx = fixture("rx7900xtx-radv");
-    for test in [Gemvs, QuantQ8] {
-        skipped(on_nothing_checked(test, None), "no Vulkan device");
-        // A GCN card: no accelerated dot, no int8 cooperative matrix.
-        skipped(of(&fixture("rx580-gcn-radv"), false)(test), "consumes");
-        let wave64 = DeviceFacts {
-            wave64: true,
-            ..xtx.clone()
+    skipped(on_nothing_checked(None), "no Vulkan device");
+    // A GCN card: no accelerated dot.
+    skipped(of(&fixture("rx580-gcn-radv")), "consumes");
+    let wave64 = DeviceFacts {
+        wave64: true,
+        ..xtx.clone()
+    };
+    skipped(of(&wave64), "wave64");
+    failed(of(&xtx), "generation is measured");
+    let unlisted = DeviceFacts {
+        arch: "AmdRdna1",
+        ..xtx.clone()
+    };
+    failed(of(&unlisted), "`measures_subgroup_tree`");
+    for id in ["intel-arc-a770-anv", "mx550-nvidia", "rx9060xt-amdwin"] {
+        let facts = DeviceFacts {
+            dot_accelerated: true,
+            ..fixture(id)
         };
-        skipped(of(&wave64, true)(test), "wave64");
-        failed(of(&xtx, true)(test), "generation is measured");
-        let unlisted = DeviceFacts {
-            arch: "AmdRdna1",
-            ..xtx.clone()
-        };
-        failed(of(&unlisted, false)(test), "`measures_subgroup_tree`");
-        for id in ["intel-arc-a770-anv", "mx550-nvidia", "rx9060xt-amdwin"] {
-            let facts = DeviceFacts {
-                dot_accelerated: true,
-                ..fixture(id)
-            };
-            skipped(of(&facts, false)(test), "tree is not modelled");
-        }
+        skipped(of(&facts), "tree is not modelled");
     }
-    // Without the dot, the int8 cooperative matrix still reads the quantizer's sums, and nothing
-    // reads the GEMVs'.
+    // Without the dot nothing reads the GEMVs' sums.
     let no_dot = DeviceFacts {
         dot_accelerated: false,
         ..xtx.clone()
     };
-    skipped(of(&no_dot, true)(Gemvs), "consumes");
-    failed(of(&no_dot, true)(QuantQ8), "generation is measured");
+    skipped(of(&no_dot), "consumes");
 }
 
 #[test]
@@ -867,7 +832,7 @@ fn int8_mmv_reproduces_its_order_bit_for_bit() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     if ran + read == 0 {
         let be = backend(&[]);
-        match on_nothing_checked(OrderTest::Gemvs, be.as_ref().map(measurable)) {
+        match on_nothing_checked(be.as_ref().map(measurable)) {
             Ok(why) => say!("SKIPPED the int8 GEMVs' orders: {why}"),
             Err(why) => panic!("{why}; the builds skipped for {skipped:?}"),
         }
@@ -881,74 +846,42 @@ fn int8_mmv_reproduces_its_order_bit_for_bit() {
 
 // ─── the quantizers ───────────────────────────────────────────────────────────────────────────
 
-/// A block's `sact` as f16 bits in each order its sum could take: element order,
-/// [`adjacent_tree`] (both the emulation's quantizer, [`emulate::quantize_summing`]) and
-/// [`halving_tree`], over the products of the f32 scale.
-fn plain_sums(blk: &[f32]) -> [u16; 3] {
-    let [elements, adjacent] =
-        [BlockSum::Elements, BlockSum::SubgroupTree].map(|sum| sact_in(sum, blk));
-    let q = emulate::quantize(Q8_PLAIN, blk).expect("the plain quantizer");
-    let d = block_scale(blk, false);
-    let halving = halving_tree(q.codes.iter().map(|&c| d * f32::from(c)).collect());
-    [elements, adjacent, f16::from_f32(halving).to_bits()]
-}
-
-/// The f16 bits of a block's `sact` as the emulation's quantizer stores it, summed in `sum`.
-fn sact_in(sum: BlockSum, blk: &[f32]) -> u16 {
-    let q = emulate::quantize_summing(Q8_PLAIN, blk, sum).expect("the plain quantizer");
-    f16::from_f32(q.sact[0]).to_bits()
-}
-
-const SUM_NAMES: [&str; 3] = ["element order", "adjacent tree", "halving tree"];
-
-/// The blocks of each kind [`telling_blocks`] looks for.
-const TELLING: usize = 32;
-
 /// The width of the quantizer cases' rows.
 const SUM_K: usize = 1024;
 
-/// Whole rows of [`SUM_K`]: at least [`TELLING`] blocks whose f16 sum tells the adjacent tree
-/// from element order, as many that tell it from the halving tree, and zero blocks to fill the
-/// last row.
-fn telling_blocks() -> Vec<f32> {
+/// The magnitude of the blocks in [`sum_blocks`] whose sum of dequantized elements is past f16's
+/// largest finite value.
+const LOUD: f32 = 4096.0;
+
+/// Whole rows of [`SUM_K`]: random blocks over [`X_DECADES`], then blocks of one sign at
+/// [`LOUD`] and one holding a lone element of 1e5.
+fn sum_blocks() -> Vec<f32> {
     let mut rng = Lcg::new(0x5ac7);
-    let mut out = Vec::new();
-    let mut found = [0usize; 2];
-    for _ in 0..4_000_000 {
-        let blk: [f32; BLOCK] = std::array::from_fn(|_| rng.value(false, X_DECADES));
-        let [elements, adjacent, halving] = plain_sums(&blk);
-        let tells = [elements != adjacent, halving != adjacent];
-        if (0..2).any(|i| tells[i] && found[i] < TELLING) {
-            for i in 0..2 {
-                found[i] += usize::from(tells[i]);
-            }
-            out.extend_from_slice(&blk);
-        }
-        if found.iter().all(|&n| n >= TELLING) {
-            out.resize(out.len().next_multiple_of(SUM_K), 0.0);
-            return out;
-        }
-    }
-    panic!("only {found:?} blocks tell the orders apart");
+    let mut out: Vec<f32> = (0..3 * SUM_K)
+        .map(|_| rng.value(false, X_DECADES))
+        .collect();
+    out.extend([LOUD; BLOCK]);
+    out.extend([-LOUD; BLOCK]);
+    let mut lone = [1.0f32; BLOCK];
+    lone[5] = 1e5;
+    out.extend(lone);
+    out.resize(out.len().next_multiple_of(SUM_K), 0.0);
+    out
+}
+
+/// The sum of a block's codes.
+fn code_sum(codes: &[i8]) -> i32 {
+    codes.iter().map(|&c| i32::from(c)).sum()
 }
 
 #[test]
 #[ignore = "requires a Vulkan GPU"]
-fn quant_q8_block_sums_are_the_subgroup_adds_tree() {
-    let be = backend(&[]);
-    let facts = be.as_ref().map(|be| &be.tuning_report().device);
-    if !facts.is_some_and(measures_subgroup_tree) {
-        match on_nothing_checked(OrderTest::QuantQ8, be.as_ref().map(measurable)) {
-            Ok(why) => say!("SKIPPED quant_q8's block sums: {why}"),
-            Err(why) => panic!("quant_q8's block sums: {why}"),
-        }
+fn quant_q8_block_sums_are_the_code_sums() {
+    let Some(be) = backend(&[]) else {
+        say!("SKIPPED quant_q8's block sums: no Vulkan device");
         return;
-    }
-    let be = be.expect("a measured tree is a device's");
-    let device = &be.tuning_report().device;
-    // A device with no reading still has its sums measured against every order.
-    let reading = int8_reading(device);
-    let x = telling_blocks();
+    };
+    let x = sum_blocks();
     let rows = x.len() / SUM_K;
     let bx = up_f32(&be, &x, BufferUsage::Activations);
     let bufs = quant_bufs(&be, rows, SUM_K);
@@ -959,34 +892,18 @@ fn quant_q8_block_sums_are_the_subgroup_adds_tree() {
     })
     .unwrap();
     let got = stored(&be, &bufs, rows, SUM_K, false);
-    let mut differ = [0usize; 3];
-    // Blocks whose stored sum is not the emulation's in the order the device declares.
-    let mut declared = 0;
-    for (b, blk) in x.chunks(BLOCK).enumerate() {
-        if let Some(reading) = reading {
-            declared += usize::from(got.sact[b] != sact_in(reading.block_sum, blk));
-        }
-        for (d, want) in differ.iter_mut().zip(plain_sums(blk)) {
-            *d += usize::from(got.sact[b] != want);
-        }
+    for (b, codes) in got.codes.chunks(BLOCK).enumerate() {
+        assert_eq!(i32::from(got.sact[b]), code_sum(codes), "block {b}: sact");
     }
-    let note: Vec<String> = SUM_NAMES
-        .iter()
-        .zip(differ)
-        .map(|(name, d)| format!("{name} {d}"))
-        .collect();
+    for (r, row) in x.chunks(SUM_K).enumerate() {
+        let want = emulate::quantize(Q8_PLAIN, row).expect("the plain quantizer");
+        let at = r * SUM_K..(r + 1) * SUM_K;
+        assert_eq!(&got.codes[at], want.codes, "row {r}: codes");
+    }
     say!(
-        "quant_q8 sact on {}, pinned to 32 lanes: blocks that differ, of {}: {}",
+        "quant_q8 sact on {}: {} blocks are their codes' sums",
         device_of(&be),
-        x.len() / BLOCK,
-        note.join(", ")
-    );
-    let [elements, adjacent, halving] = differ;
-    assert_eq!(declared, 0, "sact is not the declared order's: {note:?}");
-    assert_eq!(adjacent, 0, "sact is not the adjacent tree's: {note:?}");
-    assert!(
-        elements > 0 && halving > 0,
-        "another order matched every block: {note:?}"
+        x.len() / BLOCK
     );
 }
 
@@ -998,8 +915,6 @@ fn two_code() -> Int8Quant {
     }
 }
 
-/// The two-code quantizer's inputs: [`telling_blocks`], the blocks whose plain sum depends on the
-/// order.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn quant_q8_lo_block_sums_equal_the_emulation() {
@@ -1007,7 +922,7 @@ fn quant_q8_lo_block_sums_equal_the_emulation() {
         say!("SKIPPED quant_q8_lo's block sums: no Vulkan device");
         return;
     };
-    let x = telling_blocks();
+    let x = sum_blocks();
     let (rows, nblk) = (x.len() / SUM_K, SUM_K / BLOCK);
     let bx = up_f32(&be, &x, BufferUsage::Activations);
     let bufs = quant_bufs(&be, rows, SUM_K);
@@ -1037,8 +952,8 @@ fn quant_q8_lo_block_sums_equal_the_emulation() {
         for b in 0..nblk {
             let at = r * nblk + b;
             assert_eq!(
-                got.sact[at],
-                f16::from_f32(want.sact[b]).to_bits(),
+                i32::from(got.sact[at]),
+                code_sum(&want.codes[b * BLOCK..(b + 1) * BLOCK]),
                 "row {r} block {b}: sact"
             );
             assert_eq!(
@@ -1105,7 +1020,7 @@ fn the_bit_identity_inputs_tell_every_candidate_apart() {
             order.term
         );
         for form in [order.term.form(), read] {
-            for &outlier in input_sets(b.dtype) {
+            for outlier in INPUT_SETS {
                 let mut tally = Tally::default();
                 for (k, rows) in shapes(&b) {
                     let (op, q) = cases.entry((b.dtype, rows, k, outlier)).or_insert_with(|| {
@@ -1150,41 +1065,4 @@ fn the_bit_identity_inputs_tell_every_candidate_apart() {
         }
     }
     assert!(seen.len() >= FORMATS.len() * 2, "{seen:?}");
-}
-
-/// The quantizer cases' blocks tell `quant_q8`'s sum orders apart in the stored f16, and on the
-/// same blocks every order gives `quant_q8_lo` the emulation's `sact` and `slo`: its scale is an
-/// f16, within f16's range on these inputs.
-#[test]
-fn the_plain_block_sum_depends_on_the_order_and_the_two_code_one_does_not() {
-    let x = telling_blocks();
-    let mut tell = [0usize; 2];
-    let (mut remainders, mut fixes) = (0, 0);
-    for blk in x.chunks(BLOCK) {
-        let [elements, adjacent, halving] = plain_sums(blk);
-        tell[0] += usize::from(elements != adjacent);
-        tell[1] += usize::from(halving != adjacent);
-        let q = emulate::quantize(two_code(), blk).expect("the two-code quantizer");
-        let d = q.dact[0];
-        let products: Vec<f32> = q.codes.iter().map(|&c| d * f32::from(c)).collect();
-        let seconds: Vec<f32> = q.qlo.iter().map(|&c| f32::from(c)).collect();
-        for sum in [in_turn, adjacent_tree, halving_tree] {
-            let s = sum(products.clone());
-            let stored = f16::from_f32(s).to_f32();
-            let fix = if d > 0.0 {
-                emulate::LO_DIV * (s - stored) / d
-            } else {
-                0.0
-            };
-            assert_eq!(stored.to_bits(), q.sact[0].to_bits());
-            assert_eq!((sum(seconds.clone()) + fix).to_bits(), q.slo[0].to_bits());
-            fixes += usize::from(fix != 0.0);
-        }
-        remainders += usize::from(seconds.iter().any(|&v| v != 0.0));
-    }
-    assert!(tell.iter().all(|&n| n >= TELLING), "{tell:?}");
-    assert!(
-        remainders > 0 && fixes > 0,
-        "slo was never taken: {remainders} blocks with second codes, {fixes} remainders"
-    );
 }

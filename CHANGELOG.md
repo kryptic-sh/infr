@@ -93,6 +93,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the matrix unit of an Intel Arc A750 adds on its 8x8x16 tile; an exhaustive
   `match` on `Order` needs an arm for it. New beside it: `coopmat_xe1_step` and
   `coopmat_xe1_dot`.
+- **`infr_core::emulate::quantize_summing`, `emulate::order::BlockSum`,
+  `Quantized::sum` and `ReduceOrder::Int8Lanes`'s `block_sum` are gone.** The
+  GPU quantizers store a block's sum as the integer sum of its codes, one value
+  in every order: use `emulate::quantize`. `Quantized::sact` and `slo` changed
+  meaning: `sact` is what a kernel reads for a block, the integer code sum times
+  the f16 scale (`fuse_quant` keeps its f32 sum), and `slo` is the second codes'
+  sum alone, no longer with what `sact` left of the block.
 
 ### Added
 
@@ -238,6 +245,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   driver lists no stage in `requiredSubgroupSizeStages` for them, their one
   width needing no pin. A device with a single width of 32 or 64 is now
   accepted, and no required size is chained to its pipelines.
+- **Large activations no longer turn Vulkan int8 output into NaN or inf.** The
+  quantizers stored each 32-element block's sum in f16, which is inf from about
+  65520 (elements averaging about 2048, or one that large), and `Q4_K`, `Q5_K`,
+  `Q4_1` and `Q5_1` weights subtract their minimum times it, in the dense int8
+  GEMV and GEMM and in the MoE expert kernels. The sum is now stored as an exact
+  integer. Int8 outputs on those formats change in the last bits, and decode is
+  up to 0.5% slower on an RX 7900 XTX. Metal is not fixed, nor are the
+  cooperative-matrix prefill GEMMs that read their activations as f16 (cast by a
+  pass before them or in their own staging), which an element past 65504 still
+  overflows: `Q4_K` among them, wherever the output count is a multiple of 128
+  and the int8 cooperative-matrix GEMM is not taken (by default it is under
+  AMD's Windows driver below RDNA4).
 - **`infr compare` starts both tools from an idle card at depth** on a Vulkan
   device. `llama-bench` restores its state before each rep with no shader work,
   so on a card that clocks down its reps started cold while infr's followed each

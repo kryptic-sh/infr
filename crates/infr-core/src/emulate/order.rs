@@ -16,8 +16,8 @@ pub use coopmat::{
 };
 mod int8;
 pub use int8::{
-    BlockSum, BlockTerm, Form, HalfFused, Int8Order, Lanes, ReduceOrder, Term, block_terms,
-    block_terms_into, int8_dot_in_form, int8_dot_in_order,
+    BlockTerm, Form, HalfFused, Int8Order, Lanes, ReduceOrder, Term, block_terms, block_terms_into,
+    int8_dot_in_form, int8_dot_in_order,
 };
 mod weight_blocks;
 pub use weight_blocks::{WBlock, decode, f16_at};

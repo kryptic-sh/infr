@@ -1,6 +1,6 @@
 use super::*;
 use infr_core::DType;
-use infr_core::emulate::order::{BlockSum, Int8Order, Lanes, Term};
+use infr_core::emulate::order::{Int8Order, Lanes, Term};
 use infr_core::emulate::{self, LO_DIV};
 use infr_core::graph::Graph;
 use infr_core::precision::{Acc, DispatchTag, Inconsistent, KvRead, Untagged};
@@ -725,7 +725,6 @@ fn ordered(index: u32, kernel: &'static str, lanes: Option<usize>) -> DispatchTa
             term: Term::ScaledThenMinusMin,
         },
         form: Term::ScaledThenMinusMin.form(),
-        block_sum: BlockSum::Elements,
     });
     t
 }
@@ -1462,9 +1461,9 @@ fn min_term_against_the_kernel(dt: DType, w: &[u8], in_f: usize) -> (f64, f64) {
     )
 }
 
-/// A min-carrying weight row's dot against GPU int8 activations is the kernel's: the
-/// minimum times the stored block sum, not times the sum of the decoded activations. Q4_1 is
-/// built by hand, Q4_K and Q5_K synthesized.
+/// A min-carrying weight row's dot against GPU int8 activations is the kernel's: the minimum
+/// times the stored block sum, which is the integer code sum on the scale and so the sum of the
+/// decoded activations. Q4_1 is built by hand, Q4_K and Q5_K synthesized.
 #[test]
 fn a_min_term_reads_the_stored_block_sum() {
     let (d, mins) = (0.5f32, [-3.0f32, -2.0]);
@@ -1488,12 +1487,12 @@ fn a_min_term_reads_the_stored_block_sum() {
         ),
     ];
     for (dt, w, in_f) in cases {
-        let (err, moved) = min_term_against_the_kernel(dt, &w, in_f);
+        let (err, decoded) = min_term_against_the_kernel(dt, &w, in_f);
         // An f32 sum of these terms rounds by a few ulp of their size.
         assert!(err <= 1e-6, "{dt:?}: {err:e} from the kernel's sum");
         assert!(
-            moved > 10.0 * err.max(1e-9),
-            "{dt:?}: the stored sum moved nothing ({moved:e} decoded, {err:e} emulated)"
+            decoded <= 1e-6,
+            "{dt:?}: the decoded sum is {decoded:e} from the kernel's, the stored one {err:e}"
         );
     }
 }
@@ -1529,8 +1528,9 @@ fn a_stored_min_sum_changes_only_a_format_with_a_block_minimum() {
     assert!(!stored.is_identity(DType::F32));
 }
 
-/// Each part of a routed-expert FFN over Q4_1 weights takes its min term from the stored
-/// block sum: the router, the gate and up GEMMs and the down GEMMs.
+/// Each part of a routed-expert FFN over Q4_1 weights may take its min term from the stored
+/// block sum or from the decoded activations: the sums are one, in the router, the gate and up
+/// GEMMs and the down GEMMs.
 #[test]
 fn every_part_of_a_routed_expert_ffn_reads_the_stored_block_sum() {
     let q4_1 = Banks {
@@ -1545,7 +1545,7 @@ fn every_part_of_a_routed_expert_ffn_reads_the_stored_block_sum() {
         q4_1,
     )
     .unwrap();
-    let unmoved: Vec<Part> = [Part::Router, Part::ExpertsGateUp, Part::ExpertsDown]
+    let moved: Vec<Part> = [Part::Router, Part::ExpertsGateUp, Part::ExpertsDown]
         .into_iter()
         .filter(|&part| {
             let e = Emulation::uniform_by_part(
@@ -1558,24 +1558,24 @@ fn every_part_of_a_routed_expert_ffn_reads_the_stored_block_sum() {
                 },
                 Round::None,
             );
-            run_moe(Some(e), &[], q4_1).unwrap() == decoded
+            run_moe(Some(e), &[], q4_1).unwrap() != decoded
         })
         .collect();
     assert!(
-        unmoved.is_empty(),
-        "the stored block sum moved nothing in {unmoved:?}"
+        moved.is_empty(),
+        "the stored sum differs from the decoded one in {moved:?}"
     );
 }
 
 /// A split gate/up pair of two formats is two GEMMs under one declaration (the part's): the
-/// stored sum reaches the gate GEMM of a format with a block minimum and leaves the other
-/// alone, rather than refusing it.
+/// stored sum, taken by the GEMM of a format with a block minimum, is not refused by the other,
+/// and it is the decoded sum.
 #[test]
 fn a_split_gate_and_up_of_two_formats_run_under_one_declaration() {
-    for (gate, up, moves) in [
-        (DType::Q4K, DType::Q6K, true),
-        (DType::Q4_1, DType::Q8_0, true),
-        (DType::Q2K, DType::Q3K, false),
+    for (gate, up) in [
+        (DType::Q4K, DType::Q6K),
+        (DType::Q4_1, DType::Q8_0),
+        (DType::Q2K, DType::Q3K),
     ] {
         let banks = Banks {
             router: DType::F32,
@@ -1598,7 +1598,7 @@ fn a_split_gate_and_up_of_two_formats_run_under_one_declaration() {
         let stored = run_moe(Some(gate_up(MinSum::Stored)), &[], banks)
             .unwrap_or_else(|e| panic!("{gate:?} gate, {up:?} up: {e}"));
         let decoded = run_moe(Some(gate_up(MinSum::None)), &[], banks).unwrap();
-        assert_eq!(stored != decoded, moves, "{gate:?} gate, {up:?} up");
+        assert_eq!(stored, decoded, "{gate:?} gate, {up:?} up");
     }
 }
 

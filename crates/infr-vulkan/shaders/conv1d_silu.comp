@@ -8,6 +8,7 @@
 // block, aligned to the output's flat `i >> 5` and uniform on the early return) and rows * cc
 // fits u32; local_size_x = 256 = 4 wave64s, compatible with `wave64.glsl`'s VW_HALVES.
 #ifdef Q8
+#extension GL_EXT_shader_16bit_storage : require
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
@@ -36,7 +37,7 @@ layout(binding = 3) writeonly buffer OB { float outp[]; };  // [rows, cc]
 #ifdef Q8
 layout(binding = 4) writeonly buffer QBuf { int8_t qa[]; };
 layout(binding = 5) writeonly buffer DBuf { float16_t dact[]; };
-layout(binding = 6) writeonly buffer SBuf { float16_t sact[]; };
+layout(binding = 6) writeonly buffer SBuf { int16_t sact[]; };
 #endif
 
 // -DSHORTCONV builds LFM's gated short convolution (`Op::ShortConv`) from this same source: binding
@@ -74,11 +75,11 @@ void main() {
         int q = clamp(int(roundEven(v * inv)), -127, 127);
         uint i = tk * pc.cc + ch;
         qa[i] = int8_t(q);
-        float s = subgroupAdd(d * float(q));
+        int s = subgroupAdd(q);
         if (gl_SubgroupInvocationID == 0u) {
             uint flat_blk = i >> 5u;
             dact[flat_blk] = float16_t(d);
-            sact[flat_blk] = float16_t(s);
+            sact[flat_blk] = int16_t(s);
         }
 #endif
 

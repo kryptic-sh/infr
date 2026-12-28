@@ -21,7 +21,7 @@
 //!   * **SWAR rebias.** `q − 16` (Q5_0) done as one 32-bit subtract would borrow
 //!     across byte lanes; the shader uses the `(q + K) ^ 0x80808080` identity instead.
 //!   * **Min folding.** Q4_1/Q5_1's `w = q·d + m` has NO zero-point — the min rides the ones-dot Σa
-//!     (`sact`), with `f1 = −m` through the shared `f0·dp − f1·sact` arm.
+//!     (`dact·sact`, `sa`), with `f1 = −m` through the shared `f0·dact·dp − f1·sa` arm.
 //!
 //! Run: cargo test -p infr-vulkan --test mmv_mrow_legacy_formats -- --ignored --nocapture
 use infr_core::DType;
@@ -192,11 +192,13 @@ fn mmv_mrow_legacy_formats_match_host_reference() {
                 .iter()
                 .map(|c| f16v(c[0], c[1]))
                 .collect();
+            // `sact` holds each block's int8 code sum; its activation sum is that times `dact`.
             let sa_h: Vec<f32> = read(sact.as_ref(), m * nblk * 2)
                 .as_chunks::<2>()
                 .0
                 .iter()
-                .map(|c| f16v(c[0], c[1]))
+                .zip(&da_h)
+                .map(|(c, &d)| d * f32::from(i16::from_le_bytes(*c)))
                 .collect();
             let got: Vec<f32> =
                 bytemuck::cast_slice::<u8, f32>(&read(y.as_ref(), m * out_f * 4)).to_vec();

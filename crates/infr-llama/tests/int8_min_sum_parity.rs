@@ -1,13 +1,11 @@
 //! The int8 kernels' min term against the emulated reference: one `Op::Linear`
 //! over a min-carrying weight runs on the GPU at a decode and a prefill shape, and the CPU
 //! reference emulates the run's own precision report, where every int8 kernel declares it reads the
-//! stored block sum. On a format with a minimum per 32-element block (Q4_K, Q5_K, Q4_1, Q5_1)
-//! that emulation must land closer to the GPU than the same one taking the decoded sum. Q2_K,
-//! whose minimum changes every 16 elements and whose kernels sum the codes, has no term for the
-//! declaration to change: its two emulations must be the same bits, and its distance from the
-//! GPU is printed. The emulation takes the f32 dot, any order the run declared stripped, so the
-//! comparison is a distance, not bit identity; `quant_emulation_parity` holds the
-//! quantizer's stored sums themselves.
+//! stored block sum. That sum is the integer code sum on the block's scale, the sum of the decoded
+//! activations, so the same report with the min term taken from the decoded sum must give the same
+//! bits, and the distance from the GPU is printed. The emulation takes the f32 dot, any order the
+//! run declared stripped, so the comparison with the GPU is a distance, not bit identity;
+//! `quant_emulation_parity` holds the quantizer's stored sums themselves.
 //!
 //! The test pins `mmv_mw.decode_int8` on for each of its formats, so a device row that sends a
 //! one-row decode to the float GEMV does not leave a format with no int8 kernel to compare; the
@@ -53,7 +51,7 @@ fn linear(dt: DType, m: usize) -> (Graph, [infr_core::tensor::TensorId; 3]) {
 }
 
 /// Activations whose blocks span a few orders of magnitude, so their scales are not ones f16
-/// holds and the stored sums differ from the decoded ones.
+/// holds.
 fn activations(n: usize) -> Vec<f32> {
     (0..n)
         .map(|i| {
@@ -98,22 +96,17 @@ fn devs(a: &[f32], b: &[f32]) -> (f64, f32) {
     ((sq / a.len() as f64).sqrt(), max)
 }
 
-/// Whether an emulation `rms` off the GPU is closer to it than one `other` off.
-fn closer(rms: f64, other: f64) -> bool {
-    rms < other
-}
-
-/// A NaN output has no distance from the GPU, so it is neither exact nor closer.
+/// A NaN output has no distance from the GPU, so it is not exact.
 #[test]
-fn a_nan_output_is_neither_exact_nor_closer() {
+fn a_nan_output_is_not_exact() {
     let (rms, max) = devs(&[1.0, f32::NAN], &[1.0, 2.0]);
     assert!(max.is_nan(), "max {max}");
-    assert!(!closer(rms, 1.0), "rms {rms}");
+    assert!(rms.is_nan(), "rms {rms}");
 }
 
 #[test]
 #[ignore = "requires a Vulkan GPU"]
-fn the_emulated_min_term_follows_the_gpu_kernels() {
+fn the_emulated_min_term_is_the_decoded_sum() {
     let cfg = Arc::new(infr_testkit::gpu_env::env_config_with_tune(&[
         ("mmv_mw.decode_int8@q4_k", "true"),
         ("mmv_mw.decode_int8@q5_k", "true"),
@@ -134,9 +127,7 @@ fn the_emulated_min_term_follows_the_gpu_kernels() {
         let w = infr_testkit::synth_weight(dt, OUT_F * IN_F, 0x5eed);
         let (mut int8_ran, mut decode_int8) = (0, false);
         // A decode case is `ROWS` forwards of one row each, a prefill case one forward of all of
-        // them: a single row's distance can be one f16 step of one block's stored sum, which the
-        // GPU's own order of summation rounds the other way (`infr_core::emulate`, "Not
-        // reproduced").
+        // them.
         for (m, phase) in [(1usize, Phase::Decode), (ROWS, Phase::Prefill)] {
             let (g, [xi, wi, yi]) = linear(dt, m);
             let x = activations(ROWS * IN_F);
@@ -192,16 +183,8 @@ fn the_emulated_min_term_follows_the_gpu_kernels() {
                  declared {min:?}: rms {rms:e}, max {max:e}"
             );
             let decoded = emulate(&with_min(&report, phase, MinSum::None));
-            if dt == DType::Q2K {
-                if emulated != decoded {
-                    failed.push(format!("{dt:?} m={m} {kernel}: the declaration moved it"));
-                }
-            } else {
-                let (f_rms, f_max) = devs(&decoded, &got);
-                eprintln!("    taking the decoded sum: rms {f_rms:e}, max {f_max:e}");
-                if !closer(rms, f_rms) {
-                    failed.push(format!("{dt:?} m={m} {kernel}: not closer"));
-                }
+            if emulated != decoded {
+                failed.push(format!("{dt:?} m={m} {kernel}: the declaration moved it"));
             }
         }
         assert!(int8_ran > 0, "{dt:?}: no shape ran an int8 kernel");
@@ -212,6 +195,6 @@ fn the_emulated_min_term_follows_the_gpu_kernels() {
     }
     assert!(
         failed.is_empty(),
-        "the declared min term against the decoded sum: {failed:?}"
+        "the declared min term moved the emulation: {failed:?}"
     );
 }

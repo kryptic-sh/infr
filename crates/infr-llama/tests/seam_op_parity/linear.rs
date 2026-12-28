@@ -244,19 +244,21 @@ fn grouped_output_projection_composes_from_linear_and_copystrided() {
 // ---- K-quant prefill `Op::Linear`: what int8 activations may cost.
 //
 // The Vulkan prefill GEMMs for Q4_K/Q5_K/Q6_K quantize the activations to int8 per 32-element
-// block (`quant_q8`: d = amax/127 in f32, codes round(x/d), d and s = Σd·q stored as f16) before
-// an integer dot — the int8 cooperative-matrix GEMM on devices that run it, the dp4a mmq GEMM on
-// devices without f16 coopmat. Against the exact product of the f32 activations and the
-// dequantized weight, with each block's weight written w = s_w·q + min (min = 0 for Q6_K), the
+// block (`quant_q8`: d = amax/127 in f32, codes q = round(x/d), d stored as f16 and Σq as an
+// int16) before an integer dot — the int8 cooperative-matrix GEMM on devices that run it, the dp4a
+// mmq GEMM on devices without f16 coopmat. Against the exact product of the f32 activations and
+// the dequantized weight, with each block's weight written w = s_w·q + min (min = 0 for Q6_K), the
 // error per 32-block is at most
-//   Σ|s_w·q|·e + |min|·(16·d·(1+2⁻²⁰) + max((|Σx| + 16·d)·2⁻¹¹, 2⁻²⁵))
+//   Σ|s_w·q|·e + |min|·(16·d·(1+2⁻²⁰) + |Σq|·max(d·2⁻¹¹, 2⁻²⁵))
 //   e = ½·d·(1+2⁻²⁰) + 127·max(d·2⁻¹¹, 2⁻²⁵)
+//   |Σq| ≤ ⌊|Σx|/d + 16·(1+2⁻²⁰)⌋, and no more than 32·127; 0 where d = 0
 // The scaled part: half a code step (the 2⁻²⁰ covers the f32 rounding of x/d), plus the f16
 // rounding of d — relative 2⁻¹¹ while d is a normal f16, half the subnormal spacing (2⁻²⁵)
-// below that — over at most 127 codes. The min part: s differs from Σx by at most the 32 codes'
-// half steps (16·d), and its f16 rounding is relative to s itself, |s| ≤ |Σx| + 16·d, again with
-// the subnormal floor. The inputs below hit both edges: blocks whose sum is near zero and blocks
-// whose scale is an f16 subnormal (amax under 127·2⁻¹⁴ ≈ 0.0078).
+// below that — over at most 127 codes. The min part: the reader takes dA·Σq, with dA the stored
+// scale, for Σx. d·Σq is within the 32 codes' half steps (16·d) of Σx, and dA's rounding of d
+// counts |Σq| times; the product of an f16 and that integer is exact in f32. The inputs below hit
+// both edges: blocks whose sum is near zero and blocks whose scale is an f16 subnormal (amax under
+// 127·2⁻¹⁴ ≈ 0.0078).
 //
 // This is a worst-case bound, and loose: the codes' errors add with random signs, and the
 // measured worst sits near a tenth of it. It is the contract the activation quantization is held
@@ -471,7 +473,13 @@ fn kquant_linear_within_int8_bound(
                     let (d, sx) = act[r * nblk + b];
                     let (scaled, min) = wts[o * nblk + b];
                     let e = 0.5 * d * slop + 127.0 * (d * p11).max(sub);
-                    let s_err = 16.0 * d * slop + ((sx.abs() + 16.0 * d) * p11).max(sub);
+                    // An all-zero block stores d = 0 and codes of 0.
+                    let sum_q = if d == 0.0 {
+                        0.0
+                    } else {
+                        (sx.abs() / d + 16.0 * slop).floor().min(32.0 * 127.0)
+                    };
+                    let s_err = 16.0 * d * slop + sum_q * (d * p11).max(sub);
                     bound += scaled * e + min.abs() * s_err;
                 }
                 // f32 accumulation over the row, on whichever side: far below the terms above.

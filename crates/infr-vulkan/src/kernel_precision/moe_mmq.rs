@@ -241,7 +241,7 @@ fn mmq_run(be: &VulkanBackend, c: &Mmq, magnitude: f32, drop_hres: bool) -> Resu
                 };
                 let da = f16::from_bits(q.dact[s * nblk + b] & 0x7fff).to_f32();
                 let sa = if min {
-                    f16::from_bits(q.sact[s * nblk + b]).to_f32()
+                    da * f32::from(q.sact[s * nblk + b])
                 } else {
                     0.0
                 };

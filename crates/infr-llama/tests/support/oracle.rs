@@ -4,7 +4,7 @@
 //! and the canary each catch an entry tampered with behind the checksum.
 
 use super::forced::{self, Case};
-use infr_core::emulate::order::{BlockSum, Form, Int8Order, Lanes, ReduceOrder, Term};
+use infr_core::emulate::order::{Form, Int8Order, Lanes, ReduceOrder, Term};
 use infr_core::precision::{
     Acc, Act, DispatchTag, Int8Block, Int8Quant, Int8Variant, MinSum, OpRole, Part, Phase,
     Precision, PrecisionReport, QRound, Round, ScaleType, Weight,
@@ -1181,7 +1181,6 @@ fn int8_tables() -> (Emulation, Emulation) {
             term: Term::ScaledThenMinusMin,
         },
         form: Form::MinAfterBothFused,
-        block_sum: BlockSum::SubgroupTree,
     });
     (plain, declared)
 }

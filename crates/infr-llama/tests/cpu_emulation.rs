@@ -224,10 +224,11 @@ fn every_other_sum_order_moves_the_logits_a_few_ulps_and_the_forward_order_none(
     }
 }
 
-/// Q4_K weights' min term against GPU int8 activations: read from the stored block sum it
-/// differs from the decoded sum; a format with no minimum takes the same declaration unchanged.
+/// Q4_K weights' min term against GPU int8 activations: the stored block sum is the decoded
+/// activations' sum, so it gives the same bits; a format with no minimum takes the same
+/// declaration unchanged.
 #[test]
-fn a_min_term_from_the_stored_block_sum_moves_the_output() {
+fn a_min_term_from_the_stored_block_sum_is_the_decoded_one() {
     let (_f, model) = open("emu-q4k", &synthetic_llama(Fill::Quant(DType::Q4K)));
     let r = reference(&model, no_edit);
     let run = |model: &SeamModel, r: &ForcedLogits, min| {
@@ -251,8 +252,8 @@ fn a_min_term_from_the_stored_block_sum_moves_the_output() {
     let stored = run(&model, &r, MinSum::Stored);
     assert!(!same_bits(&decoded, &r), "int8 activations");
     assert!(
-        !same_bits(&stored, &decoded),
-        "the stored block sum moved nothing"
+        same_bits(&stored, &decoded),
+        "the stored block sum is not the decoded one"
     );
     // Q8_0 has no minimum: the same declaration leaves it alone.
     let (_q8f, q8) = open("emu-q8", &synthetic_llama(Fill::Quant(DType::Q8_0)));

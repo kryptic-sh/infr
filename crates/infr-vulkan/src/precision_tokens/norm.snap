@@ -34,10 +34,12 @@ rmsnorm_wide_q8
   1 const EXACT_DIV_INF=0x7f800000u
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
-  2 ctor float16_t
+  1 ctor float16_t
+  1 ctor int16_t
   1 ctor int8_t
   6 qual precise
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
   1 type int8_t
 
 indexer_kv_write

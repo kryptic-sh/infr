@@ -355,9 +355,9 @@ fn moe_ffn_batched_split_q5k_down_matches_host() {
     // 0.3x weight amplitude vs the precedent tests: this shape's dots run over 256 terms at
     // BOTH stages (Q5_K's 256-element superblock forces nff=256, vs the fused test's nff=32),
     // and full-amplitude weights push SwiGLU activations into a dynamic range where the
-    // per-32-block int8 activation quant (f16-rounded scale + f16-rounded `sact` block sums —
-    // neither modeled by the host reference) costs ~0.05-0.19 absolute; damped, both stages
-    // stay well-conditioned and the shared 2e-2 tolerance holds with margin.
+    // per-32-block int8 activation quant (codes on f16-rounded scales, not modeled by the host
+    // reference) costs more; damped, both stages stay well-conditioned and the shared 2e-2
+    // tolerance holds with margin.
     let gate: Vec<f32> = (0..n_expert * nff * ne)
         .map(|i| f(i, 0.017) * 0.3)
         .collect();

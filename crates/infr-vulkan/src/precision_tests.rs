@@ -1,5 +1,5 @@
 use super::*;
-use infr_core::emulate::order::{BlockSum, Int8Order, Lanes, Term};
+use infr_core::emulate::order::{Int8Order, Lanes, Term};
 use infr_core::precision::{Inconsistent, Int8Act, Math};
 use infr_core::{TensorDesc, TensorId};
 
@@ -145,13 +145,9 @@ fn each_format_files_its_own_int8_form() {
             .iter()
             .flat_map(|r| [(r, 2), (r, 4)])
         {
-            let filed = mmv_mrow_declared(reading, dtype, outs).map(
-                |ReduceOrder::Int8Lanes {
-                     form, block_sum, ..
-                 }| (form, block_sum),
-            );
-            let want = form.map(|form| (form, BlockSum::SubgroupTree));
-            assert_eq!(filed, want, "{dtype:?} outs={outs}");
+            let filed = mmv_mrow_declared(reading, dtype, outs)
+                .map(|ReduceOrder::Int8Lanes { form, .. }| form);
+            assert_eq!(filed, form, "{dtype:?} outs={outs}");
         }
     }
 }
@@ -171,7 +167,6 @@ fn a_marks_order_is_re_marked_and_filed() {
             term: Term::ScaledThenMinusMin,
         },
         form: Term::ScaledThenMinusMin.form(),
-        block_sum: BlockSum::Elements,
     };
     log.mark_next(Mark::Ordered(int8(Q8_PLAIN), order));
     let mark = log.pending().expect("marked");

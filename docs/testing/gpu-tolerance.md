@@ -305,13 +305,7 @@ that sum in different orders are not a conflict. It has two parts:
   RDNA2, RDNA3 and RDNA4 fuses every multiply-add of the accumulate:
   `fma(s·dA, I, acc)` for a format with no minimum,
   `fma(−m, sA, fma(s·dA, I, acc))` for Q4_K, and
-  `fma(dA, fma(s₁, I₁, s₀·I₀), acc)` for Q6_K's two scales. The reading also
-  carries the order `quant_q8`'s subgroup add sums a block in (`BlockSum`): the
-  plain quantizer's scale is an f32, so its stored `sact` depends on it, and a
-  kernel reads `sact` as the factor of a Q4_K block's minimum. It sits in the
-  int8 order, not on the quantizer's dispatch, because that dispatch carries no
-  precision to file beside, and consecutive Linears of one input share the
-  quantized activations it wrote under the first of them.
+  `fma(dA, fma(s₁, I₁, s₀·I₀), acc)` for Q6_K's two scales.
 
 Only the int8 `native_mmv_mrow` builds over Q2_0, PQ2_0, Q4_0, Q5_0, Q8_0, Q4_K
 and Q6_K declare one, and only on a device with a measured reading
@@ -321,14 +315,14 @@ subgroups, not on the wave64 path. Every other dispatch and device files none.
 **What the emulated reference computes in it** (plan 41 S1,
 `crates/infr-cpu/src/emulation/int8_arm.rs`). A dense Linear whose kernels all
 declared one order is computed as they compute it, by the evaluators the
-per-kernel tests hold the GPU to: the quantizer's codes, scales and block sums
-(summed in the declared `BlockSum`), the weight's codes, the exact integer dot
-of each block, the block term in the declared `Form` with a Q4_K minimum against
-the stored sum, over the declared lanes and tree. A Linear with a kernel that
-declared no order, kernels that declared two, a routed-expert FFN, its router
-and a lone router keep the f32 dot over the decoded activations. So do all the
-floor's runs: the gate computes in the declared orders in one run of its own,
-the one the GPU is scored against ("The per-row `kl_max` floor", below).
+per-kernel tests hold the GPU to: the quantizer's codes, scales and block sums,
+the weight's codes, the exact integer dot of each block, the block term in the
+declared `Form` with a Q4_K minimum against the stored sum, over the declared
+lanes and tree. A Linear with a kernel that declared no order, kernels that
+declared two, a routed-expert FFN, its router and a lone router keep the f32 dot
+over the decoded activations. So do all the floor's runs: the gate computes in
+the declared orders in one run of its own, the one the GPU is scored against
+("The per-row `kl_max` floor", below).
 
 **The orders bit for bit** (plan 41 S1,
 `crates/infr-vulkan/src/kernel_precision/int8_order.rs`):
@@ -349,30 +343,25 @@ the one the GPU is scored against ("The per-row `kl_max` floor", below).
   the two are one computation on any input, so they are not held apart: `s` and
   `dA` are f16, so `s·dA` is exact (at most 22 significant bits), and a dot is
   under 2^13 in magnitude, so `dA·I` is exact too; each form rounds once, the
-  same exact product. Every format without a block minimum also runs an input
-  set with an outlier in each activation row (`input_sets`; such a block's
-  stored sum can be past f16's range, which Q4_K's minimum term reads), and a
-  weight code shifted by one in the weight's bytes, at the smallest nonzero
-  product, must change some output.
-- `quant_q8_block_sums_are_the_subgroup_adds_tree` holds `sact` to the tree a
-  subgroup add combines in, on blocks where element order and a halving tree
-  store another f16. The emulated quantizer sums in element order, and in the
-  adjacent tree where a declared int8 order says so.
-- `quant_q8_lo_block_sums_equal_the_emulation` holds `sact` and `slo` to the
-  emulation. The two-code build's scale is an f16, so its sums are exact and no
-  order changes them, except for a block whose scale is past f16's range, which
-  `f16_read_ceil` leaves unrounded; the inputs have none.
+  same exact product. Every format also runs an input set with an outlier in
+  each activation row (`INPUT_SETS`), and a weight code shifted by one in the
+  weight's bytes, at the smallest nonzero product, must change some output.
+- `quant_q8_block_sums_are_the_code_sums` and
+  `quant_q8_lo_block_sums_equal_the_emulation` hold `sact` to the sum of the
+  block's codes, and `slo` to the emulation. A quantizer stores a block's sum as
+  that integer (int16), and a reader multiplies it by the block's f16 scale,
+  exact in f32: no summation order shows, and a block whose sum of elements is
+  far past f16's range stores it like any other. The inputs include such blocks.
 
-The first two need a measured subgroup tree (`measures_subgroup_tree`). A test
-of the two that checked or read nothing skips or fails by what there was to
-measure (`on_nothing_checked`). It prints `SKIPPED` with no device, where
-nothing consumes the output (no accelerated packed int8 dot for the GEMVs;
-neither that nor an int8 cooperative matrix for `quant_q8`), on the wave64 path
-and under any driver whose tree is not modelled. It fails under RADV on a
-generation `measures_subgroup_tree` lists, and on an AMD generation it does not
-list that has the dot. The GEMV builds pin no subgroup width, so a pass holds at
-the width the driver picks, which each line prints from a probe of an unpinned
-pipeline of the same workgroup size.
+The GEMV test needs a measured subgroup tree (`measures_subgroup_tree`). If it
+checked or read nothing it skips or fails by what there was to measure
+(`on_nothing_checked`). It prints `SKIPPED` with no device, where nothing
+consumes the output (no accelerated packed int8 dot), on the wave64 path and
+under any driver whose tree is not modelled. It fails under RADV on a generation
+`measures_subgroup_tree` lists, and on an AMD generation it does not list that
+has the dot. The GEMV builds pin no subgroup width, so a pass holds at the width
+the driver picks, which each line prints from a probe of an unpinned pipeline of
+the same workgroup size.
 
 **The measured reading: RADV on RDNA2.** Raphael iGPU (Ryzen 9 9950X3D), RADV
 Mesa 26.3.2, 2026-12-23, `a4b7e8cd` plus the change that added these tests:
@@ -386,10 +375,6 @@ INFR_DEV=Vulkan1 cargo nextest run -p infr-vulkan --lib --release --locked \
 - GEMVs: `RAN 38 of 38 int8 GEMV builds`. Every build printed a 64-wide subgroup
   and no output differing from the filed order; over every build, the other
   candidate closest to the GPU differed on 26 outputs at the fewest.
-- `quant_q8`, pinned to 32 lanes, blocks whose `sact` differs, of 64: element
-  order 35, adjacent tree 0, halving tree 32.
-- `quant_q8_lo`, pinned to 32 lanes: all 64 blocks equal the emulation in `sact`
-  and `slo`.
 
 **The measured reading: RADV on RDNA3.** RX 7900 XTX, RADV Mesa 26.3.2,
 2026-12-23, the tree of `422446bf`, whose code is that of `6250fd53`, by the
@@ -399,10 +384,6 @@ command above with `INFR_DEV=Vulkan0`:
   64-wide subgroup, and the forms are RDNA2's: `fma(s·dA, I, acc)` for Q4_0,
   Q5_0 and Q8_0, the minimum taken after with both multiply-adds fused for Q4_K,
   and the outer and second-half multiply-adds fused for Q6_K.
-- `quant_q8`, pinned to 32 lanes, blocks whose `sact` differs, of 64: element
-  order 35, adjacent tree 0, halving tree 32.
-- `quant_q8_lo`, pinned to 32 lanes: all 64 blocks equal the emulation in `sact`
-  and `slo`.
 
 As for RDNA2, that other RDNA3 parts, other Mesa versions and the other subgroup
 width compute the same is assumed, not measured.
@@ -413,15 +394,12 @@ alone, at a 64-wide subgroup:
 
 - GEMVs: every output of all 38 builds matched exactly one candidate, and the
   forms are RDNA2's.
-- `quant_q8`, pinned to 32 lanes, blocks whose `sact` differs, of 64: element
-  order 35, adjacent tree 0, halving tree 32.
-- `quant_q8_lo`: all 64 blocks equal the emulation.
 
 That run was made before the reading was filed. With it filed (`1013c600`, the
-same card and day), the GEMV test checked all 38 builds, none differing, the
-block-sum test passed, and so did `gpu_emulated_reference`. As for RDNA2, that
-other RDNA4 parts, other Mesa versions and the other subgroup width compute the
-same is assumed, not measured.
+same card and day), the GEMV test checked all 38 builds, none differing, and
+`gpu_emulated_reference` passed. As for RDNA2, that other RDNA4 parts, other
+Mesa versions and the other subgroup width compute the same is assumed, not
+measured.
 
 **With the 2-bit formats: RADV on RDNA2, RDNA3 and RDNA4.**
 `kernel_precision::int8_order` at `45e1b02c`, 2026-12-23, at a 64-wide subgroup,
@@ -438,9 +416,6 @@ two machines (26.3.2 and 26.3.1) and the RX 9060 XT (26.3.1).
 - The thinnest margin, `native_mmv_mrow_q8_0_m4_res` on `outlier`: 0 of 258
   outputs differ, and every other candidate differs on at least 3 (RX 7900 XTX,
   RX 9060 XT and the Mesa 26.3.1 Raphael; not reported for the other).
-- `quant_q8`'s `sact`, on the RX 9060 XT and the Mesa 26.3.1 Raphael, blocks
-  that differ, of 64: element order 35, adjacent tree 0. `quant_q8_lo`: all 64
-  blocks equal the emulation.
 - `int8_min_sum_parity`, with its pin, passes on all of them. On the RX 9060 XT
   each format is compared at m=1, on `native_mmv_mrow_*_m4`; m=64 takes a float
   GEMM there and is not compared.
@@ -542,11 +517,6 @@ may equal an output by chance.
 The Q6_K candidates fuse within `dA·(s₀·I₀ + s₁·I₁)` only: forms that distribute
 `dA` over the two halves were not tried.
 
-The quantizers, both pinned to 32 lanes, read the same on the two GPUs:
-`quant_q8`'s `sact` differs from element order on 35 of 64 blocks, from the
-adjacent tree on 0 and from the halving tree on 32, and `quant_q8_lo` equals the
-emulation on all 64.
-
 **Why the int8 family's own cases do not see the contraction.**
 `int8_mmv_matches_its_emulation` holds an output to an f64 reference within a
 bound, and its RMS to a multiple of a floor's: it compares no bits, and a fused
@@ -594,21 +564,24 @@ int8 codes, FP8; for int8 codes, where the kernel takes the activation sum the
 weight's minimum multiplies, `MinSum`: a declaration of the kernel whatever
 format it runs on, so that a routed-expert FFN's split gate and up GEMMs of two
 formats declare alike. Every int8 kernel over a 32-block quantizer declares the
-quantizer's stored block sum, which changes a term only on a format with a
-minimum per 32-element block: Q4_K, Q5_K, Q4_1, Q5_1, whose kernels read it.
-Q2_K's minimum changes every 16 elements and its kernels sum the codes, the
-activations' decoded sum, which the declaration leaves alone; the row quantizer
-stores no sum, and its GEMM declares none) and what it accumulates in (`Acc`).
-An attention kernel declares the type of its Q (f16, as the RoPE that writes it
-stores it, except MLA's f32), how it reads K and V (as stored, or decoded from a
-quantized cache and rounded to f16 in registers as the dequantize prepass
-would), whether it rounds its scores and probabilities to f16, whether it scales
-Q and rounds it to f16 again before the product (`q_scaled`: `attn_qk`,
-`attn_qk_warp`, whose stored score is then already scaled), and the keys per
-block of its online softmax (`kv_tile`: `FLASH_KV_TILE`, the width every flash
-kernel that includes `attn_flash_softmax.glsl` has, held by a shader scan;
-`None` for a softmax over a whole row). A dispatch that does no arithmetic but
-rounds what it writes declares that rounding instead (`Rounds`, through
+quantizer's stored block sum, the integer code sum on the block's scale, which
+for the plain quantizer is the decoded activations' own sum, so `MinSum` moves
+nothing there (beside an outlier's remainder or the second codes' sum the two
+can differ by f32 rounding; [`min-sum-axis`](../backlog/min-sum-axis.md)); Q4_K,
+Q5_K, Q4_1 and Q5_1, with a minimum per 32-element block, are the formats whose
+kernels read it. Q2_K's minimum changes every 16 elements and its kernels sum
+the codes, the activations' decoded sum, which the declaration leaves alone; the
+row quantizer stores no sum, and its GEMM declares none) and what it accumulates
+in (`Acc`). An attention kernel declares the type of its Q (f16, as the RoPE
+that writes it stores it, except MLA's f32), how it reads K and V (as stored, or
+decoded from a quantized cache and rounded to f16 in registers as the dequantize
+prepass would), whether it rounds its scores and probabilities to f16, whether
+it scales Q and rounds it to f16 again before the product (`q_scaled`:
+`attn_qk`, `attn_qk_warp`, whose stored score is then already scaled), and the
+keys per block of its online softmax (`kv_tile`: `FLASH_KV_TILE`, the width
+every flash kernel that includes `attn_flash_softmax.glsl` has, held by a shader
+scan; `None` for a softmax over a whole row). A dispatch that does no arithmetic
+but rounds what it writes declares that rounding instead (`Rounds`, through
 `Recorder::rounds` or `Recorder::rounds_tail`): an activation quantize with its
 quantizer, an FP8 activation or weight repack, an f32 value stored as f16 (a
 cast, RoPE, an f16 norm), a KV store with its source rounding and cache format,
@@ -1430,27 +1403,6 @@ cooperative matrix, a subgroup reduction and a split-K partition each have their
 own), the flash kernels' split-K boundaries (each split restarts its running max
 and the combine merges them), the GPU's `exp` and reciprocal (the emulation's
 are correctly rounded), and a multiply and add the driver contracts into an fma.
-
-Per op the stored-sum term is what the kernels compute: one Linear of 2048 by
-2048 synthetic weights over 64 activation rows (`int8_min_sum_parity`, RX 7900
-XTX, AMD Windows driver, 2026-12-07) put the GPU's output an rms of 4.0e-3 to
-4.1e-3 from the emulation on Q4_K and Q5_K (outputs up to 6.6e3 and 1.3e4) where
-taking the decoded sum put it 3.4e-2 away, and 3.3e-4 against 2.7e-3 on Q4_1 and
-Q5_1, on the int8 GEMV (`native_mmv_mrow_*`) and GEMM (`native_gemm_i8cm_*`)
-alike (Q5_1's 64-row prefill took an f16 GEMM there and was not compared); Q2_K,
-whose kernels sum their codes, is 3.5e-5 to 3.7e-5 rms from the emulation, which
-the stored-sum declaration leaves bit for bit as it is. A single row can sit one
-f16 step of one block's stored sum away (the GPU sums a block in its own order
-before rounding the sum to f16), which is why the comparison is over many rows.
-Over a whole model the term does not show: on Qwen3-0.6B Q4_K_M (same device,
-shipped configuration, four decode steps, 2026-12-07) the emulated reference's
-logit deviation from the GPU, largest and rms, was 0.749 and 0.0838 with it and
-0.578 and 0.0801 without on the gate's second prompt, 0.731 and 0.0906 against
-0.822 and 0.0913 on the first, 1.17 and 0.0957 against 1.02 and 0.0900 on the
-third, where the f32 reference's was 1.27 and 0.0936, 1.29 and 0.110, 1.10 and
-0.0893: what the emulation leaves out outweighs it there. Which part was not
-established; the likeliest is the order of each sum, whose last bits can flip a
-quantizer's codes, and a flipped code moves everything after it.
 
 **Attention over a whole model** (plan 23 S3c2; RX 7900 XTX as `Vulkan0`, RADV
 NAVI31, Mesa 26.3.2, Linux, 2026-12-20, a release build of 1f858fd2 with the
@@ -4551,7 +4503,8 @@ quantizes activations for every Q4_K and Q6_K matmul in both files, lm_head
 included (`ggml_vk_mul_mat_q_f16`: `can_quantize_y` with no size or type
 exception beyond `GGML_PREC_*` source precision, which these files do not set);
 `quantize_q8_1.comp` is infr's `quant_q8` (32-element blocks, d = amax/127
-rounded to f16 after quantizing with the f32 d, round to nearest, f16 Σd·q);
+rounded to f16 after quantizing with the f32 d, round to nearest, and, at the
+time of this reading, f16 Σd·q; infr's stores the integer code sum now);
 `mul_mmq_cm1.comp` scales each block's int32 dot in f32 with the same d·sc /
 dmin·m terms and f32 accumulators. Nothing was changed in the kernel. Top-1 is
 unaffected by the clamp (the top token is never clamped), and there infr trails
@@ -6116,8 +6069,8 @@ and the sizing report `activation_arena_estimate_report` in `lib`.
 
 Some of that run's failures are expected and are not missing models:
 
-- `the_emulated_min_term_follows_the_gpu_kernels`, on a card whose decode runs
-  no int8 kernel (it takes `gemv.kq_warp` or `gemv.kq_fma`):
+- `the_emulated_min_term_is_the_decoded_sum`, on a card whose decode runs no
+  int8 kernel (it takes `gemv.kq_warp` or `gemv.kq_fma`):
   [`int8-tests-other-cards`](../backlog/int8-tests-other-cards.md).
 - `gpu_seam_matches_cpu_qwen3_q2k`, on both cards:
   [`qwen3-q2k-near-tie-prompt`](../backlog/qwen3-q2k-near-tie-prompt.md).
@@ -8300,7 +8253,8 @@ What the numbers say:
   tried: the massive-activation case `docs/internals/cpu-activations.md` fixed
   on the CPU with the outlier split, here in the GPU's `quant_q8` (one scale per
   32 activations, `amax/127`, no split); and `quant_q8.comp` storing each
-  block's scale and sum (`dact`, `sact`) as f16.
+  block's scale (`dact`) as f16, and in the build measured its sum (`sact`) too,
+  which is an integer today.
 - **Unforced, a router near tie goes either way even on the Float path**, and
   every later router and row inherits it: Float runs select differently at 49 to
   377 selections and score a worst KL of 2.7e-3 to 5.0e-2 (Qwen3-30B-A3B on
@@ -8401,11 +8355,11 @@ Measured 2026-11-25
 ([`tolerance-gate-blind-spots`](../backlog/tolerance-gate-blind-spots.md),
 [`spilled-kv-prefill-chunk`](../backlog/spilled-kv-prefill-chunk.md) item 2 at
 `3c15a6ad`, the owner's decision to keep int8 and fix the GPU's activation
-quantizer). The question: which change to `quant_q8.comp` (one scale per 32
-activations, `amax/127`, the scale and block sum stored as f16, no outlier
-handling) removes the routed experts' share of the error, and in particular
-Qwen3-30B-A3B's first rows (3.8e-2 shipped, 1.8e-5 with the routed experts on
-float).
+quantizer). The question: which change to `quant_q8.comp` (as measured: one
+scale per 32 activations, `amax/127`, the scale and block sum stored as f16, no
+outlier handling; the sum is an integer today) removes the routed experts' share
+of the error, and in particular Qwen3-30B-A3B's first rows (3.8e-2 shipped,
+1.8e-5 with the routed experts on float).
 
 ### Diagnosis
 
@@ -9421,16 +9375,13 @@ holds (`dact`; a subnormal one up to its own grid; past f16's largest finite
 value it keeps the plain build's rounding, so 65504 below 65520 and inf from
 there), rounds the first code against it, adds a second int8 code per element
 for the remainder on a fixed step of `dact / QUANT_Q8_LO_DIV` (never stored, so
-no f16 subnormal coarsens it), and writes as `slo`, in f32, what `sact`'s own
-f16 rounding and the second code leave of the block's sum, in units of that
-step, so a format whose weights carry a min (Q4_K, Q5_K, Q4_1, Q5_1) gets its
-min term to f32 rounding too. (The first build stored `slo` as f16; its integer
-part reaches several thousand, where f16 steps by up to 4, so the min term was
-off by up to about `2·dact/254·|min|` per block.) The non-coopmat tier's
-`NcGemm::Mmq` arm (`nc_prefill_gemm`) then runs a `-DACT_LO` build of its GEMM,
-which stages the second code beside the first and dots both against each staged
-weight tile: the Q4_K, Q5_K, Q6_K, Q4_1, Q5_1, Q5_0, Q8_0, Q4_0 and IQ4_XS `mmq`
-tiles, and the dp4a K-quant GEMM (Q4_K, Q5_K, Q6_K) where its shared memory
+no f16 subnormal coarsens it), and writes as `slo`, in f32, the second codes'
+sum, so a format whose weights carry a min (Q4_K, Q5_K, Q4_1, Q5_1) gets its min
+term to f32 rounding too. The non-coopmat tier's `NcGemm::Mmq` arm
+(`nc_prefill_gemm`) then runs a `-DACT_LO` build of its GEMM, which stages the
+second code beside the first and dots both against each staged weight tile: the
+Q4_K, Q5_K, Q6_K, Q4_1, Q5_1, Q5_0, Q8_0, Q4_0 and IQ4_XS `mmq` tiles, and the
+dp4a K-quant GEMM (Q4_K, Q5_K, Q6_K) where its shared memory
 (`dp4a_kq_lo_shared_bytes`) fits the device. The formats without a `-DACT_LO`
 build, all without a block-sum term, run their plain GEMM once per code and add
 the second output scaled by `1/QUANT_Q8_LO_DIV`. Cooperative-matrix devices, the
@@ -9540,38 +9491,33 @@ two-pass arm's 5.0222e-5 (ratio 1.000, fused not worse), and 8.86e-8 against the
 f64 decomposition to 7.58e-8 (ratio 1.168, 16.8% worse, both inside 1e-6); the
 IQ4_XS fused leg measures 5.6182e-5 to the two-pass arm's 5.6182e-5 (ratio
 1.000) and 1.02e-7 to 1.12e-7 on the decomposition (ratio 0.912, fused better),
-both inside 1e-6. Red runs, each a scratch build of the shader: `slo` stored as
-f16 fails the Q4_K fused tile's decomposition (1.05e-6 of the term sum over
-1e-6). The test also holds the stored sums directly, block by block:
-`sact + slo·dact/254` against the f64 sum of the reconstructed codes within 1e-7
-of the block's absolute sum (`dact·q` sums exactly in f32, so only `slo`'s own
-f32 rounding is left). The f32 build measures 5.9e-10 at worst; `slo` stored as
-f16 misses at the first block it reaches, 1.2e-6. On the first build (f16 `slo`,
-the decomposition read from the stored sums): the block-sum remainder left out
-of `slo` gave a gain of 28 on Q4_K and failed the six min-carrying paths; the
-scale rounded to the nearest instead of up (the second code then saturates where
-a subnormal scale rounds down) failed all fifteen paths (Q4_K gain 23, Q6_K 38);
-a second code left zero failed all fifteen (gain 1); the fused Q4_K tile without
-the second code's min term missed its decomposition (7.4195 against 7.4112). For
-Q4_0's fused tile four scratch builds fail the decomposition assertion on the
-figure at row 0 col 0 (got against 0.029803754): the second code left out
-(0.029142743), the second code dotted from `As` in place of `As2` (0.02925747),
-`qsum2` not cleared per block (0.030860761), and `1/254` left out (0.19704022).
-For IQ4_XS's fused tile, four scratch builds fail the same decomposition
-assertion on the figure at row 0 col 0 (got against 1.587922884, term sum
-37.224392): the second code left out (1.806822), the second code dotted from
-`As` in place of `As2` (1.8139353), `qsum2` not cleared per block (1.3991374),
-and `1/254` left out (-53.79355); taking the second code's term on the next
-sub-block's scale fails there too (2.1414144). No tolerance gate runs a Q4_0 or
-IQ4_XS model; the exact-dot kernel tests carry their accuracy evidence.
-`gpu_seam_matches_cpu_qwen3_iq4xs` passes on the A750 and its prompt builds
-`native_gemm_mmq_iq4_xs_lo`, so that seam check covers this build. A 256-token
-greedy smoke of Q4_0 and IQ4_XS on Qwen3-0.6B at 22 and 3,949 tokens gives the
-same text with `INFR_FULL_BARRIER=1` and without; against two passes, three of
-the four texts part after 11 to 45 tokens, at near ties, because the last prompt
-token and the reply tokens decode on one int8 code. With that last token decoded
-in float, the two routes agree within 0.009 nat on the top five tokens, and both
-are within 0.014 of an all-float run (one code 0.14 to 0.32).
+both inside 1e-6. The test also holds the stored sums directly, block by block:
+`sact` and `slo` are each the sum of the downloaded codes, exactly. Red runs,
+each a scratch build of the shader, on the first build (`slo` in f16, the
+decomposition read from the stored sums): the scale rounded to the nearest
+instead of up (the second code then saturates where a subnormal scale rounds
+down) failed all fifteen paths (Q4_K gain 23, Q6_K 38); a second code left zero
+failed all fifteen (gain 1); the fused Q4_K tile without the second code's min
+term missed its decomposition (7.4195 against 7.4112). For Q4_0's fused tile
+four scratch builds fail the decomposition assertion on the figure at row 0 col
+0 (got against 0.029803754): the second code left out (0.029142743), the second
+code dotted from `As` in place of `As2` (0.02925747), `qsum2` not cleared per
+block (0.030860761), and `1/254` left out (0.19704022). For IQ4_XS's fused tile,
+four scratch builds fail the same decomposition assertion on the figure at row 0
+col 0 (got against 1.587922884, term sum 37.224392): the second code left out
+(1.806822), the second code dotted from `As` in place of `As2` (1.8139353),
+`qsum2` not cleared per block (1.3991374), and `1/254` left out (-53.79355);
+taking the second code's term on the next sub-block's scale fails there too
+(2.1414144). No tolerance gate runs a Q4_0 or IQ4_XS model; the exact-dot kernel
+tests carry their accuracy evidence. `gpu_seam_matches_cpu_qwen3_iq4xs` passes
+on the A750 and its prompt builds `native_gemm_mmq_iq4_xs_lo`, so that seam
+check covers this build. A 256-token greedy smoke of Q4_0 and IQ4_XS on
+Qwen3-0.6B at 22 and 3,949 tokens gives the same text with `INFR_FULL_BARRIER=1`
+and without; against two passes, three of the four texts part after 11 to 45
+tokens, at near ties, because the last prompt token and the reply tokens decode
+on one int8 code. With that last token decoded in float, the two routes agree
+within 0.009 nat on the top five tokens, and both are within 0.014 of an
+all-float run (one code 0.14 to 0.32).
 
 `two_code_quantizer_matches_the_plain_one_at_f16_range_edges` holds the `-DLO`
 quantizer to the plain one where rounding the scale up cannot hold: a block with
@@ -9584,10 +9530,9 @@ sum). Red runs: the old `f16_ceil` gives that block inf where the plain build
 gives 65504, and reads the all-NaN block's scale as -0.0; keeping `f16_ceil`'s
 guard but not the 65504 clamp leaves the row at 9.2e-5, four times closer than
 one code where the test asks ten. A block of 32 elements of 3000, whose sum
-(about 96000) is past f16's range, stores `sact` as inf both ways; through the
-Q4_1 GEMM (which adds the sum times the weight min) every output then reads what
-one code reads. Without leaving `slo`'s remainder out for such a block it reads
-NaN where one code reads -inf.
+(about 96000) is past f16's range, stores its code sum like any other; through
+the Q4_1 GEMM (which adds the sum times the weight min) both builds' outputs are
+finite, and two codes come at least 10 times closer to the exact dot than one.
 
 `quant_q8_hi_split_block_at_f16s_largest_scale` holds the outlier quantizer
 (`-DHI`) to its rule at the same edge: a split block whose rest has `amax/127` =

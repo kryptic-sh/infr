@@ -15,13 +15,6 @@
 //!
 //! **Not reproduced:**
 //!
-//! - The order of a block's sum where the scale is an f32 (`sact` of the plain build, and of an
-//!   outlier block that does not split), unless the caller names it ([`quantize_summing`]): a
-//!   shader sums with a subgroup reduction in the driver's order, and [`quantize`] sums in element
-//!   order, so the two can differ in the last bits of the f32 sum and, near a rounding boundary, in
-//!   the f16 it is stored as. Under an f16 scale (the two-code build, a split outlier block) every
-//!   partial sum is exact, except where the scale is past f16's range, which [`f16_read_ceil`]
-//!   leaves unrounded.
 //! - The rounding of an f16 store: SPIR-V leaves a conversion to `float16_t` to the driver unless
 //!   the module declares a rounding mode, and infr declares round-to-nearest-even only on devices
 //!   that support the declaration and were seen to truncate without it
@@ -42,7 +35,6 @@
 
 use crate::precision::{Int8Block, Int8Quant, Int8Variant, QRound, Round, ScaleType};
 use half::{bf16, f16};
-use order::{BlockSum, adjacent_tree_in};
 
 pub mod order;
 
@@ -112,19 +104,18 @@ pub struct Quantized {
     /// One scale per block (one per row for [`Int8Block::Row`]). An [`Int8Variant::Outlier`]
     /// block that split stores its scale negated, the sign marking the split.
     pub dact: Vec<f32>,
-    /// One `Σ dact·code` per block, taken with the f32 scale before it is stored; empty for
-    /// [`Int8Block::Row`], whose quantizer writes none.
+    /// Per block, the activation sum a kernel reads: `Σ dact·code`. The GPU quantizers store the
+    /// integer `Σ code` and the reader multiplies it by the stored (f16) scale's magnitude,
+    /// which is exact in f32; `fuse_quant` keeps an f32 scale and adds its products in element
+    /// order. Empty for [`Int8Block::Row`], whose quantizer writes none.
     pub sact: Vec<f32>,
-    /// Each block's sum before it is stored as [`Self::sact`]: f32, added in the order asked for
-    /// ([`quantize_summing`]); empty for [`Int8Block::Row`].
-    pub sum: Vec<f32>,
     /// [`Int8Variant::Outlier`]: per block, for a block that split, what the outlier's code
     /// leaves of it and the outlier's lane; empty for the other variants.
     pub hres: Vec<Option<(f32, u32)>>,
     /// [`Int8Variant::TwoCode`]: the second code of each element; empty otherwise.
     pub qlo: Vec<i8>,
-    /// [`Int8Variant::TwoCode`]: per block, what the f16 `sact` and the second codes leave of
-    /// the block's sum, in second steps; empty otherwise.
+    /// [`Int8Variant::TwoCode`]: per block, the second codes' sum, in second steps; empty
+    /// otherwise.
     pub slo: Vec<f32>,
 }
 
@@ -158,21 +149,15 @@ impl std::fmt::Display for Unsupported {
 
 impl std::error::Error for Unsupported {}
 
-/// `x`, one activation row, quantized as `q` declares, each block's sum added in element order.
-/// A row of [`Int8Block::B32`] is cut into 32-element blocks and must be a whole number of them.
+/// `x`, one activation row, quantized as `q` declares. A row of [`Int8Block::B32`] is cut into
+/// 32-element blocks and must be a whole number of them.
 pub fn quantize(q: Int8Quant, x: &[f32]) -> Result<Quantized, Unsupported> {
-    quantize_summing(q, x, BlockSum::Elements)
-}
-
-/// [`quantize`] with each block's sum added in `sum`'s order.
-pub fn quantize_summing(q: Int8Quant, x: &[f32], sum: BlockSum) -> Result<Quantized, Unsupported> {
     // Every kernel rounds its codes ties to even; a new rule has to be transcribed here.
     let QRound::TiesEven = q.rounding;
     let mut out = Quantized {
         codes: Vec::with_capacity(x.len()),
         dact: Vec::new(),
         sact: Vec::new(),
-        sum: Vec::new(),
         hres: Vec::new(),
         qlo: Vec::new(),
         slo: Vec::new(),
@@ -192,9 +177,9 @@ pub fn quantize_summing(q: Int8Quant, x: &[f32], sum: BlockSum) -> Result<Quanti
             );
             for blk in x.chunks(BLOCK) {
                 match (variant, scale) {
-                    (Int8Variant::Plain, _) => plain(blk, scale, sum, &mut out),
-                    (Int8Variant::Outlier, ScaleType::F16) => outlier(blk, sum, &mut out),
-                    (Int8Variant::TwoCode, ScaleType::F16) => two_code(blk, sum, &mut out),
+                    (Int8Variant::Plain, _) => plain(blk, scale, &mut out),
+                    (Int8Variant::Outlier, ScaleType::F16) => outlier(blk, &mut out),
+                    (Int8Variant::TwoCode, ScaleType::F16) => two_code(blk, &mut out),
                     _ => return Err(Unsupported(q)),
                 }
             }
@@ -219,41 +204,32 @@ fn code(v: f32) -> i8 {
     v.round_ties_even().clamp(-QMAX, QMAX) as i8
 }
 
-/// `Σ d·code` over `codes`, in `order`.
-fn block_sum(d: f32, codes: &[i8], order: BlockSum) -> f32 {
-    let products = codes.iter().map(|&c| d * f32::from(c));
-    match order {
-        BlockSum::Elements => products.fold(0f32, |s, p| s + p),
-        // One code per element of a [`BLOCK`], so the tree runs on the stack.
-        BlockSum::SubgroupTree => {
-            let mut lanes = [0.0f32; BLOCK];
-            for (lane, p) in lanes.iter_mut().zip(products) {
-                *lane = p;
-            }
-            adjacent_tree_in(&mut lanes[..codes.len()])
-        }
-    }
+/// `Σ code` over `codes`, what a GPU quantizer stores as `sact`.
+fn code_sum(codes: &[i8]) -> f32 {
+    codes.iter().map(|&c| i32::from(c)).sum::<i32>() as f32
 }
 
 /// `quant_q8.comp`'s plain build (`scale` F16), or `fuse_quant`'s (`scale` F32).
-fn plain(blk: &[f32], scale: ScaleType, sum: BlockSum, out: &mut Quantized) {
+fn plain(blk: &[f32], scale: ScaleType, out: &mut Quantized) {
     let a = amax(blk);
     let d = a / QMAX;
     let inv = inverse(a, d);
     let start = out.codes.len();
     out.codes.extend(blk.iter().map(|&v| code(v * inv)));
-    let s = block_sum(d, &out.codes[start..], sum);
-    let stored = match scale {
-        ScaleType::F16 => Round::F16,
-        ScaleType::F32 => Round::None,
+    let codes = &out.codes[start..];
+    let (stored, sum) = match scale {
+        ScaleType::F16 => {
+            let stored = round(Round::F16, d);
+            (stored, stored * code_sum(codes))
+        }
+        ScaleType::F32 => (d, codes.iter().fold(0f32, |s, &c| s + d * f32::from(c))),
     };
-    out.dact.push(round(stored, d));
-    out.sact.push(round(stored, s));
-    out.sum.push(s);
+    out.dact.push(stored);
+    out.sact.push(sum);
 }
 
 /// `quant_q8.comp -DHI`.
-fn outlier(blk: &[f32], sum: BlockSum, out: &mut Quantized) {
+fn outlier(blk: &[f32], out: &mut Quantized) {
     let mut a = amax(blk);
     // The lowest lane holding the largest magnitude, and the largest magnitude of the others.
     let top = blk.iter().position(|v| v.abs() == a).unwrap_or(0);
@@ -274,24 +250,23 @@ fn outlier(blk: &[f32], sum: BlockSum, out: &mut Quantized) {
     let start = out.codes.len();
     out.codes.extend(blk.iter().map(|&v| code(v * inv)));
     let codes = &out.codes[start..];
-    let s = block_sum(d, codes, sum);
     out.hres
         .push(split.then(|| (blk[top] - f32::from(codes[top]) * d, top as u32)));
-    out.dact.push(round(Round::F16, if split { -d } else { d }));
-    out.sact.push(round(Round::F16, s));
-    out.sum.push(s);
+    let stored = round(Round::F16, d);
+    out.sact.push(stored * code_sum(codes));
+    out.dact.push(if split { -stored } else { stored });
 }
 
 /// `quant_q8.comp -DLO`.
-fn two_code(blk: &[f32], sum: BlockSum, out: &mut Quantized) {
+fn two_code(blk: &[f32], out: &mut Quantized) {
     let a = amax(blk);
     let dread = f16_read_ceil(a / QMAX);
     let inv = if dread > 0.0 { 1.0 / dread } else { 0.0 };
     let start = out.codes.len();
     out.codes.extend(blk.iter().map(|&v| code(v * inv)));
     let codes = &out.codes[start..];
-    let s = block_sum(dread, codes, sum);
-    let sh = round(Round::F16, s);
+    let stored = round(Round::F16, dread);
+    let sum = stored * code_sum(codes);
     let mut sl = 0f32;
     for (&v, &c) in blk.iter().zip(codes) {
         let r = v - f32::from(c) * dread;
@@ -299,21 +274,14 @@ fn two_code(blk: &[f32], sum: BlockSum, out: &mut Quantized) {
         sl += f32::from(ql);
         out.qlo.push(ql);
     }
-    let fix = if dread > 0.0 && !sh.is_infinite() {
-        LO_DIV * (s - sh) / dread
-    } else {
-        0.0
-    };
-    out.dact.push(round(Round::F16, dread));
-    out.sact.push(sh);
-    out.sum.push(s);
-    out.slo.push(sl + fix);
+    out.dact.push(stored);
+    out.sact.push(sum);
+    out.slo.push(sl);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use order::adjacent_tree;
 
     const PLAIN: Int8Quant = Int8Quant {
         block: Int8Block::B32,
@@ -449,47 +417,11 @@ mod tests {
                 x[i]
             );
         }
-        // `sact` is the f16 of the block's sum, and `slo` carries the rest in second steps.
-        let s: f32 = q.codes.iter().map(|&c| dread * f32::from(c)).sum();
-        let total = q.sact[0] + q.slo[0] * dread / LO_DIV;
-        let want = s + q.qlo.iter().map(|&c| f32::from(c)).sum::<f32>() * dread / LO_DIV;
-        assert!(
-            (total - want).abs() <= want.abs() * 1e-6,
-            "{total} against {want}"
-        );
-    }
-
-    /// The stored sum follows the order asked for where the scale is an f32, and is one value in
-    /// every order where it is an f16.
-    #[test]
-    fn a_block_sum_takes_the_asked_order_only_where_it_rounds() {
-        let two = Int8Quant {
-            variant: Int8Variant::TwoCode,
-            ..PLAIN
-        };
-        let mut state = 0x5ac7_u32;
-        let mut next = || {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            state as f32 / u32::MAX as f32 - 0.5
-        };
-        let mut told = false;
-        for _ in 0..1000 {
-            let x: [f32; BLOCK] = std::array::from_fn(|_| next());
-            let [elements, tree] = [BlockSum::Elements, BlockSum::SubgroupTree]
-                .map(|order| quantize_summing(PLAIN, &x, order).unwrap());
-            assert_eq!(elements, quantize(PLAIN, &x).unwrap());
-            let d = amax(&x) / QMAX;
-            let products: Vec<f32> = tree.codes.iter().map(|&c| d * f32::from(c)).collect();
-            assert_eq!(tree.sum[0], adjacent_tree(products.clone()));
-            assert_eq!(elements.sum[0], products.iter().fold(0f32, |s, &p| s + p));
-            told |= tree.sum != elements.sum;
-            let [a, b] = [BlockSum::Elements, BlockSum::SubgroupTree]
-                .map(|order| quantize_summing(two, &x, order).unwrap());
-            assert_eq!(a, b, "an f16 scale makes every partial sum exact");
-        }
-        assert!(told, "no block tells the orders apart");
+        // `sact` is the first codes' sum on the scale, and `slo` the second codes' sum.
+        let codes: i32 = q.codes.iter().map(|&c| i32::from(c)).sum();
+        assert_eq!(q.sact, [dread * codes as f32]);
+        let second: i32 = q.qlo.iter().map(|&c| i32::from(c)).sum();
+        assert_eq!(q.slo, [second as f32]);
     }
 
     #[test]
@@ -530,41 +462,31 @@ mod tests {
         }
     }
 
-    /// `sact` is the sum taken with the f32 scale, not with the f16 one `dact` stores.
+    /// `sact` is the stored f16 scale times the integer code sum: not the f32 scale, not an f16
+    /// of the sum, and finite for a block whose sum is far past f16's range.
     #[test]
-    fn a_block_sum_uses_the_unrounded_scale() {
+    fn a_block_sum_is_the_stored_scale_times_the_code_sum() {
         let x = block(&[100.0, 50.0, 25.0, -12.0]);
         let q = quantize(PLAIN, &x).unwrap();
         let d = 100.0f32 / 127.0;
         let dh = f16::from_f32(d).to_f32();
         assert_ne!(d, dh, "the scale must be one f16 does not hold");
-        let with = |d: f32| q.codes.iter().fold(0f32, |s, &c| s + d * f32::from(c));
-        assert_eq!(q.sum, [with(d)]);
-        assert_eq!(q.sact, [f16::from_f32(with(d)).to_f32()]);
-        assert_ne!(
-            q.sact[0],
-            f16::from_f32(with(dh)).to_f32(),
-            "the block must tell the two scales apart"
-        );
+        let codes: i32 = q.codes.iter().map(|&c| i32::from(c)).sum();
+        assert_eq!(q.sact, [dh * codes as f32]);
         // A split outlier block sums with its scale after `f16_read_ceil`.
         let x = block(&[1.0, 1000.0, -0.7, 0.33]);
-        let o = quantize(
-            Int8Quant {
-                variant: Int8Variant::Outlier,
-                ..PLAIN
-            },
-            &x,
-        )
-        .unwrap();
+        let outlier = Int8Quant {
+            variant: Int8Variant::Outlier,
+            ..PLAIN
+        };
+        let o = quantize(outlier, &x).unwrap();
         let d = f16_read_ceil(1.0 / 127.0);
-        let want = o.codes.iter().fold(0f32, |s, &c| s + d * f32::from(c));
-        assert_eq!(o.sum, [want]);
-        assert_ne!(
-            want,
-            o.codes
-                .iter()
-                .fold(0f32, |s, &c| s + (1.0 / 127.0) * f32::from(c))
-        );
+        let codes: i32 = o.codes.iter().map(|&c| i32::from(c)).sum();
+        assert_eq!(o.sact, [d * codes as f32]);
+        // Thirty-two elements of 4096: a sum of 131072, past f16's largest finite value.
+        let q = quantize(PLAIN, &[4096.0; BLOCK]).unwrap();
+        assert_eq!(q.sact, [q.dact[0] * 4064.0]);
+        assert!(q.sact[0].is_finite() && q.sact[0] > 65504.0);
     }
 
     /// A block holding one nonzero element splits against a rest of zero: a scale of zero,
@@ -627,10 +549,9 @@ mod tests {
         assert_eq!(quantize(row, &[1.0; 40]).unwrap().min_sum(0), None);
     }
 
-    /// The two-code build's guards: a zero block takes no remainder term, and a block whose sum
-    /// f16 stores as inf leaves its f16 remainder out of `slo`.
+    /// A zero block takes no scale, codes or sums.
     #[test]
-    fn two_codes_guard_a_zero_scale_and_an_infinite_sum() {
+    fn two_codes_of_a_zero_block_are_zero() {
         let two = Int8Quant {
             variant: Int8Variant::TwoCode,
             ..PLAIN
@@ -638,10 +559,5 @@ mod tests {
         let q = quantize(two, &[0.0; BLOCK]).unwrap();
         assert_eq!((q.dact[0], q.sact[0], q.slo[0]), (0.0, 0.0, 0.0));
         assert!(q.qlo.iter().all(|&c| c == 0));
-        let x = block(&[9.0e6, 8.0e6, 7.0e6]);
-        let q = quantize(two, &x).unwrap();
-        assert_eq!(q.sact, [f32::INFINITY]);
-        let sl: f32 = q.qlo.iter().map(|&c| f32::from(c)).sum();
-        assert_eq!(q.slo, [sl], "only the second codes' own sum");
     }
 }

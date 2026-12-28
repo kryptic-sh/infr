@@ -8,6 +8,7 @@
 // the subgroupAdd form measured 15-22% SLOWER on the big-n dispatches (lm_head) via ACO
 // register-allocation fallout (slice-2 notes in native_gemv_mrow.comp).
 // -DFMT_Q4K / -DFMT_Q6K / -DFMT_IQ4XS select the weight format; -DUSE_RES fuses a residual add.
+#extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_integer_dot_product : require
@@ -22,7 +23,7 @@ layout(push_constant) uniform PC {
 } pc;
 layout(binding = 1) readonly buffer QA { uint qa[]; };          // int8 activation, packed 4/u32 [nblk*8]
 layout(binding = 2) readonly buffer DA { float16_t dact[]; };   // per-block scale [nblk]
-layout(binding = 3) readonly buffer SA { float16_t sact[]; };   // per-block Σ dequant a [nblk]
+layout(binding = 3) readonly buffer SA { int16_t sact[]; };   // per-block Σq [nblk]
 #ifdef USE_RES
 layout(binding = 4) readonly buffer RB2 { float r_buf[]; };
 layout(binding = 5) buffer YB { float y_buf[]; };
@@ -49,7 +50,7 @@ shared float red[2u * 64u];
 #include "wb_k4.glsl"
 
 // Dot the 32-elem sub-block at element `gelem` against the activation block (qaw, scales da/sa):
-// dp4a Σ(q4·qa) then dl·dact·Σ − mm·sact (dl=d·sc, mm=dmin·m) — same math as native_mmv_id_q4k.
+// dp4a Σ(q4·qa) then dl·dact·Σ − mm·dact·sact (dl=d·sc, mm=dmin·m) — same math as native_mmv_id_q4k.
 float mmv_dpsub(uint gelem, uint qaw[8], float da, float sa) {
     uint bd = (gelem / 256u) * 144u; // super-block byte base
     uint sub = (gelem / 32u) & 7u;   // sub-block 0..7
@@ -138,7 +139,7 @@ void main() {
         uint qaw[8];
         for (uint j = 0u; j < 8u; j++) { qaw[j] = qa[s * 8u + j]; }
         float da = float(dact[s]);
-        float sa = float(sact[s]);
+        float sa = da * float(int(sact[s]));
         acc0 += mmv_dpsub(wb0 + s * 32u, qaw, da, sa);
         if (has1) { acc1 += mmv_dpsub(wb0 + pc.in_f + s * 32u, qaw, da, sa); }
     }

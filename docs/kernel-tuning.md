@@ -115,13 +115,13 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   `mmv_mw.moe_float` graph) and runs the `f32` build where one is missing. The
   decode and the MTP verify twin share one choice, and agree bit for bit row by
   row in either format. The Q4_K min term and the Q6_K `-32` rebias use the
-  exact integer sum of the lane's codes (one dp4a against ones), not the f16
-  `sact` buffer, so `sact` is not read. Default: `f32` on every device, and no
-  built-in row sets `exp_int8`. It fails its accuracy checks, measured
-  2026-12-21 against the f32 CPU reference, `exp_int8` against `f32` `kq_warp`,
-  on a pre-rename build whose kernel sources equal those of the commit that
-  added the `exp_native_gemv_kq_warp_*` kernels, apart from the `exp_` rename
-  and comment-only edits:
+  exact integer sum of the lane's codes (one dp4a against ones), not the `sact`
+  buffer, so `sact` is not read. Default: `f32` on every device, and no built-in
+  row sets `exp_int8`. It fails its accuracy checks, measured 2026-12-21 against
+  the f32 CPU reference, `exp_int8` against `f32` `kq_warp`, on a pre-rename
+  build whose kernel sources equal those of the commit that added the
+  `exp_native_gemv_kq_warp_*` kernels, apart from the `exp_` rename and
+  comment-only edits:
   - Xe1, gemma3-1b: the TABLE row breaks, prompt 1 decode mean KL 4.1573e-2
     against the row's 2.7e-2 (top-k cos 0.655 against 0.711).
   - MX550, gemma3-1b: prompt 0 decode kl_max against the emulated reference is

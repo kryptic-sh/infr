@@ -6,7 +6,7 @@ use super::forced;
 use super::oracle::Root;
 use super::saved::*;
 use anyhow::Result;
-use infr_core::emulate::order::{BlockSum, Form, Int8Order, Lanes, ReduceOrder, Term};
+use infr_core::emulate::order::{Form, Int8Order, Lanes, ReduceOrder, Term};
 use infr_core::precision::{
     Acc, Act, DispatchSite, DispatchTag, GraphForwards, Inconsistent, KvRead, OpRole, Part, Phase,
     Precision, PrecisionReport, Round, Rounds, UnplacedSite, Untagged, Weight,
@@ -198,7 +198,6 @@ fn report() -> PrecisionReport {
                 term: Term::FmaScaledThenMin,
             },
             form: Form::Written,
-            block_sum: BlockSum::SubgroupTree,
         }),
         rounds: Some(Rounds::F16),
         kv: Some(infr_core::DType::F16),

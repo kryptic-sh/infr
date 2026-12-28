@@ -1,5 +1,4 @@
 use super::*;
-use infr_core::emulate::order::BlockSum;
 
 /// A row of `stems` with a reason, the rest empty.
 fn row(stems: &'static [Stem]) -> Row {
@@ -213,7 +212,6 @@ fn a_declared_order_the_row_does_not_state_fails_the_check() {
         order: lanes.map(|n| ReduceOrder::Int8Lanes {
             order: int8_lanes(n, Term::ScaledThenMinusMin),
             form: Term::ScaledThenMinusMin.form(),
-            block_sum: BlockSum::Elements,
         }),
         ..tagged(kernel, Some(int8(Q8_PLAIN)))
     };

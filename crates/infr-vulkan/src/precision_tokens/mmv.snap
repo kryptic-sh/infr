@@ -261,7 +261,8 @@ native_mmv_q4k_res
 native_mmv_q6k
 native_mmv_q6k_res
   1 call unpackHalf2x16
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_mmv_mrow_iq4nl
 native_mmv_mrow_iq4nl_m16
@@ -459,7 +460,8 @@ native_mmv_mrow_tq1_0_res
   1 const EXACT_DIV_SIGN=0x80000000u
   1 const MAX_SG=8u
   5 qual precise
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_mmv_mrow_q4k_m16_packed_meta
 native_mmv_mrow_q4k_m16_res_packed_meta
@@ -493,7 +495,8 @@ native_mmv_mrow_q5k_res_packed_meta
   1 const EXACT_DIV_SIGN=0x80000000u
   1 const MAX_SG=8u
   5 qual precise
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_mmv_mrow_q4k_m4_fuseq
 native_mmv_mrow_q4k_m4_res_fuseq

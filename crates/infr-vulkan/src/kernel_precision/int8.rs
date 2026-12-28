@@ -9,21 +9,20 @@
 //! for an f16 scale `d` and int8 codes one of which is ±127, so the plain quantizer
 //! (`quant_q8.comp`, [`emulate::quantize`]) gives back exactly those codes and that scale: its
 //! largest magnitude is `127·d`, its scale that over 127 exactly, and each element over that
-//! scale its code exactly, which rounds to itself. Its stored block sum is the f16 of a sum that
-//! is exact in f32 whatever order the GPU adds it in: every partial sum is `d` times an integer
-//! under 2^12, which an f32 holds with `d`'s 11 significant bits. The quantizer still runs on the
-//! GPU, as the routing has it; on these inputs it has nothing to round, so whatever the case
-//! measures is the GEMM's.
+//! scale its code exactly, which rounds to itself. Its stored block sum is the integer sum of
+//! its codes, the same in every order. The quantizer still runs on the GPU, as the routing has it;
+//! on these inputs it has nothing to round, so whatever the case measures is the GEMM's.
 //! [`the_activations_are_a_fixed_point_of_the_plain_quantizer`] checks the fixed point.
 //!
 //! **The reference** is the descriptor's shape in f64: the tag's quantizer applied to the
 //! activations (the codes, the f16 scale `dA` and, where the descriptor says
-//! [`MinSum::Stored`], the f16 block sum `sA`), and the weight decoded into its integer codes and
-//! scales ([`decode`], from the GGUF layouts and checked against the host dequant). Per 32-element
-//! block, `dA·(s₀·I₀ + s₁·I₁) − m·sA`, where `Iₕ` is the exact integer dot of a 16-element half,
-//! `sₕ` its weight scale (one scale for both halves, except Q6_K's two) and `m` the weight's
-//! block minimum (Q4_K's `dmin·mn`). The symmetric formats' kernels have no minimum term, so the
-//! reference takes none either and never reads their stored sum.
+//! [`MinSum::Stored`], the block sum `sA`, the scale times the stored code sum), and the weight
+//! decoded into its integer codes and scales ([`decode`], from the GGUF layouts and checked
+//! against the host dequant). Per 32-element block, `dA·(s₀·I₀ + s₁·I₁) − m·sA`, where `Iₕ` is
+//! the exact integer dot of a 16-element half, `sₕ` its weight scale (one scale for both halves,
+//! except Q6_K's two) and `m` the weight's block minimum (Q4_K's `dmin·mn`). The symmetric
+//! formats' kernels have no minimum term, so the reference takes none either and never reads their
+//! stored sum.
 //!
 //! **The bound.** The integer dots are exact, and so are the weight scales and minima the kernels
 //! form (`d·sc` and `dmin·mn`, an f16 times a small integer). What rounds is the per-block scale

@@ -42,8 +42,7 @@ fn blk_bytes(dt: DType) -> usize {
 const F32_REORDER_TOL: f32 = 1e-4;
 /// The same bound for the int8 column against its own reference: the tree kernel run on the
 /// activation `quant_q8` produced, dequantized on the host (`qa · dact`). What is left is f32
-/// association and, for Q4_K alone, the f16 rounding of the block sums (`sact`) its min term
-/// reads; Q6_K and IQ4_XS take no minimum off.
+/// association.
 const INT8_TOL: f32 = 3e-4;
 /// The int8 column's bound against the f32 tree kernel's output: the activation's per-32-block
 /// int8 rounding sets it.

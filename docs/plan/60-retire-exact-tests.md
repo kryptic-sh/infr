@@ -520,11 +520,10 @@ would break C, and no such failure is on record in the docs read.
 
 - **Calibration of the emulated gate, per kernel** (2)
   `src/kernel_precision/int8_order.rs`:
-  `int8_mmv_reproduces_its_order_bit_for_bit`,
-  `quant_q8_block_sums_are_the_subgroup_adds_tree`: they show that the emulation
-  adds in the order the device does, which is what the gate's narrow bounds rest
-  on. Decided 2026-12-27: they stay exact, with the drivers they hold on named,
-  since the computed bounds rest on them.
+  `int8_mmv_reproduces_its_order_bit_for_bit`: it shows that the emulation adds
+  in the order the device does, which is what the gate's narrow bounds rest on.
+  Decided 2026-12-27: it stays exact, with the drivers it holds on named, since
+  the computed bounds rest on it.
 - **The same, on real models** (6) `tests/gpu_op_tap.rs`:
   `every_int8_linear_with_a_declared_order_is_bit_equal_to_the_emulation_along_a_gemma3_run`,
   `every_int8_linear_with_a_declared_order_is_bit_equal_to_the_emulation_along_a_gemma3_ub32_run`,

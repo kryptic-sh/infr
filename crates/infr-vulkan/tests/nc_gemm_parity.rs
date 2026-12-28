@@ -11,9 +11,9 @@
 //! outputs required (the mmq barrier-race lesson: goldens can't catch intra-dispatch races; see
 //! `mmq_wide_bn_determinism.rs`, the template). The mmq output is checked against a host
 //! reference: `infr_gguf::dequant::dequant_block` weights × the GPU's own downloaded int8
-//! activation codes (the exact-reference trick from `moe_mmq_fp4_parity.rs`). Min-carrying mmq
-//! dtypes (Q4_K/Q5_K/Q4_1/Q5_1 via the f16 `sact` Σx term, Q2_K via its self-computed one) keep
-//! the coarser tolerance the other mmq parity tests carry; symmetric dtypes decompose exactly.
+//! activation codes (the exact-reference trick from `moe_mmq_fp4_parity.rs`), within [`TOL`]:
+//! the minimum term of Q4_K/Q5_K/Q4_1/Q5_1 (from the stored `sact`) and of Q2_K (self-computed)
+//! reads an exact integer sum.
 //! The fma GEMMs' accuracy is not checked here: it is `kernel_precision`'s (case
 //! `float_gemm_fma`, in src/kernel_precision/float_linear.rs), against a bound derived from the
 //! kernel's sum. This file keeps their determinism and that an element offset into the weight
@@ -116,10 +116,14 @@ fn assert_deterministic(be: &VulkanBackend, outs: &[Box<dyn Buffer>], mpad: usiz
     }
 }
 
-fn assert_parity(got: &[f32], want: &[f32], tol: f32, label: &str) {
+/// What the mmq output may differ from the host decomposition by, absolute and relative: float
+/// association alone, the block sums being exact.
+const TOL: f32 = 1e-3;
+
+fn assert_parity(got: &[f32], want: &[f32], label: &str) {
     for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
         assert!(
-            (g - w).abs() < tol + tol * w.abs(),
+            (g - w).abs() < TOL + TOL * w.abs(),
             "{label}: mismatch at row {} col {}: got {g} want {w}",
             i / N,
             i % N
@@ -182,8 +186,7 @@ fn run_mmq(be: &VulkanBackend, dt: DType) {
     assert_deterministic(be, &outs, mpad, &label);
 
     // Host reference over the GPU's ACTUAL quantized activations (download + dequantize the int8
-    // codes) — the dp4a decomposition then matches to float-association noise for symmetric
-    // dtypes; min-carrying ones add the f16 `sact` rounding, hence their coarser tolerance.
+    // codes): the dp4a decomposition matches it to float-association noise.
     let mut cb = vec![0u8; mpad * K];
     be.download(qa.as_ref(), &mut cb).unwrap();
     let mut sb = vec![0u8; mpad * (K / 32) * 2];
@@ -207,10 +210,8 @@ fn run_mmq(be: &VulkanBackend, dt: DType) {
                 .sum();
         }
     }
-    let min_carrying = infr_core::tensor::moe_mmq_needs_sact(dt) || matches!(dt, DType::Q2K);
-    let tol = if min_carrying { 5e-2 } else { 1e-3 };
     let got = download_rows(be, outs[0].as_ref(), mpad);
-    assert_parity(&got, &want, tol, &label);
+    assert_parity(&got, &want, &label);
     if dt == DType::Q4K {
         let mut seen = [[0u16; 2]; 4];
         for block in bank.as_chunks::<144>().0 {

@@ -1199,8 +1199,9 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    /// Quantize f32 activations `a` \[m,k\] → int8 `qa` \[m,k\] + per-32-block f16 `dact`/`sact`
-    /// ([m, k/32]) for the dp4a mmq matmul. (Pass 1 of mmq, reusable standalone.)
+    /// Quantize f32 activations `a` \[m,k\] → int8 `qa` \[m,k\], and per 32-element block the f16
+    /// scale `dact` and the integer code sum `sact` (int16), both \[m, k/32\], for the dp4a mmq
+    /// matmul. (Pass 1 of mmq, reusable standalone.)
     pub fn quant_q8(
         &self,
         a: &dyn Buffer,
@@ -1265,9 +1266,8 @@ impl<'a> Recorder<'a> {
 
     /// [`Self::quant_q8`] with the second code of the two-code activations (`quant_q8.comp`'s
     /// `-DLO`): `qa`/`dact`/`sact` the first code (rounded against the f16 scale it is read with),
-    /// its scale and sum; `qlo` \[m,k\] the second code, in steps of
-    /// `dact / QUANT_Q8_LO_DIV`; `slo` (\[m, k/32\], f32) what `sact` and the second code
-    /// leave of each block's sum, in units of that same step (`dact / QUANT_Q8_LO_DIV`).
+    /// its scale and code sum; `qlo` \[m,k\] the second code, in steps of
+    /// `dact / QUANT_Q8_LO_DIV`; `slo` (\[m, k/32\], f32) each block's sum of second codes.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant"

@@ -7,6 +7,7 @@
 // pre-quantized to int8 per 32-block (qa/dact/sact from quant_q8); the weight is decoded ONCE per
 // tile into shared. w_base = expert·stride. Register-blocked 64×64 tile, TM×TN=4×4 outputs/thread
 // (RADV int8 WMMA hangs → scalar dp4a). Requires n%64, k%32 (=Q5_K sub-block).
+#extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -52,7 +53,7 @@ layout(push_constant) uniform PC { uint m; uint n; uint k; uint w_base; } pc;
 #endif
 layout(binding = 0) readonly buffer QA { uint qa[]; };          // [m, k/4] packed int8 activations
 layout(binding = 1) readonly buffer DA { float16_t dact[]; };   // [m, nblk]
-layout(binding = 2) readonly buffer SA { float16_t sact[]; };   // [m, nblk]
+layout(binding = 2) readonly buffer SA { int16_t sact[]; };   // [m, nblk]
 #if !defined(PAGED) && !defined(STREAMED)
 layout(binding = 3) readonly buffer WB { uint nw[]; };          // stacked Q5_K weight bytes
 #endif
@@ -232,7 +233,7 @@ void main() {
         float sval[TM];
         [[unroll]] for (uint i = 0u; i < TM; i++) {
             dval[i] = float(dact[(wgRow + tr * TM + i) * nblk + blk]);
-            sval[i] = float(sact[(wgRow + tr * TM + i) * nblk + blk]);
+            sval[i] = dval[i] * float(int(sact[(wgRow + tr * TM + i) * nblk + blk]));
         }
         [[unroll]] for (uint j = 0u; j < TN; j++) {
             float dl = Bdl[tc * TN + j];

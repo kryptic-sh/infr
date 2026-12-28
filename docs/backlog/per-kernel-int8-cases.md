@@ -33,10 +33,10 @@ them that state an order are held bit for bit by
   and fused (`mmv_mw.fuse_quant`) quantizers have no case; their parity tests
   (`two_code_gemms_match_the_exact_dot`,
   `expert_gemm_hi_matches_its_decomposition`, `quant_q8_*`) keep their own
-  bounds. The `quant_q8` row's case is S5h's `moe_quant` (codes and scales bit
-  for bit, `sact` to its bound), and
-  `quant_q8_block_sums_are_the_subgroup_adds_tree` holds its `sact` bit for bit,
-  both on inputs that are not its fixed points.
+  bounds. The `quant_q8` row's case is S5h's `moe_quant` (codes, scales and sums
+  bit for bit), and `quant_q8_block_sums_are_the_code_sums` holds its `sact` on
+  blocks whose sum of elements is past f16's range, both on inputs that are not
+  its fixed points.
 - The accuracy workarounds [`accuracy-workarounds`](accuracy-workarounds.md)
   lists for S5e were not judged. `quant_q8.experts_hi` and `gemm.mmq_lo` need
   cases for the outlier and two-code quantizers first. `exact_div.glsl` needs a
@@ -68,20 +68,3 @@ them that state an order are held bit for bit by
   `native_gemm_mmq_q4_0_lo` and `native_gemm_mmq_iq4_xs_lo` are held by the
   exact-dot test's fixed limits (`two_code_gemms_match_the_exact_dot`) rather
   than a tolerance case.
-- **Finding, not verified on a GPU:** the stored activation block sum `sA`
-  (`sact`) is an f16, and a block whose sum is past 65504 in magnitude stores
-  infinity, as `quant_q8.comp`'s own comment says (its `-DLO` notes) and the
-  host quantizer `emulate::quantize` does (S5e's first measurement inputs hit
-  it: two codes of 127 at a scale of 8192). The shaders that bind it (a grep for
-  `sact`), for the formats with a minimum term (Q4_K, Q5_K, Q4_1 and Q5_1):
-  `native_mmv_mrow`, `native_mmv_mw`, `native_mmv`, `native_mmv_id_q4_k`, the
-  `mmq` builds of those formats and `native_gemm_mmq_wide`,
-  `native_gemm_dp4a_kq` and `native_gemm_i8cm_kq` (through `kq_stage.glsl`).
-  Q2_K's minimums take exact integer sums instead. The term is `m·sA`, so the
-  output is infinite, or NaN where two infinities meet, and a zero minimum does
-  not protect it: `0 · inf` is NaN. The symmetric formats' kernels take no
-  minimum term and never read it, and the fused-quantizer GEMV
-  (`native_mmv_mrow`'s `fuse_quant`) keeps `sa` in f32. Real activations reach
-  it only with a block sum past 65504, a mean magnitude near 2047 over the 32
-  elements. To confirm: a GPU case with one such block through
-  `native_gemm_mmq_q4k_streamed`, with a zero and a nonzero minimum.

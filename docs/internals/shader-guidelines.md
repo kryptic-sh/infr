@@ -118,8 +118,8 @@ Known issue:
   [`mla-sg-batch-order`](../backlog/mla-sg-batch-order.md) lists the kernels
   that use `precise` with `fma`. What Mesa does with an `fma`, and how far
   `precise` reaches, are in [`math.md`](math.md).
-- Use bit-level `f16_round` / `f16_ceil` where exact half-float rounding is
-  required.
+- Use bit-level `f16_ceil` / `f16_read_ceil` (`quant_q8.comp`) where exact
+  half-float rounding is required.
 - Keep global `const` initializers to plain literals: never use
   `uintBitsToFloat(...)` in a global `const` (older `glslc` builds in CI reject
   it).

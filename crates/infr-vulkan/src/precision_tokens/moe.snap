@@ -130,7 +130,8 @@ native_gemm_mmq_q5k_xpg
   1 const BN=64u
   1 const TM=4u
   1 const TN=4u
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_mmq_q4_1_xp32
 native_gemm_mmq_q4_1_xpg32
@@ -146,7 +147,8 @@ native_gemm_mmq_q5k_xpg32
   1 const BN=64u
   1 const TM=4u
   1 const TN=4u
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_mmq_q4k_xp128
   1 call unpackHalf2x16
@@ -155,7 +157,8 @@ native_gemm_mmq_q4k_xp128
   1 const BN=128u
   1 const TM=4u
   1 const TN=4u
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_mmq_q4k_xp32w
   1 call unpackHalf2x16
@@ -164,7 +167,8 @@ native_gemm_mmq_q4k_xp32w
   1 const BN=128u
   1 const TM=4u
   1 const TN=4u
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_gemm_mmq_q5_0_xp
 native_gemm_mmq_q5_0_xpg
@@ -360,12 +364,14 @@ native_mmv_idm_q6k_sg16
 native_mmv_idm_q8_0
 native_mmv_idm_q8_0_sg16
   1 call unpackHalf2x16
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 
 native_mmv_idm_q4k
 native_mmv_idm_q4k_sg16
 native_mmv_idm_q5k
 native_mmv_idm_q5k_sg16
   2 call unpackHalf2x16
-  2 type float16_t
+  1 type float16_t
+  1 type int16_t
 

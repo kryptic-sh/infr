@@ -187,7 +187,7 @@ impl<'a> Recorder<'a> {
     /// f16 coopmat, packed int8 dot present — Intel Arc/ANV, integrated GPUs) and for a streamed
     /// Q4_K Linear on a coopmat device that no warp tile covers. Builds come from
     /// `crate::kernels::native_gemm_mmq_dense_spv`: activations pre-quantized via `quant_q8`, `c`
-    /// is `ceil(m/64)*64` rows, requires `n%64`, `k%32`. `sact` (the per-32-block Σx term) is
+    /// is `ceil(m/64)*64` rows, requires `n%64`, `k%32`. `sact` (the per-32-block code sum) is
     /// always passed but bound ONLY for the min-carrying dtypes
     /// (`infr_core::tensor::moe_mmq_needs_sact` — the same SSOT the `_xp` expert dispatch uses;
     /// Q2_K self-computes its narrower Σx in-shader). Same arena-by-address convention as

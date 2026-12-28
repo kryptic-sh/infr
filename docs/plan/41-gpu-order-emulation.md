@@ -117,8 +117,7 @@ call). The new module holds:
 - **descriptors** as plain data: `ReduceOrder`, with one variant per reduction
   shape (the lane tree, `Dot8`, the sequential and split-K fma, the coopmat
   units, the int8 lanes with their block term, the attention shape, the norm's
-  row sum, the quantizer's block sum), added by the slice that first declares
-  each; today only `Int8Lanes`;
+  row sum), added by the slice that first declares each; today only `Int8Lanes`;
 - **evaluators**: the host f32 arithmetic of each descriptor, the code that is
   in the harness today, moved, not rewritten.
 

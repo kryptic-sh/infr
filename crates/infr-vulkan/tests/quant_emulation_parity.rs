@@ -21,15 +21,11 @@
 //!   2) or away from it (3.5 gives 4). Half-away, half-toward-zero, half-up and truncation each
 //!   get one kind wrong, so equality of the row's codes tells them from `roundEven`; the row must
 //!   hold at least `MIN_TIES_PER_KIND` ties of each kind, so the check cannot pass by not running.
-//! - **A block's sum** (`sact`) is a subgroup reduction on the GPU, in an order the emulation does
-//!   not reproduce: where no code moved and the scale is the host's, a stored sum may differ by one
-//!   f16 step only where the emulation's f32 sum lies within what reordering can move it of the
-//!   midpoint between the two (`sums_close`; its moved-code and scale terms are zero here, as the
-//!   codes and scales are equal).
+//! - **A block's sum** (`sact`) is the integer sum of its codes, equal to the emulation's codes'.
 //! - **The outlier's remainder** (`hres`) differs by f32 rounding of `v - q * d` only (the codes and
 //!   scale are equal); its lane is a comparison, and equal.
-//! - **The two-code build's second code** (`qlo`) equals the emulation's too; `slo`, with the sum
-//!   it corrects, is held to the reordering bound.
+//! - **The two-code build's second code** (`qlo`) equals the emulation's too, and `slo`, their
+//!   sum, bit for bit.
 //!
 //! The rows after the tie row repeat a block whose scale is not a power of two and whose elements
 //! are `(k + 0.5)` scales, so the host's product `v * (1 / d)` is within a few ULP of a tie: a
@@ -44,9 +40,9 @@
 //! Run: `INFR_DEV=Vulkan0 cargo test -p infr-vulkan --test quant_emulation_parity -- --ignored`
 use half::f16;
 use infr_core::backend::{Backend, Buffer, BufferUsage};
-use infr_core::emulate::{self, BLOCK, LO_DIV, Quantized};
+use infr_core::emulate::{self, BLOCK, Quantized};
 use infr_core::precision::{Int8Block, Int8Quant, Int8Variant, QRound, ScaleType};
-use infr_testkit::bound::{F32_UNIT as U, gamma};
+use infr_testkit::bound::F32_UNIT as U;
 use infr_vulkan::VulkanBackend;
 
 const PLAIN: Int8Quant = Int8Quant {
@@ -212,44 +208,19 @@ fn f32s(bytes: &[u8]) -> Vec<f32> {
         .collect()
 }
 
-/// How far apart two f32 sums of block `b`'s `d·code` terms, each added in its own order, can
-/// lie: each within `γ(n−1)·Σ|d·code|` of the exact sum, so twice that. `d` is bounded above from
-/// the stored scale (within half an f16 step of it, or exactly it after `f16_read_ceil`).
-fn reorder_bound(q: &Quantized, b: usize) -> f64 {
-    let d = f64::from(q.dact[b].abs()) * (1.0 + 2f64.powi(-10)) + 2f64.powi(-24);
-    let codes = &q.codes[b * BLOCK..(b + 1) * BLOCK];
-    let mag: f64 = codes.iter().map(|&c| d * f64::from(c).abs()).sum();
-    2.0 * gamma(BLOCK - 1) * mag
-}
-
-/// The GPU's stored block sums `got` against the emulation's `want`. The codes and scales are
-/// equal, so each sum is equal, or one f16 step apart only where the emulation's f32 sum lies
-/// within [`reorder_bound`] of the midpoint between the two, the one place a reordered sum can
-/// round the other way. Returns how many differ.
-fn sums_close(what: &str, got: &[f32], want: &Quantized) -> usize {
-    let mut differ = 0;
-    for (b, (&g, &w)) in got.iter().zip(&want.sact).enumerate() {
-        if g.to_bits() == w.to_bits() {
-            continue;
-        }
-        differ += 1;
-        let (gb, wb) = (f16::from_f32(g).to_bits(), f16::from_f32(w).to_bits());
-        // Between f16's largest value and inf the rounding boundary is 65520, not their mean.
-        let mid = if g.is_infinite() || w.is_infinite() {
-            65520f64.copysign(f64::from(g))
-        } else {
-            (f64::from(g) + f64::from(w)) / 2.0
-        };
-        let off = (f64::from(want.sum[b]) - mid).abs();
-        let bound = reorder_bound(want, b);
-        assert!(
-            gb.abs_diff(wb) == 1 && (gb ^ wb) & 0x8000 == 0 && off <= bound,
-            "{what} block {b}: GPU {g} against emulation {w} (f32 sum {}), {off:e} from their \
-             midpoint, past the reordering bound {bound:e}",
-            want.sum[b]
-        );
-    }
-    differ
+/// The GPU's stored block sums (int16, as downloaded) against the sum of `codes`, the emulation's.
+fn sums_equal(what: &str, got: &[u8], codes: &[i8]) {
+    let got: Vec<i32> = got
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&c| i32::from(i16::from_le_bytes(c)))
+        .collect();
+    let want: Vec<i32> = codes
+        .chunks(BLOCK)
+        .map(|b| b.iter().map(|&c| i32::from(c)).sum())
+        .collect();
+    assert_eq!(got, want, "{what} differs from the emulation's code sums");
 }
 
 /// Every stored scale of `got` equal to `want`'s, bit for bit.
@@ -316,7 +287,6 @@ fn emulate_rows(q: Int8Quant, rows: &[Vec<f32>]) -> Quantized {
                 a.codes.extend(e.codes);
                 a.dact.extend(e.dact);
                 a.sact.extend(e.sact);
-                a.sum.extend(e.sum);
                 a.hres.extend(e.hres);
                 a.qlo.extend(e.qlo);
                 a.slo.extend(e.slo);
@@ -408,10 +378,10 @@ fn the_gpu_quantizers_match_their_emulation() {
         tie_row_holds_both_kinds(&format!("{name}: codes"), &x, &want.codes);
         let got_dact = f16s(&download(&be, dact.as_ref(), nblk * 2));
         scales_equal(&format!("{name}: dact"), &got_dact, &want.dact);
-        let differ = sums_close(
+        sums_equal(
             &format!("{name}: sact"),
-            &f16s(&download(&be, sact.as_ref(), nblk * 2)),
-            &want,
+            &download(&be, sact.as_ref(), nblk * 2),
+            &want.codes,
         );
         let mut split = 0;
         if outlier {
@@ -442,8 +412,7 @@ fn the_gpu_quantizers_match_their_emulation() {
             assert!(split >= 5, "the outlier rows split too few blocks: {split}");
         }
         eprintln!(
-            "{name}: {nblk} blocks, {split} split, codes and scales equal the emulation's, \
-             {differ} sums differ"
+            "{name}: {nblk} blocks, {split} split, codes, scales and sums equal the emulation's"
         );
     }
 
@@ -491,32 +460,15 @@ fn the_gpu_quantizers_match_their_emulation() {
     // arithmetic on equal codes and scale.
     let got_qlo = codes(&download(&be, qlo.as_ref(), m * K));
     codes_equal("two-code: second codes", &got_qlo, &want.qlo);
-    let got_sact = f16s(&download(&be, sact.as_ref(), nblk * 2));
-    let differ = sums_close("two-code: sact", &got_sact, &want);
-    // `slo` is the second codes' sum (exact) plus `LO_DIV·(s − sact)/dread`: a reordered f32 sum
-    // `s` moves it by `LO_DIV/dread` times the reordering bound, besides the f32 rounding of
-    // that term and of the sum.
-    let got_slo = f32s(&download(&be, slo.as_ref(), nblk * 4));
-    let mut slo_differ = 0;
-    for b in 0..nblk {
-        let (g, w) = (f64::from(got_slo[b]), f64::from(want.slo[b]));
-        if g.to_bits() == w.to_bits() {
-            continue;
-        }
-        slo_differ += 1;
-        let dread = f64::from(want.dact[b]);
-        let bound_s = reorder_bound(&want, b);
-        let rounding = 4.0 * U * (g.abs() + w.abs());
-        let bound = LO_DIV as f64 * bound_s / dread + rounding;
-        assert!(
-            (g - w).abs() <= bound,
-            "two-code: block {b}'s slo {g} against {w}, past the reordering bound {bound:e}"
-        );
-    }
-    eprintln!(
-        "two-code: codes and scales equal the emulation's, {differ} sums differ, {slo_differ} slo \
-         values differ"
+    sums_equal(
+        "two-code: sact",
+        &download(&be, sact.as_ref(), nblk * 2),
+        &want.codes,
     );
+    let got_slo = f32s(&download(&be, slo.as_ref(), nblk * 4));
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&got_slo), bits(&want.slo), "two-code: slo");
+    eprintln!("two-code: codes, scales and sums equal the emulation's");
 
     // The row build.
     let q = Int8Quant {

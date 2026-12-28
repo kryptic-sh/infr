@@ -42,7 +42,7 @@ use crate::recorder::FLASH_KV_TILE;
 use crate::tuning::{DeviceFacts, arch_name, driver_name};
 use ash::vk;
 use infr_core::DType;
-use infr_core::emulate::order::{BlockSum, Form, HalfFused, Int8Order, ReduceOrder, Term};
+use infr_core::emulate::order::{Form, HalfFused, Int8Order, ReduceOrder, Term};
 use infr_core::graph::{Graph, Op};
 use infr_core::precision::{
     Acc, Act, DispatchSite, DispatchTag, GraphForwards, Inconsistent, Int8Block, Int8Quant,
@@ -608,9 +608,6 @@ pub struct Int8Reading {
     with_min: Form,
     /// The two-scale term (Q6_K).
     halves: Form,
-    /// The order `quant_q8`'s subgroup add sums a block's stored sum in, measured by
-    /// `quant_q8_block_sums_are_the_subgroup_adds_tree`.
-    pub(crate) block_sum: BlockSum,
 }
 
 /// RADV's reading on RDNA2: every multiply-add of the accumulate fused.
@@ -629,7 +626,6 @@ pub const RADV_RDNA2: Int8Reading = Int8Reading {
         inner: HalfFused::Second,
         outer_fused: true,
     },
-    block_sum: BlockSum::SubgroupTree,
 };
 
 /// RADV's reading on RDNA3: the forms and the tree of [`RADV_RDNA2`].
@@ -658,11 +654,7 @@ impl Int8Reading {
             (Term::HalvesThenScale, false) => self.halves,
             _ => return None,
         };
-        Some(ReduceOrder::Int8Lanes {
-            order,
-            form,
-            block_sum: self.block_sum,
-        })
+        Some(ReduceOrder::Int8Lanes { order, form })
     }
 }
 

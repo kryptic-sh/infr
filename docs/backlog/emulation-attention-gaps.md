@@ -53,29 +53,11 @@
     tests use the synthetic llama, whose head size of 64 makes the score scale a
     power of two, so `q_scaled` is flipped only by `infr_cpu::attn_emu`'s unit
     tests.
-- **Stored-sum min term (S3c1): what is not run.** Held to the GPU with the
-  plain quantizer by `int8_min_sum_parity` for Q4_K, Q5_K, Q4_1, Q5_1 and Q2_K:
-  on the RX 7900 XTX under the AMD Windows driver (2026-12-07) for
-  `native_mmv_mrow_*` and `native_gemm_i8cm_*` (not Q5_1 on the GEMM: its 64-row
-  prefill took an f16 one), and at `45e1b02c` (2026-12-23, RADV) on the RX 9060
-  XT (Mesa 26.3.1) for `native_mmv_mrow_*_m4` at m=1, no int8 GEMM there, and on
-  a Raphael iGPU (Mesa 26.3.1) for `native_mmv_mrow_*_o4_m4*` at m=1 and
-  `native_gemm_mmq_*` at m=64. Under Mesa 26.3.2 it compared the same kernels on
-  another Raphael iGPU, and on an RX 7900 XTX `native_mmv_mrow_*_m4` at m=1, no
-  int8 GEMM there. Plan 23 S5e's Q4_K cases also hold `native_mmv_mrow_*`,
-  `native_gemm_i8cm_*`, `native_gemm_mmq_q4k_streamed` and
-  `native_gemm_dp4a_q4k` (XTX and Raphael iGPU). Not run: the outlier and
-  two-code quantizers' `hres` / `slo` terms in `Quantized::min_sum` (CPU known
-  answers only), the fused-quant GEMV, `native_mmv`, `native_mmv_mw`,
-  `native_gemm_mmq_wide`, the expert MMQ and id GEMVs, and a real routed-expert
-  model (the MoE arm's correction is covered by the CPU unit test on a Q4_1
-  synthetic FFN, paged expert banks not at all). Nothing catches a wrong
-  `MinSum` declaration on the kernels that are not held per kernel.
-- **What dominates the whole-model distance is not established.** The min term
-  does not show over a whole model (`docs/testing/gpu-tolerance.md`, "The
-  emulated reference", has the figures), although per op it cuts the distance
-  eightfold. Measuring it per op along a real run (each op's GPU output against
-  the emulation on the GPU's own inputs) would say.
+- **What dominates the whole-model distance is not established.** A guess that
+  nobody has measured: the order of each sum, whose last bits can flip a
+  quantizer's codes, and a flipped code moves everything after it. Measuring it
+  per op along a real run (each op's GPU output against the emulation on the
+  GPU's own inputs) would say.
 - **What plan 23 S4 leaves (2026-12-08).** The CPU proving ground
   (`cpu_emulation.rs`, `docs/internals/cpu-activations.md`) asserts the
   whole-model distance on Q4_K and Q6_K only; the other formats flip a quantizer

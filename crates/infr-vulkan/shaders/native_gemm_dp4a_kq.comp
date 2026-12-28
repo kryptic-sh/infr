@@ -50,7 +50,7 @@ layout(push_constant) uniform PC {
 } pc;
 layout(binding = 0) readonly buffer QA { uvec4 qa4[]; };       // [m, k] int8, 16 per uvec4
 layout(binding = 1) readonly buffer DA { float16_t dact[]; };  // [m, k/32]
-layout(binding = 2) readonly buffer SA { float16_t sact[]; };  // [m, k/32]
+layout(binding = 2) readonly buffer SA { int16_t sact[]; };  // [m, k/32]
 // -DACT_LO (the non-coopmat tier's two-code activations, the tuning parameter `gemm.mmq_lo`): a second int8
 // code per activation with its own scale and sum (quant_q8.comp's `-DLO`), dotted against the same
 // staged weight blocks, so the weight is read once for both codes.

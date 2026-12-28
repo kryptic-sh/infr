@@ -17,6 +17,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`kimi-k2` pre-tokenizer (`Kimi-K2` / `Kimi-K2.5`)** mapped in
+  `BPE_PRE_TYPES` (`KIMI_K2_PRE_RE`) without a GPT-2 fallback warning, matching
+  llama.cpp's `unicode_regex_split_custom_kimi_k2` splits (including Han-block
+  exclusion, non-case-split non-Han letter runs, trailing contractions, and
+  optional `tokenizer.ggml.merges` when loading `kimi-k2` GGUFs) and verified
+  against `llama.cpp`'s EOG markers (`<|im_end|>`, `[EOT]`, `[EOS]`). No real
+  Kimi-K2 / Kimi-K2.5 GGUF was available locally to check token IDs end-to-end.
 - **`mistral3`** (Ministral 3, Mistral Small 3.1/3.2, Devstral Small) loads:
   YaRN with its log multiplier and every `rope.scaling` knob llama.cpp reads for
   it, `rope_freqs.weight`, optional `attn_output.bias`, and the query

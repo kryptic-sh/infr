@@ -10,6 +10,8 @@ use tokio::sync::Semaphore;
 struct Route {
     path: &'static str,
     body: fn(&str, &str) -> String,
+    /// A body extra rejected before generation (bad parameter type or value).
+    bad_body: &'static str,
     /// Whether it takes `stream: true`.
     streams: bool,
     /// Whether its stream opens before the request has a slot, so that the wait for one ends in
@@ -30,6 +32,7 @@ const ROUTES: &[Route] = &[
         body: |model, extra| {
             format!(r#"{{"model":"{model}","messages":[{{"role":"user","content":"hi"}}]{extra}}}"#)
         },
+        bad_body: r#","max_tokens":-5"#,
         streams: true,
         opens_early: false,
         finished: r#""finish_reason":"stop""#,
@@ -40,6 +43,7 @@ const ROUTES: &[Route] = &[
     Route {
         path: TEXT,
         body: |model, extra| format!(r#"{{"model":"{model}","prompt":"Once"{extra}}}"#),
+        bad_body: r#","max_tokens":-5"#,
         streams: true,
         opens_early: false,
         finished: r#""finish_reason":"stop""#,
@@ -54,12 +58,24 @@ const ROUTES: &[Route] = &[
                 r#"{{"model":"{model}","max_tokens":16,"messages":[{{"role":"user","content":"hi"}}]{extra}}}"#
             )
         },
+        bad_body: r#","max_tokens":-5"#,
         streams: true,
         opens_early: true,
         finished: r#""type":"message_stop""#,
         too_long: "prompt is too long",
         internal: "api_error",
         cut: r#""stop_reason":"max_tokens""#,
+    },
+    Route {
+        path: "/v1/responses",
+        body: |model, extra| format!(r#"{{"model":"{model}","input":"hi"{extra}}}"#),
+        bad_body: r#","max_output_tokens":-5"#,
+        streams: false,
+        opens_early: false,
+        finished: "",
+        too_long: "context_length_exceeded",
+        internal: "server_error",
+        cut: r#""status":"incomplete""#,
     },
 ];
 
@@ -82,11 +98,12 @@ impl Queue {
 /// One way a generation request ends.
 #[derive(Clone, Copy)]
 enum Way {
-    /// The client stays for a reply holding `says`.
+    /// The client stays for a reply holding `says`. `use_bad_body` appends `route.bad_body`.
     Replied {
         script: fn() -> Script,
         model: &'static str,
         extra: &'static str,
+        use_bad_body: bool,
         says: &'static str,
     },
     /// The server hosts the model without a generator.
@@ -119,6 +136,7 @@ fn replied(name: &'static str, script: fn() -> Script, says: &'static str) -> En
             script,
             model: "m",
             extra: "",
+            use_bad_body: false,
             says,
         },
         counted: [Counted::FAILED; 2],
@@ -133,6 +151,7 @@ fn refused(name: &'static str, extra: &'static str, says: &'static str) -> Endin
             script: Script::default,
             model: "m",
             extra,
+            use_bad_body: false,
             says,
         },
         counted: [Counted::FAILED; 2],
@@ -155,6 +174,7 @@ fn endings() -> Vec<Ending> {
             script: Script::default,
             model,
             extra: "",
+            use_bad_body: false,
             says: "Hello",
         };
         counted(name, way, [Counted::OK; 2])
@@ -163,11 +183,18 @@ fn endings() -> Vec<Ending> {
         answered("answered", "m"),
         answered("unknown model", "nope"),
         refused("refused parameter", r#","temperature":3"#, "temperature"),
-        refused(
-            "refused body",
-            r#","max_tokens":-5"#,
-            "invalid_request_error",
-        ),
+        Ending {
+            name: "refused body",
+            way: Way::Replied {
+                script: Script::default,
+                model: "m",
+                extra: "",
+                use_bad_body: true,
+                says: "invalid_request_error",
+            },
+            counted: [Counted::FAILED; 2],
+            only: None,
+        },
         replied(
             "over-long prompt",
             || Script {
@@ -331,6 +358,12 @@ async fn end(route: &Route, way: Way, stream: bool) -> (AppState, Router) {
     };
     let router = build_router(state.clone());
     let (model, extra) = match way {
+        Way::Replied {
+            model,
+            extra: _,
+            use_bad_body: true,
+            ..
+        } => (model, route.bad_body),
         Way::Replied { model, extra, .. } => (model, extra),
         _ => ("m", ""),
     };
@@ -478,7 +511,9 @@ async fn every_ending_is_counted_on_every_route_streamed_or_not() {
 fn every_route_that_generates_has_a_row_here() {
     let rows = ROUTES.iter().map(|r| r.path).collect();
     let mut generating = post_routes();
-    // It only counts: `messages` tests its counting.
+    // They only count: each route family tests its counting.
     generating.remove("/v1/messages/count_tokens");
+    generating.remove("/v1/responses/input_tokens");
+    generating.remove("/v1/chat/completions/input_tokens");
     assert_eq!(generating, rows);
 }

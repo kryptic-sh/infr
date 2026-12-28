@@ -1,0 +1,162 @@
+//! The OpenAI Responses API reply body (`response` object, `output` items and `usage`).
+
+use serde::Serialize;
+use serde_json::Value;
+
+use super::reasoning;
+use crate::{
+    ChatOutcome, Finish, ReqCtx,
+    oai::tool_call_id,
+    turn::{Part, Turn},
+};
+
+#[derive(Debug, Serialize)]
+pub(super) struct ResponseReply {
+    pub id: String,
+    pub object: &'static str,
+    pub created_at: i64,
+    pub status: &'static str,
+    pub error: Option<Value>,
+    pub incomplete_details: Option<IncompleteDetails>,
+    pub model: String,
+    pub output: Vec<OutputItem>,
+    pub parallel_tool_calls: bool,
+    pub store: bool,
+    pub usage: ResponseUsage,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct IncompleteDetails {
+    pub reason: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(super) enum OutputItem {
+    Reasoning {
+        id: String,
+        status: &'static str,
+        summary: Vec<Value>,
+        encrypted_content: String,
+    },
+    Message {
+        id: String,
+        status: &'static str,
+        role: &'static str,
+        content: Vec<OutputContent>,
+    },
+    FunctionCall {
+        id: String,
+        status: &'static str,
+        call_id: String,
+        name: String,
+        arguments: String,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(super) enum OutputContent {
+    OutputText {
+        text: String,
+        annotations: Vec<Value>,
+    },
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct ResponseUsage {
+    pub input_tokens: u32,
+    pub input_tokens_details: InputTokensDetails,
+    pub output_tokens: u32,
+    pub output_tokens_details: OutputTokensDetails,
+    pub total_tokens: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct InputTokensDetails {
+    pub cached_tokens: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct OutputTokensDetails {
+    pub reasoning_tokens: u32,
+}
+
+impl ResponseUsage {
+    fn from_outcome(outcome: &ChatOutcome) -> Self {
+        Self {
+            input_tokens: outcome.prompt_tokens,
+            input_tokens_details: InputTokensDetails {
+                cached_tokens: outcome.cached_tokens,
+            },
+            output_tokens: outcome.completion_tokens,
+            output_tokens_details: OutputTokensDetails {
+                reasoning_tokens: outcome.reasoning_tokens,
+            },
+            total_tokens: outcome
+                .prompt_tokens
+                .saturating_add(outcome.completion_tokens),
+        }
+    }
+}
+
+/// Build a [`ResponseReply`] from a completed or truncated [`Turn`].
+pub(super) fn response(ctx: ReqCtx, turn: Turn, parallel_tool_calls: bool) -> ResponseReply {
+    let (status, incomplete_details) = match turn.finish {
+        Finish::Length | Finish::ContextFull => (
+            "incomplete",
+            Some(IncompleteDetails {
+                reason: "max_output_tokens",
+            }),
+        ),
+        Finish::Stop | Finish::StopSequence(_) | Finish::ToolCalls => ("completed", None),
+    };
+    let tail = ctx.cid.strip_prefix("resp_").unwrap_or(&ctx.cid);
+    let mut call_idx = 0usize;
+    let output = turn
+        .parts
+        .into_iter()
+        .enumerate()
+        .map(|(item_idx, part)| match part {
+            Part::Reasoning(text) => OutputItem::Reasoning {
+                id: format!("rs_{tail}_{item_idx}"),
+                status,
+                summary: Vec::new(),
+                encrypted_content: reasoning::encode(&text),
+            },
+            Part::Text(text) => OutputItem::Message {
+                id: format!("msg_{tail}_{item_idx}"),
+                status,
+                role: "assistant",
+                content: vec![OutputContent::OutputText {
+                    text,
+                    annotations: Vec::new(),
+                }],
+            },
+            Part::ToolCall { name, arguments } => {
+                let item = OutputItem::FunctionCall {
+                    id: format!("fc_{tail}_{item_idx}"),
+                    status: "completed",
+                    call_id: tool_call_id(&ctx.cid, call_idx),
+                    name,
+                    arguments,
+                };
+                call_idx += 1;
+                item
+            }
+        })
+        .collect();
+    ResponseReply {
+        id: ctx.cid,
+        object: "response",
+        created_at: ctx.created,
+        status,
+        error: None,
+        incomplete_details,
+        model: ctx.model_id,
+        output,
+        parallel_tool_calls,
+        store: false,
+        usage: ResponseUsage::from_outcome(&turn.outcome),
+    }
+}

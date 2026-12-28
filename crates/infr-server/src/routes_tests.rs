@@ -62,6 +62,27 @@ const ROWS: &[Row] = &[
     },
     Row {
         method: "POST",
+        path: "/v1/chat/completions/input_tokens",
+        keyed: true,
+        host_checked: true,
+        body: Some(r#"{"model":"m","messages":[{"role":"user","content":"hi"}]}"#),
+    },
+    Row {
+        method: "POST",
+        path: "/v1/responses",
+        keyed: true,
+        host_checked: true,
+        body: Some(r#"{"model":"m","input":"hi"}"#),
+    },
+    Row {
+        method: "POST",
+        path: "/v1/responses/input_tokens",
+        keyed: true,
+        host_checked: true,
+        body: Some(r#"{"model":"m","input":"hi"}"#),
+    },
+    Row {
+        method: "POST",
         path: "/v1/messages",
         keyed: true,
         host_checked: true,

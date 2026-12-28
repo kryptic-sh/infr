@@ -44,6 +44,69 @@ pub trait Prompt: Send + 'static {
     }
 }
 
+/// A prompt that is only counted: one that does not fit is counted like any other, as the count
+/// is what a client shortens it by.
+pub struct CountOnly<P>(pub P);
+
+impl<P: Prompt> Prompt for CountOnly<P> {
+    type Ready = P::Ready;
+
+    fn size(&self) -> (usize, usize) {
+        self.0.size()
+    }
+
+    fn prepare(
+        &self,
+        engine: &dyn ChatGenerator,
+        params: &GenParams,
+    ) -> anyhow::Result<Option<Counted<P::Ready>>> {
+        let counted = self.0.prepare(engine, params)?;
+        Ok(counted.map(|c| Counted { max: None, ..c }))
+    }
+}
+
+/// What [`count_tokens`] returns: the prompt's token count, plus the request id and routed
+/// model for route-specific warnings.
+pub struct CountedPrompt {
+    pub input_tokens: u32,
+    pub req_id: u64,
+    pub model_id: String,
+}
+
+/// Count the prompt's tokens without generating: admit and prepare it with no context ceiling,
+/// mark the request answered, and return its prompt token count.
+pub async fn count_tokens(
+    state: &AppState,
+    headers: &HeaderMap,
+    endpoint: Endpoint,
+    model: &str,
+    parsed: Result<(GenParams, crate::chat::ChatPrompt), Failure>,
+) -> Result<CountedPrompt, Failure> {
+    let asked = Asked {
+        model,
+        stream: false,
+        stream_options: None,
+    };
+    let parsed = parsed.map(|(params, prompt)| (params, CountOnly(prompt)));
+    let Admitted { ctx, ready, .. } = admit(state, headers, endpoint, asked, parsed).await?;
+    let Some(ready) = ready else {
+        ctx.count.failed();
+        tracing::error!(req = ctx.id, "this model's backend cannot count a prompt");
+        return Err(Failure::internal(ctx.id));
+    };
+    ctx.count.answered();
+    tracing::info!(
+        req = ctx.id,
+        prompt_tokens = ready.prompt_tokens,
+        "tokens counted"
+    );
+    Ok(CountedPrompt {
+        input_tokens: ready.prompt_tokens,
+        req_id: ctx.id,
+        model_id: ctx.model_id,
+    })
+}
+
 /// A counted prompt.
 pub struct Counted<T> {
     pub tokens: u32,

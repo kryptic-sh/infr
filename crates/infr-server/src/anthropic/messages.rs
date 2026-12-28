@@ -54,7 +54,7 @@ pub async fn messages_handler(
         return stream::reply(entry, ready, prompt_tokens, prompt, params, ctx);
     }
     let stop = params.stop.clone();
-    match run_turn(&entry, ready, prompt, params, &ctx).await {
+    match run_turn(&entry, ready, prompt, params, &ctx, CHAT_INPUT).await {
         Ok(turn) => Json(reply::message(ctx.cid, ctx.model_id, turn, &stop)).into_response(),
         Err(failure) => error::response(&failure),
     }

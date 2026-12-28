@@ -12,9 +12,12 @@
 //!   GET  /metrics               -> Prometheus text exposition (see `metrics`)          (auth)
 //!   GET  /status                -> JSON: per-model backend, device, ctx, slots, memory (auth)
 //!   POST /v1/chat/completions   -> chat.completion | SSE chat.completion.chunk stream   (auth)
+//!   POST /v1/chat/completions/input_tokens -> { object, input_tokens }, without generating (auth)
 //!   POST /v1/completions        -> text_completion | SSE text_completion stream (raw prompt, no template) (auth)
 //!   POST /v1/messages           -> Anthropic `message` | SSE message events (see `anthropic`)  (auth)
 //!   POST /v1/messages/count_tokens -> { input_tokens }, without generating             (auth)
+//!   POST /v1/responses          -> OpenAI `response` (non-streamed; see `responses`)       (auth)
+//!   POST /v1/responses/input_tokens -> { object, input_tokens }, without generating        (auth)
 //!
 //! Process-level limits bound a request: `serve.max_reply_tokens` (tokens per reply — see
 //! `clamp_max_tokens`) and `serve.request_timeout_secs` (per-request wall-clock deadline, covering
@@ -73,6 +76,7 @@ mod models;
 mod oai;
 mod refusal;
 mod request;
+mod responses;
 mod runner;
 mod state;
 mod stats;
@@ -101,7 +105,7 @@ use auth::matching_key;
 use auth::{
     auth_gate, check_prefix_cache_partition, configured_api_keys, request_tenant, require_auth,
 };
-use chat::chat_completions_handler;
+use chat::{chat_completions_handler, chat_input_tokens_handler};
 use error::{openai_event, openai_response, openai_status};
 use failure::{Failure, FailureKind, Logged};
 use generator::generate;
@@ -151,6 +155,21 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/chat/completions",
             post(chat_completions_handler)
+                .route_layer(middleware::from_fn_with_state(state.clone(), require_auth)),
+        )
+        .route(
+            "/v1/chat/completions/input_tokens",
+            post(chat_input_tokens_handler)
+                .route_layer(middleware::from_fn_with_state(state.clone(), require_auth)),
+        )
+        .route(
+            responses::RESPONSES_PATH,
+            post(responses::responses_handler)
+                .route_layer(middleware::from_fn_with_state(state.clone(), require_auth)),
+        )
+        .route(
+            responses::INPUT_TOKENS_PATH,
+            post(responses::input_tokens_handler)
                 .route_layer(middleware::from_fn_with_state(state.clone(), require_auth)),
         )
         .route(

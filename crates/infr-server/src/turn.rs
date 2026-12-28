@@ -3,7 +3,7 @@
 
 use infr_chat::TokenLogprob;
 
-use crate::{chat::ChatPrompt, oai::CHAT_INPUT, *};
+use crate::{chat::ChatPrompt, *};
 
 /// One stretch of a reply.
 pub enum Part {
@@ -23,16 +23,18 @@ pub struct Turn {
 }
 
 /// Generate the reply to `prompt` once a slot is free. A failure is already counted and logged,
-/// and is the caller's to word; a reply is counted and logged here.
+/// and is the caller's to word; a reply is counted and logged here. `input` names the request
+/// field the prompt came from, which an over-long prompt's error names.
 pub async fn run_turn(
     entry: &ModelEntry,
     prepared: Option<PreparedRequest>,
     prompt: ChatPrompt,
     params: GenParams,
     ctx: &ReqCtx,
+    input: &'static str,
 ) -> Result<Turn, Failure> {
     let stats_blk = ctx.count.stats.clone();
-    let ran = run_unary(entry, ctx, CHAT_INPUT, move |engine, cancel| {
+    let ran = run_unary(entry, ctx, input, move |engine, cancel| {
         let mut parts: Vec<Part> = Vec::new();
         let mut logprobs: Vec<TokenLogprob> = Vec::new();
         // Per-request tally: plain locals, folded into the shared counters once at the end.

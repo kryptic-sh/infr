@@ -7,8 +7,10 @@ the status endpoints. The flags and the `[serve]` configuration keys are in
 
 ## Which endpoint?
 
-- **[`/v1/messages`](#messages-the-anthropic-api):** apps built on Anthropic's
-  SDKs.
+- **[`/v1/messages`](#messages-the-anthropic-api):** Claude Code, and apps built
+  on Anthropic's SDKs.
+- **[`/v1/responses`](#responses-the-openai-responses-api):** Codex, and new
+  OpenAI apps with tools or reasoning.
 - **`/v1/chat/completions`:** most other tools (hrdr, opencode, frameworks), and
   infr's extra [sampling fields](#request-fields).
 - **[`/v1/completions`](#v1completions):** raw text and fill-in-the-middle.
@@ -869,6 +871,46 @@ numeric `logprobs` take a whole number, so `1.0` reads as `1`; `logprobs` is
 served as described above. The route is always registered: no configuration key
 turns it off, and it sits behind the same API key, `Host` check and body limit
 as the chat route.
+
+`POST /v1/chat/completions/input_tokens` accepts a `/v1/chat/completions`
+request body and counts the rendered prompt's tokens without generating,
+returning `{"object": "response.input_tokens", "input_tokens": N}`. Prompts
+longer than the model's context are counted as well, and a count records one
+`result="ok"` request with no tokens or times.
+
+## Responses (the OpenAI Responses API)
+
+`POST /v1/responses` serves non-streamed OpenAI Responses requests, and
+`POST /v1/responses/input_tokens` returns
+`{"object": "response.input_tokens", "input_tokens": N}` for the same request
+shape without generating. `model` is read as on `/v1/chat/completions`: absent,
+`null`, or unknown falls back to the default model.
+
+- **Stateless:** `previous_response_id`, `conversation`, and `item_reference`
+  input items are refused (`400`, naming the field). `store` is accepted and
+  always answered with `false`.
+- **Inputs:** `instructions` becomes a leading `system` turn; `input` may be a
+  string or an array of `message` (`system`, `developer`, `user`, `assistant`
+  roles with string or `input_text`, `output_text`, `text`, and assistant
+  `refusal` parts), `function_call`, `function_call_output`, and `reasoning`
+  items. Image and file parts keep `400` naming `input`.
+- **Reasoning replay:** assistant reasoning is returned in `reasoning` output
+  items with `encrypted_content` (encoded, not secret, bounded in size) and
+  decoded back into the assistant turn's reasoning when replayed. Foreign
+  `encrypted_content` payloads are ignored; payloads over the size bound are
+  refused.
+- **Tools and options:** `tools` accepts `"function"` tools and drops hosted
+  tools (such as `web_search`) with a warning unless `tool_choice` forces one
+  (`400` naming `tool_choice`). `parallel_tool_calls`, `max_output_tokens`,
+  `temperature`, `top_p`, `reasoning.effort`, and `text.format` (`text`,
+  `json_object`, `json_schema`) map to the same generation controls as
+  `/v1/chat/completions`. `stream: true` is refused (`400` naming `stream`).
+- **Reply shape:** returns `object: "response"` with `status` (`"completed"`, or
+  `"incomplete"` with `incomplete_details: {"reason": "max_output_tokens"}` when
+  truncated by budget, deadline, or context), `output` items, and `usage`
+  (`input_tokens`, `input_tokens_details.cached_tokens`, `output_tokens`,
+  `output_tokens_details.reasoning_tokens`, `total_tokens`). Errors use the
+  standard OpenAI error envelope.
 
 ## Messages (the Anthropic API)
 

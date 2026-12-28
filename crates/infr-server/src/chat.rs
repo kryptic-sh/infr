@@ -9,6 +9,12 @@ const ENDPOINT: Endpoint = Endpoint {
     new_id: make_id,
 };
 
+const COUNT_ENDPOINT: Endpoint = Endpoint {
+    route: "/v1/chat/completions/input_tokens",
+    input: CHAT_INPUT,
+    new_id: make_id,
+};
+
 /// Bearer auth for this route is [`require_auth`], layered in front of it by [`build_router`].
 pub async fn chat_completions_handler(
     State(state): State<AppState>,
@@ -46,6 +52,28 @@ pub async fn chat_completions_handler(
         streaming(entry, ready, messages, tools, tool_choice, params, ctx).await
     } else {
         non_streaming(entry, ready, messages, tools, tool_choice, params, ctx).await
+    }
+}
+
+/// `POST /v1/chat/completions/input_tokens`: count input tokens for a Chat Completions request
+/// without generating. Bearer auth is [`require_auth`], layered in front of it by
+/// [`build_router`].
+pub async fn chat_input_tokens_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<ChatRequest>, JsonRejection>,
+) -> Response {
+    let Json(req) = match body {
+        Ok(j) => j,
+        Err(e) => return openai_response(&refuse_body(&state, COUNT_ENDPOINT.route, e)),
+    };
+    match admit::count_tokens(&state, &headers, COUNT_ENDPOINT, &req.model, parse(&req)).await {
+        Ok(counted) => Json(serde_json::json!({
+            "object": "response.input_tokens",
+            "input_tokens": counted.input_tokens,
+        }))
+        .into_response(),
+        Err(failure) => openai_response(&failure),
     }
 }
 
@@ -144,7 +172,7 @@ pub async fn non_streaming(
         tools,
         tool_choice,
     };
-    let turn = match run_turn(&entry, prepared, prompt, params, &ctx).await {
+    let turn = match run_turn(&entry, prepared, prompt, params, &ctx, CHAT_INPUT).await {
         Ok(turn) => turn,
         Err(failure) => return openai_response(&failure),
     };

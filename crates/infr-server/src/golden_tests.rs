@@ -15,6 +15,7 @@ mod listing;
 mod logs;
 mod messages;
 mod messages_stream;
+mod responses;
 mod script;
 mod timing;
 

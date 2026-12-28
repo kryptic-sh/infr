@@ -13,7 +13,7 @@ through the other sessions.
 - **Open for `Q2_0`:** Raphael `Bonsai-1.7B` `pp2@8k` / `pp8@8k` / `tg`, and
   testing the 1-warp `Q2_0` GEMV `706a435c` on Raphael; and
   [`xe1-mx550-beat-llama`](xe1-mx550-beat-llama.md) Slice 17 (Bonsai short turns
-  on Xe1, MX550 `tg128`, the remaining ~2%).
+  on Xe1, MX550 `tg128@d0`, 0.6% behind).
 - **Gaps on the RX 9060 XT (AMD Windows, `e154a719` against fork `ba8becb`,
   2026-12-22), biggest first; owner of the work: infr-windows-9060xt.**
   - The `PTQ1_0` and `Q1_0` figures here predate their int8 tiers

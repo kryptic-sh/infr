@@ -406,7 +406,9 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
   7.3.6) and 620.85.02; last seen 2026-12-28. `llama-bench` meets it too: build
   `89a6a470` in most long-prefill cells of that day's sweep.
 - **Looks like:** one forward takes 17.2 to 24.0 s of GPU time against 0.4 to
-  0.8 s, with no Xid and no throttle reason.
+  0.8 s, with no Xid, and no throttle reason in the 2026-12-01 traces (the 16k
+  slow reps of 2026-12-28, not certainly this mode, ran under `sw_power_cap`, as
+  the fast ones did).
 - **Cause:** not pinned down; device or driver.
 - **Avoid it:** the submit splitter bounds it
   ([diagnosis](internals/dispatch.md#the-mx550s-slow-mode-under-sustained-prefill-2026-12-01-to-2026-12-28);

@@ -1031,6 +1031,55 @@ submits work to it when the model is resident.
   and then 388 / 1816 / 1816, and its `pp512@d16k` had no slow rep in round 1
   and one at 155 in round 2.
 
+- **Some 16k cells have slow reps in infr only (2026-12-28, driver 620.85.02):**
+  in the sweep at `1a45735d4`, `pp512@d16384` of ERNIE F16 and of
+  Ternary-Bonsai-2-2B `PTQ1_0` had slow reps in infr and none in llama.cpp
+  (`PQ2_0`'s had slow first reps, which the figure leaves out). Each cell then
+  had eight runs of 8 reps under `gatr perf`, infr's and llama.cpp's
+  (`89a6a470`, the fork `ba8becb` for Bonsai-2), with `nvidia-smi` sampled every
+  250 ms:
+  `infr bench <gguf> --dev Vulkan1 -p 512 -n 0 -d 16384 -r 8 --rep-pause-ms <82.0 ERNIE, 64.9 Bonsai-2>`.
+  Each cell's order was: infr plain, infr with `INFR_PROF_VRAM=1`, infr with
+  `--ubatch 512`, llama.cpp twice, then infr's three the other way round.
+  - ERNIE: 9 of infr's 48 reps ran under half of its fastest (115 to 129 t/s
+    against 417 to 428), two more at 347 and 349; none of llama.cpp's 16 was
+    slow (434 to 436).
+  - Bonsai-2: at the default chunk 3 of 32 reps ran at 155 to 170 t/s and 3 more
+    at 349 to 353, against up to 613; none of llama.cpp's 16 was slow (261 to
+    265).
+  - **Not VRAM pressure:** of the card's 1,696 MiB free, infr had at most 1,180
+    MiB in use on ERNIE and 790 on Bonsai-2, llama.cpp 1,383 and 1,235.
+  - **Not opening memory blocks:** at `5aa099387`, a default ERNIE forward
+    opened one block (25 of 28 logged forwards; inferred to be the activation
+    arena, which at 32 MiB or more is dedicated and never retained). With
+    `memory.act_arena=false`, `memory.block_min_mib=256` and
+    `memory.retain_mib=512` none of 28 opened one, and 8 of 32 reps still ran
+    under half, against 2 of 32 (plus 4 at 338 to 353 t/s) at the default. An
+    earlier set at the default, same binary and cell, had 8 of 32 under half
+    (121 to 128): the share varies that much between sets.
+  - **Not a clock drop:** the SM clock rises in the slow phases, from about
+    1,300 MHz to about 1,750, and memory utilisation from about 11% to 70% on
+    ERNIE and from about 30% to 90% on Bonsai-2. The clock event reason is
+    almost always `sw_power_cap` in both phases, not `reliability` alone as in
+    the traces above.
+  - **The chunk does not decide it for ERNIE:** 6 of 32 reps under half at 1024
+    rows, 3 of 16 at 512. Bonsai-2 had no slow rep in 16 at 512, but both those
+    runs had the long high-memory phase during the depth fill (about 12 s, from
+    18 to 19 s in), so this does not show that the chunk avoids it.
+  - **Rhythm:** ERNIE's high-memory phases (memory utilisation 45% or more; 60%
+    for Bonsai-2) last 1 to 8 s and begin 7 to 12 s apart (one gap of 4 s), the
+    first 10 to 12 s after the start; Bonsai-2's first begins 17 to 20 s in and
+    lasts 12 to 18 s. The slow reps fall in these phases by time. In the
+    `INFR_PROF_VRAM=1` runs the per-forward timestamps also put the slow
+    forwards inside them: Bonsai-2's first phase is one fill forward of about
+    17.9 s, and ERNIE has fill forwards of up to 7.5 s.
+
+  Whether this is the mode above is open. The same forward takes several times
+  as long, but the clock and memory use do not mark it (llama.cpp holds about
+  1,770 MHz and 74% on ERNIE with no slow rep), and the throttle reason differs.
+  Not tried: submits cut differently
+  ([ERNIE item](../backlog/ernie-f16-mx550-prefill.md)).
+
 - **`gemm.kq_fma_split_k`** was first written to avoid this. One slice stalls
   too, so it does not fix the slow mode. It landed anyway, default on
   everywhere, as the one-slice variant behind its parameter for hardware where

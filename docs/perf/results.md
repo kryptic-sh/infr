@@ -39,7 +39,7 @@ tree has moved (AGENTS.md, "Performance claims").
 | Ryzen iGPU (Raphael, RDNA2) | Mesa RADV 26.3.1   | [`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md)     | no sweep                                                                                                                                                                                                                                                                                       |
 | Intel Xe1 (RPL-U iGPU)      | Mesa ANV 26.3.1    | [`devices/xe1-anv.md`](devices/xe1-anv.md)                                             | 2026-12-05                                                                                                                                                                                                                                                                                     |
 | Intel Arc A750 (DG2, 8 GB)  | Mesa ANV 26.3.3    | [`devices/arc-a750-anv.md`](devices/arc-a750-anv.md)                                   | 2026-12-26 (partial: prefill and `tg64`, three models, `tg64` also 8B)                                                                                                                                                                                                                         |
-| NVIDIA MX550 (TU117, 2 GB)  | NVIDIA 620.85.02   | [`devices/mx550.md`](devices/mx550.md)                                                 | 2026-12-28 (three models so far)                                                                                                                                                                                                                                                               |
+| NVIDIA MX550 (TU117, 2 GB)  | NVIDIA 620.85.02   | [`devices/mx550.md`](devices/mx550.md)                                                 | 2026-12-28 (`--standard` at `1a45735d4`, nine model files; five `Qwen3-0.6B` cells at `544593e7f`)                                                                                                                                                                                             |
 
 **Deep cells taken 2026-12-03 for all four models** (16384 and 32768). They
 exposed [`short-turns-at-depth`](../backlog/short-turns-at-depth.md) — a
@@ -230,17 +230,21 @@ on Qwen3/Bonsai (`attn_partial_mrows`, -49.1% to -24%) and residual `pp8@depth`
 (-31.5% to -12.9%).
 
 NVIDIA MX550 (2 GB) / NVIDIA 620.85.02, headline from the 2026-12-28 sweep at
-`1a45735d4` against llama.cpp `89a6a470` (`infr compare --standard`, ABBA,
-`-r 3`), three models so far: `gemma-3-1b-it` `Q4_K_M` is ahead on 13 of 14
-compared cells (`tg256@d16k` 0.994x); `Qwen3-0.6B` `Q4_K_M` on 8 of 14, lowest
-`pp16@d4k` at 0.692x; `ERNIE-4.5-0.3B-PT` `F16` on 3 of 15, lowest `pp16@d4k` at
-0.503x. `pp512@d0`, infr vs llama.cpp t/s: `Qwen3-0.6B` 2,901 vs 2,579 (1.125x),
-`gemma-3-1b-it` 2,108 vs 1,797 (1.173x), `ERNIE-4.5-0.3B-PT` 2,448 vs 3,452
-(0.709x). Cells in the card's
+`1a45735d4` (`infr compare --standard`, ABBA, `-r 3`), against llama.cpp
+`89a6a470` and, for the Bonsai models, the fork `ba8becb`; five `Qwen3-0.6B`
+cells are infr-only re-measures at `544593e7f`. Cells ahead of those compared:
+`Ternary-Bonsai-2-2B` `PTQ1_0` 16 of 16 and `PQ2_0` 16 of 16, `gemma-3-1b-it`
+`Q4_K_M` 13 of 14, `Bonsai-1.7B` `Q1_0` 12 of 14, `Ternary-Bonsai-1.7B`
+`Q2_0_g64` 10 of 14 (lowest `pp16@d4k` at 0.741x), `Qwen3.5-0.8B` `Q4_K_M` 10 of
+15, `LFM3-1.7B` `Q4_K_M` 10 of 16, `Qwen3-0.6B` `Q4_K_M` 8 of 14 (lowest
+`pp16@d4k` at 0.71x), `ERNIE-4.5-0.3B-PT` `F16` 3 of 15 (lowest `pp16@d4k` at
+0.503x). `pp512@d0`, infr vs llama.cpp t/s: `Qwen3-0.6B` 2,901 vs 2,579
+(1.125x), `gemma-3-1b-it` 2,108 vs 1,797 (1.173x), `ERNIE-4.5-0.3B-PT` 2,448 vs
+3,452 (0.709x). Cells in the card's
 [slow mode](../known-issues.md#the-nvidia-mx550-drops-into-a-slow-mode-under-sustained-prefill)
 are not compared; they are listed on the [device page](devices/mx550.md). The
-figures of the 2026-12-05 sweeps, `Ternary-Bonsai-1.7B` among them, are in
-`docs/perf/devices/mx550.md` and this file at `357517f72`.
+figures of the 2026-12-05 sweeps are in `docs/perf/devices/mx550.md` and this
+file at `357517f72`.
 
 Two rules that outlived the snapshots they came from:
 

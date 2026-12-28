@@ -256,6 +256,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [gemma-3 decode got 19% faster from the RoPE table, and why is unknown](gemma-decode-rope-gain.md)
 - [Optimizing for Intel integrated GPUs](intel-igpu-performance.md)
 - [The expert kernels copy their grid table for every output row, which dominates Iq1S and Iq1M on the MX550](iq1-gemv-slow-mx550.md)
+- [16-row turns trail llama.cpp on some MX550 models](mx550-16-row-turns.md)
 - [The non-coopmat tier has no tiled K-quant GEMM without int8 dot or `gemm.kq_fma`](mx550-float-forward.md)
 - [Run the MX550 under NVK, Mesa's NVIDIA driver](mx550-nvk.md)
 - [Citations of figures long gone from the MX550's device page](mx550-page-stale-citations.md)

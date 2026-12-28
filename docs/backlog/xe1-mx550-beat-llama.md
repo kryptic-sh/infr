@@ -79,7 +79,7 @@ RADV `min_head_rows` figures and the S2a post-load fit measurements are in
   `lin_vocab_out` from 2.37 to 2.2 ms (one profile, while the host write still
   dominated). Re-measure after the decode-row fix.
 
-## Slice 16 — `attn_partial_mrows.comp` (`Xe1` & `MX550` `pp2`/`pp4`/`pp8@depth`, -11% to -49%)
+## Slice 16 — `attn_partial_mrows.comp` (`Xe1` -11% to -49%; `MX550` `@d4k` 0.64 to 0.97 where behind)
 
 Evidence: `INFR_PROF_OPS=1` on `Xe1 Q17 pp4@8k`: `attn_partial_mrows_c256_bda`
 is 67.6% of GPU time (4.4 ms/layer). `attn_mrows.gqa_heads` and
@@ -100,14 +100,13 @@ is 67.6% of GPU time (4.4 ms/layer). `attn_mrows.gqa_heads` and
   (bound and `_bda`). Lowering `attn_mrows.min_rows` so 2-3 rows take the shared
   mrows builds is not worth trying while sharing loses on the measured devices.
 
-## Slice 17 — Bonsai short turns & MX550 `B17` decode (`Xe1 B17 pp2/pp4/pp8@d0` -11% to -33%, `MX550 B17 tg128` -2.0%)
+## Slice 17 — Bonsai short turns & MX550 `B17` decode (`Xe1 B17 pp2/pp4/pp8@d0` -11% to -33%, `MX550 B17 tg128` -0.6%)
 
 `INFR_PROF_OPS=1` on `Xe1 B17 pp4@d0` and `pp8@d0`: 93.7%–94.0% of GPU time is
 in `native_mmv_mrow_q2_0_o4`. Allow `native_mmv_q2_warp_mrow.comp` (built and
 verified bit-exact) to serve ordinary `m = 2..8` `Q2_0` prefills under a tuning
-gate, and squeeze +3% out of `native_mmv_q2_warp_k16_nr1` on the MX550 to flip
-`B17 tg128` (`124.4` vs `127`), `tg64@2k` (`93.9` vs `94.36`) and `tg256@2k`
-(`92.8` vs `95`) into wins.
+gate. On the MX550, `B17` is `tg128@d0` 0.994 (124 / 125 t/s), ahead at
+`tg64@d4k` and level at `tg256@d4k` (2026-12-28).
 
 ## Slice 18 — Intel Xe1 `pp512` (`-10.5%` to `-33%`) and a full fresh re-sweep
 

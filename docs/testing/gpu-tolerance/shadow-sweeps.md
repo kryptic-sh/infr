@@ -1118,3 +1118,47 @@ first-token KL on LFM3 is 56x to 431x OFF's on `gpu` (655x on `gpu-ub32` prompt
 2); that excess is the one-signed RDNA4 WMMA accumulate bias of "The RDNA4
 cooperative-matrix accumulate" (below), here seen under the AMD Windows driver
 too. The Q4_K_M models are unaffected: K-quant dtypes do not take this setting.
+
+### Intel Arc A750 ANV: `attn_decode.g4_rowsplit` on ERNIE-Q4 (2026-12-28)
+
+3-step `gpu_seam_tolerance_ernie_q4` on `Vulkan0` (Arc A750, Mesa 26.3.3 ANV) on
+`844822807` (and repeated identically on `a7b684f38` over `49270596e`,
+`48efb3414` over `4f3889917`, and `4529d60fa` over `ac4acce21` with default
+discrete Xe1 tuning `attn_decode.g4_rowsplit = true` alone and
+`attn_split.decode_gqa_heads = "2"`, against fresh `ac4acce21` CPU references)
+compared against the baseline control
+(`INFR_TUNE=attn_decode.g4_rowsplit=false,attn_split.decode_gqa_heads=2`) on
+fresh post-`ef535e877` CPU references. Both arms pass the binding gate (`76/76`
+Int8 greedy, `95/95` Float greedy) and both print the pre-existing `gpu-ub32`
+prompt 1 prefill mixed-Linear `UNEXPECTED` line.
+
+Across the 15 decode phases (control -> row split): 5 are identical (all five
+prompt 0 configs), 8 are tighter (`p1 gpu-ub32` `7.8619e-3 -> 6.3502e-3`, `p1`
+all three float configs `6.3723e-6 -> 4.9446e-6`, `p2 gpu`
+`7.6442e-3 -> 5.1007e-3`, `p2 gpu-ub32` `6.9562e-3 -> 6.2127e-3`, `p2` `float`
+and `float-static` `2.1962e-5 -> 2.0770e-5`), and 2 are worse:
+
+- `gpu-float-ub32` prompt 2 decode `[F32]`: `kl_max` `2.2823e-5 -> 2.4181e-5`
+  (`kl_mean` `1.8274e-6 -> 2.1463e-6`), still well inside its bounds
+  (`1.0958e-4` and `1.0000e-5`, pass).
+- `gpu` prompt 1 decode `[Int8]`: `kl_max` `6.6166e-3` (pass) -> `2.5306e-2` at
+  position 60, over the advisory shadow bound `2.2115e-2` (`offset 8.8458e-3`;
+  `kl_mean` `2.0203e-3 -> 3.1677e-3` within `3.7541e-3`, `top1 11/11`).
+
+What the logs support for position 60 (tracked in
+[`shadow-gate-findings`](../../backlog/shadow-gate-findings.md); no
+`KNOWN_DEFECTS` entry and no bound widened):
+
+- All three float runs of prompt 1 are ~10× inside their bound (`4.9446e-6` of
+  `5.0000e-5`) and tighter than the control (`6.3723e-6`), so attention itself
+  is not off.
+- In `gpu-ub32`, CPU emulation alone moves position 60 by `2.0256e-2` between
+  `LaneTree64` and `Blocked32` summing orders, showing high sensitivity under
+  int8 at that position.
+- Position 60 is a near tie (reference top-1 ranks second on GPU at a
+  `0.019-nat` margin against f32).
+- On `5aa099387` (before `ef535e877`), row split was already at `1.3163e-2` of
+  `1.3829e-2` (95% of bound) there.
+
+Int8 rounding flips after the different `P·V` summation order are the likely
+cause, not established.

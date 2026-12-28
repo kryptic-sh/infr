@@ -168,29 +168,112 @@ fn the_decode_short_pipeline_is_on_for_a_discrete_xe1_at_head_dim_128_alone() {
     }
 }
 
-/// `attn_decode.g4_rowsplit` defaults to `false` on every device, `INFR_TUNE` flips it on a
-/// device that can pin 32, and a non-boolean value is refused.
+/// `attn_decode.g4_rowsplit` is on for the discrete Xe1 parts under ANV (via
+/// `intel-xe1-discrete-decode-g4-rowsplit`), off on every other fixture (integrated Xe1 included),
+/// restores `false` under `rows = false`, takes `INFR_TUNE` overrides either way where 32 can be
+/// pinned, and refuses non-boolean values.
 #[test]
-fn attn_decode_g4_rowsplit_defaults_false_and_parses() {
+fn the_g4_rowsplit_is_on_for_a_discrete_xe1_under_anv_alone_and_takes_an_override() {
+    const DISCRETE: [&str; 2] = ["intel-arc-a750-anv", "intel-arc-a770-anv"];
     const KEY: &str = "attn_decode.g4_rowsplit";
     for (id, _) in fixtures() {
+        let want = DISCRETE.contains(&id.as_str());
         let r = resolve_fixture(&id, &Config::default());
-        assert!(!r.tuning.attn_decode_g4_rowsplit, "{id}");
+        assert_eq!(r.tuning.attn_decode_g4_rowsplit, want, "{id}");
+        let want_src = if want {
+            "row intel-xe1-discrete-decode-g4-rowsplit"
+        } else {
+            "default"
+        };
         assert_eq!(
             value_of(&r, KEY),
-            ("false".into(), "default".into()),
+            (want.to_string(), want_src.into()),
             "{id}"
         );
     }
+    let mut no_rows = Config::default();
+    no_rows.kernels.vulkan.tuning.rows = false;
+    for id in DISCRETE {
+        assert!(
+            !resolve_fixture(id, &no_rows).tuning.attn_decode_g4_rowsplit,
+            "{id} rows=false"
+        );
+    }
     let r = resolve_fixture(
-        "intel-arc-a770-anv",
+        "rx7900xtx-radv",
         &env_cfg(&[("INFR_TUNE", "attn_decode.g4_rowsplit=true")]),
     );
     assert!(r.tuning.attn_decode_g4_rowsplit);
     assert_eq!(value_of(&r, KEY).0, "true");
+    let r = resolve_fixture(
+        "intel-arc-a750-anv",
+        &env_cfg(&[("INFR_TUNE", "attn_decode.g4_rowsplit=false")]),
+    );
+    assert!(!r.tuning.attn_decode_g4_rowsplit);
+    assert_eq!(value_of(&r, KEY).0, "false");
     let cfg = env_cfg(&[("INFR_TUNE", "attn_decode.g4_rowsplit=maybe")]);
     let e = resolve_with(&fixture("intel-arc-a770-anv"), &cfg, &[], None).unwrap_err();
     assert!(e.contains(KEY), "{e}");
+}
+
+/// The discrete Xe1 row `intel-xe1-discrete-decode-g4-rowsplit` needs the architecture, Mesa's
+/// driver and a discrete part: Intel's own driver, another generation and an integrated Xe1 keep
+/// their defaults.
+#[test]
+fn attn_decode_g4_rowsplit_row_needs_a_discrete_xe1_under_mesa_anv() {
+    let base = fixture("intel-arc-a750-anv");
+    let resolved = |facts: &DeviceFacts| {
+        let r = resolve_with(facts, &Config::default(), table::builtin(), None).unwrap();
+        (
+            value_of(&r, "attn_decode.g4_rowsplit"),
+            value_of(&r, "attn_split.decode_gqa_heads"),
+        )
+    };
+    assert_eq!(
+        resolved(&base),
+        (
+            (
+                "true".into(),
+                "row intel-xe1-discrete-decode-g4-rowsplit".into()
+            ),
+            ("2".into(), "default".into()),
+        )
+    );
+    for (what, facts, want_gqa) in [
+        (
+            "Intel's Windows driver",
+            DeviceFacts {
+                driver: Some("INTEL_PROPRIETARY_WINDOWS".into()),
+                ..base.clone()
+            },
+            ("2".into(), "default".into()),
+        ),
+        (
+            "another generation",
+            DeviceFacts {
+                arch: "IntelXe2",
+                ..base.clone()
+            },
+            ("2".into(), "default".into()),
+        ),
+        (
+            "an integrated part",
+            DeviceFacts {
+                integrated: true,
+                ..base.clone()
+            },
+            (
+                "1@0;2@1".into(),
+                "row intel-xe-lp-anv-integrated-decode-gqa-ladder".into(),
+            ),
+        ),
+    ] {
+        assert_eq!(
+            resolved(&facts),
+            (("false".into(), "default".into()), want_gqa),
+            "{what}"
+        );
+    }
 }
 
 /// Each value of `short_pipeline` reaches the head dims it names and no other, 512 included.

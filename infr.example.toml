@@ -466,7 +466,9 @@ replay = true # false records no decode replay tape
 # 32-lane subgroup) instead of attn_decode_g4{,_dynac}. Leaves hd=64, 1-head
 # steps, 2:1 layers, and windowed layers unchanged; resolves back to false on
 # devices that cannot pin 32-lane subgroups or run the wave64 path.
-# Default: false.
+# Default: false, true on a discrete Intel Xe1 under Mesa ANV (measured on an
+# Arc A750; setting attn_decode.g4_rowsplit=false alone reverts to the 2-head
+# short-pipeline build).
 # "attn_decode.g4_rowsplit" = false
 # Small-m (rows > 1) static split-K pass 1 uses the row-major grid
 # (rows * group, n_chunks, nkv) (-DROWS_X builds of attn_partial.comp,

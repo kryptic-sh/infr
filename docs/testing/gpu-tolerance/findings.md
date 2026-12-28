@@ -549,6 +549,20 @@ wrong row left the bound on each:
 
 Not run: other cards.
 
+**With `attn_decode.g4_rowsplit`** (2026-12-30), release build on `4529d60fa`
+(over `ac4acce21`, repeating `a7b684f38` over `49270596e` and `48efb3414` over
+`4f3889917`): adding `attn_decode_g4_rowsplit` and
+`attn_decode_g4_rowsplit_dynac` brings the test to 398 runs of 36 kernels (34
+`attn_decode` builds and the two `attn_partial` ones). Those two builds sum
+their `P·V` pass sequentially in one 32-lane subgroup and reduce softmax across
+32 lanes, while `score_build` still scores them against `attn_partial`'s floor
+order (`BlockSubgroups(2)` `P·V` and `Halving64` softmax). On the Intel Arc A750
+(Mesa 26.3.3 ANV), all 398 runs of 36 builds passed in 33.15 s with none skipped
+and none out of bounds (highest RMS over floor 1.45× overall on `attn_decode_g2`
+at 71 keys, hd128; 1.34× on `attn_decode_g4_rowsplit` at 71 keys, worst 0.0021
+of the bound), and the planted wrong ring row left the bound on both call paths
+at 6.623× the bound (13,635.7× floor). Not run: other cards.
+
 Bit identity between the builds is not required, and nothing pins it. On the
 Raphael under AMD's Windows driver, the builds compared at one chunk print the
 same figures, which does not show that their bits are equal. On the RX 9060 XT

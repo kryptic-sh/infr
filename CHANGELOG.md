@@ -23,6 +23,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Session-affinity KV slot preference (`--parallel`)** — `infr serve` hashes
+  `prompt_cache_key` (on `/v1/chat/completions` and `/v1/responses`),
+  `metadata.user_id` (on `/v1/messages`), or `x-session-id` / `session_id` HTTP
+  headers (body fields taking precedence) into a soft session hint
+  (`RequestCtx::with_session`, `GenParams::session`). Within the same tenant,
+  `infr-llama`'s slot selector breaks equal-prefix ties by session affinity and
+  recycles slots empty → same session → unowned → LRU owned, keeping unkeyed
+  side requests from evicting an active session's warm prefix slot while
+  preserving cross-slot prefix sharing.
 - **MiniMax M2 (`minimax-m2`) CPU & synthetic support** — registered
   `minimax-m2` in `infr-llama`, added full-projection QK-norm (`Op::RmsNorm`
   over flat Q/K before head reshape and partial NEOX RoPE via load-time
@@ -93,6 +102,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Multi-turn tool-call KV prefix reuse** — `ChatStream` holds pure leading
+  whitespace (up to `REASONING_WS_MAX_BYTES`) before `<tool_call>` /
+  `<|tool_call>` openers and settles it with the call instead of emitting a
+  spurious whitespace `Delta::Content` (preserving it verbatim if the block
+  fails to parse), preventing templates such as Qwen3 from inserting an extra
+  newline after `</think>` and breaking Turn N+1 prefix reuse across
+  `/v1/chat/completions`, `/v1/messages`, and `/v1/responses`.
 - **Gemma 4 `<eos>` stop and special-token handling**: treat `<eos>` as an
   end-of-generation and special control token on `gemma4` vocabularies even when
   `tokenizer.ggml.token_type` types it `NORMAL` (as in `gemma-4-E2B-it` and

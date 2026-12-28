@@ -7,9 +7,9 @@
 620.85.02), closing every remaining loss cell vs `llama.cpp`: the Lagging tables
 of `docs/perf/devices/{xe1-anv,mx550}.md`. The MX550's older figures, against
 `d8c5a344f`, are in `docs/perf/devices/mx550.md` at `357517f72`. The Raphael
-RADV `min_head_rows` figures and the S2a post-load fit measurements are in
-`docs/kernel-tuning.md` ("The MX550's reserves, measured" and the
-`attn_nc_fa.min_head_rows` paragraph).
+RADV `min_head_rows` figures are in `docs/kernel-tuning/attention.md`
+(`attn_nc_fa.min_head_rows`) and the S2a post-load fit measurements are in
+`docs/kernel-tuning/device-memory-submit.md` (`memory.post_kv_reserve_mib`).
 
 ## Open
 
@@ -31,7 +31,7 @@ RADV `min_head_rows` figures and the S2a post-load fit measurements are in
   Further options, each needing tolerance rows first: a subgroup variant of
   `attn_nc_fa`, and f16 math.
 - **`attn_nc_fa.comp` levers `e3157fa9` did not ship** (the diagnosis is in
-  `docs/kernel-tuning.md`, the `attn_nc_fa` paragraphs): `BN = 32` (about 22.4
+  `docs/kernel-tuning/attention.md`, `attn_nc_fa.rows`): `BN = 32` (about 22.4
   KB shared, 2 WGs/SM on the MX550, a figure from before `e3157fa9`, which cut
   the hd=128 BM=32 tile to 27,520 bytes; `BN` is still `64u` in
   `attn_nc_fa.comp`), 4–5 barriers per block instead of 15 (also a
@@ -83,7 +83,7 @@ RADV `min_head_rows` figures and the S2a post-load fit measurements are in
 
 Evidence: `INFR_PROF_OPS=1` on `Xe1 Q17 pp4@8k`: `attn_partial_mrows_c256_bda`
 is 67.6% of GPU time (4.4 ms/layer). `attn_mrows.gqa_heads` and
-`attn_mrows.subgroup` are in `docs/kernel-tuning.md`.
+`attn_mrows.subgroup` are in `docs/kernel-tuning/attention.md`.
 
 - `attn_mrows.gqa_heads` (default 1): the same A/B on other devices, the RX 7900
   XTX under RADV among them; d32768, which was not run; and `gqa_heads` 4 beyond

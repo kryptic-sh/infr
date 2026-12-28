@@ -542,7 +542,7 @@ so a plan never budgets memory the guard refuses, and a reading trims nothing.
 An allocation the guard or the driver refuses destroys them before it is tried
 again. The block sizes and retention budget are the `memory.block_min_mib`,
 `memory.block_max_mib` and `memory.retain_mib` tuning parameters, described in
-[kernel-tuning.md](kernel-tuning.md).
+[kernel-tuning/device-memory-submit.md](kernel-tuning/device-memory-submit.md).
 
 ### Vulkan kernel tuning
 
@@ -663,10 +663,10 @@ when nothing outside the pool (a P2P export or import, a UMA-probe import)
 changed during the call. `empty kept X MiB` is the bytes of the empty shared
 blocks of the device-local memory types the pool holds after the call: each
 type's last block, and the blocks `memory.retain_mib` keeps
-(`docs/kernel-tuning.md`). Like the peaks, `N` counts calls on one device, so on
-a multi-device backend it counts segments, not forwards, and the line names the
-device, not the rank. The lines are meant for single-sequence runs (`run`,
-`bench`), not `serve` with several slots.
+(`docs/kernel-tuning/device-memory-submit.md`). Like the peaks, `N` counts calls
+on one device, so on a multi-device backend it counts segments, not forwards,
+and the line names the device, not the rank. The lines are meant for
+single-sequence runs (`run`, `bench`), not `serve` with several slots.
 
 On a tensor-, expert- or pipeline-parallel run each device logs its own lines,
 with two limits: the context-fit line is not logged (the session's buffers wrap

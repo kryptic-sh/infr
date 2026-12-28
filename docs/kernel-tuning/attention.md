@@ -1,0 +1,432 @@
+# Attention and DeltaNet
+
+Vulkan tuning parameters for flash prefill, non-flash coopmat prefill,
+non-coopmat flash prefill, canvas split-K, rows-batched split-K, decode split-K,
+Multi-Head Latent Attention (MLA), and DeltaNet (`attn_flash.*`, `attn_pv.*`,
+`attn_nonfa.*`, `attn_canvas.*`, `attn_nc_fa.*`, `attn_split.*`,
+`attn_decode.*`, `attn_mrows.*`, `mla.*`, `deltanet.*`, `deltanet_seq.*`). See
+[`../kernel-tuning.md`](../kernel-tuning.md) for resolution levels, CLI
+inspection, and overrides.
+
+## Cooperative-matrix flash prefill entry and variants (`attn_flash.*`)
+
+### `attn_flash.min_rows`, `min_head_rows`, `min_kv_deep`
+
+These three set the small-`m` deep-KV entry floors for flash prefill (64+ query
+rows take flash at any depth):
+
+- **`attn_flash.min_rows`:** `0..=usize::MAX`, default `8`; lowered to `4` for
+  discrete AMD RDNA3 under Mesa RADV (`radv-rdna3-flash-few-rows`). Fewest query
+  rows that take flash attention (and the non-coopmat flash tier) at
+  `attn_flash.min_kv_deep+` keys.
+- **`attn_flash.min_head_rows`:** `0..=usize::MAX`, default `64` (measured on RX
+  7900 XTX at 32k depth: `8` rows x `8` KV heads wins, `8` x `4` loses); lowered
+  to `16` for discrete AMD RDNA3 under Mesa RADV (`radv-rdna3-flash-few-rows`).
+  Fewest `query rows * KV heads` tiles that take coopmat flash attention below
+  64 query rows (also the ceiling below which `attn_mrows` widens to 8 rows at
+  `hd == 128`).
+- **`attn_flash.min_kv_deep`:** `0..=usize::MAX`, default `8192`; lowered to
+  `1024` for integrated Intel Xe1 under Mesa ANV
+  (`intel-xe-lp-anv-integrated-attn-depth-short`) and integrated AMD RDNA2 under
+  AMD Windows (`amd-proprietary-rdna2-integrated-attn-depth-short`). Fewest
+  cached keys for the small-`m` flash tier across coopmat flash, GQA-folded
+  flash (`flash_fold_plan`), and non-coopmat flash (`attn_nc_fa`).
+
+### `attn_flash.force_bm32`
+
+- **Type / default:** `bool`, default `false`; a built-in row turns it on for
+  AMD RDNA4 under RADV (`radv-rdna4-flash-bm32`).
+
+Always takes the 32-row flash tile (`_bm32`) instead of 64 rows when shared
+memory allows and the tile is full.
+
+### `attn_flash.row_own`
+
+- **Type / default:** `bool`, default `false`; built-in rows turn it on for
+  discrete AMD RDNA3 (`radv-rdna3-flash-row-own` under RADV and
+  `amd-proprietary-rdna3-flash-row-own` under AMD Windows).
+
+Puts the cooperative-matrix flash prefill's `O` tile in loop-carried
+accumulators (`attn_flash_own`) instead of the shared `Os` slab. The
+online-softmax rescale goes through a 1 KB per-subgroup scratch, dropping shared
+memory from 62,208 to 37,632 bytes at 64 query rows so another workgroup fits a
+WGP. Output is bit-identical to `attn_flash_warp` at the same split boundaries.
+
+### `attn_flash.hd256`
+
+- **Type / default:** `bool`, default `true`.
+
+Serves a head-dim-256 causal prefill on the bound direct-read path from the
+dedicated `attn_flash_own_bm16_hd256` build (`BM=16`, `HD_TILE=256`, 588 B/row =
+9,408 B shared memory; `attn_flash.stage`, `dequant`, and `kv_bda` stay
+`hd=128`-only), with f16 K/V (a quantized cache goes through `dequant_kv_f16`),
+padded scratch, and a 64-key tile-padded K read within cache capacity;
+`attn_flash_combine` loops over the head when `hd > 128`. Off, the flash gate
+refuses `hd=256` and takes the non-FA coopmat path (`attn_qk_warp`,
+`attn_softmax`, `attn_pv_warp`) from 64 rows, else split-K or `attn_kv`.
+
+**RX 9060 XT measurement (RADV, Mesa 26.3.1, 2026-12-26, `33035fedb` + local
+gate patch):** Qwen3.5-0.8B `Q4_K_M`, `infr bench -p 512 -n 0 -d D -r 8` (mean
+of last 6 reps, two runs per arm):
+
+| KV cache | Depth | on (`t/s`)       | off (`t/s`)    |
+| -------- | ----- | ---------------- | -------------- |
+| f16      | 16384 | 11816.4, 11740.9 | 7014.6, 7013.6 |
+| f16      | 32768 | 8980.0, 8964.6   | 3500.6, 3495.5 |
+| q8_0     | 16384 | 11331.8, 11250.8 | 6846.6, 6837.2 |
+| q8_0     | 32768 | 8548.1, 8533.6   | 3427.2, 3422.4 |
+
+Per-op relative L2 against f64 host attention (8 Q heads, 2 KV heads, `hd=256`):
+at 180 / 1900 keys, f16 `flash` `1.05e-5` / `2.25e-5`, `non-FA` `1.69e-4` /
+`2.12e-4`, `attn_kv` `3.3e-7` (180), `split-K` `4.4e-7` (1900); q8_0 `flash`
+`2.13e-4` / `2.54e-4`, `non-FA` `2.72e-4` / `3.31e-4`.
+
+### `attn_flash.sg_rows`
+
+- **Type / default:** `bool`, default `false`; on for AMD RDNA4 under RADV
+  (`radv-rdna4-flash-sg-rows`) and discrete AMD RDNA3
+  (`radv-rdna3-flash-sg-rows` and `amd-proprietary-rdna3-flash-sg-rows`)
+  ([`perf/vulkan-long-context.md`](../perf/vulkan-long-context.md)).
+
+Sends coopmat flash prefill (`hd=128`, bound f16 KV cache) to `attn_flash_sg`,
+in which each of a workgroup's four subgroups owns 16 query rows outright (4 KB
+score slab each, `O` in accumulators, no workgroup barrier; 16 KB shared vs 31
+KB in `attn_flash_warp_bm32`). Bit-identical to `attn_flash_warp` / `_bm32` at
+one split and several. Replaces warp and `attn_flash.row_own` kernels; devices
+without subgroup shuffle and vote keep it off.
+
+### `attn_flash.coopmat2`
+
+- **Type / default:** `bool`, default `false`.
+
+Opt-in `VK_NV_cooperative_matrix2` build (`attn_flash_cm2`, `hd=128`, bound f16
+KV cache), keeping `S`/`P`/`O` as workgroup-scope matrices with in-fragment
+online softmax (`coopMatPerElementNV`, `coopMatReduceNV`). Requires `cm2:y`,
+16x16x16 f16 coopmat, and `attn_flash.warp`; takes precedence over `gqa_fold`,
+`sg_rows`, and `row_own`, always taking the 64-row tile. Output bits move
+against warp builds within CPU bounds. Unvalidated on hardware (compile-checked
+and `spirv-val`-validated; `attention_prefill_flash_coopmat2_matches_cpu` is the
+parity test).
+
+### `attn_flash.gqa_fold`, `fold_max_splits`, `fold_kv_per_split`
+
+- **`attn_flash.gqa_fold`:** `bool`, default `false`; on for discrete AMD RDNA3
+  (`radv-rdna3-flash-gqa-fold` and `amd-proprietary-rdna3-flash-gqa-fold`)
+  ([`perf/vulkan-long-context.md`](../perf/vulkan-long-context.md)). Folds a KV
+  head's `g = nh/nkv` query heads into a tile's `(token, query head)` rows on
+  flash-admitted small-`m` GQA calls (`rows * nkv >= attn_flash.min_head_rows`,
+  `rows < 64`, `kv_len >= attn_flash.min_kv_deep`, bound f16 cache at `hd=128`
+  with `attn_flash.warp = true`), selecting `attn_flash_own_fold{,_bm32,_bm16}`
+  ahead of `sg_rows` and `row_own`, and raising split-K count to refill the
+  shrunken grid. Output bits may move where split boundaries change.
+- **`attn_flash.fold_max_splits`:** `2..=64`, default `32`. Most split-K
+  partials the GQA fold raises to (sizes partials scratch for the resolved
+  count).
+- **`attn_flash.fold_kv_per_split`:** `1..=u32::MAX`, default `256`. Fewest keys
+  a raised GQA-fold split covers (at the 8k-key floor a 4-KV-head model's single
+  folded tile still reaches 1 WG/CU on a 96-CU part).
+
+### `attn_flash.warp`, `kv_bda`, `stage`, `dequant`, `fresh_acc`
+
+- **`attn_flash.warp`:** `bool`, default `true`. Takes register-tiled warp
+  builds (`attn_flash_warp*` and `own`/`sg`/`fold`) at `hd=128`; off takes
+  `attn_flash` or `attn_flash_partial`.
+- **`attn_flash.kv_bda`:** `bool`, default `false`. Reads f16 KV cache by 64-bit
+  device address (`_bda` builds; staged and dequant builds ignore it). Measured
+  slower on RDNA3 RADV (`0.83x` at `pp512@d8192`, `39032c6f`).
+- **`attn_flash.stage`:** `bool`, default `false`. Stages f16 KV through shared
+  memory (`attn_flash_partial` staged builds, always split-K partial + combine).
+- **`attn_flash.dequant`:** `bool`, default `false`. Decodes `Q4_0`/`Q4_1`/
+  `Q5_0`/`Q5_1` KV cache inside the flash kernel instead of a `dequant_kv_f16`
+  prepass (wins over `attn_flash.stage`).
+- **`attn_flash.fresh_acc`:** `bool`, default `false` (no built-in row yet;
+  throughput unmeasured). Selects `_fa` fresh-accumulator twins of `hd=128` f16
+  flash builds (`attn_flash_sg`, `attn_flash_warp*`, `attn_flash_own*`,
+  `attn_flash_own_fold*`), summing each 64-key block's `P·V` into zeroed
+  accumulators before f32 addition into `O`. Removes `86%` to `99%` of RDNA4's
+  one-signed WMMA accumulate bias (`attn_flash_few_rows_tests` gate;
+  [`rdna4-coopmat-accumulate`](../backlog/rdna4-coopmat-accumulate.md)), with
+  identical VGPR/occupancy/zero-spill stats on RX 9060 XT RADV.
+
+_(Note: `attn_flash_reg.force_br64` is deliberately not a tuning parameter:
+`attn_flash_reg` has no production caller, only recorder GPU tests.)_
+
+## Flash prefill split-K policy
+
+- **`attn_flash.splits`:** `0..=8` (`ATTN_PREFILL_MAX_SPLITS`), default `0`.
+  Explicit flash-attention prefill split-K count (`0` = use the policy
+  parameters below; partials scratch is sized for up to `8`).
+- **`attn_flash.full_wg`:** `0..=u32::MAX`, default `1024`. Policy: no split
+  once the plain grid has this many workgroups.
+- **`attn_flash.target_wg`:** `0..=u32::MAX`, default `2048`. Policy: split to
+  about this many workgroups.
+- **`attn_flash.max_splits`:** `2..=8`, default `8`. Policy: most splits.
+- **`attn_flash.min_kv`:** `0..=u32::MAX`, default `4096`. Policy: no split
+  below this many keys.
+- **`attn_flash.kv_per_split`:** `1..=u32::MAX`, default `2048`. Policy: at
+  least this many keys per split.
+
+## Non-flash coopmat prefill and P·V split-K policy (`attn_nonfa.*`, `attn_pv.*`)
+
+For prefills of `64+` rows that the flash tier does not take (e.g., head dims
+other than 128/256):
+
+- **`attn_nonfa.qk_warp`:** `bool`, default `true`. Takes the 8-warp `BN=256`
+  `attn_qk_warp` for `Q·Kᵀ`, else 4-warp `attn_qk`.
+- **`attn_nonfa.pv_warp`:** `bool`, default `true`. Takes the 8-warp `BN=128`
+  `attn_pv_warp` for `P·V` where `hd % 128 == 0`, else 4-warp `attn_pv`.
+- **`attn_pv.splits`:** `0..=8` (`ATTN_PREFILL_MAX_SPLITS`), default `0`.
+  Explicit non-flash coopmat `P·V` split-K count (`0` = use policy below).
+- **`attn_pv.full_wg`:** `0..=u32::MAX`, default `1024`. Policy: no split once
+  plain grid has this many workgroups.
+- **`attn_pv.target_wg`:** `0..=u32::MAX`, default `2048`. Policy: split to
+  about this many workgroups.
+- **`attn_pv.max_splits`:** `2..=8`, default `8`. Policy: most splits.
+- **`attn_pv.min_kv`:** `0..=u32::MAX`, default `4096`. Policy: no split below
+  this many (padded) keys.
+- **`attn_pv.kv_per_split`:** `1..=u32::MAX`, default `2048`. Policy: at least
+  this many keys per split.
+
+**Non-flash route selection (`nonfa_route`, not a parameter):** picks the 4-byte
+`f32` score tile where it and split-K partials fit one storage binding; else
+split-K (`f32` scores) with the smallest of `512` or `1024` keys that fits
+(`nonfa_refused_split_chunk`); else the `f16`-score build
+(`attn_qk{,_warp}_s16`, `attn_softmax_s16`); else lower tiers (`lower_op` errors
+past 2,096,896 keys at 64 rows of 16 heads).
+
+## Non-coopmat flash prefill and canvas attention (`attn_nc_fa.*`, `attn_canvas.*`)
+
+### `attn_nc_fa.pv_unroll8`
+
+- **Type / default:** `bool`, default `true` on every device.
+
+Unrolls `PV_UNROLL` keys at a time (groups of four) in `attn_nc_fa`'s `P·V` loop
+to avoid register spills on RADV GCN; off takes `-DPV_FULL_UNROLL` (`_pvfull`
+twins). Same arithmetic and summation order; flat on the MX550.
+
+### `attn_nc_fa.gqa_heads`
+
+- **Type / default:** `{1, 2, 4}`, default `2` across all Vulkan devices
+  (promoted bit-identical cross-tier win across integrated Intel Xe1 ANV,
+  integrated AMD RDNA2 AMD Windows, and NVIDIA MX550).
+
+Query heads of one KV group a non-coopmat flash prefill (`attn_nc_fa`) workgroup
+takes (`_g2`/`_g4`, bit-identical to `1`; layers where the value does not divide
+`nh / nkv` take the largest of `2` and `1` that does).
+
+### `attn_nc_fa.rows`
+
+- **Type / default:** `{32, 64}`, default `32` on every device (no built-in row
+  sets `64`).
+
+Query rows per workgroup of `attn_nc_fa` (`_r64` builds, `-DROWS64`,
+bit-identical to `32` for finite inputs;
+`attention_prefill_nc_fa_masked_nonfinite_v` verifies finite results for masked
+non-finite V). `64` requires GQA (`2` or `4` heads after narrowing),
+`hd <= 256`, and `maxComputeSharedMemorySize >= 46848`
+(`NC_FA_ROWS64_SHARED_BYTES`). Loses at depth on MX550 (`-18%` to `-22%` on
+gemma-3-1b `d16384`/`d32768`) and Xe1 RPL-U (`-3%` to `-4%` at `pp4096`/
+`pp512@d16384`, `+10%` at `d32768`) on `2d29dc53`.
+
+_(On `attn_nc_fa.comp` staging: `e3157fa9` staged `Qs`/`K`/`V` in `f16vec4` to
+fit ~27.5 KB shared memory; remaining `BN=32`/register-blocking ideas are
+tracked in [`xe1-mx550-beat-llama`](../backlog/xe1-mx550-beat-llama.md).)_
+
+### `attn_nc_fa.min_head_rows`
+
+- **Type / default:** `0..=usize::MAX`, default `24`; lowered to `16` on
+  integrated Intel Xe1 ANV (`intel-xe-lp-anv-integrated-nc-fa-head-rows`) and
+  raised to `28` on NVIDIA MX550 (`nvidia-mx550-nc-fa-head-rows`).
+
+Fewest `query rows * KV heads` tiles that take `attn_nc_fa` below 64 query rows
+at `attn_flash.min_kv_deep+` keys. Measured on Raphael iGPU (Mesa 26.3.1 RADV,
+`gemma-3-1b-it` `Q4_K_M`, `8915c110`, 32 vs 24): `pp16` flat (`112.1`/`112.2`),
+`pp24@8k` `137.0` -> `138.6`, `pp28@8k` `151.9` -> `160.8`, `pp28@16k` `126.2`
+-> `135.5 t/s`.
+
+### `attn_canvas.chunks`
+
+- **Type / default:** `1..=usize::MAX`, default `3`.
+
+Number of chunks the canvas-mask (DiffusionGemma) split-K attention cuts its
+span into.
+
+## Rows-batched split-K attention (`attn_mrows.*`)
+
+Controls `attn_partial_mrows_c256` for small-`m` deep-KV prefills:
+
+- **`attn_mrows.mode`:** `{"auto", "off", "force"}`, default `"auto"`. `auto`
+  admits shapes via `min_rows`/`min_kv`; `off` disables; `force` runs wherever
+  the kernel serves the shape.
+- **`attn_mrows.min_rows`:** `2..=64`, default `12`; lowered to `2` on
+  integrated Intel Xe1 ANV (`intel-xe-lp-anv-integrated-attn-depth-short`, after
+  `subgroup = 16` lifted `pp2` by `+24.8%` to `+56.5%`), `4` on integrated AMD
+  RDNA2 AMD Windows (`amd-proprietary-rdna2-integrated-attn-depth-short`), and
+  `2` on NVIDIA MX550 (`nvidia-mx550-attn-depth-short`). At `hd == 128`, shapes
+  with `rows * nkv < attn_flash.min_head_rows` also enter from 8 rows.
+  - On RX 7900 XTX RADV (2026-12-20): `2`/`3`/`4` lose at `pp2`/`pp4` at
+    `d16384`/`d32768` on Qwen3-0.6B/1.7B, keeping `12` as generic default.
+  - On Raphael iGPU RADV (2026-12-20): `2` loses at `pp2` (`0.745x`/`0.807x`)
+    and wins at `pp3`/`pp4@d16384`, pointing at `3` (no Raphael RADV row).
+  - On RX 9060 XT AMD Windows 26.11.2 (`633b548e`, 2026-12-14): `min_rows = 3`
+    with `min_kv = 4096` beats `12`/`8192` on `pp3`/`pp4@d16384`/`d32768` across
+    Qwen3-0.6B/1.7B/8B and lifts `pp8`/`pp16`/`pp32@d4096` by `+18%` to `+53%`.
+- **`attn_mrows.min_kv`:** `0..=usize::MAX`, default `8192`; lowered to `2048`
+  on integrated Intel Xe1 ANV and integrated AMD RDNA2 AMD Windows, and `1024`
+  on NVIDIA MX550.
+- **`attn_mrows.gqa_heads`:** `{1, 2, 4}`, default `1`; `radv-rdna3-mrows-gqa4`
+  sets `4` on discrete AMD RDNA3 under RADV. Query heads of one KV group a
+  workgroup takes (`_g2`/`_g4`, bit-identical to `1`; masked re-sum
+  `mrows_resum_step` is `precise`). Measured slower on MX550 (`-9.7%` to
+  `-27.3%`) and Xe1 ANV (`-59.0%` to `-81.5%` on `pp2`/`pp4@d8192`/`d16384`,
+  2026-12-15) due to SIMD32 register spills.
+- **`attn_mrows.subgroup`:** `{16, 32}`, default `32`;
+  `intel-xe-lp-anv-integrated-mrows-sg16` sets `16` on integrated Intel Xe1
+  under ANV. Subgroup lanes pinned via `requiredSubgroupSize`: `16` (`-DSG=16`,
+  `_sg16` builds) gives each lane two vec4s of head dim and sums over 16 lanes
+  (**not** bit-identical to `32`, held to `Lanes16` + 4-subgroup PV emulation;
+  devices unable to pin 16 or on wave64 resolve to `32`). On Intel Xe1 ANV
+  26.3.1, `INTEL_DEBUG=cs` spills/fills on 1-head BDA dropped `66/268` ->
+  `13/89`, lifting `pp4@d8192`/`d16384` by `+58.9%` to `+81.9%` and passing the
+  deep shadow gate (`gpu_deep_tolerance_qwen3` at `d4096`, `bbf05063`).
+
+## Decode and static split-K attention (`attn_split.*`, `attn_decode.*`)
+
+### `attn_split.target_chunks`, `min_chunk`, `max_chunk` (fixed)
+
+- **`attn_split.target_chunks`:** fixed at `32` (`attn_live.comp`). Chunks per
+  head in decode split-K attention.
+- **`attn_split.min_chunk`:** fixed at `64`. Fewest keys per chunk in batched
+  forward split-K attention (decode rows take `attn_split.decode_min_chunk`).
+- **`attn_split.max_chunk`:** fixed at `1024` (`attn_partial.comp` stage bound).
+  Most keys per chunk in static split-K attention; decode split-K stays capped
+  at `512` in `attn_decode.comp`/`attn_live.comp`.
+
+### `attn_split.decode_min_chunk`
+
+- **Type / default:** `1..=512` (`ATTN_DECODE_MAX_CHUNK`), default `16` on a
+  discrete device in the slow class (`!integrated && slow_class()`, i.e.
+  wave64-only or neither matrix units nor accelerated int8 dot), else `64`.
+
+Fewest keys per chunk of decode split-K attention and matching MTP verify
+batches; changes the last bits of decode attention for every context under 32
+times its value. Forcing `16` on RX 7900 XTX RADV (`Vulkan0`, 2026-11-23) passed
+`infr tune check` on Qwen3-0.6B `Q4_K_M` (closest bound `0.53` on
+`gpu-float-ub32` decode logit deviation; full table in
+[`gemv.md`](gemv.md#gemvkq_fma)).
+
+### `attn_split.decode_gqa_heads`
+
+- **Type / default:** `auto`, `1`, `2`, `4`, or a ladder (`1@0;2@1;4@4`; see
+  [`../kernel-tuning.md`](../kernel-tuning.md#ladder-values)). Default `"2"`
+  (promoted cross-tier win across discrete AMD RDNA3, integrated AMD RDNA2,
+  integrated Intel Xe1, and NVIDIA MX550). Built-in ladder rows: `auto`
+  (`1@0;2@1;4@4`) on RX 7900 XTX RADV (`radv-rx7900xtx-decode-gqa-ladder`),
+  `"2@0;4@4"` on RX 9060 XT RADV (`radv-rx9060xt-decode-gqa-ladder`), and
+  `"1@0;2@1"` on integrated Intel Xe1 ANV
+  (`intel-xe-lp-anv-integrated-decode-gqa-ladder`) and NVIDIA MX550
+  (`nvidia-mx550-decode-gqa-ladder`).
+
+Query heads of one KV group a decode split-K workgroup (`attn_decode`) takes at
+`hd=128` without a sliding window (`attn_decode_g2`, `attn_decode_g4`; layers
+where the step does not divide `nh / nkv` take the largest of `2` and `1` that
+does). `auto` evaluates `1@0;2@1;4@4` over
+`(kv_len * nkv * hd * element_size * 2) / device.llc_bytes` (settling
+`device.llc_bytes` before recording if needed;
+[`perf/vulkan-decode.md`](../perf/vulkan-decode.md)). Pays once K/V exceeds LLC
+(`+24.3%` on RX 7900 XTX Qwen3-8B `d32768`, `+7.0%` on Raphael Qwen3-1.7B
+`d8192`, `+11%`–`+43%` on Xe1 Qwen3-0.6B `d16384`–`d32768`, `+3.5%` on MX550
+Qwen3-0.6B `d4096`;
+[`perf/vulkan-long-context.md`](../perf/vulkan-long-context.md)).
+
+### `attn_split.rows_x`
+
+- **Type / default:** `bool`, default `false`; enabled on integrated AMD RDNA2
+  under RADV (`radv-rdna2-integrated-attn-split-rows-x`) and NVIDIA MX550
+  (`nvidia-mx550-attn-split-rows-x`).
+
+Switches static small-`m` (`rows > 1`) split-K pass 1 (`attn_partial.comp`) to
+the row-major `-DROWS_X` grid `(rows * group, n_chunks, nkv)` for L2 reuse along
+`(kvh, chunk)`; bit-identical (`attn_partial_rows_x_matches_bitwise`).
+Single-row decode and `attn_mrows` are untouched. Mixed on RX 7900 XTX RADV
+(`+1.8%` to `+6.6%` on Qwen3-8B `d32768`, `-5.7%` on Qwen3-30B-A3B
+`pp4@d32768`), wins all measured cells on Raphael RADV (`+4.9%` to `+30.0%`) and
+MX550 (`+8.3%` to `+24.3%`), and stays off on Xe1 ANV where `attn_mrows`
+(`min_rows = 2`, `subgroup = 16`) beats `attn_partial` + `rows_x` by `+27.7%` to
+`+37.0%` on `hd <= 128` `pp2`.
+
+### `attn_decode.enabled`, `dsw`, `wg`
+
+- **`attn_decode.enabled`:** `bool`, default `true`. Takes decode-only
+  `attn_decode` builds in decode split-K pass 1 where supported, else
+  `attn_partial`. Both are held to the CPU reference
+  (`attn_decode_builds_match_their_emulation`).
+- **`attn_decode.dsw`:** fixed at `32` (`attn_decode.comp`). Lanes sharing one
+  key's dot product in decode split-K pass 1.
+- **`attn_decode.wg`:** fixed at `64` (`attn_decode.comp`). Threads per
+  workgroup (`local_size_x`) of decode split-K pass 1.
+
+### `attn_decode.short_pipeline`
+
+- **Type / default:** `{"off", "hd128", "hd256", "all"}`, default `"off"`;
+  `intel-xe1-discrete-decode-short-pipeline` turns `"hd128"` on for discrete
+  Intel Xe1 under Mesa ANV.
+
+Names the head dims whose decode split-K attention holds half as many keys in
+registers in its `Q·K` loop (`attn_decode_*_short` builds: 2 instead of 4 at
+`hd=128` with 2 query heads/WG; 1 instead of 2 at `hd=256`). Holds the same
+arithmetic and CPU reference bounds
+(`attn_decode_builds_match_their_emulation`), bit-identical on Arc A750 ANV
+(`attn_decode_short_pipeline_is_bit_identical`).
+
+On Arc A750 (Mesa 26.3.3 ANV, 32 lanes, 128 registers/thread, `8c92028a` on PR
+194, `tg64`, 2026-12-26): the full `hd=128` 2-head loop spills `32:156` (55
+fills in `Q·K`) and `_short` spills none, whereas `hd=256` spills `4:5`/`4:6`
+outside `Q·K` and `_short` adds 8%–13% instructions/key:
+
+| Model                | Head dim | Depth | Full loop t/s | Short loop t/s | short/full | llama.cpp t/s | short/llama.cpp |
+| -------------------- | -------- | ----- | ------------- | -------------- | ---------- | ------------- | --------------- |
+| Qwen3-0.6B Q4_K_M    | 128      | 0     | 210.08        | 242.69         | 1.155      | 174.85        | 1.388           |
+| Qwen3-0.6B Q4_K_M    | 128      | 4096  | 128.59        | 158.05         | 1.229      | 128.69        | 1.228           |
+| Qwen3-0.6B Q4_K_M    | 128      | 16384 | 59.26         | 79.53          | 1.342      | 71.12         | 1.118           |
+| Qwen3-0.6B Q4_K_M    | 128      | 32768 | 33.33         | 44.90          | 1.347      | 45.48         | 0.987           |
+| Qwen3-1.7B Q4_K_M    | 128      | 0     | 120.81        | 132.22         | 1.094      | 144.97        | 0.912           |
+| Qwen3-1.7B Q4_K_M    | 128      | 4096  | 88.83         | 103.40         | 1.164      | 111.95        | 0.924           |
+| Qwen3-1.7B Q4_K_M    | 128      | 16384 | 48.75         | 62.29          | 1.278      | 66.26         | 0.940           |
+| Qwen3-1.7B Q4_K_M    | 128      | 32768 | 30.10         | 39.14          | 1.300      | 43.55         | 0.899           |
+| Qwen3-8B Q4_K_M      | 128      | 0     | 44.99         | 47.73          | 1.061      | 49.64         | 0.962           |
+| Qwen3-8B Q4_K_M      | 128      | 4096  | 33.13         | 37.09          | 1.120      | 41.00         | 0.905           |
+| Qwen3-8B Q4_K_M      | 128      | 16384 | 19.16         | 23.73          | 1.238      | 26.89         | 0.882           |
+| gemma-3-1b-it Q4_K_M | 256      | 0     | 155.17        | 148.63         | 0.958      | 116.68        | 1.274           |
+| gemma-3-1b-it Q4_K_M | 256      | 4096  | 130.69        | 121.01         | 0.926      | 113.97        | 1.062           |
+| gemma-3-1b-it Q4_K_M | 256      | 16384 | 111.85        | 103.79         | 0.928      | 107.47        | 0.966           |
+| gemma-3-1b-it Q4_K_M | 256      | 32768 | 105.54        | 98.23          | 0.931      | 96.94         | 1.013           |
+
+Integrated Xe1 (Core i7-1355U, Mesa 26.3.1 ANV, `8de72ce62`, 2026-12-26) was
+slower at depth (`0.986` / `1.000` / `0.936` / `0.773` on Qwen3-0.6B at d0 / d4k
+/ d16k / d32k, `0.954` / `0.749` on Qwen3-1.7B at d16k / d32k;
+[`xe-anv-register-spills`](../backlog/xe-anv-register-spills.md)), so the row
+stays discrete-only.
+
+## Multi-head latent attention (`mla.*`)
+
+- **`mla.sg_width`:** fixed at `32` (`mla.comp`'s `MLA_SG_WIDTH`). Subgroup
+  width pinned by the MLA subgroup tier.
+- **`mla.sg_enabled`:** `bool`, default `true`. Takes the subgroup single-pass
+  tier (`mla.comp -DMLA_SG`) on devices that can pin `mla.sg_width`, else the
+  scalar two-pass builds. Not bit-identical (online softmax sums batches and
+  marks its two running adds `precise`).
+
+## DeltaNet recurrence (`deltanet.*`, `deltanet_seq.*`)
+
+- **`deltanet.prefill_mode`:** `{"seq", "chunked_split", "chunked", "serial"}`,
+  default `"seq"`. Picks the DeltaNet kernels for batched (`rows >= 2`)
+  forwards, falling back down the list when a kernel cannot serve the shape:
+  - `seq`: token-serial scan with state in registers (`deltanet_seq`, requires
+    `head_k == 128` and `head_v % deltanet_seq.ncol == 0`).
+  - `chunked_split`: chunked delta rule with split prep pass (requires f16
+    cooperative matrices).
+  - `chunked`: monolithic chunked kernel.
+  - `serial`: one-token recurrence per row (as in decode).
+- **`deltanet_seq.ncol`:** fixed at `2` (`deltanet_seq.comp`'s `NCOL`). State
+  columns one `deltanet_seq` workgroup owns.

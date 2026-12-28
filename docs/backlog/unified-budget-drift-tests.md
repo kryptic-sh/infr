@@ -23,8 +23,8 @@ that reason:
   system-wide reading rises within it.
 
 The runs behind these cases (the quiet-machine and churn reps, the budget moves
-and the retries) are recorded in `docs/kernel-tuning.md`, after the MX550's
-`a_fitted_ctx_fills_to_its_length_without_a_guard_refusal` record.
+and the retries) are recorded in `docs/kernel-tuning/device-memory-submit.md`
+under `memory.post_kv_reserve_mib`.
 
 Needs: the failure text of the `auto_ctx` case (run the suite with
 `--no-capture` right after a heavy job), then either a process-own measure (heap

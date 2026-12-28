@@ -496,11 +496,11 @@ are organized" section states the rules; read it before moving or adding a doc.
 infr's own, beside the organisation's "Backlog and plans" rules:
 
 - The docs that own what a backlog entry must not hold: `docs/kernel-tuning.md`
-  (what was measured per tuning parameter), `docs/testing/gpu-tolerance.md`
-  (accuracy bounds and their evidence), a card's page under
-  `docs/perf/devices/`, `docs/perf/` for method and results, `docs/models/` per
-  model family, `docs/internals/` for shared machinery. `docs/README.md` indexes
-  them all.
+  and `docs/kernel-tuning/` (what was measured per tuning parameter),
+  `docs/testing/gpu-tolerance.md` (accuracy bounds and their evidence), a card's
+  page under `docs/perf/devices/`, `docs/perf/` for method and results,
+  `docs/models/` per model family, `docs/internals/` for shared machinery.
+  `docs/README.md` indexes them all.
 - A declined idea goes to the owning doc's record of what was tried.
 - Prune without being asked.
 
@@ -1028,10 +1028,10 @@ session that learns another sends it to the orchestrator, which adds it here.
   variant, tile geometry, split-K / chunking policy, or dispatch threshold must
   be exposed through `crates/infr-vulkan/src/tuning/` (`families/` +
   `table.toml` + `.toml` fixture snapshots + `docs/config.md`,
-  `docs/kernel-tuning.md` and `infr.example.toml`) rather than hardcoded to one
-  device class. Keep safe defaults for untested GPUs and enable
-  hardware-specific shapes via device or class rows in `table.toml` once
-  verified and measured on that hardware.
+  `docs/kernel-tuning.md` / `docs/kernel-tuning/` and `infr.example.toml`)
+  rather than hardcoded to one device class. Keep safe defaults for untested
+  GPUs and enable hardware-specific shapes via device or class rows in
+  `table.toml` once verified and measured on that hardware.
 - Promote cross-tier tuning wins to defaults. When a tuning parameter is
   measured as a win on both slow GPUs (such as integrated GPUs or entry-level
   discrete cards) and fast discrete GPUs (such as the RX 7900 XTX), it scales
@@ -1279,7 +1279,7 @@ missed in a pull request we then had to correct by hand:
   signature as a changed public API, so each is a `Breaking` entry.
 - A new config key updates `docs/config.md` and `infr.example.toml`; a new
   server route or request field updates `docs/server.md`; a new tuning parameter
-  updates `docs/kernel-tuning.md`.
+  updates `docs/kernel-tuning.md` / `docs/kernel-tuning/`.
 - Markdown goes through `npx prettier@3.10.3 --write`.
 
 **Tests**

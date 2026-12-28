@@ -127,10 +127,10 @@ import.
 ## Shared blocks
 
 The block schedule, the own-block rule and the refit after a refusal are in
-[`../kernel-tuning.md`](../kernel-tuning.md), `memory.block_min_mib` /
-`block_max_mib`. A pooled buffer that gets a block of its own for being larger
-than the type's current block is charged by the guard as `Commit::Own` and freed
-when it drops; this is intended, not a bug.
+[`../kernel-tuning/device-memory-submit.md`](../kernel-tuning/device-memory-submit.md),
+`memory.block_min_mib` / `block_max_mib`. A pooled buffer that gets a block of
+its own for being larger than the type's current block is charged by the guard
+as `Commit::Own` and freed when it drops; this is intended, not a bug.
 
 The growing blocks came with `aad0c0d6`. Measured 2026-12-07 for it, still on
 gpu-allocator, with `INFR_PROF_VRAM=1 infr bench <gguf> --pg 4096,64 -r 1` on

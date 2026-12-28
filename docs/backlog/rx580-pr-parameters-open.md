@@ -5,11 +5,12 @@
 **Tag:** vulkan · tuning · attention · gemv · submit · **Kind:** decision,
 coverage gaps
 
-The three PRs are the tuning parameters `gemv.kq_fma`,
-`attn_split.decode_min_chunk` and `queue.family` (`docs/kernel-tuning.md`, "The
-RX 580 fork's contributions"). The compute-only queue as the default is the
-owner's decision; its cost on the RX 7900 XTX and what to measure are
-[`compute-queue-on-linux`](compute-queue-on-linux.md).
+The three PRs are the tuning parameters `gemv.kq_fma`
+(`docs/kernel-tuning/gemv.md`), `attn_split.decode_min_chunk`
+(`docs/kernel-tuning/attention.md`), and `queue.family`
+(`docs/kernel-tuning/device-memory-submit.md`). The compute-only queue as the
+default is the owner's decision; its cost on the RX 7900 XTX and what to measure
+are [`compute-queue-on-linux`](compute-queue-on-linux.md).
 
 **Not measured:** how long a submit may run on the compute-only family before
 Windows resets the device (the `Vulkan1` figures of `internals/dispatch.md`
@@ -21,10 +22,10 @@ measure the compute ring; on Linux it needs the RX 580.
 faster there at depths 16, 64 and 256 and the same at 1024 and 4096 (table in
 `perf/devices/rx7900xtx-amdwin.md`), so by speed alone it should be 16. It stays
 64 because 16 changes decode's attention sums for every context under 2048 keys.
-The RADV `infr tune check` with the floor at 16 passed (`docs/kernel-tuning.md`,
-"`attn_split.decode_min_chunk` and `gemv.kq_fma`, forced"). Still to do before
-the default changes: the whole GPU gate with the floor at 16 alone, on the
-Windows driver the speed was measured on; it was not run. To try it:
+The RADV `infr tune check` with the floor at 16 passed
+(`docs/kernel-tuning/gemv.md`, `gemv.kq_fma`). Still to do before the default
+changes: the whole GPU gate with the floor at 16 alone, on the Windows driver
+the speed was measured on; it was not run. To try it:
 `INFR_TUNE=attn_split.decode_min_chunk=16`, which reaches the tests too, and
 `infr tune check <model>` under it for one model at a time. If it is taken, a
 class row in `table.toml` for

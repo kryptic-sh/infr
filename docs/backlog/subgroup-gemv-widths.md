@@ -6,8 +6,8 @@
 item
 
 `native_gemv_sg` takes its width by specialization constant
-(`docs/kernel-tuning.md`, "Subgroup width and rows of a `params.glsl` kernel",
-which says how "no slower" is shown and what each driver gave). Open:
+(`docs/kernel-tuning/gemv.md`, "Subgroup width and rows of a `params.glsl`
+kernel", which says how "no slower" is shown and what each driver gave). Open:
 
 - **A wave64-only card (GCN).** Native 64 is its default for this kernel and is
   timed on none. Under AMD's Windows driver the RX 9060 XT lost 13 to 15% with

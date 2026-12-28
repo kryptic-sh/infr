@@ -1,0 +1,163 @@
+# Mixture-of-Experts (MoE) kernels
+
+Vulkan tuning parameters for Mixture-of-Experts routing thresholds, expert
+GEMMs, cooperative vector dispatch, paged decode handoff, and expert MMQ tile
+geometry (`moe.*`, `moe_mmq.*`). See
+[`../kernel-tuning.md`](../kernel-tuning.md) for resolution levels, CLI
+inspection, and overrides.
+
+## Expert routing path and small-batch threshold
+
+### `moe.small_m`
+
+- **Type / default:** `0..=64`, default `8`.
+
+Largest batch (`m`) that takes the small-batch MoE path (per-row id-GEMVs);
+larger batches take the batched expert GEMM. Capped at `64`: past that one
+dispatch can outlast the GPU hang watchdog.
+
+### `moe.int8_experts`
+
+- **Type / default:** `bool`, default `true`.
+
+Turns on the routed experts' batched and paged int8 expert GEMMs
+(`matmul_mmq_experts` and `matmul_mmq_experts_paged`) past `moe.small_m`, and
+also gates the resident small-batch `Q4_K` id-GEMV (`native_mmv_id_multi`) for
+`rows > 1` (decode `rows == 1` and the paged small-batch arm stay on the f32
+id-GEMV), on a device with an accelerated int8 dot. Off, every MoE prefill keeps
+the small-batch f32 expert path at any row count. `native_mmv_id_multi`'s output
+rows per workgroup is fixed at `NATIVE_MMV_IDM_NR = 2` (not a tuning parameter).
+The seam reads `moe.int8_experts` through `Backend::moe_experts_int8` and holds
+such a model's prefill chunk at `MOE_SMALL_M_CHUNK_MAX_ROWS`, the rows that path
+was measured at, exactly as it does for a device without the int8 dot (a full
+chunk through the path can hang the GPU). `moe_mmq.*` only picks a tile inside
+the batched arms.
+
+**Expert GEMM tile alignment and work-splitter tagging.** The batched `MoeFfn`
+arms' expert GEMMs (`Recorder::matmul_mmq_experts` and
+`matmul_mmq_experts_paged`, every `native_gemm_mmq_*` `EXPERT_GRID` build) cover
+`n` in whole `MOE_EXPERT_GEMM_TILE_N` tiles (`tilesN = n / BN` in the shaders,
+`expert_grid_x` on the host). A width `n_ff_exp` that is not a multiple of the
+tile width (such as `32` or `96` in synthetic fixtures) is routed to the small-m
+id-GEMV arm (`infr_core::tensor::moe_expert_gemm_widths_ok`, read by both
+adapter arms); `expert_grid_x_or_refuse` refuses it by name, and placement caps
+such a model's Vulkan prefill chunk at `MOE_SMALL_M_CHUNK_MAX_ROWS`
+(`moe_small_m_chunk_cap`, read by `ubatch_rows`). Additionally,
+`linear_native_id_multi`, `linear_native_id_multi_at`, and
+`linear_native_id_multi_paged` tag `work_next` when `rows > 1`
+(`gpu_seam_work_split_moe_id_multi`), so small-m MoE chunks obey the
+work-bounded submit splitter instead of relying only on
+`MOE_SMALL_M_CHUNK_MAX_ROWS`.
+
+- **Declined:** per-load `min()` and per-store tail-tile guards in the 17
+  `EXPERT_GRID` `native_gemm_mmq_*.comp` shaders. No known shipped MoE model has
+  unaligned `n_ff_exp`, and the host width gate (`moe_expert_gemm_widths_ok` ->
+  `linear_native_id_multi`) keeps aligned MoE shapes free of inner-loop shader
+  overhead while matching the f64 host reference to `<= 1.02e-6` of RMS on
+  `Vulkan0` (`moe_batched_ffn_widths`).
+
+## Cooperative vector and paged decode handoff
+
+### `moe.coopvec`
+
+- **Type / default:** `bool`, default `false`.
+
+Opt-in `VK_NV_cooperative_vector` MoE expert GEMV over an F16 expert bank
+(`native_idm_f16_coopvec`, built from `native_gemv_id_f16_coopvec.comp`,
+`M = 16, K = 32`), for MoE decode and the small-batch MoE path (`moe.small_m`)
+alike, in place of the float `native_idm_f16` build. Gated on
+`caps.f16 && caps.coopvec_f16_f32`, `in_f % 32 == 0 && out_f % 16 == 0`, and a
+64-byte aligned arena base and per-expert byte stride; anything else keeps
+`native_idm_f16`. As with `gemv.coopvec` ([`gemv.md`](gemv.md)), activations are
+rounded to f16 on the way in, so one past 65504 (an unnormalised down-projection
+input can get there) becomes inf. Unvalidated on hardware (compile-checked and
+`spirv-val`-validated; `moe_f16_coopvec_gemv_matches_host` is the parity test).
+
+**Caveats before reading a result of `moe.coopvec`:** each invocation points
+`coopVecMatMulNV` at its own 16-row matrix tile with `RowMajor` layout, not one
+shared matrix in `InferencingOptimal` layout (which needs a
+`vkConvertCooperativeVectorMatrixNV` repack at load), so measure that layout too
+before concluding coopvec does not pay. `probe_coopvec_combos` and the
+`caps.coopvec_f16_f32` gate have only run their extension-absent path. Not
+covered: quantized expert banks (coopvec takes f16, fp8 or int8 matrices, so a
+Q8_0 or K-quant bank needs a repack or an int8 path), the paged pager arena and
+the single-slot `linear_native_id`. RADV does not list
+`VK_NV_cooperative_vector` (Mesa 26.1.4 in default and driconf modes; Mesa
+26.3.3 on the RX 7900 XTX and Raphael, `vulkaninfo`), so AMD under RADV cannot
+run it.
+
+### `moe.paged_decode_handoff`
+
+- **Type / default:** `bool`, default `false`.
+
+Opt-in GPU-resident paged-MoE decode handoff. A small-m paged layer whose
+unrouted experts are not all resident records `moe_paged_hit` over the router's
+routed ids and the layer's frozen LUT tape window, then gates its paged id-GEMVs
+through `linear_native_id_multi_paged_indirect`: a full hit skips the
+synchronous router-id readback (`sync_stream` and the download), while any miss
+zeroes the GEMV workgroups, rolls the forward's written KV rows and recurrent
+state back from a snapshot, and reruns the synchronous `execute_static` path.
+Only graphs whose persistent state is dense F16/F32/BF16 `WriteKv` rows plus
+whole-buffer recurrent state are eligible; a quantized KV cache or another
+writer declines the handoff. Unvalidated on hardware; parity test
+`paged_moe_decode_handoff_full_hit_and_forced_miss_match_execute_static`.
+
+## Batched expert MMQ tile geometry
+
+`moe_mmq.bm32_max_avg_rows`, `moe_mmq.wide_bn_max_k`, and
+`moe_mmq.wide_bn_small_tile` control tile selection for batched MoE expert MMQ
+GEMMs (`native_gemm_mmq_*_xp*`):
+
+### `moe_mmq.bm32_max_avg_rows`
+
+- **Type / default:** `0..=256`, default `24`.
+
+Max average rows per active expert (`rows * n_used / n_expert`) selecting
+`BM=32` over `BM=64` (`0` disables `BM=32`). The small tile's fixed cost per
+workgroup is spread over less work. The default of `24` came in with real model
+runs (`b3285b53`, 2026-07-08, RX 7900 XTX, 3 interleaved reps): Qwen3.6-MoE, at
+about 16 rows per expert, went from 2714 to 2840 t/s at pp512 (llama.cpp
+2979.5), and Qwen3-30B-A3B, at about 32, stayed within noise, its tile unchanged
+(both arms ran `BM=64`). So the small tile at about 16 rows is supported end to
+end. Where the crossover lies, between about 16 and 32, rests on micro-benches
+that passed each expert's weight stride too small, so experts read overlapping
+weights: it needs re-measuring
+([`moe-bm32-crossover`](../backlog/moe-bm32-crossover.md)).
+
+- **Tried and declined:** a separate, higher threshold for the gate/up stage
+  than for the down stage. An end-to-end interleaved `infr bench` pp512 A/B with
+  the split threshold wired in showed no measurable difference (about 3040 t/s
+  either way), with Qwen3-30B-A3B and Qwen3.6-MoE (`81378a0b`, 2026-07-08); the
+  record names neither the device nor the model of the figure.
+- Down-stage against gate/up compute rate at production counts, profiled on a
+  DiffusionGemma Q4_K_M run on `Vulkan0` (2026-07-06, `8e01cb1e`): about 8.1
+  against 10.2 TFLOPS.
+
+### `moe_mmq.wide_bn_max_k`
+
+- **Type / default:** `0..=65536`, default `1024`.
+
+Max input width `k` for the `BM=64` batched MoE expert tile to take the wide
+`BN=128` kernel (`_xp128`) on `Q4_K`/`Q6_K` (`0` disables `BM=64` wide-N).
+
+### `moe_mmq.wide_bn_small_tile`
+
+- **Type / default:** `bool`, default `true`.
+
+Whether the `BM=32` batched MoE expert tile is eligible for the wide `BN=128`
+kernel (`_xp32w`) on `Q4_K`/`Q6_K`. Measured with `50059c9a` (2026-07-11,
+interleaved, 3 reps; the record names no device): pp512 went from 2413–2467 to
+2588–2612 t/s on Ornith-1.0-35B `Q4_K_M` and from 2957–2962 to 3084–3096 on
+Qwen3.6-35B-A3B `Q4_K_M`.
+
+## Related parameters in other areas
+
+- [`mmv_mw.moe_float`](gemv.md#mmv_mwmoe_float): holds one-row Linears on graphs
+  with routed experts on the dequantizing float GEMVs (default `true`, accuracy
+  first).
+- [`gemv_id_sg.*`](gemv.md#subgroup-decode-gemvs-gemv_sg-gemv_id_sg): subgroup
+  expert (id-indexed) decode GEMV parameters (`enabled`, `rows`, `min_out`,
+  `max_out`) for `Q6_K`/`Q5_K`/`IQ3_S`.
+- [`quant_q8.experts_hi`](gemv.md#quant_q8blocks_per_wg-and-quant_q8experts_hi):
+  outlier quantizer (`quant_q8.comp -DHI`) for the routed experts' batched
+  `Q4_K`/`Q6_K` GEMMs.

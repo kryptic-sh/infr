@@ -1,0 +1,491 @@
+# Prefill GEMMs and split-K
+
+Vulkan tuning parameters for prefill GEMMs and their split-K policies (`gemm.*`,
+`gemm_warp.*`, `gemm_kq_fma.*`, `gemm_proj.*`, `gemm_i8cm_kq.*`,
+`gemm_bf16cm.*`, `gemm_f8cm.*`, `split_k.*`). See
+[`../kernel-tuning.md`](../kernel-tuning.md) for resolution levels, CLI
+inspection, and overrides.
+
+## Cooperative-matrix float and quantized prefill GEMMs
+
+### `gemm.float_coopmat`
+
+- **Type / default:** `bool`, default `true`; built-in rows turn it off on
+  discrete RDNA3 under RADV (`radv-rdna3-float-coopmat-off`) and on RDNA4 under
+  RADV (`radv-rdna4-float-coopmat-off`) and AMD Windows
+  (`amd-proprietary-rdna4-float-coopmat-off`).
+
+Lets float-weight prefill Linears (`F16`, and `BF16` through the
+quantised-weight route) take the cooperative-matrix GEMMs (`native_gemm_f16`,
+`native_gemm_warp_f16`, `native_gemm_warp_f16_sk`, `native_gemm_warp_bf16*`).
+Off, those Linears take the non-coopmat fma GEMM (`native_gemm_fma_f16`,
+`native_gemm_fma_bf16`) instead, while attention, K-quant and int8 coopmat GEMMs
+stay on coopmat. One-row decode takes the GEMV path and is unaffected, while
+multi-row `F16` Linears (`m >= 2`, such as MTP verify) take the fma GEMM too
+(for `BF16`, small `m` takes the multi-row arm first). `BF16` takes the same
+route and is unmeasured.
+
+**RDNA4 under RADV (`radv-rdna4-float-coopmat-off`, 2026-12-12):** RDNA4's
+coopmat accumulate floors every term toward minus infinity, a one-signed bias
+that LFM3-F16 failed the tolerance gate on
+([`rdna4-coopmat-accumulate`](../backlog/rdna4-coopmat-accumulate.md)); set
+`gemm.float_coopmat=true` to restore coopmat GEMMs on RADV. Setup: RX 9060 XT
+(RADV GFX1200, Mesa 26.3.1, kernel 7.3.7-arch1-1, `c5ea4e31`, ON OFF OFF ON,
+`infr bench -r 3` / `-r 2` at depth):
+
+| Model, cell                        | ON (coopmat) t/s   | OFF (fma) t/s    | Mean ON  | Mean OFF | OFF / ON |
+| ---------------------------------- | ------------------ | ---------------- | -------- | -------- | -------- |
+| LFM3-1.7B-F16 pp512                | 2401.22, 2200.45   | 1520.39, 1522.39 | 2300.84  | 1521.39  | 0.661    |
+| LFM3-1.7B-F16 pp2048               | 2346.78, 2344.69   | 1602.11, 1600.81 | 2345.74  | 1601.46  | 0.683    |
+| LFM3-1.7B-F16 pp512@d16384         | 2326.55, 2322.58   | 1532.42, 1534.70 | 2324.57  | 1533.56  | 0.660    |
+| ERNIE-4.5-0.3B-PT-F16 pp512        | 12841.42, 10658.61 | 6238.98, 6066.02 | 11750.01 | 6152.50  | 0.524    |
+| ERNIE-4.5-0.3B-PT-F16 pp2048       | 13080.50, 16475.12 | 8595.00, 9219.51 | 14777.81 | 8907.26  | 0.603    |
+| ERNIE-4.5-0.3B-PT-F16 pp512@d16384 | 7124.33, 7092.72   | 5388.13, 5373.61 | 7108.52  | 5380.87  | 0.757    |
+
+Accuracy, GPU vs plain f32 reference, max KL over positions, config `gpu`
+(`gpu-float-static` reads the same, `gpu-ub32` differs only at prompt 2):
+
+| Model, prompt            | First, ON | First, OFF | Prefill, ON | Prefill, OFF |
+| ------------------------ | --------- | ---------- | ----------- | ------------ |
+| LFM3-1.7B-F16 p0         | 1.3794e-4 | 3.8309e-7  | 2.8058e-5   | 3.4986e-7    |
+| LFM3-1.7B-F16 p1         | 1.9099e-4 | 6.6130e-7  | 1.0537e-5   | 7.2119e-7    |
+| LFM3-1.7B-F16 p2         | 5.3191e-5 | 1.2305e-7  | 2.5402e-5   | 1.6784e-6    |
+| ERNIE-4.5-0.3B-PT-F16 p0 | 2.8803e-6 | 7.9442e-7  | 3.4242e-6   | 1.8385e-6    |
+| ERNIE-4.5-0.3B-PT-F16 p1 | 1.2655e-5 | 1.0156e-6  | 1.8213e-5   | 4.6233e-6    |
+| ERNIE-4.5-0.3B-PT-F16 p2 | 9.2532e-5 | 6.3805e-7  | 1.6033e-5   | 3.3368e-5    |
+
+Five of six ERNIE-F16 cells and all six LFM3-F16 cells improve (14x to 432x on
+LFM3-F16; ERNIE-F16 p2 prefill worsens 2.1x). `Q4_K_M` models' KL is unchanged.
+
+**RDNA4 under AMD Windows (`amd-proprietary-rdna4-float-coopmat-off`,
+2026-12-13):** RX 9060 XT (AMD Software 26.11.2, `3760c705`): LFM3-1.7B-F16
+first-position max KL drops from `2.1543e-5`/`2.9733e-4`/`4.1926e-5` to
+`3.8276e-7`/`6.8992e-7`/`1.1104e-7`. Prefill speed cost: LFM3-1.7B-F16 `pp512`
+`2003.82` -> `1498.58` (`-25.2%`), `pp2048` `2293.57` -> `1492.45` (`-34.9%`),
+`pp512@d16384` `1822.97` -> `1418.96` (`-22.2%`), `pp512@d32768` `1729.27` ->
+`1342.61` (`-22.4%`); ERNIE-4.5-0.3B-PT-F16 `pp512` `15955.56` -> `8300.37`
+(`-48.0%`), `pp2048` `15479.57` -> `8363.34` (`-46.0%`), `pp512@d16384`
+`5219.39` -> `3989.36` (`-23.6%`), `pp512@d32768` `3175.06` -> `2682.81`
+(`-15.5%`). Full runs and KL tables are in
+[`perf/devices/rx9060xt-amdwin.md`](../perf/devices/rx9060xt-amdwin.md).
+
+**RDNA3 under RADV (`radv-rdna3-float-coopmat-off`, 2026-12-17, resolved
+2026-12-25):** On the RX 7900 XTX (Mesa RADV 26.3.1, `3afff3b0`),
+`gemm.coopmat_fresh_acc=true` worsened `lfm3-f16` p0 first-position max KL by
+`+28%` (`1.2284e-4` -> `1.5718e-4`), confirming RDNA3's excess is not the RDNA4
+accumulate-bias bug ([`testing/gpu-tolerance.md`](../testing/gpu-tolerance.md),
+"The RDNA3 cooperative-matrix accumulate"), whereas `gemm.float_coopmat=false`
+drops first-position max KL 321x (`3.8309e-7`, `cos_min=1.000000`), prefill max
+KL 33x (`3.4986e-7`), and decode max KL 9.5x (`3.0951e-7`). A 2026-12-25
+simulation and live `Vulkan0` `pp512@d0` A/B (`gemm.float_coopmat = false`
+`FmaWide` vs `true` 64x64 F16 coopmat, Mesa 26.3.3) proved the KL divergence is
+intrinsic to `Act::F16` activation narrowing across LFM3's 13 layers, and
+`FmaWide` beats F16 coopmat by `+21.0%` on `LFM3-1.7B-F16` (`6,111.1` vs
+`5,049.2 t/s`) while effectively tying on `ERNIE-4.5-0.3B-PT F16` (`24,435` vs
+`24,994 t/s`, `-2.2%`). Thus `radv-rdna3-float-coopmat-off` stays permanent and
+an Ozaki / 2-term `a_hi + a_lo` F16 coopmat split is declined on RDNA3.
+
+### `gemm.quant_coopmat`
+
+- **Type / default:** `bool`, default `true` everywhere (no built-in row).
+
+Same switch as `gemm.float_coopmat` for quantized-weight prefill Linears: the
+K-quants (`Q4_K`, `Q5_K`, `Q6_K`, etc.), `Q8_0`, and every other native block
+format (`BF16` follows `gemm.float_coopmat`). Off, those Linears see the device
+as one without f16 coopmat, leaving `native_gemm_warp*` and the int8/fp8 coopmat
+tiers (`gemm_i8cm_kq` included) for the non-coopmat tier: the dp4a int8 mmq GEMM
+(`MOE_MMQ_DTYPES`), `gemm.kq_fma` if on and covering the shape, else the scalar
+GEMV. Attention, float-weight Linears, EXL3 weights (governed by
+`exl3.prefill_coopmat`), decode, and `gemm.cm8` are unaffected.
+
+**Three-arm measurement on RX 9060 XT (RADV, Mesa 26.3.1, 2026-12-13):** arms ON
+(default coopmat K-quant GEMMs), OFF (`gemm.quant_coopmat=false`: int8 dp4a mmq
+GEMMs), and KQ (`gemm.quant_coopmat=false,gemm.kq_fma=true`: fp32 K-quant tile,
+measured with its earlier single running sum over `k`). Speed (`5fec828b`, ABBA
+`ON OFF KQ KQ OFF ON`, `-r 3` / `-r 2` at depth):
+
+| Model, cell             | ON t/s  | OFF t/s | OFF / ON | KQ t/s  | KQ / ON |
+| ----------------------- | ------- | ------- | -------- | ------- | ------- |
+| LFM3 pp512              | 8545.05 | 4770.00 | 0.56     | 2844.43 | 0.33    |
+| LFM3 pp2048             | 8891.40 | 5719.48 | 0.64     | 3009.14 | 0.34    |
+| LFM3 pp512@d16384       | 7267.48 | 4814.69 | 0.66     | 2707.43 | 0.37    |
+| LFM3 pp512@d32768       | 6288.69 | 4356.93 | 0.69     | 2557.11 | 0.41    |
+| Qwen3-Q6_K pp512        | 5953.24 | 4038.49 | 0.68     | 2504.32 | 0.42    |
+| Qwen3-Q6_K pp2048       | 6529.29 | 5440.60 | 0.83     | 2973.76 | 0.46    |
+| Qwen3-Q6_K pp512@d16384 | 4135.24 | 3494.76 | 0.85     | 2263.44 | 0.55    |
+| Qwen3-Q6_K pp512@d32768 | 2951.81 | 2598.64 | 0.88     | 1849.28 | 0.63    |
+
+Per-run values (`ON` / `OFF` / `KQ`): LFM3 `pp512` `8524.62, 8565.47` /
+`4205.28, 5334.72` / `2705.92, 2982.93`; `pp2048` `8753.96, 9028.85` /
+`5736.40, 5702.55` / `3012.18, 3006.11`; `pp512@d16384` `7292.12, 7242.83` /
+`4822.50, 4806.89` / `2707.06, 2707.80`; `pp512@d32768` `6305.64, 6271.75` /
+`4356.39, 4357.46` / `2553.92, 2560.30`; Qwen3-Q6_K `pp512` `5988.13, 5918.35` /
+`3658.76, 4418.23` / `2411.98, 2596.67`; `pp2048` `6429.03, 6629.55` /
+`5444.86, 5436.34` / `2975.41, 2972.12`; `pp512@d16384` `4137.45, 4133.03` /
+`3493.42, 3496.10` / `2264.23, 2262.66`; `pp512@d32768` `2953.00, 2950.62` /
+`2597.44, 2599.85` / `1849.99, 1848.56`.
+
+Accuracy (`7a6f2047`, config `gpu`, `kl_max` against f32 reference): at longer
+prompts (p1, p2) KQ was 68x to 1095x closer than ON at first position (`lfm3-q4`
+p1 `3.2739e-4` ON vs `2.9897e-7` KQ) and 2.9x to 36x closer in prefill
+(`1.9411e-5` vs `5.3810e-7`), while OFF is farther (`1.1088e-2`). At p0 (12
+tokens) before `kq_f32_prefill` demotion, both OFF and KQ ran int8 (`2.6836e-2`
+first vs `6.4004e-3` ON); with `gemm.kq_fma`'s current demotion of the int8
+multi-row arm, `lfm3-q4` p0 first drops to `6.9259e-8` and prefill to
+`4.5670e-7` (`qwen3-1.7b-q6k` p0 first `2.3594e-7`, prefill `2.7096e-7`),
+running `native_gemm_kq_fma_*` tiles with no `mmvr_streamed` and no `mmq`
+(device time at 12 tokens `60.3 ms` for LFM3 and `67.8 ms` for Qwen3, one
+`INFR_PROF_OPS` run; without demotion not recorded,
+[`kq-fma-short-prefill-cost`](../backlog/kq-fma-short-prefill-cost.md)). Because
+KQ runs at `0.33x`–`0.63x` of ON, the owner decided to keep coopmat as the RDNA4
+K-quant default and contain the bias via `gemm.coopmat_fresh_acc`.
+
+### `gemm.coopmat_fresh_acc`
+
+- **Type / default:** `bool`, default `false`; `radv-rdna4-coopmat-fresh-acc`
+  sets `true` on RDNA4 under RADV.
+
+Selects the fresh-accumulator twins (suffix `_fa`) of the cooperative-matrix f16
+prefill GEMMs that float, K-quant, `Q2_0`, and `PQ2_0` weights take:
+`native_gemm_f16` and `native_gemm_warp_f16`, the `native_gemm_warp` F16 split-K
+and BF16 tiles, the `Q2_K`–`Q6_K` tiles of every variant (plain, narrow,
+`A_GLOBAL`, split-K, direct, `bm32`, `bm16`), and the `Q2_0`/`PQ2_0` warp tiles
+of `gemm.q2_warp`. Other formats (`Q4_0`, `Q5_0`, `Q5_1`, `Q8_0`, i-quants), the
+64x64 `native_gemm_q2_0`/`native_gemm_pq2_0` tile, `_cm8`, `_bf16cm`, and the
+int8/fp8 coopmat tiers have no twin. Each `BK` k-tile (`32` in
+`native_gemm_f16`, `16` in `native_gemm_warp_f16`, `64` narrow / `32` under
+`BK32`, `32` wide / `64` under `BK64W`) multiply-accumulates into
+zero-initialised accumulators and then adds them into the running accumulators
+with an elementwise f32 add (round to nearest even). Default builds remain
+byte-identical.
+
+**Diagnosis and measurements (2026-12-12 to 2026-12-13, RX 9060 XT RADV):**
+RDNA4's WMMA accumulate floors every term toward minus infinity relative to the
+accumulator's exponent
+([`rdna4-coopmat-accumulate`](../backlog/rdna4-coopmat-accumulate.md)). On
+`float_gemm_coopmat_matches_its_emulation`, the plain coopmat tiles read RMS /
+mean in `u * sum(|t|)` of `2.5968` to `8.0985` / `-2.3120` to `-6.6295` against
+floors of `1.3726` to `2.6812`, whereas `_fa` twins (`9d93d266`) read `0.8604`
+to `1.0128` RMS / `-0.7882` to `-1.0011` mean (`every_fresh_acc_twin_builds`
+built all 51 `_fa` pipelines with zero spilled VGPRs/SGPRs and no scratch under
+`RADV_DEBUG=shaderstats,nocache`; real prefills peaked at 192 VGPRs with zero
+spills). On RDNA4 under RADV (`radv-rdna4-coopmat-fresh-acc`), K-quant depth
+prefill (`pp512@d16384`/`d32768`) reads `+2.1%` to `+3.2%` with zero speed loss
+and clears the `qwen3-1.7b` and `lfm3-q4` prompt 0 accuracy excesses
+([`perf/devices/rx9060xt-radv.md`](../perf/devices/rx9060xt-radv.md) and
+[`testing/gpu-tolerance.md`](../testing/gpu-tolerance.md)). One-row decode and
+small-`m` multi-row GEMVs are unaffected.
+
+### `gemm.q2_warp@<format>`
+
+- **Type / default:** `bool` per format (`@q2_0`, `@pq2_0`), default `false` (no
+  built-in row sets it). Unqualified sets both.
+
+Gives `Q2_0` / `PQ2_0` prefill the `native_gemm_warp` tiles (`_n128_ag`,
+`_sk_ag`, `_ag` under `gemm_warp.wide_tile`, and `_fa` twins under
+`gemm.coopmat_fresh_acc`) in place of the 64x64 `native_gemm_q2_0` /
+`native_gemm_pq2_0` tile. Requires `kernels.vulkan.gemm_warp`, `in_f % 64 == 0`,
+and `out_f % 128 == 0` (other shapes keep the 64x64 tile). Has no residual build
+(`Linear+Add` runs unfused). `gemm_i8cm_kq.enabled` takes covered shapes ahead
+of it, and by default chunks of `2..=16` rows take `mmv_mrow`
+(`mmv_mrow.max_m`), so the GEMM starts at 17 rows. Parity test:
+`q2_gemm_coopmat_matches_its_emulation`.
+
+**Prototype measurements (`75d7209b`, RX 9060 XT, AMD Windows 26.11.2,
+2026-12-23):** Ternary-Bonsai-8B `Q2_0_g64` (`infr bench -n 0 -r 6`, first
+dropped): `pp512@d0` `942` (64x64) / `2,576` (warp) / `2,383` (warp `_fa`);
+`pp2048@d0` `912` / `2,328` / `2,164`; `pp512@d16384` `627` / `1,079` / `1,044`;
+`pp512@d32768` `479` / `702` / `687` t/s. Accuracy on 1089-token prompt: prefill
+KL max `3.70e-5` / `3.70e-5` / `1.08e-5`, prefill mean `9.28e-7` / `8.05e-7` /
+`4.58e-7`, all-float decode KL max `3.90e-6` / `3.14e-6` / `1.93e-6`. On
+Ternary-Bonsai-2-2B `Q2_0`/`PQ2_0`, 64x64 vs warp `_fa` prefill KL max at 34/180
+tokens: `5.20e-7`/`1.57e-6` vs `3.43e-6`/`1.98e-6`; per-kernel RMS error
+`9.47`–`16.91` on 64x64 vs `0.45`–`0.48` on warp `_fa`.
+
+### `gemm.cm8`
+
+- **Type / default:** `bool`, default `false` everywhere.
+
+Selects the 8x8x16 f16 cooperative-matrix tile and the `native_gemm_warp` `_cm8`
+prefill GEMM on a device whose only trusted f16 tile it is and that can pin a
+subgroup of 16 (Intel Arc / ANV XMX); no effect where 16x16x16 is available or
+no usable 8x8x16 tile exists (`infr tune show` and the startup log say why).
+Every other coopmat kernel stays on its non-coopmat fallback on an 8x8x16
+device. Cooperative matrix on Intel pre-Xe2 is a documented regression in
+llama.cpp, so it stays off everywhere.
+
+**Capability trust rules (`caps::coopmat_trust`):**
+`crates/infr-vulkan/src/caps/coopmat.rs` filters the enumerated coopmat shape
+list (`init/capabilities.rs`, `init/coopmat.rs`) matching llama.cpp's
+`ggml_vk_khr_cooperative_matrix_support`: AMD proprietary + AMDVLK are trusted
+only on RDNA3+, and Intel pre-Xe2 drops 16x16x16 while keeping 8x8x16 behind
+`gemm.cm8=true`. Generalizing known-answer validation to f16/bf16/f8 coopmat
+tiers was considered and declined: unlike int8 (which reads accumulator elements
+directly), those tiers only move data via `coopMatLoad`/ `coopMatStore` with an
+explicit layout enum.
+
+### `gemm_proj.warp_min_m`
+
+- **Type / default:** `1..=usize::MAX`, default `768`.
+
+Fewest rows (`m`) that take the 8-warp `BN=256` f16 projection GEMM
+(`native_gemm_warp_f16`) over the 64x64 `native_gemm_f16`, where
+`out_f % 256 == 0`.
+
+## Cooperative-matrix warp tiles and split-K (`gemm_warp.*`, `split_k.*`)
+
+- **`gemm_warp.bm32_max_m`:** `0..=256`, default `24`. Max token rows `m`
+  selecting the `BM=32` coopmat warp-GEMM tile over `BM=64` (`0` disables
+  `BM=32`).
+- **`gemm_warp.bm16_max_m`:** `0..=256`, default `16`. Max token rows `m`
+  selecting the `BM=16` coopmat warp-GEMM tile over `BM=32` within the `BM=32`
+  band (`0` disables `BM=16`).
+- **`gemm_warp.wide_min_grid`:** `0..=65536`, default `128`. Minimum `BN=256`
+  tile grid count before taking the wide `BN=256` warp-GEMM tile instead of
+  narrow `BN=128`.
+- **`gemm_warp.wide_tile`:** `bool`, default `false` (`BN=128` beats `BN=256` on
+  RDNA3). Enables the wide `BN=256` `A_GLOBAL` coopmat warp-GEMM tile when its
+  grid reaches `gemm_warp.wide_min_grid`. Only `Q4_K`'s wide `BN=256` `A_GLOBAL`
+  build uses `-DBK64W` (double K stage, half the barriers: `+14%` on
+  Qwen3.5-4B-UD-Q4_K_XL, `pp512` `3811` -> `4330 t/s`, RX 7900 XTX, `51a35c81`;
+  `Q5_K`, `Q6_K`, and `Q8_0` were slower with it at `4000` vs `4330 t/s`).
+- **`gemm_warp.direct_a`:** `bool`, default `false`. Fuses the `store_f16` pass
+  into the coopmat warp GEMM by reading f32 activations directly and casting to
+  f16 in shared memory.
+- **`split_k.fixed_grid`:** `0..=usize::MAX`, default `128`. Coopmat prefill
+  GEMM splits K when the plain tile grid has fewer than this many workgroups
+  (the window's floor).
+- **`split_k.fill_per_cu`:** `0..=u32::MAX`, default `4`. Workgroups per compute
+  unit the split-K window widens to when `split_k.scale_by_cu` is on.
+- **`split_k.scale_by_cu`:** `bool`, default `false`; `amd-proprietary-split-k`
+  turns it on for `AMD_PROPRIETARY`. Widens the split-K window with the
+  compute-unit count.
+- **`split_k.min_k`:** `128..=65536`, default `1024`. Smallest input width `k`
+  eligible for coopmat prefill GEMM split-K.
+- **`split_k.max_splits`:** `1..=32`, default `8`. Maximum K splits for the
+  coopmat prefill GEMM (`1` disables split-K).
+
+## Int8, BF16, and FP8 cooperative-matrix prefill GEMMs
+
+### `gemm.i8_coopmat_q8`
+
+- **Type / default:** `bool`, default `false`.
+
+Turns on the int8 cooperative-matrix `Q8_0` prefill GEMM
+(`native_gemm_i8cm_q8_0`) where `caps.i8_coopmat` holds and the
+accumulator-layout probe recognised the driver's layout.
+
+### `gemm_i8cm_kq.enabled` and `gemm_i8cm_kq.l_fill_per_cu`
+
+- **`gemm_i8cm_kq.enabled`:** `bool`, default `false`. Built-in row
+  `amd-proprietary-i8cm-kq` turns it on under `AMD_PROPRIETARY`, and
+  `amd-proprietary-rdna4-i8cm-kq-off` turns it back off on RDNA4 there.
+
+Turns on `native_gemm_i8cm_kq` for `Q2_K`–`Q6_K`, `Q2_0`, `PQ2_0`, `IQ4_NL`,
+`IQ4_XS`, `Q8_0`, `Q4_0`, and `Q4_1` weights, requiring `caps.i8_coopmat` and
+`i8cm_kq_ready`. Uncovered shapes fall back to the f16 coopmat GEMM (or `mmq`
+for `Q4_K` where no warp tile fits); for `Q8_0`, `gemm_f8cm.enabled` and
+`gemm.i8_coopmat_q8` take precedence when on.
+
+- **RX 7900 XTX, AMD Windows (2026-11-15):** Qwen3-1.7B `Q4_K_M` `pp512` rose
+  from `7580.6`/`7504.5` to `11901.5`/`11869.9 t/s`.
+- **RX 9060 XT, AMD Windows 26.11.2 (`Q2_0`, 2026-12-23):** Ternary-Bonsai-8B
+  `Q2_0_g64` (1089-token prompt), 64x64 `native_gemm_q2_0` vs `gemm_i8cm_kq` vs
+  f16 warp (`gemm.q2_warp`): prefill KL max `3.70e-5` vs `1.54e-2` (mean
+  `9.28e-7` vs `2.76e-4`); `pp512@d0` `942` vs `2507` vs `2576 t/s`.
+- **RX 7900 XTX, Mesa RADV 26.3.1 (2026-12-02):** layout probe arms and
+  `i8cm_kq_matches_its_decomposition` passes (`3.79e-8` to `4.46e-8`), but loses
+  prefill: `pp512` falls from `14,721`–`14,829` to `13,012`–`13,141 t/s` on
+  Qwen3-1.7B `Q4_K_M` (`-11.5%`) and `3,258`–`3,279` to `3,007`–`3,017` on
+  Qwen3-8B `Q6_K` (`-7.5%`). No RADV row sets it.
+- **RX 9060 XT, Mesa RADV 25.3.5 (`_gfx12` builds, `5ac0d13f`, 2026-11-30):**
+  RDNA4 blocks its accumulator fragments (`8*(l>>4) + i`) vs RDNA3 interleaving
+  (`2*i + (l>>4)`). Qwen3-1.7B `Q4_K_M` `pp2048` (`-r 10`, A B B A A B B A) mean
+  `7885.7` (off) vs `7937.1 t/s` (`+0.65%`, within 2–3% higher sclk); no RADV
+  row sets it.
+
+- **`gemm_i8cm_kq.l_fill_per_cu`:** `0..=u32::MAX`, default `2`. Workgroups per
+  compute unit the large tile (`I8cmTile::L`, 128x128) must reach before it is
+  taken over the medium tile (`I8cmTile::M`, 64x64). On Qwen3-1.7B `pp512` under
+  AMD Windows (2026-11-15): fused gate/up `417.1 us` (L) vs `491.6 us` (M);
+  2048-wide projections `103.6` vs `101.5 us`; `ffn_down` `347.6`/`304.7` vs
+  `354.7`/`298.8 us` (`Q6_K`/`Q4_K`); 1024-wide K/V `101.4` vs `64.2 us`.
+
+### `gemm_bf16cm.enabled`, `gemm_f8cm.enabled`, `gemm_f8cm.coopmat2`
+
+- **`gemm_bf16cm.enabled`:** `bool`, default `false`. Opt-in native bfloat16
+  cooperative-matrix prefill GEMM (`native_gemm_warp -DBF16CM`), gated on
+  `caps.bf16_coopmat`.
+- **`gemm_f8cm.enabled`:** `bool`, default `false`. Opt-in experimental FP8
+  (E4M3) cooperative-matrix `Q8_0` prefill GEMM (`native_gemm_f8cm_q8_0`), gated
+  on `caps.f8_coopmat`.
+- **`gemm_f8cm.coopmat2`:** `bool`, default `false`. Opt-in
+  `VK_NV_cooperative_matrix2` in-fragment descale epilogue
+  (`native_gemm_f8cm_cm2_q8_0`, `native_gemm_f8cm_cm2_q8_0_n128`, built from
+  `native_gemm_f8cm_q8_0.comp -DUSE_CM2`), gated on
+  `caps.f8_coopmat && caps.coopmat2 && gemm_f8cm.enabled`.
+- **Native FP4 (`E2M1`) cooperative-matrix GEMM:** blocked on the shader
+  toolchain (`GL_EXT_float_e2m1` forbids buffer/shared memory and glslang
+  rejects `coopmat<floate2m1_t, ...>`; see
+  [`perf/playbook.md`](../perf/playbook.md), "Why no 8-bit operand swap wins").
+
+## Non-coopmat MMQ, dp4a, and wide tiles
+
+### `gemm.mmq`
+
+- **Type / default:** `bool`, default `true`.
+
+Turns on the non-coopmat tier's dense dp4a prefill GEMM (`native_gemm_mmq_*`
+tile, `NcGemm::Mmq`) and the coopmat tier's `Q4_K` `matmul_mmq_q4k` arm. Off, a
+`Linear` the non-coopmat tier would give that tile takes `gemm.kq_fma` where its
+plan covers the shape, else the fma warptile or the scalar GEMV; the coopmat
+tier's `Q4_K` `Linear` keeps `native_warp_gemm`. `kernels.vulkan.mmq_fallback`
+(`INFR_MMQ_FALLBACK=0`) turns the whole non-coopmat tier off.
+
+### `gemm.mmq_lo@<format>`
+
+- **Type / default:** `bool` per format (the 18 `MMQ_DTYPES`: `q4_k`, `q6_k`,
+  `q2_k`, `q3_k`, `q5_k`, `q8_0`, `q4_0`, `q5_0`, `q4_1`, `q5_1`, `iq4_nl`,
+  `iq4_xs`, `iq2_s`, `iq3_s`, `mxfp4`, `nvfp4`, `q2_0`, `pq2_0`). Default
+  `false` for all 18 formats.
+  - Integrated Intel Xe1 under Mesa ANV: `intel-xe-lp-anv-integrated-mmq-lo`
+    turns `gemm.mmq_lo = true` (gemma-3's Int8 row fails on one code), and
+    `intel-xe-lp-anv-integrated-mmq-lo-q2-off` turns `@q2_0` and `@pq2_0` back
+    off (`+41.6%` to `+50.5%` on Bonsai `Q2_0`/`PQ2_0` `pp512`).
+  - Discrete Intel Xe1 under Mesa ANV: `intel-xe1-discrete-gemm-mmq-lo` turns on
+    the 16 formats other than `@q2_0` and `@pq2_0` (for the deep Qwen3 tolerance
+    test, [`testing/gpu-tolerance.md`](../testing/gpu-tolerance.md), "Two int8
+    codes per activation").
+
+Decides whether the non-coopmat tier's int8 prefill GEMMs run on two int8 codes
+per activation (~16-bit activation precision at the cost of a second int8 dot).
+Formats with a `-DACT_LO` build read both codes in one dispatch; seven formats
+without a fused `native_gemm_mmq_lo_spv` build (`Q2_K`, `Q3_K`, `IQ4_NL`,
+`IQ2_S`, `IQ3_S`, `MXFP4`, `NVFP4`) run the GEMM twice (`Q4_0` and `IQ4_XS` now
+have fused builds). Cooperative-matrix devices, decode GEMVs, and routed-expert
+GEMMs do not read it.
+
+**Arc A750 measurements (Mesa ANV 26.3.3, 2026-12-27 to 2026-12-28):** comparing
+previous defaults `A` (`64c810e43`, `dp4a_kq=true`, `mmq_wide=off`,
+`mmq_lo=false`), base two-pass `B`, fused `C` (`4e794b7c2` for `Q4_0` Run 4,
+`ae6d2411d` for Run 5 and `IQ4_XS`), and `llama.cpp`:
+
+- `Qwen3-0.6B Q4_0`: `pp512@d0` `A 8,017.09`, `B 4,800.06`, `C 6,430.49`,
+  `llama.cpp 9,055.74` (`C/B 1.340x`, `C/A 0.802x`; llama.cpp counted medians
+  `9,260`/`9,249`); `pp2048@d0` `A 6,451.68`, `B 4,087.57`, `C 5,343.39`,
+  `llama.cpp 6,772.93` (`1.307x`/`0.828x`); `pp512@d16384` `A 820.41`,
+  `B 792.60`, `C 812.58`, `llama.cpp 941.71`; `pp512@d32768` `A 390.32`,
+  `B 367.95`, `C 375.97`, `llama.cpp 495.95`.
+- `Qwen3-0.6B IQ4_XS`: `pp512@d0` `A 7,638.65`, `B 4,549.22`, `C 6,061.00`,
+  `llama.cpp 6,139.46` (`C/B 1.332x`, `C/A 0.794x`; llama.cpp counted medians
+  `6,267`/`6,263`); `pp2048@d0` `A 6,192.62`, `B 3,913.86`, `C 5,091.47`,
+  `llama.cpp 5,011.33`; `pp512@d16384` `A 819.44`, `B 781.51`, `C 797.14`,
+  `llama.cpp 889.91`; `pp512@d32768` `A 385.56`, `B 374.02`, `C 372.58`,
+  `llama.cpp 481.35`.
+- Run 3 (`6d0264b2d`, `A` vs shipped rows `D`): `Q8_0` (fused wide tile)
+  `0.9372x` (`pp512@d0`), `1.0087x` (`pp2048@d0`), `1.0039x` (`pp512@d16384`);
+  `Q4_K_M` `pp32@d0`/`pp64@d0` `0.8313x`/`0.8434x` on 0.6B and `0.8368x`/
+  `0.8370x` on 1.7B. Depth ratios vs `llama.cpp` are in
+  [`perf/devices/arc-a750-anv.md`](../perf/devices/arc-a750-anv.md).
+- Raphael iGPU (Mesa RADV 26.3.3, `c484bafc7`, 2026-12-28, rough under load 8.4
+  -> 2.3): with `gemm.mmq_lo=true`, fused beats two-pass (`Q4_0` `360.4` ->
+  `420.0 t/s`, `IQ4_XS` `339.2` -> `401.0 t/s`), vs `632.5`/`602.7 t/s` on one
+  code (Raphael defaults to one code).
+- Integrated Intel Xe1 (Mesa ANV 26.3.1, `544593e7f` vs `56a4c56ba`, 2026-12-28,
+  two codes by default): `Q4_0` `724.8` -> `959.5 t/s` (`1.324x`), `IQ4_XS`
+  `667.4` -> `886.5 t/s` (`1.328x`) across the whole commit pair. No tolerance
+  gate runs a `Q4_0` or `IQ4_XS` model in this repository.
+
+### `gemm.dp4a_kq` and `gemm.dp4a_kq_min_rows`
+
+- **`gemm.dp4a_kq`:** `bool`, default `true`; built-in rows turn it off on
+  integrated Intel Xe1 (`intel-xe-lp-anv-integrated-no-dp4a-kq`), discrete Intel
+  Xe1 (`intel-xe1-discrete-no-dp4a-kq`), and NVIDIA MX550
+  (`nvidia-mx550-no-dp4a-kq`).
+- **`gemm.dp4a_kq_min_rows`:** `1..=4096`, default `64`.
+
+Controls the non-coopmat tier's `Q4_K`, `Q5_K`, and `Q6_K` prefill GEMMs on the
+register-blocked int8-dot GEMM (`native_gemm_dp4a_kq`) wherever its shape
+contract holds and `m > gemm.dp4a_kq_min_rows`. At or below that row floor, or
+with `gemm.dp4a_kq = false`, they take `native_gemm_mmq_*` instead (one or two
+codes). The floor of `64` was measured on Qwen3: `pp64` `139.3 t/s` on dp4a vs
+`145.3` on mmq, `pp80` `162.6` vs `93.8`.
+
+### `gemm.mmq_wide` and `gemm.mmq_wide_min_m`
+
+- **`gemm.mmq_wide`:** `{"off", "128x64", "128x128"}`, default `"off"`; built-in
+  rows set `128x64` on integrated Intel Xe1 under ANV
+  (`intel-xe-lp-anv-integrated-gemm-mmq-wide`), discrete Intel Xe1 under ANV
+  (`intel-xe1-discrete-gemm-mmq-wide`), integrated AMD RDNA2 under
+  `AMD_PROPRIETARY` (`amd-proprietary-rdna2-integrated-mmq-wide`), and NVIDIA
+  MX550 (`nvidia-mx550-gemm-mmq-wide`).
+- **`gemm.mmq_wide_min_m`:** `1..=usize::MAX`, default `65`.
+
+Selects the wide, register-cached, bank-conflict-free non-coopmat dp4a prefill
+MMQ GEMM (`native_gemm_mmq_wide`: `Q4_K`, `Q6_K`, `Q5_0`, `Q5_1`, `Q8_0`,
+`Q2_0`, `PQ2_0`, `Q1_0`, `PQ1_0`, `TQ1_0`, `PTQ1_0`, plain and `-DACT_LO`
+two-code alike) when `gemm.dp4a_kq` does not take the shape and
+`m >= gemm.mmq_wide_min_m`. Requires `in_f` a multiple of `64` (`128` for
+`PQ2_0`/`Q1_0`/`PTQ1_0`, `256` for `TQ1_0`), `out_f % bn == 0`, block-aligned
+weight offsets (`256` for `Q4_K`/`Q6_K`/`TQ1_0`, `128` for
+`PQ2_0`/`Q1_0`/`PTQ1_0`, `64` for `Q2_0`/`PQ1_0`, `32` for
+`Q5_0`/`Q5_1`/`Q8_0`), and shared memory within the device's limit. On Arc A750,
+`Q4_K`, `Q6_K`, `Q5_0`, and `Q8_0` are measured; the others share the tile path
+without individual timing cells there.
+
+## FP32 K-quant prefill GEMM (`gemm.kq_fma`, `gemm.kq_fma_split_k`, `gemm_kq_fma.*`)
+
+### `gemm.kq_fma`
+
+- **Type / default:** `bool`, default `false` on every device.
+
+Turns on the fp32 quantized-weight prefill GEMM (`native_gemm_kq_fma`:
+`Q4_K`/`Q6_K` weights with `in_f % 256 == 0`, and
+`Q4_0`/`Q5_0`/`Q8_0`/`Q4_1`/`Q5_1`/`IQ4_NL` weights with `in_f % 32 == 0`,
+dequantized in-shader on f32 activations; each 32-element run of `k` summed with
+FMAs from zero and the run sums added in order) on a device without cooperative
+matrices, in place of int8 GEMMs where the int8 dot is live and of the per-row
+f32 GEMV where it is not. Leaves a shape to its fallback when shared memory
+cannot hold the tile, the grid exceeds `maxComputeWorkGroupCount[0]`, or the
+weight exceeds the 2³² addressing cap. Its split-k sum pass splits its grid in
+two dimensions past 65,535 workgroups on every device.
+
+**Graph-level int8 multi-row demotion:** when chosen for a prefill, no row of
+that prefill runs int8: `mmv_mrow.enabled` (`2..=16` rows past
+`mmv_mrow.min_elems`) and `mmv_mrow.untiled_int8` give up their int8 arms for
+every Linear of the graph, so `2..=8` rows take the f32 dequantizing multi-row
+GEMV and `9+` take the tile. If any Linear would still run int8 after that (a
+weight the tile cannot cover that goes to `mmq` and int8 routed experts), the
+whole graph keeps its int8 routes. An MTP verify batch is never demoted, since
+its int8 multi-row GEMV must match decode.
+
+On RADV, summing 32-element runs in `q4k_t128` went from 128 to 192 VGPRs and
+3002 to 3065 instructions vs a single running sum (`60b4e837a`, 2026-12-22); see
+[`testing/gpu-tolerance.md`](../testing/gpu-tolerance.md) for the float and
+mixed-prefill tolerance findings.
+
+### `gemm.kq_fma_split_k`
+
+- **Type / default:** `bool`, default `true` on every device.
+
+Allows `native_gemm_kq_fma` to split its k range across workgroups when tiles
+alone leave compute units idle (each slice a whole number of blocks: 256 for
+`Q4_K`/`Q6_K`, 32 for the rest); `splitk_reduce` sums the slices. Off, every
+shape runs one slice. On the NVIDIA MX550 (Qwen3-0.6B `Q4_K_M`, prototype with
+one running sum over `k`), one slice measured faster (`pp512` `1415.7`/`1385.2`/
+`1373.5` vs `1308.0`/`1275.4`/`1267.6 t/s`, `pp2048` `1081.7`–`1093.8` vs
+`1018.7`–`1047.6` hitting slow mode later), passing `infr tune check` on
+Qwen3-0.6B both ways; no row sets it because `gemm.kq_fma` has no row there
+([`mx550-float-forward`](../backlog/mx550-float-forward.md),
+[`mx550-slow-mode`](../backlog/mx550-slow-mode.md)).
+
+### `gemm_kq_fma.wide_fill_per_cu` and `gemm_kq_fma.split_k_per_cu`
+
+- **`gemm_kq_fma.wide_fill_per_cu`:** `0..=64`, default `1`. Workgroups per
+  compute unit the wide (`BN=128`) tile's grid must reach before taking it over
+  the narrow one (only where shared memory fits and `out_f % 128 == 0`; `0`:
+  whenever those hold).
+- **`gemm_kq_fma.split_k_per_cu`:** `0..=64`, default `8`. Workgroups per
+  compute unit `gemm.kq_fma`'s split-K aims at (power of two capped by kernel,
+  each slice whole blocks of the weight format; one slice when the grid already
+  reaches the aim, and always at `0`).

@@ -290,7 +290,8 @@ under `gatr perf`) found `device_local` 30.2%–30.6% faster on decode:
 `Qwen3-0.6B` `tg128@d0` 78.39 vs 60.19 t/s and `pp512@d0` 638.73 vs 621.99 t/s;
 `Qwen3-1.7B` `tg128@d0` 30.40 vs 23.28 t/s and `pp512@d0` 247.45 vs 239.89 t/s.
 So `system` placement stays opt-in rather than default
-([`kernel-tuning.md`](../kernel-tuning.md)). It has two limits on this box:
+([`kernel-tuning/device-memory-submit.md`](../kernel-tuning/device-memory-submit.md)).
+It has two limits on this box:
 
 - **Size.** The system heap is heap 0, 5.24 GiB, half the device-local heap, so
   a `system` default caps the weights it can hold. The heap sizes follow the RAM

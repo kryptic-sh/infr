@@ -17,12 +17,12 @@ Open:
   4096, 16384 and 32768, `attn_decode.short_pipeline` `off` against `hd128`
   alternated under `gatr perf`, with `llama-bench` beside.
 - The integrated Xe1 (Core i7-1355U) was slower with `hd128` at depth
-  (`attn_decode.short_pipeline`, [figures](../kernel-tuning.md)), so the row is
-  discrete only; the head-256 short builds were not timed there. Why it loses is
-  not known: with `INFR_SEAM_REPLAY=0` at 11,870 tokens the short build's
-  profile was level (550 ms against 556 ms over 8 tokens, one run each, commit
-  `8de72ce62`, Mesa 26.3.1; the model was not noted), while timed replayed
-  decode loses from 16k.
+  (`attn_decode.short_pipeline`, [figures](../kernel-tuning/attention.md)), so
+  the row is discrete only; the head-256 short builds were not timed there. Why
+  it loses is not known: with `INFR_SEAM_REPLAY=0` at 11,870 tokens the short
+  build's profile was level (550 ms against 556 ms over 8 tokens, one run each,
+  commit `8de72ce62`, Mesa 26.3.1; the model was not noted), while timed
+  replayed decode loses from 16k.
 - The four-head decode build still spills; holding half the keys was not enough.
 - The 16-lane `attn_mrows` build still has 13 spills and 89 fills.
 - Discrete Xe1 has no `attn_mrows` settings: `attn_mrows.subgroup` stays 32.

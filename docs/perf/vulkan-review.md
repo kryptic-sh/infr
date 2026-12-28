@@ -13,21 +13,21 @@ Re-locate code by symbol, not by line.
 The 2026-08-11 hardware-capability audit found one thing the review did not
 consider: the capability-first design trusts what the device enumerates, and
 llama.cpp documents drivers that misreport cooperative-matrix support. That is
-`caps::coopmat_trust`, recorded in `docs/kernel-tuning.md` (after `gemm.cm8`);
+`caps::coopmat_trust`, recorded in `docs/kernel-tuning/gemm.md` (`gemm.cm8`);
 what stays unchecked on non-RADV hardware is in
 [`coopmat-vendor-rules-unrun`](../backlog/coopmat-vendor-rules-unrun.md).
 
 ## Open: Intel Arc `gemm.cm8` has never been measured
 
 Intel Arc (Mesa ANV, Alchemist) enumerates f16 cooperative matrix only at the
-8x8x16 shape. `gemm.cm8` (default `false`, see `docs/kernel-tuning.md`) is the
-switch for the `native_gemm_warp` `_cm8` prefill GEMM. Without it every prefill
-GEMM goes through the non-coopmat tier (`nc_mmq` dp4a for quantized weights,
-`nc_fma` for f16/bf16/f32). The reason for the default is llama.cpp's documented
-regression for cooperative matrix on Intel pre-Xe2; the gap between `nc_mmq` and
-the `_cm8` warp GEMM has never been measured in infr, and the regression may be
-stale on current Mesa. The `_cm8` build only covers `n%128 && k%64` shapes, so
-turning it on for a class is additive.
+8x8x16 shape. `gemm.cm8` (default `false`, see `docs/kernel-tuning/gemm.md`) is
+the switch for the `native_gemm_warp` `_cm8` prefill GEMM. Without it every
+prefill GEMM goes through the non-coopmat tier (`nc_mmq` dp4a for quantized
+weights, `nc_fma` for f16/bf16/f32). The reason for the default is llama.cpp's
+documented regression for cooperative matrix on Intel pre-Xe2; the gap between
+`nc_mmq` and the `_cm8` warp GEMM has never been measured in infr, and the
+regression may be stale on current Mesa. The `_cm8` build only covers
+`n%128 && k%64` shapes, so turning it on for a class is additive.
 
 The measurement:
 `INFR_TUNE=gemm.cm8=true infr bench model.gguf -p 512 -n 0 -r 3`, alternated

@@ -285,7 +285,7 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
   26.3.1 their tests ran without a hang (2026-12-24). The `UINT8` pair was not
   run again.
 - **Avoid it:** the int8 tiers stay opt-in, or on by table row for the AMD
-  Windows driver only ([kernel tuning](kernel-tuning.md)).
+  Windows driver only ([kernel tuning](kernel-tuning/gemm.md)).
 - **Upstream:** not reported.
 - **Delete when:** unknown, retry at the next upgrade.
 
@@ -430,8 +430,9 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
   allocated there, and a free in VRAM also moves that heap's usage and budget.
   Why is not known.
 - **Avoid it:** `memory.staging_ring = auto` keeps the ring out of the BAR heap
-  ([kernel tuning](kernel-tuning.md), `memory.staging_ring`). The overstated
-  room is not handled ([what is left](backlog/nvidia-bar-room-overstated.md)).
+  ([kernel tuning](kernel-tuning/device-memory-submit.md),
+  `memory.staging_ring`). The overstated room is not handled
+  ([what is left](backlog/nvidia-bar-room-overstated.md)).
 - **Upstream:** not reported.
 - **Delete when:** unknown, retry at the next upgrade.
 

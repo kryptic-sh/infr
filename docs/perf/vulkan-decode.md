@@ -12,11 +12,12 @@ numbers per device are in [`devices/`](devices/).
 `attn_decode.comp` ran one workgroup per query head and chunk, so each query
 head of a KV group loaded that group's K and V rows again: four loads of every
 row on Qwen3-8B (32 query heads over 8 KV heads), two on Qwen3-1.7B (16 over 8).
-The tuning parameter `attn_split.decode_gqa_heads` (`docs/kernel-tuning.md`) has
-one workgroup take 2 or 4 heads of a KV head, loading each row once for all of
-them, with each head's arithmetic unchanged, so the output was bit-identical
-where it was tested. The test `attn_decode_gqa_heads_are_bit_identical`, which
-the sections below record, has since been replaced by
+The tuning parameter `attn_split.decode_gqa_heads`
+([`kernel-tuning/attention.md`](../kernel-tuning/attention.md)) has one
+workgroup take 2 or 4 heads of a KV head, loading each row once for all of them,
+with each head's arithmetic unchanged, so the output was bit-identical where it
+was tested. The test `attn_decode_gqa_heads_are_bit_identical`, which the
+sections below record, has since been replaced by
 `attn_decode_builds_match_their_emulation`, which holds every build to the CPU
 reference. llama.cpp's Vulkan flash attention does the same at decode: it makes
 the query rows of a workgroup the `gqa_ratio` heads of one KV head
@@ -501,7 +502,7 @@ Why, from the code at `e20bcead`:
   reduction and 16-byte loads.
 - Every m from 2 up runs `native_gemm_fma_f16`, a 64x64 FMA tile, because the
   `radv-rdna3-float-coopmat-off` row turns `gemm.float_coopmat` off on RDNA3
-  RADV for accuracy ([`kernel-tuning.md`](../kernel-tuning.md),
+  RADV for accuracy ([`kernel-tuning/gemm.md`](../kernel-tuning/gemm.md),
   `gemm.float_coopmat`). At m=2 to 16 it launches n/64 workgroups with most tile
   rows empty; the quantized formats use the multi-row GEMV there.
 - `native_gemv_bf16.comp` already has the multi-row (`MROW`) and residual builds

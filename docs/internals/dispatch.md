@@ -501,8 +501,8 @@ unverified on the compute ring**: no reset was ever provoked there, on any
 driver. The bound keeps assuming 2 s, the tighter figure, which also covers the
 universal family and Windows
 ([`rx580-pr-parameters-open`](../backlog/rx580-pr-parameters-open.md), and
-`docs/kernel-tuning.md`, "Which queue inference runs on", for what to measure on
-Linux).
+`docs/kernel-tuning/device-memory-submit.md`, `queue.family`, for what to
+measure on Linux).
 
 ### S1 and S2, as built and measured (2026-11-19 to 2026-11-22)
 
@@ -653,14 +653,15 @@ What ran, all on 2026-11-22 with the final binary unless said:
 - **The wording overpromised**: the budget is where cutting starts. A submit is
   closed at the next op boundary, so it can hold about twice the budget, and a
   dispatch has at most one range per workgroup along the cut dimension. The
-  tuning parameter's description, the changelog and `docs/kernel-tuning.md` say
-  so. Not every prefill GEMM is tagged either
-  ([`work-bound-gaps`](../backlog/work-bound-gaps.md) names the ones that are
-  not), and a batched MoE layer is one op whose expert GEMMs carry no estimate:
-  Qwen3-30B-A3B at `-u 1024` on the XTX is estimated at 151 ms a forward and
-  runs 270 to 288 ms. No op records several tagged dispatches (`quant_linear`,
-  `float_linear` and `nc_prefill_gemm` each record one GEMM per `Op::Linear`,
-  read 2026-11-22), so no op can push a submit far past the budget by estimate.
+  tuning parameter's description, the changelog and
+  `docs/kernel-tuning/device-memory-submit.md` say so. Not every prefill GEMM is
+  tagged either ([`work-bound-gaps`](../backlog/work-bound-gaps.md) names the
+  ones that are not), and a batched MoE layer is one op whose expert GEMMs carry
+  no estimate: Qwen3-30B-A3B at `-u 1024` on the XTX is estimated at 151 ms a
+  forward and runs 270 to 288 ms. No op records several tagged dispatches
+  (`quant_linear`, `float_linear` and `nc_prefill_gemm` each record one GEMM per
+  `Op::Linear`, read 2026-11-22), so no op can push a submit far past the budget
+  by estimate.
 - **Tests outside the gate, and a silent skip.** The gate's filter was not
   written down anywhere; it is in `docs/testing/gpu-tolerance.md` now and
   selects the two ignored lib tests and `work_split_parity` (682 tests listed on

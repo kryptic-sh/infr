@@ -625,7 +625,7 @@ RDNA4, whose +0.65% (below) is within a clock difference.
   differently from RDNA3 and runs the `_gfx12` builds. Timed on the RX 9060 XT
   under Mesa RADV 25.3.5 (Qwen3-1.7B Q4_K_M, pp2048 `-r 10`, A B B A A B B A),
   the tier forced on read +0.65% over the default, which is within the 2–3%
-  higher sclk its runs ended at, so it stays off (`docs/kernel-tuning.md`).
+  higher sclk its runs ended at, so it stays off (`docs/kernel-tuning/gemm.md`).
 - **coopmat2 (`VK_NV_cooperative_matrix2`) per-element — tested, doesn't rescue
   int8.** Coopmat2's `coopMatPerElementNV` gives (row,col)-indexed in-fragment
   element access → apply the per-block rank-1 descale with NO store-to-shared
@@ -676,9 +676,9 @@ RDNA4, whose +0.65% (below) is within a clock difference.
   low-bit-float model ever needs it, is a native weight format, not an
   operand-type swap on a dequant-bound GEMM. A native FP4 coopmat GEMM is
   blocked on the shader toolchain
-  ([`../kernel-tuning.md`](../kernel-tuning.md)). When it is not: both operands
-  must be E2M1, so activations need per-block scales (32 for MXFP4, 16 for
-  NVFP4) and every K-block's sub-product needs the rescale
+  ([`../kernel-tuning/gemm.md`](../kernel-tuning/gemm.md)). When it is not: both
+  operands must be E2M1, so activations need per-block scales (32 for MXFP4, 16
+  for NVFP4) and every K-block's sub-product needs the rescale
   `s_act[row] * s_w[col]`, which a plain coopmat cannot apply in-fragment (store
   to shared and read back per block, or `coopMatPerElementNV` with coopmat2).
   The probe records only `f4_coopmat: bool`, and FP4 hardware tiles likely have

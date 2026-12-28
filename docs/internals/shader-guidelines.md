@@ -268,7 +268,8 @@ on 2026-12-26.
 - **Activations rounded to f16 on the matrix unit** (#66). Metal's F16 tile went
   past its bound and now stages f32. Elsewhere: the same rounding is why
   `gemm.float_coopmat` is off on RDNA3 RADV, and still applies where it is on; a
-  two-term split is declined there ([`kernel-tuning.md`](../kernel-tuning.md)).
+  two-term split is declined there
+  ([`kernel-tuning/gemm.md`](../kernel-tuning/gemm.md)).
 - **A fast path that computes something else** (#38, #187, #188). Metal: a
   replay tape keyed by buffer addresses replayed zeros. Vulkan: an in-place
   output with only a shared-memory `barrier()` (no wrong output seen), and an

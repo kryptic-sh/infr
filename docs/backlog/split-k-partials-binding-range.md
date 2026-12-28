@@ -18,8 +18,8 @@ so each partials buffer fits, or bound the prefill microbatch by depth where the
 placement reserve is computed. Not decided.
 
 The route the non-flash coopmat tier takes for a chunk whose non-flash score
-tile does not bind is in `docs/kernel-tuning.md` (`nonfa_route`, beside
-`attn_nonfa`). What is left (none of it a new error):
+tile does not bind is in `docs/kernel-tuning/attention.md` (`nonfa_route`,
+beside `attn_nonfa`). What is left (none of it a new error):
 
 - **Slower, unmeasured:** a chunk whose tile fit the old 2-byte score layout but
   not the 4-byte one, and whose split-K partials bind, used to take the

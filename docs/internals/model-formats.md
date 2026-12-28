@@ -266,11 +266,12 @@ at the start), native against dense `t/s`: 17.19 and 17.05 against 16.32 and
 16.53 (d0), 12.68 and 12.67 against 12.11 and 12.12 (d4096). So the native path
 decodes 3 to 5 percent faster on this bandwidth-bound device despite the extra
 dispatches. Prefill is slower, since the dequantization runs before the GEMM
-([`kernel-tuning.md`](../kernel-tuning.md), `exl3.native`). On the MX550, which
-runs the native path alone: pp512 780.24 and 775.17, tg128 49.29 and 49.29,
-tg128 at d1024 46.04 and at d2048 43.42 (`-u 128`). These figures predate the
-rotations being folded into the GEMV; with `exl3_mmv.fuse_had` on, each
-projection is two dispatches (an estimate from the graph, not a measurement).
+([`kernel-tuning/exl3.md`](../kernel-tuning/exl3.md), `exl3.native`). On the
+MX550, which runs the native path alone: pp512 780.24 and 775.17, tg128 49.29
+and 49.29, tg128 at d1024 46.04 and at d2048 43.42 (`-u 128`). These figures
+predate the rotations being folded into the GEMV; with `exl3_mmv.fuse_had` on,
+each projection is two dispatches (an estimate from the graph, not a
+measurement).
 
 ### Fit
 

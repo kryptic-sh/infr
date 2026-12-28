@@ -1316,7 +1316,7 @@ what the model's name suggests, and the reason the 8-row fix was a tier choice
 the experts' int8 coopmat prefill tier runs, and
 [`moe-gap-rx7900xtx`](../backlog/moe-gap-rx7900xtx.md)'s Windows profile put the
 distance elsewhere; under RADV that tier is **off**, because it lost 11.5% on
-Qwen3-1.7B Q4_K_M and 7.5% on Qwen3-8B Q6_K (`docs/kernel-tuning.md`, the
+Qwen3-1.7B Q4_K_M and 7.5% on Qwen3-8B Q6_K (`docs/kernel-tuning/gemm.md`, the
 `gemm_i8cm_kq` RADV paragraph; it passes its parity, so this is a RADV
 throughput result, not an accuracy one). That measurement was of the dense GEMM,
 not the expert GEMV, so whether an int8 expert tier would pay under RADV is

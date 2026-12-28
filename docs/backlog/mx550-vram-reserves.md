@@ -9,7 +9,8 @@ block growth the reserve pays for, is in
 MiB); the MX550 uses the generic 256. The runs, the sizing and its decision, the
 removed 32 MiB row and its deep fill, the post-S4c bisection (smallest passing
 reserve in (124, 128] MiB), the spill-rung refusal and the user-set q8_0 deep
-fill are in `docs/kernel-tuning.md`, "The MX550's reserves, measured".
+fill are in `docs/kernel-tuning/device-memory-submit.md`,
+`memory.post_kv_reserve_mib`.
 
 **Open: a post-KV reserve row.** One would need a margin above 128 MiB and a
 deep fill, as the 32 MiB row did before it was removed.

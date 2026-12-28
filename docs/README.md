@@ -30,8 +30,8 @@ one), `backends/` (the Metal and integrated-GPU pages), `perf/` (measurements,
 benchmarking and the per-device pages), `internals/` (machinery shared across
 backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
 (phases still to build) and, at the top level, `setup.md`, `architecture.md`,
-`config.md`, `kernel-tuning.md`, `server.md` (user-facing reference) and
-`sponsoring.md`.
+`config.md`, `kernel-tuning.md` (with `kernel-tuning/`), `server.md`
+(user-facing reference) and `sponsoring.md`.
 
 ## When something fails
 
@@ -45,8 +45,9 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
   including prerequisites, picking a GPU (an iGPU too) and running the tests.
 - [config.md](config.md): the configuration reference, covering the layers
   (defaults, config file, `INFR_*` env, CLI flags) and what each section tunes.
-- [kernel-tuning.md](kernel-tuning.md): the Vulkan kernel tuning parameters, how
-  their values resolve, and `infr tune`.
+- [kernel-tuning.md](kernel-tuning.md): the Vulkan kernel tuning parameters (hub
+  and per-area docs under `kernel-tuning/`), how their values resolve, and
+  `infr tune`.
 - [server.md](server.md): the HTTP server reference, covering routes, request
   fields, tokenization, `logprobs`, status codes, authentication, `/metrics` and
   `/status`.

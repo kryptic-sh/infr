@@ -168,6 +168,31 @@ fn the_decode_short_pipeline_is_on_for_a_discrete_xe1_at_head_dim_128_alone() {
     }
 }
 
+/// `attn_decode.g4_rowsplit` defaults to `false` on every device, `INFR_TUNE` flips it on a
+/// device that can pin 32, and a non-boolean value is refused.
+#[test]
+fn attn_decode_g4_rowsplit_defaults_false_and_parses() {
+    const KEY: &str = "attn_decode.g4_rowsplit";
+    for (id, _) in fixtures() {
+        let r = resolve_fixture(&id, &Config::default());
+        assert!(!r.tuning.attn_decode_g4_rowsplit, "{id}");
+        assert_eq!(
+            value_of(&r, KEY),
+            ("false".into(), "default".into()),
+            "{id}"
+        );
+    }
+    let r = resolve_fixture(
+        "intel-arc-a770-anv",
+        &env_cfg(&[("INFR_TUNE", "attn_decode.g4_rowsplit=true")]),
+    );
+    assert!(r.tuning.attn_decode_g4_rowsplit);
+    assert_eq!(value_of(&r, KEY).0, "true");
+    let cfg = env_cfg(&[("INFR_TUNE", "attn_decode.g4_rowsplit=maybe")]);
+    let e = resolve_with(&fixture("intel-arc-a770-anv"), &cfg, &[], None).unwrap_err();
+    assert!(e.contains(KEY), "{e}");
+}
+
 /// Each value of `short_pipeline` reaches the head dims it names and no other, 512 included.
 #[test]
 fn short_pipeline_covers_the_head_dims_it_names() {

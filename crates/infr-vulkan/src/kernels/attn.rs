@@ -1164,8 +1164,27 @@ pub fn attn_mrows_gqa_heads(
     g
 }
 
-/// Threads per workgroup of every `attn_decode.comp` build (its `local_size_x`).
+/// Threads per workgroup of the standard `attn_decode.comp` builds (its default `local_size_x`;
+/// the `-DG4_ROWSPLIT` builds use 128).
 pub const ATTN_DECODE_WG: u32 = 64;
+
+/// Specialization parameters for a split-K pass-1 kernel (`attn_decode*` or `attn_partial*`).
+/// The `-DG4_ROWSPLIT` builds run 4 pinned 32-lane subgroups (`P_WG_X = 128`); every other
+/// pass-1 build uses the caller's subgroup width and workgroup-capped warp count.
+pub fn attn_decode_kernel_params(
+    kernel: &str,
+    default_sg: u32,
+    default_warps: u32,
+) -> crate::spec::KernelParams {
+    if matches!(
+        kernel,
+        "attn_decode_g4_rowsplit" | "attn_decode_g4_rowsplit_dynac"
+    ) {
+        crate::spec::KernelParams::multi(32, 4)
+    } else {
+        crate::spec::KernelParams::multi(default_sg, default_warps)
+    }
+}
 
 /// Lanes that share one key's dot product in every `attn_decode.comp` build: the whole subgroup
 /// the pass is pinned to (`requiredSubgroupSize`, which the split-K pass 1 also pins its
@@ -1181,14 +1200,27 @@ pub const ATTN_DECODE_DSW: u32 = 32;
 /// 512 — every other head dim keeps `attn_partial`'s runtime `hd4` loops. `gqa_heads` 2 and 4
 /// (the `-DGQA_G` builds, see [`attn_decode_gqa_heads`]) exist for hd 128 without a window only.
 /// `short` (`attn_decode.short_pipeline`, asked for this head dim) takes the `-DQK_SHORT` twin
-/// where there is one: hd 256, and hd 128 with two heads.
+/// where there is one: hd 256, and hd 128 with two heads. `g4_rowsplit`
+/// (`attn_decode.g4_rowsplit`) takes the 4×SIMD32 two-phase row-split builds
+/// (`attn_decode_g4_rowsplit{,_dynac}`) for `(128, false, _, 4)`.
 pub fn attn_decode_kernel(
     hd: usize,
     swa: bool,
     dynac: bool,
     gqa_heads: usize,
     short: bool,
+    g4_rowsplit: bool,
 ) -> Option<(&'static str, &'static [u32])> {
+    if g4_rowsplit && hd == 128 && !swa && gqa_heads == 4 {
+        return Some(if dynac {
+            (
+                "attn_decode_g4_rowsplit_dynac",
+                attn_decode_g4_rowsplit_dynac_spv(),
+            )
+        } else {
+            ("attn_decode_g4_rowsplit", attn_decode_g4_rowsplit_spv())
+        });
+    }
     if short && let Some(build) = attn_decode_short_kernel(hd, swa, dynac, gqa_heads) {
         return Some(build);
     }
@@ -1264,11 +1296,18 @@ fn attn_decode_short_kernel(
 }
 
 /// The query heads one `attn_decode` workgroup takes for a layer of `nh` heads over `nkv` kv heads
-/// when `attn_split.decode_gqa_heads` is `want`: its step for the layer's K/V size, [`attn_gqa_heads`]
-/// narrowing it to a count that divides the heads per kv head. Only hd 128 without a window has
-/// the `-DGQA_G` builds, so every other shape takes 1. `kv_bytes` is the layer's K and V together
-/// ([`decode_kv_bytes`]); `llc_bytes` is `device.llc_bytes`, 0 when it is not known — a fixed
-/// value still forces, but a ladder does not group against a figure that is not there.
+/// when `attn_split.decode_gqa_heads` is `want`: its step for the layer's K/V size, narrowed to a
+/// count that divides the heads per kv head. Only hd 64 (up to 8) and hd 128 (up to 4) without a
+/// window have the `-DGQA_G` builds, so every other shape takes 1. When `g4_rowsplit`
+/// (`attn_decode.g4_rowsplit`) is set at hd 128 without a window, any grouped step (`>= 2`) is
+/// raised to 4 before narrowing by [`attn_gqa_heads`], leaving 1-head steps, 2:1 layers, windowed
+/// layers, and hd 64 untouched. `kv_bytes` is the layer's K and V together ([`decode_kv_bytes`]);
+/// `llc_bytes` is `device.llc_bytes`, 0 when it is not known — a fixed value still forces, but a
+/// ladder does not group against a figure that is not there.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the decode-group decision"
+)]
 pub fn attn_decode_gqa_heads(
     want: &Schedule,
     nh: usize,
@@ -1277,6 +1316,7 @@ pub fn attn_decode_gqa_heads(
     window: usize,
     kv_bytes: u64,
     llc_bytes: u64,
+    g4_rowsplit: bool,
 ) -> usize {
     if (hd != 64 && hd != 128) || window != 0 {
         return 1;
@@ -1299,6 +1339,11 @@ pub fn attn_decode_gqa_heads(
             .find(|&g| g <= cap && hpk.is_multiple_of(g))
             .unwrap_or(1)
     } else {
+        let cap = if g4_rowsplit && cap >= 2 {
+            cap.max(4)
+        } else {
+            cap
+        };
         attn_gqa_heads(cap, nh, nkv)
     }
 }

@@ -111,7 +111,9 @@ pub fn lookup(key: &str) -> Result<(&'static Param, Qual), String> {
 /// The value a device can actually USE for `p` when the resolved value is `v`, if different, with
 /// the reason: a `device.sg_pref` or `attn_mrows.subgroup` width that the device cannot pin falls
 /// back to the device's usable default width (32 on standard/wave64 devices, `subgroup_max` on
-/// narrow-only devices), so the report and its hash always show the width in use.
+/// narrow-only devices), and `attn_decode.g4_rowsplit` on a device that cannot pin 32 (or runs
+/// native wave64) resolves to `false` (the shader requires 4 pinned 32-lane subgroups in 128
+/// invocations), so the report and its hash always show what is in use.
 pub fn in_use(p: &Param, f: &DeviceFacts, v: &Value) -> Option<(Value, String)> {
     let is_sg_pin = (p.family == "device" && p.name == "sg_pref")
         || (p.family == "attn_mrows" && p.name == "subgroup");
@@ -154,6 +156,21 @@ pub fn in_use(p: &Param, f: &DeviceFacts, v: &Value) -> Option<(Value, String)> 
                     f.subgroup_min, f.subgroup_max
                 ),
             ));
+        }
+    }
+    if p.family == "attn_decode" && p.name == "g4_rowsplit" && *v == Value::Bool(true) {
+        let wave64 = f.wave64;
+        if wave64 || f.subgroup_min > 32 || 32 > f.subgroup_max {
+            let why = if wave64 {
+                "g4_rowsplit requested, but this device runs native wave64, which cannot pin 32"
+                    .to_string()
+            } else {
+                format!(
+                    "g4_rowsplit requested, but this device's subgroup range [{}, {}] cannot pin 32",
+                    f.subgroup_min, f.subgroup_max
+                )
+            };
+            return Some((Value::Bool(false), why));
         }
     }
     None

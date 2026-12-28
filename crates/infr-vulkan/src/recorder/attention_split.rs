@@ -441,16 +441,14 @@ impl<'a> Recorder<'a> {
         // the base 44. n_buf stays 6 (q, kc, vc, pm, pl, pacc): kc/vc are inert-but-bound under BDA.
         let plen: usize = if bda { 60 } else { 44 };
         let p1_sg = if batched { mrows_sg } else { self.native_sg() };
-        let k1 = self.be.kernel_params(
+        let p1_params = crate::kernels::attn_decode_kernel_params(
             p1name,
-            p1spv,
-            6,
-            plen as u32,
-            crate::spec::KernelParams::multi(
-                p1_sg,
-                self.capped_warps(p1_sg, crate::kernels::ATTN_DECODE_WG),
-            ),
+            p1_sg,
+            self.capped_warps(p1_sg, crate::kernels::ATTN_DECODE_WG),
         );
+        let k1 = self
+            .be
+            .kernel_params(p1name, p1spv, 6, plen as u32, p1_params);
         let mut p1 = [0u8; 60];
         p1[0..4].copy_from_slice(&(kv_len as u32).to_ne_bytes());
         p1[4..8].copy_from_slice(&(nh as u32).to_ne_bytes());
@@ -625,7 +623,16 @@ impl<'a> Recorder<'a> {
             } else {
                 self.be.llc().bytes.unwrap_or(0)
             };
-            crate::kernels::attn_decode_gqa_heads(schedule, nh, nkv, hd, window, size, llc)
+            crate::kernels::attn_decode_gqa_heads(
+                schedule,
+                nh,
+                nkv,
+                hd,
+                window,
+                size,
+                llc,
+                self.be.tuning().attn_decode_g4_rowsplit,
+            )
         } else {
             1
         };
@@ -636,6 +643,7 @@ impl<'a> Recorder<'a> {
                 false,
                 gqa,
                 self.be.tuning().attn_decode_short_pipeline.covers(hd),
+                self.be.tuning().attn_decode_g4_rowsplit,
             )
         } else {
             None

@@ -274,13 +274,10 @@ fn replay_follows_rebound_buffers() {
     );
 }
 
-/// S2's grouped decode tape keeps one group decision per grouped attention op, and a live
-/// depth that crosses a band of `attn_split.decode_gqa_heads`'s ladder drops the tape and
-/// records it again at the new depth — the decision follows the live count, not the figure it
-/// was recorded at.
-#[test]
-#[ignore = "requires a Vulkan-capable GPU"]
-fn a_grouped_decode_tape_records_one_decision_per_op_and_re_records_across_a_band() {
+/// Shared harness for grouped decode replay band tests: pins a `1@0;2@1;4@4` ladder over a
+/// 1 MiB LLC with `attn_decode.g4_rowsplit` set to `g4_rowsplit`, then steps a two-layer 4:1
+/// `hd=128` graph through `steps` (`(pos, expected_heads, expected_recordings, message)`).
+fn assert_grouped_decode_tape_bands(g4_rowsplit: bool, steps: &[(i32, [usize; 2], u64, &str)]) {
     let mut cfg = crate::test_config();
     // A ladder over a pinned figure: the depth alone picks the band, and no sweep can run.
     cfg.kernels.vulkan.tune.pin("device.llc_bytes", "1048576");
@@ -293,13 +290,23 @@ fn a_grouped_decode_tape_records_one_decision_per_op_and_re_records_across_a_ban
         .vulkan
         .tune
         .pin("attn_split.decode_min_chunk", "512");
+    cfg.kernels.vulkan.tune.pin(
+        "attn_decode.g4_rowsplit",
+        if g4_rowsplit { "true" } else { "false" },
+    );
     let Some(be_) =
         infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
     else {
         return; // no GPU — self-skip
     };
+    if g4_rowsplit && !be_.tuning().attn_decode_g4_rowsplit {
+        infr_testkit::note_skip(
+            &"g4_rowsplit replay bands: device cannot pin 32-lane subgroups or runs wave64",
+        );
+        return;
+    }
     let (nh, nkv, hd) = (4usize, 1usize, 128usize);
-    // A cache deeper than both depths below, so one baked chunk plan serves them.
+    // A cache deeper than every position in `steps`, so one baked chunk plan serves them all.
     const ROWS: usize = 16384;
     let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
     let mut g = Graph::new();
@@ -397,27 +404,70 @@ fn a_grouped_decode_tape_records_one_decision_per_op_and_re_records_across_a_ban
             .map(|d| d.heads)
             .collect()
     };
-    // 4096 rows: two caches' worth of K/V a layer, the ladder's 2-head band.
-    at(4095);
-    be_.execute(plan.as_ref(), &b).unwrap();
-    assert_eq!(
-        heads(),
-        [2, 2],
-        "one decision per grouped attention op, in the 2-head band"
+    for &(p, want_heads, want_recordings, msg) in steps {
+        at(p);
+        be_.execute(plan.as_ref(), &b).unwrap();
+        assert_eq!(heads(), want_heads, "{msg}");
+        assert_eq!(be_.decode_recordings(), want_recordings, "{msg}");
+    }
+}
+
+/// S2's grouped decode tape keeps one group decision per grouped attention op, and a live
+/// depth that crosses a band of `attn_split.decode_gqa_heads`'s ladder drops the tape and
+/// records it again at the new depth — the decision follows the live count, not the figure it
+/// was recorded at.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_grouped_decode_tape_records_one_decision_per_op_and_re_records_across_a_band() {
+    assert_grouped_decode_tape_bands(
+        false,
+        &[
+            // 4096 rows: two caches' worth of K/V a layer, the ladder's 2-head band.
+            (
+                4095,
+                [2, 2],
+                1,
+                "one decision per grouped attention op, in the 2-head band",
+            ),
+            // 16384 rows: eight caches' worth, past the 4-cache G=4 step.
+            (
+                16383,
+                [4, 4],
+                2,
+                "the crossing depth must drop the tape and record it again in the 4-head band",
+            ),
+        ],
     );
-    assert_eq!(be_.decode_recordings(), 1);
-    // 16384 rows: eight caches' worth, past the 4-cache G=4 step.
-    at(16383);
-    be_.execute(plan.as_ref(), &b).unwrap();
-    assert_eq!(
-        heads(),
-        [4, 4],
-        "the crossing depth must record the tape again in the 4-head band"
-    );
-    assert_eq!(
-        be_.decode_recordings(),
-        2,
-        "the band crossing must drop the tape and record it again"
+}
+
+/// With `attn_decode.g4_rowsplit` enabled on a 4:1 `hd=128` layer, the 1-head band stays at 1,
+/// the 2-head band is raised to 4, and both `execute`'s liveness check (`exec.rs::gqa_current`)
+/// and the transition into the 4-head band keep the recorded 4-head tape without re-recording.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_grouped_decode_tape_with_g4_rowsplit_keeps_four_heads_across_bands() {
+    assert_grouped_decode_tape_bands(
+        true,
+        &[
+            // 1024 rows: half a cache, in the 1-head band (untouched by g4_rowsplit).
+            (1023, [1, 1], 1, "1-head band stays 1 with g4_rowsplit on"),
+            // 4096 rows: two caches, in the 2-head band — g4_rowsplit raises it to 4.
+            (4095, [4, 4], 2, "2-head band is raised to 4 by g4_rowsplit"),
+            // 4097 rows: still in the 2-head band; gqa_current must agree with 4 and keep the tape.
+            (
+                4096,
+                [4, 4],
+                2,
+                "gqa_current must keep the 4-head tape inside the 2-head band",
+            ),
+            // 16384 rows: eight caches, in the 4-head band; still 4 heads, no re-record.
+            (
+                16383,
+                [4, 4],
+                2,
+                "crossing from the raised 2-head band to the 4-head band must not re-record",
+            ),
+        ],
     );
 }
 

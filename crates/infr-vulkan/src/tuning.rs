@@ -962,6 +962,12 @@ pub(crate) struct Tuning {
     /// `attn_decode.short_pipeline`: the head dims whose `attn_decode` builds take their
     /// `-DQK_SHORT` twin (`crate::kernels::attn_decode_kernel`).
     pub attn_decode_short_pipeline: ShortPipeline,
+    /// `attn_decode.g4_rowsplit`: at `hd == 128` without a sliding window, raises any grouped
+    /// `attn_split.decode_gqa_heads` step (`>= 2`) to 4 query heads per workgroup where
+    /// `nh / nkv` is a multiple of 4 and takes the 4×SIMD32 two-phase row-split builds
+    /// (`attn_decode_g4_rowsplit{,_dynac}`) instead of `attn_decode_g4{,_dynac}`. Resolves to
+    /// `false` on devices that cannot pin 32-lane subgroups (`families::in_use`).
+    pub attn_decode_g4_rowsplit: bool,
     /// `attn_split.decode_gqa_heads`: the query heads of one kv group a decode split-K workgroup
     /// takes (1, 2 or 4; `auto` is the built-in ladder `1@0;2@1;4@4` over the layer's K/V bytes
     /// against `device.llc_bytes`, narrowed per layer by `crate::kernels::attn_decode_gqa_heads`).

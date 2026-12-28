@@ -1159,6 +1159,9 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("attn_decode_g2_dynac"),
     unprofiled("attn_decode_g4"),
     unprofiled("attn_decode_g4_dynac"),
+    // `-DGQA_G=4 -DG4_ROWSPLIT`: 4×SIMD32 two-phase row-split (`attn_decode.g4_rowsplit`).
+    unprofiled("attn_decode_g4_rowsplit"),
+    unprofiled("attn_decode_g4_rowsplit_dynac"),
     // The same kernel as `attn_decode`, widened by build-time specialization to the two exclusions
     // that actually cost throughput — sliding-window layers (gemma3/gemma4 run SWA on most layers,
     // and their SWA caches are RINGS: position j at row j % (cap/(nkv*hd))) and hd 256/512

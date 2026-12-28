@@ -30,11 +30,20 @@ fn gqa_current(be_: &VulkanBackend, replay: &DecodeReplay, kv_len: usize) -> boo
     if schedule.is_fixed() {
         return true;
     }
+    let g4_rowsplit = be_.tuning().attn_decode_g4_rowsplit;
     let llc = be_.llc().bytes.unwrap_or(0);
     replay.gqa.iter().all(|d| {
         let bytes = crate::kernels::decode_kv_bytes(kv_len, d.nkv, d.hd, d.element);
-        crate::kernels::attn_decode_gqa_heads(schedule, d.nh, d.nkv, d.hd, d.window, bytes, llc)
-            == d.heads
+        crate::kernels::attn_decode_gqa_heads(
+            schedule,
+            d.nh,
+            d.nkv,
+            d.hd,
+            d.window,
+            bytes,
+            llc,
+            g4_rowsplit,
+        ) == d.heads
     })
 }
 

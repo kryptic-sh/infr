@@ -468,8 +468,9 @@ ties or slightly loses: on an RX 7900 XTX with `Qwen3-8B`, `Q4_0` ran at
   (`attn_decode_builds_match_their_emulation`).
 - **`attn_decode.dsw`:** fixed at `32` (`attn_decode.comp`). Lanes sharing one
   key's dot product in decode split-K pass 1.
-- **`attn_decode.wg`:** fixed at `64` (`attn_decode.comp`). Threads per
-  workgroup (`local_size_x`) of decode split-K pass 1.
+- **`attn_decode.wg`:** fixed at `64` on the standard builds
+  (`attn_decode.comp`; the `g4_rowsplit` builds use `128`). Threads per
+  workgroup (`P_WG_X`) of decode split-K pass 1.
 
 ### `attn_decode.short_pipeline`
 
@@ -512,6 +513,31 @@ slower at depth (`0.986` / `1.000` / `0.936` / `0.773` on Qwen3-0.6B at d0 / d4k
 / d16k / d32k, `0.954` / `0.749` on Qwen3-1.7B at d16k / d32k;
 [`xe-anv-register-spills`](../backlog/xe-anv-register-spills.md)), so the row
 stays discrete-only.
+
+### `attn_decode.g4_rowsplit`
+
+- **Type / default:** `bool`, default `false` on every device.
+
+At head dim 128 without a sliding window, raises any grouped
+`attn_split.decode_gqa_heads` step (`>= 2`) to 4 query heads per workgroup on
+layers whose `nh / nkv` is a multiple of 4, and selects the row-split 4-head
+builds (`attn_decode_g4_rowsplit` and `attn_decode_g4_rowsplit_dynac`, compiled
+from `attn_decode.comp -DG4_ROWSPLIT`) instead of `attn_decode_g4{,_dynac}`.
+Instead of every lane holding all 4 heads' Q·K and P·V registers, the row-split
+build runs 128 invocations arranged as 4 pinned 32-lane subgroups, one subgroup
+per query head, with each subgroup holding one head's Q·K and P·V registers
+across two phases separated by a workgroup barrier that aligns the start of the
+P·V phase across the 4 subgroups for L1D V reuse. Compiled by Mesa 26.3.3 ANV
+(`INTEL_DEBUG=cs` on an Arc A750, pinned SIMD32), `attn_decode_g4` compiles to
+6,113 instructions with 151:545 spills:fills (`attn_decode_g4_dynac`: 6,179
+instructions, 147:568 spills:fills), whereas `attn_decode_g4_rowsplit` compiles
+to 1,043 instructions with 0:0 spills:fills (`attn_decode_g4_rowsplit_dynac`:
+1,072 instructions, 0:0 spills:fills). Shapes outside head dim 128 (including
+head dim 64), sliding-window layers, explicit 1-head steps, and 2:1 layers are
+unchanged; setting `attn_decode.g4_rowsplit=false` reverts cleanly to whatever
+`attn_split.decode_gqa_heads` selects. On a device that cannot pin subgroup size
+32 or that runs the wave64 path, the parameter resolves back to `false` with the
+reason in `infr tune show`.
 
 ## Multi-head latent attention (`mla.*`)
 

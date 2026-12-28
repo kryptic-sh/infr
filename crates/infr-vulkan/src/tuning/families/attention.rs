@@ -590,10 +590,13 @@ pub(super) const PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "query heads of one kv group a decode split-K workgroup (attn_decode) takes, so \
               each K/V row it loads serves that many heads (_g2/_g4 at hd 128 and _g2/_g4/_g8 at \
-              hd 64, with 1's arithmetic per head; no window only); auto: a ladder over the \
-              layer's K/V bytes against device.llc_bytes (1@0;2@1;4@4 at hd 128, 2@0;4@4 at hd 64) \
-              unless a row or setting supplies another; a layer whose heads per kv head a step \
-              does not divide takes the largest built count that does",
+              hd 64, with 1's arithmetic per head; no window only); with attn_decode.g4_rowsplit \
+              on, a step of 2 or more runs as 4 at hd 128 on 4:1+ layers \
+              (attn_decode_g4_rowsplit), so forcing 2 heads there needs \
+              attn_decode.g4_rowsplit=false; auto: a ladder over the layer's K/V bytes against \
+              device.llc_bytes (1@0;2@1;4@4 at hd 128, 2@0;4@4 at hd 64) unless a row or setting \
+              supplies another; a layer whose heads per kv head a step does not divide takes the \
+              largest built count that does",
         rule: "2 (cross-tier win across discrete AMD RDNA3, integrated AMD RDNA2, integrated \
                Intel Xe1 and NVIDIA MX550; `auto` selects the cache-aware ladder 1@0;2@1;4@4 \
                against device.llc_bytes; rows set ladders on RX 7900 XTX RADV, RX 9060 XT RADV, \
@@ -683,6 +686,24 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "attn_decode",
+        name: "g4_rowsplit",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "at head dim 128 without a sliding window, raise any grouped \
+              attn_split.decode_gqa_heads step (>= 2) to 4 query heads a workgroup where nh / nkv \
+              is a multiple of 4 and take the 4xSIMD32 two-phase row-split builds \
+              (attn_decode_g4_rowsplit{,_dynac}, 128 threads, 1 query head per pinned 32-lane \
+              subgroup) instead of attn_decode_g4{,_dynac}; leaves head dim 64, 1-head steps, \
+              2:1 layers, and windowed layers unchanged. A device that cannot pin 32-lane \
+              subgroups, or runs the wave64 path, resolves it to false",
+        rule: "false on every device (rows can turn it on where it is measured faster)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.attn_decode_g4_rowsplit),
+        set: |t, _, v| t.attn_decode_g4_rowsplit = v.flag(),
+    },
+    Param {
+        family: "attn_decode",
         name: "dsw",
         kind: Kind::Fixed,
         ty: Ty::Set(&[32]),
@@ -700,9 +721,10 @@ pub(super) const PARAMS: &[Param] = &[
         kind: Kind::Fixed,
         ty: Ty::Set(&[64]),
         axis: Axis::None,
-        doc: "threads per workgroup of the decode split-K pass 1 (attn_decode.comp's \
-              local_size_x)",
-        rule: "64 (fixed: attn_decode.comp)",
+        doc: "threads per workgroup of the standard decode split-K pass 1 builds \
+              (attn_decode.comp's default local_size_x = 64; the attn_decode.g4_rowsplit \
+              builds use 128)",
+        rule: "64 (fixed: attn_decode.comp standard builds; g4_rowsplit uses 128)",
         default: |_, _| Value::Uint(u64::from(crate::kernels::ATTN_DECODE_WG)),
         get: |_, _| Value::Uint(u64::from(crate::kernels::ATTN_DECODE_WG)),
         set: fixed_set,

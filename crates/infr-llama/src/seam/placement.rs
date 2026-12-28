@@ -17,6 +17,7 @@ pub use layer_major::HOST_LAYER_MAJOR_MIN_ROWS;
 pub use layer_major::{
     forced_layer_major_bytes, host_layer_major, layer_major_act_bytes, layer_major_prefill,
     layer_major_row_bytes, layer_major_segment_rows, layer_major_segments, layer_major_this_prompt,
+    session_layer_major_bytes,
 };
 
 /// Honest activation/scratch reservation for a DENSE model's placement decision: the transient

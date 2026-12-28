@@ -60,10 +60,9 @@ pub(super) const PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "the share, in parts per ten thousand (200 = 2%), that a pre-load fit and every \
               placement that prices a weight load or a pager or streaming arena add to the \
-              arena's committed bytes, for first-fit tails past the arena floor and the driver's \
-              own memory during the load. The load commits at least the floor, so 0 prices \
-              exactly the floor and a load whose commitment passes it is under-priced by the \
-              difference",
+              arena floor or the pager's arena, for what is committed past it and the driver's \
+              own memory during the load. A resident weight load is never priced below what the \
+              arena's first-fit commits for its uploads, whatever this says",
         rule: "200 (the 0.8% of heapUsage measured on the RX 7900 XTX on a 17.28 GiB load, \
                rounded up to a margin that held on every model tried); a device row sets a \
                smaller share where its driver's overhead was measured to be smaller",

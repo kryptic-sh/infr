@@ -20,6 +20,23 @@ pub fn forced_layer_major_bytes(
     }
 }
 
+/// What a session's reserve holds for layer-major prefill: on one whose weights stream
+/// (`streamed`), which prefills in that order unless told not to,
+/// [`stream_layer_major_bytes`]; else [`forced_layer_major_bytes`].
+pub fn session_layer_major_bytes(
+    cfg: &Config,
+    ec: &EngineConfig,
+    want_ctx: usize,
+    ubatch: usize,
+    streamed: bool,
+) -> u64 {
+    if streamed {
+        stream_layer_major_bytes(cfg, ec, want_ctx, ubatch)
+    } else {
+        forced_layer_major_bytes(cfg, ec, want_ctx, ubatch)
+    }
+}
+
 /// Activation bytes LAYER-MAJOR prefill holds ON TOP of [`dense_act_reserve_at`]: the residual
 /// stream for the WHOLE prompt at once — one `[ubatch, n_embd]` f32 buffer per chunk, all live
 /// across the layer boundary — where chunk-major keeps only the chunk it is running.

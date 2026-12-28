@@ -448,9 +448,7 @@ impl SeamModel {
     /// What the device will hold beside the KV cache and the activation reserve once the weights
     /// are loaded, priced before the load as the post-load re-clamp
     /// (`crate::seam::reclamp_ctx_to_live_room`) will measure it: the weights as the resident
-    /// arena commits them at the least ([`crate::seam::weight_arena_floor`]) plus the pre-load
-    /// allowance for first-fit arena tails and driver memory
-    /// ([`crate::seam::with_preload_weight_overhead`]), the part of the upload staging the reserve
+    /// arena commits them (`crate::seam::weight_arena_price`), the part of the upload staging the reserve
     /// does not cover (the ring is freed before the re-clamp reads the room,
     /// [`crate::seam::staging_past_reserve`]), and the reserve the re-clamp holds back for the
     /// driver's later allocations. So the context sized here is one the re-clamp keeps without

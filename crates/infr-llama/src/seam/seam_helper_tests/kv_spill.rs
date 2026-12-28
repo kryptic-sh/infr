@@ -218,6 +218,7 @@ fn the_fit_holds_back_the_devices_post_kv_reserve() {
             &ec,
             budget,
             &super::ubatch_candidates(&ec),
+            false,
             align,
             k,
             v,
@@ -1587,6 +1588,7 @@ fn unchanged_room_after_load_keeps_the_same_spill_chunk_and_split() {
             &case.ec,
             tight_budget,
             &[1024],
+            false,
             case.align,
             k,
             v,
@@ -1596,6 +1598,7 @@ fn unchanged_room_after_load_keeps_the_same_spill_chunk_and_split() {
             &case.ec,
             tight_budget,
             &[128],
+            false,
             case.align,
             k,
             v,
@@ -2099,6 +2102,7 @@ fn pure_recurrent_model_picks_the_tallest_fitting_chunk_after_load() {
             &ec,
             1 << 34,
             &super::ubatch_candidates(&ec),
+            false,
             align,
             k,
             v,
@@ -2298,7 +2302,9 @@ fn lowered_chunk_warning_fires_only_for_resident_dense_sessions() {
     {
         let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
         super::pin_ubatch(512);
-        let be = RoomOnly::streaming(room_256).armed(true);
+        // A streamed session's room holds its layer-major residual too.
+        let residual = super::stream_layer_major_bytes(&dense, &ec, want, 256);
+        let be = RoomOnly::streaming(room_256 + residual).armed(true);
         let (live, warns) = capture_warns(|| {
             super::reclamp_ctx_with_host(&be, &dense, &ec, want, k, v, ROOMY_HOST).expect("reclamp")
         });

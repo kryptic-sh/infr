@@ -1386,18 +1386,19 @@ fn act_arena_admits_larger_32k_context_and_matches_exact_boundary() {
             PlacementPins::default().with_act_arena(true),
         ));
         assert_eq!(
-            super::kv_fit_ctx_in_budget(&cfg, &ec, arena_budget, &[ub], align, k, v),
+            super::kv_fit_ctx_in_budget(&cfg, &ec, arena_budget, &[ub], false, align, k, v),
             Some(target)
         );
         assert!(
-            super::kv_fit_ctx_in_budget(&cfg, &ec, arena_budget - 1, &[ub], align, k, v)
+            super::kv_fit_ctx_in_budget(&cfg, &ec, arena_budget - 1, &[ub], false, align, k, v)
                 .is_some_and(|n| n < target),
             "one byte short of the arena boundary must drop below {target}"
         );
         drop(_arena_scope);
 
         let _sep_scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
-        let sep_fit = super::kv_fit_ctx_in_budget(&cfg, &ec, arena_budget, &[ub], align, k, v);
+        let sep_fit =
+            super::kv_fit_ctx_in_budget(&cfg, &ec, arena_budget, &[ub], false, align, k, v);
         assert!(
             sep_fit.is_some_and(|n| n < target),
             "the separate-buffer reserve cannot fit {target} inside the arena's exact budget"

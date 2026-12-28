@@ -38,11 +38,7 @@ pub fn kv_spill_reserve_terms(
     streamed: bool,
     post_kv_reserve: u64,
 ) -> KvSpillReserve {
-    let layer_major = if streamed {
-        stream_layer_major_bytes(cfg, ec, ctx, ubatch)
-    } else {
-        forced_layer_major_bytes(cfg, ec, ctx, ubatch)
-    };
+    let layer_major = session_layer_major_bytes(cfg, ec, ctx, ubatch, streamed);
     KvSpillReserve {
         activations: dense_act_reserve_at(cfg, ctx, ubatch),
         layer_major,
@@ -433,9 +429,9 @@ pub struct LiveCtx {
 /// after it has ended the weight-load scope, so the upload staging ring is freed and not counted.
 ///
 /// **Why this exists at all.** Every pre-load estimate of "will this fit?" has to model the weight
-/// bytes. The fit before the load prices the arena's block rounding as a lower bound
-/// ([`weight_arena_floor`]), a proportional allowance for first-fit tails and driver memory
-/// ([`with_preload_weight_overhead`]), and the upload staging past the reserve
+/// bytes. The fit before the load prices the arena at its placement rule, or its floor with a
+/// proportional allowance where that is more ([`weight_arena_price`]), and the upload staging
+/// past the reserve
 /// ([`staging_past_reserve`]), but the true tails and driver memory vary by model and driver (the
 /// arena's tails alone were measured at **+2.20%** of the footprint on gemma-4-31B UD-Q5_K_XL
 /// (481 MiB), +2.43% on gemma-3-12b and +1.16% on Qwen3-14B Q4_K_M). At THIS point none of that
@@ -517,8 +513,10 @@ pub(super) fn reclamp_ctx_with_host(
     // served whole; a spilled one is held to the spill reserve below.
     let spill = memory.kv_spill_armed();
     let streamed = be.dense_paged();
-    let at =
-        |ub: usize, k: DType, v: DType| kv_fit_ctx_in_budget(cfg, ec, budget, &[ub], align, k, v);
+    let at = |ub: usize, k: DType, v: DType| {
+        kv_fit_ctx_in_budget(cfg, ec, budget, &[ub], streamed, align, k, v)
+    };
+    let layer_major = |ctx: usize, ub: usize| session_layer_major_bytes(cfg, ec, ctx, ub, streamed);
     // The tallest rung that serves the whole window, else the rung that serves the most of it:
     // `(chunk, fit)` for one format pair, or `None` for a pure recurrent-state arch, which has no
     // per-token KV to size.
@@ -566,7 +564,7 @@ pub(super) fn reclamp_ctx_with_host(
         let need_at = |ub: usize| {
             kv_bytes_estimate_fmt(cfg, want_ctx, ring, ub, align, k_fmt, v_fmt)
                 .saturating_add(dense_act_reserve_at(cfg, want_ctx, ub))
-                .saturating_add(forced_layer_major_bytes(cfg, ec, want_ctx, ub))
+                .saturating_add(layer_major(want_ctx, ub))
         };
         let (chunk, fits_budget) = match cands.iter().copied().find(|&ub| need_at(ub) <= budget) {
             Some(ub) => (ub, true),
@@ -595,8 +593,7 @@ pub(super) fn reclamp_ctx_with_host(
     tracing::debug!(
         room_bytes = room,
         post_kv_reserve_bytes = post_kv_reserve,
-        act_reserve_bytes =
-            dense_act_reserve_at(cfg, fit, ubatch) + forced_layer_major_bytes(cfg, ec, fit, ubatch),
+        act_reserve_bytes = dense_act_reserve_at(cfg, fit, ubatch) + layer_major(fit, ubatch),
         kv_bytes = kv_bytes_estimate_fmt(cfg, fit, ring, ubatch, align, k_fmt, v_fmt),
         ubatch,
         want_ctx,
@@ -632,8 +629,7 @@ pub(super) fn reclamp_ctx_with_host(
                 gib(kv_bytes_estimate_fmt(
                     cfg, ctx, ring, ubatch, align, k_fmt, v_fmt
                 )),
-                gib(dense_act_reserve_at(cfg, ctx, ubatch)
-                    + forced_layer_major_bytes(cfg, ec, ctx, ubatch)),
+                gib(dense_act_reserve_at(cfg, ctx, ubatch) + layer_major(ctx, ubatch)),
                 gib(post_kv_reserve),
             );
             Ok(served(ctx, k_fmt, v_fmt))
@@ -712,7 +708,7 @@ pub(super) fn reclamp_ctx_with_host(
         CtxRung::Refuse => {
             let floor = want_ctx.min(MIN_SESSION_CTX);
             let kv = kv_bytes_estimate_fmt(cfg, floor, ring, ubatch, align, k_fmt, v_fmt);
-            let act = dense_act_reserve_at(cfg, floor, ubatch);
+            let act = dense_act_reserve_at(cfg, floor, ubatch) + layer_major(floor, ubatch);
             let need = kv + act + post_kv_reserve;
             Err(anyhow!(
                 "this model does not fit the device's free memory: after its weights are resident \

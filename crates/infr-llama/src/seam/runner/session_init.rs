@@ -452,6 +452,7 @@ fn alloc_kv(
                 ec,
                 budget,
                 &[ubatch],
+                be.dense_paged(),
                 crate::seam::KvAlign::of(be),
                 k_fmt,
                 v_fmt,

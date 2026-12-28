@@ -364,20 +364,22 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   on the NVIDIA MX550 was tried and removed, because a deep prefill there
   outgrew it ("The MX550's reserves, measured", below).
 - `memory.weight_overhead_bp` (0 to 10000) is the share, in parts per ten
-  thousand, that every pre-load fit and placement adds to the bytes the weight
-  arena commits (`weight_arena_floor`) for first-fit tails past the floor and
-  the driver's own memory during the load: the dense and paged fits, the
-  streaming and paged arena grants, and the spill budgets all read the one value
-  the snapshot carries (`VramInfo::weight_overhead_bp`), so they cannot
-  disagree. Parts per ten thousand express a share below one percent exactly
-  (the RX 7900 XTX's measured 0.8% is 80; a driver whose overhead is a few
-  hundredths of a percent is a few). The arena commits at least its floor, so 0
-  prices exactly the floor and under-prices any load that commits past it.
-  Default: 200 (2%) on every device but the MX550 (31, below). Reading the room
-  hides part of a load: on the MX550 the device-local heap's usage rose
-  396,361,728 bytes over the load of Qwen3-0.6B, the floor (396,061,696) plus
-  300,032 of the driver's own, while its `heapBudget` rose 983,040, so the room
-  fell by 395,378,688, less than the floor. `weight_commit_over_floor_by_model`
+  thousand, that every pre-load fit and placement adds to the arena floor
+  (`weight_arena_floor`) of a weight load and to a streaming or paged arena, for
+  what is committed past the floor and the driver's own memory during the load:
+  the dense and paged fits, the streaming and paged arena grants, and the spill
+  budgets all read the one value the snapshot carries
+  (`VramInfo::weight_overhead_bp`), so they cannot disagree. Parts per ten
+  thousand express a share below one percent exactly (the RX 7900 XTX's measured
+  0.8% is 80; a driver whose overhead is a few hundredths of a percent is a
+  few). A resident load is never priced below what the arena's first-fit commits
+  for its uploads (`weight_arena_price`), whatever the share: the share is what
+  a load is priced at only where it is the larger of the two. Default: 200 (2%)
+  on every device but the MX550 (31, below). Reading the room hides part of a
+  load: on the MX550 the device-local heap's usage rose 396,361,728 bytes over
+  the load of Qwen3-0.6B, the floor (396,061,696) plus 300,032 of the driver's
+  own, while its `heapBudget` rose 983,040, so the room fell by 395,378,688,
+  less than the floor. `weight_commit_over_floor_by_model`
   (`crates/infr-llama/src/seam/model/max_vram_tests/load_checks.rs`, ignored)
   prints that commitment over the floor per cached model, in parts per ten
   thousand of the floor, to size a device's row from the models it runs.

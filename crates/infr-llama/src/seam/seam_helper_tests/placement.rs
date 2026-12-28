@@ -334,7 +334,7 @@ fn the_fit_prices_the_decode_logits_row() {
     let (k, v, ub, n) = (DType::F16, DType::F16, 512usize, 4096usize);
     let align = super::KvAlign::NONE;
     let fit = |c: &Config, budget: u64| {
-        super::kv_fit_ctx_in_budget(c, &ec, budget, &[ub], align, k, v).expect("attention")
+        super::kv_fit_ctx_in_budget(c, &ec, budget, &[ub], false, align, k, v).expect("attention")
     };
     let ring = super::placement_ring(&bare, &ec, k, v);
     let budget = super::kv_bytes_estimate_fmt(&bare, n, ring, ub, align, k, v)
@@ -373,8 +373,9 @@ fn a_direct_decode_row_is_not_priced() {
     let budget = super::kv_bytes_estimate_fmt(&bare, n, ring, ub, super::KvAlign::NONE, k, v)
         + super::dense_act_reserve_at(&bare, n, ub)
         + super::forced_layer_major_bytes(&bare, &ec, n, ub);
-    let fit = super::kv_fit_ctx_in_budget(&cfg, &ec, budget, &[ub], super::KvAlign::NONE, k, v)
-        .expect("attention");
+    let fit =
+        super::kv_fit_ctx_in_budget(&cfg, &ec, budget, &[ub], false, super::KvAlign::NONE, k, v)
+            .expect("attention");
     assert_eq!(fit, n, "the fit charged a device row");
 }
 

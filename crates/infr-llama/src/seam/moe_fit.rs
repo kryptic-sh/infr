@@ -286,9 +286,7 @@ pub(super) fn moe_pool_slots(
 }
 
 /// The resident weights a paged MoE load keeps and its upload staging: every tensor the binder
-/// does not page ([`moe_bank_pages`]) as the arena commits them at the least
-/// ([`weight_arena_floor`]) plus the pre-load arena-tail and driver-memory allowance
-/// ([`with_preload_weight_overhead`]), and the part of the staging ring the uploads copy through
+/// does not page ([`moe_bank_pages`]) as the arena commits them ([`weight_arena_price`]), and the part of the staging ring the uploads copy through
 /// ([`infr_vulkan::VulkanBackend::weight_load_cost`]) that the post-load reserve does not cover
 /// ([`staging_past_reserve`]). Shared by the paged fit ([`paged_load_held`]) and placement's pager
 /// budget ([`moe_expert_budget`]), so the two hold back one set of bytes.
@@ -309,7 +307,7 @@ pub(super) fn moe_resident_load_held(
         |name| !moe_bank_pages(name, cfg, &unpaged),
     );
     (
-        with_preload_weight_overhead(weight_arena_floor(&units, cost), vk.weight_overhead_bp()),
+        weight_arena_price(&units, cost, vk.weight_overhead_bp()),
         staging_past_reserve(cost.staging, vk.vram().post_kv_reserve),
     )
 }
@@ -426,8 +424,8 @@ pub fn pager_ring_vram_over(
 }
 
 /// [`resident_load_held`] for a model whose expert banks page instead of staying resident: the
-/// weights that DO stay in device memory (every tensor the binder does not page, at the arena
-/// floor plus pre-load overhead, plus the pager's arena floor [`moe_page_floor`] and counted VRAM
+/// weights that DO stay in device memory (every tensor the binder does not page, at
+/// [`weight_arena_price`], plus the pager's arena floor [`moe_page_floor`] and counted VRAM
 /// upload ring [`pager_ring_vram_over`] at the price the guard charges for it, with pre-load
 /// overhead) and the upload staging past the reserve ([`staging_past_reserve`]). `None` when no
 /// expert bank can page. The fit that uses this prices the experts as streamed through their host

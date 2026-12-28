@@ -145,8 +145,8 @@ pub(crate) use placement::{
     host_tier_bytes, kv_spill_priced, layer_major_act_bytes, layer_major_prefill,
     layer_major_row_bytes, layer_major_segment_rows, layer_major_segments, layer_major_this_prompt,
     logits_row_bytes, moe_experts_run_int8, pin_dense_stream_fit, pin_model_chunk_cap,
-    placement_room, room_with_reclaimable, staging_past_reserve, ubatch_candidates, ubatch_rows,
-    ubatch_rows_parallel, user_pinned_ubatch,
+    placement_room, room_with_reclaimable, session_layer_major_bytes, staging_past_reserve,
+    ubatch_candidates, ubatch_rows, ubatch_rows_parallel, user_pinned_ubatch,
 };
 use placement::{
     VRAM_SETTLE_STEP, backend_chunk_scope, pin_host_tier, pin_ubatch, repin_ubatch_lower,
@@ -156,14 +156,14 @@ use stream_fit::dense_stream_resident_held;
 #[cfg(test)]
 pub(crate) use stream_fit::{
     DenseStreamGroup, PRELOAD_WEIGHT_OVERHEAD_DENOM, dense_placement_fits, dense_resident_need,
-    dense_stream_fit_rung, preload_weight_overhead, weight_upload_units,
+    dense_stream_fit_rung, preload_weight_overhead, weight_arena_floor, weight_upload_units,
 };
 pub(crate) use stream_fit::{
     dense_resident_fits, dense_resident_rung, dense_stream_budget_at, dense_stream_fit_ctx,
     dense_stream_floor, dense_stream_groups, dense_stream_load_held, dense_stream_max_slot,
     dense_stream_plan, dense_stream_pool_slots, dense_stream_pools, dense_stream_spill_budget_at,
     net_of_preload_weight_overhead, pin_streamed_fit_rung, placement_ring, resident_load_held,
-    stream_layer_major_bytes, weight_arena_floor, weight_upload_units_of,
+    stream_layer_major_bytes, weight_arena_price, weight_upload_units_of,
     with_preload_weight_overhead,
 };
 #[cfg(test)]

@@ -807,9 +807,17 @@ fn cold_init_reclamp_trims_reply_instead_of_spurious_context_overflow() {
     let mut hi = 512 * 1024 * 1024u64;
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        let fit =
-            crate::seam::kv_fit_ctx_in_budget(&cfg, &ec, mid, &[64], align, DType::F16, DType::F16)
-                .unwrap_or(0);
+        let fit = crate::seam::kv_fit_ctx_in_budget(
+            &cfg,
+            &ec,
+            mid,
+            &[64],
+            false,
+            align,
+            DType::F16,
+            DType::F16,
+        )
+        .unwrap_or(0);
         if fit < target_ctx {
             lo = mid + 1;
         } else {

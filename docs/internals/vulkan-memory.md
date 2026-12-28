@@ -155,6 +155,29 @@ command and driver not recorded), which never takes this spill path. The cost on
 unified memory is open in
 [`unified-spill-release-wait`](../backlog/unified-spill-release-wait.md).
 
+## The resident weight arena's price
+
+Resident weights go up into blocks of `BDA_BLOCK_MIN` or the tensor's own size,
+placed first-fit over every open block
+(`crates/infr-vulkan/src/alloc/bda_arena.rs`). A block no later tensor fits in
+keeps its tail, so what the arena commits depends on the sizes and their order,
+not their sum. On a hybrid such as Qwen3.8-27B, whose recurrent layers each
+upload tensors near half a block and more, the tails are a multiple of the
+`memory.weight_overhead_bp` share.
+
+A fit therefore prices a load at the larger of that share over the arena floor
+and the placement rule replayed over the upload units in the file's tensor order
+(`weight_arena_price`, `WeightLoadCost::arena_bytes`; the allocation uses the
+same rule). The file order is the upload order layer by layer; a file in another
+order is priced approximately, and never below the floor and share.
+
+Measured 2026-12-28 on an RX 9060 XT (RADV), Qwen3.8-27B `Q4_K_M` streamed, with
+`INFR_PROF_VRAM=1 infr run <model> --ctx N --max-new 1 --temp 0 "hi"` on
+`402687803`: the resident blocks held 8114.3 MiB at every context, which the
+replayed rule gives to the byte, against 7819.6 MiB for the floor and 2%. The
+heap's usage by memory type matched the driver's within 0.6 MiB and no block was
+held empty, so the difference was block tails.
+
 ## Decisions
 
 A retry after a refusal runs outside the pool's lock: an eviction hook inside it

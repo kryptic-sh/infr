@@ -511,6 +511,7 @@ pub fn kv_fit_ctx_for(
         ec,
         vram.alloc_room().saturating_sub(weights),
         &ubatch_candidates(ec),
+        false,
         align,
         k_fmt,
         v_fmt,
@@ -546,6 +547,7 @@ pub fn paged_fit_ctx(
         ec,
         vram.alloc_room().saturating_sub(held),
         &paged_fit_candidates(ec),
+        false,
         align,
         k_fmt,
         v_fmt,
@@ -581,20 +583,27 @@ pub(super) fn largest_fitting_ctx(fits: impl Fn(usize) -> bool) -> usize {
 /// The search half of [`kv_fit_ctx_for`], against a budget that is ALREADY net of the weights:
 /// the largest context whose KV cache plus its activation reserve fit `budget` bytes.
 ///
+/// `streamed` is a session whose weights stream, whose reserve holds the layer-major prefill's
+/// residual stream too ([`session_layer_major_bytes`]).
+///
 /// Split out because the two callers know the weight bytes with very different confidence. Before
 /// the load, [`kv_fit_ctx_for`] can only subtract an ESTIMATE of them (`SeamModel::preload_held`:
-/// the arena's commitment at the least ([`weight_arena_floor`]) plus the pre-load allowance for
-/// first-fit tails and driver memory ([`with_preload_weight_overhead`]), the upload staging past
+/// the arena's commitment ([`weight_arena_price`]), the upload staging past
 /// the reserve ([`staging_past_reserve`]) and the snapshot's `post_kv_reserve`). After the load,
 /// the runner asks the device what is left (`DeviceMemory::alloc_room`) and passes that here — a
 /// budget with the real tails and the driver's own memory already netted out, because they have
 /// been allocated, and the upload staging already freed. Same arithmetic either way; only the
 /// confidence in the input differs.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent term of the memory budget"
+)]
 pub fn kv_fit_ctx_in_budget(
     cfg: &Config,
     ec: &EngineConfig,
     budget: u64,
     cands: &[usize],
+    streamed: bool,
     align: KvAlign,
     k_fmt: DType,
     v_fmt: DType,
@@ -608,7 +617,7 @@ pub fn kv_fit_ctx_in_budget(
         cands.iter().any(|&ubatch| {
             let kv = kv_bytes_estimate_fmt(cfg, ctx, ring, ubatch, align, k_fmt, v_fmt);
             let reserve = dense_act_reserve_at(cfg, ctx, ubatch)
-                .saturating_add(forced_layer_major_bytes(cfg, ec, ctx, ubatch));
+                .saturating_add(session_layer_major_bytes(cfg, ec, ctx, ubatch, streamed));
             kv.saturating_add(reserve) <= budget
         })
     };

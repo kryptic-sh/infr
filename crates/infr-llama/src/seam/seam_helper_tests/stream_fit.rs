@@ -177,7 +177,7 @@ fn a_forced_layer_major_prefill_admits_a_shorter_context() {
     let (k, v) = (DType::F16, DType::F16);
     let align = super::KvAlign::NONE;
     let fit = |ec: &EngineConfig| {
-        super::kv_fit_ctx_in_budget(&cfg, ec, budget, &[ub], align, k, v).expect("attention")
+        super::kv_fit_ctx_in_budget(&cfg, ec, budget, &[ub], false, align, k, v).expect("attention")
     };
     let (unforced, layer_major) = (fit(&free), fit(&forced));
     assert!(layer_major < unforced, "{layer_major} !< {unforced}");
@@ -489,6 +489,7 @@ fn the_streaming_budget_leaves_the_fitted_context_its_room() {
         &ec,
         budget,
         &super::ubatch_candidates(&ec),
+        false,
         align,
         DType::F16,
         DType::F16,
@@ -947,4 +948,376 @@ fn weight_arena_floor_is_a_lower_bound_on_first_fit() {
             );
         }
     }
+}
+
+// ── a hybrid whose weights stream, and the KV cache it asks for ──────────────────────────
+//
+// Qwen3.8-27B Q4_K_M's shape: recurrent layers beside an attention layer in every fourth,
+// whose resident weights leave the arena's blocks part empty.
+
+fn hybrid_config() -> Config {
+    Config {
+        n_layer: 64,
+        n_head: 24,
+        n_kv: 4,
+        head_dim: 256,
+        n_embd: 5120,
+        n_ff: 17408,
+        vocab: 248_320,
+        n_ctx_train: 262_144,
+        qwen35: true,
+        full_attn_interval: 4,
+        ssm_d_conv: 4,
+        ssm_d_inner: 6144,
+        ssm_d_state: 128,
+        ssm_n_group: 16,
+        ssm_dt_rank: 48,
+        ..Default::default()
+    }
+}
+
+/// The bytes of a Q8_0 and of a Q4_K matrix of `a` by `b` elements.
+fn q8(a: u64, b: u64) -> u64 {
+    a * b / 32 * 34
+}
+
+fn q4k(a: u64, b: u64) -> u64 {
+    a * b / 256 * 144
+}
+
+/// The upload units of the weights that stay resident, in upload order: per layer the norms and
+/// a recurrent layer's mixer, then the model-wide weights.
+fn hybrid_resident_units() -> Vec<u64> {
+    let norm = 5120 * 4;
+    let mut units = Vec::new();
+    for l in 0..64 {
+        units.push(norm);
+        if l % 4 != 3 {
+            units.extend([
+                q8(5120, 12288),
+                q8(5120, 4096),
+                4 * 10240 * 4,
+                q8(5120, 48),
+                q8(5120, 48),
+                192,
+                192,
+                512,
+                q8(6144, 5120),
+            ]);
+        } else {
+            units.extend([1024, 1024]);
+        }
+        units.push(norm);
+    }
+    units.extend([norm, q8(5120, 248_320), q4k(5120, 248_320)]);
+    units
+}
+
+/// The per-layer groups that stream, in layer order.
+fn hybrid_groups() -> Vec<super::DenseStreamGroup> {
+    let mut groups = Vec::new();
+    for l in 0..64 {
+        let mut group = |name: &str, dtype, raw: u64| {
+            groups.push(super::DenseStreamGroup {
+                comps: vec![format!("blk.{l}.{name}")],
+                dtype,
+                raw: raw as usize,
+            });
+        };
+        if l % 4 == 3 {
+            group("attn_q.weight", DType::Q8_0, q8(5120, 12288));
+            group("attn_k.weight", DType::Q8_0, q8(5120, 1024));
+            group("attn_v.weight", DType::Q8_0, q8(5120, 1024));
+            group("attn_output.weight", DType::Q8_0, q8(6144, 5120));
+        }
+        group("ffn_gate.weight", DType::Q4K, q4k(5120, 2 * 17408));
+        group("ffn_down.weight", DType::Q4K, q4k(17408, 5120));
+    }
+    groups
+}
+
+const HYBRID_COST: infr_vulkan::WeightLoadCost = infr_vulkan::WeightLoadCost {
+    align: 256,
+    block_min: 64 << 20,
+    staging: 0,
+};
+
+/// A 16 GB card's snapshot with nothing of this process on it.
+fn hybrid_vram() -> infr_vulkan::VramInfo {
+    infr_vulkan::VramInfo {
+        total: 17_095_000_000,
+        available: 16_717_000_000,
+        live: true,
+        ..Default::default()
+    }
+}
+
+/// What the streamed default-context fit holds back for the load, as `dense_stream_load_held`
+/// prices it.
+fn hybrid_held(vram: &infr_vulkan::VramInfo) -> u64 {
+    let pools = super::dense_stream_pools(&hybrid_groups());
+    let floor = super::dense_stream_floor(&pools);
+    let max_slot = super::dense_stream_max_slot(&pools);
+    let ring = super::pager_ring_vram_over(floor, None, max_slot, u64::MAX, false);
+    super::weight_arena_price(
+        &hybrid_resident_units(),
+        HYBRID_COST,
+        vram.weight_overhead_bp,
+    ) + super::with_preload_weight_overhead(floor + ring, vram.weight_overhead_bp)
+        + vram.post_kv_reserve
+}
+
+/// The resident weights, the arenas and the ring a session of `want` tokens takes, as the load
+/// commits them: the weights by the arena's placement rule, the pools at the slots placement's
+/// budget grants.
+fn hybrid_load(ec: &EngineConfig, want: usize, resident_price: u64) -> (u64, u64, bool) {
+    let cfg = hybrid_config();
+    let vram = hybrid_vram();
+    let groups = hybrid_groups();
+    let pools = super::dense_stream_pools(&groups);
+    let params = super::DenseStreamParams {
+        vram,
+        kv_k: DType::F16,
+        kv_v: DType::F16,
+        total: 19_400_000_000,
+        stream_floor: super::dense_stream_floor(&pools),
+        max_slot: super::dense_stream_max_slot(&pools),
+        staging_vram_cap: u64::MAX,
+        staging_ring_doubled: false,
+        resident_weights: resident_price,
+        staging: 0,
+        spill_armed: true,
+    };
+    let (budget, spills) = super::decide_dense_stream_budget(
+        &cfg,
+        ec,
+        want,
+        super::KvAlign::NONE,
+        &params,
+        &groups,
+        false,
+    );
+    let budget = budget.expect("the weights do not fit, so they stream");
+    let ring = super::pager_ring_bytes(budget, None, params.max_slot);
+    let slots = super::dense_stream_pool_slots(&pools, budget.saturating_sub(ring));
+    let arenas: u64 = pools
+        .iter()
+        .zip(&slots)
+        .map(|(&(_, stride, _), &n)| (stride * n) as u64)
+        .sum();
+    let weights = HYBRID_COST.arena_bytes(hybrid_resident_units());
+    (weights + arenas + ring, arenas, spills)
+}
+
+/// The KV cache of the context asked for is charged before the block cache takes the rest, for
+/// a window the user set and for one a library caller sized for its own session: at a small, a
+/// middle and the default context, the re-clamp keeps the whole window in device memory, and
+/// the weights, the arenas, the ring and everything the run needs after them fit the device.
+#[test]
+fn a_streamed_hybrid_gives_up_blocks_before_its_kv_cache() {
+    let cfg = hybrid_config();
+    let vram = hybrid_vram();
+    let price = super::weight_arena_price(
+        &hybrid_resident_units(),
+        HYBRID_COST,
+        vram.weight_overhead_bp,
+    );
+    let default = {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        super::dense_stream_fit_ctx(
+            &cfg,
+            &EngineConfig::default(),
+            hybrid_held(&vram),
+            &vram,
+            super::KvAlign::NONE,
+            DType::F16,
+            DType::F16,
+        )
+        .expect("an attention model")
+    };
+    assert!(default > 8192, "a default of {default} tokens");
+    let mut arenas_at = Vec::new();
+    for want in [2304, 4096, 8192, default] {
+        for explicit in [true, false] {
+            let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+            let mut ec = EngineConfig::default();
+            ec.device.ctx = explicit.then_some(infr_core::SizeSpec::Bytes(want as u64));
+            let (load, arenas, spills) = hybrid_load(&ec, want, price);
+            assert!(!spills, "{want}: the streaming budget spilled the cache");
+            let room = vram.alloc_room() - load;
+            let live = super::reclamp_ctx_with_host(
+                &RoomOnly::streaming(room).armed(true),
+                &cfg,
+                &ec,
+                want,
+                DType::F16,
+                DType::F16,
+                Some(1 << 40),
+            )
+            .expect("reclamp");
+            assert_eq!(
+                (live.ctx, live.spilled),
+                (want, false),
+                "explicit {explicit}: {want} tokens in {room} bytes after the load"
+            );
+            let ub = super::ubatch_rows(&ec);
+            let run = super::kv_bytes_estimate_fmt(
+                &cfg,
+                want,
+                false,
+                ub,
+                super::KvAlign::NONE,
+                DType::F16,
+                DType::F16,
+            ) + super::kv_spill_reserve(&cfg, &ec, want, ub, true, vram.post_kv_reserve);
+            assert!(run <= room, "{want}: the run needs {run} of {room} bytes");
+            arenas_at.push(arenas);
+        }
+    }
+    assert!(
+        arenas_at.windows(2).all(|w| w[1] <= w[0]) && arenas_at[0] > arenas_at[arenas_at.len() - 1],
+        "the block cache gives way to a longer context: {arenas_at:?}"
+    );
+}
+
+/// Where giving blocks up is not enough, a window the user set still spills, and a session
+/// the device cannot serve at all is still refused.
+#[test]
+fn a_window_past_the_arena_floor_still_spills_or_is_refused() {
+    let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+    let cfg = hybrid_config();
+    let vram = hybrid_vram();
+    let want = 100_000;
+    let mut ec = EngineConfig::default();
+    ec.device.ctx = Some(infr_core::SizeSpec::Bytes(want as u64));
+    let price = super::weight_arena_price(
+        &hybrid_resident_units(),
+        HYBRID_COST,
+        vram.weight_overhead_bp,
+    );
+    let (load, _, spills) = hybrid_load(&ec, want, price);
+    assert!(spills, "the streaming budget is the spilled cache's");
+    let live = super::reclamp_ctx_with_host(
+        &RoomOnly::streaming(vram.alloc_room() - load).armed(true),
+        &cfg,
+        &ec,
+        want,
+        DType::F16,
+        DType::F16,
+        Some(1 << 40),
+    )
+    .expect("reclamp");
+    assert_eq!((live.ctx, live.spilled), (want, true));
+    let refused = super::reclamp_ctx_with_host(
+        &RoomOnly::streaming(super::POST_KV_DEVICE_RESERVE + (1 << 20)).armed(false),
+        &cfg,
+        &EngineConfig::default(),
+        2304,
+        DType::F16,
+        DType::F16,
+        Some(1 << 40),
+    )
+    .expect_err("nothing usable fits");
+    assert!(
+        format!("{refused}").contains("does not fit the device's free memory"),
+        "{refused}"
+    );
+}
+
+/// The re-clamp charges a session whose weights stream the layer-major residual its prefill
+/// holds: room for the cache and the activations alone does not serve the window there, and
+/// does where the weights are resident.
+#[test]
+fn the_reclamp_charges_a_streamed_session_its_layer_major_residual() {
+    let cfg = hybrid_config();
+    let want = 8192;
+    for explicit in [true, false] {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let mut ec = EngineConfig::default();
+        ec.device.ctx = explicit.then_some(infr_core::SizeSpec::Bytes(want as u64));
+        ec.device.ubatch = Some(128);
+        let without = super::kv_bytes_estimate_fmt(
+            &cfg,
+            want,
+            false,
+            128,
+            super::KvAlign::NONE,
+            DType::F16,
+            DType::F16,
+        ) + super::dense_act_reserve_at(&cfg, want, 128)
+            + super::POST_KV_DEVICE_RESERVE;
+        let reclamp = |be: RoomOnly| {
+            super::reclamp_ctx_with_host(
+                &be.armed(false),
+                &cfg,
+                &ec,
+                want,
+                DType::F16,
+                DType::F16,
+                Some(1 << 40),
+            )
+            .expect("reclamp")
+        };
+        assert_eq!(reclamp(RoomOnly::vulkan(without)).ctx, want);
+        let streamed = reclamp(RoomOnly::streaming(without)).ctx;
+        if explicit {
+            assert_eq!(streamed, want, "a window the user set is never cut");
+        } else {
+            assert!(
+                streamed < want,
+                "{streamed} tokens served without the residual's room"
+            );
+        }
+    }
+}
+
+/// The load is priced at what the arena's placement commits where that is more than the floor
+/// and its share, and at the floor and share where it is not.
+#[test]
+fn a_weight_load_is_priced_at_no_less_than_the_arena_commits() {
+    let bp = infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP;
+    let gapped = hybrid_resident_units();
+    let shared =
+        super::with_preload_weight_overhead(super::weight_arena_floor(&gapped, HYBRID_COST), bp);
+    let committed = HYBRID_COST.arena_bytes(gapped.iter().copied());
+    assert!(committed > shared, "{committed} against {shared}");
+    assert_eq!(
+        super::weight_arena_price(&gapped, HYBRID_COST, bp),
+        committed
+    );
+    let tidy = [256u64 << 20, 128 << 20];
+    assert_eq!(
+        super::weight_arena_price(&tidy, HYBRID_COST, bp),
+        super::with_preload_weight_overhead(384 << 20, bp)
+    );
+}
+
+/// A fused unit stands where its first component does, so the units keep the file's order, on
+/// which the arena's price depends.
+#[test]
+fn a_fused_upload_unit_keeps_its_place_in_the_order() {
+    let t = |name: &str, nbytes| infr_core::TensorInfo {
+        name: name.into(),
+        shape: vec![nbytes],
+        dtype: infr_core::DType::F16,
+        offset: 0,
+        nbytes,
+    };
+    let tensors = [
+        t("blk.0.ffn_gate.weight", 1000),
+        t("blk.0.ffn_up.weight", 1000),
+        t("blk.0.ssm_out.weight", 300),
+        t("blk.1.ffn_gate.weight", 500),
+        t("blk.1.ffn_up.weight", 500),
+        t("output.weight", 72),
+    ];
+    let units = super::upload_units_of_tensors(
+        &tensors,
+        false,
+        true,
+        false,
+        infr_core::Exl3Weights::Refused,
+        |_| true,
+    );
+    assert_eq!(units, [2000, 300, 1000, 72]);
 }

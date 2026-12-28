@@ -1356,21 +1356,28 @@ missed in a pull request we then had to correct by hand:
     the RX 9060 XT's clock").
   - Another machine that measures the slice records its own cards. A slice that
     cannot change speed (docs, tests) records nothing.
-- **Re-run the full hardware sweep periodically (every 3–5 stacked perf
-  changes).** Individual slices verify their own A/B cells to isolate one lever
-  at a time, but stacked changes interact across models, depths, and memory
-  tiers. Once 3–5 perf changes have landed on a device, run a fresh full
-  hardware sweep (`infr compare --standard`, which carries the 16k/32k deep
-  cells) and update the device's summary tables in `docs/perf/devices/`,
-  deleting what it supersedes, and `docs/perf/results.md`. The sweep measures
-  the compared engine again too, which renews the figures the slices in between
-  are held against.
+- **A sweep is one model file with every standard shape** (owner, 2026-12-28):
+  `infr compare --standard <model>`, both tools in one session, under a
+  `gatr perf` of its own. Its cells go on the card's page as soon as it is
+  through, before the next model starts, so that a disturbance costs one model
+  and other jobs get in between. A page may hold models measured at different
+  commits; each model's run names its own (`docs/perf/README.md`, "One model at
+  a time").
+- **Sweep what changed, not everything (after every 3–5 stacked perf changes).**
+  Individual slices verify their own A/B cells to isolate one lever at a time,
+  but stacked changes interact across models, depths, and memory tiers. Once 3–5
+  perf changes have landed on a device, sweep the models they touch, one by one,
+  and update the device's summary tables in `docs/perf/devices/`, deleting what
+  each sweep supersedes, and the card's line in `docs/perf/results.md`. A model
+  no change touches is not swept again (owner, 2026-12-28); a new model gets its
+  first sweep when it lands. A sweep measures the compared engine again too,
+  which renews the figures the slices in between are held against.
 - **Diff every sweep cell-by-cell against the prior recorded run.** Do not judge
   a sweep by `infr/oracle >= 1.0` alone: compare early cells (`pp2`–`pp16`,
   `tg128`, `pp512`) against the previous run's `infr t/s` on
   `docs/perf/devices/<card>.md`, and stop to bisect immediately if any shape
-  regresses by more than ~3% before burning a full multi-model sweep. A uniform
-  drop confined to short non-replayed shapes (`pp2`–`pp16`) while `tg128` and
+  regresses by more than ~3% before sweeping the next model. A uniform drop
+  confined to short non-replayed shapes (`pp2`–`pp16`) while `tg128` and
   `pp512+` stay flat signals constant per-forward host overhead in
   `execute_static` (such as `O(N^2)` `op.io()` allocations in `plan_fusions`).
 - **Check fused producers with `INFR_PROF_OPS=1` after widening any fusion.**

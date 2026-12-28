@@ -100,15 +100,15 @@ on the whole name: `raphael-<driver>-<memory>-<speed>-<size>-<hostname>.md`.
 **Header table.** The title is `# <GPU> (<architecture>, <memory>) — <driver>`,
 and a table of these rows follows, each filled in or written "not recorded":
 
-| row                  | content                                                                               |
-| -------------------- | ------------------------------------------------------------------------------------- |
-| GPU and architecture | name, architecture, CU count                                                          |
-| Device memory        | VRAM size, or for an iGPU the carve-out and the device-local heap size Vulkan reports |
-| Host                 | CPU; memory type, configured speed, size and channel count                            |
-| Driver               | name and version, with how it was read (`vulkaninfo`, `infr devices`)                 |
-| OS                   | distribution and kernel, or Windows build                                             |
-| Owner                | the machine, as in the table above                                                    |
-| Last full sweep      | date and the `infr` sha, and the oracle (`llama-bench` build and flags)               |
+| row                  | content                                                                                                        |
+| -------------------- | -------------------------------------------------------------------------------------------------------------- |
+| GPU and architecture | name, architecture, CU count                                                                                   |
+| Device memory        | VRAM size, or for an iGPU the carve-out and the device-local heap size Vulkan reports                          |
+| Host                 | CPU; memory type, configured speed, size and channel count                                                     |
+| Driver               | name and version, with how it was read (`vulkaninfo`, `infr devices`)                                          |
+| OS                   | distribution and kernel, or Windows build                                                                      |
+| Owner                | the machine, as in the table above                                                                             |
+| Last full sweep      | dates and `infr` shas, oldest to newest over the page's models, and the oracle (`llama-bench` build and flags) |
 
 A field the repo's own records do not state is "not recorded"; it is never
 guessed. A figure measured before a field changed (a driver update, a memory
@@ -200,6 +200,24 @@ referenced by those tables — nothing else.
 - `git log -p -- <page>` is the history.
 - A measurement that is not about the card (a CPU math table, say) moves to the
   doc that owns its topic.
+
+**One model at a time.** A sweep covers one model file and every standard shape:
+
+1. Build first. Then `infr compare --standard <model>` for that one file, under
+   a `gatr perf` of its own: both tools run in the same session, which the depth
+   cells need ([benchmarking](benchmarking.md)).
+2. Compare it cell by cell with the page's figures, and stop to diagnose a loss
+   before the next model.
+3. Put its cells on the page, delete what they supersede, and commit. The model
+   gets a `Runs` entry of its own with date, sha, oracle build, driver, command,
+   reps and load.
+4. Then the next model, only among those a change touches since their last
+   sweep, and models new to the card. The others keep their figures.
+
+So a page can hold models measured at different commits, and the `Run` column
+says which. Models are compared with each other only through their ratios; when
+the oracle's build changes, the `Runs` entries tell the two apart. The card's
+line in `results.md` follows in the same commit.
 
 **After a slice** (owner, 2026-12-27). The page follows each slice that can
 change speed, not only the sweeps, so that it stays current:

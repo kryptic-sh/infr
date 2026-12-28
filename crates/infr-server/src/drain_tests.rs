@@ -1,8 +1,15 @@
-use std::{io::IoSlice, net::SocketAddr, thread};
+use std::{
+    io::IoSlice,
+    net::SocketAddr,
+    pin::Pin,
+    task::{Context, Poll},
+    thread,
+};
 
+use axum::serve::Listener;
 use infr_core::config::Config;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
     net::{TcpListener, TcpStream},
     sync::{oneshot, watch},
     task::JoinHandle,
@@ -91,13 +98,19 @@ impl Served {
     }
 
     async fn with(generator: Option<SlowGen>, limits: Limits) -> Self {
+        Self::on(bind().await, generator, limits).await
+    }
+
+    async fn on<L>(listener: L, generator: Option<SlowGen>, limits: Limits) -> Self
+    where
+        L: Listener<Addr = SocketAddr>,
+    {
         let cfg = Arc::new(Config::default());
         let state = match generator {
             Some(g) => AppState::new(Arc::new(g), "m", 1, cfg),
             None => AppState::headless("m", cfg),
         };
         let models = state.models.clone();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop, stopped) = oneshot::channel::<()>();
         let stopped = async {
@@ -128,6 +141,92 @@ impl Served {
             .expect("the server did not end")
             .unwrap()
             .unwrap();
+    }
+}
+
+/// A listener on a loopback port.
+async fn bind() -> TcpListener {
+    TcpListener::bind("127.0.0.1:0").await.unwrap()
+}
+
+/// The most one write to a [`Trickle`] connection takes.
+const TRICKLE_MAX_BYTES: usize = 64 << 10;
+
+/// A listener whose connections take only the start of a large write, so that a client that does
+/// not read leaves a write waiting on every system: Windows takes a write of any size whole while
+/// its send buffer has room.
+struct Trickle {
+    listener: TcpListener,
+    /// Told once a write has found no room.
+    full: watch::Sender<bool>,
+}
+
+impl Listener for Trickle {
+    type Io = Trickled;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        let (stream, addr) = Listener::accept(&mut self.listener).await;
+        let full = self.full.clone();
+        (Trickled { stream, full }, addr)
+    }
+
+    fn local_addr(&self) -> io::Result<Self::Addr> {
+        self.listener.local_addr()
+    }
+}
+
+/// A connection of a [`Trickle`].
+struct Trickled {
+    stream: TcpStream,
+    full: watch::Sender<bool>,
+}
+
+impl AsyncRead for Trickled {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Trickled {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let buf = &buf[..buf.len().min(TRICKLE_MAX_BYTES)];
+        let write = Pin::new(&mut self.stream).poll_write(cx, buf);
+        // Tokio also answers `Pending`, room or not, once the task's budget is spent.
+        if write.is_pending() && tokio::task::coop::has_budget_remaining() {
+            self.full.send_replace(true);
+        }
+        write
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let first = bufs.iter().find(|buf| !buf.is_empty());
+        self.poll_write(cx, first.map_or(&[], |buf| buf))
+    }
+
+    /// As the socket's own, so that the server writes to it the same way.
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
 
@@ -234,19 +333,37 @@ async fn a_unary_reply_longer_than_the_grace_completes_after_a_stop() {
 /// The size of a reply far larger than the buffers between server and client.
 const LARGE_BYTES: usize = 32 << 20;
 
-/// A server replying [`LARGE_BYTES`] at once, and a client that has read the start of it and
-/// stopped there.
-async fn behind_on_a_large_reply(limits: Limits) -> (Served, TcpStream, usize) {
+/// A server on `listener` replying [`LARGE_BYTES`] at once, and a client that has read the start
+/// of it and stopped there.
+async fn large_reply_on<L>(listener: L, limits: Limits) -> (Served, TcpStream, usize)
+where
+    L: Listener<Addr = SocketAddr>,
+{
     let generator = SlowGen {
         step: Duration::ZERO,
         reply: "x".repeat(LARGE_BYTES),
         entered: None.into(),
     };
-    let server = Served::with(Some(generator), limits).await;
+    let server = Served::on(listener, Some(generator), limits).await;
     let mut conn = TcpStream::connect(server.addr).await.unwrap();
     post_chat(&mut conn, false).await;
     let read = conn.read(&mut [0; 1024]).await.unwrap();
     (server, conn, read)
+}
+
+/// [`large_reply_on`] a [`Trickle`], once a write of the reply is waiting for the client.
+async fn behind_on_a_large_reply(limits: Limits) -> (Served, TcpStream, usize) {
+    let (full, mut filled) = watch::channel(false);
+    let listener = Trickle {
+        listener: bind().await,
+        full,
+    };
+    let reply = large_reply_on(listener, limits).await;
+    tokio::time::timeout(WAIT_MAX, filled.wait_for(|&full| full))
+        .await
+        .expect("no write was left waiting for the client")
+        .expect("the server ended before a write was left waiting");
+    reply
 }
 
 /// Read `conn` to its end, however it ends, and return the bytes read.
@@ -287,6 +404,32 @@ async fn a_reply_a_client_pauses_in_is_written_whole_and_then_ends_the_server() 
     server.ended().await;
     // Its own limit is long past: the other connection's writes give it no new one.
     assert!(read.elapsed() < limits.grace / 2, "{:?}", read.elapsed());
+}
+
+/// Over the socket alone, where the server may still be writing when the client comes back or,
+/// as on Windows, have ended with the reply left to the system.
+#[tokio::test]
+async fn a_client_that_pauses_past_the_grace_gets_the_whole_reply_from_a_bare_socket() {
+    let limits = Limits {
+        grace: GRACE,
+        stall: STALL,
+    };
+    let (mut server, mut conn, mut got) = large_reply_on(bind().await, limits).await;
+    server.stop();
+    tokio::time::sleep(limits.grace * 3).await;
+    if cfg!(windows) {
+        // The system has the reply, so the server ends with it unread, well before any stall.
+        tokio::time::timeout(limits.stall / 2, async {
+            while !server.ended.is_finished() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the server waited for the client");
+    }
+    got += drain_to_end(&mut conn).await;
+    assert!(got > LARGE_BYTES, "cut off after {got} bytes");
+    server.ended().await;
 }
 
 #[tokio::test]

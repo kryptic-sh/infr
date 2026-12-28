@@ -54,7 +54,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Once no request is being prepared or generated, a connection with nothing left
   to write is closed after 3 seconds, and one whose reply its client is behind
   on after 30 seconds in which no byte of it is accepted, which a slow enough
-  client can reach while still reading.
+  client can reach while still reading. On Windows that limit does not apply to
+  a reply that isn't streamed: it is handed to the system at once, which
+  delivers it after the server has closed the connection.
 
 ## [0.11.0] - 2026-12-28
 

@@ -42,15 +42,17 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
         }
         // `llama_model_llama4::graph`, `llama_model_qwen2::graph`, `llama_model_gemma3::graph`,
         // `llama_model_deepseek::graph`, `llama_model_smollm3::graph`, `llama_model_ernie4_5::graph`,
-        // `llama_model_ernie4_5_moe::graph`: build_qkv, build_attn(wo_s), output_s; every FFN
-        // scale NULL (ernie4_5-moe calls the `build_moe_ffn` overload without `*_exps_s`).
+        // `llama_model_ernie4_5_moe::graph`, `llama_model_minimax_m2::graph`: build_qkv,
+        // build_attn(wo_s), output_s; every FFN scale NULL (ernie4_5-moe and minimax-m2 call the
+        // `build_moe_ffn` overload without `*_exps_s`).
         arch::LLAMA4
         | arch::QWEN2
         | arch::GEMMA3
         | arch::DEEPSEEK
         | arch::SMOLLM3
         | arch::ERNIE4_5
-        | arch::ERNIE4_5_MOE => {
+        | arch::ERNIE4_5_MOE
+        | arch::MINIMAX_M2 => {
             add(&QKV_SCALES);
             add(&["attn_output", "output"]);
         }
@@ -167,7 +169,7 @@ pub(super) fn refuse_unapplied_weight_scales(g: &Gguf, arch: &str, dual_moe: boo
 /// through `build_qkv` on the attention path infr runs for them: the loader takes
 /// `attn_q.bias` / `attn_k.bias` / `attn_v.bias` as optional, and `build_qkv` adds each one the
 /// file carries, whatever the arch. Qwen2/2.5 are the files that ship them.
-const QKV_BIAS_ARCHS: [&str; 12] = [
+const QKV_BIAS_ARCHS: [&str; 13] = [
     crate::arch::LLAMA,
     crate::arch::MISTRAL3,
     crate::arch::LLAMA4,
@@ -180,6 +182,7 @@ const QKV_BIAS_ARCHS: [&str; 12] = [
     crate::arch::ERNIE4_5,
     crate::arch::ERNIE4_5_MOE,
     crate::arch::GPT_OSS,
+    crate::arch::MINIMAX_M2,
 ];
 
 pub(super) fn attn_output_biases(g: &Gguf, arch: &str, n_layer: usize) -> Result<bool> {

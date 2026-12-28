@@ -147,14 +147,14 @@ pub(super) fn declare_scratch(
         nff
     };
     let (gbuf, ubuf, gubuf) = if fuse_gu {
-        let gu = g.internal(f32_2d(batch, gu_w));
+        let gu = g.internal(f32_2d(batch, gu_w.max(1)));
         (gu, gu, gu)
     } else {
-        let gb = g.internal(f32_2d(batch, gu_w));
-        let ub = g.internal(f32_2d(batch, nff));
+        let gb = g.internal(f32_2d(batch, gu_w.max(1)));
+        let ub = g.internal(f32_2d(batch, nff.max(1)));
         (gb, ub, gb)
     };
-    let actbuf = g.internal(f32_2d(batch, nff));
+    let actbuf = g.internal(f32_2d(batch, nff.max(1)));
     let sub = g.internal(f32_2d(batch, ne));
     // E2B per-layer embed scratch: gate `[npl]` and projected `[ne]`.
     let plg = g.internal(f32_2d(batch, npl.max(1)));

@@ -170,6 +170,14 @@ pub const LFM3: &str = "lfm3";
 /// clamped SwiGLU of `Activation::SwigluOai`. The norm before the FFN is
 /// `post_attention_norm`.
 pub const GPT_OSS: &str = "gpt-oss";
+/// MiniMax M2 (`minimax-m2`): GQA with full-projection RMSNorm on flat Q and K (`attn_q_norm`
+/// `[n_head * head_dim]` and `attn_k_norm` `[n_kv * head_dim]` applied BEFORE reshaping to heads),
+/// partial NEOX RoPE (`rope.dimension_count < head_dim`, handled via `Config::permute_qk_neox` on
+/// Q/K weights, Q/K biases, and Q/K norm gains + `Op::Rope { neox: false }`), and a routed-only
+/// MoE FFN (`ffn_gate_inp`, `ffn_gate/up/down_exps`, required `exp_probs_b.bias`,
+/// `expert_gating_func`-selected gating with top-k weight renormalization, unscaled).
+/// `llama.cpp: src/models/minimax-m2.cpp`.
+pub const MINIMAX_M2: &str = "minimax-m2";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -183,7 +191,7 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
     Some(match arch {
         LLAMA | LLAMA4 | QWEN2 | QWEN3 | QWEN3_MOE | BITNET | DEEPSEEK | DEEPSEEK2 | MISTRAL4
         | DEEPSEEK32 | DEEPSEEK4 | QWEN35 | QWEN35_MOE | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE
-        | LFM3 | MISTRAL3 => Activation::Silu,
+        | LFM3 | MISTRAL3 | MINIMAX_M2 => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS => Activation::SwigluOai,
         BITNET_B158 => Activation::ReluSquared,
@@ -214,6 +222,7 @@ pub const TRANSFORMER: &[&str] = &[
     ERNIE4_5_MOE,
     LFM3,
     GPT_OSS,
+    MINIMAX_M2,
 ];
 
 /// The header of the model at `path`, for a peek that only asks what kind of model it is: `None`
@@ -322,6 +331,7 @@ pub const ALL: &[&str] = &[
     ERNIE4_5_MOE,
     LFM3,
     GPT_OSS,
+    MINIMAX_M2,
 ];
 
 #[cfg(test)]

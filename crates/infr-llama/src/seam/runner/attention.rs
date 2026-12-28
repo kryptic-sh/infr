@@ -106,6 +106,7 @@ fn kv_direct(cx: &MixerCtx<'_>, scratch: &AttnScratch, layer: &AttnLayer, aw: &A
         && cx.attn_strided_ok
         && own_kv
         && !cx.c.attn_out_gate
+        && !cx.c.full_proj_qk_norm
         && !nope
         && v_ones.is_none()
         && layer_ff.is_none()
@@ -230,6 +231,18 @@ fn emit_projections(
             n: qrow as u32,
         });
     }
+    if c.full_proj_qk_norm
+        && let Some(qn) = aw.q_norm
+    {
+        g.push(Op::RmsNorm {
+            x: q,
+            weight: qn,
+            dst: q,
+            rows: batch as u32,
+            dim: qrow as u32,
+            eps: cx.eps,
+        });
+    }
 }
 
 /// A layer that owns its KV: finish the K and V rows (projections, biases, norms, rope) and
@@ -309,6 +322,18 @@ fn emit_kv_write(
             n: kvrow as u32,
         });
     }
+    if cx.c.full_proj_qk_norm
+        && let Some(kn) = aw.k_norm
+    {
+        g.push(Op::RmsNorm {
+            x: k,
+            weight: kn,
+            dst: k,
+            rows: batch as u32,
+            dim: kvrow as u32,
+            eps,
+        });
+    }
     let v_bias_folded = cx.attn_bias_ok && v_ones.is_none();
     if let Some(vb) = aw.vb
         && !v_bias_folded
@@ -360,7 +385,7 @@ fn emit_kv_write(
     let k_x_stride = if direct { stride } else { 0 };
     let k_x_head = if direct { hd as u32 } else { 0 };
     let k_write = match aw.k_norm {
-        Some(kn) => {
+        Some(kn) if !cx.c.full_proj_qk_norm => {
             g.push(Op::QkNormRope {
                 x: k_src,
                 weight: kn,
@@ -379,7 +404,7 @@ fn emit_kv_write(
             });
             k16
         }
-        None if nope => {
+        _ if nope => {
             g.push(Op::Copy {
                 src: k,
                 src_off: 0,
@@ -389,7 +414,7 @@ fn emit_kv_write(
             });
             k16
         }
-        None => {
+        _ => {
             g.push(Op::Rope {
                 x: k_src,
                 positions,
@@ -507,7 +532,7 @@ fn emit_query_rope(
         (q, 0, 0, 0)
     };
     match aw.q_norm {
-        Some(qn) => {
+        Some(qn) if !c.full_proj_qk_norm => {
             g.push(Op::QkNormRope {
                 x: q_src,
                 weight: qn,
@@ -526,7 +551,7 @@ fn emit_query_rope(
             });
             q16
         }
-        None if nope => {
+        _ if nope => {
             // NoPE layer (llama4 global, smollm3): Q is UNROPED — cast the raw f32
             // projection into q16 the same way `emit_kv_write` casts K (`Op::Copy`,
             // value-preserving; see its doc there). llama4's reference multiplies Q by
@@ -542,7 +567,7 @@ fn emit_query_rope(
             });
             q16
         }
-        None => {
+        _ => {
             g.push(Op::Rope {
                 x: q_src,
                 positions: q_positions,

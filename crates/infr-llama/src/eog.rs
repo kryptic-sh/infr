@@ -428,4 +428,38 @@ mod eog_tests {
         add_chat_eos(&mut cfg, &tok, &md).unwrap();
         assert_eq!(sorted(cfg.eos_ids), [1, 3, 4]);
     }
+
+    /// MiniMax M2 vocabularies stop on `[e~[` (`llama-vocab.cpp`, `MiniMax-M2.jinja`), while
+    /// turn/role prefixes (`]~!b[`, `]~b]system`, `]~b]user`, `]~b]ai`, `]~b]tool`) are not EOG
+    /// markers.
+    #[test]
+    fn minimax_m2_eog_markers_stop_without_matching_turn_headers() {
+        let tok = vocab(&[
+            "a",
+            "[e~[",
+            "]~!b[",
+            "]~b]system",
+            "]~b]user",
+            "]~b]ai",
+            "]~b]tool",
+        ]);
+        let mut md = typed(7, &[1, 2, 3, 4, 5, 6]);
+        md.kv
+            .insert("tokenizer.ggml.eos_token_id".into(), MetaValue::U64(1));
+        md.kv.insert(
+            "tokenizer.ggml.pre".into(),
+            MetaValue::Str("minimax-m2".into()),
+        );
+
+        assert_eq!(eog_ids(&tok, &md, 7).unwrap(), [1]);
+
+        let mut cfg = crate::Config {
+            minimax_m2: true,
+            vocab: 7,
+            eos_ids: vec![eos_token_id(&md).unwrap().unwrap()],
+            ..Default::default()
+        };
+        add_chat_eos(&mut cfg, &tok, &md).unwrap();
+        assert_eq!(cfg.eos_ids, [1]);
+    }
 }

@@ -55,9 +55,15 @@ impl Uploader<'_> {
         if !c.permute_qk_neox {
             return None;
         }
-        if name.ends_with("attn_q.weight") || name.ends_with("attn_q.bias") {
+        if name.ends_with("attn_q.weight")
+            || name.ends_with("attn_q.bias")
+            || (c.full_proj_qk_norm && name.ends_with("attn_q_norm.weight"))
+        {
             Some(c.n_head)
-        } else if name.ends_with("attn_k.weight") || name.ends_with("attn_k.bias") {
+        } else if name.ends_with("attn_k.weight")
+            || name.ends_with("attn_k.bias")
+            || (c.full_proj_qk_norm && name.ends_with("attn_k_norm.weight"))
+        {
             Some(c.n_kv)
         } else {
             None
@@ -69,9 +75,9 @@ impl Uploader<'_> {
     }
 
     /// Bytes-per-row for the permute: a weight row is `n_embd` elements of the tensor's dtype
-    /// (block-aligned); a bias "row" is one f32.
+    /// (block-aligned); a bias or norm-weight "row" is one f32.
     fn row_bytes(&self, name: &str, dt: DType) -> usize {
-        if name.ends_with(".bias") {
+        if name.ends_with(".bias") || is_norm_weight(name) {
             4
         } else {
             infr_gguf::nbytes(dt, self.cx.c.n_embd)

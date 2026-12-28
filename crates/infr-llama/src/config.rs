@@ -7,6 +7,7 @@ mod ernie;
 mod gemma;
 mod gpt_oss;
 mod lfm3;
+mod minimax_m2;
 mod mistral3;
 mod moe;
 mod parse;
@@ -71,8 +72,13 @@ pub struct Config {
     /// `<|endoftext|>` when present in the vocab). A chat model can emit any of these; stopping
     /// only on `eos` lets it ramble.
     pub eos_ids: Vec<u32>,
-    /// Qwen3-style per-head RMSNorm on Q and K before RoPE.
+    /// Qwen3-style per-head RMSNorm on Q and K before RoPE (or full-projection QK-norm when
+    /// [`Config::full_proj_qk_norm`] is set).
     pub qk_norm: bool,
+    /// Full-projection QK-norm (`minimax-m2`): `attn_q_norm` (`[n_head * head_dim]`) and
+    /// `attn_k_norm` (`[n_kv * head_dim]`) normalize the flat Q and K projections via `Op::RmsNorm`
+    /// BEFORE reshaping to heads and applying `Op::Rope`, instead of per-head `Op::QkNormRope`.
+    pub full_proj_qk_norm: bool,
     /// The file carries a learned bias on every layer's q/k/v projections (`Wx + b`), which the
     /// seam adds; o-proj and FFN stay bias-free. Decided by the tensors, as llama.cpp decides it,
     /// for every arch whose reference builds through `build_qkv` — see `qkv_projection_biases`.
@@ -197,6 +203,9 @@ pub struct Config {
     /// gpt-oss (`arch::GPT_OSS`): every layer's attention carries an output bias and a per-head
     /// sink, and every MoE bank and router a bias. `false` for every other arch.
     pub gpt_oss: bool,
+    /// MiniMax M2 (`arch::MINIMAX_M2`): GQA with full-projection QK-norm, partial NEOX RoPE, and
+    /// a routed-only MoE FFN with required `exp_probs_b.bias`. `false` for every other arch.
+    pub minimax_m2: bool,
     /// LFM3: which layers are short-convolution layers (`attention.head_count_kv[il] == 0`, as
     /// `lfm3.cpp::load_arch_hparams` decides). Empty for every other arch.
     pub shortconv_layers: Vec<bool>,

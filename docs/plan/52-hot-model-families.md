@@ -3,7 +3,8 @@
 **Status:** in progress (2026-12-29): S1 (`mistral4`) code written, checked on
 synthetic files only; S2 (`mistral3`) checked on the CPU, its GPU checks open;
 S3 (`kimi-k2`) tokenizer and EOG done (synthetic + `llama.cpp` probe; real GGUF
-unchecked); S4–S6 not started.
+unchecked); S4 (`minimax-m2`) CPU + synthetic parity done (real GGUF and GPU
+checks open); S5–S6 not started.
 
 ## Goal
 
@@ -172,25 +173,41 @@ new model builder is needed.
 - **Still unchecked:** token IDs and metadata on a real Kimi-K2 / Kimi-K2.5 GGUF
   (none in the local cache).
 
-### S4 — `minimax-m2` (MiniMax M2)
+### S4 — `minimax-m2` (MiniMax M2) — CPU and synthetic parity done 2026-12-29, GPU/real-file open
 
 Compact builder in `ref/llama.cpp` (`src/models/minimax-m2.cpp`, 157 lines): GQA
-with full-projection QK-norm (applied across flat Q and K via `Op::RmsNorm`
-before reshaping to heads), partial RoPE, and a routed MoE FFN.
+with full-projection QK-norm (applied across flat Q `[n_head * head_dim]` and
+flat K `[n_kv * head_dim]` via `Op::RmsNorm` before reshaping to heads), partial
+NEOX RoPE (`rope.dimension_count < head_dim`), and a routed-only MoE FFN
+(`ffn_gate_inp`, `ffn_gate/up/down_exps`, required `exp_probs_b.bias`,
+`expert_gating_func` gating with top-k weight normalization, unscaled).
 
-- `crates/infr-llama/src/tokenizer.rs` already maps `minimax-m2` to
-  `LLAMA4_PRE_RE`; EOG markers still need to be checked against a real MiniMax
-  vocabulary
-  ([`tokenizer-llama-cpp-differences.md`](../backlog/tokenizer-llama-cpp-differences.md)).
-- **Work:**
-  - Dump a MiniMax M2 GGUF header and diff metadata/tensors against `qwen3moe`
-    and `ernie4_5-moe`.
-  - Register `minimax-m2` in `arch.rs`, `config/parse.rs`, weight loading, and
-    the unified runner graph builder (reusing existing `Op::RmsNorm` for
-    full-projection QK-norm, partial RoPE, and batched/paged MoE ops).
-  - Verify EOG markers and chat template.
-- **Verification:** Synthetic and/or real-file CPU logit parity vs `llama.cpp`,
-  CPU golden, loose MoE GPU seam test.
+- **Landed:**
+  - `MINIMAX_M2` registered in `crates/infr-llama/src/arch.rs` (`TRANSFORMER`,
+    `ALL`, `ffn_activation`) and wired through `config/parse.rs`,
+    `config/moe.rs`, `config/refusals.rs`, `config/minimax_m2.rs`,
+    `seam/wshape.rs`, `seam/runner/weight_order.rs` (including `permute_qk_neox`
+    for `attn_q`/`attn_k` weights/biases and `attn_q_norm`/`attn_k_norm` gains),
+    and `seam/runner/attention.rs` (in-place `Op::RmsNorm` over flat Q/K before
+    `Op::Rope { neox: false }` + `WriteKv`).
+  - EOG verification against `ref/llama.cpp/src/llama-vocab.cpp` and
+    `models/templates/MiniMax-M2.jinja`: `[e~[` is already in `EOG_TOKEN_TEXTS`
+    (`crates/infr-llama/src/eog.rs`); added
+    `minimax_m2_eog_markers_stop_without_matching_turn_headers` verifying `[e~[`
+    stops while turn/role headers (`]~!b[`, `]~b]system`, `]~b]user`, `]~b]ai`,
+    `]~b]tool`) do not (`tokenizer.rs` already maps `minimax-m2` to
+    `LLAMA4_PRE_RE`).
+  - Config parse & refusal unit tests in
+    `crates/infr-llama/src/config/config_tests/minimax_m2.rs` and synthetic
+    harness in `crates/infr-llama/tests/synthetic_minimax_m2.rs`: CPU logits
+    match `llama.cpp` `7b923e60af`
+    (`tests/fixtures/synthetic_minimax_m2_llama_cpp.txt`, max |diff| `8.94e-7`)
+    and an analytical unpermuted f32 reference (`2.15e-6`, plus QKV-bias parity
+    and chunked prefill row identity).
+- **Still open:** real MiniMax M2 GGUF metadata/logits verification (none in
+  local cache), CPU golden, Vulkan GPU seam parity
+  (`synthetic_minimax_m2_vulkan_matches_cpu` and real-file seam),
+  `INFR_PROF_OPS=1` dispatch check, and `infr compare` spot-check.
 
 ### S5 — `glm-dsa` (GLM-5 / GLM-5.2)
 

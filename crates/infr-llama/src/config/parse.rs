@@ -9,6 +9,7 @@ use super::ernie::ernie4_5_moe_tensors;
 use super::gemma::{gemma3_linear_factor, gemma4_kv_heads, periodic_swa_layer};
 use super::gpt_oss::{check_gpt_oss_expert_groups, check_gpt_oss_yarn_bases, gpt_oss_tensors};
 use super::lfm3::{lfm3_layer_kinds, lfm3_sandwich_norm};
+use super::minimax_m2::{check_minimax_m2_expert_groups, minimax_m2_checks};
 use super::mistral3::check_mistral3;
 use super::qwen35::{check_recurrent_layers, qwen35_recurrent_block, qwen35_rope_sections};
 use super::refusals::{
@@ -73,7 +74,8 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::GEMMA3
         | crate::arch::GEMMA4
         | crate::arch::DIFFUSION_GEMMA
-        | crate::arch::LFM3 => true,
+        | crate::arch::LFM3
+        | crate::arch::MINIMAX_M2 => true,
         // qwen35's full-attention layers are qk-normed like qwen3/gemma (see `docs/models/qwen35.md`).
         // Kept as its own match arm (rather than folded into `arch::TRANSFORMER` above) because
         // `qwen35` gates a handful of qwen35-only fields; the error message renders both lists so
@@ -120,6 +122,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) qwen35: bool,
     pub(super) lfm3: bool,
     pub(super) gpt_oss: bool,
+    pub(super) minimax_m2: bool,
     pub(super) mistral3: bool,
 }
 
@@ -189,6 +192,8 @@ impl<'a> ArchCtx<'a> {
         let gpt_oss = arch == crate::arch::GPT_OSS;
         // Mistral 3 is the llama block with YaRN and a query temperature (see `arch::MISTRAL3`).
         let mistral3 = arch == crate::arch::MISTRAL3;
+        // MiniMax M2: GQA with full-projection QK-norm, partial NEOX RoPE, and routed-only MoE.
+        let minimax_m2 = arch == crate::arch::MINIMAX_M2;
         Ok(Self {
             g,
             arch,
@@ -207,6 +212,7 @@ impl<'a> ArchCtx<'a> {
             qwen35,
             lfm3,
             gpt_oss,
+            minimax_m2,
             mistral3,
         })
     }
@@ -324,6 +330,7 @@ impl<'a> ArchCtx<'a> {
             g,
             qwen35_moe,
             deepseek4,
+            minimax_m2,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -378,6 +385,12 @@ impl<'a> ArchCtx<'a> {
                 let n_ff_exp = self.opt_number("expert_feed_forward_length")?;
                 vec![self.shared_experts_width(n_ff_exp)?; blocks.trunk]
             }
+            None if minimax_m2 => {
+                // `minimax-m2.cpp` never reads `feed_forward_length` (every layer is routed MoE
+                // with no shared expert); the converter writes it when `intermediate_size` is
+                // present, and a file that omits it needs no dense FFN scratch.
+                vec![0; blocks.trunk]
+            }
             None => {
                 bail!("{ff_key} missing (and not an array)");
             }
@@ -414,15 +427,16 @@ impl<'a> ArchCtx<'a> {
             g,
             lfm3,
             gpt_oss,
+            minimax_m2,
             qwen35,
             mistral3,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         let rms_eps = meta_f64(g, &mk("attention.layer_norm_rms_epsilon"))?.map(|f| f as f32);
-        // `lfm3.cpp`, `openai-moe.cpp` and `mistral3.cpp` read the epsilon with a plain
-        // `get_key`: required there.
-        if (lfm3 || gpt_oss || mistral3) && rms_eps.is_none() {
+        // `lfm3.cpp`, `openai-moe.cpp`, `mistral3.cpp` and `minimax-m2.cpp` read the epsilon with
+        // a plain `get_key`: required there.
+        if (lfm3 || gpt_oss || mistral3 || minimax_m2) && rms_eps.is_none() {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
         }
         // qwen35's old seam (`Cfg::from_gguf`) defaults this to 1e-6, not the generic 1e-5.
@@ -709,9 +723,10 @@ impl Config {
         // bitnet, like qwen2, uses NEOX rope (llama.cpp maps LLM_ARCH_BITNET to LLAMA_ROPE_TYPE_NEOX)
         // and its GGUF keeps attn_q/attn_k in HF rotate-half order — permute the rows at load so the
         // no-qknorm interleaved `Op::Rope` reproduces NEOX (see the `permute_qk_neox` field doc).
-        // gpt-oss is NEOX too (llama.cpp maps LLM_ARCH_OPENAI_MOE to LLAMA_ROPE_TYPE_NEOX).
+        // gpt-oss and minimax-m2 are NEOX too (`llama-model.cpp` maps both to LLAMA_ROPE_TYPE_NEOX).
         let permute_qk_neox = arch == crate::arch::QWEN2
             || arch == crate::arch::GPT_OSS
+            || arch == crate::arch::MINIMAX_M2
             || crate::arch::is_bitnet(&arch);
         // bitnet (BitNet b1.58) SubLN: two extra RMSNorms per layer — `attn_sub_norm` on the
         // concatenated-heads attention output BEFORE the o-projection, and `ffn_sub_norm` on the
@@ -733,6 +748,7 @@ impl Config {
             qwen35,
             lfm3,
             gpt_oss,
+            minimax_m2,
             ..
         } = cx;
         let mk = |k: &str| format!("{arch}.{k}");
@@ -839,6 +855,9 @@ impl Config {
             check_gpt_oss_expert_groups(g, &arch)?;
             check_gpt_oss_yarn_bases(&arch, yarn_file.is_some(), rope_theta, swa_rope_theta)?;
         }
+        if minimax_m2 {
+            check_minimax_m2_expert_groups(g, &arch)?;
+        }
         let rope_dim = cx.rope_dim(qk_rope_dim, head_dim)?;
         let (head_dim, rope_dim, head_dim_swa, rope_dim_swa) =
             cx.swa_head_dims(head_dim, rope_dim)?;
@@ -938,6 +957,7 @@ impl Config {
                 .into_iter()
                 .collect(),
             qk_norm,
+            full_proj_qk_norm: minimax_m2,
             qkv_bias,
             attn_output_bias,
             permute_qk_neox,
@@ -979,6 +999,7 @@ impl Config {
             attn_out_gate,
             lfm3,
             gpt_oss,
+            minimax_m2,
             shortconv_layers,
             shortconv_l_cache,
             swa_layers,
@@ -1050,6 +1071,9 @@ impl Config {
         }
         if ernie4_5_moe {
             ernie4_5_moe_tensors(g, &cfg)?;
+        }
+        if minimax_m2 {
+            minimax_m2_checks(g, &cfg)?;
         }
         if cx.mistral3 {
             check_mistral3(g, &cfg)?;

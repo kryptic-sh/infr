@@ -5,7 +5,7 @@ use super::dimensions::{
 };
 use super::ernie::ernie4_5_moe_expert_ff;
 use super::{ArchCtx, Config, SMOLLM3_NO_ROPE_STEP};
-use crate::{md_arr, meta_f64, meta_u64};
+use crate::{md_arr, meta_f64, meta_u8, meta_u64};
 use anyhow::{Context, Result, bail};
 use infr_core::WeightSource;
 
@@ -64,6 +64,7 @@ impl ArchCtx<'_> {
             gemma4_moe,
             qwen35_moe,
             gpt_oss,
+            minimax_m2,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
@@ -84,6 +85,7 @@ impl ArchCtx<'_> {
             || deepseek4
             || ernie4_5_moe
             || gpt_oss
+            || minimax_m2
         {
             let exp_key = mk("expert_count");
             let n_expert = positive_model_dimension(
@@ -129,7 +131,7 @@ impl ArchCtx<'_> {
                     mk("expert_group_count"),
                 );
             }
-            let n_ff_exp = if ernie4_5_moe || gpt_oss {
+            let n_ff_exp = if ernie4_5_moe || gpt_oss || minimax_m2 {
                 ernie4_5_moe_expert_ff(g, &mk("expert_feed_forward_length"), n_layer)?
             } else {
                 let key = mk("expert_feed_forward_length");
@@ -209,6 +211,21 @@ impl ArchCtx<'_> {
                     false,
                     routed_weights_scale()?,
                 )
+            } else if minimax_m2 {
+                // `minimax-m2.cpp` reads `expert_gating_func` (optional in `load_arch_hparams`,
+                // defaulting to `NONE` = 0, on which `build_moe_ffn` aborts) and hardcodes
+                // `norm_w = true` and `w_scale = hparams.expert_weights_scale` (never read, so 0 =
+                // unscaled = 1.0); `weight_before_ffn` is false.
+                let key = mk("expert_gating_func");
+                let gf = meta_u8(g, &key)?
+                    .with_context(|| format!("{key} missing (llama.cpp aborts on 0 / absent)"))?;
+                let gating = match gf {
+                    1 => infr_core::graph::MoeGating::Softmax,
+                    2 => infr_core::graph::MoeGating::Sigmoid,
+                    4 => infr_core::graph::MoeGating::SqrtSoftplus,
+                    other => bail!("{key} = {other} is not supported (llama.cpp aborts on it)"),
+                };
+                (gating, true, false, 1.0)
             } else {
                 // qwen3moe, qwen35moe, gemma4 MoE, diffusion-gemma, gpt-oss (whose builder asks
                 // for a softmax over the selected biased logits, the same weights as a full-row

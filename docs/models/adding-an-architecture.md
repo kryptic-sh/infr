@@ -227,14 +227,19 @@ synthetic and real-file Vulkan seam checks passing on an RX 7900 XTX; the
 tolerance gate, `infr serve` on a GPU and speed figures are open, and no Mistral
 Small or Devstral file has been run.
 
+**Supported since 2026-12-29:** `minimax-m2` (MiniMax M2 — GQA with
+full-projection QK-norm, partial NEOX RoPE via load-time Q/K weight and norm
+permutation, and routed-only MoE with `exp_probs_b` bias), on the CPU compared
+with llama.cpp's logits (`8.94e-7` max abs diff) and an analytical reference
+(`2.15e-6`) on synthetic files; GPU and real-file checks are open.
+
 **Planned in [plan 52](../plan/52-hot-model-families.md) (in progress):**
-`kimi-k2` / Kimi-K2.5 (runs on `deepseek2`; needs `kimi-k2` pre-tokenizer regex
-and EOG verification), `minimax-m2` (GQA + full-projection QK-norm + partial
-RoPE + routed MoE), `glm-dsa` (GLM-5 / GLM-5.2 — MLA + DSA lightning indexer +
-shared-expert MoE), `minimax-m3` (MiniMax Sparse Attention + per-head QK-norm +
-`swigluoai` + leading-dense and routed/shared-expert MoE), and `kimi-linear`
-(Kimi-Linear-48B-A3B — KDA linear-attention + MLA hybrid, stepping stone toward
-`kimi-k3` / `kimi-k31`).
+`kimi-k2` / Kimi-K2.5 (tokenizer and EOG verified on synthetic tests; real GGUF
+unchecked; runs on `deepseek2`), `glm-dsa` (GLM-5 / GLM-5.2 — MLA + DSA
+lightning indexer + shared-expert MoE), `minimax-m3` (MiniMax Sparse Attention +
+per-head QK-norm + `swigluoai` + leading-dense and routed/shared-expert MoE),
+and `kimi-linear` (Kimi-Linear-48B-A3B — KDA linear-attention + MLA hybrid,
+stepping stone toward `kimi-k3` / `kimi-k31`).
 
 **Planned in [Plan 57](../plan/57-tencent-hunyuan-and-hy4-flash.md) (not
 started):** `hunyuan-dense`, `hunyuan-moe`, `hy_v3` (Tencent Hunyuan-Dense /

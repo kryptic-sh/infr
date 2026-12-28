@@ -582,6 +582,11 @@ fn upload_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
             up.layer_has_epb[l] = true;
         }
     }
+    // MiniMax M2: `exp_probs_b.bias` is created unconditionally per layer (`minimax-m2.cpp`).
+    if c.minimax_m2 {
+        up.wload_layer(l, "exp_probs_b.bias")?;
+        up.layer_has_epb[l] = true;
+    }
     if c.deepseek4 {
         // Hash-routed MoE: the first `hash_layer_count` layers pick their experts from
         // a token-id → expert-id table INSTEAD of scoring the router bias, so the two

@@ -1,0 +1,70 @@
+# llama.cpp logits for the synthetic minimax-m2 of synthetic_minimax_m2.rs at the last
+# position of PROMPT, one per vocabulary id.
+# llama.cpp version: 1.2.0-dev (build 13368, commit 7b923e60af)
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test -p infr-llama --test synthetic_minimax_m2 -- --ignored synthetic_minimax_m2_regenerate_llama_cpp_fixture
+# which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits --logits-output-dir <dir> --cache-type-k f32 --cache-type-v f32 --flash-attn off --device none
+# tokens: 3 11 5 40 27 8 61 14 33 20
+-3.2562187
+-0.7822249
+-0.56001115
+3.1041336
+1.9197474
+-0.8725494
+0.27529627
+-0.8078942
+-0.9758783
+-0.24696541
+2.4098825
+0.7641591
+0.35946405
+-1.4132509
+0.18085188
+0.47699896
+0.3604582
+-0.91227263
+0.762318
+-0.037771046
+-1.4191887
+-2.3936386
+0.37084746
+2.1154597
+1.672368
+1.1596498
+0.96680033
+0.99338216
+-1.2496474
+0.49582183
+-1.4751225
+-0.5392802
+-0.276459
+0.094284266
+0.87141806
+-1.1575971
+-0.058515638
+1.1791673
+-0.9055582
+0.9567481
+-1.0837677
+0.53755236
+-0.79738593
+0.39484668
+-0.09004682
+2.5087597
+0.18407238
+-0.12871376
+0.5496236
+-3.7174273
+-0.83601665
+0.03251481
+0.36236346
+0.5415294
+0.7026617
+-1.0592482
+1.3524495
+0.57850456
+-1.2012656
+-3.4551423
+-0.33819383
+0.99251676
+-0.37049398
+0.2382074

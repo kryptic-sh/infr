@@ -6572,21 +6572,35 @@ scored again, and one that failed or was never finished is kept for
 never removed: `run` under the same name replaces it, saying so, and deleting
 its directory discards it.
 
-What the split saves in card time, `gpu_seam_tolerance_qwen3` on the Raphael
-integrated GPU (RADV, Mesa 26.3.3), 2026-12-27. Each figure is a single run, on
-a loaded machine, without the perf lock:
+**What the split saves is the time the card is held.** `run` computes no
+reference, so it takes as long as the device needs, whatever is cached; one step
+also computes the references that are missing and scores while it holds the
+card. The total does not get shorter. So split a case whose references are not
+cached, as after every change to the sources they depend on, and one that scores
+for long, as a real vocabulary does. A small model whose references are cached
+gains nothing.
 
-| Run                              |  Time | Holds the card |
-| -------------------------------- | ----: | -------------- |
-| `prepare`                        |  40 s | no             |
-| `run`                            | 224 s | yes            |
-| `score`, computing emulated runs | 510 s | no             |
-| one step, emulated runs cached   | 323 s | yes            |
+Measured 2026-12-28 with the change that added the steps, under `gatr perf`,
+RADV, Mesa 26.3.1, on a Ryzen 5 7600. "Cold" starts with an empty reference
+cache and is one run; "cached" is the mean of two, one step before and after the
+split ones. Seconds, in bold the time that holds the card:
 
-Both verdicts passed all 54 phases with the same figures in
-`scripts/score-gate-log.py`. The emulated references cannot exist before `run`,
-since they follow the precision the device reports, so a first one-step run of a
-case computes them while it holds the card.
+| Case, device                | References | One step | `prepare` | `run`    | `score` |
+| --------------------------- | ---------- | -------- | --------- | -------- | ------- |
+| `qwen3`, RX 9060 XT         | cold       | **809**  | 33.7      | **35.8** | 754     |
+| `qwen3`, RX 9060 XT         | cached     | **196**  | 4.1       | **34.0** | 170     |
+| `synthetic_mla`, RX 9060 XT | cold       | **165**  | 11.8      | **11.6** | 143     |
+| `synthetic_mla`, RX 9060 XT | cached     | **12.7** | 0.6       | **11.7** | 1.4     |
+| `synthetic_mla`, Raphael    | cold       | **225**  | 11.6      | **72.5** | 142     |
+| `synthetic_mla`, Raphael    | cached     | **73.6** | 0.6       | **72.6** | 1.4     |
+
+Saving is a small part of `run`: `qwen3` saves 1.4 GB and waits 0.8 to 0.9 s in
+`fsync`. In every pair the verdict passed, and `scripts/score-gate-log.py`
+prints the same scores for the one step and for `score`.
+
+The emulated references cannot exist before `run`, since they follow the
+precision the device reports, so a first one-step run of a case computes them
+while it holds the card.
 
 ## The reference cache
 

@@ -33,6 +33,9 @@ fit there. The test passes under RADV.
 
 **To do**, after v0.11.0, as a slice of its own:
 
+- Start from `windows-9060xt/ernie-repeat-probes` (not to land; never built as
+  it stands): two probe tests with the `precise` accumulator, then rank-ordered
+  buckets in its place. The kernel probe runs on any card.
 - Fix it with the `precise` accumulator or with rank-ordered buckets. Measure
   both: ERNIE's pp512 on the RX 9060 XT. `quant_q8.experts_hi` off is no fix, it
   gives up the accuracy the switch is for.

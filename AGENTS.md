@@ -626,6 +626,10 @@ on every command. Run GPU commands one at a time.
   and goes on with its next slice; it opens no pull request and does not push to
   a branch it has handed over. The orchestrator reads it, rebases it and lands
   it. A session working alone is its own orchestrator.
+- Push a slice to its branch as soon as its review is clean, before its gate,
+  and unfinished work whenever you pause: a machine can go off at any time, and
+  its disk goes with it. An unfixed security gap is the exception (Backlog and
+  plans).
 - Pull the latest changes before continuing each slice of work, preserving local
   changes when integrating upstream work.
 - Keep the docs up to date: on `main` directly or through a pull request, check
@@ -854,7 +858,9 @@ session that learns another sends it to the orchestrator, which adds it here.
   environment and no other `INFR_*` setting, so an A/B by such a setting gave
   the same figures twice. It now names the settings it leaves out; still compare
   the kernel lists of the two arms first.
-- Bit-identical output on one driver says nothing about another.
+- Bit-identical output on one driver says nothing about another. Neither does a
+  timing assertion that holds: one passed 6 of 6 runs on one card and 2 of 6 on
+  the next.
 - A GPU failure that does not follow the code can be persisted driver state: try
   a run without the pipeline cache (`docs/config.md`), and keep a copy of the
   cache file before deleting it.
@@ -866,6 +872,9 @@ session that learns another sends it to the orchestrator, which adds it here.
   code. Rerun a result that came from a shared one.
 - Copy a binary you will time out of `target/` under its own name; the next
   build replaces it.
+- Don't `cargo clean` a tree while its nextest archive is still in use: a test
+  that compiles shaders needs the includes in the build's `OUT_DIR`, and fails
+  in a way that looks like a regression.
 - Before a full gate, check the free disk space: a cold one needs tens of
   gigabytes.
 - gatr limits jobs by number and CPU, not by disk. Several cold builds that link

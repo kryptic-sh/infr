@@ -32,17 +32,6 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     refuse_unimplemented_arch(c)
 }
 
-/// Refuse a `qwen4exp` context exceeding 2051 tokens until sparse QSA selection is wired.
-pub(super) fn refuse_qwen4exp_ctx(c: &Config, want_ctx: usize) -> AResult<()> {
-    if c.qwen4exp && want_ctx > 2051 {
-        return Err(anyhow!(
-            "arch=qwen4exp context {want_ctx} exceeds 2051 tokens: sparse attention past 2051 \
-             tokens is not yet implemented"
-        ));
-    }
-    Ok(())
-}
-
 /// Refuse a compressed layer on a backend other than the CPU. Runs before the weight upload.
 pub(super) fn refuse_dsv4_compressed_on_gpu(be: &dyn Backend, c: &Config) -> AResult<()> {
     // DeepSeek V4's compressed tiers on a GPU backend. Their graph (`Op::GatherRows`,

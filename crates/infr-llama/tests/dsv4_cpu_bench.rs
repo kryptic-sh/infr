@@ -183,6 +183,8 @@ fn csa_indexer(be: &dyn Backend, len: usize, pos: usize, with_mask: bool) -> Run
             rows: 1,
             kv_len: len as u32,
             top_k: top_k as u32,
+            block_ratio: 1,
+            pos: pos as u32,
         });
     }
     let binds = vec![

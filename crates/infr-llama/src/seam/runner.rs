@@ -25,13 +25,13 @@ use decode::{Drive, drive};
 pub(super) use denoise::canvas_in_graph;
 use denoise::{DenoiseCtx, denoise_forward};
 pub(super) use handles::DecodeHandles;
-use handles::{LayerSlice, SessionBufs, bind_layer_io, upload_step_i32};
+use handles::{LayerSlice, SessionBufs, bind_layer_io, upload_step_inputs};
 use infr_core::WeightSource;
 use infr_core::backend::Backend;
 use infr_core::graph::AttnMask;
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 use infr_gguf::Gguf;
-use refusals::{refuse_dsv4_compressed_on_gpu, refuse_dsv4_shapes, refuse_qwen4exp_ctx};
+use refusals::{refuse_dsv4_compressed_on_gpu, refuse_dsv4_shapes};
 pub use refusals::{refuse_unimplemented_arch, refuse_unimplemented_arch_on};
 use session_init::{InitCtx, init_session, session_stable};
 use setup::{HostFeed, ModelDims, Sampling, host_feed, model_dims, reply_room, settle_sampling};
@@ -54,6 +54,7 @@ mod layer;
 mod mla;
 mod prefill;
 mod prologue;
+mod qsa;
 mod refusals;
 mod scratch;
 mod session_init;
@@ -415,7 +416,6 @@ pub fn generate_dense_backend_bound(
 ) -> AResult<(Vec<u32>, GenStats)> {
     let c = cfg;
     refuse_unimplemented_arch_on(c, be.name())?;
-    refuse_qwen4exp_ctx(c, want_ctx)?;
     if let Some(tap) = embed.as_ref() {
         if c.diffusion_gemma {
             return Err(crate::EmbeddingsUnsupported(
@@ -883,6 +883,7 @@ struct MixerCtx<'a> {
     yarn_ff: Option<TensorId>,
     k_cache: &'a LayerSlice<TensorId>,
     v_cache: &'a LayerSlice<TensorId>,
+    comp: &'a LayerSlice<Vec<TensorId>>,
     l: usize,
     mix_x: TensorId,
     theta: f32,
@@ -890,6 +891,7 @@ struct MixerCtx<'a> {
     hadamard: &'a Option<crate::hadamard::HadamardOps>,
     hfold: &'a dyn Fn(Site) -> bool,
     lfm_scratch: Option<(TensorId, TensorId, TensorId)>,
+    qsa_tier: Option<&'a qsa::QsaTier>,
     pub(super) attn_strided_ok: bool,
     pub(super) attn_bias_ok: bool,
 }

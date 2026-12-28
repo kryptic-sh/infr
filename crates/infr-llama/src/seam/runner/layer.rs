@@ -49,6 +49,7 @@ pub(super) struct LayerCtx<'a> {
     pub(super) v_cache: &'a LayerSlice<TensorId>,
     pub(super) comp: &'a LayerSlice<Vec<TensorId>>,
     pub(super) dsv4_tiers: &'a Option<Dsv4Tiers>,
+    pub(super) qsa_tier: Option<&'a super::qsa::QsaTier>,
     pub(super) q_positions: TensorId,
     pub(super) per_layer_inp: Option<TensorId>,
     pub(super) q4_ple_in: Option<TensorId>,
@@ -371,6 +372,7 @@ pub(super) fn emit_layer(
         tok_ids,
         k_cache,
         v_cache,
+        comp,
         hadamard,
         ..
     } = *lc;
@@ -469,6 +471,7 @@ pub(super) fn emit_layer(
         yarn_ff,
         k_cache,
         v_cache,
+        comp,
         l,
         mix_x,
         theta,
@@ -476,6 +479,7 @@ pub(super) fn emit_layer(
         hadamard,
         hfold: &hfold,
         lfm_scratch,
+        qsa_tier: lc.qsa_tier,
         attn_strided_ok: lc.attn_strided_ok,
         attn_bias_ok: lc.attn_bias_ok,
     };

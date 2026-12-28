@@ -1,7 +1,8 @@
 //! One decode step: the token at `pos` is fed, and sampled from at the frontier.
 use super::super::build::{BuildArgs, build_graph};
 use super::super::{
-    GatedPlan, SessionBufs, bind_layer_io, empty_step_outcome, seed_step_uniform, upload_step_i32,
+    GatedPlan, SessionBufs, bind_layer_io, empty_step_outcome, seed_step_uniform,
+    upload_step_inputs,
 };
 use super::replay::{Replay, bind_step_input};
 use super::{DecodeCx, DecodeState};
@@ -187,7 +188,7 @@ pub(super) fn run_step(
             },
         );
         let plan = be.compile(&g).map_err(|e| anyhow!("{e}"))?;
-        let step_bufs = upload_step_i32(be, &h)?;
+        let step_bufs = upload_step_inputs(be, &h)?;
         let mut b = Bindings::new();
         bind_step_input(&mut b, &h, gpu_embed, dec_ids_buf, hidden_buf);
         b.bind(h.positions, pos_buf);

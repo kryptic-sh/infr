@@ -1,6 +1,6 @@
 //! Speculative VERIFY: one batched forward over the un-cached suffix, the LM head on every row.
 use super::build::{BuildArgs, BuildCx, build_graph};
-use super::{SessionBufs, bind_layer_io, upload_step_i32};
+use super::{SessionBufs, bind_layer_io, upload_step_inputs};
 use crate::seam::TokenEmbd;
 use crate::{Config, EngineConfig, GenStats, PerLayerEmbd};
 use anyhow::{Result as AResult, anyhow};
@@ -130,7 +130,7 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
     } else {
         None
     };
-    let step_bufs = upload_step_i32(be, &vh)?;
+    let step_bufs = upload_step_inputs(be, &vh)?;
     let mut vb = Bindings::new();
     vb.bind(vh.hidden, vf_hidden_buf.as_ref());
     vb.bind(vh.positions, vf_pos_buf.as_ref());

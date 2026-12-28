@@ -1408,6 +1408,8 @@ fn plan_indexer_mask(graph: &Graph, plan: &mut FusionPlan) {
             rows: mrows,
             kv_len: mkv,
             top_k: mtop,
+            block_ratio: mratio,
+            pos: _,
         } = &graph.ops[a + 1]
         else {
             continue;
@@ -1416,6 +1418,7 @@ fn plan_indexer_mask(graph: &Graph, plan: &mut FusionPlan) {
             || mrows != rows
             || mkv != kv_len
             || mtop != top_k
+            || *mratio != 1
             || mask_dst == idx_dst
             || mask_dst == q
             || mask_dst == k_cache
@@ -4006,6 +4009,8 @@ mod tests {
             rows,
             kv_len,
             top_k,
+            block_ratio: 1,
+            pos: 0,
         });
         g
     }
@@ -4025,6 +4030,12 @@ mod tests {
                 .indexer_mask
                 .is_empty()
         );
+        // Mismatched block_ratio.
+        let mut bad = g.clone();
+        if let Op::TopkMask { block_ratio, .. } = &mut bad.ops[1] {
+            *block_ratio = 4;
+        }
+        assert!(plan_mla_indexer(&bad, all).indexer_mask.is_empty());
         // Mismatched top_k.
         let mut bad = g.clone();
         if let Op::TopkMask { top_k, .. } = &mut bad.ops[1] {
@@ -4261,6 +4272,8 @@ mod tests {
                 rows,
                 kv_len,
                 top_k,
+                block_ratio: 1,
+                pos: 0,
             });
             g
         };

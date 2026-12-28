@@ -1228,6 +1228,8 @@ mod tests {
             rows,
             kv_len,
             top_k,
+            block_ratio: 1,
+            pos: 4,
         });
         let p = plan_cpu_fusions(&g);
         assert_eq!(p.indexer_mask.get(&0), Some(&1));

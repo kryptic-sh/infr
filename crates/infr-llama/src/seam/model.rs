@@ -703,14 +703,9 @@ fn warn_ctx_cap(cfg: &Config, ecfg: &crate::EngineConfig) {
             || "a VRAM-fraction context".to_string(),
             |(ctx, w)| format!("{w} {ctx}"),
         );
-        let reason = if cfg.qwen4exp {
-            "past that qwen4exp's QSA lightning indexer drops blocks, which is not yet \
-             implemented in the runner"
-        } else {
-            "past that llama4's reference chunks its attention and scales its NoPE layers' \
+        let reason = "past that llama4's reference chunks its attention and scales its NoPE layers' \
              queries by a position-dependent temperature, neither of which infr applies to \
-             llama4 yet"
-        };
+             llama4 yet";
         tracing::warn!("ctx cap: {what} -> at most {limit} tokens: {reason}");
     }
 }

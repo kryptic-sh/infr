@@ -1123,12 +1123,6 @@ impl Config {
         // See `Config::faithful_ctx_limit`.
         let ctx_limit = if llama4 && no_rope_step > 0 {
             Some(LLAMA4_ATTN_CHUNK - 1)
-        } else if qwen4exp {
-            Some(if indexer_kpool > 0 {
-                (indexer_top_k + indexer_kpool - 1).min(2051)
-            } else {
-                2051
-            })
         } else {
             None
         };

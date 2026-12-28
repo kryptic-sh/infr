@@ -182,5 +182,8 @@ pub(super) fn record_plan<'a>(cx: &DecodeCx<'a, '_>) -> AResult<Option<Replay<'a
     // a graph with per-step inputs (V4's compressor plan, which `replays` already
     // excludes): a replay keeps one position's values for every step, and they are not bound
     // here at all.
-    Ok((h.step_i32.is_empty() && be.decode_replay_ready(plan.as_ref(), &b)).then_some((plan, b)))
+    Ok((h.step_i32.is_empty()
+        && h.step_f32.is_empty()
+        && be.decode_replay_ready(plan.as_ref(), &b))
+    .then_some((plan, b)))
 }

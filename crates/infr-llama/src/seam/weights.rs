@@ -149,6 +149,17 @@ pub(super) struct AttnW {
     /// gpt-oss's `attn_sinks.weight` `[n_head]` (`Op::Attention::sinks`); `None` on every other
     /// arch.
     pub(super) sinks: Option<TensorId>,
+    /// `qwen4exp` QSA lightning indexer weights on full-attention layers; `None` on every other
+    /// arch.
+    pub(super) qsa: Option<QsaIndexerW>,
+}
+
+/// `qwen4exp` QSA lightning indexer weights per full-attention layer.
+pub(super) struct QsaIndexerW {
+    pub(super) q_proj: TensorId,
+    pub(super) k_proj: TensorId,
+    pub(super) q_norm: TensorId,
+    pub(super) k_norm: TensorId,
 }
 
 /// LFM's gated short-convolution mixer (`build_lfm_shortconv`): `in_proj` to B | C | X, the

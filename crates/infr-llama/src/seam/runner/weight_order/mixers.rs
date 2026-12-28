@@ -2,7 +2,7 @@
 use super::{Declarer, Uploader, blk};
 use crate::seam::weights::{
     AttnW, DeltaW, Dsv4CompW, Dsv4CompressorW, Dsv4IndexerW, Dsv4W, HcTriple, IndexerW, LayerHcW,
-    MlaW, ShortConvW,
+    MlaW, QsaIndexerW, ShortConvW,
 };
 use anyhow::Result as AResult;
 
@@ -57,6 +57,16 @@ pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> A
     if !is_delta && !is_sc && !is_mla && !is_dsv4 {
         up.wload_layer(l, "attn_output.weight")?;
     }
+    if c.is_qwen4exp_attn_layer(l) {
+        for name in [
+            "indexer.q_proj.weight",
+            "indexer.k_proj.weight",
+            "indexer.q_norm.weight",
+            "indexer.k_norm.weight",
+        ] {
+            up.wload_layer(l, name)?;
+        }
+    }
     // LFM3's per-head output gate on every attention layer.
     if c.lfm3 && !is_sc {
         up.wload_layer(l, "attn_gate.weight")?;
@@ -104,6 +114,12 @@ pub(super) fn declare_attn(d: &mut Declarer<'_>, l: usize) -> AttnW {
         (None, None)
     };
     let wo = d.wpush();
+    let qsa = c.is_qwen4exp_attn_layer(l).then(|| QsaIndexerW {
+        q_proj: d.wpush(),
+        k_proj: d.wpush(),
+        q_norm: d.wpush(),
+        k_norm: d.wpush(),
+    });
     // LFM3's `attn_gate`, loaded right after `attn_output`.
     let head_gate = c.lfm3.then(|| d.wpush());
     // The attention output bias (gpt-oss always, mistral3 when the file carries one), then
@@ -123,6 +139,7 @@ pub(super) fn declare_attn(d: &mut Declarer<'_>, l: usize) -> AttnW {
         head_gate,
         out_bias,
         sinks,
+        qsa,
     }
 }
 

@@ -59,7 +59,7 @@ pub(super) struct SessionBufs<'a> {
 /// Bind the per-layer IO + weights shared by EVERY decode/prefill/verify/denoise execution: the
 /// `rope_freqs` Input (when present), each layer's K/V cache pair and V4 compressed-tier buffers
 /// across `layers` (a whole-model graph's `0..n_layer`, or a layer-span graph's own span), the
-/// graph's per-step i32 inputs (`step_bufs`, from [`upload_step_i32`]), and each declared weight
+/// graph's per-step i32/f32 inputs (`step_bufs`, from [`upload_step_inputs`]), and each declared weight
 /// handle to the slot of its uploaded buffer (`weight_bufs`). Extracted so the bind sites
 /// (denoise, verify, record-once, per-token, prefill chunks) can never drift — a forgotten bind
 /// here (e.g. `rope_freqs`) is a live unbound-Input panic at execute. The caller still binds the
@@ -104,8 +104,13 @@ pub(super) fn bind_layer_io<'a>(
             b.bind(*id, buf.as_ref());
         }
     }
-    for ((id, _), buf) in h.step_i32.iter().zip(step_bufs) {
-        b.bind(*id, buf.as_ref());
+    let step_ids = h
+        .step_i32
+        .iter()
+        .map(|(id, _)| *id)
+        .chain(h.step_f32.iter().map(|(id, _)| *id));
+    for (id, buf) in step_ids.zip(step_bufs) {
+        b.bind(id, buf.as_ref());
     }
     for (wid, &slot) in h.weights.iter().zip(&h.weight_bufs) {
         b.bind(*wid, wbufs[slot].as_ref());
@@ -180,10 +185,12 @@ pub struct DecodeHandles {
     // n_embd]` widened residual stream, carried between spans in a caller-owned buffer the ops
     // advance in place. `None` for every whole-model build, where it is graph scratch.
     pub(super) hc_resid: Option<TensorId>,
-    // Per-step i32 Inputs whose values the build computed from this graph's positions (V4's
-    // compressor plan: APE row ids, gather indices, block rope positions), with those values. The
-    // driver uploads each into a buffer of its own and binds it (`upload_step_i32`).
+    // Per-step i32/f32 Inputs whose values the build computed from this graph's positions (V4's
+    // compressor plan: APE row ids, gather indices, block rope positions; QSA block reads/pos and
+    // unit head weights), with those values. The driver uploads each into a buffer of its own and
+    // binds it (`upload_step_inputs`).
     pub(super) step_i32: Vec<(TensorId, Vec<i32>)>,
+    pub(super) step_f32: Vec<(TensorId, Vec<f32>)>,
     // The teacher-forced harness's routing handles (`RouteTap`), one per router-selected layer
     // the graph holds, in layer order. Empty on every other build.
     pub(super) route: Vec<RouteHandles>,
@@ -193,21 +200,28 @@ pub struct DecodeHandles {
     pub(super) weight_bufs: Vec<usize>,
 }
 
-/// Upload each of `h.step_i32`'s values into a buffer of its own, in the same order, for
+/// Upload each of `h.step_i32` and `h.step_f32`'s values into a buffer of its own, in order, for
 /// [`bind_layer_io`] to bind. Empty, and free, for every graph without such inputs.
-pub(super) fn upload_step_i32(
+pub(super) fn upload_step_inputs(
     be: &dyn Backend,
     h: &DecodeHandles,
 ) -> AResult<Vec<Box<dyn Buffer>>> {
-    h.step_i32
-        .iter()
-        .map(|(_, v)| {
-            let b = be
-                .alloc(v.len() * 4, BufferUsage::Staging)
-                .map_err(|e| anyhow!("{e}"))?;
-            be.upload(b.as_ref(), bytemuck::cast_slice(v))
-                .map_err(|e| anyhow!("{e}"))?;
-            Ok(b)
-        })
-        .collect()
+    let mut out = Vec::with_capacity(h.step_i32.len() + h.step_f32.len());
+    for (_, v) in &h.step_i32 {
+        let b = be
+            .alloc((v.len() * 4).max(4), BufferUsage::Staging)
+            .map_err(|e| anyhow!("{e}"))?;
+        be.upload(b.as_ref(), bytemuck::cast_slice(v))
+            .map_err(|e| anyhow!("{e}"))?;
+        out.push(b);
+    }
+    for (_, v) in &h.step_f32 {
+        let b = be
+            .alloc((v.len() * 4).max(4), BufferUsage::Staging)
+            .map_err(|e| anyhow!("{e}"))?;
+        be.upload(b.as_ref(), bytemuck::cast_slice(v))
+            .map_err(|e| anyhow!("{e}"))?;
+        out.push(b);
+    }
+    Ok(out)
 }

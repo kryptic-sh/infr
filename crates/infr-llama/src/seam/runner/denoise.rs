@@ -1,6 +1,6 @@
 //! The DiffusionGemma canvas-denoise forward over the session's prefilled prompt KV.
 use super::build::{BuildArgs, BuildCx, build_graph};
-use super::{SessionBufs, bind_layer_io, upload_step_i32, validate_token_ids};
+use super::{SessionBufs, bind_layer_io, upload_step_inputs, validate_token_ids};
 use crate::seam::TokenEmbd;
 use crate::seam::routing::{RouteBufs, RouteTap};
 use crate::seam::sc::{
@@ -138,7 +138,7 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     .map_err(|e| anyhow!("{e}"))?;
     be.upload(dcache.pos_buf.as_ref(), bytemuck::cast_slice(&dn_positions))
         .map_err(|e| anyhow!("{e}"))?;
-    let step_bufs = upload_step_i32(be, &dcache.dh)?;
+    let step_bufs = upload_step_inputs(be, &dcache.dh)?;
     let mut db = Bindings::new();
     db.bind(dcache.dh.hidden, dcache.hidden_buf.as_ref());
     db.bind(dcache.dh.positions, dcache.pos_buf.as_ref());

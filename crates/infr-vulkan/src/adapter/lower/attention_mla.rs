@@ -201,6 +201,8 @@ pub(in crate::adapter) fn lightning_indexer(cx: LowerCtx<'_, '_>, op: &Op) -> Re
                 rows: mr,
                 kv_len: mk,
                 top_k: mt,
+                block_ratio: 1,
+                pos: _,
             }) if idx == dst && mr == rows && mk == kv_len && mt == top_k => *mask_dst,
             _ => {
                 return Err(be(
@@ -253,10 +255,17 @@ pub(in crate::adapter) fn topk_mask(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
         rows,
         kv_len,
         top_k,
+        block_ratio,
+        pos: _,
     } = op
     else {
         unreachable!("`lower_op` sends only `Op::TopkMask` here");
     };
+    if *block_ratio != 1 {
+        return Err(be(format!(
+            "vulkan Op::TopkMask: block_ratio {block_ratio} != 1 is not yet implemented"
+        )));
+    }
     // Every index the scatter writes must land inside the row. The kernel cannot refuse
     // the dispatch and an out-of-range write into an SSBO is undefined, so refuse here —
     // this is the same bound `Op::LightningIndexer` enforces on its own output.

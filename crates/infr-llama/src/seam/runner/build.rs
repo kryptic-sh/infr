@@ -198,6 +198,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
     // The compressor plan of this graph's positions, per tier, with the per-step inputs it
     // declares (`crate::seam::dsv4_emit::Dsv4Tiers`).
     let mut step_i32: Vec<(TensorId, Vec<i32>)> = Vec::new();
+    let mut step_f32: Vec<(TensorId, Vec<f32>)> = Vec::new();
     let mut route_h: Vec<RouteHandles> = Vec::new();
     // The positions the query rope reads: `positions`, unless a test planted a bug there.
     #[cfg(feature = "mutations")]
@@ -217,6 +218,10 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
             &mut step_i32,
         )
     });
+    let qsa_tier = (c.qwen4exp
+        && c.indexer_kpool > 0
+        && (l_first..l_end).any(|l| c.is_qwen4exp_attn_layer(l) && c.layer_compress_ratio(l) > 0))
+    .then(|| super::qsa::QsaTier::new(&mut g, c, start_pos, batch, &mut step_i32, &mut step_f32));
 
     let cx = DeclareCtx {
         c,
@@ -350,6 +355,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         v_cache: &v_cache,
         comp: &comp,
         dsv4_tiers: &dsv4_tiers,
+        qsa_tier: qsa_tier.as_ref(),
         q_positions,
         per_layer_inp,
         q4_ple_in,
@@ -419,6 +425,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
             comp,
             hc_resid: hc_carry.then_some(s.hc.hcr[0]),
             step_i32,
+            step_f32,
             route: route_h,
             weights,
             weight_bufs,

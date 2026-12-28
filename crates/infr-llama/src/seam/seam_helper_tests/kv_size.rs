@@ -1057,8 +1057,29 @@ fn kv_families() -> Vec<(&'static str, Config)> {
         deepseek4: true,
         ..Default::default()
     };
+    let qwen4exp = Config {
+        n_layer: 4,
+        n_embd: 64,
+        n_head: 4,
+        n_kv: 2,
+        head_dim: 16,
+        qwen4exp: true,
+        full_attn_interval: 4,
+        ssm_d_conv: 4,
+        ssm_d_inner: 64,
+        ssm_d_state: 16,
+        ssm_n_group: 2,
+        ssm_dt_rank: 4,
+        indexer_n_head: 4,
+        indexer_head_size: 16,
+        indexer_top_k: 16,
+        indexer_kpool: 4,
+        compress_ratios: vec![0, 0, 0, 4],
+        ..Default::default()
+    };
     vec![
         ("qwen35", qwen35_small()),
+        ("qwen4exp qsa", qwen4exp),
         ("lfm3", lfm3),
         ("gemma3 ring", gemma3_12b()),
         ("mla", deepseek_v2_lite_kv()),

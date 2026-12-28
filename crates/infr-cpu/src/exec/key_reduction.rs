@@ -137,32 +137,80 @@ impl CpuBackend {
             rows,
             kv_len,
             top_k,
+            block_ratio,
+            pos,
         } = *op
         else {
             unreachable!("`exec_op` sends only `Op::TopkMask` here")
         };
         ensure!(
+            block_ratio >= 1,
+            "cpu Op::TopkMask: block_ratio 0 — a key covers at least one position"
+        );
+        ensure!(
             kv_len > 0 && top_k > 0,
             "cpu Op::TopkMask: kv_len {kv_len} / top_k {top_k} — a mask over no keys \
                  selects nothing; the caller skips it"
         );
-        let (rows, kv_len, top_k) = (rows as usize, kv_len as usize, top_k as usize);
+        let (rows, kv_len, top_k, block_ratio, pos) = (
+            rows as usize,
+            kv_len as usize,
+            top_k as usize,
+            block_ratio as usize,
+            pos as usize,
+        );
         let ids = &vals[idx.0 as usize];
+        ensure!(
+            ids.len() >= rows * top_k,
+            "cpu Op::TopkMask: idx holds {} entries, need {}",
+            ids.len(),
+            rows * top_k
+        );
         // `rows × kv_len`: the previous CSA layer's mask buffer when one is free.
         let mut out = rc.for_overwrite(rows * kv_len);
         out.fill(f32::NEG_INFINITY);
-        for (t, row) in out.chunks_exact_mut(kv_len).enumerate() {
-            for s in 0..top_k {
-                // i32 index carried as a u32 bit pattern in the f32 slot — the
-                // convention `Op::LightningIndexer` writes and `Op::Argmax` uses.
-                let j = ids[t * top_k + s].to_bits() as usize;
-                ensure!(
-                    j < kv_len,
-                    "cpu Op::TopkMask: index {j} at (row {t}, slot {s}) is past \
-                         kv_len {kv_len} — the indices did not come from a matching \
-                         Op::LightningIndexer"
-                );
-                row[j] = 0.0;
+        if block_ratio == 1 {
+            for (t, row) in out.chunks_exact_mut(kv_len).enumerate() {
+                for s in 0..top_k {
+                    // i32 index carried as a u32 bit pattern in the f32 slot — the
+                    // convention `Op::LightningIndexer` writes and `Op::Argmax` uses.
+                    let j = ids[t * top_k + s].to_bits() as usize;
+                    ensure!(
+                        j < kv_len,
+                        "cpu Op::TopkMask: index {j} at (row {t}, slot {s}) is past \
+                             kv_len {kv_len} — the indices did not come from a matching \
+                             Op::LightningIndexer"
+                    );
+                    row[j] = 0.0;
+                }
+            }
+        } else {
+            let n_blocks = kv_len / block_ratio;
+            ensure!(
+                n_blocks > 0 && top_k <= n_blocks,
+                "cpu Op::TopkMask: kv_len {kv_len} with block_ratio {block_ratio} has {n_blocks} \
+                 complete blocks, incompatible with top_k {top_k}"
+            );
+            for (t, row) in out.chunks_exact_mut(kv_len).enumerate() {
+                let end = (pos + t + 1).min(kv_len);
+                let n_vis = ((pos + t + 1) / block_ratio).min(n_blocks);
+                for s in 0..top_k {
+                    let b = ids[t * top_k + s].to_bits() as usize;
+                    ensure!(
+                        b < n_blocks,
+                        "cpu Op::TopkMask: block index {b} at (row {t}, slot {s}) is past \
+                             n_blocks {n_blocks} — the indices did not come from a matching \
+                             Op::LightningIndexer"
+                    );
+                    if b < n_vis {
+                        let lo = b * block_ratio;
+                        row[lo..lo + block_ratio].fill(0.0);
+                    }
+                }
+                let tail_start = n_vis * block_ratio;
+                if tail_start < end {
+                    row[tail_start..end].fill(0.0);
+                }
             }
         }
         rc.set(vals, dst.0 as usize, out);
@@ -232,5 +280,120 @@ impl CpuBackend {
         });
         rc.set(vals, dst.0 as usize, out);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use infr_core::backend::{Backend, Bindings, BufferUsage};
+    use infr_core::graph::{Graph, Op};
+    use infr_core::tensor::{DType, TensorDesc};
+
+    #[test]
+    fn topk_mask_expands_selected_blocks_keeps_tail_and_ignores_ineligible_fill() {
+        // kv_len = 11 tokens with block_ratio = 4 -> n_blocks = 2 (blocks 0: [0..4), 1: [4..8)),
+        // plus incomplete tail positions [8..11). Test 4 query rows starting at pos = 7:
+        // - row 0 (abs=7): n_vis = 2, end = 8  (tail empty)
+        // - row 1 (abs=8): n_vis = 2, end = 9  (tail [8..9))
+        // - row 2 (abs=9): n_vis = 2, end = 10 (tail [8..10))
+        // - row 3 (abs=10): n_vis = 2, end = 11 (tail [8..11))
+        let be = CpuBackend::new();
+        let mut g = Graph::new();
+        let idx = g.input(TensorDesc::new(vec![4, 1], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![4, 11], DType::F32));
+        g.push(Op::TopkMask {
+            idx,
+            dst,
+            rows: 4,
+            kv_len: 11,
+            top_k: 1,
+            block_ratio: 4,
+            pos: 7,
+        });
+        let plan = be.compile(&g).expect("compile");
+        let ib = be
+            .alloc(4 * 4, BufferUsage::Activations)
+            .expect("alloc idx");
+        let ob = be
+            .alloc(4 * 11 * 4, BufferUsage::Readback)
+            .expect("alloc dst");
+        be.upload(ib.as_ref(), bytemuck::cast_slice(&[1u32, 0, 1, 0]))
+            .expect("upload idx");
+        let mut bindings = Bindings::new();
+        bindings.bind(idx, ib.as_ref());
+        bindings.bind(dst, ob.as_ref());
+        be.execute(plan.as_ref(), &bindings).expect("execute");
+        let mut bytes = vec![0u8; 4 * 11 * 4];
+        be.download(ob.as_ref(), &mut bytes).expect("download");
+        let out: &[f32] = bytemuck::cast_slice(&bytes);
+
+        let check_row = |t: usize, kept: &[usize]| {
+            let row = &out[t * 11..(t + 1) * 11];
+            for (j, &v) in row.iter().enumerate() {
+                if kept.contains(&j) {
+                    assert_eq!(v, 0.0, "row {t} col {j} should be unmasked");
+                } else {
+                    assert_eq!(v, f32::NEG_INFINITY, "row {t} col {j} should be -inf");
+                }
+            }
+        };
+        check_row(0, &[4, 5, 6, 7]);
+        check_row(1, &[0, 1, 2, 3, 8]);
+        check_row(2, &[4, 5, 6, 7, 8, 9]);
+        check_row(3, &[0, 1, 2, 3, 8, 9, 10]);
+    }
+
+    #[test]
+    fn topk_mask_with_block_ratio_skips_blocks_past_n_vis() {
+        // kv_len = 9, block_ratio = 4 (n_blocks = 2), pos = 2, rows = 3:
+        // - row 0 (abs=2): n_vis = 0 -> selected block 0 ignored, tail [0..3) unmasked
+        // - row 1 (abs=3): n_vis = 1 -> selected block 1 ignored (1 >= n_vis), block 0 not selected -> wait:
+        //   if indexer selected [1] (ineligible), 1 >= n_vis (1) stays masked, tail empty!
+        //   if indexer selected [0] (eligible), block 0 [0..4) unmasked!
+        // - row 2 (abs=4): n_vis = 1 -> block 0 unmasked + tail [4..5)
+        let be = CpuBackend::new();
+        let mut g = Graph::new();
+        let idx = g.input(TensorDesc::new(vec![3, 1], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![3, 9], DType::F32));
+        g.push(Op::TopkMask {
+            idx,
+            dst,
+            rows: 3,
+            kv_len: 9,
+            top_k: 1,
+            block_ratio: 4,
+            pos: 2,
+        });
+        let plan = be.compile(&g).expect("compile");
+        let ib = be
+            .alloc(3 * 4, BufferUsage::Activations)
+            .expect("alloc idx");
+        let ob = be
+            .alloc(3 * 9 * 4, BufferUsage::Readback)
+            .expect("alloc dst");
+        be.upload(ib.as_ref(), bytemuck::cast_slice(&[0u32, 1, 0]))
+            .expect("upload idx");
+        let mut bindings = Bindings::new();
+        bindings.bind(idx, ib.as_ref());
+        bindings.bind(dst, ob.as_ref());
+        be.execute(plan.as_ref(), &bindings).expect("execute");
+        let mut bytes = vec![0u8; 3 * 9 * 4];
+        be.download(ob.as_ref(), &mut bytes).expect("download");
+        let out: &[f32] = bytemuck::cast_slice(&bytes);
+
+        let check_row = |t: usize, kept: &[usize]| {
+            let row = &out[t * 9..(t + 1) * 9];
+            for (j, &v) in row.iter().enumerate() {
+                if kept.contains(&j) {
+                    assert_eq!(v, 0.0, "row {t} col {j} should be unmasked");
+                } else {
+                    assert_eq!(v, f32::NEG_INFINITY, "row {t} col {j} should be -inf");
+                }
+            }
+        };
+        check_row(0, &[0, 1, 2]);
+        check_row(1, &[]);
+        check_row(2, &[0, 1, 2, 3, 4]);
     }
 }

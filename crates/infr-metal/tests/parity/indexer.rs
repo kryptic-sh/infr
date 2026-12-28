@@ -158,6 +158,8 @@ fn lightning_indexer_parity() {
             rows: c.rows as u32,
             kv_len: c.kv_len as u32,
             top_k: c.top_k as u32,
+            block_ratio: 1,
+            pos: c.pos as u32,
         });
         let n = c.rows * c.kv_len;
         let cpu = bits(run(&CpuBackend::new(), &g, &bound, mask, n));

@@ -2,7 +2,7 @@
 //! prompt token, which the decode loop feeds.
 use super::build::{BuildArgs, BuildCx, build_graph};
 use super::embed::EmbedAccum;
-use super::{DecodeHandles, PrefillTap, SessionBufs, bind_layer_io, upload_step_i32};
+use super::{DecodeHandles, PrefillTap, SessionBufs, bind_layer_io, upload_step_inputs};
 use crate::seam::routing::RouteBufs;
 use crate::seam::{TokenEmbd, e2b_ipl_rows, qwen4_ple_rows};
 use crate::{Config, EngineConfig, PerLayerEmbd};
@@ -260,6 +260,8 @@ fn work_list(cx: &PrefillCtx<'_, '_>) -> WorkList {
             // `rows × blocks` buffers (`dsv4_emit::prefill_chunk_rows`).
             let rows = if c.deepseek4 {
                 crate::seam::dsv4_emit::prefill_chunk_rows(c, cs, ubatch)
+            } else if c.qwen4exp {
+                super::qsa::prefill_chunk_rows(c, cs, ubatch)
             } else {
                 ubatch
             };
@@ -581,7 +583,7 @@ fn dispatch(
     let t_build = pf_t0.elapsed();
     let pf_plan = be.compile(&pf_g).map_err(|e| anyhow!("{e}"))?;
     let t_compile = pf_t0.elapsed();
-    let step_bufs = upload_step_i32(be, &pf_h)?;
+    let step_bufs = upload_step_inputs(be, &pf_h)?;
     let pf_route = match (route.as_deref(), &c.moe) {
         (Some(tap), Some(mc)) if !pf_h.route.is_empty() => {
             let layers = pf_h.route.iter().map(|r| r.layer).collect();

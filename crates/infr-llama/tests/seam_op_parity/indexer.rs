@@ -415,6 +415,8 @@ fn topk_mask_parity() {
         rows: rows as u32,
         kv_len: kv_len as u32,
         top_k: top_k as u32,
+        block_ratio: 1,
+        pos: pos as u32,
     });
 
     let kf: Vec<u8> = cache
@@ -506,6 +508,8 @@ fn lightning_indexer_and_topk_mask_refuse_zero_keys() {
             rows: 1,
             kv_len,
             top_k,
+            block_ratio: 1,
+            pos: 3,
         });
         (g, dst)
     };

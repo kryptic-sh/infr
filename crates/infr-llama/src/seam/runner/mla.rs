@@ -358,6 +358,8 @@ fn emit_indexer(
                 rows: batch as u32,
                 kv_len,
                 top_k: ix_top_k as u32,
+                block_ratio: 1,
+                pos: start_pos as u32,
             });
             Some(ix_mask)
         }

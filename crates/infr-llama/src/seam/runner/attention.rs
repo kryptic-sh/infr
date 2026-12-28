@@ -76,6 +76,10 @@ pub(super) fn emit_attention(
     aw: &AttnW,
     lin: &Lin<'_>,
 ) {
+    let key_bias = match (cx.qsa_tier, aw.qsa.as_ref()) {
+        (Some(tier), Some(qsa)) => tier.emit(g, cx, qsa, &cx.comp[cx.l], lin),
+        _ => None,
+    };
     emit_projections(g, cx, scratch, layer, aw, lin);
     if let Some(op) = query_temperature(cx, layer) {
         g.push(op);
@@ -84,7 +88,7 @@ pub(super) fn emit_attention(
         emit_kv_write(g, cx, scratch, layer, aw, lin);
     }
     let q_attn = emit_query_rope(g, cx, scratch, layer, aw);
-    emit_attend(g, cx, layer, aw.sinks, q_attn);
+    emit_attend(g, cx, layer, aw.sinks, key_bias, q_attn);
     emit_output(g, cx, scratch, layer, lw, aw, lin);
 }
 
@@ -618,6 +622,7 @@ fn emit_attend(
     cx: &MixerCtx<'_>,
     layer: &AttnLayer,
     sinks: Option<TensorId>,
+    key_bias: Option<TensorId>,
     q_attn: TensorId,
 ) {
     let MixerCtx {
@@ -655,7 +660,7 @@ fn emit_attend(
         mask,
         pos: attn_pos,
         sinks,
-        key_bias: None,
+        key_bias,
         comp: None,
     });
 }

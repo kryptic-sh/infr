@@ -294,6 +294,8 @@ fn a_top_k_mask_over_nothing_or_past_its_keys_is_refused() {
             rows: 1,
             kv_len,
             top_k: 1,
+            block_ratio: 1,
+            pos: 0,
         });
         let be = CpuBackend::new();
         let ib = be.alloc(4, BufferUsage::Activations).unwrap();

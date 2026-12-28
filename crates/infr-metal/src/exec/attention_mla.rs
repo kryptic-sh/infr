@@ -265,10 +265,17 @@ impl MetalBackend {
             rows,
             kv_len,
             top_k,
+            block_ratio,
+            pos: _,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::TopkMask` here");
         };
+        if block_ratio != 1 {
+            return Err(Error::Unsupported(format!(
+                "metal Op::TopkMask: block_ratio {block_ratio} != 1 is not yet implemented"
+            )));
+        }
         // Every index the scatter writes must land inside the mask row; the kernel cannot
         // refuse the dispatch and an out-of-range device write is undefined. Same bound
         // `Op::LightningIndexer` enforces on the indices it produces.

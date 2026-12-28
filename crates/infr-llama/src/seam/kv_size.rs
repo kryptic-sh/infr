@@ -118,6 +118,24 @@ pub const DSV4_TIER_BUFS: usize = 3;
 /// An HCA layer (ratio 128) has one tier at `head_dim`. A CSA layer (ratio 4) has two: its own at
 /// `head_dim`, then the lightning indexer's at `indexer_head_size`.
 pub fn dsv4_comp_bufs(cfg: &Config, l: usize, want_ctx: usize, k_fmt: DType) -> Vec<Dsv4CompBuf> {
+    if cfg.qwen4exp {
+        let ratio = cfg.layer_compress_ratio(l);
+        if cfg.is_qwen4exp_attn_layer(l) && ratio > 0 {
+            return vec![
+                Dsv4CompBuf {
+                    dtype: k_fmt,
+                    elems: want_ctx.div_ceil(ratio).max(1) * cfg.indexer_head_size,
+                    ring: false,
+                },
+                Dsv4CompBuf {
+                    dtype: DType::F32,
+                    elems: ratio * cfg.indexer_head_size,
+                    ring: true,
+                },
+            ];
+        }
+        return Vec::new();
+    }
     if !cfg.deepseek4 {
         return Vec::new();
     }

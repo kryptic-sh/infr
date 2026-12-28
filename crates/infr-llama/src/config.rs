@@ -710,6 +710,7 @@ impl Config {
     pub fn has_unrewindable_state(&self) -> bool {
         self.has_recurrent_state()
             || (self.deepseek4 && (0..self.n_layer).any(|il| self.layer_compress_ratio(il) != 0))
+            || (self.qwen4exp && self.indexer_kpool > 0)
     }
 
     /// Whether a session of this model can safely rewind to an earlier depth `d` by truncating the

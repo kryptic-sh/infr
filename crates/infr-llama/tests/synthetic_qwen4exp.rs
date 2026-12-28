@@ -1,4 +1,4 @@
-//! Synthetic-GGUF harness for `qwen4exp` main layers and PLE (context capped at 2051):
+//! Synthetic-GGUF harness for `qwen4exp` main layers, QSA sparse indexer, and PLE:
 //! 3:1 gated-DeltaNet / QSA full-attention hybrid, 4-stream elementwise hyper-connections
 //! (`hc_{attn,ffn}_{norm,down,up,inject}` and `output_hc_{norm,down,up}`), per-layer n-gram hash
 //! embeddings (PLE with optional `.scale`, EOS window reset, signed-sqrt sigmoid gate, dilated
@@ -48,12 +48,19 @@ const IX_HEAD: usize = 2;
 const IX_DIM: usize = 16;
 const IX_TOP_K: usize = 32;
 const KPOOL: usize = 4;
+const QSA_TOP_K: usize = 16;
 const ROPE_THETA: f32 = 1.0e7;
 const RMS_EPS: f32 = 1.0e-6;
 
 const PROMPT: &[u32] = &[3, 11, 5, 40, 27, 8, 61, 14, 33, 20, 1, 49, 17, 55, 9, 28];
 const PROMPT_LENS: &[usize] = &[1, 7, 16];
 const ORACLE_FIXTURE: &str = "tests/fixtures/synthetic_qwen4exp_llama_cpp.txt";
+const QSA_PROMPT: &[u32] = &[
+    3, 11, 5, 40, 27, 8, 61, 14, 33, 20, 1, 49, 17, 55, 9, 28, 4, 19, 42, 7, 30, 58, 12, 23, 45, 6,
+    51, 15, 38, 25, 2, 60, 10, 36, 48, 18, 29, 53, 13, 44, 21, 57, 16, 35, 24, 62, 19, 31,
+];
+const QSA_PROMPT_LENS: &[usize] = &[3, 4, 19, 20, 27, 44, 47];
+const QSA_ORACLE_FIXTURE: &str = "tests/fixtures/synthetic_qwen4exp_qsa_llama_cpp.txt";
 const ORACLE_MAX_ABS: f32 = 1.0e-4;
 
 const PLE_LAYER: usize = 1;
@@ -362,6 +369,35 @@ fn qwen4exp_model(dt_rank: usize, expert_dtype: DType, merged: bool) -> Syntheti
                 vec![gate.shape[0], gate.shape[1] + up.shape[1], n_expert],
                 Fill::Encoded(expert_dtype, fused_bytes),
             ));
+        }
+    }
+    model
+}
+
+fn qwen4exp_qsa_model(dt_rank: usize, expert_dtype: DType, merged: bool) -> SyntheticModel {
+    let mut model = qwen4exp_model(dt_rank, expert_dtype, merged);
+    for (k, v) in &mut model.meta {
+        if k == &mk("attention.indexer.top_k") {
+            *v = Meta::U32(QSA_TOP_K as u32);
+        }
+    }
+    for t in &mut model.tensors {
+        if t.name.ends_with("indexer.q_norm.weight") {
+            let l: usize = t
+                .name
+                .strip_prefix("blk.")
+                .and_then(|r| r.split_once('.'))
+                .and_then(|(n, _)| n.parse().ok())
+                .unwrap_or(0);
+            t.fill = Fill::Exact(varied_gain(IX_DIM, l * 3 + 5));
+        } else if t.name.ends_with("indexer.k_norm.weight") {
+            let l: usize = t
+                .name
+                .strip_prefix("blk.")
+                .and_then(|r| r.split_once('.'))
+                .and_then(|(n, _)| n.parse().ok())
+                .unwrap_or(0);
+            t.fill = Fill::Exact(varied_gain(IX_DIM, l * 3 + 9));
         }
     }
     model
@@ -687,7 +723,7 @@ fn synthetic_qwen4exp_planted_changes_move_logits() {
 }
 
 #[test]
-fn synthetic_qwen4exp_skips_inline_mtp_and_refuses_context_above_cap_and_non_cpu() {
+fn synthetic_qwen4exp_skips_inline_mtp_and_lifts_cpu_context_cap() {
     let base_model = qwen4exp_model(DT_RANK_3X, DType::F32, false);
     let base = cpu_logits("q4e-mtp-base", &base_model, PROMPT);
 
@@ -752,13 +788,16 @@ fn synthetic_qwen4exp_skips_inline_mtp_and_refuses_context_above_cap_and_non_cpu
         "inline MTP block changed main-layer logits"
     );
 
-    // Non-CPU backends refuse qwen4exp cleanly.
-    let tmp = TempGguf::write("q4e-refusals", &base_model);
+    // Non-CPU backends refuse qwen4exp cleanly, while CPU has no 2051-token cap.
+    let mut long_model = qwen4exp_model(DT_RANK_3X, DType::F32, false);
+    for (k, v) in &mut long_model.meta {
+        if k == &mk("context_length") {
+            *v = Meta::U32(4096);
+        }
+    }
+    let tmp = TempGguf::write("q4e-refusals", &long_model);
     let seam = load(&tmp, "f32").expect("load");
-    assert_eq!(
-        seam.config().faithful_ctx_limit(),
-        Some(IX_TOP_K + KPOOL - 1)
-    );
+    assert_eq!(seam.config().faithful_ctx_limit(), None);
     let vk_err = seam
         .vulkan_session(32)
         .err()
@@ -766,12 +805,175 @@ fn synthetic_qwen4exp_skips_inline_mtp_and_refuses_context_above_cap_and_non_cpu
         .to_string();
     assert!(vk_err.contains("not yet implemented"), "{vk_err}");
 
-    // Contexts above the 2051-token cap are refused cleanly before QSA lands.
-    let ctx_err = seam
-        .prefill_logits_cpu(&vec![1u32; 2052])
-        .expect_err("context > 2051 must be refused")
-        .to_string();
-    assert!(ctx_err.contains("2051"), "{ctx_err}");
+    // CPU accepts and executes contexts above 2051 tokens cleanly.
+    let mut long_prompt = Vec::with_capacity(2056);
+    for i in 0..2056 {
+        long_prompt.push(QSA_PROMPT[i % QSA_PROMPT.len()]);
+    }
+    let logits = seam
+        .prefill_logits_cpu(&long_prompt)
+        .expect("CPU executes qwen4exp past 2051 tokens");
+    assert_eq!(logits.len(), VOCAB);
+    assert!(logits.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn synthetic_qwen4exp_qsa_cpu_matches_llama_cpp_across_block_drops_and_tails() {
+    let sections = read_oracle_sections(QSA_ORACLE_FIXTURE);
+    assert_eq!(sections.len(), QSA_PROMPT_LENS.len());
+    let tmp = TempGguf::write(
+        "q4e-qsa-oracle",
+        &qwen4exp_qsa_model(DT_RANK_3X, DType::F32, false),
+    );
+    let loaded = load(&tmp, "f32").expect("synthetic qwen4exp QSA load");
+    for (&len, (tokens, want)) in QSA_PROMPT_LENS.iter().zip(&sections) {
+        assert_eq!(
+            tokens.as_slice(),
+            &QSA_PROMPT[..len],
+            "QSA fixture prompt mismatch"
+        );
+        assert_eq!(want.len(), VOCAB, "QSA fixture vocab mismatch");
+        let got = loaded.prefill_logits_cpu(tokens).expect("cpu prefill");
+        let err = max_abs_diff(want, &got);
+        println!("synthetic qwen4exp QSA len={len} cpu-vs-llama.cpp max |logit diff| {err:e}");
+        assert!(
+            err < ORACLE_MAX_ABS,
+            "infr CPU QSA misses llama.cpp by {err} at len={len}"
+        );
+    }
+}
+
+#[test]
+fn synthetic_qwen4exp_qsa_cpu_rows_give_the_same_bits_in_any_chunks() {
+    let tmp = TempGguf::write(
+        "q4e-qsa-rows",
+        &qwen4exp_qsa_model(DT_RANK_2X, DType::Q8_0, true),
+    );
+    let load_fn = |cfg| {
+        infr_llama::SeamModel::load_with(tmp.path(), None, cfg)
+            .expect("synthetic qwen4exp QSA load")
+    };
+    let prompt: Vec<u32> = (0..40).map(|i| (i * 11 + 5) % VOCAB as u32).collect();
+    row_identity::assert_row_count_identity(
+        "synthetic qwen4exp QSA",
+        &load_fn,
+        &infr_llama::EngineConfig::default(),
+        &prompt,
+        6,
+        &[13, 7, 5, 3, 1],
+    );
+}
+
+#[test]
+fn synthetic_qwen4exp_qsa_planted_indexer_changes_move_logits() {
+    let prompt = &QSA_PROMPT[..44];
+    let base = cpu_logits(
+        "q4e-qsa-planted-base",
+        &qwen4exp_qsa_model(DT_RANK_3X, DType::F32, false),
+        prompt,
+    );
+
+    for (label, name) in [
+        ("blk.3.indexer.q_proj", "blk.3.indexer.q_proj.weight"),
+        ("blk.3.indexer.k_proj", "blk.3.indexer.k_proj.weight"),
+        ("blk.3.indexer.q_norm", "blk.3.indexer.q_norm.weight"),
+        ("blk.3.indexer.k_norm", "blk.3.indexer.k_norm.weight"),
+        ("blk.7.indexer.q_proj", "blk.7.indexer.q_proj.weight"),
+        ("blk.7.indexer.k_proj", "blk.7.indexer.k_proj.weight"),
+    ] {
+        let mut altered = qwen4exp_qsa_model(DT_RANK_3X, DType::F32, false);
+        let t = altered
+            .tensors
+            .iter_mut()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        let bytes = t.bytes();
+        let vals: Vec<f32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| {
+                let v = f32::from_le_bytes(c);
+                if name.ends_with("_norm.weight") {
+                    v * (0.2 + (i % 5) as f32)
+                } else {
+                    -v
+                }
+            })
+            .collect();
+        t.fill = Fill::Exact(vals);
+        let got = cpu_logits("q4e-qsa-planted", &altered, prompt);
+        let moved = max_abs_diff(&base, &got);
+        println!("synthetic qwen4exp QSA planted {label}: max |Δ| {moved:e}");
+        assert!(
+            moved > 1.0e-3,
+            "planted change to {label} moved logits by only {moved}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "recomputes the llama.cpp QSA fixture: needs INFR_LLAMA_DEBUG (a llama-debug binary)"]
+fn synthetic_qwen4exp_qsa_regenerate_llama_cpp_fixture() {
+    let Ok(exe) = std::env::var("INFR_LLAMA_DEBUG") else {
+        infr_testkit::note_skip(&"INFR_LLAMA_DEBUG not set");
+        return;
+    };
+    let tmp = TempGguf::write(
+        "q4e-qsa-oracle",
+        &qwen4exp_qsa_model(DT_RANK_3X, DType::F32, false),
+    );
+    let version = llama_cpp_version(&exe);
+    let str_args = [
+        "--cache-type-k",
+        "f32",
+        "--cache-type-v",
+        "f32",
+        "--flash-attn",
+        "off",
+        "--device",
+        "none",
+    ];
+    let args = str_args.map(std::ffi::OsStr::new);
+    let mut text = format!(
+        "# llama.cpp logits for the synthetic qwen4exp QSA of synthetic_qwen4exp.rs at prompt\n\
+         # lengths {:?} (prefixes of QSA_PROMPT, top_k={QSA_TOP_K}, kpool={KPOOL}), one per vocabulary id.\n\
+         # llama.cpp {version}\n\
+         # Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+         -p infr-llama --test synthetic_qwen4exp -- --ignored \
+         synthetic_qwen4exp_qsa_regenerate_llama_cpp_fixture\n\
+         # which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
+         --logits-output-dir <dir> {}\n",
+        QSA_PROMPT_LENS,
+        str_args.join(" "),
+    );
+    for &len in QSA_PROMPT_LENS {
+        let prompt_slice = &QSA_PROMPT[..len];
+        let prompt_str: String = prompt_slice.iter().map(|&id| token_text(id)).collect();
+        let (tokens, logits) = llama_debug_logits(&exe, tmp.path(), &prompt_str, &args);
+        assert_eq!(
+            tokens.as_slice(),
+            prompt_slice,
+            "llama.cpp tokenized QSA prompt len={len} differently"
+        );
+        assert_eq!(logits.len(), VOCAB, "llama.cpp returned another vocabulary");
+        assert!(
+            logits.iter().all(|v| v.is_finite()),
+            "non-finite llama.cpp logits at len={len}"
+        );
+        let ids: Vec<String> = tokens.iter().map(u32::to_string).collect();
+        let _ = writeln!(text, "# len: {len}");
+        let _ = writeln!(text, "# tokens: {}", ids.join(" "));
+        for v in &logits {
+            let _ = writeln!(text, "{v}");
+        }
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(QSA_ORACLE_FIXTURE);
+    if let Some(written) = write_or_compare_fixture(&path, &text) {
+        println!("wrote {}", written.display());
+    }
+    println!("{version}");
 }
 
 #[test]

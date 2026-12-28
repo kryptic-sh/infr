@@ -153,6 +153,8 @@ impl Dsv4Tier {
             rows: t,
             kv_len: is.len,
             top_k: is.top_k,
+            block_ratio: 1,
+            pos: self.start_pos,
         });
         self.segment(csa[0], Some(is.bias))
     }

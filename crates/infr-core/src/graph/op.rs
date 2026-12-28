@@ -537,9 +537,11 @@ pub enum Op {
         /// numerics.
         key_bias: Option<TensorId>,
     },
-    /// Expand `Op::LightningIndexer`'s `[rows, top_k]` i32 key indices into the additive
-    /// `[rows, kv_len]` f32 score mask `Op::Mla::key_bias` (V3.2) and [`CompSegment::bias`] (V4,
-    /// with `kv_len` the segment's `len`) consume: `0.0` at every selected key,
+    /// Expand `Op::LightningIndexer`'s `[rows, top_k]` i32 key (or block, when `block_ratio > 1`)
+    /// indices into the additive `[rows, kv_len]` f32 score mask `Op::Mla::key_bias` (V3.2),
+    /// [`CompSegment::bias`] (V4, with `kv_len` the segment's `len`), and `Op::Attention::key_bias`
+    /// (`qwen4exp` QSA, with `block_ratio = kpool`) consume: `0.0` at every selected key (or
+    /// selected block's tokens plus each row's incomplete tail when `block_ratio > 1`),
     /// `f32::NEG_INFINITY` everywhere else.
     ///
     /// A selected index is not by itself a visible key: when fewer than `top_k` keys are eligible
@@ -565,13 +567,20 @@ pub enum Op {
     /// Indices are read as u32 bit patterns out of the i32 `idx` tensor — [`Op::Argmax`]'s carrier
     /// convention, which is what `Op::LightningIndexer` writes.
     TopkMask {
-        /// Selected key indices `[rows, top_k]`, i32 — `Op::LightningIndexer`'s `dst`.
+        /// Selected key (or block, when `block_ratio > 1`) indices `[rows, top_k]`, i32 —
+        /// `Op::LightningIndexer`'s `dst`.
         idx: TensorId,
         /// Additive mask `[rows, kv_len]`, f32.
         dst: TensorId,
         rows: u32,
         kv_len: u32,
         top_k: u32,
+        /// Positions per block (`1` = one key per index; `> 1` = block-to-token expansion,
+        /// masking only blocks `< (pos + t + 1) / block_ratio` and always unmasking each row's
+        /// incomplete tail `[((pos + t + 1) / block_ratio) * block_ratio .. pos + t + 1)`).
+        block_ratio: u32,
+        /// Absolute position of query row `0` (used when `block_ratio > 1`).
+        pos: u32,
     },
     /// DeepSeek V4's **hyper-connection mixing coefficients** — the whole of `deepseek4.cpp`'s
     /// `build_hc_pre` except its final collapse, i.e. llama.cpp's `ggml_dsv4_hc_comb` plus the

@@ -620,6 +620,8 @@ mod static_walk {
                 rows: 1,
                 kv_len: 1,
                 top_k: 1,
+                block_ratio: 1,
+                pos: 0,
             })
         });
         assert!(static_walk_live_positions(&g).is_err());

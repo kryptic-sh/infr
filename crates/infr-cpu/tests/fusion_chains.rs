@@ -361,6 +361,8 @@ fn indexer_mask_case() -> Case {
         rows: rows as u32,
         kv_len: kv_len as u32,
         top_k: top_k as u32,
+        block_ratio: 1,
+        pos: 3,
     });
     g.push(Op::Copy {
         src: mask,

@@ -220,6 +220,8 @@ fn unfuse_arena_aliasing_drops_indexer_mask_folds() {
         rows: 2,
         kv_len: 6,
         top_k: 3,
+        block_ratio: 1,
+        pos: 4,
     });
     let cfg = FusionCfg {
         linear_add: None,
@@ -372,6 +374,8 @@ fn unfuse_arena_aliasing_drops_indexer_mask_over_live_scratch() {
         rows: 2,
         kv_len: 6,
         top_k: 3,
+        block_ratio: 1,
+        pos: 4,
     });
     let cfg = FusionCfg {
         linear_add: None,
@@ -461,6 +465,8 @@ fn fused_indexer_mask_stretches_lidx_scratch_through_the_absorbed_topk_mask() {
         rows: 2,
         kv_len: 6,
         top_k: 3,
+        block_ratio: 1,
+        pos: 4,
     });
     let cfg = crate::test_config();
     let tuning = crate::tuning::Tuning::default();

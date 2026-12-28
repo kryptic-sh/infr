@@ -338,22 +338,22 @@ on the CPU ([plan 09](09-deepseek-v4-compressed.md), S7), so Stage C waits for
 nothing: QSA attends over the raw K/V and needs neither V4's compressed segment
 nor its GPU slice.
 
-| Feature                                                 | infr                                                                         | State                                                                            |
-| ------------------------------------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| DeltaNet and its conv                                   | `Op::DeltaNet`, `Op::Conv1dSilu`                                             | CPU, Vulkan, Metal                                                               |
-| Sigmoid output gate                                     | `GatedRmsNorm` hard-codes silu; `QkNorm` with `GatedAct` does it             | exists, needs emit code                                                          |
-| Merged tensors                                          | the loader splits rows for qwen35 and qwen35moe                              | `qwen4exp` and the HC and gate/up banks are open                                 |
-| Hyper-connections                                       | `HyperConnectPre` has one scalar per stream, `HyperConnectPost` needs `comb` | **do not fit**: an element-wise gate and an optional `comb`                      |
-| PLE rows                                                | `e2b_ipl_rows` and `PerLayerEmbd` index by token id                          | the hash lookup is missing                                                       |
-| PLE gate                                                | none                                                                         | **missing**, one new op                                                          |
-| PLE conv (kernel 4, dilation 3)                         | `Conv1dSilu`, kernel 10 with zeroed taps                                     | CPU, Vulkan; equivalence inferred                                                |
-| QSA block pooling                                       | `CompressPool` with zero scores, `GatherRows`                                | CPU, Vulkan                                                                      |
-| QSA scores                                              | `LightningIndexer`, `block_ratio` 4, weights of one                          | CPU, Vulkan, Metal                                                               |
-| Chosen blocks to a token mask, with the unfinished tail | `TopkMask` has one key per index                                             | **missing**, a small extension; Vulkan's fused indexer-and-mask route follows it |
-| Attention under that mask                               | `Op::Attention::key_bias`                                                    | CPU, Vulkan, Metal; on Vulkan an f16 KV and the scalar kernel only               |
-| Routed MoE, shared expert                               | `MoeFfn`, `MoeSharedExpertAdd`                                               | CPU, Vulkan; Metal refuses the shared expert                                     |
-| Tokenizer pre-type `qwen4`                              | `BPE_PRE_TYPES`                                                              | exists                                                                           |
-| Decode replay                                           | `adapter/eligibility.rs`                                                     | refuses the indexer and `key_bias`                                               |
+| Feature                                                 | infr                                                                         | State                                                              |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| DeltaNet and its conv                                   | `Op::DeltaNet`, `Op::Conv1dSilu`                                             | CPU, Vulkan, Metal                                                 |
+| Sigmoid output gate                                     | `GatedRmsNorm` hard-codes silu; `QkNorm` with `GatedAct` does it             | exists, needs emit code                                            |
+| Merged tensors                                          | the loader splits rows for qwen35 and qwen35moe                              | `qwen4exp` and the HC and gate/up banks are open                   |
+| Hyper-connections                                       | `HyperConnectPre` has one scalar per stream, `HyperConnectPost` needs `comb` | **do not fit**: an element-wise gate and an optional `comb`        |
+| PLE rows                                                | `e2b_ipl_rows` and `PerLayerEmbd` index by token id                          | the hash lookup is missing                                         |
+| PLE gate                                                | none                                                                         | **missing**, one new op                                            |
+| PLE conv (kernel 4, dilation 3)                         | `Conv1dSilu`, kernel 10 with zeroed taps                                     | CPU, Vulkan; equivalence inferred                                  |
+| QSA block pooling                                       | `CompressPool` with zero scores, `GatherRows`                                | CPU, Vulkan                                                        |
+| QSA scores                                              | `LightningIndexer`, `block_ratio` 4, weights of one                          | CPU, Vulkan, Metal                                                 |
+| Chosen blocks to a token mask, with the unfinished tail | `TopkMask` (`block_ratio > 1`, `pos`) on CPU; Vulkan/Metal refuse until Q8   | CPU done (Q7); Vulkan/Metal + fused indexer-and-mask follow in Q8  |
+| Attention under that mask                               | `Op::Attention::key_bias`                                                    | CPU, Vulkan, Metal; on Vulkan an f16 KV and the scalar kernel only |
+| Routed MoE, shared expert                               | `MoeFfn`, `MoeSharedExpertAdd`                                               | CPU, Vulkan; Metal refuses the shared expert                       |
+| Tokenizer pre-type `qwen4`                              | `BPE_PRE_TYPES`                                                              | exists                                                             |
+| Decode replay                                           | `adapter/eligibility.rs`                                                     | refuses the indexer and `key_bias`                                 |
 
 llama.cpp's V4 hyper-connections are a full-rank Sinkhorn-normalised variant
 with other tensors: same name, different maths.
@@ -418,7 +418,7 @@ before QSA.
 
 Q1 and Q2 can run side by side, and so can Q7 beside Q4 to Q6.
 
-**Stage C progress (Q0–Q4):**
+**Stage C progress (Q0–Q4, Q7):**
 
 - **Q0:** Reference logits generated against `llama-debug`
   `1.2.0-dev (build 13368, commit 7b923e60af)`, past `74e7f4465`.
@@ -446,7 +446,23 @@ Q1 and Q2 can run side by side, and so can Q7 beside Q4 to Q6.
   chunked prefill matches token-by-token decode bit-for-bit, session
   continuation/reset/`grow()` hold, and planted changes on the PLE table,
   `.scale`, projections, norms, conv, and `ple_eos_token_id` move logits. Real
-  `UD-IQ1_S` verification, Q5 (Vulkan), Q7 (QSA), and later slices remain open.
+  `UD-IQ1_S` verification, Q5 (Vulkan), Q8 (Vulkan QSA), and later slices remain
+  open.
+- **Q7:** CPU QSA (`qwen4exp` sparse lightning indexer + pool-to-token mask
+  expansion) landed and lifted the 2051-token CPU cap (non-CPU backends remain
+  refused until Q5/Q8). Full-attention layers keep a per-layer pooled indexer
+  cache plus a `kpool`-row F32 raw-key tail ring, mean-pool completed blocks of
+  `compress_ratio` raw keys, apply `indexer.k_norm` + RoPE at each block's first
+  member position, score via `Op::LightningIndexer`, and expand top-`k` blocks
+  plus the incomplete tail into `Op::Attention::key_bias` via extended
+  `Op::TopkMask { block_ratio, pos }` (Vulkan and Metal refuse
+  `block_ratio != 1` until Q8). Synthetic QSA logits
+  (`crates/infr-llama/tests/fixtures/synthetic_qwen4exp_qsa_llama_cpp.txt`,
+  `top_k = 16`, `kpool = 4`) match `llama.cpp` within `8.8e-6` across
+  `[3, 4, 19, 20, 27, 44, 47]` (including dropped blocks and incomplete tails),
+  chunked prefill matches token-by-token decode bit-for-bit across block
+  boundaries, planted ablations on `indexer.{q_proj,k_proj,q_norm,k_norm}` move
+  logits cleanly, and CPU executes contexts past 2051 tokens.
 
 **The synthetic files hold** at least 8 layers in the 3:1 pattern with PLE on
 the second, 4 streams, value heads at 2x and 3x of the key heads, 2 KV heads, a

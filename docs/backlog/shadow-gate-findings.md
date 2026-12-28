@@ -23,7 +23,7 @@ Owed:
   rule and have not been scored by the harness since, among them the `kq_warp`
   F32 tails and ERNIE-0.3B's F32 LM head on its 3-row `gpu-ub32` tail.
 - **What a gate log of 2026-12-26, scored by that rule, leaves on the RX 9060 XT
-  (RADV)** after its switch: gemma-3-1b's first tokens on the 12-token prompt
+  (RADV)** once it is switched: gemma-3-1b's first tokens on the 12-token prompt
   ([`short-prompt-int8-accuracy`](short-prompt-int8-accuracy.md)), and
   Ternary-Bonsai-2-2B `Q2_0` and `PQ2_0` on theirs, whose KL mean is 1.1 times
   the limit in the first tokens (1.61e-4 against 1.47e-4) and in the prefill

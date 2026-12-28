@@ -1548,6 +1548,82 @@ fn gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only() {
     }
 }
 
+/// PROBE, never landed: which part of ERNIE's run is not repeatable?
+#[test]
+#[ignore = "probe"]
+fn probe_ernie_repeats() {
+    use infr_llama::seam::{ForcedOn, PrefillHead};
+    let _guard = forced::watchdog("probe", forced::GATE_TIMEOUT);
+    let case = forced::open_or_skip("ernie-21b-moe").expect("the model");
+    let ids = &case.prompts[1];
+    let edit = |name: &str| {
+        forced::DIAGNOSIS_CONFIGS.iter().find(|c| c.name == name).expect("config").edit
+    };
+    let rows = ids.len() + forced::N_DECODE - 1;
+    let soft = |row: &[f32]| -> Vec<f64> {
+        let m = row.iter().fold(f32::MIN, |a, &b| a.max(b)) as f64;
+        let e: Vec<f64> = row.iter().map(|&v| (v as f64 - m).exp()).collect();
+        let s: f64 = e.iter().sum();
+        e.into_iter().map(|v| v / s).collect()
+    };
+    for name in ["shipped", "row1", "gpu-ub32-both-float", "gpu-no-experts-hi"] {
+        let mut runs: Vec<Vec<f32>> = Vec::new();
+        for _ in 0..3 {
+            let g = case
+                .model
+                .forced_logits(
+                    ForcedOn::Vulkan,
+                    |c| match name {
+                        "shipped" => forced::int8_on(c),
+                        "row1" => {
+                            forced::int8_on(c);
+                            c.device.ubatch = Some(1);
+                        }
+                        n => edit(n)(c),
+                    },
+                    ids,
+                    forced::N_DECODE,
+                    PrefillHead::All,
+                    None,
+                    |s, _| ids[s % ids.len()],
+                )
+                .unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            assert_eq!(g.logits.len() % rows, 0);
+            runs.push(g.logits);
+        }
+        let v = runs[0].len() / rows;
+        for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+            let (a, b) = (&runs[i], &runs[j]);
+            let diff: Vec<usize> = (0..rows)
+                .filter(|&r| (r * v..(r + 1) * v).any(|k| a[k].to_bits() != b[k].to_bits()))
+                .collect();
+            let worst = a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).fold(0f32, f32::max);
+            let kl: Vec<f64> = (0..rows)
+                .map(|r| {
+                    let (p, q) = (soft(&a[r * v..(r + 1) * v]), soft(&b[r * v..(r + 1) * v]));
+                    p.iter().zip(&q).map(|(p, q)| if *p > 0.0 { p * (p / q).ln() } else { 0.0 }).sum()
+                })
+                .collect();
+            // Another top token, and by how much run i preferred its own.
+            let top = |x: &[f32]| (0..v).max_by(|&p, &q| x[p].total_cmp(&x[q])).unwrap();
+            let moved: Vec<(usize, f32)> = (0..rows)
+                .filter_map(|r| {
+                    let (x, y) = (&a[r * v..(r + 1) * v], &b[r * v..(r + 1) * v]);
+                    let (p, q) = (top(x), top(y));
+                    (p != q).then(|| (r, x[p] - x[q]))
+                })
+                .collect();
+            let mean = kl.iter().sum::<f64>() / rows as f64;
+            let max = kl.iter().cloned().fold(0f64, f64::max);
+            eprintln!(
+                "PROBE {name} {i} vs {j}: {} of {rows} rows differ, first {:?}, worst logit {worst:.3}, KL mean {mean:.2e} max {max:.2e}, top token moved (row, margin) {moved:?}",
+                diff.len(),
+                diff.first()
+            );
+        }
+    }
+}
+
 /// The prefix every int8 GEMV build's name starts with (`native_mmv*`): the multi-warp
 /// (`native_mmv_mw_*`) and multi-row (`native_mmv_mrow_*`, which RADV runs at one row) builds that
 /// `mmv_mw.decode_int8 = false` moves off, and also the expert (`native_mmv_id_*`) and plain

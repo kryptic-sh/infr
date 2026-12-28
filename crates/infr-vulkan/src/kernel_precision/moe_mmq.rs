@@ -709,6 +709,73 @@ fn a_wrongly_expected_precision_is_refused() {
     say!("planted wrong expected precision, caught by the tag check: {err}");
 }
 
+/// PROBE, never landed: with every token's activations equal, does an expert GEMM's output depend
+/// on the row's place in its expert's run, and does the same dispatch repeat?
+#[test]
+#[ignore = "probe"]
+fn probe_rows_do_not_depend_on_their_place() {
+    for c in mmq_cases() {
+        let Some(be) = super::elementwise::backend(c.tune) else {
+            say!("SKIPPED: no Vulkan device");
+            return;
+        };
+        let (k, n) = (MMQ_K, c.n);
+        let nblk = k / BLOCK;
+        let (_, counts, offsets, slot_token) = routing(c.tokens, 7);
+        let slots = slot_token.len();
+        let rows = outlier_rows(8, k, 11, OUTLIER);
+        for (kind, src) in [("outlier", 0usize), ("ordinary", 5)] {
+            let x: Vec<f32> = (0..c.tokens).flat_map(|_| rows[src * k..(src + 1) * k].to_vec()).collect();
+            let bw = up(&be, &tensor_bytes(&[], &weight_bytes(c.dtype, MMQ_EXPERTS * n * k, 99)), BufferUsage::Weights);
+            let bx = up_f32(&be, &x, BufferUsage::Activations);
+            let bt = up_u32(&be, &slot_token);
+            let bufs = quant_bufs(&be, slots, k);
+            record(&be, |rec| {
+                rec.quant_q8_gather_with(bx.as_ref(), bt.as_ref(), bufs[0].as_ref(), bufs[1].as_ref(), bufs[2].as_ref(), c.hi.then_some(bufs[3].as_ref()), slots, k);
+                Ok(())
+            })
+            .unwrap();
+            let q = stored(&be, &bufs, slots, k, c.hi);
+            let codes_same = (0..slots).all(|s| q.codes[s * k..(s + 1) * k] == q.codes[..k] && q.dact[s * nblk..(s + 1) * nblk] == q.dact[..nblk]);
+            let (bc, bo) = (up_u32(&be, &counts), up_u32(&be, &offsets));
+            let mut outs: Vec<Vec<f32>> = Vec::new();
+            for _ in 0..3 {
+                let out = zeros(&be, (slots.div_ceil(64) * 64 + 64) * n * 4);
+                record(&be, |rec| {
+                    rec.matmul_mmq_experts_with(
+                        c.dtype, "expert_gateup", bufs[0].as_ref(), bufs[1].as_ref(),
+                        has_min(c.dtype).then_some(bufs[2].as_ref()), c.hi.then_some(bufs[3].as_ref()),
+                        bw.as_ref(), 0, n * k, bc.as_ref(), bo.as_ref(), out.as_ref(),
+                        c.tokens, k, n, MMQ_EXPERTS, MMQ_USED,
+                    );
+                    Ok(())
+                })
+                .unwrap();
+                outs.push(down_f32(&be, out.as_ref(), slots * n));
+            }
+            let repeats = outs.iter().all(|o| o.iter().zip(&outs[0]).all(|(a, b)| a.to_bits() == b.to_bits()));
+            let got = &outs[0];
+            let mut places: std::collections::BTreeMap<u32, usize> = Default::default();
+            let (mut worst, mut top) = (0f32, 0f32);
+            for e in 0..MMQ_EXPERTS {
+                let o = offsets[e] as usize;
+                for r in 1..counts[e] {
+                    let s = o + r as usize;
+                    let d = (0..n).filter(|&i| got[s * n + i].to_bits() != got[o * n + i].to_bits()).count();
+                    for i in 0..n {
+                        worst = worst.max((got[s * n + i] - got[o * n + i]).abs());
+                        top = top.max(got[o * n + i].abs());
+                    }
+                    if d > 0 {
+                        *places.entry(r).or_default() += d;
+                    }
+                }
+            }
+            say!("PROBE {} {kind}: codes equal {codes_same}, 3 dispatches equal {repeats}, counts {counts:?}, places unlike place 0: {} (worst {:.2e} of the largest) {:?}", c.stem, places.len(), worst / top, places);
+        }
+    }
+}
+
 // ─── the workaround measurements ───────────────────────────────────────────────────────────────
 
 /// The RMS of `err` relative to the RMS of `reference`, over the entries `pick` keeps.

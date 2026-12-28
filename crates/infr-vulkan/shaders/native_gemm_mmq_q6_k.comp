@@ -180,7 +180,11 @@ void main() {
     uint tr = li / (BN / TN);
     uint tc = li % (BN / TN);
 
+#ifdef ACT_HI
+    precise float acc[TM][TN]; // PROBE, never landed
+#else
     float acc[TM][TN];
+#endif
     [[unroll]] for (uint i = 0u; i < TM; i++)
         [[unroll]] for (uint j = 0u; j < TN; j++) acc[i][j] = 0.0;
 

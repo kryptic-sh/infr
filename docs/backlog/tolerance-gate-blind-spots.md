@@ -109,8 +109,11 @@ gemma-3-1b (rows re-set on RADV 2026-11-23):
 What the greedy check leaves (`docs/testing/gpu-tolerance.md`, "The greedy
 check"):
 
-- **Lost with the retired tests:** `docs/testing/gpu-tolerance.md`, "What was
-  lost with them".
+- **Lost with the retired tests:** the old exact prompts and lengths (32/48
+  tokens vs. 33 in the greedy check), end-to-end detokenized text hashing (the
+  greedy check compares token ids), exact-token matching across near ties, and
+  re-proving the old red paths (Vulkan rope base cut 1000x, halved attention
+  scale, LFM3's history rebuild) on the gate cases.
 - **The integrated GPU chains nothing** (`Backend::max_decode_chain` is 1
   there), so the chained decode is compared on the RX 7900 XTX alone.
 - **A chained step's logits are never read:** an error in the head or argmax of
@@ -153,8 +156,7 @@ Other:
   cases back in. Not changed: the filter is the record of what was run.
 - **Tests still to convert** are in [plan 60](../plan/60-retire-exact-tests.md);
   `gpu_seam_matches_cpu_gemma3` waits for the emulated gate, not for a Windows
-  run against the rows. The doc's retired-tests tables ("The exact and cosine
-  GPU tests: what G4 did with each") list what is gone and what is kept.
+  run against the rows.
 - **Owed on the Windows box:** the `gpu_seam_tolerance_*` tests on both GPUs
   with the greedy check in them (RADV only so far), and the MoE gate: its row,
   the gate test, the own-routing check and the planted bugs are RADV only.

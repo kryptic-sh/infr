@@ -8,10 +8,10 @@
   `KV_VULKAN_PREFIXES` prefixes of `kv_check_prompt` (each a batched prefill
   that writes the cache, then one decode step that reads it) must differ from
   the Vulkan f16 cache's, and must reach a per-bit-width cosine floor against
-  the CPU reference backend running the same format. The f32 cache's exemption
-  and the scale-error probe are recorded in `docs/testing/gpu-tolerance.md`,
-  "The exact and cosine GPU tests: what G4 did with each". What it leaves
-  uncovered:
+  the CPU reference backend running the same format. On Vulkan an f32 cache
+  matches f16 bit for bit because attention runs in f16 (`store_kv_dense.comp`),
+  and inflating the GPU block scale by 5% stays above the 0.95/0.98 cosine
+  floors while 25% fails. What it leaves uncovered:
   - **The coopmat prefill attention tiers are never reached.**
     `verify_dense_vulkan` sizes the KV cache at the prompt plus two rows, and
     the flash and nonfa tiers each need the KV length rounded up to their tile

@@ -222,9 +222,9 @@ between the CPU reference and every `writekv_*` kernel.
 arithmetic differences can explain**, to about a factor of 2; a smaller error of
 its own is not ruled out. Measured on one Apple M3 Pro (macOS 26.7.1) and not
 gated: the tolerance table has no Metal rows
-([Not measured](../testing/gpu-tolerance.md#not-measured)). Mean KL in nats from
-the reference with the same cache, prefill / 32 decode steps, without the first
-two positions:
+([`metal-tolerance-rows`](../backlog/metal-tolerance-rows.md)). Mean KL in nats
+from the reference with the same cache, prefill / 32 decode steps, without the
+first two positions:
 
 | Model (Q4_K_M) | Prompt tokens | Metal, f16 cache | Metal, `q8_0` cache | Reference, `q8_0`, nudged | What `q8_0` costs the reference |
 | -------------- | ------------- | ---------------- | ------------------- | ------------------------- | ------------------------------- |
@@ -272,8 +272,8 @@ amplifies it, as a value near a step's edge falls into the next step, 1/127 of
 its block's largest value away.
 
 Metal's columns are `measure_metal_tolerance`'s
-([command](../testing/gpu-tolerance.md#not-measured)) at `5ceabc13` (pull
-request 196 on an older main), with `INFR_TOL_MODELS=qwen3-0.6b,llama32-1b`;
+([command](../backlog/metal-tolerance-rows.md)) at `5ceabc13` (pull request 196
+on an older main), with `INFR_TOL_MODELS=qwen3-0.6b,llama32-1b`;
 `INFR_TOL_DEPTH=2000` gives the longest prompt (last 128 rows scored), skipped
 without about 8.5 GB free on an 18 GB Mac. The other columns, Metal's
 longest-prompt figures and the near tie came from a throwaway probe at

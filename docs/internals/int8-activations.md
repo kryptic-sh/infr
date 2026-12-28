@@ -682,8 +682,9 @@ What the numbers say:
   the arithmetic is.
 
 These are model measurements, not table rows: the real MoE models still have no
-row (see [Not measured](../testing/gpu-tolerance.md#not-measured)), so no bound
-moved.
+row (see
+[`tolerance-gate-blind-spots`](../backlog/tolerance-gate-blind-spots.md)), so no
+bound moved.
 
 ### Not covered
 

@@ -49,9 +49,9 @@ pub const MAX_BYTES: u64 = 24 << 30;
 pub const MANIFEST_MAX_BYTES: u64 = 64 << 20;
 /// The directory of the cases' lock files, beside the runs: no run's name starts with `.`.
 const LOCKS: &str = ".locks";
-/// How long a record or a skip waits for the case's lock before it is refused: long enough for
-/// a sweep looking at the case. A holder that finishes within it is replaced, as by a run
-/// started just after it.
+/// How long a removal before a new run waits for the case's lock before it is refused: long
+/// enough for a sweep looking at the case. After a holder that finishes within it, the removal
+/// goes on as for a run started just after it.
 const SWEEP_WAIT: Duration = Duration::from_secs(1);
 
 /// The file whose lock is the case's. It lies outside the directories a removal takes, and is
@@ -97,16 +97,30 @@ struct Entry {
     sha256: String,
 }
 
-fn read_manifest(path: &Path, cap: u64) -> Result<Vec<u8>> {
-    let bytes = std::fs::metadata(path)
-        .with_context(|| format!("look at {}", path.display()))?
-        .len();
+/// The length of the file at `path`, or `None` where there is none: one that cannot be looked at
+/// is an error and not an absent one.
+fn file_len(path: &Path) -> Result<Option<u64>> {
+    match std::fs::metadata(path) {
+        Ok(found) if found.is_file() => Ok(Some(found.len())),
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("look at {}", path.display()))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The manifest at `path`, read only where it is no longer than `cap`; `None` without one.
+fn read_manifest(path: &Path, cap: u64) -> Result<Option<Vec<u8>>> {
+    let Some(bytes) = file_len(path)? else {
+        return Ok(None);
+    };
     ensure!(
         bytes <= cap,
         "{} holds {bytes} bytes, past the {cap} a manifest may",
         path.display()
     );
-    std::fs::read(path).with_context(|| format!("read {}", path.display()))
+    let data = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    Ok(Some(data))
 }
 
 fn record_file(place: usize) -> String {
@@ -275,8 +289,8 @@ impl Store {
 
     /// The case for a new run of it, refused where another still holds it after
     /// [`SWEEP_WAIT`]: waiting on would hold the card idle behind a scorer, or empty the run a
-    /// recorder is about to finish. A holder that finishes within that time is replaced, as by a
-    /// run started just after it.
+    /// recorder is about to finish. After a holder that finishes within that time, this goes on
+    /// as a run started just after it would.
     fn lock_for_run(&self) -> Result<Held> {
         let file = lock_file(&self.root, &self.run, &self.case)?;
         let asked = Instant::now();
@@ -292,10 +306,8 @@ impl Store {
         }
     }
 
-    /// Start saving what `device` answers, in place of anything saved before.
-    pub fn record<'a>(&'a self, device: &'a dyn Device) -> Result<Recorder<'a>> {
-        let held = self.lock_for_run()?;
-        self.note_replaced(&held);
+    /// Start saving what `device` answers as the case `held`, which [`Self::discard`] gave.
+    pub fn record<'a>(&'a self, held: Held, device: &'a dyn Device) -> Result<Recorder<'a>> {
         held.begin()?;
         Ok(Recorder {
             store: self,
@@ -306,40 +318,45 @@ impl Store {
         })
     }
 
-    /// Remove what is saved of the case, saying so where no `score` has judged it. `run` does
-    /// this before anything can end it: an older case left there would be scored as its result.
-    pub fn discard(&self) -> Result<()> {
+    /// Remove what is saved of the case, saying so where no `score` has judged it, and hold the
+    /// case. `run` does this before anything can end it, since an older case left there would be
+    /// scored as its result, and keeps the hold until it ends, so that no other run of the name
+    /// saves one meanwhile.
+    pub fn discard(&self) -> Result<Held> {
         let held = self.lock_for_run()?;
-        self.note_replaced(&held);
-        held.remove()
+        if let Some(line) = self.removes(&held) {
+            eprintln!("{line}");
+        }
+        held.remove()?;
+        Ok(held)
     }
 
-    /// Save that the run skipped the case, and why.
-    pub fn skip(&self, identity: Identity, card: Card, commit: &str, why: &str) -> Result<()> {
-        let held = self.lock_for_run()?;
-        self.note_replaced(&held);
+    /// Save as the case `held` that the run skipped it, and why.
+    pub fn skip(
+        &self,
+        held: Held,
+        identity: Identity,
+        card: Card,
+        commit: &str,
+        why: &str,
+    ) -> Result<()> {
         held.begin()?;
         held.write_manifest(identity, card, commit, Outcome::Skipped(why.to_string()))
     }
 
-    fn note_replaced(&self, held: &Held) {
-        if let Some(line) = self.replaces(held) {
-            eprintln!("{line}");
-        }
-    }
-
-    /// The line to print before what is saved of the case is replaced, where no `score` has
+    /// The line to print before what is saved of the case is removed, where no `score` has
     /// judged it: it may be another card's.
-    pub fn replaces(&self, held: &Held) -> Option<String> {
+    pub fn removes(&self, held: &Held) -> Option<String> {
         if held.dir.join(FAILED).is_file() {
             return None;
         }
-        let path = held.dir.join(MANIFEST);
-        if !path.is_file() {
+        let manifest = read_manifest(&held.dir.join(MANIFEST), self.manifest_cap);
+        if matches!(manifest, Ok(None)) {
             return None;
         }
-        let card = read_manifest(&path, self.manifest_cap)
+        let card = manifest
             .ok()
+            .flatten()
             .and_then(|data| {
                 let payload = unseal(&data, MANIFEST_MAGIC, b"").ok()?;
                 serde_json::from_slice::<Manifest>(payload).ok()
@@ -349,7 +366,7 @@ impl Store {
                 |manifest| manifest.card.name,
             );
         Some(format!(
-            "note: replacing the saved case {}/{}, which was made on {card} and not scored",
+            "note: removing the saved case {}/{}, which was made on {card} and not scored",
             self.run, self.case
         ))
     }
@@ -360,12 +377,8 @@ impl Store {
         let held = self.lock()?;
         held.refuse_links()?;
         let dir = held.dir.display();
-        let path = held.dir.join(MANIFEST);
-        ensure!(
-            path.is_file(),
-            "no saved run at {dir}: the `run` step has to make it"
-        );
-        let data = read_manifest(&path, self.manifest_cap)?;
+        let data = read_manifest(&held.dir.join(MANIFEST), self.manifest_cap)?
+            .with_context(|| format!("no saved run at {dir}: the `run` step has to make it"))?;
         let payload = unseal(&data, MANIFEST_MAGIC, b"")
             .map_err(|e| anyhow!("the manifest of {dir} is damaged ({e:?})"))?;
         let manifest: Manifest = serde_json::from_slice(payload)
@@ -386,18 +399,12 @@ impl Store {
         let mut left: HashMap<_, VecDeque<_>> = HashMap::new();
         for (place, entry) in entries.into_iter().enumerate() {
             let file = held.dir.join(record_file(place));
-            let found = match std::fs::metadata(&file) {
-                Ok(found) if found.is_file() => found,
-                Err(e) if e.kind() != ErrorKind::NotFound => {
-                    return Err(e).with_context(|| format!("look at {}", file.display()));
-                }
-                _ => bail!("{} is missing", file.display()),
-            };
+            let bytes =
+                file_len(&file)?.with_context(|| format!("{} is missing", file.display()))?;
             ensure!(
-                found.len() == entry.bytes,
-                "{} holds {} bytes where the run saved {}",
+                bytes == entry.bytes,
+                "{} holds {bytes} bytes where the run saved {}",
                 file.display(),
-                found.len(),
                 entry.bytes
             );
             left.entry(entry.call)

@@ -8,7 +8,7 @@ use super::device::{Fault, StandIn};
 use super::forced::step::{Split, Step, left_in, parse_split, refuse_a_device, split};
 use super::forced::{self, CacheChoice, Case, Measurement};
 use super::oracle::Root;
-use super::saved::{self, Card, Identity, Loaded, Saved, Store};
+use super::saved::{self, Card, Held, Identity, Loaded, Saved, Store};
 use infr_llama::seam::ForcedOn;
 use infr_llama::tolerance::PathClass::{self, Float};
 use infr_llama::tolerance::gate::{self, Device as _};
@@ -151,6 +151,7 @@ fn device_to_run_on(checked: Option<forced::Checked>) -> forced::Checked {
 /// as `prepare` stored them in `cache`. A reason `ask` returns is the case's skip.
 fn save(
     store: &Store,
+    held: Held,
     (reference, cache): (&gate::Case, &RefCache),
     device: &dyn gate::Device,
     identity: Identity,
@@ -160,7 +161,9 @@ fn save(
     // Ahead of the recording, so that a missing reference saves nothing.
     let reference = gate::Reference::cached(reference, cache)
         .unwrap_or_else(|e| panic!("{e:#} (the `prepare` step stores the references)"));
-    let recorder = store.record(device).unwrap_or_else(|e| panic!("{e:#}"));
+    let recorder = store
+        .record(held, device)
+        .unwrap_or_else(|e| panic!("{e:#}"));
     let skipped = ask(&reference, &recorder);
     let commit = commit();
     match &skipped {
@@ -311,9 +314,10 @@ impl<'a> Subject<'a> {
     /// Save the device's runs of the case `open` gives.
     fn run(&self, split: &Split, open: impl FnOnce() -> Option<Case>) {
         // First, so that no end of this step, a skip or a panic, leaves an older case of the
-        // name for `score` to take as its result.
+        // name for `score` to take as its result; and held to the step's end, so that no other
+        // run of the name saves one meanwhile.
         let store = store(&self.root, split, &self.case_name());
-        store.discard().unwrap_or_else(|e| panic!("{e:#}"));
+        let held = store.discard().unwrap_or_else(|e| panic!("{e:#}"));
         let shown = self.shown();
         let limit = if self.deep.is_some() {
             forced::DEEP_GATE_TIMEOUT
@@ -321,7 +325,7 @@ impl<'a> Subject<'a> {
             forced::GATE_TIMEOUT
         };
         let _guard = forced::watchdog(&format!("the {shown} tolerance case's `run` step"), limit);
-        // Before anything else: a build may replace the file meanwhile.
+        // Ahead of the model's load and the runs: a build may replace the file meanwhile.
         let binary = saved::binary_hash().unwrap_or_else(|e| panic!("{e:#}"));
         saved::sweep(&self.root, SystemTime::now()).unwrap_or_else(|e| panic!("{e:#}"));
         let Some(case) = open() else {
@@ -340,7 +344,7 @@ impl<'a> Subject<'a> {
         if let Err(why) = &checked.room {
             eprintln!("skip: {key} {why}, on {}", checked.device);
             store
-                .skip(identity, card(&checked), &commit(), why)
+                .skip(held, identity, card(&checked), &commit(), why)
                 .unwrap_or_else(|e| panic!("{e:#}"));
             return not_judged(split, &shown, "skipped");
         }
@@ -352,6 +356,7 @@ impl<'a> Subject<'a> {
         };
         let skipped = save(
             &store,
+            held,
             (&forced::reference_case(&case), &stored_cache()),
             &live,
             identity,
@@ -478,10 +483,9 @@ impl<'a> Subject<'a> {
 fn measure_step(split: &Split, key: &str, root: &Path, open: impl FnOnce() -> Option<Measurement>) {
     let shown = format!("the {key} measurement");
     let store = store(root, split, &format!("measure-{key}"));
-    if split.step == Step::Run {
-        // As a gate case's `run` does.
-        store.discard().unwrap_or_else(|e| panic!("{e:#}"));
-    }
+    // As a gate case's `run` does.
+    let held =
+        (split.step == Step::Run).then(|| store.discard().unwrap_or_else(|e| panic!("{e:#}")));
     let binary = saved::binary_hash().unwrap_or_else(|e| panic!("{e:#}"));
     let Some(measurement) = open() else {
         return match split.step {
@@ -509,6 +513,7 @@ fn measure_step(split: &Split, key: &str, root: &Path, open: impl FnOnce() -> Op
             let checked = device_to_run_on(forced::check_room(case.bytes, case.bytes));
             save(
                 &store,
+                held.expect("the `run` step holds its case"),
                 (&measurement.ref_case, &stored_cache()),
                 &measurement.live(),
                 identity,
@@ -651,7 +656,7 @@ fn score_removes_a_sound_run_and_keeps_a_faulty_one() {
     let store = store(&subject.root, &named(Step::Score), &subject.case_name());
     let record = |fault| {
         let device = StandIn::new(&case, fault);
-        let recorder = store.record(&device).unwrap();
+        let recorder = store.record(store.discard().unwrap(), &device).unwrap();
         let reference = gate::Reference::new(&case).unwrap();
         gate::ask_on(&recorder, KEY, &reference, &case, &RUNS).unwrap();
         let identity = identity_of(&case, &RUNS);
@@ -684,6 +689,7 @@ fn score_takes_the_run_steps_skip() {
     let device = StandIn::new(&case, Fault::None);
     let skipped = save(
         &store,
+        store.discard().unwrap(),
         (&forced::reference_case(&case), &cache_at(&cache, Mode::On)),
         &device,
         identity_of(&case, &RUNS),
@@ -717,6 +723,7 @@ fn prepare_stores_every_reference_no_device_run_decides() {
     let ref_case = forced::reference_case(&case);
     save(
         &store,
+        store.discard().unwrap(),
         (&ref_case, &stored),
         &device,
         identity_of(&case, &plan.runs),
@@ -742,7 +749,7 @@ fn a_measurement_saves_all_it_scores() {
     let store = store(&root.0, &named(Step::Run), "measure-synthetic-f32");
     let device = StandIn::new(&measurement.case, Fault::None);
     let reference = forced::reference_with_cache(&measurement.ref_case, None);
-    let recorder = store.record(&device).unwrap();
+    let recorder = store.record(store.discard().unwrap(), &device).unwrap();
     measurement.ask(&reference, &recorder);
     let identity = identity_of(&measurement.case, &[]);
     recorder
@@ -764,7 +771,13 @@ fn a_held_case_that_cannot_be_opened_fails_the_score() {
     let case = subject.open().expect("synthetic model");
     let identity = identity_of(&case, &RUNS);
     store
-        .skip(identity, stand_in_card(), "commit", "no room")
+        .skip(
+            store.discard().unwrap(),
+            identity,
+            stand_in_card(),
+            "commit",
+            "no room",
+        )
         .unwrap();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| nothing_to_score(&store)))
         .expect_err("a held case passed unopened");
@@ -774,7 +787,13 @@ fn a_held_case_that_cannot_be_opened_fails_the_score() {
 fn hold(store: &Store, case: &gate::Case) {
     let identity = identity_of(case, &RUNS);
     store
-        .skip(identity, stand_in_card(), "commit", "an older one")
+        .skip(
+            store.discard().unwrap(),
+            identity,
+            stand_in_card(),
+            "commit",
+            "an older one",
+        )
         .unwrap();
 }
 
@@ -880,6 +899,49 @@ fn score_finds_nothing_after_a_run_step_that_skipped() {
         let why = failed.downcast_ref::<String>().expect("a message");
         assert!(why.contains("no saved run"), "{why}");
     }
+}
+
+/// A `run` step holds its case from the removal to its end: a second one of the name is refused,
+/// so none can save a case for `score` to take as the result of a first that then skips.
+#[test]
+fn a_second_run_of_a_name_is_refused_while_the_first_lasts() {
+    let root = Root::new("steps-run-second");
+    let subject = subject(&root);
+    let split = named(Step::Run);
+    let case = subject.open().expect("synthetic model");
+    // What a second run of the name gets while the first looks for its model.
+    let second = |name: &str| {
+        let store = store(&root.0, &split, name);
+        match store.discard() {
+            Ok(held) => {
+                let identity = identity_of(&case, &RUNS);
+                store
+                    .skip(held, identity, stand_in_card(), "commit", "a second run's")
+                    .unwrap();
+                "saved".to_string()
+            }
+            Err(e) => format!("{e:#}"),
+        }
+    };
+    let refused = "is being recorded or scored by another process";
+
+    let name = subject.case_name();
+    let mut met = String::new();
+    subject.run(&split, || {
+        met = second(&name);
+        None
+    });
+    assert!(met.contains(refused), "{met}");
+    assert!(!store(&root.0, &split, &name).dir().exists(), "{name}");
+
+    let name = format!("measure-{KEY}");
+    let mut met = String::new();
+    measure_step(&split, KEY, &root.0, || {
+        met = second(&name);
+        None
+    });
+    assert!(met.contains(refused), "{met}");
+    assert!(!store(&root.0, &split, &name).dir().exists(), "{name}");
 }
 
 #[test]

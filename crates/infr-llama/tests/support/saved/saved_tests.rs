@@ -118,7 +118,7 @@ fn a_saved_run_gives_the_verdict_the_device_gave() {
 
         let root = Root::new(tag);
         let store = Store::new(&root.0, "run", "seam-synthetic").unwrap();
-        let recorder = store.record(&device).unwrap();
+        let recorder = store.record(store.discard().unwrap(), &device).unwrap();
         // What the `run` step asks, not what a check asks as it judges.
         let reference = gate::Reference::new(&case).unwrap();
         gate::ask_on(
@@ -366,7 +366,7 @@ fn every_field_of_an_answer_comes_back_bit_for_bit() {
 
     let root = Root::new("saved-bits");
     let store = Store::new(&root.0, "run", "case").unwrap();
-    let recorder = store.record(&device).unwrap();
+    let recorder = store.record(store.discard().unwrap(), &device).unwrap();
     recorder.granted_ctx(&ctx).unwrap();
     recorder.forced(&forced).unwrap();
     recorder.driver(&driver).unwrap();
@@ -400,7 +400,7 @@ fn saved_ctx(store: &Store, granted: usize, call: &CtxCall) {
         ctx: granted,
         ..fixed()
     };
-    let recorder = store.record(&device).unwrap();
+    let recorder = store.record(store.discard().unwrap(), &device).unwrap();
     recorder.granted_ctx(call).unwrap();
     recorder.finish(identity(), card(), "commit").unwrap();
 }
@@ -500,7 +500,7 @@ fn a_damaged_or_unfinished_run_is_refused() {
     assert!(e.contains("is damaged"), "{e}");
 
     let device = fixed();
-    let recorder = store.record(&device).unwrap();
+    let recorder = store.record(store.discard().unwrap(), &device).unwrap();
     recorder.granted_ctx(&call).unwrap();
     drop(recorder);
     assert!(record.is_file());
@@ -520,7 +520,15 @@ fn a_recorded_skip_wins_and_a_saved_answer_cannot_make_one() {
         "{e}"
     );
 
-    store.skip(identity(), card(), "commit", "no room").unwrap();
+    store
+        .skip(
+            store.discard().unwrap(),
+            identity(),
+            card(),
+            "commit",
+            "no room",
+        )
+        .unwrap();
     match store.load(&identity(), None).unwrap() {
         Loaded::Skipped {
             card: on,
@@ -537,21 +545,22 @@ fn a_recorded_skip_wins_and_a_saved_answer_cannot_make_one() {
     }
 }
 
-/// What a new run of a case would throw away unjudged is named, with its card.
+/// What a new run of a case throws away unjudged is named, with its card.
 #[test]
-fn replacing_an_unscored_case_names_its_card() {
+fn removing_an_unscored_case_names_its_card() {
     let root = Root::new("saved-replaces");
     let store = Store::new(&root.0, "run", "case").unwrap();
-    let replaces = |store: &Store| store.replaces(&store.lock().unwrap());
-    assert_eq!(replaces(&store), None);
+    let removes = |store: &Store| store.removes(&store.lock().unwrap());
+    assert_eq!(removes(&store), None);
     saved_ctx(&store, 100, &ctx_of_100());
-    let line = replaces(&store).expect("an unscored case");
+    let line = removes(&store).expect("an unscored case");
+    assert!(line.starts_with("note: removing the saved case"), "{line}");
     assert!(
         line.contains("run/case") && line.contains(&card().name),
         "{line}"
     );
     store.lock().unwrap().keep_failed().unwrap();
-    assert_eq!(replaces(&store), None);
+    assert_eq!(removes(&store), None);
 }
 
 #[test]
@@ -587,7 +596,7 @@ fn a_save_past_the_cap_is_refused_and_leaves_no_run() {
     // Room for one answer of a KV context, and not for two.
     let store = Store::new(&root.0, "run", "case").unwrap().capped(100);
     let device = fixed();
-    let recorder = store.record(&device).unwrap();
+    let recorder = store.record(store.discard().unwrap(), &device).unwrap();
     let call = ctx_of_100();
     recorder.granted_ctx(&call).unwrap();
     assert!(store.dir().join("record-00000.tolrun").is_file());
@@ -625,7 +634,7 @@ impl Device for FailsRuns {
 fn a_failed_answer_leaves_no_run_to_finish() {
     let root = Root::new("saved-failed-answer");
     let store = Store::new(&root.0, "run", "case").unwrap();
-    let recorder = store.record(&FailsRuns).unwrap();
+    let recorder = store.record(store.discard().unwrap(), &FailsRuns).unwrap();
     let call = ctx_of_100();
     recorder.granted_ctx(&call).unwrap();
     let e = failure(recorder.driver(&DriverCall {
@@ -654,23 +663,17 @@ fn a_case_is_held_by_one_at_a_time() {
         let taken = "run/case is being recorded or scored by another process";
         assert!(what.contains(taken), "{what}");
     };
-    let recorder = first.record(&device).unwrap();
+    let recorder = first.record(first.discard().unwrap(), &device).unwrap();
     assert!(second.try_lock().unwrap().is_none());
     recorder.granted_ctx(&call).unwrap();
-    refused(&failure(second.record(&device)));
-    refused(&failure(second.skip(
-        identity(),
-        card(),
-        "commit",
-        "no room",
-    )));
+    refused(&failure(second.discard()));
     sweep(&root.0, SystemTime::now() + FAILED_KEEP * 2).unwrap();
     assert!(second.dir().exists(), "a held case was swept");
     recorder.finish(identity(), card(), "commit").unwrap();
 
     let saved = ready(&second);
     assert!(first.try_lock().unwrap().is_none());
-    refused(&failure(first.record(&device)));
+    refused(&failure(first.discard()));
     assert_eq!(saved.granted_ctx(&call).unwrap(), 100);
     saved.held.remove().unwrap();
     drop(saved);
@@ -738,8 +741,7 @@ fn a_link_is_refused(tag: &str, link: &str) {
     std::fs::create_dir_all(at.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&outside.0, &at).unwrap();
 
-    let device = fixed();
-    let e = failure(store.record(&device));
+    let e = failure(store.discard());
     assert!(e.contains("is not a directory"), "{e}");
     let e = failure(store.lock().unwrap().remove());
     assert!(e.contains("is not a directory"), "{e}");
@@ -806,7 +808,9 @@ fn a_sweep_removes_only_old_failed_or_unfinished_cases() {
     failed.lock().unwrap().keep_failed().unwrap();
     saved_ctx(&unscored, 100, &call);
     let device = fixed();
-    let recorder = unfinished.record(&device).unwrap();
+    let recorder = unfinished
+        .record(unfinished.discard().unwrap(), &device)
+        .unwrap();
     recorder.granted_ctx(&call).unwrap();
     drop(recorder);
 
@@ -962,7 +966,7 @@ fn a_manifest_past_its_cap_is_refused_before_it_is_read() {
     let e = refusal(&store, &identity(), None);
     let want = format!("past the {MANIFEST_MAX_BYTES} a manifest may");
     assert!(e.contains(&want), "{e}");
-    let line = store.replaces(&store.lock().unwrap());
+    let line = store.removes(&store.lock().unwrap());
     let line = line.expect("an unscored case");
     assert!(line.contains("damaged manifest does not say"), "{line}");
 }
@@ -973,7 +977,13 @@ fn a_manifest_past_its_cap_is_not_written() {
     let store = Store::new(&root.0, "run", "case")
         .unwrap()
         .manifest_capped(100);
-    let e = failure(store.skip(identity(), card(), "commit", "no room"));
+    let e = failure(store.skip(
+        store.discard().unwrap(),
+        identity(),
+        card(),
+        "commit",
+        "no room",
+    ));
     assert!(e.contains("past the 100 a manifest may"), "{e}");
     assert!(!store.dir().join("manifest.tolrun").exists(), "written");
 }
@@ -1007,7 +1017,7 @@ fn answers_to_one_call_come_back_in_the_order_given() {
     let store = Store::new(&root.0, "run", "case").unwrap();
     let call = ctx_of_100();
     let device = Rising(Cell::new(100));
-    let recorder = store.record(&device).unwrap();
+    let recorder = store.record(store.discard().unwrap(), &device).unwrap();
     for _ in 0..2 {
         recorder.granted_ctx(&call).unwrap();
     }
@@ -1031,4 +1041,19 @@ fn a_record_that_cannot_be_looked_at_is_not_called_missing() {
     let e = refusal(&store, &identity(), None);
     let want = format!("look at {}", record.display());
     assert!(e.contains(&want) && !e.contains("is missing"), "{e}");
+}
+
+/// A manifest that is there and cannot be looked at is reported as that, and not as no run.
+#[cfg(unix)]
+#[test]
+fn a_manifest_that_cannot_be_looked_at_is_not_called_absent() {
+    let root = Root::new("saved-unlookable-manifest");
+    let store = Store::new(&root.0, "run", "case").unwrap();
+    saved_ctx(&store, 100, &ctx_of_100());
+    let manifest = store.dir().join("manifest.tolrun");
+    std::fs::remove_file(&manifest).unwrap();
+    std::os::unix::fs::symlink(&manifest, &manifest).unwrap();
+    let e = refusal(&store, &identity(), None);
+    let want = format!("look at {}", manifest.display());
+    assert!(e.contains(&want) && !e.contains("no saved run"), "{e}");
 }

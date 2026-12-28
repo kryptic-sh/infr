@@ -6562,19 +6562,22 @@ refuses under an opt-in rope, for the prompts it leaves out of its emulation, is
 refused by `run` before the device is used.
 
 Saved runs live in `tolerance-runs/<run>/<case>/` under infr's cache directory,
-beside the reference cache. Use a name per card. Together they hold at most
-`MAX_BYTES` (`crates/infr-llama/tests/support/saved.rs`); a `run` that would
-pass it fails and saves nothing of its case. `score` refuses, without reading
-it, a saved file of another length than the one saved, and a manifest past
-`MANIFEST_MAX_BYTES`, which `run` does not write either. A passing `score`
-removes the case. One that failed can be scored again, and one that failed or
-was never finished is kept for `FAILED_KEEP` and removed by the next `run` after
-that. A `run` step first removes the case of its run and name, saying so where
-no `score` has judged it, and only then looks for the model and the card: a step
-that skips or fails leaves nothing of that name to score. A case such a step
-never reached keeps what it held: one a filter or `INFR_TOL_MODELS` leaves out,
-a test cancelled after another's failure, a measurement after one that panicked.
-Nothing else removes a case not scored yet but deleting its directory.
+beside the reference cache. Use a name per card. A `run` step holds its case
+from start to end: a second one of the same run and name is refused before it
+loads a model, and a `score` started meanwhile says that it waits and does so.
+All saved runs together hold at most `MAX_BYTES`
+(`crates/infr-llama/tests/support/saved.rs`); a `run` that would pass it fails
+and saves nothing of its case. `score` refuses, without reading it, a saved file
+of another length than the one saved, and a manifest past `MANIFEST_MAX_BYTES`,
+which `run` does not write either. A passing `score` removes the case. One that
+failed can be scored again, and one that failed or was never finished is kept
+for `FAILED_KEEP` and removed by the next `run` after that. A `run` step first
+removes the case of its run and name, saying so where no `score` has judged it,
+and only then looks for the model and the card: a step that skips or fails
+leaves nothing of that name to score. A case such a step never reached keeps
+what it held: one a filter or `INFR_TOL_MODELS` leaves out, a test cancelled
+after another's failure, a measurement after one that panicked. Nothing else
+removes a case not scored yet but deleting its directory.
 
 **What the split saves is the time the card is held.** `run` computes no
 reference, so it takes as long as the device needs, whatever is cached; one step
@@ -6584,7 +6587,7 @@ cached, as after every change to the sources they depend on, and one that scores
 for long, as a real vocabulary does. A small model whose references are cached
 gains nothing.
 
-Measured 2026-12-28 with the change that added the steps, under `gatr perf`,
+Measured 2026-12-28 on `97041a120` with the steps added, under `gatr perf`,
 RADV, Mesa 26.3.1, on a Ryzen 5 7600. "Cold" starts with an empty reference
 cache and is one run; "cached" is the mean of two, one step before and after the
 split ones. Seconds, in bold the time that holds the card:

@@ -14,6 +14,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`ToolConstrainer::response_constraint` and `OaiRenderer::response_constraint`
   take `single_tool_call`**, a `bool` limiting the grammar's tool-call branch to
   at most one call (`OaiRenderer::encode_ids` is added as well).
+- **`infr_server::ChatGenerator::prepare_completion` returns
+  `anyhow::Result<Option<PreparedRequest>>`** instead of
+  `anyhow::Result<Option<(u32, Option<u32>)>>`, paired with
+  `ChatGenerator::complete_prepared` and `ChatModel::generate_ids` so
+  `/v1/completions` tokenizes its prompt once during admission and passes the
+  token IDs straight into generation.
 
 ### Added
 

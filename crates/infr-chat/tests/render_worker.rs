@@ -1,12 +1,20 @@
 //! Chat templates rendered through a worker process. The worker is this test binary, run again, so
-//! [`infr_chat::worker::init`] has to come before the test harness: this file has a `main` of its
-//! own.
+//! [`infr_chat::worker::init_with_time_limit`] has to come before the test harness: this file has a
+//! `main` of its own.
 
 mod harness;
 
-use infr_chat::worker::{WORKER_MEMORY_MAX_BYTES, init};
+use std::time::Duration;
+
+use infr_chat::worker::{WORKER_MEMORY_MAX_BYTES, init_with_time_limit};
 use infr_chat::{RenderError, render_template, render_template_at};
 use serde_json::{Value, json};
+
+/// This binary's render limit. Some cases end a worker on purpose by recursing until its stack
+/// overflows, which takes as long as a loaded machine makes it take; the limit itself is tested in
+/// `render_time_limit.rs`. This one is generous enough that load cannot turn an expected crash into
+/// a timeout.
+const TEST_RENDER_TIME_MAX: Duration = Duration::from_secs(60 * 60);
 
 const CASES: &[(&str, fn())] = &[
     (
@@ -72,7 +80,7 @@ static INHERITED: std::sync::OnceLock<Files> = std::sync::OnceLock::new();
 type Files = std::collections::BTreeMap<u32, String>;
 
 fn main() {
-    init();
+    init_with_time_limit(TEST_RENDER_TIME_MAX);
     #[cfg(target_os = "linux")]
     INHERITED.get_or_init(|| open_files(std::fs::read_dir("/proc/self/fd").unwrap()));
     harness::run(CASES);

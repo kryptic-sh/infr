@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::Op::DeltaNet` gains `grouped_heads: bool`** (`false` = tiled
+  `h % n_khead` for `qwen35`/`qwen4exp`, `true` = grouped
+  `h / (n_vhead / n_khead)` for `qwen3next`); Vulkan and Metal refuse
+  `grouped_heads: true` until GPU support lands.
 - **`infr_core::Op::GatedAct`, `Op::GatedActFused`, and `Op::MoeFfn` replace
   `Option<f32>` clamp fields with `Option<SwigluClamp>`** (`PreAct` vs
   `PostAct`), so post-SiLU clamps (`step35`) are distinct from pre-SiLU clamps
@@ -30,6 +34,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Qwen3-Next (`qwen3next`, Qwen3-Next-80B-A3B) CPU & synthetic support** —
+  registered `qwen3next` with grouped-head DeltaNet (`Op::DeltaNet`
+  `grouped_heads` broadcast `h / (n_vhead / n_khead)`), grouped `ssm_ba`
+  de-interleaving, modern `attn_qkv`+`attn_gate` and legacy `ssm_in` loading,
+  Q-gated full attention with partial NEOX RoPE, `post_attention_norm`,
+  softmax-gated MoE (split or fused `ffn_gate_up_exps`) with sigmoid-gated
+  shared expert, tied `output.weight` fallback, and skipped inline NextN/MTP
+  blocks; synthetic CPU logits match `llama.cpp` within `1.71e-6` at 1 token
+  (`1.67e-6` at 7 tokens), while GPU `grouped_heads` DeltaNet kernels and
+  real-file checks remain open.
 - **StepFun Step-3.5-Flash (`step35`) CPU & synthetic support** — registered
   `step35` in `infr-llama` with per-layer SWA/full attention, per-layer query
   and KV head counts, per-layer partial NEOX RoPE (with `rope_freqs.weight` on

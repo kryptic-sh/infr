@@ -109,6 +109,36 @@ fn a_replay_lowers_an_armed_cap_only_past_the_danger_threshold() {
     assert_eq!(next_replay_cap(0, 2 * danger, 750, true), 0);
 }
 
+/// A chain holds what fits in half the danger time at its cache's pace, and none runs where no
+/// pace speaks for the depth.
+#[test]
+fn a_chain_is_as_long_as_its_caches_pace_allows() {
+    let pace = |ms: u64, depth| {
+        Some(Pace {
+            step_ns: ms * 1_000_000,
+            depth,
+        })
+    };
+    assert_eq!(chain_steps(None, 0), 0, "a new cache");
+    assert_eq!(chain_steps(pace(40, 100), 100), 12);
+    assert_eq!(chain_steps(pace(62, 100), 100), 8);
+    assert_eq!(chain_steps(pace(130, 100), 100), 3);
+    // A card this slow must never open with a chain of 8, 2.4 s in one submit.
+    assert_eq!(chain_steps(pace(300, 100), 100), 1);
+    assert_eq!(chain_steps(pace(1200, 100), 100), 0);
+    // Trusted up to twice the depth it was measured at, and a shallow one up to twice 1,024.
+    assert_eq!(chain_steps(pace(40, 5000), 10_000), 12);
+    assert_eq!(chain_steps(pace(40, 5000), 10_001), 0);
+    assert_eq!(chain_steps(pace(40, 1), 2048), 12);
+    assert_eq!(chain_steps(pace(40, 1), 2049), 0);
+    assert_eq!(chain_steps(pace(40, 5000), 1), 12, "shallower is faster");
+    assert_eq!(
+        chain_steps(pace(0, 1), 1),
+        500_000_000,
+        "no division by zero"
+    );
+}
+
 /// What `execute_static` files a forward's time under: decode while every `Linear` takes one row,
 /// prefill as soon as one takes more, wherever it stands.
 #[test]
@@ -151,6 +181,7 @@ fn each_phase_arms_only_its_own_cap() {
     be.observe_forward(slow, 750, Phase::Prefill);
     assert!(be.submit_dispatch_cap() > 0);
     assert_eq!(be.decode_submit_cap(), 0, "a slow prefill armed decode");
+    assert_eq!(be.max_decode_chain(), usize::MAX, "it ended chained decode");
     let armed = next_submit_cap(0, slow, 750, false);
     let be = build();
     be.observe_forward(slow, 750, Phase::Decode);
@@ -158,6 +189,7 @@ fn each_phase_arms_only_its_own_cap() {
         (be.submit_dispatch_cap(), be.decode_submit_cap()),
         (0, armed)
     );
+    assert_eq!(be.max_decode_chain(), 1);
     // A chain is judged by one of its steps.
     let be = build();
     let step = std::time::Duration::from_nanos(slow);

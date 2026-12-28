@@ -85,11 +85,13 @@ impl RecordedCmd {
     /// the same device-lost trap the forward-pass splitter exists to close (on the surveyed 2-CU
     /// iGPU a decode step is ~213 ms, so the old ceiling of 64 would have been ~13.6 s in a single
     /// command buffer). Bounded by the SAME measured dispatch cap the splitter uses; `usize::MAX`
-    /// (no bound) on a device that never splits, which is every discrete GPU. A multi-segment
+    /// (no bound by a cap) on a device that never splits, which is every healthy discrete GPU:
+    /// there `execute_chain` cuts the chain to the pace of its KV cache instead
+    /// (`crate::pacing::chain_steps`). A multi-segment
     /// recording only exists on a splitting device whose decode already EXCEEDS the cap, so this
     /// returns 1 there — `replay_n` never packs copies of a split decode.
     pub fn max_chain(&self) -> usize {
-        let cap = self.shared.chain_cap();
+        let cap = self.shared.decode_submit_cap();
         if cap == 0 || self.dispatches == 0 {
             return usize::MAX;
         }

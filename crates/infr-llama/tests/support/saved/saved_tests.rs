@@ -320,6 +320,7 @@ fn fixed() -> Fixed {
         tail: GreedyTail {
             ids: vec![5, 6],
             chained: 1,
+            chain_declined: 6,
             chain_allowed: Some(8),
             submit_cap: 2,
             recordings: 3,

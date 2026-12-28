@@ -46,7 +46,8 @@ pub const GREEDY_CONFIGS: &[&str] = &["gpu", "gpu-float", "gpu-kv-q8-float"];
 /// shipped `spec.decode_chain`, so that where the backend allows that chain the call ends with a
 /// single replayed step after its last chain: the hand-off from a chain to one replay inside a
 /// call, which a multiple of the chain length never reaches ([`greedy`] fails a length that
-/// leaves no such step). It is not the forced runs' `N_DECODE`, which the table's rows were
+/// leaves no such step, and a chain the backend declined, whose step alone would move the end of
+/// the call onto a chain). It is not the forced runs' `N_DECODE`, which the table's rows were
 /// measured at and which this leaves alone.
 pub const GREEDY_STEPS: usize = 33;
 
@@ -138,9 +139,10 @@ pub struct GreedyOutcome {
 ///   that reason, and then no chain either); with the chain off no chained token and no chain
 ///   reached; for a model [`Case::chains`] marks as chaining, where the production generation's
 ///   own backend allowed a chain of two or more ([`GreedyTail::chain_allowed`]), exactly the
-///   tokens the length and the chain imply (`chained_of`), and a full-length generation must
-///   hold chained tokens and at least one that is not. Where that backend allowed less, no chain
-///   is compared, and the check says so in [`GreedyOutcome::not_exercised`].
+///   tokens the length and the chain imply (`chained_of`), with no chain declined, and a
+///   full-length generation must hold chained tokens and at least one that is not. Where that
+///   backend allowed less, no chain is compared, and the check says so in
+///   [`GreedyOutcome::not_exercised`].
 /// - Each generation's tokens are the driver's, and its tail row is the driver's row at that
 ///   position bit for bit. Where the step after it resumed a recurrent model from the prefill
 ///   boundary ([`GreedyTail::resumed_at_boundary`]), its row reads no state the generation left,

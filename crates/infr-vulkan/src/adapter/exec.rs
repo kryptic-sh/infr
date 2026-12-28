@@ -261,7 +261,7 @@ fn execute_plan(be_: &VulkanBackend, plan: &VkDecodePlan, bindings: &Bindings) -
         let last = read_pos0(be_, replay.params.as_ref())?;
         check_replay_depth(held_in_params(last)? + 1, replay.depth)?;
     }
-    replay.run(be_, 1)?;
+    replay.run(be_, bindings, 1)?;
     if let Some(t) = &replay.tap {
         t.collect(be_, Some(read_pos0(be_, replay.params.as_ref())?))?;
     }
@@ -382,7 +382,20 @@ pub fn execute_chain(
     }
     // The chunk decodes positions p0+1 ..= p0+n (params[0] = the last decoded position).
     let p0 = read_pos0(be_, replay.params.as_ref())?;
-    check_replay_depth(held_in_params(p0)? + n, replay.depth)?;
+    let held = held_in_params(p0)?;
+    check_replay_depth(held + n, replay.depth)?;
+    // Cut to what the cache's pace allows in one submit; a single step needs no pace. Where it
+    // allows no chain, the caller's per-token `execute` runs one step, which measures it.
+    let n = match (n, replay.chain_length(be_, bindings, held, n)) {
+        (1, _) => 1,
+        (_, 0 | 1) => {
+            be_.shared
+                .chains_unpaced
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Ok(None);
+        }
+        (_, fits) => fits,
+    };
     if let Some(t) = &replay.tap {
         let ops: Vec<usize> = (0..plan.graph.ops.len()).collect();
         t.skipped(
@@ -390,7 +403,7 @@ pub fn execute_chain(
             "a chained replay overwrites every step's copies but the last",
         );
     }
-    replay.run(be_, n)?;
+    replay.run(be_, bindings, n)?;
     be_.precision_log()
         .forwards_ran(u32::try_from(n).expect("a chain's length fits a u32"));
     infr_core::prof::note_untimed_replay(&be_.cfg().prof, n as u64);

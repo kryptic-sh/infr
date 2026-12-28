@@ -325,6 +325,9 @@ pub struct VkBuffer {
     /// Present only for a direct-mapped `Weights` allocation whose memory type lacks
     /// `HOST_COHERENT`, so CPU writes flush and CPU reads invalidate atom-aligned ranges.
     pub(crate) non_coherent: Option<NonCoherentRange>,
+    /// On a KV cache, how fast its last decode replay ran. It lives and dies with this object: a
+    /// `vk::Buffer` handle can come back for a cache placed elsewhere.
+    pub(crate) pace: crate::pacing::PaceCell,
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -362,6 +365,7 @@ impl VkBuffer {
             own_addr: None,
             act_bytes: 0,
             non_coherent: None,
+            pace: crate::pacing::PaceCell::default(),
         }
     }
 

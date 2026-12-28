@@ -64,6 +64,55 @@ pub fn next_replay_cap(cur: usize, step_ns: u64, dispatches: usize, disabled: bo
     next_submit_cap(cur, step_ns, dispatches, disabled)
 }
 
+/// How long one replayed decode step took, and the rows its cache held when it ran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pace {
+    pub step_ns: u64,
+    pub depth: usize,
+}
+
+/// A KV cache's latest [`Pace`], none before its first replay. Per cache, since several share one
+/// backend: one can lie in system memory, or be far deeper than another.
+#[derive(Default)]
+pub struct PaceCell(std::sync::Mutex<Option<Pace>>);
+
+impl PaceCell {
+    pub(crate) fn get(&self) -> Option<Pace> {
+        *self.0.lock().expect("pace poisoned")
+    }
+
+    pub(crate) fn set(&self, pace: Pace) {
+        *self.0.lock().expect("pace poisoned") = Some(pace);
+    }
+}
+
+/// The most time a chain is planned to take: half of `infr_core::SUBMIT_DANGER_NS`. A trusted pace
+/// can be wrong by [`PACE_REACH`], which leaves the longest planned chain at the danger threshold,
+/// half of the watchdog's time.
+const CHAIN_BUDGET_NS: u64 = infr_core::SUBMIT_DANGER_NS / 2;
+
+/// How many times the depth it was measured at a pace is trusted to. A step takes a fixed time and
+/// a part that grows with the depth, so at this many times the depth it takes at most as many
+/// times as long.
+const PACE_REACH: usize = 2;
+
+/// The least depth a pace counts as measured at: under it the fixed part of a step rules.
+const PACE_MIN_DEPTH: usize = 1024;
+
+/// How many decode steps may go into one submit, from a cache holding `depth` rows whose latest
+/// pace is `pace`: as many as fit in [`CHAIN_BUDGET_NS`], and none where no pace speaks for this
+/// depth. Under two, the caller runs one step alone, which is the next pace. Pure, so the rule is
+/// testable without a GPU.
+pub fn chain_steps(pace: Option<Pace>, depth: usize) -> usize {
+    let Some(pace) = pace else {
+        return 0;
+    };
+    if depth > pace.depth.max(PACE_MIN_DEPTH).saturating_mul(PACE_REACH) {
+        return 0;
+    }
+    usize::try_from(CHAIN_BUDGET_NS / pace.step_ns.max(1)).unwrap_or(usize::MAX)
+}
+
 /// The submit splitter's cap after one forward: `cur` is the cap now, `busy_ns` the forward's
 /// GPU-busy time across `dispatches` dispatches, `disabled` the configured kill switch
 /// (`INFR_TUNE=submit.initial_dispatches=0`). Pure, so the arming rule is testable without a GPU.
@@ -186,21 +235,6 @@ impl VulkanShared {
             self.submit_dispatch_cap.load(Ordering::Relaxed)
         }
     }
-
-    /// The cap that bounds a chain, `0` for none: decode's, and once prefill's has armed the
-    /// tighter of the two.
-    pub(crate) fn chain_cap(&self) -> usize {
-        let decode = self.decode_submit_cap();
-        if !self.separate_decode_cap {
-            return decode;
-        }
-        let prefill = self.submit_dispatch_cap.load(Ordering::Relaxed);
-        [decode, prefill]
-            .into_iter()
-            .filter(|&cap| cap != 0)
-            .min()
-            .unwrap_or(0)
-    }
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -269,15 +303,15 @@ impl VulkanBackend {
             // the same reason.
             if cur == 0 {
                 let split = if self.shared.separate_decode_cap {
-                    "prefill forwards"
+                    "prefill forwards now split"
                 } else {
-                    "forwards"
+                    "decode steps are no longer chained and forwards now split"
                 };
                 tracing::warn!(
                     "[infr] submit splitter ARMED: a forward kept the GPU busy {:.0} ms over \
-                     {dispatches} dispatches (past the {} ms danger threshold), so {split} now \
-                     split every {next} dispatches and decode steps are no longer chained, for the \
-                     rest of this process. Set INFR_TUNE=submit.initial_dispatches=0 to disable.",
+                     {dispatches} dispatches (past the {} ms danger threshold), so {split} \
+                     every {next} dispatches, for the rest of this process. Set \
+                     INFR_TUNE=submit.initial_dispatches=0 to disable.",
                     busy_ns as f64 / 1e6,
                     infr_core::SUBMIT_DANGER_NS / 1_000_000,
                 );

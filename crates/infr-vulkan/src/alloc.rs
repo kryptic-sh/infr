@@ -489,6 +489,7 @@ impl VulkanBackend {
             own_addr,
             act_bytes: 0,
             non_coherent,
+            pace: crate::pacing::PaceCell::default(),
         })
     }
 

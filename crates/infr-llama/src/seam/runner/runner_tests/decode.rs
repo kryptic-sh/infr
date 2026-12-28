@@ -117,7 +117,7 @@ fn a_decode_feed_reaches_the_device_vulkan() {
 /// the first `k` of the `n` steps asked for on the device and returns their ids, counting in
 /// `cut` each call that returned fewer than `n`.
 #[cfg(vulkan_backend)]
-struct ChainProbe<'a> {
+pub(super) struct ChainProbe<'a> {
     vk: &'a infr_vulkan::VulkanBackend,
     max_chain: usize,
     run_steps: usize,
@@ -127,7 +127,11 @@ struct ChainProbe<'a> {
 
 #[cfg(vulkan_backend)]
 impl<'a> ChainProbe<'a> {
-    fn new(vk: &'a infr_vulkan::VulkanBackend, max_chain: usize, run_steps: usize) -> Hooked<Self> {
+    pub(super) fn new(
+        vk: &'a infr_vulkan::VulkanBackend,
+        max_chain: usize,
+        run_steps: usize,
+    ) -> Hooked<Self> {
         Hooked(Self {
             vk,
             max_chain,

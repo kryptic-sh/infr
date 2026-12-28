@@ -1265,19 +1265,20 @@ fn deepseek_v4_tokenizes_as_llama_cpp() {
 }
 
 // Validate the GGUF-derived tokenizer against the HF tokenizer.json sidecar (same model).
-// Skips if the test model isn't present.
+// Needs the Qwen3-0.6B GGUF with a tokenizer.json sidecar beside it.
 #[test]
+#[ignore = "needs a sidecar tokenizer.json beside the Qwen3-0.6B GGUF"]
 fn embedded_tokenizer_matches_sidecar() {
-    let Some(gguf) = crate::test_qwen3_06b() else {
-        return;
-    };
+    let gguf = crate::test_qwen3_06b()
+        .expect("needs the Qwen3-0.6B GGUF in the HF cache or INFR_TEST_MODEL");
     // The sidecar tokenizer.json must sit beside the GGUF (HF cache blobs are content-addressed
     // with no sidecar, so this runs only where a snapshot ships tokenizer.json).
     let side = gguf.with_file_name("tokenizer.json");
-    if !side.exists() {
-        infr_testkit::note_skip(&"no tokenizer.json sidecar beside the GGUF");
-        return;
-    }
+    assert!(
+        side.exists(),
+        "needs a tokenizer.json sidecar beside the GGUF: {}",
+        side.display()
+    );
     let g = Gguf::open(&gguf).unwrap();
     let derived = build_tokenizer(&g).unwrap();
     let sidecar = Tokenizer::from_file(&side).unwrap();

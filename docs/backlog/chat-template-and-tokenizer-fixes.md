@@ -18,7 +18,6 @@ in llama.cpp's chat route. Not repeated:
 [`chat-template-python-gaps`](chat-template-python-gaps.md),
 [`tokenizer-llama-cpp-differences`](tokenizer-llama-cpp-differences.md),
 [`serve-json-mode-leftovers`](serve-json-mode-leftovers.md),
-[`sidecar-tokenizer-test`](sidecar-tokenizer-test.md),
 [`tokenizer-llama-cpp-differences`](tokenizer-llama-cpp-differences.md),
 [`held-utf8-tail`](held-utf8-tail.md), [`stuck-grammar`](stuck-grammar.md).
 

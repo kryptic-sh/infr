@@ -469,7 +469,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Code no review has read](review-coverage-gaps.md)
 - [The row-major split-K builds are not tested above head size 128, nor without the head-size specialization](rows-x-head-size-untested.md)
 - [Compile only the shaders whose inputs changed](shader-incremental-build.md)
-- [`embedded_tokenizer_matches_sidecar` passes without running](sidecar-tokenizer-test.md)
 - [What the GPU tests skip on a 2 GB card](small-card-test-coverage.md)
 - [Split act_arena.rs into feature modules](split-act-arena.md)
 - [Split gpu-tolerance.md into several docs](split-gpu-tolerance-doc.md)

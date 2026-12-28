@@ -15,6 +15,3 @@ A skipped test passes, and two ways are left. Read in the code, nothing run.
   (`INFR_ACC_MODEL`) skip whatever `INFR_TEST_REQUIRE_MODELS` says. They are
   `#[ignore]`d and need dumps as well as a model, so whether `1` should fail
   them is a choice: a run of every ignored test would then need the dumps.
-
-The related case of one test that skips on every runner is
-[`sidecar-tokenizer-test`](sidecar-tokenizer-test.md).

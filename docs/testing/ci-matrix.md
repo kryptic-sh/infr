@@ -107,8 +107,7 @@ through the build jobs skips a release. macOS is retried but not cached
   with `hf download` and then opens them from the cache, so on Linux only the
   cache layout and the GGUF open are exercised, not infr's own downloader; and
   the `macos` job downloads only the two CPU-golden models, never the model a
-  Metal test loads
-  ([`sidecar-tokenizer-test`](../backlog/sidecar-tokenizer-test.md)).
+  Metal test loads.
 - **`metal-check`** cross-lints for `aarch64-apple-darwin` from the Linux
   runner. It covers the nine crates that cross-build; `ring` (via rustls →
   reqwest → infr-hub) and `onig_sys` (via tokenizers → infr-chat/infr-llama) are

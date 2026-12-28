@@ -54,7 +54,7 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
-fn encode_base64_into(bytes: &[u8], out: &mut String) {
+pub fn encode_base64_into(bytes: &[u8], out: &mut String) {
     for chunk in bytes.chunks(3) {
         let b0 = u32::from(chunk[0]);
         let b1 = chunk.get(1).copied().map_or(0, u32::from);

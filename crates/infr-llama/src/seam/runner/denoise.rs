@@ -581,7 +581,7 @@ fn build_denoise_plan(
             denoise: true,
             gpu_sc: mode.graph_sc(),
             dyn_sc_scale: dyn_sc,
-            h_tap: false,               // MTP h-tap: diffusion-gemma denoise never taps
+            h_rows: 0,                  // diffusion-gemma denoise never taps hidden states
             gpu_argmax: false,          // denoise samples via the EB reducer, not Op::Argmax
             gpu_sample: false,          // same
             gpu_penalties: false,       // same

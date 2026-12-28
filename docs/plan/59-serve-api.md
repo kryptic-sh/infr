@@ -2,8 +2,7 @@
 
 **Status:** approved by the owner 2026-12-26, decisions D1 to D4 included. The
 audit was made the same day against `8ba824481` and is folded in below. Slices 1
-to 15 are done (Codex's recorded requests as test fixtures are open); slice 16
-is next.
+to 16 are done (Codex's recorded requests as test fixtures are open).
 
 ## Goal
 
@@ -120,8 +119,10 @@ order; 6 and 7 can overlap 4 and 5; Responses needs 5 to 7 only.
     session-affinity slot preference in `infr-llama` (`pick_continuation`
     tie-breaking and `pick_recycle` warm-slot protection via `prompt_cache_key`,
     `metadata.user_id`, and `x-session-id` / `session_id` headers).
-16. **Embeddings:** pooling in the model code, Qwen3-Embedding first, compared
-    with llama.cpp's vectors on the same input.
+16. **Embeddings (done):** `<arch>.pooling_type` (`none`, `mean`, `cls`, `last`,
+    `rank`, defaulting to `last`), post-`output_norm` pooling in `infr-llama`
+    without evaluating the LM head, L2 normalization, Matryoshka `dimensions`
+    truncation, and `POST /v1/embeddings` in `infr-server` and `infr-cli`.
 
 ## Open questions
 

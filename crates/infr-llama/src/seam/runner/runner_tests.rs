@@ -32,6 +32,8 @@ mod denoise_emulated;
 mod denoise_feed;
 #[path = "runner_tests/device_memory.rs"]
 mod device_memory;
+#[path = "runner_tests/embed.rs"]
+mod embed;
 #[path = "runner_tests/harness.rs"]
 mod harness;
 #[path = "runner_tests/merged.rs"]

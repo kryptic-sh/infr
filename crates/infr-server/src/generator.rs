@@ -240,6 +240,77 @@ pub trait ChatGenerator: Send + Sync {
         drop(prepared);
         self.chat(messages, tools, tool_choice, params, cancel, on_delta)
     }
+
+    /// Whether this generator supports sequence embeddings (`POST /v1/embeddings`).
+    fn supports_embeddings(&self) -> bool {
+        false
+    }
+
+    /// Hidden embedding width (`n_embd`) when known without waiting on a generation.
+    fn embedding_dim(&self) -> Option<usize> {
+        None
+    }
+
+    /// Ready an embedding request before it waits for a slot (validate backend/model support,
+    /// `dimensions`, and token counts), returning `Ok(None)` when the backend defers to [`embed`].
+    fn prepare_embeddings(
+        &self,
+        _inputs: &[EmbeddingInput],
+        _dimensions: Option<usize>,
+    ) -> anyhow::Result<Option<PreparedRequest>> {
+        Ok(None)
+    }
+
+    /// Compute L2-normalized sequence embeddings for `inputs`, optionally truncated to Matryoshka
+    /// `dimensions`.
+    fn embed(
+        &self,
+        _inputs: &[EmbeddingInput],
+        _dimensions: Option<usize>,
+        _params: &GenParams,
+        _cancel: &Arc<AtomicBool>,
+    ) -> anyhow::Result<EmbeddingOutcome> {
+        Err(ParamError {
+            param: "model",
+            message: "this model does not support embeddings".into(),
+        }
+        .into())
+    }
+
+    /// Run an embedding request readied by [`prepare_embeddings`](Self::prepare_embeddings).
+    fn embed_prepared(
+        &self,
+        prepared: PreparedRequest,
+        inputs: &[EmbeddingInput],
+        dimensions: Option<usize>,
+        params: &GenParams,
+        cancel: &Arc<AtomicBool>,
+    ) -> anyhow::Result<EmbeddingOutcome> {
+        drop(prepared);
+        self.embed(inputs, dimensions, params, cancel)
+    }
+}
+
+/// One item of an embedding request: raw text or pre-tokenized token IDs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmbeddingInput {
+    Text(String),
+    Tokens(Vec<u32>),
+}
+
+/// One computed embedding vector (L2-normalized, optionally truncated to `dimensions`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmbeddingVector {
+    pub index: usize,
+    pub vector: Vec<f32>,
+}
+
+/// Output of [`ChatGenerator::embed`] / [`ChatGenerator::embed_prepared`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmbeddingOutcome {
+    pub vectors: Vec<EmbeddingVector>,
+    pub prompt_tokens: u32,
+    pub cached_tokens: u32,
 }
 
 /// A request a [`ChatGenerator`] has readied in [`prepare`](ChatGenerator::prepare): what the

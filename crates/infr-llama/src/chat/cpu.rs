@@ -131,4 +131,17 @@ impl ChatModel for CpuDenseChat {
             |p| on_piece(p),
         )
     }
+
+    fn supports_embeddings(&self) -> bool {
+        true
+    }
+
+    fn embed_ids_with_stats(
+        &mut self,
+        tokens: &[u32],
+        req: Option<&crate::sampling::RequestCtx>,
+    ) -> Result<(Vec<f32>, usize)> {
+        self.model
+            .embed_cpu_session_ids(&mut self.session, tokens, req)
+    }
 }

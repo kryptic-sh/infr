@@ -14,6 +14,7 @@ mod tools;
 
 pub use count::input_tokens_handler;
 pub use create::responses_handler;
+pub use reasoning::encode_base64_into;
 
 /// The path of the Responses route.
 pub const RESPONSES_PATH: &str = "/v1/responses";

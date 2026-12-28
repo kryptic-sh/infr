@@ -174,6 +174,11 @@ impl OaiRenderer {
         }
     }
 
+    /// Tokenize `text` for embeddings with the GGUF's `add_bos_token` / `add_eos_token` rules.
+    pub fn encode_for_embedding(&self, text: &str) -> Result<Vec<u32>> {
+        crate::tokenizer::encode_with_gguf_specials(&self.gguf, &self.tokenizer, self.eos, text)
+    }
+
     pub fn render(
         &self,
         messages: &[infr_chat::ChatMessage],

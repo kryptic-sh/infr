@@ -306,4 +306,86 @@ impl ChatGenerator for Script {
         }
         self.end(cancel, first_token)
     }
+
+    fn supports_embeddings(&self) -> bool {
+        true
+    }
+
+    fn embedding_dim(&self) -> Option<usize> {
+        Some(4)
+    }
+
+    fn prepare_embeddings(
+        &self,
+        inputs: &[EmbeddingInput],
+        dimensions: Option<usize>,
+    ) -> anyhow::Result<Option<PreparedRequest>> {
+        self.record(Seen {
+            call: "prepare_embeddings",
+            prompt: format!("{inputs:?}"),
+            ..Seen::default()
+        });
+        if let Some(d) = dimensions
+            && (d == 0 || d > 4)
+        {
+            return Err(ParamError {
+                param: "dimensions",
+                message: format!("dimensions must be between 1 and 4, got {d}"),
+            }
+            .into());
+        }
+        Ok(self
+            .prepared()?
+            .map(|n| PreparedRequest::new(n, Some(SCRIPT_CONTEXT), ())))
+    }
+
+    fn embed(
+        &self,
+        inputs: &[EmbeddingInput],
+        dimensions: Option<usize>,
+        _params: &GenParams,
+        cancel: &Arc<AtomicBool>,
+    ) -> anyhow::Result<EmbeddingOutcome> {
+        self.record(Seen {
+            call: "embed",
+            prompt: format!("{inputs:?}"),
+            ..Seen::default()
+        });
+        if !self.steps.is_empty() {
+            self.pause_after(0);
+        }
+        let _ = self.end(cancel, None)?;
+        let dim = dimensions.unwrap_or(4);
+        if dim == 0 || dim > 4 {
+            return Err(ParamError {
+                param: "dimensions",
+                message: format!("dimensions must be between 1 and 4, got {dim}"),
+            }
+            .into());
+        }
+        let vectors = inputs
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let seed = match item {
+                    EmbeddingInput::Text(s) => s.len() as f32 + 1.0,
+                    EmbeddingInput::Tokens(ids) => ids.first().copied().unwrap_or(1) as f32 + 1.0,
+                };
+                let raw = [seed, 2.0, 3.0, 4.0];
+                let mut v = raw[..dim].to_vec();
+                let norm = v.iter().map(|&x| x * x).sum::<f32>().sqrt();
+                if norm > 0.0 {
+                    for x in &mut v {
+                        *x /= norm;
+                    }
+                }
+                EmbeddingVector { index, vector: v }
+            })
+            .collect();
+        Ok(EmbeddingOutcome {
+            vectors,
+            prompt_tokens: 7,
+            cached_tokens: 2,
+        })
+    }
 }

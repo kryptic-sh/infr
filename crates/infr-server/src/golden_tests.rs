@@ -8,6 +8,7 @@
 mod accounting;
 mod chat;
 mod completions;
+mod embeddings;
 mod errors;
 mod facts;
 mod inputs;

@@ -2,11 +2,13 @@
 //! and what the slot records afterwards. `replay` builds the record-once plan, `chain` runs
 //! chunks of it, and `step` feeds one token.
 use super::build::BuildCx;
+use super::embed::EmbedAccum;
 use super::prefill::{PrefillCtx, batched_prefill};
 use super::setup::DevicePenalties;
 use super::{GatedPlan, PrefillTap, SessionBufs, resident_after_gen};
 use crate::sampling::abort_requested;
 use crate::seam::TokenEmbd;
+use crate::seam::job::EmbedTap;
 use crate::seam::routing::{RouteAsk, RouteBufs, RouteTap};
 use crate::{Config, EngineConfig, GenStats, PerLayerEmbd};
 use anyhow::{Result as AResult, anyhow};
@@ -44,6 +46,7 @@ pub(super) struct Drive<'a, 'r, F> {
     pub(super) h_out: Option<&'a mut Vec<f32>>,
     pub(super) prefill_logits: Option<&'a mut PrefillTap>,
     pub(super) route: Option<&'a mut crate::seam::routing::RouteTap<'r>>,
+    pub(super) embed: Option<EmbedTap<'a>>,
     pub(super) route_ask: Option<RouteAsk>,
     pub(super) moe_batched_ok: bool,
     pub(super) gpu_embed: bool,
@@ -131,6 +134,7 @@ struct DecodeState<'a> {
     constraint: Option<&'a mut crate::grammar::Constraint>,
     logits_out: Option<&'a mut Vec<f32>>,
     h_out: Option<&'a mut Vec<f32>>,
+    embed: Option<EmbedAccum>,
     /// Host-side mirror of `u_buf`'s 64 slots. `Backend::upload` has no partial-buffer/offset
     /// form, so setting one slot re-uploads the whole 256 bytes from this mirror — negligible cost.
     /// Positions monotonically increase and are consumed before their slot wraps (mod 64), so no
@@ -187,6 +191,7 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
         h_out,
         prefill_logits,
         mut route,
+        embed,
         route_ask,
         moe_batched_ok,
         gpu_embed,
@@ -259,6 +264,11 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
     // record-once-replay decision. Read once, above the loop.
     let prof_dec = ec.prof.stages;
 
+    let mut embed_acc = match &embed {
+        Some(tap) => Some(EmbedAccum::new(tap.pooling, ne, prompt.len())?),
+        None => None,
+    };
+    let is_embed = embed_acc.is_some();
     let decode_start = batched_prefill(PrefillCtx {
         be,
         c,
@@ -272,6 +282,7 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
         req,
         prefill_logits,
         route: route.as_deref_mut(),
+        embed: embed_acc.as_mut(),
         moe_batched_ok,
         gpu_embed,
         gpu_ple,
@@ -305,7 +316,7 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
     // more. They are not Metal's rules (Metal answers for itself, and also accepts plans its
     // static walk decodes with live positions). INFR_SEAM_REPLAY=0 forces the per-token path
     // (INFR_PROF_OPS per-op GPU timestamps work there; the replay path can't report them).
-    let dyn_replay = replays(be, c, ec, &caps, k_fmt, v_fmt, &h_out);
+    let dyn_replay = !is_embed && replays(be, c, ec, &caps, k_fmt, v_fmt, &h_out);
     // The routing tap's buffers for the per-token graphs (`RouteTap`), one row each: the
     // record-once plan and every per-token rebuild bind these, and each step uploads the
     // reference's selection into them and reads the router's own back.
@@ -383,13 +394,18 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
     let mut st = DecodeState {
         out: Vec::new(),
         cur: prompt.to_vec(),
-        logits: vec![0f32; c.vocab],
+        logits: if is_embed {
+            Vec::new()
+        } else {
+            vec![0f32; c.vocab]
+        },
         rng,
         step_rng_prev: rng,
         penalties,
         constraint,
         logits_out,
         h_out,
+        embed: embed_acc,
         u_ring_host: [0f32; 64],
         hist_host,
         written_end,
@@ -434,6 +450,9 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
     // explicit drop (as well as any `?` or unwind above) tears down the command buffer under the
     // baton without double-acquiring it.
     drop(ro);
+    if let (Some(tap), Some(acc)) = (embed, st.embed.take()) {
+        *tap.out = acc.finish();
+    }
     report_stages(prof, prof_dec, prompt.len(), &st);
     // Record what the KV cache now holds for the next turn's prefix diff, straight from the
     // per-step `last_written` bookkeeping (`resident_after_gen`): exactly the tokens whose KV rows
@@ -539,7 +558,11 @@ fn decode_loop<F: FnMut(u32)>(
         // t/s for qwen35moe UD quants). Only break once every prompt position but the frontier
         // has been processed (the frontier token stays un-fed at max_new == 0, matching the
         // batched-prefill path's plen-1 contract).
-        if st.out.len() >= max_new && pos + 1 >= prompt.len() {
+        if st.embed.is_some() {
+            if pos >= prompt.len() {
+                break;
+            }
+        } else if st.out.len() >= max_new && pos + 1 >= prompt.len() {
             break;
         }
         // Shutdown (SIGINT/SIGTERM), polled at the TOP of the loop as well as at the existing

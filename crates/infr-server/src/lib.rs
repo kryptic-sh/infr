@@ -18,6 +18,7 @@
 //!   POST /v1/messages/count_tokens -> { input_tokens }, without generating             (auth)
 //!   POST /v1/responses          -> OpenAI `response` (non-streamed; see `responses`)       (auth)
 //!   POST /v1/responses/input_tokens -> { object, input_tokens }, without generating        (auth)
+//!   POST /v1/embeddings         -> OpenAI `list` of embedding vectors                    (auth)
 //!
 //! Process-level limits bound a request: `serve.max_reply_tokens` (tokens per reply — see
 //! `clamp_max_tokens`) and `serve.request_timeout_secs` (per-request wall-clock deadline, covering
@@ -65,6 +66,7 @@ mod auth;
 mod chat;
 mod completions;
 mod drain;
+mod embeddings;
 mod error;
 mod failure;
 mod generator;
@@ -110,8 +112,8 @@ use chat::{chat_completions_handler, chat_input_tokens_handler};
 use error::{openai_event, openai_response, openai_status};
 use failure::{Failure, FailureKind, Logged};
 pub use generator::{
-    ChatGenerator, ChatOutcome, ContextLengthExceeded, Finish, FirstToken, PreparedRequest,
-    RequestedReply,
+    ChatGenerator, ChatOutcome, ContextLengthExceeded, EmbeddingInput, EmbeddingOutcome,
+    EmbeddingVector, Finish, FirstToken, PreparedRequest, RequestedReply,
 };
 use generator::{complete, generate};
 #[cfg(test)]
@@ -186,6 +188,11 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/completions",
             post(completions::completions_handler)
+                .route_layer(middleware::from_fn_with_state(state.clone(), require_auth)),
+        )
+        .route(
+            embeddings::EMBEDDINGS_PATH,
+            post(embeddings::embeddings_handler)
                 .route_layer(middleware::from_fn_with_state(state.clone(), require_auth)),
         )
         .layer(middleware::from_fn_with_state(

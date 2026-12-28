@@ -108,8 +108,14 @@ pub async fn run_unary<T: Send + 'static>(
         Ok(out) => Ok((out, deadline_hit)),
         Err(e) => {
             ctx.count.failed();
-            let failure = Failure::from_error(&e, input, req_id);
-            failure.report(req_id, &e);
+            let failure = if deadline_hit && e.is::<RequestCancelled>() {
+                tracing::warn!(req = req_id, "request deadline hit during execution");
+                FailureKind::Timeout("generating").into()
+            } else {
+                let f = Failure::from_error(&e, input, req_id);
+                f.report(req_id, &e);
+                f
+            };
             Err(failure)
         }
     }

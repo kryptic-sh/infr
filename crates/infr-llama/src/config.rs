@@ -39,6 +39,22 @@ pub const LLAMA4_ATTN_CHUNK: usize = 8192;
 /// the metadata parse. See [`Config::no_rope_step`].
 pub const SMOLLM3_NO_ROPE_STEP: usize = 4;
 
+/// How token hidden states are pooled into a single sequence embedding vector
+/// (`<arch>.pooling_type` in GGUF metadata, matching llama.cpp's `llama_pooling_type`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PoolingType {
+    /// 0: per-token embeddings (not pooled).
+    None,
+    /// 1: mean across all tokens.
+    Mean,
+    /// 2: first token (`CLS`, index 0).
+    Cls,
+    /// 3: last token (`index = len - 1`, used by Qwen3-Embedding).
+    Last,
+    /// 4: rerank classification head.
+    Rank,
+}
+
 /// `Default` is an ALL-ZERO placeholder, not a runnable model: [`Config::from_gguf`] is the only
 /// source of a real one. It exists so a test can name the two or three fields the arithmetic it is
 /// checking actually reads (`Config { n_layer: 48, n_kv: 8, ..Default::default() }`) instead of
@@ -514,6 +530,9 @@ pub struct Config {
     /// DeepSeek V2+ "lite" variant: `wq` present ⇒ lite (no wq_a/q_a_norm/wq_b). Detected by
     /// tensor presence, not GGUF key.
     pub is_lite: bool,
+    /// Sequence embedding pooling strategy declared in `<arch>.pooling_type`; `None` when absent
+    /// in the GGUF (causal decoders default to [`PoolingType::Last`] for embedding requests).
+    pub pooling_type: Option<PoolingType>,
     /// A bug a test planted in the graph this model builds ([`crate::SeamModel::plant`]); `None`
     /// from every parse. Exists only with the `mutations` feature.
     #[cfg(feature = "mutations")]
@@ -522,6 +541,12 @@ pub struct Config {
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Config {
+    /// The pooling strategy used when computing embeddings: the GGUF's `<arch>.pooling_type`
+    /// when declared, defaulting to [`PoolingType::Last`] for causal decoders that omit it.
+    pub fn effective_pooling_type(&self) -> PoolingType {
+        self.pooling_type.unwrap_or(PoolingType::Last)
+    }
+
     /// Whether `id` is an end-of-generation token for this model: in [`Config::eos_ids`] or equal
     /// to [`Config::eos`].
     pub fn is_eos(&self, id: u32) -> bool {

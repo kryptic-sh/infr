@@ -1,6 +1,7 @@
 //! The batched prefill: the un-cached suffix in chunks, chunk-major or layer-major, up to the last
 //! prompt token, which the decode loop feeds.
 use super::build::{BuildArgs, BuildCx, build_graph};
+use super::embed::EmbedAccum;
 use super::{DecodeHandles, PrefillTap, SessionBufs, bind_layer_io, upload_step_i32};
 use crate::seam::routing::RouteBufs;
 use crate::seam::{TokenEmbd, e2b_ipl_rows};
@@ -26,6 +27,7 @@ pub(super) struct PrefillCtx<'a, 'r> {
     pub(super) req: Option<&'a crate::sampling::RequestCtx>,
     pub(super) prefill_logits: Option<&'a mut PrefillTap>,
     pub(super) route: Option<&'a mut crate::seam::routing::RouteTap<'r>>,
+    pub(super) embed: Option<&'a mut EmbedAccum>,
     pub(super) moe_batched_ok: bool,
     pub(super) gpu_embed: bool,
     pub(super) gpu_ple: bool,
@@ -498,7 +500,7 @@ fn dispatch(
         build,
         ..
     } = *cx;
-    let (prefill_logits, route) = (&mut cx.prefill_logits, &mut cx.route);
+    let (prefill_logits, route, embed) = (&mut cx.prefill_logits, &mut cx.route, &mut cx.embed);
     let (written_end, prompt_t) = (&mut *cx.written_end, &mut *cx.prompt_t);
     let Turn {
         start_pos: cstart,
@@ -510,7 +512,7 @@ fn dispatch(
         .as_ref()
         .expect("the chunk's buffers were just materialized");
     let pf_t0 = std::time::Instant::now();
-    // HEADLESS build (`logits_rows == 0`): nothing ever consumes a prefill
+    // HEADLESS build (`logits_rows == 0 && h_rows == 0`): nothing ever consumes a prefill
     // chunk's logits — the decode loop (`decode.rs`) feeds the LAST prompt token
     // itself and samples from its own fresh logits — so the LM-head tail
     // (whole-chunk output_norm, last-row Copy, vocab-wide Linear, Softcap) is
@@ -524,6 +526,10 @@ fn dispatch(
     // ends the stack: a partial span has no finished residual to run it on.
     let head_rows = match &prefill_logits {
         Some(tap) if span.end == c.n_layer => tap.rows.head_rows(cstart, ch.m),
+        _ => 0,
+    };
+    let embed_h_rows = match &embed {
+        Some(acc) if span.end == c.n_layer => acc.prefill_h_rows(cstart, ch.m),
         _ => 0,
     };
     if let Some(tap) = prefill_logits
@@ -541,7 +547,7 @@ fn dispatch(
             denoise: false,
             gpu_sc: None,
             dyn_sc_scale: false,
-            h_tap: false,
+            h_rows: embed_h_rows,
             gpu_argmax: false,
             gpu_sample: false,
             gpu_penalties: false,
@@ -593,6 +599,17 @@ fn dispatch(
     if let Some((lg, out)) = &pf_logits {
         pf_b.bind(*lg, out.target());
     }
+    let pf_h_buf = if embed_h_rows > 0 {
+        Some(
+            be.alloc(embed_h_rows * cx.ne * 4, BufferUsage::Readback)
+                .map_err(|e| anyhow!("{e}"))?,
+        )
+    } else {
+        None
+    };
+    if let (Some(ho), Some(hb)) = (pf_h.h_out, &pf_h_buf) {
+        pf_b.bind(ho, hb.as_ref());
+    }
     *written_end = (*written_end).max(cstart + ch.m);
     be.execute(pf_plan.as_ref(), &pf_b)?;
     if let (Some(bufs), Some(tap)) = (&pf_route, route.as_deref_mut()) {
@@ -604,6 +621,12 @@ fn dispatch(
         out.read(be, &mut tap.logits[at..])?;
         tap.positions
             .extend(cstart + ch.m - head_rows..cstart + ch.m);
+    }
+    if let (Some(acc), Some(hb)) = (embed.as_deref_mut(), &pf_h_buf) {
+        let mut buf = vec![0.0f32; embed_h_rows * cx.ne];
+        be.download(hb.as_ref(), bytemuck::cast_slice_mut(&mut buf))
+            .map_err(|e| anyhow!("{e}"))?;
+        acc.push_rows(&buf, cstart);
     }
     // INFR_PROF_STAGES: split the per-dispatch prefill wall time into host graph
     // build, plan compile, and execute (record + submit + GPU) — where a small-batch

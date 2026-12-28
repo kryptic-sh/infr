@@ -338,4 +338,64 @@ impl SeamModel {
             Ok((generated, stats))
         })
     }
+
+    /// Sequence embedding in one of `session`'s slots on the CPU backend; returns `(vector, n_cached)`.
+    pub(crate) fn embed_cpu_session_ids(
+        &self,
+        session: &mut CpuSession,
+        tokens: &[u32],
+        req: Option<&crate::sampling::RequestCtx>,
+    ) -> Result<(Vec<f32>, usize)> {
+        self.with_cpu(|res| {
+            session.pool.retain_on(res.bound.as_ref());
+            let ctx = crate::seam::one_shot_ctx(&self.cfg, &self.ecfg);
+            if tokens.len() >= ctx {
+                return Err(crate::ContextOverflow {
+                    prompt: tokens.len(),
+                    r#gen: 0,
+                    max_ctx: ctx,
+                }
+                .into());
+            }
+            let need = reply_rows(tokens.len(), 0, ctx);
+            let (k_fmt, v_fmt) = crate::seam::kv_session_fmts(&self.cfg, &self.ecfg, "cpu")?;
+            let mut room = CpuRoom {
+                available: session.available,
+                arena: res.store.as_ref().map_or(0, |s| s.unwritten_bytes() as u64),
+                k_fmt,
+                v_fmt,
+                ring: crate::seam::kv_ring_for(&self.cfg, &self.ecfg, k_fmt, v_fmt),
+                ubatch: crate::seam::ubatch_rows(&self.ecfg),
+                need,
+                ctx,
+            };
+            let pool = &mut session.pool;
+            let i = pool.pick_with(
+                &res.be,
+                &self.cfg,
+                &self.ecfg,
+                tokens,
+                req.and_then(|r| r.tenant()),
+                &mut room,
+            )?;
+            let want_ctx = match pool.slots[i] {
+                Some(_) => need,
+                None => room
+                    .make_room(&res.be, &self.cfg, &mut pool.slots, &pool.last_used, i)
+                    .unwrap_or(need),
+            };
+            crate::seam::embed_dense_cpu_session(
+                res,
+                &self.gguf,
+                &self.cfg,
+                &self.ecfg,
+                self.embd(),
+                self.per_layer_embd.as_ref(),
+                tokens,
+                req,
+                &mut pool.slots[i],
+                want_ctx,
+            )
+        })
+    }
 }

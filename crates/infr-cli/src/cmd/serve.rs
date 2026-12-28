@@ -4,6 +4,10 @@
 #[path = "serve/chat_system_tests.rs"]
 mod chat_system_tests;
 mod constrained;
+mod embeddings;
+#[cfg(test)]
+#[path = "serve/embeddings_tests.rs"]
+mod embeddings_tests;
 mod generator;
 #[cfg(test)]
 #[path = "serve/messages_tests.rs"]
@@ -20,6 +24,7 @@ mod thinking;
 mod thinking_tests;
 
 use crate::*;
+use embeddings::{PreparedEmbeddings, prepare_embeddings_for_server, run_embeddings};
 use generator::{GenBackend, ParallelGenerator, SeamGenerator};
 use prepare::{Prepared, PreparedCompletion, prepare_completion_for_server, prepare_for_server};
 use reply::{run_chat, run_completion, run_completion_tokens, run_prepared};

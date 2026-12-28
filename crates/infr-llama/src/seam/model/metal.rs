@@ -114,6 +114,37 @@ impl SeamModel {
         Ok(stats)
     }
 
+    /// Sequence embedding through a persistent Metal session; returns `(vector, n_cached)`.
+    #[cfg(target_os = "macos")]
+    pub fn embed_metal_session_ids(
+        &self,
+        session: &mut DenseMetalSession,
+        tokens: &[u32],
+        req: Option<&crate::sampling::RequestCtx>,
+    ) -> Result<(Vec<f32>, usize)> {
+        let slot = session.pool.pick(
+            &session.be,
+            &self.cfg,
+            &session.cfg,
+            tokens,
+            req.and_then(|r| r.tenant()),
+        )?;
+        let res = crate::seam::embed_dense_metal_session(
+            &session.be,
+            &self.gguf,
+            &self.cfg,
+            &session.cfg,
+            self.embd(),
+            self.per_layer_embd.as_ref(),
+            tokens,
+            &mut session.pool.slots[slot],
+            session.max_ctx,
+            req,
+        );
+        session.refresh_max_ctx(slot);
+        res
+    }
+
     /// Greedy generation on the reference **Metal** backend through the agnostic seam (the
     /// Apple-GPU twin of [`generate_cpu`](Self::generate_cpu)): weights are uploaded to Metal
     /// buffers, the per-token [`infr_core::graph::Graph`] is compiled + executed by `MetalBackend`,

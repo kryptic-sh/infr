@@ -152,6 +152,23 @@ impl ChatModel for MetalSeamChat {
             |p| on_piece(p),
         )
     }
+
+    fn supports_embeddings(&self) -> bool {
+        true
+    }
+
+    fn embed_ids_with_stats(
+        &mut self,
+        tokens: &[u32],
+        req: Option<&crate::sampling::RequestCtx>,
+    ) -> Result<(Vec<f32>, usize)> {
+        self.ensure_session()?;
+        self.model.embed_metal_session_ids(
+            self.session.as_mut().expect("ensure_session opened it"),
+            tokens,
+            req,
+        )
+    }
 }
 
 /// Speculative Metal chat (`INFR_SPEC_DRAFT=<gguf>`): TARGET model verified decode with a small

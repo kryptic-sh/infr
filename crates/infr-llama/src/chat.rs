@@ -243,6 +243,35 @@ pub trait ChatModel {
     ) -> Result<GenStats> {
         Err(crate::grammar::ConstraintUnsupported.into())
     }
+
+    /// Whether [`embed_ids`](Self::embed_ids) works on this backend.
+    fn supports_embeddings(&self) -> bool {
+        false
+    }
+
+    /// Compute an L2-normalized embedding vector for `text`.
+    fn embed(&mut self, text: &str) -> Result<Vec<f32>> {
+        let tokens = self.render_model().encode_for_embedding(text)?;
+        self.embed_ids(&tokens)
+    }
+
+    /// Compute an L2-normalized embedding vector for `tokens`.
+    fn embed_ids(&mut self, tokens: &[u32]) -> Result<Vec<f32>> {
+        self.embed_ids_with_stats(tokens, None).map(|(v, _)| v)
+    }
+
+    /// Compute an L2-normalized embedding vector for `tokens` with optional request context,
+    /// returning `(vector, cached_tokens)`.
+    fn embed_ids_with_stats(
+        &mut self,
+        _tokens: &[u32],
+        _req: Option<&crate::sampling::RequestCtx>,
+    ) -> Result<(Vec<f32>, usize)> {
+        Err(crate::EmbeddingsUnsupported(
+            "this backend does not support sequence embeddings".into(),
+        )
+        .into())
+    }
 }
 
 /// Drop a lazily-opened seam session's materialized tokens, if it has been opened yet — the body

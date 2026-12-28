@@ -582,6 +582,11 @@ impl SeamModel {
             .to_vec())
     }
 
+    /// Tokenize `text` for embeddings using the GGUF's `add_bos_token` / `add_eos_token` rules.
+    pub fn encode_for_embedding(&self, text: &str) -> Result<Vec<u32>> {
+        crate::tokenizer::encode_with_gguf_specials(&self.gguf, &self.tokenizer, self.cfg.eos, text)
+    }
+
     /// Raw tokenizer accessor for callers outside this module that need incremental detok (the
     /// diffusion decode loop) via the shared [`crate::stream_reply`] helper.
     pub(crate) fn tokenizer(&self) -> &Tokenizer {

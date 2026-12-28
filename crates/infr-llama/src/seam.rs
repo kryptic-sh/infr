@@ -47,7 +47,7 @@ mod verify;
 mod weights;
 pub(crate) mod wshape;
 
-pub(crate) use job::ForwardJob;
+pub(crate) use job::{EmbedTap, ForwardJob};
 pub use routing::Routing;
 pub(crate) use runner::generate_dense_backend;
 pub(crate) use runner::{is_norm_weight, widen_to_f32_bytes};
@@ -477,6 +477,78 @@ pub(crate) fn generate_dense_cpu_session(
     out
 }
 
+/// Sequence embedding on the CPU backend through a caller-held [`SeamKv`]: skips the LM head
+/// matmul, pools per `cfg.effective_pooling_type()`, and L2-normalizes the `[n_embd]` vector.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the run, handed on to the runner"
+)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn embed_dense_cpu_session(
+    res: &mut CpuResident,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    tokens: &[u32],
+    req: Option<&crate::sampling::RequestCtx>,
+    state: &mut Option<SeamKv>,
+    want_ctx: usize,
+) -> AResult<(Vec<f32>, usize)> {
+    let mut vec_out = Vec::new();
+    let pooling = cfg.effective_pooling_type();
+    let out = {
+        let bind = cpu_bind_with(
+            &res.be,
+            res.store.clone(),
+            cfg.moe.as_ref().map(|m| m.n_expert),
+        );
+        runner::generate_dense_backend_bound(
+            &res.be,
+            &bind,
+            g,
+            cfg,
+            ec,
+            token_embd,
+            ple,
+            tokens,
+            0,
+            |_| {},
+            state,
+            want_ctx,
+            ForwardJob {
+                prebound: res.bound.as_ref(),
+                req,
+                embed: Some(EmbedTap {
+                    pooling,
+                    out: &mut vec_out,
+                }),
+                ..Default::default()
+            },
+        )
+    };
+    match (&res.bound, &*state) {
+        (None, _) => res.bound = state.as_ref().map(SeamKv::bound),
+        (Some(b), Some(kv)) => debug_assert!(
+            kv.shares(b),
+            "the embedding bound its own weights beside the resident's"
+        ),
+        (Some(_), None) => {}
+    }
+    res.be.release_pool();
+    if let Some(store) = &res.store {
+        if let Err(e) = store.flush_trace() {
+            tracing::warn!("[host pager] {e}");
+        }
+        if ec.paging.stats {
+            report_host_paging(store);
+        }
+    }
+    let (_, stats) = out?;
+    Ok((vec_out, stats.n_cached))
+}
+
 /// GPU seam runner: the SAME dense forward as [`generate_dense_cpu`], but on the Vulkan backend
 /// through the agnostic [`Graph`] adapter (weights padded + uploaded to VRAM instead of
 /// mmap-mapped). This is the end-to-end GPU parity/perf path — running it and diffing the CPU
@@ -587,6 +659,62 @@ pub(crate) fn generate_dense_vulkan_session(
     Ok(out)
 }
 
+/// Sequence embedding on the Vulkan seam through a caller-held [`SeamKv`]: skips the LM head
+/// matmul, pools per `cfg.effective_pooling_type()`, and L2-normalizes the `[n_embd]` vector.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the run, handed on to the runner"
+)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn embed_dense_vulkan_session(
+    vk: &infr_vulkan::VulkanBackend,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    tokens: &[u32],
+    state: &mut Option<SeamKv>,
+    want_ctx: usize,
+    req: Option<&crate::sampling::RequestCtx>,
+) -> AResult<(Vec<f32>, usize)> {
+    debug_assert_scope_for(vk);
+    pin_model_chunk_cap(cfg, vk);
+    let bind = if state.is_some() {
+        warm_binder()
+    } else {
+        let _gp = req.and_then(|r| r.gate_pass());
+        vulkan_moe_binder(vk, g, cfg, ec, true, want_ctx)?
+    };
+    let mut vec_out = Vec::new();
+    let pooling = cfg.effective_pooling_type();
+    let (_, stats) = generate_dense_backend(
+        vk,
+        &*bind,
+        g,
+        cfg,
+        ec,
+        token_embd,
+        ple,
+        tokens,
+        0,
+        |_| {},
+        state,
+        want_ctx,
+        ForwardJob {
+            req,
+            embed: Some(EmbedTap {
+                pooling,
+                out: &mut vec_out,
+            }),
+            ..Default::default()
+        },
+    )?;
+    vk.print_moe_pager_stats();
+    vk.print_dense_pager_stats();
+    Ok((vec_out, stats.n_cached))
+}
+
 /// Metal seam runner: the SAME dense forward as [`generate_dense_cpu`], on the reference Metal
 /// backend through the agnostic [`Graph`](infr_core::graph::Graph). Weights are uploaded to Metal
 /// buffers in their NATIVE GGUF dtype (the backend dequantizes lazily in its own `bytes_to_f32`,
@@ -666,6 +794,52 @@ pub(crate) fn generate_dense_metal_session(
             ..Default::default()
         },
     )
+}
+
+/// Sequence embedding on the Metal seam through a caller-held [`SeamKv`].
+#[cfg(target_os = "macos")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the run, handed on to the runner"
+)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn embed_dense_metal_session(
+    mtl: &infr_metal::MetalBackend,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    tokens: &[u32],
+    state: &mut Option<SeamKv>,
+    want_ctx: usize,
+    req: Option<&crate::sampling::RequestCtx>,
+) -> AResult<(Vec<f32>, usize)> {
+    let mut vec_out = Vec::new();
+    let pooling = cfg.effective_pooling_type();
+    let (_, stats) = generate_dense_backend(
+        mtl,
+        &metal_upload_bind(mtl),
+        g,
+        cfg,
+        ec,
+        token_embd,
+        ple,
+        tokens,
+        0,
+        |_| {},
+        state,
+        want_ctx,
+        ForwardJob {
+            req,
+            embed: Some(EmbedTap {
+                pooling,
+                out: &mut vec_out,
+            }),
+            ..Default::default()
+        },
+    )?;
+    Ok((vec_out, stats.n_cached))
 }
 
 /// Weight bytes handed to a binder: a zero-copy mmap slice (the normal case), or an owned

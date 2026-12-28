@@ -105,9 +105,10 @@ pub(super) fn run_step(
             .map_err(|e| anyhow!("{e}"))?;
     }
 
+    let is_embed = st.embed.is_some();
     // Only sample once we're past the prompt (decode position = last prompt token onward).
-    let is_decode = pos + 1 >= prompt.len();
-    let use_gpu_sample = gpu_sample && !force_host_sample;
+    let is_decode = !is_embed && pos + 1 >= prompt.len();
+    let use_gpu_sample = !is_embed && gpu_sample && !force_host_sample;
     // GPU stochastic sampling: draw this step's uniform from the SAME xorshift stream the
     // host sampler would consume, into both slots a sampler may read (`seed_step_uniform`).
     // Only frontier rows sample, matching the host path's rng consumption exactly. Save `rng`
@@ -127,10 +128,12 @@ pub(super) fn run_step(
     // step can emit several deterministically-forced tokens at once — they're queued onto
     // `cur` and the following iterations just feed them (no sampling) until the frontier.
     let at_frontier = pos + 1 == st.cur.len();
-    // MTP h-tap (issue #33): only the frontier row is ever sampled/downloaded as
-    // logits — same row `h_out` (when requested) captures. `replays` already excludes
-    // `h_out.is_some()` (see its doc), so this is always the rebuild (`else`) branch below.
-    let want_h = st.h_out.is_some() && is_decode && at_frontier;
+    // MTP h-tap (issue #33) or sequence embedding extraction: capture post-`output_norm` hidden
+    // state on the requested step(s).
+    let want_h = match &st.embed {
+        Some(acc) => acc.wants_step(pos),
+        None => st.h_out.is_some() && is_decode && at_frontier,
+    };
     let h_tap_buf = if want_h {
         Some(
             be.alloc(ne * 4, BufferUsage::Readback)
@@ -153,7 +156,8 @@ pub(super) fn run_step(
         exec_el = t_exec.elapsed();
         ro_copy_logits_to_host
     } else {
-        let copy_logits_to_host = host_logits.host_copy_target().is_some()
+        let copy_logits_to_host = !is_embed
+            && host_logits.host_copy_target().is_some()
             && is_decode
             && at_frontier
             && !(gpu_argmax || use_gpu_sample);
@@ -162,14 +166,14 @@ pub(super) fn run_step(
             BuildArgs {
                 batch: 1,
                 start_pos: pos,
-                logits_rows: 1,
+                logits_rows: if is_embed { 0 } else { 1 },
                 denoise: false,
                 gpu_sc: None,
                 dyn_sc_scale: false,
-                h_tap: want_h,
-                gpu_argmax,
+                h_rows: usize::from(want_h),
+                gpu_argmax: !is_embed && gpu_argmax,
                 gpu_sample: use_gpu_sample,
-                gpu_penalties,
+                gpu_penalties: !is_embed && gpu_penalties,
                 copy_logits_to_host,
                 use_ids: gpu_embed,
                 mtp_verify: false, // ordinary per-token decode, not MTP verify
@@ -188,10 +192,9 @@ pub(super) fn run_step(
             bufs.bind(&mut b, &h.route);
         }
         bind_layer_io(&mut b, &h, 0..c.n_layer, &bufs, &step_bufs[..]);
-        b.bind(
-            h.logits.expect("decode build has logits"),
-            host_logits.target(),
-        );
+        if let Some(lg) = h.logits {
+            b.bind(lg, host_logits.target());
+        }
         if let Some(lh) = h.logits_host {
             b.bind(
                 lh,
@@ -273,6 +276,17 @@ pub(super) fn take_token<F: FnMut(u32)>(
         ..
     } = *cx;
     let SessionBufs { host_logits, .. } = bufs;
+    if let Some(acc) = st.embed.as_mut() {
+        let pos = st.last_written.expect("run_step wrote last_written");
+        if let Some(hb) = &ran.h_tap_buf {
+            let mut hrow = vec![0f32; ne];
+            be.download(hb.as_ref(), bytemuck::cast_slice_mut(&mut hrow))
+                .map_err(|e| anyhow!("{e}"))?;
+            acc.push_rows(&hrow, pos);
+        }
+        st.prompt_t += ran.step_t0.elapsed();
+        return Ok(pos + 1 >= cx.prompt.len());
+    }
     if ran.is_decode && ran.at_frontier {
         let use_gpu_sample = gpu_sample && !ran.force_host_sample;
         // GPU-sampled paths (argmax or stochastic): skip the [vocab] logits download

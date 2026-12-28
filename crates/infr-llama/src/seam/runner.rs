@@ -47,6 +47,7 @@ mod decode;
 mod deltanet;
 mod denoise;
 mod dsv4;
+mod embed;
 mod ffn;
 mod handles;
 mod layer;
@@ -409,11 +410,42 @@ pub fn generate_dense_backend_bound(
         req,
         prefill_logits,
         route,
+        embed,
     }: ForwardJob<'_, '_>,
 ) -> AResult<(Vec<u32>, GenStats)> {
     let c = cfg;
     refuse_unimplemented_arch_on(c, be.name())?;
     refuse_qwen4exp_ctx(c, want_ctx)?;
+    if let Some(tap) = embed.as_ref() {
+        if c.diffusion_gemma {
+            return Err(crate::EmbeddingsUnsupported(
+                "embeddings are not supported on diffusion-gemma models".into(),
+            )
+            .into());
+        }
+        if matches!(
+            tap.pooling,
+            crate::PoolingType::None | crate::PoolingType::Rank
+        ) {
+            return Err(crate::EmbeddingsUnsupported(format!(
+                "embedding pooling_type {:?} is not supported",
+                tap.pooling
+            ))
+            .into());
+        }
+        if verify.is_some()
+            || denoise_req.is_some()
+            || constraint.is_some()
+            || logits_out.is_some()
+            || h_out.is_some()
+            || prefill_logits.is_some()
+            || route.is_some()
+        {
+            return Err(anyhow!(
+                "embedding extraction cannot be combined with generation hooks"
+            ));
+        }
+    }
     let route_ask = route.as_deref().map(|t| RouteAsk {
         forced: t.forced.is_some(),
         scores: t.scores,
@@ -628,6 +660,16 @@ pub fn generate_dense_backend_bound(
     // caller — so `start`/`cached` are left untouched: the denoise guards in `session_start` and
     // `settle_start` make both a no-op). `P` for the denoise graph is this, NOT `start`.
     let denoise_p = cached.len();
+    // Mean and Cls pooling need post-output_norm hidden states starting at position 0, so do not
+    // skip a cached prefix on those modes.
+    if embed
+        .as_ref()
+        .is_some_and(|e| e.pooling != crate::PoolingType::Last)
+    {
+        cached.clear();
+        *written_end = 0;
+        crate::seam::weights::invalidate_delta(mtp_delta_ckpt);
+    }
     let start = settle_start(SlotStartCtx {
         be,
         c,
@@ -780,6 +822,7 @@ pub fn generate_dense_backend_bound(
         h_out,
         prefill_logits,
         route,
+        embed,
         route_ask,
         moe_batched_ok,
         gpu_embed,

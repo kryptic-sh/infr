@@ -20,7 +20,7 @@ pub(super) struct BuildArgs {
     pub(super) denoise: bool,
     pub(super) gpu_sc: Option<bool>,
     pub(super) dyn_sc_scale: bool,
-    pub(super) h_tap: bool,
+    pub(super) h_rows: usize,
     pub(super) gpu_argmax: bool,
     pub(super) gpu_sample: bool,
     pub(super) gpu_penalties: bool,
@@ -163,7 +163,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         logits_rows,
         denoise,
         gpu_sc,
-        h_tap,
+        h_rows,
         gpu_argmax,
         gpu_sample,
         gpu_penalties,
@@ -359,7 +359,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         ne,
         eps,
         logits_rows,
-        h_tap,
+        h_rows,
         copy_logits_to_host,
         gpu_argmax,
         gpu_sample,
@@ -425,6 +425,7 @@ fn layer_span(bx: &BuildCx<'_>, args: &BuildArgs) -> LayerSpan {
     let BuildCx { c, e2b, .. } = *bx;
     let BuildArgs {
         logits_rows,
+        h_rows,
         copy_logits_to_host,
         ref span,
         ..
@@ -433,12 +434,12 @@ fn layer_span(bx: &BuildCx<'_>, args: &BuildArgs) -> LayerSpan {
         Some(r) => (r.start, r.end),
         None => (0, c.n_layer),
     };
-    // A partial span's last layer is not `output_norm`'s input, so an LM head over it would be
+    // A partial span's last layer is not `output_norm`'s input, so a tail head over it would be
     // reading a half-computed residual stream. Every span caller is headless by construction
     // (batched prefill); this is the guard that keeps it that way.
     assert!(
-        l_end == c.n_layer || logits_rows == 0,
-        "a partial layer span cannot carry the LM head (logits_rows={logits_rows})"
+        l_end == c.n_layer || (logits_rows == 0 && h_rows == 0),
+        "a partial layer span cannot carry the tail head (logits_rows={logits_rows}, h_rows={h_rows})"
     );
     assert!(
         !copy_logits_to_host || logits_rows > 0,

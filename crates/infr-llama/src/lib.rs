@@ -43,7 +43,7 @@ pub mod mutation;
 pub mod parallel;
 pub mod sampling;
 pub mod tolerance;
-pub use config::{Config, MoeConfig, trained_context};
+pub use config::{Config, MoeConfig, PoolingType, trained_context};
 
 /// The ENGINE configuration ([`infr_core::config::Config`]), re-exported under a name that cannot
 /// be confused with this crate's own MODEL [`Config`] (the GGUF-derived architecture description).
@@ -91,6 +91,48 @@ impl std::fmt::Display for ContextOverflow {
 }
 
 impl std::error::Error for ContextOverflow {}
+
+/// Embeddings are not supported by this model or backend (e.g. `pooling_type = none` or `rank`,
+/// or diffusion/speculative backends).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddingsUnsupported(pub String);
+
+impl std::fmt::Display for EmbeddingsUnsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for EmbeddingsUnsupported {}
+
+/// L2-normalize `v` in place using `f64` accumulation; leaves an all-zero vector unchanged.
+pub fn l2_normalize(v: &mut [f32]) {
+    let sum_sq: f64 = v.iter().map(|&x| f64::from(x) * f64::from(x)).sum();
+    let norm = sum_sq.sqrt();
+    if norm > 0.0 {
+        let inv = 1.0 / norm;
+        for x in v {
+            *x = (f64::from(*x) * inv) as f32;
+        }
+    }
+}
+
+/// Truncate an embedding vector to Matryoshka `dimensions` and re-normalize L2 in place.
+///
+/// # Errors
+///
+/// Returns an error if `dimensions == 0` or `dimensions > v.len()`.
+pub fn truncate_and_l2_normalize(v: &mut Vec<f32>, dimensions: usize) -> anyhow::Result<()> {
+    if dimensions == 0 || dimensions > v.len() {
+        anyhow::bail!(
+            "dimensions must be between 1 and {}, got {dimensions}",
+            v.len()
+        );
+    }
+    v.truncate(dimensions);
+    l2_normalize(v);
+    Ok(())
+}
 
 /// Per-turn generation timing, the same on every backend. `prompt_secs` = prefill (time to first
 /// token), `decode_secs` = generation.

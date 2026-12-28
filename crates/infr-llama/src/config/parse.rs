@@ -18,7 +18,7 @@ use super::refusals::{
     refuse_unapplied_weight_scales,
 };
 use super::rope::{RopeScaling, rope_dimension_count};
-use super::{Config, LLAMA4_ATTN_CHUNK, MoeConfig};
+use super::{Config, LLAMA4_ATTN_CHUNK, MoeConfig, PoolingType};
 use crate::yarn::Yarn;
 use crate::{check_per_layer_len, meta_f64, meta_u64, meta_value_kind};
 use anyhow::{Context, Result, bail};
@@ -968,6 +968,18 @@ impl Config {
         refuse_unapplied_weight_scales(g, &arch, gemma4_moe || diffusion_gemma)?;
         let qkv_bias = qkv_projection_biases(g, &arch, n_layer)?;
         let attn_output_bias = attn_output_biases(g, &arch, n_layer)?;
+        let pooling_type = match meta_u64(g, &mk("pooling_type"))? {
+            None => None,
+            Some(0) => Some(PoolingType::None),
+            Some(1) => Some(PoolingType::Mean),
+            Some(2) => Some(PoolingType::Cls),
+            Some(3) => Some(PoolingType::Last),
+            Some(4) => Some(PoolingType::Rank),
+            Some(other) => bail!(
+                "{} = {other} is not supported (expected 0=none, 1=mean, 2=cls, 3=last, 4=rank)",
+                mk("pooling_type")
+            ),
+        };
         // See `Config::faithful_ctx_limit`.
         let ctx_limit = if llama4 && no_rope_step > 0 {
             Some(LLAMA4_ATTN_CHUNK - 1)
@@ -1110,6 +1122,7 @@ impl Config {
             rope_yarn_attn_factor,
             rope_linear_factor,
             is_lite,
+            pooling_type,
             #[cfg(feature = "mutations")]
             planted: None,
         };

@@ -41,6 +41,8 @@ pub(super) struct SeamGenerator {
     /// generation holds the model (a lazily opened session only knows its size once open), so a
     /// request can be measured against it without waiting on the model's lock.
     pub(super) max_prompt: std::sync::atomic::AtomicUsize,
+    pub(super) embeds: bool,
+    pub(super) embd_dim: Option<usize>,
 }
 
 impl SeamGenerator {
@@ -53,10 +55,19 @@ impl SeamGenerator {
         backend: &'static str,
         cfg: Arc<Config>,
     ) -> anyhow::Result<Self> {
-        let vocab = model.render_model().config().vocab;
+        let model_cfg = model.render_model().config();
+        let vocab = model_cfg.vocab;
+        let embd_dim = model_cfg.n_embd;
+        let pooling_ok = !matches!(
+            model_cfg.pooling_type,
+            Some(infr_llama::PoolingType::None | infr_llama::PoolingType::Rank)
+        );
         let renderer = infr_llama::chat::OaiRenderer::open_with_tokenizer(gguf_path, tok, cfg)?;
         let watch = infr_llama::WeightWatch::open_model(gguf_path)?;
-        Ok(Self::from_parts(model, renderer, watch, backend, vocab))
+        let mut out = Self::from_parts(model, renderer, watch, backend, vocab);
+        out.embeds &= pooling_ok;
+        out.embd_dim = Some(embd_dim);
+        Ok(out)
     }
 
     pub(super) fn from_parts(
@@ -73,6 +84,8 @@ impl SeamGenerator {
             constrains: model.supports_constraint(),
             logprobs: model.supports_logprobs(),
             max_prompt: model.max_prompt_tokens().unwrap_or(0).into(),
+            embeds: model.supports_embeddings(),
+            embd_dim: None,
             model: std::sync::Mutex::new(model),
             renderer,
             watch,
@@ -127,6 +140,8 @@ pub(super) struct ParallelGenerator {
     watch: infr_llama::WeightWatch,
     /// The model's logits row length, as for [`SeamGenerator`].
     vocab: usize,
+    embeds: bool,
+    embd_dim: usize,
 }
 
 impl ParallelGenerator {
@@ -137,8 +152,18 @@ impl ParallelGenerator {
         engine: infr_llama::parallel::ParallelSeam,
         cfg: Arc<Config>,
     ) -> anyhow::Result<Self> {
+        let model_cfg = engine.model().config();
+        let vocab = model_cfg.vocab;
+        let embd_dim = model_cfg.n_embd;
+        let embeds = !model_cfg.diffusion_gemma
+            && !matches!(
+                model_cfg.pooling_type,
+                Some(infr_llama::PoolingType::None | infr_llama::PoolingType::Rank)
+            );
         Ok(Self {
-            vocab: engine.model().config().vocab,
+            vocab,
+            embeds,
+            embd_dim,
             engine,
             renderer: infr_llama::chat::OaiRenderer::open_with_tokenizer(gguf_path, tok, cfg)?,
             watch: infr_llama::WeightWatch::open_model(gguf_path)?,
@@ -190,6 +215,33 @@ pub(super) trait GenBackend: Send + Sync {
 
     /// The longest prompt `generate` accepts, if known without waiting on a generation.
     fn max_prompt_tokens(&self) -> Option<usize>;
+
+    /// Vocabulary size for token-id bounds checking.
+    fn vocab_size(&self) -> usize {
+        0
+    }
+
+    /// Whether this backend supports sequence embeddings.
+    fn supports_embeddings(&self) -> bool {
+        false
+    }
+
+    /// Hidden embedding width (`n_embd`), if known without waiting on a generation.
+    fn embedding_dim(&self) -> Option<usize> {
+        None
+    }
+
+    /// Compute one L2-normalized embedding vector for `tokens`, returning `(vector, cached_tokens)`.
+    fn embed_ids_with_stats(
+        &self,
+        _tokens: &[u32],
+        _req: &infr_llama::sampling::RequestCtx,
+    ) -> anyhow::Result<(Vec<f32>, usize)> {
+        Err(
+            infr_llama::EmbeddingsUnsupported("this backend does not support embeddings".into())
+                .into(),
+        )
+    }
 
     fn generate(
         &self,
@@ -256,6 +308,29 @@ impl GenBackend for SeamGenerator {
             0 => None,
             n => Some(n),
         }
+    }
+
+    fn vocab_size(&self) -> usize {
+        self.vocab
+    }
+
+    fn supports_embeddings(&self) -> bool {
+        self.embeds
+    }
+
+    fn embedding_dim(&self) -> Option<usize> {
+        self.embd_dim
+    }
+
+    fn embed_ids_with_stats(
+        &self,
+        tokens: &[u32],
+        req: &infr_llama::sampling::RequestCtx,
+    ) -> anyhow::Result<(Vec<f32>, usize)> {
+        let mut model = lock_recovered(&self.model);
+        let out = model.embed_ids_with_stats(tokens, Some(req));
+        self.note(&**model);
+        out
     }
 
     fn generate(
@@ -348,6 +423,26 @@ impl GenBackend for ParallelGenerator {
     /// The runner keeps one row of a slot for the first reply token (see `reply_budget`).
     fn max_prompt_tokens(&self) -> Option<usize> {
         Some(self.engine.max_ctx().saturating_sub(1))
+    }
+
+    fn vocab_size(&self) -> usize {
+        self.vocab
+    }
+
+    fn supports_embeddings(&self) -> bool {
+        self.embeds
+    }
+
+    fn embedding_dim(&self) -> Option<usize> {
+        Some(self.embd_dim)
+    }
+
+    fn embed_ids_with_stats(
+        &self,
+        tokens: &[u32],
+        req: &infr_llama::sampling::RequestCtx,
+    ) -> anyhow::Result<(Vec<f32>, usize)> {
+        self.engine.embed_ids_with_stats(tokens, req)
     }
 
     fn generate(
@@ -546,6 +641,50 @@ impl infr_server::ChatGenerator for SeamGenerator {
             None => run_completion(self, prompt, params, cancel, on_text, Some(on_logprob)),
         }
     }
+
+    fn supports_embeddings(&self) -> bool {
+        self.embeds
+    }
+
+    fn embedding_dim(&self) -> Option<usize> {
+        self.embd_dim
+    }
+
+    fn prepare_embeddings(
+        &self,
+        inputs: &[infr_server::EmbeddingInput],
+        dimensions: Option<usize>,
+    ) -> anyhow::Result<Option<infr_server::PreparedRequest>> {
+        prepare_embeddings_for_server(self, inputs, dimensions).map(Some)
+    }
+
+    fn embed(
+        &self,
+        inputs: &[infr_server::EmbeddingInput],
+        dimensions: Option<usize>,
+        params: &infr_server::GenParams,
+        cancel: &Arc<std::sync::atomic::AtomicBool>,
+    ) -> anyhow::Result<infr_server::EmbeddingOutcome> {
+        run_embeddings(self, None, inputs, dimensions, params, cancel)
+    }
+
+    fn embed_prepared(
+        &self,
+        prepared: infr_server::PreparedRequest,
+        inputs: &[infr_server::EmbeddingInput],
+        dimensions: Option<usize>,
+        params: &infr_server::GenParams,
+        cancel: &Arc<std::sync::atomic::AtomicBool>,
+    ) -> anyhow::Result<infr_server::EmbeddingOutcome> {
+        run_embeddings(
+            self,
+            prepared.into_state::<PreparedEmbeddings>(),
+            inputs,
+            dimensions,
+            params,
+            cancel,
+        )
+    }
 }
 
 impl infr_server::ChatGenerator for ParallelGenerator {
@@ -656,5 +795,49 @@ impl infr_server::ChatGenerator for ParallelGenerator {
             }
             None => run_completion(self, prompt, params, cancel, on_text, Some(on_logprob)),
         }
+    }
+
+    fn supports_embeddings(&self) -> bool {
+        self.embeds
+    }
+
+    fn embedding_dim(&self) -> Option<usize> {
+        Some(self.embd_dim)
+    }
+
+    fn prepare_embeddings(
+        &self,
+        inputs: &[infr_server::EmbeddingInput],
+        dimensions: Option<usize>,
+    ) -> anyhow::Result<Option<infr_server::PreparedRequest>> {
+        prepare_embeddings_for_server(self, inputs, dimensions).map(Some)
+    }
+
+    fn embed(
+        &self,
+        inputs: &[infr_server::EmbeddingInput],
+        dimensions: Option<usize>,
+        params: &infr_server::GenParams,
+        cancel: &Arc<std::sync::atomic::AtomicBool>,
+    ) -> anyhow::Result<infr_server::EmbeddingOutcome> {
+        run_embeddings(self, None, inputs, dimensions, params, cancel)
+    }
+
+    fn embed_prepared(
+        &self,
+        prepared: infr_server::PreparedRequest,
+        inputs: &[infr_server::EmbeddingInput],
+        dimensions: Option<usize>,
+        params: &infr_server::GenParams,
+        cancel: &Arc<std::sync::atomic::AtomicBool>,
+    ) -> anyhow::Result<infr_server::EmbeddingOutcome> {
+        run_embeddings(
+            self,
+            prepared.into_state::<PreparedEmbeddings>(),
+            inputs,
+            dimensions,
+            params,
+            cancel,
+        )
     }
 }

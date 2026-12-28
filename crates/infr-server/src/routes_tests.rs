@@ -102,6 +102,13 @@ const ROWS: &[Row] = &[
         host_checked: true,
         body: Some(r#"{"model":"m","prompt":"hi"}"#),
     },
+    Row {
+        method: "POST",
+        path: "/v1/embeddings",
+        keyed: true,
+        host_checked: true,
+        body: Some(r#"{"model":"m","input":"hi"}"#),
+    },
 ];
 
 /// The paths of the routes that take a `POST`: those that generate.

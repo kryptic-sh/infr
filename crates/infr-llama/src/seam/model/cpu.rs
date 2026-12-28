@@ -380,4 +380,40 @@ impl SeamModel {
         })?;
         Ok(generated)
     }
+
+    /// Compute the L2-normalized sequence embedding vector for `text` on the CPU backend.
+    pub fn embed(&self, text: &str) -> Result<Vec<f32>> {
+        let tokens = self.encode_for_embedding(text)?;
+        self.embed_ids(&tokens)
+    }
+
+    /// Compute the L2-normalized sequence embedding vector for `tokens` on the CPU backend.
+    pub fn embed_ids(&self, tokens: &[u32]) -> Result<Vec<f32>> {
+        let want_ctx = tokens.len() + 1;
+        let ctx = crate::seam::one_shot_ctx(&self.cfg, &self.ecfg);
+        if tokens.len() >= ctx {
+            return Err(crate::ContextOverflow {
+                prompt: tokens.len(),
+                r#gen: 0,
+                max_ctx: ctx,
+            }
+            .into());
+        }
+        let mut state = None;
+        let (vec_out, _) = self.with_cpu(|res| {
+            crate::seam::embed_dense_cpu_session(
+                res,
+                &self.gguf,
+                &self.cfg,
+                &self.ecfg,
+                self.embd(),
+                self.per_layer_embd.as_ref(),
+                tokens,
+                None,
+                &mut state,
+                want_ctx,
+            )
+        })?;
+        Ok(vec_out)
+    }
 }

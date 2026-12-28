@@ -645,6 +645,40 @@ impl ParallelSeam {
         stats.ctx_full = crate::ran_out_of_context(max_new, budget, &stats);
         Ok(stats)
     }
+
+    /// Compute an L2-normalized sequence embedding vector for `text` on a checked-out KV slot.
+    pub fn embed(&self, text: &str, req: &RequestCtx) -> Result<Vec<f32>> {
+        let tokens = self.model.encode_for_embedding(text)?;
+        self.embed_ids(&tokens, req)
+    }
+
+    /// Compute an L2-normalized sequence embedding vector for `tokens` on a checked-out KV slot.
+    pub fn embed_ids(&self, tokens: &[u32], req: &RequestCtx) -> Result<Vec<f32>> {
+        self.embed_ids_with_stats(tokens, req).map(|(v, _)| v)
+    }
+
+    /// Compute an L2-normalized sequence embedding vector for `tokens` on a checked-out KV slot,
+    /// returning `(vector, cached_tokens)`.
+    pub fn embed_ids_with_stats(
+        &self,
+        tokens: &[u32],
+        req: &RequestCtx,
+    ) -> Result<(Vec<f32>, usize)> {
+        let mut guard = self.checkout(tokens, req)?;
+        let _scope = crate::seam::PlacementScope::enter(self.pins.clone());
+        crate::seam::embed_dense_vulkan_session(
+            &self.vk,
+            self.model.gguf(),
+            self.model.config(),
+            self.model.engine_cfg(),
+            self.model.embd(),
+            self.model.per_layer_embd(),
+            tokens,
+            &mut guard.kv,
+            self.max_ctx,
+            Some(req),
+        )
+    }
 }
 
 /// The startup warning for KV the forked slots placed in system RAM, from the backend's spill

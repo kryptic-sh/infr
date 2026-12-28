@@ -1178,3 +1178,46 @@ fn missing_eos_follows_tokenizer_model_instead_of_hardcoded_2() {
     assert_eq!(oob.eos, Some(11));
     assert!(oob.eos_ids.is_empty());
 }
+
+#[test]
+fn pooling_type_metadata_parses_all_variants_and_defaults_to_last() {
+    use crate::PoolingType;
+
+    let with_pooling = |tag: &str, val: Option<Meta>| {
+        let mut model = arch_fixture(
+            "qwen3",
+            &[
+                ("block_count", 2),
+                ("embedding_length", 8),
+                ("attention.head_count", 2),
+                ("feed_forward_length", 16),
+            ],
+        );
+        if let Some(v) = val {
+            model.meta.push(("qwen3.pooling_type".into(), v));
+        }
+        config_from_fixture(tag, &model)
+    };
+
+    let absent = with_pooling("pooling-absent", None).expect("absent pooling_type parses");
+    assert_eq!(absent.pooling_type, None);
+    assert_eq!(absent.effective_pooling_type(), PoolingType::Last);
+
+    for (code, expected) in [
+        (0, PoolingType::None),
+        (1, PoolingType::Mean),
+        (2, PoolingType::Cls),
+        (3, PoolingType::Last),
+        (4, PoolingType::Rank),
+    ] {
+        let cfg = with_pooling(&format!("pooling-{code}"), Some(Meta::U32(code)))
+            .expect("valid pooling_type parses");
+        assert_eq!(cfg.pooling_type, Some(expected));
+        assert_eq!(cfg.effective_pooling_type(), expected);
+    }
+
+    let err = with_pooling("pooling-bad", Some(Meta::U32(99)))
+        .expect_err("unknown pooling_type must fail")
+        .to_string();
+    assert!(err.contains("qwen3.pooling_type"), "{err}");
+}

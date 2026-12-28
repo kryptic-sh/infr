@@ -378,6 +378,38 @@ impl SeamModel {
         Ok(stats)
     }
 
+    /// Sequence embedding through a persistent Vulkan session; returns `(vector, n_cached)`.
+    pub fn embed_vulkan_session_ids(
+        &self,
+        session: &mut DenseVulkanSession,
+        tokens: &[u32],
+        req: Option<&crate::sampling::RequestCtx>,
+    ) -> Result<(Vec<f32>, usize)> {
+        let slot = session.pool.pick(
+            &session.be,
+            &self.cfg,
+            &session.cfg,
+            tokens,
+            req.and_then(|r| r.tenant()),
+        )?;
+        let max_ctx = session.max_ctx;
+        let _scope = crate::seam::PlacementScope::enter(session.pins().clone());
+        let res = crate::seam::embed_dense_vulkan_session(
+            &session.be,
+            &self.gguf,
+            &self.cfg,
+            &session.cfg,
+            self.embd(),
+            self.per_layer_embd.as_ref(),
+            tokens,
+            &mut session.pool.slots[slot],
+            max_ctx,
+            req,
+        );
+        session.refresh_max_ctx(slot);
+        res
+    }
+
     /// Run the dense decode through the agnostic compute seam on the **Vulkan** backend — the GPU
     /// twin of [`generate_cpu`](Self::generate_cpu). Each native-dtype GGUF weight is padded +
     /// uploaded to VRAM (the CPU path maps it zero-copy instead); the per-token

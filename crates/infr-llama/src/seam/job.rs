@@ -5,6 +5,14 @@ use super::runner::PrefillTap;
 use super::sc::DenoiseReq;
 use super::weights::BoundWeights;
 
+/// Embedding extraction request for [`ForwardJob::embed`]: pools post-`output_norm` hidden
+/// states per `pooling` and writes the L2-normalized `[n_embd]` vector to `out` (skipping the LM
+/// head matmul).
+pub struct EmbedTap<'a> {
+    pub pooling: crate::PoolingType,
+    pub out: &'a mut Vec<f32>,
+}
+
 /// The optional inputs and outputs of one
 /// [`generate_dense_backend`](super::runner::generate_dense_backend) /
 /// [`generate_dense_backend_bound`](super::runner::generate_dense_backend_bound) call. `Default`
@@ -69,4 +77,8 @@ pub struct ForwardJob<'a, 'r> {
     /// but for a canvas denoise, whose positions are its canvas rows from 0 ([`DenoiseReq`]).
     /// An MTP verify refuses it. `None` adds no op, input, buffer or download.
     pub(crate) route: Option<&'a mut RouteTap<'r>>,
+    /// Sequence embedding extraction: runs the forward up through `output_norm` (skipping `w_lm`
+    /// and sampling), pools per [`EmbedTap::pooling`], and writes the L2-normalized `[n_embd]`
+    /// vector into [`EmbedTap::out`].
+    pub(crate) embed: Option<EmbedTap<'a>>,
 }

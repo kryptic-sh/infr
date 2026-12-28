@@ -12,6 +12,10 @@ struct Route {
     body: fn(&str, &str) -> String,
     /// A body extra rejected before generation (bad parameter type or value).
     bad_body: &'static str,
+    /// A parameter rejected by the route's field validator, and the name it reports.
+    bad_param: (&'static str, &'static str),
+    /// Whether this route generates reply tokens (false for embeddings).
+    generates: bool,
     /// Whether it takes `stream: true`.
     streams: bool,
     /// Whether its stream opens before the request has a slot, so that the wait for one ends in
@@ -33,6 +37,8 @@ const ROUTES: &[Route] = &[
             format!(r#"{{"model":"{model}","messages":[{{"role":"user","content":"hi"}}]{extra}}}"#)
         },
         bad_body: r#","max_tokens":-5"#,
+        bad_param: (r#","temperature":3"#, "temperature"),
+        generates: true,
         streams: true,
         opens_early: false,
         finished: r#""finish_reason":"stop""#,
@@ -44,6 +50,8 @@ const ROUTES: &[Route] = &[
         path: TEXT,
         body: |model, extra| format!(r#"{{"model":"{model}","prompt":"Once"{extra}}}"#),
         bad_body: r#","max_tokens":-5"#,
+        bad_param: (r#","temperature":3"#, "temperature"),
+        generates: true,
         streams: true,
         opens_early: false,
         finished: r#""finish_reason":"stop""#,
@@ -59,6 +67,8 @@ const ROUTES: &[Route] = &[
             )
         },
         bad_body: r#","max_tokens":-5"#,
+        bad_param: (r#","temperature":3"#, "temperature"),
+        generates: true,
         streams: true,
         opens_early: true,
         finished: r#""type":"message_stop""#,
@@ -70,12 +80,27 @@ const ROUTES: &[Route] = &[
         path: "/v1/responses",
         body: |model, extra| format!(r#"{{"model":"{model}","input":"hi"{extra}}}"#),
         bad_body: r#","max_output_tokens":-5"#,
+        bad_param: (r#","temperature":3"#, "temperature"),
+        generates: true,
         streams: true,
         opens_early: true,
         finished: r#""type":"response.completed""#,
         too_long: "context_length_exceeded",
         internal: "server_error",
         cut: r#""status":"incomplete""#,
+    },
+    Route {
+        path: "/v1/embeddings",
+        body: |model, extra| format!(r#"{{"model":"{model}","input":"hi"{extra}}}"#),
+        bad_body: r#","dimensions":-5"#,
+        bad_param: (r#","encoding_format":"bad""#, "encoding_format"),
+        generates: false,
+        streams: false,
+        opens_early: false,
+        finished: "",
+        too_long: "context_length_exceeded",
+        internal: "server_error",
+        cut: "",
     },
 ];
 
@@ -98,12 +123,14 @@ impl Queue {
 /// One way a generation request ends.
 #[derive(Clone, Copy)]
 enum Way {
-    /// The client stays for a reply holding `says`. `use_bad_body` appends `route.bad_body`.
+    /// The client stays for a reply holding `says`. `use_bad_body` appends `route.bad_body`;
+    /// `use_bad_param` appends `route.bad_param`.
     Replied {
         script: fn() -> Script,
         model: &'static str,
         extra: &'static str,
         use_bad_body: bool,
+        use_bad_param: bool,
         says: &'static str,
     },
     /// The server hosts the model without a generator.
@@ -127,6 +154,8 @@ struct Ending {
     counted: [Counted; 2],
     /// The one route this can happen on; `None` for every route.
     only: Option<&'static str>,
+    /// Only run on routes that generate reply tokens.
+    generating_only: bool,
 }
 
 fn replied(name: &'static str, script: fn() -> Script, says: &'static str) -> Ending {
@@ -137,25 +166,29 @@ fn replied(name: &'static str, script: fn() -> Script, says: &'static str) -> En
             model: "m",
             extra: "",
             use_bad_body: false,
+            use_bad_param: false,
             says,
         },
         counted: [Counted::FAILED; 2],
         only: None,
+        generating_only: false,
     }
 }
 
-fn refused(name: &'static str, extra: &'static str, says: &'static str) -> Ending {
+fn refused(name: &'static str) -> Ending {
     Ending {
         name,
         way: Way::Replied {
             script: Script::default,
             model: "m",
-            extra,
+            extra: "",
             use_bad_body: false,
-            says,
+            use_bad_param: true,
+            says: "",
         },
         counted: [Counted::FAILED; 2],
         only: None,
+        generating_only: false,
     }
 }
 
@@ -165,6 +198,7 @@ fn counted(name: &'static str, way: Way, counted: [Counted; 2]) -> Ending {
         way,
         counted,
         only: None,
+        generating_only: false,
     }
 }
 
@@ -175,6 +209,7 @@ fn endings() -> Vec<Ending> {
             model,
             extra: "",
             use_bad_body: false,
+            use_bad_param: false,
             says: "Hello",
         };
         counted(name, way, [Counted::OK; 2])
@@ -182,7 +217,7 @@ fn endings() -> Vec<Ending> {
     vec![
         answered("answered", "m"),
         answered("unknown model", "nope"),
-        refused("refused parameter", r#","temperature":3"#, "temperature"),
+        refused("refused parameter"),
         Ending {
             name: "refused body",
             way: Way::Replied {
@@ -190,10 +225,12 @@ fn endings() -> Vec<Ending> {
                 model: "m",
                 extra: "",
                 use_bad_body: true,
+                use_bad_param: false,
                 says: "invalid_request_error",
             },
             counted: [Counted::FAILED; 2],
             only: None,
+            generating_only: false,
         },
         replied(
             "over-long prompt",
@@ -264,7 +301,10 @@ fn endings() -> Vec<Ending> {
             )
         },
         counted("no engine", Way::NoEngine, [Counted::FAILED; 2]),
-        counted("cut by the deadline", Way::CutByDeadline, [Counted::OK; 2]),
+        Ending {
+            generating_only: true,
+            ..counted("cut by the deadline", Way::CutByDeadline, [Counted::OK; 2])
+        },
         counted("shutting down", Way::ShuttingDown, [Counted::FAILED; 2]),
         counted(
             "times out waiting to prepare",
@@ -364,17 +404,32 @@ async fn end(route: &Route, way: Way, stream: bool) -> (AppState, Router) {
             use_bad_body: true,
             ..
         } => (model, route.bad_body),
+        Way::Replied {
+            model,
+            extra: _,
+            use_bad_param: true,
+            ..
+        } => (model, route.bad_param.0),
         Way::Replied { model, extra, .. } => (model, extra),
         _ => ("m", ""),
     };
     let extra = format!("{extra}{}", stream_field(stream));
     let request = post(route.path, (route.body)(model, &extra));
     match way {
-        Way::Replied { says, .. } => {
-            let says = match says {
-                "context_length_exceeded" => route.too_long,
-                "server_error" => route.internal,
-                says => says,
+        Way::Replied {
+            says,
+            use_bad_param,
+            ..
+        } => {
+            let says = if use_bad_param {
+                route.bad_param.1
+            } else {
+                match says {
+                    "context_length_exceeded" => route.too_long,
+                    "server_error" => route.internal,
+                    "Hello" if !route.generates => r#""object":"embedding""#,
+                    says => says,
+                }
             };
             let reply = Reply::read(router.clone(), request).await.0;
             assert!(reply.contains(says), "{says:?} in {reply}");
@@ -477,7 +532,8 @@ async fn every_ending_is_counted_on_every_route_streamed_or_not() {
     let cases = endings().into_iter().flat_map(|ending| {
         let routes = ROUTES
             .iter()
-            .filter(move |r| ending.only.is_none_or(|path| path == r.path));
+            .filter(move |r| ending.only.is_none_or(|path| path == r.path))
+            .filter(move |r| !ending.generating_only || r.generates);
         routes.flat_map(move |route| {
             let Ending {
                 name, way, counted, ..
@@ -485,7 +541,17 @@ async fn every_ending_is_counted_on_every_route_streamed_or_not() {
             [(false, counted[0]), (true, counted[1])]
                 .into_iter()
                 .filter(|&(stream, _)| route.streams || !stream)
-                .map(move |(stream, want)| (name, way, route, stream, want))
+                .map(move |(stream, want)| {
+                    let want = if !route.generates && want == Counted::OK {
+                        Counted {
+                            generated_tokens: 0.0,
+                            ..want
+                        }
+                    } else {
+                        want
+                    };
+                    (name, way, route, stream, want)
+                })
         })
     });
     let checks = cases.map(|(name, way, route, stream, want)| async move {

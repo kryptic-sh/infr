@@ -14,6 +14,8 @@ the status endpoints. The flags and the `[serve]` configuration keys are in
 - **`/v1/chat/completions`:** most other tools (hrdr, opencode, frameworks), and
   infr's extra [sampling fields](#request-fields).
 - **[`/v1/completions`](#v1completions):** raw text and fill-in-the-middle.
+- **[`/v1/embeddings`](#v1embeddings):** dense text and token sequence
+  embeddings.
 
 ## Quick start
 
@@ -879,6 +881,38 @@ request body and counts the rendered prompt's tokens without generating,
 returning `{"object": "response.input_tokens", "input_tokens": N}`. Prompts
 longer than the model's context are counted as well, and a count records one
 `result="ok"` request with no tokens or times.
+
+## `/v1/embeddings`
+
+`POST /v1/embeddings` computes L2-normalized embedding vectors through the same
+route guards as `/v1/chat/completions` (API key, `Host` check and body limit).
+`model` resolves the same way too: omitted or unknown names fall back to the
+default served model.
+
+Request fields:
+
+- `input` (required): a non-empty string, an array of non-empty strings, a
+  non-empty array of token IDs, or an array of non-empty token-ID arrays. Empty
+  strings, empty arrays, mixed element types, negative IDs and out-of-vocabulary
+  token IDs answer `400` naming `input`.
+- `encoding_format` (optional): `"float"` (default, or `null`) returns JSON
+  arrays of `f32`; `"base64"` returns packed little-endian IEEE 754 `f32` bytes.
+  Other values answer `400` naming `encoding_format`.
+- `dimensions` (optional): positive whole integer in `1..=n_embd` for Matryoshka
+  truncation and L2 re-normalization; `0`, negative, non-integer or values past
+  `n_embd` answer `400` naming `dimensions`.
+- `user` (optional): accepted and ignored.
+
+String inputs tokenize without a chat template, honoring the GGUF's
+`tokenizer.ggml.add_bos_token` and `tokenizer.ggml.add_eos_token` flags. The
+forward pass stops after `output_norm` without evaluating the LM head, pools the
+hidden states per `<arch>.pooling_type` (`mean`, `cls`, or `last`; causal
+decoders that omit the key default to `last`), and L2-normalizes each vector.
+The response has the OpenAI shape
+`{"object": "list", "data": [{"object": "embedding", "index": 0, "embedding": ...}], "model": "...", "usage": {"prompt_tokens": N, "total_tokens": N}}`.
+Models with `pooling_type` `none` or `rank` and non-embedding backends (such as
+diffusion-gemma or speculative paths) answer `400` naming `model`, and an input
+longer than the slot's context answers `400` `context_length_exceeded`.
 
 ## Responses (the OpenAI Responses API)
 

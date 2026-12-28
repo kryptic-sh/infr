@@ -17,7 +17,7 @@ pub(super) struct TailCtx<'a> {
     pub(super) ne: usize,
     pub(super) eps: f32,
     pub(super) logits_rows: usize,
-    pub(super) h_tap: bool,
+    pub(super) h_rows: usize,
     pub(super) copy_logits_to_host: bool,
     pub(super) gpu_argmax: bool,
     pub(super) gpu_sample: bool,
@@ -133,7 +133,7 @@ pub(super) fn emit_lm_head(
         ne,
         eps,
         logits_rows,
-        h_tap,
+        h_rows,
         copy_logits_to_host,
         gpu_argmax,
         gpu_sample,
@@ -147,56 +147,58 @@ pub(super) fn emit_lm_head(
         hadamard,
         ..
     } = *cx;
-    // LM-head tail — skipped entirely for headless builds (`logits_rows == 0`, the batched
-    // prefill chunks: see `logits`' declaration in `build_graph`).
+    // Tail — skipped entirely for headless builds (`logits_rows == 0 && h_rows == 0`, the batched
+    // prefill chunks: see `logits`' declaration in `build_graph`). When `logits` is `None` and
+    // `h_rows > 0`, runs `output_norm` (when present) and copies `h_out` while skipping the
+    // LM-head matmul.
+    let tail_rows = logits_rows.max(h_rows);
+    if tail_rows == 0 {
+        return (None, None, None, None, None, None);
+    }
+    let normed = if let Some(w_out_norm) = w_out_norm {
+        g.push(Op::RmsNorm {
+            x: hidden,
+            weight: w_out_norm,
+            dst: hn,
+            rows: batch as u32,
+            dim: ne as u32,
+            eps,
+        });
+        hn
+    } else {
+        hidden
+    };
+    // For tail_rows < batch: extract only the LAST `tail_rows` tokens' hidden states via Op::Copy
+    // before the head/tap so outputs are sized to `tail_rows` rather than `batch`.
+    let lm_in = if tail_rows < batch {
+        let hn_last = g.internal(f32_2d(tail_rows, ne));
+        g.push(Op::Copy {
+            src: normed,
+            src_off: ((batch - tail_rows) * ne) as u32,
+            dst: hn_last,
+            dst_off: 0,
+            n: (ne * tail_rows) as u32,
+        });
+        hn_last
+    } else {
+        normed
+    };
+    // Post-`output_norm` hidden-state tap (used by MTP `h_tap` and sequence embeddings). A plain
+    // Copy into a fresh Output so it never disturbs any downstream LM-head consumer.
+    let h_out = if h_rows > 0 {
+        let ho = g.output(f32d(ne * h_rows));
+        g.push(Op::Copy {
+            src: lm_in,
+            src_off: ((tail_rows - h_rows) * ne) as u32,
+            dst: ho,
+            dst_off: 0,
+            n: (ne * h_rows) as u32,
+        });
+        Some(ho)
+    } else {
+        None
+    };
     if let Some(logits) = logits {
-        let normed = if let Some(w_out_norm) = w_out_norm {
-            g.push(Op::RmsNorm {
-                x: hidden,
-                weight: w_out_norm,
-                dst: hn,
-                rows: batch as u32,
-                dim: ne as u32,
-                eps,
-            });
-            hn
-        } else {
-            hidden
-        };
-        // For logits_rows < batch: the LM head runs only on the LAST `logits_rows` tokens'
-        // hidden states — extract them via Op::Copy before the projection so the logits output
-        // is [logits_rows, vocab] (production decode asks for one row). Speculative verify
-        // passes logits_rows == batch and runs the head over every row instead (no Copy).
-        let lm_in = if logits_rows < batch {
-            let hn_last = g.internal(f32_2d(logits_rows, ne));
-            g.push(Op::Copy {
-                src: normed,
-                src_off: ((batch - logits_rows) * ne) as u32,
-                dst: hn_last,
-                dst_off: 0,
-                n: (ne * logits_rows) as u32,
-            });
-            hn_last
-        } else {
-            normed
-        };
-        // MTP h-tap (issue #33): `lm_in` IS the tap target — exactly the rows `logits` is about
-        // to be computed from, one op earlier (the reference's `res->t_h_nextn`, captured right
-        // after `output_norm` in `qwen35.cpp`). A plain Copy into a fresh Output, so this never
-        // disturbs `lm_in`'s existing consumer (the `Op::Linear` below).
-        let h_out = if h_tap {
-            let ho = g.output(f32d(ne * logits_rows));
-            g.push(Op::Copy {
-                src: lm_in,
-                src_off: 0,
-                dst: ho,
-                dst_off: 0,
-                n: (ne * logits_rows) as u32,
-            });
-            Some(ho)
-        } else {
-            None
-        };
         let head_x = match hadamard {
             Some(h) if h.head => h.forward(g, lm_in, logits_rows, ne),
             _ => lm_in,
@@ -296,6 +298,6 @@ pub(super) fn emit_lm_head(
         };
         (h_out, logits_host, tok_id, u_in, pen_hist, pen_state)
     } else {
-        (None, None, None, None, None, None)
+        (h_out, None, None, None, None, None)
     }
 }

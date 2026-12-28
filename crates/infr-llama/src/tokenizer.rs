@@ -687,6 +687,42 @@ fn build_spm_tokenizer(md: &Metadata, model: &str) -> Result<Tokenizer> {
     Ok(tok)
 }
 
+/// Tokenize `text` for embeddings, applying the GGUF's `tokenizer.ggml.add_bos_token` (or the
+/// SentencePiece `"llama"` default) and `tokenizer.ggml.add_eos_token` (e.g. Qwen3-Embedding's
+/// `<|endoftext|>`) without duplicating boundary tokens already present.
+pub fn encode_with_gguf_specials(
+    g: &Gguf,
+    tok: &Tokenizer,
+    eos: Option<u32>,
+    text: &str,
+) -> Result<Vec<u32>> {
+    let md = g.metadata();
+    let add_bos = match crate::md_bool(md, "tokenizer.ggml.add_bos_token")? {
+        Some(b) => b,
+        None => crate::md_str(md, "tokenizer.ggml.model")? == Some("llama"),
+    };
+    let bos_id = crate::meta_u32(g, "tokenizer.ggml.bos_token_id")?;
+    let add_eos = crate::md_bool(md, "tokenizer.ggml.add_eos_token")?.unwrap_or(false);
+    let mut ids = tok
+        .encode(text, false)
+        .map_err(|e| anyhow!("encode: {e}"))?
+        .get_ids()
+        .to_vec();
+    if add_bos
+        && let Some(bos) = bos_id
+        && ids.first() != Some(&bos)
+    {
+        ids.insert(0, bos);
+    }
+    if add_eos
+        && let Some(eos_id) = eos
+        && ids.last() != Some(&eos_id)
+    {
+        ids.push(eos_id);
+    }
+    Ok(ids)
+}
+
 #[cfg(test)]
 #[path = "tokenizer/tokenizer_tests.rs"]
 mod tokenizer_tests;

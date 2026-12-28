@@ -286,6 +286,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [CPU MTP reads the whole prompt every turn](cpu-mtp-prompt-reuse.md)
 - [CPU prefill blocking: what is left](cpu-prefill-blocking-left.md)
 - [What the CPU backend still leaves on prefill and decode](cpu-prefill-decode-remaining.md)
+- [Two test binaries drop `INFR_*` settings without a word](cpu-tests-ignore-env.md)
 - [CPU tuning per CPU and per data type](cpu-tuning-table.md)
 - [DeepSeek V4 on the CPU: the attention reads the kept rows once per head](dsv4-cpu-attention-rereads.md)
 - [The shipped DeepSeek V4-Flash file on the CPU: unchecked numbers, slow decode](dsv4-real-file-on-cpu.md)

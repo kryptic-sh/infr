@@ -2,6 +2,9 @@
 
 use super::types::{Axis, Kind, Param, U32, USIZE, Value, uint};
 
+/// `submit.early_dispatches`'s default.
+const DEFAULT_EARLY_DISPATCHES: u64 = 64;
+
 pub(super) const PARAMS: &[Param] = &[
     Param {
         family: "submit",
@@ -76,5 +79,20 @@ pub(super) const PARAMS: &[Param] = &[
         },
         get: |t, _| Value::Uint(t.submit_ubatch_rows as u64),
         set: |t, _, v| t.submit_ubatch_rows = v.usize(),
+    },
+    Param {
+        family: "submit",
+        name: "early_dispatches",
+        kind: Kind::Host,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "dispatches after which a resident forward closes its open segment and submits it, \
+              once per forward, so the GPU starts on it while the host records the rest (0 = \
+              off). A paged forward takes `paging.early_submit_dispatches` instead, and a \
+              profiled one is never cut here",
+        rule: "64 on every device",
+        default: |_, _| Value::Uint(DEFAULT_EARLY_DISPATCHES),
+        get: |t, _| Value::Uint(t.submit_early_dispatches as u64),
+        set: |t, _, v| t.submit_early_dispatches = v.usize(),
     },
 ];

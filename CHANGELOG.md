@@ -100,6 +100,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **A resident Vulkan forward submits its first segment early**: once it holds
+  `submit.early_dispatches` dispatches (a new tuning parameter, default 64, `0`
+  = off) its open segment is submitted, so the GPU starts on it while the host
+  records the rest. Short prompts and other short forwards are faster on an RX
+  7900 XTX under RADV; output is unchanged. Paged forwards keep
+  `paging.early_submit_dispatches`, and `device.submit_dispatches = 0` alone no
+  longer means one submit per forward.
 - **`infr bench` on Vulkan rounds its context up to a multiple of 256**, as
   `llama-bench`'s is, no further than `--ctx` or the trained context. Below
   `attn_flash.min_kv_deep`, a cell ending off the attention kernels' key tiles

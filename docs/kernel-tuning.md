@@ -3535,12 +3535,12 @@ block-aligned weight offsets (`256` for `Q4_K`/`Q6_K`/`TQ1_0`, `128` for
 `PQ2_0`/`Q1_0`/`PTQ1_0`, `64` for `Q2_0`/`PQ1_0`, `32` for
 `Q5_0`/`Q5_1`/`Q8_0`), and shared memory within the device's limit.
 
-Four parameters are not kernel choices; they decide a forward's default prefill
-chunk height and how a forward is cut into submits, so that no submit runs long
-enough for a driver's watchdog to reset the GPU and drop the work. That limit is
-a time, about 2 s by default on both systems measured: Windows' `TdrDelay`, and
-amdgpu's `lockup_timeout` on Linux (2000 ms, issue 94). Vulkan does not report
-either, so the defaults assume it.
+Five parameters are not kernel choices; they decide a forward's default prefill
+chunk height and how a forward is cut into submits. The splitter's cuts are
+there so that no submit runs long enough for a driver's watchdog to reset the
+GPU and drop the work. That limit is a time, about 2 s by default on both
+systems measured: Windows' `TdrDelay`, and amdgpu's `lockup_timeout` on Linux
+(2000 ms, issue 94). Vulkan does not report either, so the defaults assume it.
 
 `submit.initial_dispatches` is the submit splitter's dispatch cap before any
 forward has been measured (`0` = no cap). Its default is 128 on an integrated
@@ -3557,8 +3557,25 @@ that forward's submits at 250 ms each (never below 16), and never raises it
 again in that process. So `device.submit_dispatches = N`
 (`INFR_SUBMIT_DISPATCHES=N`) sets where the cap STARTS, not where it ends: on
 issue 94's RX 580, 128 and 256 both ended on the 62 the measured forwards asked
-for. `device.submit_dispatches = 0` is the kill switch: one submit per forward,
-nothing measured, and no cut from the work bound below either.
+for. `device.submit_dispatches = 0` is the splitter's kill switch: nothing is
+measured, and neither the splitter nor the work bound below cuts a forward. The
+early submits have counts of their own, so one submit per forward also needs
+`submit.early_dispatches = 0` and, for a paged model,
+`paging.early_submit_dispatches = 0`.
+
+`submit.early_dispatches` (default 64, `0` = off) is not a bound but a head
+start. A short forward left as one command buffer keeps the GPU idle while the
+host plans and records it, and in back-to-back forwards a card can clock down in
+the gaps. So a resident forward submits its open segment once, at the first op
+boundary where it holds that many dispatches, and records the rest while the GPU
+runs it; after a cut between ops there is no early one (a cut the work bound
+makes inside an op does not count, so an early one can follow it, which is
+harmless). It does not change which kernels run or their output. A decode replay
+and a chained decode record their own way and do not take it, and a profiled
+forward (`prof.stages`, `prof.ops`) is not cut, since its submit waits for the
+GPU. A paged forward takes `paging.early_submit_dispatches` instead
+([config](config.md)). The measurements are in
+[`internals/vulkan-memory.md`](internals/vulkan-memory.md#the-early-submit-of-a-resident-forward).
 
 `submit.budget_ms` bounds work rather than dispatches, on every device and from
 the first forward. Its default is 250 on an integrated GPU or a slow-class

@@ -54,9 +54,12 @@ is `docs/internals/disk-streaming.md` §9.
   its row-scale variant's `_streamed` SPV is built with no `_at` method. fp8
   needs a shader change: `native_gemm_f8cm_q8_0.comp` reads a bound weight. None
   is measured or tested on a streamed weight.
-- **Early submit for resident static forwards** (a non-replaying model such as
-  SmolLM3) could be worth about 10% decode there (RX 7900 XTX, tg128: 251.3
-  streamed against 228.3 resident). Not tried. Evidence:
+- **SmolLM3's resident decode has not been compared with its streamed one since
+  resident static forwards got an early submit** (`submit.early_dispatches`).
+  Resident was about 10% slower (RX 7900 XTX, tg128: 251.3 streamed against
+  228.3 resident); the early submit, a single cut where the streamed cadence
+  makes several, took resident tg64 from 209.36 to 233.24 t/s
+  (`docs/internals/vulkan-memory.md`). Evidence of the gap:
   `docs/internals/disk-streaming.md` §9, "Checks and measurements not in the
   step results".
 - **The paged MoE path still records arena barriers on a hit**

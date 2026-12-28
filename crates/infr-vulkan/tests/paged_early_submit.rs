@@ -1,14 +1,16 @@
-//! The early-submit cadence of a PAGED forward (`paging.early_submit_dispatches`) cuts the forward
-//! into segments the GPU starts on while the host is still recording, starts over after a
-//! staging-ring rotation, is off when configured off and on every resident forward, and never stops
-//! the submit splitter's watchdog cut.
+//! The early submit of a static forward.
 //!
-//! The forward is a chain of streamed `Op::Linear`s, each followed by an `Op::RmsNorm` that keeps
-//! the activations in range for the next one. Every Linear's weight is a block of one dense
-//! streaming pool with fewer slots than blocks, so the pass stages and evicts between the cuts.
-//! With the upload ring at its smallest (`Ring::Rotating`, one slot per half) nearly every miss
-//! also rotates the ring, so ring halves are rewritten while copies that read them sit in segments
-//! the cadence submitted early.
+//! A PAGED forward's cadence (`paging.early_submit_dispatches`) cuts the forward into segments the
+//! GPU starts on while the host is still recording, starts over after a staging-ring rotation, is
+//! off when configured off, and never stops the submit splitter's watchdog cut. A RESIDENT
+//! forward's (`submit.early_dispatches`) cuts it once.
+//!
+//! The forward is a chain of `Op::Linear`s, each followed by an `Op::RmsNorm` that keeps the
+//! activations in range for the next one. For the paged legs every Linear's weight is a block of
+//! one dense streaming pool with fewer slots than blocks, so the pass stages and evicts between the
+//! cuts. With the upload ring at its smallest (`Ring::Rotating`, one slot per half) nearly every
+//! miss also rotates the ring, so ring halves are rewritten while copies that read them sit in
+//! segments the cadence submitted early.
 //!
 //! Observables: `VulkanBackend::segment_cuts`, which counts the segments a forward submitted
 //! before its recording ended by cause (watchdog cut, early cut, ring rotation), and the chain's
@@ -19,6 +21,10 @@
 //! with the barrier removed on the RX 7900 XTX under the AMD Windows driver (
 //! docs/backlog/paged-early-submit-left.md). On that driver they show that the cadence ran (the
 //! cut counts) and left the output unchanged, not that the barrier is what keeps it so.
+//! Only synchronization validation holds `seed_barrier`: on the Raphael integrated GPU under RADV
+//! with the Khronos layer (`VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation
+//! VK_LAYER_VALIDATE_SYNC=1 VK_LAYER_SYNCVAL_SHADER_ACCESSES_HEURISTIC=1`), a run without it
+//! reports `SYNC-HAZARD`s in its log while every test here still passes.
 //!
 //! Run: `cargo test -p infr-vulkan --release --test paged_early_submit -- --ignored --nocapture`
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
@@ -36,6 +42,22 @@ const DIM: usize = 256;
 const LAYERS: usize = 8;
 /// Arena slots: fewer than the layers, so every pass misses and evicts.
 const SLOTS: usize = 3;
+/// Linear layers of the resident chain: enough dispatches that a doubling count starting at
+/// `EARLY` would be reached more than once.
+const LONG_LAYERS: usize = 32;
+/// The resident legs' `submit.early_dispatches`.
+const EARLY: usize = 8;
+/// The Linears over [`WORK_ROWS`] rows that stand before the chain in the work-cut leg: the only
+/// ops there that carry a work estimate.
+const WORK_OPS: usize = 24;
+const WORK_ROWS: usize = 32;
+/// That leg's chain, long enough to pass [`EARLY_AFTER_WORK`] by itself.
+const WORK_CHAIN_LAYERS: usize = 2 * LONG_LAYERS;
+/// That leg's `submit.early_dispatches`: more than [`WORK_OPS`] record on any route that carries a
+/// work estimate (up to three dispatches each), so that no early cut can come before the work
+/// bound's, and fewer than its chain records. The leg turns off the Q8_0 routes without one
+/// (`docs/backlog/work-bound-gaps.md`).
+const EARLY_AFTER_WORK: usize = 96;
 
 /// A backend on the `INFR_DEV` device with the given early-submit cadence and, optionally, a
 /// forced submit-splitter cap.
@@ -46,8 +68,21 @@ fn backend(early_submit_dispatches: usize, submit_dispatches: Option<usize>) -> 
     VulkanBackend::new_with(Arc::new(cfg)).expect("Vulkan device")
 }
 
-fn weights() -> Vec<Vec<u8>> {
-    (0..LAYERS)
+/// A backend for resident forwards with `submit.early_dispatches` at `early`, profiled as `prof`
+/// says, and the submit splitter off, so the early submit is the only cut a forward can take.
+fn resident_backend(early: usize, prof: impl FnOnce(&mut Config)) -> VulkanBackend {
+    let mut cfg = infr_testkit::env_device_config();
+    cfg.device.submit_dispatches = Some(0);
+    cfg.kernels
+        .vulkan
+        .tune
+        .pin("submit.early_dispatches", &early.to_string());
+    prof(&mut cfg);
+    VulkanBackend::new_with(Arc::new(cfg)).expect("Vulkan device")
+}
+
+fn weights(layers: usize) -> Vec<Vec<u8>> {
+    (0..layers)
         .map(|l| infr_testkit::synth_weight(DT, DIM * DIM, 100 + l as u32))
         .collect()
 }
@@ -114,11 +149,49 @@ fn resident_weights(be: &VulkanBackend, ws: &[Vec<u8>]) -> Vec<Box<dyn Buffer>> 
 
 /// One decode-shaped pass (m = 1) of the chain, the weights bound to `ws`.
 fn run(be: &VulkanBackend, ws: &[Box<dyn Buffer>], x: &[f32]) -> Vec<f32> {
+    try_run(be, ws, ws.len(), x).expect("execute")
+}
+
+/// [`run`] of a chain of `layers` Linears, of which only those `ws` covers have a weight bound.
+fn try_run(
+    be: &VulkanBackend,
+    ws: &[Box<dyn Buffer>],
+    layers: usize,
+    x: &[f32],
+) -> infr_core::Result<Vec<f32>> {
+    try_run_after(be, ws, layers, 0, x)
+}
+
+/// The chain's output, with `work_ops` Linears over [`WORK_ROWS`] rows recorded ahead of it; what
+/// those write is not read.
+fn try_run_after(
+    be: &VulkanBackend,
+    ws: &[Box<dyn Buffer>],
+    layers: usize,
+    work_ops: usize,
+    x: &[f32],
+) -> infr_core::Result<Vec<f32>> {
     let mut g = Graph::new();
+    let rows = g.input(TensorDesc::new(vec![WORK_ROWS, DIM], DType::F32));
     let xi = g.input(TensorDesc::new(vec![1, DIM], DType::F32));
     let norm_w = g.weight(TensorDesc::new(vec![DIM], DType::F32));
-    let wis: Vec<_> = (0..LAYERS)
+    let wis: Vec<_> = (0..layers)
         .map(|_| g.weight(TensorDesc::new(vec![DIM, DIM], DT)))
+        .collect();
+    let side: Vec<_> = (0..work_ops)
+        .map(|_| {
+            let t = g.output(TensorDesc::new(vec![WORK_ROWS, DIM], DType::F32));
+            g.push(Op::Linear {
+                x: rows,
+                weight: wis[0],
+                dst: t,
+                m: WORK_ROWS as u32,
+                in_f: DIM as u32,
+                out_f: DIM as u32,
+                w_off: 0,
+            });
+            t
+        })
         .collect();
     let mut h = xi;
     let mut out = xi;
@@ -133,7 +206,7 @@ fn run(be: &VulkanBackend, ws: &[Box<dyn Buffer>], x: &[f32]) -> Vec<f32> {
             out_f: DIM as u32,
             w_off: 0,
         });
-        let next = if l + 1 == LAYERS {
+        let next = if l + 1 == layers {
             out = g.output(TensorDesc::new(vec![1, DIM], DType::F32));
             out
         } else {
@@ -156,18 +229,37 @@ fn run(be: &VulkanBackend, ws: &[Box<dyn Buffer>], x: &[f32]) -> Vec<f32> {
     be.upload(nb.as_ref(), bytemuck::cast_slice(&vec![1f32; DIM]))
         .unwrap();
     let yb = be.alloc(DIM * 4, BufferUsage::Readback).unwrap();
+    let rb = be
+        .alloc(WORK_ROWS * DIM * 4, BufferUsage::Activations)
+        .unwrap();
+    be.upload(
+        rb.as_ref(),
+        bytemuck::cast_slice(&vec![1f32; WORK_ROWS * DIM]),
+    )
+    .unwrap();
+    let side_bufs: Vec<_> = side
+        .iter()
+        .map(|_| {
+            be.alloc(WORK_ROWS * DIM * 4, BufferUsage::Readback)
+                .unwrap()
+        })
+        .collect();
     let mut binds = Bindings::new();
+    binds.bind(rows, rb.as_ref());
+    for (&t, b) in side.iter().zip(&side_bufs) {
+        binds.bind(t, b.as_ref());
+    }
     binds.bind(xi, xb.as_ref());
     binds.bind(norm_w, nb.as_ref());
     for (&wi, w) in wis.iter().zip(ws) {
         binds.bind(wi, w.as_ref());
     }
     binds.bind(out, yb.as_ref());
-    be.execute(plan.as_ref(), &binds).expect("execute");
+    be.execute(plan.as_ref(), &binds)?;
     let mut y = vec![0f32; DIM];
     be.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut y))
         .unwrap();
-    y
+    Ok(y)
 }
 
 /// The chain over resident weights on a backend with no pager: the reference every paged leg must
@@ -222,7 +314,7 @@ fn assert_bitwise(label: &str, ys: &[Vec<f32>], want: &[f32]) {
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn early_submit_cuts_a_paged_forward_and_keeps_its_output() {
-    let ws = weights();
+    let ws = weights(LAYERS);
     let x = infr_testkit::gen_f32(DIM, 7);
     let want = reference(&ws, &x);
     // No forced cap: on a discrete GPU the splitter never cuts here, on a splitting device it may.
@@ -242,7 +334,7 @@ fn early_submit_cuts_a_paged_forward_and_keeps_its_output() {
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn early_submit_starts_over_after_a_ring_rotation() {
-    let ws = weights();
+    let ws = weights(LAYERS);
     let x = infr_testkit::gen_f32(DIM, 7);
     let want = reference(&ws, &x);
     let (plain, _) = streamed(&backend(1, None), &ws, &x, Ring::Default);
@@ -259,33 +351,124 @@ fn early_submit_starts_over_after_a_ring_rotation() {
     assert_bitwise("early_submit_dispatches=1, rotating ring", &ys, &want);
 }
 
-/// A resident forward takes no early cut with the cadence at its default: the cadence is for paged
-/// forwards only, and a backend with no pager session never runs one.
-#[test]
-#[ignore = "requires a Vulkan GPU"]
-fn a_resident_forward_takes_no_early_cut() {
-    let ws = weights();
-    let x = infr_testkit::gen_f32(DIM, 7);
-    let be = backend(Config::default().paging.early_submit_dispatches, None);
+/// One resident pass of `ws` on `be`: the cuts it made and its output.
+fn resident(be: &VulkanBackend, ws: &[Vec<u8>], x: &[f32]) -> (SegmentCuts, Vec<f32>) {
+    let bound = resident_weights(be, ws);
     let before = be.segment_cuts();
-    let y = run(&be, &resident_weights(&be, &ws), &x);
-    let cuts = cuts_since(&be, before);
-    println!("resident, default early_submit_dispatches: {cuts:?}");
-    assert!(
-        y.iter().all(|v| v.is_finite()),
-        "resident output is not finite"
-    );
-    assert_eq!(cuts.early, 0, "a resident forward was cut early: {cuts:?}");
+    let y = run(be, &bound, x);
+    (cuts_since(be, before), y)
 }
 
-/// `paging.early_submit_dispatches = 0` turns the cadence off: no early cut, same output.
+/// A resident forward longer than `submit.early_dispatches` is submitted early exactly once, one
+/// shorter than it or with it at `0` not at all, and the output is the same bits either way.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_resident_forward_is_submitted_early_once() {
+    let ws = weights(LONG_LAYERS);
+    let x = infr_testkit::gen_f32(DIM, 7);
+    let (off, want) = resident(&resident_backend(0, |_| {}), &ws, &x);
+    assert_eq!(off.early, 0, "early cuts with the count at 0: {off:?}");
+    assert!(want.iter().all(|v| v.is_finite()), "output is not finite");
+
+    let (cuts, y) = resident(&resident_backend(EARLY, |_| {}), &ws, &x);
+    println!("submit.early_dispatches={EARLY}: {cuts:?}");
+    assert_eq!(cuts.early, 1, "not submitted early exactly once: {cuts:?}");
+    assert_bitwise("submit.early_dispatches", &[y], &want);
+
+    // Each layer records at least two dispatches and far fewer than this.
+    let (cuts, y) = resident(&resident_backend(LONG_LAYERS * 16, |_| {}), &ws, &x);
+    assert_eq!(cuts.early, 0, "a shorter forward was cut early: {cuts:?}");
+    assert_bitwise("a count past the forward", &[y], &want);
+}
+
+/// A cut the work bound makes between ops ends the early submit too: no early cut follows it,
+/// though the segment it opened goes past the count. There are enough work ops that the
+/// estimate reaches the budget at an op boundary also where one op is under it or is itself cut
+/// into ranges.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn no_early_submit_follows_a_work_cut() {
+    let ws = weights(WORK_CHAIN_LAYERS);
+    let x = infr_testkit::gen_f32(DIM, 7);
+    let (_, want) = resident(&resident_backend(0, |_| {}), &ws, &x);
+    // The splitter on, its dispatch cap past the forward, and an estimate the first ops pass.
+    let mut cfg = infr_testkit::env_device_config();
+    cfg.device.submit_dispatches = Some(WORK_CHAIN_LAYERS * 16);
+    for (key, value) in [
+        ("submit.early_dispatches", EARLY_AFTER_WORK.to_string()),
+        ("submit.budget_ms", "5".to_string()),
+        ("submit.prior_gflops", "1".to_string()),
+        ("gemm.i8_coopmat_q8", "false".to_string()),
+        ("gemm_f8cm.enabled", "false".to_string()),
+    ] {
+        cfg.kernels.vulkan.tune.pin(key, &value);
+    }
+    let be = VulkanBackend::new_with(Arc::new(cfg)).expect("Vulkan device");
+    let bound = resident_weights(&be, &ws);
+    let before = be.segment_cuts();
+    let y = try_run_after(&be, &bound, WORK_CHAIN_LAYERS, WORK_OPS, &x).expect("execute");
+    let cuts = cuts_since(&be, before);
+    println!("after a work cut: {cuts:?}");
+    assert!(cuts.work > 0, "the work bound never cut: {cuts:?}");
+    assert_eq!(cuts.early, 0, "an early cut followed a work cut: {cuts:?}");
+    assert_bitwise("after a work cut", &[y], &want);
+}
+
+/// A profiled recording drains the GPU at every submit, so a profiled resident forward is not
+/// submitted early.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_profiled_resident_forward_is_not_submitted_early() {
+    let ws = weights(LONG_LAYERS);
+    let x = infr_testkit::gen_f32(DIM, 7);
+    let stages = resident_backend(EARLY, |c| c.prof.stages = true);
+    let ops = resident_backend(EARLY, |c| c.prof.ops = true);
+    for (label, be) in [("prof.stages", stages), ("prof.ops", ops)] {
+        let (cuts, _) = resident(&be, &ws, &x);
+        assert_eq!(cuts.early, 0, "{label}: cut early: {cuts:?}");
+    }
+}
+
+/// An op that fails after the early submit ends the forward with its error, the submitted segment
+/// is waited for before the forward's buffers go, and the backend runs the next forward as before.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_failure_after_the_early_submit_leaves_the_backend_healthy() {
+    let ws = weights(LONG_LAYERS);
+    let x = infr_testkit::gen_f32(DIM, 7);
+    let (_, want) = resident(&resident_backend(0, |_| {}), &ws, &x);
+    let be = resident_backend(EARLY, |_| {});
+    let bound = resident_weights(&be, &ws);
+    let before = be.segment_cuts();
+    // The last layer has no weight bound, so lowering it fails.
+    let err = try_run(&be, &bound[..LONG_LAYERS - 1], LONG_LAYERS, &x)
+        .expect_err("a forward with an unbound weight ran");
+    let cuts = cuts_since(&be, before);
+    assert_eq!(
+        cuts.early, 1,
+        "failed before the early submit: {cuts:?}, {err}"
+    );
+    assert!(err.to_string().contains("unbound"), "another error: {err}");
+
+    let before = be.segment_cuts();
+    let y = run(&be, &bound, &x);
+    let cuts = cuts_since(&be, before);
+    assert_eq!(cuts.early, 1, "the next forward: {cuts:?}");
+    assert_bitwise("after a failed forward", &[y], &want);
+}
+
+/// `paging.early_submit_dispatches = 0` turns a paged forward's cadence off: no early cut, same
+/// output. A paged forward does not take `submit.early_dispatches`, which is set to one here.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn early_submit_off_makes_no_early_cut() {
-    let ws = weights();
+    let ws = weights(LAYERS);
     let x = infr_testkit::gen_f32(DIM, 7);
     let want = reference(&ws, &x);
-    let be = backend(0, None);
+    let mut cfg = infr_testkit::env_device_config();
+    cfg.paging.early_submit_dispatches = 0;
+    cfg.kernels.vulkan.tune.pin("submit.early_dispatches", "1");
+    let be = VulkanBackend::new_with(Arc::new(cfg)).expect("Vulkan device");
     let (cuts, ys) = streamed(&be, &ws, &x, Ring::Rotating);
     println!("early_submit_dispatches=0: {cuts:?}");
     assert_eq!(cuts.early, 0, "early cuts with the cadence off: {cuts:?}");
@@ -298,7 +481,7 @@ fn early_submit_off_makes_no_early_cut() {
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn the_watchdog_cut_survives_early_submit() {
-    let ws = weights();
+    let ws = weights(LAYERS);
     let x = infr_testkit::gen_f32(DIM, 7);
     let want = reference(&ws, &x);
     const CADENCE: usize = 2;

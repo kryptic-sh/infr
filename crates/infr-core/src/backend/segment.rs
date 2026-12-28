@@ -12,13 +12,15 @@ use super::SUBMIT_BUDGET_NS;
 /// Why a forward closed the open segment and submitted it before its recording ended — without
 /// waiting, except for [`SegmentCut::Drain`], which waits for the queue. `Watchdog`, `Work` and
 /// `Early` are the cuts of a forward executor at an op boundary, checked in that order by
-/// [`segment_cut`]: the splitter's two bounds first, so the early cadence can only ever add cuts
+/// [`segment_cut`]: the splitter's two bounds first, so the early submit can only ever add cuts
 /// to the ones the splitter makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SegmentCut {
     /// The submit splitter's dispatch cap was reached.
     Watchdog = 0,
-    /// The paged forwards' early-submit cadence (`paging.early_submit_dispatches`) was reached.
+    /// The early-submit count was reached: a paged forward's cadence
+    /// (`paging.early_submit_dispatches`) or a resident forward's single cut
+    /// (`submit.early_dispatches`).
     Early = 1,
     /// A paged forward's staging ring half was full; for a paged MoE layer this can be in the
     /// middle of an op.
@@ -36,7 +38,7 @@ impl SegmentCut {
 }
 
 /// Which cut, if any, a segment holding `dispatches` dispatches and `work_ns` of estimated work
-/// takes under the splitter's `watchdog_cap`, its `work_budget_ns` and the paged `early` cadence
+/// takes under the splitter's `watchdog_cap`, its `work_budget_ns` and the `early` submit count
 /// (each `0` = off). Pure, so the precedence is testable without a GPU.
 pub fn segment_cut(
     dispatches: usize,
@@ -89,7 +91,7 @@ impl SegmentLimits {
     }
 
     /// Which cut, if any, a segment holding `dispatches` dispatches and `work_ns` of work takes
-    /// under these bounds and the paged `early` cadence (`0` = off). See [`segment_cut`].
+    /// under these bounds and the `early` submit count (`0` = off). See [`segment_cut`].
     pub fn cut(&self, dispatches: usize, work_ns: u64, early: usize) -> Option<SegmentCut> {
         segment_cut(
             dispatches,
@@ -151,8 +153,8 @@ impl<P> IntoIterator for InFlight<P> {
 mod tests {
     use super::*;
 
-    /// A segment is cut by the splitter whenever its cap is reached, whatever the paged early
-    /// cadence says; the cadence only cuts below the cap, and either count at `0` is off.
+    /// A segment is cut by the splitter whenever its cap is reached, whatever the early submit
+    /// count says; that count only cuts below the cap, and either count at `0` is off.
     #[test]
     fn the_watchdog_cut_takes_precedence_over_early_submit() {
         assert_eq!(segment_cut(64, 64, 0, 0, 16), Some(SegmentCut::Watchdog));
@@ -166,7 +168,7 @@ mod tests {
 
     /// The work cut: a segment of FEW dispatches whose estimated work reaches the budget is cut,
     /// which the dispatch count alone (the rule before it) never did; the count cap still comes
-    /// first, the early cadence after, and a budget of `0` is off.
+    /// first, the early submit after, and a budget of `0` is off.
     #[test]
     fn the_work_cut_closes_a_heavy_segment_of_few_dispatches() {
         const MS: u64 = 1_000_000;

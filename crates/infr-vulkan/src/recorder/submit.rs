@@ -334,6 +334,12 @@ impl<'a> Recorder<'a> {
     /// previous segment's (pooled scratch reuse, pager arena-slot rewrites after reads) must be
     /// seeded explicitly; `vkCmdPipelineBarrier`'s scope spans submission order on the queue, so
     /// this one barrier orders the whole segment after everything already submitted.
+    ///
+    /// It does not cover the indirect-command read of GPU-written dispatch args, and need not:
+    /// such args are written and first read within one op (`attn_live_prologue` and the pass that
+    /// follows it; a paged MoE layer's hit-check and its id-GEMVs), so the barrier that covers
+    /// that read is recorded beside the write. Its second scope takes in everything later in
+    /// submission order, a later segment's reads of the same args included.
     pub fn seed_barrier(&self) {
         let mb = vk::MemoryBarrier::default()
             .src_access_mask(vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE)

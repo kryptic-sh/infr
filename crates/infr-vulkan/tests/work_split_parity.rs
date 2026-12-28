@@ -253,9 +253,10 @@ fn gpu_seam_work_split_int8_gemm() {
     case("int8 q8_0", &masks, DType::Q8_0, 192, 2048);
 }
 
-/// The splitter's kill switch (`device.submit_dispatches = 0`) is one submit per forward: under
-/// it the work bound neither cuts a dispatch nor opens a submit, however small the budget, and
-/// the output is the unsplit one.
+/// The splitter's kill switch (`device.submit_dispatches = 0`) turns the work bound off too: it
+/// neither cuts a dispatch nor opens a submit, however small the budget, and the output is the
+/// unsplit one. The early submit is not the splitter's and stays on, but this forward is too
+/// short for it, so it is one submit.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn gpu_seam_work_split_kill_switch_keeps_one_submit() {

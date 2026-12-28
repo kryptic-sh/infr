@@ -11,10 +11,13 @@
 //! wave64 path runs other kernels than the native one.
 //!
 //! Observable: `VulkanBackend::segment_cuts().watchdog`, the submits a forward cut before its
-//! recording ended because the splitter's cap was reached.
+//! recording ended because the splitter's cap was reached. The early submit is off here
+//! (`submit.early_dispatches = 0`), so that only the splitter cuts, except in one leg at its
+//! default count: the chain is long enough to pass the cap again after that cut.
 //!
 //! Run: `cargo test -p infr-vulkan --release --test first_forward_split -- --ignored --nocapture`
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
+use infr_core::config::Config;
 use infr_core::{DType, Graph, Op, TensorDesc};
 use infr_vulkan::VulkanBackend;
 use std::sync::Arc;
@@ -24,14 +27,20 @@ use slow_class_support::SlowBy;
 
 const DT: DType = DType::Q8_0;
 const DIM: usize = 256;
-/// Linear + RmsNorm pairs: 2 * LAYERS dispatches or more, past both initial caps (64, 128).
-const LAYERS: usize = 80;
+/// Linear + RmsNorm pairs: 2 * LAYERS dispatches or more, past both initial caps (64, 128), even
+/// counted from an early submit at its default count.
+const LAYERS: usize = 128;
 /// Rows of the prefill-shaped forward.
 const ROWS: usize = 8;
 
-/// A backend on the `INFR_DEV` device; `wave64` forces the slow class.
+/// A backend on the `INFR_DEV` device with the early submit off; `wave64` forces the slow class.
 fn backend(wave64: bool, submit_dispatches: Option<usize>) -> VulkanBackend {
     let mut cfg = infr_testkit::env_device_config();
+    cfg.kernels.vulkan.tune.pin("submit.early_dispatches", "0");
+    build(cfg, wave64, submit_dispatches)
+}
+
+fn build(mut cfg: Config, wave64: bool, submit_dispatches: Option<usize>) -> VulkanBackend {
     cfg.device.submit_dispatches = submit_dispatches;
     // After `env_device_config`, which copies the environment's `force_wave64` over the default.
     cfg.kernels.vulkan.force_wave64 |= wave64;
@@ -139,6 +148,12 @@ fn gpu_seam_first_forward_split_on_a_slow_device() {
         "the first forward of a slow-class device was not split"
     );
     assert_bitwise("split first forward", &got, &want);
+
+    let early = build(infr_testkit::env_device_config(), wave64, None);
+    let (got, cuts) = run(&early, ROWS);
+    println!("slow by {by:?}, early submit at its default: cut {cuts} time(s) by the splitter");
+    assert!(cuts > 0, "the early submit left the first forward unsplit");
+    assert_bitwise("split first forward, early submit on", &got, &want);
     // On a discrete device a single-token forward ignores the slow-class seed (a decode step is
     // short); an integrated device's own cap applies to every forward.
     if !be.capabilities().integrated {

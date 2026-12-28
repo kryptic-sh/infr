@@ -15,11 +15,14 @@ decision, is in [`../perf/benchmarking.md`](../perf/benchmarking.md).
 
 The adapter's `execute_static` cuts between ops through `SegmentLimits::cut`
 (`segmenter.rs`, over the pure `segment_cut`), with precedence Watchdog, then
-Work, then Early. Through `close_and_continue` it submits with `submit_nowait`,
-holds at most `MAX_INFLIGHT` unwaited segments (`InFlight`), and calls
-`seed_barrier` on the new recorder (per-recorder hazard tracking is why that is
-mandatory). `segmenter.rs`'s module doc says what the other cutting paths share
-of this and where they differ.
+Work, then Early (the early submit: a paged forward's cadence from
+`paging.early_submit_dispatches`, which doubles at every cut, or a resident
+forward's one cut at `submit.early_dispatches`; `EarlySubmit`). Through
+`close_and_continue` it submits with `submit_nowait`, holds at most
+`MAX_INFLIGHT` unwaited segments (`InFlight`), and calls `seed_barrier` on the
+new recorder (per-recorder hazard tracking is why that is mandatory).
+`segmenter.rs`'s module doc says what the other cutting paths share of this and
+where they differ.
 
 ## The work model
 
@@ -148,12 +151,12 @@ hard-coded 2 s, measured only on RADV (2.06 s) and AMD Windows TDR.
 
 ## Coverage per path
 
-- **Prefill:** all three bounds.
+- **Prefill:** all three bounds, and the early submit.
 - **Decode:**
-  - Static walk: the dispatch cap, and the work bound for latent attention, the
-    only op tagged at rows=1. A model with it always decodes by this walk: the
-    replay refuses `Op::Mla` (`DecodeRefusal::NoDynKernel`), so it is not
-    chained either.
+  - Static walk: the dispatch cap, the work bound for latent attention, the only
+    op tagged at rows=1, and the early submit. A model with it always decodes by
+    this walk: the replay refuses `Op::Mla` (`DecodeRefusal::NoDynKernel`), so
+    it is not chained either.
   - Replay (`record_decode_replay`): cap frozen at record time, no work bound,
     no timestamps, no ratchet feedback.
   - Chained (`execute_chain`): `max_chain` reads the live cap.

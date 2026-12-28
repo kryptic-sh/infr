@@ -1457,20 +1457,22 @@ t/s at `INFR_CACHE=2G` against 228.3 resident, 2026-11-15). Linear routing is
 identical at m = 1, and neither run replays (SmolLM3's NoPE layers keep it off
 the record-once replay,
 [`smollm3-record-once-replay`](../backlog/smollm3-record-once-replay.md);
-resident with `INFR_SEAM_NO_REPLAY=1` is 228.4). The difference is early submit
-(`paging.early_submit`), which only a paged forward gets: the streamed run with
-`--set paging.early_submit=0` drops to 223.0, and resident with
+resident with `INFR_SEAM_NO_REPLAY=1` is 228.4). The difference was early submit
+(`paging.early_submit`), which only a paged forward had then: the streamed run
+with `--set paging.early_submit=0` drops to 223.0, and resident with
 `INFR_NO_FUSE_ADD=1` (the Linear+Add fusion the streamed run lacks) is 224.8, so
 streamed without early submit sits just below resident for the missing fusion.
-Resident static decode records the whole forward before submitting, and the
-streamed one overlaps recording with the GPU. One `INFR_PROF_OPS=1` tg64 of each
-shows the same kernels except the fused `_res` GEMVs against plain GEMVs plus
-`add` (resident 40128 dispatches, streamed 44736), but profiling itself
-serializes the forward (resident with and without replay give the same
-40128-dispatch report, 255.8 and 256.9 ms device total, so it cannot show the
-overlap) and the streamed profile's per-dispatch times came out about twice the
-resident ones (attention 43.8 against 24.1 us), which reads as a GPU clock
-difference under the profiler, not a kernel one.
+Resident static decode then recorded the whole forward before submitting, while
+the streamed one overlapped recording with the GPU. It has an early submit of
+its own since (`submit.early_dispatches`,
+[`vulkan-memory.md`](vulkan-memory.md#the-early-submit-of-a-resident-forward)).
+One `INFR_PROF_OPS=1` tg64 of each shows the same kernels except the fused
+`_res` GEMVs against plain GEMVs plus `add` (resident 40128 dispatches, streamed
+44736), but profiling itself serializes the forward (resident with and without
+replay give the same 40128-dispatch report, 255.8 and 256.9 ms device total, so
+it cannot show the overlap) and the streamed profile's per-dispatch times came
+out about twice the resident ones (attention 43.8 against 24.1 us), which reads
+as a GPU clock difference under the profiler, not a kernel one.
 
 **The arena-barrier change is checked by output, not by a validator.** The
 streamed parity suites passed 5 times on `Vulkan0` and 3 on `Vulkan1` after

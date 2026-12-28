@@ -1039,6 +1039,9 @@ pub(crate) struct Tuning {
     /// `submit.ubatch_rows`: default prefill chunk height (rows per forward) when `device.ubatch`
     /// / `INFR_UBATCH` / `--ubatch` is unset; adaptive VRAM placement may still clamp lower.
     pub submit_ubatch_rows: usize,
+    /// `submit.early_dispatches`: dispatches after which a resident forward submits its open
+    /// segment, once (`0` = off).
+    pub submit_early_dispatches: usize,
 }
 
 /// `rmsnorm.fuse_q8_wide_min_rows`'s default.

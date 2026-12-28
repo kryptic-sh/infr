@@ -1,6 +1,6 @@
 device = "Unknown GPU (Other, driver unreported)"
 match = "vendor=other arch=Other driver=unreported integrated=false device_id=0x0001 cu=0 subgroup=32-32 driver_version=0x0"
-hash = "03d91319"
+hash = "95594afe"
 rows = []
 
 [params]
@@ -161,6 +161,7 @@ rows = []
 "submit.budget_ms" = { value = "250", source = "default" }
 "submit.prior_gflops" = { value = "16", source = "default" }
 "submit.ubatch_rows" = { value = "1024", source = "default" }
+"submit.early_dispatches" = { value = "64", source = "default" }
 "gemm.mmq" = { value = "true", source = "default" }
 "split_k.fixed_grid" = { value = "128", source = "default" }
 "split_k.fill_per_cu" = { value = "4", source = "default" }

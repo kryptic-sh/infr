@@ -24,11 +24,12 @@ Found while adding `paging.early_submit_dispatches` (`EarlySubmit` in
   prefill of 48 or more tokens makes every layer resident at that budget and
   takes the inline path), so it was left; a cadence that does not restart after
   a drain is the obvious variant to measure.
-- **`seed_barrier` at an early cut could not be shown to matter here.**
-  Commenting it out left `paged_early_submit` and its bit-identity checks green
-  on the RX 7900 XTX (three runs): the AMD Windows driver evidently serializes
-  submits on the queue. The barrier stays (it is what the Vulkan spec requires),
-  but the tests do not prove it on this hardware; RADV or another vendor might.
+- **`seed_barrier` at an early cut is held only by synchronization validation.**
+  Removing it left `paged_early_submit` and its bit-identity checks green on the
+  RX 7900 XTX under the AMD Windows driver (three runs) and, for the resident
+  cut, on the Raphael integrated GPU under RADV (once), where the validation
+  layer did report `SYNC-HAZARD`s. The barrier stays (it is what the Vulkan spec
+  requires); no test run by default proves it.
 - **Paged decode with no prefill at `paging.cache=4g` is far below the same
   budget after a prefill** (Qwen3-30B-A3B 50-52 t/s at `-d 0` against 82 at
   `-d 365`). Not investigated. A guess, unchecked: the host tier starts empty,

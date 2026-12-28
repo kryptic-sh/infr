@@ -335,6 +335,12 @@ forward drains the queue or rotates its staging ring. A segment is also closed
 by `device.submit_dispatches`, so this never lengthens a submit the splitter
 would have cut.
 
+A resident forward has a count of its own, the tuning parameter
+`submit.early_dispatches` (default 64, `0` = off): its open segment is submitted
+once, when it holds that many dispatches. A profiled forward (`prof.stages`,
+`prof.ops`) is not submitted early. `device.submit_dispatches = 0` turns off
+neither count: see [Vulkan kernel tuning](kernel-tuning.md).
+
 `release_uploaded`: without it every page the upload read stays in the process's
 resident set for as long as the model is loaded, and on Windows those pages
 count as in use, not as standby cache, so the host keeps about the model's size

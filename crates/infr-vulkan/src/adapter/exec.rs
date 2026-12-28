@@ -989,15 +989,11 @@ fn execute_static_inner(
     // The splitter's second bound is the estimated GPU time recorded into the segment
     // (`crate::work`). Of a single-token forward's ops only latent attention carries an estimate.
     let limits = forward_limits(be_, single_token);
-    // Paged forwards only: see `EarlySubmit`. It reuses the splitter's submit-and-continue
+    // The early cut (`EarlySubmit`) reuses the splitter's submit-and-continue
     // (`ForwardSegments::cut_if_due`), so its segments are pipelined, windowed and timed exactly
-    // like the watchdog's, and `crate::segment_cut` checks the watchdog cap first, so it only ever
-    // adds cuts.
-    let early = EarlySubmit::new(if be_.moe_paged() || dense_paged {
-        be_.cfg().paging.early_submit_dispatches
-    } else {
-        0
-    });
+    // like the watchdog's, and `crate::segment_cut` checks the splitter's bounds first, so it only
+    // ever adds cuts.
+    let early = early_submit(be_, be_.moe_paged() || dense_paged);
     let clock = be_.forward_clock();
     // Not a forward ([`is_forward`]): no fill was asked for and one dispatch says nothing about how
     // many fit in a submit, so it neither ends a pager forward nor feeds the splitter.
@@ -1247,8 +1243,8 @@ impl<'a> ForwardSegments<'a> {
     ///
     /// Split BETWEEN ops, never inside one: a single op can lower to several dispatches that share
     /// transient scratch, and the hazard tracking that orders them is per-recorder. Crossing the
-    /// cap, or the paged early-submit cadence, therefore closes the segment at the next op
-    /// boundary. A failure leaves no open recorder.
+    /// cap, or the early-submit count, therefore closes the segment at the next op boundary. A
+    /// failure leaves no open recorder.
     fn cut_if_due(&mut self) -> Result<()> {
         let cut = self.rec.as_ref().and_then(|r| {
             let early = self.early.threshold(r.serial());
@@ -1552,36 +1548,67 @@ fn end_forward(
     clock.observe(be_, dispatches);
 }
 
-/// The early-submit cadence of a PAGED forward (`paging.early_submit_dispatches`): when to close
-/// the open segment and submit it so the GPU starts on it while the host records the rest.
-///
-/// A paged forward is re-recorded every token, and as one command buffer the GPU idles until the
-/// host has recorded all of it. Every cut costs a submit, a fence, a segment timestamp pair and a
-/// full `seed_barrier`, and cutting at a fixed count lost to this cadence on the RX 7900 XTX
-/// (`docs/internals/disk-streaming.md`, "The paged MoE decode step"). So the threshold starts
-/// at the configured count and doubles at every cut: the GPU starts after the first few
-/// dispatches, and each segment runs long enough to hide the recording of the next.
-///
-/// The paging paths also replace the open recorder themselves, and the cadence starts over from
-/// the configured count after either. A paged MoE layer that drains the queue for its router
-/// readback (`sync_stream`) leaves the GPU idle, so starting over is what the cadence is for. A
-/// staging-ring rotation (`rotate_stream`) submits without waiting and leaves the GPU busy, but
-/// carrying the cadence on across one instead was measured slower on an evicting paged MoE decode
-/// (same plan section), so it starts over there too. A forward therefore takes a logarithmic
-/// number of early cuts between two such replacements, not in all.
-pub(super) struct EarlySubmit {
-    /// The configured first threshold, `0` = off.
-    first: usize,
-    /// The open segment's threshold.
-    next: usize,
-    /// Serial of the recorder the last cut opened ([`Recorder::serial`]); any other open recorder
-    /// was opened by the paging paths (`sync_stream`, `rotate_stream`).
-    opened: Option<u64>,
+/// The early submit of a static forward: a paged one's from `paging.early_submit_dispatches`, a
+/// resident one's from `submit.early_dispatches`.
+fn early_submit(be_: &VulkanBackend, paged: bool) -> EarlySubmit {
+    if paged {
+        return EarlySubmit::doubling(be_.cfg().paging.early_submit_dispatches);
+    }
+    // A profiled recording's `finish_nowait` blocks until the GPU is done, so a cut would only
+    // put a wait in the middle of the forward.
+    let prof = &be_.cfg().prof;
+    let profiled = prof.stages || infr_core::prof::enabled(prof);
+    EarlySubmit::once(if profiled {
+        0
+    } else {
+        be_.tuning().submit_early_dispatches
+    })
+}
+
+/// When a static forward closes its open segment early and submits it, so the GPU starts on it
+/// while the host records the rest. As one command buffer the GPU idles until the host has
+/// recorded the whole forward. Every cut costs a submit, a fence, a segment timestamp pair and a
+/// full `seed_barrier`. A count of `0` is off.
+pub(super) enum EarlySubmit {
+    /// A resident forward: one cut, once the open segment holds `at` dispatches, and none after
+    /// a cut between ops, which has the GPU started already. A cut the work bound makes inside an
+    /// op (`Recorder::rollover`) does not reach here, so an early cut can still follow one, which
+    /// is harmless. A forward is short enough that later cuts gain nothing, and the third submit
+    /// of a doubling cadence fills the in-flight window (`InFlight`), which blocks the host.
+    Once { at: usize },
+    /// A paged forward. It is re-recorded every token and waits on its pager, and cutting at a
+    /// fixed count lost to this cadence on the RX 7900 XTX (`docs/internals/disk-streaming.md`,
+    /// "The paged MoE decode step"). So the threshold starts at `first` and doubles at every cut:
+    /// the GPU starts after the first few dispatches, and each segment runs long enough to hide
+    /// the recording of the next.
+    ///
+    /// The paging paths also replace the open recorder themselves, and the cadence starts over
+    /// from `first` after either. A paged MoE layer that drains the queue for its router
+    /// readback (`sync_stream`) leaves the GPU idle, so starting over is what the cadence is for.
+    /// A staging-ring rotation (`rotate_stream`) submits without waiting and leaves the GPU busy,
+    /// but carrying the cadence on across one instead was measured slower on an evicting paged
+    /// MoE decode (same plan section), so it starts over there too. A forward therefore takes a
+    /// logarithmic number of early cuts between two such replacements, not in all.
+    Doubling {
+        /// The configured first threshold.
+        first: usize,
+        /// The open segment's threshold.
+        next: usize,
+        /// Serial of the recorder the last cut opened ([`Recorder::serial`]); any other open
+        /// recorder was opened by the paging paths (`sync_stream`, `rotate_stream`).
+        opened: Option<u64>,
+    },
 }
 
 impl EarlySubmit {
-    pub(super) fn new(first: usize) -> Self {
-        Self {
+    /// A resident forward's single cut at `at` dispatches.
+    pub(super) fn once(at: usize) -> Self {
+        Self::Once { at }
+    }
+
+    /// A paged forward's cadence, starting at `first` dispatches.
+    pub(super) fn doubling(first: usize) -> Self {
+        Self::Doubling {
             first,
             next: first,
             opened: None,
@@ -1590,15 +1617,29 @@ impl EarlySubmit {
 
     /// The dispatch count at which the open recorder `serial` is cut (`0` = never).
     pub(super) fn threshold(&mut self, serial: u64) -> usize {
-        if self.opened != Some(serial) {
-            self.next = self.first;
+        match self {
+            Self::Once { at } => *at,
+            Self::Doubling {
+                first,
+                next,
+                opened,
+            } => {
+                if *opened != Some(serial) {
+                    *next = *first;
+                }
+                *next
+            }
         }
-        self.next
     }
 
-    /// A segment was cut and `fresh_serial` opened in its place.
+    /// A segment was cut, for whatever cause, and `fresh_serial` opened in its place.
     pub(super) fn cut(&mut self, fresh_serial: u64) {
-        self.next = self.next.saturating_mul(2);
-        self.opened = Some(fresh_serial);
+        match self {
+            Self::Once { at } => *at = 0,
+            Self::Doubling { next, opened, .. } => {
+                *next = next.saturating_mul(2);
+                *opened = Some(fresh_serial);
+            }
+        }
     }
 }

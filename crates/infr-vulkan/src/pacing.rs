@@ -49,7 +49,7 @@ pub fn next_submit_cap(cur: usize, busy_ns: u64, dispatches: usize, disabled: bo
 pub struct SegmentCuts {
     /// Cuts made by the submit splitter (the GPU hang watchdog bound).
     pub watchdog: u64,
-    /// Cuts made by the paged forwards' early-submit cadence.
+    /// Early submits: a paged forward's cadence or a resident forward's single cut.
     pub early: u64,
     /// Staging-ring rotations of a paged forward: the ring half being filled could not hold the
     /// next miss, so the open segment was submitted and staging moved to the other half.
@@ -129,7 +129,8 @@ impl ForwardClock {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanBackend {
     /// The submit splitter's current cap — see `VulkanShared::submit_dispatch_cap`. `0` =
-    /// unlimited (record the whole forward into one command buffer, the discrete default).
+    /// unlimited: the splitter cuts nothing (the discrete default), though a forward can still
+    /// be submitted early (`submit.early_dispatches`, `paging.early_submit_dispatches`).
     pub(crate) fn submit_dispatch_cap(&self) -> usize {
         self.shared.submit_dispatch_cap.load(Ordering::Relaxed)
     }
@@ -227,7 +228,7 @@ impl VulkanBackend {
     }
 
     /// The submit splitter's cap as it stands NOW, for reporting (`infr bench`'s result line).
-    /// `0` = unlimited, i.e. one command buffer per forward — see `Self::observe_forward` for
+    /// `0` = unlimited, i.e. the splitter cuts no forward — see `Self::observe_forward` for
     /// why this is worth printing next to a throughput number.
     pub fn submit_cap_now(&self) -> usize {
         self.submit_dispatch_cap()

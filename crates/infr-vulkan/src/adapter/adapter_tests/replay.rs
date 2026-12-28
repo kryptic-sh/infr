@@ -1,4 +1,4 @@
-//! Record-once decode replay and the paged early-submit cadence.
+//! Record-once decode replay and the early submit of a static forward.
 
 use super::*;
 
@@ -9,7 +9,7 @@ use crate::gpuav_support;
 /// paged MoE drain or a ring rotation), and never cuts when configured off.
 #[test]
 fn early_submit_doubles_and_restarts_after_a_foreign_recorder() {
-    let mut e = EarlySubmit::new(8);
+    let mut e = EarlySubmit::doubling(8);
     assert_eq!(e.threshold(10), 8);
     e.cut(11);
     assert_eq!(e.threshold(11), 16);
@@ -20,7 +20,7 @@ fn early_submit_doubles_and_restarts_after_a_foreign_recorder() {
     e.cut(41);
     assert_eq!(e.threshold(41), 16);
 
-    let mut off = EarlySubmit::new(0);
+    let mut off = EarlySubmit::doubling(0);
     assert_eq!(off.threshold(1), 0);
     off.cut(2);
     assert_eq!(off.threshold(2), 0);
@@ -29,9 +29,25 @@ fn early_submit_doubles_and_restarts_after_a_foreign_recorder() {
         None
     );
 
-    let mut big = EarlySubmit::new(usize::MAX / 2 + 1);
+    let mut big = EarlySubmit::doubling(usize::MAX / 2 + 1);
     big.cut(3);
     assert_eq!(big.threshold(3), usize::MAX, "the doubling saturates");
+}
+
+/// A resident forward's early submit is due once: after any cut it is off, also for a recorder it
+/// did not open, and a count of `0` never cuts.
+#[test]
+fn a_resident_early_submit_cuts_once_and_never_again() {
+    let mut e = EarlySubmit::once(64);
+    assert_eq!(e.threshold(10), 64);
+    e.cut(11);
+    assert_eq!(e.threshold(11), 0);
+    assert_eq!(e.threshold(40), 0);
+    e.cut(41);
+    assert_eq!(e.threshold(41), 0);
+
+    let mut off = EarlySubmit::once(0);
+    assert_eq!(off.threshold(1), 0);
 }
 
 /// A one-row decode of a RoPE and the attention it feeds, over KV tensors of `kv_rows` rows, and

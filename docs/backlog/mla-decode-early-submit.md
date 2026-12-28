@@ -15,7 +15,11 @@ The replay refuses `Op::Mla`, so every step is recorded anew. A guess, not
 checked: with several submits the GPU starts on the first while the host still
 records the rest.
 
-What it would take: a stage profile (`INFR_PROF_STAGES=1`) of both settings, to
-see where the time goes; caps of 16, 32, 64 and 128; then either an early first
-submit for forwards that are not replayed or a replay for latent attention. Try
+Since then a resident forward that is not replayed submits its open segment once
+at `submit.early_dispatches` (64); the figures above predate it, and GLM has not
+been measured with it.
+
+What it would take: that measurement; if a cap still wins, a stage profile
+(`INFR_PROF_STAGES=1`, which turns the early submit off) and caps of 16, 32, 64
+and 128, then either a lower early count or a replay for latent attention. Try
 another model without a replay too.

@@ -252,8 +252,10 @@ A B B A, median of the second half of the reps, 2026-12-28):
 | Qwen3-1.7B |         1291 |        1312 | 0.8 to 0.94   |
 
 llama.cpp `89a6a470` ran Qwen3-0.6B at 2599 t/s. Qwen3-1.7B's reps were still
-getting faster at rep 300 and both builds ended at about 3.0 ms, so no gain is
-shown for it once the card is up to speed.
+getting faster at rep 300 and both builds ended at about 3.0 ms, so the planning
+changes show no gain for it once the card is up to speed. Both builds still
+recorded the whole forward before the GPU started; the early submit below does
+raise its figure.
 
 Host CPU time left per `pp4` forward with the changes, microseconds, from
 `perf record -e task-clock --call-graph fp` on the same card (`-r 2000`; other
@@ -275,3 +277,84 @@ whose stack was lost in the driver are not counted):
 | SSA split                 |         35 |         27 |         18 |
 | arena buffer and views    |         25 |         20 |         14 |
 | rope position readback    |         11 |         10 |          9 |
+
+These are host times. A forward left as one submit keeps the GPU waiting through
+all of them up to the submit, so on a short prompt that wait is a cost of its
+own beside the host time; the early submit below shortens it.
+
+### The early submit of a resident forward
+
+A resident forward submits its open segment once it holds
+`submit.early_dispatches` dispatches ([`dispatch.md`](dispatch.md)). On the RX
+7900 XTX under RADV (Mesa 26.3.3, Linux 7.3.10), the parameter at `0` against
+its default of `64`, one binary, 2026-12-28:
+`infr bench unsloth/<model>-GGUF:Q4_K_M --ctx 40960` under `gatr perf`, A B B A,
+each figure the median of the second half of a run's reps and then the mean of
+the two runs of an arm, t/s. A cell had 400 reps, `pp512@d0` 40, `pp512` at
+depth 20 and `tg64` 10; the 1-minute load before each set's first cell was
+below 1.
+
+| Cell         | Qwen3-0.6B off | Qwen3-0.6B on | Qwen3-1.7B off | Qwen3-1.7B on |
+| ------------ | -------------: | ------------: | -------------: | ------------: |
+| `pp2@d0`     |          834.4 |        1401.2 |          737.4 |         867.8 |
+| `pp4@d0`     |         1781.5 |        2670.9 |         1338.5 |        1469.0 |
+| `pp8@d0`     |         3574.2 |        4623.1 |         2319.3 |        2527.2 |
+| `pp512@d0`   |        39298.2 |       40551.5 |        16205.9 |       16352.5 |
+| `tg64@d0`    |          811.9 |         808.9 |          465.0 |         464.7 |
+| `pp4@d16k`   |          800.5 |         838.5 |          605.5 |         627.4 |
+| `pp4@d32k`   |          520.0 |         534.4 |          450.9 |         460.3 |
+| `pp512@d16k` |         8782.4 |        8727.8 |         6574.5 |        6654.6 |
+| `pp512@d32k` |         4587.1 |        4601.3 |         3975.7 |        3980.2 |
+
+`tg64` is a replayed decode, which takes no early submit. The two runs of an arm
+agreed within 3% except `pp2@d0` with the parameter off (756 and 913 for
+Qwen3-0.6B, 790 and 685 for Qwen3-1.7B). The table has three small losses:
+`pp512@d16k` -0.6% and `tg64` -0.4% on Qwen3-0.6B, and `tg64` -0.1% on
+Qwen3-1.7B.
+
+The reps of that table run back to back. With 30 ms of idle before each
+(`--rep-pause-ms 30`, 200 reps, load up to 1.36 during the set) the gain is 3 to
+4% in every cell:
+
+| Cell     | Qwen3-0.6B off | Qwen3-0.6B on | Qwen3-1.7B off | Qwen3-1.7B on |
+| -------- | -------------: | ------------: | -------------: | ------------: |
+| `pp2@d0` |          703.0 |         726.2 |          517.5 |         539.6 |
+| `pp4@d0` |         1297.7 |        1340.5 |          931.6 |         968.5 |
+| `pp8@d0` |         2208.6 |        2270.6 |         1485.6 |        1535.3 |
+
+So most of the back-to-back gain is more than the overlap itself. The inference,
+not measured here, is that the card clocks down while it waits between forwards,
+and waits less with the early submit.
+
+Against llama.cpp `89a6a470` (Release Vulkan build) on the same card at depth,
+2026-12-28,
+`llama-bench -m <file> -ngl 999 -dev Vulkan0 -fa auto -p 512 -n 0 -d 16384,32768 -r 5`
+for both models under one `gatr perf`, t/s as the mean of the last four reps.
+The 1-minute load was 11 to 17 during it, decaying from builds that had just
+ended. The ratio is the parameter's default over llama.cpp:
+
+| Cell         | Qwen3-0.6B llama.cpp | infr/llama | Qwen3-1.7B llama.cpp | infr/llama |
+| ------------ | -------------------: | ---------: | -------------------: | ---------: |
+| `pp512@d16k` |               4589.3 |       1.90 |               3814.1 |       1.74 |
+| `pp512@d32k` |               2676.9 |       1.72 |               2375.0 |       1.68 |
+
+infr ran without the pause at depth that `infr compare` gives, so these ratios
+flatter infr.
+
+A further set, `Q4_K_M` at depth 0, A B B A under `gatr perf`, t/s with the
+parameter at `0` and at `64` (the 1-minute load was 1.4 to 4.1 for Qwen3-8B and
+SmolLM3-3B):
+
+| Card    | Model      | `pp4` off | `pp4` on | `tg64` off | `tg64` on |
+| ------- | ---------- | --------: | -------: | ---------: | --------: |
+| XTX     | gemma-3-1b |   1537.98 |  1697.76 |     460.44 |    460.93 |
+| XTX     | Qwen3-8B   |    468.22 |   494.05 |     149.41 |    149.36 |
+| XTX     | SmolLM3-3B |    879.06 |   991.66 |     209.36 |    233.24 |
+| Raphael | Qwen3-0.6B |    261.15 |   261.18 |      79.11 |     79.16 |
+
+SmolLM3's decode is not replayed, so it takes the early submit. On the Raphael
+integrated GPU the parameter is neutral (`pp512` 640.90 off, 641.63 on).
+
+One cut is taken, not the paged forwards' doubling cadence: on a prototype (not
+re-measured here) the cadence gave Qwen3-8B nothing, its third cut filling the
+two-segment window and blocking the host.

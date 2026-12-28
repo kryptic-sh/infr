@@ -42,8 +42,10 @@ ubatch_parallel = 256
 
 # Dispatches per submit a forward STARTS with; the splitter only lowers it from
 # there, to what each measured forward needed, so a larger value does not raise
-# where it ends. 0 = never split: one submit per forward, by dispatch count and
-# by the work bound (`submit.budget_ms` under [kernels.vulkan.tune]) alike.
+# where it ends. 0 = never split, by dispatch count and by the work bound
+# (`submit.budget_ms` under [kernels.vulkan.tune]) alike. The early submits have
+# counts of their own (`submit.early_dispatches`,
+# `paging.early_submit_dispatches`).
 # Default: unset = the per-device value (`infr tune show`,
 # `submit.initial_dispatches`). A bad value is a HARD error, not a fallback.
 # submit_dispatches = 64
@@ -581,6 +583,9 @@ replay = true # false records no decode replay tape
 #                            # much. 0 = off.
 #                            # Default: 250 integrated or slow-class, else 500
 # "submit.prior_gflops" = 16 # throughput assumed before a kernel is measured
+# "submit.early_dispatches" = 64 # dispatches after which a resident forward
+#                            # submits its open segment, once, so the GPU starts
+#                            # while the host records the rest. 0 = off.
 # Default prefill chunk height (rows per forward, 16..=4096) when
 # `device.ubatch` / `INFR_UBATCH` / `--ubatch` is unset; adaptive VRAM placement
 # may still clamp lower. Default: 1024 discrete, integrated_ubatch_rows(cu)

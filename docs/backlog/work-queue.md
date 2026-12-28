@@ -130,7 +130,6 @@ of coders is a start: each session adjusts it to what its machine carries.
   [`qwen35-mixed-decode`](qwen35-mixed-decode.md) and
   [`qwen35-mx550-mixed-prefill`](qwen35-mx550-mixed-prefill.md) (re-check after
   S9); [`experimental-int8-kq-warp`](experimental-int8-kq-warp.md);
-  [`xe1-verify-subgroup-width`](xe1-verify-subgroup-width.md);
   [`int8-tests-other-cards`](int8-tests-other-cards.md).
 - **infr-windows-9060xt**, only what needs AMD's Windows driver: its part of the
   full round and the runs in

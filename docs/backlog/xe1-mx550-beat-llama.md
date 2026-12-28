@@ -79,7 +79,7 @@ RADV `min_head_rows` figures and the S2a post-load fit measurements are in
   `lin_vocab_out` from 2.37 to 2.2 ms (one profile, while the host write still
   dominated). Re-measure after the decode-row fix.
 
-## Slice 16 — `attn_partial_mrows.comp` (`Xe1` -11% to -49%; `MX550` `@d4k` 0.64 to 0.97 where behind)
+## Slice 16 — `attn_partial_mrows.comp` (`Xe1` -11% to -49% before 2026-12-28, when `Qwen3-0.6B` `@d4k` read 0.93x to 1.56x; `MX550` `@d4k` 0.64 to 0.97 where behind)
 
 Evidence: `INFR_PROF_OPS=1` on `Xe1 Q17 pp4@8k`: `attn_partial_mrows_c256_bda`
 is 67.6% of GPU time (4.4 ms/layer). `attn_mrows.gqa_heads` and
@@ -111,7 +111,7 @@ gate. On the MX550, `B17` is `tg128@d0` 0.994 (124 / 125 t/s), ahead at
 ## Slice 18 — Intel Xe1 `pp512` (`-10.5%` to `-33%`) and a full fresh re-sweep
 
 Profile `native_gemm_mmq_wide.comp` `-DACT_LO`
-([`gemma3-dp4a-int8-left`](gemma3-dp4a-int8-left.md)) on Intel Xe1 against
-`llama.cpp` to close the remaining `pp512` gaps without compromising `gemma-3`
-accuracy; re-sweep all cells (including stale `‡` Bonsai rows) and update
-`docs/perf/devices/{xe1-anv,mx550}.md` and `docs/perf/results.md`.
+([`gemma3-dp4a-int8-left`](gemma3-dp4a-int8-left.md)) on Intel Xe1 to close the
+`pp512` gaps (`Qwen3-0.6B` 0.888x `Q4_K_M`, 0.825x `Q4_0` on 2026-12-28) without
+compromising `gemma-3` accuracy; re-sweep the Xe1's other models and update its
+page and `docs/perf/results.md`.

@@ -1,25 +1,31 @@
 # Intel Xe1 (RPL-U iGPU, Xe-LP, 11.48 GiB unified) — Mesa ANV
 
-| Row                  | Value                                                                                                                                                                                                                                                                                                                                                                              |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GPU and architecture | Intel Graphics (RPL-U), Xe-LP, PCI id `0xa721` (the closed plan 19; see [`intel-igpu-performance`](../../backlog/intel-igpu-performance.md)); EU count not recorded (the driver reports none, and the id ships in 80 and 96 EU parts)                                                                                                                                              |
-| Device memory        | carve-out not recorded; device-local heap 11.48 GiB, shared with the host (`vulkaninfo`; `infr devices` reports 11.5 GiB device-local)                                                                                                                                                                                                                                             |
-| Host                 | 13th Gen Intel Core i7-1355U; 15 GiB total memory (`free -g`); memory type, configured speed and channel count not recorded                                                                                                                                                                                                                                                        |
-| Driver               | Mesa ANV 26.3.1 (`vulkaninfo` `driverInfo` `Mesa 26.3.1-arch1.3` on 2026-12-07; `INFR_DEV=Vulkan0`); an entry below that names no version did not record it                                                                                                                                                                                                                        |
-| OS                   | Arch Linux, kernel 7.3.7-arch1-1 on 2026-12-07 (`uname -r`); the 2026-12-05 sweep ran on `7.3.6-arch1-2`                                                                                                                                                                                                                                                                           |
-| Owner                | `office-infr`                                                                                                                                                                                                                                                                                                                                                                      |
-| Last full sweep      | 2026-12-05 at `e723a3e3` (`tune:59ed822e`, `ubatch=256`), with rows marked in the table re-measured at `706a435c` and on 2026-12-07; llama.cpp `d8c5a344f` (`-DGGML_VULKAN=ON`, release), `llama-bench` flags not recorded; and Ternary-Bonsai-1.7B, -4B, -8B and -2.5-27B `Q2_0_g64` at `706a435c` (baseline `dcf4d07a`, `tune:301d1221`), 2026-12-05, against the same llama.cpp |
+| Row                  | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GPU and architecture | Intel Graphics (RPL-U), Xe-LP, PCI id `0xa721` (the closed plan 19; see [`intel-igpu-performance`](../../backlog/intel-igpu-performance.md)); EU count not recorded (the driver reports none, and the id ships in 80 and 96 EU parts)                                                                                                                                                                                                                                                                                      |
+| Device memory        | carve-out not recorded; device-local heap 11.48 GiB, shared with the host (`vulkaninfo`; `infr devices` reports 11.5 GiB device-local)                                                                                                                                                                                                                                                                                                                                                                                     |
+| Host                 | 13th Gen Intel Core i7-1355U; 15 GiB total memory (`free -g`); memory type, configured speed and channel count not recorded                                                                                                                                                                                                                                                                                                                                                                                                |
+| Driver               | Mesa ANV 26.3.1 (`vulkaninfo` `driverInfo` `Mesa 26.3.1-arch1.3` on 2026-12-07; `INFR_DEV=Vulkan0`); an entry below that names no version did not record it                                                                                                                                                                                                                                                                                                                                                                |
+| OS                   | Arch Linux, kernel 7.3.7-arch1-1 on 2026-12-07 (`uname -r`); the 2026-12-05 sweep ran on `7.3.6-arch1-2`                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Owner                | `office-infr`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Last full sweep      | 2026-12-05 at `e723a3e3` (`tune:59ed822e`, `ubatch=256`), with rows marked in the table re-measured at `706a435c` and on 2026-12-07; llama.cpp `d8c5a344f` (`-DGGML_VULKAN=ON`, release), `llama-bench` flags not recorded; and Ternary-Bonsai-1.7B, -4B, -8B and -2.5-27B `Q2_0_g64` at `706a435c` (baseline `dcf4d07a`, `tune:301d1221`), 2026-12-05, against the same llama.cpp; `Qwen3-0.6B` `Q4_K_M` and `Q4_0` on 2026-12-28 at `5aa099387` (Runs 4 and 5), llama.cpp `89a6a470` (b12940), Release, `GGML_VULKAN=ON` |
 
 ## Lagging (infr/llama < 1.0)
 
 | Model         | Quant  | Shape     | infr t/s | llama.cpp t/s | infr/llama | Run |
 | ------------- | ------ | --------- | -------- | ------------- | ---------- | --- |
-| Qwen3-0.6B    | Q4_K_M | pp512     | 930      | 1,135         | 0.819      | 1   |
-| Qwen3-0.6B    | Q4_K_M | pp4@d4096 | 45       | 70            | 0.643      | 1   |
-| Qwen3-0.6B    | Q4_K_M | pp8@d0    | 195      | 197           | 0.990      | 1   |
+| Qwen3-0.6B    | Q4_K_M | pp512@d0  | 1,013    | 1,141         | 0.888      | 4   |
+| Qwen3-0.6B    | Q4_K_M | pp4@d4k   | 68.2     | 68.3          | 0.998      | 4   |
+| Qwen3-0.6B    | Q4_K_M | pp2@d4k   | 39.3     | 42.5          | 0.926      | 4   |
 | Qwen3-0.6B    | Q4_K_M | pp2@8k    | 16       | 27            | 0.593      | 1   |
 | Qwen3-0.6B    | Q4_K_M | pp4@8k    | 27       | 45            | 0.600      | 1   |
 | Qwen3-0.6B    | Q4_K_M | pp8@8k    | 43       | 57            | 0.754      | 1   |
+| Qwen3-0.6B    | Q4_0   | pp512@d0  | 960      | 1,163         | 0.825      | 5   |
+| Qwen3-0.6B    | Q4_0   | pp16@d0   | 337      | 353           | 0.957      | 5   |
+| Qwen3-0.6B    | Q4_0   | tg64@d4k  | 21.7     | 22.0          | 0.986      | 5   |
+| Qwen3-0.6B    | Q4_0   | pp2@d4k   | 40.2     | 41.5          | 0.969      | 5   |
+| Qwen3-0.6B    | Q4_0   | tg256@d4k | 21.5     | 21.8          | 0.988      | 5   |
+| Qwen3-0.6B    | Q4_0   | tg64@d16k | 8.8      | 9.0           | 0.979      | 5   |
 | Qwen3-1.7B    | Q4_K_M | pp512     | 365      | 544           | 0.671      | 1   |
 | Qwen3-1.7B    | Q4_K_M | pp4@d4096 | 32       | 42            | 0.762      | 1   |
 | Qwen3-1.7B    | Q4_K_M | pp2@8k    | 14       | 18            | 0.778      | 1   |
@@ -35,18 +41,42 @@
 
 | Model         | Quant  | Shape               | infr t/s | llama.cpp t/s | infr/llama | Run |
 | ------------- | ------ | ------------------- | -------- | ------------- | ---------- | --- |
-| Qwen3-0.6B    | Q4_K_M | tg128               | 43       | 40            | 1.075      | 1   |
-| Qwen3-0.6B    | Q4_K_M | tg64@d4096          | 22       | 21            | 1.048      | 1   |
-| Qwen3-0.6B    | Q4_K_M | pp2@d0              | 88       | 77            | 1.143      | 1   |
-| Qwen3-0.6B    | Q4_K_M | pp4@d0              | 156      | 139           | 1.122      | 1   |
-| Qwen3-0.6B    | Q4_K_M | pp16@d0             | 376      | 243           | 1.547      | 1   |
-| Qwen3-0.6B    | Q4_K_M | load@8k             | 274      | 198           | 1.384      | 1   |
+| Qwen3-0.6B    | Q4_K_M | tg128@d0            | 44.9     | 40.3          | 1.116      | 4   |
+| Qwen3-0.6B    | Q4_K_M | pp2@d0              | 98.4     | 77.5          | 1.270      | 4   |
+| Qwen3-0.6B    | Q4_K_M | pp4@d0              | 163      | 137           | 1.194      | 4   |
+| Qwen3-0.6B    | Q4_K_M | pp8@d0              | 215      | 199           | 1.084      | 4   |
+| Qwen3-0.6B    | Q4_K_M | pp16@d0             | 296      | 241           | 1.229      | 4   |
+| Qwen3-0.6B    | Q4_K_M | tg64@d4k            | 22.5     | 21.4          | 1.050      | 4   |
+| Qwen3-0.6B    | Q4_K_M | pp8k@d0             | 375      | 195           | 1.923      | 4   |
+| Qwen3-0.6B    | Q4_K_M | pp4k@d0             | 579      | 378           | 1.531      | 4   |
+| Qwen3-0.6B    | Q4_K_M | pp512@d4k           | 370      | 183           | 2.025      | 4   |
+| Qwen3-0.6B    | Q4_K_M | pp4k@d4k            | 278      | 133           | 2.086      | 4   |
+| Qwen3-0.6B    | Q4_K_M | pp8@d4k             | 90.8     | 87.8          | 1.035      | 4   |
+| Qwen3-0.6B    | Q4_K_M | pp16@d4k            | 153      | 97.9          | 1.560      | 4   |
+| Qwen3-0.6B    | Q4_K_M | tg256@d4k           | 22.3     | 21.2          | 1.050      | 4   |
+| Qwen3-0.6B    | Q4_K_M | pg2048,256@d4k      | 111      | 81.5          | 1.359      | 4   |
+| Qwen3-0.6B    | Q4_K_M | pp512@d16k          | 112      | 51.7          | 2.163      | 4   |
+| Qwen3-0.6B    | Q4_K_M | tg64@d16k           | 8.9      | 8.9           | 1.006      | 4   |
+| Qwen3-0.6B    | Q4_K_M | pp512@d32k          | 51.9     | 26.4          | 1.966      | 4   |
 | Qwen3-0.6B    | Q4_K_M | load@16k            | 151      | 103           | 1.466      | 1   |
 | Qwen3-0.6B    | Q4_K_M | load@32k            | 75       | 53            | 1.415      | 1   |
 | Qwen3-0.6B    | Q4_K_M | tg256@8k            | 15       | 14            | 1.071      | 1   |
 | Qwen3-0.6B    | Q4_K_M | tg256@16k           | 9        | 9             | 1.010      | 1   |
 | Qwen3-0.6B    | Q4_K_M | pp16@8k             | 85       | 61            | 1.393      | 1   |
 | Qwen3-0.6B    | Q4_K_M | turn pg2048,256@8k  | 66       | 54            | 1.222      | 1   |
+| Qwen3-0.6B    | Q4_0   | tg128@d0            | 42.5     | 42.3          | 1.006      | 5   |
+| Qwen3-0.6B    | Q4_0   | pp2@d0              | 102      | 74.6          | 1.365      | 5   |
+| Qwen3-0.6B    | Q4_0   | pp4@d0              | 165      | 131           | 1.257      | 5   |
+| Qwen3-0.6B    | Q4_0   | pp8@d0              | 239      | 200           | 1.195      | 5   |
+| Qwen3-0.6B    | Q4_0   | pp4@d4k             | 68.7     | 66.8          | 1.029      | 5   |
+| Qwen3-0.6B    | Q4_0   | pp8k@d0             | 367      | 202           | 1.817      | 5   |
+| Qwen3-0.6B    | Q4_0   | pp4k@d0             | 561      | 397           | 1.412      | 5   |
+| Qwen3-0.6B    | Q4_0   | pp512@d4k           | 363      | 183           | 1.982      | 5   |
+| Qwen3-0.6B    | Q4_0   | pp4k@d4k            | 274      | 134           | 2.040      | 5   |
+| Qwen3-0.6B    | Q4_0   | pp8@d4k             | 94.9     | 87.8          | 1.081      | 5   |
+| Qwen3-0.6B    | Q4_0   | pp16@d4k            | 163      | 112           | 1.450      | 5   |
+| Qwen3-0.6B    | Q4_0   | pg2048,256@d4k      | 108      | 82.0          | 1.314      | 5   |
+| Qwen3-0.6B    | Q4_0   | pp512@d16k          | 111      | 52.1          | 2.131      | 5   |
 | Qwen3-1.7B    | Q4_K_M | tg128               | 17       | 16            | 1.062      | 1   |
 | Qwen3-1.7B    | Q4_K_M | tg64@d4096          | 12       | 12            | 1.030      | 1   |
 | Qwen3-1.7B    | Q4_K_M | pp2@d0              | 41       | 31            | 1.323      | 1   |
@@ -121,3 +151,46 @@ analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
   - Arm order: 3 interleaved rounds. Reps: `-r 1` per round. Load: under
     `agent-lock perf`; the 8k cell began at a 1-minute load average of 14.3, 0.5
     at its end. Ubatch: not recorded.
+- **Run 4 — 2026-12-28, `--standard` sweep of `Qwen3-0.6B Q4_K_M`.**
+  - infr: release build at `5aa099387`, ubatch 256, KV `f16/f16`.
+  - llama.cpp: `89a6a470` (b12940), Release, `GGML_VULKAN=ON`, ubatch 512.
+  - Model: `unsloth/Qwen3-0.6B-GGUF`.
+  - Driver: Mesa ANV 26.3.1, `--dev Vulkan0`, kernel `7.3.7-arch1-1`.
+  - Commands, each with an empty `--config` file:
+    - `infr compare --standard <gguf> --dev Vulkan0 -r 3 --ctx 4096 --llama-bench <llama-bench> --config <empty file> --json`;
+    - `pp512@d16k`, `tg64@d16k` and `pp512@d32k` as single cells, `-r 4`
+      (`pp512@d32k` `-r 2`):
+      `llama-bench -m <gguf> -ngl 999 -dev Vulkan0 -fa auto <shape> -d <depth> -r <r> -o json --progress`
+      and
+      `infr bench <gguf> --dev Vulkan0 <shape> -d <depth> -r <r> --json --config <empty file> --rep-pause-ms <ms>`,
+      `<shape>` being `-p 512 -n 0` or `-p 0 -n 64`.
+  - Arm order: ABBA, 2 rounds per cell, llama.cpp first at depth. Reps: `-r 3`,
+    at least 3 counted; at depth 0 after a 1 s warm-up, at depth the first rep
+    left out.
+  - `pp512@d32k` is **one counted rep of one round**, llama.cpp then infr: 51.9
+    against 26.4 t/s.
+  - Load: under `gatr perf`, one lock for the sweep, one for the 16k cells and
+    one for the 32k cell; 1-minute load 0.10 to 0.95 (sweep), 0.15 to 0.95
+    (16k), 0.50 at the start and 0.09 at the end (32k).
+  - infr's rep pause (llama.cpp's restore time), ms: `@d4k` 46.5 to 50.1,
+    `pp512@d16k` 185.6, `tg64@d16k` 189.3, `pp512@d32k` 372.4.
+  - `pp16` here runs under the 16-row subgroup width pin, which costs it speed:
+    [`xe1-16-row-prefill-width`](../../backlog/xe1-16-row-prefill-width.md).
+  - Not run: `pp16k@d0`, `pp32k@d0`; at d16k `pp4k`, `pp2`, `pp4`, `pp8`,
+    `pp16`, `tg256`, `pg2048,256`; every `@d32k` cell but `pp512`: not
+    attempted, time.
+- **Run 5 — 2026-12-28, `--standard` sweep of `Qwen3-0.6B Q4_0`.**
+  - infr, llama.cpp, driver, commands, arm order and reps as Run 4, without
+    `pp512@d32k`.
+  - `pp512@d0`: llama.cpp's two rounds read 1,058 and 1,267 t/s, each steady
+    (infr read 960 in both), so the cell's 0.825 is a mean and the ratio lies
+    between **0.76 and 0.91**.
+  - Load: under `gatr perf`, one lock for the sweep and one for the 16k cells;
+    1-minute load 0.11 to 0.92 (sweep), 0.23 to 0.96 (16k).
+  - infr's rep pause, ms: `@d4k` 46.6 to 50.5, `pp512@d16k` 187.7, `tg64@d16k`
+    192.4.
+  - `pp16` turns: the pin's cost
+    ([`xe1-16-row-prefill-width`](../../backlog/xe1-16-row-prefill-width.md))
+    was measured on `Q4_K_M` only.
+  - Not run: `pp512@d32k`, not attempted, time; the other cells Run 4 lists as
+    not run.

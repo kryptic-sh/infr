@@ -3325,8 +3325,14 @@ code runs 632.5 and 602.7 t/s, and the Raphael runs one code by default, so the
 fused build is a gain there only with `gemm.mmq_lo` on, at about 0.66x of one
 code. `INFR_TUNE=gemm.mmq_lo@q4_0=false` (or `gemm.mmq_lo@iq4_xs=false`) keeps
 that format on one code; plain `gemm.mmq_lo=false` also takes Q4_K_M to one
-code, which failed the deep Qwen3 test. No tolerance gate runs a Q4_0 or IQ4_XS
-model in this repository.
+code, which failed the deep Qwen3 test. An integrated Intel Xe1 (Mesa ANV
+26.3.1, two codes by default) was timed too (2026-12-28): Qwen3-0.6B
+`infr bench <model> -p 512 -n 0 -r 10` with an empty `--config` file, first
+three reps of each run dropped, `544593e7f` (A) against `56a4c56ba` (B), three
+rounds of A B B A per model, under `gatr perf`, 1-minute load 0.99 at the start.
+`Q4_0` 724.8 to 959.5 t/s (1.324x), `IQ4_XS` 667.4 to 886.5 t/s (1.328x). The
+figures span every change between the two commits, not the fused tile alone. No
+tolerance gate runs a Q4_0 or IQ4_XS model in this repository.
 
 `gemm.dp4a_kq` and `gemm.dp4a_kq_min_rows` control the non-coopmat tier's Q4_K,
 Q5_K and Q6_K prefill GEMMs on the register-blocked int8-dot GEMM

@@ -162,7 +162,8 @@ references:
 - The standard goes into `docs/perf/benchmarking.md` (fix its 8B `Q6_K` model
   list), the "Performance claims" section of `AGENTS.md`, and
   `docs/perf/results.md`.
-- `results.md`'s column definitions name cells no page records, and must match.
+- `results.md`'s column definitions spell depths `@d16384` and `@d32768`, where
+  the standard uses `@d16k` and `@d32k`, and must match.
 
 **S4, measurement.** Each machine runs the standard set on its cards and
 rewrites its device page's summary table, which holds every model tested on the
@@ -178,11 +179,11 @@ this machine, so they stay open.
 
 ## Known gaps found by the audit
 
-- No page has `pp512@d16k` or `pp512@d32k` against llama.cpp except the 9060 XT
-  RADV page (landed 2026-12-14).
+- The AMD Windows pages have no `pp512@d16k` or `pp512@d32k` row against
+  llama.cpp; the MX550 and 64 GB Raphael RADV pages have no `@d32k` one, and the
+  32 GB Raphael RADV page no `@d16k` one.
 - Several pages have `-r 1` rows (each machine checks its own).
 - Mixed trees in one table: Xe1, MX550.
 - Turn `pg8192,512@32k` exceeds Qwen3's trained window on all four dGPU pages.
-- `results.md` column definitions name cells no page records: `pp4@d16384`,
-  `pp4@d32768` and `tg64@d32768` (`tg64@d16384` appears on `xe1-anv.md`, in two
-  rows of one table, non-canonical).
+- `results.md` column definitions spell depths `@d16384` and `@d32768`, where
+  the standard uses `@d16k` and `@d32k`.

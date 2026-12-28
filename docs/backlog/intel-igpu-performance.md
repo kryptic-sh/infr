@@ -48,11 +48,11 @@ rule in AGENTS.md: output unchanged or no further from the CPU reference.
   K-quant prefill GEMMs moved off the dp4a tile
   (`intel-xe-lp-anv-integrated-no-dp4a-kq`, 2026-11-29): the rows are in
   `perf/devices/xe1-anv.md`, still on two codes, tg128 unchanged (the row's
-  source). Placed against the baseline's llama.cpp figures in the same rough
-  way, prefill is now about 1.7x behind on Qwen3 and Llama and about 2.1x on
-  gemma-3. Where prefill time goes now is not measured: the one profile was
-  taken with the dp4a tile on. Profile again with the row on next
-  (`--set prof.ops=true --set prof.op_shapes=true` on `infr bench`).
+  source). The device page has `pp512@d0` at 0.888x on Qwen3-0.6B (2026-12-28),
+  0.671x on Qwen3-1.7B and 0.816x on gemma-3-1b (2026-12-05); Llama-3.2-1B was
+  not re-measured (about 1.7x behind, rough, 2026-11-29). Where prefill time
+  goes is unmeasured (the one profile had the dp4a tile on): profile with the
+  row on (`--set prof.ops=true --set prof.op_shapes=true` on `infr bench`).
 
 - **Subgroup widths.** Xe-LP's subgroup range is 8 to 32 and `device.sg_pref`
   resolves to 16 on it. Kernels that pin 32 run SIMD32 on Intel, which can cost

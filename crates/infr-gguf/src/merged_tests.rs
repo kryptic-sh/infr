@@ -11,8 +11,11 @@ const N_GROUP: usize = 1;
 const D_STATE: usize = 2;
 const HEADS: usize = 2;
 const CHANNELS: usize = D_INNER + 2 * N_GROUP * D_STATE;
+const HC_COUNT: usize = 4;
+const HC_LOW_RANK: usize = 6;
 
-/// The DeltaNet weights of one layer kept apart, every one of them `fill`.
+/// The DeltaNet (and for `qwen4exp`, hyper-connection) weights of one layer kept apart, every one
+/// of them `fill`.
 fn split_model(arch: &str, fill: &Fill) -> SyntheticModel {
     let mut meta = vec![("general.architecture".to_string(), Meta::Str(arch.into()))];
     for (key, value) in [
@@ -23,7 +26,7 @@ fn split_model(arch: &str, fill: &Fill) -> SyntheticModel {
     ] {
         meta.push((format!("{arch}.{key}"), Meta::U32(value as u32)));
     }
-    let tensors = [
+    let mut tensors: Vec<TensorSpec> = [
         ("attn_qkv", CHANNELS),
         ("attn_gate", D_INNER),
         ("ssm_beta", HEADS),
@@ -35,11 +38,29 @@ fn split_model(arch: &str, fill: &Fill) -> SyntheticModel {
             vec![WIDTH, rows],
             fill.clone(),
         )
-    });
-    SyntheticModel {
-        meta,
-        tensors: tensors.into(),
+    })
+    .into();
+    if arch == "qwen4exp" {
+        for (key, value) in [
+            ("hyper_connection.count", HC_COUNT),
+            ("hyper_connection.low_rank", HC_LOW_RANK),
+        ] {
+            meta.push((format!("{arch}.{key}"), Meta::U32(value as u32)));
+        }
+        for (name, rows) in [
+            ("hc_attn_down", HC_LOW_RANK),
+            ("hc_attn_inject", HC_COUNT),
+            ("hc_ffn_down", HC_LOW_RANK),
+            ("hc_ffn_inject", HC_COUNT),
+        ] {
+            tensors.push(TensorSpec::new(
+                format!("blk.3.{name}.weight"),
+                vec![WIDTH, rows],
+                fill.clone(),
+            ));
+        }
     }
+    SyntheticModel { meta, tensors }
 }
 
 /// [`split_model`] with each pair merged as llama.cpp's converter merges it.
@@ -53,6 +74,16 @@ fn merged_model(arch: &str, fill: &Fill) -> SyntheticModel {
         "blk.3.ssm_beta_alpha.weight",
         ["blk.3.ssm_beta.weight", "blk.3.ssm_alpha.weight"],
     );
+    if arch == "qwen4exp" {
+        model.merge_rows(
+            "blk.3.hc_attn_down_inject.weight",
+            ["blk.3.hc_attn_down.weight", "blk.3.hc_attn_inject.weight"],
+        );
+        model.merge_rows(
+            "blk.3.hc_ffn_down_inject.weight",
+            ["blk.3.hc_ffn_down.weight", "blk.3.hc_ffn_inject.weight"],
+        );
+    }
     model
 }
 
@@ -76,7 +107,7 @@ fn a_merged_tensor_reads_as_the_parts_kept_apart() {
         Fill::Quant(DType::Q8_0),
         Fill::Quant(DType::Q4K),
     ];
-    for arch in ["qwen35", "qwen35moe"] {
+    for arch in ["qwen35", "qwen35moe", "qwen4exp"] {
         for fill in &fills {
             let (_split_file, split) = open(&split_model(arch, fill)).expect("split file");
             let (file, merged) = open(&merged_model(arch, fill)).expect("merged file");
@@ -144,6 +175,17 @@ fn another_architecture_keeps_a_merged_name_as_it_is() {
         names,
         ["blk.3.attn_qkv_gate.weight", "blk.3.ssm_beta_alpha.weight"]
     );
+
+    // qwen35 only splits the DeltaNet merges, not qwen4exp's hyper-connection merges.
+    let mut q35_hc = merged_model("qwen35", &Fill::Rand(1.0));
+    q35_hc.tensors.push(TensorSpec::new(
+        "blk.3.hc_attn_down_inject.weight",
+        vec![WIDTH, HC_LOW_RANK + HC_COUNT],
+        Fill::Rand(1.0),
+    ));
+    let (_file, g) = open(&q35_hc).expect("open");
+    let names: Vec<&str> = g.tensors().iter().map(|t| t.name.as_str()).collect();
+    assert!(names.contains(&"blk.3.hc_attn_down_inject.weight"));
 }
 
 #[test]
@@ -179,11 +221,29 @@ fn a_merged_tensor_with_other_rows_than_its_parts_is_refused() {
 
 #[test]
 fn a_merged_tensor_without_the_size_that_splits_it_is_refused() {
-    for (key, name) in [
-        ("qwen35.ssm.inner_size", "blk.3.attn_qkv_gate.weight"),
-        ("qwen35.ssm.time_step_rank", "blk.3.ssm_beta_alpha.weight"),
+    for (key, name, arch) in [
+        (
+            "qwen35.ssm.inner_size",
+            "blk.3.attn_qkv_gate.weight",
+            "qwen35",
+        ),
+        (
+            "qwen35.ssm.time_step_rank",
+            "blk.3.ssm_beta_alpha.weight",
+            "qwen35",
+        ),
+        (
+            "qwen4exp.hyper_connection.low_rank",
+            "blk.3.hc_attn_down_inject.weight",
+            "qwen4exp",
+        ),
+        (
+            "qwen4exp.hyper_connection.count",
+            "blk.3.hc_attn_down_inject.weight",
+            "qwen4exp",
+        ),
     ] {
-        let mut model = merged_model("qwen35", &Fill::Rand(1.0));
+        let mut model = merged_model(arch, &Fill::Rand(1.0));
         model.meta.retain(|(k, _)| k != key);
         let got = refusal(&model);
         assert!(

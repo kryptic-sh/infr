@@ -21,6 +21,26 @@ pub struct PerLayerEmbd {
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn build_per_layer_embd(g: &Gguf, cfg: &Config) -> Result<Option<PerLayerEmbd>> {
+    if cfg.qwen4_ple.is_some() {
+        let te = g
+            .tensors()
+            .iter()
+            .find(|t| t.name == "per_layer_token_embd.weight")
+            .ok_or_else(|| anyhow!("per_layer_token_embd.weight not found"))?;
+        crate::seam::wshape::check_weight_shape(cfg, "per_layer_token_embd.weight", &te.shape)?;
+        if let Some(scale) = g
+            .tensors()
+            .iter()
+            .find(|t| t.name == "per_layer_token_embd.scale")
+        {
+            crate::seam::wshape::check_weight_shape(
+                cfg,
+                "per_layer_token_embd.scale",
+                &scale.shape,
+            )?;
+        }
+        return Ok(None);
+    }
     if cfg.n_embd_per_layer == 0 {
         return Ok(None);
     }

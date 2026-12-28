@@ -1,8 +1,9 @@
-//! The DeltaNet weights newer llama.cpp converters merge, served under their split names.
+//! The weights newer llama.cpp converters merge, served under their split names.
 //!
-//! llama.cpp's `conversion/qwen.py` concatenates two weights that read the same activation along
-//! their rows, `[attn_qkv | attn_gate]` and `[ssm_beta | ssm_alpha]`, and its qwen35 graphs slice
-//! the product in that order. A GGUF tensor's rows are contiguous and each quantization block lies
+//! llama.cpp's `conversion/qwen.py` and `conversion/qwen4exp.py` concatenate two weights that read
+//! the same activation along their rows — `[attn_qkv | attn_gate]`, `[ssm_beta | ssm_alpha]`,
+//! and on `qwen4exp` `[hc_{attn,ffn}_down | hc_{attn,ffn}_inject]` — and their graphs slice the
+//! product in that order. A GGUF tensor's rows are contiguous and each quantization block lies
 //! inside one row, so each part is a range of the merged tensor's own bytes: nothing is copied, and
 //! everything downstream sees the file it would see had the converter kept them apart.
 
@@ -29,20 +30,36 @@ enum Rows {
     QkvGate,
     /// The value heads, for each part.
     BetaAlpha,
+    /// Hyper-connection low-rank down projection, then stream inject weights (`qwen4exp`).
+    HcDownInject,
 }
 
-/// A merged tensor's name after `blk.N.`, its parts' in the order their rows are stored, and the
-/// rule for the parts' row counts.
-const MERGES: [(&str, [&str; 2], Rows); 2] = [
+/// A merged tensor's name after `blk.N.`, its parts' in the order their rows are stored, the
+/// rule for the parts' row counts, and whether it applies to `qwen4exp` only.
+const MERGES: [(&str, [&str; 2], Rows, bool); 4] = [
     (
         "attn_qkv_gate.weight",
         ["attn_qkv.weight", "attn_gate.weight"],
         Rows::QkvGate,
+        false,
     ),
     (
         "ssm_beta_alpha.weight",
         ["ssm_beta.weight", "ssm_alpha.weight"],
         Rows::BetaAlpha,
+        false,
+    ),
+    (
+        "hc_attn_down_inject.weight",
+        ["hc_attn_down.weight", "hc_attn_inject.weight"],
+        Rows::HcDownInject,
+        true,
+    ),
+    (
+        "hc_ffn_down_inject.weight",
+        ["hc_ffn_down.weight", "hc_ffn_inject.weight"],
+        Rows::HcDownInject,
+        true,
     ),
 ];
 
@@ -79,6 +96,11 @@ fn part_rows(md: &Metadata, arch: &str, rule: Rows, name: &str) -> Result<[usize
                     })?;
             Ok([channels, d_inner])
         }
+        Rows::HcDownInject => {
+            let low_rank = dim("hyper_connection.low_rank")?;
+            let count = dim("hyper_connection.count")?;
+            Ok([low_rank, count])
+        }
     }
 }
 
@@ -91,7 +113,10 @@ fn split(md: &Metadata, arch: &str, t: &TensorInfo) -> Result<Option<[TensorInfo
     else {
         return Ok(None);
     };
-    let Some(&(_, parts, rule)) = MERGES.iter().find(|(merged, ..)| *merged == kind) else {
+    let Some(&(_, parts, rule, _)) = MERGES
+        .iter()
+        .find(|(merged, _, _, q4_only)| *merged == kind && (!*q4_only || arch == "qwen4exp"))
+    else {
         return Ok(None);
     };
     let name = &t.name;
@@ -138,9 +163,10 @@ fn split(md: &Metadata, arch: &str, t: &TensorInfo) -> Result<Option<[TensorInfo
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Gguf {
-    /// Replace each merged tensor of a qwen35 or qwen35moe file with its parts, in place.
+    /// Replace each merged tensor of a qwen35, qwen35moe, or qwen4exp file with its parts, in place.
     pub(super) fn split_merged(mut self) -> Result<Self> {
-        let Some(arch @ ("qwen35" | "qwen35moe")) = self.metadata.str("general.architecture")
+        let Some(arch @ ("qwen35" | "qwen35moe" | "qwen4exp")) =
+            self.metadata.str("general.architecture")
         else {
             return Ok(self);
         };

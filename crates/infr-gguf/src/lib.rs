@@ -169,9 +169,11 @@ impl Gguf {
     /// shard fails naming the file.
     ///
     /// # Merged weights
-    /// The DeltaNet weights a qwen35 or qwen35moe file holds merged (`attn_qkv_gate`,
-    /// `ssm_beta_alpha`) are listed and read under their split names, as ranges of the merged
-    /// tensor's bytes. The merged name itself is in no list.
+    /// The DeltaNet weights a `qwen35`, `qwen35moe`, or `qwen4exp` file holds merged
+    /// (`attn_qkv_gate`, `ssm_beta_alpha`) and the hyper-connection down/inject weights a
+    /// `qwen4exp` file holds merged (`hc_attn_down_inject`, `hc_ffn_down_inject`) are listed and
+    /// read under their split names, as ranges of the merged tensor's bytes. The merged name
+    /// itself is in no list.
     ///
     /// # Hugging Face directories
     /// A DIRECTORY is read as a Hugging Face model checkout instead: `config.json`, the tokenizer

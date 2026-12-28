@@ -27,6 +27,16 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "output_hc_fn.weight" if c.deepseek4 => return Some(vec![c.hc_mult * ne, c.hc_mult]),
         "output_hc_base.weight" if c.deepseek4 => return Some(vec![c.hc_mult]),
         "output_hc_scale.weight" if c.deepseek4 => return Some(vec![1]),
+        // qwen4exp hyper-connection output head (no `output_norm.weight`).
+        "output_hc_norm.weight" if c.qwen4exp => return Some(vec![ne, c.hc_mult]),
+        "output_hc_down.weight" if c.qwen4exp => return Some(vec![c.hc_mult * ne, c.hc_low_rank]),
+        "output_hc_up.weight" if c.qwen4exp => return Some(vec![c.hc_low_rank, c.hc_mult * ne]),
+        // qwen4exp per-layer n-gram hash embedding table + optional FP8 scale.
+        "per_layer_token_embd.weight" if c.qwen4_ple.is_some() => {
+            let ple = c.qwen4_ple.as_ref()?;
+            return Some(vec![ple.head_dim, ple.min_rows()]);
+        }
+        "per_layer_token_embd.scale" if c.qwen4_ple.is_some() => return Some(vec![1]),
         // gemma4 E2B / E4B top-level per-layer embedding tensors.
         "per_layer_token_embd.weight" if c.n_embd_per_layer > 0 => {
             return Some(vec![c.n_embd_per_layer * c.n_layer, c.vocab]);
@@ -54,12 +64,13 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         }
         return None;
     }
-    let delta = c.is_qwen35_delta_layer(l);
+    let delta = c.is_qwen35_delta_layer(l) || c.is_qwen4exp_delta_layer(l);
     let shortconv = c.is_shortconv_layer(l);
     let mla = c.deepseek2 && !c.deepseek4;
     // The standard attention mixer (`MixerW::Attn`): every arch but DeltaNet, LFM's short
     // convolution, MLA and V4.
     let attn = !delta && !shortconv && !c.deepseek2 && !c.deepseek4;
+    let ple_layer = c.is_qwen4exp_ple_layer(l);
     let (hd, nkv, nff) = (c.layer_head_dim(l), c.layer_n_kv(l), c.layer_n_ff(l));
     let (qrow, kvrow) = (c.n_head * hd, nkv * hd);
     let dual_moe = c.dual_moe();
@@ -69,7 +80,40 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "attn_norm.weight"
         | "ffn_norm.weight"
         | "post_attention_norm.weight"
-        | "post_ffw_norm.weight" => vec![ne],
+        | "post_ffw_norm.weight"
+            if !c.qwen4exp =>
+        {
+            vec![ne]
+        }
+        // qwen4exp hyper-connections: two mixers per layer (pre-attn, pre-MoE).
+        "hc_attn_norm.weight" | "hc_ffn_norm.weight" if c.qwen4exp => vec![ne, c.hc_mult],
+        "hc_attn_down.weight" | "hc_ffn_down.weight" if c.qwen4exp => {
+            vec![c.hc_mult * ne, c.hc_low_rank]
+        }
+        "hc_attn_up.weight" | "hc_ffn_up.weight" if c.qwen4exp => {
+            vec![c.hc_low_rank, c.hc_mult * ne]
+        }
+        "hc_attn_inject.weight" | "hc_ffn_inject.weight" if c.qwen4exp => {
+            vec![c.hc_mult * ne, c.hc_mult]
+        }
+        // qwen4exp QSA lightning indexer on full-attention layers.
+        "indexer.q_proj.weight" if attn && c.qwen4exp => {
+            vec![ne, c.indexer_n_head * c.indexer_head_size]
+        }
+        "indexer.k_proj.weight" if attn && c.qwen4exp => vec![ne, c.indexer_head_size],
+        "indexer.q_norm.weight" | "indexer.k_norm.weight" if attn && c.qwen4exp => {
+            vec![c.indexer_head_size]
+        }
+        // qwen4exp PLE n-gram hash module (on its single linear-attention layer).
+        "ple_key.weight" if ple_layer => vec![ne, c.hc_mult * ne],
+        "ple_value.weight" if ple_layer => vec![ne, ne],
+        "ple_norm_key.weight" | "ple_norm_query.weight" | "ple_norm_conv.weight" if ple_layer => {
+            vec![ne, c.hc_mult]
+        }
+        "ple_conv1d.weight" if ple_layer => {
+            let ple = c.qwen4_ple.as_ref()?;
+            vec![ple.conv_kernel, c.hc_mult * ne]
+        }
         // qwen35 packs a per-head sigmoid output gate beside each query head (`attn_out_gate`).
         "attn_q.weight" if attn => vec![ne, qrow * if c.attn_out_gate { 2 } else { 1 }],
         // Covers a KV-sharing layer's `attn_k`/`attn_v` too when the file ships them
@@ -294,10 +338,43 @@ pub fn check_weight_shape(c: &Config, name: &str, shape: &[usize]) -> AResult<()
         let keep = s.iter().rposition(|&d| d != 1).map_or(0, |i| i + 1);
         s[..keep].to_vec()
     };
+    if let Some(ple) = c.qwen4_ple.as_ref()
+        && name == "per_layer_token_embd.weight"
+    {
+        let trimmed = trim(shape);
+        let &[width, rows] = trimmed.as_slice() else {
+            return Err(anyhow!(
+                "weight {name} has shape {shape:?}, but this model's metadata implies {want:?}"
+            ));
+        };
+        if width != ple.head_dim || rows < ple.min_rows() {
+            return Err(anyhow!(
+                "weight {name} has shape {shape:?}, but this model's metadata implies \
+                 [{}, >={}]",
+                ple.head_dim,
+                ple.min_rows()
+            ));
+        }
+        return Ok(());
+    }
+    let is_q4_hc_norm = c.qwen4exp
+        && (name == "output_hc_norm.weight"
+            || name.ends_with(".hc_attn_norm.weight")
+            || name.ends_with(".hc_ffn_norm.weight")
+            || name.ends_with(".ple_norm_key.weight")
+            || name.ends_with(".ple_norm_query.weight")
+            || name.ends_with(".ple_norm_conv.weight"));
+    if is_q4_hc_norm && trim(shape) == [c.n_embd * c.hc_mult] {
+        return Ok(());
+    }
     let folded;
     let got = match shape {
         [rows, rest @ ..] if c.deepseek4 && name.ends_with(".attn_output_a.weight") => {
             folded = [*rows, rest.iter().product()];
+            &folded[..]
+        }
+        [k, 1, cols] if c.qwen4exp && name.ends_with(".ple_conv1d.weight") => {
+            folded = [*k, *cols];
             &folded[..]
         }
         _ => shape,
@@ -606,5 +683,126 @@ mod tests {
         assert_checked(&cfg, "blk.2.ffn_gate_shexp.weight", &[64, 48]);
         assert_checked(&cfg, "blk.2.ffn_up_shexp.weight", &[64, 48]);
         assert_checked(&cfg, "blk.2.ffn_down_shexp.weight", &[48, 64]);
+    }
+
+    #[test]
+    fn qwen4exp_shapes_are_checked() {
+        let ple = crate::config::Qwen4PleConfig {
+            layer: 1,
+            ngram_size: 3,
+            heads_per_ngram: 2,
+            head_count: 4,
+            head_dim: 16,
+            conv_kernel: 4,
+            eos_token_id: 2,
+            image_token_id: 2,
+            layer_multipliers: vec![1, 2, 3],
+            head_offsets: vec![0, 5, 12, 20],
+            head_vocab_sizes: vec![5, 7, 8, 11],
+        };
+        let min_rows = ple.min_rows();
+        assert_eq!(min_rows, 31);
+        let cfg = Config {
+            qwen4exp: true,
+            attn_out_gate: true,
+            shexp_gated: true,
+            n_layer: 4,
+            full_attn_interval: 4,
+            n_embd: 32,
+            n_ff: 48,
+            shexp_ff: 48,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 16,
+            ssm_d_conv: 4,
+            ssm_d_state: 8,
+            ssm_d_inner: 32,
+            ssm_n_group: 2,
+            ssm_dt_rank: 4,
+            hc_mult: 4,
+            hc_low_rank: 8,
+            indexer_n_head: 2,
+            indexer_head_size: 16,
+            indexer_top_k: 8,
+            indexer_kpool: 2,
+            compress_ratios: vec![0, 0, 0, 2],
+            fused_exps_layers: [0].into(),
+            moe: Some(moe(4, 2, 24)),
+            qwen4_ple: Some(ple),
+            vocab: 64,
+            ..Config::default()
+        };
+
+        // Top-level hyper-connection output head and PLE hash table + scale.
+        assert_checked(&cfg, "output_hc_norm.weight", &[32, 4]);
+        check_weight_shape(&cfg, "output_hc_norm.weight", &[32 * 4]).expect("1D reshaped norm");
+        assert_checked(&cfg, "output_hc_down.weight", &[4 * 32, 8]);
+        assert_checked(&cfg, "output_hc_up.weight", &[8, 4 * 32]);
+        assert_checked(&cfg, "per_layer_token_embd.scale", &[1]);
+        check_weight_shape(&cfg, "per_layer_token_embd.weight", &[16, min_rows])
+            .expect("exact min_rows table");
+        check_weight_shape(&cfg, "per_layer_token_embd.weight", &[16, min_rows + 9])
+            .expect("oversized table rows accepted");
+        assert!(
+            check_weight_shape(&cfg, "per_layer_token_embd.weight", &[16, min_rows - 1]).is_err()
+        );
+        assert!(check_weight_shape(&cfg, "per_layer_token_embd.weight", &[15, min_rows]).is_err());
+
+        // Plain `output_norm` / `attn_norm` / `ffn_norm` do not apply on qwen4exp.
+        assert_eq!(expected_weight_shape(&cfg, "blk.0.attn_norm.weight"), None);
+        assert_eq!(expected_weight_shape(&cfg, "blk.0.ffn_norm.weight"), None);
+
+        // Layer 0 (DeltaNet + fused expert bank): HC, DeltaNet, MoE + shared expert, no PLE/QSA.
+        assert_checked(&cfg, "blk.0.hc_attn_norm.weight", &[32, 4]);
+        check_weight_shape(&cfg, "blk.0.hc_attn_norm.weight", &[32 * 4]).expect("1D HC norm");
+        assert_checked(&cfg, "blk.0.hc_attn_down.weight", &[4 * 32, 8]);
+        assert_checked(&cfg, "blk.0.hc_attn_up.weight", &[8, 4 * 32]);
+        assert_checked(&cfg, "blk.0.hc_attn_inject.weight", &[4 * 32, 4]);
+        assert_checked(&cfg, "blk.0.hc_ffn_norm.weight", &[32, 4]);
+        assert_checked(&cfg, "blk.0.hc_ffn_down.weight", &[4 * 32, 8]);
+        assert_checked(&cfg, "blk.0.hc_ffn_up.weight", &[8, 4 * 32]);
+        assert_checked(&cfg, "blk.0.hc_ffn_inject.weight", &[4 * 32, 4]);
+        assert_checked(&cfg, "blk.0.attn_qkv.weight", &[32, 64]);
+        assert_checked(&cfg, "blk.0.attn_gate.weight", &[32, 32]);
+        assert_checked(&cfg, "blk.0.ssm_conv1d.weight", &[4, 64]);
+        assert_checked(&cfg, "blk.0.ffn_gate_up_exps.weight", &[32, 48, 4]);
+        assert_checked(&cfg, "blk.0.ffn_down_exps.weight", &[24, 32, 4]);
+        assert_checked(&cfg, "blk.0.ffn_gate_inp_shexp.weight", &[32]);
+        assert_checked(&cfg, "blk.0.ffn_gate_shexp.weight", &[32, 48]);
+
+        // Layer 1 (DeltaNet + PLE + split expert bank).
+        assert_checked(&cfg, "blk.1.ple_key.weight", &[32, 4 * 32]);
+        assert_checked(&cfg, "blk.1.ple_value.weight", &[32, 32]);
+        assert_checked(&cfg, "blk.1.ple_norm_key.weight", &[32, 4]);
+        check_weight_shape(&cfg, "blk.1.ple_norm_key.weight", &[32 * 4]).expect("1D PLE norm");
+        assert_checked(&cfg, "blk.1.ple_norm_query.weight", &[32, 4]);
+        assert_checked(&cfg, "blk.1.ple_norm_conv.weight", &[32, 4]);
+        assert_checked(&cfg, "blk.1.ple_conv1d.weight", &[4, 4 * 32]);
+        check_weight_shape(&cfg, "blk.1.ple_conv1d.weight", &[4, 1, 4 * 32])
+            .expect("3D conv1d spelling");
+        assert!(check_weight_shape(&cfg, "blk.1.ple_conv1d.weight", &[4, 2, 4 * 32]).is_err());
+        assert_checked(&cfg, "blk.1.ffn_gate_exps.weight", &[32, 24, 4]);
+        assert_checked(&cfg, "blk.1.ffn_up_exps.weight", &[32, 24, 4]);
+        assert_eq!(
+            expected_weight_shape(&cfg, "blk.0.ple_key.weight"),
+            None,
+            "PLE tensors only belong on the configured PLE layer"
+        );
+
+        // Layer 3 (full attention + QSA lightning indexer).
+        assert_checked(&cfg, "blk.3.attn_q.weight", &[32, 4 * 16 * 2]);
+        assert_checked(&cfg, "blk.3.attn_k.weight", &[32, 2 * 16]);
+        assert_checked(&cfg, "blk.3.attn_v.weight", &[32, 2 * 16]);
+        assert_checked(&cfg, "blk.3.attn_q_norm.weight", &[16]);
+        assert_checked(&cfg, "blk.3.attn_k_norm.weight", &[16]);
+        assert_checked(&cfg, "blk.3.attn_output.weight", &[4 * 16, 32]);
+        assert_checked(&cfg, "blk.3.indexer.q_proj.weight", &[32, 2 * 16]);
+        assert_checked(&cfg, "blk.3.indexer.k_proj.weight", &[32, 16]);
+        assert_checked(&cfg, "blk.3.indexer.q_norm.weight", &[16]);
+        assert_checked(&cfg, "blk.3.indexer.k_norm.weight", &[16]);
+        assert_eq!(
+            expected_weight_shape(&cfg, "blk.0.indexer.q_proj.weight"),
+            None
+        );
     }
 }

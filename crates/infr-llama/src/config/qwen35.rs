@@ -144,13 +144,18 @@ pub(super) fn imrope_unrotated_pair(sections: [u32; 4], pairs: usize) -> Option<
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl ArchCtx<'_> {
-    /// qwen35's `full_attention_interval`; `0` on every other arch.
+    /// `qwen35` / `qwen4exp`'s `full_attention_interval`; `0` on every other arch.
     pub(super) fn full_attn_interval(&self) -> Result<usize> {
-        let Self { g, qwen35, .. } = *self;
+        let Self {
+            g,
+            qwen35,
+            qwen4exp,
+            ..
+        } = *self;
         let mk = |k: &str| self.mk(k);
-        // Positive: `qwen35.cpp` places layers by `(i + 1) % full_attn_interval`, which a zero
-        // turns into a division by zero there and into "every layer recurrent" here.
-        let full_attn_interval = if qwen35 {
+        // Positive: `qwen35.cpp` and `qwen4exp.cpp` place layers by `(i + 1) % full_attn_interval`,
+        // which a zero turns into a division by zero there and into "every layer recurrent" here.
+        let full_attn_interval = if qwen35 || qwen4exp {
             let key = mk("full_attention_interval");
             match meta_u64(g, &key)? {
                 Some(value) => positive_model_dimension(&key, value)?,
@@ -162,24 +167,35 @@ impl ArchCtx<'_> {
         Ok(full_attn_interval)
     }
 
-    /// qwen35's `(ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank)`; zero on
-    /// every other arch.
+    /// `qwen35` / `qwen4exp`'s `(ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank)`;
+    /// zero on every other arch.
     pub(super) fn ssm_dims(&self) -> Result<(usize, usize, usize, usize, usize)> {
-        let Self { g, qwen35, .. } = *self;
+        let Self {
+            g,
+            qwen35,
+            qwen4exp,
+            ..
+        } = *self;
         let mk = |k: &str| self.mk(k);
-        // qwen35 (gated-DeltaNet hybrid) extras. These metadata keys sit directly under `qwen35.*`
-        // (NOT `qwen35.attention.*`).
-        let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) = if qwen35 {
+        // qwen35 / qwen4exp (gated-DeltaNet hybrid) extras. These metadata keys sit directly under
+        // `{arch}.*` (NOT `{arch}.attention.*`).
+        let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) = if qwen35 || qwen4exp
+        {
             let req = |k: &str| -> Result<usize> {
                 let key = mk(k);
-                let value = meta_u64(g, &key)?.with_context(|| format!("qwen35 {k}"))?;
-                model_number(&key, value)
+                let value = meta_u64(g, &key)?.with_context(|| format!("{} {k}", self.arch))?;
+                if qwen4exp {
+                    positive_model_dimension(&key, value)
+                } else {
+                    model_number(&key, value)
+                }
             };
             (
                 // Positive: the conv state keeps `ssm_d_conv - 1` past steps.
                 positive_model_dimension(
                     &mk("ssm.conv_kernel"),
-                    meta_u64(g, &mk("ssm.conv_kernel"))?.context("qwen35 ssm.conv_kernel")?,
+                    meta_u64(g, &mk("ssm.conv_kernel"))?
+                        .with_context(|| format!("{} ssm.conv_kernel", self.arch))?,
                 )?,
                 req("ssm.state_size")?,
                 req("ssm.inner_size")?,

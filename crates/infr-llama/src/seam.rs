@@ -256,6 +256,7 @@ impl CpuResident {
     /// A resident on `be` with nothing bound yet. The paged store is sized here, once, from the
     /// host memory available now.
     pub(crate) fn open(be: CpuBackend, ec: &EngineConfig, g: &Gguf, cfg: &Config) -> AResult<Self> {
+        runner::refuse_unimplemented_arch(cfg)?;
         Ok(Self {
             store: cpu_paged_store(ec, g, cfg)?,
             be,

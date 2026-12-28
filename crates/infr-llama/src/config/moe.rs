@@ -4,6 +4,7 @@ use super::dimensions::{
     held_count, largest_tensor_dimension, model_number, positive_model_dimension,
 };
 use super::ernie::ernie4_5_moe_expert_ff;
+use super::qwen4exp::qwen4exp_expert_ff;
 use super::{ArchCtx, Config, SMOLLM3_NO_ROPE_STEP};
 use crate::{md_arr, meta_f64, meta_u8, meta_u64};
 use anyhow::{Context, Result, bail};
@@ -44,13 +45,15 @@ impl ArchCtx<'_> {
     /// The routed-expert shape ([`MoeConfig`]); `None` on an arch with a dense FFN.
     pub(super) fn moe(
         &self,
-        n_layer: usize,
+        blocks: super::parse::BlockCounts,
         n_ff: usize,
         n_expert_groups: u32,
         n_expert_groups_used: u32,
         expert_gating_func: u8,
         expert_weights_norm: bool,
     ) -> Result<Option<MoeConfig>> {
+        let n_layer_all = blocks.total;
+        let n_layer = blocks.trunk;
         let Self {
             g,
             arch,
@@ -63,6 +66,7 @@ impl ArchCtx<'_> {
             diffusion_gemma,
             gemma4_moe,
             qwen35_moe,
+            qwen4exp,
             gpt_oss,
             minimax_m2,
             ..
@@ -78,6 +82,7 @@ impl ArchCtx<'_> {
         let moe = if arch == crate::arch::QWEN3_MOE
             || diffusion_gemma
             || qwen35_moe
+            || qwen4exp
             || gemma4_moe
             || llama4
             || deepseek
@@ -133,6 +138,13 @@ impl ArchCtx<'_> {
             }
             let n_ff_exp = if ernie4_5_moe || gpt_oss || minimax_m2 {
                 ernie4_5_moe_expert_ff(g, &mk("expert_feed_forward_length"), n_layer)?
+            } else if qwen4exp {
+                qwen4exp_expert_ff(
+                    g,
+                    &mk("expert_feed_forward_length"),
+                    n_layer_all,
+                    n_ff / n_used,
+                )?
             } else {
                 let key = mk("expert_feed_forward_length");
                 match meta_u64(g, &key)? {

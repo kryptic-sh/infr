@@ -113,6 +113,28 @@ pub(super) fn check_size_products(arch: &str, c: &Config) -> Result<()> {
         ("embedding_length_per_layer_input", c.n_embd_per_layer),
         ("block_count", c.n_layer),
     )?;
+    if let Some(ple) = &c.qwen4_ple {
+        product(
+            ("ple.head_count", ple.head_count),
+            ("embedding_length_per_layer_input", ple.head_dim),
+        )?;
+        let ple_hist = ple
+            .conv_kernel
+            .saturating_sub(1)
+            .checked_mul(ple.ngram_size);
+        let hc_dim = c.hc_mult.checked_mul(c.n_embd);
+        pair(
+            (
+                "ple.conv_kernel * ple.ngram_size",
+                ple_hist.unwrap_or(usize::MAX),
+            ),
+            (
+                "hyper_connection.count * embedding_length",
+                hc_dim.unwrap_or(usize::MAX),
+            ),
+            ple_hist.and_then(|h| h.checked_mul(hc_dim?)),
+        )?;
+    }
     // The history holds one token less than the cache length.
     pair(
         ("shortconv.l_cache", c.shortconv_l_cache),

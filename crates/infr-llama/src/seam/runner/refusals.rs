@@ -3,6 +3,17 @@ use crate::Config;
 use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::Backend;
 
+/// Refuse an architecture whose config and weight loader are wired, but whose graph execution is
+/// not yet implemented (`qwen4exp` forward is unimplemented).
+pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
+    if c.qwen4exp {
+        return Err(anyhow!(
+            "arch=qwen4exp execution is not yet implemented (config and weight loader only)"
+        ));
+    }
+    Ok(())
+}
+
 /// Refuse a compressed layer on a backend other than the CPU. Runs before the weight upload.
 pub(super) fn refuse_dsv4_compressed_on_gpu(be: &dyn Backend, c: &Config) -> AResult<()> {
     // DeepSeek V4's compressed tiers on a GPU backend. Their graph (`Op::GatherRows`,

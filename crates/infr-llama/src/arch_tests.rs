@@ -87,6 +87,7 @@ fn every_architecture_states_its_ffn_activation() {
         (DEEPSEEK4, Silu),
         (QWEN35, Silu),
         (QWEN35_MOE, Silu),
+        (QWEN4EXP, Silu),
         (SMOLLM3, Silu),
         (ERNIE4_5, Silu),
         (ERNIE4_5_MOE, Silu),

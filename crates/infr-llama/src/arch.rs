@@ -86,6 +86,12 @@ pub const QWEN35: &str = "qwen35";
 /// per-token sigmoid). Shares every `qwen35` field (`Config::from_gguf`'s `qwen35` gate,
 /// `MixerW::DeltaNet`); only the FFN differs (`FfnW::Moe`'s `shexp` branch — see `seam::weights`).
 pub const QWEN35_MOE: &str = "qwen35moe";
+/// Qwen4 / Qwen3.8-Flash-Next (`qwen4exp`): hybrid 3:1 gated-DeltaNet linear attention (with
+/// sigmoid output gate) and QSA block-sparse full attention (lightning indexer over mean-pooled
+/// key blocks, interleaved Q+gate), low-rank hyper-connections replacing layer norms, routed MoE
+/// with a sigmoid-gated shared expert on every layer, and optional per-layer n-gram hash
+/// embeddings (PLE). `llama.cpp: src/models/qwen4exp.cpp`.
+pub const QWEN4EXP: &str = "qwen4exp";
 /// DiffusionGemma: block text-diffusion MoE on a Gemma-4 backbone (shares gemma4's heterogeneous
 /// per-layer dims, V-norm, freq_factors, softcap, sandwich norms), plus a per-layer DUAL FFN
 /// (dense GeGLU ∥ 128-expert MoE, summed) and encoder/decoder per-layer output scalars. See
@@ -190,8 +196,8 @@ pub fn is_bitnet(arch: &str) -> bool {
 pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
     Some(match arch {
         LLAMA | LLAMA4 | QWEN2 | QWEN3 | QWEN3_MOE | BITNET | DEEPSEEK | DEEPSEEK2 | MISTRAL4
-        | DEEPSEEK32 | DEEPSEEK4 | QWEN35 | QWEN35_MOE | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE
-        | LFM3 | MISTRAL3 | MINIMAX_M2 => Activation::Silu,
+        | DEEPSEEK32 | DEEPSEEK4 | QWEN35 | QWEN35_MOE | QWEN4EXP | SMOLLM3 | ERNIE4_5
+        | ERNIE4_5_MOE | LFM3 | MISTRAL3 | MINIMAX_M2 => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS => Activation::SwigluOai,
         BITNET_B158 => Activation::ReluSquared,
@@ -326,6 +332,7 @@ pub const ALL: &[&str] = &[
     DEEPSEEK4,
     QWEN35,
     QWEN35_MOE,
+    QWEN4EXP,
     SMOLLM3,
     ERNIE4_5,
     ERNIE4_5_MOE,

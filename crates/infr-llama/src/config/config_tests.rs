@@ -35,6 +35,9 @@ mod moe;
 #[path = "config_tests/qwen35.rs"]
 mod qwen35;
 
+#[path = "config_tests/qwen4exp.rs"]
+mod qwen4exp;
+
 #[path = "config_tests/refusals.rs"]
 mod refusals;
 

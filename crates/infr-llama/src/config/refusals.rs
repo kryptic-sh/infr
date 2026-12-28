@@ -118,6 +118,28 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
                 add(&SHEXP_SCALES);
             }
         }
+        // `llama_model_qwen4exp::graph`: HC, PLE, QSA indexer, DeltaNet, gated attention, MoE +
+        // shared expert, LM head (no `output_norm`).
+        arch::QWEN4EXP => {
+            add(&["attn_qkv", "attn_gate", "ssm_alpha", "ssm_beta", "ssm_out"]);
+            add(&["attn_qkv_gate", "ssm_beta_alpha"]);
+            add(&[
+                "hc_attn_down",
+                "hc_attn_up",
+                "hc_attn_inject",
+                "hc_attn_down_inject",
+                "hc_ffn_down",
+                "hc_ffn_up",
+                "hc_ffn_inject",
+                "hc_ffn_down_inject",
+            ]);
+            add(&["ple_key", "ple_value"]);
+            add(&["indexer.q_proj", "indexer.k_proj"]);
+            add(&["attn_q", "attn_k", "attn_v", "attn_output", "output"]);
+            add(&EXPS_SCALES);
+            add(&["ffn_gate_up_exps"]);
+            add(&SHEXP_SCALES);
+        }
         // `llama_model_deepseek4::graph` applies none (its only scale use is the NextN head), and
         // an arch without a row is one infr does not load.
         _ => {}
@@ -235,7 +257,10 @@ pub(super) fn qkv_projection_biases(g: &Gguf, arch: &str, n_layer: usize) -> Res
         return Ok(false);
     }
     if !QKV_BIAS_ARCHS.contains(&arch) {
-        if matches!(arch, crate::arch::QWEN35 | crate::arch::QWEN35_MOE) {
+        if matches!(
+            arch,
+            crate::arch::QWEN35 | crate::arch::QWEN35_MOE | crate::arch::QWEN4EXP
+        ) {
             bail!(
                 "{}: this {arch} model carries attention projection biases, which llama.cpp \
                  adds and infr's {arch} attention does not",

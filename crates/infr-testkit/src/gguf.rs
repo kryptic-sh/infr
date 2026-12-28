@@ -20,6 +20,9 @@ pub enum Meta {
     U64(u64),
     /// An array of UINT32s — e.g. a per-layer `head_count_kv`.
     U32Arr(Vec<u32>),
+    /// An array of UINT64s — e.g. `qwen4exp.ple.layer_multipliers`, `head_offsets`,
+    /// `head_vocab_sizes`.
+    U64Arr(Vec<u64>),
     /// An INT32 — what `gguf-py`'s `add_int32` writes, e.g. `general.sampling.top_k`.
     I32(i32),
     F32(f32),
@@ -68,6 +71,14 @@ impl Meta {
                 push_u64(b, a.len() as u64);
                 for v in a {
                     push_u32(b, *v);
+                }
+            }
+            Self::U64Arr(a) => {
+                push_u32(b, 9);
+                push_u32(b, 10); // element type: UINT64
+                push_u64(b, a.len() as u64);
+                for v in a {
+                    push_u64(b, *v);
                 }
             }
             Self::I32(v) => {

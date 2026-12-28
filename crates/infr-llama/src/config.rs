@@ -12,6 +12,7 @@ mod mistral3;
 mod moe;
 mod parse;
 mod qwen35;
+mod qwen4exp;
 mod refusals;
 mod rope;
 
@@ -23,6 +24,7 @@ use infr_core::graph::Activation;
 pub use moe::MoeConfig;
 use parse::ArchCtx;
 pub use parse::trained_context;
+pub use qwen4exp::Qwen4PleConfig;
 #[cfg(test)]
 pub use qwen35::qwen35_text_sections;
 
@@ -171,6 +173,19 @@ pub struct Config {
     /// field below plus the `MixerW::DeltaNet` mixer branch in `seam`'s layer loop — the same
     /// shared transformer skeleton every other architecture runs through.
     pub qwen35: bool,
+    /// qwen4exp (Qwen4 / Qwen3.8-Flash-Next): `true` only for `arch == "qwen4exp"`. Hybrid 3:1
+    /// gated-DeltaNet (sigmoid gate) and QSA full attention, hyper-connections, routed + shared
+    /// MoE, and optional PLE n-gram hash embeddings ([`Config::qwen4_ple`]).
+    pub qwen4exp: bool,
+    /// `qwen4exp` hyper-connection bottleneck width (`{arch}.hyper_connection.low_rank`). `0` for
+    /// every other arch (`deepseek4` uses full-rank Sinkhorn HC).
+    pub hc_low_rank: usize,
+    /// `qwen4exp` QSA block-pooling ratio (`attention.compress_ratios`'s shared non-zero value),
+    /// or `0` when QSA pooling is inactive.
+    pub indexer_kpool: usize,
+    /// `qwen4exp` per-layer n-gram hash embeddings (`{arch}.ple.*`), `None` when absent. Kept
+    /// separate from [`Config::n_embd_per_layer`] so Gemma E2B's paths are never triggered.
+    pub qwen4_ple: Option<Qwen4PleConfig>,
     /// qwen35: attention layers sit at `i` where `(i+1) % full_attn_interval == 0`; every other
     /// layer is gated-DeltaNet linear attention. `0` for every non-qwen35 model (never read).
     pub full_attn_interval: usize,
@@ -607,11 +622,14 @@ impl Config {
     }
 
     /// Whether layer `il` keeps a fixed-size recurrent state instead of a per-token KV cache: a
-    /// qwen35 gated-DeltaNet layer or an LFM3 short-convolution layer. That state lives in the
-    /// layer's two cache slots ([`Config::recurrent_state_elems`]), cannot be rewound to a shorter
-    /// prefix, and is what every session path that reuses or rewinds a cache must reset instead.
+    /// qwen35/qwen4exp gated-DeltaNet layer or an LFM3 short-convolution layer. That state lives
+    /// in the layer's two cache slots ([`Config::recurrent_state_elems`]), cannot be rewound to a
+    /// shorter prefix, and is what every session path that reuses or rewinds a cache must reset
+    /// instead.
     pub fn is_recurrent_layer(&self, il: usize) -> bool {
-        self.is_qwen35_delta_layer(il) || self.is_shortconv_layer(il)
+        self.is_qwen35_delta_layer(il)
+            || self.is_qwen4exp_delta_layer(il)
+            || self.is_shortconv_layer(il)
     }
 
     /// Whether any layer keeps a recurrent state ([`Config::is_recurrent_layer`]).

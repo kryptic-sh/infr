@@ -59,9 +59,9 @@ fn a_json_reply_or_calls_that_open_with_their_marker() {
     let (tok, vocab, eos, tools_of) = constrainer();
     let schema = json!({"type": "object", "required": ["n"], "additionalProperties": false,
                         "properties": {"n": {"type": "integer"}}});
-    let reply = || {
+    let reply = |single| {
         tools_of
-            .response_constraint(&tok, vocab, &eos, &schema, Some(&tools()))
+            .response_constraint(&tok, vocab, &eos, &schema, Some(&tools()), single)
             .unwrap()
     };
     let call = r#"[TOOL_CALLS]get_weather[ARGS]{"city": "Oslo"}"#;
@@ -71,8 +71,36 @@ fn a_json_reply_or_calls_that_open_with_their_marker() {
         (format!("{call}{call}"), true),
         (r#"get_weather[ARGS]{"city": "Oslo"}"#.to_owned(), false),
     ] {
-        assert_eq!(takes(&mut reply(), &tok, &text), ok, "{text}");
+        assert_eq!(takes(&mut reply(false), &tok, &text), ok, "{text}");
     }
+    for (text, ok) in [
+        (r#"{"n": 1}"#.to_owned(), true),
+        (call.to_owned(), true),
+        (format!("{call}{call}"), false),
+        (r#"get_weather[ARGS]{"city": "Oslo"}"#.to_owned(), false),
+    ] {
+        assert_eq!(takes(&mut reply(true), &tok, &text), ok, "single: {text}");
+    }
+}
+
+#[test]
+fn a_mistral_response_grammar_with_call_id_and_single_tool_call_stops_at_one_call() {
+    let mut tok = marked_tokenizer();
+    tok.add_special_tokens(&[tokenizers::AddedToken::from("[CALL_ID]", true)]);
+    let vocab = tok.get_vocab_size(true);
+    let eos = vec![tok.token_to_id("</s>").expect("eos")];
+    let tools_of = ToolConstrainer::for_format(OutputFormat::Mistral { call_id: true });
+    let schema = json!({"type": "object", "required": ["n"], "additionalProperties": false,
+                        "properties": {"n": {"type": "integer"}}});
+    let call = r#"[TOOL_CALLS]get_weather[CALL_ID]abcDEF123[ARGS]{"city": "Oslo"}"#;
+    let reply = |single| {
+        tools_of
+            .response_constraint(&tok, vocab, &eos, &schema, Some(&tools()), single)
+            .unwrap()
+    };
+    assert!(takes(&mut reply(false), &tok, &format!("{call}{call}")));
+    assert!(takes(&mut reply(true), &tok, call));
+    assert!(!takes(&mut reply(true), &tok, &format!("{call}{call}")));
 }
 
 #[test]
@@ -194,7 +222,7 @@ fn parameters_that_admit_no_object_are_blamed_on_the_tools() {
             "function": {"name": "f", "parameters": params}}]);
         let schema = json!({"type": "object"});
         let refused = tools_of
-            .response_constraint(&tok, vocab, &eos, &schema, Some(&tools))
+            .response_constraint(&tok, vocab, &eos, &schema, Some(&tools), false)
             .err()
             .unwrap_or_else(|| panic!("{params} was taken"));
         let why = refused.downcast_ref::<GrammarRejected>();

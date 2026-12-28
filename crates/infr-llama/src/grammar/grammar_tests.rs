@@ -735,7 +735,7 @@ fn judge(
     text: &str,
 ) -> Option<bool> {
     let mut c = ToolConstrainer::default()
-        .response_constraint(tok, vocab, &[eos], schema, tools)
+        .response_constraint(tok, vocab, &[eos], schema, tools, false)
         .expect("constraint");
     let ids = tok.encode(text, false).expect("encode").get_ids().to_vec();
     for t in ids {
@@ -744,6 +744,54 @@ fn judge(
         }
     }
     Some(c.accepting().expect("accepting"))
+}
+
+/// With `single_tool_call` on a tagged `response_format` reply, the grammar accepts one call
+/// (and stops right at `</tool_call>`), rejects a second, and still admits a schema answer; with
+/// `single_tool_call` off it accepts several calls. Both byte-spelled and special-token markers
+/// behave the same.
+#[test]
+fn a_tagged_response_grammar_with_single_tool_call_stops_at_one_call() {
+    use tokenizers::AddedToken;
+
+    let mut special = byte_tokenizer();
+    special.add_special_tokens(&[
+        AddedToken::from("<tool_call>", true),
+        AddedToken::from("</tool_call>", true),
+    ]);
+    let tools = weather_tools();
+    let person = person_schema();
+    let call = "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\"}}\n\
+                </tool_call>";
+    let answer = r#"{"name": "Ada", "age": 36}"#;
+
+    for tok in [byte_tokenizer(), special] {
+        let vocab = tok.get_vocab_size(true);
+        let eos = 0;
+        let run = |single: bool, text: &str| -> (bool, bool, bool) {
+            let mut c = ToolConstrainer::default()
+                .response_constraint(&tok, vocab, &[eos], &person, Some(&tools), single)
+                .expect("constraint");
+            let ids = tok.encode(text, false).expect("encode").get_ids().to_vec();
+            let accepted = ids
+                .into_iter()
+                .all(|id| c.try_accept(id).expect("try_accept"));
+            (
+                accepted,
+                accepted && c.accepting().expect("accepting"),
+                accepted && c.stopped(),
+            )
+        };
+
+        assert_eq!(run(false, call), (true, true, false));
+        assert_eq!(run(false, &format!("{call}\n{call}")), (true, true, false));
+
+        assert_eq!(run(true, call), (true, true, true));
+        assert_eq!(run(true, answer), (true, true, true));
+        assert!(!run(true, &format!("{call}\n")).0);
+        assert!(!run(true, &format!("{call}{call}")).0);
+        assert!(!run(true, &format!("{call}\n{call}")).0);
+    }
 }
 
 /// The token sequences a `response_format` grammar admits, on a synthetic byte vocabulary (no
@@ -968,7 +1016,7 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
     let not_null = serde_json::json!({"type": "object",
         "properties": {"x": {"not": {"type": "null"}}}});
     let e = ToolConstrainer::default()
-        .response_constraint(&tok, vocab, &[0], &not_null, None)
+        .response_constraint(&tok, vocab, &[0], &not_null, None, false)
         .err()
         .expect("`not` must be refused");
     assert!(e.to_string().contains("not"), "{e}");
@@ -981,7 +1029,7 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
     // build before its own expression budget gives up).
     let step = |m: u64| serde_json::json!({"type": "integer", "multipleOf": m});
     let e = ToolConstrainer::default()
-        .response_constraint(&tok, vocab, &[0], &step(429_496_729), None)
+        .response_constraint(&tok, vocab, &[0], &step(429_496_729), None, false)
         .err()
         .expect("refused");
     assert!(e.to_string().contains("multipleOf"), "{e}");
@@ -1014,7 +1062,7 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
             )
             .map(drop)
         } else {
-            tc.response_constraint(&tok, vocab, &[0], &schema, None)
+            tc.response_constraint(&tok, vocab, &[0], &schema, None, false)
                 .map(drop)
         };
         let e = r.expect_err("refused");
@@ -1071,7 +1119,7 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
     // this close to `i64`'s edge cleanly — no panic, nothing past the limit inserted.
     let edge = serde_json::json!({"allOf": [{"maximum": -9.215e18}, {"type": "integer"}]});
     let e = ToolConstrainer::default()
-        .response_constraint(&tok, vocab, &[0], &edge, None)
+        .response_constraint(&tok, vocab, &[0], &edge, None, false)
         .map(drop)
         .expect_err("llguidance's integer range refuses it");
     assert!(!e.to_string().contains("panic"), "{e}");
@@ -1100,6 +1148,7 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
                 &[0],
                 &serde_json::json!({"type": "integer", bound: -1e19}),
                 None,
+                false,
             )
             .err()
             .expect("refused");
@@ -1111,7 +1160,7 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
     let tc = ToolConstrainer::default();
     let fine = serde_json::json!({"type": "number", "multipleOf": 3e-9});
     let e = tc
-        .response_constraint(&tok, vocab, &[0], &fine, None)
+        .response_constraint(&tok, vocab, &[0], &fine, None, false)
         .err()
         .expect("refused");
     let r = e.downcast_ref::<GrammarRejected>().expect("typed");
@@ -1170,6 +1219,7 @@ fn accepted_dialects_resolve_definitions_and_draft_04_is_refused() {
             &[eos],
             &schema("http://json-schema.org/draft-04/schema#"),
             None,
+            false,
         )
         .map(drop)
         .expect_err("draft-04 is refused");
@@ -1216,7 +1266,7 @@ fn keyword_lookalikes_in_names_and_data_compile_as_written() {
     };
     assert!(feed(good));
     assert!(!feed(moved));
-    let reply = tc.response_constraint(&tok, vocab, &[0], &params, None);
+    let reply = tc.response_constraint(&tok, vocab, &[0], &params, None, false);
     assert!(reply.is_ok(), "{:?}", reply.err().map(|e| e.to_string()));
 }
 
@@ -1371,17 +1421,23 @@ fn a_rejected_schema_is_typed_and_blames_its_field() {
             .clone()
     };
     let if_schema = serde_json::json!({"if": {}});
-    let r = rejected(tc.response_constraint(&tok, vocab, &[0], &if_schema, None));
+    let r = rejected(tc.response_constraint(&tok, vocab, &[0], &if_schema, None, false));
     assert!(r.message.contains("if") && !r.in_tools, "{r:?}");
     let tools = weather_tools();
-    let r = rejected(tc.response_constraint(&tok, vocab, &[0], &if_schema, Some(&tools)));
+    let r = rejected(tc.response_constraint(&tok, vocab, &[0], &if_schema, Some(&tools), false));
     assert!(!r.in_tools, "{r:?}");
 
     let bad_params = serde_json::json!([{"type": "function", "function": {
         "name": "f", "parameters": {"if": {}}
     }}]);
-    let r =
-        rejected(tc.response_constraint(&tok, vocab, &[0], &person_schema(), Some(&bad_params)));
+    let r = rejected(tc.response_constraint(
+        &tok,
+        vocab,
+        &[0],
+        &person_schema(),
+        Some(&bad_params),
+        false,
+    ));
     assert!(r.in_tools, "{r:?}");
     let r = rejected(
         tc.constraint(
@@ -1396,7 +1452,14 @@ fn a_rejected_schema_is_typed_and_blames_its_field() {
     assert!(r.in_tools, "{r:?}");
 
     let nameless = serde_json::json!([{"type": "function", "function": {}}]);
-    let r = rejected(tc.response_constraint(&tok, vocab, &[0], &person_schema(), Some(&nameless)));
+    let r = rejected(tc.response_constraint(
+        &tok,
+        vocab,
+        &[0],
+        &person_schema(),
+        Some(&nameless),
+        false,
+    ));
     assert!(r.in_tools && r.message.contains("function.name"), "{r:?}");
 }
 
@@ -1449,7 +1512,7 @@ fn qwen_mask_after_a_digit(schema: Value, comma: bool) {
     };
     let fresh = || {
         let mut c = ToolConstrainer::default()
-            .response_constraint(&tok, vocab, &[eos], &schema, None)
+            .response_constraint(&tok, vocab, &[eos], &schema, None, false)
             .expect("constraint");
         for t in tok.encode(r#"{"age": 3"#, false).expect("encode").get_ids() {
             assert!(c.try_accept(*t).expect("try_accept"));
@@ -1510,7 +1573,7 @@ fn qwen3_json_reply(
         "Qwen3 must be told not to think: {prompt:?}"
     );
     let mut c = renderer
-        .response_constraint(schema, tools)
+        .response_constraint(schema, tools, false)
         .expect("constraint");
     let mut out = String::new();
     let stats = model
@@ -1882,7 +1945,7 @@ fn run_depth_case(case: &str) {
             };
             let r: Result<()> = match case.as_str() {
                 "chain_2000" => tc
-                    .response_constraint(&tok, vocab, &[0], &ref_chain(2000), None)
+                    .response_constraint(&tok, vocab, &[0], &ref_chain(2000), None, false)
                     .map(drop),
                 "chain_2000_tool" => tc
                     .constraint(
@@ -1900,10 +1963,11 @@ fn run_depth_case(case: &str) {
                         &[0],
                         &ref_chain(shape::MAX_SCHEMA_DEPTH - 8),
                         None,
+                        false,
                     )
                     .map(drop),
                 "any_of_60" => tc
-                    .response_constraint(&tok, vocab, &[0], &any_of_nest(60), None)
+                    .response_constraint(&tok, vocab, &[0], &any_of_nest(60), None, false)
                     .map(drop),
                 "self_recursive" => tc
                     .response_constraint(
@@ -1914,6 +1978,7 @@ fn run_depth_case(case: &str) {
                             "type": "object",
                             "properties": {"next": {"$ref": "#/$defs/n"}}}}}),
                         None,
+                        false,
                     )
                     .map(drop),
                 "too_many_nodes" => {
@@ -1926,6 +1991,7 @@ fn run_depth_case(case: &str) {
                         &[0],
                         &serde_json::json!({"type": "object", "properties": props}),
                         None,
+                        false,
                     )
                     .map(drop)
                 }
@@ -1963,7 +2029,7 @@ fn run_depth_case(case: &str) {
                             })
                             .map(drop)
                     } else {
-                        tc.response_constraint(&tok, vocab, &[0], &schema, None)
+                        tc.response_constraint(&tok, vocab, &[0], &schema, None, false)
                             .map(drop)
                     }
                 }
@@ -1980,7 +2046,7 @@ fn run_depth_case(case: &str) {
                         .map(|i| serde_json::json!({"$ref": format!("#/$defs/D{i}")}))
                         .collect();
                     let schema = serde_json::json!({"anyOf": any, "$defs": defs});
-                    tc.response_constraint(&tok, vocab, &[0], &schema, None)
+                    tc.response_constraint(&tok, vocab, &[0], &schema, None, false)
                         .map(drop)
                 }
                 c if c.starts_with("inter_") => {
@@ -2004,13 +2070,13 @@ fn run_depth_case(case: &str) {
                     let parts: Vec<&str> = c.split('_').collect();
                     let (n, k) = (parts[2].parse().unwrap(), parts[3].parse().unwrap());
                     let schema = malformed_chain(parts[1], n, k);
-                    tc.response_constraint(&tok, vocab, &[0], &schema, None)
+                    tc.response_constraint(&tok, vocab, &[0], &schema, None, false)
                         .map(drop)
                 }
                 c if c.starts_with("draft4_") => {
                     let parts: Vec<&str> = c.split('_').collect();
                     let (n, k) = (parts[1].parse().unwrap(), parts[2].parse().unwrap());
-                    tc.response_constraint(&tok, vocab, &[0], &draft4_id_decoy(n, k), None)
+                    tc.response_constraint(&tok, vocab, &[0], &draft4_id_decoy(n, k), None, false)
                         .map(drop)
                 }
                 c if c.starts_with("bypass_") => {
@@ -2028,8 +2094,15 @@ fn run_depth_case(case: &str) {
                         )
                         .map(drop)
                     } else {
-                        tc.response_constraint(&tok, vocab, &[0], &bypass_chain(kind, n), None)
-                            .map(drop)
+                        tc.response_constraint(
+                            &tok,
+                            vocab,
+                            &[0],
+                            &bypass_chain(kind, n),
+                            None,
+                            false,
+                        )
+                        .map(drop)
                     }
                 }
                 other => panic!("unknown case {other}"),

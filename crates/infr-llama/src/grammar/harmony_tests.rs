@@ -81,27 +81,34 @@ fn a_forced_call_is_the_name_the_content_type_and_the_arguments() {
     assert!(!takes(&mut named, &tok, call));
 }
 
-/// A `response_format` with callable tools: the answer in `final`, or one call.
+/// A `response_format` with callable tools: the answer in `final`, or one call regardless of
+/// `single_tool_call`.
 #[test]
 fn a_json_reply_is_in_the_final_channel_or_one_call() {
     let (tok, vocab, eos, tools_of) = constrainer();
     let schema = json!({"type": "object", "required": ["n"], "additionalProperties": false,
                         "properties": {"n": {"type": "integer"}}});
-    let reply = || {
+    let reply = |single| {
         tools_of
-            .response_constraint(&tok, vocab, &eos, &schema, Some(&tools()))
+            .response_constraint(&tok, vocab, &eos, &schema, Some(&tools()), single)
             .unwrap()
     };
     let call = "<|channel|>commentary to=functions.get_weather <|constrain|>json<|message|>\
                 {\"city\": \"Oslo\"}";
-    for (text, ok) in [
-        ("<|channel|>final<|message|>{\"n\": 1}".to_owned(), true),
-        (call.to_owned(), true),
-        (format!("{call}{call}"), false),
-        ("{\"n\": 1}".to_owned(), false),
-        ("<|channel|>analysis<|message|>{\"n\": 1}".to_owned(), false),
-    ] {
-        assert_eq!(takes(&mut reply(), &tok, &text), ok, "{text}");
+    for single in [false, true] {
+        for (text, ok) in [
+            ("<|channel|>final<|message|>{\"n\": 1}".to_owned(), true),
+            (call.to_owned(), true),
+            (format!("{call}{call}"), false),
+            ("{\"n\": 1}".to_owned(), false),
+            ("<|channel|>analysis<|message|>{\"n\": 1}".to_owned(), false),
+        ] {
+            assert_eq!(
+                takes(&mut reply(single), &tok, &text),
+                ok,
+                "single {single}: {text}"
+            );
+        }
     }
 }
 

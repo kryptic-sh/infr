@@ -298,26 +298,48 @@ impl OaiRenderer {
     }
 
     /// The `response_format` constraint for this model's tokenizer: a JSON value matching
-    /// `schema`, or tool calls when `tools` are offered and callable (see
-    /// [`crate::grammar::ToolConstrainer::response_constraint`]).
+    /// `schema`, or tool calls when `tools` are offered and callable, limited to one call when
+    /// `single_tool_call` is true (see [`crate::grammar::ToolConstrainer::response_constraint`]).
+    ///
+    /// # Errors
+    ///
+    /// The schema or a tool schema is refused by the grammar engine, or the tokenizer environment
+    /// cannot be built.
     pub fn response_constraint(
         &self,
         schema: &serde_json::Value,
         tools: Option<&serde_json::Value>,
+        single_tool_call: bool,
     ) -> Result<crate::grammar::Constraint> {
         let vocab = self.tokenizer.get_vocab_size(true);
-        self.tools
-            .response_constraint(&self.tokenizer, vocab, &self.eos_ids, schema, tools)
+        self.tools.response_constraint(
+            &self.tokenizer,
+            vocab,
+            &self.eos_ids,
+            schema,
+            tools,
+            single_tool_call,
+        )
     }
 
     /// How many tokens `prompt` is, tokenized exactly as the generation paths tokenize a rendered
     /// prompt (`SeamModel::encode`: special tokens parsed, nothing added).
     pub fn count_tokens(&self, prompt: &str) -> Result<usize> {
+        Ok(self.encode_ids(prompt)?.len())
+    }
+
+    /// Tokenize `text` with special tokens parsed and nothing added, matching `SeamModel::encode`.
+    ///
+    /// # Errors
+    ///
+    /// The tokenizer fails to encode `text`.
+    pub fn encode_ids(&self, text: &str) -> Result<Vec<u32>> {
         Ok(self
             .tokenizer
-            .encode(prompt, false)
+            .encode(text, false)
             .map_err(|e| anyhow::anyhow!("encode: {e}"))?
-            .len())
+            .get_ids()
+            .to_vec())
     }
 
     /// Detokenize ids (markers preserved) — the serve-side parse of a constrained tool-call body.
@@ -688,7 +710,7 @@ mod tests {
         //    stop on any EOG token) -> all EOG tokens stay finite while non-EOG control is -inf.
         let schema = serde_json::json!({ "type": "integer" });
         let mut resp = renderer
-            .response_constraint(&schema, None)
+            .response_constraint(&schema, None, false)
             .expect("response_constraint");
         for id in [eos_id, im_end_id, eot_id] {
             assert!(

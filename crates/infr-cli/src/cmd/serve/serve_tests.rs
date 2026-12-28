@@ -465,6 +465,9 @@ pub(super) struct ScriptBackend {
     ctx_full: bool,
     /// Whether the reply's tokens are all told before one piece holds their text.
     one_piece: bool,
+    /// Whether `generate` feeds its scripted pieces through any `constraint` and stops once
+    /// `Constraint::stopped` is reached.
+    follow_constraint: bool,
     /// The error `generate` fails with.
     failure: Option<fn() -> anyhow::Error>,
     pub(super) prompts: Arc<std::sync::Mutex<Vec<String>>>,
@@ -497,6 +500,7 @@ impl ScriptBackend {
             grammar_stuck: false,
             ctx_full: false,
             one_piece: false,
+            follow_constraint: false,
             failure: None,
             prompts: Default::default(),
         }
@@ -505,6 +509,13 @@ impl ScriptBackend {
     /// The same backend, reporting its reply as cut off (`natural_stop: false`).
     pub(super) fn cut_off(mut self) -> Self {
         self.natural_stop = false;
+        self
+    }
+
+    /// The same backend, feeding its scripted pieces through any `constraint` passed to
+    /// `generate` and stopping as soon as the grammar finishes.
+    fn constrained(mut self) -> Self {
+        self.follow_constraint = true;
         self
     }
 
@@ -556,13 +567,47 @@ impl GenBackend for ScriptBackend {
         &self,
         prompt: &str,
         _max_new: usize,
-        _constraint: Option<&mut infr_llama::grammar::Constraint>,
+        constraint: Option<&mut infr_llama::grammar::Constraint>,
         req: &infr_llama::sampling::RequestCtx,
         on_piece: &mut dyn FnMut(&str),
     ) -> anyhow::Result<infr_llama::GenStats> {
         self.prompts.lock().unwrap().push(prompt.to_string());
         if let Some(failure) = self.failure {
             return Err(failure());
+        }
+        if self.follow_constraint
+            && let Some(c) = constraint
+        {
+            let mut n_gen = 0;
+            for p in &self.reply {
+                for id in self.renderer.encode_ids(p)? {
+                    if !c.try_accept(id)? {
+                        anyhow::bail!("scripted piece {p:?} rejected by constraint");
+                    }
+                }
+                n_gen += 1;
+                req.token_generated(p.len());
+                on_piece(p);
+                if c.stopped() {
+                    return Ok(infr_llama::GenStats {
+                        n_gen,
+                        natural_stop: true,
+                        ..Default::default()
+                    });
+                }
+                if req.aborted() {
+                    return Ok(infr_llama::GenStats {
+                        n_gen,
+                        ..Default::default()
+                    });
+                }
+            }
+            return Ok(infr_llama::GenStats {
+                n_gen,
+                natural_stop: self.natural_stop && c.accepting()?,
+                ctx_full: self.ctx_full,
+                ..Default::default()
+            });
         }
         if self.one_piece {
             req.hands_over_blocks();
@@ -2521,42 +2566,53 @@ fn a_request_without_parallel_calls_gets_one_call() {
     assert_eq!(calls, [r#"{"city":"Oslo"}"#]);
 }
 
-/// A JSON reply that took the grammar's call branch is held to one call too, streamed or not.
+/// A JSON reply that took the grammar's call branch stops at the first call when
+/// `parallel_tool_calls: false`, without generating a second call, and accepts several when it is
+/// true — streamed or not.
 #[test]
 fn a_json_reply_without_parallel_calls_gets_one_call() {
     let be = ScriptBackend::new(
         true,
         &[
             "<tool_call>{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Oslo\"}}</tool_call>",
-            "\n<tool_call>{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Ro",
+            "\n<tool_call>{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Rome\"}}</tool_call>",
         ],
     )
-    .cut_off();
-    for stream in [false, true] {
-        let params = infr_server::GenParams {
-            response_format: Some(infr_server::ResponseFormat::JsonObject),
-            single_tool_call: true,
-            stream,
-            ..Default::default()
-        };
-        let (mut content, mut calls) = (String::new(), 0);
-        let out = run_chat(
-            &be,
-            &user_hi(),
-            Some(&weather_tools()),
-            None,
-            &params,
-            &Default::default(),
-            &mut |delta| match delta {
-                infr_chat::Delta::Content(t) => content.push_str(&t),
-                infr_chat::Delta::ToolCall { .. } => calls += 1,
-                _ => {}
-            },
-        )
-        .expect("reply");
-        assert_eq!((calls, content.as_str()), (1, ""), "stream {stream}");
-        assert_eq!(out.finish, infr_server::Finish::ToolCalls);
-        assert_eq!(out.completion_tokens, 2, "the dropped call's tokens count");
+    .constrained();
+    for (single, want_calls, want_tokens) in [(true, 1, 1), (false, 2, 2)] {
+        for stream in [false, true] {
+            let params = infr_server::GenParams {
+                response_format: Some(infr_server::ResponseFormat::JsonObject),
+                single_tool_call: single,
+                stream,
+                ..Default::default()
+            };
+            let (mut content, mut calls) = (String::new(), 0);
+            let out = run_chat(
+                &be,
+                &user_hi(),
+                Some(&weather_tools()),
+                None,
+                &params,
+                &Default::default(),
+                &mut |delta| match delta {
+                    infr_chat::Delta::Content(t) => content.push_str(&t),
+                    infr_chat::Delta::ToolCall { .. } => calls += 1,
+                    _ => {}
+                },
+            )
+            .expect("reply");
+            assert_eq!(
+                (calls, content.as_str()),
+                (want_calls, ""),
+                "single {single}, stream {stream}"
+            );
+            assert_eq!(out.finish, infr_server::Finish::ToolCalls);
+            assert_eq!(
+                out.completion_tokens, want_tokens,
+                "single {single}, stream {stream}"
+            );
+        }
     }
 }
 

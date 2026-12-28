@@ -449,16 +449,17 @@ a reply may carry several, and a value that is not a bool answers `400`.
 
 Generation stops once the first call is written whole, so `usage` counts only
 what was generated, and the reply ends where the generation did. That is when a
-`<tool_call>` or `<|tool_call>` block closes and parses as a call, or when a
-call marked with Mistral's control tokens or a harmony call ends. Some replies
-are generated to their own end: a bare-JSON call, which is one only if no text
+`<tool_call>` or `<|tool_call>` block closes and parses as a call, when a call
+marked with Mistral's control tokens or a harmony call ends, or when a
+`response_format` reply finishes its one allowed call. Some replies are
+generated to their own end: a bare-JSON call, which is one only if no text
 follows it (where thinking is on, a `<think>` after it settles the call, and
-generation stops there); a call written after an opener that never closes, or
-after a block whose end cannot be told; and a `response_format` reply, whose
-grammar may admit several calls. A reply of `<tool_call>` or `<|tool_call>`
-blocks is looked at once, at the first block that holds a call: it runs on where
-that call is none in place, or where a `<tool_call>` up to there, one written in
-the call's own arguments included, has no `</tool_call>` after it.
+generation stops there); and a call written after an opener that never closes,
+or after a block whose end cannot be told. A reply of `<tool_call>` or
+`<|tool_call>` blocks is looked at once, at the first block that holds a call:
+it runs on where that call is none in place, or where a `<tool_call>` up to
+there, one written in the call's own arguments included, has no `</tool_call>`
+after it.
 
 More can still be generated past the first complete call, in those replies or in
 the step that ended it. "First" is the first in the order written (see

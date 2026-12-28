@@ -481,7 +481,7 @@ mod tests {
         let tok = crate::grammar::tests_support::byte_tokenizer();
         let vocab = tok.get_vocab_size(true);
         let mut c = crate::grammar::ToolConstrainer::default()
-            .response_constraint(&tok, vocab, &[0], &serde_json::json!({}), None)
+            .response_constraint(&tok, vocab, &[0], &serde_json::json!({}), None, false)
             .expect("constraint");
         let e = model
             .generate_constrained("p", 4, &mut c, None, &mut |_| {})

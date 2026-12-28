@@ -214,7 +214,7 @@ pub(super) fn prepare(
     let callable = tools.filter(|_| calls.is_some());
     let constraint = be
         .renderer()
-        .response_constraint(&format.schema(), callable)
+        .response_constraint(&format.schema(), callable, params.single_tool_call)
         .map_err(|e| grammar_rejected(e, "response_format"))?;
     let mut prompt = be
         .renderer()

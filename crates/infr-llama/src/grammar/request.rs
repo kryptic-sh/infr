@@ -72,13 +72,14 @@ impl ToolConstrainer {
     }
 
     /// The constraint for a `response_format` reply: a JSON value matching `schema`, or — when
-    /// `tools` are offered and callable — one or more calls instead, in the model's format (Hermes
+    /// `tools` are offered and callable — calls instead, in the model's format (Hermes
     /// `<tool_call>` blocks, Mistral's marked calls, or one harmony call), each constrained like a
-    /// forced call's. The
-    /// JSON is the whole reply, so the prompt must be rendered with thinking off. Shares the forced
-    /// calls' environment, under the same once-per-model contract for `tokenizer`, `vocab` and
-    /// `eos_ids`. A schema llguidance cannot compile fails with [`GrammarRejected`], blaming the
-    /// tools when one of their schemas is the one at fault.
+    /// forced call's. When `single_tool_call` is true, at most one call is admitted; otherwise
+    /// one or more (harmony always admits one at most). The JSON is the whole reply, so the prompt
+    /// must be rendered with thinking off. Shares the forced calls' environment, under the same
+    /// once-per-model contract for `tokenizer`, `vocab` and `eos_ids`. A schema llguidance cannot
+    /// compile fails with [`GrammarRejected`], blaming the tools when one of their schemas is the
+    /// one at fault.
     pub fn response_constraint(
         &self,
         tokenizer: &Tokenizer,
@@ -86,6 +87,7 @@ impl ToolConstrainer {
         eos_ids: &[u32],
         schema: &Value,
         tools: Option<&Value>,
+        single_tool_call: bool,
     ) -> Result<Constraint> {
         let env = self.env(tokenizer, vocab, eos_ids)?;
         let reply = with_json_options(&caps::cap_numbers(schema)?);
@@ -103,14 +105,20 @@ impl ToolConstrainer {
                     &call,
                     &env.marker("<tool_call>"),
                     &env.marker("</tool_call>"),
+                    single_tool_call,
                 )?;
                 (grammar, TopLevelGrammar::from_json_schema(call))
             }
             OutputFormat::Mistral { call_id } => {
                 let MistralCalls { open, rules } = MistralCalls::new(tools, tokenizer, call_id)?;
                 // Each call opens with its marker's token, the first included.
+                let calls = if single_tool_call {
+                    format!("{open} call")
+                } else {
+                    format!("({open} call)+")
+                };
                 let grammar = TopLevelGrammar::from_lark(format!(
-                    "start: reply | calls\nreply: %json {reply}\ncalls: ({open} call)+\n{rules}",
+                    "start: reply | calls\nreply: %json {reply}\ncalls: {calls}\n{rules}",
                     reply = serde_json::to_string(&reply)?,
                 ));
                 let alone = format!("start: {open} call\n{rules}");
@@ -365,10 +373,10 @@ pub(super) fn with_json_options(schema: &Value) -> Value {
 
 /// The grammar for a `response_format` reply that may also be tool calls: one JSON value matching
 /// `reply`, or — `tools` offered, and callable (`tool_choice` `"auto"` or absent), as OpenAI
-/// allows — one or more Hermes `<tool_call>` blocks, the dialect the forced tool path primes, each
-/// body matching `call`. The choice is the model's; the grammar only guarantees that whichever it
-/// makes is well formed. `open` and `close` are the block markers already spelled for lark (see
-/// [`ConstraintEnv::marker`]).
+/// allows — Hermes `<tool_call>` blocks (at most one when `single_tool_call` is true, else one or
+/// more), the dialect the forced tool path primes, each body matching `call`. The choice is the
+/// model's; the grammar only guarantees that whichever it makes is well formed. `open` and
+/// `close` are the block markers already spelled for lark (see [`ConstraintEnv::marker`]).
 ///
 /// The JSON is the WHOLE reply — no reasoning block, no code fence — so the caller must render
 /// the prompt with thinking off: a thinking model's `<think>` markers are its own special tokens,
@@ -378,13 +386,21 @@ fn response_format_grammar(
     call: &Value,
     open: &str,
     close: &str,
+    single_tool_call: bool,
 ) -> Result<TopLevelGrammar> {
-    // `%json` takes the schema as JSON text, so serialising it is the whole embedding. The
-    // whitespace between call blocks, and after the last one, is bounded like the JSON's own.
+    // `%json` takes the schema as JSON text, so serialising it is the whole embedding. When
+    // `single_tool_call` is true, one call closes the reply with no trailing whitespace so
+    // generation stops at `</tool_call>`; otherwise whitespace between call blocks, and after the
+    // last one, is bounded like the JSON's own.
+    let calls = if single_tool_call {
+        "call"
+    } else {
+        "call (WS? call)* WS?"
+    };
     let lark = format!(
         "start: reply | calls\n\
          reply: %json {reply}\n\
-         calls: call (WS? call)* WS?\n\
+         calls: {calls}\n\
          call: {open} WS? %json {call} WS? {close}\n\
          WS: /{ws}/\n",
         ws = JSON_WHITESPACE,

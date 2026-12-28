@@ -34,6 +34,8 @@ attn_decode_g2_dynac_short
 attn_decode_g2_short
 attn_decode_g4
 attn_decode_g4_dynac
+attn_decode_g4_rowsplit
+attn_decode_g4_rowsplit_dynac
 attn_decode_hd256
 attn_decode_hd256_dynac
 attn_decode_hd256_dynac_short

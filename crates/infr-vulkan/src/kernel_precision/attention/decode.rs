@@ -5,6 +5,10 @@
 //!
 //! The family is `attn_partial`'s decode arm with the other arms deleted, so each build is held to
 //! the reference, the bound and the floor of `attn_partial`'s shape at the chunk the run takes.
+//! The `-DG4_ROWSPLIT` builds (`attn_decode_g4_rowsplit` and `attn_decode_g4_rowsplit_dynac`) sum
+//! their `P·V` pass sequentially in one 32-lane subgroup and reduce softmax across 32 lanes
+//! instead of `attn_partial`'s `BlockSubgroups(2)` `P·V` / `Halving64` softmax order; they are
+//! still scored here against `attn_partial`'s floor order, and stay well inside the computed bound.
 //! The graph path cannot pick a build (a short case takes `attn_kv`), so a case drives the
 //! recorder and asserts the one kernel it dispatched. A ring case attends the last `keys`
 //! positions of a cache that has wrapped, against the reference of those keys alone.
@@ -47,6 +51,7 @@ struct Setting {
     /// Query heads a workgroup takes.
     heads: usize,
     pipeline: Pipeline,
+    g4_rowsplit: bool,
 }
 
 /// One run of a shape.
@@ -287,7 +292,9 @@ impl Shape {
             .filter(move |&g| {
                 g == 1 || (grouped && (g <= 4 || hd == 64) && group.is_multiple_of(g))
             })
-            .filter(move |&g| !leftover || g == if hd == 128 { 2 } else { 1 })
+            .filter(move |&g| {
+                !leftover || (hd == 128 && (g == 2 || g == 4)) || (hd != 128 && g == 1)
+            })
     }
 
     /// Whether `attn_decode.short_pipeline` has a twin of the build this shape takes with
@@ -305,7 +312,7 @@ impl Shape {
     }
 
     /// The `attn_decode` build this shape must dispatch.
-    fn build(&self, heads: usize, path: CallPath, pipeline: Pipeline) -> String {
+    fn build(&self, heads: usize, path: CallPath, pipeline: Pipeline, g4_rowsplit: bool) -> String {
         let hd = if self.hd == 128 {
             String::new()
         } else {
@@ -317,6 +324,7 @@ impl Shape {
         } else {
             format!("_g{heads}")
         };
+        let rowsplit = if g4_rowsplit { "_rowsplit" } else { "" };
         let replay = match path {
             CallPath::Static => "",
             CallPath::Replay => "_dynac",
@@ -325,13 +333,18 @@ impl Shape {
             Pipeline::Full => "",
             Pipeline::Short => "_short",
         };
-        format!("attn_decode{hd}{swa}{g}{replay}{short}")
+        format!("attn_decode{hd}{swa}{g}{rowsplit}{replay}{short}")
     }
 
     /// The kernel `run` of this shape must dispatch.
     fn kernel(&self, run: DecodeRun) -> String {
         match (run.setting.family, run.path) {
-            (Family::Decode, path) => self.build(run.setting.heads, path, run.setting.pipeline),
+            (Family::Decode, path) => self.build(
+                run.setting.heads,
+                path,
+                run.setting.pipeline,
+                run.setting.g4_rowsplit,
+            ),
             (Family::Partial, CallPath::Static) => "attn_partial_bda".to_string(),
             (Family::Partial, CallPath::Replay) => "attn_partial_dynac_bda".to_string(),
         }
@@ -344,12 +357,28 @@ impl Shape {
         for heads in self.heads() {
             for path in CALL_PATHS {
                 for pipeline in self.pipelines(heads) {
-                    let setting = Setting {
-                        family: Family::Decode,
-                        heads,
-                        pipeline,
-                    };
-                    out.push(DecodeRun { setting, path });
+                    if !self.leftover || heads != 4 {
+                        let setting = Setting {
+                            family: Family::Decode,
+                            heads,
+                            pipeline,
+                            g4_rowsplit: false,
+                        };
+                        out.push(DecodeRun { setting, path });
+                    }
+                    if self.hd == 128
+                        && self.window() == 0
+                        && heads == 4
+                        && pipeline == Pipeline::Full
+                    {
+                        let setting = Setting {
+                            family: Family::Decode,
+                            heads,
+                            pipeline,
+                            g4_rowsplit: true,
+                        };
+                        out.push(DecodeRun { setting, path });
+                    }
                 }
             }
         }
@@ -358,6 +387,7 @@ impl Shape {
                 family: Family::Partial,
                 heads: 1,
                 pipeline: Pipeline::Full,
+                g4_rowsplit: false,
             };
             out.extend(CALL_PATHS.map(|path| DecodeRun { setting, path }));
         }
@@ -365,16 +395,23 @@ impl Shape {
     }
 
     /// Whether in some chunk of a run of the shape a subgroup's pipelined key loop takes a trip
-    /// and leaves keys to the tail after it. The two subgroups take alternate keys, and a trip
-    /// takes 4 of a subgroup's keys in the full loop at head dim 128 and 2 in every other.
+    /// and leaves keys to the tail after it. For `g4_rowsplit`, each subgroup walks all keys of
+    /// the chunk 4 at a time; otherwise the two subgroups take alternate keys, and a trip takes 4
+    /// of a subgroup's keys in the full loop at head dim 128 and 2 in every other.
     fn runs_the_tail_after_a_trip(
         &self,
         min_chunk: usize,
         path: CallPath,
         pipeline: Pipeline,
+        g4_rowsplit: bool,
     ) -> bool {
         let chunk = self.run_chunk(min_chunk, path);
         let last = self.keys - (self.keys.div_ceil(chunk) - 1) * chunk;
+        if g4_rowsplit {
+            return [chunk.min(self.keys), last]
+                .iter()
+                .any(|&len| len > 4 && !len.is_multiple_of(4));
+        }
         let width = if self.hd == 128 && pipeline == Pipeline::Full {
             4
         } else {
@@ -577,6 +614,10 @@ fn decode_backend(setting: Setting) -> Option<VulkanBackend> {
             Pipeline::Short => "all",
         },
     );
+    cfg.kernels.vulkan.tune.pin(
+        "attn_decode.g4_rowsplit",
+        if setting.g4_rowsplit { "true" } else { "false" },
+    );
     infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))
 }
 
@@ -621,6 +662,9 @@ fn score_build(
         Some(at) => at,
         None => {
             let case = s.case();
+            // `attn_decode_g4_rowsplit{,_dynac}` use a single-subgroup sequential P·V pass and
+            // 32-lane softmax rather than `attn_partial`'s `BlockSubgroups(2)` P·V / `Halving64`
+            // softmax order, but are scored here against `attn_partial`'s floor order too.
             let order = attn_order_of("attn_partial", &case, Some(chunk));
             let scale = s.taken_scale();
             let reference = attention_reference(&case, inp, &prec, &order, f64::from(scale))?;
@@ -652,6 +696,7 @@ fn attn_decode_builds_match_their_emulation() {
     let mut ran = BTreeSet::new();
     let mut failures = Vec::new();
     let mut device = String::new();
+    let mut rowsplit_skipped = false;
     for s in shapes() {
         let inp = s.inputs();
         let mut held = Vec::new();
@@ -670,6 +715,10 @@ fn attn_decode_builds_match_their_emulation() {
                     slot.insert(be)
                 }
             };
+            if run.setting.g4_rowsplit && !be.tuning().attn_decode_g4_rowsplit {
+                rowsplit_skipped = true;
+                continue;
+            }
             let label = s.label();
             match score_build(be, &s, &inp, run.path, 0, &want, &mut held) {
                 Ok(score) => {
@@ -687,12 +736,21 @@ fn attn_decode_builds_match_their_emulation() {
             }
         }
     }
+    if rowsplit_skipped {
+        say!(
+            "SKIPPED attn_decode_g4_rowsplit / attn_decode_g4_rowsplit_dynac on {device}: device cannot pin 32-lane subgroups"
+        );
+    }
     say!(
         "RAN the attn_decode builds on {device}: {} builds",
         ran.len()
     );
     assert!(failures.is_empty(), "attn_decode:\n{}", failures.join("\n"));
     let mut expected = built_decode();
+    if rowsplit_skipped {
+        expected.remove("attn_decode_g4_rowsplit");
+        expected.remove("attn_decode_g4_rowsplit_dynac");
+    }
     expected.extend(["attn_partial_bda", "attn_partial_dynac_bda"].map(String::from));
     assert_eq!(ran, expected, "builds run");
 }
@@ -710,6 +768,7 @@ fn a_planted_wrong_ring_row_exceeds_the_bound() {
         family: Family::Decode,
         heads: 1,
         pipeline: Pipeline::Full,
+        g4_rowsplit: false,
     };
     let Some(be) = decode_backend(setting) else {
         infr_testkit::note_skip(&"the planted wrong ring row: no Vulkan device");
@@ -717,7 +776,7 @@ fn a_planted_wrong_ring_row_exceeds_the_bound() {
     };
     let mut held = Vec::new();
     for path in CALL_PATHS {
-        let want = s.build(setting.heads, path, setting.pipeline);
+        let want = s.build(setting.heads, path, setting.pipeline, setting.g4_rowsplit);
         let caught = score_build(&be, &s, &inp, path, 1, &want, &mut held).expect("the dispatch");
         let err = caught
             .verdict()
@@ -804,12 +863,12 @@ fn a_dropped_key_leaves_the_bound_in_every_decode_shape() {
 fn the_decode_shapes_name_every_attn_decode_build() {
     let min_chunk: usize = DECODE_TUNE[0].1.parse().expect("a chunk floor");
     let all = shapes();
-    let named = |keep: &dyn Fn(&Shape, CallPath, Pipeline) -> bool| -> BTreeSet<String> {
+    let named = |keep: &dyn Fn(&Shape, CallPath, Pipeline, bool) -> bool| -> BTreeSet<String> {
         let mut names = BTreeSet::new();
         for s in &all {
             for run in s.runs() {
                 let decode = run.setting.family == Family::Decode;
-                if decode && keep(s, run.path, run.setting.pipeline) {
+                if decode && keep(s, run.path, run.setting.pipeline, run.setting.g4_rowsplit) {
                     names.insert(s.kernel(run));
                 }
             }
@@ -818,9 +877,11 @@ fn the_decode_shapes_name_every_attn_decode_build() {
     };
     let built = built_decode();
     assert!(!built.is_empty(), "no attn_decode build");
-    assert_eq!(named(&|_, _, _| true), built);
+    assert_eq!(named(&|_, _, _, _| true), built);
     assert_eq!(
-        named(&|s, path, pipeline| s.runs_the_tail_after_a_trip(min_chunk, path, pipeline)),
+        named(&|s, path, pipeline, g4_rowsplit| {
+            s.runs_the_tail_after_a_trip(min_chunk, path, pipeline, g4_rowsplit)
+        }),
         built
     );
     for s in all.iter().filter(|s| s.ring > 0) {

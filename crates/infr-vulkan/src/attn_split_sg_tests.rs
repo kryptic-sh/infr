@@ -424,7 +424,7 @@ mod tests {
 
         for &(nh, nkv, hd, kv_len, window, gqa, short, dynac) in cases {
             let swa = window > 0;
-            let (name, spv) = crate::kernels::attn_decode_kernel(hd, swa, dynac, gqa, short)
+            let (name, spv) = crate::kernels::attn_decode_kernel(hd, swa, dynac, gqa, short, false)
                 .unwrap_or_else(|| {
                     panic!("no attn_decode build for hd={hd} swa={swa} dynac={dynac} gqa={gqa} short={short}")
                 });

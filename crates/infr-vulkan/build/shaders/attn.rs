@@ -391,6 +391,18 @@ pub(super) const ATTN: &[Entry] = &[
         "attn_decode_g4_dynac",
         &["-DGQA_G=4", "-DUSE_PARAMS", "-DSELF_CHUNK"],
     ),
+    // `attn_decode.g4_rowsplit`: 4×SIMD32 two-phase row-split (128 threads, 1 query head per
+    // pinned 32-lane subgroup) for hd=128 without a window at GQA_G=4.
+    (
+        "attn_decode",
+        "attn_decode_g4_rowsplit",
+        &["-DGQA_G=4", "-DG4_ROWSPLIT"],
+    ),
+    (
+        "attn_decode",
+        "attn_decode_g4_rowsplit_dynac",
+        &["-DGQA_G=4", "-DG4_ROWSPLIT", "-DUSE_PARAMS", "-DSELF_CHUNK"],
+    ),
     // The same decode-only kernel widened to the other head dims and to sliding windows,
     // as a FAMILY of build-time specializations (one kernel handling every axis at runtime is
     // just `attn_partial` again, and the whole win was deleting arms). Two axes:

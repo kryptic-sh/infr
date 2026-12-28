@@ -570,33 +570,36 @@ fn attn_decode_gqa_heads_takes_only_built_shapes() {
         (4, 32, 8, 64, 512, 1),
         (4, 32, 8, 96, 0, 1),
     ] {
-        let taken = attn_decode_gqa_heads(&Schedule::Fixed(want), nh, nkv, hd, window, 10, 0);
+        let taken =
+            attn_decode_gqa_heads(&Schedule::Fixed(want), nh, nkv, hd, window, 10, 0, false);
         assert_eq!(
             taken, g,
             "want {want}, nh {nh}, nkv {nkv}, hd {hd}, window {window}"
         );
         for dynac in [false, true] {
             if [64, 128, 256, 512].contains(&hd) {
-                let (name, _) = attn_decode_kernel(hd, window > 0, dynac, taken, false)
+                let (name, _) = attn_decode_kernel(hd, window > 0, dynac, taken, false, false)
                     .expect("a build for every narrowed count");
                 assert_eq!(name.contains(&format!("_g{taken}")), taken > 1, "{name}");
             }
         }
     }
     for short in [false, true] {
-        assert!(attn_decode_kernel(64, true, false, 2, short).is_none());
-        assert!(attn_decode_kernel(128, true, false, 2, short).is_none());
-        assert!(attn_decode_kernel(128, false, false, 8, short).is_none());
-        assert!(attn_decode_kernel(256, false, true, 4, short).is_none());
+        for rowsplit in [false, true] {
+            assert!(attn_decode_kernel(64, true, false, 2, short, rowsplit).is_none());
+            assert!(attn_decode_kernel(128, true, false, 2, short, rowsplit).is_none());
+            assert!(attn_decode_kernel(128, false, false, 8, short, rowsplit).is_none());
+            assert!(attn_decode_kernel(256, false, true, 4, short, rowsplit).is_none());
+        }
     }
     // Built-in auto ladder for hd == 64 starts at G=2 while KV fits LLC and steps to G=4 past 4x.
     let llc = 96 * 1024 * 1024;
     assert_eq!(
-        attn_decode_gqa_heads(&Schedule::Auto, 64, 8, 64, 0, 32 * 1024 * 1024, llc),
+        attn_decode_gqa_heads(&Schedule::Auto, 64, 8, 64, 0, 32 * 1024 * 1024, llc, false),
         2
     );
     assert_eq!(
-        attn_decode_gqa_heads(&Schedule::Auto, 64, 8, 64, 0, 4 * llc, llc),
+        attn_decode_gqa_heads(&Schedule::Auto, 64, 8, 64, 0, 4 * llc, llc, false),
         4
     );
 }
@@ -610,8 +613,8 @@ fn the_short_pipeline_changes_only_the_builds_that_have_a_twin() {
         for swa in [false, true] {
             for dynac in [false, true] {
                 for gqa in [1, 2, 4] {
-                    let full = attn_decode_kernel(hd, swa, dynac, gqa, false);
-                    let short = attn_decode_kernel(hd, swa, dynac, gqa, true);
+                    let full = attn_decode_kernel(hd, swa, dynac, gqa, false, false);
+                    let short = attn_decode_kernel(hd, swa, dynac, gqa, true, false);
                     let shape = format!("hd {hd}, swa {swa}, dynac {dynac}, gqa {gqa}");
                     let Some((full, full_spv)) = full else {
                         assert!(short.is_none(), "{shape}: a twin of no build");
@@ -632,6 +635,143 @@ fn the_short_pipeline_changes_only_the_builds_that_have_a_twin() {
     assert_eq!(twins, 6);
 }
 
+/// `attn_decode.g4_rowsplit` takes `attn_decode_g4_rowsplit{,_dynac}` for `(128, false, _, 4)`
+/// alone (whatever `short_pipeline` is set to), and leaves every other shape — including head dim
+/// 64, head dim 256, head dim 512, sliding-window layers, and 1/2/8-head groups — on its existing
+/// build.
+#[test]
+fn g4_rowsplit_changes_only_the_four_head_hd128_builds() {
+    let mut changed = 0;
+    for hd in [64usize, 128, 256, 512] {
+        for swa in [false, true] {
+            for dynac in [false, true] {
+                for gqa in [1, 2, 4, 8] {
+                    for short in [false, true] {
+                        let off = attn_decode_kernel(hd, swa, dynac, gqa, short, false);
+                        let on = attn_decode_kernel(hd, swa, dynac, gqa, short, true);
+                        let shape =
+                            format!("hd {hd}, swa {swa}, dynac {dynac}, gqa {gqa}, short {short}");
+                        let Some((off_name, off_spv)) = off else {
+                            assert!(on.is_none(), "{shape}: rowsplit matched an unbuilt shape");
+                            continue;
+                        };
+                        let (on_name, on_spv) = on.expect("a build for every served shape");
+                        if hd == 128 && !swa && gqa == 4 {
+                            let want = if dynac {
+                                "attn_decode_g4_rowsplit_dynac"
+                            } else {
+                                "attn_decode_g4_rowsplit"
+                            };
+                            assert_eq!(on_name, want, "{shape}");
+                            assert_ne!(on_spv, off_spv, "{shape}: the define changed nothing");
+                            changed += 1;
+                        } else {
+                            assert_eq!((on_name, on_spv), (off_name, off_spv), "{shape}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(changed, 4);
+}
+
+/// Both `-DG4_ROWSPLIT` builds specialize to 4 pinned 32-lane subgroups (`P_WG_X = 128`)
+/// regardless of the caller's default subgroup width, while every other `attn_decode` build keeps
+/// the caller's `(default_sg, default_warps)`.
+#[test]
+fn g4_rowsplit_dispatches_with_four_32_lane_subgroups() {
+    for dynac in [false, true] {
+        let (name, spv) =
+            attn_decode_kernel(128, false, dynac, 4, false, true).expect("rowsplit build");
+        for (default_sg, default_warps) in [(16u32, 4u32), (32, 2), (64, 1)] {
+            let params = attn_decode_kernel_params(name, default_sg, default_warps);
+            assert_eq!(
+                params,
+                crate::spec::KernelParams::multi(32, 4),
+                "{name} at default ({default_sg}, {default_warps})"
+            );
+            let constants = crate::spec::Shape::Params(params).constants(spv);
+            crate::spec::check_constants_supplied(spv, &constants).unwrap();
+            assert_eq!(
+                crate::spirv::local_size_with(spv, &constants),
+                Some([128, 1, 1]),
+                "{name} specialized local_size"
+            );
+        }
+        let (std_name, _) =
+            attn_decode_kernel(128, false, dynac, 4, false, false).expect("standard g4 build");
+        assert_eq!(
+            attn_decode_kernel_params(std_name, 32, 2),
+            crate::spec::KernelParams::multi(32, 2),
+            "{std_name}"
+        );
+        assert_eq!(
+            attn_decode_kernel_params(std_name, 16, 4),
+            crate::spec::KernelParams::multi(16, 4),
+            "{std_name} at sg 16"
+        );
+    }
+}
+
+/// `attn_decode.g4_rowsplit` raises grouped (`>= 2`) steps at head dim 128 without a sliding
+/// window to 4 query heads per workgroup where `nh / nkv` is a multiple of 4, while leaving
+/// explicit 1-head steps, 2:1 layers, windowed layers, unknown-cache ladders, and head dim 64
+/// untouched.
+#[test]
+fn g4_rowsplit_raises_grouped_hd128_to_four_and_leaves_hd64_alone() {
+    let llc = 1_000_000u64;
+    // (want, nh, nkv, hd, window, rowsplit_off, rowsplit_on)
+    for (want, nh, nkv, hd, window, off, on) in [
+        (2, 32, 8, 128, 0, 2, 4),
+        (2, 16, 8, 128, 0, 2, 2),
+        (2, 64, 8, 128, 0, 2, 4),
+        (1, 32, 8, 128, 0, 1, 1),
+        (2, 32, 8, 128, 512, 1, 1),
+        (2, 32, 8, 64, 0, 2, 2),
+        (2, 64, 8, 64, 0, 2, 2),
+        (8, 64, 8, 64, 0, 8, 8),
+    ] {
+        let sched = Schedule::Fixed(want);
+        assert_eq!(
+            attn_decode_gqa_heads(&sched, nh, nkv, hd, window, 0, 0, false),
+            off,
+            "off: want {want}, nh {nh}, nkv {nkv}, hd {hd}, window {window}"
+        );
+        assert_eq!(
+            attn_decode_gqa_heads(&sched, nh, nkv, hd, window, 0, 0, true),
+            on,
+            "on: want {want}, nh {nh}, nkv {nkv}, hd {hd}, window {window}"
+        );
+    }
+    // Ladder at hd 128: the 1-head band stays 1, the 2-head band rises to 4 on 4:1 layers,
+    // and an unknown cache never groups.
+    let ladder = Schedule::parse("1@0;2@1;4@4").unwrap();
+    for (bytes, llc_in, want) in [
+        (0, llc, 1),
+        (llc - 1, llc, 1),
+        (llc, llc, 4),
+        (4 * llc - 1, llc, 4),
+        (4 * llc, llc, 4),
+        (100 * llc, 0, 1),
+    ] {
+        assert_eq!(
+            attn_decode_gqa_heads(&ladder, 32, 8, 128, 0, bytes, llc_in, true),
+            want,
+            "hd 128 ladder: bytes {bytes}, llc {llc_in}"
+        );
+    }
+    // Built-in auto ladder at hd 64 is unaffected by g4_rowsplit.
+    assert_eq!(
+        attn_decode_gqa_heads(&Schedule::Auto, 64, 8, 64, 0, llc, llc, true),
+        2
+    );
+    assert_eq!(
+        attn_decode_gqa_heads(&Schedule::Auto, 64, 8, 64, 0, 4 * llc, llc, true),
+        4
+    );
+}
+
 /// The built-in ladder groups a layer by how far its K and V together have outgrown the
 /// device's last-level cache, and never past one step of the heads per kv head.
 #[test]
@@ -642,7 +782,7 @@ fn the_auto_ladder_groups_by_how_far_the_kv_outgrows_the_cache() {
         "the documented G=4 threshold (4x the cache)"
     );
     let gqa = |schedule: &Schedule, nh, nkv, hd, window, bytes| {
-        attn_decode_gqa_heads(schedule, nh, nkv, hd, window, bytes, llc)
+        attn_decode_gqa_heads(schedule, nh, nkv, hd, window, bytes, llc, false)
     };
     // Four query heads a kv head (Qwen3-8B's 32 over 8): one head while the K/V fits, then
     // two from one cache's worth and four from four.
@@ -680,23 +820,23 @@ fn a_schedule_overrides_the_auto_ladder() {
     for want in [1usize, 2, 4] {
         let fixed = Schedule::Fixed(want as u64);
         assert_eq!(
-            attn_decode_gqa_heads(&fixed, 32, 8, 128, 0, 0, 0),
+            attn_decode_gqa_heads(&fixed, 32, 8, 128, 0, 0, 0, false),
             want,
             "a fixed {want} at an unknown cache"
         );
         assert_eq!(
-            attn_decode_gqa_heads(&fixed, 32, 8, 128, 0, 0, 1),
+            attn_decode_gqa_heads(&fixed, 32, 8, 128, 0, 0, 1, false),
             want,
             "a fixed {want} at a shallow depth"
         );
         assert_eq!(
-            attn_decode_gqa_heads(&fixed, 32, 8, 128, 0, 100 * llc, llc),
+            attn_decode_gqa_heads(&fixed, 32, 8, 128, 0, 100 * llc, llc, false),
             want,
             "a fixed {want} at depth"
         );
     }
     assert_eq!(
-        attn_decode_gqa_heads(&Schedule::Auto, 32, 8, 128, 0, 1 << 30, 0),
+        attn_decode_gqa_heads(&Schedule::Auto, 32, 8, 128, 0, 1 << 30, 0, false),
         1,
         "auto grouped against an unknown cache"
     );
@@ -709,18 +849,19 @@ fn a_schedule_overrides_the_auto_ladder() {
             0,
             100 * llc,
             0,
+            false,
         ),
         1,
         "a user ladder at an unknown cache"
     );
     let row = Schedule::parse("1@0;2@2").unwrap();
     assert_eq!(
-        attn_decode_gqa_heads(&row, 32, 8, 128, 0, 1, 1_000_000),
+        attn_decode_gqa_heads(&row, 32, 8, 128, 0, 1, 1_000_000, false),
         1,
         "the row's ladder, not the built-in one"
     );
     assert_eq!(
-        attn_decode_gqa_heads(&row, 32, 8, 128, 0, 2_000_000, 1_000_000),
+        attn_decode_gqa_heads(&row, 32, 8, 128, 0, 2_000_000, 1_000_000, false),
         2,
     );
 }
@@ -1307,22 +1448,32 @@ fn attn_decode_reduction_is_not_clustered() {
     for hd in [128usize, 256, 512] {
         for swa in [false, true] {
             for dynac in [false, true] {
-                family.push(attn_decode_kernel(hd, swa, dynac, 1, false).expect("family member"));
+                family.push(
+                    attn_decode_kernel(hd, swa, dynac, 1, false, false).expect("family member"),
+                );
             }
         }
     }
     for gqa in [2, 4] {
         for dynac in [false, true] {
-            family.push(attn_decode_kernel(128, false, dynac, gqa, false).expect("GQA member"));
+            family.push(
+                attn_decode_kernel(128, false, dynac, gqa, false, false).expect("GQA member"),
+            );
         }
     }
     for dynac in [false, true] {
-        family.push(attn_decode_kernel(128, false, dynac, 2, true).expect("short GQA member"));
+        family.push(
+            attn_decode_kernel(128, false, dynac, 4, false, true).expect("rowsplit GQA member"),
+        );
+        family
+            .push(attn_decode_kernel(128, false, dynac, 2, true, false).expect("short GQA member"));
         for swa in [false, true] {
-            family.push(attn_decode_kernel(256, swa, dynac, 1, true).expect("short hd-256 member"));
+            family.push(
+                attn_decode_kernel(256, swa, dynac, 1, true, false).expect("short hd-256 member"),
+            );
         }
     }
-    assert_eq!(family.len(), 22, "the attn_decode family lost a member");
+    assert_eq!(family.len(), 24, "the attn_decode family lost a member");
     // The kernels being matched, so the invariant is pinned to a real reference rather
     // than to a remembered fact about them.
     family.push(("attn_partial_bda", attn_partial_bda_spv()));

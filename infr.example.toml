@@ -459,6 +459,15 @@ replay = true # false records no decode replay tape
 # or "all". Other shapes keep their build. Default: "off", "hd128" on a discrete
 # Intel Xe1 under Mesa ANV (measured on an Arc A750).
 # "attn_decode.short_pipeline" = "off"
+# At head dim 128 without a sliding window, raise any grouped
+# attn_split.decode_gqa_heads step (>= 2) to 4 query heads a workgroup where
+# nh / nkv is a multiple of 4 and take the 4xSIMD32 two-phase row-split builds
+# (attn_decode_g4_rowsplit{,_dynac}, 128 threads, 1 query head per pinned
+# 32-lane subgroup) instead of attn_decode_g4{,_dynac}. Leaves hd=64, 1-head
+# steps, 2:1 layers, and windowed layers unchanged; resolves back to false on
+# devices that cannot pin 32-lane subgroups or run the wave64 path.
+# Default: false.
+# "attn_decode.g4_rowsplit" = false
 # Small-m (rows > 1) static split-K pass 1 uses the row-major grid
 # (rows * group, n_chunks, nkv) (-DROWS_X builds of attn_partial.comp,
 # bit-identical to the default grid) so every reader of one (kvh, chunk) K/V

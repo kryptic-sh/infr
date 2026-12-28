@@ -14,9 +14,11 @@
 // key→lane mapping, the SAME 4-key software pipeline, the SAME reduction) at 1.09x @
 // d8192/chunk256 and 1.06x @ d32768/chunk512.
 //
-// SO: no algorithmic change. Every statement of the QK loop, the softmax reduction and the P·V pass
-// below is COPIED from `attn_partial.comp`'s matching `hd4` arm with the runtime `hd4` folded to a
-// literal and the canvas/Q8/mainline/small-m arms deleted. In particular the reduction stays a PLAIN
+// SO: no algorithmic change, except `-DG4_ROWSPLIT` (below), which uses a single-subgroup
+// sequential P·V pass and a 32-lane softmax reduction. For every other build, every statement of
+// the QK loop, the softmax reduction and the P·V pass below is COPIED from `attn_partial.comp`'s
+// matching `hd4` arm with the runtime `hd4` folded to a literal and the canvas/Q8/mainline/small-m
+// arms deleted. In particular the reduction stays a PLAIN
 // `subgroupAdd` (`OpGroupNonUniformFAdd ... Reduce`), never a clustered one: the clustered form
 // makes ACO build a different reduction tree. Nothing here pins the driver's rounding, so an output
 // may differ from the `attn_partial` build's in its last bits. The test
@@ -39,11 +41,13 @@
 //   * `-DUSE_PARAMS -DSELF_CHUNK`  record-once replay (what real decode runs).
 //   * `-DGQA_G=2|4`     (hd=128, no window only; `attn_split.decode_gqa_heads`) one workgroup takes GQA_G
 //                       query heads of ONE kv head, so each K/V row it loads serves GQA_G heads
-//                       instead of being loaded again by each head's own workgroup. Every head
-//                       keeps the one-head build's arithmetic statement for statement (its own
-//                       `subgroupAdd` per key, the same thread→key maps, the same reduction
-//                       trees), only interleaved. That makes a bit-identical output to GQA_G = 1
-//                       likely, not certain: nothing pins it either.
+//                       instead of being loaded again by each head's own workgroup. Without
+//                       `-DG4_ROWSPLIT`, every head keeps the one-head build's arithmetic
+//                       statement for statement (its own `subgroupAdd` per key, the same
+//                       thread→key maps, the same reduction trees), only interleaved, making a
+//                       bit-identical output to GQA_G = 1 likely, not certain: nothing pins it
+//                       either. `-DG4_ROWSPLIT` (below) uses a different P·V summation order and
+//                       is held to the CPU reference within its computed bound instead.
 //                       The grid shrinks to nh/GQA_G workgroups per chunk; the host narrows
 //                       GQA_G to a divisor of nh/nkv (`kernels::attn_gqa_heads`).
 //   * `-DQK_SHORT`      (GQA_G = 2, or hd=256; `attn_decode.short_pipeline`) the QK loop holds half
@@ -56,6 +60,16 @@
 //                       the loop rounds like the full one where the driver compiles them alike.
 //                       Nothing pins that; `attn_decode_builds_match_their_emulation` holds the
 //                       short builds to the reference.
+//   * `-DG4_ROWSPLIT`   (hd=128, GQA_G = 4, no window, no QK_SHORT; `attn_decode.g4_rowsplit`)
+//                       4×SIMD32 two-phase row-split: `P_WG_X = 128` via `KernelParams::multi(32, 4)`
+//                       (4 pinned 32-lane subgroups), one query head per subgroup over the whole
+//                       chunk [j0, j1).
+//                       Phase 1 (Q·K) runs with `acc` dead, softmax runs subgroup-locally over
+//                       that head's slice of `sc[4 * SC_MAX]` (8 KiB SLM), a workgroup `barrier()`
+//                       aligns the start of Phase 2 (P·V) across the 4 subgroups for L1D V reuse,
+//                       and Phase 2 runs with `qreg` dead. Splitting by subgroup keeps each lane
+//                       to one head's register footprint while sharing one KV head across 4 query
+//                       heads.
 //
 // SPECIALIZED HARD in every build (the host gate in `Recorder::attn_kv_split_impl` /
 // `attn_kv_split_dynac_impl` falls back to `attn_partial` for anything else):
@@ -99,6 +113,9 @@
 #if defined(QK_SHORT) && !(DHD4 == 64 || (DHD4 == 32 && GQA_G == 2))
 #error "QK_SHORT is built for hd=256, and for hd=128 with GQA_G = 2"
 #endif
+#if defined(G4_ROWSPLIT) && !(DHD4 == 32 && GQA_G == 4 && !defined(SWA) && !defined(QK_SHORT))
+#error "G4_ROWSPLIT is built for hd=128, GQA_G=4, without SWA or QK_SHORT"
+#endif
 
 // EXACTLY `attn_partial.comp`'s `-DKV_BDA` push block (15 words = 60 B) so the recorder's existing
 // packing is reused verbatim and the two kernels are interchangeable at the dispatch site.
@@ -135,11 +152,13 @@ layout(binding = 5) buffer PACC { float pacc[]; };           // [nh, n_chunks, h
 // by the SELF_CHUNK policy's own `min(.., 512)`), and the host gate refuses a larger `chunk`. Halving
 // the slab takes the workgroup's LDS from 4.75 KB to 2.75 KB, which is what stops LDS from capping
 // occupancy below the 16 waves/SIMD the 96-VGPR footprint allows.
-// Head i of the workgroup's GQA_G keeps its scores at sc[i*SC_MAX + (j-j0)] and its reduction
-// lanes at red[i*64 + t], so a -DGQA_G build holds GQA_G times this LDS.
+// Head i of the workgroup's GQA_G keeps its scores at sc[i*SC_MAX + (j-j0)] and (on standard
+// builds) its reduction lanes at red[i * WG_X + t], so a -DGQA_G build holds GQA_G times this LDS;
+// -DG4_ROWSPLIT compiles without red[] or vsh[].
 #define SC_MAX 512u
 const uint WG_X = P_SG * P_WARPS;
 shared float sc[GQA_G * SC_MAX];
+#ifndef G4_ROWSPLIT
 shared float red[GQA_G * WG_X];
 #if DHD4 == 16
 const uint VSH_WARPS = (P_WARPS > 1u) ? (P_WARPS - 1u) : 1u;
@@ -149,6 +168,7 @@ shared vec4 vsh[VSH_WARPS * GQA_G * 16u];
 const uint VSH_WARPS = (P_WARPS > 1u) ? (P_WARPS - 1u) : 1u;
 // Subgroups 1..P_WARPS-1 V partials per head, summed into subgroup 0 (full-occupancy V pass).
 shared vec4 vsh[VSH_WARPS * GQA_G * 32u];
+#endif
 #endif
 
 // f16 K/V vec4 by device address: one f16vec4 (8 B) = two adjacent u32 words = ONE KV2 b64 read with
@@ -241,6 +261,86 @@ void main() {
 #define RROW(j) (j)
 #endif
 
+#ifdef G4_ROWSPLIT
+    // ── 4×SIMD32 two-phase row-split (one query head per pinned 32-lane subgroup) ────────────────
+    // Each of the 4 subgroups owns one query head `h + sg` over the entire chunk [j0, j1) and its
+    // own 512-float slice of `sc[]` (8 KiB SLM total). Phase 1 (Q·K) runs with `acc` dead; Phase 2
+    // (P·V) runs with `qreg` dead after a workgroup barrier that aligns the start of Phase 2 across
+    // the 4 subgroups for L1D V reuse.
+    uint sg = gl_SubgroupID;             // 0..3 -> query head h + sg
+    uint lane = gl_SubgroupInvocationID; // 0..31 -> vec4 index of hd=128
+    uint head = h + sg;
+    uint si = sg * SC_MAX;
+    vec4 qreg = vec4(q4[head * 32u + lane]);
+    uint kb = pc.nkv * 32u;
+    uint kv_off = kvh * 32u + lane;
+
+    // Phase 1: Q·K (4 keys in flight per subgroup)
+    float m = -3.0e38;
+    uint j = j0;
+    for (; j + 3u < j1; j += 4u) {
+        vec4 a0 = attn_kread4((j + 0u) * kb + kv_off);
+        vec4 a1 = attn_kread4((j + 1u) * kb + kv_off);
+        vec4 a2 = attn_kread4((j + 2u) * kb + kv_off);
+        vec4 a3 = attn_kread4((j + 3u) * kb + kv_off);
+        float d0 = subgroupAdd(dot(qreg, a0)) * scale;
+        float d1 = subgroupAdd(dot(qreg, a1)) * scale;
+        float d2 = subgroupAdd(dot(qreg, a2)) * scale;
+        float d3 = subgroupAdd(dot(qreg, a3)) * scale;
+        if (lane == 0u) {
+            sc[si + j - j0 + 0u] = d0;
+            sc[si + j - j0 + 1u] = d1;
+            sc[si + j - j0 + 2u] = d2;
+            sc[si + j - j0 + 3u] = d3;
+        }
+        m = max(m, max(max(d0, d1), max(d2, d3)));
+    }
+    for (; j < j1; j++) {
+        vec4 a0 = attn_kread4(j * kb + kv_off);
+        float d0 = subgroupAdd(dot(qreg, a0)) * scale;
+        if (lane == 0u) { sc[si + j - j0] = d0; }
+        m = max(m, d0);
+    }
+
+    // Softmax (subgroup-local over this head's slice of `sc[]`), then align the start of P·V.
+    subgroupMemoryBarrierShared();
+    subgroupBarrier();
+    float lsum = 0.0;
+    for (uint jj = j0 + lane; jj < j1; jj += 32u) {
+        float p = exp(sc[si + jj - j0] - m);
+        sc[si + jj - j0] = p;
+        lsum += p;
+    }
+    float l = subgroupAdd(lsum);
+    barrier();
+
+    // Phase 2: P·V (`qreg` dead; 4 V rows in flight per subgroup)
+    vec4 acc = vec4(0.0);
+    uint jv = j0;
+    for (; jv + 3u < j1; jv += 4u) {
+        vec4 b0 = attn_vread4((jv + 0u) * kb + kv_off);
+        vec4 b1 = attn_vread4((jv + 1u) * kb + kv_off);
+        vec4 b2 = attn_vread4((jv + 2u) * kb + kv_off);
+        vec4 b3 = attn_vread4((jv + 3u) * kb + kv_off);
+        acc += sc[si + jv - j0 + 0u] * b0;
+        acc += sc[si + jv - j0 + 1u] * b1;
+        acc += sc[si + jv - j0 + 2u] * b2;
+        acc += sc[si + jv - j0 + 3u] * b3;
+    }
+    for (; jv < j1; jv++) {
+        acc += sc[si + jv - j0] * attn_vread4(jv * kb + kv_off);
+    }
+
+    uint pbase = (head * pc.n_chunks + c) * 128u;
+    pacc[pbase + 4u * lane + 0u] = acc.x;
+    pacc[pbase + 4u * lane + 1u] = acc.y;
+    pacc[pbase + 4u * lane + 2u] = acc.z;
+    pacc[pbase + 4u * lane + 3u] = acc.w;
+    if (lane == 0u) {
+        pm[head * pc.n_chunks + c] = m;
+        pl[head * pc.n_chunks + c] = l;
+    }
+#else
     // ── QK via subgroup reduction ────────────────────────────────────────────────────────────────
     // The P_SG lanes of a wave cooperate on ONE key's dot and reduce with a plain `subgroupAdd`.
     // At P_SG == 32 (default), 32 lanes own vec4 chunks (2 subgroups of 32). At native P_SG == 64,
@@ -933,4 +1033,5 @@ void main() {
             pl[(h + i) * pc.n_chunks + c] = l[i];
         }
     }
+#endif
 }

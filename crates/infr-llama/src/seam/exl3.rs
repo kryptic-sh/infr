@@ -573,6 +573,24 @@ mod tests {
             / rms
     }
 
+    /// The worst [`worst_of_rms`] of any row of `width` outputs: NaN where an output is.
+    fn worst_row_of_rms(got: &[f32], want: &[f32], width: usize) -> f64 {
+        assert_eq!(got.len(), want.len(), "outputs for reference values");
+        got.chunks(width)
+            .zip(want.chunks(width))
+            .map(|(g, w)| worst_of_rms(g, w))
+            .fold(0.0, infr_testkit::nan_max64)
+    }
+
+    #[test]
+    fn a_nan_output_is_no_share_of_the_rms() {
+        let want = [1.0f32, -2.0, 3.0].repeat(3);
+        assert_eq!(worst_row_of_rms(&want, &want, 3), 0.0);
+        for got in infr_testkit::nan_plants(&want) {
+            assert!(worst_row_of_rms(&got, &want, 3).is_nan(), "{got:?}");
+        }
+    }
+
     /// The graph shape is the weight's product: `Hadamard(forward, suh)`, `Linear` on `W_hat`,
     /// `Hadamard(inverse, svh / HADAMARD_BLOCK)` on the CPU backend, with `W_hat` the dense rotated
     /// weight, gives `x · W` of `dequant_exl3` (the order, the transpose and the normalization).
@@ -696,11 +714,7 @@ mod tests {
                     "m={m}: the product of W_hat, {built:?}"
                 );
             }
-            let off = got
-                .chunks(lin.out_f)
-                .zip(lin.reference(&x, m).chunks(lin.out_f))
-                .map(|(g, w)| worst_of_rms(g, w))
-                .fold(0.0, infr_testkit::nan_max64);
+            let off = worst_row_of_rms(&got, &lin.reference(&x, m), lin.out_f);
             eprintln!("m={m}: {off:.2e} of a row's output RMS off the host");
             assert!(
                 off < 1e-5,

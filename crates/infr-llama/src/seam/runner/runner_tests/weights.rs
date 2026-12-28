@@ -180,6 +180,16 @@ fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
         .fold(0f32, infr_testkit::nan_max)
 }
 
+#[test]
+fn a_nan_logit_makes_the_largest_difference_nan() {
+    let want = [1.0f32, -2.0, 3.0];
+    assert_eq!(max_abs_diff(&want, &want), 0.0);
+    for got in infr_testkit::nan_plants(&want) {
+        assert!(max_abs_diff(&got, &want).is_nan(), "{got:?}");
+        assert!(max_abs_diff(&want, &got).is_nan(), "{got:?}");
+    }
+}
+
 /// The bound a folded model's CPU logits stay within of the unfolded model's: the fold is
 /// exact in real arithmetic, so what is left is f32 rounding of the transform and of the
 /// reassociated matmuls.
@@ -1162,11 +1172,7 @@ fn shared_expert_gate_up_fuses_into_one_weight_and_linear() {
         }
     }
     assert_eq!(logits_by_case[0].len(), logits_by_case[1].len());
-    let diff = logits_by_case[0]
-        .iter()
-        .zip(&logits_by_case[1])
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0f32, f32::max);
+    let diff = max_abs_diff(&logits_by_case[0], &logits_by_case[1]);
     assert!(
         diff < 1e-5,
         "fused shared expert moved the logits by {diff}"

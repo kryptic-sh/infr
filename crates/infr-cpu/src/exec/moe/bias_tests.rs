@@ -254,11 +254,22 @@ fn run_graph(
 
 /// The largest difference between `got` and `want`, relative to the largest `want`.
 fn distance(got: &[f64], want: &[f64]) -> f64 {
+    assert_eq!(got.len(), want.len(), "outputs for reference values");
     let top = want.iter().fold(1f64, |m, v| m.max(v.abs()));
     got.iter()
         .zip(want)
-        .fold(0f64, |m, (g, w)| m.max((g - w).abs()))
+        .fold(0f64, |m, (g, w)| infr_testkit::nan_max64(m, (g - w).abs()))
         / top
+}
+
+#[test]
+fn a_nan_output_is_no_distance_from_the_reference() {
+    let want = [1.0f64, -2.0, 3.0];
+    assert_eq!(distance(&want, &want), 0.0);
+    for got in infr_testkit::nan_plants(&[1.0, -2.0, 3.0]) {
+        let got: Vec<f64> = got.iter().map(|&v| f64::from(v)).collect();
+        assert!(distance(&got, &want).is_nan(), "{got:?}");
+    }
 }
 
 const SHAPES: [(usize, usize, usize); 4] = [(1, 1, 1), (5, 1, 1), (1, 6, 3), (7, 6, 3)];

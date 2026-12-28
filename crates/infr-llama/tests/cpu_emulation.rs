@@ -19,12 +19,12 @@ use infr_core::precision::{
 };
 use infr_core::simd::SimdTier;
 use infr_cpu::emulation::{ActEmu, AttnEmu, Emulation, LinearEmu, SumOrder};
-use infr_cpu::linear_tap::{self, ActSim};
+use infr_cpu::linear_tap::{self, ActSim, TappedLinear, TappedRow};
 use infr_llama::seam::{ForcedLogits, ForcedOn, GraphShape, PrefillHead};
 use infr_llama::tolerance::score_row;
 use infr_llama::{EngineConfig, SeamModel};
 use infr_testkit::gguf::{Fill, SyntheticModel, TempGguf};
-use infr_testkit::{nan_max, nan_max64};
+use infr_testkit::{nan_max, nan_max64, nan_plants};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -98,11 +98,13 @@ fn same_bits(a: &ForcedLogits, b: &ForcedLogits) -> bool {
 fn a_nan_logit_makes_every_deviation_nan() {
     let (_f, model) = open("emu-nan", &synthetic_llama(Fill::Quant(DType::Q4K)));
     let clean = runs(&model, 0).reference;
-    let mut bad = clean.clone();
-    bad.logits[0] = f32::NAN;
-    assert!(max_dev(&clean, &bad).is_nan());
-    assert!(max_dev(&bad, &clean).is_nan());
-    assert!(largest_logit(&bad).is_nan());
+    for logits in nan_plants(&clean.logits) {
+        let mut bad = clean.clone();
+        bad.logits = logits;
+        assert!(max_dev(&clean, &bad).is_nan());
+        assert!(max_dev(&bad, &clean).is_nan());
+        assert!(largest_logit(&bad).is_nan());
+    }
 }
 
 fn no_edit(_: &mut EngineConfig) {}
@@ -606,6 +608,75 @@ fn production_int8_is_the_same_bits_at_every_thread_count_and_simd_tier() {
     }
 }
 
+/// The L2 distance of `out` from the `exact` dots, relative to their L2 norm, and that norm:
+/// the distance is NaN where an output is.
+fn relative_error(out: &[f32], exact: &[f64]) -> (f64, f64) {
+    assert_eq!(out.len(), exact.len(), "outputs for exact dots");
+    let norm = exact.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let err = out
+        .iter()
+        .zip(exact)
+        .map(|(&o, &e)| (f64::from(o) - e).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    // A row of zeros has a zero exact dot, which only a zero output matches, and 0/0 is no
+    // figure.
+    (if err == 0.0 { 0.0 } else { err / norm }, norm)
+}
+
+/// What the per-op check reads off `tapped`: the worst [`relative_error`] of any row against
+/// its `exact_q256` dots (NaN where an output is), the rows, and per op the rows with a value in
+/// them.
+fn per_op_errors(tapped: &[TappedLinear]) -> (f64, usize, BTreeMap<usize, usize>) {
+    let (mut worst, mut rows, mut valued) = (0f64, 0, BTreeMap::new());
+    for t in tapped {
+        let in_op = valued.entry(t.op_idx).or_insert(0usize);
+        for row in &t.rows {
+            let (relative, norm) = relative_error(&row.out, &row.exact_q256);
+            *in_op += usize::from(norm != 0.0);
+            worst = nan_max64(worst, relative);
+            rows += 1;
+        }
+    }
+    (worst, rows, valued)
+}
+
+#[test]
+fn a_nan_row_makes_the_worst_per_op_error_nan() {
+    let exact = [1.0f64, -2.0, 3.0];
+    let clean = [1.0f32, -2.0, 3.0].repeat(4);
+    // Two ops of two rows each.
+    let tapped = |out: &[f32]| -> Vec<TappedLinear> {
+        out.chunks(2 * exact.len())
+            .enumerate()
+            .map(|(op_idx, op)| TappedLinear {
+                op_idx,
+                dtype: DType::Q4K,
+                m: 2,
+                in_f: exact.len(),
+                out_f: exact.len(),
+                rows: op
+                    .chunks(exact.len())
+                    .enumerate()
+                    .map(|(row, out)| TappedRow {
+                        row,
+                        x: Vec::new(),
+                        out: out.to_vec(),
+                        exact: exact.to_vec(),
+                        exact_q256: exact.to_vec(),
+                        exact_q32: exact.to_vec(),
+                    })
+                    .collect(),
+            })
+            .collect()
+    };
+    let both = BTreeMap::from([(0, 2), (1, 2)]);
+    assert_eq!(per_op_errors(&tapped(&clean)), (0.0, 4, both));
+    for out in nan_plants(&clean) {
+        assert!(per_op_errors(&tapped(&out)).0.is_nan(), "{out:?}");
+    }
+}
+
 /// What [`emulated_bound`] rests on, op by op and on every format the production CPU feeds the
 /// 256-element quantizer: each production Linear's output is within [`EPS_OP`] (relative to its
 /// norm) of the exact f64 dot of its decoded weight with the production quantizer's round trip
@@ -624,30 +695,12 @@ fn production_int8_linears_are_within_the_per_op_figure_of_the_exact_dot() {
             Some(&reference.seq),
             no_edit,
         );
-        let mut rows = 0;
-        // The rows with a value in them, per Linear: each needs one to be checked at all.
-        let mut valued = BTreeMap::new();
-        let mut worst = 0f64;
-        for t in linear_tap::take() {
+        let tapped = linear_tap::take();
+        for t in &tapped {
             assert_eq!(t.dtype, dt, "op {}", t.op_idx);
-            let in_op = valued.entry(t.op_idx).or_insert(0usize);
-            for row in &t.rows {
-                let norm = row.exact_q256.iter().map(|v| v * v).sum::<f64>().sqrt();
-                let err = row
-                    .out
-                    .iter()
-                    .zip(&row.exact_q256)
-                    .map(|(&o, &e)| (f64::from(o) - e).powi(2))
-                    .sum::<f64>()
-                    .sqrt();
-                // A row of zeros has a zero exact dot, which only a zero output matches, and
-                // 0/0 is no figure.
-                *in_op += usize::from(norm != 0.0);
-                let relative = if err == 0.0 { 0.0 } else { err / norm };
-                worst = nan_max64(worst, relative);
-                rows += 1;
-            }
         }
+        // The rows with a value in them, per Linear: each needs one to be checked at all.
+        let (worst, rows, valued) = per_op_errors(&tapped);
         println!("{dt:?}: {rows} rows, worst per-op relative error {worst:.3e}");
         assert!(!valued.is_empty(), "{dt:?}: the tap saw no Linear");
         let unchecked: Vec<usize> = valued

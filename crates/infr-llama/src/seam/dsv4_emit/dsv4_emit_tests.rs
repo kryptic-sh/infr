@@ -57,3 +57,13 @@ fn max_diff(a: &[f32], b: &[f32]) -> f32 {
         .map(|(a, b)| (a - b).abs())
         .fold(0f32, infr_testkit::nan_max)
 }
+
+#[test]
+fn a_nan_element_makes_the_largest_difference_nan() {
+    let want = [1.0f32, -2.0, 3.0];
+    assert_eq!(max_diff(&want, &want), 0.0);
+    for got in infr_testkit::nan_plants(&want) {
+        assert!(max_diff(&got, &want).is_nan(), "{got:?}");
+        assert!(max_diff(&want, &got).is_nan(), "{got:?}");
+    }
+}

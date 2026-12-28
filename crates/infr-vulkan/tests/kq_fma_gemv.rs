@@ -802,8 +802,11 @@ fn verify_error(want: &[f32], got: &[f32]) -> (f32, f32, f32) {
 
 #[test]
 fn a_nan_output_is_not_within_the_verify_bound() {
-    let (abs, rel, _) = verify_error(&[1.0, 2.0], &[1.0, f32::NAN]);
-    assert!(abs.is_nan() && rel.is_nan(), "abs={abs} rel={rel}");
+    let want = [1.0f32, -2.0, 3.0];
+    for got in infr_testkit::nan_plants(&want) {
+        let (abs, rel, _) = verify_error(&want, &got);
+        assert!(abs.is_nan() && rel.is_nan(), "{got:?}: abs={abs} rel={rel}");
+    }
 }
 
 #[test]

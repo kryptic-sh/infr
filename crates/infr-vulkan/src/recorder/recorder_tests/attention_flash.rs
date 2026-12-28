@@ -680,7 +680,7 @@ fn attention_prefill_flash_gqa_fold_matches_cpu() {
         for (a, b) in folded.chunks(hd).zip(plain.chunks(hd)) {
             let (pa, pb) = (softmax64(a), softmax64(b));
             let kl: f64 = pa.iter().zip(&pb).map(|(p, q)| p * (p / q).ln()).sum();
-            max_kl = max_kl.max(kl);
+            max_kl = infr_testkit::nan_max64(max_kl, kl);
         }
         println!(
             "{label}: splits={fold_splits} unfolded splits={plain_splits} max_err={:e} \
@@ -689,7 +689,7 @@ fn attention_prefill_flash_gqa_fold_matches_cpu() {
                 .iter()
                 .zip(&want)
                 .map(|(a, b)| (a - b).abs())
-                .fold(0f32, f32::max)
+                .fold(0f32, infr_testkit::nan_max)
         );
     }
 }

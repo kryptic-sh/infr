@@ -456,7 +456,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Model tests can still pass without their model](model-tests-pass-without-model.md)
 - [The recipe for a MoE port lacks the test that catches a wrong router](moe-port-token-test.md)
 - [`noisy_inputs` seeds every case from the seed alone, so the pairwise test's cases are correlated](mrows-test-seed-reuse.md)
-- [Some tests pass when the output is NaN](nan-blind-test-maxima.md)
 - [Packages: formats not built and installs not tried](package-channels.md)
 - [Consolidate the performance docs](perf-docs-consolidation.md)
 - [Plan a pipeline cache that survives a shader edit](pipeline-cache-per-shader.md)

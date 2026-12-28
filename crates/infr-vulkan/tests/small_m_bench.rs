@@ -115,6 +115,33 @@ fn small_m_linear_bench() {
     }
 }
 
+/// Whether `got` is `want` to f32 reassociation tolerance. A value that is not finite, on either
+/// side, never is.
+fn within_reassociation(want: f32, got: f32) -> bool {
+    want.is_finite() && got.is_finite() && (want - got).abs() <= 1e-4 * want.abs().max(1.0)
+}
+
+#[test]
+fn the_reassociation_bound_is_relative_above_one_and_absolute_below() {
+    // (want, a difference inside the bound, one outside it).
+    for (want, inside, outside) in [(0.5f32, 0.9e-4f32, 1.1e-4f32), (100.0, 0.9e-2, 1.1e-2)] {
+        for sign in [1.0f32, -1.0] {
+            assert!(within_reassociation(want, want + sign * inside), "{want}");
+            assert!(!within_reassociation(want, want + sign * outside), "{want}");
+        }
+    }
+}
+
+#[test]
+fn a_value_that_is_not_finite_is_not_within_reassociation() {
+    assert!(within_reassociation(2.0, 2.0));
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for (want, got) in [(bad, 2.0), (2.0, bad), (bad, bad)] {
+            assert!(!within_reassociation(want, got), "{want} against {got}");
+        }
+    }
+}
+
 /// The multi-row GEMV must match m independent single-row GEMV dispatches to reassociation-only
 /// error: the same dqblk decode feeds vec4 pairwise dots (4 independent FMA chains per sub-block —
 /// the flat-in-m latency win), so the accumulation ORDER differs from the GEMV's sequential scalar
@@ -184,16 +211,9 @@ fn mrow_matches_single_row_gemv() {
         };
         let (r, g) = (read(y_ref.as_ref()), read(y_mrow.as_ref()));
         for i in 0..m * n {
-            // The pseudo-random weight bytes can decode an f16 SCALE to NaN/Inf; NaN poisons the
-            // dot in every accumulation order, so both-NaN counts as agreement (the old bit-exact
-            // assert matched them bitwise).
-            if r[i].is_nan() && g[i].is_nan() {
-                continue;
-            }
-            let tol = 1e-4 * r[i].abs().max(1.0);
             assert!(
-                (r[i] - g[i]).abs() <= tol,
-                "m={m} row={} col={}: gemv {} vs mrow {} (reassociation tol {tol})",
+                within_reassociation(r[i], g[i]),
+                "m={m} row={} col={}: gemv {} vs mrow {}",
                 i / n,
                 i % n,
                 r[i],
@@ -301,13 +321,9 @@ fn mmv_mrow_matches_single_row_mmv() {
                     let want = bytemuck::cast_slice::<u8, f32>(&refb);
                     for o in 0..n {
                         let (wv, gv) = (want[o], got[r * n + o]);
-                        if wv.is_nan() && gv.is_nan() {
-                            continue;
-                        }
-                        let tol = 1e-4 * wv.abs().max(1.0);
                         assert!(
-                            (wv - gv).abs() <= tol,
-                            "{dt:?} k={k} n={n} m={m} row={r} col={o}: mmv {wv} vs mmv_mrow {gv} (tol {tol})"
+                            within_reassociation(wv, gv),
+                            "{dt:?} k={k} n={n} m={m} row={r} col={o}: mmv {wv} vs mmv_mrow {gv}"
                         );
                     }
                 }

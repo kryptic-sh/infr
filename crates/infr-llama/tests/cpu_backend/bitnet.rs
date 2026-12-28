@@ -77,7 +77,17 @@ fn largest_difference(a: &[f32], b: &[f32]) -> f32 {
     a.iter()
         .zip(b)
         .map(|(x, y)| (x - y).abs())
-        .fold(0.0, f32::max)
+        .fold(0.0, infr_testkit::nan_max)
+}
+
+#[test]
+fn a_nan_logit_makes_the_bitnet_difference_nan() {
+    let want = [1.0f32, -2.0, 3.0];
+    assert_eq!(largest_difference(&want, &want), 0.0);
+    for got in infr_testkit::nan_plants(&want) {
+        assert!(largest_difference(&got, &want).is_nan(), "{got:?}");
+        assert!(largest_difference(&want, &got).is_nan(), "{got:?}");
+    }
 }
 
 fn bitnet_b1_58_2b() -> Option<PathBuf> {

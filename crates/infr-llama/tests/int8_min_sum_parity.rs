@@ -99,9 +99,12 @@ fn devs(a: &[f32], b: &[f32]) -> (f64, f32) {
 /// A NaN output has no distance from the GPU, so it is not exact.
 #[test]
 fn a_nan_output_is_not_exact() {
-    let (rms, max) = devs(&[1.0, f32::NAN], &[1.0, 2.0]);
-    assert!(max.is_nan(), "max {max}");
-    assert!(rms.is_nan(), "rms {rms}");
+    let want = [1.0f32, -2.0, 3.0];
+    for got in infr_testkit::nan_plants(&want) {
+        let (rms, max) = devs(&got, &want);
+        assert!(max.is_nan(), "{got:?}: max {max}");
+        assert!(rms.is_nan(), "{got:?}: rms {rms}");
+    }
 }
 
 #[test]

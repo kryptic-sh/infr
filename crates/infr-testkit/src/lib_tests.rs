@@ -166,3 +166,15 @@ fn nan_max_propagates_nan() {
     assert_eq!(nan_max(1.0, 2.0), 2.0);
     assert_eq!(nan_max64(3.0, -1.0), 3.0);
 }
+
+#[test]
+fn nan_plants_covers_the_first_middle_last_and_every_place() {
+    let places = nan_plants(&[1.0, 2.0, 3.0, 4.0, 5.0]).map(|p| {
+        p.iter()
+            .enumerate()
+            .filter(|(_, v)| v.is_nan())
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(places, [vec![0], vec![2], vec![4], vec![0, 1, 2, 3, 4]]);
+}

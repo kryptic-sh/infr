@@ -371,10 +371,24 @@ fn against_bound(got: &[f32], want: &[f32], bound: &[f64]) -> (f64, usize) {
     let mut over = 0;
     for ((&g, &w), &b) in got.iter().zip(want).zip(bound) {
         let err = (f64::from(g) - f64::from(w)).abs();
-        worst = worst.max(err / b);
-        over += usize::from(err > b);
+        // An exact match is no share of its bound, even of a bound of zero.
+        let share = if err == 0.0 { 0.0 } else { err / b };
+        worst = infr_testkit::nan_max64(worst, share);
+        over += usize::from(err.is_nan() || err > b);
     }
     (worst, over)
+}
+
+#[test]
+fn a_nan_entry_is_past_its_bound() {
+    let want = [1.0f32, 2.0, 3.0];
+    let bound = [0.5f64; 3];
+    assert_eq!(against_bound(&want, &want, &bound), (0.0, 0));
+    for (got, nans) in infr_testkit::nan_plants(&want).iter().zip([1, 1, 1, 3]) {
+        let (worst, over) = against_bound(got, &want, &bound);
+        assert!(worst.is_nan(), "{got:?}: worst {worst}");
+        assert_eq!(over, nans, "{got:?}");
+    }
 }
 
 #[test]
@@ -581,7 +595,7 @@ fn check_dumped(dump: &std::path::Path, g: &Gguf, e: &Value) {
         .iter()
         .zip(&want)
         .map(|(&g, &w)| (f64::from(g) - f64::from(w)).abs())
-        .fold(0.0, f64::max);
+        .fold(0.0, infr_testkit::nan_max64);
     // print-ok: the measured error against its bound, read from a `--no-capture` run.
     eprintln!(
         "{label}: max |error| {max_abs:e}, worst error is {worst:e} of its bound, {over} entries past it"

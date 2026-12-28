@@ -550,8 +550,17 @@ pub(super) fn worst_relative(reference: &[f32], got: &[f32]) -> f32 {
     reference
         .iter()
         .zip(got)
-        .fold(0f32, |m, (a, b)| m.max((a - b).abs()))
+        .fold(0f32, |m, (a, b)| infr_testkit::nan_max(m, (a - b).abs()))
         / scale
+}
+
+#[test]
+fn a_nan_logit_is_no_share_of_the_largest_entry() {
+    let want = [1.0f32, -2.0, 3.0];
+    assert_eq!(worst_relative(&want, &want), 0.0);
+    for got in infr_testkit::nan_plants(&want) {
+        assert!(worst_relative(&want, &got).is_nan(), "{got:?}");
+    }
 }
 
 /// A selection recorded on one backend forces the other: under the CPU's, under Vulkan's and

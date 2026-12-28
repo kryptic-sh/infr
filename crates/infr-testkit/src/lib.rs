@@ -164,6 +164,24 @@ pub fn nan_max64(a: f64, b: f64) -> f64 {
     }
 }
 
+/// `v` with a NaN planted in its first, middle and last place, and then in every place: the
+/// outputs that a score over `v` must not pass. `v` must hold at least three values, so that the
+/// places differ.
+pub fn nan_plants(v: &[f32]) -> [Vec<f32>; 4] {
+    assert!(v.len() >= 3, "no distinct first, middle and last place");
+    let at = |i: usize| {
+        let mut planted = v.to_vec();
+        planted[i] = f32::NAN;
+        planted
+    };
+    [
+        at(0),
+        at(v.len() / 2),
+        at(v.len() - 1),
+        vec![f32::NAN; v.len()],
+    ]
+}
+
 #[cfg(test)]
 #[path = "lib_tests.rs"]
 mod tests;

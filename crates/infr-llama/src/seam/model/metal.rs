@@ -20,7 +20,7 @@ impl SeamModel {
     /// later calls prefill only the un-cached suffix.
     #[cfg(target_os = "macos")]
     pub fn metal_session(&self, max_ctx: usize) -> Result<DenseMetalSession> {
-        crate::seam::runner::refuse_unimplemented_arch(&self.cfg)?;
+        crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "metal")?;
         let mtl = infr_metal::MetalBackend::new_with(self.ecfg.clone())
             .map_err(|e| anyhow!("metal init: {e}"))?;
         Ok(DenseMetalSession {

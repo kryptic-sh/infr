@@ -1,0 +1,668 @@
+//! Synthetic-GGUF harness for `qwen4exp` main layers (without PLE, context capped at 2051):
+//! 3:1 gated-DeltaNet / QSA full-attention hybrid, 4-stream elementwise hyper-connections
+//! (`hc_{attn,ffn}_{norm,down,up,inject}` and `output_hc_{norm,down,up}`), sigmoid GDN output
+//! gate, interleaved gated full attention with partial IMRoPE, routed MoE + sigmoid-gated shared
+//! expert, untied output, merged and split tensor spellings, and quantized expert banks.
+//!
+//! ```text
+//! cargo test -p infr-llama --test synthetic_qwen4exp --locked
+//! INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> \
+//!   cargo test -p infr-llama --test synthetic_qwen4exp -- --ignored \
+//!     synthetic_qwen4exp_regenerate_llama_cpp_fixture
+//! ```
+
+#[path = "support/llama_fixture.rs"]
+mod llama_fixture;
+#[path = "support/row_identity.rs"]
+mod row_identity;
+
+use infr_core::tensor::DType;
+use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+use infr_testkit::llama_cpp::{llama_cpp_version, llama_debug_logits, write_or_compare_fixture};
+use llama_fixture::{max_abs_diff, token_text};
+use std::fmt::Write as _;
+
+const ARCH: &str = "qwen4exp";
+const N_LAYER: usize = 8;
+const INTERVAL: usize = 4;
+const NE: usize = 64;
+const VOCAB: usize = 64;
+const N_HEAD: usize = 4;
+const N_KV: usize = 2;
+const HD: usize = 16;
+const ROPE_DIM: usize = 8;
+const HC_MULT: usize = 4;
+const HC_LOW_RANK: usize = 16;
+const N_EXPERT: usize = 8;
+const N_USED: usize = 2;
+const N_FF_EXP: usize = 32;
+const SHEXP_FF: usize = 32;
+const D_CONV: usize = 4;
+const D_STATE: usize = 8;
+const N_GROUP: usize = 2;
+const DT_RANK_3X: usize = 6; // 3x key heads
+const DT_RANK_2X: usize = 4; // 2x key heads
+const IX_HEAD: usize = 2;
+const IX_DIM: usize = 16;
+const IX_TOP_K: usize = 32;
+const KPOOL: usize = 4;
+const ROPE_THETA: f32 = 1.0e7;
+const RMS_EPS: f32 = 1.0e-6;
+
+const PROMPT: &[u32] = &[3, 11, 5, 40, 27, 8, 61, 14, 33, 20, 1, 49, 17, 55, 9, 28];
+const PROMPT_LENS: &[usize] = &[1, 7, 16];
+const ORACLE_FIXTURE: &str = "tests/fixtures/synthetic_qwen4exp_llama_cpp.txt";
+const ORACLE_MAX_ABS: f32 = 1.0e-4;
+
+fn mk(k: &str) -> String {
+    format!("{ARCH}.{k}")
+}
+
+fn varied_gain(n: usize, phase: usize) -> Vec<f32> {
+    (0..n)
+        .map(|i| 0.65 + 0.25 * (((i * 7 + phase) % 11) as f32 - 5.0) / 5.0)
+        .collect()
+}
+
+fn qwen4exp_model(dt_rank: usize, expert_dtype: DType, merged: bool) -> SyntheticModel {
+    let d_inner = D_STATE * dt_rank;
+    let head_v = D_STATE;
+    let cc = d_inner + 2 * N_GROUP * D_STATE;
+    let fill_exps = || {
+        if expert_dtype == DType::F32 {
+            Fill::Rand(0.25)
+        } else {
+            Fill::Quant(expert_dtype)
+        }
+    };
+
+    let meta = vec![
+        ("general.architecture".into(), Meta::Str(ARCH.into())),
+        (mk("block_count"), Meta::U32(N_LAYER as u32)),
+        (mk("context_length"), Meta::U32(256)),
+        (mk("embedding_length"), Meta::U32(NE as u32)),
+        (mk("attention.head_count"), Meta::U32(N_HEAD as u32)),
+        (mk("attention.head_count_kv"), Meta::U32(N_KV as u32)),
+        (mk("attention.key_length"), Meta::U32(HD as u32)),
+        (mk("attention.value_length"), Meta::U32(HD as u32)),
+        (mk("attention.layer_norm_rms_epsilon"), Meta::F32(RMS_EPS)),
+        (mk("rope.dimension_count"), Meta::U32(ROPE_DIM as u32)),
+        (mk("rope.freq_base"), Meta::F32(ROPE_THETA)),
+        (
+            mk("rope.dimension_sections"),
+            Meta::U32Arr(vec![2, 1, 1, 0]),
+        ),
+        (mk("full_attention_interval"), Meta::U32(INTERVAL as u32)),
+        (mk("ssm.conv_kernel"), Meta::U32(D_CONV as u32)),
+        (mk("ssm.state_size"), Meta::U32(D_STATE as u32)),
+        (mk("ssm.inner_size"), Meta::U32(d_inner as u32)),
+        (mk("ssm.group_count"), Meta::U32(N_GROUP as u32)),
+        (mk("ssm.time_step_rank"), Meta::U32(dt_rank as u32)),
+        (mk("expert_count"), Meta::U32(N_EXPERT as u32)),
+        (mk("expert_used_count"), Meta::U32(N_USED as u32)),
+        (mk("expert_feed_forward_length"), Meta::U32(N_FF_EXP as u32)),
+        (
+            mk("expert_shared_feed_forward_length"),
+            Meta::U32(SHEXP_FF as u32),
+        ),
+        (mk("hyper_connection.count"), Meta::U32(HC_MULT as u32)),
+        (
+            mk("hyper_connection.low_rank"),
+            Meta::U32(HC_LOW_RANK as u32),
+        ),
+        (
+            mk("attention.indexer.head_count"),
+            Meta::U32(IX_HEAD as u32),
+        ),
+        (mk("attention.indexer.key_length"), Meta::U32(IX_DIM as u32)),
+        (mk("attention.indexer.top_k"), Meta::U32(IX_TOP_K as u32)),
+        (
+            mk("attention.compress_ratios"),
+            Meta::I32Arr(vec![0, 0, 0, KPOOL as i32, 0, 0, 0, KPOOL as i32]),
+        ),
+        ("tokenizer.ggml.model".into(), Meta::Str("gpt2".into())),
+        (
+            "tokenizer.ggml.tokens".into(),
+            Meta::StrArr(
+                (0..VOCAB as u32)
+                    .map(|i| token_text(i).to_string())
+                    .collect(),
+            ),
+        ),
+        ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
+        ("tokenizer.ggml.eos_token_id".into(), Meta::U32(2)),
+        ("tokenizer.ggml.add_bos_token".into(), Meta::Bool(false)),
+    ];
+
+    let mut tensors = vec![
+        TensorSpec::new("token_embd.weight", vec![NE, VOCAB], Fill::Rand(0.45)),
+        TensorSpec::new("output.weight", vec![NE, VOCAB], Fill::Rand(0.35)),
+        TensorSpec::new(
+            "output_hc_norm.weight",
+            vec![NE, HC_MULT],
+            Fill::Exact(varied_gain(NE * HC_MULT, 19)),
+        ),
+        TensorSpec::new(
+            "output_hc_down.weight",
+            vec![HC_MULT * NE, HC_LOW_RANK],
+            Fill::Rand(0.25),
+        ),
+        TensorSpec::new(
+            "output_hc_up.weight",
+            vec![HC_LOW_RANK, HC_MULT * NE],
+            Fill::Rand(0.25),
+        ),
+    ];
+
+    for l in 0..N_LAYER {
+        let p = |n: &str| format!("blk.{l}.{n}");
+        for (si, side) in ["hc_attn", "hc_ffn"].iter().enumerate() {
+            tensors.push(TensorSpec::new(
+                p(&format!("{side}_norm.weight")),
+                vec![NE, HC_MULT],
+                Fill::Exact(varied_gain(NE * HC_MULT, l * 7 + si * 3 + 1)),
+            ));
+            tensors.push(TensorSpec::new(
+                p(&format!("{side}_down.weight")),
+                vec![HC_MULT * NE, HC_LOW_RANK],
+                Fill::Rand(0.22),
+            ));
+            tensors.push(TensorSpec::new(
+                p(&format!("{side}_up.weight")),
+                vec![HC_LOW_RANK, HC_MULT * NE],
+                Fill::Rand(0.22),
+            ));
+            tensors.push(TensorSpec::new(
+                p(&format!("{side}_inject.weight")),
+                vec![HC_MULT * NE, HC_MULT],
+                Fill::Rand(0.25),
+            ));
+        }
+
+        if (l + 1).is_multiple_of(INTERVAL) {
+            for (name, shape, fill) in [
+                ("attn_q.weight", vec![NE, 2 * N_HEAD * HD], Fill::Rand(0.3)),
+                ("attn_k.weight", vec![NE, N_KV * HD], Fill::Rand(0.3)),
+                ("attn_v.weight", vec![NE, N_KV * HD], Fill::Rand(0.3)),
+                (
+                    "attn_output.weight",
+                    vec![N_HEAD * HD, NE],
+                    Fill::Rand(0.25),
+                ),
+                (
+                    "attn_q_norm.weight",
+                    vec![HD],
+                    Fill::Exact(varied_gain(HD, l * 5 + 2)),
+                ),
+                (
+                    "attn_k_norm.weight",
+                    vec![HD],
+                    Fill::Exact(varied_gain(HD, l * 5 + 4)),
+                ),
+                (
+                    "indexer.q_proj.weight",
+                    vec![NE, IX_HEAD * IX_DIM],
+                    Fill::Rand(0.2),
+                ),
+                ("indexer.k_proj.weight", vec![NE, IX_DIM], Fill::Rand(0.2)),
+                ("indexer.q_norm.weight", vec![IX_DIM], Fill::Gain),
+                ("indexer.k_norm.weight", vec![IX_DIM], Fill::Gain),
+            ] {
+                tensors.push(TensorSpec::new(p(name), shape, fill));
+            }
+        } else {
+            let decays: Vec<f32> = (0..dt_rank).map(|h| -0.7 - 0.15 * (h as f32)).collect();
+            for (name, shape, fill) in [
+                ("attn_qkv.weight", vec![NE, cc], Fill::Rand(0.25)),
+                ("attn_gate.weight", vec![NE, d_inner], Fill::Rand(0.3)),
+                ("ssm_conv1d.weight", vec![D_CONV, cc], Fill::Rand(0.2)),
+                ("ssm_dt.bias", vec![dt_rank], Fill::Rand(0.2)),
+                ("ssm_a", vec![dt_rank], Fill::Exact(decays)),
+                ("ssm_beta.weight", vec![NE, dt_rank], Fill::Rand(0.25)),
+                ("ssm_alpha.weight", vec![NE, dt_rank], Fill::Rand(0.25)),
+                (
+                    "ssm_norm.weight",
+                    vec![head_v],
+                    Fill::Exact(varied_gain(head_v, l * 3 + 1)),
+                ),
+                ("ssm_out.weight", vec![d_inner, NE], Fill::Rand(0.25)),
+            ] {
+                tensors.push(TensorSpec::new(p(name), shape, fill));
+            }
+        }
+
+        tensors.push(TensorSpec::new(
+            p("ffn_gate_inp.weight"),
+            vec![NE, N_EXPERT],
+            Fill::Rand(0.4),
+        ));
+        tensors.push(TensorSpec::new(
+            p("ffn_gate_exps.weight"),
+            vec![NE, N_FF_EXP, N_EXPERT],
+            fill_exps(),
+        ));
+        tensors.push(TensorSpec::new(
+            p("ffn_up_exps.weight"),
+            vec![NE, N_FF_EXP, N_EXPERT],
+            fill_exps(),
+        ));
+        tensors.push(TensorSpec::new(
+            p("ffn_down_exps.weight"),
+            vec![N_FF_EXP, NE, N_EXPERT],
+            fill_exps(),
+        ));
+        tensors.push(TensorSpec::new(
+            p("ffn_gate_inp_shexp.weight"),
+            vec![NE],
+            Fill::Rand(0.4),
+        ));
+        tensors.push(TensorSpec::new(
+            p("ffn_gate_shexp.weight"),
+            vec![NE, SHEXP_FF],
+            Fill::Rand(0.25),
+        ));
+        tensors.push(TensorSpec::new(
+            p("ffn_up_shexp.weight"),
+            vec![NE, SHEXP_FF],
+            Fill::Rand(0.25),
+        ));
+        tensors.push(TensorSpec::new(
+            p("ffn_down_shexp.weight"),
+            vec![SHEXP_FF, NE],
+            Fill::Rand(0.25),
+        ));
+    }
+
+    let mut model = SyntheticModel { meta, tensors };
+    if merged {
+        for l in 0..N_LAYER {
+            if !(l + 1).is_multiple_of(INTERVAL) {
+                model.merge_rows(
+                    &format!("blk.{l}.attn_qkv_gate.weight"),
+                    [
+                        &format!("blk.{l}.attn_qkv.weight"),
+                        &format!("blk.{l}.attn_gate.weight"),
+                    ],
+                );
+                model.merge_rows(
+                    &format!("blk.{l}.ssm_beta_alpha.weight"),
+                    [
+                        &format!("blk.{l}.ssm_beta.weight"),
+                        &format!("blk.{l}.ssm_alpha.weight"),
+                    ],
+                );
+            }
+            model.merge_rows(
+                &format!("blk.{l}.hc_attn_down_inject.weight"),
+                [
+                    &format!("blk.{l}.hc_attn_down.weight"),
+                    &format!("blk.{l}.hc_attn_inject.weight"),
+                ],
+            );
+            model.merge_rows(
+                &format!("blk.{l}.hc_ffn_down_inject.weight"),
+                [
+                    &format!("blk.{l}.hc_ffn_down.weight"),
+                    &format!("blk.{l}.hc_ffn_inject.weight"),
+                ],
+            );
+
+            let gate_name = format!("blk.{l}.ffn_gate_exps.weight");
+            let up_name = format!("blk.{l}.ffn_up_exps.weight");
+            let gate = model
+                .tensors
+                .iter()
+                .find(|t| t.name == gate_name)
+                .expect("gate_exps")
+                .clone();
+            let up = model
+                .tensors
+                .iter()
+                .find(|t| t.name == up_name)
+                .expect("up_exps")
+                .clone();
+            let n_expert = gate.shape[2];
+            let gate_bytes = gate.bytes();
+            let up_bytes = up.bytes();
+            let g_exp = gate_bytes.len() / n_expert;
+            let u_exp = up_bytes.len() / n_expert;
+            let mut fused_bytes = Vec::with_capacity(gate_bytes.len() + up_bytes.len());
+            for e in 0..n_expert {
+                fused_bytes.extend_from_slice(&gate_bytes[e * g_exp..(e + 1) * g_exp]);
+                fused_bytes.extend_from_slice(&up_bytes[e * u_exp..(e + 1) * u_exp]);
+            }
+            model
+                .tensors
+                .retain(|t| t.name != gate_name && t.name != up_name);
+            model.tensors.push(TensorSpec::new(
+                format!("blk.{l}.ffn_gate_up_exps.weight"),
+                vec![gate.shape[0], gate.shape[1] + up.shape[1], n_expert],
+                Fill::Encoded(expert_dtype, fused_bytes),
+            ));
+        }
+    }
+    model
+}
+
+fn kv_config(kv: &str) -> infr_llama::EngineConfig {
+    let mut cfg = infr_testkit::env_device_config();
+    let dt = infr_core::budget::parse_kv_dtype(kv).expect("a KV format name");
+    cfg.kv.type_k = Some(dt);
+    cfg.kv.type_k_specified = true;
+    cfg.kv.type_v = Some(dt);
+    cfg.kv.type_v_specified = true;
+    cfg
+}
+
+fn load(tmp: &TempGguf, kv: &str) -> anyhow::Result<infr_llama::SeamModel> {
+    infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(kv_config(kv)))
+}
+
+fn cpu_logits(tag: &str, model: &SyntheticModel, prompt: &[u32]) -> Vec<f32> {
+    let tmp = TempGguf::write(tag, model);
+    load(&tmp, "f32")
+        .expect("synthetic qwen4exp load")
+        .prefill_logits_cpu(prompt)
+        .expect("cpu prefill")
+}
+
+/// Read multi-length sections (`# len: N`, `# tokens: ...`, logits) from [`ORACLE_FIXTURE`].
+fn read_oracle_sections(fixture: &str) -> Vec<(Vec<u32>, Vec<f32>)> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture);
+    let text =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let mut out = Vec::new();
+    let mut cur_tokens: Option<Vec<u32>> = None;
+    let mut cur_logits: Vec<f32> = Vec::new();
+    for line in text.lines() {
+        if let Some(ids) = line.strip_prefix("# tokens:") {
+            if let Some(toks) = cur_tokens.take() {
+                out.push((toks, std::mem::take(&mut cur_logits)));
+            }
+            cur_tokens = Some(
+                ids.split_whitespace()
+                    .map(|t| t.parse().expect("a token id"))
+                    .collect(),
+            );
+        } else if !line.starts_with('#') && !line.trim().is_empty() {
+            cur_logits.push(line.trim().parse().expect("a logit"));
+        }
+    }
+    if let Some(toks) = cur_tokens {
+        out.push((toks, cur_logits));
+    }
+    out
+}
+
+#[test]
+fn synthetic_qwen4exp_cpu_matches_llama_cpp_across_prompt_lengths() {
+    let sections = read_oracle_sections(ORACLE_FIXTURE);
+    assert_eq!(sections.len(), PROMPT_LENS.len());
+    let tmp = TempGguf::write("q4e-oracle", &qwen4exp_model(DT_RANK_3X, DType::F32, false));
+    let loaded = load(&tmp, "f32").expect("synthetic qwen4exp load");
+    for (&len, (tokens, want)) in PROMPT_LENS.iter().zip(&sections) {
+        assert_eq!(tokens.as_slice(), &PROMPT[..len], "fixture prompt mismatch");
+        assert_eq!(want.len(), VOCAB, "fixture vocab mismatch");
+        let got = loaded.prefill_logits_cpu(tokens).expect("cpu prefill");
+        let err = max_abs_diff(want, &got);
+        println!("synthetic qwen4exp len={len} cpu-vs-llama.cpp max |logit diff| {err:e}");
+        assert!(
+            err < ORACLE_MAX_ABS,
+            "infr CPU misses llama.cpp by {err} at len={len}"
+        );
+    }
+}
+
+#[test]
+fn synthetic_qwen4exp_merged_and_split_give_identical_cpu_logits() {
+    let split = cpu_logits(
+        "q4e-split",
+        &qwen4exp_model(DT_RANK_3X, DType::Q8_0, false),
+        PROMPT,
+    );
+    let merged = cpu_logits(
+        "q4e-merged",
+        &qwen4exp_model(DT_RANK_3X, DType::Q8_0, true),
+        PROMPT,
+    );
+    let err = max_abs_diff(&split, &merged);
+    assert!(
+        err == 0.0,
+        "merged and split qwen4exp models differ by {err}"
+    );
+}
+
+#[test]
+fn synthetic_qwen4exp_cpu_rows_give_the_same_bits_in_any_chunks() {
+    let tmp = TempGguf::write("q4e-rows", &qwen4exp_model(DT_RANK_2X, DType::Q8_0, true));
+    let load_fn = |cfg| {
+        infr_llama::SeamModel::load_with(tmp.path(), None, cfg).expect("synthetic qwen4exp load")
+    };
+    let prompt: Vec<u32> = (0..24).map(|i| (i * 11 + 5) % VOCAB as u32).collect();
+    row_identity::assert_row_count_identity(
+        "synthetic qwen4exp",
+        &load_fn,
+        &infr_llama::EngineConfig::default(),
+        &prompt,
+        4,
+        &[12, 7, 3, 1],
+    );
+}
+
+#[test]
+fn synthetic_qwen4exp_planted_changes_move_logits() {
+    let base = cpu_logits(
+        "q4e-planted-base",
+        &qwen4exp_model(DT_RANK_3X, DType::F32, false),
+        PROMPT,
+    );
+
+    // Flipping / scaling hyper-connection mixer weights, GDN z-gate, attention gate, and
+    // shared-expert gate must each move the logits well past noise.
+    for (label, suffix) in [
+        ("hc_attn_inject", "blk.0.hc_attn_inject.weight"),
+        ("hc_ffn_down", "blk.1.hc_ffn_down.weight"),
+        ("output_hc_up", "output_hc_up.weight"),
+        ("gdn_gate", "blk.0.attn_gate.weight"),
+        ("shexp_gate", "blk.2.ffn_gate_inp_shexp.weight"),
+    ] {
+        let mut altered = qwen4exp_model(DT_RANK_3X, DType::F32, false);
+        let t = altered
+            .tensors
+            .iter_mut()
+            .find(|t| t.name == suffix)
+            .unwrap_or_else(|| panic!("missing {suffix}"));
+        let bytes = t.bytes();
+        let vals: Vec<f32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| -f32::from_le_bytes(c))
+            .collect();
+        t.fill = Fill::Exact(vals);
+        let got = cpu_logits("q4e-planted", &altered, PROMPT);
+        let moved = max_abs_diff(&base, &got);
+        println!("synthetic qwen4exp planted {label}: max |Δ| {moved:e}");
+        assert!(
+            moved > 1.0e-2,
+            "planted change to {label} moved logits by only {moved}"
+        );
+    }
+
+    // Flipping the GDN decay sign (`ssm_a`) or perturbing the gated attention query gate moves
+    // logits significantly too.
+    let mut altered_attn = qwen4exp_model(DT_RANK_3X, DType::F32, false);
+    let q_t = altered_attn
+        .tensors
+        .iter_mut()
+        .find(|t| t.name == "blk.3.attn_q.weight")
+        .expect("blk.3.attn_q.weight");
+    let q_bytes = q_t.bytes();
+    let mut q_vals: Vec<f32> = q_bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&c| f32::from_le_bytes(c))
+        .collect();
+    // Negate only the interleaved gate half of head 0.
+    for v in &mut q_vals[HD * NE..2 * HD * NE] {
+        *v = -*v;
+    }
+    q_t.fill = Fill::Exact(q_vals);
+    let moved_attn = max_abs_diff(
+        &base,
+        &cpu_logits("q4e-planted-attn-gate", &altered_attn, PROMPT),
+    );
+    assert!(
+        moved_attn > 1.0e-2,
+        "planted change to attention gate moved logits by only {moved_attn}"
+    );
+}
+
+#[test]
+fn synthetic_qwen4exp_skips_inline_mtp_and_refuses_context_above_cap_and_non_cpu() {
+    let base_model = qwen4exp_model(DT_RANK_3X, DType::F32, false);
+    let base = cpu_logits("q4e-mtp-base", &base_model, PROMPT);
+
+    let mut with_mtp = qwen4exp_model(DT_RANK_3X, DType::F32, false);
+    with_mtp
+        .meta
+        .push((mk("nextn_predict_layers"), Meta::U32(1)));
+    with_mtp
+        .meta
+        .retain(|(k, _)| k != &mk("attention.compress_ratios") && k != &mk("block_count"));
+    with_mtp
+        .meta
+        .push((mk("block_count"), Meta::U32((N_LAYER + 1) as u32)));
+    with_mtp.meta.push((
+        mk("attention.compress_ratios"),
+        Meta::I32Arr(vec![0, 0, 0, KPOOL as i32, 0, 0, 0, KPOOL as i32, 0]),
+    ));
+    for (role, shape) in [
+        ("hc_attn_norm.weight", vec![NE, HC_MULT]),
+        ("hc_attn_down.weight", vec![HC_MULT * NE, HC_LOW_RANK]),
+        ("hc_attn_up.weight", vec![HC_LOW_RANK, HC_MULT * NE]),
+        ("hc_attn_inject.weight", vec![HC_MULT * NE, HC_MULT]),
+        ("hc_ffn_norm.weight", vec![NE, HC_MULT]),
+        ("hc_ffn_down.weight", vec![HC_MULT * NE, HC_LOW_RANK]),
+        ("hc_ffn_up.weight", vec![HC_LOW_RANK, HC_MULT * NE]),
+        ("hc_ffn_inject.weight", vec![HC_MULT * NE, HC_MULT]),
+        ("attn_q.weight", vec![NE, 2 * N_HEAD * HD]),
+        ("attn_k.weight", vec![NE, N_KV * HD]),
+        ("attn_v.weight", vec![NE, N_KV * HD]),
+        ("attn_output.weight", vec![N_HEAD * HD, NE]),
+        ("attn_q_norm.weight", vec![HD]),
+        ("attn_k_norm.weight", vec![HD]),
+        ("indexer.q_proj.weight", vec![NE, IX_HEAD * IX_DIM]),
+        ("indexer.k_proj.weight", vec![NE, IX_DIM]),
+        ("indexer.q_norm.weight", vec![IX_DIM]),
+        ("indexer.k_norm.weight", vec![IX_DIM]),
+        ("ffn_gate_inp.weight", vec![NE, N_EXPERT]),
+        ("ffn_gate_exps.weight", vec![NE, N_FF_EXP, N_EXPERT]),
+        ("ffn_up_exps.weight", vec![NE, N_FF_EXP, N_EXPERT]),
+        ("ffn_down_exps.weight", vec![N_FF_EXP, NE, N_EXPERT]),
+        ("ffn_gate_inp_shexp.weight", vec![NE]),
+        ("ffn_gate_shexp.weight", vec![NE, SHEXP_FF]),
+        ("ffn_up_shexp.weight", vec![NE, SHEXP_FF]),
+        ("ffn_down_shexp.weight", vec![SHEXP_FF, NE]),
+        ("nextn.eh_proj.weight", vec![2 * NE, NE]),
+        ("nextn.enorm.weight", vec![NE]),
+        ("nextn.hnorm.weight", vec![NE, HC_MULT]),
+        ("nextn.hc_head_norm.weight", vec![NE, HC_MULT]),
+        ("nextn.hc_head_down.weight", vec![HC_MULT * NE, HC_LOW_RANK]),
+        ("nextn.hc_head_up.weight", vec![HC_LOW_RANK, HC_MULT * NE]),
+    ] {
+        with_mtp.tensors.push(TensorSpec::new(
+            format!("blk.{N_LAYER}.{role}"),
+            shape,
+            Fill::Rand(0.1),
+        ));
+    }
+    let mtp_logits = cpu_logits("q4e-with-mtp", &with_mtp, PROMPT);
+    assert_eq!(
+        max_abs_diff(&base, &mtp_logits),
+        0.0,
+        "inline MTP block changed main-layer logits"
+    );
+
+    // Non-CPU backends refuse qwen4exp cleanly.
+    let tmp = TempGguf::write("q4e-refusals", &base_model);
+    let seam = load(&tmp, "f32").expect("load");
+    assert_eq!(
+        seam.config().faithful_ctx_limit(),
+        Some(IX_TOP_K + KPOOL - 1)
+    );
+    let vk_err = seam
+        .vulkan_session(32)
+        .err()
+        .expect("vulkan_session refuses qwen4exp")
+        .to_string();
+    assert!(vk_err.contains("not yet implemented"), "{vk_err}");
+
+    // Contexts above the 2051-token cap are refused cleanly before QSA lands.
+    let ctx_err = seam
+        .prefill_logits_cpu(&vec![1u32; 2052])
+        .expect_err("context > 2051 must be refused")
+        .to_string();
+    assert!(ctx_err.contains("2051"), "{ctx_err}");
+}
+
+#[test]
+#[ignore = "recomputes the llama.cpp fixture: needs INFR_LLAMA_DEBUG (a llama-debug binary)"]
+fn synthetic_qwen4exp_regenerate_llama_cpp_fixture() {
+    let Ok(exe) = std::env::var("INFR_LLAMA_DEBUG") else {
+        infr_testkit::note_skip(&"INFR_LLAMA_DEBUG not set");
+        return;
+    };
+    let tmp = TempGguf::write("q4e-oracle", &qwen4exp_model(DT_RANK_3X, DType::F32, false));
+    let version = llama_cpp_version(&exe);
+    let str_args = [
+        "--cache-type-k",
+        "f32",
+        "--cache-type-v",
+        "f32",
+        "--flash-attn",
+        "off",
+        "--device",
+        "none",
+    ];
+    let args = str_args.map(std::ffi::OsStr::new);
+    let mut text = format!(
+        "# llama.cpp logits for the synthetic qwen4exp of synthetic_qwen4exp.rs at prompt\n\
+         # lengths {:?} (prefixes of PROMPT), one per vocabulary id.\n\
+         # llama.cpp {version}\n\
+         # Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+         -p infr-llama --test synthetic_qwen4exp -- --ignored \
+         synthetic_qwen4exp_regenerate_llama_cpp_fixture\n\
+         # which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
+         --logits-output-dir <dir> {}\n",
+        PROMPT_LENS,
+        str_args.join(" "),
+    );
+    for &len in PROMPT_LENS {
+        let prompt_slice = &PROMPT[..len];
+        let prompt_str: String = prompt_slice.iter().map(|&id| token_text(id)).collect();
+        let (tokens, logits) = llama_debug_logits(&exe, tmp.path(), &prompt_str, &args);
+        assert_eq!(
+            tokens.as_slice(),
+            prompt_slice,
+            "llama.cpp tokenized prompt len={len} differently"
+        );
+        assert_eq!(logits.len(), VOCAB, "llama.cpp returned another vocabulary");
+        assert!(
+            logits.iter().all(|v| v.is_finite()),
+            "non-finite llama.cpp logits at len={len}"
+        );
+        let ids: Vec<String> = tokens.iter().map(u32::to_string).collect();
+        let _ = writeln!(text, "# len: {len}");
+        let _ = writeln!(text, "# tokens: {}", ids.join(" "));
+        for v in &logits {
+            let _ = writeln!(text, "{v}");
+        }
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(ORACLE_FIXTURE);
+    if let Some(written) = write_or_compare_fixture(&path, &text) {
+        println!("wrote {}", written.display());
+    }
+    println!("{version}");
+}

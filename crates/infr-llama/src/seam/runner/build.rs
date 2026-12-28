@@ -235,6 +235,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         w_out_norm,
         w_lm,
         hc_head,
+        q4_hc_head,
         w_embd,
         w_ple,
         self_cond,
@@ -371,6 +372,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         w_lm,
         hadamard: &hadamard,
         hc_head,
+        q4_hc_head,
         hc_carry,
         hc_ones,
         hc: s.hc,
@@ -459,7 +461,7 @@ fn layer_span(bx: &BuildCx<'_>, args: &BuildArgs) -> LayerSpan {
     // widened from. A PARTIAL layer span therefore carries the wide stream itself, in a
     // caller-owned Input (`DecodeHandles::hc_resid`): the span that starts the stack widens
     // `hidden` into it, every span advances it in place, and no partial span runs the head.
-    let hc_carry = c.deepseek4 && (l_first, l_end) != (0, c.n_layer);
+    let hc_carry = (c.deepseek4 || c.qwen4exp) && (l_first, l_end) != (0, c.n_layer);
     LayerSpan {
         l_first,
         l_end,

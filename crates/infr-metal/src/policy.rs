@@ -279,6 +279,9 @@ pub fn static_walk_live_positions(
             | Op::HyperConnectMix { .. }
             | Op::HyperConnectPre { .. }
             | Op::HyperConnectPost { .. }
+            | Op::HyperConnectPreGated { .. }
+            | Op::HyperConnectPostGated { .. }
+            | Op::Silu { .. }
             | Op::GatedAct { .. }
             | Op::GatedActFused { .. }
             | Op::Add { .. }

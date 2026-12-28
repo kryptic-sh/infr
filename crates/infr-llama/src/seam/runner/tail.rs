@@ -3,7 +3,7 @@
 use super::scratch::HcScratch;
 use super::setup::DevicePenalties;
 use super::{f32_2d, f32d};
-use crate::seam::weights::HcTriple;
+use crate::seam::weights::{HcTriple, Qwen4HcMixW};
 use infr_core::graph::{Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 
@@ -26,10 +26,11 @@ pub(super) struct TailCtx<'a> {
     pub(super) hidden: TensorId,
     pub(super) hn: TensorId,
     pub(super) logits: Option<TensorId>,
-    pub(super) w_out_norm: TensorId,
+    pub(super) w_out_norm: Option<TensorId>,
     pub(super) w_lm: TensorId,
     pub(super) hadamard: &'a Option<crate::hadamard::HadamardOps>,
     pub(super) hc_head: Option<HcTriple>,
+    pub(super) q4_hc_head: Option<Qwen4HcMixW>,
     pub(super) hc_carry: bool,
     pub(super) hc_ones: Option<TensorId>,
     pub(super) hc: HcScratch,
@@ -44,6 +45,7 @@ pub(super) fn emit_hc_head(g: &mut Graph, cx: &TailCtx<'_>) {
         eps,
         hidden,
         hc_head,
+        q4_hc_head,
         hc_carry,
         hc_ones,
         hc,
@@ -101,6 +103,9 @@ pub(super) fn emit_hc_head(g: &mut Graph, cx: &TailCtx<'_>) {
             hc: c.hc_mult as u32,
             n_embd: ne as u32,
         });
+    } else if let (Some(w), false) = (q4_hc_head, hc_carry) {
+        let ones = hc_ones.expect("qwen4exp build always declares hc_ones");
+        super::layer::emit_q4_hc_mix(g, c, batch, ne, eps, ones, hc, w, hcr[0], hidden, false);
     }
 }
 
@@ -145,14 +150,19 @@ pub(super) fn emit_lm_head(
     // LM-head tail — skipped entirely for headless builds (`logits_rows == 0`, the batched
     // prefill chunks: see `logits`' declaration in `build_graph`).
     if let Some(logits) = logits {
-        g.push(Op::RmsNorm {
-            x: hidden,
-            weight: w_out_norm,
-            dst: hn,
-            rows: batch as u32,
-            dim: ne as u32,
-            eps,
-        });
+        let normed = if let Some(w_out_norm) = w_out_norm {
+            g.push(Op::RmsNorm {
+                x: hidden,
+                weight: w_out_norm,
+                dst: hn,
+                rows: batch as u32,
+                dim: ne as u32,
+                eps,
+            });
+            hn
+        } else {
+            hidden
+        };
         // For logits_rows < batch: the LM head runs only on the LAST `logits_rows` tokens'
         // hidden states — extract them via Op::Copy before the projection so the logits output
         // is [logits_rows, vocab] (production decode asks for one row). Speculative verify
@@ -160,7 +170,7 @@ pub(super) fn emit_lm_head(
         let lm_in = if logits_rows < batch {
             let hn_last = g.internal(f32_2d(logits_rows, ne));
             g.push(Op::Copy {
-                src: hn,
+                src: normed,
                 src_off: ((batch - logits_rows) * ne) as u32,
                 dst: hn_last,
                 dst_off: 0,
@@ -168,7 +178,7 @@ pub(super) fn emit_lm_head(
             });
             hn_last
         } else {
-            hn
+            normed
         };
         // MTP h-tap (issue #33): `lm_in` IS the tap target — exactly the rows `logits` is about
         // to be computed from, one op earlier (the reference's `res->t_h_nextn`, captured right

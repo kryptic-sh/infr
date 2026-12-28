@@ -31,8 +31,8 @@ use infr_core::backend::Backend;
 use infr_core::graph::AttnMask;
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 use infr_gguf::Gguf;
-pub use refusals::refuse_unimplemented_arch;
-use refusals::{refuse_dsv4_compressed_on_gpu, refuse_dsv4_shapes};
+use refusals::{refuse_dsv4_compressed_on_gpu, refuse_dsv4_shapes, refuse_qwen4exp_ctx};
+pub use refusals::{refuse_unimplemented_arch, refuse_unimplemented_arch_on};
 use session_init::{InitCtx, init_session, session_stable};
 use setup::{HostFeed, ModelDims, Sampling, host_feed, model_dims, reply_room, settle_sampling};
 use slot_start::{SlotStartCtx, settle_start};
@@ -412,7 +412,8 @@ pub fn generate_dense_backend_bound(
     }: ForwardJob<'_, '_>,
 ) -> AResult<(Vec<u32>, GenStats)> {
     let c = cfg;
-    refuse_unimplemented_arch(c)?;
+    refuse_unimplemented_arch_on(c, be.name())?;
+    refuse_qwen4exp_ctx(c, want_ctx)?;
     let route_ask = route.as_deref().map(|t| RouteAsk {
         forced: t.forced.is_some(),
         scores: t.scores,

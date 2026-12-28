@@ -23,6 +23,9 @@ pub(super) struct HcScratch {
     pub(super) hc_pre: TensorId,
     pub(super) hc_post: TensorId,
     pub(super) hc_comb: TensorId,
+    pub(super) hc_lo: TensorId,
+    pub(super) hc_gate: TensorId,
+    pub(super) hc_inject: TensorId,
 }
 
 /// The scratch of one graph, shared by the layer stack and the head.
@@ -262,6 +265,9 @@ fn declare_hc(g: &mut Graph, c: &Config, batch: usize, ne: usize, hc_carry: bool
     let hc_pre = g.internal(f32_2d(batch, c.hc_mult.max(1)));
     let hc_post = g.internal(f32_2d(batch, c.hc_mult.max(1)));
     let hc_comb = g.internal(f32_2d(batch, (c.hc_mult * c.hc_mult).max(1)));
+    let hc_lo = g.internal(f32_2d(batch, c.hc_low_rank.max(1)));
+    let hc_gate = g.internal(f32_2d(batch, hcw.max(1)));
+    let hc_inject = g.internal(f32_2d(batch, c.hc_mult.max(1)));
     HcScratch {
         hcw,
         hcr,
@@ -271,6 +277,9 @@ fn declare_hc(g: &mut Graph, c: &Config, batch: usize, ne: usize, hc_carry: bool
         hc_pre,
         hc_post,
         hc_comb,
+        hc_lo,
+        hc_gate,
+        hc_inject,
     }
 }
 

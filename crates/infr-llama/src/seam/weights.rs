@@ -313,6 +313,17 @@ pub(super) struct LayerHcW {
     pub(super) ffn: HcTriple,
 }
 
+/// One `qwen4exp` hyper-connection mixer's weights: per-stream RMSNorm gain (`[n_embd, hc]`),
+/// low-rank bottleneck projections (`[hc*n_embd, hc_lr]` and `[hc_lr, hc*n_embd]`), and optional
+/// stream-injection projection (`[hc*n_embd, hc]`, `None` at the head).
+#[derive(Clone, Copy)]
+pub(super) struct Qwen4HcMixW {
+    pub(super) norm: TensorId,
+    pub(super) down: TensorId,
+    pub(super) up: TensorId,
+    pub(super) inject: Option<TensorId>,
+}
+
 /// The layer's token mixer: classic attention, qwen35 gated-DeltaNet, LFM short convolution,
 /// DeepSeek MLA, or DeepSeek V4.
 pub(super) enum MixerW {
@@ -326,17 +337,20 @@ pub(super) enum MixerW {
 /// Per-layer weight handles captured while building one decode graph (sandwich norms optional).
 /// The order they're declared in MUST match the upload order so `weights[i]` binds to `wbufs[i]`.
 pub(super) struct LayerW {
-    pub(super) attn_norm: TensorId, // the mixer INPUT norm (applies to any mixer type)
+    pub(super) attn_norm: Option<TensorId>, // the mixer INPUT norm (`None` on qwen4exp)
     pub(super) mixer: MixerW,
     /// DeepSeek V4's two per-layer hyper-connection triples. `Some` exactly when the mixer is
     /// [`MixerW::Dsv4`]; `None` for every other arch. They are NOT mixer weights — one of them
     /// wraps the FFN sublayer — which is why they sit on `LayerW` beside the norms.
     pub(super) hc: Option<LayerHcW>,
+    /// `qwen4exp`'s two per-layer hyper-connection mixers (`(attn, ffn)`). `Some` only on
+    /// `qwen4exp`, replacing `attn_norm` and `ffn_norm`.
+    pub(super) q4_hc: Option<(Qwen4HcMixW, Qwen4HcMixW)>,
     /// bitnet (BitNet b1.58) SubLN: RMSNorm on the concatenated-heads attention output BEFORE the
     /// o-projection (`AttnW::wo`). `Some` only when `Config::sub_norm` (bitnet); `None` elsewhere.
     pub(super) attn_sub_norm: Option<TensorId>,
     pub(super) post_attn: Option<TensorId>,
-    pub(super) ffn_norm: TensorId,
+    pub(super) ffn_norm: Option<TensorId>,
     pub(super) ffn: FfnW,
     /// bitnet SubLN: RMSNorm on the FFN intermediate (`[n_ff]`) BEFORE `ffn_down`. `Some` only for
     /// bitnet; `None` elsewhere.

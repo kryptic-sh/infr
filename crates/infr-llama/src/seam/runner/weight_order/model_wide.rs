@@ -1,8 +1,8 @@
 //! The weights that belong to no layer: the head, the embedding tables, the model-wide MLPs and
 //! the vectors the loader makes itself.
-use super::{Declarer, Ones, SelfCond, Uploader, declare_hc_triple};
+use super::{Declarer, Ones, SelfCond, Uploader, declare_hc_triple, declare_q4_hc};
 use crate::Config;
-use crate::seam::weights::HcTriple;
+use crate::seam::weights::{HcTriple, Qwen4HcMixW};
 use anyhow::{Result as AResult, anyhow};
 use infr_core::WeightSource;
 use infr_core::tensor::{DType, TensorDesc, TensorId};
@@ -14,7 +14,13 @@ use std::collections::HashMap;
 /// model-level triple that collapses the `hc_mult` parallel residual streams back to one vector
 /// before `output_norm`. It is model-level, not per-layer (`output_hc_*`, no `blk.` prefix).
 pub(super) fn upload_head(up: &mut Uploader<'_>) -> AResult<()> {
-    up.wload(&["output_norm.weight"])?;
+    if up.cx.c.qwen4exp {
+        up.wload(&["output_hc_norm.weight"])?;
+        up.wload(&["output_hc_down.weight"])?;
+        up.wload(&["output_hc_up.weight"])?;
+    } else {
+        up.wload(&["output_norm.weight"])?;
+    }
     if up.cx.g.tensors().iter().any(|t| t.name == "output.weight") {
         up.wload(&["output.weight"])?;
     } else {
@@ -28,16 +34,27 @@ pub(super) fn upload_head(up: &mut Uploader<'_>) -> AResult<()> {
     Ok(())
 }
 
-/// `(output_norm, lm_head, hc head)`.
-pub(super) fn declare_head(d: &mut Declarer<'_>) -> (TensorId, TensorId, Option<HcTriple>) {
-    let w_out_norm = d.wpush();
+/// `(output_norm, lm_head, hc head, qwen4exp hc head)`.
+pub(super) fn declare_head(
+    d: &mut Declarer<'_>,
+) -> (
+    Option<TensorId>,
+    TensorId,
+    Option<HcTriple>,
+    Option<Qwen4HcMixW>,
+) {
+    let (w_out_norm, q4_hc_head) = if d.cx.c.qwen4exp {
+        (None, Some(declare_q4_hc(d, false)))
+    } else {
+        (Some(d.wpush()), None)
+    };
     let w_lm = d.wpush();
     // `output_hc_fn` is `{hc_dim, hc}` rather than `{hc_dim, (2+hc)*hc}`: the head has no
     // sublayer to wrap, so its `mixes` IS the `pre` chunk and
     // `Op::HyperConnectMix { gates: None }` reads it at the same `scale[0]`/`base[0..hc]`
     // indices.
     let hc_head = d.cx.c.deepseek4.then(|| declare_hc_triple(d));
-    (w_out_norm, w_lm, hc_head)
+    (w_out_norm, w_lm, hc_head, q4_hc_head)
 }
 
 /// The tables the on-device gathers read: the token embedding and gemma4 E2B's per-layer one.
@@ -186,6 +203,8 @@ pub(super) fn upload_ones(up: &mut Uploader<'_>) -> AResult<()> {
     // `ggml_rms_norm` there). One `hc_mult*n_embd`-wide vector serves all of them.
     if c.deepseek4 {
         up.vector(&vec![1.0f32; c.hc_mult * c.n_embd])?;
+    } else if c.qwen4exp {
+        up.vector(&vec![1.0f32; c.n_embd])?;
     }
     Ok(())
 }
@@ -195,7 +214,7 @@ pub(super) fn declare_ones(d: &mut Declarer<'_>) -> Ones {
     let v = c.gemma4.then(|| d.wpush());
     let router = c.dual_moe().then(|| d.wpush());
     let qk = c.kq_l2norm.then(|| d.wpush());
-    let hc = c.deepseek4.then(|| d.wpush());
+    let hc = (c.deepseek4 || c.qwen4exp).then(|| d.wpush());
     Ones { v, router, qk, hc }
 }
 

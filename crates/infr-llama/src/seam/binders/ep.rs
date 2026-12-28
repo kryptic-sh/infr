@@ -98,7 +98,7 @@ fn expert_parallel_binder<'a>(
 /// The architectures expert parallelism refuses, checked before any device is opened. Returns the
 /// model's routed-expert config, which EP requires.
 pub fn expert_parallel_guard(cfg: &Config) -> AResult<&crate::MoeConfig> {
-    crate::seam::runner::refuse_unimplemented_arch(cfg)?;
+    crate::seam::runner::refuse_unimplemented_arch_on(cfg, "expert_parallel")?;
     let Some(moe) = cfg.moe.as_ref() else {
         return Err(anyhow!(
             "INFR_EXPERT_PARALLEL needs a routed-expert (MoE) model — this is a dense model (use \

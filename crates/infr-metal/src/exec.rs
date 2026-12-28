@@ -245,6 +245,9 @@ fn op_name(op: &Op) -> &'static str {
         Op::HyperConnectMix { .. } => "HyperConnectMix",
         Op::HyperConnectPre { .. } => "HyperConnectPre",
         Op::HyperConnectPost { .. } => "HyperConnectPost",
+        Op::HyperConnectPreGated { .. } => "HyperConnectPreGated",
+        Op::HyperConnectPostGated { .. } => "HyperConnectPostGated",
+        Op::Silu { .. } => "Silu",
         Op::CompressPool { .. } => "CompressPool",
         Op::GatedAct { .. } => "GatedAct",
         Op::GatedActFused { .. } => "GatedActFused",
@@ -596,6 +599,12 @@ impl MetalBackend {
             Op::HyperConnectMix { .. } => self.hyper_connect_mix(cx, op),
             Op::HyperConnectPre { .. } => self.hyper_connect_pre(cx, op),
             Op::HyperConnectPost { .. } => self.hyper_connect_post(cx, op),
+            Op::HyperConnectPreGated { .. }
+            | Op::HyperConnectPostGated { .. }
+            | Op::Silu { .. } => Err(Error::Unsupported(format!(
+                "Metal Op::{} is not yet implemented",
+                op.kind()
+            ))),
             Op::CompressPool { .. } => self.compress_pool(cx, op),
             Op::GatherRows { .. } => self.gather_rows(cx, op),
             Op::MoeSharedExpertAdd { .. } => self.moe_shared_expert_add(),

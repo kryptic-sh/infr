@@ -12,7 +12,7 @@ use crate::Config;
 use crate::hadamard::{HadamardOps, Site};
 use crate::seam::dsv4_emit::Dsv4Tiers;
 use crate::seam::routing::{RouteAsk, RouteHandles};
-use crate::seam::weights::{HcTriple, LayerW, MixerW};
+use crate::seam::weights::{HcTriple, LayerW, MixerW, Qwen4HcMixW};
 use infr_core::graph::{Activation, AttnMask, Graph, HyperGates, Op};
 use infr_core::tensor::TensorId;
 
@@ -129,6 +129,100 @@ fn hc_wrap_pre(g: &mut Graph, lc: &LayerCtx<'_>, t: &HcTriple, res: TensorId, ds
     });
 }
 
+/// `qwen4exp` elementwise hyper-connection mixer: per-stream RMSNorm scaled by `w.norm`,
+/// low-rank `silu((w.down @ xn) / hc)` -> `w.up`, gated mean over streams into `dst`, and (when
+/// `with_inject`) `(w.inject @ xn) / hc` into `hc.hc_inject`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "hyper-connection mixer weights, scratch, and source/dest handles"
+)]
+pub(super) fn emit_q4_hc_mix(
+    g: &mut Graph,
+    c: &Config,
+    batch: usize,
+    ne: usize,
+    eps: f32,
+    ones: TensorId,
+    hc: HcScratch,
+    w: Qwen4HcMixW,
+    res: TensorId,
+    dst: TensorId,
+    with_inject: bool,
+) {
+    let hc_mult = c.hc_mult as u32;
+    let hc_lr = c.hc_low_rank as u32;
+    let hcw = hc.hcw as u32;
+    g.push(Op::RmsNorm {
+        x: res,
+        weight: ones,
+        dst: hc.hc_normed,
+        rows: (batch * c.hc_mult) as u32,
+        dim: ne as u32,
+        eps,
+    });
+    g.push(Op::MulVec {
+        x: hc.hc_normed,
+        vec: w.norm,
+        dst: hc.hc_normed,
+        rows: batch as u32,
+        n: hcw,
+    });
+    g.push(Op::Linear {
+        x: hc.hc_normed,
+        weight: w.down,
+        dst: hc.hc_lo,
+        m: batch as u32,
+        in_f: hcw,
+        out_f: hc_lr,
+        w_off: 0,
+    });
+    g.push(Op::Scale {
+        x: hc.hc_lo,
+        dst: hc.hc_lo,
+        s: 1.0 / c.hc_mult as f32,
+        n: (batch * c.hc_low_rank) as u32,
+    });
+    g.push(Op::Silu {
+        x: hc.hc_lo,
+        dst: hc.hc_lo,
+        n: (batch * c.hc_low_rank) as u32,
+    });
+    g.push(Op::Linear {
+        x: hc.hc_lo,
+        weight: w.up,
+        dst: hc.hc_gate,
+        m: batch as u32,
+        in_f: hc_lr,
+        out_f: hcw,
+        w_off: 0,
+    });
+    g.push(Op::HyperConnectPreGated {
+        x: hc.hc_normed,
+        gate: hc.hc_gate,
+        dst,
+        rows: batch as u32,
+        hc: hc_mult,
+        n_embd: ne as u32,
+    });
+    if with_inject && let Some(w_inj) = w.inject {
+        g.push(Op::Linear {
+            x: hc.hc_normed,
+            weight: w_inj,
+            dst: hc.hc_inject,
+            m: batch as u32,
+            in_f: hcw,
+            out_f: hc_mult,
+            w_off: 0,
+        });
+        g.push(Op::Scale {
+            x: hc.hc_inject,
+            dst: hc.hc_inject,
+            s: 1.0 / c.hc_mult as f32,
+            n: (batch * c.hc_mult) as u32,
+        });
+    }
+}
+
 /// Emit layer `l`.
 pub(super) fn emit_layer(
     g: &mut Graph,
@@ -200,17 +294,25 @@ pub(super) fn emit_layer(
     let attn_in = if let Some(hcl) = &lw.hc {
         hc_wrap_pre(g, lc, &hcl.attn, hcr[0], hn);
         hn
+    } else if let Some((attn_hc, _)) = lw.q4_hc {
+        let ones = lc.hc_ones.expect("qwen4exp build always declares hc_ones");
+        emit_q4_hc_mix(
+            g, c, batch, ne, eps, ones, lc.s.hc, attn_hc, hcr[0], hn, true,
+        );
+        hn
     } else {
         hidden
     };
-    g.push(Op::RmsNorm {
-        x: attn_in,
-        weight: lw.attn_norm,
-        dst: hn,
-        rows: batch as u32,
-        dim: ne as u32,
-        eps,
-    });
+    if let Some(an) = lw.attn_norm {
+        g.push(Op::RmsNorm {
+            x: attn_in,
+            weight: an,
+            dst: hn,
+            rows: batch as u32,
+            dim: ne as u32,
+            eps,
+        });
+    }
     if c.sub_norm {
         g.push(Op::ActQuant {
             x: hn,
@@ -437,6 +539,7 @@ fn emit_ffn_input(
         hcr,
         hc_post,
         hc_comb,
+        hc_inject,
         ..
     } = lc.s.hc;
     // DeepSeek V4: `x = x + f(x)` is replaced by the hyper-connection POST, which writes
@@ -457,14 +560,29 @@ fn emit_ffn_input(
             n_embd: ne as u32,
         });
         hc_wrap_pre(g, lc, &hcl.ffn, hcr[1], hn);
+        let fn_w = lw.ffn_norm.expect("deepseek4 layer always has ffn_norm");
         g.push(Op::RmsNorm {
             x: hn,
-            weight: lw.ffn_norm,
+            weight: fn_w,
             dst: hn,
             rows: batch as u32,
             dim: ne as u32,
             eps,
         });
+    } else if let Some((_, ffn_hc)) = lw.q4_hc {
+        g.push(Op::HyperConnectPostGated {
+            x: sub,
+            residual: hcr[0],
+            inject: hc_inject,
+            dst: hcr[1],
+            rows: batch as u32,
+            hc: c.hc_mult as u32,
+            n_embd: ne as u32,
+        });
+        let ones = lc.hc_ones.expect("qwen4exp build always declares hc_ones");
+        emit_q4_hc_mix(
+            g, c, batch, ne, eps, ones, lc.s.hc, ffn_hc, hcr[1], hn, true,
+        );
     } else {
         #[cfg(feature = "mutations")]
         let keep_residual = crate::mutation::keeps_attn_residual(c, l);
@@ -479,9 +597,10 @@ fn emit_ffn_input(
             });
         }
         // ffn
+        let fn_w = lw.ffn_norm.expect("non-qwen4exp layer always has ffn_norm");
         g.push(Op::RmsNorm {
             x: hidden,
-            weight: lw.ffn_norm,
+            weight: fn_w,
             dst: hn,
             rows: batch as u32,
             dim: ne as u32,
@@ -514,6 +633,7 @@ fn emit_ffn_residual(g: &mut Graph, lc: &LayerCtx<'_>, lw: &LayerW, post_ffw_sca
         hcr,
         hc_post,
         hc_comb,
+        hc_inject,
         ..
     } = lc.s.hc;
     if let Some(pf) = lw.post_ffw {
@@ -547,6 +667,16 @@ fn emit_ffn_residual(g: &mut Graph, lc: &LayerCtx<'_>, lw: &LayerW, post_ffw_sca
             residual: hcr[1],
             post: hc_post,
             comb: hc_comb,
+            dst: hcr[0],
+            rows: batch as u32,
+            hc: c.hc_mult as u32,
+            n_embd: ne as u32,
+        });
+    } else if lw.q4_hc.is_some() {
+        g.push(Op::HyperConnectPostGated {
+            x: sub,
+            residual: hcr[1],
+            inject: hc_inject,
             dst: hcr[0],
             rows: batch as u32,
             hc: c.hc_mult as u32,

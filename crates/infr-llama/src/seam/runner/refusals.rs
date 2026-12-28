@@ -3,12 +3,35 @@ use crate::Config;
 use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::Backend;
 
-/// Refuse an architecture whose config and weight loader are wired, but whose graph execution is
-/// not yet implemented (`qwen4exp` forward is unimplemented).
+/// Refuse an architecture or configuration whose graph execution is not yet implemented
+/// (`qwen4exp` with PLE).
 pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
-    if c.qwen4exp {
+    if c.qwen4exp && c.qwen4_ple.is_some() {
         return Err(anyhow!(
-            "arch=qwen4exp execution is not yet implemented (config and weight loader only)"
+            "arch=qwen4exp with PLE (per-layer n-gram hash embeddings) is not yet implemented"
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse an architecture on backends where it is not yet implemented (`qwen4exp` runs on CPU
+/// only so far).
+pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
+    refuse_unimplemented_arch(c)?;
+    if c.qwen4exp && be_name != "cpu" {
+        return Err(anyhow!(
+            "arch=qwen4exp on the {be_name} backend is not yet implemented (CPU only)"
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse a `qwen4exp` context exceeding 2051 tokens until sparse QSA selection is wired.
+pub(super) fn refuse_qwen4exp_ctx(c: &Config, want_ctx: usize) -> AResult<()> {
+    if c.qwen4exp && want_ctx > 2051 {
+        return Err(anyhow!(
+            "arch=qwen4exp context {want_ctx} exceeds 2051 tokens: sparse attention past 2051 \
+             tokens is not yet implemented"
         ));
     }
     Ok(())

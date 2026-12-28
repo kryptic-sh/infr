@@ -702,6 +702,43 @@ pub enum Op {
         hc: u32,
         n_embd: u32,
     },
+    /// Elementwise gated hyper-connection stream collapse (`qwen4exp`'s `build_hc_mix`):
+    ///
+    /// ```text
+    /// dst[t, i] = (1 / hc) * Σ_{h=0..hc-1} x[t, h, i] * sigmoid(gate[t, h, i])
+    /// ```
+    ///
+    /// `x` and `gate` are `[rows, hc, n_embd]` f32 (the per-stream RMS-normed residual and the
+    /// upsampled low-rank gate logits), and `dst` is `[rows, n_embd]` f32.
+    HyperConnectPreGated {
+        x: TensorId,
+        gate: TensorId,
+        dst: TensorId,
+        rows: u32,
+        hc: u32,
+        n_embd: u32,
+    },
+    /// Elementwise gated hyper-connection stream re-expansion (`qwen4exp`'s `build_hc_combine`):
+    ///
+    /// ```text
+    /// w[t, d]      = 2 * sigmoid(inject[t, d])
+    /// dst[t, d, i] = residual[t, d, i] + x[t, i] * w[t, d]
+    /// ```
+    ///
+    /// `x` is `[rows, n_embd]` f32, `residual` and `dst` are `[rows, hc, n_embd]` f32, and
+    /// `inject` is `[rows, hc]` f32 (already scaled by `1 / hc`).
+    HyperConnectPostGated {
+        x: TensorId,
+        residual: TensorId,
+        inject: TensorId,
+        dst: TensorId,
+        rows: u32,
+        hc: u32,
+        n_embd: u32,
+    },
+    /// Elementwise SiLU activation: `dst[i] = x[i] / (1 + exp(-x[i]))` over `n` f32 elements.
+    /// In place when `dst == x`.
+    Silu { x: TensorId, dst: TensorId, n: u32 },
     /// DeepSeek V4 compressor **pooling** — the shared core of both compressor variants
     /// (`deepseek4.cpp`'s `build_hca_compressed_kv_from_state` and
     /// `build_overlap_compressed_kv_from_state`). Each block collapses a `window` of cached KV rows
@@ -1542,6 +1579,9 @@ impl Op {
             Self::HyperConnectMix { .. } => "HyperConnectMix",
             Self::HyperConnectPre { .. } => "HyperConnectPre",
             Self::HyperConnectPost { .. } => "HyperConnectPost",
+            Self::HyperConnectPreGated { .. } => "HyperConnectPreGated",
+            Self::HyperConnectPostGated { .. } => "HyperConnectPostGated",
+            Self::Silu { .. } => "Silu",
             Self::CompressPool { .. } => "CompressPool",
             Self::GatedAct { .. } => "GatedAct",
             Self::GatedActFused { .. } => "GatedActFused",
@@ -1783,6 +1823,27 @@ impl Op {
                 on_read(residual);
                 on_read(post);
                 on_read(comb);
+                on_write(dst);
+            }
+            Self::HyperConnectPreGated { x, gate, dst, .. } => {
+                on_read(x);
+                on_read(gate);
+                on_write(dst);
+            }
+            Self::HyperConnectPostGated {
+                x,
+                residual,
+                inject,
+                dst,
+                ..
+            } => {
+                on_read(x);
+                on_read(residual);
+                on_read(inject);
+                on_write(dst);
+            }
+            Self::Silu { x, dst, .. } => {
+                on_read(x);
                 on_write(dst);
             }
             Self::CompressPool {
@@ -2257,6 +2318,27 @@ impl Op {
                 r(residual);
                 r(post);
                 r(comb);
+                w(dst);
+            }
+            Self::HyperConnectPreGated { x, gate, dst, .. } => {
+                r(x);
+                r(gate);
+                w(dst);
+            }
+            Self::HyperConnectPostGated {
+                x,
+                residual,
+                inject,
+                dst,
+                ..
+            } => {
+                r(x);
+                r(residual);
+                r(inject);
+                w(dst);
+            }
+            Self::Silu { x, dst, .. } => {
+                r(x);
                 w(dst);
             }
             Self::CompressPool {

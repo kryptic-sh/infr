@@ -60,6 +60,7 @@ pub(super) fn replays(
         // trap as deepseek2 once hid behind a `sliding_window = 1` test model, where attending
         // only your own row IS the right answer.
         && !c.deepseek4
+        && !c.qwen4exp
         // A standalone f16 `WriteKv` has no dyn kernel: Vulkan replays an f16 K write only as
         // a fused rope/norm → WriteKv pair (`plan_kv_write`), including llama4's post-RoPE L2
         // norm chain. A NoPE layer (llama4's or smollm3's, `Config::is_nope_layer`) writes the

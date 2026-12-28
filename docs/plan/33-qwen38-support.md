@@ -418,6 +418,26 @@ before QSA.
 
 Q1 and Q2 can run side by side, and so can Q7 beside Q4 to Q6.
 
+**Stage C progress (Q0–Q3):**
+
+- **Q0:** Reference logits generated against `llama-debug`
+  `1.2.0-dev (build 13368, commit 7b923e60af)`, past `74e7f4465`.
+- **Q1:** Config parsing, shape checks, merged tensor splitting, inline MTP
+  skipping, and HC/GDN/attention/MoE/output-HC weight loading landed in
+  `infr-llama`.
+- **Q2:** Synthetic `qwen4exp` harness
+  (`crates/infr-llama/tests/synthetic_qwen4exp.rs`) and `llama.cpp` reference
+  fixture (`crates/infr-llama/tests/fixtures/synthetic_qwen4exp_llama_cpp.txt`)
+  added covering prompt lengths 1, 7, and 16, merged vs split equality, chunked
+  vs token-by-token row identity, inline MTP skip, and planted changes on HC,
+  GDN, attention, and shared-expert gates.
+- **Q3:** CPU main layers (`Op::HyperConnectPreGated`,
+  `Op::HyperConnectPostGated`, `Op::Silu`, sigmoid GDN output gate, gated
+  attention, MoE + shared expert, and `output_hc` head) landed with non-CPU
+  backends, PLE models, and context requests above 2051 refused; CPU logits
+  match `llama.cpp` within `7.2e-6` across `[1, 7, 16]`. Q4 (PLE), Q5 (Vulkan),
+  Q7 (QSA), and later slices remain open.
+
 **The synthetic files hold** at least 8 layers in the 3:1 pattern with PLE on
 the second, 4 streams, value heads at 2x and 3x of the key heads, 2 KV heads, a
 head dim above the rotary width, a QSA budget of 16 to 32 tokens so that blocks

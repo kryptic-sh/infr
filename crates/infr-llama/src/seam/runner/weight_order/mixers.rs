@@ -33,7 +33,7 @@ pub(super) fn upload_attn_projections(up: &mut Uploader<'_>, l: usize) -> AResul
 /// `qkv_bias` guard excludes no mixer and the `qk_norm` guard does not exclude V4.
 pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
-    let is_delta = c.is_qwen35_delta_layer(l);
+    let is_delta = c.is_qwen35_delta_layer(l) || c.is_qwen4exp_delta_layer(l);
     let is_sc = c.is_shortconv_layer(l);
     let is_mla = c.deepseek2;
     let is_dsv4 = c.deepseek4;

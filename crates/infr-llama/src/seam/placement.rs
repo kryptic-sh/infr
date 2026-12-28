@@ -163,7 +163,7 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
     // Plus its attention's `qg`, which every arch declares but only this one reads: qwen35
     // interleaves q and gate in one projection, so `qg` is DOUBLE the q width and the
     // umbrella's n_embd term does not cover it.
-    let deltanet = if cfg.qwen35 {
+    let deltanet = if cfg.qwen35 || cfg.qwen4exp {
         4 * (2 * cfg.q35_conv_channels()
             + cfg.ssm_d_inner
             + 2 * cfg.q35_num_k_heads() * cfg.q35_head_k_dim()
@@ -226,7 +226,7 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
         .saturating_mul(max_qrow)
         // qwen35 keeps `qg` (`[rows, 2*max_qrow]`) live across `Op::Attention` for the
         // post-attention sigmoid gate.
-        .saturating_add(if cfg.qwen35 {
+        .saturating_add(if cfg.qwen35 || cfg.qwen4exp {
             8u64.saturating_mul(max_qrow)
         } else {
             0
@@ -295,7 +295,7 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
         );
         (moe_internals.saturating_add(extra), routing)
     });
-    let dn_phase = if cfg.qwen35 {
+    let dn_phase = if cfg.qwen35 || cfg.qwen4exp {
         // DeltaNet mixer internals (excluding `qg`, which belongs to `attn_phase`).
         let dn_mixer = 4u64.saturating_mul(
             (2 * cfg.q35_conv_channels()
@@ -309,9 +309,9 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
         0
     };
     let sc_phase = rows.saturating_mul(shortconv as u64);
-    let dn_transient = if cfg.qwen35 && rows > 1 {
+    let dn_transient = if (cfg.qwen35 || cfg.qwen4exp) && rows > 1 {
         let n_dn = (0..cfg.n_layer)
-            .filter(|&l| cfg.is_qwen35_delta_layer(l))
+            .filter(|&l| cfg.is_qwen35_delta_layer(l) || cfg.is_qwen4exp_delta_layer(l))
             .count() as u64;
         let nk = cfg.q35_num_k_heads() as u64;
         let kd = cfg.q35_head_k_dim() as u64;

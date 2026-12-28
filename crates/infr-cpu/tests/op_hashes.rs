@@ -1069,6 +1069,43 @@ fn hyper_cases() -> Vec<Case> {
         n_embd: ne as u32,
     }));
 
+    let mut c = Case::new("HyperConnectPreGated");
+    let x = c.input_f32(vec![rows, hc, ne], 150);
+    let gate = c.input_f32(vec![rows, hc, ne], 151);
+    let dst = c.output(vec![rows, ne], DType::F32);
+    v.push(c.push(Op::HyperConnectPreGated {
+        x,
+        gate,
+        dst,
+        rows: rows as u32,
+        hc: hc as u32,
+        n_embd: ne as u32,
+    }));
+
+    let mut c = Case::new("HyperConnectPostGated");
+    let x = c.input_f32(vec![rows, ne], 152);
+    let residual = c.input_f32(vec![rows, hc, ne], 153);
+    let inject = c.input_f32(vec![rows, hc], 154);
+    let dst = c.output(vec![rows, hc, ne], DType::F32);
+    v.push(c.push(Op::HyperConnectPostGated {
+        x,
+        residual,
+        inject,
+        dst,
+        rows: rows as u32,
+        hc: hc as u32,
+        n_embd: ne as u32,
+    }));
+
+    let mut c = Case::new("Silu");
+    let x = c.input_f32(vec![rows, ne], 155);
+    let dst = c.output(vec![rows, ne], DType::F32);
+    v.push(c.push(Op::Silu {
+        x,
+        dst,
+        n: (rows * ne) as u32,
+    }));
+
     let (blocks, window, ne) = (3usize, 4usize, 8usize);
     let mut c = Case::new("CompressPool");
     let values = c.input_f32(vec![blocks, window, ne], 59);
@@ -1662,6 +1699,9 @@ fn op_name(op: &Op) -> &'static str {
         Op::HyperConnectMix { .. } => "HyperConnectMix",
         Op::HyperConnectPre { .. } => "HyperConnectPre",
         Op::HyperConnectPost { .. } => "HyperConnectPost",
+        Op::HyperConnectPreGated { .. } => "HyperConnectPreGated",
+        Op::HyperConnectPostGated { .. } => "HyperConnectPostGated",
+        Op::Silu { .. } => "Silu",
         Op::CompressPool { .. } => "CompressPool",
         Op::LightningIndexer { .. } => "LightningIndexer",
         Op::GatedAct { .. } => "GatedAct",
@@ -1696,7 +1736,7 @@ fn op_name(op: &Op) -> &'static str {
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 46;
+const OP_VARIANTS: usize = 49;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -1858,6 +1898,9 @@ const EXPECTED: &[(&str, u64)] = &[
     ("HyperConnectMix head", 0xebc31bdf6121f4a3),
     ("HyperConnectPre", 0x408fe1ed03183ef2),
     ("HyperConnectPost", 0x80b00d97e9ab8a99),
+    ("HyperConnectPreGated", 0x4bd2eed2366360ba),
+    ("HyperConnectPostGated", 0xc76345fe2fa03e04),
+    ("Silu", 0x0316bcb0a8d52f1a),
     ("CompressPool", 0x02de0a1248a5cb3b),
     ("GatherRows", 0xd292f25f2bdda8ee),
     ("GatedAct Silu clamp None", 0x67bb2a472166fa61),

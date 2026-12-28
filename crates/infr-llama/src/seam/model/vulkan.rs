@@ -134,7 +134,7 @@ impl SeamModel {
         dev: Option<usize>,
         max_ctx: usize,
     ) -> Result<DenseVulkanSession> {
-        crate::seam::runner::refuse_unimplemented_arch(&self.cfg)?;
+        crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "vulkan")?;
         let max_ctx = self.session_ctx(max_ctx);
         let vk = open_backend(dev, self.ecfg.clone())?;
         // The fit may pin this session's prefill chunk, so it runs under THIS session's
@@ -181,7 +181,7 @@ impl SeamModel {
     /// VRAM budget clamps its own default context — a session on the weak iGPU gets a window sized
     /// to the iGPU's memory, independent of the discrete card's.
     pub fn vulkan_session_default_on(&self, dev: Option<usize>) -> Result<DenseVulkanSession> {
-        crate::seam::runner::refuse_unimplemented_arch(&self.cfg)?;
+        crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "vulkan")?;
         let vk = open_backend(dev, self.ecfg.clone())?;
         // The clamp may pin this session's prefill chunk — do it under THIS session's placement
         // scope so the decision lands on its own pins, not a process-global cell.

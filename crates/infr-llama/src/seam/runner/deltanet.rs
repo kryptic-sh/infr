@@ -175,11 +175,14 @@ pub(super) fn emit_deltanet(
         eps: 1e-6,
         src_stride: if delta_strided { q35_cc as u32 } else { 0 },
     });
-    // silu-gated RMSNorm per v-head: rmsnorm(out, ssm_norm) then * silu(z). Fused into
-    // ONE dispatch when the backend supports it (see `fuse_gated_rmsnorm`'s doc) — the
-    // split form's GatedAct reads QkNorm's freshly-written `dn_out`, a real
-    // read-after-write hazard the fusion removes.
-    if fuse_gated_rmsnorm {
+    // Gated RMSNorm per v-head: rmsnorm(out, ssm_norm) then * act(z). qwen35 uses SiLU (which
+    // `Op::GatedRmsNorm` fuses into one dispatch when supported); qwen4exp uses Sigmoid.
+    let gdn_gate_act = if c.qwen4exp {
+        Activation::Sigmoid
+    } else {
+        Activation::Silu
+    };
+    if fuse_gated_rmsnorm && gdn_gate_act == Activation::Silu {
         g.push(Op::GatedRmsNorm {
             x: dn_out,
             weight: dw.ssm_norm,
@@ -207,7 +210,7 @@ pub(super) fn emit_deltanet(
             dst: dn_out,
             rows: batch as u32,
             nff: (q35_nv * q35_vd) as u32,
-            act: Activation::Silu,
+            act: gdn_gate_act,
             up_off: 0,
             up_stride: 0,
             gate_stride: 0,

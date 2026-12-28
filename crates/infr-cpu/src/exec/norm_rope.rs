@@ -996,6 +996,95 @@ impl CpuBackend {
         rc.set(vals, dst.0 as usize, out);
         Ok(())
     }
+
+    pub(super) fn op_hyper_connect_pre_gated(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx { vals, rc, .. } = cx;
+        let Op::HyperConnectPreGated {
+            x,
+            gate,
+            dst,
+            rows,
+            hc,
+            n_embd,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::HyperConnectPreGated` here")
+        };
+        let (rows, hc, ne) = (rows as usize, hc as usize, n_embd as usize);
+        ensure!(hc >= 1, "cpu Op::HyperConnectPreGated: hc must be >= 1");
+        let xs = &vals[x.0 as usize];
+        let gs = &vals[gate.0 as usize];
+        let need = rows * hc * ne;
+        ensure!(
+            xs.len() >= need && gs.len() >= need,
+            "cpu Op::HyperConnectPreGated: x ({}) / gate ({}) too small for {rows}x{hc}x{ne}",
+            xs.len(),
+            gs.len()
+        );
+        let inv_hc = 1.0f32 / hc as f32;
+        let mut out = rc.for_overwrite(rows * ne);
+        self.pool().for_chunks_mut(&mut out, ne, 1, &|t, o| {
+            fusion::with_row_buf(ne, |sig| {
+                for h in 0..hc {
+                    let off = (t * hc + h) * ne;
+                    let xr = &xs[off..off + ne];
+                    sig.copy_from_slice(&gs[off..off + ne]);
+                    math::sigmoid_slice(sig);
+                    if h == 0 {
+                        for i in 0..ne {
+                            o[i] = xr[i] * sig[i];
+                        }
+                    } else {
+                        for i in 0..ne {
+                            o[i] += xr[i] * sig[i];
+                        }
+                    }
+                }
+            });
+            for v in o.iter_mut() {
+                *v *= inv_hc;
+            }
+        });
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
+
+    pub(super) fn op_hyper_connect_post_gated(&self, cx: ExecCtx<'_>, op: &Op) -> Result<()> {
+        let ExecCtx { vals, rc, .. } = cx;
+        let Op::HyperConnectPostGated {
+            x,
+            residual,
+            inject,
+            dst,
+            rows,
+            hc,
+            n_embd,
+        } = *op
+        else {
+            unreachable!("`exec_op` sends only `Op::HyperConnectPostGated` here")
+        };
+        let (rows, hc, ne) = (rows as usize, hc as usize, n_embd as usize);
+        ensure!(hc >= 1, "cpu Op::HyperConnectPostGated: hc must be >= 1");
+        let xs = &vals[x.0 as usize];
+        let rs = &vals[residual.0 as usize];
+        let inj = &vals[inject.0 as usize];
+        ensure!(
+            xs.len() >= rows * ne && rs.len() >= rows * hc * ne && inj.len() >= rows * hc,
+            "cpu Op::HyperConnectPostGated: operand buffer too small for {rows}x{hc}x{ne}"
+        );
+        let mut out = rc.for_overwrite(rows * hc * ne);
+        self.pool().for_chunks_mut(&mut out, ne, 4, &|c, o| {
+            let (t, d) = (c / hc, c % hc);
+            let xr = &xs[t * ne..t * ne + ne];
+            let rr = &rs[c * ne..c * ne + ne];
+            let w = math::sigmoid(inj[t * hc + d]) * 2.0;
+            for i in 0..ne {
+                o[i] = rr[i] + xr[i] * w;
+            }
+        });
+        rc.set(vals, dst.0 as usize, out);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

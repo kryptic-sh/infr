@@ -969,7 +969,17 @@ impl Config {
         let qkv_bias = qkv_projection_biases(g, &arch, n_layer)?;
         let attn_output_bias = attn_output_biases(g, &arch, n_layer)?;
         // See `Config::faithful_ctx_limit`.
-        let ctx_limit = (llama4 && no_rope_step > 0).then_some(LLAMA4_ATTN_CHUNK - 1);
+        let ctx_limit = if llama4 && no_rope_step > 0 {
+            Some(LLAMA4_ATTN_CHUNK - 1)
+        } else if qwen4exp {
+            Some(if indexer_kpool > 0 {
+                (indexer_top_k + indexer_kpool - 1).min(2051)
+            } else {
+                2051
+            })
+        } else {
+            None
+        };
         let (attn_temp_scale, attn_temp_floor_scale) = cx.attn_temperature(n_ctx_train)?;
         let cfg = Self {
             n_layer,

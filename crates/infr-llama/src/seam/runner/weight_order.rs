@@ -6,7 +6,7 @@
 //! binds weights to the wrong handles, silently.
 use crate::Config;
 use crate::seam::BindWeight;
-use crate::seam::weights::{FfnW, HcTriple, LayerW, MixerW, MoeBiasW, MoeSharedW};
+use crate::seam::weights::{FfnW, HcTriple, LayerW, MixerW, MoeBiasW, MoeSharedW, Qwen4HcMixW};
 use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::graph::Graph;
@@ -80,9 +80,10 @@ pub(super) struct Declared {
     pub(super) weight_bufs: Vec<usize>,
     /// Per-layer handles for the graph's layer span, in layer order.
     pub(super) lw: Vec<LayerW>,
-    pub(super) w_out_norm: TensorId,
+    pub(super) w_out_norm: Option<TensorId>,
     pub(super) w_lm: TensorId,
     pub(super) hc_head: Option<HcTriple>,
+    pub(super) q4_hc_head: Option<Qwen4HcMixW>,
     pub(super) w_embd: Option<TensorId>,
     pub(super) w_ple: Option<TensorId>,
     pub(super) self_cond: SelfCond,
@@ -122,7 +123,8 @@ pub(super) struct Ones {
 struct PreFfnNorms {
     attn_sub_norm: Option<TensorId>,
     post_attn: Option<TensorId>,
-    ffn_norm: TensorId,
+    ffn_norm: Option<TensorId>,
+    q4_ffn_hc: Option<Qwen4HcMixW>,
 }
 
 /// What [`load_weights`] uploaded.
@@ -328,7 +330,7 @@ pub(super) fn declare_weights(
     }
     // The model-wide weights are uploaded after every layer's.
     d.next = cx.layout.layers.last().map_or(0, |slots| slots.end);
-    let (w_out_norm, w_lm, hc_head) = declare_head(&mut d);
+    let (w_out_norm, w_lm, hc_head, q4_hc_head) = declare_head(&mut d);
     let (w_embd, w_ple) = declare_gather_tables(&mut d, w_lm);
     let self_cond = declare_self_cond(&mut d);
     let (mp_w, pn_w) = declare_per_layer_projection(&mut d);
@@ -360,6 +362,7 @@ pub(super) fn declare_weights(
         w_out_norm,
         w_lm,
         hc_head,
+        q4_hc_head,
         w_embd,
         w_ple,
         self_cond,
@@ -375,14 +378,34 @@ pub(super) fn declare_weights(
 
 // ── one layer ────────────────────────────────────────────────────────────────────────────────
 
+fn upload_q4_hc(up: &mut Uploader<'_>, l: usize, stem: &str) -> AResult<()> {
+    for suffix in ["norm", "down", "up", "inject"] {
+        up.wload_layer(l, &format!("{stem}_{suffix}.weight"))?;
+    }
+    Ok(())
+}
+
+fn declare_q4_hc(d: &mut Declarer<'_>, with_inject: bool) -> Qwen4HcMixW {
+    Qwen4HcMixW {
+        norm: d.wpush(),
+        down: d.wpush(),
+        up: d.wpush(),
+        inject: with_inject.then(|| d.wpush()),
+    }
+}
+
 fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     let c = up.cx.c;
-    up.wload_layer(l, "attn_norm.weight")?;
+    if c.qwen4exp {
+        upload_q4_hc(up, l, "hc_attn")?;
+    } else {
+        up.wload_layer(l, "attn_norm.weight")?;
+    }
     if c.deepseek2 {
         upload_mla(up, l)?;
     } else if c.deepseek4 {
         upload_dsv4(up, l)?;
-    } else if c.is_qwen35_delta_layer(l) {
+    } else if c.is_qwen35_delta_layer(l) || c.is_qwen4exp_delta_layer(l) {
         upload_delta_net(up, l)?;
     } else if c.is_shortconv_layer(l) {
         upload_short_conv(up, l)?;
@@ -398,13 +421,17 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
 
 fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
     let c = d.cx.c;
-    let attn_norm = d.wpush();
+    let (attn_norm, q4_attn_hc) = if c.qwen4exp {
+        (None, Some(declare_q4_hc(d, true)))
+    } else {
+        (Some(d.wpush()), None)
+    };
     let (mixer, hc) = if c.deepseek4 {
         let (mixer, hc) = declare_dsv4(d, l);
         (MixerW::Dsv4(mixer), Some(hc))
     } else if c.deepseek2 {
         (MixerW::Mla(declare_mla(d)), None)
-    } else if c.is_qwen35_delta_layer(l) {
+    } else if c.is_qwen35_delta_layer(l) || c.is_qwen4exp_delta_layer(l) {
         (MixerW::DeltaNet(declare_delta_net(d)), None)
     } else if c.is_shortconv_layer(l) {
         (MixerW::ShortConv(declare_short_conv(d)), None)
@@ -415,7 +442,9 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
         attn_sub_norm,
         post_attn,
         ffn_norm,
+        q4_ffn_hc,
     } = declare_pre_ffn_norms(d, l);
+    let q4_hc = q4_attn_hc.zip(q4_ffn_hc);
     let ffn = declare_ffn(d, l);
     let (ffn_sub_norm, post_ffw) = declare_post_ffn(d);
     let [pl_inp_gate, pl_proj, pl_post_norm] = declare_per_layer_input(d);
@@ -423,6 +452,7 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
         attn_norm,
         mixer,
         hc,
+        q4_hc,
         attn_sub_norm,
         post_attn,
         ffn_norm,
@@ -450,6 +480,9 @@ fn upload_pre_ffn_norms(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     if c.sandwich_norm {
         up.wload_layer(l, "post_attention_norm.weight")?;
     }
+    if c.qwen4exp {
+        return upload_q4_hc(up, l, "hc_ffn");
+    }
     // qwen35 (on BOTH layer kinds) and gpt-oss name their post-mixer/pre-FFN norm
     // `post_attention_norm.weight` (not `ffn_norm.weight`) — same role (`lw.ffn_norm`),
     // different tensor name.
@@ -465,11 +498,16 @@ fn declare_pre_ffn_norms(d: &mut Declarer<'_>, l: usize) -> PreFfnNorms {
     let c = d.cx.c;
     let attn_sub_norm = (c.sub_norm && !c.is_qwen35_delta_layer(l)).then(|| d.wpush());
     let post_attn = c.sandwich_norm.then(|| d.wpush());
-    let ffn_norm = d.wpush();
+    let (ffn_norm, q4_ffn_hc) = if c.qwen4exp {
+        (None, Some(declare_q4_hc(d, true)))
+    } else {
+        (Some(d.wpush()), None)
+    };
     PreFfnNorms {
         attn_sub_norm,
         post_attn,
         ffn_norm,
+        q4_ffn_hc,
     }
 }
 

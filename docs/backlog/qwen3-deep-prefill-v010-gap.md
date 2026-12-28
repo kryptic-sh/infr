@@ -1,4 +1,4 @@
-# Qwen3-1.7B `pp512@d16384` is 4% behind v0.10.0 on the RX 7900 XTX
+# Qwen3-1.7B `pp512@d16384` is 4% to 5% behind v0.10.0 on the RX 7900 XTX
 
 2026-12-27.
 

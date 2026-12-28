@@ -100,10 +100,9 @@ categories.
 
 ### Precedent at this exact size
 
-Backlog **[`submit-cap-ratchet`](../backlog/submit-cap-ratchet.md)** benched
-**Qwen3.6-27B Q4_K_M** — same `qwen35` family, same parameter scale, dense — end
-to end, including the Vulkan submit splitter. The 27 B-scale loading, streaming
-and kernel paths are not speculative here.
+An August run benched **Qwen3.6-27B Q4_K_M** — same `qwen35` family, same
+parameter scale, dense — end to end, including the Vulkan submit splitter. The
+27 B-scale loading, streaming and kernel paths are not speculative here.
 
 ### What Stage A actually has to do
 

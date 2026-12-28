@@ -29,7 +29,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [SiLU and GELU return NaN at negative infinity](silu-gelu-negative-infinity.md)
 - [SmolLM3's tool definitions are dropped silently](smollm3-tools-dropped.md)
 - [Stuck grammars: status codes to confirm, runner path untested](stuck-grammar.md)
-- [The dispatch-cap ratchet is one-way and arms on one sample](submit-cap-ratchet.md)
 - [What the GPU tolerance gate (`testing/gpu-tolerance.md`) cannot see, and left](tolerance-gate-blind-spots.md)
 - [Tolerance rows are keyed by file name](tolerance-rows-by-content.md)
 - [The top-word check where the reference itself is undecided](top-word-check-undecided-reference.md)
@@ -124,6 +123,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 ## Vulkan kernels and performance
 
 - [Short static forwards: what is left of the planning cost](arena-plan-every-forward.md)
+- [What `infr compare` and `infr bench` leave open](compare-and-bench-left.md)
 - [`infr compare`: other ways to one state at depth, and short prompts](compare-depth-state.md)
 - [The `llama-bench` workload decodes unchained on a GPU](bench-fed-decode-chain.md)
 - [Ternary-Bonsai-2-2B's attention is a third of its deep prefill on the RX 9060 XT](bonsai2-attention-at-depth.md)
@@ -182,7 +182,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Values can now be tuned per architecture; a per-kernel subgroup width only for converted kernels](per-architecture-tuning-left.md)
 - [Review findings on the PR 105 to 107 follow-ups, not yet fixed](pr-followup-review-findings.md)
 - [What the packed Q4_K header load left](q4k-packed-metadata-left.md)
-- [Qwen3-1.7B `pp512@d16384` is 4% behind v0.10.0 on the RX 7900 XTX](qwen3-deep-prefill-v010-gap.md)
+- [Qwen3-1.7B `pp512@d16384` is 4% to 5% behind v0.10.0 on the RX 7900 XTX](qwen3-deep-prefill-v010-gap.md)
 - [Qwen35 resume and the ring guard: what is left](qwen35-resume-ring-guard.md)
 - [Qwen3.6-35B prefill trails llama.cpp on the RX 7900 XTX](qwen36-deep-prefill-xtx.md)
 - [Two buffers of a `Recorder` call can be swapped unnoticed](recorder-arg-structs.md)
@@ -200,6 +200,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Split-K prefill partials pass `maxStorageBufferRange` at about 131k keys on the 512 chunk](split-k-partials-binding-range.md)
 - [Vulkan streamed prefill and the default decode GEMV, 2026-11-13 read](streamed-prefill-gemv-read-left.md)
 - [The specialized subgroup GEMV: GCN, and width 8 on the Xe1](subgroup-gemv-widths.md)
+- [Decode gets a submit cap of its own](submit-cap-ratchet.md)
 - [The XTX and Raphael cells still behind llama.cpp, and the owed reruns](tunable-shape-cells-behind.md)
 - [Research kernels for hardware no maintainer has](untested-hardware-kernels.md)
 - [Without cooperative matrices, IQ2_XXS, IQ2_XS and IQ3_XXS prefill row by row](vulkan-codebook-prefill-tiles.md)
@@ -236,6 +237,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## Intel and NVIDIA GPUs
 
+- [The Arc A750 deep in a long context](a750-deep-context.md)
 - [Mesa folds an f16 round trip back to f32](anv-f16-round-trip-fold.md)
 - [What the budget ceiling left on the Intel iGPU](anv-uma-budget-guard.md)
 - [The one-head replay build of `attn_decode` is slow at depth on ANV](decode-attention-replay-anv.md)
@@ -430,6 +432,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [`cargo clippy -p infr-core` warned that `infr-prof` is unused](infr-prof-unused-warning.md)
 - [Int8 tests that expect a measured AMD card or a variable](int8-tests-other-cards.md)
 - [The llama.cpp logit check passes a wrong ERNIE graph](llama-debug-oracle-bounds.md)
+- [Tests that capture the log each do it their own way](log-capture-helpers.md)
 - [CI's macOS `glslc` install has no cached fallback](macos-glslc-not-cached.md)
 - [Model tests can still pass without their model](model-tests-pass-without-model.md)
 - [The recipe for a MoE port lacks the test that catches a wrong router](moe-port-token-test.md)
@@ -439,6 +442,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Consolidate the performance docs](perf-docs-consolidation.md)
 - [Plan a pipeline cache that survives a shader edit](pipeline-cache-per-shader.md)
 - [The publish job lists its crates by hand](publish-crates-hand-list.md)
+- [A template test hits the render limit on a busy machine](render-worker-test-time-limit.md)
 - [Code no review has read](review-coverage-gaps.md)
 - [The row-major split-K builds are not tested above head size 128, nor without the head-size specialization](rows-x-head-size-untested.md)
 - [Compile only the shaders whose inputs changed](shader-incremental-build.md)

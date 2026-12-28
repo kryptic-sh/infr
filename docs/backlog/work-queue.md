@@ -1,24 +1,20 @@
 # Priority order and per-machine queues
 
-2026-12-27.
+2026-12-28.
 
 Read this first when picking up the project. Replace it, do not append to it,
 whenever the queue changes.
 
-**Open batch** (since `17e7cf1b0`): every machine ran the full round on
-`dbc3dd9a1`. Since then the tree gained the fixes for the slower short prompts
-(byte-range barriers, cached kernel admissions, the row limit of the fused
-norm), which each machine checks with a short round, the fix for GGUF files of
-llama.cpp 1.2.0 and later, docs, and test-only tolerance changes (removed
-known-defect entries, and `Int8` rows for the Bonsai `PTQ1_0` and `Q1_0`
-models). v0.11.0 follows once those checks are through. gemma-3-1b's red cells
-on the Raphael and the RX 7900 XTX don't hold it: they are documented as
-unstable ([`gpu-tolerance.md`](../testing/gpu-tolerance.md), "How far one ulp
-moves the 33-token prompt"). The two Bonsai gates pass with their new rows on
-the RX 7900 XTX and mxaddict-pc's Raphael; the other cards still owe them
-([`run-decode-other-drivers`](run-decode-other-drivers.md)), and the RX 9060 XT
-under RADV is expected to stay red on `Q1_0`
-([`rdna4-q1-float-row`](rdna4-q1-float-row.md)).
+**Open batch**, since the v0.11.0 commit `0318157fa`, the last one with a green
+full gate. It closes with the latent attention's tolerance gate and #203, which
+change the fingerprint of every cached CPU reference: they land together, and
+then every machine runs the full round once. No release from `main` before that,
+except for an urgent fix, which is cut from the tag.
+
+Known red, and not from this batch: gemma-3-1b on the Raphael and the RX 7900
+XTX, documented as unstable ([`gpu-tolerance.md`](../testing/gpu-tolerance.md),
+"How far one ulp moves the 33-token prompt"); `Q1_0` on the RX 9060 XT under
+RADV ([`rdna4-q1-float-row`](rdna4-q1-float-row.md)).
 
 **Priority (owner, 2026-12-26).** Accuracy defects first, then the model
 families, in the order of "Post-perf model priority order" in
@@ -39,8 +35,7 @@ free machine takes its highest item.
      [`flash-fold-fresh-acc-spread`](flash-fold-fresh-acc-spread.md);
    - unblocking these: plan 23's S9 (`intel/tolerance-stack`, not on `main`),
      then plan 41's S1 verification and S2a.
-2. **Models.** After v0.11.0 (it moves output bits, so every tolerance row
-   reruns), the GPU fix for large activations
+2. **Models.** `gpt-oss` (plan 58), under way; the GPU fix for large activations
    ([`gpu-large-activation-overflow`](gpu-large-activation-overflow.md)), then
    plan 52's S2 and the rest of the plan README's order.
 3. **Speed gaps** (worst cells are in each `docs/perf/devices/` page's lagging
@@ -67,7 +62,7 @@ free machine takes its highest item.
       ([`xe-anv-register-spills`](xe-anv-register-spills.md));
    6. a wide `lm_head` at 2 to 4 rows (`vulkan-float-prefill-gaps`).
 
-**After the v0.11.0 work:** [`q2-warp-prefill-gemm`](q2-warp-prefill-gemm.md).
+**When a coder is free:** [`q2-warp-prefill-gemm`](q2-warp-prefill-gemm.md).
 
 **Beside the model work** (owner, 2026-12-26):
 [plan 59](../plan/59-serve-api.md), the OpenAI and Anthropic APIs in
@@ -86,9 +81,9 @@ of coders is a start: each session adjusts it to what its machine carries.
 
 **Queues, in order.**
 
-- **mxaddict-pc** (RX 7900 XTX and Raphael; orchestrator): the release round and
-  the cut; the import layout; the port of plan 23's S9 switch;
-  `qwen3-deep-int8-kl-mean`, `qwen3-ub32-prefill-rdna3`, the XTX's S9 switch;
+- **mxaddict-pc** (RX 7900 XTX and Raphael; orchestrator): the import layout;
+  the port of plan 23's S9 switch; `qwen3-deep-int8-kl-mean`,
+  `qwen3-ub32-prefill-rdna3`, the XTX's S9 switch;
   [`rmsnorm-q8-wide-sum-order`](rmsnorm-q8-wide-sum-order.md) and
   [`flash-fold-fresh-acc-spread`](flash-fold-fresh-acc-spread.md);
   [`gpu-large-activation-overflow`](gpu-large-activation-overflow.md), then

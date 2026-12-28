@@ -1,36 +1,20 @@
-# The dispatch-cap ratchet is one-way and arms on one sample
+# Decode gets a submit cap of its own
 
-2026-08-03.
+2026-12-28.
 
-Waiting on the owner.
+**Tag:** vulkan · dispatch · **Kind:** performance · **Decided by the owner,
+2026-12-28**
 
-**Tag:** vulkan · dispatch · **Kind:** decision (performance trade-off) ·
-**Severity:** low
+`observe_forward` lowers the dispatch cap for good after one slow submit. That
+is right for prefill, but decode shares the cap: a card that armed it during a
+long prompt also loses chained decode (`max_decode_chain` falls to 1), although
+its decode submits were never slow.
 
-`observe_forward`'s in-code rationale is that the cap ratchets down by design
-and arms on a single sample, with a warning. The trade-off: a fast integrated
-GPU stays at cap 128 for good, and one noisy forward permanently arms a discrete
-card, which also collapses `max_decode_chain` to 1 and loses chained decode, a
-performance cliff. Whether to add recovery is the owner's call.
-
-- **Evidence:** inferred from reading `observe_forward` and `next_submit_cap`;
-  not measured.
-- **Proposed test (not written):** only for a changed design: drive
-  `observe_forward` with one slow sample followed by many fast ones and assert
-  the cap recovers. It contradicts today's design.
-- **Origin:** found by the production dispatch review (2026-12-08, `main` at
-  `cbc06bf3`); the bench runner (`docs/internals/dispatch.md`) does not change
-  it.
-
-In August one 1633-dispatch depth fill of Qwen3.6-27B at d4096 took about 1.01 s
-and armed the splitter for the timed forwards after it, in 3 of 3 processes;
-Qwen3-30B-A3B and gemma-3-12b armed it on their longest prefills. The splitter
-then judged wall time; since `2908e528` it judges GPU time, so whether it still
-arms is not known. Measure first: the same cells, reading `submit_cap` from
-`infr bench --json`, and the cost against `INFR_SUBMIT_DISPATCHES=0`, which was
-never measured. Options: (a) leave it; (b) leave the untimed depth fill out of
-`observe_forward`, which changes the watchdog's protection on an iGPU
-(`docs/backends/igpu.md`); (c) raise `SUBMIT_DANGER_NS`; (d) require two
-samples, or let the cap recover.
-
-Recommendation (not an answer): keep it, and measure two samples.
+- **Decided:** decode keeps a cap of its own, lowered only by what decode
+  submits measure. Prefill keeps its small pieces and its one-way ratchet.
+- **Who:** the contributor who measured it on the Arc A750 sends it as a small
+  pull request of its own.
+- **Evidence:** on that card the taller prefill chunk of 30b367d2e arms the
+  splitter, and replies deep in a long context are about 2% slower on one model.
+- **Test it needs:** a slow prefill submit followed by fast decode submits
+  leaves the decode cap alone; a slow decode submit still lowers it.

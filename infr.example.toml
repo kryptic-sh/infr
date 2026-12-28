@@ -513,6 +513,12 @@ replay = true # false records no decode replay tape
 # "mmv_mrow.max_m" = 16
 # "mmv_mrow.wide_out_f_max" = 65536
 # "mmv_mrow.m16_wide_out_f_max" = 65536
+# Lanes of the subgroup the int8 multi-row GEMV's builds past eight rows are pinned
+# to in ordinary batches: 4, 8, 16, 32 or 64, one the device can pin. Decode, verify
+# batches, the builds up to eight rows and the row-tile builds keep device.sg_pref. Default: what
+# device.sg_pref resolves to; 8 on integrated Intel Xe1 under Mesa ANV; 64 on
+# wave64-only devices and under force_wave64.
+# "mmv_mrow.m16_width" = 16
 # Whether ordinary (non-verify) prefill of a weight format may take the int8
 # multi-row GEMV. Unqualified ("mmv_mrow.prefill_int8") sets every format.
 # Default: true for all 14 formats.

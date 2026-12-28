@@ -569,13 +569,14 @@ outputs/WG), or `k16_nr2` (2x16 K-lanes/output, 4 outputs/WG).
 
 `mmv_mrow.min_elems`, `mmv_mrow.min_m`, `mmv_mrow.narrow_max_m`,
 `mmv_mrow.max_m`, `mmv_mrow.max_out_f`, `mmv_mrow.wide_out_f_max`, and
-`mmv_mrow.m16_wide_out_f_max` set the entry gates and band width ceilings for
-the multi-row GEMV (`native_mmv_mrow_*` for int8 on devices with an int8 dot,
-and `native_gemv_mrow` for float). A shape in the `2..=8` multi-row band that
-misses an int8 gate keeps the dequantizing float multi-row GEMV
-(`native_gemv_mrow`), while a shape outside its band (`m > narrow_max_m` with
-`out_f > wide_out_f_max` or `out_f > m16_wide_out_f_max`, or `m > max_m`) or in
-the `9..=16` band that misses an int8 gate falls through to the tiled GEMM.
+`mmv_mrow.m16_wide_out_f_max` set the entry gates and band width ceilings (and
+`mmv_mrow.m16_width` the 16-row builds' subgroup width) for the multi-row GEMV
+(`native_mmv_mrow_*` for int8 on devices with an int8 dot, and
+`native_gemv_mrow` for float). A shape in the `2..=8` multi-row band that misses
+an int8 gate keeps the dequantizing float multi-row GEMV (`native_gemv_mrow`),
+while a shape outside its band (`m > narrow_max_m` with `out_f > wide_out_f_max`
+or `out_f > m16_wide_out_f_max`, or `m > max_m`) or in the `9..=16` band that
+misses an int8 gate falls through to the tiled GEMM.
 
 ### `mmv_mrow.enabled`
 
@@ -667,6 +668,73 @@ every format.
 - **`mmv_mrow.m16`:** `bool`, default `true`. Enables the 16-row build of the
   multi-row GEMV (both int8 and f32) for the `9..=16` row band; `false` falls
   through to the tiled GEMM above eight rows.
+
+### `mmv_mrow.m16_width`
+
+- **Type / default:** `4`, `8`, `16`, `32`, `64`; the width `device.sg_pref`
+  resolves to (`64` on a wave64-only device), `8` on integrated Intel Xe1 under
+  Mesa ANV (row `intel-xe-lp-anv-integrated-mmv-mrow-m16-width`).
+
+The subgroup width of the int8 multi-row GEMV's builds past eight rows
+(`native_mmv_mrow_*_m16`) in ordinary batches, the full chunks of a long one
+included. A width the device cannot pin is refused, naming the key; native
+wave64 takes only `64`. Decode, every verify batch and every build up to eight
+rows keep `device.sg_pref`: a speculative verify batch's rows are scored against
+one-row decode's, and widths add the partial sums in different orders, so a
+16-row build at another width is not bit-identical. The row-tile builds
+(`native_mmv_mrow_q8_0_m16_rt` and `_rt_lo`, `mmv_mrow.untiled_int8` below),
+which serve batches past the bands, keep `device.sg_pref` too: their speed at
+another width has not been measured.
+
+Pinned to 16 lanes, the 16-row builds lose time on integrated Xe-LP, where ANV
+left to itself takes 8 (`INTEL_DEBUG=cs`). With the pin, Qwen3-0.6B `Q4_K_M`
+`pp16@d0` fell from 382.7 t/s on v0.10.0 to 296.7 at `5aa099387`
+(`infr bench -p 16 -n 0 -r 60`, first 20 dropped, two mirrored runs under
+`gatr perf`, 1-minute load 0.94). t/s at each width, Xe1 (Vulkan0), Mesa ANV
+26.3.1, `5aa099387` with a throwaway patch taking the width of every multi-row
+build from the environment, Q4_K_M, `infr bench -p N -n 0 -d D -r 36` (9 at
+d4096), first third of the reps dropped, mean of two runs per arm in mirrored
+order, under `gatr perf`; `driver` is the width left to ANV. llama.cpp was not
+measured for this table.
+
+| Model      | Cell       |    16 | driver |     8 |    32 |
+| ---------- | ---------- | ----: | -----: | ----: | ----: |
+| Qwen3-0.6B | pp4@d0     | 163.1 |  163.4 | 167.7 | 115.4 |
+| Qwen3-0.6B | pp8@d0     | 214.7 |  215.1 | 202.8 | 152.1 |
+| Qwen3-0.6B | pp12@d0    | 278.0 |  358.3 | 357.4 |  83.5 |
+| Qwen3-0.6B | pp16@d0    | 294.8 |  386.6 | 388.6 |  90.1 |
+| Qwen3-0.6B | pp8@d4096  |  90.2 |   90.2 |  87.4 |  75.6 |
+| Qwen3-0.6B | pp16@d4096 | 151.3 |  173.4 | 173.4 |  71.6 |
+| Qwen3-1.7B | pp4@d0     |  72.2 |   72.1 |  62.3 |  51.2 |
+| Qwen3-1.7B | pp8@d0     |  87.2 |   87.1 |  80.7 |  58.6 |
+| Qwen3-1.7B | pp12@d0    | 129.7 |  153.3 | 153.4 |  43.0 |
+| Qwen3-1.7B | pp16@d0    | 141.1 |  167.4 | 167.6 |  46.9 |
+| Qwen3-1.7B | pp8@d4096  |  56.1 |   56.2 |  53.2 |  42.4 |
+| Qwen3-1.7B | pp16@d4096 |  97.4 |  110.0 | 109.9 |  40.8 |
+| gemma-3-1b | pp4@d0     | 108.5 |  108.7 | 110.2 |  88.1 |
+| gemma-3-1b | pp8@d0     | 141.5 |  141.6 | 137.3 | 105.2 |
+| gemma-3-1b | pp12@d0    | 208.3 |  239.9 | 237.4 |  74.2 |
+| gemma-3-1b | pp16@d0    | 231.4 |  269.5 | 268.5 |  80.3 |
+| gemma-3-1b | pp8@d4096  | 106.8 |  107.0 | 105.9 |  85.3 |
+| gemma-3-1b | pp16@d4096 | 172.2 |  193.0 | 193.0 |  72.2 |
+
+The `pp4` and `pp8` columns were measured with every multi-row build at the
+width, so they are not what the parameter does: those rows stay at
+`device.sg_pref`. At 8 lanes `pp8` is slower there, and `pp4` is mixed.
+
+Decode stays at `device.sg_pref`. On this card Q4_K and Q6_K decode does not
+take this shader (row `intel-xe-lp-anv-integrated-gemv-kq-warp` picks
+`native_gemv_kq_warp`), so the Qwen3 models say nothing about its width, but
+gemma-3-1b's Q5_0 and Q8_0 weights do decode through it (58% of the decode's
+device time) and `tg128` is 2% slower with all rows at 8 (16 against 8 lanes: d0
+21.5 against 21.1 t/s, d4096 20.7 against 20.4).
+
+A discrete Xe1 card, an Arc A750 (Mesa ANV 26.3.3), shows no loss from the pin:
+Qwen3-0.6B Q4_K_M `pp16@d0`, `infr bench -p 16 -n 0 -r 20`, order old, new, new,
+old, v0.10.0 (the driver's choice) 1,477 and 1,403 t/s, `5aa099387` (pinned 16)
+1,468 and 1,448, 1.013 on average; load about 12 and the reps still climbed. So
+the row stays on the integrated class, and a discrete card gets one only after a
+measurement.
 
 ### `mmv_mrow.q4k_packed_meta`
 

@@ -13,6 +13,7 @@ use super::q8::{
     alloc_q8_lo_pooled, alloc_q8_pooled, quant_q8_pooled,
 };
 use super::*;
+use crate::recorder::MrowTie;
 
 /// The int8 activation scratch layout an `Op::Linear` consumer expects from `mmv_memo`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -495,7 +496,7 @@ fn mrow_route(
                 Some((memo_prev, *x, "mmvr")),
             )?;
             *mmv_memo = Some(MmvMemo::q8(*x, m, in_f, "mmvr", &q8));
-            rec.linear_mmv_mrow_at(
+            rec.linear_mmv_mrow_rows_at(
                 dt,
                 w.addr,
                 w_off,
@@ -504,9 +505,11 @@ fn mrow_route(
                 pool[&q8.sact].as_ref(),
                 None,
                 y,
+                0,
                 m,
                 in_f,
                 out_f,
+                MrowTie::of(graph.mtp_verify),
             );
             return Ok(true);
         }
@@ -571,7 +574,7 @@ fn mrow_route(
             Some((memo_prev, *x, "mmvr")),
         )?;
         *mmv_memo = Some(MmvMemo::q8(*x, m, in_f, "mmvr", &q8));
-        rec.linear_mmv_mrow_chunked_at(
+        rec.linear_mmv_mrow_chunks_at(
             dt,
             w.addr,
             w_off,
@@ -583,6 +586,7 @@ fn mrow_route(
             chunk,
             in_f,
             out_f,
+            MrowTie::of(graph.mtp_verify),
         );
         return Ok(true);
     }

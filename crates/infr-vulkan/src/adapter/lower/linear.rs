@@ -1,6 +1,7 @@
 //! `lower_op`'s arms for `Op::Linear`.
 
 use super::*;
+use crate::recorder::MrowTie;
 
 /// `dst = x · Wᵀ` — dispatch by weight dtype AND row count. Decode (m=1) uses the native
 /// GEMV (or f16 GEMV). Prefill (m>1) with a native-quant weight uses the TILED coopmat GEMM
@@ -315,7 +316,7 @@ fn fused_add_gemv(
                         Some((memo_prev, x, "mmvr")),
                     )?;
                     *mmv_memo = Some(MmvMemo::q8(x, m, in_f, "mmvr", &q8));
-                    rec.linear_mmv_mrow_at(
+                    rec.linear_mmv_mrow_rows_at(
                         dt,
                         w_addr,
                         0,
@@ -324,9 +325,11 @@ fn fused_add_gemv(
                         pool[&q8.sact].as_ref(),
                         Some(rr),
                         yf,
+                        0,
                         m,
                         in_f,
                         out_f,
+                        MrowTie::of(graph.mtp_verify),
                     );
                     return Ok(true);
                 }

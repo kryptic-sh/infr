@@ -9,7 +9,7 @@ them that state an order are held bit for bit by
 `int8_mmv_reproduces_its_order_bit_for_bit`, but not by the tolerance harness):
 
 - **In a slice of [retire-exact-tests](../plan/retire-exact-tests.md):** the
-  GEMV's other formats, its `_m16` and `_fuseq` builds, non-packed Q4_K and
+  GEMV's other formats, its `_fuseq` builds, non-packed Q4_K and
   `native_mmv_mw_*`, the wide `mmq` tile in seven formats, and the int8 coopmat
   GEMM's other formats, `_gfx12` builds and Q8_0 kernel
   (`native_gemm_i8cm_q8_0`, `_streamed`, `_rowscale`, the last through the

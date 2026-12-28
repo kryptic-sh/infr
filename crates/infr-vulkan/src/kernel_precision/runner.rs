@@ -55,6 +55,8 @@ pub(super) struct Run {
     pub(super) tags: Vec<DispatchTag>,
     /// The `(kernel, [gx, gy, gz])` grids dispatched during the run.
     pub(super) grids: crate::recorder::TestGrids,
+    /// The subgroup width of each `params.glsl` pipeline of a dispatched kernel.
+    pub(super) lanes: Vec<(&'static str, u32)>,
     /// Whether the device ran cooperative matrices for this run.
     pub(super) coopmat: bool,
     /// Whether the `gemm.cm8` GEMM can run: the parameter is on and the device was given the 8x8x16
@@ -234,8 +236,17 @@ fn run_linear_on(
     );
     let facts = &be.tuning_report().device;
     let fma_wide_plan = be.fma_wide_plan(m, k, n);
+    let kernels: std::collections::BTreeSet<&str> = grids.iter().map(|(name, _)| *name).collect();
+    let lanes = kernels
+        .into_iter()
+        .flat_map(|name| {
+            let built = be.built_kernel_params(name);
+            built.into_iter().map(move |p| (name, p.sg))
+        })
+        .collect();
     Some(Run {
         got,
+        lanes,
         tags: be.precision_log().tags(),
         grids,
         coopmat: be.caps().f16_coopmat(),

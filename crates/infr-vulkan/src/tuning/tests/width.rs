@@ -39,35 +39,74 @@ fn the_width_follows_sg_pref_and_takes_the_wave_on_wave64() {
     assert_eq!((t.gemv_sg_width, t.sg_pref), (8, 16));
 }
 
+/// Left alone, `mmv_mrow.m16_width` is `gemv_sg.width`'s default too, except on the device class a
+/// row gives 8 lanes (integrated Intel Xe1 under Mesa ANV), and a user's `sg_pref` carries over
+/// wherever no row or setting names the width.
+#[test]
+fn the_16_row_width_follows_sg_pref_except_on_integrated_xe1() {
+    let mut narrowed = Vec::new();
+    for (id, _) in fixtures() {
+        let facts = fixture(&id);
+        let r = resolve_fixture(&id, &Config::default());
+        let t = &r.tuning;
+        let want = if facts.wave64 { 64 } else { t.sg_pref };
+        if t.mmv_mrow_m16_width != want {
+            assert_eq!(t.mmv_mrow_m16_width, 8, "{id}");
+            narrowed.push(id);
+        }
+    }
+    assert_eq!(narrowed, ["intel-rplu-igpu-anv"]);
+    let off = resolve_with(
+        &fixture("intel-rplu-igpu-anv"),
+        &Config::default(),
+        &[],
+        None,
+    )
+    .unwrap();
+    assert_eq!(off.tuning.mmv_mrow_m16_width, off.tuning.sg_pref);
+    let arc = fixture("intel-arc-a770-anv");
+    for width in [16, 32] {
+        let t = set(&arc, &format!("device.sg_pref={width}"))
+            .unwrap()
+            .tuning;
+        assert_eq!(t.mmv_mrow_m16_width, width);
+    }
+    let r = set(&arc, "device.sg_pref=32").unwrap();
+    let (v, src) = value_of(&r, "mmv_mrow.m16_width");
+    assert_eq!(v, "32");
+    assert!(src.starts_with("follows device.sg_pref: "), "{src}");
+    let t = set(&arc, "mmv_mrow.m16_width=8").unwrap().tuning;
+    assert_eq!((t.mmv_mrow_m16_width, t.sg_pref), (8, 16));
+}
+
 /// A user's width the device cannot pin is refused, naming the key: there is no falling back to
 /// another width.
 #[test]
 fn a_users_unpinnable_width_is_refused() {
-    for (id, width, ok) in [
-        ("rx7900xtx-amdwin", 16, false),
-        ("rx7900xtx-amdwin", 64, true),
-        ("intel-arc-a770-anv", 64, false),
-        ("intel-arc-a770-anv", 8, true),
-        ("rx580-gcn-radv", 16, false),
-        ("rx580-gcn-radv", 32, false),
-        ("rx580-gcn-radv", 64, true),
-    ] {
-        match set(&fixture(id), &format!("gemv_sg.width={width}")) {
-            Ok(r) => {
-                assert!(ok, "{id}: {width} was accepted");
-                assert_eq!(r.tuning.gemv_sg_width, width, "{id}");
-            }
-            Err(e) => {
-                assert!(!ok, "{id}: {width} was refused: {e}");
-                assert!(e.contains("gemv_sg.width") && e.contains("lanes"), "{e}");
+    for key in ["gemv_sg.width", "mmv_mrow.m16_width"] {
+        for (id, width, ok) in [
+            ("rx7900xtx-amdwin", 16, false),
+            ("rx7900xtx-amdwin", 64, true),
+            ("intel-arc-a770-anv", 64, false),
+            ("intel-arc-a770-anv", 8, true),
+            ("rx580-gcn-radv", 16, false),
+            ("rx580-gcn-radv", 32, false),
+            ("rx580-gcn-radv", 64, true),
+        ] {
+            match set(&fixture(id), &format!("{key}={width}")) {
+                Ok(r) => {
+                    assert!(ok, "{id}: {key}={width} was accepted");
+                    assert_eq!(value_of(&r, key).0, width.to_string(), "{id}");
+                }
+                Err(e) => {
+                    assert!(!ok, "{id}: {key}={width} was refused: {e}");
+                    assert!(e.contains(key) && e.contains("lanes"), "{e}");
+                }
             }
         }
+        let e = set(&fixture("rx7900xtx-amdwin"), &format!("{key}=24")).unwrap_err();
+        assert!(e.contains(key) && e.contains("4|8|16|32|64"), "{e}");
     }
-    let e = set(&fixture("rx7900xtx-amdwin"), "gemv_sg.width=24").unwrap_err();
-    assert!(
-        e.contains("gemv_sg.width") && e.contains("4|8|16|32|64"),
-        "{e}"
-    );
 }
 
 /// A built-in row's width the device cannot pin is dropped and the default stands.
@@ -142,6 +181,7 @@ fn per_family_width_defaults_match_hardware_class() {
             (want, want, want),
             "narrow [{lo}, {hi}]"
         );
+        assert_eq!(t.mmv_mrow_m16_width, want, "narrow [{lo}, {hi}]");
         // Asking for 32 on a narrow-only device falls back to `want` for sg_pref and attn_mrows.
         let r = set(&narrow, "device.sg_pref=32,attn_mrows.subgroup=32").unwrap();
         assert_eq!(

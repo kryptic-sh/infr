@@ -67,6 +67,7 @@
 //! altered as the fault would alter what the GEMM reads, and score the output against the
 //! unaltered reference; neither edits a shader.
 
+use super::elementwise::backend;
 use super::moe::{FUSED, Floors, WRITTEN, conforming_floors, forms_note, order_figures};
 use super::{
     LONG_K, Lcg, LinearRun, N, Run, SAMPLED_ROWS, X_DECADES, assert_built_stems_are_cased,
@@ -105,7 +106,8 @@ mod reference;
 mod weight;
 
 use cases::{
-    DP4A_TUNE, I8CM_TUNE, Int8Case, MMQ_TUNE, MMV_O4_MAX_IN_F, cases_of, unreachable_reason,
+    DP4A_TUNE, I8CM_TUNE, Int8Case, M16_WIDTH_KEY, MMQ_TUNE, MMV_O4_MAX_IN_F, cases_of,
+    mmv_m16_cases, unreachable_reason,
 };
 pub(super) use cases::{MMV_N, MMV_TUNE, mmv_stem};
 pub(super) use exact::measure_int8_orders;
@@ -158,7 +160,11 @@ fn score_run(case: &Int8Case, run: &Run, x: &[f32], w: &[WBlock]) -> Result<Scor
 /// Run every case of the family `id` on this device and hold each to its bound. A family the
 /// device cannot reach is printed as skipped, with why.
 fn run_int8_family(id: &'static str) {
-    let cases = cases_of(id);
+    run_int8_cases(id, cases_of(id));
+}
+
+/// [`run_int8_family`] over `cases` of the family `id`.
+fn run_int8_cases(id: &'static str, cases: Vec<Int8Case>) {
     let mut device = String::new();
     let mut failures = Vec::new();
     let (mut worst, mut worst_rms) = (0.0f64, 0.0f64);
@@ -180,6 +186,9 @@ fn run_int8_family(id: &'static str) {
         let Some(r) = r else {
             panic!("{id}: no device opened for `{}`", case.label());
         };
+        if let Err(why) = built_as_pinned(case, &r) {
+            failures.push(format!("{}: {why}", case.label()));
+        }
         match score_run(case, &r, &x, &w) {
             Ok(Scored {
                 score,
@@ -216,6 +225,59 @@ fn run_int8_family(id: &'static str) {
 #[ignore = "requires a Vulkan GPU"]
 fn int8_mmv_matches_its_emulation() {
     run_int8_family("int8_mmv");
+}
+
+/// Whether a sixteen-row case that pins its lanes dispatched a pipeline built at them.
+fn built_as_pinned(case: &Int8Case, r: &Run) -> Result<(), String> {
+    let pin = case.tune.iter().find(|(key, _)| *key == M16_WIDTH_KEY);
+    let Some((_, want)) = pin else {
+        return Ok(());
+    };
+    let built: Vec<u32> = r
+        .lanes
+        .iter()
+        .filter(|(kernel, _)| *kernel == case.stem)
+        .map(|(_, lanes)| *lanes)
+        .collect();
+    if built.len() == 1 && built[0].to_string() == *want {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} built at {built:?} lanes, not {want}",
+            case.stem
+        ))
+    }
+}
+
+/// The sixteen-row builds at 8 lanes, whose partials add in another order than at 16 or more,
+/// held to the same reference and bound.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn int8_mmv_16_row_builds_match_their_emulation_at_8_lanes() {
+    // `backend` reports a missing device itself.
+    let Some(be) = backend(&[]) else {
+        return;
+    };
+    let facts = &be.tuning_report().device;
+    if facts.wave64 || !(facts.subgroup_min..=facts.subgroup_max).contains(&8) {
+        infr_testkit::note_skip(&"the 8-lane int8 GEMVs: this device cannot pin 8 lanes");
+        return;
+    }
+    drop(be);
+    run_int8_cases("int8_mmv", mmv_m16_cases(8));
+}
+
+/// The sixteen-row builds at `device.sg_pref`, the width a verify batch takes,
+/// whatever `mmv_mrow.m16_width` resolves to on this device.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn int8_mmv_16_row_builds_match_their_emulation_at_sg_pref() {
+    let Some(be) = backend(&[]) else {
+        return;
+    };
+    let lanes = be.caps().sg_pref;
+    drop(be);
+    run_int8_cases("int8_mmv", mmv_m16_cases(lanes));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 device = "NVIDIA GeForce RTX 2080 Ti (NvidiaTuring, NVIDIA_PROPRIETARY)"
 match = "vendor=nvidia arch=NvidiaTuring driver=NVIDIA_PROPRIETARY integrated=false device_id=0x1e07 cu=68 subgroup=32-32 driver_version=0x0"
-hash = "71b4bc7f"
+hash = "e6ec997c"
 rows = []
 
 [params]
@@ -74,6 +74,7 @@ rows = []
 "mmv_mrow.max_out_f" = { value = "65536", source = "default" }
 "mmv_mrow.wide_out_f_max" = { value = "65536", source = "default" }
 "mmv_mrow.m16_wide_out_f_max" = { value = "65536", source = "default" }
+"mmv_mrow.m16_width" = { value = "32", source = "default" }
 "mmv_mrow.prefill_int8@q4_k" = { value = "true", source = "default" }
 "mmv_mrow.prefill_int8@q6_k" = { value = "true", source = "default" }
 "mmv_mrow.prefill_int8@q2_k" = { value = "true", source = "default" }

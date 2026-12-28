@@ -610,8 +610,8 @@ pub(super) fn mmv_decode_admits(
 
 /// Per-dtype int8 PREFILL policy for the m>=3 ORDINARY (non-MTP-verify) batched forward — the
 /// chunked batched-prefill path and the small-multi-row shapes (spec-decode-shaped verify batches
-/// aside, see [`mrow_int8_dtype_ok`]'s `verify` arm). Ordinary prefill has no partner dispatch it
-/// must bit-match (see `infr_core::graph::Graph::mtp_verify`'s doc) — it is one path through the
+/// aside, see [`mrow_int8_dtype_ok`]'s `verify` arm). Ordinary prefill is not held to a one-row
+/// decode's bits (see `infr_core::graph::Graph::mtp_verify`'s doc) — it is one path through the
 /// model, so it is free to take whichever kernel measures fastest, independent of the m=1 decode
 /// policy ([`mmv_mw_choice`], the tuning parameter `mmv_mw.decode_int8`) entirely. Every dtype
 /// here is a MEASURED win on Qwen3-14B (AMD RDNA3/RADV, `pp4@d4096`, r=3-5): Q6_K +67% (137.9 vs
@@ -1001,18 +1001,20 @@ pub(super) fn moe_decode_float(be_: &VulkanBackend, graph: &Graph) -> bool {
 /// an MTP verify batch. "Both streams int8" is necessary but not sufficient; the two must be
 /// bit-identical at the same position. A row's math in `native_mmv_mrow.comp` depends only on its
 /// own activation slice, never on `rows`, so with `mmv_mrow.m1_decode` off decode and verify are
-/// bit-identical by construction (`mmv_row1_bit_identical`); with it on, Q4_K and Q6_K decode runs a
-/// build of its own, and equal bits are up to the driver. No decode tier dispatches
-/// `native_mmv_mw.comp` on any vendor; only its parity tests do.
+/// bit-identical by construction (`mmv_row1_bit_identical`), both pinned to `device.sg_pref`; with
+/// it on, Q4_K and Q6_K decode runs a build of its own, and equal bits are up to the driver. No
+/// decode tier dispatches `native_mmv_mw.comp` on any vendor; only its parity tests do.
 ///
 /// Symmetry (MTP verify only): the same parameter gates every format's entry into the m>=3 int8
 /// `mrow` kernel for an MTP-verify batch (`Graph::mtp_verify`, see [`mrow_int8_dtype_ok`]'s
 /// `verify` arm), so a format is int8 in both the decode and the verify stream or in neither; one
 /// int8 and the other float is the bug class that broke Q5_K token identity. Ordinary prefill is
 /// not gated by it at all (it reads `mmv_mrow.prefill_int8`, whose default,
-/// [`mrow_int8_prefill_dtypes`], is a superset of this one's default: prefill has no bit-identity
-/// partner to protect). The MTP-verify half applies whenever MTP runs
-/// (`infr_llama::mtp::mtp_enabled`); the invariant and its unit guard hold across both.
+/// [`mrow_int8_prefill_dtypes`], is a superset of this one's default: ordinary prefill is not held
+/// to a one-row decode's bits). For the same reason its builds past eight rows run at
+/// `mmv_mrow.m16_width`, while decode and every verify batch keep `device.sg_pref`. The MTP-verify
+/// half applies whenever MTP runs (`infr_llama::mtp::mtp_enabled`); the invariant and its unit
+/// guard hold across both.
 ///
 /// `INFR_TUNE=mmv_mw.decode_int8=true` puts every format with an int8 decode arm (all 13) on the
 /// tier on any device, for A/B measurement of the decode and MTP-verify tier only (ordinary prefill

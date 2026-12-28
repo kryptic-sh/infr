@@ -153,8 +153,8 @@ working directory.
 **What the device can use wins over what was asked.** A `device.sg_pref` of 16
 on a device that cannot pin a 16-wide subgroup runs at 32, as it always has;
 `infr tune show` reports 32 with the reason, and the banner hash is of 32.
-`gemv_sg.width` does not fall back: a width the device cannot pin is refused
-([`kernel-tuning/gemv.md`](kernel-tuning/gemv.md)).
+`gemv_sg.width` and `mmv_mrow.m16_width` do not fall back: a width the device
+cannot pin is refused ([`kernel-tuning/gemv.md`](kernel-tuning/gemv.md)).
 
 ### Capability masks vs. tuning parameters
 

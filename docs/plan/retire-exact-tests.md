@@ -297,16 +297,16 @@ item.
 
 - **Missing case:** `native_mmv_mrow_*`, `native_mmv_*` and `native_mmv_mw_*`
   for Q2_K, Q3_K, Q4_K without packed metadata, Q5_K, Q5_0, Q4_1, Q5_1, IQ4_NL,
-  IQ4_XS, Q2_0, PQ2_0 and the `native_mmv_q2` one-warp build; the `_m16` and
-  `_fuseq` builds of the four covered formats. Rows 1, 2, 8 and 16; `k` on both
-  sides of 2048 (the four-output layout switches there); an odd output count.
-  For the GEMMs, a bound computed like the other cases' in place of the fixed
-  `1e-5` of the term sum the tests use: `int8_i8cm` for Q5_K, Q3_K, Q2_K, Q2_0,
-  PQ2_0, Q4_1, IQ4_NL and IQ4_XS and for the `_gfx12` builds; the Q8_0
-  measurement kernel `native_gemm_i8cm_q8_0` (`gemm.i8_coopmat_q8`, which
-  `int8_i8cm` pins off), bound, streamed and row-scale; and
-  `native_gemm_mmq_wide`, which has no case, for Q4_K, Q6_K, Q5_0, Q5_1, Q8_0,
-  Q2_0 and PQ2_0 at both tiles, plain and `-DACT_LO`.
+  IQ4_XS, Q2_0, PQ2_0 and the `native_mmv_q2` one-warp build; the `_fuseq`
+  builds of the four covered formats. Rows 1, 2, 8 and 16; `k` on both sides of
+  2048 (the four-output layout switches there); an odd output count. For the
+  GEMMs, a bound computed like the other cases' in place of the fixed `1e-5` of
+  the term sum the tests use: `int8_i8cm` for Q5_K, Q3_K, Q2_K, Q2_0, PQ2_0,
+  Q4_1, IQ4_NL and IQ4_XS and for the `_gfx12` builds; the Q8_0 measurement
+  kernel `native_gemm_i8cm_q8_0` (`gemm.i8_coopmat_q8`, which `int8_i8cm` pins
+  off), bound, streamed and row-scale; and `native_gemm_mmq_wide`, which has no
+  case, for Q4_K, Q6_K, Q5_0, Q5_1, Q8_0, Q2_0 and PQ2_0 at both tiles, plain
+  and `-DACT_LO`.
 - **Harness:** `int8/cases.rs`, `int8/weight.rs`, declared orders in
   `int8_order.rs`.
 - **Tests it retires (8):**

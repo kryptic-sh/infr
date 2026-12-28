@@ -11,7 +11,8 @@ pub(super) const PARAMS: &[Param] = &[
         ty: Ty::Set(&[4, 8, 16, 32, 64]),
         axis: Axis::None,
         doc: "subgroup width the decode GEMV/reduction kernels that take one are pinned to \
-              (the dense subgroup GEMV has its own, gemv_sg.width, which follows this one)",
+              (the dense subgroup GEMV and the int8 multi-row GEMV's builds past eight rows have \
+              their own, gemv_sg.width and mmv_mrow.m16_width, which follow this one)",
         rule: "64 on wave64-only (GCN) devices, 16 when the device can pin 16 (Intel), \
                subgroup_max on narrower-only devices (8 or 4), else 32 (RDNA, NVIDIA); a width \
                the device cannot pin falls back to the device's default",

@@ -34,10 +34,8 @@ not on `main`; what each machine has running now was not checked.
   [`computed-limits`](../plan/computed-limits.md).
 - **infr-windows-9060xt:** only what needs AMD's Windows driver
   ([`amdwin-gates-owed`](amdwin-gates-owed.md)).
-- **infr-linux-intel-xe1-mx550:** `intel/mrow16-width`
-  ([`xe1-16-row-prefill-width`](xe1-16-row-prefill-width.md)); then
-  [`mx550-16-row-turns`](mx550-16-row-turns.md) and the sweeps of both cards,
-  one model at a time.
+- **infr-linux-intel-xe1-mx550:** [`mx550-16-row-turns`](mx550-16-row-turns.md)
+  and the sweeps of both cards, one model at a time.
 - **mxaddict-pc:** landing; step 4 of "Faster tests" and the server's backlog
   items; with its cards free, the 8B `pp512@d32768` cell of the int8 block sums
   on the RX 7900 XTX ([`int8-code-sum-xtx`](int8-code-sum-xtx.md)), the sweeps

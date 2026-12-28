@@ -1,16 +1,16 @@
-//! The subgroup width of a `params.glsl` kernel family: its default, and which widths a device
-//! can take. [`WIDTHS`] lists every family with a width of its own.
+//! A subgroup width of a kernel family's own: its default, and which widths a device can take.
+//! [`WIDTHS`] lists every such parameter.
 
 use super::families::{Param, Value};
 use super::{DeviceFacts, Tuning};
 use crate::ops::WAVE64_WIDTH;
 
-/// One `params.glsl` family's width parameter.
+/// One family's width parameter.
 struct Width {
     key: &'static str,
     /// Whether, left alone and off the wave64 path, it is the width `device.sg_pref` resolves to:
-    /// only for a kernel that followed `device.sg_pref` before it was converted. A kernel pinned
-    /// to 32 keeps 32, on a device whose `sg_pref` is 16 too.
+    /// only for a kernel that followed `device.sg_pref` before it had a width of its own. A kernel
+    /// pinned to 32 keeps 32, on a device whose `sg_pref` is 16 too.
     follows_sg_pref: bool,
 }
 
@@ -23,6 +23,10 @@ const WIDTHS: &[Width] = &[
     Width {
         key: "mla.sg_width",
         follows_sg_pref: false,
+    },
+    Width {
+        key: "mmv_mrow.m16_width",
+        follows_sg_pref: true,
     },
 ];
 
@@ -62,9 +66,9 @@ pub(super) fn native_width_default(f: &DeviceFacts) -> Value {
     }
 }
 
-/// `gemv_sg.width`'s generic default: the whole wave on the wave64 path, else what
-/// `device.sg_pref` defaults to. A kernel pinned to 32 today needs a different default function:
-/// this one is 16 where `device.sg_pref` is.
+/// The generic default of a width that follows `device.sg_pref`: the whole wave on the wave64
+/// path, else what `device.sg_pref` defaults to. A kernel pinned to 32 today needs a different
+/// default function: this one is 16 where `device.sg_pref` is.
 pub(super) fn default_width(f: &DeviceFacts) -> Value {
     if f.wave64 {
         Value::Uint(u64::from(WAVE64_WIDTH))

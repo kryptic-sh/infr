@@ -512,9 +512,10 @@ pub fn native_mmv_mrow_m16_packed_meta_spv(
     }
 }
 
-/// The `-DROW_TILES` twin of [`native_mmv_mrow_m16_spv`]: the same rows summed the same way, any
-/// number of them in one dispatch, for a batch past the bands that no GEMM tile fits. `None` =
-/// no such build, and the rows go out in chunks (`Recorder::linear_mmv_mrow_chunked_at`).
+/// The `-DROW_TILES` twin of [`native_mmv_mrow_m16_spv`]: the same rows summed the same way at one
+/// subgroup width, any number of them in one dispatch, for a batch past the bands that no GEMM
+/// tile fits. `None` = no such build, and the rows go out in chunks
+/// (`Recorder::linear_mmv_mrow_chunked_at`).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_mmv_mrow_row_tiles_spv(
     dtype: infr_core::DType,

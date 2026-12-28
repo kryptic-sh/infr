@@ -150,8 +150,9 @@ pub struct Capabilities {
     /// Supported subgroup-size range (`VkPhysicalDeviceSubgroupSizeControlProperties`). The Vulkan
     /// backend refuses a device that can use neither 32 nor 64: one it can pin, or its only
     /// width. Where it can use only 64, it runs native wave64, with coopmat off; otherwise
-    /// it runs at 32, and another width for the kernels that take one (see `sg_pref` and
-    /// `gemv_sg.width`). `(0, 0)` = a backend that pins none (CPU, Metal). A wave64-only device
+    /// it runs at 32, and another width for the kernels that take one (see `sg_pref`,
+    /// `gemv_sg.width` and `mmv_mrow.m16_width`). `(0, 0)` = a backend that pins none (CPU,
+    /// Metal). A wave64-only device
     /// (AMD GCN) reports `(64, 64)`, and so does any device run with the
     /// `kernels.vulkan.force_wave64` testing knob.
     pub subgroup_min: u32,
@@ -159,9 +160,10 @@ pub struct Capabilities {
     /// PREFERRED pinned subgroup size for the bandwidth-critical decode GEMV/reduction kernel
     /// family (the `_sg16` SPIR-V twins: `native_gemv_id_multi_sg` / `native_mmv_mw` /
     /// `mul_mat_vec_q` / `quant_q8_row`; `native_gemv_sg`, specialized rather than built per
-    /// width, takes `gemv_sg.width`, which follows this). Capability-driven: devices where
-    /// `subgroup_min <= 16` (SIMD8/SIMD16 EUs — Intel Arc, future small-subgroup GPUs) default
-    /// to 16, everything else (RADV wave32, NVIDIA warp32) defaults to 32. Every OTHER pinned-32
+    /// width, takes `gemv_sg.width`, and ordinary batches' int8 multi-row builds past eight rows
+    /// take `mmv_mrow.m16_width`; both follow this). Capability-driven: devices where
+    /// `subgroup_min <= 16` (SIMD8/SIMD16 EUs — Intel Arc, future small-subgroup GPUs) default to
+    /// 16, everything else (RADV wave32, NVIDIA warp32) defaults to 32. Every OTHER pinned-32
     /// kernel (rmsnorm/softmax/coopmat GEMM/attention…) is unaffected by this field.
     /// `INFR_TUNE=device.sg_pref=16|32` overrides for A/B; a request the device can't pin falls
     /// back to 32.

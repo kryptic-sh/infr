@@ -17,7 +17,8 @@ inspection, and overrides.
   banner hash).
 
 Subgroup width the decode GEMV and reduction kernels that take one are pinned to
-(the dense subgroup GEMV `gemv_sg.width` has its own parameter that follows this
+(the dense subgroup GEMV and the int8 multi-row GEMV's builds past eight rows
+have their own, `gemv_sg.width` and `mmv_mrow.m16_width`, which follow this
 one).
 
 ### `device.llc_bytes`

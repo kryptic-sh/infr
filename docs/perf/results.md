@@ -212,9 +212,10 @@ on `pp512@d0` (0.825x, 0.76x to 0.91x by llama.cpp's round), `pp16@d0`,
 `pp2@d4k`, `tg64@d4k`, `tg256@d4k` and `tg64@d16k` (0.957x to 0.988x). `pp512`
 at depth leads by 1.966x to 2.163x; the 16k and 32k cells are single
 `infr bench` and `llama-bench` cells, not `--standard`, and the 32k one (1.966x)
-is one rep of one round. Turns of 9 to 16 rows are slowed by a subgroup width
-pin, a cost measured on `Q4_K_M` only
-([`xe1-16-row-prefill-width`](../backlog/xe1-16-row-prefill-width.md)).
+is one rep of one round. Turns of 9 to 16 rows were swept under a subgroup width
+pin that slows them, a cost measured on `Q4_K_M` only; they now take a width of
+their own ([`mmv_mrow.m16_width`](../kernel-tuning/gemv.md#mmv_mrowm16_width)),
+not yet re-swept.
 
 The page's other rows are from 2026-12-05 to 07 (`e723a3e3` base with cells
 re-measured at `706a435c` and on 2026-12-07, llama.cpp `d8c5a344f`), all

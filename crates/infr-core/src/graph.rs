@@ -134,10 +134,10 @@ pub struct Graph {
     /// Why this exists: MTP verify's greedy output must bit-match plain (non-speculative) decode
     /// at the same position — that's `mtp_spec_matches_target_only_greedy`'s whole contract, and
     /// the historical Q5_K bug (README footnote 2) was exactly this bit-identity breaking. Ordinary
-    /// prefill has no such partner dispatch to agree with: it's one path through the model, free to
-    /// take whichever kernel measures fastest. Before this flag, both were just "m>=3 batched
-    /// forward" to the kernel-selection code, so a dtype's int8 `mrow` tier could only be unlocked
-    /// for prefill by ALSO unlocking it for MTP verify — which is what broke token-identity. See
+    /// prefill is not held to a one-row decode's bits: it is free to take whichever kernel
+    /// measures fastest. Before this flag, both were just "m>=3 batched forward" to the
+    /// kernel-selection code, so a dtype's int8 `mrow` tier could only be unlocked for prefill by
+    /// ALSO unlocking it for MTP verify — which is what broke token-identity. See
     /// `infr_vulkan::adapter`'s `mrow_int8_dtype_ok` for the consumer.
     pub mtp_verify: bool,
     /// Memoized [`Self::in_place_inputs`] — a graph invariant (which KV-cache `Input`s the ops

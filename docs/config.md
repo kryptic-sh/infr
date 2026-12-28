@@ -208,7 +208,8 @@ path list. What follows is the shape plus the knobs people actually reach for.
 **`[device]`** — which GPU (`dev`), how much context (`ctx`), the prefill
 micro-batch (`ubatch`, `ubatch_parallel`), CPU `threads`, and
 `gpu_wait_timeout_ms` (below). The subgroup width is the `device.sg_pref` tuning
-parameter, `gemv_sg.width` for the dense subgroup GEMV, and the submit
+parameter, `gemv_sg.width` for the dense subgroup GEMV and `mmv_mrow.m16_width`
+for the int8 multi-row GEMV past eight rows in ordinary batches, and the submit
 splitter's starting cap and kill switch live under `submit.initial_dispatches`
 (see [Vulkan kernel tuning](kernel-tuning.md)).
 

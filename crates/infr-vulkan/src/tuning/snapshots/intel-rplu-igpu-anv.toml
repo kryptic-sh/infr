@@ -1,6 +1,6 @@
 device = "Intel(R) Graphics (RPL-U) (IntelXe1, INTEL_OPEN_SOURCE_MESA, integrated)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=true device_id=0xa721 cu=0 subgroup=8-32 driver_version=0x6803001"
-hash = "185c0b0a"
+hash = "58473f1f"
 rows = [
   "intel-xe-lp-anv-integrated-mmq-lo [class row, maintainer] sets gemm.mmq_lo",
   "intel-xe-lp-anv-integrated-mmq-lo-q2-off [class row, maintainer] sets gemm.mmq_lo@pq2_0, gemm.mmq_lo@q2_0",
@@ -10,6 +10,7 @@ rows = [
   "intel-xe-lp-anv-integrated-nc-fa-head-rows [class row, maintainer] sets attn_nc_fa.min_head_rows",
   "intel-xe-lp-anv-integrated-gemv-kq-warp [class row, maintainer] sets gemv.kq_warp",
   "intel-xe-lp-anv-integrated-mrow-untiled-int8 [class row, maintainer] sets mmv_mrow.untiled_int8",
+  "intel-xe-lp-anv-integrated-mmv-mrow-m16-width [class row, maintainer] sets mmv_mrow.m16_width",
   "intel-xe-lp-anv-integrated-gemm-mmq-wide [class row, maintainer] sets gemm.mmq_wide",
   "intel-xe-lp-anv-integrated-submit-ubatch-rows [class row, maintainer] sets submit.ubatch_rows",
   "intel-xe-lp-anv-integrated-mmv-q2-warp [class row, maintainer] sets mmv_mw.q2_warp",
@@ -88,6 +89,7 @@ rows = [
 "mmv_mrow.max_out_f" = { value = "65536", source = "default" }
 "mmv_mrow.wide_out_f_max" = { value = "65536", source = "default" }
 "mmv_mrow.m16_wide_out_f_max" = { value = "65536", source = "default" }
+"mmv_mrow.m16_width" = { value = "8", source = "row intel-xe-lp-anv-integrated-mmv-mrow-m16-width" }
 "mmv_mrow.prefill_int8@q4_k" = { value = "true", source = "default" }
 "mmv_mrow.prefill_int8@q6_k" = { value = "true", source = "default" }
 "mmv_mrow.prefill_int8@q2_k" = { value = "true", source = "default" }

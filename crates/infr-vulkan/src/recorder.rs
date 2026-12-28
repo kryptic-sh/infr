@@ -109,6 +109,7 @@ use checks::{
 #[cfg(test)]
 pub use dispatch::{TestGrids, capture_test_grids, note_test_grid};
 pub use kda::KDA_CHUNKED_SHARED_BYTES;
+pub use linear_mmv::MrowTie;
 pub use pending::PendingSegment;
 use pending::account_segment;
 pub use recorded::RecordedCmd;
@@ -432,6 +433,7 @@ impl<'a> Recorder<'a> {
 
     /// Pinned subgroup size for the decode GEMV/reduction family (`caps.sg_pref`: 64 on
     /// wave64-only GCN, 16 on Intel, `subgroup_max` on narrower-only devices, 32 elsewhere).
+    /// Some families have a width of their own (`tuning::width`).
     fn sgp(&self) -> u32 {
         self.be.caps().sg_pref
     }

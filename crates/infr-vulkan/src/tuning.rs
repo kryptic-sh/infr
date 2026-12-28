@@ -862,6 +862,9 @@ pub(crate) struct Tuning {
     pub mmv_mrow_max_out_f: usize,
     pub mmv_mrow_wide_out_f_max: usize,
     pub mmv_mrow_m16_wide_out_f_max: usize,
+    /// `mmv_mrow.m16_width`: the lanes the int8 multi-row GEMV's builds past eight rows are pinned
+    /// to in ordinary batches.
+    pub mmv_mrow_m16_width: u32,
     pub mmv_o4_max_in_f: usize,
     pub mmv_o4_all_widths: bool,
     /// `mmv_mrow.m4`: the four-row build (`-DMRV=4`) of the int8 multi-row GEMV, for up to four

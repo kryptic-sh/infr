@@ -446,7 +446,7 @@ fn mrow_bands_stay_within_the_kernel_row_limits() {
 ///
 /// This is the NEW, stronger invariant post-split: unlike the old test, NO dtype is exempt —
 /// `verify` no longer has an unconditional arm for Q4_K/Q6_K/IQ4_XS. ORDINARY prefill (verify:
-/// false) is intentionally NOT covered by this loop: it has no bit-identity partner, so it is
+/// false) is intentionally NOT covered by this loop: it is not held to decode's bits, so it is
 /// checked separately below against `mmv_mrow.prefill_int8`'s default instead.
 ///
 /// EVERY dtype with an int8 mrow build must be listed in `POLICY_DTYPES` — the k-quants, IQ4_XS,
@@ -526,8 +526,8 @@ fn int8_decode_and_mrow_tiers_agree_on_policy_dtypes() {
                  int8={verify_int8} — ASYMMETRIC (the Q5_K bug class)"
             );
             // By default, ordinary prefill is never more conservative than MTP-verify (the
-            // decode set's default is a subset of the prefill set's) — prefill has no partner
-            // to protect, so it is equal or more permissive. An override can make it stricter.
+            // decode set's default is a subset of the prefill set's) — prefill is not held
+            // to decode's bits, so it is equal or more permissive. An override can make it stricter.
             let prefill_int8 = mrow_int8_dtype_ok(t, dt, false);
             assert!(
                 prefill_int8 || !verify_int8,
@@ -1152,6 +1152,185 @@ fn an_untiled_linear_without_a_row_tile_build_runs_in_chunks() {
             // The full chunks are the m16 build, the tail is not.
             assert!(want[0].0.contains("_m16"), "{want:?}");
             assert!(!want[2].0.contains("_m16"), "{want:?}");
+        }
+    }
+}
+
+/// Lowers `Linear`s of up to [`MMV_MROW_M16_ROWS`] rows, with and without a fused residual and
+/// past the multi-row bands in chunks, and reads back the width each dispatch's pipeline was
+/// created with: past [`MMV_MROW_ROWS`] rows an ordinary graph takes `mmv_mrow.m16_width`, while a
+/// verify graph of any height, the row-tile build and every shorter dispatch take
+/// `device.sg_pref`. One backend runs the verify and the ordinary graph in each order, so one name
+/// holds a pipeline of each width.
+#[test]
+#[ignore = "requires a Vulkan GPU with an accelerated int8 dot and two pinnable subgroup widths"]
+fn an_int8_gemv_past_eight_rows_takes_its_own_width_except_in_a_verify_batch() {
+    use crate::recorder::{MMV_MROW_M16_ROWS, MMV_MROW_ROWS};
+    let in_f = 1024usize;
+    let w: Vec<f32> = (0..in_f * 64)
+        .map(|i| ((i as f32 * 0.37).sin()) * 0.5)
+        .collect();
+    let x: Vec<f32> = (0..(2 * MMV_MROW_M16_ROWS + 2) * in_f)
+        .map(|i| (i as f32 * 0.013).cos())
+        .collect();
+    let Some(probe) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(
+        std::sync::Arc::new(crate::test_config()),
+    )) else {
+        return;
+    };
+    let facts = &probe.tuning_report().device;
+    let pinnable = facts.subgroup_min..=facts.subgroup_max;
+    // `device.sg_pref` takes 16 or 32; the other parameter gets the narrowest other width, so
+    // that neither can pass for the other.
+    let sg = if pinnable.contains(&16) { 16 } else { 32 };
+    let other = [8, 16, 32, 64]
+        .into_iter()
+        .find(|w| *w != sg && pinnable.contains(w));
+    let (Some(own), true, false) = (other, probe.caps().i8_dot, facts.wave64) else {
+        eprintln!("skip: device lacks the int8 dot or two pinnable widths");
+        return;
+    };
+    drop(probe);
+    // (weight, rows, outputs, fused residual, `gemm.mmq_lo`, the dispatches' rows; none for the
+    // row-tile build, whose two-code twin `gemm.mmq_lo` picks). Q8_0 has a row-tile build, so the
+    // chunked cases are Q4_K's.
+    type Case = (DType, usize, usize, bool, bool, &'static [usize]);
+    const R: usize = MMV_MROW_ROWS;
+    const R16: usize = MMV_MROW_M16_ROWS;
+    let cases: [Case; 9] = [
+        (DType::Q8_0, R, 64, false, false, &[R]),
+        (DType::Q8_0, R + 1, 64, false, false, &[R + 1]),
+        (DType::Q8_0, R16, 64, false, false, &[R16]),
+        (DType::Q8_0, R + 1, 64, true, false, &[R + 1]),
+        (DType::Q4K, 2 * R16 + 2, 16, false, false, &[R16, R16, 2]),
+        (DType::Q4K, 2 * R16 + 1, 16, false, false, &[R16, R16, 1]),
+        (DType::Q4K, R16 + 11, 16, false, false, &[R16, 11]),
+        (DType::Q8_0, 2 * R16 + 2, 16, false, false, &[]),
+        (DType::Q8_0, 2 * R16 + 2, 16, false, true, &[]),
+    ];
+    for (dt, m, out_f, residual, lo, dispatched) in cases {
+        for order in [[false, true], [true, false]] {
+            let mut cfg = crate::test_config();
+            for (key, value) in [
+                ("mmv_mrow.min_elems", "0"),
+                ("mmv_mrow.min_m", "2"),
+                ("mmv_mrow.max_m", &MMV_MROW_M16_ROWS.to_string()),
+                ("mmv_mrow.untiled_int8", "true"),
+                ("mmv_mw.decode_int8", "true"),
+                ("gemm.kq_fma", "false"),
+                ("gemm.mmq_lo", if lo { "true" } else { "false" }),
+            ] {
+                cfg.kernels.vulkan.tune.pin(key, value);
+            }
+            cfg.kernels
+                .vulkan
+                .tune
+                .pin("device.sg_pref", &sg.to_string());
+            cfg.kernels
+                .vulkan
+                .tune
+                .pin("mmv_mrow.m16_width", &own.to_string());
+            cfg.kernels.vulkan.fuse_add = true;
+            let be_ =
+                VulkanBackend::new_with(std::sync::Arc::new(cfg)).expect("VulkanBackend::new_with");
+            let mut want = std::collections::BTreeMap::<_, std::collections::BTreeSet<_>>::new();
+            for verify in order {
+                let mut g = Graph::new();
+                g.mtp_verify = verify;
+                let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+                let wi = g.weight(TensorDesc::new(vec![out_f, in_f], dt));
+                let ri = residual.then(|| g.input(TensorDesc::new(vec![m, out_f], DType::F32)));
+                let dst = TensorDesc::new(vec![m, out_f], DType::F32);
+                let yi = if residual {
+                    g.internal(dst.clone())
+                } else {
+                    g.output(dst.clone())
+                };
+                g.push(Op::Linear {
+                    x: xi,
+                    weight: wi,
+                    dst: yi,
+                    m: m as u32,
+                    in_f: in_f as u32,
+                    out_f: out_f as u32,
+                    w_off: 0,
+                });
+                let sum = ri.map(|r| {
+                    let sum = g.output(dst);
+                    g.push(Op::Add {
+                        a: yi,
+                        b: r,
+                        dst: sum,
+                        n: (m * out_f) as u32,
+                    });
+                    sum
+                });
+                let upload = |bytes: &[u8], usage| {
+                    let b = be_.alloc(bytes.len(), usage).unwrap();
+                    be_.upload(b.as_ref(), bytes).unwrap();
+                    b
+                };
+                let xb = upload(
+                    bytemuck::cast_slice(&x[..m * in_f]),
+                    BufferUsage::Activations,
+                );
+                let weights = &w[..out_f * in_f];
+                let wq = if dt == DType::Q4K {
+                    q4k(weights)
+                } else {
+                    q8_0(weights)
+                };
+                let wb = upload(&wq, BufferUsage::Weights);
+                let rb = upload(
+                    bytemuck::cast_slice(&x[..m * out_f]),
+                    BufferUsage::Activations,
+                );
+                let yb = be_.alloc(m * out_f * 4, BufferUsage::Activations).unwrap();
+                let plan = be_.compile(&g).unwrap();
+                let mut bind = Bindings::new();
+                bind.bind(xi, xb.as_ref());
+                bind.bind(wi, wb.as_ref());
+                if let (Some(r), Some(sum)) = (ri, sum) {
+                    bind.bind(r, rb.as_ref());
+                    bind.bind(sum, yb.as_ref());
+                } else {
+                    bind.bind(yi, yb.as_ref());
+                }
+                be_.execute(plan.as_ref(), &bind).unwrap();
+
+                let o4 = crate::recorder::MmvO4::of(be_.tuning());
+                for &rows in dispatched {
+                    let (name, ..) =
+                        crate::recorder::mmv_mrow_variant(dt, rows, in_f, residual, o4)
+                            .expect("an int8 build for every row count");
+                    let width = if rows > MMV_MROW_ROWS && !verify {
+                        own
+                    } else {
+                        sg
+                    };
+                    want.entry(name).or_default().insert(width);
+                }
+                if dispatched.is_empty() {
+                    let rt = if lo {
+                        "native_mmv_mrow_q8_0_m16_rt_lo"
+                    } else {
+                        "native_mmv_mrow_q8_0_m16_rt"
+                    };
+                    want.entry(rt).or_default().insert(sg);
+                }
+                for (name, widths) in &want {
+                    let built: std::collections::BTreeSet<u32> = be_
+                        .built_kernel_params(name)
+                        .into_iter()
+                        .map(|p| p.sg)
+                        .collect();
+                    assert_eq!(
+                        &built, widths,
+                        "m = {m}, out_f = {out_f}, residual = {residual}, lo = {lo}, order = {order:?}, \
+                         after verify = {verify}: {name}"
+                    );
+                }
+            }
         }
     }
 }

@@ -12,6 +12,35 @@ pub enum RowTileCodes<'a> {
     Two { qlo: &'a dyn Buffer },
 }
 
+/// What a multi-row int8 GEMV dispatch must reproduce bit for bit, which decides the subgroup
+/// width of its builds past [`MMV_MROW_ROWS`] rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MrowTie {
+    /// One-row decode: every speculative verify batch (`Graph::mtp_verify`), whose rows are scored
+    /// against decode's, and every caller that has not said otherwise. It takes `device.sg_pref`,
+    /// as decode does.
+    Decode,
+    /// Nothing: an ordinary batch. It takes `mmv_mrow.m16_width`.
+    Free,
+}
+
+impl MrowTie {
+    /// The tie of a forward of a graph whose [`infr_core::graph::Graph::mtp_verify`] is this.
+    pub(crate) fn of(mtp_verify: bool) -> Self {
+        if mtp_verify { Self::Decode } else { Self::Free }
+    }
+
+    /// The width a `rows`-row dispatch is pinned to, of `device.sg_pref` and
+    /// `mmv_mrow.m16_width`.
+    fn width(self, rows: usize, sg_pref: u32, m16_width: u32) -> u32 {
+        if self == Self::Free && rows > MMV_MROW_ROWS {
+            m16_width
+        } else {
+            sg_pref
+        }
+    }
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
     /// `-DSTREAMED` twin of [`Self::linear_mmv`] (slice A2 build-variant: see
@@ -92,8 +121,9 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
+        let tie = MrowTie::Decode;
         self.linear_mmv_mrow_rows_at(
-            dtype, arena_addr, w_base, qa, dact, sact, residual, y, 0, rows, in_f, out_f,
+            dtype, arena_addr, w_base, qa, dact, sact, residual, y, 0, rows, in_f, out_f, tie,
         );
     }
 
@@ -131,6 +161,8 @@ impl<'a> Recorder<'a> {
         }
         self.label_gemv("mmvr_row_tiles", m, in_f, out_f);
         self.be.note_linear_tier(crate::LinearTierEvent::MrowInt8);
+        // A row-tile build serves batches past the bands at `sg_pref`, whatever the graph:
+        // `mmv_mrow.m16_width` is for the builds of nine to sixteen rows.
         let k = self.be.kernel_params(name, spv, 5, 24, self.wg64_params());
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
@@ -158,9 +190,10 @@ impl<'a> Recorder<'a> {
 
     /// [`Self::linear_mmv_mrow_at`] over `m` quantized rows, for a batch longer than the m16 band's
     /// rows (`MROW_BANDS`). A format with a row-tile build
-    /// (`kernels::native_mmv_mrow_row_tiles_spv`) takes one dispatch, each row summed as
-    /// the 16-row build sums it. The others go in chunks of `chunk` rows (the last one the
-    /// remainder): each chunk's result is the one a call on just its rows gives.
+    /// (`kernels::native_mmv_mrow_row_tiles_spv`) takes one dispatch at `device.sg_pref`, whatever
+    /// the tie, each row summed as the 16-row build sums it at that width. The others go in chunks
+    /// of `chunk` rows (the last one the remainder): each chunk's result is the one a call on just
+    /// its rows gives at the same tie.
     ///
     /// The chunks write disjoint row ranges of `y` and read disjoint ranges of `qa`, `dact` and
     /// `sact`, so all but the first run as members of a disjoint batch ([`Self::suppress_sync`]):
@@ -183,6 +216,32 @@ impl<'a> Recorder<'a> {
         chunk: usize,
         in_f: usize,
         out_f: usize,
+    ) {
+        let tie = MrowTie::Decode;
+        self.linear_mmv_mrow_chunks_at(
+            dtype, arena_addr, w_base, qa, dact, sact, y, m, chunk, in_f, out_f, tie,
+        );
+    }
+
+    /// [`Self::linear_mmv_mrow_chunked_at`] with what the chunks' rows must reproduce (`tie`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel and the grid"
+    )]
+    pub(crate) fn linear_mmv_mrow_chunks_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        y: &dyn Buffer,
+        m: usize,
+        chunk: usize,
+        in_f: usize,
+        out_f: usize,
+        tie: MrowTie,
     ) {
         debug_assert!(
             !self.suppress.get(),
@@ -209,20 +268,21 @@ impl<'a> Recorder<'a> {
                 self.suppress_sync(true);
             }
             self.linear_mmv_mrow_rows_at(
-                dtype, arena_addr, w_base, qa, dact, sact, None, y, row0, rows, in_f, out_f,
+                dtype, arena_addr, w_base, qa, dact, sact, None, y, row0, rows, in_f, out_f, tie,
             );
         }
         self.suppress_sync(false);
     }
 
-    /// One chunk of [`Self::linear_mmv_mrow_chunked_at`]: [`Self::linear_mmv_mrow_at`] over `rows`
-    /// rows starting at row `row0` of the quantized activations and of `y`. The kernel indexes both
+    /// [`Self::linear_mmv_mrow_at`] over `rows` rows starting at row `row0` of the quantized
+    /// activations and of `y`, with what the rows must reproduce (`tie`): one chunk of
+    /// [`Self::linear_mmv_mrow_chunks_at`], or a whole forward's rows. The kernel indexes both
     /// from their bound offsets.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what picks the kernel"
     )]
-    fn linear_mmv_mrow_rows_at(
+    pub(crate) fn linear_mmv_mrow_rows_at(
         &self,
         dtype: infr_core::DType,
         arena_addr: u64,
@@ -236,6 +296,7 @@ impl<'a> Recorder<'a> {
         rows: usize,
         in_f: usize,
         out_f: usize,
+        tie: MrowTie,
     ) {
         assert_mrow_rows("linear_mmv_mrow_at", rows, 1, MMV_MROW_M16_ROWS);
         debug_assert!(
@@ -262,13 +323,14 @@ impl<'a> Recorder<'a> {
             );
         let groups = (out_f as u32).div_ceil(outs);
         let nbind = if res { 6 } else { 5 };
-        // Pin `sg_pref` via `params.glsl` so decode (rows=1), verify (rows=2..=16), and
-        // fused-residual builds always compile at the same subgroup width and execute the exact
-        // same reduction tree (bit-identical row for row). On wave64 at 32, `Shape::Params` sets
-        // `W64` (`VW_HALVES`); at 64 it runs natively with `W64 = false`.
-        let k = self
-            .be
-            .kernel_params(name, spv, nbind, 24, self.wg64_params());
+        // Decode and every verify batch pin `sg_pref`: a verify batch's rows are scored against
+        // one-row decode's at the same positions, so both must compile at one subgroup width and
+        // execute the same reduction tree (bit-identical row for row), its builds past eight rows
+        // and its fused-residual ones too. An ordinary batch has nothing to match, and its builds
+        // past eight rows, full chunks included, take `mmv_mrow.m16_width`.
+        let sg = tie.width(rows, self.sgp(), self.tuning().mmv_mrow_m16_width);
+        let params = crate::spec::KernelParams::multi(sg, self.capped_warps(sg, 64));
+        let k = self.be.kernel_params(name, spv, nbind, 24, params);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
@@ -556,10 +618,12 @@ impl<'a> Recorder<'a> {
     /// `rows == 1` is not a special case: it is THE m=1 decode kernel now (see
     /// `native_mmv_mrow.comp`'s header). A row's math depends only on its own `qa`/`dact`/`sact`
     /// slice and, with `mmv_mrow.m1_decode` off, is bit-identical whatever `rows` is — same threads,
-    /// same sub-block striding, same accumulation order, same subgroupAdd width — which is exactly
-    /// the guarantee `mmv_row1_bit_identical` proves and MTP token-identity needs. With it on, one
-    /// row of Q4_K or Q6_K takes a build of its own, and equal bits are up to the driver.
-    /// `residual`: fused
+    /// same sub-block striding, same accumulation order, same subgroupAdd width (`device.sg_pref`,
+    /// which every dispatch through this method takes) — which is exactly the guarantee
+    /// `mmv_row1_bit_identical` proves and MTP token-identity needs. With it on, one row of Q4_K or
+    /// Q6_K takes a build of its own, and equal bits are up to the driver. An ordinary batch, which
+    /// the adapter records with `MrowTie::Free`, may run its builds past eight rows at
+    /// `mmv_mrow.m16_width`, whose bits differ. `residual`: fused
     /// `y = residual + x·Wᵀ` (the decode Linear+Add fusion and the multi-row prefill/verify
     /// epilogue, one residual row per output row) or `None` for the plain `y = x·Wᵀ` write.
     #[expect(
@@ -646,9 +710,9 @@ impl<'a> Recorder<'a> {
                 },
             );
         let nbind: usize = if res { 3 } else { 2 };
-        // Pin `sg_pref` via `params.glsl` to match `linear_mmv_mrow_rows_at` so every
-        // `native_mmv_mrow.comp` build compiles at the same subgroup width and uses the same
-        // reduction tree.
+        // Pin `sg_pref` via `params.glsl` to match `linear_mmv_mrow_rows_at` at these rows, so
+        // decode's builds compile at one subgroup width and use the same reduction tree.
+        // `mmv_mrow.m16_width` does not reach here: these builds take at most MMV_MROW_M4_ROWS rows.
         let k = self
             .be
             .kernel_params(name, spv, nbind, 24, self.wg64_params());
@@ -1228,5 +1292,23 @@ impl<'a> Recorder<'a> {
         // submissions; the kernel, bindings and push constants match the direct twin above.
         let at = vk_args.sub_offset as u64 + args_off;
         unsafe { self.dispatch_indirect(k, &bufs, 1, &push, vk_args.buffer, at) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_untied_dispatch_past_eight_rows_takes_its_own_width() {
+        for rows in 1..=MMV_MROW_M16_ROWS {
+            let free = if rows > MMV_MROW_ROWS { 8 } else { 16 };
+            assert_eq!(MrowTie::of(false).width(rows, 16, 8), free, "{rows} rows");
+            assert_eq!(
+                MrowTie::of(true).width(rows, 16, 8),
+                16,
+                "{rows} rows, verify"
+            );
+        }
     }
 }

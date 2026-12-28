@@ -14,7 +14,9 @@
 // linear_mmv_mrow`'s doc). A row's contribution depends only on its own qa/dact/sact slice, never
 // on `rows`, so within one build decode (m=1) and verify (more rows) are bit-identical at the same
 // weight/activation/position by construction — same threads, same sub-block striding, same
-// accumulation order, same subgroupAdd width, whatever `rows` is. With `mmv_mrow.m1_decode` on,
+// accumulation order, same subgroupAdd width, whatever `rows` is (an ordinary batch, which matches
+// no decode, may run the builds past eight rows at another width, `mmv_mrow.m16_width`, whose bits
+// differ). With `mmv_mrow.m1_decode` on,
 // Q4_K and Q6_K decode runs an `_m1` build of this source (-DMRV=1) instead: the same threads,
 // striding and order, but compiled apart, so equal bits are then up to how the driver contracts
 // the two builds. This is the fix for the mmv_mw/mrow
@@ -101,8 +103,8 @@ layout(binding = 4) buffer YB { float y_buf[]; };
 const uint MR = uint(MRV);
 // -DROW_TILES (the `_rt` builds, two-output layout only): one dispatch takes any number of rows.
 // Its grid is ceil(rows / MR) row tiles of ceil(out_f / 2) workgroups each, and a workgroup serves
-// the rows from `row0` on; a row's sum is the one the build without the define gives it. The other
-// builds take `pc.rows <= MR` rows from row 0.
+// the rows from `row0` on; a row's sum is the one the build without the define gives it at the same
+// subgroup width. The other builds take `pc.rows <= MR` rows from row 0.
 #ifdef ROW_TILES
 #if defined(OUTS4) || defined(USE_RES) || defined(FUSE_QUANT)
 #error "native_mmv_mrow (-DROW_TILES): two-output builds without a residual or a fused quant only"

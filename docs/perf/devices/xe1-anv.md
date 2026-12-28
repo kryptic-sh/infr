@@ -174,8 +174,8 @@ analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
     (16k), 0.50 at the start and 0.09 at the end (32k).
   - infr's rep pause (llama.cpp's restore time), ms: `@d4k` 46.5 to 50.1,
     `pp512@d16k` 185.6, `tg64@d16k` 189.3, `pp512@d32k` 372.4.
-  - `pp16` here runs under the 16-row subgroup width pin, which costs it speed:
-    [`xe1-16-row-prefill-width`](../../backlog/xe1-16-row-prefill-width.md).
+  - `pp16` here ran under the 16-row subgroup width pin, which cost it speed:
+    [`mmv_mrow.m16_width`](../../kernel-tuning/gemv.md#mmv_mrowm16_width).
   - Not run: `pp16k@d0`, `pp32k@d0`; at d16k `pp4k`, `pp2`, `pp4`, `pp8`,
     `pp16`, `tg256`, `pg2048,256`; every `@d32k` cell but `pp512`: not
     attempted, time.
@@ -190,7 +190,7 @@ analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
   - infr's rep pause, ms: `@d4k` 46.6 to 50.5, `pp512@d16k` 187.7, `tg64@d16k`
     192.4.
   - `pp16` turns: the pin's cost
-    ([`xe1-16-row-prefill-width`](../../backlog/xe1-16-row-prefill-width.md))
-    was measured on `Q4_K_M` only.
+    ([`mmv_mrow.m16_width`](../../kernel-tuning/gemv.md#mmv_mrowm16_width)) was
+    measured on `Q4_K_M` only.
   - Not run: `pp512@d32k`, not attempted, time; the other cells Run 4 lists as
     not run.

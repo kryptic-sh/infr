@@ -21,6 +21,43 @@ pub const MMV_TUNE: &[(&str, &str)] = &[
     ("gemv.kq_warp", "false"),
 ];
 
+/// [`MMV_TUNE`] with the sixteen-row builds pinned to `width` lanes.
+const fn m16_tune(width: &'static str) -> [(&'static str, &'static str); MMV_TUNE.len() + 1] {
+    let mut tune = [(M16_WIDTH_KEY, width); MMV_TUNE.len() + 1];
+    let mut i = 0;
+    while i < MMV_TUNE.len() {
+        tune[i] = MMV_TUNE[i];
+        i += 1;
+    }
+    tune
+}
+
+/// The parameter a sixteen-row case pins its lanes with.
+pub(super) const M16_WIDTH_KEY: &str = "mmv_mrow.m16_width";
+
+/// [`m16_tune`] for each width the parameter takes.
+const M16_TUNES: [(u32, &[(&str, &str)]); 5] = [
+    (4, &m16_tune("4")),
+    (8, &m16_tune("8")),
+    (16, &m16_tune("16")),
+    (32, &m16_tune("32")),
+    (64, &m16_tune("64")),
+];
+
+/// The `int8_mmv` cases past eight rows with `mmv_mrow.m16_width` at `lanes`.
+pub(super) fn mmv_m16_cases(lanes: u32) -> Vec<Int8Case> {
+    let (_, tune) = M16_TUNES
+        .into_iter()
+        .find(|(width, _)| *width == lanes)
+        .unwrap_or_else(|| panic!("`{M16_WIDTH_KEY}` takes no {lanes} lanes"));
+    let mut cases = cases_of("int8_mmv");
+    cases.retain(|c| c.m > 8);
+    for case in &mut cases {
+        case.tune = tune;
+    }
+    cases
+}
+
 /// [`MMV_TUNE`] with the one-row builds on, Q4_K's packed-header twin as `packed_meta` says, and the
 /// four-output build at every width (the default of an integrated GPU) as `all_widths` says. The
 /// last pin of a key wins.
@@ -221,8 +258,18 @@ impl Int8Case {
 }
 
 /// The GEMV stem a case of `dtype` over `k` inputs and `m` rows dispatches under [`MMV_TUNE`]:
-/// the four-output build below [`MMV_O4_MAX_IN_F`], the row-capped `_m4` build up to 4 rows.
+/// the four-output build below [`MMV_O4_MAX_IN_F`], the row-capped `_m4` build up to 4 rows, and
+/// past eight rows the two-output `_m16` one at every width.
 pub fn mmv_stem(dtype: DType, k: usize, m: usize) -> &'static str {
+    if m > 8 {
+        return match dtype {
+            DType::Q4_0 => "native_mmv_mrow_q4_0_m16",
+            DType::Q8_0 => "native_mmv_mrow_q8_0_m16",
+            DType::Q4K => "native_mmv_mrow_q4k_m16_packed_meta",
+            DType::Q6K => "native_mmv_mrow_q6k_m16",
+            other => panic!("no int8 GEMV case over {other:?} weights"),
+        };
+    }
     match (dtype, k < MMV_O4_MAX_IN_F, m <= 4) {
         (DType::Q4_0, true, true) => "native_mmv_mrow_q4_0_o4_m4",
         (DType::Q4_0, true, false) => "native_mmv_mrow_q4_0_o4",
@@ -261,8 +308,8 @@ pub(super) fn cases_of(id: &'static str) -> Vec<Int8Case> {
     let mut out = Vec::new();
     match id {
         "int8_mmv" => {
-            // The decode row, the narrow and the eight-row multi-row bands, at both builds; the
-            // four-output build at a width where each lane loops over several blocks, and the
+            // The decode row, the narrow, eight-row and sixteen-row multi-row bands, at both builds;
+            // the four-output build at a width where each lane loops over several blocks, and the
             // two-output one at the first width that takes it.
             let shapes = [
                 (1, 512),
@@ -272,6 +319,8 @@ pub(super) fn cases_of(id: &'static str) -> Vec<Int8Case> {
                 (1, MMV_O4_MAX_IN_F),
                 (1, LONG_K),
                 (8, LONG_K),
+                (9, 512),
+                (16, LONG_K),
             ];
             for dtype in FORMATS {
                 for (m, k) in shapes {

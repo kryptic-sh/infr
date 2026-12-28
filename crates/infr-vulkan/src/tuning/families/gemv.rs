@@ -581,6 +581,23 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "mmv_mrow",
+        name: "m16_width",
+        kind: Kind::Pin,
+        ty: Ty::Set(&[4, 8, 16, 32, 64]),
+        axis: Axis::None,
+        doc: "lanes of the subgroup the int8 multi-row GEMV's builds past eight rows are pinned \
+              to in ordinary batches, full chunks of a long one included. Decode, every verify \
+              batch, the builds up to eight rows and the row-tile builds keep device.sg_pref. A \
+              width the device cannot pin is refused; native wave64 takes only 64. Widths add \
+              the sums in different orders, so their outputs are not bit-identical",
+        rule: "the width device.sg_pref resolves to; 64 on the wave64 path (a row sets 8 on \
+               integrated Intel Xe1 under Mesa ANV)",
+        default: |f, _| width::default_width(f),
+        get: |t, _| Value::Uint(u64::from(t.mmv_mrow_m16_width)),
+        set: |t, _, v| t.mmv_mrow_m16_width = v.u32(),
+    },
+    Param {
+        family: "mmv_mrow",
         name: "prefill_int8",
         kind: Kind::Variant,
         ty: Ty::Bool,

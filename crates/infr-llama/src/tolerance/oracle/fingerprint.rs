@@ -41,6 +41,30 @@ pub const EXCLUDED: &[(&str, &str)] = &[
         "the shadow gate's per-row kl_max floor is a function of runs already computed; the \
          emulated orders it compares are chosen and computed elsewhere",
     ),
+    (
+        "infr-llama/src/tolerance/table/table_rows.rs",
+        "the tolerance table's limit rows (TABLE and DEEP_TABLE) only judge finished runs; the \
+         reference path never reads them",
+    ),
+    (
+        "infr-llama/src/tolerance/shadow.rs",
+        "the shadow gate evaluates finished runs; ShadowClass::report_takes_order_floor only \
+         decides which emulated SumOrders to request, each keyed by its own table fingerprint",
+    ),
+    (
+        "infr-llama/src/tolerance/shadow",
+        "shadow bounds, classes and verdicts only classify and judge finished runs; none of them \
+         can change a cached CPU reference value",
+    ),
+    (
+        "infr-llama/src/tolerance/metrics.rs",
+        "pure distance and top-1 scoring functions over finished logit rows; the reference path \
+         never reads them",
+    ),
+    (
+        "infr-llama/src/tolerance/metrics",
+        "MoE routing comparison over finished selections; the reference path never reads it",
+    ),
 ];
 
 /// Whether `rel` (a `<crate>/src/...` path) is one of [`EXCLUDED`] or under one.

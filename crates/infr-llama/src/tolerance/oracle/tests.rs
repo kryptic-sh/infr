@@ -1122,9 +1122,18 @@ fn an_excluded_source_leaves_the_fingerprint_and_a_reference_source_changes_it()
         std::fs::remove_file(&sibling).unwrap();
     }
 
-    // The reference-computing sources do change it: another crate's emulation, and a file of
-    // the same crate outside every excluded path.
-    for rel in ["infr-cpu/src/emulation.rs", "infr-llama/src/lib.rs"] {
+    // The reference-computing sources do change it: another crate's emulation, and files of
+    // the same crate outside every excluded path (including `table.rs`, which holds
+    // `FIRST_ROWS` and `MIN_TOP1_SCORED`).
+    let table_rs = crates.join("infr-llama/src/tolerance/table.rs");
+    std::fs::create_dir_all(table_rs.parent().unwrap()).unwrap();
+    std::fs::write(&table_rs, "pub const FIRST_ROWS: usize = 2;\n").unwrap();
+    let base = excluded_tree_hash(&root, &crates, &names);
+    for rel in [
+        "infr-cpu/src/emulation.rs",
+        "infr-llama/src/lib.rs",
+        "infr-llama/src/tolerance/table.rs",
+    ] {
         let p = crates.join(rel);
         let orig = touch(&p);
         assert_ne!(
@@ -1136,6 +1145,23 @@ fn an_excluded_source_leaves_the_fingerprint_and_a_reference_source_changes_it()
     }
     assert_eq!(excluded_tree_hash(&root, &crates, &names), base);
     std::fs::remove_dir_all(&root).ok();
+}
+
+/// The split tolerance rows (`table/table_rows.rs`) are excluded from the fingerprint (and exist
+/// in the real tree), while `table.rs` (which keeps `FIRST_ROWS` and `MIN_TOP1_SCORED`) stays
+/// hashed.
+#[test]
+fn tolerance_rows_are_excluded_while_table_constants_stay_hashed() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let rows_rel = "infr-llama/src/tolerance/table/table_rows.rs";
+    let table_rel = "infr-llama/src/tolerance/table.rs";
+    assert!(super::fingerprint::is_excluded(rows_rel));
+    assert!(!super::fingerprint::is_excluded(table_rel));
+    assert!(crates.join(rows_rel).is_file(), "{rows_rel} missing");
+    assert!(crates.join(table_rel).is_file(), "{table_rel} missing");
+    let table_src = std::fs::read_to_string(crates.join(table_rel)).unwrap();
+    assert!(table_src.contains("pub const FIRST_ROWS:"));
+    assert!(table_src.contains("pub const MIN_TOP1_SCORED:"));
 }
 
 /// A stale [`EXCLUDED`](super::fingerprint::EXCLUDED) entry (a file renamed or deleted) would
@@ -1377,7 +1403,7 @@ fn an_excluded_file_adds_behaviour_only_to_types_it_declares() {
 /// names (`test_only`; nothing in another crate), and fails when a production line of one holds an
 /// excluded module's name as a whole identifier, anywhere on the line outside a comment: a path, a
 /// grouped or multi-line import, a `mod`, a field, a variable. The files that judge runs
-/// (`tolerance.rs`, `shadow.rs`, `shadow/verdict.rs` and those of `gate/`) pin every line that
+/// (`tolerance.rs`, `table.rs`, `offsets/measure.rs` and those of `gate/`) pin every line that
 /// does, verbatim. So a new use from the oracle, the seam, the graph or any other file goes red,
 /// and so does a new line in a pinned file, until someone reads it and either moves the module back
 /// into the hash or updates the pin. Within a file read, only line comments and in-file test
@@ -1400,45 +1426,65 @@ fn nothing_on_the_reference_path_names_an_excluded_module() {
             &[
                 "use crate::tolerance::known_defects::RunEnv;",
                 "use crate::tolerance::order_floor::OrderFloor;",
+                "use crate::tolerance::shadow::{ShadowRunOutcome, ShadowVerdict};",
+                "pub shadow: Option<ShadowRunOutcome>,",
+                "let (shadow, check_known) = evaluator.finish_shadow(&o.name, state);",
+                "evaluator.bind_shadow(&o.name, state, &shadow, check_known);",
+                "o.shadow = Some(shadow);",
+                "\"{}, shadow: LEFT_OUT ({why})\\n\",",
+                "\"{} prompt {} ({} tokens): not emulated, so no run has a shadow verdict for it: {why}\",",
+                "let shadow = ShadowRunOutcome::finalize_for(",
+                "if let Some(lines) = shadow.format_known_defect_lines(&format!(\"{} {name}\", self.cmp.key)) {",
+                "(shadow, check_known)",
+                "shadow: &ShadowRunOutcome,",
+                "if shadow.emulated_prompts == 0 {",
                 "&& (!shadow.known_defects.unexpected_not_emulated.is_empty()",
                 "|| shadow.known_defects.matched_known.is_empty())",
                 "&shadow.known_defects.unexpected_bound_failures",
+                "&shadow.bound_failures",
+                "for f in &shadow.vacuity_failures {",
                 "for s in &shadow.known_defects.stale_defects {",
+                "shadow: None,",
             ],
         ),
         (
             "tolerance/gate/reference.rs",
-            &["use crate::tolerance::order_floor::OrderFloor;"],
+            &[
+                "use crate::tolerance::order_floor::OrderFloor;",
+                "use crate::tolerance::shadow::{self, ShadowClass, ShadowVerdict};",
+                ") => shadow::evaluate_prompt(report, scored, offset, routing.clone(), Some(floor)),",
+            ],
         ),
         (
             "tolerance/gate/verdict.rs",
             &[
+                ".filter_map(|r| r.shadow.as_ref())",
                 ".flat_map(|s| s.known_defects.stale_defects.iter().map(|d| d.summary()))",
+                ".filter_map(|r| r.shadow.as_ref())",
                 ".flat_map(|s| s.known_defects.unexpected_failures.iter().cloned())",
             ],
         ),
         (
-            "tolerance.rs",
-            &["pub mod known_defects;", "pub mod order_floor;"],
+            "tolerance/offsets/measure.rs",
+            &["use crate::tolerance::metrics::{RouteScore, RunScore};"],
         ),
         (
-            "tolerance/shadow.rs",
+            "tolerance/table.rs",
             &[
-                "use super::known_defects::{self, KnownDefectReport, RunEnv};",
-                "use super::order_floor::{OrderFloor, judge_kl_max};",
-                "pub known_defects: KnownDefectReport,",
-                "let known_defects = if check_known_defects {",
-                "known_defects::evaluate_default_run(",
-                "if !known_defects.stale_defects.is_empty()",
-                "|| !known_defects.unexpected_failures.is_empty()",
-                "} else if !known_defects.matched_known.is_empty() {",
-                "known_defects,",
-                "let kd = &self.known_defects;",
+                "use super::metrics::RunScore;",
+                "mod table_rows;",
+                "pub use table_rows::{DEEP_TABLE, TABLE};",
             ],
         ),
         (
-            "tolerance/shadow/verdict.rs",
-            &["use crate::tolerance::order_floor::FloorUse;"],
+            "tolerance.rs",
+            &[
+                "pub mod known_defects;",
+                "pub mod metrics;",
+                "pub mod order_floor;",
+                "pub mod shadow;",
+                "pub use metrics::{RouteFlip, RouteScore, RowError, RowScore, RunScore, TokenScore, score_row};",
+            ],
         ),
     ];
     let llama = Path::new(env!("CARGO_MANIFEST_DIR"));

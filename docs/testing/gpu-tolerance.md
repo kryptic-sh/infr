@@ -7,7 +7,8 @@ become tunable per device ([plan 10](../plan/10-tunable-kernels.md)), so the
 check is a tolerance. This page says how the comparison is made, what it can and
 cannot see, and where the tolerances came from. The values themselves live in
 one place, `infr_llama::tolerance::table::TABLE`
-(`crates/infr-llama/src/tolerance/table.rs`); this page does not repeat them.
+(`crates/infr-llama/src/tolerance/table/table_rows.rs`, re-exported from
+`crates/infr-llama/src/tolerance/table.rs`); this page does not repeat them.
 
 ## The comparison
 
@@ -6699,24 +6700,26 @@ covers what computes the reference, so the sources that only judge a finished
 run are out of the hash: `EXCLUDED` in
 `crates/infr-llama/src/tolerance/oracle/fingerprint.rs` lists them, each with
 its reason (today `tolerance/known_defects.rs` with `tolerance/known_defects/`,
-and `tolerance/order_floor.rs`), and editing one keeps the generation warm.
-Every other file under `src/` of those crates is hashed, a new one included, and
-a source in doubt stays in. Three tests hold the list. Each entry must exist
-under `infr-llama/src/tolerance/` and be a `.rs` file or a directory. Every
-`impl` in an excluded file must be for a type the excluded files declare. And
-the guard reads every non-excluded `.rs` file under `crates/infr-llama/src` (no
-other crate) and fails when a line outside line comments and in-file test
-modules holds an excluded module's name as a whole identifier, in a path, a
-grouped or multi-line import, a field or a variable. Only a `#[cfg(test)]`
-module (`mod name { .. }` at column 0, or `mod name;`) is skipped; a
-`#[cfg(test)]` on one item, and code after a test module, is read. The files
-that judge runs (`tolerance.rs`, `shadow.rs`, `shadow/verdict.rs` and those of
-`gate/`) pin each such line verbatim, as a multiset. The guard cannot tell a
-verdict use from a reference use of an item already imported, nor see a glob or
-`pub use` re-export, a child module that takes an item through its parent's
-private `use`, a name a macro builds by token pasting, or another crate's use;
-it does not recognise block comments, raw strings or strings spanning lines. The
-reference takes no decision from the GPU backends: the dtype tables it reads
+`tolerance/order_floor.rs`, `tolerance/table/table_rows.rs`,
+`tolerance/shadow.rs` with `tolerance/shadow/`, and `tolerance/metrics.rs` with
+`tolerance/metrics/`), and editing one keeps the generation warm. Every other
+file under `src/` of those crates is hashed, a new one included, and a source in
+doubt stays in. Three tests hold the list. Each entry must exist under
+`infr-llama/src/tolerance/` and be a `.rs` file or a directory. Every `impl` in
+an excluded file must be for a type the excluded files declare. And the guard
+reads every non-excluded `.rs` file under `crates/infr-llama/src` (no other
+crate) and fails when a line outside line comments and in-file test modules
+holds an excluded module's name as a whole identifier, in a path, a grouped or
+multi-line import, a field or a variable. Only a `#[cfg(test)]` module
+(`mod name { .. }` at column 0, or `mod name;`) is skipped; a `#[cfg(test)]` on
+one item, and code after a test module, is read. The files that judge runs
+(`tolerance.rs`, `table.rs`, `offsets/measure.rs` and those of `gate/`) pin each
+such line verbatim, as a multiset. The guard cannot tell a verdict use from a
+reference use of an item already imported, nor see a glob or `pub use`
+re-export, a child module that takes an item through its parent's private `use`,
+a name a macro builds by token pasting, or another crate's use; it does not
+recognise block comments, raw strings or strings spanning lines. The reference
+takes no decision from the GPU backends: the dtype tables it reads
 (`NATIVE_DENSE_DTYPES` and `EMBED_GATHER_DTYPES`, which pick the on-device
 embedding gather or the host embed) are in `infr-core`, which is hashed, and the
 `embed_gather_host_parity` test of `infr-cpu` holds the gather and the host
@@ -7149,8 +7152,8 @@ lists that as not exercised): the chained and replayed decode are compared with
 the per-token path bit for bit, which does not depend on the depth.
 
 **Runs and rows.** `gate::deep_runs_for` reads a model's runs off its rows in
-`DEEP_TABLE` (`crates/infr-llama/src/tolerance/table.rs`), fewer than the
-gate's: the shipped kernels (`gpu`), and the int8-free ones at both chunk
+`DEEP_TABLE` (`crates/infr-llama/src/tolerance/table/table_rows.rs`), fewer than
+the gate's: the shipped kernels (`gpu`), and the int8-free ones at both chunk
 heights (`gpu-float`, `gpu-float-ub32`); the int8-free ones with the
 cooperative-matrix tier off for gemma-3 (`gpu-float-nocoopmat`); the q8 KV cache
 (`gpu-kv-q8-float`) for Qwen3, the format a user sets to fit a long context that
@@ -7340,9 +7343,9 @@ AMD_PROPRIETARY, `Vulkan0`. `INFR_TOL_MODELS=qwen3-0.6b`, `INFR_TOL_UBATCH=4`,
 (`INFR_TUNE=attn_mrows.min_rows=3,attn_mrows.min_kv=4096`). Each run was under
 `gatr job`, and each printed `1 test run: 1 passed`; the measure test asserts no
 bound, so the verdicts below were scored by hand against `DEEP_TABLE`
-(`crates/infr-llama/src/tolerance/table.rs`) on the runs `deep_runs_for` gates,
-mapping `gpu` to Int8, `gpu-float` and `gpu-float-ub32` to Float, and
-`gpu-kv-q8-float` to KvQ8. The three Qwen3-0.6B rows, as
+(`crates/infr-llama/src/tolerance/table/table_rows.rs`) on the runs
+`deep_runs_for` gates, mapping `gpu` to Int8, `gpu-float` and `gpu-float-ub32`
+to Float, and `gpu-kv-q8-float` to KvQ8. The three Qwen3-0.6B rows, as
 `t(kl_max, kl_mean, topk_cos_min, logit_dev_max, near_tie, rank_max)`:
 
 - Float: `t(2.0e-4, 1.4e-5, 0.9998, 2.5e-3, 0.25, 1)`

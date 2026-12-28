@@ -377,6 +377,41 @@ async fn a_failed_generation_is_an_error_status_or_an_error_frame() {
     }
 }
 
+/// What a generator fails with when the server's stop ended its request before the first token,
+/// between two chunks of its prompt or inside one, is a `503`, or the error frame of a stream that
+/// has opened.
+#[tokio::test]
+async fn a_request_the_servers_stop_ended_is_a_503_or_an_error_frame() {
+    let stopped = || Script {
+        steps: &[],
+        end: Err(|| anyhow::Error::new(infr_core::Error::Aborted).context("prefilling")),
+        ..Script::default()
+    };
+    let body = server_error("server shutting down");
+    chat_reply(stopped(), "").await.is_json(503, &body);
+    completion_reply(stopped(), "").await.is_json(503, &body);
+    chat_reply(stopped(), r#","stream":true"#)
+        .await
+        .is_stream(&[ROLE, &body, "[DONE]"]);
+    completion_reply(stopped(), r#","stream":true"#)
+        .await
+        .is_stream(&[&body, "[DONE]"]);
+
+    let overloaded =
+        r#"{"type":"error","error":{"type":"overloaded_error","message":"server shutting down"}}"#;
+    for (extra, status) in [("", 503), (r#","stream":true"#, 200)] {
+        let request = post(
+            "/v1/messages",
+            format!(
+                r#"{{"model":"m","max_tokens":8,"messages":[{{"role":"user","content":"hi"}}]{extra}}}"#
+            ),
+        );
+        let reply = Reply::read(serving(stopped()), request).await;
+        assert_eq!(reply.status(), status, "{}", reply.0);
+        assert!(reply.0.contains(overloaded), "{}", reply.0);
+    }
+}
+
 /// A generator that panics ends the stream as a failure, not as a short reply.
 #[tokio::test]
 async fn a_panic_during_a_stream_is_an_error_frame() {

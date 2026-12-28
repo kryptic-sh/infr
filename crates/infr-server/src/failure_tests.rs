@@ -106,6 +106,22 @@ fn an_overflows_counts_reach_the_failure() {
 }
 
 #[test]
+fn only_an_abort_is_the_servers_stop() {
+    let aborted = anyhow::Error::new(infr_core::Error::Aborted).context("generating");
+    let failure = Failure::from_error(&aborted, "messages", 7);
+    assert!(
+        matches!(failure.kind, FailureKind::ShuttingDown),
+        "{failure:?}"
+    );
+    let lost = anyhow::Error::new(infr_core::Error::Backend("the device was lost".into()));
+    let failure = Failure::from_error(&lost, "messages", 7);
+    assert!(
+        matches!(failure.kind, FailureKind::Internal(7)),
+        "{failure:?}"
+    );
+}
+
+#[test]
 fn a_cancellation_is_not_logged_as_an_error_of_the_servers_own() {
     capture_log();
     let cancelled = anyhow::Error::new(infr_core::RequestCancelled);

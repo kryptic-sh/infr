@@ -167,7 +167,15 @@ impl SeamModel {
                 cancel_req.as_ref(),
             ) {
                 Ok((cand, _)) => cand,
-                Err(_) if crate::sampling::abort_requested(req) => break,
+                // The draft's prefill was stopped. A draft that failed for a reason of its own
+                // stays a failure.
+                Err(e)
+                    if (e.is::<infr_core::RequestCancelled>()
+                        || infr_core::shutdown::is_shutdown_abort(&*e))
+                        && crate::sampling::abort_requested(req) =>
+                {
+                    break;
+                }
                 Err(e) => return Err(e),
             };
             if crate::sampling::abort_requested(req) {

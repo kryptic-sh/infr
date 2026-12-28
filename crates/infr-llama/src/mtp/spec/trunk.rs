@@ -145,7 +145,7 @@ pub(super) fn run_verify_full(
     reason = "the backend, its binder and the trunk forward's own inputs"
 )]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(super) fn run_prime_last(
+pub(in crate::mtp) fn run_prime_last(
     be: &dyn Backend,
     bind: &BindWeightFn,
     g: &Gguf,
@@ -178,6 +178,10 @@ pub(super) fn run_prime_last(
             ..Default::default()
         },
     )?;
+    // A stop that arrived while the prefill ran ends the decode before its one token.
+    if ids.is_empty() {
+        infr_core::shutdown::ensure_not_requested()?;
+    }
     anyhow::ensure!(
         ids.len() == 1 && h.len() == cfg.n_embd,
         "run_prime_last: expected 1 id and {} h floats, got {} ids, {} h floats",

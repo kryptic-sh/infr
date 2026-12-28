@@ -488,6 +488,8 @@ impl SeamModel {
                 // A sole sequence: env sampling, no gate; only the decode feed.
                 req.as_ref(),
             )?;
+            // A stop cuts a generation short, and its time over the tokens asked for is no rate.
+            infr_core::shutdown::ensure_not_requested()?;
             Ok(stats)
         };
         // Untimed work must stay out of the INFR_PROF_OPS profile: the warmup turn's m7 batched

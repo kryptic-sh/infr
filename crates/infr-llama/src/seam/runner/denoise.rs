@@ -218,8 +218,7 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     );
     let t_exec0 = std::time::Instant::now();
     *written_end = (*written_end).max(p + cc);
-    be.execute(dcache.plan.as_ref(), &db)
-        .map_err(|e| anyhow!("{e}"))?;
+    be.execute(dcache.plan.as_ref(), &db)?;
     let exec_secs = t_exec0.elapsed().as_secs_f64();
     if let (Some(route_bufs), Some(tap)) = (&route_bufs, route) {
         route_bufs.download(be, tap, 0)?;

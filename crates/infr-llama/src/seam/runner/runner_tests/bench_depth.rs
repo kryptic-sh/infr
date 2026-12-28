@@ -506,3 +506,21 @@ fn a_wrapped_ring_restores_on_vulkan() {
         70,
     );
 }
+
+/// The stop ends this one-token prompt's decode before its first token, so the call that is timed
+/// succeeds with nothing generated: a rate over the four tokens asked for would be false.
+#[test]
+fn a_bench_rep_the_shutdown_cuts_is_an_abort_and_no_figure() {
+    infr_testkit::own_process::in_a_process_of_its_own(
+        module_path!(),
+        "a_bench_rep_the_shutdown_cuts_is_an_abort_and_no_figure",
+        || {
+            let model = load("bench-shutdown", llama_gguf("llama", None));
+            infr_core::shutdown::request_shutdown(15);
+            let err = model
+                .bench_cpu(&BenchWorkload::LlamaBench, 0, 4, 0, None, 1)
+                .expect_err("a stopped bench has no figure");
+            assert!(infr_core::shutdown::is_shutdown_abort(&*err), "{err:#}");
+        },
+    );
+}

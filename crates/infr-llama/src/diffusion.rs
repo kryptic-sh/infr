@@ -518,8 +518,15 @@ pub fn diffusion_generate(
             break; // out of KV room: stop here, keep what already generated (line 447-455)
         }
 
+        // The stop reached a forward rather than a poll: the reply ends with the blocks it has.
+        let stopped_mid_forward = |e: &anyhow::Error, reply: &[u32]| {
+            !reply.is_empty() && infr_core::shutdown::is_shutdown_abort(&**e) && aborted()
+        };
         let t_pf = std::time::Instant::now();
-        session.prefill(model, &prefix)?;
+        match session.prefill(model, &prefix) {
+            Err(e) if stopped_mid_forward(&e, &response) => break,
+            prefilled => prefilled?,
+        }
         if b == 0 {
             prompt_secs = t_pf.elapsed().as_secs_f64();
         } else {
@@ -529,7 +536,7 @@ pub fn diffusion_generate(
         // Reseed every block (see this fn's doc) — `run_turn`'s per-block sampler call.
         let mut rng = Rng::new(seed);
         let t_dn = std::time::Instant::now();
-        let (canvas, steps, block_aborted) = denoise_block(
+        let (canvas, steps, block_aborted) = match denoise_block(
             session,
             model,
             canvas_len,
@@ -540,7 +547,10 @@ pub fn diffusion_generate(
             response.len(),
             reborrow_step_hook(&mut on_step),
             &aborted,
-        )?;
+        ) {
+            Err(e) if stopped_mid_forward(&e, &response) => break,
+            block => block?,
+        };
         decode_secs += t_dn.elapsed().as_secs_f64();
         steps_total += steps;
         if block_aborted {

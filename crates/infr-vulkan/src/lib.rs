@@ -287,6 +287,10 @@ thread_local! {
     /// The name of a kernel whose next builds on this test thread fail, as a driver error would.
     pub(crate) static TEST_KERNEL_FAIL: std::cell::Cell<Option<&'static str>> =
         const { std::cell::Cell::new(None) };
+    /// Whether a build [`TEST_KERNEL_FAIL`] fails on this test thread also stops the server, so
+    /// that the forward holds both a failure and a shutdown.
+    pub(crate) static TEST_STOP_AT_KERNEL_FAIL: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
     /// How many builds [`TEST_KERNEL_FAIL`] has failed on this test thread.
     pub(crate) static TEST_KERNEL_FAILED_BUILDS: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };

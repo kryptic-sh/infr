@@ -114,8 +114,7 @@ impl EbPlan {
         b.bind(self.argmax, argmax_buf.as_ref());
         b.bind(self.entropy, entropy_buf.as_ref());
         b.bind(self.sampled, sampled_buf.as_ref());
-        be.execute(self.plan.as_ref(), &b)
-            .map_err(|e| anyhow!("{e}"))?;
+        be.execute(self.plan.as_ref(), &b)?;
         let mut argmax = vec![0u32; rows];
         be.download(argmax_buf.as_ref(), bytemuck::cast_slice_mut(&mut argmax))
             .map_err(|e| anyhow!("{e}"))?;

@@ -70,14 +70,17 @@ impl Failure {
     }
 
     /// A generator's error: the request's fault when it is a [`ContextLengthExceeded`] or a
-    /// [`ParamError`], however much context was added to it, else the server's own. `input` is
-    /// the request field the prompt came from: `messages`, or a raw completion's `prompt`. The
-    /// caller logs the server's own under `req`.
+    /// [`ParamError`], a stop of the server when it is [`infr_core::Error::Aborted`], however
+    /// much context was added to it, else the server's own. `input` is the request field the
+    /// prompt came from: `messages`, or a raw completion's `prompt`. The caller logs the server's
+    /// own under `req`.
     pub fn from_error(e: &anyhow::Error, input: &str, req: u64) -> Self {
         if let Some(c) = e.downcast_ref::<ContextLengthExceeded>() {
             Self::context_length(c.clone(), input)
         } else if let Some(p) = e.downcast_ref::<ParamError>() {
             Self::invalid_param(p.param, p.message.clone())
+        } else if infr_core::shutdown::is_shutdown_abort(&**e) {
+            FailureKind::ShuttingDown.into()
         } else {
             Self::internal(req)
         }

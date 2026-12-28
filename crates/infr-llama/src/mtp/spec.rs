@@ -3,7 +3,7 @@
 use super::*;
 use std::ops::ControlFlow;
 
-mod trunk;
+pub(super) mod trunk;
 use trunk::{run_prime_last, run_verify, run_verify_full};
 
 // ─── The MTP self-speculative generation loop + run/serve wiring (issue #33) ───────────────────
@@ -852,8 +852,18 @@ pub(super) fn generate_mtp_spec_core(
         if n_max_round == 0 {
             break;
         }
-        if run_cycle(&cx, head_sess, &mut run, n_max_round, &mut on_piece)?.is_break() {
-            break;
+        match run_cycle(&cx, head_sess, &mut run, n_max_round, &mut on_piece) {
+            Ok(flow) if flow.is_break() => break,
+            Ok(_) => {}
+            // The stop reached a forward rather than a poll: the reply ends with what it has.
+            Err(e)
+                if !run.out.is_empty()
+                    && infr_core::shutdown::is_shutdown_abort(&*e)
+                    && crate::sampling::abort_requested(req) =>
+            {
+                break;
+            }
+            Err(e) => return Err(e),
         }
     }
 

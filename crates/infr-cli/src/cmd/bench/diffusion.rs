@@ -186,6 +186,8 @@ pub fn dg_bench_run(
                     let t0 = std::time::Instant::now();
                     sess.prefill(&model, &dummy(depth + p_eff))?;
                     let secs = t0.elapsed().as_secs_f64();
+                    // A stopped run's rate is over work it cut, so none is reported.
+                    infr_core::shutdown::ensure_not_requested()?;
                     pps.push(p_eff as f64 / secs.max(1e-9));
                     last_np = p_eff;
                 } else {
@@ -204,6 +206,7 @@ pub fn dg_bench_run(
                         None,
                         None, // benchmark: no request to abort
                     )?;
+                    infr_core::shutdown::ensure_not_requested()?;
                     pps.push(p_eff as f64 / result.stats.prompt_secs.max(1e-9));
                     gens.push(result.stats.n_gen as f64 / result.stats.decode_secs.max(1e-9));
                     parallel_v.push(

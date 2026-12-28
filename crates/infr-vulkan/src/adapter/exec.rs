@@ -1048,6 +1048,11 @@ fn execute_static_inner(
             &fused_mla_kv,
             &fused_indexer_kv,
         );
+        // A recording that has failed is given up here, before the next op is staged or lowered,
+        // and before the shutdown poll: a failure is never reported as a shutdown.
+        if let Some(Err(e)) = segments.rec.as_ref().map(Recorder::take_failure) {
+            return Err(abort_segment(be_, segments.rec.take(), e));
+        }
         // ── shutdown (SIGINT/SIGTERM) ─────────────────────────────────────────────────────────
         // Polled HERE — at the op/submit boundary INSIDE the forward — and not merely between
         // tokens, because on the devices that split (§ the splitter above) a single forward is
@@ -1058,10 +1063,6 @@ fn execute_static_inner(
         if shutdown_requested() {
             segments.abandon()?;
             return Err(Error::Aborted);
-        }
-        // A recording that has failed is given up here, before the next op is staged or lowered.
-        if let Some(Err(e)) = segments.rec.as_ref().map(Recorder::take_failure) {
-            return Err(abort_segment(be_, segments.rec.take(), e));
         }
         segments.cut_if_due()?;
         if let Some(rt) = &mut arena_rt {

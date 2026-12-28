@@ -293,9 +293,7 @@ impl<'a> MtpHeadSession<'a> {
         }
         b.bind(h.h_mtp, hmtp_buf.as_ref());
 
-        self.be
-            .execute(plan.as_ref(), &b)
-            .map_err(|e| anyhow!("{e}"))?;
+        self.be.execute(plan.as_ref(), &b)?;
 
         let mut logits = Vec::new();
         if let Some(out) = logits_out.as_ref() {
@@ -411,9 +409,7 @@ impl<'a> MtpHeadSession<'a> {
         b.bind(id_out, id_buf.as_ref());
         b.bind(prob_out, prob_buf.as_ref());
 
-        self.be
-            .execute(plan.as_ref(), &b)
-            .map_err(|e| anyhow!("{e}"))?;
+        self.be.execute(plan.as_ref(), &b)?;
 
         let mut h_mtp = vec![0f32; ne];
         self.be
@@ -573,9 +569,7 @@ impl<'a> MtpHeadSession<'a> {
             b.bind(*id_id, id_buf.as_ref());
         }
 
-        self.be
-            .execute(plan.as_ref(), &b)
-            .map_err(|e| anyhow!("{e}"))?;
+        self.be.execute(plan.as_ref(), &b)?;
 
         let mut out = Vec::with_capacity(n_steps);
         for buf in &id_bufs {

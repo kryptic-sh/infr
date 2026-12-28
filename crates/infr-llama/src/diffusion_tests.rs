@@ -503,6 +503,136 @@ fn a_block_reply_stopped_by_the_shutdown_marks_its_request() {
     );
 }
 
+/// A [`MockDiffusionSession`] whose forward fails in block `block` (counted from one), its
+/// prefill or its denoise, once the server is stopped.
+struct FailsIn {
+    mock: MockDiffusionSession,
+    block: usize,
+    prefill: bool,
+    error: fn() -> infr_core::Error,
+}
+
+impl FailsIn {
+    fn fail(&self, prefill: bool) -> anyhow::Result<()> {
+        if self.mock.prefill_calls == self.block && prefill == self.prefill {
+            infr_core::shutdown::request_shutdown(15);
+            return Err((self.error)().into());
+        }
+        Ok(())
+    }
+}
+
+impl super::DiffusionSession for FailsIn {
+    fn prefill(&mut self, model: &crate::SeamModel, tokens: &[u32]) -> anyhow::Result<()> {
+        self.mock.prefill(model, tokens)?;
+        self.fail(true)
+    }
+
+    fn denoise(
+        &mut self,
+        model: &crate::SeamModel,
+        canvas_tokens: &[u32],
+        sc_logits: Option<&[f32]>,
+        prev_temp_inv: f32,
+        temp_inv: f32,
+        u: &[f32],
+    ) -> anyhow::Result<super::DenoiseOutcome> {
+        self.fail(false)?;
+        self.mock
+            .denoise(model, canvas_tokens, sc_logits, prev_temp_inv, temp_inv, u)
+    }
+}
+
+/// Two blocks of four tokens over a [`FailsIn`]: the reply, and whether the request was marked
+/// as cut by the stop.
+fn failed_in(
+    block: usize,
+    prefill: bool,
+    error: fn() -> infr_core::Error,
+) -> (anyhow::Result<Vec<u32>>, bool) {
+    let model = dummy_seam_model("dg-mid-forward");
+    let mut sess = FailsIn {
+        mock: MockDiffusionSession::new(vec![vec![1, 2, 3, 4], vec![5, 6, 7, 8]]),
+        block,
+        prefill,
+        error,
+    };
+    let req = crate::sampling::RequestCtx::new(Default::default());
+    let reply = super::diffusion_generate(
+        &mut sess,
+        &model,
+        &[1, 2],
+        4,
+        16,
+        &[0],
+        &fast_eb(8, 1),
+        8,
+        42,
+        64,
+        None,
+        None,
+        Some(&|| crate::sampling::abort_requested(Some(&req))),
+    )
+    .map(|res| res.tokens);
+    (reply, req.cut_by_shutdown())
+}
+
+#[test]
+fn a_stop_inside_a_later_blocks_prefill_keeps_the_blocks_before() {
+    infr_testkit::own_process::in_a_process_of_its_own(
+        module_path!(),
+        "a_stop_inside_a_later_blocks_prefill_keeps_the_blocks_before",
+        || {
+            let (reply, cut) = failed_in(2, true, || infr_core::Error::Aborted);
+            assert_eq!(reply.expect("the first block is kept"), vec![1, 2, 3, 4]);
+            assert!(cut);
+        },
+    );
+}
+
+#[test]
+fn a_stop_inside_a_later_blocks_denoise_keeps_the_blocks_before() {
+    infr_testkit::own_process::in_a_process_of_its_own(
+        module_path!(),
+        "a_stop_inside_a_later_blocks_denoise_keeps_the_blocks_before",
+        || {
+            let (reply, cut) = failed_in(2, false, || infr_core::Error::Aborted);
+            assert_eq!(reply.expect("the first block is kept"), vec![1, 2, 3, 4]);
+            assert!(cut);
+        },
+    );
+}
+
+#[test]
+fn a_stop_inside_the_first_block_is_an_abort() {
+    infr_testkit::own_process::in_a_process_of_its_own(
+        module_path!(),
+        "a_stop_inside_the_first_block_is_an_abort",
+        || {
+            let err = failed_in(1, false, || infr_core::Error::Aborted)
+                .0
+                .expect_err("no block was finished");
+            assert!(infr_core::shutdown::is_shutdown_abort(&*err), "{err:#}");
+        },
+    );
+}
+
+#[test]
+fn a_block_forward_that_fails_while_the_server_stops_is_still_a_failure() {
+    infr_testkit::own_process::in_a_process_of_its_own(
+        module_path!(),
+        "a_block_forward_that_fails_while_the_server_stops_is_still_a_failure",
+        || {
+            let err = failed_in(2, false, || {
+                infr_core::Error::Backend("the device was lost".into())
+            })
+            .0
+            .expect_err("the device was lost");
+            assert!(!infr_core::shutdown::is_shutdown_abort(&*err), "{err:#}");
+        },
+    );
+}
+
 #[test]
 fn diffusion_generate_classifies_natural_stop_and_ctx_full_accurately() {
     let model = dummy_seam_model("dg-natural-stop");

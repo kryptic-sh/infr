@@ -122,15 +122,15 @@ pub(super) fn batched_prefill(mut cx: PrefillCtx<'_, '_>) -> AResult<usize> {
             for ci in seg.clone() {
                 let (cstart, cend) = chunks[ci];
                 // Shutdown (SIGINT/SIGTERM) or a per-request abort: do not START another chunk.
-                // The chunk that was already in flight is not cut off — the backend drains it and
-                // returns `Error::Aborted` from `be.execute` in `dispatch`, which lands here as the
-                // same bail. Nothing useful was produced (a half-filled KV cache is not a
-                // generation), so this is an error and not a partial success; the CLI turns the
-                // latched signal into the conventional 130/143 exit status regardless of what this
-                // call returns.
+                // A backend that polls inside a chunk's forward drains what it has submitted and
+                // returns the same `Error::Aborted` from `be.execute` in `dispatch`. Nothing useful
+                // was produced (a half-filled KV cache is not a generation), so this is an error and
+                // not a partial success: `serve` answers it `503`, and the CLI turns the latched
+                // signal into the conventional 130/143 exit status regardless of what this call
+                // returns.
                 if crate::sampling::abort_requested(req) {
                     if infr_core::shutdown::shutdown_requested() {
-                        anyhow::bail!("aborted: shutdown requested");
+                        return Err(infr_core::Error::Aborted.into());
                     }
                     return Err(infr_core::RequestCancelled.into());
                 }
@@ -594,8 +594,7 @@ fn dispatch(
         pf_b.bind(*lg, out.target());
     }
     *written_end = (*written_end).max(cstart + ch.m);
-    be.execute(pf_plan.as_ref(), &pf_b)
-        .map_err(|e| anyhow!("{e}"))?;
+    be.execute(pf_plan.as_ref(), &pf_b)?;
     if let (Some(bufs), Some(tap)) = (&pf_route, route.as_deref_mut()) {
         bufs.download(be, tap, cstart)?;
     }

@@ -39,6 +39,23 @@ pub(super) fn count_completion_tokens(
     Ok((saturate(n), be.max_prompt_tokens().map(saturate)))
 }
 
+/// [`GenBackend::generate`], where a reply the server's stop cut before its first token is
+/// [`infr_core::Error::Aborted`], which the server answers `503`.
+fn generate_reply(
+    be: &dyn GenBackend,
+    prompt: &str,
+    max_new: usize,
+    constraint: Option<&mut infr_llama::grammar::Constraint>,
+    req: &infr_llama::sampling::RequestCtx,
+    on_piece: &mut dyn FnMut(&str),
+) -> anyhow::Result<infr_llama::GenStats> {
+    let stats = be.generate(prompt, max_new, constraint, req, on_piece)?;
+    if stats.n_gen == 0 && max_new > 0 && !stats.natural_stop && req.cut_by_shutdown() {
+        return Err(infr_core::Error::Aborted.into());
+    }
+    Ok(stats)
+}
+
 /// The `/v1/completions` body shared by every serve backend: the raw prompt (plus BOS when the model
 /// wants one) is continued as plain text, with stop sequences applied to the decoded stream.
 pub(super) fn run_completion(
@@ -76,22 +93,21 @@ pub(super) fn run_completion(
             }
         }
     };
-    let stats = be
-        .generate(&prompt, max_new, None, &req, &mut |piece: &str| {
-            // A completion is raw text: no control token shows in it, a marker included.
-            let piece = infr_chat::strip_markers(piece);
-            send(stops.push(&piece, piece_logprobs(be, &req)));
-            if stops.hit() {
-                req.abort();
-            }
-        })
-        .map_err(|e| {
-            // The request's own fault reaches the server as its typed 400: an over-long prompt,
-            // or a sampling field this backend refuses.
-            context_length_exceeded(&e, "prompt", params.max_tokens.is_some())
-                .or_else(|| unsupported_sampling(&e))
-                .unwrap_or(e)
-        })?;
+    let stats = generate_reply(be, &prompt, max_new, None, &req, &mut |piece: &str| {
+        // A completion is raw text: no control token shows in it, a marker included.
+        let piece = infr_chat::strip_markers(piece);
+        send(stops.push(&piece, piece_logprobs(be, &req)));
+        if stops.hit() {
+            req.abort();
+        }
+    })
+    .map_err(|e| {
+        // The request's own fault reaches the server as its typed 400: an over-long prompt,
+        // or a sampling field this backend refuses.
+        context_length_exceeded(&e, "prompt", params.max_tokens.is_some())
+            .or_else(|| unsupported_sampling(&e))
+            .unwrap_or(e)
+    })?;
     send(stops.flush());
     // `finish_reason`/`chat_outcome`, not a copy: `ctx_full` and `natural_stop` decide `length`
     // versus `stop`, and `prompt_tokens` is the WHOLE prompt, cached part included.
@@ -334,24 +350,27 @@ pub(super) fn run_prepared(
         // or let EOS end the call early, is a server error.
         Plan::ForcedTool(mut constraint) => {
             let mut body = String::new();
-            let gstats = be
-                .generate(
-                    &prompt,
-                    max_new,
-                    Some(&mut constraint),
-                    &req,
-                    &mut |p: &str| body.push_str(p),
-                )
-                .map_err(|e| {
-                    refusal(&e, Some("tool_choice")).unwrap_or_else(|| {
-                        // Unwrapped: the server tells a client that left by the type.
-                        if e.is::<infr_core::RequestCancelled>() {
-                            e
-                        } else {
-                            ForcedCallFailed(e).into()
-                        }
-                    })
-                })?;
+            let gstats = generate_reply(
+                be,
+                &prompt,
+                max_new,
+                Some(&mut constraint),
+                &req,
+                &mut |p: &str| body.push_str(p),
+            )
+            .map_err(|e| {
+                refusal(&e, Some("tool_choice")).unwrap_or_else(|| {
+                    // Unwrapped: the server tells a client that left, and its own stop, by
+                    // the type.
+                    if e.is::<infr_core::RequestCancelled>()
+                        || infr_core::shutdown::is_shutdown_abort(&*e)
+                    {
+                        e
+                    } else {
+                        ForcedCallFailed(e).into()
+                    }
+                })
+            })?;
             if gstats.grammar_stuck {
                 // The call grammar is ours, built from the tools' schemas: one that allows
                 // nothing before the call is complete is the server's fault, not the client's.
@@ -399,22 +418,22 @@ pub(super) fn run_prepared(
             }
             let mut reply =
                 ConstrainedReply::new(calls, call_format).single_call(params.single_tool_call);
-            let stats = be
-                .generate(
-                    &prompt,
-                    max_new,
-                    Some(&mut constraint),
-                    &req,
-                    &mut |piece| {
-                        for run in stops.push(&reply_piece(call_format, piece), Vec::new()) {
-                            reply.push(&run.text, &mut *on_delta);
-                        }
-                        if stops.hit() {
-                            req.abort();
-                        }
-                    },
-                )
-                .map_err(|e| refusal(&e, Some("response_format")).unwrap_or(e))?;
+            let stats = generate_reply(
+                be,
+                &prompt,
+                max_new,
+                Some(&mut constraint),
+                &req,
+                &mut |piece| {
+                    for run in stops.push(&reply_piece(call_format, piece), Vec::new()) {
+                        reply.push(&run.text, &mut *on_delta);
+                    }
+                    if stops.hit() {
+                        req.abort();
+                    }
+                },
+            )
+            .map_err(|e| refusal(&e, Some("response_format")).unwrap_or(e))?;
             if stats.grammar_stuck {
                 // The grammar compiled, so the request is not at fault: a schema that accepts
                 // nothing is refused when it compiles (a `400`), never as a stuck decode.
@@ -475,19 +494,18 @@ pub(super) fn run_prepared(
                             stream.push_with_logprobs(&run.text, run.logprobs, od);
                         }
                     };
-                let stats = be
-                    .generate(&prompt, max_new, None, &req, &mut |piece: &str| {
-                        let piece = reply_piece(call_format, piece);
-                        tokens.note(req.take_reply_tokens(), piece.len());
-                        send(stops.push(&piece, piece_logprobs(be, &req)), &mut *od);
-                        // A stop sequence hit aborts THIS sequence's decode at its next poll,
-                        // freeing the GPU slot promptly (the server's `cancel` already reaches it
-                        // through `req`).
-                        if stops.hit() {
-                            req.abort();
-                        }
-                    })
-                    .map_err(|e| refusal(&e, None).unwrap_or(e))?;
+                let stats = generate_reply(be, &prompt, max_new, None, &req, &mut |piece: &str| {
+                    let piece = reply_piece(call_format, piece);
+                    tokens.note(req.take_reply_tokens(), piece.len());
+                    send(stops.push(&piece, piece_logprobs(be, &req)), &mut *od);
+                    // A stop sequence hit aborts THIS sequence's decode at its next poll,
+                    // freeing the GPU slot promptly (the server's `cancel` already reaches it
+                    // through `req`).
+                    if stops.hit() {
+                        req.abort();
+                    }
+                })
+                .map_err(|e| refusal(&e, None).unwrap_or(e))?;
                 // No stop fired: whatever the matcher was holding back was never a stop prefix.
                 send(stops.flush(), &mut *od);
                 stats

@@ -159,6 +159,9 @@ impl VulkanBackend {
         #[cfg(test)]
         if crate::TEST_KERNEL_FAIL.with(std::cell::Cell::get) == Some(name) {
             crate::TEST_KERNEL_FAILED_BUILDS.with(|n| n.set(n.get() + 1));
+            if crate::TEST_STOP_AT_KERNEL_FAIL.with(std::cell::Cell::get) {
+                infr_core::shutdown::request_shutdown(15);
+            }
             let params = shape.params();
             return Err(be(format!(
                 "planted build failure of kernel {name:?} {params:?}"

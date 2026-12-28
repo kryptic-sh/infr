@@ -165,6 +165,8 @@ impl SeamModel {
             None,
             req.as_ref(),
         )?;
+        // A stop cuts a generation short, and its time over the tokens asked for is no rate.
+        infr_core::shutdown::ensure_not_requested()?;
         Ok(stats)
     }
 

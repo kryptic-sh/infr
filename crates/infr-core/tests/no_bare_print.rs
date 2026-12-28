@@ -63,6 +63,8 @@ const HARNESS_FILES: &[&str] = &[
     // The harness's synthetic-GGUF directory: one line when it falls back to the system temp
     // directory, which only a `#[test]` reaches and which no subscriber is installed to show.
     "infr-testkit/src/gguf.rs",
+    // The child test's output, printed again by the `#[test]` that ran it in its own process.
+    "infr-testkit/src/own_process.rs",
 ];
 
 /// The four macros. `write!`/`writeln!` to an explicit stream are fine — they name their sink.

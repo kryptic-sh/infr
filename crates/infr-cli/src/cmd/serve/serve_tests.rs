@@ -677,6 +677,13 @@ fn a_cancelled_forced_tool_call_keeps_the_type_of_its_cancellation() {
     assert!(err.is::<infr_core::RequestCancelled>(), "{err:#}");
 }
 
+/// The server answers its own stop `503` by the abort's type.
+#[test]
+fn a_stopped_forced_tool_call_keeps_the_type_of_its_abort() {
+    let err = failed_forced_call(|| infr_core::Error::Aborted.into());
+    assert!(infr_core::shutdown::is_shutdown_abort(&*err), "{err:#}");
+}
+
 /// A failed forced call's message is its outermost one only; its causes stay on the error, for the
 /// server to log, each of them once.
 #[test]

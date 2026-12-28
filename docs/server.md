@@ -1027,9 +1027,8 @@ prepared. After it, a fault is an `error` event with the body below, which ends
 the stream: a deadline that passed during the preparation or passes while the
 request waits for a slot, a failure of the engine, an overflow of the context
 found only while generating, or a [stop of the server](#stopping-the-server)
-that fails the request (part of the prompt still to be read in chunks, or a
-Vulkan forward being recorded). A deadline passing during the generation, and
-any other stop, is no fault: the reply ends with `max_tokens`.
+before the first token. A deadline passing during the generation, and any other
+stop, is no fault: the reply ends with `max_tokens`.
 
 ### Errors
 
@@ -1156,17 +1155,19 @@ at startup. See [Configuration](config.md).
 ## Stopping the server
 
 After SIGINT or SIGTERM, `infr serve` and `infr multi` accept no new connection.
-A reply being generated stops at its next token and is sent with what it has,
-with `finish_reason: "length"` (`stop_reason: "max_tokens"` on the
+A reply being generated stops at its next token, or on Vulkan inside the forward
+that was computing it, and is sent with what it has, with
+`finish_reason: "length"` (`stop_reason: "max_tokens"` on the
 [Messages route](#messages-the-anthropic-api)).
 
-A request that has no token yet gets an empty reply that says the same, unless
-part of its prompt is still to be read in chunks: then it is answered with an
-error. That includes one waiting for a slot, which is not refused: it gets a
-slot as they free up and ends by the same rule.
+A request that has no token yet is answered `503` `server_error`
+(`overloaded_error` on the Messages route) with `server shutting down`, as an
+error frame where its stream has started. That includes one waiting for a slot,
+which is not refused at once: it gets a slot as they free up and ends by the
+same rule. diffusion-gemma's tokens come a block at a time.
 
-On Vulkan, a stop that arrives while a forward is being recorded fails the
-request instead: a `500`, or an error frame on a stream.
+A device or backend that fails while the server stops is still a
+[server error](#server-errors).
 
 Once no request is being prepared or generated, each connection that is left has
 a limit, counted from the later of that moment and the last byte it accepted:

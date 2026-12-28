@@ -748,6 +748,58 @@ fn a_failed_kernel_build_in_a_later_part_of_a_split_forward_fails_it() {
     assert!(be_.segment_cuts().watchdog > 0, "the forward was not split");
 }
 
+/// A stop that arrives in the forward a kernel failed to build in does not hide the failure: the
+/// forward reports the kernel, not the shutdown.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_failed_kernel_build_is_not_reported_as_the_shutdown() {
+    infr_testkit::own_process::in_a_process_of_its_own(
+        module_path!(),
+        "a_failed_kernel_build_is_not_reported_as_the_shutdown",
+        || {
+            let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+                return; // no GPU — self-skip
+            };
+            let n = 64usize;
+            let mut g = Graph::new();
+            let x = g.input(TensorDesc::new(vec![n], DType::F32));
+            let capped = g.internal(TensorDesc::new(vec![n], DType::F32));
+            let dst = g.output(TensorDesc::new(vec![n], DType::F32));
+            g.push(Op::Softcap {
+                x,
+                dst: capped,
+                cap: 1.0,
+                n: n as u32,
+            });
+            // An op after the failed one, where the forward polls for the shutdown.
+            g.push(Op::Add {
+                a: capped,
+                b: x,
+                dst,
+                n: n as u32,
+            });
+            let xb = be_.alloc(n * 4, BufferUsage::Staging).unwrap();
+            let db = be_.alloc(n * 4, BufferUsage::Staging).unwrap();
+            let plan = be_.compile(&g).unwrap();
+            let mut bind = Bindings::new();
+            bind.bind(x, xb.as_ref());
+            bind.bind(dst, db.as_ref());
+
+            crate::TEST_STOP_AT_KERNEL_FAIL.with(|s| s.set(true));
+            crate::TEST_KERNEL_FAIL.with(|k| k.set(Some("softcap")));
+            let why = be_
+                .execute(plan.as_ref(), &bind)
+                .expect_err("the forward must fail")
+                .to_string();
+            assert!(infr_core::shutdown::shutdown_requested(), "no stop arrived");
+            assert!(
+                why.contains("planted build failure of kernel \"softcap\""),
+                "{why}"
+            );
+        },
+    );
+}
+
 /// How many times a kernel planted to fail was built while `run` ran.
 fn builds_of_a_failing_kernel(name: &'static str, run: impl FnOnce()) -> usize {
     crate::TEST_KERNEL_FAILED_BUILDS.with(|n| n.set(0));

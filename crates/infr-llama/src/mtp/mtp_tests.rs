@@ -1,5 +1,12 @@
-use super::{DEFAULT_N_MAX, MtpGate, generate_mtp_spec_cpu_timed, load_mtp_head, nonleading_base};
+use super::spec::trunk::run_prime_last;
+use super::{
+    BindWeightFn, DEFAULT_N_MAX, MtpBudget, MtpGate, MtpHeadSession, generate_mtp_spec_core,
+    generate_mtp_spec_cpu_timed, load_mtp_head, nonleading_base,
+};
+use crate::interrupted_backend::{Interrupted, Then};
 use crate::sampling::{RequestCtx, RequestSampling};
+use infr_core::backend::{Backend, BufferUsage};
+use infr_core::shutdown::is_shutdown_abort;
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -584,4 +591,181 @@ fn a_generated_reply_tells_the_request_of_every_token() {
         );
         assert!(req.first_token().is_some(), "speculative {speculative}");
     }
+}
+
+/// The binder for an [`Interrupted`] backend's weights.
+fn upload_to(be: &Interrupted) -> Box<BindWeightFn<'_>> {
+    Box::new(move |_name, tb, dt, _n| {
+        let bytes = tb.materialize();
+        let buf = be.cpu.alloc(bytes.len().max(1), BufferUsage::Weights)?;
+        be.cpu.upload(buf.as_ref(), &bytes)?;
+        Ok((buf, dt))
+    })
+}
+
+/// The tokens [`stopped_spec_run`] asks for: more than its first cycle can commit.
+const SPEC_ASKED: usize = 16;
+
+/// One speculative run with the trunk on `trunk` and the head on `head_be`, so each has its own
+/// count of forwards. Each forward of the head is one of the prime's catch-up, a drafted token or
+/// a cycle's catch-up; each of the trunk, the prime's verify or a cycle's. `on_first` runs as the
+/// first piece of the reply arrives, inside the first cycle's commit. Returns the run, the pieces
+/// streamed and the request.
+fn stopped_spec_run(
+    tag: &str,
+    trunk: &Interrupted,
+    head_be: &Interrupted,
+    on_first: impl Fn(),
+) -> (anyhow::Result<crate::GenStats>, usize, RequestCtx) {
+    let (_tmp, model, head) = load_tiny_mtp(tag, false);
+    let prompt_len = model.encode("ab").expect("encode").len();
+    let budget = MtpBudget::of(&model, prompt_len, SPEC_ASKED);
+    let mut head_sess = MtpHeadSession::build(
+        head_be,
+        &*upload_to(head_be),
+        model.gguf(),
+        model.config(),
+        model.engine_cfg(),
+        &head,
+        model.token_embd().expect("embedding table"),
+        budget.max_ctx,
+    )
+    .expect("head session");
+    let req = RequestCtx::new(RequestSampling::default());
+    let mut pieces = 0;
+    let stats = generate_mtp_spec_core(
+        trunk,
+        &*upload_to(trunk),
+        &model,
+        &mut head_sess,
+        budget,
+        "ab",
+        Some(&req),
+        |_| {
+            if pieces == 0 {
+                on_first();
+            }
+            pieces += 1;
+        },
+    )
+    .map(|(stats, _)| stats);
+    (stats, pieces, req)
+}
+
+/// The reply a stop inside a forward of the second cycle leaves: what the first one streamed.
+fn assert_the_reply_was_kept(run: (anyhow::Result<crate::GenStats>, usize, RequestCtx)) {
+    let (stats, pieces, req) = run;
+    let stats = stats.expect("a stopped generation returns what it had");
+    assert!(infr_core::shutdown::shutdown_requested(), "no stop arrived");
+    assert!(stats.n_gen > 0 && stats.n_gen < SPEC_ASKED, "{stats:?}");
+    assert_eq!(stats.n_gen, pieces);
+    assert!(req.cut_by_shutdown());
+}
+
+#[test]
+fn a_stop_inside_an_mtp_draft_keeps_the_reply() {
+    infr_testkit::own_process::in_a_process_of_its_own(
+        module_path!(),
+        "a_stop_inside_an_mtp_draft_keeps_the_reply",
+        || {
+            let trunk = Interrupted::new(Then::Aborts, usize::MAX);
+            let head = Interrupted::new(Then::Aborts, usize::MAX);
+            assert_the_reply_was_kept(stopped_spec_run("mtp-stop-draft", &trunk, &head, || {
+                head.arm();
+            }));
+        },
+    );
+}
+
+#[test]
+fn a_stop_inside_an_mtp_verify_keeps_the_reply() {
+    infr_testkit::own_process::in_a_process_of_its_own(
+        module_path!(),
+        "a_stop_inside_an_mtp_verify_keeps_the_reply",
+        || {
+            let trunk = Interrupted::new(Then::Aborts, usize::MAX);
+            let head = Interrupted::new(Then::Aborts, usize::MAX);
+            assert_the_reply_was_kept(stopped_spec_run("mtp-stop-verify", &trunk, &head, || {
+                trunk.arm();
+            }));
+        },
+    );
+}
+
+#[test]
+fn a_stop_inside_an_mtp_catch_up_keeps_the_reply() {
+    infr_testkit::own_process::in_a_process_of_its_own(
+        module_path!(),
+        "a_stop_inside_an_mtp_catch_up_keeps_the_reply",
+        || {
+            let trunk = Interrupted::new(Then::Aborts, usize::MAX);
+            let head = Interrupted::new(Then::Aborts, usize::MAX);
+            assert_the_reply_was_kept(stopped_spec_run("mtp-stop-catch-up", &trunk, &head, || {
+                // The CPU backend drafts a token per forward, and the catch-up follows.
+                head.arm_nth(DEFAULT_N_MAX + 1);
+            }));
+        },
+    );
+}
+
+#[test]
+fn a_stop_inside_the_mtp_prime_is_an_abort() {
+    infr_testkit::own_process::in_a_process_of_its_own(
+        module_path!(),
+        "a_stop_inside_the_mtp_prime_is_an_abort",
+        || {
+            // The head's first forward is the prime's catch-up.
+            let trunk = Interrupted::new(Then::Aborts, usize::MAX);
+            let head = Interrupted::new(Then::Aborts, 1);
+            let (stats, pieces, _) = stopped_spec_run("mtp-stop-prime", &trunk, &head, || {});
+            let err = stats.expect_err("no token came");
+            assert!(is_shutdown_abort(&*err), "{err:#}");
+            assert_eq!(pieces, 0);
+        },
+    );
+}
+
+#[test]
+fn an_mtp_forward_that_fails_while_the_server_stops_is_still_a_failure() {
+    infr_testkit::own_process::in_a_process_of_its_own(
+        module_path!(),
+        "an_mtp_forward_that_fails_while_the_server_stops_is_still_a_failure",
+        || {
+            let trunk = Interrupted::new(Then::Fails, usize::MAX);
+            let head = Interrupted::new(Then::Aborts, usize::MAX);
+            let (stats, pieces, _) =
+                stopped_spec_run("mtp-stop-failure", &trunk, &head, || trunk.arm());
+            assert!(pieces > 0, "the failure came after the first tokens");
+            let err = stats.expect_err("the device was lost");
+            assert!(!is_shutdown_abort(&*err), "{err:#}");
+        },
+    );
+}
+
+/// The reprime decodes one token past a prefill, so a stop during the prefill leaves it none.
+#[test]
+fn a_stop_during_an_mtp_reprimes_prefill_is_an_abort() {
+    infr_testkit::own_process::in_a_process_of_its_own(
+        module_path!(),
+        "a_stop_during_an_mtp_reprimes_prefill_is_an_abort",
+        || {
+            let (_tmp, model, _) = load_tiny_mtp("mtp-stop-reprime", false);
+            let be = Interrupted::new(Then::Finishes, 1);
+            let tokens = model.encode("abcde").expect("encode");
+            let err = run_prime_last(
+                &be,
+                &*upload_to(&be),
+                model.gguf(),
+                model.config(),
+                model.engine_cfg(),
+                model.embd(),
+                &tokens,
+                &mut None,
+                64,
+                false,
+            )
+            .expect_err("no token came");
+            assert!(is_shutdown_abort(&*err), "{err:#}");
+        },
+    );
 }

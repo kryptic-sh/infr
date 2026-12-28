@@ -287,6 +287,8 @@ fn bench_mtp_tg(
                 |_| {},
             )?
         };
+        // A stopped run's rate is over a reply it cut, so none is reported.
+        infr_core::shutdown::ensure_not_requested()?;
         samples.push(stats.n_gen as f64 / stats.decode_secs.max(1e-9));
         timing.add(&t);
     }

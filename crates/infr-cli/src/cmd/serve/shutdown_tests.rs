@@ -56,6 +56,11 @@ impl GenBackend for Stopped {
         on_piece: &mut dyn FnMut(&str),
     ) -> anyhow::Result<infr_llama::GenStats> {
         let mut n_gen = 0;
+        // A stop that a poll sees before the first token.
+        if self.mid_reply && self.be.reply.is_empty() {
+            request_shutdown(15);
+            abort_requested(Some(req));
+        }
         for piece in &self.be.reply {
             req.token_generated(piece.len());
             on_piece(piece);
@@ -184,6 +189,52 @@ fn a_constrained_or_tool_reply_cut_by_the_servers_stop_is_length_with_no_call() 
                     "{name}: {deltas:?}"
                 );
             }
+        },
+    );
+}
+
+/// A reply the stop cut before its first token is no reply: the server answers it `503`. One that
+/// had ended with no token, with no poll left to see the stop, is still a reply.
+#[test]
+fn a_reply_cut_by_the_servers_stop_before_its_first_token_is_an_abort() {
+    in_a_process_of_its_own(
+        "a_reply_cut_by_the_servers_stop_before_its_first_token_is_an_abort",
+        || {
+            let tools = weather_tools();
+            let required = infr_chat::ToolChoice::Required;
+            let json = params_with(Some(infr_server::ResponseFormat::JsonObject));
+            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let ended = Stopped {
+                be: ScriptBackend::new(true, &[]).cut_off(),
+                mid_reply: false,
+            };
+            assert_eq!(
+                chat(&ended, None, None, &params(false)).0.finish,
+                Finish::Stop
+            );
+
+            let be = Stopped {
+                be: ScriptBackend::new(true, &[]).cut_off(),
+                mid_reply: true,
+            };
+            for (name, tools, choice, params) in [
+                ("free", None, None, &params(false)),
+                ("streamed", None, None, &params(true)),
+                ("forced", Some(&tools), Some(&required), &params(false)),
+                ("json", None, None, &json),
+            ] {
+                let err = run_chat(&be, &user_hi(), tools, choice, params, &cancel, &mut |d| {
+                    panic!("{name}: {d:?}")
+                })
+                .expect_err("no token came");
+                assert!(
+                    infr_core::shutdown::is_shutdown_abort(&*err),
+                    "{name}: {err:#}"
+                );
+            }
+            let err = run_completion(&be, "a", &params(false), &cancel, &mut |_| {}, None)
+                .expect_err("no token came");
+            assert!(infr_core::shutdown::is_shutdown_abort(&*err), "{err:#}");
         },
     );
 }

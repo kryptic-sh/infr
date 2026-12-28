@@ -149,7 +149,7 @@ pub(super) fn run_step(
         // Record-once path: reuse the single compiled plan + bindings (no per-token rebuild).
         setup_el = t_setup.elapsed();
         let t_exec = std::time::Instant::now();
-        be.execute(plan.as_ref(), b).map_err(|e| anyhow!("{e}"))?;
+        be.execute(plan.as_ref(), b)?;
         exec_el = t_exec.elapsed();
         ro_copy_logits_to_host
     } else {
@@ -217,7 +217,7 @@ pub(super) fn run_step(
         }
         setup_el = t_setup.elapsed();
         let t_exec = std::time::Instant::now();
-        be.execute(plan.as_ref(), &b).map_err(|e| anyhow!("{e}"))?;
+        be.execute(plan.as_ref(), &b)?;
         exec_el = t_exec.elapsed();
         copy_logits_to_host
     };

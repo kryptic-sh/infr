@@ -156,8 +156,7 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
     }
     let t0 = std::time::Instant::now();
     *written_end = (*written_end).max(start + m);
-    be.execute(vplan.as_ref(), &vb)
-        .map_err(|e| anyhow!("{e}"))?;
+    be.execute(vplan.as_ref(), &vb)?;
     let vexec_secs = t0.elapsed().as_secs_f64();
     let t_vdl0 = std::time::Instant::now();
     if let (Some(out_ids), Some(ib)) = (verify_ids, &vf_ids_buf) {

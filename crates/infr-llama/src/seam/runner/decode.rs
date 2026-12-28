@@ -5,6 +5,7 @@ use super::build::BuildCx;
 use super::prefill::{PrefillCtx, batched_prefill};
 use super::setup::DevicePenalties;
 use super::{GatedPlan, PrefillTap, SessionBufs, resident_after_gen};
+use crate::sampling::abort_requested;
 use crate::seam::TokenEmbd;
 use crate::seam::routing::{RouteAsk, RouteBufs, RouteTap};
 use crate::{Config, EngineConfig, GenStats, PerLayerEmbd};
@@ -13,6 +14,7 @@ use anyhow::{Result as AResult, anyhow};
 pub(super) use chain::can_chain_gate;
 use chain::{Chain, can_chain, chain_step, snapshot_at_boundary};
 use infr_core::backend::{Backend, Buffer, BufferUsage, Capabilities};
+use infr_core::shutdown::is_shutdown_abort;
 use infr_core::tensor::DType;
 use infr_gguf::Gguf;
 use replay::{Replay, record_plan, replays};
@@ -402,7 +404,7 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
         dec_setup: std::time::Duration::ZERO,
         dec_exec: std::time::Duration::ZERO,
     };
-    decode_loop(
+    match decode_loop(
         &cx,
         &mut st,
         &ro,
@@ -410,7 +412,12 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
         &mut on_token,
         can_chain,
         decode_start,
-    )?;
+    ) {
+        // The stop reached a forward rather than a poll. The reply ends with the tokens it has,
+        // and the unfinished step is not in `last_written`, so `cached` leaves it out below.
+        Err(e) if !st.out.is_empty() && is_shutdown_abort(&*e) && abort_requested(req) => {}
+        ended => ended?,
+    }
     // TEARDOWN IS GPU WORK TOO. The record-once replay plan owns a Vulkan command buffer, and
     // dropping it runs `RecordedCmd::drop` -> `vkQueueWaitIdle` + `vkFreeCommandBuffers`. Left to
     // fall out of scope at the end of this function it would do that OUTSIDE the baton — and N

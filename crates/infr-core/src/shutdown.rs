@@ -69,6 +69,30 @@ pub fn shutdown_requested() -> bool {
     SIGNO.load(Ordering::Relaxed) != 0
 }
 
+/// [`Error::Aborted`](crate::Error::Aborted) once a shutdown is requested, for a caller whose
+/// result would be wrong if the stop had cut the work short, such as a rate over the number of
+/// tokens it asked for.
+///
+/// # Errors
+/// When a shutdown is requested.
+pub fn ensure_not_requested() -> crate::Result<()> {
+    if shutdown_requested() {
+        return Err(crate::Error::Aborted);
+    }
+    Ok(())
+}
+
+/// Whether `e`, or a cause of it, is [`Error::Aborted`](crate::Error::Aborted): the work stopped
+/// because the process is shutting down, and did not fail.
+pub fn is_shutdown_abort(e: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(e), |e| e.source()).any(|e| {
+        matches!(
+            e.downcast_ref::<crate::Error>(),
+            Some(crate::Error::Aborted)
+        )
+    })
+}
+
 /// The signal that latched the shutdown, or `None` if none has. The CLI turns this into the
 /// conventional exit status (130 for `SIGINT`, 143 for `SIGTERM`) once the stack has unwound and
 /// the GPU device has been destroyed.

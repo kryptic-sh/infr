@@ -217,10 +217,7 @@ pub(super) fn chain_step<F: FnMut(u32)>(
         // Every one of the `n` steps runs on the device, whatever the host keeps.
         let written_before = *st.written_end;
         *st.written_end = (*st.written_end).max(pos + n);
-        if let Some(ids) = be
-            .execute_chain(plan.as_ref(), b, n)
-            .map_err(|e| anyhow!("{e}"))?
-        {
+        if let Some(ids) = be.execute_chain(plan.as_ref(), b, n)? {
             let mut stop = false;
             let mut overflowed = false;
             let mut fed = 0usize;

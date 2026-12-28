@@ -192,6 +192,9 @@ impl SeamModel {
                     state,
                     want,
                 )?;
+                // A stop cuts a generation short, and its time over the tokens asked for is no
+                // rate.
+                infr_core::shutdown::ensure_not_requested()?;
                 let logits = if gen_tokens > 0 {
                     let mut buf = vec![0.0f32; vocab];
                     if let Some(st) = state.as_ref() {

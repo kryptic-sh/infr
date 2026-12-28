@@ -846,6 +846,10 @@ session that learns another sends it to the orchestrator, which adds it here.
   result at all. If it cannot, remove it instead of writing a test for it.
 - A test that only counts failures passes on the wrong failure. Assert the
   message.
+- A switch that the program under test does not read changes nothing, without a
+  word. The tolerance harness takes the device and the GPU knobs from the
+  environment and no other `INFR_*` variable, so an A/B by such a variable gave
+  the same figures twice. Compare the kernel lists of the two arms first.
 - Bit-identical output on one driver says nothing about another.
 - A GPU failure that does not follow the code can be persisted driver state: try
   a run without the pipeline cache (`docs/config.md`), and keep a copy of the
@@ -884,6 +888,12 @@ session that learns another sends it to the orchestrator, which adds it here.
 - A push to a work branch starts no CI; only `main`, tags and pull requests do.
   Start it with `gh workflow run ci.yml --ref <branch>`. No newer run cancels a
   dispatched one, so cancel your own outdated runs.
+- A change about sockets, signals, processes, files or paths runs CI on its
+  branch before it lands, for the systems the machine at hand is not. A server
+  test that relied on a blocked socket was green on Linux and turned `main` red:
+  Windows accepts a 32 MiB write whole.
+- After a rebase with conflicts, search every commit for conflict marks
+  (`git grep -lE '^(<<<<<<< |>>>>>>> )' <sha>`): no gate reads the changelog.
 - All sessions share one GitHub API limit. Look at a run once, 20 to 30 minutes
   after it started, instead of polling it.
 - A finished job's log can be read while the run goes on:

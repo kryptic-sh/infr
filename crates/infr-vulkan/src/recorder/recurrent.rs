@@ -3,15 +3,31 @@
 
 use super::*;
 
+/// K extent of one f16 coopmat fragment in `deltanet_prep.comp` (`#define DN_PREP_KSTEP`).
+pub const DN_PREP_KSTEP: usize = 16;
+
 /// The shared memory `deltanet_chunked.comp` declares: f32 `kn`/`qn` over its chunk of 32 rows
 /// of `DN_MAX_KD` key dims, two 32x32 solve tiles, five per-row scalars and `red`.
 pub const DELTANET_CHUNKED_SHARED_BYTES: u32 =
     ((2 * 32 * DN_MAX_KD + 2 * 32 * 32 + 5 * 32 + 256) * 4) as u32;
 
-/// The shared memory `deltanet_prep.comp`, the chunked-split route's peak, declares: f32
+/// The shared memory `deltanet_prep.comp`, the coopmat chunked-split route's peak, declares: f32
 /// `kn`/`qn`/`red`/`nrm` and f16 `knf`/`qnf`, over a chunk of 32 rows of `DN_MAX_KD` key dims.
 pub const DELTANET_SPLIT_SHARED_BYTES: u32 =
     ((2 * 32 * DN_MAX_KD + 256 + 32) * 4 + 2 * 32 * DN_MAX_KD * 2) as u32;
+
+/// The shared memory the non-coopmat FMA build of `deltanet_prep.comp` (`-DNO_COOPMAT`) declares:
+/// f32 `kn` (`32 × 129`), half-chunk `qn` (`16 × 129`), `red` (`256`) and `nrm` (`32`), sub-32 KB.
+pub const DELTANET_PREP_NC_SHARED_BYTES: u32 =
+    (((32 + 16) * (DN_MAX_KD + 1) + 256 + 32) * 4) as u32;
+
+/// The shared memory `deltanet_scan.comp -DQ8` (`COLS = 32`) declares: f32 `ss` (`DN_MAX_KD × 32`),
+/// `aa` (`32 × 32`), `dl` (`32 × 32`), and `bb`/`gs`/`wj` (`3 × 32`), sub-32 KB.
+pub const DELTANET_SCAN_Q8_SHARED_BYTES: u32 =
+    ((DN_MAX_KD * 32 + 32 * 32 + 32 * 32 + 3 * 32) * 4) as u32;
+
+/// Fused Q8 output triplet `(qa, dact, sact)` passed to the `-DQ8` DeltaNet builds.
+type Q8Out<'b> = (&'b dyn Buffer, &'b dyn Buffer, &'b dyn Buffer);
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
@@ -54,6 +70,57 @@ impl<'a> Recorder<'a> {
             dtbias,
             state,
             out,
+            None,
+            rows,
+            nv,
+            nk,
+            kd,
+            vd,
+            eps,
+        );
+    }
+
+    /// Fused `-DQ8` variant of [`Self::deltanet`]: writes `out` and `(qa, dact, sact)` in one
+    /// dispatch (`vd % 32 == 0`, `Shape::Pinned(32)`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn deltanet_q8(
+        &self,
+        q: &dyn Buffer,
+        k: &dyn Buffer,
+        v: &dyn Buffer,
+        blog: &dyn Buffer,
+        alpha: &dyn Buffer,
+        acoef: &dyn Buffer,
+        dtbias: &dyn Buffer,
+        state: &dyn Buffer,
+        out: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        rows: usize,
+        nv: usize,
+        nk: usize,
+        kd: usize,
+        vd: usize,
+        eps: f32,
+        grouped_heads: bool,
+    ) {
+        self.deltanet_serial_impl(
+            0,
+            grouped_heads,
+            q,
+            k,
+            v,
+            blog,
+            alpha,
+            acoef,
+            dtbias,
+            state,
+            out,
+            Some((qa, dact, sact)),
             rows,
             nv,
             nk,
@@ -101,6 +168,57 @@ impl<'a> Recorder<'a> {
             dtbias,
             state,
             out,
+            None,
+            rows,
+            nv,
+            nk,
+            kd,
+            vd,
+            eps,
+        );
+    }
+
+    /// Fused `-DQ8` variant of [`Self::deltanet_strided`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn deltanet_strided_q8(
+        &self,
+        q: &dyn Buffer,
+        k: &dyn Buffer,
+        v: &dyn Buffer,
+        blog: &dyn Buffer,
+        alpha: &dyn Buffer,
+        acoef: &dyn Buffer,
+        dtbias: &dyn Buffer,
+        state: &dyn Buffer,
+        out: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        rows: usize,
+        nv: usize,
+        nk: usize,
+        kd: usize,
+        vd: usize,
+        eps: f32,
+        src_stride: usize,
+        grouped_heads: bool,
+    ) {
+        self.deltanet_serial_impl(
+            src_stride,
+            grouped_heads,
+            q,
+            k,
+            v,
+            blog,
+            alpha,
+            acoef,
+            dtbias,
+            state,
+            out,
+            Some((qa, dact, sact)),
             rows,
             nv,
             nk,
@@ -127,6 +245,7 @@ impl<'a> Recorder<'a> {
         dtbias: &dyn Buffer,
         state: &dyn Buffer,
         out: &dyn Buffer,
+        q8: Option<Q8Out<'_>>,
         rows: usize,
         nv: usize,
         nk: usize,
@@ -135,26 +254,41 @@ impl<'a> Recorder<'a> {
         eps: f32,
     ) {
         let strided = src_stride > 0;
-        let (name, spv, push_len) = match (strided, grouped_heads) {
-            (false, false) => ("deltanet", crate::kernels::deltanet_spv(), 28usize),
-            (true, false) => (
+        let (name, spv, push_len) = match (strided, grouped_heads, q8.is_some()) {
+            (false, false, false) => ("deltanet", crate::kernels::deltanet_spv(), 28usize),
+            (true, false, false) => (
                 "deltanet_strided",
                 crate::kernels::deltanet_strided_spv(),
                 32usize,
             ),
-            (false, true) => (
+            (false, true, false) => (
                 "deltanet_grouped",
                 crate::kernels::deltanet_grouped_spv(),
                 28usize,
             ),
-            (true, true) => (
+            (true, true, false) => (
                 "deltanet_grouped_strided",
                 crate::kernels::deltanet_grouped_strided_spv(),
                 32usize,
             ),
+            (false, false, true) => ("deltanet_q8", crate::kernels::deltanet_q8_spv(), 28usize),
+            (true, false, true) => (
+                "deltanet_strided_q8",
+                crate::kernels::deltanet_strided_q8_spv(),
+                32usize,
+            ),
+            (false, true, true) => (
+                "deltanet_grouped_q8",
+                crate::kernels::deltanet_grouped_q8_spv(),
+                28usize,
+            ),
+            (true, true, true) => (
+                "deltanet_grouped_strided_q8",
+                crate::kernels::deltanet_grouped_strided_q8_spv(),
+                32usize,
+            ),
         };
         assert_shared_limit(name, "kd", kd, DN_MAX_KD);
-        let kern = self.be.kernel(name, spv, 9, push_len as u32);
         let mut push = [0u8; 32];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nv as u32).to_ne_bytes());
@@ -168,24 +302,54 @@ impl<'a> Recorder<'a> {
         }
         // One workgroup per (value head, block of 32 state columns); local_size_x=32.
         let n_blk = vd.div_ceil(32);
-        self.neutral();
-        self.dispatch(
-            kern,
-            &[
-                Self::vkb(q),
-                Self::vkb(k),
-                Self::vkb(v),
-                Self::vkb(blog),
-                Self::vkb(alpha),
-                Self::vkb(acoef),
-                Self::vkb(dtbias),
-                Self::vkb(state),
-                Self::vkb(out),
-            ],
-            2, // state (in/out) + out
-            &push[..push_len],
-            (nv * n_blk) as u32,
-        );
+        if let Some((qa, dact, sact)) = q8 {
+            debug_assert!(
+                vd.is_multiple_of(32),
+                "{name}: fused Q8 requires vd % 32 == 0, got vd={vd}"
+            );
+            let kern = self.be.kernel_sg(name, spv, 12, push_len as u32, 32);
+            self.neutral();
+            self.dispatch(
+                kern,
+                &[
+                    Self::vkb(q),
+                    Self::vkb(k),
+                    Self::vkb(v),
+                    Self::vkb(blog),
+                    Self::vkb(alpha),
+                    Self::vkb(acoef),
+                    Self::vkb(dtbias),
+                    Self::vkb(state),
+                    Self::vkb(out),
+                    Self::vkb(qa),
+                    Self::vkb(dact),
+                    Self::vkb(sact),
+                ],
+                5, // state (in/out) + out + qa + dact + sact
+                &push[..push_len],
+                (nv * n_blk) as u32,
+            );
+        } else {
+            let kern = self.be.kernel(name, spv, 9, push_len as u32);
+            self.neutral();
+            self.dispatch(
+                kern,
+                &[
+                    Self::vkb(q),
+                    Self::vkb(k),
+                    Self::vkb(v),
+                    Self::vkb(blog),
+                    Self::vkb(alpha),
+                    Self::vkb(acoef),
+                    Self::vkb(dtbias),
+                    Self::vkb(state),
+                    Self::vkb(out),
+                ],
+                2, // state (in/out) + out
+                &push[..push_len],
+                (nv * n_blk) as u32,
+            );
+        }
     }
 
     /// Single-token (`rows == 1`), 0-LDS, 0-barrier gated-DeltaNet decode at `kd == 128` and
@@ -226,6 +390,54 @@ impl<'a> Recorder<'a> {
             dtbias,
             state,
             out,
+            None,
+            nv,
+            nk,
+            kd,
+            vd,
+            eps,
+        );
+    }
+
+    /// Fused `-DQ8` variant of [`Self::deltanet_decode`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn deltanet_decode_q8(
+        &self,
+        q: &dyn Buffer,
+        k: &dyn Buffer,
+        v: &dyn Buffer,
+        blog: &dyn Buffer,
+        alpha: &dyn Buffer,
+        acoef: &dyn Buffer,
+        dtbias: &dyn Buffer,
+        state: &dyn Buffer,
+        out: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        nv: usize,
+        nk: usize,
+        kd: usize,
+        vd: usize,
+        eps: f32,
+        grouped_heads: bool,
+    ) {
+        self.deltanet_decode_impl(
+            false,
+            grouped_heads,
+            q,
+            k,
+            v,
+            blog,
+            alpha,
+            acoef,
+            dtbias,
+            state,
+            out,
+            Some((qa, dact, sact)),
             nv,
             nk,
             kd,
@@ -271,6 +483,54 @@ impl<'a> Recorder<'a> {
             dtbias,
             state,
             out,
+            None,
+            nv,
+            nk,
+            kd,
+            vd,
+            eps,
+        );
+    }
+
+    /// Fused `-DQ8` variant of [`Self::deltanet_decode_strided`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn deltanet_decode_strided_q8(
+        &self,
+        q: &dyn Buffer,
+        k: &dyn Buffer,
+        v: &dyn Buffer,
+        blog: &dyn Buffer,
+        alpha: &dyn Buffer,
+        acoef: &dyn Buffer,
+        dtbias: &dyn Buffer,
+        state: &dyn Buffer,
+        out: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        nv: usize,
+        nk: usize,
+        kd: usize,
+        vd: usize,
+        eps: f32,
+        grouped_heads: bool,
+    ) {
+        self.deltanet_decode_impl(
+            true,
+            grouped_heads,
+            q,
+            k,
+            v,
+            blog,
+            alpha,
+            acoef,
+            dtbias,
+            state,
+            out,
+            Some((qa, dact, sact)),
             nv,
             nk,
             kd,
@@ -296,6 +556,7 @@ impl<'a> Recorder<'a> {
         dtbias: &dyn Buffer,
         state: &dyn Buffer,
         out: &dyn Buffer,
+        q8: Option<Q8Out<'_>>,
         nv: usize,
         nk: usize,
         kd: usize,
@@ -311,46 +572,91 @@ impl<'a> Recorder<'a> {
             vd.is_multiple_of(DN_DECODE_NCOL),
             "deltanet_decode's NCOL={DN_DECODE_NCOL} column blocking needs NCOL | vd, got vd={vd}"
         );
-        let (name, spv) = match (strided, grouped_heads) {
-            (false, false) => ("deltanet_decode", crate::kernels::deltanet_decode_spv()),
-            (true, false) => (
+        let (name, spv) = match (strided, grouped_heads, q8.is_some()) {
+            (false, false, false) => ("deltanet_decode", crate::kernels::deltanet_decode_spv()),
+            (true, false, false) => (
                 "deltanet_decode_strided",
                 crate::kernels::deltanet_decode_strided_spv(),
             ),
-            (false, true) => (
+            (false, true, false) => (
                 "deltanet_decode_grouped",
                 crate::kernels::deltanet_decode_grouped_spv(),
             ),
-            (true, true) => (
+            (true, true, false) => (
                 "deltanet_decode_grouped_strided",
                 crate::kernels::deltanet_decode_grouped_strided_spv(),
             ),
+            (false, false, true) => (
+                "deltanet_decode_q8",
+                crate::kernels::deltanet_decode_q8_spv(),
+            ),
+            (true, false, true) => (
+                "deltanet_decode_strided_q8",
+                crate::kernels::deltanet_decode_strided_q8_spv(),
+            ),
+            (false, true, true) => (
+                "deltanet_decode_grouped_q8",
+                crate::kernels::deltanet_decode_grouped_q8_spv(),
+            ),
+            (true, true, true) => (
+                "deltanet_decode_grouped_strided_q8",
+                crate::kernels::deltanet_decode_grouped_strided_q8_spv(),
+            ),
         };
-        let kern = self.be.kernel_sg(name, spv, 9, 20, 32);
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(nv as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nk as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(vd as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&eps.to_ne_bytes());
         push[16..20].copy_from_slice(&(1.0f32 / (kd as f32).sqrt()).to_ne_bytes());
-        self.neutral();
-        self.dispatch(
-            kern,
-            &[
-                Self::vkb(q),
-                Self::vkb(k),
-                Self::vkb(v),
-                Self::vkb(blog),
-                Self::vkb(alpha),
-                Self::vkb(acoef),
-                Self::vkb(dtbias),
-                Self::vkb(state),
-                Self::vkb(out),
-            ],
-            2, // state (in/out) + out
-            &push,
-            (nv * (vd / DN_DECODE_NCOL)) as u32,
-        );
+        if let Some((qa, dact, sact)) = q8 {
+            debug_assert!(
+                vd.is_multiple_of(32),
+                "{name}: fused Q8 requires vd % 32 == 0, got vd={vd}"
+            );
+            let kern = self.be.kernel_sg(name, spv, 12, 20, 32);
+            self.neutral();
+            self.dispatch(
+                kern,
+                &[
+                    Self::vkb(q),
+                    Self::vkb(k),
+                    Self::vkb(v),
+                    Self::vkb(blog),
+                    Self::vkb(alpha),
+                    Self::vkb(acoef),
+                    Self::vkb(dtbias),
+                    Self::vkb(state),
+                    Self::vkb(out),
+                    Self::vkb(qa),
+                    Self::vkb(dact),
+                    Self::vkb(sact),
+                ],
+                5, // state (in/out) + out + qa + dact + sact
+                &push,
+                (nv * (vd / 32)) as u32,
+            );
+        } else {
+            let kern = self.be.kernel_sg(name, spv, 9, 20, 32);
+            self.neutral();
+            self.dispatch(
+                kern,
+                &[
+                    Self::vkb(q),
+                    Self::vkb(k),
+                    Self::vkb(v),
+                    Self::vkb(blog),
+                    Self::vkb(alpha),
+                    Self::vkb(acoef),
+                    Self::vkb(dtbias),
+                    Self::vkb(state),
+                    Self::vkb(out),
+                ],
+                2, // state (in/out) + out
+                &push,
+                (nv * (vd / DN_DECODE_NCOL)) as u32,
+            );
+        }
     }
 
     /// CHUNKED gated-DeltaNet (chunkwise delta rule, C=32, one chunk when rows < 32): per 32-token
@@ -385,31 +691,147 @@ impl<'a> Recorder<'a> {
         src_stride: usize,
         grouped_heads: bool,
     ) {
+        self.deltanet_chunked_impl(
+            q,
+            k,
+            v,
+            blog,
+            alpha,
+            acoef,
+            dtbias,
+            state,
+            out,
+            None,
+            rows,
+            nv,
+            nk,
+            kd,
+            vd,
+            eps,
+            src_stride,
+            grouped_heads,
+        );
+    }
+
+    /// Fused `-DQ8` variant of [`Self::deltanet_chunked`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn deltanet_chunked_q8(
+        &self,
+        q: &dyn Buffer,
+        k: &dyn Buffer,
+        v: &dyn Buffer,
+        blog: &dyn Buffer,
+        alpha: &dyn Buffer,
+        acoef: &dyn Buffer,
+        dtbias: &dyn Buffer,
+        state: &dyn Buffer,
+        out: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        rows: usize,
+        nv: usize,
+        nk: usize,
+        kd: usize,
+        vd: usize,
+        eps: f32,
+        src_stride: usize,
+        grouped_heads: bool,
+    ) {
+        self.deltanet_chunked_impl(
+            q,
+            k,
+            v,
+            blog,
+            alpha,
+            acoef,
+            dtbias,
+            state,
+            out,
+            Some((qa, dact, sact)),
+            rows,
+            nv,
+            nk,
+            kd,
+            vd,
+            eps,
+            src_stride,
+            grouped_heads,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    fn deltanet_chunked_impl(
+        &self,
+        q: &dyn Buffer,
+        k: &dyn Buffer,
+        v: &dyn Buffer,
+        blog: &dyn Buffer,
+        alpha: &dyn Buffer,
+        acoef: &dyn Buffer,
+        dtbias: &dyn Buffer,
+        state: &dyn Buffer,
+        out: &dyn Buffer,
+        q8: Option<Q8Out<'_>>,
+        rows: usize,
+        nv: usize,
+        nk: usize,
+        kd: usize,
+        vd: usize,
+        eps: f32,
+        src_stride: usize,
+        grouped_heads: bool,
+    ) {
         assert_shared_limit("deltanet_chunked", "kd", kd, DN_MAX_KD);
         let strided = src_stride > 0;
-        let (name, spv, push_len) = match (strided, grouped_heads) {
-            (false, false) => (
+        let (name, spv, push_len) = match (strided, grouped_heads, q8.is_some()) {
+            (false, false, false) => (
                 "deltanet_chunked",
                 crate::kernels::deltanet_chunked_spv(),
                 28usize,
             ),
-            (true, false) => (
+            (true, false, false) => (
                 "deltanet_chunked_strided",
                 crate::kernels::deltanet_chunked_strided_spv(),
                 32usize,
             ),
-            (false, true) => (
+            (false, true, false) => (
                 "deltanet_chunked_grouped",
                 crate::kernels::deltanet_chunked_grouped_spv(),
                 28usize,
             ),
-            (true, true) => (
+            (true, true, false) => (
                 "deltanet_chunked_grouped_strided",
                 crate::kernels::deltanet_chunked_grouped_strided_spv(),
                 32usize,
             ),
+            (false, false, true) => (
+                "deltanet_chunked_q8",
+                crate::kernels::deltanet_chunked_q8_spv(),
+                28usize,
+            ),
+            (true, false, true) => (
+                "deltanet_chunked_strided_q8",
+                crate::kernels::deltanet_chunked_strided_q8_spv(),
+                32usize,
+            ),
+            (false, true, true) => (
+                "deltanet_chunked_grouped_q8",
+                crate::kernels::deltanet_chunked_grouped_q8_spv(),
+                28usize,
+            ),
+            (true, true, true) => (
+                "deltanet_chunked_grouped_strided_q8",
+                crate::kernels::deltanet_chunked_grouped_strided_q8_spv(),
+                32usize,
+            ),
         };
-        let kern = self.be.kernel(name, spv, 9, push_len as u32);
         let mut push = [0u8; 32];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(nv as u32).to_ne_bytes());
@@ -422,27 +844,55 @@ impl<'a> Recorder<'a> {
             push[28..32].copy_from_slice(&(src_stride as u32).to_ne_bytes());
         }
         // One workgroup per (value head, block of 32 state columns); local_size_x=256.
-        // (COLS=16 was tried for occupancy and REGRESSED 2670→3668µs — the per-block duplicated
-        // A/Wq dots dominate; that's what the split prep+scan variant hoists out.)
         let n_blk = vd.div_ceil(32);
-        self.neutral();
-        self.dispatch(
-            kern,
-            &[
-                Self::vkb(q),
-                Self::vkb(k),
-                Self::vkb(v),
-                Self::vkb(blog),
-                Self::vkb(alpha),
-                Self::vkb(acoef),
-                Self::vkb(dtbias),
-                Self::vkb(state),
-                Self::vkb(out),
-            ],
-            2, // state (in/out) + out
-            &push[..push_len],
-            (nv * n_blk) as u32,
-        );
+        if let Some((qa, dact, sact)) = q8 {
+            debug_assert!(
+                vd.is_multiple_of(32),
+                "{name}: fused Q8 requires vd % 32 == 0, got vd={vd}"
+            );
+            let kern = self.be.kernel_sg(name, spv, 12, push_len as u32, 32);
+            self.neutral();
+            self.dispatch(
+                kern,
+                &[
+                    Self::vkb(q),
+                    Self::vkb(k),
+                    Self::vkb(v),
+                    Self::vkb(blog),
+                    Self::vkb(alpha),
+                    Self::vkb(acoef),
+                    Self::vkb(dtbias),
+                    Self::vkb(state),
+                    Self::vkb(out),
+                    Self::vkb(qa),
+                    Self::vkb(dact),
+                    Self::vkb(sact),
+                ],
+                5, // state (in/out) + out + qa + dact + sact
+                &push[..push_len],
+                (nv * n_blk) as u32,
+            );
+        } else {
+            let kern = self.be.kernel(name, spv, 9, push_len as u32);
+            self.neutral();
+            self.dispatch(
+                kern,
+                &[
+                    Self::vkb(q),
+                    Self::vkb(k),
+                    Self::vkb(v),
+                    Self::vkb(blog),
+                    Self::vkb(alpha),
+                    Self::vkb(acoef),
+                    Self::vkb(dtbias),
+                    Self::vkb(state),
+                    Self::vkb(out),
+                ],
+                2, // state (in/out) + out
+                &push[..push_len],
+                (nv * n_blk) as u32,
+            );
+        }
     }
 
     /// Chunked gated-DeltaNet prefill, SPLIT variant (prep + gates + scan): the chunk-parallel
@@ -484,30 +934,164 @@ impl<'a> Recorder<'a> {
         src_stride: usize,
         grouped_heads: bool,
     ) {
-        debug_assert!(
-            kd.is_multiple_of(16),
-            "deltanet_prep's coopmat D/Dq tiles assume kd a multiple of 16, got {kd}"
+        self.deltanet_chunked_split_impl(
+            q,
+            k,
+            v,
+            blog,
+            alpha,
+            acoef,
+            dtbias,
+            state,
+            out,
+            None,
+            kn,
+            qn,
+            dk,
+            dq,
+            betag,
+            gg,
+            rows,
+            nv,
+            nk,
+            kd,
+            vd,
+            eps,
+            src_stride,
+            grouped_heads,
         );
+    }
+
+    /// Fused `-DQ8` variant of [`Self::deltanet_chunked_split`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn deltanet_chunked_split_q8(
+        &self,
+        q: &dyn Buffer,
+        k: &dyn Buffer,
+        v: &dyn Buffer,
+        blog: &dyn Buffer,
+        alpha: &dyn Buffer,
+        acoef: &dyn Buffer,
+        dtbias: &dyn Buffer,
+        state: &dyn Buffer,
+        out: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        kn: &dyn Buffer,
+        qn: &dyn Buffer,
+        dk: &dyn Buffer,
+        dq: &dyn Buffer,
+        betag: &dyn Buffer,
+        gg: &dyn Buffer,
+        rows: usize,
+        nv: usize,
+        nk: usize,
+        kd: usize,
+        vd: usize,
+        eps: f32,
+        src_stride: usize,
+        grouped_heads: bool,
+    ) {
+        self.deltanet_chunked_split_impl(
+            q,
+            k,
+            v,
+            blog,
+            alpha,
+            acoef,
+            dtbias,
+            state,
+            out,
+            Some((qa, dact, sact)),
+            kn,
+            qn,
+            dk,
+            dq,
+            betag,
+            gg,
+            rows,
+            nv,
+            nk,
+            kd,
+            vd,
+            eps,
+            src_stride,
+            grouped_heads,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    fn deltanet_chunked_split_impl(
+        &self,
+        q: &dyn Buffer,
+        k: &dyn Buffer,
+        v: &dyn Buffer,
+        blog: &dyn Buffer,
+        alpha: &dyn Buffer,
+        acoef: &dyn Buffer,
+        dtbias: &dyn Buffer,
+        state: &dyn Buffer,
+        out: &dyn Buffer,
+        q8: Option<Q8Out<'_>>,
+        kn: &dyn Buffer,
+        qn: &dyn Buffer,
+        dk: &dyn Buffer,
+        dq: &dyn Buffer,
+        betag: &dyn Buffer,
+        gg: &dyn Buffer,
+        rows: usize,
+        nv: usize,
+        nk: usize,
+        kd: usize,
+        vd: usize,
+        eps: f32,
+        src_stride: usize,
+        grouped_heads: bool,
+    ) {
+        assert_shared_limit("deltanet_chunked_split", "kd", kd, DN_MAX_KD);
         let nchunk = rows.div_ceil(32);
         let strided = src_stride > 0;
-        // pass 1: prep — (chunk, k-head) grid. kernel_sg: the D/Dq dot matrices are computed via
-        // coopmat (RDNA3 needs requiredSubgroupSize=32 pinned for coopmat correctness).
-        let (prep_name, prep_spv, prep_push) = if strided {
-            (
-                "deltanet_prep_strided",
-                crate::kernels::deltanet_prep_strided_spv(),
-                24usize,
-            )
-        } else {
-            (
+        // pass 1: prep — (chunk, k-head) grid. Use the coopmat build when f16 coopmat,
+        // kd % 16 == 0, and >= DELTANET_SPLIT_SHARED_BYTES LDS are available; otherwise use
+        // the sub-32 KB non-coopmat FMA build (`-DNO_COOPMAT`).
+        let use_coopmat = self.be.caps().f16_coopmat()
+            && kd.is_multiple_of(DN_PREP_KSTEP)
+            && self.be.max_shared_memory_bytes() >= DELTANET_SPLIT_SHARED_BYTES;
+        let (prep_name, prep_spv, prep_push) = match (use_coopmat, strided) {
+            (true, false) => (
                 "deltanet_prep",
                 crate::kernels::deltanet_prep_spv(),
                 20usize,
-            )
+            ),
+            (true, true) => (
+                "deltanet_prep_strided",
+                crate::kernels::deltanet_prep_strided_spv(),
+                24usize,
+            ),
+            (false, false) => (
+                "deltanet_prep_nc",
+                crate::kernels::deltanet_prep_nc_spv(),
+                20usize,
+            ),
+            (false, true) => (
+                "deltanet_prep_nc_strided",
+                crate::kernels::deltanet_prep_nc_strided_spv(),
+                24usize,
+            ),
         };
-        let kp = self
-            .be
-            .kernel_sg(prep_name, prep_spv, 6, prep_push as u32, 32);
+        let kp = if use_coopmat {
+            self.be
+                .kernel_sg(prep_name, prep_spv, 6, prep_push as u32, 32)
+        } else {
+            self.be.kernel(prep_name, prep_spv, 6, prep_push as u32)
+        };
         let mut p1 = [0u8; 24];
         p1[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         p1[4..8].copy_from_slice(&(nk as u32).to_ne_bytes());
@@ -561,31 +1145,48 @@ impl<'a> Recorder<'a> {
             (nchunk * nv) as u32,
         );
         // pass 3: scan — (value head, column block) grid, sequential over chunks inside
-        let (scan_name, scan_spv, scan_push) = match (strided, grouped_heads) {
-            (false, false) => (
+        let (scan_name, scan_spv, scan_push) = match (strided, grouped_heads, q8.is_some()) {
+            (false, false, false) => (
                 "deltanet_scan",
                 crate::kernels::deltanet_scan_spv(),
                 20usize,
             ),
-            (true, false) => (
+            (true, false, false) => (
                 "deltanet_scan_strided",
                 crate::kernels::deltanet_scan_strided_spv(),
                 24usize,
             ),
-            (false, true) => (
+            (false, true, false) => (
                 "deltanet_scan_grouped",
                 crate::kernels::deltanet_scan_grouped_spv(),
                 20usize,
             ),
-            (true, true) => (
+            (true, true, false) => (
                 "deltanet_scan_grouped_strided",
                 crate::kernels::deltanet_scan_grouped_strided_spv(),
                 24usize,
             ),
+            (false, false, true) => (
+                "deltanet_scan_q8",
+                crate::kernels::deltanet_scan_q8_spv(),
+                20usize,
+            ),
+            (true, false, true) => (
+                "deltanet_scan_strided_q8",
+                crate::kernels::deltanet_scan_strided_q8_spv(),
+                24usize,
+            ),
+            (false, true, true) => (
+                "deltanet_scan_grouped_q8",
+                crate::kernels::deltanet_scan_grouped_q8_spv(),
+                20usize,
+            ),
+            (true, true, true) => (
+                "deltanet_scan_grouped_strided_q8",
+                crate::kernels::deltanet_scan_grouped_strided_q8_spv(),
+                24usize,
+            ),
         };
-        let ks = self
-            .be
-            .kernel_sg(scan_name, scan_spv, 9, scan_push as u32, 32);
         let mut p3 = [0u8; 24];
         p3[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         p3[4..8].copy_from_slice(&(nv as u32).to_ne_bytes());
@@ -595,25 +1196,60 @@ impl<'a> Recorder<'a> {
         if strided {
             p3[20..24].copy_from_slice(&(src_stride as u32).to_ne_bytes());
         }
-        let n_blk = vd.div_ceil(8); // COLS=8, keep in sync with deltanet_scan.comp
-        self.neutral();
-        self.dispatch(
-            ks,
-            &[
-                Self::vkb(v),
-                Self::vkb(kn),
-                Self::vkb(qn),
-                Self::vkb(dk),
-                Self::vkb(dq),
-                Self::vkb(betag),
-                Self::vkb(gg),
-                Self::vkb(state),
-                Self::vkb(out),
-            ],
-            2, // state (in/out) + out
-            &p3[..scan_push],
-            (nv * n_blk) as u32,
-        );
+        if let Some((qa, dact, sact)) = q8 {
+            debug_assert!(
+                vd.is_multiple_of(32),
+                "{scan_name}: fused Q8 requires vd % 32 == 0, got vd={vd}"
+            );
+            let ks = self
+                .be
+                .kernel_sg(scan_name, scan_spv, 12, scan_push as u32, 32);
+            let n_blk = vd / 32; // COLS=32 when Q8
+            self.neutral();
+            self.dispatch(
+                ks,
+                &[
+                    Self::vkb(v),
+                    Self::vkb(kn),
+                    Self::vkb(qn),
+                    Self::vkb(dk),
+                    Self::vkb(dq),
+                    Self::vkb(betag),
+                    Self::vkb(gg),
+                    Self::vkb(state),
+                    Self::vkb(out),
+                    Self::vkb(qa),
+                    Self::vkb(dact),
+                    Self::vkb(sact),
+                ],
+                5, // state (in/out) + out + qa + dact + sact
+                &p3[..scan_push],
+                (nv * n_blk) as u32,
+            );
+        } else {
+            let ks = self
+                .be
+                .kernel_sg(scan_name, scan_spv, 9, scan_push as u32, 32);
+            let n_blk = vd.div_ceil(8); // COLS=8, keep in sync with deltanet_scan.comp
+            self.neutral();
+            self.dispatch(
+                ks,
+                &[
+                    Self::vkb(v),
+                    Self::vkb(kn),
+                    Self::vkb(qn),
+                    Self::vkb(dk),
+                    Self::vkb(dq),
+                    Self::vkb(betag),
+                    Self::vkb(gg),
+                    Self::vkb(state),
+                    Self::vkb(out),
+                ],
+                2, // state (in/out) + out
+                &p3[..scan_push],
+                (nv * n_blk) as u32,
+            );
+        }
     }
 
     /// Token-serial gated-DeltaNet prefill with the state column REGISTER-resident (norm + gates +
@@ -660,6 +1296,123 @@ impl<'a> Recorder<'a> {
         src_stride: usize,
         grouped_heads: bool,
     ) {
+        self.deltanet_seq_split_impl(
+            q,
+            k,
+            v,
+            blog,
+            alpha,
+            acoef,
+            dtbias,
+            state,
+            out,
+            None,
+            kn,
+            qn,
+            bet,
+            dec,
+            rows,
+            nv,
+            nk,
+            kd,
+            vd,
+            eps,
+            src_stride,
+            grouped_heads,
+        );
+    }
+
+    /// Fused `-DQ8` variant of [`Self::deltanet_seq_split`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn deltanet_seq_split_q8(
+        &self,
+        q: &dyn Buffer,
+        k: &dyn Buffer,
+        v: &dyn Buffer,
+        blog: &dyn Buffer,
+        alpha: &dyn Buffer,
+        acoef: &dyn Buffer,
+        dtbias: &dyn Buffer,
+        state: &dyn Buffer,
+        out: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        kn: &dyn Buffer,
+        qn: &dyn Buffer,
+        bet: &dyn Buffer,
+        dec: &dyn Buffer,
+        rows: usize,
+        nv: usize,
+        nk: usize,
+        kd: usize,
+        vd: usize,
+        eps: f32,
+        src_stride: usize,
+        grouped_heads: bool,
+    ) {
+        self.deltanet_seq_split_impl(
+            q,
+            k,
+            v,
+            blog,
+            alpha,
+            acoef,
+            dtbias,
+            state,
+            out,
+            Some((qa, dact, sact)),
+            kn,
+            qn,
+            bet,
+            dec,
+            rows,
+            nv,
+            nk,
+            kd,
+            vd,
+            eps,
+            src_stride,
+            grouped_heads,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    fn deltanet_seq_split_impl(
+        &self,
+        q: &dyn Buffer,
+        k: &dyn Buffer,
+        v: &dyn Buffer,
+        blog: &dyn Buffer,
+        alpha: &dyn Buffer,
+        acoef: &dyn Buffer,
+        dtbias: &dyn Buffer,
+        state: &dyn Buffer,
+        out: &dyn Buffer,
+        q8: Option<Q8Out<'_>>,
+        kn: &dyn Buffer,
+        qn: &dyn Buffer,
+        bet: &dyn Buffer,
+        dec: &dyn Buffer,
+        rows: usize,
+        nv: usize,
+        nk: usize,
+        kd: usize,
+        vd: usize,
+        eps: f32,
+        src_stride: usize,
+        grouped_heads: bool,
+    ) {
+        assert!(
+            kd == 128,
+            "deltanet_seq_split: kd={kd}, its shader takes kd=128 only (RPL=4 register shards)"
+        );
         debug_assert!(
             vd.is_multiple_of(DN_SEQ_NCOL),
             "deltanet_seq's NCOL={DN_SEQ_NCOL} column blocking needs NCOL | vd, got vd={vd}"
@@ -724,26 +1477,45 @@ impl<'a> Recorder<'a> {
             &p2,
             (rows * nv).div_ceil(256) as u32,
         );
-        // pass 3: seq scan — one 32-lane workgroup per (value head, state column)
-        let (seq_name, seq_spv, seq_push) = match (strided, grouped_heads) {
-            (false, false) => ("deltanet_seq", crate::kernels::deltanet_seq_spv(), 20usize),
-            (true, false) => (
+        // pass 3: seq scan
+        let (seq_name, seq_spv, seq_push) = match (strided, grouped_heads, q8.is_some()) {
+            (false, false, false) => ("deltanet_seq", crate::kernels::deltanet_seq_spv(), 20usize),
+            (true, false, false) => (
                 "deltanet_seq_strided",
                 crate::kernels::deltanet_seq_strided_spv(),
                 24usize,
             ),
-            (false, true) => (
+            (false, true, false) => (
                 "deltanet_seq_grouped",
                 crate::kernels::deltanet_seq_grouped_spv(),
                 20usize,
             ),
-            (true, true) => (
+            (true, true, false) => (
                 "deltanet_seq_grouped_strided",
                 crate::kernels::deltanet_seq_grouped_strided_spv(),
                 24usize,
             ),
+            (false, false, true) => (
+                "deltanet_seq_q8",
+                crate::kernels::deltanet_seq_q8_spv(),
+                20usize,
+            ),
+            (true, false, true) => (
+                "deltanet_seq_strided_q8",
+                crate::kernels::deltanet_seq_strided_q8_spv(),
+                24usize,
+            ),
+            (false, true, true) => (
+                "deltanet_seq_grouped_q8",
+                crate::kernels::deltanet_seq_grouped_q8_spv(),
+                20usize,
+            ),
+            (true, true, true) => (
+                "deltanet_seq_grouped_strided_q8",
+                crate::kernels::deltanet_seq_grouped_strided_q8_spv(),
+                24usize,
+            ),
         };
-        let ks = self.be.kernel_sg(seq_name, seq_spv, 7, seq_push as u32, 32);
         let mut p3 = [0u8; 24];
         p3[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         p3[4..8].copy_from_slice(&(nv as u32).to_ne_bytes());
@@ -753,22 +1525,52 @@ impl<'a> Recorder<'a> {
         if strided {
             p3[20..24].copy_from_slice(&(src_stride as u32).to_ne_bytes());
         }
-        self.neutral();
-        self.dispatch(
-            ks,
-            &[
-                Self::vkb(kn),
-                Self::vkb(qn),
-                Self::vkb(v),
-                Self::vkb(bet),
-                Self::vkb(dec),
-                Self::vkb(state),
-                Self::vkb(out),
-            ],
-            2, // state (in/out) + out
-            &p3[..seq_push],
-            (nv * (vd / DN_SEQ_NCOL)) as u32,
-        );
+        if let Some((qa, dact, sact)) = q8 {
+            debug_assert!(
+                vd.is_multiple_of(32),
+                "{seq_name}: fused Q8 requires vd % 32 == 0, got vd={vd}"
+            );
+            let ks = self
+                .be
+                .kernel_sg(seq_name, seq_spv, 10, seq_push as u32, 32);
+            self.neutral();
+            self.dispatch(
+                ks,
+                &[
+                    Self::vkb(kn),
+                    Self::vkb(qn),
+                    Self::vkb(v),
+                    Self::vkb(bet),
+                    Self::vkb(dec),
+                    Self::vkb(state),
+                    Self::vkb(out),
+                    Self::vkb(qa),
+                    Self::vkb(dact),
+                    Self::vkb(sact),
+                ],
+                5, // state (in/out) + out + qa + dact + sact
+                &p3[..seq_push],
+                (nv * (vd / 32)) as u32,
+            );
+        } else {
+            let ks = self.be.kernel_sg(seq_name, seq_spv, 7, seq_push as u32, 32);
+            self.neutral();
+            self.dispatch(
+                ks,
+                &[
+                    Self::vkb(kn),
+                    Self::vkb(qn),
+                    Self::vkb(v),
+                    Self::vkb(bet),
+                    Self::vkb(dec),
+                    Self::vkb(state),
+                    Self::vkb(out),
+                ],
+                2, // state (in/out) + out
+                &p3[..seq_push],
+                (nv * (vd / DN_SEQ_NCOL)) as u32,
+            );
+        }
     }
 
     /// Causal depthwise conv1d + SiLU, one token (qwen35 SSM input conv). The per-channel history

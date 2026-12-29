@@ -89,12 +89,70 @@ coopmat_i8_layout
   2 coopmat int8_t
   2 type int8_t
 
+deltanet_chunked_grouped_q8
+deltanet_chunked_grouped_strided_q8
+deltanet_chunked_q8
+deltanet_chunked_strided_q8
+deltanet_decode_grouped_q8
+deltanet_decode_grouped_strided_q8
+deltanet_decode_q8
+deltanet_decode_strided_q8
+deltanet_grouped_q8
+deltanet_grouped_strided_q8
+deltanet_q8
+deltanet_scan_grouped_q8
+deltanet_scan_grouped_strided_q8
+deltanet_scan_q8
+deltanet_scan_strided_q8
+deltanet_seq_grouped_q8
+deltanet_seq_grouped_strided_q8
+deltanet_seq_q8
+deltanet_seq_strided_q8
+deltanet_strided_q8
+gelu_mul_fused_q8
+gelu_mul_q8
+hadamard_q8
+hadamard_s1024_q8
+hadamard_s128_q8
+hadamard_s512_q8
+head_gate_q8
+mul_sigmoid_q8
+relu_squared_q8
+shortconv_par_q8
+shortconv_q8
+silu_mul_fused_q8
+silu_mul_fused_q8_post_clamp
+silu_mul_fused_q8_weight_before
+silu_mul_q8
+silu_mul_q8_post_clamp
+silu_mul_q8_weight_before
+situ_mul_fused_q8
+situ_mul_q8
+swiglu_oai_mul_fused_q8
+swiglu_oai_mul_q8
+  3 call exact_div
+  1 const EXACT_DIV_CORRECTION_STEPS=16
+  1 const EXACT_DIV_INF=0x7f800000u
+  1 const EXACT_DIV_NEWTON_STEPS=3
+  1 const EXACT_DIV_SIGN=0x80000000u
+  1 ctor float16_t
+  1 ctor int16_t
+  1 ctor int8_t
+  5 qual precise
+  1 type float16_t
+  1 type int16_t
+  1 type int8_t
+
 deltanet_prep
 deltanet_prep_strided
   10 coopmat float
   4 coopmat float16_t
   4 ctor float16_t
   2 type float16_t
+
+deltanet_prep_nc
+deltanet_prep_nc_strided
+  6 qual precise
 
 dequant_kv_bf16
 dequant_kv_iq4_nl
@@ -164,40 +222,6 @@ exl3_mmv_w4_res
 
 exl3_reduce_had_res
   1 qual precise
-
-gelu_mul_fused_q8
-gelu_mul_q8
-hadamard_q8
-hadamard_s1024_q8
-hadamard_s128_q8
-hadamard_s512_q8
-head_gate_q8
-mul_sigmoid_q8
-relu_squared_q8
-shortconv_par_q8
-shortconv_q8
-silu_mul_fused_q8
-silu_mul_fused_q8_post_clamp
-silu_mul_fused_q8_weight_before
-silu_mul_q8
-silu_mul_q8_post_clamp
-silu_mul_q8_weight_before
-situ_mul_fused_q8
-situ_mul_q8
-swiglu_oai_mul_fused_q8
-swiglu_oai_mul_q8
-  3 call exact_div
-  1 const EXACT_DIV_CORRECTION_STEPS=16
-  1 const EXACT_DIV_INF=0x7f800000u
-  1 const EXACT_DIV_NEWTON_STEPS=3
-  1 const EXACT_DIV_SIGN=0x80000000u
-  1 ctor float16_t
-  1 ctor int16_t
-  1 ctor int8_t
-  5 qual precise
-  1 type float16_t
-  1 type int16_t
-  1 type int8_t
 
 quant_kv_iq4_nl
   4 call exact_div

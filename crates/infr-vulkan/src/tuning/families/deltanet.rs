@@ -14,8 +14,9 @@ pub(super) const PARAMS: &[Param] = &[
               the list when it cannot serve the shape. seq: the token-serial scan with the state \
               in registers (deltanet_seq; head_k 128 and head_v a multiple of \
               deltanet_seq.ncol). chunked_split: the chunked delta rule with its prep pass split \
-              out (needs f16 cooperative matrices). chunked: the monolithic chunked kernel. \
-              serial: the one-token recurrence per row, as decode runs it",
+              out (coopmat on f16 cooperative-matrix devices, FMA otherwise). chunked: the \
+              monolithic chunked kernel. serial: the one-token recurrence per row, as decode runs \
+              it",
         rule: "seq",
         default: |_, _| Value::Text(DeltaNetPrefill::Seq.name().to_string()),
         get: |t, _| Value::Text(t.deltanet_prefill.name().to_string()),

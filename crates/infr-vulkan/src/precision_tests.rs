@@ -1176,6 +1176,24 @@ const NARROW: &[(&str, Narrow)] = &[
     ("attn_softmax", Narrow::Kernel("attn_softmax")),
     ("conv1d_silu", Narrow::Methods(&["shortconv_q8"])),
     ("conv1d_silu_par", Narrow::Methods(&["shortconv_par_q8_at"])),
+    ("deltanet", Narrow::Methods(&["deltanet_q8"])),
+    (
+        "deltanet_chunked",
+        Narrow::Methods(&["deltanet_chunked_q8"]),
+    ),
+    (
+        "deltanet_decode",
+        Narrow::Methods(&["deltanet_decode_q8", "deltanet_decode_strided_q8"]),
+    ),
+    (
+        "deltanet_scan",
+        Narrow::Methods(&["deltanet_chunked_split_q8"]),
+    ),
+    ("deltanet_seq", Narrow::Methods(&["deltanet_seq_split_q8"])),
+    (
+        "deltanet_strided",
+        Narrow::Methods(&["deltanet_strided_q8"]),
+    ),
     ("dequant_kv_f16", Narrow::Methods(&["dequant_kv_f16"])),
     ("dequant_q8_f16", Narrow::Methods(&["dequant_q8_f16"])),
     ("dequant_turbo_f16", Narrow::Methods(&["dequant_turbo_f16"])),

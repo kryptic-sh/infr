@@ -536,14 +536,10 @@ fn op_limits_are_refused_by_name() {
     };
     deltanet(1, DN_MAX_KD).expect("a key head at the bound must run");
     refused(deltanet(1, DN_MAX_KD + 1), "Op::DeltaNet head_k");
-    // A chunked batch on a key head that is not whole prep steps: the coopmat chunked-split
-    // path refuses it, the other chunked paths serve it.
+    // A chunked batch on a key head that is not whole coopmat prep steps: the non-coopmat FMA
+    // prep pass (`deltanet_prep_nc`) serves it cleanly on both coopmat and non-coopmat devices.
     let odd = DN_MAX_KD - DN_PREP_KSTEP / 2;
-    if be_.caps().f16_coopmat() {
-        refused(deltanet(2, odd), "chunked-split prep pass");
-    } else {
-        deltanet(2, odd).expect("no chunked-split path here: the monolithic kernel serves it");
-    }
+    deltanet(2, odd).expect("non-coopmat FMA deltanet_prep_nc serves odd head_k <= DN_MAX_KD");
 
     // Sample: the GPU sampler's top-k range.
     let sample = |top_k: u32| {

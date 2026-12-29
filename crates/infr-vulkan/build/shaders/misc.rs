@@ -12,12 +12,24 @@ pub(super) const SPEC_PROBE: &[Entry] = &[
 pub(super) const MISC: &[Entry] = &[
     ("deltanet", "deltanet", &[]),
     ("deltanet", "deltanet_grouped", &["-DGROUPED_HEADS"]),
+    ("deltanet", "deltanet_q8", &["-DQ8"]),
+    (
+        "deltanet",
+        "deltanet_grouped_q8",
+        &["-DGROUPED_HEADS", "-DQ8"],
+    ),
     // Strided variant: q/k/v read from single convout buffer with offsets (env-gated).
     ("deltanet_strided", "deltanet_strided", &[]),
     (
         "deltanet_strided",
         "deltanet_grouped_strided",
         &["-DGROUPED_HEADS"],
+    ),
+    ("deltanet_strided", "deltanet_strided_q8", &["-DQ8"]),
+    (
+        "deltanet_strided",
+        "deltanet_grouped_strided_q8",
+        &["-DGROUPED_HEADS", "-DQ8"],
     ),
     // Single-token (rows==1) 0-LDS, 0-barrier single-warp DeltaNet decode at kd==128.
     ("deltanet_decode", "deltanet_decode", &[]),
@@ -31,6 +43,22 @@ pub(super) const MISC: &[Entry] = &[
         "deltanet_decode",
         "deltanet_decode_grouped_strided",
         &["-DSTRIDED", "-DGROUPED_HEADS"],
+    ),
+    ("deltanet_decode", "deltanet_decode_q8", &["-DQ8"]),
+    (
+        "deltanet_decode",
+        "deltanet_decode_strided_q8",
+        &["-DSTRIDED", "-DQ8"],
+    ),
+    (
+        "deltanet_decode",
+        "deltanet_decode_grouped_q8",
+        &["-DGROUPED_HEADS", "-DQ8"],
+    ),
+    (
+        "deltanet_decode",
+        "deltanet_decode_grouped_strided_q8",
+        &["-DSTRIDED", "-DGROUPED_HEADS", "-DQ8"],
     ),
     ("deltanet_chunked", "deltanet_chunked", &[]),
     // The multi-row DeltaNet kernels reading q/k/v from the packed conv output.
@@ -49,8 +77,30 @@ pub(super) const MISC: &[Entry] = &[
         "deltanet_chunked_grouped_strided",
         &["-DSTRIDED", "-DGROUPED_HEADS"],
     ),
+    ("deltanet_chunked", "deltanet_chunked_q8", &["-DQ8"]),
+    (
+        "deltanet_chunked",
+        "deltanet_chunked_strided_q8",
+        &["-DSTRIDED", "-DQ8"],
+    ),
+    (
+        "deltanet_chunked",
+        "deltanet_chunked_grouped_q8",
+        &["-DGROUPED_HEADS", "-DQ8"],
+    ),
+    (
+        "deltanet_chunked",
+        "deltanet_chunked_grouped_strided_q8",
+        &["-DSTRIDED", "-DGROUPED_HEADS", "-DQ8"],
+    ),
     ("deltanet_prep", "deltanet_prep", &[]),
     ("deltanet_prep", "deltanet_prep_strided", &["-DSTRIDED"]),
+    ("deltanet_prep", "deltanet_prep_nc", &["-DNO_COOPMAT"]),
+    (
+        "deltanet_prep",
+        "deltanet_prep_nc_strided",
+        &["-DNO_COOPMAT", "-DSTRIDED"],
+    ),
     ("deltanet_gates", "deltanet_gates", &[]),
     ("deltanet_scan", "deltanet_scan", &[]),
     ("deltanet_scan", "deltanet_scan_strided", &["-DSTRIDED"]),
@@ -64,6 +114,22 @@ pub(super) const MISC: &[Entry] = &[
         "deltanet_scan_grouped_strided",
         &["-DSTRIDED", "-DGROUPED_HEADS"],
     ),
+    ("deltanet_scan", "deltanet_scan_q8", &["-DQ8"]),
+    (
+        "deltanet_scan",
+        "deltanet_scan_strided_q8",
+        &["-DSTRIDED", "-DQ8"],
+    ),
+    (
+        "deltanet_scan",
+        "deltanet_scan_grouped_q8",
+        &["-DGROUPED_HEADS", "-DQ8"],
+    ),
+    (
+        "deltanet_scan",
+        "deltanet_scan_grouped_strided_q8",
+        &["-DSTRIDED", "-DGROUPED_HEADS", "-DQ8"],
+    ),
     // Token-serial prefill scan with the state column register-resident (norm + gates + seq).
     // Replaces the chunked prep/gates/scan trio at kd==128; see deltanet_seq.comp.
     ("deltanet_norm", "deltanet_norm", &[]),
@@ -76,6 +142,22 @@ pub(super) const MISC: &[Entry] = &[
         "deltanet_seq",
         "deltanet_seq_grouped_strided",
         &["-DSTRIDED", "-DGROUPED_HEADS"],
+    ),
+    ("deltanet_seq", "deltanet_seq_q8", &["-DQ8"]),
+    (
+        "deltanet_seq",
+        "deltanet_seq_strided_q8",
+        &["-DSTRIDED", "-DQ8"],
+    ),
+    (
+        "deltanet_seq",
+        "deltanet_seq_grouped_q8",
+        &["-DGROUPED_HEADS", "-DQ8"],
+    ),
+    (
+        "deltanet_seq",
+        "deltanet_seq_grouped_strided_q8",
+        &["-DSTRIDED", "-DGROUPED_HEADS", "-DQ8"],
     ),
     // Kimi Delta Attention (Op::Kda): per-key-dim decay, optional gate_lower_bound, 1/sqrt(kd)
     // post-scale. Mirrors the DeltaNet decode / seq / chunked / serial tiers.

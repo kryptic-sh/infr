@@ -476,6 +476,74 @@ pub(super) fn collect_q8_producer(
                 b.use_q8_consumer_memo(op_idx, *dst, rows_n, cc, consumer);
             }
         }
+        Op::DeltaNet {
+            q,
+            k,
+            v,
+            b: blog,
+            a,
+            a_coef,
+            dt_bias,
+            state,
+            dst,
+            rows,
+            n_vhead,
+            n_khead,
+            head_k,
+            head_v,
+            ..
+        } => {
+            let (rows_n, nv, nk, kd, vd) = (
+                *rows as usize,
+                *n_vhead as usize,
+                *n_khead as usize,
+                *head_k as usize,
+                *head_v as usize,
+            );
+            let dim = nv.saturating_mul(vd);
+            let route = deltanet_route(env.tuning.deltanet_prefill, rows_n, kd, vd);
+            if rows_n > 0
+                && nv > 0
+                && nk > 0
+                && nv.is_multiple_of(nk)
+                && kd <= super::lower::recurrent::DN_MAX_KD
+                && vd > 0
+                && vd.is_multiple_of(32)
+                && rows_n
+                    .checked_mul(dim)
+                    .is_some_and(|total| u32::try_from(total).is_ok())
+                && deltanet_q8_kernel_ok(
+                    route,
+                    rows_n,
+                    kd,
+                    vd,
+                    env.max_shared,
+                    env.deltanet_q8_ok,
+                    env.deltanet_q8_512_ok,
+                )
+                && graph.desc(*q).dtype == infr_core::DType::F32
+                && graph.desc(*k).dtype == infr_core::DType::F32
+                && graph.desc(*v).dtype == infr_core::DType::F32
+                && graph.desc(*blog).dtype == infr_core::DType::F32
+                && graph.desc(*a).dtype == infr_core::DType::F32
+                && graph.desc(*a_coef).dtype == infr_core::DType::F32
+                && graph.desc(*dt_bias).dtype == infr_core::DType::F32
+                && graph.desc(*state).dtype == infr_core::DType::F32
+                && graph.desc(*dst).dtype == infr_core::DType::F32
+                && let Some(consumer) = next_linear_q8_consumer(
+                    env,
+                    graph,
+                    fused_add,
+                    op_idx,
+                    *dst,
+                    rows_n,
+                    dim,
+                    is_streamed_linear,
+                )
+            {
+                b.use_q8_consumer_memo(op_idx, *dst, rows_n, dim, consumer);
+            }
+        }
         _ => {}
     }
 }

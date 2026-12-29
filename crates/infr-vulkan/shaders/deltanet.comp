@@ -11,6 +11,16 @@
 // the bottleneck (latency-bound: the sequential dependency can't hide ~300-cycle loads). Blocking to
 // COL_BLOCK columns keeps `kd·COL_BLOCK` floats of state in LDS; global traffic drops to ONE load +
 // ONE store of the block. qn/kn are normalized into shared once per token (shared by all columns).
+#ifdef Q8
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_8bit_storage : require
+#include "wave64.glsl"
+#include "exact_div.glsl"
+#endif
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 
 #define COL_BLOCK 32u
@@ -39,6 +49,11 @@ layout(binding = 5) readonly buffer ACB { float acoef[]; };   // [nv]  (ssm_a we
 layout(binding = 6) readonly buffer DTB { float dtbias[]; };  // [nv]
 layout(binding = 7) buffer SB { float state[]; };             // [nv*kd*vd] in/out
 layout(binding = 8) writeonly buffer OB { float outp[]; };    // [nv*vd]
+#ifdef Q8
+layout(binding = 9) writeonly buffer QBuf { int8_t qa[]; };
+layout(binding = 10) writeonly buffer DBuf { float16_t dact[]; };
+layout(binding = 11) writeonly buffer SBuf { int16_t sact[]; };
+#endif
 
 shared float ss[DN_MAX_KD * COL_BLOCK]; // state block [kd, COL_BLOCK] cached in LDS
 shared float qn[DN_MAX_KD];            // normalized q for the current token
@@ -111,6 +126,7 @@ void main() {
         float decay = exp(acoef[h] * sp);
 
         // ── recurrence for this thread's column d, all in shared state ──
+        float o = 0.0;
         if (live) {
             float kvv = 0.0;
             for (uint kk = 0u; kk < pc.kd; kk++) {
@@ -119,7 +135,6 @@ void main() {
                 kvv += kn[kk] * sval;
             }
             float delta = (v[vbase + d] - kvv) * beta;
-            float o = 0.0;
             for (uint kk = 0u; kk < pc.kd; kk++) {
                 float sval = ss[kk * COL_BLOCK + t] + kn[kk] * delta;
                 ss[kk * COL_BLOCK + t] = sval;
@@ -127,6 +142,23 @@ void main() {
             }
             outp[vbase + d] = o;
         }
+#ifdef Q8
+        // Host guarantees vd % 32 == 0 and Pinned(32), so all 32 lanes are live and form one block.
+        {
+            float amax = subgroupMax(abs(o));
+            float sc = exact_div(amax, 127.0);
+            float inv = (amax > 0.0) ? exact_div(1.0, sc) : 0.0;
+            int q = clamp(int(roundEven(o * inv)), -127, 127);
+            uint out_idx = vbase + d;
+            qa[out_idx] = int8_t(q);
+            int s = subgroupAdd(q);
+            if (gl_SubgroupInvocationID == 0u) {
+                uint flat_blk = out_idx >> 5u;
+                dact[flat_blk] = float16_t(sc);
+                sact[flat_blk] = int16_t(s);
+            }
+        }
+#endif
         barrier(); // finish reading qn/kn before the next token overwrites them
     }
 

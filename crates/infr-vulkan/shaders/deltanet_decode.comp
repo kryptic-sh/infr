@@ -16,10 +16,22 @@
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_control_flow_attributes : require
+#ifdef Q8
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_8bit_storage : require
+#include "exact_div.glsl"
+#endif
 #include "wave64.glsl"
 #include "deltanet_head.glsl"
 
+#ifdef Q8
+// 16 subgroups × NCOL(=2) columns = 32 contiguous columns (one Q8 block) per workgroup.
+layout(local_size_x = 512, local_size_y = 1, local_size_z = 1) in;
+#else
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+#endif
 
 #define KD 128u
 #define RPL 4u // KD / 32
@@ -44,12 +56,27 @@ layout(binding = 5) readonly buffer ACB { float acoef[]; };  // [nv] (ssm_a weig
 layout(binding = 6) readonly buffer DTB { float dtbias[]; }; // [nv]
 layout(binding = 7) buffer SB { float state[]; };            // [nv*kd*vd] in/out
 layout(binding = 8) writeonly buffer OB { float outp[]; };   // [nv*vd]
+#ifdef Q8
+layout(binding = 9) writeonly buffer QBuf { int8_t qa[]; };
+layout(binding = 10) writeonly buffer DBuf { float16_t dact[]; };
+layout(binding = 11) writeonly buffer SBuf { int16_t sact[]; };
+shared float qbuf[32];
+#endif
 
 void main() {
+#ifdef Q8
+    uint lane = gl_SubgroupInvocationID;
+    uint sg = gl_SubgroupID;
+    uint nblk = pc.vd / 32u;
+    uint h = gl_WorkGroupID.x / nblk;            // value head
+    uint d0_blk = (gl_WorkGroupID.x % nblk) * 32u;
+    uint d0 = d0_blk + sg * NCOL;                // first column owned by this subgroup
+#else
     uint lane = gl_LocalInvocationID.x;
     uint nblk = pc.vd / NCOL;
     uint h = gl_WorkGroupID.x / nblk;            // value head
     uint d0 = (gl_WorkGroupID.x % nblk) * NCOL;  // first column owned by this workgroup
+#endif
     uint khid = deltanet_khid(h, pc.nv, pc.nk);
 
     uint qbase = khid * KD;
@@ -124,6 +151,27 @@ void main() {
         float o = subgroupAdd(op[c]);
         if (lane == c) {
             outp[obase + c] = o;
+#ifdef Q8
+            qbuf[sg * NCOL + c] = o;
+#endif
         }
     }
+#ifdef Q8
+    barrier();
+    if (sg == 0u) {
+        float vo = qbuf[lane];
+        uint out_idx = h * pc.vd + d0_blk + lane;
+        float amax = subgroupMax(abs(vo));
+        float sc = exact_div(amax, 127.0);
+        float inv = (amax > 0.0) ? exact_div(1.0, sc) : 0.0;
+        int qv = clamp(int(roundEven(vo * inv)), -127, 127);
+        qa[out_idx] = int8_t(qv);
+        int ssum = subgroupAdd(qv);
+        if (lane == 0u) {
+            uint flat_blk = out_idx >> 5u;
+            dact[flat_blk] = float16_t(sc);
+            sact[flat_blk] = int16_t(ssum);
+        }
+    }
+#endif
 }

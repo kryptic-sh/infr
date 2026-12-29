@@ -918,3 +918,180 @@ fn a_wide_multi_row_norm_fuses_q8_from_the_row_limit() {
         assert_eq!(fallback, 0, "m={m}: the planner and the lowering disagree");
     }
 }
+
+/// `Op::DeltaNet -> Op::Linear(Q4_K)` plans both DeltaNet's op-local scratch and the fused Q8
+/// triplet (`mmv_*` / `mmvr_*`) spanning op 0 through op 1 across decode (`Serial`), `Seq`, and
+/// `ChunkedSplit` (including non-coopmat odd `kd`), and declines Q8 fusion when `vd % 32 != 0`
+/// or the route's Q8 build is unadmitted.
+#[test]
+fn deltanet_q8_producer_plans_scratch_and_memo_across_routes() {
+    use crate::tuning::DeltaNetPrefill as Mode;
+
+    let build_graph = |rows: usize, nv: usize, nk: usize, kd: usize, vd: usize| {
+        let dim = nv * vd;
+        let out_f = 256usize;
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![rows, nk * kd], DType::F32));
+        let k = g.input(TensorDesc::new(vec![rows, nk * kd], DType::F32));
+        let v = g.input(TensorDesc::new(vec![rows, dim], DType::F32));
+        let b = g.input(TensorDesc::new(vec![rows, nv], DType::F32));
+        let a = g.input(TensorDesc::new(vec![rows, nv], DType::F32));
+        let a_coef = g.weight(TensorDesc::new(vec![nv], DType::F32));
+        let dt_bias = g.weight(TensorDesc::new(vec![nv], DType::F32));
+        let state = g.input(TensorDesc::new(vec![nv * kd * vd], DType::F32));
+        let dn_out = g.internal(TensorDesc::new(vec![rows, dim], DType::F32));
+        let w_out = g.weight(TensorDesc::new(vec![out_f, dim], DType::Q4K));
+        let dst = g.output(TensorDesc::new(vec![rows, out_f], DType::F32));
+        g.push(Op::DeltaNet {
+            q,
+            k,
+            v,
+            b,
+            a,
+            a_coef,
+            dt_bias,
+            state,
+            dst: dn_out,
+            rows: rows as u32,
+            n_vhead: nv as u32,
+            n_khead: nk as u32,
+            head_k: kd as u32,
+            head_v: vd as u32,
+            eps: 1e-6,
+            grouped_heads: false,
+            src_stride: 0,
+        });
+        g.push(Op::Linear {
+            x: dn_out,
+            weight: w_out,
+            dst,
+            m: rows as u32,
+            in_f: dim as u32,
+            out_f: out_f as u32,
+            w_off: 0,
+        });
+        g
+    };
+
+    let caps = nc_caps(true);
+    let cfg = crate::test_config();
+    let base_tuning = crate::tuning::Tuning {
+        mmv_mw_decode_int8: [true; crate::tuning::MMV_MW_DTYPES.len()],
+        mmv_mw_min_elems: 0,
+        mmv_mrow_enabled: true,
+        mmv_mrow_prefill_int8: [true; crate::tuning::MMV_MW_DTYPES.len()],
+        mmv_mrow_min_m: 2,
+        mmv_mrow_narrow_max_m: 8,
+        mmv_mrow_max_m: 16,
+        mmv_mrow_max_out_f: 65536,
+        mmv_mrow_wide_out_f_max: 65536,
+        mmv_mrow_m16_wide_out_f_max: 65536,
+        ..Default::default()
+    };
+
+    // (label, mode, rows, nv, nk, kd, vd, expected_dn_local_slots, want_q8_tags)
+    let cases = [
+        (
+            "decode-fast",
+            Mode::Seq,
+            1,
+            4,
+            2,
+            128,
+            64,
+            0usize,
+            Some(Q8_TAGS_DECODE.0),
+        ),
+        (
+            "seq-multi",
+            Mode::Seq,
+            4,
+            4,
+            2,
+            128,
+            64,
+            4,
+            Some(Q8_TAGS_VERIFY.0),
+        ),
+        (
+            "chunked-split-odd-kd",
+            Mode::ChunkedSplit,
+            4,
+            4,
+            2,
+            120,
+            64,
+            6,
+            Some(Q8_TAGS_VERIFY.0),
+        ),
+        ("unaligned-vd-no-q8", Mode::Seq, 1, 4, 2, 128, 48, 0, None),
+    ];
+
+    for (label, mode, rows, nv, nk, kd, vd, dn_local, want_qa_tag) in cases {
+        let g = build_graph(rows, nv, nk, kd, vd);
+        let tuning = crate::tuning::Tuning {
+            deltanet_prefill: mode,
+            ..base_tuning.clone()
+        };
+        let env = cpu_q8_env(&caps, &cfg.kernels.vulkan, &tuning);
+        let extra_plan = arena_scratch::collect_extra_scratch_with(
+            env,
+            &g,
+            &exl3_linear::Exl3Folds::plan(
+                &g,
+                env.tuning.exl3_mmv_fuse_had,
+                env.vk.fuse_add,
+                &HashMap::new(),
+            ),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &std::collections::HashSet::new(),
+            false,
+            |_| false,
+            |_| false,
+        );
+        let arena = infr_core::graph::plan_arena_with_scratch(
+            &g,
+            STORAGE_OFFSET_ALIGN,
+            |desc| alloc_scratch_bytes(desc).unwrap().next_multiple_of(4),
+            &extra_plan.extra,
+        );
+        assert_eq!(arena.verify_no_overlaps(), Ok(()), "{label}: arena overlap");
+
+        let dim = nv * vd;
+        let qa_aligned = (rows * dim).max(4).next_multiple_of(4);
+        if let Some(qa_tag) = want_qa_tag {
+            let s0 = extra_plan
+                .planned
+                .get(&(0, qa_tag, qa_aligned))
+                .copied()
+                .unwrap_or_else(|| panic!("{label}: missing {qa_tag} at op 0"));
+            let s1 = extra_plan
+                .planned
+                .get(&(1, qa_tag, qa_aligned))
+                .copied()
+                .unwrap_or_else(|| panic!("{label}: missing {qa_tag} at op 1"));
+            assert_eq!(s0, s1, "{label}: op 0 and op 1 must share {qa_tag}");
+            assert_eq!(
+                (extra_plan.extra[s0].first_op, extra_plan.extra[s0].last_op),
+                (0, 1),
+                "{label}: {qa_tag} must span DeltaNet (0) to Linear (1)"
+            );
+            assert_eq!(
+                extra_plan.extra.len(),
+                dn_local + 3,
+                "{label}: expected {dn_local} DeltaNet local slots + 3 Q8 slots"
+            );
+        } else {
+            // vd=48 is not a multiple of 32, so op 0 must NOT produce Q8.
+            assert!(
+                !extra_plan
+                    .planned
+                    .keys()
+                    .any(|&(op, tag, _)| op == 0 && (tag == "mmv_qa" || tag == "mmvr_qa")),
+                "{label}: op 0 unexpectedly planned Q8 for vd={vd}"
+            );
+        }
+    }
+}

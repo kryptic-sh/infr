@@ -96,6 +96,8 @@ pub(super) fn cpu_q8_env<'a>(
         hadamard_narrow_q8_ok: true,
         hadamard_s512_q8_ok: true,
         hadamard_s1024_q8_ok: true,
+        deltanet_q8_ok: true,
+        deltanet_q8_512_ok: true,
     }
 }
 

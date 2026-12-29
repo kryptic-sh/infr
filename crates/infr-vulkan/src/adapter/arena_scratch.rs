@@ -51,6 +51,8 @@ pub(super) struct ArenaScratchEnv<'a> {
     pub(super) hadamard_narrow_q8_ok: bool,
     pub(super) hadamard_s512_q8_ok: bool,
     pub(super) hadamard_s1024_q8_ok: bool,
+    pub(super) deltanet_q8_ok: bool,
+    pub(super) deltanet_q8_512_ok: bool,
 }
 
 impl<'a> ArenaScratchEnv<'a> {
@@ -81,6 +83,8 @@ impl<'a> ArenaScratchEnv<'a> {
                 && be_.admits(crate::kernels::hadamard_s512_q8_spv(), pinned32),
             hadamard_s1024_q8_ok: be_.shared.subgroup_shuffle
                 && be_.admits(crate::kernels::hadamard_s1024_q8_spv(), pinned32),
+            deltanet_q8_ok: be_.admits(crate::kernels::deltanet_q8_spv(), pinned32),
+            deltanet_q8_512_ok: be_.admits(crate::kernels::deltanet_decode_q8_spv(), pinned32),
         }
     }
 
@@ -468,13 +472,7 @@ pub(super) fn collect_extra_scratch_with(
                     *head_v as usize,
                 );
                 if kd <= super::lower::recurrent::DN_MAX_KD {
-                    let route = deltanet_route(
-                        env.tuning.deltanet_prefill,
-                        rows,
-                        kd,
-                        vd,
-                        env.caps.f16_coopmat(),
-                    );
+                    let route = deltanet_route(env.tuning.deltanet_prefill, rows, kd, vd);
                     match route {
                         DeltaNetRoute::Seq => {
                             b.add_op_local(op_idx, "deltanet_kn", rows * nk * kd * 4);
@@ -482,9 +480,7 @@ pub(super) fn collect_extra_scratch_with(
                             b.add_op_local(op_idx, "deltanet_bet", rows * nv * 4);
                             b.add_op_local(op_idx, "deltanet_dec", rows * nv * 4);
                         }
-                        DeltaNetRoute::ChunkedSplit
-                            if kd.is_multiple_of(super::lower::recurrent::DN_PREP_KSTEP) =>
-                        {
+                        DeltaNetRoute::ChunkedSplit => {
                             let nchunk = rows.div_ceil(32);
                             b.add_op_local(op_idx, "deltanet_kn", rows * nk * kd * 4);
                             b.add_op_local(op_idx, "deltanet_qn", rows * nk * kd * 4);
@@ -495,6 +491,17 @@ pub(super) fn collect_extra_scratch_with(
                         }
                         _ => {}
                     }
+                    collect_q8_producer(
+                        &mut b,
+                        env,
+                        graph,
+                        folds,
+                        fused_add,
+                        fused_add_rms_norm,
+                        op_idx,
+                        op,
+                        &is_streamed_linear,
+                    );
                 }
             }
             Op::Kda {

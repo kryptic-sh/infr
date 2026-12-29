@@ -1744,21 +1744,22 @@ fn deltanet_strided_selects_the_strided_kernels() {
         );
         assert_eq!(g.len(), 3);
     };
+    let use_cm_prep = be.caps().f16_coopmat()
+        && be.max_shared_memory_bytes() >= crate::DELTANET_SPLIT_SHARED_BYTES;
     let split = |strided: bool, grouped: bool| {
-        let want = match (strided, grouped) {
-            (false, false) => vec!["deltanet_prep", "deltanet_gates", "deltanet_scan"],
-            (true, false) => vec![
-                "deltanet_prep_strided",
-                "deltanet_gates",
-                "deltanet_scan_strided",
-            ],
-            (false, true) => vec!["deltanet_prep", "deltanet_gates", "deltanet_scan_grouped"],
-            (true, true) => vec![
-                "deltanet_prep_strided",
-                "deltanet_gates",
-                "deltanet_scan_grouped_strided",
-            ],
+        let prep = match (use_cm_prep, strided) {
+            (true, false) => "deltanet_prep",
+            (true, true) => "deltanet_prep_strided",
+            (false, false) => "deltanet_prep_nc",
+            (false, true) => "deltanet_prep_nc_strided",
         };
+        let scan = match (strided, grouped) {
+            (false, false) => "deltanet_scan",
+            (true, false) => "deltanet_scan_strided",
+            (false, true) => "deltanet_scan_grouped",
+            (true, true) => "deltanet_scan_grouped_strided",
+        };
+        let want = vec![prep, "deltanet_gates", scan];
         let g = captured(strided, grouped, 1);
         assert_eq!(
             names(&g),
@@ -1782,15 +1783,13 @@ fn deltanet_strided_selects_the_strided_kernels() {
         );
         assert_eq!(g.len(), 1);
     };
-    // `deltanet_prep` needs f16 cooperative matrices, which `deltanet_route` asks for, and its
-    // shared memory.
-    let has_split = be.caps().f16_coopmat()
-        && be.max_shared_memory_bytes() >= crate::DELTANET_SPLIT_SHARED_BYTES;
+    // `deltanet_prep_nc` fits in sub-32 KB LDS (`DELTANET_PREP_NC_SHARED_BYTES`) and needs no
+    // cooperative matrices.
+    let has_split = be.max_shared_memory_bytes() >= crate::DELTANET_PREP_NC_SHARED_BYTES;
     if !has_split {
         infr_testkit::note_skip(&format_args!(
-            "the chunked-split arm needs the f16 cooperative matrix tier and {} bytes of \
-             shared memory",
-            crate::DELTANET_SPLIT_SHARED_BYTES
+            "the chunked-split arm needs {} bytes of shared memory",
+            crate::DELTANET_PREP_NC_SHARED_BYTES
         ));
     }
     let has_chunked = be.max_shared_memory_bytes() >= crate::DELTANET_CHUNKED_SHARED_BYTES;

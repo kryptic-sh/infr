@@ -1415,28 +1415,110 @@ fn deltanet_route_follows_prefill_mode() {
     use crate::tuning::DeltaNetPrefill as Mode;
     use DeltaNetRoute as R;
     let ncol = crate::recorder::DN_SEQ_NCOL;
-    // (mode, rows, head_k, head_v, f16_coopmat) -> route
+    // (mode, rows, head_k, head_v) -> route
     let cases = [
-        (Mode::Seq, 1, 128, 128, true, R::Serial),
-        (Mode::Seq, 2, 128, 128, true, R::Seq),
-        (Mode::Seq, 512, 128, 128, false, R::Seq),
-        (Mode::Seq, 512, 64, 128, true, R::ChunkedSplit),
-        (Mode::Seq, 512, 128, ncol + 1, true, R::ChunkedSplit),
-        (Mode::Seq, 512, 64, 128, false, R::Chunked),
-        (Mode::ChunkedSplit, 512, 128, 128, true, R::ChunkedSplit),
-        (Mode::ChunkedSplit, 512, 128, 128, false, R::Chunked),
-        (Mode::ChunkedSplit, 1, 128, 128, true, R::Serial),
-        (Mode::Chunked, 512, 128, 128, true, R::Chunked),
-        (Mode::Chunked, 1, 128, 128, true, R::Serial),
-        (Mode::Serial, 512, 128, 128, true, R::Serial),
+        (Mode::Seq, 1, 128, 128, R::Serial),
+        (Mode::Seq, 2, 128, 128, R::Seq),
+        (Mode::Seq, 512, 128, 128, R::Seq),
+        (Mode::Seq, 512, 64, 128, R::ChunkedSplit),
+        (Mode::Seq, 512, 128, ncol + 1, R::ChunkedSplit),
+        (Mode::ChunkedSplit, 512, 128, 128, R::ChunkedSplit),
+        (Mode::ChunkedSplit, 512, 64, 128, R::ChunkedSplit),
+        (Mode::ChunkedSplit, 1, 128, 128, R::Serial),
+        (Mode::Chunked, 512, 128, 128, R::Chunked),
+        (Mode::Chunked, 1, 128, 128, R::Serial),
+        (Mode::Serial, 512, 128, 128, R::Serial),
     ];
-    for (mode, rows, kd, vd, cm, want) in cases {
+    for (mode, rows, kd, vd, want) in cases {
         assert_eq!(
-            deltanet_route(mode, rows, kd, vd, cm),
+            deltanet_route(mode, rows, kd, vd),
             want,
-            "{mode:?} rows={rows} kd={kd} vd={vd} coopmat={cm}"
+            "{mode:?} rows={rows} kd={kd} vd={vd}"
         );
     }
+
+    // Fused Q8 eligibility respects per-route workgroup/shared-memory requirements.
+    assert!(deltanet_q8_kernel_ok(
+        R::Seq,
+        8,
+        128,
+        128,
+        32_768,
+        true,
+        true
+    ));
+    assert!(!deltanet_q8_kernel_ok(
+        R::Seq,
+        8,
+        128,
+        128,
+        32_768,
+        true,
+        false
+    ));
+    assert!(deltanet_q8_kernel_ok(
+        R::ChunkedSplit,
+        8,
+        64,
+        128,
+        crate::recorder::DELTANET_SCAN_Q8_SHARED_BYTES,
+        true,
+        false
+    ));
+    assert!(!deltanet_q8_kernel_ok(
+        R::ChunkedSplit,
+        8,
+        64,
+        128,
+        crate::recorder::DELTANET_SCAN_Q8_SHARED_BYTES - 1,
+        true,
+        true
+    ));
+    assert!(deltanet_q8_kernel_ok(
+        R::Chunked,
+        8,
+        64,
+        128,
+        crate::recorder::DELTANET_CHUNKED_SHARED_BYTES,
+        true,
+        false
+    ));
+    assert!(!deltanet_q8_kernel_ok(
+        R::Chunked,
+        8,
+        64,
+        128,
+        32_768,
+        true,
+        true
+    ));
+    assert!(deltanet_q8_kernel_ok(
+        R::Serial,
+        1,
+        128,
+        128,
+        16_384,
+        false,
+        true
+    ));
+    assert!(!deltanet_q8_kernel_ok(
+        R::Serial,
+        1,
+        128,
+        128,
+        16_384,
+        true,
+        false
+    ));
+    assert!(deltanet_q8_kernel_ok(
+        R::Serial,
+        1,
+        64,
+        128,
+        16_384,
+        true,
+        false
+    ));
 }
 
 /// `deltanet.prefill_mode` picks the KDA tiers (`Seq`, `Chunked`, `Serial`), falling back when

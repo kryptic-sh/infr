@@ -11,12 +11,13 @@ perf) done; S5 float prefill (`F32` `Fma`/`FmaWide` routing,
 (RDNA4-hardware-only tuning rows still deferred to RX 9060 XT); S6 (resident MoE
 `small_m_int8_dtype_ok` + remaining 11 `EXPERT_GRID` `live` masks) done; S8
 (decode replay for `Op::AttnTemp`, `Op::PleGate`, standalone f16 `WriteKv` on
-NoPE layers, and `rmsnorm.fuse_q8_max_dim = 8192`) done; S3 and S7 open.
-Executes **alongside or after** [Plan 61](61-gpu-shaders-for-new-models.md)
-during the GPU wave. While Plan 61 delivers missing Vulkan shaders for newly
-landed model architectures, Plan 62 closes the hardware-tier performance,
-residency, and dispatch gaps revealed by our cross-hardware audit under
-coding-agent contexts (`16k–64k+`).
+NoPE layers, and `rmsnorm.fuse_q8_max_dim = 8192`) done; S7a (non-coopmat FMA
+`deltanet_prep_nc` for `DeltaNetRoute::ChunkedSplit` + fused `-DQ8` support for
+`Op::DeltaNet`) done; S3 and S7b open. Executes **alongside or after**
+[Plan 61](61-gpu-shaders-for-new-models.md) during the GPU wave. While Plan 61
+delivers missing Vulkan shaders for newly landed model architectures, Plan 62
+closes the hardware-tier performance, residency, and dispatch gaps revealed by
+our cross-hardware audit under coding-agent contexts (`16k–64k+`).
 
 ## 1. Hardware × Model Residency & Coding-KV (`16k–64k+`) Matrix
 
@@ -198,15 +199,24 @@ records measurements before flipping any default tuning row.
   (`native_mmv_idm_mxfp4`, `74.8us/ea`, +49.4%); `pp16` `312.7 t/s`; `tg64`
   `154.2 t/s`. Full `gpu_tolerance` and `infr compare` ABBA follow at wave end.
 
-### S7 — Non-Coopmat `deltanet_prep` (`ChunkedSplit`) + `-DQ8` DeltaNet Fusion & `mmq_wide` Format Coverage
+### S7 — Non-Coopmat `deltanet_prep` (`ChunkedSplit`) + `-DQ8` DeltaNet Fusion & `mmq_wide` Format Coverage (S7a done 2026-12-29; S7b open)
 
 - **Scope:**
-  - Add a non-coopmat FMA `deltanet_prep` path for `DeltaNetRoute::ChunkedSplit`
-    and fused `-DQ8` support for `DeltaNet` (targeting `Xe1`, `MX550`,
-    `Raphael`, and `Xe-LP`).
-  - Extend `native_gemm_mmq_wide` to `Q4_0`, `IQ4_XS`, `IQ4_NL`, and `MXFP4`,
-    and add Bonsai `Q1_0` / `Q2_0` prefill tiles (including verifying
-    `Ternary-Bonsai-2.5-27B-GGUF`).
+  - **S7a (done 2026-12-29):** Added a sub-32 KB (25,920 B LDS) non-coopmat FMA
+    build (`-DNO_COOPMAT`, `deltanet_prep_nc` / `deltanet_prep_nc_strided`) to
+    `deltanet_prep.comp` using bank-conflict-free padded LDS (`DN_MAX_KD + 1`),
+    half-chunk `Q` tiling, coalesced loads/stores, and `precise` `a * b + c`
+    accumulators, lifting the `f16_coopmat` and `kd % 16 == 0` gates on
+    `DeltaNetRoute::ChunkedSplit`. Added fused `-DQ8` output quantization builds
+    across all DeltaNet output kernels (`deltanet`, `deltanet_strided`,
+    `deltanet_decode`, `deltanet_seq`, `deltanet_scan`, `deltanet_chunked`,
+    including strided and `GROUPED_HEADS` variants) wired into `q8_producer.rs`,
+    `arena_scratch.rs`, `lower/recurrent.rs`, and `recorder/recurrent.rs` to
+    eliminate standalone `quant_q8` dispatches when an `Op::Linear` consumes Q8
+    activations directly from `Op::DeltaNet`.
+  - **S7b (open):** Extend `native_gemm_mmq_wide` to `Q4_0`, `IQ4_XS`, `IQ4_NL`,
+    and `MXFP4`, and add Bonsai `Q1_0` / `Q2_0` prefill tiles (including
+    verifying `Ternary-Bonsai-2.5-27B-GGUF`).
 - **Backlog:** [`xe1-mx550-beat-llama`](../backlog/xe1-mx550-beat-llama.md),
   [`xe-anv-register-spills`](../backlog/xe-anv-register-spills.md),
   [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md),

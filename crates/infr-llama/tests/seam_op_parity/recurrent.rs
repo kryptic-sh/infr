@@ -1502,3 +1502,439 @@ fn mamba2_parity() {
         "Mamba2 chunked diverges from CPU"
     );
 }
+
+/// Non-coopmat FMA `deltanet_prep_nc` (`DeltaNetRoute::ChunkedSplit`) matches the CPU reference
+/// across full + partial chunks, standard and odd `head_k` (`120`, not a multiple of 16),
+/// contiguous and strided inputs, and tiled and grouped heads, while confirming `deltanet_prep_nc`
+/// (not coopmat `deltanet_prep` or monolithic `deltanet_chunked`) is dispatched.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn deltanet_chunked_split_non_coopmat_parity() {
+    let Some(_) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+
+    struct PrepNcCase {
+        label: &'static str,
+        rows: usize,
+        nv: usize,
+        nk: usize,
+        kd: usize,
+        vd: usize,
+        strided: bool,
+        grouped: bool,
+    }
+    let cases = [
+        PrepNcCase {
+            label: "kd128-tiled",
+            rows: 70,
+            nv: 4,
+            nk: 2,
+            kd: 128,
+            vd: 64,
+            strided: false,
+            grouped: false,
+        },
+        PrepNcCase {
+            label: "kd128-grouped-strided",
+            rows: 70,
+            nv: 6,
+            nk: 2,
+            kd: 128,
+            vd: 64,
+            strided: true,
+            grouped: true,
+        },
+        PrepNcCase {
+            label: "kd64-tiled-strided",
+            rows: 38,
+            nv: 4,
+            nk: 2,
+            kd: 64,
+            vd: 64,
+            strided: true,
+            grouped: false,
+        },
+        PrepNcCase {
+            label: "kd120-odd-grouped",
+            rows: 38,
+            nv: 6,
+            nk: 2,
+            kd: 120,
+            vd: 64,
+            strided: false,
+            grouped: true,
+        },
+    ];
+
+    for c in cases {
+        let mut ec = infr_testkit::env_config();
+        ec.kernels.vulkan.coopmat = false;
+        ec.kernels
+            .vulkan
+            .tune
+            .pin("deltanet.prefill_mode", "chunked_split");
+        let vk = infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(ec))
+            .expect("non-coopmat vulkan backend with chunked_split");
+
+        let (keydim, vdim) = (c.nk * c.kd, c.nv * c.vd);
+        let q = synth(c.rows * keydim, 301);
+        let k = synth(c.rows * keydim, 302);
+        let v = synth(c.rows * vdim, 303);
+        let b = synth(c.rows * c.nv, 304);
+        let a = synth(c.rows * c.nv, 305);
+        let aci: Vec<f32> = synth(c.nv, 306).iter().map(|x| -x.abs() - 0.1).collect();
+        let dti = synth(c.nv, 307);
+        let st = synth(c.nv * c.kd * c.vd, 308);
+
+        let mut g = Graph::new();
+        let tb = g.input(f32d(c.rows * c.nv));
+        let ta = g.input(f32d(c.rows * c.nv));
+        let tw = g.weight(f32d(c.nv));
+        let td = g.weight(f32d(c.nv));
+        let tstate = g.input(f32d(c.nv * c.kd * c.vd));
+        let dst = g.output(f32d(c.rows * vdim));
+
+        let mut src = Vec::new();
+        let mut ins: Vec<(TensorId, &[f32])> = Vec::new();
+        if c.strided {
+            let stride = 2 * keydim + vdim;
+            let ts = g.input(f32d(c.rows * stride));
+            g.push(Op::DeltaNet {
+                q: ts,
+                k: ts,
+                v: ts,
+                b: tb,
+                a: ta,
+                a_coef: tw,
+                dt_bias: td,
+                state: tstate,
+                dst,
+                rows: c.rows as u32,
+                n_vhead: c.nv as u32,
+                n_khead: c.nk as u32,
+                head_k: c.kd as u32,
+                head_v: c.vd as u32,
+                eps: 1e-6,
+                grouped_heads: c.grouped,
+                src_stride: stride as u32,
+            });
+            src.resize(c.rows * stride, 0.0);
+            for t in 0..c.rows {
+                let row = t * stride;
+                src[row..row + keydim].copy_from_slice(&q[t * keydim..(t + 1) * keydim]);
+                src[row + keydim..row + 2 * keydim]
+                    .copy_from_slice(&k[t * keydim..(t + 1) * keydim]);
+                src[row + 2 * keydim..row + stride].copy_from_slice(&v[t * vdim..(t + 1) * vdim]);
+            }
+            ins.push((ts, &src[..]));
+        } else {
+            let tq = g.input(f32d(c.rows * keydim));
+            let tk = g.input(f32d(c.rows * keydim));
+            let tv = g.input(f32d(c.rows * vdim));
+            g.push(Op::DeltaNet {
+                q: tq,
+                k: tk,
+                v: tv,
+                b: tb,
+                a: ta,
+                a_coef: tw,
+                dt_bias: td,
+                state: tstate,
+                dst,
+                rows: c.rows as u32,
+                n_vhead: c.nv as u32,
+                n_khead: c.nk as u32,
+                head_k: c.kd as u32,
+                head_v: c.vd as u32,
+                eps: 1e-6,
+                grouped_heads: c.grouped,
+                src_stride: 0,
+            });
+            ins.push((tq, &q[..]));
+            ins.push((tk, &k[..]));
+            ins.push((tv, &v[..]));
+        }
+        ins.push((tb, &b[..]));
+        ins.push((ta, &a[..]));
+        ins.push((tstate, &st[..]));
+        let ws = [(tw, &aci[..]), (td, &dti[..])];
+
+        let cpu_res = run_and_read(&cpu, &g, &ins, &ws, dst, c.rows * vdim, &[tstate]);
+        let vk_res = run_and_read(&vk, &g, &ins, &ws, dst, c.rows * vdim, &[tstate]);
+        let out_err = maxerr(&cpu_res.0, &vk_res.0);
+        let state_err = maxerr(&cpu_res.1[0], &vk_res.1[0]);
+        let built = vk.built_kernel_names();
+        let want_prep = if c.strided {
+            "deltanet_prep_nc_strided"
+        } else {
+            "deltanet_prep_nc"
+        };
+        println!(
+            "DeltaNet-prep-nc {}: out_err={out_err:e} state_err={state_err:e} kernels={built:?}",
+            c.label
+        );
+        assert!(
+            built.contains(&want_prep),
+            "{}: expected {want_prep} in {built:?}",
+            c.label
+        );
+        assert!(
+            !built.contains(&"deltanet_prep") && !built.contains(&"deltanet_prep_strided"),
+            "{}: coopmat deltanet_prep must not run when coopmat=false: {built:?}",
+            c.label
+        );
+        assert!(
+            out_err < 1e-3 && state_err < 1e-3,
+            "{}: non-coopmat deltanet_prep diverges (out={out_err:e}, state={state_err:e})",
+            c.label
+        );
+    }
+}
+
+/// Fused `-DQ8` `Op::DeltaNet -> Op::Linear(Q4_K)` matches the CPU reference across decode
+/// (`deltanet_decode_q8` / `deltanet_q8`), `Seq` (`deltanet_seq_q8`), `ChunkedSplit`
+/// (`deltanet_prep_nc` + `deltanet_scan_q8`), and `Chunked` (`deltanet_chunked_q8`), for both
+/// `grouped_heads = false` and `true`, while eliminating standalone `quant_q8` dispatches.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn deltanet_fused_q8_parity() {
+    let Some(probe) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+    let has_chunked_lds =
+        probe.max_shared_memory_bytes() >= infr_vulkan::DELTANET_CHUNKED_SHARED_BYTES;
+
+    struct FusedQ8Case {
+        label: &'static str,
+        mode: &'static str,
+        coopmat: bool,
+        rows: usize,
+        nv: usize,
+        nk: usize,
+        kd: usize,
+        vd: usize,
+        grouped: bool,
+        want_kernel: &'static str,
+    }
+    let cases = [
+        FusedQ8Case {
+            label: "decode-tiled",
+            mode: "seq",
+            coopmat: false,
+            rows: 1,
+            nv: 4,
+            nk: 2,
+            kd: 128,
+            vd: 64,
+            grouped: false,
+            want_kernel: "deltanet_decode_q8",
+        },
+        FusedQ8Case {
+            label: "decode-grouped",
+            mode: "seq",
+            coopmat: false,
+            rows: 1,
+            nv: 6,
+            nk: 2,
+            kd: 128,
+            vd: 128,
+            grouped: true,
+            want_kernel: "deltanet_decode_grouped_q8",
+        },
+        FusedQ8Case {
+            label: "serial-kd64-grouped",
+            mode: "seq",
+            coopmat: false,
+            rows: 1,
+            nv: 6,
+            nk: 2,
+            kd: 64,
+            vd: 128,
+            grouped: true,
+            want_kernel: "deltanet_grouped_q8",
+        },
+        FusedQ8Case {
+            label: "seq-tiled",
+            mode: "seq",
+            coopmat: false,
+            rows: 4,
+            nv: 4,
+            nk: 2,
+            kd: 128,
+            vd: 64,
+            grouped: false,
+            want_kernel: "deltanet_seq_q8",
+        },
+        FusedQ8Case {
+            label: "chunked-split-nc-grouped",
+            mode: "chunked_split",
+            coopmat: false,
+            rows: 38,
+            nv: 6,
+            nk: 2,
+            kd: 64,
+            vd: 128,
+            grouped: true,
+            want_kernel: "deltanet_scan_grouped_q8",
+        },
+        FusedQ8Case {
+            label: "chunked-tiled",
+            mode: "chunked",
+            coopmat: false,
+            rows: 38,
+            nv: 4,
+            nk: 2,
+            kd: 64,
+            vd: 64,
+            grouped: false,
+            want_kernel: "deltanet_chunked_q8",
+        },
+    ];
+
+    for c in cases {
+        if c.mode == "chunked" && !has_chunked_lds {
+            continue;
+        }
+        let mut ec = infr_testkit::env_config();
+        ec.kernels.vulkan.coopmat = c.coopmat;
+        ec.kernels.vulkan.tune.pin("deltanet.prefill_mode", c.mode);
+        // Ensure decode/small-M Q4_K linear consumes Q8 activations on every card.
+        ec.kernels
+            .vulkan
+            .tune
+            .pin("mmv_mw.decode_int8@q4_k", "true");
+        ec.kernels.vulkan.tune.pin("mmv_mw.min_elems", "0");
+        ec.kernels.vulkan.tune.pin("gemm.mmq_lo", "false");
+        let vk = infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(ec))
+            .expect("vulkan backend for fused DeltaNet Q8");
+
+        let (keydim, vdim) = (c.nk * c.kd, c.nv * c.vd);
+        let out_f = 256usize;
+        let q = synth(c.rows * keydim, 401);
+        let k = synth(c.rows * keydim, 402);
+        let v = synth(c.rows * vdim, 403);
+        let b = synth(c.rows * c.nv, 404);
+        let a = synth(c.rows * c.nv, 405);
+        let aci: Vec<f32> = synth(c.nv, 406).iter().map(|x| -x.abs() - 0.1).collect();
+        let dti = synth(c.nv, 407);
+        let st = synth(c.nv * c.kd * c.vd, 408);
+        let (epb, bpb) = infr_gguf::block_layout(DType::Q4K);
+        let mut rng = rngr::Lcg64::new(409);
+        let mut byte = || (rng.next_u64() >> 33) as u8;
+        let mut wq = Vec::with_capacity((out_f * vdim) / epb * bpb);
+        for _ in 0..(out_f * vdim) / epb {
+            let mut blk: Vec<u8> = (0..bpb).map(|_| byte()).collect();
+            blk[0..2]
+                .copy_from_slice(&half::f16::from_f32(0.004 + byte() as f32 * 1e-5).to_le_bytes());
+            blk[2..4]
+                .copy_from_slice(&half::f16::from_f32(0.01 + byte() as f32 * 1e-5).to_le_bytes());
+            wq.extend_from_slice(&blk);
+        }
+
+        let mut g = Graph::new();
+        let tq = g.input(f32d(c.rows * keydim));
+        let tk = g.input(f32d(c.rows * keydim));
+        let tv = g.input(f32d(c.rows * vdim));
+        let tb = g.input(f32d(c.rows * c.nv));
+        let ta = g.input(f32d(c.rows * c.nv));
+        let tw = g.weight(f32d(c.nv));
+        let td = g.weight(f32d(c.nv));
+        let tstate = g.input(f32d(c.nv * c.kd * c.vd));
+        let dn_out = g.internal(f32d(c.rows * vdim));
+        let w_lin = g.weight(TensorDesc::new(vec![out_f, vdim], DType::Q4K));
+        let dst = g.output(f32d(c.rows * out_f));
+        g.push(Op::DeltaNet {
+            q: tq,
+            k: tk,
+            v: tv,
+            b: tb,
+            a: ta,
+            a_coef: tw,
+            dt_bias: td,
+            state: tstate,
+            dst: dn_out,
+            rows: c.rows as u32,
+            n_vhead: c.nv as u32,
+            n_khead: c.nk as u32,
+            head_k: c.kd as u32,
+            head_v: c.vd as u32,
+            eps: 1e-6,
+            grouped_heads: c.grouped,
+            src_stride: 0,
+        });
+        g.push(Op::Linear {
+            x: dn_out,
+            weight: w_lin,
+            dst,
+            m: c.rows as u32,
+            in_f: vdim as u32,
+            out_f: out_f as u32,
+            w_off: 0,
+        });
+
+        let exec_on = |be: &dyn Backend| -> Vec<f32> {
+            let plan = be.compile(&g).unwrap();
+            let up_f = |vals: &[f32], u: BufferUsage| {
+                let buf = be.alloc(vals.len() * 4, u).unwrap();
+                be.upload(buf.as_ref(), bytemuck::cast_slice(vals)).unwrap();
+                buf
+            };
+            let bq = up_f(&q, BufferUsage::Activations);
+            let bk = up_f(&k, BufferUsage::Activations);
+            let bv = up_f(&v, BufferUsage::Activations);
+            let bb = up_f(&b, BufferUsage::Activations);
+            let ba = up_f(&a, BufferUsage::Activations);
+            let bw = up_f(&aci, BufferUsage::Weights);
+            let bd = up_f(&dti, BufferUsage::Weights);
+            let bs = up_f(&st, BufferUsage::Activations);
+            let bwl = be.alloc(wq.len(), BufferUsage::Weights).unwrap();
+            be.upload(bwl.as_ref(), &wq).unwrap();
+            let bout = be.alloc(c.rows * out_f * 4, BufferUsage::Readback).unwrap();
+            let mut bindings = Bindings::new();
+            bindings.bind(tq, bq.as_ref());
+            bindings.bind(tk, bk.as_ref());
+            bindings.bind(tv, bv.as_ref());
+            bindings.bind(tb, bb.as_ref());
+            bindings.bind(ta, ba.as_ref());
+            bindings.bind(tw, bw.as_ref());
+            bindings.bind(td, bd.as_ref());
+            bindings.bind(tstate, bs.as_ref());
+            bindings.bind(w_lin, bwl.as_ref());
+            bindings.bind(dst, bout.as_ref());
+            be.execute(plan.as_ref(), &bindings).unwrap();
+            let mut out = vec![0f32; c.rows * out_f];
+            be.download(bout.as_ref(), bytemuck::cast_slice_mut(&mut out))
+                .unwrap();
+            out
+        };
+
+        let cpu_out = exec_on(&cpu);
+        let vk_out = exec_on(&vk);
+        let err = maxerr(&cpu_out, &vk_out);
+        let built = vk.built_kernel_names();
+        println!(
+            "DeltaNet-fused-Q8 {}: max_err={err:e} kernels={built:?}",
+            c.label
+        );
+        assert!(
+            built.contains(&c.want_kernel),
+            "{}: expected {} in {built:?}",
+            c.label,
+            c.want_kernel
+        );
+        assert!(
+            !built.contains(&"quant_q8"),
+            "{}: standalone quant_q8 must be eliminated: {built:?}",
+            c.label
+        );
+        // Q8-quantized activations + Q4_K weight dot product against CPU f32 reference.
+        assert!(
+            err < 5e-2,
+            "{}: fused DeltaNet Q8 -> Linear(Q4_K) diverges from CPU ({err:e})",
+            c.label
+        );
+    }
+}

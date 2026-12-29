@@ -16,11 +16,13 @@
 // for the same buffer as the [kd,C] operand — a transpose-free outer product), a second subgroup
 // computes Dq = Q̂K̂ᵀ the same way. Both a full (unmasked) 32x32 tile — the scan only ever reads the
 // strict/lower-triangular half, so the unused half is harmless waste, not a correctness issue.
+#ifndef NO_COOPMAT
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #include "wave64.glsl"
+#endif
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
@@ -30,14 +32,14 @@ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 #extension GL_GOOGLE_include_directive : require
 #include "shared_limits.glsl"
 // K extent of one f16 coopmat fragment of the D/Dq contraction loop; the host refuses a
-// head_k_dim that is not a whole number of them (`DN_PREP_KSTEP` in
+// head_k_dim that is not a whole number of them when coopmat is used (`DN_PREP_KSTEP` in
 // src/adapter/lower/recurrent.rs).
 #define DN_PREP_KSTEP 16u
 
 layout(push_constant) uniform PC {
     uint rows;
     uint nk;      // k/q heads
-    uint kd;      // head_k_dim (≤ 128, multiple of 16)
+    uint kd;      // head_k_dim (≤ 128; multiple of 16 for coopmat, any ≤ 128 for NO_COOPMAT)
     float eps;
     float qscale; // 1/sqrt(kd)
 #ifdef STRIDED
@@ -52,10 +54,20 @@ layout(binding = 3) writeonly buffer QN { float qng[]; }; // [rows, nk*kd] norma
 layout(binding = 4) writeonly buffer DK { float dk[]; };  // [nchunk, nk, C, C], l<j
 layout(binding = 5) writeonly buffer DQ { float dq[]; };  // [nchunk, nk, C, C], j≤i
 
+#ifdef NO_COOPMAT
+// Pad each row by 1 float (129 ≡ 1 mod 32) so column reads `kn[tx * DN_PREP_STRIDE + kk]`
+// across tx = 0..31 have zero LDS bank conflicts. Process Q in two 16-row halves so total
+// LDS stays at (32 + 16) * 129 * 4 + (256 + 32) * 4 = 25,920 B (< 32 KB).
+#define DN_PREP_STRIDE (DN_MAX_KD + 1u)
+#define DN_PREP_QHALF 16u
+shared float kn[C * DN_PREP_STRIDE];
+shared float qn[DN_PREP_QHALF * DN_PREP_STRIDE];
+#else
 shared float kn[C * DN_MAX_KD];
 shared float qn[C * DN_MAX_KD];
 shared float16_t knf[C * DN_MAX_KD]; // f16 mirror of kn, coopmat A/B operand (row j, col kk, stride DN_MAX_KD)
 shared float16_t qnf[C * DN_MAX_KD]; // f16 mirror of qn
+#endif
 shared float red[256];
 shared float nrm[C];
 
@@ -66,7 +78,167 @@ void main() {
     uint base = chunk * C;
     uint c = min(C, pc.rows - base);
     uint kd = pc.kd;
+    uint mbase = (chunk * pc.nk + kh) * C * C;
 
+#ifdef NO_COOPMAT
+    // 1) Load raw k for the chunk into LDS, L2-normalize, and write k̂ to global.
+    for (uint p = t; p < c * kd; p += 256u) {
+        uint j = p / kd;
+        uint kk = p % kd;
+#ifdef STRIDED
+        uint row = (base + j) * pc.src_stride + kh * kd;
+        kn[j * DN_PREP_STRIDE + kk] = k[row + pc.nk * kd + kk];
+#else
+        uint src = (base + j) * pc.nk * kd + kh * kd + kk;
+        kn[j * DN_PREP_STRIDE + kk] = k[src];
+#endif
+    }
+    barrier();
+
+    {
+        uint j = t >> 3u;
+        uint lane = t & 7u;
+        float ks = 0.0;
+        if (j < c) {
+            for (uint kk = lane; kk < kd; kk += 8u) {
+                float x = kn[j * DN_PREP_STRIDE + kk];
+                ks += x * x;
+            }
+        }
+        red[t] = ks;
+        barrier();
+        if (lane == 0u && j < c) {
+            float s = 0.0;
+            for (uint i = 0u; i < 8u; i++) { s += red[(j << 3u) + i]; }
+            nrm[j] = sqrt(s + pc.eps);
+        }
+        barrier();
+        if (j < c) {
+            float kinv = 1.0 / nrm[j];
+            for (uint kk = lane; kk < kd; kk += 8u) {
+                kn[j * DN_PREP_STRIDE + kk] *= kinv;
+            }
+        }
+    }
+    barrier();
+
+    for (uint p = t; p < c * kd; p += 256u) {
+        uint j = p / kd;
+        uint kk = p % kd;
+        uint dst = (base + j) * pc.nk * kd + kh * kd + kk;
+        kng[dst] = kn[j * DN_PREP_STRIDE + kk];
+    }
+
+    // 2) D[j][l] = k̂_j·k̂_l (strictly lower triangle l < j < c) via 4×1 register-blocked FMA.
+    // ty ∈ 0..7 selects 4 rows; tx ∈ 0..31 selects column l so row reads broadcast across tx,
+    // column reads have stride 129 (0 bank conflicts), and dk stores coalesce across tx.
+    {
+        uint ty = t >> 5u;
+        uint tx = t & 31u;
+        uint r0 = ty * 4u;
+        uint r1 = r0 + 1u;
+        uint r2 = r0 + 2u;
+        uint r3 = r0 + 3u;
+        if (r0 < c && tx < c && r3 > tx) {
+            precise float acc0 = 0.0;
+            precise float acc1 = 0.0;
+            precise float acc2 = 0.0;
+            precise float acc3 = 0.0;
+            uint base0 = r0 * DN_PREP_STRIDE;
+            uint base1 = min(r1, c - 1u) * DN_PREP_STRIDE;
+            uint base2 = min(r2, c - 1u) * DN_PREP_STRIDE;
+            uint base3 = min(r3, c - 1u) * DN_PREP_STRIDE;
+            uint bcol = tx * DN_PREP_STRIDE;
+            for (uint kk = 0u; kk < kd; kk++) {
+                float b = kn[bcol + kk];
+                acc0 = kn[base0 + kk] * b + acc0;
+                acc1 = kn[base1 + kk] * b + acc1;
+                acc2 = kn[base2 + kk] * b + acc2;
+                acc3 = kn[base3 + kk] * b + acc3;
+            }
+            if (r0 > tx) { dk[mbase + r0 * C + tx] = acc0; }
+            if (r1 < c && r1 > tx) { dk[mbase + r1 * C + tx] = acc1; }
+            if (r2 < c && r2 > tx) { dk[mbase + r2 * C + tx] = acc2; }
+            if (r3 < c && r3 > tx) { dk[mbase + r3 * C + tx] = acc3; }
+        }
+    }
+
+    // 3) Process q in two 16-row halves to stay under 32 KB LDS: normalize, write q̂, and
+    // compute Dq[i][j] = q̂_i·k̂_j (j ≤ i < c) via 2×1 register-blocked FMA.
+    for (uint q0 = 0u; q0 < c; q0 += DN_PREP_QHALF) {
+        uint qc = min(DN_PREP_QHALF, c - q0);
+        for (uint p = t; p < qc * kd; p += 256u) {
+            uint j = p / kd;
+            uint kk = p % kd;
+#ifdef STRIDED
+            uint row = (base + q0 + j) * pc.src_stride + kh * kd;
+            qn[j * DN_PREP_STRIDE + kk] = q[row + kk];
+#else
+            uint src = (base + q0 + j) * pc.nk * kd + kh * kd + kk;
+            qn[j * DN_PREP_STRIDE + kk] = q[src];
+#endif
+        }
+        barrier();
+
+        {
+            uint j = t >> 3u;
+            uint lane = t & 7u;
+            float qs = 0.0;
+            if (j < qc) {
+                for (uint kk = lane; kk < kd; kk += 8u) {
+                    float x = qn[j * DN_PREP_STRIDE + kk];
+                    qs += x * x;
+                }
+            }
+            red[t] = qs;
+            barrier();
+            if (lane == 0u && j < qc) {
+                float s = 0.0;
+                for (uint i = 0u; i < 8u; i++) { s += red[(j << 3u) + i]; }
+                nrm[j] = sqrt(s + pc.eps);
+            }
+            barrier();
+            if (j < qc) {
+                float qinv = pc.qscale / nrm[j];
+                for (uint kk = lane; kk < kd; kk += 8u) {
+                    qn[j * DN_PREP_STRIDE + kk] *= qinv;
+                }
+            }
+        }
+        barrier();
+
+        for (uint p = t; p < qc * kd; p += 256u) {
+            uint j = p / kd;
+            uint kk = p % kd;
+            uint dst = (base + q0 + j) * pc.nk * kd + kh * kd + kk;
+            qng[dst] = qn[j * DN_PREP_STRIDE + kk];
+        }
+
+        {
+            uint ty = t >> 5u;
+            uint tx = t & 31u;
+            uint lr0 = ty * 2u;
+            uint lr1 = lr0 + 1u;
+            uint r0 = q0 + lr0;
+            uint r1 = q0 + lr1;
+            if (lr0 < qc && tx < c && r1 >= tx) {
+                precise float acc0 = 0.0;
+                precise float acc1 = 0.0;
+                uint base0 = lr0 * DN_PREP_STRIDE;
+                uint base1 = min(lr1, qc - 1u) * DN_PREP_STRIDE;
+                uint bcol = tx * DN_PREP_STRIDE;
+                for (uint kk = 0u; kk < kd; kk++) {
+                    float b = kn[bcol + kk];
+                    acc0 = qn[base0 + kk] * b + acc0;
+                    acc1 = qn[base1 + kk] * b + acc1;
+                }
+                if (r0 >= tx) { dq[mbase + r0 * C + tx] = acc0; }
+                if (lr1 < qc && r1 >= tx) { dq[mbase + r1 * C + tx] = acc1; }
+            }
+        }
+        barrier();
+    }
+#else
     // load raw k,q
     for (uint p = t; p < c * kd; p += 256u) {
         uint j = p / kd;
@@ -156,7 +328,6 @@ void main() {
     // the scalar loop's kd·C·C serial FMAs; the rest of the workgroup's subgroups are idle here
     // (this pass is many-small-workgroups parallel already, so within-workgroup underuse is cheap).
     uint sg = gl_SubgroupID;
-    uint mbase = (chunk * pc.nk + kh) * C * C;
     if (sg == 0u) {
         coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc00 =
             coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
@@ -202,4 +373,5 @@ void main() {
         coopMatStore(acc10, dq, mbase + 16u * C + 0u, C, gl_CooperativeMatrixLayoutRowMajor);
         coopMatStore(acc11, dq, mbase + 16u * C + 16u, C, gl_CooperativeMatrixLayoutRowMajor);
     }
+#endif
 }

@@ -107,7 +107,12 @@ pub use pending::PendingSegment;
 use pending::account_segment;
 pub use recorded::RecordedCmd;
 pub use recorded::RecordedSegment;
-pub use recurrent::{DELTANET_CHUNKED_SHARED_BYTES, DELTANET_SPLIT_SHARED_BYTES};
+#[cfg(test)]
+pub use recurrent::DN_PREP_KSTEP;
+pub use recurrent::{
+    DELTANET_CHUNKED_SHARED_BYTES, DELTANET_PREP_NC_SHARED_BYTES, DELTANET_SCAN_Q8_SHARED_BYTES,
+    DELTANET_SPLIT_SHARED_BYTES,
+};
 use stamps::intern_label;
 
 #[cfg(test)]

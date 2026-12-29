@@ -627,21 +627,32 @@ const ACCESSORS: &[Accessor] = &[
     // SPIR-V for the gated-DeltaNet recurrence step (qwen35/Qwen3.5 SSM).
     profiled("deltanet"),
     profiled("deltanet_grouped"),
+    profiled("deltanet_q8"),
+    profiled("deltanet_grouped_q8"),
     // SPIR-V for DeltaNet reading q/k/v from a single strided source buffer (env-gated).
     profiled("deltanet_strided"),
     profiled("deltanet_grouped_strided"),
+    profiled("deltanet_strided_q8"),
+    profiled("deltanet_grouped_strided_q8"),
     // SPIR-V for the single-token 0-LDS single-warp DeltaNet decode (kd==128), contiguous and strided.
     profiled("deltanet_decode"),
     profiled("deltanet_decode_strided"),
     profiled("deltanet_decode_grouped"),
     profiled("deltanet_decode_grouped_strided"),
+    profiled("deltanet_decode_q8"),
+    profiled("deltanet_decode_strided_q8"),
+    profiled("deltanet_decode_grouped_q8"),
+    profiled("deltanet_decode_grouped_strided_q8"),
     // SPIR-V for the chunked-DeltaNet PREP pass (normalize + intra-chunk dot matrices).
     profiled("deltanet_prep"),
+    profiled("deltanet_prep_nc"),
     // SPIR-V for the chunked-DeltaNet GATES pass (β + prefix log-decay per chunk/head).
     profiled("deltanet_gates"),
     // SPIR-V for the chunked-DeltaNet SCAN pass (the sequential state-coupled part).
     profiled("deltanet_scan"),
     profiled("deltanet_scan_grouped"),
+    profiled("deltanet_scan_q8"),
+    profiled("deltanet_scan_grouped_q8"),
     // SPIR-V for the sequential-DeltaNet NORM pass (q/k L2-normalize; prep without the D/Dq dots).
     profiled("deltanet_norm"),
     // SPIR-V for the sequential-DeltaNet GATES pass (β + per-token decay, flat rows·nv grid).
@@ -649,18 +660,29 @@ const ACCESSORS: &[Accessor] = &[
     // SPIR-V for the token-serial DeltaNet SCAN with the state column register-resident.
     profiled("deltanet_seq"),
     profiled("deltanet_seq_grouped"),
+    profiled("deltanet_seq_q8"),
+    profiled("deltanet_seq_grouped_q8"),
     // SPIR-V for the CHUNKED gated-DeltaNet prefill (chunkwise delta rule, C=32).
     profiled("deltanet_chunked"),
     profiled("deltanet_chunked_grouped"),
+    profiled("deltanet_chunked_q8"),
+    profiled("deltanet_chunked_grouped_q8"),
     // SPIR-V for the multi-row DeltaNet kernels reading q/k/v from the packed conv output.
     profiled("deltanet_chunked_strided"),
     profiled("deltanet_chunked_grouped_strided"),
+    profiled("deltanet_chunked_strided_q8"),
+    profiled("deltanet_chunked_grouped_strided_q8"),
     profiled("deltanet_prep_strided"),
+    profiled("deltanet_prep_nc_strided"),
     profiled("deltanet_scan_strided"),
     profiled("deltanet_scan_grouped_strided"),
+    profiled("deltanet_scan_strided_q8"),
+    profiled("deltanet_scan_grouped_strided_q8"),
     profiled("deltanet_norm_strided"),
     profiled("deltanet_seq_strided"),
     profiled("deltanet_seq_grouped_strided"),
+    profiled("deltanet_seq_strided_q8"),
+    profiled("deltanet_seq_grouped_strided_q8"),
     // SPIR-V for Kimi Delta Attention (`Op::Kda`): serial fallback, 0-LDS decode, chunked prefill,
     // per-key-dim gates pass, and register-resident sequential prefill (contiguous and strided).
     profiled("kda"),

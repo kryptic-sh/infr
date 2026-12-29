@@ -266,6 +266,8 @@ pub(super) fn scratch_env<'a>(
         hadamard_narrow_q8_ok: true,
         hadamard_s512_q8_ok: true,
         hadamard_s1024_q8_ok: true,
+        deltanet_q8_ok: true,
+        deltanet_q8_512_ok: true,
     }
 }
 

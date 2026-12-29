@@ -492,6 +492,8 @@ fn fused_indexer_mask_stretches_lidx_scratch_through_the_absorbed_topk_mask() {
         hadamard_narrow_q8_ok: true,
         hadamard_s512_q8_ok: true,
         hadamard_s1024_q8_ok: true,
+        deltanet_q8_ok: true,
+        deltanet_q8_512_ok: true,
     };
     let fusion = plan_fusions(
         &g,

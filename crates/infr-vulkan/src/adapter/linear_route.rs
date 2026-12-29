@@ -90,7 +90,9 @@ pub(super) use quantized::{
     Q8Consumer, QuantWeight, decode_linear_uses_q8_memo, decode_linear_uses_q8_memo_for,
     linear_q8_consumer_for, next_linear_q8_consumer, next_linear_q8_consumer_at, quant_linear,
 };
-pub(super) use recurrent::{DeltaNetRoute, KdaRoute, deltanet_route, kda_route};
+pub(super) use recurrent::{
+    DeltaNetRoute, KdaRoute, deltanet_q8_kernel_ok, deltanet_route, kda_route,
+};
 
 #[cfg(test)]
 pub(super) use f32_prefill::{kq_f32_prefill, moe_prefill_runs_int8, prefill_is_f32_only};

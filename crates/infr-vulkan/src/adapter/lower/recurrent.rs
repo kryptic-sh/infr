@@ -6,9 +6,11 @@ use super::*;
 /// buffers hold: every `deltanet*.comp` that sizes such a buffer is built with it.
 pub(in crate::adapter) const DN_MAX_KD: usize = crate::recorder::DN_MAX_KD;
 
-/// The f16 coopmat fragment K extent `deltanet_prep.comp` steps the key head by — the chunked-
-/// split path needs `head_k` to be a whole number of them. MIRRORS its `#define DN_PREP_KSTEP`.
-pub(in crate::adapter) const DN_PREP_KSTEP: usize = 16;
+/// The f16 coopmat fragment K extent `deltanet_prep.comp` steps the key head by — the coopmat
+/// build of the chunked-split prep pass needs `head_k` to be a whole number of them (otherwise
+/// `deltanet_prep_nc` serves it). MIRRORS its `#define DN_PREP_KSTEP`.
+#[cfg(test)]
+pub(in crate::adapter) const DN_PREP_KSTEP: usize = crate::recorder::DN_PREP_KSTEP;
 
 /// Qwen3-Next SSM: depthwise causal conv + SiLU (rolling conv `state` mutated in place).
 pub(in crate::adapter) fn conv1d_silu(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
@@ -139,7 +141,17 @@ pub(in crate::adapter) fn short_conv(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()
 /// Qwen3-Next gated DeltaNet recurrence (persistent `state` S mutated in place).
 pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
-    let LowerCtx { be_, rec, pool, .. } = cx;
+    let LowerCtx {
+        be_,
+        graph,
+        bindings,
+        op_idx,
+        rec,
+        fused_add,
+        pool,
+        mmv_memo,
+        ..
+    } = cx;
     let Op::DeltaNet {
         q,
         k,
@@ -182,128 +194,55 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
              {DN_MAX_KD}-wide shared key-head buffers"
         )));
     }
-    let route = deltanet_route(
-        be_.tuning().deltanet_prefill,
-        rows_,
-        kd_,
-        vd_,
-        be_.caps().f16_coopmat(),
-    );
+    let route = deltanet_route(be_.tuning().deltanet_prefill, rows_, kd_, vd_);
     let chunked = route != DeltaNetRoute::Serial;
-    // DEFAULT prefill path: the token-serial scan with the state column register-resident
-    // (norm + gates + seq). The chunked delta rule was believed to win by doing ⌈rows/32⌉
-    // state sweeps instead of `rows`, but counted out it does NOT save arithmetic (~420M vs
-    // ~402M FMA per layer at Ornith dims: the chunk form trades state sweeps for the
-    // triangular solve + D/Dq contractions) — it only shortens the dependency chain, and it
-    // pays with LDS state, unroll-blocking runtime trip counts, ~96 workgroup barriers, and
-    // only nv·(vd/8)=256 workgroups (~2.7/CU on a 96-CU part → nothing to hide latency).
-    // The serial form keeps state in registers, has zero barriers (single-subgroup
-    // workgroups; the kd-contractions are subgroupAdd), and launches nv·vd=2048 workgroups.
-    // Measured on Ornith-35B pp512: deltanet_scan 31.7ms → deltanet_seq 6.0ms.
-    // Needs kd == 128 (RPL=4 register shards) — anything else falls back to chunked below.
-    // `deltanet.prefill_mode = chunked_split` forces the old chunked-split path (A/B).
-    //
-    // NOTE no f16_coopmat gate: coopmat was only ever needed by deltanet_prep's D/Dq
-    // contractions, and this path never forms them. So DeltaNet prefill no longer needs
-    // coopmat at all — non-coopmat GPUs get the fast path too instead of being routed to
-    // the monolithic chunked kernel.
+    let pinned32 = crate::spec::Shape::Pinned(32);
+    let dim = nv_.saturating_mul(vd_);
+    let q8_consumer = if rows_ > 0
+        && vd_ > 0
+        && vd_.is_multiple_of(32)
+        && rows_
+            .checked_mul(dim)
+            .is_some_and(|total| u32::try_from(total).is_ok())
+        && deltanet_q8_kernel_ok(
+            route,
+            rows_,
+            kd_,
+            vd_,
+            be_.max_shared_memory_bytes(),
+            be_.admits(crate::kernels::deltanet_q8_spv(), pinned32),
+            be_.admits(crate::kernels::deltanet_decode_q8_spv(), pinned32),
+        )
+        && graph.desc(*q).dtype == infr_core::DType::F32
+        && graph.desc(*k).dtype == infr_core::DType::F32
+        && graph.desc(*v).dtype == infr_core::DType::F32
+        && graph.desc(*b).dtype == infr_core::DType::F32
+        && graph.desc(*a).dtype == infr_core::DType::F32
+        && graph.desc(*a_coef).dtype == infr_core::DType::F32
+        && graph.desc(*dt_bias).dtype == infr_core::DType::F32
+        && graph.desc(*state).dtype == infr_core::DType::F32
+        && graph.desc(*dst).dtype == infr_core::DType::F32
+    {
+        next_linear_q8_consumer(be_, bindings, graph, fused_add, op_idx, *dst, rows_, dim)
+    } else {
+        None
+    };
+    let q8 = match q8_consumer {
+        Some(consumer) => {
+            let slots = alloc_q8_pooled(pool, be_, consumer.alloc_rows, dim, consumer.tags)?;
+            *mmv_memo = Some(MmvMemo::q8(*dst, rows_, dim, consumer.memo_tag, &slots));
+            Some(slots)
+        }
+        None => None,
+    };
     if route == DeltaNetRoute::Seq {
         // Pooled uninit: every slot the scan reads is written by norm/gates first.
         let kn = pooled(pool, be_, "deltanet_kn", rows_ * nk_ * kd_ * 4)?;
         let qn = pooled(pool, be_, "deltanet_qn", rows_ * nk_ * kd_ * 4)?;
         let bet = pooled(pool, be_, "deltanet_bet", rows_ * nv_ * 4)?;
         let dec = pooled(pool, be_, "deltanet_dec", rows_ * nv_ * 4)?;
-        rec.deltanet_seq_split(
-            r(*q)?,
-            r(*k)?,
-            r(*v)?,
-            r(*b)?,
-            r(*a)?,
-            r(*a_coef)?,
-            r(*dt_bias)?,
-            r(*state)?,
-            r(*dst)?,
-            pool[&kn].as_ref(),
-            pool[&qn].as_ref(),
-            pool[&bet].as_ref(),
-            pool[&dec].as_ref(),
-            rows_,
-            nv_,
-            nk_,
-            kd_,
-            vd_,
-            *eps,
-            *src_stride as usize,
-            *grouped_heads,
-        );
-        return Ok(());
-    }
-    // deltanet_chunked_split's prep pass (deltanet_prep.comp) is the ONLY DeltaNet shader
-    // using coopmat (the D/Dq dot matrices); deltanet_chunked (monolithic) and deltanet
-    // (sequential) are both scalar. `!caps.f16_coopmat` routes to the still-chunked
-    // (still fast, just not split-prep) `deltanet_chunked` kernel below instead of the
-    // sequential one — chunked math doesn't require coopmat, only this particular prep
-    // kernel's implementation does.
-    if route == DeltaNetRoute::ChunkedSplit {
-        if !kd_.is_multiple_of(DN_PREP_KSTEP) {
-            return Err(be(format!(
-                "vulkan adapter: Op::DeltaNet head_k {kd_} is not a multiple of the \
-                 chunked-split prep pass's {DN_PREP_KSTEP}-wide coopmat step"
-            )));
-        }
-        let nchunk = rows_.div_ceil(32);
-        // Pooled uninit: every slot the scan reads is written by prep/gates first.
-        let kn = pooled(pool, be_, "deltanet_kn", rows_ * nk_ * kd_ * 4)?;
-        let qn = pooled(pool, be_, "deltanet_qn", rows_ * nk_ * kd_ * 4)?;
-        let dk = pooled(pool, be_, "deltanet_dk", nchunk * nk_ * 1024 * 4)?;
-        let dq = pooled(pool, be_, "deltanet_dq", nchunk * nk_ * 1024 * 4)?;
-        let bg = pooled(pool, be_, "deltanet_bg", nchunk * nv_ * 32 * 4)?;
-        let gg = pooled(pool, be_, "deltanet_gg", nchunk * nv_ * 32 * 4)?;
-        rec.deltanet_chunked_split(
-            r(*q)?,
-            r(*k)?,
-            r(*v)?,
-            r(*b)?,
-            r(*a)?,
-            r(*a_coef)?,
-            r(*dt_bias)?,
-            r(*state)?,
-            r(*dst)?,
-            pool[&kn].as_ref(),
-            pool[&qn].as_ref(),
-            pool[&dk].as_ref(),
-            pool[&dq].as_ref(),
-            pool[&bg].as_ref(),
-            pool[&gg].as_ref(),
-            rows_,
-            nv_,
-            nk_,
-            kd_,
-            vd_,
-            *eps,
-            *src_stride as usize,
-            *grouped_heads,
-        );
-    } else {
-        let decode_spv = match (*src_stride > 0, *grouped_heads) {
-            (false, false) => crate::kernels::deltanet_decode_spv(),
-            (true, false) => crate::kernels::deltanet_decode_strided_spv(),
-            (false, true) => crate::kernels::deltanet_decode_grouped_spv(),
-            (true, true) => crate::kernels::deltanet_decode_grouped_strided_spv(),
-        };
-        let fast_decode = !chunked
-            && rows_ == 1
-            && kd_ == 128
-            && vd_.is_multiple_of(crate::recorder::DN_DECODE_NCOL)
-            && be_.admits(decode_spv, crate::spec::Shape::Pinned(32));
-        if fast_decode {
-            let dn = if *src_stride > 0 {
-                Recorder::deltanet_decode_strided
-            } else {
-                Recorder::deltanet_decode
-            };
-            dn(
-                rec,
+        if let Some(q8) = q8 {
+            rec.deltanet_seq_split_q8(
                 r(*q)?,
                 r(*k)?,
                 r(*v)?,
@@ -313,26 +252,13 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
                 r(*dt_bias)?,
                 r(*state)?,
                 r(*dst)?,
-                nv_,
-                nk_,
-                kd_,
-                vd_,
-                *eps,
-                *grouped_heads,
-            );
-        } else if chunked {
-            // The chunked route has a strided build of the monolithic kernel (and, above, of
-            // the split prep/scan pair).
-            rec.deltanet_chunked(
-                r(*q)?,
-                r(*k)?,
-                r(*v)?,
-                r(*b)?,
-                r(*a)?,
-                r(*a_coef)?,
-                r(*dt_bias)?,
-                r(*state)?,
-                r(*dst)?,
+                pool[&q8.qa].as_ref(),
+                pool[&q8.dact].as_ref(),
+                pool[&q8.sact].as_ref(),
+                pool[&kn].as_ref(),
+                pool[&qn].as_ref(),
+                pool[&bet].as_ref(),
+                pool[&dec].as_ref(),
                 rows_,
                 nv_,
                 nk_,
@@ -342,12 +268,8 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
                 *src_stride as usize,
                 *grouped_heads,
             );
-        } else if *src_stride > 0 {
-            // Strided DeltaNet: q/k/v are per-row slices of one buffer (`Op::DeltaNet`'s
-            // `src_stride`), which the runner emits only on a backend that reports
-            // `deltanet_strided`.
-            let stride = *src_stride as usize;
-            rec.deltanet_strided(
+        } else {
+            rec.deltanet_seq_split(
                 r(*q)?,
                 r(*k)?,
                 r(*v)?,
@@ -357,13 +279,267 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
                 r(*dt_bias)?,
                 r(*state)?,
                 r(*dst)?,
+                pool[&kn].as_ref(),
+                pool[&qn].as_ref(),
+                pool[&bet].as_ref(),
+                pool[&dec].as_ref(),
                 rows_,
                 nv_,
                 nk_,
                 kd_,
                 vd_,
                 *eps,
-                stride,
+                *src_stride as usize,
+                *grouped_heads,
+            );
+        }
+        return Ok(());
+    }
+    if route == DeltaNetRoute::ChunkedSplit {
+        let nchunk = rows_.div_ceil(32);
+        // Pooled uninit: every slot the scan reads is written by prep/gates first.
+        let kn = pooled(pool, be_, "deltanet_kn", rows_ * nk_ * kd_ * 4)?;
+        let qn = pooled(pool, be_, "deltanet_qn", rows_ * nk_ * kd_ * 4)?;
+        let dk = pooled(pool, be_, "deltanet_dk", nchunk * nk_ * 1024 * 4)?;
+        let dq = pooled(pool, be_, "deltanet_dq", nchunk * nk_ * 1024 * 4)?;
+        let bg = pooled(pool, be_, "deltanet_bg", nchunk * nv_ * 32 * 4)?;
+        let gg = pooled(pool, be_, "deltanet_gg", nchunk * nv_ * 32 * 4)?;
+        if let Some(q8) = q8 {
+            rec.deltanet_chunked_split_q8(
+                r(*q)?,
+                r(*k)?,
+                r(*v)?,
+                r(*b)?,
+                r(*a)?,
+                r(*a_coef)?,
+                r(*dt_bias)?,
+                r(*state)?,
+                r(*dst)?,
+                pool[&q8.qa].as_ref(),
+                pool[&q8.dact].as_ref(),
+                pool[&q8.sact].as_ref(),
+                pool[&kn].as_ref(),
+                pool[&qn].as_ref(),
+                pool[&dk].as_ref(),
+                pool[&dq].as_ref(),
+                pool[&bg].as_ref(),
+                pool[&gg].as_ref(),
+                rows_,
+                nv_,
+                nk_,
+                kd_,
+                vd_,
+                *eps,
+                *src_stride as usize,
+                *grouped_heads,
+            );
+        } else {
+            rec.deltanet_chunked_split(
+                r(*q)?,
+                r(*k)?,
+                r(*v)?,
+                r(*b)?,
+                r(*a)?,
+                r(*a_coef)?,
+                r(*dt_bias)?,
+                r(*state)?,
+                r(*dst)?,
+                pool[&kn].as_ref(),
+                pool[&qn].as_ref(),
+                pool[&dk].as_ref(),
+                pool[&dq].as_ref(),
+                pool[&bg].as_ref(),
+                pool[&gg].as_ref(),
+                rows_,
+                nv_,
+                nk_,
+                kd_,
+                vd_,
+                *eps,
+                *src_stride as usize,
+                *grouped_heads,
+            );
+        }
+    } else {
+        let decode_spv = match (*src_stride > 0, *grouped_heads, q8.is_some()) {
+            (false, false, false) => crate::kernels::deltanet_decode_spv(),
+            (true, false, false) => crate::kernels::deltanet_decode_strided_spv(),
+            (false, true, false) => crate::kernels::deltanet_decode_grouped_spv(),
+            (true, true, false) => crate::kernels::deltanet_decode_grouped_strided_spv(),
+            (false, false, true) => crate::kernels::deltanet_decode_q8_spv(),
+            (true, false, true) => crate::kernels::deltanet_decode_strided_q8_spv(),
+            (false, true, true) => crate::kernels::deltanet_decode_grouped_q8_spv(),
+            (true, true, true) => crate::kernels::deltanet_decode_grouped_strided_q8_spv(),
+        };
+        let fast_decode = !chunked
+            && rows_ == 1
+            && kd_ == 128
+            && vd_.is_multiple_of(crate::recorder::DN_DECODE_NCOL)
+            && be_.admits(decode_spv, pinned32);
+        if fast_decode {
+            if let Some(q8) = q8 {
+                let dn = if *src_stride > 0 {
+                    Recorder::deltanet_decode_strided_q8
+                } else {
+                    Recorder::deltanet_decode_q8
+                };
+                dn(
+                    rec,
+                    r(*q)?,
+                    r(*k)?,
+                    r(*v)?,
+                    r(*b)?,
+                    r(*a)?,
+                    r(*a_coef)?,
+                    r(*dt_bias)?,
+                    r(*state)?,
+                    r(*dst)?,
+                    pool[&q8.qa].as_ref(),
+                    pool[&q8.dact].as_ref(),
+                    pool[&q8.sact].as_ref(),
+                    nv_,
+                    nk_,
+                    kd_,
+                    vd_,
+                    *eps,
+                    *grouped_heads,
+                );
+            } else {
+                let dn = if *src_stride > 0 {
+                    Recorder::deltanet_decode_strided
+                } else {
+                    Recorder::deltanet_decode
+                };
+                dn(
+                    rec,
+                    r(*q)?,
+                    r(*k)?,
+                    r(*v)?,
+                    r(*b)?,
+                    r(*a)?,
+                    r(*a_coef)?,
+                    r(*dt_bias)?,
+                    r(*state)?,
+                    r(*dst)?,
+                    nv_,
+                    nk_,
+                    kd_,
+                    vd_,
+                    *eps,
+                    *grouped_heads,
+                );
+            }
+        } else if chunked {
+            if let Some(q8) = q8 {
+                rec.deltanet_chunked_q8(
+                    r(*q)?,
+                    r(*k)?,
+                    r(*v)?,
+                    r(*b)?,
+                    r(*a)?,
+                    r(*a_coef)?,
+                    r(*dt_bias)?,
+                    r(*state)?,
+                    r(*dst)?,
+                    pool[&q8.qa].as_ref(),
+                    pool[&q8.dact].as_ref(),
+                    pool[&q8.sact].as_ref(),
+                    rows_,
+                    nv_,
+                    nk_,
+                    kd_,
+                    vd_,
+                    *eps,
+                    *src_stride as usize,
+                    *grouped_heads,
+                );
+            } else {
+                rec.deltanet_chunked(
+                    r(*q)?,
+                    r(*k)?,
+                    r(*v)?,
+                    r(*b)?,
+                    r(*a)?,
+                    r(*a_coef)?,
+                    r(*dt_bias)?,
+                    r(*state)?,
+                    r(*dst)?,
+                    rows_,
+                    nv_,
+                    nk_,
+                    kd_,
+                    vd_,
+                    *eps,
+                    *src_stride as usize,
+                    *grouped_heads,
+                );
+            }
+        } else if *src_stride > 0 {
+            let stride = *src_stride as usize;
+            if let Some(q8) = q8 {
+                rec.deltanet_strided_q8(
+                    r(*q)?,
+                    r(*k)?,
+                    r(*v)?,
+                    r(*b)?,
+                    r(*a)?,
+                    r(*a_coef)?,
+                    r(*dt_bias)?,
+                    r(*state)?,
+                    r(*dst)?,
+                    pool[&q8.qa].as_ref(),
+                    pool[&q8.dact].as_ref(),
+                    pool[&q8.sact].as_ref(),
+                    rows_,
+                    nv_,
+                    nk_,
+                    kd_,
+                    vd_,
+                    *eps,
+                    stride,
+                    *grouped_heads,
+                );
+            } else {
+                rec.deltanet_strided(
+                    r(*q)?,
+                    r(*k)?,
+                    r(*v)?,
+                    r(*b)?,
+                    r(*a)?,
+                    r(*a_coef)?,
+                    r(*dt_bias)?,
+                    r(*state)?,
+                    r(*dst)?,
+                    rows_,
+                    nv_,
+                    nk_,
+                    kd_,
+                    vd_,
+                    *eps,
+                    stride,
+                    *grouped_heads,
+                );
+            }
+        } else if let Some(q8) = q8 {
+            rec.deltanet_q8(
+                r(*q)?,
+                r(*k)?,
+                r(*v)?,
+                r(*b)?,
+                r(*a)?,
+                r(*a_coef)?,
+                r(*dt_bias)?,
+                r(*state)?,
+                r(*dst)?,
+                pool[&q8.qa].as_ref(),
+                pool[&q8.dact].as_ref(),
+                pool[&q8.sact].as_ref(),
+                rows_,
+                nv_,
+                nk_,
+                kd_,
+                vd_,
+                *eps,
                 *grouped_heads,
             );
         } else {

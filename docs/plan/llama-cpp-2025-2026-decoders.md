@@ -1,14 +1,18 @@
 # 2025–2026 decoder architectures from llama.cpp
 
-**Status:** Stage 1 complete (2026-12-29): Stage 1 CPU reference, synthetic
-`llama.cpp` parity, and non-CPU backend refusals done for all 16 slices across
-Track 1A (`1A.1` `lfm2`, `1A.2` `lfm2moe`, `1A.3` `falcon-h1`, `1A.4`
-`granitehybrid`, `1A.5` `plamo2`), Track 1B (`1B.1` `cohere2`, `1B.2`
-`cohere2moe`, `1B.3` `bailingmoe2`, `1B.4` `bailingmoe3`, `1B.5` `dots1`, `1B.6`
-`dots3note`, `1B.7` `minicpm5_moe`, `1B.8` `mellum`, `1B.9` `afmoe`), and Track
-1C (`1C.1` `gemma3n`, `1C.2` `apertus`); Stage 2 executes after
-[Plan 61](61-gpu-shaders-for-new-models.md) and
-[Plan 62](62-hardware-shader-gaps.md).
+**Status:** Stage 1 and Stage 2 Vulkan GPU support complete (2026-12-29): Stage
+1 CPU reference, synthetic `llama.cpp` parity, and Stage 2 Vulkan GPU support
+(including `Op::Xielu` / `xielu_q8` for `apertus`, `Op::GaussianTopk` /
+`Op::MatchMagnitude` / `Op::AltupPredict` for `gemma3n`, `plamo2` NEOX->NORM
+permutation, NoPE + QK-norm dtype fix, and refusal lifts + synthetic
+Vulkan-vs-CPU parity) are done for all 16 slices across Track 1A (`1A.1` `lfm2`,
+`1A.2` `lfm2moe`, `1A.3` `falcon-h1`, `1A.4` `granitehybrid`, `1A.5` `plamo2`),
+Track 1B (`1B.1` `cohere2`, `1B.2` `cohere2moe`, `1B.3` `bailingmoe2`, `1B.4`
+`bailingmoe3`, `1B.5` `dots1`, `1B.6` `dots3note`, `1B.7` `minicpm5_moe`, `1B.8`
+`mellum`, `1B.9` `afmoe`), and Track 1C (`1C.1` `gemma3n`, `1C.2` `apertus`).
+Real-file computed-limit tolerance rows and ABBA perf sweeps remain where real
+GGUFs are available; Metal remains explicitly refused until
+[Plan 39](39-metal-parity-through-ci.md).
 
 Scoped from `llama.cpp` upstream commit `89a6a4704` (2026-12-02) against
 `crates/infr-llama/src/arch.rs`. Covers **16 active** modern decoder
@@ -112,10 +116,13 @@ lineage):
 
 ## Stage 2 — Performant Vulkan GPU Shaders, Refusal Lifts & Tolerance Gates
 
-Executes after Stage 1 CPU parity is complete and after
-[Plan 61](61-gpu-shaders-for-new-models.md) /
-[Plan 62](62-hardware-shader-gaps.md) land the shared `Op::Mamba2`, `Op::Kda`,
-`Op::HeadGate`, `Op::Mla`, and `Op::LightningIndexer` foundations.
+**Completed (2026-12-29):** Vulkan GPU shaders, refusal lifts, and synthetic
+Vulkan-vs-CPU parity are complete for all 16 architectures (`Op::Xielu` /
+`xielu_q8` for `apertus`, `Op::GaussianTopk` / `Op::MatchMagnitude` /
+`Op::AltupPredict` for `gemma3n`, `plamo2` NEOX->NORM permutation, and NoPE +
+QK-norm dtype fix). Real-file computed-limit tolerance rows and `infr compare`
+ABBA perf sweeps remain open where real GGUFs are available; `metal` remains
+explicitly refused until [Plan 39](39-metal-parity-through-ci.md).
 
 ### Mandatory Stage 2 Shader & Verification Rules
 

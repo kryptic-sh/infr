@@ -91,6 +91,37 @@ impl Mamba2Params {
     }
 }
 
+/// Packed parameters for `kda_f32`, matching `KdaParams` in `shaders/deltanet.metal` 1:1.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct KdaParams {
+    rows: u32,
+    nv: u32,
+    nk: u32,
+    kd: u32,
+    vd: u32,
+    eps: f32,
+    has_lb: u32,
+    lb: f32,
+    src_stride: u32,
+}
+
+impl KdaParams {
+    fn words(self) -> [u32; 9] {
+        [
+            self.rows,
+            self.nv,
+            self.nk,
+            self.kd,
+            self.vd,
+            self.eps.to_bits(),
+            self.has_lb,
+            self.lb.to_bits(),
+            self.src_stride,
+        ]
+    }
+}
+
 impl MetalBackend {
     // Sequential per-token recurrences (control-flow heavy, tiny) — host-side, exactly
     // mirroring the CPU reference. The recurrent `state` is a bound f32 Input read/written
@@ -650,6 +681,261 @@ impl MetalBackend {
                         s_row[i0] = s;
                     }
                     y_h[i1] = sum + x_val * d_h;
+                }
+            }
+        }
+        r.vals[dst.0 as usize] = out;
+        r.loc[dst.0 as usize] = Loc::Host;
+        Ok(())
+    }
+
+    /// `Op::Kda` (Kimi Delta Attention) per-key-dim decay recurrence on device (`kda_f32`, one
+    /// simdgroup per `(value-head, value-dim)`), with a host fallback mirroring the CPU scan.
+    pub(super) fn kda(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { g, bindings, r, .. } = cx;
+        let Op::Kda {
+            q,
+            k,
+            v,
+            b,
+            a,
+            a_coef,
+            dt_bias,
+            state,
+            dst,
+            rows,
+            n_vhead,
+            n_khead,
+            head_k,
+            head_v,
+            eps,
+            gate_lower_bound,
+            src_stride,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::Kda` here");
+        };
+        if head_k == 0
+            || head_v == 0
+            || n_khead == 0
+            || n_vhead == 0
+            || !n_vhead.is_multiple_of(n_khead)
+        {
+            return Err(Error::Backend(format!(
+                "metal Op::Kda: invalid shape (n_vhead={n_vhead}, n_khead={n_khead}, head_k={head_k}, head_v={head_v})"
+            )));
+        }
+        let grid_groups = n_vhead.checked_mul(head_v).ok_or_else(|| {
+            Error::Backend(format!(
+                "metal Op::Kda: grid overflow ({n_vhead} x {head_v})"
+            ))
+        })? as usize;
+        let out_elems = rows
+            .checked_mul(n_vhead)
+            .and_then(|v| v.checked_mul(head_v))
+            .ok_or_else(|| {
+                Error::Backend(format!(
+                    "metal Op::Kda: output overflow ({rows} x {n_vhead} x {head_v})"
+                ))
+            })? as usize;
+        n_vhead
+            .checked_mul(head_k)
+            .and_then(|v| v.checked_mul(head_v))
+            .ok_or_else(|| {
+                Error::Backend(format!(
+                    "metal Op::Kda: state overflow ({n_vhead} x {head_k} x {head_v})"
+                ))
+            })?;
+        rows.checked_mul(n_vhead)
+            .and_then(|v| v.checked_mul(head_k))
+            .ok_or_else(|| {
+                Error::Backend(format!(
+                    "metal Op::Kda: alpha overflow ({rows} x {n_vhead} x {head_k})"
+                ))
+            })?;
+        if src_stride > 0 {
+            let need_row = n_khead
+                .checked_mul(head_k)
+                .and_then(|v| v.checked_mul(2))
+                .and_then(|v| n_vhead.checked_mul(head_v).and_then(|vv| v.checked_add(vv)))
+                .ok_or_else(|| {
+                    Error::Backend(format!(
+                        "metal Op::Kda: strided row size overflow (n_khead={n_khead}, head_k={head_k}, n_vhead={n_vhead}, head_v={head_v})"
+                    ))
+                })?;
+            let need_total = rows.checked_mul(src_stride).ok_or_else(|| {
+                Error::Backend(format!(
+                    "metal Op::Kda: strided q/k/v buffer overflow ({rows} x {src_stride})"
+                ))
+            })?;
+            if src_stride < need_row || g.desc(q).numel() < need_total as usize {
+                return Err(Error::Backend(format!(
+                    "metal Op::Kda: strided q/k/v buffer too small (len {}, need {need_total} with stride {src_stride} >= {need_row})",
+                    g.desc(q).numel()
+                )));
+            }
+        }
+        if self.metal().deltanet
+            && let Some(sb) = bindings.get(state)
+            && let Ok(pso) = self.pipelines.get("kda_f32")
+            && pso.max_total_threads_per_threadgroup() >= 32
+        {
+            let bq = self.ensure_device(r, q)?;
+            let bk = if src_stride > 0 {
+                bq.clone()
+            } else {
+                self.ensure_device(r, k)?
+            };
+            let bv = if src_stride > 0 {
+                bq.clone()
+            } else {
+                self.ensure_device(r, v)?
+            };
+            let bb = self.ensure_device(r, b)?;
+            let ba = self.ensure_device(r, a)?;
+            let bac = self.weight_buf(a_coef, CacheUse::NonLinear, g, bindings)?;
+            let bdt = self.weight_buf(dt_bias, CacheUse::NonLinear, g, bindings)?;
+            let bd = self.dev_dst(r, dst, out_elems)?;
+            let sbuf = metal_buf(sb);
+            let i = state.0 as usize;
+            r.dev[i] = Some(Arc::new(sbuf.raw.clone()));
+            r.loc[i] = Loc::Device;
+            let params = KdaParams {
+                rows,
+                nv: n_vhead,
+                nk: n_khead,
+                kd: head_k,
+                vd: head_v,
+                eps,
+                has_lb: u32::from(gate_lower_bound.is_some()),
+                lb: gate_lower_bound.unwrap_or(0.0),
+                src_stride,
+            }
+            .words();
+            self.encode_tg_w(
+                r,
+                &pso,
+                &[
+                    bq.as_ref(),
+                    bk.as_ref(),
+                    bv.as_ref(),
+                    bb.as_ref(),
+                    ba.as_ref(),
+                    bac.as_ref(),
+                    bdt.as_ref(),
+                    &sbuf.raw,
+                    bd.as_ref(),
+                ],
+                (1 << 7) | (1 << 8),
+                bytemuck::cast_slice(&params),
+                grid_groups * 32,
+                32,
+            );
+            r.loc[dst.0 as usize] = Loc::Device;
+            return Ok(());
+        }
+        let (rr, nv, nk, kd, vd) = (
+            rows as usize,
+            n_vhead as usize,
+            n_khead as usize,
+            head_k as usize,
+            head_v as usize,
+        );
+        self.ensure_host(r, g, q)?;
+        if src_stride == 0 {
+            self.ensure_host(r, g, k)?;
+            self.ensure_host(r, g, v)?;
+        }
+        for id in [b, a, state] {
+            self.ensure_host(r, g, id)?;
+        }
+        let qf_raw = r.vals[q.0 as usize].clone();
+        let (qf, kf, vf) = if src_stride > 0 {
+            let ss = src_stride as usize;
+            let mut qv = vec![0f32; rr * nk * kd];
+            let mut kv = vec![0f32; rr * nk * kd];
+            let mut vv = vec![0f32; rr * nv * vd];
+            for t in 0..rr {
+                let row = t * ss;
+                qv[t * nk * kd..(t + 1) * nk * kd].copy_from_slice(&qf_raw[row..row + nk * kd]);
+                kv[t * nk * kd..(t + 1) * nk * kd]
+                    .copy_from_slice(&qf_raw[row + nk * kd..row + 2 * nk * kd]);
+                vv[t * nv * vd..(t + 1) * nv * vd]
+                    .copy_from_slice(&qf_raw[row + 2 * nk * kd..row + 2 * nk * kd + nv * vd]);
+            }
+            (qv, kv, vv)
+        } else {
+            (
+                qf_raw,
+                r.vals[k.0 as usize].clone(),
+                r.vals[v.0 as usize].clone(),
+            )
+        };
+        let bf = r.vals[b.0 as usize].clone();
+        let af = r.vals[a.0 as usize].clone();
+        let acoef = self.weight_host(a_coef, g, bindings)?;
+        let dtb = self.weight_host(dt_bias, g, bindings)?;
+        let st = &mut r.vals[state.0 as usize];
+        let mut out = vec![0f32; out_elems];
+        let qscale = 1.0 / (kd as f32).sqrt();
+        let l2 = |slice: &[f32]| -> f32 { (slice.iter().map(|x| x * x).sum::<f32>() + eps).sqrt() };
+        for t in 0..rr {
+            let (qb, vb, bb) = (t * nk * kd, t * nv * vd, t * nv);
+            for h in 0..nv {
+                let kh_idx = h % nk;
+                let mut qh = qf[qb + kh_idx * kd..qb + kh_idx * kd + kd].to_vec();
+                let mut kh = kf[qb + kh_idx * kd..qb + kh_idx * kd + kd].to_vec();
+                let vh = &vf[vb + h * vd..vb + h * vd + vd];
+                let qn = l2(&qh);
+                let kn = l2(&kh);
+                for x in qh.iter_mut() {
+                    *x /= qn;
+                }
+                for x in kh.iter_mut() {
+                    *x /= kn;
+                }
+                let beta = math::sigmoid(bf[bb + h]);
+                let a_row = &af[t * nv * kd + h * kd..t * nv * kd + (h + 1) * kd];
+                let dt_row = &dtb[h * kd..(h + 1) * kd];
+                let sh = &mut st[h * kd * vd..(h + 1) * kd * vd];
+                for kk in 0..kd {
+                    let z = a_row[kk] + dt_row[kk];
+                    let gv = match gate_lower_bound {
+                        Some(lb) => lb * math::sigmoid((-acoef[h]) * z),
+                        None => acoef[h] * math::softplus(z),
+                    };
+                    let decay = math::exp(gv);
+                    let row = &mut sh[kk * vd..kk * vd + vd];
+                    for x in row.iter_mut() {
+                        *x *= decay;
+                    }
+                }
+                let mut kv = vec![0f32; vd];
+                for kk in 0..kd {
+                    let kkv = kh[kk];
+                    let row = &sh[kk * vd..kk * vd + vd];
+                    for d in 0..vd {
+                        kv[d] += kkv * row[d];
+                    }
+                }
+                let delta: Vec<f32> = (0..vd).map(|d| (vh[d] - kv[d]) * beta).collect();
+                for kk in 0..kd {
+                    let kkv = kh[kk];
+                    let row = &mut sh[kk * vd..kk * vd + vd];
+                    for d in 0..vd {
+                        row[d] += kkv * delta[d];
+                    }
+                }
+                let oh = &mut out[vb + h * vd..vb + h * vd + vd];
+                for kk in 0..kd {
+                    let qv = qh[kk];
+                    let row = &sh[kk * vd..kk * vd + vd];
+                    for d in 0..vd {
+                        oh[d] += qv * row[d];
+                    }
+                }
+                for o in oh.iter_mut() {
+                    *o *= qscale;
                 }
             }
         }

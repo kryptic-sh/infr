@@ -136,6 +136,7 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
             | Op::HyperConnectPreGated { .. }
             | Op::HyperConnectPostGated { .. }
             | Op::PleGate { .. }
+            | Op::AttnRes { .. }
             | Op::Copy { .. }
             | Op::CopyStrided { .. }
             | Op::HeadGate { .. }
@@ -178,6 +179,25 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
             } => {
                 if policy::deltanet_kpl_index(*head_k as usize).is_none()
                     || !(head_v.is_multiple_of(4) && *head_v <= 1024)
+                    || !m.deltanet
+                    || bindings.get(*state).is_none()
+                {
+                    return false;
+                }
+            }
+            Op::Kda {
+                state,
+                n_vhead,
+                n_khead,
+                head_k,
+                head_v,
+                ..
+            } => {
+                if *head_k == 0
+                    || *head_v == 0
+                    || *n_khead == 0
+                    || *n_vhead == 0
+                    || !n_vhead.is_multiple_of(*n_khead)
                     || !m.deltanet
                     || bindings.get(*state).is_none()
                 {

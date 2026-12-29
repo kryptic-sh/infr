@@ -1289,3 +1289,129 @@ kernel void compress_pool_f32(device const float* values [[buffer(0)]],
     }
     dst[i] = acc / den;
 }
+
+// Per-head position-dependent query scale (`Op::Ssmax`, mistral-large4):
+//   dst[r, h, d] = x[r, h, d] * (s[h] * ln(pos + r + 1) + b[h])
+// In-place safe (each thread reads `x[gid]` before writing `dst[gid]`).
+struct SsmaxParams { uint n_head; uint head_dim; uint total; uint pos; };
+kernel void ssmax_f32(device const float* x   [[buffer(0)]],
+                      device const float* s   [[buffer(1)]],
+                      device const float* b   [[buffer(2)]],
+                      device float*       dst [[buffer(3)]],
+                      constant SsmaxParams& p [[buffer(4)]],
+                      uint gid [[thread_position_in_grid]]) {
+    if (gid >= p.total) return;
+    uint rh = gid / p.head_dim;
+    uint r = rh / p.n_head;
+    uint h = rh - r * p.n_head;
+    uint pos_r = p.pos + r;
+    float log_p1 = (pos_r == 0u) ? 0.0f : log((float)(pos_r + 1u));
+    float factor = s[h] * log_p1 + b[h];
+    dst[gid] = x[gid] * factor;
+}
+
+// Cross-layer residual attention (`Op::AttnRes`, Kimi-K3 / Kimi-K3.1 / Zonos3): one threadgroup
+// per row `t`. In-place safe when `dst` aliases `cur`: pass 1 finishes all reads before the
+// device+threadgroup barrier ahead of pass 3, and pass 3 reads `cur[cur_base + i]` before writing
+// `dst[cur_base + i]`.
+constant constexpr uint ATTN_RES_MAX_SOURCES = 1024u;
+struct AttnResParams { uint rows; uint n_ckpt; uint n_embd; float eps; };
+kernel void attn_res_f32(device const float* bank    [[buffer(0)]],
+                         device const float* cur     [[buffer(1)]],
+                         device const float* score_w [[buffer(2)]],
+                         device float*       dst     [[buffer(3)]],
+                         constant AttnResParams& p   [[buffer(4)]],
+                         uint t    [[threadgroup_position_in_grid]],
+                         uint tid  [[thread_position_in_threadgroup]],
+                         uint ntg  [[threads_per_threadgroup]],
+                         uint lane [[thread_index_in_simdgroup]],
+                         uint sgid [[simdgroup_index_in_threadgroup]],
+                         uint nsg  [[simdgroups_per_threadgroup]]) {
+    threadgroup float part_ss[32];
+    threadgroup float part_dw[32];
+    threadgroup float scores[ATTN_RES_MAX_SOURCES];
+    if (t >= p.rows || p.n_ckpt == 0u || p.n_embd == 0u || p.n_ckpt >= ATTN_RES_MAX_SOURCES) {
+        return;
+    }
+    uint n_src = p.n_ckpt + 1u;
+    ulong cur_base = (ulong)t * p.n_embd;
+
+    // Pass 1: single-pass RMS sum-of-squares and score_w dot product per source.
+    for (uint s = 0u; s < n_src; ++s) {
+        bool is_bank = s < p.n_ckpt;
+        ulong v_base = is_bank ? (((ulong)s * p.rows + t) * p.n_embd) : cur_base;
+        float ss = 0.0f;
+        float dw = 0.0f;
+        for (uint i = tid; i < p.n_embd; i += ntg) {
+            float v = is_bank ? bank[v_base + i] : cur[v_base + i];
+            ss = fma(v, v, ss);
+            dw = fma(v, score_w[i], dw);
+        }
+        ss = simd_sum(ss);
+        dw = simd_sum(dw);
+        if (lane == 0u) {
+            part_ss[sgid] = ss;
+            part_dw[sgid] = dw;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (tid == 0u) {
+            float tot_ss = 0.0f;
+            float tot_dw = 0.0f;
+            for (uint g = 0u; g < nsg; ++g) {
+                tot_ss += part_ss[g];
+                tot_dw += part_dw[g];
+            }
+            float inv_rms = rsqrt(tot_ss / (float)p.n_embd + p.eps);
+            scores[s] = tot_dw * inv_rms;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    // Pass 2: softmax over `scores[0..n_src]`.
+    float local_mx = scores[0];
+    for (uint s = tid; s < n_src; s += ntg) {
+        local_mx = max(local_mx, scores[s]);
+    }
+    local_mx = simd_max(local_mx);
+    if (lane == 0u) {
+        part_ss[sgid] = local_mx;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float mx = part_ss[0];
+    for (uint g = 1u; g < nsg; ++g) {
+        mx = max(mx, part_ss[g]);
+    }
+
+    float local_sum = 0.0f;
+    for (uint s = tid; s < n_src; s += ntg) {
+        float e = exp(scores[s] - mx);
+        scores[s] = e;
+        local_sum += e;
+    }
+    local_sum = simd_sum(local_sum);
+    if (lane == 0u) {
+        part_dw[sgid] = local_sum;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float tot_sum = 0.0f;
+    for (uint g = 0u; g < nsg; ++g) {
+        tot_sum += part_dw[g];
+    }
+    float inv_sum = 1.0f / tot_sum;
+    for (uint s = tid; s < n_src; s += ntg) {
+        scores[s] *= inv_sum;
+    }
+    // Order both shared-memory `scores` writes and pass-1 buffer reads ahead of pass-3 stores.
+    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+
+    // Pass 3: weighted residual mix into `dst[t, :]`.
+    float p_cur = scores[p.n_ckpt];
+    for (uint i = tid; i < p.n_embd; i += ntg) {
+        float acc = 0.0f;
+        for (uint s = 0u; s < p.n_ckpt; ++s) {
+            acc = fma(bank[((ulong)s * p.rows + t) * p.n_embd + i], scores[s], acc);
+        }
+        acc = fma(cur[cur_base + i], p_cur, acc);
+        dst[cur_base + i] = acc;
+    }
+}

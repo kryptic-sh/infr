@@ -1068,6 +1068,7 @@ struct MlaParams {
     float theta;
     uint cache_cap_rows;   // ring-buffer row capacity (0 or >= kv_len = full context)
     uint canvas_lo;        // `AttnMask::Canvas { lo }` lower bound; read on mask_type == 2 only
+    uint has_sinks;        // != 0: `sinks[h]` joins softmax max and denominator
 };
 
 // `kbias` (when `has_bias`) is the additive per-(query row, key) score mask `Op::Mla::key_bias`,
@@ -1083,7 +1084,8 @@ static inline void mla_f16kv_one(device const float* q,
                                  bool has_ff,
                                  device const float* ff,
                                  bool has_bias,
-                                 device const float* kbias) {
+                                 device const float* kbias,
+                                 device const float* sinks) {
     if (gid >= p.rows * p.n_head) return;
     uint tok = gid / p.n_head;
     uint h = gid % p.n_head;
@@ -1105,20 +1107,26 @@ static inline void mla_f16kv_one(device const float* q,
         }
         q_full[j] = s;
     }
-    // Rope q_pe into q_full[kv_lora_rank ..]
+    // Rope q_pe into q_full[kv_lora_rank ..] (skip when theta == 0.0 for unroped MLA).
     uint q_pe_off = q_off + p.qk_nope_dim;
-    uint hf = p.qk_rope_dim >> 1u;
-    for (uint pp = 0u; pp < hf; pp++) {
-        uint i0 = 2u * pp;
-        uint i1 = i0 + 1u;
-        float ang = float(abs_pos) * pow(p.theta, -2.0 * float(pp) / float(p.qk_rope_dim));
-        if (has_ff) ang /= ff[pp];
-        float s = sin(ang);
-        float c = cos(ang);
-        float a = q[q_pe_off + i0];
-        float b = q[q_pe_off + i1];
-        q_full[p.kv_lora_rank + i0] = a * c - b * s;
-        q_full[p.kv_lora_rank + i1] = a * s + b * c;
+    if (p.theta == 0.0f) {
+        for (uint d = 0u; d < p.qk_rope_dim; d++) {
+            q_full[p.kv_lora_rank + d] = q[q_pe_off + d];
+        }
+    } else {
+        uint hf = p.qk_rope_dim >> 1u;
+        for (uint pp = 0u; pp < hf; pp++) {
+            uint i0 = 2u * pp;
+            uint i1 = i0 + 1u;
+            float ang = float(abs_pos) * pow(p.theta, -2.0 * float(pp) / float(p.qk_rope_dim));
+            if (has_ff) ang /= ff[pp];
+            float s = sin(ang);
+            float c = cos(ang);
+            float a = q[q_pe_off + i0];
+            float b = q[q_pe_off + i1];
+            q_full[p.kv_lora_rank + i0] = a * c - b * s;
+            q_full[p.kv_lora_rank + i1] = a * s + b * c;
+        }
     }
 
     // ── Mask range ──
@@ -1144,9 +1152,9 @@ static inline void mla_f16kv_one(device const float* q,
     }
     hi = min(hi, p.kv_len);
     uint n_keys = hi - lo;
+    uint d_off = gid * p.v_head_dim;
     if (n_keys == 0u) {
         // No keys to attend to: zero output.
-        uint d_off = gid * p.v_head_dim;
         for (uint d = 0u; d < p.v_head_dim; d++) {
             dst[d_off + d] = 0.0f;
         }
@@ -1155,7 +1163,7 @@ static inline void mla_f16kv_one(device const float* q,
 
     // ── Pass 1: compute scores, find max ──
     uint cap = (p.cache_cap_rows > 0u) ? p.cache_cap_rows : p.kv_len;
-    float lmax = -3.0e38;
+    float lmax = -INFINITY;
     for (uint jj = 0u; jj < n_keys; jj++) {
         uint jr = (lo + jj) % cap;
         // Dot product: q_full · K[jr] (unscaled — scale applied below, like mla.comp)
@@ -1166,6 +1174,15 @@ static inline void mla_f16kv_one(device const float* q,
         d *= p.scale;
         if (has_bias) d += kbias[tok * p.kv_len + (lo + jj)];
         lmax = max(lmax, d);
+    }
+    if (p.has_sinks != 0u) {
+        lmax = max(lmax, sinks[h]);
+    }
+    if (isinf(lmax) && lmax < 0.0f) {
+        for (uint d = 0u; d < p.v_head_dim; d++) {
+            dst[d_off + d] = 0.0f;
+        }
+        return;
     }
 
     // ── Pass 2: softmax + V accumulation ──
@@ -1187,10 +1204,12 @@ static inline void mla_f16kv_one(device const float* q,
             vacc[di] += pr * (float)k_cache[jr * key_len + di];
         }
     }
-    float inv_sum = 1.0f / max(sumw, 1e-20);
+    if (p.has_sinks != 0u) {
+        sumw += exp(sinks[h] - lmax);
+    }
+    float inv_sum = 1.0f / max(sumw, 1e-20f);
 
     // ── wv_b[h] applied to V_accum → output ──
-    uint d_off = gid * p.v_head_dim;
     uint wv_off = h * p.kv_lora_rank * p.v_head_dim;
     for (uint d = 0u; d < p.v_head_dim; d++) {
         float s = 0.0f;
@@ -1203,9 +1222,10 @@ static inline void mla_f16kv_one(device const float* q,
     }
 }
 
-// Four entry points for the two independent optional inputs. `exec/attention_mla.rs` pushes ff then
-// kbias AFTER dst and binds the params bytes at `bufs.len()` (the LAST index) — the convention
-// every kernel here follows — so each variant's buffer indices are exactly the ones written below.
+// Four entry points for the two independent optional inputs (`ff`, `kbias`), plus `sinks` always
+// bound right before `p` (reusing `q` as an unread placeholder when `p.has_sinks == 0`).
+// `exec/attention_mla.rs` pushes ff (if any), kbias (if any), then sinks after dst and binds the
+// params bytes at `bufs.len()` (the LAST index).
 
 // Plain entry point: no frequency divisors, no top-k mask (non-yarn MLA / no rope scaling).
 kernel void mla_f16kv(device const float* q       [[buffer(0)]],
@@ -1213,9 +1233,10 @@ kernel void mla_f16kv(device const float* q       [[buffer(0)]],
                       device const float* wk_b    [[buffer(2)]],
                       device const float* wv_b    [[buffer(3)]],
                       device float*       dst     [[buffer(4)]],
-                      constant MlaParams& p       [[buffer(5)]],
+                      device const float* sinks   [[buffer(5)]],
+                      constant MlaParams& p       [[buffer(6)]],
                       uint gid [[thread_position_in_grid]]) {
-    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, gid, false, nullptr, false, nullptr);
+    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, gid, false, nullptr, false, nullptr, sinks);
 }
 
 // YaRN freq_factors twin (DeepSeek V2+ `rope.scaling.type == "yarn"`): the internal q_pe rope
@@ -1228,9 +1249,10 @@ kernel void mla_f16kv_ff(device const float* q       [[buffer(0)]],
                          device const float* wv_b    [[buffer(3)]],
                          device float*       dst     [[buffer(4)]],
                          device const float* ff      [[buffer(5)]],
-                         constant MlaParams& p       [[buffer(6)]],
+                         device const float* sinks   [[buffer(6)]],
+                         constant MlaParams& p       [[buffer(7)]],
                          uint gid [[thread_position_in_grid]]) {
-    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, gid, true, ff, false, nullptr);
+    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, gid, true, ff, false, nullptr, sinks);
 }
 
 // deepseek32 without YaRN: the additive top-k score mask at buffer(5) (Vulkan's `mla_bias`).
@@ -1240,9 +1262,10 @@ kernel void mla_f16kv_bias(device const float* q       [[buffer(0)]],
                            device const float* wv_b    [[buffer(3)]],
                            device float*       dst     [[buffer(4)]],
                            device const float* kbias   [[buffer(5)]],
-                           constant MlaParams& p       [[buffer(6)]],
+                           device const float* sinks   [[buffer(6)]],
+                           constant MlaParams& p       [[buffer(7)]],
                            uint gid [[thread_position_in_grid]]) {
-    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, gid, false, nullptr, true, kbias);
+    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, gid, false, nullptr, true, kbias, sinks);
 }
 
 // deepseek32's production shape: YaRN divisors AND the top-k mask (Vulkan's `mla_ff_bias`).
@@ -1253,28 +1276,66 @@ kernel void mla_f16kv_ff_bias(device const float* q       [[buffer(0)]],
                               device float*       dst     [[buffer(4)]],
                               device const float* ff      [[buffer(5)]],
                               device const float* kbias   [[buffer(6)]],
-                              constant MlaParams& p       [[buffer(7)]],
+                              device const float* sinks   [[buffer(7)]],
+                              constant MlaParams& p       [[buffer(8)]],
                               uint gid [[thread_position_in_grid]]) {
-    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, gid, true, ff, true, kbias);
+    mla_f16kv_one(q, k_cache, wk_b, wv_b, dst, p, gid, true, ff, true, kbias, sinks);
 }
 
-// ---- `Op::TopkMask`: expand `Op::LightningIndexer`'s `[rows, top_k]` key indices into the
-// additive `[rows, kv_len]` f32 score mask `mla_f16kv_bias` adds — 0.0 at every selected key,
-// -inf elsewhere. Two dispatches, the fill over every slot and then the scatter over every index,
-// so neither walks the context length in one thread. The serial encoder orders them.
-struct TopkMaskParams { uint rows; uint kv_len; uint top_k; };
+// ---- `Op::TopkMask`: expand `Op::LightningIndexer`'s `[rows, top_k]` key (or block) indices into
+// the additive `[rows, kv_len]` f32 score mask `mla_f16kv_bias` / `attention_bias` adds — 0.0 at
+// every selected key (and optional causal block tail), -inf elsewhere. Two dispatches, the fill
+// over every slot and then the scatter over every selected index/block element, so neither walks
+// the context length in one thread. The serial encoder orders them.
+struct TopkMaskParams {
+    uint rows;
+    uint kv_len;
+    uint top_k;
+    uint block_ratio;
+    uint pos;
+    uint select_tail;
+};
 kernel void topk_mask_fill_f32(device float*       dst [[buffer(0)]],
                                constant TopkMaskParams& p [[buffer(1)]],
                                uint gid [[thread_position_in_grid]]) {
     if (gid >= p.rows * p.kv_len) return;
-    dst[gid] = -INFINITY; // exp(-inf - finite_max) == 0 exactly
+    if (p.block_ratio > 1u && p.select_tail != 0u) {
+        uint row = gid / p.kv_len;
+        uint j = gid - row * p.kv_len;
+        uint n_blocks = p.kv_len / p.block_ratio;
+        uint end = min(p.pos + row + 1u, p.kv_len);
+        uint n_vis = min((p.pos + row + 1u) / p.block_ratio, n_blocks);
+        uint tail_start = n_vis * p.block_ratio;
+        dst[gid] = (j >= tail_start && j < end) ? 0.0f : -INFINITY;
+    } else {
+        dst[gid] = -INFINITY; // exp(-inf - finite_max) == 0 exactly
+    }
 }
 kernel void topk_mask_set_f32(device const uint*  idx [[buffer(0)]],
                               device float*       dst [[buffer(1)]],
                               constant TopkMaskParams& p [[buffer(2)]],
                               uint gid [[thread_position_in_grid]]) {
-    if (gid >= p.rows * p.top_k) return;
-    dst[(gid / p.top_k) * p.kv_len + idx[gid]] = 0.0f;
+    if (p.block_ratio == 1u) {
+        if (gid >= p.rows * p.top_k) return;
+        uint row = gid / p.top_k;
+        uint j = idx[gid];
+        if (j < p.kv_len) {
+            dst[row * p.kv_len + j] = 0.0f;
+        }
+    } else {
+        uint per_row = p.top_k * p.block_ratio;
+        if (gid >= p.rows * per_row) return;
+        uint row = gid / per_row;
+        uint rem = gid - row * per_row;
+        uint k = rem / p.block_ratio;
+        uint off = rem - k * p.block_ratio;
+        uint n_blocks = p.kv_len / p.block_ratio;
+        uint n_vis = min((p.pos + row + 1u) / p.block_ratio, n_blocks);
+        uint b = idx[row * p.top_k + k];
+        if (b < n_vis) {
+            dst[row * p.kv_len + b * p.block_ratio + off] = 0.0f;
+        }
+    }
 }
 
 // ---- DeepSeek V3.2 lightning indexer (`Op::LightningIndexer`) — the top-k KEY SELECTOR that
@@ -1402,5 +1463,176 @@ kernel void lightning_indexer_f16kv(device const float* q       [[buffer(0)]],
             prev_val = sval[0];
         }
         threadgroup_barrier(mem_flags::mem_threadgroup); // publish the winner before the next round
+    }
+}
+
+// ---- Pooled sparse-indexer key builder (`Op::IndexPool`): gathers packed `[value | gate]` f16
+// rows `[cap_rows, 2 * n_embd]` from the indexer cache via `pool_idxs` (`[n_pool, kpool]` i32),
+// adds per-slot position bias `ape` (`[kpool, n_embd]` f32) to the gate half, takes a per-channel
+// softmax across `kpool`, and writes the weighted sum of the value half to `dst`
+// (`[n_pool, n_embd]` f32).
+struct IndexPoolParams { uint n_pool; uint kpool; uint n_embd; uint cap_rows; };
+kernel void index_pool_f16kv(device const half*  k_cache   [[buffer(0)]],
+                             device const uint*  pool_idxs [[buffer(1)]],
+                             device const float* ape       [[buffer(2)]],
+                             device float*       dst       [[buffer(3)]],
+                             constant IndexPoolParams& p   [[buffer(4)]],
+                             uint gid [[thread_position_in_grid]]) {
+    uint total = p.n_pool * p.n_embd;
+    if (gid >= total) return;
+    uint pool_i = gid / p.n_embd;
+    uint c = gid - pool_i * p.n_embd;
+    uint pidx_base = pool_i * p.kpool;
+    uint row_w = 2u * p.n_embd;
+
+    float m_max = -INFINITY;
+    for (uint m = 0u; m < p.kpool; ++m) {
+        uint row = pool_idxs[pidx_base + m];
+        if (row >= p.cap_rows) continue;
+        float gate = (float)k_cache[(ulong)row * row_w + p.n_embd + c];
+        float score = gate + ape[m * p.n_embd + c];
+        m_max = max(m_max, score);
+    }
+    if (isinf(m_max) && m_max < 0.0f) {
+        dst[gid] = 0.0f;
+        return;
+    }
+
+    float den = 0.0f;
+    float acc = 0.0f;
+    for (uint m = 0u; m < p.kpool; ++m) {
+        uint row = pool_idxs[pidx_base + m];
+        if (row >= p.cap_rows) continue;
+        ulong row_base = (ulong)row * row_w + c;
+        float val = (float)k_cache[row_base];
+        float gate = (float)k_cache[row_base + p.n_embd];
+        float score = gate + ape[m * p.n_embd + c];
+        float e = exp(score - m_max);
+        den += e;
+        acc = fma(val, e, acc);
+    }
+    dst[gid] = (den > 0.0f) ? (acc / den) : 0.0f;
+}
+
+// ---- Pooled sparse-indexer scoring, top-`n_top_pool` pool selection, and mask expansion
+// (`Op::IndexPoolSelect`). One threadgroup per query row; exact port of Vulkan
+// `index_pool_select.comp`. When `has_tail == 0`, `tail_idxs` reuses `pool_idxs` as an unread
+// placeholder binding.
+struct IndexPoolSelectParams {
+    uint rows;
+    uint kv_len;
+    uint n_pool;
+    uint kpool;
+    uint n_head;
+    uint head_dim;
+    uint n_top_pool;
+    float scale;
+    uint pos;
+    uint has_tail;
+};
+
+static inline bool ips_ranks_above(uint ai, float av, uint bi, float bv) {
+    if (ai == LIDX_INVALID) return false;
+    if (bi == LIDX_INVALID) return true;
+    if (av != bv) return av > bv;
+    return ai < bi;
+}
+
+kernel void index_pool_select_f32(device const float* q         [[buffer(0)]],
+                                  device const float* k_pooled  [[buffer(1)]],
+                                  device const float* w         [[buffer(2)]],
+                                  device const float* pool_mask [[buffer(3)]],
+                                  device const uint*  pool_idxs [[buffer(4)]],
+                                  device const uint*  tail_idxs [[buffer(5)]],
+                                  device float*       scores    [[buffer(6)]],
+                                  device float*       dst       [[buffer(7)]],
+                                  constant IndexPoolSelectParams& p [[buffer(8)]],
+                                  uint t    [[thread_position_in_threadgroup]],
+                                  uint row  [[threadgroup_position_in_grid]],
+                                  uint ntgr [[threads_per_threadgroup]]) {
+    threadgroup float sval[LIDX_NTHREAD];
+    threadgroup uint  sidx[LIDX_NTHREAD];
+    threadgroup uint  prev_idx;
+    threadgroup float prev_val;
+    if (row >= p.rows) return;
+    uint ntg = min(ntgr, LIDX_NTHREAD);
+
+    uint sbase = row * p.n_pool;
+    uint dbase = row * p.kv_len;
+    uint causal_end = min(p.pos + row + 1u, p.kv_len);
+
+    // Phase 1: score unmasked pools and pre-fill dst row with -inf.
+    for (uint pool_i = t; pool_i < p.n_pool; pool_i += ntg) {
+        float pm = pool_mask[sbase + pool_i];
+        if (isinf(pm) && pm < 0.0f) {
+            scores[sbase + pool_i] = -INFINITY;
+        } else {
+            float acc = 0.0f;
+            ulong kbase = (ulong)pool_i * p.head_dim;
+            for (uint h = 0u; h < p.n_head; ++h) {
+                ulong qo = ((ulong)row * p.n_head + h) * p.head_dim;
+                float d = 0.0f;
+                for (uint i = 0u; i < p.head_dim; ++i) {
+                    d = fma(q[qo + i], k_pooled[kbase + i], d);
+                }
+                acc += (w[row * p.n_head + h] * p.scale) * max(d, 0.0f);
+            }
+            scores[sbase + pool_i] = acc + pm;
+        }
+    }
+    for (uint j = t; j < p.kv_len; j += ntg) {
+        dst[dbase + j] = -INFINITY;
+    }
+    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+
+    // Phase 2: select top `n_top_pool` pools with score > -inf and expand their cells.
+    for (uint k = 0u; k < p.n_top_pool; ++k) {
+        uint bi = LIDX_INVALID;
+        float bv = -INFINITY;
+        for (uint pool_i = t; pool_i < p.n_pool; pool_i += ntg) {
+            float s = scores[sbase + pool_i];
+            if (!(s > -INFINITY)) continue;
+            if (k > 0u && !ips_ranks_above(prev_idx, prev_val, pool_i, s)) continue;
+            if (bi == LIDX_INVALID || ips_ranks_above(pool_i, s, bi, bv)) {
+                bi = pool_i;
+                bv = s;
+            }
+        }
+        sval[t] = bv;
+        sidx[t] = bi;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint stride = LIDX_NTHREAD / 2u; stride > 0u; stride >>= 1u) {
+            if (t < stride && t + stride < ntg
+                && ips_ranks_above(sidx[t + stride], sval[t + stride], sidx[t], sval[t])) {
+                sval[t] = sval[t + stride];
+                sidx[t] = sidx[t + stride];
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        if (t == 0u) {
+            prev_idx = sidx[0];
+            prev_val = sval[0];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (prev_idx == LIDX_INVALID) break;
+        uint wi = prev_idx;
+        uint pbase = wi * p.kpool;
+        for (uint m = t; m < p.kpool; m += ntg) {
+            uint c = pool_idxs[pbase + m];
+            if (c < causal_end) {
+                dst[dbase + c] = 0.0f;
+            }
+        }
+    }
+
+    // Phase 3: expand per-row own-pool tail cells under the causal bound.
+    if (p.has_tail != 0u) {
+        uint tbase = row * p.kpool;
+        for (uint m = t; m < p.kpool; m += ntg) {
+            uint c = tail_idxs[tbase + m];
+            if (c < causal_end) {
+                dst[dbase + c] = 0.0f;
+            }
+        }
     }
 }

@@ -43,19 +43,17 @@ impl MetalBackend {
         else {
             unreachable!("`run_op` sends only `Op::Mla` here");
         };
-        if sinks.is_some() {
-            return Err(Error::Unsupported(
-                "metal Op::Mla: attention sinks are not yet implemented".into(),
-            ));
-        }
-        if theta == 0.0 {
-            return Err(Error::Unsupported(
-                "metal Op::Mla: unroped MLA (theta == 0) is not yet implemented".into(),
-            ));
-        }
         if let Some(b) = key_bias {
             infr_core::graph::check_score_bias(g, b, rows, kv_len, "Op::Mla key_bias")
                 .map_err(Error::Unsupported)?;
+        }
+        if let Some(sk) = sinks
+            && g.desc(sk).numel() < n_head as usize
+        {
+            return Err(Error::Backend(format!(
+                "metal Op::Mla: sinks length {} < n_head {n_head}",
+                g.desc(sk).numel()
+            )));
         }
         // MLA attention (DeepSeek V2/V3 absorbed form), ported from the Vulkan mla.comp:
         // the kernel reads the K cache in its native f16 (`device const half*`, one half per
@@ -112,12 +110,19 @@ impl MetalBackend {
         // deepseek32's `[rows, kv_len]` additive top-k score mask (`Op::TopkMask`'s
         // output); `None` on deepseek2, which keeps the exact kernel it always took.
         let bkb = key_bias.map(|b| self.ensure_device(r, b)).transpose()?;
-        let bd = self.dev_dst(
-            r,
-            dst,
-            (rows as usize) * (n_head as usize) * (v_head_dim as usize),
-        )?;
-        // MlaParams, byte layout mirrored from recorder.mla's 60-byte push constant.
+        let bsk = sinks
+            .map(|sk| self.weight_buf(sk, CacheUse::NonLinear, g, bindings))
+            .transpose()?;
+        let out_elems = rows
+            .checked_mul(n_head)
+            .and_then(|v| v.checked_mul(v_head_dim))
+            .ok_or_else(|| {
+                Error::Backend(format!(
+                    "metal Op::Mla: output shape overflow ({rows} x {n_head} x {v_head_dim})"
+                ))
+            })? as usize;
+        let bd = self.dev_dst(r, dst, out_elems)?;
+        // MlaParams, byte layout mirrored from `MlaParams` in `shaders/attention.metal`.
         let mut p = rows.to_ne_bytes().to_vec();
         p.extend_from_slice(&kv_len.to_ne_bytes());
         p.extend_from_slice(&n_head.to_ne_bytes());
@@ -133,6 +138,7 @@ impl MetalBackend {
         p.extend_from_slice(&theta.to_ne_bytes());
         p.extend_from_slice(&cache_cap_rows.to_ne_bytes());
         p.extend_from_slice(&canvas_lo.to_ne_bytes());
+        p.extend_from_slice(&u32::from(bsk.is_some()).to_ne_bytes());
         let pso = match (bff.is_some(), bkb.is_some()) {
             (false, false) => self.pipelines.get("mla_f16kv")?,
             (true, false) => self.pipelines.get("mla_f16kv_ff")?,
@@ -147,14 +153,15 @@ impl MetalBackend {
             bwv.as_ref(),
             bd.as_ref(),
         ];
-        // ff then kbias, both after dst — the buffer indices each `mla_f16kv*` entry
-        // point declares.
+        // ff (if any), kbias (if any), then sinks (always bound — reuses `bq` when unused)
+        // after dst, matching the buffer indices each `mla_f16kv*` entry point declares.
         if let Some(bff) = &bff {
             bufs.push(bff.as_ref());
         }
         if let Some(bkb) = &bkb {
             bufs.push(bkb.as_ref());
         }
+        bufs.push(bsk.as_deref().unwrap_or_else(|| bq.as_ref()));
         self.encode_tg_w(r, &pso, &bufs, 1 << 4, &p, threads, 0);
         r.loc[dst.0 as usize] = Loc::Device;
         Ok(())
@@ -284,17 +291,21 @@ impl MetalBackend {
             kv_len,
             top_k,
             block_ratio,
-            pos: _,
+            pos,
             select_tail,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::TopkMask` here");
         };
-        if block_ratio != 1 || select_tail {
-            return Err(Error::Unsupported(format!(
-                "metal Op::TopkMask: block_ratio {block_ratio} / select_tail {select_tail} is \
-                 not yet implemented"
-            )));
+        if block_ratio == 0 {
+            return Err(Error::Unsupported(
+                "metal Op::TopkMask: block_ratio 0 — a key covers at least one position".into(),
+            ));
+        }
+        if block_ratio == 1 && select_tail {
+            return Err(Error::Unsupported(
+                "metal Op::TopkMask: select_tail is only valid when block_ratio > 1".into(),
+            ));
         }
         // Every index the scatter writes must land inside the mask row; the kernel cannot
         // refuse the dispatch and an out-of-range device write is undefined. Same bound
@@ -305,18 +316,44 @@ impl MetalBackend {
                  keys selects nothing; the caller skips it"
             )));
         }
-        if top_k > kv_len {
-            return Err(Error::Unsupported(format!(
-                "metal Op::TopkMask: top_k {top_k} exceeds kv_len {kv_len} — the indices \
-                 cannot all name keys inside the mask row"
-            )));
+        if block_ratio == 1 {
+            if top_k > kv_len {
+                return Err(Error::Unsupported(format!(
+                    "metal Op::TopkMask: top_k {top_k} exceeds kv_len {kv_len} — the indices \
+                     cannot all name keys inside the mask row"
+                )));
+            }
+        } else {
+            let n_blocks = kv_len / block_ratio;
+            if n_blocks == 0 || top_k > n_blocks {
+                return Err(Error::Unsupported(format!(
+                    "metal Op::TopkMask: kv_len {kv_len} with block_ratio {block_ratio} has \
+                     {n_blocks} complete blocks, incompatible with top_k {top_k}"
+                )));
+            }
         }
         let slots = policy::topk_mask_slots(rows, kv_len).map_err(Error::Unsupported)?;
+        let set_threads = rows
+            .checked_mul(top_k)
+            .and_then(|v| v.checked_mul(block_ratio))
+            .ok_or_else(|| {
+                Error::Unsupported(format!(
+                    "metal Op::TopkMask: scatter count overflow ({rows} x {top_k} x {block_ratio})"
+                ))
+            })? as usize;
         let bi = self.ensure_device(r, idx)?;
         let bd = self.dev_dst(r, dst, slots)?;
-        let mut p = rows.to_ne_bytes().to_vec();
-        p.extend_from_slice(&kv_len.to_ne_bytes());
-        p.extend_from_slice(&top_k.to_ne_bytes());
+        let mut p = Vec::with_capacity(24);
+        for w in [
+            rows,
+            kv_len,
+            top_k,
+            block_ratio,
+            pos,
+            u32::from(select_tail),
+        ] {
+            p.extend_from_slice(&w.to_ne_bytes());
+        }
         let fill = self.pipelines.get("topk_mask_fill_f32")?;
         self.encode_w(r, &fill, &[bd.as_ref()], 1, &p, slots);
         let set = self.pipelines.get("topk_mask_set_f32")?;
@@ -326,7 +363,222 @@ impl MetalBackend {
             &[bi.as_ref(), bd.as_ref()],
             1 << 1,
             &p,
-            (rows as usize) * (top_k as usize),
+            set_threads,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    pub(super) fn index_pool(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { g, bindings, r, .. } = cx;
+        let Op::IndexPool {
+            k_cache,
+            pool_idxs,
+            ape,
+            dst,
+            n_pool,
+            kpool,
+            n_embd,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::IndexPool` here");
+        };
+        if kpool == 0 || n_embd == 0 {
+            return Err(Error::Backend(format!(
+                "metal Op::IndexPool: kpool ({kpool}) and n_embd ({n_embd}) must be >= 1"
+            )));
+        }
+        if g.desc(k_cache).dtype != DType::F16 {
+            return Err(Error::Unsupported(format!(
+                "metal Op::IndexPool: f16 k_cache required, got {:?}",
+                g.desc(k_cache).dtype
+            )));
+        }
+        let total = n_pool.checked_mul(n_embd).ok_or_else(|| {
+            Error::Backend(format!(
+                "metal Op::IndexPool: shape overflow ({n_pool} x {n_embd})"
+            ))
+        })? as usize;
+        n_pool.checked_mul(kpool).ok_or_else(|| {
+            Error::Backend(format!(
+                "metal Op::IndexPool: pool_idxs overflow ({n_pool} x {kpool})"
+            ))
+        })?;
+        kpool.checked_mul(n_embd).ok_or_else(|| {
+            Error::Backend(format!(
+                "metal Op::IndexPool: ape overflow ({kpool} x {n_embd})"
+            ))
+        })?;
+        let bd = self.dev_dst(r, dst, total)?;
+        if total == 0 {
+            r.loc[dst.0 as usize] = Loc::Device;
+            return Ok(());
+        }
+        let bcache = metal_buf(
+            bindings
+                .get(k_cache)
+                .expect("metal backend: unbound IndexPool k_cache"),
+        );
+        // `pool_idxs` is a bound i32 Input: read the raw i32 buffer directly rather than
+        // `ensure_device`, which would upload the f32-widened host mirror.
+        let bp = metal_buf(bindings.get(pool_idxs).ok_or_else(|| {
+            Error::Unsupported("metal Op::IndexPool: pool_idxs must be a bound i32 input".into())
+        })?);
+        let bape = self.weight_buf(ape, CacheUse::NonLinear, g, bindings)?;
+        let row_w = 2 * (n_embd as usize);
+        let cap_rows = u32::try_from(g.desc(k_cache).numel() / row_w).unwrap_or(u32::MAX);
+        let mut p = Vec::with_capacity(16);
+        for w in [n_pool, kpool, n_embd, cap_rows] {
+            p.extend_from_slice(&w.to_ne_bytes());
+        }
+        let pso = self.pipelines.get("index_pool_f16kv")?;
+        self.encode_w(
+            r,
+            &pso,
+            &[&bcache.raw, &bp.raw, bape.as_ref(), bd.as_ref()],
+            1 << 3,
+            &p,
+            total,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
+    pub(super) fn index_pool_select(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { bindings, r, .. } = cx;
+        let Op::IndexPoolSelect {
+            q,
+            k_pooled,
+            weights,
+            pool_mask,
+            pool_idxs,
+            tail_idxs,
+            dst,
+            rows,
+            kv_len,
+            n_pool,
+            kpool,
+            n_head,
+            head_dim,
+            n_top_pool,
+            scale,
+            pos,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::IndexPoolSelect` here");
+        };
+        if n_pool == 0
+            || kpool == 0
+            || n_head == 0
+            || head_dim == 0
+            || kv_len == 0
+            || n_top_pool == 0
+        {
+            return Err(Error::Backend(
+                "metal Op::IndexPoolSelect: invalid zero dimension".into(),
+            ));
+        }
+        if n_top_pool > n_pool {
+            return Err(Error::Backend(format!(
+                "metal Op::IndexPoolSelect: n_top_pool ({n_top_pool}) exceeds n_pool ({n_pool})"
+            )));
+        }
+        let score_elems = rows.checked_mul(n_pool).ok_or_else(|| {
+            Error::Backend(format!(
+                "metal Op::IndexPoolSelect: score scratch overflow ({rows} x {n_pool})"
+            ))
+        })? as usize;
+        let dst_elems = rows.checked_mul(kv_len).ok_or_else(|| {
+            Error::Backend(format!(
+                "metal Op::IndexPoolSelect: dst overflow ({rows} x {kv_len})"
+            ))
+        })? as usize;
+        rows.checked_mul(n_head)
+            .and_then(|v| v.checked_mul(head_dim))
+            .ok_or_else(|| {
+                Error::Backend(format!(
+                    "metal Op::IndexPoolSelect: q overflow ({rows} x {n_head} x {head_dim})"
+                ))
+            })?;
+        n_pool.checked_mul(head_dim).ok_or_else(|| {
+            Error::Backend(format!(
+                "metal Op::IndexPoolSelect: k_pooled overflow ({n_pool} x {head_dim})"
+            ))
+        })?;
+        n_pool.checked_mul(kpool).ok_or_else(|| {
+            Error::Backend(format!(
+                "metal Op::IndexPoolSelect: pool_idxs overflow ({n_pool} x {kpool})"
+            ))
+        })?;
+        if tail_idxs.is_some() {
+            rows.checked_mul(kpool).ok_or_else(|| {
+                Error::Backend(format!(
+                    "metal Op::IndexPoolSelect: tail_idxs overflow ({rows} x {kpool})"
+                ))
+            })?;
+        }
+        let bd = self.dev_dst(r, dst, dst_elems)?;
+        if rows == 0 {
+            r.loc[dst.0 as usize] = Loc::Device;
+            return Ok(());
+        }
+        let bq = self.ensure_device(r, q)?;
+        let bk = self.ensure_device(r, k_pooled)?;
+        let bw = self.ensure_device(r, weights)?;
+        let bpm = self.ensure_device(r, pool_mask)?;
+        let bp = metal_buf(bindings.get(pool_idxs).ok_or_else(|| {
+            Error::Unsupported(
+                "metal Op::IndexPoolSelect: pool_idxs must be a bound i32 input".into(),
+            )
+        })?);
+        let bt = match tail_idxs {
+            Some(tid) => {
+                &metal_buf(bindings.get(tid).ok_or_else(|| {
+                    Error::Unsupported(
+                        "metal Op::IndexPoolSelect: tail_idxs must be a bound i32 input".into(),
+                    )
+                })?)
+                .raw
+            }
+            None => &bp.raw,
+        };
+        let bs = self.scratch_buf(score_elems, 24)?;
+        let mut p = Vec::with_capacity(40);
+        for w in [
+            rows,
+            kv_len,
+            n_pool,
+            kpool,
+            n_head,
+            head_dim,
+            n_top_pool,
+            scale.to_bits(),
+            pos,
+            u32::from(tail_idxs.is_some()),
+        ] {
+            p.extend_from_slice(&w.to_ne_bytes());
+        }
+        let pso = self.pipelines.get("index_pool_select_f32")?;
+        let tgw = 256
+            .min(pso.max_total_threads_per_threadgroup() as usize)
+            .max(1);
+        self.encode_tg_w(
+            r,
+            &pso,
+            &[
+                bq.as_ref(),
+                bk.as_ref(),
+                bw.as_ref(),
+                bpm.as_ref(),
+                &bp.raw,
+                bt,
+                bs.as_ref(),
+                bd.as_ref(),
+            ],
+            (1 << 6) | (1 << 7),
+            &p,
+            (rows as usize) * tgw,
+            tgw,
         );
         r.loc[dst.0 as usize] = Loc::Device;
         Ok(())

@@ -638,17 +638,17 @@ impl MetalBackend {
             Op::GaussianTopk { .. } => self.gaussian_topk(cx, op),
             Op::MatchMagnitude { .. } => self.match_magnitude(cx, op),
             Op::AltupPredict { .. } => self.altup_predict(cx, op),
-            Op::IndexPool { .. }
-            | Op::IndexPoolSelect { .. }
-            | Op::LightningIndexerCand { .. }
-            | Op::Kda { .. }
-            | Op::MsaIndexer { .. }
-            | Op::MsaAttention { .. }
-            | Op::Ssmax { .. }
-            | Op::AttnRes { .. } => Err(Error::Unsupported(format!(
-                "Metal Op::{} is not yet implemented",
-                op.kind()
-            ))),
+            Op::IndexPool { .. } => self.index_pool(cx, op),
+            Op::IndexPoolSelect { .. } => self.index_pool_select(cx, op),
+            Op::Kda { .. } => self.kda(cx, op),
+            Op::Ssmax { .. } => self.ssmax(cx, op),
+            Op::AttnRes { .. } => self.attn_res(cx, op),
+            Op::LightningIndexerCand { .. } | Op::MsaIndexer { .. } | Op::MsaAttention { .. } => {
+                Err(Error::Unsupported(format!(
+                    "Metal Op::{} is not yet implemented",
+                    op.kind()
+                )))
+            }
             Op::CompressPool { .. } => self.compress_pool(cx, op),
             Op::GatherRows { .. } => self.gather_rows(cx, op),
             Op::MoeSharedExpertAdd { .. } => self.moe_shared_expert_add(cx, op),

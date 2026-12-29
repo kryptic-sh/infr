@@ -327,11 +327,12 @@ pub const KIMI_LINEAR: &str = "kimi-linear";
 /// `ssm_g`, optional `kda.gate_lower_bound`) interleaved with NoPE-only MLA layers (optional Q-LoRA
 /// and optional sigmoid `attn_gate`), cross-layer residual attention (`attn_res.block_size`),
 /// LatentMoE (`expert_latent_length` with optional `ffn_routed_norm`) + optional shared expert, and
-/// `situ` FFN activation everywhere. Runs on CPU only. `llama.cpp: src/models/kimi-k3.cpp`.
+/// `situ` FFN activation everywhere. Runs on CPU, Vulkan, and Metal.
+/// `llama.cpp: src/models/kimi-k3.cpp`.
 pub const KIMI_K3: &str = "kimi-k3";
 /// Moonshot Kimi-K3.1 Pro (`kimi-k31`): [`KIMI_K3`] plus unroped DSA lightning indexer on full
-/// MLA layers with `attention.indexer.types` full/shared mask reuse. Runs on CPU only.
-/// `llama.cpp: src/models/kimi-k31.cpp`.
+/// MLA layers with `attention.indexer.types` full/shared mask reuse. Runs on CPU, Vulkan, and
+/// Metal. `llama.cpp: src/models/kimi-k31.cpp`.
 pub const KIMI_K31: &str = "kimi-k31";
 /// Z.ai GLM-5 / GLM-5.2 (`glm-dsa`): DeepSeek2-style absorbed MLA with mandatory `q_lora_rank`,
 /// NORM-paired DeepSeek Sparse Attention (DSA) lightning indexer (`attention.indexer.*`) with
@@ -429,7 +430,7 @@ pub const BAILINGMOE2: &str = "bailingmoe2";
 /// (`expert_gating_func`, `exp_probs_b.bias`, optional `expert_weights_norm` /
 /// `expert_weights_scale`) + ungated shared SwiGLU expert (`expert_shared_count`, optional
 /// `expert_shared_feed_forward_length`), optional `output.weight` tied to `token_embd.weight`, and
-/// skipped trailing NextN/MTP blocks (`nextn_predict_layers`). Runs on CPU only.
+/// skipped trailing NextN/MTP blocks (`nextn_predict_layers`). Runs on CPU, Vulkan, and Metal.
 /// `llama.cpp: src/models/bailingmoe3.cpp`.
 pub const BAILINGMOE3: &str = "bailingmoe3";
 /// RedNote dots.llm1 (`dots1`): GQA/MHA attention (`create_tensor_qkv`, sizing K/V projections by
@@ -607,7 +608,7 @@ pub const POCKETTTS: &str = "pockettts";
 /// `output_res_score`), leading dense SiLU blocks (`leading_dense_block_count`) + LatentMoE
 /// (`ffn_latent_down`, `ffn_latent_up`, `exp_probs_b.bias`, weightless RMSNorm router input,
 /// `SoftmaxWeight` top-k-then-softmax gating), and `output` tied to `token_embd.weight`. Runs on
-/// CPU and Vulkan (Metal and EP refused). `llama.cpp: src/models/zonos3.cpp`.
+/// CPU, Vulkan, and Metal. `llama.cpp: src/models/zonos3.cpp`.
 pub const ZONOS3: &str = "zonos3";
 /// Kokoro (`kokoro`): PL-BERT / ALBERT phoneme encoder backbone for Kokoro TTS with bottleneck
 /// token/position embeddings (`position_embd.weight` width `n_embd_tok <= n_embd`,

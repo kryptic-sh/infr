@@ -1069,4 +1069,72 @@ impl MetalBackend {
         r.loc[dst.0 as usize] = Loc::Device;
         Ok(())
     }
+
+    pub(super) fn attn_res(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        const ATTN_RES_MAX_SOURCES: u32 = 1024;
+        let RunCtx { g, bindings, r, .. } = cx;
+        let Op::AttnRes {
+            bank,
+            cur,
+            score_w,
+            dst,
+            rows,
+            n_ckpt,
+            n_embd,
+            eps,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::AttnRes` here");
+        };
+        if n_ckpt == 0 || n_embd == 0 {
+            return Err(Error::Backend(format!(
+                "metal Op::AttnRes: n_ckpt ({n_ckpt}) and n_embd ({n_embd}) must be >= 1"
+            )));
+        }
+        if n_ckpt >= ATTN_RES_MAX_SOURCES {
+            return Err(Error::Unsupported(format!(
+                "metal Op::AttnRes: n_ckpt ({n_ckpt}) must be < {ATTN_RES_MAX_SOURCES}"
+            )));
+        }
+        n_ckpt
+            .checked_mul(rows)
+            .and_then(|v| v.checked_mul(n_embd))
+            .ok_or_else(|| {
+                Error::Backend(format!(
+                    "metal Op::AttnRes: bank size overflow ({n_ckpt} x {rows} x {n_embd})"
+                ))
+            })?;
+        let need_cur = rows.checked_mul(n_embd).ok_or_else(|| {
+            Error::Backend(format!(
+                "metal Op::AttnRes: cur size overflow ({rows} x {n_embd})"
+            ))
+        })? as usize;
+        let bd = self.dev_dst(r, dst, need_cur)?;
+        if rows == 0 {
+            r.loc[dst.0 as usize] = Loc::Device;
+            return Ok(());
+        }
+        let bb = self.ensure_device(r, bank)?;
+        let bc = self.ensure_device(r, cur)?;
+        let bw = self.weight_buf(score_w, CacheUse::NonLinear, g, bindings)?;
+        let mut p = Vec::with_capacity(16);
+        for w in [rows, n_ckpt, n_embd, eps.to_bits()] {
+            p.extend_from_slice(&w.to_ne_bytes());
+        }
+        let pso = self.pipelines.get("attn_res_f32")?;
+        let tgw = 256
+            .min(pso.max_total_threads_per_threadgroup() as usize)
+            .max(1);
+        self.encode_tg_w(
+            r,
+            &pso,
+            &[bb.as_ref(), bc.as_ref(), bw.as_ref(), bd.as_ref()],
+            1 << 3,
+            &p,
+            (rows as usize) * tgw,
+            tgw,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
 }

@@ -53,13 +53,13 @@ fn check_backend_support(be_name: &str, allow_metal: bool, arch: &str) -> AResul
 /// Refuse an architecture on backends where it is not yet implemented (`step35` runs on all
 /// backends; `qwen2vl`, `paddleocr`, `deepseek2-ocr`, `qwen3vl` / `qwen3vlmoe`, `qwen3tts`,
 /// `qwen3next`, `hunyuan_vl`, `moshi`, `pockettts`, `kokoro`, `cohere2` / `cohere2moe`,
-/// `bailingmoe2`, `dots1`, `dots3note`, `minicpm5_moe`, `afmoe`, `mellum`, `apertus`, `lfm2` /
-/// `lfm2moe`, `falcon-h1`, `granitehybrid`, `plamo2`, `nemotron_h` / `nemotron_h_moe`,
-/// `nomic-bert` / `nomic-bert-moe`, `modern-bert`, `jina-bert-v2`, `jina-bert-v3`,
-/// `gemma-embedding`, `gemma-embedding2`, `llama-embed`, `dream`, `llada`, `llada-moe`, `eagle3`,
-/// `dflash`, `gemma4-assistant`, and `gemma3n` run on CPU, Vulkan, and Metal and are refused on
-/// EP; `deepseek41`, `qwen4exp`, `mistral-large4`, `hy_v4`, `hy_v4_flash`, `kimi-linear`,
-/// `kimi-k3`, `kimi-k31`, `minimax-m3`, `glm5-next`, `bailingmoe3`, and `zonos3` run on CPU and
+/// `bailingmoe2`, `bailingmoe3`, `dots1`, `dots3note`, `minicpm5_moe`, `afmoe`, `mellum`,
+/// `apertus`, `lfm2` / `lfm2moe`, `falcon-h1`, `granitehybrid`, `plamo2`, `nemotron_h` /
+/// `nemotron_h_moe`, `nomic-bert` / `nomic-bert-moe`, `modern-bert`, `jina-bert-v2`,
+/// `jina-bert-v3`, `gemma-embedding`, `gemma-embedding2`, `llama-embed`, `dream`, `llada`,
+/// `llada-moe`, `eagle3`, `dflash`, `gemma4-assistant`, `gemma3n`, `mistral-large4`, `hy_v4`,
+/// `hy_v4_flash`, `qwen4exp`, `kimi-linear`, `glm5-next`, `zonos3`, `kimi-k3`, and `kimi-k31` run
+/// on CPU, Vulkan, and Metal and are refused on EP; `deepseek41` and `minimax-m3` run on CPU and
 /// Vulkan and are refused on Metal and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.kokoro {
@@ -78,7 +78,7 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
         check_backend_support(be_name, true, crate::arch::DEEPSEEK2_OCR)?;
     }
     if c.zonos3 {
-        check_backend_support(be_name, false, crate::arch::ZONOS3)?;
+        check_backend_support(be_name, true, crate::arch::ZONOS3)?;
     }
     if c.qwen3tts {
         check_backend_support(be_name, true, crate::arch::QWEN3TTS)?;
@@ -164,11 +164,8 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.bailingmoe2 {
         check_backend_support(be_name, true, crate::arch::BAILINGMOE2)?;
     }
-    if c.bailingmoe3 && !matches!(be_name, "cpu" | "vulkan") {
-        return Err(anyhow!(
-            "arch={} on the {be_name} backend is not yet implemented (CPU and Vulkan only)",
-            crate::arch::BAILINGMOE3
-        ));
+    if c.bailingmoe3 {
+        check_backend_support(be_name, true, crate::arch::BAILINGMOE3)?;
     }
     if c.dots1 {
         check_backend_support(be_name, true, crate::arch::DOTS1)?;
@@ -193,28 +190,20 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             "arch=deepseek41 on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
-    if c.qwen4exp && !matches!(be_name, "cpu" | "vulkan") {
-        return Err(anyhow!(
-            "arch=qwen4exp on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
-        ));
+    if c.qwen4exp {
+        check_backend_support(be_name, true, crate::arch::QWEN4EXP)?;
     }
     if c.qwen3next {
         check_backend_support(be_name, true, crate::arch::QWEN3NEXT)?;
     }
-    if c.hy_v4 && !matches!(be_name, "cpu" | "vulkan") {
-        return Err(anyhow!(
-            "arch=hy_v4 on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
-        ));
+    if c.hy_v4 {
+        check_backend_support(be_name, true, crate::arch::HY_V4)?;
     }
-    if c.hy_v4_flash && !matches!(be_name, "cpu" | "vulkan") {
-        return Err(anyhow!(
-            "arch=hy_v4_flash on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
-        ));
+    if c.hy_v4_flash {
+        check_backend_support(be_name, true, crate::arch::HY_V4_FLASH)?;
     }
-    if c.mistral_large4 && !matches!(be_name, "cpu" | "vulkan") {
-        return Err(anyhow!(
-            "arch=mistral-large4 on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
-        ));
+    if c.mistral_large4 {
+        check_backend_support(be_name, true, crate::arch::MISTRAL_LARGE4)?;
     }
     if c.nemotron_h {
         let arch = if c.moe.is_some() {
@@ -224,26 +213,24 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
         };
         check_backend_support(be_name, true, arch)?;
     }
-    if c.kimi_linear && !matches!(be_name, "cpu" | "vulkan") {
-        return Err(anyhow!(
-            "arch=kimi-linear on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
-        ));
+    if c.kimi_linear {
+        check_backend_support(be_name, true, crate::arch::KIMI_LINEAR)?;
     }
     if c.minimax_m3 && !matches!(be_name, "cpu" | "vulkan") {
         return Err(anyhow!(
             "arch=minimax-m3 on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
-    if c.glm5_next && !matches!(be_name, "cpu" | "vulkan") {
-        return Err(anyhow!(
-            "arch=glm5-next on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
-        ));
+    if c.glm5_next {
+        check_backend_support(be_name, true, crate::arch::GLM5_NEXT)?;
     }
-    if c.kimi_k3 && !matches!(be_name, "cpu" | "vulkan") {
-        return Err(anyhow!(
-            "arch={} on the {be_name} backend is not yet implemented (CPU and Vulkan only)",
-            if c.kimi_k31 { "kimi-k31" } else { "kimi-k3" }
-        ));
+    if c.kimi_k3 {
+        let arch = if c.kimi_k31 {
+            crate::arch::KIMI_K31
+        } else {
+            crate::arch::KIMI_K3
+        };
+        check_backend_support(be_name, true, arch)?;
     }
     refuse_unimplemented_arch(c)
 }
@@ -399,22 +386,21 @@ mod tests {
     }
 
     #[test]
-    fn mistral_large4_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
+    fn mistral_large4_allows_cpu_vulkan_metal_and_refuses_ep() {
         let cfg = Config {
             mistral_large4: true,
             ..Config::default()
         };
-        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
-        assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
-        for be in ["metal", "expert_parallel"] {
-            let err = refuse_unimplemented_arch_on(&cfg, be)
-                .expect_err("metal/EP backend must refuse mistral-large4")
-                .to_string();
-            assert!(
-                err.contains("mistral-large4") && err.contains("CPU and Vulkan only"),
-                "{be}: {err}"
-            );
+        for be in ["cpu", "vulkan", "metal"] {
+            assert!(refuse_unimplemented_arch_on(&cfg, be).is_ok(), "{be}");
         }
+        let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
+            .expect_err("EP backend must refuse mistral-large4")
+            .to_string();
+        assert!(
+            err.contains("mistral-large4") && err.contains("CPU, Vulkan, and Metal only"),
+            "expert_parallel: {err}"
+        );
     }
 
     #[test]
@@ -477,102 +463,100 @@ mod tests {
     }
 
     #[test]
-    fn hy_v4_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
+    fn hy_v4_allows_cpu_vulkan_metal_and_refuses_ep() {
         let cfg = Config {
             hy_v4: true,
             ..Config::default()
         };
-        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
-        assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
-        for be in ["metal", "expert_parallel"] {
-            let err = refuse_unimplemented_arch_on(&cfg, be)
-                .expect_err("metal/EP backend must refuse hy_v4")
-                .to_string();
-            assert!(
-                err.contains("hy_v4") && err.contains("CPU and Vulkan only"),
-                "{be}: {err}"
-            );
+        for be in ["cpu", "vulkan", "metal"] {
+            assert!(refuse_unimplemented_arch_on(&cfg, be).is_ok(), "{be}");
         }
+        let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
+            .expect_err("EP backend must refuse hy_v4")
+            .to_string();
+        assert!(
+            err.contains("hy_v4") && err.contains("CPU, Vulkan, and Metal only"),
+            "expert_parallel: {err}"
+        );
     }
 
     #[test]
-    fn hy_v4_flash_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
+    fn hy_v4_flash_allows_cpu_vulkan_metal_and_refuses_ep() {
         let cfg = Config {
             hy_v4_flash: true,
             ..Config::default()
         };
-        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
-        assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
-        for be in ["metal", "expert_parallel"] {
-            let err = refuse_unimplemented_arch_on(&cfg, be)
-                .expect_err("metal/EP backend must refuse hy_v4_flash")
-                .to_string();
-            assert!(
-                err.contains("hy_v4_flash") && err.contains("CPU and Vulkan only"),
-                "{be}: {err}"
-            );
+        for be in ["cpu", "vulkan", "metal"] {
+            assert!(refuse_unimplemented_arch_on(&cfg, be).is_ok(), "{be}");
         }
+        let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
+            .expect_err("EP backend must refuse hy_v4_flash")
+            .to_string();
+        assert!(
+            err.contains("hy_v4_flash") && err.contains("CPU, Vulkan, and Metal only"),
+            "expert_parallel: {err}"
+        );
     }
 
     #[test]
-    fn kimi_linear_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
+    fn kimi_linear_allows_cpu_vulkan_metal_and_refuses_ep() {
         let cfg = Config {
             kimi_linear: true,
             ..Config::default()
         };
-        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
-        assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
-        for be in ["metal", "expert_parallel"] {
-            let err = refuse_unimplemented_arch_on(&cfg, be)
-                .expect_err("metal/EP backend must refuse kimi-linear")
-                .to_string();
-            assert!(
-                err.contains("kimi-linear") && err.contains("CPU and Vulkan only"),
-                "{be}: {err}"
-            );
+        for be in ["cpu", "vulkan", "metal"] {
+            assert!(refuse_unimplemented_arch_on(&cfg, be).is_ok(), "{be}");
         }
+        let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
+            .expect_err("EP backend must refuse kimi-linear")
+            .to_string();
+        assert!(
+            err.contains("kimi-linear") && err.contains("CPU, Vulkan, and Metal only"),
+            "expert_parallel: {err}"
+        );
     }
 
     #[test]
-    fn glm5_next_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
+    fn glm5_next_allows_cpu_vulkan_metal_and_refuses_ep() {
         let cfg = Config {
             glm5_next: true,
             hc_mult: 4,
             hc_sinkhorn_iters: 4,
             ..Config::default()
         };
-        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
-        assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
-        for be in ["metal", "expert_parallel"] {
-            let err = refuse_unimplemented_arch_on(&cfg, be)
-                .expect_err("metal/EP backend must refuse glm5-next")
-                .to_string();
-            assert!(
-                err.contains("glm5-next") && err.contains("CPU and Vulkan only"),
-                "{be}: {err}"
-            );
+        for be in ["cpu", "vulkan", "metal"] {
+            assert!(refuse_unimplemented_arch_on(&cfg, be).is_ok(), "{be}");
         }
+        let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
+            .expect_err("EP backend must refuse glm5-next")
+            .to_string();
+        assert!(
+            err.contains("glm5-next") && err.contains("CPU, Vulkan, and Metal only"),
+            "expert_parallel: {err}"
+        );
     }
 
     #[test]
-    fn kimi_k3_and_kimi_k31_allow_cpu_and_vulkan_and_refuse_metal_and_ep() {
+    fn kimi_k3_and_kimi_k31_allow_cpu_vulkan_metal_and_refuse_ep() {
         for (name, k31) in [("kimi-k3", false), ("kimi-k31", true)] {
             let cfg = Config {
                 kimi_k3: true,
                 kimi_k31: k31,
                 ..Config::default()
             };
-            assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
-            assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
-            for be in ["metal", "expert_parallel"] {
-                let err = refuse_unimplemented_arch_on(&cfg, be)
-                    .expect_err("metal/EP backend must refuse kimi-k3/kimi-k31")
-                    .to_string();
+            for be in ["cpu", "vulkan", "metal"] {
                 assert!(
-                    err.contains(name) && err.contains("CPU and Vulkan only"),
-                    "{be}: {err}"
+                    refuse_unimplemented_arch_on(&cfg, be).is_ok(),
+                    "{name} on {be}"
                 );
             }
+            let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
+                .expect_err("EP backend must refuse kimi-k3/kimi-k31")
+                .to_string();
+            assert!(
+                err.contains(name) && err.contains("CPU, Vulkan, and Metal only"),
+                "{name} on expert_parallel: {err}"
+            );
         }
     }
 
@@ -617,23 +601,21 @@ mod tests {
     }
 
     #[test]
-    fn qwen4exp_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
+    fn qwen4exp_allows_cpu_vulkan_metal_and_refuses_ep() {
         let cfg = Config {
             qwen4exp: true,
             ..Config::default()
         };
-        for be in ["cpu", "vulkan"] {
+        for be in ["cpu", "vulkan", "metal"] {
             assert!(refuse_unimplemented_arch_on(&cfg, be).is_ok(), "{be}");
         }
-        for be in ["metal", "expert_parallel"] {
-            let err = refuse_unimplemented_arch_on(&cfg, be)
-                .expect_err("metal and ep must refuse qwen4exp")
-                .to_string();
-            assert!(
-                err.contains("qwen4exp") && err.contains("CPU and Vulkan only"),
-                "{be}: {err}"
-            );
-        }
+        let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
+            .expect_err("EP backend must refuse qwen4exp")
+            .to_string();
+        assert!(
+            err.contains("qwen4exp") && err.contains("CPU, Vulkan, and Metal only"),
+            "expert_parallel: {err}"
+        );
     }
 
     #[test]
@@ -818,22 +800,21 @@ mod tests {
     }
 
     #[test]
-    fn bailingmoe3_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
+    fn bailingmoe3_allows_cpu_vulkan_metal_and_refuses_ep() {
         let cfg = Config {
             bailingmoe3: true,
             ..Config::default()
         };
-        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
-        assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
-        for be in ["metal", "expert_parallel"] {
-            let err = refuse_unimplemented_arch_on(&cfg, be)
-                .expect_err("metal/EP backend must refuse bailingmoe3")
-                .to_string();
-            assert!(
-                err.contains("bailingmoe3") && err.contains("CPU and Vulkan only"),
-                "bailingmoe3 on {be}: {err}"
-            );
+        for be in ["cpu", "vulkan", "metal"] {
+            assert!(refuse_unimplemented_arch_on(&cfg, be).is_ok(), "{be}");
         }
+        let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
+            .expect_err("EP backend must refuse bailingmoe3")
+            .to_string();
+        assert!(
+            err.contains("bailingmoe3") && err.contains("CPU, Vulkan, and Metal only"),
+            "bailingmoe3 on expert_parallel: {err}"
+        );
     }
 
     #[test]
@@ -1229,22 +1210,23 @@ mod tests {
     }
 
     #[test]
-    fn zonos3_allows_cpu_and_vulkan_and_refuses_metal_and_ep() {
+    fn zonos3_allows_cpu_vulkan_metal_and_refuses_ep() {
         let cfg = Config {
             zonos3: true,
             ..Config::default()
         };
-        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
-        assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
-        for be in ["metal", "expert_parallel"] {
-            let err = refuse_unimplemented_arch_on(&cfg, be)
-                .expect_err("metal/EP backend must refuse zonos3")
-                .to_string();
-            assert!(
-                err.contains("zonos3") && err.contains("CPU and Vulkan only") && err.contains(be),
-                "zonos3 on {be}: {err}"
-            );
+        for be in ["cpu", "vulkan", "metal"] {
+            assert!(refuse_unimplemented_arch_on(&cfg, be).is_ok(), "{be}");
         }
+        let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
+            .expect_err("EP backend must refuse zonos3")
+            .to_string();
+        assert!(
+            err.contains("zonos3")
+                && err.contains("CPU, Vulkan, and Metal only")
+                && err.contains("expert_parallel"),
+            "zonos3 on expert_parallel: {err}"
+        );
     }
 
     #[test]

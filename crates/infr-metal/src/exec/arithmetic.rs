@@ -202,6 +202,61 @@ impl MetalBackend {
         Ok(())
     }
 
+    pub(super) fn ssmax(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { g, bindings, r, .. } = cx;
+        let Op::Ssmax {
+            x,
+            s,
+            b,
+            dst,
+            rows,
+            n_head,
+            head_dim,
+            pos,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::Ssmax` here");
+        };
+        if g.desc(s).numel() < n_head as usize || g.desc(b).numel() < n_head as usize {
+            return Err(Error::Backend(format!(
+                "metal Op::Ssmax: s/b lengths ({}, {}) short of n_head {n_head}",
+                g.desc(s).numel(),
+                g.desc(b).numel()
+            )));
+        }
+        let total = rows
+            .checked_mul(n_head)
+            .and_then(|v| v.checked_mul(head_dim))
+            .ok_or_else(|| {
+                Error::Backend(format!(
+                    "metal Op::Ssmax: shape overflow ({rows} x {n_head} x {head_dim})"
+                ))
+            })?;
+        let bd = self.dev_dst(r, dst, total as usize)?;
+        if total == 0 {
+            r.loc[dst.0 as usize] = Loc::Device;
+            return Ok(());
+        }
+        let bx = self.ensure_device(r, x)?;
+        let bs = self.weight_buf(s, CacheUse::NonLinear, g, bindings)?;
+        let bb = self.weight_buf(b, CacheUse::NonLinear, g, bindings)?;
+        let mut p = Vec::with_capacity(16);
+        for w in [n_head, head_dim, total, pos] {
+            p.extend_from_slice(&w.to_ne_bytes());
+        }
+        let pso = self.pipelines.get("ssmax_f32")?;
+        self.encode_w(
+            r,
+            &pso,
+            &[bx.as_ref(), bs.as_ref(), bb.as_ref(), bd.as_ref()],
+            1 << 3,
+            &p,
+            total as usize,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(())
+    }
+
     fn unary_act(
         &self,
         r: &mut Resident,

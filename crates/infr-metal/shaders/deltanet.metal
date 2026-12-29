@@ -425,3 +425,224 @@ kernel void mamba2_f32(device const float* x       [[buffer(0)]],
         }
     }
 }
+
+// ---- Kimi Delta Attention (Op::Kda) per-key-dim decay recurrence, ON DEVICE.
+// One simdgroup (32 lanes) per (value-head h, value-dim d). For head_k <= 128 the entire state
+// column S[:, d] stays register-resident (4 elements per lane) across all rows; for head_k > 128
+// it streams in 32-lane tiles through the bound state buffer. Zero threadgroup memory, zero
+// barriers — only simd_sum reductions. Supports optional gate_lower_bound and packed src_stride.
+static inline float kda_log_decay(float z, float ac, uint has_lb, float lb) {
+    if (has_lb != 0u) {
+        return lb * (1.0f / (1.0f + exp(ac * z)));
+    }
+    float sp = max(z, 0.0f) + log(1.0f + exp(-fabs(z)));
+    return ac * sp;
+}
+
+struct KdaParams {
+    uint rows;
+    uint nv;
+    uint nk;
+    uint kd;
+    uint vd;
+    float eps;
+    uint has_lb;
+    float lb;
+    uint src_stride;
+};
+
+kernel void kda_f32(device const float* q       [[buffer(0)]],
+                    device const float* k       [[buffer(1)]],
+                    device const float* v       [[buffer(2)]],
+                    device const float* b       [[buffer(3)]],
+                    device const float* a       [[buffer(4)]],
+                    device const float* a_coef  [[buffer(5)]],
+                    device const float* dt_bias [[buffer(6)]],
+                    device float*       state   [[buffer(7)]],
+                    device float*       dst     [[buffer(8)]],
+                    constant KdaParams& p       [[buffer(9)]],
+                    uint tgpig [[threadgroup_position_in_grid]],
+                    uint lane  [[thread_index_in_simdgroup]]) {
+    uint idx = tgpig;
+    if (idx >= p.nv * p.vd) return;
+    uint h = idx / p.vd;
+    uint d = idx - h * p.vd;
+    uint kh_idx = h % p.nk;
+    float ac = a_coef[h];
+    float qscale = rsqrt((float)p.kd);
+    ulong sbase = (ulong)h * p.kd * p.vd;
+    ulong dtbase = (ulong)h * p.kd;
+    device const float* k_src = (p.src_stride > 0u) ? q : k;
+    device const float* v_src = (p.src_stride > 0u) ? q : v;
+
+    if (p.kd <= 128u) {
+        float s0 = (lane < p.kd) ? state[sbase + (ulong)lane * p.vd + d] : 0.0f;
+        float s1 = (lane + 32u < p.kd) ? state[sbase + (ulong)(lane + 32u) * p.vd + d] : 0.0f;
+        float s2 = (lane + 64u < p.kd) ? state[sbase + (ulong)(lane + 64u) * p.vd + d] : 0.0f;
+        float s3 = (lane + 96u < p.kd) ? state[sbase + (ulong)(lane + 96u) * p.vd + d] : 0.0f;
+
+        for (uint t = 0u; t < p.rows; t++) {
+            ulong qbase, kbase, vbase;
+            if (p.src_stride > 0u) {
+                ulong ro = (ulong)t * p.src_stride;
+                qbase = ro + (ulong)kh_idx * p.kd;
+                kbase = ro + (ulong)p.nk * p.kd + (ulong)kh_idx * p.kd;
+                vbase = ro + (ulong)2u * p.nk * p.kd + (ulong)h * p.vd;
+            } else {
+                qbase = (ulong)t * p.nk * p.kd + (ulong)kh_idx * p.kd;
+                kbase = qbase;
+                vbase = (ulong)t * p.nv * p.vd + (ulong)h * p.vd;
+            }
+            ulong abase = (ulong)t * p.nv * p.kd + dtbase;
+
+            float q0 = 0.0f, q1 = 0.0f, q2 = 0.0f, q3 = 0.0f;
+            float k0 = 0.0f, k1 = 0.0f, k2 = 0.0f, k3 = 0.0f;
+            float sq = 0.0f, sk = 0.0f;
+            if (lane < p.kd) {
+                q0 = q[qbase + lane];
+                k0 = k_src[kbase + lane];
+                sq += q0 * q0;
+                sk += k0 * k0;
+            }
+            if (lane + 32u < p.kd) {
+                uint i = lane + 32u;
+                q1 = q[qbase + i];
+                k1 = k_src[kbase + i];
+                sq += q1 * q1;
+                sk += k1 * k1;
+            }
+            if (lane + 64u < p.kd) {
+                uint i = lane + 64u;
+                q2 = q[qbase + i];
+                k2 = k_src[kbase + i];
+                sq += q2 * q2;
+                sk += k2 * k2;
+            }
+            if (lane + 96u < p.kd) {
+                uint i = lane + 96u;
+                q3 = q[qbase + i];
+                k3 = k_src[kbase + i];
+                sq += q3 * q3;
+                sk += k3 * k3;
+            }
+            float qn = sqrt(simd_sum(sq) + p.eps);
+            float kn = sqrt(simd_sum(sk) + p.eps);
+
+            float s_k = 0.0f;
+            if (lane < p.kd) {
+                q0 /= qn;
+                k0 /= kn;
+                float z = a[abase + lane] + dt_bias[dtbase + lane];
+                s0 *= exp(kda_log_decay(z, ac, p.has_lb, p.lb));
+                s_k += k0 * s0;
+            }
+            if (lane + 32u < p.kd) {
+                uint i = lane + 32u;
+                q1 /= qn;
+                k1 /= kn;
+                float z = a[abase + i] + dt_bias[dtbase + i];
+                s1 *= exp(kda_log_decay(z, ac, p.has_lb, p.lb));
+                s_k += k1 * s1;
+            }
+            if (lane + 64u < p.kd) {
+                uint i = lane + 64u;
+                q2 /= qn;
+                k2 /= kn;
+                float z = a[abase + i] + dt_bias[dtbase + i];
+                s2 *= exp(kda_log_decay(z, ac, p.has_lb, p.lb));
+                s_k += k2 * s2;
+            }
+            if (lane + 96u < p.kd) {
+                uint i = lane + 96u;
+                q3 /= qn;
+                k3 /= kn;
+                float z = a[abase + i] + dt_bias[dtbase + i];
+                s3 *= exp(kda_log_decay(z, ac, p.has_lb, p.lb));
+                s_k += k3 * s3;
+            }
+            s_k = simd_sum(s_k);
+
+            float beta = 1.0f / (1.0f + exp(-b[(ulong)t * p.nv + h]));
+            float delta = (v_src[vbase + d] - s_k) * beta;
+
+            float y = 0.0f;
+            if (lane < p.kd) {
+                s0 = fma(k0, delta, s0);
+                y = fma(q0, s0, y);
+            }
+            if (lane + 32u < p.kd) {
+                s1 = fma(k1, delta, s1);
+                y = fma(q1, s1, y);
+            }
+            if (lane + 64u < p.kd) {
+                s2 = fma(k2, delta, s2);
+                y = fma(q2, s2, y);
+            }
+            if (lane + 96u < p.kd) {
+                s3 = fma(k3, delta, s3);
+                y = fma(q3, s3, y);
+            }
+            y = simd_sum(y);
+            if (lane == 0u) {
+                dst[(ulong)t * p.nv * p.vd + (ulong)h * p.vd + d] = y * qscale;
+            }
+        }
+
+        if (lane < p.kd) state[sbase + (ulong)lane * p.vd + d] = s0;
+        if (lane + 32u < p.kd) state[sbase + (ulong)(lane + 32u) * p.vd + d] = s1;
+        if (lane + 64u < p.kd) state[sbase + (ulong)(lane + 64u) * p.vd + d] = s2;
+        if (lane + 96u < p.kd) state[sbase + (ulong)(lane + 96u) * p.vd + d] = s3;
+    } else {
+        for (uint t = 0u; t < p.rows; t++) {
+            ulong qbase, kbase, vbase;
+            if (p.src_stride > 0u) {
+                ulong ro = (ulong)t * p.src_stride;
+                qbase = ro + (ulong)kh_idx * p.kd;
+                kbase = ro + (ulong)p.nk * p.kd + (ulong)kh_idx * p.kd;
+                vbase = ro + (ulong)2u * p.nk * p.kd + (ulong)h * p.vd;
+            } else {
+                qbase = (ulong)t * p.nk * p.kd + (ulong)kh_idx * p.kd;
+                kbase = qbase;
+                vbase = (ulong)t * p.nv * p.vd + (ulong)h * p.vd;
+            }
+            ulong abase = (ulong)t * p.nv * p.kd + dtbase;
+
+            float sq = 0.0f, sk = 0.0f;
+            for (uint kk = lane; kk < p.kd; kk += 32u) {
+                float qv = q[qbase + kk];
+                float kv = k_src[kbase + kk];
+                sq += qv * qv;
+                sk += kv * kv;
+            }
+            float qn = sqrt(simd_sum(sq) + p.eps);
+            float kn = sqrt(simd_sum(sk) + p.eps);
+
+            float s_k = 0.0f;
+            for (uint kk = lane; kk < p.kd; kk += 32u) {
+                float kv = k_src[kbase + kk] / kn;
+                float z = a[abase + kk] + dt_bias[dtbase + kk];
+                float sv = state[sbase + (ulong)kk * p.vd + d]
+                    * exp(kda_log_decay(z, ac, p.has_lb, p.lb));
+                state[sbase + (ulong)kk * p.vd + d] = sv;
+                s_k += kv * sv;
+            }
+            s_k = simd_sum(s_k);
+
+            float beta = 1.0f / (1.0f + exp(-b[(ulong)t * p.nv + h]));
+            float delta = (v_src[vbase + d] - s_k) * beta;
+
+            float y = 0.0f;
+            for (uint kk = lane; kk < p.kd; kk += 32u) {
+                float qv = q[qbase + kk] / qn;
+                float kv = k_src[kbase + kk] / kn;
+                float sv = fma(kv, delta, state[sbase + (ulong)kk * p.vd + d]);
+                state[sbase + (ulong)kk * p.vd + d] = sv;
+                y = fma(qv, sv, y);
+            }
+            y = simd_sum(y);
+            if (lane == 0u) {
+                dst[(ulong)t * p.nv * p.vd + (ulong)h * p.vd + d] = y * qscale;
+            }
+        }
+    }
+}

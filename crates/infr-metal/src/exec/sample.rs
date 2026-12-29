@@ -186,51 +186,86 @@ impl MetalBackend {
     }
 
     pub(super) fn argmax(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
-        let RunCtx { r, .. } = cx;
+        let RunCtx { g, r, .. } = cx;
         let Op::Argmax { x, dst, n, rows } = *op else {
             unreachable!("`run_op` sends only `Op::Argmax` here");
         };
-        // Greedy device-side sampling: one 256-thread threadgroup, the token id (u32
-        // bit-pattern in the f32 slot) is the only readback greedy decode needs.
-        // Single-row only (argmax_f32 scans the whole buffer with no row offset) —
-        // `Capabilities::argmax_rows` is false so the runner never builds a multi-row
-        // Argmax for Metal (the MTP verify accept keeps the host-logits path there).
-        if rows != 1 {
-            return Err(Error::Unsupported(
-                "metal backend: Op::Argmax rows > 1 (MTP verify accept) not implemented".into(),
-            ));
+        let (n_usize, rows_usize) = (n as usize, rows as usize);
+        if rows_usize == 0 {
+            return Ok(());
+        }
+        if n_usize == 0 {
+            return Err(Error::Unsupported("metal Op::Argmax: n must be > 0".into()));
+        }
+        let need_x = rows_usize.checked_mul(n_usize).ok_or_else(|| {
+            Error::Backend(format!(
+                "metal Op::Argmax: rows ({rows_usize}) * n ({n_usize}) overflows"
+            ))
+        })?;
+        if g.desc(x).numel() < need_x {
+            return Err(Error::Backend(format!(
+                "metal Op::Argmax: input len {} < rows*n {need_x}",
+                g.desc(x).numel()
+            )));
+        }
+        if g.desc(dst).numel() < rows_usize {
+            return Err(Error::Backend(format!(
+                "metal Op::Argmax: dst len {} < rows {rows_usize}",
+                g.desc(dst).numel()
+            )));
         }
         let bx = self.ensure_device(r, x)?;
-        let bd = self.dev_dst(r, dst, 1)?;
-        if let Some(groups) = argmax_split_groups(n as usize) {
-            let values = self.scratch_buf(groups, 9)?;
-            let indices = self.scratch_buf(groups, 10)?;
-            let mut p = n.to_ne_bytes().to_vec();
-            p.extend_from_slice(&(ARGMAX_SPLIT_CHUNK as u32).to_ne_bytes());
+        let bd = self.dev_dst(r, dst, rows_usize)?;
+        if let Some(groups) = argmax_split_groups(n_usize) {
+            let total_groups = rows_usize.checked_mul(groups).ok_or_else(|| {
+                Error::Backend(format!(
+                    "metal Op::Argmax: rows ({rows_usize}) * groups ({groups}) overflows"
+                ))
+            })?;
+            let values = self.scratch_buf(total_groups, 9)?;
+            let indices = self.scratch_buf(total_groups, 10)?;
+            let mut p1 = Vec::with_capacity(16);
+            p1.extend_from_slice(&n.to_ne_bytes());
+            p1.extend_from_slice(&(ARGMAX_SPLIT_CHUNK as u32).to_ne_bytes());
+            p1.extend_from_slice(&(groups as u32).to_ne_bytes());
+            p1.extend_from_slice(&rows.to_ne_bytes());
             let stage1 = self.pipelines.get("argmax_f32_stage1")?;
             self.encode_tg_w(
                 r,
                 &stage1,
                 &[bx.as_ref(), values.as_ref(), indices.as_ref()],
                 (1 << 1) | (1 << 2),
-                &p,
-                groups * 256,
+                &p1,
+                total_groups * 256,
                 256,
             );
+            let mut p2 = Vec::with_capacity(8);
+            p2.extend_from_slice(&(groups as u32).to_ne_bytes());
+            p2.extend_from_slice(&rows.to_ne_bytes());
             let stage2 = self.pipelines.get("argmax_f32_stage2")?;
             self.encode_tg_w(
                 r,
                 &stage2,
                 &[values.as_ref(), indices.as_ref(), bd.as_ref()],
                 1 << 2,
-                &(groups as u32).to_ne_bytes(),
-                256,
+                &p2,
+                rows_usize * 256,
                 256,
             );
         } else {
             let pso = self.pipelines.get("argmax_f32")?;
-            let p = n.to_ne_bytes().to_vec();
-            self.encode_tg_w(r, &pso, &[bx.as_ref(), bd.as_ref()], 1 << 1, &p, 256, 256);
+            let mut p = Vec::with_capacity(8);
+            p.extend_from_slice(&n.to_ne_bytes());
+            p.extend_from_slice(&rows.to_ne_bytes());
+            self.encode_tg_w(
+                r,
+                &pso,
+                &[bx.as_ref(), bd.as_ref()],
+                1 << 1,
+                &p,
+                rows_usize * 256,
+                256,
+            );
         }
         r.loc[dst.0 as usize] = Loc::Device;
         Ok(())
@@ -323,16 +358,98 @@ impl MetalBackend {
         Ok(())
     }
 
-    pub(super) fn argmax_prob(&self) -> Result<()> {
-        // No fused argmax+prob kernel on Metal yet (issue #33 follow-up, Vulkan-only so
-        // far — `Capabilities::argmax_prob` is false, so the MTP driver never builds this
-        // op for the Metal backend and keeps the host logits-download + `top1_softmax`
-        // path there instead). Kept as an explicit Unsupported arm (not silently missing)
-        // so a future caller that ignores the capability fails loudly.
-        Err(Error::Unsupported(
-            "metal backend: Op::ArgmaxProb not implemented (argmax_prob capability is \
-             false; MTP draft loop uses the host logits path on Metal)"
-                .into(),
-        ))
+    pub(super) fn argmax_prob(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { g, r, .. } = cx;
+        let Op::ArgmaxProb {
+            x,
+            dst_id,
+            dst_prob,
+            n,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::ArgmaxProb` here");
+        };
+        let n_usize = n as usize;
+        if n_usize == 0 {
+            return Err(Error::Unsupported(
+                "metal Op::ArgmaxProb: n must be > 0".into(),
+            ));
+        }
+        if g.desc(x).numel() < n_usize {
+            return Err(Error::Backend(format!(
+                "metal Op::ArgmaxProb: input len {} < n {n_usize}",
+                g.desc(x).numel()
+            )));
+        }
+        if g.desc(dst_id).numel() < 1 || g.desc(dst_prob).numel() < 1 {
+            return Err(Error::Backend(
+                "metal Op::ArgmaxProb: dst_id and dst_prob must each hold at least 1 element"
+                    .into(),
+            ));
+        }
+        let bx = self.ensure_device(r, x)?;
+        let bd_id = self.dev_dst(r, dst_id, 1)?;
+        let bd_prob = self.dev_dst(r, dst_prob, 1)?;
+        if let Some(groups) = argmax_split_groups(n_usize) {
+            let values = self.scratch_buf(groups, 9)?;
+            let indices = self.scratch_buf(groups, 10)?;
+            let sums = self.scratch_buf(groups, 13)?;
+            let mut p1 = Vec::with_capacity(16);
+            p1.extend_from_slice(&n.to_ne_bytes());
+            p1.extend_from_slice(&(ARGMAX_SPLIT_CHUNK as u32).to_ne_bytes());
+            p1.extend_from_slice(&(groups as u32).to_ne_bytes());
+            p1.extend_from_slice(&1u32.to_ne_bytes());
+            let stage1 = self.pipelines.get("argmax_prob_f32_stage1")?;
+            self.encode_tg_w(
+                r,
+                &stage1,
+                &[
+                    bx.as_ref(),
+                    values.as_ref(),
+                    indices.as_ref(),
+                    sums.as_ref(),
+                ],
+                (1 << 1) | (1 << 2) | (1 << 3),
+                &p1,
+                groups * 256,
+                256,
+            );
+            let mut p2 = Vec::with_capacity(8);
+            p2.extend_from_slice(&(groups as u32).to_ne_bytes());
+            p2.extend_from_slice(&1u32.to_ne_bytes());
+            let stage2 = self.pipelines.get("argmax_prob_f32_stage2")?;
+            self.encode_tg_w(
+                r,
+                &stage2,
+                &[
+                    values.as_ref(),
+                    indices.as_ref(),
+                    sums.as_ref(),
+                    bd_id.as_ref(),
+                    bd_prob.as_ref(),
+                ],
+                (1 << 3) | (1 << 4),
+                &p2,
+                256,
+                256,
+            );
+        } else {
+            let pso = self.pipelines.get("argmax_prob_f32")?;
+            let mut p = Vec::with_capacity(8);
+            p.extend_from_slice(&n.to_ne_bytes());
+            p.extend_from_slice(&1u32.to_ne_bytes());
+            self.encode_tg_w(
+                r,
+                &pso,
+                &[bx.as_ref(), bd_id.as_ref(), bd_prob.as_ref()],
+                (1 << 1) | (1 << 2),
+                &p,
+                256,
+                256,
+            );
+        }
+        r.loc[dst_id.0 as usize] = Loc::Device;
+        r.loc[dst_prob.0 as usize] = Loc::Device;
+        Ok(())
     }
 }

@@ -511,56 +511,26 @@ kernel void gated_rmsnorm_f32(device const float* x    [[buffer(0)]],
     }
 }
 
-// Greedy argmax over `n` logits → token id (one 256-thread threadgroup, strided scan +
-// threadgroup tree-reduce). Strict > keeps each lane's lowest index on ties and the reduce
-// prefers the lower index on equal values, so the result is the lowest tied index, matching the
-// host argmax, the split stages below and the Vulkan argmax.comp. The id is written as a u32
-// bit-pattern into the f32 output slot — greedy decode reads back 4 bytes instead of the [vocab]
-// logits.
-struct ArgmaxParams { uint n; };
+// Greedy argmax over `[rows, n]` logits → `rows` token ids (one 256-thread threadgroup per row,
+// strided scan + threadgroup tree-reduce). Strict > keeps each lane's lowest index on ties and
+// the reduce prefers the lower index on equal values, so the result is the lowest tied index,
+// matching the host argmax, the split stages below and the Vulkan argmax.comp. Each id is written
+// as a u32 bit-pattern into the f32 output slot — greedy decode reads back 4 bytes/row instead of
+// the `[rows, vocab]` logits.
+struct ArgmaxParams { uint n; uint rows; };
 kernel void argmax_f32(device const float* logits [[buffer(0)]],
                        device uint*        out_id [[buffer(1)]],
                        constant ArgmaxParams& p   [[buffer(2)]],
-                       uint t [[thread_position_in_threadgroup]]) {
+                       uint t   [[thread_position_in_threadgroup]],
+                       uint row [[threadgroup_position_in_grid]]) {
+    if (row >= p.rows) return;
     threadgroup float sval[256];
     threadgroup uint  sidx[256];
+    device const float* row_logits = logits + (ulong)row * p.n;
     float best = -INFINITY;
-    uint bi = 0u;
+    uint bi = 0xFFFFFFFFu;
     for (uint i = t; i < p.n; i += 256u) {
-        if (logits[i] > best) { best = logits[i]; bi = i; }
-    }
-    sval[t] = best;
-    sidx[t] = bi;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint s = 128u; s > 0u; s /= 2u) {
-        if (t < s) {
-            float v = sval[t + s];
-            uint i = sidx[t + s];
-            if (v > sval[t] || (v == sval[t] && i < sidx[t])) {
-                sval[t] = v;
-                sidx[t] = i;
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-    if (t == 0u) { out_id[0] = sidx[0]; }
-}
-
-struct ArgmaxSplitParams { uint n; uint chunk; };
-kernel void argmax_f32_stage1(device const float* logits [[buffer(0)]],
-                              device float*       out_val [[buffer(1)]],
-                              device uint*        out_idx [[buffer(2)]],
-                              constant ArgmaxSplitParams& p [[buffer(3)]],
-                              uint t [[thread_position_in_threadgroup]],
-                              uint group [[threadgroup_position_in_grid]]) {
-    threadgroup float sval[256];
-    threadgroup uint  sidx[256];
-    uint base = group * p.chunk;
-    uint end = min(base + p.chunk, p.n);
-    float best = -INFINITY;
-    uint bi = base;
-    for (uint i = base + t; i < end; i += 256u) {
-        float v = logits[i];
+        float v = row_logits[i];
         if (v > best || (v == best && i < bi)) { best = v; bi = i; }
     }
     sval[t] = best;
@@ -577,21 +547,65 @@ kernel void argmax_f32_stage1(device const float* logits [[buffer(0)]],
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-    if (t == 0u) { out_val[group] = sval[0]; out_idx[group] = sidx[0]; }
+    if (t == 0u) { out_id[row] = (sidx[0] == 0xFFFFFFFFu) ? 0u : sidx[0]; }
 }
 
-kernel void argmax_f32_stage2(device const float* values [[buffer(0)]],
+struct ArgmaxSplitParams { uint n; uint chunk; uint groups; uint rows; };
+kernel void argmax_f32_stage1(device const float* logits [[buffer(0)]],
+                              device float*       out_val [[buffer(1)]],
+                              device uint*        out_idx [[buffer(2)]],
+                              constant ArgmaxSplitParams& p [[buffer(3)]],
+                              uint t  [[thread_position_in_threadgroup]],
+                              uint tg [[threadgroup_position_in_grid]]) {
+    uint row = tg / p.groups;
+    uint group = tg % p.groups;
+    if (row >= p.rows) return;
+    threadgroup float sval[256];
+    threadgroup uint  sidx[256];
+    device const float* row_logits = logits + (ulong)row * p.n;
+    uint base = group * p.chunk;
+    uint end = min(base + p.chunk, p.n);
+    float best = -INFINITY;
+    uint bi = 0xFFFFFFFFu;
+    for (uint i = base + t; i < end; i += 256u) {
+        float v = row_logits[i];
+        if (v > best || (v == best && i < bi)) { best = v; bi = i; }
+    }
+    sval[t] = best;
+    sidx[t] = bi;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128u; s > 0u; s /= 2u) {
+        if (t < s) {
+            float v = sval[t + s];
+            uint i = sidx[t + s];
+            if (v > sval[t] || (v == sval[t] && i < sidx[t])) {
+                sval[t] = v;
+                sidx[t] = i;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (t == 0u) {
+        out_val[tg] = sval[0];
+        out_idx[tg] = (sidx[0] == 0xFFFFFFFFu) ? base : sidx[0];
+    }
+}
+
+kernel void argmax_f32_stage2(device const float* values  [[buffer(0)]],
                               device const uint*  indices [[buffer(1)]],
                               device uint*        out_id  [[buffer(2)]],
                               constant ArgmaxParams& p    [[buffer(3)]],
-                              uint t [[thread_position_in_threadgroup]]) {
+                              uint t   [[thread_position_in_threadgroup]],
+                              uint row [[threadgroup_position_in_grid]]) {
+    if (row >= p.rows) return;
     threadgroup float sval[256];
     threadgroup uint  sidx[256];
+    ulong off = (ulong)row * p.n;
     float best = -INFINITY;
-    uint bi = 0u;
+    uint bi = 0xFFFFFFFFu;
     for (uint i = t; i < p.n; i += 256u) {
-        float v = values[i];
-        uint idx = indices[i];
+        float v = values[off + i];
+        uint idx = indices[off + i];
         if (v > best || (v == best && idx < bi)) { best = v; bi = idx; }
     }
     sval[t] = best;
@@ -608,7 +622,152 @@ kernel void argmax_f32_stage2(device const float* values [[buffer(0)]],
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-    if (t == 0u) { out_id[0] = sidx[0]; }
+    if (t == 0u) { out_id[row] = (sidx[0] == 0xFFFFFFFFu) ? 0u : sidx[0]; }
+}
+
+// Online-softmax merge of two `(max, argmax, sum_exp)` triples into `(bv, bidx, bs)`.
+// Handles empty lanes (`sum == 0.0f`) and `-INFINITY` values without `inf - inf` NaNs.
+inline void argmax_prob_merge(thread float& bv,
+                              thread uint& bidx,
+                              thread float& bs,
+                              float ov,
+                              uint oidx,
+                              float os) {
+    if (os == 0.0f) return;
+    if (bs == 0.0f) {
+        bv = ov;
+        bidx = oidx;
+        bs = os;
+        return;
+    }
+    if (ov > bv) {
+        bs = bs * exp(bv - ov) + os;
+        bv = ov;
+        bidx = oidx;
+    } else if (ov == bv) {
+        if (oidx < bidx) bidx = oidx;
+        bs += os;
+    } else {
+        bs += os * exp(ov - bv);
+    }
+}
+
+// Fused single-row argmax + softmax top-1 probability (`Op::ArgmaxProb`):
+// `out_id[0] = argmax(logits[0..n])` (lowest tied index), `out_prob[0] = 1 / sum_j exp(x[j]-max)`.
+kernel void argmax_prob_f32(device const float* logits   [[buffer(0)]],
+                            device uint*        out_id   [[buffer(1)]],
+                            device float*       out_prob [[buffer(2)]],
+                            constant ArgmaxParams& p     [[buffer(3)]],
+                            uint t [[thread_position_in_threadgroup]]) {
+    threadgroup float sval[256];
+    threadgroup uint  sidx[256];
+    threadgroup float ssum[256];
+    float best = -INFINITY;
+    uint bi = 0xFFFFFFFFu;
+    float sum = 0.0f;
+    for (uint i = t; i < p.n; i += 256u) {
+        argmax_prob_merge(best, bi, sum, logits[i], i, 1.0f);
+    }
+    sval[t] = best;
+    sidx[t] = bi;
+    ssum[t] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128u; s > 0u; s /= 2u) {
+        if (t < s) {
+            float bv = sval[t];
+            uint bidx = sidx[t];
+            float bs = ssum[t];
+            argmax_prob_merge(bv, bidx, bs, sval[t + s], sidx[t + s], ssum[t + s]);
+            sval[t] = bv;
+            sidx[t] = bidx;
+            ssum[t] = bs;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (t == 0u) {
+        out_id[0] = (sidx[0] == 0xFFFFFFFFu) ? 0u : sidx[0];
+        out_prob[0] = (ssum[0] > 0.0f) ? (1.0f / ssum[0]) : 0.0f;
+    }
+}
+
+kernel void argmax_prob_f32_stage1(device const float* logits  [[buffer(0)]],
+                                   device float*       out_val [[buffer(1)]],
+                                   device uint*        out_idx [[buffer(2)]],
+                                   device float*       out_sum [[buffer(3)]],
+                                   constant ArgmaxSplitParams& p [[buffer(4)]],
+                                   uint t     [[thread_position_in_threadgroup]],
+                                   uint group [[threadgroup_position_in_grid]]) {
+    if (group >= p.groups) return;
+    threadgroup float sval[256];
+    threadgroup uint  sidx[256];
+    threadgroup float ssum[256];
+    uint base = group * p.chunk;
+    uint end = min(base + p.chunk, p.n);
+    float best = -INFINITY;
+    uint bi = 0xFFFFFFFFu;
+    float sum = 0.0f;
+    for (uint i = base + t; i < end; i += 256u) {
+        argmax_prob_merge(best, bi, sum, logits[i], i, 1.0f);
+    }
+    sval[t] = best;
+    sidx[t] = bi;
+    ssum[t] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128u; s > 0u; s /= 2u) {
+        if (t < s) {
+            float bv = sval[t];
+            uint bidx = sidx[t];
+            float bs = ssum[t];
+            argmax_prob_merge(bv, bidx, bs, sval[t + s], sidx[t + s], ssum[t + s]);
+            sval[t] = bv;
+            sidx[t] = bidx;
+            ssum[t] = bs;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (t == 0u) {
+        out_val[group] = sval[0];
+        out_idx[group] = (sidx[0] == 0xFFFFFFFFu) ? base : sidx[0];
+        out_sum[group] = ssum[0];
+    }
+}
+
+kernel void argmax_prob_f32_stage2(device const float* values   [[buffer(0)]],
+                                   device const uint*  indices  [[buffer(1)]],
+                                   device const float* sums     [[buffer(2)]],
+                                   device uint*        out_id   [[buffer(3)]],
+                                   device float*       out_prob [[buffer(4)]],
+                                   constant ArgmaxParams& p     [[buffer(5)]],
+                                   uint t [[thread_position_in_threadgroup]]) {
+    threadgroup float sval[256];
+    threadgroup uint  sidx[256];
+    threadgroup float ssum[256];
+    float best = -INFINITY;
+    uint bi = 0xFFFFFFFFu;
+    float sum = 0.0f;
+    for (uint i = t; i < p.n; i += 256u) {
+        argmax_prob_merge(best, bi, sum, values[i], indices[i], sums[i]);
+    }
+    sval[t] = best;
+    sidx[t] = bi;
+    ssum[t] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128u; s > 0u; s /= 2u) {
+        if (t < s) {
+            float bv = sval[t];
+            uint bidx = sidx[t];
+            float bs = ssum[t];
+            argmax_prob_merge(bv, bidx, bs, sval[t + s], sidx[t + s], ssum[t + s]);
+            sval[t] = bv;
+            sidx[t] = bidx;
+            ssum[t] = bs;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (t == 0u) {
+        out_id[0] = (sidx[0] == 0xFFFFFFFFu) ? 0u : sidx[0];
+        out_prob[0] = (ssum[0] > 0.0f) ? (1.0f / ssum[0]) : 0.0f;
+    }
 }
 
 // GPU stochastic sampling over VOCAB-scale logits (Op::Sample): temperature + top-k + top-p,

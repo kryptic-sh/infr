@@ -63,6 +63,7 @@ pub(super) fn replay_fp(g: &infr_core::graph::Graph, bindings: &Bindings) -> u64
 pub(super) fn replay_gpu_decode_op_supported(op: &Op, g: &infr_core::graph::Graph) -> Option<bool> {
     match op {
         Op::Argmax { rows, .. } => Some(*rows == 1),
+        Op::ArgmaxProb { .. } => Some(true),
         Op::Sample { .. } => Some(true),
         Op::EmbedGather { table, rows, .. } => {
             Some(*rows == 1 && metal_embed_gather_kern(g.desc(*table).dtype).is_some())
@@ -684,6 +685,7 @@ impl MetalBackend {
             .or_else(|| {
                 g.ops.iter().find_map(|op| match op {
                     Op::Argmax { dst, .. } => Some(*dst),
+                    Op::ArgmaxProb { dst_id, .. } => Some(*dst_id),
                     _ => None,
                 })
             });

@@ -560,7 +560,7 @@ impl MetalBackend {
             Op::EbSample { .. } => self.eb_sample(cx, op),
             Op::EmbedGather { .. } => self.embed_gather(cx, op),
             Op::Argmax { .. } => self.argmax(cx, op),
-            Op::ArgmaxProb { .. } => self.argmax_prob(),
+            Op::ArgmaxProb { .. } => self.argmax_prob(cx, op),
             Op::GatedAct { .. } => self.gated_act(cx, op),
             Op::GatedActFused { .. } => self.gated_act_fused(cx, op),
             Op::WriteKv { .. } => self.write_kv(cx, op),
@@ -604,7 +604,7 @@ impl MetalBackend {
             Op::GatherRows { .. } => self.gather_rows(cx, op),
             Op::MoeSharedExpertAdd { .. } => self.moe_shared_expert_add(cx, op),
             Op::GatherI32 { .. } => self.gather_i32(cx, op),
-            Op::MoeRoute { .. } => self.moe_route(),
+            Op::MoeRoute { .. } => self.moe_route(cx, op),
         }
     }
 }

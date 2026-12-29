@@ -459,13 +459,11 @@ impl Backend for MetalBackend {
             gpu_sample: true,
             gpu_sample_full_vocab: false,
             gpu_penalties: true,
-            // argmax_f32 is single-row (whole-buffer scan, no row offset); the MTP verify
-            // accept keeps the host-logits path on Metal — see the Op::Argmax exec arm.
-            argmax_rows: false,
-            // No fused argmax+prob kernel yet (issue #33 follow-up, Vulkan-only so far) — the MTP
-            // draft loop keeps the host `top1_softmax` logits-download path on Metal. See the
-            // Op::ArgmaxProb exec arm's Unsupported note.
-            argmax_prob: false,
+            // Multi-row argmax (`argmax_f32` / `argmax_f32_stage1`/`2`) supports MTP verify accept.
+            argmax_rows: true,
+            // Fused single-row argmax + softmax top-1 probability (`argmax_prob_f32*`) supports
+            // the MTP draft loop on Metal without downloading `[vocab]` logits to the host.
+            argmax_prob: true,
             // One 32-lane per-head reduction with the SiLU gate folded into its store pass.
             gated_rmsnorm: true,
             // Metal's KV kernels index rows directly by position — no ring mapping; the runner

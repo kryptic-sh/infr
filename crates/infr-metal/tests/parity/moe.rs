@@ -1111,3 +1111,134 @@ fn moe_ffn_large_activations_grouped_cmm_parity() {
         assert!(err <= 5e-3, "moe elem {i}: ref={r} metal={mm} err={err}");
     }
 }
+
+/// `Op::MoeRoute` matches the CPU reference for both `dst_ids` and `dst_scores` across all four
+/// `MoeGating` modes, optional `router_b`, optional `exp_probs_b`, and group-limited `-inf`
+/// masking.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn moe_route_matches_cpu_across_gating_bias_and_groups() {
+    use infr_core::graph::MoeGating;
+
+    let (rows, ne, n_expert, n_used) = (4usize, 64usize, 16usize, 4usize);
+    let cases = [
+        (MoeGating::Softmax, false, false, 0u32, 0u32, true, 1200u64),
+        (MoeGating::Softmax, true, true, 4, 2, true, 1201),
+        (MoeGating::Sigmoid, true, true, 4, 2, true, 1202),
+        (MoeGating::SqrtSoftplus, false, true, 4, 2, true, 1203),
+        (MoeGating::SoftmaxWeight, true, false, 0, 0, true, 1204),
+        (MoeGating::Softmax, false, true, 4, 2, false, 1205),
+    ];
+    let cpu_be = CpuBackend::reference();
+    let mtl_be = MetalBackend::new().expect("metal backend");
+
+    for (gating, has_rb, has_epb, ng, ng_used, want_scores, seed) in cases {
+        let mut g = Graph::new();
+        let rx = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+        let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+        let router_b = has_rb.then(|| g.weight(TensorDesc::new(vec![n_expert], DType::F32)));
+        let exp_probs_b = has_epb.then(|| g.weight(TensorDesc::new(vec![n_expert], DType::F32)));
+        let dst_ids = g.output(TensorDesc::new(vec![rows, n_used], DType::F32));
+        let dst_scores =
+            want_scores.then(|| g.output(TensorDesc::new(vec![rows, n_expert], DType::F32)));
+        g.push(Op::MoeRoute {
+            router_x: rx,
+            router,
+            exp_probs_b,
+            router_b,
+            dst_ids,
+            dst_scores,
+            ne: ne as u32,
+            n_expert: n_expert as u32,
+            n_used: n_used as u32,
+            gating,
+            n_expert_groups: ng,
+            n_expert_groups_used: ng_used,
+        });
+        let mut bound = vec![
+            (rx, f32_bytes(&rand_f32(rows * ne, seed))),
+            (router, f32_bytes(&rand_f32(n_expert * ne, seed + 10))),
+        ];
+        if let Some(rb) = router_b {
+            bound.push((rb, f32_bytes(&rand_f32(n_expert, seed + 20))));
+        }
+        if let Some(epb) = exp_probs_b {
+            let b: Vec<f32> = rand_f32(n_expert, seed + 30)
+                .into_iter()
+                .map(|v| v * 0.25)
+                .collect();
+            bound.push((epb, f32_bytes(&b)));
+        }
+        let mut reads = vec![(dst_ids, rows * n_used)];
+        if let Some(ds) = dst_scores {
+            reads.push((ds, rows * n_expert));
+        }
+
+        let cpu = run_multi(&cpu_be, &g, &bound, &reads);
+        let mtl = run_multi(&mtl_be, &g, &bound, &reads);
+        let names = mtl_be.dispatched_kernel_names();
+        assert!(
+            names.contains(&"moe_route"),
+            "expected `moe_route` kernel to dispatch; saw {names:?}"
+        );
+
+        let cpu_ids: Vec<u32> = cpu[0].iter().map(|v| v.to_bits()).collect();
+        let mtl_ids: Vec<u32> = mtl[0].iter().map(|v| v.to_bits()).collect();
+        assert_eq!(
+            cpu_ids, mtl_ids,
+            "MoeRoute ids mismatch for {gating:?} rb={has_rb} epb={has_epb} groups={ng}/{ng_used}"
+        );
+        if want_scores {
+            let mut saw_neg_inf = false;
+            for (i, (&c, &m)) in cpu[1].iter().zip(mtl[1].iter()).enumerate() {
+                if c == f32::NEG_INFINITY {
+                    assert_eq!(
+                        m,
+                        f32::NEG_INFINITY,
+                        "MoeRoute score[{i}] must mask dropped group to -inf for {gating:?}"
+                    );
+                    saw_neg_inf = true;
+                } else {
+                    let err = (c - m).abs() / c.abs().max(1.0);
+                    assert!(
+                        err <= 1e-4,
+                        "MoeRoute score[{i}] {gating:?}: cpu={c} metal={m} err={err}"
+                    );
+                }
+            }
+            if ng > 1 && ng_used > 0 && ng_used < ng {
+                assert!(saw_neg_inf, "expected dropped groups to emit -inf scores");
+            }
+        }
+    }
+}
+
+/// Invalid `Op::MoeRoute` / `Op::MoeFfn` routing configs return clean errors instead of panicking.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn invalid_moe_route_and_ffn_shapes_return_clean_errors() {
+    let be = MetalBackend::new().expect("metal backend");
+    let mut g = Graph::new();
+    let rx = g.input(TensorDesc::new(vec![1, 32], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![8, 32], DType::F32));
+    let dst_ids = g.output(TensorDesc::new(vec![1, 9], DType::F32));
+    g.push(Op::MoeRoute {
+        router_x: rx,
+        router,
+        exp_probs_b: None,
+        router_b: None,
+        dst_ids,
+        dst_scores: None,
+        ne: 32,
+        n_expert: 8,
+        n_used: 9,
+        gating: infr_core::graph::MoeGating::Softmax,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+    });
+    let bound = vec![
+        (rx, f32_bytes(&rand_f32(32, 1300))),
+        (router, f32_bytes(&rand_f32(8 * 32, 1301))),
+    ];
+    refused(&be, &g, &bound, dst_ids, "exceeds n_expert");
+}

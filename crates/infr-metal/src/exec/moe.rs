@@ -52,6 +52,100 @@ fn gated_act_eval(
     }
 }
 
+/// One row's router probabilities across all 4 [`MoeGating`](infr_core::graph::MoeGating) modes,
+/// matching the CPU reference (`infr_cpu::moe::routing::router_probs`).
+fn host_router_probs(logits: &[f32], gating: infr_core::graph::MoeGating) -> Vec<f32> {
+    use infr_core::graph::MoeGating;
+    match gating {
+        MoeGating::Softmax => {
+            let maxl = logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+            let mut p = logits.to_vec();
+            math::exp_sub_slice(&mut p, maxl);
+            let psum: f32 = p.iter().sum();
+            for v in p.iter_mut() {
+                *v /= psum;
+            }
+            p
+        }
+        MoeGating::Sigmoid => {
+            let mut p = logits.to_vec();
+            math::sigmoid_slice(&mut p);
+            p
+        }
+        MoeGating::SqrtSoftplus => logits
+            .iter()
+            .map(|&v| {
+                let sp = if v > 20.0 {
+                    v
+                } else {
+                    math::ln(1.0_f32 + math::exp(v))
+                };
+                sp.max(0.0).sqrt()
+            })
+            .collect(),
+        MoeGating::SoftmaxWeight => logits.to_vec(),
+    }
+}
+
+/// One row's selection scores: gated probabilities plus optional `exp_probs_b`, with non-selected
+/// expert groups masked to `-inf` (matching `infr_cpu::moe::routing::selection_scores`).
+fn host_selection_scores(
+    probs: &[f32],
+    bias: Option<&[f32]>,
+    n_expert_groups: usize,
+    n_expert_groups_used: usize,
+) -> Vec<f32> {
+    let n_expert = probs.len();
+    let mut sel: Vec<f32> = match bias {
+        Some(b) => probs.iter().zip(b).map(|(p, b)| p + b).collect(),
+        None => probs.to_vec(),
+    };
+    if n_expert_groups > 1
+        && n_expert_groups_used > 0
+        && n_expert > 0
+        && n_expert.is_multiple_of(n_expert_groups)
+    {
+        let n_per = n_expert / n_expert_groups;
+        let mut gscores = vec![f32::NEG_INFINITY; n_expert_groups];
+        for (g_idx, gscore) in gscores.iter_mut().enumerate() {
+            let base = g_idx * n_per;
+            let mut best = [f32::NEG_INFINITY; 2];
+            for &s in &sel[base..base + n_per] {
+                if s > best[0] {
+                    best[1] = best[0];
+                    best[0] = s;
+                } else if s > best[1] {
+                    best[1] = s;
+                }
+            }
+            *gscore = best[0] + best[1];
+        }
+        let mut gidx: Vec<usize> = (0..n_expert_groups).collect();
+        gidx.sort_by(|&a, &b| gscores[b].total_cmp(&gscores[a]));
+        gidx.truncate(n_expert_groups_used);
+        let mut chosen = vec![false; n_expert_groups];
+        for &g_idx in &gidx {
+            chosen[g_idx] = true;
+        }
+        for (g_idx, &keep) in chosen.iter().enumerate() {
+            if !keep {
+                for s in sel[g_idx * n_per..(g_idx + 1) * n_per].iter_mut() {
+                    *s = f32::NEG_INFINITY;
+                }
+            }
+        }
+    }
+    sel
+}
+
+/// Top-`n_used` expert indices sorted descending by score (lowest index first on ties).
+fn host_top_experts(scores: &[f32], n_used: usize) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..scores.len()).collect();
+    idx.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+    idx.truncate(n_used);
+    idx
+}
+
 /// Rows per chunk of the device path, which bounds the expert scratch.
 const CHUNK: usize = 256;
 
@@ -178,7 +272,29 @@ impl MetalBackend {
         } else {
             router_ne as usize
         };
-        if g.desc(router).numel() != r_ne * n_expert {
+        let x_numel = g.desc(x).numel();
+        if !x_numel.is_multiple_of(ne) {
+            return Err(Error::Unsupported(format!(
+                "Metal Op::MoeFfn: input numel {x_numel} is not divisible by ne {ne}"
+            )));
+        }
+        let rows = x_numel / ne;
+        if rows == 0 {
+            return Ok(());
+        }
+        if g.desc(router_x).numel() != rows.saturating_mul(r_ne) {
+            return Err(Error::Unsupported(format!(
+                "Metal Op::MoeFfn: router_x numel {} != rows {rows} * router_ne {r_ne}",
+                g.desc(router_x).numel()
+            )));
+        }
+        if g.desc(dst).numel() < x_numel {
+            return Err(Error::Unsupported(format!(
+                "Metal Op::MoeFfn: dst numel {} < rows*ne {x_numel}",
+                g.desc(dst).numel()
+            )));
+        }
+        if g.desc(router).numel() != r_ne.saturating_mul(n_expert) {
             return Err(Error::Unsupported(format!(
                 "Metal Op::MoeFfn: router numel {} != router_ne {r_ne} * n_expert {n_expert}",
                 g.desc(router).numel()
@@ -195,10 +311,12 @@ impl MetalBackend {
             }
             Ok(())
         };
+        check_len(exp_probs_b, "exp_probs_b", n_expert)?;
         check_len(router_b, "router_b", n_expert)?;
         check_len(gate_exps_b, "gate_exps_b", n_expert.saturating_mul(nffx))?;
         check_len(up_exps_b, "up_exps_b", n_expert.saturating_mul(nffx))?;
         check_len(down_exps_b, "down_exps_b", n_expert.saturating_mul(ne))?;
+        check_len(in_scale, "in_scale", n_expert)?;
         check_len(down_scale, "down_scale", n_expert)?;
         let args = MoeArgs {
             x,
@@ -292,19 +410,29 @@ impl MetalBackend {
         // Bind raw expert weight buffers directly (all device MoE kernels decode native GGUF
         // blocks or F16/BF16 without host repack).
         let dummy = Arc::new(self.zeros_buf(1)?);
-        let gbuf = (!ungated).then(|| {
-            metal_buf(bindings.get(gate_exps).expect("metal: unbound gate_exps"))
-                .raw
-                .clone()
-        });
-        let ubuf = (!fused_gate_up).then(|| {
-            metal_buf(bindings.get(up_exps).expect("metal: unbound up_exps"))
-                .raw
-                .clone()
-        });
-        let dbuf = metal_buf(bindings.get(down_exps).expect("metal: unbound down_exps"))
-            .raw
-            .clone();
+        let gbuf = if ungated {
+            None
+        } else {
+            let b = bindings
+                .get(gate_exps)
+                .ok_or_else(|| Error::Backend("metal Op::MoeFfn: unbound gate_exps".into()))?;
+            Some(metal_buf(b).raw.clone())
+        };
+        let ubuf = if fused_gate_up {
+            None
+        } else {
+            let b = bindings
+                .get(up_exps)
+                .ok_or_else(|| Error::Backend("metal Op::MoeFfn: unbound up_exps".into()))?;
+            Some(metal_buf(b).raw.clone())
+        };
+        let dbuf = metal_buf(
+            bindings
+                .get(down_exps)
+                .ok_or_else(|| Error::Backend("metal Op::MoeFfn: unbound down_exps".into()))?,
+        )
+        .raw
+        .clone();
         let gate_b = gate_exps_b
             .map(|id| self.weight_buf(id, CacheUse::NonLinear, g, bindings))
             .transpose()?;
@@ -947,13 +1075,21 @@ impl MetalBackend {
         // mirroring the CPU reference's row loop.
         let rows = xs.len() / ne;
         let rw = self.weight_host(router, g, bindings)?;
-        let dbuf = metal_buf(bindings.get(down_exps).expect("metal: unbound down_exps"));
+        let dbuf = metal_buf(
+            bindings
+                .get(down_exps)
+                .ok_or_else(|| Error::Backend("metal Op::MoeFfn: unbound down_exps".into()))?,
+        );
         let ddt = g.desc(down_exps).dtype;
         let dsz = Self::tensor_len(dbuf, g.desc(down_exps)) / n_expert;
         let (gbuf, gdt, gst) = if ungated {
             (None, ddt, 0)
         } else {
-            let b = metal_buf(bindings.get(gate_exps).expect("metal: unbound gate_exps"));
+            let b = metal_buf(
+                bindings
+                    .get(gate_exps)
+                    .ok_or_else(|| Error::Backend("metal Op::MoeFfn: unbound gate_exps".into()))?,
+            );
             let dt = g.desc(gate_exps).dtype;
             let s = Self::tensor_len(b, g.desc(gate_exps)) / n_expert;
             (Some(b), dt, s)
@@ -961,7 +1097,11 @@ impl MetalBackend {
         let (ubuf, udt, ust) = if fused_gate_up {
             (None, gdt, 0)
         } else {
-            let b = metal_buf(bindings.get(up_exps).expect("metal: unbound up_exps"));
+            let b = metal_buf(
+                bindings
+                    .get(up_exps)
+                    .ok_or_else(|| Error::Backend("metal Op::MoeFfn: unbound up_exps".into()))?,
+            );
             let dt = g.desc(up_exps).dtype;
             let s = Self::tensor_len(b, g.desc(up_exps)) / n_expert;
             (Some(b), dt, s)
@@ -1063,35 +1203,7 @@ impl MetalBackend {
                     *l += b;
                 }
             }
-            let probs: Vec<f32> = match gating {
-                MoeGating::Softmax => {
-                    let maxl = logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                    let mut p = logits.clone();
-                    math::exp_sub_slice(&mut p, maxl);
-                    let psum: f32 = p.iter().sum();
-                    for v in p.iter_mut() {
-                        *v /= psum;
-                    }
-                    p
-                }
-                MoeGating::Sigmoid => {
-                    let mut p = logits.clone();
-                    math::sigmoid_slice(&mut p);
-                    p
-                }
-                MoeGating::SqrtSoftplus => logits
-                    .iter()
-                    .map(|&v| {
-                        let sp = if v > 20.0 {
-                            v
-                        } else {
-                            math::ln(1.0_f32 + math::exp(v))
-                        };
-                        sp.max(0.0).sqrt()
-                    })
-                    .collect(),
-                MoeGating::SoftmaxWeight => logits.clone(),
-            };
+            let probs = host_router_probs(&logits, gating);
             // Hash routing (V4): the pre-gathered ids ARE the selection, so the sort
             // below never runs — it exists only to RANK experts.
             let idx: Vec<usize> = match &hash_ids {
@@ -1114,49 +1226,13 @@ impl MetalBackend {
                     })
                     .collect::<Result<_>>()?,
                 None => {
-                    let mut sel: Vec<f32> = match &bias {
-                        Some(b) => probs.iter().zip(b).map(|(p, b)| p + b).collect(),
-                        None => probs.clone(),
-                    };
-                    if n_expert_groups > 1
-                        && n_expert_groups_used > 0
-                        && n_expert > 0
-                        && n_expert.is_multiple_of(n_expert_groups)
-                    {
-                        let n_per = n_expert / n_expert_groups;
-                        let mut gscores = vec![f32::NEG_INFINITY; n_expert_groups];
-                        for (g_idx, gscore) in gscores.iter_mut().enumerate() {
-                            let base = g_idx * n_per;
-                            let mut best = [f32::NEG_INFINITY; 2];
-                            for &s in &sel[base..base + n_per] {
-                                if s > best[0] {
-                                    best[1] = best[0];
-                                    best[0] = s;
-                                } else if s > best[1] {
-                                    best[1] = s;
-                                }
-                            }
-                            *gscore = best[0] + best[1];
-                        }
-                        let mut gidx: Vec<usize> = (0..n_expert_groups).collect();
-                        gidx.sort_by(|&a, &b| gscores[b].total_cmp(&gscores[a]));
-                        gidx.truncate(n_expert_groups_used);
-                        let mut chosen = vec![false; n_expert_groups];
-                        for &g_idx in &gidx {
-                            chosen[g_idx] = true;
-                        }
-                        for (g_idx, &keep) in chosen.iter().enumerate() {
-                            if !keep {
-                                for s in sel[g_idx * n_per..(g_idx + 1) * n_per].iter_mut() {
-                                    *s = f32::NEG_INFINITY;
-                                }
-                            }
-                        }
-                    }
-                    let mut idx: Vec<usize> = (0..n_expert).collect();
-                    idx.sort_by(|&a, &b| sel[b].total_cmp(&sel[a]));
-                    idx.truncate(n_used);
-                    idx
+                    let sel = host_selection_scores(
+                        &probs,
+                        bias.as_deref(),
+                        n_expert_groups,
+                        n_expert_groups_used,
+                    );
+                    host_top_experts(&sel, n_used)
                 }
             };
             let weights: Vec<f32> = if gating == MoeGating::SoftmaxWeight {
@@ -1255,7 +1331,14 @@ impl MetalBackend {
             unreachable!("`run_op` sends only `Op::MoeSharedExpertAdd` here");
         };
         let (rows, n) = (rows as usize, n as usize);
-        let total = rows * n;
+        let total = rows.checked_mul(n).ok_or_else(|| {
+            Error::Backend(format!(
+                "metal Op::MoeSharedExpertAdd: rows ({rows}) * n ({n}) overflows"
+            ))
+        })?;
+        if total == 0 {
+            return Ok(());
+        }
         let bm = self.ensure_device(r, moe)?;
         let bs = self.ensure_device(r, shexp)?;
         let bg = match gate {
@@ -1279,15 +1362,199 @@ impl MetalBackend {
         Ok(())
     }
 
-    pub(super) fn moe_route(&self) -> Result<()> {
-        // The router's selection on its own, which only the teacher-forced tolerance
-        // comparison emits (`SeamModel::forced_logits`); that harness drives the CPU and
-        // Vulkan seams and has no Metal arm. Refused by name, so a Metal arm added there
-        // fails here and not with a silently unwritten selection.
-        Err(Error::Unsupported(
-            "Metal Op::MoeRoute (the tolerance comparison's routing readback) not \
-             implemented"
-                .into(),
-        ))
+    pub(super) fn moe_route(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { g, bindings, r, .. } = cx;
+        let Op::MoeRoute {
+            router_x,
+            router,
+            exp_probs_b,
+            router_b,
+            dst_ids,
+            dst_scores,
+            ne,
+            n_expert,
+            n_used,
+            gating,
+            n_expert_groups,
+            n_expert_groups_used,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::MoeRoute` here");
+        };
+        policy::check_moe_routing(op).map_err(Error::Unsupported)?;
+        let (ne, n_expert, n_used) = (ne as usize, n_expert as usize, n_used as usize);
+        let (n_expert_groups, n_expert_groups_used) =
+            (n_expert_groups as usize, n_expert_groups_used as usize);
+        let rx_numel = g.desc(router_x).numel();
+        if !rx_numel.is_multiple_of(ne) {
+            return Err(Error::Unsupported(format!(
+                "Metal Op::MoeRoute: router_x numel {rx_numel} is not divisible by ne {ne}"
+            )));
+        }
+        let rows = rx_numel / ne;
+        if rows == 0 {
+            return Ok(());
+        }
+        if g.desc(router).numel() != ne.saturating_mul(n_expert) {
+            return Err(Error::Unsupported(format!(
+                "Metal Op::MoeRoute: router numel {} != ne {ne} * n_expert {n_expert}",
+                g.desc(router).numel()
+            )));
+        }
+        let check_len = |id: Option<TensorId>, name: &str, want: usize| -> Result<()> {
+            if let Some(id) = id {
+                let got = g.desc(id).numel();
+                if got != want {
+                    return Err(Error::Unsupported(format!(
+                        "Metal Op::MoeRoute: {name} holds {got} values, needs {want}"
+                    )));
+                }
+            }
+            Ok(())
+        };
+        check_len(exp_probs_b, "exp_probs_b", n_expert)?;
+        check_len(router_b, "router_b", n_expert)?;
+        let need_ids = rows.checked_mul(n_used).ok_or_else(|| {
+            Error::Backend(format!(
+                "Metal Op::MoeRoute: rows ({rows}) * n_used ({n_used}) overflows"
+            ))
+        })?;
+        if g.desc(dst_ids).numel() < need_ids {
+            return Err(Error::Unsupported(format!(
+                "Metal Op::MoeRoute: dst_ids numel {} < rows*n_used {need_ids}",
+                g.desc(dst_ids).numel()
+            )));
+        }
+        let need_scores = rows.checked_mul(n_expert).ok_or_else(|| {
+            Error::Backend(format!(
+                "Metal Op::MoeRoute: rows ({rows}) * n_expert ({n_expert}) overflows"
+            ))
+        })?;
+        if let Some(ds) = dst_scores
+            && g.desc(ds).numel() < need_scores
+        {
+            return Err(Error::Unsupported(format!(
+                "Metal Op::MoeRoute: dst_scores numel {} < rows*n_expert {need_scores}",
+                g.desc(ds).numel()
+            )));
+        }
+
+        if self.metal().moe && n_expert <= 1024 && n_expert_groups <= 64 {
+            let brx = self.ensure_device(r, router_x)?;
+            let rw = self.weight_buf(router, CacheUse::NonLinear, g, bindings)?;
+            let logits = self.scratch_buf(need_scores, 0)?;
+            let pso = self.pipelines.get("linear_f32")?;
+            let mut p = (rows as u32).to_ne_bytes().to_vec();
+            p.extend_from_slice(&(ne as u32).to_ne_bytes());
+            p.extend_from_slice(&(n_expert as u32).to_ne_bytes());
+            self.encode_tg_w(
+                r,
+                &pso,
+                &[brx.as_ref(), rw.as_ref(), logits.as_ref()],
+                1 << 2,
+                &p,
+                rows * n_expert * 32,
+                32,
+            );
+            if let Some(rb_id) = router_b {
+                let rb = self.weight_buf(rb_id, CacheUse::NonLinear, g, bindings)?;
+                let pso = self.pipelines.get("add_bias_f32")?;
+                let mut bp = (n_expert as u32).to_ne_bytes().to_vec();
+                bp.extend_from_slice(&(need_scores as u32).to_ne_bytes());
+                self.encode_w(
+                    r,
+                    &pso,
+                    &[logits.as_ref(), rb.as_ref(), logits.as_ref()],
+                    1 << 2,
+                    &bp,
+                    need_scores,
+                );
+            }
+            let bb = match exp_probs_b {
+                Some(epb) => self.weight_buf(epb, CacheUse::NonLinear, g, bindings)?,
+                None => logits.clone(),
+            };
+            let bd_ids = self.dev_dst(r, dst_ids, need_ids)?;
+            let (bd_scores, wmask) = match dst_scores {
+                Some(ds) => (self.dev_dst(r, ds, need_scores)?, (1 << 2) | (1 << 3)),
+                None => (Arc::new(self.zeros_buf(1)?), 1 << 2),
+            };
+            let pso = self.pipelines.get("moe_route")?;
+            let mut rp = Vec::with_capacity(28);
+            rp.extend_from_slice(&(n_expert as u32).to_ne_bytes());
+            rp.extend_from_slice(&(n_used as u32).to_ne_bytes());
+            rp.extend_from_slice(&policy::moe_gating_code(gating).to_ne_bytes());
+            rp.extend_from_slice(&u32::from(exp_probs_b.is_some()).to_ne_bytes());
+            rp.extend_from_slice(&(n_expert_groups as u32).to_ne_bytes());
+            rp.extend_from_slice(&(n_expert_groups_used as u32).to_ne_bytes());
+            rp.extend_from_slice(&u32::from(dst_scores.is_some()).to_ne_bytes());
+            self.encode_tg_w(
+                r,
+                &pso,
+                &[
+                    logits.as_ref(),
+                    bb.as_ref(),
+                    bd_ids.as_ref(),
+                    bd_scores.as_ref(),
+                ],
+                wmask,
+                &rp,
+                rows * 32,
+                32,
+            );
+            r.loc[dst_ids.0 as usize] = Loc::Device;
+            if let Some(ds) = dst_scores {
+                r.loc[ds.0 as usize] = Loc::Device;
+            }
+            return Ok(());
+        }
+
+        // Host fallback when the device MoE escape hatch is off or shapes exceed the GPU
+        // kernel's fixed per-lane/group tables (`n_expert > 1024` or `n_expert_groups > 64`).
+        self.ensure_host(r, g, router_x)?;
+        let rxs = r.vals[router_x.0 as usize].clone();
+        let rw = self.weight_host(router, g, bindings)?;
+        let router_bias = router_b
+            .map(|id| self.weight_host(id, g, bindings))
+            .transpose()?;
+        let bias = exp_probs_b
+            .map(|id| self.weight_host(id, g, bindings))
+            .transpose()?;
+        let mut ids_out = vec![0f32; need_ids];
+        let mut scores_out = dst_scores.map(|_| Vec::with_capacity(need_scores));
+        for row in 0..rows {
+            let xrr = &rxs[row * ne..row * ne + ne];
+            let mut logits: Vec<f32> = (0..n_expert)
+                .map(|e| (0..ne).map(|i| rw[e * ne + i] * xrr[i]).sum::<f32>())
+                .collect();
+            if let Some(rb) = &router_bias {
+                for (l, &b) in logits.iter_mut().zip(rb) {
+                    *l += b;
+                }
+            }
+            let probs = host_router_probs(&logits, gating);
+            let scores = host_selection_scores(
+                &probs,
+                bias.as_deref(),
+                n_expert_groups,
+                n_expert_groups_used,
+            );
+            for (slot, e) in ids_out[row * n_used..(row + 1) * n_used]
+                .iter_mut()
+                .zip(host_top_experts(&scores, n_used))
+            {
+                *slot = f32::from_bits(e as u32);
+            }
+            if let Some(all) = &mut scores_out {
+                all.extend_from_slice(&scores);
+            }
+        }
+        r.vals[dst_ids.0 as usize] = ids_out;
+        r.loc[dst_ids.0 as usize] = Loc::Host;
+        if let (Some(ds), Some(all)) = (dst_scores, scores_out) {
+            r.vals[ds.0 as usize] = all;
+            r.loc[ds.0 as usize] = Loc::Host;
+        }
+        Ok(())
     }
 }

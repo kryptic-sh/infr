@@ -559,75 +559,123 @@ pub fn topk_mask_slots(rows: u32, kv_len: u32) -> Result<usize, String> {
 /// Is `op`'s routing one the MoE kernels and the host path implement? `Err` says what is missing.
 pub fn check_moe_routing(op: &infr_core::graph::Op) -> Result<(), String> {
     use infr_core::graph::{Activation, Op};
-    let Op::MoeFfn {
-        fused_gate_up,
-        ungated,
-        n_expert,
-        act,
-        weight_before,
-        exp_probs_b,
-        gate_exps_b,
-        up_exps_b,
-        down_exps_b,
-        down_scale,
-        n_expert_groups,
-        n_expert_groups_used,
-        expert_ids,
-        swiglu_clamp,
-        ..
-    } = *op
-    else {
-        return Ok(());
-    };
-    if ungated && fused_gate_up {
-        return Err("Metal MoeFfn: ungated is incompatible with fused_gate_up".into());
+    match *op {
+        Op::MoeFfn {
+            fused_gate_up,
+            ungated,
+            ne,
+            n_expert,
+            n_used,
+            act,
+            weight_before,
+            exp_probs_b,
+            gate_exps_b,
+            up_exps_b,
+            down_exps_b,
+            down_scale,
+            n_expert_groups,
+            n_expert_groups_used,
+            expert_ids,
+            swiglu_clamp,
+            ..
+        } => {
+            if ne == 0 || n_expert == 0 || n_used == 0 {
+                return Err(format!(
+                    "Metal MoeFfn: ne ({ne}), n_expert ({n_expert}), and n_used ({n_used}) \
+                     must all be non-zero"
+                ));
+            }
+            if n_used > n_expert {
+                return Err(format!(
+                    "Metal MoeFfn: n_used ({n_used}) exceeds n_expert ({n_expert})"
+                ));
+            }
+            if ungated && fused_gate_up {
+                return Err("Metal MoeFfn: ungated is incompatible with fused_gate_up".into());
+            }
+            if ungated && matches!(act, Activation::Situ { .. }) {
+                return Err("Metal MoeFfn: Activation::Situ requires gated up projections".into());
+            }
+            if ungated && gate_exps_b.is_some() {
+                return Err("Metal MoeFfn: ungated Op::MoeFfn takes no gate_exps_b".into());
+            }
+            if ungated && swiglu_clamp.is_some() {
+                return Err("Metal MoeFfn: swiglu_clamp applies to gated activations only".into());
+            }
+            if weight_before && swiglu_clamp.is_some() {
+                return Err(
+                    "Metal MoeFfn: swiglu_clamp is defined for output-side weighting only".into(),
+                );
+            }
+            if weight_before
+                && (matches!(act, Activation::SwigluOai | Activation::Situ { .. })
+                    || gate_exps_b.is_some()
+                    || up_exps_b.is_some()
+                    || down_exps_b.is_some())
+            {
+                return Err(
+                    "Metal MoeFfn: weight_before is not defined with Activation::SwigluOai, \
+                     Activation::Situ, or expert biases"
+                        .into(),
+                );
+            }
+            if down_scale.is_some() && down_exps_b.is_some() {
+                return Err(
+                    "Metal MoeFfn: down_scale with down_exps_b has no defined order".into(),
+                );
+            }
+            if n_expert_groups > 1
+                && n_expert_groups_used > 0
+                && !n_expert.is_multiple_of(n_expert_groups)
+            {
+                return Err(format!(
+                    "Metal MoeFfn: n_expert ({n_expert}) is not divisible by \
+                     n_expert_groups ({n_expert_groups})"
+                ));
+            }
+            // Hash routing supplies the selection outright, so the selection-only bias has nothing
+            // to act on: the same exclusion the CPU reference enforces.
+            if expert_ids.is_some() && exp_probs_b.is_some() {
+                return Err(
+                    "Metal MoeFfn: expert_ids (hash routing) supplies the selection — \
+                     exp_probs_b has nothing to select"
+                        .into(),
+                );
+            }
+            Ok(())
+        }
+        Op::MoeRoute {
+            ne,
+            n_expert,
+            n_used,
+            n_expert_groups,
+            n_expert_groups_used,
+            ..
+        } => {
+            if ne == 0 || n_expert == 0 || n_used == 0 {
+                return Err(format!(
+                    "Metal MoeRoute: ne ({ne}), n_expert ({n_expert}), and n_used ({n_used}) \
+                     must all be non-zero"
+                ));
+            }
+            if n_used > n_expert {
+                return Err(format!(
+                    "Metal MoeRoute: n_used ({n_used}) exceeds n_expert ({n_expert})"
+                ));
+            }
+            if n_expert_groups > 1
+                && n_expert_groups_used > 0
+                && !n_expert.is_multiple_of(n_expert_groups)
+            {
+                return Err(format!(
+                    "Metal MoeRoute: n_expert ({n_expert}) is not divisible by \
+                     n_expert_groups ({n_expert_groups})"
+                ));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
     }
-    if ungated && matches!(act, Activation::Situ { .. }) {
-        return Err("Metal MoeFfn: Activation::Situ requires gated up projections".into());
-    }
-    if ungated && gate_exps_b.is_some() {
-        return Err("Metal MoeFfn: ungated Op::MoeFfn takes no gate_exps_b".into());
-    }
-    if ungated && swiglu_clamp.is_some() {
-        return Err("Metal MoeFfn: swiglu_clamp applies to gated activations only".into());
-    }
-    if weight_before && swiglu_clamp.is_some() {
-        return Err("Metal MoeFfn: swiglu_clamp is defined for output-side weighting only".into());
-    }
-    if weight_before
-        && (matches!(act, Activation::SwigluOai | Activation::Situ { .. })
-            || gate_exps_b.is_some()
-            || up_exps_b.is_some()
-            || down_exps_b.is_some())
-    {
-        return Err(
-            "Metal MoeFfn: weight_before is not defined with Activation::SwigluOai, \
-             Activation::Situ, or expert biases"
-                .into(),
-        );
-    }
-    if down_scale.is_some() && down_exps_b.is_some() {
-        return Err("Metal MoeFfn: down_scale with down_exps_b has no defined order".into());
-    }
-    if n_expert_groups > 1
-        && n_expert_groups_used > 0
-        && (n_expert == 0 || !n_expert.is_multiple_of(n_expert_groups))
-    {
-        return Err(format!(
-            "Metal MoeFfn: n_expert ({n_expert}) is not divisible by \
-             n_expert_groups ({n_expert_groups})"
-        ));
-    }
-    // Hash routing supplies the selection outright, so the selection-only bias has nothing to
-    // act on: the same exclusion the CPU reference enforces.
-    if expert_ids.is_some() && exp_probs_b.is_some() {
-        return Err(
-            "Metal MoeFfn: expert_ids (hash routing) supplies the selection — exp_probs_b has \
-             nothing to select"
-                .into(),
-        );
-    }
-    Ok(())
 }
 
 /// The code `moe_topk` in `shaders/moe.metal` switches on to pick `gating`'s arm.
@@ -654,9 +702,9 @@ pub fn check_implemented_fields(_op: &infr_core::graph::Op) -> Result<(), String
 pub fn check_supported_graph(g: &infr_core::graph::Graph) -> Result<(), String> {
     use infr_core::graph::{AttnMask, GatedFields, Op};
     for (i, op) in g.ops.iter().enumerate() {
-        // `Op::MoeFfn` supports `router_b` and per-expert biases on both the device and host
-        // paths; `Op::MoeRoute` is not implemented yet.
-        if !matches!(op, Op::MoeFfn { .. })
+        // `Op::MoeFfn` and `Op::MoeRoute` support `router_b` and per-expert biases on both the
+        // device and host paths.
+        if !matches!(op, Op::MoeFfn { .. } | Op::MoeRoute { .. })
             && let Some(fields) = GatedFields::of(op)
         {
             for (set, what) in [

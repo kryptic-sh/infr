@@ -393,9 +393,8 @@ fn supported_activations_are_accepted_and_unimplemented_fields_and_masks_are_ref
         n_expert_groups_used: 0,
     });
     assert!(
-        policy::check_supported_graph(&g_bias)
-            .unwrap_err()
-            .contains("router_b")
+        policy::check_supported_graph(&g_bias).is_ok(),
+        "MoeRoute with router_b is supported on Metal"
     );
 
     for mask in [
@@ -747,12 +746,24 @@ fn every_dyn_replay_kernel_exists_in_the_msl_library() {
         "penalties_f32",
         "penalties_f32_dyn",
         "hist_log_f32",
+        "argmax_f32",
+        "argmax_f32_stage1",
+        "argmax_f32_stage2",
+        "argmax_prob_f32",
+        "argmax_prob_f32_stage1",
+        "argmax_prob_f32_stage2",
     ] {
         assert!(
             elem.contains(&format!("kernel void {kern}(")),
             "{kern} is missing from elementwise_norms.metal"
         );
     }
+
+    let moe = include_str!("../shaders/moe.metal");
+    assert!(
+        moe.contains("kernel void moe_route("),
+        "moe_route is missing from moe.metal"
+    );
 
     let attn = include_str!("../shaders/attention.metal");
     for kern in [

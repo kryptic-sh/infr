@@ -3,17 +3,18 @@
 **Status:** unified Mac/Metal plan (2026-12-26; folds in Metal kernel speed, KV
 parity, segmented benchmarks, and Metal op-fusion parity; extended 2026-12-30
 with full MoE device-path coverage in S14 and S19–S21). Part 1 (CI parity):
-approved 2026-12-13; S0, S1, S4 (code), S10 (`MAX_HD = 512`), S11 (MoE gating
-code), S12 (`Op::MoeSharedExpertAdd`), S14 (full MoE device-path expansion +
-`gpt-oss` biases code), S16 (`RmsNormAdd` in tape), S18 (`GatherI32` +
-compressed `Attention` code), S19 (`half`-cast prefill GEMM row-scale overflow
-protection code), S20 (`embed_gather` 7 grid-table IQ + expanded `_mrv`
-multi-row GEMV code), and S21 (`_dyn` decode-replay coverage + strided inputs +
-`Softmax { scale_buf }` + `Penalties` code) landed in `crates/infr-metal`
-(awaiting real Apple Silicon / macOS CI verification). Parts 2 (op fusions) and
-3 (Apple Silicon kernel speed & segmented benchmarks): not started (Part 3
-bench-runner prep is CI-verifiable; kernel speed slices wait on real Apple
-Silicon hardware).
+approved 2026-12-13; S0, S1, S4 (code), S9 (`Op::MoeRoute` + MoE error hygiene
+code), S10 (`MAX_HD = 512`), S11 (MoE gating code), S12
+(`Op::MoeSharedExpertAdd`), S14 (full MoE device-path expansion + `gpt-oss`
+biases code), S16 (`RmsNormAdd` in tape), S17 (multi-row `Argmax` + `ArgmaxProb`
+code), S18 (`GatherI32` + compressed `Attention` code), S19 (`half`-cast prefill
+GEMM row-scale overflow protection code), S20 (`embed_gather` 7 grid-table IQ +
+expanded `_mrv` multi-row GEMV code), and S21 (`_dyn` decode-replay coverage +
+strided inputs + `Softmax { scale_buf }` + `Penalties` code) landed in
+`crates/infr-metal` (awaiting real Apple Silicon / macOS CI verification). Parts
+2 (op fusions) and 3 (Apple Silicon kernel speed & segmented benchmarks): not
+started (Part 3 bench-runner prep is CI-verifiable; kernel speed slices wait on
+real Apple Silicon hardware).
 
 Source: a read-only survey of the Metal backend against Vulkan, read from the
 code at 23a7096c, plus CI run 49049926541 (job `test-macos`). Every code claim
@@ -289,18 +290,18 @@ makes a command buffer fail.
   unreported (red first). Which rows Metal is scored against is an open
   question.
 
-### S9 — `Op::MoeRoute`, and the MoE panics become errors
+### S9 — `Op::MoeRoute`, and the MoE panics become errors (code done; macOS CI open)
 
-- **Does:** implement `Op::MoeRoute` (the exec arm refuses it today, which
-  blocks the tolerance comparison for MoE models, and the arm's own comment says
-  a Metal arm in `forced_logits` is what would call it). Change the `assert!`s
-  in the `Op::MoeFfn` arm (non-softmax gating, `norm_w` false, `weight_before`,
-  expert groups above one, and `expert_ids` with `exp_probs_b`) into
-  `Error::Unsupported`, so a model with such a config fails with a message
-  instead of a panic. The features in S11 then lift them one by one.
-- **Verified by:** red first: a graph with each refused configuration expects
-  `Unsupported`, not a panic. A MoE whole-model case (`SYNTHETIC_MOE`) joins
-  S2's list.
+- **Implemented (`crates/infr-metal/shaders/moe.metal`, `exec/moe.rs`,
+  `policy.rs`):** `Op::MoeRoute` (with `dst_scores: Some(_)` and `None`, across
+  all four `MoeGating` modes, optional `router_b`, optional `exp_probs_b`, and
+  group-limited `-inf` masking, sharing `moe_softmax_stats`, `moe_group_mask`,
+  and `moe_select_topk` with `moe_topk` plus a host fallback past 1024 experts /
+  64 groups), and MoE error hygiene turning unbound/bad-shape MoE panics into
+  clean `Error::Unsupported` / `Error::Backend` refusals, with parity tests in
+  `crates/infr-metal/tests/parity/moe.rs`.
+- **Remaining:** macOS CI verification and adding `SYNTHETIC_MOE` to S2's
+  whole-model list once S2 lands.
 
 ### S10 — head width 512 (Gemma 4), `replay_shape` hd512 & CI verification (`MAX_HD = 512` implemented)
 
@@ -355,7 +356,16 @@ makes a command buffer fail.
   a switch, unlocking replay for the llama family). The taped `attnvec_dyn_*`
   kernels at head widths 64 and 128 are SHORT on the runner (need 1024), so a
   tape test at those widths waits on a Mac.
-- **S17 — multi-row argmax and `ArgmaxProb`.** MTP needs `ArgmaxProb`.
+- **S17 — multi-row argmax and `ArgmaxProb` (code done; macOS CI open).**
+  Implemented multi-row `Op::Argmax` (`rows >= 1`, single-stage `argmax_f32` and
+  two-stage `argmax_f32_stage1`/`2`) and fused `Op::ArgmaxProb`
+  (`argmax_prob_f32`, `argmax_prob_f32_stage1`/`2` with NaN-safe online-softmax
+  reduction) in `shaders/elementwise_norms.metal`, `exec/sample.rs`,
+  `exec/replay.rs` (admitting `Op::ArgmaxProb` to decode replay and chains), and
+  `lib.rs` (`Capabilities::argmax_rows = true`, `argmax_prob = true`), with
+  route-asserted CPU parity tests in
+  `crates/infr-metal/tests/parity/resident_decode.rs`. Remaining: Apple Silicon
+  CI verification.
 - **S18 — DeepSeek V4 (`Op::GatherI32` & compressed `Attention` implemented;
   remaining exclusions & CI open).** `Op::GatherI32`
   (`shaders/elementwise_norms.metal`, `exec/data_movement.rs`, `exec/replay.rs`)

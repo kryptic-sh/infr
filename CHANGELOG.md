@@ -83,6 +83,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Metal `Op::MoeRoute` (`dst_scores`), MoE error hygiene, and multi-row
+  `Argmax` / `ArgmaxProb`** — implemented `Op::MoeRoute` (GPU + host fallback
+  with `dst_scores` and `router_b` across all 4 `MoeGating` modes), replaced
+  MoE runtime panics/unwraps with clean errors, and added multi-row `Op::Argmax`
+  and `Op::ArgmaxProb` (`Capabilities::{argmax_rows, argmax_prob}`, awaiting
+  Apple Silicon CI).
 - **Metal `_dyn` decode-replay coverage** — admitted `Q4_1`/`Q5_0`/`Q5_1`/
   `BF16`/`F32` KV writes, `Penalties`, `AttnTemp`, `Ssmax`, `Mla`, `TopkMask`,
   `LightningIndexer*`, `Msa*`, `IndexPool*`, strided `QkNorm`/`Rope`/`WriteKv`/

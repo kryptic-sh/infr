@@ -389,6 +389,114 @@ inline float moe_prob(uint gating, float logit, float maxl, float psum) {
 // `n_expert_groups > 1 && n_expert_groups_used > 0` = group-limited routing (up to 64 groups):
 // each group's score is the sum of its top-2 selection scores; only the top `n_expert_groups_used`
 // groups participate in the final top-k selection.
+inline void moe_softmax_stats(device const float* logits,
+                              uint n_expert,
+                              uint lane,
+                              thread float& maxl,
+                              thread float& psum) {
+    float lmax = -INFINITY;
+    for (uint e = lane; e < n_expert; e += 32u) lmax = max(lmax, logits[e]);
+    maxl = simd_max(lmax);
+    // psum in the reference's ascending order (exact bit-match), broadcast from lane 0
+    float sum0 = 0.0f;
+    if (lane == 0u) {
+        for (uint e = 0u; e < n_expert; e++) sum0 += exp(logits[e] - maxl);
+    }
+    psum = simd_broadcast_first(sum0);
+}
+
+inline void moe_group_mask(device const float* logits,
+                           device const float* bias,
+                           uint n_expert,
+                           uint gating,
+                           uint has_bias,
+                           uint ng,
+                           uint ng_used_raw,
+                           float maxl,
+                           float psum,
+                           uint lane,
+                           thread uint& gm_lo,
+                           thread uint& gm_hi) {
+    uint n_per = n_expert / ng;
+    if (lane == 0u) {
+        uint ng_used = min(ng_used_raw, ng);
+        float gscore[64];
+        for (uint g = 0u; g < ng; g++) {
+            float b0 = -INFINITY;
+            float b1 = -INFINITY;
+            uint base = g * n_per;
+            for (uint e = base; e < base + n_per; e++) {
+                float s = moe_prob(gating, logits[e], maxl, psum);
+                if (has_bias != 0u) s += bias[e];
+                if (s > b0) { b1 = b0; b0 = s; }
+                else if (s > b1) { b1 = s; }
+            }
+            gscore[g] = b0 + b1;
+        }
+        ulong chosen = 0ul;
+        for (uint k = 0u; k < ng_used; k++) {
+            float best = -INFINITY;
+            uint bi = ng;
+            for (uint g = 0u; g < ng; g++) {
+                if (((chosen >> g) & 1ul) == 0ul && (bi == ng || gscore[g] > best)) {
+                    best = gscore[g];
+                    bi = g;
+                }
+            }
+            if (bi < ng) chosen |= (1ul << bi);
+        }
+        gm_lo = (uint)(chosen & 0xFFFFFFFFul);
+        gm_hi = (uint)(chosen >> 32u);
+    }
+    gm_lo = simd_broadcast_first(gm_lo);
+    gm_hi = simd_broadcast_first(gm_hi);
+}
+
+inline void moe_select_topk(device const float* logits,
+                            device const float* bias,
+                            device uint* dst_ids,
+                            uint n_expert,
+                            uint n_used,
+                            uint gating,
+                            uint has_bias,
+                            bool has_groups,
+                            uint n_per,
+                            uint gm_lo,
+                            uint gm_hi,
+                            float maxl,
+                            float psum,
+                            uint lane) {
+    // top-k selection, lane-parallel: each round every lane offers its best untaken expert
+    // (ascending scan + strict > == lowest index per lane), simd_max picks the winning score
+    // and simd_min the lowest tied index — exactly the reference's stable-sort order.
+    uint taken = 0u;   // bitmask over this lane's stride slots j
+    bool raw_logit_rank = (gating == 0u) && (has_bias == 0u) && !has_groups;
+    for (uint u = 0u; u < n_used; u++) {
+        float bv = -INFINITY;
+        uint be = 0xFFFFFFFFu;
+        uint j = 0u;
+        for (uint e = lane; e < n_expert; e += 32u, j++) {
+            if ((taken & (1u << j)) != 0u) continue;
+            if (has_groups) {
+                uint grp = e / n_per;
+                uint bit = (grp < 32u) ? ((gm_lo >> grp) & 1u) : ((gm_hi >> (grp - 32u)) & 1u);
+                if (bit == 0u) continue;
+            }
+            float s = raw_logit_rank
+                ? logits[e]
+                : (moe_prob(gating, logits[e], maxl, psum)
+                    + ((has_bias != 0u) ? bias[e] : 0.0f));
+            if (s > bv) { bv = s; be = e; }
+        }
+        float m = simd_max(bv);
+        // No lane offers an expert when every untaken logit is NaN or -inf: clamp the
+        // sentinel so a broken router reads garbage in-bounds, not past the weight bank.
+        uint pick = min(simd_min(bv == m ? be : 0xFFFFFFFFu), n_expert - 1u);
+        if (lane == 0u) dst_ids[u] = pick;
+        if ((pick & 31u) == lane) taken |= 1u << (pick >> 5);
+    }
+}
+
 struct MoeTopkParams {
     uint n_expert;
     uint n_used;
@@ -414,15 +522,7 @@ kernel void moe_topk(device const float* logits_all [[buffer(0)]],
     float maxl = 0.0f;
     float psum = 1.0f;
     if (p.gating == 0u) {
-        float lmax = -INFINITY;
-        for (uint e = lane; e < p.n_expert; e += 32u) lmax = max(lmax, logits[e]);
-        maxl = simd_max(lmax);
-        // psum in the reference's ascending order (exact bit-match), broadcast from lane 0
-        float sum0 = 0.0f;
-        if (lane == 0u) {
-            for (uint e = 0u; e < p.n_expert; e++) sum0 += exp(logits[e] - maxl);
-        }
-        psum = simd_broadcast_first(sum0);
+        moe_softmax_stats(logits, p.n_expert, lane, maxl, psum);
     }
     bool has_groups = (p.hash == 0u) && (p.n_expert_groups > 1u)
         && (p.n_expert_groups_used > 0u) && (p.n_expert % p.n_expert_groups == 0u);
@@ -430,45 +530,11 @@ kernel void moe_topk(device const float* logits_all [[buffer(0)]],
     uint gm_lo = 0xFFFFFFFFu;
     uint gm_hi = 0xFFFFFFFFu;
     if (has_groups) {
-        if (lane == 0u) {
-            uint ng = p.n_expert_groups;
-            uint ng_used = min(p.n_expert_groups_used, ng);
-            float gscore[64];
-            for (uint g = 0u; g < ng; g++) {
-                float b0 = -INFINITY;
-                float b1 = -INFINITY;
-                uint base = g * n_per;
-                for (uint e = base; e < base + n_per; e++) {
-                    float s = moe_prob(p.gating, logits[e], maxl, psum);
-                    if (p.has_bias != 0u) s += bias[e];
-                    if (s > b0) { b1 = b0; b0 = s; }
-                    else if (s > b1) { b1 = s; }
-                }
-                gscore[g] = b0 + b1;
-            }
-            ulong chosen = 0ul;
-            for (uint k = 0u; k < ng_used; k++) {
-                float best = -INFINITY;
-                uint bi = ng;
-                for (uint g = 0u; g < ng; g++) {
-                    if (((chosen >> g) & 1ul) == 0ul && (bi == ng || gscore[g] > best)) {
-                        best = gscore[g];
-                        bi = g;
-                    }
-                }
-                if (bi < ng) chosen |= (1ul << bi);
-            }
-            gm_lo = (uint)(chosen & 0xFFFFFFFFul);
-            gm_hi = (uint)(chosen >> 32u);
-        }
-        gm_lo = simd_broadcast_first(gm_lo);
-        gm_hi = simd_broadcast_first(gm_hi);
+        moe_group_mask(
+            logits, bias, p.n_expert, p.gating, p.has_bias,
+            p.n_expert_groups, p.n_expert_groups_used, maxl, psum, lane, gm_lo, gm_hi
+        );
     }
-    // top-k selection, lane-parallel: each round every lane offers its best untaken expert
-    // (ascending scan + strict > == lowest index per lane), simd_max picks the winning score
-    // and simd_min the lowest tied index — exactly the reference's stable-sort order.
-    // Writing selected ids straight to tbl[0..n_used] removes any fixed n_used cap.
-    uint taken = 0u;   // bitmask over this lane's stride slots j
     if (p.hash != 0u) {
         // Hash-routed: the table row IS the selection. Clamped for the same reason the top-k
         // winner is — an out-of-range id would send the expert GEMV past its weight bank.
@@ -478,31 +544,10 @@ kernel void moe_topk(device const float* logits_all [[buffer(0)]],
             }
         }
     } else {
-        bool raw_logit_rank = (p.gating == 0u) && (p.has_bias == 0u) && !has_groups;
-        for (uint u = 0u; u < p.n_used; u++) {
-            float bv = -INFINITY;
-            uint be = 0xFFFFFFFFu;
-            uint j = 0u;
-            for (uint e = lane; e < p.n_expert; e += 32u, j++) {
-                if ((taken & (1u << j)) != 0u) continue;
-                if (has_groups) {
-                    uint grp = e / n_per;
-                    uint bit = (grp < 32u) ? ((gm_lo >> grp) & 1u) : ((gm_hi >> (grp - 32u)) & 1u);
-                    if (bit == 0u) continue;
-                }
-                float s = raw_logit_rank
-                    ? logits[e]
-                    : (moe_prob(p.gating, logits[e], maxl, psum)
-                        + ((p.has_bias != 0u) ? bias[e] : 0.0f));
-                if (s > bv) { bv = s; be = e; }
-            }
-            float m = simd_max(bv);
-            // No lane offers an expert when every untaken logit is NaN or -inf: clamp the
-            // sentinel so a broken router reads garbage in-bounds, not past the weight bank.
-            uint pick = min(simd_min(bv == m ? be : 0xFFFFFFFFu), p.n_expert - 1u);
-            if (lane == 0u) tbl[u] = pick;
-            if ((pick & 31u) == lane) taken |= 1u << (pick >> 5);
-        }
+        moe_select_topk(
+            logits, bias, tbl, p.n_expert, p.n_used, p.gating, p.has_bias,
+            has_groups, n_per, gm_lo, gm_hi, maxl, psum, lane
+        );
     }
     if (lane == 0u) {
         if (p.gating == 3u) {
@@ -542,6 +587,66 @@ kernel void moe_topk(device const float* logits_all [[buffer(0)]],
             }
         }
     }
+}
+
+// Standalone MoE router selection (`Op::MoeRoute`): shares `moe_softmax_stats`, `moe_group_mask`,
+// and `moe_select_topk` with `moe_topk`, emitting `[rows, n_used]` selected expert ids and
+// optional `[rows, n_expert]` selection scores (gated prob + bias, `-inf` for dropped groups).
+struct MoeRouteParams {
+    uint n_expert;
+    uint n_used;
+    uint gating;
+    uint has_bias;
+    uint n_expert_groups;
+    uint n_expert_groups_used;
+    uint write_scores;
+};
+kernel void moe_route(device const float* logits_all     [[buffer(0)]],
+                      device const float* bias           [[buffer(1)]],
+                      device uint*        dst_ids_all    [[buffer(2)]],
+                      device float*       dst_scores_all [[buffer(3)]],
+                      constant MoeRouteParams& p         [[buffer(4)]],
+                      uint gid [[thread_position_in_grid]]) {
+    uint row = gid / 32u;
+    uint lane = gid % 32u;
+    device const float* logits = logits_all + (ulong)row * p.n_expert;
+    device uint* dst_ids = dst_ids_all + (ulong)row * p.n_used;
+    float maxl = 0.0f;
+    float psum = 1.0f;
+    if (p.gating == 0u) {
+        moe_softmax_stats(logits, p.n_expert, lane, maxl, psum);
+    }
+    bool has_groups = (p.n_expert_groups > 1u)
+        && (p.n_expert_groups_used > 0u)
+        && (p.n_expert % p.n_expert_groups == 0u);
+    uint n_per = has_groups ? (p.n_expert / p.n_expert_groups) : p.n_expert;
+    uint gm_lo = 0xFFFFFFFFu;
+    uint gm_hi = 0xFFFFFFFFu;
+    if (has_groups) {
+        moe_group_mask(
+            logits, bias, p.n_expert, p.gating, p.has_bias,
+            p.n_expert_groups, p.n_expert_groups_used, maxl, psum, lane, gm_lo, gm_hi
+        );
+    }
+    if (p.write_scores != 0u) {
+        device float* dst_scores = dst_scores_all + (ulong)row * p.n_expert;
+        for (uint e = lane; e < p.n_expert; e += 32u) {
+            bool dropped = false;
+            if (has_groups) {
+                uint grp = e / n_per;
+                uint bit = (grp < 32u) ? ((gm_lo >> grp) & 1u) : ((gm_hi >> (grp - 32u)) & 1u);
+                dropped = (bit == 0u);
+            }
+            dst_scores[e] = dropped
+                ? -INFINITY
+                : (moe_prob(p.gating, logits[e], maxl, psum)
+                    + ((p.has_bias != 0u) ? bias[e] : 0.0f));
+        }
+    }
+    moe_select_topk(
+        logits, bias, dst_ids, p.n_expert, p.n_used, p.gating, p.has_bias,
+        has_groups, n_per, gm_lo, gm_hi, maxl, psum, lane
+    );
 }
 
 GEMV_KERNEL(linear_quik4, DEC16_K4)

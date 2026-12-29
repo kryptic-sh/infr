@@ -917,6 +917,57 @@ mod moe_routing {
             }
         });
         assert!(ungated_fused.contains("fused_gate_up"), "{ungated_fused}");
+        let too_many_used = refused(|op| {
+            if let Op::MoeFfn { n_used, .. } = op {
+                *n_used = 5;
+            }
+        });
+        assert!(
+            too_many_used.contains("exceeds n_expert"),
+            "{too_many_used}"
+        );
+        let zero_ne = refused(|op| {
+            if let Op::MoeFfn { ne, .. } = op {
+                *ne = 0;
+            }
+        });
+        assert!(zero_ne.contains("non-zero"), "{zero_ne}");
+    }
+
+    #[test]
+    fn moe_route_routing_validation_accepts_valid_and_refuses_invalid() {
+        let t = TensorId(0);
+        let route =
+            |ne: u32, n_expert: u32, n_used: u32, groups: u32, used_groups: u32| Op::MoeRoute {
+                router_x: t,
+                router: t,
+                exp_probs_b: None,
+                router_b: None,
+                dst_ids: t,
+                dst_scores: Some(t),
+                ne,
+                n_expert,
+                n_used,
+                gating: MoeGating::Sigmoid,
+                n_expert_groups: groups,
+                n_expert_groups_used: used_groups,
+            };
+        assert_eq!(check_moe_routing(&route(32, 8, 2, 4, 2)), Ok(()));
+        assert!(
+            check_moe_routing(&route(32, 8, 9, 0, 0))
+                .unwrap_err()
+                .contains("exceeds n_expert")
+        );
+        assert!(
+            check_moe_routing(&route(0, 8, 2, 0, 0))
+                .unwrap_err()
+                .contains("non-zero")
+        );
+        assert!(
+            check_moe_routing(&route(32, 8, 2, 3, 1))
+                .unwrap_err()
+                .contains("not divisible")
+        );
     }
 }
 

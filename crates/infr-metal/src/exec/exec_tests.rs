@@ -176,6 +176,18 @@ fn replay_gpu_decode_op_eligibility() {
     );
     assert_eq!(
         replay_gpu_decode_op_supported(
+            &Op::ArgmaxProb {
+                x: logits,
+                dst_id: token,
+                dst_prob: token,
+                n: 128,
+            },
+            &g,
+        ),
+        Some(true),
+    );
+    assert_eq!(
+        replay_gpu_decode_op_supported(
             &Op::Sample {
                 x: logits,
                 u: uniform,
@@ -1266,23 +1278,24 @@ fn a_replay_past_the_kv_cache_is_refused() {
         .expect("the plan chains");
 }
 
-/// `compile` refuses the gated-op fields Metal does not compute, naming them.
+/// `compile` accepts `Op::MoeRoute` with `router_b` and `dst_scores`.
 #[test]
 #[ignore = "requires a Metal GPU"]
-fn a_gated_field_metal_lacks_is_refused_at_compile() {
+fn moe_route_with_router_b_compiles() {
     let be = MetalBackend::new().expect("Metal backend");
     let mut g = Graph::new();
     let x = g.input(TensorDesc::new(vec![1, 4], DType::F32));
     let w = g.weight(TensorDesc::new(vec![4, 4], DType::F32));
     let b = g.weight(TensorDesc::new(vec![4], DType::F32));
-    let dst = g.output(TensorDesc::new(vec![1, 4], DType::F32));
+    let dst_ids = g.output(TensorDesc::new(vec![1, 2], DType::F32));
+    let dst_scores = g.output(TensorDesc::new(vec![1, 4], DType::F32));
     g.push(Op::MoeRoute {
         router_x: x,
         router: w,
         exp_probs_b: None,
         router_b: Some(b),
-        dst_ids: dst,
-        dst_scores: None,
+        dst_ids,
+        dst_scores: Some(dst_scores),
         ne: 4,
         n_expert: 4,
         n_used: 2,
@@ -1290,10 +1303,8 @@ fn a_gated_field_metal_lacks_is_refused_at_compile() {
         n_expert_groups: 0,
         n_expert_groups_used: 0,
     });
-    let Err(e) = be.compile(&g) else {
-        panic!("Metal compiled router_b");
-    };
-    assert!(e.to_string().contains("router_b"), "{e}");
+    be.compile(&g)
+        .expect("Metal compiles MoeRoute with router_b");
 }
 
 #[test]

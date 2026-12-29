@@ -450,3 +450,127 @@ fn eb_sample_matches_cpu() {
         assert_eq!(bits(&metal), bits(&CpuBackend::new()), "tensor {}", out.0);
     }
 }
+
+/// Multi-row `Op::Argmax` (`rows > 1`, MTP verify accept) matches CPU on both the single-stage
+/// (`n <= 8192`) and two-stage (`n > 8192`) paths, including ties and `-inf` rows.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn argmax_multirow_matches_cpu() {
+    let cpu_be = CpuBackend::new();
+    let mtl_be = MetalBackend::new().expect("metal backend");
+    for (rows, n, seed, expect_kern) in [
+        (5usize, 4099usize, 21u64, "argmax_f32"),
+        (4, 151_936, 22, "argmax_f32_stage2"),
+    ] {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![rows, n], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![rows], DType::F32));
+        g.push(Op::Argmax {
+            x,
+            dst,
+            n: n as u32,
+            rows: rows as u32,
+        });
+        let mut xs: Vec<f32> = rand_f32(rows * n, seed)
+            .into_iter()
+            .map(|v| v * 8.0)
+            .collect();
+        // Row 0: tie broken to lowest index across lanes/groups.
+        xs[19] = 50.0;
+        xs[n - 13] = 50.0;
+        // Row 1: unique peak near the end.
+        xs[n + (n - 3)] = 100.0;
+        // Row 2: all -inf except one negative finite value.
+        for v in &mut xs[2 * n..3 * n] {
+            *v = f32::NEG_INFINITY;
+        }
+        xs[2 * n + 777] = -1e30;
+
+        let bound = vec![(x, f32_bytes(&xs))];
+        let cpu = run(&cpu_be, &g, &bound, dst, rows);
+        let mtl = run(&mtl_be, &g, &bound, dst, rows);
+        let names = mtl_be.dispatched_kernel_names();
+        assert!(
+            names.contains(&expect_kern),
+            "rows={rows} n={n}: expected `{expect_kern}` to dispatch; saw {names:?}"
+        );
+        for r in 0..rows {
+            assert_eq!(
+                cpu[r].to_bits(),
+                mtl[r].to_bits(),
+                "multirow argmax n={n} row={r}: cpu={} metal={}",
+                cpu[r].to_bits(),
+                mtl[r].to_bits()
+            );
+        }
+    }
+}
+
+/// Fused `Op::ArgmaxProb` (MTP draft-loop accept) matches CPU for both `dst_id` (bit-exact,
+/// lowest tied index) and `dst_prob` (softmax top-1 probability within `1e-5`) on both single-stage
+/// (`n <= 8192`) and two-stage (`n > 8192`) vocab widths.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn argmax_prob_matches_cpu() {
+    let cpu_be = CpuBackend::new();
+    let mtl_be = MetalBackend::new().expect("metal backend");
+    for (n, seed, peak, expect_kern) in [
+        (127usize, 31u64, 42usize, "argmax_prob_f32"),
+        (4099, 32, 3001, "argmax_prob_f32"),
+        (151_936, 33, 90_210, "argmax_prob_f32_stage2"),
+    ] {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![n], DType::F32));
+        let dst_id = g.output(TensorDesc::new(vec![1], DType::F32));
+        let dst_prob = g.output(TensorDesc::new(vec![1], DType::F32));
+        g.push(Op::ArgmaxProb {
+            x,
+            dst_id,
+            dst_prob,
+            n: n as u32,
+        });
+        let mut xs: Vec<f32> = rand_f32(n, seed).into_iter().map(|v| v * 4.0).collect();
+        xs[peak] = 12.0;
+        let bound = vec![(x, f32_bytes(&xs))];
+        let reads = [(dst_id, 1), (dst_prob, 1)];
+        let cpu = run_multi(&cpu_be, &g, &bound, &reads);
+        let mtl = run_multi(&mtl_be, &g, &bound, &reads);
+        let names = mtl_be.dispatched_kernel_names();
+        assert!(
+            names.contains(&expect_kern),
+            "n={n}: expected `{expect_kern}` to dispatch; saw {names:?}"
+        );
+        assert_eq!(
+            cpu[0][0].to_bits(),
+            mtl[0][0].to_bits(),
+            "argmax_prob n={n} id: cpu={} metal={}",
+            cpu[0][0].to_bits(),
+            mtl[0][0].to_bits()
+        );
+        assert_eq!(mtl[0][0].to_bits() as usize, peak);
+        assert_close(&cpu[1], &mtl[1], 1e-5, &format!("argmax_prob n={n} prob"));
+    }
+
+    // Tied top-1 logits: lowest index wins and probability reflects both tied maxima.
+    let n = 16_384usize;
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![n], DType::F32));
+    let dst_id = g.output(TensorDesc::new(vec![1], DType::F32));
+    let dst_prob = g.output(TensorDesc::new(vec![1], DType::F32));
+    g.push(Op::ArgmaxProb {
+        x,
+        dst_id,
+        dst_prob,
+        n: n as u32,
+    });
+    let mut xs = vec![-100.0f32; n];
+    xs[13] = 5.0;
+    xs[10_000] = 5.0;
+    let bound = vec![(x, f32_bytes(&xs))];
+    let reads = [(dst_id, 1), (dst_prob, 1)];
+    let cpu = run_multi(&cpu_be, &g, &bound, &reads);
+    let mtl = run_multi(&mtl_be, &g, &bound, &reads);
+    assert_eq!(mtl[0][0].to_bits(), 13);
+    assert_eq!(cpu[0][0].to_bits(), 13);
+    assert_close(&cpu[1], &mtl[1], 1e-5, "argmax_prob tied prob");
+}

@@ -851,6 +851,19 @@ mod implemented_fields {
         }
     }
 
+    fn conv1d_silu(bias: Option<TensorId>) -> Op {
+        Op::Conv1dSilu {
+            x: T,
+            weight: T,
+            bias,
+            state: T,
+            dst: T,
+            rows: 1,
+            channels: 8,
+            kernel: 4,
+        }
+    }
+
     #[test]
     fn packed_rows_and_a_constant_scale_are_accepted() {
         for op in [
@@ -858,6 +871,8 @@ mod implemented_fields {
             rope(0),
             delta_net(0, false),
             delta_net(0, true),
+            conv1d_silu(None),
+            conv1d_silu(Some(T)),
             softmax(None),
         ] {
             assert_eq!(check_implemented_fields(&op), Ok(()));

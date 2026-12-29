@@ -6,7 +6,7 @@
 //! per-head `[head_dim, n_head]` / `[head_dim, n_kv]` pre-RoPE QK RMSNorm, and NEOX RoPE),
 //! sandwich norms (`post_attention_norm` and `post_ffw_norm` without `.weight` suffix), fused
 //! `ffn_up.weight` (`[n_embd, 2*n_ff]`) SwiGLU FFN without `ffn_gate.weight`, optional tied
-//! `output.weight`, Vulkan parity against the CPU, and explicit refusals on Metal and EP.
+//! `output.weight`, Vulkan parity against the CPU, and explicit refusal on EP.
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_plamo2 --locked
@@ -314,7 +314,7 @@ fn cpu_logits(tag: &str, model: &SyntheticModel, prompt: &[u32]) -> Vec<f32> {
 }
 
 #[test]
-fn synthetic_plamo2_parses_and_refuses_metal_and_ep_backends() {
+fn synthetic_plamo2_parses_and_refuses_ep_backend() {
     let tmp = TempGguf::write("plamo2-refuse", &plamo2_model(Plamo2Opts::full()));
     let loaded = load(&tmp, ORACLE_KV).expect("plamo2 loads");
     let c = loaded.config();
@@ -323,22 +323,12 @@ fn synthetic_plamo2_parses_and_refuses_metal_and_ep_backends() {
     assert!(!c.is_mamba2_layer(1) && !c.is_recurrent_layer(1));
     assert!(c.has_unrewindable_state() && !c.can_truncate_to_depth());
 
-    let metal_err = loaded
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("metal must refuse plamo2")
-        .to_string();
-    assert!(
-        metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
-        "unexpected metal refusal: {metal_err}"
-    );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(c, be).is_ok(),
+            "plamo2 on {be}"
+        );
+    }
     let ep_err = loaded
         .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
         .expect_err("EP must refuse plamo2")

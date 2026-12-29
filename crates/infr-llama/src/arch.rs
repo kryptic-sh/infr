@@ -358,19 +358,20 @@ pub const MISTRAL_LARGE4: &str = "mistral-large4";
 /// NVIDIA Nemotron-H (`nemotron_h`): hybrid sequential Mamba-2 + NoPE GQA attention + ungated
 /// ReLU² dense (or MoE) FFN trunk, with single-sublayer pre-RMSNorm blocks, optional `attn_output`,
 /// `ssm_conv1d`, and dense `ffn_up`/`ffn_down` biases, optional `output.weight` tied to embeddings,
-/// and inline NextN/MTP blocks skipped in the trunk pass. `llama.cpp: src/models/nemotron-h.cpp`.
+/// and inline NextN/MTP blocks skipped in the trunk pass. Runs on CPU, Vulkan, and Metal.
+/// `llama.cpp: src/models/nemotron-h.cpp`.
 pub const NEMOTRON_H: &str = "nemotron_h";
 /// NVIDIA Nemotron-3 / Nemotron-H MoE (`nemotron_h_moe`): the [`NEMOTRON_H`] trunk with sigmoid
 /// MoE FFN layers (required `exp_probs_b.bias`, optional `moe_latent_size` with
 /// `ffn_latent_down`/`ffn_latent_up`, and ungated ReLU² shared expert) and skipped trailing MTP
-/// blocks. `llama.cpp: src/models/nemotron-h-moe.cpp`.
+/// blocks. Runs on CPU, Vulkan, and Metal. `llama.cpp: src/models/nemotron-h-moe.cpp`.
 pub const NEMOTRON_H_MOE: &str = "nemotron_h_moe";
 /// TII Falcon-H1 (`falcon-h1`): every trunk block runs parallel Mamba-2 SSM + NEOX-RoPE GQA
 /// attention sharing one `attn_norm` input and summed into the residual before `blk.{l}.ffn_norm`
 /// (no `.weight` suffix) and parallel SiLU SwiGLU FFN, with optional `ssm_norm.weight`,
 /// `ssm_conv1d.bias`, Q/K/V and FFN biases, unused optional `attn_output.bias` /
 /// `rope_freqs.weight`, and optional `output.weight` tied to `token_embd.weight` when absent.
-/// `llama.cpp: src/models/falcon-h1.cpp`.
+/// Runs on CPU, Vulkan, and Metal. `llama.cpp: src/models/falcon-h1.cpp`.
 pub const FALCON_H1: &str = "falcon-h1";
 /// IBM Granite Hybrid (`granitehybrid`, e.g. Granite 4.0 H Micro / Tiny / Small): sequential
 /// Mamba-2 layers (`attention.head_count_kv[il] == 0`) interleaved with NORM-RoPE (or NoPE when
@@ -379,7 +380,8 @@ pub const FALCON_H1: &str = "falcon-h1";
 /// top-k-renormalized MoE (optional `ffn_gate_exps.weight` -> ungated SiLU when absent) plus
 /// optional plain-summed shared SwiGLU expert, Granite's four scale factors (`embedding_scale`,
 /// `residual_scale`, `attention.scale`, `logit_scale`), and optional `output.weight` tied to
-/// `token_embd.weight` when absent. `llama.cpp: src/models/granite-hybrid.cpp`.
+/// `token_embd.weight` when absent. Runs on CPU, Vulkan, and Metal.
+/// `llama.cpp: src/models/granite-hybrid.cpp`.
 pub const GRANITE_HYBRID: &str = "granitehybrid";
 /// Preferred Networks PLaMo-2 (`plamo2`): sequential Mamba-2 layers (`attention.head_count_kv[il]
 /// == 0`, `ssm.group_count == 0`, `ssm_in` interleaving `(z, x)` per head, `ssm_conv1d` over `x`
@@ -389,7 +391,7 @@ pub const GRANITE_HYBRID: &str = "granitehybrid";
 /// pre-RoPE QK RMSNorm, and NEOX RoPE), sandwich norms `post_attention_norm` and `post_ffw_norm`
 /// (no `.weight` suffix), fused `ffn_up.weight` (`[n_embd, 2*n_ff]`) SwiGLU FFN without
 /// `ffn_gate.weight`, and optional `output.weight` tied to `token_embd.weight` when absent.
-/// `llama.cpp: src/models/plamo2.cpp`.
+/// Runs on CPU, Vulkan, and Metal. `llama.cpp: src/models/plamo2.cpp`.
 pub const PLAMO2: &str = "plamo2";
 /// Cohere 2 (`cohere2`, e.g. Command A / Aya Expanse): parallel attention + SwiGLU FFN sharing one
 /// `attn_norm` (`hidden = ffn(norm(hidden)) + hidden + attn(norm(hidden))`, no `ffn_norm`),

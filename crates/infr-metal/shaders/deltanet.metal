@@ -4,16 +4,19 @@
 // one SIMDGROUP per state column S[:, d], the column register-resident across the chunk — see
 // the kernel comment).
 // State lives in the BOUND buffer and is updated in place (no host round-trip per layer).
+struct Conv1dSiluParams { uint rows; uint channels; uint kwidth; uint has_bias; };
 struct ConvSiluParams { uint rows; uint channels; uint kwidth; };
 kernel void conv1d_silu_f32(device const float* x     [[buffer(0)]],
                             device const float* w     [[buffer(1)]],
-                            device float*       state [[buffer(2)]],
-                            device float*       dst   [[buffer(3)]],
-                            constant ConvSiluParams& p [[buffer(4)]],
+                            device const float* bias  [[buffer(2)]],
+                            device float*       state [[buffer(3)]],
+                            device float*       dst   [[buffer(4)]],
+                            constant Conv1dSiluParams& p [[buffer(5)]],
                             uint gid [[thread_position_in_grid]]) {
     uint ch = gid;
     if (ch >= p.channels) return;
     uint kk = p.kwidth;             // host gates kwidth <= 8
+    float b = (p.has_bias != 0u) ? bias[ch] : 0.0f;
     float st[7];
     float wv[8];
     for (uint j = 0; j + 1 < kk; j++) st[j] = state[j * p.channels + ch];
@@ -22,6 +25,7 @@ kernel void conv1d_silu_f32(device const float* x     [[buffer(0)]],
         float xt = x[t * p.channels + ch];
         float acc = xt * wv[kk - 1u];
         for (uint j = 0; j + 1 < kk; j++) acc += st[j] * wv[j];
+        if (p.has_bias != 0u) acc += b;
         dst[t * p.channels + ch] = acc / (1.0f + exp(-acc));
         for (uint j = 0; j + 2 < kk; j++) st[j] = st[j + 1];
         if (kk >= 2u) st[kk - 2u] = xt;
@@ -33,9 +37,10 @@ kernel void conv1d_silu_f32(device const float* x     [[buffer(0)]],
 // [old state | x], so all rows*channels elements are independent.
 kernel void conv1d_silu_par_f32(device const float* x     [[buffer(0)]],
                                 device const float* w     [[buffer(1)]],
-                                device const float* state [[buffer(2)]],
-                                device float*       dst   [[buffer(3)]],
-                                constant ConvSiluParams& p [[buffer(4)]],
+                                device const float* bias  [[buffer(2)]],
+                                device const float* state [[buffer(3)]],
+                                device float*       dst   [[buffer(4)]],
+                                constant Conv1dSiluParams& p [[buffer(5)]],
                                 uint gid [[thread_position_in_grid]]) {
     if (gid >= p.rows * p.channels) return;
     uint t = gid / p.channels;
@@ -59,13 +64,14 @@ kernel void conv1d_silu_par_f32(device const float* x     [[buffer(0)]],
             acc += xv * w[ch * p.kwidth + k];
         }
     }
+    if (p.has_bias != 0u) acc += bias[ch];
     dst[gid] = acc / (1.0f + exp(-acc));
 }
 
 // Multi-row pass 2: rows >= K-1, so the final K-1 inputs directly become state.
 kernel void conv1d_shift_f32(device const float* x [[buffer(0)]],
                              device float* state   [[buffer(1)]],
-                             constant ConvSiluParams& p [[buffer(2)]],
+                             constant Conv1dSiluParams& p [[buffer(2)]],
                              uint gid [[thread_position_in_grid]]) {
     uint km1 = p.kwidth - 1u;
     if (gid >= km1 * p.channels) return;
@@ -321,3 +327,101 @@ template [[host_name("deltanet_prepared_k1")]] kernel deltanet_f32_k deltanet_f3
 template [[host_name("deltanet_prepared_k2")]] kernel deltanet_f32_k deltanet_f32_t<2, true, true>;
 template [[host_name("deltanet_prepared_k4")]] kernel deltanet_f32_k deltanet_f32_t<4, true, true>;
 template [[host_name("deltanet_prepared_k8")]] kernel deltanet_f32_k deltanet_f32_t<8, true, true>;
+
+// ---- Mamba-2 scalar-decay selective state-space scan (Op::Mamba2), ON DEVICE.
+// One simdgroup (32 lanes) per (head h, head_dim lane i1). For d_state <= 128 the entire state
+// row stays register-resident (4 elements per lane) across all rows; for d_state > 128 it streams
+// in 32-lane tiles through the bound state buffer. No threadgroup memory or barriers needed.
+struct Mamba2Params { uint rows; uint nh; uint hd; uint ds; uint ng; };
+kernel void mamba2_f32(device const float* x       [[buffer(0)]],
+                       device const float* b       [[buffer(1)]],
+                       device const float* c       [[buffer(2)]],
+                       device const float* dt      [[buffer(3)]],
+                       device const float* a       [[buffer(4)]],
+                       device const float* d       [[buffer(5)]],
+                       device const float* dt_bias [[buffer(6)]],
+                       device float*       state   [[buffer(7)]],
+                       device float*       dst     [[buffer(8)]],
+                       constant Mamba2Params& p    [[buffer(9)]],
+                       uint tgpig [[threadgroup_position_in_grid]],
+                       uint lane  [[thread_index_in_simdgroup]]) {
+    uint idx = tgpig;
+    if (idx >= p.nh * p.hd) return;
+    uint h = idx / p.hd;
+    uint i1 = idx % p.hd;
+    uint g = h / (p.nh / p.ng);
+    float a_h = a[h];
+    float d_h = d[h];
+    float dtb_h = dt_bias[h];
+    ulong sbase = ((ulong)h * p.hd + i1) * p.ds;
+
+    if (p.ds <= 128u) {
+        float s0 = (lane < p.ds) ? state[sbase + lane] : 0.0f;
+        float s1 = (lane + 32u < p.ds) ? state[sbase + lane + 32u] : 0.0f;
+        float s2 = (lane + 64u < p.ds) ? state[sbase + lane + 64u] : 0.0f;
+        float s3 = (lane + 96u < p.ds) ? state[sbase + lane + 96u] : 0.0f;
+
+        for (uint tk = 0u; tk < p.rows; tk++) {
+            float z = dt[(ulong)tk * p.nh + h] + dtb_h;
+            float dt_sp = max(z, 0.0f) + log(1.0f + exp(-fabs(z)));
+            float da = exp(dt_sp * a_h);
+            ulong x_idx = ((ulong)tk * p.nh + h) * p.hd + i1;
+            float x_val = x[x_idx];
+            float x_dt = x_val * dt_sp;
+            ulong bc_base = ((ulong)tk * p.ng + g) * p.ds;
+
+            float acc = 0.0f;
+            if (lane < p.ds) {
+                s0 = s0 * da + b[bc_base + lane] * x_dt;
+                acc += s0 * c[bc_base + lane];
+            }
+            if (lane + 32u < p.ds) {
+                uint i0 = lane + 32u;
+                s1 = s1 * da + b[bc_base + i0] * x_dt;
+                acc += s1 * c[bc_base + i0];
+            }
+            if (lane + 64u < p.ds) {
+                uint i0 = lane + 64u;
+                s2 = s2 * da + b[bc_base + i0] * x_dt;
+                acc += s2 * c[bc_base + i0];
+            }
+            if (lane + 96u < p.ds) {
+                uint i0 = lane + 96u;
+                s3 = s3 * da + b[bc_base + i0] * x_dt;
+                acc += s3 * c[bc_base + i0];
+            }
+
+            float sum = simd_sum(acc);
+            if (lane == 0u) {
+                dst[x_idx] = sum + x_val * d_h;
+            }
+        }
+
+        if (lane < p.ds) state[sbase + lane] = s0;
+        if (lane + 32u < p.ds) state[sbase + lane + 32u] = s1;
+        if (lane + 64u < p.ds) state[sbase + lane + 64u] = s2;
+        if (lane + 96u < p.ds) state[sbase + lane + 96u] = s3;
+    } else {
+        for (uint tk = 0u; tk < p.rows; tk++) {
+            float z = dt[(ulong)tk * p.nh + h] + dtb_h;
+            float dt_sp = max(z, 0.0f) + log(1.0f + exp(-fabs(z)));
+            float da = exp(dt_sp * a_h);
+            ulong x_idx = ((ulong)tk * p.nh + h) * p.hd + i1;
+            float x_val = x[x_idx];
+            float x_dt = x_val * dt_sp;
+            ulong bc_base = ((ulong)tk * p.ng + g) * p.ds;
+
+            float acc = 0.0f;
+            for (uint i0 = lane; i0 < p.ds; i0 += 32u) {
+                float sv = state[sbase + i0] * da + b[bc_base + i0] * x_dt;
+                state[sbase + i0] = sv;
+                acc += sv * c[bc_base + i0];
+            }
+
+            float sum = simd_sum(acc);
+            if (lane == 0u) {
+                dst[x_idx] = sum + x_val * d_h;
+            }
+        }
+    }
+}

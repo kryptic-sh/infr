@@ -3,7 +3,7 @@
 //! optional grouped RMSNorm `ssm_norm.weight`, `ssm_out`) summed with NEOX-RoPE GQA attention
 //! (split Q/K/V with optional biases or fused `attn_qkv.weight`) on shared `attn_norm.weight`,
 //! followed by bare `ffn_norm` (no `.weight` suffix) + SwiGLU FFN with optional biases, optional
-//! tied `output.weight`, Vulkan parity against the CPU, and explicit refusals on Metal and EP.
+//! tied `output.weight`, Vulkan parity against the CPU, and explicit refusal on EP.
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_falcon_h1 --locked
@@ -365,7 +365,7 @@ fn cpu_logits(tag: &str, model: &SyntheticModel, prompt: &[u32]) -> Vec<f32> {
 }
 
 #[test]
-fn synthetic_falcon_h1_parses_and_refuses_metal_and_ep_backends() {
+fn synthetic_falcon_h1_parses_and_refuses_ep_backend() {
     let tmp = TempGguf::write("falcon-h1-refuse", &falcon_h1_model(FalconH1Opts::full()));
     let loaded = load(&tmp, ORACLE_KV).expect("falcon-h1 loads");
     let c = loaded.config();
@@ -373,22 +373,12 @@ fn synthetic_falcon_h1_parses_and_refuses_metal_and_ep_backends() {
     assert!(!c.is_recurrent_layer(0) && c.is_mamba2_layer(0));
     assert!(c.has_unrewindable_state() && !c.can_truncate_to_depth());
 
-    let metal_err = loaded
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("metal must refuse falcon-h1")
-        .to_string();
-    assert!(
-        metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
-        "unexpected metal refusal: {metal_err}"
-    );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(c, be).is_ok(),
+            "falcon-h1 on {be}"
+        );
+    }
     let ep_err = loaded
         .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
         .expect_err("EP must refuse falcon-h1")

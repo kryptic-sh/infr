@@ -17,9 +17,14 @@ pub(super) fn prefer_conv1d_parallel(rows: usize, kernel: usize) -> bool {
 /// The host fallback of the causal depthwise convs (`Op::Conv1dSilu` with `silu`, `Op::ShortConv`
 /// without): `rr` tokens in order over the `[(kk-1), cc]` history `st`, oldest row first, which it
 /// leaves holding the trailing inputs. Mirrors the CPU reference's serial loop.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "input, weight, optional bias, state, shape counts, and activation switch"
+)]
 fn host_causal_conv(
     xs: &[f32],
     ws: &[f32],
+    bias: Option<&[f32]>,
     st: &mut [f32],
     rr: usize,
     cc: usize,
@@ -35,6 +40,9 @@ fn host_causal_conv(
                 acc += st[j * cc + ch] * ws[ch * kk + j];
             }
             acc += xt[ch] * ws[ch * kk + (kk - 1)];
+            if let Some(bs) = bias {
+                acc += bs[ch];
+            }
             out[t * cc + ch] = if silu { math::silu(acc) } else { acc };
         }
         for j in 0..kk.saturating_sub(2) {
@@ -47,6 +55,40 @@ fn host_causal_conv(
         }
     }
     out
+}
+
+/// Packed parameters for `conv1d_silu_f32` / `conv1d_silu_par_f32` / `conv1d_shift_f32`,
+/// matching `Conv1dSiluParams` in `shaders/deltanet.metal` 1:1.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Conv1dSiluParams {
+    rows: u32,
+    channels: u32,
+    kwidth: u32,
+    has_bias: u32,
+}
+
+impl Conv1dSiluParams {
+    fn words(self) -> [u32; 4] {
+        [self.rows, self.channels, self.kwidth, self.has_bias]
+    }
+}
+
+/// Packed parameters for `mamba2_f32`, matching `Mamba2Params` in `shaders/deltanet.metal` 1:1.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Mamba2Params {
+    rows: u32,
+    nh: u32,
+    hd: u32,
+    ds: u32,
+    ng: u32,
+}
+
+impl Mamba2Params {
+    fn words(self) -> [u32; 5] {
+        [self.rows, self.nh, self.hd, self.ds, self.ng]
+    }
 }
 
 impl MetalBackend {
@@ -68,11 +110,6 @@ impl MetalBackend {
         else {
             unreachable!("`run_op` sends only `Op::Conv1dSilu` here");
         };
-        if bias.is_some() {
-            return Err(Error::Unsupported(
-                "Metal Op::Conv1dSilu with bias is not supported".into(),
-            ));
-        }
         let (rr, cc, kk) = (rows as usize, channels as usize, kernel as usize);
         // Device path: each thread owns one channel and its state column — no cross-
         // thread deps, rows loop in-kernel, state updated in the BOUND buffer (the
@@ -84,42 +121,65 @@ impl MetalBackend {
         {
             let bx = self.ensure_device(r, x)?;
             let bw = self.weight_buf(weight, CacheUse::NonLinear, g, bindings)?;
+            let bb = match bias {
+                Some(b_id) => self.weight_buf(b_id, CacheUse::NonLinear, g, bindings)?,
+                None => bw.clone(),
+            };
             let bd = self.dev_dst(r, dst, rr * cc)?;
             let sbuf = metal_buf(sb);
             let i = state.0 as usize;
             r.dev[i] = Some(Arc::new(sbuf.raw.clone()));
             r.loc[i] = Loc::Device;
-            let mut p = (rr as u32).to_ne_bytes().to_vec();
-            p.extend_from_slice(&(cc as u32).to_ne_bytes());
-            p.extend_from_slice(&(kk as u32).to_ne_bytes());
+            let params = Conv1dSiluParams {
+                rows,
+                channels,
+                kwidth: kernel,
+                has_bias: u32::from(bias.is_some()),
+            }
+            .words();
+            let p = bytemuck::cast_slice(&params);
             let parallel = prefer_conv1d_parallel(rr, kk) && self.metal().conv1d_par;
             if parallel {
                 let pso = self.pipelines.get("conv1d_silu_par_f32")?;
                 self.encode_w(
                     r,
                     &pso,
-                    &[bx.as_ref(), bw.as_ref(), &sbuf.raw, bd.as_ref()],
-                    1 << 3,
-                    &p,
+                    &[
+                        bx.as_ref(),
+                        bw.as_ref(),
+                        bb.as_ref(),
+                        &sbuf.raw,
+                        bd.as_ref(),
+                    ],
+                    1 << 4,
+                    p,
                     rr * cc,
                 );
-                let shift = self.pipelines.get("conv1d_shift_f32")?;
-                self.encode_w(
-                    r,
-                    &shift,
-                    &[bx.as_ref(), &sbuf.raw],
-                    1 << 1,
-                    &p,
-                    (kk - 1) * cc,
-                );
+                if kk > 1 {
+                    let shift = self.pipelines.get("conv1d_shift_f32")?;
+                    self.encode_w(
+                        r,
+                        &shift,
+                        &[bx.as_ref(), &sbuf.raw],
+                        1 << 1,
+                        p,
+                        (kk - 1) * cc,
+                    );
+                }
             } else {
                 let pso = self.pipelines.get("conv1d_silu_f32")?;
                 self.encode_w(
                     r,
                     &pso,
-                    &[bx.as_ref(), bw.as_ref(), &sbuf.raw, bd.as_ref()],
-                    (1 << 2) | (1 << 3),
-                    &p,
+                    &[
+                        bx.as_ref(),
+                        bw.as_ref(),
+                        bb.as_ref(),
+                        &sbuf.raw,
+                        bd.as_ref(),
+                    ],
+                    (1 << 3) | (1 << 4),
+                    p,
                     cc,
                 );
             }
@@ -130,8 +190,11 @@ impl MetalBackend {
         self.ensure_host(r, g, state)?;
         let xs = r.vals[x.0 as usize].clone(); // [rows, channels]
         let ws = self.weight_host(weight, g, bindings)?; // [channels, kernel]
+        let bs = bias
+            .map(|b_id| self.weight_host(b_id, g, bindings))
+            .transpose()?;
         let st = &mut r.vals[state.0 as usize]; // [(kernel-1), channels], oldest first
-        let out = host_causal_conv(&xs, &ws, st, rr, cc, kk, true);
+        let out = host_causal_conv(&xs, &ws, bs.as_deref(), st, rr, cc, kk, true);
         r.vals[dst.0 as usize] = out;
         r.loc[dst.0 as usize] = Loc::Host;
         Ok(())
@@ -212,7 +275,7 @@ impl MetalBackend {
             .collect();
         let ws = self.weight_host(weight, g, bindings)?;
         let st = &mut r.vals[state.0 as usize];
-        let mut out = host_causal_conv(&bxs, &ws, st, rr, cc, kk, false);
+        let mut out = host_causal_conv(&bxs, &ws, None, st, rr, cc, kk, false);
         for (i, o) in out.iter_mut().enumerate() {
             *o *= bv[(i / cc) * 3 * cc + cc + i % cc];
         }
@@ -460,6 +523,133 @@ impl MetalBackend {
                     for d in 0..vd {
                         oh[d] += qv * row[d];
                     }
+                }
+            }
+        }
+        r.vals[dst.0 as usize] = out;
+        r.loc[dst.0 as usize] = Loc::Host;
+        Ok(())
+    }
+
+    /// `Op::Mamba2` scalar-decay selective state-space scan on device (`mamba2_f32`, one
+    /// simdgroup per `(head, head_dim)`), with a host fallback mirroring the CPU scan.
+    pub(super) fn mamba2(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
+        let RunCtx { g, bindings, r, .. } = cx;
+        let Op::Mamba2 {
+            x,
+            b,
+            c,
+            dt,
+            a,
+            d,
+            dt_bias,
+            state,
+            dst,
+            rows,
+            n_head,
+            head_dim,
+            d_state,
+            n_group,
+        } = *op
+        else {
+            unreachable!("`run_op` sends only `Op::Mamba2` here");
+        };
+        let (rr, nh, hd, ds, ng) = (
+            rows as usize,
+            n_head as usize,
+            head_dim as usize,
+            d_state as usize,
+            n_group as usize,
+        );
+        if ng == 0 || nh == 0 || hd == 0 || ds == 0 || !nh.is_multiple_of(ng) {
+            return Err(Error::Backend(format!(
+                "metal Op::Mamba2: invalid shape (n_head={nh}, head_dim={hd}, d_state={ds}, n_group={ng})"
+            )));
+        }
+        if self.metal().deltanet
+            && let Some(sb) = bindings.get(state)
+            && let Ok(pso) = self.pipelines.get("mamba2_f32")
+            && pso.max_total_threads_per_threadgroup() >= 32
+        {
+            let bx = self.ensure_device(r, x)?;
+            let bb = self.ensure_device(r, b)?;
+            let bc = self.ensure_device(r, c)?;
+            let bdt = self.ensure_device(r, dt)?;
+            let ba = self.weight_buf(a, CacheUse::NonLinear, g, bindings)?;
+            let bd_w = self.weight_buf(d, CacheUse::NonLinear, g, bindings)?;
+            let bdtb = self.weight_buf(dt_bias, CacheUse::NonLinear, g, bindings)?;
+            let bd = self.dev_dst(r, dst, rr * nh * hd)?;
+            let sbuf = metal_buf(sb);
+            let i = state.0 as usize;
+            r.dev[i] = Some(Arc::new(sbuf.raw.clone()));
+            r.loc[i] = Loc::Device;
+            let params = Mamba2Params {
+                rows,
+                nh: n_head,
+                hd: head_dim,
+                ds: d_state,
+                ng: n_group,
+            }
+            .words();
+            self.encode_tg_w(
+                r,
+                &pso,
+                &[
+                    bx.as_ref(),
+                    bb.as_ref(),
+                    bc.as_ref(),
+                    bdt.as_ref(),
+                    ba.as_ref(),
+                    bd_w.as_ref(),
+                    bdtb.as_ref(),
+                    &sbuf.raw,
+                    bd.as_ref(),
+                ],
+                (1 << 7) | (1 << 8),
+                bytemuck::cast_slice(&params),
+                nh * hd * 32,
+                32,
+            );
+            r.loc[dst.0 as usize] = Loc::Device;
+            return Ok(());
+        }
+        for id in [x, b, c, dt, state] {
+            self.ensure_host(r, g, id)?;
+        }
+        let xf = r.vals[x.0 as usize].clone();
+        let bf = r.vals[b.0 as usize].clone();
+        let cf = r.vals[c.0 as usize].clone();
+        let dtf = r.vals[dt.0 as usize].clone();
+        let af = self.weight_host(a, g, bindings)?;
+        let df = self.weight_host(d, g, bindings)?;
+        let dtb = self.weight_host(dt_bias, g, bindings)?;
+        let st = &mut r.vals[state.0 as usize];
+        let mut out = vec![0f32; rr * nh * hd];
+        let group_size = nh / ng;
+        for h in 0..nh {
+            let g_idx = h / group_size;
+            let a_h = af[h];
+            let d_h = df[h];
+            let dtb_h = dtb[h];
+            let sh = &mut st[h * hd * ds..(h + 1) * hd * ds];
+            for t in 0..rr {
+                let dt_sp = math::softplus(dtf[t * nh + h] + dtb_h);
+                let da = math::exp(dt_sp * a_h);
+                let b_g = &bf[(t * ng + g_idx) * ds..][..ds];
+                let c_g = &cf[(t * ng + g_idx) * ds..][..ds];
+                let x_h = &xf[t * nh * hd + h * hd..][..hd];
+                let y_h = &mut out[t * nh * hd + h * hd..][..hd];
+                for i1 in 0..hd {
+                    let x_val = x_h[i1];
+                    let x_dt = x_val * dt_sp;
+                    let s_row = &mut sh[i1 * ds..][..ds];
+                    let mut sum = 0.0f32;
+                    for i0 in 0..ds {
+                        let s = s_row[i0] * da + b_g[i0] * x_dt;
+                        sum += s * c_g[i0];
+                        s_row[i0] = s;
+                    }
+                    y_h[i1] = sum + x_val * d_h;
                 }
             }
         }

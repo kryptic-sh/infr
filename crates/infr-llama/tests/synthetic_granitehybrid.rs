@@ -5,8 +5,7 @@
 //! dense SiLU FFN (optional gate/up/down biases) or softmax-gated top-k-renormalized MoE (with or
 //! without `ffn_gate_exps.weight` + optional plain-summed shared SwiGLU expert), Granite's four
 //! scale factors (`embedding_scale`, `residual_scale`, `attention.scale`, `logit_scale`),
-//! optional tied `output.weight`, Vulkan parity against the CPU, and explicit refusals on Metal
-//! and EP.
+//! optional tied `output.weight`, Vulkan parity against the CPU, and explicit refusal on EP.
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_granitehybrid --locked
@@ -488,7 +487,7 @@ fn cpu_logits(tag: &str, model: &SyntheticModel, prompt: &[u32]) -> Vec<f32> {
 }
 
 #[test]
-fn synthetic_granitehybrid_parses_and_refuses_metal_and_ep_backends() {
+fn synthetic_granitehybrid_parses_and_refuses_ep_backend() {
     let tmp = TempGguf::write(
         "granitehybrid-refuse",
         &granite_hybrid_model(GraniteHybridOpts::dense_full()),
@@ -500,22 +499,12 @@ fn synthetic_granitehybrid_parses_and_refuses_metal_and_ep_backends() {
     assert!(!c.is_mamba2_layer(1) && !c.is_recurrent_layer(1));
     assert!(c.has_unrewindable_state() && !c.can_truncate_to_depth());
 
-    let metal_err = loaded
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("metal must refuse granitehybrid")
-        .to_string();
-    assert!(
-        metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
-        "unexpected metal refusal: {metal_err}"
-    );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(c, be).is_ok(),
+            "granitehybrid on {be}"
+        );
+    }
     let ep_err = loaded
         .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
         .expect_err("EP must refuse granitehybrid")

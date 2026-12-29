@@ -616,6 +616,7 @@ impl MetalBackend {
             Op::ShortConv { .. } => self.short_conv(cx, op),
             Op::HeadGate { .. } => self.head_gate(cx, op),
             Op::DeltaNet { .. } => self.deltanet(cx, op),
+            Op::Mamba2 { .. } => self.mamba2(cx, op),
             Op::Copy { .. } => self.copy(cx, op),
             Op::CopyStrided { .. } => self.copy_strided(cx, op),
             Op::Mla { .. } => self.mla(cx, op),
@@ -636,7 +637,6 @@ impl MetalBackend {
             | Op::GaussianTopk { .. }
             | Op::MatchMagnitude { .. }
             | Op::AltupPredict { .. }
-            | Op::Mamba2 { .. }
             | Op::PleGate { .. }
             | Op::IndexPool { .. }
             | Op::IndexPoolSelect { .. }

@@ -133,18 +133,32 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
             | Op::HeadGate { .. }
             | Op::MoeSharedExpertAdd { .. } => {}
             // LFM's ShortConv takes the same device gate as Conv1dSilu.
-            Op::Conv1dSilu {
-                bias,
-                state,
-                kernel,
-                ..
-            } => {
-                if bias.is_some() || *kernel > 8 || !m.deltanet || bindings.get(*state).is_none() {
+            Op::Conv1dSilu { state, kernel, .. } => {
+                if *kernel > 8 || !m.deltanet || bindings.get(*state).is_none() {
                     return false;
                 }
             }
             Op::ShortConv { state, kernel, .. } => {
                 if *kernel > 8 || !m.deltanet || bindings.get(*state).is_none() {
+                    return false;
+                }
+            }
+            Op::Mamba2 {
+                state,
+                n_head,
+                head_dim,
+                d_state,
+                n_group,
+                ..
+            } => {
+                if *n_head == 0
+                    || *head_dim == 0
+                    || *d_state == 0
+                    || *n_group == 0
+                    || !n_head.is_multiple_of(*n_group)
+                    || !m.deltanet
+                    || bindings.get(*state).is_none()
+                {
                     return false;
                 }
             }
@@ -188,8 +202,7 @@ pub(super) fn replay_shape(g: &infr_core::graph::Graph, bindings: &Bindings, m: 
             | Op::Ssmax { .. }
             | Op::GaussianTopk { .. }
             | Op::MatchMagnitude { .. }
-            | Op::AltupPredict { .. }
-            | Op::Mamba2 { .. } => return false,
+            | Op::AltupPredict { .. } => return false,
             Op::Attention {
                 rows,
                 head_dim,

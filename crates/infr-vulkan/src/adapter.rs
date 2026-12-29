@@ -969,7 +969,6 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         | Op::Mamba2 { .. }
         | Op::IndexPool { .. }
         | Op::IndexPoolSelect { .. }
-        | Op::Kda { .. }
         | Op::MsaIndexer { .. }
         | Op::MsaAttention { .. }
         | Op::AttnRes { .. } => Err(Error::Unsupported(format!(
@@ -980,6 +979,7 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::Conv1dSilu { .. } => lower::recurrent::conv1d_silu(cx, op),
         Op::ShortConv { .. } => lower::recurrent::short_conv(cx, op),
         Op::DeltaNet { .. } => lower::recurrent::deltanet(cx, op),
+        Op::Kda { .. } => lower::recurrent::kda(cx, op),
         Op::Penalties { .. } => lower::sample::penalties(cx, op),
         Op::Sample { .. } => lower::sample::sample(cx, op),
         Op::EbSample { .. } => lower::sample::eb_sample(cx, op),

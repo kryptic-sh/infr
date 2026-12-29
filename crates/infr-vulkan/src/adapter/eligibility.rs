@@ -378,7 +378,8 @@ pub(super) fn graph_decode_refusal_with_kv(
             | Op::Conv1dSilu { .. }
             | Op::ShortConv { .. }
             | Op::HeadGate { .. }
-            | Op::DeltaNet { .. } => {}
+            | Op::DeltaNet { .. }
+            | Op::Kda { .. } => {}
             _ => {}
         }
     }
@@ -419,7 +420,6 @@ fn unplanned_refusal(graph: &Graph) -> Option<DecodeRefusal> {
             Op::ReluSquared { .. } => "ReluSquared",
             Op::Mamba2 { .. } => "Mamba2",
             Op::Conv1dSilu { bias: Some(_), .. } => "Conv1dSilu",
-            Op::Kda { .. } => "Kda",
             Op::IndexPool { .. } => "IndexPool",
             Op::IndexPoolSelect { .. } => "IndexPoolSelect",
             Op::AttnRes { .. } => "AttnRes",

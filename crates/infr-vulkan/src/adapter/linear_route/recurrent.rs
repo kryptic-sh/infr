@@ -39,3 +39,34 @@ pub(in crate::adapter) fn deltanet_route(
         DeltaNetRoute::Chunked
     }
 }
+
+/// The KDA kernels an `Op::Kda` of `rows` rows takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::adapter) enum KdaRoute {
+    /// `kda_seq` with `deltanet_norm` (`qscale = 1.0`) and `kda_gates_seq` (`Recorder::kda_seq_split`).
+    Seq,
+    /// The sub-32 KB chunked kernel (`kda_chunked`, or `kda_chunked_strided`).
+    Chunked,
+    /// Single-token register decode (`kda_decode`) or the general serial recurrence (`kda`).
+    Serial,
+}
+
+/// [`KdaRoute`] for `rows` rows at `head_k`/`head_v` under `deltanet.prefill_mode`.
+pub(in crate::adapter) fn kda_route(
+    mode: crate::tuning::DeltaNetPrefill,
+    rows: usize,
+    head_k: usize,
+    head_v: usize,
+) -> KdaRoute {
+    use crate::tuning::DeltaNetPrefill as Mode;
+    if rows < 2 || mode == Mode::Serial {
+        KdaRoute::Serial
+    } else if mode == Mode::Seq
+        && head_k == 128
+        && head_v.is_multiple_of(crate::recorder::DN_SEQ_NCOL)
+    {
+        KdaRoute::Seq
+    } else {
+        KdaRoute::Chunked
+    }
+}

@@ -1,0 +1,250 @@
+#version 460
+// Chunked KDA prefill (`Op::Kda`), chunk size C = 16 so total LDS stays under 32 KB (28,800 B at
+// DN_MAX_KD = 128, COLS = 32) for sub-32 KB LDS portability.
+//
+// Per-key-dim chunkwise delta rule for a chunk of c <= C tokens:
+//   G_j[kk] = sum_{l<=j} g_l[kk]                                   (inclusive prefix log-decay)
+//   A[j][l] = β_j * sum_kk (k̂_j[kk] * exp(G_j[kk] - G_l[kk]) * k̂_l[kk])   (l < j)
+//   R_j[d]  = β_j * (v_j[d] - sum_kk (k̂_j[kk] * exp(G_j[kk]) * S₀[kk, d]))
+//   Δ       = (I + A)⁻¹ R                                          (forward substitution)
+//   Wq[i][j]= sum_kk (q̂_i[kk] * exp(G_i[kk] - G_j[kk]) * k̂_j[kk]) (j <= i)
+//   o_i[d]  = (sum_kk (q̂_i[kk] * exp(G_i[kk]) * S₀[kk, d]) + sum_{j<=i} Wq[i][j] * Δ_j[d]) * qscale
+//   S[kk,d] = exp(G_{c-1}[kk]) * S₀[kk, d] + sum_j exp(G_{c-1}[kk] - G_j[kk]) * k̂_j[kk] * Δ_j[d]
+//
+// -DSTRIDED reads q, k, v from the packed [rows, src_stride] conv output.
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+#define C 16u
+#define COLS 32u
+#extension GL_GOOGLE_include_directive : require
+#include "shared_limits.glsl"
+#include "kda_gate.glsl"
+
+layout(push_constant) uniform PC {
+    uint rows;    // tokens to process in sequence (state carried across)
+    uint nv;      // value heads
+    uint nk;      // key/query heads (tiled up to nv: h % nk)
+    uint kd;      // head_k_dim (<= DN_MAX_KD)
+    uint vd;      // head_v_dim
+    float eps;    // l2norm epsilon
+    float qscale; // 1/sqrt(kd) post-scale
+    uint has_lb;  // != 0: gate_lower_bound active
+    float lb;     // gate_lower_bound value
+#ifdef STRIDED
+    uint src_stride; // elements per row of the packed q|k|v conv output
+#endif
+} pc;
+
+layout(binding = 0) readonly buffer QB  { float q[]; };       // [rows, nk*kd] (or packed q|k|v)
+layout(binding = 1) readonly buffer KB  { float k[]; };       // [rows, nk*kd] (second view when STRIDED)
+layout(binding = 2) readonly buffer VB  { float v[]; };       // [rows, nv*vd] (third view when STRIDED)
+layout(binding = 3) readonly buffer BB  { float blog[]; };    // [rows, nv] beta logits
+layout(binding = 4) readonly buffer AB  { float alpha[]; };   // [rows, nv*kd]
+layout(binding = 5) readonly buffer ACB { float acoef[]; };   // [nv] (ssm_a weight)
+layout(binding = 6) readonly buffer DTB { float dtbias[]; };  // [nv*kd]
+// coherent: the next chunk's R/O pass reads state columns updated by other threads of this
+// workgroup; paired with memoryBarrierBuffer() at the end of each chunk.
+layout(binding = 7) coherent buffer SB { float state[]; };    // [nv*kd*vd] in/out
+layout(binding = 8) buffer OB { float outp[]; };              // [rows, nv*vd]
+
+shared float kn[C * DN_MAX_KD]; // normalized k̂ chunk [C, kd]         8 KB
+shared float qn[C * DN_MAX_KD]; // normalized q̂ chunk [C, kd]         8 KB
+shared float gg[C * DN_MAX_KD]; // inclusive prefix log-decay [C, kd] 8 KB
+shared float aa[C * C];         // A (solve), then Wq (output)        1 KB
+shared float dl[C * COLS];      // R -> Δ for this column block       2 KB
+shared float bb[C];             // β
+shared float nrm[C];            // per-token norm scratch
+shared float red[256];
+
+void main() {
+    uint t = gl_LocalInvocationID.x;
+    uint nblk = (pc.vd + COLS - 1u) / COLS;
+    uint h = gl_WorkGroupID.x / nblk;
+    uint blk = gl_WorkGroupID.x % nblk;
+    uint d0 = blk * COLS;
+    uint khid = h % pc.nk;
+    uint sbase = h * pc.kd * pc.vd;
+    uint kd = pc.kd;
+
+    for (uint base = 0u; base < pc.rows; base += C) {
+        uint c = min(C, pc.rows - base);
+
+        // Load raw k, q for the chunk into LDS.
+        for (uint p = t; p < c * kd; p += 256u) {
+            uint j = p / kd;
+            uint kk = p % kd;
+#ifdef STRIDED
+            uint row = (base + j) * pc.src_stride + khid * kd;
+            kn[j * DN_MAX_KD + kk] = k[row + pc.nk * kd + kk];
+            qn[j * DN_MAX_KD + kk] = q[row + kk];
+#else
+            uint src = (base + j) * pc.nk * kd + khid * kd + kk;
+            kn[j * DN_MAX_KD + kk] = k[src];
+            qn[j * DN_MAX_KD + kk] = q[src];
+#endif
+        }
+        barrier();
+
+        // Per-token L2 norms (16 lanes per token across C = 16 tokens).
+        {
+            uint j = t >> 4u;
+            uint lane = t & 15u;
+            float ks = 0.0;
+            if (j < c) {
+                for (uint kk = lane; kk < kd; kk += 16u) {
+                    float x = kn[j * DN_MAX_KD + kk];
+                    ks += x * x;
+                }
+            }
+            red[t] = ks;
+            barrier();
+            if (lane == 0u && j < c) {
+                float s = 0.0;
+                for (uint i = 0u; i < 16u; i++) { s += red[(j << 4u) + i]; }
+                nrm[j] = sqrt(s + pc.eps);
+            }
+            barrier();
+            float kinv = (j < c) ? 1.0 / nrm[j] : 0.0;
+            barrier(); // nrm reused for q below
+            float qs = 0.0;
+            if (j < c) {
+                for (uint kk = lane; kk < kd; kk += 16u) {
+                    float x = qn[j * DN_MAX_KD + kk];
+                    qs += x * x;
+                }
+            }
+            red[t] = qs;
+            barrier();
+            if (lane == 0u && j < c) {
+                float s = 0.0;
+                for (uint i = 0u; i < 16u; i++) { s += red[(j << 4u) + i]; }
+                nrm[j] = sqrt(s + pc.eps);
+            }
+            barrier();
+            if (j < c) {
+                float qinv = 1.0 / nrm[j];
+                for (uint kk = lane; kk < kd; kk += 16u) {
+                    kn[j * DN_MAX_KD + kk] *= kinv;
+                    qn[j * DN_MAX_KD + kk] *= qinv;
+                }
+            }
+        }
+
+        // Gates: β per token, plus inclusive prefix log-decay G_j[kk] in parallel across kk.
+        if (t < c) {
+            uint ga = (base + t) * pc.nv + h;
+            bb[t] = 1.0 / (1.0 + exp(-blog[ga]));
+        }
+        if (t < kd) {
+            float ac = acoef[h];
+            float dtb = dtbias[h * kd + t];
+            float run = 0.0;
+            for (uint j = 0u; j < c; j++) {
+                uint aidx = (base + j) * pc.nv * kd + h * kd + t;
+                run += kda_log_decay(alpha[aidx] + dtb, ac, pc.has_lb, pc.lb);
+                gg[j * DN_MAX_KD + t] = run;
+            }
+        }
+        barrier();
+
+        // R (into dl) + the exp(G_j)·(q̂_jᵀ S₀) base term of O (into global outp).
+        for (uint p = t; p < c * COLS; p += 256u) {
+            uint j = p / COLS;
+            uint d2 = p % COLS;
+            uint d = d0 + d2;
+            if (d < pc.vd) {
+                float ks0 = 0.0, qs0 = 0.0;
+                for (uint kk = 0u; kk < kd; kk++) {
+                    float eg = exp(gg[j * DN_MAX_KD + kk]);
+                    float sv = state[sbase + kk * pc.vd + d] * eg;
+                    ks0 += kn[j * DN_MAX_KD + kk] * sv;
+                    qs0 += qn[j * DN_MAX_KD + kk] * sv;
+                }
+                uint ob = (base + j) * pc.nv * pc.vd + h * pc.vd + d;
+#ifdef STRIDED
+                uint vb = (base + j) * pc.src_stride + 2u * pc.nk * kd + h * pc.vd + d;
+                float vval = v[vb];
+#else
+                float vval = v[ob];
+#endif
+                dl[j * COLS + d2] = bb[j] * (vval - ks0);
+                outp[ob] = qs0;
+            }
+        }
+
+        // A[j][l] = β_j * sum_kk (k̂_j[kk] * exp(G_j[kk] - G_l[kk]) * k̂_l[kk]), strictly lower.
+        {
+            uint j = t >> 4u;
+            uint l = t & 15u;
+            if (j < c && l < j) {
+                float dot = 0.0;
+                for (uint kk = 0u; kk < kd; kk++) {
+                    float eg = exp(gg[j * DN_MAX_KD + kk] - gg[l * DN_MAX_KD + kk]);
+                    dot += kn[j * DN_MAX_KD + kk] * eg * kn[l * DN_MAX_KD + kk];
+                }
+                aa[j * C + l] = bb[j] * dot;
+            }
+        }
+        barrier();
+
+        // Forward substitution: Δ_j = R_j - sum_{l<j} A[j][l] Δ_l (32 lanes, one per column).
+        for (uint j = 1u; j < c; j++) {
+            if (t < COLS) {
+                float acc = dl[j * COLS + t];
+                for (uint l = 0u; l < j; l++) {
+                    acc -= aa[j * C + l] * dl[l * COLS + t];
+                }
+                dl[j * COLS + t] = acc;
+            }
+            barrier();
+        }
+
+        // Wq[i][j] = sum_kk (q̂_i[kk] * exp(G_i[kk] - G_j[kk]) * k̂_j[kk]), j <= i (reuses aa).
+        {
+            uint i = t >> 4u;
+            uint j = t & 15u;
+            if (i < c && j <= i) {
+                float dot = 0.0;
+                for (uint kk = 0u; kk < kd; kk++) {
+                    float eg = exp(gg[i * DN_MAX_KD + kk] - gg[j * DN_MAX_KD + kk]);
+                    dot += qn[i * DN_MAX_KD + kk] * eg * kn[j * DN_MAX_KD + kk];
+                }
+                aa[i * C + j] = dot;
+            }
+        }
+        barrier();
+
+        // O = (qs0 + Wq · Δ) * qscale.
+        for (uint p = t; p < c * COLS; p += 256u) {
+            uint i = p / COLS;
+            uint d2 = p % COLS;
+            uint d = d0 + d2;
+            if (d < pc.vd) {
+                float acc = 0.0;
+                for (uint j = 0u; j <= i; j++) {
+                    acc += aa[i * C + j] * dl[j * COLS + d2];
+                }
+                uint ob = (base + i) * pc.nv * pc.vd + h * pc.vd + d;
+                outp[ob] = (outp[ob] + acc) * pc.qscale;
+            }
+        }
+
+        // S <- exp(G_{c-1}) ⊙ S₀ + sum_j exp(G_{c-1} - G_j) ⊙ (k̂_j ⊗ Δ_j).
+        for (uint p = t; p < kd * COLS; p += 256u) {
+            uint kk = p / COLS;
+            uint d2 = p % COLS;
+            uint d = d0 + d2;
+            if (d < pc.vd) {
+                float g_last = gg[(c - 1u) * DN_MAX_KD + kk];
+                float acc = exp(g_last) * state[sbase + kk * pc.vd + d];
+                for (uint j = 0u; j < c; j++) {
+                    float w = exp(g_last - gg[j * DN_MAX_KD + kk]);
+                    acc += w * kn[j * DN_MAX_KD + kk] * dl[j * COLS + d2];
+                }
+                state[sbase + kk * pc.vd + d] = acc;
+            }
+        }
+        memoryBarrierBuffer();
+        barrier();
+    }
+}

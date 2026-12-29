@@ -636,6 +636,17 @@ const ACCESSORS: &[Accessor] = &[
     profiled("deltanet_norm_strided"),
     profiled("deltanet_seq_strided"),
     profiled("deltanet_seq_grouped_strided"),
+    // SPIR-V for Kimi Delta Attention (`Op::Kda`): serial fallback, 0-LDS decode, chunked prefill,
+    // per-key-dim gates pass, and register-resident sequential prefill (contiguous and strided).
+    profiled("kda"),
+    profiled("kda_strided"),
+    profiled("kda_decode"),
+    profiled("kda_decode_strided"),
+    profiled("kda_chunked"),
+    profiled("kda_chunked_strided"),
+    profiled("kda_gates_seq"),
+    profiled("kda_seq"),
+    profiled("kda_seq_strided"),
     // SPIR-V for the BATCH depthwise conv1d history rebuild (pass 2; never reads the weight, so it
     // has no STREAMED twin — the same build serves both the sequential and batch conv paths).
     profiled("conv1d_shift"),

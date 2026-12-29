@@ -385,3 +385,163 @@ pub(in crate::adapter) fn deltanet(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> 
     }
     Ok(())
 }
+
+/// Kimi Delta Attention (`Op::Kda`) recurrence (persistent `state` S mutated in place).
+pub(in crate::adapter) fn kda(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
+    let r = cx.resolver();
+    let LowerCtx { be_, rec, pool, .. } = cx;
+    let Op::Kda {
+        q,
+        k,
+        v,
+        b,
+        a,
+        a_coef,
+        dt_bias,
+        state,
+        dst,
+        rows,
+        n_vhead,
+        n_khead,
+        head_k,
+        head_v,
+        eps,
+        gate_lower_bound,
+        src_stride,
+    } = op
+    else {
+        unreachable!("`lower_op` sends only `Op::Kda` here");
+    };
+    let (rows_, nv_, nk_, kd_, vd_) = (
+        *rows as usize,
+        *n_vhead as usize,
+        *n_khead as usize,
+        *head_k as usize,
+        *head_v as usize,
+    );
+    if nv_ == 0 || nk_ == 0 || !nv_.is_multiple_of(nk_) {
+        return Err(be(format!(
+            "vulkan adapter: Op::Kda n_vhead {nv_} must be a non-zero multiple of \
+             n_khead {nk_}"
+        )));
+    }
+    if kd_ > DN_MAX_KD {
+        return Err(be(format!(
+            "vulkan adapter: Op::Kda head_k {kd_} exceeds the kernels' \
+             {DN_MAX_KD}-wide shared key-head buffers"
+        )));
+    }
+    let route = kda_route(be_.tuning().deltanet_prefill, rows_, kd_, vd_);
+    let strided = *src_stride > 0;
+    if route == KdaRoute::Seq {
+        let seq_spv = if strided {
+            crate::kernels::kda_seq_strided_spv()
+        } else {
+            crate::kernels::kda_seq_spv()
+        };
+        if be_.admits(seq_spv, crate::spec::Shape::Pinned(32)) {
+            let kn = pooled(pool, be_, "kda_kn", rows_ * nk_ * kd_ * 4)?;
+            let qn = pooled(pool, be_, "kda_qn", rows_ * nk_ * kd_ * 4)?;
+            let bet = pooled(pool, be_, "kda_bet", rows_ * nv_ * 4)?;
+            let dec = pooled(pool, be_, "kda_dec", rows_ * nv_ * kd_ * 4)?;
+            rec.kda_seq_split(
+                r(*q)?,
+                r(*k)?,
+                r(*v)?,
+                r(*b)?,
+                r(*a)?,
+                r(*a_coef)?,
+                r(*dt_bias)?,
+                r(*state)?,
+                r(*dst)?,
+                pool[&kn].as_ref(),
+                pool[&qn].as_ref(),
+                pool[&bet].as_ref(),
+                pool[&dec].as_ref(),
+                rows_,
+                nv_,
+                nk_,
+                kd_,
+                vd_,
+                *eps,
+                *gate_lower_bound,
+                *src_stride as usize,
+            );
+            return Ok(());
+        }
+    }
+    if (route == KdaRoute::Chunked || route == KdaRoute::Seq)
+        && be_.max_shared_memory_bytes() >= crate::recorder::KDA_CHUNKED_SHARED_BYTES
+    {
+        rec.kda_chunked(
+            r(*q)?,
+            r(*k)?,
+            r(*v)?,
+            r(*b)?,
+            r(*a)?,
+            r(*a_coef)?,
+            r(*dt_bias)?,
+            r(*state)?,
+            r(*dst)?,
+            rows_,
+            nv_,
+            nk_,
+            kd_,
+            vd_,
+            *eps,
+            *gate_lower_bound,
+            *src_stride as usize,
+        );
+        return Ok(());
+    }
+    let decode_spv = if strided {
+        crate::kernels::kda_decode_strided_spv()
+    } else {
+        crate::kernels::kda_decode_spv()
+    };
+    let fast_decode = rows_ == 1
+        && kd_ == 128
+        && vd_.is_multiple_of(crate::recorder::DN_DECODE_NCOL)
+        && be_.admits(decode_spv, crate::spec::Shape::Pinned(32));
+    if fast_decode {
+        rec.kda_decode(
+            r(*q)?,
+            r(*k)?,
+            r(*v)?,
+            r(*b)?,
+            r(*a)?,
+            r(*a_coef)?,
+            r(*dt_bias)?,
+            r(*state)?,
+            r(*dst)?,
+            nv_,
+            nk_,
+            kd_,
+            vd_,
+            *eps,
+            *gate_lower_bound,
+            strided,
+        );
+    } else {
+        rec.kda(
+            r(*q)?,
+            r(*k)?,
+            r(*v)?,
+            r(*b)?,
+            r(*a)?,
+            r(*a_coef)?,
+            r(*dt_bias)?,
+            r(*state)?,
+            r(*dst)?,
+            rows_,
+            nv_,
+            nk_,
+            kd_,
+            vd_,
+            *eps,
+            *gate_lower_bound,
+            *src_stride as usize,
+        );
+    }
+    Ok(())
+}

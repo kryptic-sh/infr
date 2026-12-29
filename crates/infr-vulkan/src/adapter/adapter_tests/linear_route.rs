@@ -1366,6 +1366,34 @@ fn deltanet_route_follows_prefill_mode() {
     }
 }
 
+/// `deltanet.prefill_mode` picks the KDA tiers (`Seq`, `Chunked`, `Serial`), falling back when
+/// `kda_seq`'s `kd == 128` / `NCOL | vd` constraints do not hold, and routing single-row decode to
+/// `Serial`.
+#[test]
+fn kda_route_follows_prefill_mode() {
+    use crate::tuning::DeltaNetPrefill as Mode;
+    use KdaRoute as R;
+    let ncol = crate::recorder::DN_SEQ_NCOL;
+    let cases = [
+        (Mode::Seq, 1, 128, 128, R::Serial),
+        (Mode::Seq, 2, 128, 128, R::Seq),
+        (Mode::Seq, 512, 128, 128, R::Seq),
+        (Mode::Seq, 512, 64, 128, R::Chunked),
+        (Mode::Seq, 512, 128, ncol + 1, R::Chunked),
+        (Mode::ChunkedSplit, 512, 128, 128, R::Chunked),
+        (Mode::Chunked, 512, 128, 128, R::Chunked),
+        (Mode::Chunked, 1, 128, 128, R::Serial),
+        (Mode::Serial, 512, 128, 128, R::Serial),
+    ];
+    for (mode, rows, kd, vd, want) in cases {
+        assert_eq!(
+            kda_route(mode, rows, kd, vd),
+            want,
+            "{mode:?} rows={rows} kd={kd} vd={vd}"
+        );
+    }
+}
+
 /// A fused prefill `Linear + Add` (`m > 1`, `is_fused_add = true`) consumes the same int8
 /// activation memo as its unfused route: the fused `_res` twin or the unfused fallback both run
 /// the same `mrow` route and quantize `x` into the `mmvr` pool. Regression: rejecting every

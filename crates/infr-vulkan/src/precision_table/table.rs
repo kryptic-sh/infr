@@ -2231,6 +2231,15 @@ pub static TABLE: &[Row] = &[
             Stem::Exact("deltanet_seq_grouped_strided"),
             Stem::Exact("deltanet_seq_strided"),
             Stem::Exact("deltanet_strided"),
+            Stem::Exact("kda"),
+            Stem::Exact("kda_chunked"),
+            Stem::Exact("kda_chunked_strided"),
+            Stem::Exact("kda_decode"),
+            Stem::Exact("kda_decode_strided"),
+            Stem::Exact("kda_gates_seq"),
+            Stem::Exact("kda_seq"),
+            Stem::Exact("kda_seq_strided"),
+            Stem::Exact("kda_strided"),
         ],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
@@ -2240,7 +2249,7 @@ pub static TABLE: &[Row] = &[
         case: None,
         reason: Some(
             "no per-kernel case yet: the chunked, sequence-split, grouped-head, and strided \
-             DeltaNet kernels (docs/backlog/per-kernel-moe-recurrent-cases.md)",
+             DeltaNet and KDA kernels (docs/backlog/per-kernel-moe-recurrent-cases.md)",
         ),
     },
     Row {

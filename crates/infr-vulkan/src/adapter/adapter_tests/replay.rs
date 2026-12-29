@@ -1495,3 +1495,213 @@ fn hyper_connect_and_gates_replay_bit_identically_to_static() {
         );
     }
 }
+
+/// A decode graph holding `Op::Kda` (at `kd == 128`, exercising `kda_decode`, with persistent
+/// state mutated in place across steps) is decode-replay eligible and produces the exact same
+/// output and final state bits across 3 advancing steps as static execution.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn kda_replays_bit_identically_to_static() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    const ROWS: usize = 4;
+    let (nh, nkv, hd) = (4usize, 1usize, 64usize);
+    let (nv, nk, kd, vd) = (4usize, 2usize, 128usize, 128usize);
+    let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
+
+    for gate_lower_bound in [None, Some(-5.0f32)] {
+        let build = |pos_val: u32, kv_len: u32| {
+            let mut g = Graph::new();
+            let x = g.input(f32d(nh * hd));
+            let qw = g.weight(f32d(hd));
+            let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+            let kc = g.input(TensorDesc::new(vec![ROWS * nkv * hd], DType::F16));
+            let vc = g.input(TensorDesc::new(vec![ROWS * nkv * hd], DType::F16));
+            let qa = g.internal(f32d(nh * hd));
+            let attn_out = g.output(f32d(nh * hd));
+
+            let kq = g.input(f32d(nk * kd));
+            let kk = g.input(f32d(nk * kd));
+            let kv = g.input(f32d(nv * vd));
+            let kb = g.input(f32d(nv));
+            let ka = g.input(f32d(nv * kd));
+            let kac = g.weight(f32d(nv));
+            let kdt = g.weight(f32d(nv * kd));
+            let kstate = g.input(f32d(nv * kd * vd));
+            let kdst = g.output(f32d(nv * vd));
+
+            g.push(Op::QkNormRope {
+                x,
+                weight: qw,
+                positions: pos,
+                dst: qa,
+                rows: 1,
+                n_head: nh as u32,
+                head_dim: hd as u32,
+                rope_dim: hd as u32,
+                theta: 1e6,
+                eps: 1e-6,
+                freq_factors: None,
+                x_stride: 0,
+                x_off: 0,
+                x_head_stride: 0,
+            });
+            g.push(Op::Attention {
+                q: qa,
+                k_cache: kc,
+                v_cache: vc,
+                dst: attn_out,
+                rows: 1,
+                kv_len,
+                n_head: nh as u32,
+                n_kv: nkv as u32,
+                head_dim: hd as u32,
+                scale: 1.0 / (hd as f32).sqrt(),
+                mask: AttnMask::Causal,
+                pos: pos_val,
+                sinks: None,
+                key_bias: None,
+                comp: None,
+            });
+            g.push(Op::Kda {
+                q: kq,
+                k: kk,
+                v: kv,
+                b: kb,
+                a: ka,
+                a_coef: kac,
+                dt_bias: kdt,
+                state: kstate,
+                dst: kdst,
+                rows: 1,
+                n_vhead: nv as u32,
+                n_khead: nk as u32,
+                head_k: kd as u32,
+                head_v: vd as u32,
+                eps: 1e-6,
+                gate_lower_bound,
+                src_stride: 0,
+            });
+            (
+                g, x, qw, pos, kc, vc, attn_out, kq, kk, kv, kb, ka, kac, kdt, kstate, kdst,
+            )
+        };
+        let (g0, x, qw, pos, kc, vc, attn_out, kq, kk, kv, kb, ka, kac, kdt, kstate, kdst) =
+            build(0, 1);
+        assert!(
+            decode_refusal(&be_, &g0).is_none(),
+            "Op::Kda decode graph must be replay eligible (lb={gate_lower_bound:?})"
+        );
+
+        let f32s = |n: usize, scale: f32, off: usize| -> Vec<f32> {
+            (0..n)
+                .map(|i| (((i * 7 + off) % 13) as f32 - 6.0) * scale)
+                .collect()
+        };
+        let floats = |v: &[f32]| bytemuck::cast_slice::<f32, u8>(v).to_vec();
+        let f16s: Vec<u8> = (0..ROWS * nkv * hd)
+            .flat_map(|i| half::f16::from_f32((i % 7) as f32 * 0.1).to_le_bytes())
+            .collect();
+        let ac_vals: Vec<f32> = f32s(nv, 0.1, 12).iter().map(|v| -v.abs() - 0.1).collect();
+
+        let run_seq = |replay: bool| -> (Vec<Vec<u8>>, Vec<u8>) {
+            let mut cfg = be_.cfg().clone();
+            cfg.kernels.vulkan.replay = replay;
+            let be_seq = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+            let alloc_upload = |usage: BufferUsage, bytes: &[u8]| {
+                let buf = be_seq.alloc(bytes.len(), usage).unwrap();
+                be_seq.upload(buf.as_ref(), bytes).unwrap();
+                buf
+            };
+            let x_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(nh * hd, 0.05, 1)));
+            let qw_b = alloc_upload(BufferUsage::Weights, &floats(&f32s(hd, 0.05, 2)));
+            let pos_b = alloc_upload(BufferUsage::Staging, &0i32.to_le_bytes());
+            let kc_b = alloc_upload(BufferUsage::KvCache, &f16s);
+            let vc_b = alloc_upload(BufferUsage::KvCache, &f16s);
+            let attn_b = be_seq.alloc(nh * hd * 4, BufferUsage::Readback).unwrap();
+            let kq_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(nk * kd, 0.05, 3)));
+            let kk_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(nk * kd, 0.05, 4)));
+            let kv_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(nv * vd, 0.05, 5)));
+            let kb_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(nv, 0.1, 6)));
+            let ka_b = alloc_upload(BufferUsage::Activations, &floats(&f32s(nv * kd, 0.05, 7)));
+            let kac_b = alloc_upload(BufferUsage::Weights, &floats(&ac_vals));
+            let kdt_b = alloc_upload(BufferUsage::Weights, &floats(&f32s(nv * kd, 0.05, 8)));
+            let kst_b = alloc_upload(
+                BufferUsage::Activations,
+                &floats(&f32s(nv * kd * vd, 0.02, 9)),
+            );
+            let kdst_b = be_seq.alloc(nv * vd * 4, BufferUsage::Readback).unwrap();
+
+            let mut bind = Bindings::new();
+            bind.bind(x, x_b.as_ref())
+                .bind(qw, qw_b.as_ref())
+                .bind(pos, pos_b.as_ref())
+                .bind(kc, kc_b.as_ref())
+                .bind(vc, vc_b.as_ref())
+                .bind(attn_out, attn_b.as_ref())
+                .bind(kq, kq_b.as_ref())
+                .bind(kk, kk_b.as_ref())
+                .bind(kv, kv_b.as_ref())
+                .bind(kb, kb_b.as_ref())
+                .bind(ka, ka_b.as_ref())
+                .bind(kac, kac_b.as_ref())
+                .bind(kdt, kdt_b.as_ref())
+                .bind(kstate, kst_b.as_ref())
+                .bind(kdst, kdst_b.as_ref());
+
+            let mut outs = Vec::new();
+            let replay_plan = replay.then(|| be_seq.compile(&g0).unwrap());
+            if let Some(p) = replay_plan.as_ref() {
+                let vk_plan = p.as_any().downcast_ref::<VkDecodePlan>().unwrap();
+                assert!(vk_plan.eligible, "kda decode plan must be eligible");
+            }
+            for step in 0..3u32 {
+                be_seq
+                    .upload(pos_b.as_ref(), &(step as i32).to_le_bytes())
+                    .unwrap();
+                be_seq
+                    .upload(
+                        kv_b.as_ref(),
+                        &floats(&f32s(nv * vd, 0.05, 5 + step as usize)),
+                    )
+                    .unwrap();
+                if let Some(p) = replay_plan.as_ref() {
+                    be_seq.execute(p.as_ref(), &bind).unwrap();
+                } else {
+                    let (gs, ..) = build(step, step + 1);
+                    let p = be_seq.compile(&gs).unwrap();
+                    be_seq.execute(p.as_ref(), &bind).unwrap();
+                }
+                let mut got = vec![0u8; nv * vd * 4];
+                be_seq.download(kdst_b.as_ref(), &mut got).unwrap();
+                outs.push(got);
+            }
+            if replay {
+                assert_eq!(
+                    be_seq.decode_recordings(),
+                    1,
+                    "steps 0..3 must replay one recording (lb={gate_lower_bound:?})"
+                );
+            }
+            let mut st_out = vec![0u8; nv * kd * vd * 4];
+            be_seq.download(kst_b.as_ref(), &mut st_out).unwrap();
+            (outs, st_out)
+        };
+
+        let (static_outs, static_state) = run_seq(false);
+        let (replay_outs, replay_state) = run_seq(true);
+        assert_ne!(static_outs[0], static_outs[1], "step 0 vs 1 must differ");
+        assert_ne!(static_outs[1], static_outs[2], "step 1 vs 2 must differ");
+        for step in 0..3 {
+            assert_eq!(
+                replay_outs[step], static_outs[step],
+                "kda decode replay diverged from static at step {step} (lb={gate_lower_bound:?})"
+            );
+        }
+        assert_eq!(
+            replay_state, static_state,
+            "kda persistent state diverged under replay (lb={gate_lower_bound:?})"
+        );
+    }
+}

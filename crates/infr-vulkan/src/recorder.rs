@@ -46,6 +46,7 @@ mod exl3_tests;
 mod gates;
 mod hazard;
 mod hyper;
+mod kda;
 mod linear;
 mod linear_kq;
 mod linear_mmv;
@@ -99,6 +100,7 @@ use checks::{
 };
 #[cfg(test)]
 pub use dispatch::{TestGrids, capture_test_grids, note_test_grid};
+pub use kda::KDA_CHUNKED_SHARED_BYTES;
 pub use pending::PendingSegment;
 use pending::account_segment;
 pub use recorded::RecordedCmd;

@@ -77,6 +77,17 @@ pub(super) const MISC: &[Entry] = &[
         "deltanet_seq_grouped_strided",
         &["-DSTRIDED", "-DGROUPED_HEADS"],
     ),
+    // Kimi Delta Attention (Op::Kda): per-key-dim decay, optional gate_lower_bound, 1/sqrt(kd)
+    // post-scale. Mirrors the DeltaNet decode / seq / chunked / serial tiers.
+    ("kda", "kda", &[]),
+    ("kda", "kda_strided", &["-DSTRIDED"]),
+    ("kda_decode", "kda_decode", &[]),
+    ("kda_decode", "kda_decode_strided", &["-DSTRIDED"]),
+    ("kda_chunked", "kda_chunked", &[]),
+    ("kda_chunked", "kda_chunked_strided", &["-DSTRIDED"]),
+    ("kda_gates_seq", "kda_gates_seq", &[]),
+    ("kda_seq", "kda_seq", &[]),
+    ("kda_seq", "kda_seq_strided", &["-DSTRIDED"]),
     ("conv1d_silu", "conv1d_silu", &[]),
     ("conv1d_silu_par", "conv1d_silu_par", &[]),
     ("conv1d_shift", "conv1d_shift", &[]),

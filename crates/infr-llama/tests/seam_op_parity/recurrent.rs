@@ -725,3 +725,523 @@ fn deltanet_grouped_parity() {
         );
     }
 }
+
+/// Kimi Delta Attention (`Op::Kda`) matches the CPU reference across all Vulkan tiers (decode,
+/// serial fallback, seq, chunked), contiguous and strided, with and without `gate_lower_bound`,
+/// plus multi-step prefill -> decode state continuity.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn kda_parity() {
+    let Some(_) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+
+    struct KdaCase {
+        label: &'static str,
+        mode: &'static str,
+        rows: usize,
+        nv: usize,
+        nk: usize,
+        kd: usize,
+        vd: usize,
+        strided: bool,
+        lb: Option<f32>,
+        expected_kernels: &'static [&'static str],
+    }
+    let case = |label, mode, rows, nv, nk, kd, vd, strided, lb, expected_kernels| KdaCase {
+        label,
+        mode,
+        rows,
+        nv,
+        nk,
+        kd,
+        vd,
+        strided,
+        lb,
+        expected_kernels,
+    };
+    let cases = [
+        case(
+            "decode-unbounded",
+            "seq",
+            1,
+            4,
+            2,
+            128,
+            128,
+            false,
+            None,
+            &["kda_decode"],
+        ),
+        case(
+            "decode-unbounded-strided",
+            "seq",
+            1,
+            4,
+            2,
+            128,
+            128,
+            true,
+            None,
+            &["kda_decode_strided"],
+        ),
+        case(
+            "decode-bounded",
+            "seq",
+            1,
+            4,
+            2,
+            128,
+            128,
+            false,
+            Some(-5.0),
+            &["kda_decode"],
+        ),
+        case(
+            "decode-bounded-strided",
+            "seq",
+            1,
+            4,
+            2,
+            128,
+            128,
+            true,
+            Some(-5.0),
+            &["kda_decode_strided"],
+        ),
+        case("serial-kd16", "seq", 1, 4, 2, 16, 16, false, None, &["kda"]),
+        case(
+            "serial-kd16-strided-lb",
+            "seq",
+            1,
+            4,
+            2,
+            16,
+            16,
+            true,
+            Some(-0.5),
+            &["kda_strided"],
+        ),
+        case(
+            "seq-unbounded",
+            "seq",
+            70,
+            4,
+            2,
+            128,
+            128,
+            false,
+            None,
+            &["deltanet_norm", "kda_gates_seq", "kda_seq"],
+        ),
+        case(
+            "seq-unbounded-strided",
+            "seq",
+            70,
+            4,
+            2,
+            128,
+            128,
+            true,
+            None,
+            &["deltanet_norm_strided", "kda_gates_seq", "kda_seq_strided"],
+        ),
+        case(
+            "seq-bounded",
+            "seq",
+            70,
+            4,
+            2,
+            128,
+            128,
+            false,
+            Some(-5.0),
+            &["deltanet_norm", "kda_gates_seq", "kda_seq"],
+        ),
+        case(
+            "seq-bounded-strided",
+            "seq",
+            70,
+            4,
+            2,
+            128,
+            128,
+            true,
+            Some(-5.0),
+            &["deltanet_norm_strided", "kda_gates_seq", "kda_seq_strided"],
+        ),
+        case(
+            "chunked-kd128-unbounded",
+            "chunked",
+            37,
+            4,
+            2,
+            128,
+            128,
+            false,
+            None,
+            &["kda_chunked"],
+        ),
+        case(
+            "chunked-kd128-bounded-strided",
+            "chunked",
+            37,
+            4,
+            2,
+            128,
+            128,
+            true,
+            Some(-5.0),
+            &["kda_chunked_strided"],
+        ),
+        case(
+            "chunked-kd64-unbounded",
+            "seq",
+            37,
+            4,
+            2,
+            64,
+            64,
+            false,
+            None,
+            &["kda_chunked"],
+        ),
+        case(
+            "chunked-kd64-bounded-strided",
+            "seq",
+            37,
+            4,
+            2,
+            64,
+            64,
+            true,
+            Some(-0.5),
+            &["kda_chunked_strided"],
+        ),
+    ];
+
+    for KdaCase {
+        label,
+        mode,
+        rows,
+        nv,
+        nk,
+        kd,
+        vd,
+        strided,
+        lb,
+        expected_kernels,
+    } in cases
+    {
+        let mut ec = infr_llama::EngineConfig::default();
+        ec.kernels.vulkan.tune.pin("deltanet.prefill_mode", mode);
+        ec.prof.ops = std::env::var_os("INFR_PROF_OPS").is_some();
+        let vk = infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(ec))
+            .expect("vulkan backend with prefill_mode override");
+
+        let (keydim, vdim) = (nk * kd, nv * vd);
+        let q = synth(rows * keydim, 201);
+        let k = synth(rows * keydim, 202);
+        let v = synth(rows * vdim, 203);
+        let b = synth(rows * nv, 204);
+        let a = synth(rows * nv * kd, 205);
+        let aci: Vec<f32> = synth(nv, 206).iter().map(|x| -x.abs() - 0.1).collect();
+        let dti = synth(nv * kd, 207);
+        let st = synth(nv * kd * vd, 208);
+
+        let build = |gate_lower_bound: Option<f32>| {
+            let mut g = Graph::new();
+            let tb = g.input(f32d(rows * nv));
+            let ta = g.input(f32d(rows * nv * kd));
+            let tw = g.weight(f32d(nv));
+            let td = g.weight(f32d(nv * kd));
+            let tstate = g.input(f32d(nv * kd * vd));
+            let dst = g.output(f32d(rows * vdim));
+            if strided {
+                let stride = 2 * keydim + vdim;
+                let ts = g.input(f32d(rows * stride));
+                g.push(Op::Kda {
+                    q: ts,
+                    k: ts,
+                    v: ts,
+                    b: tb,
+                    a: ta,
+                    a_coef: tw,
+                    dt_bias: td,
+                    state: tstate,
+                    dst,
+                    rows: rows as u32,
+                    n_vhead: nv as u32,
+                    n_khead: nk as u32,
+                    head_k: kd as u32,
+                    head_v: vd as u32,
+                    eps: 1e-6,
+                    gate_lower_bound,
+                    src_stride: stride as u32,
+                });
+                (g, Some(ts), None, None, None, tb, ta, tw, td, tstate, dst)
+            } else {
+                let tq = g.input(f32d(rows * keydim));
+                let tk = g.input(f32d(rows * keydim));
+                let tv = g.input(f32d(rows * vdim));
+                g.push(Op::Kda {
+                    q: tq,
+                    k: tk,
+                    v: tv,
+                    b: tb,
+                    a: ta,
+                    a_coef: tw,
+                    dt_bias: td,
+                    state: tstate,
+                    dst,
+                    rows: rows as u32,
+                    n_vhead: nv as u32,
+                    n_khead: nk as u32,
+                    head_k: kd as u32,
+                    head_v: vd as u32,
+                    eps: 1e-6,
+                    gate_lower_bound,
+                    src_stride: 0,
+                });
+                (
+                    g,
+                    None,
+                    Some(tq),
+                    Some(tk),
+                    Some(tv),
+                    tb,
+                    ta,
+                    tw,
+                    td,
+                    tstate,
+                    dst,
+                )
+            }
+        };
+
+        let (g, ts, tq, tk, tv, tb, ta, tw, td, tstate, dst) = build(lb);
+        let mut src = Vec::new();
+        let mut ins: Vec<(TensorId, &[f32])> = Vec::new();
+        if let Some(ts) = ts {
+            let stride = 2 * keydim + vdim;
+            src.resize(rows * stride, 0.0);
+            for t in 0..rows {
+                let row = t * stride;
+                src[row..row + keydim].copy_from_slice(&q[t * keydim..(t + 1) * keydim]);
+                src[row + keydim..row + 2 * keydim]
+                    .copy_from_slice(&k[t * keydim..(t + 1) * keydim]);
+                src[row + 2 * keydim..row + stride].copy_from_slice(&v[t * vdim..(t + 1) * vdim]);
+            }
+            ins.push((ts, &src[..]));
+        } else {
+            ins.push((tq.unwrap(), &q[..]));
+            ins.push((tk.unwrap(), &k[..]));
+            ins.push((tv.unwrap(), &v[..]));
+        }
+        ins.push((tb, &b[..]));
+        ins.push((ta, &a[..]));
+        ins.push((tstate, &st[..]));
+        let ws = [(tw, &aci[..]), (td, &dti[..])];
+
+        let c = run_and_read(&cpu, &g, &ins, &ws, dst, rows * vdim, &[tstate]);
+        let vv = run_and_read(&vk, &g, &ins, &ws, dst, rows * vdim, &[tstate]);
+        let out_err = maxerr(&c.0, &vv.0);
+        let state_err = maxerr(&c.1[0], &vv.1[0]);
+        let built = vk.built_kernel_names();
+        println!("Kda {label}: out_err={out_err:e} state_err={state_err:e} kernels={built:?}");
+        for &want in expected_kernels {
+            assert!(
+                built.contains(&want),
+                "{label}: expected kernel {want:?} in built kernels {built:?}"
+            );
+        }
+        assert!(
+            out_err < 1e-2 && state_err < 1e-2,
+            "{label}: KDA diverges from CPU (out={out_err:e}, state={state_err:e})"
+        );
+
+        // Confirm gate_lower_bound actually changes the output when toggled.
+        if lb.is_some() && !strided && rows == 1 {
+            let (g_unb, _, tq2, tk2, tv2, tb2, ta2, tw2, td2, tstate2, dst2) = build(None);
+            let ins2 = [
+                (tq2.unwrap(), &q[..]),
+                (tk2.unwrap(), &k[..]),
+                (tv2.unwrap(), &v[..]),
+                (tb2, &b[..]),
+                (ta2, &a[..]),
+                (tstate2, &st[..]),
+            ];
+            let vu = run(
+                &vk,
+                &g_unb,
+                &ins2,
+                &[(tw2, &aci[..]), (td2, &dti[..])],
+                dst2,
+                rows * vdim,
+            );
+            assert!(
+                maxerr(&vv.0, &vu) > 1e-4,
+                "{label}: bounded and unbounded KDA outputs did not diverge ({:e})",
+                maxerr(&vv.0, &vu)
+            );
+        }
+    }
+
+    // Multi-step state continuity: prefill (rows=37) followed by 3 single-token decode steps
+    // carrying the same persistent state buffer on both seq and chunked prefill routes.
+    for (label, mode, kd, vd) in [
+        ("seq-to-decode-kd128", "seq", 128usize, 128usize),
+        ("chunked-to-decode-kd64", "chunked", 64usize, 64usize),
+    ] {
+        let mut ec = infr_llama::EngineConfig::default();
+        ec.kernels.vulkan.tune.pin("deltanet.prefill_mode", mode);
+        let vk =
+            infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(ec)).expect("vulkan backend");
+        let (nv, nk, pre_rows, dec_steps) = (4usize, 2usize, 37usize, 3usize);
+        let (keydim, vdim) = (nk * kd, nv * vd);
+        let total = pre_rows + dec_steps;
+        let q_all = synth(total * keydim, 301);
+        let k_all = synth(total * keydim, 302);
+        let v_all = synth(total * vdim, 303);
+        let b_all = synth(total * nv, 304);
+        let a_all = synth(total * nv * kd, 305);
+        let aci: Vec<f32> = synth(nv, 306).iter().map(|x| -x.abs() - 0.1).collect();
+        let dti = synth(nv * kd, 307);
+        let st0 = synth(nv * kd * vd, 308);
+        let lb = Some(-5.0f32);
+
+        let build_kda = |rows: usize| {
+            let mut g = Graph::new();
+            let tq = g.input(f32d(rows * keydim));
+            let tk = g.input(f32d(rows * keydim));
+            let tv = g.input(f32d(rows * vdim));
+            let tb = g.input(f32d(rows * nv));
+            let ta = g.input(f32d(rows * nv * kd));
+            let tw = g.weight(f32d(nv));
+            let td = g.weight(f32d(nv * kd));
+            let tstate = g.input(f32d(nv * kd * vd));
+            let dst = g.output(f32d(rows * vdim));
+            g.push(Op::Kda {
+                q: tq,
+                k: tk,
+                v: tv,
+                b: tb,
+                a: ta,
+                a_coef: tw,
+                dt_bias: td,
+                state: tstate,
+                dst,
+                rows: rows as u32,
+                n_vhead: nv as u32,
+                n_khead: nk as u32,
+                head_k: kd as u32,
+                head_v: vd as u32,
+                eps: 1e-6,
+                gate_lower_bound: lb,
+                src_stride: 0,
+            });
+            (g, tq, tk, tv, tb, ta, tw, td, tstate, dst)
+        };
+
+        let run_continuity = |be: &dyn Backend| -> (Vec<f32>, Vec<f32>) {
+            let (gp, pq, pk, pv, pb, pa, pw, pd, pst, pdst) = build_kda(pre_rows);
+            let (gd, dq, dk, dv, db, da, dw, dd, dst_st, ddst) = build_kda(1);
+            let pp = be.compile(&gp).unwrap();
+            let pd_plan = be.compile(&gd).unwrap();
+
+            let up = |usage: BufferUsage, slice: &[f32]| {
+                let buf = be.alloc(slice.len() * 4, usage).unwrap();
+                be.upload(buf.as_ref(), bytemuck::cast_slice(slice))
+                    .unwrap();
+                buf
+            };
+            let sbuf = up(BufferUsage::Activations, &st0);
+            let wbuf = up(BufferUsage::Weights, &aci);
+            let dbuf = up(BufferUsage::Weights, &dti);
+
+            let q_pre = up(BufferUsage::Activations, &q_all[..pre_rows * keydim]);
+            let k_pre = up(BufferUsage::Activations, &k_all[..pre_rows * keydim]);
+            let v_pre = up(BufferUsage::Activations, &v_all[..pre_rows * vdim]);
+            let b_pre = up(BufferUsage::Activations, &b_all[..pre_rows * nv]);
+            let a_pre = up(BufferUsage::Activations, &a_all[..pre_rows * nv * kd]);
+            let o_pre = be
+                .alloc(pre_rows * vdim * 4, BufferUsage::Readback)
+                .unwrap();
+            let mut bp = Bindings::new();
+            bp.bind(pq, q_pre.as_ref())
+                .bind(pk, k_pre.as_ref())
+                .bind(pv, v_pre.as_ref())
+                .bind(pb, b_pre.as_ref())
+                .bind(pa, a_pre.as_ref())
+                .bind(pw, wbuf.as_ref())
+                .bind(pd, dbuf.as_ref())
+                .bind(pst, sbuf.as_ref())
+                .bind(pdst, o_pre.as_ref());
+            be.execute(pp.as_ref(), &bp).unwrap();
+
+            let q_dec = be.alloc(keydim * 4, BufferUsage::Activations).unwrap();
+            let k_dec = be.alloc(keydim * 4, BufferUsage::Activations).unwrap();
+            let v_dec = be.alloc(vdim * 4, BufferUsage::Activations).unwrap();
+            let b_dec = be.alloc(nv * 4, BufferUsage::Activations).unwrap();
+            let a_dec = be.alloc(nv * kd * 4, BufferUsage::Activations).unwrap();
+            let o_dec = be.alloc(vdim * 4, BufferUsage::Readback).unwrap();
+            let mut bd = Bindings::new();
+            bd.bind(dq, q_dec.as_ref())
+                .bind(dk, k_dec.as_ref())
+                .bind(dv, v_dec.as_ref())
+                .bind(db, b_dec.as_ref())
+                .bind(da, a_dec.as_ref())
+                .bind(dw, wbuf.as_ref())
+                .bind(dd, dbuf.as_ref())
+                .bind(dst_st, sbuf.as_ref())
+                .bind(ddst, o_dec.as_ref());
+
+            let mut last_out = vec![0f32; vdim];
+            for s in 0..dec_steps {
+                let t = pre_rows + s;
+                be.upload(
+                    q_dec.as_ref(),
+                    bytemuck::cast_slice(&q_all[t * keydim..(t + 1) * keydim]),
+                )
+                .unwrap();
+                be.upload(
+                    k_dec.as_ref(),
+                    bytemuck::cast_slice(&k_all[t * keydim..(t + 1) * keydim]),
+                )
+                .unwrap();
+                be.upload(
+                    v_dec.as_ref(),
+                    bytemuck::cast_slice(&v_all[t * vdim..(t + 1) * vdim]),
+                )
+                .unwrap();
+                be.upload(
+                    b_dec.as_ref(),
+                    bytemuck::cast_slice(&b_all[t * nv..(t + 1) * nv]),
+                )
+                .unwrap();
+                be.upload(
+                    a_dec.as_ref(),
+                    bytemuck::cast_slice(&a_all[t * nv * kd..(t + 1) * nv * kd]),
+                )
+                .unwrap();
+                be.execute(pd_plan.as_ref(), &bd).unwrap();
+                be.download(o_dec.as_ref(), bytemuck::cast_slice_mut(&mut last_out))
+                    .unwrap();
+            }
+            let mut final_st = vec![0f32; nv * kd * vd];
+            be.download(sbuf.as_ref(), bytemuck::cast_slice_mut(&mut final_st))
+                .unwrap();
+            (last_out, final_st)
+        };
+
+        let (c_out, c_st) = run_continuity(&cpu);
+        let (v_out, v_st) = run_continuity(&vk);
+        let (oe, se) = (maxerr(&c_out, &v_out), maxerr(&c_st, &v_st));
+        println!("Kda continuity {label}: out_err={oe:e} state_err={se:e}");
+        assert!(
+            oe < 1e-2 && se < 1e-2,
+            "{label}: KDA state continuity diverges (out={oe:e}, state={se:e})"
+        );
+    }
+}

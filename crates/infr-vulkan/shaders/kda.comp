@@ -1,0 +1,155 @@
+#version 460
+// Kimi Delta Attention (KDA) linear-attention recurrence (`Op::Kda`). One workgroup per
+// (value head, block of COL_BLOCK columns of state S[kd, vd]); each thread owns one column d and
+// runs the `rows`-token recurrence with the state block cached in shared memory.
+//
+// Per head h (q/k head kh = h % nk):
+//   q̂ = q / sqrt(‖q‖² + eps),   k̂ = k / sqrt(‖k‖² + eps)
+//   β = sigmoid(b[t, h])
+//   g[kk] = has_lb ? lb * sigmoid((-a_coef[h]) * (a[t, h, kk] + dt_bias[h, kk]))
+//                  : a_coef[h] * softplus(a[t, h, kk] + dt_bias[h, kk])
+//   decay[kk] = exp(g[kk])
+//   S[kk, d] *= decay[kk];  kv = k̂ᵀS;  Δ = (v - kv) * β;  S += k̂ ⊗ Δ;  out = (q̂ᵀS) / sqrt(kd)
+//
+// -DSTRIDED reads q, k, v from a packed [rows, src_stride] buffer at offsets 0, nk*kd, 2*nk*kd.
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+
+#define COL_BLOCK 32u
+#extension GL_GOOGLE_include_directive : require
+#include "shared_limits.glsl"
+#include "kda_gate.glsl"
+
+layout(push_constant) uniform PC {
+    uint rows;    // tokens to process in sequence (state carried across)
+    uint nv;      // value heads
+    uint nk;      // key/query heads (tiled up to nv: h % nk)
+    uint kd;      // head_k_dim (<= DN_MAX_KD)
+    uint vd;      // head_v_dim
+    float eps;    // l2norm epsilon
+    float qscale; // 1/sqrt(kd) post-scale
+    uint has_lb;  // != 0: gate_lower_bound active
+    float lb;     // gate_lower_bound value
+#ifdef STRIDED
+    uint src_stride; // elements per row of the packed q|k|v conv output
+#endif
+} pc;
+
+layout(binding = 0) readonly buffer QB  { float q[]; };       // [rows, nk*kd] (or packed q|k|v)
+layout(binding = 1) readonly buffer KB  { float k[]; };       // [rows, nk*kd] (unused when STRIDED)
+layout(binding = 2) readonly buffer VB  { float v[]; };       // [rows, nv*vd] (or packed q|k|v)
+layout(binding = 3) readonly buffer BB  { float blog[]; };    // [rows, nv] beta logits
+layout(binding = 4) readonly buffer AB  { float alpha[]; };   // [rows, nv*kd]
+layout(binding = 5) readonly buffer ACB { float acoef[]; };   // [nv] (ssm_a weight)
+layout(binding = 6) readonly buffer DTB { float dtbias[]; };  // [nv*kd]
+layout(binding = 7) buffer SB { float state[]; };             // [nv*kd*vd] in/out
+layout(binding = 8) writeonly buffer OB { float outp[]; };    // [rows, nv*vd]
+
+shared float ss[DN_MAX_KD * COL_BLOCK]; // state block [kd, COL_BLOCK] cached in LDS
+shared float qn[DN_MAX_KD];             // normalized q for the current token
+shared float kn[DN_MAX_KD];             // normalized k
+shared float dec[DN_MAX_KD];            // per-key-dim decay for the current token
+shared float red[32];
+
+void main() {
+    uint t = gl_LocalInvocationID.x;
+    uint nblk = (pc.vd + COL_BLOCK - 1u) / COL_BLOCK;
+    uint h = gl_WorkGroupID.x / nblk;
+    uint blk = gl_WorkGroupID.x % nblk;
+    uint d0 = blk * COL_BLOCK;
+    uint d = d0 + t;
+    bool live = d < pc.vd;
+
+    uint khid = h % pc.nk;
+    uint hqbase = khid * pc.kd;
+    uint hvbase = h * pc.vd;
+    uint dtbase = h * pc.kd;
+    uint sbase = h * pc.kd * pc.vd;
+    float ac = acoef[h];
+
+    if (live) {
+        for (uint kk = 0u; kk < pc.kd; kk++) {
+            ss[kk * COL_BLOCK + t] = state[sbase + kk * pc.vd + d];
+        }
+    }
+    barrier();
+
+    for (uint tk = 0u; tk < pc.rows; tk++) {
+#ifdef STRIDED
+        uint row_off = tk * pc.src_stride;
+        uint qbase = row_off + hqbase;
+        uint kbase = row_off + pc.nk * pc.kd + hqbase;
+        uint vbase = row_off + pc.nk * pc.kd * 2u + hvbase;
+#else
+        uint qbase = tk * pc.nk * pc.kd + hqbase;
+        uint kbase = qbase;
+        uint vbase = tk * pc.nv * pc.vd + hvbase;
+#endif
+        uint obase = tk * pc.nv * pc.vd + hvbase;
+        uint ga = tk * pc.nv + h;
+        uint abase = tk * pc.nv * pc.kd + dtbase;
+
+        // L2-normalize q, k over kd into shared (32 lanes cooperate).
+        float qs = 0.0, ks = 0.0;
+        for (uint i = t; i < pc.kd; i += 32u) {
+            float qv = q[qbase + i];
+#ifdef STRIDED
+            float kv = q[kbase + i];
+#else
+            float kv = k[kbase + i];
+#endif
+            qn[i] = qv;
+            kn[i] = kv;
+            qs += qv * qv;
+            ks += kv * kv;
+        }
+        red[t] = qs;
+        barrier();
+        for (uint s = 16u; s > 0u; s >>= 1) {
+            if (t < s) { red[t] += red[t + s]; }
+            barrier();
+        }
+        float qnorm = sqrt(red[0] + pc.eps);
+        barrier();
+        red[t] = ks;
+        barrier();
+        for (uint s = 16u; s > 0u; s >>= 1) {
+            if (t < s) { red[t] += red[t + s]; }
+            barrier();
+        }
+        float knorm = sqrt(red[0] + pc.eps);
+        barrier();
+        for (uint i = t; i < pc.kd; i += 32u) {
+            qn[i] = qn[i] / qnorm;
+            kn[i] = kn[i] / knorm;
+            float z = alpha[abase + i] + dtbias[dtbase + i];
+            dec[i] = exp(kda_log_decay(z, ac, pc.has_lb, pc.lb));
+        }
+        barrier();
+
+        float beta = 1.0 / (1.0 + exp(-blog[ga]));
+
+        if (live) {
+            float kvv = 0.0;
+            for (uint kk = 0u; kk < pc.kd; kk++) {
+                float sval = ss[kk * COL_BLOCK + t] * dec[kk];
+                ss[kk * COL_BLOCK + t] = sval;
+                kvv += kn[kk] * sval;
+            }
+            float delta = (v[vbase + d] - kvv) * beta;
+            float o = 0.0;
+            for (uint kk = 0u; kk < pc.kd; kk++) {
+                float sval = ss[kk * COL_BLOCK + t] + kn[kk] * delta;
+                ss[kk * COL_BLOCK + t] = sval;
+                o += qn[kk] * sval;
+            }
+            outp[obase + d] = o * pc.qscale;
+        }
+        barrier();
+    }
+
+    if (live) {
+        for (uint kk = 0u; kk < pc.kd; kk++) {
+            state[sbase + kk * pc.vd + d] = ss[kk * COL_BLOCK + t];
+        }
+    }
+}

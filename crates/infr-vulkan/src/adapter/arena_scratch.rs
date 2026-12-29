@@ -401,6 +401,30 @@ pub(super) fn collect_extra_scratch_with(
                     }
                 }
             }
+            Op::Kda {
+                rows,
+                n_vhead,
+                n_khead,
+                head_k,
+                head_v,
+                ..
+            } => {
+                let (rows, nv, nk, kd, vd) = (
+                    *rows as usize,
+                    *n_vhead as usize,
+                    *n_khead as usize,
+                    *head_k as usize,
+                    *head_v as usize,
+                );
+                if kd <= super::lower::recurrent::DN_MAX_KD
+                    && kda_route(env.tuning.deltanet_prefill, rows, kd, vd) == KdaRoute::Seq
+                {
+                    b.add_op_local(op_idx, "kda_kn", rows * nk * kd * 4);
+                    b.add_op_local(op_idx, "kda_qn", rows * nk * kd * 4);
+                    b.add_op_local(op_idx, "kda_bet", rows * nv * 4);
+                    b.add_op_local(op_idx, "kda_dec", rows * nv * kd * 4);
+                }
+            }
             _ => {}
         }
     }

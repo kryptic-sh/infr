@@ -1,0 +1,43 @@
+#version 460
+// Sequential KDA, pass 2/3 (GATES): per (token, value head, key dim) decay and per (token, head)
+// β = sigmoid(b). Hoists all transcendentals out of `kda_seq.comp`'s inner loop so each decay is
+// computed once per (token, head, key_dim) instead of once per state column (vd=128x savings).
+#extension GL_GOOGLE_include_directive : require
+#include "kda_gate.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint rows;
+    uint nv;
+    uint kd;
+    uint has_lb;
+    float lb;
+} pc;
+
+layout(binding = 0) readonly buffer BB  { float blog[]; };   // [rows, nv] beta logits
+layout(binding = 1) readonly buffer AB  { float alpha[]; };  // [rows, nv*kd]
+layout(binding = 2) readonly buffer ACB { float acoef[]; };  // [nv] ssm_a weight
+layout(binding = 3) readonly buffer DTB { float dtbias[]; }; // [nv*kd]
+layout(binding = 4) writeonly buffer BG { float bet[]; };    // [rows, nv] β
+layout(binding = 5) writeonly buffer DG { float dec[]; };    // [rows, nv*kd] per-key-dim decay
+
+void main() {
+    uint i = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * gl_WorkGroupSize.x
+        + gl_LocalInvocationID.x;
+    uint n = pc.rows * pc.nv * pc.kd;
+    if (i >= n) {
+        return;
+    }
+    uint hk = i % (pc.nv * pc.kd);
+    uint h = hk / pc.kd;
+    uint kk = hk % pc.kd;
+
+    float z = alpha[i] + dtbias[hk];
+    dec[i] = exp(kda_log_decay(z, acoef[h], pc.has_lb, pc.lb));
+
+    if (kk == 0u) {
+        uint ga = i / pc.kd;
+        bet[ga] = 1.0 / (1.0 + exp(-blog[ga]));
+    }
+}

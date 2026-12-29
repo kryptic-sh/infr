@@ -4,11 +4,14 @@
 Vulkan refusal lifted), S2 (`Op::DeltaNet { grouped_heads: true }`, `qwen3next`
 Vulkan refusal lifted), S3 (`Op::Ssmax`, `mistral-large4` Vulkan refusal
 lifted), S4 (fast `Op::Mla` `-DSINKS`/`-DNO_ROPE` and fast-kernel `attn_sinks`
-across decode/partial/flash/nonfa/`nc_fa` + `_dyn` replay), and S5
-(hyper-connections & elementwise gates) done; S6–S10 open. Executes **after**
-all CPU reference and CPU production implementations in
-[Plan 07](07-mistral-large4.md), [Plan 09](09-deepseek-v4-compressed.md),
-[Plan 33](33-qwen38-support.md), [Plan 52](52-hot-model-families.md),
+across decode/partial/flash/nonfa/`nc_fa` + `_dyn` replay), S5
+(hyper-connections & elementwise gates), S6 (block-sparse `TopkMask`,
+`LightningIndexerCand`, paged MoE `expert_ids` + `SwigluClamp::PreAct`), and S8
+(`Op::Kda` Vulkan shaders & replay; `kimi-linear` refusal lift follows in the
+S4+S8 join) done; S7, S9, and S10 open. Executes **after** all CPU reference and
+CPU production implementations in [Plan 07](07-mistral-large4.md),
+[Plan 09](09-deepseek-v4-compressed.md), [Plan 33](33-qwen38-support.md),
+[Plan 52](52-hot-model-families.md),
 [Plan 57](57-tencent-hunyuan-and-hy4-flash.md), and
 [Plan 58](58-frontier-and-emerging-models.md) are complete.
 
@@ -246,18 +249,35 @@ Covers `nemotron_h`, `nemotron_h_moe`, and LatentMoE for `hy_v4_flash` /
   chunked prefill and decode replay), `INFR_PROF_OPS=1` check, and synthetic
   `nemotron_h` / `nemotron_h_moe` Vulkan-vs-CPU parity.
 
-### S8 — Performant `Op::Kda` (`kimi-linear`, `kimi-k3` / `kimi-k31`, `glm5-next`)
+### S8 — Performant `Op::Kda` (`kimi-linear`, `kimi-k3` / `kimi-k31`, `glm5-next`) — done (Vulkan kernels & replay)
 
-- **Scope:** implement fast Vulkan KDA tiers mirroring `deltanet_decode`,
-  `deltanet_chunked`, and `deltanet_seq` (`kda.comp` / `kda_decode.comp` /
-  `kda_chunked.comp`), supporting per-key-dim decay, optional
-  `gate_lower_bound`, `1/sqrt(head_k)` post-scale, and decode-replay
-  eligibility.
-- **Refusal lift:** lift the `kimi-linear` Vulkan refusal
-  ([Plan 52](52-hot-model-families.md) S6b).
-- **Verification:** `seam_op_parity` across decode, chunked, and seq tiers,
-  decode-replay bit-identity, `INFR_PROF_OPS=1` dispatch check, and synthetic
-  `kimi-linear` Vulkan-vs-CPU parity.
+- **Scope:** implemented fast Vulkan KDA tiers mirroring DeltaNet:
+  - `kda_decode.comp` (`kda_decode`, `kda_decode_strided`): 0-LDS, 0-barrier
+    single-warp (`Shape::Pinned(32)`, `kd == 128`, `NCOL = 2`) register-resident
+    decode;
+  - `kda_gates_seq.comp` + `kda_seq.comp` (`kda_seq`, `kda_seq_strided`) paired
+    with `deltanet_norm[_strided]` (`qscale = 1.0`): 0-LDS, 0-barrier
+    register-resident token-serial prefill;
+  - `kda_chunked.comp` (`kda_chunked`, `kda_chunked_strided`): chunk size
+    `C = 16` sub-32 KB LDS (28,800 B at `DN_MAX_KD = 128`) chunkwise delta rule
+    for arbitrary `kd <= 128`;
+  - `kda.comp` (`kda`, `kda_strided`): general serial fallback;
+  - shared `kda_gate.glsl` helper supporting per-key-dim decay with optional
+    `gate_lower_bound`, plus `1/sqrt(head_k)` post-scale;
+  - decode-replay eligibility (`eligibility.rs`), `arena_scratch.rs` op-local
+    booking for `KdaRoute::Seq`, `precision_table/table.rs`, and
+    `precision_tokens/*.snap` kept in sync.
+- **Refusal lift:** `kimi-linear` also requires S4's unroped
+  `Op::Mla { theta == 0.0 }`, so the `kimi-linear` Vulkan refusal in
+  `crates/infr-llama/src/seam/runner/refusals.rs` lifts in the S4+S8 join once
+  both are on `main`.
+- **Verification:** `seam_op_parity` (`recurrent::kda_parity` across decode,
+  serial, seq, and chunked tiers, contiguous and strided, with and without
+  `gate_lower_bound`, plus multi-step prefill-to-decode state continuity),
+  `kda_replays_bit_identically_to_static` (decode-replay bit-identity),
+  `kda_route_follows_prefill_mode`, and `INFR_PROF_OPS=1` dispatch check
+  confirming `kda_decode*`, `deltanet_norm*` + `kda_gates_seq` + `kda_seq*`,
+  `kda_chunked*`, and `kda*`.
 
 ### S9 — Emerging Architecture Primitives (`hy_v4_flash`, `glm5-next`, `minimax-m3`, `kimi-k3` / `kimi-k31`)
 

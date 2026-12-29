@@ -41,6 +41,15 @@ hadamard_s1024
 hadamard_s128
 hadamard_s512
 head_gate
+kda
+kda_chunked
+kda_chunked_strided
+kda_decode
+kda_decode_strided
+kda_gates_seq
+kda_seq
+kda_seq_strided
+kda_strided
 moe_shared_expert_add
 mul_sigmoid
 mul_vec

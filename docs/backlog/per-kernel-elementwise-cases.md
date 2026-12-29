@@ -50,7 +50,10 @@ cases have these gaps:
   subgroup order is not varied. The layernorm's two sums share `rmsnorm`'s shape
   and are not measured on their own.
 - Measure the wide norm's `dot` order on RADV with the `precise` mean. If it is
-  in order there too, "in order" should be the adopted form.
+  in order there too, "in order" should be the adopted form. Parked branch:
+  `origin/mxaddict-pc/wide-norm-order` (`5d8cd0fae`, needs rebase onto current
+  `main`, RDNA4 `measure_reduction_orders` confirmation if still owed, and
+  review).
 - Inputs keep every result normal: a device that flushes subnormals (Vulkan
   allows it) is not exercised, and no ulp allowance covers a flush.
 - `ops.rs`'s older host checks (`rmsnorm_matches_host`, `rope_matches_host`,

@@ -62,7 +62,7 @@ free machine takes its highest item.
      [`flash-fold-fresh-acc-spread`](flash-fold-fresh-acc-spread.md);
    - unblocking these:
      [tolerance-by-data-type](../plan/tolerance-by-data-type.md)'s S9
-     (`intel/tolerance-stack`, not on `main`), then
+     (`rdna4-linux/gate-switch`, not on `main`), then
      [gpu-order-emulation](../plan/gpu-order-emulation.md)'s S1 verification and
      S2a.
 2. **Models.** Qwen3.8-27B's check

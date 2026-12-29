@@ -5,7 +5,7 @@
 **Blocked on** [tolerance-by-data-type](../plan/tolerance-by-data-type.md) S9's
 rule for mixed phases: one passes when it is inside the strictest bound among
 its types, and the mix is still printed (owner, 2026-12-22). It is being built
-on `intel/tolerance-stack`; on `main` the shadow gate still reports "mixed
+on `rdna4-linux/gate-switch`; on `main` the shadow gate still reports "mixed
 Linear data types", which fails once a card is in `SWITCHED_DEVICES`.
 
 Until then `scripts/score-gate-log.py` scores a saved gate log by that rule

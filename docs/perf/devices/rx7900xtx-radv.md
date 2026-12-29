@@ -1,14 +1,14 @@
 # RX 7900 XTX (RDNA3, 24 GB) — Vulkan / RADV
 
-| Row                  | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GPU and architecture | AMD Radeon RX 7900 XTX, RDNA3, 96 CUs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Device memory        | 24 GB VRAM; device-local heap size under RADV not recorded                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| Host                 | Ryzen 9 9950X3D; DDR5, 2 x 32 GB at a configured 6000 MT/s (rated 4800), dual channel, 64 GB                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Driver               | Mesa RADV 26.3.3 (`vulkaninfo --summary`; runs 11–19 on Mesa 26.3.3, earlier runs 2–4 on Mesa 26.3.1, runs 5–6 on Mesa 26.3.2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| OS                   | Linux (Arch); kernel `7.3.10-arch1-1` (2026-12-26; runs 11–19 on `7.3.10-arch1-1`, runs 5–6 on `7.3.9-arch1-1`, Run 4 on `7.3.8-arch1-1`, Runs 2–3 not recorded)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| Owner                | the 9950X3D PC, Linux                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Last full sweep      | 2026-12-29: `--standard --ctx 16384` at `7c53196e` for `Ministral-3-3B-Instruct-2512 Q4_K_M` and `gpt-oss-20b MXFP4` against llama.cpp `7b923e60af` (build 13368); 2026-12-26: `--standard` at `25f3a9b5` for `Qwen3-8B Q4_K_M`, `Qwen3-8B Q6_K`, `Qwen3-30B-A3B Q4_K_M` and `Qwen3.6-35B-A3B Q4_K_M` against llama.cpp `7b923e60af` (build 13368), and for `Bonsai-1.7B Q1_0` and `Ternary-Bonsai-2-2B PTQ1_0` against Bonsai fork `ba8becb`; at `4f919cdc` for `ERNIE-4.5-0.3B-PT F16` (`--standard`) and `Qwen3.5-0.8B`, `gemma-3-1b-it`, `gemma-4-E2B-it` (`--sweep`) against llama.cpp `7b923e60af` (build 13368); Qwen3-0.6B/1.7B `Q4_K_M` 2026-12-21 at `f8907437` (llama.cpp `89a6a470`, `--standard`); Bonsai `Q2_0`/`PQ2_0`/`Q2_0_g64` 2026-12-22 at `6101a09f` (Bonsai fork `ba8becb`, `--standard`); `pg8192,512@d16k`/`@d32k` and `tg128@d16k`/`@d32k` cells 2026-12-12 at `c3367895` (llama.cpp `89a6a470`) and 2026-12-17 at `d05d32ad` (`1579b02545`, `-ngl 99 -fa 1`) |
+| Row                  | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GPU and architecture | AMD Radeon RX 7900 XTX, RDNA3, 96 CUs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Device memory        | 24 GB VRAM; device-local heap size under RADV not recorded                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Host                 | Ryzen 9 9950X3D; DDR5, 2 x 32 GB at a configured 6000 MT/s (rated 4800), dual channel, 64 GB                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Driver               | Mesa RADV 26.3.3 (`vulkaninfo --summary`; runs 11–21 on Mesa 26.3.3, earlier runs 2–4 on Mesa 26.3.1, runs 5–6 on Mesa 26.3.2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| OS                   | Linux (Arch); kernel `7.3.10-arch1-1` (2026-12-26; runs 11–21 on `7.3.10-arch1-1`, runs 5–6 on `7.3.9-arch1-1`, Run 4 on `7.3.8-arch1-1`, Runs 2–3 not recorded)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Owner                | the 9950X3D PC, Linux                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Last full sweep      | 2026-12-29: `--standard --ctx 16384` at `5016781d` for `gpt-oss-20b MXFP4`, `ERNIE-4.5-0.3B-PT F16`, `Qwen3.5-4B Q4_K_M`, and `Bonsai-1.7B Q1_0` against llama.cpp `7b923e60af` (build 13368); `--standard --ctx 16384` at `7c53196e` for `Ministral-3-3B-Instruct-2512 Q4_K_M` against llama.cpp `7b923e60af` (build 13368); 2026-12-26: `--standard` at `25f3a9b5` for `Qwen3-8B Q4_K_M`, `Qwen3-8B Q6_K`, `Qwen3-30B-A3B Q4_K_M` and `Qwen3.6-35B-A3B Q4_K_M` against llama.cpp `7b923e60af` (build 13368), and for `Bonsai-1.7B Q1_0` (`pp32k@d0`) and `Ternary-Bonsai-2-2B PTQ1_0` against Bonsai fork `ba8becb`; at `4f919cdc` for `ERNIE-4.5-0.3B-PT F16` (`@d32k`) and `Qwen3.5-0.8B`, `gemma-3-1b-it`, `gemma-4-E2B-it` (`--sweep`) against llama.cpp `7b923e60af` (build 13368); Qwen3-0.6B/1.7B `Q4_K_M` 2026-12-21 at `f8907437` (llama.cpp `89a6a470`, `--standard`); Bonsai `Q2_0`/`PQ2_0`/`Q2_0_g64` 2026-12-22 at `6101a09f` (Bonsai fork `ba8becb`, `--standard`); `pg8192,512@d16k`/`@d32k` and `tg128@d16k`/`@d32k` cells 2026-12-12 at `c3367895` (llama.cpp `89a6a470`) and 2026-12-17 at `d05d32ad` (`1579b02545`, `-ngl 99 -fa 1`) |
 
 ## Lagging (infr/llama < 1.0)
 
@@ -27,16 +27,14 @@
 | Qwen3-8B                     | Q4_K_M   | pp2@d32k        |     86.5 |           109 |      0.792 | 11  |
 | Qwen3-8B                     | Q4_K_M   | tg256@d32k      |     66.3 |          80.2 |      0.826 | 11  |
 | Qwen3-8B                     | Q4_K_M   | pg2048,256@d32k |      366 |           452 |      0.810 | 11  |
-| ERNIE-4.5-0.3B-PT            | F16      | pp512@d0        |   24,770 |        36,301 |      0.682 | 15  |
-| ERNIE-4.5-0.3B-PT            | F16      | pp2@d0          |      850 |           954 |      0.891 | 15  |
-| ERNIE-4.5-0.3B-PT            | F16      | pp16@d0         |    3,671 |         4,317 |      0.850 | 15  |
-| ERNIE-4.5-0.3B-PT            | F16      | tg64@d4k        |      676 |           714 |      0.947 | 15  |
-| ERNIE-4.5-0.3B-PT            | F16      | pp8k@d0         |   22,542 |        27,271 |      0.827 | 15  |
-| ERNIE-4.5-0.3B-PT            | F16      | pp16k@d0        |   17,190 |        17,878 |      0.961 | 15  |
-| ERNIE-4.5-0.3B-PT            | F16      | pp2@d16k        |      452 |           611 |      0.740 | 15  |
-| ERNIE-4.5-0.3B-PT            | F16      | pp4@d16k        |      636 |           957 |      0.665 | 15  |
-| ERNIE-4.5-0.3B-PT            | F16      | tg256@d16k      |      445 |           585 |      0.760 | 15  |
-| ERNIE-4.5-0.3B-PT            | F16      | pg2048,256@d16k |    2,993 |         3,347 |      0.894 | 15  |
+| ERNIE-4.5-0.3B-PT            | F16      | tg64@d4k        |      673 |           729 |      0.923 | 21  |
+| ERNIE-4.5-0.3B-PT            | F16      | pp8k@d0         |   22,623 |        27,665 |      0.818 | 21  |
+| ERNIE-4.5-0.3B-PT            | F16      | pp16k@d0        |   17,113 |        17,860 |      0.958 | 21  |
+| ERNIE-4.5-0.3B-PT            | F16      | pp2@d16k        |      396 |           676 |      0.585 | 21  |
+| ERNIE-4.5-0.3B-PT            | F16      | pp4@d16k        |      495 |         1,032 |      0.479 | 21  |
+| ERNIE-4.5-0.3B-PT            | F16      | pp8@d16k        |    1,183 |         1,485 |      0.796 | 21  |
+| ERNIE-4.5-0.3B-PT            | F16      | tg256@d16k      |      443 |           589 |      0.752 | 21  |
+| ERNIE-4.5-0.3B-PT            | F16      | pg2048,256@d16k |    2,950 |         3,362 |      0.877 | 21  |
 | ERNIE-4.5-0.3B-PT            | F16      | pp2@d32k        |      330 |           492 |      0.670 | 15  |
 | ERNIE-4.5-0.3B-PT            | F16      | pp4@d32k        |      490 |           737 |      0.665 | 15  |
 | ERNIE-4.5-0.3B-PT            | F16      | tg256@d32k      |      395 |           470 |      0.839 | 15  |
@@ -82,11 +80,14 @@
 | Qwen3-8B                     | Q6_K     | pp2@d32k        |     83.0 |           103 |      0.804 | 12  |
 | Qwen3-8B                     | Q6_K     | tg256@d32k      |     58.4 |          72.5 |      0.805 | 12  |
 | Qwen3-8B                     | Q6_K     | pg2048,256@d32k |      326 |           419 |      0.778 | 12  |
-| Bonsai-1.7B                  | Q1_0     | pp512@d0        |    5,931 |        11,960 |      0.496 | 16  |
-| Bonsai-1.7B                  | Q1_0     | pp2@d0          |      446 |           548 |      0.815 | 16  |
-| Bonsai-1.7B                  | Q1_0     | pp4@d0          |      778 |           882 |      0.882 | 16  |
-| Bonsai-1.7B                  | Q1_0     | pp8k@d0         |    6,817 |         9,746 |      0.699 | 16  |
-| Bonsai-1.7B                  | Q1_0     | pp16k@d0        |    5,837 |         6,961 |      0.839 | 16  |
+| Bonsai-1.7B                  | Q1_0     | pp2@d0          |    1,012 |         1,200 |      0.844 | 21  |
+| Bonsai-1.7B                  | Q1_0     | pp4@d0          |    1,642 |         1,722 |      0.954 | 21  |
+| Bonsai-1.7B                  | Q1_0     | pp16@d0         |   4,135† |         4,957 |      0.834 | 21  |
+| Bonsai-1.7B                  | Q1_0     | pp4@d4k         |      617 |           783 |      0.788 | 21  |
+| Bonsai-1.7B                  | Q1_0     | pp2@d16k        |      229 |           266 |      0.860 | 21  |
+| Bonsai-1.7B                  | Q1_0     | pp4@d16k        |      419 |           439 |      0.953 | 21  |
+| Bonsai-1.7B                  | Q1_0     | pp8@d16k        |      740 |           750 |      0.987 | 21  |
+| Bonsai-1.7B                  | Q1_0     | pp16@d16k       |    1,129 |         1,226 |      0.921 | 21  |
 | Ternary-Bonsai-1.7B          | Q2_0_g64 | pp512@d0        |    6,294 |        13,775 |      0.457 | 6   |
 | Ternary-Bonsai-1.7B          | Q2_0_g64 | pp2@d0          |      578 |           646 |      0.895 | 6   |
 | Ternary-Bonsai-1.7B          | Q2_0_g64 | pp8k@d0         |    6,945 |         9,765 |      0.711 | 6   |
@@ -161,24 +162,26 @@
 | Ministral-3-3B-Instruct-2512 | Q4_K_M   | pp2@d16k        |      142 |           215 |      0.659 | 19  |
 | Ministral-3-3B-Instruct-2512 | Q4_K_M   | pp4@d16k        |      312 |           374 |      0.833 | 19  |
 | Ministral-3-3B-Instruct-2512 | Q4_K_M   | pp8@d16k        |      481 |           501 |      0.959 | 19  |
-| gpt-oss-20b                  | MXFP4    | pp512@d0        |    2,599 |         5,677 |      0.458 | 19  |
-| gpt-oss-20b                  | MXFP4    | tg128@d0        |      167 |           243 |      0.687 | 19  |
-| gpt-oss-20b                  | MXFP4    | pp2@d0          |      249 |           342 |      0.728 | 19  |
-| gpt-oss-20b                  | MXFP4    | pp4@d0          |      295 |           453 |      0.651 | 19  |
-| gpt-oss-20b                  | MXFP4    | pp8@d0          |      321 |           563 |      0.569 | 19  |
-| gpt-oss-20b                  | MXFP4    | pp16@d0         |     299† |          761† |      0.393 | 19  |
-| gpt-oss-20b                  | MXFP4    | tg64@d4k        |      148 |           233 |      0.637 | 19  |
-| gpt-oss-20b                  | MXFP4    | pp4@d4k         |      234 |           271 |      0.865 | 19  |
-| gpt-oss-20b                  | MXFP4    | pp8k@d0         |    2,486 |         5,220 |      0.476 | 19  |
-| gpt-oss-20b                  | MXFP4    | pp16k@d0        |    1,774 |         4,691 |      0.378 | 19  |
-| gpt-oss-20b                  | MXFP4    | pp512@d16k      |    1,491 |         3,434 |      0.434 | 19  |
-| gpt-oss-20b                  | MXFP4    | pp4k@d16k       |      449 |         3,651 |      0.123 | 19  |
-| gpt-oss-20b                  | MXFP4    | pp2@d16k        |     76.3 |           192 |      0.397 | 19  |
-| gpt-oss-20b                  | MXFP4    | pp4@d16k        |      109 |           257 |      0.423 | 19  |
-| gpt-oss-20b                  | MXFP4    | pp8@d16k        |      145 |           327 |      0.444 | 19  |
-| gpt-oss-20b                  | MXFP4    | pp16@d16k       |      179 |           427 |      0.420 | 19  |
-| gpt-oss-20b                  | MXFP4    | tg256@d16k      |     95.9 |           211 |      0.454 | 19  |
-| gpt-oss-20b                  | MXFP4    | pg2048,256@d16k |      318 |         1,288 |      0.247 | 19  |
+| gpt-oss-20b                  | MXFP4    | pp512@d0        |    4,822 |         5,691 |      0.847 | 21  |
+| gpt-oss-20b                  | MXFP4    | tg128@d0        |      236 |           243 |      0.971 | 21  |
+| gpt-oss-20b                  | MXFP4    | tg64@d4k        |      220 |           233 |      0.946 | 21  |
+| gpt-oss-20b                  | MXFP4    | pp8k@d0         |    4,537 |         5,241 |      0.866 | 21  |
+| gpt-oss-20b                  | MXFP4    | pp16k@d0        |    4,064 |         4,709 |      0.863 | 21  |
+| gpt-oss-20b                  | MXFP4    | pp512@d16k      |    2,968 |         3,400 |      0.873 | 21  |
+| gpt-oss-20b                  | MXFP4    | pp4k@d16k       |    3,176 |         3,668 |      0.866 | 21  |
+| gpt-oss-20b                  | MXFP4    | pp2@d16k        |      175 |           192 |      0.915 | 21  |
+| gpt-oss-20b                  | MXFP4    | pp8@d16k        |      331 |           332 |      0.997 | 21  |
+| gpt-oss-20b                  | MXFP4    | tg256@d16k      |      181 |           211 |      0.855 | 21  |
+| gpt-oss-20b                  | MXFP4    | pg2048,256@d16k |    1,072 |         1,289 |      0.832 | 21  |
+| Qwen3.5-4B                   | Q4_K_M   | tg128@d0        |      195 |           197 |      0.990 | 21  |
+| Qwen3.5-4B                   | Q4_K_M   | pp2@d0          |      226 |           351 |      0.642 | 21  |
+| Qwen3.5-4B                   | Q4_K_M   | pp4@d0          |      381 |           650 |      0.587 | 21  |
+| Qwen3.5-4B                   | Q4_K_M   | pp8@d0          |      653 |           976 |      0.669 | 21  |
+| Qwen3.5-4B                   | Q4_K_M   | pp4@d4k         |      363 |           401 |      0.906 | 21  |
+| Qwen3.5-4B                   | Q4_K_M   | pp2@d16k        |      187 |           235 |      0.793 | 21  |
+| Qwen3.5-4B                   | Q4_K_M   | pp4@d16k        |      314 |           350 |      0.899 | 21  |
+| Qwen3.5-4B                   | Q4_K_M   | pp8@d16k        |      491 |           516 |      0.951 | 21  |
+| Qwen3.5-4B                   | Q4_K_M   | tg256@d16k      |      164 |           171 |      0.960 | 21  |
 
 ## Winning (infr/llama >= 1.0)
 
@@ -258,15 +261,16 @@
 | Qwen3-8B                     | Q4_K_M   | pp4@d32k        |      214 |           191 |      1.123 | 11  |
 | Qwen3-8B                     | Q4_K_M   | pp8@d32k        |      348 |           281 |      1.239 | 11  |
 | Qwen3-8B                     | Q4_K_M   | pp16@d32k       |      480 |           265 |      1.808 | 11  |
-| ERNIE-4.5-0.3B-PT            | F16      | tg128@d0        |      823 |           721 |      1.141 | 15  |
-| ERNIE-4.5-0.3B-PT            | F16      | pp4@d0          |    1,559 |         1,554 |      1.004 | 15  |
-| ERNIE-4.5-0.3B-PT            | F16      | pp8@d0          |    2,643 |         2,570 |      1.028 | 15  |
-| ERNIE-4.5-0.3B-PT            | F16      | pp4@d4k         |    1,412 |         1,251 |      1.129 | 15  |
+| ERNIE-4.5-0.3B-PT            | F16      | tg128@d0        |      823 |           731 |      1.126 | 21  |
+| ERNIE-4.5-0.3B-PT            | F16      | pp2@d0          |   1,654† |         1,294 |      1.278 | 21  |
+| ERNIE-4.5-0.3B-PT            | F16      | pp4@d0          |    2,969 |         2,087 |      1.423 | 21  |
+| ERNIE-4.5-0.3B-PT            | F16      | pp8@d0          |    4,953 |         3,430 |      1.444 | 21  |
+| ERNIE-4.5-0.3B-PT            | F16      | pp16@d0         |    7,198 |         5,934 |      1.213 | 21  |
+| ERNIE-4.5-0.3B-PT            | F16      | pp4@d4k         |    1,364 |         1,361 |      1.002 | 21  |
 | ERNIE-4.5-0.3B-PT            | F16      | pp32k@d0        |   11,463 |        10,353 |      1.107 | 15  |
-| ERNIE-4.5-0.3B-PT            | F16      | pp512@d16k      |   10,222 |         7,277 |      1.405 | 15  |
-| ERNIE-4.5-0.3B-PT            | F16      | pp4k@d16k       |   10,672 |         8,518 |      1.253 | 15  |
-| ERNIE-4.5-0.3B-PT            | F16      | pp8@d16k        |    1,724 |         1,417 |      1.217 | 15  |
-| ERNIE-4.5-0.3B-PT            | F16      | pp16@d16k       |    2,843 |         1,738 |      1.636 | 15  |
+| ERNIE-4.5-0.3B-PT            | F16      | pp512@d16k      |    9,042 |         6,879 |      1.314 | 21  |
+| ERNIE-4.5-0.3B-PT            | F16      | pp4k@d16k       |   10,174 |         8,416 |      1.209 | 21  |
+| ERNIE-4.5-0.3B-PT            | F16      | pp16@d16k       |    1,880 |         1,790 |      1.050 | 21  |
 | ERNIE-4.5-0.3B-PT            | F16      | pp512@d32k      |    6,441 |         4,373 |      1.473 | 15  |
 | ERNIE-4.5-0.3B-PT            | F16      | pp4k@d32k       |    6,462 |         4,938 |      1.309 | 15  |
 | ERNIE-4.5-0.3B-PT            | F16      | pp8@d32k        |    1,382 |         1,028 |      1.344 | 15  |
@@ -311,20 +315,16 @@
 | Qwen3-8B                     | Q6_K     | pp4@d32k        |      199 |           181 |      1.103 | 12  |
 | Qwen3-8B                     | Q6_K     | pp8@d32k        |      327 |           234 |      1.394 | 12  |
 | Qwen3-8B                     | Q6_K     | pp16@d32k       |      452 |           236 |      1.914 | 12  |
-| Bonsai-1.7B                  | Q1_0     | tg128@d0        |      690 |           628 |      1.099 | 16  |
-| Bonsai-1.7B                  | Q1_0     | pp8@d0          |    1,382 |         1,347 |      1.026 | 16  |
-| Bonsai-1.7B                  | Q1_0     | pp16@d0         |    2,028 |         1,389 |      1.460 | 16  |
-| Bonsai-1.7B                  | Q1_0     | tg64@d4k        |      514 |           404 |      1.271 | 16  |
-| Bonsai-1.7B                  | Q1_0     | pp4@d4k         |      874 |           453 |      1.929 | 16  |
+| Bonsai-1.7B                  | Q1_0     | tg128@d0        |      716 |           716 |      1.000 | 21  |
+| Bonsai-1.7B                  | Q1_0     | pp8@d0          |    2,676 |         2,385 |      1.122 | 21  |
+| Bonsai-1.7B                  | Q1_0     | tg64@d4k        |      493 |           457 |      1.080 | 21  |
+| Bonsai-1.7B                  | Q1_0     | pp8k@d0         |   14,321 |        10,581 |      1.353 | 21  |
+| Bonsai-1.7B                  | Q1_0     | pp16k@d0        |   10,632 |         7,717 |      1.378 | 21  |
 | Bonsai-1.7B                  | Q1_0     | pp32k@d0        |    4,486 |         4,420 |      1.015 | 16  |
-| Bonsai-1.7B                  | Q1_0     | pp512@d16k      |    4,141 |         3,480 |      1.190 | 16  |
-| Bonsai-1.7B                  | Q1_0     | pp4k@d16k       |    4,326 |         3,839 |      1.127 | 16  |
-| Bonsai-1.7B                  | Q1_0     | pp2@d16k        |      320 |           182 |      1.757 | 16  |
-| Bonsai-1.7B                  | Q1_0     | pp4@d16k        |      538 |           234 |      2.303 | 16  |
-| Bonsai-1.7B                  | Q1_0     | pp8@d16k        |    1,056 |           292 |      3.621 | 16  |
-| Bonsai-1.7B                  | Q1_0     | pp16@d16k       |    1,812 |           779 |      2.326 | 16  |
-| Bonsai-1.7B                  | Q1_0     | tg256@d16k      |      278 |           260 |      1.070 | 16  |
-| Bonsai-1.7B                  | Q1_0     | pg2048,256@d16k |    1,604 |         1,458 |      1.100 | 16  |
+| Bonsai-1.7B                  | Q1_0     | pp512@d16k      |    5,488 |         3,999 |      1.372 | 21  |
+| Bonsai-1.7B                  | Q1_0     | pp4k@d16k       |    5,951 |         4,330 |      1.374 | 21  |
+| Bonsai-1.7B                  | Q1_0     | tg256@d16k      |      278 |           275 |      1.013 | 21  |
+| Bonsai-1.7B                  | Q1_0     | pg2048,256@d16k |    1,768 |         1,554 |      1.138 | 21  |
 | Ternary-Bonsai-1.7B          | Q2_0_g64 | tg128@d0        |      700 |           602 |      1.163 | 6   |
 | Ternary-Bonsai-1.7B          | Q2_0_g64 | pp4@d0          |    1,082 |         1,080 |      1.002 | 6   |
 | Ternary-Bonsai-1.7B          | Q2_0_g64 | pp8@d0          |    1,779 |         1,749 |      1.017 | 6   |
@@ -408,6 +408,22 @@
 | Ministral-3-3B-Instruct-2512 | Q4_K_M   | pp16@d16k       |      666 |           525 |      1.267 | 19  |
 | Ministral-3-3B-Instruct-2512 | Q4_K_M   | tg256@d16k      |      162 |           161 |      1.006 | 19  |
 | Ministral-3-3B-Instruct-2512 | Q4_K_M   | pg2048,256@d16k |      992 |           952 |      1.042 | 19  |
+| gpt-oss-20b                  | MXFP4    | pp2@d0          |      370 |           342 |      1.082 | 21  |
+| gpt-oss-20b                  | MXFP4    | pp4@d0          |      549 |           452 |      1.215 | 21  |
+| gpt-oss-20b                  | MXFP4    | pp8@d0          |      684 |           565 |      1.211 | 21  |
+| gpt-oss-20b                  | MXFP4    | pp16@d0         |    1,019 |          764† |      1.333 | 21  |
+| gpt-oss-20b                  | MXFP4    | pp4@d4k         |      350 |           275 |      1.271 | 21  |
+| gpt-oss-20b                  | MXFP4    | pp4@d16k        |      257 |           257 |      1.000 | 21  |
+| gpt-oss-20b                  | MXFP4    | pp16@d16k       |      465 |           425 |      1.094 | 21  |
+| Qwen3.5-4B                   | Q4_K_M   | pp512@d0        |    6,572 |         5,306 |      1.238 | 21  |
+| Qwen3.5-4B                   | Q4_K_M   | pp16@d0         |   1,197† |         1,022 |      1.172 | 21  |
+| Qwen3.5-4B                   | Q4_K_M   | tg64@d4k        |      188 |           188 |      1.001 | 21  |
+| Qwen3.5-4B                   | Q4_K_M   | pp8k@d0         |    6,179 |         4,728 |      1.307 | 21  |
+| Qwen3.5-4B                   | Q4_K_M   | pp16k@d0        |    5,687 |         4,053 |      1.403 | 21  |
+| Qwen3.5-4B                   | Q4_K_M   | pp512@d16k      |    4,404 |         2,861 |      1.540 | 21  |
+| Qwen3.5-4B                   | Q4_K_M   | pp4k@d16k       |    4,739 |         3,149 |      1.505 | 21  |
+| Qwen3.5-4B                   | Q4_K_M   | pp16@d16k       |      718 |           524 |      1.371 | 21  |
+| Qwen3.5-4B                   | Q4_K_M   | pg2048,256@d16k |    1,138 |         1,046 |      1.089 | 21  |
 
 Analysis, profiles, and lever A/Bs live in
 [`../vulkan-long-context.md`](../vulkan-long-context.md),
@@ -610,7 +626,8 @@ Analysis, profiles, and lever A/Bs live in
     out of the table.
   - Ratios are the three-decimal ones `infr compare` printed.
 - **Run 19 — 2026-12-29, `--standard --ctx 16384` sweep,
-  `Ministral-3-3B-Instruct-2512 Q4_K_M` and `gpt-oss-20b MXFP4`.**
+  `Ministral-3-3B-Instruct-2512 Q4_K_M` (`gpt-oss-20b MXFP4` from this sweep was
+  superseded by Run 21).**
   - infr: release at `7c53196e`, ubatch 1024.
   - llama.cpp: `llama-bench`, build commit `7b923e60af`, build 13368,
     ubatch 512.
@@ -629,3 +646,29 @@ Analysis, profiles, and lever A/Bs live in
   - Ratios are the three-decimal ones `infr compare` printed; `†` on
     `gpt-oss-20b` `pp16@d0` marks halves of counted reps differing by more than
     2% (`DRIFT_MARK`).
+- **Run 21 — 2026-12-29, `--standard --ctx 16384` sweep, `gpt-oss-20b MXFP4`,
+  `ERNIE-4.5-0.3B-PT F16`, `Qwen3.5-4B Q4_K_M`, and `Bonsai-1.7B Q1_0`.**
+  - infr: release at `5016781d`, ubatch 1024.
+  - llama.cpp: `llama-bench`, build commit `7b923e60af`, build 13368,
+    ubatch 512.
+  - Models: `gpt-oss-20b` (`MXFP4`), `ERNIE-4.5-0.3B-PT` (`F16`), `Qwen3.5-4B`
+    (`Q4_K_M`), and `Bonsai-1.7B` (`Q1_0`); KV `f16/f16`.
+  - Driver: Mesa RADV 26.3.3, `--dev Vulkan0`; kernel `7.3.10-arch1-1`.
+  - Command: `infr compare --dev Vulkan0 -r 3 --standard --ctx 16384` against
+    `llama-bench`.
+  - Arm order: ABBA. Reps: `-r 3`.
+  - Highlights: MXFP4 MMQ + id-GEMV + `hd=64` GQA decode/folded flash + SWA ring
+    RoPE replay for `gpt-oss-20b` (7/18 winning, up from 0/18 in Run 19);
+    `radv-rdna3-fma-wide-min-m = 9` for `ERNIE-4.5-0.3B-PT` (9/17 comparable
+    cells winning); `hd=256` GQA-folded flash + fused `-DQ8` DeltaNet for
+    `Qwen3.5-4B` (9/18 winning); `radv-rdna3-q2-warp` + `A_GLOBAL` warp prefill
+    tiles for `Bonsai-1.7B` (9/17 comparable cells winning, `pp8k@d0` and
+    `pp16k@d0` now 1.353x and 1.378x).
+  - Not run: `@d32k` cells (`pp32k@d0`, `pp512@d32k`, `pp4k@d32k`, `pp2@d32k`,
+    `pp4@d32k`, `pp8@d32k`, `pp16@d32k`, `tg256@d32k`, `pg2048,256@d32k`),
+    capped by `--ctx 16384`.
+  - Not comparable: `ERNIE-4.5-0.3B-PT F16` `pp512@d0` (`28,393` vs `24,185†§`,
+    `not comparable: slow reps (llama.cpp)`) and `Bonsai-1.7B Q1_0` `pp512@d0`
+    (`17,496` vs `10,975†§`, `not comparable: slow reps (llama.cpp)`).
+  - Ratios are the three-decimal ones `infr compare` printed; `†` marks halves
+    of counted reps differing by more than 2% (`DRIFT_MARK`).

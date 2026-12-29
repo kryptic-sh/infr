@@ -565,14 +565,14 @@ pub const GEMMA4_ASSISTANT: &str = "gemma4-assistant";
 /// Moshi (`moshi`, e.g. Hibiki): full-duplex speech backbone with RMSNorm, fused or split QKV
 /// with optional biases, NORM/interleaved RoPE, all-layer sliding-window attention
 /// (`attention.sliding_window`), SwiGLU FFN, and `output.weight` whose head width `n_vocab_out`
-/// (`1..=vocab`) pads trailing input-only vocab entries with `-inf`. Runs on CPU only.
-/// `llama.cpp: src/models/moshi.cpp`.
+/// (`1..=vocab`) pads trailing input-only vocab entries with `-inf`. Runs on CPU and Vulkan
+/// (Metal and EP refused). `llama.cpp: src/models/moshi.cpp`.
 pub const MOSHI: &str = "moshi";
 /// PocketTTS (`pockettts`): streaming TTS transformer backbone with mean-centered LayerNorm and
 /// learned biases (`attn_norm.bias`, `ffn_norm.bias`, `output_norm.bias`,
 /// `attention.layer_norm_epsilon`), fused or split QKV with optional biases, NORM/interleaved RoPE,
 /// ungated GELU FFN (`Op::Gelu`), and `token_embd.weight`-tied LM head (no `output.weight`).
-/// Runs on CPU only. `llama.cpp: src/models/pockettts.cpp`.
+/// Runs on CPU and Vulkan (Metal and EP refused). `llama.cpp: src/models/pockettts.cpp`.
 pub const POCKETTTS: &str = "pockettts";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama

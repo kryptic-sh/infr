@@ -1,4 +1,4 @@
-//! Synthetic-GGUF CPU parity, tensor-shape validation, and non-CPU refusal tests for
+//! Synthetic-GGUF CPU and Vulkan parity, tensor-shape validation, and Metal/EP refusal tests for
 //! modern speech / TTS transformer backbones: `moshi` and `pockettts`.
 
 #[path = "support/llama_fixture.rs"]
@@ -67,13 +67,17 @@ fn find_llama_debug() -> Option<PathBuf> {
     None
 }
 
-fn load_cpu(tmp: &TempGguf) -> anyhow::Result<infr_llama::SeamModel> {
+fn load_with_kv(tmp: &TempGguf, kv_dt: DType) -> anyhow::Result<infr_llama::SeamModel> {
     let mut cfg = infr_testkit::env_device_config();
-    cfg.kv.type_k = Some(DType::F32);
+    cfg.kv.type_k = Some(kv_dt);
     cfg.kv.type_k_specified = true;
-    cfg.kv.type_v = Some(DType::F32);
+    cfg.kv.type_v = Some(kv_dt);
     cfg.kv.type_v_specified = true;
     infr_llama::SeamModel::load_with(tmp.path(), None, Arc::new(cfg))
+}
+
+fn load_cpu(tmp: &TempGguf) -> anyhow::Result<infr_llama::SeamModel> {
+    load_with_kv(tmp, DType::F32)
 }
 
 fn moshi_model(n_vocab_out: usize, fused_qkv: bool, qkv_bias: bool) -> SyntheticModel {
@@ -332,7 +336,7 @@ fn pockettts_cpu_logits_match_llama_debug() {
 }
 
 #[test]
-fn moshi_and_pockettts_bad_tensor_shapes_and_non_cpu_backends_are_refused() {
+fn moshi_and_pockettts_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
     for (tag, mut model, bad_name) in [
         (
             "moshi-bad-output",
@@ -389,15 +393,167 @@ fn moshi_and_pockettts_bad_tensor_shapes_and_non_cpu_backends_are_refused() {
         let tmp = TempGguf::write(tag, &model);
         let g = infr_gguf::Gguf::open(tmp.path()).expect("open gguf");
         let cfg = infr_llama::Config::from_gguf(&g).expect("parse config");
-        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok(), "{tag}");
-        for be in ["vulkan", "metal", "expert_parallel"] {
+        for be in ["cpu", "vulkan"] {
+            assert!(
+                refuse_unimplemented_arch_on(&cfg, be).is_ok(),
+                "{tag} on {be}"
+            );
+        }
+        for be in ["metal", "expert_parallel"] {
             let err = refuse_unimplemented_arch_on(&cfg, be)
-                .expect_err("non-CPU backend must refuse")
+                .expect_err("metal/EP backend must refuse")
                 .to_string();
             assert!(
                 err.contains(expected_arch) && err.contains(be),
                 "{tag} on {be}: {err}"
             );
         }
+
+        let loaded = load_cpu(&tmp).expect("load model for metal/EP refusal");
+        let metal_err = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Metal,
+                |_| {},
+                &PROMPT[..4],
+                0,
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |_, _| 0,
+            )
+            .expect_err("live Metal must refuse")
+            .to_string();
+        assert!(
+            metal_err.contains(&format!(
+                "arch={expected_arch} on the metal backend is not yet implemented"
+            )) || metal_err.contains("macOS only"),
+            "{tag}: unexpected metal refusal: {metal_err}"
+        );
+        let ep_err = loaded
+            .generate_ep_ids(&[0], &PROMPT[..4], 1, |_| {})
+            .expect_err("live EP must refuse")
+            .to_string();
+        assert!(
+            ep_err.contains(expected_arch) && ep_err.contains("not yet implemented"),
+            "{tag}: unexpected EP refusal: {ep_err}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn moshi_and_pockettts_vulkan_matches_cpu() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    let bound = 2.0e-3f32;
+
+    for (tag, model, neg_inf_from) in [
+        (
+            "moshi-full-vocab-vk",
+            moshi_model(VOCAB, false, false),
+            None,
+        ),
+        (
+            "moshi-truncated-vocab-qkv-bias-vk",
+            moshi_model(48, true, true),
+            Some(48),
+        ),
+        ("pockettts-split-vk", pockettts_model(false, false), None),
+        (
+            "pockettts-fused-qkv-bias-vk",
+            pockettts_model(true, true),
+            None,
+        ),
+    ] {
+        let tmp = TempGguf::write(tag, &model);
+        let loaded = load_with_kv(&tmp, DType::F16).expect("vulkan load");
+
+        let want = loaded.prefill_logits_cpu(PROMPT).expect("cpu prefill");
+        let got = loaded
+            .prefill_logits_vulkan(PROMPT)
+            .expect("vulkan prefill");
+        assert_eq!(want.len(), VOCAB, "{tag} prefill cpu len");
+        assert_eq!(got.len(), VOCAB, "{tag} prefill vk len");
+        let finite_end = neg_inf_from.unwrap_or(VOCAB);
+        let prefill_err = max_abs_diff(&want[..finite_end], &got[..finite_end]);
+        println!(
+            "{tag} prefill ({} tok): max |logit diff| {prefill_err:e}",
+            PROMPT.len()
+        );
+        assert!(
+            prefill_err < bound,
+            "{tag} prefill diverges on Vulkan: {prefill_err:e} (bound {bound:e})"
+        );
+        if let Some(start) = neg_inf_from {
+            for i in start..VOCAB {
+                assert_eq!(
+                    want[i],
+                    f32::NEG_INFINITY,
+                    "{tag} prefill cpu trailing logit[{i}] must be -inf"
+                );
+                assert_eq!(
+                    got[i],
+                    f32::NEG_INFINITY,
+                    "{tag} prefill vk trailing logit[{i}] must be -inf"
+                );
+            }
+        }
+
+        let cpu_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Cpu,
+                |_| {},
+                PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let vk_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |_| {},
+                PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("vulkan forced_logits");
+        assert_eq!(cpu_f.logits.len(), vk_f.logits.len());
+        assert_eq!(cpu_f.logits.len() % VOCAB, 0);
+        let rows = cpu_f.logits.len() / VOCAB;
+        let mut max_err = 0.0f32;
+        for r in 0..rows {
+            let cpu_row = &cpu_f.logits[r * VOCAB..(r + 1) * VOCAB];
+            let vk_row = &vk_f.logits[r * VOCAB..(r + 1) * VOCAB];
+            let row_err = max_abs_diff(&cpu_row[..finite_end], &vk_row[..finite_end]);
+            max_err = max_err.max(row_err);
+            if let Some(start) = neg_inf_from {
+                for i in start..VOCAB {
+                    assert_eq!(
+                        cpu_row[i],
+                        f32::NEG_INFINITY,
+                        "{tag} row {r} cpu trailing logit[{i}] must be -inf"
+                    );
+                    assert_eq!(
+                        vk_row[i],
+                        f32::NEG_INFINITY,
+                        "{tag} row {r} vk trailing logit[{i}] must be -inf"
+                    );
+                }
+            }
+        }
+        println!(
+            "{tag} prefill+{}-decode ({rows} rows): max |logit diff| {max_err:e}",
+            decode_tokens.len()
+        );
+        assert!(
+            max_err < bound,
+            "{tag} prefill+{}-decode diverges on Vulkan: {max_err:e} (bound {bound:e})",
+            decode_tokens.len()
+        );
     }
 }

@@ -362,12 +362,12 @@ pub(super) fn emit_lm_head(
             && logits_rows == 1
         {
             let hist = g.input(TensorDesc::new(vec![dp.hist_cap], DType::U32));
-            let state = g.input(TensorDesc::new(vec![c.vocab], DType::U32));
+            let state = g.input(TensorDesc::new(vec![out_vocab], DType::U32));
             g.push(Op::Penalties {
                 x: logits,
                 hist,
                 state,
-                n: c.vocab as u32,
+                n: out_vocab as u32,
                 prompt_len: dp.prompt_len,
                 seed_len: dp.seed_len,
                 last_n: dp.last_n,

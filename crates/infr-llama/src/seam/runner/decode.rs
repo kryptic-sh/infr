@@ -222,7 +222,7 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
     let SessionBufs { host_logits, .. } = bufs;
     // ── drive ───────────────────────────────────────────────────────────────────────
     let (tok_id_buf, dec_ids_buf, u_buf, pen_bufs) =
-        alloc_step_io(be, req, gpu_penalties, c.vocab)?;
+        alloc_step_io(be, req, gpu_penalties, c.effective_output_vocab())?;
     let (pen_hist_buf, pen_state_buf) = match &pen_bufs {
         Some((h, s)) => (Some(h.as_ref()), Some(s.as_ref())),
         None => (None, None),

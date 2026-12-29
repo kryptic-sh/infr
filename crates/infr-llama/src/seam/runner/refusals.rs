@@ -42,19 +42,19 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 /// `glm5-next`, `nemotron_h` / `nemotron_h_moe`, `lfm2` / `lfm2moe`, `falcon-h1`,
 /// `granitehybrid`, `plamo2`, `cohere2` / `cohere2moe`, `bailingmoe2`, `bailingmoe3`, `dots1`,
 /// `dots3note`, `minicpm5_moe`, `afmoe`, `mellum`, `apertus`, `gemma3n`, `dream`, `llada`,
-/// `llada-moe`, the 3 speculative drafters (`eagle3`, `dflash`, `gemma4-assistant`), and the 8
-/// embedding-only encoder architectures (`nomic-bert`, `nomic-bert-moe`, `modern-bert`,
-/// `jina-bert-v2`, `jina-bert-v3`, `gemma-embedding`, `gemma-embedding2`, `llama-embed`) run on
-/// CPU and Vulkan and are refused on Metal and EP).
+/// `llada-moe`, `moshi`, `pockettts`, the 3 speculative drafters (`eagle3`, `dflash`,
+/// `gemma4-assistant`), and the 8 embedding-only encoder architectures (`nomic-bert`,
+/// `nomic-bert-moe`, `modern-bert`, `jina-bert-v2`, `jina-bert-v3`, `gemma-embedding`,
+/// `gemma-embedding2`, `llama-embed`) run on CPU and Vulkan and are refused on Metal and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
-    if (c.moshi || c.pockettts) && be_name != "cpu" {
+    if (c.moshi || c.pockettts) && !matches!(be_name, "cpu" | "vulkan") {
         let arch = if c.moshi {
             crate::arch::MOSHI
         } else {
             crate::arch::POCKETTTS
         };
         return Err(anyhow!(
-            "arch={arch} on the {be_name} backend is not yet implemented (CPU only)"
+            "arch={arch} on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
     if (c.qwen2vl || c.paddleocr || c.deepseek2_ocr) && !matches!(be_name, "cpu" | "vulkan") {
@@ -1187,7 +1187,7 @@ mod tests {
     }
 
     #[test]
-    fn moshi_and_pockettts_allow_cpu_and_refuse_non_cpu() {
+    fn moshi_and_pockettts_allow_cpu_and_vulkan_and_refuse_metal_and_ep() {
         for (cfg, name) in [
             (
                 Config {
@@ -1204,13 +1204,18 @@ mod tests {
                 "pockettts",
             ),
         ] {
-            assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok(), "{name}");
-            for be in ["vulkan", "metal", "expert_parallel"] {
+            for be in ["cpu", "vulkan"] {
+                assert!(
+                    refuse_unimplemented_arch_on(&cfg, be).is_ok(),
+                    "{name} on {be}"
+                );
+            }
+            for be in ["metal", "expert_parallel"] {
                 let err = refuse_unimplemented_arch_on(&cfg, be)
-                    .expect_err("non-CPU backend must refuse audio arch")
+                    .expect_err("metal/EP backend must refuse audio arch")
                     .to_string();
                 assert!(
-                    err.contains(name) && err.contains("CPU only") && err.contains(be),
+                    err.contains(name) && err.contains("CPU and Vulkan only") && err.contains(be),
                     "{name} on {be}: {err}"
                 );
             }

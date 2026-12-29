@@ -55,6 +55,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan paged MoE parity** — wired `Activation::SwigluOai` and router/expert
+  biases into paged MoE layers (unblocking paged `gpt-oss` models on
+  smaller-VRAM GPUs), added planar `Q8_0` KV row-range snapshot/rollback
+  support to `moe.paged_decode_handoff`, and added `-DPAGED` multi-row
+  (`rows > 1`) int8 `dp4a` id-GEMV (`native_mmv_idm_*_paged` across all 7
+  formats) with `fuses_act_q8`.
 - **LFM2 & LFM2-MoE (CPU)** — added CPU reference support for Liquid AI `lfm2`
   and `lfm2moe` hybrid short-convolution/GQA models (`token_embd_norm.weight`,
   optional uniform SWA on `lfm2`, and routed MoE with `exp_probs_b.bias` on

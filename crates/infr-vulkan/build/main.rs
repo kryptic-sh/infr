@@ -111,8 +111,10 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
                 "-DFMT_Q4K",
                 "-DFMT_Q5K",
                 "-DFMT_Q6K",
-                // PQ2_0 builds name it too, with `-DQ2_0_QK=128u`.
+                // PQ2_0 / PQ1_0 / PTQ1_0 builds name these too, with their QK overrides.
                 "-DFMT_Q2_0",
+                "-DFMT_Q1_0",
+                "-DFMT_TQ1_0",
             ];
             let fresh_acc = match src_stem {
                 "native_gemm_f16" | "native_gemm_warp_f16" => true,
@@ -131,8 +133,7 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
             // that has none yet: both the base tile and its `_fa` twin (when present) get a `_res`
             // sibling, and `_cm8`/`_bf16cm` builds keep their resident-only handling. The fused
             // Linear+Add prefill route selects it through `native_gemm_routed_name` + `_res`.
-            // Q2_0 and PQ2_0 get none: that route never fuses their Linear.
-            if src_stem == "native_gemm_warp" && !f.iter().any(|d| d == "-DFMT_Q2_0") {
+            if src_stem == "native_gemm_warp" {
                 let twins: Vec<_> = out
                     .iter()
                     .filter_map(|(family, (src, dst, defines))| {

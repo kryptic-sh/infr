@@ -36,14 +36,12 @@ through the other sessions.
     then warp builds for `PTQ1_0`, then `Q1_0` / `PQ1_0`.
 - **Gaps on the RX 7900 XTX (RADV)**, in the lagging table of
   `docs/perf/devices/rx7900xtx-radv.md`:
-  - **Prefill of `Q2_0`, `PQ2_0` and `Q2_0_g64` at d0:** 0.46 to 0.50 on pp512
-    (run 6, 2026-12-22). At depth the short turns are ahead of the fork.
-  - **`Q2_0` and `PQ2_0` also** lag in prefill and long replies at 16k and 32k,
-    `tg128@d0` and `tg64@d4k`, and in `pp2` to `pp8` and the context loads at d0
-    (run 6).
-  - **`PTQ1_0` and `Q1_0` with the int8 tiers** (runs 16 and 17, 2026-12-26):
-    `Q1_0` `pp512@d0` 0.496, `PTQ1_0` 0.668; decode and most deep cells are
-    ahead.
+  - `native_gemm_warp` tiles (plus `_res` residual builds) landed 2026-12-29 for
+    `Q1_0`, `PQ1_0`, `TQ1_0`, `PTQ1_0` and enabled for `Q2_0`/`PQ2_0` via
+    `radv-rdna3-q2-warp`, lifting `pp512@d0` 2.19×–2.68× on RX 7900 XTX; re-run
+    the full `rx7900xtx-radv` sweep to refresh the device page.
+  - **`Q2_0` and `PQ2_0` also** lag in long replies at 16k and 32k, `tg128@d0`
+    and `tg64@d4k`, and in `pp2` to `pp8` at d0 (run 6).
 - **`infr compare` prints no quant for `PTQ1_0` and `PQ2_0`:** the model name
   keeps the suffix and the `Quant` column reads `-`.
 - **New formats:** each new format's first Vulkan / Metal kernel lands correct

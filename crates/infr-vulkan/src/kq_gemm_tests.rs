@@ -103,6 +103,7 @@ mod tests {
                     b[0..2].copy_from_slice(&d);
                     b[2..4].copy_from_slice(&half::f16::from_f32(-half_range * df).to_le_bytes());
                 }
+                DType::Mxfp4 => b[0] = 122 + (rng.byte() & 3),
                 other => panic!("no synth for {other:?}"),
             }
             out.extend_from_slice(&b);
@@ -125,7 +126,7 @@ mod tests {
             }
             DType::Q2_0 => return vec![0.0; bank.len() / bpb * 2],
             DType::Pq2_0 => return vec![0.0; bank.len() / bpb * 4],
-            DType::Q5_0 | DType::Q8_0 | DType::Q4_0 | DType::Iq4Nl => {
+            DType::Q5_0 | DType::Q8_0 | DType::Q4_0 | DType::Iq4Nl | DType::Mxfp4 => {
                 return vec![0.0; bank.len() / bpb];
             }
             DType::Q4_1 => 4..20,
@@ -2593,14 +2594,21 @@ mod tests {
                 DType::Q5_0,
                 DType::Q5_1,
                 DType::Q8_0,
+                DType::Q4_0,
+                DType::Iq4Nl,
+                DType::Iq4Xs,
+                DType::Mxfp4,
                 DType::Q2_0,
                 DType::Pq2_0,
             ] {
                 if dt == DType::Pq2_0 && !k.is_multiple_of(128) {
                     continue;
                 }
+                if dt == DType::Iq4Xs && !k.is_multiple_of(256) {
+                    continue;
+                }
                 let blk_align = match dt {
-                    DType::Q4K | DType::Q6K => 256,
+                    DType::Q4K | DType::Q6K | DType::Iq4Xs => 256,
                     DType::Pq2_0 => 128,
                     DType::Q2_0 => 64,
                     _ => 32,
@@ -2611,8 +2619,9 @@ mod tests {
                 bank.extend_from_slice(&rows);
                 let w_host = infr_gguf::dequant::dequant_block(dt, &rows).unwrap();
                 let mins = block_mins(dt, &rows);
-                let wbuf = be.alloc(bank.len(), BufferUsage::Weights).unwrap();
-                be.upload(wbuf.as_ref(), &bank).unwrap();
+                let padded_bank = crate::linear::pad_to_u32_align(&bank);
+                let wbuf = be.alloc(padded_bank.len(), BufferUsage::Weights).unwrap();
+                be.upload(wbuf.as_ref(), &padded_bank).unwrap();
                 let w_addr = wbuf.device_addr().expect("weights carry a device address");
 
                 let (ref_plain, ref_lo, has_mmq_lo) =

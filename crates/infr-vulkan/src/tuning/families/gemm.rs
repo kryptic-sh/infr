@@ -392,8 +392,9 @@ pub(super) const PARAMS: &[Param] = &[
         ty: Ty::Choice(crate::kernels::MmqWideTile::NAMES),
         axis: Axis::None,
         doc: "wide, low-register, barrier-amortized non-coopmat dp4a prefill MMQ GEMM tile \
-              (native_gemm_mmq_wide: Q4_K, Q6_K, Q5_0, Q5_1, Q8_0, Q2_0, PQ2_0, Q1_0, PQ1_0, \
-              TQ1_0, PTQ1_0, plain and two-code); off keeps the 64x64 mmq tile",
+              (native_gemm_mmq_wide: Q4_K, Q6_K, Q5_0, Q5_1, Q8_0, Q4_0, IQ4_NL, IQ4_XS, MXFP4, \
+              Q2_0, PQ2_0, Q1_0, PQ1_0, TQ1_0, PTQ1_0, plain and two-code); off keeps the 64x64 \
+              mmq tile",
         rule: "off (rows set 128x64 on integrated Intel Xe1 under Mesa ANV via \
                intel-xe-lp-anv-integrated-gemm-mmq-wide, on discrete Intel Xe1 under Mesa ANV \
                via intel-xe1-discrete-gemm-mmq-wide, on integrated AMD RDNA2 under \

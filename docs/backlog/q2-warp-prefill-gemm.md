@@ -5,13 +5,12 @@
 **Tag:** vulkan · speed · amd · bonsai
 
 `gemm.q2_warp@<format>` gives `Q2_0` and `PQ2_0` prefill the `native_gemm_warp`
-tiles, and is `false` everywhere
-([`docs/kernel-tuning.md`](../kernel-tuning.md), `gemm.q2_warp`, has the
-prototype's figures). The GPU tests of the code as it landed
-(`q2_gemm_coopmat_matches_its_emulation`,
-`a_planted_q2_warp_tile_offset_or_dropped_k_block_exceeds_the_bound`,
-`q2_warp_switch_flips_the_dispatched_q2_gemm`, `every_fresh_acc_twin_builds`)
-have not run on any device.
+tiles (now including `-DUSE_RES` fused residual epilogue builds). On discrete
+RDNA3 under Mesa RADV (`radv-rdna3-q2-warp`, 2026-12-29), both `@q2_0` and
+`@pq2_0` are enabled after passing `q2_gemm_coopmat_matches_its_emulation` (48
+cases, 1.00× floor), `bonsai_warp_prefill_plain_and_fused_res_match_cpu`, and
+`gpu_seam_tolerance_bonsai2` / `gpu_seam_tolerance_bonsai2_pq2_0` with
+2.27×–2.58× `pp512@d0` gains on RX 7900 XTX.
 
 **Left:**
 
@@ -20,6 +19,5 @@ have not run on any device.
   no per-format qualifier, and K-quant and float weights are unmeasured with it
   on under that driver: the row needs the qualifier (the parked branch
   `windows-9060xt/q2-warp-gemm`, `80dbc9bd3`, has one), or those measured too.
-- Measure speed and accuracy on the RX 7900 XTX and the RX 9060 XT under RADV.
-- Measure `PQ2_0` speed, with and without fresh accumulators.
-- A residual build, so that `Linear+Add` fuses, if a row turns the tiles on.
+- Measure speed and accuracy on the RX 9060 XT under RADV (and `PQ2_0` with
+  fresh accumulators on RDNA4).

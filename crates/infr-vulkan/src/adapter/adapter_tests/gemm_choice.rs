@@ -124,14 +124,18 @@ fn dp4a_kq_ok_gates_dtype_shape_and_rows() {
 #[test]
 fn mmq_wide_ok_gates_tile_min_m_dtype_shape_and_shared() {
     use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
-    use infr_core::DType::{Pq2_0, Q2_0, Q4K, Q5_0, Q5_1, Q5K, Q6K, Q8_0};
+    use infr_core::DType::{
+        Iq4Nl, Iq4Xs, Mxfp4, Pq2_0, Q2_0, Q4_0, Q4K, Q5_0, Q5_1, Q5K, Q6K, Q8_0,
+    };
     const SH32K: usize = 32 * 1024;
 
     let off = fixture_tuning("unknown");
     assert!(!mmq_wide_ok(&off, SH32K, Q4K, false, 128, 2048, 2048, 0));
 
     let t64 = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm.mmq_wide=128x64")]);
-    for dt in [Q4K, Q6K, Q5_0, Q5_1, Q8_0, Q2_0, Pq2_0] {
+    for dt in [
+        Q4K, Q6K, Q5_0, Q5_1, Q8_0, Q4_0, Iq4Nl, Iq4Xs, Mxfp4, Q2_0, Pq2_0,
+    ] {
         for lo in [false, true] {
             assert!(mmq_wide_ok(&t64, SH32K, dt, lo, 65, 256, 64, 0));
             assert!(!mmq_wide_ok(&t64, SH32K, dt, lo, 64, 256, 64, 0));
@@ -148,6 +152,15 @@ fn mmq_wide_ok_gates_tile_min_m_dtype_shape_and_shared() {
     assert!(mmq_wide_ok(&t64, SH32K, Q5_0, false, 128, 1152, 64, 32));
     assert!(mmq_wide_ok(&t64, SH32K, Q5_1, true, 128, 1152, 64, 32));
     assert!(mmq_wide_ok(&t64, SH32K, Q8_0, true, 128, 1152, 64, 32));
+    assert!(mmq_wide_ok(&t64, SH32K, Q4_0, true, 128, 1152, 64, 32));
+    assert!(mmq_wide_ok(&t64, SH32K, Iq4Nl, true, 128, 1152, 64, 32));
+    assert!(mmq_wide_ok(&t64, SH32K, Mxfp4, true, 128, 1152, 64, 32));
+    assert!(mmq_wide_ok(&t64, SH32K, Iq4Xs, true, 128, 512, 64, 256));
+    assert!(!mmq_wide_ok(&t64, SH32K, Iq4Xs, false, 128, 128, 64, 0));
+    assert!(!mmq_wide_ok(&t64, SH32K, Iq4Xs, false, 128, 512, 64, 128));
+    assert!(!mmq_wide_ok(&t64, SH32K, Q4_0, false, 128, 1152, 64, 16));
+    assert!(!mmq_wide_ok(&t64, SH32K, Iq4Nl, false, 128, 1152, 64, 16));
+    assert!(!mmq_wide_ok(&t64, SH32K, Mxfp4, false, 128, 1152, 64, 16));
     assert!(!mmq_wide_ok(&t64, SH32K, Q5_0, false, 128, 1152, 64, 16));
     assert!(!mmq_wide_ok(&t64, SH32K, Q5_1, false, 128, 1152, 64, 16));
     assert!(mmq_wide_ok(&t64, SH32K, Q2_0, false, 128, 1152, 64, 64));

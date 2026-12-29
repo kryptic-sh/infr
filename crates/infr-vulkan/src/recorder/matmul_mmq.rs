@@ -366,14 +366,17 @@ impl<'a> Recorder<'a> {
         let bm = tile.bm().expect("enabled tile has bm");
         let bn = tile.bn().expect("enabled tile has bn");
         let w_align = match dtype {
-            infr_core::DType::Q4K | infr_core::DType::Q6K | infr_core::DType::Tq1_0 => 256,
+            infr_core::DType::Q4K
+            | infr_core::DType::Q6K
+            | infr_core::DType::Tq1_0
+            | infr_core::DType::Iq4Xs => 256,
             infr_core::DType::Pq2_0 | infr_core::DType::Q1_0 | infr_core::DType::Ptq1_0 => 128,
             infr_core::DType::Q2_0 | infr_core::DType::Pq1_0 => 64,
             _ => 32,
         };
         let k_align = match dtype {
             infr_core::DType::Pq2_0 | infr_core::DType::Q1_0 | infr_core::DType::Ptq1_0 => 128,
-            infr_core::DType::Tq1_0 => 256,
+            infr_core::DType::Tq1_0 | infr_core::DType::Iq4Xs => 256,
             _ => 64,
         };
         assert!(

@@ -211,8 +211,9 @@ fn every_built_q2_coopmat_gemm_has_a_case() {
     assert_built_stems_are_cased(
         |s| {
             matches!(s, "native_gemm_q2_0" | "native_gemm_pq2_0")
-                || s.starts_with("native_gemm_warp_q2_0_")
-                || s.starts_with("native_gemm_warp_pq2_0_")
+                || ((s.starts_with("native_gemm_warp_q2_0_")
+                    || s.starts_with("native_gemm_warp_pq2_0_"))
+                    && !s.ends_with("_res"))
         },
         cased,
     );

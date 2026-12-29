@@ -609,25 +609,34 @@ fn discrete_xe1_rows_need_intel_xe1_and_mesa_anv() {
     }
 }
 
-/// `gemm.q2_warp` is off on every fixture, no table row setting it, and `INFR_TUNE` turns it on
-/// for one format or both.
+/// `gemm.q2_warp` is enabled on discrete RDNA3 under Mesa RADV (`radv-rdna3-q2-warp`), off on
+/// every other fixture, and `INFR_TUNE` overrides it for one format or both.
 #[test]
 fn q2_warp_is_off_unless_set() {
     use infr_core::DType::{Pq2_0, Q2_0, Q4K};
     let taken = |r: &Resolved| [Q2_0, Pq2_0, Q4K].map(|d| r.tuning.gemm_q2_warp(d));
     for (id, f) in &fixtures() {
         let r = resolve_with(f, &Config::default(), table::builtin(), None).unwrap();
-        assert_eq!(taken(&r), [false; 3], "{id}");
+        let on_by_row = *id == "rx7900xtx-radv";
+        assert_eq!(taken(&r), [on_by_row, on_by_row, false], "{id}");
+        let expected = if on_by_row {
+            ("true".into(), "row radv-rdna3-q2-warp".into())
+        } else {
+            ("false".into(), "default".into())
+        };
         for key in ["gemm.q2_warp@q2_0", "gemm.q2_warp@pq2_0"] {
-            assert_eq!(
-                value_of(&r, key),
-                ("false".into(), "default".into()),
-                "{id}"
-            );
+            assert_eq!(value_of(&r, key), expected, "{id}");
         }
         for (tune, want) in [
-            ("gemm.q2_warp@q2_0=true", [true, false, false]),
-            ("gemm.q2_warp@pq2_0=true", [false, true, false]),
+            ("gemm.q2_warp=false", [false, false, false]),
+            (
+                "gemm.q2_warp@q2_0=true,gemm.q2_warp@pq2_0=false",
+                [true, false, false],
+            ),
+            (
+                "gemm.q2_warp@q2_0=false,gemm.q2_warp@pq2_0=true",
+                [false, true, false],
+            ),
             ("gemm.q2_warp=true", [true, true, false]),
         ] {
             let cfg = env_cfg(&[("INFR_TUNE", tune)]);

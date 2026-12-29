@@ -57,7 +57,9 @@ fn the_fresh_acc_stem_list_is_every_built_twin() {
 fn fresh_acc_routes_the_warp_tiles_to_their_twins() {
     use infr_core::DType::*;
     let mut twinned = 0;
-    for dtype in [F16, Bf16, Q2K, Q3K, Q4K, Q5K, Q6K, Q2_0, Pq2_0] {
+    for dtype in [
+        F16, Bf16, Q2K, Q3K, Q4K, Q5K, Q6K, Q2_0, Pq2_0, Q1_0, Pq1_0, Tq1_0, Ptq1_0,
+    ] {
         for name in warp_tile_names(dtype) {
             assert_eq!(native_gemm_routed_name(name, false), name);
             let twin = native_gemm_routed_name(name, true);
@@ -779,6 +781,7 @@ fn mmq_wide_shared_matches_shader() {
         "shared float Bdl[BK_BLKS * BN];",
         "shared float Bmm[BK_BLKS * BN];",
         "shared float Bdl[BK_BLKS * 2u * BN];",
+        "shared uint pair_lut[256];",
     ];
     for want in decls {
         assert!(
@@ -796,8 +799,14 @@ fn mmq_wide_shared_matches_shader() {
         decls.len() + 1,
         "native_gemm_mmq_wide.comp declares unexpected shared memory"
     );
-    use infr_core::DType::{Pq2_0, Q2_0, Q4K, Q5_0, Q5_1, Q6K, Q8_0};
-    for dt in [Q4K, Q6K, Q5_0, Q5_1, Q8_0, Q2_0, Pq2_0] {
+    use infr_core::DType::{
+        Iq4Nl, Iq4Xs, Mxfp4, Pq1_0, Pq2_0, Ptq1_0, Q1_0, Q2_0, Q4_0, Q4K, Q5_0, Q5_1, Q6K, Q8_0,
+        Tq1_0,
+    };
+    for dt in [
+        Q4K, Q6K, Q5_0, Q5_1, Q8_0, Q4_0, Iq4Nl, Iq4Xs, Mxfp4, Q2_0, Pq2_0, Q1_0, Pq1_0, Tq1_0,
+        Ptq1_0,
+    ] {
         assert_eq!(mmq_wide_shared_bytes(dt, MmqWideTile::Off, false), 0);
         for tile in [MmqWideTile::Tile128x64, MmqWideTile::Tile128x128] {
             for lo in [false, true] {
@@ -844,7 +853,7 @@ fn mmq_wide_shared_matches_shader() {
         mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x128, true),
         27_648
     );
-    for dt in [Q5_0, Q8_0, Q2_0, Pq2_0] {
+    for dt in [Q5_0, Q8_0, Q4_0, Q2_0, Pq2_0, Q1_0, Pq1_0, Tq1_0, Ptq1_0] {
         assert_eq!(
             mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, false),
             13_824
@@ -860,6 +869,24 @@ fn mmq_wide_shared_matches_shader() {
         assert_eq!(
             mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, true),
             26_624
+        );
+    }
+    for dt in [Iq4Nl, Iq4Xs, Mxfp4] {
+        assert_eq!(
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, false),
+            14_848
+        );
+        assert_eq!(
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, true),
+            23_040
+        );
+        assert_eq!(
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, false),
+            19_456
+        );
+        assert_eq!(
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, true),
+            27_648
         );
     }
 }

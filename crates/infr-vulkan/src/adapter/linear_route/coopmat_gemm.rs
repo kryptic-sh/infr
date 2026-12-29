@@ -40,7 +40,9 @@ fn gemm_eligibility(c: &QuantCall<'_, '_>) -> GemmEligibility {
     let in_f = c.in_f;
     let out_f = c.out_f;
     let warp_ok = out_f.is_multiple_of(128)
-        && crate::kernels::native_gemm_warp_kernel_name(dt).is_some()
+        && (crate::kernels::native_gemm_warp_kernel_name(dt).is_some()
+            || (crate::kernels::native_gemm_warp_on(be_.tuning(), dt)
+                && crate::kernels::native_gemm_warp_ag_kernel_name(dt).is_some()))
         && be_.cfg().kernels.vulkan.gemm_warp;
     let f8_wide = out_f.is_multiple_of(256) && in_f.is_multiple_of(32);
     let f8_narrow = !f8_wide && out_f.is_multiple_of(128) && in_f.is_multiple_of(64);
@@ -140,10 +142,12 @@ pub(in crate::adapter) fn coopmat_gemm_fused(
             return Ok(false);
         }
         let splits = be_.split_k_splits(m, in_f, out_f);
-        if splits > 1
-            && in_f.is_multiple_of(64)
-            && crate::kernels::native_gemm_warp_sk_kernel_name(dt).is_some()
-        {
+        let split_tile = crate::kernels::native_gemm_warp_sk_kernel_name(dt).or_else(|| {
+            crate::kernels::native_gemm_warp_on(be_.tuning(), dt)
+                .then(|| crate::kernels::native_gemm_warp_sk_ag_kernel_name(dt))
+                .flatten()
+        });
+        if splits > 1 && in_f.is_multiple_of(64) && split_tile.is_some() {
             return Ok(false);
         }
         // The `_res` twins exist only for `native_gemm_warp` builds: the recorder must pick a

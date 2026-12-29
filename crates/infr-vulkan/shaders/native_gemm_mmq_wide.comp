@@ -17,15 +17,16 @@
 //   - Packed weights for `TN_CHUNK` columns stay register-cached (`bw[TN_CHUNK][8]`) while
 //     streaming one activation row at a time via `uvec4` loads into a scalar `int qs`.
 //
-// Formats: -DFMT_Q4K | -DFMT_Q6K | -DFMT_Q5_0 | -DFMT_Q5_1 | -DFMT_Q8_0 | -DFMT_Q2_0 (optional
-// -DQ2_0_QK=128u for PQ2_0) | -DFMT_Q1_0 (optional -DQ1_0_QK=64u for PQ1_0) | -DFMT_TQ1_0
-// (optional -DTQ1_0_QK=128 for PTQ1_0), optional -DACT_LO (two-code activations from
-// `quant_q8.comp`'s `-DLO`, `quant_lo.glsl`'s `QUANT_Q8_LO_DIV`).
-// Requires k % 64 == 0 (k % 128 == 0 for PQ2_0/Q1_0/PTQ1_0, k % 256 == 0 for TQ1_0), n % BN == 0,
-// and w_base % 256 == 0 (Q4_K/Q6_K/TQ1_0), w_base % 128 == 0 (PQ2_0/Q1_0/PTQ1_0),
-// w_base % 64 == 0 (Q2_0/PQ1_0), or w_base % 32 == 0 (Q5_0/Q5_1/Q8_0). Activation
-// reads clamp row indices to `pc.m - 1` (mmq scratch is padded to 64 rows, not 128); output stores
-// are clipped to `row < pc.m`.
+// Formats: -DFMT_Q4K | -DFMT_Q6K | -DFMT_Q5_0 | -DFMT_Q5_1 | -DFMT_Q8_0 | -DFMT_Q4_0 |
+// -DFMT_IQ4_NL | -DFMT_IQ4_XS | -DFMT_MXFP4 | -DFMT_Q2_0 (optional -DQ2_0_QK=128u for PQ2_0) |
+// -DFMT_Q1_0 (optional -DQ1_0_QK=64u for PQ1_0) | -DFMT_TQ1_0 (optional -DTQ1_0_QK=128 for
+// PTQ1_0), optional -DACT_LO (two-code activations from `quant_q8.comp`'s `-DLO`, `quant_lo.glsl`'s
+// `QUANT_Q8_LO_DIV`).
+// Requires k % 64 == 0 (k % 128 == 0 for PQ2_0/Q1_0/PTQ1_0, k % 256 == 0 for TQ1_0/IQ4_XS),
+// n % BN == 0, and w_base % 256 == 0 (Q4_K/Q6_K/TQ1_0/IQ4_XS), w_base % 128 == 0
+// (PQ2_0/Q1_0/PTQ1_0), w_base % 64 == 0 (Q2_0/PQ1_0), or w_base % 32 == 0
+// (Q5_0/Q5_1/Q8_0/Q4_0/IQ4_NL/MXFP4). Activation reads clamp row indices to `pc.m - 1` (mmq
+// scratch is padded to 64 rows, not 128); output stores are clipped to `row < pc.m`.
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
@@ -39,8 +40,8 @@
 #include "quant_lo.glsl"
 #endif
 
-#if !defined(FMT_Q4K) && !defined(FMT_Q6K) && !defined(FMT_Q5_0) && !defined(FMT_Q5_1) && !defined(FMT_Q8_0) && !defined(FMT_Q2_0) && !defined(FMT_Q1_0) && !defined(FMT_TQ1_0)
-#error "native_gemm_mmq_wide: define one of FMT_Q4K, FMT_Q6K, FMT_Q5_0, FMT_Q5_1, FMT_Q8_0, FMT_Q2_0, FMT_Q1_0, FMT_TQ1_0"
+#if !defined(FMT_Q4K) && !defined(FMT_Q6K) && !defined(FMT_Q5_0) && !defined(FMT_Q5_1) && !defined(FMT_Q8_0) && !defined(FMT_Q4_0) && !defined(FMT_IQ4_NL) && !defined(FMT_IQ4_XS) && !defined(FMT_MXFP4) && !defined(FMT_Q2_0) && !defined(FMT_Q1_0) && !defined(FMT_TQ1_0)
+#error "native_gemm_mmq_wide: define one of FMT_Q4K, FMT_Q6K, FMT_Q5_0, FMT_Q5_1, FMT_Q8_0, FMT_Q4_0, FMT_IQ4_NL, FMT_IQ4_XS, FMT_MXFP4, FMT_Q2_0, FMT_Q1_0, FMT_TQ1_0"
 #endif
 
 #ifndef BN_TILE
@@ -116,6 +117,9 @@ shared float Bdl[BK_BLKS * 2u * BN];    // two 16-elem scales per 32-block
 #else
 shared float Bdl[BK_BLKS * BN];
 #endif
+#if defined(FMT_IQ4_NL) || defined(FMT_IQ4_XS) || defined(FMT_MXFP4)
+shared uint pair_lut[256];
+#endif
 
 #include "wb_f16.glsl"
 
@@ -129,6 +133,29 @@ shared float Bdl[BK_BLKS * BN];
 
 #ifdef FMT_Q5_0
 #include "wb_pack_q5_4.glsl"
+#endif
+
+#if defined(FMT_IQ4_NL) || defined(FMT_IQ4_XS)
+#include "kv_iq4nl.glsl"
+#endif
+
+#ifdef FMT_MXFP4
+#include "kv_mxfp4.glsl"
+float e8m0_half(uint x) {
+    if (x < 2u) { return uintBitsToFloat(0x00200000u << x); }
+    return uintBitsToFloat((x - 1u) << 23u);
+}
+#endif
+
+#if defined(FMT_IQ4_NL) || defined(FMT_IQ4_XS) || defined(FMT_MXFP4)
+void unpack_pair4(uint qw, out uint lo_word, out uint hi_word) {
+    uint p0 = pair_lut[qw & 0xFFu];
+    uint p1 = pair_lut[(qw >> 8u) & 0xFFu];
+    uint p2 = pair_lut[(qw >> 16u) & 0xFFu];
+    uint p3 = pair_lut[qw >> 24u];
+    lo_word = (p0 & 0xFFu) | ((p1 & 0xFFu) << 8u) | ((p2 & 0xFFu) << 16u) | ((p3 & 0xFFu) << 24u);
+    hi_word = (p0 >> 8u) | ((p1 >> 8u) << 8u) | ((p2 >> 8u) << 16u) | ((p3 >> 8u) << 24u);
+}
 #endif
 
 #ifdef FMT_Q5_1
@@ -181,6 +208,14 @@ void main() {
             acc[i][j] = 0.0;
         }
     }
+
+#if defined(FMT_IQ4_NL) || defined(FMT_IQ4_XS)
+    pair_lut[li] = KV_IQ4NL_PAIR(li);
+    barrier();
+#elif defined(FMT_MXFP4)
+    pair_lut[li] = KV_MXFP4_PAIR(li);
+    barrier();
+#endif
 
     uint nblk = pc.k / BLK;
     uint kw4 = pc.k / 16u;
@@ -460,6 +495,158 @@ void main() {
                 Bs[(w0 + 7u) * BN + cc] = w8;
             }
         }
+#elif defined(FMT_Q4_0)
+        // Q4_0: 18 B per 32-elem block (2-byte aligned); 5 words (b128 + b32) cover the block.
+        if (li < BN * BK_BLKS) {
+            uint cc = li & (BN - 1u);
+            uint b = li / BN;
+            uint gelem = pc.w_base + (wgCol + cc) * pc.k + (k0 + b) * BLK;
+            uint bd = (gelem / 32u) * 18u;
+            uint wi = bd >> 2u;
+            uvec4 wa = arena_word4(wi);
+            uint w4 = arena_word(wi + 4u);
+            uint d, q0, q1, q2, q3;
+            if ((bd & 2u) == 0u) {
+                d = wa.x;
+                q0 = (wa.x >> 16u) | (wa.y << 16u);
+                q1 = (wa.y >> 16u) | (wa.z << 16u);
+                q2 = (wa.z >> 16u) | (wa.w << 16u);
+                q3 = (wa.w >> 16u) | (w4 << 16u);
+            } else {
+                d = wa.x >> 16u;
+                q0 = wa.y;
+                q1 = wa.z;
+                q2 = wa.w;
+                q3 = w4;
+            }
+            Bdl[b * BN + cc] = wb_f16tof32(d);
+            uint w0 = b * WPB;
+            Bs[(w0 + 0u) * BN + cc] = ((q0 & 0x0F0F0F0Fu) + 0x78787878u) ^ 0x80808080u;
+            Bs[(w0 + 1u) * BN + cc] = ((q1 & 0x0F0F0F0Fu) + 0x78787878u) ^ 0x80808080u;
+            Bs[(w0 + 2u) * BN + cc] = ((q2 & 0x0F0F0F0Fu) + 0x78787878u) ^ 0x80808080u;
+            Bs[(w0 + 3u) * BN + cc] = ((q3 & 0x0F0F0F0Fu) + 0x78787878u) ^ 0x80808080u;
+            Bs[(w0 + 4u) * BN + cc] = (((q0 >> 4u) & 0x0F0F0F0Fu) + 0x78787878u) ^ 0x80808080u;
+            Bs[(w0 + 5u) * BN + cc] = (((q1 >> 4u) & 0x0F0F0F0Fu) + 0x78787878u) ^ 0x80808080u;
+            Bs[(w0 + 6u) * BN + cc] = (((q2 >> 4u) & 0x0F0F0F0Fu) + 0x78787878u) ^ 0x80808080u;
+            Bs[(w0 + 7u) * BN + cc] = (((q3 >> 4u) & 0x0F0F0F0Fu) + 0x78787878u) ^ 0x80808080u;
+        }
+#elif defined(FMT_IQ4_NL)
+        // IQ4_NL: 18 B per 32-elem block (2-byte aligned); same 5-word funnel load as Q4_0, then
+        // byte-pair LUT decode into signed int8 dp4a operands.
+        if (li < BN * BK_BLKS) {
+            uint cc = li & (BN - 1u);
+            uint b = li / BN;
+            uint gelem = pc.w_base + (wgCol + cc) * pc.k + (k0 + b) * BLK;
+            uint bd = (gelem / 32u) * 18u;
+            uint wi = bd >> 2u;
+            uvec4 wa = arena_word4(wi);
+            uint w4 = arena_word(wi + 4u);
+            uint d, q0, q1, q2, q3;
+            if ((bd & 2u) == 0u) {
+                d = wa.x;
+                q0 = (wa.x >> 16u) | (wa.y << 16u);
+                q1 = (wa.y >> 16u) | (wa.z << 16u);
+                q2 = (wa.z >> 16u) | (wa.w << 16u);
+                q3 = (wa.w >> 16u) | (w4 << 16u);
+            } else {
+                d = wa.x >> 16u;
+                q0 = wa.y;
+                q1 = wa.z;
+                q2 = wa.w;
+                q3 = w4;
+            }
+            Bdl[b * BN + cc] = wb_f16tof32(d);
+            uint w0 = b * WPB;
+            uint lo, hi;
+            unpack_pair4(q0, lo, hi);
+            Bs[(w0 + 0u) * BN + cc] = lo;
+            Bs[(w0 + 4u) * BN + cc] = hi;
+            unpack_pair4(q1, lo, hi);
+            Bs[(w0 + 1u) * BN + cc] = lo;
+            Bs[(w0 + 5u) * BN + cc] = hi;
+            unpack_pair4(q2, lo, hi);
+            Bs[(w0 + 2u) * BN + cc] = lo;
+            Bs[(w0 + 6u) * BN + cc] = hi;
+            unpack_pair4(q3, lo, hi);
+            Bs[(w0 + 3u) * BN + cc] = lo;
+            Bs[(w0 + 7u) * BN + cc] = hi;
+        }
+#elif defined(FMT_IQ4_XS)
+        // IQ4_XS: 136 B per 256-elem superblock (4-byte aligned): [f16 d][u16 scales_h]
+        // [u8 scales_l[4]][u8 qs[128]]. Each sub-block is 16 contiguous bytes (aligned uvec4).
+        if (li < BN * BK_BLKS) {
+            uint cc = li & (BN - 1u);
+            uint b = li / BN;
+            uint gelem = pc.w_base + (wgCol + cc) * pc.k + (k0 + b) * BLK;
+            uint bd = (gelem / 256u) * 136u;
+            uint sub = (gelem / 32u) & 7u;
+            uvec2 hdr = arena_word2(bd >> 2u);
+            float d = wb_f16tof32(hdr.x);
+            uint scales_h = hdr.x >> 16u;
+            uint lo_sc = (hdr.y >> (4u * sub)) & 0xFu;
+            uint hi_sc = (scales_h >> (2u * sub)) & 3u;
+            uint ls = lo_sc | (hi_sc << 4u);
+            Bdl[b * BN + cc] = d * float(int(ls) - 32);
+            uvec4 qv = arena_word4((bd + 8u + 16u * sub) >> 2u);
+            uint w0 = b * WPB;
+            uint lo, hi;
+            unpack_pair4(qv.x, lo, hi);
+            Bs[(w0 + 0u) * BN + cc] = lo;
+            Bs[(w0 + 4u) * BN + cc] = hi;
+            unpack_pair4(qv.y, lo, hi);
+            Bs[(w0 + 1u) * BN + cc] = lo;
+            Bs[(w0 + 5u) * BN + cc] = hi;
+            unpack_pair4(qv.z, lo, hi);
+            Bs[(w0 + 2u) * BN + cc] = lo;
+            Bs[(w0 + 6u) * BN + cc] = hi;
+            unpack_pair4(qv.w, lo, hi);
+            Bs[(w0 + 3u) * BN + cc] = lo;
+            Bs[(w0 + 7u) * BN + cc] = hi;
+        }
+#elif defined(FMT_MXFP4)
+        // MXFP4: 17 B per 32-elem block (1-byte aligned): [u8 e8m0 d][u8 qs[16]]. 5 words
+        // (b128 + b32) cover all 17 bytes for every (bd & 3) alignment without exceeding the
+        // 4-byte-padded tensor tail.
+        if (li < BN * BK_BLKS) {
+            uint cc = li & (BN - 1u);
+            uint b = li / BN;
+            uint gelem = pc.w_base + (wgCol + cc) * pc.k + (k0 + b) * BLK;
+            uint bd = (gelem / 32u) * 17u;
+            uint wi = bd >> 2u;
+            uint rem = bd & 3u;
+            uvec4 wa = arena_word4(wi);
+            uint w4 = arena_word(wi + 4u);
+            uint d = (wa.x >> (rem * 8u)) & 0xFFu;
+            Bdl[b * BN + cc] = e8m0_half(d);
+            uint q0, q1, q2, q3;
+            if (rem == 3u) {
+                q0 = wa.y;
+                q1 = wa.z;
+                q2 = wa.w;
+                q3 = w4;
+            } else {
+                uint qsh = (rem + 1u) * 8u;
+                uint rsh = 32u - qsh;
+                q0 = (wa.x >> qsh) | (wa.y << rsh);
+                q1 = (wa.y >> qsh) | (wa.z << rsh);
+                q2 = (wa.z >> qsh) | (wa.w << rsh);
+                q3 = (wa.w >> qsh) | (w4 << rsh);
+            }
+            uint w0 = b * WPB;
+            uint lo, hi;
+            unpack_pair4(q0, lo, hi);
+            Bs[(w0 + 0u) * BN + cc] = lo;
+            Bs[(w0 + 4u) * BN + cc] = hi;
+            unpack_pair4(q1, lo, hi);
+            Bs[(w0 + 1u) * BN + cc] = lo;
+            Bs[(w0 + 5u) * BN + cc] = hi;
+            unpack_pair4(q2, lo, hi);
+            Bs[(w0 + 2u) * BN + cc] = lo;
+            Bs[(w0 + 6u) * BN + cc] = hi;
+            unpack_pair4(q3, lo, hi);
+            Bs[(w0 + 3u) * BN + cc] = lo;
+            Bs[(w0 + 7u) * BN + cc] = hi;
+        }
 #elif defined(FMT_Q2_0)
         // Q2_0 (18 B / 64 elems) or PQ2_0 (34 B / 128 elems), 2-byte aligned; each BK=64 step
         // (k0, k0+1) sits inside one weight block (k % Q2_0_QK == 0, w_base % Q2_0_QK == 0), so
@@ -620,6 +807,32 @@ void main() {
 #if defined(FMT_Q4K) || defined(FMT_Q5_1)
                     float asum = Asum[b * BM + r];
 #endif
+#if defined(ACT_LO) && (defined(FMT_Q4_0) || defined(FMT_IQ4_XS))
+                    uvec4 a0_2 = As2_4[r * 4u + b * 2u + 0u];
+                    uvec4 a1_2 = As2_4[r * 4u + b * 2u + 1u];
+                    [[unroll]] for (uint jj = 0u; jj < TN_CHUNK; jj++) {
+                        int qs = 0;
+                        qs += dotPacked4x8EXT(int(a0.x), bw[jj][0]);
+                        qs += dotPacked4x8EXT(int(a0.y), bw[jj][1]);
+                        qs += dotPacked4x8EXT(int(a0.z), bw[jj][2]);
+                        qs += dotPacked4x8EXT(int(a0.w), bw[jj][3]);
+                        qs += dotPacked4x8EXT(int(a1.x), bw[jj][4]);
+                        qs += dotPacked4x8EXT(int(a1.y), bw[jj][5]);
+                        qs += dotPacked4x8EXT(int(a1.z), bw[jj][6]);
+                        qs += dotPacked4x8EXT(int(a1.w), bw[jj][7]);
+                        int qs2 = 0;
+                        qs2 += dotPacked4x8EXT(int(a0_2.x), bw[jj][0]);
+                        qs2 += dotPacked4x8EXT(int(a0_2.y), bw[jj][1]);
+                        qs2 += dotPacked4x8EXT(int(a0_2.z), bw[jj][2]);
+                        qs2 += dotPacked4x8EXT(int(a0_2.w), bw[jj][3]);
+                        qs2 += dotPacked4x8EXT(int(a1_2.x), bw[jj][4]);
+                        qs2 += dotPacked4x8EXT(int(a1_2.y), bw[jj][5]);
+                        qs2 += dotPacked4x8EXT(int(a1_2.z), bw[jj][6]);
+                        qs2 += dotPacked4x8EXT(int(a1_2.w), bw[jj][7]);
+                        // Join the two codes before the running sum (matches 64x64 mmq_lo bitwise).
+                        acc[i][j0 + jj] += ad * bdl[jj] * (float(qs) + float(qs2) * (1.0 / QUANT_Q8_LO_DIV));
+                    }
+#else
                     [[unroll]] for (uint jj = 0u; jj < TN_CHUNK; jj++) {
                         int qs = 0;
                         qs += dotPacked4x8EXT(int(a0.x), bw[jj][0]);
@@ -664,6 +877,7 @@ void main() {
                         acc[i][j0 + jj] += ad * bdl[jj] * float(qs2) * (1.0 / QUANT_Q8_LO_DIV);
 #endif
                     }
+#endif
 #endif
                 }
             }

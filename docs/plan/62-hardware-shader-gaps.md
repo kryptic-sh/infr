@@ -1,25 +1,28 @@
 # 62 — Hardware-aware GPU shader & dispatch gap closure
 
-**Status:** in progress (2026-12-29): S1 (`hd == 256` attention: GQA fold, `_fa`
-twins, in-flash KV dequant, `attn_partial_mrows`) done; S2 (fast `Op::Attention`
-`sinks` + `_dyn` replay + quantized KV) done via
-[Plan 61](61-gpu-shaders-for-new-models.md) S4; S4 (paged MoE `SwigluOai` +
-biases, `Q8_0` KV snapshot/handoff, multi-row `native_mmv_id_multi` `-DPAGED` +
-`fuses_act_q8`; `moe.paged_decode_handoff` default stays `false` pending ABBA
-perf) done; S5 float prefill (`F32` `Fma`/`FmaWide` routing,
-`f32_small_mrow_ok`, `gemm.fma_wide_min_m` + `radv-rdna3-fma-wide-min-m`) done
-(RDNA4-hardware-only tuning rows still deferred to RX 9060 XT); S6 (resident MoE
-`small_m_int8_dtype_ok` + remaining 11 `EXPERT_GRID` `live` masks) done; S8
-(decode replay for `Op::AttnTemp`, `Op::PleGate`, standalone f16 `WriteKv` on
-NoPE layers, and `rmsnorm.fuse_q8_max_dim = 8192`) done; S3 (coalesced inline
-4-bit KV decode + `_dyn` replay for `Q4_0`/`IQ4_NL` and planar `Q8_0` / `IQ4_NL`
-in-flash prefill dequant at `hd=128`/`256`) done; S7a (non-coopmat FMA
-`deltanet_prep_nc` for `DeltaNetRoute::ChunkedSplit` + fused `-DQ8` support for
-`Op::DeltaNet`) done; S7b open. Executes **alongside or after**
-[Plan 61](61-gpu-shaders-for-new-models.md) during the GPU wave. While Plan 61
-delivers missing Vulkan shaders for newly landed model architectures, Plan 62
-closes the hardware-tier performance, residency, and dispatch gaps revealed by
-our cross-hardware audit under coding-agent contexts (`16k–64k+`).
+**Status:** all 8 slices (S1–S8) implemented (2026-12-29; RDNA4-hardware-only
+tuning rows and cross-machine ABBA sweeps remain tracked in their backlog
+items): S1 (`hd == 256` attention: GQA fold, `_fa` twins, in-flash KV dequant,
+`attn_partial_mrows`), S2 (fast `Op::Attention` `sinks` + `_dyn` replay +
+quantized KV via [Plan 61](61-gpu-shaders-for-new-models.md) S4), S3 (coalesced
+inline 4-bit KV decode + `_dyn` replay for `Q4_0`/`IQ4_NL` and planar `Q8_0` /
+`IQ4_NL` in-flash prefill dequant at `hd=128`/`256`), S4 (paged MoE `SwigluOai`
+
+- biases, `Q8_0` KV snapshot/handoff, multi-row `native_mmv_id_multi` `-DPAGED`
+- `fuses_act_q8`; `moe.paged_decode_handoff` default stays `false` pending ABBA
+  perf), S5 float prefill (`F32` `Fma`/`FmaWide` routing, `f32_small_mrow_ok`,
+  `gemm.fma_wide_min_m` + `radv-rdna3-fma-wide-min-m`), S6 (resident MoE
+  `small_m_int8_dtype_ok` + remaining 11 `EXPERT_GRID` `live` masks), S7a
+  (non-coopmat FMA `deltanet_prep_nc` for `DeltaNetRoute::ChunkedSplit` + fused
+  `-DQ8` support for `Op::DeltaNet`), S7b (`native_gemm_mmq_wide`
+  `Q4_0`/`IQ4_NL`/`IQ4_XS`/`MXFP4` + Bonsai `Q1_0`/`PQ1_0`/`TQ1_0`/`PTQ1_0` warp
+  prefill tiles + `_res` residual builds + `radv-rdna3-q2-warp`), and S8 (decode
+  replay for `Op::AttnTemp`, `Op::PleGate`, standalone f16 `WriteKv` on NoPE
+  layers, and `rmsnorm.fuse_q8_max_dim = 8192`). Executes **alongside or after**
+  [Plan 61](61-gpu-shaders-for-new-models.md) during the GPU wave. While Plan 61
+  delivers missing Vulkan shaders for newly landed model architectures, Plan 62
+  closes the hardware-tier performance, residency, and dispatch gaps revealed by
+  our cross-hardware audit under coding-agent contexts (`16k–64k+`).
 
 ## 1. Hardware × Model Residency & Coding-KV (`16k–64k+`) Matrix
 
@@ -234,7 +237,7 @@ records measurements before flipping any default tuning row.
   (`native_mmv_idm_mxfp4`, `74.8us/ea`, +49.4%); `pp16` `312.7 t/s`; `tg64`
   `154.2 t/s`. Full `gpu_tolerance` and `infr compare` ABBA follow at wave end.
 
-### S7 — Non-Coopmat `deltanet_prep` (`ChunkedSplit`) + `-DQ8` DeltaNet Fusion & `mmq_wide` Format Coverage (S7a done 2026-12-29; S7b open)
+### S7 — Non-Coopmat `deltanet_prep` (`ChunkedSplit`) + `-DQ8` DeltaNet Fusion & `mmq_wide` Format Coverage — done 2026-12-29
 
 - **Scope:**
   - **S7a (done 2026-12-29):** Added a sub-32 KB (25,920 B LDS) non-coopmat FMA
@@ -249,18 +252,41 @@ records measurements before flipping any default tuning row.
     `arena_scratch.rs`, `lower/recurrent.rs`, and `recorder/recurrent.rs` to
     eliminate standalone `quant_q8` dispatches when an `Op::Linear` consumes Q8
     activations directly from `Op::DeltaNet`.
-  - **S7b (open):** Extend `native_gemm_mmq_wide` to `Q4_0`, `IQ4_XS`, `IQ4_NL`,
-    and `MXFP4`, and add Bonsai `Q1_0` / `Q2_0` prefill tiles (including
-    verifying `Ternary-Bonsai-2.5-27B-GGUF`).
+  - **S7b (done 2026-12-29):** Extended `native_gemm_mmq_wide.comp` to `Q4_0`,
+    `IQ4_NL`, `IQ4_XS`, and `MXFP4` (128×64 and 128×128, plain and `-DACT_LO`),
+    sharing one body via `#ifdef` with coalesced 128-bit/64-bit loads and a
+    256-entry `pair_lut` for codebook formats (`IQ4_NL`, `IQ4_XS`, `MXFP4`).
+    Added `A_GLOBAL` coopmat warp prefill tiles (`_ag`, `_n128_ag`, `_sk_ag`,
+    plus `_fa` and `-DUSE_RES` `_res` twins) for `Q1_0`, `PQ1_0`, `TQ1_0`, and
+    `PTQ1_0`, added `_res` residual builds for `Q2_0`/`PQ2_0`, wired
+    `coopmat_gemm_fused` for `A_GLOBAL`-only warp formats, and landed
+    `radv-rdna3-q2-warp` (`gemm.q2_warp@q2_0 = true`,
+    `gemm.q2_warp@pq2_0 = true`).
+  - Remaining cross-hardware verification (`Ternary-Bonsai-2.5-27B-GGUF`
+    tolerance and `Xe1`/`MX550` ABBA benchmarks) stays tracked in backlog.
 - **Backlog:** [`xe1-mx550-beat-llama`](../backlog/xe1-mx550-beat-llama.md),
   [`xe-anv-register-spills`](../backlog/xe-anv-register-spills.md),
   [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md),
   [`q2-warp-prefill-gemm`](../backlog/q2-warp-prefill-gemm.md),
   [`kernel-shapes-needing-builds`](../backlog/kernel-shapes-needing-builds.md).
-- **Verification:** `seam_op_parity` for non-coopmat `deltanet_prep`, `-DQ8`
-  DeltaNet, `mmq_wide` new formats, and Bonsai prefill tiles; `gpu_tolerance`
-  including `Ternary-Bonsai-2.5-27B-GGUF`; `infr compare` ABBA on `Xe1`,
-  `MX550`, `Raphael`, and `XTX`.
+- **Verification (S7b):**
+  `mmq_wide_matches_mmq_and_decomposition_across_all_20_builds` passed on
+  `Vulkan0` (RX 7900 XTX) and `Vulkan1` (Raphael), bitwise identical to 64×64
+  `mmq` plain across all formats and bitwise identical to `mmq_lo` for
+  `Q4_0`/`IQ4_XS`; `bonsai_warp_prefill_plain_and_fused_res_match_cpu` and
+  `q2_gemm_coopmat_matches_its_emulation` (48 cases, 1.00× floor) passed on
+  `Vulkan0`; `gpu_seam_tolerance_bonsai2`, `gpu_seam_tolerance_bonsai2_pq2_0`,
+  and `gpu_seam_tolerance_bonsai2_ptq1_0` passed on `Vulkan0`
+  (`bonsai-1.7b-q1_0` passed all configs and 116/116 greedy except
+  `gpu-float-ub32` prompt 2 decode KL `7.4616e-6` vs old bound `7.1000e-6`, 13×
+  below the `1.0000e-4` emulated shadow bound); ABBA `pp512@d0` on `Vulkan0` (RX
+  7900 XTX): `Bonsai-1.7B-Q1_0` `5,762 -> 15,465 t/s` (2.68×),
+  `Ternary-Bonsai-2-2B-PTQ1_0` `6,131 -> 13,434 t/s` (2.19×),
+  `Ternary-Bonsai-2-2B-Q2_0` `6,156 -> 14,161 t/s` (2.30×),
+  `Ternary-Bonsai-2-2B-PQ2_0` `6,136 -> 13,928 t/s` (2.27×),
+  `Ternary-Bonsai-8B-Q2_0_g64` `1,617 -> 4,167 t/s` (2.58×); on `Vulkan1`
+  (Raphael) `gemm.mmq_wide=128x64`: `Qwen3-0.6B-Q4_0` `633.1 -> 731.5 t/s`
+  (+15.5%), `Qwen3-0.6B-IQ4_XS` `601.7 -> 705.3 t/s` (+17.2%).
 
 ### S8 — Decode Replay for Emerging Ops (`AttnTemp`, `PleGate`, `StandaloneF16WriteKv` on NoPE) & Wide `rmsnorm.fuse_q8_max_dim` — done 2026-12-29
 

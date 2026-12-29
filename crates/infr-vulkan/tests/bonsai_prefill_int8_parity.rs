@@ -276,3 +276,124 @@ fn i8cm_kq_bonsai_prefill_matches_cpu() {
         );
     }
 }
+
+/// GPU-vs-CPU parity for the Bonsai `native_gemm_warp` coopmat prefill tiles (`Q1_0`, `PQ1_0`,
+/// `TQ1_0`, `PTQ1_0`, and `Q2_0`/`PQ2_0` under `gemm.q2_warp=true`), covering both plain
+/// `Op::Linear` and fused `Op::Linear + Op::Add` (`_res` residual epilogue).
+#[test]
+#[ignore = "requires a Vulkan GPU with f16 cooperative matrix"]
+fn bonsai_warp_prefill_plain_and_fused_res_match_cpu() {
+    let cfg = infr_testkit::gpu_env::env_config_with_tune(&[
+        ("gemm.quant_coopmat", "true"),
+        ("gemm.q2_warp", "true"),
+        ("gemm_i8cm_kq.enabled", "false"),
+        ("gemm.i8_coopmat_q8", "false"),
+        ("gemm_f8cm.enabled", "false"),
+    ]);
+    let Some(be) =
+        infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
+    else {
+        return;
+    };
+    if !be.capabilities().f16_coopmat() {
+        infr_testkit::note_skip(
+            &"NOT RUN bonsai_warp_prefill_plain_and_fused_res_match_cpu: no 16x16x16 f16 coopmat",
+        );
+        return;
+    }
+
+    let formats = [
+        (DType::Q2_0, "q2_0"),
+        (DType::Pq2_0, "pq2_0"),
+        (DType::Q1_0, "q1_0"),
+        (DType::Pq1_0, "pq1_0"),
+        (DType::Tq1_0, "tq1_0"),
+        (DType::Ptq1_0, "ptq1_0"),
+    ];
+    for (dt, format) in formats {
+        // Plain Op::Linear -> native_gemm_warp_<format>_n128_ag (or _sk_ag)
+        let expected = format!("native_gemm_warp_{format}_");
+        check_linear_case(&be, dt, &format!("warp {format}"), 128, 512, 256, &expected);
+
+        // Fused Op::Linear + Op::Add -> native_gemm_warp_<format>_n128_ag_res
+        let (m, k, n) = (128usize, 512usize, 256usize);
+        let rows = infr_testkit::synth_weight(dt, n * k, 0x7a1cu32 ^ dt as u32);
+        let padded = pad_to_u32_align(&rows);
+        let w_host = infr_gguf::dequant::dequant_block(dt, &rows).unwrap();
+        let x: Vec<f32> = (0..m * k)
+            .map(|i| ((i as f32 * 0.23 + dt as u64 as f32 * 0.11).sin()) * 0.5)
+            .collect();
+        let res: Vec<f32> = (0..m * n)
+            .map(|i| ((i as f32 * 0.17).cos()) * 0.25)
+            .collect();
+
+        let wb = be.alloc(padded.len(), BufferUsage::Weights).unwrap();
+        be.upload(wb.as_ref(), &padded).unwrap();
+        let xb = be.alloc(x.len() * 4, BufferUsage::Activations).unwrap();
+        be.upload(xb.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+        let rb = be.alloc(res.len() * 4, BufferUsage::Activations).unwrap();
+        be.upload(rb.as_ref(), bytemuck::cast_slice(&res)).unwrap();
+        let yb = be.alloc(m * n * 4, BufferUsage::Readback).unwrap();
+
+        let mut g = Graph::new();
+        let xi = g.input(TensorDesc::new(vec![m, k], DType::F32));
+        let ri = g.input(TensorDesc::new(vec![m, n], DType::F32));
+        let wi = g.weight(TensorDesc::new(vec![n * k], dt));
+        let li = g.internal(TensorDesc::new(vec![m, n], DType::F32));
+        let yi = g.output(TensorDesc::new(vec![m, n], DType::F32));
+        g.push(Op::Linear {
+            x: xi,
+            weight: wi,
+            dst: li,
+            m: m as u32,
+            in_f: k as u32,
+            out_f: n as u32,
+            w_off: 0,
+        });
+        g.push(Op::Add {
+            a: ri,
+            b: li,
+            dst: yi,
+            n: (m * n) as u32,
+        });
+        let plan = be.compile(&g).expect("compile fused");
+        let mut binds = Bindings::new();
+        binds.bind(xi, xb.as_ref());
+        binds.bind(ri, rb.as_ref());
+        binds.bind(wi, wb.as_ref());
+        binds.bind(yi, yb.as_ref());
+        be.execute(plan.as_ref(), &binds).expect("execute fused");
+        let mut got = vec![0f32; m * n];
+        be.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut got))
+            .unwrap();
+
+        let expected_res = format!("native_gemm_warp_{format}_n128_ag_res");
+        let names = be.built_kernel_names();
+        assert!(
+            names.iter().any(|s| s == &expected_res),
+            "warp_res {format}: expected `{expected_res}` in built kernels: {names:?}"
+        );
+
+        let mut sum_sq_err = 0f64;
+        let mut sum_sq_ref = 0f64;
+        for r in 0..m {
+            let xr = &x[r * k..(r + 1) * k];
+            for o in 0..n {
+                let wr = &w_host[o * k..(o + 1) * k];
+                let mut want = res[r * n + o] as f64;
+                for j in 0..k {
+                    want += xr[j] as f64 * wr[j] as f64;
+                }
+                let err = got[r * n + o] as f64 - want;
+                sum_sq_err += err * err;
+                sum_sq_ref += want * want;
+            }
+        }
+        let rel_rms = (sum_sq_err / sum_sq_ref.max(1e-30)).sqrt();
+        eprintln!("warp_res {format} (m={m} k={k} n={n}): rel_rms={rel_rms:.4e}");
+        assert!(
+            rel_rms < 2.0e-3,
+            "warp_res {format}: rel_rms {rel_rms:e} exceeds f16-coopmat bound"
+        );
+    }
+}

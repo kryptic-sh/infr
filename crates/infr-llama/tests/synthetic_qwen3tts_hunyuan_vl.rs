@@ -1,13 +1,14 @@
-//! Synthetic-GGUF parity & backend-refusal suite for `qwen3tts` and `hunyuan_vl` CPU reference
+//! Synthetic-GGUF parity & backend-refusal suite for `qwen3tts` and `hunyuan_vl` CPU and Vulkan
 //! execution:
 //! - verifies `qwen3tts` matches `qwen3` on full/tied heads, pads smaller codec `output.weight`
 //!   heads with leading `-inf` matching `qwen3vl.cpp`, and matches live `llama-debug`;
 //! - verifies `hunyuan_vl` matches `hunyuan-dense` across NEOX, M-RoPE `rope.dimension_sections`,
 //!   `rope.scaling.alpha`, tied `output.weight`, QKV biases, and fused `attn_qkv.weight`, and
 //!   matches live `llama-debug`;
-//! - verifies config, tensor-shape, and non-CPU backend refusals (`vulkan`, `metal`,
-//!   `expert_parallel`);
-//! - verifies multi-step prefill + decode CPU row-count identity across ubatch heights.
+//! - verifies config, tensor-shape, and Metal/EP backend refusals (while CPU and Vulkan are
+//!   allowed);
+//! - verifies multi-step prefill + decode CPU row-count identity across ubatch heights and
+//!   Vulkan-vs-CPU parity (F16 KV cache).
 
 #[path = "support/llama_fixture.rs"]
 mod llama_fixture;
@@ -232,18 +233,22 @@ fn build_hunyuan_family_model(
     SyntheticModel { meta, tensors }
 }
 
-fn cpu_kv_config() -> infr_llama::EngineConfig {
+fn kv_config(kv_dtype: &str) -> infr_llama::EngineConfig {
     let mut cfg = infr_testkit::env_device_config();
-    let f32_dt = infr_core::budget::parse_kv_dtype("f32").expect("f32 kv dtype");
-    cfg.kv.type_k = Some(f32_dt);
+    let dt = infr_core::budget::parse_kv_dtype(kv_dtype).expect("valid kv dtype");
+    cfg.kv.type_k = Some(dt);
     cfg.kv.type_k_specified = true;
-    cfg.kv.type_v = Some(f32_dt);
+    cfg.kv.type_v = Some(dt);
     cfg.kv.type_v_specified = true;
     cfg
 }
 
+fn load_with_kv(tmp: &TempGguf, kv_dtype: &str) -> anyhow::Result<SeamModel> {
+    SeamModel::load_with(tmp.path(), None, Arc::new(kv_config(kv_dtype)))
+}
+
 fn load_cpu(tmp: &TempGguf) -> anyhow::Result<SeamModel> {
-    SeamModel::load_with(tmp.path(), None, Arc::new(cpu_kv_config()))
+    load_with_kv(tmp, "f32")
 }
 
 fn cpu_logits(tag: &str, model: &SyntheticModel, prompt: &[u32]) -> Vec<f32> {
@@ -272,7 +277,7 @@ fn find_llama_debug() -> Option<PathBuf> {
     None
 }
 
-fn assert_padded_logits_match(want: &[f32], got: &[f32], pad: usize, label: &str) {
+fn assert_padded_logits_match(want: &[f32], got: &[f32], pad: usize, bound: f32, label: &str) {
     assert_eq!(want.len(), got.len(), "{label}: length mismatch");
     for (i, (&w, &g)) in want[..pad].iter().zip(&got[..pad]).enumerate() {
         assert!(
@@ -280,13 +285,17 @@ fn assert_padded_logits_match(want: &[f32], got: &[f32], pad: usize, label: &str
             "{label}: expected -inf at padded index {i}, got want={w} got={g}"
         );
     }
+    assert!(
+        got[pad..].iter().all(|x| x.is_finite()),
+        "{label}: non-finite active head logit on got"
+    );
     let err = max_abs_diff(&want[pad..], &got[pad..]);
     println!(
         "{label} max |logit diff| on active head [{}..{}]: {err:e}",
         pad,
         want.len()
     );
-    assert!(err < 1e-4, "{label} diverges by {err:e}");
+    assert!(err < bound, "{label} diverges by {err:e} (bound {bound:e})");
 }
 
 #[test]
@@ -368,7 +377,7 @@ fn hunyuan_vl_logits_match_hunyuan_dense_across_mrope_alpha_tied_and_qkv_variant
 }
 
 #[test]
-fn qwen3tts_and_hunyuan_vl_refuse_non_cpu_backends_and_invalid_models() {
+fn qwen3tts_and_hunyuan_vl_allow_cpu_vulkan_and_refuse_metal_ep_and_invalid_models() {
     let tts = build_qwen3_family_model("qwen3tts", VOCAB, Some(32), Some(2), false);
     let hyvl = build_hunyuan_family_model(
         "hunyuan_vl",
@@ -399,15 +408,41 @@ fn qwen3tts_and_hunyuan_vl_refuse_non_cpu_backends_and_invalid_models() {
     ] {
         let tmp = TempGguf::write(&format!("{arch}-be-refuse"), &model);
         let seam = load_cpu(&tmp).expect("cpu load");
-        for be in ["vulkan", "metal", "expert_parallel"] {
+        assert!(infr_llama::seam::refuse_unimplemented_arch_on(seam.config(), "cpu").is_ok());
+        assert!(infr_llama::seam::refuse_unimplemented_arch_on(seam.config(), "vulkan").is_ok());
+        for be in ["metal", "expert_parallel"] {
             let err = infr_llama::seam::refuse_unimplemented_arch_on(seam.config(), be)
-                .expect_err("non-CPU backend must refuse")
+                .expect_err("metal/EP backend must refuse")
                 .to_string();
             assert!(
-                err.contains(arch) && err.contains("CPU only") && err.contains(be),
-                "{err}"
+                err.contains(arch) && err.contains("CPU and Vulkan only") && err.contains(be),
+                "{arch} on {be}: {err}"
             );
         }
+        let metal_err = seam
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Metal,
+                |_| {},
+                SHORT_PROMPT,
+                0,
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |_, _| 0,
+            )
+            .expect_err("metal must refuse")
+            .to_string();
+        assert!(
+            metal_err.contains(arch) || metal_err.contains("macOS only"),
+            "{arch} metal refusal: {metal_err}"
+        );
+        let ep_err = seam
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse")
+            .to_string();
+        assert!(
+            ep_err.contains(arch) && ep_err.contains("not yet implemented"),
+            "{arch} EP refusal: {ep_err}"
+        );
 
         // Bad tensor shape refused.
         for t in &mut bad.tensors {
@@ -442,6 +477,134 @@ fn qwen3tts_and_hunyuan_vl_refuse_non_cpu_backends_and_invalid_models() {
         .expect("4th-stream M-RoPE must fail")
         .to_string();
     assert!(err.contains("fourth M-RoPE stream"), "{err}");
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn qwen3tts_and_hunyuan_vl_vulkan_matches_cpu() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    let bound = 2.0e-3f32;
+    let cases = [
+        (
+            "qwen3tts-full",
+            build_qwen3_family_model("qwen3tts", VOCAB, Some(VOCAB), Some(2), false),
+            0usize,
+        ),
+        (
+            "qwen3tts-codec-32",
+            build_qwen3_family_model("qwen3tts", VOCAB, Some(32), Some(2), false),
+            VOCAB - 32,
+        ),
+        (
+            "hunyuan_vl-neox",
+            build_hunyuan_family_model("hunyuan_vl", true, None, None, false, false),
+            0usize,
+        ),
+        (
+            "hunyuan_vl-mrope-alpha-tied-fused",
+            build_hunyuan_family_model(
+                "hunyuan_vl",
+                false,
+                Some(MROPE_SECTIONS),
+                Some(50.0),
+                true,
+                false,
+            ),
+            0usize,
+        ),
+    ];
+
+    for (tag, model, pad) in cases {
+        let tmp = TempGguf::write(&format!("{tag}-vk"), &model);
+        let loaded = load_with_kv(&tmp, "f16").expect("synthetic Vulkan load");
+
+        let want_pf = loaded.prefill_logits_cpu(LONG_PROMPT).expect("cpu prefill");
+        let got_pf = loaded
+            .prefill_logits_vulkan(LONG_PROMPT)
+            .expect("vulkan prefill");
+        if pad > 0 {
+            assert_padded_logits_match(&want_pf, &got_pf, pad, bound, &format!("{tag} prefill"));
+        } else {
+            let pf_err = max_abs_diff(&want_pf, &got_pf);
+            println!(
+                "{tag} prefill ({} tok): max |logit diff| = {pf_err:e}",
+                LONG_PROMPT.len()
+            );
+            assert!(
+                pf_err < bound,
+                "{tag} prefill diverges on Vulkan: {pf_err:e} (bound {bound:e})"
+            );
+        }
+
+        let cpu_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Cpu,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let vk_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Vulkan,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("vulkan forced_logits");
+        assert_eq!(cpu_f.logits.len(), vk_f.logits.len(), "{tag}: forced len");
+        if pad > 0 {
+            let n_rows = cpu_f.logits.len() / VOCAB;
+            assert_eq!(n_rows * VOCAB, cpu_f.logits.len());
+            let mut max_err = 0.0f32;
+            for r in 0..n_rows {
+                let w_row = &cpu_f.logits[r * VOCAB..(r + 1) * VOCAB];
+                let g_row = &vk_f.logits[r * VOCAB..(r + 1) * VOCAB];
+                for (i, (&w, &g)) in w_row[..pad].iter().zip(&g_row[..pad]).enumerate() {
+                    assert!(
+                        w == f32::NEG_INFINITY && g == f32::NEG_INFINITY,
+                        "{tag} row {r}: expected -inf at padded index {i}, got want={w} got={g}"
+                    );
+                }
+                assert!(
+                    g_row[pad..].iter().all(|x| x.is_finite()),
+                    "{tag} row {r}: non-finite active head logit on Vulkan"
+                );
+                max_err = max_err.max(max_abs_diff(&w_row[pad..], &g_row[pad..]));
+            }
+            println!(
+                "{tag} prefill+{}-decode: max |logit diff| on active head [{}..{}] = {max_err:e}",
+                decode_tokens.len(),
+                pad,
+                VOCAB
+            );
+            assert!(
+                max_err < bound,
+                "{tag} prefill+{}-decode diverges on Vulkan: {max_err:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        } else {
+            let err = max_abs_diff(&cpu_f.logits, &vk_f.logits);
+            println!(
+                "{tag} prefill+{}-decode: max |logit diff| = {err:e}",
+                decode_tokens.len()
+            );
+            assert!(
+                err < bound,
+                "{tag} prefill+{}-decode diverges on Vulkan: {err:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        }
+    }
 }
 
 #[test]
@@ -489,7 +652,7 @@ fn qwen3tts_and_hunyuan_vl_cpu_logits_match_live_llama_debug() {
         let (tokens, want) = llama_debug_logits(exe_str, tmp.path(), &prompt_text, &args);
         assert_eq!(tokens, LONG_PROMPT, "{tag}: tokenization mismatch");
         if pad > 0 {
-            assert_padded_logits_match(&want, &got, pad, tag);
+            assert_padded_logits_match(&want, &got, pad, 1e-4, tag);
         } else {
             let err = max_abs_diff(&want, &got);
             println!("{tag} max |logit diff| vs llama-debug: {err:e}");

@@ -97,7 +97,7 @@ pub const QWEN3VLMOE: &str = "qwen3vlmoe";
 /// RoPE with required IMROPE `rope.dimension_sections`, SwiGLU FFN, optional `n_deepstack_layers`
 /// no-op on text-only prompts, optional `output.weight` tied to `token_embd.weight` when absent
 /// with vocab >= 3072, or smaller codec `output.weight` `[n_embd, n_vocab_out]` padded with
-/// leading `-inf` to `vocab`). Runs on CPU only. `llama.cpp: src/models/qwen3tts.cpp` +
+/// leading `-inf` to `vocab`). Runs on CPU and Vulkan. `llama.cpp: src/models/qwen3tts.cpp` +
 /// `qwen3vl.cpp`.
 pub const QWEN3TTS: &str = "qwen3tts";
 /// Gemma 3: SWA + dual-rope, hd=256, GeGLU, sandwich norms, SPM tokenizer.
@@ -285,7 +285,7 @@ pub const HUNYUAN_MOE: &str = "hunyuan-moe";
 /// **post-RoPE** per-head Q/K RMSNorm (`attn_q_norm` and `attn_k_norm`), SwiGLU dense FFN,
 /// optional `output.weight` tied to `token_embd.weight` when absent, and optional
 /// `rope.scaling.alpha` NTK-aware base scaling (`rope_theta * alpha^(dim / (dim - 2))`).
-/// Runs on CPU only. `llama.cpp: src/models/hunyuan-vl.cpp`.
+/// Runs on CPU and Vulkan. `llama.cpp: src/models/hunyuan-vl.cpp`.
 pub const HUNYUAN_VL: &str = "hunyuan_vl";
 /// Tencent Hy3 / Hy-MT3 (`hy_v3`, e.g. 30B-A3B): GQA with per-head pre-RoPE Q/K RMSNorm and NEOX
 /// RoPE (`Op::QkNormRope`), optional leading dense SiLU FFN blocks, routed MoE with default-sigmoid

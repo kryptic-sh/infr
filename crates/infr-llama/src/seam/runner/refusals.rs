@@ -35,9 +35,9 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
     Ok(())
 }
 
-/// Refuse an architecture on backends where it is not yet implemented (`qwen3tts` and `hunyuan_vl`
-/// run on CPU only; `step35` runs on CPU, Vulkan, and EP and is refused on Metal; `qwen2vl`,
-/// `qwen3vl` / `qwen3vlmoe`, `paddleocr`, `deepseek2-ocr`, `deepseek41`, `qwen4exp`, `qwen3next`,
+/// Refuse an architecture on backends where it is not yet implemented (`step35` runs on CPU,
+/// Vulkan, and EP and is refused on Metal; `qwen2vl`, `qwen3vl` / `qwen3vlmoe`, `qwen3tts`,
+/// `hunyuan_vl`, `paddleocr`, `deepseek2-ocr`, `deepseek41`, `qwen4exp`, `qwen3next`,
 /// `mistral-large4`, `hy_v4`, `hy_v4_flash`, `kimi-linear`, `kimi-k3`, `kimi-k31`, `minimax-m3`,
 /// `glm5-next`, `nemotron_h` / `nemotron_h_moe`, `lfm2` / `lfm2moe`, `falcon-h1`,
 /// `granitehybrid`, `plamo2`, `cohere2` / `cohere2moe`, `bailingmoe2`, `bailingmoe3`, `dots1`,
@@ -75,9 +75,9 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             crate::arch::ZONOS3
         ));
     }
-    if c.qwen3tts && be_name != "cpu" {
+    if c.qwen3tts && !matches!(be_name, "cpu" | "vulkan") {
         return Err(anyhow!(
-            "arch={} on the {be_name} backend is not yet implemented (CPU only)",
+            "arch={} on the {be_name} backend is not yet implemented (CPU and Vulkan only)",
             crate::arch::QWEN3TTS
         ));
     }
@@ -91,9 +91,9 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
             "arch={arch} on the {be_name} backend is not yet implemented (CPU and Vulkan only)"
         ));
     }
-    if c.hunyuan_vl && be_name != "cpu" {
+    if c.hunyuan_vl && !matches!(be_name, "cpu" | "vulkan") {
         return Err(anyhow!(
-            "arch={} on the {be_name} backend is not yet implemented (CPU only)",
+            "arch={} on the {be_name} backend is not yet implemented (CPU and Vulkan only)",
             crate::arch::HUNYUAN_VL
         ));
     }
@@ -1241,7 +1241,7 @@ mod tests {
     }
 
     #[test]
-    fn qwen3tts_and_hunyuan_vl_allow_cpu_and_refuse_non_cpu() {
+    fn qwen3tts_and_hunyuan_vl_allow_cpu_and_vulkan_and_refuse_metal_and_ep() {
         for (name, cfg) in [
             (
                 "qwen3tts",
@@ -1258,24 +1258,39 @@ mod tests {
                     ..Config::default()
                 },
             ),
-            (
-                "zonos3",
-                Config {
-                    zonos3: true,
-                    ..Config::default()
-                },
-            ),
         ] {
             assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok(), "{name}");
-            for be in ["vulkan", "metal", "expert_parallel"] {
+            assert!(
+                refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok(),
+                "{name}"
+            );
+            for be in ["metal", "expert_parallel"] {
                 let err = refuse_unimplemented_arch_on(&cfg, be)
-                    .expect_err("non-CPU backend must refuse CPU-only arch")
+                    .expect_err("metal/EP backend must refuse qwen3tts/hunyuan_vl")
                     .to_string();
                 assert!(
-                    err.contains(name) && err.contains("CPU only") && err.contains(be),
+                    err.contains(name) && err.contains("CPU and Vulkan only") && err.contains(be),
                     "{name} on {be}: {err}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn zonos3_allows_cpu_and_refuses_non_cpu() {
+        let cfg = Config {
+            zonos3: true,
+            ..Config::default()
+        };
+        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
+        for be in ["vulkan", "metal", "expert_parallel"] {
+            let err = refuse_unimplemented_arch_on(&cfg, be)
+                .expect_err("non-CPU backend must refuse zonos3")
+                .to_string();
+            assert!(
+                err.contains("zonos3") && err.contains("CPU only") && err.contains(be),
+                "zonos3 on {be}: {err}"
+            );
         }
     }
 }

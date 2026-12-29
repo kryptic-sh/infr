@@ -19,6 +19,12 @@ cfg_struct! {
         draft: Option<PathBuf> = None,
         /// `INFR_SPEC_K`: draft-length upper bound.
         k: usize = 6,
+        /// `INFR_SPEC_NGRAM`: draft-free prompt-lookup / n-gram speculation.
+        ngram: bool = false,
+        /// `INFR_SPEC_NGRAM_MIN`: minimum suffix n-gram length for prompt-lookup speculation.
+        ngram_min: usize = 2,
+        /// `INFR_SPEC_NGRAM_MAX`: maximum suffix n-gram length for prompt-lookup speculation.
+        ngram_max: usize = 4,
         /// `INFR_SPEC_DEBUG`.
         debug: bool = false,
         /// `INFR_DECODE_CHAIN`: decode iterations per submission.

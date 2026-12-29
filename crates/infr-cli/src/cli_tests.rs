@@ -140,6 +140,7 @@ fn bench_pins_ignore_eos_through_the_cli_layer() {
         spec: SpecOpts {
             draft: None,
             spec_k: None,
+            spec_ngram: false,
         },
     })
     .unwrap();
@@ -281,6 +282,60 @@ fn spec_flags_reach_config_on_run_and_serve_and_beat_env_and_set() {
         assert_eq!(cfg.spec.draft.as_deref(), Some(Path::new("small.gguf")));
         assert_eq!(cfg.spec.k, 4);
     }
+}
+
+#[test]
+fn spec_ngram_flag_reaches_config_and_beats_env_and_set_and_refuses_draft() {
+    for argv in [
+        vec!["infr", "run", "m", "--spec-ngram", "--spec-k", "5"],
+        vec!["infr", "serve", "m", "--spec-ngram", "--spec-k", "5"],
+        vec![
+            "infr",
+            "launch",
+            "claude",
+            "m",
+            "--spec-ngram",
+            "--spec-k",
+            "5",
+        ],
+    ] {
+        let cli = Cli::try_parse_from(&argv).expect("spec-ngram flags parse");
+        let cmd = cli.cmd.expect("subcommand");
+        let flags = cli_flag_layer(&cmd).unwrap();
+        assert!(flags.is_path_set("spec.ngram"));
+        assert!(flags.is_path_set("spec.k"));
+        let cfg = resolve_cfg(
+            &[("INFR_SPEC_NGRAM", "0"), ("INFR_SPEC_K", "9")],
+            flags,
+            &["spec.ngram=false", "spec.k=12"],
+        );
+        assert!(cfg.spec.ngram);
+        assert_eq!(cfg.spec.k, 5);
+    }
+
+    // Passing --draft and --spec-ngram together on CLI is refused by clap.
+    let err = Cli::try_parse_from(["infr", "run", "m", "--draft", "d.gguf", "--spec-ngram"])
+        .err()
+        .expect("conflicting spec flags refused")
+        .to_string();
+    assert!(
+        err.contains("--draft") || err.contains("--spec-ngram"),
+        "{err}"
+    );
+
+    // Mixing spec.draft and spec.ngram across layers is refused by validate_spec_cfg.
+    let mixed = resolve_cfg(
+        &[("INFR_SPEC_DRAFT", "d.gguf"), ("INFR_SPEC_NGRAM", "1")],
+        PartialConfig::default(),
+        &[],
+    );
+    let mix_err = crate::chat_model::validate_spec_cfg(&mixed)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        mix_err.contains("spec.draft") && mix_err.contains("spec.ngram"),
+        "{mix_err}"
+    );
 }
 
 #[test]

@@ -24,6 +24,18 @@ fn chat_backend(backend: Backend) -> anyhow::Result<ChatBackend> {
     }
 }
 
+/// Refuse incompatible speculative-decoding combinations (`spec.draft` + `spec.ngram`) before
+/// resolving or loading models.
+pub fn validate_spec_cfg(cfg: &Config) -> anyhow::Result<()> {
+    if cfg.spec.draft.is_some() && cfg.spec.ngram {
+        anyhow::bail!(
+            "cannot combine `spec.draft` (--draft / INFR_SPEC_DRAFT) with `spec.ngram` \
+             (--spec-ngram / INFR_SPEC_NGRAM); choose one speculative decoding mode"
+        );
+    }
+    Ok(())
+}
+
 /// Build the per-backend generation primitive (`ChatModel`) for run AND serve, from the backend the
 /// resolved config selects ([`selected_backend`]) and the cheap diffusion-gemma arch peek the caller
 /// already did. ONE funnel so `cmd_run` and `cmd_serve` can never disagree on how a backend is
@@ -35,6 +47,7 @@ pub fn build_chat_model(
     is_dg: bool,
     cfg: &Arc<Config>,
 ) -> anyhow::Result<Box<dyn infr_llama::chat::ChatModel + Send>> {
+    validate_spec_cfg(cfg)?;
     let backend = chat_backend(selected_backend(cfg)?)?;
     if is_dg {
         // diffusion-gemma (docs/models/diffusion-gemma.md): the entropy-bound block-diffusion
@@ -59,6 +72,9 @@ pub fn build_chat_model(
     }
     if let Some(draft_path) = cfg.spec.draft.as_deref() {
         return spec_chat_model(backend, gguf, tok, draft_path, cfg);
+    }
+    if cfg.spec.ngram {
+        return ngram_spec_chat_model(backend, gguf, tok, cfg);
     }
     match backend {
         #[cfg(target_os = "macos")]
@@ -147,5 +163,46 @@ fn spec_chat_model(
         ChatBackend::Vulkan => infr_llama::chat::SpecChat::new_vulkan(target, draft, k),
         #[cfg(target_os = "macos")]
         ChatBackend::Metal => infr_llama::chat::SpecChat::new_metal(target, draft, k),
+    }))
+}
+
+/// Build the draft-free prompt-lookup n-gram [`ChatModel`](infr_llama::chat::ChatModel) for run
+/// AND serve when `spec.ngram` (`--spec-ngram` / `INFR_SPEC_NGRAM`) is enabled: supports CPU,
+/// Vulkan, and Metal for both greedy and stochastic decoding.
+fn ngram_spec_chat_model(
+    backend: ChatBackend,
+    gguf: &Path,
+    tok: Option<&Path>,
+    cfg: &Arc<Config>,
+) -> anyhow::Result<Box<dyn infr_llama::chat::ChatModel + Send>> {
+    let target = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
+    let k = cfg.spec.k;
+    let ngram_min = cfg.spec.ngram_min;
+    let ngram_max = cfg.spec.ngram_max;
+    let backend_label = match backend {
+        ChatBackend::Cpu => "cpu",
+        ChatBackend::Vulkan => "vulkan",
+        #[cfg(target_os = "macos")]
+        ChatBackend::Metal => "metal",
+    };
+    let mode = if cfg.sampling.temp <= 0.0 || cfg.sampling.top_k == 1 {
+        "greedy".to_string()
+    } else {
+        format!("stochastic (temp={})", cfg.sampling.temp)
+    };
+    tracing::info!(
+        "[{backend_label} spec — target + {k}-token prompt-lookup n-gram ({ngram_min}..={ngram_max}), {mode}]"
+    );
+    Ok(Box::new(match backend {
+        ChatBackend::Cpu => {
+            infr_llama::chat::SpecChat::new_ngram_cpu(target, k, ngram_min, ngram_max)
+        }
+        ChatBackend::Vulkan => {
+            infr_llama::chat::SpecChat::new_ngram_vulkan(target, k, ngram_min, ngram_max)
+        }
+        #[cfg(target_os = "macos")]
+        ChatBackend::Metal => {
+            infr_llama::chat::SpecChat::new_ngram_metal(target, k, ngram_min, ngram_max)
+        }
     }))
 }

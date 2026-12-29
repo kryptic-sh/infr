@@ -7,9 +7,11 @@ use super::*;
 use crate::sampling::{RequestCtx, Sampler, abort_requested, resolve_seed, truncated_dist};
 
 mod drafter;
+mod ngram;
 mod target;
 
 pub use drafter::{DraftProposal, ModelDrafter, SpecDrafter};
+pub use ngram::PromptLookupDrafter;
 #[cfg(target_os = "macos")]
 pub use target::MetalSpecTarget;
 pub use target::{CpuSpecTarget, SpecTarget, VulkanSpecTarget};
@@ -258,6 +260,37 @@ pub fn generate_spec_core<T: SpecTarget, D: SpecDrafter>(
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl SeamModel {
+    /// Speculative decoding on the CPU seam with any [`SpecDrafter`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a separate input of the run"
+    )]
+    pub(crate) fn generate_spec_with_cpu_tokens<D: SpecDrafter>(
+        &self,
+        session: &mut CpuSession,
+        drafter: &mut D,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        k: usize,
+        req: Option<&RequestCtx>,
+        on_piece: impl FnMut(&str),
+    ) -> Result<(crate::GenStats, SpecStats)> {
+        let tenant = req.and_then(RequestCtx::tenant);
+        let mut target = CpuSpecTarget::new(self, session, prompt_tokens, max_new, tenant)?;
+        generate_spec_core(
+            &mut target,
+            drafter,
+            &self.cfg,
+            &self.ecfg,
+            &self.tokenizer,
+            prompt_tokens,
+            max_new,
+            k,
+            req,
+            on_piece,
+        )
+    }
+
     /// Speculative decoding on the CPU seam (`self` = target, `draft` = small same-vocab draft).
     #[expect(
         clippy::too_many_arguments,
@@ -275,12 +308,39 @@ impl SeamModel {
         on_piece: impl FnMut(&str),
     ) -> Result<(crate::GenStats, SpecStats)> {
         let tenant = req.and_then(RequestCtx::tenant);
-        let mut target = CpuSpecTarget::new(self, session, prompt_tokens, max_new, tenant)?;
         let mut drafter =
             ModelDrafter::new_cpu(draft, draft_session, prompt_tokens, max_new, tenant)?;
+        self.generate_spec_with_cpu_tokens(
+            session,
+            &mut drafter,
+            prompt_tokens,
+            max_new,
+            k,
+            req,
+            on_piece,
+        )
+    }
+
+    /// Speculative decoding on the Vulkan seam with any [`SpecDrafter`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a separate input of the run"
+    )]
+    pub(crate) fn generate_spec_with_vulkan_tokens<D: SpecDrafter>(
+        &self,
+        session: &mut DenseVulkanSession,
+        drafter: &mut D,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        k: usize,
+        req: Option<&RequestCtx>,
+        on_piece: impl FnMut(&str),
+    ) -> Result<(crate::GenStats, SpecStats)> {
+        let tenant = req.and_then(RequestCtx::tenant);
+        let mut target = VulkanSpecTarget::new(self, session, prompt_tokens, tenant)?;
         generate_spec_core(
             &mut target,
-            &mut drafter,
+            drafter,
             &self.cfg,
             &self.ecfg,
             &self.tokenizer,
@@ -309,11 +369,39 @@ impl SeamModel {
         on_piece: impl FnMut(&str),
     ) -> Result<(crate::GenStats, SpecStats)> {
         let tenant = req.and_then(RequestCtx::tenant);
-        let mut target = VulkanSpecTarget::new(self, session, prompt_tokens, tenant)?;
         let mut drafter = ModelDrafter::new_vulkan(draft, draft_session, prompt_tokens, tenant)?;
+        self.generate_spec_with_vulkan_tokens(
+            session,
+            &mut drafter,
+            prompt_tokens,
+            max_new,
+            k,
+            req,
+            on_piece,
+        )
+    }
+
+    /// Speculative decoding on the Metal seam with any [`SpecDrafter`].
+    #[cfg(target_os = "macos")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a separate input of the run"
+    )]
+    pub(crate) fn generate_spec_with_metal_tokens<D: SpecDrafter>(
+        &self,
+        session: &mut DenseMetalSession,
+        drafter: &mut D,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        k: usize,
+        req: Option<&RequestCtx>,
+        on_piece: impl FnMut(&str),
+    ) -> Result<(crate::GenStats, SpecStats)> {
+        let tenant = req.and_then(RequestCtx::tenant);
+        let mut target = MetalSpecTarget::new(self, session, prompt_tokens, tenant)?;
         generate_spec_core(
             &mut target,
-            &mut drafter,
+            drafter,
             &self.cfg,
             &self.ecfg,
             &self.tokenizer,
@@ -343,14 +431,10 @@ impl SeamModel {
         on_piece: impl FnMut(&str),
     ) -> Result<(crate::GenStats, SpecStats)> {
         let tenant = req.and_then(RequestCtx::tenant);
-        let mut target = MetalSpecTarget::new(self, session, prompt_tokens, tenant)?;
         let mut drafter = ModelDrafter::new_metal(draft, draft_session, prompt_tokens, tenant)?;
-        generate_spec_core(
-            &mut target,
+        self.generate_spec_with_metal_tokens(
+            session,
             &mut drafter,
-            &self.cfg,
-            &self.ecfg,
-            &self.tokenizer,
             prompt_tokens,
             max_new,
             k,

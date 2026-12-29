@@ -102,6 +102,9 @@ fn default_config_matches_documented_defaults() {
     assert!(!d.spec.mtp);
     assert!(d.spec.mtp_ckpt && d.spec.mtp_reprime && d.spec.mtp_draft_chain);
     assert_eq!(d.spec.k, 6);
+    assert!(!d.spec.ngram);
+    assert_eq!(d.spec.ngram_min, 2);
+    assert_eq!(d.spec.ngram_max, 4);
     assert_eq!(d.spec.decode_chain, 8);
 }
 
@@ -425,6 +428,7 @@ fn every_boolean_variable_reads_one_grammar() {
         "kernels.vulkan.delta_strided",
         "kernels.metal.lmhead_mrv",
         "spec.mtp",
+        "spec.ngram",
         "spec.debug",
         "prof.ops",
         "prof.op_shapes",

@@ -220,6 +220,9 @@ knobs! {
     "INFR_MTP_DRAFT_CHAIN" => "spec.mtp_draft_chain", Switch, Error,   "1";
     "INFR_SPEC_DRAFT"      => "spec.draft",           Path,   Ignored, "/tmp/d.gguf";
     "INFR_SPEC_K"          => "spec.k",               Int,    Error,   "4";
+    "INFR_SPEC_NGRAM"      => "spec.ngram",           Switch, Error,   "1";
+    "INFR_SPEC_NGRAM_MIN"  => "spec.ngram_min",       Int,    Error,   "3";
+    "INFR_SPEC_NGRAM_MAX"  => "spec.ngram_max",       Int,    Error,   "5";
     "INFR_SPEC_DEBUG"      => "spec.debug",           Switch, Error,   "1";
     "INFR_DECODE_CHAIN"    => "spec.decode_chain",    Int,    Error,   "4";
     "INFR_GPU_DRAFT_PROB"  => "spec.gpu_draft_prob",  Switch, Error,   "1";

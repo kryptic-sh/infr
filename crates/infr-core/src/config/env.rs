@@ -405,6 +405,9 @@ fn spec(get: Get, p: &mut PartialSpecCfg) -> Result<(), ConfigError> {
     p.mtp_draft_chain = switch(get, "INFR_MTP_DRAFT_CHAIN")?;
     p.draft = opt_path(get, "INFR_SPEC_DRAFT");
     p.k = num(get, "INFR_SPEC_K")?;
+    p.ngram = switch(get, "INFR_SPEC_NGRAM")?;
+    p.ngram_min = num(get, "INFR_SPEC_NGRAM_MIN")?;
+    p.ngram_max = num(get, "INFR_SPEC_NGRAM_MAX")?;
     p.debug = switch(get, "INFR_SPEC_DEBUG")?;
     p.decode_chain = num(get, "INFR_DECODE_CHAIN")?;
     p.gpu_draft_prob = switch(get, "INFR_GPU_DRAFT_PROB")?;

@@ -227,7 +227,8 @@ impl SamplingOpts {
 }
 
 /// The shared speculative-decoding flags for `run`/`serve` — the sibling of [`DeviceOpts`] and
-/// [`SamplingOpts`]. Folds into `spec.draft` / `spec.k` (`INFR_SPEC_DRAFT` / `INFR_SPEC_K`).
+/// [`SamplingOpts`]. Folds into `spec.draft` / `spec.k` / `spec.ngram` (`INFR_SPEC_DRAFT` /
+/// `INFR_SPEC_K` / `INFR_SPEC_NGRAM`).
 #[derive(clap::Args)]
 pub struct SpecOpts {
     /// Draft model GGUF path for speculative decoding. Config `spec.draft` / INFR_SPEC_DRAFT.
@@ -236,6 +237,10 @@ pub struct SpecOpts {
     /// Upper bound on draft tokens proposed per verify round. Config `spec.k` / INFR_SPEC_K.
     #[arg(long = "spec-k", value_name = "N")]
     pub(super) spec_k: Option<usize>,
+    /// Enable draft-free prompt-lookup / n-gram speculative decoding. Config `spec.ngram` /
+    /// INFR_SPEC_NGRAM.
+    #[arg(long = "spec-ngram", conflicts_with = "draft")]
+    pub(super) spec_ngram: bool,
 }
 
 impl SpecOpts {
@@ -246,6 +251,9 @@ impl SpecOpts {
         }
         if let Some(k) = self.spec_k {
             layer.spec.k = Some(k);
+        }
+        if self.spec_ngram {
+            layer.spec.ngram = Some(true);
         }
     }
 }
@@ -267,7 +275,7 @@ pub struct ServeOpts {
     /// Sampling flags are the SERVER DEFAULTS — a per-request field still overrides them.
     #[command(flatten)]
     pub(super) sampling: SamplingOpts,
-    /// Speculative decoding flags (`--draft`, `--spec-k`).
+    /// Speculative decoding flags (`--draft`, `--spec-k`, `--spec-ngram`).
     #[command(flatten)]
     pub(super) spec: SpecOpts,
 }

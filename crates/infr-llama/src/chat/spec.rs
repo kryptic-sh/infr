@@ -1,16 +1,21 @@
 //! Backend-generic speculative [`ChatModel`] ([`SpecChat`]) across CPU, Vulkan, and Metal.
 
 use super::ChatModel;
-use crate::seam::model::{CpuSession, DenseVulkanSession, SpecStats};
+use crate::seam::model::{CpuSession, DenseVulkanSession, PromptLookupDrafter, SpecStats};
 use crate::{GenStats, SeamModel};
 use anyhow::{Result, anyhow};
 #[cfg(target_os = "macos")]
 use infr_core::backend::Backend;
 
+enum SpecDraftMode {
+    Model(Box<SeamModel>),
+    Ngram { min: usize, max: usize },
+}
+
 enum SpecBackend {
     Cpu {
         target_session: CpuSession,
-        draft_session: CpuSession,
+        draft_session: Option<CpuSession>,
     },
     Vulkan {
         dev: Option<usize>,
@@ -24,13 +29,14 @@ enum SpecBackend {
     },
 }
 
-/// Backend-generic speculative chat (`--draft <gguf>` / `INFR_SPEC_DRAFT=<gguf>`): target model
-/// verified decode with a small same-vocab draft model proposing up to `k` tokens per round across
-/// CPU, Vulkan, and Metal. Supports both greedy (`temp == 0`) and stochastic (`temp > 0`)
-/// speculative rejection sampling.
+/// Backend-generic speculative chat (`--draft <gguf>` / `INFR_SPEC_DRAFT=<gguf>` or
+/// `--spec-ngram` / `INFR_SPEC_NGRAM=1`): target model verified decode with either a small
+/// same-vocab draft model or a draft-free prompt-lookup n-gram drafter proposing up to `k` tokens
+/// per round across CPU, Vulkan, and Metal. Supports both greedy (`temp == 0`) and stochastic
+/// (`temp > 0`) speculative rejection sampling.
 pub struct SpecChat {
     target: SeamModel,
-    draft: SeamModel,
+    mode: SpecDraftMode,
     k: usize,
     backend: SpecBackend,
     owner: super::CacheOwner,
@@ -43,11 +49,29 @@ impl SpecChat {
     pub fn new_cpu(target: SeamModel, draft: SeamModel, k: usize) -> Self {
         Self {
             target,
-            draft,
+            mode: SpecDraftMode::Model(Box::new(draft)),
             k,
             backend: SpecBackend::Cpu {
                 target_session: CpuSession::default(),
-                draft_session: CpuSession::default(),
+                draft_session: Some(CpuSession::default()),
+            },
+            owner: Default::default(),
+            last_stats: None,
+        }
+    }
+
+    /// Draft-free prompt-lookup n-gram speculative chat on the CPU reference backend.
+    pub fn new_ngram_cpu(target: SeamModel, k: usize, ngram_min: usize, ngram_max: usize) -> Self {
+        Self {
+            target,
+            mode: SpecDraftMode::Ngram {
+                min: ngram_min,
+                max: ngram_max,
+            },
+            k,
+            backend: SpecBackend::Cpu {
+                target_session: CpuSession::default(),
+                draft_session: None,
             },
             owner: Default::default(),
             last_stats: None,
@@ -59,6 +83,16 @@ impl SpecChat {
         Self::new_vulkan_on(target, draft, k, None)
     }
 
+    /// Draft-free prompt-lookup n-gram speculative chat on the default Vulkan device.
+    pub fn new_ngram_vulkan(
+        target: SeamModel,
+        k: usize,
+        ngram_min: usize,
+        ngram_max: usize,
+    ) -> Self {
+        Self::new_ngram_vulkan_on(target, k, ngram_min, ngram_max, None)
+    }
+
     /// Speculative chat on a pinned Vulkan device (`Some(idx)` = `VulkanN`, `None` = default).
     pub fn new_vulkan_on(
         target: SeamModel,
@@ -68,7 +102,33 @@ impl SpecChat {
     ) -> Self {
         Self {
             target,
-            draft,
+            mode: SpecDraftMode::Model(Box::new(draft)),
+            k,
+            backend: SpecBackend::Vulkan {
+                dev,
+                target_session: None,
+                draft_session: None,
+            },
+            owner: Default::default(),
+            last_stats: None,
+        }
+    }
+
+    /// Draft-free prompt-lookup n-gram speculative chat on a pinned Vulkan device (`Some(idx)` =
+    /// `VulkanN`, `None` = default).
+    pub fn new_ngram_vulkan_on(
+        target: SeamModel,
+        k: usize,
+        ngram_min: usize,
+        ngram_max: usize,
+        dev: Option<usize>,
+    ) -> Self {
+        Self {
+            target,
+            mode: SpecDraftMode::Ngram {
+                min: ngram_min,
+                max: ngram_max,
+            },
             k,
             backend: SpecBackend::Vulkan {
                 dev,
@@ -85,7 +145,31 @@ impl SpecChat {
     pub fn new_metal(target: SeamModel, draft: SeamModel, k: usize) -> Self {
         Self {
             target,
-            draft,
+            mode: SpecDraftMode::Model(Box::new(draft)),
+            k,
+            backend: SpecBackend::Metal {
+                target_session: None,
+                draft_session: None,
+            },
+            owner: Default::default(),
+            last_stats: None,
+        }
+    }
+
+    /// Draft-free prompt-lookup n-gram speculative chat on the Metal backend (macOS only).
+    #[cfg(target_os = "macos")]
+    pub fn new_ngram_metal(
+        target: SeamModel,
+        k: usize,
+        ngram_min: usize,
+        ngram_max: usize,
+    ) -> Self {
+        Self {
+            target,
+            mode: SpecDraftMode::Ngram {
+                min: ngram_min,
+                max: ngram_max,
+            },
             k,
             backend: SpecBackend::Metal {
                 target_session: None,
@@ -102,11 +186,13 @@ impl SpecChat {
     }
 
     fn ensure_sessions(&mut self) -> Result<()> {
-        if self.target.config().vocab != self.draft.config().vocab {
+        if let SpecDraftMode::Model(draft) = &self.mode
+            && self.target.config().vocab != draft.config().vocab
+        {
             return Err(anyhow!(
                 "speculative decoding: target vocab ({}) != draft vocab ({})",
                 self.target.config().vocab,
-                self.draft.config().vocab
+                draft.config().vocab
             ));
         }
         match &mut self.backend {
@@ -131,10 +217,12 @@ impl SpecChat {
                             self.target.vulkan_session_on(*dev, cap)?
                         }
                     };
-                    let draft_ctx = ts.max_ctx.min(self.draft.config().n_ctx_train);
-                    let ds = self.draft.vulkan_session_on(*dev, draft_ctx)?;
+                    if let SpecDraftMode::Model(draft) = &self.mode {
+                        let draft_ctx = ts.max_ctx.min(draft.config().n_ctx_train);
+                        let ds = draft.vulkan_session_on(*dev, draft_ctx)?;
+                        *draft_session = Some(Box::new(ds));
+                    }
                     *target_session = Some(Box::new(ts));
-                    *draft_session = Some(Box::new(ds));
                 }
                 Ok(())
             }
@@ -148,10 +236,12 @@ impl SpecChat {
                     let max_ctx = super::cfg_ctx(self.target.engine_cfg(), train)
                         .unwrap_or_else(|| train.min(8192));
                     let ts = self.target.metal_session(max_ctx)?;
-                    let draft_ctx = ts.max_ctx.min(self.draft.config().n_ctx_train);
-                    let ds = self.draft.metal_session(draft_ctx)?;
+                    if let SpecDraftMode::Model(draft) = &self.mode {
+                        let draft_ctx = ts.max_ctx.min(draft.config().n_ctx_train);
+                        let ds = draft.metal_session(draft_ctx)?;
+                        *draft_session = Some(Box::new(ds));
+                    }
                     *target_session = Some(Box::new(ts));
-                    *draft_session = Some(Box::new(ds));
                 }
                 Ok(())
             }
@@ -165,7 +255,9 @@ impl SpecChat {
                 draft_session,
             } => {
                 target_session.reset_cache();
-                draft_session.reset_cache();
+                if let Some(s) = draft_session {
+                    s.reset_cache();
+                }
             }
             SpecBackend::Vulkan {
                 target_session,
@@ -211,30 +303,82 @@ impl SpecChat {
             self.reset_sessions();
         }
         self.ensure_sessions()?;
-        let (stats, spec_stats) = match &mut self.backend {
-            SpecBackend::Cpu {
+        let (stats, spec_stats) = match (&mut self.backend, &self.mode) {
+            (
+                SpecBackend::Cpu {
+                    target_session,
+                    draft_session,
+                },
+                SpecDraftMode::Model(draft),
+            ) => self.target.generate_spec_cpu_tokens(
                 target_session,
-                draft_session,
-            } => self.target.generate_spec_cpu_tokens(
-                target_session,
-                &self.draft,
-                draft_session,
+                draft,
+                draft_session.as_mut().expect("cpu draft session opened"),
                 prompt_tokens,
                 max_new,
                 self.k,
                 req,
                 |p| on_piece(p),
             )?,
-            SpecBackend::Vulkan {
-                target_session,
-                draft_session,
-                ..
-            } => {
+            (SpecBackend::Cpu { target_session, .. }, SpecDraftMode::Ngram { min, max }) => {
+                let mut drafter = PromptLookupDrafter::new(*min, *max);
+                self.target.generate_spec_with_cpu_tokens(
+                    target_session,
+                    &mut drafter,
+                    prompt_tokens,
+                    max_new,
+                    self.k,
+                    req,
+                    |p| on_piece(p),
+                )?
+            }
+            (
+                SpecBackend::Vulkan {
+                    target_session,
+                    draft_session,
+                    ..
+                },
+                SpecDraftMode::Model(draft),
+            ) => {
                 let ts = target_session.as_mut().expect("ensure_sessions opened it");
                 let ds = draft_session.as_mut().expect("ensure_sessions opened it");
                 self.target.generate_spec_vulkan_tokens(
                     ts,
-                    &self.draft,
+                    draft,
+                    ds,
+                    prompt_tokens,
+                    max_new,
+                    self.k,
+                    req,
+                    |p| on_piece(p),
+                )?
+            }
+            (SpecBackend::Vulkan { target_session, .. }, SpecDraftMode::Ngram { min, max }) => {
+                let ts = target_session.as_mut().expect("ensure_sessions opened it");
+                let mut drafter = PromptLookupDrafter::new(*min, *max);
+                self.target.generate_spec_with_vulkan_tokens(
+                    ts,
+                    &mut drafter,
+                    prompt_tokens,
+                    max_new,
+                    self.k,
+                    req,
+                    |p| on_piece(p),
+                )?
+            }
+            #[cfg(target_os = "macos")]
+            (
+                SpecBackend::Metal {
+                    target_session,
+                    draft_session,
+                },
+                SpecDraftMode::Model(draft),
+            ) => {
+                let ts = target_session.as_mut().expect("ensure_sessions opened it");
+                let ds = draft_session.as_mut().expect("ensure_sessions opened it");
+                self.target.generate_spec_metal_tokens(
+                    ts,
+                    draft,
                     ds,
                     prompt_tokens,
                     max_new,
@@ -244,16 +388,12 @@ impl SpecChat {
                 )?
             }
             #[cfg(target_os = "macos")]
-            SpecBackend::Metal {
-                target_session,
-                draft_session,
-            } => {
+            (SpecBackend::Metal { target_session, .. }, SpecDraftMode::Ngram { min, max }) => {
                 let ts = target_session.as_mut().expect("ensure_sessions opened it");
-                let ds = draft_session.as_mut().expect("ensure_sessions opened it");
-                self.target.generate_spec_metal_tokens(
+                let mut drafter = PromptLookupDrafter::new(*min, *max);
+                self.target.generate_spec_with_metal_tokens(
                     ts,
-                    &self.draft,
-                    ds,
+                    &mut drafter,
                     prompt_tokens,
                     max_new,
                     self.k,

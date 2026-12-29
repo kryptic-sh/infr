@@ -28,6 +28,10 @@ const ROPE_BASE: f32 = 1.0e4;
 const PROMPT_TOKENS: &[u32] = &[3, 11, 5, 40, 27, 8, 61, 14];
 
 fn synthetic_qwen3(n_layer: usize, scale: f32) -> SyntheticModel {
+    synthetic_qwen3_with(n_layer, scale, scale)
+}
+
+fn synthetic_qwen3_with(n_layer: usize, embd_scale: f32, block_scale: f32) -> SyntheticModel {
     let k = |key: &str| format!("qwen3.{key}");
     let u = |key: &str, v: usize| (k(key), Meta::U32(v as u32));
     let meta = vec![
@@ -72,7 +76,7 @@ fn synthetic_qwen3(n_layer: usize, scale: f32) -> SyntheticModel {
         TensorSpec::new(
             "token_embd.weight",
             vec![NE, VOCAB],
-            Fill::Rand(0.5 * scale),
+            Fill::Rand(0.5 * embd_scale),
         ),
         TensorSpec::new("output_norm.weight", vec![NE], Fill::Gain),
     ];
@@ -85,21 +89,54 @@ fn synthetic_qwen3(n_layer: usize, scale: f32) -> SyntheticModel {
             w(l, "ffn_norm", vec![NE], Fill::Gain),
             w(l, "attn_q_norm", vec![HD], Fill::Gain),
             w(l, "attn_k_norm", vec![HD], Fill::Gain),
-            w(l, "attn_q", vec![NE, N_HEAD * HD], Fill::Rand(0.4 * scale)),
-            w(l, "attn_k", vec![NE, N_KV * HD], Fill::Rand(0.4 * scale)),
-            w(l, "attn_v", vec![NE, N_KV * HD], Fill::Rand(0.4 * scale)),
+            w(
+                l,
+                "attn_q",
+                vec![NE, N_HEAD * HD],
+                Fill::Rand(0.4 * block_scale),
+            ),
+            w(
+                l,
+                "attn_k",
+                vec![NE, N_KV * HD],
+                Fill::Rand(0.4 * block_scale),
+            ),
+            w(
+                l,
+                "attn_v",
+                vec![NE, N_KV * HD],
+                Fill::Rand(0.4 * block_scale),
+            ),
             w(
                 l,
                 "attn_output",
                 vec![N_HEAD * HD, NE],
-                Fill::Rand(0.2 * scale),
+                Fill::Rand(0.2 * block_scale),
             ),
-            w(l, "ffn_gate", vec![NE, NFF], Fill::Rand(0.2 * scale)),
-            w(l, "ffn_up", vec![NE, NFF], Fill::Rand(0.2 * scale)),
-            w(l, "ffn_down", vec![NFF, NE], Fill::Rand(0.2 * scale)),
+            w(l, "ffn_gate", vec![NE, NFF], Fill::Rand(0.2 * block_scale)),
+            w(l, "ffn_up", vec![NE, NFF], Fill::Rand(0.2 * block_scale)),
+            w(l, "ffn_down", vec![NFF, NE], Fill::Rand(0.2 * block_scale)),
         ]);
     }
     SyntheticModel { meta, tensors }
+}
+
+/// Build a repetitive prompt `[3, g0..g7, 3, g0, g1]` from the echo model's own greedy rollout so
+/// suffix n-gram `[3, g0, g1]` matches the earlier segment and elicits accepted draft tokens.
+fn repetitive_prompt_for(model_path: &std::path::Path, cfg: &Arc<EngineConfig>) -> Vec<u32> {
+    let probe = SeamModel::load_with(model_path, None, cfg.clone()).unwrap();
+    let mut chat = CpuDenseChat::new(probe);
+    let mut out = String::new();
+    chat.generate_ids(&[3], 8, None, &mut |p| out.push_str(p))
+        .expect("generate_ids supported")
+        .expect("probe greedy");
+    let gen_ids: Vec<u32> = out.chars().map(|c| c as u32 - u32::from(b'!')).collect();
+    let mut prompt = Vec::with_capacity(1 + gen_ids.len() + 3);
+    prompt.push(3);
+    prompt.extend_from_slice(&gen_ids);
+    prompt.push(3);
+    prompt.extend_from_slice(&gen_ids[..2]);
+    prompt
 }
 
 fn greedy_cfg() -> Arc<EngineConfig> {
@@ -347,4 +384,149 @@ fn vulkan_spec_chat_greedy_matches_target_only_greedy() {
     assert!(accept.rounds > 0);
     assert!(accept.proposed > 0);
     assert!(accept.accepted <= accept.proposed);
+}
+
+#[test]
+fn cpu_ngram_spec_chat_greedy_matches_target_only_greedy() {
+    let cfg = greedy_cfg();
+
+    // Random-weight model: verify greedy target-identity including empty/fallback rounds.
+    let target_file = TempGguf::write("ngram_target_cpu", &synthetic_qwen3(2, 1.0));
+    let target_base = SeamModel::load_with(target_file.path(), None, cfg.clone()).unwrap();
+    let mut plain_chat = CpuDenseChat::new(target_base);
+    let mut plain_out = String::new();
+    let plain_stats = plain_chat
+        .generate_ids(PROMPT_TOKENS, 24, None, &mut |p| plain_out.push_str(p))
+        .expect("generate_ids supported")
+        .expect("target-only greedy");
+
+    let target = SeamModel::load_with(target_file.path(), None, cfg.clone()).unwrap();
+    let mut ngram_chat = SpecChat::new_ngram_cpu(target, 4, 2, 4);
+    let mut ngram_out = String::new();
+    let ngram_stats = ngram_chat
+        .generate_ids(PROMPT_TOKENS, 24, None, &mut |p| ngram_out.push_str(p))
+        .expect("generate_ids supported")
+        .expect("ngram spec greedy");
+    assert_eq!(ngram_stats.n_gen, plain_stats.n_gen);
+    assert_eq!(ngram_out, plain_out);
+
+    // Repetitive prompt on echo-dominated weights: verify accepted > 0 and greedy identity.
+    let echo_file = TempGguf::write("ngram_echo_cpu", &synthetic_qwen3_with(2, 1.0, 0.02));
+    let rep_prompt = repetitive_prompt_for(echo_file.path(), &cfg);
+
+    let echo_base = SeamModel::load_with(echo_file.path(), None, cfg.clone()).unwrap();
+    let mut echo_plain = CpuDenseChat::new(echo_base);
+    let mut echo_plain_out = String::new();
+    let echo_plain_stats = echo_plain
+        .generate_ids(&rep_prompt, 20, None, &mut |p| echo_plain_out.push_str(p))
+        .expect("generate_ids supported")
+        .expect("echo target-only greedy");
+
+    let echo_spec_model = SeamModel::load_with(echo_file.path(), None, cfg).unwrap();
+    let mut echo_ngram = SpecChat::new_ngram_cpu(echo_spec_model, 4, 2, 4);
+    let mut echo_ngram_out = String::new();
+    let echo_ngram_stats = echo_ngram
+        .generate_ids(&rep_prompt, 20, None, &mut |p| echo_ngram_out.push_str(p))
+        .expect("generate_ids supported")
+        .expect("echo ngram greedy");
+
+    assert_eq!(echo_ngram_stats.n_gen, echo_plain_stats.n_gen);
+    assert_eq!(
+        echo_ngram_out, echo_plain_out,
+        "CPU n-gram SpecChat greedy output diverged from target-only greedy"
+    );
+    let accept = echo_ngram.last_spec_stats().expect("ngram spec stats");
+    assert!(accept.rounds > 0);
+    assert!(accept.proposed > 0);
+    assert!(
+        accept.accepted > 0,
+        "repetitive prompt must yield accepted > 0 n-gram tokens (got {accept:?})"
+    );
+}
+
+#[test]
+fn cpu_ngram_spec_chat_stochastic_is_deterministic() {
+    let echo_file = TempGguf::write("ngram_echo_stoch", &synthetic_qwen3_with(2, 1.0, 0.02));
+    let rep_prompt = repetitive_prompt_for(echo_file.path(), &greedy_cfg());
+
+    let run = |seed: u64| {
+        let cfg = stochastic_cfg(seed);
+        let target = SeamModel::load_with(echo_file.path(), None, cfg).unwrap();
+        let mut chat = SpecChat::new_ngram_cpu(target, 4, 2, 4);
+        let mut out = String::new();
+        let gen_stats = chat
+            .generate_ids(&rep_prompt, 20, None, &mut |p| out.push_str(p))
+            .expect("generate_ids supported")
+            .expect("stochastic ngram spec");
+        let spec_stats = chat.last_spec_stats().expect("spec stats");
+        (out, gen_stats.n_gen, spec_stats)
+    };
+
+    let (out_a, n_a, stats_a) = run(42);
+    let (out_b, n_b, stats_b) = run(42);
+    assert_eq!(n_a, 20);
+    assert_eq!(n_a, n_b);
+    assert_eq!(out_a, out_b, "same seed must reproduce identical output");
+    assert_eq!(stats_a, stats_b, "same seed must reproduce identical stats");
+    assert!(stats_a.rounds > 0);
+    assert!(stats_a.proposed > 0);
+    assert!(stats_a.accepted <= stats_a.proposed);
+
+    let greedy = greedy_cfg();
+    let target = SeamModel::load_with(echo_file.path(), None, greedy).unwrap();
+    let mut chat = SpecChat::new_ngram_cpu(target, 4, 2, 4);
+    let req = RequestCtx::new(RequestSampling {
+        temp: Some(0.8),
+        top_k: Some(16),
+        top_p: Some(0.95),
+        seed: Some(42),
+        ..Default::default()
+    });
+    let mut out_req = String::new();
+    chat.generate_ids(&rep_prompt, 20, Some(&req), &mut |p| out_req.push_str(p))
+        .expect("generate_ids supported")
+        .expect("per-request stochastic ngram spec");
+    assert_eq!(out_req, out_a);
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn vulkan_ngram_spec_chat_greedy_matches_target_only_greedy() {
+    let Some(_vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let echo_file = TempGguf::write("ngram_echo_vk", &synthetic_qwen3_with(2, 1.0, 0.02));
+    let cfg = greedy_cfg();
+    let rep_prompt = repetitive_prompt_for(echo_file.path(), &cfg);
+
+    let target_base = SeamModel::load_with(echo_file.path(), None, cfg.clone()).unwrap();
+    let mut plain_chat = DenseSeamChat::new(target_base);
+    let mut plain_out = String::new();
+    let plain_stats = plain_chat
+        .generate_ids(&rep_prompt, 20, None, &mut |p| plain_out.push_str(p))
+        .expect("generate_ids supported")
+        .expect("vulkan target-only greedy");
+
+    let target = SeamModel::load_with(echo_file.path(), None, cfg).unwrap();
+    let mut ngram_chat = SpecChat::new_ngram_vulkan(target, 4, 2, 4);
+    let mut ngram_out = String::new();
+    let ngram_stats = ngram_chat
+        .generate_ids(&rep_prompt, 20, None, &mut |p| ngram_out.push_str(p))
+        .expect("generate_ids supported")
+        .expect("vulkan ngram spec greedy");
+
+    assert_eq!(ngram_stats.n_gen, plain_stats.n_gen);
+    assert_eq!(
+        ngram_out, plain_out,
+        "Vulkan n-gram SpecChat greedy output diverged from target-only greedy"
+    );
+    let accept = ngram_chat
+        .last_spec_stats()
+        .expect("vulkan ngram spec stats");
+    assert!(accept.rounds > 0);
+    assert!(accept.proposed > 0);
+    assert!(
+        accept.accepted > 0,
+        "repetitive prompt must yield accepted > 0 n-gram tokens on Vulkan (got {accept:?})"
+    );
 }

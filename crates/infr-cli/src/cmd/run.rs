@@ -152,7 +152,9 @@ pub fn cmd_run(
     specified: &PartialConfig,
 ) -> anyhow::Result<()> {
     use std::io::Write;
-    // Fail fast on a missing/unreadable/malformed template file before downloading or loading weights.
+    // Fail fast on a missing/unreadable/malformed template file or invalid spec combination before
+    // downloading or loading weights.
+    crate::chat_model::validate_spec_cfg(cfg)?;
     if let Some(path) = cfg.chat.template_file.as_deref() {
         infr_chat::load_template_file(path)?;
     }

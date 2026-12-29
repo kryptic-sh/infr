@@ -41,8 +41,8 @@ pub use spec::MetalSpecTarget;
 #[cfg(test)]
 use spec::residual_dist;
 pub use spec::{
-    CpuSpecTarget, DraftProposal, ModelDrafter, SpecDrafter, SpecStats, SpecTarget,
-    VulkanSpecTarget, generate_spec_core, spec_accept, spec_accept_stochastic,
+    CpuSpecTarget, DraftProposal, ModelDrafter, PromptLookupDrafter, SpecDrafter, SpecStats,
+    SpecTarget, VulkanSpecTarget, generate_spec_core, spec_accept, spec_accept_stochastic,
 };
 #[cfg(test)]
 use vulkan::open_backend;

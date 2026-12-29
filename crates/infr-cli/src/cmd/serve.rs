@@ -112,6 +112,7 @@ pub(super) fn prepare_server(
     cfg: &Arc<Config>,
     specified: &PartialConfig,
 ) -> anyhow::Result<ReadyServer> {
+    crate::chat_model::validate_spec_cfg(cfg)?;
     let (gguf, tok) = resolve(model, cfg)?;
     let model_id = model_id_of(model, &gguf);
     start_template_worker();
@@ -130,6 +131,7 @@ pub(super) fn prepare_server(
     let is_vulkan = !is_dg
         && !is_text_diff
         && cfg.spec.draft.is_none()
+        && !cfg.spec.ngram
         && matches!(selected_backend(cfg)?, Backend::Vulkan(_));
 
     let cfg = &apply_model_sampling_defaults(cfg, specified, &gguf);

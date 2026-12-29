@@ -703,7 +703,14 @@ fn upload_pre_ffn_norms(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         up.wload_layer(l, "attn_sub_norm.weight")?;
     }
     if c.sandwich_norm {
-        up.wload_layer(l, "post_attention_norm.weight")?;
+        up.wload_layer(
+            l,
+            if c.plamo2 {
+                "post_attention_norm"
+            } else {
+                "post_attention_norm.weight"
+            },
+        )?;
     }
     if c.qwen4exp {
         return upload_q4_hc(up, l, "hc_ffn");
@@ -775,6 +782,11 @@ fn declare_nemotron_dense_ffn(d: &mut Declarer<'_>, l: usize) -> FfnW {
 /// The dense gate/up (one concatenated `[2*nff, ne]` tensor under `fuse_gu`, see the comment at
 /// its definition) and down weights, plus optional `ffn_{gate,up,down}.bias` vectors.
 fn upload_dense_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    if up.cx.c.plamo2 {
+        up.wload_layer(l, "ffn_up.weight")?;
+        up.wload_layer(l, "ffn_down.weight")?;
+        return Ok(());
+    }
     if up.cx.fuse_gu {
         up.wload(&[&blk(l, "ffn_gate.weight"), &blk(l, "ffn_up.weight")])?;
     } else {
@@ -795,7 +807,7 @@ fn upload_dense_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
 }
 
 fn declare_dense_ffn(d: &mut Declarer<'_>, l: usize) -> FfnW {
-    if d.cx.fuse_gu {
+    if d.cx.fuse_gu || d.cx.c.plamo2 {
         debug_assert!(!d.cx.has_ffn_gate_bias[l] && !d.cx.has_ffn_up_bias[l]);
         let wgu = d.wpush();
         let wdown = d.wpush();
@@ -1128,7 +1140,14 @@ fn upload_post_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         up.wload_layer(l, "ffn_sub_norm.weight")?;
     }
     if c.sandwich_norm {
-        up.wload_layer(l, "post_ffw_norm.weight")?;
+        up.wload_layer(
+            l,
+            if c.plamo2 {
+                "post_ffw_norm"
+            } else {
+                "post_ffw_norm.weight"
+            },
+        )?;
     }
     Ok(())
 }

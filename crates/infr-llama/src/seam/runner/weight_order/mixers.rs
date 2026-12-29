@@ -753,31 +753,71 @@ pub(super) fn declare_short_conv(d: &mut Declarer<'_>) -> ShortConvW {
     }
 }
 
-/// `nemotron_h` / `nemotron_h_moe` / `falcon-h1` Mamba-2 selective state-space mixer weights.
+/// `nemotron_h` / `nemotron_h_moe` / `falcon-h1` / `granitehybrid` / `plamo2` Mamba-2 selective
+/// state-space mixer weights.
 pub(super) fn upload_mamba2(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
+    let c = up.cx.c;
     up.wload_layer(l, "ssm_in.weight")?;
     up.wload_layer(l, "ssm_conv1d.weight")?;
     if up.cx.has_ssm_conv_bias[l] {
         up.wload_layer(l, "ssm_conv1d.bias")?;
     }
-    for name in ["ssm_dt.bias", "ssm_a", "ssm_d"] {
-        up.wload_layer(l, name)?;
-    }
-    if up.cx.has_ssm_norm[l] {
-        up.wload_layer(l, "ssm_norm.weight")?;
+    if c.plamo2 {
+        for name in [
+            "ssm_x.weight",
+            "ssm_dt.weight",
+            "ssm_dt.bias",
+            "ssm_a",
+            "ssm_d",
+            "ssm_dt_norm",
+            "ssm_b_norm",
+            "ssm_c_norm",
+        ] {
+            up.wload_layer(l, name)?;
+        }
+    } else {
+        for name in ["ssm_dt.bias", "ssm_a", "ssm_d"] {
+            up.wload_layer(l, name)?;
+        }
+        if up.cx.has_ssm_norm[l] {
+            up.wload_layer(l, "ssm_norm.weight")?;
+        }
     }
     up.wload_layer(l, "ssm_out.weight")?;
     Ok(())
 }
 
 pub(super) fn declare_mamba2(d: &mut Declarer<'_>, l: usize) -> Mamba2W {
+    let c = d.cx.c;
+    if c.plamo2 {
+        return Mamba2W {
+            ssm_in: d.wpush(),
+            conv1d: d.wpush(),
+            conv1d_b: d.cx.has_ssm_conv_bias[l].then(|| d.wpush()),
+            ssm_x: Some(d.wpush()),
+            ssm_dt: Some(d.wpush()),
+            dt_bias: d.wpush(),
+            ssm_a: d.wpush(),
+            ssm_d: d.wpush(),
+            ssm_dt_norm: Some(d.wpush()),
+            ssm_b_norm: Some(d.wpush()),
+            ssm_c_norm: Some(d.wpush()),
+            ssm_norm: None,
+            out: d.wpush(),
+        };
+    }
     Mamba2W {
         ssm_in: d.wpush(),
         conv1d: d.wpush(),
         conv1d_b: d.cx.has_ssm_conv_bias[l].then(|| d.wpush()),
+        ssm_x: None,
+        ssm_dt: None,
         dt_bias: d.wpush(),
         ssm_a: d.wpush(),
         ssm_d: d.wpush(),
+        ssm_dt_norm: None,
+        ssm_b_norm: None,
+        ssm_c_norm: None,
         ssm_norm: d.cx.has_ssm_norm[l].then(|| d.wpush()),
         out: d.wpush(),
     }

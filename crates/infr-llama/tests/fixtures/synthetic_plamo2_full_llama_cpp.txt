@@ -1,0 +1,75 @@
+# llama.cpp logits for the synthetic plamo2 (full) of synthetic_plamo2.rs at
+# the last position of its prompt, one per vocabulary id.
+# llama.cpp version: 1.2.0-dev (build 13368, commit 7b923e60af), on the CPU (`--device none`).
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+#   -p infr-llama --test synthetic_plamo2 -- --ignored \
+#   synthetic_plamo2_regenerate_llama_cpp_fixtures
+# which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
+#   --logits-output-dir <dir> --cache-type-k f32 --cache-type-v f32 --flash-attn off \
+#   --device none
+# infr CPU at generation: max |logit diff| 1.6987324e-6
+# tokens: 3 11 5 40 27 8 61 14 33 20
+-3.0986914e-1
+-7.79075e-1
+-1.8333167e-1
+1.09245084e-1
+1.9473073e-1
+1.290524e-1
+-6.0089713e-1
+-6.2815773e-1
+-5.7051903e-1
+1.3850958e0
+3.5864446e-1
+8.963126e-1
+4.2346275e-1
+-1.3098757e0
+-3.2750475e-1
+1.8231985e-1
+2.544423e-1
+4.7795042e-2
+-6.55094e-1
+2.5235665e-1
+4.254865e-1
+1.0863051e0
+-1.3178761e0
+-4.8820105e-1
+5.4537505e-1
+1.5183465e-1
+-8.027924e-1
+-3.194965e-1
+-5.57319e-1
+9.6456066e-2
+2.4614252e-1
+-8.3978003e-1
+4.5993948e-1
+-5.514501e-1
+-6.83648e-1
+1.02944374e-1
+1.5666556e-1
+-3.6866724e-1
+5.3949034e-1
+1.2566254e-2
+3.9146248e-1
+1.1967441e0
+6.9018996e-1
+-1.5040622e0
+-7.2145736e-1
+-5.707822e-1
+2.981171e-1
+-1.3377503e-2
+-5.27159e-1
+-2.0301543e-1
+2.331346e-1
+-3.3763075e-1
+2.7562666e-1
+-1.1322316e0
+-3.1292903e-1
+-2.6644605e-1
+-7.040019e-1
+-1.1941758e0
+1.1814252e0
+1.0619944e-1
+-2.4556251e-1
+-1.041985e0
+-2.6641038e-1
+5.835179e-1

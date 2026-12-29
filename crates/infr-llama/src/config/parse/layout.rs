@@ -293,6 +293,7 @@ impl ArchCtx<'_> {
             nemotron_h,
             falcon_h1,
             granite_hybrid,
+            plamo2,
             qwen35,
             qwen3next,
             qwen4exp,
@@ -333,7 +334,8 @@ impl ArchCtx<'_> {
             || kimi_linear
             || kimi_k3
             || falcon_h1
-            || granite_hybrid)
+            || granite_hybrid
+            || plamo2)
             && rms_eps.is_none()
         {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
@@ -414,6 +416,7 @@ impl ArchCtx<'_> {
             lfm2,
             lfm3,
             granite_hybrid,
+            plamo2,
             mimo2,
             gemma4,
             qwen35,
@@ -442,7 +445,7 @@ impl ArchCtx<'_> {
                 let (n_kv, shortconv) =
                     lfm3_layer_kinds(g, &kv_key, blocks.trunk, &head_key, n_head)?;
                 (n_kv, n_kv, shortconv)
-            } else if granite_hybrid {
+            } else if granite_hybrid || plamo2 {
                 let (n_kv, mamba2) = granite_hybrid_layer_kinds(
                     g,
                     &kv_key,

@@ -186,14 +186,15 @@ pub(super) fn check_size_products(arch: &str, c: &Config) -> Result<()> {
             }
         }
     }
-    if (c.nemotron_h || c.falcon_h1 || c.granite_hybrid) && !size_fits(Some(c.mamba2_in_proj_dim()))
+    if (c.nemotron_h || c.falcon_h1 || c.granite_hybrid || c.plamo2)
+        && !size_fits(Some(c.mamba2_in_proj_dim()))
     {
         bail!(
             "{arch}: Mamba-2 in_proj width ({}) does not fit 32 bits",
             c.mamba2_in_proj_dim()
         );
     }
-    if c.nemotron_h || c.falcon_h1 || c.granite_hybrid {
+    if c.nemotron_h || c.falcon_h1 || c.granite_hybrid || c.plamo2 {
         let conv_hist = c.ssm_d_conv.saturating_sub(1);
         pair(
             ("ssm.conv_kernel", c.ssm_d_conv),
@@ -204,6 +205,15 @@ pub(super) fn check_size_products(arch: &str, c: &Config) -> Result<()> {
             ("ssm.inner_size", c.ssm_d_inner),
             ("ssm.state_size", c.ssm_d_state),
         )?;
+        if c.plamo2 {
+            let bcdt_w = c
+                .ssm_d_state
+                .checked_mul(2)
+                .and_then(|s2| s2.checked_add(c.plamo2_dt_dim()));
+            if !size_fits(bcdt_w) {
+                bail!("{arch}: Mamba-2 ssm_x output width does not fit 32 bits");
+            }
+        }
     }
     pair(
         ("attention.kv_lora_rank", c.kv_lora_rank),

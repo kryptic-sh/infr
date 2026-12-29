@@ -177,6 +177,21 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
             add(&FFN_SCALES);
             add(&SHEXP_SCALES);
         }
+        // `llama_model_plamo2::graph`: Mamba-2 (`ssm_in`, `ssm_x`, `ssm_dt`, `ssm_out`), attention
+        // (`attn_qkv`, `attn_output`), fused SwiGLU FFN (`ffn_up`, `ffn_down`), and `output`.
+        arch::PLAMO2 => {
+            add(&[
+                "ssm_in",
+                "ssm_x",
+                "ssm_dt",
+                "ssm_out",
+                "attn_qkv",
+                "attn_output",
+                "ffn_up",
+                "ffn_down",
+                "output",
+            ]);
+        }
         // `llama_model_qwen3moe::graph`: build_qkv, build_attn(wo_s), build_moe_ffn(*_exps_s), output_s.
         arch::QWEN3_MOE => {
             add(&QKV_SCALES);

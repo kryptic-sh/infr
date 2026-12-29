@@ -83,7 +83,8 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::HUNYUAN_DENSE
         | crate::arch::HUNYUAN_MOE
         | crate::arch::HY_V3
-        | crate::arch::STEP35 => true,
+        | crate::arch::STEP35
+        | crate::arch::PLAMO2 => true,
         // qwen35's full-attention layers are qk-normed like qwen3/gemma (see `docs/models/qwen35.md`).
         // Kept as its own match arm (rather than folded into `arch::TRANSFORMER` above) because
         // `qwen35` gates a handful of qwen35-only fields; the error message renders both lists so
@@ -159,6 +160,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) nemotron_h: bool,
     pub(super) falcon_h1: bool,
     pub(super) granite_hybrid: bool,
+    pub(super) plamo2: bool,
     pub(super) mistral3: bool,
 }
 
@@ -267,6 +269,7 @@ impl<'a> ArchCtx<'a> {
         let nemotron_h = arch == crate::arch::NEMOTRON_H || arch == crate::arch::NEMOTRON_H_MOE;
         let falcon_h1 = arch == crate::arch::FALCON_H1;
         let granite_hybrid = arch == crate::arch::GRANITE_HYBRID;
+        let plamo2 = arch == crate::arch::PLAMO2;
         Ok(Self {
             g,
             arch,
@@ -309,6 +312,7 @@ impl<'a> ArchCtx<'a> {
             nemotron_h,
             falcon_h1,
             granite_hybrid,
+            plamo2,
             mistral3,
         })
     }

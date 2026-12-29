@@ -451,14 +451,20 @@ pub(super) struct Dsv41EngramW {
     pub(super) hc_scale: Option<TensorId>,
 }
 
-/// `nemotron_h` / `nemotron_h_moe` / `falcon-h1` Mamba-2 selective state-space mixer weights.
+/// `nemotron_h` / `nemotron_h_moe` / `falcon-h1` / `granitehybrid` / `plamo2` Mamba-2 selective
+/// state-space mixer weights.
 pub(super) struct Mamba2W {
     pub(super) ssm_in: TensorId,
     pub(super) conv1d: TensorId,
     pub(super) conv1d_b: Option<TensorId>,
+    pub(super) ssm_x: Option<TensorId>,
+    pub(super) ssm_dt: Option<TensorId>,
     pub(super) dt_bias: TensorId,
     pub(super) ssm_a: TensorId,
     pub(super) ssm_d: TensorId,
+    pub(super) ssm_dt_norm: Option<TensorId>,
+    pub(super) ssm_b_norm: Option<TensorId>,
+    pub(super) ssm_c_norm: Option<TensorId>,
     pub(super) ssm_norm: Option<TensorId>,
     pub(super) out: TensorId,
 }

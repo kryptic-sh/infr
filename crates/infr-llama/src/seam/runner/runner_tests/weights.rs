@@ -586,6 +586,11 @@ fn the_norm_matcher_takes_exactly_the_listed_norm_tensors() {
         "blk.3.nextn.shared_head_norm.weight",
         "blk.12.attn_q_norm.weight",
         "blk.0.indexer.k_norm.weight",
+        "blk.0.post_attention_norm",
+        "blk.0.post_ffw_norm",
+        "blk.0.ssm_dt_norm",
+        "blk.0.ssm_b_norm",
+        "blk.0.ssm_c_norm",
         "output_norm.weight",
     ] {
         assert!(super::is_norm_weight(yes), "{yes}");

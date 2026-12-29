@@ -329,6 +329,16 @@ pub const FALCON_H1: &str = "falcon-h1";
 /// `residual_scale`, `attention.scale`, `logit_scale`), and optional `output.weight` tied to
 /// `token_embd.weight` when absent. `llama.cpp: src/models/granite-hybrid.cpp`.
 pub const GRANITE_HYBRID: &str = "granitehybrid";
+/// Preferred Networks PLaMo-2 (`plamo2`): sequential Mamba-2 layers (`attention.head_count_kv[il]
+/// == 0`, `ssm.group_count == 0`, `ssm_in` interleaving `(z, x)` per head, `ssm_conv1d` over `x`
+/// only, `ssm_x` projecting to RMS-normed `(B, C, dt)` with `dt_dim = max(64, n_embd / 16)`,
+/// `ssm_dt` + `ssm_dt.bias`, scalar `ssm_a`/`ssm_d`, `silu(z) * y` gating) interleaved with GQA
+/// attention layers (`attn_qkv.weight`, per-head `[head_dim, n_head]` / `[head_dim, n_kv]`
+/// pre-RoPE QK RMSNorm, and NEOX RoPE), sandwich norms `post_attention_norm` and `post_ffw_norm`
+/// (no `.weight` suffix), fused `ffn_up.weight` (`[n_embd, 2*n_ff]`) SwiGLU FFN without
+/// `ffn_gate.weight`, and optional `output.weight` tied to `token_embd.weight` when absent.
+/// `llama.cpp: src/models/plamo2.cpp`.
+pub const PLAMO2: &str = "plamo2";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -344,9 +354,8 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | DEEPSEEK32 | DEEPSEEK4 | DEEPSEEK41 | QWEN35 | QWEN35_MOE | QWEN3NEXT | QWEN4EXP
         | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE | LFM2 | LFM2MOE | LFM3 | MISTRAL3 | MINIMAX_M2
         | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4 | HY_V4_FLASH | MIMO2 | STEP35
-        | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR | FALCON_H1 | GRANITE_HYBRID => {
-            Activation::Silu
-        }
+        | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR | FALCON_H1 | GRANITE_HYBRID
+        | PLAMO2 => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS | MINIMAX_M3 => Activation::SwigluOai,
         BITNET_B158 | NEMOTRON_H | NEMOTRON_H_MOE => Activation::ReluSquared,
@@ -401,6 +410,7 @@ pub const TRANSFORMER: &[&str] = &[
     NEMOTRON_H_MOE,
     FALCON_H1,
     GRANITE_HYBRID,
+    PLAMO2,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,
@@ -534,6 +544,7 @@ pub const ALL: &[&str] = &[
     NEMOTRON_H_MOE,
     FALCON_H1,
     GRANITE_HYBRID,
+    PLAMO2,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,

@@ -180,13 +180,18 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
     } else {
         0
     };
-    let mamba2 = if cfg.nemotron_h || cfg.falcon_h1 || cfg.granite_hybrid {
+    let mamba2 = if cfg.nemotron_h || cfg.falcon_h1 || cfg.granite_hybrid || cfg.plamo2 {
         4 * (cfg.mamba2_in_proj_dim()
             + 2 * cfg.q35_conv_channels()
             + 2 * cfg.ssm_d_inner
-            + 2 * cfg.ssm_n_group * cfg.ssm_d_state
+            + 2 * cfg.ssm_n_group.max(1) * cfg.ssm_d_state
             + cfg.ssm_dt_rank
-            + if cfg.falcon_h1 { cfg.n_embd } else { 0 })
+            + if cfg.falcon_h1 { cfg.n_embd } else { 0 }
+            + if cfg.plamo2 {
+                cfg.ssm_d_inner + 2 * cfg.ssm_d_state + 2 * cfg.plamo2_dt_dim()
+            } else {
+                0
+            })
     } else {
         0
     };

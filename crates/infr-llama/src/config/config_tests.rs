@@ -77,6 +77,9 @@ mod moe;
 #[path = "config_tests/nemotron_h.rs"]
 mod nemotron_h;
 
+#[path = "config_tests/plamo2.rs"]
+mod plamo2;
+
 #[path = "config_tests/qwen35.rs"]
 mod qwen35;
 

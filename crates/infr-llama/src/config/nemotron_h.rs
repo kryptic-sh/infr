@@ -381,12 +381,13 @@ pub(super) fn nemotron_h_checks(g: &Gguf, cfg: &Config) -> Result<()> {
 }
 
 impl Config {
-    /// Whether layer `il` is a Mamba-2 SSM layer (`falcon-h1`, `granitehybrid` where
+    /// Whether layer `il` is a Mamba-2 SSM layer (`falcon-h1`, `granitehybrid` / `plamo2` where
     /// `head_count_kv[il] == 0`, or `nemotron_h` / `nemotron_h_moe` Mamba-2 blocks).
     pub fn is_mamba2_layer(&self, il: usize) -> bool {
         self.falcon_h1
             || (self.nemotron_h && self.nemotron_layers.get(il) == Some(&NemotronLayerRole::Mamba2))
-            || (self.granite_hybrid && self.mamba2_layers.get(il).copied().unwrap_or(false))
+            || ((self.granite_hybrid || self.plamo2)
+                && self.mamba2_layers.get(il).copied().unwrap_or(false))
     }
 
     /// Whether layer `il` is a NoPE GQA attention layer on `nemotron_h` / `nemotron_h_moe`.
@@ -401,19 +402,34 @@ impl Config {
 
     /// Mamba-2 per-head state dimension (`ssm.inner_size / ssm.time_step_rank`).
     pub fn mamba2_head_dim(&self) -> usize {
-        if !(self.nemotron_h || self.falcon_h1 || self.granite_hybrid) || self.ssm_dt_rank == 0 {
+        if !(self.nemotron_h || self.falcon_h1 || self.granite_hybrid || self.plamo2)
+            || self.ssm_dt_rank == 0
+        {
             0
         } else {
             self.ssm_d_inner / self.ssm_dt_rank
         }
     }
 
-    /// Mamba-2 input projection width (`2*d_inner + 2*n_group*d_state + dt_rank`).
+    /// Mamba-2 input projection width (`2*d_inner` on `plamo2`, `2*d_inner + 2*n_group*d_state +
+    /// dt_rank` on `nemotron_h`/`falcon-h1`/`granitehybrid`).
     pub fn mamba2_in_proj_dim(&self) -> usize {
-        if !(self.nemotron_h || self.falcon_h1 || self.granite_hybrid) {
-            0
-        } else {
+        if self.plamo2 {
+            2 * self.ssm_d_inner
+        } else if self.nemotron_h || self.falcon_h1 || self.granite_hybrid {
             2 * self.ssm_d_inner + 2 * self.ssm_n_group * self.ssm_d_state + self.ssm_dt_rank
+        } else {
+            0
+        }
+    }
+
+    /// PLaMo-2 Mamba-2 intermediate time-step projection width (`max(64, n_embd / 16)` in
+    /// `llama.cpp/src/models/plamo2.cpp`). `0` for every other arch.
+    pub fn plamo2_dt_dim(&self) -> usize {
+        if self.plamo2 {
+            (self.n_embd / 16).max(64)
+        } else {
+            0
         }
     }
 

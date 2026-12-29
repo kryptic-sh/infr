@@ -105,11 +105,13 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
     let moe_layer = !dual_moe && c.moe.is_some() && c.is_moe_layer(l);
     let dense_ffn = !moe_layer && (!c.nemotron_h || nemotron_ffn);
     let shape = match role {
-        "attn_norm.weight" | "post_attention_norm.weight" | "post_ffw_norm.weight"
-            if !c.qwen4exp && (!c.nemotron_h || role == "attn_norm.weight") =>
+        "attn_norm.weight" if !c.qwen4exp => vec![ne],
+        "post_attention_norm.weight" | "post_ffw_norm.weight"
+            if !c.qwen4exp && !c.nemotron_h && !c.plamo2 =>
         {
             vec![ne]
         }
+        "post_attention_norm" | "post_ffw_norm" if c.plamo2 => vec![ne],
         "ffn_norm.weight" if !c.qwen4exp && !c.nemotron_h && !c.falcon_h1 => vec![ne],
         "ffn_norm" if c.falcon_h1 => vec![ne],
         "attn_res_score.weight" | "ffn_res_score.weight" if c.attn_res_block_size > 0 => {
@@ -156,8 +158,20 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "attn_k.weight" | "attn_v.weight" if attn => vec![ne, kvrow],
         "attn_q.bias" if attn => vec![qrow],
         "attn_k.bias" | "attn_v.bias" if attn => vec![kvrow],
-        "attn_q_norm.weight" if attn => vec![if c.full_proj_qk_norm { qrow } else { hd }],
-        "attn_k_norm.weight" if attn => vec![if c.full_proj_qk_norm { kvrow } else { hd }],
+        "attn_q_norm.weight" if attn => {
+            if c.plamo2 {
+                vec![hd, nh]
+            } else {
+                vec![if c.full_proj_qk_norm { qrow } else { hd }]
+            }
+        }
+        "attn_k_norm.weight" if attn => {
+            if c.plamo2 {
+                vec![hd, nkv]
+            } else {
+                vec![if c.full_proj_qk_norm { kvrow } else { hd }]
+            }
+        }
         "attn_output.weight" if attn => vec![qrow, ne],
         "attn_output.bias" if attn && (c.attn_output_bias || c.nemotron_h || c.granite_hybrid) => {
             vec![ne]
@@ -223,16 +237,24 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "shortconv.in_proj.weight" if shortconv => vec![ne, 3 * ne],
         "shortconv.conv.weight" if shortconv => vec![c.shortconv_l_cache, ne],
         "shortconv.out_proj.weight" if shortconv => vec![ne, ne],
-        // Nemotron-H / Nemotron-3 Mamba-2 mixer.
+        // Nemotron-H / Nemotron-3 / Falcon-H1 / Granite Hybrid / PLaMo-2 Mamba-2 mixer.
         "ssm_in.weight" if mamba2 => vec![ne, c.mamba2_in_proj_dim()],
         "ssm_conv1d.weight" if mamba2 => vec![c.ssm_d_conv, c.q35_conv_channels()],
-        "ssm_conv1d.bias" if mamba2 => vec![c.q35_conv_channels()],
+        "ssm_conv1d.bias" if mamba2 && !c.plamo2 => vec![c.q35_conv_channels()],
+        "ssm_x.weight" if mamba2 && c.plamo2 => {
+            vec![c.ssm_d_inner, c.plamo2_dt_dim() + 2 * c.ssm_d_state]
+        }
+        "ssm_dt.weight" if mamba2 && c.plamo2 => vec![c.plamo2_dt_dim(), c.ssm_dt_rank],
         "ssm_dt.bias" if mamba2 => vec![c.ssm_dt_rank],
         "ssm_a" | "ssm_d" if mamba2 => vec![1, c.ssm_dt_rank],
-        "ssm_norm.weight" if mamba2 => vec![c.ssm_d_inner / c.ssm_n_group, c.ssm_n_group],
+        "ssm_dt_norm" if mamba2 && c.plamo2 => vec![c.plamo2_dt_dim()],
+        "ssm_b_norm" | "ssm_c_norm" if mamba2 && c.plamo2 => vec![c.ssm_d_state],
+        "ssm_norm.weight" if mamba2 && !c.plamo2 => {
+            vec![c.ssm_d_inner / c.ssm_n_group, c.ssm_n_group]
+        }
         "ssm_out.weight" if mamba2 => vec![c.ssm_d_inner, ne],
-        "ffn_gate.weight" if dense_ffn && !c.nemotron_h => vec![ne, nff],
-        "ffn_up.weight" if dense_ffn => vec![ne, nff],
+        "ffn_gate.weight" if dense_ffn && !c.nemotron_h && !c.plamo2 => vec![ne, nff],
+        "ffn_up.weight" if dense_ffn => vec![ne, if c.plamo2 { 2 * nff } else { nff }],
         "ffn_down.weight" if dense_ffn => vec![nff, ne],
         "ffn_gate.bias" if dense_ffn && (c.falcon_h1 || c.granite_hybrid) => vec![nff],
         "ffn_up.bias" if dense_ffn && (c.nemotron_h || c.falcon_h1 || c.granite_hybrid) => {
@@ -596,7 +618,7 @@ pub fn check_weight_shape(c: &Config, name: &str, shape: &[usize]) -> AResult<()
     if is_q4_hc_norm && trim(shape) == [c.n_embd * c.hc_mult] {
         return Ok(());
     }
-    if (c.nemotron_h || c.falcon_h1 || c.granite_hybrid)
+    if (c.nemotron_h || c.falcon_h1 || c.granite_hybrid || c.plamo2)
         && (name.ends_with(".ssm_a") || name.ends_with(".ssm_d"))
     {
         let t = trim(shape);
@@ -1539,5 +1561,49 @@ mod tests {
         assert_checked(&moe_cfg, "blk.1.ffn_gate_shexp.weight", &[16, 12]);
         assert_checked(&moe_cfg, "blk.1.ffn_up_shexp.weight", &[16, 12]);
         assert_checked(&moe_cfg, "blk.1.ffn_down_shexp.weight", &[12, 16]);
+    }
+
+    #[test]
+    fn plamo2_shapes_are_checked() {
+        let cfg = Config {
+            plamo2: true,
+            qk_norm: true,
+            sandwich_norm: true,
+            mamba2_layers: vec![true, false],
+            n_layer: 2,
+            n_embd: 32,
+            n_ff: 48,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 8,
+            ssm_d_conv: 4,
+            ssm_d_state: 8,
+            ssm_d_inner: 64,
+            ssm_n_group: 0,
+            ssm_dt_rank: 4,
+            vocab: 40,
+            ..Config::default()
+        };
+        assert_checked(&cfg, "blk.0.attn_norm.weight", &[32]);
+        assert_checked(&cfg, "blk.0.post_attention_norm", &[32]);
+        assert_checked(&cfg, "blk.0.ffn_norm.weight", &[32]);
+        assert_checked(&cfg, "blk.0.post_ffw_norm", &[32]);
+        assert_checked(&cfg, "blk.0.ssm_in.weight", &[32, 128]);
+        assert_checked(&cfg, "blk.0.ssm_conv1d.weight", &[4, 64]);
+        assert_checked(&cfg, "blk.0.ssm_x.weight", &[64, 80]);
+        assert_checked(&cfg, "blk.0.ssm_dt.weight", &[64, 4]);
+        assert_checked(&cfg, "blk.0.ssm_dt.bias", &[4]);
+        check_weight_shape(&cfg, "blk.0.ssm_a", &[4]).expect("1D ssm_a accepted");
+        check_weight_shape(&cfg, "blk.0.ssm_d", &[4]).expect("1D ssm_d accepted");
+        assert_checked(&cfg, "blk.0.ssm_dt_norm", &[64]);
+        assert_checked(&cfg, "blk.0.ssm_b_norm", &[8]);
+        assert_checked(&cfg, "blk.0.ssm_c_norm", &[8]);
+        assert_checked(&cfg, "blk.0.ssm_out.weight", &[64, 32]);
+        assert_checked(&cfg, "blk.0.ffn_up.weight", &[32, 96]);
+        assert_checked(&cfg, "blk.0.ffn_down.weight", &[48, 32]);
+        assert_checked(&cfg, "blk.1.attn_qkv.weight", &[32, 64]);
+        assert_checked(&cfg, "blk.1.attn_q_norm.weight", &[8, 4]);
+        assert_checked(&cfg, "blk.1.attn_k_norm.weight", &[8, 2]);
+        assert_checked(&cfg, "blk.1.attn_output.weight", &[32, 32]);
     }
 }

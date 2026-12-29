@@ -744,7 +744,11 @@ pub(super) fn session_stable(
         .map(|l| c.is_mamba2_layer(l) && tensor_present(l, "ssm_conv1d.bias"))
         .collect();
     let has_ssm_norm: Vec<bool> = (0..c.n_layer)
-        .map(|l| c.is_mamba2_layer(l) && (!c.falcon_h1 || tensor_present(l, "ssm_norm.weight")))
+        .map(|l| {
+            c.is_mamba2_layer(l)
+                && !c.plamo2
+                && (!c.falcon_h1 || tensor_present(l, "ssm_norm.weight"))
+        })
         .collect();
     let has_attn_out_bias: Vec<bool> = (0..c.n_layer)
         .map(|l| {

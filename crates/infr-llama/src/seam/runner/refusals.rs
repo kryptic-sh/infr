@@ -39,8 +39,8 @@ pub fn refuse_unimplemented_arch(c: &Config) -> AResult<()> {
 /// Vulkan, and EP and is refused on Metal; `deepseek41`, `qwen4exp`, `qwen3next`,
 /// `mistral-large4`, `hy_v4`, `hy_v4_flash`, `kimi-linear`, `kimi-k3`, `kimi-k31`, `minimax-m3`,
 /// `glm5-next`, and `nemotron_h` / `nemotron_h_moe` run on CPU and Vulkan and are refused on
-/// Metal and EP; `lfm2` / `lfm2moe`, `falcon-h1`, and `granitehybrid` run on CPU only and are
-/// refused on Vulkan, Metal, and EP).
+/// Metal and EP; `lfm2` / `lfm2moe`, `falcon-h1`, `granitehybrid`, and `plamo2` run on CPU only
+/// and are refused on Vulkan, Metal, and EP).
 pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
     if c.lfm2 && be_name != "cpu" {
         let arch = if c.moe.is_some() {
@@ -62,6 +62,12 @@ pub fn refuse_unimplemented_arch_on(c: &Config, be_name: &str) -> AResult<()> {
         return Err(anyhow!(
             "arch={} on the {be_name} backend is not yet implemented (CPU only)",
             crate::arch::GRANITE_HYBRID
+        ));
+    }
+    if c.plamo2 && be_name != "cpu" {
+        return Err(anyhow!(
+            "arch={} on the {be_name} backend is not yet implemented (CPU only)",
+            crate::arch::PLAMO2
         ));
     }
     if c.deepseek41 && !matches!(be_name, "cpu" | "vulkan") {
@@ -550,6 +556,24 @@ mod tests {
                 .to_string();
             assert!(
                 err.contains("granitehybrid") && err.contains("CPU only"),
+                "unexpected refusal for {be}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn plamo2_allows_cpu_and_refuses_vulkan_metal_and_ep() {
+        let cfg = Config {
+            plamo2: true,
+            ..Config::default()
+        };
+        assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
+        for be in ["vulkan", "metal", "expert_parallel"] {
+            let err = refuse_unimplemented_arch_on(&cfg, be)
+                .expect_err("non-CPU backend must refuse plamo2")
+                .to_string();
+            assert!(
+                err.contains("plamo2") && err.contains("CPU only"),
                 "unexpected refusal for {be}: {err}"
             );
         }

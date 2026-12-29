@@ -182,38 +182,51 @@ impl ArchCtx<'_> {
             nemotron_h,
             falcon_h1,
             granite_hybrid,
+            plamo2,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
         // qwen35 / qwen4exp / qwen3next (gated-DeltaNet hybrid) and nemotron_h / falcon-h1 /
-        // granitehybrid (Mamba-2 hybrid) extras. These metadata keys sit directly under `{arch}.*`
-        // (NOT `{arch}.attention.*`).
-        let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) =
-            if qwen35 || qwen4exp || qwen3next || nemotron_h || falcon_h1 || granite_hybrid {
-                let req = |k: &str| -> Result<usize> {
-                    let key = mk(k);
-                    let value = meta_u64(g, &key)?.with_context(|| format!("{} {k}", self.arch))?;
-                    if qwen4exp || qwen3next || nemotron_h || falcon_h1 || granite_hybrid {
-                        positive_model_dimension(&key, value)
-                    } else {
-                        model_number(&key, value)
-                    }
-                };
-                (
-                    // Positive: the conv state keeps `ssm_d_conv - 1` past steps.
-                    positive_model_dimension(
-                        &mk("ssm.conv_kernel"),
-                        meta_u64(g, &mk("ssm.conv_kernel"))?
-                            .with_context(|| format!("{} ssm.conv_kernel", self.arch))?,
-                    )?,
-                    req("ssm.state_size")?,
-                    req("ssm.inner_size")?,
-                    req("ssm.group_count")?,
-                    req("ssm.time_step_rank")?,
-                )
-            } else {
-                (0, 0, 0, 0, 0)
+        // granitehybrid / plamo2 (Mamba-2 hybrid) extras. These metadata keys sit directly under
+        // `{arch}.*` (NOT `{arch}.attention.*`).
+        let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) = if qwen35
+            || qwen4exp
+            || qwen3next
+            || nemotron_h
+            || falcon_h1
+            || granite_hybrid
+            || plamo2
+        {
+            let req = |k: &str| -> Result<usize> {
+                let key = mk(k);
+                let value = meta_u64(g, &key)?.with_context(|| format!("{} {k}", self.arch))?;
+                if qwen4exp
+                    || qwen3next
+                    || nemotron_h
+                    || falcon_h1
+                    || granite_hybrid
+                    || (plamo2 && k != "ssm.group_count")
+                {
+                    positive_model_dimension(&key, value)
+                } else {
+                    model_number(&key, value)
+                }
             };
+            (
+                // Positive: the conv state keeps `ssm_d_conv - 1` past steps.
+                positive_model_dimension(
+                    &mk("ssm.conv_kernel"),
+                    meta_u64(g, &mk("ssm.conv_kernel"))?
+                        .with_context(|| format!("{} ssm.conv_kernel", self.arch))?,
+                )?,
+                req("ssm.state_size")?,
+                req("ssm.inner_size")?,
+                req("ssm.group_count")?,
+                req("ssm.time_step_rank")?,
+            )
+        } else {
+            (0, 0, 0, 0, 0)
+        };
         // The conv channels, the recurrent state and the conv history
         // ([`Config::q35_conv_channels`], [`Config::recurrent_state_elems`]) are products of these.
         let channels = infr_gguf::qwen35_conv_channels(ssm_d_inner, ssm_n_group, ssm_d_state);

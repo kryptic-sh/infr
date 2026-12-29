@@ -40,6 +40,7 @@ use super::super::mistral_large4::{
 };
 use super::super::mistral3::check_mistral3;
 use super::super::nemotron_h::{nemotron_h_checks, nemotron_h_layout};
+use super::super::plamo2::plamo2_checks;
 use super::super::qwen3next::qwen3next_checks;
 use super::super::qwen4exp::qwen4exp_checks;
 use super::super::qwen35::{check_recurrent_layers, qwen35_rope_sections};
@@ -142,6 +143,7 @@ impl Config {
             nemotron_h,
             falcon_h1,
             granite_hybrid,
+            plamo2,
             ..
         } = cx;
         let mk = |k: &str| format!("{arch}.{k}");
@@ -417,7 +419,7 @@ impl Config {
         } else if nemotron_h {
             let nh = nemotron_nh.unwrap_or(1);
             (nh, nh, nh)
-        } else if granite_hybrid {
+        } else if granite_hybrid || plamo2 {
             let nh =
                 granite_hybrid_head_count(g, &mk("attention.head_count"), n_layer_all, n_layer)?;
             (nh, nh, nh)
@@ -492,7 +494,7 @@ impl Config {
                 &mimo2_swa,
             )?
         };
-        let (shortconv_layers, mamba2_layers) = if granite_hybrid {
+        let (shortconv_layers, mamba2_layers) = if granite_hybrid || plamo2 {
             (Vec::new(), mixer_layers)
         } else {
             (mixer_layers, Vec::new())
@@ -611,7 +613,8 @@ impl Config {
         } else {
             Vec::new()
         };
-        let sandwich_norm = gemma || hy_v4_flash || (lfm3 && lfm3_sandwich_norm(g, n_layer)?);
+        let sandwich_norm =
+            gemma || hy_v4_flash || plamo2 || (lfm3 && lfm3_sandwich_norm(g, n_layer)?);
         // DeepSeek: first N layers are dense FFN, the rest are MoE.
         // ernie4_5-moe reads the same key, optional (`ernie4-5.cpp::load_arch_hparams`).
         // hy_v3 reads optional `leading_dense_block_count` or infers it from absent routers.
@@ -808,6 +811,7 @@ impl Config {
             moe_latent_size,
             falcon_h1,
             granite_hybrid,
+            plamo2,
             mamba2_layers,
             granite_nope,
             embedding_scale,
@@ -985,6 +989,9 @@ impl Config {
         }
         if granite_hybrid {
             granite_hybrid_checks(g, &cfg)?;
+        }
+        if plamo2 {
+            plamo2_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

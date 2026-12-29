@@ -27,6 +27,7 @@ mod mistral_large4;
 mod moe;
 mod nemotron_h;
 mod parse;
+mod plamo2;
 mod qwen35;
 mod qwen3next;
 mod qwen4exp;
@@ -356,7 +357,11 @@ pub struct Config {
     /// IBM Granite Hybrid (`arch::GRANITE_HYBRID`): sequential Mamba-2 + NORM-RoPE/NoPE GQA +
     /// dense/MoE FFN with Granite's four scale factors. `false` for every other arch.
     pub granite_hybrid: bool,
-    /// `granitehybrid`: which trunk layers are Mamba-2 recurrent layers
+    /// Preferred Networks PLaMo-2 (`arch::PLAMO2`): sequential Mamba-2 (`ssm.group_count == 0`,
+    /// `ssm_x` -> RMS-normed `B`/`C`/`dt`) + NEOX-RoPE GQA (per-head QK RMSNorm) + sandwich norms
+    /// + fused `ffn_up.weight` (`[n_embd, 2*n_ff]`) SwiGLU FFN. `false` for every other arch.
+    pub plamo2: bool,
+    /// `granitehybrid` / `plamo2`: which trunk layers are Mamba-2 recurrent layers
     /// (`attention.head_count_kv[il] == 0`). Empty for every other arch.
     pub mamba2_layers: Vec<bool>,
     /// `granitehybrid`: `true` when `rope.scaling.finetuned = false` disables RoPE across all

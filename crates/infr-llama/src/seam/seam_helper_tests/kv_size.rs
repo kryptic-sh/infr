@@ -1682,3 +1682,28 @@ fn granite_hybrid_separates_mamba2_recurrent_and_gqa_kv_layers() {
     assert_eq!(cfg.recurrent_state_elems(1), None);
     assert!(super::dsv4_comp_bufs(&cfg, 0, 16, DType::F16).is_empty());
 }
+
+#[test]
+fn plamo2_separates_mamba2_recurrent_and_gqa_kv_layers() {
+    let cfg = Config {
+        plamo2: true,
+        mamba2_layers: vec![true, false],
+        n_layer: 2,
+        n_head: 4,
+        n_kv: 2,
+        head_dim: 8,
+        ssm_d_conv: 4,
+        ssm_d_state: 8,
+        ssm_d_inner: 32,
+        ssm_n_group: 0,
+        ssm_dt_rank: 4,
+        ..Default::default()
+    };
+    assert!(cfg.is_mamba2_layer(0) && cfg.is_recurrent_layer(0));
+    assert_eq!(super::kv_row_elems(&cfg, 0), (0, 0));
+    assert_eq!(cfg.recurrent_state_elems(0), Some((3 * 32, 32 * 8)));
+    assert!(!cfg.is_mamba2_layer(1) && !cfg.is_recurrent_layer(1));
+    assert_eq!(super::kv_row_elems(&cfg, 1), (16, 16));
+    assert_eq!(cfg.recurrent_state_elems(1), None);
+    assert!(super::dsv4_comp_bufs(&cfg, 0, 16, DType::F16).is_empty());
+}

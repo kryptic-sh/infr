@@ -79,6 +79,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Metal MoE routing, `SwigluClamp::PostAct`, `Op::MoeSharedExpertAdd`, and
+  `Op::DeltaNet` `grouped_heads`** — implemented `Sigmoid`, `SqrtSoftplus`, and
+  `SoftmaxWeight` gating, `norm_w: false`, `weight_before`, group-limited
+  routing, ungated experts, LatentMoE `router_ne`, `PostAct` clamp, shared
+  expert add, and grouped DeltaNet heads in `infr-metal`, lifting Metal load
+  refusals for 12 more architectures (`deepseek2-ocr`, `cohere2moe`,
+  `bailingmoe2`, `dots1`, `dots3note`, `minicpm5_moe`, `afmoe`, `mellum`,
+  `lfm2moe`, `llada-moe`, `step35`, `qwen3next`).
 - **Metal load support for 15 newly added architectures** — lifted Metal load
   refusals for `qwen2vl`, `paddleocr`, `qwen3vl`, `qwen3vlmoe`, `qwen3tts`,
   `hunyuan_vl`, `moshi`, `cohere2`, `lfm2`, `nomic-bert`, `llama-embed`,

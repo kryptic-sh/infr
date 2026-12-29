@@ -79,6 +79,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan GPU support for `zonos3` speech decoder** — added
+  `MoeGating::SoftmaxWeight` (`gating == 3u`) to `moe_topk.comp`, wired it in
+  `lower/moe.rs` and `paged_moe.rs`, lifted the Vulkan load refusal (keeping
+  Metal and expert-parallel refused), and verified `seam_op_parity`
+  (`1.5e-7`–`1.8e-7`) and live Vulkan-vs-CPU prefill and 4-step decode parity
+  across F32 and Q8_0 models.
 - **Kokoro phoneme encoder (`kokoro`) on CPU** — added the PL-BERT / ALBERT
   phoneme encoder backbone (bottleneck `n_embd_tok <= n_embd` embeddings with
   `token_embd_norm` + `token_embd_proj`, weight-tied `blk.0` layers, NoPE

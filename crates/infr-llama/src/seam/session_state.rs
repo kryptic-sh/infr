@@ -34,9 +34,13 @@ pub struct SessionStable {
     /// Per-layer presence of `attn_output.bias` (`gpt-oss`, `mistral3`, optional per attention
     /// layer on `nemotron_h`).
     pub(super) has_attn_out_bias: Vec<bool>,
-    /// Per-layer presence of `ssm_conv1d.bias` (optional on `nemotron_h` Mamba-2 layers).
+    /// Per-layer presence of `ssm_conv1d.bias` (optional on `nemotron_h` / `falcon-h1` Mamba-2).
     pub(super) has_ssm_conv_bias: Vec<bool>,
-    /// Per-layer presence of `ffn_up.bias` / `ffn_down.bias` (optional on `nemotron_h` dense FFN).
+    /// Per-layer presence of `ssm_norm.weight` (required on `nemotron_h`, optional on `falcon-h1`).
+    pub(super) has_ssm_norm: Vec<bool>,
+    /// Per-layer presence of `ffn_gate.bias` / `ffn_up.bias` / `ffn_down.bias` (optional on
+    /// `nemotron_h` dense FFN and `falcon-h1`).
+    pub(super) has_ffn_gate_bias: Vec<bool>,
     pub(super) has_ffn_up_bias: Vec<bool>,
     pub(super) has_ffn_down_bias: Vec<bool>,
     /// Per-layer presence of `ffn_latent_down.weight` & `ffn_latent_up.weight` (`nemotron_h_moe`)

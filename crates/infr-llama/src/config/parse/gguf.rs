@@ -5,6 +5,7 @@ use super::super::dimensions::{
     positive_model_dimension,
 };
 use super::super::ernie::ernie4_5_moe_tensors;
+use super::super::falcon_h1::falcon_h1_checks;
 use super::super::gemma::gemma3_linear_factor;
 use super::super::glm_dsa::{
     glm_dsa_checks, glm_dsa_indexer_types, parse_indexer_types, parse_per_layer_bools,
@@ -94,6 +95,7 @@ impl Config {
             || arch == crate::arch::HUNYUAN_DENSE
             || arch == crate::arch::HUNYUAN_MOE
             || arch == crate::arch::MIMO2
+            || arch == crate::arch::FALCON_H1
             || crate::arch::is_bitnet(&arch);
         // bitnet (BitNet b1.58) SubLN: two extra RMSNorms per layer — `attn_sub_norm` on the
         // concatenated-heads attention output BEFORE the o-projection, and `ffn_sub_norm` on the
@@ -137,6 +139,7 @@ impl Config {
             mimo2,
             step35,
             nemotron_h,
+            falcon_h1,
             ..
         } = cx;
         let mk = |k: &str| format!("{arch}.{k}");
@@ -785,6 +788,7 @@ impl Config {
             nemotron_h,
             nemotron_layers,
             moe_latent_size,
+            falcon_h1,
             shortconv_layers,
             shortconv_l_cache,
             swa_layers,
@@ -950,6 +954,9 @@ impl Config {
         }
         if lfm2 {
             lfm2_checks(g, &cfg, lfm2_moe)?;
+        }
+        if falcon_h1 {
+            falcon_h1_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

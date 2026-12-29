@@ -91,7 +91,7 @@ fn emit_dense(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, ffn_x: TensorId,
         _ => actbuf,
     };
     match lw.ffn {
-        FfnW::DenseFused { wgu, wdown } => {
+        FfnW::DenseFused { wgu, wdown, down_b } => {
             g.push(Op::Linear {
                 x: ffn_x,
                 weight: wgu,
@@ -139,10 +139,44 @@ fn emit_dense(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, ffn_x: TensorId,
                 out_f: ne as u32,
                 w_off: 0,
             });
+            if let Some(bias) = down_b {
+                g.push(Op::AddBias {
+                    x: sub,
+                    bias,
+                    dst: sub,
+                    rows: batch as u32,
+                    n: ne as u32,
+                });
+            }
         }
-        FfnW::Dense { wgate, wup, wdown } => {
+        FfnW::Dense {
+            wgate,
+            wup,
+            wdown,
+            gate_b,
+            up_b,
+            down_b,
+        } => {
             lin(g, ffn_x, wgate, gbuf, batch, ne, nff_l);
+            if let Some(bias) = gate_b {
+                g.push(Op::AddBias {
+                    x: gbuf,
+                    bias,
+                    dst: gbuf,
+                    rows: batch as u32,
+                    n: nff_l as u32,
+                });
+            }
             lin(g, ffn_x, wup, ubuf, batch, ne, nff_l);
+            if let Some(bias) = up_b {
+                g.push(Op::AddBias {
+                    x: ubuf,
+                    bias,
+                    dst: ubuf,
+                    rows: batch as u32,
+                    n: nff_l as u32,
+                });
+            }
             g.push(Op::GatedAct {
                 gate: gbuf,
                 up: ubuf,
@@ -178,6 +212,15 @@ fn emit_dense(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, ffn_x: TensorId,
             }
             let down_in = down_x(g);
             lin(g, down_in, wdown, sub, batch, nff_l, ne);
+            if let Some(bias) = down_b {
+                g.push(Op::AddBias {
+                    x: sub,
+                    bias,
+                    dst: sub,
+                    rows: batch as u32,
+                    n: ne as u32,
+                });
+            }
         }
         FfnW::DenseReluSquared {
             wup,

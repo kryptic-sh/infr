@@ -5,6 +5,7 @@ mod deepseek;
 mod deepseek41;
 mod dimensions;
 mod ernie;
+mod falcon_h1;
 mod gemma;
 mod glm5_next;
 mod glm_dsa;
@@ -347,6 +348,10 @@ pub struct Config {
     /// Optional latent MoE projection width (`{arch}.moe_latent_size`, `nemotron_h_moe`);
     /// `0` means routed experts operate at full `n_embd`.
     pub moe_latent_size: usize,
+    /// TII Falcon-H1 (`arch::FALCON_H1`): every trunk block runs parallel Mamba-2 SSM + NEOX-RoPE
+    /// GQA attention sharing `attn_norm` and summed into the residual before `blk.{l}.ffn_norm`
+    /// and a parallel SiLU FFN. `false` for every other arch.
+    pub falcon_h1: bool,
     /// LFM3: which layers are short-convolution layers (`attention.head_count_kv[il] == 0`, as
     /// `lfm3.cpp::load_arch_hparams` decides). Empty for every other arch.
     pub shortconv_layers: Vec<bool>,
@@ -865,14 +870,17 @@ impl Config {
     }
 
     /// Whether layer `il` keeps a fixed-size recurrent state instead of a per-token KV cache: a
-    /// qwen35/qwen3next/qwen4exp gated-DeltaNet layer, a `kimi-linear` KDA layer, a `nemotron_h`
-    /// Mamba-2 layer, or an LFM3 short-convolution layer. That state lives in the layer's two
-    /// cache slots ([`Config::recurrent_state_elems`]), cannot be rewound to a shorter prefix,
-    /// and is what every session path that reuses or rewinds a cache must reset instead.
+    /// qwen35/qwen3next/qwen4exp gated-DeltaNet layer, a `kimi-linear`/`kimi-k3`/`glm5-next` KDA
+    /// layer, a `nemotron_h` Mamba-2 layer, or an LFM2/LFM3 short-convolution layer. That state
+    /// lives in the layer's two cache slots ([`Config::recurrent_state_elems`]), cannot be rewound
+    /// to a shorter prefix, and is what every session path that reuses or rewinds a cache must
+    /// reset instead. Note: `falcon-h1` keeps GQA KV in `k_cache`/`v_cache` and Mamba-2 state in
+    /// `comp` (`cbufs`), so it has [`Config::has_unrewindable_state`] without replacing its KV
+    /// cache here.
     pub fn is_recurrent_layer(&self, il: usize) -> bool {
         self.is_delta_layer(il)
             || self.is_shortconv_layer(il)
-            || self.is_mamba2_layer(il)
+            || (!self.falcon_h1 && self.is_mamba2_layer(il))
             || self.is_kda_layer(il)
     }
 
@@ -939,6 +947,7 @@ impl Config {
     /// position 0 instead, and is reused only by a prompt that extends exactly what it holds.
     pub fn has_unrewindable_state(&self) -> bool {
         self.has_recurrent_state()
+            || self.falcon_h1
             || (self.deepseek4 && (0..self.n_layer).any(|il| self.layer_compress_ratio(il) != 0))
             || ((self.qwen4exp || self.hy_v4_flash || self.glm5_next) && self.indexer_kpool > 0)
     }
@@ -1033,7 +1042,7 @@ impl Config {
     pub fn recurrent_state_elems(&self, il: usize) -> Option<(usize, usize)> {
         if self.is_shortconv_layer(il) {
             Some(((self.shortconv_l_cache - 1) * self.n_embd, 1))
-        } else if self.is_mamba2_layer(il) {
+        } else if !self.falcon_h1 && self.is_mamba2_layer(il) {
             Some((
                 (self.ssm_d_conv - 1) * self.q35_conv_channels(),
                 self.ssm_d_inner * self.ssm_d_state,

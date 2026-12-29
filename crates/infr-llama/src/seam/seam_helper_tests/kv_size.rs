@@ -1629,3 +1629,31 @@ fn kimi_k3_and_k31_kv_row_elems_separate_kda_full_dsa_and_shared_dsa() {
     assert_eq!(super::kv_row_elems(&k31, 3), (24, 0));
     assert_eq!(k31.recurrent_state_elems(3), None);
 }
+
+#[test]
+fn falcon_h1_keeps_kv_cache_plus_two_mamba2_ring_bufs() {
+    let cfg = Config {
+        falcon_h1: true,
+        n_layer: 2,
+        n_head: 4,
+        n_kv: 2,
+        head_dim: 8,
+        ssm_d_conv: 4,
+        ssm_d_state: 8,
+        ssm_d_inner: 32,
+        ssm_n_group: 2,
+        ssm_dt_rank: 4,
+        ..Default::default()
+    };
+    assert!(!cfg.is_recurrent_layer(0) && cfg.is_mamba2_layer(0));
+    assert_eq!(super::kv_row_elems(&cfg, 0), (16, 16));
+    assert_eq!(cfg.recurrent_state_elems(0), None);
+    let bufs: Vec<(usize, DType, bool)> = super::dsv4_comp_bufs(&cfg, 0, 16, DType::F16)
+        .iter()
+        .map(|b| (b.elems, b.dtype, b.ring))
+        .collect();
+    assert_eq!(
+        bufs,
+        [(3 * 64, DType::F32, true), (32 * 8, DType::F32, true)]
+    );
+}

@@ -84,9 +84,15 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
     let mamba2 = c.is_mamba2_layer(l);
     let nemotron_ffn = c.is_nemotron_ffn_layer(l);
     let mla = c.is_mla_layer(l) && !c.deepseek4;
-    // The standard attention mixer (`MixerW::Attn`): every arch but DeltaNet, KDA, LFM's short
-    // convolution, Nemotron Mamba-2 / FFN, MLA, Hy4, and V4.
-    let attn = !delta && !kda && !shortconv && !mamba2 && !nemotron_ffn && !mla && !c.deepseek4;
+    // The standard attention mixer (`MixerW::Attn` / `MixerW::AttnMamba2`): every arch but
+    // DeltaNet, KDA, LFM's short convolution, Nemotron Mamba-2 / FFN, MLA, Hy4, and V4.
+    let attn = !delta
+        && !kda
+        && !shortconv
+        && (!mamba2 || c.falcon_h1)
+        && !nemotron_ffn
+        && !mla
+        && !c.deepseek4;
     let ple_layer = c.is_qwen4exp_ple_layer(l);
     let (hd, nkv, nh, nff) = (
         c.layer_head_dim(l),
@@ -99,14 +105,13 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
     let moe_layer = !dual_moe && c.moe.is_some() && c.is_moe_layer(l);
     let dense_ffn = !moe_layer && (!c.nemotron_h || nemotron_ffn);
     let shape = match role {
-        "attn_norm.weight"
-        | "ffn_norm.weight"
-        | "post_attention_norm.weight"
-        | "post_ffw_norm.weight"
+        "attn_norm.weight" | "post_attention_norm.weight" | "post_ffw_norm.weight"
             if !c.qwen4exp && (!c.nemotron_h || role == "attn_norm.weight") =>
         {
             vec![ne]
         }
+        "ffn_norm.weight" if !c.qwen4exp && !c.nemotron_h && !c.falcon_h1 => vec![ne],
+        "ffn_norm" if c.falcon_h1 => vec![ne],
         "attn_res_score.weight" | "ffn_res_score.weight" if c.attn_res_block_size > 0 => {
             vec![ne]
         }
@@ -227,8 +232,9 @@ pub fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
         "ffn_gate.weight" if dense_ffn && !c.nemotron_h => vec![ne, nff],
         "ffn_up.weight" if dense_ffn => vec![ne, nff],
         "ffn_down.weight" if dense_ffn => vec![nff, ne],
-        "ffn_up.bias" if dense_ffn && c.nemotron_h => vec![nff],
-        "ffn_down.bias" if dense_ffn && c.nemotron_h => vec![ne],
+        "ffn_gate.bias" if dense_ffn && c.falcon_h1 => vec![nff],
+        "ffn_up.bias" if dense_ffn && (c.nemotron_h || c.falcon_h1) => vec![nff],
+        "ffn_down.bias" if dense_ffn && (c.nemotron_h || c.falcon_h1) => vec![ne],
         "ffn_sub_norm.weight" if dense_ffn && !c.nemotron_h => vec![nff],
         // Dual-FFN (gemma4 MoE / DiffusionGemma): dense GeGLU branch (`dense_ffn` above) in
         // parallel with a fused-gate-up routed-expert bank, router input scale, per-expert down
@@ -584,13 +590,16 @@ pub fn check_weight_shape(c: &Config, name: &str, shape: &[usize]) -> AResult<()
     if is_q4_hc_norm && trim(shape) == [c.n_embd * c.hc_mult] {
         return Ok(());
     }
-    if c.nemotron_h && (name.ends_with(".ssm_a") || name.ends_with(".ssm_d")) {
+    if (c.nemotron_h || c.falcon_h1) && (name.ends_with(".ssm_a") || name.ends_with(".ssm_d")) {
         let t = trim(shape);
         if t == [c.ssm_dt_rank] || t == [1, c.ssm_dt_rank] {
             return Ok(());
         }
     }
-    if c.nemotron_h && name.ends_with(".ssm_norm.weight") && trim(shape) == [c.ssm_d_inner] {
+    if (c.nemotron_h || c.falcon_h1)
+        && name.ends_with(".ssm_norm.weight")
+        && trim(shape) == [c.ssm_d_inner]
+    {
         return Ok(());
     }
     let folded;
@@ -1415,5 +1424,56 @@ mod tests {
         assert_checked(&lfm2moe_cfg, "blk.1.ffn_up_exps.weight", &[32, 24, 6]);
         assert_checked(&lfm2moe_cfg, "blk.1.ffn_down_exps.weight", &[24, 32, 6]);
         assert_checked(&lfm2moe_cfg, "blk.1.exp_probs_b.bias", &[6]);
+    }
+
+    #[test]
+    fn falcon_h1_shapes_are_checked() {
+        let cfg = Config {
+            falcon_h1: true,
+            n_layer: 2,
+            n_embd: 32,
+            n_ff: 48,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 8,
+            ssm_d_conv: 4,
+            ssm_d_state: 8,
+            ssm_d_inner: 32,
+            ssm_n_group: 2,
+            ssm_dt_rank: 4,
+            vocab: 40,
+            ..Config::default()
+        };
+        assert_checked(&cfg, "blk.0.ffn_norm", &[32]);
+        assert_eq!(expected_weight_shape(&cfg, "blk.0.ffn_norm.weight"), None);
+        assert_checked(&cfg, "blk.0.attn_q.weight", &[32, 32]);
+        assert_checked(&cfg, "blk.0.attn_k.weight", &[32, 16]);
+        assert_checked(&cfg, "blk.0.attn_v.weight", &[32, 16]);
+        assert_checked(&cfg, "blk.0.attn_qkv.weight", &[32, 64]);
+        assert_checked(&cfg, "blk.0.attn_output.weight", &[32, 32]);
+        assert_checked(&cfg, "blk.0.ssm_in.weight", &[32, 100]);
+        assert_checked(&cfg, "blk.0.ssm_conv1d.weight", &[4, 64]);
+        assert_checked(&cfg, "blk.0.ssm_conv1d.bias", &[64]);
+        assert_checked(&cfg, "blk.0.ssm_dt.bias", &[4]);
+        assert_eq!(
+            expected_weight_shape(&cfg, "blk.0.ssm_a").as_deref(),
+            Some(&[1, 4][..])
+        );
+        check_weight_shape(&cfg, "blk.0.ssm_a", &[1, 4]).expect("2D ssm_a accepted");
+        check_weight_shape(&cfg, "blk.0.ssm_a", &[4]).expect("1D ssm_a accepted");
+        assert!(check_weight_shape(&cfg, "blk.0.ssm_a", &[1, 5]).is_err());
+        assert_eq!(
+            expected_weight_shape(&cfg, "blk.0.ssm_d").as_deref(),
+            Some(&[1, 4][..])
+        );
+        check_weight_shape(&cfg, "blk.0.ssm_d", &[1, 4]).expect("2D ssm_d accepted");
+        check_weight_shape(&cfg, "blk.0.ssm_d", &[4]).expect("1D ssm_d accepted");
+        assert!(check_weight_shape(&cfg, "blk.0.ssm_d", &[1, 5]).is_err());
+        assert_checked(&cfg, "blk.0.ssm_norm.weight", &[16, 2]);
+        assert_checked(&cfg, "blk.0.ssm_out.weight", &[32, 32]);
+        assert_checked(&cfg, "blk.0.ffn_gate.weight", &[32, 48]);
+        assert_checked(&cfg, "blk.0.ffn_gate.bias", &[48]);
+        assert_checked(&cfg, "blk.0.ffn_up.bias", &[48]);
+        assert_checked(&cfg, "blk.0.ffn_down.bias", &[32]);
     }
 }

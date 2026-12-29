@@ -413,8 +413,10 @@ pub fn is_norm_weight(name: &str) -> bool {
         .strip_prefix("blk.")
         .and_then(|rest| rest.split_once('.'))
         .map_or(name, |(_, rest)| rest);
-    stem.strip_suffix(".weight")
-        .is_some_and(|s| NORM_WEIGHT_STEMS.contains(&s))
+    stem == "ffn_norm"
+        || stem
+            .strip_suffix(".weight")
+            .is_some_and(|s| NORM_WEIGHT_STEMS.contains(&s))
 }
 
 /// Reorder each head's first `rd` rows from NEOX (rotate-half) order into NORM (interleaved)

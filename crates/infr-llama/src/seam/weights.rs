@@ -16,11 +16,15 @@ pub(super) enum FfnW {
         wgate: TensorId,
         wup: TensorId,
         wdown: TensorId,
+        gate_b: Option<TensorId>,
+        up_b: Option<TensorId>,
+        down_b: Option<TensorId>,
     },
     /// Combined gate+up weight `[2*nff, ne]` (one GEMV/GEMM + `GatedActFused`); see `fuse_gu`.
     DenseFused {
         wgu: TensorId,
         wdown: TensorId,
+        down_b: Option<TensorId>,
     },
     /// Ungated ReLU² FFN (`nemotron_h`): `ffn_up` (+ optional bias) -> `Op::ReluSquared` ->
     /// `ffn_down` (+ optional bias).
@@ -447,7 +451,7 @@ pub(super) struct Dsv41EngramW {
     pub(super) hc_scale: Option<TensorId>,
 }
 
-/// `nemotron_h` / `nemotron_h_moe` Mamba-2 selective state-space mixer weights.
+/// `nemotron_h` / `nemotron_h_moe` / `falcon-h1` Mamba-2 selective state-space mixer weights.
 pub(super) struct Mamba2W {
     pub(super) ssm_in: TensorId,
     pub(super) conv1d: TensorId,
@@ -455,16 +459,17 @@ pub(super) struct Mamba2W {
     pub(super) dt_bias: TensorId,
     pub(super) ssm_a: TensorId,
     pub(super) ssm_d: TensorId,
-    pub(super) ssm_norm: TensorId,
+    pub(super) ssm_norm: Option<TensorId>,
     pub(super) out: TensorId,
 }
 
-/// The layer's token mixer: classic attention, qwen35 gated-DeltaNet, KDA recurrent attention,
-/// Mamba-2 SSM, LFM short convolution, DeepSeek MLA, DeepSeek V4, DeepSeek V4.1, or absent
-/// (FFN-only layer on `nemotron_h`).
+/// The layer's token mixer: classic attention, parallel GQA attention + Mamba-2 (`falcon-h1`),
+/// qwen35 gated-DeltaNet, KDA recurrent attention, Mamba-2 SSM, LFM short convolution, DeepSeek
+/// MLA, DeepSeek V4, DeepSeek V4.1, or absent (FFN-only layer on `nemotron_h`).
 pub(super) enum MixerW {
     None,
     Attn(AttnW),
+    AttnMamba2(AttnW, Mamba2W),
     DeltaNet(DeltaW),
     Kda(KdaW),
     Mamba2(Mamba2W),

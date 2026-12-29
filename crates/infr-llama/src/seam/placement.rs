@@ -180,8 +180,19 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
     } else {
         0
     };
+    let mamba2 = if cfg.nemotron_h || cfg.falcon_h1 {
+        4 * (cfg.mamba2_in_proj_dim()
+            + 2 * cfg.q35_conv_channels()
+            + 2 * cfg.ssm_d_inner
+            + 2 * cfg.ssm_n_group * cfg.ssm_d_state
+            + cfg.ssm_dt_rank
+            + if cfg.falcon_h1 { cfg.n_embd } else { 0 })
+    } else {
+        0
+    };
     let per_row =
-        (12 * cfg.n_ff + 96 * cfg.n_embd + attn_pv + attn_s + moe + deltanet + shortconv) as u64;
+        (12 * cfg.n_ff + 96 * cfg.n_embd + attn_pv + attn_s + moe + deltanet + shortconv + mamba2)
+            as u64;
     let split_shortfall = if !score_tile && head128_no_window && rows < 256 {
         // The adaptive per-row grid aims for a fixed chunk count whatever the context, so the
         // short turn's bound covers it while staying below the 256-row price.
@@ -310,6 +321,7 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
         0
     };
     let sc_phase = rows.saturating_mul(shortconv as u64);
+    let m2_phase = rows.saturating_mul(mamba2 as u64);
     let dn_transient = if cfg.has_deltanet() && rows > 1 {
         let n_dn = (0..cfg.n_layer).filter(|&l| cfg.is_delta_layer(l)).count() as u64;
         let nk = cfg.q35_num_k_heads() as u64;
@@ -338,7 +350,8 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
         .max(dense_ffn_phase)
         .max(moe_phase)
         .max(dn_phase)
-        .max(sc_phase);
+        .max(sc_phase)
+        .max(m2_phase);
     let padded = cross_layer
         .saturating_add(phase_peak)
         .saturating_add(moe_routing)

@@ -112,6 +112,7 @@ fn every_architecture_states_its_ffn_activation() {
         (MISTRAL_LARGE4, Silu),
         (NEMOTRON_H, ReluSquared),
         (NEMOTRON_H_MOE, ReluSquared),
+        (FALCON_H1, Silu),
         (KIMI_LINEAR, Silu),
         (
             KIMI_K3,

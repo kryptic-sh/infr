@@ -109,6 +109,10 @@ fn f16_2d(rows: usize, cols: usize) -> TensorDesc {
 /// rationale.
 pub fn fuse_gu_decision(combined_gu: bool, g: &Gguf, c: &Config) -> bool {
     combined_gu
+        && !g
+            .tensors()
+            .iter()
+            .any(|t| t.name.ends_with(".ffn_gate.bias") || t.name.ends_with(".ffn_up.bias"))
         && (0..c.n_layer).all(|l| {
             let dt = |s: &str| {
                 let name = format!("blk.{l}.{s}");
@@ -509,7 +513,9 @@ pub fn generate_dense_backend_bound(
     let has_disk_wqkv = &stable.has_disk_wqkv;
     let has_attn_gate = &stable.has_attn_gate;
     let has_ssm_conv_bias = &stable.has_ssm_conv_bias;
+    let has_ssm_norm = &stable.has_ssm_norm;
     let has_attn_out_bias = &stable.has_attn_out_bias;
+    let has_ffn_gate_bias = &stable.has_ffn_gate_bias;
     let has_ffn_up_bias = &stable.has_ffn_up_bias;
     let has_ffn_down_bias = &stable.has_ffn_down_bias;
     let has_latent_moe = &stable.has_latent_moe;
@@ -759,7 +765,9 @@ pub fn generate_dense_backend_bound(
         has_disk_wqkv,
         has_attn_gate,
         has_ssm_conv_bias,
+        has_ssm_norm,
         has_attn_out_bias,
+        has_ffn_gate_bias,
         has_ffn_up_bias,
         has_ffn_down_bias,
         has_latent_moe,

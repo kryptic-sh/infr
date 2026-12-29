@@ -308,7 +308,9 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
     let has_disk_wqkv = &stable.has_disk_wqkv;
     let has_attn_gate = &stable.has_attn_gate;
     let has_ssm_conv_bias = &stable.has_ssm_conv_bias;
+    let has_ssm_norm = &stable.has_ssm_norm;
     let has_attn_out_bias = &stable.has_attn_out_bias;
+    let has_ffn_gate_bias = &stable.has_ffn_gate_bias;
     let has_ffn_up_bias = &stable.has_ffn_up_bias;
     let has_ffn_down_bias = &stable.has_ffn_down_bias;
     let has_latent_moe = &stable.has_latent_moe;
@@ -345,7 +347,9 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
             has_disk_wqkv,
             has_attn_gate,
             has_ssm_conv_bias,
+            has_ssm_norm,
             has_attn_out_bias,
+            has_ffn_gate_bias,
             has_ffn_up_bias,
             has_ffn_down_bias,
             has_latent_moe,
@@ -737,25 +741,27 @@ pub(super) fn session_stable(
     let has_ssm_conv_bias: Vec<bool> = (0..c.n_layer)
         .map(|l| c.is_mamba2_layer(l) && tensor_present(l, "ssm_conv1d.bias"))
         .collect();
+    let has_ssm_norm: Vec<bool> = (0..c.n_layer)
+        .map(|l| c.is_mamba2_layer(l) && (!c.falcon_h1 || tensor_present(l, "ssm_norm.weight")))
+        .collect();
     let has_attn_out_bias: Vec<bool> = (0..c.n_layer)
         .map(|l| {
             c.attn_output_bias
                 || (c.is_nemotron_attn_layer(l) && tensor_present(l, "attn_output.bias"))
         })
         .collect();
+    let has_ffn_gate_bias: Vec<bool> = (0..c.n_layer)
+        .map(|l| c.falcon_h1 && tensor_present(l, "ffn_gate.bias"))
+        .collect();
     let has_ffn_up_bias: Vec<bool> = (0..c.n_layer)
         .map(|l| {
-            c.nemotron_h
-                && c.is_nemotron_ffn_layer(l)
-                && c.moe.is_none()
+            ((c.nemotron_h && c.is_nemotron_ffn_layer(l) && c.moe.is_none()) || c.falcon_h1)
                 && tensor_present(l, "ffn_up.bias")
         })
         .collect();
     let has_ffn_down_bias: Vec<bool> = (0..c.n_layer)
         .map(|l| {
-            c.nemotron_h
-                && c.is_nemotron_ffn_layer(l)
-                && c.moe.is_none()
+            ((c.nemotron_h && c.is_nemotron_ffn_layer(l) && c.moe.is_none()) || c.falcon_h1)
                 && tensor_present(l, "ffn_down.bias")
         })
         .collect();
@@ -976,7 +982,9 @@ pub(super) fn session_stable(
         has_disk_wqkv,
         has_attn_gate,
         has_ssm_conv_bias,
+        has_ssm_norm,
         has_attn_out_bias,
+        has_ffn_gate_bias,
         has_ffn_up_bias,
         has_ffn_down_bias,
         has_latent_moe,

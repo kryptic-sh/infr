@@ -17,6 +17,9 @@ mod deepseek;
 #[path = "config_tests/ernie.rs"]
 mod ernie;
 
+#[path = "config_tests/falcon_h1.rs"]
+mod falcon_h1;
+
 #[path = "config_tests/gemma.rs"]
 mod gemma;
 

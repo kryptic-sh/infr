@@ -1,10 +1,11 @@
 # 2025–2026 decoder architectures from llama.cpp
 
 **Status:** in progress (2026-12-29): Stage 1 CPU reference, synthetic
-`llama.cpp` parity, and non-CPU backend refusals done for `1A.1` (`lfm2`) and
-`1A.2` (`lfm2moe`); remaining Stage 1 slices execute after current in-flight CPU
-plans, and Stage 2 executes after [Plan 61](61-gpu-shaders-for-new-models.md)
-and [Plan 62](62-hardware-shader-gaps.md).
+`llama.cpp` parity, and non-CPU backend refusals done for `1A.1` (`lfm2`),
+`1A.2` (`lfm2moe`), and `1A.3` (`falcon-h1`); remaining Stage 1 slices execute
+after current in-flight CPU plans, and Stage 2 executes after
+[Plan 61](61-gpu-shaders-for-new-models.md) and
+[Plan 62](62-hardware-shader-gaps.md).
 
 Scoped from `llama.cpp` upstream commit `89a6a4704` (2026-12-02) against
 `crates/infr-llama/src/arch.rs`. Covers **16 active** modern decoder
@@ -77,13 +78,13 @@ intentionally excluded so work stays focused on high-value modern models.
 Grouped around `Op::ShortConv` (`lfm3` lineage) and `Op::Mamba2` (`nemotron_h`
 lineage):
 
-| Slice | Arch string     | Upstream builder (`src/models/`) | Shared ops reused                             | New CPU delta / op                                                                                                         |
-| ----- | --------------- | -------------------------------- | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| 1A.1  | `lfm2`          | `lfm2.cpp` (492L)                | `Op::ShortConv` (`lfm3` lineage), GQA, SwiGLU | **CPU Stage 1 done (2026-12-29; Vulkan/Metal refused):** `lfm2` short-conv + SWA/full pattern without `lfm3`'s `attn_gate` |
-| 1A.2  | `lfm2moe`       | `lfm2moe.cpp` (85L)              | `lfm2` attention/short-conv + batched MoE     | **CPU Stage 1 done (2026-12-29; Vulkan/Metal refused):** MoE FFN wiring on top of `lfm2`                                   |
-| 1A.3  | `falcon-h1`     | `falcon-h1.cpp` (212L)           | `Op::Mamba2`, GQA, parallel/hybrid attention  | `falcon-h1` parallel Mamba-2 + attention multipliers and hybrid scaling                                                    |
-| 1A.4  | `granitehybrid` | `granite-hybrid.cpp` (294L)      | `Op::Mamba2`, GQA, MoE                        | `granitehybrid` Mamba-2 + GQA + MoE with Granite embedding/residual/attention/logit scales                                 |
-| 1A.5  | `plamo2`        | `plamo2.cpp` (418L)              | `Op::Mamba2`, GQA, SwiGLU                     | `plamo2` Mamba-2 + attention hybrid schedule and `swiglu_split`                                                            |
+| Slice | Arch string     | Upstream builder (`src/models/`) | Shared ops reused                             | New CPU delta / op                                                                                                                       |
+| ----- | --------------- | -------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 1A.1  | `lfm2`          | `lfm2.cpp` (492L)                | `Op::ShortConv` (`lfm3` lineage), GQA, SwiGLU | **CPU Stage 1 done (2026-12-29; Vulkan/Metal refused):** `lfm2` short-conv + SWA/full pattern without `lfm3`'s `attn_gate`               |
+| 1A.2  | `lfm2moe`       | `lfm2moe.cpp` (85L)              | `lfm2` attention/short-conv + batched MoE     | **CPU Stage 1 done (2026-12-29; Vulkan/Metal refused):** MoE FFN wiring on top of `lfm2`                                                 |
+| 1A.3  | `falcon-h1`     | `falcon-h1.cpp` (212L)           | `Op::Mamba2`, GQA, SwiGLU                     | **CPU Stage 1 done (2026-12-29; Vulkan/Metal refused):** `falcon-h1` parallel Mamba-2 + NEOX GQA, bare `ffn_norm`, optional biases/norms |
+| 1A.4  | `granitehybrid` | `granite-hybrid.cpp` (294L)      | `Op::Mamba2`, GQA, MoE                        | `granitehybrid` Mamba-2 + GQA + MoE with Granite embedding/residual/attention/logit scales                                               |
+| 1A.5  | `plamo2`        | `plamo2.cpp` (418L)              | `Op::Mamba2`, GQA, SwiGLU                     | `plamo2` Mamba-2 + attention hybrid schedule and `swiglu_split`                                                                          |
 
 ### Track 1B — Active SWA / MLA / MoE Frontier Decoders (9)
 

@@ -313,6 +313,13 @@ pub const NEMOTRON_H: &str = "nemotron_h";
 /// `ffn_latent_down`/`ffn_latent_up`, and ungated ReLU² shared expert) and skipped trailing MTP
 /// blocks. `llama.cpp: src/models/nemotron-h-moe.cpp`.
 pub const NEMOTRON_H_MOE: &str = "nemotron_h_moe";
+/// TII Falcon-H1 (`falcon-h1`): every trunk block runs parallel Mamba-2 SSM + NEOX-RoPE GQA
+/// attention sharing one `attn_norm` input and summed into the residual before `blk.{l}.ffn_norm`
+/// (no `.weight` suffix) and parallel SiLU SwiGLU FFN, with optional `ssm_norm.weight`,
+/// `ssm_conv1d.bias`, Q/K/V and FFN biases, unused optional `attn_output.bias` /
+/// `rope_freqs.weight`, and optional `output.weight` tied to `token_embd.weight` when absent.
+/// `llama.cpp: src/models/falcon-h1.cpp`.
+pub const FALCON_H1: &str = "falcon-h1";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -328,7 +335,7 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | DEEPSEEK32 | DEEPSEEK4 | DEEPSEEK41 | QWEN35 | QWEN35_MOE | QWEN3NEXT | QWEN4EXP
         | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE | LFM2 | LFM2MOE | LFM3 | MISTRAL3 | MINIMAX_M2
         | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4 | HY_V4_FLASH | MIMO2 | STEP35
-        | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR => Activation::Silu,
+        | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR | FALCON_H1 => Activation::Silu,
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS | MINIMAX_M3 => Activation::SwigluOai,
         BITNET_B158 | NEMOTRON_H | NEMOTRON_H_MOE => Activation::ReluSquared,
@@ -381,6 +388,7 @@ pub const TRANSFORMER: &[&str] = &[
     MISTRAL_LARGE4,
     NEMOTRON_H,
     NEMOTRON_H_MOE,
+    FALCON_H1,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,
@@ -512,6 +520,7 @@ pub const ALL: &[&str] = &[
     MISTRAL_LARGE4,
     NEMOTRON_H,
     NEMOTRON_H_MOE,
+    FALCON_H1,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,

@@ -43,8 +43,13 @@ pub(super) fn upload_attn_norms_and_output(up: &mut Uploader<'_>, l: usize) -> A
     let is_sc = c.is_shortconv_layer(l);
     let is_mla = c.is_mla_layer(l);
     let is_dsv4 = c.deepseek4;
-    let is_attn =
-        !is_delta && !is_kda && !is_sc && !is_mla && !is_dsv4 && !is_mamba2 && !is_nemotron_ffn;
+    let is_attn = !is_delta
+        && !is_kda
+        && !is_sc
+        && !is_mla
+        && !is_dsv4
+        && (!is_mamba2 || c.falcon_h1)
+        && !is_nemotron_ffn;
     // Qwen2/2.5/Nemotron-H q/k/v projection biases (small f32 [out_f] vectors). Loaded AFTER the
     // q/k/v weights so the upload order matches `declare_attn`.
     if c.qkv_bias && is_attn {
@@ -748,22 +753,20 @@ pub(super) fn declare_short_conv(d: &mut Declarer<'_>) -> ShortConvW {
     }
 }
 
-/// `nemotron_h` / `nemotron_h_moe` Mamba-2 selective state-space mixer weights.
+/// `nemotron_h` / `nemotron_h_moe` / `falcon-h1` Mamba-2 selective state-space mixer weights.
 pub(super) fn upload_mamba2(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     up.wload_layer(l, "ssm_in.weight")?;
     up.wload_layer(l, "ssm_conv1d.weight")?;
     if up.cx.has_ssm_conv_bias[l] {
         up.wload_layer(l, "ssm_conv1d.bias")?;
     }
-    for name in [
-        "ssm_dt.bias",
-        "ssm_a",
-        "ssm_d",
-        "ssm_norm.weight",
-        "ssm_out.weight",
-    ] {
+    for name in ["ssm_dt.bias", "ssm_a", "ssm_d"] {
         up.wload_layer(l, name)?;
     }
+    if up.cx.has_ssm_norm[l] {
+        up.wload_layer(l, "ssm_norm.weight")?;
+    }
+    up.wload_layer(l, "ssm_out.weight")?;
     Ok(())
 }
 
@@ -775,7 +778,7 @@ pub(super) fn declare_mamba2(d: &mut Declarer<'_>, l: usize) -> Mamba2W {
         dt_bias: d.wpush(),
         ssm_a: d.wpush(),
         ssm_d: d.wpush(),
-        ssm_norm: d.wpush(),
+        ssm_norm: d.cx.has_ssm_norm[l].then(|| d.wpush()),
         out: d.wpush(),
     }
 }

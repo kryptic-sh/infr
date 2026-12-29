@@ -1320,7 +1320,30 @@ fn emit_mixer(
         emit_kda(g, cx, &dn, kw, delta_strided_ok);
     } else if let MixerW::Mamba2(mw) = &lw.mixer {
         let scratch = m2.expect("Mamba2 layer declares Mamba2Scratch");
-        emit_mamba2(g, cx, &scratch, mw);
+        emit_mamba2(g, cx, &scratch, mw, cx.k_cache[cx.l], cx.v_cache[cx.l], sub);
+    } else if let MixerW::AttnMamba2(aw, mw) = &lw.mixer {
+        let scratch = AttnScratch {
+            qkvbuf,
+            k,
+            v,
+            qg,
+            k16,
+            v_ones,
+            q_positions,
+            fuse_qkv: fuse_qkv || has_disk_wqkv[cx.l],
+        };
+        emit_attention(g, cx, &scratch, layer, lw, aw, lin);
+        let m2_scratch = m2.expect("Mamba2 layer declares Mamba2Scratch");
+        let m2_out = m2_scratch
+            .out
+            .expect("AttnMamba2 layer declares Mamba2Scratch::out");
+        emit_mamba2(g, cx, &m2_scratch, mw, comp[cx.l][0], comp[cx.l][1], m2_out);
+        g.push(Op::Add {
+            a: sub,
+            b: m2_out,
+            dst: sub,
+            n: (batch * ne) as u32,
+        });
     } else if let MixerW::ShortConv(sw) = &lw.mixer {
         emit_shortconv(g, cx, sw);
     } else if let MixerW::Dsv4(mw) = &lw.mixer {

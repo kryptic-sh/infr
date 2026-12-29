@@ -186,13 +186,13 @@ pub(super) fn check_size_products(arch: &str, c: &Config) -> Result<()> {
             }
         }
     }
-    if c.nemotron_h && !size_fits(Some(c.mamba2_in_proj_dim())) {
+    if (c.nemotron_h || c.falcon_h1) && !size_fits(Some(c.mamba2_in_proj_dim())) {
         bail!(
             "{arch}: Mamba-2 in_proj width ({}) does not fit 32 bits",
             c.mamba2_in_proj_dim()
         );
     }
-    if c.nemotron_h {
+    if c.nemotron_h || c.falcon_h1 {
         let conv_hist = c.ssm_d_conv.saturating_sub(1);
         pair(
             ("ssm.conv_kernel", c.ssm_d_conv),

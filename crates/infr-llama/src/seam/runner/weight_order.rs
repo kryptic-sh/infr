@@ -52,7 +52,9 @@ pub(super) struct LoadCtx<'a> {
     pub(super) has_disk_wqkv: &'a [bool],
     pub(super) has_attn_gate: &'a [bool],
     pub(super) has_ssm_conv_bias: &'a [bool],
+    pub(super) has_ssm_norm: &'a [bool],
     pub(super) has_attn_out_bias: &'a [bool],
+    pub(super) has_ffn_gate_bias: &'a [bool],
     pub(super) has_ffn_up_bias: &'a [bool],
     pub(super) has_ffn_down_bias: &'a [bool],
     pub(super) has_latent_moe: &'a [bool],
@@ -81,7 +83,9 @@ pub(super) struct DeclareCtx<'a> {
     pub(super) has_disk_wqkv: &'a [bool],
     pub(super) has_attn_gate: &'a [bool],
     pub(super) has_ssm_conv_bias: &'a [bool],
+    pub(super) has_ssm_norm: &'a [bool],
     pub(super) has_attn_out_bias: &'a [bool],
+    pub(super) has_ffn_gate_bias: &'a [bool],
     pub(super) has_ffn_up_bias: &'a [bool],
     pub(super) has_ffn_down_bias: &'a [bool],
     pub(super) has_latent_moe: &'a [bool],
@@ -580,6 +584,10 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         }
     } else if c.is_delta_layer(l) {
         upload_delta_net(up, l)?;
+    } else if c.falcon_h1 {
+        upload_attn_projections(up, l)?;
+        upload_attn_norms_and_output(up, l)?;
+        upload_mamba2(up, l)?;
     } else if c.is_mamba2_layer(l) {
         upload_mamba2(up, l)?;
     } else if c.is_shortconv_layer(l) {
@@ -587,7 +595,9 @@ fn upload_layer(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     } else if !c.is_nemotron_ffn_layer(l) {
         upload_attn_projections(up, l)?;
     }
-    upload_attn_norms_and_output(up, l)?;
+    if !c.falcon_h1 {
+        upload_attn_norms_and_output(up, l)?;
+    }
     upload_pre_ffn_norms(up, l)?;
     upload_ffn(up, l)?;
     upload_post_ffn(up, l)?;
@@ -630,6 +640,11 @@ fn declare_layer(d: &mut Declarer<'_>, l: usize) -> LayerW {
         (MixerW::Kda(kda), hc)
     } else if c.is_delta_layer(l) {
         (MixerW::DeltaNet(declare_delta_net(d)), None)
+    } else if c.falcon_h1 {
+        (
+            MixerW::AttnMamba2(declare_attn(d, l), declare_mamba2(d, l)),
+            None,
+        )
     } else if c.is_mamba2_layer(l) {
         (MixerW::Mamba2(declare_mamba2(d, l)), None)
     } else if c.is_shortconv_layer(l) {
@@ -693,9 +708,11 @@ fn upload_pre_ffn_norms(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     }
     // qwen35 / qwen3next (on BOTH layer kinds), gpt-oss and seed_oss name their post-mixer/pre-FFN
     // norm `post_attention_norm.weight` (not `ffn_norm.weight`) — same role (`lw.ffn_norm`),
-    // different tensor name.
+    // different tensor name; falcon-h1 writes bare `ffn_norm` with no `.weight` suffix.
     let ffn_norm_name = if c.qwen35 || c.qwen3next || c.gpt_oss || c.seed_oss {
         "post_attention_norm.weight"
+    } else if c.falcon_h1 {
+        "ffn_norm"
     } else {
         "ffn_norm.weight"
     };
@@ -754,7 +771,7 @@ fn declare_nemotron_dense_ffn(d: &mut Declarer<'_>, l: usize) -> FfnW {
 }
 
 /// The dense gate/up (one concatenated `[2*nff, ne]` tensor under `fuse_gu`, see the comment at
-/// its definition) and down weights.
+/// its definition) and down weights, plus optional `ffn_{gate,up,down}.bias` vectors.
 fn upload_dense_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     if up.cx.fuse_gu {
         up.wload(&[&blk(l, "ffn_gate.weight"), &blk(l, "ffn_up.weight")])?;
@@ -762,20 +779,40 @@ fn upload_dense_ffn(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
         up.wload_layer(l, "ffn_gate.weight")?;
         up.wload_layer(l, "ffn_up.weight")?;
     }
-    up.wload_layer(l, "ffn_down.weight")
+    if up.cx.has_ffn_gate_bias[l] {
+        up.wload_layer(l, "ffn_gate.bias")?;
+    }
+    if up.cx.has_ffn_up_bias[l] {
+        up.wload_layer(l, "ffn_up.bias")?;
+    }
+    up.wload_layer(l, "ffn_down.weight")?;
+    if up.cx.has_ffn_down_bias[l] {
+        up.wload_layer(l, "ffn_down.bias")?;
+    }
+    Ok(())
 }
 
-fn declare_dense_ffn(d: &mut Declarer<'_>) -> FfnW {
+fn declare_dense_ffn(d: &mut Declarer<'_>, l: usize) -> FfnW {
     if d.cx.fuse_gu {
-        FfnW::DenseFused {
-            wgu: d.wpush(),
-            wdown: d.wpush(),
-        }
+        debug_assert!(!d.cx.has_ffn_gate_bias[l] && !d.cx.has_ffn_up_bias[l]);
+        let wgu = d.wpush();
+        let wdown = d.wpush();
+        let down_b = d.cx.has_ffn_down_bias[l].then(|| d.wpush());
+        FfnW::DenseFused { wgu, wdown, down_b }
     } else {
+        let wgate = d.wpush();
+        let wup = d.wpush();
+        let gate_b = d.cx.has_ffn_gate_bias[l].then(|| d.wpush());
+        let up_b = d.cx.has_ffn_up_bias[l].then(|| d.wpush());
+        let wdown = d.wpush();
+        let down_b = d.cx.has_ffn_down_bias[l].then(|| d.wpush());
         FfnW::Dense {
-            wgate: d.wpush(),
-            wup: d.wpush(),
-            wdown: d.wpush(),
+            wgate,
+            wup,
+            wdown,
+            gate_b,
+            up_b,
+            down_b,
         }
     }
 }
@@ -1066,7 +1103,7 @@ fn declare_ffn(d: &mut Declarer<'_>, l: usize) -> FfnW {
     } else if c.moe.is_some() && c.is_moe_layer(l) {
         declare_moe(d, l)
     } else {
-        declare_dense_ffn(d)
+        declare_dense_ffn(d, l)
     }
 }
 

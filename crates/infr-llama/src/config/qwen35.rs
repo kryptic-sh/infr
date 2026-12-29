@@ -180,17 +180,19 @@ impl ArchCtx<'_> {
             qwen4exp,
             qwen3next,
             nemotron_h,
+            falcon_h1,
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        // qwen35 / qwen4exp / qwen3next (gated-DeltaNet hybrid) and nemotron_h (Mamba-2 hybrid)
-        // extras. These metadata keys sit directly under `{arch}.*` (NOT `{arch}.attention.*`).
+        // qwen35 / qwen4exp / qwen3next (gated-DeltaNet hybrid) and nemotron_h / falcon-h1
+        // (Mamba-2 hybrid) extras. These metadata keys sit directly under `{arch}.*`
+        // (NOT `{arch}.attention.*`).
         let (ssm_d_conv, ssm_d_state, ssm_d_inner, ssm_n_group, ssm_dt_rank) =
-            if qwen35 || qwen4exp || qwen3next || nemotron_h {
+            if qwen35 || qwen4exp || qwen3next || nemotron_h || falcon_h1 {
                 let req = |k: &str| -> Result<usize> {
                     let key = mk(k);
                     let value = meta_u64(g, &key)?.with_context(|| format!("{} {k}", self.arch))?;
-                    if qwen4exp || qwen3next || nemotron_h {
+                    if qwen4exp || qwen3next || nemotron_h || falcon_h1 {
                         positive_model_dimension(&key, value)
                     } else {
                         model_number(&key, value)

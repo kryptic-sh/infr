@@ -1,6 +1,6 @@
 # Supported models
 
-The full matrix of all 46 `general.architecture` strings registered in
+The full matrix of all 47 `general.architecture` strings registered in
 [`crates/infr-llama/src/arch.rs`](../../crates/infr-llama/src/arch.rs) and their
 backend status against
 [`crates/infr-llama/src/seam/runner/refusals.rs`](../../crates/infr-llama/src/seam/runner/refusals.rs).
@@ -72,6 +72,7 @@ The chat template is read from each GGUF's own `tokenizer.chat_template`.
 | Moonshot Kimi-K3.1              | `kimi-k31`        | Synthetic | Synthetic    | Refused             | `kimi-k3` plus unroped DSA lightning indexer on full MLA layers (`attention.indexer.types` `full`/`shared` mask reuse) on CPU and Vulkan; synthetic files match llama.cpp on CPU and CPU on Vulkan; Metal and real-file checks open.                                                                                                                                                                                                                                                                                  |
 | NVIDIA Nemotron-H               | `nemotron_h`      | Synthetic | Synthetic    | Refused             | Hybrid Mamba-2 selective scan + NoPE GQA + ungated ReLU² dense FFN with skipped NextN blocks on CPU and Vulkan; synthetic files match llama.cpp on CPU and CPU on Vulkan; Metal and real-file checks open.                                                                                                                                                                                                                                                                                                            |
 | NVIDIA Nemotron-3               | `nemotron_h_moe`  | Synthetic | Synthetic    | Refused             | `nemotron_h` trunk with sigmoid MoE (optional latent bottleneck + ungated ReLU² shared expert) and skipped NextN blocks on CPU and Vulkan; synthetic files match llama.cpp on CPU and CPU on Vulkan; Metal and real-file checks open.                                                                                                                                                                                                                                                                                 |
+| TII Falcon-H1                   | `falcon-h1`       | Synthetic | Refused      | Refused             | Parallel Mamba-2 selective scan (`ssm_norm.weight` optional) + NEOX-RoPE GQA attention summed on shared `attn_norm`, bare `ffn_norm` (no `.weight` suffix), SwiGLU FFN with optional biases; synthetic files checked against llama.cpp on CPU; Vulkan and Metal refused pending GPU verification.                                                                                                                                                                                                                     |
 
 ## Fine-tunes and speculative decoding
 

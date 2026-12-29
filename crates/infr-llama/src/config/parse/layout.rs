@@ -290,6 +290,7 @@ impl ArchCtx<'_> {
             glm_dsa,
             mistral_large4,
             nemotron_h,
+            falcon_h1,
             qwen35,
             qwen3next,
             qwen4exp,
@@ -328,7 +329,8 @@ impl ArchCtx<'_> {
             || glm5_next
             || mistral_large4
             || kimi_linear
-            || kimi_k3)
+            || kimi_k3
+            || falcon_h1)
             && rms_eps.is_none()
         {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));

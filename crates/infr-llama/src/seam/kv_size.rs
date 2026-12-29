@@ -211,6 +211,20 @@ pub fn dsv4_comp_bufs(cfg: &Config, l: usize, want_ctx: usize, k_fmt: DType) -> 
         }
         return Vec::new();
     }
+    if cfg.falcon_h1 {
+        return vec![
+            Dsv4CompBuf {
+                dtype: DType::F32,
+                elems: (cfg.ssm_d_conv - 1) * cfg.q35_conv_channels(),
+                ring: true,
+            },
+            Dsv4CompBuf {
+                dtype: DType::F32,
+                elems: cfg.ssm_d_inner * cfg.ssm_d_state,
+                ring: true,
+            },
+        ];
+    }
     if !cfg.deepseek4 {
         return Vec::new();
     }

@@ -1,0 +1,75 @@
+# llama.cpp logits for the synthetic falcon-h1 (full) of synthetic_falcon_h1.rs at
+# the last position of its prompt, one per vocabulary id.
+# llama.cpp version: 1.2.0-dev (build 13368, commit 7b923e60af), on the CPU (`--device none`).
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+#   -p infr-llama --test synthetic_falcon_h1 -- --ignored \
+#   synthetic_falcon_h1_regenerate_llama_cpp_fixtures
+# which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
+#   --logits-output-dir <dir> --cache-type-k f32 --cache-type-v f32 --flash-attn off \
+#   --device none
+# infr CPU at generation: max |logit diff| 1.3113022e-6
+# tokens: 3 11 5 40 27 8 61 14 33 20
+-8.542746e-1
+4.433262e-1
+9.971272e-1
+1.3183098e0
+2.5609374e-1
+-4.809428e-1
+-1.0955412e0
+-5.646981e-1
+1.7318298e0
+-3.1769812e-1
+-2.2234973e-1
+6.418333e-1
+1.9103724e-1
+1.0406468e0
+-1.2075299e0
+5.8846906e-2
+1.2049896e0
+1.496277e0
+-1.9161e0
+6.258693e-1
+4.1287893e-1
+-5.159214e-3
+-4.270404e-1
+4.7267932e-1
+3.6948276e-1
+-6.256539e-1
+8.170033e-1
+9.183737e-1
+6.584192e-1
+1.1965423e0
+8.033777e-1
+-3.3895063e-1
+1.7141938e-1
+-8.866859e-1
+1.4345999e0
+-2.1769397e0
+1.5049137e0
+-1.187703e-1
+-1.4887986e0
+5.378028e-1
+-5.8221e-1
+-7.026161e-1
+9.463774e-1
+3.0306172e-1
+-2.7481347e-1
+-1.8875554e-1
+-2.9092944e-1
+6.0452145e-1
+-1.5812031e0
+-3.3365466e-2
+-1.7593005e-1
+1.1351055e-1
+-1.7642127e0
+1.4769654e0
+-6.362668e-1
+1.4652467e-1
+-1.1797291e0
+-2.163335e0
+3.2918978e-1
+-1.4143028e0
+1.3673974e0
+-1.5957078e0
+3.24646e-1
+1.4021189e0

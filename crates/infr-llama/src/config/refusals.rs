@@ -159,6 +159,14 @@ fn applied_weight_scales(arch: &str) -> Vec<&'static str> {
                 "ffn_down_shexp",
             ]);
         }
+        // `llama_model_falcon_h1::graph`: Mamba-2 (`ssm_in`, `ssm_out`), attention (`build_qkv`,
+        // `attn_output`), dense FFN (`ffn_up`, `ffn_gate`, `ffn_down`), and `output`.
+        arch::FALCON_H1 => {
+            add(&["ssm_in", "ssm_out"]);
+            add(&QKV_SCALES);
+            add(&["attn_output", "output"]);
+            add(&FFN_SCALES);
+        }
         // `llama_model_qwen3moe::graph`: build_qkv, build_attn(wo_s), build_moe_ffn(*_exps_s), output_s.
         arch::QWEN3_MOE => {
             add(&QKV_SCALES);
@@ -384,7 +392,7 @@ pub(super) fn refuse_unapplied_weight_scales(g: &Gguf, arch: &str, dual_moe: boo
 /// through `build_qkv` on the attention path infr runs for them: the loader takes
 /// `attn_q.bias` / `attn_k.bias` / `attn_v.bias` as optional, and `build_qkv` adds each one the
 /// file carries, whatever the arch. Qwen2/2.5 are the files that ship them.
-const QKV_BIAS_ARCHS: [&str; 24] = [
+const QKV_BIAS_ARCHS: [&str; 25] = [
     crate::arch::LLAMA,
     crate::arch::MISTRAL3,
     crate::arch::LLAMA4,
@@ -409,6 +417,7 @@ const QKV_BIAS_ARCHS: [&str; 24] = [
     crate::arch::STEP35,
     crate::arch::NEMOTRON_H,
     crate::arch::NEMOTRON_H_MOE,
+    crate::arch::FALCON_H1,
 ];
 
 pub(super) fn attn_output_biases(g: &Gguf, arch: &str, n_layer: usize) -> Result<bool> {

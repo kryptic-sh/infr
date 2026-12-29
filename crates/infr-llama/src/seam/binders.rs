@@ -235,10 +235,10 @@ pub(super) fn dense_multi_gpu_guard(cfg: &Config, label: &str) -> AResult<()> {
             "{label} supports dense models only; this is an MoE model — use INFR_EXPERT_PARALLEL"
         ));
     }
-    if cfg.has_recurrent_state() {
+    if cfg.has_recurrent_state() || cfg.falcon_h1 {
         return Err(anyhow!(
             "{label} does not support recurrent-state layers (qwen35 DeltaNet, LFM short \
-             convolution); their placement is a separate slice"
+             convolution, Falcon-H1 Mamba-2); their placement is a separate slice"
         ));
     }
     if cfg.n_embd_per_layer > 0 {

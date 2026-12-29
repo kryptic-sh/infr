@@ -1188,7 +1188,9 @@ fn build_model_graph_for_span(
     let has_disk_wqkv = vec![false; n];
     let has_attn_gate = vec![spec.cfg.lfm3; n];
     let has_ssm_conv_bias = vec![spec.cfg.nemotron_h; n];
+    let has_ssm_norm = vec![spec.cfg.nemotron_h || spec.cfg.falcon_h1; n];
     let has_attn_out_bias = vec![spec.cfg.attn_output_bias; n];
+    let has_ffn_gate_bias = vec![false; n];
     let has_ffn_up_bias = vec![false; n];
     let has_ffn_down_bias = vec![false; n];
     let has_latent_moe = vec![spec.cfg.moe_latent_size > 0; n];
@@ -1239,7 +1241,9 @@ fn build_model_graph_for_span(
         has_disk_wqkv: &has_disk_wqkv,
         has_attn_gate: &has_attn_gate,
         has_ssm_conv_bias: &has_ssm_conv_bias,
+        has_ssm_norm: &has_ssm_norm,
         has_attn_out_bias: &has_attn_out_bias,
+        has_ffn_gate_bias: &has_ffn_gate_bias,
         has_ffn_up_bias: &has_ffn_up_bias,
         has_ffn_down_bias: &has_ffn_down_bias,
         has_latent_moe: &has_latent_moe,

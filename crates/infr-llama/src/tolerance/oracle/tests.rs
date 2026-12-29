@@ -1147,21 +1147,145 @@ fn an_excluded_source_leaves_the_fingerprint_and_a_reference_source_changes_it()
     std::fs::remove_dir_all(&root).ok();
 }
 
-/// The split tolerance rows (`table/table_rows.rs`) are excluded from the fingerprint (and exist
-/// in the real tree), while `table.rs` (which keeps `FIRST_ROWS` and `MIN_TOP1_SCORED`) stays
-/// hashed.
+/// The split tolerance rows (`table/table_rows.rs`) and offset budgets (`offsets/budgets.rs`)
+/// are excluded from the fingerprint (and exist in the real tree), while `table.rs` (which keeps
+/// `FIRST_ROWS` and `MIN_TOP1_SCORED`) stays hashed.
 #[test]
 fn tolerance_rows_are_excluded_while_table_constants_stay_hashed() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let rows_rel = "infr-llama/src/tolerance/table/table_rows.rs";
+    let budgets_rel = "infr-llama/src/tolerance/offsets/budgets.rs";
     let table_rel = "infr-llama/src/tolerance/table.rs";
     assert!(super::fingerprint::is_excluded(rows_rel));
+    assert!(super::fingerprint::is_excluded(budgets_rel));
     assert!(!super::fingerprint::is_excluded(table_rel));
     assert!(crates.join(rows_rel).is_file(), "{rows_rel} missing");
+    assert!(crates.join(budgets_rel).is_file(), "{budgets_rel} missing");
     assert!(crates.join(table_rel).is_file(), "{table_rel} missing");
     let table_src = std::fs::read_to_string(crates.join(table_rel)).unwrap();
     assert!(table_src.contains("pub const FIRST_ROWS:"));
     assert!(table_src.contains("pub const MIN_TOP1_SCORED:"));
+}
+
+/// Every hand-tuned tolerance row and bound file (`table_rows.rs`, `shadow/bounds.rs`,
+/// `offsets/budgets.rs`, `known_defects/defects.rs`) is excluded from the fingerprint and
+/// unreachable from the reference-computing modules, so editing any limit leaves the fingerprint
+/// unchanged while editing a CPU reference, emulation, math, dequant, or graph source changes it.
+#[test]
+fn tolerance_row_and_bound_files_are_excluded_and_edits_keep_the_fingerprint() {
+    let real_crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let limit_files = [
+        "infr-llama/src/tolerance/table/table_rows.rs",
+        "infr-llama/src/tolerance/shadow/bounds.rs",
+        "infr-llama/src/tolerance/offsets/budgets.rs",
+        "infr-llama/src/tolerance/known_defects/defects.rs",
+    ];
+    let reference_files = [
+        "infr-llama/src/tolerance/oracle.rs",
+        "infr-llama/src/tolerance/emulated_runs.rs",
+        "infr-llama/src/tolerance/gate/reference.rs",
+        "infr-cpu/src/emulation.rs",
+        "infr-core/src/math.rs",
+        "infr-core/src/graph/op.rs",
+        "infr-gguf/src/dequant.rs",
+    ];
+
+    for rel in limit_files {
+        assert!(
+            super::fingerprint::is_excluded(rel),
+            "{rel} must be excluded from the reference cache fingerprint"
+        );
+        assert!(real_crates.join(rel).is_file(), "{rel} missing");
+    }
+    for rel in reference_files {
+        assert!(
+            !super::fingerprint::is_excluded(rel),
+            "{rel} must stay in the reference cache fingerprint"
+        );
+        assert!(real_crates.join(rel).is_file(), "{rel} missing");
+    }
+
+    // None of the reference-computing modules under `tolerance/` name any limit table or module.
+    let limit_tokens: Vec<String> = [
+        "TABLE",
+        "DEEP_TABLE",
+        "SHADOW_FLOORS",
+        "SHADOW_KL_MULTIPLE",
+        "BUDGETS",
+        "KNOWN_DEFECTS",
+        "table_rows",
+        "bounds",
+        "budgets",
+        "defects",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    for rel in [
+        "infr-llama/src/tolerance/oracle.rs",
+        "infr-llama/src/tolerance/oracle/cleanup.rs",
+        "infr-llama/src/tolerance/oracle/codec.rs",
+        "infr-llama/src/tolerance/oracle/query.rs",
+        "infr-llama/src/tolerance/oracle/weights_key.rs",
+        "infr-llama/src/tolerance/emulated_runs.rs",
+        "infr-llama/src/tolerance/gate/configs.rs",
+        "infr-llama/src/tolerance/gate/reference.rs",
+    ] {
+        let src = std::fs::read_to_string(real_crates.join(rel)).unwrap();
+        let hits = excluded_module_mentions(&src, &limit_tokens);
+        assert!(
+            hits.is_empty(),
+            "{rel} references a tolerance limit symbol or module: {hits:?}"
+        );
+    }
+
+    // Build a synthetic workspace holding the real contents of every limit file and reference
+    // file above, then verify edits to limit files keep the hash while edits to reference files
+    // change it.
+    let root = tmp_root("fp-limits");
+    let crates = root.join("crates");
+    std::fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+    std::fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
+    let crate_names = ["infr-core", "infr-cpu", "infr-gguf", "infr-llama"];
+    for krate in crate_names {
+        let src = crates.join(krate).join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            crates.join(krate).join("Cargo.toml"),
+            format!("[package]\nname = \"{krate}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(src.join("lib.rs"), "pub fn stub() {}\n").unwrap();
+    }
+    for rel in limit_files.into_iter().chain(reference_files) {
+        let dst = crates.join(rel);
+        std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        std::fs::copy(real_crates.join(rel), dst).unwrap();
+    }
+
+    let base = excluded_tree_hash(&root, &crates, &crate_names);
+    for rel in limit_files {
+        let p = crates.join(rel);
+        let orig = touch(&p);
+        assert_eq!(
+            excluded_tree_hash(&root, &crates, &crate_names),
+            base,
+            "editing limit file {rel} changed the fingerprint"
+        );
+        std::fs::write(&p, orig).unwrap();
+    }
+    for rel in reference_files {
+        let p = crates.join(rel);
+        let orig = touch(&p);
+        assert_ne!(
+            excluded_tree_hash(&root, &crates, &crate_names),
+            base,
+            "editing reference file {rel} did not change the fingerprint"
+        );
+        std::fs::write(&p, orig).unwrap();
+    }
+    assert_eq!(excluded_tree_hash(&root, &crates, &crate_names), base);
+    std::fs::remove_dir_all(&root).ok();
 }
 
 /// A stale [`EXCLUDED`](super::fingerprint::EXCLUDED) entry (a file renamed or deleted) would
@@ -1462,6 +1586,13 @@ fn nothing_on_the_reference_path_names_an_excluded_module() {
                 ".flat_map(|s| s.known_defects.stale_defects.iter().map(|d| d.summary()))",
                 ".filter_map(|r| r.shadow.as_ref())",
                 ".flat_map(|s| s.known_defects.unexpected_failures.iter().cloned())",
+            ],
+        ),
+        (
+            "tolerance/offsets.rs",
+            &[
+                "mod budgets;",
+                "pub use budgets::{BUDGETS, OffsetBudget, budget};",
             ],
         ),
         (

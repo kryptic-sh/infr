@@ -47,6 +47,11 @@ pub const EXCLUDED: &[(&str, &str)] = &[
          reference path never reads them",
     ),
     (
+        "infr-llama/src/tolerance/offsets/budgets.rs",
+        "the data-type offset budgets (BUDGETS) only judge offset reports; the reference path \
+         never reads them",
+    ),
+    (
         "infr-llama/src/tolerance/shadow.rs",
         "the shadow gate evaluates finished runs; ShadowClass::report_takes_order_floor only \
          decides which emulated SumOrders to request, each keyed by its own table fingerprint",

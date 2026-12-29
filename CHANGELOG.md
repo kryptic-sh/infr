@@ -438,6 +438,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Vulkan `mmq_wide` formats and Bonsai warp prefill tiles** — extended
+  `native_gemm_mmq_wide` to `Q4_0`, `IQ4_NL`, `IQ4_XS`, and `MXFP4` (`+15.5%`
+  on `Qwen3-0.6B-Q4_0` and `+17.2%` on `Qwen3-0.6B-IQ4_XS` `pp512` on Raphael
+  iGPU), added coopmat `A_GLOBAL` warp prefill tiles (`_ag`, `_n128_ag`,
+  `_sk_ag`, `_fa`, and fused `-DUSE_RES` `_res` twins) for Bonsai `Q1_0`,
+  `PQ1_0`, `TQ1_0`, and `PTQ1_0` plus `_res` builds for `Q2_0`/`PQ2_0`, and
+  added `radv-rdna3-q2-warp` (`2.19×–2.68×` on Bonsai `pp512` on RX 7900 XTX).
 - **Vulkan 4-bit KV inline decode replay and planar `Q8_0` / `IQ4_NL` in-flash
   prefill dequant** — added coalesced inline `IQ4_NL` KV decode
   (`attn_partial_ml_iq4_nl*_bda`), record-once decode replay for coupled `Q4_0`

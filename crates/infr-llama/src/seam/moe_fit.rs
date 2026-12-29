@@ -298,19 +298,44 @@ pub(super) fn moe_resident_load_held(
     cfg: &Config,
     ec: &EngineConfig,
 ) -> (u64, u64) {
-    let cost = vk.weight_load_cost();
-    let unpaged = unpaged_expert_layers(g, cfg);
-    let units = weight_upload_units_of(
+    let caps = vk.capabilities();
+    moe_resident_load_held_for(
         g,
         cfg,
         ec,
-        vk.capabilities().combined_gu,
-        vk.capabilities().exl3,
-        |name| !moe_bank_pages(name, cfg, &unpaged),
-    );
+        caps.combined_gu,
+        caps.exl3,
+        caps.embed_gather,
+        vk.weight_load_cost(),
+        vk.weight_overhead_bp(),
+        vk.vram().post_kv_reserve,
+    )
+}
+
+/// Pure arithmetic twin of [`moe_resident_load_held`], taking the backend capabilities and memory
+/// pricing explicitly so unit tests can exercise resident-VRAM accounting without a GPU.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the backend capability and memory-pricing inputs of moe_resident_load_held"
+)]
+pub(super) fn moe_resident_load_held_for(
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    combined_gu: bool,
+    exl3: infr_core::Exl3Weights,
+    embed_gather: bool,
+    cost: infr_vulkan::WeightLoadCost,
+    weight_overhead_bp: u32,
+    post_kv_reserve: u64,
+) -> (u64, u64) {
+    let unpaged = unpaged_expert_layers(g, cfg);
+    let units = weight_upload_units_for(g, cfg, ec, combined_gu, exl3, embed_gather, |name| {
+        !moe_bank_pages(name, cfg, &unpaged)
+    });
     (
-        with_preload_weight_overhead(weight_arena_floor(&units, cost), vk.weight_overhead_bp()),
-        staging_past_reserve(cost.staging, vk.vram().post_kv_reserve),
+        with_preload_weight_overhead(weight_arena_floor(&units, cost), weight_overhead_bp),
+        staging_past_reserve(cost.staging, post_kv_reserve),
     )
 }
 

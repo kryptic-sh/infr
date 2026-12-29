@@ -948,3 +948,85 @@ fn weight_arena_floor_is_a_lower_bound_on_first_fit() {
         }
     }
 }
+
+/// Gemma 3n / E2B's `per_layer_token_embd.weight` counts in `weight_upload_units_for` when
+/// on-device PLE gather (`gpu_ple_active`) is active, and is excluded when on-device gather is
+/// off (`ec.spec.gpu_embed = false` or `embed_gather = false`).
+#[test]
+fn host_gathered_ple_tables_follow_on_device_gather() {
+    use infr_testkit::gguf::{Fill, SyntheticModel, TempGguf, TensorSpec};
+    let tmp = TempGguf::write(
+        "e2b-upload-units",
+        &SyntheticModel {
+            meta: vec![],
+            tensors: vec![
+                TensorSpec::new("token_embd.weight", vec![256, 64], Fill::Quant(DType::Q4K)),
+                TensorSpec::new("output.weight", vec![256, 64], Fill::Quant(DType::Q4K)),
+                TensorSpec::new(
+                    "per_layer_token_embd.weight",
+                    vec![512, 64],
+                    Fill::Quant(DType::Q4K),
+                ),
+            ],
+        },
+    );
+    let g = Gguf::open(tmp.path()).expect("open E2B fixture");
+    let ple_bytes = g
+        .tensors()
+        .iter()
+        .find(|t| t.name == "per_layer_token_embd.weight")
+        .expect("ple tensor")
+        .nbytes as u64;
+    let cfg = Config {
+        n_layer: 2,
+        n_embd: 256,
+        n_embd_per_layer: 256,
+        vocab: 64,
+        ..Default::default()
+    };
+    let ec_on = EngineConfig::default();
+    let mut ec_off = EngineConfig::default();
+    ec_off.spec.gpu_embed = false;
+
+    let units_on = super::weight_upload_units_for(
+        &g,
+        &cfg,
+        &ec_on,
+        true,
+        infr_core::Exl3Weights::Refused,
+        true,
+        |_| true,
+    );
+    assert!(
+        units_on.contains(&ple_bytes),
+        "gpu_ple on must count per_layer_token_embd.weight ({ple_bytes}): {units_on:?}"
+    );
+
+    let units_env_off = super::weight_upload_units_for(
+        &g,
+        &cfg,
+        &ec_off,
+        true,
+        infr_core::Exl3Weights::Refused,
+        true,
+        |_| true,
+    );
+    assert!(
+        !units_env_off.contains(&ple_bytes),
+        "INFR_GPU_EMBED=0 must exclude per_layer_token_embd.weight: {units_env_off:?}"
+    );
+
+    let units_no_cap = super::weight_upload_units_for(
+        &g,
+        &cfg,
+        &ec_on,
+        true,
+        infr_core::Exl3Weights::Refused,
+        false,
+        |_| true,
+    );
+    assert!(
+        !units_no_cap.contains(&ple_bytes),
+        "embed_gather=false must exclude per_layer_token_embd.weight: {units_no_cap:?}"
+    );
+}

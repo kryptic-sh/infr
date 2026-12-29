@@ -1413,3 +1413,146 @@ fn synthetic_qwen4exp_vulkan_matches_cpu() {
         }
     }
 }
+
+/// CPU host paging (`paging.dram`) on a `qwen4exp` model with PLE pages the expert banks per
+/// expert while keeping `per_layer_token_embd.weight` off the pager, and yields bit-identical
+/// logits and generated token ids against mapped resident execution.
+#[test]
+fn synthetic_qwen4exp_ple_cpu_paged_experts_match_resident() {
+    const PAGED_EXPERT: usize = 64;
+    const PAGED_FF_EXP: usize = 64;
+    const LARGE_PLE_ROWS: usize = 16_384;
+    const N_GEN: usize = 4;
+
+    let mut model = qwen4exp_ple_model(DT_RANK_2X, DType::F32, DType::F32, Some(PLE_SCALE), false);
+    for (k, v) in &mut model.meta {
+        if k == &mk("expert_count") {
+            *v = Meta::U32(PAGED_EXPERT as u32);
+        } else if k == &mk("expert_feed_forward_length") {
+            *v = Meta::U32(PAGED_FF_EXP as u32);
+        }
+    }
+    for t in &mut model.tensors {
+        if t.name.ends_with("ffn_gate_inp.weight") {
+            t.shape = vec![NE, PAGED_EXPERT];
+        } else if t.name.ends_with("ffn_gate_exps.weight") || t.name.ends_with("ffn_up_exps.weight")
+        {
+            t.shape = vec![NE, PAGED_FF_EXP, PAGED_EXPERT];
+        } else if t.name.ends_with("ffn_down_exps.weight") {
+            t.shape = vec![PAGED_FF_EXP, NE, PAGED_EXPERT];
+        } else if t.name == "per_layer_token_embd.weight" {
+            t.shape = vec![PLE_DIM, LARGE_PLE_ROWS];
+        }
+    }
+
+    let tmp = TempGguf::write("q4e-ple-cpu-paged", &model);
+    let trace = std::env::temp_dir().join(format!(
+        "infr-q4e-ple-cpu-paged-{}.trace",
+        std::process::id()
+    ));
+    let load_cfg = |edit: &dyn Fn(&mut infr_llama::EngineConfig)| {
+        let mut ec = kv_config("f32");
+        ec.sampling.temp = 0.0;
+        ec.sampling.ignore_eos = true;
+        edit(&mut ec);
+        infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(ec))
+            .expect("synthetic qwen4exp PLE load")
+    };
+
+    let resident = load_cfg(&|_| {});
+    let paged = load_cfg(&|ec| {
+        ec.paging.dram = Some(infr_core::SizeSpec::Bytes(8 << 20));
+        ec.paging.trace = Some(trace.clone());
+    });
+
+    let want_logits = resident
+        .prefill_logits_cpu(PLE_PROMPT)
+        .expect("resident cpu prefill");
+    let got_logits = paged
+        .prefill_logits_cpu(PLE_PROMPT)
+        .expect("paged cpu prefill");
+    assert_eq!(
+        max_abs_diff(&want_logits, &got_logits),
+        0.0,
+        "CPU paged experts changed qwen4exp PLE prefill logits"
+    );
+
+    let want_ids = resident
+        .generate_cpu_ids(PLE_PROMPT, N_GEN, |_| {})
+        .expect("resident cpu generate");
+    let got_ids = paged
+        .generate_cpu_ids(PLE_PROMPT, N_GEN, |_| {})
+        .expect("paged cpu generate");
+    assert_eq!(want_ids.len(), N_GEN);
+    assert_eq!(
+        got_ids, want_ids,
+        "CPU paged experts diverged from resident generation"
+    );
+
+    let trace_bytes = std::fs::read(&trace).expect("read cpu pager trace");
+    std::fs::remove_file(&trace).expect("remove cpu pager trace");
+    let parsed = infr_core::pager::trace::parse(&trace_bytes[..]).expect("parse cpu pager trace");
+    assert!(
+        parsed
+            .pools
+            .iter()
+            .any(|p| p.label.starts_with("cpu expert")),
+        "expected an expert pool in CPU pager trace: {:?}",
+        parsed.pools.iter().map(|p| &p.label).collect::<Vec<_>>()
+    );
+    assert!(
+        parsed.pools.iter().all(|p| !p.label.contains("whole")),
+        "host-only per_layer_token_embd.weight must not enter CPU weight paging"
+    );
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn synthetic_qwen4exp_ple_vulkan_paged_experts_match_resident() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    const N_GEN: usize = 6;
+    for (label, model) in [
+        (
+            "ple-f32-split",
+            qwen4exp_ple_model(DT_RANK_3X, DType::F32, DType::F32, Some(PLE_SCALE), false),
+        ),
+        (
+            "ple-q8-iq4nl-merged",
+            qwen4exp_ple_model(DT_RANK_2X, DType::Q8_0, DType::Iq4Nl, Some(PLE_SCALE), true),
+        ),
+    ] {
+        let tmp = TempGguf::write(&format!("q4e-vk-paged-{label}"), &model);
+        let run = |cache: Option<u64>| {
+            let mut cfg = kv_config("f16");
+            cfg.sampling.temp = 0.0;
+            cfg.sampling.ignore_eos = true;
+            cfg.paging.cache = cache.map(infr_core::SizeSpec::Bytes);
+            cfg.kernels
+                .vulkan
+                .tune
+                .pin("deltanet.prefill_mode", "chunked");
+            let loaded =
+                infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg))
+                    .expect("synthetic qwen4exp PLE load");
+            let mut sess = loaded.vulkan_session(64).expect("vulkan session");
+            let ids = loaded
+                .generate_vulkan_session_ids(&mut sess, PLE_PROMPT, N_GEN, |_| {})
+                .expect("vulkan generate");
+            (ids, sess.paged_expert_layers())
+        };
+        let (resident_ids, resident_paged) = run(None);
+        let (paged_ids, paged_layers) = run(Some(1));
+        assert_eq!(resident_paged, 0, "{label}: resident reference paged");
+        assert_eq!(
+            paged_layers, N_LAYER,
+            "{label}: expected all {N_LAYER} expert layers paged, got {paged_layers}"
+        );
+        assert_eq!(resident_ids.len(), N_GEN);
+        assert_eq!(
+            paged_ids, resident_ids,
+            "{label}: Vulkan paged qwen4exp PLE diverged from resident"
+        );
+    }
+}

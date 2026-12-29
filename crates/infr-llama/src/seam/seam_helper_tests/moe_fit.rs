@@ -1100,3 +1100,214 @@ fn act_arena_grows_moe_expert_budget_at_32k() {
     let (_, scoped_act) = super::moe_kv_and_act_at(&cfg, &ec, ctx, ub, super::KvAlign::NONE);
     assert_eq!(scoped_act, act_arena);
 }
+
+/// Host-gathered `per_layer_token_embd.weight` (and `.scale`) are never uploaded to VRAM on
+/// `qwen4exp` (`qwen4_ple`) or `deepseek41` / `hy_v4_flash` (`dsv41_engram`), so
+/// `weight_upload_units_of` and `moe_resident_load_held_for` must exclude them: a large PLE
+/// table must not cause `moe_expert_budget` or `paged_fit_ctx` to refuse a card where the
+/// dense weights and paged expert floor fit.
+#[test]
+fn qwen4_ple_table_is_excluded_from_moe_resident_vram_fit() {
+    use infr_testkit::gguf::{Fill, SyntheticModel, TempGguf, TensorSpec};
+    const MIB: u64 = 1 << 20;
+
+    let base_tensors = vec![
+        TensorSpec::new("token_embd.weight", vec![64, 64], Fill::Rand(0.1)),
+        TensorSpec::new("output.weight", vec![64, 64], Fill::Rand(0.1)),
+        TensorSpec::new(
+            "blk.0.ffn_gate_exps.weight",
+            vec![64, 64, 16],
+            Fill::Rand(0.1),
+        ),
+        TensorSpec::new(
+            "blk.0.ffn_up_exps.weight",
+            vec![64, 64, 16],
+            Fill::Rand(0.1),
+        ),
+        TensorSpec::new(
+            "blk.0.ffn_down_exps.weight",
+            vec![64, 64, 16],
+            Fill::Rand(0.1),
+        ),
+    ];
+    let mut with_ple_tensors = base_tensors.clone();
+    // 64 MiB host-only PLE table + scalar scale, larger than the 48 MiB card budget below.
+    with_ple_tensors.push(TensorSpec::new(
+        "per_layer_token_embd.weight",
+        vec![64, 262_144],
+        Fill::Rand(0.1),
+    ));
+    with_ple_tensors.push(TensorSpec::new(
+        "per_layer_token_embd.scale",
+        vec![1],
+        Fill::Exact(vec![1.5]),
+    ));
+
+    let g_base = TempGguf::write(
+        "moe-q4-no-ple",
+        &SyntheticModel {
+            meta: vec![],
+            tensors: base_tensors,
+        },
+    );
+    let g_ple = TempGguf::write(
+        "moe-q4-with-ple",
+        &SyntheticModel {
+            meta: vec![],
+            tensors: with_ple_tensors,
+        },
+    );
+    let g_base = Gguf::open(g_base.path()).expect("open base gguf");
+    let g_ple = Gguf::open(g_ple.path()).expect("open ple gguf");
+
+    let cfg = Config {
+        n_layer: 1,
+        n_head: 4,
+        n_kv: 2,
+        head_dim: 16,
+        n_embd: 64,
+        n_ff: 64,
+        vocab: 64,
+        moe: Some(test_moe(16, 2, 64)),
+        qwen4_ple: Some(crate::config::Qwen4PleConfig {
+            layer: 0,
+            ngram_size: 2,
+            heads_per_ngram: 1,
+            head_count: 1,
+            head_dim: 64,
+            conv_kernel: 2,
+            eos_token_id: 2,
+            image_token_id: 2,
+            layer_multipliers: vec![1, 2],
+            head_offsets: vec![0],
+            head_vocab_sizes: vec![262_144],
+        }),
+        ..Default::default()
+    };
+    let ec = EngineConfig::default();
+    let unpaged = super::unpaged_expert_layers(&g_ple, &cfg);
+    assert!(unpaged.is_empty());
+
+    let units_base = super::weight_upload_units_of(
+        &g_base,
+        &cfg,
+        &ec,
+        true,
+        infr_core::Exl3Weights::Refused,
+        |name| !super::moe_bank_pages(name, &cfg, &unpaged),
+    );
+    let units_ple = super::weight_upload_units_of(
+        &g_ple,
+        &cfg,
+        &ec,
+        true,
+        infr_core::Exl3Weights::Refused,
+        |name| !super::moe_bank_pages(name, &cfg, &unpaged),
+    );
+    assert_eq!(units_ple, units_base);
+    assert_eq!(units_ple.iter().sum::<u64>(), 2 * 64 * 64 * 4);
+
+    // Same exclusion for `dsv41_engram`'s host-gathered `per_layer_token_embd.weight`.
+    let mut engram_cfg = Config {
+        qwen4_ple: None,
+        dsv41_engram: Some(crate::config::Dsv41EngramConfig {
+            layers: vec![0],
+            ngram_size: 2,
+            heads_per_ngram: 1,
+            head_count: 1,
+            head_dim: 64,
+            pad_token_id: 0,
+            token_map: vec![0; 64],
+            layer_multipliers: vec![1, 2],
+            head_offsets: vec![0],
+            head_vocab_sizes: vec![262_144],
+        }),
+        ..cfg.clone()
+    };
+    let units_engram = super::weight_upload_units_of(
+        &g_ple,
+        &engram_cfg,
+        &ec,
+        true,
+        infr_core::Exl3Weights::Refused,
+        |name| !super::moe_bank_pages(name, &engram_cfg, &unpaged),
+    );
+    assert!(
+        !units_engram.contains(&(64 * 262_144 * 4)),
+        "dsv41_engram must exclude per_layer_token_embd.weight: {units_engram:?}"
+    );
+    engram_cfg.dsv41_engram = None;
+
+    let cost = infr_vulkan::WeightLoadCost {
+        align: 256,
+        block_min: MIB,
+        staging: 0,
+    };
+    let bp = infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP;
+    let held_base = super::moe_resident_load_held_for(
+        &g_base,
+        &cfg,
+        &ec,
+        true,
+        infr_core::Exl3Weights::Refused,
+        true,
+        cost,
+        bp,
+        0,
+    );
+    let held_ple = super::moe_resident_load_held_for(
+        &g_ple,
+        &cfg,
+        &ec,
+        true,
+        infr_core::Exl3Weights::Refused,
+        true,
+        cost,
+        bp,
+        0,
+    );
+    assert_eq!(held_ple, held_base);
+
+    // 48 MiB card budget: smaller than the 64 MiB host PLE table, while fitting resident dense
+    // weights + pager floor (768 KiB) + KV + activations at >= MIN_SESSION_CTX.
+    let vram = infr_vulkan::VramInfo {
+        total: 48 * MIB,
+        available: 48 * MIB,
+        live: true,
+        uma: false,
+        guard_headroom: 0,
+        post_kv_reserve: 0,
+        ..Default::default()
+    };
+    let (resident, staging) = held_ple;
+    let (kv, act) =
+        super::moe_kv_and_act_at(&cfg, &ec, super::MIN_SESSION_CTX, 64, super::KvAlign::NONE);
+    let budget = super::moe_expert_budget(&vram, resident, staging, kv, act)
+        .expect("small VRAM budget must accept qwen4exp when PLE stays on host");
+    let floor = super::moe_page_floor(&g_ple, &cfg).expect("pageable expert banks");
+    assert!(
+        budget >= floor,
+        "expert budget {budget} < pager floor {floor}"
+    );
+    assert_eq!(
+        super::moe_expert_budget(&vram, resident + 64 * MIB, staging, kv, act),
+        None,
+        "charging the 64 MiB PLE table to resident VRAM would falsely refuse the card"
+    );
+
+    let paged_held = resident + super::with_preload_weight_overhead(floor, bp) + staging;
+    let fit = super::paged_fit_ctx(
+        &cfg,
+        &ec,
+        paged_held,
+        &vram,
+        super::KvAlign::NONE,
+        DType::F16,
+        DType::F16,
+    )
+    .expect("attention model");
+    assert!(
+        fit >= super::MIN_SESSION_CTX,
+        "paged fit {fit} < MIN_SESSION_CTX"
+    );
+}

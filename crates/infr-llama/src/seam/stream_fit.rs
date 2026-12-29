@@ -538,6 +538,7 @@ pub fn dense_stream_max_slot(pools: &[(DType, usize, usize)]) -> u64 {
 /// concatenated ([`runner::fuse_qkv_decision`], [`runner::fuse_gu_decision`]). Not covered: the
 /// tensors the runner widens to f32 by name count at their file size, and the small ones-vectors
 /// some architectures upload count not at all.
+#[cfg(test)]
 pub fn weight_upload_units(
     g: &Gguf,
     cfg: &Config,
@@ -548,8 +549,32 @@ pub fn weight_upload_units(
     weight_upload_units_of(g, cfg, ec, combined_gu, exl3, |_| true)
 }
 
+/// Whether `name` is a per-layer embedding tensor that stays on the host (never uploaded to
+/// VRAM): `qwen4exp` (`qwen4_ple`) and `deepseek41` / `hy_v4_flash` (`dsv41_engram`) always gather
+/// `per_layer_token_embd.weight` lazily on the host (and `qwen4exp` reads `.scale` on the host),
+/// while Gemma 3n / Gemma 4 E2B (`has_per_layer_tok_embd`) leaves `per_layer_token_embd.weight`
+/// on the host whenever [`runner::gpu_ple_active`] is `false`.
+fn is_host_gathered_ple(
+    name: &str,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    embed_gather: bool,
+) -> bool {
+    match name {
+        "per_layer_token_embd.weight" => {
+            (cfg.qwen4_ple.is_some() || cfg.dsv41_engram.is_some() || cfg.has_per_layer_tok_embd())
+                && !runner::gpu_ple_active(cfg, ec, g, embed_gather)
+        }
+        "per_layer_token_embd.scale" => cfg.qwen4_ple.is_some(),
+        _ => false,
+    }
+}
+
 /// [`weight_upload_units`] of the tensors whose names `keep` accepts: the units a load that
-/// uploads only those makes, such as the weights a streamed session keeps resident.
+/// uploads only those makes, such as the weights a streamed session keeps resident. Excludes
+/// host-gathered per-layer embedding tables (`is_host_gathered_ple`).
+#[cfg(test)]
 pub fn weight_upload_units_of(
     g: &Gguf,
     cfg: &Config,
@@ -558,12 +583,29 @@ pub fn weight_upload_units_of(
     exl3: infr_core::Exl3Weights,
     keep: impl Fn(&str) -> bool,
 ) -> Vec<u64> {
+    weight_upload_units_for(g, cfg, ec, combined_gu, exl3, true, keep)
+}
+
+/// [`weight_upload_units_of`] with explicit `embed_gather` device capability, used by the
+/// backend-aware fit helpers ([`resident_load_held`], [`dense_stream_resident_held`],
+/// [`moe_resident_load_held`](super::moe_fit::moe_resident_load_held)).
+pub(super) fn weight_upload_units_for(
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    combined_gu: bool,
+    exl3: infr_core::Exl3Weights,
+    embed_gather: bool,
+    keep: impl Fn(&str) -> bool,
+) -> Vec<u64> {
     let fuse_qkv = runner::fuse_qkv_decision(combined_gu, g, cfg, ec);
     // The runner uploads native EXL3 linears unfused (each has its own rotation signs).
     let native = exl3 == infr_core::Exl3Weights::Native && !g.exl3_weights().is_empty();
     let fuse_gu = runner::fuse_gu_decision(combined_gu, g, cfg) && !native;
     let shexp_wgu = runner::shexp_wgu_decision(combined_gu, g, cfg) && !native;
-    upload_units_of_tensors(g.tensors(), fuse_qkv, fuse_gu, shexp_wgu, exl3, keep)
+    upload_units_of_tensors(g.tensors(), fuse_qkv, fuse_gu, shexp_wgu, exl3, |name| {
+        keep(name) && !is_host_gathered_ple(name, g, cfg, ec, embed_gather)
+    })
 }
 
 /// [`weight_upload_units_of`] over `tensors`, given the fusion decisions: the pricing itself, with
@@ -613,9 +655,10 @@ pub(super) fn upload_units_of_tensors(
 /// sharing blocks, of which there are never fewer than their rounded total fills. A LOWER bound
 /// on what the arena commits for the units it is given, whatever order they arrive in: first-fit
 /// can strand a block's tail and open more blocks, never fewer. The units themselves
-/// ([`weight_upload_units`]) can include tensors a run never uploads — `token_embd` when the GPU
-/// embedding gather is off on an untied model, gemma-4 E2B's `per_layer_token_embd` when its
-/// on-device gather is off — which over-counts those, the safe direction for a fit.
+/// ([`weight_upload_units`]) can include `token_embd` when the GPU embedding gather is off on an
+/// untied model, which over-counts it, the safe direction for a fit. Host-gathered per-layer
+/// embedding tables (`qwen4_ple`, `dsv41_engram`, and gemma-4 E2B when its on-device gather is
+/// off) are excluded by [`weight_upload_units_of`].
 pub fn weight_arena_floor(units: &[u64], cost: infr_vulkan::WeightLoadCost) -> u64 {
     let (mut whole, mut shared) = (0u64, 0u64);
     for &unit in units {
@@ -678,12 +721,15 @@ pub fn resident_load_held(
     ec: &EngineConfig,
 ) -> (u64, u64) {
     let cost = vk.weight_load_cost();
-    let units = weight_upload_units(
+    let caps = vk.capabilities();
+    let units = weight_upload_units_for(
         g,
         cfg,
         ec,
-        vk.capabilities().combined_gu,
-        vk.capabilities().exl3,
+        caps.combined_gu,
+        caps.exl3,
+        caps.embed_gather,
+        |_| true,
     );
     (
         with_preload_weight_overhead(weight_arena_floor(&units, cost), vk.weight_overhead_bp()),
@@ -711,12 +757,14 @@ pub(super) fn dense_stream_resident_held(
         .flat_map(|grp| grp.comps.iter().map(String::as_str))
         .collect();
     let cost = vk.weight_load_cost();
-    let units = weight_upload_units_of(
+    let caps = vk.capabilities();
+    let units = weight_upload_units_for(
         g,
         cfg,
         ec,
-        vk.capabilities().combined_gu,
-        vk.capabilities().exl3,
+        caps.combined_gu,
+        caps.exl3,
+        caps.embed_gather,
         |name| !streamed.contains(name),
     );
     (

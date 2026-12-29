@@ -124,6 +124,8 @@ pub(crate) use kv_spill::{
 use kv_spill::{ForkSource, reclamp_ctx_with_host, refuse_unhostable_forks_with_host};
 #[cfg(test)]
 pub(crate) use kv_spill::{LiveCtx, refuse_unpriced_kv};
+#[cfg(test)]
+use moe_fit::moe_resident_load_held_for;
 use moe_fit::{
     exps_layer, is_expert_bank, moe_pool_blocks, moe_pool_slots, moe_resident_load_held,
     moe_role_of, paged_bank, staging_ring_vram_charge, unpaged_expert_bytes, unpaged_expert_layers,
@@ -160,22 +162,21 @@ use placement::{
     VRAM_SETTLE_STEP, backend_chunk_scope, pin_host_tier, pin_ubatch, repin_ubatch_lower,
     settle_vram_reading,
 };
-use stream_fit::dense_stream_resident_held;
 #[cfg(test)]
 pub(crate) use stream_fit::{
     DenseStreamGroup, PRELOAD_WEIGHT_OVERHEAD_DENOM, dense_placement_fits, dense_resident_need,
-    dense_stream_fit_rung, preload_weight_overhead, weight_upload_units,
+    dense_stream_fit_rung, preload_weight_overhead, weight_upload_units, weight_upload_units_of,
 };
 pub(crate) use stream_fit::{
     dense_resident_fits, dense_resident_rung, dense_stream_budget_at, dense_stream_fit_ctx,
     dense_stream_floor, dense_stream_groups, dense_stream_load_held, dense_stream_max_slot,
     dense_stream_plan, dense_stream_pool_slots, dense_stream_pools, dense_stream_spill_budget_at,
     net_of_preload_weight_overhead, pin_streamed_fit_rung, placement_ring, resident_load_held,
-    stream_layer_major_bytes, weight_arena_floor, weight_upload_units_of,
-    with_preload_weight_overhead,
+    stream_layer_major_bytes, weight_arena_floor, with_preload_weight_overhead,
 };
 #[cfg(test)]
 use stream_fit::{dense_stream_floor_slots, upload_units_of_tensors};
+use stream_fit::{dense_stream_resident_held, weight_upload_units_for};
 pub use verify::{TargetTapSpec, TargetTaps, VerifyOutput};
 pub(crate) use verify::{
     prefill_logits_cpu_session, prefill_logits_vulkan_session, verify_dense_cpu,

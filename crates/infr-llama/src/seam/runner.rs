@@ -60,6 +60,7 @@ use infr_gguf::Gguf;
 use refusals::{refuse_dsv4_compressed_on_gpu, refuse_dsv4_shapes};
 pub use refusals::{refuse_unimplemented_arch, refuse_unimplemented_arch_on};
 use session_init::{InitCtx, init_session, session_stable};
+pub(super) use setup::gpu_ple_active;
 use setup::{HostFeed, ModelDims, Sampling, host_feed, model_dims, reply_room, settle_sampling};
 use slot_start::{SlotStartCtx, settle_start};
 use text_diffusion::{TextDiffusionCtx, text_diffusion_forward};

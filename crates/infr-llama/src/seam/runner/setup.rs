@@ -81,13 +81,44 @@ pub(super) struct HostFeed {
     pub(super) gpu_ple: bool,
 }
 
+/// Whether the runner uploads `token_embd.weight` and runs `Op::EmbedGather` on it.
+fn gpu_embed_active(c: &Config, ec: &EngineConfig, g: &Gguf, embed_gather: bool) -> bool {
+    embed_gather
+        && c.n_embd.is_multiple_of(32)
+        && g.tensors()
+            .iter()
+            .find(|t| t.name == "token_embd.weight")
+            .is_some_and(|t| infr_core::tensor::embed_gather_supported(t.dtype))
+        && ec.spec.gpu_embed
+}
+
+/// Whether the runner uploads `per_layer_token_embd.weight` to VRAM and gathers rows on-device.
+/// Only Gemma 3n / Gemma 4 E2B (`Config::has_per_layer_tok_embd`) uses an on-device PLE table;
+/// `qwen4exp` (`qwen4_ple`) and `deepseek41` / `hy_v4_flash` (`dsv41_engram`) always gather lazily
+/// from host memory, and E2B stays on the host whenever on-device embed gather is off, the
+/// per-layer width is not 32-aligned, or its dtype has no `EmbedGather` kernel.
+pub(in crate::seam) fn gpu_ple_active(
+    c: &Config,
+    ec: &EngineConfig,
+    g: &Gguf,
+    embed_gather: bool,
+) -> bool {
+    gpu_embed_active(c, ec, g, embed_gather)
+        && c.has_per_layer_tok_embd()
+        && (c.n_layer * c.n_embd_per_layer).is_multiple_of(32)
+        && g.tensors()
+            .iter()
+            .find(|t| t.name == "per_layer_token_embd.weight")
+            .is_some_and(|t| infr_core::tensor::embed_gather_supported(t.dtype))
+}
+
 pub(super) fn host_feed(
     c: &Config,
     ec: &EngineConfig,
     g: &Gguf,
     caps: &Capabilities,
-    e2b: bool,
-    npl: usize,
+    _e2b: bool,
+    _npl: usize,
 ) -> HostFeed {
     // GPU embed gather (Op::EmbedGather): the host feeds token IDS (4 bytes each) and
     // the device gathers+dequantizes the embedding rows from the resident quantized table —
@@ -96,13 +127,7 @@ pub(super) fn host_feed(
     // already-uploaded lm_head buffer (same tensor); untied models upload token_embd once more
     // (extra VRAM = its on-disk size). INFR_GPU_EMBED=0 forces the host path (A/B).
     let untied_lm = g.tensors().iter().any(|t| t.name == "output.weight");
-    let gpu_embed = caps.embed_gather
-        && c.n_embd.is_multiple_of(32)
-        && g.tensors()
-            .iter()
-            .find(|t| t.name == "token_embd.weight")
-            .is_some_and(|t| infr_core::tensor::embed_gather_supported(t.dtype))
-        && ec.spec.gpu_embed;
+    let gpu_embed = gpu_embed_active(c, ec, g, caps.embed_gather);
     // DeepSeek V4 hash-routed MoE: `build_graph` declares the token-id Input for its
     // `Op::GatherI32` selection gathers even when `gpu_embed` is false, so the decode loop uploads
     // the id and the binder binds it under this flag too. Mirrors `declare_inputs`'s
@@ -112,13 +137,7 @@ pub(super) fn host_feed(
     // Op::EmbedGather, table = per_layer_token_embd, scale = sqrt(npl)) — the last host-side
     // per-token gather. Costs the quantized table's on-disk size in VRAM (uploaded once);
     // unlocks the chained decode for E2B (its host ipl gather was the stale-rows blocker).
-    let gpu_ple = gpu_embed
-        && e2b
-        && (c.n_layer * npl).is_multiple_of(32)
-        && g.tensors()
-            .iter()
-            .find(|t| t.name == "per_layer_token_embd.weight")
-            .is_some_and(|t| infr_core::tensor::embed_gather_supported(t.dtype));
+    let gpu_ple = gpu_ple_active(c, ec, g, caps.embed_gather);
     HostFeed {
         untied_lm,
         gpu_embed,

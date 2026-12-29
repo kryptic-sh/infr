@@ -2,7 +2,7 @@
 
 use super::super::*;
 use crate::sampling::{RequestCtx, Sampler, abort_requested, sample_logits};
-use crate::seam::VerifyOutput;
+use crate::seam::{TargetTapSpec, TargetTaps, VerifyOutput};
 #[cfg(target_os = "macos")]
 use infr_core::backend::Backend;
 
@@ -55,6 +55,25 @@ pub trait SpecTarget {
         req: Option<&RequestCtx>,
     ) -> Result<(Option<u32>, f64)>;
 
+    /// Prefill `prompt` with optional intermediate target tap extraction for specialized drafters.
+    /// When `tap_spec.is_empty()`, delegates directly to [`prefill_first_token`](Self::prefill_first_token).
+    fn prefill_first_token_with_taps(
+        &mut self,
+        prompt: &[u32],
+        sampler: Sampler,
+        rng: &mut u64,
+        tap_spec: &TargetTapSpec,
+        req: Option<&RequestCtx>,
+    ) -> Result<(Option<u32>, f64, TargetTaps)> {
+        if !tap_spec.is_empty() {
+            return Err(anyhow!(
+                "speculative target does not support intermediate tap extraction"
+            ));
+        }
+        let (tok, secs) = self.prefill_first_token(prompt, sampler, rng, req)?;
+        Ok((tok, secs, TargetTaps::default()))
+    }
+
     /// Run one batched verify forward over `feed`'s un-cached suffix.
     ///
     /// When `want_ids` is true and the backend supports multi-row device argmax, `VerifyOutput::ids`
@@ -65,6 +84,23 @@ pub trait SpecTarget {
         want_ids: bool,
         req: Option<&RequestCtx>,
     ) -> Result<VerifyOutput>;
+
+    /// Run one batched verify forward with optional intermediate target tap extraction.
+    /// When `tap_spec.is_empty()`, delegates directly to [`verify_suffix`](Self::verify_suffix).
+    fn verify_suffix_with_taps(
+        &mut self,
+        feed: &[u32],
+        want_ids: bool,
+        tap_spec: &TargetTapSpec,
+        req: Option<&RequestCtx>,
+    ) -> Result<VerifyOutput> {
+        if !tap_spec.is_empty() {
+            return Err(anyhow!(
+                "speculative target does not support intermediate tap extraction"
+            ));
+        }
+        self.verify_suffix(feed, want_ids, req)
+    }
 
     /// Roll back rejected tail rows after a partial or zero-accept verify round so the next round
     /// resumes cleanly from `committed_len` (or from the pre-verify recurrent snapshot).
@@ -162,6 +198,58 @@ impl SpecTarget for CpuSpecTarget<'_> {
         Ok((Some(tok), prompt_secs))
     }
 
+    fn prefill_first_token_with_taps(
+        &mut self,
+        prompt: &[u32],
+        sampler: Sampler,
+        rng: &mut u64,
+        tap_spec: &TargetTapSpec,
+        req: Option<&RequestCtx>,
+    ) -> Result<(Option<u32>, f64, TargetTaps)> {
+        if tap_spec.is_empty() {
+            let (tok, secs) = self.prefill_first_token(prompt, sampler, rng, req)?;
+            return Ok((tok, secs, TargetTaps::default()));
+        }
+        if let Some(kv) = self.session.pool.slots[self.slot].as_mut()
+            && kv.cached_len() > 0
+        {
+            kv.reset();
+        }
+        let cancel_req = req.map(RequestCtx::cancel_only);
+        let t0 = std::time::Instant::now();
+        let res = self.model.with_cpu(|res| {
+            crate::seam::verify_dense_cpu_session_with_taps(
+                res,
+                &self.model.gguf,
+                &self.model.cfg,
+                &self.model.ecfg,
+                self.model.embd(),
+                self.model.per_layer_embd.as_ref(),
+                prompt,
+                &mut self.session.pool.slots[self.slot],
+                self.want_ctx,
+                false,
+                tap_spec,
+                cancel_req.as_ref(),
+            )
+        });
+        let prompt_secs = t0.elapsed().as_secs_f64();
+        let vout = match res {
+            Ok(v) => v,
+            Err(e) if is_cancel_err(&e, req) => {
+                return Ok((None, prompt_secs, TargetTaps::default()));
+            }
+            Err(e) => return Err(e),
+        };
+        let vocab = self.model.cfg.vocab;
+        if abort_requested(req) || vout.logits.len() < vocab {
+            return Ok((None, prompt_secs, vout.taps));
+        }
+        let last_logits = &vout.logits[vout.logits.len() - vocab..];
+        let tok = sample_logits(last_logits, sampler, rng);
+        Ok((Some(tok), prompt_secs, vout.taps))
+    }
+
     fn verify_suffix(
         &mut self,
         feed: &[u32],
@@ -186,6 +274,37 @@ impl SpecTarget for CpuSpecTarget<'_> {
                 &mut self.session.pool.slots[self.slot],
                 self.want_ctx,
                 want_ids,
+                cancel_req.as_ref(),
+            )
+        })
+    }
+
+    fn verify_suffix_with_taps(
+        &mut self,
+        feed: &[u32],
+        want_ids: bool,
+        tap_spec: &TargetTapSpec,
+        req: Option<&RequestCtx>,
+    ) -> Result<VerifyOutput> {
+        let cancel_req = req.map(RequestCtx::cancel_only);
+        self.model.with_cpu(|res| {
+            if self.model.cfg.has_unrewindable_state()
+                && let Some(kv) = self.session.pool.slots[self.slot].as_mut()
+            {
+                kv.mtp_snapshot_delta(&res.be, &self.model.cfg)?;
+            }
+            crate::seam::verify_dense_cpu_session_with_taps(
+                res,
+                &self.model.gguf,
+                &self.model.cfg,
+                &self.model.ecfg,
+                self.model.embd(),
+                self.model.per_layer_embd.as_ref(),
+                feed,
+                &mut self.session.pool.slots[self.slot],
+                self.want_ctx,
+                want_ids,
+                tap_spec,
                 cancel_req.as_ref(),
             )
         })
@@ -283,6 +402,59 @@ impl SpecTarget for VulkanSpecTarget<'_> {
         Ok((Some(tok), prompt_secs))
     }
 
+    fn prefill_first_token_with_taps(
+        &mut self,
+        prompt: &[u32],
+        sampler: Sampler,
+        rng: &mut u64,
+        tap_spec: &TargetTapSpec,
+        req: Option<&RequestCtx>,
+    ) -> Result<(Option<u32>, f64, TargetTaps)> {
+        if tap_spec.is_empty() {
+            let (tok, secs) = self.prefill_first_token(prompt, sampler, rng, req)?;
+            return Ok((tok, secs, TargetTaps::default()));
+        }
+        if let Some(kv) = self.session.pool.slots[self.slot].as_mut()
+            && kv.cached_len() > 0
+        {
+            kv.reset();
+        }
+        let cancel_req = req.map(RequestCtx::cancel_only);
+        let t0 = std::time::Instant::now();
+        let max_ctx = self.session.max_ctx;
+        let _scope = crate::seam::PlacementScope::enter(self.session.pins().clone());
+        let res = crate::seam::verify_dense_vulkan_session_with_taps(
+            &self.session.be,
+            &self.model.gguf,
+            &self.model.cfg,
+            &self.session.cfg,
+            self.model.embd(),
+            self.model.per_layer_embd.as_ref(),
+            prompt,
+            &mut self.session.pool.slots[self.slot],
+            max_ctx,
+            false,
+            tap_spec,
+            cancel_req.as_ref(),
+        );
+        self.session.refresh_max_ctx(self.slot);
+        let prompt_secs = t0.elapsed().as_secs_f64();
+        let vout = match res {
+            Ok(v) => v,
+            Err(e) if is_cancel_err(&e, req) => {
+                return Ok((None, prompt_secs, TargetTaps::default()));
+            }
+            Err(e) => return Err(e),
+        };
+        let vocab = self.model.cfg.vocab;
+        if abort_requested(req) || vout.logits.len() < vocab {
+            return Ok((None, prompt_secs, vout.taps));
+        }
+        let last_logits = &vout.logits[vout.logits.len() - vocab..];
+        let tok = sample_logits(last_logits, sampler, rng);
+        Ok((Some(tok), prompt_secs, vout.taps))
+    }
+
     fn verify_suffix(
         &mut self,
         feed: &[u32],
@@ -308,6 +480,39 @@ impl SpecTarget for VulkanSpecTarget<'_> {
             &mut self.session.pool.slots[self.slot],
             max_ctx,
             want_ids,
+            cancel_req.as_ref(),
+        );
+        self.session.refresh_max_ctx(self.slot);
+        res
+    }
+
+    fn verify_suffix_with_taps(
+        &mut self,
+        feed: &[u32],
+        want_ids: bool,
+        tap_spec: &TargetTapSpec,
+        req: Option<&RequestCtx>,
+    ) -> Result<VerifyOutput> {
+        let cancel_req = req.map(RequestCtx::cancel_only);
+        let max_ctx = self.session.max_ctx;
+        let _scope = crate::seam::PlacementScope::enter(self.session.pins().clone());
+        if self.model.cfg.has_unrewindable_state()
+            && let Some(kv) = self.session.pool.slots[self.slot].as_mut()
+        {
+            kv.mtp_snapshot_delta(&self.session.be, &self.model.cfg)?;
+        }
+        let res = crate::seam::verify_dense_vulkan_session_with_taps(
+            &self.session.be,
+            &self.model.gguf,
+            &self.model.cfg,
+            &self.session.cfg,
+            self.model.embd(),
+            self.model.per_layer_embd.as_ref(),
+            feed,
+            &mut self.session.pool.slots[self.slot],
+            max_ctx,
+            want_ids,
+            tap_spec,
             cancel_req.as_ref(),
         );
         self.session.refresh_max_ctx(self.slot);
@@ -405,6 +610,58 @@ impl SpecTarget for MetalSpecTarget<'_> {
         Ok((Some(tok), prompt_secs))
     }
 
+    fn prefill_first_token_with_taps(
+        &mut self,
+        prompt: &[u32],
+        sampler: Sampler,
+        rng: &mut u64,
+        tap_spec: &TargetTapSpec,
+        req: Option<&RequestCtx>,
+    ) -> Result<(Option<u32>, f64, TargetTaps)> {
+        if tap_spec.is_empty() {
+            let (tok, secs) = self.prefill_first_token(prompt, sampler, rng, req)?;
+            return Ok((tok, secs, TargetTaps::default()));
+        }
+        if let Some(kv) = self.session.pool.slots[self.slot].as_mut()
+            && kv.cached_len() > 0
+        {
+            kv.reset();
+        }
+        let cancel_req = req.map(RequestCtx::cancel_only);
+        let t0 = std::time::Instant::now();
+        let max_ctx = self.session.max_ctx;
+        let res = crate::seam::verify_dense_metal_session_with_taps(
+            &self.session.be,
+            &self.model.gguf,
+            &self.model.cfg,
+            &self.session.cfg,
+            self.model.embd(),
+            self.model.per_layer_embd.as_ref(),
+            prompt,
+            &mut self.session.pool.slots[self.slot],
+            max_ctx,
+            false,
+            tap_spec,
+            cancel_req.as_ref(),
+        );
+        self.session.refresh_max_ctx(self.slot);
+        let prompt_secs = t0.elapsed().as_secs_f64();
+        let vout = match res {
+            Ok(v) => v,
+            Err(e) if is_cancel_err(&e, req) => {
+                return Ok((None, prompt_secs, TargetTaps::default()));
+            }
+            Err(e) => return Err(e),
+        };
+        let vocab = self.model.cfg.vocab;
+        if abort_requested(req) || vout.logits.len() < vocab {
+            return Ok((None, prompt_secs, vout.taps));
+        }
+        let last_logits = &vout.logits[vout.logits.len() - vocab..];
+        let tok = sample_logits(last_logits, sampler, rng);
+        Ok((Some(tok), prompt_secs, vout.taps))
+    }
+
     fn verify_suffix(
         &mut self,
         feed: &[u32],
@@ -429,6 +686,38 @@ impl SpecTarget for MetalSpecTarget<'_> {
             &mut self.session.pool.slots[self.slot],
             max_ctx,
             want_ids,
+            cancel_req.as_ref(),
+        );
+        self.session.refresh_max_ctx(self.slot);
+        res
+    }
+
+    fn verify_suffix_with_taps(
+        &mut self,
+        feed: &[u32],
+        want_ids: bool,
+        tap_spec: &TargetTapSpec,
+        req: Option<&RequestCtx>,
+    ) -> Result<VerifyOutput> {
+        let cancel_req = req.map(RequestCtx::cancel_only);
+        let max_ctx = self.session.max_ctx;
+        if self.model.cfg.has_unrewindable_state()
+            && let Some(kv) = self.session.pool.slots[self.slot].as_mut()
+        {
+            kv.mtp_snapshot_delta(&self.session.be, &self.model.cfg)?;
+        }
+        let res = crate::seam::verify_dense_metal_session_with_taps(
+            &self.session.be,
+            &self.model.gguf,
+            &self.model.cfg,
+            &self.session.cfg,
+            self.model.embd(),
+            self.model.per_layer_embd.as_ref(),
+            feed,
+            &mut self.session.pool.slots[self.slot],
+            max_ctx,
+            want_ids,
+            tap_spec,
             cancel_req.as_ref(),
         );
         self.session.refresh_max_ctx(self.slot);

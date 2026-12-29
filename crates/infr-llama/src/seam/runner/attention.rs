@@ -1,10 +1,11 @@
 //! The plain attention mixer's emit (`MixerW::Attn`): projections, rope, KV writes, the attention
 //! and the output projection.
-use super::MixerCtx;
+use super::handles::SharedKvHandle;
+use super::{MixerCtx, f32d};
 use crate::hadamard::Site;
 use crate::seam::weights::{AttnW, LayerW};
 use infr_core::graph::{Activation, Graph, Op};
-use infr_core::tensor::TensorId;
+use infr_core::tensor::{DType, TensorDesc, TensorId};
 
 /// The plain attention mixer's scratch tensors.
 #[derive(Clone, Copy)]
@@ -74,6 +75,10 @@ fn k_bias_folded(cx: &MixerCtx<'_>, layer: &AttnLayer, aw: &AttnW) -> bool {
 
 /// Emit a plain attention layer's mixer (`MixerW::Attn`): the projections, rope, the KV writes,
 /// the attention and the output projection into `sub`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "attention emit threads graph, context, scratch, layer geometry, weights, linear helper, and optional shared-KV tap"
+)]
 pub(super) fn emit_attention(
     g: &mut Graph,
     cx: &MixerCtx<'_>,
@@ -82,6 +87,8 @@ pub(super) fn emit_attention(
     lw: &LayerW,
     aw: &AttnW,
     lin: &Lin<'_>,
+    tap_shared_kv: bool,
+    shared_kv_out: &mut Vec<SharedKvHandle>,
 ) {
     let key_bias = match (cx.qsa_tier, aw.qsa.as_ref()) {
         (Some(tier), Some(qsa)) => tier.emit(g, cx, qsa, &cx.comp[cx.l], lin),
@@ -104,7 +111,7 @@ pub(super) fn emit_attention(
         g.push(op);
     }
     if layer.own_kv {
-        emit_kv_write(g, cx, scratch, layer, aw, lin);
+        emit_kv_write(g, cx, scratch, layer, aw, lin, tap_shared_kv, shared_kv_out);
     }
     let q_attn = emit_query_rope(g, cx, scratch, layer, aw);
     emit_attend(g, cx, layer, aw.sinks, key_bias, msa_sel, q_attn);
@@ -300,6 +307,10 @@ fn emit_projections(
 
 /// A layer that owns its KV: finish the K and V rows (projections, biases, norms, rope) and
 /// write them to the layer's cache.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "KV write threads graph, context, scratch, layer geometry, weights, linear helper, and optional shared-KV tap"
+)]
 fn emit_kv_write(
     g: &mut Graph,
     cx: &MixerCtx<'_>,
@@ -307,6 +318,8 @@ fn emit_kv_write(
     layer: &AttnLayer,
     aw: &AttnW,
     lin: &Lin<'_>,
+    tap_shared_kv: bool,
+    shared_kv_out: &mut Vec<SharedKvHandle>,
 ) {
     let MixerCtx {
         batch,
@@ -626,6 +639,58 @@ fn emit_kv_write(
             src_off: v_off,
             src_stride: v_stride,
             bias: if v_bias_folded { aw.vb } else { None },
+        });
+    }
+    if tap_shared_kv {
+        let k_dtype = if k_write == k16 {
+            DType::F16
+        } else {
+            DType::F32
+        };
+        let k_tap = g.output(TensorDesc::new(vec![batch * kvrow], k_dtype));
+        g.push(Op::Copy {
+            src: k_write,
+            src_off: 0,
+            dst: k_tap,
+            dst_off: 0,
+            n: (batch * kvrow) as u32,
+        });
+        let v_tap = g.output(f32d(batch * kvrow));
+        if v_ones.is_some() || !direct {
+            g.push(Op::Copy {
+                src: v,
+                src_off: 0,
+                dst: v_tap,
+                dst_off: 0,
+                n: (batch * kvrow) as u32,
+            });
+        } else {
+            g.push(Op::CopyStrided {
+                src: qkvbuf.expect("direct QKV needs qkvbuf"),
+                src_off: (qrow + kvrow) as u32,
+                src_stride: stride,
+                dst: v_tap,
+                dst_off: 0,
+                dst_stride: kvrow as u32,
+                rows: batch as u32,
+                n: kvrow as u32,
+            });
+        }
+        if v_bias_folded && let Some(vb) = aw.vb {
+            g.push(Op::AddBias {
+                x: v_tap,
+                bias: vb,
+                dst: v_tap,
+                rows: batch as u32,
+                n: kvrow as u32,
+            });
+        }
+        shared_kv_out.push(SharedKvHandle {
+            layer: l,
+            k: k_tap,
+            k_dtype,
+            v: v_tap,
+            kvrow,
         });
     }
 }

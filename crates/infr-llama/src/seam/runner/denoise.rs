@@ -588,6 +588,8 @@ fn build_denoise_plan(
             replay_only: false,
             mtp_verify: false, // DG denoise is never an MTP-verify batch
             span: None,        // the whole model in one graph
+            layer_taps: Vec::new(),
+            shared_kv_tap: Vec::new(),
         },
     );
     let plan = be.compile(&dg).map_err(|e| anyhow!("{e}"))?;

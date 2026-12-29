@@ -135,6 +135,9 @@ fn spec_chat_model(
 ) -> anyhow::Result<Box<dyn infr_llama::chat::ChatModel + Send>> {
     let target = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
     let draft = infr_llama::SeamModel::load_with(draft_path, None, cfg.clone())?;
+    if draft.config().is_speculative_drafter() {
+        infr_llama::seam::model::validate_specialized_draft(&target, &draft)?;
+    }
     let k = cfg.spec.k;
     let (tb, db) = (
         std::fs::metadata(gguf).map_or(0, |m| m.len()),
@@ -152,12 +155,21 @@ fn spec_chat_model(
         #[cfg(target_os = "macos")]
         ChatBackend::Metal => "metal",
     };
+    let drafter_label = if draft.config().eagle3 {
+        "eagle3"
+    } else if draft.config().dflash {
+        "dflash"
+    } else if draft.config().gemma4_assistant {
+        "gemma4-assistant"
+    } else {
+        "draft"
+    };
     let mode = if cfg.sampling.temp <= 0.0 || cfg.sampling.top_k == 1 {
         "greedy".to_string()
     } else {
         format!("stochastic (temp={})", cfg.sampling.temp)
     };
-    tracing::info!("[{backend_label} spec — target + {k}-token draft verify, {mode}]");
+    tracing::info!("[{backend_label} spec — target + {k}-token {drafter_label} verify, {mode}]");
     Ok(Box::new(match backend {
         ChatBackend::Cpu => infr_llama::chat::SpecChat::new_cpu(target, draft, k),
         ChatBackend::Vulkan => infr_llama::chat::SpecChat::new_vulkan(target, draft, k),

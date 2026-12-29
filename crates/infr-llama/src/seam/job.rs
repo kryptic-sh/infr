@@ -13,6 +13,33 @@ pub struct EmbedTap<'a> {
     pub out: &'a mut Vec<f32>,
 }
 
+/// Multi-layer post-layer residual tap request for [`ForwardJob::layer_taps`].
+///
+/// Captures the post-layer residual `[m, n_embd]` at each requested target layer index in
+/// `layers` (in exact request order) and writes the per-row concatenated `[m, layers.len() *
+/// n_embd]` floats into `out`.
+pub struct LayerTaps<'a> {
+    pub layers: &'a [u32],
+    pub out: &'a mut Vec<f32>,
+}
+
+/// Exported post-RoPE/post-norm target K and V rows (`[m * n_kv * head_dim]` f32 each) for one
+/// target attention layer.
+#[derive(Clone, Debug, Default)]
+pub struct SharedKvLayerData {
+    pub layer: usize,
+    pub k: Vec<f32>,
+    pub v: Vec<f32>,
+}
+
+/// Shared-KV tap request for [`ForwardJob::shared_kv_tap`]: exports post-RoPE/post-norm target K
+/// and V rows for each target layer index in `layers` (e.g. the designated SWA and full-attention
+/// layers for `gemma4-assistant`).
+pub struct SharedKvTap<'a> {
+    pub layers: &'a [usize],
+    pub out: &'a mut Vec<SharedKvLayerData>,
+}
+
 /// The optional inputs and outputs of one
 /// [`generate_dense_backend`](super::runner::generate_dense_backend) /
 /// [`generate_dense_backend_bound`](super::runner::generate_dense_backend_bound) call. `Default`
@@ -81,4 +108,12 @@ pub struct ForwardJob<'a, 'r> {
     /// and sampling), pools per [`EmbedTap::pooling`], and writes the L2-normalized `[n_embd]`
     /// vector into [`EmbedTap::out`].
     pub(crate) embed: Option<EmbedTap<'a>>,
+    /// Multi-layer post-layer residual taps for specialized drafters (`eagle3`, `dflash`): copies
+    /// the post-layer residual `[m, n_embd]` at each layer index in [`LayerTaps::layers`] into a
+    /// concatenated `[m, K * n_embd]` buffer. `None` adds zero ops, buffers, or downloads.
+    pub(crate) layer_taps: Option<LayerTaps<'a>>,
+    /// Shared target KV taps for `gemma4-assistant`: exports post-RoPE/post-norm target K and V
+    /// rows for each requested target attention layer during verify/prefill. `None` adds zero ops,
+    /// buffers, or downloads.
+    pub(crate) shared_kv_tap: Option<SharedKvTap<'a>>,
 }

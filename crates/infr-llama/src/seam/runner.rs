@@ -457,6 +457,8 @@ pub fn generate_dense_backend_bound(
         prefill_logits,
         route,
         embed,
+        layer_taps,
+        shared_kv_tap,
     }: ForwardJob<'_, '_>,
 ) -> AResult<(Vec<u32>, GenStats)> {
     let c = cfg;
@@ -519,6 +521,8 @@ pub fn generate_dense_backend_bound(
             || h_out.is_some()
             || prefill_logits.is_some()
             || route.is_some()
+            || layer_taps.is_some()
+            || shared_kv_tap.is_some()
         {
             return Err(anyhow!(
                 "embedding extraction cannot be combined with generation hooks"
@@ -980,11 +984,19 @@ pub fn generate_dense_backend_bound(
             out_logits,
             verify_ids,
             h_out,
+            layer_taps,
+            shared_kv_tap,
             bufs,
             cached,
             written_end,
             build: &build,
         });
+    }
+
+    if layer_taps.is_some() || shared_kv_tap.is_some() {
+        return Err(anyhow!(
+            "layer_taps and shared_kv_tap require a speculative verify forward"
+        ));
     }
 
     if c.non_causal {

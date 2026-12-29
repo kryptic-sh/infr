@@ -2,7 +2,18 @@
 use crate::seam::routing::RouteHandles;
 use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
-use infr_core::tensor::TensorId;
+use infr_core::tensor::{DType, TensorId};
+
+/// Graph output handles for one layer's shared-KV tap (`k` in its native post-RoPE dtype and `v`
+/// in `DType::F32`).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SharedKvHandle {
+    pub(super) layer: usize,
+    pub(super) k: TensorId,
+    pub(super) k_dtype: DType,
+    pub(super) v: TensorId,
+    pub(super) kvrow: usize,
+}
 
 /// Per-layer handles covering `first..first + items.len()`, indexed by absolute layer number. A
 /// whole-model graph holds every layer; a layer-span graph holds only its own, so declaration and
@@ -164,6 +175,12 @@ pub struct DecodeHandles {
     // no extra download). This is the primitive the MTP head needs (`h_p` in `docs/models/mtp.md`'s
     // forward pseudocode).
     pub(super) h_out: Option<TensorId>,
+    // Multi-layer post-layer residual tap output (`[batch, K * n_embd]` f32): `Some` only when
+    // `BuildArgs::layer_taps` is non-empty; `None` for every ordinary caller.
+    pub(super) layer_taps_out: Option<TensorId>,
+    // Exported post-RoPE/post-norm target K/V outputs for requested shared-KV layers; empty for
+    // every ordinary caller.
+    pub(super) shared_kv_out: Vec<SharedKvHandle>,
     // GPU embed gather (`use_ids` on `build_graph`): the I32 token-id Input the driver binds
     // instead of uploading embedded f32 rows into `hidden` (which is then an Internal fed by the
     // in-graph `Op::EmbedGather`). `None` on host-embed builds.

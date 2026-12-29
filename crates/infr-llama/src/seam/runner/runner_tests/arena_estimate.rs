@@ -1313,6 +1313,8 @@ fn build_model_graph_for_span(
         replay_only: false,
         mtp_verify: false,
         span,
+        layer_taps: Vec::new(),
+        shared_kv_tap: Vec::new(),
     };
     build_graph(&bx, args)
 }

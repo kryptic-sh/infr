@@ -4,6 +4,7 @@ use super::attention::{AttnLayer, AttnScratch, Lin, emit_attention};
 use super::deltanet::{emit_deltanet, emit_kda};
 use super::dsv4::{emit_dsv4, emit_dsv41};
 use super::ffn::{FfnCtx, emit_ffn};
+use super::handles::SharedKvHandle;
 use super::mamba2::emit_mamba2;
 use super::mla::{HyV4FlashKpool, MlaScratch, emit_mla};
 use super::scratch::{HcScratch, Scratch};
@@ -71,6 +72,7 @@ pub(super) struct LayerCtx<'a> {
     pub(super) mla_q_gain: Option<TensorId>,
     pub(super) ix_q_gain: Option<TensorId>,
     pub(super) hadamard: &'a Option<HadamardOps>,
+    pub(super) shared_kv_tap: &'a [usize],
 }
 
 // DeepSeek V4 hyper-connection WRAP-PRE: everything between the widened residual `res` and
@@ -561,6 +563,10 @@ fn emit_dsv41_engram(g: &mut Graph, lc: &LayerCtx<'_>, e: usize, ew: Dsv41Engram
 }
 
 /// Emit layer `l`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "layer emit threads graph, context, index, weights, linear helper, routing handles, shared-KV handles, and MLA mask"
+)]
 pub(super) fn emit_layer(
     g: &mut Graph,
     lc: &LayerCtx<'_>,
@@ -568,6 +574,7 @@ pub(super) fn emit_layer(
     lw: &LayerW,
     lin: &Lin<'_>,
     route_h: &mut Vec<RouteHandles>,
+    shared_kv_out: &mut Vec<SharedKvHandle>,
     last_mla_key_mask: &mut Option<TensorId>,
 ) {
     let LayerCtx {
@@ -935,7 +942,16 @@ pub(super) fn emit_layer(
         if matches!(lw.mixer, MixerW::None) {
             emit_ffn(g, &cx, &ffn, lin, route_h);
         } else {
-            emit_mixer(g, lc, &cx, &layer, lw, lin, last_mla_key_mask);
+            emit_mixer(
+                g,
+                lc,
+                &cx,
+                &layer,
+                lw,
+                lin,
+                shared_kv_out,
+                last_mla_key_mask,
+            );
         }
         g.push(Op::Add {
             a: hidden,
@@ -948,7 +964,16 @@ pub(super) fn emit_layer(
     if c.cohere2 {
         // Cohere2 / Cohere2-MoE: parallel attention + FFN sharing `hn = norm(hidden)`:
         // `hidden = ffn(hn) + hidden + attn(hn)` (`cohere2.cpp` / `cohere2moe.cpp`).
-        emit_mixer(g, lc, &cx, &layer, lw, lin, last_mla_key_mask);
+        emit_mixer(
+            g,
+            lc,
+            &cx,
+            &layer,
+            lw,
+            lin,
+            shared_kv_out,
+            last_mla_key_mask,
+        );
         let par_attn = lc.s.par_attn.expect("cohere2 declares Scratch::par_attn");
         g.push(Op::Copy {
             src: sub,
@@ -976,7 +1001,16 @@ pub(super) fn emit_layer(
         // Post-norm BERT encoder (`nomic-bert*`, `jina-bert-v2`, `jina-bert-v3`):
         // attention residual -> LayerNorm(attn_output_norm) [-> +inpL -> LayerNorm(attn_norm_2)]
         // -> FFN -> FFN residual -> LayerNorm(layer_output_norm).
-        emit_mixer(g, lc, &cx, &layer, lw, lin, last_mla_key_mask);
+        emit_mixer(
+            g,
+            lc,
+            &cx,
+            &layer,
+            lw,
+            lin,
+            shared_kv_out,
+            last_mla_key_mask,
+        );
         if let (Some(n2), Some(n2b)) = (lw.post_attn_2, lw.post_attn_2_b) {
             // Keep `hidden` (`inpL`) intact so `attn_norm_2` can re-add the original layer input.
             g.push(Op::Add {
@@ -1056,7 +1090,16 @@ pub(super) fn emit_layer(
         });
         return;
     }
-    emit_mixer(g, lc, &cx, &layer, lw, lin, last_mla_key_mask);
+    emit_mixer(
+        g,
+        lc,
+        &cx,
+        &layer,
+        lw,
+        lin,
+        shared_kv_out,
+        last_mla_key_mask,
+    );
     emit_ffn_input(g, lc, l, lw);
     emit_ffn(g, &cx, &ffn, lin, route_h);
     // gemma4: scale the whole layer output by the per-layer scalar before the next layer.
@@ -1599,6 +1642,10 @@ fn emit_per_layer_mix(g: &mut Graph, lc: &LayerCtx<'_>, l: usize, lw: &LayerW, s
 }
 
 /// The layer's mixer by kind, into `sub`, and gemma's post-attention norm on it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mixer emit threads graph, layer/mixer contexts, attention geometry, weights, linear helper, shared-KV handles, and MLA mask"
+)]
 pub(super) fn emit_mixer(
     g: &mut Graph,
     lc: &LayerCtx<'_>,
@@ -1606,6 +1653,7 @@ pub(super) fn emit_mixer(
     layer: &AttnLayer,
     lw: &LayerW,
     lin: &Lin<'_>,
+    shared_kv_out: &mut Vec<SharedKvHandle>,
     last_mla_key_mask: &mut Option<TensorId>,
 ) {
     let LayerCtx {
@@ -1666,7 +1714,17 @@ pub(super) fn emit_mixer(
             q_positions,
             fuse_qkv: fuse_qkv || has_disk_wqkv[cx.l],
         };
-        emit_attention(g, cx, &scratch, layer, lw, aw, lin);
+        emit_attention(
+            g,
+            cx,
+            &scratch,
+            layer,
+            lw,
+            aw,
+            lin,
+            lc.shared_kv_tap.contains(&cx.l),
+            shared_kv_out,
+        );
         let m2_scratch = m2.expect("Mamba2 layer declares Mamba2Scratch");
         let m2_out = m2_scratch
             .out
@@ -1715,7 +1773,17 @@ pub(super) fn emit_mixer(
             q_positions,
             fuse_qkv: fuse_qkv || has_disk_wqkv[cx.l],
         };
-        emit_attention(g, cx, &scratch, layer, lw, aw, lin);
+        emit_attention(
+            g,
+            cx,
+            &scratch,
+            layer,
+            lw,
+            aw,
+            lin,
+            lc.shared_kv_tap.contains(&cx.l),
+            shared_kv_out,
+        );
     } // else (MixerW::Attn) — matches the `if let MixerW::DeltaNet` above
     // gemma sandwich: post-attention norm on the sublayer output BEFORE the residual add.
     // Post-norm BERT encoders (`nomic-bert`) store `attn_output_norm.weight` in `lw.post_attn`

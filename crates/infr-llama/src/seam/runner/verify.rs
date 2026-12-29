@@ -1,10 +1,11 @@
 //! Speculative VERIFY: one batched forward over the un-cached suffix, the LM head on every row.
 use super::build::{BuildArgs, BuildCx, build_graph};
 use super::{SessionBufs, bind_layer_io, upload_step_inputs};
-use crate::seam::TokenEmbd;
+use crate::seam::{LayerTaps, SharedKvLayerData, SharedKvTap, TokenEmbd};
 use crate::{Config, EngineConfig, GenStats, PerLayerEmbd};
-use anyhow::{Result as AResult, anyhow};
+use anyhow::{Result as AResult, anyhow, bail};
 use infr_core::backend::{Backend, Bindings, BufferUsage, Capabilities};
+use infr_core::tensor::DType;
 
 /// What the speculative-VERIFY forward reads of the call and writes: the rows' outputs, the slot's
 /// high-water mark and the token list it now holds.
@@ -23,6 +24,8 @@ pub(super) struct VerifyCtx<'a> {
     pub(super) out_logits: &'a mut Vec<f32>,
     pub(super) verify_ids: Option<&'a mut Vec<u32>>,
     pub(super) h_out: Option<&'a mut Vec<f32>>,
+    pub(super) layer_taps: Option<LayerTaps<'a>>,
+    pub(super) shared_kv_tap: Option<SharedKvTap<'a>>,
     pub(super) bufs: SessionBufs<'a>,
     pub(super) cached: &'a mut Vec<u32>,
     pub(super) written_end: &'a mut usize,
@@ -46,6 +49,8 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
         out_logits,
         verify_ids,
         mut h_out,
+        mut layer_taps,
+        mut shared_kv_tap,
         bufs,
         cached,
         written_end,
@@ -104,6 +109,41 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
         && caps.argmax_rows
         && ec.spec.gpu_argmax
         && ec.spec.gpu_mtp_accept;
+    let tap_layers: Vec<usize> = match layer_taps.as_ref() {
+        Some(lt) => {
+            let mut out = Vec::with_capacity(lt.layers.len());
+            for &l in lt.layers {
+                let idx = l as usize;
+                if idx >= c.n_layer {
+                    bail!(
+                        "layer_taps: target layer index {l} out of range for target n_layer={}",
+                        c.n_layer
+                    );
+                }
+                out.push(idx);
+            }
+            out
+        }
+        None => Vec::new(),
+    };
+    let kv_tap_layers: Vec<usize> = match shared_kv_tap.as_ref() {
+        Some(kv) => {
+            let mut out = Vec::with_capacity(kv.layers.len());
+            for &l in kv.layers {
+                if l >= c.n_layer {
+                    bail!(
+                        "shared_kv_tap: target layer index {l} out of range for target n_layer={}",
+                        c.n_layer
+                    );
+                }
+                if !out.contains(&l) {
+                    out.push(l);
+                }
+            }
+            out
+        }
+        None => Vec::new(),
+    };
     let t_vbuild0 = std::time::Instant::now();
     let (vg, vh) = build_graph(
         build,
@@ -123,6 +163,8 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
             replay_only: false,
             mtp_verify: true, // this IS the speculative-VERIFY batched forward
             span: None,       // the whole model in one graph
+            layer_taps: tap_layers.clone(),
+            shared_kv_tap: kv_tap_layers,
         },
     );
     let vbuild_secs = t_vbuild0.elapsed().as_secs_f64();
@@ -161,6 +203,48 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
     if let (Some(ho), Some(hb)) = (vh.h_out, &vf_h_buf) {
         vb.bind(ho, hb.as_ref());
     }
+    let vf_layer_taps_buf = if vh.layer_taps_out.is_some() {
+        Some(
+            be.alloc(
+                (m * tap_layers.len() * ne * 4).max(4),
+                BufferUsage::Readback,
+            )
+            .map_err(|e| anyhow!("{e}"))?,
+        )
+    } else {
+        None
+    };
+    if let (Some(lt_id), Some(lt_buf)) = (vh.layer_taps_out, &vf_layer_taps_buf) {
+        vb.bind(lt_id, lt_buf.as_ref());
+    }
+    let mut vf_shared_kv_bufs = Vec::with_capacity(vh.shared_kv_out.len());
+    for h in &vh.shared_kv_out {
+        // CPU and Metal write `Output` tensors out as f32 values regardless of declared dtype
+        // (Metal runs `copy_strided_f32` into f32 activation/output buffers), whereas Vulkan writes
+        // `DType::F16` outputs packed as f16.
+        let k_is_f16_buf = match h.k_dtype {
+            DType::F16 => be.name() == "vulkan",
+            DType::F32 => false,
+            other => bail!("shared_kv_tap: unsupported K dtype {other:?}"),
+        };
+        let k_bytes = if k_is_f16_buf {
+            (m * h.kvrow * 2).max(2)
+        } else {
+            (m * h.kvrow * 4).max(4)
+        };
+        let v_bytes = (m * h.kvrow * 4).max(4);
+        let kb = be
+            .alloc(k_bytes, BufferUsage::Readback)
+            .map_err(|e| anyhow!("{e}"))?;
+        let vb_buf = be
+            .alloc(v_bytes, BufferUsage::Readback)
+            .map_err(|e| anyhow!("{e}"))?;
+        vf_shared_kv_bufs.push((kb, vb_buf, k_is_f16_buf));
+    }
+    for (h, (kb, vb_buf, _)) in vh.shared_kv_out.iter().zip(&vf_shared_kv_bufs) {
+        vb.bind(h.k, kb.as_ref());
+        vb.bind(h.v, vb_buf.as_ref());
+    }
     let t0 = std::time::Instant::now();
     *written_end = (*written_end).max(start + m);
     be.execute(vplan.as_ref(), &vb)?;
@@ -189,6 +273,39 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
         out.resize(m * ne, 0.0);
         be.download(hb.as_ref(), bytemuck::cast_slice_mut(out))
             .map_err(|e| anyhow!("{e}"))?;
+    }
+    if let (Some(lt), Some(lt_buf)) = (layer_taps.take(), &vf_layer_taps_buf) {
+        lt.out.resize(m * tap_layers.len() * ne, 0.0);
+        be.download(lt_buf.as_ref(), bytemuck::cast_slice_mut(lt.out))
+            .map_err(|e| anyhow!("{e}"))?;
+    }
+    if let Some(kv_tap) = shared_kv_tap.take() {
+        kv_tap.out.clear();
+        kv_tap.out.reserve(vh.shared_kv_out.len());
+        for (h, (kb, vb_buf, k_is_f16_buf)) in vh.shared_kv_out.iter().zip(&vf_shared_kv_bufs) {
+            let n_elems = m * h.kvrow;
+            let k = if *k_is_f16_buf {
+                let mut raw = vec![0u16; n_elems];
+                be.download(kb.as_ref(), bytemuck::cast_slice_mut(&mut raw))
+                    .map_err(|e| anyhow!("{e}"))?;
+                raw.into_iter()
+                    .map(|bits| half::f16::from_bits(bits).to_f32())
+                    .collect()
+            } else {
+                let mut vals = vec![0.0f32; n_elems];
+                be.download(kb.as_ref(), bytemuck::cast_slice_mut(&mut vals))
+                    .map_err(|e| anyhow!("{e}"))?;
+                vals
+            };
+            let mut v = vec![0.0f32; n_elems];
+            be.download(vb_buf.as_ref(), bytemuck::cast_slice_mut(&mut v))
+                .map_err(|e| anyhow!("{e}"))?;
+            kv_tap.out.push(SharedKvLayerData {
+                layer: h.layer,
+                k,
+                v,
+            });
+        }
     }
     let vdl_secs = t_vdl0.elapsed().as_secs_f64();
     if time_verify {

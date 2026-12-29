@@ -46,6 +46,12 @@ pub(super) struct BuildArgs {
     // layer-major prefill is the caller). `None` = the whole model with `hidden` as scratch — every
     // other call site.
     pub(super) span: Option<std::ops::Range<usize>>,
+    // Multi-layer post-layer residual taps (`[batch, layer_taps.len() * n_embd]`): empty for all
+    // ordinary callers (zero overhead).
+    pub(super) layer_taps: Vec<usize>,
+    // Target attention layers whose post-RoPE/post-norm K and V rows are exported for
+    // `gemma4-assistant` shared KV: empty for all ordinary callers (zero overhead).
+    pub(super) shared_kv_tap: Vec<usize>,
 }
 
 /// What every build of one call reads: the model, the session's formats and sizes, and the
@@ -222,6 +228,8 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         gpu_sample,
         gpu_penalties,
         copy_logits_to_host,
+        ref layer_taps,
+        ref shared_kv_tap,
         ..
     } = args;
     let LayerSpan {
@@ -501,7 +509,11 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         mla_q_gain,
         ix_q_gain,
         hadamard: &hadamard,
+        shared_kv_tap,
     };
+    let layer_taps_out =
+        (!layer_taps.is_empty()).then(|| g.output(f32d(batch * layer_taps.len() * ne)));
+    let mut shared_kv_out = Vec::new();
     let mut last_mla_key_mask = None;
     for l in l_first..l_end {
         let layer_w = if c.kokoro { &lw[0] } else { &lw[l - l_first] };
@@ -512,8 +524,26 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
             layer_w,
             &lin,
             &mut route_h,
+            &mut shared_kv_out,
             &mut last_mla_key_mask,
         );
+        if let Some(taps_out) = layer_taps_out {
+            let total_w = (layer_taps.len() * ne) as u32;
+            for (tap_idx, &tap_l) in layer_taps.iter().enumerate() {
+                if tap_l == l {
+                    g.push(Op::CopyStrided {
+                        src: hidden,
+                        src_off: 0,
+                        src_stride: ne as u32,
+                        dst: taps_out,
+                        dst_off: (tap_idx * ne) as u32,
+                        dst_stride: total_w,
+                        rows: batch as u32,
+                        n: ne as u32,
+                    });
+                }
+            }
+        }
     }
     let tail = TailCtx {
         c,
@@ -570,6 +600,8 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
             logits,
             logits_host,
             h_out,
+            layer_taps_out,
+            shared_kv_out,
             tok_ids,
             u_in,
             pen_hist,

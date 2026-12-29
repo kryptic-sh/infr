@@ -248,7 +248,17 @@ pub(super) fn emit_gemma3n_layer(
         eps,
     });
     let laurel_out = emit_laurel(g, lc, gw, hn);
-    emit_mixer(g, lc, cx, layer, lw, lin, last_mla_key_mask);
+    let mut unused_shared_kv = Vec::new();
+    emit_mixer(
+        g,
+        lc,
+        cx,
+        layer,
+        lw,
+        lin,
+        &mut unused_shared_kv,
+        last_mla_key_mask,
+    );
     g.push(Op::Add {
         a: sub,
         b: hidden,

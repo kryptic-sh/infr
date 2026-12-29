@@ -8,10 +8,15 @@ use crate::sampling::{RequestCtx, Sampler, abort_requested, resolve_seed, trunca
 
 mod drafter;
 mod ngram;
+mod specialized;
 mod target;
 
 pub use drafter::{DraftProposal, ModelDrafter, SpecDrafter};
 pub use ngram::PromptLookupDrafter;
+pub use specialized::{
+    DflashDrafter, Eagle3Drafter, Gemma4AssistantDrafter, SpecializedDrafter,
+    validate_specialized_draft,
+};
 #[cfg(target_os = "macos")]
 pub use target::MetalSpecTarget;
 pub use target::{CpuSpecTarget, SpecTarget, VulkanSpecTarget};
@@ -71,9 +76,14 @@ pub fn generate_spec_core<T: SpecTarget, D: SpecDrafter>(
 
     let mut committed: Vec<u32> = prompt_tokens.to_vec();
     let n_prompt = committed.len();
+    let tap_spec = drafter.tap_spec();
 
-    let (first_tok, prompt_secs) =
-        target.prefill_first_token(&committed, sampler, &mut rng, req)?;
+    let (first_tok, prompt_secs, prefill_taps) = if tap_spec.is_empty() {
+        let (tok, secs) = target.prefill_first_token(&committed, sampler, &mut rng, req)?;
+        (tok, secs, crate::seam::TargetTaps::default())
+    } else {
+        target.prefill_first_token_with_taps(&committed, sampler, &mut rng, &tap_spec, req)?
+    };
     let Some(mut t_next) = first_tok else {
         return Ok((
             crate::GenStats {
@@ -84,6 +94,9 @@ pub fn generate_spec_core<T: SpecTarget, D: SpecDrafter>(
             SpecStats::default(),
         ));
     };
+    if !tap_spec.is_empty() {
+        drafter.on_prefill(&committed, &prefill_taps)?;
+    }
     if abort_requested(req) {
         return Ok((
             crate::GenStats {
@@ -154,7 +167,11 @@ pub fn generate_spec_core<T: SpecTarget, D: SpecDrafter>(
 
         let td = td.elapsed();
         let tv = std::time::Instant::now();
-        let vout = target.verify_suffix(&feed, greedy, req)?;
+        let vout = if tap_spec.is_empty() {
+            target.verify_suffix(&feed, greedy, req)?
+        } else {
+            target.verify_suffix_with_taps(&feed, greedy, &tap_spec, req)?
+        };
         if abort_requested(req) {
             break;
         }
@@ -234,10 +251,16 @@ pub fn generate_spec_core<T: SpecTarget, D: SpecDrafter>(
             committed.push(c);
             if is_eos || out.len() >= max_gen || abort_requested(req) {
                 drafter.on_accept(cand.len(), accepted, &committed);
+                if !tap_spec.is_empty() {
+                    drafter.on_verify_taps(cand.len(), accepted, &committed, &vout.taps)?;
+                }
                 break 'outer;
             }
         }
         drafter.on_accept(cand.len(), accepted, &committed);
+        if !tap_spec.is_empty() {
+            drafter.on_verify_taps(cand.len(), accepted, &committed, &vout.taps)?;
+        }
         t_next = next_tok;
     }
 

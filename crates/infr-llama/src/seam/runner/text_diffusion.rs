@@ -116,6 +116,8 @@ pub(super) fn text_diffusion_forward(cx: TextDiffusionCtx<'_>) -> AResult<(Vec<u
             replay_only: false,
             mtp_verify: false,
             span: None,
+            layer_taps: Vec::new(),
+            shared_kv_tap: Vec::new(),
         },
     );
     let plan = be.compile(&tg).map_err(|e| anyhow!("{e}"))?;

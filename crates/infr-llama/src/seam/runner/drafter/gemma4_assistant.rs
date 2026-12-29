@@ -1,4 +1,4 @@
-//! Execution session and graph builder for `gemma4-assistant` (CPU and Vulkan).
+//! Execution session and graph builder for `gemma4-assistant` (CPU, Vulkan, and Metal).
 
 use super::{DrafterCore, check_batch_bounds};
 use crate::seam::runner::{f16_2d, f32_2d, f32d};
@@ -55,6 +55,27 @@ impl Gemma4AssistantSession {
         Ok(Self {
             core: DrafterCore::open_vulkan(g, cfg, ec, token_embd, max_ctx)?,
         })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn open_metal(
+        g: &Gguf,
+        cfg: &Config,
+        ec: &std::sync::Arc<EngineConfig>,
+        token_embd: Option<&[f32]>,
+        max_ctx: usize,
+    ) -> AResult<Self> {
+        if !cfg.gemma4_assistant {
+            bail!("expected gemma4-assistant config");
+        }
+        Ok(Self {
+            core: DrafterCore::open_metal(g, cfg, ec, token_embd, max_ctx)?,
+        })
+    }
+
+    /// Maximum context length allocated for this drafter session's shared KV cache.
+    pub fn max_ctx(&self) -> usize {
+        self.core.max_ctx
     }
 
     /// Seed the shared target KV slot for SWA (`is_swa == true`) or full attention

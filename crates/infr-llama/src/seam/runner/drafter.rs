@@ -1,5 +1,5 @@
 //! Backend-agnostic graph builders and sessions for speculative drafter architectures
-//! (`eagle3`, `dflash`, `gemma4-assistant`) on CPU and Vulkan.
+//! (`eagle3`, `dflash`, `gemma4-assistant`) on CPU, Vulkan, and Metal.
 
 mod dflash;
 mod eagle3;
@@ -93,6 +93,23 @@ impl DrafterCore {
         );
         let binder = vulkan_upload_bind(vk.as_ref(), g, cfg);
         Self::open_with(vk.clone(), &*binder, g, cfg, ec, token_embd, max_ctx)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn open_metal(
+        g: &Gguf,
+        cfg: &Config,
+        ec: &Arc<EngineConfig>,
+        token_embd: Option<&[f32]>,
+        max_ctx: usize,
+    ) -> AResult<Self> {
+        super::refuse_unimplemented_arch_on(cfg, "metal")?;
+        let mtl = Arc::new(
+            infr_metal::MetalBackend::new_with(ec.clone())
+                .map_err(|e| anyhow!("metal init: {e}"))?,
+        );
+        let binder = crate::seam::binders::metal_upload_bind(mtl.as_ref());
+        Self::open_with(mtl.clone(), &*binder, g, cfg, ec, token_embd, max_ctx)
     }
 
     fn open_with(

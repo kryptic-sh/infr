@@ -1,4 +1,4 @@
-//! Execution session and graph builder for base `dflash` (CPU and Vulkan).
+//! Execution session and graph builder for base `dflash` (CPU, Vulkan, and Metal).
 
 use super::{DrafterCore, check_batch_bounds, scatter_d2t_logits};
 use crate::seam::runner::{f16_2d, f32_2d, f32d};
@@ -56,6 +56,37 @@ impl DflashSession {
         Ok(Self {
             core: DrafterCore::open_vulkan(g, cfg, ec, token_embd, max_ctx)?,
         })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn open_metal(
+        g: &Gguf,
+        cfg: &Config,
+        ec: &std::sync::Arc<EngineConfig>,
+        token_embd: Option<&[f32]>,
+        max_ctx: usize,
+    ) -> AResult<Self> {
+        if !cfg.dflash {
+            bail!("expected dflash config");
+        }
+        Ok(Self {
+            core: DrafterCore::open_metal(g, cfg, ec, token_embd, max_ctx)?,
+        })
+    }
+
+    /// True if this session has a `token_embd.weight` table of its own.
+    pub fn has_own_token_embd(&self) -> bool {
+        self.core.token_embd.is_some()
+    }
+
+    /// True if this session has an `output.weight` LM head of its own.
+    pub fn has_own_lm_head(&self) -> bool {
+        self.core.stable.has_lm_head
+    }
+
+    /// Maximum context length allocated for this drafter session's KV cache.
+    pub fn max_ctx(&self) -> usize {
+        self.core.max_ctx
     }
 
     /// Encode concatenated target hidden features (`[batch, target_layers.len() * n_embd]`) via

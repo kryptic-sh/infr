@@ -6,6 +6,7 @@ use super::target::{ensure_rewindable, is_cancel_err};
 use crate::sampling::{
     RequestCtx, RequestSampling, Sampler, abort_requested, sample_from_dist, truncated_dist,
 };
+use crate::seam::{TargetTapSpec, TargetTaps};
 
 /// Default initial EMA for adaptive draft length: starts conservative so prose does not over-draft
 /// on round 1 while code-shaped text ramps up quickly toward `k`.
@@ -23,6 +24,18 @@ pub struct DraftProposal {
 
 /// Source of candidate continuation tokens for [`super::generate_spec_core`].
 pub trait SpecDrafter {
+    /// Target intermediate tensors this drafter requires during target prefill and verify
+    /// forwards. Default: empty (zero overhead for standard draft models and n-gram lookup).
+    fn tap_spec(&self) -> TargetTapSpec {
+        TargetTapSpec::default()
+    }
+
+    /// Receive target intermediate taps captured during the initial prompt prefill.
+    fn on_prefill(&mut self, prompt: &[u32], taps: &TargetTaps) -> Result<()> {
+        let _ = (prompt, taps);
+        Ok(())
+    }
+
     /// Propose up to `k` continuation tokens after `committed`.
     ///
     /// When `sampler.temp <= 0.0 || sampler.top_k == 1` (greedy), `probs` may be left empty.
@@ -42,6 +55,19 @@ pub trait SpecDrafter {
     /// tokens.
     fn on_accept(&mut self, proposed: usize, accepted: usize, committed: &[u32]) {
         let _ = (proposed, accepted, committed);
+    }
+
+    /// Receive target intermediate taps captured during a verify round after `accepted` leading
+    /// candidates were ratified into `committed`.
+    fn on_verify_taps(
+        &mut self,
+        proposed: usize,
+        accepted: usize,
+        committed: &[u32],
+        taps: &TargetTaps,
+    ) -> Result<()> {
+        let _ = (proposed, accepted, committed, taps);
+        Ok(())
     }
 
     /// Drop any persistent drafter state (KV cache, rolling index, adaptive EMA).

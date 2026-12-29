@@ -629,6 +629,8 @@ fn dispatch(
             replay_only: false,
             mtp_verify: false, // ordinary chunked prefill, not MTP verify
             span: Some(span.clone()),
+            layer_taps: Vec::new(),
+            shared_kv_tap: Vec::new(),
         },
     );
     pf_g.weight_reuse = weight_reuse;

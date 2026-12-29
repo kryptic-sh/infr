@@ -48,7 +48,8 @@ mod verify;
 mod weights;
 pub(crate) mod wshape;
 
-pub(crate) use job::{EmbedTap, ForwardJob};
+pub use job::SharedKvLayerData;
+pub(crate) use job::{EmbedTap, ForwardJob, LayerTaps, SharedKvTap};
 pub use routing::Routing;
 pub use runner::{
     DflashCpuSession, DflashDraftOutput, DflashSession, Eagle3CpuSession, Eagle3Session,
@@ -174,15 +175,17 @@ pub(crate) use stream_fit::{
 };
 #[cfg(test)]
 use stream_fit::{dense_stream_floor_slots, upload_units_of_tensors};
-pub use verify::VerifyOutput;
+pub use verify::{TargetTapSpec, TargetTaps, VerifyOutput};
 pub(crate) use verify::{
     prefill_logits_cpu_session, prefill_logits_vulkan_session, verify_dense_cpu,
-    verify_dense_cpu_session, verify_dense_cpu_with_h, verify_dense_vulkan,
-    verify_dense_vulkan_session, verify_rows_cpu_with_h, verify_rows_vulkan,
+    verify_dense_cpu_session, verify_dense_cpu_session_with_taps, verify_dense_cpu_with_h,
+    verify_dense_vulkan, verify_dense_vulkan_session, verify_dense_vulkan_session_with_taps,
+    verify_rows_cpu_with_h, verify_rows_vulkan,
 };
 #[cfg(target_os = "macos")]
 pub(crate) use verify::{
-    prefill_logits_metal_session, verify_dense_metal_session, verify_dense_metal2,
+    prefill_logits_metal_session, verify_dense_metal_session, verify_dense_metal_session_with_taps,
+    verify_dense_metal2,
 };
 
 /// A LAZILY-dequantized host f32 token-embedding table, threaded through the seam runners in place

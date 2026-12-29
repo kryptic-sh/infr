@@ -134,6 +134,8 @@ pub(super) fn record_plan<'a>(cx: &DecodeCx<'a, '_>) -> AResult<Option<Replay<'a
             replay_only: true,
             mtp_verify: false, // ordinary per-token decode, not MTP verify
             span: None,        // the whole model in one graph
+            layer_taps: Vec::new(),
+            shared_kv_tap: Vec::new(),
         },
     );
     let plan = be.compile(&g).map_err(|e| anyhow!("{e}"))?;

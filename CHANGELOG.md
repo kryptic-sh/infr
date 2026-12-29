@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::Activation::Situ` and `infr_core::Op::AttnRes` added** for
+  Moonshot `kimi-k3` / `kimi-k31` (gated SiTU activation and cross-layer
+  residual attention); Vulkan and Metal explicitly refuse both until GPU
+  kernels land.
 - **`infr_core::Op::PleGate` gains optional `hc_scale` and `valid`** (alongside
   new `Op::IndexPool` and `Op::IndexPoolSelect`) for `hy_v4_flash` pooled
   sparse MLA and Engram n-gram lookup; Vulkan and Metal explicitly refuse the
@@ -51,6 +55,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Moonshot Kimi-K3 and Kimi-K3.1 (`kimi-k3`, `kimi-k31`) CPU & synthetic
+  support** — registered `kimi-k3` and `kimi-k31` in `infr-llama` with
+  `Activation::Situ`, `Op::AttnRes` cross-layer residual attention, single-gate
+  `ssm_g` / `kda.gate_lower_bound` KDA, NoPE gated MLA, LatentMoE with
+  `ffn_routed_{down,norm,up}`, and K3.1 unroped `attention.indexer.types`
+  full/shared DSA indexer. Synthetic CPU logits match `llama.cpp` within
+  `2.00e-5` (`kimi-k3`) and `7.90e-7` (`kimi-k31`), with `Q8_0` chunked
+  bit-identity and 13 planted ablations; non-CPU backends refuse both arches
+  until GPU kernels land.
 - **Z.ai GLM-5.3-Flash / GLM-5.4 (`glm5-next`) CPU & synthetic support** —
   registered `glm5-next` in `infr-llama` with KDA (`kda.gate_lower_bound`, 1-D
   `ssm_a`), nope-only absorbed MLA, Sinkhorn hyper-connections with mean head

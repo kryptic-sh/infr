@@ -76,6 +76,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **VLM / OCR text decoders (`qwen2vl`, `paddleocr`, `deepseek2-ocr`) on CPU**
+  — added M-RoPE `rope.dimension_sections` parsing and unrotated-pair checks,
+  `paddleocr` optional `attn_output.bias`, and `deepseek2-ocr` non-MLA MoE with
+  leading dense layers and shared expert, verified against `llama-debug`
+  (`6.18e-7`–`2.26e-6`, `qwen2vl` text-only bit-identical to `qwen2`); non-CPU
+  backends are explicitly refused pending Stage 2 GPU support.
 - **Vulkan GPU support for `eagle3`, `dflash`, and `gemma4-assistant`
   drafters** — added `AttnMask::BidirectionalLeftWindow` (`mask_type == 3u`) to
   Vulkan `-DBIDIR` attention (`attn_nc_fa` and `attn_kv`), generalized

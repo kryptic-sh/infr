@@ -17,7 +17,6 @@ pub(super) struct VerifyCtx<'a> {
     pub(super) ple: Option<&'a PerLayerEmbd>,
     pub(super) prompt: &'a [u32],
     pub(super) start: usize,
-    pub(super) gemma: bool,
     pub(super) ne: usize,
     pub(super) constraint: Option<&'a mut crate::grammar::Constraint>,
     pub(super) out_logits: &'a mut Vec<f32>,
@@ -40,7 +39,6 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
         ple,
         prompt,
         start,
-        gemma,
         ne,
         constraint,
         out_logits,
@@ -54,7 +52,7 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
     if c.moe.is_some() || ple.is_some() {
         return Err(anyhow!("speculative verify: dense non-E2B models only"));
     }
-    let vf_scale = if gemma { (ne as f32).sqrt() } else { 1.0 };
+    let vf_scale = c.embed_scale();
     let m = prompt.len() - start;
     let mut vf_hidden: Vec<f32> = Vec::with_capacity(m * ne);
     let token_embd = token_embd.get()?; // host embed gather → materialize the table

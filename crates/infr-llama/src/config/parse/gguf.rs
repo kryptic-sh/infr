@@ -16,6 +16,7 @@ use super::super::glm5_next::{
 use super::super::gpt_oss::{
     check_gpt_oss_expert_groups, check_gpt_oss_yarn_bases, gpt_oss_tensors,
 };
+use super::super::granite_hybrid::{granite_hybrid_checks, granite_hybrid_head_count};
 use super::super::hunyuan::{hunyuan_checks, hunyuan_dense_alpha_rope_theta};
 use super::super::hy_v3::{hy_v3_checks, hy_v3_dense_lead};
 use super::super::hy_v4::{hy_v4_checks, hy_v4_hc_keys};
@@ -57,7 +58,7 @@ use super::{
     token_embd_vocab,
 };
 use crate::yarn::Yarn;
-use crate::{meta_f64, meta_u64};
+use crate::{meta_bool, meta_f64, meta_u64};
 use anyhow::{Context, Result, bail};
 use infr_core::WeightSource;
 use infr_gguf::Gguf;
@@ -140,6 +141,7 @@ impl Config {
             step35,
             nemotron_h,
             falcon_h1,
+            granite_hybrid,
             ..
         } = cx;
         let mk = |k: &str| format!("{arch}.{k}");
@@ -415,6 +417,10 @@ impl Config {
         } else if nemotron_h {
             let nh = nemotron_nh.unwrap_or(1);
             (nh, nh, nh)
+        } else if granite_hybrid {
+            let nh =
+                granite_hybrid_head_count(g, &mk("attention.head_count"), n_layer_all, n_layer)?;
+            (nh, nh, nh)
         } else {
             let nh = positive_model_dimension(
                 &mk("attention.head_count"),
@@ -462,7 +468,7 @@ impl Config {
         } else {
             Vec::new()
         };
-        let (n_kv, n_kv_swa, shortconv_layers) = if step35 {
+        let (n_kv, n_kv_swa, mixer_layers) = if step35 {
             let (full, swa) = step35_kv_heads(
                 g,
                 &mk("attention.head_count_kv"),
@@ -485,6 +491,11 @@ impl Config {
                 swa_pattern,
                 &mimo2_swa,
             )?
+        };
+        let (shortconv_layers, mamba2_layers) = if granite_hybrid {
+            (Vec::new(), mixer_layers)
+        } else {
+            (mixer_layers, Vec::new())
         };
         if gpt_oss {
             check_gpt_oss_expert_groups(g, &arch)?;
@@ -671,11 +682,17 @@ impl Config {
                     .map(|r| *r == NemotronLayerRole::Attention)
                     .collect(),
             )
+        } else if granite_hybrid {
+            Some(mamba2_layers.iter().map(|&m| !m).collect())
         } else if lfm2 || lfm3 {
             Some(shortconv_layers.iter().map(|&sc| !sc).collect())
         } else {
             None
         };
+        let (embedding_scale, residual_scale, attention_scale, logit_scale) =
+            cx.granite_hybrid_scales()?;
+        let granite_nope =
+            granite_hybrid && !meta_bool(g, &mk("rope.scaling.finetuned"))?.unwrap_or(true);
         let qkv_bias = qkv_projection_biases(g, &arch, n_layer, attn_mask.as_deref())?;
         let attn_output_bias = attn_output_biases(g, &arch, n_layer)?;
         let pooling_type = match meta_u64(g, &mk("pooling_type"))? {
@@ -729,7 +746,8 @@ impl Config {
                 || gemma4
                 || lfm3
                 || step35
-                || mistral_large4,
+                || mistral_large4
+                || granite_hybrid,
             gemma,
             gemma4,
             diffusion_gemma,
@@ -789,6 +807,13 @@ impl Config {
             nemotron_layers,
             moe_latent_size,
             falcon_h1,
+            granite_hybrid,
+            mamba2_layers,
+            granite_nope,
+            embedding_scale,
+            residual_scale,
+            attention_scale,
+            logit_scale,
             shortconv_layers,
             shortconv_l_cache,
             swa_layers,
@@ -957,6 +982,9 @@ impl Config {
         }
         if falcon_h1 {
             falcon_h1_checks(g, &cfg)?;
+        }
+        if granite_hybrid {
+            granite_hybrid_checks(g, &cfg)?;
         }
         Ok(cfg)
     }

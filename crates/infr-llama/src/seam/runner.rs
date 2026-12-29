@@ -486,7 +486,6 @@ pub fn generate_dense_backend_bound(
         mla_key_len,
         mla_qrow,
         nff,
-        gemma,
         gemma4,
         act,
         e2b,
@@ -520,6 +519,7 @@ pub fn generate_dense_backend_bound(
     let has_ffn_down_bias = &stable.has_ffn_down_bias;
     let has_latent_moe = &stable.has_latent_moe;
     let has_routed_norm = &stable.has_routed_norm;
+    let has_ungated_exps = &stable.has_ungated_exps;
     let out_scale = &stable.out_scale;
     let dec_out_scale = &stable.dec_out_scale;
     let fuse_gu = stable.fuse_gu;
@@ -742,7 +742,6 @@ pub fn generate_dense_backend_bound(
         max_kvrow,
         mla_qrow,
         mla_key_len,
-        gemma,
         gemma4,
         act,
         max_ctx,
@@ -772,6 +771,7 @@ pub fn generate_dense_backend_bound(
         has_ffn_down_bias,
         has_latent_moe,
         has_routed_norm,
+        has_ungated_exps,
         fuse_qkv,
         fuse_gu,
         shexp_wgu,
@@ -805,7 +805,6 @@ pub fn generate_dense_backend_bound(
             route,
             denoise_p,
             max_ctx,
-            gemma,
             ne,
             bufs,
             written_end,
@@ -836,7 +835,6 @@ pub fn generate_dense_backend_bound(
             ple,
             prompt,
             start,
-            gemma,
             ne,
             constraint,
             out_logits,
@@ -873,7 +871,6 @@ pub fn generate_dense_backend_bound(
         gpu_embed,
         gpu_ple,
         hash_ids,
-        gemma,
         e2b,
         ne,
         max_ctx,

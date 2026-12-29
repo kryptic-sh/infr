@@ -52,7 +52,6 @@ pub(super) struct Drive<'a, 'r, F> {
     pub(super) gpu_embed: bool,
     pub(super) gpu_ple: bool,
     pub(super) hash_ids: bool,
-    pub(super) gemma: bool,
     pub(super) e2b: bool,
     pub(super) ne: usize,
     pub(super) max_ctx: usize,
@@ -197,7 +196,6 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
         gpu_embed,
         gpu_ple,
         hash_ids,
-        gemma,
         e2b,
         ne,
         max_ctx,
@@ -255,7 +253,7 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
     } else {
         tok_id_buf.as_ref()
     };
-    let embed_scale = if gemma { (ne as f32).sqrt() } else { 1.0 };
+    let embed_scale = c.embed_scale();
     // INFR_PROF_STAGES=1: report prompt-ingest + decode tok/s to stderr (CPU perf iteration).
     let prof = ec.prof.stages;
     let mut prompt_t = std::time::Duration::ZERO;

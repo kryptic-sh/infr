@@ -1,0 +1,75 @@
+# llama.cpp logits for the synthetic granitehybrid (moe) of synthetic_granitehybrid.rs at
+# the last position of its prompt, one per vocabulary id.
+# llama.cpp version: 1.2.0-dev (build 13368, commit 7b923e60af), on the CPU (`--device none`).
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+#   -p infr-llama --test synthetic_granitehybrid -- --ignored \
+#   synthetic_granitehybrid_regenerate_llama_cpp_fixtures
+# which runs: llama-debug -m <synthetic gguf> -p <prompt as text> --save-logits \
+#   --logits-output-dir <dir> --cache-type-k f32 --cache-type-v f32 --flash-attn off \
+#   --device none
+# infr CPU at generation: max |logit diff| 4.172325e-7
+# tokens: 3
+5.657178e-1
+-8.9892215e-1
+-3.605075e-1
+1.9346439e0
+-2.113591e-1
+2.3526568e-2
+7.146986e-1
+-4.3297235e-2
+-5.370686e-1
+6.676284e-1
+6.285944e-2
+6.3190866e-1
+-9.792957e-2
+-9.783363e-1
+9.514071e-3
+-3.4679747e-1
+-1.1507191e-1
+-3.9696732e-1
+-6.304568e-1
+7.121611e-1
+-5.3665346e-1
+-2.5710827e-1
+-1.1085038e0
+-5.3064354e-2
+-3.1347418e-1
+-7.5061515e-2
+1.2190655e0
+3.8213134e-1
+-4.899921e-1
+1.363398e-1
+-9.072819e-2
+-4.609005e-2
+2.5965738e-1
+-4.1218287e-1
+4.9043304e-1
+-2.8137213e-1
+5.0512545e-2
+3.3371717e-1
+-2.15241e-1
+4.1279343e-1
+-3.7741297e-1
+2.5670394e-1
+-4.2238623e-1
+-1.7883606e-2
+5.7385698e-2
+-3.086008e-1
+3.0511746e-1
+-4.65344e-1
+-6.2146795e-1
+-2.5645533e-1
+1.0796033e-2
+5.391085e-1
+-1.603311e-1
+-3.59265e-1
+-3.408321e-2
+-6.5125453e-1
+-1.6697258e-2
+2.5779847e-2
+-2.1262664e-1
+-4.1799003e-1
+5.399306e-1
+3.3259717e-1
+3.0518536e-2
+-2.971597e-1

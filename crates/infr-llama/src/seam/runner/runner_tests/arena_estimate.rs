@@ -1195,6 +1195,7 @@ fn build_model_graph_for_span(
     let has_ffn_down_bias = vec![false; n];
     let has_latent_moe = vec![spec.cfg.moe_latent_size > 0; n];
     let has_routed_norm = vec![false; n];
+    let has_ungated_exps = vec![spec.cfg.nemotron_h; n];
     let out_scale = vec![None; n];
     let dec_out_scale = vec![None; n];
     let rf_buf: Option<(Box<dyn Buffer>, usize)> = spec.rope_freqs_len.map(|len| {
@@ -1216,7 +1217,6 @@ fn build_model_graph_for_span(
         max_kvrow: dims.max_kvrow,
         mla_qrow: dims.mla_qrow,
         mla_key_len: dims.mla_key_len,
-        gemma: dims.gemma,
         gemma4: dims.gemma4,
         act: dims.act,
         max_ctx,
@@ -1248,6 +1248,7 @@ fn build_model_graph_for_span(
         has_ffn_down_bias: &has_ffn_down_bias,
         has_latent_moe: &has_latent_moe,
         has_routed_norm: &has_routed_norm,
+        has_ungated_exps: &has_ungated_exps,
         fuse_qkv: spec.fuse_qkv,
         fuse_gu: spec.fuse_gu,
         shexp_wgu: spec.shexp_wgu,

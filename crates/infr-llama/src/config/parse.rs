@@ -68,7 +68,8 @@ fn arch_qk_norm(arch: &str) -> Result<bool> {
         | crate::arch::KIMI_K31
         | crate::arch::NEMOTRON_H
         | crate::arch::NEMOTRON_H_MOE
-        | crate::arch::FALCON_H1 => false,
+        | crate::arch::FALCON_H1
+        | crate::arch::GRANITE_HYBRID => false,
         crate::arch::QWEN3
         | crate::arch::QWEN3_MOE
         | crate::arch::GEMMA3
@@ -157,6 +158,7 @@ pub(super) struct ArchCtx<'a> {
     pub(super) step35: bool,
     pub(super) nemotron_h: bool,
     pub(super) falcon_h1: bool,
+    pub(super) granite_hybrid: bool,
     pub(super) mistral3: bool,
 }
 
@@ -264,6 +266,7 @@ impl<'a> ArchCtx<'a> {
         let step35 = arch == crate::arch::STEP35;
         let nemotron_h = arch == crate::arch::NEMOTRON_H || arch == crate::arch::NEMOTRON_H_MOE;
         let falcon_h1 = arch == crate::arch::FALCON_H1;
+        let granite_hybrid = arch == crate::arch::GRANITE_HYBRID;
         Ok(Self {
             g,
             arch,
@@ -305,6 +308,7 @@ impl<'a> ArchCtx<'a> {
             step35,
             nemotron_h,
             falcon_h1,
+            granite_hybrid,
             mistral3,
         })
     }

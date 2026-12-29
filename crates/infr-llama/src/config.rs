@@ -10,6 +10,7 @@ mod gemma;
 mod glm5_next;
 mod glm_dsa;
 mod gpt_oss;
+mod granite_hybrid;
 mod hunyuan;
 mod hy_v3;
 mod hy_v4;
@@ -352,6 +353,23 @@ pub struct Config {
     /// GQA attention sharing `attn_norm` and summed into the residual before `blk.{l}.ffn_norm`
     /// and a parallel SiLU FFN. `false` for every other arch.
     pub falcon_h1: bool,
+    /// IBM Granite Hybrid (`arch::GRANITE_HYBRID`): sequential Mamba-2 + NORM-RoPE/NoPE GQA +
+    /// dense/MoE FFN with Granite's four scale factors. `false` for every other arch.
+    pub granite_hybrid: bool,
+    /// `granitehybrid`: which trunk layers are Mamba-2 recurrent layers
+    /// (`attention.head_count_kv[il] == 0`). Empty for every other arch.
+    pub mamba2_layers: Vec<bool>,
+    /// `granitehybrid`: `true` when `rope.scaling.finetuned = false` disables RoPE across all
+    /// attention layers (`granite-hybrid.cpp`). `false` by default (RoPE enabled).
+    pub granite_nope: bool,
+    /// Granite `embedding_scale` (`0.0` = unscaled = `1.0`).
+    pub embedding_scale: f32,
+    /// Granite `residual_scale` (`0.0` = unscaled).
+    pub residual_scale: f32,
+    /// Granite `attention.scale` (`0.0` = default `1 / sqrt(head_dim)`).
+    pub attention_scale: f32,
+    /// Granite `logit_scale` (`0.0` = unscaled; non-zero divides logits by `logit_scale`).
+    pub logit_scale: f32,
     /// LFM3: which layers are short-convolution layers (`attention.head_count_kv[il] == 0`, as
     /// `lfm3.cpp::load_arch_hparams` decides). Empty for every other arch.
     pub shortconv_layers: Vec<bool>,
@@ -839,11 +857,24 @@ impl Config {
         self.n_head.max(self.n_head_swa)
     }
 
+    /// Token embedding multiplier (`√n_embd` on Gemma, `embedding_scale` on Granite when non-zero,
+    /// else `1.0`).
+    pub fn embed_scale(&self) -> f32 {
+        if self.gemma {
+            (self.n_embd as f32).sqrt()
+        } else if self.embedding_scale != 0.0 {
+            self.embedding_scale
+        } else {
+            1.0
+        }
+    }
+
     /// Whether layer `il` SKIPS rope (a NoPE layer: every `nemotron_h` / `nemotron_h_moe`
-    /// attention layer, `mistral-large4`'s `rope_pattern[il] == false`, llama4 iRoPE's
-    /// global-attention layers, or smollm3's). `false` for models without NoPE.
+    /// attention layer, `granitehybrid` with `rope.scaling.finetuned = false`,
+    /// `mistral-large4`'s `rope_pattern[il] == false`, llama4 iRoPE's global-attention layers, or
+    /// smollm3's). `false` for models without NoPE.
     pub fn is_nope_layer(&self, il: usize) -> bool {
-        if self.nemotron_h || self.glm5_next {
+        if self.nemotron_h || self.glm5_next || self.granite_nope {
             return true;
         }
         if !self.rope_pattern.is_empty() {

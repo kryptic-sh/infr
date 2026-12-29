@@ -29,6 +29,9 @@ mod glm_dsa;
 #[path = "config_tests/glm5_next.rs"]
 mod glm5_next;
 
+#[path = "config_tests/granite_hybrid.rs"]
+mod granite_hybrid;
+
 #[path = "config_tests/hunyuan.rs"]
 mod hunyuan;
 

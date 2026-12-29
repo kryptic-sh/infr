@@ -283,6 +283,14 @@ pub(super) fn emit_lm_head(
             out_f: c.vocab as u32,
             w_off: 0,
         });
+        if c.logit_scale != 0.0 {
+            g.push(Op::Scale {
+                x: logits,
+                dst: logits,
+                s: 1.0 / c.logit_scale,
+                n: (c.vocab * logits_rows) as u32,
+            });
+        }
         if c.final_softcap > 0.0 {
             g.push(Op::Softcap {
                 x: logits,

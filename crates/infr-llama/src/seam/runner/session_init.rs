@@ -315,6 +315,7 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
     let has_ffn_down_bias = &stable.has_ffn_down_bias;
     let has_latent_moe = &stable.has_latent_moe;
     let has_routed_norm = &stable.has_routed_norm;
+    let has_ungated_exps = &stable.has_ungated_exps;
     let fuse_gu = stable.fuse_gu;
     let shexp_wgu = stable.shexp_wgu;
     let fuse_qkv = stable.fuse_qkv;
@@ -354,6 +355,7 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
             has_ffn_down_bias,
             has_latent_moe,
             has_routed_norm,
+            has_ungated_exps,
             fuse_qkv,
             fuse_gu,
             shexp_wgu,
@@ -747,21 +749,29 @@ pub(super) fn session_stable(
     let has_attn_out_bias: Vec<bool> = (0..c.n_layer)
         .map(|l| {
             c.attn_output_bias
-                || (c.is_nemotron_attn_layer(l) && tensor_present(l, "attn_output.bias"))
+                || ((c.is_nemotron_attn_layer(l) || (c.granite_hybrid && !c.is_mamba2_layer(l)))
+                    && tensor_present(l, "attn_output.bias"))
         })
         .collect();
     let has_ffn_gate_bias: Vec<bool> = (0..c.n_layer)
-        .map(|l| c.falcon_h1 && tensor_present(l, "ffn_gate.bias"))
+        .map(|l| {
+            (c.falcon_h1 || (c.granite_hybrid && c.moe.is_none()))
+                && tensor_present(l, "ffn_gate.bias")
+        })
         .collect();
     let has_ffn_up_bias: Vec<bool> = (0..c.n_layer)
         .map(|l| {
-            ((c.nemotron_h && c.is_nemotron_ffn_layer(l) && c.moe.is_none()) || c.falcon_h1)
+            ((c.nemotron_h && c.is_nemotron_ffn_layer(l) && c.moe.is_none())
+                || c.falcon_h1
+                || (c.granite_hybrid && c.moe.is_none()))
                 && tensor_present(l, "ffn_up.bias")
         })
         .collect();
     let has_ffn_down_bias: Vec<bool> = (0..c.n_layer)
         .map(|l| {
-            ((c.nemotron_h && c.is_nemotron_ffn_layer(l) && c.moe.is_none()) || c.falcon_h1)
+            ((c.nemotron_h && c.is_nemotron_ffn_layer(l) && c.moe.is_none())
+                || c.falcon_h1
+                || (c.granite_hybrid && c.moe.is_none()))
                 && tensor_present(l, "ffn_down.bias")
         })
         .collect();
@@ -777,6 +787,14 @@ pub(super) fn session_stable(
                 && c.is_moe_layer(l)
                 && c.moe_latent_size > 0
                 && tensor_present(l, "ffn_routed_norm.weight")
+        })
+        .collect();
+    let has_ungated_exps: Vec<bool> = (0..c.n_layer)
+        .map(|l| {
+            c.moe.is_some()
+                && c.is_moe_layer(l)
+                && (c.nemotron_h
+                    || (c.granite_hybrid && !tensor_present(l, "ffn_gate_exps.weight")))
         })
         .collect();
     // gemma4 per-layer output scale (`layer_output_scale.weight`, a single scalar multiplying the
@@ -957,7 +975,7 @@ pub(super) fn session_stable(
                 })
             } else {
                 moe_layers().all(|l| {
-                    let gate_up: &[&str] = if c.nemotron_h {
+                    let gate_up: &[&str] = if has_ungated_exps[l] {
                         &["ffn_up_exps"]
                     } else if c.is_fused_exps_layer(l) {
                         &["ffn_gate_up_exps"]
@@ -989,6 +1007,7 @@ pub(super) fn session_stable(
         has_ffn_down_bias,
         has_latent_moe,
         has_routed_norm,
+        has_ungated_exps,
         out_scale,
         dec_out_scale,
         rope_freqs,

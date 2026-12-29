@@ -916,11 +916,13 @@ fn layer_attention(lc: &LayerCtx<'_>, l: usize) -> (AttnLayer, AttnMask) {
     };
     #[cfg(feature = "mutations")]
     let mask = crate::mutation::attention_mask(c, mask);
-    // gemma4: attn scale 1.0 (QK-norm controls magnitude); everyone else 1/√hd. A YaRN
-    // file's rope magnitude reaches the score as `yarn_score_gain_for` (1 without YaRN,
-    // and on a NoPE layer, which ropes nothing).
+    // gemma4: attn scale 1.0 (QK-norm controls magnitude); Granite uses `attention.scale` when
+    // non-zero; everyone else 1/√hd. A YaRN file's rope magnitude reaches the score as
+    // `yarn_score_gain_for` (1 without YaRN, and on a NoPE layer, which ropes nothing).
     let scale = if gemma4 {
         1.0
+    } else if c.attention_scale != 0.0 {
+        c.attention_scale * c.yarn_score_gain_for(l)
     } else {
         1.0 / (hd as f32).sqrt() * c.yarn_score_gain_for(l)
     };
@@ -1088,6 +1090,14 @@ fn emit_ffn_input(g: &mut Graph, lc: &LayerCtx<'_>, l: usize, lw: &LayerW) {
         #[cfg(not(feature = "mutations"))]
         let keep_residual = true;
         if keep_residual {
+            if c.residual_scale != 0.0 {
+                g.push(Op::Scale {
+                    x: sub,
+                    dst: sub,
+                    s: c.residual_scale,
+                    n: (batch * ne) as u32,
+                });
+            }
             g.push(Op::Add {
                 a: hidden,
                 b: sub,
@@ -1194,6 +1204,14 @@ fn emit_ffn_residual(g: &mut Graph, lc: &LayerCtx<'_>, lw: &LayerW, post_ffw_sca
             n_embd: ne as u32,
         });
     } else {
+        if c.residual_scale != 0.0 {
+            g.push(Op::Scale {
+                x: sub,
+                dst: sub,
+                s: c.residual_scale,
+                n: (batch * ne) as u32,
+            });
+        }
         g.push(Op::Add {
             a: hidden,
             b: sub,

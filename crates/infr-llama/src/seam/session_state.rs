@@ -48,6 +48,9 @@ pub struct SessionStable {
     pub(super) has_latent_moe: Vec<bool>,
     /// Per-layer presence of optional `ffn_routed_norm.weight` (`kimi-k3` LatentMoE).
     pub(super) has_routed_norm: Vec<bool>,
+    /// Per-layer absence of `ffn_gate_exps.weight` (`nemotron_h_moe` always; optional on
+    /// `granitehybrid`, where an absent gate switches MoE experts to ungated SiLU).
+    pub(super) has_ungated_exps: Vec<bool>,
     /// gemma4 per-layer output scalar (`layer_output_scale` / `enc_layer_output_scale`), dequanted.
     pub(super) out_scale: Vec<Option<f32>>,
     /// diffusion-gemma DECODER per-layer output scalar (`layer_output_scale`), dequanted.

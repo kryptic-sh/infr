@@ -5,6 +5,7 @@ use super::super::dimensions::{
     held_count, kv_head_count, model_number, positive_model_dimension, size_fits,
 };
 use super::super::gemma::{gemma4_kv_heads, periodic_swa_layer};
+use super::super::granite_hybrid::granite_hybrid_layer_kinds;
 use super::super::hy_v3::hy_v3_shared_expert_ff;
 use super::super::hy_v4_flash::check_hy_v4_flash_kv_heads;
 use super::super::kimi_k3::kimi_k3_shared_expert_ff;
@@ -291,6 +292,7 @@ impl ArchCtx<'_> {
             mistral_large4,
             nemotron_h,
             falcon_h1,
+            granite_hybrid,
             qwen35,
             qwen3next,
             qwen4exp,
@@ -330,7 +332,8 @@ impl ArchCtx<'_> {
             || mistral_large4
             || kimi_linear
             || kimi_k3
-            || falcon_h1)
+            || falcon_h1
+            || granite_hybrid)
             && rms_eps.is_none()
         {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
@@ -410,6 +413,7 @@ impl ArchCtx<'_> {
             glm5_next,
             lfm2,
             lfm3,
+            granite_hybrid,
             mimo2,
             gemma4,
             qwen35,
@@ -438,6 +442,16 @@ impl ArchCtx<'_> {
                 let (n_kv, shortconv) =
                     lfm3_layer_kinds(g, &kv_key, blocks.trunk, &head_key, n_head)?;
                 (n_kv, n_kv, shortconv)
+            } else if granite_hybrid {
+                let (n_kv, mamba2) = granite_hybrid_layer_kinds(
+                    g,
+                    &kv_key,
+                    blocks.total,
+                    blocks.trunk,
+                    &head_key,
+                    n_head,
+                )?;
+                (n_kv, n_kv, mamba2)
             } else if mimo2 {
                 let (full, swa) = mimo2_kv_heads(
                     g,
@@ -597,6 +611,7 @@ impl ArchCtx<'_> {
             hunyuan_moe,
             step35,
             nemotron_h,
+            granite_hybrid,
             llama4,
             deepseek,
             deepseek2,
@@ -621,7 +636,11 @@ impl ArchCtx<'_> {
         // hy_v3 reads optional `expert_shared_feed_forward_length`, falling back to `n_ff_exp` when
         // shared-expert tensors are present on MoE layers (`hy-v3.cpp::load_arch_tensors`).
         Ok(
-            if qwen35_moe || ernie4_5_moe || step35 || (nemotron_h && moe.is_some()) {
+            if qwen35_moe
+                || ernie4_5_moe
+                || step35
+                || ((nemotron_h || granite_hybrid) && moe.is_some())
+            {
                 self.opt_number("expert_shared_feed_forward_length")?
             } else if qwen4exp || qwen3next || hunyuan_moe {
                 match self.opt_number("expert_shared_feed_forward_length")? {

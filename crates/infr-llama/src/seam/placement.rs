@@ -180,7 +180,7 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
     } else {
         0
     };
-    let mamba2 = if cfg.nemotron_h || cfg.falcon_h1 {
+    let mamba2 = if cfg.nemotron_h || cfg.falcon_h1 || cfg.granite_hybrid {
         4 * (cfg.mamba2_in_proj_dim()
             + 2 * cfg.q35_conv_channels()
             + 2 * cfg.ssm_d_inner

@@ -17,7 +17,6 @@ pub(super) struct PrologueCtx<'a> {
     pub(super) nff: usize,
     pub(super) npl: usize,
     pub(super) eps: f32,
-    pub(super) gemma: bool,
     pub(super) hidden: TensorId,
     pub(super) tok_ids: Option<TensorId>,
     pub(super) w_embd: Option<TensorId>,
@@ -43,7 +42,6 @@ pub(super) fn emit_prologue(g: &mut Graph, cx: &PrologueCtx<'_>) -> Option<Tenso
         l_first,
         ne,
         npl,
-        gemma,
         hidden,
         tok_ids,
         w_embd,
@@ -59,7 +57,8 @@ pub(super) fn emit_prologue(g: &mut Graph, cx: &PrologueCtx<'_>) -> Option<Tenso
     // reads the residual stream the earlier one left in the bound `hidden` buffer instead.
     let prologue = l_first == 0;
     // GPU embed gather: materialize `hidden` from the token ids ON the device — the first op
-    // of the graph, so every consumer below is unchanged. Bakes Gemma's sqrt(n_embd) scale.
+    // of the graph, so every consumer below is unchanged. Bakes Gemma's sqrt(n_embd) / Granite's
+    // embedding_scale.
     if let (Some(ids), Some(tbl), true) = (tok_ids, w_embd, prologue) {
         g.push(Op::EmbedGather {
             ids,
@@ -67,7 +66,7 @@ pub(super) fn emit_prologue(g: &mut Graph, cx: &PrologueCtx<'_>) -> Option<Tenso
             dst: hidden,
             rows: batch as u32,
             ne: ne as u32,
-            scale: if gemma { (ne as f32).sqrt() } else { 1.0 },
+            scale: c.embed_scale(),
         });
     }
     // gemma4-E2B: the per-layer token rows from the resident table — same gather, same ids,

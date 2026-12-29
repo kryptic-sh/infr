@@ -59,6 +59,7 @@ pub(super) struct LoadCtx<'a> {
     pub(super) has_ffn_down_bias: &'a [bool],
     pub(super) has_latent_moe: &'a [bool],
     pub(super) has_routed_norm: &'a [bool],
+    pub(super) has_ungated_exps: &'a [bool],
     pub(super) fuse_qkv: bool,
     pub(super) fuse_gu: bool,
     pub(super) shexp_wgu: bool,
@@ -90,6 +91,7 @@ pub(super) struct DeclareCtx<'a> {
     pub(super) has_ffn_down_bias: &'a [bool],
     pub(super) has_latent_moe: &'a [bool],
     pub(super) has_routed_norm: &'a [bool],
+    pub(super) has_ungated_exps: &'a [bool],
     pub(super) fuse_qkv: bool,
     pub(super) fuse_gu: bool,
     pub(super) shexp_wgu: bool,
@@ -895,7 +897,9 @@ fn upload_moe(up: &mut Uploader<'_>, l: usize) -> AResult<()> {
     if c.is_fused_exps_layer(l) {
         up.wload_layer(l, "ffn_gate_up_exps.weight")?;
     } else {
-        up.wload_layer(l, "ffn_gate_exps.weight")?;
+        if !up.cx.has_ungated_exps[l] {
+            up.wload_layer(l, "ffn_gate_exps.weight")?;
+        }
         up.wload_layer(l, "ffn_up_exps.weight")?;
     }
     up.wload_layer(l, "ffn_down_exps.weight")?;
@@ -1006,10 +1010,17 @@ fn declare_moe(d: &mut Declarer<'_>, l: usize) -> FfnW {
     } else {
         (None, None)
     };
-    let gate_exps = d.wpush();
     let fused_gate_up = c.is_fused_exps_layer(l);
+    let ungated = cx.has_ungated_exps[l];
     // A fused bank is one upload: `up_exps` is the SAME handle as `gate_exps`, never read.
-    let up_exps = if fused_gate_up { gate_exps } else { d.wpush() };
+    // An ungated bank (`granitehybrid` without `ffn_gate_exps.weight`) aliases `gate_exps` to
+    // `up_exps`, matching `nemotron_h_moe`.
+    let (gate_exps, up_exps) = if fused_gate_up || ungated {
+        let e = d.wpush();
+        (e, e)
+    } else {
+        (d.wpush(), d.wpush())
+    };
     let down_exps = d.wpush();
     // The order `upload_moe` uploads them in: router, gate, up, down.
     let bias = c.gpt_oss.then(|| MoeBiasW {
@@ -1034,7 +1045,7 @@ fn declare_moe(d: &mut Declarer<'_>, l: usize) -> FfnW {
         gate_exps,
         up_exps,
         fused_gate_up,
-        ungated: false,
+        ungated,
         down_exps,
         latent_down,
         latent_norm,

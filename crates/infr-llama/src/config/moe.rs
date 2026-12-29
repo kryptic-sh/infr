@@ -5,6 +5,7 @@ use super::dimensions::{
 };
 use super::ernie::ernie4_5_moe_expert_ff;
 use super::glm_dsa::glm_dsa_expert_ff;
+use super::granite_hybrid::granite_hybrid_expert_ff;
 use super::hy_v3::hy_v3_expert_ff;
 use super::hy_v4::hy_v4_expert_ff;
 use super::mimo2::mimo2_expert_ff;
@@ -91,6 +92,7 @@ impl ArchCtx<'_> {
             mimo2,
             step35,
             nemotron_h,
+            granite_hybrid,
             lfm2_moe,
             ..
         } = *self;
@@ -100,6 +102,8 @@ impl ArchCtx<'_> {
             (hy_v4 || hy_v4_flash) && meta_u64(g, &mk("expert_count"))?.is_some_and(|n| n > 0);
         let nemotron_h_has_moe =
             nemotron_h && meta_u64(g, &mk("expert_count"))?.is_some_and(|n| n > 0);
+        let granite_hybrid_has_moe =
+            granite_hybrid && meta_u64(g, &mk("expert_count"))?.is_some_and(|n| n > 0);
         // diffusion-gemma's MoE shape (128 experts / 8 used, softmax gating, no extra routed-weight
         // scale) is parsed identically to qwen3moe's — only the FFN it feeds differs (dual FFN:
         // dense ∥ MoE, summed, vs qwen3moe's MoE-only), which is a `seam` graph-build detail.
@@ -130,6 +134,7 @@ impl ArchCtx<'_> {
             || mimo2_has_moe
             || step35
             || nemotron_h_has_moe
+            || granite_hybrid_has_moe
             || lfm2_moe
         {
             let exp_key = mk("expert_count");
@@ -205,6 +210,8 @@ impl ArchCtx<'_> {
                     n_ff_layers,
                     n_used,
                 )?
+            } else if granite_hybrid {
+                granite_hybrid_expert_ff(n_ff_layers, &mk("feed_forward_length"))?
             } else if qwen3next {
                 qwen3next_expert_ff(
                     g,

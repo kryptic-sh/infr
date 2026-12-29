@@ -320,6 +320,15 @@ pub const NEMOTRON_H_MOE: &str = "nemotron_h_moe";
 /// `rope_freqs.weight`, and optional `output.weight` tied to `token_embd.weight` when absent.
 /// `llama.cpp: src/models/falcon-h1.cpp`.
 pub const FALCON_H1: &str = "falcon-h1";
+/// IBM Granite Hybrid (`granitehybrid`, e.g. Granite 4.0 H Micro / Tiny / Small): sequential
+/// Mamba-2 layers (`attention.head_count_kv[il] == 0`) interleaved with NORM-RoPE (or NoPE when
+/// `rope.scaling.finetuned = false`) GQA attention layers with optional Q/K/V and `attn_output`
+/// biases and optional `rope_freqs.weight`, dense SiLU FFN (optional biases) or softmax-gated
+/// top-k-renormalized MoE (optional `ffn_gate_exps.weight` -> ungated SiLU when absent) plus
+/// optional plain-summed shared SwiGLU expert, Granite's four scale factors (`embedding_scale`,
+/// `residual_scale`, `attention.scale`, `logit_scale`), and optional `output.weight` tied to
+/// `token_embd.weight` when absent. `llama.cpp: src/models/granite-hybrid.cpp`.
+pub const GRANITE_HYBRID: &str = "granitehybrid";
 
 /// True for either BitNet arch string ([`BITNET`] or [`BITNET_B158`]): what the two share (llama
 /// skeleton + SubLN, NEOX rope). Their FFN activations differ (`ffn_activation`).
@@ -335,7 +344,9 @@ pub(crate) fn ffn_activation(arch: &str) -> Option<Activation> {
         | DEEPSEEK32 | DEEPSEEK4 | DEEPSEEK41 | QWEN35 | QWEN35_MOE | QWEN3NEXT | QWEN4EXP
         | SMOLLM3 | ERNIE4_5 | ERNIE4_5_MOE | LFM2 | LFM2MOE | LFM3 | MISTRAL3 | MINIMAX_M2
         | SEED_OSS | HUNYUAN_DENSE | HUNYUAN_MOE | HY_V3 | HY_V4 | HY_V4_FLASH | MIMO2 | STEP35
-        | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR | FALCON_H1 => Activation::Silu,
+        | GLM_DSA | GLM5_NEXT | MISTRAL_LARGE4 | KIMI_LINEAR | FALCON_H1 | GRANITE_HYBRID => {
+            Activation::Silu
+        }
         GEMMA3 | GEMMA4 | DIFFUSION_GEMMA => Activation::Gelu,
         GPT_OSS | MINIMAX_M3 => Activation::SwigluOai,
         BITNET_B158 | NEMOTRON_H | NEMOTRON_H_MOE => Activation::ReluSquared,
@@ -389,6 +400,7 @@ pub const TRANSFORMER: &[&str] = &[
     NEMOTRON_H,
     NEMOTRON_H_MOE,
     FALCON_H1,
+    GRANITE_HYBRID,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,
@@ -521,6 +533,7 @@ pub const ALL: &[&str] = &[
     NEMOTRON_H,
     NEMOTRON_H_MOE,
     FALCON_H1,
+    GRANITE_HYBRID,
     KIMI_LINEAR,
     KIMI_K3,
     KIMI_K31,

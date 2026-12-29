@@ -27,7 +27,6 @@ pub(super) struct DenoiseCtx<'a, 'r, 't> {
     pub(super) route: Option<&'a mut RouteTap<'t>>,
     pub(super) denoise_p: usize,
     pub(super) max_ctx: usize,
-    pub(super) gemma: bool,
     pub(super) ne: usize,
     pub(super) bufs: SessionBufs<'a>,
     pub(super) written_end: &'a mut usize,
@@ -445,7 +444,6 @@ fn canvas_inputs<'a>(cx: &mut DenoiseCtx<'a, '_, '_>, mode: ScMode) -> AResult<C
         g,
         token_embd,
         ref req,
-        gemma,
         ne,
         ..
     } = *cx;
@@ -458,7 +456,7 @@ fn canvas_inputs<'a>(cx: &mut DenoiseCtx<'a, '_, '_>, mode: ScMode) -> AResult<C
     // reaches). On the gpu_sc path this is ALL of `hidden_host` — the SC add + weightless norm
     // run IN-GRAPH instead (see `build_graph`'s SC subgraph); on CPU
     // it's completed below on the host.
-    let embed_scale = if gemma { (ne as f32).sqrt() } else { 1.0 };
+    let embed_scale = c.embed_scale();
     let mut hidden_host: Vec<f32> = Vec::with_capacity(cc * ne);
     let token_embd = token_embd.get()?; // host embed gather → materialize the table
     for &tok in canvas {

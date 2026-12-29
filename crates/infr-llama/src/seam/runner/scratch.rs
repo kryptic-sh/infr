@@ -213,7 +213,8 @@ pub(super) fn declare_scratch(
     let qg = g.internal(f32_2d(batch, max_qrow * 2));
 
     let dn = declare_delta(g, c, batch);
-    let m2 = (c.nemotron_h || c.falcon_h1).then(|| declare_mamba2_scratch(g, c, batch));
+    let m2 = (c.nemotron_h || c.falcon_h1 || c.granite_hybrid)
+        .then(|| declare_mamba2_scratch(g, c, batch));
     // LFM scratch: the short convolution's B | C | X in-projection and its output (`lfm2`,
     // `lfm2moe`, `lfm3`), plus the attention layers' per-head gate logits (`lfm3` only).
     let lfm_scratch = (c.lfm2 || c.lfm3).then(|| {

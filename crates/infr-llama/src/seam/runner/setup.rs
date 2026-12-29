@@ -18,7 +18,6 @@ pub(super) struct ModelDims {
     pub(super) mla_key_len: usize,
     pub(super) mla_qrow: usize,
     pub(super) nff: usize,
-    pub(super) gemma: bool,
     pub(super) gemma4: bool,
     pub(super) act: Activation,
     pub(super) e2b: bool,
@@ -51,7 +50,6 @@ pub(super) fn model_dims(c: &Config) -> ModelDims {
     };
     let mla_qrow = c.max_n_head() * mla_qhead;
     let nff = c.n_ff; // max FFN width
-    let gemma = c.gemma;
     let gemma4 = c.gemma4;
     let act = c
         .ffn_act
@@ -67,7 +65,6 @@ pub(super) fn model_dims(c: &Config) -> ModelDims {
         mla_key_len,
         mla_qrow,
         nff,
-        gemma,
         gemma4,
         act,
         e2b,

@@ -1,6 +1,6 @@
 # Supported models
 
-The full matrix of all 47 `general.architecture` strings registered in
+The full matrix of all 48 `general.architecture` strings registered in
 [`crates/infr-llama/src/arch.rs`](../../crates/infr-llama/src/arch.rs) and their
 backend status against
 [`crates/infr-llama/src/seam/runner/refusals.rs`](../../crates/infr-llama/src/seam/runner/refusals.rs).
@@ -73,6 +73,7 @@ The chat template is read from each GGUF's own `tokenizer.chat_template`.
 | NVIDIA Nemotron-H               | `nemotron_h`      | Synthetic | Synthetic    | Refused             | Hybrid Mamba-2 selective scan + NoPE GQA + ungated ReLU² dense FFN with skipped NextN blocks on CPU and Vulkan; synthetic files match llama.cpp on CPU and CPU on Vulkan; Metal and real-file checks open.                                                                                                                                                                                                                                                                                                            |
 | NVIDIA Nemotron-3               | `nemotron_h_moe`  | Synthetic | Synthetic    | Refused             | `nemotron_h` trunk with sigmoid MoE (optional latent bottleneck + ungated ReLU² shared expert) and skipped NextN blocks on CPU and Vulkan; synthetic files match llama.cpp on CPU and CPU on Vulkan; Metal and real-file checks open.                                                                                                                                                                                                                                                                                 |
 | TII Falcon-H1                   | `falcon-h1`       | Synthetic | Refused      | Refused             | Parallel Mamba-2 selective scan (`ssm_norm.weight` optional) + NEOX-RoPE GQA attention summed on shared `attn_norm`, bare `ffn_norm` (no `.weight` suffix), SwiGLU FFN with optional biases; synthetic files checked against llama.cpp on CPU; Vulkan and Metal refused pending GPU verification.                                                                                                                                                                                                                     |
+| IBM Granite Hybrid              | `granitehybrid`   | Synthetic | Refused      | Refused             | Sequential Mamba-2 selective scan + NORM-RoPE/NoPE GQA attention (`rope.scaling.finetuned` toggle, optional `rope_freqs.weight`, optional Q/K/V and `attn_output` biases), dense SiLU FFN or softmax MoE (optional `ffn_gate_exps.weight` + optional plain-summed shared SwiGLU expert), and Granite embedding/residual/attention/logit scales; synthetic files checked against llama.cpp on CPU; Vulkan and Metal refused pending GPU verification.                                                                  |
 
 ## Fine-tunes and speculative decoding
 

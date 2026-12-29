@@ -381,11 +381,12 @@ pub(super) fn nemotron_h_checks(g: &Gguf, cfg: &Config) -> Result<()> {
 }
 
 impl Config {
-    /// Whether layer `il` is a Mamba-2 SSM layer (`falcon-h1`, or `nemotron_h` /
-    /// `nemotron_h_moe` Mamba-2 blocks).
+    /// Whether layer `il` is a Mamba-2 SSM layer (`falcon-h1`, `granitehybrid` where
+    /// `head_count_kv[il] == 0`, or `nemotron_h` / `nemotron_h_moe` Mamba-2 blocks).
     pub fn is_mamba2_layer(&self, il: usize) -> bool {
         self.falcon_h1
             || (self.nemotron_h && self.nemotron_layers.get(il) == Some(&NemotronLayerRole::Mamba2))
+            || (self.granite_hybrid && self.mamba2_layers.get(il).copied().unwrap_or(false))
     }
 
     /// Whether layer `il` is a NoPE GQA attention layer on `nemotron_h` / `nemotron_h_moe`.
@@ -400,7 +401,7 @@ impl Config {
 
     /// Mamba-2 per-head state dimension (`ssm.inner_size / ssm.time_step_rank`).
     pub fn mamba2_head_dim(&self) -> usize {
-        if !(self.nemotron_h || self.falcon_h1) || self.ssm_dt_rank == 0 {
+        if !(self.nemotron_h || self.falcon_h1 || self.granite_hybrid) || self.ssm_dt_rank == 0 {
             0
         } else {
             self.ssm_d_inner / self.ssm_dt_rank
@@ -409,7 +410,7 @@ impl Config {
 
     /// Mamba-2 input projection width (`2*d_inner + 2*n_group*d_state + dt_rank`).
     pub fn mamba2_in_proj_dim(&self) -> usize {
-        if !(self.nemotron_h || self.falcon_h1) {
+        if !(self.nemotron_h || self.falcon_h1 || self.granite_hybrid) {
             0
         } else {
             2 * self.ssm_d_inner + 2 * self.ssm_n_group * self.ssm_d_state + self.ssm_dt_rank

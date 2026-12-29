@@ -35,17 +35,14 @@ deep-prompt NaN, turned out not to be this: it is the AMD Windows driver's
   in a row the model wrote. Closing it needs a per-row mask in the V fragment.
 - **Not timed: the single-simdgroup kernel** (`attnflash_f16kv`, for head widths
   without a cooperative build) still masks per fragment in its innermost loop.
-  The f16 cooperative kernels did too, and lost 16% to 59% of their speed at a
-  depth of 16,384 on an M3 Pro (three models); they now mask only the KV blocks
-  at an edge (`flash_pv`). Time it on a model with such a head width before
-  changing it.
+  The f16 cooperative kernels had the same per-piece check (measured in
+  [`docs/backends/metal.md`](../backends/metal.md#attention-routing)) and now
+  mask only the KV blocks at an edge (`flash_pv`). Time it on a model with such
+  a head width before changing it.
 - **HYPOTHESIS, not shown: a missing barrier in `flash_v_frag`.** It writes its
   scratch for the next piece with no barrier after the `simdgroup_load` of the
   piece before; Vulkan's version has one there on purpose
   (`attn_flash_vtile.glsl`). No test has shown a wrong value.
-- **What `served` shows in the Metal NaN test:** that a pipeline was built, not
-  that it was dispatched, and the routing builds candidates to ask for their
-  size. `assert_kernel_dispatched` would say which kernel ran.
 - **Left open, not changed: the Metal vector/decode family** (`attnvec_body` in
   `attention.metal`, `attnvec_q_body` in `kv_cache.metal`). Its 32-key block
   clamps to the newest key and masks in the softmax, so it reads the V of keys a

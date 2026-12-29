@@ -778,20 +778,17 @@ fn attention_prefill_flash_masked_nonfinite_v() {
         );
         let mtl = MetalBackend::new().expect("metal backend");
         for plant in [f32::INFINITY, f32::NAN] {
+            mtl.observe_dispatches(true);
             let got = c.run_on(&mtl, plant);
-            let served = mtl.pipeline_cache_stats().served;
+            mtl.assert_kernel_dispatched(c.kernel);
+            let dispatched = mtl.dispatched_kernel_names();
             assert!(
-                served.contains_key(c.kernel),
-                "{}: routing built {served:?}, expected {}",
-                c.what,
-                c.kernel
-            );
-            assert!(
-                !served.contains_key(c.not_kernel),
-                "{}: routing also built {}",
+                !dispatched.contains(&c.not_kernel),
+                "{}: routing also dispatched {}",
                 c.what,
                 c.not_kernel
             );
+            mtl.observe_dispatches(false);
             for (i, x) in got.iter().enumerate() {
                 assert!(
                     x.is_finite(),

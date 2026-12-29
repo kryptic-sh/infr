@@ -207,9 +207,11 @@ on 2026-12-26, or on the date an entry gives.
   or 32 was not tried.
 - **A guard in the innermost loop** (Metal's f16 flash prefill, 2026-12-27). The
   mask that zeroes a dead key's V ran per 8-key piece of every KV block;
-  deciding once per block gave Qwen3-0.6B 2.5x at `pp4@d16k` and 1.55x at
-  `pp512@d16k` with the same output. Elsewhere: Vulkan's `attn_flash_partial`,
-  `_reg` and `_warp` decide once per block already.
+  deciding once per block gave Qwen3-0.6B Q4_K_M (Apple M3 Pro, macOS 26.7.1)
+  2.5x at `pp4@d16k` (39 -> 96 t/s) and 1.55x at `pp512@d16k` (449 -> 696 t/s),
+  plus `pp4@d4k` 130 -> 256 t/s and `pp512@d32k` 233 -> 374 t/s with the same
+  output. Elsewhere: Vulkan's `attn_flash_partial`, `_reg` and `_warp` decide
+  once per block already.
 
 ### Kernel shape and compiler output
 

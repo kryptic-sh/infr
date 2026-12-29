@@ -423,7 +423,9 @@ codes). The floor of `64` was measured on Qwen3: `pp64` `139.3 t/s` on dp4a vs
   (`intel-xe1-discrete-gemm-mmq-wide`), integrated AMD RDNA2 under
   `AMD_PROPRIETARY` (`amd-proprietary-rdna2-integrated-mmq-wide`), and NVIDIA
   MX550 (`nvidia-mx550-gemm-mmq-wide`).
-- **`gemm.mmq_wide_min_m`:** `1..=usize::MAX`, default `65`.
+- **`gemm.mmq_wide_min_m`:** `1..=usize::MAX`, default `65`; built-in row
+  `intel-xe1-discrete-gemm-mmq-wide-min-m` raises it to `321` on discrete Intel
+  Xe1 under ANV.
 
 Selects the wide, register-cached, bank-conflict-free non-coopmat dp4a prefill
 MMQ GEMM (`native_gemm_mmq_wide`: `Q4_K`, `Q6_K`, `Q5_0`, `Q5_1`, `Q8_0`,
@@ -436,6 +438,20 @@ weight offsets (`256` for `Q4_K`/`Q6_K`/`TQ1_0`, `128` for
 `Q5_0`/`Q5_1`/`Q8_0`), and shared memory within the device's limit. On Arc A750,
 `Q4_K`, `Q6_K`, `Q5_0`, and `Q8_0` are measured; the others share the tile path
 without individual timing cells there.
+
+**Discrete Intel Xe1 measurements (Arc A770, Linux 6.18 `xe` KMD, Mesa 26.2.4
+ANV, `#208`, `3b96386`, `@netkid4ever`, default `mmq_lo=true`, `-r 3`, `ubatch`
+1024, `kv f16`):**
+
+- `gemm.mmq_wide_min_m = 321`: with `mmq_lo=true`, `native_gemm_mmq_*_lo` beats
+  `wide_128x64_lo` from `pp96` through `pp320` (`+10%` to `+36%` on
+  `gemma-4-E4B-it` and `Qwen3-1.7B`, `+18%` to `+26%` on `gemma-3-1b-it` at
+  `pp160–pp320`; holds at `@d4096` with `+13.0%` to `+25.6%`), while keeping the
+  `pp512` win on `gemma-4-E4B-it` (`1099.8` vs `985.1 t/s`, `-10.4%`) and
+  `Qwen3-1.7B` (`2941.1` vs `2743.6 t/s`).
+- `gemm.mmq_wide = "128x128"` (negative check): `gemma-4-E4B-it` `pp512`
+  collapses `1101.8 -> 51.1 t/s` (`21.6×` slower, `split/24`), so discrete Xe1
+  keeps `128x64`.
 
 ### `gemm.fma_wide_min_m`
 

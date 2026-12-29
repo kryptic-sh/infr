@@ -457,10 +457,12 @@ fn the_removed_device_i8_dot_name_is_not_read() {
 
 /// `gemm.mmq_wide` defaults to `off` (`gemm.mmq_wide_min_m` = `65`) everywhere except on
 /// Intel Xe1 under Mesa ANV (`intel-xe-lp-anv-integrated-gemm-mmq-wide` and
-/// `intel-xe1-discrete-gemm-mmq-wide`) and the NVIDIA MX550
-/// (`nvidia-mx550-gemm-mmq-wide`), where verified rows set `128x64`. Both honor
-/// `rows = false` and `INFR_TUNE` overrides across all valid values (`off`, `128x64`, `128x128`)
-/// and reject invalid spellings or zero `min_m`.
+/// `intel-xe1-discrete-gemm-mmq-wide`), integrated AMD RDNA2 under AMD Windows
+/// (`amd-proprietary-rdna2-integrated-mmq-wide`), and the NVIDIA MX550
+/// (`nvidia-mx550-gemm-mmq-wide`), where verified rows set `128x64`, and discrete Intel Xe1
+/// under Mesa ANV (`intel-xe1-discrete-gemm-mmq-wide-min-m`), which raises `gemm.mmq_wide_min_m`
+/// to `321`. Both honor `rows = false` and `INFR_TUNE` overrides across all valid values (`off`,
+/// `128x64`, `128x128`) and reject invalid spellings or zero `min_m`.
 #[test]
 fn mmq_wide_defaults_overrides_and_validation() {
     use crate::kernels::MmqWideTile::{Off, Tile128x64, Tile128x128};
@@ -492,8 +494,13 @@ fn mmq_wide_defaults_overrides_and_validation() {
                 _ => (Off, "off", "default"),
             }
         };
+        let (want_min_m, want_min_val, want_min_src) = if DISCRETE.contains(&id.as_str()) {
+            (321, "321", "row intel-xe1-discrete-gemm-mmq-wide-min-m")
+        } else {
+            (65, "65", "default")
+        };
         assert_eq!(r.tuning.gemm_mmq_wide, want_tile, "{id}");
-        assert_eq!(r.tuning.gemm_mmq_wide_min_m, 65, "{id}");
+        assert_eq!(r.tuning.gemm_mmq_wide_min_m, want_min_m, "{id}");
         assert_eq!(
             value_of(&r, "gemm.mmq_wide"),
             (want_val.into(), want_src.into()),
@@ -501,7 +508,7 @@ fn mmq_wide_defaults_overrides_and_validation() {
         );
         assert_eq!(
             value_of(&r, "gemm.mmq_wide_min_m"),
-            ("65".into(), "default".into()),
+            (want_min_val.into(), want_min_src.into()),
             "{id}"
         );
     }
@@ -516,7 +523,9 @@ fn mmq_wide_defaults_overrides_and_validation() {
         Off
     );
     for id in DISCRETE {
-        assert_eq!(resolve_fixture(id, &no_rows).tuning.gemm_mmq_wide, Off);
+        let r = resolve_fixture(id, &no_rows);
+        assert_eq!(r.tuning.gemm_mmq_wide, Off);
+        assert_eq!(r.tuning.gemm_mmq_wide_min_m, 65);
     }
     assert_eq!(
         resolve_fixture(MX550, &env_cfg(&[("INFR_TUNE", "gemm.mmq_wide=off")]))

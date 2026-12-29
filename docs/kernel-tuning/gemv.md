@@ -197,6 +197,11 @@ decode/multi-row GEMV (`native_bf16_sgrot`, `native_bf16_sgrot_res`,
 `native_mrow_bf16_sgrot`, built from `native_gemv_bf16.comp -DUSE_SGROT`), gated
 on `caps.subgroup_rotate`. Overridden by `gemv.bf16_dot` when both are enabled.
 
+**Discrete Intel Xe1 measurement (Arc A770, Mesa 26.2.4 ANV, `#208`, `3b96386`,
+`@netkid4ever` ABBA):** `gemv.subgroup_rotate = true` was neutral (`Qwen3-1.7B`
+`tg128`: `162.0` vs `162.0 t/s`; `gemma-4-E4B-it` `tg128`: `59.1` vs
+`58.9 t/s`), so it stays `false`.
+
 ### `gemv.f16_rows`
 
 - **Type / default:** `{"1", "2", "4"}`, default `"1"` (the geometry of the BF16

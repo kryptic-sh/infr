@@ -906,3 +906,21 @@ driver = "Mesa 26.2.4 ANV (INTEL_OPEN_SOURCE_MESA)"
 date = "2026-12-29"
 command = "ABBA comparison on commit 3b96386 (#208) on Arc A770 under Mesa 26.2.4 ANV: default attn_mrows (subgroup=32, min_rows=12, min_kv=8192) vs attn_mrows.subgroup=16,attn_mrows.min_rows=2,attn_mrows.min_kv=2048 on Qwen3-1.7B-Q4_K_M"
 evidence = "Arc A770 Mesa 26.2.4 ANV ABBA (#208, 3b96386): Qwen3-1.7B-Q4_K_M pp4@d4096 +37.1%, pp4@d8192 +42.0%, pp4@d16384 +36.3%, pp16@d8192 -0.1% (docs/kernel-tuning/attention.md)"
+
+# Arc A770 Mesa 26.2.4 ANV (#208, 3b96386): with mmq_lo=true, native_gemm_mmq_*_lo beats
+# wide_128x64_lo from pp96 through pp320 (+10% to +36% on gemma-4-E4B-it and Qwen3-1.7B, +18% to
+# +26% on gemma-3-1b-it at pp160-pp320; holds at @d4096 with +13.0% to +25.6%), while keeping the
+# pp512 win on gemma-4-E4B-it (1099.8 vs 985.1) and Qwen3-1.7B (2941.1 vs 2743.6).
+[[row]]
+id = "intel-xe1-discrete-gemm-mmq-wide-min-m"
+match = { vendor = "intel", arch = "IntelXe1", driver = "INTEL_OPEN_SOURCE_MESA", integrated = false }
+verified = "contributor"
+params = { "gemm.mmq_wide_min_m" = 321 }
+
+[row.source]
+by = "contributor (@netkid4ever)"
+device = "Intel(R) Arc(tm) A770 Graphics (DG2, PCI 0x56a0, Xe1 discrete, Linux 6.18 xe KMD, no 16x16x16 cooperative matrix)"
+driver = "Mesa 26.2.4 ANV (INTEL_OPEN_SOURCE_MESA)"
+date = "2026-12-29"
+command = "infr bench on main (3b96386, #208 comment 8203183503) on Arc A770 under Mesa 26.2.4 ANV, default mmq_lo=true, -r 3, ubatch 1024, kv f16: mmq_wide_min_m=65 (wide_128x64_lo) vs mmq_wide_min_m=1025 (native_gemm_mmq_*_lo) across pp96..pp512"
+evidence = "Arc A770 Mesa 26.2.4 ANV (#208, 3b96386): with mmq_lo=true, native_gemm_mmq_*_lo beats wide_128x64_lo from pp96 through pp320 (+10% to +36% on gemma-4-E4B-it and Qwen3-1.7B, +18% to +26% on gemma-3-1b-it at pp160-pp320; holds at @d4096 with +13.0% to +25.6%), while keeping the pp512 win on gemma-4-E4B-it (1099.8 vs 985.1) and Qwen3-1.7B (2941.1 vs 2743.6) (docs/kernel-tuning/gemm.md)"

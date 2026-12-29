@@ -2,8 +2,8 @@
 
 Vulkan tuning parameters for device subgroup preference, last-level cache
 sizing, queue family selection, VRAM budgets/reserves/pools/arenas, decode
-logits placement, and submit splitting / work bounds (`device.*`, `queue.*`,
-`memory.*`, `logits.*`, `submit.*`). See
+logits placement, and submit splitting / work bounds (`device.*`, `linear.*`,
+`queue.*`, `memory.*`, `logits.*`, `submit.*`). See
 [`../kernel-tuning.md`](../kernel-tuning.md) for resolution levels, CLI
 inspection, and overrides.
 
@@ -63,6 +63,25 @@ card that has a device row, bypass the row with
   memory (two-step curve: `~190 GB/s` up to `0.25 MiB`, `85`–`90 GB/s`
   `0.7`–`1.4 MiB`, `63 GB/s` from `2.8 MiB`; AMD Windows six runs
   `0.33`–`0.41 MiB`).
+
+## Linear activation lineup (`linear.*`)
+
+### `linear.lineup`
+
+- **Type / default:** `{"auto", "float", "int8"}`, default `"float"` when
+  `!dot_accelerated`, else `"auto"`.
+
+Activation lineup for quantized `Op::Linear` and `Op::MoeFfn` lowering: `float`
+keeps prefill, decode, multi-row (`m = 2..=16`), MTP verify, and resident/paged
+MoE on f32 activations with no int8 dp4a or int8 cooperative-matrix routes (and
+turns on `gemm.kq_fma` and `gemv.kq_fma` unless individually overridden); `int8`
+allows int8 activation paths when hardware supports them; `auto` chooses `float`
+without an accelerated packed int8 dot and `int8` otherwise.
+
+**Discrete Intel Xe1 measurement (Arc A770, Mesa 26.2.4 ANV, `#208`, `3b96386`,
+`@netkid4ever`):** `linear.lineup = "float"` is clearly slower than `int8` even
+with `mmq_lo=true` (`gemma-4-E4B-it`: `477.4 / 39.2 t/s`; `Qwen3-1.7B`:
+`1594.6 / 94.6 t/s`), so discrete Xe1 keeps `auto` (`int8`).
 
 ## Queue family selection (`queue.family`)
 

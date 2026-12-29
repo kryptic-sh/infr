@@ -289,7 +289,7 @@ the table held for the tensors it named and missed the removals: no query LoRA,
 no router bias, no YaRN boost on the score); `glm5-next`, `deepseek41` and
 `kimi-k31` are
 [frontier-and-emerging-models](../plan/frontier-and-emerging-models.md) (S9, S10
-and S8); `qwen4exp` is [qwen38-support](../plan/qwen38-support.md). `deepseek4`
-already has the hyper-connection ops that `glm5-next`, `deepseek41` and
-`qwen4exp` need; generalising them is in
+and S8); `qwen4exp` is [qwen4exp.md](qwen4exp.md). `deepseek4` already has the
+hyper-connection ops that `glm5-next`, `deepseek41` and `qwen4exp` need;
+generalising them is in
 [`dsv4-hyperconnect-ops`](../backlog/dsv4-hyperconnect-ops.md).

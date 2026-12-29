@@ -64,6 +64,8 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
   `bitnet-b1.58`: what differs and what each is checked against.
 - [models/qwen35.md](models/qwen35.md): Qwen3.5 / Qwen3.6 / Qwen3.8-27B, the
   gated-DeltaNet hybrid.
+- [models/qwen4exp.md](models/qwen4exp.md): Qwen4-35B-A3B and Qwen3.8-Flash-Next
+  (`qwen4exp`), gated-DeltaNet + QSA + PLE + hyper-connections.
 - [models/deepseek.md](models/deepseek.md): the DeepSeek family port, V1 to V3.2
   (stages 0-3); V4 is in deepseek-v4.md.
 - [models/deepseek-v4.md](models/deepseek-v4.md): `deepseek4` (V4-Flash and

@@ -28,8 +28,8 @@ speed remains tracked in
 real-file sweeps stay open). Executes **after** all CPU reference and CPU
 production implementations for `mistral-large4`,
 [deepseek-v4-compressed](deepseek-v4-compressed.md),
-[qwen38-support](qwen38-support.md), `mistral4` / `mistral3` / `minimax-m2` /
-`glm-dsa` / `minimax-m3` / `kimi-linear`,
+[`models/qwen4exp.md`](../models/qwen4exp.md), `mistral4` / `mistral3` /
+`minimax-m2` / `glm-dsa` / `minimax-m3` / `kimi-linear`,
 [tencent-hunyuan-and-hy4-flash](tencent-hunyuan-and-hy4-flash.md), and
 [frontier-and-emerging-models](frontier-and-emerging-models.md) are complete.
 
@@ -91,8 +91,10 @@ S10, with fast-kernel sinks in S4 lifting `mimo2`'s scalar fallback):
 - `minimax-m2` (CPU + Vulkan landed)
 - `glm-dsa` (CPU + Vulkan landed)
 - Real-file, tolerance, and sweep follow-ups on `mistral4` and `mistral3` (CPU +
-  Vulkan landed), `qwen35` ([qwen38-support](qwen38-support.md) Stage A), and
-  `gpt-oss` ([frontier-and-emerging-models](frontier-and-emerging-models.md) S2)
+  Vulkan landed), `qwen35` ([`models/qwen35.md`](../models/qwen35.md),
+  [`qwen38-27b-real-file-checks`](../backlog/qwen38-27b-real-file-checks.md)),
+  and `gpt-oss` ([frontier-and-emerging-models](frontier-and-emerging-models.md)
+  S2)
 
 ## Deduplicated Performant Shader Slices (S1–S10)
 

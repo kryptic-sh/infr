@@ -26,8 +26,10 @@ estimate or change a tokenizer pre-type.
 `minimax-m3`, `kimi-linear`, and `mistral-large4` have landed on CPU and Vulkan
 (remaining real-file checks in `docs/backlog/`); `deepseek4` is
 [deepseek-v4-compressed](deepseek-v4-compressed.md); Qwen3.8 (`qwen35`,
-`qwen35moe`, `qwen4exp`) is [qwen38-support](qwen38-support.md). The
-GLM-4.5-family (`glm4moe`) is already listed as considered and declined in
+`qwen35moe`, `qwen4exp`) is documented in
+[`models/qwen35.md`](../models/qwen35.md) and
+[`models/qwen4exp.md`](../models/qwen4exp.md) (open checks in `docs/backlog/`).
+The GLM-4.5-family (`glm4moe`) is already listed as considered and declined in
 [adding-an-architecture.md](../models/adding-an-architecture.md#families-considered-and-declined)
 (superseded by `glm-dsa` and `glm5-next`), so S3 does not re-open it: the shared
 post-norm MoE skeleton lands with `glm5-next` in S9.

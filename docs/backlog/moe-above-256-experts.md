@@ -12,8 +12,9 @@ shader sizes the array from its own scan headroom, and
 does NOT establish is that a >256-expert model routes CORRECTLY: the OOB was
 read off the code and never observed, and no such model has been run here or
 anywhere in this tree. The two Qwen3.8 MoE models (512 experts — see
-[qwen38-support](../plan/qwen38-support.md)) are the first that would exercise
-it, and neither has been pulled.
+[`models/qwen35.md`](../models/qwen35.md) and
+[`qwen38-flash-next-verification`](qwen38-flash-next-verification.md)) are the
+first that would exercise it, and neither has been pulled.
 
 So the guard is verified and the fix is not. The check to run when one of those
 models is available is expert-routing parity against the CPU router, which is

@@ -65,12 +65,15 @@ free machine takes its highest item.
      (`intel/tolerance-stack`, not on `main`), then
      [gpu-order-emulation](../plan/gpu-order-emulation.md)'s S1 verification and
      S2a.
-2. **Models.** Qwen3.8-27B's check ([qwen38-support](../plan/qwen38-support.md),
-   Stage A: what is left of the logits on infr-linux-9060xt, the 18 GB `Q4_K_M`
-   streamed on both 16 GB cards, as the test of a dense model that does not fit,
-   and its resident benchmark on the RX 7900 XTX), then `mistral3` (landed as
-   `93c5b8ad3`, leaving only its tolerance gate and speed on infr-linux-9060xt),
-   then `qwen4exp` ([qwen38-support](../plan/qwen38-support.md)'s Stage C, on
+2. **Models.** Qwen3.8-27B's check
+   ([`qwen38-27b-real-file-checks`](qwen38-27b-real-file-checks.md): what is
+   left of the logits on infr-linux-9060xt, the 18 GB `Q4_K_M` streamed on both
+   16 GB cards, as the test of a dense model that does not fit, and its resident
+   benchmark on the RX 7900 XTX), then `mistral3` (landed as `93c5b8ad3`,
+   leaving only its tolerance gate and speed on infr-linux-9060xt), then
+   `qwen4exp`
+   ([`qwen4exp-paged-experts-without-ple`](qwen4exp-paged-experts-without-ple.md)
+   and [`qwen4exp-vulkan-speed`](qwen4exp-vulkan-speed.md), on
    infr-linux-9060xt), then the rest of the plan README's order. The GPU fix for
    large activations
    ([`gpu-large-activation-overflow`](gpu-large-activation-overflow.md)) comes

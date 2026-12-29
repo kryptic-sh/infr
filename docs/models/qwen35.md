@@ -198,6 +198,34 @@ Fine-tunes on `qwen35` / `qwen35moe` run unchanged. **Ornith-1.0**
 Ternary-Bonsai 2 also rides `qwen35`, through the `prism.hadamard` weight
 contract ([bonsai.md](bonsai.md)).
 
+## Qwen3.8-27B and Qwen3.8-2.4T-A95B notes
+
+- **`Qwen/Qwen3.8-27B` (`qwen35`, 27.3 B):** `block_count=64`,
+  `embedding_length=5120`, `head_count=24`, `head_count_kv=4`,
+  `key_length=value_length=256`, `feed_forward_length=17408` (dense),
+  `ssm.conv_kernel=4`, `state_size=128`, `group_count=16`, `time_step_rank=48`
+  (3× value:key head ratio via `h % nk`), `ssm.inner_size=6144`,
+  `full_attention_interval=4`, `rope.dimension_count=64`,
+  `dimension_sections=[11,11,10,0]`, `freq_base=1e7`, `rms_eps=1e-6`, untied
+  `output.weight`. `ggml-org/Qwen3.8-27B-GGUF:Q4_K_M` is 18.07 GiB.
+  - **`output_gate_type: "swish"`** in the HF config is a dead key: neither
+    `llama.cpp` nor HF `modeling_qwen3_5.py` reads it; both hardcode
+    `sigmoid(gate)`, matching infr. Do not change infr to a swish gate.
+  - **MTP sidecar and vision:** `mtp-Qwen3.8-27B-Q4_0.gguf` is a separate GGUF
+    (`block_count=65`, `nextn_predict_layers=1`, `blk.64.*` plus copies of
+    `token_embd`/`output`/`output_norm`), unreachable until sidecar GGUF loading
+    exists ([`mtp.md`](mtp.md)). `mmproj-*.gguf` vision projectors are ignored;
+    text-only inference works cleanly without reserving image token IDs.
+- **`Qwen/Qwen3.8-2.4T-A95B` (`qwen35moe`, 2.446 T):** 92 layers, hidden 8192,
+  64 heads / 4 KV, `head_dim=256`, 512 experts (10 active),
+  `moe_intermediate_size=2048`, shared expert, 128:16 value:key head ratio,
+  text-only (no mrope sections or vision). Smallest quant
+  (`unsloth/Qwen3.8-2.4T-A95B-GGUF:UD-Q1_0`) is 397.3 GB across 10 shards,
+  exceeding local disk; config parses only, never loaded or claimed supported.
+  The 512-expert `moe_topk.comp` / `MOE_TOPK_MAX_EXPERTS` ceiling is fixed,
+  while >256-expert runtime routing parity stays in
+  [`moe-above-256-experts`](../backlog/moe-above-256-experts.md).
+
 ## References (read for math, reimplement — both MIT)
 
 - HF transformers `modeling_qwen3_next` (recurrence: fused_recurrent +

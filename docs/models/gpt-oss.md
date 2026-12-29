@@ -5,7 +5,7 @@ a routed MoE with grouped-query attention, one attention sink per head,
 sliding-window layers alternating with full ones, biases on the q/k/v and output
 projections and on the router and experts, `swiglu_oai`, YaRN and MXFP4 experts.
 The keys and tensors, and what is left to build, are in
-[plan 58](../plan/58-frontier-and-emerging-models.md) (S2).
+[frontier-and-emerging-models](../plan/frontier-and-emerging-models.md) (S2).
 
 ## What runs
 

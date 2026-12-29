@@ -2,7 +2,9 @@
 
 2026-12-08.
 
-Waiting on the owner (plan 39, open question 4).
+Waiting on the owner
+([metal-parity-through-ci](../plan/metal-parity-through-ci.md), open question
+4).
 
 `resolve_backend` ends in `Backend::Vulkan(None)` on every OS, so a Mac user has
 to pass `--dev metal`. Whether Vulkan runs there at all (MoltenVK) is

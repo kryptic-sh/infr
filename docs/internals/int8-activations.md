@@ -753,9 +753,10 @@ What it says:
 - **No kernel is wrong.** The kernels' decompositions hold
   (`dp4a_kq_matches_its_decomposition` and the test below, at 1e-7 of the term
   sum, when this was measured; the dp4a GEMM's Q4_K and Q6_K builds are now held
-  to their own bound by `kernel_precision`'s `int8_dp4a` cases, plan 23 S5e),
-  and the distance is the size the 32-element int8 rounding itself gives: the
-  CPU reference with every quantized `Op::Linear` dotting its activation after a
+  to their own bound by `kernel_precision`'s `int8_dp4a` cases,
+  [tolerance-by-data-type](../plan/tolerance-by-data-type.md) S5e), and the
+  distance is the size the 32-element int8 rounding itself gives: the CPU
+  reference with every quantized `Op::Linear` dotting its activation after a
   round trip through `quant_q8`'s scheme (`cpu_act_quant`'s
   `per_position_against_the_reference`,
   `INFR_AQ_SCHEMES=32:0:0:127 INFR_AQ_SIM32=32:0:0:127`, its own four prompts)

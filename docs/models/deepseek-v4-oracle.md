@@ -137,7 +137,8 @@ construction, so no test could catch them. `block_ratio` 1 and persisting before
 compressing are visible only in graphs of several tokens, which the runner never
 builds for V4 today; the stand-alone tests are what holds them.
 
-**Not done here:** the real file's oracle comparison (plan 09 S8; the file has
+**Not done here:** the real file's oracle comparison
+([deepseek-v4-compressed](../plan/deepseek-v4-compressed.md) S8; the file has
 since run on the CPU, but no oracle has checked a number it computes:
 [`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md)); the one-layer
 `hc_mult = 1` file ([`dsv4-hc1-fixture`](../backlog/dsv4-hc1-fixture.md)).
@@ -300,8 +301,9 @@ and `build-vulkan/`. The harness for a real file is `read_llama_debug_dump` and
 (`INFR_LLAMA_DUMP`, `INFR_LLAMA_DUMP_MODEL`, `INFR_LLAMA_DUMP_GEN`); add a
 `_dsv4` wrapper as LFM3 has. For bisecting, `llama-debug --verbose` prints sums
 of `hca_state_compress`, `csa_state_compress`, `lid_top_k` and `attn_csa_lid`.
-The shipped file does not load in llama.cpp on the 64 GB machine (plan 09 S8 has
-the attempts), so the synthetic file is the oracle.
+The shipped file does not load in llama.cpp on the 64 GB machine
+([deepseek-v4-compressed](../plan/deepseek-v4-compressed.md) S8 has the
+attempts), so the synthetic file is the oracle.
 
 **llama.cpp on the synthetic V4 file (slice S5a).**
 `crates/infr-llama/tests/synthetic_deepseek4_llama_cpp.rs` builds four cases

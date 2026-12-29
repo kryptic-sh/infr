@@ -8,7 +8,8 @@ since 2026-11-16 (docs/perf/cpu.md, "DeepSeek-V4-Flash Q2_K_S").
 **Not established: any number it computes.** The evidence is two coherent
 replies. llama.cpp cannot load the file on that machine. The synthetic oracle
 does not cover the quantized weights, the 64-head indexer past 2051 tokens, or
-top-k selection at long context. The comparison is plan 09, S8.
+top-k selection at long context. The comparison is
+[deepseek-v4-compressed](../plan/deepseek-v4-compressed.md), S8.
 
 Speed, ranked:
 

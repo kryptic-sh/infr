@@ -6,7 +6,7 @@ use super::*;
 
 // Captured + verified coherent; both render with thinking on (the template's default), so the
 // text is the model's reasoning. How infr's output compares with llama.cpp's is in
-// the git history of docs/plan/03-lfm3.md.
+// the retired LFM3 plan in git history.
 // Re-blessed 2026-11-18 for the int8 activation split (`docs/internals/cpu-activations.md`): both cases' reasoning
 // changed wording from the first clause, same answers; identical
 // natively on Windows and under WSL.
@@ -52,7 +52,7 @@ fn gpu_seam_lfm3_decode_replays_from_one_recording() {
 /// generates what a fresh full prefill generates. On the F16 file: at Q4_K_M the integrated GPU's
 /// fresh prefill picks " does" over " marbles" at the third token where its own session, the
 /// 7900 XTX and both CPU paths pick " marbles" — a near tie, not a reuse fault (the same device's
-/// F16 prefill is within 0.0054 of llama.cpp's on a 1092-token prompt; see git history of docs/plan/03-lfm3.md).
+/// F16 prefill is within 0.0054 of llama.cpp's on a 1092-token prompt; see the retired LFM3 plan in git history).
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_lfm3_session_extends_past_the_window() {

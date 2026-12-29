@@ -187,16 +187,15 @@ never-raised prior on a cap-0 device),
 
 ## The watchdog and the work bound, measured (2026-11-18 to 2026-11-22)
 
-Recorded when phase 12 of the plans (`docs/plan/12-low-capability-vulkan.md`,
-last present at `90540239`) was closed. It brought the GCN-class fixes of issue
-94 over from the KessokuNet/infr fork, and on the way measured what a driver's
-watchdog resets and built the work bound this page describes. Its diagnoses
-(sections 0b to 0e) and the as-built record of S1 (the first-forward dispatch
-cap) and S2 (the work bound), with their fix rounds and A/B tables, follow as
-the plan wrote them; "section 0x" and "S1" to "S7" name that plan's sections and
-slices. The tuning parameters its other slices became are in
-`docs/kernel-tuning.md`; what the work bound leaves out is
-[`work-bound-gaps`](../backlog/work-bound-gaps.md).
+Recorded when the low-capability Vulkan plan (last present at `90540239`) was
+closed. It brought the GCN-class fixes of issue 94 over from the KessokuNet/infr
+fork, and on the way measured what a driver's watchdog resets and built the work
+bound this page describes. Its diagnoses (sections 0b to 0e) and the as-built
+record of S1 (the first-forward dispatch cap) and S2 (the work bound), with
+their fix rounds and A/B tables, follow as the plan wrote them; "section 0x" and
+"S1" to "S7" name that plan's sections and slices. The tuning parameters its
+other slices became are in `docs/kernel-tuning.md`; what the work bound leaves
+out is [`work-bound-gaps`](../backlog/work-bound-gaps.md).
 
 ### 0b. Reproduced locally (2026-11-18)
 
@@ -964,7 +963,8 @@ What the slow mode looks like:
   ms. On the int8 path the GEMMs took 16.4, 32.9, 49.7 and 100.5 ms, steps of
   about 16.6 ms.
 - **Light kernels keep their speed:** `splitk_reduce_kahan` (since removed in
-  plan 23 S10) at about 120 µs, `add`, `rmsnorm` and `silu_mul_fused`.
+  [tolerance-by-data-type](../plan/tolerance-by-data-type.md) S10) at about 120
+  µs, `add`, `rmsnorm` and `silu_mul_fused`.
 - **Timing:** in the one traced stall it started abruptly in the middle of a
   forward, held for about 6.5 s, then tailed off over a second or so.
 - **`nvidia-smi` through it:**

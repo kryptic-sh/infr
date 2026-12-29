@@ -499,7 +499,7 @@ provenance records each tool's actual KV formats (`kv_k` / `kv_v` for `infr`,
 `type_k` / `type_v` for llama.cpp).
 
 `infr compare --standard <models...>` runs the standard set of
-`docs/plan/40-benchmark-standard.md` for each model:
+[`benchmark-standard`](../plan/benchmark-standard.md) for each model:
 
 - The cells: `pp512`, `tg128` and `pp2/4/8/16` at `d0`; `tg64` and `pp4` at
   `d4k`; `pp8k` and a `pp<D>` at `d0`; and at each `--ctx` depth `pp512`,

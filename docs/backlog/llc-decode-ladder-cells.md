@@ -3,7 +3,7 @@
 2026-12-02.
 
 **Kind:** measurements owed by other machines and a slow local cell, left by the
-cache-aware decode grouping (the closed plan 26, "S2, as built";
+cache-aware decode grouping (the closed LLC-sizing work, "S2, as built";
 `docs/perf/vulkan-decode.md`, "Cache-aware decode grouping").
 
 `attn_split.decode_gqa_heads` defaults to `2` across all devices (promoted from
@@ -50,4 +50,4 @@ Xe1 and MX550 cells of 2026-12-10, which ship the `1@0;2@1` rows
   the prefix length and layer dims are known before recording, and a prefill
   forward has no replay tape to re-record). Wiring it is the proof that the
   mechanism is generic, and then the decode chunk and the GEMM split-K picks can
-  follow (plan 10 §3.7).
+  follow ([tunable-kernels](../plan/tunable-kernels.md) §3.7).

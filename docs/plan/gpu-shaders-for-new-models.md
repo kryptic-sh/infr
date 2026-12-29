@@ -1,4 +1,4 @@
-# 61 — Performant Vulkan GPU shaders for new models
+# Performant Vulkan GPU shaders for new models
 
 **Status:** in progress (2026-12-29): **S1–S9 100% done** — S1
 (`SwigluClamp::PostAct`, `step35` Vulkan refusal lifted), S2
@@ -27,10 +27,11 @@ speed remains tracked in
 [`mxfp4-moe-vulkan-speed`](../backlog/mxfp4-moe-vulkan-speed.md); remaining
 real-file sweeps stay open). Executes **after** all CPU reference and CPU
 production implementations for `mistral-large4`,
-[Plan 09](09-deepseek-v4-compressed.md), [Plan 33](33-qwen38-support.md),
-`mistral4` / `mistral3` / `minimax-m2` / `glm-dsa` / `minimax-m3` /
-`kimi-linear`, [Plan 57](57-tencent-hunyuan-and-hy4-flash.md), and
-[Plan 58](58-frontier-and-emerging-models.md) are complete.
+[deepseek-v4-compressed](deepseek-v4-compressed.md),
+[qwen38-support](qwen38-support.md), `mistral4` / `mistral3` / `minimax-m2` /
+`glm-dsa` / `minimax-m3` / `kimi-linear`,
+[tencent-hunyuan-and-hy4-flash](tencent-hunyuan-and-hy4-flash.md), and
+[frontier-and-emerging-models](frontier-and-emerging-models.md) are complete.
 
 ## Goal & Execution Order
 
@@ -70,7 +71,7 @@ ops.
 4. **Metal policy:** keep macOS CI green (`policy.rs`, `exec.rs`, `op_name`,
    `static_walk_live_positions`, and explicit backend refusals for unported
    ops/architectures). Full Metal shader ports and Apple Silicon perf slices
-   remain under deferred [Plan 39](39-metal-parity-through-ci.md).
+   remain under deferred [metal-parity-through-ci](metal-parity-through-ci.md).
 
 ## Models Already 100% Ready on Vulkan Today
 
@@ -80,16 +81,18 @@ they emit is already implemented on Vulkan. They need GPU seam parity,
 S10, with fast-kernel sinks in S4 lifting `mimo2`'s scalar fallback):
 
 - `hunyuan-dense` and `hunyuan-moe`
-  ([Plan 57](57-tencent-hunyuan-and-hy4-flash.md) Track 1)
-- `hy_v3` ([Plan 57](57-tencent-hunyuan-and-hy4-flash.md) Track 1)
-- `seed_oss` ([Plan 58](58-frontier-and-emerging-models.md) S1)
-- `mimo2` ([Plan 58](58-frontier-and-emerging-models.md) S4; fast-kernel sinks
-  in S4 lifts the scalar `attn_kv -DSINKS` fallback)
+  ([tencent-hunyuan-and-hy4-flash](tencent-hunyuan-and-hy4-flash.md) Track 1)
+- `hy_v3` ([tencent-hunyuan-and-hy4-flash](tencent-hunyuan-and-hy4-flash.md)
+  Track 1)
+- `seed_oss` ([frontier-and-emerging-models](frontier-and-emerging-models.md)
+  S1)
+- `mimo2` ([frontier-and-emerging-models](frontier-and-emerging-models.md) S4;
+  fast-kernel sinks in S4 lifts the scalar `attn_kv -DSINKS` fallback)
 - `minimax-m2` (CPU + Vulkan landed)
 - `glm-dsa` (CPU + Vulkan landed)
 - Real-file, tolerance, and sweep follow-ups on `mistral4` and `mistral3` (CPU +
-  Vulkan landed), `qwen35` ([Plan 33](33-qwen38-support.md) Stage A), and
-  `gpt-oss` ([Plan 58](58-frontier-and-emerging-models.md) S2)
+  Vulkan landed), `qwen35` ([qwen38-support](qwen38-support.md) Stage A), and
+  `gpt-oss` ([frontier-and-emerging-models](frontier-and-emerging-models.md) S2)
 
 ## Deduplicated Performant Shader Slices (S1–S10)
 
@@ -236,7 +239,7 @@ Covers `qwen4exp` QSA, `deepseek41`, `hy_v4_flash`, and `glm5-next`:
   `adapter/eligibility.rs`.
 - **Paged MoE:** wired paged MoE `expert_ids` (hash routing) alongside
   `SwigluClamp::PreAct` in `crates/infr-vulkan/src/adapter/paged_moe.rs`
-  ([Plan 09](09-deepseek-v4-compressed.md) S9).
+  ([deepseek-v4-compressed](deepseek-v4-compressed.md) S9).
 - **Refusal lift & whole-model fixes:** lifted the Vulkan refusals for
   `qwen4exp`, `deepseek41`, and `glm5-next` in
   `crates/infr-llama/src/seam/runner/refusals.rs` (Metal and `expert_parallel`
@@ -282,7 +285,8 @@ Covers `nemotron_h`, `nemotron_h_moe`, and LatentMoE for `hy_v4_flash` /
   `precision_tokens/*.snap`.
 - **Refusal lift:** lifted `nemotron_h` and `nemotron_h_moe` Vulkan refusals in
   `crates/infr-llama/src/seam/runner/refusals.rs` (Metal and `expert_parallel`
-  remain refused; [Plan 58](58-frontier-and-emerging-models.md) S7).
+  remain refused;
+  [frontier-and-emerging-models](frontier-and-emerging-models.md) S7).
 - **Verification:** `seam_op_parity` (`relu_squared_parity`,
   `conv1d_silu_bias_parity`, `mamba2_parity` including `6+3+1` chunked state
   continuity, `moe_ungated_latent_relu2_parity` across small-M, batched
@@ -393,7 +397,7 @@ Executed as each architecture's CPU slice finishes:
    ones from S1–S9).
 2. **RX 7900 XTX benchmarking & perf page update:** benchmark all runnable
    models on the RX 7900 XTX under `gatr perf` (using `infr compare --standard`
-   / `--sweep` per [Plan 40](40-benchmark-standard.md) and
+   / `--sweep` per [benchmark-standard](benchmark-standard.md) and
    [`docs/perf/README.md`](../perf/README.md)) and record the results on
    [`docs/perf/devices/rx7900xtx-radv.md`](../perf/devices/rx7900xtx-radv.md)
    using standardized `infr/llama` speed ratios.

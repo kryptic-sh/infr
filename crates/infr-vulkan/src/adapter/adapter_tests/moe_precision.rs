@@ -30,7 +30,7 @@ pub(super) fn moe_precision(
     op.math.clone()
 }
 
-/// Plan 23 S5i GPU verification on a real int8 MoE prefill:
+/// GPU verification on a real int8 MoE prefill:
 /// 1. `Op::MoeRoute` + `Op::MoeFfn` with an F32 router (`native_gemv_f32*`) and Q4_K int8 experts
 ///    reports `mixed == false`, `router == [Math::F32]`, `linear` strictly Int8, zero
 ///    conflicts, and every dispatch tag passes `precision_table::check_tag`.

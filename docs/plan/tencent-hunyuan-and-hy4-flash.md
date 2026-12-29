@@ -1,4 +1,4 @@
-# Plan 57 — Tencent Hunyuan and Hy4-Flash
+# Tencent Hunyuan and Hy4-Flash
 
 Created 2026-12-26 from a read of the upstream llama.cpp tree
 (`src/llama-arch.cpp`,
@@ -79,10 +79,11 @@ What is genuinely new:
    `per_layer_token_embd.weight` table of up to ~118 GiB at full size and
    per-Engram-layer projections. **Infr has no Engram implementation today** —
    `deepseek4` is the compressed MLA + HC + hash-routed-MoE model; the Engram
-   n-gram heads come from `deepseek41`, which was never ported (plan 09 notes
-   that only `build_attention41` was skimmed). The nearest existing pieces to
-   reuse are the gemma4 E2B lazy table gather in `per_layer_embd.rs` and the
-   weight pager/mmap streaming stack; hashing, validity, the fused key/value
+   n-gram heads come from `deepseek41`, which was never ported
+   ([deepseek-v4-compressed](deepseek-v4-compressed.md) notes that only
+   `build_attention41` was skimmed). The nearest existing pieces to reuse are
+   the gemma4 E2B lazy table gather in `per_layer_embd.rs` and the weight
+   pager/mmap streaming stack; hashing, validity, the fused key/value
    projection, the gate, and disk-backed row streaming are all new.
 8. **MTP/DFly drafters**: `hy_v4_flash` GGUFs carry a NextN draft block
    (`blk.%d.nextn.*`) exported as an extra sparse layer; upstream loads its
@@ -94,19 +95,19 @@ What is genuinely new:
    draft path therefore needs a scoped decision before code.
 9. **Vision projectors**: `hy_v4_flash` (`hy_v4_flash` projector) and
    `hunyuan_vl` / HunyuanOCR (`hunyuanvl` projector) need the image-input
-   pipeline from [Plan 29](29-image-input.md), which is not started, plus
+   pipeline from [image-input](image-input.md), which is not started, plus
    `conv2d`-style patch merging and the two position rules (M-RoPE / XD-RoPE).
 
 Already tracked elsewhere:
 
 - Shared compressed-attention, indexer, hyper-connection and performance work:
-  [Plan 09](09-deepseek-v4-compressed.md), `docs/models/deepseek-v4.md`, and the
-  backlog items `dsv4-hyperconnect-ops`, `dsv4-compress-pool-op`,
-  `dsv4-attention-primitives`.
+  [deepseek-v4-compressed](deepseek-v4-compressed.md),
+  `docs/models/deepseek-v4.md`, and the backlog items `dsv4-hyperconnect-ops`,
+  `dsv4-compress-pool-op`, `dsv4-attention-primitives`.
 - The shared MLA + indexer family (`mistral-large4` — CPU + Vulkan landed;
   real-file checks in
   [`mistral-large4-real-file-check.md`](../backlog/mistral-large4-real-file-check.md)).
-- Vision pipeline and projector table: [Plan 29](29-image-input.md).
+- Vision pipeline and projector table: [image-input](image-input.md).
 - Tokenizer checks for `hunyuan-dense` and `hy_v4`:
   [`docs/backlog/deepseek-tokenizer-checks.md`](../backlog/deepseek-tokenizer-checks.md).
 - MTP design and parked state: [`docs/models/mtp.md`](../models/mtp.md).
@@ -363,14 +364,15 @@ classifies it as `hy_v3` (`src/models/hy-v3.cpp`, 48-layer type switch), not
   NORM-RoPE DSA indexer with LayerNorm `k_norm` and `full`/`shared` top-k mask
   reuse, leading dense blocks + shared-expert MoE with pre-SiLU
   `swiglu_clamp_exp`, and explicit Metal/EP load refusals; Vulkan shaders landed
-  in [Plan 61](61-gpu-shaders-for-new-models.md) S4/S5/S6; `synthetic_hy_v4.rs`
-  verifies CPU logits match `llama-debug` within `2.4e-6` on DSA (lengths 1
-  and 7) and no-DSA (length 7) fixtures, chunked prefill bit-identity, planted
-  ablations, Metal/EP refusal, and Vulkan-vs-CPU parity across DSA (`f32` and
-  `Q8_0`) and no-DSA (`f32`) prefill and decode, with `INFR_PROF_OPS=1`
-  confirming `mla_sg_bias_sinks`, `mla_sg_sinks`, `hyper_mix_indep`,
-  `hyper_post_indep`, and `lightning_indexer_mask`). Real `hy_v4` GGUF dump,
-  tokenizer/EOG verification, CPU golden, and Metal CI parity remain open.
+  in [gpu-shaders-for-new-models](gpu-shaders-for-new-models.md) S4/S5/S6;
+  `synthetic_hy_v4.rs` verifies CPU logits match `llama-debug` within `2.4e-6`
+  on DSA (lengths 1 and 7) and no-DSA (length 7) fixtures, chunked prefill
+  bit-identity, planted ablations, Metal/EP refusal, and Vulkan-vs-CPU parity
+  across DSA (`f32` and `Q8_0`) and no-DSA (`f32`) prefill and decode, with
+  `INFR_PROF_OPS=1` confirming `mla_sg_bias_sinks`, `mla_sg_sinks`,
+  `hyper_mix_indep`, `hyper_post_indep`, and `lightning_indexer_mask`). Real
+  `hy_v4` GGUF dump, tokenizer/EOG verification, CPU golden, and Metal CI parity
+  remain open.
 - **Verification:** CPU logit parity vs upstream on a synthetic/reduced fixture
   and a real Hy4 file (disk-streamed CPU run if the file does not fit VRAM), CPU
   golden, GPU seam parity on Vulkan and Metal. DSA and no-DSA checkpoints both
@@ -450,14 +452,14 @@ everything except the pooled indexer (S5) and Engram (S6).
   `post_attention_norm`/`post_ffw_norm`, LatentMoE `ffn_routed_down`/`up` with
   full-width `router_x` in `Op::MoeFfn`, `rope.dimension_sections` validation
   and text-only identity check, and explicit Metal/EP backend refusals; Vulkan
-  refusal lifted in [Plan 61](61-gpu-shaders-for-new-models.md) S4/S5/S7/S9b;
-  `synthetic_hy_v4_flash.rs` verifies CPU logits match `llama-debug` within
-  `2.62e-6` with IMROPE sections and `0.0` text-only vs IMROPE delta, chunked
-  prefill bit-identity, planted SWA / sandwich-norm / LatentMoE ablations,
-  Metal/EP refusals, and Vulkan-vs-CPU parity on `Vulkan0` across short
-  (`2.25e-6`), tail (`2.38e-6` prefill, `2.55e-4` prefill+decode), non-tail
-  (`2.26e-6` prefill, `2.38e-6` prefill+decode), IMROPE (`2.38e-6` prefill,
-  `2.55e-4` prefill+decode), and `Q8_0` (`7.02e-5` prefill+decode, rel
+  refusal lifted in [gpu-shaders-for-new-models](gpu-shaders-for-new-models.md)
+  S4/S5/S7/S9b; `synthetic_hy_v4_flash.rs` verifies CPU logits match
+  `llama-debug` within `2.62e-6` with IMROPE sections and `0.0` text-only vs
+  IMROPE delta, chunked prefill bit-identity, planted SWA / sandwich-norm /
+  LatentMoE ablations, Metal/EP refusals, and Vulkan-vs-CPU parity on `Vulkan0`
+  across short (`2.25e-6`), tail (`2.38e-6` prefill, `2.55e-4` prefill+decode),
+  non-tail (`2.26e-6` prefill, `2.38e-6` prefill+decode), IMROPE (`2.38e-6`
+  prefill, `2.55e-4` prefill+decode), and `Q8_0` (`7.02e-5` prefill+decode, rel
   `1.12e-5`)). Real GGUF verification, NextN skipping check, Metal backend, and
   VL multimodal positions (S8) remain open.
 
@@ -712,7 +714,7 @@ target's KV/sparse cells.
 
 ### S8 — `hy_v4_flash` vision projector (SigLIP-style ViT + `hy_v4_flash`)
 
-Depends on [Plan 29](29-image-input.md) (image pipeline, ViT builder, dynamic
+Depends on [image-input](image-input.md) (image pipeline, ViT builder, dynamic
 resize, splice/serve) and the text model from S4/S5.
 
 - **Upstream encoder/projector** (`tools/mtmd/models/hy-v4.cpp`, projector type
@@ -740,13 +742,15 @@ resize, splice/serve) and the text model from S4/S5.
     `<｜hy_image▁end:opensource｜>` (fullwidth `｜` and `▁` matching the
     vocabulary), dynamic-size image token grid.
 - **Work:**
-  - Land after the Plan 29 ViT builder exists; add the `hy_v4_flash` row to the
-    projector table (preprocess policy: bicubic, round-half-even, merge 2,
-    4..4096 tokens; ViT settings; projector tail `Conv2d` chain + newline).
+  - Land after the [image-input](image-input.md) ViT builder exists; add the
+    `hy_v4_flash` row to the projector table (preprocess policy: bicubic,
+    round-half-even, merge 2, 4..4096 tokens; ViT settings; projector tail
+    `Conv2d` chain + newline).
   - Implement the two conv2d projections (as host-to-device patch unfold +
-    `Linear`/GEMM where viable, or a small conv2d op if the Plan 29 ViT needs
-    one) plus `GELU-erf`; reuse plan 29's 2D position-embedding resampler and
-    M-RoPE image position rules.
+    `Linear`/GEMM where viable, or a small conv2d op if the
+    [image-input](image-input.md) ViT needs one) plus `GELU-erf`; reuse
+    [image-input](image-input.md)'s 2D position-embedding resampler and M-RoPE
+    image position rules.
   - Handle image markers, token count, and the text model's
     `rope.dimension_sections` / IMROPE path in the splice and session tests.
 - **Verification:** a tiny synthetic mmproj parity test against upstream `mtmd`
@@ -802,16 +806,17 @@ resize, splice/serve) and the text model from S4/S5.
   `rope.dimension_sections`, fused/split QKV, tied `output.weight` fallback) is
   live on CPU and Vulkan (`synthetic_qwen3tts_hunyuan_vl.rs`, matching
   `llama-debug` on CPU and CPU on Vulkan; Metal and EP refused). The `hunyuanvl`
-  vision projector (under [Plan 29](29-image-input.md)), real-GGUF
+  vision projector (under [image-input](image-input.md)), real-GGUF
   metadata/tokenizer/EOG checks, CPU golden, and Metal parity remain open.
 - **Work:**
   - Implement `hunyuan_vl` as the shared Hunyuan dense graph (S1) with
     `rope_sections` M-RoPE and XD-RoPE base scaling; it lands as the same arch
     handler as `hunyuan-dense` (upstream subclasses them together). (Done for
     text-only prompts on CPU and Vulkan.)
-  - Add the `hunyuanvl` projector row after Plan 29's pipeline; implement the
-    conv2d merge/projector and the BOI/EOI/newline layout and position rules;
-    add image-marker tokenization and chat-template verification.
+  - Add the `hunyuanvl` projector row after [image-input](image-input.md)'s
+    pipeline; implement the conv2d merge/projector and the BOI/EOI/newline
+    layout and position rules; add image-marker tokenization and chat-template
+    verification.
   - Refuse unsupported shapes by name (missing sections, mismatched merge or
     position counts, wrong image marker ids) rather than running misaligned
     grids.

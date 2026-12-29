@@ -1,7 +1,8 @@
-# 22 — The right precision per op, format and model
+# The right precision per op, format and model
 
 **Status: parked.** The owner's order (2026-11-30): finish the CPU perf pass
-(plan 21), then the current GPU kernel work, then this. Nothing here is built.
+(`docs/perf/cpu.md`), then the current GPU kernel work, then this. Nothing here
+is built.
 
 **Why.** The owner asked whether our kernels use the right numeric type for each
 case, and suspected gaps. A code-reading review (2026-11-30, at `96c46852`; no
@@ -65,8 +66,9 @@ to "Measurements" below).
    the RX 7900 XTX prefills K-quants int8 under the AMD Windows driver
    (`amd-proprietary-i8cm-kq`, evidence speed only) and f16 under RADV. M5.
 8. **Missing kernels force a worse choice** (verified): per-row f32 prefill for
-   most formats (plan 16 S3 and S5), uncompensated `native_gemm_fma` (plan 20
-   S10), F32 weights on (d) as a row-tiled GEMV.
+   most formats ([float-lineup](float-lineup.md) S3 and S5), uncompensated
+   `native_gemm_fma` ([reference-kernels](reference-kernels.md) S10), F32
+   weights on (d) as a row-tiled GEMV.
 9. **Device facts do not predict the speed choice** (verified from the rows):
    the MX550 reports an accelerated dot yet decodes 20% faster on f32;
    `decode_int8`'s speed rationale was measured on RDNA3 only; no test checks a
@@ -97,16 +99,17 @@ and max, as `cu_min` does), and a routed-experts flag; per format, the existing
 `mrow_int8_prefill_dtypes` a qualified parameter. No file-hash keys in built-in
 rows. Scope: an allow-list of precision choices only (`gemm.mmq_lo`,
 `gemm.kq_fma`, `gemv.kq_fma`, `mmv_mw.decode_int8@fmt`, `mmv_mw.moe_float`,
-`quant_q8.experts_hi`, later plan 16's `linear.lineup`); shape and speed
-thresholds stay per device.
+`quant_q8.experts_hi`, later [float-lineup](float-lineup.md)'s `linear.lineup`);
+shape and speed thresholds stay per device.
 
 **Composition.** `Tuning` resolves at backend open, before a model is known, so
 model rows resolve at model load into a per-model overlay. The server holds
-several models on one backend (plan 18), so the overlay lives on the per-model
-seam scope or is stamped on the graph: the same plumbing as plan 16 S1's lineup
-stamp, so the two are built together. Inside the row stage, a row naming model
-fields applies after device-only rows, the most specific winning; user levels
-still override all.
+several models on one backend ([serve-model-manager](serve-model-manager.md)),
+so the overlay lives on the per-model seam scope or is stamped on the graph: the
+same plumbing as [float-lineup](float-lineup.md) S1's lineup stamp, so the two
+are built together. Inside the row stage, a row naming model fields applies
+after device-only rows, the most specific winning; user levels still override
+all.
 
 **How the gate proves a row.** Each model row names the gated models it covers
 and the device classes it was run on, with `infr tune check` on and off; a table
@@ -120,8 +123,8 @@ snapshots only for (fixture, model) pairs with model rows, a "which rows
 matched" line per load. No tested hash moves.
 
 **Recommendation (the reviewer's, adopted as the starting point):** worth it in
-that minimal form, alongside plan 16 S1, with the three blocked cases as the
-first rows.
+that minimal form, alongside [float-lineup](float-lineup.md) S1, with the three
+blocked cases as the first rows.
 
 ## Measurements
 
@@ -153,7 +156,8 @@ worth measuring, in rough priority. None is run yet.
   and Llama; reuse the MX550 `gemm.kq_fma` per-model figures.
 - **M10** A Metal tolerance arm and rows (needs code).
 - **M11** f64 ranking of the decode GEMVs, `kq_fma`, `native_gemv_f32_mo` and
-  `native_gemv_bf16_anyk` included (plan 20 S2).
+  `native_gemv_bf16_anyk` included ([reference-kernels](reference-kernels.md)
+  S2).
 
 ## Not covered by the review
 
@@ -165,5 +169,5 @@ only; the KV cache (out of scope).
 ## Slices
 
 Drawn up when the plan is picked up, after M1 to M4: their results decide
-whether the first slice is the per-model overlay with plan 16 S1, or a fix to
-the attention or MoE precision.
+whether the first slice is the per-model overlay with
+[float-lineup](float-lineup.md) S1, or a fix to the attention or MoE precision.

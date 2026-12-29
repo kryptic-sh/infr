@@ -623,7 +623,7 @@ pub enum Cmd {
         /// coding-agent scenarios below.
         #[arg(long, conflicts_with = "standard")]
         sweep: bool,
-        /// The benchmark standard (docs/plan/40-benchmark-standard.md) on EVERY model given: the
+        /// The benchmark standard (docs/plan/benchmark-standard.md) on EVERY model given: the
         /// shallow, continuity, first-prompt and per-depth cells, with the depths from `--ctx`,
         /// the reply from `--gen` and the turns from `--turn`. Each cell runs twice per tool in
         /// ABBA order (infr, llama.cpp, llama.cpp, infr; llama.cpp first at depth, where infr's

@@ -64,4 +64,5 @@ derived from the count:
   from the count).
 - The decode attention chunk policy (`attn_split.*`, reported `fixed`) is
   **duplicated in GLSL** (`attn_live.comp` recomputes it on the GPU), so a
-  device-derived target there needs a new push constant first (plan 10 S11).
+  device-derived target there needs a new push constant first
+  ([tunable-kernels](../plan/tunable-kernels.md) S11).

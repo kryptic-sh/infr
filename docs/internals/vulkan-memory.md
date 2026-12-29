@@ -115,7 +115,7 @@ On the RX 7900 XTX (`Vulkan0`, RADV, Mesa 26.3.1), Qwen3-30B-A3B streamed
 `d0`, `16k` and `32k`), `memory.retain_mib=512` together with the since removed
 `memory.act_pool_max_mib=512` cut block opens to 5 per 11 prefill forwards for
 about 320 MiB more at peak, and every cell stayed within about 1% of the
-default. `retain_mib` was not measured alone. Source: `docs/plan/36-heapr.md`,
+default. `retain_mib` was not measured alone. Source: the closed `heapr` plan,
 S4d, at `ea89a7868`.
 
 ## Who allocates

@@ -1,4 +1,4 @@
-# 48 — Shader guidelines rollout across all models and formats
+# Shader guidelines rollout across all models and formats
 
 **Status:** in progress (2026-12-25): S1 (`088a1540`), S2 (`30fb72b0`;
 `wave64.glsl` sweep confirmed clean), S3 (`bc5e27a2`), S4
@@ -175,7 +175,8 @@ remaining float prefill tile (`kq_fma`) formats.
   / `FMT_Q5_1` in `kq_stage.glsl` + `native_gemm_i8cm_kq.comp` (all 4 builds per
   format: `_l` / `_m` × RDNA3 / `_gfx12`) landed; `native_gemm_kq_fma` took
   `Q5_0`, `Q5_1`, `Q8_0`, `Q4_1` and `IQ4_NL` in `60b4e837a`, off by default
-  behind `gemm.kq_fma`. The formats it still lacks are plan 16's S5.
+  behind `gemm.kq_fma`. The formats it still lacks are
+  [float-lineup](float-lineup.md)'s S5.
 - **Tracks:**
   [`float-prefill-tile-formats`](../backlog/float-prefill-tile-formats.md).
 

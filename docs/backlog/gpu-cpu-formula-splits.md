@@ -10,10 +10,11 @@ modelled. Which shader does what, and why decode depends on the route, is in
 formula than the CPU".
 
 **Neither side changes now.** Which side the emulation follows is decided in
-`docs/plan/41-gpu-order-emulation.md`, "Goal and acceptance".
+`docs/plan/gpu-order-emulation.md`, "Goal and acceptance".
 
-**Open:** Ternary-Bonsai-2's kernels have to be added to plan 41's inventory and
-given slices. DeltaNet is out of scope there until an inventory names it, and
+**Open:** Ternary-Bonsai-2's kernels have to be added to
+[gpu-order-emulation](../plan/gpu-order-emulation.md)'s inventory and given
+slices. DeltaNet is out of scope there until an inventory names it, and
 `mul_sigmoid` is in no slice. DeltaNet, the convolution, `mul_sigmoid` and the
 F32-weight Linears are the ones to add.
 

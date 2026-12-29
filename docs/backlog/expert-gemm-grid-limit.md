@@ -2,8 +2,8 @@
 
 2026-11-25.
 
-The closed plan 13 S9 split the dense tiled GEMMs without matrix units past the
-workgroup limit (`dispatch_wide`). The batched-MoE expert GEMMs
+The closed caps/refusals plan (S9) split the dense tiled GEMMs without matrix
+units past the workgroup limit (`dispatch_wide`). The batched-MoE expert GEMMs
 (`matmul_mmq_experts`, `matmul_mmq_experts_paged`) put the expert id on
 `gl_WorkGroupID.y`, so that split cannot apply; their x count is refused by name
 instead, against the limit the device reports

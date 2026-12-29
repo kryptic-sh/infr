@@ -10,7 +10,8 @@ Reference: the fork at `ref/llama.cpp-bonsai` (branch `prism`, `ba8becb` on
 2026-12-06), built for CPU (`build/`) and Vulkan (outside the tree; see
 `docs/models/bonsai.md`). **What was built is `docs/models/bonsai.md`** (phase
 28 of the plans, last present at `90540239`), which lists what the fork adds;
-its slices S1 to S5 are done, S6 is plan 38, S7 is in
+its slices S1 to S5 are done, S6 is
+[pq2_0m-kv-cache](../plan/pq2_0m-kv-cache.md), S7 is in
 [`bonsai-fork-extras`](bonsai-fork-extras.md).
 
 - **Formats infr does not recognise at all** (no `DType` in `infr_core::tensor`,

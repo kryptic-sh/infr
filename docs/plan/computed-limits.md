@@ -6,9 +6,10 @@
 and the limit is computed from that, so that a new model, format or card does
 not bring the limit question back.
 
-This plan orders the open parts of [plan 23](23-tolerance-by-data-type.md) (S9
-and S10) and of [plan 60](60-retire-exact-tests.md), which stay as its design
-record and its inventory until the steps that use them are done.
+This plan orders the open parts of
+[tolerance-by-data-type](tolerance-by-data-type.md) (S9 and S10) and of
+[retire-exact-tests](retire-exact-tests.md), which stay as its design record and
+its inventory until the steps that use them are done.
 
 ## Steps
 
@@ -37,7 +38,8 @@ record and its inventory until the steps that use them are done.
    gpt-oss, the large MoE models (before each release rather than per slice,
    since their references need 39 to 50 GB of free memory), and streamed or
    split models.
-6. **Replace the bit-for-bit tests** as plan 60 lists them: write the missing
+6. **Replace the bit-for-bit tests** as
+   [retire-exact-tests](retire-exact-tests.md) lists them: write the missing
    case, show it red on a planted mistake, delete the old test. Copied bytes and
    integer maths stay exact.
 7. **Delete the old table**, its measuring rule and the exceptions nobody needs.

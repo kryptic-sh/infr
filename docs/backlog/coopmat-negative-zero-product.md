@@ -13,8 +13,9 @@ Open:
 
 - Whether AMD's Windows driver follows the same rule. Not tested.
 - Whether the whole-model emulation (`CpuBackend::reference_emulating`) should
-  model it. Plan 38 S2 decides that with plan 23.
+  model it. [pq2_0m-kv-cache](../plan/pq2_0m-kv-cache.md) S2 decides that with
+  [tolerance-by-data-type](../plan/tolerance-by-data-type.md).
 - Weights of -0, and whether this is the first-row gap on Bonsai.
 
 The probe is `probe_wmma` on `xtx-win/coopmat-neg-zero-parked` (`9ca40627`);
-plan 38 says when the branch may go.
+[pq2_0m-kv-cache](../plan/pq2_0m-kv-cache.md) says when the branch may go.

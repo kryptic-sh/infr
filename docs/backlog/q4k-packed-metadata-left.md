@@ -2,8 +2,8 @@
 
 2026-11-28.
 
-**Kind:** coverage gaps and scoped-out work from plan 12's S6 (PR 121;
-`kernel-tuning/gemv.md`, `mmv_mrow.q4k_packed_meta`).
+**Kind:** coverage gaps and scoped-out work from the closed low-capability
+Vulkan plan's S6 (PR 121; `kernel-tuning/gemv.md`, `mmv_mrow.q4k_packed_meta`).
 
 `mmv_mrow.q4k_packed_meta` selects the packed-metadata twin across every Q4_K
 and Q5_K `native_mmv_mrow` build (two-output, four-output, `_m4`, `_res`,

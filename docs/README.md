@@ -29,7 +29,7 @@ Where things live: `models/` (one doc per model family and the recipe for a new
 one), `backends/` (the Metal and integrated-GPU pages), `perf/` (measurements,
 benchmarking and the per-device pages), `internals/` (machinery shared across
 backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
-(phases still to build) and, at the top level, `setup.md`, `architecture.md`,
+(plans still to build) and, at the top level, `setup.md`, `architecture.md`,
 `config.md`, `kernel-tuning.md` (with `kernel-tuning/`), `server.md`
 (user-facing reference) and `sponsoring.md`.
 
@@ -146,8 +146,8 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
 
 ## Plans and backlog
 
-- [plan/README.md](plan/README.md): the phase plans, one file per phase, grouped
-  by track, in build order within each.
+- [plan/README.md](plan/README.md): the plans, one file per plan, grouped by
+  track, in build order within each.
 - [backlog/](backlog/README.md): open work only, one file per item: what was
   raised and not done, with the reason, plus decisions waiting on the owner.
 

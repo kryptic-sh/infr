@@ -183,8 +183,8 @@ Considered and declined, with the reason, so they are not re-proposed:
   backends; Phi-3 and GLM-4 need a fused SwiGLU FFN that nothing else here uses.
   Gemma 3 and 4 are already supported. Scoped on 2026-11-13 and dropped the same
   day under the rule that an older family gets support only when it is genuinely
-  little work; the scoping is in `git log` for `docs/plan/03-gemma2.md` and
-  `docs/plan/04-phi3-glm4.md`.
+  little work; the scoping of Gemma 2, Phi-3, and GLM-4 is in `git log` (the
+  retired early architecture plans).
 - **`exaone4`, `olmo2`:** post-norm blocks with QK-norm, each with its own RoPE
   override; not recent, not requested.
 - **`granite`** (Granite 3.x / 4.0): llama-shaped plus four scale factors and a
@@ -198,13 +198,13 @@ Considered and declined, with the reason, so they are not re-proposed:
 
 ## Notes on the model phases
 
-Every phase was scoped on 2026-11-13 from llama.cpp at commit `5676dfbe0`
-(`ref/llama.cpp` now holds a later pin). Phase 02 was diffed against
-`src/models/llama.cpp`; 03 and 04 were scoped from the keys and tensors their
-files name; 07 from a full read of its builder. Each phase file states which.
-Phase 02's dense GGUF and its 21B-A3B MoE GGUF, and phase 03's LFM3 1.7B, have
-been dumped and run; no GGUF of any other open phase's family has been yet: step
-0 of the recipe comes first in each phase and may change its estimate.
+Every family was scoped on 2026-11-13 from llama.cpp at commit `5676dfbe0`
+(`ref/llama.cpp` now holds a later pin). ERNIE 4.5 was diffed against
+`src/models/llama.cpp`; LFM3 and the MLA + indexer families were scoped from the
+keys and tensors their files name; Mistral Large 4 from a full read of its
+builder. ERNIE 4.5's dense GGUF and its 21B-A3B MoE GGUF, and LFM3 1.7B, have
+been dumped and run; step 0 of the recipe comes first for each family and may
+change its estimate.
 
 ## Candidates with no phase yet
 
@@ -217,7 +217,9 @@ runs of one may
 [overflow on large expert activations](../backlog/gpu-large-activation-overflow.md).
 
 **Supported since 2026-12-28:** [`gpt-oss`](gpt-oss.md) (gpt-oss-20b / 120b),
-experts resident on one device; plan 58 keeps what is left of it.
+experts resident on one device;
+[frontier-and-emerging-models](../plan/frontier-and-emerging-models.md) keeps
+what is left of it.
 
 **Supported since 2026-12-29:** `mistral3` (Ministral 3, Mistral Small 3.1/3.2,
 Devstral Small — `llama` + YaRN + `Op::AttnTemp`), on the CPU compared with
@@ -244,16 +246,18 @@ real-GGUF checks remain in
 and
 [`mistral-large4-real-file-check.md`](../backlog/mistral-large4-real-file-check.md).
 
-**Planned in [Plan 57](../plan/57-tencent-hunyuan-and-hy4-flash.md) (text
+**Planned in
+[tencent-hunyuan-and-hy4-flash](../plan/tencent-hunyuan-and-hy4-flash.md) (text
 decoders live on CPU + Vulkan):** `hunyuan-dense`, `hunyuan-moe`, `hy_v3`
 (Tencent Hunyuan-Dense / Hunyuan-MoE / Hunyuan-TurboS, Track 1), `hy_v4`,
 `hy_v4_flash` (Tencent Hy4 / Hy4-Flash / Hy4.1-Flash, Track 2) and `hunyuan_vl`
 (Track 3 S9 text decoder live; `hunyuanvl` vision projector under
-[Plan 29](../plan/29-image-input.md)).
+[image-input](../plan/image-input.md)).
 
-**Planned in [Plan 58](../plan/58-frontier-and-emerging-models.md) (S1, S4–S10
-live on CPU + Vulkan):** `seed_oss` (ByteDance Seed-OSS-36B), `mimo2` (Xiaomi
-MiMo-V2-Flash), `step35` (StepFun Step-3.5-Flash), `qwen3next`
+**Planned in
+[frontier-and-emerging-models](../plan/frontier-and-emerging-models.md) (S1,
+S4–S10 live on CPU + Vulkan):** `seed_oss` (ByteDance Seed-OSS-36B), `mimo2`
+(Xiaomi MiMo-V2-Flash), `step35` (StepFun Step-3.5-Flash), `qwen3next`
 (Qwen3-Next-80B-A3B), `nemotron_h` and `nemotron_h_moe` (NVIDIA Nemotron-H /
 Nemotron-3), `kimi-k3` and `kimi-k31` (Moonshot Kimi-K3 / K3.1 Pro), `glm5-next`
 (Z.ai GLM-5.3-Flash / GLM-5.4) and `deepseek41` (DeepSeek-V4.1 / V4.1-Flash).
@@ -261,11 +265,11 @@ Nemotron-3), `kimi-k3` and `kimi-k31` (Moonshot Kimi-K3 / K3.1 Pro), `glm5-next`
 **Still without a phase:** none — every family read so far is planned or
 declined above.
 
-**The MLA + indexer families** (from phase 04, closed 2026-12-15). **Why:** the
-newest large models in the reference share one skeleton, and infr already has
-most of it from the DeepSeek line: multi-head latent attention (`deepseek2`),
-the lightning indexer (`deepseek32`) and MoE with shared experts. Listing each
-file's metadata keys and tensors (llama.cpp `5676dfbe0`) shows:
+**The MLA + indexer families** (from the closed MLA + indexer plan, 2026-12-15).
+**Why:** the newest large models in the reference share one skeleton, and infr
+already has most of it from the DeepSeek line: multi-head latent attention
+(`deepseek2`), the lightning indexer (`deepseek32`) and MoE with shared experts.
+Listing each file's metadata keys and tensors (llama.cpp `5676dfbe0`) shows:
 
 | Arch (`src/models/`)       | Added      | Lines | On top of MLA + indexer + shared-expert MoE                                                                          |
 | -------------------------- | ---------- | ----- | -------------------------------------------------------------------------------------------------------------------- |
@@ -279,13 +283,13 @@ file's metadata keys and tensors (llama.cpp `5676dfbe0`) shows:
 column is what those names imply and nothing more.
 
 Where each stands: `deepseek4` is
-[plan 09](../plan/09-deepseek-v4-compressed.md); `mistral-large4` was read in
-full on 2026-11-13 and is now live on CPU and Vulkan (formerly plan 07; the
-guess in the table held for the tensors it named and missed the removals: no
-query LoRA, no router bias, no YaRN boost on the score); `glm5-next`,
-`deepseek41` and `kimi-k31` are
-[plan 58](../plan/58-frontier-and-emerging-models.md) (S9, S10 and S8);
-`qwen4exp` is [plan 33](../plan/33-qwen38-support.md). `deepseek4` already has
-the hyper-connection ops that `glm5-next`, `deepseek41` and `qwen4exp` need;
-generalising them is in
+[deepseek-v4-compressed](../plan/deepseek-v4-compressed.md); `mistral-large4`
+was read in full on 2026-11-13 and is now live on CPU and Vulkan (the guess in
+the table held for the tensors it named and missed the removals: no query LoRA,
+no router bias, no YaRN boost on the score); `glm5-next`, `deepseek41` and
+`kimi-k31` are
+[frontier-and-emerging-models](../plan/frontier-and-emerging-models.md) (S9, S10
+and S8); `qwen4exp` is [qwen38-support](../plan/qwen38-support.md). `deepseek4`
+already has the hyper-connection ops that `glm5-next`, `deepseek41` and
+`qwen4exp` need; generalising them is in
 [`dsv4-hyperconnect-ops`](../backlog/dsv4-hyperconnect-ops.md).

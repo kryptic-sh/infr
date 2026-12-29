@@ -11,8 +11,8 @@ First priority:
 - **An Apple silicon Mac** (a Mac mini), for Metal performance work and timings
   on real hardware. Nobody on the project has a Mac now. CI's virtual Metal
   device proves correctness, not speed: see
-  [plan 39](plan/39-metal-parity-through-ci.md) and the Metal items of the
-  [backlog](backlog/README.md).
+  [metal-parity-through-ci](plan/metal-parity-through-ci.md) and the Metal items
+  of the [backlog](backlog/README.md).
 - **An NVIDIA card with enough memory to tune kernels**, for the Vulkan work on
   NVIDIA and the deferred CUDA decision. The only NVIDIA GPU the project has is
   a 2 GB laptop chip ([MX550](perf/devices/mx550.md)). See

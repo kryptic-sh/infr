@@ -5,9 +5,8 @@
 **Kind:** work raised and not finished (coverage gaps).
 
 A spill decided after the load and the forks of `infr serve --parallel` are
-checked beside a tier already sized without them:
-`docs/plan/15-kv-disk-store.md`, "Where the order holds today (R0)", holds that
-work (its R1, the ledger).
+checked beside a tier already sized without them: `docs/plan/kv-disk-store.md`,
+"Where the order holds today (R0)", holds that work (its R1, the ledger).
 
 - **Seen and not investigated:** SmolLM3-3B Q4_K_M on the RX 7900 XTX with
   `INFR_VRAM_LIMIT=3g INFR_CACHE=1g INFR_KV_OVERFLOW=1 --ctx 32768` fails on the

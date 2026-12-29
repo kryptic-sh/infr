@@ -2,7 +2,7 @@
 
 infr reads GGUF files and Hugging Face directories of safetensors, unquantised
 (`qwen2`, `qwen3`, `lfm3`) or EXL3. The formats still to come are in
-[plan 31](../plan/31-model-formats.md).
+[model-formats](../plan/model-formats.md).
 
 ## Two layers: the container and the encoding
 
@@ -290,6 +290,7 @@ smaller, the projections alone about 5 times. The head's packed trellis would be
   1.2979e-5, its f16 rounding of `W` after the rotations), so the model's row is
   about twice as loose as the native path needs.
 - **Weight-side precision mark.** The GEMM reading the scratch declares
-  `Weight::F16 { exact: true }`. If plan 23's emulation needs the dequant's f16
-  store held to its reader, that needs a `WeightF16`-style `Rounds` variant in
-  `infr-core`; decide then.
+  `Weight::F16 { exact: true }`. If
+  [tolerance-by-data-type](../plan/tolerance-by-data-type.md)'s emulation needs
+  the dequant's f16 store held to its reader, that needs a `WeightF16`-style
+  `Rounds` variant in `infr-core`; decide then.

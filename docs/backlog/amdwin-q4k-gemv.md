@@ -6,8 +6,10 @@ Under that driver the float Q4_K kernels reach 31 to 64% of the card's
 bandwidth, on RDNA3 and RDNA4; under RADV they come near it. The figures are in
 `docs/perf/vulkan-decode.md`, "The float Q4_K GEMV under the AMD Windows
 driver". Model decode there takes the int8 kernels, so this costs speed only
-where decode has no int8 path: `device.i8_dot` off, and plan 20's reference
-tier. Choosing the float default per device is plan 20's S2 and S8.
+where decode has no int8 path: `device.i8_dot` off, and
+[reference-kernels](../plan/reference-kernels.md)'s reference tier. Choosing the
+float default per device is [reference-kernels](../plan/reference-kernels.md)'s
+S2 and S8.
 
 To try, in order, each measured with `decode_gemv_bw`:
 

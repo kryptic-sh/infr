@@ -120,7 +120,7 @@ fn cpu_prefill_matches_llama_debug_dump_lfm3() {
 }
 
 /// The bound [`cpu_prefill_matches_llama_debug_dump_lfm3`] holds infr's CPU to on the F16 file:
-/// a few times the largest correct gap measured (git history of docs/plan/03-lfm3.md), three orders of magnitude
+/// a few times the largest correct gap measured (the retired LFM3 plan in git history), three orders of magnitude
 /// under the gaps of a dropped head gate or an ignored window pattern.
 const LFM3_F16_MAX_ABS: f32 = 0.02;
 

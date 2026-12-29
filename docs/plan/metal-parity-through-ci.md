@@ -1,11 +1,11 @@
-# 39 — Metal and macOS: parity, op fusions, and kernel speed
+# Metal and macOS: parity, op fusions, and kernel speed
 
-**Status:** unified Mac/Metal plan (2026-12-26; folds in former Plan 50 and
-Metal op-fusion parity). Part 1 (CI parity): approved 2026-12-13; S0 and S1 done
-(`docs/backends/metal.md`), S4 done but for its test; S2 and S3 next. Parts 2
-(op fusions) and 3 (Apple Silicon kernel speed & segmented benchmarks): not
-started (Part 3 bench-runner prep is CI-verifiable; kernel speed slices wait on
-real Apple Silicon hardware).
+**Status:** unified Mac/Metal plan (2026-12-26; folds in Metal kernel speed, KV
+parity, segmented benchmarks, and Metal op-fusion parity). Part 1 (CI parity):
+approved 2026-12-13; S0 and S1 done (`docs/backends/metal.md`), S4 done but for
+its test; S2 and S3 next. Parts 2 (op fusions) and 3 (Apple Silicon kernel speed
+& segmented benchmarks): not started (Part 3 bench-runner prep is CI-verifiable;
+kernel speed slices wait on real Apple Silicon hardware).
 
 Source: a read-only survey of the Metal backend against Vulkan, read from the
 code at 23a7096c, plus CI run 49049926541 (job `test-macos`). Every code claim
@@ -183,10 +183,10 @@ Done (`f96a26e8`): `docs/backends/metal.md`, "Tests".
   Qwen3-0.6B's alone). Not on CI: Qwen3-1.7B (size) and a real MoE.
 - **Blockers named:** the shadow gate's emulated mode is vacuous without a
   precision report, so S2 forces the table-with-shadow mode or fails on "not
-  exercised", and once plan 23 S9 retires the table Metal has no gate until S8
-  lands (an open question below). Build and memory cost are unmeasured: run with
-  `--test-threads=1` and record the runner's peak RSS in the dispatch workflow's
-  step summary.
+  exercised", and once [tolerance-by-data-type](tolerance-by-data-type.md) S9
+  retires the table Metal has no gate until S8 lands (an open question below).
+  Build and memory cost are unmeasured: run with `--test-threads=1` and record
+  the runner's peak RSS in the dispatch workflow's step summary.
 - **Runner caps:** the `attnvec_*` kernels at head widths 64 and 128 are SHORT
   on the runner, so a model with heads that wide takes the fallback for decode
   attention on CI, and `attnsplit32_*` (SHORT too) falls back to the 8-wide
@@ -331,9 +331,9 @@ makes a command buffer fail.
   `moe_ffn_softmax_bias_device_parity` and `_host_parity`.
 - **S12 — `Op::MoeSharedExpertAdd`.** Refused today (qwen35moe).
 - **S13 — EXL3, dense.** Refused today (`Exl3Weights::Refused`, `seam/exl3.rs`'s
-  `refuse_unsupported`); the `DenseF16Unpadded` route is nearly free. Plan 31
-  S7e. A synthetic EXL3 weight checks it on CI; the whole-model case (Qwen3-0.6B
-  EXL3) rides S2.
+  `refuse_unsupported`); the `DenseF16Unpadded` route is nearly free.
+  [model-formats](model-formats.md) S7e. A synthetic EXL3 weight checks it on
+  CI; the whole-model case (Qwen3-0.6B EXL3) rides S2.
 - **S14 — MoE expert coverage.** `moe_ffn_on_device` takes the device path only
   for Q4_K and Q6_K expert banks, separate gate and up, no per-expert down
   scale, `router_x == x`, `n_used <= 16` and widths that are multiples of 256.
@@ -394,8 +394,8 @@ contributor's M3 Pro the tests launch all 20.
   a kernel the runner cannot take is not called verified.
 - **Blind iteration is slow:** each loop is a build, a queue wait and a run (the
   figures in run 49049926541 are one sample, not a bound).
-- **Plan 23 S9 could leave Metal with no gate** if it retires the table before
-  S8.
+- **[tolerance-by-data-type](tolerance-by-data-type.md) S9 could leave Metal
+  with no gate** if it retires the table before S8.
 - **The model cache** is near its limit; the whole-model leg must not add a
   model without checking the budget. Runner memory is shared; S2 measures peak
   RSS.
@@ -409,16 +409,17 @@ contributor's M3 Pro the tests launch all 20.
 1. **Which rows score Metal?** Score it against the Float and KvQ8 rows measured
    on Vulkan, or give Metal rows of its own? Metal's rounding differs, and
    borrowed rows hide that; own rows need a Mac to measure honestly.
-2. **Is S8 a prerequisite of plan 23 S9?** If the table retires first, Metal has
-   no gate in between.
+2. **Is S8 a prerequisite of [tolerance-by-data-type](tolerance-by-data-type.md)
+   S9?** If the table retires first, Metal has no gate in between.
 3. **Copy the `macos` job's Metal steps, or a reusable workflow?** A reusable
    workflow changes the check's name; does branch protection match it?
 4. **[`macos-default-backend`](../backlog/macos-default-backend.md):** should a
    Mac with no `--dev` default to Metal? Today `resolve_backend` falls back to
    `Vulkan(None)` with no device.
-5. **Does plan 38 S4** (Metal `PQ2_0M`) wait for S2 and S8? Its op-level check
-   may need only S1 and a Metal write and read; its whole-model check would need
-   S2, and the shadow gate S8. Decide, then plan 38 can say so.
+5. **Does [pq2_0m-kv-cache](pq2_0m-kv-cache.md) S4** (Metal `PQ2_0M`) wait for
+   S2 and S8? Its op-level check may need only S1 and a Metal write and read;
+   its whole-model check would need S2, and the shadow gate S8. Decide, then
+   [pq2_0m-kv-cache](pq2_0m-kv-cache.md) can say so.
 
 ## Part 2 — Metal op-fusion parity with Vulkan
 
@@ -442,10 +443,11 @@ subset of dtypes and `kv_write: Some(KvWriteMode::RopeF16)`):
 
 ## Part 3 — Apple Silicon kernel speed, KV parity, and segmented benchmarks
 
-Folded from former Plan 50. Brings `crates/infr-metal` onto the shared segmented
-benchmark seam, establishes fresh Apple Silicon performance numbers against
-llama.cpp's Metal backend (including 16k and 32k depth), and works through the
-measured prefill and quantized-KV speed levers in priority order.
+Folded from the former Metal kernel speed plan. Brings `crates/infr-metal` onto
+the shared segmented benchmark seam, establishes fresh Apple Silicon performance
+numbers against llama.cpp's Metal backend (including 16k and 32k depth), and
+works through the measured prefill and quantized-KV speed levers in priority
+order.
 
 | Area                   | Open gap                                                                              | Hardware / dependency                                  | Slice |
 | ---------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------ | ----- |
@@ -480,11 +482,15 @@ macOS compute timeout limits before tuning any Metal kernel. **Must precede
 K2–K5.**
 
 - **Targets:** new device page `docs/perf/devices/<mac>.md` (following
-  `docs/perf/README.md` and Plan 40/44 provenance rules), `docs/perf/results.md`
-  Metal rows, drop the stale 2026-07-05 table in `docs/backends/metal.md`, and a
-  Metal equivalent of `crates/infr-vulkan/tests/dispatch_budget_probe.rs`.
-- **Verification:** `infr compare --sweep --dev MTL0` plus the Plan 40 / Plan 44
-  standard set against llama.cpp Metal, including 16k and 32k depth cells.
+  `docs/perf/README.md` and [benchmark-standard](benchmark-standard.md) /
+  [self-describing-runs](self-describing-runs.md) provenance rules),
+  `docs/perf/results.md` Metal rows, drop the stale 2026-07-05 table in
+  `docs/backends/metal.md`, and a Metal equivalent of
+  `crates/infr-vulkan/tests/dispatch_budget_probe.rs`.
+- **Verification:** `infr compare --sweep --dev MTL0` plus the
+  [benchmark-standard](benchmark-standard.md) /
+  [self-describing-runs](self-describing-runs.md) standard set against llama.cpp
+  Metal, including 16k and 32k depth cells.
 - **Tracks:** [`metal-perf-sweep`](../backlog/metal-perf-sweep.md),
   [`dispatch-seam-unknowns`](../backlog/dispatch-seam-unknowns.md).
 

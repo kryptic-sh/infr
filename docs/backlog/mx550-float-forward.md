@@ -19,11 +19,13 @@ Decode has the same shape: with `mrow` and the int8 kernels off there is no fast
 float decode GEMV unless `gemv.kq_fma` is on.
 
 **Not only the MX550's float config.** That combination (no coopmat, no int8
-dot, `gemm.kq_fma` off) is plan 20's reference tier: `device.i8_dot` off, and
-`device.coopmat` off once its S7 flips. On every untested GPU, K-quant prefill
-would then fall to the one-row GEMV, about 30 times slower in the profile above.
-Plan 20's S2/S8 must rank `gemm.kq_fma` and `gemv.kq_fma` for accuracy before
-those flips, and no flip lands while K-quant prefill would fall to the GEMV.
+dot, `gemm.kq_fma` off) is [reference-kernels](../plan/reference-kernels.md)'s
+reference tier: `device.i8_dot` off, and `device.coopmat` off once its S7 flips.
+On every untested GPU, K-quant prefill would then fall to the one-row GEMV,
+about 30 times slower in the profile above.
+[reference-kernels](../plan/reference-kernels.md)'s S2/S8 must rank
+`gemm.kq_fma` and `gemv.kq_fma` for accuracy before those flips, and no flip
+lands while K-quant prefill would fall to the GEMV.
 
 **With both on**, on the default config, three rounds alternated under
 `agent-lock perf`

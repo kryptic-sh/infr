@@ -1,4 +1,4 @@
-# 51 — CPU kernel speed and format coverage (Bonsai, AVX-512/VNNI, aarch64 NEON)
+# CPU kernel speed and format coverage (Bonsai, AVX-512/VNNI, aarch64 NEON)
 
 **Status:** in progress (2026-12-25) — x86_64 S1–S5 done; aarch64 S6–S8 remain
 

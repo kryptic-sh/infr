@@ -23,7 +23,8 @@ llama.cpp in 2026-12, not checked against their releases:
 - **Host waits in the all-reduce:** a device pair without the external semaphore
   path waits on the host twice a layer (`AllReduceMode::P2pHostFence`).
 - **Mixed devices:** each mode must keep resolving memory paths and cache sizes
-  per device (plans 25 and 26), and a multi-device run belongs in their gates.
+  per device (`docs/internals/vulkan-memory.md` and `docs/kernel-tuning.md`),
+  and a multi-device run belongs in their gates.
 
 The owed two-GPU run of tensor parallel is
 [`tensor-parallel-two-gpus`](tensor-parallel-two-gpus.md).

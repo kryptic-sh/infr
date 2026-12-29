@@ -3,7 +3,8 @@
 2026-12-01.
 
 **Kind:** coverage gaps and follow-ups of the host-barrier, staging-ring,
-coherence and `Readback` changes (plan 25, "S1, as built").
+coherence and `Readback` changes (the Readback move, "S1, as built",
+`docs/internals/vulkan-memory.md`).
 
 - **The host-read dependency is not observable here.** The AMD Windows driver
   gives the right bytes without it on both GPUs here, so no test can go red on a

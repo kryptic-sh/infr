@@ -4,7 +4,7 @@
 
 **Tag:** vulkan · memory · nvidia
 
-office-infr, diagnosing the closed plan 36 S4b's MX550 spill regression: freeing
+office-infr, diagnosing the closed `heapr` S4b's MX550 spill regression: freeing
 one 4 MiB empty device-local block moved heap 0's usage by -4 MiB and heap 2's
 (the 246 MiB `DEVICE_LOCAL | HOST_VISIBLE` BAR heap) usage by -4 MiB and budget
 by +4 MiB. The guard sums the device-local heaps, so its room rose by about 12

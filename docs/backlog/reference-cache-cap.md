@@ -17,8 +17,9 @@ one entry (each pair's per-row KL as exact f64 bits, tag `INFRFLR1`,
 `Oracle::order_pair_kls`) and stops cleanup rule 3 from evicting the current
 generation. Left:
 
-1. Rebase onto `main` once plan 23's S9 and its `TABLE` slice are in, since they
-   edit the same files. Its `tolerance/gate.rs` changes now belong in
-   `tolerance/gate/reference.rs`. Rerun the full gate.
+1. Rebase onto `main` once
+   [tolerance-by-data-type](../plan/tolerance-by-data-type.md)'s S9 and its
+   `TABLE` slice are in, since they edit the same files. Its `tolerance/gate.rs`
+   changes now belong in `tolerance/gate/reference.rs`. Rerun the full gate.
 2. Measure a cold and a warm gate on both devices, set `size_cap` from the
    working set, and record the figure in the doc.

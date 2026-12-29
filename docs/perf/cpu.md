@@ -263,26 +263,27 @@ lower in all five, and gained 4.9% at pp2048.
 **So Q8_0 takes the decode-once route below AVX-512 only** (`q8_0_decodes_once`
 in `crates/infr-cpu/src/exec/linear.rs`). At AVX2 it lost 0.65% at pp512 on the
 i7-1355U and gained 4.9% at pp2048 there, and 3.9% and 6.5% on the 9950X3D held
-to AVX2. By plan 21's rule (a gain and no loss) that was first declined, then
-accepted by the owner (2026-11-30): the small loss is on short prompts, and deep
-prefill, where it gains, is where speed matters more. At AVX-512 it lost at both
-sizes on the 7600, so there Llama runs `main`'s kernels and schedule, with the
-same bits, through the refactored `Q8_0Rows::batch` (which adds the activation
-length checks); the 9950X3D's default-tier Llama row above describes the
-decode-once build, not the shipped one. The AVX-512 question is
+to AVX2. By the CPU blocking rule (a gain and no loss) that was first declined,
+then accepted by the owner (2026-11-30): the small loss is on short prompts, and
+deep prefill, where it gains, is where speed matters more. At AVX-512 it lost at
+both sizes on the 7600, so there Llama runs `main`'s kernels and schedule, with
+the same bits, through the refactored `Q8_0Rows::batch` (which adds the
+activation length checks); the 9950X3D's default-tier Llama row above describes
+the decode-once build, not the shipped one. The AVX-512 question is
 [`cpu-prefill-blocking-left`](../backlog/cpu-prefill-blocking-left.md).
 
 ## The span at long prompts, and cache counters (2026-11-30)
 
-Plan 21 S5 and S7, on a Ryzen 5 7600 (Zen 4, AVX-512 VNNI, one 32 MiB L3, Linux
-6.18.9, 12 compute threads; run by the Linux session, GPUs idle, no other job).
-The pool reports `ThreadShare { l2: 524288, llc: 33554432 }`: the L2 is a
-per-thread share, the last level the smallest whole instance, and a route's span
-is half of that over its activation bytes a token, rounded down to whole token
-blocks. On Qwen3-1.7B that is 5852 tokens on the 2048-input projections (2848
-bytes a token) and 1956 on the 6144-input `ffn_down` (8544 bytes), as
-`cpu prefill blocks` logs them. Prefill runs in ubatch-sized chunks, so a span
-only splits when `-u` is raised past it.
+CPU prefill cache blocking (S5 and S7), on a Ryzen 5 7600 (Zen 4, AVX-512 VNNI,
+one 32 MiB L3, Linux 6.18.9, 12 compute threads; run by the Linux session, GPUs
+idle, no other job). The pool reports
+`ThreadShare { l2: 524288, llc: 33554432 }`: the L2 is a per-thread share, the
+last level the smallest whole instance, and a route's span is half of that over
+its activation bytes a token, rounded down to whole token blocks. On Qwen3-1.7B
+that is 5852 tokens on the 2048-input projections (2848 bytes a token) and 1956
+on the 6144-input `ffn_down` (8544 bytes), as `cpu prefill blocks` logs them.
+Prefill runs in ubatch-sized chunks, so a span only splits when `-u` is raised
+past it.
 
 **The span (S5).**
 `infr --config <empty file> bench --dev cpu unsloth/Qwen3-1.7B-GGUF:Q4_K_M -p P -n 0 -u P -r 2`,
@@ -346,10 +347,10 @@ automatic blocks in every round (the weights stream once a pass either way).
 
 ## MoE expert GEMMs: blocking and task order, measured (2026-11-30)
 
-Plan 21 S3. The staged `Op::MoeFfn` runs each expert's GEMM over the bucket of
-tokens routed to it, as a flat list of 64-row tasks (`moe::gemm_tasks`). Two
-changes were measured, both bit-identical and both now behind a setting, off by
-default:
+CPU prefill cache blocking (S3). The staged `Op::MoeFfn` runs each expert's GEMM
+over the bucket of tokens routed to it, as a flat list of 64-row tasks
+(`moe::gemm_tasks`). Two changes were measured, both bit-identical and both now
+behind a setting, off by default:
 
 - **`kernels.cpu.moe_blocking`**: the expert GEMMs take the prefill blocking
   (`moe::stage_blocking`). A bucket larger than one token block holds its rows
@@ -553,16 +554,16 @@ rounds.
 
 ## Packed GEMM token tiles, measured (2026-11-30)
 
-Plan 21 S4b. The packed AVX-512 VNNI GEMM (`repack::q4k_gemm_group_out`,
-`repack::q6k_gemm_group_out`) runs a tile of tokens through each pass over a
-packed 8-row group, so one 64-byte weight load feeds a dpbusd chain per token of
-the tile. The tile was four tokens. It is now `kernels.cpu.packed_tile` (4, 6 or
-8; unset 8), on the dense `Op::Linear`, the MoE expert GEMMs and the MoE router
-alike; a call's remainder runs as one narrower pass instead of one pass per
-token, and the automatic token blocks are whole numbers of the tile. Every width
-gives the same bits: each token's sums are its own
-(`repack::bench::every_tile_width_gives_the_single_token_bits`, and the Linear
-and MoE blocking tests run every width against the four-token tile).
+CPU prefill cache blocking (S4b). The packed AVX-512 VNNI GEMM
+(`repack::q4k_gemm_group_out`, `repack::q6k_gemm_group_out`) runs a tile of
+tokens through each pass over a packed 8-row group, so one 64-byte weight load
+feeds a dpbusd chain per token of the tile. The tile was four tokens. It is now
+`kernels.cpu.packed_tile` (4, 6 or 8; unset 8), on the dense `Op::Linear`, the
+MoE expert GEMMs and the MoE router alike; a call's remainder runs as one
+narrower pass instead of one pass per token, and the automatic token blocks are
+whole numbers of the tile. Every width gives the same bits: each token's sums
+are its own (`repack::bench::every_tile_width_gives_the_single_token_bits`, and
+the Linear and MoE blocking tests run every width against the four-token tile).
 
 **The microbench.** `repack::bench::packed_gemm_time_by_reduction_length` (an
 ignored test, run by hand in release) times one 8-row group over 96 tokens on
@@ -608,8 +609,8 @@ Every wider tile beats four at every `nb`, on both formats: 2 to 12% on Q4_K,
 the group's size, so no break point by `nb` was taken. A packed 8-row group is
 about 11 bytes per input element, so past roughly 4K inputs it no longer fits
 L1d. The time per super-block per token does not rise as the group outgrows L1d
-(8.4 to 303 KiB): there is no L1 ceiling to win back, which is why plan 21 S4
-(splitting the reduction) was closed.
+(8.4 to 303 KiB): there is no L1 ceiling to win back, which is why the
+reduction-splitting slice (S4) was closed.
 
 On a Ryzen 5 7600 (Zen 4, Linux), the same microbench at `9a03ac20`, pinned,
 median of three runs solo and of six with the SMT sibling busy: Q6_K six tokens

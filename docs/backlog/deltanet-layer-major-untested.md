@@ -18,5 +18,5 @@ unseen.
   bit, forced streaming) on a qwen35 model, run on the RX 9060 XT
   (linux-9060xt); or a gate refusing layer-major for recurrent layers if it
   fails.
-- **Evidence:** read from the tree at `3bac5cd7` in the plan 42 R1 review; not
-  run.
+- **Evidence:** read from the tree at `3bac5cd7` in the runner-seams R1 review;
+  not run.

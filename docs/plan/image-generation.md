@@ -1,8 +1,8 @@
-# 30 — Image generation: diffusion pipelines and models that emit images
+# Image generation: diffusion pipelines and models that emit images
 
 **Status:** not started. The owner's request (2026-12-06): models that can
-generate images should be able to do it in infr. Its sibling is plan 29 (image
-input), and the two share the image-side ops.
+generate images should be able to do it in infr. Its sibling is
+[image-input](image-input.md), and the two share the image-side ops.
 
 Surveyed on 2026-12-06, by reading `ref/llama.cpp` (`5676dfbe0`) and
 `ref/llama.cpp-bonsai` and the Hugging Face repos named below. Nothing has been
@@ -69,7 +69,7 @@ and Bonsai's were trained per 128 (`manifest.json` says "ternary g128").
 - Reading the MLX and gemlite packs directly is declined: a third format family
   for no gain over the converter.
 
-**Ops the seam needs beyond plan 29's:**
+**Ops the seam needs beyond [image-input](image-input.md)'s:**
 
 - for the VAE decoder: conv2d (3×3 and 1×1), GroupNorm, nearest-neighbour
   upsampling and SiLU;
@@ -126,9 +126,9 @@ implementation and confirms them.
 - the scheduler, the step count and the CFG form;
 - the decoder network.
 
-**Shared with plan 29:** 2-D rope, bidirectional spans, the image-span token
-layout and normalisation (inverted here). For Chameleon, the VQ encoder that
-tokenises input images too.
+**Shared with [image-input](image-input.md):** 2-D rope, bidirectional spans,
+the image-span token layout and normalisation (inverted here). For Chameleon,
+the VQ encoder that tokenises input images too.
 
 ## Slices
 
@@ -174,8 +174,9 @@ is the same-hardware baseline for S5's timings, as llama.cpp is for text.
   recipe, an RGB encode, a public base64 encoder, and an encoder whose size and
   speed suit per-request output; lossy formats and text chunks later. The PNG
   pieces come after crcbl's in-house PNG.
-- **Order with plan 29:** they share ops (2-D rope, bidirectional attention).
-  Building plan 29's S2/S3 first gives this plan those ops for free.
+- **Order with [image-input](image-input.md):** they share ops (2-D rope,
+  bidirectional attention). Building [image-input](image-input.md)'s S2/S3 first
+  gives this plan those ops for free.
 - **Licence:** Bonsai Image and FLUX.2 Klein 4B are Apache-2.0, which allows
   testing and redistributing a conversion. Other FLUX.2 variants have their own
   licences, to be checked per model.

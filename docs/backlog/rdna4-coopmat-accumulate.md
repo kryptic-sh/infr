@@ -34,7 +34,8 @@ the whole forward, like `Graph::part_of_routed`.
   the staged K-quant ones.
 - The attention tiles match in mismatch counts only, with Q zero. Compare output
   bits with a non-zero Q before the attention floor, which still sums
-  `attn_flash` sequentially, uses this unit (plan 41). A cooperative-matrix
+  `attn_flash` sequentially, uses this unit
+  ([gpu-order-emulation](../plan/gpu-order-emulation.md)). A cooperative-matrix
   device of any other architecture is unmodelled.
 
 **The flash twins (`attn_flash.fresh_acc`):**

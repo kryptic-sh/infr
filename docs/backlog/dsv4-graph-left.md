@@ -13,7 +13,7 @@ in the emit" and "Buffers and rewind"; `docs/models/deepseek-v4-prefill.md`;
   and generated coherent text for two prompts (§
   [`dsv4-real-file-on-cpu`](dsv4-real-file-on-cpu.md)), but no oracle has
   checked a number it computes: llama.cpp cannot load it on this machine. The
-  comparison is plan 09 S8.
+  comparison is [deepseek-v4-compressed](../plan/deepseek-v4-compressed.md) S8.
 - **The LID cache's width under the KV formats.** The compressed caches take the
   raw cache's format (`check_attention` demands one dtype across segments). No
   quantized KV format has been run on a V4 file (§ the rotation bullet below).
@@ -28,7 +28,7 @@ in the emit" and "Buffers and rewind"; `docs/models/deepseek-v4-prefill.md`;
   backends' batched expert path needs `MOE_MMQ_DTYPES` banks, which the
   synthetic file's f32 banks are not (`docs/models/deepseek-v4-prefill.md`, §
   "Batched prefill"), so a GPU chunked-graph test on that file needs banks of
-  such a dtype. Plan 09 S9.
+  such a dtype. [deepseek-v4-compressed](../plan/deepseek-v4-compressed.md) S9.
 - **Chunked and one-position prefill on the real file, not checked.** The
   difference on int8-path expert banks is recorded, not a defect
   (`docs/models/deepseek-v4-prefill.md`, § "Batched prefill", "Quantized expert

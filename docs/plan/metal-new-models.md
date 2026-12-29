@@ -1,8 +1,8 @@
 # Metal parity for all 85 registered architectures
 
 **Status:** planned (2026-12-29). Complements
-[Plan 39](39-metal-parity-through-ci.md) (Metal CI parity, op fusions, and
-kernel speed).
+[metal-parity-through-ci](metal-parity-through-ci.md) (Metal CI parity, op
+fusions, and kernel speed).
 
 Lifts every Metal refusal in `crates/infr-llama/src/seam/runner/refusals.rs` so
 all 85 architectures in `arch::ALL` (`crates/infr-llama/src/arch.rs`) run on
@@ -18,8 +18,9 @@ Apple Silicon with CPU parity.
   `macos-15` (`.github/workflows/metal.yml`), with `clippy: true` covering
   `infr-llama`, and full `.github/workflows/ci.yml` macOS run before landing.
 - **Route discipline:** every new op test asserts the Metal kernel ran via
-  `MetalBackend::dispatched_kernel_names` (`Plan 39` S1) and never passes via a
-  silent host fallback.
+  `MetalBackend::dispatched_kernel_names`
+  ([metal-parity-through-ci](metal-parity-through-ci.md) S1) and never passes
+  via a silent host fallback.
 
 ## Groups, in build order
 

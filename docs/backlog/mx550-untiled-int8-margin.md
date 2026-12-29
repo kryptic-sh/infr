@@ -23,7 +23,8 @@ page; the accuracy record is in `docs/kernel-tuning.md` under
   downstream. That evidence comes from the XTX and Raphael under RADV, not the
   MX550, and needs re-checking.
 - **What would clear it:** repeat runs of the cell in both arms that show the
-  spread, or plan 41's GPU-order emulation.
+  spread, or [gpu-order-emulation](../plan/gpu-order-emulation.md)'s GPU-order
+  emulation.
 - **Decision:** whether to restore the `nvidia-mx550-mrow-untiled-int8` row
   (`mmv_mrow.untiled_int8 = true`, device `0x1f9f`) once one of those lands. The
   held row: id `nvidia-mx550-mrow-untiled-int8`,

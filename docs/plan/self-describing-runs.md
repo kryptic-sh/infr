@@ -1,19 +1,20 @@
-# 44 — Self-describing benchmark runs
+# Self-describing benchmark runs
 
 **Status:** planned 2026-12-21 at the owner's request; decisions D1 to D7 taken
-by the owner the same day (below). Not started. **Sequencing (D6):** after plan
-40's S2 and before its S3 and S4, so every device page plan 40 refreshes is
+by the owner the same day (below). Not started. **Sequencing (D6):** after
+[benchmark-standard](benchmark-standard.md)'s S2 and before its S3 and S4, so
+every device page [benchmark-standard](benchmark-standard.md) refreshes is
 filled from the run record. Open to an outside contributor (pull request #144 is
 pointed here).
 
 ## Why
 
 A benchmark figure is only useful with the run that produced it:
-`docs/perf/README.md`, plan 40's Method and AGENTS.md ("Performance claims") ask
-every `Runs` entry for the date, the infr sha, llama.cpp's `build_commit` and
-build type (and the fork, when it is not upstream), the driver, the exact
-command, the arm order, the reps, the load or `gatr perf` window, and each
-tool's ubatch. What `infr compare` reports today
+`docs/perf/README.md`, [benchmark-standard](benchmark-standard.md)'s Method and
+AGENTS.md ("Performance claims") ask every `Runs` entry for the date, the infr
+sha, llama.cpp's `build_commit` and build type (and the fork, when it is not
+upstream), the driver, the exact command, the arm order, the reps, the load or
+`gatr perf` window, and each tool's ubatch. What `infr compare` reports today
 (`crates/infr-cli/src/compare.rs`, `compare/sweep.rs`, `compare/standard.rs`):
 
 - **`--standard`, text:** a header line with the infr sha (with `-dirty`, from
@@ -49,10 +50,10 @@ file:
   key; the `Runs` entry for that key as a Markdown list in
   `docs/perf/README.md`'s shape, built from the run record; and, for
   `--standard`, the per-cell detail table under it), then any sections a device
-  page does not hold (S5). Plan 40's Table layout says `compare` prints no `Run`
-  column; S3 changes that sentence with the code. Pasting the block onto a page
-  still means renumbering the run key and deleting the rows it supersedes, as
-  `docs/perf/README.md` says.
+  page does not hold (S5). [benchmark-standard](benchmark-standard.md)'s Table
+  layout says `compare` prints no `Run` column; S3 changes that sentence with
+  the code. Pasting the block onto a page still means renumbering the run key
+  and deleting the rows it supersedes, as `docs/perf/README.md` says.
 - **`--format md|json`**, default `md`, replaces `compare`'s `--json` and picks
   the format of stdout and of the file. JSON carries the record as a top-level
   `run` object and the same rows structurally.
@@ -153,9 +154,10 @@ spawning children, on a model from `infr_testkit::gguf::SyntheticModel` (as
 `bench_json_stdout.rs` does) for `ModelBench::new` and `trained_context`. The
 run loop also takes an injected stop check (the shutdown latch in production):
 `infr_core::shutdown` has no reset, so a test must not set it. The same slice
-changes plan 40's Table layout sentence that `compare` prints no `Run` column.
-`--standard`'s `md` output becomes the device-page layout; its JSON moves the
-top-level fields under `run`. Redaction (D4) and `SECRET_KEYS` land here.
+changes [benchmark-standard](benchmark-standard.md)'s Table layout sentence that
+`compare` prints no `Run` column. `--standard`'s `md` output becomes the
+device-page layout; its JSON moves the top-level fields under `run`. Redaction
+(D4) and `SECRET_KEYS` land here.
 
 `Breaking`: the JSON's top-level fields move under `run`; the text output's
 layout changes.
@@ -248,7 +250,8 @@ example each.
   `repo:quant`, binaries by file name, values of keys marked secret left out.
 - **D5:** the device comes from the `infr bench --json` child that ran on it,
   with llama-bench's own device fields beside it.
-- **D6:** this plan lands after plan 40's S2 and before its S3 and S4.
+- **D6:** this plan lands after [benchmark-standard](benchmark-standard.md)'s S2
+  and before its S3 and S4.
 - **D7:** the fork and the `gatr perf` window are detected, the build type is a
   flag, and anything unknown prints `not recorded`.
 
@@ -256,5 +259,5 @@ example each.
 
 - `infr bench`'s output beyond S1's device fields, and its `--json` flag.
 - Collecting archives anywhere: files stay where `--out-dir` puts them.
-- Any change to plan 40's shapes, cells or method; its table layout changes only
-  by the filled `Run` column (S3).
+- Any change to [benchmark-standard](benchmark-standard.md)'s shapes, cells or
+  method; its table layout changes only by the filled `Run` column (S3).

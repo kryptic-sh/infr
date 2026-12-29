@@ -69,7 +69,7 @@ fn ernie4_5_tokenizes_as_llama_cpp() {
 
 // Captured + verified coherent on Windows: "The capital of France is **Paris**." (the model ends
 // the turn there) and an ocean paragraph ("The ocean is a vast, dynamic body of water …"). How
-// infr's greedy output compares with llama.cpp's is in the git history of docs/plan/02-ernie4-5.md. The rendered
+// infr's greedy output compares with llama.cpp's is in the retired ERNIE 4.5 plan in git history. The rendered
 // prompt opens with the template's `<|begin_of_sentence|>` and no `<s>`, as the reference's
 // input does; llama.cpp adds an `<s>` for this file and answers differently
 // (docs/backlog/chat-bos-policy.md). Re-blessed 2026-11-18 for the int8 activation split
@@ -99,7 +99,7 @@ fn cpu_golden_ernie4_5() {
 // Captured + verified coherent: a one-paragraph answer that Paris is the capital, and the numbers
 // one to twenty spelled out. The same hashes came out on Windows and on Linux (WSL). On both
 // prompts infr's CPU greedy ids equal llama.cpp's (CPU, same chat-rendered ids) for 48 tokens;
-// see git history of docs/plan/02-ernie4-5.md.
+// see the retired ERNIE 4.5 plan in git history.
 const ERNIE4_5_MOE_GOLDEN: &[(&str, usize, u64)] = &[
     (
         "What is the capital of France? Answer in one paragraph.",

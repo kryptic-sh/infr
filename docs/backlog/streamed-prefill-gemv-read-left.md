@@ -17,9 +17,9 @@ the rest is the reviewer's account.
   `Vulkan0` and `Vulkan1` by `tests/streamed_nc_gemm.rs`. Not verified: Intel
   Arc; a device without int8 dot (the fma arm only); a whole streamed model with
   bf16 weights. A non-coopmat grid past the x limit no longer leaves the tiled
-  GEMM (the closed plan 13 S9: it takes `dispatch_wide`'s split, covered by
-  `nc_gemm_split_grid_matches_unsplit` at a lowered split point); no grid past
-  the real limit has been dispatched on a GPU.
+  GEMM (the closed caps/refusals plan S9: it takes `dispatch_wide`'s split,
+  covered by `nc_gemm_split_grid_matches_unsplit` at a lowered split point); no
+  grid past the real limit has been dispatched on a GPU.
 - **`native_gemv_rm_v2.comp` ignores `caps.sg_pref`:**
   `Recorder::linear_native_rm_v2_at` builds it with `VulkanBackend::kernel`,
   which pins no subgroup size, so the driver picks the width of the default

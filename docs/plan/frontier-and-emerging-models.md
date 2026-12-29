@@ -1,4 +1,4 @@
-# 58 — Frontier and emerging model families
+# Frontier and emerging model families
 
 **Status:** in progress (2026-12-29): S1 (`seed_oss`), S4 (`mimo2`), S5
 (`step35`), S6 (`qwen3next`), S7 (`nemotron_h`, `nemotron_h_moe`), S8
@@ -25,9 +25,9 @@ estimate or change a tokenizer pre-type.
 **Already tracked elsewhere:** `mistral4`, `mistral3`, `minimax-m2`, `glm-dsa`,
 `minimax-m3`, `kimi-linear`, and `mistral-large4` have landed on CPU and Vulkan
 (remaining real-file checks in `docs/backlog/`); `deepseek4` is
-[Plan 09](09-deepseek-v4-compressed.md); Qwen3.8 (`qwen35`, `qwen35moe`,
-`qwen4exp`) is [Plan 33](33-qwen38-support.md). The GLM-4.5-family (`glm4moe`)
-is already listed as considered and declined in
+[deepseek-v4-compressed](deepseek-v4-compressed.md); Qwen3.8 (`qwen35`,
+`qwen35moe`, `qwen4exp`) is [qwen38-support](qwen38-support.md). The
+GLM-4.5-family (`glm4moe`) is already listed as considered and declined in
 [adding-an-architecture.md](../models/adding-an-architecture.md#families-considered-and-declined)
 (superseded by `glm-dsa` and `glm5-next`), so S3 does not re-open it: the shared
 post-norm MoE skeleton lands with `glm5-next` in S9.
@@ -425,13 +425,13 @@ with per-layer dense or MoE FFNs and an appended MTP block in the MoE variant.
     logits, `Q8_0` chunked prefill `[5, 3, 2, 1]` matches token-by-token
     bit-for-bit, and Metal/EP loads are refused.
   - **Vulkan GPU support (2026-12-29,
-    [Plan 61](61-gpu-shaders-for-new-models.md) S7):** added `-DBIAS` to
-    `conv1d_silu.comp` / `conv1d_silu_par.comp`, strided-gate `silu_mul`
-    lowering, `relu_squared.comp` (+ `-DQ8`), ungated ReLU² / LatentMoE
-    `Op::MoeFfn` across small-M, batched, and paged routes, and `mamba2.comp`
-    (`mamba2` + `mamba2_d128`); lifted the Vulkan refusal for `nemotron_h` /
-    `nemotron_h_moe` and verified synthetic Vulkan-vs-CPU prefill + decode
-    parity and decode-replay bit-identity.
+    [gpu-shaders-for-new-models](gpu-shaders-for-new-models.md) S7):** added
+    `-DBIAS` to `conv1d_silu.comp` / `conv1d_silu_par.comp`, strided-gate
+    `silu_mul` lowering, `relu_squared.comp` (+ `-DQ8`), ungated ReLU² /
+    LatentMoE `Op::MoeFfn` across small-M, batched, and paged routes, and
+    `mamba2.comp` (`mamba2` + `mamba2_d128`); lifted the Vulkan refusal for
+    `nemotron_h` / `nemotron_h_moe` and verified synthetic Vulkan-vs-CPU
+    prefill + decode parity and decode-replay bit-identity.
 - **Remaining open:** real GGUF header/tokenizer check (`tokenizer.ggml.pre` +
   EOG markers, `infr compare`), CPU golden, and GPU (`infr-vulkan` /
   `infr-metal`) `Op::Mamba2`, `Op::ReluSquared`, conv bias, and latent/ungated
@@ -494,16 +494,17 @@ layers.
     chunked prefill `[7, 3, 2, 1]` matches token-by-token bit-for-bit, and
     non-CPU loads are refused.
   - **Vulkan GPU support (2026-12-29,
-    [Plan 61](61-gpu-shaders-for-new-models.md) S9c):** added `-DSITU` to
-    `silu_mul.comp` / `silu_mul_fused.comp` (`situ_mul`, `situ_mul_q8`,
-    `situ_mul_fused`, `situ_mul_fused_q8`) across `GatedAct`, `GatedActFused`,
-    and all MoE routes (small-M, batched `-DQ8`, paged, LatentMoE), and
-    implemented `attn_res.comp` (coalesced `vec4` + subgroup-reduction RMSNorm
-    scoring, softmax, and weighted residual mix, decode-replay eligible); lifted
-    the Vulkan refusal for `kimi-k3` and `kimi-k31` (Metal and `expert_parallel`
-    remain refused) and verified `seam_op_parity`, decode-replay bit-identity,
-    `INFR_PROF_OPS=1`, and synthetic Vulkan-vs-CPU prefill + decode parity for
-    both `kimi-k3` and `kimi-k31` (F32 and Q8_0).
+    [gpu-shaders-for-new-models](gpu-shaders-for-new-models.md) S9c):** added
+    `-DSITU` to `silu_mul.comp` / `silu_mul_fused.comp` (`situ_mul`,
+    `situ_mul_q8`, `situ_mul_fused`, `situ_mul_fused_q8`) across `GatedAct`,
+    `GatedActFused`, and all MoE routes (small-M, batched `-DQ8`, paged,
+    LatentMoE), and implemented `attn_res.comp` (coalesced `vec4` +
+    subgroup-reduction RMSNorm scoring, softmax, and weighted residual mix,
+    decode-replay eligible); lifted the Vulkan refusal for `kimi-k3` and
+    `kimi-k31` (Metal and `expert_parallel` remain refused) and verified
+    `seam_op_parity`, decode-replay bit-identity, `INFR_PROF_OPS=1`, and
+    synthetic Vulkan-vs-CPU prefill + decode parity for both `kimi-k3` and
+    `kimi-k31` (F32 and Q8_0).
 - **Remaining open:** real GGUF header/tokenizer check (`tokenizer.ggml.pre` =
   `"kimi-k2"` + EOG markers, `infr compare`), CPU golden, and `infr-metal`
   `Activation::Situ`, `Op::AttnRes`, `Op::Kda`, LatentMoE, and K3.1 unroped
@@ -576,7 +577,8 @@ DSA indexer (`kpool`), clamped SwiGLU and shared-expert MoE.
 ### S10 — `deepseek41` (DeepSeek-V4.1 / V4.1-Flash) — CPU, Vulkan, and synthetic parity done 2026-12-29, Metal/real-file open
 
 Upstream llama.cpp's `deepseek41.cpp` (932 lines): a delta over `deepseek4`
-(Plan 09) rather than a new skeleton.
+([deepseek-v4-compressed](deepseek-v4-compressed.md)) rather than a new
+skeleton.
 
 - **GGUF keys:** the `deepseek4` keys, plus `{arch}.attention.kv_source_layers`,
   `{arch}.attention.indexer.source_layers`,

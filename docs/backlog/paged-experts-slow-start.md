@@ -21,5 +21,6 @@ Left, none measured or built:
 - Whether every static execute waits before returning, and how the MTP trunk's
   backend is scoped (matters only if promotion ever runs inside a long call).
 - **Open:** whether the host tier should be dropped with the pager under an
-  explicit `INFR_DRAM_CACHE`. Releasing the tier's pages to the OS needs plan 15
-  R3 (a shrinkable arena) first, or drop the tier with a log line until then.
+  explicit `INFR_DRAM_CACHE`. Releasing the tier's pages to the OS needs
+  [kv-disk-store](../plan/kv-disk-store.md) R3 (a shrinkable arena) first, or
+  drop the tier with a log line until then.

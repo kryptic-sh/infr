@@ -570,11 +570,12 @@ on every command. Run GPU commands one at a time.
   against llama.cpp at depth (these are the defaults; `--ctx` is the depth list,
   16384 prints as `16k`). `--sweep <models...>` prints the gap matrix over
   `pp512@d0`, `tg128@d0`, `tg64@d<--sweep-depth>` and `pp4@d<--sweep-depth>`.
-  `--standard <models...>` runs plan 40's standard set (`docs/plan/40-*`): every
-  cell twice per tool in ABBA order, at least `-r` counted reps each after a
-  warm-up left out of both tools' figures (`docs/perf/benchmarking.md`, "The
-  warm-up before a figure"); at depth llama.cpp goes first and infr's reps pause
-  as long as its restore took (`infr bench --rep-pause-ms`). It prints a
+  `--standard <models...>` runs the benchmark standard
+  (`docs/plan/benchmark-standard.md`): every cell twice per tool in ABBA order,
+  at least `-r` counted reps each after a warm-up left out of both tools'
+  figures (`docs/perf/benchmarking.md`, "The warm-up before a figure"); at depth
+  llama.cpp goes first and infr's reps pause as long as its restore took
+  (`infr bench --rep-pause-ms`). It prints a
   `Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama` markdown table
   (`--json` for one JSON object), with an unrunnable cell listed as
   `not run: context` or `not run: memory`, and one with slow reps as
@@ -1087,11 +1088,13 @@ session that learns another sends it to the orchestrator, which adds it here.
   quantized formats), `ref/exllamav3`
   (https://github.com/turboderp-org/exllamav3: EXL3) and
   `ref/stable-diffusion.cpp` (https://github.com/leejet/stable-diffusion.cpp:
-  FLUX GGUF layouts). Plans 29 to 31 say which slice uses which.
-  `docs/internals/model-formats.md`: before changing how a model file is read.
-  `docs/internals/vulkan-memory.md`: before changing how Vulkan memory is
-  allocated or recycled. `ref/.venv` is the Python environment that runs them as
-  oracles; `docs/testing/reference-implementations.md` says how to recreate it.
+  FLUX GGUF layouts). The plans (`docs/plan/image-input.md`,
+  `docs/plan/image-generation.md`, `docs/plan/model-formats.md`) say which slice
+  uses which. `docs/internals/model-formats.md`: before changing how a model
+  file is read. `docs/internals/vulkan-memory.md`: before changing how Vulkan
+  memory is allocated or recycled. `ref/.venv` is the Python environment that
+  runs them as oracles; `docs/testing/reference-implementations.md` says how to
+  recreate it.
 - A reference is used only under a licence compatible with infr's MIT licence:
   MIT, BSD or Apache-2.0, checked before it is cloned and recorded in the
   README's Acknowledgments. Reading a reference and writing our own code is the

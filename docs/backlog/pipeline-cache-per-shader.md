@@ -3,7 +3,8 @@
 2026-11-27.
 
 **Kind:** a plan to write, raised by the owner; nothing designed in detail or
-built. Decide whether to build from plan 18's T0 measurement.
+built. Decide whether to build from
+[serve-model-manager](../plan/serve-model-manager.md)'s T0 measurement.
 
 The on-disk `vkPipelineCache` (`crates/infr-vulkan/src/pcache.rs`, one file per
 device under the cache directory) is keyed on `SHADER_SET_FINGERPRINT`, a hash
@@ -14,9 +15,10 @@ What it costs is not measured for the tests: the module's doc records about 5 s
 of pipeline creation for one cold DiffusionGemma forward, and Mesa's own shader
 cache softens a cold start.
 
-To write as `docs/plan/NN-…`, if T0 (plan 18: backend creation, weight upload,
-pipeline creation warm and cold, and the run, per forced run) shows pipeline
-creation is worth it:
+To write as `docs/plan/<kebab-name>.md`, if T0
+([serve-model-manager](../plan/serve-model-manager.md): backend creation, weight
+upload, pipeline creation warm and cold, and the run, per forced run) shows
+pipeline creation is worth it:
 
 - **One entry per pipeline** (or per shader family: to settle in the plan),
   keyed by that kernel's SPIR-V content and everything else that decides the
@@ -40,7 +42,9 @@ creation is worth it:
   Windows session before it is trusted there). Metal's binary archive is
   separate and out of scope.
 
-**When:** after plan 18's T0 and T1. T1 keeps a backend alive across test runs,
-which removes most repeated pipeline creation within a process and so changes
-how much this is worth; and before the float lineup's kernel slices (plan 16, S3
-on), which edit shaders in every slice.
+**When:** after [serve-model-manager](../plan/serve-model-manager.md)'s T0 and
+T1. T1 keeps a backend alive across test runs, which removes most repeated
+pipeline creation within a process and so changes how much this is worth; and
+before the float lineup's kernel slices
+([float-lineup](../plan/float-lineup.md), S3 on), which edit shaders in every
+slice.

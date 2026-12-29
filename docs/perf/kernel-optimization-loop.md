@@ -48,8 +48,8 @@ Ground the audit in measurements:
 
 ## Step 2 — Plan
 
-Write a batch optimization plan under `docs/plan/NN-<kebab-name>.md` and list it
-in [docs/plan/README.md](../plan/README.md):
+Write a batch optimization plan under `docs/plan/<kebab-name>.md` and list it in
+[docs/plan/README.md](../plan/README.md):
 
 - Break the wave into ordered, focused slices — one clear lever, kernel family,
   or host path per slice.

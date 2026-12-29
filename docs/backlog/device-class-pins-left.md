@@ -2,7 +2,7 @@
 
 2026-11-25.
 
-The closed plan 13 S4 made the default prefill chunk a field of
+The closed caps/refusals plan (S4) made the default prefill chunk a field of
 `seam::PlacementPins`, set by `PlacementPins::for_caps` from the backend's
 `Capabilities`, and deleted `infr_vulkan::device_class()`. Each Vulkan entry
 point enters a scope made for its backend (`seam::enter_backend_scope`, or a

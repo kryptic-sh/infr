@@ -2,17 +2,17 @@
 
 2026-11-26.
 
-**The plan is `docs/plan/31-model-formats.md`** (owner, 2026-12-06: "we will
-need to add support for other formats as well"). It covers containers (Hugging
-Face and diffusers directories, MLX, EXL3) and encodings (FP8, NVFP4 / MXFP4,
-affine int, the Bonsai ternary packs). The 2026-11-26 decisions below still bind
-it.
+**The plan is `docs/plan/model-formats.md`** (owner, 2026-12-06: "we will need
+to add support for other formats as well"). It covers containers (Hugging Face
+and diffusers directories, MLX, EXL3) and encodings (FP8, NVFP4 / MXFP4, affine
+int, the Bonsai ternary packs). The 2026-11-26 decisions below still bind it.
 
-**Kind:** owner's decision of 2026-11-26; plan 31 S1 done 2026-12-06
-(unquantised `qwen3` safetensors directories, in `infr-gguf`'s `hf` module), S2a
-done 2026-12-06 (`qwen2`, and `infr pull` for a repo with no GGUF, in
-`infr-hub`'s `hf_dir` module), S2b done 2026-12-06 (shape-only transforms,
-tensors built at load, `lfm3`).
+**Kind:** owner's decision of 2026-11-26;
+[model-formats](../plan/model-formats.md) S1 done 2026-12-06 (unquantised
+`qwen3` safetensors directories, in `infr-gguf`'s `hf` module), S2a done
+2026-12-06 (`qwen2`, and `infr pull` for a repo with no GGUF, in `infr-hub`'s
+`hf_dir` module), S2b done 2026-12-06 (shape-only transforms, tensors built at
+load, `lfm3`).
 
 **Left after S1, S2a and S2b** (each verified absent on the S2b tree, not
 guessed):
@@ -72,8 +72,8 @@ guessed):
 - **`infr compare <dir>` has no directory oracle path:** llama-bench cannot read
   a directory, so the CLI's oracle path is GGUF only
   (`docs/internals/model-formats.md`, "Hugging Face directories").
-- **A dependency policy is owed** (plan 31, "Decisions owed", has the
-  questions). The rules so far are case by case: a new dependency is the owner's
-  call and lands as an optional feature; `gemm`/`image` were refused for PR #110
-  in favour of the seam and our own `crcbl-image`; `redb`/`redis` were refused
-  for the KV store.
+- **A dependency policy is owed** ([model-formats](../plan/model-formats.md),
+  "Decisions owed", has the questions). The rules so far are case by case: a new
+  dependency is the owner's call and lands as an optional feature;
+  `gemm`/`image` were refused for PR #110 in favour of the seam and our own
+  `crcbl-image`; `redb`/`redis` were refused for the KV store.

@@ -261,9 +261,9 @@ is on the project.
   on CPU and wrong (or missing) on Vulkan or Metal. The parity tests are the
   only thing standing between that and a silent wrong answer.
 - **Formats beyond GGUF** — safetensors is built only for `qwen2`, `qwen3` and
-  `lfm3` (plan 31 S1 to S2b), EXL3 only on CPU and single-device Vulkan (Metal
-  and multi-device Vulkan refuse it, as does Vulkan for ExLlamaV3's padded
-  widths); FP8, MLX packs and the other architectures are not. A directory is
-  mapped onto the GGUF-shaped `Gguf` value, so a new format is a loader change,
-  not a graph change, but each architecture needs its own `config.json` and
-  tensor-name table.
+  `lfm3` ([model-formats](plan/model-formats.md) S1 to S2b), EXL3 only on CPU
+  and single-device Vulkan (Metal and multi-device Vulkan refuse it, as does
+  Vulkan for ExLlamaV3's padded widths); FP8, MLX packs and the other
+  architectures are not. A directory is mapped onto the GGUF-shaped `Gguf`
+  value, so a new format is a loader change, not a graph change, but each
+  architecture needs its own `config.json` and tensor-name table.

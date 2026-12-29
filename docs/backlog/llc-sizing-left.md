@@ -2,7 +2,7 @@
 
 2026-12-02.
 
-What is left of the closed plan 26's S3 and S5.
+What is left of the closed LLC-sizing plan's S3 and S5.
 
 - **The decode attention chunk (S3): no evidence it matters.** The one finding
   at depth, on the Intel Xe1, is elsewhere

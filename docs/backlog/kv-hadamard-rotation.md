@@ -4,11 +4,12 @@
 
 **Kind:** accuracy, needs measurement and a decision. llama.cpp (upstream and
 the Prism fork) rotates every quantized KV cache by a Hadamard matrix. On `main`
-infr rotates none; the parked pq2_0m branch (plan 38) rotates only a session
-that names pq2_0m (`crate::seam::AttnRot`; in such a session a quantized other
-side is rotated too). The fork's rule and its 2026-12-06 one-row KL table, too
-noisy to decide on, are in [`models/bonsai.md`](../models/bonsai.md), "The
-fork's KV rotation".
+infr rotates none; the parked pq2_0m branch
+([pq2_0m-kv-cache](../plan/pq2_0m-kv-cache.md)) rotates only a session that
+names pq2_0m (`crate::seam::AttnRot`; in such a session a quantized other side
+is rotated too). The fork's rule and its 2026-12-06 one-row KL table, too noisy
+to decide on, are in [`models/bonsai.md`](../models/bonsai.md), "The fork's KV
+rotation".
 
 To decide, score both with and without the rotation over many rows (the
 `kv_check_prompt` rows, or `measure_gpu_tolerance`'s prompts) and at depth,

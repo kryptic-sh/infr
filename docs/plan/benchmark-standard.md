@@ -1,8 +1,8 @@
-# 40 — One benchmark standard for every device page
+# One benchmark standard for every device page
 
 **Status:** approved by the owner (2026-12-14); S1 done (`80b9b612`), S2 half
-done; then plan 44 (self-describing runs), S3 and S4. Source: an audit of
-`docs/perf/devices/`.
+done; then [self-describing-runs](self-describing-runs.md), S3 and S4. Source:
+an audit of `docs/perf/devices/`.
 
 ## Goal
 

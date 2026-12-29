@@ -1,4 +1,4 @@
-# 09 — DeepSeek V4: the real file and the GPU backends, then performance
+# DeepSeek V4: the real file and the GPU backends, then performance
 
 What is left of `deepseek4`. Every V4 layer tier (ratio 0, 128 HCA, 4 CSA with
 the lightning indexer) generates on the CPU backend under either routing, and

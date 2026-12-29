@@ -8,14 +8,16 @@ GPU int8 activation quantization.
 
 ## The RDNA3 cooperative-matrix accumulate
 
-Recorded 2026-12-09, when plan 23 S5d measured the RX 7900 XTX's
-cooperative-matrix GEMMs and S5d2 fitted their accumulate bit for bit and
-modelled it in the per-kernel harness.
+Recorded 2026-12-09, when
+[tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S5d measured the
+RX 7900 XTX's cooperative-matrix GEMMs and S5d2 fitted their accumulate bit for
+bit and modelled it in the per-kernel harness.
 
-Plan 23 S5d's per-kernel harness (`kernel_precision.rs`, `float_gemm_coopmat`),
-on `Vulkan0` (RX 7900 XTX, RADV, Mesa 26.3.1), measured the f16-operand
-cooperative-matrix GEMMs against a host f32 sum of the same rounded products.
-The RMS error, in units of `u·Σ|t|`, over that floor:
+[tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S5d's per-kernel
+harness (`kernel_precision.rs`, `float_gemm_coopmat`), on `Vulkan0` (RX 7900
+XTX, RADV, Mesa 26.3.1), measured the f16-operand cooperative-matrix GEMMs
+against a host f32 sum of the same rounded products. The RMS error, in units of
+`u·Σ|t|`, over that floor:
 
 | Case                                      | Floor  | RMS     | RMS/floor | Signed mean |
 | ----------------------------------------- | ------ | ------- | --------- | ----------- |
@@ -34,16 +36,17 @@ prefill miss
 Owner's decision (2026-12-09): model the accumulate rounding in the emulation,
 not a wider bound.
 
-**Fitted and emulated (plan 23 S5d2, 2026-12-09).** The rule is
-`coopmat_rdna3_step` in `infr_core::emulate::order` (its doc states it), summed
-by `coopmat_rdna3_dot` with the split-K form: K pairs as (2i, 2i+1); each step
-aligns the two products and the accumulator at an exponent from the products'
-operand-exponent sums (not their values) and the accumulator's, truncates to 26
-bits below it, puts a fixed offset on each negative addend, and rounds once to
-nearest even; bf16 weights are rounded to f16 first. Measured matches on
-`Vulkan0` with a scratch probe that was not kept: 2048/2048 for
-`native_gemm_f16` (f16, k = 32, 64, 512), `native_gemm_bf16` (k = 32) and
-`native_gemm_warp_bf16_n128` (k = 64, 512, 4096), and 1024/1024 for
+**Fitted and emulated
+([tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S5d2,
+2026-12-09).** The rule is `coopmat_rdna3_step` in `infr_core::emulate::order`
+(its doc states it), summed by `coopmat_rdna3_dot` with the split-K form: K
+pairs as (2i, 2i+1); each step aligns the two products and the accumulator at an
+exponent from the products' operand-exponent sums (not their values) and the
+accumulator's, truncates to 26 bits below it, puts a fixed offset on each
+negative addend, and rounds once to nearest even; bf16 weights are rounded to
+f16 first. Measured matches on `Vulkan0` with a scratch probe that was not kept:
+2048/2048 for `native_gemm_f16` (f16, k = 32, 64, 512), `native_gemm_bf16` (k
+= 32) and `native_gemm_warp_bf16_n128` (k = 64, 512, 4096), and 1024/1024 for
 `native_gemm_warp_f16_sk` at k = 4096, whose 512-long ranges each run the rule
 from zero before the f32 reduce. The harness's own transcription matches bit for
 bit too (`measure_reduction_orders`, 8192 of 8192 outputs on each coopmat stem),
@@ -665,8 +668,9 @@ value, on which the model panics. Attention tiles are unmodelled on this unit
 
 ## The int8 minimum term's form on each driver
 
-Recorded when plan 23 S5e ran its int8 cases on RADV (2026-12-09) and on the
-Intel Xe1 and NVIDIA MX550 (2026-12-10).
+Recorded when [tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S5e
+ran its int8 cases on RADV (2026-12-09) and on the Intel Xe1 and NVIDIA MX550
+(2026-12-10).
 
 - What these classes show is the association of a term's adds, not its
   contraction: their inputs make every leaf exact
@@ -927,11 +931,12 @@ wrong):
   `native_gemm_kq_fma_q4k_t128` and `native_gemm_kq_fma_q6k_t128`, plus the
   reduce.
 
-**Plan 23 S10 update (2026-12-11): `kahanStep` and `splitk_reduce_kahan`
-removed.** Once plan 23 gave `native_gemm_kq_fma` its own per-kernel bound
-against an f64 reference and its own reduction order
-(`kernel_precision::kq_fma_gemm_matches_its_emulation`), the Kahan compensation
-(`kahanStep` + second accumulator set `part[8][TNV]` in
+**[tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S10 update
+(2026-12-11): `kahanStep` and `splitk_reduce_kahan` removed.** Once
+[tolerance-by-data-type](../../plan/tolerance-by-data-type.md) gave
+`native_gemm_kq_fma` its own per-kernel bound against an f64 reference and its
+own reduction order (`kernel_precision::kq_fma_gemm_matches_its_emulation`), the
+Kahan compensation (`kahanStep` + second accumulator set `part[8][TNV]` in
 `native_gemm_kq_fma.comp`) and `splitk_reduce_kahan`
 (`splitk_reduce.comp -DKAHAN`) were removed. From then until 2026-12-22
 `native_gemm_kq_fma.comp` accumulated directly into `acc[8][TNV]` with
@@ -950,10 +955,11 @@ gate with `INFR_TUNE=gemm.kq_fma=true`, the float configurations that ran pass
 on both GPUs (`gemma3-1b` `gpu-float-nocoopmat` prompt 1 prefill `kl_max`
 `4.67e-4` vs bound `4.34e-3` on `Vulkan1`, `8.62e-5` vs `4.34e-3` on `Vulkan0`;
 `qwen3-0.6b` passes both S7 shadow and today's `TABLE` on `Vulkan1`), while
-`gemma3-1b`'s pre-plan-23 `FloatNoCoopmat` `TABLE` row (against the unemulated
-CPU reference) reopens on prompt 1 (`4.01e-3` on `Vulkan1`, `2.56e-3` on
-`Vulkan0` vs `1.8e-3`) until S9 retires `TABLE`. The history below documents why
-the removed workaround existed before plan 23.
+`gemma3-1b`'s earlier `FloatNoCoopmat` `TABLE` row (against the unemulated CPU
+reference) reopens on prompt 1 (`4.01e-3` on `Vulkan1`, `2.56e-3` on `Vulkan0`
+vs `1.8e-3`) until S9 retires `TABLE`. The history below documents why the
+removed workaround existed before
+[tolerance-by-data-type](../../plan/tolerance-by-data-type.md).
 
 **The historical fix (removed in S10)** (`native_gemm_kq_fma.comp`): each
 32-element K tile's products went into a partial with explicit FMAs, and the
@@ -1009,7 +1015,8 @@ RX 7900 XTX, and cut the Q6_K and Q4_K tiles' device time 25% and 11% on the
 Raphael iGPU (whose end-to-end figures were taken under load and are indicative
 only).
 
-**The A/B for removing `kahanStep` and `splitk_reduce_kahan` (plan 23 S10,
+**The A/B for removing `kahanStep` and `splitk_reduce_kahan`
+([tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S10,
 2026-12-11).** gemma-3-1b-it Q4_K_M with the tile forced
 (`INFR_NO_I8DOT=1 INFR_NO_COOPMAT=1 INFR_TUNE=gemm.kq_fma=true`), `4f26f431`
 (Kahan tile and `splitk_reduce_kahan`) against the S10 tree (plain tile and
@@ -1043,7 +1050,8 @@ writes inf (restored when S10 removed Kahan). That was read from the arithmetic,
 not run.
 
 **Historical tests (replaced in S10)**
-(`crates/infr-vulkan/tests/nc_gemm_parity.rs`): before plan 23 S10,
+(`crates/infr-vulkan/tests/nc_gemm_parity.rs`): before
+[tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S10,
 `nc_kq_fma_gemm_is_as_accurate_as_the_gemv` and
 `nc_kq_fma_splitk_is_as_accurate_as_the_gemv` required the tile's RMS error
 against an f64 host reference to be no larger than the GEMV's on the same
@@ -1628,10 +1636,11 @@ at margins up to 0.37).
 [`tolerance-gate-blind-spots`](../../backlog/tolerance-gate-blind-spots.md)
 records the recommendation and what stays open.
 
-## Elementwise per-kernel cases (plan 23 S5g)
+## Elementwise per-kernel cases
 
 [`per-kernel-elementwise-cases`](../../backlog/per-kernel-elementwise-cases.md)
-holds what plan 23 S5g leaves.
+holds what [tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S5g
+leaves.
 
 - The plan's planted fault does not show on RADV. `inversesqrt` replaced by
   `1.0 / sqrt` in a copy of `rmsnorm.comp`
@@ -1694,10 +1703,12 @@ holds what plan 23 S5g leaves.
 - The floors assume 32-lane subgroups, which every reducing kernel here pins
   (`kernel_sg(.., 32)`).
 
-## MoE, EXL3 and recurrent per-kernel cases (plan 23 S5h)
+## MoE, EXL3 and recurrent per-kernel cases
 
 Recorded 2026-12-09 on the RX 7900 XTX and the Raphael iGPU (RADV), and
-2026-12-10 on Intel Xe1 and the NVIDIA MX550, when plan 23 S5h ran its cases:
+2026-12-10 on Intel Xe1 and the NVIDIA MX550, when
+[tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S5h ran its
+cases:
 
 - **The floors are the kernels' order, fused.** `measure_reduction_orders` on
   the RX 7900 XTX, the Raphael iGPU (RADV) and Intel Xe1 (`Vulkan0`, Mesa ANV)
@@ -1718,7 +1729,8 @@ Recorded 2026-12-09 on the RX 7900 XTX and the Raphael iGPU (RADV), and
   only). `conv1d_silu` and `deltanet` match neither, the host's `exp` not being
   the driver's.
 
-Recorded 2026-12-09, when plan 23 S5h landed:
+Recorded 2026-12-09, when
+[tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S5h landed:
 
 - **Mirrors beside the floors.** `seam_op_parity/moe.rs`'s `moe_ref`,
   `select_experts` and `softmax_ref`, and the MoE parity tests' Vulkan halves,
@@ -1730,8 +1742,9 @@ Recorded 2026-12-09, when plan 23 S5h landed:
 - `moe_weight_scale` (no multiply-add, one rounded multiply per output) reaches
   1.000 of its half-ulp bound, which a tie meets exactly; not a fault.
 
-**Recorded 2026-12-09 (`c6aae912`), when plan 23 S5h landed:** the offsets of
-the three S5h data-type workarounds, each from the case named.
+**Recorded 2026-12-09 (`c6aae912`), when
+[tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S5h landed:** the
+offsets of the three S5h data-type workarounds, each from the case named.
 
 - **`exl3.prefill_coopmat`:** Against one reference, the f64 product over the
   f32 activations, the coopmat leg is 1.5e-4 to 2.5e-4 off and the fma leg

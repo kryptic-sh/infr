@@ -91,7 +91,7 @@ through the build jobs skips a release. macOS is retried but not cached
   entry `main` saves, and it saves none of its own. GitHub offers a dispatch
   only for a workflow on the default branch:
   `gh workflow run metal.yml --ref <branch> -f filter=<name>`. See
-  [plan 39](../plan/39-metal-parity-through-ci.md).
+  [metal-parity-through-ci](../plan/metal-parity-through-ci.md).
 - **`windows-smoke`** pulls a model and runs one CPU generation on the Windows
   runner. The `windows` job already compiles and unit-tests there, so this
   exists for the part unit tests cannot reach: the cache location, a real ranged

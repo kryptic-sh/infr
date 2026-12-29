@@ -8,10 +8,12 @@ classes, table, and run commands.
 ## The precision report
 
 For every Vulkan run the gate scores, which data type each phase actually
-computed in: plan 23's first slice, the ground the data-type bounds stand on.
-Plan 23 S7's shadow whole-model gate (`tolerance::shadow`, below) reads the
-report to classify each phase and check `mixed()`, alongside today's `TABLE`
-rows (and gates opt-in YaRN float runs directly).
+computed in: [tolerance-by-data-type](../../plan/tolerance-by-data-type.md)'s
+first slice, the ground the data-type bounds stand on.
+[tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S7's shadow
+whole-model gate (`tolerance::shadow`, below) reads the report to classify each
+phase and check `mixed()`, alongside today's `TABLE` rows (and gates opt-in YaRN
+float runs directly).
 
 **Where the tags come from.** The Vulkan backend tags a dispatch where it
 chooses the kernel, never from a kernel name afterwards. The adapter opens each
@@ -66,7 +68,8 @@ and Q6_K declare one, and only on a device with a measured reading
 (`int8_reading`): RDNA2, RDNA3 and RDNA4 under RADV, at 32- or 64-wide
 subgroups, not on the wave64 path. Every other dispatch and device files none.
 
-**What the emulated reference computes in it** (plan 41 S1,
+**What the emulated reference computes in it**
+([gpu-order-emulation](../../plan/gpu-order-emulation.md) S1,
 `crates/infr-cpu/src/emulation/int8_arm.rs`). A dense Linear whose kernels all
 declared one order is computed as they compute it, by the evaluators the
 per-kernel tests hold the GPU to: the quantizer's codes, scales and block sums,
@@ -78,7 +81,8 @@ over the decoded activations. So do all the floor's runs: the gate computes in
 the declared orders in one run of its own, the one the GPU is scored against
 ("The per-row `kl_max` floor", below).
 
-**The orders bit for bit** (plan 41 S1,
+**The orders bit for bit**
+([gpu-order-emulation](../../plan/gpu-order-emulation.md) S1,
 `crates/infr-vulkan/src/kernel_precision/int8_order.rs`):
 
 - `int8_mmv_reproduces_its_order_bit_for_bit` runs every `native_mmv_mrow` build
@@ -304,8 +308,9 @@ arithmetic rounds, and each kernel's precision (below) declares those inputs.
 Every Vulkan activation quantizer works on 32-element blocks or whole rows; the
 CPU's 256-element blocks have no GPU kernel.
 
-**The precision of each op** (plan 23 S2). Each kernel of matrix or attention
-arithmetic declares its full precision where it is chosen
+**The precision of each op**
+([tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S2). Each kernel
+of matrix or attention arithmetic declares its full precision where it is chosen
 (`infr_core::precision::Precision`, passed to `Recorder::math`), and the data
 type above is derived from it. A Linear declares what its activations were
 rounded to (`Act`: f32, f16, bf16, FP8, or int8 with its quantizer: the block of
@@ -372,19 +377,20 @@ op. An op whose kernels declared more than one precision for one part in one
 forward, or that violated the router precision contract (a router op declaring
 non-f32 arithmetic, or a dispatch claiming a router-marked row with anything
 other than f32 activations and f32 weights), is a **conflict**
-(`PhaseMath::conflicts`), refused whole and not kept by forward: plan 23's
-emulation cannot reproduce it op by op and refuses it. The emulation reproduces
-an op kept forward by forward with each forward's own entry: the emulating CPU
-backend numbers the forwards of each graph and phase as the log did, and a
-forward the report names as replayed takes the last forward before it that filed
-the op; any other forward without an entry is refused. The two counts are held
-equal: a CPU forward past the GPU run's count for its graph is an error as it
-runs, and an emulated run that ends with another count than the GPU run's for
-any graph whose ops the report filed is an error
-(`CpuBackend::emulated_forwards_check`, called by `forced_run_cpu`). A report
-merged over runs keeps each run's conflicts and adds none across runs, since a
-short and a long prompt legitimately take different kernels; its forwards are
-merged by number, its counts summed, and both describe no one run.
+(`PhaseMath::conflicts`), refused whole and not kept by forward:
+[tolerance-by-data-type](../../plan/tolerance-by-data-type.md)'s emulation
+cannot reproduce it op by op and refuses it. The emulation reproduces an op kept
+forward by forward with each forward's own entry: the emulating CPU backend
+numbers the forwards of each graph and phase as the log did, and a forward the
+report names as replayed takes the last forward before it that filed the op; any
+other forward without an entry is refused. The two counts are held equal: a CPU
+forward past the GPU run's count for its graph is an error as it runs, and an
+emulated run that ends with another count than the GPU run's for any graph whose
+ops the report filed is an error (`CpuBackend::emulated_forwards_check`, called
+by `forced_run_cpu`). A report merged over runs keeps each run's conflicts and
+adds none across runs, since a short and a long prompt legitimately take
+different kernels; its forwards are merged by number, its counts summed, and
+both describe no one run.
 
 **Checked against the buffers.** The recorder's dispatch chokepoint passes the
 buffers each dispatch binds (handle and offset) to the log, which keeps, per
@@ -415,8 +421,9 @@ listed, and the recorder methods that build them must declare K and V
 23's emulated reference treats that as no emulation, keeping today's rows (plan
 39, S8).
 
-**The emulated reference** (plan 23 S3b and S3c; the gate reports it, below). A
-Vulkan run's report becomes a table of roundings
+**The emulated reference**
+([tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S3b and S3c; the
+gate reports it, below). A Vulkan run's report becomes a table of roundings
 (`infr_cpu::emulation::Emulation::from_report`), and the CPU reference applies
 them op by op (`CpuBackend::reference_emulating`, through
 `SeamModel::forced_logits_emulated`): each Linear's activations rounded to f16
@@ -460,10 +467,11 @@ an unfiled router as f32 was written and dropped: no backend produces the case,
 it would also fire for DeepSeek V4's hash-routed layers, and it would turn a
 report gap into a number.
 
-**The CPU proving ground** (plan 23 S4). The same machinery runs on the CPU's
-own int8 path, in CI with no GPU: `Emulation::cpu_production_int8()` declares
-production's activation quantizers, and
-`crates/infr-llama/tests/cpu_emulation.rs` holds production to the reference
+**The CPU proving ground**
+([tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S4). The same
+machinery runs on the CPU's own int8 path, in CI with no GPU:
+`Emulation::cpu_production_int8()` declares production's activation quantizers,
+and `crates/infr-llama/tests/cpu_emulation.rs` holds production to the reference
 emulating them on a synthetic quantized llama. Production is the same bits at
 every thread count and SIMD tier. Its distance from the emulated reference is
 1.2e-3 or less in logits of 2e3 to 3e3 (Q4_K, Q6_K), against 3 to 2e3 from the
@@ -477,19 +485,20 @@ reproduce (the order of each dot's sum; a flipped quantizer code, which the
 other formats' whole-model distances show), are in
 `docs/internals/cpu-activations.md`, "The emulated reference of production".
 
-**In the gate** (plan 23 S3d and S7). `gate::check_cached` (so the
-`gpu_seam_tolerance_*` tests and `infr tune check`) sets `Comparison::emulated`,
-and for each GPU run it makes the emulated reference of that run's own report
-(`Reference::emulated_outcome`), forced along the same tokens, routing and KV
-format pair as the f32 reference and built to the run's graph shape. It scores
-two pairs: the GPU against the emulated reference
-(`EmulatedOutcome::Scored::scored`) and the emulated reference against the f32
-reference (`EmulatedOutcome::Scored::offset`, the emulated noise floor on that
-prompt), plus MoE routing (`EmulatedOutcome::Scored::routing`) when the model is
-routed, using per-phase fixed near-tie margins derived from the run's
-`PrecisionReport`. The log gets, per configuration, prompt and phase, one block
-headed `distance from the GPU, f32 reference against emulated reference:` with
-the KL divergence and the logit deviation, worst and mean, of each side by side,
+**In the gate** ([tolerance-by-data-type](../../plan/tolerance-by-data-type.md)
+S3d and S7). `gate::check_cached` (so the `gpu_seam_tolerance_*` tests and
+`infr tune check`) sets `Comparison::emulated`, and for each GPU run it makes
+the emulated reference of that run's own report (`Reference::emulated_outcome`),
+forced along the same tokens, routing and KV format pair as the f32 reference
+and built to the run's graph shape. It scores two pairs: the GPU against the
+emulated reference (`EmulatedOutcome::Scored::scored`) and the emulated
+reference against the f32 reference (`EmulatedOutcome::Scored::offset`, the
+emulated noise floor on that prompt), plus MoE routing
+(`EmulatedOutcome::Scored::routing`) when the model is routed, using per-phase
+fixed near-tie margins derived from the run's `PrecisionReport`. The log gets,
+per configuration, prompt and phase, one block headed
+`distance from the GPU, f32 reference against emulated reference:` with the KL
+divergence and the logit deviation, worst and mean, of each side by side,
 followed by the S7 shadow verdict block (`shadow: PASS`, `shadow: FAIL`, or
 `shadow: NOT_EMULATED`), or by `shadow: LEFT_OUT` for a prompt its case does not
 emulate.
@@ -521,7 +530,8 @@ So is a run without a verdict whose test then passed, which was scored against
 its table only. The script's test is
 `python3 -B -m unittest scripts/score_gate_log_test.py`, which CI does not run.
 
-**The shadow whole-model gate** (plan 23 S7,
+**The shadow whole-model gate**
+([tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S7,
 `crates/infr-llama/src/tolerance/shadow.rs`). On every emulated GPU run,
 `tolerance::shadow::evaluate_prompt` judges the GPU's distance from its emulated
 reference strictly by the data type the run actually computed in — derived from
@@ -556,16 +566,17 @@ below by a device- and model-independent per-class floor (`SHADOW_FLOORS`):
 | `FP8` (resv.)  | `first` | `1.0e-2`       | `5.0e-3`        | `1.50`                | `0.50`                             |
 | `FP8` (resv.)  | steady  | `1.0e-2`       | `2.0e-3`        | `1.50`                | `0.50`                             |
 
-**The per-row `kl_max` floor** (plan 23 S9). A GPU accumulates each Linear's dot
-over K in an order of its own, and its compiler may or may not contract each
-multiply-add into an FMA (GLSL contracts `a * b + c` unless the variable is
-`precise`). Both are freedoms a valid kernel has, on the same rounded operands.
-At an ill-conditioned row the last f32 bits of a Linear output decide an f16
-rounding downstream, so two valid choices land a row that far apart, and one
-emulated order cannot predict where the GPU's will. So the emulated reference is
-run once in each order of `infr_cpu::emulation::SumOrder::ALL`, each cached
-under its own key and none computing in a declared order
-(`Emulation::without_declared_orders`):
+**The per-row `kl_max` floor**
+([tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S9). A GPU
+accumulates each Linear's dot over K in an order of its own, and its compiler
+may or may not contract each multiply-add into an FMA (GLSL contracts
+`a * b + c` unless the variable is `precise`). Both are freedoms a valid kernel
+has, on the same rounded operands. At an ill-conditioned row the last f32 bits
+of a Linear output decide an f16 rounding downstream, so two valid choices land
+a row that far apart, and one emulated order cannot predict where the GPU's
+will. So the emulated reference is run once in each order of
+`infr_cpu::emulation::SumOrder::ALL`, each cached under its own key and none
+computing in a declared order (`Emulation::without_declared_orders`):
 
 - `Forward`, the CPU's default, which the GPU run is scored against unless the
   run declared a summing order: for a quantized dtype or a table that rounds
@@ -615,16 +626,16 @@ fixes were declined on 2026-12-20: widening the floor with a GPU-side spread
 advisory after S9. The fix taken is full GPU-order emulation
 ([`emulation-reduction-orders`](../../backlog/emulation-reduction-orders.md)).
 
-**What computing the int8 Linears in the GPU's order moved** (plan 41 S1, RDNA2
-and RDNA3 under RADV Mesa 26.3.2, 2026-12-23; after is the change that computes
-them; `gpu` and `gpu-ub32` are equal on the XTX and Raphael; the XTX is the RX
-7900 XTX). Before is main at `60907984`: every XTX cell from the full gate
-there, the Raphael cells from its kernel inventory run in the all four-output
-layout, its default. The RX 9060 XT (RDNA4, RADV Mesa 26.3.1, 2026-12-23) cells
-are its gates at `1013c600`. Its before trees differ from that by more than this
-change, so its moves are not attributed to it alone: for gemma3 the float tile
-before it landed as `60b4e837a` (with `gemm.kq_fma` on) and `d60f5658` for
-ERNIE.
+**What computing the int8 Linears in the GPU's order moved**
+([gpu-order-emulation](../../plan/gpu-order-emulation.md) S1, RDNA2 and RDNA3
+under RADV Mesa 26.3.2, 2026-12-23; after is the change that computes them;
+`gpu` and `gpu-ub32` are equal on the XTX and Raphael; the XTX is the RX 7900
+XTX). Before is main at `60907984`: every XTX cell from the full gate there, the
+Raphael cells from its kernel inventory run in the all four-output layout, its
+default. The RX 9060 XT (RDNA4, RADV Mesa 26.3.1, 2026-12-23) cells are its
+gates at `1013c600`. Its before trees differ from that by more than this change,
+so its moves are not attributed to it alone: for gemma3 the float tile before it
+landed as `60b4e837a` (with `gemm.kq_fma` on) and `d60f5658` for ERNIE.
 
 | Cell                                | Device     | Before                  | After                   | Bound, before to after                        |
 | ----------------------------------- | ---------- | ----------------------- | ----------------------- | --------------------------------------------- |
@@ -657,12 +668,13 @@ tap"). The int8 quantizer amplifies the other ops' small differences enough to
 make a distance of this size ("Int8 amplification of small differences"); why
 the first row moved away is not shown.
 
-**The Raphael baseline** (plan 41 S0c, all of `gpu_seam_tolerance_*` at
-`60907984`, RADV Mesa 26.3.2, 2026-12-23, default tuning): 26 of 26 pass.
-`bonsai2` passed in a rerun; its first run hit the watchdog under other builds'
-load. The shadow gate, which only reports there, has these cells over their
-limits, besides phases it marks as mixed data types (ERNIE, LFM3 and Qwen3.5
-prefills):
+**The Raphael baseline**
+([gpu-order-emulation](../../plan/gpu-order-emulation.md) S0c, all of
+`gpu_seam_tolerance_*` at `60907984`, RADV Mesa 26.3.2, 2026-12-23, default
+tuning): 26 of 26 pass. `bonsai2` passed in a rerun; its first run hit the
+watchdog under other builds' load. The shadow gate, which only reports there,
+has these cells over their limits, besides phases it marks as mixed data types
+(ERNIE, LFM3 and Qwen3.5 prefills):
 
 | Cell                                 | Config            | Measured  | Limit     |
 | ------------------------------------ | ----------------- | --------- | --------- |
@@ -714,8 +726,8 @@ Reading, a guess and not a proof: consistent with f32 accumulation-order noise
 quantized by the f16 stores; the six-order floor spans it at row 115. No native
 math function measurably adds error at layers 0 and 1. Two emulated orders
 `1.375e-6` apart did not span the effect; six (accumulation order and product
-contraction) do (`docs/plan/23-tolerance-by-data-type.md`, S9). The probe was
-never on `main`; `infr_vulkan::op_tap` ("The op tap") does its job now.
+contraction) do (`docs/plan/tolerance-by-data-type.md`, S9). The probe was never
+on `main`; `infr_vulkan::op_tap` ("The op tap") does its job now.
 
 The floor applies to the float classes and to `Int8` on a float KV cache: a
 phase whose shadow class is `F32`, `F16-operand` or `BF16-operand`, or is `Int8`
@@ -977,8 +989,9 @@ anti-vacuity). Structured results live on `RunOutcome::shadow`
 Two gate modes (`gate::GateMode`) control whether shadow failures affect the
 test verdict:
 
-- `GateMode::TableWithShadow` (normal runs, until plan 23 S9): evaluates and
-  logs every shadow check beside today's `TABLE` rows without failing
+- `GateMode::TableWithShadow` (normal runs, until
+  [tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S9): evaluates
+  and logs every shadow check beside today's `TABLE` rows without failing
   `Evaluation::failures`. Real shadow failures and `NotEmulated` gaps on RX 7900
   XTX and Raphael iGPU under RADV, and on the Intel Xe1 (ANV) and NVIDIA MX550,
   are recorded in [`shadow-sweeps.md`](shadow-sweeps.md).
@@ -996,7 +1009,8 @@ test verdict:
   other prompts clear `MIN_TOP1_SCORED` are recorded in `not_exercised` rather
   than crashing.
 
-**Known defects and staleness enforcement** (plan 23 S8,
+**Known defects and staleness enforcement**
+([tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S8,
 `crates/infr-llama/src/tolerance/known_defects.rs`; the table is `defects.rs`
 beside it). `KNOWN_DEFECTS` lists observed shadow failures and `NotEmulated`
 gaps keyed by exact `TABLE` model name, exact `GPU_CONFIGS` configuration name,
@@ -1082,7 +1096,9 @@ another at 1.05e-1 and 2.6e-1), and a gap of that size is not a defect signal:
 the emulation models the declared precision only, not the order of a sum, nor
 the GPU's `exp` and `sin`/`cos`, so what those leave out stays in the distance.
 
-Recorded 2026-12-07, when plan 23 S3d put the emulated reference in the gate:
+Recorded 2026-12-07, when
+[tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S3d put the
+emulated reference in the gate:
 
 - **S3d's measurement, taken 2026-12-07.** `gpu_seam_tolerance_qwen3` and
   `gpu_seam_tolerance_gemma3` on `Vulkan0`, the RX 7900 XTX under RADV (Mesa
@@ -1118,22 +1134,23 @@ Recorded 2026-12-07, when plan 23 S3d put the emulated reference in the gate:
   the shipped int8 configurations it is not reliably closer: gemma-3-1b `gpu`
   prefill moves away (5.73e-3 to 8.13e-3) and its decode toward (2.84e-2 to
   7.95e-3); Qwen3-0.6B's int8 decode barely moves. What stays unexplained on the
-  int8 paths is still unattributed; plan 23 S5's per-op comparison is the tool
-  that would say. The XTX's cooperative-matrix bias
+  int8 paths is still unattributed;
+  [tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S5's per-op
+  comparison is the tool that would say. The XTX's cooperative-matrix bias
   ([`coopmat-negative-zero-product`](../../backlog/coopmat-negative-zero-product.md))
   was not separated from these figures: no run here took a non-coopmat int8 path
   on the same device. Not taken: `Vulkan1`, any other driver, the deep case, and
   `gpu_emulated_reference`'s whole-model rms.
 
-**Attention** (plan 23 S3c2, `infr_cpu::attn_emu`). Q is rounded to f16 where
-the declaration says so (every kernel but MLA's). K and V are rounded to f16
-when the kernel reads them `F16Inline`, or from an f16 scratch the op itself
-wrote (a dequantize prepass, or the cast of an f32 cache:
-`Rounds::KvDequantF16`, `Rounds::F16` under the attention op); which side a
-scratch holds is not filed, so an op whose K and V are in different formats and
-wrote one is refused. A kernel that rounds nothing else takes the reference's
-own arithmetic over the rounded Q, K and V, bit for bit. The other two shapes
-take rows of their own:
+**Attention** ([tolerance-by-data-type](../../plan/tolerance-by-data-type.md)
+S3c2, `infr_cpu::attn_emu`). Q is rounded to f16 where the declaration says so
+(every kernel but MLA's). K and V are rounded to f16 when the kernel reads them
+`F16Inline`, or from an f16 scratch the op itself wrote (a dequantize prepass,
+or the cast of an f32 cache: `Rounds::KvDequantF16`, `Rounds::F16` under the
+attention op); which side a scratch holds is not filed, so an op whose K and V
+are in different formats and wrote one is refused. A kernel that rounds nothing
+else takes the reference's own arithmetic over the rounded Q, K and V, bit for
+bit. The other two shapes take rows of their own:
 
 - The three-pass cooperative-matrix attention (`attn_qk`, `attn_softmax`,
   `attn_pv`; `q_scaled`, f32 scores, f16 probabilities): Q scaled and rounded to
@@ -1159,9 +1176,10 @@ own), the flash kernels' split-K boundaries (each split restarts its running max
 and the combine merges them), the GPU's `exp` and reciprocal (the emulation's
 are correctly rounded), and a multiply and add the driver contracts into an fma.
 
-**Attention over a whole model** (plan 23 S3c2; RX 7900 XTX as `Vulkan0`, RADV
-NAVI31, Mesa 26.3.2, Linux, 2026-12-20, a release build of 1f858fd2 with the
-`pad_kv_rows` pin; `gpu_emulated_reference`'s
+**Attention over a whole model**
+([tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S3c2; RX 7900
+XTX as `Vulkan0`, RADV NAVI31, Mesa 26.3.2, Linux, 2026-12-20, a release build
+of 1f858fd2 with the `pad_kv_rows` pin; `gpu_emulated_reference`'s
 `the_emulated_flash_attention_of_a_gpu_run` and
 `the_emulated_three_pass_attention_of_a_gpu_run`; the gate's third prompt (180
 tokens), four decode steps, one run each under `gatr job`, not under the perf
@@ -1197,7 +1215,8 @@ unrounded (5.081e-3, -8.5%). The test holds that each flip moves the output,
 except the scaled Q's where the model's score scale is a power of two (gemma-3's
 1/16): an f16 Q scales exactly there unless the product is an f16 subnormal, so
 the test holds instead that the flip moves the output with Q undeclared. Per op
-is what resolves attention's rounding, which is plan 23 S5's tool.
+is what resolves attention's rounding, which is
+[tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S5's tool.
 
 gemma-3's head dim is 256, so its full-attention layers can take the
 head-dim-256 flash build, and the three-pass test pins `attn_flash.hd256` off to
@@ -1217,10 +1236,12 @@ one class (int8 beside float, or f16 operands beside f32; int8 Linears with
 different activation quantizers are one class). A model whose prompt takes no
 batched prefill feeds it through per-token forwards, which report as decode. A
 routed-expert model's f32 router is exempt from `mixed` (and filed under
-`router`, not `linear`) only when all three plan 23 S5i conditions hold: its
-precision-table row marks it the router, its kernel allows only f32 activations
-with f32 weights (`Weight::F32`), and its `OpRole` is `OpRole::Router`. A router
-declared non-f32 (such as int8) is recorded as a conflict.
+`router`, not `linear`) only when all three
+[tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S5i conditions
+hold: its precision-table row marks it the router, its kernel allows only f32
+activations with f32 weights (`Weight::F32`), and its `OpRole` is
+`OpRole::Router`. A router declared non-f32 (such as int8) is recorded as a
+conflict.
 
 **A Linear over an F32-stored weight is exempt from `mixed` too** (the owner's
 decision of 2026-12-20, on every device). A dispatch of a Linear or router op
@@ -1324,7 +1345,7 @@ and review the diff.
 
 The per-kernel tests hold a kernel to its order on synthetic inputs. The op tap
 holds each op of a real run to the emulated reference on the inputs the GPU
-itself read there (plan 41 S1).
+itself read there ([gpu-order-emulation](../../plan/gpu-order-emulation.md) S1).
 
 ```bash
 INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --locked \
@@ -1752,23 +1773,24 @@ and on one row only rows 0 and 1.
 
 ## The kernel inventory
 
-Plan 41's slice S0c defines a fully modelled phase by the list of every kernel
-the binding cells dispatch: `ernie-0.3b-q4` decode and `gemma3-1b`'s first
-phase, each on `gpu` and `gpu-ub32` over prompt 0. The precision log gives it:
-beside what each classified op computed in, it counts every dispatch by graph,
-op index, op name and kernel (`PhaseMath::dispatched`), and under the same key
-the dispatches of the ops it does not classify (`PhaseMath::unclassified`). A
-dispatch under no op of a phase is counted apart (`PrecisionReport::unplaced`):
-the decode replay's `params_advance`, before the first op, and `id_log`, after
-the last, under the open forward's phase, and likewise the `bw_sweep` that
-measures the cache size when `attn_split.decode_gqa_heads` is `auto` and no size
-is known. So every dispatch the recorder makes while the log is on is listed. An
-op is the one the adapter opened: a kernel that does a fused op's work too is
-listed under it, and a RoPE that writes the KV cache itself is listed as that
-`WriteKv`, among the classified ops. The counts are of dispatches recorded: a
-replayed decode records each forward the gate's forced run makes, and a chain
-that replays one recording adds none. None of these counts changes a verdict, a
-score, a refusal or a cache key.
+[gpu-order-emulation](../../plan/gpu-order-emulation.md)'s slice S0c defines a
+fully modelled phase by the list of every kernel the binding cells dispatch:
+`ernie-0.3b-q4` decode and `gemma3-1b`'s first phase, each on `gpu` and
+`gpu-ub32` over prompt 0. The precision log gives it: beside what each
+classified op computed in, it counts every dispatch by graph, op index, op name
+and kernel (`PhaseMath::dispatched`), and under the same key the dispatches of
+the ops it does not classify (`PhaseMath::unclassified`). A dispatch under no op
+of a phase is counted apart (`PrecisionReport::unplaced`): the decode replay's
+`params_advance`, before the first op, and `id_log`, after the last, under the
+open forward's phase, and likewise the `bw_sweep` that measures the cache size
+when `attn_split.decode_gqa_heads` is `auto` and no size is known. So every
+dispatch the recorder makes while the log is on is listed. An op is the one the
+adapter opened: a kernel that does a fused op's work too is listed under it, and
+a RoPE that writes the KV cache itself is listed as that `WriteKv`, among the
+classified ops. The counts are of dispatches recorded: a replayed decode records
+each forward the gate's forced run makes, and a chain that replays one recording
+adds none. None of these counts changes a verdict, a score, a refusal or a cache
+key.
 
 `list_the_kernels_of_the_binding_cells`
 (`crates/infr-llama/tests/gpu_kernel_inventory.rs`) makes the cells' runs
@@ -1814,9 +1836,10 @@ device's default-tuning baseline is its full gate sweep
 **The list** (2026-12-23, RX 7900 XTX at `422446bf` and Raphael at the change
 that landed as `a4b7e8cd`, RADV, Mesa 26.3.2). `gpu` and `gpu-ub32` dispatch the
 same kernels in every cell, and both cards the same ones except in the prefill's
-LM head. The last column is the plan 41 slice that models the kernel; the
-binding phases are `ernie-0.3b-q4`'s decode and `gemma3-1b`'s first token, which
-its prefill kernels compute.
+LM head. The last column is the
+[gpu-order-emulation](../../plan/gpu-order-emulation.md) slice that models the
+kernel; the binding phases are `ernie-0.3b-q4`'s decode and `gemma3-1b`'s first
+token, which its prefill kernels compute.
 
 | Kernels                                                                                                                                      | Cells and phases           | Slice      |
 | -------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- | ---------- |
@@ -1843,7 +1866,7 @@ are `rope_sincos`, not built-ins. The decode's LM head is an int8 GEMV above, so
 S1 covers it. No fused-quantizer build and no split attention or combine ran.
 Decode took the replay path in every run.
 
-## Data-type offset report (plan 23 S6)
+## Data-type offset report
 
 Independent of any GPU or driver, `infr_llama::tolerance::offsets` measures the
 inherent accuracy cost — the **offset** — of each canonical data-type class by
@@ -1871,11 +1894,12 @@ FP8 is omitted until `infr_core::emulate` emulates FP8 operands
 `(DataTypeProfile, OffsetPhase)` (`first`, `prefill`, `decode`), never by model,
 device, or prompt depth. The exact same budget governs both the three short
 prompts (`short`) and the frozen 16K prompt (`deep-16k`, `DEEP_DEPTH = 16384`),
-so error that grows past budget at depth fails. Budgeted metrics follow Plan 23:
-`kl_max`, `kl_mean`, zero top-1 disagreements above a fixed per-profile near-tie
-exemption (in nats), and zero MoE routing flips above a fixed multiple of the
-uniform expert share (`1 / n_experts`). Logit deviation, top-k cosine, and rank
-are not budgeted.
+so error that grows past budget at depth fails. Budgeted metrics follow
+[tolerance-by-data-type](../../plan/tolerance-by-data-type.md): `kl_max`,
+`kl_mean`, zero top-1 disagreements above a fixed per-profile near-tie exemption
+(in nats), and zero MoE routing flips above a fixed multiple of the uniform
+expert share (`1 / n_experts`). Logit deviation, top-k cosine, and rank are not
+budgeted.
 
 | Profile        | Phase   | `kl_max` | `kl_mean` | `near_tie` (nats) | MoE `route_near_tie_share` |
 | -------------- | ------- | -------- | --------- | ----------------- | -------------------------- |

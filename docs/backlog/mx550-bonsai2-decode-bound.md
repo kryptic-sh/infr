@@ -2,7 +2,8 @@
 
 2026-12-09.
 
-**Tag:** vulkan · accuracy · tolerance · **Blocked on:** plan 23 S7/S9 (emulated
+**Tag:** vulkan · accuracy · tolerance · **Blocked on:**
+[tolerance-by-data-type](../plan/tolerance-by-data-type.md) S7/S9 (emulated
 reference for qwen35 / DeltaNet); diagnosed
 
 `gpu_seam_tolerance_bonsai2` (`Ternary-Bonsai-2-2B-Q2_0.gguf`, prism-ml) fails
@@ -33,5 +34,6 @@ at pos 183 over `5.9e-3`, mean `4.6488e-4` over `3.4e-4`, top-k cosine 0.995990
 under 0.9964, with 22 of 22 top-1 agreeing. Against the emulated reference it
 passes (KL `5.8203e-3` of `1.0e-2`).
 
-**Left:** plan 23 S9, the switch of the MX550, the RX 7900 XTX and the Raphael.
-The test stays red until then.
+**Left:** [tolerance-by-data-type](../plan/tolerance-by-data-type.md) S9, the
+switch of the MX550, the RX 7900 XTX and the Raphael. The test stays red until
+then.

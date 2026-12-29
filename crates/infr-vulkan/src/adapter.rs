@@ -126,10 +126,9 @@ struct DecodeReplay {
     /// read at ([`StreamedSlots::epoch`]); `None` when no weight streams. A replay checks it first
     /// (see [`current_replay`]).
     epoch: Option<u64>,
-    /// The `WeightAliases::revision` this recording resolved its expert banks at (plan 14, slice
-    /// D). An alias install after it replaced a buffer its descriptors baked, so the tape is
-    /// replayable only while the map still admits this revision (see `replays`); `0` for every
-    /// run that never promotes a layer.
+    /// The `WeightAliases::revision` this recording resolved its expert banks at. An alias install
+    /// after it replaced a buffer its descriptors baked, so the tape is replayable only while the
+    /// map still admits this revision (see `replays`); `0` for every run that never promotes a layer.
     aliases_rev: u64,
     /// The decode attention group decisions the tape was recorded with (the lowering call inside
     /// the recorder's `attn_decode_replay_kernel` records them), so `execute` can record the tape

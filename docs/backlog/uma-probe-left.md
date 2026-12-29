@@ -2,9 +2,10 @@
 
 2026-12-01.
 
-**Kind:** open items of plan 25's S0 probe (`uma_probe.rs`). The measurements,
-the decision they support (add both parameters, every path kept, rows from this
-probe) and the zero-copy requirements are in `perf/vulkan-uma-memory.md`.
+**Kind:** open items of the `uma_probe.rs` S0 probe
+(`docs/internals/vulkan-memory.md`). The measurements, the decision they support
+(add both parameters, every path kept, rows from this probe) and the zero-copy
+requirements are in `perf/vulkan-uma-memory.md`.
 
 - **Unexplained: the MX550's `device_local/staged_today` arm reads at 68.3 GB/s
   inside the timed rounds**, against 86.6 to 91.5 in the workgroup sweep on the

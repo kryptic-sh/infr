@@ -1,14 +1,16 @@
-# 38 — The `PQ2_0M` KV cache
+# The `PQ2_0M` KV cache
 
 **Status:** planned. Owner, 2026-12-13: "Schedule the PQ2_0M work after the
 accuracy fixes." Code slices start only once the accuracy fixes are done:
-[`shadow-gate-switch-over`](../backlog/shadow-gate-switch-over.md) is done (plan
-23 S8, the known-defects list, is already done), and the cells in
+[`shadow-gate-switch-over`](../backlog/shadow-gate-switch-over.md) is done
+([tolerance-by-data-type](tolerance-by-data-type.md) S8, the known-defects list,
+is already done), and the cells in
 [`shadow-gate-findings`](../backlog/shadow-gate-findings.md) are fixed or
 entered as known defects. Until then this plan is read, not built. S0 below is a
 measurement and may run earlier only if the owner says so.
 
-Closes S6 of plan 28 (closed 2026-12-15, its record `docs/models/bonsai.md`).
+Closes S6 of the Bonsai support plan (closed 2026-12-15, its record
+`docs/models/bonsai.md`).
 
 ## Goal
 
@@ -47,12 +49,12 @@ The remote branch `origin/xtx-win/s6-pq2_0m-kv-parked` holds three commits on
 top of an old `main`: `5f00a01c` (the slice), `15671b8f` (review round 2, WIP)
 and `cbba26b7` (temporary `INFR_DIAG_*` diagnostics, to be dropped). Its changes
 to `tolerance/gate.rs` now belong in `tolerance/gate/configs.rs` and
-`gate/runs.rs`. The branch's plan 28 S6 text and its backlog entries are the
+`gate/runs.rs`. The branch's Bonsai S6 text and its backlog entries are the
 evidence; read them there, this plan only points at them. Its figures were taken
 on Windows with the AMD proprietary driver 2.0.353 (the RX 7900 XTX as
 `Vulkan0`, the integrated RDNA2 GPU as `Vulkan1`).
 
-What the branch built, from its plan 28 S6:
+What the branch built, from its Bonsai S6:
 
 - `DType::Pq2_0m`, the CPU codec in `kvquant`, the Vulkan write (`quant_kv.comp`
   with the `dequant_kv_f16` prepass, under `FMT_PQ2_0M`), and a refusal on Metal
@@ -100,8 +102,9 @@ does not copy them:
 - [`coopmat-negative-zero-product`](../backlog/coopmat-negative-zero-product.md):
   the RX 7900 XTX's coopmat multiply (AMD Windows driver 2.0.353) biases a sum
   with a negative-times-zero product toward -inf. Not specific to pq2_0m, but it
-  is the candidate for the first-row gap there. Plan 23 owns whether the
-  emulation models it.
+  is the candidate for the first-row gap there.
+  [tolerance-by-data-type](tolerance-by-data-type.md) owns whether the emulation
+  models it.
 
 Also relevant: [`kv-hadamard-rotation`](../backlog/kv-hadamard-rotation.md),
 already on `main` (the fork's measurements are in
@@ -246,15 +249,16 @@ or it is wrong.
 while a gap is unexplained. Never a widened bound.
 
 **[`coopmat-negative-zero-product`](../backlog/coopmat-negative-zero-product.md):**
-S2 decides with plan 23 whether the emulation models the negative-times-zero
-bias. If it does, the WMMA probe on the parked branch
-`xtx-win/coopmat-neg-zero-parked` (`9ca40627`) is ported as the test that
-confirms the bias (weights of -0 included, as the entry's next steps say), and
-the entry is closed or rewritten with the result. If it does not, the entry
-stays open and the branch stays.
+S2 decides with [tolerance-by-data-type](tolerance-by-data-type.md) whether the
+emulation models the negative-times-zero bias. If it does, the WMMA probe on the
+parked branch `xtx-win/coopmat-neg-zero-parked` (`9ca40627`) is ported as the
+test that confirms the bias (weights of -0 included, as the entry's next steps
+say), and the entry is closed or rewritten with the result. If it does not, the
+entry stays open and the branch stays.
 
-- **Machine:** every device, each its own run, as plan 23 S7 did: the RX 7900
-  XTX and Raphael on the Linux box (RADV), the same two under AMD Windows (the
+- **Machine:** every device, each its own run, as
+  [tolerance-by-data-type](tolerance-by-data-type.md) S7 did: the RX 7900 XTX
+  and Raphael on the Linux box (RADV), the same two under AMD Windows (the
   driver the branch's figures come from), the RX 9060 XT on Linux and on
   Windows, and the Xe1 and MX550 box. Which device a result came from is stated
   with it.
@@ -308,8 +312,9 @@ The shadow gate skips Metal (`precision: None`), so it cannot be the check.
   precision report first, so the shadow gate covers it; that is a larger change
   and not recommended for this plan. The refusal path stays tested either way.
 - **Machine:** Metal through CI only; nothing here can run it.
-- **Depends on:** may depend on plan 39's S2 and S8, pending plan 39's open
-  question 5 (`39-metal-parity-through-ci.md`).
+- **Depends on:** may depend on
+  [metal-parity-through-ci](metal-parity-through-ci.md)'s S2 and S8, pending its
+  open question 5.
 
 ### S5 — speed
 
@@ -339,8 +344,8 @@ The shadow gate skips Metal (`precision: None`), so it cannot be the check.
 ## When it ships
 
 Close out as `AGENTS.md` says: leftovers to the backlog, this file deleted, this
-plan's line in the index and plan 28's (which names this plan) marked done, and
-the branch `xtx-win/s6-pq2_0m-kv-parked` deleted after the owner agrees. The
-branch `xtx-win/coopmat-neg-zero-parked` is deleted if S2 closed
+plan's line in the index (`docs/plan/README.md`) marked done, and the branch
+`xtx-win/s6-pq2_0m-kv-parked` deleted after the owner agrees. The branch
+`xtx-win/coopmat-neg-zero-parked` is deleted if S2 closed
 [`coopmat-negative-zero-product`](../backlog/coopmat-negative-zero-product.md),
 and stays, named in the entry, if the entry is still open.

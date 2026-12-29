@@ -333,8 +333,9 @@ section lists. The slice column points to "Slices" below. Paths are under
 ### B10. Model cases on the emulated gate, and `penalties`
 
 - **Missing case:** See "Model cases" below. A model case is scored against the
-  emulated reference and adds no `TABLE` row, so it waits for plan 23 S9
-  ([23](23-tolerance-by-data-type.md)). The `penalties` case does not.
+  emulated reference and adds no `TABLE` row, so it waits for
+  [tolerance-by-data-type](tolerance-by-data-type.md) S9. The `penalties` case
+  does not.
 - **Harness:** `crates/infr-llama/tests/gpu_tolerance.rs`.
 - **Also in this slice, in no count:** tests that demand no equality but require
   the same top token beside a guessed bound, against the production CPU path.
@@ -626,8 +627,9 @@ shared, and their conflicts are settled at landing. Paths are under
   lands those edits.
 - A case retires its test only after it has passed on every driver the test
   guarded, with a planted fault seen to fail on one.
-- S10's model cases wait for plan 23 S9; `penalties` does not. Then start with
-  the small models and the continued session. The MoE cases wait for the owner.
+- S10's model cases wait for [tolerance-by-data-type](tolerance-by-data-type.md)
+  S9; `penalties` does not. Then start with the small models and the continued
+  session. The MoE cases wait for the owner.
 - The A list needs no slice of its own. One goes at once; each of the other
   eight goes with the addition or run its row names.
 

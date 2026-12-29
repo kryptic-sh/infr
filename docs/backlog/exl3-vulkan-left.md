@@ -29,7 +29,8 @@ is left:
   that is not checked by a test of its own.
 - **Prefill cost of the fma GEMM on the RX 9060 XT** (the route
   `exl3.prefill_coopmat` off sends the native linear to) is not measured. The
-  opt-in coopmat route waits on plan 23 S7's f16-operand tier against the
-  emulated reference.
+  opt-in coopmat route waits on
+  [tolerance-by-data-type](../plan/tolerance-by-data-type.md) S7's f16-operand
+  tier against the emulated reference.
 - **`infr bench -d 4096` on the MX550** is refused by the VRAM guard while
   `infr run` holds 0.92 GiB at a context of 1024; the gap is not investigated.

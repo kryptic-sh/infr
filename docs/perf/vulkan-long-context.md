@@ -428,7 +428,8 @@ on Raphael, at an estimated 109 GFLOP/s (its FLOP formula over the profiled
 time, not a measurement). Its shared memory sits just under a 32 KiB limit,
 which caps occupancy. A split-K form (partials plus the existing combine, as the
 coopmat flash path does) and GQA-shared K/V tiles are the candidates; measured
-on Raphael and the RX 580-class devices plan 20 sends to the reference tier.
+on Raphael and the RX 580-class devices
+[reference-kernels](../plan/reference-kernels.md) sends to the reference tier.
 **Split-K not built; GQA-shared tiles built, no gain (2026-11-30).** The rate
 above is `attn_nc_fa`'s own, falling with depth: one `INFR_PROF_OPS` profile per
 depth

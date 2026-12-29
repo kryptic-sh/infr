@@ -73,7 +73,8 @@ the shard index and `quantization_config.json`; name, length and SHA-256, or
 prompt's ids would pass the envelope's key limit), the step count, the prefill
 head, the tokens forced along (or greedy, likewise as a length and digest), a
 digest of any forced routing; every path of the engine configuration as text;
-the architecture and OS; and for an emulated reference (plan 23 S3d) a digest of
+the architecture and OS; and for an emulated reference
+([tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S3d) a digest of
 its table and its graph shape, in place of the plain reference's backend line.
 `infr-vulkan` and `infr-metal` are not hashed, so a shader edit keeps the cache
 warm; an edit to any hashed crate starts a new generation cold. The fingerprint
@@ -218,14 +219,14 @@ is `Reference::new`), the `cpu_act_quant` tests, the CPU goldens, the int8
 prefill accuracy test — and every test that calls `gate::forced_reference`
 directly. `infr tune check` stays uncached; it logs the same three timing lines.
 
-**Recorded when the cache landed (2026-11-26).** From phase 17 of the plans
-(`docs/plan/17-reference-cache.md`, last present at `90540239`), which built it:
-the measurement that motivated it and one cleanup rule not written out above
-(its rules 2 and 3 are the age and size limits). The one measured split: on
-ERNIE-21B-A3B the reference took 3.9 to 10.5 s a prompt against 1.1 to 3.2 s for
-each GPU configuration. ERNIE-21B's first GPU run took 6.4 s against 1.1 s
-after, which is why keeping one backend across runs
-(`docs/plan/18-serve-model-manager.md`, T1) is the larger saving.
+**Recorded when the cache landed (2026-11-26).** From the closed reference-cache
+plan (last present at `90540239`), which built it: the measurement that
+motivated it and one cleanup rule not written out above (its rules 2 and 3 are
+the age and size limits). The one measured split: on ERNIE-21B-A3B the reference
+took 3.9 to 10.5 s a prompt against 1.1 to 3.2 s for each GPU configuration.
+ERNIE-21B's first GPU run took 6.4 s against 1.1 s after, which is why keeping
+one backend across runs (`docs/plan/serve-model-manager.md`, T1) is the larger
+saving.
 
 - Rule 4 of the cleanup (a foreign magic or version) removes a file whose name
   is the cache's and whose magic is of the cache's family (`INFRTR`) in another
@@ -234,15 +235,15 @@ after, which is why keeping one backend across runs
   a dead writer left count as entries for rules 2 and 3.
 
 **Recorded 2026-11-26 (ff3568e9).** The gate's timings with the cache, from what
-slice 1 of the reference cache (phase 17) left. The cache saves less than hoped,
+slice 1 of the reference-cache plan left. The cache saves less than hoped,
 because the reference is about a quarter of the gate. `gpu_seam_tolerance`, 14
 of 14 in every run, not in a quiet window: on the RX 7900 XTX 401 s with the
 cache off, 284 to 289 s warm; on the integrated GPU 989 s warm against 1087 to
 1166 s in earlier uncached runs of other commits (not a same-commit comparison).
 
 **Recorded 2026-11-26 (ff3568e9), amended 2026-12-01 (cdc113bc).** Known limits
-of the cache as built, from what slice 1 of the reference cache (phase 17) left:
-the canary recomputes one run per case, so a key gap that only affects longer
+of the cache as built, from what slice 1 of the reference-cache plan left: the
+canary recomputes one run per case, so a key gap that only affects longer
 prompts or the KV-format and forced-along runs is caught by
 `INFR_TOL_REFCACHE=verify`, not by `on`. The fingerprint does not cover external
 crates' feature unification or a local `[patch]`. A generation was about 2.2 GB
@@ -292,13 +293,13 @@ every lookup and comparing every stored field without swallowing errors; and
 A case is usually a GGUF file in the HF cache (`forced::MODELS`). One that is a
 Hugging Face directory, such as an EXL3 model, is listed in `forced::DIR_MODELS`
 instead: its key, the environment variable naming its directory
-(`INFR_EXL3_DUMP_MODEL` for the EXL3 model of plan 31 S7a), the name its table
-rows go by and the SHA-256 of its weights file. The name is fixed in the list
-because a directory's own name differs from machine to machine; the hash is
-checked when the case opens, and a directory holding other weights is refused
-rather than scored against rows measured on these. The case skips, or fails
-under `INFR_TEST_REQUIRE_MODELS`, when the variable is unset or names no
-directory.
+(`INFR_EXL3_DUMP_MODEL` for the EXL3 model of
+[model-formats](../../plan/model-formats.md) S7a), the name its table rows go by
+and the SHA-256 of its weights file. The name is fixed in the list because a
+directory's own name differs from machine to machine; the hash is checked when
+the case opens, and a directory holding other weights is refused rather than
+scored against rows measured on these. The case skips, or fails under
+`INFR_TEST_REQUIRE_MODELS`, when the variable is unset or names no directory.
 
 Two things differ from a GGUF. The reference case is reloaded from the directory
 (`Gguf::hf_dir`), not from a shard's file. And the cache key must cover more
@@ -316,12 +317,12 @@ reference mode takes an EXL3 weight as the f32 `W` of
 `infr_gguf::exl3::dequant_exl3`, unrounded (`Capabilities::exl3`,
 `Exl3Weights::DenseF32`); production CPU and Vulkan take the F16 weight, so the
 rows measure the f16 rounding of the dense weight together with the GPU's own
-arithmetic. The native path (plan 31 S7d-3) keeps `W_hat` exact in f16 and
-rotates in f32, and is held to the same reference; the model's one Float row
-holds both routes (rows are keyed by model and class), set by the worst of the
-native path on two devices and the dense fallback, and the gate runs the native
-path (the dense fallback does not fit every device, and the gate has no
-per-model configuration). The row's comment names each route's worst values and
-which prefill GEMM each measuring device ran.
-`the_cpu_reference_takes_an_exl3_weight_as_f32` (`tests/hf_safetensors.rs`)
+arithmetic. The native path ([model-formats](../../plan/model-formats.md) S7d-3)
+keeps `W_hat` exact in f16 and rotates in f32, and is held to the same
+reference; the model's one Float row holds both routes (rows are keyed by model
+and class), set by the worst of the native path on two devices and the dense
+fallback, and the gate runs the native path (the dense fallback does not fit
+every device, and the gate has no per-model configuration). The row's comment
+names each route's worst values and which prefill GEMM each measuring device
+ran. `the_cpu_reference_takes_an_exl3_weight_as_f32` (`tests/hf_safetensors.rs`)
 holds the reference to the f32 dense twin bit for bit.

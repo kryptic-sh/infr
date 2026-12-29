@@ -48,8 +48,9 @@ headline.
   Raphael iGPU and the RX 7900 XTX under the AMD Windows driver, and a Raphael
   iGPU and the RX 9060 XT under RADV: read bandwidth and decode GEMV time per
   placement, upload throughput, Resizable BAR, and what each would need as a
-  selectable path (plan 25); and the WDDM video-memory budget probe on the RX
-  9060 XT and the Ryzen 5 7600 iGPU under the AMD Windows driver.
+  selectable path ([vulkan-memory.md](../internals/vulkan-memory.md)); and the
+  WDDM video-memory budget probe on the RX 9060 XT and the Ryzen 5 7600 iGPU
+  under the AMD Windows driver.
 - **[devices/](devices/)** — one page per machine's GPU; every page is in the
   table under "Device pages" below and in the Devices table of
   [results.md](results.md). `rdna4-amdwin/` is not a page: it holds raw data
@@ -119,9 +120,9 @@ page holds **two disjoint current summary tables** covering every tested
 `(Model, Quant, Shape)` with **no duplicates**: every cell appears in exactly
 one table, with its latest figure only per cell, comparing `infr` against
 `llama.cpp`, the Bonsai fork, or any other compared inference engine. Both use
-plan 40's canonical shape names and columns
-(`Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama` — or the
-compared engine's column when comparing against another engine) plus a final
+[benchmark-standard](../plan/benchmark-standard.md)'s canonical shape names and
+columns (`Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama` — or
+the compared engine's column when comparing against another engine) plus a final
 `Run` column keyed to a short `Runs` provenance list:
 
 - **Top table — `## Lagging (infr/llama < 1.0)`** (or
@@ -166,12 +167,13 @@ a change in either tool.
 
 The required models and shapes come first, in the order of the canonical shapes
 in `docs/perf/benchmarking.md` (until moved into `docs/perf/benchmarking.md`,
-plan 40 holds them), and carry both ends of the context range (`@16k` and
-`@32k`). Other models follow with whatever shapes they were measured at. A cell
-that could not be run is never a table row — it is a `Not run:` sub-bullet under
-its `Run` entry, with the shape and the reason (`context`, `memory`, `time`,
-OOM); only measured cells with numeric ratios appear in the two tables. A page
-with no sweep yet says so in one line here and has no table.
+[benchmark-standard](../plan/benchmark-standard.md) holds them), and carry both
+ends of the context range (`@16k` and `@32k`). Other models follow with whatever
+shapes they were measured at. A cell that could not be run is never a table row
+— it is a `Not run:` sub-bullet under its `Run` entry, with the shape and the
+reason (`context`, `memory`, `time`, OOM); only measured cells with numeric
+ratios appear in the two tables. A page with no sweep yet says so in one line
+here and has no table.
 
 Ratios keep each source's own precision. `0.000` is only for a ratio computed
 from the tools' unrounded t/s, and those t/s go in the entry; a three-decimal

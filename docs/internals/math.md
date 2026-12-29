@@ -8,8 +8,8 @@ goldens used to carry one hash per operating system. `infr_core::math` replaces
 them with functions that return the **correctly rounded** binary32 result — the
 one nearest the exact mathematical value, ties to even — so there is exactly one
 right answer, the same everywhere, and tests can take it from a multi-precision
-library instead of from the code under test. The phase of the plans that built
-it (plan 11) is closed; its record is
+library instead of from the code under test. The CPU bit-identity plan that
+built it is closed; its record is
 ["The bit-identity phase's record"](#the-bit-identity-phases-record-2026-11-17)
 below.
 
@@ -186,8 +186,9 @@ was found; the two-pass loop instead runs the binary32 division four lanes wide.
 
 ## Identity across tiers, threads, row counts and architectures
 
-Plan 11's S3 and S4 ("The bit-identity phase's record", below) extend the
-guarantee from this module to the whole CPU backend. What is proven, and how:
+The CPU bit-identity plan's S3 and S4 ("The bit-identity phase's record", below)
+extend the guarantee from this module to the whole CPU backend. What is proven,
+and how:
 
 - **Every SIMD tier.** `kernels.cpu.max_tier` (`scalar`, `avx2`, `avx512`,
   `avx512vnni`, `dotprod`; `infr_core::simd`) caps every run-time dispatch in
@@ -585,8 +586,8 @@ AVX-512 and aarch64 builds give identical bits.
 
 ### What stays tolerance-based
 
-The rule from plan 11 §4, item 6 (last present at `90540239`), on which
-comparisons are not held to bit identity:
+The rule from the CPU bit-identity plan §4, item 6 (last present at `90540239`),
+on which comparisons are not held to bit identity:
 
 Comparisons with llama.cpp dumps, GPU against CPU, and comparisons of two CPU
 paths that differ by design (production against reference, quantized KV against
@@ -598,8 +599,9 @@ f32).
 thin `sigmoid`, `silu`, `gelu_tanh`, `softplus` built on them. Chosen over a
 pure-Rust libm dependency (a new dependency, not correctly rounded, with
 arch-specific paths to audit **[I]**) and over simple polynomials (accurate to a
-ULP or two, so test expectations would encode the implementation). (From plan 11
-§2, last present at `90540239`; **[I]** is that plan's tag for inferred.)
+ULP or two, so test expectations would encode the implementation). (From the CPU
+bit-identity plan §2, last present at `90540239`; **[I]** is that plan's tag for
+inferred.)
 
 CORE-MATH's design for binary32: evaluate in binary64 with a proven error bound;
 when every real number within that bound rounds to the same binary32, that is
@@ -722,10 +724,10 @@ The Vulkan shaders use the GLSL built-ins (`/`, `sqrt`, `inversesqrt`,
 Vulkan holds several of them only to loose bounds (`/` 2.5 ulp, `inversesqrt` 2
 ulp, `exp` and `exp2` 3 + 2|x| ulp) and drivers differ inside them, so the GPU
 is not the CPU bit for bit; the tolerance gate
-([plan 23](../plan/23-tolerance-by-data-type.md)) decides whether the result is
-close enough. The loose bounds are used by drivers: the AMD Windows driver's
-`tanh` on the Raphael iGPU returns NaN for a large argument, which a gemma-3-1b
-GELU gate reached on real text
+([tolerance-by-data-type](../plan/tolerance-by-data-type.md)) decides whether
+the result is close enough. The loose bounds are used by drivers: the AMD
+Windows driver's `tanh` on the Raphael iGPU returns NaN for a large argument,
+which a gemma-3-1b GELU gate reached on real text
 ([`deep-igpu-float-rerun`](../backlog/deep-igpu-float-rerun.md)).
 
 **A custom math library was built and removed.** It was a `math.glsl` of
@@ -751,7 +753,7 @@ the loose built-ins; `math_two_prod` survives as `rope_two_prod` in
 In these a kernel and the CPU reference differ in the formula, not only in a
 summation order, so they cannot be bit-equal however the sums are modelled (read
 in the code, 2026-12-26). Which side the emulation follows is decided in
-[plan 41](../plan/41-gpu-order-emulation.md), "Goal and acceptance".
+[gpu-order-emulation](../plan/gpu-order-emulation.md), "Goal and acceptance".
 
 - **The sigmoid gate.** `mul_sigmoid.comp` computes `a / (1.0 + exp(-g))`, with
   one rounding after the denominator. The CPU's `gated_act_row`
@@ -1130,7 +1132,9 @@ square root cost 13 to 36 times the built-in on every device measured.
 
 ### The rope on the built-ins, measured
 
-Recorded 2026-12-09, when plan 23 S5g judged the rope's workarounds:
+Recorded 2026-12-09, when
+[tolerance-by-data-type](../plan/tolerance-by-data-type.md) S5g judged the
+rope's workarounds:
 
 `measure_rope_native_sincos` (`kernel_precision/elementwise/rope.rs`) runs
 edited copies of `rope.comp` and `rope_ff` with the `sin`, `cos` and `/`
@@ -1181,7 +1185,8 @@ spec's, they are 89 times it at the start and 4.2e6 times it at `2^24`.
 - **Float controls:** no shader declares `DenormPreserve`,
   `SignedZeroInfNanPreserve`, or `RoundingModeRTE` for f32.
 - **Contraction:** arithmetic outside `precise` may be fused into an fma.
-- **Metal** keeps its built-ins; its RoPE on the built-ins is open (plan 39).
+- **Metal** keeps its built-ins; its RoPE on the built-ins is open
+  ([metal-parity-through-ci](../plan/metal-parity-through-ci.md)).
 
 The transcendentals, norms and softmaxes were never made exact: an idea that was
 not built.
@@ -1238,12 +1243,12 @@ hash for op hash against a control (`origin/main` with every platform call
 rewritten one for one to scalar `infr_core::math`) across seven model families
 and the synthetic oracles.
 
-Plan 11's S4 then changed one case once more: the AVX-512 Q8_0 kernels
-associated their block sums differently from the scalar and AVX2 ones (see S4 in
-"The bit-identity phase's record", below), and making them compute the scalar
-expression changed Qwen3.5-0.8B's output on AVX-512 machines, the same natively
-on Windows and under WSL. Both texts stay coherent; each forks at its first near
-tie:
+The CPU bit-identity plan's S4 then changed one case once more: the AVX-512 Q8_0
+kernels associated their block sums differently from the scalar and AVX2 ones
+(see S4 in "The bit-identity phase's record", below), and making them compute
+the scalar expression changed Qwen3.5-0.8B's output on AVX-512 machines, the
+same natively on Windows and under WSL. Both texts stay coherent; each forks at
+its first near tie:
 
 | Test, case                  | Before               | After                |
 | --------------------------- | -------------------- | -------------------- |
@@ -1583,12 +1588,12 @@ the ratios agree; the cause is not found.
 
 ## The bit-identity phase's record (2026-11-17)
 
-Recorded when phase 11 of the plans (`docs/plan/11-cpu-bit-identical.md`, last
-present at `90540239`) was closed: the measurement that found the cause, the
-guarantee as it was staged, and the evidence of each slice, as the plan wrote
-them. "S0" to "S6" and "L1" to "L3" name that plan's slices and milestones; the
-sections above say what was built. What the GPU half (G1 to G4) built is in
-`docs/testing/gpu-tolerance.md`; what it left is in
+Recorded when the CPU bit-identity plan (last present at `90540239`) was closed:
+the measurement that found the cause, the guarantee as it was staged, and the
+evidence of each slice, as the plan wrote them. "S0" to "S6" and "L1" to "L3"
+name that plan's slices and milestones; the sections above say what was built.
+What the GPU half (G1 to G4) built is in `docs/testing/gpu-tolerance.md`; what
+it left is in
 [`tolerance-gate-blind-spots`](../backlog/tolerance-gate-blind-spots.md) and
 [`tolerance-rows-by-content`](../backlog/tolerance-rows-by-content.md).
 

@@ -1,4 +1,4 @@
-# 10 — Vulkan kernels with per-device tunable parameters
+# Vulkan kernels with per-device tunable parameters
 
 Every hardware-shaped number in a Vulkan compute kernel (workgroup size,
 subgroup width, rows per group, tile sizes, split counts) becomes a parameter
@@ -13,7 +13,7 @@ or run, **[I]** inferred, **[U]** unknown until measured.
 **Status:** the table, the resolver, `infr tune`, the specialization-constant
 mechanism, the `native_gemv_sg` conversion and about half of S13 are built
 (`docs/kernel-tuning.md`, `crates/infr-vulkan/src/tuning/`). What is below is
-left; S10 moved to plan 20.
+left; S10 moved to [reference-kernels](reference-kernels.md).
 
 ## Every subgroup width (owner, 2026-12-22)
 
@@ -65,8 +65,9 @@ and not 32 (GCN) runs everything through the `wave64.glsl` emulation.
   32-lane kernel left half idle, does not count as support for 64. The emulation
   only bridges until the last kernel is converted, then S17 deletes it.
 - **Accuracy per width.** A width changes the order a sum is added in, so each
-  width gets its own emulated order and per-kernel case (plan 41's descriptors);
-  no bound is widened for one.
+  width gets its own emulated order and per-kernel case
+  ([gpu-order-emulation](gpu-order-emulation.md)'s descriptors); no bound is
+  widened for one.
 - **Shared memory and workgroup limits** shrink with the class of device that is
   only 4, 8 or 16 wide: a tile that does not fit falls to the next one by the
   existing limit checks, and the smallest must fit the Vulkan minimum (16 KiB,
@@ -90,7 +91,8 @@ and not 32 (GCN) runs everything through the `wave64.glsl` emulation.
   workgroup size on a card is a tuning change only: a parameter per family,
   tried with `INFR_TUNE` or a tuning file and kept as a row, with no shader edit
   and no rebuild.
-- **New kernels are born with it:** plan 16's float kernels use S3's mechanism.
+- **New kernels are born with it:** [float-lineup](float-lineup.md)'s float
+  kernels use S3's mechanism.
 
 ## 0. Constraints from the toolchain
 
@@ -264,9 +266,9 @@ The table and its resolution are built: `crates/infr-vulkan/src/tuning/` and
 Each is green on Linux and Windows CI and needs no macOS verification.
 
 A kernel slice (the kernel conversions, S6 to S8, S11 and S12 here, and S3 to S6
-of [plan 16](16-float-lineup.md)) is the kernels, their precision rows and their
-per-kernel tests, with no routing, so several machines write them at once, each
-owning the shader files it names. It lands off by default once its accuracy
+of [float-lineup](float-lineup.md)) is the kernels, their precision rows and
+their per-kernel tests, with no routing, so several machines write them at once,
+each owning the shader files it names. It lands off by default once its accuracy
 cases pass on one of our GPUs with the width or lineup forced
 (`docs/kernel-tuning.md`, "Subgroup width and rows of a `params.glsl` kernel").
 Widths 8 and 16 are checked on the Xe1/MX550 laptop, 64 on any AMD GPU.
@@ -355,13 +357,13 @@ for anything v0.3.0 shipped. In order:
 
 **Stay config, not tuning (owner decision, 2026-12-11):** capability masks stay
 config; opt-ins and kernel choices are tuning. This supersedes
-[plan 20](20-reference-kernels.md)'s `device.i8_dot` / `device.coopmat` design:
-capability masks (`coopmat`, `f16`, `force_wave64`, `i8_dot`) are for simulating
-hardware without those features, while per-route tuning parameters cover perf
-turn-offs and the reference tier's kernel choices. A mask makes the backend
-behave like a device without the feature, whereas a tuning parameter chooses
-between correct kernels on the hardware present (`gemm.cm8` showed even a
-probe-read opt-in can move: the probe resolves tuning first, picks the tile
+[reference-kernels](reference-kernels.md)'s `device.i8_dot` / `device.coopmat`
+design: capability masks (`coopmat`, `f16`, `force_wave64`, `i8_dot`) are for
+simulating hardware without those features, while per-route tuning parameters
+cover perf turn-offs and the reference tier's kernel choices. A mask makes the
+backend behave like a device without the feature, whereas a tuning parameter
+chooses between correct kernels on the hardware present (`gemm.cm8` showed even
+a probe-read opt-in can move: the probe resolves tuning first, picks the tile
 twice — once without the opt-in for the tuning facts — and `settle_gemm_cm8`
 turns it off where unusable). Specifically:
 

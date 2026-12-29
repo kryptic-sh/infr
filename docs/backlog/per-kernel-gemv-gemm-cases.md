@@ -6,8 +6,9 @@
   have no per-kernel case yet, and the GEMM's route tests in
   `adapter/adapter_tests/gemm_dispatch.rs` (`KQ_FMA_BOUND`) stay as they are.
   The fp32 K-quant prefill GEMM (`native_gemm_kq_`) and `splitk_reduce` are now
-  covered by `kernel_precision::kq_fma_gemm_matches_its_emulation` (plan 23 S10,
-  2026-12-11), retiring `nc_kq_fma_gemm_is_as_accurate_as_the_gemv` and
+  covered by `kernel_precision::kq_fma_gemm_matches_its_emulation`
+  ([tolerance-by-data-type](../plan/tolerance-by-data-type.md) S10, 2026-12-11),
+  retiring `nc_kq_fma_gemm_is_as_accurate_as_the_gemv` and
   `nc_kq_fma_splitk_is_as_accurate_as_the_gemv`.
 
   The retired `nc_kq_fma_*` tests were also the only comparison of the tile
@@ -17,7 +18,7 @@
 
 - The `kq_gemv` cases replace the four exact tests of `tests/kq_fma_gemv.rs`
   only once they have passed on every driver those tests guard, with a planted
-  fault seen to fail ([plan 60](../plan/60-retire-exact-tests.md), B3).
+  fault seen to fail ([retire-exact-tests](../plan/retire-exact-tests.md), B3).
 - Float GEMV variants no case reaches: `native_gemv_f16_anyk_res`,
   `native_gemv_f16_anyk_noext`, `native_gemv_f32`, `native_gemv_f32_mrow8`,
   `native_bf16_res`, the expert GEMVs on float weights (`native_idm_f16`,

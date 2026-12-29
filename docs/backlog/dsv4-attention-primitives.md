@@ -33,14 +33,17 @@ a silent fallback.
   "Where upstream's fused DeepSeek kernels live"). The tensor-parallel lowering
   refuses it (the compressed cache has no per-rank split). **Metal refuses
   `comp`** outright: V4's head dim 512 is past its attention bound, so a kernel
-  there would serve no model yet (plan 09 S10). Metal's indexer kernel takes
-  `block_ratio` but has not run anywhere; the macOS CI job runs
-  `crates/infr-metal/tests/parity/indexer.rs`, whose indexer case is ratio 1.
+  there would serve no model yet
+  ([deepseek-v4-compressed](../plan/deepseek-v4-compressed.md) S10). Metal's
+  indexer kernel takes `block_ratio` but has not run anywhere; the macOS CI job
+  runs `crates/infr-metal/tests/parity/indexer.rs`, whose indexer case is
+  ratio 1.
 - **The CPU attention arm widens the compressed prefix to f32 on every call**
   (2026-11-16): `len` rows per op, the same pattern as its raw cache, so a CSA
   layer at long context converts `ctx/4` rows per decode step before attending
   any of them. Converting per key inside the dot (or an f32 shadow cache) would
-  remove it; not measured yet (plan 09 § 2).
+  remove it; not measured yet
+  ([deepseek-v4-compressed](../plan/deepseek-v4-compressed.md) § 2).
 - **`Op::Attention { sinks }` on Metal** runs only `ATTN_SINKS_KERNEL`'s two
   instantiations (`attention_sinks_f32`, `attention_sinks_f16kv`). Refused: a
   decoupled or quantized K/V pair, `AttnMask::Canvas`, and the decode-replay

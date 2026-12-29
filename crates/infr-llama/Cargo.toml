@@ -44,7 +44,7 @@ tokenizers = { workspace = true }
 # Content hashes for the tolerance gate's reference cache (`tolerance::oracle`): every model
 # shard's bytes, keyed so a changed weight never serves an old reference.
 sha2.workspace = true
-# Generated data-type offset report (`tolerance::offsets`, Plan 23 S6).
+# Generated data-type offset report (`tolerance::offsets`).
 toml.workspace = true
 
 [build-dependencies]

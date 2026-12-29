@@ -2,8 +2,10 @@
 
 2026-12-06.
 
-**Kind:** deferred work and coverage gaps of plan 23 S3b (`infr_cpu::emulation`,
-`CpuBackend::reference_emulating`, `SeamModel::forced_logits_emulated`).
+**Kind:** deferred work and coverage gaps of
+[tolerance-by-data-type](../plan/tolerance-by-data-type.md) S3b
+(`infr_cpu::emulation`, `CpuBackend::reference_emulating`,
+`SeamModel::forced_logits_emulated`).
 
 - **Refused, not emulated.** `Emulation::from_report` refuses FP8 activations
   and weights (`Act::Fp8`, `Weight::Fp8`: no host E4M3 rounding yet), and a
@@ -29,9 +31,10 @@
   `the_qwen3_tail_conflict_entries_cover_their_classes`.
 - **Attention gaps (S3c2).** `infr_cpu::attn_emu` emulates attention;
   `docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The emulated
-  reference", its "**Attention** (plan 23 S3c2, `infr_cpu::attn_emu`)" paragraph
-  and "Attention over a whole model", say how and what the whole-model runs
-  show. Left open:
+  reference", its "**Attention**
+  ([tolerance-by-data-type](../plan/tolerance-by-data-type.md) S3c2,
+  `infr_cpu::attn_emu`)" paragraph and "Attention over a whole model", say how
+  and what the whole-model runs show. Left open:
   - **Refused at run time, not emulated, and not in that doc:** one cache
     serving as K and V that the table rounds two ways
     (`infr-cpu/src/exec/attention.rs`, "one cache serves as K and V"). No kernel
@@ -59,21 +62,22 @@
   quantizer's codes, and a flipped code moves everything after it. Measuring it
   per op along a real run (each op's GPU output against the emulation on the
   GPU's own inputs) would say.
-- **What plan 23 S4 leaves (2026-12-08).** The CPU proving ground
-  (`cpu_emulation.rs`, `docs/internals/cpu-activations.md`) asserts the
-  whole-model distance on Q4_K and Q6_K only; the other formats flip a quantizer
-  code that the synthetic model amplifies (same doc). Open: a tamer synthetic
-  model (smaller logits) so every format can be asserted. The planted bugs are
-  quantizers the reference mode ran, proxies, not edits to production: no fault
-  hook in `infr-cpu` reaches an integration test, so a rounding-mode or
-  f16-scale bug (which `ActSim` cannot express) and the outlier split are not
-  planted; the synthetic model has no row the split fires on (a split-off
-  quantizer is bit-identical to production's there), so the split is held by
-  `infr_cpu::linear_tap`'s unit test alone. The stand-in for the table's bound
-  uses four prompts of this one model, not a row built from device measurements.
-  Everything else is the CPU's reference path, so attention, KV and MoE are held
-  to the f32 reference in this test, not to an emulation of production (the MoE
-  banks take the quantizer through the same table; no MoE case runs).
+- **What [tolerance-by-data-type](../plan/tolerance-by-data-type.md) S4 leaves
+  (2026-12-08).** The CPU proving ground (`cpu_emulation.rs`,
+  `docs/internals/cpu-activations.md`) asserts the whole-model distance on Q4_K
+  and Q6_K only; the other formats flip a quantizer code that the synthetic
+  model amplifies (same doc). Open: a tamer synthetic model (smaller logits) so
+  every format can be asserted. The planted bugs are quantizers the reference
+  mode ran, proxies, not edits to production: no fault hook in `infr-cpu`
+  reaches an integration test, so a rounding-mode or f16-scale bug (which
+  `ActSim` cannot express) and the outlier split are not planted; the synthetic
+  model has no row the split fires on (a split-off quantizer is bit-identical to
+  production's there), so the split is held by `infr_cpu::linear_tap`'s unit
+  test alone. The stand-in for the table's bound uses four prompts of this one
+  model, not a row built from device measurements. Everything else is the CPU's
+  reference path, so attention, KV and MoE are held to the f32 reference in this
+  test, not to an emulation of production (the MoE banks take the quantizer
+  through the same table; no MoE case runs).
 - **Forced routing: if a backend ever skips the router.** The refusal stands
   (`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The precision report",
   "Forced routing: refused"); if a backend ever skips the router on a forced

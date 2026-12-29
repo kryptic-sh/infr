@@ -81,4 +81,4 @@ filter on `coopmat_f16`).
 - **Possible later optimization:** a 32-wide workgroup on this path leaves half
   of each wave idle. The dense subgroup GEMV (`native_gemv_sg`) runs 64 lanes
   natively there; the fork's other wave64-native kernels (`a1f58563b` and
-  follow-ups) are plan 10's S6 onwards.
+  follow-ups) are [tunable-kernels](../plan/tunable-kernels.md)'s S6 onwards.

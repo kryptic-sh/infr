@@ -1,4 +1,4 @@
-# 20 — Reference kernels: the most accurate path is the default for an untested GPU
+# Reference kernels: the most accurate path is the default for an untested GPU
 
 **Why.** The owner asked on 2026-11-29 for "a reference set of shaders that are
 most accurate on any GPU no matter how slow, and are set as the default path for
@@ -21,9 +21,10 @@ This plan makes three changes:
   provenance;
 - new kernels close the places where no fully accurate kernel exists yet.
 
-It replaces plan 10's S10 ("split today's tuned values from the generic
-defaults") and plan 10's former §6 table (see git history), which aimed at
-correctness-neutral defaults; this plan aims at the most accurate ones.
+It replaces [tunable-kernels](tunable-kernels.md)'s S10 ("split today's tuned
+values from the generic defaults") and its former §6 table (see git history),
+which aimed at correctness-neutral defaults; this plan aims at the most accurate
+ones.
 
 Tags: **[R]** read in code or docs, **[I]** inferred, **[U]** unknown until
 measured. S0 (docs) and S1 (the fixtures: `rx7900xtx-radv` and
@@ -59,13 +60,14 @@ FloatNoCoopmat stays beside the new Reference class until S12's rows exist.
 ## 1. Op-by-op inventory
 
 The reference columns assume the per-route tuning parameters that turn int8 and
-coopmat routes off (owner decision 2026-12-11, [plan 10](10-tunable-kernels.md)
-S13k: `i8_dot` and `coopmat` stay config masks for hardware simulation rather
-than `device.*` tuning parameters; the reference tier disables int8 routes
-through S13d/S13k's `gemm.mmq`, `mmv_mrow.*`, `mmv_mw.decode_int8@dtype`, and
-`moe.int8_experts`, and coopmat routes through the per-tier coopmat switches
-(true runs the coopmat tier) S13f/S13g add). "Needs" lists what the reference
-kernel requires beyond what the backend already requires of every device (§1.9).
+coopmat routes off (owner decision 2026-12-11,
+[tunable-kernels](tunable-kernels.md) S13k: `i8_dot` and `coopmat` stay config
+masks for hardware simulation rather than `device.*` tuning parameters; the
+reference tier disables int8 routes through S13d/S13k's `gemm.mmq`,
+`mmv_mrow.*`, `mmv_mw.decode_int8@dtype`, and `moe.int8_experts`, and coopmat
+routes through the per-tier coopmat switches (true runs the coopmat tier)
+S13f/S13g add). "Needs" lists what the reference kernel requires beyond what the
+backend already requires of every device (§1.9).
 
 ### 1.1 Prefill Linear (m > 1), by weight format
 
@@ -90,12 +92,12 @@ Candidates, in `quant_linear` / `nc_gemm_choice` / `float_linear` order:
   and the reduction GEMVs (`native_gemv_f16_anyk`, `native_gemv_f16_anyk_noext`,
   `native_gemv_f32`, `native_gemv_f32_mo`).
 
-| Formats                                                                         | Most accurate today, measured                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Reference pick                                                          | Gap                                                                                       |
-| ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| Q4_K, Q6_K (`in_f`, `w_off` % 256); Q4_0, Q5_0, Q8_0, Q4_1, Q5_1, IQ4_NL (% 32) | `native_gemm_kq_fma` sums each 32-element run with FMAs from zero and adds the run sums in order, per split-K slice, uncompensated (`Order::BlockedFma`). With its earlier single running sum per slice it measured `7.85e-7` RMS on gemma-3 vs `native_gemv`'s `1.10e-7` (~7.1×; `1.00e-5` vs `8.02e-7`, ~12.5× on Qwen3-0.6B), passed its S5d bound and S7 shadow (`gemma3-1b` `gpu-float-nocoopmat` `4.67e-4` Vulkan1 / `8.62e-5` Vulkan0 vs `4.34e-3`) and reopened the pre-plan-23 `FloatNoCoopmat` `TABLE` gap on gemma-3 (`4.01e-3` Vulkan1 / `2.56e-3` Vulkan0 vs `1.8e-3`); the current order's per-Linear RMS and full gate have not been measured **[R]** | decided in S2; `native_gemv` was closer per op than the single-sum tile | full-gate verdict for the current order; Kahan inf-to-NaN edge closed in S10              |
-| Q5_0, Q8_0, Q4_1, Q5_1, IQ4_NL                                                  | `native_gemv` per row: f32, 32-element partials and a tree, uncompensated **[R]**; assumed as accurate as on Q4_K **[I]**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `native_gemv`                                                           | speed only (the tile has these since plan 16 S3, off behind `gemm.kq_fma`)                |
-| Q5_K, Q3_K, Q2_K, IQ4_XS, other IQ/TQ/fp4                                       | `native_gemv` per row **[R]**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `native_gemv`                                                           | speed only (plan 16 S5)                                                                   |
-| F16, BF16, F32 weights                                                          | `native_gemm_fma` keeps one f32 running sum per output over the whole `k` range, the summation that made the contributed K-quant tile 7 to 12 times the GEMV's error; it runs float-weight prefill on every non-coopmat device today, unmeasured **[R]**                                                                                                                                                                                                                                                                                                                                                                                                             | the reduction GEMVs, until the fma tile is fixed                        | its own `Order` bound already passes (plan 23 S5d); a closer order is this plan's S10 gap |
+| Formats                                                                         | Most accurate today, measured                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Reference pick                                                          | Gap                                                                                                                                   |
+| ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Q4_K, Q6_K (`in_f`, `w_off` % 256); Q4_0, Q5_0, Q8_0, Q4_1, Q5_1, IQ4_NL (% 32) | `native_gemm_kq_fma` sums each 32-element run with FMAs from zero and adds the run sums in order, per split-K slice, uncompensated (`Order::BlockedFma`). With its earlier single running sum per slice it measured `7.85e-7` RMS on gemma-3 vs `native_gemv`'s `1.10e-7` (~7.1×; `1.00e-5` vs `8.02e-7`, ~12.5× on Qwen3-0.6B), passed its S5d bound and S7 shadow (`gemma3-1b` `gpu-float-nocoopmat` `4.67e-4` Vulkan1 / `8.62e-5` Vulkan0 vs `4.34e-3`) and reopened the pre-plan-23 `FloatNoCoopmat` `TABLE` gap on gemma-3 (`4.01e-3` Vulkan1 / `2.56e-3` Vulkan0 vs `1.8e-3`); the current order's per-Linear RMS and full gate have not been measured **[R]** | decided in S2; `native_gemv` was closer per op than the single-sum tile | full-gate verdict for the current order; Kahan inf-to-NaN edge closed in S10                                                          |
+| Q5_0, Q8_0, Q4_1, Q5_1, IQ4_NL                                                  | `native_gemv` per row: f32, 32-element partials and a tree, uncompensated **[R]**; assumed as accurate as on Q4_K **[I]**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `native_gemv`                                                           | speed only (the tile has these since [float-lineup](float-lineup.md) S3, off behind `gemm.kq_fma`)                                    |
+| Q5_K, Q3_K, Q2_K, IQ4_XS, other IQ/TQ/fp4                                       | `native_gemv` per row **[R]**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `native_gemv`                                                           | speed only ([float-lineup](float-lineup.md) S5)                                                                                       |
+| F16, BF16, F32 weights                                                          | `native_gemm_fma` keeps one f32 running sum per output over the whole `k` range, the summation that made the contributed K-quant tile 7 to 12 times the GEMV's error; it runs float-weight prefill on every non-coopmat device today, unmeasured **[R]**                                                                                                                                                                                                                                                                                                                                                                                                             | the reduction GEMVs, until the fma tile is fixed                        | its own `Order` bound already passes ([tolerance-by-data-type](tolerance-by-data-type.md) S5d); a closer order is this plan's S10 gap |
 
 ### 1.2 Decode GEMV (m = 1) and MTP verify
 
@@ -159,8 +161,9 @@ GEMVs (`native_gemv_id`, `_id_multi`, `_id_multi_sg`). Decode is f32 through
 twin. With `i8_dot` on, batched expert prefill is int8 on every device, coopmat
 devices included, where the dense Linears run f16. Paged experts, and every
 format but resident Q4_K and Q6_K, get the plain int8 quantizer, not the outlier
-one (`quant_q8.experts_hi`). Gap: speed (no batched f32 expert GEMM, plan 16 S4)
-and the int8 accuracy of batched experts, which no class isolates.
+one (`quant_q8.experts_hi`). Gap: speed (no batched f32 expert GEMM,
+[float-lineup](float-lineup.md) S4) and the int8 accuracy of batched experts,
+which no class isolates.
 
 ### 1.6 DeltaNet
 
@@ -182,12 +185,12 @@ at decode.
 
 ### 1.8 Where no fully accurate kernel exists
 
-| Gap                                                           | What has to be built                                                                                                                                                                  |
-| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Q in f16 in every attention kernel                            | f32-Q builds of `attn_kv`, `attn_partial`, `attn_decode`, `attn_nc_fa`, and an f32-out Q RoPE (new work, not plan 16)                                                                 |
-| `native_gemm_fma` summation                                   | Its own `Order` bound already passes (plan 23 S5d); a closer order is this plan's S10 gap. Plan 23 S10 removed the K-quant tile's Kahan sum as unnecessary against a per-kernel bound |
-| No f64 ranking of decode GEMV variants, attention, norms, MoE | The S2 ranking tests                                                                                                                                                                  |
-| Speed: per-row prefill for most formats, per-row MoE prefill  | Plan 16 S3 to S5, joining the reference only by S12's rule                                                                                                                            |
+| Gap                                                           | What has to be built                                                                                                                                                                                                                                                          |
+| ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Q in f16 in every attention kernel                            | f32-Q builds of `attn_kv`, `attn_partial`, `attn_decode`, `attn_nc_fa`, and an f32-out Q RoPE (new work, not [float-lineup](float-lineup.md))                                                                                                                                 |
+| `native_gemm_fma` summation                                   | Its own `Order` bound already passes ([tolerance-by-data-type](tolerance-by-data-type.md) S5d); a closer order is this plan's S10 gap. [tolerance-by-data-type](tolerance-by-data-type.md) S10 removed the K-quant tile's Kahan sum as unnecessary against a per-kernel bound |
+| No f64 ranking of decode GEMV variants, attention, norms, MoE | The S2 ranking tests                                                                                                                                                                                                                                                          |
+| Speed: per-row prefill for most formats, per-row MoE prefill  | [float-lineup](float-lineup.md) S3 to S5, joining the reference only by S12's rule                                                                                                                                                                                            |
 
 ### 1.9 What the reference needs from a device
 
@@ -211,12 +214,13 @@ backend's real floor.
 2. **Prerequisite:** only a tuning parameter can be both a generic default and a
    row value, so every kernel choice the reference changes must first be a
    parameter. Under the 2026-12-11 owner decision
-   ([plan 10](10-tunable-kernels.md) S13k), `coopmat` and `i8_dot` stay config
-   masks rather than `device.*` tuning parameters; plan 10's S13 converts the
-   config switches into per-route tuning parameters (S13d/S13k's `gemm.mmq`,
-   `mmv_mrow.*`, `mmv_mw.decode_int8@dtype`, and `moe.int8_experts` for int8,
-   plus S13f/S13g's per-tier coopmat switches (true runs the coopmat tier) for
-   prefill GEMM and attention), alongside plan 16's `linear.lineup`.
+   ([tunable-kernels](tunable-kernels.md) S13k), `coopmat` and `i8_dot` stay
+   config masks rather than `device.*` tuning parameters;
+   [tunable-kernels](tunable-kernels.md)'s S13 converts the config switches into
+   per-route tuning parameters (S13d/S13k's `gemm.mmq`, `mmv_mrow.*`,
+   `mmv_mw.decode_int8@dtype`, and `moe.int8_experts` for int8, plus S13f/S13g's
+   per-tier coopmat switches (true runs the coopmat tier) for prefill GEMM and
+   attention), alongside [float-lineup](float-lineup.md)'s `linear.lineup`.
 3. **Relation to the classes:** the reference builds a subset of the
    FloatNoCoopmat run's kernels. It also turns off the f32 GEMV variants and
    `gemm.kq_fma` unless S2 ranks them first, forces the serial DeltaNet, and
@@ -254,7 +258,7 @@ backend's real floor.
 | `raphael-igpu-radv`   | the same iGPU, RADV                                | gemma-3 rows, the kq_fma figures, contributor row `radv-rdna2-integrated-*`                                                            | maintainer, contributor; measured fixture                   |
 | `rx9060xt-radv`       | RX 9060 XT (RDNA4), RADV                           | gfx12 layout readback, RADV `gpu_seam_tolerance` run ([`rdna4-unmeasured`](../backlog/rdna4-unmeasured.md))                            | maintainer, measured fixture                                |
 | `rx9060xt-amdwin`     | the same card, AMD Windows                         | tolerance gate run in `docs/testing/gpu-tolerance/shadow-sweeps.md` ("windows-9060xt-infr: the 2026-11-28/29 bring-up gate runs")      | maintainer, measured fixture                                |
-| `intel-rplu-igpu-anv` | RPL-U Xe-LP iGPU, ANV                              | plan 19, the `intel-xe-lp-anv-integrated-*` rows                                                                                       | maintainer, measured fixture                                |
+| `intel-rplu-igpu-anv` | RPL-U Xe-LP iGPU, ANV                              | `intel-xe-lp-anv-integrated-*` rows ([`intel-igpu-performance`](../backlog/intel-igpu-performance.md))                                 | maintainer, measured fixture                                |
 | `mx550-nvidia`        | MX550 (TU117, no tensor cores), NVIDIA proprietary | `gpu_seam_tolerance` and `infr tune check` runs on the laptop (2026-11-30), [`mx550-float-forward`](../backlog/mx550-float-forward.md) | maintainer, measured fixture                                |
 | `rx580-gcn-radv`      | RX 580, RADV                                       | contributor speed figures, no tolerance run                                                                                            | goes to the reference (decision 3)                          |
 | `intel-arc-a770-anv`  | Arc A770, ANV                                      | code comments, older field figures, no gate run                                                                                        | untested                                                    |
@@ -279,11 +283,13 @@ read what runs, not only the hardware (S4).
 Choices that become rows plus a reference default:
 
 - f16 coopmat prefill GEMM and attention: per-tier coopmat switches (true runs
-  the coopmat tier; plan 10 S13f/S13g), reference false, rows true for both RX
-  7900 XTX classes (`coopmat` itself stays a config mask);
+  the coopmat tier; [tunable-kernels](tunable-kernels.md) S13f/S13g), reference
+  false, rows true for both RX 7900 XTX classes (`coopmat` itself stays a config
+  mask);
 - int8 activation routes (`gemm.mmq`, `mmv_mrow.*`, `mmv_mw.decode_int8@dtype`,
-  `moe.int8_experts`, plan 10 S13d/S13k): reference false, rows true for every
-  maintainer class (`i8_dot` itself stays a config mask);
+  `moe.int8_experts`, [tunable-kernels](tunable-kernels.md) S13d/S13k):
+  reference false, rows true for every maintainer class (`i8_dot` itself stays a
+  config mask);
 - `gemv.kq_fma = !dot_accelerated`, `attn_split.decode_min_chunk` (16 on a
   discrete slow-class device), `mmv_mrow.o4_all_widths = integrated`, the int8
   dtype sets (`mmv_mw.decode_int8@dtype`, which the RDNA4 RADV row
@@ -348,15 +354,17 @@ on a device whose `slow_class` calls it fast. Mitigations:
 1. one warning per backend when no row sets a choice parameter, naming the
    device and pointing at `infr tune check` and `docs/kernel-tuning.md`;
    `infr tune show` adds a `tier: reference | tuned | custom` line;
-2. a documented way to contribute a row (plan 10 S2: `docs/kernel-tuning.md` and
-   a tuning-report issue form), landing as `verified = "contributor"`;
+2. a documented way to contribute a row ([tunable-kernels](tunable-kernels.md)
+   S2: `docs/kernel-tuning.md` and a tuning-report issue form), landing as
+   `verified = "contributor"`;
 3. the opt-in fast profile (decision 2, S13 below);
 4. the watchdog check first (S5).
 
-**S13 of plan 10** comes first for each switch it converts. **Plan 16** is the
-fast Float lineup; its `linear.lineup` takes the generic default `float`, and
-its tiles enter the reference only by S12's rule. Plan 16's "Found on the way"
-bullet that the MoE chunk cap never asks about the int8 dot is stale
+**S13 of [tunable-kernels](tunable-kernels.md)** comes first for each switch it
+converts. **[float-lineup](float-lineup.md)** is the fast Float lineup; its
+`linear.lineup` takes the generic default `float`, and its tiles enter the
+reference only by S12's rule. [float-lineup](float-lineup.md)'s "Found on the
+way" bullet that the MoE chunk cap never asks about the int8 dot is stale
 (`moe_small_m_chunk_cap` checks `!caps.i8_dot` since fe3555b5); S0 fixes it.
 
 ## 5. Slices
@@ -364,19 +372,19 @@ bullet that the MoE chunk cap never asks about the int8 dot is stale
 Each ships alone through coder then reviewer. Until S6 nothing changes behaviour
 on any device; after S6 a tested device changes only where a user setting asks.
 
-| #   | Slice                                                                                                                                                                                                                                                                                                                                     | Verification                                                                                                                                  |
-| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| S2  | `reference_ranking.rs`: f64 host references and every candidate per op (§1.1 to §1.6); figures in `docs/testing/gpu-tolerance.md`, "The reference kernels", per device and driver                                                                                                                                                         | each test seen to fail against a planted worse kernel; run on both GPUs under both AMD drivers and on Intel                                   |
-| S3  | The tier line in `infr tune show` and the startup warning behind a flag still off (coopmat stays a config mask; per-tier coopmat switches (true runs the coopmat tier) come from plan 10 S13f/S13g rather than a `device.coopmat` parameter)                                                                                              | default-and-override test; kernel lists identical on both GPUs; snapshots unchanged except the new tier line                                  |
-| S4  | Safety parameters derive from what runs: `submit.*` and `queue.family`'s rule read whether the coopmat and int8 routes are enabled (the per-tier coopmat switches from S13f/S13g and per-route int8 parameters from S13d/S13k, gated on `matrix_units` / `dot_accelerated`)                                                               | the XTX fixture with the coopmat and int8 routes off gets the slow-class submit values; no fixture's snapshot changes at defaults             |
-| S5  | Watchdog check of the reference on the forced tier: every gated model, a 3B dense, an MoE, full chunk height, the integrated GPU under both drivers                                                                                                                                                                                       | completes without device loss; blocks S6                                                                                                      |
-| S6  | `docs/kernel-tuning.md` and the issue form; rows enabling the per-route int8 tuning parameters (`gemm.mmq`, `mmv_mrow.*`, `mmv_mw.decode_int8@dtype`, `moe.int8_experts` from plan 10 S13d/S13k) for every maintainer class; flip their generic defaults to false; the startup warning on; `gpu-reference` held to the Float rows for now | tested hashes byte-unchanged; untested snapshots move; the whole gate on both GPUs under both drivers with `gpu-reference`; a `Changed` entry |
-| S7  | Rows setting the per-tier coopmat switches (plan 10 S13f/S13g) true for both RX 7900 XTX classes; flip their generic defaults to false; `gpu-reference` held to FloatNoCoopmat where a model has that row                                                                                                                                 | as S6                                                                                                                                         |
-| S8  | Each existing choice parameter in turn (`gemv.kq_fma`, `gemv.variant`, `gemv_rm.enabled`, `gemv_sg.enabled`, `gemv_id_sg.enabled`, `gemm.kq_fma`, `rmsnorm.wide`, `mmv_mrow.o4_all_widths`): rows with today's values, then the flip                                                                                                      | as S6; a flip moves a parameter only to a value S2 measured at least as accurate                                                              |
-| S9  | The same for each S13 conversion as it lands (`attn_nc_fa.enabled`, `attn_split.mrows`, `mla.sg`, `deltanet.*`, the f32 `mrow`, `linear.lineup`)                                                                                                                                                                                          | as S8                                                                                                                                         |
-| S11 | f32-Q attention: f32 Q bindings for the reference attention kernels and an f32-out Q RoPE                                                                                                                                                                                                                                                 | f64 attention test; Reference runs closer than the f16-Q ones on every gated model                                                            |
-| S12 | `PathClass::Reference` with rows for every gated model; the table test; the allow-list kernel test; scoring by the class the backend reports; faster kernels join the reference only by `reference_ranking`                                                                                                                               | planted bugs re-run against the new rows                                                                                                      |
-| S13 | The opt-in fast profile, `kernels.vulkan.tuning.untested = "fast"`                                                                                                                                                                                                                                                                        | on an untested fixture it resolves to today's values (a snapshot per untested fixture under it)                                               |
+| #   | Slice                                                                                                                                                                                                                                                                                                                                                                   | Verification                                                                                                                                  |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| S2  | `reference_ranking.rs`: f64 host references and every candidate per op (§1.1 to §1.6); figures in `docs/testing/gpu-tolerance.md`, "The reference kernels", per device and driver                                                                                                                                                                                       | each test seen to fail against a planted worse kernel; run on both GPUs under both AMD drivers and on Intel                                   |
+| S3  | The tier line in `infr tune show` and the startup warning behind a flag still off (coopmat stays a config mask; per-tier coopmat switches (true runs the coopmat tier) come from [tunable-kernels](tunable-kernels.md) S13f/S13g rather than a `device.coopmat` parameter)                                                                                              | default-and-override test; kernel lists identical on both GPUs; snapshots unchanged except the new tier line                                  |
+| S4  | Safety parameters derive from what runs: `submit.*` and `queue.family`'s rule read whether the coopmat and int8 routes are enabled (the per-tier coopmat switches from S13f/S13g and per-route int8 parameters from S13d/S13k, gated on `matrix_units` / `dot_accelerated`)                                                                                             | the XTX fixture with the coopmat and int8 routes off gets the slow-class submit values; no fixture's snapshot changes at defaults             |
+| S5  | Watchdog check of the reference on the forced tier: every gated model, a 3B dense, an MoE, full chunk height, the integrated GPU under both drivers                                                                                                                                                                                                                     | completes without device loss; blocks S6                                                                                                      |
+| S6  | `docs/kernel-tuning.md` and the issue form; rows enabling the per-route int8 tuning parameters (`gemm.mmq`, `mmv_mrow.*`, `mmv_mw.decode_int8@dtype`, `moe.int8_experts` from [tunable-kernels](tunable-kernels.md) S13d/S13k) for every maintainer class; flip their generic defaults to false; the startup warning on; `gpu-reference` held to the Float rows for now | tested hashes byte-unchanged; untested snapshots move; the whole gate on both GPUs under both drivers with `gpu-reference`; a `Changed` entry |
+| S7  | Rows setting the per-tier coopmat switches ([tunable-kernels](tunable-kernels.md) S13f/S13g) true for both RX 7900 XTX classes; flip their generic defaults to false; `gpu-reference` held to FloatNoCoopmat where a model has that row                                                                                                                                 | as S6                                                                                                                                         |
+| S8  | Each existing choice parameter in turn (`gemv.kq_fma`, `gemv.variant`, `gemv_rm.enabled`, `gemv_sg.enabled`, `gemv_id_sg.enabled`, `gemm.kq_fma`, `rmsnorm.wide`, `mmv_mrow.o4_all_widths`): rows with today's values, then the flip                                                                                                                                    | as S6; a flip moves a parameter only to a value S2 measured at least as accurate                                                              |
+| S9  | The same for each S13 conversion as it lands (`attn_nc_fa.enabled`, `attn_split.mrows`, `mla.sg`, `deltanet.*`, the f32 `mrow`, `linear.lineup`)                                                                                                                                                                                                                        | as S8                                                                                                                                         |
+| S11 | f32-Q attention: f32 Q bindings for the reference attention kernels and an f32-out Q RoPE                                                                                                                                                                                                                                                                               | f64 attention test; Reference runs closer than the f16-Q ones on every gated model                                                            |
+| S12 | `PathClass::Reference` with rows for every gated model; the table test; the allow-list kernel test; scoring by the class the backend reports; faster kernels join the reference only by `reference_ranking`                                                                                                                                                             | planted bugs re-run against the new rows                                                                                                      |
+| S13 | The opt-in fast profile, `kernels.vulkan.tuning.untested = "fast"`                                                                                                                                                                                                                                                                                                      | on an untested fixture it resolves to today's values (a snapshot per untested fixture under it)                                               |
 
 The order keeps three rules: no flip before its rows (rows and flip in one
 commit, tested hashes unmoved); no flip before S4 and S5; no flip to a value S2
@@ -388,7 +396,7 @@ FloatNoCoopmat), so no state mixes int8 and f32.
 
 - Must not change: any value on a tested fixture; the tolerance rows of the
   existing classes; the decode-equals-verify contract; the `wave64.glsl`
-  emulation as the fallback, until plan 10's S17 replaces it with native 64-lane
-  kernels.
+  emulation as the fallback, until [tunable-kernels](tunable-kernels.md)'s S17
+  replaces it with native 64-lane kernels.
 - Non-goals: Metal and CPU (no tuning layer; the CPU is the reference); auto-q8
   KV under memory pressure; lowering the backend's admission floor.

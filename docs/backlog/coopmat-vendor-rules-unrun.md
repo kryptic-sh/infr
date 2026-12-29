@@ -42,5 +42,5 @@ them.
 - That an `AMD_PROPRIETARY` refusal is survivable: it drops the device to the
   non-coopmat ladder, which is a large prefill regression, not a failure. There
   is no force-on knob to override the deny-list; adding one
-  (`INFR_COOPMAT_FORCE` next to `INFR_COOPMAT=0`, in the closed plan 13, not
-  started) is the obvious escape hatch if a real device is misjudged.
+  (`INFR_COOPMAT_FORCE` next to `INFR_COOPMAT=0`, in the closed caps/refusals
+  plan, not started) is the obvious escape hatch if a real device is misjudged.

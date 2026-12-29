@@ -16,4 +16,5 @@ the CPU. No real model has run. To do on a Mac:
 - On a small machine, tell `weight_buf`'s "would exceed the GPU working set"
   (`sc_embT` is cached as f32, about twice its f16 size) from a wrong result.
 
-Its experts run on the host; the device path is plan 39 S14.
+Its experts run on the host; the device path is
+[metal-parity-through-ci](../plan/metal-parity-through-ci.md) S14.

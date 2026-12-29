@@ -22,7 +22,7 @@ card and driver. Loosening it is the owner's decision.
 which moves these bits (the figures are from before): one run at 16k, and one
 with the emulated reference on the deep case (`INFR_TOL_DEEP_EMULATE=1`), which
 says how far this prompt can move at all. The computed limits are one input for
-[plan 23](../plan/23-tolerance-by-data-type.md); they need
+[tolerance-by-data-type](../plan/tolerance-by-data-type.md); they need
 [`emulation-attention-gaps`](emulation-attention-gaps.md) and the int8 order
 under this driver ([`int8-reading-amdwin`](int8-reading-amdwin.md)).
 

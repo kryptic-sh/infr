@@ -2,7 +2,8 @@
 
 2026-11-29.
 
-**Asked for by the owner. Starts after** plan 20's reference path is complete
+**Asked for by the owner. Starts after**
+[reference-kernels](../plan/reference-kernels.md)'s reference path is complete
 (its S12), so each new fast path has a reference to be ranked against.
 
 Survey what each vendor's Vulkan driver exposes, and what llama.cpp and other

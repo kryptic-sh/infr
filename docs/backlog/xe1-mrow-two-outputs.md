@@ -21,4 +21,4 @@ Single-row Q4_K decode takes `gemv.kq_warp` there, so a gain is expected only in
 short turns of 2 to 8 rows. **To do:** the same for the other formats, a
 model-level A/B (`o4_all_widths=false` with `o4_max_in_f=0`), then the tolerance
 rows, since the layout changes the order of the sums
-(`docs/plan/41-gpu-order-emulation.md`). Only then a device row.
+(`docs/plan/gpu-order-emulation.md`). Only then a device row.

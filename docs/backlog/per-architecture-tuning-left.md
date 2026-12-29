@@ -2,25 +2,28 @@
 
 2026-11-17.
 
-**Tag:** vulkan · detection · tuning · **Blocked on:** plan 10's S6 onwards for
-per-kernel pins; measurements for everything else
+**Tag:** vulkan · detection · tuning · **Blocked on:**
+[tunable-kernels](../plan/tunable-kernels.md)'s S6 onwards for per-kernel pins;
+measurements for everything else
 
 The architecture bucket (`caps::DeviceArch`, see
 [`coopmat-vendor-rules-unrun`](coopmat-vendor-rules-unrun.md)) now has a second
-consumer: the tuning table (`crates/infr-vulkan/src/tuning/`, plan 10 S1). A row
-can match `vendor`, `arch`, `driver`, `integrated`, the subgroup range, a
-compute-unit range or PCI ids, and set any HOST or VARIANT parameter for that
-class — split counts, size bands, rows per workgroup, which build runs.
-`infr tune list` names every parameter; `infr tune show` prints which value a
-device runs with and why. What a bucket was meant to buy is therefore
-representable for those values. Still absent:
+consumer: the tuning table (`crates/infr-vulkan/src/tuning/`,
+[tunable-kernels](../plan/tunable-kernels.md) S1). A row can match `vendor`,
+`arch`, `driver`, `integrated`, the subgroup range, a compute-unit range or PCI
+ids, and set any HOST or VARIANT parameter for that class — split counts, size
+bands, rows per workgroup, which build runs. `infr tune list` names every
+parameter; `infr tune show` prints which value a device runs with and why. What
+a bucket was meant to buy is therefore representable for those values. Still
+absent:
 
 - **A per-kernel subgroup width.** Only the dense subgroup GEMV has a width of
   its own (`gemv_sg.width`, on the spec-constant mechanism); the curated decode
   family shares `device.sg_pref`, and every other subgroup kernel pins 32,
   `MLA_SG_WIDTH` (reported as `mla.sg_width`, fixed) or the driver's choice.
   Each conversion adds its width, which is the per-architecture table upstream
-  has (`gpu_pipeline_configs`). Queued: plan 10, "Every subgroup width".
+  has (`gpu_pipeline_configs`). Queued:
+  [tunable-kernels](../plan/tunable-kernels.md), "Every subgroup width".
 - **One threshold not yet migrated:** `MMV_MIN_ELEMS` in `adapter/choose.rs` (48
   Mi weight elements, the size gate of the m>=3 small-m prefill mrow path, below
   which the int8 GEMV's extra `quant_q8` dispatch costs more than the kernel

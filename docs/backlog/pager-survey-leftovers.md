@@ -2,8 +2,9 @@
 
 2026-11-13.
 
-Findings of the 2026-11-13 pager survey (the closed plan 06) that are not fixed,
-each re-read at its site on 2026-11-13; what is inference is said.
+Findings of the 2026-11-13 pager survey (the closed pager-eviction plan) that
+are not fixed, each re-read at its site on 2026-11-13; what is inference is
+said.
 
 - **Split-path ids are not deduplicated.** On a small-m `MoeFfn` with an absent
   expert, `execute_paged_moe` (`adapter/paged_moe.rs`) downloads the router's

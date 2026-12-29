@@ -34,7 +34,8 @@ Routed-expert (MoE) models:
 - **The CPU production path is far from the reference on both MoE models**
   (forced: 1003 and 1135 selections differ). Next: rerun `cpu_act_quant`'s
   `per_position_against_the_reference` with the router and expert banks
-  simulated (`ActEmu::Candidate` reaches them since plan 23 S3b), then decide
+  simulated (`ActEmu::Candidate` reaches them since
+  [tolerance-by-data-type](../plan/tolerance-by-data-type.md) S3b), then decide
   the CPU block size with its speed measured.
 - **The routing near tie has no rule for a model that never selects
   differently.** `synthetic-mla`'s is decided: the smallest value that is still
@@ -154,7 +155,8 @@ Other:
   the 240 MB ERNIE-4.5-0.3B and the synthetic MoE cases with the real MoE
   models. `test(moe)` alone would keep the real ones out and let the small ERNIE
   cases back in. Not changed: the filter is the record of what was run.
-- **Tests still to convert** are in [plan 60](../plan/60-retire-exact-tests.md);
+- **Tests still to convert** are in
+  [retire-exact-tests](../plan/retire-exact-tests.md);
   `gpu_seam_matches_cpu_gemma3` waits for the emulated gate, not for a Windows
   run against the rows.
 - **Owed on the Windows box:** the `gpu_seam_tolerance_*` tests on both GPUs

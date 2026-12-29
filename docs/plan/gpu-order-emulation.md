@@ -1,4 +1,4 @@
-# 41 — GPU-order emulation: the emulated reference sums in the GPU's own orders
+# GPU-order emulation: the emulated reference sums in the GPU's own orders
 
 **Status:** in progress; D1 to D3 decided by the owner 2026-12-21 (the
 recommendations). The plan itself is the owner's decision of 2026-12-20, option
@@ -478,12 +478,13 @@ depends on the build and, in some builds, on the output column
   Driver parts are one per device class and driver we run. A driver update can
   change contraction or a subgroup tree with no code change, which only the
   per-kernel tests see (D3).
-- **Out of scope.** Metal, which records no precision (plan 39 S8); devices
-  nobody here has, which keep the `SumOrder` floor; FP8, refused by the
-  emulation today; the quantized-KV classes, which take no floor for their own
-  reason ([`kv8-order-floor`](../backlog/kv8-order-floor.md)); the MoE expert
-  GEMMs, the router, MLA, DeltaNet and the indexer until an inventory names
-  them; the 12-row prefill mixing finding in
+- **Out of scope.** Metal, which records no precision
+  ([metal-parity-through-ci](metal-parity-through-ci.md) S8); devices nobody
+  here has, which keep the `SumOrder` floor; FP8, refused by the emulation
+  today; the quantized-KV classes, which take no floor for their own reason
+  ([`kv8-order-floor`](../backlog/kv8-order-floor.md)); the MoE expert GEMMs,
+  the router, MLA, DeltaNet and the indexer until an inventory names them; the
+  12-row prefill mixing finding in
   [`int8-floor-lane-layouts`](../backlog/int8-floor-lane-layouts.md) as a
   kernel-choice question (S0c and S3 model whatever runs, they do not change
   what runs); and pinning the GPU's order to the CPU's (declined by the owner,

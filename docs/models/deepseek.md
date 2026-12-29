@@ -256,8 +256,8 @@ stage 0.
 
 Done: `Pager` keeps its state by slot with recency as a linked list, so a miss
 walks from the cold end past the protected blocks only, instead of scanning
-every resident block (the closed plan 06, step 2, which had the measurements at
-V4-Flash-scale pool sizes).
+every resident block (the closed pager-eviction plan, step 2, which had the
+measurements at V4-Flash-scale pool sizes).
 
 ## Stage 1 — `deepseek` (V1)
 

@@ -42,8 +42,8 @@ const REPLAY_PREPARE_ATTEMPTS: usize = 4;
 /// nothing while every block has a slot (there is no victim to choose), and the counters say what
 /// they cover (`DensePagerSession::print_stats_if_enabled`).
 ///
-/// `aliases` is the resident replacement map the caller holds for the whole recording and replay
-/// (plan 14, slice D): the recording resolves each promoted expert bank through it and carries its
+/// `aliases` is the resident replacement map the caller holds for the whole recording and replay:
+/// the recording resolves each promoted expert bank through it and carries its
 /// revision, so a recording from another revision is refused by `replays` and dropped.
 pub(super) fn current_replay<'a>(
     be_: &'a VulkanBackend,
@@ -252,7 +252,7 @@ thread_local! {
 /// `_dyn` (params-driven) kernels for the pos-dependent ops. Only called for a [`decode_eligible`]
 /// graph.
 ///
-/// `aliases` is the resident replacement map for promoted paged expert banks (plan 14, slice D).
+/// `aliases` is the resident replacement map for promoted paged expert banks.
 /// The recording bakes the buffers it resolves, so it takes the map — and stamps its
 /// [`WeightAliases::revision`] into the recording — under the caller's read lock; a later install
 /// moves the revision and `replays` refuses the tape. `None` when no alias exists, which is every
@@ -403,7 +403,7 @@ fn record_decode_replay(
                 segments.push(old.end_segment().map_err(|e| be(e.to_string()))?);
             }
             let wsub = streamed_addr(op)?;
-            // A promoted paged expert bank (plan 14, slice D) resolves through `aliases` here
+            // A promoted paged expert bank resolves through `aliases` here
             // exactly as the static arm does, so a recording made after the pager retires reads
             // the resident bank rather than the small placeholder.
             if lower_e2b_gate(

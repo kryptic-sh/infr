@@ -3,8 +3,8 @@
 2026-11-27.
 
 **Kind:** performance work, in progress. The Intel iGPU correctness slices and
-tuning rows (the former plan 19, closed 2026-12-08) are done, so nothing blocks
-it.
+tuning rows (from the closed Intel iGPU work, 2026-12-08) are done, so nothing
+blocks it.
 
 The tuning rows are existing parameters set to measured values; the chunk height
 and split-K were swept on this class and have nothing to tune (split-K's
@@ -31,28 +31,29 @@ rule in AGENTS.md: output unchanged or no further from the CPU reference.
 
   The table is in `perf/devices/xe1-anv.md`.
 
-  What it says: the int8 dot (plan 19 S2b) is the largest lever. With it, infr's
-  decode is level with llama.cpp on Qwen3 and Llama and behind on gemma-3, and
-  prefill is still 2.2x to 3.5x behind. Without it, prefill is 33x to 49x behind
-  and decode 1.5x to 2.2x. So after S2b lands, the prefill GEMM tier on a device
-  with dp4a and no cooperative matrix is the next target; llama.cpp's banner
-  reads `int dot: 1 | matrix cores: none` on this device, the same tier. Since
-  then the two-code row (`intel-xe-lp-anv-integrated-mmq-lo`) is in: across its
-  two windows, pp512 79.21 to 81.38 t/s on Qwen3-1.7B, 114.61 to 116.27 on
-  Llama-3.2-1B and 247.13 to 251.17 on gemma-3-1b, tg128 15.2 to 16.6, 20.1 to
-  21.7 and 16.5 to 17.4 (the row's source and its CHANGELOG entry). Those were
-  not taken in the same window as llama.cpp, so they place infr roughly, not
-  exactly: prefill about 3x to 6.5x behind, decode about level on Qwen3 and
-  Llama and about 1.2x behind on gemma-3. Not checked: how close llama.cpp's
-  output is to the CPU reference here, so this compares speed only. Then the
-  K-quant prefill GEMMs moved off the dp4a tile
-  (`intel-xe-lp-anv-integrated-no-dp4a-kq`, 2026-11-29): the rows are in
-  `perf/devices/xe1-anv.md`, still on two codes, tg128 unchanged (the row's
-  source). The device page has `pp512@d0` at 0.888x on Qwen3-0.6B (2026-12-28),
-  0.671x on Qwen3-1.7B and 0.816x on gemma-3-1b (2026-12-05); Llama-3.2-1B was
-  not re-measured (about 1.7x behind, rough, 2026-11-29). Where prefill time
-  goes is unmeasured (the one profile had the dp4a tile on): profile with the
-  row on (`--set prof.ops=true --set prof.op_shapes=true` on `infr bench`).
+  What it says: the int8 dot (the closed Intel iGPU work, S2b) is the largest
+  lever. With it, infr's decode is level with llama.cpp on Qwen3 and Llama and
+  behind on gemma-3, and prefill is still 2.2x to 3.5x behind. Without it,
+  prefill is 33x to 49x behind and decode 1.5x to 2.2x. So after S2b lands, the
+  prefill GEMM tier on a device with dp4a and no cooperative matrix is the next
+  target; llama.cpp's banner reads `int dot: 1 | matrix cores: none` on this
+  device, the same tier. Since then the two-code row
+  (`intel-xe-lp-anv-integrated-mmq-lo`) is in: across its two windows, pp512
+  79.21 to 81.38 t/s on Qwen3-1.7B, 114.61 to 116.27 on Llama-3.2-1B and 247.13
+  to 251.17 on gemma-3-1b, tg128 15.2 to 16.6, 20.1 to 21.7 and 16.5 to 17.4
+  (the row's source and its CHANGELOG entry). Those were not taken in the same
+  window as llama.cpp, so they place infr roughly, not exactly: prefill about 3x
+  to 6.5x behind, decode about level on Qwen3 and Llama and about 1.2x behind on
+  gemma-3. Not checked: how close llama.cpp's output is to the CPU reference
+  here, so this compares speed only. Then the K-quant prefill GEMMs moved off
+  the dp4a tile (`intel-xe-lp-anv-integrated-no-dp4a-kq`, 2026-11-29): the rows
+  are in `perf/devices/xe1-anv.md`, still on two codes, tg128 unchanged (the
+  row's source). The device page has `pp512@d0` at 0.888x on Qwen3-0.6B
+  (2026-12-28), 0.671x on Qwen3-1.7B and 0.816x on gemma-3-1b (2026-12-05);
+  Llama-3.2-1B was not re-measured (about 1.7x behind, rough, 2026-11-29). Where
+  prefill time goes is unmeasured (the one profile had the dp4a tile on):
+  profile with the row on (`--set prof.ops=true --set prof.op_shapes=true` on
+  `infr bench`).
 
 - **Subgroup widths.** Xe-LP's subgroup range is 8 to 32 and `device.sg_pref`
   resolves to 16 on it. Kernels that pin 32 run SIMD32 on Intel, which can cost
@@ -82,12 +83,13 @@ rule in AGENTS.md: output unchanged or no further from the CPU reference.
   Measure what the Intel part tolerates before raising the chunk height, which
   is where prefill speed on an iGPU comes from.
 - **The core count.** `0xa721` reports `cores:?`, and no Vulkan property or
-  llama.cpp table gives it (plan 19 S4). The fallback decides two rules here,
-  the 128-row integrated prefill chunk and the 16 GFLOP/s `submit.prior_gflops`,
-  which S5 tunes directly. The one source left is the kernel driver: the i915/xe
-  topology query (a raw ioctl, Linux-only, outside `caps.rs`). That would be a
-  new mechanism, the owner's call. The CPU model is not a source, because the
-  i5-1335U and the i7-1355U share the id at 80 and 96 EU.
+  llama.cpp table gives it (the closed Intel iGPU work, S4). The fallback
+  decides two rules here, the 128-row integrated prefill chunk and the 16
+  GFLOP/s `submit.prior_gflops`, which S5 tunes directly. The one source left is
+  the kernel driver: the i915/xe topology query (a raw ioctl, Linux-only,
+  outside `caps.rs`). That would be a new mechanism, the owner's call. The CPU
+  model is not a source, because the i5-1335U and the i7-1355U share the id at
+  80 and 96 EU.
 - **Two defaults never A/B'd on an integrated GPU.** The wide rmsnorm runs 1024
   threads, which lost to 256 on Apple (pull request 68), and `kv.inline_decode`
   is off, measured only on the RX 7900 XTX.

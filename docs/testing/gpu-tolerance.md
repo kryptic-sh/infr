@@ -3,10 +3,10 @@
 The CPU backend gives the same bits on every system, tier, thread count and
 prefill chunk height ([`internals/math.md`](../internals/math.md)), so it is the
 one reference every GPU is held to. GPU kernels do not reproduce its bits, and
-become tunable per device ([plan 10](../plan/10-tunable-kernels.md)), so the
-check is a tolerance. This page says how the comparison is made, what it can and
-cannot see, and where the tolerances came from. The values themselves live in
-one place, `infr_llama::tolerance::table::TABLE`
+become tunable per device ([tunable-kernels](../plan/tunable-kernels.md)), so
+the check is a tolerance. This page says how the comparison is made, what it can
+and cannot see, and where the tolerances came from. The values themselves live
+in one place, `infr_llama::tolerance::table::TABLE`
 (`crates/infr-llama/src/tolerance/table/table_rows.rs`, re-exported from
 `crates/infr-llama/src/tolerance/table.rs`); this page does not repeat them.
 
@@ -1048,10 +1048,12 @@ per-model table at 448eb90a, and the current `t(...)` form is present since
   out). So the miss is the f16-operand class's spread, as the diagnosis above
   says, now shown on main and tied to one commit. The same mechanism tipped a
   near tie in EXL3 Qwen3's `gpu-ub32` prefill on the RX 9060 XT under AMD
-  Windows, until plan 31 S7d-3 moved that prefill off the coopmat warp GEMM.
-- **Resolution unchanged:** plan 23's S7 shadow gate (the f16-operand tier
-  judged against the emulated reference). The row is not widened, and 8e0a650a
-  is not reverted: it fixed a real RoPE error on Mesa ANV.
+  Windows, until [model-formats](../plan/model-formats.md) S7d-3 moved that
+  prefill off the coopmat warp GEMM.
+- **Resolution unchanged:**
+  [tolerance-by-data-type](../plan/tolerance-by-data-type.md)'s S7 shadow gate
+  (the f16-operand tier judged against the emulated reference). The row is not
+  widened, and 8e0a650a is not reverted: it fixed a real RoPE error on Mesa ANV.
 - Passing on `cbc06bf3`, same row: the RX 9060 XT (RADV) at 4.118115e-5 at
   position 155, and the Ryzen 5 7600 iGPU (RADV) at 7.243988e-6 at position 159.
 
@@ -1318,9 +1320,10 @@ cross-device bytes. The logits tail's binary (`logits_tail`) left the filter on
 2026-12-09: its two checks moved to the per-kernel harness (the `softcap` and
 `argmax` families of `kernel_precision`, which `kind(lib)` selects), and what is
 left of it is its timing bench. `binary(nc_gemm_parity)` was added on 2026-11-27
-for the prefill GEMM tiles' parity and determinism tests (the pre-plan-23
+for the prefill GEMM tiles' parity and determinism tests (the earlier
 Kahan-enforcement tests `nc_kq_fma_gemm_is_as_accurate_as_the_gemv` and
-`nc_kq_fma_splitk_is_as_accurate_as_the_gemv` were replaced in plan 23 S10 by
+`nc_kq_fma_splitk_is_as_accurate_as_the_gemv` were replaced in
+[tolerance-by-data-type](../plan/tolerance-by-data-type.md) S10 by
 `kernel_precision::kq_fma_gemm_matches_its_emulation`, which `kind(lib)`
 selects). A test that opens its backend through `infr_testkit::gpu_or_skip`
 skips, printing why, when no Vulkan device opens; with `INFR_DEV` set, as in
@@ -1970,8 +1973,8 @@ Nothing ties a row to its file's contents beyond that
 ([`tolerance-rows-by-content`](../backlog/tolerance-rows-by-content.md)).
 
 **`--against cpu-reference`** is the default and the only value; another is a
-usage error. The op-level families that the bit-identity phase (plan 11, last
-present at `90540239`) first named for this command are not in it: they are test
+usage error. The op-level families that the CPU bit-identity plan (last present
+at `90540239`) first named for this command are not in it: they are test
 binaries of `infr-vulkan`, which a shipped binary does not carry.
 
 **Output.** stdout has the row and the file, then per configuration and phase

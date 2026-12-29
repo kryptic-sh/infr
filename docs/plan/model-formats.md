@@ -1,4 +1,4 @@
-# 31 — Model formats beyond GGUF
+# Model formats beyond GGUF
 
 **Status:** built: unquantised safetensors directories for `qwen2`, `qwen3` and
 `lfm3` (S1, S2a, S2b), and EXL3 on the CPU and Vulkan (S7a to S7d-3):
@@ -11,8 +11,8 @@ for other formats too (2026-12-06), beside safetensors and EXL3 (2026-11-26).
 Models infr is asked to run increasingly ship without a GGUF, or with one only
 from a third party:
 
-- **Bonsai Image** (plan 30): diffusers FP16 safetensors, MLX 1- and 2-bit
-  packs, gemlite INT1 / INT2 packs.
+- **Bonsai Image** ([image-generation](image-generation.md)): diffusers FP16
+  safetensors, MLX 1- and 2-bit packs, gemlite INT1 / INT2 packs.
 - **Qwen3.8:** `Qwen/Qwen3.8-27B-FP8` and `Qwen3.8-Flash-Next-FP8` are FP8
   safetensors; `lmstudio-community` and `mlx-community` publish MLX 4- to 8-bit
   packs.
@@ -139,8 +139,8 @@ lands.
        d16384; the figures are in `docs/kernel-tuning.md`, `exl3.native`).
 
    - **S7e, Metal**, held to the same CPU reference. The diffusers directory and
-     the stable-diffusion.cpp layout belong to plan 30. They build on S1's
-     container.
+     the stable-diffusion.cpp layout belong to
+     [image-generation](image-generation.md). They build on S1's container.
 
 ## When it is done
 

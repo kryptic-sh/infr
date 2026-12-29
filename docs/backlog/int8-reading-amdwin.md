@@ -2,8 +2,9 @@
 
 2026-12-23.
 
-**Tag:** tolerance · plan 41 S6 (windows-9060xt-infr). S6 covers this driver;
-what is open is extending it with the per-build and per-column work below.
+**Tag:** tolerance · [gpu-order-emulation](../plan/gpu-order-emulation.md) S6
+(windows-9060xt-infr). S6 covers this driver; what is open is extending it with
+the per-build and per-column work below.
 
 The int8 GEMVs were measured under AMD Windows 26.11.2 on the RX 9060 XT (RDNA4)
 and a Raphael iGPU (RDNA2); the figures are in

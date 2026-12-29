@@ -2,7 +2,8 @@
 
 2026-12-06.
 
-**Kind:** coverage gaps, recorded so plan 23 S5 picks them up.
+**Kind:** coverage gaps, recorded so
+[tolerance-by-data-type](../plan/tolerance-by-data-type.md) S5 picks them up.
 
 - **The buffer check sees only the roundings a reader must name**
   (`Precision::accepts`, `Precision::needs`): int8 codes and their quantizer,
@@ -33,7 +34,8 @@
   wrong constant, a wrong `KvRead`, a rebinding), not code written to get past
   it; a method that calls `kv_inline` with `None` for a dequant build, for one,
   passes it. Cross-checking each dispatch's declared KV read against the kernel
-  actually bound, at run time, is plan 23 S5's job.
+  actually bound, at run time, is
+  [tolerance-by-data-type](../plan/tolerance-by-data-type.md) S5's job.
 - **The per-forward emulation has run on the RX 7900 XTX (Mesa RADV), and on the
   Raphael iGPU and the RX 9060 XT (Mesa RADV and the AMD Windows driver) only.**
   How it works: `docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The

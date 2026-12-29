@@ -1,4 +1,4 @@
-// The shape parameters the host sets at pipeline creation by specialization constant (plan 10).
+// The shape parameters the host sets at pipeline creation by specialization constant.
 // One SPIR-V module serves every value; `src/spec.rs` supplies every constant declared here.
 //
 // The kernel includes this after `wave64.glsl`, having defined `P_SG_DEFAULT` and, if it reads

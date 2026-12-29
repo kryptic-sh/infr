@@ -21,23 +21,25 @@ Treat these checkouts as the source of truth over any summary in these docs.
   the gitignored `ref/` directory
   (`git clone --depth 1 https://github.com/huggingface/transformers ref/transformers`).
   The reference for Hugging Face safetensors directories (`config.json`,
-  tokenizers, chat templates) and the FP8 / GPTQ / AWQ encodings (plan 31).
+  tokenizers, chat templates) and the FP8 / GPTQ / AWQ encodings
+  ([model-formats](../plan/model-formats.md)).
 - **`ref/diffusers`** — Hugging Face Diffusers (Apache-2.0)
   (`git clone --depth 1 https://github.com/huggingface/diffusers ref/diffusers`).
-  The reference for diffusion pipelines, FLUX.2 Klein / Bonsai Image first (plan
-  30).
+  The reference for diffusion pipelines, FLUX.2 Klein / Bonsai Image first
+  ([image-generation](../plan/image-generation.md)).
 - **`ref/mlx`** and **`ref/mlx-lm`** — Apple's MLX and its LLM package (MIT)
   (`git clone --depth 1 https://github.com/ml-explore/mlx ref/mlx`,
   `git clone --depth 1 https://github.com/ml-explore/mlx-lm ref/mlx-lm`). The
-  reference for MLX quantized packs (plan 31).
+  reference for MLX quantized packs ([model-formats](../plan/model-formats.md)).
 - **`ref/exllamav3`** — ExLlamaV3 (MIT)
   (`git clone --depth 1 https://github.com/turboderp-org/exllamav3 ref/exllamav3`).
-  The reference for the EXL3 format (plan 31), which llama.cpp does not read.
+  The reference for the EXL3 format ([model-formats](../plan/model-formats.md)),
+  which llama.cpp does not read.
 - **`ref/stable-diffusion.cpp`** — stable-diffusion.cpp (MIT)
   (`git clone --depth 1 https://github.com/leejet/stable-diffusion.cpp ref/stable-diffusion.cpp`).
-  The reference for FLUX GGUF tensor layouts and a C++ diffusion baseline (plan
-  30); its Vulkan build is the same-hardware speed baseline for image
-  generation, as llama.cpp's is for text.
+  The reference for FLUX GGUF tensor layouts and a C++ diffusion baseline
+  ([image-generation](../plan/image-generation.md)); its Vulkan build is the
+  same-hardware speed baseline for image generation, as llama.cpp's is for text.
 - **`ref/.venv`** — the Python environment that runs the references above as
   oracles (outputs to compare against, never a dependency of infr), created from
   PyPI and PyTorch's own index only: `python -m venv ref/.venv`, then with
@@ -94,11 +96,12 @@ Treat these checkouts as the source of truth over any summary in these docs.
   `gatr job`, one GPU job at a time. It writes `<stem>.bin` (last-row f32
   logits), `<stem>-tokens.bin` (u32 ids) and `<stem>.json` (provenance), the
   files `llama_cpp_last_row_against_the_reference` reads. Dumps are not tracked;
-  plan 31 S7a records what is needed to regenerate and check one.
-  `scripts/exl3_dump_tensors.py` dumps single reconstructed tensors (layer
-  linears and a few head column blocks) from the same environment, for plan 31
-  S7b-2's dequant test: run it the same way, then point `INFR_EXL3_TENSOR_DUMP`
-  at its output directory. It records whether ExLlamaV3's CUDA reconstruct and
+  [model-formats](../plan/model-formats.md) S7a records what is needed to
+  regenerate and check one. `scripts/exl3_dump_tensors.py` dumps single
+  reconstructed tensors (layer linears and a few head column blocks) from the
+  same environment, for [model-formats](../plan/model-formats.md) S7b-2's
+  dequant test: run it the same way, then point `INFR_EXL3_TENSOR_DUMP` at its
+  output directory. It records whether ExLlamaV3's CUDA reconstruct and
   `tests/testlib/trellis.py` agree bit for bit.
 - **The DiffusionGemma fork of llama.cpp** (llama.cpp PR #24423, the author's
   checkout; not under `ref/`) — which never merged upstream. Its

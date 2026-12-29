@@ -20,9 +20,9 @@ verification and what phases 0-3 delivered. What is left:
   `weight_qui`'s `native_kern` table reads the bound buffer directly
   (`docs/internals/disk-streaming.md` still says Q4_K/Q6_K for that arm; the
   table is wider now). Streaming is a standing project goal, and this is its
-  Metal half; plan 39 lists it under "Blocked on a Mac". The options and their
-  trade-off are written out in the plan's §7 as an open question for the user —
-  do not re-derive them.
+  Metal half; [metal-parity-through-ci](../plan/metal-parity-through-ci.md)
+  lists it under "Blocked on a Mac". The options and their trade-off are written
+  out in the plan's §7 as an open question for the user — do not re-derive them.
 - **Prefetch is deprioritized.** It is still unbuilt on every backend
   (`HostPager::pin` reads synchronously, and on Vulkan under the dense/MoE
   session mutex). The tier is I/O-bound by orders of magnitude, so hiding a read

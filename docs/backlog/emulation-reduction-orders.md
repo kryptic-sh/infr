@@ -2,10 +2,12 @@
 
 2026-12-12.
 
-**Tag:** tolerance · accuracy · plan 23 · **Blocked on:** nothing (a later
-fidelity slice; the S9 per-row floor it follows has landed; owner, 2026-12-12)
+**Tag:** tolerance · accuracy ·
+[tolerance-by-data-type](../plan/tolerance-by-data-type.md) · **Blocked on:**
+nothing (a later fidelity slice; the S9 per-row floor it follows has landed;
+owner, 2026-12-12)
 
-Planned in `docs/plan/41-gpu-order-emulation.md`.
+Planned in `docs/plan/gpu-order-emulation.md`.
 
 The emulated reference rounds what each kernel declares but sums in the CPU's
 order (`attn_emu.rs`, "Not reproduced"), the int8 GEMVs' dense Linears on RADV

@@ -1,12 +1,12 @@
 # Vulkan memory placement and upload mode: what the GPU reads, and how fast
 
-Plan 25 ([vulkan-memory.md](../internals/vulkan-memory.md)) makes where a buffer
-lives (placement: `device_local` or `system`) and how its bytes get there
-(upload mode: `direct` or `staged`) two tuning parameters, chosen per device and
-driver from measurement. This page is that measurement (S0) for the AMD Windows
-driver, RADV, Mesa ANV (Intel) and the NVIDIA proprietary driver. The question
-it answers first: **on an integrated GPU, can kernels read weights from system
-memory as fast as from today's device-local buffers?**
+Memory-path selection ([vulkan-memory.md](../internals/vulkan-memory.md)) makes
+where a buffer lives (placement: `device_local` or `system`) and how its bytes
+get there (upload mode: `direct` or `staged`) two tuning parameters, chosen per
+device and driver from measurement. This page is that measurement (S0) for the
+AMD Windows driver, RADV, Mesa ANV (Intel) and the NVIDIA proprietary driver.
+The question it answers first: **on an integrated GPU, can kernels read weights
+from system memory as fast as from today's device-local buffers?**
 
 **No, not under the AMD Windows driver on the Raphael iGPU.** The int8 decode
 GEMV, which a model's decode takes there, is 2.0 to 3.4 times slower reading
@@ -139,7 +139,7 @@ What this says for the iGPU under this driver:
   MiB, 20 times) came back right 20 of 20 in this run, in line with that entry's
   note that some allocation orders pass; the probe did not reproduce it.
 
-**Recorded 2026-12-01 (`ea994aad`; the plan 25 S1 clause 2026-12-02,
+**Recorded 2026-12-01 (`ea994aad`; the Readback-move clause 2026-12-02,
 `138ae757`), under gpu-allocator, before the heapr pool, for
 [`igpu-staged-upload-corrupt`](../backlog/igpu-staged-upload-corrupt.md):** the
 causes ruled out for the wrong 40 MiB `Backend::upload` round trips on this
@@ -147,10 +147,10 @@ iGPU.
 
 - **Ruled out:** non-coherent memory (every host-visible type here is coherent),
   a missing host barrier (adding one at the end of `one_shot` changed nothing;
-  plan 25 S1 now ends every waited command buffer with one, which does not touch
-  the upload side this corrupts), timing between allocation and upload, the
-  pipeline cache, and any kernel. Some allocation and free orders pass 30 of 30;
-  the sequence that triggers it was not pinned down.
+  the Readback move now ends every waited command buffer with one, which does
+  not touch the upload side this corrupts), timing between allocation and
+  upload, the pipeline cache, and any kernel. Some allocation and free orders
+  pass 30 of 30; the sequence that triggers it was not pinned down.
 
 **Recorded 2026-12-22 on infr-windows-9060xt** (Ryzen 5 7600 Raphael, a 512 MiB
 carve-out, and the RX 9060 XT; AMD Windows driver 26.11.2), for the move to
@@ -179,8 +179,8 @@ within 8% except one f32 row (15%).
 
 **Resizable BAR is on.** Type 2 (`DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT`)
 sits on heap 1, the 23.98 GiB VRAM heap itself; there is no separate 256 MiB
-heap. The rule the probe prints, and the one plan 25's `MemoryPlan` would read
-when the device opens (from `vkGetPhysicalDeviceMemoryProperties`, as
+heap. The rule the probe prints, and the one `MemoryPlan` would read when the
+device opens (from `vkGetPhysicalDeviceMemoryProperties`, as
 `VulkanBackend::new_with` already reads it for `probe_uma_overflow_type`): a
 device-local host-visible type whose heap is as large as the largest
 device-local heap means the CPU can write all of VRAM. Because of it, the pool's
@@ -215,8 +215,8 @@ trip came back right 20 of 20.
   allocation order. Not explained; it does not touch the int8 path decode takes
   here ([`uma-probe-left`](../backlog/uma-probe-left.md)).
 - **System memory over PCIe** reads at 28.5 GB/s, as expected for a discrete
-  card; `system` is not a placement for a discrete GPU's weights (plan 25 keeps
-  it to integrated GPUs; the KV overflow and host tier use it knowingly).
+  card; `system` is not a placement for a discrete GPU's weights (it is kept to
+  integrated GPUs; the KV overflow and host tier use it knowingly).
 
 ## Raphael iGPU, RADV
 
@@ -297,7 +297,7 @@ It has two limits on this box:
   a `system` default caps the weights it can hold. The heap sizes follow the RAM
   and the carveout; [`docs/backends/igpu.md`](../backends/igpu.md)'s table came
   from another configuration.
-- **No zero copy.** Importing a file mapping, which plan 25 S5's zero-copy load
+- **No zero copy.** Importing a file mapping, which the zero-copy load design
   needs, is refused under RADV, both read-only and copy-on-write. Only an
   anonymous allocation imports, and that is 3 to 14% slower.
 
@@ -403,7 +403,7 @@ records the loss; `HOST_MAPPED_FOREIGN_MEMORY` is refused with
 `ERROR_INVALID_EXTERNAL_HANDLE`. The copy-on-write mapping imports and reads
 correctly.
 
-What it means for plan 25 here:
+What it means for memory-path selection here:
 
 - **Placement:** nothing to choose. Every arm, imported memory included, reads
   at 21 to 22 GB/s, and every f32 GEMV is within 1% of the reference.
@@ -468,7 +468,7 @@ Two arms were skipped:
   `vkGetMemoryHostPointerPropertiesEXT`. Anonymous memory imports into types 3
   and 4.
 
-What it means for plan 25 here:
+What it means for memory-path selection here:
 
 - **Placement:** system memory is read over PCIe at 6.1 GB/s against 68 to 89
   GB/s from VRAM. The int8 GEMVs are 14.6 to 17.0 times slower and the f32 ones
@@ -478,8 +478,7 @@ What it means for plan 25 here:
   staging ring takes 128 MiB of it, so a `direct` buffer gets the rest at most,
   about 118 MiB, less any `Staging` buffers. Today's ring fills at 5.03 GB/s;
   moved to system memory (`device_local/staged`), 3.94. A production `direct` on
-  a card like this must check the window's room, as plan 25 says, and fall back
-  to `staged`.
+  a card like this must check the window's room and fall back to `staged`.
 - **Zero copy:** no file mapping imports under this driver.
 
 ## What each arm needs to be a selectable path
@@ -493,9 +492,9 @@ What it means for plan 25 here:
 
 ## Paging and budgets, per arm
 
-Plan 25 requires every mode to keep the MoE pager, dense streaming, layer-major
-prefill, the host tier and the KV overflow working, and charged to the heap the
-budgets read.
+Memory-path selection requires every mode to keep the MoE pager, dense
+streaming, layer-major prefill, the host tier and the KV overflow working, and
+charged to the heap the budgets read.
 
 - `device_local/staged_today` and `staged`: a ring slot is reused only after its
   own fence (`upload_staged_ring` waits on it), whichever memory the slot is in.
@@ -513,12 +512,11 @@ budgets read.
 - `system/*`: on an integrated GPU the budget (`vram_info`) already counts every
   heap, so the fit sees the system heap (heap 1 under the AMD Windows driver,
   heap 0 under RADV); the pager and dense streaming have nothing to move and
-  should turn themselves off, as plan 25 says. The imported arms are charged to
-  nothing today (`Backing::External` is outside the accounting); an import
-  placement has to charge the heap of its memory type, or none, by a rule S2
-  decides.
+  should turn themselves off. The imported arms are charged to nothing today
+  (`Backing::External` is outside the accounting); an import placement has to
+  charge the heap of its memory type, or none, by a rule S2 decides.
 
-Decided 2026-12-01, when plan 25 S1 moved the host-read buffers to `Readback`:
+Decided 2026-12-01, when the host-read buffers moved to `Readback`:
 
 **Kept `Staging` on purpose:** the paged MoE router ids (`moe_paged_ids` in
 `execute_paged_moe`: the layer's bucket and expert-GEMV kernels read them on the
@@ -859,8 +857,8 @@ What it shows:
 
 - **Other RADV integrated GPUs.** RADV on the Ryzen 5 7600's Raphael iGPU was
   measured ("Raphael iGPU, RADV", "Memory placement and upload mode", above):
-  there `system` ties device-local. That is one iGPU, so a RADV row for plan 25
-  S4 rests on it alone.
+  there `system` ties device-local. That is one iGPU, so a RADV row for it rests
+  on it alone.
 - An NVIDIA integrated GPU, and Intel under the Windows driver or the `xe`
   kernel driver. The Intel Xe1 under ANV (i915) and a discrete NVIDIA card
   without Resizable BAR (the MX550) were measured above.

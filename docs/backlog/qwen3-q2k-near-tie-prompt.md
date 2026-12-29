@@ -6,10 +6,10 @@ Decided (owner, 2026-12-26): `gpu_seam_matches_cpu_qwen3_q2k` and
 `gpu_seam_matches_cpu_qwen3_iq4xs` move to the accuracy limits by the emulated
 reference. No `TABLE` rows are added, and both exact tests stay until then.
 
-Blocked on plan 23 S9: a switch per card or case that also gives a model without
-rows its runs, and the rule that a mixed phase passes inside the strictest bound
-among its types (approved;
-[`rdna-mixed-phase-switch`](rdna-mixed-phase-switch.md)). Then: a
+Blocked on [tolerance-by-data-type](../plan/tolerance-by-data-type.md) S9: a
+switch per card or case that also gives a model without rows its runs, and the
+rule that a mixed phase passes inside the strictest bound among its types
+(approved; [`rdna-mixed-phase-switch`](rdna-mixed-phase-switch.md)). Then: a
 `gpu_seam_tolerance_*` case per file, run on every card, seen to fail on a
 planted mistake, and the two exact tests deleted in the same change.
 

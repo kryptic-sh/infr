@@ -1,4 +1,4 @@
-# 16 — A full float kernel lineup for GPUs without native int8
+# A full float kernel lineup for GPUs without native int8
 
 **Why.** On a GPU whose packed int8 dot product is missing or emulated, the int8
 kernels buy no speed, and they cost accuracy. Two f32-activation kernels exist
@@ -24,11 +24,12 @@ Of the slices, only S3's tile arms are built (`60b4e837a`), off behind
 people run" column comes from reading the tensor types of the cached GGUF files,
 not from a survey.
 
-**Relation to plan 20.** [Plan 20](20-reference-kernels.md) makes the most
-accurate kernels the default for an untested GPU. This plan's Float lineup is
-the fast path for class (a) and (b) hardware: `linear.lineup` takes the generic
-default `float`, its `auto` rule becomes a row value, and its tiles join the
-reference only by plan 20's per-op ranking (its S12).
+**Relation to [reference-kernels](reference-kernels.md).**
+[reference-kernels](reference-kernels.md) makes the most accurate kernels the
+default for an untested GPU. This plan's Float lineup is the fast path for class
+(a) and (b) hardware: `linear.lineup` takes the generic default `float`, its
+`auto` rule becomes a row value, and its tiles join the reference only by
+[reference-kernels](reference-kernels.md)'s per-op ranking (its S12).
 
 ## The rule
 
@@ -172,10 +173,11 @@ Under the accuracy rule, each slice shows its output is in the right class.
 ## Slices
 
 Each ships alone through coder then reviewer; what a kernel slice holds and when
-it lands is in [plan 10](10-tunable-kernels.md#5-slices). Every kernel takes its
-subgroup width from plan 10's S3 mechanism, so that slice comes before S3 here.
-Build order: S1, S3, S5, S4, S6, then the RX 580 run, then S2. S7 needs
-benchmarks on our GPUs and waits outside this scope.
+it lands is in [tunable-kernels](tunable-kernels.md#5-slices). Every kernel
+takes its subgroup width from [tunable-kernels](tunable-kernels.md)'s S3
+mechanism, so that slice comes before S3 here. Build order: S1, S3, S5, S4, S6,
+then the RX 580 run, then S2. S7 needs benchmarks on our GPUs and waits outside
+this scope.
 
 | #   | Slice                                                                                                                                                                                                                                                                                                                                                                        | Unlocks                                                                                      |
 | --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
@@ -189,28 +191,32 @@ benchmarks on our GPUs and waits outside this scope.
 
 ## Found on the way, to fix whatever this plan does
 
-- **The f32 K-quant tile uses plain FMA accumulation (plan 23 S10,
-  2026-12-11).** Since `60b4e837a` it sums 32-element runs and adds them in
-  order (`Order::BlockedFma`); the figures in this entry belong to the earlier
-  single running sum. Before plan 23, `native_gemm_kq_fma` had put gemma-3
-  outside its pre-plan-23 `FloatNoCoopmat` `TABLE` row on the integrated GPU
-  under RADV (worst KL 2.65e-3 against a bound of 1.8e-3; 1.74e-3 on the RX 7900
-  XTX; the per-row f32 GEMV gives 7.1e-4) because its single f32 running sum per
-  output over `k` had ~7.1× the GEMV's per-Linear RMS error against f64 on
-  gemma-3 (`7.85e-7` vs `1.10e-7`) and ~12.5× on Qwen3-0.6B (`1.00e-5` vs
-  `8.02e-7`). Kahan compensation of 32-element partials (`kahanStep`) and a
-  compensated split-K reduce (`splitk_reduce_kahan`) had been added to pull it
-  under that `TABLE` row (3.4e-4 on the integrated GPU and 1.5e-4 on the RX 7900
-  XTX under RADV; 7.8e-4 vs 1.6e-3 and 4.8e-4 vs 3.0e-4 under the AMD Windows
-  driver). In plan 23 S10 (`docs/testing/gpu-tolerance/findings.md`, "The fp32
-  K-quant prefill GEMM in the float runs"), both workarounds were removed:
-  `native_gemm_kq_fma` now accumulates directly into one `acc[8][TNV]` with
-  `fma(...)` and its split-K path uses plain `splitk_reduce`. Under plan 23 it
-  passes its own S5d per-kernel bound (`kq_fma_gemm_matches_its_emulation`, RMS
-  `1.000×` its `SequentialFma` floor on both RADV GPUs) and the S7 whole-model
-  shadow gate (`gemma3-1b` `gpu-float-nocoopmat` prompt 1 prefill `kl_max`
-  `4.67e-4` on `Vulkan1` / `8.62e-5` on `Vulkan0` vs bound `4.34e-3`;
-  `qwen3-0.6b` passes shadow and `TABLE` on `Vulkan1`), while the pre-plan-23
+- **The f32 K-quant tile uses plain FMA accumulation
+  ([tolerance-by-data-type](tolerance-by-data-type.md) S10, 2026-12-11).** Since
+  `60b4e837a` it sums 32-element runs and adds them in order
+  (`Order::BlockedFma`); the figures in this entry belong to the earlier single
+  running sum. Before [tolerance-by-data-type](tolerance-by-data-type.md),
+  `native_gemm_kq_fma` had put gemma-3 outside its pre-`tolerance-by-data-type`
+  `FloatNoCoopmat` `TABLE` row on the integrated GPU under RADV (worst KL
+  2.65e-3 against a bound of 1.8e-3; 1.74e-3 on the RX 7900 XTX; the per-row f32
+  GEMV gives 7.1e-4) because its single f32 running sum per output over `k` had
+  ~7.1× the GEMV's per-Linear RMS error against f64 on gemma-3 (`7.85e-7` vs
+  `1.10e-7`) and ~12.5× on Qwen3-0.6B (`1.00e-5` vs `8.02e-7`). Kahan
+  compensation of 32-element partials (`kahanStep`) and a compensated split-K
+  reduce (`splitk_reduce_kahan`) had been added to pull it under that `TABLE`
+  row (3.4e-4 on the integrated GPU and 1.5e-4 on the RX 7900 XTX under RADV;
+  7.8e-4 vs 1.6e-3 and 4.8e-4 vs 3.0e-4 under the AMD Windows driver). In
+  [tolerance-by-data-type](tolerance-by-data-type.md) S10
+  (`docs/testing/gpu-tolerance/findings.md`, "The fp32 K-quant prefill GEMM in
+  the float runs"), both workarounds were removed: `native_gemm_kq_fma` now
+  accumulates directly into one `acc[8][TNV]` with `fma(...)` and its split-K
+  path uses plain `splitk_reduce`. Under
+  [tolerance-by-data-type](tolerance-by-data-type.md) it passes its own S5d
+  per-kernel bound (`kq_fma_gemm_matches_its_emulation`, RMS `1.000×` its
+  `SequentialFma` floor on both RADV GPUs) and the S7 whole-model shadow gate
+  (`gemma3-1b` `gpu-float-nocoopmat` prompt 1 prefill `kl_max` `4.67e-4` on
+  `Vulkan1` / `8.62e-5` on `Vulkan0` vs bound `4.34e-3`; `qwen3-0.6b` passes
+  shadow and `TABLE` on `Vulkan1`), while the pre-`tolerance-by-data-type`
   `FloatNoCoopmat` `TABLE` gap on gemma-3 reopens with `gemm.kq_fma` set
   (`4.01e-3` on `Vulkan1` / `2.56e-3` on `Vulkan0` vs `1.8e-3`) until S9 retires
   `TABLE`. Whether `gemm.kq_fma` goes on under Float stays S1's decision once S9

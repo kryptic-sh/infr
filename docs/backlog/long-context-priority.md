@@ -50,8 +50,8 @@ In order:
    the append cost against the prefix length (e.g. 1K new tokens on 8K, 32K and
    longer prefixes) and find any step that scales with the whole cache.
 4. **Memory.** The KV cache at long context (formats, the q8/q4 V variants'
-   accuracy rows, plan 15's disk tier, the closed plan 05's streaming) so the
-   longest context fits the device.
+   accuracy rows, [kv-disk-store](../plan/kv-disk-store.md)'s disk tier, the
+   closed streaming plan's streaming) so the longest context fits the device.
 
 Accuracy rules still apply: a long-context speedup is held to the tolerance gate
 and to the deep-context tolerance tests (`-E 'test(gpu_deep_tolerance)'`).

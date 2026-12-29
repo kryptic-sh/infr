@@ -7,7 +7,8 @@ and shadow bounds.
 
 ## Shadow sweeps by device
 
-Recorded 2026-12-11 to 2026-12-13 as each machine ran plan 23 S7's shadow
+Recorded 2026-12-11 to 2026-12-13 as each machine ran
+[tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S7's shadow
 whole-model gate on its own devices: first the RX 7900 XTX and the Raphael iGPU
 under RADV (the ranked list below), then each machine in turn.
 
@@ -26,7 +27,8 @@ under [`qwen3-ub32-prefill-rdna3`](../../backlog/qwen3-ub32-prefill-rdna3.md) at
 (`gpu-kv-q8-float`) and `bonsai-1.7b-q1_0` `F32` all passed on `Vulkan1`.
 
 Every observed shadow failure and `NotEmulated` gap, ranked by severity (feeds
-plan 23 S8's known-defects list and follow-up kernel/emulation fixes):
+[tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S8's
+known-defects list and follow-up kernel/emulation fixes):
 
 1. **P1 (numeric top-1 disagreement) — `gemma3-1b` full-`Int8` prefill on
    `Vulkan1` (Raphael iGPU, `gpu` and `gpu-ub32`, prompt 2, 180 tokens):**
@@ -41,8 +43,9 @@ plan 23 S8's known-defects list and follow-up kernel/emulation fixes):
      no-coopmat devices like Raphael) extremely sensitive to summation-order
      code flips across layers. (`Vulkan0` did not hit this because its coopmat
      prefill runs `F16-operand` on prompts 1–2.) Needs either outlier-aware int8
-     prefill (`experts_hi`-style) / float prefill policy (plan 22) or a tracked
-     S8 known-defect entry until fixed.
+     prefill (`experts_hi`-style) / float prefill policy
+     ([precision-by-model](../../plan/precision-by-model.md)) or a tracked S8
+     known-defect entry until fixed.
 
 2. **P2 (numeric `kl_max` miss) — `qwen3-0.6b` `gpu-kv-q8-float` prompt 0 decode
    (`KV8`) on `Vulkan0` (RX 7900 XTX):**
@@ -425,10 +428,10 @@ same 45 unexpected shadow cells. All 45 are `NotEmulated`, now known defects
 `gpu_seam_tolerance_qwen3` exceeds no bound and fails only on two stale entries,
 `qwen3-0.6b-gpu-ub32-tail-conflict-rdna4` and
 `qwen3-0.6b-gpu-float-ub32-tail-conflict-rdna4`, as does a build of `3df65581`
-with test-only additions, from before the closed plan 43 split the Vulkan
-adapter into modules (`72848e70` is `main` after that split). Both entries are
-removed, and `the_rx_9060_xt_cells_are_all_accounted_for` now asserts that
-Qwen3-0.6B's two refusals are unexpected.
+with test-only additions, from before the closed large-files-into-modules plan
+split the Vulkan adapter into modules (`72848e70` is `main` after that split).
+Both entries are removed, and `the_rx_9060_xt_cells_are_all_accounted_for` now
+asserts that Qwen3-0.6B's two refusals are unexpected.
 
 **Later gate runs on the RX 9060 XT: the other `ub32` tail-conflict entries.**
 On 2026-12-24, release builds of `main` at `70cb7b8e`, runs under Mesa 26.3.1
@@ -1047,8 +1050,8 @@ the synthetic f16 model passed in every run.
   over 0.027 on the 33-token prompt; on the 180-token prompt, top-k cosine 0.60
   at position 114 under 0.71 and KL 0.65 at position 155 over 0.52. The greedy
   check passes. `gpu_seam_tolerance_synthetic_f32` fails the same two runs:
-  prefill logit deviation 3.96e-3 at position 115 over 3.9e-3. Plan 19 S2b. The
-  same symptom on the AMD iGPU is
+  prefill logit deviation 3.96e-3 at position 115 over 3.9e-3 (from the closed
+  Intel iGPU work, S2b). The same symptom on the AMD iGPU is
   [`gemma3-dp4a-int8-left`](../../backlog/gemma3-dp4a-int8-left.md).
 - **Narrowed down (2026-11-27): the dp4a kernels behind `i8_dot`, not an
   Intel-only cause.** Each probe was `infr tune check --dev Vulkan0` on
@@ -1063,10 +1066,10 @@ the synthetic f16 model passed in every run.
   dp4a decode GEMV (`kernels.vulkan.mmv`) and `mrow`. So the defect is the dp4a
   tier's, shared with the AMD iGPU
   ([`gemma3-dp4a-int8-left`](../../backlog/gemma3-dp4a-int8-left.md)), and the
-  Windows session owns the fix (plan 19 S2b). Not yet split: the decode GEMV
-  from the dense GEMM (`dp4a_kq=false` with `mmv=false`). On this class
-  (integrated Xe1 under ANV: Xe-LP and Xe-LPG, measured on Xe-LP only) they
-  defaulted off by the table row `intel-xe-lp-anv-integrated-i8-dot`
+  Windows session owns the fix (the closed Intel iGPU work, S2b). Not yet split:
+  the decode GEMV from the dense GEMM (`dp4a_kq=false` with `mmv=false`). On
+  this class (integrated Xe1 under ANV: Xe-LP and Xe-LPG, measured on Xe-LP
+  only) they defaulted off by the table row `intel-xe-lp-anv-integrated-i8-dot`
   (`device.i8_dot` false, by
   [`default-kernel-accuracy-audit`](../../backlog/default-kernel-accuracy-audit.md)'s
   rule). That row is now `intel-xe-lp-anv-integrated-mmq-lo`: the dot is back on

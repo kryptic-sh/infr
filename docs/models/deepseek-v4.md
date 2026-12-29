@@ -5,7 +5,7 @@ it, what binds the emit, and what is verified against what. Stages 0 to 3 (V1 to
 V3.2) are [deepseek.md](deepseek.md); "stage 2" and "stage 3" below name those.
 The maths is read out of llama.cpp at the pin given there, and what is still to
 build for V4 (the real-file oracle, the GPU backends, the performance work) is
-[plan 09](../plan/09-deepseek-v4-compressed.md).
+[deepseek-v4-compressed](../plan/deepseek-v4-compressed.md).
 
 ## Status
 
@@ -969,7 +969,8 @@ likewise has the four but not the mask. Listed by grepping each backend's op
 switch and the Vulkan shader directory, not by reading the kernels. These are
 the reference kernels to read before writing or tuning infr's own
 ([`dsv4-hyperconnect-ops`](../backlog/dsv4-hyperconnect-ops.md) and the
-indexer's Vulkan cost in plan 09 § 2).
+indexer's Vulkan cost in
+[deepseek-v4-compressed](../plan/deepseek-v4-compressed.md) § 2).
 
 The reference's CSA attention is sparse where flash attention is on.
 `deepseek4.cpp`'s `build_top_k_mask` still expands the selected indices into a
@@ -981,9 +982,10 @@ mask and attend over at most that many columns (`fattn-common.cuh`'s
 in `fa_aux.metal`. Read on 2026-11-16, kernels not run. So infr's two-segment
 attention (`Op::Attention::comp`), which masks rather than gathers, does more
 work than the reference from position 2051 on, when a CSA row's visible blocks
-first outnumber the top-k; plan 09 § 2 lists gathering the CSA top-k as its
-answer. The OpenCL and Hexagon backends also have cases for these ops and were
-not looked at.
+first outnumber the top-k;
+[deepseek-v4-compressed](../plan/deepseek-v4-compressed.md) § 2 lists gathering
+the CSA top-k as its answer. The OpenCL and Hexagon backends also have cases for
+these ops and were not looked at.
 
 ## The shipped V4-Flash file's tensor shapes
 

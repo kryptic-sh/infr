@@ -2,7 +2,8 @@
 
 2026-12-08.
 
-Severity unknown. Needs a Mac or the macOS CI job (plan 39, S4).
+Severity unknown. Needs a Mac or the macOS CI job
+([metal-parity-through-ci](../plan/metal-parity-through-ci.md), S4).
 
 `wait_checked` in `crates/infr-metal/src/exec/submit.rs` turns a failed command
 buffer into an error. Open:

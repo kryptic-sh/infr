@@ -4,7 +4,8 @@
 
 Owner request.
 
-The owner put this ahead of Bonsai and right after plan 23 (2026-12-06). The
+The owner put this ahead of Bonsai and right after
+[tolerance-by-data-type](../plan/tolerance-by-data-type.md) (2026-12-06). The
 owner's rule and the refusals are in `docs/config.md` ("Rope scaling a model
 file declares"), the checks against llama.cpp in
 `docs/testing/gpu-tolerance/yarn-and-depth.md` ("Against llama.cpp: rope scaling

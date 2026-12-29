@@ -3,7 +3,7 @@ name: Metal
 # A fast loop for Metal work, run by hand: `gh workflow run metal.yml --ref
 # <branch> -f filter=<test name filter>`. This runner's Metal device is
 # the only one a branch can be checked on without a Mac
-# (`docs/plan/39-metal-parity-through-ci.md`). GitHub offers a dispatch only for
+# (`docs/plan/metal-parity-through-ci.md`). GitHub offers a dispatch only for
 # a workflow on the default branch, so this file lands on `main` before it can
 # run a branch.
 #
@@ -53,7 +53,7 @@ on:
         type: boolean
         default: false
       whole_model:
-        description: "Whole-model leg: not built yet, so it fails (plan 39 S2)"
+        description: "Whole-model leg: not built yet, so it fails (metal-parity-through-ci S2)"
         type: boolean
         default: false
 
@@ -85,7 +85,7 @@ jobs:
       - name: Refuse the whole-model leg until it exists
         if: ${{ inputs.whole_model }}
         run: |
-          echo "::error::the whole-model leg is not built yet: plan 39 S2"
+          echo "::error::the whole-model leg is not built yet: metal-parity-through-ci S2"
           exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # `infr-llama` depends on `infr-vulkan`, whose build script runs `glslc`; an

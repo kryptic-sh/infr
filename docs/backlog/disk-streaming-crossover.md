@@ -3,7 +3,7 @@
 2026-12-13.
 
 **Kind:** perf measurement · **Found by:** the S10 review of `docs/config.md`
-(the closed plan 37).
+(the closed docs reorganization plan).
 
 `docs/internals/disk-streaming.md` §1.3's "measured crossover" (about a quarter
 of Qwen3-14B Q8_0 overflowing, where streaming starts to beat the CPU backend)

@@ -62,7 +62,7 @@ fn replays(be_: &VulkanBackend, plan: &VkDecodePlan) -> bool {
     {
         return false;
     }
-    // A promoted bank (plan 14) moves one layer's weights to a buffer the tape's descriptors were
+    // A promoted bank moves one layer's weights to a buffer the tape's descriptors were
     // not recorded from, and the bound handles do not move, so `bindings_unchanged` cannot see it.
     // Aliases are versioned instead: a recording carries the revision it resolved them at, and an
     // install bumps the map's revision. Only the current revision replays — a tape from another
@@ -156,7 +156,7 @@ fn execute_plan(be_: &VulkanBackend, plan: &VkDecodePlan, bindings: &Bindings) -
     // `params` from `positions[0]` and resubmit. The runner reuses the SAME bound buffers across the
     // whole decode loop, so the recorded descriptor sets stay valid.
     //
-    // A promoted paged expert bank (plan 14) is resolved through `weight_aliases`, and the
+    // A promoted paged expert bank is resolved through `weight_aliases`, and the
     // recording bakes the buffers it resolved. The read side is held across the recording AND the
     // replay submit: an install (which replaces, and drops, the buffers a tape baked) cannot land
     // in between, the same way `execute_static` holds it for a whole static forward.
@@ -261,13 +261,13 @@ pub fn execute_chain(
         return Ok(None);
     }
     // Held across the recording and the chain, as in `execute`: an alias install must not land
-    // between a resolve and the submit that baked it (plan 14).
+    // between a resolve and the submit that baked it.
     let alias_guard = be_.weight_aliases();
     let aliases = (!alias_guard.is_empty()).then_some(&*alias_guard);
     let mut guard = plan.replay.lock().expect("replay plan poisoned");
-    // A recording from another alias revision baked a buffer an install replaced (plan 14, slice
-    // D). Decline (no step runs) and drop it, so the caller's per-token `execute` records again
-    // at the live revision.
+    // A recording from another alias revision baked a buffer an install replaced. Decline (no
+    // step runs) and drop it, so the caller's per-token `execute` records again at the live
+    // revision.
     if guard
         .as_ref()
         .is_some_and(|replay| !alias_guard.admits(replay.aliases_rev))
@@ -836,7 +836,7 @@ fn execute_static_inner(
     bindings: &Bindings,
     mut handoff: Option<&mut HandoffAttempt>,
 ) -> Result<()> {
-    // Resident replacements for promoted paged expert banks (plan 14). The read lock is taken for
+    // Resident replacements for promoted paged expert banks. The read lock is taken for
     // this whole forward, which is what keeps a promotion from landing between this snapshot and
     // the paged-or-resident decision below; with no aliases — every run that never promotes — the
     // map is empty, `None` goes down, and each resolved tensor costs one branch and nothing else.

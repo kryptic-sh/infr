@@ -131,7 +131,7 @@ llama-bench -m model.gguf -p 512 -n 0 -fa 1 -r 3
 # The whole matrix, ranked worst-gap-first:
 infr compare --sweep <models...> --sweep-depth 4096
 
-# The standard set (docs/plan/40-benchmark-standard.md), ABBA, as a markdown table:
+# The standard set (docs/plan/benchmark-standard.md), ABBA, as a markdown table:
 infr compare --standard <models...>
 ```
 

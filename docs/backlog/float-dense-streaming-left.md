@@ -4,8 +4,9 @@
 
 **Tag:** streaming · **Blocked on:** nothing; each is its own slice
 
-What dense streaming still lacks after phase 08's steps 0 to 4 and 6; the record
-is `docs/internals/disk-streaming.md` §9.
+What dense streaming still lacks after steps 0 to 4 and 6 of the
+streamed-at-resident-speed plan; the record is
+`docs/internals/disk-streaming.md` §9.
 
 - **Step 5, Linear+Add fused for streamed weights**, f16 pairs included:
   `unfuse_streamed_adds` (adapter) drops the fusion in the static path and the

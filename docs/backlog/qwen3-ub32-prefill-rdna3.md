@@ -11,7 +11,8 @@ tile's rounding at a noisy position. Every change of summation order draws
 another value, and `8e0a650a`, which made the RoPE angles exact, moved this one
 over. It is not a split-K defect.
 
-**The bound stays as it is.** The resolution is plan 23's: the shadow gate,
+**The bound stays as it is.** The resolution is
+[tolerance-by-data-type](../plan/tolerance-by-data-type.md)'s: the shadow gate,
 which judges the GPU against the emulated reference, passes this cell (3.545e-5
 against 1.026e-4), and S9 makes it the binding gate. Until S9 is on for this
 card the row stays failing. Close this item then.

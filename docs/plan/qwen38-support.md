@@ -123,11 +123,12 @@ skips where it does not.
 **File sizes and repos (read on Hugging Face 2026-12-06).**
 `ggml-org/Qwen3.8-27B-GGUF` Q4_K_M is 18.07 GiB, which fits the RX 7900 XTX.
 `Qwen/Qwen3.8-27B` and `Qwen/Qwen3.8-Flash-Next` each have an FP8 twin (the
-safetensors route, plan 31). `unsloth/Qwen3.8-Flash-Next-GGUF` UD-Q2_K_XL is
-74.12 GiB and UD-Q4_K_XL 103.69 GiB, so Flash-Next runs through the streaming
-tiers here. The 27B repo also ships `mtp-*`, `dflash-*` and `mmproj-*` files:
-those follow [`mtp-unpark`](../backlog/mtp-unpark.md), the DFlash entry and
-plan 29.
+safetensors route, [model-formats](model-formats.md)).
+`unsloth/Qwen3.8-Flash-Next-GGUF` UD-Q2_K_XL is 74.12 GiB and UD-Q4_K_XL 103.69
+GiB, so Flash-Next runs through the streaming tiers here. The 27B repo also
+ships `mtp-*`, `dflash-*` and `mmproj-*` files: those follow
+[`mtp-unpark`](../backlog/mtp-unpark.md), the DFlash entry and
+[image-input](image-input.md).
 
 **Stage A's check:** done are the logits against llama.cpp on the CPU, and on
 Vulkan with a resident file, chat and a tool call
@@ -334,9 +335,9 @@ no tensors.
 ### What infr has, and what is missing
 
 Read in the code on 2026-12-28, not run. The V4 pieces this arch reuses are done
-on the CPU ([plan 09](09-deepseek-v4-compressed.md), S7), so Stage C waits for
-nothing: QSA attends over the raw K/V and needs neither V4's compressed segment
-nor its GPU slice.
+on the CPU ([deepseek-v4-compressed](deepseek-v4-compressed.md), S7), so Stage C
+waits for nothing: QSA attends over the raw K/V and needs neither V4's
+compressed segment nor its GPU slice.
 
 | Feature                                                 | infr                                                                         | State                                                              |
 | ------------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------ |

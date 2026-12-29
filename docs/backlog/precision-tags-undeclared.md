@@ -2,8 +2,9 @@
 
 2026-12-09.
 
-Found building plan 23 S5a's kernel table (`precision_table/table.rs`) and
-confirmed by its reviewer against the shaders and the recorder:
+Found building [tolerance-by-data-type](../plan/tolerance-by-data-type.md) S5a's
+kernel table (`precision_table/table.rs`) and confirmed by its reviewer against
+the shaders and the recorder:
 
 - `deltanet_prep` runs an f16 `coopMatMulAdd` (`knf`, `qnf` are `float16_t`
   shared-memory mirrors), but its dispatch declares it `neutral()`, so the

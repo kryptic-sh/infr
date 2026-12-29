@@ -1,4 +1,4 @@
-# 29 — Image input: one pipeline, a family per projector
+# Image input: one pipeline, a family per projector
 
 **Status:** not started. The owner asked for image input on 2026-12-06; the
 history (PR #110, PR #96), the owner's review requirements and the Gemma 4
@@ -261,4 +261,5 @@ every Bonsai 2 model), each its own slice.
 projector-path and image-token settings, `docs/server.md` for `image_url` parts.
 
 #110 was closed with thanks on 2026-12-06 (owner's go), crediting korewaChino
-and Noxyntious and pointing at plan 29; their work is credited where it is used.
+and Noxyntious and pointing at this plan; their work is credited where it is
+used.

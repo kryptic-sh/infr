@@ -282,8 +282,8 @@ instead, on `synthetic-mla`, at 2.5 times its bound. The row without coopmat
 is too close to call a catch, although the card's own worst without coopmat on
 this prompt is 2.43e-7. That class was not run with the bug planted. Once the
 emulated reference decides in place of a fixed row
-([plan 23](../../plan/23-tolerance-by-data-type.md), S9), such a small error may
-become visible in the Float row too.
+([tolerance-by-data-type](../../plan/tolerance-by-data-type.md), S9), such a
+small error may become visible in the Float row too.
 
 **The synthetic MoE**, against its own row (`synthetic-moe`, set the same day
 from forced-routing runs; [The table](../gpu-tolerance.md#the-table) has it),

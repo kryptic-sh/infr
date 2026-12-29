@@ -3,7 +3,7 @@
 use super::quant_blocks::{deq_q8, q8_0};
 use super::*;
 
-/// Plan 14, slice D: once EVERY paged expert layer has been promoted the pager session has
+/// Once EVERY paged expert layer has been promoted the pager session has
 /// nothing left to serve, so it drops itself and the record-once decode replay returns — the
 /// promoted banks resolve through the alias map, which stays. The graph is a replay-eligible
 /// single-token decode (`QkNormRope` + `Attention`) over two paged `MoeFfn` layers on the

@@ -242,8 +242,8 @@ jobs:
   #   unsloth/Qwen3-0.6B-GGUF     (379 MB) — dense; also drives the cpu_kv_*
   #                                          coherence + quant-sweep tests
   #   unsloth/Qwen3.5-0.8B-GGUF   (508 MB) — gated DeltaNet. It was left out as
-  #                                          "not portable" (273f8d4). S4 of plan 11
-  #                                          (`docs/internals/math.md`)
+  #                                          "not portable" (273f8d4). The CPU
+  #                                          bit-identity work (`docs/internals/math.md`)
   #                                          made the AVX-512 Q8_0 kernels round
   #                                          as the others do; whether that was
   #                                          July's cause, this job will say.

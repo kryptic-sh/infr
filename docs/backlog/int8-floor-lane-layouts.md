@@ -2,7 +2,8 @@
 
 2026-12-19.
 
-**Tag:** tolerance · gate · plan 23 S9 · **Blocked on:**
+**Tag:** tolerance · gate ·
+[tolerance-by-data-type](../plan/tolerance-by-data-type.md) S9 · **Blocked on:**
 [`emulation-reduction-orders`](emulation-reduction-orders.md); blocks
 [`shadow-gate-switch-over`](shadow-gate-switch-over.md) on RDNA2/RDNA3 RADV
 
@@ -46,7 +47,8 @@ int8 block term are known: RADV contracts it on RDNA2, RDNA3 and RDNA4
 the form the transcription used is not recorded, and an uncontracted one did not
 reproduce such a GPU.
 
-**With the int8 Linears computed in the GPU's order** (plan 41 S1; figures in
+**With the int8 Linears computed in the GPU's order**
+([gpu-order-emulation](../plan/gpu-order-emulation.md) S1; figures in
 `docs/testing/gpu-tolerance/precision-and-op-tap.md`, "What computing the int8
 Linears in the GPU's order moved"; the figures above are from before it): the
 ERNIE cell passes on the XTX, and on Raphael only because its offset grew; the
@@ -59,12 +61,11 @@ order of distance (the same doc, "Int8 amplification of small differences"); and
 (5.1350e-3 against 4.9787e-3).
 
 **The fix (owner's call, 2026-12-20):** full GPU-order emulation, planned in
-`docs/plan/41-gpu-order-emulation.md`
+`docs/plan/gpu-order-emulation.md`
 ([`emulation-reduction-orders`](emulation-reduction-orders.md)), so the
 reference tracks each valid lane layout (mixed, all four-output and all
-two-output, as `docs/plan/41-gpu-order-emulation.md` pins them) and the ops
-outside the int8 Linears. Until it lands these cells stay advisory `UNEXPECTED`
-lines.
+two-output, as `docs/plan/gpu-order-emulation.md` pins them) and the ops outside
+the int8 Linears. Until it lands these cells stay advisory `UNEXPECTED` lines.
 
 **Also from `8bef1c62`, unconfirmed against the old tuning:** prefill on 12-row
 prompts mixes the F16-operand LM-head GEMM with the int8 `_m16` builds

@@ -768,7 +768,7 @@ run's whole life or refuse it outright; on a 24 GiB card, paging every layer of
 Qwen3-30B-A3B costs 59% of decode (88.4 against 217.9 t/s), which is why the
 promotion path exists.
 
-Decided with plan 14, 2026-11-25:
+Decided during the expert-placement recovery work, 2026-11-25:
 
 Declined: whole re-placement (drop KV and weights, load again: seconds of
 upload, serve loses its KV and prefix cache, a failure midway leaves no model);
@@ -1049,18 +1049,18 @@ Needing the user's call:
 
 Compressed or re-quantized on-disk formats; network or object-store block
 sources; training. Each changes the block model and belongs to its own plan. A
-KV cache on disk is not a non-goal: the owner decided on it on 2026-11-25 (plan
-15).
+KV cache on disk is not a non-goal: the owner decided on it on 2026-11-25
+([kv-disk-store](../plan/kv-disk-store.md)).
 
 ## 9. A streamed model that fits runs at resident speed (2026-11-15)
 
-Recorded 2026-11-15, when phase 08 of the plans
-(`docs/plan/08-streamed-at-resident-speed.md`, last present at `90540239`)
-landed its steps 0 to 4 and 6 on Vulkan. Its goal and the measurements follow as
-the plan wrote them; "step N" names that plan's steps. Step 5 (Linear+Add fused
-for streamed weights) and step 7 (early submit off for the static forwards of a
-session that holds every block, only if a gap remains) were not built: they are
-in [`float-dense-streaming-left`](../backlog/float-dense-streaming-left.md).
+Recorded 2026-11-15, when the streamed-at-resident-speed plan (last present at
+`90540239`) landed its steps 0 to 4 and 6 on Vulkan. Its goal and the
+measurements follow as the plan wrote them; "step N" names that plan's steps.
+Step 5 (Linear+Add fused for streamed weights) and step 7 (early submit off for
+the static forwards of a session that holds every block, only if a gap remains)
+were not built: they are in
+[`float-dense-streaming-left`](../backlog/float-dense-streaming-left.md).
 
 **Goal:** on Vulkan, a dense model that streams (disk → host tier → VRAM arena)
 but whose blocks all have a slot runs, after its first pass, at nearly the speed

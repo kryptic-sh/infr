@@ -2,17 +2,18 @@
 
 2026-11-28.
 
-Plan 19 S2c made the rotary shaders read the CPU's frequency table from a
-buffer. On the Intel iGPU (Mesa ANV, with the int8 dot on, quiet machine, builds
-alternated; the run set it with `--set kernels.vulkan.tune.device.i8_dot=true`,
-a parameter since removed: the dot is now on wherever the device has the
-hardware-accelerated 4x8 signed packed int8 dot, and `kernels.vulkan.i8_dot`
-only masks it), the gemma-3-1b-it Q4_K_M tg128 gain is in
-`perf/devices/xe1-anv.md` (`infr bench -p 0 -n 128 -r 3`, two rounds each). The
-build before the RoPE work ran lower still, so this is more than RoPE ever cost.
-Qwen3-1.7B decode barely moved, and prefill is unchanged on both. The output did
-not change: the kernel dumps are bit-identical to the build before, the
-tolerance rows are identical, and greedy `infr run` text is identical.
+The closed Intel iGPU work (S2c) made the rotary shaders read the CPU's
+frequency table from a buffer. On the Intel iGPU (Mesa ANV, with the int8 dot
+on, quiet machine, builds alternated; the run set it with
+`--set kernels.vulkan.tune.device.i8_dot=true`, a parameter since removed: the
+dot is now on wherever the device has the hardware-accelerated 4x8 signed packed
+int8 dot, and `kernels.vulkan.i8_dot` only masks it), the gemma-3-1b-it Q4_K_M
+tg128 gain is in `perf/devices/xe1-anv.md` (`infr bench -p 0 -n 128 -r 3`, two
+rounds each). The build before the RoPE work ran lower still, so this is more
+than RoPE ever cost. Qwen3-1.7B decode barely moved, and prefill is unchanged on
+both. The output did not change: the kernel dumps are bit-identical to the build
+before, the tolerance rows are identical, and greedy `infr run` text is
+identical.
 
 What is known:
 

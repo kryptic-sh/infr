@@ -6,7 +6,7 @@
 have all landed on CPU and Vulkan (`mistral4` real-file checks are tracked in
 [`mistral4-real-file-check`](mistral4-real-file-check.md); Metal
 `Op::MsaIndexer`, `Op::MsaAttention`, `Op::Kda`, and unroped `Op::Mla` stay in
-[`39-metal-parity-through-ci.md`](../plan/39-metal-parity-through-ci.md)).
+[`metal-parity-through-ci`](../plan/metal-parity-through-ci.md)).
 
 Still open:
 

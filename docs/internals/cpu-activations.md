@@ -35,7 +35,8 @@ exactly from the same input row: the op's own error, free of what upstream ops
 passed on. Its `per_position_against_the_reference` test can also make the
 reference dot a round trip of each activation row through a simulated quantizer
 (an emulated reference with `infr_cpu::emulation::ActEmu::Candidate`, run
-through `SeamModel::forced_logits_emulated`; since plan 23 S3b it reaches a
+through `SeamModel::forced_logits_emulated`; since
+[tolerance-by-data-type](../plan/tolerance-by-data-type.md) S3b it reaches a
 routed-expert FFN's router and experts too), which scores a scheme end to end
 before any kernel computes it.
 
@@ -658,7 +659,7 @@ every other dtype. The options as weighed:
 - What int8 activations cost in accuracy in general is
   [`int8-prefill-accuracy-default`](../backlog/int8-prefill-accuracy-default.md).
 
-## The emulated reference of production (plan 23 S4)
+## The emulated reference of production
 
 `Emulation::cpu_production_int8()` is production's own quantizers as an
 emulation (`ActSim::CPU_Q8` with its outlier split for the formats with a

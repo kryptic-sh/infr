@@ -8,7 +8,7 @@ All 14 architectures — 8 embedding encoders (`nomic-bert`, `nomic-bert-moe`,
 `llada-moe`), and 3 speculative drafters (`eagle3`, `dflash`,
 `gemma4-assistant`) — pass synthetic CPU and Vulkan parity
 (`crates/infr-llama/tests/`). Metal parity stays in
-[`39-metal-parity-through-ci.md`](../plan/39-metal-parity-through-ci.md).
+[`metal-parity-through-ci`](../plan/metal-parity-through-ci.md).
 
 Still open where real GGUFs exist:
 

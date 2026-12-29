@@ -6,32 +6,34 @@ for the gate overview and run commands.
 
 ## Under YaRN
 
-**Gated against the emulated reference since plan 23 S7** (retiring the pre-S7
-report-only mode). With `INFR_ROPE_SCALING=yarn` (and `INFR_ROPE_SCALE`,
-`INFR_ROPE_YARN_ORIG_CTX`; `docs/config.md`, `[rope]`) the gate and the deep
-gate make the runs of float compute on a float KV cache only
+**Gated against the emulated reference since
+[tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S7** (retiring
+the pre-S7 report-only mode). With `INFR_ROPE_SCALING=yarn` (and
+`INFR_ROPE_SCALE`, `INFR_ROPE_YARN_ORIG_CTX`; `docs/config.md`, `[rope]`) the
+gate and the deep gate make the runs of float compute on a float KV cache only
 (`gate::runs_under_rope`): the Float class (`gpu-float`, `gpu-float-ub32`,
 `gpu-float-static`) and the FloatNoCoopmat class (`gpu-float-nocoopmat*`). Every
 other run is skipped, one `skip:` line each: the Int8 runs (`gpu`, `gpu-ub32`,
 on a quantized model) and the KV-Q8 run (`gpu-kv-q8-float`).
 
 On the regular gate, `gate::check_cached` switches to `GateMode::Emulated`: each
-float run is held directly to the plan 23 S7 shadow bound against its emulated
-CPU reference (`(offset * 2.5).max(floor)`, fixed near-tie `top1` with
-`MIN_TOP1_SCORED` anti-vacuity, MoE `route_flips`, and `PhaseMath::mixed()`),
-together with the greedy check and every harness check (run error, non-finite
-logit, vacuity, greedy recording or chain failure). Because the emulated
-reference models f16/bf16 operand rounding under YaRN's attention gain, its
-offset automatically absorbs the gain's natural precision amplification without
-weakening the check against real kernel bugs. Runs without a precision report
-(Metal, `precision: None`) and deep cases without `INFR_TOL_DEEP_EMULATE=1`
-(which skip emulation by default) record `NotEmulated` in `not_exercised` while
-still running the harness checks (and greedy checks on non-deep runs); on Vulkan
-regular runs and deep cases with `INFR_TOL_DEEP_EMULATE=1`, an inconsistent or
-untagged precision report or a run with zero emulated prompts fails the verdict.
-Without the `INFR_ROPE_*` variables every run uses `GateMode::TableWithShadow`
-as normal. `measure_gpu_tolerance` gates nothing and keeps printing every
-configuration.
+float run is held directly to the
+[tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S7 shadow bound
+against its emulated CPU reference (`(offset * 2.5).max(floor)`, fixed near-tie
+`top1` with `MIN_TOP1_SCORED` anti-vacuity, MoE `route_flips`, and
+`PhaseMath::mixed()`), together with the greedy check and every harness check
+(run error, non-finite logit, vacuity, greedy recording or chain failure).
+Because the emulated reference models f16/bf16 operand rounding under YaRN's
+attention gain, its offset automatically absorbs the gain's natural precision
+amplification without weakening the check against real kernel bugs. Runs without
+a precision report (Metal, `precision: None`) and deep cases without
+`INFR_TOL_DEEP_EMULATE=1` (which skip emulation by default) record `NotEmulated`
+in `not_exercised` while still running the harness checks (and greedy checks on
+non-deep runs); on Vulkan regular runs and deep cases with
+`INFR_TOL_DEEP_EMULATE=1`, an inconsistent or untagged precision report or a run
+with zero emulated prompts fails the verdict. Without the `INFR_ROPE_*`
+variables every run uses `GateMode::TableWithShadow` as normal.
+`measure_gpu_tolerance` gates nothing and keeps printing every configuration.
 
 A case that leaves prompts out of its emulation (`gate::Case::emulated_prompts`,
 as `glm47-flash-q2k`'s does) is refused here, before any reference is computed:
@@ -183,13 +185,14 @@ kernel tests and per-kernel precision cases
 
 **The prompt.** `crates/infr-llama/tests/fixtures/deep_context.txt`: files of
 this repository (its README and `docs/config.md`, two modules of the tolerance
-code, plan 11), joined in a fixed order at a fixed commit, both named on its
-first line. Real prose and code, as an agent's context is, and no repetition: a
-prompt that repeats itself turns attention into copying, whose confident rows
-hide errors. It is frozen (`the_deep_text_is_the_frozen_one` pins its SHA-256
-and its LF line ends, which `.gitattributes` keeps on a Windows checkout), so
-the rows below stay measured on the prompt they are scored on. It is also the
-text `infr bench --workload text` feeds (`infr_llama::BENCH_TEXT_BUILTIN`), so
+code, and the retired CPU bit-identity plan), joined in a fixed order at a fixed
+commit, both named on its first line. Real prose and code, as an agent's context
+is, and no repetition: a prompt that repeats itself turns attention into
+copying, whose confident rows hide errors. It is frozen
+(`the_deep_text_is_the_frozen_one` pins its SHA-256 and its LF line ends, which
+`.gitattributes` keeps on a Windows checkout), so the rows below stay measured
+on the prompt they are scored on. It is also the text
+`infr bench --workload text` feeds (`infr_llama::BENCH_TEXT_BUILTIN`), so
 changing it changes those figures too. A model's prompt is the text's first
 `gate::deep_prompt_len(DEEP_DEPTH)` tokens, so its batched prefill ends half a
 `DEEP_TAIL` past `DEEP_DEPTH`; a text shorter than that in a model's tokens

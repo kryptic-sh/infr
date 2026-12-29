@@ -2,7 +2,7 @@
 
 2026-12-27.
 
-**Tag:** tests · vulkan · plan 60
+**Tag:** tests · vulkan · [retire-exact-tests](../plan/retire-exact-tests.md)
 
 AMD's Windows driver (26.12.1) rounds two builds of one formula differently, so
 these ignored `infr-vulkan` tests fail there, without a wrong result being
@@ -40,7 +40,7 @@ output past 0.027 of its own bound; and
 Open:
 
 - Give each fused twin a computed bound against a host reference, then retire
-  its bit-for-bit test ([plan 60](../plan/60-retire-exact-tests.md)).
+  its bit-for-bit test ([retire-exact-tests](../plan/retire-exact-tests.md)).
 - Compare the Q8 codes of the cases that stopped early: how many move and by how
   many steps. More than one step is a defect, not rounding.
 - Find out whether the `kq_fma` emulation needs this driver's sum order or the

@@ -92,7 +92,7 @@ use super::{
     token_embd_vocab,
 };
 use crate::yarn::Yarn;
-use crate::{md_arr, meta_bool, meta_f64, meta_u32, meta_u64, meta_value_kind};
+use crate::{md_arr, meta_bool, meta_f64, meta_pos_f32, meta_u32, meta_u64, meta_value_kind};
 use anyhow::{Context, Result, bail};
 use infr_core::WeightSource;
 use infr_core::loader::MetaValue;
@@ -281,31 +281,24 @@ impl Config {
         // `f_norm_eps = 1e-6`, `deepseek41` reads optional `attention.layer_norm_epsilon`,
         // `mistral-large4.cpp` requires `attention.layer_norm_epsilon`, `glm-dsa.cpp` leaves
         // `f_norm_eps = 0.0`, and `hy-v4.cpp` updates it below to `f_norm_rms_eps` (`rms_eps`).
+        let norm_eps_key = mk("attention.layer_norm_epsilon");
         let norm_eps = if deepseek32 || dots3note {
             1e-6
         } else if mistral_large4 {
-            cx.req_f32("attention.layer_norm_epsilon")?
+            cx.req_pos_f32("attention.layer_norm_epsilon")?
         } else if deepseek41 || glm5_next {
-            meta_f64(g, &mk("attention.layer_norm_epsilon"))?.map_or(0.0, |v| v as f32)
+            meta_pos_f32(g, &norm_eps_key)?.unwrap_or(0.0)
         } else if kimi_k31 {
-            meta_f64(g, &mk("attention.layer_norm_epsilon"))?.map_or(1e-5, |v| v as f32)
+            meta_pos_f32(g, &norm_eps_key)?.unwrap_or(1e-5)
         } else if cohere2 && !cohere2_moe {
-            cx.req_f32("attention.layer_norm_epsilon")?
+            cx.req_pos_f32("attention.layer_norm_epsilon")?
         } else if cohere2_moe {
-            meta_f64(g, &mk("attention.layer_norm_epsilon"))?.map_or(0.0, |v| v as f32)
+            meta_pos_f32(g, &norm_eps_key)?.unwrap_or(0.0)
         } else if nomic_bert || modern_bert || jina_bert_v2 || jina_bert_v3 || pockettts || kokoro {
-            cx.req_f32("attention.layer_norm_epsilon")?
+            cx.req_pos_f32("attention.layer_norm_epsilon")?
         } else {
             0.0
         };
-        if (nomic_bert || modern_bert || jina_bert_v2 || jina_bert_v3 || pockettts || kokoro)
-            && (!norm_eps.is_finite() || norm_eps < 0.0)
-        {
-            bail!(
-                "{} = {norm_eps} must be finite and non-negative",
-                mk("attention.layer_norm_epsilon")
-            );
-        }
         let n_token_types = if nomic_bert || jina_bert_v2 || jina_bert_v3 {
             let count = meta_u64(g, "tokenizer.ggml.token_type_count")?.unwrap_or(0) as usize;
             if count == 0 {
@@ -629,8 +622,11 @@ impl Config {
         } else {
             cx.head_dim(key_length_mla, n_embd, head_count_0)?
         };
-        let rope_theta = meta_f64(g, &mk("rope.freq_base"))?
-            .map_or(if qwen35 || qwen4exp { 1e7 } else { 10000.0 }, |f| f as f32);
+        let rope_theta = match meta_pos_f32(g, &mk("rope.freq_base"))? {
+            Some(v) => v,
+            None if qwen35 || qwen4exp => 1e7,
+            None => 10000.0,
+        };
         let rope_theta = if hunyuan_dense || hunyuan_vl {
             hunyuan_dense_alpha_rope_theta(g, &arch, rope_theta, head_dim)?
         } else {
@@ -642,15 +638,12 @@ impl Config {
             || modern_bert
             || pockettts
             || kokoro;
-        if layer_norm && (!norm_eps.is_finite() || norm_eps < 0.0) {
-            bail!(
-                "{} = {norm_eps} must be finite and non-negative",
-                mk("attention.layer_norm_epsilon")
-            );
+        if layer_norm && (!norm_eps.is_finite() || norm_eps <= 0.0) {
+            bail!("{norm_eps_key} = {norm_eps} must be a finite positive number");
         }
-        if cohere2_moe && (!rms_eps.is_finite() || rms_eps < 0.0) {
+        if cohere2_moe && rms_eps != 0.0 && (!rms_eps.is_finite() || rms_eps <= 0.0) {
             bail!(
-                "{} = {rms_eps} must be finite and non-negative",
+                "{} = {rms_eps} must be a finite positive number",
                 mk("attention.layer_norm_rms_epsilon")
             );
         }

@@ -82,6 +82,24 @@ pub fn meta_f64(g: &Gguf, key: &str) -> Result<Option<f64>> {
     }
 }
 
+/// Validate that `value` read from `key` is a finite positive `f32`.
+pub fn positive_finite_f32(key: &str, value: f64) -> Result<f32> {
+    let v = value as f32;
+    if !v.is_finite() || v <= 0.0 {
+        anyhow::bail!("{key} = {v} must be a finite positive number");
+    }
+    Ok(v)
+}
+
+/// Read `key` as an optional finite positive `f32`, refusing non-finite or non-positive values by
+/// key name.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn meta_pos_f32(g: &Gguf, key: &str) -> Result<Option<f32>> {
+    meta_f64(g, key)?
+        .map(|v| positive_finite_f32(key, v))
+        .transpose()
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn md_bool(md: &infr_core::Metadata, key: &str) -> Result<Option<bool>> {
     let Some(v) = md.get(key) else {

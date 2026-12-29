@@ -203,16 +203,17 @@ fn kokoro_refuses_bad_metadata_and_unexpected_or_missing_tensors() {
     let err = refusal(config_from_fixture("kokoro-no-eps", &m_no_eps));
     assert!(err.contains("kokoro.attention.layer_norm_epsilon"), "{err}");
 
-    let mut m_neg_eps = kokoro_fixture(KokoroSpec::default());
-    m_neg_eps
-        .meta
-        .retain(|(k, _)| k != "kokoro.attention.layer_norm_epsilon");
-    m_neg_eps.meta.push((
-        "kokoro.attention.layer_norm_epsilon".into(),
-        Meta::F32(-1e-5),
-    ));
-    let err = refusal(config_from_fixture("kokoro-neg-eps", &m_neg_eps));
-    assert!(err.contains("finite and non-negative"), "{err}");
+    for (tag, bad) in [("kokoro-zero-eps", 0.0), ("kokoro-neg-eps", -1e-5)] {
+        let mut m_bad_eps = kokoro_fixture(KokoroSpec::default());
+        m_bad_eps
+            .meta
+            .retain(|(k, _)| k != "kokoro.attention.layer_norm_epsilon");
+        m_bad_eps
+            .meta
+            .push(("kokoro.attention.layer_norm_epsilon".into(), Meta::F32(bad)));
+        let err = refusal(config_from_fixture(tag, &m_bad_eps));
+        assert!(err.contains("finite positive"), "{tag}: {err}");
+    }
 
     let mut m_val_diff = kokoro_fixture(KokoroSpec::default());
     m_val_diff

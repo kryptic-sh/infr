@@ -623,11 +623,10 @@ impl ArchCtx<'_> {
     /// deepseek4's `(compress_rope_theta, hc_eps)`; zero on every other arch.
     pub(super) fn v4_floats(&self) -> Result<(f32, f32)> {
         let deepseek4 = self.deepseek4;
-        let req_f32 = |k: &str| self.req_f32(k);
         let (compress_rope_theta, hc_eps) = if deepseek4 {
             (
-                req_f32("attention.compress_rope_freq_base")?,
-                req_f32("hyper_connection.epsilon")?,
+                self.req_pos_f32("attention.compress_rope_freq_base")?,
+                self.req_f32("hyper_connection.epsilon")?,
             )
         } else {
             (0.0, 0.0)

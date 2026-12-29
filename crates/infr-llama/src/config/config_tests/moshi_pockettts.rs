@@ -221,7 +221,7 @@ fn pockettts_parses_layer_norm_ungated_gelu_and_refuses_bad_files() {
         "pockettts-neg-eps",
         &pockettts_fixture(Some(-1e-5), &tensors),
     ));
-    assert!(err.contains("finite and non-negative"), "{err}");
+    assert!(err.contains("finite positive"), "{err}");
 
     let mut no_out_norm_b = pockettts_tensors(2, false, false);
     no_out_norm_b.retain(|(n, _)| n != "output_norm.bias");

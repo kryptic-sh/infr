@@ -112,12 +112,7 @@ pub(super) fn gemma3_linear_factor(g: &Gguf, arch: &str) -> Result<f32> {
     if ty != "linear" {
         return Ok(1.0);
     }
-    Ok(match meta_f64(g, &mk("rope.scaling.factor"))? {
-        Some(f) => Some(f),
-        None => meta_f64(g, &mk("rope.scale_linear"))?,
-    }
-    .filter(|&f| f != 0.0)
-    .map_or(1.0, |f| f as f32))
+    crate::yarn::rope_scaling_factor(g, arch)
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

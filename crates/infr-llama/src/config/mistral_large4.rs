@@ -98,9 +98,9 @@ pub(super) fn mistral_large4_checks(g: &Gguf, cfg: &Config) -> Result<()> {
     let mk = |k: &str| format!("{arch}.{k}");
 
     cfg.moe.context("mistral-large4 requires MoE metadata")?;
-    if !cfg.norm_eps.is_finite() || cfg.norm_eps < 0.0 {
+    if !cfg.norm_eps.is_finite() || cfg.norm_eps <= 0.0 {
         bail!(
-            "{} = {} must be finite and non-negative",
+            "{} = {} must be a finite positive number",
             mk("attention.layer_norm_epsilon"),
             cfg.norm_eps
         );

@@ -355,6 +355,26 @@ fn mistral_large4_requires_mandatory_keys_and_validates_tensors() {
         "{err_softcap}"
     );
 
+    for (tag, bad) in [
+        ("ml4-zero-eps", 0.0),
+        ("ml4-neg-eps", -1e-5),
+        ("ml4-nan-eps", f32::NAN),
+        ("ml4-inf-eps", f32::INFINITY),
+    ] {
+        let err = refusal(config_from_fixture(
+            tag,
+            &mistral_large4_fixture(MistralLarge4Spec {
+                layer_norm_eps: Some(bad),
+                ..Default::default()
+            }),
+        ));
+        assert!(
+            err.contains("mistral-large4.attention.layer_norm_epsilon")
+                && err.contains("finite positive"),
+            "{tag}: {err}"
+        );
+    }
+
     // `output.weight` and `rope_freqs.weight` are required (no tied fallback).
     for req in [
         "output.weight",

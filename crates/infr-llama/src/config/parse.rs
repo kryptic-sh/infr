@@ -493,6 +493,12 @@ impl<'a> ArchCtx<'a> {
             .map(|v| v as f32)
             .with_context(|| format!("{key} missing"))
     }
+
+    /// `{arch}.{k}` as a finite positive float the file must carry.
+    pub(super) fn req_pos_f32(&self, k: &str) -> Result<f32> {
+        let key = self.mk(k);
+        crate::meta_pos_f32(self.g, &key)?.with_context(|| format!("{key} missing"))
+    }
 }
 
 /// [`Config::vocab`]: the rows of `token_embd.weight` (GGUF shape `[n_embd, vocab]`), read from

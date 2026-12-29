@@ -2,7 +2,7 @@
 
 use super::dimensions::positive_model_dimension;
 use super::{ArchCtx, Config};
-use crate::yarn::{YARN_BETA_FAST, YARN_BETA_SLOW, YARN_EXT_FACTOR, Yarn};
+use crate::yarn::{YARN_BETA_FAST, YARN_BETA_SLOW, YARN_EXT_FACTOR, Yarn, rope_scaling_factor};
 use crate::{meta_f64, meta_u64, meta_value_kind};
 use anyhow::{Result, bail};
 use infr_core::WeightSource;
@@ -82,24 +82,15 @@ impl ArchCtx<'_> {
             };
             // `load_hparams` takes the factor from `rope.scaling.factor`, else the older
             // `rope.scale_linear`, and reads an absent or zero one as no scaling.
-            let mut factor_key = mk("rope.scaling.factor");
-            let mut factor = meta_f64(g, &factor_key)?;
-            if factor.is_none() {
-                factor_key = mk("rope.scale_linear");
-                factor = meta_f64(g, &factor_key)?;
-            }
-            let factor = factor.filter(|&f| f != 0.0).unwrap_or(1.0) as f32;
             // Its logarithm and reciprocal reach the score scale and the frequencies for every type
             // but `"none"`, under which llama.cpp never scales. An absent type is `linear` there,
             // which infr refuses with a factor (`refuse_unapplied_rope`).
             let scales = g.metadata().get(&type_key).and_then(MetaValue::as_str) != Some("none");
-            let usable = factor > 0.0 && factor.is_finite() && (1.0 / factor).is_finite();
-            if scales && !usable {
-                bail!(
-                    "{factor_key} = {factor} is not a finite positive number with a finite \
-                     reciprocal"
-                );
-            }
+            let factor = if scales {
+                rope_scaling_factor(g, self.arch)?
+            } else {
+                1.0
+            };
             let orig_ctx = meta_u64(g, &mk("rope.scaling.original_context_length"))?
                 .filter(|&n| n != 0)
                 .map_or(n_ctx_train, |n| n as usize);
@@ -153,15 +144,9 @@ impl ArchCtx<'_> {
                     s
                 }
             };
-            let factor = match meta_f64(g, &mk("rope.scaling.factor"))? {
-                Some(f) => Some(f),
-                None => meta_f64(g, &mk("rope.scale_linear"))?,
-            }
-            .unwrap_or(0.0) as f32;
-            let factor = if factor == 0.0 { 1.0 } else { factor };
             let (yarn, factor) = match ty {
-                "yarn" => (true, factor),
-                "linear" => (false, factor),
+                "yarn" => (true, rope_scaling_factor(g, self.arch)?),
+                "linear" => (false, rope_scaling_factor(g, self.arch)?),
                 "none" => (false, 1.0),
                 other => bail!("{type_key} = {other:?}: deepseek4 supports none, linear and yarn"),
             };

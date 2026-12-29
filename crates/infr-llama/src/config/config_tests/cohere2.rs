@@ -243,6 +243,27 @@ fn cohere2_parses_swa_nope_pattern_and_refuses_bad_metadata_or_tensors() {
         "{err_eps}"
     );
 
+    for (tag, bad) in [
+        ("cohere2-zero-eps", 0.0),
+        ("cohere2-neg-eps", -1e-5),
+        ("cohere2-nan-eps", f32::NAN),
+        ("cohere2-inf-eps", f32::INFINITY),
+    ] {
+        let mut bad_eps = cohere2_fixture(None, vec![], vec![]);
+        bad_eps
+            .meta
+            .retain(|(k, _)| k != "cohere2.attention.layer_norm_epsilon");
+        bad_eps.meta.push((
+            "cohere2.attention.layer_norm_epsilon".into(),
+            Meta::F32(bad),
+        ));
+        let err = refusal(config_from_fixture(tag, &bad_eps));
+        assert!(
+            err.contains("cohere2.attention.layer_norm_epsilon") && err.contains("finite positive"),
+            "{tag}: {err}"
+        );
+    }
+
     let extra_ffn_norm = cohere2_fixture(
         None,
         vec![],
@@ -296,6 +317,32 @@ fn cohere2moe_parses_dual_norms_dense_lead_rope_moe_and_nextn() {
         err_no_eps.contains("Cohere2 MoE norm epsilon"),
         "{err_no_eps}"
     );
+
+    // Zero layer_norm_rms_epsilon falls back to LayerNorm, which still needs a positive
+    // layer_norm_epsilon. Non-finite or negative layer_norm_rms_epsilon is always refused.
+    let zero_rms_no_ln = cohere2moe_fixture(1, None, Some(0.0), None, None, false, 0);
+    let err_zero = refusal(config_from_fixture(
+        "cohere2moe-zero-rms-no-ln",
+        &zero_rms_no_ln,
+    ));
+    assert!(
+        err_zero.contains("cohere2moe.attention.layer_norm_epsilon")
+            && err_zero.contains("finite positive"),
+        "{err_zero}"
+    );
+    for (tag, bad) in [
+        ("cohere2moe-neg-rms", -1e-5),
+        ("cohere2moe-nan-rms", f32::NAN),
+        ("cohere2moe-inf-rms", f32::INFINITY),
+    ] {
+        let bad_rms = cohere2moe_fixture(1, Some(1e-5), Some(bad), None, None, false, 0);
+        let err = refusal(config_from_fixture(tag, &bad_rms));
+        assert!(
+            err.contains("cohere2moe.attention.layer_norm_rms_epsilon")
+                && err.contains("finite positive"),
+            "{tag}: {err}"
+        );
+    }
 
     let mut no_dense_lead = cohere2moe_fixture(1, Some(1e-5), None, None, None, false, 0);
     no_dense_lead

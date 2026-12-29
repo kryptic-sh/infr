@@ -645,3 +645,392 @@ fn a_zero_original_context_length_is_the_trained_context() {
         assert_eq!(cfg.rope_scaling_orig_ctx, 16384, "{arch}");
     }
 }
+
+fn replace_meta(model: &mut SyntheticModel, key: &str, value: Meta) {
+    model.meta.retain(|(k, _)| k != key);
+    model.meta.push((key.to_string(), value));
+}
+
+fn gpt_oss_fixture() -> SyntheticModel {
+    let mut model = arch_fixture(
+        "gpt-oss",
+        &[
+            ("block_count", 1),
+            ("embedding_length", 8),
+            ("attention.head_count", 2),
+            ("attention.head_count_kv", 1),
+            ("feed_forward_length", 16),
+            ("expert_count", 4),
+            ("expert_used_count", 2),
+            ("expert_feed_forward_length", 16),
+            ("attention.sliding_window", 4),
+        ],
+    );
+    model.meta.extend([
+        (
+            "gpt-oss.attention.layer_norm_rms_epsilon".into(),
+            Meta::F32(1e-5),
+        ),
+        ("gpt-oss.rope.freq_base".into(), Meta::F32(150_000.0)),
+    ]);
+    model.tensors.extend([
+        TensorSpec::new("output.weight", vec![8, 1], Fill::Exact(vec![0.0; 8])),
+        TensorSpec::new("blk.0.attn_output.bias", vec![8], Fill::Exact(vec![0.0; 8])),
+        TensorSpec::new(
+            "blk.0.attn_sinks.weight",
+            vec![2],
+            Fill::Exact(vec![0.0; 2]),
+        ),
+        TensorSpec::new(
+            "blk.0.ffn_gate_inp.bias",
+            vec![4],
+            Fill::Exact(vec![0.0; 4]),
+        ),
+        TensorSpec::new(
+            "blk.0.ffn_gate_exps.bias",
+            vec![16, 4],
+            Fill::Exact(vec![0.0; 64]),
+        ),
+        TensorSpec::new(
+            "blk.0.ffn_up_exps.bias",
+            vec![16, 4],
+            Fill::Exact(vec![0.0; 64]),
+        ),
+        TensorSpec::new(
+            "blk.0.ffn_down_exps.bias",
+            vec![8, 4],
+            Fill::Exact(vec![0.0; 32]),
+        ),
+    ]);
+    model
+}
+
+fn mistral3_fixture() -> SyntheticModel {
+    let mut model = arch_fixture(
+        "mistral3",
+        &[
+            ("block_count", 1),
+            ("embedding_length", 8),
+            ("attention.head_count", 2),
+            ("feed_forward_length", 16),
+        ],
+    );
+    model.meta.push((
+        "mistral3.attention.layer_norm_rms_epsilon".into(),
+        Meta::F32(1e-5),
+    ));
+    model
+}
+
+fn lfm3_fixture() -> SyntheticModel {
+    let mut model = arch_fixture(
+        "lfm3",
+        &[
+            ("block_count", 2),
+            ("embedding_length", 8),
+            ("attention.head_count", 2),
+            ("feed_forward_length", 16),
+            ("attention.sliding_window", 4),
+            ("shortconv.l_cache", 4),
+        ],
+    );
+    model.meta.extend([
+        (
+            "lfm3.attention.head_count_kv".into(),
+            Meta::U32Arr(vec![0, 1]),
+        ),
+        (
+            "lfm3.attention.layer_norm_rms_epsilon".into(),
+            Meta::F32(1e-5),
+        ),
+        ("lfm3.rope.freq_base_swa".into(), Meta::F32(1e4)),
+        (
+            "lfm3.attention.sliding_window_pattern".into(),
+            Meta::BoolArr(vec![false, true]),
+        ),
+    ]);
+    model
+}
+
+fn gemma3_fixture() -> SyntheticModel {
+    arch_fixture(
+        "gemma3",
+        &[
+            ("block_count", 2),
+            ("embedding_length", 8),
+            ("attention.head_count", 2),
+            ("feed_forward_length", 16),
+            ("attention.sliding_window", 4),
+        ],
+    )
+}
+
+fn qwen3_fixture() -> SyntheticModel {
+    arch_fixture(
+        "qwen3",
+        &[
+            ("block_count", 1),
+            ("embedding_length", 8),
+            ("attention.head_count", 2),
+            ("feed_forward_length", 16),
+        ],
+    )
+}
+
+/// Every arch that applies a RoPE scaling factor refuses non-finite, negative, or subnormal
+/// factors with a non-finite reciprocal by exact key name (`rope.scaling.factor`, else
+/// `rope.scale_linear`), while `type = "none"` does not falsely reject unused factors and valid
+/// positive factors load.
+#[test]
+fn a_non_positive_or_non_finite_rope_scaling_factor_is_refused_by_key() {
+    type ScaleCase = (&'static str, fn() -> SyntheticModel, Option<&'static str>);
+    let cases: &[ScaleCase] = &[
+        (
+            "qwen2",
+            || {
+                arch_fixture(
+                    "qwen2",
+                    &[
+                        ("block_count", 1),
+                        ("embedding_length", 8),
+                        ("attention.head_count", 2),
+                        ("feed_forward_length", 16),
+                    ],
+                )
+            },
+            Some("yarn"),
+        ),
+        ("qwen3", qwen3_fixture, Some("yarn")),
+        (
+            "qwen3moe",
+            || {
+                arch_fixture(
+                    "qwen3moe",
+                    &[
+                        ("block_count", 1),
+                        ("embedding_length", 8),
+                        ("attention.head_count", 2),
+                        ("feed_forward_length", 16),
+                        ("expert_count", 4),
+                        ("expert_used_count", 2),
+                    ],
+                )
+            },
+            Some("yarn"),
+        ),
+        ("gpt-oss", gpt_oss_fixture, Some("yarn")),
+        ("mistral3", mistral3_fixture, Some("yarn")),
+        ("gemma3", gemma3_fixture, Some("linear")),
+        ("gemma3", gemma3_fixture, None),
+        ("deepseek4", || super::bounds::deepseek4(&[]), Some("yarn")),
+        (
+            "deepseek4",
+            || super::bounds::deepseek4(&[]),
+            Some("linear"),
+        ),
+        ("deepseek4", || super::bounds::deepseek4(&[]), None),
+    ];
+
+    let bad_factors: &[(&str, Meta)] = &[
+        ("neg", Meta::F32(-4.0)),
+        ("nan", Meta::F32(f32::NAN)),
+        ("inf", Meta::F32(f32::INFINITY)),
+        ("neginf", Meta::F32(f32::NEG_INFINITY)),
+        ("subnormal", Meta::F32(1e-39)),
+    ];
+
+    for (idx, (arch, make_model, ty)) in cases.iter().enumerate() {
+        let valid_tag = format!("scale-valid-{arch}-{idx}");
+        let mut valid = make_model();
+        if let Some(ty) = ty {
+            replace_meta(
+                &mut valid,
+                &format!("{arch}.rope.scaling.type"),
+                Meta::Str((*ty).into()),
+            );
+        }
+        replace_meta(
+            &mut valid,
+            &format!("{arch}.rope.scaling.factor"),
+            Meta::F32(4.0),
+        );
+        let cfg = config_from_fixture(&valid_tag, &valid)
+            .unwrap_or_else(|e| panic!("{valid_tag} valid factor must load: {e:#}"));
+        if *arch == "gemma3" {
+            assert_eq!(cfg.rope_linear_factor, 4.0);
+        } else {
+            assert_eq!(cfg.rope_scaling_factor, 4.0);
+        }
+
+        // `type = "none"` does not falsely reject an unused factor.
+        let mut none_model = make_model();
+        replace_meta(
+            &mut none_model,
+            &format!("{arch}.rope.scaling.type"),
+            Meta::Str("none".into()),
+        );
+        replace_meta(
+            &mut none_model,
+            &format!("{arch}.rope.scaling.factor"),
+            Meta::F32(-4.0),
+        );
+        config_from_fixture(&format!("scale-none-{arch}-{idx}"), &none_model)
+            .unwrap_or_else(|e| panic!("{arch} type=none must ignore unused factor: {e:#}"));
+
+        for key_suffix in ["rope.scaling.factor", "rope.scale_linear"] {
+            let full_key = format!("{arch}.{key_suffix}");
+            for (bad_name, bad_val) in bad_factors {
+                let mut m = make_model();
+                if let Some(ty) = ty {
+                    replace_meta(
+                        &mut m,
+                        &format!("{arch}.rope.scaling.type"),
+                        Meta::Str((*ty).into()),
+                    );
+                }
+                replace_meta(&mut m, &full_key, bad_val.clone());
+                let tag = format!("scale-bad-{arch}-{idx}-{}-{bad_name}", key_suffix.len());
+                let why = refusal(config_from_fixture(&tag, &m));
+                assert!(
+                    why.contains(&full_key) && why.contains("finite positive"),
+                    "{tag}: expected {full_key} and finite positive, got {why:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Every RoPE frequency base key (`rope.freq_base`, `rope.freq_base_swa`, and deepseek4's
+/// `attention.compress_rope_freq_base`) refuses zero, negative, NaN, and Inf values by key name,
+/// while valid positive bases load.
+#[test]
+fn a_non_positive_or_non_finite_rope_freq_base_is_refused_by_key() {
+    let bad_bases: &[(&str, Meta)] = &[
+        ("zero", Meta::F32(0.0)),
+        ("neg", Meta::F32(-10_000.0)),
+        ("nan", Meta::F32(f32::NAN)),
+        ("inf", Meta::F32(f32::INFINITY)),
+        ("neginf", Meta::F32(f32::NEG_INFINITY)),
+    ];
+
+    type ArchModel = (&'static str, fn() -> SyntheticModel);
+    let freq_base_models: &[ArchModel] = &[
+        ("qwen3", qwen3_fixture),
+        ("gpt-oss", gpt_oss_fixture),
+        ("gemma3", gemma3_fixture),
+        ("lfm3", lfm3_fixture),
+        ("deepseek2", || deepseek2_fixture(DEEPSEEK2_BASE_KEYS)),
+        ("deepseek4", || super::bounds::deepseek4(&[])),
+    ];
+
+    for (arch, make_model) in freq_base_models {
+        let key = format!("{arch}.rope.freq_base");
+        let mut valid = make_model();
+        replace_meta(&mut valid, &key, Meta::F32(50_000.0));
+        let cfg = config_from_fixture(&format!("base-valid-{arch}"), &valid)
+            .unwrap_or_else(|e| panic!("{arch} valid freq_base must load: {e:#}"));
+        assert_eq!(cfg.rope_theta, 50_000.0);
+
+        for (bad_name, bad_val) in bad_bases {
+            let mut m = make_model();
+            replace_meta(&mut m, &key, bad_val.clone());
+            let tag = format!("base-bad-{arch}-{bad_name}");
+            let why = refusal(config_from_fixture(&tag, &m));
+            assert!(
+                why.contains(&key) && why.contains("finite positive"),
+                "{tag}: expected {key} and finite positive, got {why:?}"
+            );
+        }
+    }
+
+    let swa_models: &[ArchModel] = &[
+        ("gemma3", gemma3_fixture),
+        ("gpt-oss", gpt_oss_fixture),
+        ("lfm3", lfm3_fixture),
+        ("gemma4", || {
+            gemma4_kv_fixture("gemma4", Meta::U32Arr(vec![2, 1, 2, 1]))
+        }),
+    ];
+
+    for (arch, make_model) in swa_models {
+        let key = format!("{arch}.rope.freq_base_swa");
+        let mut valid = make_model();
+        let valid_swa = if *arch == "gpt-oss" {
+            150_000.0
+        } else {
+            20_000.0
+        };
+        replace_meta(&mut valid, &key, Meta::F32(valid_swa));
+        let cfg = config_from_fixture(&format!("swabase-valid-{arch}"), &valid)
+            .unwrap_or_else(|e| panic!("{arch} valid freq_base_swa must load: {e:#}"));
+        assert_eq!(cfg.swa_rope_theta, valid_swa);
+
+        for (bad_name, bad_val) in bad_bases {
+            let mut m = make_model();
+            replace_meta(&mut m, &key, bad_val.clone());
+            let tag = format!("swabase-bad-{arch}-{bad_name}");
+            let why = refusal(config_from_fixture(&tag, &m));
+            assert!(
+                why.contains(&key) && why.contains("finite positive"),
+                "{tag}: expected {key} and finite positive, got {why:?}"
+            );
+        }
+    }
+
+    let compress_key = "deepseek4.attention.compress_rope_freq_base";
+    for (bad_name, bad_val) in bad_bases {
+        let mut m = super::bounds::deepseek4(&[]);
+        replace_meta(&mut m, compress_key, bad_val.clone());
+        let tag = format!("compress-base-bad-{bad_name}");
+        let why = refusal(config_from_fixture(&tag, &m));
+        assert!(
+            why.contains(compress_key) && why.contains("finite positive"),
+            "{tag}: expected {compress_key} and finite positive, got {why:?}"
+        );
+    }
+}
+
+/// Every loaded norm epsilon (`attention.layer_norm_rms_epsilon` and
+/// `attention.layer_norm_epsilon`) refuses zero, negative, NaN, and Inf values by key name,
+/// while valid positive epsilons load.
+#[test]
+fn a_non_positive_or_non_finite_norm_epsilon_is_refused_by_key() {
+    let bad_eps: &[(&str, Meta)] = &[
+        ("zero", Meta::F32(0.0)),
+        ("neg", Meta::F32(-1e-5)),
+        ("nan", Meta::F32(f32::NAN)),
+        ("inf", Meta::F32(f32::INFINITY)),
+        ("neginf", Meta::F32(f32::NEG_INFINITY)),
+    ];
+
+    type ArchModel = (&'static str, fn() -> SyntheticModel);
+    let rms_models: &[ArchModel] = &[
+        ("qwen3", qwen3_fixture),
+        ("gpt-oss", gpt_oss_fixture),
+        ("gemma3", gemma3_fixture),
+        ("lfm3", lfm3_fixture),
+        ("qwen35", || qwen35_kv_fixture(Meta::U32(2))),
+        ("deepseek2", || deepseek2_fixture(DEEPSEEK2_BASE_KEYS)),
+        ("deepseek4", || super::bounds::deepseek4(&[])),
+    ];
+
+    for (arch, make_model) in rms_models {
+        let key = format!("{arch}.attention.layer_norm_rms_epsilon");
+        let mut valid = make_model();
+        replace_meta(&mut valid, &key, Meta::F32(2e-6));
+        let cfg = config_from_fixture(&format!("rmseps-valid-{arch}"), &valid)
+            .unwrap_or_else(|e| panic!("{arch} valid rms_eps must load: {e:#}"));
+        assert_eq!(cfg.rms_eps, 2e-6);
+
+        for (bad_name, bad_val) in bad_eps {
+            let mut m = make_model();
+            replace_meta(&mut m, &key, bad_val.clone());
+            let tag = format!("rmseps-bad-{arch}-{bad_name}");
+            let why = refusal(config_from_fixture(&tag, &m));
+            assert!(
+                why.contains(&key) && why.contains("finite positive"),
+                "{tag}: expected {key} and finite positive, got {why:?}"
+            );
+        }
+    }
+}

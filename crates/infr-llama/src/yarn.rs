@@ -76,6 +76,24 @@ pub struct Yarn {
     pub attn_override: f32,
 }
 
+/// Read `{arch}.rope.scaling.factor`, else `{arch}.rope.scale_linear`, treating absent or zero
+/// as `1.0` (no scaling, matching llama.cpp's `load_hparams`). Refuses any non-finite,
+/// non-positive, or subnormal factor whose reciprocal overflows `f32`, naming the key it came
+/// from.
+pub fn rope_scaling_factor(g: &Gguf, arch: &str) -> Result<f32> {
+    let mut key = format!("{arch}.rope.scaling.factor");
+    let mut raw = meta_f64(g, &key)?;
+    if raw.is_none() {
+        key = format!("{arch}.rope.scale_linear");
+        raw = meta_f64(g, &key)?;
+    }
+    let factor = raw.filter(|&f| f != 0.0).unwrap_or(1.0) as f32;
+    if !(factor > 0.0 && factor.is_finite() && (1.0 / factor).is_finite()) {
+        bail!("{key} = {factor} is not a finite positive number with a finite reciprocal");
+    }
+    Ok(factor)
+}
+
 impl Yarn {
     /// The YaRN a file of `arch` declares on the generic path, or `None` for an arch that does not
     /// apply it here, a type other than `"yarn"`, an `ext_factor` of 0 (which makes it plain
@@ -100,12 +118,7 @@ impl Yarn {
         if ty != "yarn" {
             return Ok(None);
         }
-        let factor = match meta_f64(g, &mk("rope.scaling.factor"))? {
-            Some(f) => Some(f),
-            None => meta_f64(g, &mk("rope.scale_linear"))?,
-        }
-        .filter(|&f| f != 0.0)
-        .unwrap_or(1.0) as f32;
+        let factor = rope_scaling_factor(g, arch)?;
         let yarn = Self::with_file_knobs(g, arch, factor, n_ctx_train)?;
         let no_ramp = yarn.ext_factor == 0.0;
         let plain =

@@ -17,7 +17,9 @@ use super::super::qwen35::qwen35_recurrent_block;
 use super::super::rope::rope_dimension_count;
 use super::super::zonos3::zonos3_kv_heads;
 use super::{ArchCtx, BlockCounts};
-use crate::{check_per_layer_len, meta_f64, meta_u64, meta_value_kind};
+use crate::{
+    check_per_layer_len, meta_f64, meta_pos_f32, meta_u64, meta_value_kind, positive_finite_f32,
+};
 use anyhow::{Context, Result, bail};
 use infr_core::WeightSource;
 use infr_core::loader::MetaValue;
@@ -377,25 +379,33 @@ impl ArchCtx<'_> {
             ..
         } = *self;
         let mk = |k: &str| self.mk(k);
-        let rms_eps = meta_f64(g, &mk("attention.layer_norm_rms_epsilon"))?.map(|f| f as f32);
+        let rms_key = mk("attention.layer_norm_rms_epsilon");
         if nemotron_h {
             // `nemotron-h.cpp`: `layer_norm_epsilon` required; `layer_norm_rms_epsilon` falls back
             // to it when absent.
-            let norm_eps = self.req_f32("attention.layer_norm_epsilon")?;
+            let norm_eps = self.req_pos_f32("attention.layer_norm_epsilon")?;
+            let rms_eps = meta_pos_f32(g, &rms_key)?;
             return Ok(rms_eps.unwrap_or(norm_eps));
         }
         if cohere2_moe {
             // `cohere2moe.cpp`: at least one of `layer_norm_epsilon` or `layer_norm_rms_epsilon`
-            // must be present; absent `layer_norm_rms_epsilon` resolves to `0.0` (LayerNorm).
+            // must be present; absent or zero `layer_norm_rms_epsilon` resolves to `0.0`
+            // (LayerNorm).
             let has_norm = g
                 .metadata()
                 .get(&mk("attention.layer_norm_epsilon"))
                 .is_some();
-            if !has_norm && rms_eps.is_none() {
+            let raw_rms = meta_f64(g, &rms_key)?;
+            if !has_norm && raw_rms.is_none() {
                 bail!("missing Cohere2 MoE norm epsilon");
             }
-            return Ok(rms_eps.unwrap_or(0.0));
+            let rms_eps = match raw_rms {
+                Some(v) if v != 0.0 => positive_finite_f32(&rms_key, v)?,
+                _ => 0.0,
+            };
+            return Ok(rms_eps);
         }
+        let rms_eps = meta_pos_f32(g, &rms_key)?;
         // `lfm3.cpp`, `openai-moe.cpp`, `mistral3.cpp`, `minimax-m2.cpp`, `hunyuan-vl.cpp`,
         // `hunyuan-moe.cpp`, `qwen4exp.cpp`, `qwen3next.cpp`, `seed-oss.cpp`, `hy-v3.cpp`,
         // `hy-v4.cpp`, `mimo2.cpp`, `step35.cpp`, `glm-dsa.cpp`, `mistral-large4.cpp`, and
@@ -447,7 +457,7 @@ impl ArchCtx<'_> {
             || self.zonos3)
             && rms_eps.is_none()
         {
-            bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
+            bail!("{rms_key} missing");
         }
         // qwen35's old seam (`Cfg::from_gguf`) defaults this to 1e-6, not the generic 1e-5.
         Ok(rms_eps.unwrap_or(if qwen35 || qwen4exp { 1e-6 } else { 1e-5 }))
@@ -509,17 +519,16 @@ impl ArchCtx<'_> {
         // gemma3's SWA layers rope at a SMALLER base than its full layers, which is what this
         // field is for. deepseek4's sliding-window layers do not, and `lfm2.cpp::get_rope_params` /
         // `cohere2*.cpp::get_rope_params` keep the global `rope_theta` on SWA layers too.
+        let swa_base_key = mk("rope.freq_base_swa");
         let swa_rope_theta = if lfm3 || hy_v4_flash || dots3note {
             // Required, as `lfm3.cpp` reads it with a plain `get_key`.
-            meta_f64(g, &mk("rope.freq_base_swa"))?
-                .with_context(|| format!("{} missing", mk("rope.freq_base_swa")))?
-                as f32
+            meta_pos_f32(g, &swa_base_key)?.with_context(|| format!("{swa_base_key} missing"))?
         } else if gpt_oss || ((afmoe || mellum) && swa_window > 0) {
             // `openai-moe.cpp`, `afmoe.cpp`, and `mellum.cpp` start the window layers' base at the
             // model's own, which the key overrides when present.
-            meta_f64(g, &mk("rope.freq_base_swa"))?.map_or(rope_theta, |f| f as f32)
+            meta_pos_f32(g, &swa_base_key)?.unwrap_or(rope_theta)
         } else if swa_window > 0 && !deepseek4 && !lfm2 && !cohere2 && !self.dflash && !self.moshi {
-            meta_f64(g, &mk("rope.freq_base_swa"))?.map_or(10000.0, |f| f as f32)
+            meta_pos_f32(g, &swa_base_key)?.unwrap_or(10000.0)
         } else {
             rope_theta
         };

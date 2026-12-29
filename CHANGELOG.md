@@ -55,6 +55,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `qwen4exp` and `deepseek41` GPU support + strided RoPE** — lifted
+  Vulkan load refusals and verified synthetic Vulkan-vs-CPU parity for
+  `qwen4exp` (including QSA past block boundaries and PLE) and `deepseek41`
+  (single-pass mHC, shared KV/indexer, `LightningIndexerCand`, Engram PLE),
+  fixing strided `pos_stride` in `rope.comp` / `qk_norm_rope.comp`, Engram
+  `f32_wide` weights, QSA `QkNormRope` dtype alignment, and `deepseek41` Q8_0
+  batched prefill; Metal and expert-parallel remain refused.
 - **Vulkan `Activation::Situ`, `Op::AttnRes`, and `kimi-k3` / `kimi-k31` GPU
   support** — added `-DSITU` (with `-DQ8` fusion) to `silu_mul*` across dense,
   LatentMoE, and paged MoE paths, added single-pass `attn_res` with

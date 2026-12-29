@@ -18,7 +18,13 @@ pub mod tests {
 
     /// The shader sources that include `params.glsl` (and for `native_gemv_rm_v2.comp`, only the
     /// subgroup variants `VARIANT_SG` / `VARIANT_REG`).
-    const PARAMS_SOURCES: [&str; 9] = [
+    const PARAMS_SOURCES: [&str; 15] = [
+        "deltanet_decode.comp",
+        "deltanet_gates.comp",
+        "deltanet_norm.comp",
+        "deltanet_seq.comp",
+        "kda_decode.comp",
+        "kda_seq.comp",
         "native_gemv_id.comp",
         "native_gemv_id_multi.comp",
         "native_gemv_id_multi_sg.comp",

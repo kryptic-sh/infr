@@ -14,9 +14,10 @@
 #extension GL_EXT_control_flow_attributes : require
 #include "wave64.glsl"
 
-layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#include "params.glsl"
 
-#define RPL 4u // kd/32, kd == 128
+const uint RPL = 128u / P_SG; // kd / P_SG, kd == 128
 #ifndef NCOL
 #define NCOL 2u
 #endif
@@ -53,7 +54,7 @@ void main() {
     float s[NCOL][RPL];
     [[unroll]] for (uint c = 0u; c < NCOL; c++) {
         [[unroll]] for (uint r = 0u; r < RPL; r++) {
-            s[c][r] = state[sbase + (r * 32u + lane) * pc.vd + d0 + c];
+            s[c][r] = state[sbase + (r * P_SG + lane) * pc.vd + d0 + c];
         }
     }
 
@@ -62,7 +63,7 @@ void main() {
         uint dbase = tk * pc.nv * kd + h * kd;
         float kr[RPL], qr[RPL], dr[RPL];
         [[unroll]] for (uint r = 0u; r < RPL; r++) {
-            uint i = r * 32u + lane;
+            uint i = r * P_SG + lane;
             kr[r] = kng[nbase + i];
             qr[r] = qng[nbase + i];
             dr[r] = dec[dbase + i];
@@ -111,7 +112,7 @@ void main() {
 
     [[unroll]] for (uint c = 0u; c < NCOL; c++) {
         [[unroll]] for (uint r = 0u; r < RPL; r++) {
-            state[sbase + (r * 32u + lane) * pc.vd + d0 + c] = s[c][r];
+            state[sbase + (r * P_SG + lane) * pc.vd + d0 + c] = s[c][r];
         }
     }
 }

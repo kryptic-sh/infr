@@ -25,6 +25,8 @@ mod caps;
 mod compute_kernel;
 #[cfg(test)]
 mod decode_gemv_sg_tests;
+#[cfg(test)]
+mod deltanet_sg_tests;
 mod device_select;
 pub mod ep;
 #[cfg(test)]

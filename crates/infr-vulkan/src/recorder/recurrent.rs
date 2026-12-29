@@ -614,7 +614,9 @@ impl<'a> Recorder<'a> {
                 vd.is_multiple_of(32),
                 "{name}: fused Q8 requires vd % 32 == 0, got vd={vd}"
             );
-            let kern = self.be.kernel_sg(name, spv, 12, 20, 32);
+            let kern =
+                self.be
+                    .kernel_params(name, spv, 12, 20, crate::spec::KernelParams::multi(32, 16));
             self.neutral();
             self.dispatch(
                 kern,
@@ -637,7 +639,9 @@ impl<'a> Recorder<'a> {
                 (nv * (vd / 32)) as u32,
             );
         } else {
-            let kern = self.be.kernel_sg(name, spv, 9, 20, 32);
+            let kern =
+                self.be
+                    .kernel_params(name, spv, 9, 20, crate::spec::KernelParams::single(32, 1));
             self.neutral();
             self.dispatch(
                 kern,
@@ -1120,15 +1124,13 @@ impl<'a> Recorder<'a> {
             &p1[..prep_push],
             (nchunk * nk) as u32,
         );
-        // pass 2: gates — (chunk, value-head) grid. Pinned to requiredSubgroupSize=32 (like the
-        // rest of the DeltaNet family) so the 32-lane workgroup is exactly one subgroup and the
-        // prefix log-decay scan can use subgroupInclusiveAdd.
-        let kg = self.be.kernel_sg(
+        // pass 2: gates — (chunk, value-head) grid, specialized via `params.glsl`.
+        let kg = self.be.kernel_params(
             "deltanet_gates",
             crate::kernels::deltanet_gates_spv(),
             6,
             8,
-            32,
+            crate::spec::KernelParams::single(32, 1),
         );
         let mut p2 = [0u8; 8];
         p2[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -1436,9 +1438,13 @@ impl<'a> Recorder<'a> {
                 20usize,
             )
         };
-        let kn_k = self
-            .be
-            .kernel_sg(norm_name, norm_spv, 4, norm_push as u32, 32);
+        let kn_k = self.be.kernel_params(
+            norm_name,
+            norm_spv,
+            4,
+            norm_push as u32,
+            crate::spec::KernelParams::single(32, 1),
+        );
         let mut p1 = [0u8; 24];
         p1[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         p1[4..8].copy_from_slice(&(nk as u32).to_ne_bytes());
@@ -1534,9 +1540,13 @@ impl<'a> Recorder<'a> {
                 vd.is_multiple_of(32),
                 "{seq_name}: fused Q8 requires vd % 32 == 0, got vd={vd}"
             );
-            let ks = self
-                .be
-                .kernel_sg(seq_name, seq_spv, 10, seq_push as u32, 32);
+            let ks = self.be.kernel_params(
+                seq_name,
+                seq_spv,
+                10,
+                seq_push as u32,
+                crate::spec::KernelParams::multi(32, 16),
+            );
             self.neutral();
             self.dispatch(
                 ks,
@@ -1557,7 +1567,13 @@ impl<'a> Recorder<'a> {
                 (nv * (vd / 32)) as u32,
             );
         } else {
-            let ks = self.be.kernel_sg(seq_name, seq_spv, 7, seq_push as u32, 32);
+            let ks = self.be.kernel_params(
+                seq_name,
+                seq_spv,
+                7,
+                seq_push as u32,
+                crate::spec::KernelParams::single(32, 1),
+            );
             self.neutral();
             self.dispatch(
                 ks,

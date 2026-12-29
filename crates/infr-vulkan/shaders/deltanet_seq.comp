@@ -45,12 +45,14 @@
 
 #ifdef Q8
 // 16 subgroups × NCOL(=2) columns = 32 contiguous columns (one Q8 block) per workgroup.
-layout(local_size_x = 512, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#define P_WARPS_DEFAULT 16
 #else
-layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
 #endif
+#include "params.glsl"
 
-#define RPL 4u // kd/32, kd == 128
+const uint RPL = 128u / P_SG; // kd / P_SG, kd == 128
 #ifndef NCOL
 #define NCOL 2u // state columns per subgroup — swept, see below
 #endif
@@ -105,7 +107,7 @@ void main() {
     float s[NCOL][RPL];
     [[unroll]] for (uint c = 0u; c < NCOL; c++) {
         [[unroll]] for (uint r = 0u; r < RPL; r++) {
-            s[c][r] = state[sbase + (r * 32u + lane) * pc.vd + d0 + c];
+            s[c][r] = state[sbase + (r * P_SG + lane) * pc.vd + d0 + c];
         }
     }
 
@@ -119,7 +121,7 @@ void main() {
         // fight. Hence NCOL is a swept tradeoff, not a "more is better" knob; see DN_SEQ_NCOL.
         float kr[RPL], qr[RPL];
         [[unroll]] for (uint r = 0u; r < RPL; r++) {
-            uint i = r * 32u + lane;
+            uint i = r * P_SG + lane;
             kr[r] = kng[nbase + i];
             qr[r] = qng[nbase + i];
         }
@@ -175,16 +177,23 @@ void main() {
 #ifdef Q8
         barrier();
         if (sg == 0u) {
-            float vo = qbuf[lane];
-            uint out_idx = tk * pc.nv * pc.vd + h * pc.vd + d0_blk + lane;
-            float amax = subgroupMax(abs(vo));
+            uint blk_base = tk * pc.nv * pc.vd + h * pc.vd + d0_blk;
+            float amax = 0.0;
+            for (uint i = lane; i < 32u; i += P_SG) {
+                amax = max(amax, abs(qbuf[i]));
+            }
+            amax = subgroupMax(amax);
             float sc = exact_div(amax, 127.0);
             float inv = (amax > 0.0) ? exact_div(1.0, sc) : 0.0;
-            int qv = clamp(int(roundEven(vo * inv)), -127, 127);
-            qa[out_idx] = int8_t(qv);
-            int ssum = subgroupAdd(qv);
+            int ssum = 0;
+            for (uint i = lane; i < 32u; i += P_SG) {
+                int qv = clamp(int(roundEven(qbuf[i] * inv)), -127, 127);
+                qa[blk_base + i] = int8_t(qv);
+                ssum += qv;
+            }
+            ssum = subgroupAdd(ssum);
             if (lane == 0u) {
-                uint flat_blk = out_idx >> 5u;
+                uint flat_blk = blk_base >> 5u;
                 dact[flat_blk] = float16_t(sc);
                 sact[flat_blk] = int16_t(ssum);
             }
@@ -195,7 +204,7 @@ void main() {
 
     [[unroll]] for (uint c = 0u; c < NCOL; c++) {
         [[unroll]] for (uint r = 0u; r < RPL; r++) {
-            state[sbase + (r * 32u + lane) * pc.vd + d0 + c] = s[c][r];
+            state[sbase + (r * P_SG + lane) * pc.vd + d0 + c] = s[c][r];
         }
     }
 }

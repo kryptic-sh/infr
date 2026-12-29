@@ -11,7 +11,8 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #include "wave64.glsl"
 
-layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#include "params.glsl"
 
 layout(push_constant) uniform PC {
     uint rows;
@@ -49,7 +50,7 @@ void main() {
 #endif
 
     float ks = 0.0, qs = 0.0;
-    for (uint i = lane; i < pc.kd; i += 32u) {
+    for (uint i = lane; i < pc.kd; i += P_SG) {
         float a = k[kbase + i];
         float b = q[qbase + i];
         ks += a * a;
@@ -58,7 +59,7 @@ void main() {
     float kinv = 1.0 / sqrt(subgroupAdd(ks) + pc.eps);
     float qinv = pc.qscale / sqrt(subgroupAdd(qs) + pc.eps);
 
-    for (uint i = lane; i < pc.kd; i += 32u) {
+    for (uint i = lane; i < pc.kd; i += P_SG) {
         kng[base + i] = k[kbase + i] * kinv;
         qng[base + i] = q[qbase + i] * qinv;
     }

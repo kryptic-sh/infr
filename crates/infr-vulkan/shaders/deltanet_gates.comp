@@ -7,7 +7,9 @@
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #include "wave64.glsl"
-layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+
+#define P_SG_DEFAULT 32
+#include "params.glsl"
 
 #define C 32u
 
@@ -21,25 +23,73 @@ layout(binding = 4) writeonly buffer BG { float betag[]; };  // [nchunk, nv, C]
 layout(binding = 5) writeonly buffer GG { float gg[]; };     // [nchunk, nv, C]
 
 void main() {
-    uint t = gl_LocalInvocationID.x;
-    uint chunk = gl_WorkGroupID.x / pc.nv;
-    uint h = gl_WorkGroupID.x % pc.nv;
-    uint base = chunk * C;
-    uint c = min(C, pc.rows - base);
-    uint obase = (chunk * pc.nv + h) * C;
+    uint lane = gl_LocalInvocationID.x;
+    uint n_units = ((pc.rows + C - 1u) / C) * pc.nv;
+    if (P_SG >= C) {
+        // Pack P_SG / C chunks (1 at P_SG = 32, 2 at P_SG = 64) into one subgroup so a 64-lane
+        // wave uses every lane without idling half the wave.
+        uint units_per_wg = P_SG / C;
+        uint half_id = lane / C;
+        uint t = lane % C;
+        uint unit = gl_WorkGroupID.x * units_per_wg + half_id;
+        uint chunk = unit / pc.nv;
+        uint h = unit % pc.nv;
+        uint base = chunk * C;
+        uint c = (unit < n_units && base < pc.rows) ? min(C, pc.rows - base) : 0u;
+        uint obase = unit * C;
 
-    float beta = 0.0;
-    float gt = 0.0; // 0 for t >= c so it is inert in the subgroup scan
-    if (t < c) {
-        uint ga = (base + t) * pc.nv + h;
-        beta = 1.0 / (1.0 + exp(-blog[ga]));
-        float z = alpha[ga] + dtbias[h];
-        gt = acoef[h] * (max(z, 0.0) + log(1.0 + exp(-abs(z))));
-    }
-    // Uniform subgroup op: every lane participates; lane t receives Σ_{l≤t} gt[l].
-    float run = subgroupInclusiveAdd(gt);
-    if (t < c) {
-        betag[obase + t] = beta;
-        gg[obase + t] = run;
+        float beta = 0.0;
+        float gt = 0.0; // 0 for t >= c (or padding unit) so it is inert in the subgroup scan
+        if (t < c) {
+            uint ga = (base + t) * pc.nv + h;
+            beta = 1.0 / (1.0 + exp(-blog[ga]));
+            float z = alpha[ga] + dtbias[h];
+            gt = acoef[h] * (max(z, 0.0) + log(1.0 + exp(-abs(z))));
+        }
+        float run;
+        if (P_SG == C) {
+            // Uniform subgroup op: every lane participates; lane t receives Σ_{l≤t} gt[l].
+            run = subgroupInclusiveAdd(gt);
+        } else {
+            // P_SG == 64: scan each 32-lane half independently with the other half zeroed so
+            // lanes 32..63 never inherit lanes 0..31's total (avoids cancellation).
+            bool hi = half_id != 0u;
+            float lo_scan = subgroupInclusiveAdd(hi ? 0.0 : gt);
+            float hi_scan = subgroupInclusiveAdd(hi ? gt : 0.0);
+            run = hi ? hi_scan : lo_scan;
+        }
+        if (t < c) {
+            betag[obase + t] = beta;
+            gg[obase + t] = run;
+        }
+    } else {
+        // P_SG < 32 (e.g. 8 or 16): one unit per workgroup, stepping across the 32-token chunk
+        // with a running carry.
+        uint unit = gl_WorkGroupID.x;
+        if (unit >= n_units) { return; }
+        uint chunk = unit / pc.nv;
+        uint h = unit % pc.nv;
+        uint base = chunk * C;
+        uint c = min(C, pc.rows - base);
+        uint obase = unit * C;
+
+        float carry = 0.0;
+        for (uint off = 0u; off < C; off += P_SG) {
+            uint t = off + lane;
+            float beta = 0.0;
+            float gt = 0.0;
+            if (t < c) {
+                uint ga = (base + t) * pc.nv + h;
+                beta = 1.0 / (1.0 + exp(-blog[ga]));
+                float z = alpha[ga] + dtbias[h];
+                gt = acoef[h] * (max(z, 0.0) + log(1.0 + exp(-abs(z))));
+            }
+            float run = carry + subgroupInclusiveAdd(gt);
+            carry += subgroupAdd(gt);
+            if (t < c) {
+                betag[obase + t] = beta;
+                gg[obase + t] = run;
+            }
+        }
     }
 }

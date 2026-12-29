@@ -15,10 +15,11 @@
 #include "wave64.glsl"
 #include "kda_gate.glsl"
 
-layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+#define P_SG_DEFAULT 32
+#include "params.glsl"
 
 #define KD 128u
-#define RPL 4u // KD / 32
+const uint RPL = KD / P_SG;
 #ifndef NCOL
 #define NCOL 2u
 #endif
@@ -67,7 +68,7 @@ void main() {
     float qs = 0.0, ks = 0.0;
     float ac = acoef[h];
     [[unroll]] for (uint r = 0u; r < RPL; r++) {
-        uint i = r * 32u + lane;
+        uint i = r * P_SG + lane;
         float qv = q[qbase + i];
 #ifdef STRIDED
         float kv = q[kbase + i];
@@ -96,7 +97,7 @@ void main() {
     [[unroll]] for (uint c = 0u; c < NCOL; c++) {
         float acc = 0.0;
         [[unroll]] for (uint r = 0u; r < RPL; r++) {
-            float sv = state[sbase + (r * 32u + lane) * pc.vd + d0 + c] * dr[r];
+            float sv = state[sbase + (r * P_SG + lane) * pc.vd + d0 + c] * dr[r];
             s[c][r] = sv;
             acc += kr[r] * sv;
         }
@@ -113,7 +114,7 @@ void main() {
         float acc = 0.0;
         [[unroll]] for (uint r = 0u; r < RPL; r++) {
             float sv = s[c][r] + kr[r] * dl[c];
-            state[sbase + (r * 32u + lane) * pc.vd + d0 + c] = sv;
+            state[sbase + (r * P_SG + lane) * pc.vd + d0 + c] = sv;
             acc += qr[r] * sv;
         }
         op[c] = acc;

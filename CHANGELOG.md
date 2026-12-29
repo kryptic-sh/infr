@@ -55,6 +55,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `Op::Mamba2`, `Op::ReluSquared`, biased `Op::Conv1dSilu`,
+  Latent/Ungated ReLU² MoE, and `nemotron_h` / `nemotron_h_moe` GPU support** —
+  added `-DBIAS` to `conv1d_silu*`, coalesced `relu_squared` /
+  `relu_squared_q8`, 0-LDS `mamba2_d128` + general `mamba2`, and Latent/Ungated
+  ReLU² support across small-M, batched, and paged MoE with bit-identical
+  decode replay, lifting the `nemotron_h` / `nemotron_h_moe` Vulkan load
+  refusals; Metal and expert-parallel remain refused.
 - **Vulkan `Op::Kda` shaders with decode replay** — added 0-LDS
   register-resident `kda_decode` / `kda_seq`, sub-32 KB LDS `kda_chunked`,
   `kda_gates_seq`, and general `kda` shaders (contiguous and strided, unbounded

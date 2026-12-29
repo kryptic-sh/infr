@@ -97,10 +97,12 @@ through `linear_native_id_multi_paged_indirect`: a full hit skips the
 synchronous router-id readback (`sync_stream` and the download), while any miss
 zeroes the GEMV workgroups, rolls the forward's written KV rows and recurrent
 state back from a snapshot, and reruns the synchronous `execute_static` path.
-Only graphs whose persistent state is dense F16/F32/BF16 `WriteKv` rows plus
-whole-buffer recurrent state are eligible; a quantized KV cache or another
-writer declines the handoff. Unvalidated on hardware; parity test
-`paged_moe_decode_handoff_full_hit_and_forced_miss_match_execute_static`.
+Only graphs whose persistent state is dense F16/F32/BF16 or block-aligned planar
+`Q8_0` `WriteKv` rows plus whole-buffer recurrent state are eligible; a low-bit
+quantized KV cache or another writer declines the handoff. Unvalidated on
+hardware; parity tests
+`paged_moe_decode_handoff_full_hit_and_forced_miss_match_execute_static` and
+`paged_moe_decode_handoff_q8_0_kv_full_hit_and_forced_miss_match_execute_static`.
 
 ## Batched expert MMQ tile geometry
 

@@ -47,7 +47,7 @@ impl SmB {
 /// Covers `Q4_K`, `MXFP4`, `Q6_K`, `Q8_0`, `Q4_0`, and `IQ4_NL`; other dtypes stay on their
 /// wave32 f32 subgroup id-GEMV (`native_gemv_id_multi_sg.comp`, where `native_id_sg_choice`
 /// admits them) and the tree id-GEMV otherwise.
-fn small_m_int8_dtype_ok(dt: infr_core::DType) -> bool {
+pub(in crate::adapter) fn small_m_int8_dtype_ok(dt: infr_core::DType) -> bool {
     matches!(
         dt,
         infr_core::DType::Q4K

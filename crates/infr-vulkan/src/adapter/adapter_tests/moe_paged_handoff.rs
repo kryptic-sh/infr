@@ -82,15 +82,15 @@ fn f(i: usize, s: f32) -> f32 {
     (i as f32 * s).sin() * 0.5
 }
 
-fn build_graph() -> (Graph, Ids) {
+fn build_graph(kv_dtype: DType) -> (Graph, Ids) {
     let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
     let mut g = Graph::new();
     let x_attn = g.input(f32d(NH * HD));
     let kw = g.weight(f32d(HD));
     let pos = g.input(TensorDesc::new(vec![1], DType::I32));
     let vx = g.input(f32d(NKV * HD));
-    let kc = g.input(TensorDesc::new(vec![KVROWS * NKV * HD], DType::F16));
-    let vc = g.input(TensorDesc::new(vec![KVROWS * NKV * HD], DType::F16));
+    let kc = g.input(TensorDesc::new(vec![KVROWS * NKV * HD], kv_dtype));
+    let vc = g.input(TensorDesc::new(vec![KVROWS * NKV * HD], kv_dtype));
     let qk = g.internal(f32d(NH * HD));
     let attn_y = g.output(f32d(NH * HD));
     g.push(Op::QkNormRope {
@@ -228,15 +228,36 @@ fn alloc_upload(be: &VulkanBackend, bytes: &[u8], usage: BufferUsage) -> Box<dyn
     b
 }
 
-fn f16_bytes(v: &[f32]) -> Vec<u8> {
-    v.iter()
-        .flat_map(|&x| half::f16::from_f32(x).to_le_bytes())
-        .collect()
+fn kv_bytes(v: &[f32], kv_dtype: DType) -> Vec<u8> {
+    match kv_dtype {
+        DType::F16 => v
+            .iter()
+            .flat_map(|&x| half::f16::from_f32(x).to_le_bytes())
+            .collect(),
+        DType::Q8_0 => {
+            // Planar Q8_0 KV layout: `cap` int8 codes followed by `cap / 32` f16 scales.
+            let mut codes = Vec::with_capacity(v.len());
+            let mut scales = Vec::with_capacity((v.len() / 32) * 2);
+            for blk in v.as_chunks::<32>().0 {
+                let amax = blk.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+                let d = amax / 127.0;
+                let inv = if amax > 0.0 { 1.0 / d } else { 0.0 };
+                for &x in blk {
+                    let q = (x * inv).round_ties_even().clamp(-127.0, 127.0) as i8;
+                    codes.push(q as u8);
+                }
+                scales.extend_from_slice(&half::f16::from_f32(d).to_le_bytes());
+            }
+            codes.extend_from_slice(&scales);
+            codes
+        }
+        other => panic!("unsupported test kv_dtype {other:?}"),
+    }
 }
 
 impl Harness {
-    fn new(be: &VulkanBackend) -> Self {
-        let (g, ids) = build_graph();
+    fn new(be: &VulkanBackend, kv_dtype: DType) -> Self {
+        let (g, ids) = build_graph(kv_dtype);
         let router_f: Vec<f32> = (0..N_EXPERT * NE)
             .map(|i| f(i, 0.037) + (i / NE) as f32 * 0.35 + 0.1)
             .collect();
@@ -313,8 +334,8 @@ impl Harness {
             vx: bytemuck::cast_slice(&vx).to_vec(),
             mx: bytemuck::cast_slice(&mx).to_vec(),
             state: bytemuck::cast_slice(&state).to_vec(),
-            kc: f16_bytes(&kc_f),
-            vc: f16_bytes(&vc_f),
+            kc: kv_bytes(&kc_f, kv_dtype),
+            vc: kv_bytes(&vc_f, kv_dtype),
             pos: 0i32.to_le_bytes().to_vec(),
         };
         Self {
@@ -382,23 +403,17 @@ fn backend(handoff: bool) -> Option<VulkanBackend> {
     infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))
 }
 
-/// Full-hit decode takes the GPU hit-check + indirect id-GEMV path without a router readback
-/// (`segment_cuts().drain` unchanged) and matches the synchronous path bit for bit; a forced miss
-/// (routed experts not resident yet) falls back to the synchronous path with output, both KV
-/// caches and the conv state identical to the reference (no double-advance).
-#[test]
-#[ignore = "requires a Vulkan-capable GPU"]
-fn paged_moe_decode_handoff_full_hit_and_forced_miss_match_execute_static() {
+fn check_paged_moe_decode_handoff(kv_dtype: DType) {
     let Some(be_hit) = backend(true) else {
         return; // no GPU — self-skip
     };
     let be_ref = backend(false).expect("the GPU found above");
-    let h_ref = Harness::new(&be_ref);
+    let h_ref = Harness::new(&be_ref, kv_dtype);
     let plan_ref = be_ref.compile(&h_ref.g).expect("compile reference");
     let want = h_ref.run(&be_ref, plan_ref.as_ref());
     assert!(want.y.iter().any(|&b| b != 0), "reference output is empty");
 
-    let h_hit = Harness::new(&be_hit);
+    let h_hit = Harness::new(&be_hit, kv_dtype);
     let plan_hit = be_hit.compile(&h_hit.g).expect("compile handoff");
     assert_eq!(
         be_hit.paged_handoff_counts(),
@@ -413,21 +428,21 @@ fn paged_moe_decode_handoff_full_hit_and_forced_miss_match_execute_static() {
     assert_eq!(
         (c.attempts, c.hits, c.misses),
         (1, 0, 1),
-        "first step must be one speculative attempt that misses and rolls back"
+        "first step must be one speculative attempt that misses and rolls back ({kv_dtype:?})"
     );
     assert_eq!(
         (c.idm_indirect, c.idm_direct),
         (3, 3),
         "the speculative attempt gates its 3 id-GEMVs indirectly and the fallback runs the \
-         synchronous direct arm"
+         synchronous direct arm ({kv_dtype:?})"
     );
     assert!(
         be_hit.segment_cuts().drain > drain_miss_start,
-        "the miss fallback did not take the synchronous router-readback path"
+        "the miss fallback did not take the synchronous router-readback path ({kv_dtype:?})"
     );
     assert_eq!(
         miss, want,
-        "forced-miss fallback diverged from execute_static (output/KV/conv state)"
+        "forced-miss fallback diverged from execute_static (output/KV/conv state, {kv_dtype:?})"
     );
 
     // Full hit: the routed experts staged by the fallback are resident while the unrouted ones
@@ -438,24 +453,42 @@ fn paged_moe_decode_handoff_full_hit_and_forced_miss_match_execute_static() {
     assert_eq!(
         (c.attempts, c.hits, c.misses),
         (2, 1, 1),
-        "second step must be one speculative attempt that hits"
+        "second step must be one speculative attempt that hits ({kv_dtype:?})"
     );
     assert_eq!(
         (c.idm_indirect, c.idm_direct),
         (6, 3),
-        "the full hit must gate its id-GEMVs indirectly and record no direct GEMVs"
+        "the full hit must gate its id-GEMVs indirectly and record no direct GEMVs ({kv_dtype:?})"
     );
     assert_eq!(
         be_hit.segment_cuts().drain,
         drain_hit_start,
-        "the full hit blocked for a router readback"
+        "the full hit blocked for a router readback ({kv_dtype:?})"
     );
     assert_eq!(
         hit, want,
-        "full-hit output/KV/conv state differs from the synchronous path bit-for-bit"
+        "full-hit output/KV/conv state differs from the synchronous path bit-for-bit ({kv_dtype:?})"
     );
     assert!(
         be_hit.built_kernel_names().contains(&"moe_paged_hit"),
-        "the hit-check kernel was never built"
+        "the hit-check kernel was never built ({kv_dtype:?})"
     );
+}
+
+/// Full-hit decode takes the GPU hit-check + indirect id-GEMV path without a router readback
+/// (`segment_cuts().drain` unchanged) and matches the synchronous path bit for bit; a forced miss
+/// (routed experts not resident yet) falls back to the synchronous path with output, both KV
+/// caches and the conv state identical to the reference (no double-advance).
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn paged_moe_decode_handoff_full_hit_and_forced_miss_match_execute_static() {
+    check_paged_moe_decode_handoff(DType::F16);
+}
+
+/// Planar `Q8_0` KV caches snapshot both their int8 code rows and f16 scale rows so a forced miss
+/// rolls both regions back cleanly and a full hit runs with zero router readbacks.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn paged_moe_decode_handoff_q8_0_kv_full_hit_and_forced_miss_match_execute_static() {
+    check_paged_moe_decode_handoff(DType::Q8_0);
 }

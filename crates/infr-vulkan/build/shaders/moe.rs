@@ -574,6 +574,43 @@ pub(super) const MOE: &[Entry] = &[
         "native_mmv_idm_mxfp4",
         &["-DFMT_MXFP4"],
     ),
+    // Paged twins of the multi-row int8 dp4a id-indexed GEMV: LUT window hop over the pager arena
+    // (`-DPAGED`), matching the resident format set above (plus automatic `_sg16` twins).
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_q4k_paged",
+        &["-DFMT_Q4K", "-DPAGED"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_q5k_paged",
+        &["-DFMT_Q5K", "-DPAGED"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_q6k_paged",
+        &["-DFMT_Q6K", "-DPAGED"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_q8_0_paged",
+        &["-DFMT_Q8_0", "-DPAGED"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_q4_0_paged",
+        &["-DFMT_Q4_0", "-DPAGED"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_iq4nl_paged",
+        &["-DFMT_IQ4NL", "-DPAGED"],
+    ),
+    (
+        "native_mmv_id_multi",
+        "native_mmv_idm_mxfp4_paged",
+        &["-DFMT_MXFP4", "-DPAGED"],
+    ),
 ];
 
 pub(super) const EXPERT_MMQ: &[Entry] = &[

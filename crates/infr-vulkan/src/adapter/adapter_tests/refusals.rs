@@ -1469,30 +1469,27 @@ fn what_one_device_does_not_compute_is_refused_at_compile() {
     }
 }
 
-/// With a MoE pager installed, the newer fields are refused at compile, and a plan compiled
-/// before it is refused when its experts turn out to be paged.
+/// With a MoE pager installed, `Activation::SwigluOai` and the router/expert biases compile
+/// cleanly (while invalid combinations such as `ep_band` are still refused).
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
-fn paged_experts_refuse_the_newer_fields() {
+fn paged_experts_compile_the_newer_fields() {
     let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
         return; // no GPU — self-skip
     };
     let (g, gate_exps) = oai_moe_graph(OAI);
     let bufs = zeroed(&be_, &g, &[]).unwrap();
-    let plan = be_.compile(&g).expect("resident experts compile");
     let gate = &bufs.iter().find(|(id, _)| *id == gate_exps).unwrap().1;
     page_gate(&be_, gate.as_ref(), g.desc(gate_exps).shape[0]);
-    let mut b = Bindings::new();
-    for (id, buf) in &bufs {
-        b.bind(*id, buf.as_ref());
-    }
+    be_.compile(&g)
+        .expect("paged experts compile Activation::SwigluOai and router/expert biases");
+    let (ep_g, _) = oai_moe_graph(OaiMoe {
+        ep_band: true,
+        ..OAI
+    });
     refused(
-        be_.execute(plan.as_ref(), &b),
-        "the paged-expert MoeFfn route does not compute Activation::SwigluOai",
-    );
-    refused(
-        be_.compile(&g).map(drop),
-        "uses Activation::SwigluOai, which the paged-expert route does not compute",
+        be_.compile(&ep_g).map(drop),
+        "uses Activation::SwigluOai, which the expert-parallel route does not compute",
     );
 }
 

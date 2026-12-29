@@ -86,21 +86,6 @@ pub(super) fn check_situ_params(act: Activation, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Refuses any of `fields` on the paged-expert route, whose kernels read none of them except
-/// `Activation::Situ`.
-pub(super) fn refuse_paged(fields: GatedFields) -> Result<()> {
-    let unsupported = GatedFields {
-        act: fields.act.filter(|a| !matches!(a, Activation::Situ { .. })),
-        ..fields
-    };
-    match unsupported.first() {
-        Some(what) => Err(be(format!(
-            "vulkan adapter: the paged-expert MoeFfn route does not compute {what}"
-        ))),
-        None => Ok(()),
-    }
-}
-
 /// Refuses a bias that is not `len` f32 values: the kernels index it by expert.
 fn check_bias(graph: &Graph, id: Option<TensorId>, name: &str, len: usize) -> Result<()> {
     let Some(id) = id else {
@@ -118,14 +103,9 @@ fn check_bias(graph: &Graph, id: Option<TensorId>, name: &str, len: usize) -> Re
 }
 
 /// Refuses, when a one-device backend compiles `graph`, what its routes do not compute of the
-/// fields. Resident experts compute them all; paged and expert-parallel ones none, and a dense
+/// fields. Resident and paged experts compute them all; expert-parallel ones none, and a dense
 /// gated act no `SwigluOai`. A combination the CPU backend refuses is refused here too.
-pub(super) fn check_moe_fields(be_: &VulkanBackend, graph: &Graph) -> Result<()> {
-    let paged = be_
-        .moe_pager()
-        .lock()
-        .expect("moe pager poisoned")
-        .is_some();
+pub(super) fn check_moe_fields(_be_: &VulkanBackend, graph: &Graph) -> Result<()> {
     for (i, op) in graph.ops.iter().enumerate() {
         let at = |why: String| be(format!("vulkan adapter: op {i} ({}) {why}", op.kind()));
         match *op {
@@ -181,17 +161,6 @@ pub(super) fn check_moe_fields(be_: &VulkanBackend, graph: &Graph) -> Result<()>
                 let Some(what) = fields.first() else {
                     continue;
                 };
-                if paged {
-                    let paged_unsupported = GatedFields {
-                        act: fields.act.filter(|a| !matches!(a, Activation::Situ { .. })),
-                        ..fields
-                    };
-                    if let Some(what) = paged_unsupported.first() {
-                        return Err(at(format!(
-                            "uses {what}, which the paged-expert route does not compute"
-                        )));
-                    }
-                }
                 if ep_band.is_some() {
                     return Err(at(format!(
                         "uses {what}, which the expert-parallel route does not compute"

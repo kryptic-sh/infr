@@ -344,3 +344,41 @@ pub fn native_mmv_idm_build_spv(
         _ => None,
     }
 }
+
+/// Paged multi-row int8 `dp4a` id-indexed expert GEMV (`native_mmv_id_multi.comp -DPAGED`):
+/// kernel-cache name and SPIR-V for `(dtype, sg16)`.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_mmv_idm_paged_build_spv(
+    dtype: infr_core::DType,
+    sg16: bool,
+) -> Option<(&'static str, &'static [u32])> {
+    use infr_core::DType::*;
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            Some(($name, s))
+        }};
+    }
+    match (dtype, sg16) {
+        (Q4K, false) => v!("native_mmv_idm_q4k_paged"),
+        (Q4K, true) => v!("native_mmv_idm_q4k_paged_sg16"),
+        (Q5K, false) => v!("native_mmv_idm_q5k_paged"),
+        (Q5K, true) => v!("native_mmv_idm_q5k_paged_sg16"),
+        (Q6K, false) => v!("native_mmv_idm_q6k_paged"),
+        (Q6K, true) => v!("native_mmv_idm_q6k_paged_sg16"),
+        (Q8_0, false) => v!("native_mmv_idm_q8_0_paged"),
+        (Q8_0, true) => v!("native_mmv_idm_q8_0_paged_sg16"),
+        (Q4_0, false) => v!("native_mmv_idm_q4_0_paged"),
+        (Q4_0, true) => v!("native_mmv_idm_q4_0_paged_sg16"),
+        (Iq4Nl, false) => v!("native_mmv_idm_iq4nl_paged"),
+        (Iq4Nl, true) => v!("native_mmv_idm_iq4nl_paged_sg16"),
+        (Mxfp4, false) => v!("native_mmv_idm_mxfp4_paged"),
+        (Mxfp4, true) => v!("native_mmv_idm_mxfp4_paged_sg16"),
+        _ => None,
+    }
+}

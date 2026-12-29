@@ -914,4 +914,188 @@ impl<'a> Recorder<'a> {
             groups,
         );
     }
+
+    /// Paged twin of [`Self::linear_mmv_id_multi_at`]: reads the expert slot from the pager arena
+    /// through the frozen LUT tape window at `lut[lut_base + ids[slot_global]]`, using
+    /// `native_mmv_id_multi.comp -DPAGED`. `y` stays the last binding so hazard tracking marks
+    /// every input (including `lut`) read and `y` write.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant"
+    )]
+    pub fn linear_mmv_id_multi_paged(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        slot_bytes: u32,
+        lut: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        ids: &dyn Buffer,
+        n_used: usize,
+        lut_base: usize,
+        x_per_slot: bool,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+        rows: usize,
+    ) {
+        if !self.native_k_fits("linear_mmv_id_multi_paged", in_f) {
+            return;
+        }
+        let [qa_need, da_need, sa_need, ids_need, y_need] =
+            expert_mmv_multi_needs(rows, n_used, in_f, out_f, x_per_slot);
+        if !self.bindings_fit(
+            "linear_mmv_id_multi_paged",
+            [
+                qa_need,
+                da_need,
+                sa_need,
+                ids_need,
+                y_need,
+                expert_lut_need(lut_base),
+            ],
+            [qa, dact, sact, ids, y, lut],
+        ) {
+            return;
+        }
+        let (name, spv) = crate::kernels::native_mmv_idm_paged_build_spv(dtype, self.sg16())
+            .expect("native mmv idm paged spv");
+        let k = self.be.kernel_sg(name, spv, 7, 36, self.sgp());
+        let mut push = [0u8; 36];
+        push[0..4].copy_from_slice(&(in_f as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(out_f as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(n_used as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(lut_base as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(x_per_slot as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[28..32].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        push[32..36].copy_from_slice(&slot_bytes.to_ne_bytes());
+        let groups = (rows * n_used * out_f.div_ceil(crate::kernels::NATIVE_MMV_IDM_NR)) as u32;
+        if rows > 1 {
+            self.work_next(
+                crate::work::Family::Gemv,
+                crate::work::gemm_flops(rows * n_used, in_f, out_f),
+                crate::work::Split::WideGrid,
+            );
+        }
+        self.math(om::int8(Q8_PLAIN));
+        self.be
+            .note_paged_handoff(crate::telemetry::PagedHandoffEvent::IdmDirect);
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(lut),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+                Self::vkb(ids),
+                Self::vkb(lut),
+                Self::vkb(y),
+            ],
+            1,
+            &push,
+            groups,
+        );
+    }
+
+    /// Indirect twin of [`Self::linear_mmv_id_multi_paged`] for the opt-in paged-MoE decode
+    /// handoff: identical kernel, bindings and push constants, reading the workgroup count from
+    /// the GPU-written `[gx, gy, gz]` triple at `args[args_off..]`.
+    ///
+    /// # Safety
+    /// `args` must be a buffer of this backend holding at `args_off` a 4-byte-aligned
+    /// `[gx, gy, gz]` triple written by a dispatch recorded in the same recording ahead of this
+    /// one (a [`Self::moe_paged_hit`]), whose `gz`/grid dimensions are within the device's
+    /// `maxComputeWorkGroupCount`, and the buffer must live until the recording's submissions
+    /// complete.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, plus the indirect args buffer and offset"
+    )]
+    pub(crate) unsafe fn linear_mmv_id_multi_paged_indirect(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        slot_bytes: u32,
+        lut: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        ids: &dyn Buffer,
+        n_used: usize,
+        lut_base: usize,
+        x_per_slot: bool,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+        rows: usize,
+        args: &dyn Buffer,
+        args_off: u64,
+    ) {
+        if !self.native_k_fits("linear_mmv_id_multi_paged", in_f) {
+            return;
+        }
+        let [qa_need, da_need, sa_need, ids_need, y_need] =
+            expert_mmv_multi_needs(rows, n_used, in_f, out_f, x_per_slot);
+        if !self.bindings_fit(
+            "linear_mmv_id_multi_paged",
+            [
+                qa_need,
+                da_need,
+                sa_need,
+                ids_need,
+                y_need,
+                expert_lut_need(lut_base),
+            ],
+            [qa, dact, sact, ids, y, lut],
+        ) {
+            return;
+        }
+        let vk_args = Self::vk_of(args);
+        if !args_off.is_multiple_of(4)
+            || args_off
+                .checked_add(12)
+                .is_none_or(|end| end > args.len_bytes() as u64)
+        {
+            self.fail(be(format!(
+                "linear_mmv_id_multi_paged_indirect: indirect args window at {args_off} does not \
+                 hold a 12-byte triple inside the {}-byte buffer",
+                args.len_bytes()
+            )));
+            return;
+        }
+        let (name, spv) = crate::kernels::native_mmv_idm_paged_build_spv(dtype, self.sg16())
+            .expect("native mmv idm paged spv");
+        let k = self.be.kernel_sg(name, spv, 7, 36, self.sgp());
+        let mut push = [0u8; 36];
+        push[0..4].copy_from_slice(&(in_f as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(out_f as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(n_used as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(lut_base as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(x_per_slot as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[24..28].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[28..32].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        push[32..36].copy_from_slice(&slot_bytes.to_ne_bytes());
+        let bufs = [
+            Self::vkb(lut),
+            Self::vkb(qa),
+            Self::vkb(dact),
+            Self::vkb(sact),
+            Self::vkb(ids),
+            Self::vkb(lut),
+            Self::vkb(y),
+        ];
+        self.math(om::int8(Q8_PLAIN));
+        self.be
+            .note_paged_handoff(crate::telemetry::PagedHandoffEvent::IdmIndirect);
+        // SAFETY: the caller's contract holds `args`'s window at `args_off` written by a
+        // `moe_paged_hit` recorded earlier in this recording and the buffer alive through the
+        // submissions; the kernel, bindings and push constants match the direct twin above.
+        let at = vk_args.sub_offset as u64 + args_off;
+        unsafe { self.dispatch_indirect(k, &bufs, 1, &push, vk_args.buffer, at) };
+    }
 }

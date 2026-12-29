@@ -2,12 +2,9 @@
 
 2026-12-28.
 
-`gpt-oss` runs on the CPU and on one Vulkan device with resident experts
-([gpt-oss.md](../models/gpt-oss.md)). Refused, each by name:
+`gpt-oss` runs on the CPU and on one Vulkan device with resident or paged
+experts ([gpt-oss.md](../models/gpt-oss.md)). Refused, each by name:
 
-- **Paged and streamed experts** (`GatedFields::for_backend`): the paged routes
-  need the bias builds, and the paged bucket path each packed row's expert id.
-  This keeps gpt-oss-120b off a single 24 GB card.
 - **Expert-parallel** (`expert_parallel_guard`): a band's local ids must map to
   global ones for the biases, or each band bind its rows of them.
 - **Tensor-parallel and pipeline** (`dense_multi_gpu_guard`): pass the fields

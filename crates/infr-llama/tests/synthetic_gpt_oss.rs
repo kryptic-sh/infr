@@ -420,25 +420,37 @@ fn synthetic_gpt_oss_vulkan_matches_cpu() {
     }
 }
 
-/// Experts paged from disk have no bias kernels: a session held to the pager's floor is refused,
-/// naming what it cannot compute, rather than run without it.
+/// Experts paged from disk compute `Activation::SwigluOai` and the router/expert biases on both
+/// f32 and MXFP4 banks, matching the CPU reference through prefill and decode.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
-fn synthetic_gpt_oss_vulkan_refuses_paged_experts() {
-    let tmp = TempGguf::write("gptoss-paged", &gpt_oss_model());
-    let mut cfg = infr_testkit::env_device_config();
-    cfg.paging.cache = Some(infr_core::SizeSpec::Bytes(1));
-    let loaded = infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg))
-        .expect("synthetic model load");
-    let mut session = loaded.vulkan_session(64).expect("session");
-    let err = loaded
-        .generate_vulkan_session_ids(&mut session, LONG_PROMPT, 2, |_| {})
-        .expect_err("paged experts must be refused");
-    let err = format!("{err:#}");
-    assert!(
-        err.contains("paged-expert") && err.contains("Activation::SwigluOai"),
-        "unexpected refusal: {err}"
-    );
+fn synthetic_gpt_oss_vulkan_paged_experts_match_cpu() {
+    let Some(_) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    for (experts, model) in [("f32", gpt_oss_model()), ("MXFP4", gpt_oss_mxfp4_model())] {
+        let tmp = TempGguf::write("gptoss-paged", &model);
+        let mut cfg = kv_config("f16");
+        cfg.kernels.cpu.reference = true;
+        cfg.paging.cache = Some(infr_core::SizeSpec::Bytes(1));
+        let loaded = infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg))
+            .expect("synthetic model load");
+        let want = loaded.prefill_logits_cpu(LONG_PROMPT).expect("cpu prefill");
+        let got = loaded
+            .prefill_logits_vulkan(LONG_PROMPT)
+            .expect("paged vulkan prefill");
+        let err = max_abs_diff(&want, &got);
+        println!("synthetic gpt-oss paged ({experts}), vulkan-vs-cpu max |logit diff| {err:e}");
+        assert!(
+            err < VULKAN_MAX_ABS,
+            "paged Vulkan misses the CPU by {err} with {experts} experts"
+        );
+        let mut session = loaded.vulkan_session(64).expect("session");
+        let ids = loaded
+            .generate_vulkan_session_ids(&mut session, LONG_PROMPT, 2, |_| {})
+            .expect("paged decode step");
+        assert_eq!(ids.len(), 2);
+    }
 }
 
 /// Recompute the fixtures: write the synthetic GGUF, run `llama-debug --save-logits` (the binary

@@ -2,14 +2,17 @@
 
 **Status:** in progress (2026-12-29): S2 (fast `Op::Attention` `sinks` + `_dyn`
 replay + quantized KV) done via [Plan 61](61-gpu-shaders-for-new-models.md) S4;
-S6 (resident MoE `small_m_int8_dtype_ok` + remaining 11 `EXPERT_GRID` `live`
-masks) done; S8 (decode replay for `Op::AttnTemp`, `Op::PleGate`, standalone f16
-`WriteKv` on NoPE layers, and `rmsnorm.fuse_q8_max_dim = 8192`) done; S1, S3–S5,
-S7 open. Executes **alongside or after**
-[Plan 61](61-gpu-shaders-for-new-models.md) during the GPU wave. While Plan 61
-delivers missing Vulkan shaders for newly landed model architectures, Plan 62
-closes the hardware-tier performance, residency, and dispatch gaps revealed by
-our cross-hardware audit under coding-agent contexts (`16k–64k+`).
+S4 (paged MoE `SwigluOai` + biases, `Q8_0` KV snapshot/handoff, multi-row
+`native_mmv_id_multi` `-DPAGED` + `fuses_act_q8`; `moe.paged_decode_handoff`
+default stays `false` pending ABBA perf) done; S6 (resident MoE
+`small_m_int8_dtype_ok` + remaining 11 `EXPERT_GRID` `live` masks) done; S8
+(decode replay for `Op::AttnTemp`, `Op::PleGate`, standalone f16 `WriteKv` on
+NoPE layers, and `rmsnorm.fuse_q8_max_dim = 8192`) done; S1, S3, S5, S7 open.
+Executes **alongside or after** [Plan 61](61-gpu-shaders-for-new-models.md)
+during the GPU wave. While Plan 61 delivers missing Vulkan shaders for newly
+landed model architectures, Plan 62 closes the hardware-tier performance,
+residency, and dispatch gaps revealed by our cross-hardware audit under
+coding-agent contexts (`16k–64k+`).
 
 ## 1. Hardware × Model Residency & Coding-KV (`16k–64k+`) Matrix
 
@@ -78,25 +81,37 @@ records measurements before flipping any default tuning row.
   decode replay and flash prefill; `gpu_tolerance`; `INFR_PROF_OPS=1` confirming
   zero full-cache F16 prepass dispatches; `infr compare` ABBA at `16k–32k`.
 
-### S4 — Paged MoE Parity (`paged_moe.rs` & `paged_handoff.rs`)
+### S4 — Paged MoE Parity (`paged_moe.rs` & `paged_handoff.rs`) — done 2026-12-29
 
 - **Scope:**
-  - Wire `Activation::SwigluOai` and router/expert biases into
-    `crates/infr-vulkan/src/adapter/paged_moe.rs` (unblocking paged
-    `gpt-oss-20b` / `gpt-oss-120b` on 16 GiB cards such as `RX 9060 XT` and
-    `A770`).
-  - Add `Q8_0` KV row-range snapshot support to
-    `crates/infr-vulkan/src/adapter/paged_handoff.rs::state_plan()`, then tune
-    and enable `moe.paged_decode_handoff`.
-  - Add `native_mmv_id_multi_paged` and `fuses_act_q8` support for `rows > 1` on
-    paged MoE layers.
-- **Backlog:** [`gpt-oss-refused-paths`](../backlog/gpt-oss-refused-paths.md),
+  - Wired `Activation::SwigluOai` and `router_b`/`gate_exps_b`/`up_exps_b`/
+    `down_exps_b` into `crates/infr-vulkan/src/adapter/paged_moe.rs` (batched
+    and small-M, split and fused gate/up, with residual `Add` fusion), removed
+    the paged-expert refusal in `moe_fields.rs`, and updated
+    `arena_scratch/moe.rs` (unblocking paged `gpt-oss-20b` / `gpt-oss-120b` on
+    16 GiB cards such as `RX 9060 XT` and `A770`).
+  - Added planar `Q8_0` KV row-range snapshot support (both int8 code and f16
+    scale regions) to
+    `crates/infr-vulkan/src/adapter/paged_handoff.rs::state_plan()` and
+    `record_snapshots()`. `moe.paged_decode_handoff` remains `false` by default
+    until an ABBA perf check under `gatr perf` confirms a net win.
+  - Added `-DPAGED` builds of `native_mmv_id_multi.comp` (`Q4K`, `Q5K`, `Q6K`,
+    `Q8_0`, `Q4_0`, `IQ4NL`, `MXFP4`, plus `_sg16` twins), direct and indirect
+    recorder dispatches, and `fuses_act_q8` support for `rows > 1` in
+    `paged_small_m_ffn`.
+- **Backlog:** trimmed
+  [`gpt-oss-refused-paths`](../backlog/gpt-oss-refused-paths.md);
   [`moe-gap-rx7900xtx`](../backlog/moe-gap-rx7900xtx.md),
   [`paged-moe-decode-without-drains`](../backlog/paged-moe-decode-without-drains.md),
-  [`paged-early-submit-left`](../backlog/paged-early-submit-left.md).
-- **Verification:** `seam_op_parity` for paged `SwigluOai` + biases and
-  multi-row `fuses_act_q8`; `gpu_tolerance` on paged `gpt-oss-20b`;
-  `INFR_PROF_OPS=1` + `paged_handoff_counts` check; `infr compare` ABBA.
+  [`paged-early-submit-left`](../backlog/paged-early-submit-left.md) remain open
+  for their remaining items.
+- **Verification:** `seam_op_parity` `paged_moe::` (`SwigluOai` + biases across
+  decode / small-M int8 / batched, multi-row `native_mmv_idm_*_paged` +
+  `fuses_act_q8` across all 6 formats, `Q8_0` KV handoff forced-miss rollback
+  and zero-drain full hit); `moe_paged_handoff` (`F16` + `Q8_0` KV);
+  `synthetic_gpt_oss_vulkan_paged_experts_match_cpu`. Real-file `gpu_tolerance`
+  on paged `gpt-oss-20b` and `infr compare` ABBA for `moe.paged_decode_handoff`
+  follow at wave end.
 
 ### S5 — RDNA4 Short-Turn-at-Depth Tuning & Float Prefill (`F32` `FmaWide`, `F16` >16 rows)
 

@@ -100,9 +100,10 @@ pub(super) fn spec_args_base(slot: usize) -> u32 {
 
 /// Build the persistent-state rollback plan for `graph`, or `None` when this graph is not one
 /// the handoff can roll back safely: a written `Input` KV cache whose layout is not a dense
-/// F16/F32/BF16 `WriteKv` row range, a `WriteKv` whose row stride does not divide its cache, or a
-/// second op writing the same cache outside `WriteKv`.
+/// F16/F32/BF16 or planar block-aligned Q8_0 `WriteKv` row range, a `WriteKv` whose row stride
+/// does not divide its cache, or a second op writing the same cache outside `WriteKv`.
 fn state_plan(graph: &Graph) -> Option<StatePlan> {
+    let q8_block = infr_core::decode_spec::block_layout(DType::Q8_0).0;
     let mut kv_writes = Vec::new();
     let mut kv_caches = HashSet::new();
     for op in &graph.ops {
@@ -126,7 +127,7 @@ fn state_plan(graph: &Graph) -> Option<StatePlan> {
             continue;
         }
         let dtype = graph.desc(*cache).dtype;
-        if !matches!(dtype, DType::F16 | DType::F32 | DType::Bf16) {
+        if !matches!(dtype, DType::F16 | DType::F32 | DType::Bf16 | DType::Q8_0) {
             return None;
         }
         if *rows == 0 {
@@ -134,6 +135,9 @@ fn state_plan(graph: &Graph) -> Option<StatePlan> {
         }
         let stride = *row_stride as usize;
         if stride == 0 || !graph.desc(*cache).numel().is_multiple_of(stride) {
+            return None;
+        }
+        if dtype == DType::Q8_0 && !stride.is_multiple_of(q8_block) {
             return None;
         }
         kv_caches.insert(*cache);
@@ -203,34 +207,34 @@ pub(super) fn prepare(
                 up_exps,
                 down_exps,
                 fused_gate_up,
+                ungated,
                 n_expert,
                 ..
             } = op
             else {
                 continue;
             };
-            let Some(gate_buf) = bindings.get(*gate_exps) else {
+            let single_gu = *fused_gate_up || *ungated;
+            let primary_gate = if *ungated { *up_exps } else { *gate_exps };
+            let Some(gate_buf) = bindings.get(primary_gate) else {
                 continue;
             };
             let gate_id = crate::pager::buffer_identity(gate_buf);
             if aliases.get(gate_id).is_some() || !sess.is_paged(crate::pager::Role::Gate, gate_id) {
                 continue;
             }
-            let (up_id, down_id) = match (
-                *fused_gate_up,
-                bindings.get(*up_exps),
-                bindings.get(*down_exps),
-            ) {
-                (true, _, Some(down)) => (gate_id, crate::pager::buffer_identity(down)),
-                (false, Some(up), Some(down)) => (
-                    crate::pager::buffer_identity(up),
-                    crate::pager::buffer_identity(down),
-                ),
-                _ => continue,
-            };
+            let (up_id, down_id) =
+                match (single_gu, bindings.get(*up_exps), bindings.get(*down_exps)) {
+                    (true, _, Some(down)) => (gate_id, crate::pager::buffer_identity(down)),
+                    (false, Some(up), Some(down)) => (
+                        crate::pager::buffer_identity(up),
+                        crate::pager::buffer_identity(down),
+                    ),
+                    _ => continue,
+                };
             let n = *n_expert as usize;
             let inline_ok = sess.all_resident(gate_id, n)
-                && (*fused_gate_up || sess.all_resident(up_id, n))
+                && (single_gu || sess.all_resident(up_id, n))
                 && sess.all_resident(down_id, n);
             if !inline_ok {
                 any_absent = true;
@@ -282,15 +286,35 @@ impl HandoffAttempt {
     ) -> Result<()> {
         let mut copies = Vec::new();
         let mut backup_off = 0usize;
+        let q8_block = infr_core::decode_spec::block_layout(DType::Q8_0).0;
+        let mut push_range = |tid: TensorId,
+                              buf_len: usize,
+                              off: usize,
+                              len: usize,
+                              backup_off: &mut usize|
+         -> Result<()> {
+            if off.checked_add(len).is_none_or(|end| end > buf_len) {
+                return Err(be(format!(
+                    "paged handoff: KV cache row range [{off}, +{len}) exceeds the \
+                     {buf_len}-byte cache buffer"
+                )));
+            }
+            copies.push(SnapshotCopy {
+                tid,
+                state_off: off,
+                backup_off: *backup_off,
+                len,
+            });
+            *backup_off = backup_off
+                .checked_add(len)
+                .ok_or_else(|| be("paged handoff: snapshot size overflows"))?;
+            Ok(())
+        };
         for w in &self.plan.kv_writes {
             let buf = bindings
                 .get(w.cache)
                 .ok_or_else(|| be(format!("paged handoff: KV cache {} unbound", w.cache.0)))?;
-            let elem = graph
-                .desc(w.cache)
-                .dtype
-                .dense_bytes(1)
-                .ok_or_else(|| be("paged handoff: KV cache dtype is not dense"))?;
+            let dtype = graph.desc(w.cache).dtype;
             let pos = live_pos.unwrap_or(w.pos);
             let numel = graph.desc(w.cache).numel();
             let cap_rows = numel / w.row_stride;
@@ -301,34 +325,59 @@ impl HandoffAttempt {
             } else {
                 [(pos_r, w.rows), (0, 0)]
             };
-            for (start_row, n_rows) in segments {
-                if n_rows == 0 {
-                    continue;
+            if dtype == DType::Q8_0 {
+                // Planar Q8_0 KV cache (`store_q8.comp`): int8 codes in bytes `[0, cap)`,
+                // followed by f16 block scales in bytes `[cap, cap + (cap / 32) * 2)`.
+                for (start_row, n_rows) in segments {
+                    if n_rows == 0 {
+                        continue;
+                    }
+                    let code_off = start_row
+                        .checked_mul(w.row_stride)
+                        .ok_or_else(|| be("paged handoff: Q8_0 KV code offset overflows"))?;
+                    let code_len = n_rows
+                        .checked_mul(w.row_stride)
+                        .ok_or_else(|| be("paged handoff: Q8_0 KV code length overflows"))?;
+                    push_range(
+                        w.cache,
+                        buf.len_bytes(),
+                        code_off,
+                        code_len,
+                        &mut backup_off,
+                    )?;
+                    let scale_off = (code_off / q8_block)
+                        .checked_mul(2)
+                        .and_then(|v| numel.checked_add(v))
+                        .ok_or_else(|| be("paged handoff: Q8_0 KV scale offset overflows"))?;
+                    let scale_len = (code_len / q8_block)
+                        .checked_mul(2)
+                        .ok_or_else(|| be("paged handoff: Q8_0 KV scale length overflows"))?;
+                    push_range(
+                        w.cache,
+                        buf.len_bytes(),
+                        scale_off,
+                        scale_len,
+                        &mut backup_off,
+                    )?;
                 }
-                let off = start_row
-                    .checked_mul(w.row_stride)
-                    .and_then(|v| v.checked_mul(elem))
-                    .ok_or_else(|| be("paged handoff: KV cache snapshot offset overflows"))?;
-                let len = n_rows
-                    .checked_mul(w.row_stride)
-                    .and_then(|v| v.checked_mul(elem))
-                    .ok_or_else(|| be("paged handoff: KV cache snapshot length overflows"))?;
-                if off.checked_add(len).is_none_or(|end| end > buf.len_bytes()) {
-                    return Err(be(format!(
-                        "paged handoff: KV cache row range [{off}, +{len}) exceeds the \
-                         {}-byte cache buffer",
-                        buf.len_bytes()
-                    )));
+            } else {
+                let elem = dtype
+                    .dense_bytes(1)
+                    .ok_or_else(|| be("paged handoff: KV cache dtype is not dense"))?;
+                for (start_row, n_rows) in segments {
+                    if n_rows == 0 {
+                        continue;
+                    }
+                    let off = start_row
+                        .checked_mul(w.row_stride)
+                        .and_then(|v| v.checked_mul(elem))
+                        .ok_or_else(|| be("paged handoff: KV cache snapshot offset overflows"))?;
+                    let len = n_rows
+                        .checked_mul(w.row_stride)
+                        .and_then(|v| v.checked_mul(elem))
+                        .ok_or_else(|| be("paged handoff: KV cache snapshot length overflows"))?;
+                    push_range(w.cache, buf.len_bytes(), off, len, &mut backup_off)?;
                 }
-                copies.push(SnapshotCopy {
-                    tid: w.cache,
-                    state_off: off,
-                    backup_off,
-                    len,
-                });
-                backup_off = backup_off
-                    .checked_add(len)
-                    .ok_or_else(|| be("paged handoff: snapshot size overflows"))?;
             }
         }
         for &tid in &self.plan.whole {
@@ -457,10 +506,37 @@ mod tests {
     }
 
     #[test]
-    fn state_plan_declines_quantized_or_aliased_kv_caches() {
+    fn state_plan_captures_q8_0_kv_ranges_and_declines_unaligned_stride() {
+        let mut g = Graph::new();
+        let src = g.input(f32d(32));
+        let cache = g.input(TensorDesc::new(vec![128], DType::Q8_0));
+        g.push(Op::WriteKv {
+            src,
+            cache,
+            rows: 1,
+            row_stride: 32,
+            pos: 2,
+            src_off: 0,
+            src_stride: 0,
+            bias: None,
+        });
+        let plan = state_plan(&g).expect("block-aligned planar Q8_0 cache is rollbackable");
+        assert_eq!(plan.kv_writes.len(), 1);
+        assert_eq!(plan.kv_writes[0].row_stride, 32);
+        assert_eq!(plan.kv_writes[0].pos, 2);
+
+        // Unaligned row stride (4 is not a multiple of Q8_0's 32-element block) is declined.
         assert!(
             state_plan(&write_kv_graph(DType::Q8_0, 0, 1)).is_none(),
-            "a quantized cache's row byte layout is not a dense range"
+            "a Q8_0 cache whose row stride is not block-aligned must be declined"
+        );
+    }
+
+    #[test]
+    fn state_plan_declines_quantized_or_aliased_kv_caches() {
+        assert!(
+            state_plan(&write_kv_graph(DType::Q4_0, 0, 1)).is_none(),
+            "a low-bit quantized cache's row byte layout is not supported by handoff rollback"
         );
         let mut g = write_kv_graph(DType::F16, 0, 1);
         let cache = TensorId(1);

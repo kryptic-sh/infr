@@ -68,13 +68,17 @@ pub(super) fn collect_moe_ffn(
                 act,
                 Activation::Silu
                     | Activation::Gelu
+                    | Activation::SwigluOai
                     | Activation::ReluSquared
                     | Activation::Situ { .. }
             )
         } else {
             matches!(
                 act,
-                Activation::Silu | Activation::ReluSquared | Activation::Situ { .. }
+                Activation::Silu
+                    | Activation::SwigluOai
+                    | Activation::ReluSquared
+                    | Activation::Situ { .. }
             )
         };
         if rows > env.tuning.moe_small_m
@@ -94,6 +98,9 @@ pub(super) fn collect_moe_ffn(
             b.add_op_local(op_idx, "moe_pgb_brows", n_pairs * 4);
             b.add_op_local(op_idx, "moe_pgb_bwts", n_pairs * 4);
             b.add_op_local(op_idx, "moe_pgb_ipos", n_pairs * 4);
+            if gate_exps_b.is_some() || up_exps_b.is_some() {
+                b.add_op_local(op_idx, "moe_pgb_bids", n_pairs * 4);
+            }
             b.add_op_local(op_idx, "moe_pgb_qa", npad * ne);
             b.add_op_local(op_idx, "moe_pgb_qda", npad * (ne / 32) * 2);
             b.add_op_local(op_idx, "moe_pgb_qsa", npad * (ne / 32) * 2);
@@ -113,6 +120,25 @@ pub(super) fn collect_moe_ffn(
             }
             b.add_op_local(op_idx, "moe_paged_a", n_slots * nff * 4);
             b.add_op_local(op_idx, "moe_paged_y", n_slots * ne * 4);
+            let (gu_int8, down_int8) = super::lower::moe::small_m_int8_roles(
+                rows,
+                env.caps,
+                env.tuning.moe_int8_experts,
+                single_gu,
+                gdt,
+                udt,
+                ddt,
+            );
+            if gu_int8 {
+                b.add_op_local(op_idx, "moe_paged_qa", rows * ne);
+                b.add_op_local(op_idx, "moe_paged_qda", rows * (ne / 32) * 2);
+                b.add_op_local(op_idx, "moe_paged_qsa", rows * (ne / 32) * 2);
+            }
+            if down_int8 {
+                b.add_op_local(op_idx, "moe_paged_dqa", n_slots * nff);
+                b.add_op_local(op_idx, "moe_paged_dda", n_slots * (nff / 32) * 2);
+                b.add_op_local(op_idx, "moe_paged_dsa", n_slots * (nff / 32) * 2);
+            }
         }
         return;
     }

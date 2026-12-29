@@ -360,22 +360,36 @@ native_idm_tq2_0_paged
 
 native_mmv_id_q4k
 native_mmv_idm_iq4nl
+native_mmv_idm_iq4nl_paged
+native_mmv_idm_iq4nl_paged_sg16
 native_mmv_idm_iq4nl_sg16
 native_mmv_idm_mxfp4
+native_mmv_idm_mxfp4_paged
+native_mmv_idm_mxfp4_paged_sg16
 native_mmv_idm_mxfp4_sg16
 native_mmv_idm_q4_0
+native_mmv_idm_q4_0_paged
+native_mmv_idm_q4_0_paged_sg16
 native_mmv_idm_q4_0_sg16
 native_mmv_idm_q6k
+native_mmv_idm_q6k_paged
+native_mmv_idm_q6k_paged_sg16
 native_mmv_idm_q6k_sg16
 native_mmv_idm_q8_0
+native_mmv_idm_q8_0_paged
+native_mmv_idm_q8_0_paged_sg16
 native_mmv_idm_q8_0_sg16
   1 call unpackHalf2x16
   1 type float16_t
   1 type int16_t
 
 native_mmv_idm_q4k
+native_mmv_idm_q4k_paged
+native_mmv_idm_q4k_paged_sg16
 native_mmv_idm_q4k_sg16
 native_mmv_idm_q5k
+native_mmv_idm_q5k_paged
+native_mmv_idm_q5k_paged_sg16
 native_mmv_idm_q5k_sg16
   2 call unpackHalf2x16
   1 type float16_t

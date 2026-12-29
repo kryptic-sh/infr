@@ -1,8 +1,7 @@
 //! The paged MoE lowering: one `Op::MoeFfn` whose expert banks the pager streams.
 
-use super::moe_fields::refuse_paged;
 use super::*;
-use infr_core::graph::GatedFields;
+use crate::recorder::{ActBias, DownBias, GateUp, Q8Out};
 
 /// Get-or-alloc a pooled buffer with an explicit `usage` (unlike [`pooled`], which is always
 /// `Activations`) — the paged MoE router-ids scratch needs `Staging` (host-visible, so the
@@ -121,6 +120,10 @@ pub(super) fn execute_paged_moe<'a>(
         n_expert_groups_used,
         swiglu_clamp,
         expert_ids,
+        router_b,
+        gate_exps_b,
+        up_exps_b,
+        down_exps_b,
         ..
     } = op
     else {
@@ -130,10 +133,6 @@ pub(super) fn execute_paged_moe<'a>(
         return Err(be(
             "vulkan adapter: paged MoeFfn ungated is incompatible with fused_gate_up",
         ));
-    }
-    // `compile` refuses these with a pager installed; one installed since is refused here.
-    if let Some(fields) = GatedFields::of(op) {
-        refuse_paged(fields)?;
     }
     let gating_u32 = match gating {
         infr_core::graph::MoeGating::Softmax => 0u32,
@@ -187,6 +186,13 @@ pub(super) fn execute_paged_moe<'a>(
         be_.unused_binding()?
     };
     let has_bias = exp_probs_b.is_some();
+    let bias = |id: &Option<TensorId>| id.map(r).transpose();
+    let (router_b, gate_exps_b, up_exps_b, down_exps_b) = (
+        bias(router_b)?,
+        bias(gate_exps_b)?,
+        bias(up_exps_b)?,
+        bias(down_exps_b)?,
+    );
     // Hash routing (`expert_ids`): the selection arrives pre-gathered, so `moe_topk` copies it in
     // and skips its selection phase (`moe_topk.comp`), matching `lower::moe`.
     let hash_buf: &dyn Buffer = if let Some(hid) = expert_ids {
@@ -250,7 +256,8 @@ pub(super) fn execute_paged_moe<'a>(
             rc.linear(rw, rxb, pool[&logits].as_ref(), rows, r_ne, n_expert);
         }
         rc.op_part(Part::ExpertsGateUp);
-        rc.moe_topk(
+        rc.moe_topk_biased(
+            router_b,
             pool[&logits].as_ref(),
             pool[&ids_key].as_ref(),
             pool[&wts].as_ref(),
@@ -303,6 +310,9 @@ pub(super) fn execute_paged_moe<'a>(
         dst: moe_add.map_or(*dst, |f| f.dst),
         residual: moe_add.map(|f| (f.residual, f.dst_is_a)),
         down_scale: *down_scale,
+        gate_exps_b,
+        up_exps_b,
+        down_exps_b,
         fused_gate_up: *fused_gate_up,
         ungated: *ungated,
         weight_before: *weight_before,
@@ -343,15 +353,27 @@ pub(super) fn execute_paged_moe<'a>(
 
     if let Some(hit) = spec_hit {
         let target = spec_target.expect("a hit-check hit needs its speculative target");
-        let grid = |out_f: usize| {
-            let (gx, gy) =
-                Recorder::wide_grid((rows * n_used * out_f) as u32, Recorder::split_point_x());
+        let sm_i8 = rows > 1 && be_.caps().i8_dot && be_.tuning().moe_int8_experts;
+        let grid = |out_f: usize, int8: bool| {
+            let nr = if int8 {
+                crate::kernels::NATIVE_MMV_IDM_NR
+            } else {
+                1
+            };
+            let (gx, gy) = Recorder::wide_grid(
+                (rows * n_used * out_f.div_ceil(nr)) as u32,
+                Recorder::split_point_x(),
+            );
             [gx, gy]
         };
-        let gate_grid = grid(gu_width);
+        let gate_grid = grid(gu_width, sm_i8 && lower::moe::small_m_int8_dtype_ok(gdt));
         let single_gu = *fused_gate_up || *ungated;
-        let up_grid = if single_gu { [0, 1] } else { grid(nff) };
-        let down_grid = grid(ne);
+        let up_grid = if single_gu {
+            [0, 1]
+        } else {
+            grid(nff, sm_i8 && lower::moe::small_m_int8_dtype_ok(udt))
+        };
+        let down_grid = grid(ne, sm_i8 && lower::moe::small_m_int8_dtype_ok(ddt));
         let roles = if single_gu { 2u32 } else { 3u32 };
         let guard = be_.moe_pager().lock().expect("moe pager poisoned");
         let sess = guard.as_ref().expect("paged execution requires a session");
@@ -405,15 +427,22 @@ fn paged_batched_arm_ok(
     let act_ok = if ungated {
         matches!(act, Activation::ReluSquared | Activation::Silu)
     } else if fused_gate_up {
-        // Fused callers ship GeGLU (gemma-4 MoE / DiffusionGemma), SwiGLU, ReLU², or Situ.
+        // Fused callers ship GeGLU (gemma-4 MoE / DiffusionGemma), SwiGLU, SwigluOai, ReLU², or Situ.
         matches!(
             act,
-            Activation::Silu | Activation::Gelu | Activation::ReluSquared | Activation::Situ { .. }
+            Activation::Silu
+                | Activation::Gelu
+                | Activation::SwigluOai
+                | Activation::ReluSquared
+                | Activation::Situ { .. }
         )
     } else {
         matches!(
             act,
-            Activation::Silu | Activation::ReluSquared | Activation::Situ { .. }
+            Activation::Silu
+                | Activation::SwigluOai
+                | Activation::ReluSquared
+                | Activation::Situ { .. }
         )
     };
     rows > moe_small_m_threshold(be_)
@@ -439,6 +468,9 @@ struct PagedFfn<'a, 'c> {
     dst: TensorId,
     residual: Option<(TensorId, bool)>,
     down_scale: Option<TensorId>,
+    gate_exps_b: Option<&'c dyn Buffer>,
+    up_exps_b: Option<&'c dyn Buffer>,
+    down_exps_b: Option<&'c dyn Buffer>,
     fused_gate_up: bool,
     ungated: bool,
     weight_before: bool,
@@ -676,6 +708,9 @@ fn paged_batched_ffn(
         x,
         dst,
         down_scale,
+        gate_exps_b,
+        up_exps_b,
+        down_exps_b,
         fused_gate_up,
         ungated,
         weight_before,
@@ -707,6 +742,11 @@ fn paged_batched_ffn(
     let bucket_rows = pooled(pool, be_, "moe_pgb_brows", n_pairs * 4)?;
     let bucket_wts = pooled(pool, be_, "moe_pgb_bwts", n_pairs * 4)?;
     let inv_pos = pooled(pool, be_, "moe_pgb_ipos", n_pairs * 4)?;
+    let bucket_ids = if gate_exps_b.is_some() || up_exps_b.is_some() {
+        Some(pooled(pool, be_, "moe_pgb_bids", n_pairs * 4)?)
+    } else {
+        None
+    };
     let qa = pooled(pool, be_, "moe_pgb_qa", npad * ne)?;
     let qda = pooled(pool, be_, "moe_pgb_qda", npad * (ne / 32) * 2)?;
     let qsa = pooled(pool, be_, "moe_pgb_qsa", npad * (ne / 32) * 2)?;
@@ -737,18 +777,32 @@ fn paged_batched_ffn(
         Some(ds) => Some(r(ds)?),
         None => None,
     };
-    rec.moe_bucket_scatter(
-        pool[&ids_key].as_ref(),
-        pool[&wts].as_ref(),
-        pool[&offsets].as_ref(),
-        pool[&fill].as_ref(),
-        pool[&bucket_rows].as_ref(),
-        pool[&bucket_wts].as_ref(),
-        pool[&inv_pos].as_ref(),
-        dsb,
-        n_pairs,
-        n_used,
-    );
+    match &bucket_ids {
+        Some(bids) => rec.moe_bucket_scatter_ids(
+            pool[&ids_key].as_ref(),
+            pool[&wts].as_ref(),
+            pool[&offsets].as_ref(),
+            pool[&fill].as_ref(),
+            pool[&bucket_rows].as_ref(),
+            pool[&bucket_wts].as_ref(),
+            pool[&inv_pos].as_ref(),
+            pool[bids].as_ref(),
+            n_pairs,
+            n_used,
+        ),
+        None => rec.moe_bucket_scatter(
+            pool[&ids_key].as_ref(),
+            pool[&wts].as_ref(),
+            pool[&offsets].as_ref(),
+            pool[&fill].as_ref(),
+            pool[&bucket_rows].as_ref(),
+            pool[&bucket_wts].as_ref(),
+            pool[&inv_pos].as_ref(),
+            dsb,
+            n_pairs,
+            n_used,
+        ),
+    }
     rec.quant_q8_gather(
         xb,
         pool[&bucket_rows].as_ref(),
@@ -871,8 +925,29 @@ fn paged_batched_ffn(
             rec.moe_weight_scale(pool[ue].as_ref(), pool[&bucket_wts].as_ref(), n_pairs, nff);
         }
     }
+    let swiglu_oai = |gate_up: GateUp<'_>| {
+        rec.swiglu_oai_mul(
+            gate_up,
+            ActBias {
+                gate: gate_exps_b,
+                up: up_exps_b,
+                row_expert: bucket_ids.as_ref().map(|k| pool[k].as_ref()),
+            },
+            pool[&ae].as_ref(),
+            fuse_act_q8.then(|| Q8Out {
+                qa: pool[&dqa].as_ref(),
+                dact: pool[&dda].as_ref(),
+                sact: pool[&dsa].as_ref(),
+            }),
+            n_pairs,
+            nff,
+        )
+    };
     match &ue {
         // Split: gate and up are separate [n_pairs, nff] buffers.
+        Some(ue) if act == Activation::SwigluOai => {
+            swiglu_oai(GateUp::Split(pool[&ge].as_ref(), pool[ue].as_ref()))?
+        }
         Some(ue) if fuse_act_q8 => match act {
             Activation::Silu if weight_before => rec.silu_mul_q8_weight_before(
                 pool[&ge].as_ref(),
@@ -1045,7 +1120,7 @@ fn paged_batched_ffn(
             Activation::ReluSquared => {
                 rec.relu2_mul_fused(pool[&ge].as_ref(), pool[&ae].as_ref(), n_pairs, nff)
             }
-            Activation::SwigluOai => return Err(be(lower::moe::SWIGLU_OAI_REFUSAL)),
+            Activation::SwigluOai => swiglu_oai(GateUp::Fused(pool[&ge].as_ref()))?,
             Activation::Situ { beta, linear_beta } if fuse_act_q8 => rec.situ_mul_fused_q8(
                 pool[&ge].as_ref(),
                 pool[&ae].as_ref(),
@@ -1124,12 +1199,33 @@ fn paged_batched_ffn(
             );
         }
     }
-    match residual {
+    let residual_in = match residual {
+        Some((res, dst_is_a)) => Some((r(res)?, dst_is_a)),
+        None => None,
+    };
+    if let Some(bias) = down_exps_b {
+        rec.moe_scatter_reduce_bias(
+            pool[&ye].as_ref(),
+            pool[&bucket_wts].as_ref(),
+            pool[&inv_pos].as_ref(),
+            DownBias {
+                bias,
+                ids: pool[&ids_key].as_ref(),
+            },
+            residual_in,
+            r(dst)?,
+            rows,
+            ne,
+            n_used,
+        );
+        return Ok(());
+    }
+    match residual_in {
         Some((res, dst_is_a)) => rec.moe_scatter_reduce_res(
             pool[&ye].as_ref(),
             pool[&bucket_wts].as_ref(),
             pool[&inv_pos].as_ref(),
-            r(res)?,
+            res,
             r(dst)?,
             rows,
             ne,
@@ -1167,6 +1263,9 @@ fn paged_small_m_ffn(
         x,
         dst,
         down_scale,
+        gate_exps_b,
+        up_exps_b,
+        down_exps_b,
         fused_gate_up,
         ungated,
         weight_before,
@@ -1195,81 +1294,208 @@ fn paged_small_m_ffn(
     };
     let abuf = pooled(pool, be_, "moe_paged_a", n_slots * nff * 4)?;
     let ybuf = pooled(pool, be_, "moe_paged_y", n_slots * ne * 4)?;
+    let (gu_int8, down_int8) = lower::moe::small_m_int8_roles(
+        rows,
+        be_.caps(),
+        be_.tuning().moe_int8_experts,
+        fused_gate_up || ungated,
+        gdt,
+        udt,
+        ddt,
+    );
+    let gu_q8 = if gu_int8 {
+        Some((
+            pooled(pool, be_, "moe_paged_qa", rows * ne)?,
+            pooled(pool, be_, "moe_paged_qda", rows * (ne / 32) * 2)?,
+            pooled(pool, be_, "moe_paged_qsa", rows * (ne / 32) * 2)?,
+        ))
+    } else {
+        None
+    };
+    let down_q8 = if down_int8 {
+        Some((
+            pooled(pool, be_, "moe_paged_dqa", n_slots * nff)?,
+            pooled(pool, be_, "moe_paged_dda", n_slots * (nff / 32) * 2)?,
+            pooled(pool, be_, "moe_paged_dsa", n_slots * (nff / 32) * 2)?,
+        ))
+    } else {
+        None
+    };
+    let fuse_act_q8 =
+        down_q8.is_some() && lower::moe::fuses_act_q8(act, ungated, false, n_slots, nff);
     let n_act = n_slots * nff;
     let xb = r(x)?;
+    if let Some((qa, qda, qsa)) = &gu_q8 {
+        rec.quant_q8(
+            xb,
+            pool[qa].as_ref(),
+            pool[qda].as_ref(),
+            pool[qsa].as_ref(),
+            rows,
+            ne,
+        );
+    }
     let indirect = |dispatch: u32| spec.map(|(t, _)| (t.args, spec_args_off(t.slot, dispatch)));
     match placement {
         ExpertPlacement::WholeLayer(bank) => {
-            rec.linear_native_id_multi_at(
-                gdt,
-                bank.gate.addr,
-                bank.gate.stride_bytes,
-                pool[&ids_key].as_ref(),
-                n_used,
-                xb,
-                false,
-                pool[&gbuf].as_ref(),
-                ne,
-                gu_width,
-                rows,
-            );
-            if let Some(ubuf) = &ubuf {
-                let up = bank.up.ok_or_else(|| {
-                    be("vulkan adapter: split paged MoeFfn has no whole-layer up role")
-                })?;
+            if let Some((qa, qda, qsa)) = &gu_q8
+                && lower::moe::small_m_int8_dtype_ok(gdt)
+            {
+                rec.linear_mmv_id_multi_at(
+                    gdt,
+                    bank.gate.addr,
+                    bank.gate.stride_bytes,
+                    pool[qa].as_ref(),
+                    pool[qda].as_ref(),
+                    pool[qsa].as_ref(),
+                    pool[&ids_key].as_ref(),
+                    n_used,
+                    false,
+                    pool[&gbuf].as_ref(),
+                    ne,
+                    gu_width,
+                    rows,
+                );
+            } else {
                 rec.linear_native_id_multi_at(
-                    udt,
-                    up.addr,
-                    up.stride_bytes,
+                    gdt,
+                    bank.gate.addr,
+                    bank.gate.stride_bytes,
                     pool[&ids_key].as_ref(),
                     n_used,
                     xb,
                     false,
-                    pool[ubuf].as_ref(),
+                    pool[&gbuf].as_ref(),
                     ne,
-                    nff,
+                    gu_width,
                     rows,
                 );
+            }
+            if let Some(ubuf) = &ubuf {
+                let up = bank.up.ok_or_else(|| {
+                    be("vulkan adapter: split paged MoeFfn has no whole-layer up role")
+                })?;
+                if let Some((qa, qda, qsa)) = &gu_q8
+                    && lower::moe::small_m_int8_dtype_ok(udt)
+                {
+                    rec.linear_mmv_id_multi_at(
+                        udt,
+                        up.addr,
+                        up.stride_bytes,
+                        pool[qa].as_ref(),
+                        pool[qda].as_ref(),
+                        pool[qsa].as_ref(),
+                        pool[&ids_key].as_ref(),
+                        n_used,
+                        false,
+                        pool[ubuf].as_ref(),
+                        ne,
+                        nff,
+                        rows,
+                    );
+                } else {
+                    rec.linear_native_id_multi_at(
+                        udt,
+                        up.addr,
+                        up.stride_bytes,
+                        pool[&ids_key].as_ref(),
+                        n_used,
+                        xb,
+                        false,
+                        pool[ubuf].as_ref(),
+                        ne,
+                        nff,
+                        rows,
+                    );
+                }
             }
         }
         ExpertPlacement::Luts(at) => {
             let guard = be_.moe_pager().lock().expect("moe pager poisoned");
             let sess = guard.as_ref().expect("paged execution requires a session");
-            idm_multi_paged(
-                rec,
-                gdt,
-                sess.arena_addr(at.gate_id)?,
-                sess.slot_bytes(at.gate_id)? as u32,
-                sess.tape(),
-                pool[&ids_key].as_ref(),
-                n_used,
-                at.gate_w as usize,
-                xb,
-                false,
-                pool[&gbuf].as_ref(),
-                ne,
-                gu_width,
-                rows,
-                indirect(0),
-            );
-            if let Some(ubuf) = &ubuf {
+            if let Some((qa, qda, qsa)) = &gu_q8
+                && lower::moe::small_m_int8_dtype_ok(gdt)
+            {
+                mmv_idm_multi_paged(
+                    rec,
+                    gdt,
+                    sess.arena_addr(at.gate_id)?,
+                    sess.slot_bytes(at.gate_id)? as u32,
+                    sess.tape(),
+                    pool[qa].as_ref(),
+                    pool[qda].as_ref(),
+                    pool[qsa].as_ref(),
+                    pool[&ids_key].as_ref(),
+                    n_used,
+                    at.gate_w as usize,
+                    false,
+                    pool[&gbuf].as_ref(),
+                    ne,
+                    gu_width,
+                    rows,
+                    indirect(0),
+                );
+            } else {
                 idm_multi_paged(
                     rec,
-                    udt,
-                    sess.arena_addr(at.up_id)?,
-                    sess.slot_bytes(at.up_id)? as u32,
+                    gdt,
+                    sess.arena_addr(at.gate_id)?,
+                    sess.slot_bytes(at.gate_id)? as u32,
                     sess.tape(),
                     pool[&ids_key].as_ref(),
                     n_used,
-                    at.up_w as usize,
+                    at.gate_w as usize,
                     xb,
                     false,
-                    pool[ubuf].as_ref(),
+                    pool[&gbuf].as_ref(),
                     ne,
-                    nff,
+                    gu_width,
                     rows,
-                    indirect(1),
+                    indirect(0),
                 );
+            }
+            if let Some(ubuf) = &ubuf {
+                if let Some((qa, qda, qsa)) = &gu_q8
+                    && lower::moe::small_m_int8_dtype_ok(udt)
+                {
+                    mmv_idm_multi_paged(
+                        rec,
+                        udt,
+                        sess.arena_addr(at.up_id)?,
+                        sess.slot_bytes(at.up_id)? as u32,
+                        sess.tape(),
+                        pool[qa].as_ref(),
+                        pool[qda].as_ref(),
+                        pool[qsa].as_ref(),
+                        pool[&ids_key].as_ref(),
+                        n_used,
+                        at.up_w as usize,
+                        false,
+                        pool[ubuf].as_ref(),
+                        ne,
+                        nff,
+                        rows,
+                        indirect(1),
+                    );
+                } else {
+                    idm_multi_paged(
+                        rec,
+                        udt,
+                        sess.arena_addr(at.up_id)?,
+                        sess.slot_bytes(at.up_id)? as u32,
+                        sess.tape(),
+                        pool[&ids_key].as_ref(),
+                        n_used,
+                        at.up_w as usize,
+                        xb,
+                        false,
+                        pool[ubuf].as_ref(),
+                        ne,
+                        nff,
+                        rows,
+                        indirect(1),
+                    );
+                }
             }
         }
     }
@@ -1279,9 +1505,82 @@ fn paged_small_m_ffn(
             rec.moe_weight_scale(pool[ubuf].as_ref(), pool[&wts].as_ref(), n_slots, nff);
         }
     }
+    let down_q8_bufs = if fuse_act_q8 {
+        down_q8
+            .as_ref()
+            .map(|(qa, da, sa)| (pool[qa].as_ref(), pool[da].as_ref(), pool[sa].as_ref()))
+    } else {
+        None
+    };
+    let swiglu_oai = |gate_up: GateUp<'_>| {
+        rec.swiglu_oai_mul(
+            gate_up,
+            ActBias {
+                gate: gate_exps_b,
+                up: up_exps_b,
+                row_expert: Some(pool[&ids_key].as_ref()),
+            },
+            pool[&abuf].as_ref(),
+            down_q8_bufs.map(|(qa, dact, sact)| Q8Out { qa, dact, sact }),
+            n_slots,
+            nff,
+        )
+    };
     match &ubuf {
-        Some(ubuf) => match act {
-            Activation::Silu if weight_before => rec.silu_mul_weight_before(
+        Some(ubuf) => match (act, down_q8_bufs) {
+            (Activation::SwigluOai, _) => {
+                swiglu_oai(GateUp::Split(pool[&gbuf].as_ref(), pool[ubuf].as_ref()))?
+            }
+            (Activation::Silu, Some((dqa, dda, dsa))) if weight_before => rec
+                .silu_mul_q8_weight_before(
+                    pool[&gbuf].as_ref(),
+                    pool[ubuf].as_ref(),
+                    pool[&wts].as_ref(),
+                    pool[&abuf].as_ref(),
+                    dqa,
+                    dda,
+                    dsa,
+                    n_act,
+                    nff,
+                    swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+                ),
+            (Activation::Silu, Some((dqa, dda, dsa))) => rec.silu_mul_q8(
+                pool[&gbuf].as_ref(),
+                pool[ubuf].as_ref(),
+                pool[&abuf].as_ref(),
+                dqa,
+                dda,
+                dsa,
+                n_act,
+                swiglu_clamp,
+            ),
+            (Activation::Gelu, Some((dqa, dda, dsa))) => rec.gelu_mul_q8(
+                pool[&gbuf].as_ref(),
+                pool[ubuf].as_ref(),
+                0,
+                0,
+                nff,
+                0,
+                nff,
+                0,
+                pool[&abuf].as_ref(),
+                dqa,
+                dda,
+                dsa,
+                n_act,
+            ),
+            (Activation::Situ { beta, linear_beta }, Some((dqa, dda, dsa))) => rec.situ_mul_q8(
+                pool[&gbuf].as_ref(),
+                pool[ubuf].as_ref(),
+                pool[&abuf].as_ref(),
+                dqa,
+                dda,
+                dsa,
+                n_act,
+                beta,
+                linear_beta,
+            ),
+            (Activation::Silu, None) if weight_before => rec.silu_mul_weight_before(
                 pool[&gbuf].as_ref(),
                 pool[ubuf].as_ref(),
                 pool[&wts].as_ref(),
@@ -1290,14 +1589,14 @@ fn paged_small_m_ffn(
                 nff,
                 swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
             ),
-            Activation::Silu => rec.silu_mul(
+            (Activation::Silu, None) => rec.silu_mul(
                 pool[&gbuf].as_ref(),
                 pool[ubuf].as_ref(),
                 pool[&abuf].as_ref(),
                 n_act,
                 swiglu_clamp,
             ),
-            Activation::Sigmoid => rec.mul_sigmoid(
+            (Activation::Sigmoid, _) => rec.mul_sigmoid(
                 pool[&gbuf].as_ref(),
                 pool[ubuf].as_ref(),
                 pool[&abuf].as_ref(),
@@ -1306,7 +1605,7 @@ fn paged_small_m_ffn(
                 0,
                 0,
             ),
-            Activation::Gelu => rec.gelu_mul_off(
+            (Activation::Gelu, None) => rec.gelu_mul_off(
                 pool[&gbuf].as_ref(),
                 pool[ubuf].as_ref(),
                 0,
@@ -1318,14 +1617,13 @@ fn paged_small_m_ffn(
                 pool[&abuf].as_ref(),
                 n_act,
             ),
-            Activation::ReluSquared => rec.relu2_mul(
+            (Activation::ReluSquared, _) => rec.relu2_mul(
                 pool[&gbuf].as_ref(),
                 pool[ubuf].as_ref(),
                 pool[&abuf].as_ref(),
                 n_act,
             ),
-            Activation::SwigluOai => return Err(be(lower::moe::SWIGLU_OAI_REFUSAL)),
-            Activation::Situ { beta, linear_beta } => rec.situ_mul(
+            (Activation::Situ { beta, linear_beta }, None) => rec.situ_mul(
                 pool[&gbuf].as_ref(),
                 pool[ubuf].as_ref(),
                 pool[&abuf].as_ref(),
@@ -1334,11 +1632,21 @@ fn paged_small_m_ffn(
                 linear_beta,
             ),
         },
-        None if ungated => match act {
-            Activation::ReluSquared => {
+        None if ungated => match (act, down_q8_bufs) {
+            (Activation::ReluSquared, Some((dqa, dda, dsa))) => rec.relu_squared_q8(
+                pool[&gbuf].as_ref(),
+                pool[&abuf].as_ref(),
+                dqa,
+                dda,
+                dsa,
+                n_act,
+            ),
+            (Activation::ReluSquared, None) => {
                 rec.relu_squared(pool[&gbuf].as_ref(), pool[&abuf].as_ref(), n_act as u32)
             }
-            Activation::Silu => rec.silu(pool[&gbuf].as_ref(), pool[&abuf].as_ref(), n_act as u32),
+            (Activation::Silu, None) => {
+                rec.silu(pool[&gbuf].as_ref(), pool[&abuf].as_ref(), n_act as u32)
+            }
             _ => {
                 return Err(be(format!(
                     "vulkan adapter: ungated paged MoeFfn does not implement {act:?}"
@@ -1348,8 +1656,53 @@ fn paged_small_m_ffn(
         // Fused: `gbuf` is [n_slots, 2*nff] gate|up rows; the fused activation kernels split it
         // (gate half first, up half second per row — `Op::GatedActFused`'s convention), exactly
         // like the resident small-m fused arm.
-        None => match act {
-            Activation::Silu if weight_before => rec.silu_mul_fused_weight_before(
+        None => match (act, down_q8_bufs) {
+            (Activation::SwigluOai, _) => swiglu_oai(GateUp::Fused(pool[&gbuf].as_ref()))?,
+            (Activation::Silu, Some((dqa, dda, dsa))) if weight_before => rec
+                .silu_mul_fused_q8_weight_before(
+                    pool[&gbuf].as_ref(),
+                    pool[&wts].as_ref(),
+                    pool[&abuf].as_ref(),
+                    dqa,
+                    dda,
+                    dsa,
+                    n_slots,
+                    nff,
+                    swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+                ),
+            (Activation::Silu, Some((dqa, dda, dsa))) => rec.silu_mul_fused_q8(
+                pool[&gbuf].as_ref(),
+                pool[&abuf].as_ref(),
+                dqa,
+                dda,
+                dsa,
+                n_slots,
+                nff,
+                swiglu_clamp,
+            ),
+            (Activation::Gelu, Some((dqa, dda, dsa))) => rec.gelu_mul_fused_q8(
+                pool[&gbuf].as_ref(),
+                pool[&abuf].as_ref(),
+                dqa,
+                dda,
+                dsa,
+                n_slots,
+                nff,
+                swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
+            ),
+            (Activation::Situ { beta, linear_beta }, Some((dqa, dda, dsa))) => rec
+                .situ_mul_fused_q8(
+                    pool[&gbuf].as_ref(),
+                    pool[&abuf].as_ref(),
+                    dqa,
+                    dda,
+                    dsa,
+                    n_slots,
+                    nff,
+                    beta,
+                    linear_beta,
+                ),
+            (Activation::Silu, None) if weight_before => rec.silu_mul_fused_weight_before(
                 pool[&gbuf].as_ref(),
                 pool[&wts].as_ref(),
                 pool[&abuf].as_ref(),
@@ -1357,30 +1710,29 @@ fn paged_small_m_ffn(
                 nff,
                 swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
             ),
-            Activation::Silu => rec.silu_mul_fused(
+            (Activation::Silu, None) => rec.silu_mul_fused(
                 pool[&gbuf].as_ref(),
                 pool[&abuf].as_ref(),
                 n_slots,
                 nff,
                 swiglu_clamp,
             ),
-            Activation::Gelu => rec.gelu_mul_fused(
+            (Activation::Gelu, None) => rec.gelu_mul_fused(
                 pool[&gbuf].as_ref(),
                 pool[&abuf].as_ref(),
                 n_slots,
                 nff,
                 swiglu_clamp.map(infr_core::graph::SwigluClamp::limit),
             ),
-            Activation::Sigmoid => {
+            (Activation::Sigmoid, _) => {
                 return Err(be(
                     "vulkan adapter: fused_gate_up paged MoeFfn Sigmoid unsupported",
                 ));
             }
-            Activation::ReluSquared => {
+            (Activation::ReluSquared, _) => {
                 rec.relu2_mul_fused(pool[&gbuf].as_ref(), pool[&abuf].as_ref(), n_slots, nff)
             }
-            Activation::SwigluOai => return Err(be(lower::moe::SWIGLU_OAI_REFUSAL)),
-            Activation::Situ { beta, linear_beta } => rec.situ_mul_fused(
+            (Activation::Situ { beta, linear_beta }, None) => rec.situ_mul_fused(
                 pool[&gbuf].as_ref(),
                 pool[&abuf].as_ref(),
                 n_slots,
@@ -1391,94 +1743,214 @@ fn paged_small_m_ffn(
         },
     }
     rec.op_part(Part::ExpertsDown);
-    match placement {
-        ExpertPlacement::WholeLayer(bank) => {
-            rec.linear_native_id_multi_at(
-                ddt,
-                bank.down.addr,
-                bank.down.stride_bytes,
-                pool[&ids_key].as_ref(),
-                n_used,
+    if let Some((dqa, dda, dsa)) = &down_q8 {
+        if !fuse_act_q8 {
+            rec.quant_q8(
                 pool[&abuf].as_ref(),
-                true,
-                pool[&ybuf].as_ref(),
+                pool[dqa].as_ref(),
+                pool[dda].as_ref(),
+                pool[dsa].as_ref(),
+                n_slots,
                 nff,
-                ne,
-                rows,
             );
         }
-        ExpertPlacement::Luts(at) => {
-            let guard = be_.moe_pager().lock().expect("moe pager poisoned");
-            let sess = guard.as_ref().expect("paged execution requires a session");
-            idm_multi_paged(
-                rec,
-                ddt,
-                sess.arena_addr(at.down_id)?,
-                sess.slot_bytes(at.down_id)? as u32,
-                sess.tape(),
-                pool[&ids_key].as_ref(),
-                n_used,
-                at.down_w as usize,
-                pool[&abuf].as_ref(),
-                true,
-                pool[&ybuf].as_ref(),
-                nff,
-                ne,
-                rows,
-                indirect(2),
-            );
+        match placement {
+            ExpertPlacement::WholeLayer(bank) => {
+                rec.linear_mmv_id_multi_at(
+                    ddt,
+                    bank.down.addr,
+                    bank.down.stride_bytes,
+                    pool[dqa].as_ref(),
+                    pool[dda].as_ref(),
+                    pool[dsa].as_ref(),
+                    pool[&ids_key].as_ref(),
+                    n_used,
+                    true,
+                    pool[&ybuf].as_ref(),
+                    nff,
+                    ne,
+                    rows,
+                );
+            }
+            ExpertPlacement::Luts(at) => {
+                let guard = be_.moe_pager().lock().expect("moe pager poisoned");
+                let sess = guard.as_ref().expect("paged execution requires a session");
+                mmv_idm_multi_paged(
+                    rec,
+                    ddt,
+                    sess.arena_addr(at.down_id)?,
+                    sess.slot_bytes(at.down_id)? as u32,
+                    sess.tape(),
+                    pool[dqa].as_ref(),
+                    pool[dda].as_ref(),
+                    pool[dsa].as_ref(),
+                    pool[&ids_key].as_ref(),
+                    n_used,
+                    at.down_w as usize,
+                    true,
+                    pool[&ybuf].as_ref(),
+                    nff,
+                    ne,
+                    rows,
+                    indirect(2),
+                );
+            }
+        }
+    } else {
+        match placement {
+            ExpertPlacement::WholeLayer(bank) => {
+                rec.linear_native_id_multi_at(
+                    ddt,
+                    bank.down.addr,
+                    bank.down.stride_bytes,
+                    pool[&ids_key].as_ref(),
+                    n_used,
+                    pool[&abuf].as_ref(),
+                    true,
+                    pool[&ybuf].as_ref(),
+                    nff,
+                    ne,
+                    rows,
+                );
+            }
+            ExpertPlacement::Luts(at) => {
+                let guard = be_.moe_pager().lock().expect("moe pager poisoned");
+                let sess = guard.as_ref().expect("paged execution requires a session");
+                idm_multi_paged(
+                    rec,
+                    ddt,
+                    sess.arena_addr(at.down_id)?,
+                    sess.slot_bytes(at.down_id)? as u32,
+                    sess.tape(),
+                    pool[&ids_key].as_ref(),
+                    n_used,
+                    at.down_w as usize,
+                    pool[&abuf].as_ref(),
+                    true,
+                    pool[&ybuf].as_ref(),
+                    nff,
+                    ne,
+                    rows,
+                    indirect(2),
+                );
+            }
         }
     }
     let dstb = r(dst)?;
-    match (down_scale, residual) {
-        (Some(ds), Some((res, dst_is_a))) => rec.moe_accumulate_scaled_res(
+    if let Some(bias) = down_exps_b {
+        let residual = match residual {
+            Some((res, dst_is_a)) => Some((r(res)?, dst_is_a)),
+            None => None,
+        };
+        rec.moe_accumulate_bias(
             pool[&ybuf].as_ref(),
             pool[&wts].as_ref(),
-            // `down_scale[expert_id]` indexes by the LOCAL id (the layer's own [n_expert] scale
-            // array) — the same local-ids buffer the windowed GEMVs read.
-            pool[&ids_key].as_ref(),
-            r(ds)?,
-            r(res)?,
+            DownBias {
+                bias,
+                ids: pool[&ids_key].as_ref(),
+            },
+            residual,
             dstb,
             ne,
             n_used,
             rows,
-            dst_is_a,
-        ),
-        (Some(ds), None) => rec.moe_accumulate_scaled(
-            pool[&ybuf].as_ref(),
-            pool[&wts].as_ref(),
-            // `down_scale[expert_id]` indexes by the LOCAL id (the layer's own [n_expert] scale
-            // array) — the same local-ids buffer the windowed GEMVs read.
-            pool[&ids_key].as_ref(),
-            r(ds)?,
-            dstb,
-            ne,
-            n_used,
-            rows,
-        ),
-        (None, Some((res, dst_is_a))) => rec.moe_accumulate_res(
-            pool[&ybuf].as_ref(),
-            pool[&wts].as_ref(),
-            r(res)?,
-            dstb,
-            ne,
-            n_used,
-            rows,
-            weight_before,
-            dst_is_a,
-        ),
-        (None, None) => rec.moe_accumulate(
-            pool[&ybuf].as_ref(),
-            pool[&wts].as_ref(),
-            dstb,
-            ne,
-            n_used,
-            rows,
-            weight_before,
-        ),
+        );
+    } else {
+        match (down_scale, residual) {
+            (Some(ds), Some((res, dst_is_a))) => rec.moe_accumulate_scaled_res(
+                pool[&ybuf].as_ref(),
+                pool[&wts].as_ref(),
+                // `down_scale[expert_id]` indexes by the LOCAL id (the layer's own [n_expert] scale
+                // array) — the same local-ids buffer the windowed GEMVs read.
+                pool[&ids_key].as_ref(),
+                r(ds)?,
+                r(res)?,
+                dstb,
+                ne,
+                n_used,
+                rows,
+                dst_is_a,
+            ),
+            (Some(ds), None) => rec.moe_accumulate_scaled(
+                pool[&ybuf].as_ref(),
+                pool[&wts].as_ref(),
+                // `down_scale[expert_id]` indexes by the LOCAL id (the layer's own [n_expert] scale
+                // array) — the same local-ids buffer the windowed GEMVs read.
+                pool[&ids_key].as_ref(),
+                r(ds)?,
+                dstb,
+                ne,
+                n_used,
+                rows,
+            ),
+            (None, Some((res, dst_is_a))) => rec.moe_accumulate_res(
+                pool[&ybuf].as_ref(),
+                pool[&wts].as_ref(),
+                r(res)?,
+                dstb,
+                ne,
+                n_used,
+                rows,
+                weight_before,
+                dst_is_a,
+            ),
+            (None, None) => rec.moe_accumulate(
+                pool[&ybuf].as_ref(),
+                pool[&wts].as_ref(),
+                dstb,
+                ne,
+                n_used,
+                rows,
+                weight_before,
+            ),
+        }
     }
     Ok(()) // recorded inline — the ambient segment stays open
+}
+
+/// Record one paged int8 `dp4a` id-GEMV through the direct recorder method or, for a speculative
+/// handoff layer, through the indirect twin reading the hit-check's args window.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "forwards the paged int8 id-GEMV operands unchanged to one of its two recorder forms"
+)]
+fn mmv_idm_multi_paged(
+    rec: &Recorder<'_>,
+    dtype: infr_core::DType,
+    arena_addr: u64,
+    slot_bytes: u32,
+    lut: &dyn Buffer,
+    qa: &dyn Buffer,
+    dact: &dyn Buffer,
+    sact: &dyn Buffer,
+    ids: &dyn Buffer,
+    n_used: usize,
+    lut_base: usize,
+    x_per_slot: bool,
+    y: &dyn Buffer,
+    in_f: usize,
+    out_f: usize,
+    rows: usize,
+    indirect: Option<(&dyn Buffer, u64)>,
+) {
+    match indirect {
+        Some((args, args_off)) => {
+            // SAFETY: the layer's `moe_paged_hit` was recorded earlier in this same recording and
+            // wrote this layer slot's args triple (at the offset `spec_args_off` produced from
+            // the same slot/dispatch indices) with grid dimensions derived from this call's shape;
+            // the args buffer lives through the attempt's submissions.
+            unsafe {
+                rec.linear_mmv_id_multi_paged_indirect(
+                    dtype, arena_addr, slot_bytes, lut, qa, dact, sact, ids, n_used, lut_base,
+                    x_per_slot, y, in_f, out_f, rows, args, args_off,
+                )
+            }
+        }
+        None => rec.linear_mmv_id_multi_paged(
+            dtype, arena_addr, slot_bytes, lut, qa, dact, sact, ids, n_used, lut_base, x_per_slot,
+            y, in_f, out_f, rows,
+        ),
+    }
 }
 
 /// Record one paged id-GEMV through the direct recorder method or, for a speculative handoff

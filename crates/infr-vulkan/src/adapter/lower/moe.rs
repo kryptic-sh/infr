@@ -6,7 +6,7 @@ mod batched;
 mod small_m;
 use batched::batched_ffn;
 use small_m::small_m_ffn;
-pub(in crate::adapter) use small_m::small_m_int8_roles;
+pub(in crate::adapter) use small_m::{small_m_int8_dtype_ok, small_m_int8_roles};
 
 pub(in crate::adapter) fn moe_shared_expert_add(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
@@ -183,11 +183,6 @@ struct MoeFfnCx<'a, 'c> {
     fused_add: &'c HashMap<usize, (TensorId, TensorId)>,
     memo_prev: Option<MmvMemo>,
 }
-
-/// What the dense and paged activation arms answer for [`Activation::SwigluOai`], which
-/// `compile` refuses first.
-pub(in crate::adapter) const SWIGLU_OAI_REFUSAL: &str =
-    "vulkan adapter: this route does not compute Activation::SwigluOai";
 
 /// Whether the batched and small-m MoE arms fuse the activation's output Q8 quantization into its
 /// own dispatch (`silu_mul_q8` / `silu_mul_fused_q8` / `gelu_mul_fused_q8` / `gelu_mul_q8` /

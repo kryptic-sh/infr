@@ -36,20 +36,33 @@ layout(local_size_x = SG, local_size_y = 1, local_size_z = 1) in;
 #define NR 2
 #endif
 
-// Resident-BDA weight access: `arena_lo`/`arena_hi` is the 64-bit base of the stacked expert
-// tensor, and `stride` is the per-expert BYTE stride applied on the 64-bit pointer.
+// Resident-BDA / paged-BDA weight access: `arena_lo`/`arena_hi` is the 64-bit base of the stacked
+// expert tensor (non-paged) or pager arena (`-DPAGED`). Non-paged `stride` is the per-expert BYTE
+// stride; `-DPAGED` repurposes `stride` as the frozen LUT tape window base and adds `slot_bytes`.
 // `rows` bounds the flat workgroup index against padding workgroups from a 2-D dispatch grid.
+#ifdef PAGED
+layout(push_constant) uniform PC {
+    uint in_f; uint out_f; uint n_used; uint stride; uint x_per_slot; uint rows;
+    uint arena_lo; uint arena_hi; uint slot_bytes;
+} pc;
+#else
 layout(push_constant) uniform PC {
     uint in_f; uint out_f; uint n_used; uint stride; uint x_per_slot; uint rows;
     uint arena_lo; uint arena_hi;
 } pc;
+#endif
 // Binding 0 is an unread filler on the host side so binding numbers match `native_mmv_id_q4_k` and
-// `y_buf` stays last for `dispatch_wide` hazard tracking.
+// `y_buf` stays last for `dispatch_wide` / `dispatch_indirect` hazard tracking.
 layout(binding = 1) readonly buffer QA { uvec4 qa4[]; };       // int8 act [x_rows, in_f/16]
 layout(binding = 2) readonly buffer DA { float16_t dact[]; };  // per-block scale [x_rows, nsub]
 layout(binding = 3) readonly buffer SA { int16_t sact[]; };  // per-block Σq [x_rows, nsub]
 layout(binding = 4) readonly buffer IDB { uint ids[]; };       // expert ids [rows * n_used]
+#ifdef PAGED
+layout(binding = 5) readonly buffer LUTB { uint lut[]; };      // frozen LUT tape window
+layout(binding = 6) buffer YB { float y_buf[]; };              // output [rows * n_used, out_f]
+#else
 layout(binding = 5) buffer YB { float y_buf[]; };              // output [rows * n_used, out_f]
+#endif
 
 #if !defined(FMT_Q4K) && !defined(FMT_Q5K) && !defined(FMT_Q6K) && !defined(FMT_Q8_0) \
     && !defined(FMT_Q4_0) && !defined(FMT_IQ4NL) && !defined(FMT_MXFP4)
@@ -291,8 +304,13 @@ void main() {
     uint slot_global = unit / og;
     uint o0 = (unit - slot_global * og) * uint(NR);
     uint row = slot_global / pc.n_used;
+#ifdef PAGED
+    w_addr = arena_base(pc.arena_lo, pc.arena_hi)
+             + uint64_t(lut[pc.stride + ids[slot_global]]) * uint64_t(pc.slot_bytes);
+#else
     w_addr = arena_base(pc.arena_lo, pc.arena_hi)
              + uint64_t(ids[slot_global]) * uint64_t(pc.stride);
+#endif
     uint nsub = pc.in_f / 32u;
     uint in_fq = pc.in_f >> 4u;
     uint x_row = (pc.x_per_slot != 0u) ? slot_global : row;

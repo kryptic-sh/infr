@@ -55,6 +55,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `Op::Mla` sinks/NoPE and fast-kernel `Op::Attention` sinks with
+  decode replay** — extended `mla.comp` (`mla_sg*` and scalar `mla*`) with
+  `-DSINKS` and `-DNO_ROPE` (`<= 1.49e-7` vs CPU), and folded `Op::Attention`
+  sinks into `attn_combine`, `attn_flash_combine`, `attn_softmax`,
+  `attn_nc_fa`, and `attn_kv` so `mimo2` and `gpt-oss` stay on fast tiers and
+  record-once `_dyn` decode replay bit-identically with zero scalar fallback.
 - **Vulkan block-sparse `Op::TopkMask`, `Op::LightningIndexerCand`, and paged
   MoE hash routing** — extended `topk_mask` and fused `lightning_indexer_mask`
   with `block_ratio > 1` and `select_tail`, added two-stage
